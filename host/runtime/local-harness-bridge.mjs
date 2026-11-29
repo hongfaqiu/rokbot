@@ -834,11 +834,30 @@ export function createRunnerForSession(library, tm, session, { extensions, emitG
         return sendId;
       }
       if (update.type === 'react-to-message') {
-        try {
-          const applied = tm.widgetResponses?.applyReaction?.(agentId, update.messageAddress, update.emoji);
-          lastReactionApplied = Boolean(applied);
-        } catch {
-          lastReactionApplied = false;
+        lastReactionApplied = false;
+        if (!groupTurn) {
+          try {
+            const entryId = typeof update.messageAddress === 'string' ? update.messageAddress.trim() : '';
+            const emoji = typeof update.emoji === 'string' ? update.emoji.trim() : '';
+            if (entryId && emoji && typeof tm.widgetResponses?.applyReaction === 'function') {
+              const isActive = session.id === tm.sessions?.activeSession?.id;
+              const applied = tm.widgetResponses.applyReaction({
+                session,
+                entryId,
+                emoji,
+                by: agentId,
+              });
+              lastReactionApplied = Boolean(applied);
+              if (applied && !isActive) {
+                const updatedEntry = session.db?.getEntryById?.(entryId);
+                if (updatedEntry) {
+                  tm.roster?.emit?.({ type: 'updated', entry: updatedEntry }, agentId);
+                }
+              }
+            }
+          } catch {
+            lastReactionApplied = false;
+          }
         }
         emitGatewayEvent?.({ type: 'transcript', agentId, update });
         return;
@@ -866,6 +885,7 @@ export function createRunnerForSession(library, tm, session, { extensions, emitG
     },
     lastSentMessageId: () => lastSentMessageId,
     lastReactionApplied: () => lastReactionApplied,
+    reactionBlockReason: () => (groupTurn ? 'Reactions are not available in group chats.' : undefined),
   };
 
   const agentState = createLocalAgentStatePort({
@@ -1767,6 +1787,7 @@ export function installLocalHarnessBridge(library, { extensions, emitGatewayEven
             : {};
 
           const batchId = attachmentPaths.length > 0 ? randomUUID() : undefined;
+          let firstAttachmentId;
           for (let i = 0; i < attachmentPaths.length; i++) {
             const filePath = attachmentPaths[i];
             const fileName = typeof attachmentNames[i] === 'string' && attachmentNames[i].trim().length > 0
@@ -1775,6 +1796,7 @@ export function installLocalHarnessBridge(library, { extensions, emitGatewayEven
             const existing = readSessionTranscriptEntries(this.tm, session);
             const storedIds = readSessionStoredIds(session);
             const attachmentId = nextEntryId(existing, 'user-attachment', storedIds);
+            if (firstAttachmentId === undefined) firstAttachmentId = attachmentId;
             let dimensions;
             try {
               dimensions = await attachmentsExt?.readImageDimensions?.(filePath);
@@ -1798,10 +1820,11 @@ export function installLocalHarnessBridge(library, { extensions, emitGatewayEven
             });
           }
 
+          let userEntryId;
           if (options.appendUserMessage !== false && trimmed.length > 0) {
             const existing = readSessionTranscriptEntries(this.tm, session);
             const storedIds = readSessionStoredIds(session);
-            const userEntryId = nextEntryId(existing, 'user-message', storedIds);
+            userEntryId = nextEntryId(existing, 'user-message', storedIds);
             persistTranscriptEntry(this.tm, session, {
               kind: 'message',
               id: userEntryId,
@@ -1857,6 +1880,11 @@ export function installLocalHarnessBridge(library, { extensions, emitGatewayEven
             ? connectorScopeOfSend(options.mcpConfigJson)
             : { kind: 'all' };
 
+          const explicitMessageId = typeof options.messageId === 'string' && options.messageId.trim().length > 0
+            ? options.messageId.trim()
+            : undefined;
+          const messageId = userEntryId ?? firstAttachmentId ?? explicitMessageId;
+
           let turnResult;
           const runTurn = async () => {
             this.tm.runLifecycle?.beginSessionRun?.(session);
@@ -1866,6 +1894,7 @@ export function installLocalHarnessBridge(library, { extensions, emitGatewayEven
                 ...options,
                 ...preparedAttachments,
                 ...(replyContext ? { replyContext } : {}),
+                ...(messageId ? { messageId } : {}),
                 agentId,
                 epoch,
                 requestSource: options.requestSource ?? 'turn',
