@@ -145,6 +145,28 @@ class PinnedPatchTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'reconstruct the original in order'):
             bytepatch.apply(source, {**recipe, 'ops': duplicated})
 
+    def test_a_plan_rebuilds_the_same_recipe_without_the_target_bytes(self):
+        source = self.raw
+        edits = [(10, 20, b'HELLO'), (100, 104, b'INS!')]
+        appended = b'zzTAIL'
+        built = bytepatch.create_runtime(source, edits, appended)
+        plan = [{'from': [start, end], 'data': base64.b64encode(payload).decode('ascii')} for start, end, payload in edits]
+        plan.append({'append': True, 'data': base64.b64encode(appended).decode('ascii')})
+        repinned, target = bytepatch.from_plan(source, plan)
+        self.assertEqual(target, bytepatch.apply(source, built))
+        self.assertEqual(repinned, built)
+        self.assertEqual(list(repinned), [key for key in bytepatch.ORDERED if key != 'plan'])
+        # A plan whose range left the new original's bounds is refused before any target is made.
+        with self.assertRaisesRegex(ValueError, 'outside the original'):
+            bytepatch.from_plan(source[:90], plan)
+        with self.assertRaisesRegex(ValueError, 'out of order or overlapping'):
+            bytepatch.from_plan(source, [{'from': [10, 20], 'data': base64.b64encode(b'HELLO').decode()},
+                                          {'from': [15, 30], 'data': base64.b64encode(b'X').decode()}])
+        with self.assertRaisesRegex(ValueError, 'already carries an append'):
+            bytepatch.from_plan(source, plan, appended)
+        with self.assertRaisesRegex(ValueError, 'plan entry'):
+            bytepatch.from_plan(source, [{'from': [10, 20], 'bytes': 'AA=='}])
+
     def test_recipes_without_replacements_keep_the_append_only_behaviour(self):
         recipe = self.recipe
         self.assertNotIn('replacements', recipe)

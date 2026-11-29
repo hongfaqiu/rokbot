@@ -12,6 +12,7 @@ import gzip
 import hashlib
 import io
 import json
+import sys
 from pathlib import Path
 from difflib import SequenceMatcher
 
@@ -208,35 +209,6 @@ class PatchSource:
             raise ValueError('Patch output verification failed')
 
 
-def replacements(source, target, edits):
-    """Declare middle-of-file edits as `[start, end, bytes]` and rebuild the recipe's operation list.
-
-    `edits` are disjoint, non-empty `(start, end, payload)` ranges of `source`. The target is the
-    original with those ranges replaced, optionally followed by an append (bytes after both files'
-    end). Returns the replacement declarations a runtime recipe stores.
-    """
-    edits = sorted(edits, key=lambda edit: edit[0])
-    replaced = create_target_from_edits(source, edits)
-    if len(target) < len(replaced) or not target.startswith(replaced):
-        raise AssertionError('Edits do not produce the target')
-    appended = target[len(replaced):]
-    ops, plan = [], []
-    cursor = 0
-    for start, end, payload in edits:
-        if end <= start:
-            raise ValueError('Replacement range is empty')
-        if start > cursor:
-            _append_copy(ops, cursor, start)
-        ops.append(['add', base64.b64encode(payload).decode('ascii')])
-        plan.append(dict(zip(('from', 'store', 'bytes'), ([start, end], len(ops) - 1, len(payload)))))
-        cursor = end
-    if cursor < len(source):
-        _append_copy(ops, cursor, len(source))
-    if appended:
-        ops.append(['add', base64.b64encode(appended).decode('ascii')])
-    return ops, plan
-
-
 def _append_copy(ops, start, end):
     if end <= start:
         return
@@ -246,9 +218,35 @@ def _append_copy(ops, start, end):
         ops.append(['copy', start, end - start])
 
 
+def plan_ops(source_length, plan, appended=b''):
+    """Rebuild `ops` from the plan alone: the one loop that walks the original, start to end.
+
+    `plan` is a list of `(start, end, payload)` in source order (`end <= start` declares an
+    insertion, whose payload is new bytes); `appended` follows the original's end. The plan carries
+    no operation indices, so a persisted entry cannot drift from its ranges: the `store` of each its
+    replacement IS the position of that payload's ADD among the ops built here. Returns
+    `(ops, replacements)`.
+    """
+    ops, declared, cursor = [], [], 0
+    for start, end, payload in plan:
+        if not 0 <= start <= end <= source_length:
+            raise ValueError('Replacement range outside the original')
+        if start < cursor:
+            raise ValueError('Replacement range out of order or overlapping')
+        _append_copy(ops, cursor, start)
+        ops.append(['add', base64.b64encode(payload).decode('ascii')])
+        declared.append(dict(zip(('from', 'store', 'bytes'), ([start, end], len(ops) - 1, len(payload)))))
+        cursor = end
+    _append_copy(ops, cursor, source_length)
+    if appended:
+        ops.append(['add', base64.b64encode(appended).decode('ascii')])
+    return ops, declared
+
+
 def create_target_from_edits(source, edits):
+    """`source` with each ordered `(start, end, payload)` range replaced, nothing else touched."""
     parts, cursor = [], 0
-    for start, end, payload in edits:
+    for start, end, payload in sorted(edits, key=lambda edit: edit[0]):
         if start < cursor or end > len(source):
             raise ValueError('Replacement range outside the original')
         parts.append(source[cursor:start])
@@ -258,18 +256,101 @@ def create_target_from_edits(source, edits):
     return b''.join(parts)
 
 
-def create_runtime(source, edits, appended=b''):
-    """A runtime recipe: `source` with every source range in `edits` replaced by its payload."""
+def create_runtime(source, edits, appended=b'', plan=None):
+    """A runtime recipe: `source` with every source range in `edits` replaced by its payload.
+
+    `plan` (the full-range form the reader checks) is derived here when not given, so a recipe can
+    also be rebuilt from its stored plan alone. Insertions raised here stay a generator concern; the
+    reader accepts `from[0] == from[1]` (see plan_ops).
+    """
     edits = sorted(edits, key=lambda edit: edit[0])
-    target = create_target_from_edits(source, edits) + appended
-    if max(len(source), len(target)) > MAX_BYTES:
-        raise ValueError('Patch input exceeds supported size')
-    ops, plan = replacements(source, target, edits)
-    recipe = dict(schema=SCHEMA, sourceSha256=digest(source), targetSha256=digest(target),
-                  sourceBytes=len(source), targetBytes=len(target), ops=ops, replacements=plan)
-    if apply(source, recipe) != target:
-        raise AssertionError('Generated patch failed round-trip')
-    return recipe
+    if plan is None:
+        target = create_target_from_edits(source, edits) + appended
+        if max(len(source), len(target)) > MAX_BYTES:
+            raise ValueError('Patch input exceeds supported size')
+        ops, declared = plan_ops(len(source), edits, appended)
+        recipe = dict(schema=SCHEMA, sourceSha256=digest(source), targetSha256=digest(target),
+                      sourceBytes=len(source), targetBytes=len(target), ops=ops, replacements=declared)
+        if apply(source, recipe) != target:
+            raise AssertionError('Generated patch failed round-trip')
+        return recipe
+    raise ValueError('create_runtime takes edits, not a stored plan')
+
+
+def repin(source, plan, appended=b''):
+    """Re-pin a stored plan against a (new) original: ops and digests derive, the ranges are checked."""
+    ops, declared = plan_ops(len(source), plan, appended)
+    recipe = dict(schema=SCHEMA, sourceSha256=digest(source), sourceBytes=len(source), ops=ops, replacements=declared)
+    target = stream_ops(source, ops)
+    recipe.update(targetSha256=digest(target), targetBytes=len(target))
+    return {key: recipe[key] for key in ORDERED if key in recipe}, target
+
+
+ORDERED = ('schema', 'sourceSha256', 'targetSha256', 'sourceBytes', 'targetBytes', 'ops', 'replacements', 'plan')
+
+
+def read_plan(entries):
+    """`{from: [start, end], data: b64}` entries -> `(edits, appended)`; an append is the tail entry."""
+    edits, appended = [], b''
+    for index, entry in enumerate(entries):
+        if not isinstance(entry, dict) or not isinstance(entry.get('data'), str):
+            raise ValueError('Invalid patch plan entry')
+        payload = base64.b64decode(entry['data'], validate=True)
+        if set(entry) == {'append', 'data'} and entry['append'] is True:
+            if index != len(entries) - 1:
+                raise ValueError('Invalid patch plan entry')
+            appended = payload
+            continue
+        span = entry.get('from')
+        if set(entry) != {'from', 'data'} or not isinstance(span, list) or len(span) != 2 \
+                or any(type(value) is not int for value in span):
+            raise ValueError('Invalid patch plan entry')
+        edits.append((span[0], span[1], payload))
+    return edits, appended
+
+
+def from_plan(source, plan, appended=b''):
+    """A runtime recipe from its plan (ranges and payloads) alone; the target derives from the ops.
+
+    Repinning uses this: `plan_ops` re-validates every range against the (new) original, so an
+    out-of-bounds range is refused before any target exists, and the target digest is that of the
+    bytes the rebuilt ops produce.
+    """
+    edits, tail = read_plan(plan)
+    if appended:
+        if tail:
+            raise ValueError('Patch plan already carries an append')
+        tail = appended
+    return repin(source, edits, tail)
+
+
+def stream_ops(source, ops):
+    """Replay `ops` against `source` without a recipe: the bytes the recipe would produce."""
+    out, written = io.BytesIO(), 0
+    for op in ops:
+        if op[0] == 'copy' and len(op) == 3:
+            data = source[op[1]:op[1] + op[2]]
+        elif op[0] == 'add' and len(op) == 2:
+            data = base64.b64decode(op[1], validate=True)
+        elif op[0] == 'copy':
+            # Same as the reader: a COPY index is taken modulo the original, so appending the whole
+            # original is `['copy', 0, len(source)]` and any index yields the original's own bytes.
+            start = op[1] % len(source) if source else 0
+            data = source[start:start + op[2]]
+            if len(data) != op[2]:
+                raise ValueError('Invalid patch operation')
+        else:
+            raise ValueError('Invalid patch operation')
+        written += len(data)
+        if written > MAX_BYTES:
+            raise ValueError('Patch output overflow')
+        out.write(data)
+    return out.getvalue()
+
+
+def apply_operations(source, recipe):
+    """Replay `ops` and return the bytes; the caller compares digests (`apply` compares for you)."""
+    return stream_ops(source, recipe['ops'])
 
 
 def apply(source, recipe):
@@ -293,13 +374,14 @@ def save(path, recipe):
 
 if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('command', choices=['create', 'apply', 'create-runtime'])
+    parser.add_argument('command', choices=['create', 'apply', 'create-runtime', 'repin', 'append-copy', 'inspect'])
     parser.add_argument('--source', type=Path, required=True)
     parser.add_argument('--target', type=Path)
     parser.add_argument('--patch', type=Path)
+    parser.add_argument('--plan', type=Path, help='repin: a JSON {sourceSha256, plan:[{from,data}|{append,data}]}')
     parser.add_argument('--output', type=Path, required=True)
     args = parser.parse_args()
-    if args.output.exists():
+    if args.output.exists() and args.command != 'inspect':
         parser.error('Output already exists')
     source = args.source.read_bytes()
     if args.command == 'create':
@@ -317,6 +399,57 @@ if __name__ == '__main__':
         if any(i1 == i2 for i1, i2, _ in edits):
             raise ValueError('create-runtime edits must replace original bytes')
         save(args.output, create_runtime(source, edits, appended))
+    elif args.command == 'repin':
+        if not args.plan:
+            parser.error('repin requires --plan')
+        document = json.loads(args.plan.read_text())
+        if document.get('schema') != SCHEMA:
+            raise ValueError('Unsupported patch schema')
+        recipe, target = from_plan(source, document['plan'])
+        save(args.output, recipe)
+        sys.stdout.write(json.dumps({'targetSha256': recipe['targetSha256'], 'targetBytes': recipe['targetBytes'],
+                                     'replacements': len(recipe['replacements']), 'ops': len(recipe['ops'])}))
+    elif args.command == 'append-copy':
+        # The append-only encoder used before runtime recipes: the whole original by COPY, then the
+        # tail - whatever the tail shares with the original is COPYed again (indices run modulo the
+        # original's length, as the reader has always accepted).
+        if not args.target:
+            parser.error('append-copy requires --target')
+        tail = args.target.read_bytes()
+        if not tail:
+            raise ValueError('append-copy needs the appended tail, not the whole file')
+        ops, cursor, WIDTH = [['copy', 0, len(source)]], 0, 64
+        index = {}
+        for offset in range(0, len(source) - WIDTH + 1):
+            index.setdefault(source[offset:offset + WIDTH], []).append(offset)
+        while cursor < len(tail):
+            window = tail[cursor:cursor + WIDTH]
+            match, length = None, 0
+            for offset in index.get(window, []):
+                limit = min(len(source) - offset, len(tail) - cursor)
+                run = 0
+                while run + 4096 <= limit and source[offset + run:offset + run + 4096] == tail[cursor + run:cursor + run + 4096]:
+                    run += 4096
+                while run < limit and source[offset + run] == tail[cursor + run]:
+                    run += 1
+                if run > length:
+                    match, length = offset, run
+            if match is None or length < WIDTH:
+                ops.append(['add', base64.b64encode(tail[cursor:]).decode('ascii')])
+                break
+            ops.append(['copy', match, length])
+            cursor += length
+        recipe = dict(schema=SCHEMA, sourceSha256=digest(source), ops=ops)
+        if apply_operations(source, recipe) != source + tail:
+            raise AssertionError('append-copy failed round-trip')
+        recipe.update(targetSha256=digest(source + tail), sourceBytes=len(source), targetBytes=len(source + tail))
+        save(args.output, recipe)
+    elif args.command == 'inspect':
+        if not args.patch:
+            parser.error('inspect requires --patch')
+        recipe = load(args.patch)
+        sys.stdout.write(json.dumps({'targetSha256': recipe['targetSha256'], 'targetBytes': recipe['targetBytes'],
+                                     'replacements': len(recipe.get('replacements', [])), 'ops': len(recipe['ops'])}))
     else:
         if not args.patch:
             parser.error('apply requires --patch')
