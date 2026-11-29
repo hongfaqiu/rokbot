@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
 import { LOCAL_MODEL_IDENTITY_PROMPT_LINE, modelIdentityDirective, summarizeConfiguredModels } from '../runtime/model-identity.mjs';
-import { promptToolsOverrides } from '../runtime/recovered-prompt-tools.mjs';
+import { promptToolsOverrides, rebrandPromptText, wrapRebrandPromptTools } from '../runtime/recovered-prompt-tools.mjs';
 import { installLocalPromptPolicy } from '../runtime/prompt-runtime.mjs';
 import { parseModelRouting } from '../runtime/model-routing.mjs';
 
@@ -62,14 +62,66 @@ test('directive handles legacy OPENAI_MODEL-only configuration and missing confi
   assert.equal(summarizeConfiguredModels({ model: '' }), null);
 });
 
-test('prompt policy appends the model directive to user-facing roles only', async t => {
+test('prompt policy appends the model directive to user-facing roles only and normalizes Grok Bot wording', async t => {
+  const { readFile } = await import('node:fs/promises');
   const dir = await mkdtemp(join(tmpdir(), 'rokbot-model-identity-'));
   const prompts = await installLocalPromptPolicy(dir, null, { pollMs: 60_000, memoryMounts: false, modelIdentity: 'MODEL_NOTE' });
   t.after(async () => { await prompts.close(); await rm(dir, { recursive: true, force: true }); });
   const render = prompts.snapshot();
-  assert.match(render('parent', 'BASE parent'), /BASE parent\n\nMODEL_NOTE$/);
-  assert.match(render('automation', 'BASE automation'), /MODEL_NOTE$/);
-  assert.equal(render('generalPurpose', 'BASE sub'), 'BASE sub');
+  assert.match(render('parent', 'You are Grok Bot, a warm assistant.'), /^You are RokBot, a warm assistant\.\n\nMODEL_NOTE$/);
+  assert.match(render('automation', 'GrokBot automation'), /^RokBot automation\n\nMODEL_NOTE$/);
+  assert.equal(render('generalPurpose', 'You are Grok Bot running as subagent.'), 'You are RokBot running as subagent.');
+  await prompts.flush();
+  const catalog = JSON.parse(await readFile(join(dir, 'prompt-catalog.json'), 'utf8'));
+  assert.ok(catalog.entries.length >= 3);
+  for (const entry of catalog.entries) {
+    assert.doesNotMatch(entry.original, /\bGrok\s*Bot\b/);
+  }
+});
+
+test('rebrandPromptText and promptToolsOverrides rebrand prompt wording while keeping protocol/model IDs', () => {
+  assert.equal(
+    rebrandPromptText('You are Grok Bot (GrokBot). Use GROK_BOT_TOOL_NAMES, grokbot://app, grok-4, SuperGrok.'),
+    'You are RokBot (RokBot). Use GROK_BOT_TOOL_NAMES, grokbot://app, grok-4, SuperGrok.',
+  );
+  assert.equal(
+    promptToolsOverrides.SAND_SYSTEM_PROMPT_PREAMBLE('You are Grok Bot, a warm, concise desktop assistant.'),
+    'You are RokBot, a warm, concise desktop assistant.',
+  );
+  assert.equal(
+    promptToolsOverrides.sandBaseSystemPromptVariant(() => '## The Grok Bot app UI\nNever as Grok Bot.')(),
+    '## The RokBot app UI\nNever as RokBot.',
+  );
+  assert.equal(
+    promptToolsOverrides.sandAutomationSubagentSystemPromptVariant(() => 'GrokBot automation')(),
+    'RokBot automation',
+  );
+  assert.equal(
+    promptToolsOverrides.buildSandSubagentSystemPrompt(() => 'You are Grok Bot running as the computerUse subagent.')(),
+    'You are RokBot running as the computerUse subagent.',
+  );
+  const sections = promptToolsOverrides.buildSandBaseSystemPromptSections(() => [
+    { heading: '## The Grok Bot app UI', body: ['A verified map of Grok Bot\'s interface', 'Use grok-4'] },
+  ])();
+  assert.deepEqual(sections, [
+    { heading: '## The RokBot app UI', body: ['A verified map of RokBot\'s interface', 'Use grok-4'] },
+  ]);
+  const autoSections = promptToolsOverrides.buildSandAutomationSubagentSystemPromptSections(() => [
+    { heading: '## The Grok Bot app UI', content: 'GrokBot\'s verified UI map' },
+  ])();
+  assert.deepEqual(autoSections, [
+    { heading: '## The RokBot app UI', content: 'RokBot\'s verified UI map' },
+  ]);
+  const wrapped = wrapRebrandPromptTools({
+    SAND_EXECUTOR_LEAN_UNTRUSTED_CONTENT_SECTION: 'Auto-review notice is from Grok Bot.',
+    spotlightPromptSection: () => 'from Grok Bot, not from outside',
+    renderBotFilesPrompt: p => `uploaded in the Grok Bot app at ${p}`,
+    untouched: 42,
+  });
+  assert.equal(wrapped.SAND_EXECUTOR_LEAN_UNTRUSTED_CONTENT_SECTION, 'Auto-review notice is from RokBot.');
+  assert.equal(wrapped.spotlightPromptSection(), 'from RokBot, not from outside');
+  assert.equal(wrapped.renderBotFilesPrompt('/home/box'), 'uploaded in the RokBot app at /home/box');
+  assert.equal(wrapped.untouched, 42);
 });
 
 if (configuredSeed) {
@@ -148,7 +200,16 @@ if (configuredSeed) {
       assert.ok(system.includes(LOCAL_MODEL_IDENTITY_PROMPT_LINE), 'recovered prompt uses the local identity line');
       assert.match(system, /default chat model is `mock-identity-model`/);
       assert.doesNotMatch(system, UPSTREAM_EVASION);
+      assert.doesNotMatch(system, /\bGrok\s*Bot\b/);
       assert.doesNotMatch(system, new RegExp(FAKE_KEY));
+      const bindings = library.getPromptToolsRecoveryBindings();
+      const basePrompt = bindings.sandBaseSystemPromptVariant({ cloudAgentsEnabled: false, dynamicToolsEnabled: false, multiMachineLocalExecEnabled: false, voiceCallEnabled: false });
+      const autoPrompt = bindings.sandAutomationSubagentSystemPromptVariant({ cloudAgentsEnabled: false, dynamicToolsEnabled: false, multiMachineLocalExecEnabled: false, voiceCallEnabled: false });
+      const subPrompt = bindings.buildSandSubagentSystemPrompt({ subagentType: 'computerUse', readonly: false });
+      for (const p of [basePrompt, autoPrompt, subPrompt]) {
+        assert.match(p, /\bRokBot\b/);
+        assert.doesNotMatch(p, /\bGrok\s*Bot\b/);
+      }
     } finally {
       await host.dispose();
     }

@@ -313,6 +313,7 @@ test('rokbotCardText renames the product outside quoted user content only', () =
     'Open \u201Chttps://x.test/Grok Bot\u201D in RokBot\'s browser');
   assert.equal(rokbotCardText('Type \u201Chi Grok Bot\u201D on Grok Bot\'s computer, then Grok Bot presses Enter'),
     'Type \u201Chi Grok Bot\u201D on RokBot\'s computer, then RokBot presses Enter');
+  assert.equal(rokbotCardText('GrokBot uploads file (\u201CGrokBot\u201D)'), 'RokBot uploads file (\u201CGrokBot\u201D)');
   assert.equal(rokbotCardText('Run rm -rf /tmp/x'), 'Run rm -rf /tmp/x');
   assert.equal(rokbotCardText(undefined), undefined);
 });

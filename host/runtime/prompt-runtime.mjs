@@ -1,6 +1,7 @@
 import { join } from 'node:path';
 import { readJson, writePrivate } from '../server/storage.mjs';
 import { promptDigest, promptId, promptRoles, validatePrompt } from '../server/prompt-settings.mjs';
+import { rebrandPromptText } from './recovered-prompt-tools.mjs';
 
 function memoryAccessDirective(memoryRoot) {
   const root = memoryRoot.replace(/\/+$/, '') || '/';
@@ -31,13 +32,14 @@ export async function installLocalPromptPolicy(directory, library, {
   };
   function observe(role, original, observed = true) {
     if (!promptRoles.includes(role) || typeof original !== 'string') return null;
-    try { validatePrompt(original); } catch { return null; }
-    const id = promptId(role, original), old = catalog.entries.find(item => item.id === id);
+    const normalized = rebrandPromptText(original);
+    try { validatePrompt(normalized); } catch { return null; }
+    const id = promptId(role, normalized), old = catalog.entries.find(item => item.id === id);
     if (old) {
       if (observed && !old.observed) { old.observed = true; old.observedAt = Date.now(); void flush(); }
       return id;
     }
-    catalog.entries.push({ id, role, original, digest: promptDigest(original), observedAt: Date.now(), observed,
+    catalog.entries.push({ id, role, original: normalized, digest: promptDigest(normalized), observedAt: Date.now(), observed,
       source: `${revision} · system-prompt-assembly` });
     catalog.entries = catalog.entries.slice(-100); void flush(); return id;
   }
@@ -69,11 +71,12 @@ export async function installLocalPromptPolicy(directory, library, {
         void flush();
       }
       const render = (role, original) => {
-        id = observe(role, original); if (!id) return original;
+        const normalized = rebrandPromptText(original);
+        id = observe(role, normalized); if (!id) return normalized;
         const selected = frozen[id]?.revisions?.at(-1)?.content;
-        let rendered = original;
+        let rendered = normalized;
         if (selected !== undefined) {
-          try { rendered = validatePrompt(selected); } catch { rendered = original; }
+          try { rendered = validatePrompt(selected); } catch { rendered = normalized; }
         }
         const directives = [];
         if (typeof modelIdentity === 'string' && modelIdentity && (role === 'parent' || role === 'automation')) directives.push(modelIdentity);

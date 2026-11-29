@@ -243,8 +243,8 @@ const CARD_FIELDS = ['surface', 'summary', 'summaryCopy', 'reason', 'command', '
 const CARD_TEXT_FIELDS = ['summary', 'reason', 'cardReason', 'actionDescription', 'cautionNote', 'blockedEffect'];
 const QUOTED = /(\u201C[^\u201D]*\u201D)/;
 export function rokbotCardText(text) {
-  if (typeof text !== 'string' || !text.includes('Grok Bot')) return text;
-  return text.split(QUOTED).map((part, i) => (i % 2 ? part : part.replace(/\bGrok Bot\b/g, 'RokBot'))).join('');
+  if (typeof text !== 'string' || !/\bGrok\s*Bot\b/.test(text)) return text;
+  return text.split(QUOTED).map((part, i) => (i % 2 ? part : part.replace(/\bGrok\s*Bot\b/g, 'RokBot'))).join('');
 }
 
 function cardApprovalOf(request, requestId, now, ttlMs) {
