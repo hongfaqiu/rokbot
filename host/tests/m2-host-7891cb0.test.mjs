@@ -50,15 +50,15 @@ function closeHttp(server) {
   return new Promise((resolveClose) => server.close(() => resolveClose()));
 }
 
-test('2bb5e41 manifest, recipes, runtime shims, and deploy error status are aligned', async () => {
+test('7891cb0 manifest, recipes, runtime shims, and deploy error status are aligned', async () => {
   const manifest = JSON.parse(await readFile(join(HOST_DIR, 'recipes/host/manifest.json'), 'utf8'));
-  assert.equal(manifest.archive.version, '2bb5e41');
-  assert.equal(manifest.archive.sha256, '1eb09683c89120cbef062fc20c1b15f1fd297ba2bf8900622679a6b703b7cece');
-  assert.equal(manifest.sourceSha256['host-main.cjs'], 'ce36175a247174eb490d1af673d7216127015159e1e8b43b3c2beae5455ad3ba');
-  assert.equal(manifest.sourceSha256['agent-isolation/agent-store-worker.cjs'], 'd6125a21731cd6f53fa21ce25cc72057fff05b07f605558d6db4da141fed5314');
-  assert.equal(manifest.sourceSha256['sand-eval-runner.cjs'], '9ad8e77180a40531f55a98d890e650e8bf9bd9e2053e5dd49c82c8e3b89f12f2');
-  assert.equal(manifest.box.localTag, 'rokbot-box-input:2bb5e41');
-  assert.equal(manifest.box.manifestDigest, 'sha256:9496581b9a2b5b4e7cefa4dc25ab28d274d2cafb045d07ad4a17b88f02308813');
+  assert.equal(manifest.archive.version, '7891cb0');
+  assert.equal(manifest.archive.sha256, 'c7a582dadd457da76deba63e39fe8f63529cb28faa6cbdc241ed2733f6fae78a');
+  assert.equal(manifest.sourceSha256['host-main.cjs'], 'd742e0789309e9cf63d06f77d066f1b1751c9c816d4b02f18f32b5557f8cd90d');
+  assert.equal(manifest.sourceSha256['agent-isolation/agent-store-worker.cjs'], '24f2ae76ab704264786632f250a826759c733e9c02d067a31cbd31dfe1623093');
+  assert.equal(manifest.sourceSha256['sand-eval-runner.cjs'], '5fe310993744a8c36fc15040913e7c88e593d47149599fae904d8c2bb0aa73e9');
+  assert.equal(manifest.box.localTag, 'rokbot-box-input:7891cb0');
+  assert.equal(manifest.box.manifestDigest, 'sha256:6019a43f534e19032b9ad813aae33498fc29ecb11b78b64fe31c4ae82d35c793');
 
   const recipeFiles = (await readdir(join(HOST_DIR, 'recipes/host'))).filter(f => f.endsWith('.gbp.gz')).sort();
   const manifestPatches = manifest.files.map(f => f.patch).sort();
@@ -88,8 +88,8 @@ test('HostSupervisor error status includes both error and message per Interface 
   assert.equal(saved.error, 'model reload failed');
 });
 
-test('createExtensionStarter wires all 2bb5e41 extension boundaries cleanly', async t => {
-  const dataDir = await mkdtemp(join(tmpdir(), 'rokbot-ext-2bb5e41-'));
+test('createExtensionStarter wires all 7891cb0 extension boundaries cleanly', async t => {
+  const dataDir = await mkdtemp(join(tmpdir(), 'rokbot-ext-7891cb0-'));
   t.after(() => rm(dataDir, { recursive: true, force: true }));
   const prevDataDir = process.env.ROKBOT_DATA_DIR;
   process.env.ROKBOT_DATA_DIR = dataDir;
@@ -415,8 +415,8 @@ const configuredSeed = process.env.ROKBOT_TEST_HOST_SEED || process.env.PROKBOT_
 const configuredArchive = process.env.ROKBOT_TEST_HOST_ARCHIVE || process.env.PROKBOT_TEST_HOST_ARCHIVE;
 
 if (configuredSeed || configuredArchive) {
-  test('real 2bb5e41 seed boots all 49 extensions, runs SandAgentRunner + SendPipeline, and passes all contracts', async t => {
-    const stateDir = await mkdtemp(join(tmpdir(), 'rokbot-2bb5e41-state-'));
+  test('real 7891cb0 seed boots all 49 extensions, runs SandAgentRunner + SendPipeline, and passes all contracts', async t => {
+    const stateDir = await mkdtemp(join(tmpdir(), 'rokbot-7891cb0-state-'));
     t.after(() => rm(stateDir, { recursive: true, force: true }));
     // The recovered clocks and Host timers are unref()d; keep this process alive while the Host boots and runs.
     const keepAlive = setInterval(() => {}, 1000);
@@ -560,8 +560,8 @@ if (configuredSeed || configuredArchive) {
           return;
         }
 
-        if (!hasToolResult && lastUserText.includes('Hello 2bb5e41')) {
-          const toolArgs = JSON.stringify({ type: 'text', content: 'OK from 2bb5e41' });
+        if (!hasToolResult && lastUserText.includes('Hello 7891cb0')) {
+          const toolArgs = JSON.stringify({ type: 'text', content: 'OK from 7891cb0' });
           res.write(`data: ${JSON.stringify({
             id: 'chatcmpl-1',
             object: 'chat.completion.chunk',
@@ -661,7 +661,7 @@ if (configuredSeed || configuredArchive) {
         { id: 'p-img', name: 'MockImg', adapter: 'openai-images', baseUrl: mockOpenAiBase, enabled: true, apiKey: 'test-img-key' },
       ],
       models: [
-        { id: 'test-img-1', providerId: 'p-img', model: 'dall-e-3', kind: 'image', enabled: true, name: 'Test Img', description: 'Image model for 2bb5e41 verification', parameters: {} },
+        { id: 'test-img-1', providerId: 'p-img', model: 'dall-e-3', kind: 'image', enabled: true, name: 'Test Img', description: 'Image model for 7891cb0 verification', parameters: {} },
       ],
       defaults: { image: 'test-img-1', video: '', watchVideo: '', videoReview: '' },
     }, null, 2));
@@ -732,7 +732,7 @@ if (configuredSeed || configuredArchive) {
       await api.openAgent({ id: agentId });
 
       // 2. Real SendPipeline.sendPrompt -> SandAgentRunner -> OpenAI SSE (SendToUser) -> transcript persistence & events
-      await api.sendPrompt({ agentId, prompt: 'Hello 2bb5e41', clientNonce: 'nonce-1' });
+      await api.sendPrompt({ agentId, prompt: 'Hello 7891cb0', clientNonce: 'nonce-1' });
       await host.transcript.runLifecycle.drainExclusiveRuns(agentId);
 
       assert.ok(openAiBodies.length >= 1, 'mock OpenAI should have received at least 1 request');
@@ -752,8 +752,8 @@ if (configuredSeed || configuredArchive) {
       assert.match(genImgDesc, /test-img-1/);
 
       const transcript = await api.getAgentTranscript({ id: agentId });
-      assert.equal(transcript.some(e => e.kind === 'message' && e.role === 'user' && e.content === 'Hello 2bb5e41'), true);
-      assert.equal(transcript.some(e => e.kind === 'send-message' && e.message?.content === 'OK from 2bb5e41'), true);
+      assert.equal(transcript.some(e => e.kind === 'message' && e.role === 'user' && e.content === 'Hello 7891cb0'), true);
+      assert.equal(transcript.some(e => e.kind === 'send-message' && e.message?.content === 'OK from 7891cb0'), true);
 
       const transcriptEvents = events.filter(e => e.channel === 'transcript');
       assert.equal(transcriptEvents.some(e => e.payload?.type === 'appended' && e.payload.entry?.role === 'user'), true);

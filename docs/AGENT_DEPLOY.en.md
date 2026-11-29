@@ -106,7 +106,7 @@ bash src/host/release/install-images.sh --local
 
 ### Path B: Custom Development or Offline Builds
 
-For custom development, edit the source and rebuild with `host/deploy.py up` or `update`. For offline machines, save the original `sand-host-bundle-2bb5e41.tgz` and `sand-box-2bb5e41` files in advance and pass `--host-archive` / `--box-archive` to skip the download; see [docs/AI-INSTALL.en.md](AI-INSTALL.en.md) and [host/README.en.md](../host/README.en.md).
+For custom development, edit the source and rebuild with `host/deploy.py up` or `update`. For offline machines, save the original `sand-host-bundle-7891cb0.tgz` and `sand-box-7891cb0` files in advance and pass `--host-archive` / `--box-archive` to skip the download; see [docs/AI-INSTALL.en.md](AI-INSTALL.en.md) and [host/README.en.md](../host/README.en.md).
 
 ---
 
@@ -133,7 +133,7 @@ Onboarding steps:
    ```
 2. Open `http://127.0.0.1:${PORT}/admin`, enter the setup key, and set the admin password.
 3. Generate a 6-character pairing code on the Devices page (or sign in with the admin password) from Android, iOS, macOS, Windows, or Web.
-4. Once paired, `GET /local/status` returns `initialized`, `needsModel`, `canConfigureModel`, `hostVersion` (`2bb5e41`), and `defaultMachineId`.
+4. Once paired, `GET /local/status` returns `initialized`, `needsModel`, `canConfigureModel`, `hostVersion` (`7891cb0`), and `defaultMachineId`.
 
 ---
 

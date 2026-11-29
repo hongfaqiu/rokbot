@@ -543,8 +543,8 @@ const configuredSeed = process.env.ROKBOT_TEST_HOST_SEED || process.env.PROKBOT_
 const configuredArchive = process.env.ROKBOT_TEST_HOST_ARCHIVE || process.env.PROKBOT_TEST_HOST_ARCHIVE;
 
 if (configuredSeed || configuredArchive) {
-  test('real 2bb5e41 Host boots with resilient content-search, serves searchMedia/searchConversation, and self-heals', async (t) => {
-    const stateDir = await mkdtemp(join(tmpdir(), 'rokbot-2bb5e41-search-'));
+  test('real 7891cb0 Host boots with resilient content-search, serves searchMedia/searchConversation, and self-heals', async (t) => {
+    const stateDir = await mkdtemp(join(tmpdir(), 'rokbot-7891cb0-search-'));
     t.after(() => rm(stateDir, { recursive: true, force: true }));
 
     let seedDir = configuredSeed;

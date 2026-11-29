@@ -14,11 +14,11 @@ This document describes how RokBot adapts the official Host and all five native 
 
 ---
 
-## 2. Host Server Adaptation (`host/`, baseline `2bb5e41`)
+## 2. Host Server Adaptation (`host/`, baseline `7891cb0`)
 
 Key paths: `host/recipes/host/`, `host/release/patch-host.py`, `host/runtime/`, `host/server/`, `host/deploy/`.
 
-1. **Verification & Unpack**: Verifies the SHA-256 of `sand-host-bundle-2bb5e41.tgz` and unpacks the upstream `sand-host`, `blob-worker`, and `sand-eval-library` modules.
+1. **Verification & Unpack**: Verifies the SHA-256 of `sand-host-bundle-7891cb0.tgz` and unpacks the upstream `sand-host`, `blob-worker`, and `sand-eval-library` modules.
 2. **Byte-Diff Recipes (290+ `.gbp.gz` patches)**:
    - `host/release/patch-host.py` verifies each source file's hash against `host/recipes/host/manifest.json` and applies the compressed byte diffs;
    - Redirects cloud auth, model calls, and telemetry to the local control plane (`host/server/`) and self-hosted runtime (`host/runtime/`);
@@ -29,7 +29,7 @@ Key paths: `host/recipes/host/`, `host/release/patch-host.py`, `host/runtime/`, 
    - **Non-Blocking MCP Startup**: `host/runtime/host-mcp.mjs` applies `box:1337` MCP registry config asynchronously with backoff (`2s → 30s`) so a cold box never blocks model hot-reload;
    - **In-App Model Config API**: `GET/PUT /local/model`, `POST /local/model/catalog`, and `POST /local/model/test` write `/data/model.env` and trigger hot-reload;
    - **4-Platform Auto-Update Server**: `host/server/updates.mjs` handles signed artifact uploads, ECDSA P-256 manifest signing, automatic Android `RBDELTA1` and desktop `RBD1` delta generation, and tokenized iOS OTA feeds.
-4. **Container Packaging**: `host/release/build-docker.py` and `Dockerfile.host` build multi-arch (`amd64`/`arm64`) `rokbot-host` images (with a resilient `15s` `HEALTHCHECK`) paired with `sand-box-2bb5e41`.
+4. **Container Packaging**: `host/release/build-docker.py` and `Dockerfile.host` build multi-arch (`amd64`/`arm64`) `rokbot-host` images (with a resilient `15s` `HEALTHCHECK`) paired with `sand-box-7891cb0`.
 
 ---
 
@@ -43,7 +43,7 @@ Key paths: `android/release/patch-android.mjs`, `android/patchers/`, `android/re
    - Sorts `AndroidManifest.xml` attributes by resource ID for strict Android 14/15/16 parser compatibility.
 3. **Hermes Bytecode Patching**:
    - Applies deterministic patches to the React Native Hermes bundle (`index.android.bundle`) to route traffic to the local proxy;
-   - Injects stable `clientDeviceId` reporting for device deduplication and aligns with the `2bb5e41` Host protocol and `needsModel` onboarding state.
+   - Injects stable `clientDeviceId` reporting for device deduplication and aligns with the `7891cb0` Host protocol and `needsModel` onboarding state.
 4. **Native Companion DEX Injection (`dev.rokbot.nativeapp`)**:
    - Compiles `android/companion/` into `classes2.dex` and merges it into the APK (Multidex), providing:
      - `PairingActivity`: native pairing screen (6-char code, admin password, LAN Host discovery);

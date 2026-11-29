@@ -382,8 +382,8 @@ const configuredSeed = process.env.ROKBOT_TEST_HOST_SEED || process.env.PROKBOT_
 const configuredArchive = process.env.ROKBOT_TEST_HOST_ARCHIVE || process.env.PROKBOT_TEST_HOST_ARCHIVE;
 
 if (configuredSeed || configuredArchive) {
-  test('real 2bb5e41 SandAgentRunner delivers base64 images to LLM HTTP request for both image+text and image-only turns', async t => {
-    const rawStateDir = await mkdtemp(join(tmpdir(), 'rokbot-2bb5e41-img-'));
+  test('real 7891cb0 SandAgentRunner delivers base64 images to LLM HTTP request for both image+text and image-only turns', async t => {
+    const rawStateDir = await mkdtemp(join(tmpdir(), 'rokbot-7891cb0-img-'));
     t.after(() => rm(rawStateDir, { recursive: true, force: true }));
     const stateDir = await realpath(rawStateDir);
 

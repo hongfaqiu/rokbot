@@ -461,7 +461,7 @@ test('canvases written before visibility existed are private after the upgrade',
 const configuredSeed = process.env.ROKBOT_TEST_HOST_SEED;
 const configuredArchive = process.env.ROKBOT_TEST_HOST_ARCHIVE;
 if (configuredSeed || configuredArchive) {
-  test('real 2bb5e41 host offers the local canvas tools and the model can create and update a canvas', async (t) => {
+  test('real 7891cb0 host offers the local canvas tools and the model can create and update a canvas', async (t) => {
     const { runHostCanvasScenario } = await import('./local-canvas-host-fixture.mjs');
     const result = await runHostCanvasScenario(t, { seed: configuredSeed, archive: configuredArchive, source: SAMPLE_CANVAS });
     for (const name of LOCAL_CANVAS_TOOL_NAMES) assert.ok(result.offered.includes(name), `expected ${name} to be offered; got ${result.offered.join(', ')}`);

@@ -351,8 +351,8 @@ test('proxyHttp defaults to 120s upstream headers timeout and enforces custom he
   }
 });
 
-test('wrapOpenConversationBlobDb works with real 2bb5e41 binding shape and pending-recovery files', async () => {
-  const dir = realpathSync(await mkdtemp(join(tmpdir(), 'rokbot-blob-2bb5e41-unit-')));
+test('wrapOpenConversationBlobDb works with real 7891cb0 binding shape and pending-recovery files', async () => {
+  const dir = realpathSync(await mkdtemp(join(tmpdir(), 'rokbot-blob-7891cb0-unit-')));
   let handle = null;
   try {
     const dbPath = join(dir, 'conversation-blobs.db');
@@ -366,7 +366,7 @@ test('wrapOpenConversationBlobDb works with real 2bb5e41 binding shape and pendi
       calls.original += 1;
       return { kind: 'original', path: opts.dbPath };
     };
-    const bindings2bb5e41 = {
+    const bindings7891cb0 = {
       refuseSandDataDatabaseLinksSync: path => {
         calls.refuse += 1;
         assert.equal(path, dbPath);
@@ -382,7 +382,7 @@ test('wrapOpenConversationBlobDb works with real 2bb5e41 binding shape and pendi
       },
     };
 
-    const fastOpen = wrapOpenConversationBlobDb(originalOpen, bindings2bb5e41, {
+    const fastOpen = wrapOpenConversationBlobDb(originalOpen, bindings7891cb0, {
       maxQuickCheckBytes: 1024,
       backgroundDelayMs: 0,
     });
@@ -420,7 +420,7 @@ test('wrapOpenConversationBlobDb works with real 2bb5e41 binding shape and pendi
     });
     assert.equal(emptyBindingsOpen({ dbPath, busyTimeoutMs: 5000 }).kind, 'original');
 
-    const throwingReaddirOpen = wrapOpenConversationBlobDb(originalOpen, bindings2bb5e41, {
+    const throwingReaddirOpen = wrapOpenConversationBlobDb(originalOpen, bindings7891cb0, {
       maxQuickCheckBytes: 1024,
       backgroundDelayMs: 0,
       readdir: () => { throw new Error('EACCES'); },
@@ -435,7 +435,7 @@ test('wrapOpenConversationBlobDb works with real 2bb5e41 binding shape and pendi
 const realSeedDir = process.env.ROKBOT_TEST_HOST_SEED || '/tmp/rokbot-seed/seed';
 
 test(
-  'startRecoveredBlobWorker fast-opens large conversation-blobs.db against real 2bb5e41 seed',
+  'startRecoveredBlobWorker fast-opens large conversation-blobs.db against real 7891cb0 seed',
   { skip: !existsSync(join(realSeedDir, 'blob-worker-library.cjs')) },
   async () => {
     const dir = realpathSync(await mkdtemp(join(tmpdir(), 'rokbot-blob-real-seed-')));

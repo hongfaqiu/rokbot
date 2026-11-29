@@ -295,8 +295,8 @@ const configuredSeed = process.env.ROKBOT_TEST_HOST_SEED || process.env.PROKBOT_
 const configuredArchive = process.env.ROKBOT_TEST_HOST_ARCHIVE || process.env.PROKBOT_TEST_HOST_ARCHIVE;
 
 if (configuredSeed || configuredArchive) {
-  test('real 2bb5e41 SandAgentRunner routes Shell(machineId) to target Mac and Shell() to sandbox remoteBox', async (t) => {
-    const stateDir = await mkdtemp(join(tmpdir(), 'rokbot-2bb5e41-routing-'));
+  test('real 7891cb0 SandAgentRunner routes Shell(machineId) to target Mac and Shell() to sandbox remoteBox', async (t) => {
+    const stateDir = await mkdtemp(join(tmpdir(), 'rokbot-7891cb0-routing-'));
     t.after(() => rm(stateDir, { recursive: true, force: true }));
 
     let seedDir = configuredSeed;

@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 
 import { withLocalGroups, installLocalGroups } from '../runtime/local-groups.mjs';
 
-// Unit checks run everywhere. The real-seed end-to-end checks need the materialized 2bb5e41 seed:
+// Unit checks run everywhere. The real-seed end-to-end checks need the materialized 7891cb0 seed:
 //   ROKBOT_TEST_HOST_SEED=/tmp/rokbot-seed/seed node --test host/tests/local-group-chat-e2e.test.mjs
 const configuredSeed = process.env.ROKBOT_TEST_HOST_SEED || process.env.PROKBOT_TEST_HOST_SEED;
 
@@ -101,7 +101,7 @@ async function realHostHarness(t) {
   const { loadRecoveredHostCore } = await import('../runtime/recovered-host-core.mjs');
   const HOST_DIR = resolve(import.meta.dirname, '..');
 
-  const stateDir = await realpath(await mkdtemp(join(tmpdir(), 'rokbot-2bb5e41-group-')));
+  const stateDir = await realpath(await mkdtemp(join(tmpdir(), 'rokbot-7891cb0-group-')));
   t.after(() => rm(stateDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }));
   const workSeed = join(stateDir, 'seed');
   await cp(configuredSeed, workSeed, { recursive: true });
@@ -293,7 +293,7 @@ async function startGateway(t, library, host) {
 }
 
 if (configuredSeed) {
-  test('real 2bb5e41 Host creates a named local group over its gateway, edits members, and keeps it across a restart', async (t) => {
+  test('real 7891cb0 Host creates a named local group over its gateway, edits members, and keeps it across a restart', async (t) => {
     const h = await realHostHarness(t);
     let groupId, alpha, beta, gamma;
     const first = await h.startHost();
@@ -354,7 +354,7 @@ if (configuredSeed) {
     }
   });
 
-  test('real 2bb5e41 Host: one message in a local group gets a reply from each member Bot, authored by it, in member order; a member that passes posts nothing', async (t) => {
+  test('real 7891cb0 Host: one message in a local group gets a reply from each member Bot, authored by it, in member order; a member that passes posts nothing', async (t) => {
     const h = await realHostHarness(t);
     const host = await h.startHost();
     try {
@@ -400,7 +400,7 @@ if (configuredSeed) {
     }
   });
 
-  test('real 2bb5e41 Host: an approval card raised by a member in a group goes to that member\'s 1:1 chat; the group only shows a notice and cannot approve', async (t) => {
+  test('real 7891cb0 Host: an approval card raised by a member in a group goes to that member\'s 1:1 chat; the group only shows a notice and cannot approve', async (t) => {
     if (!await treeSitterAvailable()) return t.skip('tree-sitter natives not on NODE_PATH (shell review needs them)');
     const { mkdir, writeFile } = await import('node:fs/promises');
     const { existsSync } = await import('node:fs');

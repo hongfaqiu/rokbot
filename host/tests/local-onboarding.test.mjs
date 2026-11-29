@@ -433,8 +433,8 @@ test('unit 5c: interruptAgentRun bridges to manager.interruptAgentRun and instal
 });
 
 // ---------------------------------------------------------------------------
-// Real 2bb5e41 Host E2E tests
-// Run with: ROKBOT_TEST_HOST_SEED=/tmp/seed-2bb5e41/seed node --test host/tests/local-onboarding.test.mjs
+// Real 7891cb0 Host E2E tests
+// Run with: ROKBOT_TEST_HOST_SEED=/tmp/seed-7891cb0/seed node --test host/tests/local-onboarding.test.mjs
 // ---------------------------------------------------------------------------
 const configuredSeed = process.env.ROKBOT_TEST_HOST_SEED || process.env.PROKBOT_TEST_HOST_SEED;
 const configuredArchive = process.env.ROKBOT_TEST_HOST_ARCHIVE || process.env.PROKBOT_TEST_HOST_ARCHIVE;
@@ -605,7 +605,7 @@ const transcriptOf = async (api, agentId) => {
 };
 
 if (configuredSeed || configuredArchive) {
-  test('e2e 1 & 2 & 3: real 2bb5e41 host runs onboarding once via SendToUser, kickstartAgent is idempotent, and suppression flags skip it', async (t) => {
+  test('e2e 1 & 2 & 3: real 7891cb0 host runs onboarding once via SendToUser, kickstartAgent is idempotent, and suppression flags skip it', async (t) => {
     const onboardingGate = deferred();
     const { host, api, requests } = await bootRealHost(t, async (_req, res, body) => {
       const hasSendToolResult = (body.messages ?? []).some((m) => m.role === 'tool');
@@ -650,7 +650,7 @@ if (configuredSeed || configuredArchive) {
     assert.equal((await transcriptOf(api, skipped.agent.id)).length, 0);
   });
 
-  test('e2e 4: real 2bb5e41 host delivers plain-text-only onboarding response as send-message', async (t) => {
+  test('e2e 4: real 7891cb0 host delivers plain-text-only onboarding response as send-message', async (t) => {
     const { host, api } = await bootRealHost(t, async (_req, res) => {
       sseSay(res, '你好！我是刚创建的助手，请问今天想先聊些什么？');
     });
@@ -671,7 +671,7 @@ if (configuredSeed || configuredArchive) {
     assert.equal(summary.isRunning, false);
   });
 
-  test('e2e 5: real 2bb5e41 host resets isRunning on model error and aborts cleanly when user sends a prompt first', async (t) => {
+  test('e2e 5: real 7891cb0 host resets isRunning on model error and aborts cleanly when user sends a prompt first', async (t) => {
     let failOnboarding = true;
     const holdOnboarding = deferred();
     const { host, api, requests } = await bootRealHost(t, async (req, res, body) => {

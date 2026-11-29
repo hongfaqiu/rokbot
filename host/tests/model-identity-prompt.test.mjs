@@ -73,7 +73,7 @@ test('prompt policy appends the model directive to user-facing roles only', asyn
 });
 
 if (configuredSeed) {
-  test('real 2bb5e41 Host system prompt carries the honest identity line and configured model', async t => {
+  test('real 7891cb0 Host system prompt carries the honest identity line and configured model', async t => {
     const { createServer } = await import('node:http');
     const { createRequire } = await import('node:module');
     const { cp, realpath, writeFile } = await import('node:fs/promises');
@@ -83,7 +83,7 @@ if (configuredSeed) {
     const { loadRecoveredHostCore } = await import('../runtime/recovered-host-core.mjs');
     const HOST_DIR = resolve(import.meta.dirname, '..');
 
-    const stateDir = await realpath(await mkdtemp(join(tmpdir(), 'rokbot-2bb5e41-identity-')));
+    const stateDir = await realpath(await mkdtemp(join(tmpdir(), 'rokbot-7891cb0-identity-')));
     t.after(() => rm(stateDir, { recursive: true, force: true }));
     const workSeed = join(stateDir, 'seed');
     await cp(configuredSeed, workSeed, { recursive: true });

@@ -25,7 +25,7 @@ function fakeAttachments() {
   const calls = { ingest: [], upload: [] };
   return {
     calls,
-    // Same signature as the 2bb5e41 attachments extension: (agentDir, sourcePath).
+    // Same signature as the 7891cb0 attachments extension: (agentDir, sourcePath).
     ingest: async (agentDir, sourcePath) => {
       calls.ingest.push([agentDir, sourcePath]);
       if (typeof sourcePath !== 'string' || sourcePath.trim().length === 0) throw new Error('Attachment file path is empty.');
@@ -122,7 +122,7 @@ test('runner ingestAttachment says a slow box copy timed out instead of calling 
 const configuredSeed = process.env.ROKBOT_TEST_HOST_SEED || process.env.PROKBOT_TEST_HOST_SEED;
 
 if (configuredSeed) {
-  test('real 2bb5e41 Host saves SendToUser file:// box images and attachments as agent attachments', async t => {
+  test('real 7891cb0 Host saves SendToUser file:// box images and attachments as agent attachments', async t => {
     const { createServer } = await import('node:http');
     const { createRequire } = await import('node:module');
     const { cp, mkdir, mkdtemp, readFile, realpath, rm, writeFile } = await import('node:fs/promises');
@@ -134,7 +134,7 @@ if (configuredSeed) {
     const { loadRecoveredHostCore } = await import('../runtime/recovered-host-core.mjs');
     const HOST_DIR = resolve(import.meta.dirname, '..');
 
-    const stateDir = await realpath(await mkdtemp(join(tmpdir(), 'rokbot-2bb5e41-send-att-')));
+    const stateDir = await realpath(await mkdtemp(join(tmpdir(), 'rokbot-7891cb0-send-att-')));
     t.after(() => rm(stateDir, { recursive: true, force: true }));
     const workSeed = join(stateDir, 'seed');
     await cp(configuredSeed, workSeed, { recursive: true });

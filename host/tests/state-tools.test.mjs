@@ -462,7 +462,7 @@ function extractToolSurface(body) {
 }
 
 if (configuredSeed || configuredArchive) {
-  test('real 2bb5e41 host exposes all self-hosted state/admin/recall/effort tools, persists writes, and fires a scheduled routine end-to-end', async (t) => {
+  test('real 7891cb0 host exposes all self-hosted state/admin/recall/effort tools, persists writes, and fires a scheduled routine end-to-end', async (t) => {
     const stateDir = await mkdtemp(join(tmpdir(), 'rokbot-state-tools-e2e-'));
     t.after(() => rm(stateDir, { recursive: true, force: true }));
     const { workSeed, reliableDir } = await materializeSeed(stateDir);

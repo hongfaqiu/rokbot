@@ -14,11 +14,11 @@
 
 ---
 
-## 二、Host 服务端改造流程（`host/`，基线 `2bb5e41`）
+## 二、Host 服务端改造流程（`host/`，基线 `7891cb0`）
 
 核心目录：`host/recipes/host/`、`host/release/patch-host.py`、`host/runtime/`、`host/server/`、`host/deploy/`。
 
-1. **输入校验与解包**：校验本地 `sand-host-bundle-2bb5e41.tgz` 的 SHA-256，解压出上游 `sand-host` 运行时与 `blob-worker` / `sand-eval-library` 模块。
+1. **输入校验与解包**：校验本地 `sand-host-bundle-7891cb0.tgz` 的 SHA-256，解压出上游 `sand-host` 运行时与 `blob-worker` / `sand-eval-library` 模块。
 2. **字节差分补丁（290+ 项 `.gbp.gz`）**：
    - `host/release/patch-host.py` 按 `host/recipes/host/manifest.json` 逐文件校验原文件哈希并应用差分补丁；
    - 重定向云端认证、模型调用与遥测上报，屏蔽外联埋点；
@@ -29,7 +29,7 @@
    - **非阻塞 MCP 启动**：`host/runtime/host-mcp.mjs` 将 `box:1337` 的 MCP 扩展注册改为后台指数退避重试（`2s → 30s`），避免冷启动沙盒阻塞模型热重载；
    - **应用内模型配置 API**：`GET/PUT /local/model`、`POST /local/model/catalog`、`POST /local/model/test` 写入 `/data/model.env` 并触发热重载；
    - **四端增量更新服务端**：`host/server/updates.mjs` 负责大文件上传、ECDSA P-256 清单签名、自动生成 Android `RBDELTA1` / 桌面 `RBD1` 增量补丁以及 iOS 令牌化 OTA 端点。
-4. **容器封装**：`host/release/build-docker.py` 与 `Dockerfile.host` 构建多架构（`amd64`/`arm64`）`rokbot-host` 镜像（含 `15s` 抗高负载 `HEALTHCHECK`），搭配 `sand-box-2bb5e41` 运行。
+4. **容器封装**：`host/release/build-docker.py` 与 `Dockerfile.host` 构建多架构（`amd64`/`arm64`）`rokbot-host` 镜像（含 `15s` 抗高负载 `HEALTHCHECK`），搭配 `sand-box-7891cb0` 运行。
 
 ---
 
@@ -44,7 +44,7 @@
 3. **Hermes 字节码补丁**：
    - 对 React Native 的 Hermes 字节码（`index.android.bundle`）应用确定性补丁，替换内置服务域名/协议路由至本地控制面代理；
    - 注入稳定 `clientDeviceId` 上报逻辑，防止同一设备重复配对产生冗余记录；
-   - 适配 `2bb5e41` Host 的新接口字段与 `needsModel` 引导状态。
+   - 适配 `7891cb0` Host 的新接口字段与 `needsModel` 引导状态。
 4. **原生 Companion DEX 注入（`dev.rokbot.nativeapp`）**：
    - 编译 `android/companion/` 源码为 `classes2.dex` 合入 APK（Multidex），提供：
      - `PairingActivity`：原生配对连接页（支持 6 位配对码、管理员密码与局域网扫描）；

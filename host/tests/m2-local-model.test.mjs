@@ -194,7 +194,7 @@ test('GET /connect/status dual-mode & GET /local/status onboarding and revocatio
   const { dir, host, call } = await startHostFixture(t);
   const runtimeDir = join(dir, 'runtime');
   await mkdir(runtimeDir, { recursive: true });
-  await writeFile(join(runtimeDir, 'host-status.json'), JSON.stringify({ ready: true, revision: '2bb5e41-test' }));
+  await writeFile(join(runtimeDir, 'host-status.json'), JSON.stringify({ ready: true, revision: '7891cb0-test' }));
   process.env.ROKBOT_STATE_DIR = runtimeDir;
   process.env.GROKBOT_DEFAULT_MACHINE_ID = 'legacy-machine-99';
 
@@ -239,7 +239,7 @@ test('GET /connect/status dual-mode & GET /local/status onboarding and revocatio
   const localPwdJson = await localPwd.json();
   assert.equal(localPwdJson.canConfigureModel, true);
   assert.equal(localPwdJson.pairedWith, 'password');
-  assert.equal(localPwdJson.hostVersion, '2bb5e41-test');
+  assert.equal(localPwdJson.hostVersion, '7891cb0-test');
   assert.equal(localPwdJson.defaultMachineId, 'legacy-machine-99');
   assert.equal(localPwdJson.needsModel, true);
   assert.equal(localPwdJson.reload.status, 'none');

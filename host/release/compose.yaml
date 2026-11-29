@@ -44,8 +44,8 @@ services:
       driver: json-file
       options: { max-size: "10m", max-file: "3" }
   box:
-    # Source mode uses the locally prepared rokbot-box-input:2bb5e41 image. Set ROKBOT_BOX_IMAGE only to point at your own box image instead.
-    image: ${ROKBOT_BOX_IMAGE:-${GROKBOT_BOX_IMAGE:-rokbot-box-input:2bb5e41}}
+    # Source mode uses the locally prepared rokbot-box-input:7891cb0 image. Set ROKBOT_BOX_IMAGE only to point at your own box image instead.
+    image: ${ROKBOT_BOX_IMAGE:-${GROKBOT_BOX_IMAGE:-rokbot-box-input:7891cb0}}
     platform: linux/amd64
     restart: unless-stopped
     shm_size: ${ROKBOT_BOX_SHM_SIZE:-${GROKBOT_BOX_SHM_SIZE:-1gb}}

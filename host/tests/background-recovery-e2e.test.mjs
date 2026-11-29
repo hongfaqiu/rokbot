@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 
-// Real-seed end-to-end checks for background work on the 2bb5e41 Host:
+// Real-seed end-to-end checks for background work on the 7891cb0 Host:
 //   ROKBOT_TEST_HOST_SEED=/tmp/rokbot-seed/seed node --test host/tests/background-recovery-e2e.test.mjs
 const configuredSeed = process.env.ROKBOT_TEST_HOST_SEED || process.env.PROKBOT_TEST_HOST_SEED;
 
@@ -26,7 +26,7 @@ async function realHostHarness(t, { env: extraEnv = {} } = {}) {
   const { loadRecoveredHostCore } = await import('../runtime/recovered-host-core.mjs');
   const HOST_DIR = resolve(import.meta.dirname, '..');
 
-  const stateDir = await realpath(await mkdtemp(join(tmpdir(), 'rokbot-2bb5e41-background-')));
+  const stateDir = await realpath(await mkdtemp(join(tmpdir(), 'rokbot-7891cb0-background-')));
   t.after(() => rm(stateDir, { recursive: true, force: true }));
   const workSeed = join(stateDir, 'seed');
   await cp(configuredSeed, workSeed, { recursive: true });
@@ -190,7 +190,7 @@ async function sentTexts(api, agentId) {
 }
 
 if (configuredSeed) {
-  test('real 2bb5e41 Host wakes the parent bot when its background subagent finishes or fails', async (t) => {
+  test('real 7891cb0 Host wakes the parent bot when its background subagent finishes or fails', async (t) => {
     const h = await realHostHarness(t, { env: { ROKBOT_SUBAGENT_STALL_MS: '0' } });
     const { existsSync } = await import('node:fs');
     const host = await h.startHost();
@@ -215,7 +215,7 @@ if (configuredSeed) {
     }
   });
 
-  test('real 2bb5e41 Host watchdog reports a stalled background subagent once', async (t) => {
+  test('real 7891cb0 Host watchdog reports a stalled background subagent once', async (t) => {
     const h = await realHostHarness(t, { env: {
       ROKBOT_SUBAGENT_STALL_MS: '1200', ROKBOT_BACKGROUND_WATCHDOG_TICK_MS: '100', ROKBOT_SUBAGENT_STALL_MAX_NOTICES: '1',
     } });
@@ -237,7 +237,7 @@ if (configuredSeed) {
     }
   });
 
-  test('real 2bb5e41 Host restart wakes the bot about the interrupted subagent and consumes pending wakes', async (t) => {
+  test('real 7891cb0 Host restart wakes the bot about the interrupted subagent and consumes pending wakes', async (t) => {
     const h = await realHostHarness(t, { env: { ROKBOT_SUBAGENT_STALL_MS: '0' } });
     const { existsSync, readFileSync, writeFileSync } = await import('node:fs');
     let agentId;
@@ -288,7 +288,7 @@ if (configuredSeed) {
   // 梦 app, 2026-11-25 21:49 (+08): the bot was not the open one, so its session retired when the
   // dispatching turn ended. The next turn got a new runner, CheckSubagent answered "No subagent ...
   // is currently running", and the bot re-dispatched the task while the original kept running.
-  test('real 2bb5e41 Host keeps a background subagent visible to its bot after the dispatching turn ends while another bot is open', async (t) => {
+  test('real 7891cb0 Host keeps a background subagent visible to its bot after the dispatching turn ends while another bot is open', async (t) => {
     const h = await realHostHarness(t, { env: { ROKBOT_SUBAGENT_STALL_MS: '0', ROKBOT_DEFERRED_RETIRE_POLL_MS: '100' } });
     const { existsSync } = await import('node:fs');
     const host = await h.startHost();
@@ -300,7 +300,7 @@ if (configuredSeed) {
       await api.sendPrompt({ agentId: dream, prompt: 'DISPATCH_SLOW please', clientNonce: 'slow-1' });
       await waitFor(() => h.slow.size > 0, { what: 'slow subagent running' });
       await host.transcript.runLifecycle.drainExclusiveRuns(dream);
-      // The user switches to another bot: 2bb5e41 retires the previous bot's session right away.
+      // The user switches to another bot: 7891cb0 retires the previous bot's session right away.
       await api.openAgent({ id: other });
       await new Promise((resolve) => setTimeout(resolve, 500));
       assert.notEqual(host.transcript.sessions.activeSession?.id, dream);

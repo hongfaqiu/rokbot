@@ -106,7 +106,7 @@ bash src/host/release/install-images.sh --local
 
 ### 路径 B：二次开发或离线构建
 
-二次开发直接改源码后用 `host/deploy.py up` 或 `update` 重建即可。离线环境可以预先保存原版 `sand-host-bundle-2bb5e41.tgz` 与 `sand-box-2bb5e41` 镜像，用 `--host-archive` / `--box-archive` 跳过下载，详见 [docs/AI-INSTALL.md](AI-INSTALL.md) 与 [host/README.md](../host/README.md)。
+二次开发直接改源码后用 `host/deploy.py up` 或 `update` 重建即可。离线环境可以预先保存原版 `sand-host-bundle-7891cb0.tgz` 与 `sand-box-7891cb0` 镜像，用 `--host-archive` / `--box-archive` 跳过下载，详见 [docs/AI-INSTALL.md](AI-INSTALL.md) 与 [host/README.md](../host/README.md)。
 
 ---
 
@@ -133,7 +133,7 @@ curl -fsS "http://127.0.0.1:${PORT}/connect/status"
    ```
 2. 引导用户在浏览器打开 `http://127.0.0.1:${PORT}/admin`，输入初始化密钥并设定管理员密码。
 3. 在管理后台「设备与通知」生成 6 位配对码（或直接使用管理员密码），在 Android / iOS / macOS / Windows / Web 客户端中完成配对。
-4. 配对完成后，客户端调用 `GET /local/status` 将返回 `initialized`、`needsModel`、`canConfigureModel`、`hostVersion`（`2bb5e41`）与 `defaultMachineId`。
+4. 配对完成后，客户端调用 `GET /local/status` 将返回 `initialized`、`needsModel`、`canConfigureModel`、`hostVersion`（`7891cb0`）与 `defaultMachineId`。
 
 ---
 

@@ -138,7 +138,7 @@ async function ensurePasswordPairedClient(ctx, t, { deviceName = 'Tier1 Device',
 
 export function registerTests(test, ctx) {
   // =========================================================================
-  // Feature F4: Host & Box Upgrade (2bb5e41) & Core Runtime (T1-F04-01..06)
+  // Feature F4: Host & Box Upgrade (7891cb0) & Core Runtime (T1-F04-01..06)
   // =========================================================================
 
   test('T1-F04-01', 'Health, local status & host settings metadata (/health, /healthz, /local/status, getHostSettings)', async (t) => {
@@ -165,7 +165,7 @@ export function registerTests(test, ctx) {
     });
     ctx.assert.equal(status.json.brand, 'RokBot');
     if (ctx.harness) {
-      ctx.assert.equal(status.json.hostVersion, '2bb5e41');
+      ctx.assert.equal(status.json.hostVersion, '7891cb0');
     } else {
       ctx.assert.ok(typeof status.json.hostVersion === 'string' && status.json.hostVersion.length > 0);
     }
@@ -174,7 +174,7 @@ export function registerTests(test, ctx) {
     ctx.assert.assertStatus(settings, 200);
     if (ctx.harness) {
       ctx.assert.equal(settings.json?.brand, 'RokBot');
-      ctx.assert.equal(settings.json?.hostVersion, '2bb5e41');
+      ctx.assert.equal(settings.json?.hostVersion, '7891cb0');
     } else if (settings.json?.hostVersion !== undefined) {
       ctx.assert.ok(typeof settings.json.hostVersion === 'string' && settings.json.hostVersion.length > 0);
     }

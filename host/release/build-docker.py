@@ -14,7 +14,7 @@ import time
 import urllib.request
 import zipfile
 from bytepatch import file_digest
-from platforms import BOX as BOX_SPEC, INPUTS, check_box_execution, docker_platform
+from platforms import BOX as BOX_SPEC, INPUTS, check_box_execution, docker_platform, host_platform
 
 ROOT = Path(__file__).resolve().parents[1]
 BOX = BOX_SPEC['repository'] + '@' + BOX_SPEC['manifestDigest']
@@ -113,6 +113,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--host-archive', type=Path)
     parser.add_argument('--box-archive', type=Path, help='Optional original docker-save tar or tar.gz')
+    parser.add_argument('--box-image', help='Local original desktop image (a docker load of sand-box-7891cb0) to use when the Host platform is not the desktop platform')
     modes = parser.add_mutually_exclusive_group()
     modes.add_argument('--box-only', action='store_true', help='Prepare only the verified desktop')
     modes.add_argument('--host-only', action='store_true', help='Build a Host for a separate execution node')
@@ -126,13 +127,26 @@ def main():
     manifest = INPUTS
     started = time.monotonic()
     platform = docker_platform()
+    # DOCKER_DEFAULT_PLATFORM selects the target arch, like `docker build` itself; the daemon only has to
+    # support it. An amd64 target runs the original desktop directly (see --box-image) on an emulated daemon.
+    requested = (os.environ.get('DOCKER_DEFAULT_PLATFORM') or '').strip()
+    if requested:
+        platform = host_platform(*requested.split('/', 1)) if '/' in requested else 'linux/' + requested
     arm = platform == 'linux/arm64'
     if arm and args.host_only and args.box_archive:
         raise ValueError('ARM host-only mode does not use a desktop archive.')
     if not args.host_only:
         check_box_execution(platform)
     runtime_image, needs_box = choose_runtime(platform, args.host_only)
-    identity = prepare_box(args.box_archive) if needs_box else None
+    if needs_box and not arm and args.box_image:
+        # An amd64 Host on an emulated platform runs on the original desktop directly.
+        identity = image_id(args.box_image)
+        if identity not in BOX_IDENTITIES:
+            raise ValueError('Unsupported Box image identity: ' + args.box_image)
+        run('docker', 'tag', args.box_image, BOX_TAG)
+        runtime_image = BOX_TAG
+    else:
+        identity = prepare_box(args.box_archive) if needs_box else None
     box_image = BOX_TAG if identity else None
     if args.box_only:
         print(json.dumps({'boxImage': box_image, 'originalImageId': identity, 'inputSeconds': round(time.monotonic()-started, 3)}))

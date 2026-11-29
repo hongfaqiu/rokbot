@@ -165,7 +165,7 @@ test('model-bridge + gateway handle 200, 401 without revoking valid device, 403,
         initialized: true,
         needsModel: true,
         canConfigureModel: true,
-        hostVersion: '2bb5e41',
+        hostVersion: '7891cb0',
         defaultMachineId: 'mac-1',
       }));
       return;

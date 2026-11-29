@@ -1,4 +1,4 @@
-// showWidgetAnswerBubble (harness-settings.json) on the real 2bb5e41 kernel. Answering a choice card
+// showWidgetAnswerBubble (harness-settings.json) on the real 7891cb0 kernel. Answering a choice card
 // (SendToUser type "widget") calls the kernel's WidgetResponses.respondToWidget, which stamps the
 // answer on the card and then sends "[Answering your question <id>: "<quote>"]\n<value>" as a user
 // prompt. Default (true, or missing/invalid) keeps the upstream user bubble; false records the
@@ -311,23 +311,23 @@ async function answerOrdinaryCard(t, { harnessSettings, expectBubble }) {
 }
 
 if (configuredSeed) {
-  test('real 2bb5e41 host: default (no setting) keeps the answer bubble exactly as on main', async (t) => {
+  test('real 7891cb0 host: default (no setting) keeps the answer bubble exactly as on main', async (t) => {
     await answerOrdinaryCard(t, { harnessSettings: undefined, expectBubble: true });
   });
 
-  test('real 2bb5e41 host: showWidgetAnswerBubble=true keeps the answer bubble', async (t) => {
+  test('real 7891cb0 host: showWidgetAnswerBubble=true keeps the answer bubble', async (t) => {
     await answerOrdinaryCard(t, { harnessSettings: { showWidgetAnswerBubble: true }, expectBubble: true });
   });
 
-  test('real 2bb5e41 host: an invalid showWidgetAnswerBubble falls back to the bubble', async (t) => {
+  test('real 7891cb0 host: an invalid showWidgetAnswerBubble falls back to the bubble', async (t) => {
     await answerOrdinaryCard(t, { harnessSettings: { showWidgetAnswerBubble: 'hidden' }, expectBubble: true });
   });
 
-  test('real 2bb5e41 host: showWidgetAnswerBubble=false records the answer on the card, wakes the bot with the full text, adds no user bubble', async (t) => {
+  test('real 7891cb0 host: showWidgetAnswerBubble=false records the answer on the card, wakes the bot with the full text, adds no user bubble', async (t) => {
     await answerOrdinaryCard(t, { harnessSettings: { showWidgetAnswerBubble: false }, expectBubble: false });
   });
 
-  test('real 2bb5e41 host: the setting is read per answer (no restart), and a hidden answer survives a Host restart', async (t) => {
+  test('real 7891cb0 host: the setting is read per answer (no restart), and a hidden answer survives a Host restart', async (t) => {
     const h = await harness(t);
     let host = await h.startHost();
     let api = host.getApi();
@@ -380,7 +380,7 @@ if (configuredSeed) {
     assert.ok(h.requests.slice(next).some((r) => r.all.includes('I pick red')), 'the hidden answer survives the restart in history');
   });
 
-  test('real 2bb5e41 host: a multi-step card keeps every merged answer on the card when hidden', async (t) => {
+  test('real 7891cb0 host: a multi-step card keeps every merged answer on the card when hidden', async (t) => {
     const h = await harness(t, { harnessSettings: { showWidgetAnswerBubble: false } });
     const host = await h.startHost();
     const api = host.getApi();
@@ -403,7 +403,7 @@ if (configuredSeed) {
   });
 
   for (const show of [true, false]) {
-    test(`real 2bb5e41 host (showWidgetAnswerBubble=${show}): bot-resource removal cards (Remove and Cancel) behave exactly as before`, async (t) => {
+    test(`real 7891cb0 host (showWidgetAnswerBubble=${show}): bot-resource removal cards (Remove and Cancel) behave exactly as before`, async (t) => {
       const h = await harness(t, { harnessSettings: { showWidgetAnswerBubble: show } });
       const host = await h.startHost();
       const api = host.getApi();
@@ -438,7 +438,7 @@ if (configuredSeed) {
       assert.ok(h.requests.slice(before).some((r) => r.text.includes(`[Answering your question ${cancelCard.id}:`) && r.text.includes('Cancel')));
     });
 
-    test(`real 2bb5e41 host (showWidgetAnswerBubble=${show}): a card answer can never pass as a client-typed message for ProposeModelChange`, async (t) => {
+    test(`real 7891cb0 host (showWidgetAnswerBubble=${show}): a card answer can never pass as a client-typed message for ProposeModelChange`, async (t) => {
       const h = await harness(t, { harnessSettings: { showWidgetAnswerBubble: show } });
       const host = await h.startHost();
       const api = host.getApi();
@@ -456,7 +456,7 @@ if (configuredSeed) {
       assert.equal((await new Models(h.stateDir, { filename: h.modelFile }).current()).routing.defaultRoute.profileId, 'pa');
     });
 
-    test(`real 2bb5e41 host (showWidgetAnswerBubble=${show}): a card a group member raises lands in its 1:1 chat and follows the setting there; the room gets no user line`, async (t) => {
+    test(`real 7891cb0 host (showWidgetAnswerBubble=${show}): a card a group member raises lands in its 1:1 chat and follows the setting there; the room gets no user line`, async (t) => {
       const h = await harness(t, { harnessSettings: { showWidgetAnswerBubble: show } });
       const host = await h.startHost();
       const api = host.getApi();

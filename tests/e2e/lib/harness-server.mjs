@@ -1598,7 +1598,7 @@ export async function createHarnessServer(options = {}) {
           initialized: state.initialized,
           needsModel: state.needsModel,
           canConfigureModel: canDeviceConfigureModel(dev, req),
-          hostVersion: '2bb5e41',
+          hostVersion: '7891cb0',
           defaultMachineId: state.defaultMachineId,
           brand: 'RokBot',
           federationRole: state.federationRole,
@@ -2132,7 +2132,7 @@ export async function createHarnessServer(options = {}) {
         if (method === 'getHostSettings') {
           return sendJson(res, 200, {
             brand: 'RokBot',
-            hostVersion: '2bb5e41',
+            hostVersion: '7891cb0',
             defaultMachineId: state.defaultMachineId,
             needsModel: state.needsModel,
           });

@@ -2,12 +2,12 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { randomBytes } from 'node:crypto';
 
-// SendToUser of a box video, end to end: the 2bb5e41 Host saves it as an agent attachment, its gateway
+// SendToUser of a box video, end to end: the 7891cb0 Host saves it as an agent attachment, its gateway
 // serves it through readAttachmentChunk, and the desktop and Web/Android resolvers turn it into the
 // playable media URL the original renderer's video element needs (before, they only knew images).
 const configuredSeed = process.env.ROKBOT_TEST_HOST_SEED || process.env.PROKBOT_TEST_HOST_SEED;
 
-test('real 2bb5e41 Host delivers a SendToUser box video that the desktop and Web clients can play', { skip: !configuredSeed && 'set ROKBOT_TEST_HOST_SEED' }, async t => {
+test('real 7891cb0 Host delivers a SendToUser box video that the desktop and Web clients can play', { skip: !configuredSeed && 'set ROKBOT_TEST_HOST_SEED' }, async t => {
   const { createServer } = await import('node:http');
   const { resolveObjectURL } = await import('node:buffer');
   const { createRequire } = await import('node:module');
@@ -20,7 +20,7 @@ test('real 2bb5e41 Host delivers a SendToUser box video that the desktop and Web
   const { loadRecoveredHostCore } = await import('../runtime/recovered-host-core.mjs');
   const HOST_DIR = resolve(import.meta.dirname, '..');
 
-  const stateDir = await realpath(await mkdtemp(join(tmpdir(), 'rokbot-2bb5e41-send-video-')));
+  const stateDir = await realpath(await mkdtemp(join(tmpdir(), 'rokbot-7891cb0-send-video-')));
   t.after(() => rm(stateDir, { recursive: true, force: true }));
   const workSeed = join(stateDir, 'seed');
   await cp(configuredSeed, workSeed, { recursive: true });

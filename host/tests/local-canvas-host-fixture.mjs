@@ -1,4 +1,4 @@
-// Drives a real 2bb5e41 Host (materialized from the pinned archive or a seed directory) with a
+// Drives a real 7891cb0 Host (materialized from the pinned archive or a seed directory) with a
 // scripted model that calls WriteCanvas and then EditCanvas. Used by local-canvas.test.mjs.
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';

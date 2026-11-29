@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 
-// Real-seed end-to-end check of local Auto-review on the 2bb5e41 Host: the switch enforces
+// Real-seed end-to-end check of local Auto-review on the 7891cb0 Host: the switch enforces
 // review, the Host-configured model classifies, a BLOCK the model escalates shows an approval
 // card in the chat, and the user's answer runs, refuses or expires the call.
 //   ROKBOT_TEST_HOST_SEED=/tmp/rokbot-seed/seed NODE_PATH=<dir with tree-sitter + tree-sitter-bash> \
@@ -45,7 +45,7 @@ async function autoReviewHost(t, { ttlMs, harnessSettings }) {
   const { loadRecoveredHostCore } = await import('../runtime/recovered-host-core.mjs');
   const HOST_DIR = resolve(import.meta.dirname, '..');
 
-  const stateDir = await realpath(await mkdtemp(join(tmpdir(), 'rokbot-2bb5e41-auto-review-')));
+  const stateDir = await realpath(await mkdtemp(join(tmpdir(), 'rokbot-7891cb0-auto-review-')));
   t.after(() => rm(stateDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }));
   const scratchRoot = join(stateDir, 'scratch');
   const workSeed = join(stateDir, 'seed');
@@ -247,7 +247,7 @@ async function newBot(api, name) {
 for (const harnessSettings of [undefined, { showWidgetAnswerBubble: false }]) {
 const bubbleSuffix = harnessSettings ? ' (showWidgetAnswerBubble=false)' : '';
 if (configuredSeed) {
-  test(`real 2bb5e41 Host: Auto-review BLOCK shows an approval card; approve runs, deny refuses, a new message or the TTL expires it, off skips review${bubbleSuffix}`, async (t) => {
+  test(`real 7891cb0 Host: Auto-review BLOCK shows an approval card; approve runs, deny refuses, a new message or the TTL expires it, off skips review${bubbleSuffix}`, async (t) => {
     if (!await treeSitterAvailable()) return t.skip('tree-sitter natives not on NODE_PATH (shell review needs them)');
     const h = await autoReviewHost(t, { ttlMs: 8_000, harnessSettings });
     const { api, seen, executed, logs, scratch, existsSync } = h;

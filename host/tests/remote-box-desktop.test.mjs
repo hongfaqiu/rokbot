@@ -1,4 +1,4 @@
-// Regression: since the 2bb5e41 upgrade the bridge passed `remoteBox` to SandAgentRunner but not
+// Regression: since the 7891cb0 upgrade the bridge passed `remoteBox` to SandAgentRunner but not
 // `remoteBoxHasDesktop` / `getRemoteBoxAvailable`. Upstream defaults `remoteBoxHasDesktop ?? false`,
 // which silently removed the computerUse subagent, Screenshot/Computer, the browser tool surface and
 // RequestUserForm from every bot.
@@ -113,7 +113,7 @@ function closeServer(server) {
   return new Promise((done) => { server.closeAllConnections?.(); server.close(done); });
 }
 
-/** Boot the real 2bb5e41 host, send one prompt, and return the tool surface of the first model request. */
+/** Boot the real 7891cb0 host, send one prompt, and return the tool surface of the first model request. */
 async function captureFirstTurnTools(t, { desktopEnv }) {
   const stateDir = await mkdtemp(join(tmpdir(), 'rokbot-remote-box-desktop-real-'));
   t.after(() => rm(stateDir, { recursive: true, force: true }));
@@ -232,7 +232,7 @@ async function captureFirstTurnTools(t, { desktopEnv }) {
 }
 
 /**
- * The 2bb5e41 runner sends only a few tools natively; first-party tools such as Task and Screenshot
+ * The 7891cb0 runner sends only a few tools natively; first-party tools such as Task and Screenshot
  * are listed in the `cursor` dynamic namespace, and Task's subagent types in <available_subagent_types>.
  */
 function toolSurfaceOf(body) {
@@ -249,7 +249,7 @@ function toolSurfaceOf(body) {
 }
 
 if (configuredSeed || configuredArchive) {
-  test('real 2bb5e41 runner exposes computerUse subagent and desktop tools with the forever-box', async (t) => {
+  test('real 7891cb0 runner exposes computerUse subagent and desktop tools with the forever-box', async (t) => {
     const surface = await captureFirstTurnTools(t, { desktopEnv: undefined });
     assert.ok(surface.tools.includes('Task'), `Task tool missing: ${surface.tools.join(', ')}`);
     assert.ok(surface.subagentTypes.includes('computerUse'), `Task subagent list must include computerUse: ${surface.subagentTypes.join(', ')}`);
@@ -258,7 +258,7 @@ if (configuredSeed || configuredArchive) {
     assert.match(surface.computerUseEntry, /\bComputer\b/, 'computerUse subagent must advertise the Computer tool');
   });
 
-  test('real 2bb5e41 runner hides computerUse/desktop tools when ROKBOT_REMOTE_BOX_DESKTOP=0', async (t) => {
+  test('real 7891cb0 runner hides computerUse/desktop tools when ROKBOT_REMOTE_BOX_DESKTOP=0', async (t) => {
     const surface = await captureFirstTurnTools(t, { desktopEnv: '0' });
     assert.ok(surface.tools.includes('Task'), `Task tool missing: ${surface.tools.join(', ')}`);
     assert.ok(surface.hasSubagentBlock, 'Task subagent list must still be rendered');

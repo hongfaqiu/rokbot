@@ -139,7 +139,7 @@ async function pairGuestDevice(client, ctx, deviceName = 'Tier2 Guest Device') {
 
 export function registerTests(test, ctx) {
   // =========================================================================
-  // Feature F4 — Host & Box Upgrade (2bb5e41) & Core Runtime (T2-F04-01..06)
+  // Feature F4 — Host & Box Upgrade (7891cb0) & Core Runtime (T2-F04-01..06)
   // =========================================================================
 
   test('T2-F04-01', 'Admin-only RPCs and connector mutation return 403 for device Bearer clients', async (t) => {

@@ -31,7 +31,7 @@ class FakeDb {
 }
 
 // Minimal stand-in for the kernel's createTurnSettle: counts SendToUser deliveries and
-// accumulates streamed assistant text for the whole turn, like the 2bb5e41 turn-settle.
+// accumulates streamed assistant text for the whole turn, like the 7891cb0 turn-settle.
 function fakeKernelCreateTurnSettle() {
   let text = '';
   let sentMessageCount = 0;

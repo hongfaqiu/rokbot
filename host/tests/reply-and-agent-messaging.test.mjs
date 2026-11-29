@@ -53,7 +53,7 @@ function bridgeHarness(entries) {
     roster: { emit() {}, emitAgentUpdate: async () => {} },
     ensureRunnerRegistry: () => ({ getRunner: () => runner }),
   };
-  // Mirrors the deployed 2bb5e41 gateway: it forwards a whitelist that omits replyToId/replyQuote.
+  // Mirrors the deployed 7891cb0 gateway: it forwards a whitelist that omits replyToId/replyQuote.
   const gateway = {
     sendPrompt: async (args) => {
       await sp.sendPrompt(args.prompt, {
@@ -227,7 +227,7 @@ test('the runner gets a positional sendToAgent wired to local delivery', async (
 const configuredSeed = process.env.ROKBOT_TEST_HOST_SEED || process.env.PROKBOT_TEST_HOST_SEED;
 
 if (configuredSeed) {
-  test('real 2bb5e41 Host threads replies into the model prompt and delivers SendToAgent to a local teammate', async t => {
+  test('real 7891cb0 Host threads replies into the model prompt and delivers SendToAgent to a local teammate', async t => {
     const { createServer } = await import('node:http');
     const { createRequire } = await import('node:module');
     const { cp, mkdtemp, realpath, rm, writeFile } = await import('node:fs/promises');
@@ -238,7 +238,7 @@ if (configuredSeed) {
     const { loadRecoveredHostCore } = await import('../runtime/recovered-host-core.mjs');
     const HOST_DIR = resolve(import.meta.dirname, '..');
 
-    const stateDir = await realpath(await mkdtemp(join(tmpdir(), 'rokbot-2bb5e41-reply-')));
+    const stateDir = await realpath(await mkdtemp(join(tmpdir(), 'rokbot-7891cb0-reply-')));
     t.after(() => rm(stateDir, { recursive: true, force: true }));
     const workSeed = join(stateDir, 'seed');
     await cp(configuredSeed, workSeed, { recursive: true });

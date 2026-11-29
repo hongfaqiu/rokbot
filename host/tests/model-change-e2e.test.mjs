@@ -1,4 +1,4 @@
-// T-59 part 2 on the real 2bb5e41 kernel: a client-sent user message makes the bot call
+// T-59 part 2 on the real 7891cb0 kernel: a client-sent user message makes the bot call
 // ProposeModelChange, the Host posts a user-form confirmation card, and only the user's
 // submitUserForm on that card changes model.env; the next turn uses the new model. A Host-internal
 // sendPrompt (no clientNonce) with the same words is refused.
@@ -202,7 +202,7 @@ const toolResultText = (body) => (body.messages ?? []).filter((m) => m.role === 
 for (const harnessSettings of [undefined, { showWidgetAnswerBubble: false }]) {
 const bubbleSuffix = harnessSettings ? ' (showWidgetAnswerBubble=false)' : '';
 if (configuredSeed || configuredArchive) {
-  test(`real 2bb5e41 host: a user asks in chat, confirms the card, and the next turn runs on the new model${bubbleSuffix}`, async (t) => {
+  test(`real 7891cb0 host: a user asks in chat, confirms the card, and the next turn runs on the new model${bubbleSuffix}`, async (t) => {
     const { host, api, requests, stateDir, modelFile } = await bootHost(t, { harnessSettings });
     const created = await api.createAgent({ name: 'Model Bot', description: 'switches models' });
     const agentId = created.agent.id;

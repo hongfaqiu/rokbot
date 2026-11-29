@@ -107,7 +107,7 @@ class PinnedPatchTests(unittest.TestCase):
     def test_all_manifest_recipes_use_rokbot_schema_without_legacy_grokbot_shims(self):
         recipes_dir = Path(__file__).resolve().parents[1] / 'recipes' / 'host'
         manifest = json.loads((recipes_dir / 'manifest.json').read_text())
-        self.assertEqual(manifest['archive']['version'], '2bb5e41')
+        self.assertEqual(manifest['archive']['version'], '7891cb0')
         disk_recipes = sorted(p.name for p in recipes_dir.glob('*.gbp.gz'))
         manifest_recipes = sorted(entry['patch'] for entry in manifest['files'])
         self.assertEqual(disk_recipes, manifest_recipes)

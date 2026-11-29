@@ -98,9 +98,9 @@ To ensure smooth upgrades from existing `.env` deployments (such as `/Volumes/OR
 
 - **Compose & `.env` fallbacks**: `host/release/compose.yaml:15` defines `ROKBOT_DEFAULT_MACHINE_ID: ${ROKBOT_DEFAULT_MACHINE_ID:-${GROKBOT_DEFAULT_MACHINE_ID:-}}` (with `ROKBOT_*` primary and `GROKBOT_*` / `PROKBOT_EXISTING_VOLUMES` fallbacks across `host/release/compose.yaml`, `host/release/compose.host.yaml`, and `host/release/compose.execution.yaml`). `host/deploy.py:72-79,484`, `host/deploy/{supervisor,execution-gateway,execution-tailcat,healthcheck}.mjs`, `host/server/index.mjs`, `host/tools/host-admin.mjs`, `host/release/patch-host.py:77`, and `host/tests/bytepatch_checks.py:24` (`ROKBOT_TEST_HOST_ARCHIVE` primary with `PROKBOT_TEST_HOST_ARCHIVE` fallback) adopt `ROKBOT_*` as primary keys and accept `GROKBOT_*` / `PROKBOT_MODE` / `PROKBOT_PROJECT` **only** inside `host/` for migration compatibility.
 - **Host recipe & runtime compatibility bridges (M1.3.1)**:
-  - `host/release/Dockerfile.host:15,21`: creates `ln -s /opt/rokbot /opt/grokbot` and sets `GROKBOT_RUNTIME_DIR=/opt/rokbot/runtime` alongside `ROKBOT_RUNTIME_DIR=/opt/rokbot/runtime` so `d0a4baa` `.gbp.gz` recipes (including `agent-store-worker.cjs.gbp.gz`) keep resolving until M2 regenerates `2bb5e41` recipes.
-  - `host/release/bytepatch.py:11-13`: emits `rokbot-bytepatch/v1` while accepting `grokbot-bytepatch/v1` in `ACCEPTED_SCHEMAS` until M2 regenerates `2bb5e41` recipes.
-  - `host/runtime/prompt-runtime.mjs:70-79`: installs `globalThis.__rokbotPromptPolicy` and mirrors `globalThis.__grokbotPromptPolicy` for `prompt-tools-system-prompt-assembly.mjs.gbp.gz` until M2 regenerates `2bb5e41` recipes.
+  - `host/release/Dockerfile.host:15,21`: creates `ln -s /opt/rokbot /opt/grokbot` and sets `GROKBOT_RUNTIME_DIR=/opt/rokbot/runtime` alongside `ROKBOT_RUNTIME_DIR=/opt/rokbot/runtime` so `d0a4baa` `.gbp.gz` recipes (including `agent-store-worker.cjs.gbp.gz`) keep resolving until M2 regenerates `7891cb0` recipes.
+  - `host/release/bytepatch.py:11-13`: emits `rokbot-bytepatch/v1` while accepting `grokbot-bytepatch/v1` in `ACCEPTED_SCHEMAS` until M2 regenerates `7891cb0` recipes.
+  - `host/runtime/prompt-runtime.mjs:70-79`: installs `globalThis.__rokbotPromptPolicy` and mirrors `globalThis.__grokbotPromptPolicy` for `prompt-tools-system-prompt-assembly.mjs.gbp.gz` until M2 regenerates `7891cb0` recipes.
   - `host/runtime/model-common.mjs:258-259`: `reasoningOrigin()` reads `providerOptions?.rokbot ?? experimental_providerMetadata?.rokbot` and falls back to `providerOptions?.grokbot ?? experimental_providerMetadata?.grokbot` when replaying historical reasoning parts.
   - `host/release/backup.py:135,338`: accepts legacy `prokbot-operation-` / `prokbot-lineage-operation-` lock prefixes alongside `rokbot-operation-` / `rokbot-lineage-operation-`, and `read_manifest()` accepts both `rokbot-volumes/v1` and legacy `grokbot-volumes/v1` backup manifests.
 - **Scope boundary**: Client components (`mac/`, `windows/`, `web/`, `android/`, `ios/`) do **not** read `GROKBOT_*` or `PROKBOT_*` runtime env vars (see Section 3.3 for retained binary ABI compatibility layers).
@@ -165,7 +165,7 @@ Expected results:
 
 ## 6. Upgrade & Invalidation Checklist
 
-Whenever pinned official upstream baselines are upgraded (e.g., Host `2bb5e41+`, Desktop `1.2.3+`, Mobile `1.16.0+`), re-verify:
+Whenever pinned official upstream baselines are upgraded (e.g., Host `7891cb0+`, Desktop `1.2.3+`, Mobile `1.16.0+`), re-verify:
 
 1. **Package / Bundle IDs**: Confirm `ai.x.grok.bot`, `co.anysphere.sand`, and `com.anysphere.sand` still match official input manifests and Info.plist / AndroidManifest checks.
 2. **RPC / IPC Surfaces**: Audit new or renamed `/aiserver.v1.*`, `dune-rpc:*`, `sand:*`, `SAND_*`, and `GROK_BOT_*` symbols in unpacked official archives before updating interceptors or recipes.

@@ -58,7 +58,7 @@ async function settle() {
   for (let i = 0; i < 20; i++) await new Promise((resolve) => setImmediate(resolve));
 }
 
-/** Mirrors the 2bb5e41 SandAgentRunner surface the Host wires (harness-sand-agent-runner.mjs). */
+/** Mirrors the 7891cb0 SandAgentRunner surface the Host wires (harness-sand-agent-runner.mjs). */
 function fakeRunner(parentAgentId) {
   const runs = new Map();
   const runner = {

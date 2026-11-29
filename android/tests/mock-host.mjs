@@ -875,7 +875,7 @@ export class MockHostServer {
         initialized: true,
         needsModel: this.needsModel,
         canConfigureModel: this._isModelConfigAuthorized(req),
-        hostVersion: '2bb5e41',
+        hostVersion: '7891cb0',
         defaultMachineId: '',
       });
     }

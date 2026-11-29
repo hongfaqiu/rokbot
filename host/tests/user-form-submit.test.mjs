@@ -1,5 +1,5 @@
 // T-58 regression: a RequestUserForm card is shown, the user submits it, and nothing happens.
-// The 2bb5e41 kernel's UserFormResponses.submitUserForm only wakes the form author for group
+// The 7891cb0 kernel's UserFormResponses.submitUserForm only wakes the form author for group
 // members (wakeFormAuthor returns early when memberAgentId == null); for a 1:1 bot the official
 // app relied on the server-hosted agent to resume, which the local runtime does not have. The local
 // userForm port also never registered the request with the host's UserFormService.
@@ -211,7 +211,7 @@ const transcriptOf = async (api, agentId) => {
 for (const harnessSettings of [undefined, { showWidgetAnswerBubble: false }]) {
 const bubbleSuffix = harnessSettings ? ' (showWidgetAnswerBubble=false)' : '';
 if (configuredSeed || configuredArchive) {
-  test(`real 2bb5e41 host: submitting a RequestUserForm card resolves it and resumes the 1:1 bot with the receipt${bubbleSuffix}`, async (t) => {
+  test(`real 7891cb0 host: submitting a RequestUserForm card resolves it and resumes the 1:1 bot with the receipt${bubbleSuffix}`, async (t) => {
     const { host, api, requests } = await bootHost(t, { harnessSettings });
     const created = await api.createAgent({ name: 'Form Bot', description: 'asks with a form' });
     const agentId = created.agent.id;
@@ -262,7 +262,7 @@ if (configuredSeed || configuredArchive) {
     );
   });
 
-  test(`real 2bb5e41 host: dismissing a RequestUserForm card resumes the 1:1 bot with the dismissed receipt${bubbleSuffix}`, async (t) => {
+  test(`real 7891cb0 host: dismissing a RequestUserForm card resumes the 1:1 bot with the dismissed receipt${bubbleSuffix}`, async (t) => {
     const { host, api, requests } = await bootHost(t, { harnessSettings });
     const created = await api.createAgent({ name: 'Form Bot', description: 'asks with a form' });
     const agentId = created.agent.id;

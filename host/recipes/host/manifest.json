@@ -1,21 +1,21 @@
 {
   "schema": "rokbot-host-inputs/v1",
   "sourceSha256": {
-    "host-main.cjs": "ce36175a247174eb490d1af673d7216127015159e1e8b43b3c2beae5455ad3ba",
-    "agent-isolation/agent-store-worker.cjs": "d6125a21731cd6f53fa21ce25cc72057fff05b07f605558d6db4da141fed5314",
-    "sand-eval-runner.cjs": "9ad8e77180a40531f55a98d890e650e8bf9bd9e2053e5dd49c82c8e3b89f12f2"
+    "host-main.cjs": "d742e0789309e9cf63d06f77d066f1b1751c9c816d4b02f18f32b5557f8cd90d",
+    "agent-isolation/agent-store-worker.cjs": "24f2ae76ab704264786632f250a826759c733e9c02d067a31cbd31dfe1623093",
+    "sand-eval-runner.cjs": "5fe310993744a8c36fc15040913e7c88e593d47149599fae904d8c2bb0aa73e9"
   },
   "box": {
     "repository": "public.ecr.aws/k0i0n2g5/cursorenvironments/universal",
     "platform": "linux/amd64",
-    "manifestDigest": "sha256:9496581b9a2b5b4e7cefa4dc25ab28d274d2cafb045d07ad4a17b88f02308813",
-    "configDigest": "sha256:958509d2e46d45cc3bfaaa68d5f1408c710e646540146bea706057a3d0124e96",
-    "localTag": "rokbot-box-input:2bb5e41"
+    "manifestDigest": "sha256:6019a43f534e19032b9ad813aae33498fc29ecb11b78b64fe31c4ae82d35c793",
+    "configDigest": "sha256:6dc2f2d73cdeda0647920b8bd0d3e86d4f3baac8aed58a9e8b0aca0035219452",
+    "localTag": "rokbot-box-input:7891cb0"
   },
   "archive": {
-    "version": "2bb5e41",
-    "url": "https://public-asphr-vm-daemon-bucket.s3.us-east-1.amazonaws.com/sand-host-bundle/sand-host-bundle-2bb5e41.tgz",
-    "sha256": "1eb09683c89120cbef062fc20c1b15f1fd297ba2bf8900622679a6b703b7cece"
+    "version": "7891cb0",
+    "url": "https://public-asphr-vm-daemon-bucket.s3.us-east-1.amazonaws.com/sand-host-bundle/sand-host-bundle-7891cb0.tgz",
+    "sha256": "c7a582dadd457da76deba63e39fe8f63529cb28faa6cbdc241ed2733f6fae78a"
   },
   "files": [
     {

@@ -1,6 +1,6 @@
 // A bot tells the user "I'll get back to you", its turn ends, and nothing ever follows.
 //
-// Two real-seed (2bb5e41) cases:
+// Two real-seed (7891cb0) cases:
 // 1. The bot dispatched a background subagent and acknowledged. The completion wake runs as a
 //    hidden, silence-allowed turn (runBackgroundWake). When the model answers that wake with plain
 //    assistant text instead of SendToUser, the result must still reach the user.
@@ -180,7 +180,7 @@ async function realHost(t, { wakeAnswer = 'plain' } = {}) {
 }
 
 if (configuredSeed) {
-  test('real 2bb5e41 Host: a background result the bot answers in plain text still reaches the user', async (t) => {
+  test('real 7891cb0 Host: a background result the bot answers in plain text still reaches the user', async (t) => {
     const h = await realHost(t, { wakeAnswer: 'plain' });
     await h.api.sendPrompt({ agentId: h.agentId, prompt: 'BUILD_CHECK please run the build and tell me', clientNonce: 'build-1' });
     await waitFor(async () => (await h.sentTexts()).some((text) => text.includes('get back to you in a moment')), { what: 'acknowledgement' });
@@ -196,7 +196,7 @@ if (configuredSeed) {
     );
   });
 
-  test('real 2bb5e41 Host: a bot that answers the wake check in plain text again still gets its result posted once', async (t) => {
+  test('real 7891cb0 Host: a bot that answers the wake check in plain text again still gets its result posted once', async (t) => {
     const h = await realHost(t, { wakeAnswer: 'stubborn' });
     await h.api.sendPrompt({ agentId: h.agentId, prompt: 'BUILD_CHECK please run the build and tell me', clientNonce: 'build-3' });
     const sent = await waitFor(async () => {
@@ -209,7 +209,7 @@ if (configuredSeed) {
     assert.ok(sent.length >= 2);
   });
 
-  test('real 2bb5e41 Host: a background wake the bot chooses to stay silent on posts nothing', async (t) => {
+  test('real 7891cb0 Host: a background wake the bot chooses to stay silent on posts nothing', async (t) => {
     const h = await realHost(t, { wakeAnswer: 'silent' });
     await h.api.sendPrompt({ agentId: h.agentId, prompt: 'BUILD_CHECK please run the build and tell me', clientNonce: 'build-2' });
     await waitFor(() => h.parentPrompts.some((text) => text.includes(WAKE_TAG)), { what: 'completion wake' });
@@ -221,7 +221,7 @@ if (configuredSeed) {
     assert.ok(!h.parentPrompts.some((text) => text.includes(WAKE_TEXT_NUDGE_MARK)), 'an empty wake answer is not nudged');
   });
 
-  test('real 2bb5e41 Host: a promise to report back with nothing running nudges the bot once', async (t) => {
+  test('real 7891cb0 Host: a promise to report back with nothing running nudges the bot once', async (t) => {
     const h = await realHost(t);
     await h.api.sendPrompt({ agentId: h.agentId, prompt: 'PROMISE_ONLY what is the answer?', clientNonce: 'promise-1' });
     await h.host.transcript.runLifecycle.drainExclusiveRuns(h.agentId);
@@ -233,7 +233,7 @@ if (configuredSeed) {
     assert.deepEqual(sent.filter((text) => text.trim()), ['Let me check that and get back to you shortly.', 'PROMISE_FULFILLED: the answer is 42.']);
   });
 
-  test('real 2bb5e41 Host: a complete answer is not nudged', async (t) => {
+  test('real 7891cb0 Host: a complete answer is not nudged', async (t) => {
     const h = await realHost(t);
     await h.api.sendPrompt({ agentId: h.agentId, prompt: 'PLAIN_ANSWER what is the answer?', clientNonce: 'plain-1' });
     await h.host.transcript.runLifecycle.drainExclusiveRuns(h.agentId);

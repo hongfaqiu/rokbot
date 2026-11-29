@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 
 import { createLocalTranscriptReaderPort } from '../runtime/local-state-tools.mjs';
 
-// The harness (host bundle 2bb5e41) renders a transcript search outcome through coverageNotice,
+// The harness (host bundle 7891cb0) renders a transcript search outcome through coverageNotice,
 // speakerLabelOf and the hit fields below. These mirror that consumer so the port is held to the shape
 // it really reads: an outcome without coverage used to make every SearchTranscripts call throw
 // Cannot read properties of undefined (reading 'kind').

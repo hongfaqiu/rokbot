@@ -385,7 +385,7 @@ export class RokBotE2EClient {
   }
 
   /**
-   * createAgent normalized across the harness and the live 2bb5e41 Host.
+   * createAgent normalized across the harness and the live 7891cb0 Host.
    * The live Host requires `description: string` and answers `{ agent: { id, ... } }`, while the harness
    * answers a bare agent object. The returned response keeps `status`/`json` and adds `agent` + `agentId`.
    */
