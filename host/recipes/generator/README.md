@@ -33,13 +33,18 @@ the one loop that consumes them is the only place an offset exists. Plans A and 
 implementations and must agree byte for byte before a recipe is written; the production reader
 (`bytepatch.py`) then has to produce the same bytes again.
 
-## State (2026-11-29)
+## State (2026-11-30)
 
-`host-library.cjs` goes through plans A, B and C, `bytepatch.py apply` reproduces it byte for byte
-and `bytepatch.py repin` rebuilds the same bytes from its plan alone (target 39,758,501 bytes, 4,351
-edits, 4,339 `/* @__PURE__ */` neutralised). **Its load card is still open**: a plain `require` of the
-produced file raises `ReferenceError: rokbotOptionalRequire is not defined` although Babel reports the
-first call at top level, and the parser's error cascade was not traced to its cause (the pipeline's
-`load` field records both the default and a `--stack-size=4000` attempt). The recipe is therefore not
-checked in. The other ~264 recipes are untouched (2bb5e41 append recipes); `sand-eval-runner.cjs` and
-`agent-store-worker.cjs` are not regenerated yet.
+`host-library.cjs` (7891cb0 `host-main.cjs`) goes through plans A, B and C, `bytepatch.py apply`
+reproduces it byte for byte and `bytepatch.py repin` rebuilds the same bytes from its plan alone
+(target 39,757,919 bytes, 4,351 edits, 4,339 `/* @__PURE__ */` neutralised, sha256
+`622b4bcc34b407d6da9ad637455eb59a24996c0924c78d454df408a60015f1a0`). A plain `require` of the produced
+file loads and exposes exactly the 106 members the tail declares (73 direct, 33 lazy getters). The
+tail exports only names the 7891cb0 bundle binds; plan C now refuses an exported name the bundle does
+not bind. The recovery plans / `get*RecoveryBindings` / `installRecovered*` of the 2bb5e41 tail do not
+exist in 7891cb0's `host-main.cjs` (they live in `recovered-core/stable/*.mjs`) and are not exported.
+
+Still open: the 33 lazy getters read `sand-eval-library.cjs`, which is not regenerated, and 13 of them
+(`createHostRequestContext` and the tool-framework / engine / prompt-tools / harness recovery members)
+are not bound by 7891cb0's `sand-eval-runner.cjs` either. The recipe is not checked in; the other ~264
+recipes are untouched (2bb5e41 append recipes).

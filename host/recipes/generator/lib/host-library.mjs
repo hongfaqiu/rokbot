@@ -30,11 +30,11 @@ export const HOST_LIBRARY = {
         throw new Error(`${s.name}: ${name} is not require("piscina"|"tree-sitter"|"tree-sitter-bash") (optionally in __toESM)`);
       }
       const id = call.arguments[0].value;
-      // Callee only: require(7) and rokbotOptionalRequire(20) bind the same 7-byte name, so the
+      // Callee only: require(7) and __rokbotOptionalRequire(23) are different lengths, so the
       // range is the inner call's own (call.callee) - call itself would carry the argument list.
       const { start, end } = call.callee;
-      add(replace(start, end, 'rokbotOptionalRequire', `optional-require:${id}`, { module: id }),
-        (text, _edit, producedAt) => text.startsWith(`rokbotOptionalRequire("${id}")`, producedAt));
+      add(replace(start, end, '__rokbotOptionalRequire', `optional-require:${id}`, { module: id }),
+        (text, _edit, producedAt) => text.startsWith(`__rokbotOptionalRequire("${id}")`, producedAt));
     }
 
     // 2. No "use strict": it would make the whole library (and the appended tail) strict code.
@@ -94,7 +94,7 @@ export const HOST_LIBRARY = {
     for (const name of OPTIONAL) {
       const { declarator } = variable(target, name);
       const init = declarator.init?.type === 'CallExpression' && declarator.init.callee?.name === '__toESM' ? declarator.init.arguments[0] : declarator.init;
-      if (!(init?.type === 'CallExpression' && init.callee?.name === 'rokbotOptionalRequire')) problems.push(`${name} does not call rokbotOptionalRequire`);
+      if (!(init?.type === 'CallExpression' && init.callee?.name === '__rokbotOptionalRequire')) problems.push(`${name} does not call __rokbotOptionalRequire`);
     }
     if (topLevel(target).some(node => node.type === 'ExpressionStatement' && node.expression?.type === 'StringLiteral' && node.expression.value === 'use strict')) problems.push('a "use strict" statement survived');
     if (topLevelNames(target).has('runHostMain')) problems.push('runHostMain survived');
@@ -103,6 +103,11 @@ export const HOST_LIBRARY = {
     const names = topLevelNames(target);
     for (const name of ['getSandEvalLib', 'getSharedCanonicalOverlay']) if (!names.has(name)) problems.push(`${name} is missing`);
     if (!/^module\.exports = \{/m.test(target.text)) problems.push('the exports block is missing');
+    // Every name the tail exports directly must be a binding of the produced bundle (a name that is not
+    // would be a ReferenceError at load time, the failure the 2bb5e41-era fixture had on 7891cb0).
+    const exported = /^module\.exports = \{([^}]*)\};$/m.exec(target.text.slice(target.text.lastIndexOf('\nmodule.exports = {')));
+    if (!exported) problems.push('the exports block cannot be read');
+    else for (const name of exported[1].split(',').map(part => part.trim()).filter(Boolean)) if (!names.has(name)) problems.push(`exports ${name}, which the bundle does not bind`);
     if (problems.length) throw new Error(`host-library target: ${problems.join('; ')}`);
   },
 };
