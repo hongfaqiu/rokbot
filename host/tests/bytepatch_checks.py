@@ -98,6 +98,68 @@ class PinnedPatchTests(unittest.TestCase):
             applied = bytepatch.apply(source, recipe)
             self.assertIn(b'await Promise.allSettled([stream1.throw(error63), stream22.close()])', applied)
 
+    def test_runtime_recipe_replaces_the_middle_and_keeps_every_other_byte(self):
+        source = self.raw
+        edits = [(10, 20, b'HELLO'), (100, 104, b'INS!')]
+        target = bytepatch.create_target_from_edits(source, edits) + b'zzTAIL'
+        recipe = bytepatch.create_runtime(source, edits, b'zzTAIL')
+        self.assertEqual(bytepatch.apply(source, recipe), target)
+        self.assertEqual(bytepatch.digest(target), recipe['targetSha256'])
+        self.assertEqual(recipe['sourceSha256'], hashlib.sha256(source).hexdigest())
+        self.assertEqual([entry['from'] for entry in recipe['replacements']], [[10, 20], [100, 104]])
+        for entry in recipe['replacements']:
+            self.assertEqual(len(base64.b64decode(recipe['ops'][entry['store']][1])), entry['bytes'])
+        # The pieces around every replacement are the original's own bytes.
+        output = bytepatch.apply(source, recipe)
+        self.assertTrue(output.startswith(source[:10]))
+        self.assertEqual(output[15:15 + 80], source[20:100])
+        self.assertTrue(output.endswith(source[104:] + b'zzTAIL'))
+
+    def test_runtime_recipe_rejects_unordered_overlapping_or_out_of_range_replacements(self):
+        source = self.raw
+        edits = [(10, 20, b'HELLO'), (100, 104, b'INS!')]
+        recipe = bytepatch.create_runtime(source, edits)
+        first, second = recipe['replacements']
+        cases = {
+            'unordered': {**recipe, 'replacements': [second, first]},
+            'overlap': {**recipe, 'replacements': [{**first, 'from': [10, 30]}, second]},
+            'out of range': {**recipe, 'replacements': [{**first, 'from': [10, len(source) + 1]}]},
+            'store is not an add': {**recipe, 'replacements': [{**first, 'store': 0}]},
+            'wrong stored length': {**recipe, 'replacements': [{**first, 'bytes': 3}]},
+            'extra key': {**recipe, 'replacements': [{**first, 'name': 'x'}]},
+        }
+        for name, changed in cases.items():
+            with self.subTest(case=name), self.assertRaises(ValueError):
+                bytepatch.apply(source, changed)
+
+    def test_runtime_recipe_rejects_operations_that_skip_original_bytes(self):
+        source = self.raw
+        recipe = bytepatch.create_runtime(source, [(10, 20, b'HELLO')])
+        skipped = [list(op) for op in recipe['ops']]
+        self.assertEqual(skipped[0], ['copy', 0, 10])
+        skipped[0] = ['copy', 5, 5]
+        with self.assertRaisesRegex(ValueError, 'reconstruct the original in order'):
+            bytepatch.apply(source, {**recipe, 'ops': skipped})
+        duplicated = [list(op) for op in recipe['ops']]
+        duplicated[0] = ['copy', 0, 20]
+        with self.assertRaisesRegex(ValueError, 'reconstruct the original in order'):
+            bytepatch.apply(source, {**recipe, 'ops': duplicated})
+
+    def test_recipes_without_replacements_keep_the_append_only_behaviour(self):
+        recipe = self.recipe
+        self.assertNotIn('replacements', recipe)
+        self.assertEqual(bytepatch.apply(self.raw, recipe), self.target)
+        with self.assertRaisesRegex(ValueError, 'SHA-256 mismatch'):
+            bytepatch.apply(self.raw[:-1], recipe)
+
+    def test_manifest_recipes_state_their_replacements_in_order(self):
+        recipes_dir = Path(__file__).resolve().parents[1] / 'recipes' / 'host'
+        manifest = json.loads((recipes_dir / 'manifest.json').read_text())
+        for entry in manifest['files']:
+            recipe = bytepatch.load(recipes_dir / entry['patch'])
+            starts = [item['from'][0] for item in recipe.get('replacements', [])]
+            self.assertEqual(starts, sorted(starts), entry['patch'])
+
     def test_rejects_legacy_grokbot_and_unknown_bytepatch_schemas(self):
         self.assertEqual(self.recipe['schema'], 'rokbot-bytepatch/v1')
         for unsupported in ('grokbot-bytepatch/v1', 'other-schema/v1'):

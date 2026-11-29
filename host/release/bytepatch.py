@@ -1,5 +1,11 @@
 #!/usr/bin/env python3
-"""Deterministic COPY/ADD patches; original bytes are read from the user's input."""
+"""Deterministic COPY/ADD patches; original bytes are read from the user's input.
+
+Recipes are the complete reconstruction of one target from the original bytes. A recipe without
+`replacements` may only append to the original (the byte-identical baseline is kept); a recipe with
+`replacements` may also replace ranges in the middle of the original, and then `ops` must replay every
+original byte that no replacement covers, in order (see docs/BYTEPATCH_RUNTIME_DESIGN.md).
+"""
 import argparse
 import base64
 import gzip
@@ -7,6 +13,7 @@ import hashlib
 import io
 import json
 from pathlib import Path
+from difflib import SequenceMatcher
 
 SCHEMA = 'rokbot-bytepatch/v1'
 ACCEPTED_SCHEMAS = (SCHEMA,)
@@ -79,6 +86,82 @@ def create(source, target, index=None):
     return recipe
 
 
+def _replacement_plan(recipe, source_length):
+    """Validate `replacements` against the original and return [(start, end, store, bytes)] in order."""
+    replacements = recipe.get('replacements')
+    if replacements is None:
+        return []
+    if not isinstance(replacements, list):
+        raise ValueError('Invalid patch replacements')
+    plan, previous_start, previous_end = [], 0, 0
+    for entry in replacements:
+        if not isinstance(entry, dict) or set(entry) != {'from', 'store', 'bytes'}:
+            raise ValueError('Invalid patch replacement')
+        span, store, length = entry['from'], entry['store'], entry['bytes']
+        if (not isinstance(span, list) or len(span) != 2 or type(span[0]) is not int or type(span[1]) is not int
+                or not 0 <= span[0] <= span[1] <= source_length):
+            raise ValueError('Replacement range outside the original')
+        if type(store) is not int or type(length) is not int or length < 0:
+            raise ValueError('Invalid patch replacement')
+        if span[0] < previous_end or (plan and span[0] < previous_start):
+            raise ValueError('Overlapping replacement')
+        previous_start, previous_end = span[0], span[1]
+        plan.append((span[0], span[1], store, length))
+    return plan
+
+
+def check_reconstructed_in_order(ops, plan, source_length):
+    """Every original byte not replaced is copied, in order, around its stored replacement.
+
+    `plan` is `_replacement_plan` output: `(start, end, store, bytes)` tuples in source order.
+    The operation at `store` holds the replacement; every other original byte must be covered by
+    consecutive `copy` operations in ascending order, up to the end of the original. Past that end
+    only appended `add` operations are allowed.
+    """
+    index = original = 0
+    for start, end, store, _length in plan:
+        while index < store:
+            operation = ops[index]
+            if not isinstance(operation, list) or len(operation) != 3 or operation[0] != 'copy':
+                raise ValueError('Patch does not reconstruct the original in order')
+            if operation[1] != original or operation[2] < 1 or operation[1] + operation[2] > start:
+                raise ValueError('Patch does not reconstruct the original in order')
+            original = operation[1] + operation[2]
+            index += 1
+        operation = ops[index]
+        if not isinstance(operation, list) or len(operation) != 2 or operation[0] != 'add' or original != start:
+            raise ValueError('Patch does not reconstruct the original in order')
+        original = end
+        index += 1
+    remaining = ops[index:]
+    for operation in remaining:
+        if not isinstance(operation, list):
+            raise ValueError('Patch does not reconstruct the original in order')
+        if operation[0] == 'copy' and original < source_length:
+            if len(operation) != 3 or operation[1] != original or operation[2] < 1 \
+                    or operation[1] + operation[2] > source_length:
+                raise ValueError('Patch does not reconstruct the original in order')
+            original = operation[1] + operation[2]
+        elif operation[0] == 'add' and original == source_length:
+            pass  # the append after the original's end
+        else:
+            raise ValueError('Patch does not reconstruct the original in order')
+    if original != source_length:
+        raise ValueError('Patch does not reconstruct the original in order')
+
+
+def check_replacement_stores(ops, plan):
+    """`store` must point at the add operation whose decoded bytes are the replacement payload."""
+    for _, _, store, length in plan:
+        if not 0 <= store < len(ops):
+            raise ValueError('Invalid patch replacement')
+        operation = ops[store]
+        if not isinstance(operation, list) or len(operation) != 2 or operation[0] != 'add':
+            raise ValueError('Invalid patch replacement')
+        if len(base64.b64decode(operation[1], validate=True)) != length:
+            raise ValueError('Invalid patch replacement')
+
+
 class PatchSource:
     """One immutable input may feed many recipes; each still checks its own pin."""
     def __init__(self, data):
@@ -95,14 +178,23 @@ class PatchSource:
         size = recipe['targetBytes']
         if type(size) is not int or not 0 <= size <= MAX_BYTES:
             raise ValueError('Invalid output size')
+        ops = recipe['ops']
+        if not isinstance(ops, list):
+            raise ValueError('Invalid patch operation')
+        plan = _replacement_plan(recipe, len(source))
+        if plan:
+            check_replacement_stores(ops, plan)
+            check_reconstructed_in_order(ops, plan, len(source))
         written, hasher = 0, hashlib.sha256()
-        for op in recipe['ops']:
+        for op in ops:
+            if not isinstance(op, list):
+                raise ValueError('Invalid patch operation')
             if op[0] == 'copy' and len(op) == 3:
                 start, length = op[1:]
                 if type(start) is not int or type(length) is not int or start < 0 or length < 1 or start + length > len(source):
                     raise ValueError('Invalid COPY range')
                 data = source[start:start + length]
-            elif op[0] == 'add' and len(op) == 2:
+            elif op[0] == 'add' and len(op) == 2 and isinstance(op[1], str):
                 data = base64.b64decode(op[1], validate=True)
             else:
                 raise ValueError('Invalid patch operation')
@@ -114,6 +206,70 @@ class PatchSource:
             hasher.update(data)
         if written != size or hasher.hexdigest() != recipe['targetSha256']:
             raise ValueError('Patch output verification failed')
+
+
+def replacements(source, target, edits):
+    """Declare middle-of-file edits as `[start, end, bytes]` and rebuild the recipe's operation list.
+
+    `edits` are disjoint, non-empty `(start, end, payload)` ranges of `source`. The target is the
+    original with those ranges replaced, optionally followed by an append (bytes after both files'
+    end). Returns the replacement declarations a runtime recipe stores.
+    """
+    edits = sorted(edits, key=lambda edit: edit[0])
+    replaced = create_target_from_edits(source, edits)
+    if len(target) < len(replaced) or not target.startswith(replaced):
+        raise AssertionError('Edits do not produce the target')
+    appended = target[len(replaced):]
+    ops, plan = [], []
+    cursor = 0
+    for start, end, payload in edits:
+        if end <= start:
+            raise ValueError('Replacement range is empty')
+        if start > cursor:
+            _append_copy(ops, cursor, start)
+        ops.append(['add', base64.b64encode(payload).decode('ascii')])
+        plan.append(dict(zip(('from', 'store', 'bytes'), ([start, end], len(ops) - 1, len(payload)))))
+        cursor = end
+    if cursor < len(source):
+        _append_copy(ops, cursor, len(source))
+    if appended:
+        ops.append(['add', base64.b64encode(appended).decode('ascii')])
+    return ops, plan
+
+
+def _append_copy(ops, start, end):
+    if end <= start:
+        return
+    if ops and ops[-1][0] == 'copy' and ops[-1][1] + ops[-1][2] == start:
+        ops[-1][2] += end - start
+    else:
+        ops.append(['copy', start, end - start])
+
+
+def create_target_from_edits(source, edits):
+    parts, cursor = [], 0
+    for start, end, payload in edits:
+        if start < cursor or end > len(source):
+            raise ValueError('Replacement range outside the original')
+        parts.append(source[cursor:start])
+        parts.append(payload)
+        cursor = end
+    parts.append(source[cursor:])
+    return b''.join(parts)
+
+
+def create_runtime(source, edits, appended=b''):
+    """A runtime recipe: `source` with every source range in `edits` replaced by its payload."""
+    edits = sorted(edits, key=lambda edit: edit[0])
+    target = create_target_from_edits(source, edits) + appended
+    if max(len(source), len(target)) > MAX_BYTES:
+        raise ValueError('Patch input exceeds supported size')
+    ops, plan = replacements(source, target, edits)
+    recipe = dict(schema=SCHEMA, sourceSha256=digest(source), targetSha256=digest(target),
+                  sourceBytes=len(source), targetBytes=len(target), ops=ops, replacements=plan)
+    if apply(source, recipe) != target:
+        raise AssertionError('Generated patch failed round-trip')
+    return recipe
 
 
 def apply(source, recipe):
@@ -137,7 +293,7 @@ def save(path, recipe):
 
 if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('command', choices=['create', 'apply'])
+    parser.add_argument('command', choices=['create', 'apply', 'create-runtime'])
     parser.add_argument('--source', type=Path, required=True)
     parser.add_argument('--target', type=Path)
     parser.add_argument('--patch', type=Path)
@@ -150,6 +306,17 @@ if __name__ == '__main__':
         if not args.target:
             parser.error('create requires --target')
         save(args.output, create(source, args.target.read_bytes()))
+    elif args.command == 'create-runtime':
+        if not args.target:
+            parser.error('create-runtime requires --target')
+        # The edits are the differing ranges of the original; bytes after both files' end are the
+        # ordinary append. Everything else must be a replacement of existing original bytes.
+        target = args.target.read_bytes()
+        appended = target[len(source):] if target.startswith(source) else b''
+        edits = [(i1, i2, target[j1:j2]) for tag, i1, i2, j1, j2 in SequenceMatcher(None, source[:len(source) - len(appended)], target[:len(source) - len(appended)], autojunk=False).get_opcodes() if tag != 'equal']
+        if any(i1 == i2 for i1, i2, _ in edits):
+            raise ValueError('create-runtime edits must replace original bytes')
+        save(args.output, create_runtime(source, edits, appended))
     else:
         if not args.patch:
             parser.error('apply requires --patch')
