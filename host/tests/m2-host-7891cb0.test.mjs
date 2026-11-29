@@ -415,7 +415,7 @@ const configuredSeed = process.env.ROKBOT_TEST_HOST_SEED || process.env.PROKBOT_
 const configuredArchive = process.env.ROKBOT_TEST_HOST_ARCHIVE || process.env.PROKBOT_TEST_HOST_ARCHIVE;
 
 if (configuredSeed || configuredArchive) {
-  test('real 7891cb0 seed boots all 49 extensions, runs SandAgentRunner + SendPipeline, and passes all contracts', async t => {
+  test('real 7891cb0 seed boots all 50 extensions, runs SandAgentRunner + SendPipeline, and passes all contracts', async t => {
     const stateDir = await mkdtemp(join(tmpdir(), 'rokbot-7891cb0-state-'));
     t.after(() => rm(stateDir, { recursive: true, force: true }));
     // The recovered clocks and Host timers are unref()d; keep this process alive while the Host boots and runs.
@@ -712,7 +712,9 @@ if (configuredSeed || configuredArchive) {
     try {
       await host.start();
       const exts = host.requireHostExtensions();
-      assert.equal(exts.order.length, 49);
+      assert.equal(exts.order.length, 50);
+      assert.equal(exts.order.includes('desktop-telemetry'), true);
+      assert.equal(Object.hasOwn(library, 'createHostRequestContext'), false);
 
       const api = host.getApi();
       const events = [];

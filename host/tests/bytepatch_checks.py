@@ -92,11 +92,12 @@ class PinnedPatchTests(unittest.TestCase):
                                 'release-reliability__engine-tool-stream-executor.mjs.gbp.gz')
         additions = b''.join(base64.b64decode(operation[1]) for operation in recipe['ops'] if operation[0] == 'add')
         self.assertIn(b'1.throw(error63), stream22.close()]', additions)
-        self.assertIn(b'.catch(() => interactionHandler.invocationId)', additions)
+        self.assertIn(b'.catch(() =>', additions)
         source = pinned_host_archive('sand-host/sand-eval-runner.cjs')
         if source is not None:
             applied = bytepatch.apply(source, recipe)
             self.assertIn(b'await Promise.allSettled([stream1.throw(error63), stream22.close()])', applied)
+            self.assertIn(b'.catch(() => interactionHandler.invocationId)', applied)
 
     def test_runtime_recipe_replaces_the_middle_and_keeps_every_other_byte(self):
         source = self.raw
@@ -210,9 +211,9 @@ class PinnedPatchTests(unittest.TestCase):
             self.skipTest('set ROKBOT_TEST_HOST_ARCHIVE to run the pinned Host recipe check')
         expected = {
             'recovered-core__stable__harness-turn-run-shell.mjs.gbp.gz': (
-                '8d6999cabcbe16c735fb35d4f66013dca22166c642429f1fdb4bc3ce0c639d5f', 1506, ()),
+                '19516ea995712d511920ab8ed73bb64b12984edc72092d3d3320fc48b62734ca', 1491, ()),
             'release-reliability__harness-turn-run-shell.mjs.gbp.gz': (
-                'f84d9b1fee5d0a6e74044fd67a0b547ed1276b9c1f2601406e43790706a795f7', 1514, (869,)),
+                'e50f10a16b6f874c4ae438388d0b254ad51b77fb432cc52c95ed6181a4306eac', 1502, (871,)),
         }
         recipes = Path(__file__).resolve().parents[1] / 'recipes' / 'host'
         for name, (digest, lines, positions) in expected.items():
