@@ -4,6 +4,7 @@ require('./group-create-loader.cjs');
 require('./settings-nav-loader.cjs');
 require('./bot-profile-loader.cjs');
 require('./migrate-settings.cjs');
+require('./brand-text-loader.cjs');
 require('../dist/electron-preload/preload.cjs');
 const { ipcRenderer, contextBridge } = require('electron');
 contextBridge.exposeInMainWorld('localBot', {

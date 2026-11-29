@@ -17,6 +17,7 @@ import './desktop/composer-assist.js';
 import './desktop/group-create.js';
 import './desktop/settings-nav.js';
 import './desktop/bot-profile.js';
+import './desktop/brand-text.js';
 import { installComposerSuggestions } from './suggestions.js';
 import { installAnchorFallback } from './anchor-fallback.js';
 import { rokText } from './desktop/i18n.mjs';
@@ -350,6 +351,7 @@ globalThis.__rokbotProfile = Object.freeze({
   getAutomations: id => gateway.command('getAgentAutomations', { id }),
 });
 installLayoutFixes();
+globalThis.RokBotBrandText?.installBrandTextRebrand?.({ document });
 installComposerSuggestions({ request: gateway.request, locale, getViewingAgentId: () => viewingAgentId });
 // The grouped settings navigation (same code as the desktop preload's settings-nav-loader.cjs).
 const settingsNavUi = globalThis.RokBotSettingsNav?.installSettingsNav?.({ document, locale });
