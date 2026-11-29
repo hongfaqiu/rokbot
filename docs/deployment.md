@@ -6,51 +6,46 @@ RokBot 是一个面向个人的自托管 AI 助手。Agent 服务端（Host）�
 
 ## 1. 部署 Host 和执行容器
 
-准备一台装好 Docker（含 Compose v2）的 Linux 或 macOS 服务器。本仓库是私有仓库，匿名访问 `raw.githubusercontent.com` 会失败，所以先 clone 仓库（需要访问权限），再在本地运行安装脚本：
+准备一台装好 Docker（含 Compose v2）的 Linux 或 macOS 服务器。默认走**源码模式**：在服务器上直接从源码构建 Host 和执行桌面两个容器，不依赖任何预构建镜像，也不需要登录任何镜像仓库。
+
+仓库是私有的，匿名访问 `raw.githubusercontent.com` 会失败，所以先 clone 仓库（需要访问权限），再在 `host/` 目录用 `deploy.py` 部署：
 
 ```bash
 # 克隆仓库；已登录 GitHub CLI 时可以用 gh
 gh repo clone hongfaqiu/rokbot rokbot-src
 # 没有 gh 时用 git：git clone https://github.com/hongfaqiu/rokbot.git rokbot-src
 
-mkdir rokbot && cd rokbot
-bash ../rokbot-src/host/release/install-images.sh --local
+cd rokbot-src/host
+python3 deploy.py doctor   # 检查 Docker、Compose 版本、架构和桌面兼容性
+python3 deploy.py init     # 写入 ~/rokbot/.env，不会覆盖已有实例
+python3 deploy.py up       # 构建并启动 Host 和执行桌面
+python3 deploy.py setup-key  # 读取一次性初始化密钥
 ```
 
-`--local` 让脚本直接复制仓库里的 `docker-compose.images.yml` 和 `.env.images.example`，不再联网下载这两个文件。预构建镜像同样需要访问权限，拉取前先登录 GHCR，令牌需要 `read:packages` 权限：
+首次构建会从官方公开来源下载原版文件并严格校验，需要 Python 3.10+、Docker Compose v2，以及较多可用磁盘空间（由构建缓存和镜像占用，具体量取决于机器）；构建期间需要能访问原版文件来源。构建之后 Compose 使用本地的 `rokbot-host:local` 和 `rokbot-box-input:2bb5e41`，不再需要拉取任何镜像。`up` 依次完成以下工作：
 
-```bash
-echo "$GHCR_TOKEN" | docker login ghcr.io -u <GitHub 用户名> --password-stdin
-```
-
-无法拉取镜像时，可以改为在服务器上从源码构建，见 [`docs/AI-INSTALL.md`](AI-INSTALL.md)。
-
-脚本依次完成以下工作：
-
-1. 生成 `.env`（权限 0600）并填好随机密钥；
-2. 拉取镜像；
-3. 启动 Host 和 `box` 容器；
-4. 如果 Compose 支持，等待健康检查通过；
-5. 打印管理页和网页版的地址。
+1. 下载并校验原版文件，构建 Host 镜像和桌面镜像；
+2. 启动 Host 和 `box` 容器；
+3. 如果 Compose 支持，等待健康检查通过；
+4. 打印管理页和网页版的地址。
 
 > [!TIP]
 > - **交给 AI 部署**：把 [`docs/AGENT_DEPLOY.md`](AGENT_DEPLOY.md) 发给 Claude Code、Cursor、Codex 等 AI 编程助手，它会按手册完成环境检查、部署和验收。
-> - **常用参数**：
->   - 上面的命令已经带了 `--local`；去掉它，脚本会改从 `raw.githubusercontent.com` 下载模板，私有仓库下匿名访问会失败；
->   - 想先改配置再启动，用 `--prepare-only`，改完后去掉它重新运行（保留 `--local`）；
->   - 离线环境，先用 `docker load` 导入镜像，再用 `--offline`。
-> - **镜像加速和代理**：在 `.env` 中设置 `ROKBOT_HOST_IMAGE` / `ROKBOT_BOX_IMAGE` 换成镜像地址，或设置 `HTTP_PROXY` / `HTTPS_PROXY`。
+> - **用 `rokbot` 命令行**：`npx rokbot init --mode source` 会 clone 仓库、写入配置，之后的启动和更新同样由 `host/deploy.py` 完成（也可以用 `npx rokbot up`），见[命令行工具](cli.md)。
+> - **离线构建**：已有原版文件时，用 `python3 deploy.py up --host-archive <host.tgz> --box-archive <box.tar.gz>` 跳过下载，全离线的预缓存说明见 [`host/README.md`](../host/README.md)。
+> - **预构建镜像**（可选，需向作者申请访问权限）：拿到作者提供的镜像后，也可以不用源码模式，改用镜像模式的 Compose 文件启动；两种方式二选一，镜像的具体地址随访问权限一并提供。
 
 ## 2. 初始化 Host 并连接客户端
 
-1. 读取一次性初始化密钥：
+1. 读取一次性初始化密钥（源码模式下由 `deploy.py` 读取）：
    ```bash
-   docker compose --env-file .env -f docker-compose.images.yml exec -T host cat /data/setup-key
+   cd rokbot-src/host
+   python3 deploy.py setup-key
    ```
 2. 用浏览器打开管理页 `http://127.0.0.1:18080/admin`，输入初始化密钥，设置管理员密码（12–128 位）。
 3. 连接客户端：
    - **原生客户端**：先按[客户端获取与构建](clients.md#获取客户端)取得客户端。在管理页「设备与通知」创建 6 位配对码，在 macOS、Windows、Linux、Android 或 iOS 客户端中输入 Host 地址和配对码；也可以直接用管理员密码登录。
-   - **网页版**：默认启用，地址是 `http://127.0.0.1:18081/web/`。预构建镜像不包含网页版界面包，第一次使用前需要按 [`web/README.md`](../web/README.md) 生成界面包，并在管理页「网页版」上传。
+   - **网页版**：默认启用，地址是 `http://127.0.0.1:18081/web/`。网页版界面包不在默认构建里，第一次使用前需要按 [`web/README.md`](../web/README.md) 生成界面包，并在管理页「网页版」上传（源码模式下也可以在 `deploy.py up` 时加 `--web-bundle` 直接打进镜像）。
 
 ## 3. 配置模型
 
@@ -64,7 +59,7 @@ echo "$GHCR_TOKEN" | docker login ghcr.io -u <GitHub 用户名> --password-stdin
 
 ## 进阶部署与运维
 
-- AI 编程助手执行手册（环境检查、预构建镜像、源码构建、发版与排障）：[`docs/AGENT_DEPLOY.md`](AGENT_DEPLOY.md)
+- AI 编程助手执行手册（环境检查、源码构建、可选预构建镜像、发版与排障）：[`docs/AGENT_DEPLOY.md`](AGENT_DEPLOY.md)
 - 使用 `host/deploy.py` 源码部署、分机部署与数据卷备份恢复：[`docs/AI-INSTALL.md`](AI-INSTALL.md)
 - 外网访问、局域网连接与数据备份常见问题：[`docs/faq.md`](faq.md)
 - 部署安全建议与漏洞报告：[`SECURITY.md`](../SECURITY.md)

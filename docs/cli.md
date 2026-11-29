@@ -37,12 +37,14 @@ git clone https://github.com/hongfaqiu/rokbot.git ~/.rokbot/cli && bash ~/.rokbo
 ## 快速开始
 
 ```bash
-rokbot doctor          # 检查环境
-rokbot init            # 向导：选择镜像或源码模式，写入配置
-rokbot up              # 启动 Host 和执行桌面
-rokbot admin           # 首次设置管理员密码（默认生成强随机密码，只显示一次）
+rokbot doctor                    # 检查环境
+rokbot init --mode source        # 源码模式：clone 仓库、写入配置（不依赖任何预构建镜像）
+rokbot up                        # 构建并启动 Host 和执行桌面
+rokbot admin                     # 首次设置管理员密码（默认生成强随机密码，只显示一次）
 rokbot status
 ```
+
+首次构建会从官方公开来源下载原版文件并校验，需要 Python 3.10+、Docker Compose v2 和较多可用磁盘空间。`rokbot init` 不带 `--mode` 时仍默认镜像模式，但预构建镜像需要向作者申请访问权限，普通用户建议显式加 `--mode source`。
 
 打开 `rokbot status` 显示的管理页地址，用刚才的密码登录，然后在「对话模型」里添加模型服务。
 
@@ -67,8 +69,8 @@ rokbot status
 
 两种部署方式：
 
-- **镜像模式**（`--mode image`，默认）：使用仓库发布的预构建镜像 `ghcr.io/hongfaqiu/rokbot/host:latest` 和 `ghcr.io/hongfaqiu/rokbot/box:2bb5e41`。CLI 把 `host/release/docker-compose.images.yml` 复制到实例目录，按 `host/release/.env.images.example` 的格式写入 `.env`，再用 `install-images.sh --local --prepare-only` 校验配置、补齐随机密钥，最后拉取镜像（`--no-pull` 跳过）。镜像需要 GHCR 权限，先 `docker login ghcr.io`；无法拉取时改用源码模式，或用 `--host-image` / `--box-image` 指向镜像加速地址。
-- **源码模式**（`--mode source`）：`git clone` 仓库到 `--src`（默认 `<实例目录>/src`），已有仓库则 `git pull --ff-only`，然后运行 `host/deploy.py init` 写入 `.env`。之后的构建、启动、更新都由 `host/deploy.py` 完成。分机部署加 `--host-only`。
+- **源码模式**（`--mode source`，推荐，也是公开文档里的默认路径）：`git clone` 仓库到 `--src`（默认 `<实例目录>/src`），已有仓库则 `git pull --ff-only`，然后运行 `host/deploy.py init` 写入 `.env`。之后的构建、启动、更新都由 `host/deploy.py` 完成，不需要登录任何镜像仓库。首次构建会下载并校验原版文件，需要 Python 3.10+、Docker Compose v2 和较多磁盘空间。分机部署加 `--host-only`。
+- **镜像模式**（`--mode image`，CLI 的默认值）：使用可选预构建镜像（需向作者申请访问权限）。CLI 把 `host/release/docker-compose.images.yml` 复制到实例目录，按 `host/release/.env.images.example` 的格式写入 `.env`，再用 `install-images.sh --local --prepare-only` 校验配置、补齐随机密钥，最后拉取镜像（`--no-pull` 跳过）。没有访问权限时请改用源码模式，或用 `--host-image` / `--box-image` 指向自己的镜像地址。
 
 Host 配置项：`--listen`（默认 `127.0.0.1`）、`--port`（默认 18080）、`--web-port`（默认管理端口 + 1）、`--public-url`（客户端实际输入的地址）、`--web-public-url`、`--tz`、`--project`（Compose 项目名，也是数据卷前缀）。校验规则与 `host/deploy.py init` 相同：监听非本机地址时必须给 `--public-url`；网页版地址必须与管理页地址不同。
 
@@ -97,7 +99,7 @@ rokbot init --dry-run --mode source
 
 ### update 与 rollback
 
-镜像模式：
+镜像模式（`--mode image`，可选预构建镜像）：
 
 1. 给 Host、box 当前使用的镜像打标签 `rokbot-rollback/<项目>-<服务>:<时间>`；
 2. 用 `host/release/backup.py` 把全部数据卷备份到 `<实例目录>/backups/<项目>-<时间>/`（`--no-backup` 跳过，不推荐）；

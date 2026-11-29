@@ -6,51 +6,46 @@ RokBot is a self-hosted AI assistant for personal use. The agent server (the Hos
 
 ## 1. Deploy the Host and the execution container
 
-You need a Linux or macOS server with Docker (including Compose v2). This repository is private, so anonymous requests to `raw.githubusercontent.com` fail. Clone the repository first (access required), then run the install script locally:
+You need a Linux or macOS server with Docker (including Compose v2). The default path is **source mode**: build the Host and the execution desktop containers from source on your own server, with no prebuilt images and no registry login.
+
+The repository is private, so anonymous requests to `raw.githubusercontent.com` fail. Clone the repository first (access required), then deploy from the `host/` directory with `deploy.py`:
 
 ```bash
 # Clone the repository; if you are signed in to the GitHub CLI you can use gh
 gh repo clone hongfaqiu/rokbot rokbot-src
 # Without gh, use git: git clone https://github.com/hongfaqiu/rokbot.git rokbot-src
 
-mkdir rokbot && cd rokbot
-bash ../rokbot-src/host/release/install-images.sh --local
+cd rokbot-src/host
+python3 deploy.py doctor   # check Docker, Compose version, architecture and desktop compatibility
+python3 deploy.py init     # write ~/rokbot/.env; never overwrites an existing deployment
+python3 deploy.py up       # build and start the Host and the execution desktop
+python3 deploy.py setup-key  # print the one-time setup key
 ```
 
-`--local` makes the script copy `docker-compose.images.yml` and `.env.images.example` from the repository instead of downloading them. The prebuilt images also require access, so sign in to GHCR before pulling, with a token that has the `read:packages` scope:
+The first build downloads the original files from their official public sources and verifies them strictly. It needs Python 3.10+, Docker Compose v2, and a fair amount of free disk space (used by build caches and images; the exact size depends on the machine), and network access to the original file sources during the build. After that, Compose uses the local `rokbot-host:local` and `rokbot-box-input:2bb5e41` images and pulls nothing. `up` does the following, in order:
 
-```bash
-echo "$GHCR_TOKEN" | docker login ghcr.io -u <GitHub username> --password-stdin
-```
-
-If you cannot pull the images, build them from source on the server instead; see [`docs/AI-INSTALL.en.md`](AI-INSTALL.en.md).
-
-The script does the following, in order:
-
-1. Creates `.env` (mode 0600) with random secrets.
-2. Pulls the images.
-3. Starts the Host and `box` containers.
-4. Waits for the health checks to pass, if your Compose version supports it.
-5. Prints the admin console and web client addresses.
+1. Downloads and verifies the original files and builds the Host and desktop images.
+2. Starts the Host and `box` containers.
+3. Waits for the health checks to pass, if your Compose version supports it.
+4. Prints the admin console and web client addresses.
 
 > [!TIP]
 > - **Let an AI agent deploy it:** give [`docs/AGENT_DEPLOY.en.md`](AGENT_DEPLOY.en.md) to an AI coding assistant such as Claude Code, Cursor or Codex. It will run the environment checks, the deployment and the acceptance steps from the runbook.
-> - **Common options:**
->   - The command above already passes `--local`. Without it, the script downloads the templates from `raw.githubusercontent.com`, which fails anonymously for a private repository.
->   - To edit the configuration before starting, use `--prepare-only`, then run the command again without it (keep `--local`).
->   - For an offline install, import the images with `docker load` first and then use `--offline`.
-> - **Mirrors and proxies:** set `ROKBOT_HOST_IMAGE` / `ROKBOT_BOX_IMAGE` in `.env` to use a mirror, or set `HTTP_PROXY` / `HTTPS_PROXY`.
+> - **Use the `rokbot` CLI:** `npx rokbot init --mode source` clones the repository and writes the config; starting and updating also go through `host/deploy.py` (or `npx rokbot up`). See the [CLI guide](cli.md) (Chinese).
+> - **Offline builds:** with the original files already at hand, `python3 deploy.py up --host-archive <host.tgz> --box-archive <box.tar.gz>` skips the download; see [`host/README.en.md`](../host/README.en.md) for fully offline pre-caching.
+> - **Prebuilt images** (optional, access must be requested from the author): if you have images from the author you can skip source mode and start with the image-mode Compose file instead; pick one of the two, and the exact image references come with the access.
 
 ## 2. Initialize the Host and connect a client
 
-1. Get the one-time setup key:
+1. Get the one-time setup key (in source mode, let `deploy.py` read it):
    ```bash
-   docker compose --env-file .env -f docker-compose.images.yml exec -T host cat /data/setup-key
+   cd rokbot-src/host
+   python3 deploy.py setup-key
    ```
 2. Open the admin console at `http://127.0.0.1:18080/admin`, enter the setup key and set an admin password (12–128 characters).
 3. Connect a client:
    - **Native clients:** first get a client as described in [Getting the clients](clients.en.md#getting-the-clients). Create a 6-digit pairing code under Devices & notifications in the admin console. Then enter the Host address and the code in the macOS, Windows, Linux, Android or iOS client. You can also sign in with the admin password.
-   - **Web client:** enabled by default at `http://127.0.0.1:18081/web/`. The prebuilt images do not include the web client bundle. Before first use, build the bundle as described in [`web/README.en.md`](../web/README.en.md) and upload it on the Web client page of the admin console.
+   - **Web client:** enabled by default at `http://127.0.0.1:18081/web/`. The web client bundle is not part of the default build. Before first use, build the bundle as described in [`web/README.en.md`](../web/README.en.md) and upload it on the Web client page of the admin console (in source mode you can also pass `--web-bundle` to `deploy.py up` to build it into the image).
 
 ## 3. Configure models
 
@@ -64,7 +59,7 @@ Once saved, you can create Bots and start chatting.
 
 ## Further operations
 
-- Runbook for AI coding assistants (preflight checks, prebuilt images, source builds, releases and troubleshooting): [`docs/AGENT_DEPLOY.en.md`](AGENT_DEPLOY.en.md)
+- Runbook for AI coding assistants (preflight checks, source builds, optional prebuilt images, releases and troubleshooting): [`docs/AGENT_DEPLOY.en.md`](AGENT_DEPLOY.en.md)
 - Source deployments with `host/deploy.py`, split deployments, and volume backup & recovery: [`docs/AI-INSTALL.en.md`](AI-INSTALL.en.md)
 - Remote access, LAN connectivity, and backup FAQ: [`docs/faq.en.md`](faq.en.md)
 - Security advice and vulnerability reporting: [`SECURITY.md`](../SECURITY.md)

@@ -176,30 +176,31 @@ See [docs/features.en.md](docs/features.en.md) for the full feature guide, [Scre
 
 ## Quick Start
 
-<img src="docs/images/icons/rocket.svg" width="22" height="22" alt="" /> On a Linux or macOS server with Docker (including Compose v2):
+<img src="docs/images/icons/rocket.svg" width="22" height="22" alt="" /> On a Linux or macOS server with Docker (including Compose v2), deploy from source: Host and the execution desktop are built on your own machine, with no prebuilt images involved:
 
 ```bash
-echo "$GHCR_TOKEN" | docker login ghcr.io -u <GitHub username> --password-stdin
-gh repo clone hongfaqiu/rokbot rokbot-src
-mkdir rokbot && cd rokbot
-bash ../rokbot-src/host/release/install-images.sh --local
-docker compose --env-file .env -f docker-compose.images.yml exec -T host cat /data/setup-key
+git clone https://github.com/hongfaqiu/rokbot.git rokbot-src
+cd rokbot-src/host
+python3 deploy.py doctor    # check Docker, Compose version, architecture and desktop compatibility
+python3 deploy.py init      # write ~/rokbot/.env; listens on 127.0.0.1:18080 only by default
+python3 deploy.py up        # build and start the Host and the execution desktop
+python3 deploy.py setup-key # print the one-time setup key
 ```
 
-Open `http://127.0.0.1:18080/admin`, use the setup key to set an admin password, then add a model service under Chat model and make it the default route.
+The first build downloads the original files from their official public sources and verifies them strictly. It needs Python 3.10+, Docker Compose v2, and a fair amount of free disk space (used by build caches and images; the exact size depends on the machine), and the first build takes longer than later updates. Network access to the original file sources is needed during the build; after that everything runs locally.
 
-You can also deploy with the `rokbot` CLI, which handles deployment, the admin password, environment checks, update and rollback, and local packing:
+Open `http://127.0.0.1:18080/admin`, use the setup key to set an admin password, then add a model service under Chat model and make it the default route. For LAN or remote access, pass `--public-url` (and `--listen` if needed) to `init`; see the [deployment guide](docs/deployment.md) and the [AI install manual](docs/AI-INSTALL.md).
+
+You can also use the `rokbot` CLI, which clones the repository for you and calls the same `host/deploy.py`:
 
 ```bash
-npx rokbot doctor   # check Node, Docker, ports, disk and certificates
-npx rokbot init     # wizard: pick image or source mode and write the config
-npx rokbot up       # start the Host and the execution desktop
-npx rokbot admin    # set the admin password for the first time
+npx rokbot doctor                        # check Node, Docker, ports, disk and certificates
+npx rokbot init --mode source            # wizard: source mode, writes the config
+npx rokbot up                            # start the Host and the execution desktop
+npx rokbot admin                         # set the admin password for the first time
 ```
 
-Or install it with `npm i -g rokbot`, or run `bash scripts/install-cli.sh` from a source checkout; see the [CLI guide](docs/cli.md) (Chinese). Coming from Grok Bot? After deploying, follow [Migrate from Grok Bot](docs/migrate-from-grokbot.md) (Chinese) to bring over your Bots, memories and skills.
-
-For options, offline installs, source builds and AI-assisted deployment, see [Deployment Guide](docs/deployment.en.md) · [AI Agent Deploy Runbook](docs/AGENT_DEPLOY.en.md) · [Operations & Backup](docs/AI-INSTALL.en.md).
+Or install it with `npm i -g rokbot`, or run `bash scripts/install-cli.sh` from a source checkout; see the [CLI guide](docs/cli.md) (Chinese). Prebuilt images are also available (access must be requested from the author); this does not affect the source-mode steps above. Coming from Grok Bot? After deploying, follow [Migrate from Grok Bot](docs/migrate-from-grokbot.md) (Chinese) to bring over your Bots, memories and skills.
 
 ## Get the Clients
 
@@ -213,7 +214,7 @@ Patching (including `rokbot pack`) needs the original official installer, which 
 
 | Area | Official app | ProkBot | prokbot-plus | RokBot |
 | --- | --- | --- | --- | --- |
-| Hosting & data | Official cloud | Self-hosted Docker | Self-hosted, with ARM64 and backup/restore | Self-hosted with one-script prebuilt-image deploy |
+| Hosting & data | Official cloud | Self-hosted Docker | Self-hosted, with ARM64 and backup/restore | Self-hosted with source build or prebuilt images |
 | Model routing | Official models only | Bring your own model | Per-Bot routes and fallbacks | 6 scenario routes, up to 8 fallbacks each |
 | Clients | Official apps | macOS, iOS | Adds Windows and web | Six platforms, adds Linux and native Android |
 | Chat & Bots | Official cloud features | Core chat and cloud desktop | App catalog, webhooks, usage stats | Input suggestions and completion, local canvas, usage reports, self-managing Bots, native group creation |

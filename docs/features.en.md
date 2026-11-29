@@ -71,7 +71,7 @@
 
 ## Self-hosted deployment and networking
 
-- **Images:** prebuilt images are published on GitHub Container Registry (GHCR) and, like this repository, require access. One script configures, pulls and starts everything. Offline installs and building the images from source are also supported.
+- **Builds:** the default path builds from source: `host/deploy.py` (or `npx rokbot init --mode source`) downloads and verifies the original files on the first build, then runs everything locally with no registry login. Offline installs are supported; prebuilt images are optional and require requesting access from the author.
 - **Architectures:** the Host image supports `linux/amd64` and `linux/arm64`. The `box` desktop image is `linux/amd64` only, so ARM hosts need binfmt/QEMU or Rosetta.
 - **Ports:** the admin console (`18080`) and the web client (`18081`) listen on `127.0.0.1` by default. `ROKBOT_LISTEN_ADDRESS` changes the listen address.
 - **Sign-in:** no cloud account is needed. Devices sign in with a single-use 6-digit pairing code that is valid for 5 minutes, or with the admin password.

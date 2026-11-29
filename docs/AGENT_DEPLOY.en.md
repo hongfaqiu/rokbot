@@ -38,22 +38,35 @@ docker ps -a --format 'table {{.Names}}\t{{.Image}}\t{{.Status}}\t{{.Ports}}'
 | Port availability | Verify `18080` (or chosen `ROKBOT_PUBLIC_PORT`) is free | Change `ROKBOT_PUBLIC_PORT` in `.env` if taken |
 
 Confirm these 4 items once with the user (unless already answered in context):
-1. **Deploy path**: Prebuilt mirror image one-click deploy (recommended) or local build-from-source?
+1. **Deploy path**: Source mode (build the images locally from source) by default; prebuilt images are optional and require requesting access from the author. Use source mode unless the user explicitly has image access.
 2. **Exposure**: Loopback only (`127.0.0.1`), LAN (`0.0.0.0`), or public HTTPS origin (`ROKBOT_PUBLIC_URL`, required for iOS OTA)?
-3. **Registry / proxy**: Private GHCR auth (`docker login ghcr.io`), custom mirror registry, or `HTTP_PROXY` / `HTTPS_PROXY`?
+3. **Proxy**: Can the build reach the official public sources of the original files (`HTTP_PROXY` / `HTTPS_PROXY`)? Never ask the user for registry logins.
 4. **Clients**: Which platforms need patching or update publishing (Android / iOS / macOS / Windows / Web)?
 
 ---
 
 ## 2. Deployment Paths
 
-### Path A: Prebuilt Mirror Image One-Click Deploy (Recommended)
+### Path A: Source-Mode Build (Recommended; Works for Anyone With Repository Access)
 
-Uses prebuilt images (`ghcr.io/hongfaqiu/rokbot/host:latest` and `ghcr.io/hongfaqiu/rokbot/box:2bb5e41` by default, or any user-configured mirror).
+No prebuilt images and no registry login: build the Host and the execution desktop from source. The first build downloads the original files from their official public sources and verifies them strictly; it needs Python 3.10+, Docker Compose v2, and a fair amount of free disk space.
 
-#### A1. One-Click Setup From a Clone
+```bash
+mkdir -p "$HOME/rokbot" && cd "$HOME/rokbot"
+gh repo clone hongfaqiu/rokbot src < /dev/null   # without gh: git clone https://github.com/hongfaqiu/rokbot.git src
+cd src/host
+python3 deploy.py doctor < /dev/null
+python3 deploy.py init < /dev/null     # writes ~/rokbot/.env once
+python3 deploy.py up < /dev/null       # build and start the Host and the execution desktop
+python3 deploy.py status < /dev/null
+python3 deploy.py setup-key < /dev/null
+```
 
-The repository is private, so anonymous requests to `raw.githubusercontent.com` fail. Clone the repository first (access required), then run its script with `--local`, which copies the Compose and `.env` templates into the current directory. The prebuilt images also require access: before pulling, run `docker login ghcr.io` with a token that has the `read:packages` scope.
+Options (`--listen`, `--public-url`, `--web-port`, `--home`, `--project`, `--host-only`) and use cases are in [docs/AI-INSTALL.en.md](AI-INSTALL.en.md). `npx rokbot init --mode source` also clones and configures in one step; under `src/` only `python3 host/deploy.py doctor` works, while `init` and `up` run from `host/`.
+
+#### A1. Optional: Prebuilt Images (Access Must Be Requested From the Author)
+
+Use image mode only when the user explicitly has prebuilt-image access; the exact references come with the access (never guess or invent image addresses). The flow still clones the repository and uses `--local` to copy the Compose and `.env` templates:
 
 ```bash
 mkdir -p "$HOME/rokbot" && cd "$HOME/rokbot"
@@ -68,8 +81,8 @@ Review and edit `.env` (created with mode `0600`). Key variables:
 | `ROKBOT_LISTEN_ADDRESS` | `127.0.0.1` | Host bind interface; set `0.0.0.0` for LAN or reverse proxy |
 | `ROKBOT_PUBLIC_PORT` | `18080` | Published port mapped to container port `8000` |
 | `ROKBOT_PUBLIC_URL` | empty | Public HTTPS origin (e.g. `https://bot.example.com`), required for iOS `itms-services` |
-| `ROKBOT_HOST_IMAGE` | `ghcr.io/hongfaqiu/rokbot/host:latest` | Multi-arch Host image (`amd64` + `arm64`); override for mirrors |
-| `ROKBOT_BOX_IMAGE` | `ghcr.io/hongfaqiu/rokbot/box:2bb5e41` | Execution sandbox image (`linux/amd64`) |
+| `ROKBOT_HOST_IMAGE` | the Host image supplied by the author in image mode | Multi-arch Host image (`amd64` + `arm64`); image mode only, not needed in source mode |
+| `ROKBOT_BOX_IMAGE` | the box image supplied by the author in image mode | Execution sandbox image (`linux/amd64`); image mode only, not needed in source mode |
 | `ROKBOT_BOX_TOKEN` | `local` | Keep `local` for bundled box; use a strong random token for split execution nodes |
 | `ROKBOT_ALLOW_DEVICE_MODEL_CONFIG` | `1` | `1` enables in-app model configuration (`/local/model*`) for authorized clients |
 | `ROKBOT_UPDATE_DIR` | `/data/updates` | Persistent storage for 4-platform update packages and manifests |
@@ -91,14 +104,9 @@ bash src/host/release/install-images.sh --local
 | Images already present locally, skip `docker compose pull` | `bash install-images.sh --pull-never` |
 | Custom mirror base for template downloads | `ROKBOT_DOWNLOAD_BASE="https://mirror.example.com/rokbot/release" bash install-images.sh` |
 
-### Path B: Local Build From Source (Custom/Offline Builds)
+### Path B: Custom Development or Offline Builds
 
-Requires `sand-host-bundle-2bb5e41.tgz` and `sand-box-2bb5e41`. See [docs/AI-INSTALL.en.md](AI-INSTALL.en.md) and [host/README.en.md](../host/README.en.md):
-
-```bash
-python3 host/deploy.py doctor < /dev/null
-python3 host/deploy.py init < /dev/null
-```
+For custom development, edit the source and rebuild with `host/deploy.py up` or `update`. For offline machines, save the original `sand-host-bundle-2bb5e41.tgz` and `sand-box-2bb5e41` files in advance and pass `--host-archive` / `--box-archive` to skip the download; see [docs/AI-INSTALL.en.md](AI-INSTALL.en.md) and [host/README.en.md](../host/README.en.md).
 
 ---
 
@@ -107,9 +115,11 @@ python3 host/deploy.py init < /dev/null
 Run these checks after startup (replace `PORT` with `ROKBOT_PUBLIC_PORT`, default `18080`):
 
 ```bash
+cd "$HOME/rokbot"
 PORT="${ROKBOT_PUBLIC_PORT:-18080}"
-# 1. Verify containers are Up (healthy)
-docker compose --env-file .env -f docker-compose.images.yml ps
+# 1. Verify containers; in image mode also check they are Up (healthy)
+python3 src/host/deploy.py status < /dev/null
+docker compose --env-file .env -f docker-compose.images.yml ps   # image mode only
 # 2. Verify control-plane health
 curl -fsS "http://127.0.0.1:${PORT}/healthz"
 # 3. Verify public status (expects brand: "RokBot", initialized, needsModel)
@@ -119,7 +129,7 @@ curl -fsS "http://127.0.0.1:${PORT}/connect/status"
 Onboarding steps:
 1. Retrieve the one-time setup key (have the user consume it directly — **never commit or paste into public logs**):
    ```bash
-   docker compose --env-file .env -f docker-compose.images.yml exec -T host cat /data/setup-key
+   cd src/host && python3 deploy.py setup-key < /dev/null
    ```
 2. Open `http://127.0.0.1:${PORT}/admin`, enter the setup key, and set the admin password.
 3. Generate a 6-character pairing code on the Devices page (or sign in with the admin password) from Android, iOS, macOS, Windows, or Web.
@@ -181,7 +191,7 @@ ROKBOT_E2E_ADMIN_PASSWORD="<isolated-test-admin-password>" \
 
 | Symptom | Likely Cause | Fix |
 | --- | --- | --- |
-| `docker compose pull` fails | Shell `HTTP_PROXY` does not reach Docker daemon, or private GHCR not logged in | Run `docker login ghcr.io`, configure Docker daemon proxy/mirrors, or override `ROKBOT_HOST_IMAGE`/`ROKBOT_BOX_IMAGE` in `.env` |
+| First source-mode build cannot download the original files | The official original file sources are unreachable, or the shell `HTTP_PROXY` does not reach the Docker daemon | Configure the Docker daemon proxy, or pass `--host-archive` / `--box-archive` with the original files; see [host/README.en.md](../host/README.en.md) |
 | `box` slow or failing on ARM64 | `box` is `linux/amd64` and requires binfmt/QEMU or Rosetta | Enable Rosetta in Docker Desktop (macOS) or install `qemu-user-static` + `binfmt-support` (Linux) |
 | Sandbox tools not ready right after model save | Cold `box:1337` is still booting; Host applies MCP config asynchronously with backoff (`2s→30s`) without blocking model reload | Wait for `box-doctor` to pass (`docker logs <box-container>`) and retry |
 | iOS `itms-services` OTA install fails | `ROKBOT_PUBLIC_URL` is not trusted HTTPS, or `.ipa` signing cert is untrusted on device | Serve Host behind valid HTTPS + set `ROKBOT_PUBLIC_URL`, or use AltStore / SideStore / IPA share sheet |

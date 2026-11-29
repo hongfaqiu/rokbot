@@ -25,7 +25,7 @@ services:
       driver: json-file
       options: { max-size: "10m", max-file: "3" }
   box:
-    # Override with ROKBOT_BOX_IMAGE=ghcr.io/hongfaqiu/rokbot/box:latest when using prebuilt images.
+    # Source mode uses the locally built image. Only set ROKBOT_BOX_IMAGE for optional prebuilt images (access from the author required).
     image: ${ROKBOT_BOX_IMAGE:-${GROKBOT_BOX_IMAGE:-rokbot-box-input:2bb5e41}}
     platform: linux/amd64
     restart: unless-stopped

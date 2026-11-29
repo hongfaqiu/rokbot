@@ -38,22 +38,35 @@ docker ps -a --format 'table {{.Names}}\t{{.Image}}\t{{.Status}}\t{{.Ports}}'
 | 端口冲突 | 检查 `18080`（或自定义 `ROKBOT_PUBLIC_PORT`）未被占用 | 若已占用，修改 `.env` 中的 `ROKBOT_PUBLIC_PORT` |
 
 在开始部署前，向用户一次确认清楚以下 4 项信息（若上下文已明确则直接沿用）：
-1. **部署模式**：预构建镜像一键部署（默认推荐）还是从源码本地构建？
+1. **部署模式**：默认用源码模式（本机从源码构建镜像）；可选预构建镜像（需向作者申请访问权限）。除非用户明确已有镜像访问权限，否则按源码模式执行。
 2. **网络访问**：仅本机回环（`127.0.0.1`）、局域网（`0.0.0.0`），还是公网 HTTPS 域名（`ROKBOT_PUBLIC_URL`，iOS OTA 安装必需）？
-3. **镜像源/代理**：是否需要私有 GHCR 登录（`docker login ghcr.io`）、镜像加速地址或 `HTTP_PROXY` / `HTTPS_PROXY`？
+3. **代理**：构建期间能否访问官方原版文件来源（`HTTP_PROXY` / `HTTPS_PROXY`）；不要向用户索取或要求任何镜像仓库登录。
 4. **客户端范围**：需要同步配置/发布哪些端（Android / iOS / macOS / Windows / Web）？
 
 ---
 
 ## 2. 部署路径选择
 
-### 路径 A：预构建镜像一键部署（推荐，小白友好）
+### 路径 A：源码模式构建部署（推荐，任何有仓库访问权的人都能跑）
 
-适用于已有预构建镜像（默认 `ghcr.io/hongfaqiu/rokbot/host:latest` 与 `ghcr.io/hongfaqiu/rokbot/box:2bb5e41`，支持替换为自建镜像源）。
+不需要任何预构建镜像，也不需要登录镜像仓库：从源码构建 Host 和执行桌面。首次构建会从官方公开来源下载原版文件并严格校验，需要 Python 3.10+、Docker Compose v2 和较多可用磁盘空间。
 
-#### A1. 克隆仓库后一键部署
+```bash
+mkdir -p "$HOME/rokbot" && cd "$HOME/rokbot"
+gh repo clone hongfaqiu/rokbot src < /dev/null   # 没有 gh 时：git clone https://github.com/hongfaqiu/rokbot.git src
+cd src/host
+python3 deploy.py doctor < /dev/null
+python3 deploy.py init < /dev/null     # 只写一次 ~/rokbot/.env
+python3 deploy.py up < /dev/null       # 构建并启动 Host 和执行桌面
+python3 deploy.py status < /dev/null
+python3 deploy.py setup-key < /dev/null
+```
 
-仓库是私有的，匿名访问 `raw.githubusercontent.com` 会失败。先 clone 仓库（需要访问权限），再用 `--local` 运行仓库里的脚本，脚本会把 Compose 和 `.env` 模板复制到当前目录。预构建镜像同样需要访问权限，拉取前先用带 `read:packages` 权限的令牌执行 `docker login ghcr.io`。
+参数（`--listen`、`--public-url`、`--web-port`、`--home`、`--project`、`--host-only`）与用例见 [docs/AI-INSTALL.md](AI-INSTALL.md)。也可以用 `npx rokbot init --mode source` 一步完成 clone 和配置。`src/` 目录下只支持 `python3 host/deploy.py doctor`，`init`、`up` 要在 `host/` 目录运行。
+
+#### A1. 可选：预构建镜像（需向作者申请访问权限）
+
+仅当用户明确表示已向作者申请到预构建镜像访问权限时才使用镜像模式，具体地址随访问权限一并提供（不要猜测或编造镜像地址）。流程是克隆仓库后用 `--local` 让脚本复制 Compose 和 `.env` 模板：
 
 ```bash
 mkdir -p "$HOME/rokbot" && cd "$HOME/rokbot"
@@ -68,8 +81,8 @@ bash src/host/release/install-images.sh --local --prepare-only
 | `ROKBOT_LISTEN_ADDRESS` | `127.0.0.1` | 宿主机监听网卡；局域网或反代访问改为 `0.0.0.0` |
 | `ROKBOT_PUBLIC_PORT` | `18080` | 映射到容器 `8000` 的对外端口 |
 | `ROKBOT_PUBLIC_URL` | 空 | 公网/局域网完整源地址（如 `https://bot.example.com`），iOS `itms-services` 必需 |
-| `ROKBOT_HOST_IMAGE` | `ghcr.io/hongfaqiu/rokbot/host:latest` | 多架构 Host 镜像（`amd64` + `arm64`），可替换为私有/国内镜像 |
-| `ROKBOT_BOX_IMAGE` | `ghcr.io/hongfaqiu/rokbot/box:2bb5e41` | 沙盒执行镜像（`linux/amd64`） |
+| `ROKBOT_HOST_IMAGE` | 预构建镜像模式下为作者提供的 Host 镜像 | 多架构 Host 镜像（`amd64` + `arm64`），仅在镜像模式使用；源码模式不用设置 |
+| `ROKBOT_BOX_IMAGE` | 预构建镜像模式下为作者提供的 box 镜像 | 沙盒执行镜像（`linux/amd64`），仅在镜像模式使用；源码模式不用设置 |
 | `ROKBOT_BOX_TOKEN` | `local` | 内置 box 保持 `local`；分机执行节点设强随机密钥 |
 | `ROKBOT_ALLOW_DEVICE_MODEL_CONFIG` | `1` | `1` 允许已配对客户端直接在 App 内配置与测试模型 |
 | `ROKBOT_UPDATE_DIR` | `/data/updates` | 四端签名安装包与增量补丁的持久化存储目录 |
@@ -91,15 +104,9 @@ bash src/host/release/install-images.sh --local
 | 镜像已存在本机，跳过 `docker compose pull` | `bash install-images.sh --pull-never` |
 | 自定义模板下载基地址 | `ROKBOT_DOWNLOAD_BASE="https://mirror.example.com/rokbot/release" bash install-images.sh` |
 
-### 路径 B：从源码本地构建镜像（无预构建镜像或二次开发）
+### 路径 B：二次开发或离线构建
 
-需准备官方 `sand-host-bundle-2bb5e41.tgz` 与 `sand-box-2bb5e41` 镜像，详见 [docs/AI-INSTALL.md](AI-INSTALL.md) 与 [host/README.md](../host/README.md)：
-
-```bash
-# 从仓库根目录执行环境检查与初始化构建
-python3 host/deploy.py doctor < /dev/null
-python3 host/deploy.py init < /dev/null
-```
+二次开发直接改源码后用 `host/deploy.py up` 或 `update` 重建即可。离线环境可以预先保存原版 `sand-host-bundle-2bb5e41.tgz` 与 `sand-box-2bb5e41` 镜像，用 `--host-archive` / `--box-archive` 跳过下载，详见 [docs/AI-INSTALL.md](AI-INSTALL.md) 与 [host/README.md](../host/README.md)。
 
 ---
 
@@ -108,9 +115,11 @@ python3 host/deploy.py init < /dev/null
 启动完成后，按顺序校验以下端点（将 `PORT` 替换为 `.env` 中的 `ROKBOT_PUBLIC_PORT`，默认 `18080`）：
 
 ```bash
+cd "$HOME/rokbot"
 PORT="${ROKBOT_PUBLIC_PORT:-18080}"
-# 1. 容器状态应为 Up (healthy)
-docker compose --env-file .env -f docker-compose.images.yml ps
+# 1. 容器状态；镜像模式再看健康状态应为 Up (healthy)
+python3 src/host/deploy.py status < /dev/null
+docker compose --env-file .env -f docker-compose.images.yml ps   # 仅镜像模式
 # 2. 外层服务健康
 curl -fsS "http://127.0.0.1:${PORT}/healthz"
 # 3. 公开状态（返回 brand: "RokBot"、initialized、needsModel）
@@ -120,7 +129,7 @@ curl -fsS "http://127.0.0.1:${PORT}/connect/status"
 首次初始化流程：
 1. 获取一次性初始化密钥（仅引导用户使用，**不要粘贴到工单或提交到仓库**）：
    ```bash
-   docker compose --env-file .env -f docker-compose.images.yml exec -T host cat /data/setup-key
+   cd src/host && python3 deploy.py setup-key < /dev/null
    ```
 2. 引导用户在浏览器打开 `http://127.0.0.1:${PORT}/admin`，输入初始化密钥并设定管理员密码。
 3. 在管理后台「设备与通知」生成 6 位配对码（或直接使用管理员密码），在 Android / iOS / macOS / Windows / Web 客户端中完成配对。
@@ -182,7 +191,7 @@ ROKBOT_E2E_ADMIN_PASSWORD="<isolated-test-admin-password>" \
 
 | 现象 | 原因 | 处理方式 |
 | --- | --- | --- |
-| `docker compose pull` 失败 | Shell 的 `HTTP_PROXY` 未传递给 Docker daemon，或私有 GHCR 未登录 | 执行 `docker login ghcr.io`、在 Docker daemon 配置代理，或在 `.env` 中将 `ROKBOT_HOST_IMAGE`/`ROKBOT_BOX_IMAGE` 改为可达镜像源 |
+| 源码模式首次构建下载失败 | 无法访问官方原版文件来源，或 Shell 的 `HTTP_PROXY` 未传递给 Docker daemon | 在 Docker daemon 配置代理，或用 `--host-archive` / `--box-archive` 传入手边的原版文件；本地缓存的原版文件覆盖说明见 [host/README.md](../host/README.md) |
 | ARM64 宿主机启动 `box` 较慢或报错 | `box` 为 `linux/amd64` 镜像，缺少 binfmt/QEMU 或 Rosetta | 启用 Rosetta（macOS Docker Desktop）或安装 `qemu-user-static` + `binfmt-support`（Linux） |
 | 首次配置模型后沙盒工具未立刻就绪 | 冷启动 `box:1337` 需要初始化桌面与扩展；Host 已改为后台退避重试（`2s→30s`），不再阻塞模型热重载 | 等待 `box-doctor` 通过后重试工具调用；可用 `docker logs <box-container>` 查看状态 |
 | iOS OTA `itms-services` 无法安装 | `ROKBOT_PUBLIC_URL` 未配置为受信任 HTTPS 域名，或 `.ipa` 签名证书不受设备信任 | 配置有效 HTTPS 反向代理与 `ROKBOT_PUBLIC_URL`，或改用 AltStore / SideStore / IPA 分享安装 |

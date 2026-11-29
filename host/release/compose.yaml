@@ -1,7 +1,7 @@
 name: rokbot
 services:
   host:
-    # Override with ROKBOT_HOST_IMAGE=ghcr.io/hongfaqiu/rokbot/host:latest when using prebuilt images.
+    # Source mode uses the locally built image. Only set ROKBOT_HOST_IMAGE for optional prebuilt images (access from the author required).
     image: ${ROKBOT_HOST_IMAGE:-${GROKBOT_HOST_IMAGE:-rokbot-host:local}}
     init: true
     restart: unless-stopped
@@ -42,7 +42,7 @@ services:
       driver: json-file
       options: { max-size: "10m", max-file: "3" }
   box:
-    # Override with ROKBOT_BOX_IMAGE=ghcr.io/hongfaqiu/rokbot/box:latest when using prebuilt images.
+    # Source mode uses the locally prepared rokbot-box-input:2bb5e41 image. Only set ROKBOT_BOX_IMAGE for optional prebuilt images (access from the author required).
     image: ${ROKBOT_BOX_IMAGE:-${GROKBOT_BOX_IMAGE:-rokbot-box-input:2bb5e41}}
     platform: linux/amd64
     restart: unless-stopped

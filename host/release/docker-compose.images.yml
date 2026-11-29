@@ -1,10 +1,12 @@
-# Prebuilt-image deployment for RokBot (Host control plane + Sand-Box execution container).
+# Image-mode deployment for RokBot (Host control plane + Sand-Box execution container).
 # Drop this file and .env into any directory, or run install-images.sh, then:
 #   docker compose --env-file .env -f docker-compose.images.yml up -d
 #
-# By default, host uses ghcr.io/hongfaqiu/rokbot/host:latest (linux/amd64 + linux/arm64)
-# and box uses ghcr.io/hongfaqiu/rokbot/box:2bb5e41 (linux/amd64).
-# Set ROKBOT_HOST_IMAGE / ROKBOT_BOX_IMAGE in .env to pin a release tag or mirror.
+# The default deployment path is source mode (host/deploy.py), which builds the images
+# locally and uses host/release/compose.yaml instead. The prebuilt images referenced below
+# are optional and require access from the author; set ROKBOT_HOST_IMAGE (linux/amd64 +
+# linux/arm64) and ROKBOT_BOX_IMAGE (linux/amd64) in .env to the references you were given,
+# or to your own build or mirror.
 name: rokbot
 
 x-proxy-environment: &proxy-environment

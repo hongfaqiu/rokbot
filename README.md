@@ -176,28 +176,31 @@
 
 ## 快速开始
 
-<img src="docs/images/icons/rocket.svg" width="22" height="22" alt="" /> 准备一台装有 Docker（含 Compose v2）的 Linux 或 macOS 服务器：
+<img src="docs/images/icons/rocket.svg" width="22" height="22" alt="" /> 准备一台装有 Docker（含 Compose v2）的 Linux 或 macOS 服务器，用源码模式部署：从你的 Host 上构建 Host 和执行桌面两个容器，不依赖任何预构建镜像：
 
 ```bash
-echo "$GHCR_TOKEN" | docker login ghcr.io -u <GitHub 用户名> --password-stdin
-gh repo clone hongfaqiu/rokbot rokbot-src
-mkdir rokbot && cd rokbot
-bash ../rokbot-src/host/release/install-images.sh --local
-docker compose --env-file .env -f docker-compose.images.yml exec -T host cat /data/setup-key
+git clone https://github.com/hongfaqiu/rokbot.git rokbot-src
+cd rokbot-src/host
+python3 deploy.py doctor   # 检查 Docker、Compose 版本、架构和桌面兼容性
+python3 deploy.py init     # 写入 ~/rokbot/.env，默认只监听 127.0.0.1:18080
+python3 deploy.py up       # 构建并启动 Host 和执行桌面
+python3 deploy.py setup-key  # 读取一次性初始化密钥
 ```
 
-打开 `http://127.0.0.1:18080/admin`，用初始化密钥设置管理员密码，再到「对话模型」添加模型服务并设为默认路由。
+首次构建会从官方公开来源下载原版文件并严格校验，需要 Python 3.10+、Docker Compose v2，以及较多可用磁盘空间（由构建缓存和镜像占用，具体量取决于机器）；首次构建耗时会比之后的更新长。构建期间需要能访问原版文件来源；构建完成后的一切都在本机。
 
-也可以用命令行工具 `rokbot` 完成部署、管理员密码设置、环境检查、更新回滚和本地打包：
+打开 `http://127.0.0.1:18080/admin`，用初始化密钥设置管理员密码，再到「对话模型」添加模型服务并设为默认路由。需要局域网或外网访问时，在 `init` 时加 `--public-url`（以及需要的 `--listen`），参数说明见[部署指南](docs/deployment.md)和[部署手册](docs/AI-INSTALL.md)。
+
+也可以直接用命令行工具 `rokbot`，它会帮你 clone 仓库并调用同样的 `host/deploy.py`：
 
 ```bash
-npx rokbot doctor   # 检查 Node、Docker、端口、磁盘和证书
-npx rokbot init     # 向导：选择镜像或源码模式，写入配置
-npx rokbot up       # 启动 Host 和执行桌面
-npx rokbot admin    # 首次设置管理员密码
+npx rokbot doctor                        # 检查 Node、Docker、端口、磁盘和证书
+npx rokbot init --mode source            # 向导：源码模式，写入配置
+npx rokbot up                            # 启动 Host 和执行桌面
+npx rokbot admin                         # 首次设置管理员密码
 ```
 
-也可以 `npm i -g rokbot` 全局安装，或在源码目录运行 `bash scripts/install-cli.sh`，见 [命令行工具](docs/cli.md)。已在用 Grok Bot 的话，部署后按 [从 Grok Bot 迁移](docs/migrate-from-grokbot.md) 把 Bot、记忆和技能搬过来。
+也可以 `npm i -g rokbot` 全局安装，或在源码目录运行 `bash scripts/install-cli.sh`，见 [命令行工具](docs/cli.md)。也可使用预构建镜像（需向作者申请访问权限），但这不影响上面的源码模式。已在用 Grok Bot 的话，部署后按 [从 Grok Bot 迁移](docs/migrate-from-grokbot.md) 把 Bot、记忆和技能搬过来。
 
 参数说明、离线安装、源码构建和 AI 助手自动部署见 [部署指南](docs/deployment.md) · [AI 助手部署手册](docs/AGENT_DEPLOY.md) · [高级运维与备份](docs/AI-INSTALL.md)。
 
@@ -213,7 +216,7 @@ npx rokbot admin    # 首次设置管理员密码
 
 | 维度 | 官方版 | ProkBot | prokbot-plus | RokBot |
 | --- | --- | --- | --- | --- |
-| 部署与数据 | 官方云端 | 自托管 Docker | 自托管，支持 ARM64 与备份恢复 | 自托管 + 预构建镜像一键部署 |
+| 部署与数据 | 官方云端 | 自托管 Docker | 自托管，支持 ARM64 与备份恢复 | 自托管 + 源码构建或预构建镜像部署 |
 | 模型路由 | 仅官方模型 | 自选模型 | 单 Bot 路由与备用 | 6 个场景路由，每路最多 8 个备用 |
 | 客户端 | 官方各端 | macOS、iOS | 新增 Windows 与网页版 | 六端，新增 Linux 与原生安卓 |
 | 对话与 Bot | 官方云端功能 | 基础对话与云电脑 | 应用目录、Webhook、用量统计 | 输入建议与补全、本地画布、用量报表、Bot 自管理、原生建群 |

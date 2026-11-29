@@ -20,7 +20,7 @@ This document is the authoritative registry for RokBot's `grokbot` / `prokbot` â
 | Surface | Legacy (`grokbot` / `prokbot`) | Target (`rokbot`) |
 | --- | --- | --- |
 | Repository & Releases | `https://github.com/ferretgeek/prokbot-plus` | `https://github.com/hongfaqiu/rokbot` |
-| Container Images | `grokbot-host:local`, `grokbot-box-input:*` | `rokbot-host:local`, `rokbot-box-input:*`, `ghcr.io/hongfaqiu/rokbot/{host,box}` |
+| Container Images | `grokbot-host:local`, `grokbot-box-input:*` | `rokbot-host:local`, `rokbot-box-input:*`, optional prebuilt image references (author-granted access) |
 | Compose Project / Dirs | `grokbot`, `~/grokbot`, `/opt/grokbot`, `~/.grokbot-local` | `rokbot`, `~/rokbot`, `/opt/rokbot`, `~/.rokbot-local` |
 | Environment Variables | `GROKBOT_*`, `PROKBOT_*` | `ROKBOT_*` (`ROKBOT_PORT`, `ROKBOT_BIND`, `ROKBOT_PUBLIC_URL`, `ROKBOT_DEFAULT_MACHINE_ID`, `ROKBOT_HOST_IMAGE`, `ROKBOT_BOX_IMAGE`, `ROKBOT_DOWNLOAD_BASE`, `ROKBOT_HOST_ARCHIVE_URL`, `ROKBOT_DESKTOP_DOWNLOAD_BASE`, `ROKBOT_ALLOW_DEVICE_MODEL_CONFIG`, `ROKBOT_UPDATE_DIR`, etc.) |
 | Cookies & Headers | `grokbot_admin`, `grokbot_web`, `grokbot_vnc_*`, `x-grokbot-*` | `rokbot_admin`, `rokbot_web`, `rokbot_vnc_${slot}`, `x-rokbot-csrf`, `x-rokbot-web`, `x-rokbot-foreground`, `x-rokbot-tailcat-ingress`, `x-rokbot-telemetry-blocked`, `x-rokbot-event-id`, `x-rokbot-timestamp`, `x-rokbot-signature`, `x-rokbot-signature-256`, `x-rokbot-admin-password` |
@@ -54,7 +54,7 @@ This document is the authoritative registry for RokBot's `grokbot` / `prokbot` â
 | `docs.x.ai/grok-bot/deployment` | `ci/official-channels.mjs:9` | External official upstream deployment documentation URL referenced by channel metadata checks. |
 | `apps.apple.com/us/app/grok-bot/id6794501026` | `ci/official-channels.mjs:8` (`iosListing`), `ci/official-channels.test.mjs:17`, `ci/homepage-versions.mjs:14` | Official Apple App Store listing (`trackId: 6794501026`, `trackName: 'Grok Bot'`, `bundleId: 'co.anysphere.sand'`) paired with `itunes.apple.com/lookup`. |
 | `play.google.com/store/apps/details?id=ai.x.grok.bot` | External Google Play Store listing corresponding to `ai.x.grok.bot` (0 occurrences in repo; parallel to Apple App Store `id6794501026`) | External official Play Store product URL bound to upstream package ID `ai.x.grok.bot`. |
-| `public.ecr.aws/k0i0n2g5/cursorenvironments/universal` | `host/recipes/host/manifest.json:8` | Official execution desktop (`box`) base image repository pinned by `manifestDigest` & `configDigest` (overridable at runtime via `ROKBOT_BOX_IMAGE` / GHCR `ghcr.io/hongfaqiu/rokbot/box`). |
+| `public.ecr.aws/k0i0n2g5/cursorenvironments/universal` | `host/recipes/host/manifest.json:8` | Official execution desktop (`box`) base image repository pinned by `manifestDigest` & `configDigest` (overridable at runtime via `ROKBOT_BOX_IMAGE`, including an optional author-granted prebuilt image). |
 | `public-asphr-vm-daemon-bucket.s3.us-east-1.amazonaws.com/sand-host-bundle/...` | `host/recipes/host/manifest.json:16`, `host/release/patch-host.py:77` | Official `sand-host-bundle-<rev>.tgz` S3 origin pinned by SHA-256 (overridable via `--archive` / `ROKBOT_HOST_ARCHIVE_URL`). |
 
 <a id="category-b-mobile"></a>
