@@ -179,6 +179,7 @@ export function createExtensionStarter(library, modelConfig) {
     auth: () => localAuth(),
     'agent-identity': context => localIdentity(context),
     orbit: () => ({}),
+    'desktop-telemetry': () => ({}),
     'identity-socket': () => ({ isEnabled: false }),
     'user-skills-cache': () => ({ isEnabled: false }),
     'team-admin-policy': () => ({

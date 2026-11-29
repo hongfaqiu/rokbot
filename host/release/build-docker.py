@@ -119,6 +119,7 @@ def main():
     modes.add_argument('--host-only', action='store_true', help='Build a Host for a separate execution node')
     parser.add_argument('--image', default='rokbot-host:local')
     parser.add_argument('--base-image', default='rokbot-patch-base:local')
+    parser.add_argument('--arm-runtime-image', default=None, help='Override the ARM runtime image tag so local builds are not overwritten')
     web = parser.add_mutually_exclusive_group()
     web.add_argument('--web-source', type=Path,
                      help='Official Grok_Bot_1.2.3_Setup.exe: build the web client bundle into this local-only image')
@@ -138,6 +139,8 @@ def main():
     if not args.host_only:
         check_box_execution(platform)
     runtime_image, needs_box = choose_runtime(platform, args.host_only)
+    if arm and args.arm_runtime_image:
+        runtime_image = args.arm_runtime_image
     if needs_box and not arm and args.box_image:
         # An amd64 Host on an emulated platform runs on the original desktop directly.
         identity = image_id(args.box_image)
