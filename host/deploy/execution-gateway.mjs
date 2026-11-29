@@ -7,18 +7,19 @@ import { readFile } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
 import { equal, sendJson, securityHeaders } from '../server/security.mjs';
 import { proxyHttp, proxyWebSocket } from '../server/proxy.mjs';
-import { DesktopDisplayResolver, PROBE_COMMAND } from '../runtime/box-desktop-display.mjs';
+import { DesktopDisplayResolver, PROBE_COMMAND, socketPath, withDisplayQuery } from '../runtime/box-desktop-display.mjs';
 
 /**
  * Viewer target for the VNC slots (issue #61). The box image starts its own desktop on :1 first
- * (x11vnc 5900, noVNC 6080, used by box-doctor); the session the agent draws on is a later
- * display (:2, :3, ... with noVNC 6080 + N). The direct route below used to forward every viewer
- * slot to the fixed :1 desktop. The gateway shares the box container’s network namespace, so it
- * reads the session display from /proc and checks that display’s noVNC on the box hostname; only
- * when that cannot be resolved does it fall back to the configured desktop port, and it logs so.
- * `probe`, `fetchImpl` and `portFor` can be replaced so the test suite stands in for the box.
+ * (x11vnc 5900, the shared noVNC 6080); the session the agent draws on is a later display (:2, :3, ...
+ * with x11vnc 5900 + N). There is no noVNC on 6080 + N: the shared websockify selects a display by
+ * token, so the viewer always forwards to the same noVNC and only the query differs. The gateway
+ * shares the box container’s network namespace, so it reads the session display from /proc and
+ * checks `?token=N` on the box hostname; only when that cannot be resolved does the request keep no
+ * display selection (the visible :1 fallback), and it logs so. `probe` and `fetchImpl` can be
+ * replaced so the test suite stands in for the box.
  */
-export function createViewerRouter({ boxHost, desktopPort = 6080, probe: probeOverride, fetchImpl, portFor } = {}) {
+export function createViewerRouter({ boxHost, desktopPort = 6080, probe: probeOverride, fetchImpl } = {}) {
   const viewers = new Map();
   const probe = probeOverride ?? (() => new Promise((resolve, reject) => {
     execFile('sh', ['-c', PROBE_COMMAND], { timeout: 10_000, maxBuffer: 4 * 1024 * 1024 }, (error, stdout) => {
@@ -34,16 +35,20 @@ export function createViewerRouter({ boxHost, desktopPort = 6080, probe: probeOv
       return { status: response.status, headers: Object.fromEntries(response.headers?.entries?.() ?? []) };
     } finally { clearTimeout(timer); }
   });
-  return async function viewerPort(slot) {
+  /**
+   * The port and the display query for one viewer request: always the shared noVNC's port, plus the
+   * token that selects the session display (none for :1 or an unresolved fallback).
+   */
+  return async function viewerTarget(slot) {
     const origin = `http://${boxHost}:${desktopPort}`;
     let viewer = viewers.get(slot);
     if (!viewer) {
-      viewer = new DesktopDisplayResolver({ slot, origin, probe, fetchImpl: check, portFor, ttlMs: 5_000, retryAfterMs: 15_000, log: line => console.warn(line) });
+      viewer = new DesktopDisplayResolver({ slot, origin, probe, fetchImpl: check, ttlMs: 5_000, retryAfterMs: 15_000, log: line => console.warn(line) });
       viewers.set(slot, viewer);
     }
     const resolved = await viewer.resolve();
-    const port = Number(new URL(resolved.target).port);
-    return (resolved.state.source === 'session' || resolved.state.source === 'last-seen') && Number.isInteger(port) && port > 0 ? port : desktopPort;
+    const shown = resolved.state.source === 'session' || resolved.state.source === 'last-seen';
+    return { port: desktopPort, query: shown ? resolved.query ?? '' : '', display: shown ? resolved.state.display : null };
   };
 }
 /** One authenticated endpoint for the shipped Exec/window/VNC protocols. */
@@ -54,15 +59,21 @@ export function createExecutionGateway({ token, boxHost = 'box', boxToken = 'loc
   const services = { exec: ports.exec ?? 1337, windows: ports.windows ?? 1339,
     desktop: ports.desktop ?? 6080, fork: ports.fork ?? 6081 };
   const sockets = new Set();
-  const viewerPort = createViewerRouter({ boxHost, desktopPort: services.desktop });
+  const viewerTarget = createViewerRouter({ boxHost, desktopPort: services.desktop });
   const authorized = request => equal(request.headers.authorization, `Bearer ${token}`);
   async function route(request) {
     const pathname = request.url.split('?')[0];
     if (pathname.includes('..') || /%2e|%2f|%5c|\\/i.test(pathname)) return null;
     const match = /^\/(exec|windows|vnc\/(desktop|fork))(\/[^#]*)$/.exec(request.url);
     if (!match) return null;
-    const port = match[2] === 'desktop' || match[2] === 'fork' ? await viewerPort(match[2]) : services[match[1]];
-    return { target: new URL(`http://${boxHost}:${port}`), path: match[3], token: boxToken };
+    if (match[2] === 'desktop' || match[2] === 'fork') {
+      const viewer = await viewerTarget(match[2]);
+      // A noVNC page's socket names its URL in `path=`; the display selects that socket (issue #61).
+      const isSocket = request.headers.upgrade?.toLowerCase() === 'websocket';
+      const path = isSocket ? withDisplayQuery(socketPath(match[3]), viewer.query) : match[3];
+      return { target: new URL(`http://${boxHost}:${viewer.port}`), path, token: boxToken };
+    }
+    return { target: new URL(`http://${boxHost}:${services[match[1]]}`), path: match[3], token: boxToken };
   }
   const probe = port => new Promise(resolve => {
     const socket = net.connect({ host: boxHost, port });

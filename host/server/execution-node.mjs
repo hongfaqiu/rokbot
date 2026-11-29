@@ -5,7 +5,7 @@ import { readFileSync } from 'node:fs';
 import { JsonStore, readJson, writePrivate } from './storage.mjs';
 import { check } from './security.mjs';
 import { tailcatLink, TailcatProcess } from '../clients/shared/tailcat-process.mjs';
-import { DesktopDisplayResolver, PROBE_COMMAND } from '../runtime/box-desktop-display.mjs';
+import { DesktopDisplayResolver, DISPLAY_TOKEN_PARAM, PROBE_COMMAND, socketPath, withDisplayQuery } from '../runtime/box-desktop-display.mjs';
 
 export function validateExecutionNode(input, previous = {}) {
   check(input && typeof input === 'object' && !Array.isArray(input), 400, 'Invalid execution node');
@@ -91,7 +91,9 @@ export class ExecutionNode {
    */
   async viewerTarget(slot) {
     const active = this.active(); if (!active?.config?.enabled) return null;
+    // A configured viewer URL may carry a display selection from an older Host; the resolver builds it.
     const origin = new URL(active.config.url);
+    origin.search = '';
     if (origin.protocol !== 'http:' && origin.protocol !== 'https:') return null;
     if (!this.viewers) this.viewers = new Map();
     let viewer = this.viewers.get(slot);
@@ -112,8 +114,9 @@ export class ExecutionNode {
     const remembered = await this.readRememberedViewers();
     const shown = resolved.state.source === 'session' || resolved.state.source === 'last-seen';
     if (shown && remembered[slot]?.display !== resolved.state.display) {
+      // Only the display is remembered: on a box the port is always the shared noVNC's, never 6080 + N.
       await this.writeRememberedViewer({ ...remembered, [slot]: {
-        display: resolved.state.display, novncPort: resolved.state.novncPort, at: resolved.state.checkedAt ?? new Date().toISOString(),
+        display: resolved.state.display, at: resolved.state.checkedAt ?? new Date().toISOString(),
       } }).catch(error => console.warn('[vnc] could not remember the session display:', error?.message ?? error));
     }
     return resolved;
@@ -122,6 +125,18 @@ export class ExecutionNode {
   /** What the last resolution for a slot concluded, without probing again (status pages). */
   viewerState(slot) {
     return this.viewers?.get(slot)?.state() ?? { slot, source: 'unknown', fallback: true, reason: 'viewer has not been resolved yet' };
+  }
+  /**
+   * The path a viewer request should be forwarded with (issue #61): the request keeps its own query,
+   * and the display's token is added when it names a session display and the request carries none.
+   * An image display (:1) needs no token and gets none.
+   */
+  viewerPath(target, pathAndSearch) {
+    // noVNC builds its socket URL from the page's `path=` setting, so a page's socket may arrive as
+    // `/websockify?path=%2Fwebsockify`; the display selects that socket, not the request's query.
+    const query = String(target?.query ?? '');
+    const selectsDisplay = new URLSearchParams(query).get(DISPLAY_TOKEN_PARAM);
+    return withDisplayQuery(socketPath(pathAndSearch), selectsDisplay ? query : '');
   }
   /** One read of the box process listing over the local Exec daemon; never touches a desktop. */
   async probeViewerSession() {
@@ -150,7 +165,7 @@ export class ExecutionNode {
       const stored = JSON.parse(await readFile(this.viewerStatePath(), 'utf8'));
       const viewers = stored && typeof stored.viewers === 'object' && stored.viewers ? stored.viewers : {};
       return Object.fromEntries(Object.entries(viewers).filter(([, seen]) =>
-        seen && Number.isInteger(seen.display) && Number.isInteger(seen.novncPort)));
+        seen && Number.isInteger(seen.display)));
     } catch { return {}; }
   }
   async writeRememberedViewer(viewers) {

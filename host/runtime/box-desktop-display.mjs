@@ -1,18 +1,31 @@
 // "Bot 的电脑" viewer target resolution (issue #61).
 //
 // A box container runs two kinds of X desktops:
-//   * the image's own desktop on :1 (x11vnc 5900, noVNC 6080) that the image probe and `box-doctor`
-//     start first, owned by the container's claim principal (`GROK_BOT_CLAIM_PRINCIPAL=box`);
+//   * the image's own desktop on :1 (x11vnc 5900), started by the image probe and `box-doctor` and
+//     owned by the container's claim principal (`GROK_BOT_CLAIM_PRINCIPAL=box`);
 //   * the session desktop the running agent actually draws on (`:2`, `:3`, ... with x11vnc
-//     5900 + N and noVNC 6080 + N). The box's desktop supervisor starts it, and the per-session
-//     agent processes (the daemons that take screenshots) carry `CURSOR_AGENT=1` in their env.
-// The Host used to forward every VNC request to the fixed compose target `http://box:6080`, i.e.
-// the empty :1 desktop. The viewer now resolves the target the way the session works: the display
-// number is read from the box process environment, the noVNC port follows from it, and only when
-// nothing can be resolved does it fall back to the configured target - and it says so out loud.
+//     5900 + N). The box's desktop supervisor starts it, and the per-session agent processes (the
+//     daemons that take screenshots) carry `CURSOR_AGENT=1` in their env.
+// A box runs exactly ONE websockify that reaches the image's :1 (the compose target, 6080) and ONE
+// shared websockify that picks a display by token: it writes `<N>: localhost:<5900 + N>` into its
+// token directory (start-desktop.sh when `SAND_NOVNC_TOKEN` is set) and a viewer asks for a display
+// with `?token=N`. Neither is `6080 + N`: the port never follows the display number (PR #62 assumed it
+// did, which is the real cause of #61), and no 6082 exists at all.
+// The Host used to forward every VNC request to the fixed compose target, i.e. the empty :1 desktop.
+// The viewer now resolves the target the way the session works: the display number is read from the
+// box process environment and the token that selects it on the shared websockify is checked before
+// use; only when nothing can be resolved does it fall back to the configured target - and it says so.
+//
+// The resolved target is an origin (`http://box:6080`) plus the query that selects the display: none
+// for :1 (the shared 6080 already reaches it) and `token=N` for a session display. The Host proxy
+// forwards a request's own query untouched and re-adds the display token when the viewer switched
+// displays, so the noVNC page (which asks for `/websockify?token=N` itself) keeps selecting the same
+// display.
 
 const PRINCIPAL_ENV = 'GROK_BOT_CLAIM_PRINCIPAL';
 const MAX_DISPLAY_NUMBER = 63;
+// The query name the box's shared websockify reads (`--token-plugin TokenFile`).
+export const DISPLAY_TOKEN_PARAM = 'token';
 
 /** Normalize `DISPLAY` (`:2`, `:2.0`, `localhost:2`) into a local display number, or null. */
 const DISPLAY_SEPARATOR = ":"; // a local DISPLAY is written ":N" or "host:N[.S]"
@@ -27,21 +40,51 @@ export function displayNumberOf(value) {
   return Number.isInteger(number) && number > 0 && number <= MAX_DISPLAY_NUMBER ? number : null;
 }
 
-/** noVNC ports follow the display number: :N is served on 6080 + N (6080 for :1, 6082 for :2). */
-export function novncPortForDisplay(number) {
-  return Number.isInteger(number) && number > 0 ? 6080 + number : null;
+/** The query that selects a display on the box's shared websockify; :1 needs none (it is the default peer). */
+export function displayQuery(number) {
+  if (!Number.isInteger(number) || number <= 0) return '';
+  return number === 1 ? '' : `${DISPLAY_TOKEN_PARAM}=${number}`;
+}
+/** The token a session display needs on the shared websockify, or null for :1 (no token). */
+export function displayToken(number) {
+  return Number.isInteger(number) && number > 1 ? String(number) : null;
 }
 
-/** Rewrite an HTTP(S) origin so its port carries the display's noVNC service. */
-export function withPort(origin, port) {
-  if (!Number.isInteger(port) || port <= 0 || port > 65535) return null;
+/** Join an origin with `/vnc.html` and an optional query string. */
+export function novncPageUrl(origin, query = '') {
   try {
-    const url = new URL(origin);
-    url.port = String(port);
-    return url.origin;
+    const url = new URL('/vnc.html', new URL(origin).origin);
+    url.search = query ? `?${query}` : '';
+    return url.href;
   } catch {
     return null;
   }
+}
+
+/**
+ * Merge a display's selection query into a request path without disturbing the request's own query
+ * (a viewer may carry its own `path=`/`autoconnect=` for the noVNC page). A request that already names
+ * a token wins, because it is the one the caller verified.
+ */
+export function withDisplayQuery(pathAndSearch, query) {
+  const text = String(pathAndSearch ?? '/');
+  const mark = text.indexOf('?');
+  const pathname = mark < 0 ? text : text.slice(0, mark);
+  const search = new URLSearchParams(mark < 0 ? '' : text.slice(mark + 1));
+  for (const [name, value] of new URLSearchParams(query ?? '')) if (!search.has(name)) search.set(name, value);
+  const rendered = search.toString();
+  return rendered ? `${pathname}?${rendered}` : pathname;
+}
+
+/** The path behind a viewer request's `path=` setting (noVNC's socket URL), else the path itself. */
+export function socketPath(pathAndSearch, fallback = '/websockify') {
+  const text = String(pathAndSearch ?? '');
+  const mark = text.indexOf('?');
+  const raw = new URLSearchParams(mark < 0 ? '' : text.slice(mark + 1)).get('path');
+  if (!raw) return mark < 0 ? text : text.slice(0, mark);
+  let candidate;
+  try { candidate = new URL(raw, 'http://vnc.invalid/'); } catch { return fallback; }
+  return candidate.origin === 'http://vnc.invalid' && candidate.pathname === '/websockify' ? '/websockify' : fallback;
 }
 
 /** `DISPLAY` of one `/proc` entry as text; serialized reports may carry the bare number. */
@@ -54,6 +97,8 @@ function displayText(entry) {
 /**
  * Pure resolution of the process listing read from the box.
  * `entries` holds one `{ pid, ppid, display, agent, principal, cmdline }` per live `/proc/<pid>`.
+ * The result names the session display and the query that selects it on the shared websockify; the
+ * origin and port stay the configured noVNC ones.
  */
 export function resolveSessionDisplay(entries = [], { principal = 'box' } = {}) {
   const displays = new Map();
@@ -73,7 +118,8 @@ export function resolveSessionDisplay(entries = [], { principal = 'box' } = {}) 
   const chosen = sessions[0];
   return {
     display: chosen.display,
-    novncPort: novncPortForDisplay(chosen.display),
+    query: displayQuery(chosen.display),
+    token: displayToken(chosen.display),
     source: 'session',
     evidence: { display: chosen.display, pids: chosen.pids, sessionProcesses: chosen.session, boxProcesses: chosen.boxOnly },
   };
@@ -104,7 +150,6 @@ function singleQuote(value) {
 
 /** Shell command for the Exec shell executor; exactly one JSON line on stdout. */
 export const PROBE_COMMAND = ['node', '-e', singleQuote(probeProgram), 'fs', singleQuote(PRINCIPAL_ENV)].join(' ');
-
 function firstJsonLine(stdout) {
   return String(stdout ?? '').split('\n').map(part => part.trim()).find(part => part.startsWith('{')) ?? null;
 }
@@ -140,26 +185,29 @@ export function isNovncResponse(status, headers = {}) {
   return status === 200 && server.includes('websockify') && type.includes('text/html');
 }
 
-function configuredState(origin, reason, checkedAt) {
-  let novncPort = null;
+const portOf = origin => {
   try {
     const url = new URL(origin);
-    novncPort = Number(url.port || (url.protocol === 'https:' ? 443 : 80));
-  } catch { /* origin is validated by the server */ }
-  return { target: origin, display: null, novncPort, source: 'configured', fallback: Boolean(reason), reason: reason ?? null, checkedAt };
+    return Number(url.port || (url.protocol === 'https:' ? 443 : 80));
+  } catch { return null; }
+};
+
+function configuredState(origin, reason, checkedAt) {
+  return { target: origin, display: null, query: '', novncPort: portOf(origin), source: 'configured', fallback: Boolean(reason), reason: reason ?? null, checkedAt };
 }
 
 /**
  * Resolve where the desktop viewer should connect (one instance per slot).
  *
- * Each slot caches its own answer. The order is: session display read from the box -> that
- * display's noVNC port on the configured origin -> the last display seen for the slot -> the
- * configured origin with `fallback: true` and a reason, so a failed resolution stays visible
- * (status and logs) instead of a silently empty screen.
+ * Each slot caches its own answer. The order is: session display read from the box -> the shared
+ * noVNC (`ROKBOT_VNC_URL`) with `?token=N` -> the last display seen for the slot -> the configured
+ * origin with `fallback: true` and a reason, so a failed resolution stays visible (status and logs)
+ * instead of a silently empty screen. The port is never derived from the display number: on a box
+ * there is no per-display port, only the shared websockify that reads the token.
  */
 export class DesktopDisplayResolver {
   constructor({ slot, origin, probe, fetchImpl = globalThis.fetch, log = console.warn,
-    ttlMs = 10_000, retryAfterMs = 30_000, lastSeen = null, now = Date.now, portFor = novncPortForDisplay } = {}) {
+    ttlMs = 10_000, retryAfterMs = 30_000, lastSeen = null, now = Date.now } = {}) {
     this.slot = slot;
     this.origin = origin;
     this.probe = probe;
@@ -168,8 +216,8 @@ export class DesktopDisplayResolver {
     this.ttlMs = ttlMs;
     this.retryAfterMs = retryAfterMs;
     this.now = now;
-    this.portFor = portFor;
-    this.lastSeen = lastSeen;
+    // Remembered displays from an older Host carried a port that followed the display; keep the display only.
+    this.lastSeen = lastSeen && Number.isInteger(lastSeen.display) ? { display: lastSeen.display, at: lastSeen.at } : null;
     this.current = configuredState(origin, null, null);
     this.previousTarget = null;
     this.cached = null;
@@ -184,15 +232,16 @@ export class DesktopDisplayResolver {
       source: current.source,
       display: current.display,
       novncPort: current.novncPort,
+      novncQuery: current.query ?? '',
       fallback: current.fallback,
       reason: current.reason,
       checkedAt: current.checkedAt,
-      lastSeen: lastSeen?.display ? { display: lastSeen.display, novncPort: lastSeen.novncPort, at: lastSeen.at } : null,
+      lastSeen: lastSeen?.display ? { display: lastSeen.display, novncPort: portOf(this.origin), at: lastSeen.at } : null,
     };
   }
 
   view() {
-    return { target: this.current.target, state: this.state() };
+    return { target: this.current.target, query: this.current.query ?? '', state: this.state() };
   }
 
   /** Current viewer target; a failed refresh keeps the last answer and marks it as fallback. */
@@ -211,9 +260,10 @@ export class DesktopDisplayResolver {
     let next = configuredState(this.origin, reason, checkedAt);
     if (keepTarget && this.lastSeen?.display) {
       next = {
-        target: withPort(this.origin, this.lastSeen.novncPort) ?? this.origin,
+        target: this.origin,
         display: this.lastSeen.display,
-        novncPort: this.lastSeen.novncPort,
+        query: displayQuery(this.lastSeen.display),
+        novncPort: portOf(this.origin),
         source: 'last-seen',
         fallback: true,
         reason,
@@ -234,22 +284,22 @@ export class DesktopDisplayResolver {
     } catch (error) {
       return this.fallback(`无法读取执行桌面里的会话显示（${error?.message ?? 'probe failed'}）`);
     }
-    const display = resolveSessionDisplay(entries);
-    // The port may be remapped (a stand-in box in tests), everything else follows from the display.
-    const session = display ? { ...display, novncPort: this.portFor(display.display) } : null;
+    const session = resolveSessionDisplay(entries);
     if (!session) {
       const boxDisplays = [...new Set(entries.map(entry => displayNumberOf(displayText(entry))))].filter(Boolean).sort((a, b) => a - b);
       return this.fallback(boxDisplays.length
         ? `执行桌面里只有镜像自检用的显示 ${boxDisplays.map(number => `:${number}`).join('、')}，没有会话显示`
         : '执行桌面里没有找到任何带 DISPLAY 的会话进程');
     }
-    const target = withPort(this.origin, session.novncPort);
-    if (!target) return this.fallback(`无法把会话显示 :${session.display} 映射到端口 ${session.novncPort}`);
+    const target = this.origin;
+    const page = novncPageUrl(target, session.query);
+    if (!page) return this.fallback(`无法解析共享 noVNC 的地址（${target}）`);
+    const shown = session.query ? `${target}${session.query}` : target;
     let response;
     try {
-      response = await this.fetchImpl(`${target}/vnc.html`, { method: 'GET', redirect: 'error', signal: AbortSignal.timeout(5_000) });
+      response = await this.fetchImpl(page, { method: 'GET', redirect: 'error', signal: AbortSignal.timeout(5_000) });
     } catch {
-      return this.fallback(`会话显示 :${session.display} 的 noVNC（${target}）连不上`, { keepTarget: true });
+      return this.fallback(`会话显示 :${session.display} 的共享 noVNC（${shown}）连不上`, { keepTarget: true });
     }
     // The check may receive a real Response or a plain { status, headers } from a caller's probe.
     const raw = response?.headers;
@@ -258,14 +308,16 @@ export class DesktopDisplayResolver {
         : raw ?? {};
     response?.body?.cancel?.()?.catch?.(() => {});
     if (!isNovncResponse(response?.status, headers)) {
-      return this.fallback(`会话显示 :${session.display} 的 noVNC（${target}）没有返回查看页（HTTP ${response?.status ?? '无响应'}）`, { keepTarget: true });
+      return this.fallback(`会话显示 :${session.display} 的共享 noVNC（${shown}）没有返回查看页（HTTP ${response?.status ?? '无响应'}）`, { keepTarget: true });
     }
     this.cached = { at: this.now(), ok: true };
     // :1 is shared by every bot of the box, so only the desktop slot remembers a seen display.
-    if (this.slot === 'desktop') this.lastSeen = { display: session.display, novncPort: session.novncPort, at: checkedAt };
-    this.current = { target, display: session.display, novncPort: session.novncPort, source: 'session', fallback: false, reason: null, checkedAt };
-    if (this.previousTarget && this.previousTarget !== target) this.log(`[vnc] ${this.slot} viewer target moved to ${target} (session display :${session.display})`);
-    this.previousTarget = target;
+    if (this.slot === 'desktop') this.lastSeen = { display: session.display, at: checkedAt };
+    this.current = { target, display: session.display, query: session.query, novncPort: portOf(target), source: 'session', fallback: false, reason: null, checkedAt };
+    if (this.previousTarget !== shown) {
+      if (this.previousTarget) this.log(`[vnc] ${this.slot} viewer target moved to ${shown} (session display :${session.display})`);
+      this.previousTarget = shown;
+    }
     return this.view();
   }
 }

@@ -72,6 +72,7 @@ import { DeviceConnections, proxyHttp, proxyWebSocket } from "./proxy.mjs";
 import { proxyLocalExec } from "./local-exec-proxy.mjs";
 import { handleUpdateProxy, normalizeSelfOrigins } from "./update-proxy.mjs";
 import { VncTickets, vncPath, normalizeVncUpgradeUrl, vncUpgradeRejectionLog, NATIVE_APP_VNC_PLATFORMS } from "./vnc.mjs";
+import { socketPath, withDisplayQuery } from "../runtime/box-desktop-display.mjs";
 import { WebClient, rawBody } from "./web-client.mjs";
 import { createWebRoutes, webMoved } from "./web-routes.mjs";
 import {
@@ -246,14 +247,46 @@ export async function createSelfHostServer(options = {}) {
   // The configured targets above are the image's own desktop (:1). The session the agent draws on
   // is resolved per request by executionNode.viewerTarget(); a request only falls back to the
   // configured target when that resolution fails, and the state says it is a fallback.
-  const desktopPage = (request, path, slot) => new RegExp(`^/vnc/\${slot}/vnc(?:_lite|_auto)?\\.html$`).test(path);
+  // The viewer page (GET/HEAD) is what the Host checks a display with; its own probe uses POST, so a
+  // page request is never resolved again for recursion. The socket (upgrade) is not a page either.
+  const desktopPage = (request, path, slot) => ['GET', 'HEAD'].includes(request.method)
+    && request.headers.upgrade === undefined
+    && new RegExp(`^/vnc/\${slot}/vnc(?:_lite|_auto)?\.html$`).test(path);
+  // The box's shared websockify only accepts an Origin that is its own page: its socket upgrade from
+  // the same display selection (the tamper test the image's bridge logs as "Origin not allowed"), or
+  // the page fetched from the Host's proxy address. proxy.mjs drops the browser's Origin on the way
+  // upstream, so the Host names the one these slots need (issue #61).
+  const viewerOrigin = (access, request) => {
+    if (request.headers.upgrade?.toLowerCase() === 'websocket') {
+      // noVNC's origin for the socket is the page it came from: the same upstream, same display.
+      return new URL(access.target).origin + (access.displayQuery ? `?${access.displayQuery}` : '');
+    }
+    const raw = String(request.headers.origin ?? '');
+    // The page's own requests carry the Host's proxy address; the upstream meets it as that address.
+    return String(request.headers.host) === new URL(access.target).host && /^https?:\/\//i.test(raw)
+      ? raw.replace(/\/+$/, '') : new URL(access.target).origin;
+  };
+  /**
+   * The viewer page and the noVNC assets keep the request's own path and query; the upstream reconnects
+   * to the same origin, which already selects the display. Only the WebSocket upgrade names the display
+   * itself (the `path=` socket of the page), so the session's token is added there (issue #61).
+   */
+  const upstreamPath = (access, request) => request.headers.upgrade?.toLowerCase() === 'websocket'
+    ? withDisplayQuery(socketPath(access.path), access.displayQuery ?? '')
+    : access.path;
   const viewerTargetFor = async (request, slot) => {
     const configured = configuredTarget(request, targets[slot]);
     // Serving noVNC's page is how the Host checks a resolved display; asking again would recurse.
     if (desktopPage(request, request.url?.split('?')[0] ?? '', slot)) return configured;
     try {
       const resolved = await executionNode.viewerTarget(slot);
-      return resolved ? endpoint(resolved.target) : configured;
+      if (!resolved) return configured;
+      // The origin is validated on its own; the display selection is carried as a query beside it.
+      const target = endpoint(resolved.target);
+      const query = String(resolved.query ?? '').replace(/^\?/, '');
+      if (!query) return target;
+      target.search = `?${query}`;
+      return target;
     } catch (error) {
       console.warn(`[vnc] ${slot} viewer target could not be resolved: ${error?.message ?? error}`);
       return configured;
@@ -492,9 +525,14 @@ export async function createSelfHostServer(options = {}) {
     if (activeRevision !== executionRevision) {
       executionRevision = activeRevision; connections.close();
     }
+    const upstream = (await viewerTargetFor(request, route.slot));
+    // The display selection is the Host's decision, so the request cannot pick another display itself.
+    for (const name of ['token', 'password'])
+      url.searchParams.delete(name);
     return {
-      target: await viewerTargetFor(request, route.slot),
+      target: upstream,
       path: `${route.path}${url.search}`,
+      displayQuery: new URLSearchParams(upstream.search).get('token') ? upstream.search.replace(/^\?/, '') : '',
       ...(execution ?? {}),
       deviceId: found.id,
       ticketCookie: `rokbot_vnc_${route.slot}=${ticket}; Path=/vnc/${route.slot}/; HttpOnly; SameSite=Strict; Max-Age=${Math.floor(tickets.ttlMs / 1000)}${origin.startsWith("https:") ? "; Secure" : ""}`,
@@ -1137,8 +1175,13 @@ export async function createSelfHostServer(options = {}) {
       connections.track(access.deviceId, response);
       // The web client's computer view gains the bridge (web-routes.mjs serves its scripts).
       const page = web && request.method === "GET" && /^\/vnc\/(desktop|fork)\/vnc(_lite|_auto)?\.html$/.test(path);
+      // What the shared websockify should see as Origin (and which display): the Host's decision.
+      const headers = { ...request.headers, origin: viewerOrigin(access, request) };
+      delete headers.authorization;
+      const forwarded = { ...access, headers, path: upstreamPath(access, request), refused: "电脑画面服务未接受这个查看请求，请重新打开电脑预览" };
       return proxyHttp(request, response, page && webClient.available
-        ? { ...access, transformHtml: html => WebClient.injectVncBridge(html, path.slice(0, path.lastIndexOf("/"))) } : access);
+        ? { ...forwarded, transformHtml: html => WebClient.injectVncBridge(html, path.slice(0, path.lastIndexOf("/"))) }
+        : forwarded);
     }
     if (await desktopCapabilities.route(request, response, path)) return;
     if (await browserProviders.route(request, response, path)) return;
@@ -1638,7 +1681,8 @@ export async function createSelfHostServer(options = {}) {
         if (url.pathname === '/local/voice/realtime') return voice.upgrade(request, socket, head);
         const access = await vncAccess(request, url, request.url.split("?")[0], origin, web);
         connections.track(access.deviceId, socket);
-        proxyWebSocket(request, socket, head, access);
+        // The shared websockify upgrades only its own page's Origin; the same display meets it here.
+        proxyWebSocket(request, socket, head, { ...access, path: upstreamPath(access, request), origin: viewerOrigin(access, request) });
       } catch (error) {
         console.warn(vncUpgradeRejectionLog(request, error));
         socket.end(

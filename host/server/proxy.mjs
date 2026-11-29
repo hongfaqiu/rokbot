@@ -24,7 +24,7 @@ export class DeviceConnections {
     for (const id of this.devices.keys()) this.revoke(id);
   }
 }
-function upstreamHeaders(headers, target, token, upgrade = false) {
+function upstreamHeaders(headers, target, token, upgrade = false, origin) {
   const excluded = new Set([
     "host",
     "authorization",
@@ -52,6 +52,8 @@ function upstreamHeaders(headers, target, token, upgrade = false) {
   );
   result.host = target.host;
   result["accept-encoding"] = "identity";
+  // Only a caller that names one (the viewer slots' rewritten Origin) forwards an Origin upstream.
+  if (typeof origin === "string" && origin) result.origin = origin;
   if (token) result.authorization = `Bearer ${token}`;
   if (upgrade) {
     result.connection = "Upgrade";
@@ -198,6 +200,7 @@ export function proxyHttp(
     transformHtml,
     sseKeepaliveMs = DEFAULT_SSE_KEEPALIVE_MS,
     headersTimeoutMs = DEFAULT_UPSTREAM_HEADERS_TIMEOUT_MS,
+    refused,
   },
 ) {
   const transport = target.protocol === "https:" ? https : http;
@@ -208,8 +211,10 @@ export function proxyHttp(
   });
   response.on("close", () => upstream.destroy());
   request.on("error", () => upstream.destroy());
+  // Without an upstream answer (connection refused, reset): a caller that needs its own words (the
+  // viewer slots, whose websockify answers 403 to a refused request) passes `refused`.
   upstream.on("error", () =>
-    sendJson(response, 502, { error: "Host 暂不可用，请稍后重试" }),
+    sendJson(response, 502, { error: refused ?? "Host 暂不可用，请稍后重试" }),
   );
   const timer = setTimeout(
     () => upstream.destroy(new Error("Upstream headers timeout")),
@@ -218,6 +223,13 @@ export function proxyHttp(
   upstream.once("close", () => clearTimeout(timer));
   upstream.on("response", (incoming) => {
     clearTimeout(timer);
+    // A refused upgrade is an ordinary response (websockify answers 403 "Origin not allowed") and
+    // carries no page; the caller's `refused` says so in words instead of replaying an empty 403.
+    if (refused && incoming.statusCode >= 400) {
+      incoming.resume();
+      sendJson(response, 502, { error: refused });
+      return;
+    }
     const type = String(incoming.headers["content-type"] ?? "").toLowerCase();
     const encoding = String(incoming.headers["content-encoding"] ?? "").trim().toLowerCase();
     const identity = !encoding || encoding === "identity";
@@ -295,11 +307,11 @@ export function proxyHttp(
   });
   request.pipe(upstream);
 }
-export function proxyWebSocket(request, socket, head, { target, path, token }) {
+export function proxyWebSocket(request, socket, head, { target, path, token, origin }) {
   const transport = target.protocol === "https:" ? https : http;
   const upstream = transport.request(target, {
     path,
-    headers: upstreamHeaders(request.headers, target, token, true),
+    headers: upstreamHeaders(request.headers, target, token, true, origin),
   });
   const timer = setTimeout(() => upstream.destroy(), 15_000);
   socket.on("close", () => upstream.destroy());
