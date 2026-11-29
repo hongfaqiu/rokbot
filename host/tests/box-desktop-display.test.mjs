@@ -3,6 +3,10 @@
 // that: one websockify reaches the image's :1 on 6080 and one shared websockify picks a display by token
 // (`<N>: localhost:<5900 + N>` in its token directory). The viewer must stay on the shared noVNC and only
 // add `?token=N` for the session display, as this suite now pins.
+// The two noVNC ports are not interchangeable: 6080 is the image's own, pinned to :1 with no token
+// plugin (`?token=N` is ignored), and 6081 is the shared one that turns a token into a display. The
+// Host default and both compose files therefore name 6081, and the suite pins that a 6080 target
+// never claims a session display.
 import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
 import { existsSync } from 'node:fs';
@@ -14,8 +18,9 @@ import test from 'node:test';
 import { createExecutionGateway, createViewerRouter } from '../deploy/execution-gateway.mjs';
 import { ExecutionNode } from '../server/execution-node.mjs';
 import {
-  DesktopDisplayResolver, PROBE_COMMAND, displayNumberOf, displayQuery, displayToken, isNovncResponse,
-  novncPageUrl, parseProbeOutput, resolveSessionDisplay, socketPath, withDisplayQuery,
+  DesktopDisplayResolver, IMAGE_DISPLAY_PORT, PROBE_COMMAND, SHARED_NOVNC_PORT, displayNumberOf, displayQuery,
+  displayToken, isNovncResponse, novncPageUrl, parseProbeOutput, resolveSessionDisplay, selectionTokenFor,
+  socketPath, withDisplayQuery,
 } from '../runtime/box-desktop-display.mjs';
 
 const okResponse = (server = 'WebSockify Python/3.13.5') => ({
@@ -44,9 +49,21 @@ test('a display is selected by token on the shared noVNC, never by a port of its
   assert.equal(displayToken(2), '2');
   assert.equal(displayQuery(3), 'token=3');
   assert.equal(displayQuery(0), '');
-  assert.equal(novncPageUrl('http://box:6080', displayQuery(2)), 'http://box:6080/vnc.html?token=2');
-  assert.equal(novncPageUrl('http://box:6080', ''), 'http://box:6080/vnc.html');
-  assert.equal(novncPageUrl('http://box:6080/vnc.html?token=9', ''), 'http://box:6080/vnc.html');
+  assert.equal(novncPageUrl('http://box:6081', displayQuery(2)), 'http://box:6081/vnc.html?token=2');
+  assert.equal(novncPageUrl('http://box:6081', ''), 'http://box:6081/vnc.html');
+  assert.equal(novncPageUrl('http://box:6081/vnc.html?token=9', ''), 'http://box:6081/vnc.html');
+});
+
+test('only the token instance (6081) selects a display; the image 6080 ignores the token', () => {
+  assert.equal(SHARED_NOVNC_PORT, 6081);
+  assert.equal(IMAGE_DISPLAY_PORT, 6080);
+  // The shared websockify turns ?token=2 into localhost:5902; :1 is its own peer, no token.
+  assert.equal(selectionTokenFor('http://box:6081', 2), '2');
+  assert.equal(selectionTokenFor('http://box:6081', 1), null);
+  assert.equal(selectionTokenFor('http://box:6081', null), null);
+  // 6080 has no token plugin: the query would be ignored, so the resolver never builds one.
+  assert.equal(selectionTokenFor('http://box:6080', 2), null);
+  assert.equal(selectionTokenFor('http://box', 2), '2', 'a proxied origin keeps the shared instance semantics');
 });
 
 test('the display token joins a request query without disturbing what the viewer needs', () => {
@@ -120,11 +137,11 @@ test('noVNC identification does not accept proxy error pages', () => {
   assert.equal(isNovncResponse(200, { server: 'nginx', 'content-type': 'text/html' }), false);
 });
 
-test('resolver follows the session display: session on :2 -> 6080 + ?token=2', async () => {
+test('resolver follows the session display: session on :2 -> the shared 6081 + ?token=2', async () => {
   const fetched = [];
   const resolver = new DesktopDisplayResolver({
     slot: 'desktop',
-    origin: 'http://box:6080',
+    origin: 'http://box:6081',
     probe: async () => probeReport([
       { display: 1, agent: false, principal: 'box' },
       { display: 2, agent: true, principal: 'box' },
@@ -133,43 +150,43 @@ test('resolver follows the session display: session on :2 -> 6080 + ?token=2', a
     log: silent,
   });
   const { target, query, state } = await resolver.resolve();
-  assert.equal(target, 'http://box:6080');
+  assert.equal(target, 'http://box:6081');
   assert.equal(query, 'token=2');
   assert.equal(state.source, 'session');
   assert.equal(state.display, 2);
-  assert.equal(state.novncPort, 6080);
+  assert.equal(state.novncPort, 6081);
   assert.equal(state.novncQuery, 'token=2');
   assert.equal(state.fallback, false);
-  assert.deepEqual(fetched, [['http://box:6080/vnc.html?token=2', 'GET']]);
+  assert.deepEqual(fetched, [['http://box:6081/vnc.html?token=2', 'GET']]);
 });
 
 test('resolver keeps :1 as the plain shared page when the session draws on :1', async () => {
   const fetched = [];
   const resolver = new DesktopDisplayResolver({
-    slot: 'desktop', origin: 'http://box:6080',
+    slot: 'desktop', origin: 'http://box:6081',
     probe: async () => probeReport([{ display: 1, agent: true, principal: 'box' }]),
     fetchImpl: async (url, init) => { fetched.push([url, init?.method]); return okResponse(); },
     log: silent,
   });
   const { target, query, state } = await resolver.resolve();
-  assert.equal(target, 'http://box:6080');
+  assert.equal(target, 'http://box:6081');
   assert.equal(query, '', ':1 needs no token: the shared websockify already reaches it');
   assert.equal(state.display, 1);
   assert.equal(state.fallback, false);
-  assert.deepEqual(fetched, [['http://box:6080/vnc.html', 'GET']]);
+  assert.deepEqual(fetched, [['http://box:6081/vnc.html', 'GET']]);
 });
 
 test('a token the shared websockify does not serve falls back to the configured target and says so', async () => {
   const logged = [];
   const resolver = new DesktopDisplayResolver({
-    slot: 'desktop', origin: 'http://box:6080',
+    slot: 'desktop', origin: 'http://box:6081',
     probe: async () => probeReport([{ display: 2, agent: true, principal: 'box' }]),
     // websockify answers an unknown token with a page that is not the viewer.
     fetchImpl: async () => ({ status: 404, headers: new Headers({ server: 'WebSockify Python/3.13.5', 'content-type': 'text/html' }), body: null }),
     log: line => logged.push(line),
   });
   const { target, query, state } = await resolver.resolve();
-  assert.equal(target, 'http://box:6080');
+  assert.equal(target, 'http://box:6081');
   assert.equal(query, '');
   assert.equal(state.fallback, true);
   assert.equal(state.source, 'configured');
@@ -184,13 +201,13 @@ test('resolver falls back to the configured :1 target and says so', async () => 
   const logged = [];
   const resolver = new DesktopDisplayResolver({
     slot: 'desktop',
-    origin: 'http://box:6080',
+    origin: 'http://box:6081',
     probe: async () => probeReport([{ display: 1, agent: false, principal: 'box' }]),
     fetchImpl: async () => okResponse(),
     log: line => logged.push(line),
   });
   const { target, state } = await resolver.resolve();
-  assert.equal(target, 'http://box:6080');
+  assert.equal(target, 'http://box:6081');
   assert.equal(state.fallback, true);
   assert.equal(state.source, 'configured');
   assert.match(state.reason, /:1/);
@@ -201,12 +218,12 @@ test('resolver falls back to the configured :1 target and says so', async () => 
 
 test('a resolver that cannot read the box at all also marks the fallback', async () => {
   const resolver = new DesktopDisplayResolver({
-    slot: 'desktop', origin: 'http://box:6080',
+    slot: 'desktop', origin: 'http://box:6081',
     probe: async () => { throw new Error('Exec answered HTTP 502'); },
     fetchImpl: async () => okResponse(), log: silent,
   });
   const { target, state } = await resolver.resolve();
-  assert.equal(target, 'http://box:6080');
+  assert.equal(target, 'http://box:6081');
   assert.equal(state.fallback, true);
   assert.match(state.reason, /HTTP 502/);
 });
@@ -216,31 +233,31 @@ test('the resolver checks ?token=N before switching and keeps the last display w
   let reachable = true;
   const checked = [];
   const resolver = new DesktopDisplayResolver({
-    slot: 'desktop', origin: 'http://box:6080', ttlMs: 0, retryAfterMs: 0,
+    slot: 'desktop', origin: 'http://box:6081', ttlMs: 0, retryAfterMs: 0,
     probe: async () => probeReport(entries),
     fetchImpl: async url => { checked.push(url); if (!reachable) throw new Error('ECONNREFUSED'); return okResponse(); },
     log: silent,
   });
   const first = await resolver.resolve();
-  assert.equal(first.target, 'http://box:6080');
+  assert.equal(first.target, 'http://box:6081');
   assert.equal(first.query, 'token=3');
   // The session desktop restarts on a new display and the shared noVNC no longer answers that token: stay
   // on the last display, but report the fallback instead of silently showing :1.
   entries = [{ display: 2, agent: true, principal: 'box' }];
   reachable = false;
   const after = await resolver.resolve();
-  assert.equal(after.target, 'http://box:6080');
+  assert.equal(after.target, 'http://box:6081');
   assert.equal(after.query, 'token=3', 'the last verified display is kept, not the unreachable one');
   assert.equal(after.state.source, 'last-seen');
   assert.equal(after.state.fallback, true);
   assert.equal(after.state.lastSeen.display, 3);
-  assert.deepEqual(checked, ['http://box:6080/vnc.html?token=3', 'http://box:6080/vnc.html?token=2']);
+  assert.deepEqual(checked, ['http://box:6081/vnc.html?token=3', 'http://box:6081/vnc.html?token=2']);
 });
 
 test('each slot remembers its own display, and the fork slot never shares the desktop one', async () => {
   const seen = [];
   const make = slot => new DesktopDisplayResolver({
-    slot, origin: slot === 'fork' ? 'http://box:6081' : 'http://box:6080',
+    slot, origin: 'http://box:6081',
     probe: async () => probeReport([{ display: 2, agent: true, principal: 'box' }]),
     fetchImpl: async () => okResponse(), log: silent,
   });
@@ -252,24 +269,24 @@ test('each slot remembers its own display, and the fork slot never shares the de
   seen.push(fork.state().lastSeen);
   assert.deepEqual(seen, [2, null]);
   // The fork slot's own origin is kept; only the display token decides what it shows.
-  assert.equal(desktopView.target, 'http://box:6080');
+  assert.equal(desktopView.target, 'http://box:6081');
   assert.equal(forkView.target, 'http://box:6081');
   assert.equal(forkView.query, 'token=2');
 });
 
 test('an older remembered state with a port per display is honoured for its display only', async () => {
   const resolver = new DesktopDisplayResolver({
-    slot: 'desktop', origin: 'http://box:6080',
+    slot: 'desktop', origin: 'http://box:6081',
     probe: async () => probeReport([{ display: 2, agent: true, principal: 'box' }]),
     // The shared noVNC no longer answers the token: keep the last verified display, without its port.
     fetchImpl: async () => { throw new Error('ECONNREFUSED'); }, log: silent,
     lastSeen: { display: 2, novncPort: 6082, at: '2026-11-01T00:00:00.000Z' },
   });
   const { target, query, state } = await resolver.resolve();
-  assert.equal(target, 'http://box:6080', 'the remembered 6082 is never used as a port');
+  assert.equal(target, 'http://box:6081', 'the remembered 6082 is never used as a port');
   assert.equal(query, 'token=2');
   assert.equal(state.source, 'last-seen');
-  assert.equal(state.novncPort, 6080);
+  assert.equal(state.novncPort, 6081);
 });
 
 test('the resolver validates the shared noVNC page over HTTP before switching to it', async () => {
@@ -301,23 +318,53 @@ test('the resolver validates the shared noVNC page over HTTP before switching to
   }
 });
 
+test('a 6080 target (the image\'s fixed :1 noVNC) never claims the session display', async () => {
+  const fetched = [], logged = [];
+  const resolver = new DesktopDisplayResolver({
+    slot: 'desktop', origin: 'http://box:6080',
+    probe: async () => probeReport([{ display: 1, agent: false, principal: 'box' }, { display: 2, agent: true, principal: 'box' }]),
+    // The image's 6080 would answer 200 for any query and still show :1; the resolver never asks it.
+    fetchImpl: async url => { fetched.push(url); return okResponse(); },
+    log: line => logged.push(line),
+  });
+  const { target, query, state } = await resolver.resolve();
+  assert.equal(target, 'http://box:6080');
+  assert.equal(query, '', 'no token is built for a port that ignores it');
+  assert.equal(state.display, null);
+  assert.equal(state.fallback, true);
+  assert.equal(state.source, 'configured');
+  assert.match(state.reason, /6080/);
+  assert.match(state.reason, /6081/, 'the reason names the token instance to configure');
+  assert.deepEqual(fetched, [], 'a 6080 target is not even asked: its answer cannot select a display');
+  assert.match(logged[0], /viewer fallback/);
+  // A remembered display is not kept either, for the same reason.
+  const remembered = new DesktopDisplayResolver({
+    slot: 'desktop', origin: 'http://box:6080',
+    probe: async () => { throw new Error('Exec answered HTTP 502'); },
+    fetchImpl: async () => okResponse(), log: silent, lastSeen: { display: 2, at: '2026-11-01T00:00:00.000Z' },
+  });
+  const kept = await remembered.resolve();
+  assert.equal(kept.query, '');
+  assert.equal(kept.state.source, 'configured');
+});
+
 test('plain { status, headers } answers from a caller probe are checked like a Response', async () => {
   const plain = headers => () => Promise.resolve({ status: 200, headers });
   const probe = display => async () => probeReport([{ display, agent: true, principal: 'box' }]);
   // A Web Headers instance: the same lookup as a real Response.
-  const withHeaders = new DesktopDisplayResolver({ slot: 'desktop', origin: 'http://box:6080', probe: probe(2),
+  const withHeaders = new DesktopDisplayResolver({ slot: 'desktop', origin: 'http://box:6081', probe: probe(2),
     fetchImpl: plain(new Headers({ server: 'WebSockify Python/3.13.5', 'content-type': 'text/html' })), log: silent });
   const view = await withHeaders.resolve();
-  assert.equal(view.target, 'http://box:6080');
+  assert.equal(view.target, 'http://box:6081');
   assert.equal(view.query, 'token=2');
   // A plain object of header names, as the execution gateway's own HEAD helper returns.
-  const withObject = new DesktopDisplayResolver({ slot: 'desktop', origin: 'http://box:6080', probe: probe(3),
+  const withObject = new DesktopDisplayResolver({ slot: 'desktop', origin: 'http://box:6081', probe: probe(3),
     fetchImpl: plain({ server: 'WebSockify Python/3.13.5', 'content-type': 'text/html' }), log: silent });
   const objectView = await withObject.resolve();
-  assert.equal(objectView.target, 'http://box:6080');
+  assert.equal(objectView.target, 'http://box:6081');
   assert.equal(objectView.query, 'token=3');
   // An answer that is not noVNC stays a visible fallback.
-  const notNovnc = new DesktopDisplayResolver({ slot: 'desktop', origin: 'http://box:6080', probe: probe(3),
+  const notNovnc = new DesktopDisplayResolver({ slot: 'desktop', origin: 'http://box:6081', probe: probe(3),
     fetchImpl: plain({ server: 'nginx', 'content-type': 'text/html' }), log: silent });
   const failed = await notNovnc.resolve();
   assert.equal(failed.state.fallback, true);
@@ -440,9 +487,27 @@ test('the execution gateway forwards the viewer slot to the shared noVNC with th
       fetchImpl: async () => okResponse(), log: silent,
     });
     assert.deepEqual(await onlyDoctor('desktop'), { port: sharedPort, query: '', display: null });
+    // The default port is the shared token instance (6081), not the image's fixed :1 noVNC (6080).
+    const defaults = createViewerRouter({
+      boxHost: '127.0.0.1',
+      probe: async () => probeReport([{ display: 2, agent: true, principal: 'box' }]),
+      fetchImpl: async () => okResponse(), log: silent,
+    });
+    assert.equal(SHARED_NOVNC_PORT, 6081);
+    assert.deepEqual(await defaults('desktop'), { port: 6081, query: 'token=2', display: 2 });
   } finally {
     shared.close();
   }
+});
+
+test('the execution gateway pointer at 6080 forwards the :1 page and never adds a display token', async () => {
+  // An older gateway pinned to the image's noVNC: the session is on :2, but 6080 ignores the token.
+  const fixed = createViewerRouter({
+    boxHost: 'box', desktopPort: IMAGE_DISPLAY_PORT,
+    probe: async () => probeReport([{ display: 1, agent: false, principal: 'box' }, { display: 2, agent: true, principal: 'box' }]),
+    fetchImpl: async () => okResponse(), log: silent,
+  });
+  assert.deepEqual(await fixed('desktop'), { port: IMAGE_DISPLAY_PORT, query: '', display: null });
 });
 
 // --- Execution node gateway over its own listener: the box token is added, the path is the request's.
@@ -584,4 +649,15 @@ test('the Host forwards the viewer socket with the display token and the sharing
   client?.destroy();
   stubbed?.destroy();
   await new Promise(resolve => setTimeout(resolve, 50));
+});
+
+// --- Configuration: the Host default and the shipped compose files name the token instance.
+test('the shipped compose files point both viewer slots at the box token noVNC (6081)', async () => {
+  const files = ['../release/compose.yaml', '../release/docker-compose.images.yml'];
+  for (const file of files) {
+    const text = await readFile(new URL(file, import.meta.url), 'utf8');
+    assert.match(text, /^\s+ROKBOT_VNC_URL: \$\{ROKBOT_VNC_URL:-http:\/\/box:6081\}$/m, `${file}: desktop slot must default to 6081`);
+    assert.match(text, /^\s+ROKBOT_FORK_VNC_URL: \$\{ROKBOT_FORK_VNC_URL:-http:\/\/box:6081\}$/m, `${file}: fork slot must default to 6081`);
+    assert.doesNotMatch(text, /ROKBOT_VNC_URL: http:\/\/box:6080/m, `${file}: 6080 is the fixed :1 noVNC and ignores the token`);
+  }
 });

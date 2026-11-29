@@ -116,6 +116,7 @@ The backup contains archives of the project's managed data volumes and a checksu
 | Image digest mismatch | Check the pinned input version and download integrity; do not bypass verification |
 | Console works but chat does not | Check `logs` and test the model. For split mode, check the execution node. `healthy` is not a model test |
 | Chat works but desktop fails or is slow | Check box with `status` or check the second machine. Prefer a separate node when ARM emulation is too slow |
+| Desktop opens but is always the empty desktop (while the Bot is working) | `ROKBOT_VNC_URL` points at `http://box:6080`: 6080 is the image's fixed :1 desktop and ignores `token`. Point it back at `http://box:6081` (selects the display by token, `?token=2` -> `localhost:5902`) and recreate the Host |
 | Address mismatch or pairing fails | Compare `.env` and the client address, check the reverse proxy and WebSockets, then issue a fresh code. Wait a minute on HTTP 429 |
 
 Use the platform guides for client-specific problems. Include architecture, code revision, steps and redacted logs in reports; exclude passwords, pairing codes and backups.

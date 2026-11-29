@@ -7,19 +7,21 @@ import { readFile } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
 import { equal, sendJson, securityHeaders } from '../server/security.mjs';
 import { proxyHttp, proxyWebSocket } from '../server/proxy.mjs';
-import { DesktopDisplayResolver, PROBE_COMMAND, socketPath, withDisplayQuery } from '../runtime/box-desktop-display.mjs';
+import { DISPLAY_TOKEN_PARAM, DesktopDisplayResolver, PROBE_COMMAND, SHARED_NOVNC_PORT, selectionTokenFor, socketPath, withDisplayQuery } from '../runtime/box-desktop-display.mjs';
 
 /**
- * Viewer target for the VNC slots (issue #61). The box image starts its own desktop on :1 first
- * (x11vnc 5900, the shared noVNC 6080); the session the agent draws on is a later display (:2, :3, ...
- * with x11vnc 5900 + N). There is no noVNC on 6080 + N: the shared websockify selects a display by
- * token, so the viewer always forwards to the same noVNC and only the query differs. The gateway
- * shares the box container’s network namespace, so it reads the session display from /proc and
- * checks `?token=N` on the box hostname; only when that cannot be resolved does the request keep no
- * display selection (the visible :1 fallback), and it logs so. `probe` and `fetchImpl` can be
- * replaced so the test suite stands in for the box.
+ * Viewer target for the VNC slots (issue #61). A box runs two noVNC instances and they differ in what
+ * they select: 6080 is the image's own noVNC, pinned to :1 and without a token plugin (`?token=N` is
+ * ignored); 6081 is the shared noVNC, which picks the display its token names (`2: localhost:5902` ->
+ * `?token=2`). The session the agent draws on is a later display (:2, :3, ... with x11vnc 5900 + N), so
+ * the viewer must use the token instance and only the query differs. There is no noVNC on 6080 + N.
+ * The gateway shares the box container's network namespace, so it reads the session display from
+ * /proc and checks `?token=N` on the box hostname; only when that cannot be resolved does the request
+ * keep no display selection (the visible :1 fallback), and it logs so. A 6080 `desktopPort` still
+ * serves :1, but a session display is never claimed for it. `probe` and `fetchImpl` can be replaced so
+ * the test suite stands in for the box.
  */
-export function createViewerRouter({ boxHost, desktopPort = 6080, probe: probeOverride, fetchImpl } = {}) {
+export function createViewerRouter({ boxHost, desktopPort = SHARED_NOVNC_PORT, probe: probeOverride, fetchImpl } = {}) {
   const viewers = new Map();
   const probe = probeOverride ?? (() => new Promise((resolve, reject) => {
     execFile('sh', ['-c', PROBE_COMMAND], { timeout: 10_000, maxBuffer: 4 * 1024 * 1024 }, (error, stdout) => {
@@ -48,7 +50,9 @@ export function createViewerRouter({ boxHost, desktopPort = 6080, probe: probeOv
     }
     const resolved = await viewer.resolve();
     const shown = resolved.state.source === 'session' || resolved.state.source === 'last-seen';
-    return { port: desktopPort, query: shown ? resolved.query ?? '' : '', display: shown ? resolved.state.display : null };
+    // Only the token instance turns a token into a display; 6080 would ignore it and show :1.
+    const token = shown ? selectionTokenFor(origin, resolved.state.display) : null;
+    return { port: desktopPort, query: token ? `${DISPLAY_TOKEN_PARAM}=${token}` : '', display: token ? resolved.state.display : null };
   };
 }
 /** One authenticated endpoint for the shipped Exec/window/VNC protocols. */
@@ -56,8 +60,9 @@ export function createExecutionGateway({ token, boxHost = 'box', boxToken = 'loc
   if (!/^[A-Za-z0-9_-]{32,256}$/.test(token ?? '')) throw new Error('A strong execution node key is required');
   if (!/^[A-Za-z0-9.-]+$/.test(boxHost)) throw new Error('Invalid execution desktop hostname');
   // Both slots are desktops of the same box; the fork slot only exists on the older protocol.
+  // Both viewer slots are the box's shared noVNC (6081): the fork slot only exists on the older protocol.
   const services = { exec: ports.exec ?? 1337, windows: ports.windows ?? 1339,
-    desktop: ports.desktop ?? 6080, fork: ports.fork ?? 6081 };
+    desktop: ports.desktop ?? SHARED_NOVNC_PORT, fork: ports.fork ?? SHARED_NOVNC_PORT };
   const sockets = new Set();
   const viewerTarget = createViewerRouter({ boxHost, desktopPort: services.desktop });
   const authorized = request => equal(request.headers.authorization, `Bearer ${token}`);

@@ -6,21 +6,26 @@
 //   * the session desktop the running agent actually draws on (`:2`, `:3`, ... with x11vnc
 //     5900 + N). The box's desktop supervisor starts it, and the per-session agent processes (the
 //     daemons that take screenshots) carry `CURSOR_AGENT=1` in their env.
-// A box runs exactly ONE websockify that reaches the image's :1 (the compose target, 6080) and ONE
-// shared websockify that picks a display by token: it writes `<N>: localhost:<5900 + N>` into its
-// token directory (start-desktop.sh when `SAND_NOVNC_TOKEN` is set) and a viewer asks for a display
-// with `?token=N`. Neither is `6080 + N`: the port never follows the display number (PR #62 assumed it
-// did, which is the real cause of #61), and no 6082 exists at all.
-// The Host used to forward every VNC request to the fixed compose target, i.e. the empty :1 desktop.
-// The viewer now resolves the target the way the session works: the display number is read from the
-// box process environment and the token that selects it on the shared websockify is checked before
-// use; only when nothing can be resolved does it fall back to the configured target - and it says so.
+// A box runs two websockify instances, and they are NOT interchangeable:
+//   * 6080 is the image's own noVNC. It is pinned to :1 (`--vnc localhost:5900`), has no token
+//     plugin, so it ignores `?token=N` and always shows the empty :1 desktop;
+//   * 6081 is the shared noVNC. It writes `<N>: localhost:<5900 + N>` into its token directory
+//     (start-desktop.sh when `SAND_NOVNC_TOKEN` is set) and picks a display from the token the
+//     viewer asks for with `?token=N`.
+// So the viewer must be configured with the token instance (6081), and the display is selected
+// only by the token: neither port follows the display number (PR #62 assumed `6080 + N`, which is
+// the real cause of #61), and no 6082 exists at all. A 6080 target is still accepted - it is what
+// `ROKBOT_VNC_URL` defaulted to before this fix - but it cannot select a display, so the resolver
+// never pretends a token on it reaches the session; it reports that as the reason instead.
+// The display number is read from the box process environment and the token that selects it on the
+// shared websockify is checked before use; only when nothing can be resolved does the resolver fall
+// back to the configured target - and it says so.
 //
-// The resolved target is an origin (`http://box:6080`) plus the query that selects the display: none
-// for :1 (the shared 6080 already reaches it) and `token=N` for a session display. The Host proxy
-// forwards a request's own query untouched and re-adds the display token when the viewer switched
-// displays, so the noVNC page (which asks for `/websockify?token=N` itself) keeps selecting the same
-// display.
+// The resolved target is an origin (`http://box:6081`) plus the query that selects the display:
+// none for :1 (the shared websockify's own peer) and `token=N` for a session display. The Host
+// proxy forwards a request's own query untouched and re-adds the display token when the viewer
+// switched displays, so the noVNC page (which asks for `/websockify?token=N` itself) keeps
+// selecting the same display.
 
 const PRINCIPAL_ENV = 'GROK_BOT_CLAIM_PRINCIPAL';
 const MAX_DISPLAY_NUMBER = 63;
@@ -40,14 +45,46 @@ export function displayNumberOf(value) {
   return Number.isInteger(number) && number > 0 && number <= MAX_DISPLAY_NUMBER ? number : null;
 }
 
+const portOf = origin => {
+  try {
+    const url = new URL(origin);
+    return Number(url.port || (url.protocol === 'https:' ? 443 : 80));
+  } catch { return null; }
+};
+
+/**
+ * The port of the image's fixed :1 noVNC: no token plugin, `?token=N` ignored. A viewer pointed here
+ * can only ever show :1, so it never carries a display selection.
+ */
+export const IMAGE_DISPLAY_PORT = 6080;
+/**
+ * The port of the box's shared noVNC: selects a display by the `?token=N` it is asked with. This is
+ * the one `ROKBOT_VNC_URL` / `ROKBOT_FORK_VNC_URL` must name.
+ */
+export const SHARED_NOVNC_PORT = 6081;
+
 /** The query that selects a display on the box's shared websockify; :1 needs none (it is the default peer). */
 export function displayQuery(number) {
   if (!Number.isInteger(number) || number <= 0) return '';
   return number === 1 ? '' : `${DISPLAY_TOKEN_PARAM}=${number}`;
 }
-/** The token a session display needs on the shared websockify, or null for :1 (no token). */
+/**
+ * The token a session display needs on the shared websockify, or null for :1 (no token).
+ * :1 is answered by the shared websockify's own peer, so it is asked for without a token too.
+ */
 export function displayToken(number) {
   return Number.isInteger(number) && number > 1 ? String(number) : null;
+}
+
+/**
+ * The token that selects a display on a given origin, or null when that origin cannot select one.
+ * The image's 6080 has no token plugin and answers :1 whatever the query says, so asking it for
+ * `token=N` is silently ignored; only the shared 6081 turns a token into a display.
+ */
+export function selectionTokenFor(origin, number) {
+  const token = displayToken(number);
+  if (!token || portOf(origin) === IMAGE_DISPLAY_PORT) return null;
+  return token;
 }
 
 /** Join an origin with `/vnc.html` and an optional query string. */
@@ -97,8 +134,8 @@ function displayText(entry) {
 /**
  * Pure resolution of the process listing read from the box.
  * `entries` holds one `{ pid, ppid, display, agent, principal, cmdline }` per live `/proc/<pid>`.
- * The result names the session display and the query that selects it on the shared websockify; the
- * origin and port stay the configured noVNC ones.
+ * The result names the session display and the query that selects it on the shared websockify (6081);
+ * the origin and port stay the configured noVNC ones.
  */
 export function resolveSessionDisplay(entries = [], { principal = 'box' } = {}) {
   const displays = new Map();
@@ -185,12 +222,6 @@ export function isNovncResponse(status, headers = {}) {
   return status === 200 && server.includes('websockify') && type.includes('text/html');
 }
 
-const portOf = origin => {
-  try {
-    const url = new URL(origin);
-    return Number(url.port || (url.protocol === 'https:' ? 443 : 80));
-  } catch { return null; }
-};
 
 function configuredState(origin, reason, checkedAt) {
   return { target: origin, display: null, query: '', novncPort: portOf(origin), source: 'configured', fallback: Boolean(reason), reason: reason ?? null, checkedAt };
@@ -258,7 +289,10 @@ export class DesktopDisplayResolver {
     const checkedAt = new Date(this.now()).toISOString();
     this.cached = { at: this.now(), ok: false };
     let next = configuredState(this.origin, reason, checkedAt);
-    if (keepTarget && this.lastSeen?.display) {
+    // A remembered display is only worth keeping where a token can select it: on the image's 6080
+    // the same token is ignored, so keeping it would claim a session the viewer cannot show.
+    const remembered = keepTarget ? selectionTokenFor(this.origin, this.lastSeen?.display) : null;
+    if (remembered) {
       next = {
         target: this.origin,
         display: this.lastSeen.display,
@@ -292,6 +326,11 @@ export class DesktopDisplayResolver {
         : '执行桌面里没有找到任何带 DISPLAY 的会话进程');
     }
     const target = this.origin;
+    if (portOf(target) === IMAGE_DISPLAY_PORT) {
+      // The image's 6080 ignores `?token=N`: forwarding the display there would show :1 anyway.
+      return this.fallback(`共享 noVNC 的地址指向 ${IMAGE_DISPLAY_PORT}（镜像固定的 :1、忽略 token），`
+        + `会话显示 :${session.display} 无法显示；ROKBOT_VNC_URL 应指向 token 实例 ${SHARED_NOVNC_PORT}`);
+    }
     const page = novncPageUrl(target, session.query);
     if (!page) return this.fallback(`无法解析共享 noVNC 的地址（${target}）`);
     const shown = session.query ? `${target}${session.query}` : target;

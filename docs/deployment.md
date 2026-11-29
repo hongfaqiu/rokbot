@@ -59,6 +59,26 @@ python3 deploy.py setup-key  # 读取一次性初始化密钥
 
 保存后就可以创建 Bot、开始对话了。
 
+## 4. Bot 的电脑（VNC）
+
+「Bot 的电脑」的实时画面由 Host 转发到 `box` 容器里的 noVNC。`box` 里有两个 noVNC 实例，**只能指向第二个**：
+
+| 端口 | 是什么 | 能否切换显示 |
+| --- | --- | --- |
+| `6080` | 镜像自带的 noVNC，固定指向 :1（镜像自检用的空桌面） | 不能。它没有 token 插件，`?token=N` 被忽略，永远显示 :1 |
+| `6081` | 共享 noVNC（`start-desktop.sh` 在设置了 `SAND_NOVNC_TOKEN` 时启动） | 能。按 token 选显示：token 目录里是 `N: localhost:<5900 + N>`，`?token=2` → `localhost:5902` |
+
+Bot 实际操作的会话桌面是 :2、:3…，所以 Host 必须指向 6081。`compose.yaml` 和 `docker-compose.images.yml` 现在把两个查看槽都默认成 `http://box:6081`：
+
+```yaml
+ROKBOT_VNC_URL: ${ROKBOT_VNC_URL:-http://box:6081}
+ROKBOT_FORK_VNC_URL: ${ROKBOT_FORK_VNC_URL:-http://box:6081}
+```
+
+**升级注意**：升级前部署的 `.env` 或旧 compose 文件里若写着 `ROKBOT_VNC_URL: http://box:6080`，这个值会覆盖默认值。请改成 `http://box:6081`（`ROKBOT_FORK_VNC_URL` 原本就是 6081，可保持不变），再重建 Host（`host/deploy.py update`，或不带 `--no-recreate` 的 `docker compose up -d host`）才生效。Host 启动时会把这个误配置记进日志（`[vnc] ...`），而电脑画面会一直停在空桌面。
+
+两个变量语义相同（都要 6081），只是保留 `ROKBOT_FORK_VNC_URL` 以兼容老部署和分槽覆盖；已经没有理由再让它们填不同端口。
+
 ## 进阶部署与运维
 
 - AI 编程助手执行手册（环境检查、源码构建、可选预构建镜像、发版与排障）：[`docs/AGENT_DEPLOY.md`](AGENT_DEPLOY.md)

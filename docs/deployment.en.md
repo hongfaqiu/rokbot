@@ -57,6 +57,26 @@ Open the Chat model page of the admin console (`/admin?view=model`), or the sett
 
 Once saved, you can create Bots and start chatting.
 
+## 4. The Bot's computer (VNC)
+
+The live "Bot computer" view is proxied by the Host to the noVNC instances inside the `box` container. A box runs two noVNC instances, and **only the second one can be used**:
+
+| Port | What it is | Can it switch displays? |
+| --- | --- | --- |
+| `6080` | The image's own noVNC, pinned to :1 (the empty desktop the image checks itself) | No. It has no token plugin, ignores `?token=N` and always shows :1 |
+| `6081` | The shared noVNC (`start-desktop.sh` starts it when `SAND_NOVNC_TOKEN` is set) | Yes. It selects by token: the token directory maps `N: localhost:<5900 + N>`, so `?token=2` -> `localhost:5902` |
+
+The session desktop the Bot actually draws on is :2, :3, ..., so the Host must point at 6081. `compose.yaml` and `docker-compose.images.yml` now default both viewer slots to `http://box:6081`:
+
+```yaml
+ROKBOT_VNC_URL: ${ROKBOT_VNC_URL:-http://box:6081}
+ROKBOT_FORK_VNC_URL: ${ROKBOT_FORK_VNC_URL:-http://box:6081}
+```
+
+**Upgrade note**: a `.env` or older compose file from before this change may still say `ROKBOT_VNC_URL: http://box:6080`; that value overrides the default. Change it to `http://box:6081` (`ROKBOT_FORK_VNC_URL` was already 6081 and can stay), then recreate the Host (`host/deploy.py update`, or `docker compose up -d host` without `--no-recreate`) for it to take effect. The Host logs such a misconfiguration at startup (`[vnc] ...`), while the computer view stays on the empty desktop.
+
+The two variables now mean the same thing (both must be 6081); `ROKBOT_FORK_VNC_URL` is kept only for older deployments and per-slot overrides, and there is no reason to point them at different ports any more.
+
 ## Further operations
 
 - Runbook for AI coding assistants (preflight checks, source builds, optional prebuilt images, releases and troubleshooting): [`docs/AGENT_DEPLOY.en.md`](AGENT_DEPLOY.en.md)

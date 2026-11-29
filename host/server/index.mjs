@@ -233,9 +233,14 @@ export async function createSelfHostServer(options = {}) {
     (tokenFile ? (await readFile(tokenFile, "utf8")).trim() : null);
   if (internalToken && !/^[A-Za-z0-9_-]{32,256}$/.test(internalToken))
     throw new Error("Invalid internal Host credential");
+  // The desktop viewer must name the box's token instance (6081), not the image's own noVNC (6080):
+  // 6080 is pinned to :1 and has no token plugin, so it ignores `?token=N` and always shows the empty
+  // :1 desktop - the cause of issue #61. 6081 picks the display its token names (`?token=N` ->
+  // localhost:5900 + N). The default therefore is 6081, the same box endpoint both slots use; the
+  // fork slot keeps its own variable for older deployments, but its default no longer differs.
   const targets = {
     desktop: endpoint(
-      options.vncUrl ?? process.env.ROKBOT_VNC_URL ?? process.env.GROKBOT_VNC_URL ?? "http://127.0.0.1:6080",
+      options.vncUrl ?? process.env.ROKBOT_VNC_URL ?? process.env.GROKBOT_VNC_URL ?? "http://127.0.0.1:6081",
     ),
     fork: endpoint(
       options.forkVncUrl ??
@@ -244,7 +249,12 @@ export async function createSelfHostServer(options = {}) {
         "http://127.0.0.1:6081",
     ),
   };
-  // The configured targets above are the image's own desktop (:1). The session the agent draws on
+  if (targets.desktop.port === '6080' || targets.fork.port === '6080')
+    console.warn(
+      "[vnc] the viewer target names the image's fixed :1 noVNC on port 6080, which ignores the display token; " +
+        "point ROKBOT_VNC_URL (and ROKBOT_FORK_VNC_URL) at the token instance http://box:6081",
+    );
+  // The configured targets above are the box's shared noVNC (6081). The session the agent draws on
   // is resolved per request by executionNode.viewerTarget(); a request only falls back to the
   // configured target when that resolution fails, and the state says it is a fallback.
   // The viewer page (GET/HEAD) is what the Host checks a display with; its own probe uses POST, so a
