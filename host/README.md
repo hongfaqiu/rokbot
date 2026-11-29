@@ -67,7 +67,7 @@ python3 deploy.py --home "$HOME/rokbot-restored" status < /dev/null
 
 ## 分开部署执行电脑
 
-Host 机器用 `python3 deploy.py --host-only init` 再 `python3 deploy.py up`。在另一台 **amd64 Linux** 的 `host/` 目录部署执行节点：
+Host 机器（例如 ARM64）先 `python3 deploy.py --host-only doctor` 检查，再 `python3 deploy.py --host-only init`，然后 `python3 deploy.py up`。在另一台 **amd64 Linux** 的 `host/` 目录部署执行节点：
 
 ```sh
 python3 release/build-docker.py --box-only

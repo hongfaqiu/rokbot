@@ -176,7 +176,7 @@ See [docs/features.en.md](docs/features.en.md) for the full feature guide, [Scre
 
 ## Quick Start
 
-<img src="docs/images/icons/rocket.svg" width="22" height="22" alt="" /> On a Linux or macOS server with Docker (Engine 26.0+ and Compose v2.26+), deploy from source: Host and the execution desktop are built on your own machine, with no prebuilt images involved:
+<img src="docs/images/icons/rocket.svg" width="22" height="22" alt="" /> On a Linux (amd64; see the ARM note below) or macOS server with Docker (Engine 26.0+ and Compose v2.26+), deploy from source: Host and the execution desktop are built on your own machine, with no prebuilt images involved:
 
 ```bash
 git clone https://github.com/hongfaqiu/rokbot.git rokbot-src
@@ -189,7 +189,16 @@ python3 deploy.py setup-key # print the one-time setup key
 
 The first build downloads the original files from their official public sources and verifies them strictly. It needs Python 3.9+ (`deploy.py` was tested on 3.9, which is what macOS ships; 3.10+ is recommended), Docker Engine 26.0+, Compose v2.26+, and a fair amount of free disk space (used by build caches and images; the exact size depends on the machine), and the first build takes longer than later updates. Network access to the original file sources is needed during the build; after that everything runs locally.
 
-On architecture: Linux is amd64 only, so an ARM64 Linux host needs x86-64 QEMU/binfmt registered before the execution desktop can run; macOS works on Apple Silicon, but the execution desktop runs as emulated amd64 there and is slower than native (`deploy.py doctor` reports that case as `emulated-amd64`).
+On architecture: Linux is supported on amd64 only, and the upstream Cursor official image behind the execution desktop is amd64 only too; macOS supports Apple Silicon, but the execution desktop runs as emulated amd64 there and is slower than native (`deploy.py doctor` reports that case as `emulated-amd64`). On an ARM64 machine or Apple Silicon, read the next section first.
+
+**ARM machines (Apple Silicon / ARM64 servers)**
+
+Host runs natively on arm64, but the execution desktop (`box`) is built on the upstream Cursor official image (`public.ecr.aws/k0i0n2g5/cursorenvironments/universal`), which is amd64 only, so the commands above stop at the architecture check and the desktop never starts. There are two ways out:
+
+- **Emulate on the same machine (simplest, experimental)**: on Linux, install `qemu-user-static binfmt-support` and run `sudo update-binfmts --enable qemu-x86_64`; on Apple Silicon, enable Rosetta. Then run `python3 deploy.py doctor` as above: it is ready only when `desktop` reports `emulated-amd64`, after which run `init` and `up`. This path is marked experimental; the actual speed depends on the workload, and heavy desktop work is noticeably slower.
+- **Split deployment (more reliable)**: let the ARM machine run only the Host, adding `--host-only` to both `doctor` and `init` (`python3 deploy.py --host-only doctor`, `python3 deploy.py --host-only init`), then `python3 deploy.py up`. Put the execution desktop on a separate amd64 Linux machine: follow "Separate execution computer" in [`host/README.md`](host/README.md) to deploy the execution node, then open the node configuration in the admin page, enter the node address and key, and enable it. Until the node is enabled, the admin page opens and the containers may look healthy, but the chat core does not start.
+
+Full steps are in [docs/AI-INSTALL.md](docs/AI-INSTALL.md) and [docs/faq.md](docs/faq.md).
 
 Open `http://127.0.0.1:18080/admin`, use the setup key to set an admin password, then add a model service under Chat model and make it the default route. The web client lives at `http://127.0.0.1:18081/web/`, but its interface bundle is not part of the default build: generate one with [`web/README.md`](web/README.md) and upload it under Web in the admin console (or pass `--web-bundle` to `deploy.py up` to build it into the image), otherwise the page opens empty. For LAN or remote access, pass `--public-url` (and `--listen` if needed) to `init`; see the [deployment guide](docs/deployment.md) and the [AI install manual](docs/AI-INSTALL.md).
 

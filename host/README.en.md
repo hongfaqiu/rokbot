@@ -57,7 +57,7 @@ On one Docker daemon, the deployment tool uses locks so that a project is not ch
 
 ## Separate execution computer
 
-On the Host machine run `python3 deploy.py --host-only init`, then `python3 deploy.py up`. Deploy the execution node from `host/` on a second **amd64 Linux** machine:
+On the Host machine (an ARM64 box, for example) run `python3 deploy.py --host-only doctor` to check, then `python3 deploy.py --host-only init`, then `python3 deploy.py up`. Deploy the execution node from `host/` on a second **amd64 Linux** machine:
 
 ```sh
 python3 release/build-docker.py --box-only
