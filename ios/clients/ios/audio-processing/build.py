@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Maintainer build of pinned WebRTC APM and the Grok Bot C audio adapter."""
+"""Maintainer build of pinned WebRTC APM and the RokBot C audio adapter."""
 import argparse
 import hashlib
 import json

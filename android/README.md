@@ -103,6 +103,6 @@ node android/adversarial/run-adversarial.mjs
 node --test android/patchers/patcher.test.mjs \
   android/tests/adversarial-cli-multidex.test.mjs
 
-# 4. Android 模拟器真实 UI 端到端测试（默认安装 android/output/rokbot-android-patched.apk，包名 ai.x.grok.bot；可通过 PATCHED_APK / TARGET_PKG 覆盖；RN MainActivity 使用 dumpsys activity top + screencap -p，原生模态页使用受限 uiautomator dump）
+# 4. Android 模拟器真实 UI 端到端测试（默认安装 android/output/rokbot-android-patched.apk，包名 dev.rokbot.local；可通过 PATCHED_APK / TARGET_PKG 覆盖；RN MainActivity 使用 dumpsys activity top + screencap -p，原生模态页使用受限 uiautomator dump）
 ANDROID_SERIAL=emulator-5554 node android/tests/emulator-e2e.mjs
 ```

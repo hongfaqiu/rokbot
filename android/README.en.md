@@ -94,6 +94,6 @@ node android/tests/runner.mjs
 node android/adversarial/run-adversarial.mjs
 node --test android/patchers/patcher.test.mjs \
   android/tests/adversarial-cli-multidex.test.mjs
-# Live emulator E2E (defaults to android/output/rokbot-android-patched.apk, package ai.x.grok.bot; override via PATCHED_APK / TARGET_PKG; uses dumpsys activity top + screencap -p for RN MainActivity and bounded uiautomator dump for native companion modals)
+# Live emulator E2E (defaults to android/output/rokbot-android-patched.apk, package dev.rokbot.local; override via PATCHED_APK / TARGET_PKG; uses dumpsys activity top + screencap -p for RN MainActivity and bounded uiautomator dump for native companion modals)
 ANDROID_SERIAL=emulator-5554 node android/tests/emulator-e2e.mjs
 ```

@@ -2,7 +2,7 @@
 
 [English](README.en.md)
 
-为 Grok Bot 1.2.3 Windows x64 客户端连接自己的 RokBot Host。需要 Windows 10/11 x64、Node.js 22.12+，以及完整的仓库（共用 `mac/` 中的客户端代码和补丁工具）。
+基于官方原版 Grok Bot Windows x64 安装包构建 RokBot Windows 桌面客户端，连接自己的 RokBot Host。需要 Windows 10/11 x64、Node.js 22.12+，以及完整的仓库（共用 `mac/` 中的客户端代码和补丁工具）。
 
 完整的部署步骤见[部署手册](../docs/AI-INSTALL.md#client-packages)，实现原理见[技术文档](../docs/ARCHITECTURE.md#windows-client)。项目仓库：<https://github.com/hongfaqiu/rokbot>。
 

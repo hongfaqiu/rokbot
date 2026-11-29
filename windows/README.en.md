@@ -2,7 +2,7 @@
 
 [简体中文](README.md)
 
-Connect Grok Bot 1.2.3 for Windows x64 to your RokBot Host. Requires Windows 10/11 x64, Node.js 22.12+ and the full repository (the client code and patch tools in `mac/` are shared).
+Build the RokBot Windows x64 desktop client from the official Grok Bot Windows installer and connect it to your RokBot Host. Requires Windows 10/11 x64, Node.js 22.12+ and the full repository (the client code and patch tools in `mac/` are shared).
 
 The complete deployment steps are in the [deployment guide](../docs/AI-INSTALL.en.md#client-packages), and how it works is in the [technical documentation](../docs/ARCHITECTURE.en.md#windows-client). Repository: <https://github.com/hongfaqiu/rokbot>.
 
