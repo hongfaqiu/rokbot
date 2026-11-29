@@ -33,7 +33,8 @@
   <a href="#快速开始">快速开始</a> ·
   <a href="#获取客户端">获取客户端</a> ·
   <a href="#与上游的区别">与上游的区别</a> ·
-  <a href="#完整文档">完整文档</a>
+  <a href="#完整文档">完整文档</a> ·
+  <a href="https://qun.qq.com/universal-share/share?ac=1&authKey=gORH354lqrMiX3k04g8qfJKAcWpikn%2Bn%2BFC2gFXSgbvjV2QpYHlCqdU%2F%2F7KKCPKi&busi_data=eyJncm91cENvZGUiOiI3NTA2NTYyODgiLCJ0b2tlbiI6IlQrSjYzME85UnM1THFvNDYwUWdqdnRwMUpoNjJiUjJwUkRLcUFzd1dQRlFndWpoNGNyQU9mc2dKb3R1YTZub0kiLCJ1aW4iOiI5NTEwNDI5MDUifQ%3D%3D&data=gfg-oBITsknPF-YGFRgYXqLusdSEzBcz82-x0usZYd87aXQUHN5MlGAuhy5Hknqk59wKpgzCjjygwwZsPLtpQA&svctype=4&tempid=h5_group_info">交流群</a>
 </p>
 
 ## 功能介绍
@@ -241,6 +242,14 @@ npx rokbot admin    # 首次设置管理员密码
 | [docs/REBRAND_COMPAT.md](docs/REBRAND_COMPAT.md) | 重命名对照与旧环境迁移（英文） |
 | [tests/e2e/README.md](tests/e2e/README.md) | 端到端测试运行方法 |
 | [SECURITY.md](SECURITY.md) | 漏洞报告与部署安全建议 |
+
+## 交流群
+
+欢迎加入 RokBot 交流群（中文 QQ 群），遇到问题可以先在群里问问。
+
+群号：**750656288**
+
+进群链接：[点击加入 rokbot 交流群](https://qun.qq.com/universal-share/share?ac=1&authKey=gORH354lqrMiX3k04g8qfJKAcWpikn%2Bn%2BFC2gFXSgbvjV2QpYHlCqdU%2F%2F7KKCPKi&busi_data=eyJncm91cENvZGUiOiI3NTA2NTYyODgiLCJ0b2tlbiI6IlQrSjYzME85UnM1THFvNDYwUWdqdnRwMUpoNjJiUjJwUkRLcUFzd1dQRlFndWpoNGNyQU9mc2dKb3R1YTZub0kiLCJ1aW4iOiI5NTEwNDI5MDUifQ%3D%3D&data=gfg-oBITsknPF-YGFRgYXqLusdSEzBcz82-x0usZYd87aXQUHN5MlGAuhy5Hknqk59wKpgzCjjygwwZsPLtpQA&svctype=4&tempid=h5_group_info)
 
 ## 许可
 

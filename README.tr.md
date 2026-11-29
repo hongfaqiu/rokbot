@@ -33,7 +33,8 @@
   <a href="#hızlı-başlangıç">Hızlı Başlangıç</a> ·
   <a href="#i̇stemcileri-edinin">İstemcileri Edinin</a> ·
   <a href="#rokbot-yukarı-akıştan-nasıl-ayrılır">Yukarı Akış Karşılaştırması</a> ·
-  <a href="#belgeler">Belgeler</a>
+  <a href="#belgeler">Belgeler</a> ·
+  <a href="https://qun.qq.com/universal-share/share?ac=1&authKey=gORH354lqrMiX3k04g8qfJKAcWpikn%2Bn%2BFC2gFXSgbvjV2QpYHlCqdU%2F%2F7KKCPKi&busi_data=eyJncm91cENvZGUiOiI3NTA2NTYyODgiLCJ0b2tlbiI6IlQrSjYzME85UnM1THFvNDYwUWdqdnRwMUpoNjJiUjJwUkRLcUFzd1dQRlFndWpoNGNyQU9mc2dKb3R1YTZub0kiLCJ1aW4iOiI5NTEwNDI5MDUifQ%3D%3D&data=gfg-oBITsknPF-YGFRgYXqLusdSEzBcz82-x0usZYd87aXQUHN5MlGAuhy5Hknqk59wKpgzCjjygwwZsPLtpQA&svctype=4&tempid=h5_group_info">Topluluk</a>
 </p>
 
 ## Özellikler
@@ -241,6 +242,14 @@ Yamalama (`rokbot pack` dâhil) kendi sağladığınız orijinal resmî yükleyi
 | [docs/REBRAND_COMPAT.md](docs/REBRAND_COMPAT.md) | Yeniden adlandırma kayıt defteri ve eski kurulumlardan geçiş |
 | [tests/e2e/README.md](tests/e2e/README.md) | Uçtan uca testlerin nasıl çalıştırılacağı |
 | [SECURITY.md](SECURITY.md) | Güvenlik açığı bildirimi ve dağıtım güvenliği tavsiyeleri |
+
+## Topluluk
+
+RokBot topluluk grubu, Çince konuşulan bir QQ grubudur; bir sorunla karşılaşırsanız önce orada sorabilirsiniz.
+
+Grup numarası: **750656288**
+
+Katılma bağlantısı: [rokbot topluluk grubuna katıl](https://qun.qq.com/universal-share/share?ac=1&authKey=gORH354lqrMiX3k04g8qfJKAcWpikn%2Bn%2BFC2gFXSgbvjV2QpYHlCqdU%2F%2F7KKCPKi&busi_data=eyJncm91cENvZGUiOiI3NTA2NTYyODgiLCJ0b2tlbiI6IlQrSjYzME85UnM1THFvNDYwUWdqdnRwMUpoNjJiUjJwUkRLcUFzd1dQRlFndWpoNGNyQU9mc2dKb3R1YTZub0kiLCJ1aW4iOiI5NTEwNDI5MDUifQ%3D%3D&data=gfg-oBITsknPF-YGFRgYXqLusdSEzBcz82-x0usZYd87aXQUHN5MlGAuhy5Hknqk59wKpgzCjjygwwZsPLtpQA&svctype=4&tempid=h5_group_info)
 
 ## Lisans
 

@@ -33,7 +33,8 @@
   <a href="#quick-start">Quick Start</a> ·
   <a href="#get-the-clients">Get the Clients</a> ·
   <a href="#how-rokbot-differs-from-upstream">Upstream Comparison</a> ·
-  <a href="#documentation">Documentation</a>
+  <a href="#documentation">Documentation</a> ·
+  <a href="https://qun.qq.com/universal-share/share?ac=1&authKey=gORH354lqrMiX3k04g8qfJKAcWpikn%2Bn%2BFC2gFXSgbvjV2QpYHlCqdU%2F%2F7KKCPKi&busi_data=eyJncm91cENvZGUiOiI3NTA2NTYyODgiLCJ0b2tlbiI6IlQrSjYzME85UnM1THFvNDYwUWdqdnRwMUpoNjJiUjJwUkRLcUFzd1dQRlFndWpoNGNyQU9mc2dKb3R1YTZub0kiLCJ1aW4iOiI5NTEwNDI5MDUifQ%3D%3D&data=gfg-oBITsknPF-YGFRgYXqLusdSEzBcz82-x0usZYd87aXQUHN5MlGAuhy5Hknqk59wKpgzCjjygwwZsPLtpQA&svctype=4&tempid=h5_group_info">Community</a>
 </p>
 
 ## Features
@@ -241,6 +242,14 @@ Patching (including `rokbot pack`) needs the original official installer, which 
 | [docs/REBRAND_COMPAT.md](docs/REBRAND_COMPAT.md) | Rename registry and migration from older setups |
 | [tests/e2e/README.md](tests/e2e/README.md) | How to run the end-to-end tests |
 | [SECURITY.md](SECURITY.md) | Vulnerability reporting and deployment security advice |
+
+## Community
+
+The RokBot community group is a Chinese-language QQ group; feel free to ask there first if you run into problems.
+
+Group number: **750656288**
+
+Join link: [Join the rokbot community group](https://qun.qq.com/universal-share/share?ac=1&authKey=gORH354lqrMiX3k04g8qfJKAcWpikn%2Bn%2BFC2gFXSgbvjV2QpYHlCqdU%2F%2F7KKCPKi&busi_data=eyJncm91cENvZGUiOiI3NTA2NTYyODgiLCJ0b2tlbiI6IlQrSjYzME85UnM1THFvNDYwUWdqdnRwMUpoNjJiUjJwUkRLcUFzd1dQRlFndWpoNGNyQU9mc2dKb3R1YTZub0kiLCJ1aW4iOiI5NTEwNDI5MDUifQ%3D%3D&data=gfg-oBITsknPF-YGFRgYXqLusdSEzBcz82-x0usZYd87aXQUHN5MlGAuhy5Hknqk59wKpgzCjjygwwZsPLtpQA&svctype=4&tempid=h5_group_info)
 
 ## License
 
