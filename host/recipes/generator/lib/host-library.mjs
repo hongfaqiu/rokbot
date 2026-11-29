@@ -30,6 +30,8 @@ export const HOST_LIBRARY = {
         throw new Error(`${s.name}: ${name} is not require("piscina"|"tree-sitter"|"tree-sitter-bash") (optionally in __toESM)`);
       }
       const id = call.arguments[0].value;
+      // Callee only: require(7) and rokbotOptionalRequire(20) bind the same 7-byte name, so the
+      // range is the inner call's own (call.callee) - call itself would carry the argument list.
       const { start, end } = call.callee;
       add(replace(start, end, 'rokbotOptionalRequire', `optional-require:${id}`, { module: id }),
         (text, _edit, producedAt) => text.startsWith(`rokbotOptionalRequire("${id}")`, producedAt));
