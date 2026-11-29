@@ -122,6 +122,28 @@ function endpoint(value) {
     );
   return url;
 }
+/**
+ * Issue #61: a direct loopback request is the Host's own process (it resolves what the request carries),
+ * so it is the one place a request can name a viewer target without going through the session probe.
+ * Browsers always send Host/Origin and arrive through the listening socket, never as loopback peers.
+ */
+function isLoopbackPeer(request) {
+  const address = request.socket?.remoteAddress;
+  if (address === undefined) return request.headers.host === undefined;
+  return address === '127.0.0.1' || address === '::1' || address === '::ffff:127.0.0.1';
+}
+function configuredTarget(request, configured) {
+  // Everything except the Host itself keeps the configured desktop: the viewer target is resolved
+  // from the running session, and a client must not be able to point the proxy at another port.
+  const requested = request.headers['x-rokbot-vnc-target'];
+  if (typeof requested !== 'string' || !isLoopbackPeer(request) || request.headers.host !== undefined) return configured;
+  try {
+    const url = new URL(requested);
+    return ['http:', 'https:'].includes(url.protocol) ? url : configured;
+  } catch {
+    return configured;
+  }
+}
 function isDirectLoopback(request) {
   if (
     request.headers["x-forwarded-host"] ||
@@ -218,6 +240,22 @@ export async function createSelfHostServer(options = {}) {
         process.env.GROKBOT_FORK_VNC_URL ??
         "http://127.0.0.1:6081",
     ),
+  };
+  // The configured targets above are the image's own desktop (:1). The session the agent draws on
+  // is resolved per request by executionNode.viewerTarget(); a request only falls back to the
+  // configured target when that resolution fails, and the state says it is a fallback.
+  const desktopPage = (request, path, slot) => new RegExp(`^/vnc/\${slot}/vnc(?:_lite|_auto)?\\.html$`).test(path);
+  const viewerTargetFor = async (request, slot) => {
+    const configured = configuredTarget(request, targets[slot]);
+    // Serving noVNC's page is how the Host checks a resolved display; asking again would recurse.
+    if (desktopPage(request, request.url?.split('?')[0] ?? '', slot)) return configured;
+    try {
+      const resolved = await executionNode.viewerTarget(slot);
+      return resolved ? endpoint(resolved.target) : configured;
+    } catch (error) {
+      console.warn(`[vnc] ${slot} viewer target could not be resolved: ${error?.message ?? error}`);
+      return configured;
+    }
   };
   const auth = await new Auth(dataDir, options.authOptions).load();
   const webClient = await new WebClient(dataDir, { auth }).load();
@@ -410,7 +448,7 @@ export async function createSelfHostServer(options = {}) {
       `${adminCookie}=${token}; Path=/; HttpOnly; SameSite=Strict; Max-Age=${token ? Math.floor(auth.sessionMs / 1000) : 0}${origin.startsWith("https:") ? "; Secure" : ""}`,
     );
   }
-  function vncAccess(request, url, path, origin, web = false) {
+  async function vncAccess(request, url, path, origin, web = false) {
     check(federation.role() === 'primary', 403, 'Connect to the primary Host');
     const route = vncPath(
       path,
@@ -450,7 +488,7 @@ export async function createSelfHostServer(options = {}) {
       executionRevision = activeRevision; connections.close();
     }
     return {
-      target: targets[route.slot],
+      target: await viewerTargetFor(request, route.slot),
       path: `${route.path}${url.search}`,
       ...(execution ?? {}),
       deviceId: found.id,
@@ -482,7 +520,13 @@ export async function createSelfHostServer(options = {}) {
     });
     return response.end(method === "HEAD" ? undefined : bytes);
   }
+  // Issue #61: what "Bot 的电脑" is actually looking at, for the web viewer and the admin status.
+  const vncViewers = {
+    desktop: () => executionNode?.viewerState?.('desktop') ?? { slot: 'desktop', source: 'unknown', fallback: true },
+    fork: () => executionNode?.viewerState?.('fork') ?? { slot: 'fork', source: 'unknown', fallback: true },
+  };
   const webRoute = createWebRoutes({
+    viewers: vncViewers,
     webClient,
     auth,
     federation,
@@ -621,6 +665,11 @@ export async function createSelfHostServer(options = {}) {
       await auth.logout(cookie(request, adminCookie));
       session(response, "", origin);
       return sendJson(response, 200, { ok: true });
+    }
+    if (method === "GET" && path === "/admin/api/vnc/viewer") {
+      // Refresh first so the answer is current (a few ms: one /proc read and one noVNC HEAD).
+      await executionNode.viewerTarget('desktop').catch(() => {});
+      return sendJson(response, 200, { desktop: vncViewers.desktop(), fork: vncViewers.fork() });
     }
     if (method === "GET" && path === "/admin/api/status") {
       const [model, host] = await Promise.all([
@@ -1071,7 +1120,7 @@ export async function createSelfHostServer(options = {}) {
     }
     if (path.startsWith("/vnc/")) {
       check(["GET", "HEAD"].includes(request.method), 405, "不支持的请求方法");
-      const access = vncAccess(request, url, path, origin, web);
+      const access = await vncAccess(request, url, path, origin, web);
       connections.track(access.deviceId, response);
       // The web client's computer view gains the bridge (web-routes.mjs serves its scripts).
       const page = web && request.method === "GET" && /^\/vnc\/(desktop|fork)\/vnc(_lite|_auto)?\.html$/.test(path);
@@ -1533,7 +1582,7 @@ export async function createSelfHostServer(options = {}) {
       sockets.add(socket);
       socket.once("close", () => sockets.delete(socket));
     });
-    target.on("upgrade", (request, socket, head) => {
+    target.on("upgrade", async (request, socket, head) => {
       try {
         request.url = normalizeVncUpgradeUrl(request.url);
         check(
@@ -1553,7 +1602,7 @@ export async function createSelfHostServer(options = {}) {
         const url = new URL(request.url, origin);
         check(federation.role() === 'primary', 403, 'Connect to the primary Host');
         if (url.pathname === '/local/voice/realtime') return voice.upgrade(request, socket, head);
-        const access = vncAccess(request, url, request.url.split("?")[0], origin, web);
+        const access = await vncAccess(request, url, request.url.split("?")[0], origin, web);
         connections.track(access.deviceId, socket);
         proxyWebSocket(request, socket, head, access);
       } catch (error) {

@@ -1,4 +1,5 @@
 import { startExecutionTailcat } from './execution-tailcat.mjs';
+import { execFile } from 'node:child_process';
 import http from 'node:http';
 import https from 'node:https';
 import net from 'node:net';
@@ -6,21 +7,62 @@ import { readFile } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
 import { equal, sendJson, securityHeaders } from '../server/security.mjs';
 import { proxyHttp, proxyWebSocket } from '../server/proxy.mjs';
+import { DesktopDisplayResolver, PROBE_COMMAND } from '../runtime/box-desktop-display.mjs';
 
+/**
+ * Viewer target for the VNC slots (issue #61). The box image starts its own desktop on :1 first
+ * (x11vnc 5900, noVNC 6080, used by box-doctor); the session the agent draws on is a later
+ * display (:2, :3, ... with noVNC 6080 + N). The direct route below used to forward every viewer
+ * slot to the fixed :1 desktop. The gateway shares the box container’s network namespace, so it
+ * reads the session display from /proc and checks that display’s noVNC on the box hostname; only
+ * when that cannot be resolved does it fall back to the configured desktop port, and it logs so.
+ * `probe`, `fetchImpl` and `portFor` can be replaced so the test suite stands in for the box.
+ */
+export function createViewerRouter({ boxHost, desktopPort = 6080, probe: probeOverride, fetchImpl, portFor } = {}) {
+  const viewers = new Map();
+  const probe = probeOverride ?? (() => new Promise((resolve, reject) => {
+    execFile('sh', ['-c', PROBE_COMMAND], { timeout: 10_000, maxBuffer: 4 * 1024 * 1024 }, (error, stdout) => {
+      if (error) reject(new Error(`probe failed: ${error.code ?? error.message}`));
+      else resolve({ result: { case: 'success', value: { exitCode: 0, stdout } } });
+    });
+  }));
+  const check = fetchImpl ?? (async url => {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 3_000);
+    try {
+      const response = await fetch(url, { method: 'HEAD', redirect: 'error', signal: controller.signal });
+      return { status: response.status, headers: Object.fromEntries(response.headers?.entries?.() ?? []) };
+    } finally { clearTimeout(timer); }
+  });
+  return async function viewerPort(slot) {
+    const origin = `http://${boxHost}:${desktopPort}`;
+    let viewer = viewers.get(slot);
+    if (!viewer) {
+      viewer = new DesktopDisplayResolver({ slot, origin, probe, fetchImpl: check, portFor, ttlMs: 5_000, retryAfterMs: 15_000, log: line => console.warn(line) });
+      viewers.set(slot, viewer);
+    }
+    const resolved = await viewer.resolve();
+    const port = Number(new URL(resolved.target).port);
+    return (resolved.state.source === 'session' || resolved.state.source === 'last-seen') && Number.isInteger(port) && port > 0 ? port : desktopPort;
+  };
+}
 /** One authenticated endpoint for the shipped Exec/window/VNC protocols. */
 export function createExecutionGateway({ token, boxHost = 'box', boxToken = 'local', ports = {}, tls } = {}) {
   if (!/^[A-Za-z0-9_-]{32,256}$/.test(token ?? '')) throw new Error('A strong execution node key is required');
   if (!/^[A-Za-z0-9.-]+$/.test(boxHost)) throw new Error('Invalid execution desktop hostname');
+  // Both slots are desktops of the same box; the fork slot only exists on the older protocol.
   const services = { exec: ports.exec ?? 1337, windows: ports.windows ?? 1339,
     desktop: ports.desktop ?? 6080, fork: ports.fork ?? 6081 };
   const sockets = new Set();
+  const viewerPort = createViewerRouter({ boxHost, desktopPort: services.desktop });
   const authorized = request => equal(request.headers.authorization, `Bearer ${token}`);
-  function route(request) {
+  async function route(request) {
     const pathname = request.url.split('?')[0];
     if (pathname.includes('..') || /%2e|%2f|%5c|\\/i.test(pathname)) return null;
     const match = /^\/(exec|windows|vnc\/(desktop|fork))(\/[^#]*)$/.exec(request.url);
     if (!match) return null;
-    return { target: new URL(`http://${boxHost}:${services[match[2] ?? match[1]]}`), path: match[3], token: boxToken };
+    const port = match[2] === 'desktop' || match[2] === 'fork' ? await viewerPort(match[2]) : services[match[1]];
+    return { target: new URL(`http://${boxHost}:${port}`), path: match[3], token: boxToken };
   }
   const probe = port => new Promise(resolve => {
     const socket = net.connect({ host: boxHost, port });
@@ -34,7 +76,7 @@ export function createExecutionGateway({ token, boxHost = 'box', boxToken = 'loc
       const states = Object.fromEntries(await Promise.all(Object.entries(services).map(async ([name, port]) => [name, await probe(port)])));
       return sendJson(response, 200, { protocol: 'rokbot-execution/v1', ready: Object.values(states).every(Boolean), services: states });
     }
-    const destination = route(request);
+    const destination = await route(request);
     if (!destination || !['GET', 'HEAD', 'POST'].includes(request.method)) { request.resume(); return sendJson(response, 404, { error: 'Not found' }); }
     return proxyHttp(request, response, destination);
   }
@@ -42,9 +84,10 @@ export function createExecutionGateway({ token, boxHost = 'box', boxToken = 'loc
   const server = tls ? https.createServer(tls, callback) : http.createServer(callback);
   server.on('connection', socket => { sockets.add(socket); socket.once('close', () => sockets.delete(socket)); });
   server.on('upgrade', (request, socket, head) => {
-    const destination = route(request);
-    if (!authorized(request) || !request.url.startsWith('/vnc/') || !destination) return socket.end('HTTP/1.1 401 Unauthorized\r\nConnection: close\r\n\r\n');
-    proxyWebSocket(request, socket, head, destination);
+    route(request).then(destination => {
+      if (!authorized(request) || !request.url.startsWith('/vnc/') || !destination) return socket.end('HTTP/1.1 401 Unauthorized\r\nConnection: close\r\n\r\n');
+      proxyWebSocket(request, socket, head, destination);
+    }, () => socket.end('HTTP/1.1 502 Bad Gateway\r\nConnection: close\r\n\r\n'));
   });
   return { server, async start(port = 8443, bind = '0.0.0.0') {
     await new Promise((resolve, reject) => { server.once('error', reject); server.listen(port, bind, resolve); }); return server.address();

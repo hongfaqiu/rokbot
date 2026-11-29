@@ -1,9 +1,11 @@
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
+import { mkdir, readFile, rename, writeFile } from 'node:fs/promises';
 import { randomUUID } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { JsonStore, readJson, writePrivate } from './storage.mjs';
 import { check } from './security.mjs';
 import { tailcatLink, TailcatProcess } from '../clients/shared/tailcat-process.mjs';
+import { DesktopDisplayResolver, PROBE_COMMAND } from '../runtime/box-desktop-display.mjs';
 
 export function validateExecutionNode(input, previous = {}) {
   check(input && typeof input === 'object' && !Array.isArray(input), 400, 'Invalid execution node');
@@ -35,6 +37,10 @@ export async function loadExecutionNode(dataDir) {
   return stored ? { ...validateExecutionNode(stored.config), revision: stored.revision } : null;
 }
 
+/** Viewer refresh is cheap (one /proc read plus one noVNC HEAD); keep it close to real time. */
+const DISPLAY_REFRESH_MS = 5_000;
+/** After a failed refresh, retry promptly: the session desktop appears a moment after the image's :1. */
+const DISPLAY_RETRY_MS = 15_000;
 export class ExecutionNode {
   constructor(dataDir, { network } = {}) {
     this.dataDir = dataDir;
@@ -77,7 +83,83 @@ export class ExecutionNode {
     const target = new URL(active.config.url);
     return { target, path: `${target.pathname.replace(/\/$/, '')}/vnc/${slot}${path}`, token: active.config.token, revision: active.revision };
   }
-}
+  /**
+   * Viewer target per slot in the box container (issue #61). Both slots are desktops of the same box,
+   * so they share the box's process listing; they are remembered separately because the fork desktop
+   * only exists on the older multi-desktop protocol. :1 (the image's own desktop that box-doctor
+   * checks) is never reported as a session.
+   */
+  async viewerTarget(slot) {
+    const active = this.active(); if (!active?.config?.enabled) return null;
+    const origin = new URL(active.config.url);
+    if (origin.protocol !== 'http:' && origin.protocol !== 'https:') return null;
+    if (!this.viewers) this.viewers = new Map();
+    let viewer = this.viewers.get(slot);
+    if (!viewer) {
+      viewer = this.createViewer({
+        slot,
+        origin: origin.origin,
+        probe: () => this.probeViewerSession(),
+        fetchImpl: fetch,
+        ttlMs: DISPLAY_REFRESH_MS,
+        retryAfterMs: DISPLAY_RETRY_MS,
+        lastSeen: (await this.readRememberedViewers())[slot] ?? null,
+        log: line => console.warn(line),
+      });
+      this.viewers.set(slot, viewer);
+    }
+    const resolved = await viewer.resolve();
+    const remembered = await this.readRememberedViewers();
+    const shown = resolved.state.source === 'session' || resolved.state.source === 'last-seen';
+    if (shown && remembered[slot]?.display !== resolved.state.display) {
+      await this.writeRememberedViewer({ ...remembered, [slot]: {
+        display: resolved.state.display, novncPort: resolved.state.novncPort, at: resolved.state.checkedAt ?? new Date().toISOString(),
+      } }).catch(error => console.warn('[vnc] could not remember the session display:', error?.message ?? error));
+    }
+    return resolved;
+  }
+  createViewer(options) { return new DesktopDisplayResolver(options); }
+  /** What the last resolution for a slot concluded, without probing again (status pages). */
+  viewerState(slot) {
+    return this.viewers?.get(slot)?.state() ?? { slot, source: 'unknown', fallback: true, reason: 'viewer has not been resolved yet' };
+  }
+  /** One read of the box process listing over the local Exec daemon; never touches a desktop. */
+  async probeViewerSession() {
+    const base = this.active()?.config?.url;
+    if (!base) throw new Error('execution node is not active');
+    const url = `${String(base).replace(/\/+$/, '')}/exec/agent.v1.ControlService/Exec`;
+    const response = await fetch(url, {
+      method: 'POST',
+      headers: { authorization: `Bearer ${this.active().config.token}`, 'content-type': 'application/json' },
+      body: JSON.stringify([{ id: 1, shellStreamArgs: { command: PROBE_COMMAND, workingDirectory: '/workspace',
+        stdio: [{ case: 'stdoutPipe' }, { case: 'stderrPipe' }] } }]),
+      signal: AbortSignal.timeout(10_000),
+    });
+    if (!response.ok) throw new Error(`Exec answered HTTP ${response.status}`);
+    // The daemon streams one JSON frame per line; stdout arrives as base64 in a stdout frame.
+    const frames = (await response.text()).split('\n').filter(line => line.trim())
+      .map(line => { try { return JSON.parse(line); } catch { return null; } }).filter(Boolean);
+    const stdout = frames.filter(frame => frame.event?.case === 'stdout')
+      .map(frame => Buffer.from(frame.event.value?.data ?? [], frame.event.value?.encoding ?? 'base64').toString('utf8')).join('');
+    return { result: { case: 'success', value: { exitCode: 0, stdout } } };
+  }
+  viewerStatePath() { return join(this.dataDir, 'vnc-viewer-state.json'); }
+  /** Last displays that answered as noVNC, written once so a restarted Host does not forget them. */
+  async readRememberedViewers() {
+    try {
+      const stored = JSON.parse(await readFile(this.viewerStatePath(), 'utf8'));
+      const viewers = stored && typeof stored.viewers === 'object' && stored.viewers ? stored.viewers : {};
+      return Object.fromEntries(Object.entries(viewers).filter(([, seen]) =>
+        seen && Number.isInteger(seen.display) && Number.isInteger(seen.novncPort)));
+    } catch { return {}; }
+  }
+  async writeRememberedViewer(viewers) {
+    const file = this.viewerStatePath();
+    await mkdir(dirname(file), { recursive: true, mode: 0o700 });
+    const temporary = `${file}.${randomUUID()}.tmp`;
+    await writeFile(temporary, JSON.stringify({ viewers, savedAt: new Date().toISOString() }, null, 2) + '\n', { mode: 0o600 });
+    await rename(temporary, file);
+  }}
 
 export async function connectExecutionNode(config, dataDir) {
   if (!config?.enabled || !config.url.startsWith('tailcat:')) return { config, close: async () => {} };

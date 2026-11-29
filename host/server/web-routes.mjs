@@ -13,6 +13,7 @@ import { webManifest } from './web-client.mjs';
 
 const WEB_DEVICE_PATHS = /^(\/(local\/(device(\/push\/test)?|profile|status|usage(\/report)?|model(\/(?:catalog|test))?|files(\/content)?|canvases(\/[0-9a-f-]{36}(\/(visibility|link))?)?|computers|connectors(\/.*)?|notification-settings(\/events)?|mobile-rpc\/.*|audio\/transcriptions|voice\/(status|session)|suggestions(\/(settings|complete|phrases(\/(reorder|[A-Za-z0-9_-]{1,64}))?))?)|vnc\/(desktop|fork)\/.*|connect\/(status|attachment)|notifications(\/events)?|api\/[a-zA-Z][a-zA-Z0-9]*|events))$/;
 const VNC_SCRIPT = /^\/vnc\/(desktop|fork)\/__rokbot-(vnc-bridge|vnc-preload)\.js$/;
+const VNC_DISPLAY = /^\/vnc\/(desktop|fork)\/__rokbot-vnc-display$/;
 
 /** The admin-page assets the sign-in page loads, followed through their static imports. */
 export function loginAssets(publicDir) {
@@ -38,7 +39,7 @@ export function webMoved(request, response, path, url, webOrigin) {
   return redirect(response, `${webOrigin}${path}${url.search}`);
 }
 
-export function createWebRoutes({
+export function createWebRoutes({ viewers = {},
   webClient,
   auth,
   federation,
@@ -144,6 +145,14 @@ export function createWebRoutes({
       check(webClient.browserDevice(request) && webClient.has('client/icon.png'), 404, '页面不存在');
       return webClient.serve(request, response, 'client/icon.png');
     }
+    const displayed = VNC_DISPLAY.exec(path);
+    if (displayed && read) {
+      // What the viewer is looking at (issue #61): the session display resolved from the box, or an
+      // explicit fallback to the image's own desktop with the reason.
+      const value = tickets.validate(cookie(request, `rokbot_vnc_${displayed[1]}`), displayed[1]);
+      check(value, 401, '桌面访问票据已失效，请重新打开电脑预览');
+      return sendJson(response, 200, viewers[displayed[1]]?.() ?? { slot: displayed[1], source: 'unknown', fallback: true });
+    }
     const script = VNC_SCRIPT.exec(path);
     if (script && read) {
       const value = tickets.validate(cookie(request, `rokbot_vnc_${script[1]}`), script[1]);
@@ -160,7 +169,7 @@ export function createWebRoutes({
 
   /** Answers a request to the web listener; false for the device API, which index.mjs shares with the apps. */
   return async function webRoute(request, response, path, url, origin, mainOrigin) {
-    if (WEB_DEVICE_PATHS.test(path) && !VNC_SCRIPT.test(path)) return false;
+    if (WEB_DEVICE_PATHS.test(path) && !VNC_SCRIPT.test(path) && !VNC_DISPLAY.test(path)) return false;
     await respond(request, response, path, url, origin, mainOrigin);
     return true;
   };
