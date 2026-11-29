@@ -5,6 +5,8 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { gunzipSync } from 'node:zlib';
 import { rebrandPinnedHermesResources } from './hermes-settings.mjs';
+import { analyzeIndexView, checkAnchors, describeRule } from './hbc-anchors.mjs';
+import { analyzeBundle } from './hbc-bundle.mjs';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -257,6 +259,29 @@ export function synthesizeHermesBytecode(templateBundle, meta, url, token = '') 
 }
 
 /**
+ * Runs the semantic anchor rules (hbc-anchors.mjs) over one bundle and returns
+ * a compact, JSON-safe report: per rule where the function is and, for a size
+ * or site mismatch, the expected/found sizes and offsets. Read-only.
+ */
+export function explainBundleAnchors(bundleBuffer, rules) {
+  try {
+    const analysis = analyzeBundle(bundleBuffer, { closures: false });
+    const { rules: results, summary } = checkAnchors(analyzeIndexView(analysis), rules);
+    return {
+      summary,
+      rules: results.map(r => ({
+        id: r.id, fn: r.fn, status: r.status, index: r.index, offset: r.offset, size: r.size,
+        expectedSize: r.expectedSize, version: r.version, missing: r.missing || null,
+        diagnostics: r.diagnostics || null,
+        message: describeRule(r),
+      })),
+    };
+  } catch (err) {
+    return { summary: null, rules: [], error: err.message };
+  }
+}
+
+/**
  * Patches Hermes bundle safely: checks recipe SHA-256 pin and buffer bounds before splicing.
  * When patching an unpinned/dummy or mismatched APK build without force=true, leaves the HBC untouched
  * so the native companion (`assets/rokbot-preconfig.json` + `NetworkInterceptor`) handles Host routing safely.
@@ -273,6 +298,13 @@ export function patchHermesBundleSafely(bundleBuffer, { host, pairingCode, token
     const pinned = rebrandSettings
       ? rebrandPinnedHermesResources(recipeOutputs)
       : { ...recipeOutputs, settingsRebrand: { applied: false, reason: 'disabled', edits: [] } };
+    // When the pinned rebrand could not apply (a different App build, a new
+    // version), say WHY with the offline index semantics: which function moved,
+    // expected vs actual size, old/new offset. Diagnostics only: the bundle is
+    // still the fail-closed, unrebranded one from above.
+    const settingsRebrand = pinned.settingsRebrand && !pinned.settingsRebrand.applied
+      ? { ...pinned.settingsRebrand, diagnostics: explainBundleAnchors(bundleBuffer) }
+      : pinned.settingsRebrand;
     if (!host) {
       return {
         buffer: pinned.unpairedHbc,
@@ -284,7 +316,7 @@ export function patchHermesBundleSafely(bundleBuffer, { host, pairingCode, token
         unpairedHbc: pinned.unpairedHbc,
         gatewayTemplateHbc: pinned.gatewayTemplateHbc,
         gatewayTemplateJson: pinned.gatewayTemplateJson,
-        settingsRebrand: pinned.settingsRebrand,
+        settingsRebrand,
         reason: 'Applied pinned unpaired.hbc bytepatch and prepared gateway-template assets',
       };
     }
@@ -304,7 +336,7 @@ export function patchHermesBundleSafely(bundleBuffer, { host, pairingCode, token
       unpairedHbc: pinned.unpairedHbc,
       gatewayTemplateHbc: pinned.gatewayTemplateHbc,
       gatewayTemplateJson: pinned.gatewayTemplateJson,
-      settingsRebrand: pinned.settingsRebrand,
+      settingsRebrand,
       reason: 'Applied pinned gateway-template bytepatch, synthesized HBC v98 config, and updated footer SHA-1',
     };
   }

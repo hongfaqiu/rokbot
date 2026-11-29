@@ -103,5 +103,41 @@ Key paths: `ios/release/patch-ios.py`, `ios/patchers/ios/`, `ios/clients/ios/`.
 To advance to newer upstream versions:
 1. Run `node ci/official-channels.mjs --online` to inspect live release channels;
 2. Verify the new official archive SHA-256 and update `supported.json` / `manifest.json`;
-3. Regenerate affected byte-diff or desktop recipes (`host/recipes/host/`, `windows/tools/desktop-recipes/`, `android/recipes/`);
-4. Run module unit tests plus `node tests/e2e/runner.mjs --tier all --repo-check` until 100% green.
+3. **Build the offline HBC index once and check every byte-patch anchor** (next section, 1–2 s);
+4. Regenerate affected byte-diff or desktop recipes (`host/recipes/host/`, `windows/tools/desktop-recipes/`, `android/recipes/`);
+5. Run module unit tests plus `node tests/e2e/runner.mjs --tier all --repo-check` until 100% green.
+
+---
+
+## 8. Android HBC offline index and anchor check (`android/patchers/hbc-bundle*.mjs`)
+
+The Android HBC patches locate a function by "function name + fixed bytecode size" (`SettingsSheet` is 4376 bytes on 1.26.0, 4364 on 1.27.0) and then verify hand-computed relative offsets byte by byte; anything that differs makes the patch skip (fail closed). To see *what* changed in a new version, read it from the offline index — no 163 MB decompiler dump needed, and nothing is ever written back to the bundle (its last 20 bytes are `sha1(everything before)`, so re-assembly is out of scope by design).
+
+```bash
+# Once per App version (~1.6 s for 1.27.0 on an M-series Mac); deterministic output
+node android/patchers/hbc-bundle-index.mjs build inputs/android/grok-bot-1.27.0.xapk -o /tmp/hbc-127
+
+# One function: name -> index/offset/size/params + the properties, strings, object
+# literals and globals its body uses
+node android/patchers/hbc-bundle-index.mjs fn /tmp/hbc-127 SettingsSheet
+
+# Anchors only: from a written index, or straight from a bundle (exit 0 all hit, 3 some miss)
+node android/patchers/hbc-bundle-index.mjs anchors /tmp/hbc-127
+node android/patchers/hbc-bundle-index.mjs check inputs/android/grok-bot-1.27.0.xapk
+
+# Compare two versions: same-name functions that moved, grew, appeared or vanished
+node android/patchers/hbc-bundle-index.mjs diff /tmp/hbc-126 /tmp/hbc-127
+```
+
+Products (deterministic JSON, byte-identical for the same bundle):
+- `functions.json`: per function `{index, name, offset, end, size, params, regs, nonPtrRegs, frame, overflowed}`, the per-name summary `names[]`, and `sites[fnIndex]` with the property names (`id`), strings (`string`), object literals (`literal`, keyed by shape keys) and globals each body touches.
+- `anchors.json`: every anchor in `hbc-anchors.mjs` (SettingsSheet, AboutBlock, the feedback onPress, recencyOf, normalize/resolve, toggleSectionCollapsed, SearchButton, HomeScreen) resolved against this bundle. A hit gives `index/offset/size`; a miss gives `size-mismatch` plus a diagnosis such as
+  `SettingsSheet (current) expected 4364 bytes, found 4352 (-12) at 0x2088641`.
+
+The anchor table is **read-only**: patches stay fail-closed and never rewrite bytes. When the pinned patch cannot apply (`settingsRebrand.applied=false`), `patch-android` adds the same diagnosis to its `settingsRebrand.diagnostics` output (which function moved, expected vs actual size, offset).
+
+Reader notes (checked against the official 1.26/1.27 bundles and `ios/tools/hbc98/model.py`):
+- `debugInfoOffset` is the u32 at byte 108; u32 at 104 is `functionSourceCount` (`android/tests/hbc-vm.mjs` still reads 104 — a pre-existing bug, not touched here);
+- after the small function headers, the string-kind, identifier-hash and small-string tables are back-to-back; every later section starts 4-byte aligned;
+- a small string entry is `(length << 24) | (utf16 << 23) | (offset << 1)`. An overflowed function's real offset/size/name live in a 40-byte full header addressed by `(nameByte << 24) | offset`;
+- operand widths come from the repo's own `ios/tools/hbc98/opcodes-v98.json` (219 opcodes, `Jmp` = 174); with it, every function body of both bundles (90,896 and 84,973) decodes instruction by instruction, with zero failures.

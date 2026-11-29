@@ -105,5 +105,40 @@
 当官方发布新版本时，可按以下最小步骤跟进：
 1. 运行 `node ci/official-channels.mjs --online` 查看官方各通道最新版本号与下载链接；
 2. 下载官方新原包并在本地计算 SHA-256，更新对应平台的 `supported.json` / `manifest.json`；
-3. 重新生成受影响的字节差分配方（Host `host/recipes/host/`、桌面 `windows/tools/desktop-recipes/`、Android `android/recipes/`）；
-4. 运行各模块单测与全量 E2E 回归（`node tests/e2e/runner.mjs --tier all --repo-check`）确认 100% 通过后发布新版。
+3. **先跑一次离线 HBC 索引，核对所有字节补丁锚点**（见下节，约 1–2 秒）；
+4. 重新生成受影响的字节差分配方（Host `host/recipes/host/`、桌面 `windows/tools/desktop-recipes/`、Android `android/recipes/`）；
+5. 运行各模块单测与全量 E2E 回归（`node tests/e2e/runner.mjs --tier all --repo-check`）确认 100% 通过后发布新版。
+
+---
+
+## 八、Android HBC 离线索引与锚点核对（`android/patchers/hbc-bundle*.mjs`）
+
+安卓 HBC 补丁靠"函数名 + 固定函数大小"定位函数（例如 `SettingsSheet` 1.26.0 是 4376 字节、1.27.0 是 4364 字节），再用手算的相对位移逐字节核对，对不上就 fail-closed 跳过。换版本时想知道"到底哪里变了"，用离线索引看，不需要 163 MB 的反编译产物，也不需要重编回 HBC（包尾 20 字节是 `sha1(前面全部内容)`，本工具只读、绝不写回 bundle）。
+
+```bash
+# 每个 App 版本跑一次（1.27.0 实测约 1.6 秒），产物可 diff、可入库前人工核对
+node android/patchers/hbc-bundle-index.mjs build inputs/android/grok-bot-1.27.0.xapk -o /tmp/hbc-127
+
+# 查一个函数：名字 → 索引/偏移/大小/参数个数 + 它读写的属性、字符串、对象字面量、全局变量
+node android/patchers/hbc-bundle-index.mjs fn /tmp/hbc-127 SettingsSheet
+
+# 只看锚点表；任意 bundle 不落盘直接核对（0 全部命中，3 有不命中）
+node android/patchers/hbc-bundle-index.mjs anchors /tmp/hbc-127
+node android/patchers/hbc-bundle-index.mjs check inputs/android/grok-bot-1.27.0.xapk
+
+# 两个版本的索引对比：哪些同名函数移位、变大变小、新增、消失
+node android/patchers/hbc-bundle-index.mjs diff /tmp/hbc-126 /tmp/hbc-127
+```
+
+产物（确定性 JSON，同样的 bundle 字节级一致）：
+- `functions.json`：每个函数的 `{index, name, offset, end, size, params, regs, nonPtrRegs, frame, overflowed}`；按名汇总的 `names[]`（同名函数个数、出现的大小、命名层级）；`sites[fnIndex]` 记录函数体里读到的属性名（`id`）、字符串（`string`）、对象字面量（`literal`，键为 shape 键）与全局变量。
+- `anchors.json`：`hbc-anchors.mjs` 里所有补丁锚点（SettingsSheet、AboutBlock、feedback onPress、recencyOf、normalize/resolve、toggleSectionCollapsed、SearchButton、HomeScreen）在本 bundle 的解析结果。命中给 `index/offset/size`；对不上给 `size-mismatch` 与诊断，例如
+  `SettingsSheet (current) expected 4364 bytes, found 4352 (-12) at 0x2088641`。
+
+锚点表是**只读核对**：补丁仍然 fail-closed、不自动改写任何字节；`patch-android` 在 pinned 补丁没能应用（`settingsRebrand.applied=false`）时，会在输出的 `settingsRebrand.diagnostics` 里附上同一份诊断，说明是哪个函数变了、期望和实际大小、偏移多少。
+
+实现要点（读 header 容易踩的坑，均已用官方 1.26/1.27 bundle 与 `ios/tools/hbc98/model.py` 交叉验证）：
+- `debugInfoOffset` 是 header 的 u32@108；u32@104 是 `functionSourceCount`（`android/tests/hbc-vm.mjs` 目前仍读 104，属于既有 bug，本次未改）；
+- 小函数头之后，string kind / identifier hash / 小字符串表紧挨着，其后各段按 4 字节对齐；
+- 小字符串表条目是 `(length << 24) | (utf16 << 23) | (offset << 1)`；溢出函数的真实偏移/大小/名字在 40 字节 full header 里，指针 = `(名字低 8 位 << 24) | 偏移`；
+- 操作码宽度用仓库自带的 `ios/tools/hbc98/opcodes-v98.json`（219 条，`Jmp`=174），用它两个官方 bundle 的全部 90,896 / 84,973 个函数体都能逐条解完，失败为 0。

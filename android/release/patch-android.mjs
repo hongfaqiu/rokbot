@@ -728,6 +728,7 @@ export async function runPatchPipeline(options) {
           ...(settingsRebrand.connectionEntry ? { connectionEntry: settingsRebrand.connectionEntry } : {}),
           ...(settingsRebrand.homeBell ? { homeBell: settingsRebrand.homeBell } : {}),
           ...(settingsRebrand.listSort ? { listSort: settingsRebrand.listSort } : {}),
+          ...(settingsRebrand.diagnostics ? { diagnostics: settingsRebrand.diagnostics } : {}),
         }
       : { applied: false, reason: 'bundle not pinned', edits: [] },
     bytepatchApplied,
