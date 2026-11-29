@@ -22,7 +22,7 @@ python3 deploy.py up       # build and start the Host and the execution desktop
 python3 deploy.py setup-key  # print the one-time setup key
 ```
 
-The first build downloads the original files from their official public sources and verifies them strictly. It needs Python 3.9+ (`deploy.py` was tested on 3.9; 3.10+ is recommended), Docker Engine 26.0+, Compose v2.26+, and a fair amount of free disk space (used by build caches and images; the exact size depends on the machine), and network access to the original file sources during the build. After that, Compose uses the local `rokbot-host:local` and `rokbot-box-input:2bb5e41` images and pulls nothing. `up` does the following, in order:
+The first build downloads the original files from their official public sources and verifies them strictly. It needs Python 3.9+ (`deploy.py` was tested on 3.9; 3.10+ is recommended), Docker Engine 26.0+, Compose v2.26+, and a fair amount of free disk space (used by build caches and images; the exact size depends on the machine), and network access to the original file sources during the build. After that, Compose uses the local `rokbot-host:local` and `rokbot-box-input:7891cb0` images and pulls nothing. `up` does the following, in order:
 
 1. Downloads and verifies the original files and builds the Host and desktop images.
 2. Starts the Host and `box` containers.

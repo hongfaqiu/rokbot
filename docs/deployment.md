@@ -22,7 +22,7 @@ python3 deploy.py up       # 构建并启动 Host 和执行桌面
 python3 deploy.py setup-key  # 读取一次性初始化密钥
 ```
 
-首次构建会从官方公开来源下载原版文件并严格校验，需要 Python 3.9+（`deploy.py` 实测在 3.9 上可用，官方推荐 3.10+）、Docker Engine 26.0+、Compose v2.26+，以及较多可用磁盘空间（由构建缓存和镜像占用，具体量取决于机器）；构建期间需要能访问原版文件来源。构建之后 Compose 使用本地的 `rokbot-host:local` 和 `rokbot-box-input:2bb5e41`，不再需要拉取任何镜像。`up` 依次完成以下工作：
+首次构建会从官方公开来源下载原版文件并严格校验，需要 Python 3.9+（`deploy.py` 实测在 3.9 上可用，官方推荐 3.10+）、Docker Engine 26.0+、Compose v2.26+，以及较多可用磁盘空间（由构建缓存和镜像占用，具体量取决于机器）；构建期间需要能访问原版文件来源。构建之后 Compose 使用本地的 `rokbot-host:local` 和 `rokbot-box-input:7891cb0`，不再需要拉取任何镜像。`up` 依次完成以下工作：
 
 1. 下载并校验原版文件，构建 Host 镜像和桌面镜像；
 2. 启动 Host 和 `box` 容器；

@@ -63,7 +63,7 @@ async function interview(raw, values) {
   if (raw.mode === 'image') {
     // This repository publishes no images: ask instead of offering a default that cannot be pulled.
     raw.hostImage ??= (await ask('Host 镜像引用（例如 my-registry/rokbot/host:2026-11-29，留空则退出改用源码模式）')) || undefined;
-    raw.boxImage ??= (await ask('执行桌面镜像引用（例如 my-registry/rokbot/box:2bb5e41，留空则退出改用源码模式）')) || undefined;
+    raw.boxImage ??= (await ask('执行桌面镜像引用（例如 my-registry/rokbot/box:7891cb0，留空则退出改用源码模式）')) || undefined;
     if (!raw.hostImage || !raw.boxImage) fail('镜像模式需要两个已有的镜像地址；本机没有的话用 --mode source 在本地构建。');
   }
   if (raw.mode === 'source' && !values.src) values.src = await ask('源码目录', path.join(values.homeDir, 'src'));
