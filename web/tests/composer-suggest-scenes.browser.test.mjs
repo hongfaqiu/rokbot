@@ -150,6 +150,31 @@ test('composer assist in a browser: idle-only generation, quote trigger, complet
   assert.equal(await completions(), 1, 'caret not at the end: no completion');
 });
 
+// The main page of the 1.3.0 renderer (measured in the unpacked bundle): rows carry data-row-key,
+// timestamp separators are rows too, a message banner carries data-find-skip, the reply pill is
+// rendered INSIDE the form, and neither data-entry-id nor data-transcript-row exist.
+const PAGE_130 = `<!doctype html><html lang="zh-CN"><body>
+<div class="sand-agents-sidebar"><div class="sand-agent-item" data-agent-id="demo" aria-current="page">Demo Bot</div></div>
+<main class="sand-chat">
+<div class="sand-virtual-transcript" role="log" aria-label="对话记录">
+  <div class="sand-virtual-transcript__row sand-transcript-row" data-row-key="demo-1@1:timestamp" data-index="0"><div class="sand-row-content"><time class="sand-transcript-time-separator">1月1日周四 0:00</time></div></div>
+  <div class="sand-virtual-transcript__row sand-transcript-row" data-row-key="demo-1@1" data-index="1" role="article">
+    <div class="sand-row-content"><div class="sand-message-block">
+      <div class="sand-message sand-message-action-anchor" role="article" data-role="assistant">
+        <span data-find-skip data-copy-skip>Demo Bot</span>
+        <div class="sand-message-prose"><p>Here is the screenshot.</p></div>
+      </div>
+    </div></div>
+  </div>
+</div>
+<div class="sand-jp7ctv" id="dock"><form class="sand-prompt-form">
+  <div class="sand-kit-message-input-frame sand-prompt-shell"><div class="sand-prompt-pad"><div class="sand-prompt-content">
+    <div class="sand-prompt-field-host"><div contenteditable="true" role="textbox" id="input"><p><br></p></div></div>
+  </div></div></div>
+  <div class="sand-prompt-actions-row"><button type="submit" aria-label="发送">send</button></div>
+</form></div>
+</main></body></html>`;
+
 test('composer assist in a browser: the Host says the Bot is still working, asked again after the turn', { skip: !PW && 'set ROKBOT_TEST_PLAYWRIGHT_CORE' }, async t => {
   const { chromium } = createRequire(import.meta.url)(PW);
   const browser = await chromium.launch(process.env.ROKBOT_TEST_CHROMIUM ? { executablePath: process.env.ROKBOT_TEST_CHROMIUM } : {});
@@ -187,4 +212,60 @@ test('composer assist in a browser: the Host says the Bot is still working, aske
   await page.waitForTimeout(400);
   assert.deepEqual(await page.evaluate(() => [...document.querySelectorAll('.rokbot-suggestions:not([hidden]) .rokbot-suggestions__chip')].map(el => el.textContent)), ['看下 lint']);
   assert.equal(await count(), 2);
+});
+
+test('composer assist in a browser: a quote while focused and empty is asked for; a new message drops the old answer', { skip: !PW && 'set ROKBOT_TEST_PLAYWRIGHT_CORE' }, async t => {
+  const { chromium } = createRequire(import.meta.url)(PW);
+  const browser = await chromium.launch(process.env.ROKBOT_TEST_CHROMIUM ? { executablePath: process.env.ROKBOT_TEST_CHROMIUM } : {});
+  t.after(() => browser.close());
+  const page = await browser.newPage();
+  await page.setContent(PAGE_130);
+  await page.addScriptTag({ content: fs.readFileSync(path.join(REPO, 'mac/clients/desktop/composer-assist.cjs'), 'utf8') });
+  await page.evaluate(() => {
+    window.requests = [];
+    window.RokBotComposerAssist.installComposerSuggestions({
+      installSettings: false,
+      getViewingAgentId: () => 'demo',
+      request: async (path, body) => {
+        window.requests.push({ path, body: body ? JSON.parse(JSON.stringify(body)) : null });
+        if (path === '/local/suggestions/settings') return { enabled: true, aiEnabled: true, completionEnabled: true, quickPhrases: [{ id: 'p1', text: '继续' }] };
+        if (path === '/local/suggestions') {
+          const n = window.requests.filter(r => r.path === '/local/suggestions').length;
+          return { source: 'model', enabled: true, aiEnabled: true, agentId: body.agentId, requestId: body.requestId, aiSuggestions: ['建议' + n] };
+        }
+        if (path === '/local/suggestions/complete') return { enabled: true, completion: '', source: 'model' };
+        return {};
+      },
+    });
+  });
+  const generations = () => page.evaluate(() => window.requests.filter(r => r.path === '/local/suggestions'));
+  const aiChips = () => page.evaluate(() => [...document.querySelectorAll('.rokbot-suggestions:not([hidden]) .rokbot-suggestions__chip--ai')].map(el => el.textContent));
+  await page.waitForTimeout(1_800);                       // idle: prepared in the background
+  await page.focus('#input');
+  await page.waitForTimeout(600);                         // the focused round of the chat as opened
+  assert.equal((await generations()).length, 1);
+  // A reply quote inside the form, under .sand-prompt-pad > .sand-prompt-content (the 1.3.0
+  // structure): a new state, asked for even though the composer is focused and empty and the first
+  // round was a moment ago (the per-Bot interval waits instead of dropping the request).
+  await page.evaluate(() => document.querySelector('.sand-prompt-pad > .sand-prompt-content').insertAdjacentHTML('beforeend',
+    '<div class="sand-prompt-reply-pill" role="region"><button class="sand-reply-quote-pill"><div class="sand-reply-quote"><span class="sand-reply-quote__body">Here is the screenshot.</span></div></button></div>'));
+  await page.waitForTimeout(4_800);
+  const quoted = await generations();
+  assert.equal(quoted.length, 2, 'the quote is asked for');
+  assert.deepEqual(quoted[1].body.quotes, [{ text: 'Here is the screenshot.' }]);
+  assert.equal(quoted[1].body.lastEntryId, 'demo-1@1');
+  assert.ok((await aiChips()).length > 0);
+  // The Bot answers (a new message): the old answer must go at once, only the quick phrases stay.
+  await page.evaluate(() => {
+    const tr = document.querySelector('.sand-virtual-transcript');
+    tr.insertAdjacentHTML('beforeend', '<div class="sand-virtual-transcript__row sand-transcript-row" data-row-key="demo-1@1:run-1:reply" data-index="2" role="article">'
+      + '<div class="sand-row-content"><div class="sand-message-block"><div class="sand-message" role="article" data-role="assistant">'
+      + '<span data-find-skip data-copy-skip>Demo Bot</span><div class="sand-message-prose"><p>upload.spec 修好了。</p></div></div></div></div></div>');
+  });
+  await page.waitForTimeout(250);
+  assert.deepEqual(await aiChips(), [], 'the stale answer is gone');
+  // Once the turn has settled the new state is answered again.
+  await page.waitForTimeout(5_000);
+  assert.equal((await generations()).length, 3);
+  assert.ok((await aiChips()).length > 0);
 });
