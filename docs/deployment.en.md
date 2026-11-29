@@ -33,7 +33,7 @@ The first build downloads the original files from their official public sources 
 > - **Let an AI agent deploy it:** give [`docs/AGENT_DEPLOY.en.md`](AGENT_DEPLOY.en.md) to an AI coding assistant such as Claude Code, Cursor or Codex. It will run the environment checks, the deployment and the acceptance steps from the runbook.
 > - **Use the `rokbot` CLI:** `npx rokbot init --mode source` clones the repository and writes the config; starting and updating also go through `host/deploy.py` (or `npx rokbot up`). See the [CLI guide](cli.md) (Chinese).
 > - **Offline builds:** with the original files already at hand, `python3 deploy.py up --host-archive <host.tgz> --box-archive <box.tar.gz>` skips the download; see [`host/README.en.md`](../host/README.en.md) for fully offline pre-caching.
-> - **Prebuilt images** (optional, access must be requested from the author): if you have images from the author you can skip source mode and start with the image-mode Compose file instead; pick one of the two, and the exact image references come with the access.
+> - **Image mode** (optional): this repository publishes no container images. Only when you already have both the Host and box images (built with `host/release/build-docker.py`, loaded with `docker load`, or supplied by someone else) you can skip source mode, start with the image-mode Compose file and set `ROKBOT_HOST_IMAGE` / `ROKBOT_BOX_IMAGE` in `.env`; `install-images.sh` stops with an error while either is empty. Pick one of the two.
 
 ## 2. Initialize the Host and connect a client
 

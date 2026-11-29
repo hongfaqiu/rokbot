@@ -7,7 +7,7 @@ import { appendFile, copyFile, chmod, mkdir } from 'node:fs/promises';
 import path from 'node:path';
 import { parseCommandArgs, parsePort } from './args.mjs';
 import {
-  DEFAULT_IMAGES, DEFAULT_PORT, DEFAULT_TZ, IMAGE_COMPOSE, maskEnv, RELEASE_DIR, renderImageEnv, renderSourceEnvPreview,
+  DEFAULT_PORT, DEFAULT_TZ, IMAGE_COMPOSE, maskEnv, RELEASE_DIR, renderImageEnv, renderSourceEnvPreview,
   resolveHostSettings, writeState,
 } from './config.mjs';
 import { projectInUse } from './docker.mjs';
@@ -57,9 +57,15 @@ export function settingsFromFlags(values) {
 async function interview(raw, values) {
   out('RokBot 初始化向导（直接回车使用默认值，Ctrl+C 退出）', '');
   raw.mode ??= await choose('部署方式：', [
-    { value: 'image', label: '镜像模式：拉取仓库发布的 Host / box 预构建镜像（推荐，需要能访问 ghcr.io）' },
-    { value: 'source', label: '源码模式：git clone / pull 仓库，在本机构建镜像（host/deploy.py）' },
-  ], 'image');
+    { value: 'source', label: '源码模式：在本机构建镜像（默认，不需要预构建镜像）' },
+    { value: 'image', label: '镜像模式：使用你自己构建或已导入本机的镜像' },
+  ], 'source');
+  if (raw.mode === 'image') {
+    // This repository publishes no images: ask instead of offering a default that cannot be pulled.
+    raw.hostImage ??= (await ask('Host 镜像引用（例如 my-registry/rokbot/host:2026-11-29，留空则退出改用源码模式）')) || undefined;
+    raw.boxImage ??= (await ask('执行桌面镜像引用（例如 my-registry/rokbot/box:2bb5e41，留空则退出改用源码模式）')) || undefined;
+    if (!raw.hostImage || !raw.boxImage) fail('镜像模式需要两个已有的镜像地址；本机没有的话用 --mode source 在本地构建。');
+  }
   if (raw.mode === 'source' && !values.src) values.src = await ask('源码目录', path.join(values.homeDir, 'src'));
   const access = await choose('客户端从哪里访问 Host：', [
     { value: 'local', label: '只在本机（http://127.0.0.1）' },
@@ -139,7 +145,7 @@ export async function initCommand(argv) {
     await writeState(home, { mode: 'image', project: settings.project, repo: REPO_ROOT, createdAt: new Date().toISOString() });
     await runChecked('bash', [path.join(RELEASE_DIR, 'install-images.sh'), '--local', '--prepare-only'], { cwd: home, input: '' }, '配置校验');
     if (!values['no-pull']) {
-      out('', '拉取镜像（私有镜像需先 docker login ghcr.io）…');
+      out('', '拉取镜像（需要访问权限的镜像仓库请先登录）…');
       await runChecked('docker', ['compose', '--env-file', path.join(home, '.env'), '-p', settings.project, '-f', path.join(home, IMAGE_COMPOSE), 'pull'], { input: '' }, '拉取镜像');
     }
     if (values.start) await runChecked('bash', [path.join(RELEASE_DIR, 'install-images.sh'), '--local', '--pull-never'], { cwd: home, input: '' }, '启动');
@@ -169,6 +175,6 @@ export async function initCommand(argv) {
     ...(values.start ? [] : ['  rokbot up        启动 Host 和执行桌面']),
     '  rokbot admin     设置管理员密码（首次）',
     '  rokbot status    查看状态');
-  if (settings.mode === 'image' && settings.hostImage === DEFAULT_IMAGES.host)
-    out('', '提示：预构建镜像需要 GHCR 访问权限；拉取失败时先 docker login ghcr.io，或改用 --mode source 本地构建。');
+  if (settings.mode === 'image')
+    out('', '提示：镜像模式用的是你在 .env 里指定的镜像；拉取失败时检查地址与访问权限，或改用 --mode source 本地构建。');
 }

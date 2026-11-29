@@ -2,11 +2,11 @@
 # Drop this file and .env into any directory, or run install-images.sh, then:
 #   docker compose --env-file .env -f docker-compose.images.yml up -d
 #
-# The default deployment path is source mode (host/deploy.py), which builds the images
-# locally and uses host/release/compose.yaml instead. The prebuilt images referenced below
-# are optional and require access from the author; set ROKBOT_HOST_IMAGE (linux/amd64 +
-# linux/arm64) and ROKBOT_BOX_IMAGE (linux/amd64) in .env to the references you were given,
-# or to your own build or mirror.
+# This repository publishes no container images, so there is no default image reference here.
+# Image mode needs ROKBOT_HOST_IMAGE (linux/amd64 + linux/arm64) and ROKBOT_BOX_IMAGE
+# (linux/amd64) in .env, set to images you built or were given; install-images.sh stops with an
+# error while either is empty. The default deployment path is source mode (host/deploy.py),
+# which builds both images locally and uses host/release/compose.yaml instead.
 name: rokbot
 
 x-proxy-environment: &proxy-environment
@@ -19,7 +19,7 @@ x-proxy-environment: &proxy-environment
 
 services:
   host:
-    image: ${ROKBOT_HOST_IMAGE:-ghcr.io/hongfaqiu/rokbot/host:latest}
+    image: ${ROKBOT_HOST_IMAGE:?set ROKBOT_HOST_IMAGE in .env to your Host image (linux/amd64 + linux/arm64)}
     init: true
     restart: unless-stopped
     security_opt:
@@ -76,7 +76,7 @@ services:
         max-file: "3"
 
   box:
-    image: ${ROKBOT_BOX_IMAGE:-ghcr.io/hongfaqiu/rokbot/box:2bb5e41}
+    image: ${ROKBOT_BOX_IMAGE:?set ROKBOT_BOX_IMAGE in .env to your execution-desktop image (linux/amd64)}
     platform: linux/amd64
     restart: unless-stopped
     # /usr/local/bin/start-sand-box requires default container privileges to start X11/VNC/box user services.

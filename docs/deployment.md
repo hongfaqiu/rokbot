@@ -33,7 +33,7 @@ python3 deploy.py setup-key  # 读取一次性初始化密钥
 > - **交给 AI 部署**：把 [`docs/AGENT_DEPLOY.md`](AGENT_DEPLOY.md) 发给 Claude Code、Cursor、Codex 等 AI 编程助手，它会按手册完成环境检查、部署和验收。
 > - **用 `rokbot` 命令行**：`npx rokbot init --mode source` 会 clone 仓库、写入配置，之后的启动和更新同样由 `host/deploy.py` 完成（也可以用 `npx rokbot up`），见[命令行工具](cli.md)。
 > - **离线构建**：已有原版文件时，用 `python3 deploy.py up --host-archive <host.tgz> --box-archive <box.tar.gz>` 跳过下载，全离线的预缓存说明见 [`host/README.md`](../host/README.md)。
-> - **预构建镜像**（可选，需向作者申请访问权限）：拿到作者提供的镜像后，也可以不用源码模式，改用镜像模式的 Compose 文件启动；两种方式二选一，镜像的具体地址随访问权限一并提供。
+> - **镜像模式**（可选）：本仓库不发布容器镜像。只有你已经有 Host 和 box 两个镜像（自己用 `host/release/build-docker.py` 构建、`docker load` 导入，或别人提供）时，才改用镜像模式的 Compose 文件启动，并在 `.env` 里填 `ROKBOT_HOST_IMAGE` 和 `ROKBOT_BOX_IMAGE`；两项留空时 `install-images.sh` 会直接报错。两种方式二选一。
 
 ## 2. 初始化 Host 并连接客户端
 

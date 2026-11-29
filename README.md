@@ -202,7 +202,7 @@ npx rokbot up                            # 启动 Host 和执行桌面
 npx rokbot admin                         # 首次设置管理员密码
 ```
 
-也可以 `npm i -g rokbot` 全局安装，或在源码目录运行 `bash scripts/install-cli.sh`，见 [命令行工具](docs/cli.md)。也可使用预构建镜像（需向作者申请访问权限），但这不影响上面的源码模式。已在用 Grok Bot 的话，部署后按 [从 Grok Bot 迁移](docs/migrate-from-grokbot.md) 把 Bot、记忆和技能搬过来。
+也可以 `npm i -g rokbot` 全局安装，或在源码目录运行 `bash scripts/install-cli.sh`，见 [命令行工具](docs/cli.md)。也可以切到镜像模式，但那需要你自己提供 Host 和 box 两个镜像（本仓库不发布镜像），源码模式不用管这些。已在用 Grok Bot 的话，部署后按 [从 Grok Bot 迁移](docs/migrate-from-grokbot.md) 把 Bot、记忆和技能搬过来。
 
 参数说明、离线安装、源码构建和 AI 助手自动部署见 [部署指南](docs/deployment.md) · [AI 助手部署手册](docs/AGENT_DEPLOY.md) · [高级运维与备份](docs/AI-INSTALL.md)。
 
@@ -218,7 +218,7 @@ npx rokbot admin                         # 首次设置管理员密码
 
 | 维度 | 官方版 | ProkBot | prokbot-plus | RokBot |
 | --- | --- | --- | --- | --- |
-| 部署与数据 | 官方云端 | 自托管 Docker | 自托管，支持 ARM64 与备份恢复 | 自托管 + 源码构建或预构建镜像部署 |
+| 部署与数据 | 官方云端 | 自托管 Docker | 自托管，支持 ARM64 与备份恢复 | 自托管 + 源码构建或自备镜像部署 |
 | 模型路由 | 仅官方模型 | 自选模型 | 单 Bot 路由与备用 | 6 个场景路由，每路最多 8 个备用 |
 | 客户端 | 官方各端 | macOS、iOS | 新增 Windows 与网页版 | 六端，新增 Linux 与原生安卓 |
 | 对话与 Bot | 官方云端功能 | 基础对话与云电脑 | 应用目录、Webhook、用量统计 | 输入建议与补全、本地画布、用量报表、Bot 自管理、原生建群 |

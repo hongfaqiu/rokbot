@@ -87,10 +87,15 @@ test('npm package: doctor runs every check and explains that packing needs the s
 });
 
 test('npm package: init --dry-run --yes (image and source mode) writes nothing', () => {
-  const image = cli(['init', '--dry-run', '--yes']);
+  const image = cli(['init', '--dry-run', '--yes',
+    '--host-image', 'mirror.example.com/rokbot/host:1', '--box-image', 'mirror.example.com/rokbot/box:1']);
   assert.equal(image.code, 0, image.stderr);
   assert.match(image.stdout, /镜像模式/);
-  assert.match(image.stdout, /ROKBOT_HOST_IMAGE=/);
+  assert.match(image.stdout, /ROKBOT_HOST_IMAGE=mirror\.example\.com\/rokbot\/host:1/);
+  // Image mode without references is refused: this repository publishes no images.
+  const missing = cli(['init', '--dry-run', '--yes']);
+  assert.equal(missing.code, 2);
+  assert.match(missing.stderr, /--host-image 和 --box-image/);
   const source = cli(['init', '--dry-run', '--yes', '--mode', 'source']);
   assert.equal(source.code, 0, source.stderr);
   assert.match(source.stdout, /git clone https:\/\/github\.com\/hongfaqiu\/rokbot\.git/);

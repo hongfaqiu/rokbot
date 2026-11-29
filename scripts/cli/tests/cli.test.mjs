@@ -9,7 +9,7 @@ import { fileURLToPath } from 'node:url';
 
 import { parseCommandArgs, splitCommand, parsePort } from '../lib/args.mjs';
 import {
-  DEFAULT_IMAGES, maskEnv, parseEnv, renderImageEnv, renderSourceEnvPreview, resolveHostSettings, localAdminOrigin,
+  maskEnv, parseEnv, renderImageEnv, renderSourceEnvPreview, resolveHostSettings, localAdminOrigin,
 } from '../lib/config.mjs';
 import {
   applyAdminReset, generatePassword, hashAdminPassword, RESET_SCRIPT, validatePassword, verifyAdminPassword,
@@ -85,22 +85,37 @@ test('args: splitCommand keeps leading --home and parsePort bounds', () => {
 // ---------- configuration ----------
 
 test('config: defaults follow deploy.py and the image compose file', () => {
-  const settings = resolveHostSettings({});
+  const images = { hostImage: 'mirror.example.com/rokbot/host:1', boxImage: 'mirror.example.com/rokbot/box:1' };
+  const settings = resolveHostSettings(images);
   assert.equal(settings.mode, 'image');
   assert.equal(settings.port, 18080);
   assert.equal(settings.webPort, 18081);
   assert.equal(settings.listen, '127.0.0.1');
   assert.equal(settings.adminUrl, 'http://127.0.0.1:18080/admin');
   assert.equal(settings.webUrl, 'http://127.0.0.1:18081/web/');
-  assert.equal(settings.hostImage, DEFAULT_IMAGES.host);
+  assert.equal(settings.hostImage, images.hostImage);
+  assert.equal(settings.boxImage, images.boxImage);
+  // This repository publishes no images, so the Compose defaults are hard failures, not references.
   const compose = readFileSync(path.join(repo, 'host/release/docker-compose.images.yml'), 'utf8');
-  assert.ok(compose.includes(`\${ROKBOT_HOST_IMAGE:-${DEFAULT_IMAGES.host}}`));
-  assert.ok(compose.includes(`\${ROKBOT_BOX_IMAGE:-${DEFAULT_IMAGES.box}}`));
+  assert.match(compose, /image: \$\{ROKBOT_HOST_IMAGE:\?[^}]+\}/);
+  assert.match(compose, /image: \$\{ROKBOT_BOX_IMAGE:\?[^}]+\}/);
+  assert.doesNotMatch(compose, /ghcr\.io\//);
+});
+
+test('config: image mode requires both image references', () => {
+  const both = { hostImage: 'mirror.example.com/rokbot/host:1', boxImage: 'mirror.example.com/rokbot/box:1' };
+  assert.throws(() => resolveHostSettings({}), /--host-image 和 --box-image/);
+  assert.throws(() => resolveHostSettings({ hostImage: both.hostImage }), /--box-image/);
+  assert.throws(() => resolveHostSettings({ boxImage: both.boxImage }), /--host-image/);
+  const source = resolveHostSettings({ mode: 'source' });
+  assert.equal(source.hostImage, null);
+  assert.equal(source.boxImage, null);
 });
 
 test('config: validation rules', () => {
-  assert.throws(() => resolveHostSettings({ listen: '192.168.1.10' }), /--public-url/);
-  assert.throws(() => resolveHostSettings({ port: 18080, webPort: 18080 }), /不能与 --port 相同/);
+  const images = { hostImage: 'mirror.example.com/rokbot/host:1', boxImage: 'mirror.example.com/rokbot/box:1' };
+  assert.throws(() => resolveHostSettings({ ...images, listen: '192.168.1.10' }), /--public-url/);
+  assert.throws(() => resolveHostSettings({ ...images, port: 18080, webPort: 18080 }), /不能与 --port 相同/);
   assert.throws(() => resolveHostSettings({ publicUrl: 'https://bot.example.com/sub' }), /源地址/);
   assert.throws(() => resolveHostSettings({ publicUrl: 'https://user:pw@bot.example.com' }), /源地址/);
   assert.throws(() => resolveHostSettings({ publicUrl: 'ftp://bot.example.com' }), /源地址/);
@@ -109,7 +124,7 @@ test('config: validation rules', () => {
   assert.throws(() => resolveHostSettings({ mode: 'other' }), /--mode/);
   assert.throws(() => resolveHostSettings({ hostOnly: true }), /源码模式/);
   assert.throws(() => resolveHostSettings({ publicUrl: 'https://bot.example.com', webPublicUrl: 'https://bot.example.com/' }), /网页版地址必须与管理页地址不同/);
-  const lan = resolveHostSettings({ listen: '192.168.1.10', publicUrl: 'http://192.168.1.10:18080/' });
+  const lan = resolveHostSettings({ ...images, listen: '192.168.1.10', publicUrl: 'http://192.168.1.10:18080/' });
   assert.equal(lan.publicUrl, 'http://192.168.1.10:18080');
   assert.equal(lan.webUrl, 'http://192.168.1.10:18081/web/');
 });
@@ -130,8 +145,10 @@ test('config: image .env is rendered from .env.images.example', () => {
   for (const line of template.split('\n').filter(line => line.startsWith('# ----'))) assert.ok(text.includes(line));
   assert.equal(text.match(/^ROKBOT_PUBLIC_PORT=/gm).length, 1);
   assert.doesNotMatch(text, /^ROKBOT_ADMIN_PASSWORD=/m);
-  // Default project keeps the compose file's own `name: rokbot`.
-  assert.equal(parseEnv(renderImageEnv(resolveHostSettings({}))).COMPOSE_PROJECT_NAME, undefined);
+  // Default project keeps the compose file's own `name: rokbot`; image references are never invented.
+  const defaults = resolveHostSettings({ hostImage: 'mirror.example.com/rokbot/host:1', boxImage: 'mirror.example.com/rokbot/box:1' });
+  assert.equal(parseEnv(renderImageEnv(defaults)).COMPOSE_PROJECT_NAME, undefined);
+  assert.equal(parseEnv(renderImageEnv(defaults)).ROKBOT_BOX_IMAGE, 'mirror.example.com/rokbot/box:1');
   assert.equal(maskEnv('ROKBOT_X_SECRET=abc\nROKBOT_PUBLIC_PORT=1'), 'ROKBOT_X_SECRET=********\nROKBOT_PUBLIC_PORT=1');
   assert.equal(localAdminOrigin({ ROKBOT_LISTEN_ADDRESS: '0.0.0.0', ROKBOT_PUBLIC_PORT: '28080' }), 'http://127.0.0.1:28080');
 });
@@ -150,10 +167,17 @@ test('config: source-mode preview is byte-identical to host/deploy.py init', asy
 
 test('init --dry-run writes nothing', async t => {
   const home = path.join(await tempDir(t), 'instance');
-  const result = cli(['init', '--dry-run', '--home', home, '--port', '28080', '--project', 'rokbot-dryrun']);
+  const images = ['--host-image', 'mirror.example.com/rokbot/host:1', '--box-image', 'mirror.example.com/rokbot/box:1'];
+  const result = cli(['init', '--dry-run', '--home', home, '--port', '28080', '--project', 'rokbot-dryrun', ...images]);
   assert.equal(result.code, 0, result.stderr);
   assert.match(result.stdout, /--dry-run，没有写入任何文件/);
   assert.match(result.stdout, /ROKBOT_PUBLIC_PORT=28080/);
+  assert.match(result.stdout, /ROKBOT_HOST_IMAGE=mirror\.example\.com\/rokbot\/host:1/);
+  assert.equal(existsSync(home), false);
+  // Image mode without references is refused before anything is written.
+  const missing = cli(['init', '--dry-run', '--home', home, '--port', '28080', '--project', 'rokbot-dryrun']);
+  assert.equal(missing.code, 2);
+  assert.match(missing.stderr, /--host-image 和 --box-image/);
   assert.equal(existsSync(home), false);
   const source = cli(['init', '--dry-run', '--yes', '--mode', 'source', '--home', home]);
   assert.equal(source.code, 0, source.stderr);
@@ -166,7 +190,8 @@ test('init (image mode) writes .env and state with mode 600 and refuses to overw
   if (spawnSync('docker', ['compose', 'version']).status !== 0) { t.skip('docker compose not available'); return; }
   const home = path.join(await tempDir(t), 'instance');
   const project = `rokbot-clitest-${process.pid}`;
-  const result = cli(['init', '--yes', '--no-pull', '--home', home, '--project', project, '--port', '38080']);
+  const result = cli(['init', '--yes', '--no-pull', '--home', home, '--project', project, '--port', '38080',
+    '--host-image', 'mirror.example.com/rokbot/host:1', '--box-image', 'mirror.example.com/rokbot/box:1']);
   assert.equal(result.code, 0, result.stderr + result.stdout);
   for (const name of ['.env', 'rokbot.json']) assert.equal(statSync(path.join(home, name)).mode & 0o777, 0o600, name);
   assert.equal(statSync(home).mode & 0o777, 0o700);
@@ -177,7 +202,8 @@ test('init (image mode) writes .env and state with mode 600 and refuses to overw
   const state = JSON.parse(readFileSync(path.join(home, 'rokbot.json'), 'utf8'));
   assert.equal(state.mode, 'image');
   assert.equal(state.project, project);
-  const again = cli(['init', '--yes', '--no-pull', '--home', home, '--project', project]);
+  const again = cli(['init', '--yes', '--no-pull', '--home', home, '--project', project,
+    '--host-image', 'mirror.example.com/rokbot/host:1', '--box-image', 'mirror.example.com/rokbot/box:1']);
   assert.equal(again.code, 1);
   assert.match(again.stderr, /不会覆盖/);
 });

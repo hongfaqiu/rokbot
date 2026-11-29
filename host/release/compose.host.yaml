@@ -1,7 +1,7 @@
 name: rokbot-host
 services:
   host:
-    # Source mode uses the locally built image. Only set ROKBOT_HOST_IMAGE for optional prebuilt images (access from the author required).
+    # Source mode uses the locally built image. Set ROKBOT_HOST_IMAGE only to point at your own Host image instead.
     image: ${ROKBOT_HOST_IMAGE:-${GROKBOT_HOST_IMAGE:-rokbot-host:local}}
     init: true
     restart: unless-stopped

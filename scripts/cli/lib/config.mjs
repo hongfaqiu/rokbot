@@ -14,11 +14,9 @@ export const ENV_TEMPLATE = path.join(RELEASE_DIR, '.env.images.example');
 export const DEFAULT_PORT = 18080;
 export const DEFAULT_TZ = 'Asia/Singapore';
 export const PROJECT_NAME = /^[a-z0-9][a-z0-9_-]{0,60}$/;
-// Image names published by this repository (host/release/docker-compose.images.yml).
-export const DEFAULT_IMAGES = {
-  host: 'ghcr.io/hongfaqiu/rokbot/host:latest',
-  box: 'ghcr.io/hongfaqiu/rokbot/box:2bb5e41',
-};
+// This repository publishes no container images, so image mode has no built-in references.
+// ROKBOT_HOST_IMAGE / ROKBOT_BOX_IMAGE in the instance .env (host/release/.env.images.example
+// leaves them empty) must name images you built or were given.
 
 const bad = message => { throw new CliError(message, 2); };
 
@@ -72,10 +70,15 @@ export function resolveHostSettings(input = {}) {
   if (hostOnly && mode !== 'source') bad('--host-only 只用于源码模式（分机部署由 host/deploy.py 管理）');
   for (const [key, label] of [['hostImage', '--host-image'], ['boxImage', '--box-image']])
     if (input[key] && !/^[A-Za-z0-9][A-Za-z0-9._\-/:@]{0,255}$/.test(input[key])) bad(`${label} 不是有效的镜像名`);
+  const hostImage = input.hostImage ?? null;
+  const boxImage = input.boxImage ?? null;
+  if (mode === 'image') {
+    const absent = [['hostImage', '--host-image'], ['boxImage', '--box-image']].filter(([key]) => !input[key]).map(([, label]) => label);
+    if (absent.length) bad(`镜像模式需要 ${absent.join(' 和 ')} 指向你构建、导入或被授予访问权的镜像（本仓库不发布镜像）；` +
+      '想在本机构建请改用 --mode source');
+  }
   return {
-    mode, project, listen, port, webPort, publicUrl, webPublicUrl, tz, hostOnly,
-    hostImage: input.hostImage ?? DEFAULT_IMAGES.host,
-    boxImage: input.boxImage ?? DEFAULT_IMAGES.box,
+    mode, project, listen, port, webPort, publicUrl, webPublicUrl, tz, hostOnly, hostImage, boxImage,
     adminUrl: `${origin}/admin`,
     webUrl: web,
   };

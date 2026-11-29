@@ -504,6 +504,12 @@ else
 fi
 
 validate_required_secrets
+# This repository publishes no images; both references must name an image the operator has.
+for image_key in ROKBOT_HOST_IMAGE ROKBOT_BOX_IMAGE; do
+  if ! has_nonempty_env_key "$ENV_FILE" "$image_key"; then
+    fail "set ${image_key} in ${ENV_FILE} to your own build, a mirror, or an image you were given (this repository publishes no images). To build locally instead, use the source mode: host/deploy.py (see README)."
+  fi
+done
 docker compose --env-file "$ENV_FILE" "${compose_files[@]}" config --quiet || fail "docker compose configuration validation failed."
 warn_unpassed_settings
 
@@ -517,7 +523,7 @@ if [[ "$pull_never" == true ]]; then
   echo "Skipping image pull (--pull-never / --offline); images must already be on this Docker host."
 else
   if ! docker compose --env-file "$ENV_FILE" "${compose_files[@]}" pull; then
-    fail "could not pull images. Shell HTTP_PROXY often does not reach the Docker daemon. Configure daemon proxy/registry-mirrors, override ROKBOT_HOST_IMAGE / ROKBOT_BOX_IMAGE in .env to a reachable mirror, or preload images then compose up with --pull never."
+    fail "could not pull images. Check that ROKBOT_HOST_IMAGE / ROKBOT_BOX_IMAGE in .env point at images you can reach (and log in to that registry if needed). Shell HTTP_PROXY often does not reach the Docker daemon: configure daemon proxy/registry-mirrors, or preload images then compose up with --pull never."
   fi
 fi
 

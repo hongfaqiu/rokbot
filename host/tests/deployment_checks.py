@@ -214,7 +214,7 @@ class DeploymentTests(unittest.TestCase):
             self.assertEqual(urlopen.call_args.args[0], 'https://mirror.example.invalid/host.tgz')
 
     def test_box_image_mirror_override_enforces_identity(self):
-        mirror = 'ghcr.io/hongfaqiu/rokbot/box:pinned'
+        mirror = 'mirror.example.com/rokbot/box:pinned'
         with patch.dict(os.environ, {'ROKBOT_BOX_IMAGE': mirror}, clear=False), \
              patch.object(builder, 'image_id', side_effect=lambda ref: builder.BOX_ID if ref == mirror else None), \
              patch.object(builder, 'run') as run:

@@ -176,15 +176,17 @@ Tam özellik kılavuzu için [docs/features.en.md](docs/features.en.md), daha fa
 
 ## Hızlı Başlangıç
 
-<img src="docs/images/icons/rocket.svg" width="22" height="22" alt="" /> Docker (Compose v2 dâhil) kurulu bir Linux veya macOS sunucusunda:
+<img src="docs/images/icons/rocket.svg" width="22" height="22" alt="" /> Docker (Compose v2 dâhil) kurulu bir Linux veya macOS sunucusunda, kaynak koddan (önceden derlenmiş imaj gerekmez):
 
 ```bash
-echo "$GHCR_TOKEN" | docker login ghcr.io -u <GitHub username> --password-stdin
 gh repo clone hongfaqiu/rokbot rokbot-src
 mkdir rokbot && cd rokbot
-bash ../rokbot-src/host/release/install-images.sh --local
-docker compose --env-file .env -f docker-compose.images.yml exec -T host cat /data/setup-key
+bash ../rokbot-src/scripts/install-cli.sh
+npx rokbot init --yes --mode source --home "$PWD"
+npx rokbot up
 ```
+
+Bu depo hiçbir kapsayıcı imajı yayınlamaz; imaj modu yalnızca kendi ürettiğiniz veya edindiğiniz Host ve box imajlarınız varsa kullanılabilir. Kaynak yolun ayrıntıları [README](README.md) ve [dağıtım kılavuzunda](docs/deployment.md) (Çince).
 
 `http://127.0.0.1:18080/admin` adresini açın, yönetici parolası belirlemek için kurulum anahtarını kullanın, ardından Sohbet modeli altında bir model hizmeti ekleyin ve bunu varsayılan rota yapın.
 
@@ -213,7 +215,7 @@ Yamalama (`rokbot pack` dâhil) kendi sağladığınız orijinal resmî yükleyi
 
 | Alan | Resmî uygulama | ProkBot | prokbot-plus | RokBot |
 | --- | --- | --- | --- | --- |
-| Barındırma ve veri | Resmî bulut | Kendi sunucusunda Docker | Kendi sunucusunda, ARM64 ve yedekleme/geri yükleme ile | Tek betikli önceden derlenmiş görüntü dağıtımıyla kendi sunucusunda |
+| Barındırma ve veri | Resmî bulut | Kendi sunucusunda Docker | Kendi sunucusunda, ARM64 ve yedekleme/geri yükleme ile | Kendi imajlarınızı kullanabilen kaynak veya imaj moduyla kendi sunucusunda |
 | Model yönlendirme | Yalnızca resmî modeller | Kendi modelini getir | Bot başına rotalar ve yedeklemeler | 6 senaryo rotası, her biri için en fazla 8 yedek |
 | İstemciler | Resmî uygulamalar | macOS, iOS | Windows ve web ekler | Altı platform; Linux ve yerel Android ekler |
 | Sohbet ve Botlar | Resmî bulut özellikleri | Çekirdek sohbet ve bulut masaüstü | Uygulama kataloğu, webhook'lar, kullanım istatistikleri | Girdi önerileri ve tamamlama, yerel canvas, kullanım raporları, kendini yöneten Botlar, yerel grup oluşturma |

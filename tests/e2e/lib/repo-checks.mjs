@@ -180,11 +180,11 @@ export function checkOperationalRepoUrls(text, opts = {}) {
     }
   }
 
+  // This repository publishes no container images, so operational text must not name an image
+  // that looks like a published default (that is how image mode used to fail on pull).
   const ghcrMatches = content.match(/ghcr\.io\/[A-Za-z0-9._-]+\/[A-Za-z0-9._/-]+/g) ?? [];
   for (const ref of ghcrMatches) {
-    if (!ref.startsWith('ghcr.io/hongfaqiu/rokbot/')) {
-      errors.push(`Operational GHCR image does not target ghcr.io/hongfaqiu/rokbot/: ${ref}`);
-    }
+    errors.push(`Operational text names an unpublished image default: ${ref}`);
   }
 
   const githubMatches = content.match(/https:\/\/(?:raw\.githubusercontent\.com|github\.com)\/[A-Za-z0-9._-]+\/(?:rokbot|prokbot(?:-plus)?|grokbot)\b/gi) ?? [];
@@ -719,11 +719,13 @@ export async function validateImageComposeBundle({
     if (!/^name:\s*rokbot\b/m.test(compose)) {
       errors.push('docker-compose.images.yml must set `name: rokbot`');
     }
-    if (!compose.includes('ghcr.io/hongfaqiu/rokbot/host')) {
-      errors.push('docker-compose.images.yml missing ghcr.io/hongfaqiu/rokbot/host image reference');
+    // This repository publishes no images: image mode must fail loudly on an empty reference
+    // instead of defaulting to a registry path nobody published.
+    if (!/\$\{ROKBOT_HOST_IMAGE:\?[^}]+\}/.test(compose)) {
+      errors.push('docker-compose.images.yml must require ROKBOT_HOST_IMAGE (${ROKBOT_HOST_IMAGE:?...}) instead of defaulting to a published image');
     }
-    if (!compose.includes('ghcr.io/hongfaqiu/rokbot/box')) {
-      errors.push('docker-compose.images.yml missing ghcr.io/hongfaqiu/rokbot/box image reference');
+    if (!/\$\{ROKBOT_BOX_IMAGE:\?[^}]+\}/.test(compose)) {
+      errors.push('docker-compose.images.yml must require ROKBOT_BOX_IMAGE (${ROKBOT_BOX_IMAGE:?...}) instead of defaulting to a published image');
     }
     if (!/:8000\b/.test(compose)) {
       errors.push('docker-compose.images.yml missing Host port 8000 mapping');
@@ -870,8 +872,8 @@ export async function runInstallImagesPrepareOnly({
       '    exit 0',
       '  fi',
       '  if [[ "$want_images" == "1" ]]; then',
-      '    echo "ghcr.io/hongfaqiu/rokbot/host:latest"',
-      '    echo "ghcr.io/hongfaqiu/rokbot/box:latest"',
+      '    echo "mirror.example.com/rokbot/host:1"',
+      '    echo "mirror.example.com/rokbot/box:1"',
       '    exit 0',
       '  fi',
       '  exit 0',

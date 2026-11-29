@@ -38,7 +38,7 @@ docker ps -a --format 'table {{.Names}}\t{{.Image}}\t{{.Status}}\t{{.Ports}}'
 | 端口冲突 | 检查 `18080`（或自定义 `ROKBOT_PUBLIC_PORT`）未被占用 | 若已占用，修改 `.env` 中的 `ROKBOT_PUBLIC_PORT` |
 
 在开始部署前，向用户一次确认清楚以下 4 项信息（若上下文已明确则直接沿用）：
-1. **部署模式**：默认用源码模式（本机从源码构建镜像）；可选预构建镜像（需向作者申请访问权限）。除非用户明确已有镜像访问权限，否则按源码模式执行。
+1. **部署模式**：默认用源码模式（本机从源码构建镜像）。镜像模式只在用户已经有 Host 和 box 两个镜像时使用（本仓库不发布镜像）；否则按源码模式执行。
 2. **网络访问**：仅本机回环（`127.0.0.1`）、局域网（`0.0.0.0`），还是公网 HTTPS 域名（`ROKBOT_PUBLIC_URL`，iOS OTA 安装必需）？
 3. **代理**：构建期间能否访问官方原版文件来源（`HTTP_PROXY` / `HTTPS_PROXY`）；不要向用户索取或要求任何镜像仓库登录。
 4. **客户端范围**：需要同步配置/发布哪些端（Android / iOS / macOS / Windows / Web）？
@@ -64,9 +64,9 @@ python3 deploy.py setup-key < /dev/null
 
 参数（`--listen`、`--public-url`、`--web-port`、`--home`、`--project`、`--host-only`）与用例见 [docs/AI-INSTALL.md](AI-INSTALL.md)。也可以用 `npx rokbot init --mode source` 一步完成 clone 和配置。`src/` 目录下只支持 `python3 host/deploy.py doctor`，`init`、`up` 要在 `host/` 目录运行。
 
-#### A1. 可选：预构建镜像（需向作者申请访问权限）
+#### A1. 可选：已有镜像的镜像模式
 
-仅当用户明确表示已向作者申请到预构建镜像访问权限时才使用镜像模式，具体地址随访问权限一并提供（不要猜测或编造镜像地址）。流程是克隆仓库后用 `--local` 让脚本复制 Compose 和 `.env` 模板：
+本仓库不发布容器镜像，`docker-compose.images.yml` 和 `.env.images.example` 里的 `ROKBOT_HOST_IMAGE` / `ROKBOT_BOX_IMAGE` 都是空的，`install-images.sh` 遇到空值会直接报错。所以只有用户手上已有这两个镜像（自己 `build-docker.py` 构建、`docker load` 导入，或别人提供）时才走这一步；地址必须由用户给出，不要猜测或编造。流程是克隆仓库后用 `--local` 让脚本复制 Compose 和 `.env` 模板，再填两个镜像地址：
 
 ```bash
 mkdir -p "$HOME/rokbot" && cd "$HOME/rokbot"
@@ -81,8 +81,8 @@ bash src/host/release/install-images.sh --local --prepare-only
 | `ROKBOT_LISTEN_ADDRESS` | `127.0.0.1` | 宿主机监听网卡；局域网或反代访问改为 `0.0.0.0` |
 | `ROKBOT_PUBLIC_PORT` | `18080` | 映射到容器 `8000` 的对外端口 |
 | `ROKBOT_PUBLIC_URL` | 空 | 公网/局域网完整源地址（如 `https://bot.example.com`），iOS `itms-services` 必需 |
-| `ROKBOT_HOST_IMAGE` | 预构建镜像模式下为作者提供的 Host 镜像 | 多架构 Host 镜像（`amd64` + `arm64`），仅在镜像模式使用；源码模式不用设置 |
-| `ROKBOT_BOX_IMAGE` | 预构建镜像模式下为作者提供的 box 镜像 | 沙盒执行镜像（`linux/amd64`），仅在镜像模式使用；源码模式不用设置 |
+| `ROKBOT_HOST_IMAGE` | 空（必须填写） | 多架构 Host 镜像（`amd64` + `arm64`），仅在镜像模式使用；源码模式不用设置 |
+| `ROKBOT_BOX_IMAGE` | 空（必须填写） | 沙盒执行镜像（`linux/amd64`），仅在镜像模式使用；源码模式不用设置 |
 | `ROKBOT_BOX_TOKEN` | `local` | 内置 box 保持 `local`；分机执行节点设强随机密钥 |
 | `ROKBOT_ALLOW_DEVICE_MODEL_CONFIG` | `1` | `1` 允许已配对客户端直接在 App 内配置与测试模型 |
 | `ROKBOT_UPDATE_DIR` | `/data/updates` | 四端签名安装包与增量补丁的持久化存储目录 |

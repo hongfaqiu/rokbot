@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import { chmod, copyFile, mkdir, mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises';
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
@@ -14,6 +15,8 @@ const envExamplePath = join(releaseDir, '.env.images.example');
 const installScriptPath = join(releaseDir, 'install-images.sh');
 
 const ISOLATED_PROJECT = 'rokbot-m2-3-test';
+// This repository publishes no images, so every image-mode run names its own references.
+const IMAGE_ENV = 'ROKBOT_HOST_IMAGE=mirror.example.com/rokbot/host:1\nROKBOT_BOX_IMAGE=mirror.example.com/rokbot/box:1\n';
 const BASH_BIN = process.platform === 'darwin' ? '/bin/bash' : 'bash';
 
 function hasDockerCompose() {
@@ -73,8 +76,8 @@ if [[ "\${1:-}" == "compose" ]]; then
     exit 0
   fi
   if [[ "$want_images" == "1" ]]; then
-    echo "ghcr.io/hongfaqiu/rokbot/host:latest"
-    echo "ghcr.io/hongfaqiu/rokbot/box:2bb5e41"
+    echo "mirror.example.com/rokbot/host:1"
+    echo "mirror.example.com/rokbot/box:1"
     exit 0
   fi
   exit 0
@@ -102,8 +105,11 @@ test('static Compose and .env.images.example schema match RokBot prebuilt image 
 
   assert.match(compose, /^name:\s*rokbot\b/m);
   assert.match(compose, /x-proxy-environment:\s*&proxy-environment/);
-  assert.ok(compose.includes('ghcr.io/hongfaqiu/rokbot/host:latest'));
-  assert.ok(compose.includes('ghcr.io/hongfaqiu/rokbot/box:2bb5e41'));
+  // The repository publishes no images: Compose has no default reference and fails loudly on an empty one.
+  assert.match(compose, /image: \$\{ROKBOT_HOST_IMAGE:\?[^}]+\}/);
+  assert.match(compose, /image: \$\{ROKBOT_BOX_IMAGE:\?[^}]+\}/);
+  assert.doesNotMatch(compose, /ghcr\.io\//, 'Compose must not name an image the repository never published');
+  assert.ok(installScript.includes('ROKBOT_HOST_IMAGE'), 'install-images.sh must check ROKBOT_HOST_IMAGE');
   assert.match(compose, /platform:\s*linux\/amd64/);
   assert.match(compose, /no-new-privileges:true/);
   assert.match(compose, /cap_drop:\s*\n\s*-\s*ALL/);
@@ -129,8 +135,9 @@ test('static Compose and .env.images.example schema match RokBot prebuilt image 
 
   assert.match(envExample, /^ROKBOT_LISTEN_ADDRESS=127\.0\.0\.1$/m);
   assert.match(envExample, /^ROKBOT_PUBLIC_PORT=18080$/m);
-  assert.match(envExample, /^ROKBOT_HOST_IMAGE=ghcr\.io\/hongfaqiu\/rokbot\/host:latest$/m);
-  assert.match(envExample, /^ROKBOT_BOX_IMAGE=ghcr\.io\/hongfaqiu\/rokbot\/box:2bb5e41$/m);
+  assert.match(envExample, /^ROKBOT_HOST_IMAGE=$/m, '.env.images.example must leave ROKBOT_HOST_IMAGE empty');
+  assert.match(envExample, /^ROKBOT_BOX_IMAGE=$/m, '.env.images.example must leave ROKBOT_BOX_IMAGE empty');
+  assert.doesNotMatch(envExample, /ghcr\.io\//, '.env.images.example must not name an image the repository never published');
   assert.match(envExample, /^ROKBOT_ALLOW_DEVICE_MODEL_CONFIG=1$/m);
   assert.match(envExample, /^ROKBOT_UPDATE_DIR=\/data\/updates$/m);
   assert.match(envExample, /^ROKBOT_BOX_TOKEN=local$/m);
@@ -152,9 +159,17 @@ test('static Compose and .env.images.example schema match RokBot prebuilt image 
 });
 
 test('real docker compose validates docker-compose.images.yml and resolves defaults', { skip: !hasDockerCompose() }, () => {
+  // .env.images.example ships with empty image references, so resolution needs a filled-in .env.
+  const envDir = mkdtempSync(join(tmpdir(), 'rokbot-images-env-'));
+  const filledEnv = join(envDir, '.env');
+  writeFileSync(filledEnv, [
+    readFileSync(envExamplePath, 'utf8').replace(/^ROKBOT_HOST_IMAGE=$/m, 'ROKBOT_HOST_IMAGE=mirror.example.com/rokbot/host:1')
+      .replace(/^ROKBOT_BOX_IMAGE=$/m, 'ROKBOT_BOX_IMAGE=mirror.example.com/rokbot/box:1'),
+  ].join(''));
+  try {
   const quietRes = spawnSync(
     'docker',
-    ['compose', '--env-file', envExamplePath, '-f', composePath, 'config', '--quiet'],
+    ['compose', '--env-file', filledEnv, '-f', composePath, 'config', '--quiet'],
     {
       encoding: 'utf8',
       env: { ...process.env, COMPOSE_PROJECT_NAME: ISOLATED_PROJECT },
@@ -163,9 +178,18 @@ test('real docker compose validates docker-compose.images.yml and resolves defau
   );
   assert.equal(quietRes.status, 0, quietRes.stdout + quietRes.stderr);
 
+  // An empty reference is a hard error, not a silent fallback to an image the repository never published.
+  const unresolved = spawnSync(
+    'docker',
+    ['compose', '--env-file', envExamplePath, '-f', composePath, 'config', '--quiet'],
+    { encoding: 'utf8', env: { ...process.env, COMPOSE_PROJECT_NAME: ISOLATED_PROJECT }, timeout: 15_000 },
+  );
+  assert.notEqual(unresolved.status, 0, 'empty ROKBOT_HOST_IMAGE / ROKBOT_BOX_IMAGE must fail compose config');
+  assert.match(unresolved.stderr + unresolved.stdout, /ROKBOT_(HOST|BOX)_IMAGE/);
+
   const resolvedRes = spawnSync(
     'docker',
-    ['compose', '--env-file', '/dev/null', '-f', composePath, 'config'],
+    ['compose', '--env-file', filledEnv, '-f', composePath, 'config'],
     {
       encoding: 'utf8',
       env: { ...process.env, COMPOSE_PROJECT_NAME: ISOLATED_PROJECT },
@@ -174,13 +198,16 @@ test('real docker compose validates docker-compose.images.yml and resolves defau
   );
   assert.equal(resolvedRes.status, 0, resolvedRes.stdout + resolvedRes.stderr);
   const out = resolvedRes.stdout;
-  assert.ok(out.includes('ghcr.io/hongfaqiu/rokbot/host:latest'));
-  assert.ok(out.includes('ghcr.io/hongfaqiu/rokbot/box:2bb5e41'));
+  assert.ok(out.includes('mirror.example.com/rokbot/host:1'));
+  assert.ok(out.includes('mirror.example.com/rokbot/box:1'));
   assert.ok(out.includes('published: "18080"'));
   assert.ok(out.includes('target: 8000'));
   assert.ok(out.includes('ROKBOT_ALLOW_DEVICE_MODEL_CONFIG: "1"'));
   assert.ok(out.includes('ROKBOT_UPDATE_DIR: /data/updates'));
   assert.ok(out.includes('timeout: 15s'));
+  } finally {
+    rmSync(envDir, { recursive: true, force: true });
+  }
 });
 
 test('install-images.sh CLI flags, download scheme validation, and --offline guard', { skip: process.platform === 'win32' }, async t => {
@@ -230,7 +257,18 @@ test('install-images.sh --local --prepare-only and file:// download create 0600 
   await mkdir(fakeBin, { recursive: true });
   await createFakeDocker(fakeBin);
 
-  // 1. --local --prepare-only from an empty temp dir resolves templates beside install-images.sh.
+  // 0. The shipped template alone is not enough: empty image references stop the run.
+  const withoutImages = spawnSync(BASH_BIN, [installScriptPath, '--local', '--prepare-only'], {
+    cwd: workDirLocal,
+    encoding: 'utf8',
+    env: { PATH: `${fakeBin}:${process.env.PATH || '/usr/bin:/bin'}`, HOME: workDirLocal },
+  });
+  assert.equal(withoutImages.status, 1, withoutImages.stdout + withoutImages.stderr);
+  assert.match(withoutImages.stderr, /ROKBOT_HOST_IMAGE/);
+  assert.match(withoutImages.stderr, /this repository publishes no images/);
+
+  // 1. --local --prepare-only with the image references filled in resolves templates beside install-images.sh.
+  await writeFile(join(workDirLocal, '.env'), IMAGE_ENV, { mode: 0o600 });
   const localRes = spawnSync(BASH_BIN, [installScriptPath, '--local', '--prepare-only'], {
     cwd: workDirLocal,
     encoding: 'utf8',
@@ -262,6 +300,7 @@ test('install-images.sh --local --prepare-only and file:// download create 0600 
   await copyFile(installScriptPath, standaloneScript);
   await chmod(standaloneScript, 0o755);
 
+  await writeFile(join(workDirFile, '.env'), IMAGE_ENV, { mode: 0o600 });
   const fileRes = spawnSync(BASH_BIN, [standaloneScript, '--prepare-only'], {
     cwd: workDirFile,
     encoding: 'utf8',
@@ -298,6 +337,7 @@ test('install-images.sh is idempotent on re-run, allows blank CLI placeholders, 
   await createFakeDocker(fakeBin);
   const env = { PATH: `${fakeBin}:${process.env.PATH || '/usr/bin:/bin'}`, HOME: workDir };
 
+  await writeFile(join(workDir, '.env'), IMAGE_ENV, { mode: 0o600 });
   const first = spawnSync(BASH_BIN, [installScriptPath, '--local', '--prepare-only'], {
     cwd: workDir,
     encoding: 'utf8',
@@ -386,6 +426,8 @@ esac
 
   const proxyEnvContent = [
     'ROKBOT_BOX_TOKEN=local',
+    'ROKBOT_HOST_IMAGE=mirror.example.com/rokbot/host:1',
+    'ROKBOT_BOX_IMAGE=mirror.example.com/rokbot/box:1',
     "HTTPS_PROXY='http://user:p#ss@proxy.local:8080' # trailing comment",
     'HTTP_PROXY="http://a\\"b\\\\c#d@127.0.0.1:7890"',
     'NO_PROXY=localhost,127.0.0.1 # local only',
@@ -439,6 +481,7 @@ esac
   await chmod(join(offlineDir, 'install-images.sh'), 0o755);
   await copyFile(composePath, join(offlineDir, 'docker-compose.images.yml'));
   await copyFile(envExamplePath, join(offlineDir, '.env.images.example'));
+  await writeFile(join(offlineDir, '.env'), IMAGE_ENV, { mode: 0o600 });
   await writeFile(join(offlineDir, 'docker-compose.override.yml'), 'services:\n  host:\n    environment:\n      TZ: UTC\n');
 
   const offlineUp = spawnSync(BASH_BIN, [join(offlineDir, 'install-images.sh'), '--offline'], {
@@ -500,6 +543,8 @@ esac
   await copyFile(installScriptPath, spacedScript);
   await chmod(spacedScript, 0o755);
   const spacedEnvBefore = [
+    'ROKBOT_HOST_IMAGE=mirror.example.com/rokbot/host:1',
+    'ROKBOT_BOX_IMAGE=mirror.example.com/rokbot/box:1',
     'ROKBOT_BOX_TOKEN = customtoken',
     'ROKBOT_PUBLIC_PORT = 19090',
     'HTTP_PROXY = http://spaced:8080',
@@ -538,7 +583,7 @@ esac
   await mkdir(repairBin, { recursive: true });
   await createFakeDocker(repairBin);
   const repairEnvPath = join(repairDir, '.env');
-  await writeFile(repairEnvPath, 'ROKBOT_BOX_TOKEN="   "\n', { mode: 0o644 });
+  await writeFile(repairEnvPath, `${IMAGE_ENV}ROKBOT_BOX_TOKEN="   "\n`, { mode: 0o644 });
   await chmod(repairEnvPath, 0o644);
 
   const repairRes = spawnSync(BASH_BIN, [installScriptPath, '--local', '--prepare-only'], {
@@ -568,7 +613,7 @@ esac
   await chmod(join(ipv6Dir, 'install-images.sh'), 0o755);
   await copyFile(composePath, join(ipv6Dir, 'docker-compose.images.yml'));
   await copyFile(envExamplePath, join(ipv6Dir, '.env.images.example'));
-  await writeFile(join(ipv6Dir, '.env'), 'ROKBOT_LISTEN_ADDRESS=::1\nROKBOT_PUBLIC_PORT=18080\nROKBOT_BOX_TOKEN=local\n', { mode: 0o600 });
+  await writeFile(join(ipv6Dir, '.env'), `${IMAGE_ENV}ROKBOT_LISTEN_ADDRESS=::1\nROKBOT_PUBLIC_PORT=18080\nROKBOT_BOX_TOKEN=local\n`, { mode: 0o600 });
 
   const ipv6Res = spawnSync(BASH_BIN, [join(ipv6Dir, 'install-images.sh'), '--offline'], {
     cwd: ipv6Dir,

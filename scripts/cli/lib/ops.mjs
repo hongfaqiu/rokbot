@@ -38,7 +38,7 @@ export async function upCommand(argv) {
     const images = configuredImages(home);
     const local = Object.values(images).every(ref => ref && imageExists(ref));
     const args = [path.join(RELEASE_DIR, 'install-images.sh'), '--local', ...(local && !values.pull ? ['--pull-never'] : [])];
-    if (!local) out('本机缺少镜像，先拉取（私有镜像需先 docker login ghcr.io）…');
+    if (!local) out('本机缺少镜像，先按 .env 里的地址拉取（需要访问权限的镜像仓库先登录）…');
     return runChecked('bash', args, { cwd: home, input: '' }, '启动');
   }
   const host = serviceContainer(state.project, 'host');

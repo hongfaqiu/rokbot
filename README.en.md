@@ -216,7 +216,7 @@ Patching (including `rokbot pack`) needs the original official installer, which 
 
 | Area | Official app | ProkBot | prokbot-plus | RokBot |
 | --- | --- | --- | --- | --- |
-| Hosting & data | Official cloud | Self-hosted Docker | Self-hosted, with ARM64 and backup/restore | Self-hosted with source build or prebuilt images |
+| Hosting & data | Official cloud | Self-hosted Docker | Self-hosted, with ARM64 and backup/restore | Self-hosted with source build or your own images |
 | Model routing | Official models only | Bring your own model | Per-Bot routes and fallbacks | 6 scenario routes, up to 8 fallbacks each |
 | Clients | Official apps | macOS, iOS | Adds Windows and web | Six platforms, adds Linux and native Android |
 | Chat & Bots | Official cloud features | Core chat and cloud desktop | App catalog, webhooks, usage stats | Input suggestions and completion, local canvas, usage reports, self-managing Bots, native group creation |

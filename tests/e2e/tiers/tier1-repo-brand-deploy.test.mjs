@@ -410,7 +410,7 @@ function buildCompliantComposeYaml() {
     'name: rokbot',
     'services:',
     '  host:',
-    '    image: ${ROKBOT_HOST_IMAGE:-ghcr.io/hongfaqiu/rokbot/host:latest}',
+    '    image: ${ROKBOT_HOST_IMAGE:?set ROKBOT_HOST_IMAGE in .env}',
     '    ports:',
     '      - "${ROKBOT_LISTEN_ADDRESS:-127.0.0.1}:${ROKBOT_PUBLIC_PORT:-18080}:8000"',
     '    environment:',
@@ -425,7 +425,7 @@ function buildCompliantComposeYaml() {
     '      interval: 15s',
     '      timeout: 15s',
     '  box:',
-    '    image: ${ROKBOT_BOX_IMAGE:-ghcr.io/hongfaqiu/rokbot/box:2bb5e41}',
+    '    image: ${ROKBOT_BOX_IMAGE:?set ROKBOT_BOX_IMAGE in .env}',
     '    platform: linux/amd64',
     '',
   ].join('\n');
@@ -435,8 +435,8 @@ function buildCompliantEnvExample({ includeEmptySecret = false } = {}) {
   const lines = [
     'ROKBOT_LISTEN_ADDRESS=127.0.0.1',
     'ROKBOT_PUBLIC_PORT=18080',
-    'ROKBOT_HOST_IMAGE=ghcr.io/hongfaqiu/rokbot/host:latest',
-    'ROKBOT_BOX_IMAGE=ghcr.io/hongfaqiu/rokbot/box:2bb5e41',
+    'ROKBOT_HOST_IMAGE=mirror.example.com/rokbot/host:1',
+    'ROKBOT_BOX_IMAGE=mirror.example.com/rokbot/box:1',
     includeEmptySecret ? 'ROKBOT_BOX_TOKEN=' : 'ROKBOT_BOX_TOKEN=local',
     'ROKBOT_ALLOW_DEVICE_MODEL_CONFIG=1',
     'ROKBOT_UPDATE_DIR=/data/updates',
@@ -1033,8 +1033,8 @@ export function registerTests(test, ctx) {
   test('T1-F03-01', 'Clean Category-A rokbot identifiers and operational hongfaqiu/rokbot URLs pass', async () => {
     const cleanSample = [
       'ROKBOT_PORT=8000',
-      'ROKBOT_HOST_IMAGE=ghcr.io/hongfaqiu/rokbot/host:latest',
-      'ROKBOT_BOX_IMAGE=ghcr.io/hongfaqiu/rokbot/box:2bb5e41',
+      'ROKBOT_HOST_IMAGE=mirror.example.com/rokbot/host:1',
+      'ROKBOT_BOX_IMAGE=mirror.example.com/rokbot/box:1',
       'const hdr = "x-rokbot-csrf";',
       'const cookies = ["rokbot_admin", "rokbot_web", "rokbot_vnc_0"];',
       'const ids = ["dev.rokbot.nativeapp", "dev.rokbot.local", "rokbot-local://open"];',

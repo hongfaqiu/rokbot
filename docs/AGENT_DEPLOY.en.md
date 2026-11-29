@@ -38,7 +38,7 @@ docker ps -a --format 'table {{.Names}}\t{{.Image}}\t{{.Status}}\t{{.Ports}}'
 | Port availability | Verify `18080` (or chosen `ROKBOT_PUBLIC_PORT`) is free | Change `ROKBOT_PUBLIC_PORT` in `.env` if taken |
 
 Confirm these 4 items once with the user (unless already answered in context):
-1. **Deploy path**: Source mode (build the images locally from source) by default; prebuilt images are optional and require requesting access from the author. Use source mode unless the user explicitly has image access.
+1. **Deploy path**: Source mode (build the images locally from source) by default. Image mode is only for users who already have both the Host and box images (this repository publishes none); otherwise use source mode.
 2. **Exposure**: Loopback only (`127.0.0.1`), LAN (`0.0.0.0`), or public HTTPS origin (`ROKBOT_PUBLIC_URL`, required for iOS OTA)?
 3. **Proxy**: Can the build reach the official public sources of the original files (`HTTP_PROXY` / `HTTPS_PROXY`)? Never ask the user for registry logins.
 4. **Clients**: Which platforms need patching or update publishing (Android / iOS / macOS / Windows / Web)?
@@ -64,9 +64,9 @@ python3 deploy.py setup-key < /dev/null
 
 Options (`--listen`, `--public-url`, `--web-port`, `--home`, `--project`, `--host-only`) and use cases are in [docs/AI-INSTALL.en.md](AI-INSTALL.en.md). `npx rokbot init --mode source` also clones and configures in one step; under `src/` only `python3 host/deploy.py doctor` works, while `init` and `up` run from `host/`.
 
-#### A1. Optional: Prebuilt Images (Access Must Be Requested From the Author)
+#### A1. Optional: Image Mode With Existing Images
 
-Use image mode only when the user explicitly has prebuilt-image access; the exact references come with the access (never guess or invent image addresses). The flow still clones the repository and uses `--local` to copy the Compose and `.env` templates:
+This repository publishes no container images: `ROKBOT_HOST_IMAGE` / `ROKBOT_BOX_IMAGE` are empty in `docker-compose.images.yml` and `.env.images.example`, and `install-images.sh` stops with an error while either is empty. Use image mode only when the user already has both images (built with `build-docker.py`, loaded with `docker load`, or supplied by someone else); the references must come from the user, never guessed or invented. The flow clones the repository, copies the Compose and `.env` templates with `--local`, and then fills in both references:
 
 ```bash
 mkdir -p "$HOME/rokbot" && cd "$HOME/rokbot"
@@ -81,8 +81,8 @@ Review and edit `.env` (created with mode `0600`). Key variables:
 | `ROKBOT_LISTEN_ADDRESS` | `127.0.0.1` | Host bind interface; set `0.0.0.0` for LAN or reverse proxy |
 | `ROKBOT_PUBLIC_PORT` | `18080` | Published port mapped to container port `8000` |
 | `ROKBOT_PUBLIC_URL` | empty | Public HTTPS origin (e.g. `https://bot.example.com`), required for iOS `itms-services` |
-| `ROKBOT_HOST_IMAGE` | the Host image supplied by the author in image mode | Multi-arch Host image (`amd64` + `arm64`); image mode only, not needed in source mode |
-| `ROKBOT_BOX_IMAGE` | the box image supplied by the author in image mode | Execution sandbox image (`linux/amd64`); image mode only, not needed in source mode |
+| `ROKBOT_HOST_IMAGE` | empty (required) | Multi-arch Host image (`amd64` + `arm64`); image mode only, not needed in source mode |
+| `ROKBOT_BOX_IMAGE` | empty (required) | Execution sandbox image (`linux/amd64`); image mode only, not needed in source mode |
 | `ROKBOT_BOX_TOKEN` | `local` | Keep `local` for bundled box; use a strong random token for split execution nodes |
 | `ROKBOT_ALLOW_DEVICE_MODEL_CONFIG` | `1` | `1` enables in-app model configuration (`/local/model*`) for authorized clients |
 | `ROKBOT_UPDATE_DIR` | `/data/updates` | Persistent storage for 4-platform update packages and manifests |

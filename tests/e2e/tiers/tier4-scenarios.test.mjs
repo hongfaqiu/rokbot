@@ -18,7 +18,7 @@ const SYNTHETIC_COMPOSE_YML = [
   'name: rokbot',
   'services:',
   '  host:',
-  '    image: ${ROKBOT_HOST_IMAGE:-ghcr.io/hongfaqiu/rokbot/host:latest}',
+  '    image: ${ROKBOT_HOST_IMAGE:?set ROKBOT_HOST_IMAGE in .env}',
   '    ports:',
   '      - "${ROKBOT_LISTEN_ADDRESS:-127.0.0.1}:${ROKBOT_PUBLIC_PORT:-18080}:8000"',
   '    environment:',
@@ -30,14 +30,14 @@ const SYNTHETIC_COMPOSE_YML = [
   '      timeout: 10s',
   '      retries: 3',
   '  box:',
-  '    image: ${ROKBOT_BOX_IMAGE:-ghcr.io/hongfaqiu/rokbot/box:2bb5e41}',
+  '    image: ${ROKBOT_BOX_IMAGE:?set ROKBOT_BOX_IMAGE in .env}',
 ].join('\n');
 
 const SYNTHETIC_ENV_EXAMPLE = [
   'ROKBOT_LISTEN_ADDRESS=127.0.0.1',
   'ROKBOT_PUBLIC_PORT=18080',
-  'ROKBOT_HOST_IMAGE=ghcr.io/hongfaqiu/rokbot/host:latest',
-  'ROKBOT_BOX_IMAGE=ghcr.io/hongfaqiu/rokbot/box:2bb5e41',
+  'ROKBOT_HOST_IMAGE=mirror.example.com/rokbot/host:1',
+  'ROKBOT_BOX_IMAGE=mirror.example.com/rokbot/box:1',
   'ROKBOT_BOX_TOKEN=local',
   'ROKBOT_ALLOW_DEVICE_MODEL_CONFIG=1',
   'ROKBOT_UPDATE_DIR=/data/updates',

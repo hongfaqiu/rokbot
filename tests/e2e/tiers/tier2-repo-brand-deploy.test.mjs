@@ -272,7 +272,7 @@ const VALID_COMPOSE_YML = [
   'name: rokbot',
   'services:',
   '  host:',
-  '    image: ${ROKBOT_HOST_IMAGE:-ghcr.io/hongfaqiu/rokbot/host:latest}',
+  '    image: ${ROKBOT_HOST_IMAGE:?set ROKBOT_HOST_IMAGE in .env}',
   '    ports:',
   '      - "127.0.0.1:${ROKBOT_PUBLIC_PORT:-18080}:8000"',
   '    environment:',
@@ -281,15 +281,15 @@ const VALID_COMPOSE_YML = [
   '    healthcheck:',
   '      test: ["CMD", "/exec-daemon/node", "deploy/healthcheck.mjs"]',
   '  box:',
-  '    image: ${ROKBOT_BOX_IMAGE:-ghcr.io/hongfaqiu/rokbot/box:2bb5e41}',
+  '    image: ${ROKBOT_BOX_IMAGE:?set ROKBOT_BOX_IMAGE in .env}',
   '',
 ].join('\n');
 
 const VALID_ENV_EXAMPLE = [
   'ROKBOT_LISTEN_ADDRESS=127.0.0.1',
   'ROKBOT_PUBLIC_PORT=18080',
-  'ROKBOT_HOST_IMAGE=ghcr.io/hongfaqiu/rokbot/host:latest',
-  'ROKBOT_BOX_IMAGE=ghcr.io/hongfaqiu/rokbot/box:2bb5e41',
+  'ROKBOT_HOST_IMAGE=mirror.example.com/rokbot/host:1',
+  'ROKBOT_BOX_IMAGE=mirror.example.com/rokbot/box:1',
   'ROKBOT_BOX_TOKEN=local',
   '',
 ].join('\n');
@@ -941,15 +941,15 @@ export function registerTests(test, ctx) {
     ctx.assert.match(emptyTokRes.stderr, /set every required secret in \.env/i);
   });
 
-  test('T2-F07-05', 'validateImageComposeBundle rejects wrong name, wrong GHCR owner, missing :8000, missing healthcheck & leaked secret', async () => {
+  test('T2-F07-05', 'validateImageComposeBundle rejects wrong name, unpublished image default, missing :8000, missing healthcheck & leaked secret', async () => {
     const cases = [
       {
         text: VALID_COMPOSE_YML.replace('name: rokbot', 'name: grokbot'),
         match: /name: rokbot/,
       },
       {
-        text: VALID_COMPOSE_YML.replace('ghcr.io/hongfaqiu/rokbot/host', 'ghcr.io/other/host'),
-        match: /ghcr\.io\/hongfaqiu\/rokbot/,
+        text: VALID_COMPOSE_YML.replace('${ROKBOT_HOST_IMAGE:?set ROKBOT_HOST_IMAGE in .env}', 'ghcr.io/other/host:latest'),
+        match: /unpublished image default/,
       },
       {
         text: VALID_COMPOSE_YML.replace(':8000', ':9000'),
