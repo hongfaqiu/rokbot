@@ -29,7 +29,7 @@ python3 deploy.py setup-key  # 读取一次性初始化密钥
 3. 如果 Compose 支持，等待健康检查通过；
 4. 打印管理页和网页版的地址。
 
-**ARM 机器**：Host 镜像支持 `linux/arm64`，但执行桌面 `box` 基于上游 Cursor 官方镜像（`public.ecr.aws/k0i0n2g5/cursorenvironments/universal`），只有 amd64。ARM64 Linux 需注册 `qemu-user-static binfmt-support` 并 `sudo update-binfmts --enable qemu-x86_64`，Apple Silicon 需启用 Rosetta；`doctor` 的 `desktop` 显示 `emulated-amd64` 才算就绪（实验，速度取决于任务）。要更稳就分开部署：ARM 机用 `--host-only` 只跑 Host，执行桌面放到另一台 amd64 Linux，见 [`host/README.md`](../host/README.md) 的「分开部署执行电脑」。README 的「快速开始」和 [AI 助手部署手册](AI-INSTALL.md)、[常见问题](faq.md) 有同样说明。
+**ARM 机器**：Host 镜像支持 `linux/arm64`，但执行桌面 `box` 基于上游 Cursor 官方镜像（`public.ecr.aws/k0i0n2g5/cursorenvironments/universal`），只有 amd64。ARM64 Linux 需注册 `qemu-user-static binfmt-support` 并 `sudo update-binfmts --enable qemu-x86_64`，Apple Silicon 需启用 Rosetta；`doctor` 的 `desktop` 显示 `emulated-amd64` 才算就绪（实验，速度取决于任务）。要更稳就分开部署：ARM 机用 `--host-only`（`doctor` 也加）只跑 Host，执行桌面放到另一台 amd64 Linux，见 [`host/README.md`](../host/README.md) 的「分开部署执行电脑」。README 的「快速开始」和 [AI 助手部署手册](AI-INSTALL.md)、[常见问题](faq.md) 有同样说明。
 
 > [!TIP]
 > - **交给 AI 部署**：把 [`docs/AGENT_DEPLOY.md`](AGENT_DEPLOY.md) 发给 Claude Code、Cursor、Codex 等 AI 编程助手，它会按手册完成环境检查、部署和验收。

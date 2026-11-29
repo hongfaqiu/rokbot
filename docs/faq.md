@@ -14,7 +14,7 @@
 
 **ARM 服务器能部署吗？**
 
-能。Host 镜像支持 `linux/arm64`；执行桌面 `box` 只有 `linux/amd64` 镜像，需要在宿主机开启 binfmt/QEMU，Apple Silicon 上可以用 Rosetta。
+能。源码模式下 Host 可以直接在 `linux/arm64` 上构建和运行；执行桌面 `box` 基于上游 Cursor 官方镜像，只有 `linux/amd64`，需要在宿主机开启 binfmt/QEMU，Apple Silicon 上可以用 Rosetta。想更稳就把执行桌面放到另一台 amd64 Linux，用 `--host-only` 只在本机跑 Host。
 
 **为什么仓库里没有客户端安装包？**
 
