@@ -8,7 +8,7 @@
 import { readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { locate, parseSource, statementContaining } from '../locator.mjs';
+import { locate, parseSource } from '../locator.mjs';
 import { runtimeRecipe } from '../recipe.mjs';
 
 const here = dirname(fileURLToPath(import.meta.url));
