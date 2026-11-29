@@ -5,7 +5,7 @@ Regenerates the runtime recipes in `host/recipes/host/` against the pinned Host 
 
 ```sh
 cd host/recipes/generator && npm install
-node --max-old-space-size=8192 pipelines/host-library.mjs --source-root /tmp/seed-7891cb0/original --out out
+node --max-old-space-size=8192 pipelines/host-library.mjs --source-root /tmp/seed-7891cb0/original --out /tmp/gen-out
 ```
 
 ## Shape
@@ -35,9 +35,11 @@ implementations and must agree byte for byte before a recipe is written; the pro
 
 ## State (2026-11-29)
 
-`host-library.cjs` goes through plans A, B and C and `bytepatch.py apply` reproduces it byte for byte
-(target 39,758,501 bytes, 4,351 edits, 4,339 `/* @__PURE__ */` neutralised). **Its load card is still
-open**: the produced file parses (Babel) and loads only with `--stack-size=4000` / elsewhere, a plain
-`require` raises `ReferenceError: rokbotOptionalRequire is not defined`, and the parser's error cascade
-was not traced to its cause. See the PR notes. The other ~264 recipes are untouched (2bb5e41 append
-recipes); `sand-eval-runner.cjs` and `agent-store-worker.cjs` are not regenerated yet.
+`host-library.cjs` goes through plans A, B and C, `bytepatch.py apply` reproduces it byte for byte
+and `bytepatch.py repin` rebuilds the same bytes from its plan alone (target 39,758,501 bytes, 4,351
+edits, 4,339 `/* @__PURE__ */` neutralised). **Its load card is still open**: a plain `require` of the
+produced file raises `ReferenceError: rokbotOptionalRequire is not defined` although Babel reports the
+first call at top level, and the parser's error cascade was not traced to its cause (the pipeline's
+`load` field records both the default and a `--stack-size=4000` attempt). The recipe is therefore not
+checked in. The other ~264 recipes are untouched (2bb5e41 append recipes); `sand-eval-runner.cjs` and
+`agent-store-worker.cjs` are not regenerated yet.
