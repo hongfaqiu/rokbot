@@ -10,7 +10,6 @@ Object.defineProperties(module.exports, {
   SandAgentRunner: { enumerable: true, get: () => getSandEvalLib().SandAgentRunner },
   BasePromptBuilder: { enumerable: true, get: () => getSandEvalLib().BasePromptBuilder },
   BasePromptExecutor: { enumerable: true, get: () => getSandEvalLib().BasePromptExecutor },
-  createHostRequestContext: { enumerable: true, get: () => getSandEvalLib().createHostRequestContext },
   resolveSandStreamTuning: { enumerable: true, get: () => getSandEvalLib().resolveSandStreamTuning },
   buildSubagentRevivalPrompt: { enumerable: true, get: () => getSandEvalLib().buildSubagentRevivalPrompt },
   createTurnSettle: { enumerable: true, get: () => getSandEvalLib().createTurnSettle },
