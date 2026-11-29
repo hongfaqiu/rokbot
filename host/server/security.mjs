@@ -13,9 +13,11 @@ export const equal = (a, b) =>
   typeof b === "string" &&
   timingSafeEqual(Buffer.from(hash(a), "hex"), Buffer.from(hash(b), "hex"));
 export class HttpError extends Error {
-  constructor(status, message) {
+  /** `appCode` names the copy the Android companion shows for this failure (see app-error.mjs). */
+  constructor(status, message, { appCode } = {}) {
     super(message);
     this.status = status;
+    if (appCode) this.appCode = appCode;
   }
 }
 export function check(condition, status, message) {
@@ -80,9 +82,16 @@ export async function jsonBody(request, limit = 128 * 1024, { allowEmpty = false
     check(size <= limit, 413, "请求内容过大");
     chunks.push(chunk);
   }
-  if (size === 0 && allowEmpty) return {};
+  return parseJsonBody(Buffer.concat(chunks), { allowEmpty });
+}
+
+/**
+ * The JSON object in a body already read (jsonBody reads the request stream first).
+ */
+export function parseJsonBody(raw, { allowEmpty = false } = {}) {
+  if (raw.length === 0 && allowEmpty) return {};
   try {
-    const value = JSON.parse(Buffer.concat(chunks).toString("utf8"));
+    const value = JSON.parse(raw.toString("utf8"));
     check(
       value && typeof value === "object" && !Array.isArray(value),
       400,

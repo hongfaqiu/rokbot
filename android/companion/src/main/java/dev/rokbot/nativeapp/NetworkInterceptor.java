@@ -25,6 +25,8 @@ public class NetworkInterceptor implements Interceptor {
     private static final int MAX_VOICE_REQ_BYTES = 16384;
     private static final long MAX_APP_INTENT_BYTES = 4L * 1024L * 1024L;
     private static final long MAX_SHARING_BYTES = 8192L;
+    /** Account avatar: a PNG the client rendered (data URL, ~4/3 of the bytes) for user-profile.json. */
+    private static final long MAX_PROFILE_PHOTO_BYTES = 3L * 1024L * 1024L;
 
     private final Context mContext;
 
@@ -113,9 +115,10 @@ public class NetworkInterceptor implements Interceptor {
                     && GatewayEndpointRouter.AVATAR_IMAGE_RPC.equals(path);
             boolean isAppIntent = "POST".equals(httpMethod) && getAppIntentMethod(path) != null;
             boolean isDashboard = "POST".equals(httpMethod) && getDashboardMethod(path) != null;
+            boolean isUserProfile = GatewayEndpointRouter.rewriteUserProfilePath(path) != null;
 
             String token = Storage.getToken(mContext);
-            if ((isVoiceMint || isTranscribe || isTextToSpeech || isAvatarImage || isAppIntent || isDashboard) && (token == null || token.isEmpty())) {
+            if ((isVoiceMint || isTranscribe || isTextToSpeech || isAvatarImage || isAppIntent || isDashboard || isUserProfile) && (token == null || token.isEmpty())) {
                 return jsonErrorResponse(request, 401, Localize.t(mContext, "未连接 Host。", "Not connected"));
             }
             // Auto-review switch preference reads: a paired Host has no team or cloud-agent settings.
@@ -134,7 +137,8 @@ public class NetworkInterceptor implements Interceptor {
             if (gatewayUrl != null && !gatewayUrl.isEmpty()) {
                 HttpUrl base = HttpUrl.parse(gatewayUrl);
                 if (base != null) {
-                    String rewrittenPath = rewriteRpcPath(path);
+                    String rewrittenPath = GatewayEndpointRouter.rewriteUserProfilePath(path);
+                    if (rewrittenPath == null) rewrittenPath = rewriteRpcPath(path);
 
                     Request.Builder newReq = request.newBuilder();
                     if (isTranscribe) {
@@ -221,6 +225,23 @@ public class NetworkInterceptor implements Interceptor {
                         newReq.method("POST", createJsonRequestBody(input.toString()));
                         newReq.removeHeader("Content-Length");
                         newReq.header("Content-Type", "application/json");
+                    } else if (isUserProfile) {
+                        if (GatewayEndpointRouter.USER_PROFILE_RPC.equals(path)) {
+                            // Reading the profile: no request body, the Host's JSON comes back.
+                            newReq.method("GET", null);
+                            newReq.removeHeader("Content-Length");
+                            newReq.header("Content-Type", "application/json");
+                        } else {
+                            // Done on the avatar page: the selfie the panel just rendered, or "" to clear it.
+                            byte[] photoBody = GatewayEndpointRouter.userProfilePhotoBody(
+                                    readRequestBodyBytes(request.body(), MAX_PROFILE_PHOTO_BYTES));
+                            if (photoBody == null) {
+                                return jsonErrorResponse(request, 400, Localize.t(mContext, "头像需要图片数据，或留空清除头像。", "The avatar needs image data, or an empty value to clear it."));
+                            }
+                            newReq.method("POST", createJsonRequestBody(new String(photoBody, StandardCharsets.UTF_8)));
+                            newReq.removeHeader("Content-Length");
+                            newReq.header("Content-Type", "application/json");
+                        }
                     } else if (observedRaw != null && request.body() != null) {
                         MediaType origType = request.body().contentType();
                         newReq.method(httpMethod, RequestBody.create(
@@ -290,7 +311,7 @@ public class NetworkInterceptor implements Interceptor {
                     return response;
                 }
             }
-            if (isVoiceMint || isTranscribe || isTextToSpeech || isAvatarImage || isAppIntent || isDashboard) {
+            if (isVoiceMint || isTranscribe || isTextToSpeech || isAvatarImage || isAppIntent || isDashboard || isUserProfile) {
                 return jsonErrorResponse(request, 401, Localize.t(mContext, "未连接 Host。", "Not connected"));
             }
         }

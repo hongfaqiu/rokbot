@@ -20,6 +20,8 @@ public final class R8OkHttpInterceptor127 implements Xl.w {
     private static final int MAX_VOICE_REQ_BYTES = 16384;
     private static final long MAX_APP_INTENT_BYTES = 4L * 1024L * 1024L;
     private static final long MAX_SHARING_BYTES = 8192L;
+    /** Account avatar: a PNG the client rendered (data URL, ~4/3 of the bytes) for user-profile.json. */
+    private static final long MAX_PROFILE_PHOTO_BYTES = 3L * 1024L * 1024L;
 
     private final Context mContext;
 
@@ -77,9 +79,10 @@ public final class R8OkHttpInterceptor127 implements Xl.w {
                     && GatewayEndpointRouter.getAppIntentMethod(path) != null;
             boolean isDashboard = "POST".equals(httpMethod)
                     && GatewayEndpointRouter.getDashboardMethod(path) != null;
+            boolean isUserProfile = GatewayEndpointRouter.rewriteUserProfilePath(path) != null;
 
             String token = Storage.getToken(mContext);
-            if ((isVoiceMint || isTranscribe || isTextToSpeech || isAvatarImage || isAppIntent || isDashboard) && (token == null || token.isEmpty())) {
+            if ((isVoiceMint || isTranscribe || isTextToSpeech || isAvatarImage || isAppIntent || isDashboard || isUserProfile) && (token == null || token.isEmpty())) {
                 return jsonErrorResponse(request, 401, Localize.t(mContext, "未连接 Host。", "Not connected"));
             }
             // Auto-review switch preference reads: a paired Host has no team or cloud-agent settings.
@@ -96,7 +99,8 @@ public final class R8OkHttpInterceptor127 implements Xl.w {
             }
 
             if (gatewayUrl != null && !gatewayUrl.isEmpty()) {
-                String rewrittenPath = GatewayEndpointRouter.rewriteRpcPath(path);
+                String rewrittenPath = GatewayEndpointRouter.rewriteUserProfilePath(path);
+                if (rewrittenPath == null) rewrittenPath = GatewayEndpointRouter.rewriteRpcPath(path);
                 String trimmedBase = gatewayUrl.endsWith("/") ? gatewayUrl.substring(0, gatewayUrl.length() - 1) : gatewayUrl;
                 String rawQuery = extractRawQuery(url != null ? url.toString() : "");
                 String targetUrl = trimmedBase + rewrittenPath + rawQuery;
@@ -176,6 +180,21 @@ public final class R8OkHttpInterceptor127 implements Xl.w {
                     if (input == null) input = new JSONObject();
                     newReq.g("POST", createJsonRequestBody(input.toString()));
                     newReq.e("Content-Type", "application/json");
+                } else if (isUserProfile) {
+                    if (GatewayEndpointRouter.USER_PROFILE_RPC.equals(path)) {
+                        // Reading the profile: no request body, the Host's JSON comes back.
+                        newReq.g("GET", null);
+                        newReq.e("Content-Type", "application/json");
+                    } else {
+                        // Done on the avatar page: the selfie the panel just rendered, or "" to clear it.
+                        byte[] photoBody = GatewayEndpointRouter.userProfilePhotoBody(
+                                readRequestBodyBytes(request.a(), MAX_PROFILE_PHOTO_BYTES));
+                        if (photoBody == null) {
+                            return jsonErrorResponse(request, 400, Localize.t(mContext, "头像需要图片数据，或留空清除头像。", "The avatar needs image data, or an empty value to clear it."));
+                        }
+                        newReq.g("POST", createJsonRequestBody(new String(photoBody, StandardCharsets.UTF_8)));
+                        newReq.e("Content-Type", "application/json");
+                    }
                 } else if (observedRaw != null && request.a() != null) {
                     Xl.E origBody = request.a();
                     Xl.y mt = origBody.b() != null
@@ -235,7 +254,7 @@ public final class R8OkHttpInterceptor127 implements Xl.w {
                 }
                 return resp;
             }
-            if (isVoiceMint || isTranscribe || isTextToSpeech || isAvatarImage || isAppIntent || isDashboard) {
+            if (isVoiceMint || isTranscribe || isTextToSpeech || isAvatarImage || isAppIntent || isDashboard || isUserProfile) {
                 return jsonErrorResponse(request, 401, Localize.t(mContext, "未连接 Host。", "Not connected"));
             }
         }

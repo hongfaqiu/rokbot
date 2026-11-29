@@ -356,6 +356,38 @@ public final class GatewayEndpointRouter {
         }
     }
 
+    /**
+     * Account avatar RPCs (Hermes: getGrokBotUserProfile / setGrokBotUserProfileSelfie, the avatar
+     * page's Done). The Host answers them with its profile and user-profile.json, so the app's avatar
+     * is one record with the web/desktop profile. Until this mapping they 404'd: the avatar page's
+     * selfie state stayed "unreadable" and Done closed without saving anything, without a word.
+     */
+    public static final String USER_PROFILE_RPC = "/aiserver.v1.GrokBotService/GetGrokBotUserProfile";
+    public static final String USER_PROFILE_PHOTO_RPC = "/aiserver.v1.GrokBotService/SetGrokBotUserProfilePhoto";
+    /** The only photo kind the Host profile stores (GROK_BOT_USER_PROFILE_PHOTO_KIND_SELFIE). */
+    public static final String USER_PROFILE_SELFIE_KIND = "GROK_BOT_USER_PROFILE_PHOTO_KIND_SELFIE";
+
+    /** -> the Host's user-profile-photo.mjs path for this RPC, or null for any other path. */
+    public static String rewriteUserProfilePath(String path) {
+        if (USER_PROFILE_RPC.equals(path)) return "/local/profile";
+        if (USER_PROFILE_PHOTO_RPC.equals(path)) return "/local/profile/photo";
+        return null;
+    }
+
+    /**
+     * The Host body for SetGrokBotUserProfilePhoto: the RPC's { kind, imageDataUrl } as is, or null
+     * when the request carries something else (the interceptor then answers with a readable error).
+     */
+    public static byte[] userProfilePhotoBody(byte[] raw) {
+        JSONObject input = parseJsonObject(raw);
+        if (input == null || !USER_PROFILE_SELFIE_KIND.equals(input.optString("kind", ""))) return null;
+        Object value = input.opt("imageDataUrl");
+        if (!(value instanceof String)) return null;
+        String imageDataUrl = ((String) value).trim();
+        if (!imageDataUrl.isEmpty() && !imageDataUrl.startsWith("data:image/")) return null;
+        return raw;
+    }
+
     public static String rewriteRpcPath(String path) {
         if (path == null) return null;
         if ("/aiserver.v1.GrokBotService/MintSandVoiceCallSecret".equals(path)) {

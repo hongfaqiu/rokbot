@@ -2,6 +2,7 @@
 // gateway RPCs that clients forward to Host and that are not present in the
 // pinned stable sand-host bundle (d0a4baa).
 import { check } from './security.mjs';
+import { appErrorMessage } from './app-error.mjs';
 import { validateAgentId } from './library.mjs';
 import { searchAnswer } from '../runtime/search-answer.mjs';
 
@@ -176,5 +177,6 @@ export async function handleClientCompatRpc(method, input, callHost) {
     };
   }
 
-  check(false, 404, '兼容接口不存在');
+  // Web/desktop callers ignore the body; the apps show `error.error`, not a bare status.
+  check(false, 404, appErrorMessage('not-found'));
 }

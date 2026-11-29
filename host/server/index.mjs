@@ -50,6 +50,8 @@ import { PromptSettings } from './prompt-settings.mjs';
 import { internalHostClient } from './internal-host.mjs';
 import { mobileAppIntentMethods, mobileAppIntentRpc } from './mobile-app-intents.mjs';
 import { clientCompatMethods, handleClientCompatRpc } from './client-compat-api.mjs';
+import { UserProfilePhoto, PROFILE_RPC_PATHS } from './user-profile-photo.mjs';
+import { sendAppError } from './app-error.mjs';
 import { adminExtensions } from './admin-extensions.mjs';
 import { recentRouting } from '../runtime/routing-log.mjs';
 import { usageSummary, USAGE_PERIODS } from "../runtime/usage-ledger.mjs";
@@ -243,7 +245,9 @@ export async function createSelfHostServer(options = {}) {
   const audioSpeech = new AudioSpeech({ synthesis, env: options.speechEnv ?? process.env });
   const mediaSettings = await new MediaSettings(dataDir).load(), webSettings = await new WebSettings(dataDir).load();
   const mediaServices = await new MediaServices(dataDir).load(), webServices = new WebServices(dataDir);
-  const avatarImage = new AvatarImage({ media: mediaServices });
+  const avatarImage = new AvatarImage({ media: mediaServices,
+    // A Host without a default image model says so in the pane's own "rejected" style (readable reason).
+    isServiceConfigured: () => mediaServices.available('image').catch(() => true) });
   const harness = await new HarnessSettings(dataDir).load();
   const autoCompactionSettings = await new AutoCompactionSettings(dataDir).load();
   const prompts = await new PromptSettings(dataDir).load();
@@ -252,6 +256,7 @@ export async function createSelfHostServer(options = {}) {
   const network = await new TailcatNetwork(dataDir, options.tailcatOptions).load();
   const executionNode = await new ExecutionNode(dataDir, { network }).load();
   const profile = await new Profile(dataDir).load();
+  const userProfilePhoto = new UserProfilePhoto({ profile, origin: request => requestOrigin(request) });
   const connectors = await new Connectors(dataDir, {
     actorActive: actor => actor?.kind === "device" ? Boolean(auth.device(actor.id)) :
       actor?.kind === "admin" && auth.store.value.sessions.some(item => item.hash === actor.hash && item.expiresAt > Date.now()),
@@ -1054,6 +1059,14 @@ export async function createSelfHostServer(options = {}) {
       return sendJson(response, 200, await mobileAppIntentRpc(internalHostClient(hostUrl, internalToken), intentMethod,
         await jsonBody(request, intentMethod === 'UpdateGrokBotAgent' ? 4 * 1024 * 1024 : 512 * 1024, { allowEmpty: true })));
     }
+    if (PROFILE_RPC_PATHS.includes(path)) {
+      // Account avatar (avatar page Done + every screen's round avatar): these two RPCs used to 404,
+      // which made the phone drop the save without a word (see user-profile-photo.mjs).
+      const found = device(request, web);
+      limiter.check(`profile-photo:${found.id}`, 20);
+      connections.track(found.id, response);
+      return userProfilePhoto.route(request, response);
+    }
     if (localPreferenceRpcPaths.has(path)) {
       // The 1.26 mobile app checks team and cloud-agent review preferences before it shows the
       // Auto-review switch. A self-hosted Host has neither, which `{}` says (as desktop and iOS do).
@@ -1373,11 +1386,24 @@ export async function createSelfHostServer(options = {}) {
     if (["GET", "PUT"].includes(request.method) && path === "/local/profile") {
       const found = device(request, web);
       connections.track(found.id, response);
-      const value =
-        request.method === "GET"
-          ? profile.current()
-          : await profile.save(await jsonBody(request, 3 * 1024 * 1024));
+      if (request.method === "GET") return sendJson(response, 200, profile.current());
+      const input = await jsonBody(request, 3 * 1024 * 1024);
+      const before = profile.current();
+      // Bump avatarVersion only for a real avatar change: desktop/Web PUT the whole profile every
+      // time, so a version that moved anyway would invalidate every screen's avatar cache.
+      const version = input.avatarDataUrl === (before.avatarDataUrl ?? null)
+        ? undefined : (Number.isInteger(before.avatarVersion) && before.avatarVersion >= 0 ? before.avatarVersion : 0) + 1;
+      // Desktop and Web PUT the whole profile back when they edit the name, so an unchanged avatar
+      // keeps its version; only a real change makes every screen refetch.
+      const avatarVersion = version === undefined ? (before.avatarVersion ?? 0) : version;
+      const value = await profile.save(input, { extra: { avatarVersion } });
       return sendJson(response, 200, value);
+    }
+    if (request.method === "GET" && path === "/local/profile/avatar") {
+      // Image URL behind GetGrokBotUserProfile's selfie.imageUrl (the same avatar profile.current() has).
+      const found = device(request, web);
+      connections.track(found.id, response);
+      return userProfilePhoto.serveAvatar(response);
     }
     if (request.method === "GET" && path === "/local/files/content") {
       const found = device(request, web);
@@ -1520,11 +1546,19 @@ export async function createSelfHostServer(options = {}) {
   function listener(web) {
     const target = http.createServer((request, response) => {
       handle(request, response, web).catch((error) => {
+        if (!error.status)
+          console.error(`[selfhost] request failed: ${error.code ?? error.name}`);
+        if (response.headersSent) return response.destroy();
+        // A failure the phone can reach answers in its own copy (`x-rokbot-error`); other callers keep
+        // the plain { error } body they already read.
+        const language = String(request.headers?.['accept-language'] ?? '').trim();
+        if (/^en\b/i.test(language)) {
+          sendAppError(request, response, error);
+          return;
+        }
         sendJson(response, error.status ?? 500, {
           error: error.status ? error.message : "服务处理失败，请检查服务日志",
         });
-        if (!error.status)
-          console.error(`[selfhost] request failed: ${error.code ?? error.name}`);
       });
     });
     target.requestTimeout = 600_000;

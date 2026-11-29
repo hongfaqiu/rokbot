@@ -10,6 +10,7 @@ export class Profile {
       displayName: "本地工作区",
       hostName: "RokBot Host",
       avatarDataUrl: null,
+      avatarVersion: 0,
       updatedAt: null,
     });
   }
@@ -20,7 +21,7 @@ export class Profile {
   current() {
     return this.currentFrom(this.store.value);
   }
-  async save(input, { allowHostName = false } = {}) {
+  async save(input, { allowHostName = false, extra = {} } = {}) {
     check(
       typeof input.displayName === "string" &&
         !/[\p{Cc}\u2028\u2029]/u.test(input.displayName),
@@ -47,11 +48,12 @@ export class Profile {
         avatarDataUrl,
         updatedAt: new Date().toISOString(),
         ...(hostName === undefined ? {} : { hostName }),
+        ...extra,
       });
       return this.currentFrom(value);
     });
   }
-  currentFrom({ displayName, avatarDataUrl, updatedAt, hostName = "RokBot Host" }) {
-    return { displayName, avatarDataUrl, hostName, updatedAt };
+  currentFrom({ displayName, avatarDataUrl, avatarVersion = 0, updatedAt, hostName = "RokBot Host" }) {
+    return { displayName, avatarDataUrl, hostName, updatedAt, avatarVersion };
   }
 }

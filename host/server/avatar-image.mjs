@@ -1,4 +1,5 @@
 import { check, jsonBody } from './security.mjs';
+import { requestLanguage } from './app-error.mjs';
 
 // Bot avatar page, Generate tab. The mobile client asks /aiserver.v1.AiService/RunGenerateImage
 // through the same RPC transport as TextToSpeech; the native interceptors map it to
@@ -56,10 +57,15 @@ const language = header => {
 const detail = error => String(error?.message || 'Media request failed').replace(/\s*\(job [^)]*\)\s*$/, '').slice(0, 300);
 
 export class AvatarImage {
-  constructor({ media, timeoutMs = AVATAR_IMAGE_TIMEOUT_MS, log = console } = {}) {
+  /**
+   * `isServiceConfigured` (async) lets the Host say "no image model yet" as the pane's own
+   * `modelRestricted` rejection, which shows the reason, instead of a reply the pane cannot read.
+   */
+  constructor({ media, timeoutMs = AVATAR_IMAGE_TIMEOUT_MS, log = console, isServiceConfigured = null } = {}) {
     this.media = media;
     this.timeoutMs = timeoutMs;
     this.log = log;
+    this.isServiceConfigured = isServiceConfigured;
   }
 
   /** -> { reply, failure?, failureDetail? }; `reply` is the RunGenerateImageResponse JSON. Never throws. */
@@ -117,18 +123,42 @@ export class AvatarImage {
         'cache-control': 'no-store', ...(failure ? { 'x-rokbot-avatar-failure': failure } : {}) });
       return response.end(payload);
     };
+    // A request the Host cannot read at all (missing or wrong content type, too large) is a 415/413
+    // with the reason text; the 1.27 pane shows both statuses' message instead of its retry line.
+    const rejected = (status, failure, message) => {
+      if (response.destroyed) return;
+      response.writeHead(status, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store',
+        'x-rokbot-avatar-failure': failure });
+      return response.end(JSON.stringify({ error: { error: message }, failure }));
+    };
+    const language = requestLanguage(request.headers['accept-language']);
     let body;
     try {
       body = await jsonBody(request, 128 * 1024);
     } catch (error) {
       const failure = 'invalid';
       this.log.warn?.(`[avatar] generation failed (${failure}: ${detail(error)}) after ${Date.now() - started} ms`);
-      return sendReply({ error: { error: messages[language(request.headers['accept-language'])].invalid() } }, failure);
+      const text = messages[language];
+      if (error?.status === 415) return rejected(415, failure, language === 'zh' ? '请求格式不正确。' : 'The request is malformed.');
+      if (error?.status === 413) return rejected(413, failure, language === 'zh' ? '请求内容过大。' : 'The request is too large.');
+      // Malformed JSON is the pane's "no description" case (a reply it already shows verbatim).
+      return sendReply({ error: { error: text.invalid() } }, failure);
     }
     const abort = new AbortController();
     response.on('close', () => { if (!response.writableFinished) abort.abort(); });
+    const configured = this.isServiceConfigured ? await this.isServiceConfigured().catch(() => true) : true;
+    if (!configured) {
+      // The pane turns `modelRestricted` into its own notice, carrying this reason verbatim.
+      this.log.warn?.(`[avatar] generation failed (not-configured) after ${Date.now() - started} ms`);
+      return sendReply({ error: { error: messages[language]['not-configured'](), modelRestricted: true } }, 'not-configured');
+    }
     const { reply, failure, failureDetail } = await this.generate(body,
       { language: request.headers['accept-language'], signal: abort.signal });
+    if (failure && !['invalid', 'not-configured', 'provider', 'timeout'].includes(failure)) {
+      // Busy / cancelled: the pane shows these statuses' text (a generated.then can still race this).
+      this.log.warn?.(`[avatar] generation failed (${failure}${failureDetail ? `: ${failureDetail}` : ''}) after ${Date.now() - started} ms`);
+      return rejected(failure === 'busy' ? 429 : 408, failure, reply.error.error);
+    }
     // Requests used to fall through to a silent 404; leave a trace without the prompt.
     if (failure) {
       this.log.warn?.(`[avatar] generation failed (${failure}${failureDetail ? `: ${failureDetail}` : ''}) after ${Date.now() - started} ms`);
