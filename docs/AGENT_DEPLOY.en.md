@@ -94,11 +94,11 @@ Start the stack and wait for health checks:
 bash src/host/release/install-images.sh --local
 ```
 
-#### A2. Local Clone & Air-Gapped Flags
+#### A2. Using an existing clone / offline flags
 
 | Scenario | Command |
 | --- | --- |
-| Use the templates from a local clone (required for the private repository) | `bash install-images.sh --local` |
+| Use the templates from a local clone instead of downloading them | `bash install-images.sh --local` |
 | Generate and validate Compose + `.env` only | `bash install-images.sh --prepare-only` |
 | Images preloaded via `docker load`, no network allowed | `bash install-images.sh --offline` |
 | Images already present locally, skip `docker compose pull` | `bash install-images.sh --pull-never` |

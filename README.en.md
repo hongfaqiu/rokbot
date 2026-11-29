@@ -176,7 +176,7 @@ See [docs/features.en.md](docs/features.en.md) for the full feature guide, [Scre
 
 ## Quick Start
 
-<img src="docs/images/icons/rocket.svg" width="22" height="22" alt="" /> On a Linux or macOS server with Docker (including Compose v2), deploy from source: Host and the execution desktop are built on your own machine, with no prebuilt images involved:
+<img src="docs/images/icons/rocket.svg" width="22" height="22" alt="" /> On a Linux or macOS server with Docker (Engine 26.0+ and Compose v2.26+), deploy from source: Host and the execution desktop are built on your own machine, with no prebuilt images involved:
 
 ```bash
 git clone https://github.com/hongfaqiu/rokbot.git rokbot-src
@@ -187,9 +187,11 @@ python3 deploy.py up        # build and start the Host and the execution desktop
 python3 deploy.py setup-key # print the one-time setup key
 ```
 
-The first build downloads the original files from their official public sources and verifies them strictly. It needs Python 3.10+, Docker Compose v2, and a fair amount of free disk space (used by build caches and images; the exact size depends on the machine), and the first build takes longer than later updates. Network access to the original file sources is needed during the build; after that everything runs locally.
+The first build downloads the original files from their official public sources and verifies them strictly. It needs Python 3.9+ (`deploy.py` was tested on 3.9, which is what macOS ships; 3.10+ is recommended), Docker Engine 26.0+, Compose v2.26+, and a fair amount of free disk space (used by build caches and images; the exact size depends on the machine), and the first build takes longer than later updates. Network access to the original file sources is needed during the build; after that everything runs locally.
 
-Open `http://127.0.0.1:18080/admin`, use the setup key to set an admin password, then add a model service under Chat model and make it the default route. For LAN or remote access, pass `--public-url` (and `--listen` if needed) to `init`; see the [deployment guide](docs/deployment.md) and the [AI install manual](docs/AI-INSTALL.md).
+On architecture: Linux is amd64 only, so an ARM64 Linux host needs x86-64 QEMU/binfmt registered before the execution desktop can run; macOS works on Apple Silicon, but the execution desktop runs as emulated amd64 there and is slower than native (`deploy.py doctor` reports that case as `emulated-amd64`).
+
+Open `http://127.0.0.1:18080/admin`, use the setup key to set an admin password, then add a model service under Chat model and make it the default route. The web client lives at `http://127.0.0.1:18081/web/`, but its interface bundle is not part of the default build: generate one with [`web/README.md`](web/README.md) and upload it under Web in the admin console (or pass `--web-bundle` to `deploy.py up` to build it into the image), otherwise the page opens empty. For LAN or remote access, pass `--public-url` (and `--listen` if needed) to `init`; see the [deployment guide](docs/deployment.md) and the [AI install manual](docs/AI-INSTALL.md).
 
 You can also use the `rokbot` CLI, which clones the repository for you and calls the same `host/deploy.py`:
 

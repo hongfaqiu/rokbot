@@ -176,7 +176,7 @@
 
 ## 快速开始
 
-<img src="docs/images/icons/rocket.svg" width="22" height="22" alt="" /> 准备一台装有 Docker（含 Compose v2）的 Linux 或 macOS 服务器，用源码模式部署：从你的 Host 上构建 Host 和执行桌面两个容器，不依赖任何预构建镜像：
+<img src="docs/images/icons/rocket.svg" width="22" height="22" alt="" /> 准备一台装有 Docker 的 Linux 或 macOS 服务器（Docker Engine 26.0+、Compose v2.26+），用源码模式部署：从你的 Host 上构建 Host 和执行桌面两个容器，不依赖任何预构建镜像：
 
 ```bash
 git clone https://github.com/hongfaqiu/rokbot.git rokbot-src
@@ -187,9 +187,11 @@ python3 deploy.py up       # 构建并启动 Host 和执行桌面
 python3 deploy.py setup-key  # 读取一次性初始化密钥
 ```
 
-首次构建会从官方公开来源下载原版文件并严格校验，需要 Python 3.10+、Docker Compose v2，以及较多可用磁盘空间（由构建缓存和镜像占用，具体量取决于机器）；首次构建耗时会比之后的更新长。构建期间需要能访问原版文件来源；构建完成后的一切都在本机。
+首次构建会从官方公开来源下载原版文件并严格校验，需要 Python 3.9+（`deploy.py` 在 3.9 上实测可用，官方推荐 3.10+；macOS 自带的 python3 就是 3.9.6）、Docker Engine 26.0+、Compose v2.26+，以及较多可用磁盘空间（由构建缓存和镜像占用，具体量取决于机器）；首次构建耗时会比之后的更新长。构建期间需要能访问原版文件来源；构建完成后的一切都在本机。
 
-打开 `http://127.0.0.1:18080/admin`，用初始化密钥设置管理员密码，再到「对话模型」添加模型服务并设为默认路由。需要局域网或外网访问时，在 `init` 时加 `--public-url`（以及需要的 `--listen`），参数说明见[部署指南](docs/deployment.md)和[部署手册](docs/AI-INSTALL.md)。
+架构方面：Linux 只支持 amd64，ARM64 机器需要先注册 x86-64 的 QEMU/binfmt 才能跑执行桌面；macOS 支持 Apple Silicon，但执行桌面是在模拟 amd64 下运行，会比原生慢（`deploy.py doctor` 会把这种情形标成 `emulated-amd64`）。
+
+打开 `http://127.0.0.1:18080/admin`，用初始化密钥设置管理员密码，再到「对话模型」添加模型服务并设为默认路由。网页版地址是 `http://127.0.0.1:18081/web/`，但网页版界面包不在默认构建里，要先按 [`web/README.md`](web/README.md) 生成界面包并在管理页「网页版」上传（也可以在 `deploy.py up` 时加 `--web-bundle` 直接打进镜像），否则网页版打开是空的。需要局域网或外网访问时，在 `init` 时加 `--public-url`（以及需要的 `--listen`），参数说明见[部署指南](docs/deployment.md)和[部署手册](docs/AI-INSTALL.md)。
 
 也可以直接用命令行工具 `rokbot`，它会帮你 clone 仓库并调用同样的 `host/deploy.py`：
 

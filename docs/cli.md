@@ -20,7 +20,7 @@ rokbot --help
 
 npm 包只含部署、管理员和环境检查需要的文件（CLI 本身，以及 `host/release` 里镜像部署用的 Compose 文件、`.env.images.example`、`install-images.sh`、`backup.py`，计算管理员密码哈希的 `host/server/security.mjs`，安卓签名检查脚本），不含各平台的补丁脚本。需要 `rokbot pack` 时先获取完整源码，见下文 [pack](#pack)。
 
-也可以从源码安装（本仓库是私有仓库，需要有访问权限）：
+也可以从源码安装：
 
 ```bash
 # 已有源码：在仓库根目录运行，把 rokbot 链接到 ~/.local/bin

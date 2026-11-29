@@ -6,9 +6,9 @@ RokBot is a self-hosted AI assistant for personal use. The agent server (the Hos
 
 ## 1. Deploy the Host and the execution container
 
-You need a Linux or macOS server with Docker (including Compose v2). The default path is **source mode**: build the Host and the execution desktop containers from source on your own server, with no prebuilt images and no registry login.
+You need a Linux or macOS server with Docker (Engine 26.0+ and Compose v2.26+). Linux is amd64 only; an ARM64 Linux host needs x86-64 QEMU/binfmt registered first. macOS works on Apple Silicon, but the execution desktop runs as emulated amd64 there and `deploy.py doctor` reports it as `emulated-amd64`. The default path is **source mode**: build the Host and the execution desktop containers from source on your own server, with no prebuilt images and no registry login.
 
-The repository is private, so anonymous requests to `raw.githubusercontent.com` fail. Clone the repository first (access required), then deploy from the `host/` directory with `deploy.py`:
+The repository is public, so a plain clone is enough (no GitHub account needed). Then deploy from the `host/` directory with `deploy.py`:
 
 ```bash
 # Clone the repository; if you are signed in to the GitHub CLI you can use gh
@@ -22,7 +22,7 @@ python3 deploy.py up       # build and start the Host and the execution desktop
 python3 deploy.py setup-key  # print the one-time setup key
 ```
 
-The first build downloads the original files from their official public sources and verifies them strictly. It needs Python 3.10+, Docker Compose v2, and a fair amount of free disk space (used by build caches and images; the exact size depends on the machine), and network access to the original file sources during the build. After that, Compose uses the local `rokbot-host:local` and `rokbot-box-input:2bb5e41` images and pulls nothing. `up` does the following, in order:
+The first build downloads the original files from their official public sources and verifies them strictly. It needs Python 3.9+ (`deploy.py` was tested on 3.9; 3.10+ is recommended), Docker Engine 26.0+, Compose v2.26+, and a fair amount of free disk space (used by build caches and images; the exact size depends on the machine), and network access to the original file sources during the build. After that, Compose uses the local `rokbot-host:local` and `rokbot-box-input:2bb5e41` images and pulls nothing. `up` does the following, in order:
 
 1. Downloads and verifies the original files and builds the Host and desktop images.
 2. Starts the Host and `box` containers.

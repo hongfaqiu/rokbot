@@ -6,9 +6,9 @@ RokBot 是一个面向个人的自托管 AI 助手。Agent 服务端（Host）�
 
 ## 1. 部署 Host 和执行容器
 
-准备一台装好 Docker（含 Compose v2）的 Linux 或 macOS 服务器。默认走**源码模式**：在服务器上直接从源码构建 Host 和执行桌面两个容器，不依赖任何预构建镜像，也不需要登录任何镜像仓库。
+准备一台装好 Docker 的 Linux 或 macOS 服务器（Docker Engine 26.0+、Compose v2.26+）。Linux 只支持 amd64；ARM64 的 Linux 需要先注册 x86-64 的 QEMU/binfmt。macOS 支持 Apple Silicon，但执行桌面以模拟 amd64 运行，`deploy.py doctor` 会把它标成 `emulated-amd64`。默认走**源码模式**：在服务器上直接从源码构建 Host 和执行桌面两个容器，不依赖任何预构建镜像，也不需要登录任何镜像仓库。
 
-仓库是私有的，匿名访问 `raw.githubusercontent.com` 会失败，所以先 clone 仓库（需要访问权限），再在 `host/` 目录用 `deploy.py` 部署：
+仓库是公开的，直接 clone 即可（不需要 GitHub 账号），然后在 `host/` 目录用 `deploy.py` 部署：
 
 ```bash
 # 克隆仓库；已登录 GitHub CLI 时可以用 gh
@@ -22,7 +22,7 @@ python3 deploy.py up       # 构建并启动 Host 和执行桌面
 python3 deploy.py setup-key  # 读取一次性初始化密钥
 ```
 
-首次构建会从官方公开来源下载原版文件并严格校验，需要 Python 3.10+、Docker Compose v2，以及较多可用磁盘空间（由构建缓存和镜像占用，具体量取决于机器）；构建期间需要能访问原版文件来源。构建之后 Compose 使用本地的 `rokbot-host:local` 和 `rokbot-box-input:2bb5e41`，不再需要拉取任何镜像。`up` 依次完成以下工作：
+首次构建会从官方公开来源下载原版文件并严格校验，需要 Python 3.9+（`deploy.py` 实测在 3.9 上可用，官方推荐 3.10+）、Docker Engine 26.0+、Compose v2.26+，以及较多可用磁盘空间（由构建缓存和镜像占用，具体量取决于机器）；构建期间需要能访问原版文件来源。构建之后 Compose 使用本地的 `rokbot-host:local` 和 `rokbot-box-input:2bb5e41`，不再需要拉取任何镜像。`up` 依次完成以下工作：
 
 1. 下载并校验原版文件，构建 Host 镜像和桌面镜像；
 2. 启动 Host 和 `box` 容器；

@@ -94,11 +94,11 @@ bash src/host/release/install-images.sh --local --prepare-only
 bash src/host/release/install-images.sh --local
 ```
 
-#### A2. 已克隆私有仓库 / 离线环境参数
+#### A2. 使用已克隆的仓库 / 离线环境参数
 
 | 场景 | 命令 |
 | --- | --- |
-| 使用本地克隆里的模板（私有仓库必须加） | `bash install-images.sh --local` |
+| 使用本地克隆里的模板而不是远程下载 | `bash install-images.sh --local` |
 | 仅生成并校验 Compose + `.env`，不启动容器 | `bash install-images.sh --prepare-only` |
 | 镜像已通过 `docker load` 导入本地，禁止联网拉取 | `bash install-images.sh --offline` |
 | 镜像已存在本机，跳过 `docker compose pull` | `bash install-images.sh --pull-never` |
