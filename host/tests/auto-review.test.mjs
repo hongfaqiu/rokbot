@@ -251,6 +251,15 @@ test('the Auto-review switch enforces every runner surface, and off reviews none
   assert.ok(Object.values(AUTO_REVIEW_MODES_OFF).every(mode => mode === 'off'));
 });
 
+test('approvalMode run_everything reviews nothing; read_only and auto_review enforce', () => {
+  // run_everything is the schema value for "auto-approve": trust the model and run without cards.
+  assert.deepEqual(autoReviewModesFor({ isEnabled: true, approvalMode: 'run_everything' }), AUTO_REVIEW_MODES_OFF);
+  assert.deepEqual(autoReviewModesFor({ approvalMode: 'run_everything' }), AUTO_REVIEW_MODES_OFF);
+  // The other explicit modes keep review on (isEnabled true from the client).
+  assert.deepEqual(autoReviewModesFor({ isEnabled: true, approvalMode: 'read_only' }), AUTO_REVIEW_MODES_ENFORCE);
+  assert.deepEqual(autoReviewModesFor({ isEnabled: true, approvalMode: 'auto_review' }), AUTO_REVIEW_MODES_ENFORCE);
+});
+
 test('a BLOCK the model escalates posts a native approval card and waits; approving runs the call', async () => {
   const { registry, controller, posted, settled, awaiting } = cardHarness();
   const decision = controller.requestApproval(shellRequest());

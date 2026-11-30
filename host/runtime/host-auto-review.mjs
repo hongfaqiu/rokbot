@@ -218,9 +218,19 @@ export const AUTO_REVIEW_SURFACES = ['hostShell', 'boxShell', 'mcp', 'computer',
 const modesOf = mode => Object.freeze(Object.fromEntries(AUTO_REVIEW_SURFACES.map(surface => [surface, mode])));
 export const AUTO_REVIEW_MODES_OFF = modesOf('off');
 export const AUTO_REVIEW_MODES_ENFORCE = modesOf('enforce');
-/** The Auto-review switch: on enforces every surface, off reviews nothing. */
-export const autoReviewModesFor = instructions =>
-  (instructions?.isEnabled === true ? AUTO_REVIEW_MODES_ENFORCE : AUTO_REVIEW_MODES_OFF);
+/**
+ * Runner modes for the Auto-review settings. `approvalMode` (part of the
+ * `autoReviewInstructions` schema) selects the policy explicitly:
+ *   - `run_everything`: trust the model and run every action without an approval card.
+ *   - `read_only` / `auto_review` / absent: enforce review on every surface.
+ * The legacy `isEnabled` switch is kept for older clients: turning it off still
+ * reviews nothing. This must agree with `sandApprovalModeOf` in the sand library,
+ * where `run_everything` means "run everything".
+ */
+export const autoReviewModesFor = instructions => {
+  if (instructions?.approvalMode === 'run_everything') return AUTO_REVIEW_MODES_OFF;
+  return (instructions?.isEnabled === true ? AUTO_REVIEW_MODES_ENFORCE : AUTO_REVIEW_MODES_OFF);
+};
 
 export const AUTO_REVIEW_AWAITING_TAB_ID = 'auto-review';
 export const AUTO_REVIEW_APPROVAL_TTL_MS = 30 * 60 * 1000;
