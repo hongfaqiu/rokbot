@@ -141,3 +141,67 @@ test('installLocalGroupTurns runs local members and leaves server-hosted ones to
   assert.deepEqual(await glue.runGroupMemberTurn(room, request('remote'), () => true), { kind: 'not_shown' });
   assert.deepEqual(calls, [['local', 'box', 'tm'], ['kernel', 'remote']]);
 });
+
+// #81: a user's room message with attachments must reach every member turn, not just the room line.
+const roomAttachmentRequest = (id, extra = {}) => request(id, {
+  attachments: {
+    selectedImages: [{ data: new Uint8Array([137, 80, 78, 71]), path: '/tmp/room-shot.png', mimeType: 'image/png' }],
+    attachedFilePaths: ['/tmp/room-report.pdf'],
+    attachedFileSizes: new Map([['/tmp/room-report.pdf', 2048]]),
+  },
+  ...extra,
+});
+
+test('runLocalGroupMemberTurn: an image posted in the room reaches every member turn (issue #81)', async () => {
+  const glue = fakeGlue();
+  const order = createPostingOrder();
+  const seen = [];
+  const runMember = async (memberId, _prompt, capture, attachments) => {
+    seen.push([memberId, attachments]);
+    capture.onRoomPost({ type: 'text', content: `saw ${memberId === 'alpha' ? 'image' : 'file'}` });
+    return { result: {}, cancelled: false };
+  };
+  const results = await Promise.all([
+    runLocalGroupMemberTurn(glue, room, roomAttachmentRequest('alpha'), () => true, { runMember, order }),
+    runLocalGroupMemberTurn(glue, room, roomAttachmentRequest('beta'), () => true, { runMember, order }),
+  ]);
+  assert.equal(seen.length, 2, 'both members ran');
+  for (const [memberId, attachments] of seen) {
+    assert.equal(attachments.selectedImages.length, 1, `${memberId} sees the image`);
+    assert.equal(attachments.selectedImages[0].mimeType, 'image/png');
+    assert.deepEqual(attachments.selectedImages[0].data, new Uint8Array([137, 80, 78, 71]), `${memberId} gets the image bytes`);
+    assert.deepEqual(attachments.attachedFilePaths, ['/tmp/room-report.pdf'], `${memberId} can read the file path`);
+    assert.equal(attachments.attachedFileSizes.get('/tmp/room-report.pdf'), 2048);
+  }
+  assert.deepEqual(results.map((r) => r.kind), ['shown', 'shown']);
+});
+
+test('runLocalGroupMemberTurn: members get their own copy of the attachment lists, and a text-only room turn passes nothing on', async () => {
+  const glue = fakeGlue();
+  const order = createPostingOrder();
+  let first;
+  const runMember = async (memberId, _prompt, _capture, attachments) => {
+    if (memberId === 'alpha') {
+      first = attachments;
+      attachments.selectedImages.push({ data: new Uint8Array([1]), path: '/tmp/extra.png', mimeType: 'image/png' });
+      attachments.attachedFilePaths.length = 0;
+    } else {
+      assert.notEqual(attachments.selectedImages, first.selectedImages, 'no shared array between members');
+      assert.equal(attachments.selectedImages.length, 1, 'one member cannot edit another member’s images');
+      assert.deepEqual(attachments.attachedFilePaths, ['/tmp/room-report.pdf']);
+    }
+    return { result: {}, cancelled: false };
+  };
+  await Promise.all([
+    runLocalGroupMemberTurn(glue, room, roomAttachmentRequest('alpha'), () => true, { runMember, order }),
+    runLocalGroupMemberTurn(glue, room, roomAttachmentRequest('beta'), () => true, { runMember, order }),
+  ]);
+  const textOnly = await runLocalGroupMemberTurn(glue, room, request('gamma'), () => true, {
+    order,
+    runMember: async (_id, _prompt, _capture, attachments) => {
+      assert.deepEqual(attachments, {}, 'a plain text room turn carries no attachments');
+      return { result: {}, cancelled: false };
+    },
+  });
+  assert.deepEqual(textOnly, { kind: 'shown', posts: [] });
+});

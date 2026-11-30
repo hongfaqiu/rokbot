@@ -1187,7 +1187,7 @@ function modelChangeControllerFor(tm, { dataDir, liveRouting, nextEntryId, creat
  * Run one member's hidden turn in a local group on that member's own runner, serialized with
  * its other runs. Room posts and cards are routed through `capture` (local-group-turns.mjs).
  */
-export async function runLocalGroupMemberOnRunner(tm, runtimeCtx, memberId, prompt, capture) {
+export async function runLocalGroupMemberOnRunner(tm, runtimeCtx, memberId, prompt, capture, attachments = {}) {
   return await withBackgroundSessionLease(tm.sessions, memberId, async (session) => {
     const runner = tm.ensureRunnerRegistry(runtimeCtx).getRunner(session);
     if (typeof runner.rokbotBeginGroupTurn !== 'function') throw new Error('runner cannot take a group turn');
@@ -1197,11 +1197,14 @@ export async function runLocalGroupMemberOnRunner(tm, runtimeCtx, memberId, prom
       tm.runLifecycle?.beginSessionRun?.(session);
       const end = runner.rokbotBeginGroupTurn(capture);
       try {
+        // The room's user line carries the same prepared attachments a 1:1 turn would: members read
+        // images inline and get file paths, instead of only a "user sent an attachment" notice (#81).
         result = await runner.run(prompt, {
           hidden: true,
           isSilenceAllowed: true,
           isGroupMemberTurn: true,
           autoReviewEpoch: 'continue',
+          ...attachments,
         }, { kind: 'all' });
       } finally {
         end();
@@ -1859,6 +1862,8 @@ export function installLocalHarnessBridge(library, { extensions, emitGatewayEven
                 // runGroupTurn reports its own failures to the tray and ends the session run.
                 await this.tm.groupChat.runGroupTurn(session, epoch, {
                   lane: 'user',
+                  // Every member turn gets the same prepared attachments a 1:1 turn would (#81).
+                  attachments: preparedAttachments,
                   ...(trimmed.length === 0 && attachmentPaths.length > 0 ? { isAttachmentOnlyTurn: true } : {}),
                 });
               } finally {
@@ -2047,8 +2052,8 @@ export function decorateHostExtensionsFor2bb5e41(extension, api, { context, libr
     });
     if (api.groupChat) {
       installLocalGroupTurns(Object.getPrototypeOf(api.groupChat)?.constructor, {
-        runMember: (tm, memberId, prompt, capture) => runLocalGroupMemberOnRunner(
-          tm, { extensions: (id) => apis.get(id) }, memberId, prompt, capture),
+        runMember: (tm, memberId, prompt, capture, attachments) => runLocalGroupMemberOnRunner(
+          tm, { extensions: (id) => apis.get(id) }, memberId, prompt, capture, attachments),
       });
     }
     if ((process.env.ROKBOT_BACKGROUND_RECOVERY ?? '1') !== '0') {

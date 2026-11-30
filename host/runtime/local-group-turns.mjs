@@ -86,6 +86,18 @@ export function createPostingOrder() {
   };
 }
 
+/** The attachments the room message carried, handed to every member turn unchanged. */
+function memberAttachments(request) {
+  const attachments = request?.attachments;
+  if (!attachments || typeof attachments !== 'object') return {};
+  const picked = {};
+  if (Array.isArray(attachments.selectedImages)) picked.selectedImages = attachments.selectedImages;
+  if (Array.isArray(attachments.attachedFilePaths)) picked.attachedFilePaths = attachments.attachedFilePaths;
+  if (attachments.attachedFileSizes instanceof Map) picked.attachedFileSizes = attachments.attachedFileSizes;
+  if (attachments.attachedFilesOnBox !== undefined) picked.attachedFilesOnBox = attachments.attachedFilesOnBox;
+  return picked;
+}
+
 function memberPrompt(request) {
   const parts = [request.prompt];
   if (typeof request.hiddenPrompt === 'string' && request.hiddenPrompt.trim()) parts.push(request.hiddenPrompt);
@@ -95,9 +107,12 @@ function memberPrompt(request) {
 
 /**
  * One local member's turn for GroupChatGlue#runGroupMemberTurn.
- * `runMember(memberId, prompt, capture)` runs the hidden turn on the member's own runner, routing
- * its sends through `capture.onRoomPost(message)` / `capture.onApproval(message)`; it resolves
- * `{ result, cancelled }`.
+ * `runMember(memberId, prompt, capture, attachments)` runs the hidden turn on the member's own
+ * runner, routing its sends through `capture.onRoomPost(message)` / `capture.onApproval(message)`;
+ * it resolves `{ result, cancelled }`. `request.attachments` is what the bridge prepared for the
+ * user's room message (images to look at, file paths to read), shared by every member: it is only
+ * read, never moved or deleted here, so members running in parallel cannot clean it out from under
+ * each other (#81).
  */
 export async function runLocalGroupMemberTurn(glue, roomSession, request, isRoomTurnCurrent, { runMember, order }) {
   const member = request.member;
@@ -125,7 +140,7 @@ export async function runLocalGroupMemberTurn(glue, roomSession, request, isRoom
         ticket.release();
       },
     };
-    const { result, cancelled } = await runMember(memberId, memberPrompt(request), capture);
+    const { result, cancelled } = await runMember(memberId, memberPrompt(request), capture, memberAttachments(request));
     if (cancelled || result?.aborted) {
       report('cancelled');
       return { kind: 'stopped' };
@@ -168,7 +183,7 @@ export function installLocalGroupTurns(GroupChatGlue, { runMember }) {
     if (kind !== 'local') return original.call(this, roomSession, request, isRoomTurnCurrent);
     return runLocalGroupMemberTurn(this, roomSession, request, isRoomTurnCurrent, {
       order,
-      runMember: (memberId, prompt, capture) => runMember(this.tm, memberId, prompt, capture),
+      runMember: (memberId, prompt, capture, attachments) => runMember(this.tm, memberId, prompt, capture, attachments),
     });
   };
   Object.defineProperty(proto, PATCHED, { value: true });
