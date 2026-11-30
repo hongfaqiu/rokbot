@@ -1,4 +1,5 @@
 import { execFile, spawn } from 'node:child_process';
+import { randomBytes } from 'node:crypto';
 import { constants } from 'node:fs';
 import { access, lstat, mkdir, mkdtemp, readdir, realpath, rm, stat, writeFile } from 'node:fs/promises';
 import os from 'node:os';
@@ -198,10 +199,35 @@ export async function verifyMacAppBundle(appPath, { expectedBundleId, requireAsa
     }
     const asarPath = path.join(appPath, 'Contents', 'Resources', 'app.asar');
     let hdr;
+    let asarFileMissing = false;
+    try {
+      await access(asarPath, constants.R_OK);
+    } catch (err) {
+      asarFileMissing = err?.code === 'ENOENT';
+      if (!asarFileMissing) {
+        throw Object.assign(new Error(`更新包 app.asar 无法读取：${err?.message || err}`), {
+          kind: 'installer_signature_invalid',
+        });
+      }
+    }
+    if (asarFileMissing) {
+      // A missing app.asar is never a signature problem: the staged payload is incomplete
+      // (interrupted copy, a concurrent update cleaning the same stage dir, antivirus, ...).
+      throw Object.assign(
+        new Error('更新包缺少 app.asar（可能安装被中断或被其它更新流程清理），请重新检查更新后重试。'),
+        { kind: 'installer_missing_asar' },
+      );
+    }
     try {
       hdr = await readAsarHeaderInfo(asarPath);
     } catch (err) {
-      throw Object.assign(new Error(`更新包无法读取 app.asar 完整性头：${err?.message || err}`), {
+      if (err?.code === 'ENOENT') {
+        throw Object.assign(
+          new Error('更新包缺少 app.asar（可能安装被中断或被其它更新流程清理），请重新检查更新后重试。'),
+          { kind: 'installer_missing_asar' },
+        );
+      }
+      throw Object.assign(new Error(`更新包 app.asar 格式无效：${err?.message || err}（不是有效的 ASAR 文件）`), {
         kind: 'installer_signature_invalid',
       });
     }
@@ -398,7 +424,10 @@ export async function installMacAppUpdateAndRestart(opts = {}) {
     // Current bundle plist may be unreadable in synthetic contexts; proceed with provided options.
   }
 
-  const stageRoot = path.join(resolved.parentDir, `.rokbot-update-${pid}-${Date.now()}`);
+  const stageRoot = path.join(
+    resolved.parentDir,
+    `.rokbot-update-${pid}-${Date.now()}-${randomBytes(4).toString('hex')}`,
+  );
   const extractRoot = await mkdtemp(path.join(os.tmpdir(), 'rokbot-mac-extract-'));
   const stagedApp = path.join(stageRoot, resolved.bundleName);
   const backupApp = path.join(resolved.parentDir, `.${resolved.bundleName}.backup-${pid}`);

@@ -501,6 +501,10 @@ export function createDesktopUpdater({
   let stagedMeta = null;
   let checking = null;
   let checkGeneration = 0;
+  // Re-entrancy guard for quitAndInstall. A second "restart & update" click while the first
+  // install is still staging must not spawn a second installMacAppUpdateAndRestart, otherwise the
+  // two flows fight over stageRoot (each rm -rf's it on error) and over mv-ing the same .app.
+  let installing = false;
 
   const pendingMetaPath = targetTrack =>
     profileDir ? path.join(profileDir, 'updates', `pending-${targetTrack}.json`) : null;
@@ -1094,36 +1098,42 @@ export function createDesktopUpdater({
     },
     async quitAndInstall({ expectedVersion } = {}) {
       if (!enabled || (!stagedFile && !stagedAsarInfo)) throw new Error('No update ready');
-      if (expectedVersion && stagedVersion && expectedVersion !== stagedVersion) {
-        return { status: 'superseded' };
-      }
-      if (stagedAsarInfo) {
-        const actualSha = await sha256File(stagedAsarInfo.asarFile).catch(() => '');
-        if (actualSha !== String(stagedAsarInfo.sha256 || '').toLowerCase()) {
-          await rm(stagedAsarInfo.asarFile, { force: true }).catch(() => {});
-          clearPendingPersistence(track);
-          stagedAsarInfo = null;
-          stagedVersion = null;
-          emit({ type: 'idle', lastCheck: { at: Date.now(), result: 'error', failure: { kind: 'installer_signature_invalid' }, errorMessage: 'Staged ASAR checksum mismatch' } });
-          throw Object.assign(new Error('Staged ASAR checksum mismatch'), { kind: 'installer_signature_invalid' });
+      if (installing) return { status: 'in_progress' };
+      installing = true;
+      try {
+        if (expectedVersion && stagedVersion && expectedVersion !== stagedVersion) {
+          return { status: 'superseded' };
         }
-        await handOver(() => onInstallAsar(stagedAsarInfo));
-      } else {
-        const expectedFileSha = stagedMeta?.sha256;
-        if (expectedFileSha) {
-          const actualSha = await sha256File(stagedFile).catch(() => '');
-          if (actualSha !== expectedFileSha.toLowerCase()) {
-            await rm(stagedFile, { force: true }).catch(() => {});
+        if (stagedAsarInfo) {
+          const actualSha = await sha256File(stagedAsarInfo.asarFile).catch(() => '');
+          if (actualSha !== String(stagedAsarInfo.sha256 || '').toLowerCase()) {
+            await rm(stagedAsarInfo.asarFile, { force: true }).catch(() => {});
             clearPendingPersistence(track);
-            stagedFile = null;
+            stagedAsarInfo = null;
             stagedVersion = null;
-            emit({ type: 'idle', lastCheck: { at: Date.now(), result: 'error', failure: { kind: 'installer_signature_invalid' }, errorMessage: 'Staged installer checksum mismatch' } });
-            throw Object.assign(new Error('Staged installer checksum mismatch'), { kind: 'installer_signature_invalid' });
+            emit({ type: 'idle', lastCheck: { at: Date.now(), result: 'error', failure: { kind: 'installer_signature_invalid' }, errorMessage: 'Staged ASAR checksum mismatch' } });
+            throw Object.assign(new Error('Staged ASAR checksum mismatch'), { kind: 'installer_signature_invalid' });
           }
+          await handOver(() => onInstallAsar(stagedAsarInfo));
+        } else {
+          const expectedFileSha = stagedMeta?.sha256;
+          if (expectedFileSha) {
+            const actualSha = await sha256File(stagedFile).catch(() => '');
+            if (actualSha !== expectedFileSha.toLowerCase()) {
+              await rm(stagedFile, { force: true }).catch(() => {});
+              clearPendingPersistence(track);
+              stagedFile = null;
+              stagedVersion = null;
+              emit({ type: 'idle', lastCheck: { at: Date.now(), result: 'error', failure: { kind: 'installer_signature_invalid' }, errorMessage: 'Staged installer checksum mismatch' } });
+              throw Object.assign(new Error('Staged installer checksum mismatch'), { kind: 'installer_signature_invalid' });
+            }
+          }
+          await handOver(() => onInstallFile(stagedFile, stagedVersion));
         }
-        await handOver(() => onInstallFile(stagedFile, stagedVersion));
+        return { status: 'requested' };
+      } finally {
+        installing = false;
       }
-      return { status: 'requested' };
     },
   };
 }

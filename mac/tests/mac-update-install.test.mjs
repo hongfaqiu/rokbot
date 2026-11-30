@@ -7,13 +7,14 @@ import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 import { loadManifestSigningKey, signDesktopUpdateManifest } from '../../ci/release-sign.mjs';
-import { applyAsarUpdateAndRestart, canApplyAsarUpdate } from '../clients/desktop/asar-install.mjs';
+import { applyAsarUpdateAndRestart, buildMacAsarStageRoot, canApplyAsarUpdate } from '../clients/desktop/asar-install.mjs';
 import {
   buildDarwinSwapScript,
   installMacAppUpdateAndRestart,
   MAC_INSTALL_ERROR_FILENAME,
   readMacAppInfoPlist,
   resolveDarwinAppBundle,
+  verifyMacAppBundle,
 } from '../clients/desktop/mac-install.mjs';
 import { createDesktopUpdater } from '../clients/desktop/updater.mjs';
 import { readAsarHeaderInfo } from '../clients/shared/delta.mjs';
@@ -540,4 +541,261 @@ test('darwin ASAR path guards read-only DMG, AppTranslocation, and unwritable di
   });
   assert.equal(res.ok, false);
   assert.equal(res.code, 'read_only_volume');
+});
+
+// --- Cross-version update: "app.asar ENOENT" must never surface as an integrity error ----------
+
+test('verifyMacAppBundle reports a missing app.asar as installer_missing_asar, not an integrity failure', {
+  skip: process.platform !== 'darwin',
+}, async t => {
+  const root = await mkdtemp(path.join(os.tmpdir(), 'rokbot-mac-missing-asar-'));
+  t.after(() => rm(root, { recursive: true, force: true }));
+
+  // Staged payload whose Info.plist still declares ElectronAsarIntegrity but whose app.asar is gone
+  // (interrupted copy / a concurrent update cleaning the same stage dir).
+  const staged = await createTestAppBundle(path.join(root, 'RokBot.app'), { version: '2.0.0', sign: false });
+  await rm(staged.asarPath, { force: true });
+
+  let caught = null;
+  try {
+    await verifyMacAppBundle(staged.appPath, { requireAsarIntegrity: true });
+  } catch (err) {
+    caught = err;
+  }
+  assert.ok(caught, 'missing app.asar must be rejected');
+  assert.equal(caught.kind, 'installer_missing_asar');
+  assert.match(caught.message, /缺少 app\.asar/);
+  assert.doesNotMatch(caught.message, /完整性头/);
+  assert.doesNotMatch(caught.message, /ENOENT/);
+});
+
+test('verifyMacAppBundle reports a corrupt app.asar as installer_signature_invalid without "integrity header" wording', {
+  skip: process.platform !== 'darwin',
+}, async t => {
+  const root = await mkdtemp(path.join(os.tmpdir(), 'rokbot-mac-bad-asar-'));
+  t.after(() => rm(root, { recursive: true, force: true }));
+
+  const staged = await createTestAppBundle(path.join(root, 'RokBot.app'), { version: '2.0.0', sign: false });
+  await writeFile(staged.asarPath, Buffer.from('not-an-asar-file-at-all', 'utf8'));
+
+  await assert.rejects(
+    verifyMacAppBundle(staged.appPath, { requireAsarIntegrity: true }),
+    err => err.kind === 'installer_signature_invalid' && /格式无效/.test(err.message) && !/完整性头/.test(err.message),
+  );
+});
+
+test('verifyMacAppBundle keeps reporting a genuine ElectronAsarIntegrity mismatch', {
+  skip: process.platform !== 'darwin',
+}, async t => {
+  const root = await mkdtemp(path.join(os.tmpdir(), 'rokbot-mac-asar-mismatch-'));
+  t.after(() => rm(root, { recursive: true, force: true }));
+
+  const staged = await createTestAppBundle(path.join(root, 'RokBot.app'), { version: '2.0.0', sign: false, corruptIntegrity: true });
+  await assert.rejects(
+    verifyMacAppBundle(staged.appPath, { requireAsarIntegrity: true }),
+    err => err.kind === 'installer_signature_invalid' && /不匹配/.test(err.message),
+  );
+});
+
+test('installMacAppUpdateAndRestart rejects an installer whose payload has no app.asar as installer_missing_asar, pre-quit', {
+  skip: process.platform !== 'darwin',
+}, async t => {
+  const root = await mkdtemp(path.join(os.tmpdir(), 'rokbot-mac-zip-missing-asar-'));
+  t.after(() => rm(root, { recursive: true, force: true }));
+
+  const appsDir = path.join(root, 'Applications');
+  const updatesDir = path.join(root, 'profile', 'updates');
+  await mkdir(appsDir, { recursive: true });
+  await mkdir(updatesDir, { recursive: true });
+
+  const oldBundle = await createTestAppBundle(path.join(appsDir, 'RokBot.app'), { version: '1.3.5' });
+  // 1.3.10 payload that is fine except app.asar never made it into the package.
+  const newApp = await createTestAppBundle(path.join(root, 'payload', 'RokBot.app'), { version: '1.3.10', sign: false });
+  await rm(newApp.asarPath, { force: true });
+  const zipFile = path.join(updatesDir, 'ready-stable-1.3.10.zip');
+  execFileSync('/usr/bin/ditto', ['-ck', '--keepParent', newApp.appPath, zipFile], { stdio: 'ignore' });
+
+  let quitCalled = 0;
+  let caught = null;
+  try {
+    await installMacAppUpdateAndRestart({
+      installerFile: zipFile,
+      version: '1.3.10',
+      resourcesDir: oldBundle.resourcesDir,
+      execPath: oldBundle.execPath,
+      launchApp: false,
+      quitApp: () => { quitCalled += 1; },
+    });
+  } catch (err) {
+    caught = err;
+  }
+  assert.ok(caught, 'installer without app.asar must be rejected');
+  assert.equal(caught.kind, 'installer_missing_asar', `unexpected: ${caught.kind}: ${caught.message}`);
+  assert.match(caught.message, /缺少 app\.asar/);
+  assert.doesNotMatch(caught.message, /完整性头/);
+  assert.doesNotMatch(caught.message, /ENOENT/);
+  assert.equal(quitCalled, 0, 'must fail before quitting the app');
+  assert.equal((await readMacAppInfoPlist(oldBundle.appPath)).CFBundleShortVersionString, '1.3.5');
+  assert.deepEqual(await listAppBundles(updatesDir), []);
+  // No half-built stage dirs left behind.
+  const leftovers = (await readdir(appsDir)).filter(name => name.startsWith('.rokbot-update-'));
+  assert.deepEqual(leftovers, []);
+});
+
+test('darwin ASAR hand-over stage dirs are unique per attempt (same ms, same pid)', () => {
+  const parentDir = '/Applications';
+  const names = Array.from({ length: 50 }, () => buildMacAsarStageRoot(parentDir, process.pid));
+  for (const name of names) {
+    assert.equal(path.dirname(name), parentDir);
+    assert.match(path.basename(name), /^\.rokbot-asar-update-\d+-\d+-[0-9a-f]{8}$/, `unexpected name: ${name}`);
+  }
+  assert.equal(new Set(names).size, names.length, 'stage roots must never collide');
+});
+
+// --- Concurrent quitAndInstall: second click must be a no-op --------------------------------
+
+function signedUpdater(t, { dir, onInstallFile, appVersion = '1.3.5' }) {
+  return loadManifestSigningKey(path.join(dir, 'key.json')).then(key => {
+    const payload = Buffer.from('synthetic-installer-1.3.10');
+    const manifest = signDesktopUpdateManifest({
+      platform: 'darwin-arm64',
+      track: 'stable',
+      version: '1.3.10',
+      sha256: sha256(payload),
+      size: payload.length,
+      url: 'https://updates.example/RokBotLocal-1.3.10-arm64.zip',
+      publishedAt: '2026-11-28T10:00:00.000Z',
+    }, key.privateKey);
+    return createDesktopUpdater({
+      appVersion,
+      platformId: 'darwin-arm64',
+      profileDir: dir,
+      retryDelayMs: 5,
+      onStatus: () => {},
+      onInstallFile,
+      config: { updateUrl: 'https://updates.example', updatePublicKey: key.publicKeySpkiBase64 },
+      fetchImpl: async url => url.includes('/darwin-arm64.json')
+        ? new Response(JSON.stringify(manifest), { status: 200 })
+        : new Response(payload, { status: 200, headers: { 'content-length': String(payload.length) } }),
+    });
+  });
+}
+
+test('quitAndInstall is re-entrancy guarded: a second call while installing returns in_progress and does not install twice', async t => {
+  const dir = await mkdtemp(path.join(os.tmpdir(), 'rokbot-mac-concurrent-install-'));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+
+  let installCalls = 0;
+  let releaseFirst;
+  const firstDone = new Promise(resolve => { releaseFirst = resolve; });
+  const updater = await signedUpdater(t, {
+    dir,
+    onInstallFile: async () => {
+      installCalls += 1;
+      await firstDone;
+    },
+  });
+
+  assert.equal((await updater.check({ download: true })).state.type, 'ready');
+
+  const first = updater.quitAndInstall({ expectedVersion: '1.3.10' });
+  // Let the first call reach onInstallFile (which is held open).
+  await waitUntil(() => installCalls === 1);
+
+  const second = await updater.quitAndInstall({ expectedVersion: '1.3.10' });
+  assert.deepEqual(second, { status: 'in_progress' });
+
+  // A third click behaves the same, and nothing throws.
+  const third = await updater.quitAndInstall({});
+  assert.deepEqual(third, { status: 'in_progress' });
+
+  releaseFirst();
+  assert.deepEqual(await first, { status: 'requested' });
+  assert.equal(installCalls, 1, 'onInstallFile must run exactly once');
+
+  // Once the first install finished, a later call is allowed again (guard released in finally).
+  const again = await updater.quitAndInstall({ expectedVersion: '1.3.10' });
+  assert.deepEqual(again, { status: 'requested' });
+  assert.equal(installCalls, 2);
+});
+
+test('quitAndInstall releases the re-entrancy guard when the hand-over throws', async t => {
+  const dir = await mkdtemp(path.join(os.tmpdir(), 'rokbot-mac-guard-throw-'));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+
+  let installCalls = 0;
+  const updater = await signedUpdater(t, {
+    dir,
+    onInstallFile: async () => {
+      installCalls += 1;
+      throw Object.assign(new Error('应用目录不可写'), { kind: 'not_writable' });
+    },
+  });
+  await updater.check({ download: true });
+
+  await assert.rejects(() => updater.quitAndInstall({ expectedVersion: '1.3.10' }), /应用目录不可写/);
+  // Guard must not stay stuck: a retry reaches the installer again instead of returning in_progress.
+  await assert.rejects(() => updater.quitAndInstall({ expectedVersion: '1.3.10' }), /应用目录不可写/);
+  assert.equal(installCalls, 2);
+});
+
+test('installMacAppUpdateAndRestart stage directory names carry a random suffix and are cleaned up on failure', {
+  skip: process.platform !== 'darwin',
+}, async t => {
+  const root = await mkdtemp(path.join(os.tmpdir(), 'rokbot-mac-stage-unique-'));
+  t.after(() => rm(root, { recursive: true, force: true }));
+
+  const appsDir = path.join(root, 'Applications');
+  const updatesDir = path.join(root, 'profile', 'updates');
+  const payloadRoot = path.join(root, 'payload');
+  await mkdir(appsDir, { recursive: true });
+  await mkdir(updatesDir, { recursive: true });
+  await mkdir(payloadRoot, { recursive: true });
+
+  const bundle = await createTestAppBundle(path.join(appsDir, 'RokBot.app'), { version: '1.0.0' });
+  // A correctly signed .app payload, but the zip is written before app.asar exists: the staged
+  // copy lacks app.asar, so the run fails at verification -- which is reached only after stageRoot
+  // has been created and populated -- and the error path must remove that stageRoot again.
+  const brokenApp = path.join(payloadRoot, 'RokBot.app');
+  await createTestAppBundle(brokenApp, { version: '9.9.9' });
+  const asarPath = path.join(brokenApp, 'Contents', 'Resources', 'app.asar');
+  const asarBytes = await readFile(asarPath);
+  await rm(asarPath, { force: true });
+  const zipFile = path.join(updatesDir, 'ready-stable-9.9.9.zip');
+  execFileSync('/usr/bin/ditto', ['-ck', '--keepParent', brokenApp, zipFile], { stdio: 'ignore' });
+  await writeFile(asarPath, asarBytes);
+  // Poll the parent directory while the async install runs to capture stageRoot names as they appear.
+  const seen = [];
+  const poll = setInterval(async () => {
+    const dirs = (await readdir(appsDir).catch(() => [])).filter(name => name.startsWith('.rokbot-update-'));
+    for (const dir of dirs) if (!seen.includes(dir)) seen.push(dir);
+  }, 5);
+
+  const attempts = [];
+  try {
+    for (let i = 0; i < 2; i += 1) {
+      attempts.push(await installMacAppUpdateAndRestart({
+        installerFile: zipFile,
+        version: '9.9.9',
+        resourcesDir: bundle.resourcesDir,
+        execPath: bundle.execPath,
+        launchApp: false,
+        quitApp: () => {},
+      }).catch(err => err));
+    }
+  } finally {
+    clearInterval(poll);
+  }
+
+  for (const err of attempts) {
+    assert.ok(err instanceof Error, 'expected the broken payload to be rejected');
+    assert.equal(err.kind, 'installer_missing_asar');
+  }
+  assert.deepEqual((await readdir(appsDir)).filter(name => name.startsWith('.rokbot-update-')), []);
+  assert.ok(seen.length >= 2, `expected to observe both stage dirs, saw: ${JSON.stringify(seen)}`);
+  for (const name of seen) {
+    assert.match(name, /^\.rokbot-update-\d+-\d+-[0-9a-f]{8}$/, `stage root lacks random suffix: ${name}`);
+  }
+  const suffixes = seen.map(name => name.split('-').at(-1));
+  assert.equal(new Set(suffixes).size, suffixes.length, `stage roots must not collide: ${JSON.stringify(seen)}`);
 });

@@ -1,4 +1,5 @@
 import { execFile, execFileSync, spawn } from 'node:child_process';
+import { randomBytes } from 'node:crypto';
 import { constants } from 'node:fs';
 import { access, copyFile, lstat, mkdir, readFile, readlink, realpath, rm, stat, writeFile } from 'node:fs/promises';
 import path from 'node:path';
@@ -277,6 +278,10 @@ export async function canApplyAsarUpdate(opts = {}) {
   return false;
 }
 
+export function buildMacAsarStageRoot(parentDir, pid) {
+  return path.join(parentDir, `.rokbot-asar-update-${pid}-${Date.now()}-${randomBytes(4).toString('hex')}`);
+}
+
 export async function applyAsarUpdateAndRestart(opts = {}) {
   if (!opts || typeof opts !== 'object') {
     throw new Error('Invalid ASAR update options');
@@ -398,7 +403,10 @@ export async function applyAsarUpdateAndRestart(opts = {}) {
       throw Object.assign(new Error(resolved.message), { kind: resolved.code });
     }
     const { appBundle, parentDir, bundleName } = resolved;
-    const stageRoot = path.join(parentDir, `.rokbot-asar-update-${pid}-${Date.now()}`);
+    // Random suffix so two hand-overs in the same millisecond (or a retry racing a stuck one) never
+    // share a stage dir; each failure path rm -rf's its own stageRoot. buildMacAsarStageRoot keeps
+    // the scheme unit-testable without running codesign.
+    const stageRoot = buildMacAsarStageRoot(parentDir, pid);
     const swapScript = path.join(stageRoot, 'apply-update.sh');
     try {
       await mkdir(stageRoot, { recursive: true });
