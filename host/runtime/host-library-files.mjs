@@ -67,7 +67,15 @@ export function withLocalLibraryRunner(BaseRunner, library) {
       const store = withSkillDependencies(options.skillStore);
       super({ ...options, skillStore: store, requestContext: { ...context,
         resolveRules: async () => {
-          this.skillStore?.setExecutionPaths?.(await syncSkillFiles(options, library));
+          // Skill-file sync reaches into the box exec node; a cold/not-yet-ready
+          // node can hit the 60s timeout. It is auxiliary (it only maps skill
+          // files for the Read tool) and must never swallow the user's message:
+          // the next turn retries the sync. Keep the turn alive on failure.
+          try {
+            this.skillStore?.setExecutionPaths?.(await syncSkillFiles(options, library));
+          } catch (error) {
+            console.error(`[rokbot] skill file sync failed, continuing turn: ${error?.message ?? error}`);
+          }
           return [
           ...(await context.resolveRules() ?? []),
           ...await libraryRulesForTurn(options, library),
