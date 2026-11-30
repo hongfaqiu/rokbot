@@ -10,7 +10,7 @@
   'use strict';
 
   const BRAND_RE = /\bGrok\s*Bot\b/g;
-  const PRESERVE_PHRASE_RE = /(?:从\s*Grok\s*Bot\s*迁移|Migrate from Grok\s*Bot|Grok\s*Bot\s*(?:数据目录|聊天记录|账号|云端|数据|Local|data folder|Bots)|让\s*Grok\s*Bot\s*导出|发给\s*Grok\s*Bot|so Grok\s*Bot exports|your Grok\s*Bot|Application Support[\\/]Grok\s*Bot|%APPDATA%[\\/]Grok\s*Bot|\.config[\\/]Grok\s*Bot)/i;
+  const PRESERVE_PHRASE_RE = /(?:从\s*Grok\s*Bot\s*迁移|Migrate from Grok\s*Bot|Grok\s*Bot\s*(?:数据目录|聊天记录|账号|云端|数据|Local|data folder|Bots)|让\s*Grok\s*Bot\s*导出|发给\s*Grok\s*Bot|so Grok\s*Bot exports|your Grok\s*Bot|Application Support[\\/]Grok\s*Bot|%APPDATA%[\\/]Grok\s*Bot|\.config[\\/]Grok\s*Bot|Grok\s*Bot\.(?:app|exe))/i;
   const SKIP_TAG_NAMES = new Set([
     'SCRIPT', 'STYLE', 'NOSCRIPT', 'TEXTAREA', 'INPUT', 'SELECT', 'OPTION', 'PRE', 'CODE', 'KBD', 'SAMP', 'SVG',
   ]);

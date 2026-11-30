@@ -223,3 +223,20 @@ test('desktop preload and web patcher/bridge wire brand-text rebranding cleanly'
   assert.match(webBridge, /import\s+['"]\.\/desktop\/brand-text\.js['"]/);
   assert.match(webBridge, /RokBotBrandText\?\.installBrandTextRebrand/);
 });
+
+test('rebrandUiText preserves real installer paths: app bundle and executable names', () => {
+  // A path that names the real install location must survive verbatim, or the migration wizard
+  // and the "open the old app" hints would point at a directory that does not exist.
+  const preserved = [
+    'Grok Bot.app',
+    'Grok Bot.exe',
+    'Grok Bot.app / Application Support',
+    '/Applications/Grok Bot.app',
+    'C:\\Users\\a\\AppData\\Local\\Programs\\Grok Bot.exe',
+  ];
+  for (const text of preserved) assert.equal(rebrandUiText(text), text, `expected to preserve: ${text}`);
+
+  // The same words used as UI copy (no path shape) still get rebranded.
+  assert.equal(rebrandUiText('Open Grok Bot'), 'Open RokBot');
+  assert.equal(rebrandUiText('Grok Bot is ready'), 'RokBot is ready');
+});
