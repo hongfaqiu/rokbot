@@ -238,6 +238,87 @@ export const PATCHERS = {
     return { text, patches: ['local-resolve-agent-skills-snapshot'] };
   },
 
+  'engine-generate-image.mjs': function engineGenerateImagePatch(text) {
+    // Issue #100 (from the real 7891cb0 bundle): a generated image was saved but never reached the
+    // user, and the client render threw `Cannot read properties of undefined (reading 'replace')`.
+    // Carry the Host-rendered image result, and keep the upstream success path for a Host that
+    // cannot read the bytes back.
+    const patches = [];
+    text = replaceExactOnce(
+      text,
+      '      if (result2.result.case === "success") {\n        const { filePath, imageData } = result2.result.value;',
+      '      if (result2.result.case === "success") {\n        const delivered = options2?.renderImageResult?.(result2.result.value);\n        if (delivered !== void 0) {\n          renderOutcome2 = "success";\n          return delivered;\n        }\n        const { filePath, imageData } = result2.result.value;',
+      'generate-image:render-delivered',
+    );
+    patches.push('render-host-delivered-image');
+
+    // getImageMimeTypeFromPath sits outside the recovered module: this edit lands only on the
+    // real full bundle (see image-delivery-reliable-patch.test.mjs for both shapes).
+    if (text.includes('      return "image/webp";\n    default:\n      return "image/png";')) {
+      text = replaceExactOnce(
+        text,
+        '      return "image/webp";\n    default:\n      return "image/png";',
+        '      return "image/webp";\n    case ".avif":\n      return "image/avif";\n    case ".bmp":\n      return "image/bmp";\n    case ".tif":\n    case ".tiff":\n      return "image/tiff";\n    default:\n      return "image/png";',
+        'generate-image:mime-from-path',
+      );
+      patches.push('reference-image-mime-from-path');
+    }
+    return { text, patches };
+  },
+
+  'engine-runner-host.mjs': function engineRunnerHostPatch(text) {
+    // Issue #100 (from the real 7891cb0 bundle): hand the runner the Host's delivery seams so
+    // GenerateImage shows and posts the image itself instead of leaving it in assets/ for a
+    // SendToUser that may never come.
+    const patches = [];
+    text = replaceExactOnce(
+      text,
+      '  generateImageService;\n  generateVideoService;',
+      '  generateImageService;\n  renderImageResult;\n  ingestGeneratedImage;\n  generateVideoService;',
+      'runner-host:fields',
+    );
+    patches.push('runner-host-render-image-fields');
+
+    text = replaceExactOnce(
+      text,
+      '    this.generateImageService = options2.generateImageService;',
+      '    this.generateImageService = options2.generateImageService;\n    this.renderImageResult = options2.renderImageResult;\n    this.ingestGeneratedImage = options2.ingestGeneratedImage;',
+      'runner-host:assign',
+    );
+    patches.push('runner-host-render-image-assign');
+
+    text = replaceExactOnce(
+      text,
+      '      get persistImage() {\n        return live.persistImage();\n      },',
+      '      get persistImage() {\n        return live.persistImage();\n      },\n      get renderImageResult() {\n        return live.renderImageResult();\n      },\n      get ingestGeneratedImage() {\n        return live.ingestGeneratedImage();\n      },',
+      'runner-host:live-getters',
+    );
+    patches.push('runner-host-render-image-live-getters');
+
+    text = replaceExactOnce(
+      text,
+      '            generateImageService: this.generateImageService,\n            generateVideoService: this.generateVideoService,',
+      '            generateImageService: this.generateImageService,\n            ...this.renderImageResult === void 0 ? {} : { renderImageResult: this.renderImageResult },\n            ...this.ingestGeneratedImage === void 0 ? {} : { ingestGeneratedImage: this.ingestGeneratedImage },\n            generateVideoService: this.generateVideoService,',
+      'runner-host:subagent-options',
+    );
+    patches.push('runner-host-render-image-subagent-options');
+    return { text, patches };
+  },
+
+  'engine-generate-image-limiter.mjs': function engineGenerateImageLimiterPatch(text) {
+    // Issue #100 (candidate, from the real 7891cb0 bundle): a timed-out or aborted deploy could
+    // keep the image slot it held, and after two of them every GenerateImage waits on acquire().
+    // Write make-before-break: release() hands the slot straight to the next waiter instead of
+    // letting a woken (but not yet resumed) waiter look like a free slot to another caller.
+    text = replaceRegexOnce(
+      text,
+      /await new Promise\(\((resolve\d+)\) => \{\n        waitQueue\.push\(\1\);\n      \}\);/,
+      (match, resolveName) => `await new Promise((${resolveName}) => {\n        // The slot is handed over in place (the count stays held), so release() never leaves\n        // the count above the limit or below the number of real holders.\n        waitQueue.push(() => ${resolveName}());\n      });`,
+      'generate-image-limiter:ordered-handover',
+    );
+    return { text, patches: ['image-limiter-ordered-handover'] };
+  },
+
   'harness-sand-agent-runner.mjs'(text) {
     const patches = [];
     text = addRuntimeImport(

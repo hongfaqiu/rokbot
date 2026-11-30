@@ -2,7 +2,7 @@ import { spawn } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { check } from '../server/security.mjs';
+import { check, HttpError } from '../server/security.mjs';
 import { MediaServices } from './media-services.mjs';
 import { WebServices } from './web-services.mjs';
 import { createVideoAnalysisSession } from './media-video-session.mjs';
@@ -116,7 +116,11 @@ export async function createLocalServiceRuntime(directory, { call, local = false
           return result;
         },
         createGenerateImageService(options) {
-          const service = media.createGenerateImageService(options);
+          // Issue #100: the Host's own image delivery (image-delivery.mjs) saves the asset, posts it
+          // as a send-message and reports it as saved; a Host that sets neither keeps upstream.
+          const service = media.createGenerateImageService(options.deliverGeneratedImage
+            ? { ...options, persistImage: options.deliverGeneratedImage }
+            : options);
           service.available = () => enabled('image'); service.describeModels = () => describe('image');
           service.additionalTools = ({ host, defineCommunicateTool, z }) => {
             if (!enabled('video')) return [];
@@ -153,7 +157,15 @@ export async function createLocalServiceRuntime(directory, { call, local = false
           return service;
         },
         async generateAvatarImage(description) {
-          const result = await media.generate('image', { prompt: description });
+          let result;
+          try {
+            result = await media.generate('image', { prompt: description });
+          } catch (error) {
+            if (error?.status) throw error;
+            throw new HttpError(502, `Image generation failed: ${error?.message ?? error}`);
+          }
+          check(result?.outputs?.length === 1 && result.outputs[0]?.bytes?.length > 0, 502,
+            'The image service answered with no image');
           return { imageBase64: result.outputs[0].bytes.toString('base64'), mimeType: result.outputs[0].mimeType };
         },
       };

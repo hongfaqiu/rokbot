@@ -139,12 +139,33 @@ export class MediaServices {
 
 export function createHostImageService(generate, { persistImage, onRequestId }) {
   return async (ctx, description, _filename, references, aspectRatio, options = {}) => {
-    const result = await generate('image', { prompt: description, references, aspectRatio, model: options.model,
-      parameters: options.parameters }, { requestId: options.toolCallId, jobId: options.jobId,
-      signal: options.signal ?? ctx?.signal, onRequestId });
-    check(result.outputs.length === 1, 502, 'GenerateImage requires one output; configure one image per request');
-    const image = result.outputs[0], persisted = await persistImage(image.bytes, image.mimeType);
-    check(persisted?.absolutePath, 500, 'Could not save generated image');
-    return { filePath: persisted.absolutePath, imageData: image.bytes.toString('base64') };
+    let result;
+    try {
+      result = await generate('image', { prompt: description, references, aspectRatio, model: options.model,
+        parameters: options.parameters }, { requestId: options.toolCallId, jobId: options.jobId,
+        signal: options.signal ?? ctx?.signal, onRequestId });
+    } catch (error) {
+      if (error?.status) throw error;
+      throw new HttpError(502, `Image generation failed before any image was created: ${error?.message ?? error}`);
+    }
+    if (!Array.isArray(result?.outputs) || result.outputs.length !== 1) {
+      throw new HttpError(502, 'The image service answered but returned no single image to save. Nothing was delivered; retrying the same request is safe.');
+    }
+    const image = result.outputs[0];
+    if (!image?.bytes || image.bytes.length === 0) {
+      throw new HttpError(502, 'The image service answered with an empty image. Nothing was delivered; retrying the same request is safe.');
+    }
+    const mimeType = typeof image.mimeType === 'string' && image.mimeType.trim().length > 0 ? image.mimeType.trim() : 'image/png';
+    if (typeof persistImage !== 'function') {
+      throw new HttpError(500, 'The image was generated but the Host has nowhere to save it (no image store configured). Report this to the operator; do not retry.');
+    }
+    let persisted;
+    try {
+      persisted = await persistImage(image.bytes, mimeType);
+    } catch (error) {
+      throw new HttpError(500, `The image was generated but saving it on the Host failed: ${error?.message ?? error}. Do not retry the generation; report the error.`);
+    }
+    check(persisted?.absolutePath, 500, 'The image was generated but the Host could not record where it was saved. Do not retry the generation.');
+    return { filePath: persisted.absolutePath, saved: persisted.saved === true, mimeType, bytes: image.bytes };
   };
 }

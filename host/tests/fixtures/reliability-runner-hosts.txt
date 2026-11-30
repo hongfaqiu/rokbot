@@ -1,0 +1,11 @@
+  generateImageService;
+  generateVideoService;
+
+    this.generateImageService = options2.generateImageService;
+
+      get persistImage() {
+        return live.persistImage();
+      },
+
+            generateImageService: this.generateImageService,
+            generateVideoService: this.generateVideoService,

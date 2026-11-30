@@ -47,6 +47,7 @@ import {
 import { installAutoCompaction } from './auto-compaction.mjs';
 import { isSummarizingAgent } from './host-summarize.mjs';
 import { Models } from '../server/models.mjs';
+import { generatedImageAssetName, imageMimeTypeForPath, readGeneratedImageBytes } from './image-delivery.mjs';
 
 const patchedLibraries = new WeakSet();
 
@@ -789,9 +790,82 @@ export function createRunnerForSession(library, tm, session, { extensions, emitG
 
   const persistImage = createAgentImagePersister(agentDir);
 
+  /**
+   * Issue #100: deliver a generated image the Host itself. The bot gets the saved path back and
+   * often never attaches it with SendToUser, or the client's render of the tool image throws
+   * (`Cannot read properties of undefined (reading 'replace')`), so the picture sat in `assets/`
+   * unseen while the turn reported a generation failure. The asset is copied into `attachments/`
+   * and posted as a send-message of this Bot; `imageDeliverySent` keeps a later SendToUser of the
+   * same file from posting it twice.
+   */
+  const imageDeliverySent = new Map();
+  const generatedImageKey = (filePath) => generatedImageAssetName(agentDir, filePath) ?? `file:${filePath}`;
+  const deliverGeneratedImageMessage = ({ absolutePath, failure, fileUrl } = {}) => {
+    if (failure) {
+      console.warn(`[host:image-delivery] ${agentId} image delivery: ${failure}`);
+      return undefined;
+    }
+    if (typeof absolutePath !== 'string' || absolutePath.length === 0) return undefined;
+    const key = generatedImageKey(absolutePath);
+    if (imageDeliverySent.has(key)) return undefined;
+    imageDeliverySent.set(key, absolutePath);
+    const url = typeof fileUrl === 'string' && fileUrl.length > 0 ? fileUrl : pathToFileURL(absolutePath).href;
+    const message = { type: 'attachment', url };
+    try {
+      const entries = readSessionTranscriptEntries(tm, session);
+      const sendId = nextEntryId(entries, 'send-message', readSessionStoredIds(session));
+      const entry = {
+        ...createSendMessageEntry(sendId, message, Date.now()),
+        ...(activeRequestId ? { requestId: activeRequestId } : {}),
+      };
+      persistTranscriptEntry(tm, session, entry);
+      emitGatewayEvent?.({ type: 'transcript', agentId, update: { type: 'send-message', message, timestampMs: entry.timestampMs } });
+    } catch (error) {
+      console.warn(`[host:image-delivery] ${agentId} could not post ${absolutePath}: ${error?.message ?? error}`);
+    }
+    return message;
+  };
+  /**
+   * GenerateImage delivery for this Bot: save under `assets/` (upstream's persistImage), copy the
+   * asset into `attachments/` so nginx and the Library can serve it, and post it in the chat once.
+   * Returns upstream's shape plus `saved` (the tool then skips its own write and shows the image).
+   */
+  const deliverGeneratedImage = async (bytes, mimeType) => {
+    const saved = await persistImage(bytes, mimeType);
+    if (!saved?.absolutePath) return saved;
+    if (attachmentsExt?.ingest) {
+      try {
+        await attachmentsExt.ingest(agentDir, saved.absolutePath);
+      } catch (error) {
+        console.warn(`[host:image-delivery] ${agentId} could not copy ${saved.absolutePath} to attachments: ${error?.message ?? error}`);
+      }
+    }
+    deliverGeneratedImageMessage({ absolutePath: saved.absolutePath, fileUrl: saved.fileUrl });
+    return { ...saved, saved: true };
+  };
+  /**
+   * Turn one GenerateImage success into a tool result that carries the image. The upstream render
+   * only shows images from `artifactsFolder` (cloud) and otherwise re-encodes `imageData`; here the
+   * file is already on the Host, so the result is built from the saved bytes instead.
+   */
+  const renderDeliveredImageResult = (result) => {
+    const filePath = typeof result?.filePath === 'string' ? result.filePath : '';
+    if (filePath.length === 0) return undefined;
+    const bytes = readGeneratedImageBytes(result, readFileSync);
+    if (!bytes) {
+      throw new Error(`Generated image was saved to ${filePath} but its bytes could not be read back, so it was not shown to the user. The file is still there; attach ${filePath} with SendToUser or tell the user where it is.`);
+    }
+    const mimeType = typeof result.mimeType === 'string' && result.mimeType.trim().length > 0
+      ? result.mimeType.trim()
+      : imageMimeTypeForPath(filePath);
+    deliverGeneratedImageMessage({ absolutePath: filePath });
+    const note = `Generated image saved to ${filePath} and sent to the user in this chat.`;
+    return { content: [{ type: 'text', text: note }, { type: 'image', data: bytes.toString('base64'), mimeType }], isError: false };
+  };
 
   const generateImageService = attachmentsExt?.createGenerateImageService?.({
     persistImage,
+    deliverGeneratedImage,
     onRequestId: (requestId) => {
       recordRequestId(requestId);
       emitGatewayEvent?.({ type: 'transcript', agentId, update: { type: 'request-id', requestId, source: 'generate-image' } });
@@ -1068,7 +1142,12 @@ export function createRunnerForSession(library, tm, session, { extensions, emitG
     webFetchService: inferenceExt?.createWebFetch?.(),
     generateImageService,
     generateImageResourceAccessor,
-    ingestAttachment: createAttachmentIngest({ library, attachmentsExt, remoteBox, agentId, agentDir }),
+    // A SendToUser attachment that names a generated image is already posted (deliverGeneratedImageMessage).
+    ingestAttachment: (sourcePath) => {
+      const posted = imageDeliverySent.get(generatedImageKey(normalizeAttachmentPath(sourcePath)));
+      return posted ? Promise.resolve(posted) : createAttachmentIngest({ library, attachmentsExt, remoteBox, agentId, agentDir })(sourcePath);
+    },
+    renderImageResult: renderDeliveredImageResult,
     persistImage,
     readMediaDimensions: attachmentsExt?.readMediaDimensions,
     getAgentId: () => agentId,
