@@ -24,7 +24,7 @@ export class DeviceConnections {
     for (const id of this.devices.keys()) this.revoke(id);
   }
 }
-function upstreamHeaders(headers, target, token, upgrade = false, origin) {
+function upstreamHeaders(headers, target, token, upgrade = false, origin, extraHeaders) {
   const excluded = new Set([
     "host",
     "authorization",
@@ -58,6 +58,19 @@ function upstreamHeaders(headers, target, token, upgrade = false, origin) {
   if (upgrade) {
     result.connection = "Upgrade";
     result.upgrade = "websocket";
+  }
+  // Per-request headers from the caller (the self-hosted proxy's slim-avatar hint). The proxy owns
+  // the transport and identity headers above; an extra header may add to the request but never
+  // rewrite what the proxy set (a device must not smuggle its own Authorization or downgrade the
+  // encoding contract).
+  if (extraHeaders && typeof extraHeaders === "object") {
+    const reserved = new Set(["host", "accept-encoding", "authorization", "proxy-authorization", "connection", "upgrade"]);
+    for (const [key, value] of Object.entries(extraHeaders)) {
+      if (value === undefined || value === null) continue;
+      const lower = String(key).toLowerCase();
+      if (reserved.has(lower)) continue;
+      result[lower] = String(value);
+    }
   }
   return result;
 }
@@ -200,6 +213,7 @@ export function proxyHttp(
     transformHtml,
     sseKeepaliveMs = DEFAULT_SSE_KEEPALIVE_MS,
     headersTimeoutMs = DEFAULT_UPSTREAM_HEADERS_TIMEOUT_MS,
+    extraHeaders,
     refused,
   },
 ) {
@@ -207,7 +221,7 @@ export function proxyHttp(
   const upstream = transport.request(target, {
     path,
     method: request.method,
-    headers: upstreamHeaders(request.headers, target, token),
+    headers: upstreamHeaders(request.headers, target, token, false, undefined, extraHeaders),
   });
   response.on("close", () => upstream.destroy());
   request.on("error", () => upstream.destroy());

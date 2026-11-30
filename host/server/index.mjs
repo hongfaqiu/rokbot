@@ -1686,6 +1686,11 @@ export async function createSelfHostServer(options = {}) {
         path: `${path}${url.search}`,
         token: internalToken,
         rewrite: (value) => rewriteSharingUrls(tickets.rewrite(value, found.id, origin), mainOrigin),
+        // Every listAgents caller renders the picker/notifications from id/name/title only and draws
+        // an initial when avatarDataUrl is null (group-create.cjs); the full inline avatars are ~500KB
+        // each and time out at 25+ bots. Ask the Host for the slim shape (~90KB) instead; a full image
+        // is still available by id through /avatars/:id.
+        ...(path === "/api/listAgents" ? { extraHeaders: { "x-sand-slim-avatars": "1" } } : {}),
       });
     }
     if (["GET", "HEAD"].includes(request.method) && path === "/rokbot-icon.png") {
