@@ -1,5 +1,5 @@
 import { AsyncLocalStorage } from 'node:async_hooks';
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { existsSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
 import { basename, dirname, extname, isAbsolute, join, relative, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
@@ -47,7 +47,13 @@ import {
 import { installAutoCompaction } from './auto-compaction.mjs';
 import { isSummarizingAgent } from './host-summarize.mjs';
 import { Models } from '../server/models.mjs';
-import { generatedImageAssetName, imageMimeTypeForPath, readGeneratedImageBytes } from './image-delivery.mjs';
+import {
+  IMAGE_DELIVERY_STAGES,
+  generatedImageAssetName,
+  imageMimeTypeForPath,
+  logImageDeliveryFailure,
+  readGeneratedImageBytes,
+} from './image-delivery.mjs';
 
 const patchedLibraries = new WeakSet();
 
@@ -800,9 +806,18 @@ export function createRunnerForSession(library, tm, session, { extensions, emitG
    */
   const imageDeliverySent = new Map();
   const generatedImageKey = (filePath) => generatedImageAssetName(agentDir, filePath) ?? `file:${filePath}`;
+  /** Short sha256 of the image bytes for the diagnostic snapshot (never the bytes themselves). */
+  const imageChecksum = (bytes) => {
+    if (!bytes || typeof bytes.length !== 'number') return null;
+    return createHash('sha256').update(bytes).digest('hex').slice(0, 16);
+  };
+  /** Fields every image-delivery diagnostic line carries, so a failure names the Bot and the request. */
+  const imageDeliveryFields = (extra = {}) => ({ agentId, requestId: activeRequestId, ...extra });
+
   const deliverGeneratedImageMessage = ({ absolutePath, failure, fileUrl } = {}) => {
     if (failure) {
-      console.warn(`[host:image-delivery] ${agentId} image delivery: ${failure}`);
+      logImageDeliveryFailure(IMAGE_DELIVERY_STAGES.SAVE_IMAGE, failure instanceof Error ? failure : new Error(String(failure)),
+        imageDeliveryFields({ absolutePath, fileUrl }));
       return undefined;
     }
     if (typeof absolutePath !== 'string' || absolutePath.length === 0) return undefined;
@@ -821,7 +836,7 @@ export function createRunnerForSession(library, tm, session, { extensions, emitG
       persistTranscriptEntry(tm, session, entry);
       emitGatewayEvent?.({ type: 'transcript', agentId, update: { type: 'send-message', message, timestampMs: entry.timestampMs } });
     } catch (error) {
-      console.warn(`[host:image-delivery] ${agentId} could not post ${absolutePath}: ${error?.message ?? error}`);
+      logImageDeliveryFailure(IMAGE_DELIVERY_STAGES.POST_TO_TRANSCRIPT, error, imageDeliveryFields({ absolutePath, url }));
     }
     return message;
   };
@@ -831,17 +846,54 @@ export function createRunnerForSession(library, tm, session, { extensions, emitG
    * Returns upstream's shape plus `saved` (the tool then skips its own write and shows the image).
    */
   const deliverGeneratedImage = async (bytes, mimeType) => {
-    const saved = await persistImage(bytes, mimeType);
-    if (!saved?.absolutePath) return saved;
-    if (attachmentsExt?.ingest) {
+    let saved;
+    try {
+      saved = await persistImage(bytes, mimeType);
+    } catch (error) {
+      logImageDeliveryFailure(IMAGE_DELIVERY_STAGES.SAVE_IMAGE, error,
+        imageDeliveryFields({ mimeType, bytes, checksum: imageChecksum(bytes) }));
+      throw error;
+    }
+    if (!saved?.absolutePath) {
+      logImageDeliveryFailure(IMAGE_DELIVERY_STAGES.SAVE_IMAGE,
+        new Error('the image persister returned no absolutePath'),
+        imageDeliveryFields({ mimeType, bytes, checksum: imageChecksum(bytes), saved }));
+      throw new Error('The generated image was saved but the Host could not record where it was saved.');
+    }
+    if (typeof attachmentsExt?.ingest === 'function') {
       try {
         await attachmentsExt.ingest(agentDir, saved.absolutePath);
       } catch (error) {
-        console.warn(`[host:image-delivery] ${agentId} could not copy ${saved.absolutePath} to attachments: ${error?.message ?? error}`);
+        // Not fatal: the image is still posted from assets/, so keep going but leave the reason behind.
+        logImageDeliveryFailure(IMAGE_DELIVERY_STAGES.COPY_TO_ATTACHMENTS, error,
+          imageDeliveryFields({ absolutePath: saved.absolutePath, mimeType, checksum: imageChecksum(bytes), bytes }));
       }
     }
-    deliverGeneratedImageMessage({ absolutePath: saved.absolutePath, fileUrl: saved.fileUrl });
+    try {
+      deliverGeneratedImageMessage({ absolutePath: saved.absolutePath, fileUrl: saved.fileUrl });
+    } catch (error) {
+      logImageDeliveryFailure(IMAGE_DELIVERY_STAGES.POST_TO_TRANSCRIPT, error,
+        imageDeliveryFields({ absolutePath: saved.absolutePath, mimeType, checksum: imageChecksum(bytes), bytes }));
+    }
     return { ...saved, saved: true };
+  };
+  /** Runner-side hook (engine-runner-host patched): an image the runner already saved and reported. */
+  const ingestGeneratedImage = (filePath, mimeType) => {
+    if (typeof filePath !== 'string' || filePath.length === 0) return undefined;
+    try {
+      const bytes = readFileSync(filePath);
+      try {
+        deliverGeneratedImageMessage({ absolutePath: filePath });
+      } catch (error) {
+        logImageDeliveryFailure(IMAGE_DELIVERY_STAGES.POST_TO_TRANSCRIPT, error,
+          imageDeliveryFields({ absolutePath: filePath, mimeType, bytes, checksum: imageChecksum(bytes) }));
+      }
+      return { filePath, bytes, mimeType: mimeType ?? imageMimeTypeForPath(filePath) };
+    } catch (error) {
+      // Keep the file usable by the tool result; only the attachment post is lost, and it is logged.
+      logImageDeliveryFailure(IMAGE_DELIVERY_STAGES.READ_BYTES, error, imageDeliveryFields({ absolutePath: filePath, mimeType }));
+      return { filePath, bytes: null, mimeType: mimeType ?? imageMimeTypeForPath(filePath) };
+    }
   };
   /**
    * Turn one GenerateImage success into a tool result that carries the image. The upstream render
@@ -851,14 +903,28 @@ export function createRunnerForSession(library, tm, session, { extensions, emitG
   const renderDeliveredImageResult = (result) => {
     const filePath = typeof result?.filePath === 'string' ? result.filePath : '';
     if (filePath.length === 0) return undefined;
-    const bytes = readGeneratedImageBytes(result, readFileSync);
-    if (!bytes) {
-      throw new Error(`Generated image was saved to ${filePath} but its bytes could not be read back, so it was not shown to the user. The file is still there; attach ${filePath} with SendToUser or tell the user where it is.`);
-    }
     const mimeType = typeof result.mimeType === 'string' && result.mimeType.trim().length > 0
       ? result.mimeType.trim()
       : imageMimeTypeForPath(filePath);
-    deliverGeneratedImageMessage({ absolutePath: filePath });
+    let bytes;
+    try {
+      bytes = readGeneratedImageBytes(result, readFileSync);
+    } catch (error) {
+      logImageDeliveryFailure(IMAGE_DELIVERY_STAGES.READ_BYTES, error, imageDeliveryFields({ absolutePath: filePath, mimeType }));
+      throw error;
+    }
+    if (!bytes) {
+      const error = new Error(`Generated image was saved to ${filePath} but its bytes could not be read back, so it was not shown to the user. The file is still there; attach ${filePath} with SendToUser or tell the user where it is.`);
+      logImageDeliveryFailure(IMAGE_DELIVERY_STAGES.READ_BYTES, error,
+        imageDeliveryFields({ absolutePath: filePath, mimeType, resultFields: Object.keys(result ?? {}) }));
+      throw error;
+    }
+    try {
+      deliverGeneratedImageMessage({ absolutePath: filePath });
+    } catch (error) {
+      logImageDeliveryFailure(IMAGE_DELIVERY_STAGES.POST_TO_TRANSCRIPT, error,
+        imageDeliveryFields({ absolutePath: filePath, mimeType, bytes, checksum: imageChecksum(bytes) }));
+    }
     const note = `Generated image saved to ${filePath} and sent to the user in this chat.`;
     return { content: [{ type: 'text', text: note }, { type: 'image', data: bytes.toString('base64'), mimeType }], isError: false };
   };
@@ -1149,6 +1215,8 @@ export function createRunnerForSession(library, tm, session, { extensions, emitG
     },
     renderImageResult: renderDeliveredImageResult,
     persistImage,
+    // engine-runner-host (patched) calls this for an image it already saved itself.
+    ingestGeneratedImage,
     readMediaDimensions: attachmentsExt?.readMediaDimensions,
     getAgentId: () => agentId,
     getAgentDir: () => agentDir,

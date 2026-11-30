@@ -77,3 +77,83 @@ export function generatedImageExtension(mimeType) {
   const normalized = typeof mimeType === 'string' ? mimeType.split(';', 1)[0].trim().toLowerCase() : '';
   return EXTENSION_BY_MIME[normalized] ?? 'png';
 }
+
+/**
+ * Issue #100 follow-up: the reporter's Host log said nothing when an image that had already been
+ * generated and saved never reached the chat, so there was no way to tell which field broke. Every
+ * stage of the delivery path has a stable label, and a failure logs one grep-able line carrying the
+ * error's identity, the first stack frames, and a snapshot of the fields the stage was working with.
+ */
+export const IMAGE_DELIVERY_STAGES = Object.freeze({
+  SAVE_IMAGE: 'save-image',
+  COPY_TO_ATTACHMENTS: 'copy-to-attachments',
+  POST_TO_TRANSCRIPT: 'post-to-transcript',
+  RENDER_RESULT: 'render-result',
+  READ_BYTES: 'read-bytes',
+});
+
+const IMAGE_DELIVERY_LOG_TAG = '[host:image-delivery]';
+const STACK_FRAMES = 6;
+const FIELD_TEXT_LIMIT = 300;
+
+/** `Cannot read properties of undefined (reading 'replace')` → `replace`, so the missing field is searchable. */
+export function missingFieldOf(error) {
+  const message = typeof error?.message === 'string' ? error.message : '';
+  const match = /(?:reading|of) '([^']+)'/.exec(message);
+  return match ? match[1] : null;
+}
+
+function trimmed(value, limit = FIELD_TEXT_LIMIT) {
+  if (value == null) return null;
+  const text = String(value);
+  return text.length > limit ? `${text.slice(0, limit)}…` : text;
+}
+
+function stackHead(error, frames = STACK_FRAMES) {
+  const stack = typeof error?.stack === 'string' ? error.stack : '';
+  if (stack.length === 0) return null;
+  return trimmed(stack.split('\n').slice(0, frames + 1).join('\n'), 1200);
+}
+
+/**
+ * A one-line JSON snapshot of the delivery fields. Buffers are reduced to their length so the log
+ * never carries image bytes, and long strings are truncated.
+ */
+export function describeImageDeliveryFields(fields = {}) {
+  const out = {};
+  for (const [key, value] of Object.entries(fields)) {
+    if (value === undefined) continue;
+    if (Buffer.isBuffer(value) || value instanceof Uint8Array) out[`${key}Bytes`] = value.length;
+    else if (typeof value === 'string') out[key] = trimmed(value);
+    else out[key] = value;
+  }
+  return out;
+}
+
+/**
+ * Writes the one diagnostic line for a failed delivery stage and returns it (so tests and callers
+ * can assert on exactly what the operator will see). `console.error` is used on purpose: the
+ * default log level keeps it, and issue #100 was invisible because the failure never reached it.
+ */
+export function logImageDeliveryFailure(stage, error, fields = {}, { logger = console } = {}) {
+  const missingField = missingFieldOf(error);
+  const entry = {
+    stage,
+    agentId: fields.agentId ?? null,
+    requestId: fields.requestId ?? null,
+    error: {
+      name: error?.name ?? null,
+      message: trimmed(error?.message ?? error),
+      className: error?.constructor?.name ?? null,
+      code: error?.code ?? null,
+      ...(missingField ? { missingField } : {}),
+      stack: stackHead(error),
+    },
+    fields: describeImageDeliveryFields(fields),
+  };
+  const line = `${IMAGE_DELIVERY_LOG_TAG} delivery failed stage=${stage}${entry.agentId ? ` agent=${entry.agentId}` : ''}` +
+    `${entry.error.missingField ? ` missingField=${entry.error.missingField}` : ''} ${JSON.stringify(entry)}`;
+  const write = typeof logger?.error === 'function' ? logger.error.bind(logger) : console.error.bind(console);
+  write(line);
+  return { line, entry };
+}
