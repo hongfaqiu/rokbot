@@ -555,11 +555,27 @@ export function hostReliableExtraEdits(s) {
   const add = (edit, verify) => { edit.verify = verify; edits.push(edit); return edit; };
 
   // 1. GATEWAY_METHOD_DECLARATIONS
+  //
+  // `isSandGatewayMethod(name)` is `isKeyOf(GATEWAY_METHOD_DECLARATIONS, name)`, so any gateway
+  // method the host exposes at runtime (routeCommand, ~"unknown gateway method: <m>") MUST have an
+  // entry here or it 404s. The recovered host source registers the "Migrate from Grok Bot" methods
+  // in host/runtime/migrate-import.mjs (importLocalMigrationBot / importLocalMigrationUserMemory)
+  // and the admin service calls them from host/server/migrate.mjs, but neither is part of the
+  // upstream pinned 7891cb0 declarations. Keep this list in sync with migrate-import.mjs.
+  //
+  // Regenerate the pinned recipes after editing (the `reliable:gateway-methods` patch only shows up
+  // by regenerating; there is no prepare-stage override):
+  //   cd host/recipes/generator && npm install
+  //   node --max-old-space-size=8192 pipelines/all-host.mjs \
+  //     --source-root /tmp/seed-7891cb0/original --out <tmp> [--report <tmp>.json]
+  // Compare <tmp> against host/recipes/host/, then copy the changed
+  // release-reliability/host-library-reliable.cjs.gbp.gz back. The 7891cb0 seed is unpacked from
+  // the manifest "archive" url; verify host-main.cjs against manifest.sourceSha256.
   {
     const { declarator } = declaration(s, 'GATEWAY_METHOD_DECLARATIONS');
     const obj = declarator.init;
     const endBrace = obj.end - 1;
-    const payload = `,\n  localApplicationRpc: { schema: toValidator('unknown', (value) => ({ ok: true, value })) },\n  importLocalSharedBot: { schema: rpcObject({ agentId: rpcString(), digest: rpcString(), recipe: toValidator('unknown', (value) => ({ ok: true, value })) }) }\n`;
+    const payload = `,\n  localApplicationRpc: { schema: toValidator('unknown', (value) => ({ ok: true, value })) },\n  importLocalSharedBot: { schema: rpcObject({ agentId: rpcString(), digest: rpcString(), recipe: toValidator('unknown', (value) => ({ ok: true, value })) }) },\n  importLocalMigrationBot: { schema: toValidator('unknown', (value) => ({ ok: true, value })) },\n  importLocalMigrationUserMemory: { schema: toValidator('unknown', (value) => ({ ok: true, value })) }\n`;
     // Replace the `\n}` at the end of GATEWAY_METHOD_DECLARATIONS
     add(replace(endBrace - 1, endBrace, payload, 'reliable:gateway-methods'),
       (text, _e, at) => text.startsWith(payload, at));
