@@ -1,4 +1,4 @@
-import { readFile } from 'node:fs/promises';
+import { readFile, readdir } from 'node:fs/promises';
 import { createHash } from 'node:crypto';
 import { join, basename } from 'node:path';
 import { pathToFileURL } from 'node:url';
@@ -14,25 +14,77 @@ import { installRecoveredHostKernel } from './recovered-host-kernel.mjs';
 import { installRecoveredToolFramework } from './recovered-tool-framework.mjs';
 import inputs from '../recipes/host/manifest.json' with { type: 'json' };
 
+const PROVENANCE_FILES = [
+  'provenance.json',
+  'acceptance-provenance.json',
+  'handoff-provenance.json',
+  'host-flow-provenance.json',
+  'storage-provenance.json',
+  'worker-pool-provenance.json',
+  'tool-framework-provenance.json',
+  'engine-provenance.json',
+  'computer-provenance.json',
+  'prompt-tools-provenance.json',
+  'harness-provenance.json',
+  'host-execution-provenance.json',
+  'host-session-provenance.json',
+  'host-kernel-provenance.json',
+];
+
+function isExpectedProvenanceSource(manifest) {
+  if (typeof manifest.source === 'string') {
+    const expectedSource = manifest.source.endsWith('sand-eval-runner.cjs')
+      ? inputs.sourceSha256['sand-eval-runner.cjs']
+      : inputs.sourceSha256['host-main.cjs'];
+    return manifest.sourceSha256 === expectedSource;
+  }
+  return Object.values(inputs.sourceSha256).includes(manifest.sourceSha256);
+}
+
 /** Install editable recovery modules before any Host service is constructed. */
 export async function loadRecoveredHostCore(library, directory) {
   const modules = [];
-  for (const filename of ['provenance.json', 'acceptance-provenance.json', 'handoff-provenance.json', 'host-flow-provenance.json', 'storage-provenance.json', 'worker-pool-provenance.json', 'tool-framework-provenance.json', 'engine-provenance.json', 'computer-provenance.json', 'prompt-tools-provenance.json', 'harness-provenance.json', 'host-execution-provenance.json', 'host-session-provenance.json', 'host-kernel-provenance.json']) {
+  const seenFiles = new Set();
+  let scanDirectoryModules = false;
+  for (const filename of PROVENANCE_FILES) {
     const manifest = JSON.parse(await readFile(join(directory, filename), 'utf8'));
-    const expectedSource = manifest.source?.endsWith('sand-eval-runner.cjs')
-      ? inputs.sourceSha256['sand-eval-runner.cjs']
-      : inputs.sourceSha256['host-main.cjs'];
-    if (manifest.sourceSha256 !== expectedSource) {
+    if (!isExpectedProvenanceSource(manifest)) {
       throw new Error(`Unexpected recovered source: ${filename}`);
     }
-    for (const entry of manifest.modules) {
-      if (basename(entry.name) !== entry.name) throw new Error('Invalid recovered module filename');
-      const bytes = await readFile(join(directory, entry.name));
-      const sha256 = createHash('sha256').update(bytes).digest('hex');
-      modules.push({ file: entry.name, sha256, generatedSha256: entry.sha256, modified: sha256 !== entry.sha256 });
+    if (Array.isArray(manifest.modules)) {
+      for (const entry of manifest.modules) {
+        if (basename(entry.name) !== entry.name) throw new Error('Invalid recovered module filename');
+        const bytes = await readFile(join(directory, entry.name));
+        const sha256 = createHash('sha256').update(bytes).digest('hex');
+        seenFiles.add(entry.name);
+        modules.push({ file: entry.name, sha256, generatedSha256: entry.sha256, modified: sha256 !== entry.sha256 });
+      }
+    } else {
+      if (typeof manifest.targetSha256 !== 'string' || !/^[0-9a-f]{64}$/i.test(manifest.targetSha256)) {
+        throw new Error(`Invalid recovered provenance targetSha256: ${filename}`);
+      }
+      if (typeof manifest.target === 'string' && basename(manifest.target) === manifest.target) {
+        const targetBytes = await readFile(join(directory, manifest.target));
+        const targetSha256 = createHash('sha256').update(targetBytes).digest('hex');
+        if (targetSha256 !== manifest.targetSha256) {
+          throw new Error(`Recovered target checksum mismatch: ${filename}`);
+        }
+      }
+      scanDirectoryModules = true;
     }
   }
   const load = name => import(pathToFileURL(join(directory, name)).href);
+  if (scanDirectoryModules) {
+    const entries = (await readdir(directory)).filter(name => name.endsWith('.mjs')).sort();
+    for (const file of entries) {
+      if (seenFiles.has(file)) continue;
+      const bytes = await readFile(join(directory, file));
+      const sha256 = createHash('sha256').update(bytes).digest('hex');
+      seenFiles.add(file);
+      modules.push({ file, sha256, generatedSha256: sha256, modified: false });
+      await load(file);
+    }
+  }
   const [scheduler, acceptance, handoff] = await Promise.all([
     load('run-scheduler.mjs'), load('prompt-acceptance.mjs'), load('box-handoff.mjs'),
   ]);
