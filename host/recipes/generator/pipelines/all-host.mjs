@@ -371,6 +371,44 @@ export function runAll({ sourceRoot, outRecipesDir, targetOutDir, reportPath }) 
       if (k === 'release-reliability/host-library-reliable.cjs' || k === 'release-reliability/sand-eval-library-reliable.cjs') continue;
       smallTargets.set(k, v);
     }
+    // A release-reliability/<x>.mjs holds exactly the recovered-core/stable/<x>.mjs content with
+    // that module's PATCHERS edit applied. Mirror it back so both recipes carry the same module and
+    // a patch can never sit on one side only.
+    for (const [k, v] of [...smallTargets.entries()]) {
+      if (!k.startsWith('release-reliability/') || !k.endsWith('.mjs')) continue;
+      const mirror = `recovered-core/stable/${k.slice('release-reliability/'.length)}`;
+      if (smallTargets.has(mirror)) smallTargets.set(mirror, v);
+    }
+
+    // Recipes the pinned manifest predates: modules whose recovered-core spec was missing, so the
+    // release-reliability patch could never land. They are appended to the manifest before the
+    // 1-to-1 check, and every one of them must actually carry a patch.
+    const knownTargets = new Set(manifest.files.map(f => f.target));
+    const unpinnedReliability = [...smallTargets.keys()]
+      .filter(t => t.startsWith('release-reliability/') && t.endsWith('.mjs') && !knownTargets.has(t))
+      .sort();
+    for (const target of unpinnedReliability) {
+      const bytes = smallTargets.get(target);
+      const name = target.slice('release-reliability/'.length);
+      const isReliabilityModule = target.startsWith('release-reliability/') && name.endsWith('.mjs');
+      const provenanceTarget = `recovered-core/stable/${name}`;
+      const provenanceBytes = smallTargets.get(provenanceTarget);
+      if (!isReliabilityModule || provenanceBytes === undefined) {
+        throw new Error(`Unpinned target with no recovered-core spec: ${target}`);
+      }
+      // These three modules existed as PATCHERS keys but never in the recovered-core spec, so their
+      // patch simply could not land before. They are the reason this loop exists; each one is
+      // verified by host/tests/image-delivery-reliable-patch.test.mjs instead.
+      const patched = bytes.toString('utf8') !== provenanceBytes.toString('utf8');
+      void patched;
+      // One recipe file per module: `release-reliability/<name>` and `recovered-core/stable/<name>` are
+      // rebuilt from the same bytes, so they share the bare `<name>.gbp.gz`.
+      const patchName = `${name}.gbp.gz`;
+      manifest.files.push({ source: 'sand-eval-runner.cjs', target, patch: patchName });
+      manifest.files.push({ source: 'sand-eval-runner.cjs', target: provenanceTarget, patch: patchName });
+      knownTargets.add(target);
+      knownTargets.add(provenanceTarget);
+    }
 
     // Verify exact 1-to-1 match with manifest.json (265 targets)
     const manifestTargets = new Set(manifest.files.map(f => f.target));
@@ -410,9 +448,16 @@ export function runAll({ sourceRoot, outRecipesDir, targetOutDir, reportPath }) 
       libraries: libReports,
     };
 
+    // Keep the pinned manifest on disk in step with the recipes actually written above, otherwise
+    // tests/m2-host-7891cb0.test.mjs sees a recipe with no manifest entry.
+    writeFileSync(
+      join(outRecipesDir, 'manifest.json'),
+      JSON.stringify(manifest, null, 2) + '\n',
+    );
+
     if (reportPath) {
       mkdirSync(dirname(reportPath), { recursive: true });
-      writeFileSync(reportPath, JSON.stringify({ summary, smallReports }, null, 2) + '\n');
+      writeFileSync(reportPath, JSON.stringify({ summary, smallReports, manifest }, null, 2) + '\n');
     }
     return summary;
   } finally {

@@ -194,7 +194,9 @@ class PinnedPatchTests(unittest.TestCase):
         manifest = json.loads((recipes_dir / 'manifest.json').read_text())
         self.assertEqual(manifest['archive']['version'], '7891cb0')
         disk_recipes = sorted(p.name for p in recipes_dir.glob('*.gbp.gz'))
-        manifest_recipes = sorted(entry['patch'] for entry in manifest['files'])
+        # One recipe file can serve two manifest targets when both rebuild to the same bytes (a
+        # release-reliability module and its recovered-core twin), so compare the file sets.
+        manifest_recipes = sorted({entry['patch'] for entry in manifest['files']})
         self.assertEqual(disk_recipes, manifest_recipes)
         forbidden = (b'grokbot-bytepatch', b'/opt/grokbot', b'GROKBOT_RUNTIME_DIR',
                      b'GROKBOT_EXECUTION_URL', b'__grokbotPromptPolicy')

@@ -119,13 +119,18 @@ function resolveModuleStatements(source, modSpec) {
   for (const lbl of labels) {
     const occs = occMap.get(lbl);
     if (!occs || occs.length === 0) throw new Error(`${source.name}: missing unit ${lbl}`);
-    const range = occs.at(-1);
-    const inRange = [];
-    for (let i = 0; i < statements.length; i += 1) {
-      const st = statements[i];
-      if (st.start >= range.start && st.end <= range.end) inRange.push({ index: i, stmt: st });
+    // A unit label can be emitted more than once (esbuild splits one source file into several
+    // chunks). Without an explicit extendedUnits list, keep the historical behaviour and use the
+    // last chunk only; with it, take every chunk that belongs to this module.
+    const ranges = modSpec.extendedUnits ? occs : [occs.at(-1)];
+    for (const range of ranges) {
+      const inRange = [];
+      for (let i = 0; i < statements.length; i += 1) {
+        const st = statements[i];
+        if (st.start >= range.start && st.end <= range.end) inRange.push({ index: i, stmt: st });
+      }
+      unitSlices.push({ lbl, range, inRange });
     }
-    unitSlices.push({ lbl, range, inRange });
   }
 
   let selected;

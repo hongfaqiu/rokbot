@@ -61,7 +61,9 @@ test('7891cb0 manifest, recipes, runtime shims, and deploy error status are alig
   assert.equal(manifest.box.manifestDigest, 'sha256:6019a43f534e19032b9ad813aae33498fc29ecb11b78b64fe31c4ae82d35c793');
 
   const recipeFiles = (await readdir(join(HOST_DIR, 'recipes/host'))).filter(f => f.endsWith('.gbp.gz')).sort();
-  const manifestPatches = manifest.files.map(f => f.patch).sort();
+  // Two targets can share one recipe file when they rebuild to identical bytes (the
+  // release-reliability module and its recovered-core twin), so compare the file sets, not rows.
+  const manifestPatches = [...new Set(manifest.files.map(f => f.patch))].sort();
   assert.deepEqual(recipeFiles, manifestPatches);
 
   const [hostSrc, promptSrc, bytepatchSrc] = await Promise.all([

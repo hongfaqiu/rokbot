@@ -306,6 +306,8 @@ export const PATCHERS = {
   },
 
   'engine-generate-image-limiter.mjs': function engineGenerateImageLimiterPatch(text) {
+    // The recovered-core spec exposes the same generate-image unit under both names (the limiter is
+    // a slice of it), so the patchless twin module funnels through here as well.
     // Issue #100 (candidate, from the real 7891cb0 bundle): a timed-out or aborted deploy could
     // keep the image slot it held, and after two of them every GenerateImage waits on acquire().
     // Write make-before-break: release() hands the slot straight to the next waiter instead of
