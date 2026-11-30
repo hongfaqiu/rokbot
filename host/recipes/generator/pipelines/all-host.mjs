@@ -25,6 +25,7 @@ import { generateRecoveredCore } from '../lib/recovered-core.mjs';
 import {
   buildReleaseReliability,
   hostReliableExtraEdits,
+  PATCHERS,
   sandEvalReliableExtraEdits,
 } from '../lib/reliability.mjs';
 import { loadSource, sha256 } from '../lib/source.mjs';
@@ -371,46 +372,78 @@ export function runAll({ sourceRoot, outRecipesDir, targetOutDir, reportPath }) 
       if (k === 'release-reliability/host-library-reliable.cjs' || k === 'release-reliability/sand-eval-library-reliable.cjs') continue;
       smallTargets.set(k, v);
     }
-    // A release-reliability/<x>.mjs holds exactly the recovered-core/stable/<x>.mjs content with
-    // that module's PATCHERS edit applied. Mirror it back so both recipes carry the same module and
-    // a patch can never sit on one side only.
-    for (const [k, v] of [...smallTargets.entries()]) {
+
+    // Verify every release-reliability/<x>.mjs against its recovered-core/stable/<x>.mjs twin:
+    // never blindly mirror patched bytes onto recovered-core/stable/, and never ignore mismatches.
+    // Unpatched twins must be byte-identical; patched twins must actually differ from their base.
+    for (const [k, relBytes] of smallTargets.entries()) {
       if (!k.startsWith('release-reliability/') || !k.endsWith('.mjs')) continue;
-      const mirror = `recovered-core/stable/${k.slice('release-reliability/'.length)}`;
-      if (smallTargets.has(mirror)) smallTargets.set(mirror, v);
+      const name = k.slice('release-reliability/'.length);
+      const twinKey = `recovered-core/stable/${name}`;
+      const twinBytes = smallTargets.get(twinKey);
+      if (twinBytes === undefined) {
+        throw new Error(`Release-reliability module has no recovered-core/stable twin: ${k}`);
+      }
+      const identical = relBytes.equals(twinBytes);
+      const hasPatcher = Object.hasOwn(PATCHERS, name);
+      if (!hasPatcher && !identical) {
+        throw new Error(`Twin mismatch without PATCHERS entry: ${k} !== ${twinKey}`);
+      }
+      if (hasPatcher && identical) {
+        throw new Error(`PATCHERS[${name}] produced no change relative to ${twinKey}`);
+      }
     }
 
-    // Recipes the pinned manifest predates: modules whose recovered-core spec was missing, so the
-    // release-reliability patch could never land. They are appended to the manifest before the
-    // 1-to-1 check, and every one of them must actually carry a patch.
+    // Map each recovered module name to its source bundle so newly added spec modules can be
+    // registered in manifest.json with their exact source and distinct recipe filenames.
+    const sourceByModuleName = new Map();
+    for (const fam of families) {
+      const famSrc = fam.source.replace(/^artifacts\/host-7891cb0\/sand-host\//, '');
+      for (const mod of fam.modules ?? []) {
+        sourceByModuleName.set(mod.name, mod.source ?? famSrc);
+      }
+    }
+
     const knownTargets = new Set(manifest.files.map(f => f.target));
     const unpinnedReliability = [...smallTargets.keys()]
       .filter(t => t.startsWith('release-reliability/') && t.endsWith('.mjs') && !knownTargets.has(t))
       .sort();
     for (const target of unpinnedReliability) {
-      const bytes = smallTargets.get(target);
       const name = target.slice('release-reliability/'.length);
-      const isReliabilityModule = target.startsWith('release-reliability/') && name.endsWith('.mjs');
       const provenanceTarget = `recovered-core/stable/${name}`;
-      const provenanceBytes = smallTargets.get(provenanceTarget);
-      if (!isReliabilityModule || provenanceBytes === undefined) {
+      if (!smallTargets.has(provenanceTarget)) {
         throw new Error(`Unpinned target with no recovered-core spec: ${target}`);
       }
-      // These three modules existed as PATCHERS keys but never in the recovered-core spec, so their
-      // patch simply could not land before. They are the reason this loop exists; each one is
-      // verified by host/tests/image-delivery-reliable-patch.test.mjs instead.
-      const patched = bytes.toString('utf8') !== provenanceBytes.toString('utf8');
-      void patched;
-      // One recipe file per module: `release-reliability/<name>` and `recovered-core/stable/<name>` are
-      // rebuilt from the same bytes, so they share the bare `<name>.gbp.gz`.
-      const patchName = `${name}.gbp.gz`;
-      manifest.files.push({ source: 'sand-eval-runner.cjs', target, patch: patchName });
-      manifest.files.push({ source: 'sand-eval-runner.cjs', target: provenanceTarget, patch: patchName });
-      knownTargets.add(target);
+      const src = sourceByModuleName.get(name);
+      if (!src) {
+        throw new Error(`Cannot determine source bundle for unpinned module: ${name}`);
+      }
+      manifest.files.push({ source: src, target: provenanceTarget, patch: `${provenanceTarget.replaceAll('/', '__')}.gbp.gz` });
+      manifest.files.push({ source: src, target, patch: `${target.replaceAll('/', '__')}.gbp.gz` });
       knownTargets.add(provenanceTarget);
+      knownTargets.add(target);
     }
 
-    // Verify exact 1-to-1 match with manifest.json (265 targets)
+    // If two manifest entries share one recipe file, their target bytes must be strictly identical;
+    // otherwise writing the second target would silently corrupt the first.
+    const bytesByPatch = new Map();
+    for (const entry of manifest.files) {
+      if (libReportByTarget.has(entry.target)) continue;
+      const bytes = smallTargets.get(entry.target);
+      if (bytes === undefined) continue;
+      const prev = bytesByPatch.get(entry.patch);
+      if (prev) {
+        if (!prev.bytes.equals(bytes)) {
+          throw new Error(
+            `Shared recipe ${entry.patch} has differing bytes for ${prev.target} and ${entry.target}; twins may share a recipe only when byte-identical`,
+          );
+        }
+      } else {
+        bytesByPatch.set(entry.patch, { target: entry.target, bytes });
+      }
+    }
+
+    // Verify exact 1-to-1 match with manifest.json
     const manifestTargets = new Set(manifest.files.map(f => f.target));
     const producedTargets = new Set([...libReports.map(r => r.target), ...smallTargets.keys()]);
     const missingTargets = [...manifestTargets].filter(t => !producedTargets.has(t));

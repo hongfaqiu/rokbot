@@ -1,4 +1,4 @@
-// Specifications for all 15 recovered-core/stable provenance families (112 modules)
+// Specifications for all 15 recovered-core/stable provenance families (113 modules)
 // anchored by sourceLabel and AST declarations in the pinned 7891cb0 sources.
 
 export const FAMILIES = [
@@ -262,7 +262,6 @@ export const FAMILIES = [
       { name: 'engine-resume-action-handler.mjs', label: 'resume-action-handler', sourceLabel: '../packages/agent/dist/actions/user-message-action/resume-action-handler.js' },
       { name: 'engine-user-message-action-handler.mjs', label: 'user-message-action-handler', sourceLabel: '../packages/agent/dist/actions/user-message-action/user-message-action-handler.js' },
       { name: 'engine-generate-image.mjs', label: 'generate-image', sourceLabel: '../packages/agent/dist/tools/core/generate-image.js' },
-      { name: 'engine-generate-image-limiter.mjs', label: 'generate-image-limiter', sourceLabel: '../packages/agent/dist/tools/core/generate-image.js' },
       { name: 'engine-index.mjs', label: 'index', sourceLabel: '../packages/agent/dist/index.js' },
     ],
   },
@@ -302,7 +301,6 @@ export const FAMILIES = [
       { name: 'harness-subagent-runtime.mjs', label: 'subagent-runtime', sourceLabel: '../packages/grok-bot-harness/src/runner/subagent-runtime.ts' },
       { name: 'harness-turn-run-shell.mjs', label: 'turn-run-shell', sourceLabel: '../packages/grok-bot-harness/src/runner/turn-run-shell.ts' },
       { name: 'harness-sand-agent-runner.mjs', label: 'sand-agent-runner', sourceLabel: '../packages/grok-bot-harness/src/runner/sand-agent-runner.ts' },
-      { name: 'engine-runner-host.mjs', label: 'runner-host', source: 'sand-eval-runner.cjs', sourceLabel: '../packages/grok-bot-harness/src/runner/sand-agent-runner.ts', extendedUnits: ['../packages/grok-bot-harness/src/evals/runner.ts'] },
     ],
   },
 ];

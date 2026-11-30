@@ -1345,33 +1345,13 @@
     },
     {
       "source": "sand-eval-runner.cjs",
-      "target": "release-reliability/engine-generate-image-limiter.mjs",
-      "patch": "engine-generate-image-limiter.mjs.gbp.gz"
-    },
-    {
-      "source": "sand-eval-runner.cjs",
-      "target": "recovered-core/stable/engine-generate-image-limiter.mjs",
-      "patch": "engine-generate-image-limiter.mjs.gbp.gz"
+      "target": "recovered-core/stable/engine-generate-image.mjs",
+      "patch": "recovered-core__stable__engine-generate-image.mjs.gbp.gz"
     },
     {
       "source": "sand-eval-runner.cjs",
       "target": "release-reliability/engine-generate-image.mjs",
-      "patch": "engine-generate-image.mjs.gbp.gz"
-    },
-    {
-      "source": "sand-eval-runner.cjs",
-      "target": "recovered-core/stable/engine-generate-image.mjs",
-      "patch": "engine-generate-image.mjs.gbp.gz"
-    },
-    {
-      "source": "sand-eval-runner.cjs",
-      "target": "release-reliability/engine-runner-host.mjs",
-      "patch": "engine-runner-host.mjs.gbp.gz"
-    },
-    {
-      "source": "sand-eval-runner.cjs",
-      "target": "recovered-core/stable/engine-runner-host.mjs",
-      "patch": "engine-runner-host.mjs.gbp.gz"
+      "patch": "release-reliability__engine-generate-image.mjs.gbp.gz"
     }
   ]
 }

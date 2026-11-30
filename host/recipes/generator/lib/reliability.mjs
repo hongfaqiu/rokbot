@@ -241,8 +241,9 @@ export const PATCHERS = {
   'engine-generate-image.mjs': function engineGenerateImagePatch(text) {
     // Issue #100 (from the real 7891cb0 bundle): a generated image was saved but never reached the
     // user, and the client render threw `Cannot read properties of undefined (reading 'replace')`.
-    // Carry the Host-rendered image result, and keep the upstream success path for a Host that
-    // cannot read the bytes back.
+    // Carry the Host-rendered image result, keep the upstream success path for a Host that cannot
+    // read the bytes back, harden the concurrency limiter's waitQueue handover in the same unit,
+    // cover additional reference-image MIME types, and preserve the Host image model schema/options.
     const patches = [];
     text = replaceExactOnce(
       text,
@@ -252,73 +253,73 @@ export const PATCHERS = {
     );
     patches.push('render-host-delivered-image');
 
-    // getImageMimeTypeFromPath sits outside the recovered module: this edit lands only on the
-    // real full bundle (see image-delivery-reliable-patch.test.mjs for both shapes).
-    if (text.includes('      return "image/webp";\n    default:\n      return "image/png";')) {
-      text = replaceExactOnce(
-        text,
-        '      return "image/webp";\n    default:\n      return "image/png";',
-        '      return "image/webp";\n    case ".avif":\n      return "image/avif";\n    case ".bmp":\n      return "image/bmp";\n    case ".tif":\n    case ".tiff":\n      return "image/tiff";\n    default:\n      return "image/png";',
-        'generate-image:mime-from-path',
-      );
-      patches.push('reference-image-mime-from-path');
-    }
-    return { text, patches };
-  },
-
-  'engine-runner-host.mjs': function engineRunnerHostPatch(text) {
-    // Issue #100 (from the real 7891cb0 bundle): hand the runner the Host's delivery seams so
-    // GenerateImage shows and posts the image itself instead of leaving it in assets/ for a
-    // SendToUser that may never come.
-    const patches = [];
     text = replaceExactOnce(
       text,
-      '  generateImageService;\n  generateVideoService;',
-      '  generateImageService;\n  renderImageResult;\n  ingestGeneratedImage;\n  generateVideoService;',
-      'runner-host:fields',
+      '      return "image/webp";\n    default:\n      return "image/png";',
+      '      return "image/webp";\n    case ".avif":\n      return "image/avif";\n    case ".bmp":\n      return "image/bmp";\n    case ".tif":\n    case ".tiff":\n      return "image/tiff";\n    default:\n      return "image/png";',
+      'generate-image:mime-from-path',
     );
-    patches.push('runner-host-render-image-fields');
+    patches.push('reference-image-mime-from-path');
 
-    text = replaceExactOnce(
-      text,
-      '    this.generateImageService = options2.generateImageService;',
-      '    this.generateImageService = options2.generateImageService;\n    this.renderImageResult = options2.renderImageResult;\n    this.ingestGeneratedImage = options2.ingestGeneratedImage;',
-      'runner-host:assign',
-    );
-    patches.push('runner-host-render-image-assign');
-
-    text = replaceExactOnce(
-      text,
-      '      get persistImage() {\n        return live.persistImage();\n      },',
-      '      get persistImage() {\n        return live.persistImage();\n      },\n      get renderImageResult() {\n        return live.renderImageResult();\n      },\n      get ingestGeneratedImage() {\n        return live.ingestGeneratedImage();\n      },',
-      'runner-host:live-getters',
-    );
-    patches.push('runner-host-render-image-live-getters');
-
-    text = replaceExactOnce(
-      text,
-      '            generateImageService: this.generateImageService,\n            generateVideoService: this.generateVideoService,',
-      '            generateImageService: this.generateImageService,\n            ...this.renderImageResult === void 0 ? {} : { renderImageResult: this.renderImageResult },\n            ...this.ingestGeneratedImage === void 0 ? {} : { ingestGeneratedImage: this.ingestGeneratedImage },\n            generateVideoService: this.generateVideoService,',
-      'runner-host:subagent-options',
-    );
-    patches.push('runner-host-render-image-subagent-options');
-    return { text, patches };
-  },
-
-  'engine-generate-image-limiter.mjs': function engineGenerateImageLimiterPatch(text) {
-    // The recovered-core spec exposes the same generate-image unit under both names (the limiter is
-    // a slice of it), so the patchless twin module funnels through here as well.
-    // Issue #100 (candidate, from the real 7891cb0 bundle): a timed-out or aborted deploy could
-    // keep the image slot it held, and after two of them every GenerateImage waits on acquire().
-    // Write make-before-break: release() hands the slot straight to the next waiter instead of
-    // letting a woken (but not yet resumed) waiter look like a free slot to another caller.
     text = replaceRegexOnce(
       text,
       /await new Promise\(\((resolve\d+)\) => \{\n        waitQueue\.push\(\1\);\n      \}\);/,
-      (match, resolveName) => `await new Promise((${resolveName}) => {\n        // The slot is handed over in place (the count stays held), so release() never leaves\n        // the count above the limit or below the number of real holders.\n        waitQueue.push(() => ${resolveName}());\n      });`,
+      (_, resolveName) => `await new Promise((${resolveName}) => {\n        // The slot is handed over in place (the count stays held), so release() never leaves\n        // the count above the limit or below the number of real holders.\n        waitQueue.push(() => ${resolveName}());\n      });`,
       'generate-image-limiter:ordered-handover',
     );
-    return { text, patches: ['image-limiter-ordered-handover'] };
+    patches.push('image-limiter-ordered-handover');
+
+    text = replaceRegexOnce(
+      text,
+      /var supportedAspectRatios = \["1:1", "4:3", "3:4", "16:9", "9:16"\];\nvar (parametersSchema\d+) = object\(\{/,
+      (full) => `${full}\n  model: string2().optional().describe("Host image model ID from the available model list."),\n  job_id: string2().optional().describe("Resume a media job with the same description and model."),\n  parameters: object({}).passthrough().optional().describe("Model-specific generation parameters."),`,
+      'generate-image:schema-params',
+    );
+    patches.push('generate-image-host-schema-params');
+
+    text = replaceExactOnce(
+      text,
+      'generateImageService(spanCtxt.ctx, args.description, rawArgs.filename, referenceImages.length > 0 ? referenceImages : void 0, rawArgs.aspect_ratio)',
+      'generateImageService(spanCtxt.ctx, args.description, rawArgs.filename, referenceImages.length > 0 ? referenceImages : void 0, rawArgs.aspect_ratio, { model: rawArgs.model, jobId: rawArgs.job_id, parameters: rawArgs.parameters, toolCallId: meta3.toolCallId })',
+      'generate-image:service-call-options',
+    );
+    patches.push('generate-image-service-call-options');
+
+    text = replaceRegexOnce(
+      text,
+      /const (description\d+) = getDescription\(promptVersion, options2\?\.clientDisplayGuideline, options2\?\.extraGuidelines\);/,
+      (_, descVar) => `const ${descVar} = getDescription(promptVersion, options2?.clientDisplayGuideline, options2?.extraGuidelines) + (generateImageService.describeModels ? "\\nAvailable Host image models:\\n" + generateImageService.describeModels() : "");`,
+      'generate-image:describe-models',
+    );
+    patches.push('generate-image-describe-models');
+
+    text = replaceExactOnce(
+      text,
+      `async function savedGeneratedImage(ctx, { filePath, imageData, mimeType }) {\n  return new GenerateImageResult({\n    result: {\n      case: "success",\n      value: new GenerateImageSuccess({\n        filePath,\n        imageData: await inlineGeneratedImageData(ctx, {\n          imageBytes: Buffer.from(stripDataUriPrefix(imageData), "base64"),\n          mimeType\n        })\n      })\n    }\n  });\n}`,
+      `async function savedGeneratedImage(ctx, { filePath, imageData, mimeType, bytes }) {\n  const imageBytes = typeof imageData === "string"\n    ? Buffer.from(stripDataUriPrefix(imageData), "base64")\n    : bytes != null ? Buffer.from(bytes) : void 0;\n  return new GenerateImageResult({\n    result: {\n      case: "success",\n      value: new GenerateImageSuccess({\n        filePath,\n        ...imageBytes ? { imageData: await inlineGeneratedImageData(ctx, { imageBytes, mimeType }) } : {}\n      })\n    }\n  });\n}`,
+      'generate-image:saved-bytes-fallback',
+    );
+    text = replaceExactOnce(
+      text,
+      `            let saved = false;\n            try {\n              const serviceResult = await generateImageService(`,
+      `            let saved = false;\n            let bytes;\n            try {\n              const serviceResult = await generateImageService(`,
+      'generate-image:saved-bytes-decl',
+    );
+    text = replaceExactOnce(
+      text,
+      `              saved = serviceResult.saved === true;`,
+      `              saved = serviceResult.saved === true;\n              bytes = serviceResult.bytes;`,
+      'generate-image:saved-bytes-assign',
+    );
+    text = replaceExactOnce(
+      text,
+      `              return saved ? await savedGeneratedImage(ctx, { filePath, imageData, mimeType }) :`,
+      `              return saved ? await savedGeneratedImage(ctx, { filePath, imageData, mimeType, bytes }) :`,
+      'generate-image:saved-bytes-call',
+    );
+    patches.push('generate-image-saved-bytes-fallback');
+
+    return { text, patches };
   },
 
   'harness-sand-agent-runner.mjs'(text) {
@@ -342,6 +343,48 @@ export const PATCHERS = {
       'harness-sand-agent-runner:local-prompt-role',
     );
     patches.push('runner-local-prompt-role');
+
+    // Issue #100: hand the runner the Host's image delivery seams so GenerateImage renders and
+    // posts the image itself instead of leaving it in assets/ for a SendToUser that may never come.
+    text = replaceExactOnce(
+      text,
+      '  generateImageService;\n  generateVideoService;',
+      '  generateImageService;\n  renderImageResult;\n  ingestGeneratedImage;\n  generateVideoService;',
+      'harness-sand-agent-runner:render-image-fields',
+    );
+    patches.push('runner-host-render-image-fields');
+
+    text = replaceExactOnce(
+      text,
+      '    this.generateImageService = options2.generateImageService;',
+      '    this.generateImageService = options2.generateImageService;\n    this.renderImageResult = options2.renderImageResult;\n    this.ingestGeneratedImage = options2.ingestGeneratedImage;',
+      'harness-sand-agent-runner:render-image-assign',
+    );
+    patches.push('runner-host-render-image-assign');
+
+    text = replaceExactOnce(
+      text,
+      '      persistImage: () => this.persistImage,',
+      '      persistImage: () => this.persistImage,\n      renderImageResult: () => this.renderImageResult,\n      ingestGeneratedImage: () => this.ingestGeneratedImage,',
+      'harness-sand-agent-runner:render-image-live',
+    );
+    patches.push('runner-host-render-image-live');
+
+    text = replaceExactOnce(
+      text,
+      '      get persistImage() {\n        return live.persistImage();\n      },',
+      '      get persistImage() {\n        return live.persistImage();\n      },\n      get renderImageResult() {\n        return live.renderImageResult();\n      },\n      get ingestGeneratedImage() {\n        return live.ingestGeneratedImage();\n      },',
+      'harness-sand-agent-runner:render-image-live-getters',
+    );
+    patches.push('runner-host-render-image-live-getters');
+
+    text = replaceExactOnce(
+      text,
+      '            generateImageService: this.generateImageService,\n            generateVideoService: this.generateVideoService,',
+      '            generateImageService: this.generateImageService,\n            ...this.renderImageResult === void 0 ? {} : { renderImageResult: this.renderImageResult },\n            ...this.ingestGeneratedImage === void 0 ? {} : { ingestGeneratedImage: this.ingestGeneratedImage },\n            generateVideoService: this.generateVideoService,',
+      'harness-sand-agent-runner:render-image-subagent-options',
+    );
+    patches.push('runner-host-render-image-subagent-options');
     return { text, patches };
   },
 
@@ -908,6 +951,18 @@ export function sandEvalReliableExtraEdits(s) {
     );
     const payload = `function recordingStoredOffBox(service, storedOffBox) {\n  return Object.assign(async (...args) => {\n    const result2 = await service(...args);\n    const offBox = storedOffBoxPath(result2);\n    if (offBox !== void 0) storedOffBox.add(offBox);\n    return result2;\n  }, service);\n}`;
     add(replace(m.index, m.index + m[0].length, payload, 'reliable:recordingStoredOffBox'),
+      (text, _e, at) => text.startsWith(payload, at));
+  }
+
+  // 13. Issue #100: forward host.renderImageResult into createGenerateImageTool options
+  {
+    const m = findUniqueRangeInSource(
+      s,
+      `        sandGenerateImageOptions(\n          generatedMediaParentReport(decisions),\n          storedOffBox,\n          host.gates.generateImageRealSubjects()\n        )`,
+      'reliable:genimg-render-result',
+    );
+    const payload = `        {\n          ...sandGenerateImageOptions(\n            generatedMediaParentReport(decisions),\n            storedOffBox,\n            host.gates.generateImageRealSubjects()\n          ),\n          ...host.renderImageResult === void 0 ? {} : { renderImageResult: host.renderImageResult }\n        }`;
+    add(replace(m.index, m.index + m[0].length, payload, 'reliable:genimg-render-result'),
       (text, _e, at) => text.startsWith(payload, at));
   }
 
