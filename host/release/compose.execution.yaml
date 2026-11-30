@@ -24,6 +24,26 @@ services:
     logging:
       driver: json-file
       options: { max-size: "10m", max-file: "3" }
+  fork-proxy:
+    platform: linux/amd64
+    build:
+      context: ..
+      dockerfile: release/Dockerfile.execution
+    restart: unless-stopped
+    init: true
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    network_mode: service:box
+    environment:
+      ROKBOT_NODE_TOKEN: ${ROKBOT_NODE_TOKEN:-${GROKBOT_NODE_TOKEN:?Set an execution node key}}
+      ROKBOT_BOX_HOST: 127.0.0.1
+      ROKBOT_NODE_PORT: "18450"
+      ROKBOT_NODE_BIND: 0.0.0.0
+    depends_on: [box]
+    logging:
+      driver: json-file
+      options: { max-size: "10m", max-file: "3" }
   box:
     # Source mode uses the locally prepared rokbot-box-input:2bb5e41 image. Set ROKBOT_BOX_IMAGE only to point at your own box image instead.
     image: ${ROKBOT_BOX_IMAGE:-${GROKBOT_BOX_IMAGE:-rokbot-box-input:2bb5e41}}

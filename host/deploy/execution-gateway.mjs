@@ -9,6 +9,11 @@ import { equal, sendJson, securityHeaders } from '../server/security.mjs';
 import { proxyHttp, proxyWebSocket } from '../server/proxy.mjs';
 import { DISPLAY_TOKEN_PARAM, DesktopDisplayResolver, PROBE_COMMAND, SHARED_NOVNC_PORT, selectionTokenFor, socketPath, withDisplayQuery } from '../runtime/box-desktop-display.mjs';
 
+/** Fork exec-daemon ports start here (SAND_BOX_FORK_PORT_BASES.execDaemon). */
+const FORK_EXEC_PORT_BASE = 14000;
+const FORK_PROXY_PORT = 18450;
+const MAX_FORK_WINDOW = 256;
+
 /**
  * Viewer target for the VNC slots (issue #61). A box runs two noVNC instances and they differ in what
  * they select: 6080 is the image's own noVNC, pinned to :1 and without a token plugin (`?token=N` is
@@ -69,6 +74,17 @@ export function createExecutionGateway({ token, boxHost = 'box', boxToken = 'loc
   async function route(request) {
     const pathname = request.url.split('?')[0];
     if (pathname.includes('..') || /%2e|%2f|%5c|\\/i.test(pathname)) return null;
+    const fork = /^\/exec-fork\/(\d+)(\/[^#]*)$/.exec(pathname);
+    if (fork) {
+      const index = Number(fork[1]);
+      if (!Number.isInteger(index) || index < 0 || index > MAX_FORK_WINDOW) return null;
+      const inBox = boxHost === '127.0.0.1' || boxHost === 'localhost';
+      return {
+        target: new URL(inBox ? `http://127.0.0.1:${FORK_EXEC_PORT_BASE + index}` : `http://${boxHost}:${FORK_PROXY_PORT}`),
+        path: inBox ? fork[2] : `/exec-fork/${index}${fork[2]}`,
+        token: inBox ? boxToken : token,
+      };
+    }
     const match = /^\/(exec|windows|vnc\/(desktop|fork))(\/[^#]*)$/.exec(request.url);
     if (!match) return null;
     if (match[2] === 'desktop' || match[2] === 'fork') {

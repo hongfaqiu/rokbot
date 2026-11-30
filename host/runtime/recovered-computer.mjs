@@ -85,8 +85,28 @@ export async function installRecoveredComputer(library, directory) {
   const { original, resolved } = resolveComputerRecoveryBindings(library, directory);
   const constructed = await constructRecoveredModules(library.computerRecoveryPlan,
     resolved, directory, 'Computer/Box');
-  const deployment = installRemoteBoxAdapter(constructed.bindings, original);
+  const extraClasses = [library.LoopbackSandBox, original.LoopbackSandBox, constructed.bindings.LoopbackSandBox];
+  const deployment = installRemoteBoxAdapter(constructed.bindings, original, process.env, extraClasses);
   const bindings = library.installRecoveredComputer(constructed.bindings);
+  // The secrets applier talks to forever-box.box, which is typically the recovered
+  // SharedDesktopSandBox wrapping the recovered LoopbackSandBox class created inside
+  // createRecoveredModule — a different function object than library.LoopbackSandBox.
+  installRemoteBoxAdapter(constructed.bindings, original, process.env, [
+    ...extraClasses,
+    bindings?.LoopbackSandBox,
+    constructed.bindings.LoopbackSandBox,
+  ]);
+  const shared = constructed.bindings.SharedDesktopSandBox;
+  if (shared && typeof shared.prototype.applyEnvironment === 'function') {
+    const prev = shared.prototype.applyEnvironment;
+    shared.prototype.applyEnvironment = async function applyEnvironment(ctx, update) {
+      await prev.call(this, ctx, update);
+      const inner = this.inner;
+      if (inner && typeof inner.applyEnvironmentToLiveForkWindows === 'function') {
+        await inner.applyEnvironmentToLiveForkWindows(ctx, update);
+      }
+    };
+  }
   return { installed: true, factoryLifetime: 'Once per Host process, before Harness and Host construction',
     bindings, sharedBindings: library.computerRecoveryPlan.modules.flatMap(module => module.sharedExports ?? []),
     modules: constructed.modules, originalDependencyCount: constructed.originalDependencyCount, deployment };

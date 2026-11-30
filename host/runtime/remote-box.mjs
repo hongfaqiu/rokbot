@@ -9,6 +9,20 @@ import {
   resolveMaxTransferBytes,
 } from './file-transfer.mjs';
 
+/** Map a box daemon endpoint onto the split-mode execution gateway URL.
+ *  Primary exec (1337) -> /exec, window router (1339) -> /windows,
+ *  fork exec-daemons (14000+) -> /exec-fork/<index>. Local mode (no URL) is unchanged.
+ */
+export function executionGatewayBaseUrl(endpoint, env = process.env) {
+  const root = (env.ROKBOT_EXECUTION_URL ?? env.GROKBOT_EXECUTION_URL)?.trim().replace(/\/+$/, '');
+  if (!root) return `http://${endpoint.host}:${endpoint.port}`;
+  const port = Number(endpoint.port);
+  if (port === 1339) return `${root}/windows`;
+  if (port >= 14000 && port < 15000) return `${root}/exec-fork/${port - 14000}`;
+  return `${root}/exec`;
+}
+
+
 const CHUNK_BYTES = 12 * 1024;
 const PARALLEL_READS = 8;
 const PART_CLEANUP_TIMEOUT_MS = 5_000;
@@ -705,7 +719,7 @@ async function openLocalFsDownloadStream({
 }
 
 /** Keep the original Exec/window protocol; replace assumptions about shared local files. */
-export function installRemoteBoxAdapter(bindings, original, env = process.env) {
+export function installRemoteBoxAdapter(bindings, original, env = process.env, extraLoopbackClasses = []) {
   const { LoopbackSandBox, buildHostShellArgs } = bindings;
   const { shellExecutorResource, writeExecutorResource, WriteArgs, BoxFileUnreadableError } = original;
   const host = (env.ROKBOT_BOX_HOST ?? env.GROKBOT_BOX_HOST)?.trim();
@@ -756,6 +770,32 @@ export function installRemoteBoxAdapter(bindings, original, env = process.env) {
 
   class RemoteBox extends LoopbackSandBox {
     describe() { return { backend: 'remote-exec', host }; }
+
+    async listBoundForkWindows() {
+      const first = 2;
+      const last = 100;
+      const timeoutMs = 800;
+      const found = [];
+      const batchSize = 20;
+      for (let start = first; start <= last; start += batchSize) {
+        const chunk = [];
+        for (let i = start; i < start + batchSize && i <= last; i++) {
+          const endpoint = { host: this.host, port: 14000 + i, authToken: this.authToken };
+          chunk.push(
+            this.pingBoxClassified({ signal: AbortSignal.timeout(timeoutMs) }, endpoint, timeoutMs)
+              .then(result => result?.outcome === "ok" ? i : null)
+              .catch(() => null),
+          );
+        }
+        const hits = await Promise.all(chunk);
+        for (const index of hits) if (index != null) found.push(index);
+      }
+      if (found.length) {
+        console.error(`[sand-host] remote execution: ${found.length} live fork window(s)`);
+      }
+      return found.sort((a, b) => a - b);
+    }
+
 
     async openDownloadStream(ctx, agentId, boxPath, options = {}) {
       const resolved = posix.resolve('/workspace', boxPath);
@@ -838,6 +878,43 @@ export function installRemoteBoxAdapter(bindings, original, env = process.env) {
   }
 
   bindings.createSandBox = options => new RemoteBox({ ...options, host, authToken: token, homeDir: '/home/box' });
-  bindings.formatSandBoxStartupSummary = () => `[sand-host] remote execution desktop: ${host}`;
+
+  const patchListBoundForkWindows = (cls) => {
+    if (typeof cls !== 'function' || typeof cls.prototype !== 'object' || !cls.prototype) return false;
+    cls.prototype.listBoundForkWindows = async function listBoundForkWindows() {
+      const first = 2;
+      const last = 100;
+      const timeoutMs = 800;
+      const found = [];
+      const batchSize = 20;
+      const ping = this.pingBoxClassified?.bind(this);
+      if (typeof ping !== 'function') return [];
+      for (let start = first; start <= last; start += batchSize) {
+        const chunk = [];
+        for (let i = start; i < start + batchSize && i <= last; i++) {
+          const endpoint = { host: this.host, port: 14000 + i, authToken: this.authToken };
+          chunk.push(
+            ping({ signal: AbortSignal.timeout(timeoutMs) }, endpoint, timeoutMs)
+              .then(result => result?.outcome === 'ok' ? i : null)
+              .catch(() => null),
+          );
+        }
+        const hits = await Promise.all(chunk);
+        for (const index of hits) if (index != null) found.push(index);
+      }
+      console.error(`[sand-host] remote execution: ${found.length} live fork window(s)`);
+      return found.sort((a, b) => a - b);
+    };
+    return true;
+  };
+  const classes = [LoopbackSandBox, original?.LoopbackSandBox, ...(Array.isArray(extraLoopbackClasses) ? extraLoopbackClasses : [])];
+  const patched = [];
+  for (const cls of classes) {
+    if (cls && !patched.includes(cls) && patchListBoundForkWindows(cls)) patched.push(cls);
+  }
+  console.error(`[sand-host] remote execution: patched fork-window listing on ${patched.length} SandBox class(es)`);
+
+  const executionUrl = (env.ROKBOT_EXECUTION_URL ?? env.GROKBOT_EXECUTION_URL)?.trim();
+  bindings.formatSandBoxStartupSummary = () => `[sand-host] remote execution desktop: ${host}${executionUrl ? ` via ${executionUrl}` : ''}`;
   return { mode: 'remote-exec', host, maxDownloadBytes };
 }
