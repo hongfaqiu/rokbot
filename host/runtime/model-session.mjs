@@ -18,6 +18,32 @@ export function clearObservedContextCeilings() {
   DEFAULT_OBSERVED_CEILINGS.clear();
 }
 
+// Routes that answered a rate limit or overload with Retry-After, by candidateKey: the time
+// until which later turns of this Host try their other routes first. Shared like the observed
+// ceilings, because every turn opens its own session.
+export const MAX_ROUTE_COOLDOWN_MS = 5 * 60 * 1000;
+const MAX_ROUTE_COOLDOWNS = 256;
+const DEFAULT_ROUTE_COOLDOWNS = new Map();
+
+export function clearRouteCooldowns() {
+  DEFAULT_ROUTE_COOLDOWNS.clear();
+}
+
+/** How long the provider asked callers of this route to wait, or 0 when it did not say. */
+function cooldownMs(error) {
+  const busy = error?.status === 429 || error?.status === 503 || error?.status === 529 || error?.code === 'overloaded_error';
+  const wait = error?.retryAfterMs;
+  return busy && Number.isFinite(wait) && wait > 0 ? Math.min(wait, MAX_ROUTE_COOLDOWN_MS) : 0;
+}
+
+function coolDown(cooldowns, key, ms, now = Date.now()) {
+  if (!cooldowns.has(key) && cooldowns.size >= MAX_ROUTE_COOLDOWNS) {
+    for (const [entryKey, until] of cooldowns) if (until <= now) cooldowns.delete(entryKey);
+    while (cooldowns.size >= MAX_ROUTE_COOLDOWNS) cooldowns.delete(cooldowns.keys().next().value);
+  }
+  cooldowns.set(key, Math.max(cooldowns.get(key) ?? 0, now + ms));
+}
+
 function readCacheOnce(contextCachePath) {
   return contextCachePath ? readContextCacheSync(contextCachePath) : undefined;
 }
@@ -257,7 +283,7 @@ export function createModelSession({ baseUrl, apiKey, model, onRequestId, apiFor
   fetchImpl = globalThis.fetch, headers = {}, requestOptions = {}, contextWindowTokens = 0,
   summaryThresholdTokens = 0, contextMode, effortsMode, mapError = error => error, onUsage = async () => {}, selectRequest,
   onFallback = async () => {}, idleTimeoutMs = 300_000, profileId, providerId, effort, efforts, imageContext,
-  observedCeilings = DEFAULT_OBSERVED_CEILINGS, contextCachePath } = {}) {
+  observedCeilings = DEFAULT_OBSERVED_CEILINGS, routeCooldowns = DEFAULT_ROUTE_COOLDOWNS, contextCachePath } = {}) {
   if (typeof model !== 'string' || !model.trim() || model !== model.trim() || model.length > 256 || /[\r\n\0]/.test(model)) {
     throw new TypeError('model must be an explicitly selected, nonempty model ID');
   }
@@ -364,9 +390,22 @@ export function createModelSession({ baseUrl, apiKey, model, onRequestId, apiFor
           const configured = [requested,
             ...((selected?.fallbacks ?? []).map(candidate => requestCandidate(candidate, defaults)))];
           const preferredIndex = preferredKey ? configured.findIndex(candidate => candidateKey(candidate) === preferredKey) : -1;
-          const ordered = preferredIndex > 0
+          const preferred = preferredIndex > 0
             ? [configured[preferredIndex], ...configured.filter((_, index) => index !== preferredIndex)]
             : configured;
+          // Routes still cooling down go last, so a turn does not pay for a request the provider
+          // already declined; when every route is cooling the order stays.
+          const now = Date.now(), cooling = candidate => (routeCooldowns.get(candidateKey(candidate)) ?? 0) > now;
+          const ready = preferred.filter(candidate => !cooling(candidate));
+          const ordered = ready.length && ready.length < preferred.length ? [...ready, ...preferred.filter(cooling)] : preferred;
+          if (ordered[0] !== preferred[0]) {
+            try {
+              await onFallback({ from: publicCandidate(preferred[0]), to: publicCandidate(ordered[0]), attempt: 0, reason: 'cooldown' });
+            } catch (logError) {
+              console.warn(`[model-session] Unable to record model fallback: ${logError.code ?? logError.name}`);
+            }
+            controller.signal.throwIfAborted();
+          }
           const primary = ordered[0];
           let candidates = ordered;
           const initialCache = readCacheOnce(contextCachePath);
@@ -434,6 +473,8 @@ export function createModelSession({ baseUrl, apiKey, model, onRequestId, apiFor
               // not attach another request to an already-canceled controller.
               controller.signal.throwIfAborted();
               snapshotUsage('error', idleTimedOut ? { name: 'TimeoutError' } : error);
+              const wait = cooldownMs(error);
+              if (wait) coolDown(routeCooldowns, adaptationKey, wait);
               if (isInputTokenLimitError(error)) {
                 const parsedLimit = parseContextLimitDetailsFromError(error.message);
                 const recorded = recordObservedCeiling(candidate, parsedLimit, observedCeilings, contextCachePath, { maxTokens: options.maxTokens });
@@ -489,6 +530,10 @@ export function createModelSession({ baseUrl, apiKey, model, onRequestId, apiFor
           const values = usageValues(turn.usage, requestContext.contextWindowTokens);
           const compaction = compactionCapabilities(requestContext);
           const servedCandidate = reportedCandidate ?? primary;
+          routeCooldowns.delete(candidateKey(servedCandidate));
+          // A turn that started on another route while its primary cooled down stays there, like a
+          // turn that fell back.
+          if (candidateKey(servedCandidate) !== candidateKey(requested)) preferredKey = candidateKey(servedCandidate);
           servedModel = { ...publicCandidate(servedCandidate),
             reportedModel: typeof turn.model === 'string' ? turn.model : undefined,
             primaryModel: requested.model, primaryProviderName: requested.providerName,
