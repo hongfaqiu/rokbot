@@ -75,7 +75,10 @@ async function agentDirectory(dataDir, agentId, create = false) {
   );
   return directory;
 }
-async function listWithIndex(dataDir, agentId, index) {
+// A library file is read through its open handle, so a replaced path cannot be read instead.
+const readHandle = handle => handle.readFile();
+
+async function listWithIndex(dataDir, agentId, index, readLibraryFile = readHandle) {
   const directory = await agentDirectory(dataDir, agentId);
   if (!directory) return { files: [], totalBytes: 0, canEdit: true };
   const files = [];
@@ -96,7 +99,7 @@ async function listWithIndex(dataDir, agentId, index) {
       const etag =
         metadata?.etag ??
         `sha256:${createHash("sha256")
-          .update(await file.readFile())
+          .update(await readLibraryFile(file, path))
           .digest("hex")}`;
       files.push({
         name: entry.name,
@@ -120,7 +123,7 @@ async function listWithIndex(dataDir, agentId, index) {
   };
 }
 /** Read-only helper shared with Host task setup. Paths belong to the Host filesystem, not the execution Box. */
-export async function listAgentLibraryFiles(dataDir, agentId) {
+export async function listAgentLibraryFiles(dataDir, agentId, { readLibraryFile } = {}) {
   const index = await readJson(
     join(dataDir, "library-index.json"),
     emptyIndex(),
@@ -130,7 +133,7 @@ export async function listAgentLibraryFiles(dataDir, agentId) {
     500,
     "资料库索引格式错误",
   );
-  return listWithIndex(dataDir, agentId, index);
+  return listWithIndex(dataDir, agentId, index, readLibraryFile);
 }
 export class Library {
   constructor(dataDir) {

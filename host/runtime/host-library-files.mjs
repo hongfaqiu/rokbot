@@ -3,7 +3,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import { join } from 'node:path';
 import { describeShellOutcome } from './box-shell-outcome.mjs';
 import { withSkillDependencies } from './host-skills.mjs';
-import { syncSkillFiles } from './skill-files.mjs';
+import { LIBRARY_SYNC_TIMEOUT_MS, settleWithin, syncSkillFiles } from './skill-files.mjs';
 import { syncTurnAttachments } from './host-attachments.mjs';
 
 const quote = value => `'${String(value).replaceAll("'", "'\\''")}'`;
@@ -23,34 +23,87 @@ for p in directory.iterdir():
 print(json.dumps([n for n,h in wanted.items() if not (directory/n).is_file() or hashlib.sha256((directory/n).read_bytes()).hexdigest()!=h]))
 `;
 const SHA256_ETAG = /^sha256:([0-9a-f]{64})$/;
+// Newer Box copies cannot be trusted from a size alone: the copy record for this Bot stores the Box
+// inode time the bytes landed with, and only a matching inode time proves the file still holds them.
+// (Older records carry no inode time; those files are simply uploaded again.)
+const checkFile = `import sys,hashlib
+from pathlib import Path
+p=Path(sys.argv[1]);expected=sys.argv[2]
+if p.is_symlink(): raise ValueError('library file cannot be a symbolic link')
+s=p.stat()
+if not p.is_file() or s.st_size!=int(sys.argv[3]): raise ValueError('library file size changed')
+if int(s.st_mtime_ns)==int(expected): print('unchanged');sys.exit(0)
+if 'sha256:'+hashlib.sha256(p.read_bytes()).hexdigest()!=sys.argv[4]: raise ValueError('library file content changed')
+print('unchanged')`;
 const ISO_TIME = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d+)?Z$/;
 
+// The index already carries the digest of the bytes the Host registered, so a file is hashed on the
+// Host only when the index has no digest for it.
 async function contentSha256(file) {
   return SHA256_ETAG.exec(file.etag ?? '')?.[1] ??
     createHash('sha256').update(await readFile(file.path)).digest('hex');
 }
 
+// What the Box copy holds after the last turn that reached it: for every file the digest it holds, the
+// inode time it landed with, and the Host listing values it was copied for. Absent means no record.
+async function readCopyRecord(marker) {
+  const text = await readFile(marker, 'utf8').then(value => value, () => undefined);
+  if (text === undefined) return undefined;
+  let record;
+  try { record = JSON.parse(text) ?? {}; } catch { return {}; }
+  return typeof record === 'object' && !Array.isArray(record) ? record : {};
+}
+
+/* A remembered file matches only when its size, mtime and digest are the ones recorded for it. */
+const recordedFiles = record => new Set((Array.isArray(record?.files) ? record.files : [])
+  .filter(item => item && typeof item.name === 'string' && typeof item.etag === 'string' &&
+    typeof item.sizeBytes === 'number' && typeof item.mtimeMs === 'number')
+  .map(item => JSON.stringify([item.name, item.sizeBytes, item.mtimeMs, item.etag])));
+
+// The record is written as JSON, and JSON keeps a whole millisecond; comparing on the same value means
+// a fractional Host mtime and its recorded form still match.
+const copyKey = file => JSON.stringify([file.name, file.sizeBytes, Math.trunc(file.mtimeMs), file.etag]);
+// The listing reports the mtime the index was validated against as `updatedAtMs`; the record is written
+// from, and compared with, that same field.
+const withMtime = file => ({ ...file, mtimeMs: file.updatedAtMs ?? file.mtimeMs });
+
 /** Files stored by the Host are copied through Exec, including when the Box is elsewhere. */
 export async function libraryRulesForTurn(options, library, dataDirectory = process.env.ROKBOT_DATA_DIR ?? process.env.GROKBOT_DATA_DIR) {
   const agentId = options.getAgentId?.() ?? options.agentStore?.getId();
   if (!dataDirectory || !agentId || !/^[A-Za-z0-9_-]{1,128}$/.test(agentId)) return [];
+  // The Shell reaches the Bot computer for every round trip; a stuck one must not hold the turn open.
+  const shell = options.librarySync?.shell;
   const { listAgentLibraryFiles } = await import('../server/library.mjs');
-  const { files } = await listAgentLibraryFiles(dataDirectory, agentId);
+  const listed = await listAgentLibraryFiles(dataDirectory, agentId, options.librarySync?.readLibraryFile);
+  const files = listed.files.map(withMtime);
   const marker = join(dataDirectory, 'library-sync', `${agentId}.json`);
-  const previous = await readFile(marker, 'utf8').then(text => {
-    try { return JSON.parse(text) ?? {}; } catch { return {}; }
-  }, () => undefined);
+  const previous = await readCopyRecord(marker);
   if (files.length === 0 && previous === undefined) return [];
   const directory = `/workspace/.rokbot-library/${agentId}`;
-  try {
+  if (!shell) {
+    // Without a way to reach the computer nothing can be confirmed or refreshed. A copy recorded
+    // earlier is still there, so keep pointing at it and retry next turn; a failing Exec keeps
+    // copying every file, as before.
+    if (previous !== undefined && files.length > 0)
+      return [libraryRule(library, directory, files, copiedAtOf(previous))];
+    // A failing Exec is reported by copyLibraryToComputer with its shell outcome, as before.
     await copyLibraryToComputer(options, library, agentId, directory, files);
-  } catch (error) {
-    // A cold or busy Bot computer must not cost the Bot its library: an earlier sync left a copy there,
-    // so keep pointing at it and retry the refresh next turn. Without a copy the caller drops the rule.
-    if (previous === undefined || files.length === 0) throw error;
-    const copiedAt = ISO_TIME.test(previous.synchronizedAt ?? '') ? previous.synchronizedAt : 'an earlier turn';
-    console.error(`[rokbot] library file sync failed, keeping the copy from ${copiedAt}: ${error?.message ?? error}`);
-    return [libraryRule(library, directory, files, copiedAt)];
+  } else {
+    const [ctx, cancel] = library.createContext().withCancel();
+    const timer = setTimeout(() => cancel(new Error('Library synchronization timed out')), LIBRARY_SYNC_TIMEOUT_MS);
+    try {
+      // One deadline covers the confirmation, the prepare and every upload. The Host reading a file is
+      // covered too: these bytes are the ones that get uploaded, so a slow read is a slow Box path.
+      // The deadline's listener is attached before the first Box call, so cancellation can never be missed.
+      return await settleWithin(() => syncLibrary(options, library, ctx, dataDirectory, agentId, directory, files, previous, shell), ctx.signal);
+    } catch (error) {
+      // A cold or busy Bot computer must not cost the Bot its library: an earlier sync left a copy there,
+      // so keep pointing at it and retry the refresh next turn. Without a copy the caller drops the rule.
+      if (previous === undefined || files.length === 0) throw error;
+      const copiedAt = copiedAtOf(previous);
+      console.error(`[rokbot] library file sync failed, keeping the copy from ${copiedAt}: ${error?.message ?? error}`);
+      return [libraryRule(library, directory, files, copiedAt)];
+    } finally { clearTimeout(timer); }
   }
   if (files.length === 0) { await rm(marker, { force: true }); return []; }
   await mkdir(join(dataDirectory, 'library-sync'), { recursive: true, mode: 0o700 });
@@ -58,6 +111,74 @@ export async function libraryRulesForTurn(options, library, dataDirectory = proc
   return [libraryRule(library, directory, files)];
 }
 
+const copiedAtOf = previous => ISO_TIME.test(previous.synchronizedAt ?? '') ? previous.synchronizedAt : 'an earlier turn';
+
+/** Confirms what the Box already holds, prepares the directory, then uploads only what is missing. */
+async function syncLibrary(options, library, ctx, dataDirectory, agentId, directory, files, previous, shell) {
+  const box = options.remoteBox;
+  const recorded = recordedFiles(previous);
+  const wanted = Object.create(null);
+  for (const file of files) wanted[file.name] = await contentSha256(file);
+  const kept = new Map();
+  for (const file of files) {
+    const held = previous?.files?.find(item => item?.name === file.name);
+    if (!recorded.has(copyKey(file)) || typeof held?.mtimeNs !== 'number') continue;
+    // Remembered as copied, so ask the Box to confirm it instead of uploading it again.
+    await shell(() => box.ensureReady(ctx, agentId),
+      `python3 -c ${quote(checkFile)} ${quote(`${directory}/${file.name}`)} ${quote(held.mtimeNs)} ` +
+      `${quote(String(file.sizeBytes))} ${quote(`sha256:${wanted[file.name]}`)}`,
+      `Could not confirm ${file.name} on the Bot computer`);
+    kept.set(file.name, held);
+  }
+  const result = await shell(() => box.ensureReady(ctx, agentId),
+    `python3 -c ${quote(prepareDirectory)} ${quote(directory)} ${quote(JSON.stringify(wanted))}`,
+    'Could not prepare the Bot library on its computer');
+  // The prepare script prints the names whose copy is missing or differs. A file the confirm step just
+  // proved is held is skipped even if the prepare names it again, so every file is byte-compared once.
+  // An empty or unreadable answer counts as "nothing to report", which only skips an upload that a
+  // confirmation would have caused anyway.
+  let missing;
+  try { missing = JSON.parse(result.stdout || '[]'); } catch { missing = []; }
+  const stale = new Set((Array.isArray(missing) ? missing : []).filter(name => !kept.has(name)));
+  for (const file of files.filter(item => stale.has(item.name))) {
+    // Read once; these bytes are what the Box receives, and their digest is what gets remembered.
+    const bytes = await readFile(file.path, { flag: 'r' });
+    if (bytes.length !== file.sizeBytes) throw new Error('A library file changed while it was being synchronized');
+    await box.uploadFile(ctx, agentId, `${directory}/${file.name}`, bytes);
+  }
+  if (stale.size === 0) {
+    // Every file was in place, so the record stays as it is and nothing is written.
+    return [libraryRule(library, directory, files)];
+  }
+  // The Box inode time of each file just written, so the next turn can confirm instead of re-sending.
+  // Only these files are remembered as held; an upload that fails throws out of the turn and is
+  // retried against the previous record.
+  const inodeLines = files.filter(item => stale.has(item.name))
+    .map(item => `print(${JSON.stringify(item.name)}, int((Path(sys.argv[1])/${JSON.stringify(item.name)}).stat().st_mtime_ns))`);
+  const after = await shell(() => box.ensureReady(ctx, agentId),
+    `python3 -c ${quote(`import sys\nfrom pathlib import Path\n${inodeLines.join('\n')}`)} ${quote(directory)}`,
+    'Could not read the Bot copy back');
+  const inodeTimes = new Map(String(after.stdout).trim().split('\n').map(line => {
+    const match = /^(.*) (\d+)$/.exec(line);
+    return match ? [match[1], Number(match[2])] : [];
+  }).filter(entry => entry.length === 2));
+  // Files confirmed above stay recorded with the inode time they were checked at; files just written
+  // take the inode time the Box reported. Anything else is not recorded, so it is sent again next turn.
+  const remembered = files.flatMap(file => {
+    const mtimeNs = kept.get(file.name)?.mtimeNs ?? inodeTimes.get(file.name);
+    if (typeof mtimeNs !== 'number') return [];
+    return [{ name: file.name, sizeBytes: file.sizeBytes, mtimeMs: file.mtimeMs,
+      etag: file.etag, mtimeNs, contentType: file.contentType }];
+  });
+  await mkdir(join(dataDirectory, 'library-sync'), { recursive: true, mode: 0o700 });
+  await writeFile(join(dataDirectory, 'library-sync', `${agentId}.json`),
+    JSON.stringify({ synchronizedAt: new Date().toISOString(), files: remembered }) + '\n', { mode: 0o600 });
+  // Files with no inode time were written but cannot be confirmed next turn, so they are listed and
+  // sent again rather than trusted on faith.
+  return [libraryRule(library, directory, files)];
+}
+
+// The pre-confirmation path: every file is sent, and a failure names the shell outcome.
 async function copyLibraryToComputer(options, library, agentId, directory, files) {
   const box = options.remoteBox;
   const ctx = library.createContext();
@@ -103,6 +224,19 @@ export function withLocalLibraryRunner(BaseRunner, library) {
     constructor(options) {
       const context = options.requestContext;
       const store = withSkillDependencies(options.skillStore);
+      // Every Box round trip goes through this shell, so one deadline covers all of them.
+      const { shellExecutorResource, buildHostShellArgs } = library.getComputerRecoveryBindings();
+      const librarySync = {
+        shell: async (accessor, command, failure) => {
+          const result = await (await accessor()).remoteAccessor.get(shellExecutorResource)
+            .execute(library.createContext(), buildHostShellArgs({
+              command, name: 'python3', workingDirectory: '/workspace', toolCallId: `library-sync-${randomUUID()}`,
+            }));
+          if (result.result?.case !== 'success' || result.result.value.exitCode !== 0)
+            throw new Error(`${failure} (${describeShellOutcome(result)})`);
+          return result.result.value;
+        },
+      };
       super({ ...options, skillStore: store, requestContext: { ...context,
         resolveRules: async () => {
           // Skill-file sync reaches into the box exec node; a cold/not-yet-ready
@@ -119,7 +253,7 @@ export function withLocalLibraryRunner(BaseRunner, library) {
           // the turn runs without the library rule and the next turn retries the copy.
           let libraryRules = [];
           try {
-            libraryRules = await libraryRulesForTurn(options, library);
+            libraryRules = await libraryRulesForTurn({ ...options, librarySync }, library);
           } catch (error) {
             console.error(`[rokbot] library file sync failed, continuing turn: ${error?.message ?? error}`);
           }

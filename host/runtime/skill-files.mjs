@@ -28,6 +28,31 @@ if hashlib.sha256(source.read_bytes()).hexdigest()!=sys.argv[3]: raise ValueErro
 source.chmod(0o444);os.replace(source,target)`;
 const owners = new WeakMap();
 
+/**
+ * Race a Box call against the turn's cancellation, so a stuck Exec cannot hold the turn open.
+ * The race subscribes first; a call that turns out to be synchronous (`true`, a plain record) is
+ * handed back as it is, a promise settles to its value, and a rejection keeps the caller's stack.
+ */
+export function settleWithin(work, signal) {
+  if (!signal) return work;
+  return new Promise((resolve, reject) => {
+    const abort = () => reject(signal.reason ?? new Error('Aborted'));
+    if (signal.aborted) { abort(); return; }
+    signal.addEventListener('abort', abort, { once: true });
+    const done = () => signal.removeEventListener('abort', abort);
+    let settled;
+    try { settled = typeof work === 'function' ? work() : work; }
+    catch (error) { done(); reject(error); return; }
+    if (!settled || typeof settled.then !== 'function') { done(); resolve(settled); return; }
+    // The raced call may settle after the deadline; nobody waits for it then.
+    settled.then(value => { done(); resolve(value); },
+      error => { done(); reject(error); }).catch(() => {});
+  });
+}
+
+/** How long a turn waits for a response from the execution node. */
+export const LIBRARY_SYNC_TIMEOUT_MS = 60_000;
+
 /** The original Read tool runs on the execution node, which need not share Host storage. */
 export async function syncSkillFiles(options, library, data = process.env.ROKBOT_DATA_DIR ?? process.env.GROKBOT_DATA_DIR) {
   const box = options.remoteBox;
@@ -44,7 +69,7 @@ export async function syncSkillFiles(options, library, data = process.env.ROKBOT
     }
     if (!files.length) return paths;
     const [ctx, cancel] = library.createContext().withCancel();
-    const timer = setTimeout(() => cancel(new Error('Skill synchronization timed out')), 60000);
+    const timer = setTimeout(() => cancel(new Error('Skill synchronization timed out')), LIBRARY_SYNC_TIMEOUT_MS);
     let shell;
     const { shellExecutorResource, buildHostShellArgs } = library.getComputerRecoveryBindings();
     const run = async command => {
