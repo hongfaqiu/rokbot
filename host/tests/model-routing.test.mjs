@@ -11,6 +11,7 @@ import { loadModelConfig } from '../runtime/config.mjs';
 import { contextPolicyFor } from '../runtime/context-policy.mjs';
 import { installHostNetworkBoundary } from '../runtime/host-network.mjs';
 import { createInference } from '../runtime/host-extensions.mjs';
+import { createModelRouter } from '../runtime/model-router.mjs';
 import { catalogContextPolicy, defaultPolicy } from '../runtime/model-policy.mjs';
 import { legacyModelRouting, modelRouteForAdaptiveTier, modelRouteForAgent, parseModelRouting, publicModelRouting, validateModelRouting } from '../runtime/model-routing.mjs';
 import { Models } from '../server/models.mjs';
@@ -600,6 +601,32 @@ test('Host inference routes v1 adaptiveRouting across simple/medium/complex tier
   // 6. Tier inherits fallback chain from defaultRoute
   const simpleRoute = modelRouteForAdaptiveTier(routing, 'simple');
   assert.deepEqual(simpleRoute.fallbacks.map(item => item.profileId), ['careful']);
+});
+
+test('a classifier outage is asked once per turn, not once per model request of the turn', async t => {
+  const directory = await mkdtemp(join(tmpdir(), 'model-router-outage-'));
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  const routing = validateModelRouting(adaptiveFixture());
+  const configs = {
+    modelRouting: { ...modelRouteForAgent(routing), modelRouting: routing },
+    policy: { model: 'legacy-model', policy: { ...defaultPolicy('legacy-model'), mode: 'adaptive' } },
+  };
+  for (const [name, base] of Object.entries(configs)) {
+    const config = { ...base, jevApiKey: 'jev-outage-key', usageDirectory: join(directory, name, 'usage'), routingDirectory: join(directory, name, 'routing') };
+    for (const reply of [() => new Response('unavailable', { status: 503 }), () => { throw new TypeError('fetch failed'); }]) {
+      let calls = 0;
+      const fetchImpl = async () => { calls++; return reply(); };
+      const messages = [{ role: 'user', content: 'Fix the failing build' }];
+      const router = createModelRouter(config, { fetchImpl });
+      // One turn: the tool loop asks for a route before every model request.
+      const decisions = [await router({ messages }), await router({ messages }), await router({ messages })];
+      assert.equal(calls, 1, name);
+      assert.ok(decisions.every(decision => decision.fallback === true && decision.model === decisions[0].model), name);
+      // The next turn has its own router and asks the classifier again.
+      await createModelRouter(config, { fetchImpl })({ messages });
+      assert.equal(calls, 2, name);
+    }
+  }
 });
 
 test('a fallback that repeats the primary or an earlier fallback is dropped, not rejected', () => {
