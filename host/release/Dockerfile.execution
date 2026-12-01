@@ -9,6 +9,7 @@ COPY THIRD_PARTY/ /app/THIRD_PARTY/
 ENV ROKBOT_TAILCAT_BINARY=/app/bin/rokbot-tailcat
 RUN mkdir /data && chown node:node /data
 COPY server/proxy.mjs server/security.mjs server/storage.mjs server/
+COPY runtime/box-desktop-display.mjs runtime/
 USER node
 VOLUME ["/data"]
 EXPOSE 8443
