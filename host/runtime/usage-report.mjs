@@ -8,7 +8,7 @@
 // field, `recorded` says how many did, and a breakdown keeps them under the key NONE.
 import { readdir } from 'node:fs/promises';
 import { join } from 'node:path';
-import { ledgerRows, localHours, shiftDate, USAGE_FIELDS } from './usage-ledger.mjs';
+import { ledgerKey, ledgerRows, localHours, shiftDate, USAGE_FIELDS } from './usage-ledger.mjs';
 
 export const USAGE_RANGES = Object.freeze(['today', '7d', '30d', 'all', 'custom']);
 export const USAGE_DIMENSIONS = Object.freeze(['model', 'provider', 'profile', 'kind', 'agent']);
@@ -116,7 +116,7 @@ function emptyTotals() {
   return { requests: 0, ...Object.fromEntries(USAGE_FIELDS.map(key => [key, 0])), failed: 0, cancelled: 0,
     statusRecorded: 0, durationRecorded: 0, durationMs: 0, cost: 0, costRecorded: 0 };
 }
-function addRow(sum, row, prices) {
+function addRow(sum, row, prices, cost = prices ? rowCost(row, prices) : null) {
   sum.requests++;
   for (const key of USAGE_FIELDS) sum[key] += counted(row[key]);
   if (row.status) {
@@ -125,7 +125,6 @@ function addRow(sum, row, prices) {
     else if (row.status === 'cancelled') sum.cancelled++;
   }
   if (Number.isFinite(row.durationMs)) { sum.durationRecorded++; sum.durationMs += row.durationMs; }
-  const cost = prices ? rowCost(row, prices) : null;
   if (cost !== null) { sum.cost += cost; sum.costRecorded++; }
   return sum;
 }
@@ -157,19 +156,22 @@ export function usageChanges(current, previous) {
   }));
 }
 
+const byTotal = (a, b) => b.total - a.total || b.requests - a.requests || String(a.label ?? '\uffff').localeCompare(String(b.label ?? '\uffff'));
 /** The breakdown per dimension, largest total first; `share` is the part of all tokens. */
 export function breakdown(rows, dimension, { prices, labels } = {}) {
   const groups = new Map();
   for (const row of rows) {
     const key = dimensionKey(row, dimension);
-    if (!groups.has(key)) groups.set(key, []);
-    groups.get(key).push(row);
+    addRow(groups.get(key) ?? groups.set(key, emptyTotals()).get(key), row, prices);
   }
-  const all = rows.reduce((sum, row) => sum + counted(row.total), 0);
-  return [...groups].map(([key, items]) => {
-    const totals = totalsOf(items, prices), label = key === NONE ? null : labels?.(key) ?? key;
+  return ranked(groups, { prices, labels }, rows.reduce((sum, row) => sum + counted(row.total), 0));
+}
+// breakdown() of groups already summed (key → emptyTotals() sums); `all` is the total of all rows.
+function ranked(groups, { prices, labels }, all) {
+  return [...groups].map(([key, sum]) => {
+    const totals = finish(sum, Boolean(prices)), label = key === NONE ? null : labels?.(key) ?? key;
     return { key, label, ...totals, share: all ? totals.total / all : 0 };
-  }).sort((a, b) => b.total - a.total || b.requests - a.requests || String(a.label ?? '￿').localeCompare(String(b.label ?? '￿')));
+  }).sort(byTotal);
 }
 
 function normalizeFilters(filters = {}) {
@@ -212,6 +214,164 @@ function requestItem(row, labels, prices) {
     cost: prices ? rowCost(row, prices) : null, requestId: row.requestId ?? null };
 }
 
+// ---------------------------------------------------------------------------------- folds
+//
+// A fold is one range summed: the rows of local dates [from, to] in one time zone that pass the
+// filters, added oldest first like a fresh read adds them, so every sum (floating point costs
+// too) comes out the same. Pages and refreshes reuse it and only stat the range's files: a fold
+// whose files did not change is used as it is; rows appended to the newest files (the usual
+// change while the Host runs) are added on; any other change, such as a rewritten or pruned
+// file or a row older than the newest one added, folds the range again.
+// At most `reportCache.maxFolds` folds are kept, holding `reportCache.maxRows` rows in all, the
+// least recently used dropped first; a range with more rows is folded again for each request.
+export const reportCache = { maxFolds: 16, maxRows: 200000 };
+const folds = new Map();
+
+// A `detail` fold keeps everything the report shows; the comparison range only needs its totals,
+// and its ids are not kept: a change to its files folds it again.
+function emptyFold(range, detail) {
+  const fold = { files: [], seen: new Set(), newest: -Infinity, totals: emptyTotals() };
+  if (!detail) return fold;
+  const groups = () => Object.fromEntries(USAGE_DIMENSIONS.map(dimension => [dimension, new Map()]));
+  return { ...fold, rows: [], dimensions: groups(), options: groups(), statuses: new Map(),
+    buckets: new Map(bucketKeys(range).map(key => [key, { sum: emptyTotals(), models: new Map() }])),
+    recorded: { rows: 0, agent: 0, duration: 0, status: 0, profile: 0 } };
+}
+const fileState = entry => ({ key: entry?.key ?? null, count: entry?.rows.length ?? 0, last: entry?.rows.at(-1) ?? null });
+
+// The rows of a parsed file from `start` on that fall on local dates [from, to], as { row, date, stamp }.
+function itemsOf(entry, start, { zone, from, to }) {
+  const items = [];
+  if (!entry) return items;
+  const stamps = localHours(entry, zone);
+  for (let index = start; index < entry.rows.length; index++) {
+    const stamp = stamps[index], date = stamp.slice(0, 10);
+    if (date >= from && date <= to) items.push({ row: entry.rows[index], date, stamp });
+  }
+  return items;
+}
+
+// One row: the options and `recorded` count every row of the range, the rest the filtered ones.
+function addItem(fold, item, { filters, priced, unit }) {
+  const { row } = item;
+  if (fold.rows) {
+    const { recorded } = fold;
+    recorded.rows++;
+    if (row.agentId) recorded.agent++;
+    if (Number.isFinite(row.durationMs)) recorded.duration++;
+    if (row.status) recorded.status++;
+    if (row.profileId) recorded.profile++;
+    for (const dimension of USAGE_DIMENSIONS) {
+      const options = fold.options[dimension], key = dimensionKey(row, dimension);
+      const option = options.get(key) ?? options.set(key, { requests: 0, total: 0 }).get(key);
+      option.requests++;
+      option.total += counted(row.total);
+    }
+    fold.statuses.set(row.status ?? NONE, (fold.statuses.get(row.status ?? NONE) ?? 0) + 1);
+  }
+  if (!matches(row, filters)) return;
+  const cost = priced ? rowCost(row, priced) : null;
+  addRow(fold.totals, row, priced, cost);
+  if (!fold.rows) return;
+  fold.rows.push(row);
+  for (const dimension of USAGE_DIMENSIONS) {
+    const groups = fold.dimensions[dimension], key = dimensionKey(row, dimension);
+    addRow(groups.get(key) ?? groups.set(key, emptyTotals()).get(key), row, priced, cost);
+  }
+  const bucket = fold.buckets.get(bucketOf(item, unit));
+  if (!bucket) return;
+  addRow(bucket.sum, row, priced, cost);
+  const model = dimensionKey(row, 'model');
+  bucket.models.set(model, (bucket.models.get(model) ?? 0) + counted(row.total));
+}
+
+// Adds `items`, in the order the files are read, each id once (the first), oldest first. False,
+// with the fold unchanged, when a row would have to go before one that is already added.
+function foldItems(fold, items, context) {
+  const fresh = [], ids = new Set();
+  for (const item of items) {
+    const { id, atMs } = item.row;
+    if (ids.has(id) || fold.seen.has(id)) continue;
+    if (atMs < fold.newest) return false;
+    ids.add(id);
+    fresh.push(item);
+  }
+  // A stable sort: rows of the same time keep the order of the files, as rangeRows() has them.
+  fresh.sort((a, b) => a.row.atMs - b.row.atMs);
+  for (const item of fresh) addItem(fold, item, context);
+  if (fold.seen.size) for (const id of ids) fold.seen.add(id);
+  else fold.seen = ids;
+  if (fresh.length) fold.newest = fresh.at(-1).row.atMs;
+  return true;
+}
+
+// Adds the rows appended since the fold was made, when nothing else changed: the files before
+// `first` are as they were, the changed ones still start with the rows already added (an append
+// keeps their objects, see ledgerRows) and no file after the first changed one had rows, so all
+// new rows come after the added ones in the order the files are read.
+function extend(fold, first, entries, context) {
+  for (let index = first; index < fold.files.length; index++) {
+    const { count, last } = fold.files[index];
+    if (count && (index > first || entries[index]?.rows[count - 1] !== last)) return false;
+  }
+  const items = entries.slice(first).flatMap((entry, offset) => itemsOf(entry, fold.files[first + offset].count, context));
+  if (!foldItems(fold, items, context)) return false;
+  for (let index = first; index < entries.length; index++) fold.files[index] = fileState(entries[index]);
+  return true;
+}
+
+// Keeps `fold` as the most recently used one, then drops the least recently used past the limits.
+function remember(key, fold) {
+  if (key === null) return fold;
+  folds.delete(key);
+  if (!fold.rows || fold.seen.size <= reportCache.maxRows) folds.set(key, fold);
+  let rows = 0;
+  for (const other of folds.values()) if (other.rows) rows += other.seen.size;
+  for (const [other, { rows: kept, seen }] of folds) {
+    if (folds.size <= reportCache.maxFolds && rows <= reportCache.maxRows) break;
+    folds.delete(other);
+    if (kept) rows -= seen.size;
+  }
+  return fold;
+}
+
+// The fold of `range` for the query, up to date with the ledger files.
+async function foldRange(directory, query, range, detail) {
+  const { zone, applied, priced, pricesKey } = query, { from, to } = range;
+  const paths = [];
+  // Every UTC day that can hold a row of a local day in [from, to], whatever the offset.
+  for (let day = shiftDate(from, -1); day <= shiftDate(to, 1); day = shiftDate(day, 1)) paths.push(join(directory, day + '.jsonl'));
+  const versions = await Promise.all(paths.map(ledgerKey));
+  const key = pricesKey === null ? null : JSON.stringify([directory, zone, from, to, detail, applied, pricesKey]);
+  const context = { zone, from, to, filters: applied, priced, unit: range.unit };
+  const fold = key === null ? undefined : folds.get(key);
+  const first = fold ? versions.findIndex((version, index) => version !== fold.files[index].key) : 0;
+  if (fold && first < 0) return remember(key, fold);
+  const entries = [];
+  for (let index = fold ? first : 0; index < paths.length; index++) entries[index] = await ledgerRows(paths[index]);
+  if (fold?.rows && extend(fold, first, entries, context)) return remember(key, fold);
+  for (let index = 0; index < paths.length; index++) if (entries[index] === undefined) entries[index] = await ledgerRows(paths[index]);
+  const built = emptyFold(range, detail);
+  foldItems(built, entries.flatMap(entry => itemsOf(entry, 0, context)), context);
+  built.files = entries.map(fileState);
+  if (!detail) built.seen = new Set();
+  return remember(key, built);
+}
+
+// One report at a time per ledger, so two requests never bring the same fold up to date at once.
+const queues = new Map();
+function serial(directory, task) {
+  const run = (queues.get(directory) ?? Promise.resolve()).then(task);
+  const done = run.catch(() => {});
+  queues.set(directory, done);
+  done.then(() => { if (queues.get(directory) === done) queues.delete(directory); });
+  return run;
+}
+// Prices as part of a fold's key; null (nothing kept) when they do not serialize.
+function pricesKey(prices) {
+  try { return JSON.stringify(prices); } catch { return null; }
+}
+
 /**
  * The report. `range`: today | 7d | 30d | all | custom (with `from` and `to`, local dates).
  * `filters` ({ model, provider, profile, kind, agent, status }, NONE for "not recorded") apply
@@ -219,69 +379,53 @@ function requestItem(row, labels, prices) {
  * `names`: { agents, profiles, providers } as Maps or objects of id → name (or { name }).
  * `prices`: see rowCost(); without prices every cost is null.
  */
-async function collect(directory, { timeZone = 'UTC', now = new Date(), range: id = '7d', from, to, filters, names, prices } = {}) {
+async function prepare(directory, { timeZone = 'UTC', now = new Date(), range: id = '7d', from, to, filters, names, prices } = {}) {
   const zone = new Intl.DateTimeFormat('en-CA', { timeZone }).resolvedOptions().timeZone;
   const today = localDate(now, zone);
   const first = id === 'all' ? await firstLedgerDate(directory) : null;
   const range = resolveRange(id, { today, from, to, first });
   const applied = normalizeFilters(filters), labels = labelsFrom(names), priced = prices && Object.keys(prices).length ? prices : null;
-  const all = await rangeRows(directory, zone, range.from, range.to);
-  const items = all.filter(item => matches(item.row, applied));
-  return { zone, today, range, applied, labels, priced, all, items, rows: items.map(item => item.row) };
+  return { zone, today, range, applied, labels, priced, pricesKey: pricesKey(priced) };
 }
 
 export async function usageReport(directory, request = {}) {
   const { now = new Date(), offset = 0, limit = 50 } = request;
-  const { zone, today, range, applied, labels, priced, all, items, rows } = await collect(directory, request);
-  const totals = totalsOf(rows, priced);
-  let previousTotals = null;
-  if (range.previous) {
-    const before = (await rangeRows(directory, zone, range.previous.from, range.previous.to)).map(item => item.row).filter(row => matches(row, applied));
-    previousTotals = totalsOf(before, priced);
-  }
-  // Trend: every bucket of the range, also the empty ones, with tokens per model for the stacks.
-  const byModel = breakdown(rows, 'model', { prices: priced, labels: labels.model });
-  const series = byModel.filter(item => item.total > 0).slice(0, SERIES).map(item => item.key);
-  const groups = new Map(bucketKeys(range).map(key => [key, []]));
-  for (const item of items) groups.get(bucketOf(item, range.unit))?.push(item.row);
-  const buckets = [...groups].map(([start, list]) => {
-    const sum = totalsOf(list, priced), models = new Map();
-    for (const row of list) {
-      const key = dimensionKey(row, 'model');
-      models.set(key, (models.get(key) ?? 0) + counted(row.total));
-    }
-    return { start, requests: sum.requests, total: sum.total, input: sum.input, output: sum.output, cached: sum.cached,
-      cacheWrite: sum.cacheWrite, reasoning: sum.reasoning, failed: sum.failed, avgDurationMs: sum.avgDurationMs, cost: sum.cost,
-      models: [...models].map(([model, total]) => ({ model, total })).sort((a, b) => b.total - a.total) };
+  return serial(directory, async () => {
+    const query = await prepare(directory, { ...request, now }), { zone, today, range, applied, labels, priced } = query;
+    const fold = await foldRange(directory, query, range, true);
+    const before = range.previous && await foldRange(directory, query, range.previous, false);
+    const totals = finish(fold.totals, Boolean(priced)), previousTotals = before ? finish(before.totals, Boolean(priced)) : null;
+    // Trend: every bucket of the range, also the empty ones, with tokens per model for the stacks.
+    const byModel = ranked(fold.dimensions.model, { prices: priced, labels: labels.model }, totals.total);
+    const series = byModel.filter(item => item.total > 0).slice(0, SERIES).map(item => item.key);
+    const buckets = [...fold.buckets].map(([start, { sum: summed, models }]) => {
+      const sum = finish(summed, Boolean(priced));
+      return { start, requests: sum.requests, total: sum.total, input: sum.input, output: sum.output, cached: sum.cached,
+        cacheWrite: sum.cacheWrite, reasoning: sum.reasoning, failed: sum.failed, avgDurationMs: sum.avgDurationMs, cost: sum.cost,
+        models: [...models].map(([model, total]) => ({ model, total })).sort((a, b) => b.total - a.total) };
+    });
+    const dimensions = Object.fromEntries(USAGE_DIMENSIONS.map(dimension => [dimension,
+      dimension === 'model' ? byModel : ranked(fold.dimensions[dimension], { prices: priced, labels: labels[dimension] }, totals.total)]));
+    // Filter choices come from the whole range, so a filter never hides its own alternatives.
+    const options = Object.fromEntries(USAGE_DIMENSIONS.map(dimension => [dimension, [...fold.options[dimension]]
+      .map(([key, { requests, total }]) => ({ key, label: key === NONE ? null : labels[dimension](key) ?? key, requests, total }))
+      .sort(byTotal).map(({ key, label, requests }) => ({ key, label, requests }))]));
+    options.status = [...fold.statuses].map(([key, requests]) => ({ key, label: key === NONE ? null : key, requests })).sort((a, b) => b.requests - a.requests);
+    const size = Math.max(1, Math.min(MAX_PAGE, Number.isSafeInteger(Number(limit)) ? Number(limit) : 50));
+    const start = Math.max(0, Number.isSafeInteger(Number(offset)) ? Number(offset) : 0);
+    // Newest first: the page is read backwards from the end of the oldest-first rows.
+    const items = [];
+    for (let index = fold.rows.length - 1 - start; index >= 0 && items.length < size; index--) items.push(requestItem(fold.rows[index], labels, priced));
+    return {
+      version: 2, timeZone: zone, generatedAt: now.toISOString(), today,
+      range: { id: range.id, from: range.from, to: range.to, days: range.days, unit: range.unit },
+      previous: range.previous, filters: applied, priced: Boolean(priced),
+      currency: priced && typeof priced.currency === 'string' && /^[A-Z]{3}$/.test(priced.currency) ? priced.currency : null,
+      totals, previousTotals, changes: usageChanges(totals, previousTotals),
+      series, buckets, dimensions, options, recorded: { ...fold.recorded },
+      requests: { total: fold.rows.length, offset: start, limit: size, items },
+    };
   });
-  const dimensions = Object.fromEntries(USAGE_DIMENSIONS.map(dimension => [dimension,
-    dimension === 'model' ? byModel : breakdown(rows, dimension, { prices: priced, labels: labels[dimension] })]));
-  // Filter choices come from the whole range, so a filter never hides its own alternatives.
-  const allRows = all.map(item => item.row);
-  const options = Object.fromEntries(USAGE_DIMENSIONS.map(dimension => [dimension,
-    breakdown(allRows, dimension, { labels: labels[dimension] }).map(item => ({ key: item.key, label: item.label, requests: item.requests }))]));
-  const statuses = new Map();
-  for (const row of allRows) statuses.set(row.status ?? NONE, (statuses.get(row.status ?? NONE) ?? 0) + 1);
-  options.status = [...statuses].map(([key, requests]) => ({ key, label: key === NONE ? null : key, requests })).sort((a, b) => b.requests - a.requests);
-  const recorded = { rows: allRows.length, agent: 0, duration: 0, status: 0, profile: 0 };
-  for (const row of allRows) {
-    if (row.agentId) recorded.agent++;
-    if (Number.isFinite(row.durationMs)) recorded.duration++;
-    if (row.status) recorded.status++;
-    if (row.profileId) recorded.profile++;
-  }
-  const size = Math.max(1, Math.min(MAX_PAGE, Number.isSafeInteger(Number(limit)) ? Number(limit) : 50));
-  const start = Math.max(0, Number.isSafeInteger(Number(offset)) ? Number(offset) : 0);
-  const newest = rows.slice().reverse();
-  return {
-    version: 2, timeZone: zone, generatedAt: now.toISOString(), today,
-    range: { id: range.id, from: range.from, to: range.to, days: range.days, unit: range.unit },
-    previous: range.previous, filters: applied, priced: Boolean(priced),
-    currency: priced && typeof priced.currency === 'string' && /^[A-Z]{3}$/.test(priced.currency) ? priced.currency : null,
-    totals, previousTotals, changes: usageChanges(totals, previousTotals),
-    series, buckets, dimensions, options, recorded,
-    requests: { total: newest.length, offset: start, limit: size, items: newest.slice(start, start + size).map(row => requestItem(row, labels, priced)) },
-  };
 }
 
 // ---------------------------------------------------------------------------------------- CSV
@@ -320,8 +464,11 @@ export function usageCsv(items, zone = 'UTC', { priced = false } = {}) {
 
 /** Every filtered request of the range (newest first, at most 100,000) as { filename, csv, count }. */
 export async function usageExport(directory, options = {}) {
-  const { zone, range, labels, priced, rows } = await collect(directory, options);
-  const items = rows.slice(-MAX_EXPORT).reverse().map(row => requestItem(row, labels, priced));
-  return { filename: `rokbot-usage-${range.from}${range.from === range.to ? '' : `_${range.to}`}.csv`, count: items.length,
-    csv: usageCsv(items, zone, { priced: Boolean(priced) }) };
+  return serial(directory, async () => {
+    const query = await prepare(directory, options), { zone, range, labels, priced } = query;
+    const { rows } = await foldRange(directory, query, range, true);
+    const items = rows.slice(-MAX_EXPORT).reverse().map(row => requestItem(row, labels, priced));
+    return { filename: `rokbot-usage-${range.from}${range.from === range.to ? '' : `_${range.to}`}.csv`, count: items.length,
+      csv: usageCsv(items, zone, { priced: Boolean(priced) }) };
+  });
 }

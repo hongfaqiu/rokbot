@@ -1,11 +1,18 @@
 import assert from 'node:assert/strict';
-import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import fsPromises, { appendFile, mkdtemp, readFile, rm, unlink, writeFile } from 'node:fs/promises';
+import { syncBuiltinESMExports } from 'node:module';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
+import { isDeepStrictEqual } from 'node:util';
 import { anthropicUsage } from '../runtime/anthropic-messages.mjs';
-import { recordUsage, usageCounts } from '../runtime/usage-ledger.mjs';
-import { breakdown, csvCell, NONE, resolveRange, rowCost, usageChanges, usageCsv, usageExport, usageReport } from '../runtime/usage-report.mjs';
+import { ledgerCache, ledgerRows, recordUsage, shiftDate, usageCounts, usageSummary } from '../runtime/usage-ledger.mjs';
+import { breakdown, csvCell, NONE, reportCache, resolveRange, rowCost, usageChanges, usageCsv, usageExport, usageReport } from '../runtime/usage-report.mjs';
+import { DEMO_NAMES, demoRows, writeDemoLedger } from './fixtures/usage-demo.mjs';
+
+// A second copy of the report module that keeps nothing, so each of its reports is a fresh read.
+const uncached = await import('../runtime/usage-report.mjs?uncached');
+uncached.reportCache.maxFolds = 0;
 
 const row = (id, at, extra = {}) => {
   const input = extra.input ?? 100, output = extra.output ?? 10;
@@ -187,4 +194,207 @@ test('rowCost bills Magpie cache write and cache read once each, never again as 
   const close = (actual, expected) => assert.ok(Math.abs(actual - expected) < 1e-12, `${actual} != ${expected}`);
   close(rowCost({ model: 'm1', ...write }, prices), (4 * 1 + 11195 * 1.25) / 1e6);
   close(rowCost({ model: 'm1', ...read }, prices), (4 * 1 + 11195 * 0.1) / 1e6);
+});
+
+// Prices that count how often a model's price is looked up: once per row whenever rows are summed.
+function countedPrices(prices) {
+  const spy = { lookups: 0 };
+  spy.prices = new Proxy(prices, { get(target, key, receiver) {
+    if (Object.hasOwn(target, key) && key !== 'currency') spy.lookups++;
+    return Reflect.get(target, key, receiver);
+  } });
+  return spy;
+}
+// The paths read from now on, also through the named imports of node:fs/promises.
+function spyReads(t) {
+  const reads = [], { readFile: original } = fsPromises;
+  fsPromises.readFile = (path, ...rest) => { reads.push(String(path)); return original(path, ...rest); };
+  syncBuiltinESMExports();
+  t.after(() => { fsPromises.readFile = original; syncBuiltinESMExports(); });
+  return reads;
+}
+
+test('usageReport: the next page of an unchanged range is not summed again, nor after a row is appended', async t => {
+  const lines = [];
+  for (let index = 0; index < 600; index++) lines.push(row(`r${index}`, new Date(Date.parse('2026-11-25T00:00:00Z') + index * 10000).toISOString(),
+    { model: index % 3 ? 'm1' : 'm2', agentId: `bot-${index % 4}`, status: 'ok' }));
+  const directory = await ledger(t, { '2026-11-25': lines });
+  const spy = countedPrices({ m1: { input: 1, output: 2 }, m2: { input: 3, output: 4 } });
+  const query = { timeZone: 'UTC', now: NOW, range: '7d', prices: spy.prices };
+  const first = await usageReport(directory, query);
+  spy.lookups = 0;
+  const second = await usageReport(directory, { ...query, offset: 50 });
+  // The 50 listed requests are priced; the 600 rows behind the sums are not added up again.
+  assert.ok(spy.lookups < 100, `${spy.lookups} price lookups for the second page`);
+  assert.deepEqual(second.totals, first.totals);
+  assert.deepEqual(second.dimensions, first.dimensions);
+  assert.deepEqual(second.requests.items.map(item => item.id), Array.from({ length: 50 }, (_, index) => `r${549 - index}`));
+  // A row recorded meanwhile is added on, and the report is the one a fresh read gives.
+  await appendFile(join(directory, '2026-11-25.jsonl'), row('later', '2026-11-25T07:00:00Z', { model: 'm2', input: 1000 }));
+  spy.lookups = 0;
+  const third = await usageReport(directory, { ...query, offset: 50 });
+  assert.ok(spy.lookups < 100, `${spy.lookups} price lookups after an append`);
+  assert.deepEqual([third.totals.requests, third.totals.total - second.totals.total, third.requests.items[0].id], [601, 1010, 'r550']);
+  assert.deepEqual(third, await uncached.usageReport(directory, { ...query, offset: 50 }));
+  // Prices that cannot be part of a cache key are read without one.
+  const odd = { ...query, prices: { m1: { input: 1n, output: 2 }, m2: { input: 3, output: 4 } } };
+  assert.deepEqual(await usageReport(directory, odd), await uncached.usageReport(directory, odd));
+});
+
+test('usageReport: paging reads no ledger file again, also after the usage summary dropped older days', async t => {
+  const files = {};
+  for (let day = 0; day < 60; day++) {
+    const date = shiftDate('2026-11-25', -day);
+    files[date] = [row(`d${day}`, `${date}T06:00:00Z`)];
+  }
+  const directory = await ledger(t, files);
+  const query = { timeZone: 'UTC', now: NOW, range: '30d', limit: 10 };
+  await usageReport(directory, query);
+  // The summary keeps only the files of its own 30 days parsed; the comparison range is older.
+  await usageSummary(directory, 'UTC', NOW);
+  const reads = spyReads(t);
+  const page = await usageReport(directory, { ...query, offset: 10 });
+  assert.deepEqual(reads.filter(path => path.startsWith(directory)), []);
+  assert.deepEqual([page.totals.requests, page.previousTotals.requests], [30, 30]);
+  assert.deepEqual(page.requests.items.map(item => item.id), Array.from({ length: 10 }, (_, index) => `d${10 + index}`));
+});
+
+test('usageReport: the next page shows rows appended or older, a new UTC day, a rewritten and a pruned file', async t => {
+  const directory = await ledger(t, {
+    '2026-11-23': [row('a', '2026-11-23T10:00:00Z', { agentId: 'bot-1' })],
+    '2026-11-24': [row('b', '2026-11-24T10:00:00Z'), row('c', '2026-11-24T23:30:00Z')],
+    '2026-11-25': [row('d', '2026-11-25T01:00:00Z', { status: 'ok' })],
+  });
+  // 25 November in Los Angeles runs from 08:00 UTC that day to 08:00 UTC on the 26th.
+  const query = { timeZone: 'America/Los_Angeles', now: new Date('2026-11-26T07:00:00Z'), range: '7d', limit: 3, prices: { m1: { input: 1, output: 3 } } };
+  const read = async (offset = 0) => {
+    const report = await usageReport(directory, { ...query, offset });
+    assert.deepEqual(report, await uncached.usageReport(directory, { ...query, offset }));
+    return report;
+  };
+  const page = async offset => {
+    const report = await read(offset);
+    return [report.totals.requests, report.totals.total, report.requests.items.map(item => item.id)];
+  };
+  assert.deepEqual(await page(), [4, 440, ['d', 'c', 'b']]);
+  const today = join(directory, '2026-11-26.jsonl');
+  await writeFile(today, row('e', '2026-11-26T06:00:00Z'));
+  assert.deepEqual(await page(), [5, 550, ['e', 'd', 'c']]);
+  await appendFile(today, row('f', '2026-11-26T06:30:00Z', { input: 200 }));
+  assert.deepEqual(await page(), [6, 760, ['f', 'e', 'd']]);
+  // A row older than the newest one, and an id already counted: the first one read counts.
+  await appendFile(today, row('g', '2026-11-26T05:00:00Z') + row('d', '2026-11-26T06:45:00Z', { input: 9999 }));
+  assert.deepEqual(await page(), [7, 870, ['f', 'e', 'g']]);
+  assert.deepEqual(await page(3), [7, 870, ['d', 'c', 'b']]);
+  // An older day rewritten (the same size, then a different one), then pruned.
+  await writeFile(join(directory, '2026-11-23.jsonl'), row('a', '2026-11-23T10:00:00Z', { agentId: 'bot-2' }));
+  assert.deepEqual((await read()).dimensions.agent.map(item => item.key), [NONE, 'bot-2']);
+  await writeFile(join(directory, '2026-11-23.jsonl'), row('a', '2026-11-23T10:00:00Z', { input: 1000 }));
+  assert.deepEqual(await page(3), [7, 1770, ['d', 'c', 'b']]);
+  await unlink(join(directory, '2026-11-24.jsonl'));
+  assert.deepEqual(await page(3), [5, 1550, ['d', 'a']]);
+});
+
+// The local hour ("2026-11-25T13") of every generated row in `timeZone`, by id.
+function localStamps(rows, timeZone) {
+  const format = new Intl.DateTimeFormat('en-CA', { timeZone, year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', hourCycle: 'h23' });
+  return new Map(rows.map(item => {
+    const parts = Object.fromEntries(format.formatToParts(new Date(item.at)).map(part => [part.type, part.value]));
+    return [item.id, `${parts.year}-${parts.month}-${parts.day}T${parts.hour === '24' ? '00' : parts.hour}`];
+  }));
+}
+const fieldOf = (item, key) => ({ model: item.model, provider: item.providerId, profile: item.profileId, kind: item.kind, agent: item.agentId, status: item.status })[key] || NONE;
+
+test('usageReport: cached pages equal a fresh read and the rows themselves, in every zone, range and filter', async t => {
+  const directory = await mkdtemp(join(tmpdir(), 'rokbot-usage-demo-'));
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  const now = new Date('2026-11-27T10:00:00Z'), rows = demoRows({ now, days: 45 });
+  await writeDemoLedger(directory, { now, days: 45 });
+  const prices = { currency: 'USD', 'deepseek-v3.2': { input: 0.27, output: 1.1, cached: 0.07 }, 'claude-sonnet-4.5': { input: 3, output: 15, cached: 0.3, cacheWrite: 3.75 } };
+  for (const timeZone of ['UTC', 'Asia/Shanghai', 'America/Los_Angeles', 'Asia/Kathmandu', 'Pacific/Kiritimati']) {
+    const stamps = localStamps(rows, timeZone);
+    for (const range of [{ range: 'today' }, { range: '7d' }, { range: '30d' }, { range: 'all' }, { range: 'custom', from: '2026-10-20', to: '2026-11-02' },
+      { range: 'custom', from: '2026-11-03', to: '2026-11-03' }, { range: 'custom', from: '2026-01-01', to: '2026-11-27' }]) {
+      for (const filters of range.from === '2026-01-01' ? [{ agent: NONE }] : [{}, { agent: 'agent-writer' }, { agent: NONE, kind: 'chat' }, { status: 'error', provider: 'prov-router' }]) {
+        const query = { timeZone, now, ...range, filters, names: DEMO_NAMES, prices, limit: 40 };
+        const first = await usageReport(directory, query), next = await usageReport(directory, { ...query, offset: 40 });
+        assert.deepEqual(first, await uncached.usageReport(directory, query));
+        assert.deepEqual(next, await uncached.usageReport(directory, { ...query, offset: 40 }));
+        // The same worked out from the generated rows: local dates, filters, newest first.
+        const label = `${timeZone} ${JSON.stringify(range)} ${JSON.stringify(filters)}`;
+        const inRange = rows.filter(item => stamps.get(item.id).slice(0, 10) >= first.range.from && stamps.get(item.id).slice(0, 10) <= first.range.to);
+        const matching = inRange.filter(item => Object.entries(filters).every(([key, value]) => fieldOf(item, key) === value));
+        assert.deepEqual([first.totals.requests, first.totals.total, first.recorded.rows], [matching.length, matching.reduce((sum, item) => sum + item.total, 0), inRange.length], label);
+        assert.deepEqual([...first.requests.items, ...next.requests.items].map(item => item.id), matching.slice(-80).reverse().map(item => item.id), label);
+        const bucket = item => first.range.unit === 'hour' ? stamps.get(item.id) : stamps.get(item.id).slice(0, first.range.unit === 'day' ? 10 : 7);
+        const counts = new Map();
+        for (const item of matching) counts.set(bucket(item), (counts.get(bucket(item)) ?? 0) + 1);
+        assert.deepEqual(first.buckets.filter(item => item.requests).map(item => [item.start, item.requests]), [...counts], label);
+        const agents = new Map();
+        for (const item of inRange) agents.set(fieldOf(item, 'agent'), (agents.get(fieldOf(item, 'agent')) ?? 0) + 1);
+        assert.deepEqual(first.options.agent.map(item => [item.key, item.requests]).sort(), [...agents].sort(), label);
+      }
+    }
+    const csv = { timeZone, now, range: '30d', filters: { status: 'ok' }, names: DEMO_NAMES, prices };
+    assert.deepEqual(await usageExport(directory, csv), await uncached.usageExport(directory, csv));
+  }
+});
+
+test('usage caches: parsed files and report folds stay within their limits, least recently used out first', async t => {
+  const limits = { ledger: ledgerCache.maxRows, report: { ...reportCache } };
+  t.after(() => { ledgerCache.maxRows = limits.ledger; Object.assign(reportCache, limits.report); });
+  const files = {};
+  for (let day = 0; day < 3; day++) {
+    const date = shiftDate('2026-11-25', -day);
+    files[date] = Array.from({ length: 10 }, (_, index) => row(`${date}-${index}`, `${date}T0${index}:00:00Z`));
+  }
+  const directory = await ledger(t, files), path = date => join(directory, `${date}.jsonl`);
+  // Parsed rows: at most 25, so a third file of 10 rows drops the least recently read one.
+  ledgerCache.maxRows = 25;
+  const newest = await ledgerRows(path('2026-11-25')), older = await ledgerRows(path('2026-11-24'));
+  assert.equal(await ledgerRows(path('2026-11-25')), newest);
+  await ledgerRows(path('2026-11-23'));
+  assert.equal(await ledgerRows(path('2026-11-25')), newest);
+  assert.notEqual(await ledgerRows(path('2026-11-24')), older, 'parsed again');
+  ledgerCache.maxRows = limits.ledger;
+  // Folds: each report keeps two, its range and the one it is compared with. A range of more
+  // rows than allowed is not kept. `served` tells a report answered from kept folds: only its
+  // one listed request is priced, no row is summed again.
+  Object.assign(reportCache, { maxFolds: 4, maxRows: 25 });
+  const spy = countedPrices({ m1: { input: 1, output: 1 } });
+  const served = async query => {
+    const full = { timeZone: 'UTC', now: NOW, limit: 1, prices: spy.prices, ...query };
+    spy.lookups = 0;
+    const report = await usageReport(directory, full), lookups = spy.lookups;
+    assert.deepEqual(report, await uncached.usageReport(directory, full));
+    return lookups <= 2; // the prices in the fold's key and the listed request
+  };
+  const day = date => ({ range: 'custom', from: date, to: date });
+  assert.equal(await served({ range: '7d' }), false);
+  assert.equal(await served({ range: '7d' }), false, '30 rows are not kept');
+  assert.equal(await served({ range: 'today' }), false);
+  assert.equal(await served({ range: 'today' }), true);
+  assert.equal(await served(day('2026-11-24')), false);
+  assert.equal(await served(day('2026-11-23')), false);
+  assert.equal(await served(day('2026-11-24')), true);
+  assert.equal(await served({ range: 'today' }), false, 'the least recently used folds were dropped');
+});
+
+test('usageReport: requests at the same time, also while a row is appended, each answer like a fresh read', async t => {
+  const lines = Array.from({ length: 40 }, (_, index) => row(`r${index}`, `2026-11-25T0${index % 8}:${String(index).padStart(2, '0')}:00Z`, { agentId: `bot-${index % 3}` }));
+  const directory = await ledger(t, { '2026-11-25': lines, '2026-11-24': [row('old', '2026-11-24T12:00:00Z')] });
+  const query = { timeZone: 'Asia/Shanghai', now: NOW, range: '7d', limit: 5, prices: { m1: { input: 2, output: 2 } } };
+  const queries = [query, { ...query, offset: 5 }, { ...query, filters: { agent: 'bot-1' } }, { ...query, range: 'today' }];
+  const fresh = () => Promise.all([...queries.map(item => uncached.usageReport(directory, item)), uncached.usageExport(directory, query)]);
+  await Promise.all(queries.map(item => usageReport(directory, item)));
+  for (let round = 0; round < 3; round++) {
+    const before = await fresh();
+    const appended = appendFile(join(directory, '2026-11-25.jsonl'), row(`new${round}`, `2026-11-25T07:5${round}:00Z`, { agentId: 'bot-1' }));
+    const reports = await Promise.all([...queries.map(item => usageReport(directory, item)), usageExport(directory, query)]);
+    await appended;
+    const after = await fresh();
+    // Each answer is the fresh read of the ledger before the append or after it.
+    reports.forEach((report, index) => assert.ok(isDeepStrictEqual(report, before[index]) || isDeepStrictEqual(report, after[index]), `round ${round}, query ${index}`));
+    assert.deepEqual(await Promise.all([...queries.map(item => usageReport(directory, item)), usageExport(directory, query)]), after);
+  }
 });

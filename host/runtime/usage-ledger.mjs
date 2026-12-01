@@ -52,14 +52,23 @@ const DAY = 86400000;
 
 // Ledger files are one UTC day each. Past days no longer change, so a file is parsed again only
 // when its size or modification time does; the local date of each row is kept per time zone.
+// At most `ledgerCache.maxRows` parsed rows stay in memory: the least recently read files go first.
+export const ledgerCache = { maxRows: 200000 };
 const files = new Map();
+let parsedRows = 0;
 // Text fields kept per row for the report (usage-report.mjs) besides the counts.
 const DETAIL_FIELDS = ['kind', 'effort', 'requestId', 'profileId', 'providerId', 'agentId', 'status', 'error'];
-export async function ledgerRows(path) {
+const ROW_FIELDS = ['id', 'model', 'atMs', ...USAGE_FIELDS, ...DETAIL_FIELDS, 'durationMs'];
+/** The version of a ledger file, "size:mtimeMs", or null when it does not exist. */
+export async function ledgerKey(path) {
   const info = await stat(path).catch(error => { if (error.code === 'ENOENT') return null; throw error; });
-  if (!info) { files.delete(path); return null; }
-  const key = `${info.size}:${info.mtimeMs}`, cached = files.get(path);
-  if (cached?.key === key) return cached;
+  return info && `${info.size}:${info.mtimeMs}`;
+}
+export async function ledgerRows(path) {
+  const key = await ledgerKey(path);
+  if (!key) { forget(path); return null; }
+  const cached = files.get(path);
+  if (cached?.key === key) { files.delete(path); files.set(path, cached); return cached; }
   const rows = [];
   for (const line of (await readFile(path, 'utf8')).split('\n')) {
     let row; try { row = JSON.parse(line); } catch { continue; }
@@ -71,15 +80,30 @@ export async function ledgerRows(path) {
     if (Number.isFinite(row.durationMs) && row.durationMs >= 0) kept.durationMs = row.durationMs;
     rows.push(kept);
   }
+  // After an append the rows parsed before keep their objects, which is how a cached report
+  // (usage-report.mjs) tells an append from a rewrite.
+  const before = files.get(path)?.rows;
+  if (before && before.length <= rows.length && before.every((row, index) => ROW_FIELDS.every(field => Object.is(row[field], rows[index][field]))))
+    for (let index = 0; index < before.length; index++) rows[index] = before[index];
   const entry = { key, rows, dates: new Map() };
+  forget(path);
   files.set(path, entry);
+  parsedRows += rows.length;
+  for (const other of files.keys()) {
+    if (parsedRows <= ledgerCache.maxRows || other === path) break;
+    forget(other);
+  }
   return entry;
+}
+function forget(path) {
+  const entry = files.get(path);
+  if (entry) { files.delete(path); parsedRows -= entry.rows.length; }
 }
 /** Forget the parsed files of `directory` older than the UTC day `oldest`. */
 export function forgetLedgerBefore(directory, oldest) {
   for (const path of files.keys()) {
     const name = path.slice(-16, -6);
-    if (path.startsWith(join(directory, '/')) && name < oldest) files.delete(path);
+    if (path.startsWith(join(directory, '/')) && name < oldest) forget(path);
   }
 }
 // The local date and hour of each row, "2026-11-25T13", per time zone.
