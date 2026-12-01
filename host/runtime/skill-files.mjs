@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { join } from 'node:path';
 import { readJson } from '../server/storage.mjs';
 import { packagePath } from '../server/package-files.mjs';
+import { describeShellOutcome } from './box-shell-outcome.mjs';
 
 const root = '/workspace/.rokbot-skills';
 const quote = value => `'${String(value).replaceAll("'", "'\\''")}'`;
@@ -48,7 +49,7 @@ export async function syncSkillFiles(options, library, data = process.env.ROKBOT
     const { shellExecutorResource, buildHostShellArgs } = library.getComputerRecoveryBindings();
     const run = async command => {
       const result = await shell.execute(ctx, buildHostShellArgs({ command, name: 'python3', workingDirectory: '/workspace', toolCallId: `skills-sync-${randomUUID()}` }));
-      if (result.result?.case !== 'success' || result.result.value.exitCode !== 0) throw new Error('Skill synchronization failed on the execution node');
+      if (result.result?.case !== 'success' || result.result.value.exitCode !== 0) throw new Error(`Skill synchronization failed on the execution node (${describeShellOutcome(result)})`);
       return result.result.value.stdout;
     };
     try {
