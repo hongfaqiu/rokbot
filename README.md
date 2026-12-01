@@ -114,15 +114,23 @@ Host 能在 arm64 上原生运行；执行桌面 `box` 基于上游 Cursor 官�
 <details>
 <summary><strong>用 <code>rokbot</code> 命令行代替 <code>deploy.py</code></strong></summary>
 
-`rokbot` 把部署、管理员初始化、环境检查、更新与回滚、本地打包收进一个命令，只需要 Node.js 20+，底下调用的仍是同一个 `host/deploy.py`。在克隆下来的仓库里安装：
+`rokbot` 把部署、管理员初始化、环境检查、更新与回滚、本地打包收进一个命令，只需要 Node.js 20+，底下调用的仍是同一个 `host/deploy.py`。已发布到 npm，不用先克隆仓库：
 
 ```bash
-bash scripts/install-cli.sh        # 把 rokbot 链接到 ~/.local/bin
-rokbot doctor                      # 检查 Node、Docker、端口、磁盘和证书
-rokbot init --mode source          # 向导：源码模式，写入配置
-rokbot up                          # 启动 Host 和执行桌面
-rokbot admin                       # 首次设置管理员密码
+npx rokbot doctor                  # 检查 Node、Docker、端口、磁盘和证书
+npx rokbot init --mode source      # 向导：源码模式，写入配置
+npx rokbot up                      # 启动 Host 和执行桌面
+npx rokbot admin                   # 首次设置管理员密码
 ```
+
+常驻使用可以全局安装，之后直接写 `rokbot`：
+
+```bash
+npm i -g rokbot
+rokbot --version
+```
+
+想留在源码里也可以运行 `bash scripts/install-cli.sh`，它把 `rokbot` 链接到 `~/.local/bin`。
 
 镜像模式需要你自己提供 Host 和 box 两个镜像（本仓库不发布镜像），源码模式不用管这些。完整用法见[命令行工具](docs/cli.md)。
 
@@ -306,7 +314,7 @@ rokbot admin                       # 首次设置管理员密码
 <summary><img src="docs/images/icons/terminal.svg" width="18" height="18" alt="" /> <strong>rokbot 命令行</strong>：部署、更新、回滚、打包收进一个命令</summary>
 
 - **一个命令管部署**：`rokbot` 把部署、管理员初始化、环境检查、更新与回滚、本地打包收进一个命令，只需要 Node.js 20+，没有第三方依赖。
-- **装一次就能用**：在克隆下来的仓库里运行 `bash scripts/install-cli.sh`，把 `rokbot` 链接到 `~/.local/bin`，之后用 `rokbot doctor`、`rokbot init`、`rokbot up`、`rokbot update`。
+- **装一次就能用**：`npm i -g rokbot` 全局安装，或者不安装直接用 `npx rokbot`；留在源码里也可以运行 `bash scripts/install-cli.sh` 链接到 `~/.local/bin`。之后用 `rokbot doctor`、`rokbot init`、`rokbot up`、`rokbot update`。
 - **更新可回滚**：更新前自动备份并记下回滚点，出问题用 `rokbot rollback` 退回；用法见 [命令行工具](docs/cli.md)。
 
 </details>

@@ -114,15 +114,23 @@ Tüm adımlar [docs/AI-INSTALL.en.md](docs/AI-INSTALL.en.md) ve [docs/faq.en.md]
 <details>
 <summary><strong><code>deploy.py</code> yerine <code>rokbot</code> CLI kullanmak</strong></summary>
 
-`rokbot`; dağıtımı, yönetici kurulumunu, ortam denetimlerini, güncelleme ve geri almayı ve yerel paketlemeyi tek komutta toplar. Yalnızca Node.js 20+ ister ve altta aynı `host/deploy.py` betiğini çağırır. Klonladığınız depodan kurun:
+`rokbot`; dağıtımı, yönetici kurulumunu, ortam denetimlerini, güncelleme ve geri almayı ve yerel paketlemeyi tek komutta toplar. Yalnızca Node.js 20+ ister ve altta aynı `host/deploy.py` betiğini çağırır. npm üzerinde yayımlandığı için depoyu önce klonlamanız gerekmez:
 
 ```bash
-bash scripts/install-cli.sh        # rokbot komutunu ~/.local/bin içine bağla
-rokbot doctor                      # Node, Docker, portlar, disk ve sertifikaları denetle
-rokbot init --mode source          # sihirbaz: kaynak modu, yapılandırmayı yazar
-rokbot up                          # Host'u ve yürütme masaüstünü başlat
-rokbot admin                       # yönetici parolasını ilk kez ayarla
+npx rokbot doctor                  # Node, Docker, portlar, disk ve sertifikaları denetle
+npx rokbot init --mode source      # sihirbaz: kaynak modu, yapılandırmayı yazar
+npx rokbot up                      # Host'u ve yürütme masaüstünü başlat
+npx rokbot admin                   # yönetici parolasını ilk kez ayarla
 ```
+
+Düzenli kullanım için global kurup doğrudan `rokbot` yazabilirsiniz:
+
+```bash
+npm i -g rokbot
+rokbot --version
+```
+
+Kaynak kodda kalmak isterseniz `bash scripts/install-cli.sh` çalıştırarak `rokbot` komutunu `~/.local/bin` içine bağlayabilirsiniz.
 
 İmaj modu, kendi sağladığınız Host ve box imajlarını gerektirir (bu depo imaj yayımlamaz); kaynak modu gerektirmez. Diğer her şey için [CLI kılavuzuna](docs/cli.md) (Çince) bakın.
 
@@ -306,7 +314,7 @@ Ayrıntılar ve ekran görüntüleri için bir grubu açın.
 <summary><img src="docs/images/icons/terminal.svg" width="18" height="18" alt="" /> <strong>rokbot CLI</strong>: dağıtım, güncelleme, geri alma ve paketleme tek komutta</summary>
 
 - **İşlemler için tek komut:** `rokbot`; dağıtım, yönetici kurulumu, ortam kontrolleri, güncelleme ve geri alma ile yerel paketlemeyi kapsar. Yalnızca Node.js 20+ gerektirir ve üçüncü taraf bağımlılığı yoktur.
-- **Bir kez kurun:** Klonladığınız depoda `bash scripts/install-cli.sh` çalıştırarak `rokbot` komutunu `~/.local/bin` içine bağlayın; ardından `rokbot doctor`, `rokbot init`, `rokbot up` ve `rokbot update` komutlarını kullanın.
+- **Bir kez kurun:** `npm i -g rokbot` ile global kurun ya da hiç kurmadan `npx rokbot` çalıştırın; kaynak depoda `bash scripts/install-cli.sh` ile `rokbot` komutunu `~/.local/bin` içine de bağlayabilirsiniz. Ardından `rokbot doctor`, `rokbot init`, `rokbot up` ve `rokbot update` komutlarını kullanın.
 - **Geri alabileceğiniz güncellemeler:** Her güncelleme önce yedek alır ve bir geri alma noktası kaydeder; böylece `rokbot rollback` sizi geri götürür; bkz. [CLI kılavuzu](docs/cli.md) (Çince).
 
 </details>

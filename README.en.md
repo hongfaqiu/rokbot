@@ -114,15 +114,23 @@ Full steps are in [docs/AI-INSTALL.en.md](docs/AI-INSTALL.en.md) and [docs/faq.e
 <details>
 <summary><strong>Use the <code>rokbot</code> CLI instead of <code>deploy.py</code></strong></summary>
 
-`rokbot` puts deployment, admin setup, environment checks, update and rollback, and local packing behind one command. It needs only Node.js 20+ and calls the same `host/deploy.py` underneath. Install it from your clone:
+`rokbot` puts deployment, admin setup, environment checks, update and rollback, and local packing behind one command. It needs only Node.js 20+ and calls the same `host/deploy.py` underneath. It is published to npm, so you do not have to clone the repository first:
 
 ```bash
-bash scripts/install-cli.sh        # link rokbot into ~/.local/bin
-rokbot doctor                      # check Node, Docker, ports, disk and certificates
-rokbot init --mode source          # wizard: source mode, writes the config
-rokbot up                          # start the Host and the execution desktop
-rokbot admin                       # set the admin password for the first time
+npx rokbot doctor                  # check Node, Docker, ports, disk and certificates
+npx rokbot init --mode source      # wizard: source mode, writes the config
+npx rokbot up                      # start the Host and the execution desktop
+npx rokbot admin                   # set the admin password for the first time
 ```
+
+For regular use, install it globally and then call `rokbot` directly:
+
+```bash
+npm i -g rokbot
+rokbot --version
+```
+
+You can also stay in the source tree and run `bash scripts/install-cli.sh`, which links `rokbot` into `~/.local/bin`.
 
 Image mode needs Host and box images that you supply yourself (this repository publishes no images); source mode does not. See the [CLI guide](docs/cli.md) (Chinese) for everything else.
 
@@ -306,7 +314,7 @@ Open a group for the details and screenshots.
 <summary><img src="docs/images/icons/terminal.svg" width="18" height="18" alt="" /> <strong>rokbot CLI</strong>: deploy, update, roll back and pack with one command</summary>
 
 - **One command for operations:** `rokbot` covers deployment, admin setup, environment checks, update and rollback, and local packing. It needs only Node.js 20+ and has no third-party dependencies.
-- **Install once:** run `bash scripts/install-cli.sh` in your clone to link `rokbot` into `~/.local/bin`, then use `rokbot doctor`, `rokbot init`, `rokbot up` and `rokbot update`.
+- **Install once:** `npm i -g rokbot` for a global install, or skip installing and run `npx rokbot`; from the source tree you can also run `bash scripts/install-cli.sh` to link it into `~/.local/bin`. Then use `rokbot doctor`, `rokbot init`, `rokbot up` and `rokbot update`.
 - **Updates you can undo:** each update backs up first and records a rollback point, so `rokbot rollback` takes you back; see the [CLI guide](docs/cli.md) (Chinese).
 
 </details>
