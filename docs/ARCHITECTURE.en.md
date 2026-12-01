@@ -303,7 +303,7 @@ node --expose-internals windows/tools/inspect-desktop-preload.mjs <preload.cjs> 
 1. Windows & web client: move the current version's inputs and recipe to `windows/patchers/desktop/<version>/` as the fallback, update `windows/patchers/desktop/supported.json`, adjust the anchors in `spec.mjs` for the new original and run `build.mjs`. For the web client, also verify the browser bridge and `web/patchers/renderer-patches.mjs`, then update `web/patchers/supported.json` (moving the old version into `fallback`).
 2. Check preload interface changes, the Bot catalog and library, tables, dialogs and input methods, and confirm that wrong inputs are rejected.
 3. On a real client, verify pairing, revocation, the Bot list and history, a two-turn chat, cancellation, uploading and reading back an attachment, reconnecting without duplicates, and history after a restart.
-4. Official channel observations are kept in `ci/official-snapshot.json`. After updating it, run `node ci/homepage-versions.mjs --write` if homepage version markers are enabled; this does not change the versions the patches accept.
+4. Official channel observations are kept in `ci/official-snapshot.json` (measurements in [`ci/official-snapshot.md`](../ci/official-snapshot.md); `node --test ci/official-snapshot.test.mjs` checks it against the pins). After updating it, run `node ci/homepage-versions.mjs --write` if homepage version markers are enabled; this does not change the versions the patches accept.
 
 Release packaging and verification rules are defined in `ci/release-packages.py` and `ci/verify-release.py`; the rebranding boundary and upstream-pinned constants are documented in [REBRAND_COMPAT.md](REBRAND_COMPAT.md).
 

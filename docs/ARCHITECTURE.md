@@ -303,7 +303,7 @@ node --expose-internals windows/tools/inspect-desktop-preload.mjs <preload.cjs> 
 1. Windows 与网页版：把当前版本的输入和 recipe 移到 `windows/patchers/desktop/<版本>/` 作为回退，更新 `windows/patchers/desktop/supported.json`，按新原文件调整 `spec.mjs` 的锚点后运行 `build.mjs`。网页版另外验证浏览器桥接和 `web/patchers/renderer-patches.mjs`，再更新 `web/patchers/supported.json`（旧版本移进 `fallback`）。
 2. 检查 preload 的接口变化、Bot 目录和资料库、表格、弹窗与输入法，并确认错版输入会被拒绝。
 3. 在真实客户端上验证配对、吊销、Bot 列表与历史、两轮对话、取消、附件上传并读回、重连不重复、重启后历史仍在。
-4. 官方通道的观测记录在 `ci/official-snapshot.json`。更新它之后可运行 `node ci/homepage-versions.mjs --write`（如启用版本标记）；这不改变补丁接受的版本。
+4. 官方通道的观测记录在 `ci/official-snapshot.json`（实测依据见 [`ci/official-snapshot.md`](../ci/official-snapshot.md)，`node --test ci/official-snapshot.test.mjs` 核对它与各 pin 一致）。更新它之后可运行 `node ci/homepage-versions.mjs --write`（如启用版本标记）；这不改变补丁接受的版本。
 
 发布打包与校验规范见 `ci/release-packages.py`、`ci/verify-release.py`，品牌重命名边界与上游固定常量清单见 [REBRAND_COMPAT.md](REBRAND_COMPAT.md)。
 
