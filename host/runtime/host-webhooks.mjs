@@ -4,6 +4,13 @@ import { join } from 'node:path';
 import { JsonStore } from '../server/storage.mjs';
 import { hasWebhookTrigger } from '../server/automation-webhooks.mjs';
 
+/**
+ * Webhook runs in flight at once, each for a different Bot. Every run is a full background model
+ * turn, so a small bound lets other Bots get past a slow or hung one without flooding the model
+ * provider or a small self-hosted machine.
+ */
+export const WEBHOOK_RUN_CONCURRENCY = 4;
+
 function publicOrigin(configured, fallbackOrigin) {
   if (!configured) return fallbackOrigin;
   try {
@@ -37,7 +44,9 @@ export async function startLocalWebhooks(context, { call, interval = 1500, direc
   }
   const mappings = await new JsonStore(join(directory, 'webhook-automations.json'), { version: 1, mappings: {} }).load();
   const worker = randomUUID(), transcript = context.deps.transcript;
-  let stopped = false, suspended = false, timer, inFlight = null, pendingFinish, activeKey;
+  let stopped = false, suspended = false, timer, round = null, claimAgain = false, nextChannel = 0;
+  // Claimed events by `${channel}:${id}`, from the claim response until the service accepts the finish.
+  const owned = new Map(), pendingFinish = new Map(), lanes = new Map();
 
   async function ensureAutomation(hook) {
     const stored = mappings.value.mappings[hook.id];
@@ -88,53 +97,99 @@ export async function startLocalWebhooks(context, { call, interval = 1500, direc
     return result === 'ok' ? 'completed' : result === 'error' || result === 'interrupted' ? 'failed' : 'skipped';
   }
 
-  async function drainChannel(channel, runner) {
-    let progressed = false;
-    while (!stopped && !suspended) {
-      const claimed = await call(channel, 'claim', { worker });
-      if (!claimed || stopped) return progressed;
-      const { event } = claimed;
-      const key = `${channel}:${event.id}`;
-      // A response lost after claiming remains owned by this worker; execution starts only here.
-      if (activeKey === key) return progressed;
-      activeKey = key;
-      let outcome = 'skipped', detail = '';
-      try {
-        outcome = await runner(claimed);
-      } catch (error) {
-        outcome = 'failed';
-        detail = String(error?.message ?? error);
-      }
-      pendingFinish = { channel, payload: { worker, id: event.id, runUuid: event.runUuid, state: outcome, detail } };
-      await call(channel, 'finish', pendingFinish.payload);
-      pendingFinish = null;
-      activeKey = null;
-      progressed = true;
+  const channels = [
+    { name: 'webhooks', run: runHookEvent, agentOf: claimed => claimed.hook?.agentId },
+    { name: 'automation-webhooks', run: runAutomationWebhookEvent, agentOf: claimed => claimed.event.agentId },
+  ];
+
+  async function runClaimed(channel, claimed, key) {
+    const { event } = claimed;
+    let outcome = 'skipped', detail = '';
+    try {
+      outcome = await channel.run(claimed);
+    } catch (error) {
+      outcome = 'failed';
+      detail = String(error?.message ?? error);
     }
-    return progressed;
+    const finish = { channel: channel.name, payload: { worker, id: event.id, runUuid: event.runUuid, state: outcome, detail } };
+    try {
+      await call(finish.channel, 'finish', finish.payload);
+      owned.delete(key);
+    } catch (error) {
+      // The service keeps the event running for this worker; the next round retries before claiming.
+      pendingFinish.set(key, finish);
+      context.host.log(`[webhooks] ${error.message}`);
+    }
   }
 
-  function tick() {
-    if (stopped || suspended) return inFlight ?? Promise.resolve();
-    if (inFlight) return inFlight;
-    inFlight = (async () => {
+  // One run at a time per Bot, in claim order; different Bots run side by side.
+  function admit(lane, task) {
+    const run = (lanes.get(lane) ?? Promise.resolve()).then(task)
+      .catch(error => context.host.log(`[webhooks] ${error?.message ?? error}`));
+    lanes.set(lane, run);
+    round?.runs.push(run);
+    void run.then(() => {
+      if (lanes.get(lane) === run) lanes.delete(lane);
+      requestClaims();
+    });
+  }
+
+  async function claimNext(channel) {
+    const mine = [...owned.values()];
+    const claimed = await call(channel.name, 'claim', {
+      worker,
+      holding: mine.filter(item => item.channel === channel.name).map(item => item.id),
+      busyAgents: [...new Set(mine.map(item => item.agentId).filter(Boolean))],
+    });
+    if (!claimed || stopped) return false;
+    const { event } = claimed, key = `${channel.name}:${event.id}`;
+    // A response lost after claiming remains owned by this worker; execution starts only here.
+    // An older service also hands back an event this worker already runs instead of a new one.
+    if (owned.has(key)) return false;
+    const agentId = channel.agentOf(claimed);
+    owned.set(key, { channel: channel.name, id: event.id, agentId });
+    admit(agentId ?? key, () => runClaimed(channel, claimed, key));
+    return true;
+  }
+
+  async function claimEvents() {
+    for (const [key, { channel, payload }] of pendingFinish) {
+      await call(channel, 'finish', payload);
+      pendingFinish.delete(key);
+      owned.delete(key);
+    }
+    const ready = typeof turnExecution?.isRunReady === 'function' ? await turnExecution.isRunReady() : false;
+    if (!ready || stopped || suspended) return;
+    // Alternate channels so neither starves the other. Claims stay sequential, so each request
+    // lists exactly the events this worker already holds.
+    for (let idle = 0; idle < channels.length && lanes.size < WEBHOOK_RUN_CONCURRENCY && !stopped && !suspended;) {
+      const channel = channels[nextChannel];
+      nextChannel = (nextChannel + 1) % channels.length;
+      idle = await claimNext(channel) ? 0 : idle + 1;
+    }
+  }
+
+  function requestClaims() {
+    if (stopped || suspended) return;
+    if (round) { claimAgain = true; return; }
+    const current = { runs: [] };
+    round = current;
+    current.claiming = (async () => {
       try {
-        if (pendingFinish) {
-          await call(pendingFinish.channel, 'finish', pendingFinish.payload);
-          pendingFinish = null;
-          activeKey = null;
-        }
-        const ready = typeof turnExecution?.isRunReady === 'function' ? await turnExecution.isRunReady() : false;
-        if (!ready || stopped || suspended) return;
-        while (!stopped && !suspended) {
-          const ranHook = await drainChannel('webhooks', runHookEvent);
-          const ranAuto = await drainChannel('automation-webhooks', runAutomationWebhookEvent);
-          if (!ranHook && !ranAuto) break;
-        }
+        do {
+          claimAgain = false;
+          await claimEvents();
+        } while (claimAgain && !stopped && !suspended);
       } catch (error) { context.host.log(`[webhooks] ${error.message}`); }
-      finally { inFlight = null; }
+      finally { round = null; }
     })();
-    return inFlight;
+    current.done = current.claiming.then(() => Promise.all(current.runs));
+  }
+
+  /** Claims what may start now; settles when that round's claims and the runs it started are done. */
+  function tick() {
+    requestClaims();
+    return round?.done ?? Promise.resolve();
   }
 
   async function getWebhookCredential({ agentId, localId }) {
@@ -155,7 +210,12 @@ export async function startLocalWebhooks(context, { call, interval = 1500, direc
     getWebhookCredential,
     suspend() { suspended = true; },
     resume() { suspended = false; void tick(); },
-    async close() { stopped = true; clearInterval(timer); await inFlight; await mappings.tail; },
+    async close() {
+      stopped = true; clearInterval(timer);
+      // Nothing new is claimed; events already claimed still run and finish.
+      while (round || lanes.size) await Promise.allSettled([round?.claiming, ...lanes.values()]);
+      await mappings.tail;
+    },
   };
   context.onStop(() => api.close()); void tick(); return api;
 }

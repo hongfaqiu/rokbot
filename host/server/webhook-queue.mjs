@@ -26,9 +26,38 @@ export function pruneWebhookEvents(state, { maxEvents = 10000, maxPending = 100,
   }
 }
 
-export async function claimWebhookEvent(store, worker, now, resolveClaimed) {
+// Bounds the lists a Host sends with a claim. A Host holds at most a few running events per store
+// (its run limit plus any finish awaiting a retry), and each store queues at most 100 events.
+const MAX_CLAIM_LIST = 256;
+
+// Older Hosts send only { worker }: they run one event at a time and expect their held claim back.
+function claimList(value, message) {
+  if (value === undefined) return new Set();
+  check(Array.isArray(value) && value.length <= MAX_CLAIM_LIST
+    && value.every(item => typeof item === 'string' && item.length <= 128), 400, message);
+  return new Set(value);
+}
+
+/**
+ * Hands the Host one more event: a running event it did not list as held (its claim response was
+ * lost), else the oldest queued event of a Bot with nothing running. `holding` lists the event IDs
+ * the Host already runs from this store; `busyAgents` lists the Bots it runs on any channel.
+ */
+export async function claimWebhookEvent(store, worker, now, resolveClaimed, { agentOf, holding, busyAgents }) {
   check(typeof worker === 'string' && /^[a-f0-9-]{36}$/.test(worker), 400, 'Invalid worker');
-  if (store.value.worker === worker && !store.value.events.some(event => ['queued', 'running'].includes(event.state))) return null;
+  const known = claimList(holding, 'Invalid held events'), busy = claimList(busyAgents, 'Invalid busy Bots');
+  const next = state => {
+    // Failed HTTP responses can safely fetch the same claim; it is never started twice.
+    const lost = state.events.find(event => event.state === 'running' && event.worker === worker && !known.has(event.id));
+    if (lost) return { event: lost, held: true };
+    // One running event per Bot keeps each Bot serial and in order while other Bots proceed.
+    const running = new Set(busy);
+    for (const event of state.events) if (event.state === 'running') running.add(agentOf(state, event));
+    const event = state.events.find(item => item.state === 'queued' && !running.has(agentOf(state, item)));
+    return event ? { event, held: false } : null;
+  };
+  // Nothing to hand out: answer without rewriting the store the Host keeps polling.
+  if (store.value.worker === worker && !next(store.value)) return null;
   return store.mutate(state => {
     if (state.worker !== worker) {
       for (const event of state.events) if (event.state === 'running') {
@@ -36,12 +65,8 @@ export async function claimWebhookEvent(store, worker, now, resolveClaimed) {
       }
       state.worker = worker;
     }
-    // The Host owns one batch at a time; failed HTTP responses can safely fetch the same claim.
-    const held = state.events.find(event => event.state === 'running' && event.worker === worker);
-    if (held) return resolveClaimed(state, held, true);
-    const event = state.events.find(item => item.state === 'queued');
-    if (!event) return null;
-    return resolveClaimed(state, event, false);
+    const claim = next(state);
+    return claim ? resolveClaimed(state, claim.event, claim.held) : null;
   });
 }
 

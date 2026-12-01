@@ -179,11 +179,11 @@ export class AutomationWebhooks {
       return { ok: true, id: event.id, automationId, state: event.state };
     });
   }
-  async claim(worker) {
+  async claim(worker, { holding, busyAgents } = {}) {
     return claimWebhookEvent(this.store, worker, this.now, (_state, event) => {
       if (event.state === 'queued') markClaimedRunning(event, worker, this.now);
       return { event: { ...event } };
-    });
+    }, { holding, busyAgents, agentOf: (_state, event) => event.agentId });
   }
   async finish(payload) {
     return finishWebhookEvent(this.store, payload, this.now);

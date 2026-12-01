@@ -1086,7 +1086,9 @@ export async function createSelfHostServer(options = {}) {
     if (request.method === 'POST' && path.startsWith('/internal/webhooks/')) {
       check(internalToken && equal(bearer(request), internalToken), 401, 'Invalid internal credential');
       const body = await jsonBody(request);
-      if (path === '/internal/webhooks/claim') return sendJson(response, 200, await webhooks.claim(body.worker));
+      if (path === '/internal/webhooks/claim') {
+        return sendJson(response, 200, await webhooks.claim(body.worker, { holding: body.holding, busyAgents: body.busyAgents }));
+      }
       if (path === '/internal/webhooks/finish') return sendJson(response, 200, await webhooks.finish(body));
       throw new HttpError(404, 'Unknown webhook operation');
     }
@@ -1099,7 +1101,9 @@ export async function createSelfHostServer(options = {}) {
           agentId: body.agentId, localId: body.localId, createdAt: body.createdAt,
         }));
       }
-      if (path === '/internal/automation-webhooks/claim') return sendJson(response, 200, await automationWebhooks.claim(body.worker));
+      if (path === '/internal/automation-webhooks/claim') {
+        return sendJson(response, 200, await automationWebhooks.claim(body.worker, { holding: body.holding, busyAgents: body.busyAgents }));
+      }
       if (path === '/internal/automation-webhooks/finish') return sendJson(response, 200, await automationWebhooks.finish(body));
       throw new HttpError(404, 'Unknown automation webhook operation');
     }
