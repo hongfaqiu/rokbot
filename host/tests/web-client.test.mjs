@@ -42,9 +42,64 @@ function zip(entries) {
 
 function bundleFiles(version = '1.1.0') {
   const files = new Map(REQUIRED.map(name => [name, Buffer.from(`/* ${name} */`)]));
-  files.set('renderer/index.html', Buffer.from(`<!doctype html><title>Demo ${version}</title>`));
+  files.set('renderer/index.html', Buffer.from(`<!doctype html><title>Demo ${version}</title>` +
+    '<script type="module" crossorigin src="./assets/index-demo.js"></script>'));
   files.set('renderer/assets/index-demo.js', Buffer.from('console.log("demo");\n'.repeat(200)));
   return files;
+}
+
+/**
+ * One build of the interface as the web patchers leave it: the entry keeps its Vite name while
+ * its bytes change with every build, and it loads a core named after its own content.
+ */
+function interfaceBuild(label) {
+  const files = bundleFiles();
+  const core = `index.eager-app-core-${sha(label).slice(0, 8)}.js`;
+  files.set('renderer/index.html', Buffer.from('<!doctype html><title>Demo</title>' +
+    '<script src="../client/boot-data.js"></script>' +
+    '<script type="module" crossorigin src="./assets/index-ENTRY123.js"></script>' +
+    `<link rel="modulepreload" crossorigin href="./assets/${core}">`));
+  files.set('renderer/assets/index-ENTRY123.js', Buffer.from(`import "./${core}";\n// build ${label}\n`));
+  files.set(`renderer/assets/${core}`, Buffer.from(`export const build = ${JSON.stringify(label)};\n` +
+    'export const later = () => import("./chunk-lazy-AAAA1111.js");\n'));
+  files.set('renderer/assets/chunk-lazy-AAAA1111.js', Buffer.from('export const lazy = 1;\n'));
+  return { files, core };
+}
+
+/** Serves the installed bundle like the web listener does once the browser is signed in. */
+async function listen(t, client) {
+  const server = http.createServer((request, response) => {
+    const web = client();
+    const name = decodeURIComponent(new URL(request.url, 'http://host.test').pathname.slice(1));
+    if (!web.has(name)) { response.writeHead(404); return response.end(); }
+    web.serve(request, response, name).catch(error => { response.writeHead(error.status ?? 500); response.end(); });
+  });
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+  t.after(() => new Promise(resolve => server.close(resolve)));
+  return `http://127.0.0.1:${server.address().port}/`;
+}
+
+/**
+ * A browser tab in miniature: a response marked immutable is reused from its cache without asking
+ * the Host again (RFC 8246); everything else is fetched each time. open() loads a page and the
+ * renderer files it links (scripts, preloads, stylesheets).
+ */
+function browserTab(base) {
+  const cache = new Map();
+  const get = async url => {
+    if (cache.has(url)) return cache.get(url);
+    const response = await fetch(url);
+    const entry = { url, status: response.status, cacheControl: response.headers.get('cache-control') ?? '', body: await response.text() };
+    if (response.status === 200 && /\bimmutable\b/.test(entry.cacheControl)) cache.set(url, entry);
+    return entry;
+  };
+  const open = async (page = 'renderer/index.html') => {
+    const at = new URL(page, base);
+    const html = await get(at.href);
+    const urls = [...html.body.matchAll(/\s(?:src|href)="([^"]+)"/g)].map(match => new URL(match[1], at).href);
+    return { html, assets: await Promise.all(urls.filter(url => url.includes('/renderer/')).map(get)) };
+  };
+  return { cache, get, open };
 }
 function bundle(files = bundleFiles(), { version = '1.1.0', manifestFiles } = {}) {
   const manifest = { schema: BUNDLE_SCHEMA, rendererVersion: version, recommended: true, builtAt: '2026-01-01T00:00:00.000Z',
@@ -118,15 +173,20 @@ test('installing enables the first bundle, serves it compressed and keeps the ch
   await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
   t.after(() => new Promise(resolve => server.close(resolve)));
   const base = `http://127.0.0.1:${server.address().port}/`;
-  const asset = await fetch(base + 'renderer/assets/index-demo.js');
+  const page = await fetch(base + 'renderer/index.html');
+  assert.equal(page.headers.get('cache-control'), 'private, no-cache');
+  assert.match(page.headers.get('content-type'), /^text\/html/);
+  const entry = new URL(/src="([^"]+)"/.exec(await page.text())[1], base + 'renderer/index.html').href;
+  const asset = await fetch(entry);
   assert.equal(asset.status, 200);
   assert.equal(asset.headers.get('content-encoding'), 'gzip');
   assert.equal(asset.headers.get('cross-origin-resource-policy'), 'same-origin');
   assert.match(asset.headers.get('cache-control'), /immutable/);
   assert.equal(await asset.text(), 'console.log("demo");\n'.repeat(200));
-  const page = await fetch(base + 'renderer/index.html');
-  assert.equal(page.headers.get('cache-control'), 'private, no-cache');
-  assert.match(page.headers.get('content-type'), /^text\/html/);
+  // The plain asset path does not name the bundle, so a browser asks again every time.
+  const plain = await fetch(base + 'renderer/assets/index-demo.js');
+  assert.equal(plain.status, 200);
+  assert.equal(plain.headers.get('cache-control'), 'private, no-cache');
   assert.equal((await fetch(base + 'renderer/index.html', { headers: { 'if-none-match': page.headers.get('etag') } })).status, 304);
   assert.equal((await fetch(base + 'renderer/missing.js')).status, 404);
 
@@ -145,6 +205,95 @@ test('installing enables the first bundle, serves it compressed and keeps the ch
   assert.equal(reloaded.status().rendererVersion, '1.2.0');
   assert.equal((await reloaded.remove()).installed, false);
   assert.equal(existsSync(join(dir, 'web-client', 'current')), false);
+});
+
+test('an upgraded bundle never reuses an immutable URL for other bytes, so the browser runs the new build', async t => {
+  const { web } = await fixture(t);
+  const base = await listen(t, () => web);
+  const tab = browserTab(base);
+  await web.install(bundle(interfaceBuild('A').files));
+  const before = await tab.open();
+  assert.ok(before.assets.length >= 2 && before.assets.every(asset => asset.status === 200));
+  assert.ok(tab.cache.size >= 2, 'the interface assets are cached for good');
+
+  await web.install(bundle(interfaceBuild('B').files));
+  // Whatever the browser keeps without asking again must still be what the Host serves there.
+  for (const [url, cached] of tab.cache) {
+    const now = await fetch(url);
+    if (now.status === 200) assert.equal(await now.text(), cached.body, `${url} changed behind its immutable cache entry`);
+  }
+  const after = await tab.open();
+  assert.ok(after.assets.every(asset => asset.status === 200));
+  assert.match(after.assets.find(asset => /\/index-ENTRY123\.js$/.test(asset.url)).body, /\/\/ build B\n/,
+    'the reopened interface runs the new entry');
+});
+
+test('a page opened before an upgrade keeps loading its assets from the one bundle kept before the current one', async t => {
+  const { dir, auth, web } = await fixture(t);
+  let client = web;
+  const base = await listen(t, () => client);
+  const a = interfaceBuild('A'), b = interfaceBuild('B'), c = interfaceBuild('C');
+  await web.install(bundle(a.files));
+  const pageA = await browserTab(base).open();
+  const coreA = pageA.assets.find(asset => asset.url.endsWith(`/${a.core}`));
+  // What page A loads later, relative to the module it already runs.
+  const lazyA = new URL('./chunk-lazy-AAAA1111.js', coreA.url).href;
+
+  await web.install(bundle(b.files));
+  for (const asset of pageA.assets) {
+    const now = await fetch(asset.url);
+    assert.equal(now.status, 200, `${asset.url} is gone after the upgrade`);
+    assert.equal(await now.text(), asset.body, `${asset.url} has other bytes after the upgrade`);
+  }
+  assert.equal((await fetch(lazyA)).status, 200, 'a lazy chunk of the open page still loads');
+  // A page loaded before the Host named assets by bundle asks for plain paths; A's core is only in previous/.
+  const plainA = await fetch(base + `renderer/assets/${a.core}`);
+  assert.deepEqual([plainA.status, plainA.headers.get('cache-control')], [200, 'private, no-cache']);
+  // The interface page itself is always the current bundle's.
+  const pageB = await browserTab(base).open();
+  assert.match(pageB.html.body, new RegExp(b.core.replace(/\./g, '\\.')));
+  assert.doesNotMatch(pageB.html.body, new RegExp(a.core.replace(/\./g, '\\.')));
+
+  // One earlier bundle is kept, not more: a third install drops A and keeps B.
+  await web.install(bundle(c.files));
+  for (const asset of pageA.assets) assert.equal((await fetch(asset.url)).status, 404, asset.url);
+  for (const asset of pageB.assets) assert.equal((await fetch(asset.url)).status, 200, asset.url);
+  assert.deepEqual((await readdir(join(dir, 'web-client'))).sort(), ['current', 'previous']);
+
+  // A restart keeps it; deleting the bundle deletes the earlier one too.
+  client = await new WebClient(dir, { auth, builtin: null }).load();
+  for (const asset of pageB.assets) assert.equal((await fetch(asset.url)).status, 200, `${asset.url} after a restart`);
+  assert.match(await (await fetch(base + 'renderer/index.html')).text(), new RegExp(c.core.replace(/\./g, '\\.')));
+  await client.remove();
+  for (const asset of pageB.assets) assert.equal((await fetch(asset.url)).status, 404, `${asset.url} after deleting the bundle`);
+  assert.deepEqual(await readdir(join(dir, 'web-client')), []);
+});
+
+test('renderer pages name their assets by bundle at any depth; other links and unknown bundles are left alone', async t => {
+  const { web } = await fixture(t);
+  const base = await listen(t, () => web);
+  const { files } = interfaceBuild('A');
+  files.set('renderer/assets/panel-demo.css', Buffer.from('.panel{color:red}\n'));
+  files.set('renderer/src/electron-renderer/desktop-mount/panel/panel.html', Buffer.from('<!doctype html>' +
+    '<script type="module" crossorigin src="../../../../assets/chunk-lazy-AAAA1111.js"></script>' +
+    '<link rel="stylesheet" crossorigin href="../../../../assets/panel-demo.css">' +
+    '<link rel="manifest" href="/web/manifest.webmanifest">'));
+  await web.install(bundle(files));
+  const tab = browserTab(base);
+  for (const page of ['renderer/index.html', 'renderer/src/electron-renderer/desktop-mount/panel/panel.html']) {
+    const { html, assets } = await tab.open(page);
+    assert.equal(html.cacheControl, 'private, no-cache', page);
+    assert.ok(assets.length >= 2, page);
+    for (const asset of assets) {
+      assert.match(asset.url, /\/renderer\/assets-[0-9a-f]{16}\/[^/]+$/, `${page} links ${asset.url}`);
+      assert.deepEqual([asset.status, asset.cacheControl], [200, 'private, max-age=31536000, immutable'], asset.url);
+    }
+  }
+  const index = (await tab.open()).html.body;
+  assert.match(index, /<script src="\.\.\/client\/boot-data\.js"><\/script>/, 'the bridge scripts stay where they are');
+  const panel = (await tab.open('renderer/src/electron-renderer/desktop-mount/panel/panel.html')).html.body;
+  assert.match(panel, /href="\/web\/manifest\.webmanifest"/);
+  assert.equal((await fetch(base + 'renderer/assets-0123456789abcdef/chunk-lazy-AAAA1111.js')).status, 404, 'an unknown bundle');
 });
 
 test('the web client is on unless the administrator turned it off, for new and older web-client.json files', async t => {
@@ -397,6 +546,13 @@ test('Host routes: sign-in, cookie API, sign-out, VNC bridge and admin upload', 
   const asset = await web('/web/renderer/assets/index-demo.js', { cookie: browser });
   assert.equal(asset.status, 200);
   assert.equal(asset.headers.get('cross-origin-resource-policy'), 'same-origin');
+  assert.equal(asset.headers.get('cache-control'), 'private, no-cache');
+  // The page names its assets by bundle; the web listener serves that path to the signed-in browser, for good.
+  const versioned = new URL(/src="([^"]+)"/.exec(await page.text())[1], `${webOrigin}/web/renderer/index.html`).pathname;
+  assert.match(versioned, /^\/web\/renderer\/assets-[0-9a-f]{16}\/index-demo\.js$/);
+  const kept = await web(versioned, { cookie: browser });
+  assert.deepEqual([kept.status, kept.headers.get('cache-control')], [200, 'private, max-age=31536000, immutable']);
+  assert.equal((await web(versioned)).status, 401, 'only for a signed-in browser');
   assert.equal((await web('/local-client/icon.png', { cookie: browser })).status, 200);
   const manifestRes = await web('/web/manifest.webmanifest');
   assert.equal(manifestRes.status, 200);

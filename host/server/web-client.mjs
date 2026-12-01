@@ -11,7 +11,13 @@
 //   the web client's origin. Bundle files are plain GETs and carry Cross-Origin-Resource-Policy.
 // - The admin page signs its own browser in with a one-time ticket instead of a pairing code.
 // - Upload replaces the whole bundle at once: it is checked against its own manifest, unpacked
-//   beside the current one and swapped in by renaming.
+//   beside the current one and swapped in by renaming. The bundle it replaces stays in previous/
+//   until the next upload with other assets, so a page opened before the upgrade can still load
+//   its lazy chunks; only its assets are served from there, never its pages.
+// - The web patchers rewrite official files under their Vite names (desktop recipes, renderer
+//   patches, the eager split), so a plain asset name can hold other bytes in the next bundle.
+//   Pages therefore reach the assets under renderer/assets-<generation>/, a path named after the
+//   content of every asset, and only that path is cached for good (see locate).
 // - A Host image built with `build-docker.py --web-source <Setup.exe>` carries a bundle of its
 //   own (web-bundle/web.zip, or ROKBOT_WEB_BUNDLE). It is installed the same way whenever no
 //   uploaded bundle is there, and replaced when a newer image brings a different one; a bundle
@@ -22,7 +28,7 @@
 import { createHash, randomBytes } from 'node:crypto';
 import { createReadStream } from 'node:fs';
 import { mkdir, readdir, readFile, rename, rm, writeFile } from 'node:fs/promises';
-import { dirname, join } from 'node:path';
+import { basename, dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 import { gzip as gzipCallback, inflateRawSync } from 'node:zlib';
@@ -49,6 +55,35 @@ const TYPES = {
 const COMPRESSIBLE = new Set(['html', 'js', 'mjs', 'css', 'json', 'map', 'svg', 'txt', 'wasm']);
 const extension = name => /\.([a-z0-9]+)$/i.exec(name)?.[1].toLowerCase() ?? '';
 const sha256 = bytes => createHash('sha256').update(bytes).digest('hex');
+const PREVIOUS = 'previous';
+const VERSIONED_ASSET = /^renderer\/assets-([0-9a-f]{16})\/(.+)$/;
+// The renderer's pages load their assets by relative URLs (./assets/…, ../../../../assets/…).
+const ASSET_LINK = /(\s(?:src|href)\s*=\s*)(["'])((?:\.{1,2}\/)+)assets\/([^"']*)\2/gi;
+
+/** Names a bundle's assets by their content: another file anywhere under renderer/assets/ is another generation. */
+function assetGeneration(index) {
+  const hash = createHash('sha256');
+  for (const name of [...index.keys()].filter(name => name.startsWith('renderer/assets/')).sort())
+    hash.update(`${name}\0${index.get(name).sha256}\n`);
+  return hash.digest('hex').slice(0, 16);
+}
+
+function storedBundle(manifest) {
+  const index = new Map(Object.entries(manifest.files).filter(([name]) => bundlePath(name)));
+  return { manifest, index, generation: assetGeneration(index) };
+}
+
+/**
+ * Points a renderer page's asset links at the bundle's versioned asset directory. It sits beside
+ * assets/, so every relative URL inside the assets (../../../local-client/icon.png) still resolves
+ * to the same place; a link that leads anywhere else stays as it is.
+ */
+function versionAssetLinks(html, name, generation) {
+  const page = new URL(name, 'https://bundle.invalid/');
+  return html.replace(ASSET_LINK, (link, attribute, quote, up, rest) =>
+    new URL(`${up}assets/${rest}`, page).pathname.startsWith('/renderer/assets/')
+      ? `${attribute}${quote}${up}assets-${generation}/${rest}${quote}` : link);
+}
 
 /** The bundle a Host image carries; ROKBOT_WEB_BUNDLE overrides it, empty or `none` turns it off. */
 export function builtinBundlePath(env = process.env) {
@@ -145,6 +180,12 @@ export class WebClient {
     this.store = new JsonStore(join(dataDir, 'web-client.json'), { version: 1, installedAt: null });
     this.index = null;
     this.manifest = null;
+    this.generation = null;
+    // Where the current bundle is stored: current/, or for a moment the name it is renamed to.
+    this.directory = 'current';
+    // The bundle before the current one, while its assets differ: { manifest, index, generation }.
+    this.previous = null;
+    this.pages = new Map();
     this.installing = Promise.resolve();
     this.builtinFile = builtin;
     this.builtin = null;
@@ -157,6 +198,7 @@ export class WebClient {
     for (const name of leftovers.filter(name => /^(stage|previous)-[0-9a-f]{12}$/.test(name)))
       await rm(join(this.root, name), { recursive: true, force: true });
     await this.readCurrent();
+    this.previous = await this.readStored(PREVIOUS);
     // Unpacking the image's own bundle takes a few seconds; the Host starts meanwhile.
     this.builtin = await this.readBuiltin();
     if (this.builtin && this.builtinNeeded()) this.installing = this.installing.then(() => this.installBuiltin());
@@ -190,17 +232,20 @@ export class WebClient {
     }
   }
   async readCurrent() {
-    this.index = null; this.manifest = null;
+    const stored = await this.readStored('current');
+    Object.assign(this, { index: stored?.index ?? null, manifest: stored?.manifest ?? null, generation: stored?.generation ?? null,
+      directory: 'current', pages: new Map() });
+  }
+  async readStored(directory) {
     let manifest;
-    try { manifest = JSON.parse(await readFile(join(this.root, 'current', 'web-bundle.json'), 'utf8')); }
+    try { manifest = JSON.parse(await readFile(join(this.root, directory, 'web-bundle.json'), 'utf8')); }
     catch (error) {
-      if (error.code === 'ENOENT') return;
+      if (error.code === 'ENOENT') return null;
       console.error(`[web-client] installed bundle unreadable: ${error.code ?? error.name}`);
-      return;
+      return null;
     }
-    if (manifest?.schema !== BUNDLE_SCHEMA || !manifest.files) return;
-    this.manifest = manifest;
-    this.index = new Map(Object.entries(manifest.files).filter(([name]) => bundlePath(name)));
+    if (manifest?.schema !== BUNDLE_SCHEMA || !manifest.files) return null;
+    return storedBundle(manifest);
   }
   get installed() { return Boolean(this.index); }
   get enabled() { return !adminDisabled(this.store.value); }
@@ -228,7 +273,8 @@ export class WebClient {
     entries.delete('web-bundle.json');
     await mkdir(this.root, { recursive: true, mode: 0o700 });
     const suffix = randomBytes(6).toString('hex');
-    const stage = join(this.root, `stage-${suffix}`), previous = join(this.root, `previous-${suffix}`), current = join(this.root, 'current');
+    const stage = join(this.root, `stage-${suffix}`), swap = join(this.root, `previous-${suffix}`), current = join(this.root, 'current');
+    const next = storedBundle(manifest);
     try {
       for (const [name, content] of entries) {
         const target = join(stage, ...name.split('/'));
@@ -241,20 +287,29 @@ export class WebClient {
         }
       }
       await writeFile(join(stage, 'web-bundle.json'), JSON.stringify(manifest));
+      // The replaced bundle moves to previous/ when its assets differ; the same assets again leave
+      // previous/ as it is.
+      const replacing = this.installed && this.generation !== next.generation
+        ? { manifest: this.manifest, index: this.index, generation: this.generation } : null;
+      const aside = replacing ? join(this.root, PREVIOUS) : swap;
+      if (replacing) { this.previous = null; await rm(aside, { recursive: true, force: true }); }
       let replaced = false;
-      try { await rename(current, previous); replaced = true; } catch (error) { if (error.code !== 'ENOENT') throw error; }
+      try { await rename(current, aside); replaced = true; this.directory = basename(aside); }
+      catch (error) { if (error.code !== 'ENOENT') throw error; }
       try { await rename(stage, current); }
-      catch (error) { if (replaced) await rename(previous, current).catch(() => {}); throw error; }
+      catch (error) { if (replaced) { await rename(aside, current).catch(() => {}); this.directory = 'current'; } throw error; }
+      // Served from here on, before anything else is awaited.
+      Object.assign(this, { index: next.index, manifest, generation: next.generation, directory: 'current', pages: new Map() });
+      if (replacing && replaced) this.previous = replacing;
     } finally {
       await rm(stage, { recursive: true, force: true });
-      await rm(previous, { recursive: true, force: true });
+      await rm(swap, { recursive: true, force: true });
     }
     // Installing keeps the administrator's choice; `enabled` stays for an older Host after a rollback.
     await this.store.mutate(state => {
       const disabled = adminDisabled(state);
       Object.assign(state, { disabled, enabled: !disabled, installedAt: new Date().toISOString(), source, builtinSha256 });
     });
-    await this.readCurrent();
     return this.status();
   }
   async setEnabled(enabled) {
@@ -267,8 +322,9 @@ export class WebClient {
   async remove() {
     await this.installing;
     check(this.source !== 'builtin', 409, '内置界面包不能删除；不想使用网页版时请关闭「启用网页版」');
-    this.index = null; this.manifest = null;
+    Object.assign(this, { index: null, manifest: null, generation: null, previous: null, pages: new Map() });
     await rm(join(this.root, 'current'), { recursive: true, force: true });
+    await rm(join(this.root, PREVIOUS), { recursive: true, force: true });
     await this.store.mutate(state => {
       const disabled = adminDisabled(state);
       Object.assign(state, { disabled, enabled: !disabled, installedAt: null, source: null, builtinSha256: null });
@@ -327,14 +383,49 @@ export class WebClient {
 
   // ---- files ---------------------------------------------------------------------------------
 
-  has(name) { return Boolean(this.index?.has(name)); }
+  has(name) { return Boolean(this.locate(name)); }
+  /**
+   * Where a requested bundle path is stored. Only renderer/assets-<generation>/… is immutable: that
+   * path names every asset's content, while a plain asset name can hold other bytes in the next
+   * bundle. The bundle before the current one serves its assets only, never its pages.
+   */
+  locate(name) {
+    const versioned = VERSIONED_ASSET.exec(name);
+    if (versioned) {
+      const file = `renderer/assets/${versioned[2]}`;
+      if (this.index && this.generation === versioned[1] && this.index.has(file))
+        return { directory: this.directory, file, item: this.index.get(file), immutable: true };
+      if (this.previous?.generation === versioned[1] && this.previous.index.has(file))
+        return { directory: PREVIOUS, file, item: this.previous.index.get(file), immutable: true };
+      return null;
+    }
+    const item = this.index?.get(name);
+    if (item) return { directory: this.directory, file: name, item, immutable: false };
+    // A page loaded before this Host named assets by bundle still asks for plain asset paths.
+    const earlier = name.startsWith('renderer/assets/') ? this.previous?.index.get(name) : null;
+    return earlier ? { directory: PREVIOUS, file: name, item: earlier, immutable: false } : null;
+  }
+  /** A renderer page of the current bundle as served, with its asset links versioned. */
+  page(name) {
+    const { pages, directory, generation } = this;
+    if (!pages.has(name)) {
+      pages.set(name, (async () => {
+        const html = await readFile(join(this.root, directory, ...name.split('/')), 'utf8');
+        const body = Buffer.from(versionAssetLinks(html, name, generation));
+        const packed = body.length >= 1024 ? await gzip(body, { level: 9 }) : null;
+        return { body, sha256: sha256(body), packed: packed && packed.length < body.length ? packed : null };
+      })().catch(error => { pages.delete(name); throw error; }));
+    }
+    return pages.get(name);
+  }
   /** Streams one bundle file; the caller has checked the browser's sign-in. */
   async serve(request, response, name) {
-    const item = this.index?.get(name);
-    check(item, 404, '文件不存在');
-    const etag = `"${item.sha256.slice(0, 40)}"`;
-    // Hashed asset names never change content; everything else is revalidated.
-    response.setHeader('cache-control', /^renderer\/assets\//.test(name) ? 'private, max-age=31536000, immutable' : 'private, no-cache');
+    const found = this.locate(name);
+    check(found, 404, '文件不存在');
+    const page = !found.immutable && found.directory === this.directory && found.file.startsWith('renderer/') && extension(found.file) === 'html'
+      ? await this.page(found.file) : null;
+    const etag = `"${(page?.sha256 ?? found.item.sha256).slice(0, 40)}"`;
+    response.setHeader('cache-control', found.immutable ? 'private, max-age=31536000, immutable' : 'private, no-cache');
     response.setHeader('etag', etag);
     response.setHeader('cross-origin-resource-policy', 'same-origin');
     response.setHeader('vary', 'Accept-Encoding, Cookie');
@@ -345,10 +436,12 @@ export class WebClient {
       response.setHeader('x-frame-options', name === 'renderer/index.html' ? 'DENY' : 'SAMEORIGIN');
     }
     if (request.headers['if-none-match'] === etag) { response.writeHead(304); return response.end(); }
-    const packed = item.gzip && /\bgzip\b/.test(String(request.headers['accept-encoding'] ?? ''));
-    const file = join(this.root, 'current', ...name.split('/')) + (packed ? '.gz' : '');
+    const gzipped = /\bgzip\b/.test(String(request.headers['accept-encoding'] ?? ''));
+    const packed = gzipped && (page ? Boolean(page.packed) : found.item.gzip);
     const headers = { 'content-type': TYPES[extension(name)] ?? 'application/octet-stream', ...(packed ? { 'content-encoding': 'gzip' } : {}) };
     if (request.method === 'HEAD') { response.writeHead(200, headers); return response.end(); }
+    if (page) { response.writeHead(200, headers); return response.end(packed ? page.packed : page.body); }
+    const file = join(this.root, found.directory, ...found.file.split('/')) + (packed ? '.gz' : '');
     await new Promise((resolve, reject) => {
       const stream = createReadStream(file);
       stream.once('open', () => { response.writeHead(200, headers); stream.pipe(response); });
@@ -361,7 +454,7 @@ export class WebClient {
   async vncScript(name, origin) {
     const file = name === 'vnc-bridge' ? 'client/vnc-bridge.js' : 'client/vnc-preload.js';
     check(this.has(file), 404, '文件不存在');
-    const script = await readFile(join(this.root, 'current', ...file.split('/')));
+    const script = await readFile(join(this.root, this.directory, ...file.split('/')));
     return name === 'vnc-bridge' ? Buffer.concat([Buffer.from(`window.__rokbotAppOrigin = ${JSON.stringify(origin)};\n`), script]) : script;
   }
   /** Adds the bridge scripts to the noVNC page right after <head>, in the page's own directory. */

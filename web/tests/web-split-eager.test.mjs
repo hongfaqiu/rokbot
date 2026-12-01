@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { mkdtemp, mkdir, readFile, rm, writeFile } from 'node:fs/promises';
+import http from 'node:http';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
@@ -243,4 +244,65 @@ test('verifyRendererLinks fails closed on broken exports or core-to-deferred cir
   await writeFile(path.join(dir, 'index.eager-app-core-111.js'), 'import{present}from"./index.eager-app-b.js";export{present};');
   await writeFile(path.join(dir, 'index-a.js'), 'import{present}from"./index.eager-app-core-111.js";export{present};');
   await assert.rejects(() => verifyRendererLinks(dir, new Set(['index.eager-app-b.js'])), /Circular dependency/);
+});
+
+// The split rewrites the entry and the deferred bundles under their Vite names, so two builds of
+// the same official interface carry other bytes under the same file names. The Host must never
+// let a browser keep the first build's bytes for the second, and must keep the first build's
+// files for pages that already run it.
+test('two split builds of one interface get their own immutable URLs on the Host, and the first build stays reachable', async t => {
+  const { bundleZip } = await import('../patchers/patch.mjs');
+  const { WebClient } = await import('../../host/server/web-client.mjs');
+  const dir = await mkdtemp(path.join(tmpdir(), 'rokbot-split-cache-'));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const client = ['boot-data.js', 'compat.js', 'bridge.js', 'native.js', 'web-shell.js', 'official-preload.js', 'vnc-bridge.js',
+    'vnc-preload.js', 'icon.png'];
+  async function build(label) {
+    const renderer = path.join(dir, label, 'renderer');
+    await mkdir(path.join(renderer, 'assets'), { recursive: true });
+    await writeFile(path.join(renderer, 'assets/index.eager-app-XYZ98765.js'), [
+      `function coreBoot(){return ${JSON.stringify(label)}}`,
+      `function lazyPage(){return ${JSON.stringify('x'.repeat(12000))}}`,
+      'export{coreBoot as boot,lazyPage as page};',
+    ].join('\n'));
+    await writeFile(path.join(renderer, 'assets/index-ENTRY123.js'), 'import{boot}from"./index.eager-app-XYZ98765.js";globalThis.__boot=boot();\n');
+    await writeFile(path.join(renderer, 'index.html'), '<script type="module" crossorigin src="./assets/index-ENTRY123.js"></script>' +
+      '<link rel="modulepreload" crossorigin href="./assets/index.eager-app-XYZ98765.js">');
+    const result = await splitWebRenderer(renderer, 'unknown-version');
+    assert.equal(result.splitFiles, 1);
+    const files = new Map(client.map(name => [`client/${name}`, Buffer.from(`/* ${name} */`)]));
+    for (const name of ['index.html', 'assets/index-ENTRY123.js', 'assets/index.eager-app-XYZ98765.js', `assets/${result.files[0].core}`])
+      files.set(`renderer/${name}`, await readFile(path.join(renderer, name)));
+    return { zip: bundleZip(files, { rendererVersion: '1.3.0', builtAt: '2026-01-01T00:00:00.000Z' }).zip, core: result.files[0].core };
+  }
+  const a = await build('a'), b = await build('b');
+  assert.notEqual(a.core, b.core);
+
+  const web = await new WebClient(path.join(dir, 'host'), { builtin: null }).load();
+  const server = http.createServer((request, response) => {
+    const name = decodeURIComponent(new URL(request.url, 'http://host.test').pathname.slice(1));
+    if (!web.has(name)) { response.writeHead(404); return response.end(); }
+    web.serve(request, response, name).catch(error => { response.writeHead(error.status ?? 500); response.end(); });
+  });
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+  t.after(() => new Promise(resolve => server.close(resolve)));
+  const page = `http://127.0.0.1:${server.address().port}/renderer/index.html`;
+  const entryUrl = async () => new URL(/src="([^"]+index-ENTRY123\.js)"/.exec(await (await fetch(page)).text())[1], page).href;
+
+  await web.install(a.zip);
+  const urlA = await entryUrl();
+  const entryA = await fetch(urlA);
+  assert.match(entryA.headers.get('cache-control'), /immutable/);
+  const bytesA = await entryA.text();
+  assert.ok(bytesA.includes(a.core));
+
+  await web.install(b.zip);
+  const urlB = await entryUrl();
+  assert.notEqual(urlB, urlA, 'the rewritten entry of the second build gets a URL of its own');
+  const entryB = await fetch(urlB);
+  assert.match(entryB.headers.get('cache-control'), /immutable/);
+  assert.ok((await entryB.text()).includes(b.core));
+  assert.equal(await (await fetch(urlA)).text(), bytesA, 'the first build keeps its bytes under its URL');
+  const coreA = await fetch(new URL(`./${a.core}`, urlA));
+  assert.equal(coreA.status, 200, 'a page of the first build still loads its core');
 });

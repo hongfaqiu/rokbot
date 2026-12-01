@@ -12,13 +12,14 @@
 1. **预压缩 gzip**：`WebClient.replace()` 安装界面包时，对大于等于 `1024` 字节的 `html / js / mjs / css / json / map / svg / txt / wasm` 静态资源生成 level-9 `.gz` 旁路文件。
 2. **按请求头返回 `.gz`**：`WebClient.serve()` 检查请求头 `Accept-Encoding` 是否包含 `\bgzip\b`；命中则直接流式返回 `.gz` 并附带 `Content-Encoding: gzip`、`Vary: Accept-Encoding, Cookie`；不带 `gzip` 时返回原始文件。
 3. **缓存头**：
-   - `/web/renderer/assets/*`：`Cache-Control: private, max-age=31536000, immutable` + `ETag`
-   - `/web/renderer/index.html` 与未带哈希的 `/web/client/*`：`Cache-Control: private, no-cache` + `ETag`
+   - `/web/renderer/assets-<16 位十六进制>/*`：`Cache-Control: private, max-age=31536000, immutable` + `ETag`。这段版本号由 Host 按界面包里全部 `renderer/assets/` 文件的内容算出，`index.html` 等页面里的资源链接由 Host 改写成这个路径；任何一个资源变了，整段路径都会变。
+   - `/web/renderer/index.html`、其他界面页面、`/web/client/*`，以及不带版本号的 `/web/renderer/assets/*`：`Cache-Control: private, no-cache` + `ETag`。补丁器（桌面端 recipe、界面补丁、首屏拆包）会在 Vite 原文件名下改写文件内容，同一个不带版本号的资源名在下一个界面包里可能是另外的内容，所以不能长缓存；这条路径只留给 Host 升级前就已打开的页面。
+   - 换界面包后，Host 保留上一份资源不同的界面包（`previous/`），继续按它的版本路径提供资源，已打开的旧页面还能加载懒加载分块；再换一次时删除。页面本身始终是当前界面包的。
 
 **Caddy 侧定位**：
 - 维持 Host 预压缩 `.gz` 的低 CPU 路径，在 Caddy 站点配置启用 `encode br gzip` 作为兜底（对未命中 Host `.gz` 的响应，如 API JSON、`Accept-Encoding: br` 请求或 `< 1KB` 资源启用 Brotli / gzip）；
-- 对 `/web/renderer/assets/` 下所有资源以及 `/web/client/` 下带内容哈希的资源统一保证 `Cache-Control: private, max-age=31536000, immutable`；
-- **绝不**对 `index.html`、未带哈希的 `/web/client/*`、`/web/login` 及任何 API/事件流（`/web/api/*`、`/local/*`、`/api/*`、`/events`）加长缓存；
+- 只对 `/web/renderer/assets-<版本号>/` 保证 `Cache-Control: private, max-age=31536000, immutable`（Host 已经这样返回，Caddy 规则只是兜底）。不带版本号的 `/web/renderer/assets/*` 和 `/web/client/*` 都不能加长缓存：`/web/client/` 下没有按内容命名的文件，按「文件名带 8 位以上后缀」匹配会误中 `client/anchor-fallback.js`、`client/desktop/sand-machines.mjs`；
+- **绝不**对 `index.html`、`/web/client/*`、`/web/login` 及任何 API/事件流（`/web/api/*`、`/local/*`、`/api/*`、`/events`）加长缓存；
 - 必须保留 `private`（不可改为 `public`），因为 `/web/renderer/*` 与 `/web/client/*` 依赖 `rokbot_web` 登录 Cookie 鉴权。
 
 ---
@@ -47,9 +48,9 @@ encode {
     gzip 6
 }
 
-# 2. 仅匹配带哈希/版本指纹的静态资源（不匹配 index.html、未带哈希的 /web/client/*.js 与 API）
+# 2. 仅匹配 Host 按界面包内容生成的版本路径（不匹配 index.html、/web/client/*、不带版本号的 assets/ 与 API）
 @hashed_static {
-    path_regexp hashed_static ^/web/(?:renderer/assets/.+|client/.+-[A-Za-z0-9_-]{8,}\.[a-z0-9]+)$
+    path_regexp hashed_static ^/web/renderer/assets-[0-9a-f]{16}/.+$
 }
 header @hashed_static {
     Cache-Control "private, max-age=31536000, immutable"
@@ -75,7 +76,7 @@ reverse_proxy 127.0.0.1:18080 {
 
 ```caddyfile
 @hashed_static_br {
-    path_regexp hashed_static_br ^/web/(?:renderer/assets/.+|client/.+-[A-Za-z0-9_-]{8,}\.[a-z0-9]+)$
+    path_regexp hashed_static_br ^/web/renderer/assets-[0-9a-f]{16}/.+$
     header Accept-Encoding *br*
 }
 handle @hashed_static_br {
@@ -134,15 +135,21 @@ curl -sI -H "Accept-Encoding: gzip, br" \
   "https://<DOMAIN>/web/api/session" | grep -iE 'HTTP/|cache-control|content-encoding'
 # 预期：无 max-age=31536000 / immutable
 
-# 4. 确认 Host 按 Accept-Encoding 返回 gzip，且带哈希资源有 private, immutable 长缓存
+# 4. 确认 Host 按 Accept-Encoding 返回 gzip，且带版本号的资源有 private, immutable 长缓存
+#    <GEN> 取自 index.html 里的资源链接：... | grep -o 'assets-[0-9a-f]\{16\}' | head -1
 curl -sI -H "Cookie: rokbot_web=<COOKIE>" -H "Accept-Encoding: gzip" \
-  "https://<DOMAIN>/web/renderer/assets/<CORE_CHUNK>.js" | grep -iE 'HTTP/|cache-control|content-encoding|vary'
+  "https://<DOMAIN>/web/renderer/assets-<GEN>/<CORE_CHUNK>.js" | grep -iE 'HTTP/|cache-control|content-encoding|vary'
 # 预期：cache-control: private, max-age=31536000, immutable；content-encoding: gzip
 
 # 5. 确认 Caddy Brotli 兜底生效（仅传 Accept-Encoding: br 时 Host 不返回 .gz，由 Caddy 压缩为 br）
 curl -sI -H "Cookie: rokbot_web=<COOKIE>" -H "Accept-Encoding: br" \
-  "https://<DOMAIN>/web/renderer/assets/<CORE_CHUNK>.js" | grep -iE 'HTTP/|cache-control|content-encoding|vary'
+  "https://<DOMAIN>/web/renderer/assets-<GEN>/<CORE_CHUNK>.js" | grep -iE 'HTTP/|cache-control|content-encoding|vary'
 # 预期：cache-control: private, max-age=31536000, immutable；content-encoding: br
+
+# 6. 确认不带版本号的同一资源不被强缓存
+curl -sI -H "Cookie: rokbot_web=<COOKIE>" \
+  "https://<DOMAIN>/web/renderer/assets/<CORE_CHUNK>.js" | grep -iE 'HTTP/|cache-control'
+# 预期：cache-control: private, no-cache
 ```
 
 ---

@@ -1092,7 +1092,9 @@ export async function verifyRendererLinks(assetsDir, splitOrigSet = new Set()) {
 /**
  * Split the staged `renderer/` directory in place, writing `-core-` bundles, rewriting the
  * deferred bundles under original names, updating the entry module + `index.html`, and verifying
- * all static ESM links across the directory.
+ * all static ESM links across the directory. Rewritten files keep their Vite names; the Host
+ * serves the assets under a path named after the content of all of them (host/server/web-client.mjs),
+ * so a browser never keeps a previous build's bytes under one of these names.
  */
 export async function splitWebRenderer(rendererDir, desktopVersion) {
   const assetsDir = path.join(rendererDir, 'assets');

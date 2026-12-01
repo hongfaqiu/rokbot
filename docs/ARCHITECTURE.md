@@ -187,6 +187,7 @@ RokBot 彻底舍弃了旧版「WebView 套壳 Windows 前端」的做法，改�
 **Host 端**（`host/server/web-client.mjs`）：
 
 - **安装**：按清单核对路径、大小和摘要，限制文件数和大小，解到旁边的目录后整体换入，任何一步失败都不动原包。
+- **缓存**：补丁器在 Vite 原文件名下改写文件，同名资源在下一个界面包里可能是另外的内容。Host 因此把页面里的资源链接改成 `renderer/assets-<版本号>/`（按全部资源的内容算出），只有这条路径可长期缓存（`immutable`）。换包后保留上一份资源不同的界面包，打开在前的页面仍能加载自己的分块；再换一次时删除。
 - **登录**：`/web/login` 是 Host 自己的页面（`public/web-login.*`）。`/web/api/pair` 用配对码创建 `platform: web` 的设备，令牌放进 `rokbot_web` Cookie（HttpOnly、SameSite=Strict，https 下加 Secure）。界面文件只提供给已登录的浏览器。
 - **设备接口**：带 Cookie 的请求还必须带 `x-rokbot-web: 1` 且 Origin 同源。其他网站发这个头要经 CORS 预检，Host 从不放行，这是 SameSite 之外的第二道防线。`web` 设备没有桌面执行权限；撤销设备时一并吊销电脑画面票据、推送登记和已打开的连接。
 - **电脑画面**：iframe 直接加载 Host 的 `/vnc/desktop/`、`/vnc/fork/`；Host 在 noVNC 页面插入取自界面包的桥接脚本（`vnc-bridge.js`）。
