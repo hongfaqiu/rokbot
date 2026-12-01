@@ -77,7 +77,10 @@ export async function errorFromResponse(http, apiKey) {
 const direct = action => action();
 const MAX_EVENT_CHARS = 16 * 1024 * 1024;
 
-/** SSE events can cross UTF-8 chunks and use LF, CRLF, or CR line endings. */
+/**
+ * SSE events can cross UTF-8 chunks and use LF, CRLF, or CR line endings. An event ends at a
+ * blank line, wherever the network happened to split the bytes.
+ */
 export async function* readSse(body, { waitForIO = direct, maxEventChars = MAX_EVENT_CHARS } = {}) {
   if (!body) throw new ModelRequestError('Model response has no body');
   const reader = body.getReader();
@@ -96,54 +99,51 @@ export async function* readSse(body, { waitForIO = direct, maxEventChars = MAX_E
     }
     return undefined;
   }
-  // Some compatible gateways omit blank lines between data frames. Parse glued
-  // JSON incrementally so a large event is scanned once, not once per chunk.
-  let glued;
-  function resetGlued() { glued = undefined; }
-  function gluedEvents() {
-    const events = [];
-    while (line.startsWith('data:')) {
-      if (!glued) glued = { start: 0, scan: 0, depth: 0, quoted: false, escaped: false, doneFrom: 0 };
-      let start = glued.start || 5;
-      while (line[start] === ' ' || line[start] === '\t') start++;
-      if (start !== glued.start) glued.start = glued.start || 5;
-      if (!glued.doneFrom) glued.doneFrom = start;
-      const doneToken = '[DONE]';
-      if (line.startsWith(doneToken, start)) {
-        const end = start + doneToken.length;
-        // A terminal frame may omit its blank-line separator at EOF, but do not
-        // consume a longer literal value that merely starts with [DONE].
-        if (line.length === end || line.startsWith('data:', end)) {
-          events.push(doneToken); line = line.slice(end); resetGlued(); continue;
+  // Some compatible gateways glue frames onto one line without any separator:
+  // `data: {...}data: {...}data: [DONE]`. A line is split only where a complete JSON value is
+  // directly followed by another `data:` field, which one standard value can never contain, so
+  // the events do not depend on chunk boundaries. Until a line has shown that it is glued, its
+  // first value waits for the next field, the line end or EOF; later values of a glued line
+  // are emitted as soon as they close. `head` scans the line's leading value once.
+  let head, glued = false;
+  function takeGlued(end) {
+    const frames = [];
+    while (!data.length && line.startsWith('data:')) {
+      if (!head) {
+        let from = 5;
+        while (line[from] === ' ' || line[from] === '\t') from++;
+        if (from === line.length) break;
+        head = { from, scan: from, depth: 0, quoted: false, escaped: false, end: ['{', '['].includes(line[from]) ? 0 : -1 };
+      }
+      if (head.end < 0) break;
+      if (!head.end) {
+        let { scan, depth, quoted, escaped } = head;
+        for (; scan < line.length; scan++) {
+          const character = line[scan];
+          if (quoted) {
+            if (escaped) escaped = false;
+            else if (character === '\\') escaped = true;
+            else if (character === '"') quoted = false;
+          } else if (character === '"') quoted = true;
+          else if (character === '{' || character === '[') depth++;
+          else if ((character === '}' || character === ']') && --depth === 0) { head.end = scan + 1; break; }
         }
-        break;
+        Object.assign(head, { scan, depth, quoted, escaped });
+        if (!head.end) break;
       }
-      if (!['{', '['].includes(line[start])) break;
-      let { scan, depth, quoted, escaped } = glued;
-      if (!scan) { scan = start; depth = 0; quoted = false; escaped = false; }
-      for (; scan < line.length; scan++) {
-        const character = line[scan];
-        if (quoted) {
-          if (escaped) escaped = false;
-          else if (character === '\\') escaped = true;
-          else if (character === '"') quoted = false;
-        } else if (character === '"') quoted = true;
-        else if (character === '{' || character === '[') depth++;
-        else if ((character === '}' || character === ']') && --depth === 0) {
-          scan++;
-          events.push(line.slice(start, scan));
-          line = line.slice(scan);
-          glued = undefined;
-          break;
-        }
+      if (line.startsWith('data:', head.end)) {
+        frames.push(line.slice(head.from, head.end));
+        line = line.slice(head.end); head = undefined; glued = true;
+        continue;
       }
-      if (glued) {
-        Object.assign(glued, { scan, depth, quoted, escaped });
-        if (line.length - start > maxEventChars) throw new ModelRequestError('Model SSE event exceeds size limit');
-        break;
+      // A gateway may also end the stream with a frame that has no separator at all.
+      if (head.end === line.length && (glued || end === 'eof')) {
+        frames.push(line.slice(head.from));
+        line = ''; head = undefined;
       }
+      break;
     }
-    return events;
+    return frames;
   }
   try {
     while (true) {
@@ -158,18 +158,18 @@ export async function* readSse(body, { waitForIO = direct, maxEventChars = MAX_E
         line += chunk.slice(start, match.index);
         start = breaks.lastIndex;
         if (!done && match[0] === '\r' && start === chunk.length) skipLF = true;
-        const event = accept(line);
-        line = ''; resetGlued();
+        yield* takeGlued('line');
+        // The line break after a glued line is not the blank line of an event.
+        const event = glued && !line ? undefined : accept(line);
+        line = ''; head = undefined; glued = false;
         if (event !== undefined) yield event;
         breaks.lastIndex = start;
       }
-      // `done` only flushes the decoder; EOF alone is not an SSE separator.
-      if (done) break;
       line += chunk.slice(start);
-      for (const event of gluedEvents()) yield event;
+      // EOF alone is not an SSE separator: a pending event is dropped.
+      if (done) { yield* takeGlued('eof'); break; }
+      yield* takeGlued();
       if (line.length > maxEventChars) throw new ModelRequestError('Model SSE event exceeds size limit');
-      // EOF alone is not an SSE separator. Only the explicitly supported glued
-      // frame form above may complete without a normal blank line.
     }
   } finally {
     await reader.cancel().catch(() => {});

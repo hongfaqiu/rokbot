@@ -364,6 +364,44 @@ test('SSE preserves multibyte UTF-8, split CRLF, comments and multiline data', a
   assert.equal(body.locked, false);
 });
 
+const sseEvents = chunks => Array.fromAsync(readSse(new ReadableStream({ start(controller) {
+  for (const chunk of chunks) controller.enqueue(chunk);
+  controller.close();
+} })));
+
+test('SSE events do not depend on where the network splits the bytes', async () => {
+  const text = JSON.stringify(choice({ content: '\u6d41 ok' }, 'stop'));
+  const stop = JSON.stringify({ type: 'message_stop' });
+  const wires = [
+    // A standard event whose first data line is a complete JSON value on its own.
+    [`data: ${text}\ndata:  \n\ndata: [DONE]\n\n`, [`${text}\n `, '[DONE]']],
+    [`: keep-alive\r\nevent: message_stop\r\ndata: ${stop}\r\n\r\n`, [stop]],
+    // Frames glued onto one line by compatible gateways, with and without a line break after them.
+    [`data: ${text}data: ${stop}data: [DONE]`, [text, stop, '[DONE]']],
+    [`data: ${text}data: ${stop}\n\ndata: [DONE]\n\n`, [text, stop, '[DONE]']],
+  ];
+  for (const [wire, expected] of wires) {
+    const bytes = new TextEncoder().encode(wire);
+    assert.deepEqual(await sseEvents([bytes]), expected, wire);
+    for (let cut = 1; cut < bytes.length; cut++) {
+      assert.deepEqual(await sseEvents([bytes.subarray(0, cut), bytes.subarray(cut)]), expected, `${JSON.stringify(wire)} split at byte ${cut}`);
+    }
+  }
+});
+
+test('a turn completes when the network splits an event after its first data line', async () => {
+  const encoder = new TextEncoder();
+  const session = createModelSession({ model: 'fixture', baseUrl: 'http://127.0.0.1',
+    fetchImpl: async () => new Response(new ReadableStream({ start(controller) {
+      controller.enqueue(encoder.encode(`data: ${JSON.stringify(choice({ content: 'ok' }, 'stop'))}`));
+      controller.enqueue(encoder.encode('\ndata:  \n\ndata: [DONE]\n\n'));
+      controller.close();
+    } }), { headers: { 'content-type': 'text/event-stream' } }) });
+  const parts = await Array.fromAsync(session.getExecutor(history).stream({}, 'split-turn', []).fullStream);
+  assert.deepEqual(parts.filter(part => part.type === 'text-delta').map(part => part.textDelta), ['ok']);
+  assert.equal(parts.at(-1).type, 'finish');
+});
+
 for (const format of API_FORMATS) {
   test(`${format}: a socket reset after visible text and buffered tool data is not replayed`, async t => {
     let socket;
