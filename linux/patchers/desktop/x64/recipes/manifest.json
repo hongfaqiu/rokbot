@@ -132,9 +132,9 @@
       "source": "dist/renderer/assets/index.eager-app-CIV_rOgf.js",
       "newFile": false,
       "recipe": "014.gbp.gz",
-      "sha256": "e26d04efda9d528fcb7a8d2f8a7479b1546434397bb5fc528c42b9fb16d66398",
-      "targetBytes": 5885973,
-      "addedBytes": 143524
+      "sha256": "7840c71fb0efcdf7304cf4cd2107a75c4f920d9aa78f3d6c0cc048d4fb4ab524",
+      "targetBytes": 5899153,
+      "addedBytes": 156704
     },
     {
       "path": "dist/renderer/assets/index.eager-common-rGW_2t4Y.js",
@@ -159,9 +159,9 @@
       "source": null,
       "newFile": true,
       "recipe": "017.gbp.gz",
-      "sha256": "b280f2b5484080d7284e26135fa61d321bf287679e2aa8edbd1f4294f9577a21",
-      "targetBytes": 98863,
-      "addedBytes": 98863
+      "sha256": "2070eeb1b62a67b0e8f69fb2677d5fb5245e94917fd93803560c220b4eeb1bd4",
+      "targetBytes": 104429,
+      "addedBytes": 104429
     },
     {
       "path": "dist/renderer/assets/rok-usage-format.js",

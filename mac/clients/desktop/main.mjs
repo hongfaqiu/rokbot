@@ -381,6 +381,7 @@ async function showWorkspace() {
     attachmentHandlers: { ...uploads.handlers, ...createAttachmentHandlers({
       command: gateway.command,
       withStaged: uploads.withStaged,
+      clipboard, nativeImage,
       chooseDestination: async name => {
         const result = await dialog.showSaveDialog(win, { defaultPath: path.join(app.getPath('downloads'), name) });
         return result.canceled ? null : result.filePath;
