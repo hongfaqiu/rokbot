@@ -22,12 +22,17 @@ import (
 )
 
 const (
-	appName      = "RokBot"
-	exeName      = "Grok Bot.exe"
-	uninstaller  = "Uninstall RokBot.exe"
-	registryKey  = `HKCU\Software\Microsoft\Windows\CurrentVersion\Uninstall\RokBotLocal`
-	footerMagic  = "ROKBOT-SETUP-V1\x00"
-	footerLength = 8 + 8 + 16
+	appName     = "RokBot"
+	exeName     = "Grok Bot.exe"
+	uninstaller = "Uninstall RokBot.exe"
+	registryKey = `HKCU\Software\Microsoft\Windows\CurrentVersion\Uninstall\RokBotLocal`
+	// Windows only shows toasts for an app whose Start menu shortcut carries this AppUserModelID;
+	// it matches app.setAppUserModelId(APP_USER_MODEL_ID) in the client.
+	appUserModelID = "dev.rokbot.local"
+	// System.AppUserModel.ID, a property in the .lnk's own store.
+	appUserModelPropertyKey = "System.AppUserModel.ID"
+	footerMagic             = "ROKBOT-SETUP-V1\x00"
+	footerLength            = 8 + 8 + 16
 )
 
 var (
@@ -270,6 +275,7 @@ func registry(directory string, version string, size uint64) error {
 }
 
 // Shortcuts are written by the shell's own COM object; paths travel in the environment.
+// The Start menu link must carry the AppUserModelID or Windows 11 silently drops every toast.
 func shortcuts(directory string, desktop bool) error {
 	script := `$ErrorActionPreference = 'Stop'
 $shell = New-Object -ComObject WScript.Shell
@@ -285,6 +291,21 @@ foreach ($path in $targets) {
   $link.IconLocation = "$($env:RB_TARGET),0"
   $link.Description = 'RokBot'
   $link.Save()
+}
+# WScript.Shell cannot set AppUserModelID (it lives in the link's property store); the
+# Start menu link is the one Windows associates toasts with, so stamp it there.
+$start = $shell.CreateShortcut($env:RB_START_MENU)
+if ($start.TargetPath -eq $env:RB_TARGET) {
+  $bytes = [Text.Encoding]::Unicode.GetBytes($env:RB_AUMID)
+  $props = [Activator]::CreateInstance([Type]::GetTypeFromCLSID('9F4C2855-9F79-4B39-A8D0-E1D42DE1D5F3'), $env:RB_START_MENU, 'ReadWrite')
+  $existing = $null
+  try { $existing = [Text.Encoding]::Unicode.GetString($props.GetValue($env:RB_AUMID_PKEY)).TrimEnd([char]0) } catch { }
+  if ($existing -ne $env:RB_AUMID) {
+    $props.SetValue($env:RB_AUMID_PKEY, $bytes)
+    $props.Commit()
+  }
+  [void][Runtime.InteropServices.Marshal]::ReleaseComObject($props)
+}
 }`
 	command := exec.Command("powershell.exe", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command", script)
 	command.SysProcAttr = &syscall.SysProcAttr{HideWindow: true, CreationFlags: 0x08000000}
@@ -293,7 +314,8 @@ foreach ($path in $targets) {
 		flag = "1"
 	}
 	command.Env = append(os.Environ(), "RB_START_MENU="+startMenuShortcut(), "RB_DESKTOP="+flag,
-		"RB_TARGET="+filepath.Join(directory, exeName), "RB_DIRECTORY="+directory)
+		"RB_TARGET="+filepath.Join(directory, exeName), "RB_DIRECTORY="+directory,
+		"RB_AUMID="+appUserModelID, "RB_AUMID_PKEY="+appUserModelPropertyKey)
 	if output, err := command.CombinedOutput(); err != nil {
 		return fmt.Errorf("shortcuts: %v: %s", err, bytes.TrimSpace(output))
 	}
