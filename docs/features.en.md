@@ -13,7 +13,7 @@
 ## Continuity across devices and notifications
 
 - Conversations and settings live on the Host, and every client connects to the same Host. You can start a task on your computer and follow up on your phone or in the browser.
-- The chat list can be sorted by last message and grouped: Needs attention, Unread and Read on desktop and web, with an additional In progress group on Android.
+- The chat list can be sorted by last message and grouped; desktop, web and Android all use the same four groups: Needs attention, In progress, Unread and Read.
 - On Android, tapping the `+` button in the top-right corner of the chat list opens a native bottom sheet to create either a new Bot or a new group chat with multiple Bots collaborating together.
 - Desktop (macOS, Windows, Linux) and Web clients also include a "New group" button next to the sidebar "New Bot" button, letting you pick up to 6 Bots and jump straight into the created group chat.
 - Web and Android show contextual input suggestions above the chat composer; tap any suggestion to fill the input box. Suggestions use the dedicated Input suggestions scenario model and fall back to built-in Chinese/English presets when no model is configured or the request fails.
