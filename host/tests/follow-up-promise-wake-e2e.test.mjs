@@ -33,7 +33,7 @@ const WAKE_TAG = '[A background task just completed]';
 const PROMISE_NUDGE_MARK = 'nothing is running that will wake you';
 const WAKE_TEXT_NUDGE_MARK = 'Your answer to that background result was plain assistant text';
 
-async function realHost(t, { wakeAnswer = 'plain' } = {}) {
+async function realHost(t, { wakeAnswer = 'plain', firstTokenDeadlineMs } = {}) {
   const { createServer } = await import('node:http');
   const { createRequire } = await import('node:module');
   const { cp, mkdtemp, realpath, rm, writeFile } = await import('node:fs/promises');
@@ -45,7 +45,11 @@ async function realHost(t, { wakeAnswer = 'plain' } = {}) {
   const HOST_DIR = resolve(import.meta.dirname, '..');
 
   const stateDir = await realpath(await mkdtemp(join(tmpdir(), 'rokbot-follow-up-promise-')));
-  t.after(() => rm(stateDir, { recursive: true, force: true }));
+  let host;
+  t.after(async () => {
+    await host?.dispose();
+    await rm(stateDir, { recursive: true, force: true, maxRetries: 3 });
+  });
   const workSeed = join(stateDir, 'seed');
   await cp(configuredSeed, workSeed, { recursive: true });
   const reliableDir = join(workSeed, 'reliable-core', 'v1');
@@ -97,6 +101,10 @@ async function realHost(t, { wakeAnswer = 'plain' } = {}) {
       return say(res, 'SUBTASK_RESULT: 3 tests failed in auth.spec');
     }
     const text = withoutReminders(textOf(lastUser));
+    if (text.includes('STALL_FIRST_TOKEN')) {
+      res.flushHeaders();
+      return;
+    }
     if (calledAfter.includes('SendToUser')) return say(res, '');
     if (toolsAfter.length === 0) parentPrompts.push(text);
 
@@ -149,6 +157,10 @@ async function realHost(t, { wakeAnswer = 'plain' } = {}) {
     SAND_DATA_ROOT: join(stateDir, 'host-data'), SAND_BACKEND_URL: 'http://127.0.0.1:9',
     SAND_DISABLE_TELEMETRY: '1', SAND_DISABLE_ANALYTICS: '1', SAND_HOST_IN_BOX: '1', SAND_PACKAGED: '1', SAND_BOX_MAX_WINDOWS: '1',
     ROKBOT_BACKGROUND_READY_POLL_MS: '50', ROKBOT_SUBAGENT_STALL_MS: '0',
+    ...(firstTokenDeadlineMs === undefined ? {} : {
+      SAND_FIRST_TOKEN_STALL_DEADLINE_MS: String(firstTokenDeadlineMs),
+      SAND_HEADLESS_STREAM_RETRY_ATTEMPTS: '1',
+    }),
   };
   const previous = Object.fromEntries(Object.keys(env).map((key) => [key, process.env[key]]));
   Object.assign(process.env, env);
@@ -160,7 +172,7 @@ async function realHost(t, { wakeAnswer = 'plain' } = {}) {
 
   const library = createRequire(import.meta.url)(join(workSeed, 'host-library-reliable.cjs'));
   await loadRecoveredHostCore(library, reliableDir);
-  const host = new library.SandHost({
+  host = new library.SandHost({
     environment: library.readSandHostEnvironment(process.env),
     startExtensions: createExtensionStarter(library, {
       apiFormat: 'openai', baseUrl: `${base}/v1`, apiKey: 'test-key', model: 'gpt-4o-mini',
@@ -168,7 +180,6 @@ async function realHost(t, { wakeAnswer = 'plain' } = {}) {
     }),
   });
   await host.start();
-  t.after(() => host.dispose());
   await host.getApi().setHostSettings({ autoReviewInstructions: { isEnabled: false, allowInstructions: [], blockInstructions: [] } });
   const api = host.getApi();
   const agentId = (await api.createAgent({ name: 'rokbot', description: 'reports back' })).agent.id;
@@ -180,6 +191,29 @@ async function realHost(t, { wakeAnswer = 'plain' } = {}) {
 }
 
 if (configuredSeed) {
+  test('real 7891cb0 Host: an async first-token stall reaches the Bot error tray', async (t) => {
+    const h = await realHost(t, { firstTokenDeadlineMs: 500 });
+    const pushes = [];
+    const unsubscribe = h.host.requireHostExtensions().api('trays').subscribe(event => {
+      if (event.type === 'pushed' && event.tray.agentId === h.agentId) pushes.push(event.tray);
+    });
+    try {
+      const result = await h.api.sendPrompt({ agentId: h.agentId, prompt: 'STALL_FIRST_TOKEN', clientNonce: 'stall-1' });
+      assert.equal(result.accepted, true);
+      await h.host.transcript.runLifecycle.drainExclusiveRuns(h.agentId);
+    } finally {
+      unsubscribe();
+    }
+    assert.deepEqual(pushes.map(tray => tray.errorKind), ['first_token_stall']);
+    const trays = (await h.api.getTrays()).filter(tray => tray.agentId === h.agentId && tray.kind === 'error');
+    assert.equal(trays.length, 1);
+    assert.equal(trays[0].errorKind, 'first_token_stall');
+    const bot = (await h.api.listAgents()).find(agent => agent.id === h.agentId);
+    assert.equal(bot.isRunningTurn, false);
+    assert.equal(bot.lastTurnSettlement?.clientNonce, 'stall-1');
+    assert.equal(bot.lastTurnSettlement?.errorCode, 'SAND-E0402');
+  });
+
   test('real 7891cb0 Host: a background result the bot answers in plain text still reaches the user', async (t) => {
     const h = await realHost(t, { wakeAnswer: 'plain' });
     await h.api.sendPrompt({ agentId: h.agentId, prompt: 'BUILD_CHECK please run the build and tell me', clientNonce: 'build-1' });

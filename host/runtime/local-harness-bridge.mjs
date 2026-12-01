@@ -2094,14 +2094,33 @@ export function installLocalHarnessBridge(library, { extensions, emitGatewayEven
               }
               return result;
             } catch (error) {
+              const classified = hostExecBindings?.classifyAgentError?.(error);
               if (nonce) {
-                const classified = hostExecBindings?.classifyAgentError?.(error);
                 session.db?.writeKv?.('lastTurnSettlement', JSON.stringify({
                   clientNonce: nonce,
                   outcome: 'error',
                   settledAtMs: Date.now(),
                   ...(classified?.code ? { errorCode: classified.code } : {}),
                 }));
+              }
+              // Detached RPCs have already acknowledged the send. Publish the failure through
+              // the same per-Bot error tray used by the rest of the Host.
+              if (options.awaitTurn === false && !options.hidden && error?.name !== 'AbortError' &&
+                  !this.tm.sessions.isAgentGone?.(agentId) && (this.currentTurnEpoch?.(session) ?? epoch) === epoch) {
+                const firstTokenStall = classified?.code === 'SAND-E0402';
+                try {
+                  this.tm.trayErrors?.pushError?.({
+                    agentId,
+                    title: 'Bot failed to respond',
+                    titleKind: 'bot_failed_to_respond',
+                    ...(firstTokenStall ? {
+                      errorKind: 'first_token_stall',
+                      detail: 'The model did not start responding in time.',
+                    } : {}),
+                  });
+                } catch {
+                  // A tray subscriber must not replace the original turn failure.
+                }
               }
               throw error;
             } finally {
