@@ -13,6 +13,8 @@ import java.net.URI;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.security.SecureRandom;
+import java.util.ArrayDeque;
+import java.util.Iterator;
 import java.util.Locale;
 import javax.net.ssl.SSLParameters;
 import javax.net.ssl.SSLSocket;
@@ -28,24 +30,54 @@ public class WebSocketClient {
 
     private static final String WS_GUID = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11";
 
+    // Most audio that may wait in the send queue. VoiceManager sends a 40 ms frame (1920 bytes of 24 kHz
+    // mono 16-bit PCM, about 2.6 KB as base64 JSON) 25 times a second, so 64 KiB is about one second of
+    // audio. The queue only grows once the OS send buffer is full too, i.e. when the uplink is slower than
+    // the audio; the oldest pending audio is then dropped instead of piling up without bound.
+    private static final int MAX_PENDING_AUDIO_BYTES = 64 * 1024;
+    // close() skips queued audio that has already waited this long: it is backlog, and the hang-up should not
+    // wait behind it. A socket that keeps up writes each frame within a millisecond of sendAudioText(), so on a
+    // healthy network nothing is skipped and the last frames before a hang-up still go out; the margin covers
+    // a writer thread that is briefly not scheduled.
+    private static final long STALE_AUDIO_MS = 200;
+    // How long close() gives the writer to hand the queued control frames and the close frame to the OS.
+    // A healthy socket takes them at once; after the deadline the uplink is stalled and the socket is
+    // aborted, which also unblocks a write stuck on a full send buffer.
+    private static final long CLOSE_TIMEOUT_MS = 1000;
+
     private final URI mUri;
     private final String mSubprotocol;
     private final String mOrigin;
     private final Listener mListener;
     private final SecureRandom mRandom = new SecureRandom();
     private final Object mWriteLock = new Object();
-    private final java.util.concurrent.ExecutorService mWriteExec =
-        java.util.concurrent.Executors.newSingleThreadExecutor(r -> {
-            Thread t = new Thread(r, "rokbot-ws-writer");
-            t.setDaemon(true);
-            return t;
-        });
+    // Outgoing frames in send order, drained by a single writer thread. Guarded by mQueueLock.
+    private final Object mQueueLock = new Object();
+    private final ArrayDeque<OutFrame> mQueue = new ArrayDeque<>();
+    private long mPendingAudioBytes = 0;
+    private boolean mWriterStopped = false;
+    private boolean mSocketClosed = false;
 
+    private volatile Socket mRawSocket;
     private Socket mSocket;
     private OutputStream mOut;
     private volatile boolean mClosed = false;
     private volatile boolean mOpen = false;
+    private volatile boolean mCloseFrameWritten = false;
     private Thread mReadThread;
+
+    private static final class OutFrame {
+        final int opcode;
+        final byte[] payload;
+        final boolean audio;
+        final long queuedAtNs = System.nanoTime();
+
+        OutFrame(int opcode, byte[] payload, boolean audio) {
+            this.opcode = opcode;
+            this.payload = payload;
+            this.audio = audio;
+        }
+    }
 
     public WebSocketClient(String url, String subprotocol, Listener listener) {
         this(url, subprotocol, null, listener);
@@ -69,18 +101,20 @@ public class WebSocketClient {
     }
 
     public void sendText(String text) {
+        queueText(text, false);
+    }
+
+    // For real-time audio such as input_audio_buffer.append. Audio keeps its place in send order with the
+    // sendText() frames around it, but when the uplink falls behind, the oldest pending audio beyond
+    // MAX_PENDING_AUDIO_BYTES is dropped, and close() skips audio that has waited STALE_AUDIO_MS. Frames sent
+    // with sendText() are never dropped.
+    public void sendAudioText(String text) {
+        queueText(text, true);
+    }
+
+    private void queueText(String text, boolean audio) {
         if (!isOpen() || text == null) return;
-        final byte[] utf8 = text.getBytes(StandardCharsets.UTF_8);
-        try {
-            mWriteExec.execute(() -> {
-                if (!mOpen || mOut == null) return;
-                try {
-                    sendFrame(0x1, utf8);
-                } catch (IOException e) {
-                    fail(e);
-                }
-            });
-        } catch (Throwable ignored) {}
+        enqueue(new OutFrame(0x1, text.getBytes(StandardCharsets.UTF_8), audio));
     }
 
     public void close(int code, String reason) {
@@ -91,18 +125,128 @@ public class WebSocketClient {
         payload[0] = (byte) ((code >> 8) & 0xff);
         payload[1] = (byte) (code & 0xff);
         System.arraycopy(reasonBytes, 0, payload, 2, reasonBytes.length);
-        try {
-            mWriteExec.execute(() -> {
-                try {
-                    if (mOpen && mOut != null) {
-                        sendFrame(0x8, payload);
-                    }
-                } catch (Throwable ignored) {}
-                closeSocketQuietly();
-            });
-        } catch (Throwable ignored) {
-            closeSocketQuietly();
+        boolean queued = false;
+        synchronized (mQueueLock) {
+            if (mOpen && !mWriterStopped) {
+                // Backlogged audio is stale once the call ends; the close frame follows the control frames.
+                dropStaleAudioLocked();
+                mQueue.addLast(new OutFrame(0x8, payload, false));
+                mQueueLock.notifyAll();
+                queued = true;
+            }
         }
+        if (!queued) {
+            closeSocketQuietly();
+            return;
+        }
+        Thread timeout = new Thread(this::awaitCloseOrAbort, "rokbot-ws-close-timeout");
+        timeout.setDaemon(true);
+        timeout.start();
+    }
+
+    private void enqueue(OutFrame frame) {
+        synchronized (mQueueLock) {
+            if (mClosed || mWriterStopped) return;
+            mQueue.addLast(frame);
+            if (frame.audio) {
+                mPendingAudioBytes += frame.payload.length;
+                trimAudioLocked();
+            }
+            mQueueLock.notifyAll();
+        }
+    }
+
+    // Drops the oldest pending audio until at most MAX_PENDING_AUDIO_BYTES is pending. Control frames stay.
+    private void trimAudioLocked() {
+        Iterator<OutFrame> it = mQueue.iterator();
+        while (mPendingAudioBytes > MAX_PENDING_AUDIO_BYTES && it.hasNext()) {
+            OutFrame frame = it.next();
+            if (frame.audio) {
+                it.remove();
+                mPendingAudioBytes -= frame.payload.length;
+            }
+        }
+    }
+
+    // Drops pending audio that has waited STALE_AUDIO_MS or longer. Control frames stay.
+    private void dropStaleAudioLocked() {
+        long now = System.nanoTime();
+        Iterator<OutFrame> it = mQueue.iterator();
+        while (it.hasNext()) {
+            OutFrame frame = it.next();
+            if (frame.audio && now - frame.queuedAtNs >= STALE_AUDIO_MS * 1000000L) {
+                it.remove();
+                mPendingAudioBytes -= frame.payload.length;
+            }
+        }
+    }
+
+    private void writeLoop() {
+        while (true) {
+            OutFrame frame;
+            synchronized (mQueueLock) {
+                while (mQueue.isEmpty() && !mWriterStopped) {
+                    try {
+                        mQueueLock.wait();
+                    } catch (InterruptedException e) {
+                        return;
+                    }
+                }
+                if (mWriterStopped) return;
+                frame = mQueue.pollFirst();
+                if (frame.audio) mPendingAudioBytes -= frame.payload.length;
+            }
+            try {
+                sendFrame(frame.opcode, frame.payload);
+            } catch (Throwable t) {
+                // Once closing, the socket may be aborted under a stuck write; that is not an error.
+                if (mClosed) {
+                    closeSocketQuietly();
+                } else {
+                    fail(t);
+                }
+                return;
+            }
+            if (frame.opcode == 0x8) {
+                mCloseFrameWritten = true;
+                closeSocketQuietly();
+                return;
+            }
+        }
+    }
+
+    private void awaitCloseOrAbort() {
+        long deadline = System.nanoTime() + CLOSE_TIMEOUT_MS * 1000000L;
+        synchronized (mQueueLock) {
+            long left;
+            while (!mSocketClosed && (left = deadline - System.nanoTime()) > 0) {
+                try {
+                    mQueueLock.wait(Math.max(1L, left / 1000000L));
+                } catch (InterruptedException e) {
+                    break;
+                }
+            }
+            if (mSocketClosed) return;
+        }
+        abortSocket();
+    }
+
+    // Closes the TCP socket under any TLS layer, which unblocks a write stuck on a full send buffer (closing
+    // an SSLSocket first tries to send close_notify and can block behind it). Unless the close frame already
+    // reached the OS, linger 0 resets the connection instead of leaving stale audio queued in the kernel.
+    private void abortSocket() {
+        Socket raw = mRawSocket;
+        if (raw != null) {
+            if (!mCloseFrameWritten) {
+                try {
+                    raw.setSoLinger(true, 0);
+                } catch (Throwable ignored) {}
+            }
+            try {
+                raw.close();
+            } catch (Throwable ignored) {}
+        }
+        closeSocketQuietly();
     }
 
     private void run() {
@@ -119,6 +263,7 @@ public class WebSocketClient {
             Socket plain = new Socket();
             plain.connect(new InetSocketAddress(host, port), 15000);
             plain.setTcpNoDelay(true);
+            mRawSocket = plain;
 
             if (secure) {
                 SSLSocketFactory factory = (SSLSocketFactory) SSLSocketFactory.getDefault();
@@ -183,6 +328,9 @@ public class WebSocketClient {
                 throw new IOException("Invalid Sec-WebSocket-Accept from server");
             }
 
+            Thread writer = new Thread(this::writeLoop, "rokbot-ws-writer");
+            writer.setDaemon(true);
+            writer.start();
             mOpen = true;
             if (mListener != null) mListener.onOpen(negotiatedProto);
 
@@ -244,7 +392,7 @@ public class WebSocketClient {
                 if (mListener != null) mListener.onClosed(code, reason);
                 return;
             } else if (opcode == 0x9) {
-                sendFrame(0xA, payload); // Pong
+                enqueue(new OutFrame(0xA, payload, false)); // Pong, via the writer so a stuck write cannot block reads
             } else if (opcode == 0xA) {
                 // Ignore Pong
             } else if (opcode == 0x1 || opcode == 0x2 || opcode == 0x0) {
@@ -310,12 +458,19 @@ public class WebSocketClient {
 
     private void closeSocketQuietly() {
         mOpen = false;
+        synchronized (mQueueLock) {
+            mWriterStopped = true;
+            mQueue.clear();
+            mPendingAudioBytes = 0;
+            mQueueLock.notifyAll();
+        }
         try {
             if (mSocket != null) mSocket.close();
         } catch (Throwable ignored) {}
-        try {
-            mWriteExec.shutdown();
-        } catch (Throwable ignored) {}
+        synchronized (mQueueLock) {
+            mSocketClosed = true;
+            mQueueLock.notifyAll();
+        }
     }
 
     private static String readHeaderLine(InputStream in) throws IOException {

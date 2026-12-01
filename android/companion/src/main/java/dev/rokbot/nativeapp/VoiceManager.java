@@ -221,7 +221,7 @@ public class VoiceManager {
         if (mSocket == null || !mSocket.isOpen() || pcmBytes == null || pcmBytes.length == 0) return;
         try {
             String b64 = Base64.encodeToString(pcmBytes, Base64.NO_WRAP);
-            mSocket.sendText(new JSONObject()
+            mSocket.sendAudioText(new JSONObject()
                 .put("type", "input_audio_buffer.append")
                 .put("audio", b64)
                 .toString());
