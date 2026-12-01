@@ -402,6 +402,49 @@ test('a turn completes when the network splits an event after its first data lin
   assert.equal(parts.at(-1).type, 'finish');
 });
 
+test('hidden reasoning metadata before a retryable failure still lets the turn use its backup', async () => {
+  const thinking = text => [
+    { type: 'message_start', message: { id: 'msg_hidden', model: 'claude-fixture' } },
+    { type: 'content_block_start', index: 0, content_block: { type: 'thinking', thinking: '' } },
+    ...(text ? [{ type: 'content_block_delta', index: 0, delta: { type: 'thinking_delta', thinking: text } }] : []),
+    { type: 'content_block_delta', index: 0, delta: { type: 'signature_delta', signature: 'fixture-signature' } },
+    { type: 'content_block_stop', index: 0 },
+  ];
+  const overloaded = { type: 'error', error: { type: 'overloaded_error', message: 'Overloaded' } };
+  const sealed = [
+    { type: 'response.created', response: { id: 'resp_hidden', model: 'fixture' } },
+    { type: 'response.output_item.added', output_index: 0, item: { type: 'reasoning', id: 'rs_hidden' } },
+    { type: 'response.output_item.done', output_index: 0, item: { type: 'reasoning', id: 'rs_hidden', summary: [], encrypted_content: 'sealed' } },
+  ];
+  const resetAfter = events => {
+    let sent = false;
+    return new Response(new ReadableStream({ pull(controller) {
+      if (sent) return controller.error(new TypeError('connection reset'));
+      sent = true;
+      controller.enqueue(new TextEncoder().encode(frames(events)));
+    } }));
+  };
+  const cases = [
+    // A thinking block that carries only its signature, then the provider is overloaded.
+    { format: 'anthropic', primary: () => new Response(frames([...thinking(''), overloaded])), hidden: ['redacted-reasoning'] },
+    { format: 'anthropic', primary: () => new Response(frames([...thinking('plan'), overloaded])), hidden: ['reasoning', 'reasoning-signature'] },
+    { format: 'openai-responses', primary: () => resetAfter(sealed), hidden: ['redacted-reasoning'] },
+  ];
+  for (const { format, primary, hidden } of cases) {
+    let backupCalls = 0;
+    const session = createModelSession({ model: 'fixture', apiFormat: format, baseUrl: 'https://primary.example/v1', apiKey: 'primary-key',
+      selectRequest: async () => ({ fallbacks: [{ baseUrl: 'https://backup.example/v1', apiFormat: 'openai', model: 'backup', apiKey: 'backup-key' }] }),
+      fetchImpl: async url => {
+        if (!String(url).startsWith('https://backup.example/')) return primary();
+        backupCalls++;
+        return new Response(frames([choice({ content: 'ok' }, 'stop'), '[DONE]']));
+      } });
+    const parts = await Array.fromAsync(session.getExecutor(history).stream({}, `hidden-${format}`, []).fullStream);
+    assert.deepEqual(parts.map(part => part.type), [...hidden, 'text-delta', 'finish'], `${format}: ${hidden}`);
+    assert.equal(backupCalls, 1, `${format}: ${hidden}`);
+  }
+});
+
 for (const format of API_FORMATS) {
   test(`${format}: a socket reset after visible text and buffered tool data is not replayed`, async t => {
     let socket;

@@ -138,6 +138,8 @@ const FORMATS = {
   'openai-responses': { endpoint: responsesEndpoint, turn: responsesTurn },
   anthropic: { endpoint: baseUrl => anthropicEndpoint(baseUrl), turn: anthropicTurn },
 };
+// Stream parts the user never sees. Every other part (text, tool calls) is visible output.
+const HIDDEN_PARTS = new Set(['reasoning', 'reasoning-signature', 'redacted-reasoning']);
 
 function deferred() {
   let resolve, reject;
@@ -423,8 +425,9 @@ export function createModelSession({ baseUrl, apiKey, model, onRequestId, apiFor
               while (true) {
                 const next = await iterator.next();
                 if (next.done) { turn = next.value; break; }
-                // Reasoning is hidden. A fallback is still safe until text or a tool call escapes.
-                if (next.value?.type !== 'reasoning') emittedVisibleOutput = true;
+                // Reasoning, its signature and redacted reasoning are hidden. A fallback is still safe
+                // until text or a tool call escapes.
+                if (!HIDDEN_PARTS.has(next.value?.type)) emittedVisibleOutput = true;
                 yield next.value;
               }
               activeIterator = undefined;
