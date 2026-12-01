@@ -325,7 +325,7 @@ async function showWorkspace() {
         // Ensure child processes (transport / Tailcat) and tray handles release all install-dir locks before replacing.
         await prepareBeforeQuit();
         try {
-          spawn('powershell.exe', buildWindowsDelayedInstallCommand(file, process.pid), {
+          spawn('powershell.exe', buildWindowsDelayedInstallCommand(file, process.pid, { profileDir: profile }), {
             detached: true,
             stdio: 'ignore',
             windowsHide: true,

@@ -30,6 +30,21 @@ const (
 	footerLength = 8 + 8 + 16
 )
 
+// payloadPrefixes lists every top folder the payload archive may carry: the current
+// product name first, then the pre-rename name, so a build of either revision installs.
+var payloadPrefixes = []string{appName, "RokBot Local"}
+
+// payloadPrefix returns the folder prefix (with its trailing slash) that firstName
+// sits under, trying the current name before the pre-rename one.
+func payloadPrefix(firstName string) (string, bool) {
+	for _, candidate := range payloadPrefixes {
+		if strings.HasPrefix(firstName, candidate+"/") {
+			return candidate + "/", true
+		}
+	}
+	return "", false
+}
+
 var (
 	footerMagicBytes = []byte(footerMagic)
 	errInUse         = errors.New("RokBot is running. Quit it first.")
@@ -193,7 +208,15 @@ func extract(data *payload, target string, report func(done, total int)) (uint64
 	}
 	var written uint64
 	// The payload is also the portable archive: everything sits under one top folder.
-	prefix := appName + "/"
+	// The folder was renamed with the product, so accept either name rather than
+	// rejecting a payload built by the other revision.
+	if len(reader.File) == 0 {
+		return 0, errors.New("unexpected payload layout")
+	}
+	prefix, ok := payloadPrefix(reader.File[0].Name)
+	if !ok {
+		return 0, errors.New("unexpected payload layout")
+	}
 	for index, entry := range reader.File {
 		if !strings.HasPrefix(entry.Name, prefix) {
 			return 0, fmt.Errorf("unexpected payload path %q", entry.Name)
@@ -603,12 +626,19 @@ func main() {
 		err = uninstall(self, filepath.Clean(directory), windowsShell, worker)
 	}
 	if err != nil {
+		// A silent (in-app update) run cannot show a dialog, so record the real reason
+		// where the client reads it and pick a distinct exit code for headless logs.
+		code := 1
 		if errors.Is(err, errInUse) {
-			tell(text("RokBot 正在运行，请先退出。", errInUse.Error()), mbIconError)
-			os.Exit(3)
+			code = 3
+			if silent && mode != "uninstall" {
+				writeInstallError(version, err) // keep exit 3 for a running client; just explain it.
+			}
+		} else if silent && mode != "uninstall" && writeInstallError(version, err) != "" {
+			code = 4
 		}
 		tell(text("操作未完成：", "The operation did not finish: ")+err.Error(), mbIconError)
-		os.Exit(1)
+		os.Exit(code)
 	}
 }
 
