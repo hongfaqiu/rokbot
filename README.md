@@ -52,6 +52,30 @@
 | 模型服务的 API Key | 兼容 OpenAI Chat Completions、OpenAI Responses 或 Anthropic Messages 的任意服务 |
 | Node.js 22.12+ | 只有第 3 步生成网页版界面时用到 |
 
+### 推荐配置
+
+个人或家庭用一套 Host 带一个 Bot，**2 核 4 GB** 是最低线，**4 核 8 GB** 是推荐配置。这两档来自 2C4G、4C8G 两台虚拟机从零部署后的完整功能测试（配对、附件、两轮真实对话、取消、重启后读回历史），以及一个生产实例约一周的实测占用：Host 内存峰值 0.9 GB，执行桌面 1.7 GB，两个镜像加起来约 13 GB。2C2G 两次限时测试都没跑通。
+
+| 项目 | 最低 | 推荐 | 说明 |
+| --- | --- | --- | --- |
+| CPU | 2 核 | 4 核 | 首次构建 Host 和桌面镜像最吃 CPU |
+| 内存 | 4 GB | 8 GB | Host 峰值约 0.9 GB，执行桌面约 1.7 GB，剩下留给构建和系统 |
+| 磁盘 | 20 GB 可用 | 40 GB 可用 | 镜像约 13 GB，加上构建缓存、数据卷和备份 |
+
+几个直接决定占用的参数，写在 `~/rokbot/.env` 里（`python3 deploy.py init` 生成）：
+
+| 变量 | 默认 | 什么时候要改 |
+| --- | --- | --- |
+| `ROKBOT_LISTEN_ADDRESS` | `127.0.0.1` | 局域网其他设备要连时改成服务器的局域网 IP；经防火墙暴露可以用 `0.0.0.0`，但 Docker 发布的端口会绕过 ufw |
+| `ROKBOT_BOX_SHM_SIZE` | `1gb` | Bot 在桌面里跑浏览器等重负载时调大，否则 Chrome 容易崩 |
+| `ROKBOT_BOX_MEM_LIMIT` | `0`（不限） | 机器上还跑别的东西时给执行桌面设上限，比如 `4g`，防止它吃掉整台机器 |
+| `ROKBOT_PUBLIC_URL` / `ROKBOT_WEB_PUBLIC_URL` | 空 | 客户端要填的对外地址，一般 `init --public-url` 时一起写入 |
+| `TZ` | `Asia/Singapore` | 改成自己的时区，例如 `Asia/Shanghai` |
+
+没有 `ROKBOT_BOX_CPU_LIMIT` 这类变量，要限 CPU 就在 `host/release/compose.yaml` 的 `box` 服务上加 `cpus`。
+
+一句话：拿得准就 4 核 8 GB 起步；只有 2 核 4 GB 的小机器也能跑起来，但别再往上压客户端和其它服务。
+
 ### 1. 部署 Host
 
 ```bash

@@ -52,6 +52,30 @@
 | Bir model hizmetinin API anahtarı | OpenAI Chat Completions, OpenAI Responses veya Anthropic Messages ile uyumlu herhangi bir hizmet |
 | Node.js 22.12+ | Yalnızca web istemcisini oluşturan 3. adım için |
 
+### Önerilen yapılandırma
+
+Kişisel veya aile kullanımında tek Host ve tek Bot için **2 çekirdek 4 GB RAM** alt sınır, **4 çekirdek 8 GB RAM** ise önerilen yapılandırmadır. İki değer de 2C4G ve 4C8G iki sanal makinede sıfırdan dağıtıp tam özellik turunu çalıştırmaktan (eşleştirme, ek dosyalar, iki gerçek sohbet, iptal, yeniden başlatma sonrası geçmiş) ve bir üretim örneğinin yaklaşık bir haftalık ölçülen kullanımından gelir: Host tepe 0,9 GB, masaüstü 1,7 GB, iki imaj birlikte yaklaşık 13 GB. 2C2G üzerinde yapılan iki süreli deneme hiç tamamlanmadı.
+
+| Kaynak | En az | Önerilen | Neden |
+| --- | --- | --- | --- |
+| CPU | 2 çekirdek | 4 çekirdek | Host ve masaüstü imajlarının ilk derlemesi en ağır adımdır |
+| Bellek | 4 GB | 8 GB | Host için yaklaşık 0,9 GB, masaüstü için 1,7 GB; derlemeye ve sisteme de yer kalır |
+| Disk | 20 GB boş | 40 GB boş | Yaklaşık 13 GB imaj, üstüne derleme önbelleği, birimler ve yedekler |
+
+Kullanımı doğrudan belirleyen birkaç ayar `~/rokbot/.env` içinde durur; `python3 deploy.py init` bu dosyayı yazar:
+
+| Değişken | Varsayılan | Ne zaman değiştirilir |
+| --- | --- | --- |
+| `ROKBOT_LISTEN_ADDRESS` | `127.0.0.1` | Başka cihazlar bağlanacaksa sunucunun yerel ağ adresini yazın; güvenlik duvarı arkasında `0.0.0.0` çalışır, ama Docker'ın açtığı portlar ufw'yi atlar |
+| `ROKBOT_BOX_SHM_SIZE` | `1gb` | Botlar masaüstünde tarayıcı gibi ağır işler yaptığında artırın, aksi halde Chrome kolayca çöker |
+| `ROKBOT_BOX_MEM_LIMIT` | `0` (sınırsız) | Makinede başka şeyler de çalışıyorsa masaüstüne üst sınır koyun, örneğin `4g` |
+| `ROKBOT_PUBLIC_URL` / `ROKBOT_WEB_PUBLIC_URL` | boş | İstemcilerin kullanacağı adres; genellikle `init --public-url` bunları yazar |
+| `TZ` | `Asia/Singapore` | Kendi saat diliminizi yazın, örneğin `Asia/Shanghai` |
+
+`ROKBOT_BOX_CPU_LIMIT` diye bir değişken yok; CPU sınırlamak için `host/release/compose.yaml` içindeki `box` servisine `cpus` ekleyin.
+
+Kısacası: imkân varsa 4 çekirdek 8 GB ile başlayın; 2C4G bir makine de çalışır, yalnız üstüne başka istemci ve servis yığmayın.
+
 ### 1. Host'u dağıtın
 
 ```bash
