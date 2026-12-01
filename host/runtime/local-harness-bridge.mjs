@@ -1052,12 +1052,21 @@ export function createRunnerForSession(library, tm, session, { extensions, emitG
     library, agentId, tm, canReach: reachable,
     createGroup: typeof createGroup === 'function'
       ? createGroup
-      : (...args) => {
-        const owner = groupOwner(tm);
-        if (typeof owner !== 'function') {
+      : (args) => {
+        // The runner's own manager is the group store this Bot writes to. The one a Host API named
+        // (groupOwner) is only a fallback: some runners are built on a manager stand-in.
+        const manager = typeof tm?.createGroup === 'function' ? tm : groupOwner(tm);
+        if (typeof manager?.createGroup !== 'function') {
           throw new Error('This Bot cannot create a group chat yet: the Host is still starting up.');
         }
-        return owner(...args);
+        // Same normalisation as local-groups.mjs: the manager's createGroup goes straight to
+        // GroupChatGlue#createGroup, which reads `memberIds` (a gateway request says memberAgentIds).
+        return manager.createGroup({
+          name: args.name,
+          description: args.description,
+          memberIds: args.memberIds ?? args.memberAgentIds ?? [],
+          ...(args.namedBy === undefined ? {} : { namedBy: args.namedBy }),
+        });
       },
   }).tools;
   const transcriptReader = createLocalTranscriptReaderPort({ tm, session, agentId });
@@ -1306,13 +1315,18 @@ export function createRunnerForSession(library, tm, session, { extensions, emitG
 const modelChangeControllers = new WeakMap();
 
 /**
- * The Host API that owns a transcript manager's group store. CreateGroupChat creates through that
- * API's own `createGroup` (the local one installLocalGroups restores), so a Bot-made room is the same
- * kind of room the clients' "+ 创建群聊" makes. Tracked weakly: a Host that is gone takes it with it.
+ * The transcript manager that owns a group store. CreateGroupChat creates through its own
+ * `createGroup` — the same manager `installLocalGroups` puts behind the clients' "+ 创建群聊" — so a
+ * Bot-made room is the same kind of room. Tracked weakly: a Host that is gone takes it with it.
  */
 const groupOwners = new WeakMap();
 
-/** The owner of the group store behind `tm`, or undefined before any Host API was seen for it. */
+/** The manager local-groups.mjs tagged onto a `createGroup` it answered (a Host may wrap it; the tag follows). */
+const groupManagerTag = (createGroup) => (typeof createGroup === 'function'
+  ? createGroup[Symbol.for('rokbot.localGroups.manager')]
+  : undefined);
+
+/** The manager that owns the group store behind `tm`, or undefined before any Host API was seen. */
 export function groupOwner(tm) {
   return groupOwners.get(tm) ?? groupOwners.get(groupOwners.get(tm));
 }
@@ -2243,14 +2257,15 @@ export function decorateHostExtensionsFor2bb5e41(extension, api, { context, libr
     return api;
   }
   if (extension.id === 'transcript') {
-    // This API owns the group store; CreateGroupChat creates through its `createGroup`
-    // (installLocalGroups restored the local one above). Name it on the API and on the manager it
-    // hands out (the object ensureRunnerRegistry answers), so every runner of this Host finds it.
+    // CreateGroupChat creates through a manager's own `createGroup` (the one installLocalGroups puts
+    // behind this API), so name that manager on the API and on the transcript object it hands out
+    // (what ensureRunnerRegistry answers): every runner of this Host then finds it.
     const apiTm = api.transcript;
-    if (typeof api.createGroup === 'function') {
-      const owner = (args) => api.createGroup(args);
+    const manager = groupManagerTag(api.createGroup)
+      ?? (apiTm && typeof apiTm.createGroup === 'function' ? apiTm : undefined);
+    if (manager) {
       for (const holder of [api, apiTm]) {
-        if (holder && typeof holder === 'object' && !groupOwners.has(holder)) groupOwners.set(holder, owner);
+        if (holder && typeof holder === 'object' && !groupOwners.has(holder)) groupOwners.set(holder, manager);
       }
     }
     installLocalHarnessBridge(library, {

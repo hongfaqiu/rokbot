@@ -475,25 +475,15 @@ if (configuredSeed) {
       const alpha = (await api.createAgent({ name: 'alpha', description: 'BOTTAG_ALPHA' })).agent.id;
       const beta = (await api.createAgent({ name: 'beta', description: 'BOTTAG_BETA' })).agent.id;
 
-      // What this Bot's CreateGroupChat hands the Host's group store: TranscriptManager#groupChat is
-      // what the gateway's createGroup answers with. Stub it here (recording, then inventing the group)
-      // so this test covers the tool and the room; the store itself is covered by local-groups tests.
-      const glue = host.transcript?.groupChat;
-      let requested = null;
-      const realCreateGroup = glue.createGroup.bind(glue);
-      glue.createGroup = async (args) => {
-        requested = { ...args };
-        const made = await realCreateGroup({ ...args, memberIds: args.memberAgentIds, namedBy: undefined });
-        return made;
-      };
+      // Nothing is stubbed: CreateGroupChat runs its own createGroup against the real group store, so
+      // this covers the tool, the member list it sends and the room that results.
 
       // The owner talks to alpha; alpha is offered CreateGroupChat and puts itself and beta in a room.
       await api.openAgent({ id: alpha });
       await api.sendPrompt({ agentId: alpha, prompt: `CREATE_ROOM 发布小组 ${beta}`, clientNonce: 'cg-1' });
       const result = await waitFor(() => h.finalResults.get('create'), { what: 'alpha\'s CreateGroupChat result' });
       assert.equal(result.tool, 'CreateGroupChat', `the kernel offered the Bot the tool under its name; offered: ${JSON.stringify(result.tools)}`);
-      assert.deepEqual(requested?.memberAgentIds, [alpha, beta], `the glue was asked for exactly the caller and the named Bot; got ${JSON.stringify(requested)}; result: ${result.results.join(' | ').slice(0, 300)}`);
-      assert.match(result.results.join('\n'), /Created group "发布小组"/);
+      assert.match(result.results.join('\n'), /Created group "发布小组"/, `result: ${result.results.join(' | ').slice(0, 300)}`);
       await host.transcript.runLifecycle.drainExclusiveRuns(alpha);
 
       const groups = (await api.listAgents()).filter((agent) => agent.isGroup);

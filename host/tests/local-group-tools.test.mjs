@@ -242,11 +242,13 @@ test('a runner started under its Host API gets CreateGroupChat, which creates th
     roster: { listAgentsSync: () => agents },
     sessions: { get activeSession() { return { id: CALLER }; } },
   };
-  // The transcript extension is where the bridge meets the Host API; that API owns the group store.
+  // The transcript extension is where the bridge meets the Host API; that API owns the group store,
+  // and installLocalGroups is what answers its createGroup locally (the gateway one is replaced).
+  const store = withLocalGroups({ createGroup: async () => { throw new Error('server'); } }, manager);
   const hostApi = {
     // The Host API answers ensureRunnerRegistry; the bridge binds its runners (and the tool) to it.
     transcript: tm,
-    createGroup: (args) => withLocalGroups({ createGroup: async () => { throw new Error('server'); } }, manager).createGroup(args),
+    createGroup: store.createGroup,
   };
   assert.equal(decorateHostExtensionsFor2bb5e41({ id: 'transcript' }, hostApi, { library, apis: new Map(), context: {} }), hostApi);
 
