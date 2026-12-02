@@ -27,10 +27,13 @@ async function boxesAdmin(request, response, path, executionNode) {
 
   if (path === '/admin/api/boxes') {
     if (method === 'GET') {
+      const boxes = registry.list();
       sendJson(response, 200, {
-        boxes: registry.list(),
+        boxes,
         providerKinds: listBoxProviderKinds(),
         bindings: registry.listBotBindings(),
+        // A bot with no explicit binding follows this box; the console shows it as 全局默认.
+        defaultBoxId: boxes.find(box => box.isDefault === true)?.id ?? null,
       });
       return true;
     }
@@ -92,6 +95,13 @@ async function boxesAdmin(request, response, path, executionNode) {
           const body = await jsonBody(request);
           const updated = await registry.setBotBinding(botId, body?.executionBoxId);
           sendJson(response, 200, { ...updated, resolved: registry.resolveForBot(botId) });
+          return true;
+        }
+        // DELETE clears the per-bot file *and* the registry entry, so the bot really follows the
+        // global default again instead of keeping a stale executionBoxId in box-settings.json.
+        if (method === 'DELETE') {
+          const cleared = await registry.clearBotBinding(botId);
+          sendJson(response, 200, { ...cleared, resolved: registry.resolveForBot(botId) });
           return true;
         }
         throw new HttpError(405, 'Method not allowed');

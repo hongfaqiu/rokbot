@@ -317,7 +317,10 @@ export class BoxRegistry {
     this.env = env ?? process.env;
     this.fetch = fetchImpl;
     this.network = network;
-    this.store = new JsonStore(join(dataDir, 'boxes.json'), {
+    // JsonStore exposes the file as `filename`; keep the path here so reload()/reloadSync() never
+    // depend on a property the store does not have.
+    this.boxesFile = join(dataDir, 'boxes.json');
+    this.store = new JsonStore(this.boxesFile, {
       version: 1,
       revision: '',
       boxes: [],
@@ -347,7 +350,7 @@ export class BoxRegistry {
 
   /** Reload boxes.json from disk so a running Host sees updates written by the Self-Host server. */
   async reload() {
-    const fresh = await readJson(this.store.path, null);
+    const fresh = await readJson(this.boxesFile, null);
     if (fresh && typeof fresh === 'object') {
       this.store.value = {
         version: fresh.version ?? 1,
@@ -362,7 +365,7 @@ export class BoxRegistry {
   /** Synchronously refresh boxes.json from disk when available (for sync routing decisions). */
   reloadSync() {
     try {
-      const raw = readFileSync(this.store.path, 'utf8');
+      const raw = readFileSync(this.boxesFile, 'utf8');
       const fresh = JSON.parse(raw);
       if (fresh && typeof fresh === 'object') {
         this.store.value = {
@@ -392,18 +395,43 @@ export class BoxRegistry {
     return entry ? structuredClone(entry) : null;
   }
 
-  /** Redacted list of all registered boxes. */
-  list() {
-    return this.store.value.boxes.map(entry =>
-      publicBoxRecord(entry, { hasEphemeralCredentials: this.ephemeralCredentials.has(entry.id) }));
+  /**
+   * The built-in box of this deployment (ROKBOT_BOX_HOST / ROKBOT_EXECUTION_URL), as a redacted record.
+   * It is not written to boxes.json, so it is merged into list()/get() to be selectable like any other
+   * box. `isDefault` is only true when no registered box is flagged default and the built-in box is
+   * what a bot with binding "default" actually resolves to.
+   */
+  builtinBox() {
+    const entry = this._builtinBox();
+    if (!entry) return null;
+    const noExplicitDefault = !this.store.value.boxes.some(item => item.isDefault === true);
+    const record = publicBoxRecord(
+      { ...entry, isDefault: entry.isDefault === true && noExplicitDefault },
+      { hasEphemeralCredentials: false },
+    );
+    return { ...record, builtin: true };
   }
 
-  /** Redacted view of a single registered box, or null if absent. */
+  /** Redacted list of selectable boxes: registered boxes first, then the built-in box of this deployment. */
+  list() {
+    const registered = this.store.value.boxes.map(entry =>
+      publicBoxRecord(entry, { hasEphemeralCredentials: this.ephemeralCredentials.has(entry.id) }));
+    const builtin = this.builtinBox();
+    return builtin ? [...registered, builtin] : registered;
+  }
+
+  /** Redacted view of a single selectable box (registered or built-in), or null if absent. */
   get(id) {
     const entry = this._findInternal(id);
-    return entry
-      ? publicBoxRecord(entry, { hasEphemeralCredentials: this.ephemeralCredentials.has(entry.id) })
-      : null;
+    if (entry) return publicBoxRecord(entry, { hasEphemeralCredentials: this.ephemeralCredentials.has(entry.id) });
+    const builtin = this.builtinBox();
+    return builtin && builtin.id === id ? builtin : null;
+  }
+
+  /** True when `id` names the built-in box of this deployment rather than a registered entry. */
+  isBuiltinBox(id) {
+    const builtin = this._builtinBox();
+    return Boolean(builtin && builtin.id === id);
   }
 
   /** Register a new box backend entry. */
@@ -574,7 +602,18 @@ export class BoxRegistry {
 
   async setDefault(id) {
     const existing = this._findInternal(id);
-    if (!existing) throw notFound(`Box "${id}" not found`);
+    if (!existing) {
+      // The built-in box is not a registry entry: it becomes the default by leaving no registered box
+      // flagged default, which is exactly the fallback order _resolveInternalForBot() applies.
+      if (this.isBuiltinBox(id)) {
+        await this.store.mutate(state => {
+          for (const item of state.boxes) item.isDefault = false;
+          state.revision = randomUUID();
+        });
+        return this.get(id);
+      }
+      throw notFound(`Box "${id}" not found`);
+    }
     return this.update(id, { isDefault: true });
   }
 
@@ -650,7 +689,7 @@ export class BoxRegistry {
 
     if (target !== 'default' && target !== 'none') {
       assertValidBoxId(target, { allowReserved: false });
-      if (!this._findInternal(target)) {
+      if (!this._findInternal(target) && !this.isBuiltinBox(target)) {
         throw notFound(`Cannot bind bot "${cleanBotId}" to unknown box "${target}"`);
       }
     }
@@ -699,7 +738,7 @@ export class BoxRegistry {
     return { ...(this.store.value.botBindings ?? {}) };
   }
 
-  _syntheticEnvBox() {
+  _builtinBox() {
     const execUrl = String(this.env?.ROKBOT_EXECUTION_URL ?? this.env?.GROKBOT_EXECUTION_URL ?? '').trim().replace(/\/+$/, '');
     const boxHost = String(this.env?.ROKBOT_BOX_HOST ?? this.env?.GROKBOT_BOX_HOST ?? '').trim();
     if (!execUrl && !boxHost) return null;
@@ -715,6 +754,7 @@ export class BoxRegistry {
       hasDesktop: true,
       status: 'running',
       synthetic: true,
+      builtin: true,
       endpoint: {
         ...(execUrl ? { url: execUrl } : {}),
         ...(boxHost ? { host: boxHost } : {}),
@@ -748,7 +788,8 @@ export class BoxRegistry {
 
     // 2. Explicit box ID — NEVER silently fall back to default or another box!
     if (binding !== 'default') {
-      const entry = this._findInternal(binding);
+      const builtin = this._builtinBox();
+      const entry = this._findInternal(binding) ?? (builtin && builtin.id === binding ? builtin : null);
       if (!entry) {
         return {
           mode: 'unavailable',
@@ -805,7 +846,20 @@ export class BoxRegistry {
       };
     }
 
-    // If boxes exist without an explicit isDefault flag, use the first available enabled box.
+    // A default binding with no box flagged default reaches the built-in box of this deployment first:
+    // that is the box the deployment runs beside, and it is what the env fallback used to resolve to.
+    const builtinEntry = this._builtinBox();
+    if (builtinEntry && !this.store.value.boxes.some(item => item.isDefault === true)) {
+      return {
+        mode: 'box',
+        botId: cleanBotId,
+        binding: 'default',
+        entry: builtinEntry,
+        available: true,
+      };
+    }
+
+    // Otherwise, first available enabled registered box.
     if (this.store.value.boxes.length > 0) {
       const firstEnabled = this.store.value.boxes.find(
         item => item.enabled !== false && !UNAVAILABLE_STATUSES.has(item.status),
@@ -833,7 +887,7 @@ export class BoxRegistry {
     }
 
     // Fallback to environment-configured box (backward compatibility with single-box compose/env deployments).
-    const synthetic = this._syntheticEnvBox();
+    const synthetic = this._builtinBox();
     if (synthetic) {
       return {
         mode: 'box',
@@ -906,8 +960,31 @@ export class BoxRegistry {
     });
   }
 
-  /** Probe a registered box's health and update its recorded status. */
+  /** Probe a registered (or built-in) box's health and update its recorded status. */
   async test(id) {
+    const builtin = this._builtinBox();
+    if (builtin && builtin.id === id) {
+      // The built-in box is the container beside this Host; there is no snapshot record to update.
+      try {
+        const connection = entryToConnection(builtin);
+        if (connection.executionUrl) {
+          const response = await this.fetch(`${connection.executionUrl.replace(/\/+$/, '')}/health`, {
+            headers: {
+              ...(connection.token ? { authorization: `Bearer ${connection.token}` } : {}),
+              ...(connection.edgeCookie ? { cookie: connection.edgeCookie } : {}),
+            },
+            signal: AbortSignal.timeout(15_000),
+            redirect: 'error',
+          });
+          const body = await response.json().catch(() => ({}));
+          const ok = response.ok && body?.ready !== false;
+          return { ok, id, status: ok ? 'running' : 'unavailable', builtin: true, protocol: body?.protocol, services: body?.services };
+        }
+        return { ok: true, id, status: 'running', builtin: true, host: connection.host, execPort: connection.execPort };
+      } catch (error) {
+        return { ok: false, id, status: 'unavailable', builtin: true, error: redactBoxSecrets(error?.message ?? 'Built-in box is unreachable') };
+      }
+    }
     const entry = this._findInternal(id);
     if (!entry) throw notFound(`Box "${id}" not found`);
     if (entry.enabled === false) {

@@ -303,3 +303,49 @@ test('BoxRegistry.test probes remote /health with Bearer token + edgeCookie', as
   assert.equal(JSON.stringify(result).includes(TEST_TOKEN_A), false);
   assert.equal(JSON.stringify(result).includes('ibp_'), false);
 });
+
+test('BoxRegistry lists the built-in box of the deployment and lets it be the global default', async t => {
+  const dataDir = await mkdtemp(join(tmpdir(), 'rokbot-box-registry-builtin-'));
+  const agentsDir = join(dataDir, 'host-data', 'agents');
+  t.after(() => rm(dataDir, { recursive: true, force: true }));
+
+  // A deployment with no ROKBOT_BOX_HOST / ROKBOT_EXECUTION_URL has no built-in box at all.
+  const bare = await loadBoxRegistry(dataDir, { agentsRootDir: agentsDir, env: {} });
+  assert.deepEqual(bare.list(), []);
+  assert.equal(bare.builtinBox(), null);
+
+  const withBuiltin = await loadBoxRegistry(dataDir, {
+    agentsRootDir: agentsDir,
+    env: { ROKBOT_BOX_HOST: 'box', ROKBOT_BOX_TOKEN: TEST_TOKEN_A },
+  });
+  const listed = withBuiltin.list();
+  assert.equal(listed.length, 1);
+  assert.equal(listed[0].id, 'env-local-box');
+  assert.equal(listed[0].kind, 'local');
+  assert.equal(listed[0].builtin, true);
+  assert.equal(listed[0].isDefault, true);
+  assert.equal(JSON.stringify(listed).includes(TEST_TOKEN_A), false, 'built-in records are redacted too');
+  assert.equal(withBuiltin.test === undefined, false);
+
+  // A registered box flagged default takes over, and the built-in box stops claiming to be default.
+  await withBuiltin.add({ id: 'cloud-1', name: 'Cloud', kind: 'remote', isDefault: true,
+    endpoint: { url: 'https://gw.example.test:18443', token: TEST_TOKEN_B, privateNetwork: true } });
+  const both = withBuiltin.list();
+  assert.deepEqual(both.map(box => box.id), ['cloud-1', 'env-local-box']);
+  assert.equal(both.find(box => box.id === 'cloud-1').isDefault, true);
+  assert.equal(both.find(box => box.id === 'env-local-box').isDefault, false);
+
+  // Setting the built-in box as default clears the registered flag, which is the resolver's fallback order.
+  await withBuiltin.setDefault('env-local-box');
+  assert.equal(withBuiltin.list().find(box => box.id === 'env-local-box').isDefault, true);
+  assert.equal(withBuiltin.list().find(box => box.id === 'cloud-1').isDefault, false);
+  assert.equal(withBuiltin.resolveForBot('any-bot').box.id, 'env-local-box');
+
+  // Explicit bot binding to the built-in box works because it is a resolvable id.
+  await withBuiltin.setBotBinding('bound-bot', 'env-local-box');
+  assert.equal(withBuiltin.resolveForBot('bound-bot').box.id, 'env-local-box');
+  assert.equal(withBuiltin.resolveForBot('bound-bot').binding, 'env-local-box');
+
+  assert.equal(withBuiltin.get('env-local-box').builtin, true);
+  assert.equal(withBuiltin.get('nope'), null);
+});
