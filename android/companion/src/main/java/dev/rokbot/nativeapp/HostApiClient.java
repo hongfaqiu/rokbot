@@ -37,6 +37,8 @@ import javax.net.ssl.HttpsURLConnection;
 import javax.net.ssl.SSLSocket;
 import javax.net.ssl.SSLSocketFactory;
 
+import dev.grokbot.local.TailcatBridge;
+
 public class HostApiClient {
     public static final int CHUNK_BYTES = 4 * 1024 * 1024;
     public static final long REGULAR_FILE_LIMIT = 25L * 1024 * 1024;
