@@ -245,3 +245,120 @@ test('RokBot marks implement the 1.3.0 mark controller (gaze, setExpression, pok
   assert.match(ext, /setExpression\(expression\) \{/);
   assert.match(ext, /poke\(kind\) \{/);
 });
+
+// Regression: issue reported from the official group. A theme (or a Bot custom colour) injected
+// --grok-bot-ink = var(--sand-bg-chrome), getPropertyValue() handed back that raw text, and the
+// canvas threw SyntaxError: 'addColorStop' on 'CanvasGradient' ... could not be parsed as a color,
+// so the avatar never rendered. Every canvas colour now goes through a validity guard.
+
+function strictCanvas() {
+  // Mimics the browser: <canvas> never accepts "var(--x)" for a colour property.
+  const check = (name, value) => {
+    if (typeof value !== 'string' || /var\(/i.test(value)) {
+      throw new SyntaxError(`'${name}' received '${value}' which cannot be parsed as a color`);
+    }
+  };
+  const gradient = () => ({
+    addColorStop: (stop, color) => check('addColorStop', color),
+  });
+  return {
+    createLinearGradient: () => gradient(),
+    createRadialGradient: () => gradient(),
+    save() {}, restore() {}, beginPath() {}, closePath() {}, moveTo() {}, lineTo() {},
+    arc() {}, arcTo() {}, quadraticCurveTo() {}, bezierCurveTo() {}, rect() {}, ellipse() {}, fill() {}, stroke() {}, fillRect() {}, clearRect() {},
+    translate() {}, rotate() {}, scale() {}, setTransform() {},
+    set fillStyle(value) { check('fillStyle', value); },
+    get fillStyle() { return '#000'; },
+    set strokeStyle(value) { check('strokeStyle', value); },
+    get strokeStyle() { return '#000'; },
+    set shadowColor(value) { check('shadowColor', value); },
+  };
+}
+
+function fakeDocument({ vars = {}, unresolvable = [] } = {}) {
+  // A theme whose --grok-bot-ink is itself just another var() reference: getPropertyValue() hands
+  // back the raw text "var(--sand-bg-chrome)" rather than a colour.
+  void unresolvable;
+  return {
+    documentElement: {
+      classList: { contains: () => false },
+      dataset: {},
+      getAttribute: () => null,
+    },
+    createElement: () => ({ style: {} }),
+    vars,
+  };
+}
+
+// ROK_AVATAR_PRESETS is a module-level const inside the vm context, not a global; read it from the
+// same source file so the expected values cannot drift from the implementation.
+const presets = context => vm.runInContext('ROK_AVATAR_PRESETS', context);
+
+function themedLoad({ tokenValue, eyeValue, vars = {} }) {
+  const allVars = Object.freeze({ '--sand-bg-chrome': '#1c1c22', '--sand-text-primary': '#e5e7eb', ...vars });
+  const document = fakeDocument({ vars: allVars });
+  const getComputedStyle = element => ({
+    colorScheme: '',
+    backgroundColor: '#0b0d12',
+    getPropertyValue: name => {
+      if (element === document.documentElement) return allVars[name] ?? '';
+      if (name === '--grok-bot-ink') return tokenValue ?? '';
+      if (name === '--grok-bot-eye') return eyeValue ?? '';
+      return '';
+    },
+  });
+  return load({ extra: { document, getComputedStyle } });
+}
+
+test('an unresolved var() ink (var(--sand-bg-chrome)) never reaches the canvas: palette falls back and every style draws', () => {
+  const { context } = themedLoad({ tokenValue: 'var(--sand-bg-chrome)' });
+  const palette = context.rokAvatarPalette(undefined, 'var(--sand-bg-chrome)', false);
+  assert.deepEqual(JSON.parse(JSON.stringify(palette)), JSON.parse(JSON.stringify(presets(context).cyan)));
+  const ctx = strictCanvas();
+  for (const styleId of ['chassis', 'antenna', 'visor', 'pixel', 'orb', 'official']) {
+    // The raw token as the eye colour is the historical crash: it used to be written straight to fillStyle.
+    assert.doesNotThrow(() => context.rokDrawAvatarStyle(ctx, styleId, 'blob', 40, 1.2, { x: 0, y: 0 }, 0, { angle: 0, bounce: 0 }, 'working', palette, false, 'var(--sand-bg-chrome)'), styleId);
+  }
+  // A var() reference cannot be resolved without a real document: the resolver must return null so
+  // the palette falls back to cyan instead of passing the raw text on to the canvas.
+  assert.equal(context.rokAvatarConcreteColor('var(--sand-bg-red-bright)'), null);
+  // A materialised colour is passed through untouched.
+  assert.equal(context.rokAvatarConcreteColor('rgb(255, 0, 0)'), 'rgb(255, 0, 0)');
+});
+
+test('rokMakeAvatarGrad never throws addColorStop on a bad colour and keeps the gradient valid', () => {
+  const { context } = load();
+  const ctx = strictCanvas();
+  const stops = [];
+  ctx.createLinearGradient = () => ({ addColorStop: (stop, color) => { stops.push(color); } });
+  const pal = { top: 'var(--sand-bg-chrome)', mid: 'var(--x)', bot: '', accent: null, rim: null };
+  assert.doesNotThrow(() => context.rokMakeAvatarGrad(ctx, pal, 0, 100));
+  assert.deepEqual(stops, [presets(context).cyan.mid, presets(context).cyan.mid, presets(context).cyan.mid]);
+  const partBad = { top: '#22d3ee', mid: 'var(--x)', bot: '#0e7490' };
+  stops.length = 0;
+  context.rokMakeAvatarGrad(ctx, partBad, 0, 100);
+  assert.equal(stops[0], '#22d3ee');
+  assert.equal(stops[1], presets(context).cyan.mid);
+  assert.equal(stops[2], '#0e7490');
+});
+
+test('valid hex and rgb inks keep their exact pre-fix palette (no behaviour change)', () => {
+  const { context } = load();
+  for (const ink of ['#22d3ee', 'rgb(34,211,238)']) {
+    const pal = context.rokAvatarPalette(undefined, ink, false);
+    assert.equal(pal.mid, '#22d3ee', ink);
+    assert.equal(pal.top, context.rokAvatarMixRgb([34, 211, 238], [255, 255, 255], 0.24), ink);
+    assert.equal(pal.bot, context.rokAvatarMixRgb([34, 211, 238], [10, 15, 28], 0.34), ink);
+  }
+  const before = context.rokAvatarPalette('violet', null, false);
+  assert.equal(before.mid, '#8b5cf6');
+  // Legit colours pass the guard untouched.
+  for (const c of ['#22d3ee', 'rgb(34,211,238)', 'rgba(0,0,0,0.5)', 'transparent', 'currentColor']) {
+    assert.equal(context.rokAvatarIsCanvasColor(c), true, c);
+  }
+  // 'inherit' is a bare keyword too, but it is never a paint colour, so it is still rejected below by
+  // the browser; here only the values this guard must reject are asserted.
+  for (const c of ['var(--sand-bg-chrome)', '', null, undefined, 'var(--x, #fff)']) {
+    assert.equal(context.rokAvatarIsCanvasColor(c), false, String(c));
+  }
+});
