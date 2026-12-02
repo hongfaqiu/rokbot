@@ -38,10 +38,10 @@
 <link rel="apple-touch-icon" href="/apple-touch-icon.png">
 <script src="/theme.js?v=4"></script>
 <link rel="stylesheet" href="/style.css?v=5">
-<link rel="stylesheet" href="/demos.css?v=4">
+<link rel="stylesheet" href="/demos.css?v=5">
 <script src="/lang.js?v=4" defer></script>
 <script src="/site.js?v=5" defer></script>
-<script src="/demos.js?v=4" defer></script>
+<script src="/demos.js?v=5" defer></script>
 </head>
 <body>
 <!-- Unified Inline SVG Icon Sprite (Lucide-style 24x24, currentColor) -->
@@ -301,72 +301,118 @@
         </ul>
       </div>
 
-      <ol class="timeline">
-        <li class="timeline-item reveal">
-          <div class="timeline-left">
-            <span class="step-tag">01</span>
-            <h3><span lang="zh">部署 Host 与云电脑</span><span lang="en">Deploy the Host &amp; box</span></h3>
-          </div>
-          <div class="timeline-right">
-            <p>
-              <span lang="zh">克隆仓库，用部署工具 <code>host/deploy.py</code> 依次检查环境、写入配置、构建并启动。第一次构建会下载并校验原版文件，耗时比之后的更新长；完成后会打印管理页和网页版的地址。</span>
-              <span lang="en">Clone the repo and let the deploy tool <code>host/deploy.py</code> check the environment, write the config, then build and start everything. The first build downloads and verifies the original files, so it takes longer than later updates; when it finishes it prints the admin and web client addresses.</span>
-            </p>
-            <div class="code-wrap">
-              <pre><code>git clone https://github.com/hongfaqiu/rokbot.git rokbot-src
+      <div class="qs-motion-grid" id="qsMotionStage">
+        <ol class="qs-steps" id="qsSteps">
+          <li class="qs-step-card reveal is-active" data-qs-step="0">
+            <button type="button" class="qs-step-trigger" data-qs-jump="0" aria-current="step">
+              <span class="step-tag">01</span>
+              <span class="qs-step-title">
+                <span lang="zh">部署 Host 与云电脑</span>
+                <span lang="en">Deploy the Host &amp; box</span>
+              </span>
+              <span class="qs-step-state" data-qs-state="0">
+                <span lang="zh">运行中</span><span lang="en">Running</span>
+              </span>
+            </button>
+            <div class="qs-step-body">
+              <p>
+                <span lang="zh">克隆仓库，用部署工具 <code>host/deploy.py</code> 依次检查环境、写入配置、构建并启动。第一次构建会下载并校验原版文件，耗时比之后的更新长；完成后会打印管理页和网页版的地址。</span>
+                <span lang="en">Clone the repo and let the deploy tool <code>host/deploy.py</code> check the environment, write the config, then build and start everything. The first build downloads and verifies the original files, so it takes longer than later updates; when it finishes it prints the admin and web client addresses.</span>
+              </p>
+              <div class="code-wrap">
+                <pre><code>git clone https://github.com/hongfaqiu/rokbot.git rokbot-src
 cd rokbot-src/host
 python3 deploy.py doctor
 python3 deploy.py init
 python3 deploy.py up
 python3 deploy.py setup-key</code></pre>
-              <button class="copy-btn" type="button" aria-label="复制命令 Copy"><span class="copy-txt"><svg class="ico ico-13" aria-hidden="true"><use href="#i-copy"></use></svg><span lang="zh">复制</span><span lang="en">Copy</span></span><span class="copied-txt"><svg class="ico ico-13" aria-hidden="true"><use href="#i-check"></use></svg><span lang="zh">已复制</span><span lang="en">Copied</span></span></button>
+                <button class="copy-btn" type="button" aria-label="复制命令 Copy"><span class="copy-txt"><svg class="ico ico-13" aria-hidden="true"><use href="#i-copy"></use></svg><span lang="zh">复制</span><span lang="en">Copy</span></span><span class="copied-txt"><svg class="ico ico-13" aria-hidden="true"><use href="#i-check"></use></svg><span lang="zh">已复制</span><span lang="en">Copied</span></span></button>
+              </div>
+              <p>
+                <span lang="zh">默认只监听 <code>127.0.0.1:18080</code>。要让其他设备连上，<code>init</code> 时加 <code>--public-url</code>；ARM 机器和离线构建见<a href="https://github.com/hongfaqiu/rokbot/blob/main/docs/deployment.md" rel="noopener">部署指南</a>。</span>
+                <span lang="en">It listens on <code>127.0.0.1:18080</code> only by default. Pass <code>--public-url</code> to <code>init</code> to let other devices connect; ARM machines and offline builds are covered in the <a href="https://github.com/hongfaqiu/rokbot/blob/main/docs/deployment.en.md" rel="noopener">deployment guide</a>.</span>
+              </p>
             </div>
-            <p>
-              <span lang="zh">默认只监听 <code>127.0.0.1:18080</code>。要让其他设备连上，<code>init</code> 时加 <code>--public-url</code>；ARM 机器和离线构建见<a href="https://github.com/hongfaqiu/rokbot/blob/main/docs/deployment.md" rel="noopener">部署指南</a>。</span>
-              <span lang="en">It listens on <code>127.0.0.1:18080</code> only by default. Pass <code>--public-url</code> to <code>init</code> to let other devices connect; ARM machines and offline builds are covered in the <a href="https://github.com/hongfaqiu/rokbot/blob/main/docs/deployment.en.md" rel="noopener">deployment guide</a>.</span>
-            </p>
-          </div>
-        </li>
+          </li>
 
-        <li class="timeline-item reveal">
-          <div class="timeline-left">
-            <span class="step-tag">02</span>
-            <h3><span lang="zh">设置管理员，接上模型</span><span lang="en">Set the admin &amp; add a model</span></h3>
-          </div>
-          <div class="timeline-right">
-            <p>
-              <span lang="zh">浏览器打开 <code>http://127.0.0.1:18080/admin</code>，输入上一步最后显示的初始化密钥，设置管理员密码（12–128 位）。</span>
-              <span lang="en">Open <code>http://127.0.0.1:18080/admin</code>, enter the setup key printed at the end of step 1 and set an admin password (12–128 characters).</span>
-            </p>
-            <p>
-              <span lang="zh">然后在「模型与对外 → 模型」添加 OpenAI Chat、OpenAI Responses 或 Anthropic 格式的模型服务和 API Key，读取模型列表、测试连接，并设为默认路由。</span>
-              <span lang="en">Then open Models &amp; clients → Models, add your OpenAI Chat, OpenAI Responses or Anthropic service and API key, fetch the model list, test the connection and make it the default route.</span>
-            </p>
-          </div>
-        </li>
+          <li class="qs-step-card reveal" data-qs-step="1">
+            <button type="button" class="qs-step-trigger" data-qs-jump="1" aria-current="false">
+              <span class="step-tag">02</span>
+              <span class="qs-step-title">
+                <span lang="zh">设置管理员，接上模型</span>
+                <span lang="en">Set the admin &amp; add a model</span>
+              </span>
+              <span class="qs-step-state" data-qs-state="1">
+                <span lang="zh">待命</span><span lang="en">Queued</span>
+              </span>
+            </button>
+            <div class="qs-step-body">
+              <p>
+                <span lang="zh">浏览器打开 <code>http://127.0.0.1:18080/admin</code>，输入上一步最后显示的初始化密钥，设置管理员密码（12–128 位）。</span>
+                <span lang="en">Open <code>http://127.0.0.1:18080/admin</code>, enter the setup key printed at the end of step 1 and set an admin password (12–128 characters).</span>
+              </p>
+              <p>
+                <span lang="zh">然后在「模型与对外 → 模型」添加 OpenAI Chat、OpenAI Responses 或 Anthropic 格式的模型服务和 API Key，读取模型列表、测试连接，并设为默认路由。</span>
+                <span lang="en">Then open Models &amp; clients → Models, add your OpenAI Chat, OpenAI Responses or Anthropic service and API key, fetch the model list, test the connection and make it the default route.</span>
+              </p>
+            </div>
+          </li>
 
-        <li class="timeline-item reveal">
-          <div class="timeline-left">
-            <span class="step-tag">03</span>
-            <h3><span lang="zh">打开网页版，开始对话</span><span lang="en">Open the web client &amp; chat</span></h3>
-          </div>
-          <div class="timeline-right">
-            <p>
-              <span lang="zh">网页版是最快能用上的客户端，不需要自己找安装包：工具会自动下载并校验锁定版本的官方安装包，生成界面包并安装到你的 Host，管理员密码在终端里输入。</span>
-              <span lang="en">The web client is the quickest one to get running, and you do not need to find an installer: the tool downloads and verifies the pinned official installer, builds the web bundle and installs it on your Host. It asks for the admin password in the terminal.</span>
-            </p>
-            <div class="code-wrap">
-              <pre><code>cd ..
+          <li class="qs-step-card reveal" data-qs-step="2">
+            <button type="button" class="qs-step-trigger" data-qs-jump="2" aria-current="false">
+              <span class="step-tag">03</span>
+              <span class="qs-step-title">
+                <span lang="zh">打开网页版，开始对话</span>
+                <span lang="en">Open the web client &amp; chat</span>
+              </span>
+              <span class="qs-step-state" data-qs-state="2">
+                <span lang="zh">待命</span><span lang="en">Queued</span>
+              </span>
+            </button>
+            <div class="qs-step-body">
+              <p>
+                <span lang="zh">网页版是最快能用上的客户端，不需要自己找安装包：工具会自动下载并校验锁定版本的官方安装包，生成界面包并安装到你的 Host，管理员密码在终端里输入。</span>
+                <span lang="en">The web client is the quickest one to get running, and you do not need to find an installer: the tool downloads and verifies the pinned official installer, builds the web bundle and installs it on your Host. It asks for the admin password in the terminal.</span>
+              </p>
+              <div class="code-wrap">
+                <pre><code>cd ..
 node web/patchers/patch.mjs --upload http://127.0.0.1:18080</code></pre>
-              <button class="copy-btn" type="button" aria-label="复制命令 Copy"><span class="copy-txt"><svg class="ico ico-13" aria-hidden="true"><use href="#i-copy"></use></svg><span lang="zh">复制</span><span lang="en">Copy</span></span><span class="copied-txt"><svg class="ico ico-13" aria-hidden="true"><use href="#i-check"></use></svg><span lang="zh">已复制</span><span lang="en">Copied</span></span></button>
+                <button class="copy-btn" type="button" aria-label="复制命令 Copy"><span class="copy-txt"><svg class="ico ico-13" aria-hidden="true"><use href="#i-copy"></use></svg><span lang="zh">复制</span><span lang="en">Copy</span></span><span class="copied-txt"><svg class="ico ico-13" aria-hidden="true"><use href="#i-check"></use></svg><span lang="zh">已复制</span><span lang="en">Copied</span></span></button>
+              </div>
+              <p>
+                <span lang="zh">装好后回到管理页，打开「网页版」，点右上角的「在此浏览器打开」，创建一个 Bot 就可以开始对话了。</span>
+                <span lang="en">Then go back to the admin console, open Web client and click “Open in this browser” in the top right. Create a Bot and start chatting.</span>
+              </p>
             </div>
-            <p>
-              <span lang="zh">装好后回到管理页，打开「网页版」，点右上角的「在此浏览器打开」，创建一个 Bot 就可以开始对话了。</span>
-              <span lang="en">Then go back to the admin console, open Web client and click “Open in this browser” in the top right. Create a Bot and start chatting.</span>
-            </p>
+          </li>
+        </ol>
+
+        <div class="qs-term-col">
+          <div class="qs-terminal reveal" id="qsTerminal" aria-live="polite">
+            <div class="qs-term-bar">
+              <div class="qs-term-dots" aria-hidden="true"><i></i><i></i><i></i></div>
+              <span class="qs-term-title mono">rokbot-src/host — deploy.py</span>
+              <button class="demo-status-pill" id="qsToggle" type="button" aria-pressed="false">
+                <i></i><span id="qsToggleTxt"><span lang="zh">暂停演示</span><span lang="en">Pause demo</span></span>
+              </button>
+            </div>
+            <div class="qs-cmd-tabs" id="qsCmdTabs" role="tablist" aria-label="部署命令 Deploy commands">
+              <button type="button" role="tab" data-qs-cmd="0" aria-selected="true"><span class="mono">doctor</span></button>
+              <button type="button" role="tab" data-qs-cmd="1" aria-selected="false" tabindex="-1"><span class="mono">init</span></button>
+              <button type="button" role="tab" data-qs-cmd="2" aria-selected="false" tabindex="-1"><span class="mono">up</span></button>
+              <button type="button" role="tab" data-qs-cmd="3" aria-selected="false" tabindex="-1"><span class="mono">setup-key</span></button>
+            </div>
+            <div class="qs-term-body" id="qsTermBody"></div>
+            <div class="qs-term-foot" id="qsTermFoot">
+              <div class="qs-endpoints">
+                <span class="qs-ep-chip"><b>Admin</b><code>http://127.0.0.1:18080/admin</code></span>
+                <span class="qs-ep-chip"><b>Web</b><code>http://127.0.0.1:18081/web/</code></span>
+              </div>
+              <p class="qs-term-note" id="qsTermNote"></p>
+            </div>
           </div>
-        </li>
-      </ol>
+        </div>
+      </div>
 
       <div class="next-grid">
         <a class="next-card reveal" href="#clients">
@@ -1680,55 +1726,125 @@ node web/patchers/patch.mjs --upload http://127.0.0.1:18080</code></pre>
         </div>
       </div>
 
-      <!-- Supported Platforms Matrix -->
-      <div class="plat-table reveal">
-        <div class="plat-row">
-          <span class="plat-name"><span class="plat-name-ico" aria-hidden="true"><svg class="ico ico-15" aria-hidden="true"><use href="#i-plat-android"></use></svg></span>Android</span>
-          <span class="plat-form"><span lang="zh">原生 APK（arm64-v8a，正式签名，可覆盖升级）</span><span lang="en">Native APK (arm64-v8a, release-signed, in-place upgrades)</span></span>
-          <span class="plat-base mono">1.27.0-rokbot.5</span>
-          <span class="plat-how"><span lang="zh">自行构建 / 从自己的 Host 获取</span><span lang="en">Build yourself / From your Host</span></span>
-          <a class="plat-doc" href="https://github.com/hongfaqiu/rokbot/blob/main/android/README.md" rel="noopener"><span lang="zh">文档</span><span lang="en">Docs</span><svg class="ico ico-14" aria-hidden="true"><use href="#i-arrow-right"></use></svg></a>
+      <!-- Interactive Device Array & Capability Detail Panel -->
+      <div class="plat-motion-wrap" id="platMotionStage">
+        <div class="plat-motion-bar">
+          <p class="plat-motion-hint">
+            <span lang="zh">悬停或点击任意设备卡查看能力详情（交互后停止自动轮播）</span>
+            <span lang="en">Hover or click any device card to inspect capabilities (auto-cycle stops on interaction)</span>
+          </p>
+          <button class="demo-status-pill" id="platToggle" type="button" aria-pressed="false">
+            <i></i><span id="platToggleTxt"><span lang="zh">暂停轮播</span><span lang="en">Pause cycle</span></span>
+          </button>
         </div>
-        <div class="plat-row">
-          <span class="plat-name"><span class="plat-name-ico" aria-hidden="true"><svg class="ico ico-15" aria-hidden="true"><use href="#i-plat-ios"></use></svg></span>iOS</span>
-          <span class="plat-form"><span lang="zh">IPA（自备解密原版 IPA + 自行签名）</span><span lang="en">IPA (bring decrypted IPA &amp; sign)</span></span>
-          <span class="plat-base mono">1.27.0 · 1.26.0 · 1.16.0</span>
-          <span class="plat-how"><span lang="zh">自行构建并签名 / Host 分发</span><span lang="en">Build &amp; sign / From your Host</span></span>
-          <a class="plat-doc" href="https://github.com/hongfaqiu/rokbot/blob/main/ios/README.md" rel="noopener"><span lang="zh">文档</span><span lang="en">Docs</span><svg class="ico ico-14" aria-hidden="true"><use href="#i-arrow-right"></use></svg></a>
+
+        <div class="plat-showcase reveal" id="platShowcase">
+          <div class="plat-cards-grid" id="platCards" role="tablist" aria-label="客户端平台 Client platforms">
+            <button type="button" class="plat-card is-active" role="tab" data-plat="macos" aria-selected="true">
+              <div class="plat-card-top">
+                <span class="plat-name-ico" aria-hidden="true"><svg class="ico ico-15" aria-hidden="true"><use href="#i-plat-macos"></use></svg></span>
+                <span class="plat-card-arch mono">Apple Silicon</span>
+              </div>
+              <div class="plat-card-title">macOS</div>
+              <div class="plat-card-ver mono">1.3.11</div>
+              <div class="plat-card-caps">
+                <span class="plat-cap-tag"><span lang="zh">桌面端</span><span lang="en">Desktop</span></span>
+                <span class="plat-cap-tag"><span lang="zh">生图</span><span lang="en">Image</span></span>
+                <span class="plat-cap-tag"><span lang="zh">语音</span><span lang="en">Voice</span></span>
+              </div>
+              <span class="plat-card-bar" aria-hidden="true"></span>
+            </button>
+
+            <button type="button" class="plat-card" role="tab" data-plat="windows" aria-selected="false" tabindex="-1">
+              <div class="plat-card-top">
+                <span class="plat-name-ico" aria-hidden="true"><svg class="ico ico-15" aria-hidden="true"><use href="#i-plat-windows"></use></svg></span>
+                <span class="plat-card-arch mono">x64</span>
+              </div>
+              <div class="plat-card-title">Windows</div>
+              <div class="plat-card-ver mono">1.3.11</div>
+              <div class="plat-card-caps">
+                <span class="plat-cap-tag"><span lang="zh">桌面端</span><span lang="en">Desktop</span></span>
+                <span class="plat-cap-tag"><span lang="zh">生图</span><span lang="en">Image</span></span>
+                <span class="plat-cap-tag"><span lang="zh">语音</span><span lang="en">Voice</span></span>
+              </div>
+              <span class="plat-card-bar" aria-hidden="true"></span>
+            </button>
+
+            <button type="button" class="plat-card" role="tab" data-plat="linux" aria-selected="false" tabindex="-1">
+              <div class="plat-card-top">
+                <span class="plat-name-ico" aria-hidden="true"><svg class="ico ico-15" aria-hidden="true"><use href="#i-plat-linux"></use></svg></span>
+                <span class="plat-card-arch mono">x64 · arm64</span>
+              </div>
+              <div class="plat-card-title"><span lang="zh">Linux 桌面</span><span lang="en">Linux</span></div>
+              <div class="plat-card-ver mono">1.3.11</div>
+              <div class="plat-card-caps">
+                <span class="plat-cap-tag"><span lang="zh">桌面端</span><span lang="en">Desktop</span></span>
+                <span class="plat-cap-tag"><span lang="zh">生图</span><span lang="en">Image</span></span>
+                <span class="plat-cap-tag"><span lang="zh">语音</span><span lang="en">Voice</span></span>
+              </div>
+              <span class="plat-card-bar" aria-hidden="true"></span>
+            </button>
+
+            <button type="button" class="plat-card" role="tab" data-plat="android" aria-selected="false" tabindex="-1">
+              <div class="plat-card-top">
+                <span class="plat-name-ico" aria-hidden="true"><svg class="ico ico-15" aria-hidden="true"><use href="#i-plat-android"></use></svg></span>
+                <span class="plat-card-arch mono">arm64-v8a</span>
+              </div>
+              <div class="plat-card-title">Android</div>
+              <div class="plat-card-ver mono">1.27.0-rokbot.5</div>
+              <div class="plat-card-caps">
+                <span class="plat-cap-tag"><span lang="zh">移动端</span><span lang="en">Mobile</span></span>
+                <span class="plat-cap-tag"><span lang="zh">生图</span><span lang="en">Image</span></span>
+                <span class="plat-cap-tag"><span lang="zh">语音</span><span lang="en">Voice</span></span>
+              </div>
+              <span class="plat-card-bar" aria-hidden="true"></span>
+            </button>
+
+            <button type="button" class="plat-card" role="tab" data-plat="ios" aria-selected="false" tabindex="-1">
+              <div class="plat-card-top">
+                <span class="plat-name-ico" aria-hidden="true"><svg class="ico ico-15" aria-hidden="true"><use href="#i-plat-ios"></use></svg></span>
+                <span class="plat-card-arch mono">arm64 IPA</span>
+              </div>
+              <div class="plat-card-title">iOS</div>
+              <div class="plat-card-ver mono">1.27.0</div>
+              <div class="plat-card-caps">
+                <span class="plat-cap-tag"><span lang="zh">移动端</span><span lang="en">Mobile</span></span>
+                <span class="plat-cap-tag"><span lang="zh">生图</span><span lang="en">Image</span></span>
+                <span class="plat-cap-tag"><span lang="zh">语音</span><span lang="en">Voice</span></span>
+              </div>
+              <span class="plat-card-bar" aria-hidden="true"></span>
+            </button>
+
+            <button type="button" class="plat-card" role="tab" data-plat="web" aria-selected="false" tabindex="-1">
+              <div class="plat-card-top">
+                <span class="plat-name-ico" aria-hidden="true"><svg class="ico ico-15" aria-hidden="true"><use href="#i-globe"></use></svg></span>
+                <span class="plat-card-arch mono">Host :18081</span>
+              </div>
+              <div class="plat-card-title">Web</div>
+              <div class="plat-card-ver mono">1.3.11 UI</div>
+              <div class="plat-card-caps">
+                <span class="plat-cap-tag"><span lang="zh">浏览器</span><span lang="en">Browser</span></span>
+                <span class="plat-cap-tag"><span lang="zh">生图</span><span lang="en">Image</span></span>
+                <span class="plat-cap-tag"><span lang="zh">语音</span><span lang="en">Voice</span></span>
+              </div>
+              <span class="plat-card-bar" aria-hidden="true"></span>
+            </button>
+          </div>
+
+          <div class="plat-detail-panel" id="platDetail" role="tabpanel" aria-live="polite"></div>
         </div>
-        <div class="plat-row">
-          <span class="plat-name"><span class="plat-name-ico" aria-hidden="true"><svg class="ico ico-15" aria-hidden="true"><use href="#i-plat-macos"></use></svg></span>macOS</span>
-          <span class="plat-form"><span lang="zh">Apple Silicon 桌面端（GUI 控制，自动更新）</span><span lang="en">Apple Silicon desktop (GUI control, auto-update)</span></span>
-          <span class="plat-base mono">1.3.11 · 1.2.3</span>
-          <span class="plat-how"><span lang="zh">自行构建 / 从自己的 Host 获取</span><span lang="en">Build yourself / From your Host</span></span>
-          <a class="plat-doc" href="https://github.com/hongfaqiu/rokbot/blob/main/mac/README.md" rel="noopener"><span lang="zh">文档</span><span lang="en">Docs</span><svg class="ico ico-14" aria-hidden="true"><use href="#i-arrow-right"></use></svg></a>
-        </div>
-        <div class="plat-row">
-          <span class="plat-name"><span class="plat-name-ico" aria-hidden="true"><svg class="ico ico-15" aria-hidden="true"><use href="#i-plat-windows"></use></svg></span>Windows</span>
-          <span class="plat-form"><span lang="zh">x64 安装版与便携版（支持本机命令）</span><span lang="en">x64 installer &amp; portable (local shell)</span></span>
-          <span class="plat-base mono">1.3.11 · 1.2.3 · 0.71.2</span>
-          <span class="plat-how"><span lang="zh">自行构建 / 从自己的 Host 获取</span><span lang="en">Build yourself / From your Host</span></span>
-          <a class="plat-doc" href="https://github.com/hongfaqiu/rokbot/blob/main/windows/README.md" rel="noopener"><span lang="zh">文档</span><span lang="en">Docs</span><svg class="ico ico-14" aria-hidden="true"><use href="#i-arrow-right"></use></svg></a>
-        </div>
-        <div class="plat-row">
-          <span class="plat-name"><span class="plat-name-ico" aria-hidden="true"><svg class="ico ico-15" aria-hidden="true"><use href="#i-plat-linux"></use></svg></span><span lang="zh">Linux 桌面</span><span lang="en">Linux</span></span>
-          <span class="plat-form"><span lang="zh">x64 / arm64：<code>.deb</code>、<code>.tar.gz</code> 与便携目录</span><span lang="en">x64 / arm64: <code>.deb</code>, <code>.tar.gz</code> &amp; portable</span></span>
-          <span class="plat-base mono">1.3.11</span>
-          <span class="plat-how"><span lang="zh">自行构建 / 从自己的 Host 获取</span><span lang="en">Build yourself / From your Host</span></span>
-          <a class="plat-doc" href="https://github.com/hongfaqiu/rokbot/blob/main/linux/README.md" rel="noopener"><span lang="zh">文档</span><span lang="en">Docs</span><svg class="ico ico-14" aria-hidden="true"><use href="#i-arrow-right"></use></svg></a>
-        </div>
-        <div class="plat-row">
-          <span class="plat-name"><span class="plat-name-ico" aria-hidden="true"><svg class="ico ico-15" aria-hidden="true"><use href="#i-globe"></use></svg></span>Web</span>
-          <span class="plat-form"><span lang="zh">浏览器界面（由自己的 Host :18081 托管）</span><span lang="en">Browser UI (served by your Host :18081)</span></span>
-          <span class="plat-base mono">1.3.11 UI</span>
-          <span class="plat-how"><span lang="zh">自行构建界面包并上传至 Host</span><span lang="en">Build UI bundle &amp; upload to Host</span></span>
-          <a class="plat-doc" href="https://github.com/hongfaqiu/rokbot/blob/main/web/README.md" rel="noopener"><span lang="zh">文档</span><span lang="en">Docs</span><svg class="ico ico-14" aria-hidden="true"><use href="#i-arrow-right"></use></svg></a>
-        </div>
-        <div class="plat-row">
-          <span class="plat-name"><span class="plat-name-ico" aria-hidden="true"><svg class="ico ico-15" aria-hidden="true"><use href="#i-plat-linux"></use></svg></span><span lang="zh">Linux 服务端</span><span lang="en">Linux Server</span></span>
-          <span class="plat-form"><span lang="zh">Docker：<code>host</code> (amd64/arm64) + <code>box</code> (amd64)</span><span lang="en">Docker: <code>host</code> (amd64/arm64) + <code>box</code> (amd64)</span></span>
-          <span class="plat-base mono">Host 68d341f</span>          <span class="plat-how"><span lang="zh">本地源码构建（不提供预构建镜像）</span><span lang="en">Build from source locally (no pre-built images)</span></span>
-          <a class="plat-doc" href="https://github.com/hongfaqiu/rokbot/blob/main/host/README.md" rel="noopener"><span lang="zh">文档</span><span lang="en">Docs</span><svg class="ico ico-14" aria-hidden="true"><use href="#i-arrow-right"></use></svg></a>
+
+        <div class="plat-server-strip reveal">
+          <div class="plat-server-id">
+            <span class="plat-name-ico" aria-hidden="true"><svg class="ico ico-15" aria-hidden="true"><use href="#i-plat-docker"></use></svg></span>
+            <div>
+              <strong><span lang="zh">Linux 服务端</span><span lang="en">Linux Server</span></strong>
+              <span class="plat-server-desc"><span lang="zh">Docker：<code>host</code> (amd64/arm64) + <code>box</code> (amd64)</span><span lang="en">Docker: <code>host</code> (amd64/arm64) + <code>box</code> (amd64)</span></span>
+            </div>
+          </div>
+          <span class="plat-base mono">Host 7891cb0</span>
+          <span class="plat-how"><span lang="zh">本地源码构建（不提供预构建镜像）</span><span lang="en">Build from source locally (no pre-built images)</span></span>
+          <a class="plat-doc" href="https://github.com/hongfaqiu/rokbot/blob/main/host/README.md" data-href-en="https://github.com/hongfaqiu/rokbot/blob/main/host/README.en.md" rel="noopener"><span lang="zh">文档</span><span lang="en">Docs</span><svg class="ico ico-14" aria-hidden="true"><use href="#i-arrow-right"></use></svg></a>
         </div>
       </div>
     </div>
@@ -1744,6 +1860,51 @@ node web/patchers/patch.mjs --upload http://127.0.0.1:18080</code></pre>
           <span lang="zh">网页版在<a href="#quickstart">快速开始</a>的第 3 步已经装好。桌面端和手机客户端在你自己的电脑上用补丁工具生成，装好后用 6 位配对码接入，之后的升级交给你的 Host。</span>
           <span lang="en">The web client is already installed in step 3 of the <a href="#quickstart">Quick Start</a>. Build desktop and phone clients on your own computer with the patch tools, pair them with a 6-digit code, and let your Host handle upgrades from then on.</span>
         </p>
+      </div>
+
+      <!-- Multi-Device Session Relay Demo -->
+      <div class="relay-stage reveal" id="relayStage">
+        <div class="demo-pointer" id="relayPointer" aria-hidden="true">
+          <svg viewBox="0 0 18 22"><path d="M1.5 1.5v16.5l4.4-4.1 2.9 6.2 2.8-1.2-2.8-6.1h6.1z"/></svg>
+        </div>
+        <div class="relay-top-bar">
+          <div class="relay-tabs" id="relayTabs" role="tablist" aria-label="多端会话接力 Multi-device session relay">
+            <button type="button" class="demo-tab" role="tab" data-relay-tab="phone" aria-selected="true">
+              <span class="tab-num">01</span>
+              <svg class="ico ico-14" aria-hidden="true"><use href="#i-plat-ios"></use></svg>
+              <span lang="zh">手机发起</span><span lang="en">Phone</span>
+            </button>
+            <button type="button" class="demo-tab" role="tab" data-relay-tab="desktop" aria-selected="false" tabindex="-1">
+              <span class="tab-num">02</span>
+              <svg class="ico ico-14" aria-hidden="true"><use href="#i-monitor"></use></svg>
+              <span lang="zh">桌面端接力</span><span lang="en">Desktop</span>
+            </button>
+            <button type="button" class="demo-tab" role="tab" data-relay-tab="web" aria-selected="false" tabindex="-1">
+              <span class="tab-num">03</span>
+              <svg class="ico ico-14" aria-hidden="true"><use href="#i-globe"></use></svg>
+              <span lang="zh">网页版延续</span><span lang="en">Web</span>
+            </button>
+          </div>
+          <button class="demo-status-pill" id="relayToggle" type="button" aria-pressed="false">
+            <i></i><span id="relayToggleTxt"><span lang="zh">暂停演示</span><span lang="en">Pause demo</span></span>
+          </button>
+        </div>
+
+        <p class="relay-caption" id="relayCaption" aria-live="polite"></p>
+
+        <div class="relay-body">
+          <div class="relay-device-wrap" id="relayDeviceWrap"></div>
+
+          <div class="relay-bridge" aria-hidden="true">
+            <span class="relay-bridge-line"></span>
+            <span class="relay-bridge-dot"></span>
+            <span class="relay-bridge-tag mono">Host WSS</span>
+            <span class="relay-bridge-dot"></span>
+            <span class="relay-bridge-line"></span>
+          </div>
+
+          <aside class="relay-host-card" id="relayHostCard" aria-label="自有 Host 本地状态 Self-hosted Host state"></aside>
+        </div>
       </div>
 
       <div class="notice-banner reveal">
