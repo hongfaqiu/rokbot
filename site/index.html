@@ -174,10 +174,10 @@
 
     <div class="container hero-grid">
       <div class="hero-copy">
-        <a class="kicker-pill" href="#whatsnew-1201">
+        <a class="kicker-pill" href="#whatsnew">
           <i class="pulse-dot" aria-hidden="true"></i>
-          <span lang="zh">12 月 1 日更新 · 自动放行规则 · 生图交付 · 库同步容错</span>
-          <span lang="en">Dec 1 update · Auto-approve rules · image delivery · resilient library sync</span>
+          <span lang="zh">12 月 2 日更新 · 多租户与 Box 三档模式 · Instabox 一键接入 · 外部 Tailcat 节点</span>
+          <span lang="en">Dec 2 update · Multi-tenant &amp; 3-tier Box modes · One-click Instabox · External Tailcat</span>
           <svg class="ico ico-13" aria-hidden="true"><use href="#i-arrow-right"></use></svg>
         </a>
         <h1>
@@ -389,8 +389,95 @@ node web/patchers/patch.mjs --upload http://127.0.0.1:18080</code></pre>
     </div>
   </section>
 
+  <!-- ==================== WHAT'S NEW (2026-12-02) — BENTO ==================== -->
+  <!-- Shipped on main up to 68d341f. Only what is merged: multi-tenant (#75 / #144), Instabox onboarding (#139), external Tailcat (#143), Windows notifications (#129), image viewer (#132), CreateGroupChat fix (#128). -->
+  <section class="section whatsnew-section" id="whatsnew" aria-labelledby="whatsnewHeading">
+    <div class="container">
+      <div class="section-head">
+        <span class="section-kicker">What’s new · 2026-12-02</span>
+        <h2 id="whatsnewHeading"><span lang="zh">12 月 2 日：一台 Host 多人共用、三档 Box 模式与 Instabox 一键接入</span><span lang="en">Dec 2: multi-user Host isolation, three Box modes and one-click Instabox</span></h2>
+        <p>
+          <span lang="zh">一台 Host 支持多用户角色与数据隔离，每用户配备可调的 Box 执行环境；执行环境支持一键接入 Instabox 云电脑，远程访问支持读取宿主机原生 Tailcat 节点；桌面端与 Windows 同步合入通知、图片查看器右键与建群修复。</span>
+          <span lang="en">One Host now supports multiple users with strict data isolation and configurable per-user Box environments. Execution settings add one-click Instabox onboarding, Remote access reads a native Tailcat node on the host machine, and desktop/Windows receive notification, media viewer and group-creation fixes.</span>
+        </p>
+      </div>
+
+      <div class="bento bento-v4">
+        <!-- 12-02 A · Multi-tenant & roles -->
+        <article class="bento-card v4-wide reveal">
+          <header class="bento-head">
+            <span class="bento-ico" aria-hidden="true"><svg class="ico ico-16"><use href="#i-users"></use></svg></span>
+            <span class="bento-tag mono">Multi-tenant</span>
+          </header>
+          <h3><span lang="zh">多租户角色与严格数据隔离</span><span lang="en">Multi-tenant roles and data isolation</span></h3>
+          <p><span lang="zh">管理员在「安全与账号 → 用户与权限」建号或发送单次有效邀请链接（<code>/invite/&lt;token&gt;</code>），成员通过账号密码或专属配对码登录客户端与网页版并可自助改密；跨用户访问 Bot、会话、记忆与转录一律返回 404，存量升级自动迁入主管理员并支持 <code>rokbot tenants rollback</code> 合并回旧路径（重名文件写入 <code>merged-from-&lt;id&gt;/</code>）。</span><span lang="en">Admins create accounts or single-use invite links (<code>/invite/&lt;token&gt;</code>) under Security &amp; account → Users &amp; permissions. Members sign in to clients and web with username/password or pairing codes and can change their own password; cross-user Bot, chat, memory and transcript access returns 404, existing data migrates idempotently, and <code>rokbot tenants rollback</code> merges data back without overwriting primary files.</span></p>
+        </article>
+
+        <!-- 12-02 B · Role boundary -->
+        <article class="bento-card v4-side reveal">
+          <header class="bento-head">
+            <span class="bento-ico" aria-hidden="true"><svg class="ico ico-16"><use href="#i-lock"></use></svg></span>
+            <span class="bento-tag mono">Role boundary</span>
+          </header>
+          <h3><span lang="zh">成员止步后台门外，只读继承上级配置</span><span lang="en">Members stay out of the admin console</span></h3>
+          <p><span lang="zh">普通成员尝试登录 Host 管理后台会直接收到 403（<code>member-console-closed</code>），不建立会话并引导前往网页版登录入口（<code>/web/login</code>）；成员只读继承模型、媒体、语音等 Host 级配置，<code>/local/model</code> 与 Instabox 接入接口均禁止成员调用。</span><span lang="en">Member accounts trying to sign in to the Host admin console get 403 (<code>member-console-closed</code>) with a link to <code>/web/login</code> and no console session. Members inherit Host-level model, media and voice settings read-only, and cannot call <code>/local/model</code> or Instabox onboarding.</span></p>
+        </article>
+
+        <!-- 12-02 C · Three-tier Box modes -->
+        <article class="bento-card v4-wide reveal">
+          <header class="bento-head">
+            <span class="bento-ico" aria-hidden="true"><svg class="ico ico-16"><use href="#i-cpu"></use></svg></span>
+            <span class="bento-tag mono">Box modes</span>
+          </header>
+          <h3><span lang="zh">Box 三档分配模式，切换立即生效</span><span lang="en">Three-tier Box modes, applied live</span></h3>
+          <p><span lang="zh"><code>shared</code>（共享省资源）：单容器 + 每用户 <code>0700</code> 目录与独立非 root UID；<code>per-user</code>（默认）：按需拉起独立容器与独立网络、可选 2 核 4 G / 4 核 8 G 配额与空闲回收；<code>advanced</code>：设置 <code>maxContainers</code> 上限与 FIFO 排队（超限返回 202 <code>queued</code>，释放即拉起），可外接 <code>ROKBOT_BOX_MANAGER_URL</code> 远端管理服务。Box 未就绪时返回带修法的 503，不再报错 500。</span><span lang="en"><code>shared</code>: one container with per-user <code>0700</code> directories and distinct non-root UIDs. <code>per-user</code> (default): on-demand per-user containers and networks with 2C4G / 4C8G quotas and idle stop. <code>advanced</code>: pool cap with FIFO queueing (202 <code>queued</code>) and optional external <code>ROKBOT_BOX_MANAGER_URL</code>. Unavailable Box runtimes return an actionable 503 instead of 500.</span></p>
+        </article>
+
+        <!-- 12-02 D · Instabox one-click -->
+        <article class="bento-card v4-side reveal">
+          <header class="bento-head">
+            <span class="bento-ico" aria-hidden="true"><svg class="ico ico-16"><use href="#i-zap"></use></svg></span>
+            <span class="bento-tag mono">Instabox</span>
+          </header>
+          <h3><span lang="zh">Instabox 云电脑一键接入</span><span lang="en">One-click Instabox onboarding</span></h3>
+          <p><span lang="zh">在后台「设备与连接 → 执行环境」填入 Instabox API Key（仅本次于内存使用，不落盘、不写日志，可选已有机器 ID），一键完成云电脑准备、宿主直起 box 安装、私有 18443 端口发布与边缘 Cookie 写入，接好即可测试连接。</span><span lang="en">Enter an Instabox API key under Devices &amp; connections → Execution environment (used in memory only, never written to disk or logs; optional machine ID) to provision the VM, install the host-direct box, publish private port 18443 and save the edge cookie in one step.</span></p>
+        </article>
+
+        <!-- 12-02 E · External Tailcat -->
+        <article class="bento-card v4-half reveal">
+          <header class="bento-head">
+            <span class="bento-ico" aria-hidden="true"><svg class="ico ico-16"><use href="#i-globe"></use></svg></span>
+            <span class="bento-tag mono">External Tailcat</span>
+          </header>
+          <h3><span lang="zh">远程访问显示宿主机原生 Tailcat 节点</span><span lang="en">External Tailcat node in Remote access</span></h3>
+          <p><span lang="zh">设置 <code>ROKBOT_TAILCAT_EXTERNAL_DIR</code> 后，Host 不再在容器内重复拉起 Tailcat helper，而是在「远程访问」只读显示宿主机 launchd 原生节点的状态、连接链接、二维码与测试连接；超过 90 秒未心跳提示「正在重新连接」，中继与换链控制自动禁用。</span><span lang="en">When <code>ROKBOT_TAILCAT_EXTERNAL_DIR</code> is set, the Host skips spawning its own container helper and displays status, connection link, QR code and connection test from the host machine’s native launchd node. Stale state (&gt;90s) switches to Reconnecting, and relay/rotate controls are disabled.</span></p>
+        </article>
+
+        <!-- 12-02 F · Client & Host fixes -->
+        <article class="bento-card v4-half reveal">
+          <header class="bento-head">
+            <span class="bento-ico" aria-hidden="true"><svg class="ico ico-16"><use href="#i-wrench"></use></svg></span>
+            <span class="bento-tag mono">Clients &amp; Host</span>
+          </header>
+          <h3><span lang="zh">Windows 通知、图片右键灯箱与建群修复</span><span lang="en">Windows notifications, image viewer &amp; group creation</span></h3>
+          <p><span lang="zh">Windows 安装器为开始菜单快捷方式写入 <code>AppUserModelID</code> 恢复系统通知并统一客户端播放提示音；桌面端图片查看器新增右键「复制图片 / 图片另存为」及批量下载灯箱；修复 Bot 工具 <code>CreateGroupChat</code> 参数方言，直接写入真实群聊存储。</span><span lang="en">The Windows installer stamps <code>AppUserModelID</code> onto the Start menu shortcut to restore desktop toasts while clients play alert sounds consistently; the desktop media viewer gains right-click Copy / Save image and a batch-download lightbox; <code>CreateGroupChat</code> now matches the real group store dialect.</span></p>
+        </article>
+      </div>
+
+      <div class="release-strip reveal">
+        <span class="release-strip-label"><span lang="zh">同批其他改进</span><span lang="en">Also in this release</span></span>
+        <span class="release-strip-items">
+          <span><svg class="ico ico-14" aria-hidden="true"><use href="#i-gauge"></use></svg><span lang="zh">桌面端用量页默认打开「今天」与 Magpie 版式</span><span lang="en">Desktop usage opens on Today with Magpie layout</span></span>
+          <span><svg class="ico ico-14" aria-hidden="true"><use href="#i-rotate-cw"></use></svg><span lang="zh">Windows 应用内升级安装、重启与错误提示修复</span><span lang="en">Windows in-app upgrade install, relaunch &amp; error reporting</span></span>
+          <span><svg class="ico ico-14" aria-hidden="true"><use href="#i-bot"></use></svg><span lang="zh">桌面端 Bot 详情头像与 OAuth 应用目录回调按域名区分</span><span lang="en">Desktop Bot detail avatar fix &amp; domain-scoped OAuth catalog</span></span>
+        </span>
+        <a class="link-ico" href="https://github.com/hongfaqiu/rokbot/blob/main/docs/releases/2026-12-02.md" rel="noopener"><span lang="zh">完整更新说明</span><span lang="en">Full release notes</span><svg class="ico ico-14" aria-hidden="true"><use href="#i-arrow-up-right"></use></svg></a>
+      </div>
+    </div>
+  </section>
+
   <!-- ==================== WHAT'S NEW (2026-12-01) — BENTO ==================== -->
-  <!-- Shipped on main up to 3f9a81c (tag v2026.12.01). Only what is merged; multi-tenant, the OAuth app directory, Bot-created groups for tools and the Windows installer redesign are not here. -->
+  <!-- Shipped on main up to 3f9a81c (tag v2026.12.01). -->
   <section class="section whatsnew-section" id="whatsnew-1201" aria-labelledby="whatsnew1201Heading">
     <div class="container">
       <div class="section-head">
@@ -460,83 +547,6 @@ node web/patchers/patch.mjs --upload http://127.0.0.1:18080</code></pre>
           <span><svg class="ico ico-14" aria-hidden="true"><use href="#i-rotate-cw"></use></svg><span lang="zh">自动更新更稳；失败状态在 Bot 错误条里可见</span><span lang="en">Steadier desktop updates; async failures show in the Bot error tray</span></span>
         </span>
         <a class="link-ico" href="https://github.com/hongfaqiu/rokbot/blob/main/docs/releases/2026-11-30.md" rel="noopener"><span lang="zh">完整更新说明</span><span lang="en">Full release notes</span><svg class="ico ico-14" aria-hidden="true"><use href="#i-arrow-up-right"></use></svg></a>
-      </div>
-    </div>
-  </section>
-
-  <!-- ==================== WHAT'S NEW (2026-11-28) — BENTO ==================== -->
-  <!-- Source: docs/releases/2026-11-28.md and the v2026.11.28 / v2026.11.28.2 release notes. Only what shipped in v2026.11.28.2. -->
-  <section class="section whatsnew-section" id="whatsnew" aria-labelledby="whatsnewHeading">
-    <div class="container">
-      <div class="section-head">
-        <span class="section-kicker">What’s new · 2026-11-28</span>
-        <h2 id="whatsnewHeading"><span lang="zh">11 月 28 日：Bot 详情页、设置分组导航、更懂你的输入建议</span><span lang="en">Nov 28: Bot details, grouped settings and suggestions that learn</span></h2>
-        <p>
-          <span lang="zh">输入建议按 Bot 学习你的习惯并在本地即时补全；桌面端与网页版新增 Bot 详情页和分组导航的设置页；搜索结果带匹配度与覆盖率；自动审核按官方 schema 整份校验。桌面与网页 1.3.5，安卓 1.26.0-rokbot.15，通过自建 Host 的「更新」通道获取，无需重新配对。</span>
-          <span lang="en">Suggestions learn your habits per Bot and complete locally as you type; desktop and web gain a Bot details page and grouped settings navigation; search results carry relevance and coverage; auto-review validates the full official schema. Desktop and web 1.3.5, Android 1.26.0-rokbot.15, delivered through your own Host’s update channel with no re-pairing.</span>
-        </p>
-      </div>
-
-      <div class="bento bento-v4">
-        <!-- 11-28 A · Suggestions that learn -->
-        <article class="bento-card v4-wide reveal">
-          <header class="bento-head">
-            <span class="bento-ico" aria-hidden="true"><svg class="ico ico-16"><use href="#i-sparkles"></use></svg></span>
-            <span class="bento-tag mono">Suggestions</span>
-          </header>
-          <h3><span lang="zh">输入建议按 Bot 学习你的习惯</span><span lang="en">Suggestions learn your habits, per Bot</span></h3>
-          <p><span lang="zh">不再出现与当前 Bot 无关的通用填充建议；输入时在本地即时补全，不必等待网络请求；建议条淡入、上浮，切换更顺滑。设置中可关闭「学习输入习惯」并一键清除学习记录。覆盖 Android、桌面端和网页版。</span><span lang="en">No more generic filler unrelated to the current Bot; completions appear locally as you type without waiting on the network, and the suggestion bar fades and slides in. Turn off learning in Settings and clear what was learned in one tap. On Android, desktop and web.</span></p>
-        </article>
-
-        <!-- 11-28 B · Bot details -->
-        <article class="bento-card v4-side reveal">
-          <header class="bento-head">
-            <span class="bento-ico" aria-hidden="true"><svg class="ico ico-16"><use href="#i-bot"></use></svg></span>
-            <span class="bento-tag mono">Bot details</span>
-          </header>
-          <h3><span lang="zh">Bot 详情页，一页看全</span><span lang="en">Bot details on one page</span></h3>
-          <p><span lang="zh">桌面端与网页版新增 Bot 详情页：人设、模型与工具、自动化、记忆与用量集中在一页；与 Bot 资料库共用同一份数据，改动后各处一致。</span><span lang="en">Desktop and web get a Bot details page: persona, models and tools, automations, memory and usage in one place. It shares data with the Bot library, so edits show up everywhere.</span></p>
-        </article>
-
-        <!-- 11-28 C · Grouped settings -->
-        <article class="bento-card v4-third reveal">
-          <header class="bento-head">
-            <span class="bento-ico" aria-hidden="true"><svg class="ico ico-16"><use href="#i-layout-grid"></use></svg></span>
-            <span class="bento-tag mono">Settings</span>
-          </header>
-          <h3><span lang="zh">设置页分组导航</span><span lang="en">Grouped settings navigation</span></h3>
-          <p><span lang="zh">桌面端与网页版左侧分组、右侧内容，长设置页不再一直往下滚；在输入建议列表上滚动会正常滚动页面。「数据迁移」位于第一级，Android、桌面端和网页版都能直接找到。</span><span lang="en">Desktop and web show groups on the left and content on the right, so long settings no longer scroll forever, and scrolling over the suggestion list scrolls the page. Data migration sits at the top level on Android, desktop and web.</span></p>
-        </article>
-
-        <!-- 11-28 D · Search coverage -->
-        <article class="bento-card v4-third reveal">
-          <header class="bento-head">
-            <span class="bento-ico" aria-hidden="true"><svg class="ico ico-16"><use href="#i-search"></use></svg></span>
-            <span class="bento-tag mono">Search</span>
-          </header>
-          <h3><span lang="zh">搜索带匹配度与覆盖率</span><span lang="en">Search with relevance and coverage</span></h3>
-          <p><span lang="zh">Host 的 Bot 与媒体搜索统一返回匹配项和覆盖率，界面据此提示「结果不完整」或继续加载；Android 搜索不再显示为不可用。索引缺失或损坏时自动重建。</span><span lang="en">The Host’s Bot and media search always return matches plus coverage, so clients can flag incomplete results or load more, and Android search no longer shows as unavailable. A missing or damaged index rebuilds itself.</span></p>
-        </article>
-
-        <!-- 11-28 E · Auto-review schema -->
-        <article class="bento-card v4-third reveal">
-          <header class="bento-head">
-            <span class="bento-ico" aria-hidden="true"><svg class="ico ico-16"><use href="#i-shield-check"></use></svg></span>
-            <span class="bento-tag mono">Auto-review</span>
-          </header>
-          <h3><span lang="zh">自动审核整份校验</span><span lang="en">Auto-review checks the whole verdict</span></h3>
-          <p><span lang="zh">判定结果按官方 schema 整份校验；放行时允许空的操作说明，不再被误判为格式错误。校验不过仍重试一次，再失败才回落到手动确认。</span><span lang="en">Verdicts are validated against the full official schema; an allow with an empty action description is accepted instead of being treated as malformed. A failed check still retries once before falling back to manual approval.</span></p>
-        </article>
-      </div>
-
-      <div class="release-strip reveal">
-        <span class="release-strip-label"><span lang="zh">同日其他修复</span><span lang="en">Also fixed</span></span>
-        <span class="release-strip-items">
-          <span><svg class="ico ico-14" aria-hidden="true"><use href="#i-gauge"></use></svg><span lang="zh">用量页默认「今天」，缓存写入 Token 计入用量</span><span lang="en">Usage opens on Today; cache-write tokens counted</span></span>
-          <span><svg class="ico ico-14" aria-hidden="true"><use href="#i-globe"></use></svg><span lang="zh">切换网络或回到前台后自动恢复 Tailcat 隧道</span><span lang="en">Tailcat tunnel recovers after network changes</span></span>
-          <span><svg class="ico ico-14" aria-hidden="true"><use href="#i-upload"></use></svg><span lang="zh">发布 APK 时 Host 不再卡顿</span><span lang="en">Host stays responsive while publishing an APK</span></span>
-        </span>
-        <a class="link-ico" href="https://github.com/hongfaqiu/rokbot/blob/main/docs/releases/2026-11-28.md" rel="noopener"><span lang="zh">完整更新说明</span><span lang="en">Full release notes</span><svg class="ico ico-14" aria-hidden="true"><use href="#i-arrow-up-right"></use></svg></a>
       </div>
     </div>
   </section>
@@ -1286,12 +1296,12 @@ node web/patchers/patch.mjs --upload http://127.0.0.1:18080</code></pre>
     </div>
   </section>
 
-  <!-- ==================== FULL GALLERY (23 NATIVE/DESKTOP/ADMIN SCREENSHOTS) ==================== -->
+  <!-- ==================== FULL GALLERY (28 NATIVE/DESKTOP/ADMIN SCREENSHOTS) ==================== -->
   <section class="section" id="gallery" aria-labelledby="galleryHeading">
     <div class="container">
       <div class="section-head">
         <span class="section-kicker">Real Native Screens</span>
-        <h2 id="galleryHeading"><span lang="zh">23 张真实界面，点开看高清大图</span><span lang="en">23 real screenshots — click any to zoom</span></h2>
+        <h2 id="galleryHeading"><span lang="zh">28 张真实界面，点开看高清大图</span><span lang="en">28 real screenshots — click any to zoom</span></h2>
         <p>
           <span lang="zh">全部来自加载演示数据的 RokBot Host 与原生客户端（不含真实账号）。支持横向拖动或展开网格浏览，点击任意截图打开全屏灯箱。</span>
           <span lang="en">Captured directly from a RokBot Host and native clients with demo data. Drag the phone carousel, toggle full grid, or click any frame for full-size inspection.</span>
@@ -1416,16 +1426,16 @@ node web/patchers/patch.mjs --upload http://127.0.0.1:18080</code></pre>
         </div>
       </div>
 
-      <!-- Part B: 9 Desktop & Admin Console Screenshots -->
+      <!-- Part B: 14 Desktop & Admin Console Screenshots -->
       <div class="gallery-subhead">
         <h3>
           <span lang="zh">桌面端、网页版与 Host 管理后台</span><span lang="en">Desktop, Web &amp; Host Admin Console</span>
-          <span class="count-pill">9</span>
+          <span class="count-pill">14</span>
         </h3>
         <div class="filter-pills" id="desktopFilters">
-          <button class="filter-pill is-active" type="button" data-filter="all"><span lang="zh">全部 9 张</span><span lang="en">All (9)</span></button>
+          <button class="filter-pill is-active" type="button" data-filter="all"><span lang="zh">全部 14 张</span><span lang="en">All (14)</span></button>
           <button class="filter-pill" type="button" data-filter="desktop"><span lang="zh">桌面与网页 (4)</span><span lang="en">Desktop &amp; Web (4)</span></button>
-          <button class="filter-pill" type="button" data-filter="admin"><span lang="zh">管理后台 (5)</span><span lang="en">Admin (5)</span></button>
+          <button class="filter-pill" type="button" data-filter="admin"><span lang="zh">管理后台 (10)</span><span lang="en">Admin (10)</span></button>
         </div>
       </div>
 
@@ -1448,8 +1458,9 @@ node web/patchers/patch.mjs --upload http://127.0.0.1:18080</code></pre>
 
         <figure class="desktop-card reveal" data-cat="admin">
           <button class="desktop-card-btn" type="button" data-lightbox-src="/img/admin-model-select-light.webp" data-cap-zh="Host 管理页 · 场景模型的 RokBot 样式下拉菜单" data-cap-en="Host Admin · Scenario models with RokBot drop-down menus">
-            <div class="win-bar"><span class="win-dots"><i></i><i></i><i></i></span><span class="win-title mono">127.0.0.1:18080/admin?view=model</span></div>
-            <img src="/img/admin-model-select-light.webp" width="1400" height="984" loading="lazy" alt="管理页场景模型下拉菜单">
+            <div class="win-bar"><span class="win-dots"><i></i><i></i><i></i></span><span class="win-title mono">127.0.0.1:18080/admin#/models/routing</span></div>
+            <img class="th-light" src="/img/admin-model-select-light.webp" width="1440" height="900" loading="lazy" alt="管理页场景模型下拉菜单（浅色）">
+            <img class="th-dark" src="/img/admin-model-select-dark.webp" width="1440" height="900" loading="lazy" alt="管理页场景模型下拉菜单（深色）">
           </button>
           <figcaption><span><span lang="zh">管理页 · 场景模型选择器</span><span lang="en">Admin · Scenario pickers</span></span><small><span lang="zh">6 个场景</span><span lang="en">6 scenarios</span></small></figcaption>
         </figure>
@@ -1471,35 +1482,80 @@ node web/patchers/patch.mjs --upload http://127.0.0.1:18080</code></pre>
         </figure>
 
         <figure class="desktop-card reveal" data-cat="admin">
-          <button class="desktop-card-btn" type="button" data-lightbox-src="/img/admin-overview.webp" data-cap-zh="Host 管理页 · 概览、活跃 Bot 与按小时 Token 用量" data-cap-en="Host Admin · Overview, Active Bots &amp; Hourly Token Usage">
-            <div class="win-bar"><span class="win-dots"><i></i><i></i><i></i></span><span class="win-title mono">127.0.0.1:18080/admin</span></div>
-            <img src="/img/admin-overview.webp" width="1400" height="875" loading="lazy" alt="Host 管理页概览与按小时 Token 用量图">
+          <button class="desktop-card-btn" type="button" data-lightbox-src="/img/admin-overview.webp" data-cap-zh="Host 管理页 · 概览与运行状态" data-cap-en="Host Admin · Overview &amp; Runtime Status">
+            <div class="win-bar"><span class="win-dots"><i></i><i></i><i></i></span><span class="win-title mono">127.0.0.1:18080/admin#/overview</span></div>
+            <img src="/img/admin-overview.webp" width="1440" height="900" loading="lazy" alt="Host 管理页概览与运行状态">
           </button>
-          <figcaption><span><span lang="zh">管理页 · 概览与用量</span><span lang="en">Admin · Overview &amp; Usage</span></span><small>:18080/admin</small></figcaption>
+          <figcaption><span><span lang="zh">管理页 · 概览与状态</span><span lang="en">Admin · Overview &amp; Status</span></span><small>:18080/admin</small></figcaption>
         </figure>
 
         <figure class="desktop-card reveal" data-cat="admin">
-          <button class="desktop-card-btn" type="button" data-lightbox-src="/img/admin-models.webp" data-cap-zh="Host 管理页 · 对话模型服务、档案与 8 级备用链" data-cap-en="Host Admin · Chat Models, Profiles &amp; Fallbacks">
-            <div class="win-bar"><span class="win-dots"><i></i><i></i><i></i></span><span class="win-title mono">127.0.0.1:18080/admin?view=model</span></div>
-            <img src="/img/admin-models.webp" width="1400" height="875" loading="lazy" alt="Host 管理页对话模型与备用链">
+          <button class="desktop-card-btn" type="button" data-lightbox-src="/img/admin-models.webp" data-cap-zh="Host 管理页 · 对话模型服务、档案与备用链" data-cap-en="Host Admin · Chat Models, Profiles &amp; Fallbacks">
+            <div class="win-bar"><span class="win-dots"><i></i><i></i><i></i></span><span class="win-title mono">127.0.0.1:18080/admin#/models/providers</span></div>
+            <img src="/img/admin-models.webp" width="1440" height="900" loading="lazy" alt="Host 管理页对话模型与档案">
           </button>
           <figcaption><span><span lang="zh">管理页 · 对话模型与路由</span><span lang="en">Admin · Models &amp; Routing</span></span><small>Chat · Responses · Anthropic</small></figcaption>
         </figure>
 
         <figure class="desktop-card reveal" data-cat="admin">
-          <button class="desktop-card-btn" type="button" data-lightbox-src="/img/admin-media.webp" data-cap-zh="Host 管理页 · 图片生成、视频生成与理解服务商配置" data-cap-en="Host Admin · Image &amp; Video Providers">
-            <div class="win-bar"><span class="win-dots"><i></i><i></i><i></i></span><span class="win-title mono">127.0.0.1:18080/admin?view=media</span></div>
-            <img src="/img/admin-media.webp" width="1400" height="875" loading="lazy" alt="Host 管理页图片与视频生成配置">
+          <button class="desktop-card-btn" type="button" data-lightbox-src="/img/admin-media.webp" data-cap-zh="Host 管理页 · 图片生成与视频生成服务商配置" data-cap-en="Host Admin · Image &amp; Video Providers">
+            <div class="win-bar"><span class="win-dots"><i></i><i></i><i></i></span><span class="win-title mono">127.0.0.1:18080/admin#/models/media</span></div>
+            <img src="/img/admin-media.webp" width="1440" height="900" loading="lazy" alt="Host 管理页图片与视频生成配置">
           </button>
           <figcaption><span><span lang="zh">管理页 · 图片与视频生成</span><span lang="en">Admin · Image &amp; Video</span></span><small>OpenAI · WaveSpeed · HTTP</small></figcaption>
         </figure>
 
         <figure class="desktop-card reveal" data-cat="admin">
           <button class="desktop-card-btn" type="button" data-lightbox-src="/img/admin-voice.webp" data-cap-zh="Host 管理页 · 语音识别（STT）与实时语音通话配置" data-cap-en="Host Admin · Speech Recognition &amp; Voice Call Settings">
-            <div class="win-bar"><span class="win-dots"><i></i><i></i><i></i></span><span class="win-title mono">127.0.0.1:18080/admin?view=voice</span></div>
-            <img src="/img/admin-voice.webp" width="1400" height="875" loading="lazy" alt="Host 管理页语音识别与语音通话配置">
+            <div class="win-bar"><span class="win-dots"><i></i><i></i><i></i></span><span class="win-title mono">127.0.0.1:18080/admin#/models/speech</span></div>
+            <img src="/img/admin-voice.webp" width="1440" height="900" loading="lazy" alt="Host 管理页语音识别与语音通话配置">
           </button>
           <figcaption><span><span lang="zh">管理页 · 语音识别与通话</span><span lang="en">Admin · Voice &amp; STT/TTS</span></span><small>Fish Audio · OpenAI · Mac Local</small></figcaption>
+        </figure>
+
+        <figure class="desktop-card reveal" data-cat="admin">
+          <button class="desktop-card-btn" type="button" data-lightbox-src="/img/admin-tenant-users.webp" data-cap-zh="Host 管理页 · 安全与账号 → 用户与权限及每用户 Box 状态" data-cap-en="Host Admin · Security &amp; Account → Users &amp; Per-user Box Status">
+            <div class="win-bar"><span class="win-dots"><i></i><i></i><i></i></span><span class="win-title mono">127.0.0.1:18080/admin#/account</span></div>
+            <img class="th-light" src="/img/admin-tenant-users.webp" width="1440" height="900" loading="lazy" alt="Host 管理页用户与权限列表及每用户 Box 状态（浅色）">
+            <img class="th-dark" src="/img/admin-tenant-users-dark.webp" width="1440" height="900" loading="lazy" alt="Host 管理页用户与权限列表及每用户 Box 状态（深色）">
+          </button>
+          <figcaption><span><span lang="zh">管理页 · 多租户用户与权限</span><span lang="en">Admin · Users &amp; Box status</span></span><small>shared · per-user · advanced</small></figcaption>
+        </figure>
+
+        <figure class="desktop-card reveal" data-cat="admin">
+          <button class="desktop-card-btn" type="button" data-lightbox-src="/img/admin-tenant-box-mode.webp" data-cap-zh="Host 管理页 · 多租户 Box 三档分配模式选择器" data-cap-en="Host Admin · Three-tier Tenant Box Mode Selector">
+            <div class="win-bar"><span class="win-dots"><i></i><i></i><i></i></span><span class="win-title mono">127.0.0.1:18080/admin#/account</span></div>
+            <img class="th-light" src="/img/admin-tenant-box-mode.webp" width="1440" height="900" loading="lazy" alt="Host 管理页 Box 三档分配模式弹窗（浅色）">
+            <img class="th-dark" src="/img/admin-tenant-box-mode-dark.webp" width="1440" height="900" loading="lazy" alt="Host 管理页 Box 三档分配模式弹窗（深色）">
+          </button>
+          <figcaption><span><span lang="zh">管理页 · Box 三档分配模式</span><span lang="en">Admin · 3-tier Box mode dialog</span></span><small>shared · per-user · advanced</small></figcaption>
+        </figure>
+
+        <figure class="desktop-card reveal" data-cat="admin">
+          <button class="desktop-card-btn" type="button" data-lightbox-src="/img/admin-tenant-box-quota.webp" data-cap-zh="Host 管理页 · 单用户 Box 配额与运行状态" data-cap-en="Host Admin · Per-user Box Quota &amp; Running State">
+            <div class="win-bar"><span class="win-dots"><i></i><i></i><i></i></span><span class="win-title mono">127.0.0.1:18080/admin#/account</span></div>
+            <img class="th-light" src="/img/admin-tenant-box-quota.webp" width="1440" height="900" loading="lazy" alt="Host 管理页单用户 Box 配额与运行状态（浅色）">
+            <img class="th-dark" src="/img/admin-tenant-box-quota-dark.webp" width="1440" height="900" loading="lazy" alt="Host 管理页单用户 Box 配额与运行状态（深色）">
+          </button>
+          <figcaption><span><span lang="zh">管理页 · 单用户 Box 配额与启停</span><span lang="en">Admin · User Box quota &amp; state</span></span><small>2C4G / 4C8G · idle stop</small></figcaption>
+        </figure>
+
+        <figure class="desktop-card reveal" data-cat="admin">
+          <button class="desktop-card-btn" type="button" data-lightbox-src="/img/admin-instabox.webp" data-cap-zh="Host 管理页 · 执行环境 Instabox 一键接入" data-cap-en="Host Admin · Execution Environment One-click Instabox Onboarding">
+            <div class="win-bar"><span class="win-dots"><i></i><i></i><i></i></span><span class="win-title mono">127.0.0.1:18080/admin#/devices/execution</span></div>
+            <img class="th-light" src="/img/admin-instabox.webp" width="1440" height="900" loading="lazy" alt="Host 管理页执行环境 Instabox 一键接入（浅色）">
+            <img class="th-dark" src="/img/admin-instabox-dark.webp" width="1440" height="900" loading="lazy" alt="Host 管理页执行环境 Instabox 一键接入（深色）">
+          </button>
+          <figcaption><span><span lang="zh">管理页 · Instabox 一键接入</span><span lang="en">Admin · Instabox onboarding</span></span><small>#/devices/execution</small></figcaption>
+        </figure>
+
+        <figure class="desktop-card reveal" data-cat="admin">
+          <button class="desktop-card-btn" type="button" data-lightbox-src="/img/admin-network-external.webp" data-cap-zh="Host 管理页 · 远程访问中的宿主机外部 Tailcat 节点" data-cap-en="Host Admin · External Native Tailcat Node in Remote Access">
+            <div class="win-bar"><span class="win-dots"><i></i><i></i><i></i></span><span class="win-title mono">127.0.0.1:18080/admin#/devices/network</span></div>
+            <img class="th-light" src="/img/admin-network-external.webp" width="1440" height="900" loading="lazy" alt="Host 管理页远程访问外部 Tailcat 节点（浅色）">
+            <img class="th-dark" src="/img/admin-network-external-dark.webp" width="1440" height="900" loading="lazy" alt="Host 管理页远程访问外部 Tailcat 节点（深色）">
+          </button>
+          <figcaption><span><span lang="zh">管理页 · 外部 Tailcat 节点</span><span lang="en">Admin · External Tailcat node</span></span><small>ROKBOT_TAILCAT_EXTERNAL_DIR</small></figcaption>
         </figure>
       </div>
     </div>
@@ -1649,7 +1705,7 @@ node web/patchers/patch.mjs --upload http://127.0.0.1:18080</code></pre>
         <div class="plat-row">
           <span class="plat-name"><span class="plat-name-ico" aria-hidden="true"><svg class="ico ico-15" aria-hidden="true"><use href="#i-plat-linux"></use></svg></span><span lang="zh">Linux 服务端</span><span lang="en">Linux Server</span></span>
           <span class="plat-form"><span lang="zh">Docker：<code>host</code> (amd64/arm64) + <code>box</code> (amd64)</span><span lang="en">Docker: <code>host</code> (amd64/arm64) + <code>box</code> (amd64)</span></span>
-          <span class="plat-base mono">Host 3f9a81c</span>
+          <span class="plat-base mono">Host 68d341f</span>
           <span class="plat-how"><span lang="zh">本地源码构建（不提供预构建镜像）</span><span lang="en">Build from source locally (no pre-built images)</span></span>
           <a class="plat-doc" href="https://github.com/hongfaqiu/rokbot/blob/main/host/README.md" rel="noopener"><span lang="zh">文档</span><span lang="en">Docs</span><svg class="ico ico-14" aria-hidden="true"><use href="#i-arrow-right"></use></svg></a>
         </div>
@@ -1822,7 +1878,7 @@ node linux/patchers/desktop/patch.mjs --arch x64 --app-version 1.3.0</code></pre
     </div>
     <nav class="footer-links" aria-label="页脚 Footer">
       <a href="https://github.com/hongfaqiu/rokbot" rel="noopener">GitHub</a>
-      <a href="https://github.com/hongfaqiu/rokbot/blob/main/docs/releases/2026-11-28.md" rel="noopener"><span lang="zh">更新说明</span><span lang="en">Release notes</span></a>
+      <a href="https://github.com/hongfaqiu/rokbot/blob/main/docs/releases/2026-12-02.md" rel="noopener"><span lang="zh">更新说明</span><span lang="en">Release notes</span></a>
       <a href="https://github.com/hongfaqiu/rokbot/blob/main/docs/ARCHITECTURE.md" rel="noopener"><span lang="zh">架构文档</span><span lang="en">Architecture</span></a>
       <a href="https://github.com/hongfaqiu/rokbot/blob/main/docs/AGENT_DEPLOY.md" rel="noopener"><span lang="zh">AI 部署手册</span><span lang="en">Agent Deploy</span></a>
       <a href="https://github.com/hongfaqiu/rokbot/blob/main/SECURITY.md" rel="noopener"><span lang="zh">安全</span><span lang="en">Security</span></a>
@@ -1839,7 +1895,7 @@ node linux/patchers/desktop/patch.mjs --arch x64 --app-version 1.3.0</code></pre
     <img class="lightbox-img" id="lightboxImg" src="/img/desktop-live-vnc.webp" alt="">
     <div class="lightbox-bar">
       <span id="lightboxCaption"></span>
-      <span class="mono" id="lightboxCounter">1 / 23</span>
+      <span class="mono" id="lightboxCounter">1 / 28</span>
     </div>
   </div>
   <button class="lightbox-nav lightbox-next" id="lightboxNext" type="button" aria-label="下一张 Next"><svg class="ico ico-20" aria-hidden="true"><use href="#i-chevron-right"></use></svg></button>
