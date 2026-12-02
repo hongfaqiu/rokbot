@@ -899,19 +899,42 @@ function RokAvatarCanvas({ styleId, shape, color, ink, eyeColor, state, sourceId
     // ("var(--sand-bg-chrome)"), and that is what a theme or a Bot custom colour injects into
     // --grok-bot-ink / --grok-bot-eye; canvas cannot parse it. So ask the browser to resolve it
     // for real with a throwaway, never-connected probe element before handing it to the canvas.
+    // getPropertyValue() on an element that sets the token itself returns the literal text it was
+    // given ("var(--cyan)"), not the resolved colour, so the token is re-read on the <html> element
+    // (where the theme declares it) and then handed to a throwaway probe so the browser resolves
+    // var()/color-mix()/currentColor for real. Anything still unresolved returns null so the caller
+    // can walk up to an inherited colour instead of drawing in the wrong palette.
     const resolveThemeColor = (token) => {
-      let value = null;
-      try { value = token ? globalThis.getComputedStyle(globalThis.document?.documentElement).getPropertyValue(token) : null; } catch {}
-      const raw = value?.trim() || '';
-      if (!raw) return null;
-      const probe = globalThis.document?.createElement?.('span');
-      if (probe?.style) {
-        try {
-          probe.style.color = raw;
-          if (probe.style.color && probe.style.color !== raw) return probe.style.color;
-        } catch {}
+      if (!token || typeof token !== 'string') return null;
+      const name = token.trim();
+      const read = (el) => {
+        try { return el && globalThis.getComputedStyle ? String(globalThis.getComputedStyle(el).getPropertyValue(name) || '').trim() : ''; } catch { return ''; }
+      };
+      const candidates = [read(globalThis.document?.documentElement), read(canvas.closest?.('.sand-grok-bot-mark') || canvas.parentElement)];
+      for (const raw of candidates) {
+        if (!raw) continue;
+        if (rokAvatarIsCanvasColor(raw)) return raw;
+        const probe = globalThis.document?.createElement?.('span');
+        if (probe?.style) {
+          try {
+            probe.style.color = raw;
+            const parsed = String(probe.style.color || '').trim();
+            if (parsed && parsed !== raw && rokAvatarIsCanvasColor(parsed)) return parsed;
+          } catch {}
+        }
       }
-      return rokAvatarIsCanvasColor(raw) ? raw : null;
+      return null;
+    };
+
+    // A token like currentColor/inherit resolves to whatever the element actually inherits; ask the
+    // browser for the computed colour of this very element before giving up on the palette.
+    const resolveInheritedColor = () => {
+      try {
+        const el = canvas.closest?.('.sand-grok-bot-mark') || canvas.parentElement;
+        if (!el || !globalThis.getComputedStyle) return null;
+        const parsed = String(globalThis.getComputedStyle(el).color || '').trim();
+        return parsed && rokAvatarIsCanvasColor(parsed) ? parsed : null;
+      } catch { return null; }
     };
 
     const refreshCssVars = () => {
@@ -923,10 +946,10 @@ function RokAvatarCanvas({ styleId, shape, color, ink, eyeColor, state, sourceId
         const eyeRaw = cs.getPropertyValue('--grok-bot-eye')?.trim() || '';
         animRef.current.resolvedInk = rokAvatarIsCanvasColor(inkRaw)
           ? inkRaw
-          : resolveThemeColor(inkRaw) || resolveThemeColor('--sand-text-primary') || null;
+          : resolveThemeColor(inkRaw) || resolveThemeColor('--sand-text-primary') || resolveInheritedColor() || null;
         animRef.current.resolvedEye = rokAvatarIsCanvasColor(eyeRaw)
           ? eyeRaw
-          : resolveThemeColor(eyeRaw) || resolveThemeColor('--grok-bot-ink') || resolveThemeColor('--sand-text-primary') || null;
+          : resolveThemeColor(eyeRaw) || resolveThemeColor('--grok-bot-ink') || resolveThemeColor('--sand-text-primary') || resolveInheritedColor() || null;
       } catch {}
     };
 
@@ -1132,5 +1155,8 @@ try {
     styles: ROK_AVATAR_STYLES,
     isLight: rokAvatarIsLightTheme,
     normalizeState: rokNormalizeAvatarState,
+    // White-box hooks for the resolver tests: the same functions the canvas draw path uses.
+    concreteColor: rokAvatarConcreteColor,
+    isCanvasColor: rokAvatarIsCanvasColor,
   };
 } catch {}

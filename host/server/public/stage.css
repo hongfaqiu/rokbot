@@ -94,7 +94,7 @@
 @keyframes shake { 20% { translate: -2.5% 0; } 40% { translate: 2.5% 0; } 60% { translate: -1.5% 0; } 80% { translate: 1% 0; } }
 
 /* Sign-in: the Host face rises over the bottom edge and watches the form. */
-.auth { display: grid; grid-template-rows: auto 1fr auto; min-height: 100dvh; overflow: hidden; background: var(--sand-bg-sidebar); color: var(--sand-text-primary); }
+.auth { display: grid; grid-template-rows: auto minmax(0, 1fr) auto; min-height: 100dvh; overflow-x: hidden; overflow-y: auto; background: var(--sand-bg-sidebar); color: var(--sand-text-primary); }
 html:has(.auth:not([hidden])) { background: var(--sand-bg-auth-backdrop); }
 .auth-top { display: flex; align-items: center; padding: var(--space-4) 20px; }
 /* The password goes in a composer-style pill; errors pop up above it without moving it. */

@@ -326,6 +326,46 @@ test('an unresolved var() ink (var(--sand-bg-chrome)) never reaches the canvas: 
   assert.equal(context.rokAvatarConcreteColor('rgb(255, 0, 0)'), 'rgb(255, 0, 0)');
 });
 
+test('a themed Bot keeps its own palette: var(--grok-bot-ink) is resolved through the probe and the inherited colour', () => {
+  // Regression: 1.3.12 shipped a resolver that only accepted colours the probe returned verbatim,
+  // so a themed mark whose token lived on <html> resolved to null and every Bot fell back to the
+  // cyan preset (all avatars looked identical). The token must resolve; when it cannot, the colour
+  // this element actually inherits is used instead of the preset.
+  const inkOnRoot = 'rgb(44, 198, 180)';
+  const allVars = { '--sand-text-primary': '#e5e7eb' };
+  const documentElement = {
+    dataset: {},
+    classList: { contains: () => false },
+    getAttribute: () => null,
+    // The token is declared on <html>, as a theme does; the mark element only repeats the var().
+    ownerVars: { '--grok-bot-ink': inkOnRoot },
+  };
+  const markElement = { className: 'sand-grok-bot-mark' };
+  const document = {
+    documentElement,
+    createElement: () => ({ style: {} }),
+    querySelector: () => null,
+  };
+  const getComputedStyle = element => ({
+    colorScheme: '',
+    backgroundColor: '#0b0d12',
+    color: 'rgb(44, 198, 180)',
+    getPropertyValue: name => {
+      if (element === documentElement) return documentElement.ownerVars[name] ?? allVars[name] ?? '';
+      if (element === markElement) return name === '--grok-bot-ink' ? 'var(--grok-bot-ink)' : '';
+      return allVars[name] ?? '';
+    },
+  });
+  const { context } = load({ extra: { document, getComputedStyle } });
+  const hooks = context.__rokAvatarDraw;
+  // The literal token stays unusable as a canvas colour...
+  assert.equal(hooks.isCanvasColor('var(--grok-bot-ink)'), false);
+  // ...but the resolved colour is what the render path ends up with, not the cyan preset.
+  assert.equal(hooks.isCanvasColor(inkOnRoot), true);
+  const pal = hooks.palette(undefined, inkOnRoot, false);
+  assert.notDeepEqual(JSON.parse(JSON.stringify(pal)), JSON.parse(JSON.stringify(presets(context).cyan)));
+});
+
 test('rokMakeAvatarGrad never throws addColorStop on a bad colour and keeps the gradient valid', () => {
   const { context } = load();
   const ctx = strictCanvas();
