@@ -1158,6 +1158,7 @@
     const candidatesByAgent = new Map();
     let barSignature = '';
     let barLeavingTimer = 0;
+    let barShownKey = '';        // the conversation the strip on screen was rendered for
     let settingsState = normalizeSettings({});
     let settingsSyncedAt = 0;
     let settingsInFlight = null;
@@ -1270,6 +1271,17 @@
       } catch {}
     };
 
+    /**
+     * Hide at once, no animation: when the conversation on screen is replaced (another Bot, another
+     * chat) the strip's height comes from the new state, so it pops in / out as it always has.
+     */
+    const hideBarNow = el => {
+      clearTimeout(barLeavingTimer);
+      el.hidden = true;
+      el.classList.remove('rokbot-suggestions--leaving', 'rokbot-suggestions--enter', 'rokbot-suggestions--swap');
+      barSignature = '';
+    };
+
     // Hide with a short fade + 3px drop (instant with reduced motion); a show in between cancels it.
     const hideBarAnimated = el => {
       if (el.hidden) return;
@@ -1332,6 +1344,9 @@
       }
       const signature = `${showSkeleton ? 'S' : ''}${items.map(item => `${item.type}=${item.text}`).join('\u001f')}`;
       const wasHidden = el.hidden || el.classList.contains('rokbot-suggestions--leaving');
+      // The strip was rebuilt for another conversation on screen (another Bot, another chat): not a
+      // show, it takes the new state at once.
+      if (barShownKey !== currentKey) hideBarNow(el);
       if (!wasHidden && signature === barSignature) return;   // nothing changed: no re-render, no motion
       const zh = zhNow();
       // The strip takes room above the composer: keep the last message in view when it appears.
@@ -1350,6 +1365,7 @@
       }
       barSignature = signature;
       el.hidden = false;
+      barShownKey = currentKey;
       el.textContent = '';
       clearTimeout(leavingTimer);
 
@@ -1382,8 +1398,7 @@
             completion.clear();
             hideGhost();
             insertSuggestionText(findComposerInput(liveForm), item.text, doc);
-            barSignature = '';
-            el.hidden = true;
+            hideBarNow(el);
           });
           scroller.appendChild(chip);
           continue;
@@ -1394,8 +1409,7 @@
           recentSent.add(item.text);
           composerFocused = false;
           suppressUntilRefocus = true;
-          el.hidden = true;
-          barSignature = '';
+          hideBarNow(el);
           completion.clear();
           sendSuggestionText(liveForm, findComposerInput(liveForm), item.text, doc);
         });
@@ -1652,6 +1666,7 @@
         failedKey = '';
         loading.reset();
         if (answerPending) answerContext = contextOf(agentId, state, quotes);
+        barShownKey = '';   // the strip on screen answered the previous conversation
       }
       // The conversation moved past what the strip answers (a sent message, the Bot's new reply):
       // its answer is stale even though the key may come back once the turn settles.
