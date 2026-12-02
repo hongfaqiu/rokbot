@@ -55,6 +55,7 @@ export const pages = [
   { id: 'overview', group: '日常', label: '概览', icon: 'overview', layout: 'overview',
     description: '运行状态、今日用量和需要处理的事项。',
     tabs: [{ id: 'home', label: '概览', blocks: [{ view: 'overview' }] }] },
+
   { id: 'usage', group: '日常', label: '用量统计', icon: 'chart', layout: 'wide',
     description: '按时间、模型、服务商和 Bot 查看 Token、请求次数与花费，可导出 CSV。',
     tabs: [{ id: 'report', label: '用量统计', blocks: [{ view: 'usage' }] }] },
@@ -65,15 +66,19 @@ export const pages = [
       { id: 'harness', label: '内置能力', summary: 'harness', blocks: [{ view: 'harness' }] },
       { id: 'sharing', label: '分享', summary: 'sharing', blocks: [{ view: 'sharing' }] },
     ] },
+
   { id: 'skills', group: 'Bot', label: '技能', icon: 'book',
     description: '管理可复用的技能说明与工作流，供 Bot 按需调用。',
     tabs: [{ id: 'list', label: '技能', summary: 'skills', blocks: [{ view: 'skills' }] }] },
+
   { id: 'apps', group: 'Bot', label: '应用', icon: 'plug',
     description: '管理开源 MCP 预置、已授权的第三方应用与自定义连接器。',
     tabs: [{ id: 'list', label: '应用', summary: 'apps', blocks: [{ view: 'apps' }] }] },
+
   { id: 'prompts', group: 'Bot', label: '提示词', icon: 'text', layout: 'wide',
     description: '查看、编辑和对比 Bot 使用的系统提示词与工具说明。',
     tabs: [{ id: 'editor', label: '提示词', blocks: [{ view: 'prompts' }] }] },
+
   { id: 'webhooks', group: 'Bot', label: 'Webhook', icon: 'bolt',
     description: '配置外部事件触发的自动化 Webhook 与签名凭证。',
     tabs: [{ id: 'list', label: 'Webhook', summary: 'webhooks', blocks: [{ view: 'webhooks', except: ['section:has(#hook-events)'] }] }] },
@@ -82,16 +87,20 @@ export const pages = [
     description: '生成配对码，查看和管理已配对的桌面端与移动端设备。',
     tabs: [{ id: 'list', label: '设备与配对', summary: 'devices',
       blocks: [{ view: 'devices', actions: true, only: ['#pairing-panel', 'section:has(#device-list)'] }] }] },
+
   { id: 'notifications', group: '电脑与设备', label: '通知与推送', icon: 'bell',
     description: '设置通知频率、发送测试通知，并配置 Apple 与 Android 推送通道。',
     tabs: [{ id: 'main', label: '通知与推送',
       blocks: [{ view: 'devices', only: ['section:has(#notification-frequency)', 'section:has(#device-test-agent)', '#push-form'] }] }] },
+
   { id: 'network', group: '电脑与设备', label: '远程访问', icon: 'link',
     description: '配置 Host 对外访问地址与 Tailcat 远程连接。',
     tabs: [{ id: 'main', label: '远程访问', summary: 'network', blocks: [{ view: 'network' }] }] },
+
   { id: 'execution', group: '电脑与设备', label: '执行环境', icon: 'monitor',
     description: '连接和配置 Bot 运行命令与浏览器任务的执行电脑或 Instabox。',
     tabs: [{ id: 'main', label: '执行环境', summary: 'execution', blocks: [{ view: 'execution' }] }] },
+
   { id: 'federation', group: '电脑与设备', label: 'Host 协作', icon: 'swap',
     description: '配置本机协作身份，并与其它 RokBot Host 建立配对协作。',
     tabs: [{ id: 'main', label: 'Host 协作', summary: 'federation', blocks: [{ view: 'federation' }] }] },
@@ -108,15 +117,19 @@ export const pages = [
   { id: 'speech', group: '模型与对外', label: '语音', icon: 'voice',
     description: '配置语音识别、实时语音通话、候选音色与试听。',
     tabs: [{ id: 'main', label: '语音', summary: 'speech', blocks: [{ view: 'speech' }] }] },
+
   { id: 'media', group: '模型与对外', label: '图片与视频', icon: 'image',
     description: '配置图片与视频生成的供应商、模型清单与默认模型。',
     tabs: [{ id: 'main', label: '图片与视频', summary: 'media', blocks: [{ view: 'media' }] }] },
+
   { id: 'web-tools', group: '模型与对外', label: '联网工具', icon: 'globe',
     description: '配置搜索与网页抓取服务、模型路由规则并在线测试。',
     tabs: [{ id: 'main', label: '联网工具', summary: 'web-services', blocks: [{ view: 'web-services' }] }] },
+
   { id: 'web-client', group: '模型与对外', label: '网页版', icon: 'window',
     description: '管理网页版客户端的访问入口与前端界面包。',
     tabs: [{ id: 'main', label: '网页版', summary: 'web-client', blocks: [{ view: 'web-client' }] }] },
+
   { id: 'updates', group: '模型与对外', label: '客户端更新', icon: 'package',
     description: '发布桌面端、安卓和 iOS 客户端更新包、iOS OTA 与清单签名公钥。',
     tabs: [
@@ -127,24 +140,29 @@ export const pages = [
   { id: 'users', group: '系统', label: '用户', icon: 'users',
     description: '管理多租户用户、邀请链接、用户配对码与执行容器分配模式。',
     tabs: [{ id: 'list', label: '用户', blocks: [{ view: 'users' }] }] },
+
   { id: 'account', group: '系统', label: '安全与账号', icon: 'shield',
     description: '个人资料、登录状态，以及客户端修改模型配置的权限。',
     tabs: [{ id: 'admin', label: '安全与账号', blocks: [
       { view: 'general', only: ['#profile-form', 'section:has(#logout)'] },
       { view: 'model', only: ['#model-device-policy'] },
     ] }] },
+
   { id: 'system', group: '系统', label: '系统设置', icon: 'settings',
     description: '查看 Host 运行信息，并切换控制台界面主题外观。',
     tabs: [{ id: 'settings', label: '系统设置', blocks: [{ view: 'system' }, { view: 'general', only: ['section:has([data-theme-picker])'] }] }] },
+
   { id: 'diagnostics', group: '系统', label: '运行诊断', icon: 'pulse',
     description: '检查 Host 健康状态、进程资源与本地工具状态，并导出脱敏报告。',
     tabs: [{ id: 'checks', label: '运行诊断', blocks: [{ view: 'diagnostics' }] }] },
+
   { id: 'backup', group: '系统', label: '备份与迁移', icon: 'archive',
     description: '导出和恢复脱敏配置快照，或从 Grok Bot 迁移历史数据。',
     tabs: [
       { id: 'restore', label: '备份与恢复', blocks: [{ view: 'backup' }] },
       { id: 'migrate', label: '从 Grok Bot 迁移', blocks: [{ view: 'migrate' }] },
     ] },
+
   { id: 'logs', group: '系统', label: '日志', icon: 'log',
     description: '查看模型路由记录、最近通知与 Webhook 运行记录。',
     tabs: [{ id: 'all', label: '日志', blocks: [
@@ -152,6 +170,7 @@ export const pages = [
       { view: 'devices', only: ['section:has(#notification-list)'] },
       { view: 'webhooks', only: ['section:has(#hook-events)'] },
     ] }] },
+
 ];
 
 // Former ?view=<id> values (and their old aliases) -> the page/tab that holds that content now.

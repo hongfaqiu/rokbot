@@ -416,6 +416,7 @@ export async function createSelfHostServer(options = {}) {
   // shared noVNC named by ROKBOT_VNC_URL, the same origin the desktop slot already forwards to.
   const executionNode = await new ExecutionNode(dataDir, { network,
     tenantBoxes,
+    hostDataDir,
     boxViewerOrigin: targets.desktop.origin,
     builtinBox: /^(1|true|yes|on)$/i.test(String(process.env.ROKBOT_BOX_BUILTIN ?? '')),
     instaboxFactory: options.instaboxFactory ?? null }).load();
@@ -2600,6 +2601,8 @@ export async function createSelfHostServer(options = {}) {
     skills,
     executionNode,
     tenantBoxes,
+    boxRegistry: executionNode.boxRegistry,
+    boxRouter: executionNode.boxRouter,
     plugins, applications,
     webhooks,
     automationWebhooks,
@@ -2681,6 +2684,7 @@ export async function createSelfHostServer(options = {}) {
         prompts.store.tail,
         skills.store.tail,
         executionNode.store.tail,
+        executionNode.boxRegistry.store.tail,
         plugins.store.tail, plugins.operations,
         webhooks.store.tail,
         automationWebhooks.store.tail,

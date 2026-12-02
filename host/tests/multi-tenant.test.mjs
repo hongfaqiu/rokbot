@@ -697,10 +697,14 @@ test("Read-only inheritance covers every Host-level admin panel and disables but
   assert.ok(INHERITED_READONLY_TABS.has("notifications/main"));
   assert.ok(INHERITED_READONLY_SCOPES.devices.includes("section.section:has(#notification-frequency)"));
   assert.ok(INHERITED_READONLY_SCOPES.devices.includes("#push-form"));
+  assert.ok(ADMIN_ONLY_PAGES.has("clients"));
+  assert.ok(ADMIN_ONLY_PAGES.has("users"));
+  assert.ok(INHERITED_READONLY_PANELS.has("users"));
   assert.ok(ADMIN_ONLY_PAGES.has("web-client"));
   assert.ok(ADMIN_ONLY_PAGES.has("updates"));
   assert.ok(ADMIN_ONLY_PAGES.has("apps"));
   assert.ok(ADMIN_ONLY_TABS.has("bots/sharing"));
+  assert.ok(ADMIN_ONLY_TABS.has("bots/apps"));
 
   // Minimal DOM Element mock to verify applyReadonlyLocks disables buttons, switches, and inputs across panels.
   class FakeEl {

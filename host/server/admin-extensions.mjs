@@ -5,6 +5,122 @@ import { sharingAdmin } from './sharing-api.mjs';
 import { federationAdmin } from './federation-api.mjs';
 import { mediaAdmin } from './media-api.mjs';
 import { promptAdmin } from './prompt-api.mjs';
+import { BoxProviderError, listBoxProviderKinds, redactBoxSecrets } from '../runtime/box-provider.mjs';
+
+function sendBoxError(response, error) {
+  if (error instanceof BoxProviderError) {
+    sendJson(response, error.status ?? 400, {
+      error: redactBoxSecrets(error.message),
+      code: error.code,
+      ...(error.boxId ? { boxId: error.boxId } : {}),
+      ...(error.boxStatus ? { boxStatus: error.boxStatus } : {}),
+    });
+    return true;
+  }
+  throw error;
+}
+
+async function boxesAdmin(request, response, path, executionNode) {
+  const registry = executionNode?.boxRegistry;
+  if (!registry) return false;
+  const method = request.method;
+
+  if (path === '/admin/api/boxes') {
+    if (method === 'GET') {
+      sendJson(response, 200, {
+        boxes: registry.list(),
+        providerKinds: listBoxProviderKinds(),
+        bindings: registry.listBotBindings(),
+      });
+      return true;
+    }
+    if (method === 'POST') {
+      try {
+        const created = await registry.add(await jsonBody(request));
+        sendJson(response, 201, created);
+      } catch (error) { sendBoxError(response, error); }
+      return true;
+    }
+    throw new HttpError(405, 'Method not allowed');
+  }
+
+  const boxMatch = /^\/admin\/api\/boxes\/([A-Za-z0-9][A-Za-z0-9._-]{0,63})(?:\/(default|test))?$/.exec(path);
+  if (boxMatch) {
+    const [, id, action] = boxMatch;
+    try {
+      if (!action) {
+        if (method === 'GET') {
+          const found = registry.get(id);
+          if (!found) throw new HttpError(404, `Box "${id}" not found`);
+          sendJson(response, 200, found);
+          return true;
+        }
+        if (method === 'PUT' || method === 'PATCH') {
+          sendJson(response, 200, await registry.update(id, await jsonBody(request)));
+          return true;
+        }
+        if (method === 'DELETE') {
+          sendJson(response, 200, await registry.remove(id));
+          return true;
+        }
+        throw new HttpError(405, 'Method not allowed');
+      }
+      if (action === 'default' && method === 'POST') {
+        sendJson(response, 200, await registry.setDefault(id));
+        return true;
+      }
+      if (action === 'test' && method === 'POST') {
+        sendJson(response, 200, await registry.test(id));
+        return true;
+      }
+      throw new HttpError(405, 'Method not allowed');
+    } catch (error) {
+      return sendBoxError(response, error);
+    }
+  }
+
+  const botMatch = /^\/admin\/api\/bots\/([A-Za-z0-9][A-Za-z0-9._-]{0,127})\/box(?:\/(desktop|exec))?$/.exec(path);
+  if (botMatch) {
+    const [, botId, action] = botMatch;
+    try {
+      if (!action) {
+        if (method === 'GET') {
+          sendJson(response, 200, registry.resolveForBot(botId));
+          return true;
+        }
+        if (method === 'PUT') {
+          const body = await jsonBody(request);
+          const updated = await registry.setBotBinding(botId, body?.executionBoxId);
+          sendJson(response, 200, { ...updated, resolved: registry.resolveForBot(botId) });
+          return true;
+        }
+        throw new HttpError(405, 'Method not allowed');
+      }
+      if (action === 'desktop' && method === 'POST') {
+        const body = await jsonBody(request).catch(() => ({}));
+        const result = await executionNode.boxRouter.requestDesktopForBot(botId, body ?? {});
+        sendJson(response, 200, result);
+        return true;
+      }
+      if (action === 'exec' && method === 'POST') {
+        const body = await jsonBody(request);
+        const result = await executionNode.boxRouter.execForBot(botId, body?.command, {
+          cwd: body?.cwd,
+          timeoutMs: body?.timeoutMs,
+          requireBox: body?.requireBox === true,
+          capability: body?.capability,
+        });
+        sendJson(response, 200, { ok: result.exitCode === 0, ...result });
+        return true;
+      }
+      throw new HttpError(405, 'Method not allowed');
+    } catch (error) {
+      return sendBoxError(response, error);
+    }
+  }
+
+  return false;
+}
 
 const adminOnlyMessage = '仅管理员可执行此操作，普通用户跟随上级配置';
 
@@ -34,6 +150,7 @@ export async function adminExtensions(request, response, path, { harness, skills
   }
   if (await mediaAdmin(request, response, path, { mediaSettings, webSettings, webServices, isAdmin })) return true;
   if (await promptAdmin(request, response, path, prompts, { isAdmin })) return true;
+  if (await boxesAdmin(request, response, path, executionNode, { isAdmin })) return true;
   if (path === '/admin/api/execution') {
     check(isAdmin, 403, adminOnlyMessage);
     if (method === 'GET') { sendJson(response, 200, executionNode.publicConfig()); return true; }

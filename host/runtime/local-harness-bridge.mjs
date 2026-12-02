@@ -728,11 +728,12 @@ export function localAutoReviewOptions({ tm, session, autoReviewExt, settingsExt
 export function remoteBoxDesktopOptions(remoteBox, env = process.env) {
   const override = String(env.ROKBOT_REMOTE_BOX_DESKTOP ?? '').trim().toLowerCase();
   const disabled = ['0', 'false', 'off', 'no'].includes(override);
-  const hasDesktop = Boolean(remoteBox) && !disabled;
+  const isAvailableSync = () => Boolean(remoteBox) && remoteBox.isNoBox !== true && remoteBox.isUnavailable !== true;
+  const hasDesktop = isAvailableSync() && remoteBox.hasDesktop !== false && !disabled;
   return {
     remoteBoxHasDesktop: hasDesktop,
-    // Must be synchronous; the forever-box HostBox exposes no sync probe, so presence is availability.
-    getRemoteBoxAvailable: () => Boolean(remoteBox),
+    // Must be synchronous; respects dynamic no-box and unavailable-box guards on per-bot proxies.
+    getRemoteBoxAvailable: isAvailableSync,
   };
 }
 
@@ -763,7 +764,10 @@ export function createRunnerForSession(library, tm, session, { extensions, emitG
   const agentDir = tm.sessionStore?.getAgentDir?.(agentId) ?? '';
   const dataDir = process.env.ROKBOT_DATA_DIR ?? process.env.GROKBOT_DATA_DIR ?? process.env.ROKBOT_STATE_DIR ?? process.env.GROKBOT_STATE_DIR ?? '';
   const sandRoot = library.getSandRootDir?.() ?? (dataDir ? join(dataDir, 'host-data') : '');
-  const remoteBox = foreverBoxExt?.box;
+  const boxRouter = extApi('box-router') ?? tm.boxRouter;
+  const remoteBox = boxRouter
+    ? boxRouter.createBotSandBoxProxy(agentId)
+    : foreverBoxExt?.box;
   if (localExecExt && !localExecExt.box) {
     throw new Error('local-exec extension is missing box; refusing to fall back to forever-box');
   }
@@ -2012,7 +2016,10 @@ export function installLocalHarnessBridge(library, { extensions, emitGatewayEven
           if (isGroupRoom) this.tm.groupChat.deliveryFor?.(session);
 
           const attachmentsExt = extensions?.('attachments');
-          const hasRemoteBox = Boolean(extensions?.('forever-box')?.box);
+          const boxRouterForAttachments = extensions?.('box-router') ?? this.tm.boxRouter;
+          const hasRemoteBox = boxRouterForAttachments
+            ? boxRouterForAttachments.resolveSandBoxForBot(agentId).available === true
+            : Boolean(extensions?.('forever-box')?.box);
           const preparedAttachments = attachmentPaths.length > 0
             ? await prepareTurnAttachments(attachmentPaths, { attachmentsExt, hasRemoteBox, options })
             : {};

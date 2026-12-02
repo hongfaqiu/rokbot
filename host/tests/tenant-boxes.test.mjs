@@ -885,7 +885,25 @@ test("classifyDockerError and probeAvailability surface actionable 503 when Dock
   const info = classifyDockerError(err, "rokbot-box:test");
   assert.equal(info.status, 503);
   assert.equal(info.reasonCode, "docker-cli-missing");
+  assert.equal(info.expectedInContainer, true);
+  assert.match(info.message, /正常安全默认状态/);
+  assert.match(info.message, /docker-compose\.images\.yml/);
   assert.match(info.message, /ROKBOT_BOX_MANAGER_URL/);
+  assert.match(info.message, /源码模式/);
+  assert.match(info.remediation, /WITH_DOCKER_CLI=1/);
+  assert.match(info.remediation, /ROKBOT_BOX_MANAGER_URL/);
+
+  const permInfo = classifyDockerError(new Error("permission denied while trying to connect to the Docker daemon socket"));
+  assert.equal(permInfo.reasonCode, "docker-socket-permission");
+  assert.equal(permInfo.expectedInContainer, false);
+
+  const daemonInfo = classifyDockerError(new Error("Cannot connect to the Docker daemon at unix:///var/run/docker.sock"));
+  assert.equal(daemonInfo.reasonCode, "docker-daemon-unreachable");
+  assert.equal(daemonInfo.expectedInContainer, false);
+
+  const imgInfo = classifyDockerError(new Error("No such image: rokbot-box:missing"), "rokbot-box:missing");
+  assert.equal(imgInfo.reasonCode, "box-image-missing");
+  assert.equal(imgInfo.expectedInContainer, false);
 
   const manager = new TenantBoxManager({
     tenants: null,
@@ -1142,4 +1160,96 @@ test("PUT /admin/api/tenant-settings rejects unknown top-level and nested keys w
   });
   assert.equal(valid.status, 200);
   assert.equal(valid.json.tenantBox.mode, "per-user");
+});
+
+test("GET /admin/api/tenant-settings and /admin/api/users expose expectedInContainer on docker-cli-missing while /box/start keeps 503", {
+  skip: HAS_SERVER_DEPS ? false : "host/server/node_modules not installed",
+}, async (t) => {
+  const { createSelfHostServer } = await import("../server/index.mjs");
+  const dataDir = await mkdtemp(join(tmpdir(), "rokbot-tenant-cli-missing-http-"));
+  const core = http.createServer((req, res) => {
+    res.writeHead(200, { "content-type": "application/json" });
+    res.end(JSON.stringify({ ok: true }));
+  });
+  await new Promise((done) => core.listen(0, "127.0.0.1", done));
+  const coreUrl = `http://127.0.0.1:${core.address().port}`;
+
+  const enoentRunner = async () => {
+    const err = new Error("spawn docker ENOENT");
+    err.code = "ENOENT";
+    throw err;
+  };
+  const server = await createSelfHostServer({
+    dataDir,
+    hostDataDir: join(dataDir, "host-data"),
+    hostUrl: coreUrl,
+    vncUrl: coreUrl,
+    forkVncUrl: coreUrl,
+    internalToken: "t".repeat(40),
+    boxImage: "rokbot-box:host-unified",
+    boxDocker: enoentRunner,
+  });
+  server.tenantBoxes.usingCustomDocker = false;
+  server.tenantBoxes.probeCache = null;
+
+  await server.start(0, "127.0.0.1", 0);
+  const origin = `http://127.0.0.1:${server.server.address().port}`;
+  t.after(async () => {
+    await server.close();
+    await new Promise((done) => core.close(done));
+    await rm(dataDir, { recursive: true, force: true });
+  });
+
+  const headers = { "content-type": "application/json", "x-rokbot-csrf": "1", origin };
+  const setup = await fetch(`${origin}/admin/api/setup`, {
+    method: "POST",
+    headers,
+    body: JSON.stringify({ setupKey: server.auth.setupKey, password: "admin-password-123" }),
+  });
+  const cookie = setup.headers.get("set-cookie").split(";")[0];
+
+  const settingsRes = await fetch(`${origin}/admin/api/tenant-settings`, {
+    headers: { cookie },
+  });
+  assert.equal(settingsRes.status, 200);
+  const settingsJson = await settingsRes.json();
+  assert.equal(settingsJson.boxRuntime.available, false);
+  assert.equal(settingsJson.boxRuntime.reasonCode, "docker-cli-missing");
+  assert.equal(settingsJson.boxRuntime.expectedInContainer, true);
+  assert.match(settingsJson.boxRuntime.message, /正常安全默认状态/);
+
+  const usersRes = await fetch(`${origin}/admin/api/users`, {
+    headers: { cookie },
+  });
+  assert.equal(usersRes.status, 200);
+  const usersJson = await usersRes.json();
+  assert.equal(usersJson.boxRuntime.reasonCode, "docker-cli-missing");
+  assert.equal(usersJson.boxRuntime.expectedInContainer, true);
+
+  const startRes = await fetch(`${origin}/admin/api/users/default/box/start`, {
+    method: "POST",
+    headers: { ...headers, cookie },
+    body: JSON.stringify({}),
+  });
+  assert.equal(startRes.status, 503);
+  const startJson = await startRes.json();
+  assert.equal(startJson.code, "tenant-box-unavailable");
+  assert.match(startJson.error, /正常安全默认状态/);
+});
+
+test("release templates keep Docker CLI and socket disabled by default with opt-in switches", () => {
+  const dockerfile = readFileSync(join(HERE, "../release/Dockerfile.host"), "utf8");
+  const buildScript = readFileSync(join(HERE, "../release/build-docker.py"), "utf8");
+  const imagesCompose = readFileSync(join(HERE, "../release/docker-compose.images.yml"), "utf8");
+
+  assert.match(dockerfile, /^ARG WITH_DOCKER_CLI=0$/m);
+  assert.match(buildScript, /--with-docker-cli/);
+  assert.match(buildScript, /WITH_DOCKER_CLI=/);
+
+  // Default compose keeps socket and group_add commented out, with explicit security warning.
+  assert.doesNotMatch(imagesCompose, /^\s*-\s*\/var\/run\/docker\.sock:/m);
+  assert.doesNotMatch(imagesCompose, /^\s*group_add:/m);
+  assert.match(imagesCompose, /# - \/var\/run\/docker\.sock:\/var\/run\/docker\.sock/);
+  assert.match(imagesCompose, /# group_add:/);
+  assert.match(imagesCompose, /ROKBOT_DOCKER_GID/);
 });

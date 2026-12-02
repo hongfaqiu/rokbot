@@ -7,6 +7,8 @@ import { HttpError, check } from './security.mjs';
 import { tailcatLink, TailcatProcess } from '../clients/shared/tailcat-process.mjs';
 import { DesktopDisplayResolver, DISPLAY_TOKEN_PARAM, PROBE_COMMAND, socketPath, withDisplayQuery } from '../runtime/box-desktop-display.mjs';
 import { TenantBoxManager } from '../deploy/tenant-box-manager.mjs';
+import { BoxRegistry } from '../runtime/box-registry.mjs';
+import { createBotBoxRouter, createBoxUnavailableError, createNoBoxError } from '../runtime/box-router.mjs';
 
 export { TenantBoxManager };
 
@@ -55,11 +57,14 @@ const DISPLAY_REFRESH_MS = 5_000;
 /** After a failed refresh, retry promptly: the session desktop appears a moment after the image's :1. */
 const DISPLAY_RETRY_MS = 15_000;
 export class ExecutionNode {
-  constructor(dataDir, { network, boxViewerOrigin, builtinBox = false, tenantBoxes = null, instaboxFactory = null } = {}) {
+  constructor(dataDir, { network, boxViewerOrigin, builtinBox = false, tenantBoxes = null, instaboxFactory = null, hostDataDir = null, agentsRootDir = null } = {}) {
     this.dataDir = dataDir;
     this.network = network;
     this.tenantBoxes = tenantBoxes;
     this.store = new JsonStore(join(dataDir, 'execution-node.json'), { version: 1, revision: '', config: validateExecutionNode({}) });
+    const resolvedAgentsDir = agentsRootDir ?? (hostDataDir ? join(hostDataDir, 'agents') : join(dataDir, 'host-data', 'agents'));
+    this.boxRegistry = new BoxRegistry(dataDir, { agentsRootDir: resolvedAgentsDir, network });
+    this.boxRouter = createBotBoxRouter({ registry: this.boxRegistry, network, autoReload: false });
     // A built-in box (the default deployment) has no execution node: both containers share a network
     // and the Host reaches the box's shared noVNC directly. The origin it would resolve against is
     // handed in by index.mjs from ROKBOT_VNC_URL, so the built-in box resolves its session display
@@ -97,7 +102,7 @@ export class ExecutionNode {
       return url.protocol === 'http:' || url.protocol === 'https:' ? url.origin : null;
     } catch { return null; }
   }
-  async load() { await this.store.load(); return this; }
+  async load() { await this.store.load(); await this.boxRegistry.load(); return this; }
   active() {
     try { return JSON.parse(readFileSync(join(this.dataDir, 'execution-active.json'), 'utf8')); }
     catch (error) { if (error.code === 'ENOENT') return null; throw error; }
@@ -107,8 +112,16 @@ export class ExecutionNode {
     return { ...config, hasToken: Boolean(token), hasEdgeCookie: Boolean(edgeCookie), revision: this.store.value.revision,
       applied: active?.revision === this.store.value.revision, activeName: active?.config?.name ?? null };
   }
-  async save(input) {
+  async save(input, { syncRegistry = true, boxId = 'default-execution-node', boxKind = 'remote', providerConfig = null } = {}) {
     await this.store.mutate(state => { state.config = validateExecutionNode(input, state.config); state.revision = randomUUID(); });
+    if (syncRegistry) {
+      await this.boxRegistry.syncFromExecutionNode(this.store.value.config, {
+        id: boxId,
+        kind: boxKind,
+        providerConfig,
+        isDefault: true,
+      });
+    }
     // Shares the existing idle/quiesce/restart mechanism with model changes.
     await writePrivate(join(this.dataDir, 'model-reload-request.json'), JSON.stringify({
       revision: randomUUID(), reason: 'execution-node', requestedAt: new Date().toISOString(),
@@ -159,8 +172,12 @@ export class ExecutionNode {
         : { provider: createInstaboxProvider(env), onboardOptions: {} };
       const provider = created?.provider ?? created;
       const extraOptions = created?.onboardOptions ?? {};
-      return await provider.onboard({
-        executionNode: this,
+      const executionNodeProxy = {
+        save: cfg => this.save(cfg, { syncRegistry: false }),
+        test: cfg => this.test(cfg),
+      };
+      const onboardResult = await provider.onboard({
+        executionNode: executionNodeProxy,
         name: name || undefined,
         machineId: machineId || undefined,
         snapshotId: snapshotId || undefined,
@@ -171,6 +188,21 @@ export class ExecutionNode {
         rotateToken: input.rotateToken === true,
         ...extraOptions,
       });
+      if (onboardResult?.machine?.id && this.store.value.config?.url) {
+        const boxId = typeof input.boxId === 'string' && input.boxId.trim()
+          ? input.boxId.trim()
+          : `instabox-${onboardResult.machine.id}`;
+        await this.boxRegistry.syncFromExecutionNode(this.store.value.config, {
+          id: boxId,
+          kind: 'instabox',
+          providerConfig: {
+            machineId: onboardResult.machine.id,
+            gatewayPort: onboardResult.gatewayPort,
+          },
+          isDefault: input.isDefault !== false,
+        });
+      }
+      return onboardResult;
     } catch (error) {
       if (error instanceof HttpError) throw new HttpError(error.status, redact(error.message, [apiKey]));
       const statusByCode = {
@@ -185,7 +217,52 @@ export class ExecutionNode {
       throw new HttpError(status, redact(error?.message ?? 'Instabox onboarding failed', [apiKey]));
     }
   }
-  vnc(slot, path) {
+  vnc(slot, path, { boxId = null, botId = null } = {}) {
+    if (botId || boxId) {
+      let conn = null;
+      if (botId) {
+        const resolved = this.boxRegistry.resolveConnectionForBot(botId);
+        if (resolved.mode === 'none') throw createNoBoxError(botId, 'desktop VNC');
+        if (resolved.mode === 'unavailable') {
+          throw createBoxUnavailableError({
+            botId,
+            boxId: resolved.box?.id ?? resolved.binding,
+            boxName: resolved.box?.name ?? null,
+            boxStatus: resolved.box?.status ?? 'unavailable',
+            reason: resolved.reason,
+          });
+        }
+        conn = resolved.connection;
+      } else if (boxId) {
+        const entry = this.boxRegistry.getInternalBox(boxId);
+        if (!entry || entry.enabled === false) return null;
+        conn = {
+          executionUrl: entry.endpoint?.url ?? null,
+          host: entry.endpoint?.host ?? '127.0.0.1',
+          vncPort: entry.endpoint?.vncPort ?? 6081,
+          token: entry.endpoint?.token ?? '',
+          edgeCookie: entry.endpoint?.edgeCookie ?? '',
+        };
+      }
+      if (!conn) return null;
+      if (conn.executionUrl) {
+        const target = new URL(conn.executionUrl);
+        return {
+          target,
+          path: `${target.pathname.replace(/\/$/, '')}/vnc/${slot}${path}`,
+          token: conn.token,
+          ...(conn.edgeCookie ? { extraHeaders: { cookie: conn.edgeCookie } } : {}),
+          revision: this.boxRegistry.revision(),
+        };
+      }
+      const target = new URL(`http://${conn.host}:${conn.vncPort ?? 6081}`);
+      return {
+        target,
+        path,
+        token: conn.token,
+        revision: this.boxRegistry.revision(),
+      };
+    }
     const active = this.active(); if (!active?.config?.enabled) return null;
     const target = new URL(active.config.url);
     return {

@@ -28,9 +28,41 @@ export function createExecutionEditor({ api, toast, act }) {
       ${row('边缘 Cookie', '<input name="edgeCookie" type="password" autocomplete="new-password" spellcheck="false" data-private />', '可选，用于 Instabox 私有端口等边缘鉴权（如 __Host-instabox_port_auth=...）')}
       ${row('连接方式', '<select name="network"><option value="https">HTTPS</option><option value="private">私有网络 / Tailscale</option><option value="tailcat">Tailcat</option></select>')}
     </div><p class="section-note">文件保存在执行节点。切换节点后，已有文件不会自动迁移。</p>
-    <div class="actions"><span id="execution-status" class="status-text" role="status"></span><button id="execution-test" class="btn" type="button">测试连接</button><button class="btn btn-primary" type="submit">保存</button></div></form>`);
+    <div class="actions"><span id="execution-status" class="status-text" role="status"></span><button id="execution-test" class="btn" type="button">测试连接</button><button class="btn btn-primary" type="submit">保存</button></div></form>
+    <section id="boxes-section" class="section"><div class="section-head"><h2 class="section-title">已注册 Box 列表</h2></div>
+      <div id="boxes-list" class="card"></div>
+      <p class="section-note">支持同时连接多台本地 / 远程 / Instabox 机器，并可在 Bot 设置中按 executionBoxId 单独绑定（或设为 none 不依赖 box）。</p>
+    </section>`);
   const form = $('#execution-form');
   const instaboxForm = $('#instabox-form');
+  const boxesList = $('#boxes-list');
+  function renderBoxes(payload) {
+    const boxes = payload?.boxes ?? [];
+    boxesList.textContent = '';
+    if (!boxes.length) {
+      const empty = document.createElement('div');
+      empty.className = 'row';
+      empty.textContent = t('尚未注册多台 Box');
+      boxesList.appendChild(empty);
+      return;
+    }
+    for (const box of boxes) {
+      const item = document.createElement('div');
+      item.className = 'row';
+      const copy = document.createElement('span');
+      copy.className = 'row-copy';
+      const title = document.createElement('span');
+      title.className = 'row-title';
+      title.textContent = `${box.name} (${box.id})`;
+      const hint = document.createElement('span');
+      hint.className = 'row-hint';
+      const target = box.endpoint?.url || (box.endpoint?.host ? `${box.endpoint.host}:${box.endpoint.execPort ?? 1337}` : '-');
+      hint.textContent = `${box.kind}${box.isDefault ? ' · default' : ''} · ${box.status} · ${target}`;
+      copy.append(title, hint);
+      item.appendChild(copy);
+      boxesList.appendChild(item);
+    }
+  }
   function render(config) {
     for (const key of ['name', 'url']) form.elements[key].value = config[key];
     form.elements.enabled.checked = config.enabled;
@@ -86,7 +118,14 @@ export function createExecutionEditor({ api, toast, act }) {
   return {
     async load() {
       for (const input of form.elements) input.disabled = true;
-      try { render(await api('/admin/api/execution')); }
+      try {
+        const [config, boxes] = await Promise.all([
+          api('/admin/api/execution'),
+          api('/admin/api/boxes').catch(() => ({ boxes: [] })),
+        ]);
+        render(config);
+        renderBoxes(boxes);
+      }
       finally { for (const input of form.elements) input.disabled = false; }
     },
   };
