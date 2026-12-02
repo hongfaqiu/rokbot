@@ -19,7 +19,7 @@ export function createUsersPage({ api, toast, busy, refresh }) {
           <button id="tenant-box-mode-btn" class="btn btn-sm" type="button">配置 Box 模式</button>
         </div>
       </div>
-      <p id="user-box-runtime-hint" class="hint" hidden></p>
+      <div id="user-box-runtime-hint" class="hint" hidden></div>
       <div id="user-list" class="card"></div>
     </section>
     <section id="user-invite-panel" class="section" hidden>
@@ -470,10 +470,40 @@ export function createUsersPage({ api, toast, busy, refresh }) {
     const runtimeHint = $('#user-box-runtime-hint');
     if (runtimeHint) {
       if (boxRuntime && boxRuntime.available === false) {
-        runtimeHint.textContent = boxRuntime.message || t('当前 Host 无法直接启停每用户独立 Box，请检查 Docker 配置或外部 Box 管理服务。');
+        const isExpectedContainerDefault =
+          boxRuntime.reasonCode === 'docker-cli-missing' && boxRuntime.expectedInContainer === true;
+        if (isExpectedContainerDefault) {
+          const wasOpen = Boolean(runtimeHint.querySelector('details')?.open);
+          runtimeHint.classList.remove('is-warn');
+          runtimeHint.classList.add('is-neutral');
+          runtimeHint.dataset.tone = 'neutral';
+          runtimeHint.innerHTML = html(`<div class="runtime-hint-title">默认部署下 Host 不直接管理 Box</div>
+            <div class="runtime-hint-summary">标准容器部署默认未内置 Docker CLI，也未挂载宿主机 Docker socket，这是正常的安全默认状态。内置执行环境仍可正常使用；如需按需启停每用户独立 Box，可展开查看开启方式。</div>
+            <details class="disclosure runtime-hint-details">
+              <summary>查看如何开启每用户 Box 管理</summary>
+              <ol class="runtime-hint-steps">
+                <li>容器内直连 Docker（请先评估安全风险）：使用 --with-docker-cli（WITH_DOCKER_CLI=1）构建 Host 镜像，并在 host/release/docker-compose.images.yml 中取消注释 group_add 与 /var/run/docker.sock 挂载。注意挂载 docker.sock 等同授予宿主机 Docker 控制权。</li>
+                <li>外部 Box 管理服务（推荐）：在 .env 中配置 ROKBOT_BOX_MANAGER_URL（及可选 ROKBOT_BOX_MANAGER_TOKEN），由宿主机侧或独立服务代为启停 Box。</li>
+                <li>宿主机源码模式：直接在已安装 Docker CLI 且可访问 Docker 守护进程的宿主机上运行 Host。</li>
+              </ol>
+            </details>`);
+          const detailsEl = runtimeHint.querySelector('details');
+          if (detailsEl) detailsEl.open = wasOpen;
+        } else {
+          runtimeHint.classList.remove('is-neutral');
+          runtimeHint.classList.add('is-warn');
+          runtimeHint.dataset.tone = 'warn';
+          runtimeHint.replaceChildren(
+            document.createTextNode(
+              t(boxRuntime.message || '当前 Host 无法直接启停每用户独立 Box，请检查 Docker 配置或外部 Box 管理服务。'),
+            ),
+          );
+        }
         runtimeHint.hidden = false;
       } else {
-        runtimeHint.textContent = '';
+        runtimeHint.replaceChildren();
+        runtimeHint.classList.remove('is-warn', 'is-neutral');
+        delete runtimeHint.dataset.tone;
         runtimeHint.hidden = true;
       }
     }
@@ -734,7 +764,9 @@ export function createUsersPage({ api, toast, busy, refresh }) {
       if (modeCard) modeCard.hidden = true;
       const runtimeHint = $('#user-box-runtime-hint');
       if (runtimeHint) {
-        runtimeHint.textContent = '';
+        runtimeHint.replaceChildren();
+        runtimeHint.classList.remove('is-warn', 'is-neutral');
+        delete runtimeHint.dataset.tone;
         runtimeHint.hidden = true;
       }
       $('#user-pairing-panel').hidden = true;

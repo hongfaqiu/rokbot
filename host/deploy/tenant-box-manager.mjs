@@ -27,16 +27,18 @@ export function classifyDockerError(error, boxImage = DEFAULT_BOX_IMAGE) {
     return {
       status: 503,
       reasonCode: "docker-cli-missing",
+      expectedInContainer: true,
       message:
-        "当前 Host 容器内未安装 Docker CLI，无法直接启停每用户独立 Box。请配置外部 Box 管理服务（ROKBOT_BOX_MANAGER_URL），或在宿主机源码模式运行；若需容器内直连 Docker，请按排障文档提供 docker CLI 并挂载 Docker socket。",
+        "默认容器部署下 Host 未内置 Docker CLI，也不直接控制宿主机 Docker，属于正常安全默认状态；因此暂不能直接启停每用户独立 Box。如需开启，可选：(1) 在 host/release/docker-compose.images.yml 中取消注释 Docker socket 挂载并换用含 Docker CLI 的 Host 镜像（构建时传 --with-docker-cli / WITH_DOCKER_CLI=1）；(2) 配置外部 Box 管理服务（ROKBOT_BOX_MANAGER_URL）；(3) 在宿主机以源码模式运行 Host。",
       remediation:
-        "设置 ROKBOT_BOX_MANAGER_URL 指向宿主机/远端 Box 管理服务，或改用宿主机源码模式部署；参见 docs/multi-tenant-troubleshooting.md。",
+        "按需任选其一：(1) 在 docker-compose.images.yml 中启用 Docker socket 挂载并改用 WITH_DOCKER_CLI=1 构建的 Host 镜像；(2) 配置 ROKBOT_BOX_MANAGER_URL 指向外部 Box 管理服务；(3) 在宿主机源码模式运行。详见 docs/multi-tenant-troubleshooting.md。",
     };
   }
   if (/permission denied|EACCES/i.test(text)) {
     return {
       status: 503,
       reasonCode: "docker-socket-permission",
+      expectedInContainer: false,
       message:
         "Host 无权限访问 Docker socket（permission denied），无法管理每用户独立 Box。请检查容器用户对 /var/run/docker.sock 的权限，或改用外部 Box 管理服务（ROKBOT_BOX_MANAGER_URL）。",
       remediation:
@@ -51,6 +53,7 @@ export function classifyDockerError(error, boxImage = DEFAULT_BOX_IMAGE) {
     return {
       status: 503,
       reasonCode: "docker-daemon-unreachable",
+      expectedInContainer: false,
       message:
         "无法连接 Docker 守护进程（未挂载 /var/run/docker.sock 或 Docker 未运行），无法启停每用户独立 Box。请确认 Docker 正在运行并按文档挂载 socket，或配置外部 Box 管理服务（ROKBOT_BOX_MANAGER_URL）。",
       remediation:
@@ -61,6 +64,7 @@ export function classifyDockerError(error, boxImage = DEFAULT_BOX_IMAGE) {
     return {
       status: 503,
       reasonCode: "box-image-missing",
+      expectedInContainer: false,
       message: `找不到 Box 镜像（${boxImage}），请先在宿主机拉取或构建该镜像，并核对 .env 中的 ROKBOT_BOX_IMAGE 配置。`,
       remediation: `在宿主机确认 docker image inspect ${boxImage} 存在，并检查 .env 中的 ROKBOT_BOX_IMAGE。`,
     };
@@ -68,6 +72,7 @@ export function classifyDockerError(error, boxImage = DEFAULT_BOX_IMAGE) {
   return {
     status: 503,
     reasonCode: "docker-error",
+    expectedInContainer: false,
     message: text
       ? `Box 容器操作失败（${text.slice(0, 180)}）。请检查 Docker 环境与 Host 日志。`
       : "Box 容器操作失败，请检查 Docker 环境与 Host 日志。",
@@ -209,6 +214,7 @@ export class TenantBoxManager {
           available: false,
           managerUrl: null,
           reasonCode: "external-url-missing",
+          expectedInContainer: false,
           message: "未配置外部 Box 管理服务地址（externalUrl / ROKBOT_BOX_MANAGER_URL）。",
           remediation: "请在配置中填写 externalUrl 或设置环境变量 ROKBOT_BOX_MANAGER_URL。",
         };
@@ -220,6 +226,7 @@ export class TenantBoxManager {
         available: true,
         managerUrl: url,
         reasonCode: null,
+        expectedInContainer: false,
         message: null,
         remediation: null,
       };
@@ -232,6 +239,7 @@ export class TenantBoxManager {
         provider: "local-docker",
         available: true,
         reasonCode: null,
+        expectedInContainer: false,
         message: null,
         remediation: null,
       };
@@ -257,6 +265,7 @@ export class TenantBoxManager {
         available: true,
         dockerVersion: stdout.trim() || null,
         reasonCode: null,
+        expectedInContainer: false,
         message: null,
         remediation: null,
       };
@@ -269,6 +278,7 @@ export class TenantBoxManager {
         available: false,
         dockerVersion: null,
         reasonCode: info.reasonCode,
+        expectedInContainer: Boolean(info.expectedInContainer),
         message: info.message,
         remediation: info.remediation,
       };
