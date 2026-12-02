@@ -142,6 +142,9 @@ function rokAvatarParseCssColor(input) {
   if (typeof input !== 'string') return null;
   const s = input.trim();
   if (!s) return null;
+  // An unresolved CSS custom property ("var(--sand-bg-chrome)") or any other keyword
+  // ('inherit', 'currentColor', ...) is not a colour: canvas APIs throw on it. Only the
+  // concrete syntaxes below are accepted; everything else returns null so callers fall back.
   const hex = s.match(/^#([0-9a-f]{3}|[0-9a-f]{6})$/i);
   if (hex) {
     const h = hex[1].length === 3
@@ -153,6 +156,57 @@ function rokAvatarParseCssColor(input) {
   const rgb = s.match(/^rgba?\(\s*([\d.]+)[,\s]+([\d.]+)[,\s]+([\d.]+)/i);
   if (rgb) {
     return [rokAvatarClampByte(Number(rgb[1])), rokAvatarClampByte(Number(rgb[2])), rokAvatarClampByte(Number(rgb[3]))];
+  }
+  return null;
+}
+
+// Canvas colour guard. Custom-property reads (getPropertyValue) hand back the *raw* token
+// text, so in some theme contexts --grok-bot-ink can be "var(--sand-bg-chrome)". Passing that
+// straight to fillStyle/strokeStyle throws SyntaxError, and gradient stops throw
+// "'addColorStop' on 'CanvasGradient' ... could not be parsed as a color". Anything we are not
+// sure canvas accepts goes through rokAvatarColorOr(): concrete colours pass untouched, bad
+// values are swapped for the caller's fallback and warned about once per distinct value.
+const ROK_AVATAR_COLOR_SYNTAX = /^(#[0-9a-f]{3,8}|(?:rgb|rgba|hsl|hsla|color)\([^)]*\)|transparent|currentcolor|[a-z]+)$/i;
+const rokAvatarWarnedColors = new Set();
+let rokAvatarProbeWarned = false;
+let rokAvatarColorWarnHook = null;
+
+function rokAvatarIsCanvasColor(input) {
+  if (typeof input !== 'string') return false;
+  const s = input.trim();
+  if (!s) return false;
+  if (/var\(|env\(|calc\(|attr\(/i.test(s)) return false;
+  return ROK_AVATAR_COLOR_SYNTAX.test(s);
+}
+
+function rokAvatarColorOr(value, fallback, where) {
+  if (rokAvatarIsCanvasColor(value)) return value.trim();
+  if (value != null && value !== '' && !rokAvatarWarnedColors.has(String(value))) {
+    rokAvatarWarnedColors.add(String(value));
+    const message = `[rokbot avatar] ${where || 'canvas'} got a non-colour value ${JSON.stringify(String(value))}; using ${fallback}`;
+    try { (rokAvatarColorWarnHook || console.warn)?.(message); } catch {}
+  }
+  return rokAvatarIsCanvasColor(fallback) ? fallback.trim() : '#ffffff';
+}
+
+// Turn an unresolved token (var(--x), a bare --x name, inherit, ...) into a real colour by letting
+// the browser parse it; concrete colours come back untouched, and anything that still cannot be
+// parsed returns null so the palette falls back to a preset instead of throwing on the canvas.
+function rokAvatarConcreteColor(value) {
+  if (rokAvatarIsCanvasColor(value)) return value.trim();
+  if (typeof value !== 'string') return null;
+  const raw = value.trim();
+  if (!raw) return null;
+  const probe = globalThis.document?.createElement?.('span');
+  if (!probe?.style) return null;
+  try {
+    probe.style.color = raw;
+    const parsed = probe.style.color;
+    if (parsed && rokAvatarIsCanvasColor(parsed)) return parsed.trim();
+  } catch {}
+  if (!rokAvatarProbeWarned) {
+    rokAvatarProbeWarned = true;
+    try { (rokAvatarColorWarnHook || console.warn)?.(`[rokbot avatar] could not resolve colour token ${JSON.stringify(raw)}; falling back`); } catch {}
   }
   return null;
 }
@@ -221,10 +275,12 @@ function rokRoundedRectPath(ctx, x, y, w, h, r) {
 }
 
 function rokMakeAvatarGrad(ctx, pal, y0, y1) {
+  const safe = pal || ROK_AVATAR_PRESETS.cyan;
+  const mid = rokAvatarColorOr(safe.mid, ROK_AVATAR_PRESETS.cyan.mid, 'avatar gradient');
   const g = ctx.createLinearGradient(0, y0, 0, y1);
-  g.addColorStop(0, pal.top);
-  g.addColorStop(0.55, pal.mid);
-  g.addColorStop(1, pal.bot);
+  g.addColorStop(0, rokAvatarColorOr(safe.top, mid, 'avatar gradient top'));
+  g.addColorStop(0.55, mid);
+  g.addColorStop(1, rokAvatarColorOr(safe.bot, mid, 'avatar gradient bottom'));
   return g;
 }
 
@@ -638,11 +694,43 @@ const ROK_AVATAR_RENDERERS = {
   orb: rokDrawOrb,
 };
 
+// Belt-and-braces around the drawing pass: some style descriptions still write colours through
+// plain properties, so every colour assignment on this ctx is checked here too (no-op for a ctx
+// that already accepts everything, e.g. tests that pass a plain object).
+const rokAvatarGuardedCtxs = new WeakSet();
+
+function rokAvatarGuardCtx(ctx) {
+  if (!ctx || typeof ctx !== 'object' || rokAvatarGuardedCtxs.has(ctx)) return ctx;
+  rokAvatarGuardedCtxs.add(ctx);
+  try {
+    const guardProp = (name, fallbackName) => {
+      const desc = Object.getOwnPropertyDescriptor(Object.getPrototypeOf(ctx) || {}, name)
+        || Object.getOwnPropertyDescriptor(ctx, name);
+      if (!desc || typeof desc.set !== 'function') return;
+      const getValue = (target) => (typeof desc.get === 'function' ? desc.get.call(target) : desc.value);
+      Object.defineProperty(ctx, name, {
+        configurable: true,
+        enumerable: true,
+        get() { return getValue(this); },
+        set(value) { desc.set.call(this, rokAvatarColorOr(value, this[fallbackName], name)); },
+      });
+    };
+    guardProp('fillStyle', 'strokeStyle');
+    guardProp('strokeStyle', 'fillStyle');
+  } catch {}
+  return ctx;
+}
+
 function rokDrawAvatarStyle(ctx, styleId, shapeName, s, t, gaze, blink, poke, rawState, pal, isLight, eyeInk, isEmphasized) {
   const fn = ROK_AVATAR_RENDERERS[styleId] || rokDrawChassis;
   const state = rokNormalizeAvatarState(rawState);
   const shapePath = rokGetShapePath(shapeName);
-  fn(ctx, shapePath, s, t, gaze || { x: 0, y: 0 }, blink || 0, poke || { angle: 0, bounce: 0 }, state, pal || ROK_AVATAR_PRESETS.cyan, Boolean(isLight), eyeInk || null, Boolean(isEmphasized));
+  const safePal = pal || ROK_AVATAR_PRESETS.cyan;
+  // Last-line guard: a style's eye colour may be the raw token from --grok-bot-eye, so it is
+  // normalised here, before any style writes it to fillStyle/strokeStyle/addColorStop.
+  const safeEye = eyeInk ? rokAvatarColorOr(eyeInk, safePal.accent || ROK_AVATAR_PRESETS.cyan.accent, 'avatar eye colour') : null;
+  const safeCtx = rokAvatarGuardCtx(ctx);
+  fn(safeCtx, shapePath, s, t, gaze || { x: 0, y: 0 }, blink || 0, poke || { angle: 0, bounce: 0 }, state, safePal, Boolean(isLight), safeEye, Boolean(isEmphasized));
 }
 
 // One shared animation ticker + pointer tracker for every mounted avatar canvas.
@@ -807,13 +895,38 @@ function RokAvatarCanvas({ styleId, shape, color, ink, eyeColor, state, sourceId
     const canvas = canvasRef.current;
     if (!canvas) return undefined;
 
+    // Resolve a skin token to a concrete colour. getPropertyValue() returns the raw token text
+    // ("var(--sand-bg-chrome)"), and that is what a theme or a Bot custom colour injects into
+    // --grok-bot-ink / --grok-bot-eye; canvas cannot parse it. So ask the browser to resolve it
+    // for real with a throwaway, never-connected probe element before handing it to the canvas.
+    const resolveThemeColor = (token) => {
+      let value = null;
+      try { value = token ? globalThis.getComputedStyle(globalThis.document?.documentElement).getPropertyValue(token) : null; } catch {}
+      const raw = value?.trim() || '';
+      if (!raw) return null;
+      const probe = globalThis.document?.createElement?.('span');
+      if (probe?.style) {
+        try {
+          probe.style.color = raw;
+          if (probe.style.color && probe.style.color !== raw) return probe.style.color;
+        } catch {}
+      }
+      return rokAvatarIsCanvasColor(raw) ? raw : null;
+    };
+
     const refreshCssVars = () => {
       try {
         const parent = canvas.closest?.('.sand-grok-bot-mark') || canvas.parentElement;
         if (!parent || !globalThis.getComputedStyle) return;
         const cs = globalThis.getComputedStyle(parent);
-        animRef.current.resolvedInk = cs.getPropertyValue('--grok-bot-ink')?.trim() || null;
-        animRef.current.resolvedEye = cs.getPropertyValue('--grok-bot-eye')?.trim() || null;
+        const inkRaw = cs.getPropertyValue('--grok-bot-ink')?.trim() || '';
+        const eyeRaw = cs.getPropertyValue('--grok-bot-eye')?.trim() || '';
+        animRef.current.resolvedInk = rokAvatarIsCanvasColor(inkRaw)
+          ? inkRaw
+          : resolveThemeColor(inkRaw) || resolveThemeColor('--sand-text-primary') || null;
+        animRef.current.resolvedEye = rokAvatarIsCanvasColor(eyeRaw)
+          ? eyeRaw
+          : resolveThemeColor(eyeRaw) || resolveThemeColor('--grok-bot-ink') || resolveThemeColor('--sand-text-primary') || null;
       } catch {}
     };
 
@@ -836,8 +949,10 @@ function RokAvatarCanvas({ styleId, shape, color, ink, eyeColor, state, sourceId
       const mirrorEntry = p.mirrorOf ? rokAvatarSources.get(p.mirrorOf) : null;
       const effShape = p.shape ?? mirrorEntry?.shape ?? 'blob';
       const effColor = p.color ?? mirrorEntry?.color;
-      const effInk = p.ink ?? mirrorEntry?.ink ?? a.resolvedInk;
-      const effEye = p.eyeColor ?? mirrorEntry?.eyeColor ?? a.resolvedEye;
+      // Every source of ink can be an unresolved token (the prop, a mirror's registry entry, or the
+      // CSS read above). Normalise to a concrete colour here, once, for the whole draw pass.
+      const effInk = rokAvatarConcreteColor(p.ink ?? mirrorEntry?.ink ?? a.resolvedInk);
+      const effEye = rokAvatarConcreteColor(p.eyeColor ?? mirrorEntry?.eyeColor ?? a.resolvedEye);
       const effState = p.state ?? mirrorEntry?.state ?? 'idle';
       const normState = rokNormalizeAvatarState(effState);
 

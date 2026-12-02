@@ -4,7 +4,7 @@ import { existsSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSy
 import { basename, dirname, extname, isAbsolute, join, relative, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { withLocalLibraryRunner } from './host-library-files.mjs';
-import { captureGroupSend, installLocalGroupTurns, isLocalGroupRoom } from './local-group-turns.mjs';
+import { captureGroupSend, installLocalGroupTurns, isLocalGroupRoom, runRoomRoutine } from './local-group-turns.mjs';
 import { BackgroundRecovery, pendingWakeFilePath, resolveBackgroundRecoveryConfig } from './background-recovery.mjs';
 import {
   promisesLaterReport,
@@ -174,8 +174,11 @@ function agentInboundWakeText(message) {
 /**
  * SendToAgent transport for the local runner: teammates on this Host are delivered
  * locally and woken; only federation `peer:` addresses go to the remote Host service.
+ * `groupTurn()` is the sender's current room turn (local-group-turns.mjs), if any: a message to a
+ * member of that room is posted to the room as an @mention, so the hand-off happens where the user
+ * can follow it and the member answers there on its own turn, instead of in a private 1:1.
  */
-export function createAgentMessageSender({ tm, fromAgentId, federation, canReach = () => true }) {
+export function createAgentMessageSender({ tm, fromAgentId, federation, canReach = () => true, groupTurn = () => null }) {
   return async function sendToAgent(toAgentId, text, images, priority) {
     const targetId = typeof toAgentId === 'string' ? toAgentId.trim() : '';
     const attached = Array.isArray(images) && images.length > 0 ? images : undefined;
@@ -198,6 +201,15 @@ export function createAgentMessageSender({ tm, fromAgentId, federation, canReach
     if (tm.sessions?.isServerHostedAgent?.(targetId)) {
       return `Cannot message ${target.name}: it is hosted on the server, not on this Host.`;
     }
+    const turn = groupTurn();
+    const roomMember = turn?.room?.members?.find?.((member) => member?.id === targetId);
+    if (roomMember && typeof turn.onRoomPost === 'function' && !attached) {
+      const body = typeof text === 'string' ? text.trim() : '';
+      if (!body) return 'The message is empty, so nothing was sent.';
+      turn.onRoomPost({ type: 'text', content: `@${roomMember.name} ${body}` });
+      return `${roomMember.name} is in this group, so this was posted to the room as "@${roomMember.name} ..." `
+        + 'instead of a private message. They will answer in the room on their own turn.';
+    }
     const agentToAgent = tm.backgroundWakes?.agentToAgent;
     if (typeof agentToAgent?.receiveFromPeer !== 'function' || typeof agentToAgent.runAgentInboundWake !== 'function') {
       return 'Cannot message this agent: agent messaging is unavailable on this Host.';
@@ -218,8 +230,74 @@ export function createAgentMessageSender({ tm, fromAgentId, federation, canReach
       : wake()).catch((error) => {
       tm.hostLog?.(`agent message wake for ${targetId} failed: ${error?.message ?? error}`, 'error');
     });
-    return `Delivered to ${target.name} (id: ${targetId}). Delivery is asynchronous; a reply, if any, arrives in this conversation.`;
+    const delivered = `Delivered to ${target.name} (id: ${targetId}). Delivery is asynchronous; a reply, if any, arrives in this conversation.`;
+    const shared = sharedGroupRooms(tm, roster.filter((agent) => canReach(agent.id)), fromAgentId, targetId);
+    if (shared.length === 0) return delivered;
+    const room = shared[0];
+    return `${delivered} You and ${target.name} are both in the group "${room.name}" (${room.id}): for work the user `
+      + `should follow there, use PostToGroupChat { groupBotId: "${room.id}" } with "@${target.name} ..." instead.`;
   };
+}
+
+/** Local group rooms on the roster that hold both agents (none when the glue cannot say). */
+function sharedGroupRooms(tm, roster, a, b) {
+  const glue = tm.groupChat;
+  if (typeof glue?.localGroupConfig !== 'function' || typeof tm.sessionStore?.getAgentDir !== 'function') return [];
+  const rooms = [];
+  for (const agent of roster) {
+    if (!agent?.isGroup) continue;
+    try {
+      const memberIds = glue.localGroupConfig(tm.sessionStore.getAgentDir(agent.id))?.memberIds ?? [];
+      if (memberIds.includes(a) && memberIds.includes(b)) rooms.push({ id: agent.id, name: agent.name });
+    } catch {}
+  }
+  return rooms;
+}
+
+/**
+ * The runner's routine store, read through `sessionOf()` on every access: the Bot's own store, or the
+ * group room's while the Bot takes a turn there. Undefined when the Bot has no store at all.
+ */
+export function routineStoreFollowing(sessionOf, own) {
+  if (!own) return undefined;
+  const current = () => sessionOf()?.automations ?? own;
+  return new Proxy(own, {
+    get(_target, key) {
+      const store = current();
+      const value = Reflect.get(store, key, store);
+      return typeof value === 'function' ? value.bind(store) : value;
+    },
+    has(_target, key) { return Reflect.has(current(), key); },
+  });
+}
+
+/**
+ * Runs of a routine that belongs to a local group room, on its schedule or for a webhook event, speak
+ * in the room (runRoomRoutine); every other routine keeps the existing run. Returns false when there
+ * is nothing to wrap.
+ */
+export function installGroupRoomRoutines(api) {
+  let wrapped = false;
+  for (const name of ['runServerScheduledAutomation', 'runServerAutomationForEvent']) {
+    const original = api?.[name];
+    if (typeof original !== 'function' || original.__rokbotGroupRoutines) continue;
+    const run = async function runGroupAwareRoutine(args) {
+      const agentId = args?.agentId;
+      let isRoom = false;
+      try { isRoom = typeof agentId === 'string' && api.groupChat?.isGroupAgentId?.(agentId) === true; } catch {}
+      if (!isRoom) return await original.call(api, args);
+      return await withBackgroundSessionLease(api.sessions, agentId, async (session) => (
+        isLocalGroupRoom(api, session)
+          ? await runRoomRoutine(api, session, { automation: args.automation, runUuid: args.runUuid,
+            ...(name === 'runServerAutomationForEvent' ? { event: args.event ?? {} } : {}) })
+          : await original.call(api, args)
+      ));
+    };
+    run.__rokbotGroupRoutines = true;
+    api[name] = run;
+    wrapped = true;
+  }
+  return wrapped;
 }
 
 const VISION_IMAGE_MIME_BY_EXT = {
@@ -1053,8 +1131,11 @@ export function createRunnerForSession(library, tm, session, { extensions, emitG
     reactionBlockReason: () => (groupTurn ? 'Reactions are not available in group chats.' : undefined),
   };
 
+  // A routine asked for during a group turn belongs to the room, not to this Bot (local-group-turns.mjs):
+  // routine writes and the routine list follow the room's session for the length of that turn.
+  const automationSession = () => groupTurn?.room?.session?.automations ? groupTurn.room.session : session;
   const agentState = createLocalAgentStatePort({
-    library, tm, session, agentId, agentDir, memoryStore, userMemory, remoteBox, automationsExt,
+    library, tm, session, agentId, agentDir, memoryStore, userMemory, remoteBox, automationsExt, automationSession,
   });
   const automationRunLog = createLocalAutomationRunLogPort({ session });
   const botReference = agentDir ? createLocalBotReferencePort({ agentDir, agentId, remoteBox, library }) : undefined;
@@ -1237,7 +1318,7 @@ export function createRunnerForSession(library, tm, session, { extensions, emitG
     ...(userMemory ? { userMemory } : {}),
     memorySnapshots: session.db,
     profilePromptSnapshots: session.db,
-    automationStore: session.automations,
+    automationStore: routineStoreFollowing(automationSession, session.automations),
     automationRunLog,
     ...(botReference ? { botReference } : {}),
     botResources,
@@ -1297,7 +1378,8 @@ export function createRunnerForSession(library, tm, session, { extensions, emitG
       }),
       resolveRules: async () => (await skillsExt?.resolveTeamRules?.()) ?? [],
     },
-    sendToAgent: createAgentMessageSender({ tm, fromAgentId: agentId, federation: federationExt, canReach: reachable }),
+    sendToAgent: createAgentMessageSender({ tm, fromAgentId: agentId, federation: federationExt, canReach: reachable,
+      groupTurn: () => groupTurn }),
     transport,
   });
   // Record who started each run; ProposeModelChange refuses outside a client-sent user turn.
@@ -2330,6 +2412,7 @@ export function decorateHostExtensionsFor2bb5e41(extension, api, { context, libr
     if (typeof api.runServerAutomationForEvent !== 'function' && api.automationRuntime?.runServerAutomationForEvent) {
       api.runServerAutomationForEvent = (...args) => api.automationRuntime.runServerAutomationForEvent(...args);
     }
+    installGroupRoomRoutines(api);
     installLocalUserFormResume(api, { extensions: (id) => apis.get(id) }, { library });
     if (api.widgetResponses && typeof api.widgetResponses.respondToWidget === 'function' && !api.widgetResponses.respondToWidget.__rokbotResourceRemoval) {
       const origRespondToWidget = api.widgetResponses.respondToWidget.bind(api.widgetResponses);

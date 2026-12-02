@@ -13,7 +13,7 @@ import { loadExecutionNode, connectExecutionNode } from '../server/execution-nod
 import { writePrivate } from '../server/storage.mjs';
 import { loadBoxRegistry } from './box-registry.mjs';
 import { createBotBoxRouter } from './box-router.mjs';
-import { createSandBoxForConnection } from './remote-box.mjs';
+import { computerSandBoxBindings, createSandBoxForConnection } from './remote-box.mjs';
 import { decorateLocalSharingApi } from './sharing-import.mjs';
 import { decorateLocalMigrationApi } from './migrate-import.mjs';
 import { installLocalPromptPolicy } from './prompt-runtime.mjs';
@@ -97,8 +97,8 @@ if (recovered) {
 const library = require(libraryPath);
 const core = recovered ? await loadRecoveredHostCore(library, repaired.directory) : { mode: 'bundled' };
 if (recovered) core.reliability = repaired.status;
-const computerBindings = core.computer?.bindings ?? { LoopbackSandBox: library.LoopbackSandBox };
 const computerOriginal = typeof library.getComputerRecoveryBindings === 'function' ? library.getComputerRecoveryBindings() : {};
+const computerBindings = computerSandBoxBindings(core.computer, library, computerOriginal);
 const boxRouter = createBotBoxRouter({
   registry: boxRegistry,
   FeatureUnsupportedError: computerOriginal.SandBoxFeatureUnsupportedError ?? library.SandBoxFeatureUnsupportedError,

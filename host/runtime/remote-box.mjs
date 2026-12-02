@@ -946,6 +946,22 @@ export function installRemoteBoxAdapter(bindings, original, env = process.env, e
 }
 
 /**
+ * The classes createSandBoxForConnection builds a per-box SandBox from. With the recovered core they
+ * are the constructed Computer/Box classes (`computer.classes`); `computer.bindings` is only what the
+ * library reports back and carries no LoopbackSandBox, which left every Bot without a runner ("LoopbackSandBox
+ * binding is required"). Without the recovered core, the bundled library's class and the original
+ * shell helpers.
+ */
+export function computerSandBoxBindings(computer, library, original = {}) {
+  const classes = computer?.classes;
+  if (typeof classes?.LoopbackSandBox === 'function') return classes;
+  return {
+    LoopbackSandBox: library?.LoopbackSandBox ?? original.LoopbackSandBox,
+    buildHostShellArgs: original.buildHostShellArgs ?? library?.buildHostShellArgs,
+  };
+}
+
+/**
  * Construct an isolated per-box SandBox instance for a single BoxRegistry connection
  * (`{ boxId, kind, host, execPort, executionUrl, token, edgeCookie, hasDesktop }`) without
  * mutating `process.env`. Multiple boxes can coexist and run concurrently in one Host process.

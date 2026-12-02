@@ -174,6 +174,9 @@ export function createLocalAgentStatePort({
   userMemory,
   remoteBox,
   automationsExt,
+  // The session whose routines these calls write: the Bot's own, or the group room while the Bot
+  // takes a turn in it (a routine asked for in a group belongs to that group, see local-group-turns.mjs).
+  automationSession = () => session,
 }) {
   const selectMemory = (scope) => (scope === 'user' && userMemory ? userMemory : memoryStore);
 
@@ -204,7 +207,8 @@ export function createLocalAgentStatePort({
     },
 
     async createAutomation({ spec, provenance = 'user' }) {
-      const store = session.automations;
+      const target = automationSession();
+      const store = target.automations;
       if (!store || typeof store.upsert !== 'function') {
         return stateWriteFailed('Routine storage is unavailable for this agent.');
       }
@@ -212,12 +216,13 @@ export function createLocalAgentStatePort({
       if (!created) {
         return stateWriteFailed('Could not create routine (check schedule validity or routine limit).');
       }
-      notifyAutomationsChanged(tm, session, automationsExt);
+      notifyAutomationsChanged(tm, target, automationsExt);
       return stateWriteOk(`Created routine "${created.name}" (id: ${created.id}).`);
     },
 
     async updateAutomation({ id, spec, provenance = 'user' }) {
-      const store = session.automations;
+      const target = automationSession();
+      const store = target.automations;
       if (!store || typeof store.update !== 'function') {
         return stateWriteFailed('Routine storage is unavailable for this agent.');
       }
@@ -225,23 +230,25 @@ export function createLocalAgentStatePort({
       if (!updated) {
         return stateWriteFailed(`Routine "${id}" could not be updated or was not found.`);
       }
-      notifyAutomationsChanged(tm, session, automationsExt);
+      notifyAutomationsChanged(tm, target, automationsExt);
       return stateWriteOk(`Updated routine "${updated.name}" (id: ${updated.id}).`);
     },
 
     async setAutomationEnabled({ id, isEnabled }) {
-      const store = session.automations;
+      const target = automationSession();
+      const store = target.automations;
       if (!store || typeof store.setEnabled !== 'function') {
         return stateWriteFailed('Routine storage is unavailable for this agent.');
       }
       const updated = store.setEnabled(id, Boolean(isEnabled));
       if (!updated) return stateWriteFailed(`Routine "${id}" was not found.`);
-      notifyAutomationsChanged(tm, session, automationsExt);
+      notifyAutomationsChanged(tm, target, automationsExt);
       return stateWriteOk(`${isEnabled ? 'Resumed' : 'Paused'} routine "${updated.name}" (id: ${updated.id}).`);
     },
 
     async deleteAutomation({ id }) {
-      const store = session.automations;
+      const target = automationSession();
+      const store = target.automations;
       const removeFn = store?.remove ?? store?.delete;
       if (!store || typeof removeFn !== 'function') {
         return stateWriteFailed('Routine storage is unavailable for this agent.');
@@ -249,7 +256,7 @@ export function createLocalAgentStatePort({
       const existing = store.get?.(id);
       const deleted = removeFn.call(store, id);
       if (!deleted) return stateWriteFailed(`Routine "${id}" was not found.`);
-      notifyAutomationsChanged(tm, session, automationsExt);
+      notifyAutomationsChanged(tm, target, automationsExt);
       return stateWriteOk(`Deleted routine "${existing?.name ?? id}" (id: ${id}).`);
     },
 

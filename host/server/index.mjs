@@ -77,7 +77,7 @@ import {
 import { DeviceConnections, proxyHttp, proxyWebSocket } from "./proxy.mjs";
 import { proxyLocalExec } from "./local-exec-proxy.mjs";
 import { handleUpdateProxy, normalizeSelfOrigins } from "./update-proxy.mjs";
-import { VncTickets, vncPath, normalizeVncUpgradeUrl, vncUpgradeRejectionLog, NATIVE_APP_VNC_PLATFORMS } from "./vnc.mjs";
+import { VncTickets, vncPath, normalizeVncUpgradeUrl, vncUpgradeRejectionLog, NATIVE_APP_VNC_PLATFORMS, windowToken } from "./vnc.mjs";
 import { selectionTokenFor, socketPath, withDisplayQuery } from "../runtime/box-desktop-display.mjs";
 import { WebClient, rawBody } from "./web-client.mjs";
 import { createWebRoutes, webMoved } from "./web-routes.mjs";
@@ -657,7 +657,17 @@ export async function createSelfHostServer(options = {}) {
       ticket =
         url.searchParams.get("ticket") ??
         cookie(request, `rokbot_vnc_${route.slot}`);
-      const value = tickets.validate(ticket, route.slot);
+      let value = tickets.validate(ticket, route.slot);
+      if (!value && web) {
+        // The signed-in browser reconnecting with a ticket that is gone (the Host restarted, or it lay
+        // unused past its lifetime) gets a new one instead of a 401 on every retry: its cookie already
+        // proves who it is. The window it asked for is the one its page was opened on.
+        const signedIn = webClient.browserDevice(request);
+        if (signedIn) {
+          ticket = tickets.issue(signedIn.device.id, route.slot, windowToken(url.searchParams.get('token')));
+          value = tickets.validate(ticket, route.slot);
+        }
+      }
       check(value && (auth.device(value.deviceId)?.platform === "web") === web, 401, "桌面访问票据已失效，请重新打开电脑预览");
       found = { id: value.deviceId };
       ticketDisplay = value.display ?? null;

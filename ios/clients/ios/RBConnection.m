@@ -81,8 +81,11 @@ static UIViewController *RBTop(void) {
 @interface RBPairController : UIViewController <NSURLSessionTaskDelegate>
 @property(nonatomic, strong) UITextField *address;
 @property(nonatomic, strong) RBSegmentControl *authMode;
+@property(nonatomic, strong) UILabel *authHint;
+@property(nonatomic, strong) UIButton *codeToggle;
 @property(nonatomic, strong) UITextField *username;
 @property(nonatomic, strong) UITextField *key;
+@property(nonatomic, strong) UITextField *codeKey;
 @property(nonatomic, strong) UILabel *status;
 @property(nonatomic, strong) UIButton *connect;
 @property(nonatomic, strong) UIButton *disconnectButton;
@@ -595,14 +598,22 @@ BOOL RBShowRequiredPairing(void) {
   [stack addArrangedSubview:networkRow];
   [self networkChanged];
   self.address.accessibilityIdentifier = @"rokbot.host.address";
-  self.authMode = [[RBSegmentControl alloc] initWithItems:@[
-    RBL(@"账号密码", @"Account"),
-    RBL(@"配对码", @"Pairing Code")
-  ]];
-  self.authMode.selectedSegmentIndex = 0;
-  self.authMode.accessibilityIdentifier = @"rokbot.host.auth-mode";
-  self.authMode.hidden = self.editingConnection;
-  [self.authMode addTarget:self action:@selector(authModeChanged) forControlEvents:UIControlEventValueChanged];
+  // Account/password is the primary path. The pairing code lives behind a collapsible text link so
+  // it is preserved but no longer competes with account sign-in.
+  self.authHint = [self label:RBL(@"输入 Host 地址和账号密码登录（默认管理员可留空用户名）",
+                                  @"Sign in with the Host address and your account (username optional for the admin)") size:12 weight:UIFontWeightRegular];
+  self.authHint.textColor = UIColor.secondaryLabelColor;
+  self.authHint.numberOfLines = 0;
+  self.authHint.accessibilityIdentifier = @"rokbot.host.auth-hint";
+  self.authHint.hidden = self.editingConnection;
+  UIButton *codeToggle = [UIButton buttonWithType:UIButtonTypeSystem];
+  [codeToggle setTitle:RBL(@"改用设备码配对", @"Use a pairing code instead") forState:UIControlStateNormal];
+  codeToggle.titleLabel.font = [UIFont systemFontOfSize:13 weight:UIFontWeightRegular];
+  codeToggle.contentHorizontalAlignment = UIControlContentHorizontalAlignmentLeft;
+  codeToggle.accessibilityIdentifier = @"rokbot.host.auth-mode";
+  codeToggle.hidden = self.editingConnection;
+  [codeToggle addTarget:self action:@selector(togglePairingCode) forControlEvents:UIControlEventTouchUpInside];
+  self.codeToggle = codeToggle;
   self.username = [self field:RBL(@"用户名（默认管理员可留空）", @"Username (optional for admin)") secure:NO];
   self.username.accessibilityIdentifier = @"rokbot.host.username";
   self.username.textContentType = UITextContentTypeUsername;
@@ -612,7 +623,13 @@ BOOL RBShowRequiredPairing(void) {
   self.key.autocapitalizationType = UITextAutocapitalizationTypeNone;
   self.key.font = [UIFont preferredFontForTextStyle:UIFontTextStyleBody];
   self.key.textContentType = UITextContentTypePassword;
-  UIStackView *fields = [[UIStackView alloc] initWithArrangedSubviews:@[self.address, self.authMode, self.username, self.key]];
+  self.codeKey = [self field:RBL(@"配对码", @"Pairing code") secure:NO];
+  self.codeKey.accessibilityIdentifier = @"rokbot.host.pairing-code";
+  self.codeKey.hidden = YES;
+  self.codeKey.autocapitalizationType = UITextAutocapitalizationTypeAllCharacters;
+  self.codeKey.font = [UIFont monospacedSystemFontOfSize:20 weight:UIFontWeightMedium];
+  self.codeKey.textContentType = UITextContentTypeOneTimeCode;
+  UIStackView *fields = [[UIStackView alloc] initWithArrangedSubviews:@[self.address, self.authHint, self.codeToggle, self.username, self.key, self.codeKey]];
   fields.axis = UILayoutConstraintAxisVertical; fields.spacing = 12;
   self.key.hidden = self.editingConnection;
   [stack addArrangedSubview:fields];
@@ -638,23 +655,25 @@ BOOL RBShowRequiredPairing(void) {
 }
 - (void)openAvatarStyle { RBShowAvatarStyleFrom(self); }
 - (void)openUpdater { RBShowUpdaterFrom(self); }
+- (void)togglePairingCode {
+  BOOL passwordMode = (self.authMode.selectedSegmentIndex == 0);
+  self.authMode.selectedSegmentIndex = passwordMode ? 1 : 0;
+  [self authModeChanged];
+  UITextField *focus = passwordMode ? self.codeKey : self.username;
+  [focus becomeFirstResponder];
+}
 - (void)authModeChanged {
   BOOL passwordMode = (self.authMode.selectedSegmentIndex == 0);
-  self.key.text = @"";
+  // Switching modes changes which credential counts; never carry a value across, but do not
+  // clear the field that stays visible for the newly selected mode.
+  self.key.hidden = !passwordMode;
+  self.codeKey.hidden = passwordMode;
   self.username.hidden = self.editingConnection || !passwordMode;
-  if (passwordMode) {
-    self.key.placeholder = RBL(@"密码", @"Password");
-    self.key.secureTextEntry = YES;
-    self.key.autocapitalizationType = UITextAutocapitalizationTypeNone;
-    self.key.font = [UIFont preferredFontForTextStyle:UIFontTextStyleBody];
-    self.key.textContentType = UITextContentTypePassword;
-  } else {
-    self.key.placeholder = RBL(@"配对码", @"Pairing code");
-    self.key.secureTextEntry = NO;
-    self.key.autocapitalizationType = UITextAutocapitalizationTypeAllCharacters;
-    self.key.font = [UIFont monospacedSystemFontOfSize:20 weight:UIFontWeightMedium];
-    self.key.textContentType = UITextContentTypeOneTimeCode;
-  }
+  self.authHint.hidden = self.editingConnection || !passwordMode;
+  self.codeToggle.hidden = self.editingConnection;
+  [self.codeToggle setTitle:(passwordMode ? RBL(@"改用设备码配对", @"Use a pairing code instead")
+                                          : RBL(@"改用账号密码登录", @"Use account sign-in instead"))
+                   forState:UIControlStateNormal];
 }
 - (void)scanConnection {
   RBPresentNetworkScanner(self, ^(NSString *address) { self.address.text = address; self.tailcat.on = YES; [self networkChanged]; });
@@ -740,7 +759,7 @@ BOOL RBShowRequiredPairing(void) {
   BOOL passwordMode = (self.authMode.selectedSegmentIndex == 0);
   NSString *trimmedUsername = [(self.username.text ?: @"")
       stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
-  NSString *rawKey = self.key.text ?: @"";
+  NSString *rawKey = passwordMode ? (self.key.text ?: @"") : (self.codeKey.text ?: @"");
   NSString *key = passwordMode
       ? rawKey
       : [rawKey stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];

@@ -38,7 +38,11 @@ test('pairing preserves HTTP errors and rejects unusable device identities and w
 });
 
 async function formFixture(t, state, disconnect = async () => {}) {
-  class Field extends EventTarget { value = ''; style = {}; }
+  class Field extends EventTarget {
+    value = ''; style = {}; attributes = new Map();
+    setAttribute(name, value) { this.attributes.set(name, String(value)); }
+    getAttribute(name) { return this.attributes.has(name) ? this.attributes.get(name) : null; }
+  }
   const fields = new Map(), requests = [];
   const document = { documentElement: {}, querySelector(id) {
     if (!fields.has(id)) fields.set(id, new Field());
@@ -64,7 +68,7 @@ async function formFixture(t, state, disconnect = async () => {}) {
 
 test('pairing form preserves an active IME composition and submits the entire normalized paste', async t => {
   const { fields, requests, submit } = await formFixture(t, {});
-  fields.get('#mode-code').dispatchEvent(new Event('click'));
+  fields.get('#toggle-code').dispatchEvent(new Event('click'));
   const field = fields.get('#key');
   const paste = '\uff41\uff42\uff43-\uff12\uff13\uff14';
   const html = await readFile(new URL('../clients/desktop/connect.html', import.meta.url), 'utf8');
@@ -84,7 +88,7 @@ test('the pairing window can retry a saved transport without a new code or expli
   const { fields, requests, submit } = await formFixture(t, { paired: true, connected: false, server, tailcat: true, error: 'offline' }, async () => {
     if (fail) throw new Error('fixture clear failed');
   });
-  fields.get('#mode-code').dispatchEvent(new Event('click'));
+  fields.get('#toggle-code').dispatchEvent(new Event('click'));
   assert.equal(fields.get('#disconnect').hidden, false);
   assert.equal(fields.get('#key').required, false);
   fields.get('#server').value = 'https://changed-fixture.invalid';
@@ -159,7 +163,7 @@ test('account password pairing sends username and password, defaults to account 
   assert.deepEqual(formRequests, [{ address: server, code: secret, tailcat: false, edit: false, mode: 'password', username: 'alice' }]);
   assert.equal(fields.get('#password').value, '');
 
-  fields.get('#mode-code').dispatchEvent(new Event('click'));
+  fields.get('#toggle-code').dispatchEvent(new Event('click'));
   assert.equal(fields.get('#key-group').hidden, false);
   assert.equal(fields.get('#password-group').hidden, true);
   assert.equal(fields.get('#key').disabled, false);
@@ -168,11 +172,52 @@ test('account password pairing sends username and password, defaults to account 
   assert.equal(fields.get('#key').required, false, 'switching to code mode supports canRetry reconnect behavior');
 
   fields.get('#key').value = 'AB1';
-  fields.get('#mode-password').dispatchEvent(new Event('click'));
+  fields.get('#toggle-code').dispatchEvent(new Event('click'));
   assert.equal(fields.get('#key-group').hidden, true);
   assert.equal(fields.get('#password-group').hidden, false);
   assert.equal(fields.get('#key').disabled, true, 'hidden partial pairing code must be disabled so HTML5 pattern validation does not block password submit');
   assert.equal(fields.get('#password').disabled, false);
+});
+
+test('pairing code is a collapsible secondary path, not a peer tab, and toggling keeps each mode\'s input intact', async t => {
+  const { fields, requests, submit } = await formFixture(t, {});
+  const toggle = fields.get('#toggle-code');
+  const html = await readFile(new URL('../clients/desktop/connect.html', import.meta.url), 'utf8');
+
+  // The removed segment buttons must not exist; the pairing code lives behind this one link.
+  assert.equal(html.includes('id="mode-code"'), false, 'pairing code should not be a peer tab button');
+  assert.equal(html.includes('id="mode-password"'), false);
+  assert.equal(toggle.textContent, 'Use a pairing code instead');
+  assert.equal(toggle.getAttribute('aria-expanded'), 'false');
+  assert.equal(fields.get('#password-group').hidden, false, 'account/password is the default, primary path');
+  assert.equal(fields.get('#key-group').hidden, true, 'device-code pairing starts collapsed');
+
+  fields.get('#password').value = 'stays-put';
+  toggle.dispatchEvent(new Event('click'));
+  assert.equal(toggle.textContent, 'Use account sign-in instead');
+  assert.equal(toggle.getAttribute('aria-expanded'), 'true');
+  assert.equal(fields.get('#key-group').hidden, false, 'expanding reveals the pairing code field');
+  assert.equal(fields.get('#password-group').hidden, true);
+  assert.equal(fields.get('#password').value, 'stays-put', 'collapsing never clears the credential of the other mode');
+
+  fields.get('#key').value = 'abc234';
+  toggle.dispatchEvent(new Event('click'));
+  assert.equal(fields.get('#key').value, 'abc234', 'collapsing back to account mode preserves a drafted pairing code');
+  assert.equal(toggle.textContent, 'Use a pairing code instead');
+});
+
+test('password is only sent to /connect/pair and never written to the saved-account record', async () => {
+  const secret = 'Never Persist Me 42!';
+  const seen = [];
+  const fetcher = async (url, options) => { seen.push({ url, body: JSON.parse(options.body) }); return reply(); };
+  const record = await connection.pair(server, secret, fetcher, { mode: 'password', username: 'alice' });
+  assert.equal(seen.length, 1);
+  assert.equal(seen[0].url, `${server}/connect/pair`);
+  assert.equal(seen[0].body.password, secret);
+  const persisted = JSON.stringify(record);
+  assert.equal(persisted.includes(secret), false, 'the returned/saved record must never carry the password');
+  assert.equal('password' in record, false);
+  assert.equal('username' in record, false);
 });
 
 test('a saved device may retry its original origin or tunnel, never a different Host or transport', () => {
