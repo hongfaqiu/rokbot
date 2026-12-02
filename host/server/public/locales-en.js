@@ -1405,4 +1405,13 @@ export default {
   "检查 Host 健康状态、进程资源与本地工具状态，并导出脱敏报告。": "Run Host health checks, inspect system resources and local tools, and copy redacted reports.",
   "导出和恢复脱敏配置快照，或从 Grok Bot 迁移历史数据。": "Export and restore redacted configuration snapshots, or migrate history from Grok Bot.",
   "查看模型路由记录、最近通知与 Webhook 运行记录。": "Review model routing logs, recent notifications, and webhook execution logs.",
+  // Overview polish strings.
+  "需先完成": "Required first",
+  "个": "total",
+  "台": "devices",
+  "次": "req",
+  "下一步：先配置对话模型": "Next: configure a chat model",
+  "下一步：在客户端创建 Bot": "Next: create a Bot in a client",
+  "下一步：前往生成配对码": "Next: generate a pairing code",
+  "暂无 Token 用量 · 发起对话后更新": "No tokens yet · starts after first chat",
 };

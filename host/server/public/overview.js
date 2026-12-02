@@ -113,17 +113,24 @@ export function createOverview({ api, status: current }) {
   }
   // Compact facts with a link to the page that has the details.
   const stats = new Map();
-  function stat(key, label, value, hint = '', href = '', tone = '') {
+  function stat(key, label, value, hint = '', href = '', tone = '', unit = '') {
     let cell = stats.get(key);
     if (!cell) {
       cell = node(href ? 'a' : 'div', 'stat'); if (href) cell.href = href;
-      cell.append(node('span', 'stat-label'), node('span', 'stat-value'), node('span', 'stat-hint'));
+      const valueWrap = node('span', 'stat-value');
+      valueWrap.append(node('span', 'stat-number'), node('span', 'stat-unit'));
+      cell.append(node('span', 'stat-label'), valueWrap, node('span', 'stat-hint'));
       stats.set(key, cell); $('#overview-stats').append(cell);
       const order = ['host', 'bots', 'devices', 'usage'];
       $('#overview-stats').replaceChildren(...order.map(name => stats.get(name)).filter(Boolean));
     }
     const [labelNode, valueNode, hintNode] = cell.children;
-    labelNode.textContent = label; valueNode.textContent = value; hintNode.textContent = hint;
+    const [numberNode, unitNode] = valueNode.children;
+    labelNode.textContent = label;
+    numberNode.textContent = value;
+    unitNode.textContent = unit;
+    unitNode.hidden = !unit;
+    hintNode.textContent = hint;
     if (tone) valueNode.dataset.tone = tone; else delete valueNode.dataset.tone;
   }
   function renderStats(state) {
@@ -133,21 +140,33 @@ export function createOverview({ api, status: current }) {
     const started = new Date(state.startedAt);
     stat('host', t('Host 状态'), hostText, Number.isNaN(started.getTime()) ? '' :
       t('启动于 {0}', started.toLocaleString(locale, { dateStyle: 'short', timeStyle: 'short' })), '#/system', tone);
-    stat('bots', t('Bot'), String(bots.length), running ? t('{0} 个正在工作', running) : t('全部待命'), '#/models/routing');
+    stat('bots', t('Bot'), String(bots.length),
+      bots.length ? (running ? t('{0} 个正在工作', running) : t('全部待命')) : (!state.model.configured ? t('下一步：先配置对话模型') : t('下一步：在客户端创建 Bot')),
+      '#/models/routing', '', t('个'));
     const devices = state.devices.filter(device => !device.revokedAt);
     stat('devices', t('已配对设备'), String(devices.length),
-      t('{0} 个在线客户端', state.notifications?.onlineSubscribers ?? 0), '#/devices');
+      devices.length ? t('{0} 个在线客户端', state.notifications?.onlineSubscribers ?? 0) : t('下一步：前往生成配对码'),
+      '#/devices', '', t('台'));
   }
   function renderAttention(state) {
     const isMember = state?.user?.role === 'member';
     const items = [];
-    if (!isMember && !state.model.configured) items.push(['还没有对话模型', '配置 OpenAI Chat Completions、OpenAI Responses 或 Anthropic Messages 接口后，Host 才会启动。', '配置模型', 'models']);
-    if (!isMember && state.host.waitingForExecutionNode) items.push(['需要执行节点', '分机部署需要连接独立的执行电脑，Bot 才能开始聊天。', '配置节点', 'execution']);
-    if (!state.devices.some(device => !device.revokedAt)) items.push(['还没有配对设备', '用配对码连接电脑或手机客户端。', '配对设备', 'devices']);
+    if (!isMember && !state.model.configured) items.push({ title: '还没有对话模型', hint: '配置 OpenAI Chat Completions、OpenAI Responses 或 Anthropic Messages 接口后，Host 才会启动。', action: '配置模型', view: 'models', blocking: true });
+    if (!isMember && state.host.waitingForExecutionNode) items.push({ title: '需要执行节点', hint: '分机部署需要连接独立的执行电脑，Bot 才能开始聊天。', action: '配置节点', view: 'execution', blocking: true });
+    if (!state.devices.some(device => !device.revokedAt)) items.push({ title: '还没有配对设备', hint: '用配对码连接电脑或手机客户端。', action: '配对设备', view: 'devices', blocking: false });
     $('#attention').hidden = !items.length;
-    $('#attention-list').replaceChildren(...items.map(([title, hint, action, view]) => {
-      const row = node('div', 'row'), copyNode = node('span', 'row-copy'), button = node('button', 'btn btn-sm', t(action));
-      copyNode.append(node('span', 'row-title', t(title)), node('span', 'row-hint', t(hint)));
+    $('#attention-list').replaceChildren(...items.map(({ title, hint, action, view, blocking }) => {
+      const row = node('div', `row attention-row ${blocking ? 'attention-blocking' : 'attention-optional'}`);
+      const copyNode = node('span', 'row-copy');
+      const titleNode = node('span', 'row-title');
+      titleNode.append(node('span', '', t(title)));
+      if (blocking) {
+        const tag = node('span', 'badge', t('需先完成'));
+        tag.dataset.tone = 'accent';
+        titleNode.append(tag);
+      }
+      copyNode.append(titleNode, node('span', 'row-hint', t(hint)));
+      const button = node('button', blocking ? 'btn btn-primary btn-sm' : 'btn btn-sm', t(action));
       button.type = 'button'; button.dataset.view = view;
       row.append(copyNode, button);
       return row;
@@ -195,7 +214,7 @@ export function createOverview({ api, status: current }) {
       hero.replaceChildren(before, count(usage.total), middle, count(usage.requests), after);
     } else hero.textContent = t('今天还没有模型请求');
     stat('usage', t('今日请求'), usage.requests ? formatCount(usage.requests, locale) : '0',
-      usage.total ? t('{0} Token', formatCount(usage.total, locale)) : t('暂无 Token 用量'), '#/usage');
+      usage.total ? t('{0} Token', formatCount(usage.total, locale)) : t('暂无 Token 用量 · 发起对话后更新'), '#/usage', '', t('次'));
   }
   async function load() {
     const state = current(); if (state) render(state);
