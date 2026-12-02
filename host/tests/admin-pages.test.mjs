@@ -70,7 +70,7 @@ const mentions = (selectors, id) => (selectors ?? []).some(selector => selector.
 const blockShows = (block, id) => block.only ? mentions(block.only, id) : !mentions(block.except, id);
 
 test('the registry lists the pages in order, each with a title, description, icon and tabs', async () => {
-  assert.deepEqual(pages.map(page => page.id), ['overview', 'models', 'usage', 'clients', 'devices', 'bots', 'account', 'system']);
+  assert.deepEqual(pages.map(page => page.id), ['overview', 'models', 'usage', 'clients', 'devices', 'users', 'bots', 'account', 'system']);
   const icons = await read('icons.js');
   const seen = new Set();
   for (const page of pages) {
@@ -107,6 +107,11 @@ test('routes resolve to canonical #/page/tab hashes and unknown ones fall back t
   assert.equal(resolve('#/models').hash, '#/models/providers', 'a page opens its first tab');
   assert.equal(resolve('#/usage').hash, '#/usage', 'single-tab pages have a one-part hash');
   assert.equal(resolve('#/usage/report').hash, '#/usage');
+  assert.equal(resolve('#/users').hash, '#/users');
+  assert.equal(resolve('#/users').redirected, false);
+  assert.equal(resolve('#/users').page.id, 'users');
+  assert.equal('users' in legacyViews, false, 'no legacyViews mapping for users');
+  assert.equal(Object.values(legacyAnchors).some(([path]) => path.startsWith('users/')), false, 'no legacyAnchors mapping for users');
   assert.equal(resolve('#/overview').hash, '#/overview');
   assert.equal(resolve('').hash, '#/overview');
   assert.equal(resolve('#/nope').hash, '#/overview');
@@ -159,6 +164,8 @@ test('every former section is shown by at least one tab, and each tab only loads
     assert.ok(tab.blocks[0].only.includes('#model-form > .actions'), `${path} keeps the save button`);
   }
   for (const page of pages) for (const tab of page.tabs) assert.ok(viewsOf(tab).length <= 3, `${page.id}/${tab.id} loads at most 3 modules`);
+  assert.deepEqual(viewsOf(lookup('users').tab), ['users']);
+  assert.equal(viewsOf(lookup('account').tab).includes('users'), false);
   const overview = await read('overview.js');
   assert.doesNotMatch(overview, /usage\/report|mountUsageDashboard/, 'the overview no longer loads the full usage report');
   assert.match(await read('usage.js'), /mountUsageDashboard/);
