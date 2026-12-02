@@ -383,6 +383,7 @@ Tam özellik kılavuzu için [docs/features.en.md](docs/features.en.md), daha fa
 | [docs/clients.en.md](docs/clients.en.md) | Desteklenen sürümler, platform başına derleme komutları ve Host dağıtımı |
 | [docs/architecture-overview.en.md](docs/architecture-overview.en.md) | Mimariye genel bakış |
 | [docs/faq.en.md](docs/faq.en.md) | SSS ve dağıtım/uyumluluk notları |
+| [docs/releases/2026-12-03.md](docs/releases/2026-12-03.md) | 2026-12-03 sürüm notları (Çince) |
 | [docs/releases/2026-12-02.md](docs/releases/2026-12-02.md) | 2026-12-02 sürüm notları (Çince) |
 | [docs/AGENT_DEPLOY.en.md](docs/AGENT_DEPLOY.en.md) | Yapay zeka kodlama ajanları için dağıtım kılavuzu |
 | [docs/AI-INSTALL.en.md](docs/AI-INSTALL.en.md) | `host/deploy.py` dağıtımı, işlemler ve yedekleme/geri yükleme |
