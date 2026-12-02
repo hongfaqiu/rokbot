@@ -18,7 +18,7 @@
 .brand small { color: var(--sand-text-tertiary); font: var(--text-label); font-weight: var(--weight-regular); }
 .nav-toggle { display: none; }
 .nav { display: flex; flex: 1; flex-direction: column; gap: 1px; min-height: 0; padding: 4px 10px 12px; overflow-y: auto; }
-.nav-group { margin: 10px 0 4px; padding: 0 8px; color: var(--sand-text-tertiary); font: var(--text-label); }
+.nav-group, .nav-group-label { margin: 10px 0 4px; padding: 0 8px; color: var(--sand-text-tertiary); font: var(--text-label); }
 .nav-item {
   display: flex;
   align-items: center;

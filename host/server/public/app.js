@@ -172,8 +172,13 @@ function applyBlock(panel, block) {
 
 function applyRoleLocks() {
   const isMember = currentUser?.role === 'member';
-  for (const link of all('#nav .nav-item[data-route]')) {
+  const navLinks = all('#nav .nav-item[data-route]');
+  for (const link of navLinks) {
     link.hidden = isMember && ADMIN_ONLY_PAGES.has(link.dataset.route);
+  }
+  for (const heading of all('#nav .nav-group-label[data-group]')) {
+    const items = navLinks.filter(link => link.dataset.group === heading.dataset.group);
+    heading.hidden = items.length > 0 && items.every(link => link.hidden);
   }
   if (route) {
     for (const tabLink of all('#page-head .route-tab[data-tab]')) {

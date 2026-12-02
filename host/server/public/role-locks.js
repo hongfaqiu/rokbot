@@ -1,15 +1,20 @@
 // Role-based UI locks for inherited Host configuration and admin-only panels/tabs.
 // Pure ES module with no top-level DOM side effects so tests can import it directly.
 
-export const ADMIN_ONLY_PAGES = new Set(['clients']);
+export const ADMIN_ONLY_PAGES = new Set([
+  'apps',
+  'network',
+  'execution',
+  'federation',
+  'web-client',
+  'updates',
+  'users',
+  'diagnostics',
+  'backup',
+]);
 
 export const ADMIN_ONLY_TABS = new Set([
-  'devices/network',
-  'devices/execution',
-  'devices/federation',
-  'bots/apps',
   'bots/sharing',
-  'bots/migrate',
 ]);
 
 // Panels whose configuration is entirely Host-wide (inherited read-only or admin-only).
@@ -45,14 +50,14 @@ export const INHERITED_READONLY_SCOPES = {
 export const INHERITED_READONLY_TABS = new Set([
   'models/providers',
   'models/routing',
-  'models/speech',
-  'models/media',
-  'models/web',
-  'devices/notify',
+  'speech/main',
+  'media/main',
+  'web-tools/main',
+  'notifications/main',
   'bots/harness',
-  'bots/skills',
-  'bots/prompts',
-  'bots/webhooks',
+  'skills/list',
+  'prompts/editor',
+  'webhooks/list',
 ]);
 
 // Panels that are per-user or read-only status views (not globally locked as a whole panel).

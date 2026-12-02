@@ -59,40 +59,48 @@ export function createOverview({ api, status: current }) {
     </section>
     <section id="attention" class="section" hidden><div class="section-head"><h2 class="section-title">待处理</h2></div><div id="attention-list" class="card"></div></section>
     <section id="overview-health" class="section" aria-labelledby="overview-health-title">
-      <div class="section-head"><h2 id="overview-health-title" class="section-title">运行状态</h2><div class="section-actions"><a class="btn btn-sm btn-ghost" href="#/system/settings">系统信息</a></div></div>
+      <div class="section-head"><h2 id="overview-health-title" class="section-title">运行状态</h2><div class="section-actions"><a class="btn btn-sm btn-ghost" href="#/system">系统信息</a></div></div>
       <div id="overview-stats" class="stat-grid"></div>
     </section>
     <div id="overview-groups" class="overview-grid"></div>`);
   const values = new Map(), crew = createCrew($('#bot-crew'), $('#hero-host'));
-  // One card per page of the console (admin-routes.js); each row opens a tab of that page.
+  // One card per navigation group (admin-routes.js); each row opens a page or tab.
+  const groups = new Map();
   for (const page of pages.filter(page => page.id !== 'overview')) {
+    const key = page.group || page.label;
+    if (!groups.has(key)) groups.set(key, []);
+    groups.get(key).push(page);
+  }
+  for (const [group, groupPages] of groups) {
     const section = node('section', 'section'), head = node('div', 'section-head'), card = node('div', 'card');
-    section.dataset.overviewPage = page.id;
-    const title = node('a', 'section-title section-link', t(page.label)); title.href = routeHash(page);
-    head.append(title);
-    const tabs = page.tabs.length > 1 ? page.tabs : [{ ...page.tabs[0], label: page.label }];
-    for (const tab of tabs) {
-      const row = node('a', 'row link'); row.href = routeHash(page, page.tabs.find(item => item.id === tab.id));
-      row.dataset.overviewTab = `${page.id}/${tab.id}`;
-      const label = node('span', 'row-title', t(tab.label)), copyNode = node('span', 'row-copy');
-      const control = node('span', 'row-control auto'), chevron = node('span', 'chevron'); chevron.innerHTML = icon('chevron');
-      const key = tab.summary;
-      if (key && summaries[key]) { const value = status('—'); values.set(key, value); control.append(value); }
-      copyNode.append(label); control.append(chevron); row.append(copyNode, control); card.append(row);
+    section.dataset.overviewGroup = group;
+    head.append(node('h2', 'section-title', t(group)));
+    for (const page of groupPages) {
+      const multi = page.tabs.length > 1;
+      for (const tab of page.tabs) {
+        const row = node('a', 'row link'); row.href = routeHash(page, tab);
+        row.dataset.overviewPage = page.id;
+        row.dataset.overviewTab = `${page.id}/${tab.id}`;
+        const label = node('span', 'row-title', multi ? `${t(page.label)} · ${t(tab.label)}` : t(page.label));
+        const copyNode = node('span', 'row-copy');
+        const control = node('span', 'row-control auto'), chevron = node('span', 'chevron'); chevron.innerHTML = icon('chevron');
+        const key = tab.summary;
+        if (key && summaries[key]) { const value = status('—'); values.set(key, value); control.append(value); }
+        copyNode.append(label);
+        if (!multi) copyNode.append(node('span', 'row-hint', t(page.description)));
+        control.append(chevron); row.append(copyNode, control); card.append(row);
+      }
     }
-    if (page.tabs.length === 1) {
-      card.firstChild.querySelector('.row-copy').append(node('span', 'row-hint', t(page.description)));
-    }
-    const glyph = node('span', 'section-icon'); glyph.innerHTML = icon(page.icon); head.prepend(glyph);
     section.append(head, card); $('#overview-groups').append(section);
   }
   const adminSummaryViews = new Set(['apps', 'network', 'execution', 'federation', 'sharing']);
   function syncOverviewVisibility(isMember) {
-    for (const section of $('#overview-groups').querySelectorAll('[data-overview-page]')) {
-      section.hidden = isMember && ADMIN_ONLY_PAGES.has(section.dataset.overviewPage);
-      for (const row of section.querySelectorAll('[data-overview-tab]')) {
-        row.hidden = isMember && ADMIN_ONLY_TABS.has(row.dataset.overviewTab);
+    for (const section of $('#overview-groups').querySelectorAll('[data-overview-group]')) {
+      const rows = [...section.querySelectorAll('[data-overview-tab]')];
+      for (const row of rows) {
+        row.hidden = isMember && (ADMIN_ONLY_PAGES.has(row.dataset.overviewPage) || ADMIN_ONLY_TABS.has(row.dataset.overviewTab));
       }
+      section.hidden = rows.length > 0 && rows.every(row => row.hidden);
     }
   }
   blink(crew.faces);
@@ -124,16 +132,16 @@ export function createOverview({ api, status: current }) {
       : state.host.waitingForExecutionNode ? [t('需要执行节点'), 'warn'] : state.model.configured ? [t('等待 Host'), 'warn'] : [t('等待配置'), 'warn'];
     const started = new Date(state.startedAt);
     stat('host', t('Host 状态'), hostText, Number.isNaN(started.getTime()) ? '' :
-      t('启动于 {0}', started.toLocaleString(locale, { dateStyle: 'short', timeStyle: 'short' })), '#/system/settings', tone);
+      t('启动于 {0}', started.toLocaleString(locale, { dateStyle: 'short', timeStyle: 'short' })), '#/system', tone);
     stat('bots', t('Bot'), String(bots.length), running ? t('{0} 个正在工作', running) : t('全部待命'), '#/models/routing');
     const devices = state.devices.filter(device => !device.revokedAt);
     stat('devices', t('已配对设备'), String(devices.length),
-      t('{0} 个在线客户端', state.notifications?.onlineSubscribers ?? 0), '#/devices/list');
+      t('{0} 个在线客户端', state.notifications?.onlineSubscribers ?? 0), '#/devices');
   }
   function renderAttention(state) {
     const isMember = state?.user?.role === 'member';
     const items = [];
-    if (!isMember && !state.model.configured) items.push(['还没有对话模型', '配置 OpenAI Chat Completions、OpenAI Responses 或 Anthropic Messages 接口后，Host 才会启动。', '配置模型', 'model']);
+    if (!isMember && !state.model.configured) items.push(['还没有对话模型', '配置 OpenAI Chat Completions、OpenAI Responses 或 Anthropic Messages 接口后，Host 才会启动。', '配置模型', 'models']);
     if (!isMember && state.host.waitingForExecutionNode) items.push(['需要执行节点', '分机部署需要连接独立的执行电脑，Bot 才能开始聊天。', '配置节点', 'execution']);
     if (!state.devices.some(device => !device.revokedAt)) items.push(['还没有配对设备', '用配对码连接电脑或手机客户端。', '配对设备', 'devices']);
     $('#attention').hidden = !items.length;
