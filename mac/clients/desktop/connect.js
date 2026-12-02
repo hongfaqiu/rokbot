@@ -7,8 +7,8 @@ const username = document.querySelector('#username');
 const password = document.querySelector('#password');
 const keyGroup = document.querySelector('#key-group');
 const passwordGroup = document.querySelector('#password-group');
-const modeCode = document.querySelector('#mode-code');
-const modePassword = document.querySelector('#mode-password');
+const toggleCode = document.querySelector('#toggle-code');
+const authHint = document.querySelector('#auth-hint');
 const status = document.querySelector('#status');
 const connect = document.querySelector('#connect');
 const disconnect = document.querySelector('#disconnect');
@@ -27,8 +27,8 @@ server.placeholder = 'https://bot.example.com';
 document.querySelector('[for=key]').textContent = text('配对码', 'Pairing code');
 document.querySelector('[for=username]').textContent = text('用户名', 'Username');
 document.querySelector('[for=password]').textContent = text('密码', 'Password');
-modeCode.textContent = text('配对码', 'Pairing code');
-modePassword.textContent = text('账号密码', 'Account');
+authHint.textContent = text('输入 Host 地址和账号密码登录（默认管理员可留空用户名）', 'Sign in with the Host address and your account (username optional for the admin)');
+if (toggleCode) toggleCode.textContent = text('改用设备码配对', 'Use a pairing code instead');
 key.placeholder = text('配对码', 'Pairing code');
 username.placeholder = text('用户名（默认管理员可留空）', 'Username (optional for admin)');
 password.placeholder = text('密码', 'Password');
@@ -44,6 +44,7 @@ const updateRetry = () => {
     connect.textContent = retry && emptyCred ? text('重新连接', 'Reconnect') : text('重新配对', 'Pair again');
   }
 };
+// Account/password is the primary path; pairing code hides behind a collapsible link (kept, never removed).
 const setAuthMode = nextMode => {
   authMode = nextMode === 'code' ? 'code' : 'password';
   const isPassword = authMode === 'password';
@@ -52,15 +53,22 @@ const setAuthMode = nextMode => {
   key.disabled = isPassword;
   username.disabled = !isPassword;
   password.disabled = !isPassword;
-  modeCode.classList?.toggle('active', !isPassword);
-  modePassword.classList?.toggle('active', isPassword);
-  modeCode.setAttribute?.('aria-pressed', String(!isPassword));
-  modePassword.setAttribute?.('aria-pressed', String(isPassword));
+  if (authHint) authHint.hidden = !isPassword;
+  if (toggleCode) {
+    toggleCode.textContent = isPassword
+      ? text('改用设备码配对', 'Use a pairing code instead')
+      : text('改用账号密码登录', 'Use account sign-in instead');
+    toggleCode.setAttribute?.('aria-expanded', String(!isPassword));
+  }
   updateRetry();
 };
 setAuthMode('password');
-modeCode.addEventListener('click', () => { if (!connect.disabled) { setAuthMode('code'); key.focus?.(); } });
-modePassword.addEventListener('click', () => { if (!connect.disabled) { setAuthMode('password'); username.focus?.(); } });
+toggleCode?.addEventListener('click', () => {
+  if (connect.disabled) return;
+  const next = authMode === 'password' ? 'code' : 'password';
+  setAuthMode(next);
+  (next === 'code' ? key : username).focus?.();
+});
 tailcat.onchange = () => {
   server.type = 'text';
   server.placeholder = 'https://bot.example.com';
@@ -85,7 +93,7 @@ window.connection.status().then(result => {
 document.querySelector('#form').addEventListener('submit', async event => {
   event.preventDefault();
   if (connect.disabled) return;
-  connect.disabled = true; disconnect.disabled = true; modeCode.disabled = true; modePassword.disabled = true;
+  connect.disabled = true; disconnect.disabled = true; if (toggleCode) toggleCode.disabled = true;
   status.textContent = text('正在连接…', 'Connecting…'); status.style.color = '#aaa';
   try {
     const trimmedUsername = username.value.trim();
@@ -96,16 +104,16 @@ document.querySelector('#form').addEventListener('submit', async event => {
     if (!result.ok) throw new Error(result.error || text('连接失败，请检查地址和凭证后重试。', 'Could not connect. Check the address and credentials, then try again.'));
     key.value = ''; password.value = ''; status.textContent = text('已连接', 'Connected');
   } catch (error) { status.textContent = error?.message || text('连接失败，请重试。', 'Could not connect. Try again.'); status.style.color = '#f09b94'; }
-  finally { connect.disabled = false; disconnect.disabled = false; modeCode.disabled = false; modePassword.disabled = false; }
+  finally { connect.disabled = false; disconnect.disabled = false; if (toggleCode) toggleCode.disabled = false; }
 });
 disconnect.addEventListener('click', async () => {
   if (disconnect.disabled) return;
-  connect.disabled = true; disconnect.disabled = true; modeCode.disabled = true; modePassword.disabled = true;
+  connect.disabled = true; disconnect.disabled = true; if (toggleCode) toggleCode.disabled = true;
   try {
     await window.connection.disconnect(); key.value = ''; username.value = ''; password.value = ''; disconnect.hidden = true; saved = null; updateRetry();
     connect.textContent = text('连接', 'Connect'); status.textContent = text('已断开', 'Disconnected');
   } catch (error) { status.textContent = error?.message || text('连接失败，请重试。', 'Could not connect. Try again.'); status.style.color = '#f09b94'; }
-  finally { connect.disabled = false; disconnect.disabled = false; modeCode.disabled = false; modePassword.disabled = false; }
+  finally { connect.disabled = false; disconnect.disabled = false; if (toggleCode) toggleCode.disabled = false; }
 });
 
 const savedAccountsBox = document.querySelector('#saved-accounts');

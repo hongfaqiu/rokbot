@@ -53,7 +53,6 @@ public class PairingActivity extends Activity {
     private TextView mUsernameLabel;
     private TextView mPassLabel;
     private TextView mCodeModeBtn;
-    private TextView mPassModeBtn;
     private TextView mPairButton;
     private ProgressBar mProgress;
     private TextView mStatusText;
@@ -598,39 +597,26 @@ public class PairingActivity extends Activity {
 
         if (!mEditingConnection) {
             addSpacing(root, 14);
-            LinearLayout authSeg = new LinearLayout(this);
-            authSeg.setOrientation(LinearLayout.HORIZONTAL);
-            authSeg.setPadding(UiChrome.dp(this, 4), UiChrome.dp(this, 4), UiChrome.dp(this, 4), UiChrome.dp(this, 4));
-            authSeg.setBackground(UiChrome.roundRect(p.bgSurface2, UiChrome.dp(this, 14), p.border, UiChrome.dp(this, 1)));
-
-            mPassModeBtn = new TextView(this);
-            mPassModeBtn.setText(Localize.t(this, "账号密码", "Account"));
-            mPassModeBtn.setContentDescription("auth_mode_password_tab");
-            mPassModeBtn.setGravity(Gravity.CENTER);
-            mPassModeBtn.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13);
-            mPassModeBtn.setTypeface(Typeface.DEFAULT_BOLD);
-            mPassModeBtn.setPadding(0, UiChrome.dp(this, 9), 0, UiChrome.dp(this, 9));
-            mPassModeBtn.setLayoutParams(new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
-            mPassModeBtn.setOnClickListener(v -> {
-                mUsePasswordMode = true;
-                updateAuthModeTabs(p);
-            });
-            authSeg.addView(mPassModeBtn);
+            // Account/password is the primary path. The pairing code stays reachable through this
+            // collapsible link instead of a peer tab, so it is never deleted but no longer competes.
+            TextView authHint = new TextView(this);
+            authHint.setText(Localize.t(this, "输入 Host 地址和账号密码登录（默认管理员可留空用户名）",
+                    "Sign in with the Host address and your account (username optional for the admin)"));
+            authHint.setTextColor(p.textSecondary);
+            authHint.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
+            authHint.setPadding(UiChrome.dp(this, 2), 0, UiChrome.dp(this, 2), UiChrome.dp(this, 6));
+            root.addView(authHint);
 
             mCodeModeBtn = new TextView(this);
-            mCodeModeBtn.setText(Localize.t(this, "配对码", "Pairing code"));
-            mCodeModeBtn.setContentDescription("auth_mode_code_tab");
-            mCodeModeBtn.setGravity(Gravity.CENTER);
+            mCodeModeBtn.setText(Localize.t(this, "改用设备码配对", "Use a pairing code instead"));
+            mCodeModeBtn.setContentDescription("auth_mode_code_toggle");
             mCodeModeBtn.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13);
-            mCodeModeBtn.setTypeface(Typeface.DEFAULT_BOLD);
-            mCodeModeBtn.setPadding(0, UiChrome.dp(this, 9), 0, UiChrome.dp(this, 9));
-            mCodeModeBtn.setLayoutParams(new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+            mCodeModeBtn.setPadding(UiChrome.dp(this, 2), UiChrome.dp(this, 8), UiChrome.dp(this, 2), UiChrome.dp(this, 8));
             mCodeModeBtn.setOnClickListener(v -> {
-                mUsePasswordMode = false;
+                mUsePasswordMode = !mUsePasswordMode;
                 updateAuthModeTabs(p);
             });
-            authSeg.addView(mCodeModeBtn);
-            root.addView(authSeg);
+            root.addView(mCodeModeBtn);
 
             mUsernameLabel = UiChrome.makeSectionLabel(this, Localize.t(this, "用户名", "Username"), p);
             root.addView(mUsernameLabel);
@@ -752,18 +738,11 @@ public class PairingActivity extends Activity {
     }
 
     private void updateAuthModeTabs(UiChrome.Palette p) {
-        if (mCodeModeBtn != null && mPassModeBtn != null) {
-            if (mUsePasswordMode) {
-                mPassModeBtn.setBackground(UiChrome.roundRect(p.accent, UiChrome.dp(this, 10), 0, 0));
-                mPassModeBtn.setTextColor(p.accentText);
-                mCodeModeBtn.setBackground(null);
-                mCodeModeBtn.setTextColor(p.textSecondary);
-            } else {
-                mCodeModeBtn.setBackground(UiChrome.roundRect(p.accent, UiChrome.dp(this, 10), 0, 0));
-                mCodeModeBtn.setTextColor(p.accentText);
-                mPassModeBtn.setBackground(null);
-                mPassModeBtn.setTextColor(p.textSecondary);
-            }
+        if (mCodeModeBtn != null) {
+            mCodeModeBtn.setText(mUsePasswordMode
+                    ? Localize.t(this, "改用设备码配对", "Use a pairing code instead")
+                    : Localize.t(this, "改用账号密码登录", "Use account sign-in instead"));
+            mCodeModeBtn.setTextColor(p.accent);
         }
         if (mCodeLabel != null) mCodeLabel.setVisibility(mUsePasswordMode ? View.GONE : View.VISIBLE);
         if (mCodeInput != null) mCodeInput.setVisibility(mUsePasswordMode ? View.GONE : View.VISIBLE);
