@@ -120,15 +120,41 @@ The Host supports three box allocation modes configurable in `tenants.json` (`te
 - `GET /admin/api/users`: each user's `box` object includes `effectiveMode`, `provider`, and `queue` status.
 - The admin **Users** page displays the active mode banner and runtime availability banner at the top and requires secondary confirmation explaining the container cleanup impact before switching modes.
 
-### Prerequisites for `box/start` in image mode
+### Prerequisites for `box/start` in image mode (and why the default notice is normal)
 
-The default image-mode `host` container is hardened (`cap_drop: ALL`, `no-new-privileges:true`) and ships with **no `docker` CLI and no `/var/run/docker.sock` mount**. Therefore:
+The default image-mode `host` container is hardened (`cap_drop: ALL`, `no-new-privileges:true`), built with `WITH_DOCKER_CLI=0` (no `docker` CLI installed), and does **not** mount `/var/run/docker.sock`. **This is the expected, safe default state**—not a broken deployment:
 
-1. Without an external Box Manager or host Docker access, clicking **Start box** or calling `POST /admin/api/users/<id>/box/start` returns an actionable **HTTP 503** explaining how to enable it (never a raw 500), and the Users page displays a runtime availability banner at the top.
+1. In this default setup:
+   - `boxRuntime` on `GET /admin/api/tenant-settings` and `GET /admin/api/users` reports `reasonCode: "docker-cli-missing"` with `expectedInContainer: true`;
+   - The admin **Users** page displays a **neutral informational notice** with collapsible setup instructions instead of an orange error banner;
+   - Clicking **Start Box** or calling `POST /admin/api/users/<id>/box/start` while Box orchestration is unconfigured still truthfully returns **HTTP 503** (`code: "tenant-box-unavailable"`).
 2. To enable per-user on-demand boxes, pick one of three options:
-   - **Recommended (external box manager API)**: Set `ROKBOT_BOX_MANAGER_URL` (and optional `ROKBOT_BOX_MANAGER_TOKEN`) in `.env` so an external/host-side service handles `POST /boxes/:userId/start` and `POST /boxes/:userId/stop` without exposing the Docker socket to the public gateway container.
-   - **Source / host-native mode**: Run the Host process directly on a host machine that has the Docker CLI and daemon access.
-   - **Custom Docker socket mount (security caveat)**: Provide a `docker` binary and `/var/run/docker.sock` mount in a custom Compose override. Mounting `docker.sock` grants host-root equivalence, so only use this in trusted private networks.
+   - **Option A · External box manager API (recommended for internet-facing hosts)**: Set `ROKBOT_BOX_MANAGER_URL` (and optional `ROKBOT_BOX_MANAGER_TOKEN`) in `.env` so an external/host-side service handles `POST /boxes/:userId/start` and `POST /boxes/:userId/stop` without exposing the Docker socket to the Host gateway container.
+   - **Option B · Direct Docker control from inside the Host container (evaluate security trade-offs first)**:
+     1. Build the Host image with the opt-in Docker CLI build flag:
+        ```bash
+        python3 host/release/build-docker.py --with-docker-cli --image rokbot-host:box-manager
+        # Or when invoking docker build directly:
+        # docker build --build-arg WITH_DOCKER_CLI=1 -f host/release/Dockerfile.host ...
+        ```
+     2. Set `ROKBOT_HOST_IMAGE` and your host's Docker socket GID in `.env` (`stat -c '%g' /var/run/docker.sock` on Linux, or `stat -f '%g' /var/run/docker.sock` on macOS):
+        ```env
+        ROKBOT_HOST_IMAGE=rokbot-host:box-manager
+        ROKBOT_DOCKER_GID=999
+        ```
+     3. Uncomment `group_add` and the `/var/run/docker.sock` volume mount under `services.host` in `host/release/docker-compose.images.yml`:
+        ```yaml
+        services:
+          host:
+            group_add:
+              - "${ROKBOT_DOCKER_GID:-999}"
+            volumes:
+              - host-data:/data
+              - /var/run/docker.sock:/var/run/docker.sock
+        ```
+     4. Recreate the stack: `docker compose --env-file .env -f docker-compose.images.yml up -d` (or `rokbot up`).
+     > **Security trade-off**: Mounting `/var/run/docker.sock` hands control of the host Docker daemon (practically root-equivalent on the Docker host) to the Host container. Prefer Option A (`ROKBOT_BOX_MANAGER_URL`) whenever the Host is exposed beyond a trusted private network.
+   - **Option C · Source / host-native mode**: Run the Host process directly on a host machine that has the Docker CLI and daemon access.
 
 ## Known limitations (stage one)
 

@@ -88,6 +88,9 @@ export const pages = [
       { id: 'execution', label: '执行环境', summary: 'execution', blocks: [{ view: 'execution' }] },
       { id: 'federation', label: 'Host 协作', summary: 'federation', blocks: [{ view: 'federation' }] },
     ] },
+  { id: 'users', label: '用户', icon: 'shield',
+    description: '管理用户账号与角色权限、生成邀请链接，以及配置每用户 Box 分配模式。',
+    tabs: [{ id: 'list', label: '用户', blocks: [{ view: 'users' }] }] },
   { id: 'bots', label: 'Bot 与数据', icon: 'toggles',
     description: 'Bot 的内置能力、技能、应用、提示词、自动化 Webhook、分享，以及从 Grok Bot 迁移数据。',
     tabs: [
@@ -100,11 +103,10 @@ export const pages = [
       { id: 'migrate', label: '从 Grok Bot 迁移', blocks: [{ view: 'migrate' }] },
     ] },
   { id: 'account', label: '安全与账号', icon: 'shield',
-    description: '个人资料、登录状态、用户管理，以及客户端修改模型配置的权限。',
+    description: '个人资料、登录状态，以及客户端修改模型配置的权限。',
     tabs: [{ id: 'admin', label: '安全与账号', blocks: [
       { view: 'general', only: ['#profile-form', 'section:has(#logout)'] },
       { view: 'model', only: ['#model-device-policy'] },
-      { view: 'users' },
     ] }] },
   { id: 'system', label: '系统设置与日志', icon: 'settings',
     description: 'Host 运行信息、界面外观，以及模型路由、通知和 Webhook 的记录。',

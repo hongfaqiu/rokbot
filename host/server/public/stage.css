@@ -239,5 +239,11 @@ a.stat:focus-visible, .section-link:focus-visible { outline: 2px solid var(--san
 @media (max-width: 900px) { .stat-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
 .overview a.row.link .row-copy { flex: 1 1 auto; min-width: 0; }
 #tenant-box-mode-card .row-title { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 8px; }
-#user-box-runtime-hint { padding: 8px 12px; border-radius: var(--radius-md); background: var(--sand-bg-elevated); color: var(--sand-text-warn-primary); }
+#user-box-runtime-hint { padding: 10px 14px; border: var(--hairline) solid var(--sand-border-secondary-translucent); border-radius: var(--radius-md); background: var(--sand-bg-secondary); color: var(--sand-text-secondary); }
+#user-box-runtime-hint.is-warn { border-color: transparent; background: var(--sand-bg-warn-secondary); color: var(--sand-text-warn-primary); }
+#user-box-runtime-hint .runtime-hint-title { color: var(--sand-text-primary); font: var(--text-body2); font-weight: var(--weight-medium); }
+#user-box-runtime-hint .runtime-hint-summary { margin-top: 2px; color: var(--sand-text-secondary); font: var(--text-body2); }
+#user-box-runtime-hint .runtime-hint-details { margin-top: 8px; padding-top: 6px; border-top: var(--hairline) solid var(--sand-border-tertiary-translucent); }
+#user-box-runtime-hint .runtime-hint-details > summary { min-height: 28px; padding: 2px 0; color: var(--sand-text-secondary); font: var(--text-body2); }
+#user-box-runtime-hint .runtime-hint-steps { display: flex; flex-direction: column; gap: 4px; margin: 6px 0 0; padding-left: 18px; color: var(--sand-text-secondary); font: var(--text-body2); }
 #tenant-box-mode-form textarea { width: 100%; font-family: var(--font-mono, monospace); font-size: 12px; }

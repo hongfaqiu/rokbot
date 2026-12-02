@@ -6,15 +6,12 @@ This guide lists concrete errors observed in real multi-tenant deployments, thei
 
 ## 1. Clicking "Start box" or calling `/admin/api/users/<id>/box/start` returns 503 (previously 500 `ENOENT`)
 
-### Symptom
-- The Users page displays: `This Host cannot directly start or stop per-user boxes; check Docker access or configure an external box manager.`
-- Or `POST /admin/api/users/<id>/box/start` returns HTTP 503 with the unified top-level error code `code: "tenant-box-unavailable"` (previously HTTP 500 with `[selfhost] request failed: ENOENT` in container logs).
-- The granular reason is reported in `boxRuntime.reasonCode` on `GET /admin/api/tenant-settings` and `GET /admin/api/users` (as well as in the `error` message).
+### What you see (and why the default notice is normal)
+- **Not a misconfiguration by default**: The standard image-mode `host` container is hardened (`cap_drop: ALL`, `no-new-privileges:true`), built with `WITH_DOCKER_CLI=0`, and has no `/var/run/docker.sock` mount. Therefore the Users page shows a neutral informational banner ("By default, the containerized Host does not manage Boxes directly") with expandable setup instructions rather than a warning alert.
+- `boxRuntime` on `GET /admin/api/tenant-settings` and `GET /admin/api/users` reports `reasonCode: "docker-cli-missing"` and `expectedInContainer: true`.
+- Clicking **Start Box** or calling `POST /admin/api/users/<id>/box/start` before enabling a Box provider still truthfully returns **HTTP 503** (`code: "tenant-box-unavailable"`; previously HTTP 500 `ENOENT`), because the container genuinely cannot launch Boxes yet.
 
-### Root cause
-The default image-mode `host` container runs hardened (`cap_drop: ALL`, `no-new-privileges:true`) with neither a `docker` CLI binary nor `/var/run/docker.sock` mounted inside.
-
-### Fixes (pick one)
+### How to enable per-user Boxes (pick one)
 1. **Recommended: Configure an external box manager service**
    Set the manager URL and optional bearer token in `.env` and restart:
    ```bash
@@ -26,14 +23,35 @@ The default image-mode `host` container runs hardened (`cap_drop: ALL`, `no-new-
    ```
    The external service implements `POST /boxes/:userId/start` (returning optional `{ endpoint, port, containerName, networkName }`) and `POST /boxes/:userId/stop` (accepting `removeNetwork`).
 2. **Source / host-native mode**: Run the Host process directly on a host machine that has the Docker CLI and daemon access.
-3. **Custom Docker socket mount (trusted private networks only)**:
-   Mount `/var/run/docker.sock` and a `docker` binary into `host` via a Compose override with matching GID permissions. Remember that `docker.sock` grants host-root equivalence.
+3. **Let the containerized Host manage Docker directly (security trade-off: `docker.sock` grants host-root equivalence)**:
+   - Build a Host image with the Docker CLI included (`WITH_DOCKER_CLI=1`):
+     ```bash
+     python3 host/release/build-docker.py --with-docker-cli --image rokbot-host:box-manager
+     # Or directly: docker build --build-arg WITH_DOCKER_CLI=1 -f host/release/Dockerfile.host ...
+     ```
+   - Point `.env` to the new image and set `ROKBOT_DOCKER_GID` to your host socket GID (`stat -c '%g' /var/run/docker.sock` on Linux):
+     ```env
+     ROKBOT_HOST_IMAGE=rokbot-host:box-manager
+     ROKBOT_DOCKER_GID=999
+     ```
+   - Uncomment `group_add` and `- /var/run/docker.sock:/var/run/docker.sock` under `services.host` in `host/release/docker-compose.images.yml`:
+     ```yaml
+     services:
+       host:
+         group_add:
+           - "${ROKBOT_DOCKER_GID:-999}"
+         volumes:
+           - host-data:/data
+           - /var/run/docker.sock:/var/run/docker.sock
+     ```
+   - Recreate the stack: `docker compose --env-file .env -f docker-compose.images.yml up -d` (or `rokbot up`).
+   - **Security warning**: Mounting `/var/run/docker.sock` gives the Host container full control over the host Docker daemon (equivalent to root on the host). Evaluate the risk first and prefer `ROKBOT_BOX_MANAGER_URL` for internet-facing deployments.
 
 ### Sub-error quick reference (`box/start` 503 top-level `code: "tenant-box-unavailable"`; inspect `boxRuntime.reasonCode`)
-- `docker-cli-missing` (`spawn docker ENOENT`): the `docker` CLI binary is not installed in the container. Configure `ROKBOT_BOX_MANAGER_URL`, run Host directly on the host machine, or mount the `docker` binary.
-- `docker-socket-permission` (`permission denied`): container user lacks permission on `/var/run/docker.sock`. Fix group permissions or switch to `ROKBOT_BOX_MANAGER_URL`.
-- `docker-daemon-unreachable` (`Cannot connect to the Docker daemon`): Docker daemon is stopped or `/var/run/docker.sock` is not mounted.
-- `box-image-missing` (`找不到 Box 镜像`): `ROKBOT_BOX_IMAGE` is missing on the Docker host. Verify with `docker image inspect <image>`.
+- `docker-cli-missing` (`spawn docker ENOENT`, `expectedInContainer: true`): expected default when running the hardened Host container without `WITH_DOCKER_CLI=1`. Configure `ROKBOT_BOX_MANAGER_URL`, run Host directly on the host machine, or follow option 3 above.
+- `docker-socket-permission` (`permission denied`, `expectedInContainer: false`): container user lacks permission on `/var/run/docker.sock`. Check `ROKBOT_DOCKER_GID` / `group_add`, or switch to `ROKBOT_BOX_MANAGER_URL`.
+- `docker-daemon-unreachable` (`Cannot connect to the Docker daemon`, `expectedInContainer: false`): Docker daemon is stopped or `/var/run/docker.sock` is not mounted.
+- `box-image-missing` (`找不到 Box 镜像`, `expectedInContainer: false`): `ROKBOT_BOX_IMAGE` is missing on the Docker host. Verify with `docker image inspect <image>`.
 
 ---
 

@@ -70,7 +70,7 @@ const mentions = (selectors, id) => (selectors ?? []).some(selector => selector.
 const blockShows = (block, id) => block.only ? mentions(block.only, id) : !mentions(block.except, id);
 
 test('the registry lists the pages in order, each with a title, description, icon and tabs', async () => {
-  assert.deepEqual(pages.map(page => page.id), ['overview', 'models', 'usage', 'clients', 'devices', 'bots', 'account', 'system']);
+  assert.deepEqual(pages.map(page => page.id), ['overview', 'models', 'usage', 'clients', 'devices', 'users', 'bots', 'account', 'system']);
   const icons = await read('icons.js');
   const seen = new Set();
   for (const page of pages) {
@@ -107,6 +107,11 @@ test('routes resolve to canonical #/page/tab hashes and unknown ones fall back t
   assert.equal(resolve('#/models').hash, '#/models/providers', 'a page opens its first tab');
   assert.equal(resolve('#/usage').hash, '#/usage', 'single-tab pages have a one-part hash');
   assert.equal(resolve('#/usage/report').hash, '#/usage');
+  assert.equal(resolve('#/users').hash, '#/users');
+  assert.equal(resolve('#/users').redirected, false);
+  assert.equal(resolve('#/users').page.id, 'users');
+  assert.equal('users' in legacyViews, false, 'no legacyViews mapping for users');
+  assert.equal(Object.values(legacyAnchors).some(([path]) => path.startsWith('users/')), false, 'no legacyAnchors mapping for users');
   assert.equal(resolve('#/overview').hash, '#/overview');
   assert.equal(resolve('').hash, '#/overview');
   assert.equal(resolve('#/nope').hash, '#/overview');
@@ -159,6 +164,8 @@ test('every former section is shown by at least one tab, and each tab only loads
     assert.ok(tab.blocks[0].only.includes('#model-form > .actions'), `${path} keeps the save button`);
   }
   for (const page of pages) for (const tab of page.tabs) assert.ok(viewsOf(tab).length <= 3, `${page.id}/${tab.id} loads at most 3 modules`);
+  assert.deepEqual(viewsOf(lookup('users').tab), ['users']);
+  assert.equal(viewsOf(lookup('account').tab).includes('users'), false);
   const overview = await read('overview.js');
   assert.doesNotMatch(overview, /usage\/report|mountUsageDashboard/, 'the overview no longer loads the full usage report');
   assert.match(await read('usage.js'), /mountUsageDashboard/);
@@ -210,6 +217,22 @@ test('page labels have English text and the new files stay free of emoji and the
   assert.match(usersJs, /启动 Box/);
   assert.match(usersJs, /停止 Box/);
   assert.match(usersJs, /独立 Docker 网络/);
+  assert.match(usersJs, /boxRuntime\.reasonCode === 'docker-cli-missing' && boxRuntime\.expectedInContainer === true/);
+  assert.match(usersJs, /classList\.remove\('is-warn'\)/);
+  assert.match(usersJs, /classList\.add\('is-neutral'\)/);
+  assert.match(usersJs, /classList\.add\('is-warn'\)/);
+  assert.match(usersJs, /默认部署下 Host 不直接管理 Box/);
+  assert.match(usersJs, /<details class="disclosure runtime-hint-details">/);
+  const stageCss = await read('stage.css');
+  assert.match(stageCss, /#user-box-runtime-hint\.is-warn\s*\{[^}]*--sand-text-warn-primary/);
+  assert.doesNotMatch(stageCss, /#user-box-runtime-hint\s*\{[^}]*--sand-text-warn-primary/);
+  for (const key of [
+    '默认部署下 Host 不直接管理 Box',
+    '查看如何开启每用户 Box 管理',
+    '宿主机源码模式：直接在已安装 Docker CLI 且可访问 Docker 守护进程的宿主机上运行 Host。',
+  ]) {
+    assert.ok(key in english, `English for ${key}`);
+  }
   const appJs = await read('app.js');
   assert.match(appJs, /value\?\.error\?\.error/);
   assert.match(appJs, /member-console-closed/);

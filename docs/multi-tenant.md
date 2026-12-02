@@ -120,15 +120,41 @@ Host 支持在配置文件（`tenants.json` 的 `tenantBox` 字段）及管理�
 - `GET /admin/api/users`：每个用户的 `box` 状态对象附带 `effectiveMode`、`provider` 与排队信息 `queue`。
 - 后台「用户」页顶部展示当前模式、活跃/排队统计以及运行环境可用性提示，切换模式或执行提供方会弹出二次确认并写明清理影响，确认后立即生效。
 
-### 镜像模式下 `box/start` 的真实前提
+### 镜像模式下 `box/start` 的真实前提（以及为什么默认提示是正常状态）
 
-标准镜像部署的 `host` 容器默认启用了安全加固（`cap_drop: ALL`、`no-new-privileges:true`），容器内**既没有 `docker` CLI，也没有挂载 `/var/run/docker.sock`**。因此：
+标准镜像部署的 `host` 容器默认启用了安全加固（`cap_drop: ALL`、`no-new-privileges:true`），构建镜像时默认 `WITH_DOCKER_CLI=0`（不装 `docker` CLI），Compose 中也没有挂载宿主机 `/var/run/docker.sock`。**这是预期且正常的安全默认状态**（不是部署损坏）：
 
-1. 如果未配置外部 Box 管理服务也未向 Host 暴露 Docker，在管理页点击「启动 Box」或调用 `POST /admin/api/users/<id>/box/start` 会返回明确的 **503** 提示与修法（不会返回裸 500），「用户」页顶部也会展示当前 Host 是否具备每用户 Box 编排能力。
-2. 要启用每用户按需 Box，目前有三条路径：
-   - **推荐（远程/外部管理服务）**：在 `.env` 中设置 `ROKBOT_BOX_MANAGER_URL`（以及可选的 `ROKBOT_BOX_MANAGER_TOKEN`），由宿主机侧或独立守护进程通过 HTTP 接口（`POST /boxes/:userId/start` 与 `POST /boxes/:userId/stop`）代为启停容器，无需把 Docker socket 暴露给公网网关容器。
-   - **源码/宿主机直跑模式**：直接在装有 Docker CLI 且有权限访问守护进程的宿主机上运行 Host 服务。
-   - **自定义挂载 Docker socket（需注意安全边界）**：在自定义 Compose override 中为 Host 提供 `docker` 二进制与 `/var/run/docker.sock` 挂载并调整权限；注意挂载 `docker.sock` 等价于授予宿主机 root 级容器控制权，仅建议在受信任内网中使用。
+1. 在该默认状态下：
+   - `GET /admin/api/tenant-settings` 与 `GET /admin/api/users` 的 `boxRuntime` 会返回 `reasonCode: "docker-cli-missing"` 与 `expectedInContainer: true`；
+   - 管理后台「用户」页顶部会显示**中性说明卡片**（默认折叠开启步骤），不会再作为橙色告警报错；
+   - 若用户尚未开启任何 Box 编排路径却点击「启动 Box」或调用 `POST /admin/api/users/<id>/box/start`，接口仍会如实返回 **HTTP 503**（`code: "tenant-box-unavailable"`），说明当前未启用容器内编排能力。
+2. 如需开启每用户按需 Box，有以下三条路径：
+   - **路径 A · 外部 Box 管理服务（推荐，公网/多租户生产首选）**：在 `.env` 中设置 `ROKBOT_BOX_MANAGER_URL`（以及可选 `ROKBOT_BOX_MANAGER_TOKEN`），由宿主机侧或独立守护进程通过 HTTP 接口（`POST /boxes/:userId/start` 与 `POST /boxes/:userId/stop`）代为启停容器，无需把 Docker socket 暴露给 Host 网关容器。
+   - **路径 B · 让容器内 Host 直接管理 Box（需自行评估安全代价）**：
+     1. 构建包含 Docker CLI 的 Host 镜像（默认关闭，仅传参时安装）：
+        ```bash
+        python3 host/release/build-docker.py --with-docker-cli --image rokbot-host:box-manager
+        # 若直接调用 docker build：
+        # docker build --build-arg WITH_DOCKER_CLI=1 -f host/release/Dockerfile.host ...
+        ```
+     2. 在 `.env` 中指定新镜像并填入宿主机 `/var/run/docker.sock` 的 GID（Linux 下可通过 `stat -c '%g' /var/run/docker.sock` 查看，macOS 为 `stat -f '%g' /var/run/docker.sock`）：
+        ```env
+        ROKBOT_HOST_IMAGE=rokbot-host:box-manager
+        ROKBOT_DOCKER_GID=999
+        ```
+     3. 在 `host/release/docker-compose.images.yml` 的 `services.host` 下取消注释 `group_add` 与 `/var/run/docker.sock` 挂载：
+        ```yaml
+        services:
+          host:
+            group_add:
+              - "${ROKBOT_DOCKER_GID:-999}"
+            volumes:
+              - host-data:/data
+              - /var/run/docker.sock:/var/run/docker.sock
+        ```
+     4. 重建并启动容器：`docker compose --env-file .env -f docker-compose.images.yml up -d`（或 `rokbot up`）。
+     > **安全代价提示**：挂载 `/var/run/docker.sock` 等价于把宿主机 Docker 守护进程（实际上接近宿主机 root）的控制权交给 Host 容器；若 Host 暴露在公网或存在未受信任访问，请优先使用路径 A（`ROKBOT_BOX_MANAGER_URL`）。
+   - **路径 C · 源码/宿主机直跑模式**：直接在装有 Docker CLI 且有权限访问守护进程的宿主机上运行 Host 服务。
 
 ## 已知局限（阶段一）
 

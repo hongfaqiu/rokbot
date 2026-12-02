@@ -1,7 +1,7 @@
 // Role-based UI locks for inherited Host configuration and admin-only panels/tabs.
 // Pure ES module with no top-level DOM side effects so tests can import it directly.
 
-export const ADMIN_ONLY_PAGES = new Set(['clients']);
+export const ADMIN_ONLY_PAGES = new Set(['clients', 'users']);
 
 export const ADMIN_ONLY_TABS = new Set([
   'devices/network',
@@ -33,6 +33,7 @@ export const INHERITED_READONLY_PANELS = new Set([
   // Diagnostics and the redacted config backup arrived with #77: Host-wide, so members never see them.
   'diagnostics',
   'backup',
+  'users',
 ]);
 
 // Mixed panels that combine user-owned sections with Host-wide inherited sections.
@@ -62,7 +63,6 @@ export const PER_USER_OR_SYSTEM_PANELS = new Set([
   'devices',
   'general',
   'system',
-  'users',
 ]);
 
 export const READONLY_CONTROL_SELECTOR = 'button, input, textarea, select, sand-select';

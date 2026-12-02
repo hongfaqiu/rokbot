@@ -1170,6 +1170,7 @@
     let observedInput = null;
     let observedForm = null;
     let composerFocused = false;
+    let focusOutTimer = 0;
     let suppressUntilRefocus = false;
     let composing = false;
     let settingsUi = null;
@@ -1852,6 +1853,7 @@
 
     const onInputFocus = ev => {
       if (suppressUntilRefocus && ev?.isTrusted === false) return;
+      clearTimeout(focusOutTimer);
       suppressUntilRefocus = false;
       composerFocused = true;
       triggerIfFocused();
@@ -1866,12 +1868,17 @@
     const onInputBlur = ev => {
       const nextTarget = ev?.relatedTarget;
       if (nextTarget && bar && bar.contains(nextTarget)) return;
-      composerFocused = false;
-      suppressUntilRefocus = false;
-      clearTimeout(debounceTimer);
-      completion.clear();
-      hideGhost();
-      renderBar();
+      clearTimeout(focusOutTimer);
+      focusOutTimer = setTimeout(() => {
+        const form = doc.querySelector('.sand-prompt-form');
+        if (form?.contains(doc.activeElement) || bar?.contains(doc.activeElement)) return;
+        composerFocused = false;
+        suppressUntilRefocus = false;
+        clearTimeout(debounceTimer);
+        completion.clear();
+        hideGhost();
+        renderBar();
+      }, 180);
     };
     const onInputChange = ev => {
       if (ev?.type === 'input' && typeof ev.isComposing === 'boolean') composing = ev.isComposing;
@@ -1939,6 +1946,7 @@
 
     return () => {
       clearTimeout(debounceTimer);
+      clearTimeout(focusOutTimer);
       clearTimeout(leavingTimer);
       clearTimeout(barLeavingTimer);
       clearTimeout(prefetchTimer);
