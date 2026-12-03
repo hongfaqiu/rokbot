@@ -35,9 +35,13 @@ test('the proxy block covers Node fetch and the host gateway alias', async () =>
   for (const file of ['compose.yaml', 'compose.host.yaml']) {
     const source = await readFile(join(releaseDir, file), 'utf8');
     const block = source.slice(source.indexOf('x-proxy-environment'), source.indexOf('services:'));
-    for (const key of PROXY_KEYS) {
+    for (const key of PROXY_KEYS.filter(key => key !== 'NODE_USE_ENV_PROXY')) {
       assert.match(block, new RegExp(`${key}:\\s*\\$\\{`), `${file} proxy block must forward ${key}`);
     }
+    // Node fetch needs the flag, but only when there is a proxy to use: no proxy keeps a direct fetch direct.
+    // The Host's own calls are HTTPS; follow that variable so an http-only proxy cannot switch the flag on.
+    assert.match(block, /NODE_USE_ENV_PROXY:\s*\$\{NODE_USE_ENV_PROXY:-\$\{HTTPS_PROXY:\+1\}\}/,
+      `${file} must switch NODE_USE_ENV_PROXY on only when a proxy is given`);
     // host.docker.internal is the only name that reaches a proxy listening on the operator's desktop.
     assert.match(source, /host\.docker\.internal:host-gateway/, `${file} must map host.docker.internal`);
   }
@@ -52,5 +56,10 @@ test('compose renders the proxy it is given', { skip: !hasDockerCompose() && 'do
     assert.equal(result.status, 0, result.stderr);
     assert.match(result.stdout, /HTTPS_PROXY: http:\/\/host\.docker\.internal:7897/);
     assert.match(result.stdout, /NODE_USE_ENV_PROXY: "1"/);
+    const plain = spawnSync('docker', ['compose', '-f', join(releaseDir, file), 'config'],
+      { encoding: 'utf8', timeout: 60_000, env: { ...process.env, PATH: process.env.PATH,
+        HTTP_PROXY: '', HTTPS_PROXY: '', http_proxy: '', https_proxy: '', NODE_USE_ENV_PROXY: '' } });
+    assert.equal(plain.status, 0, plain.stderr);
+    assert.match(plain.stdout, /NODE_USE_ENV_PROXY: ""/, 'no proxy must not switch the flag on');
   }
 });

@@ -8,8 +8,9 @@ x-proxy-environment: &proxy-environment
   http_proxy: ${http_proxy:-${HTTP_PROXY:-}}
   https_proxy: ${https_proxy:-${HTTPS_PROXY:-}}
   no_proxy: ${no_proxy:-${NO_PROXY:-}}
-  # Node's fetch only honours the proxy variables above when this is set; see deploy/host-entrypoint.
-  NODE_USE_ENV_PROXY: ${NODE_USE_ENV_PROXY:-1}
+  # Node's fetch ignores the proxy variables above unless this is set, and it is only meaningful
+  # when a proxy was actually given: without one, leave it empty so a direct fetch stays direct.
+  NODE_USE_ENV_PROXY: ${NODE_USE_ENV_PROXY:-${HTTPS_PROXY:+1}}
 
 services:
   host:
