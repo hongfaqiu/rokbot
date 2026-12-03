@@ -18,6 +18,7 @@ import './desktop/group-create.js';
 import './desktop/settings-nav.js';
 import './desktop/bot-profile.js';
 import './desktop/brand-text.js';
+import './desktop/list-groups.js';
 import { installComposerSuggestions } from './suggestions.js';
 import { installAnchorFallback } from './anchor-fallback.js';
 import { rokText } from './desktop/i18n.mjs';
