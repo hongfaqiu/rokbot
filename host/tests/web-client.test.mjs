@@ -575,7 +575,10 @@ test('Host routes: sign-in, cookie API, sign-out, VNC bridge and admin upload', 
 
   // The computer view: the noVNC page gains the bridge, served with the page's ticket, on the web listener only.
   const ticket = host.tickets.issue(deviceId, 'desktop');
-  assert.equal((await call(`/vnc/desktop/vnc.html?ticket=${ticket}`)).status, 401);
+  // The main listener never injects the bridge, so the same web ticket there is answered as an app one.
+  assert.equal((await call(`/vnc/desktop/vnc.html?ticket=${ticket}`)).status, 200);
+  assert.doesNotMatch(await (await call(`/vnc/desktop/vnc.html?ticket=${ticket}`)).text(), /__rokbot-vnc/);
+  assert.equal((await call('/vnc/desktop/vnc.html?ticket=forged')).status, 401, 'an unknown ticket is refused');
   const vnc = await web(`/vnc/desktop/vnc.html?ticket=${ticket}`);
   assert.match(await vnc.text(), /<head><script src="\/vnc\/desktop\/__rokbot-vnc-bridge\.js"><\/script>/);
   const vncCookie = vnc.headers.get('set-cookie').split(';')[0];
@@ -584,7 +587,9 @@ test('Host routes: sign-in, cookie API, sign-out, VNC bridge and admin upload', 
   assert.match(await bridge.text(), new RegExp(`^window\\.__rokbotAppOrigin = "${webOrigin.replace(/\./g, '\\.')}";`));
   assert.equal((await web('/vnc/desktop/__rokbot-vnc-bridge.js')).status, 401);
   const desktopTicket = host.tickets.issue(desktop.deviceId, 'desktop');
-  assert.equal((await web(`/vnc/desktop/vnc.html?ticket=${desktopTicket}`)).status, 401);
+  // #175: the reconnect path (#158) now knows which window a fresh ticket is for, so a signed-in web page
+  // whose ticket the Host lost loads instead of 401ing forever; apps still need their own ticket.
+  assert.equal((await web(`/vnc/desktop/vnc.html?ticket=${desktopTicket}`)).status, 200);
   assert.doesNotMatch(await (await call(`/vnc/desktop/vnc.html?ticket=${desktopTicket}`)).text(), /__rokbot-vnc/,
     'apps keep the unmodified noVNC page');
 

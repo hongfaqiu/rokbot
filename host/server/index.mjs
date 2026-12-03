@@ -77,7 +77,7 @@ import {
 import { DeviceConnections, proxyHttp, proxyWebSocket } from "./proxy.mjs";
 import { proxyLocalExec } from "./local-exec-proxy.mjs";
 import { handleUpdateProxy, normalizeSelfOrigins } from "./update-proxy.mjs";
-import { VncTickets, vncPath, normalizeVncUpgradeUrl, vncUpgradeRejectionLog, NATIVE_APP_VNC_PLATFORMS, windowToken } from "./vnc.mjs";
+import { VncTickets, vncPath, normalizeVncUpgradeUrl, vncUpgradeRejectionLog, NATIVE_APP_VNC_PLATFORMS, BRIDGE_VNC_RETRY, VNC_RETRY_HEADER, VNC_RETRY_ASK, VNC_RETRY_QUERY, windowToken } from "./vnc.mjs";
 import { selectionTokenFor, socketPath, withDisplayQuery } from "../runtime/box-desktop-display.mjs";
 import { WebClient, rawBody } from "./web-client.mjs";
 import { createWebRoutes, webMoved } from "./web-routes.mjs";
@@ -202,6 +202,16 @@ function configuredTarget(request, configured) {
   } catch {
     return configured;
   }
+}
+/**
+ * A ticket that names a window always marks the target with it: proxies reuse one `URL`, so the window
+ * cannot ride on the object, and a Host-restarted fresh ticket (#158) has already lost its display.
+ */
+function configuredWindow(target, slot, window) {
+  if (!window) return target;
+  const marked = new URL(target.href);
+  marked.searchParams.set('token', String(window));
+  return marked;
 }
 function isDirectLoopback(request) {
   if (
@@ -347,22 +357,26 @@ export async function createSelfHostServer(options = {}) {
   const upstreamPath = (access, request) => request.headers.upgrade?.toLowerCase() === 'websocket'
     ? withDisplayQuery(socketPath(access.path), access.displayQuery ?? '')
     : access.path;
-  const viewerTargetFor = async (request, slot) => {
+  const viewerTargetFor = async (request, slot, window = null) => {
     const configured = configuredTarget(request, targets[slot]);
     // Serving noVNC's page is how the Host checks a resolved display; asking again would recurse.
-    if (desktopPage(request, request.url?.split('?')[0] ?? '', slot)) return configured;
+    if (desktopPage(request, request.url?.split('?')[0] ?? '', slot)) return configuredWindow(configured, slot, window);
     try {
-      const resolved = await executionNode.viewerTarget(slot);
+      // A socket names the window its page was opened on; the Host checks that window before it
+      // forwards to another display (issue #175: the box's fork token can be missing).
+      const resolved = window
+        ? await executionNode.viewerTargetForWindow(slot, window)
+        : await executionNode.viewerTarget(slot);
       if (!resolved) return configured;
       // The origin is validated on its own; the display selection is carried as a query beside it.
       const target = endpoint(resolved.target);
       const query = String(resolved.query ?? '').replace(/^\?/, '');
-      if (!query) return target;
+      if (!query) return configuredWindow(target, slot, window);
       target.search = `?${query}`;
       return target;
     } catch (error) {
       console.warn(`[vnc] ${slot} viewer target could not be resolved: ${error?.message ?? error}`);
-      return configured;
+      return configuredWindow(configured, slot, window);
     }
   };
   const auth = await new Auth(dataDir, options.authOptions).load();
@@ -674,7 +688,13 @@ export async function createSelfHostServer(options = {}) {
       request.headers.upgrade?.toLowerCase() === "websocket",
     );
     check(route, 404, "桌面资源不存在");
-    let found, ticket, ticketDisplay = null, nativeAppTicket = false;
+    let found, ticket, ticketDisplay = null, nativeAppTicket = false, ticketValue = null;
+    // A socket the Host's own noVNC bridge sends after it answered a page whose ticket is gone (issue
+    // #175): the Host minted the retry, it names the window the page shows, and the signed-in web cookie
+    // still decides who is viewing. It only fills in a socket whose own ticket is not in force.
+    const retryHeader = request.headers[VNC_RETRY_HEADER];
+    const bridgeMember = web && request.headers.upgrade?.toLowerCase() === "websocket" && BRIDGE_VNC_RETRY.test(retryHeader ?? "");
+    const findBridgeRetry = () => (bridgeMember ? tickets.takeRetry(retryHeader, route.slot) : null);
     if (!web && request.headers.authorization !== undefined) {
       found = device(request, false);
       ticket = tickets.issue(found.id, route.slot);
@@ -683,19 +703,33 @@ export async function createSelfHostServer(options = {}) {
         url.searchParams.get("ticket") ??
         cookie(request, `rokbot_vnc_${route.slot}`);
       let value = tickets.validate(ticket, route.slot);
-      if (!value && web) {
+      // The bridge's retry stands in for a ticket the Host no longer has, but only once the page's own
+      // ticket is gone; a ticket in force is served exactly as before.
+      let bridgeRetry = null;
+      if (!value && web && bridgeMember) bridgeRetry = findBridgeRetry();
+      if (!value && web && !bridgeRetry) {
         // The signed-in browser reconnecting with a ticket that is gone (the Host restarted, or it lay
         // unused past its lifetime) gets a new one instead of a 401 on every retry: its cookie already
         // proves who it is. The window it asked for is the one its page was opened on.
         const signedIn = webClient.browserDevice(request);
         if (signedIn) {
-          ticket = tickets.issue(signedIn.device.id, route.slot, windowToken(url.searchParams.get('token')));
+          ticket = tickets.issue(signedIn.device.id, route.slot, windowToken(url.searchParams.get("token")));
           value = tickets.validate(ticket, route.slot);
         }
       }
-      check(value && (auth.device(value.deviceId)?.platform === "web") === web, 401, "桌面访问票据已失效，请重新打开电脑预览");
-      found = { id: value.deviceId };
-      ticketDisplay = value.display ?? null;
+      if (found) {
+        // Nothing more to do: the bridge's retry already named the viewer.
+      } else if (bridgeRetry) {
+        const signedIn = webClient.browserDevice(request);
+        check(signedIn, 401, "桌面访问票据已失效，请重新打开电脑预览");
+        found = { id: signedIn.device.id };
+        ticketDisplay = bridgeRetry.display ?? windowToken(url.searchParams.get("token"));
+      } else {
+        check(value, 401, "桌面访问票据已失效，请重新打开电脑预览");
+        found = { id: value.deviceId };
+        ticketDisplay = value.display ?? null;
+        ticketValue = value;
+      }
       // The official apps' embedded viewers (iOS, and the Android "Bot computer" screen with its
       // take-over button) load noVNC as inline HTML, so their socket carries `Origin: null`. Accept that
       // only for a native app's ticket passed in the socket URL itself.
@@ -717,7 +751,10 @@ export async function createSelfHostServer(options = {}) {
     if (activeRevision !== executionRevision) {
       executionRevision = activeRevision; connections.close();
     }
-    let upstream = (await viewerTargetFor(request, route.slot));
+    // The window this ticket was issued for is checked before any other display is forwarded to (issue
+    // #175: the box writes a fork window's token after its websockify starts, so the one it named may
+    // not be answerable yet).
+    let upstream = (await viewerTargetFor(request, route.slot, ticketDisplay));
     // The display selection is the Host's decision, so the request cannot pick another display itself.
     for (const name of ['token', 'password'])
       url.searchParams.delete(name);
@@ -725,10 +762,21 @@ export async function createSelfHostServer(options = {}) {
     // fork window, and a resolved or discovered display (the newest one, #92) need not be the bot's. The
     // Host's own resolution only fills in a ticket that names no window. The shared noVNC (6081) refuses
     // a socket without a token ("Token not present").
+    // A ticket whose window is not answerable yet (#175) has no resolved display to attach to: the socket
+    // is not forwarded, so the page reconnects with a ticket the Host knows.
+    if (upstream?.state?.source === 'pending') {
+      return { refused: upstream.state.reason, ticketCookie: `rokbot_vnc_${route.slot}=${ticket}; Path=/vnc/${route.slot}/; HttpOnly; SameSite=Strict; Max-Age=${Math.floor(tickets.ttlMs / 1000)}${origin.startsWith("https:") ? "; Secure" : ""}` };
+    }
     const ticketToken = ticketDisplay && selectionTokenFor(upstream.href, Number(ticketDisplay));
     if (ticketToken) {
       upstream = new URL(upstream.href);
       upstream.search = `?token=${ticketToken}`;
+    }
+    if (upstream?.state?.source === 'pending') {
+      // The box has not answered the window this viewer is attached to yet. Nothing is forwarded, so the
+      // Host does not send the socket to a display the box would answer "Token 'N' not found" for; the
+      // open socket is closed and noVNC reconnects in a few seconds, now with a ticket the Host knows.
+      return { refused: upstream.state.reason, ticketCookie: `rokbot_vnc_${route.slot}=${ticket}; Path=/vnc/${route.slot}/; HttpOnly; SameSite=Strict; Max-Age=${Math.floor(tickets.ttlMs / 1000)}${origin.startsWith("https:") ? "; Secure" : ""}` };
     }
     return {
       target: upstream,
@@ -2609,7 +2657,29 @@ export async function createSelfHostServer(options = {}) {
         const url = new URL(request.url, origin);
         check(federation.role() === 'primary', 403, 'Connect to the primary Host');
         if (url.pathname === '/local/voice/realtime') return voice.upgrade(request, socket, head);
-        const access = await vncAccess(request, url, request.url.split("?")[0], origin, web);
+        // The Host's own noVNC bridge (web viewer) puts the retry it was handed in the socket's query;
+        // the Host moves it to a header before anything else looks at the request (issue #175).
+        let bridgeAsk = false;
+        if (web && url.searchParams.get(VNC_RETRY_QUERY) === '1') {
+          url.searchParams.delete(VNC_RETRY_QUERY);
+          request.url = `${url.pathname}${url.search}`;
+          request.headers[VNC_RETRY_HEADER] = VNC_RETRY_ASK;
+          // A page whose ticket is still in force is served normally; only a page whose ticket the Host
+          // has forgotten is answered here (the bridge then reconnects with the retry it was given).
+          bridgeAsk = Boolean(webClient.browserDevice(request)) && !tickets.validate(
+            url.searchParams.get('ticket') ?? cookie(request, `rokbot_vnc_${vncPath(url.pathname, true)?.slot}`), vncPath(url.pathname, true)?.slot);
+          if (!bridgeAsk) delete request.headers[VNC_RETRY_HEADER];
+        }
+        const access = await vncAccess(request, url, url.pathname, origin, web);
+        if (bridgeAsk) {
+          // The bridge asked for a retry for its page: the same Host GET served the page, so this says
+          // what that page's next socket carries, and closing this one makes noVNC reconnect with it.
+          // The retry names the window the page shows, never a device.
+          const slot = vncPath(url.pathname, true)?.slot;
+          const retry = tickets.issueRetry(slot, windowToken(url.searchParams.get('token')));
+          socket.end(`HTTP/1.1 204 No Content\r\nretry: ${retry}\r\nConnection: close\r\nContent-Length: 0\r\n\r\n`);
+          return;
+        }
         connections.track(access.deviceId, socket);
         // The shared websockify upgrades only its own page's Origin; the same display meets it here.
         proxyWebSocket(request, socket, head, { ...access, path: upstreamPath(access, request), origin: viewerOrigin(access, request) });
