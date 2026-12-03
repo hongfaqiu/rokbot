@@ -30,7 +30,11 @@
       if (!target) return false;
       if (target === document.documentElement && m.type === 'attributes' && m.attributeName === 'class') return true;
       return typeof target.closest === 'function'
-        && Boolean(target.closest('.rokbot-settings-nav-host') || target.closest('[data-rokbot-settings-pane]'));
+        && Boolean(target.closest('.rokbot-settings-nav-host')
+          || target.closest('[data-rokbot-settings-pane]')
+          || target.closest('[data-rokbot-about-settings]')
+          || target.closest('[data-rokbot-about-page]')
+          || target.closest('[data-rokbot-about-nav]'));
     };
     let observer = null;
     const runSync = () => {

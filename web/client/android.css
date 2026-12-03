@@ -2347,6 +2347,13 @@ html.rokbot-phone .rokbot-settings-footer__version {
   line-height: 18px;
   color: var(--rokbot-label-2);
 }
+html.rokbot-phone .rokbot-settings-footer__link {
+  font-size: 12px;
+  line-height: 18px;
+  color: var(--rokbot-label-2);
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
 html.rokbot-phone .rokbot-settings-subpage-bar {
   flex: none;
   height: calc(56px + env(safe-area-inset-top, 0px));

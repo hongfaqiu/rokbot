@@ -868,10 +868,11 @@ test('settings nav, the 输入建议 page and Bot details are shared by the Web 
   assert.match(profileLoader, /rokbot-local:status/);
 
   const patch = readFileSync(path.join(REPO, 'web/patchers/patch.mjs'), 'utf8');
-  for (const asset of ['settings-nav.cjs', 'bot-profile.cjs']) assert.match(patch, new RegExp(`sharedAssets = \\[[^\\]]*'${asset.replace('.', '\\.')}'`), asset);
+  for (const asset of ['settings-nav.cjs', 'about-settings.cjs', 'bot-profile.cjs']) assert.match(patch, new RegExp(`sharedAssets = \\[[^\\]]*'${asset.replace('.', '\\.')}'`), asset);
   const bridge = readFileSync(path.join(REPO, 'web/client/bridge.js'), 'utf8');
-  for (const asset of ['settings-nav.js', 'bot-profile.js']) assert.ok(bridge.includes(`import './desktop/${asset}';`), asset);
+  for (const asset of ['settings-nav.js', 'about-settings.js', 'bot-profile.js']) assert.ok(bridge.includes(`import './desktop/${asset}';`), asset);
   assert.match(bridge, /RokBotSettingsNav\?\.installSettingsNav\?\./);
+  assert.match(bridge, /RokBotAboutSettings\?\.installAboutSettings\?\./);
   assert.match(bridge, /RokBotBotProfile\?\.installBotProfile\?\./);
   assert.match(bridge, /modelBridge\.getUsage/, 'the Web client hands the usage bridge to the Bot page');
   assert.match(bridge, /modelBridge\.getModelConfig/, 'the Web client hands the model bridge to the Bot page');

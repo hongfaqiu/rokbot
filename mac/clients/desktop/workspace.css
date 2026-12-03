@@ -641,3 +641,90 @@ html.rokbot-phone .rokbot-suggestions__dismiss {
   height: 24px;
   border-radius: 12px;
 }
+
+/* ---- About & Disclaimer settings section / standalone page -------------------------------- */
+.sand-settings-panel.rokbot-about-page-open {
+  display: flex !important;
+  flex-direction: column !important;
+  min-height: 0 !important;
+  height: 100% !important;
+  overflow: hidden !important;
+}
+.sand-settings-panel.rokbot-about-page-open > :not(.rokbot-about-page):not(:first-child) {
+  display: none !important;
+}
+.rokbot-about-page {
+  display: flex !important;
+  flex-direction: column !important;
+  flex: 1 1 auto !important;
+  min-height: 0 !important;
+  height: 100% !important;
+  overflow: hidden !important;
+}
+.rokbot-about-page__header {
+  flex: none !important;
+}
+.rokbot-about-page__body {
+  display: block !important;
+  flex: 1 1 auto !important;
+  min-height: 0 !important;
+  overflow-x: hidden !important;
+  overflow-y: auto !important;
+  overscroll-behavior: contain;
+  -webkit-overflow-scrolling: touch;
+}
+.rokbot-about-page__body:focus-visible {
+  outline: none;
+}
+.rokbot-about-settings {
+  display: grid;
+  align-content: start;
+  gap: 20px;
+  margin-top: 20px;
+}
+.rokbot-about-page .rokbot-about-settings {
+  margin-top: 0;
+}
+.rokbot-about-summary {
+  align-items: flex-start;
+}
+.rokbot-about-link {
+  text-decoration: none;
+  color: inherit;
+  cursor: pointer;
+  transition: background-color 140ms ease;
+}
+.rokbot-about-link:hover {
+  background: color-mix(in srgb, currentColor 5%, transparent);
+}
+.rokbot-about-link__meta {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex: none;
+  max-width: 52%;
+  font-size: 12px;
+  color: var(--rokbot-label-2, rgba(140, 140, 150, 0.9));
+}
+.rokbot-about-link__value {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.rokbot-about-link__icon {
+  display: inline-flex;
+  align-items: center;
+  opacity: 0.7;
+  flex: none;
+}
+.rokbot-about-disclaimer {
+  padding: 12px 14px;
+  display: grid;
+  gap: 8px;
+}
+.rokbot-about-disclaimer__p {
+  margin: 0;
+  font-size: 12.5px;
+  line-height: 1.58;
+  opacity: 0.78;
+}

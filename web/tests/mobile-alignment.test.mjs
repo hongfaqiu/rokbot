@@ -208,6 +208,7 @@ test('buildSettingsHubSections produces Android InsetGroup hierarchy with Sign O
   assert.equal(en[1].rows[0].title, 'Connect apps');
   assert.ok(en[2].rows.some(r => r.id === 'avatar-style' && r.title === 'Bot Icon Style'));
   assert.ok(en[2].rows.some(r => r.id === 'input-suggestions' && r.title === 'Input Suggestions'));
+  assert.ok(en[2].rows.some(r => r.id === 'about' && r.title === 'About & Disclaimer'));
   assert.equal(en[5].rows[0].title, 'Sign Out');
   assert.equal(en[5].rows[0].danger, true);
 
@@ -219,6 +220,7 @@ test('buildSettingsHubSections produces Android InsetGroup hierarchy with Sign O
     languageLabel: '简体中文',
   });
   assert.equal(zh[0].rows[0].title, '林');
+  assert.ok(zh[2].rows.some(r => r.id === 'about' && r.title === '关于与免责声明'));
   assert.equal(zh[5].rows[0].title, '退出登录');
 });
 
@@ -258,6 +260,7 @@ test('layout.js and web-shell.js enforce Android Bot details, viewport tracking,
     readFile(path.join(REPO, 'web/client/compat.js'), 'utf8'),
   ]);
 
+  assert.match(layoutSrc, /rokbot-settings-footer__link[\s\S]*?https:\/\/github\.com\/hongfaqiu\/rokbot/);
   assert.doesNotMatch(layoutSrc, /rokbot-bot-profile__share/, 'Share button removed from Bot Details topbar');
   const card1End = layoutSrc.indexOf('data-profile-action="computer"');
   const instrIdx = layoutSrc.indexOf('data-profile-action="instructions"');

@@ -1893,6 +1893,16 @@ public class RokBotBootstrap {
                 || matchesLabelOrCommaPrefix(s, "检查更新", false) || matchesLabelOrCommaPrefix(s, "Software Update", true);
     }
 
+    static boolean matchesAboutLabel(String s) {
+        return matchesLabelOrCommaPrefix(s, "关于", false)
+                || matchesLabelOrCommaPrefix(s, "關於", false)
+                || matchesLabelOrCommaPrefix(s, "关于 RokBot", false)
+                || matchesLabelOrCommaPrefix(s, "关于与免责声明", false)
+                || matchesLabelOrCommaPrefix(s, "About", true)
+                || matchesLabelOrCommaPrefix(s, "About RokBot", true)
+                || matchesLabelOrCommaPrefix(s, "About & Disclaimer", true);
+    }
+
     static boolean matchesAvatarStyleLabel(String s) {
         return matchesLabelOrCommaPrefix(s, "Bot 图标样式", false) || matchesLabelOrCommaPrefix(s, "Bot Icon Style", true);
     }
@@ -2010,6 +2020,7 @@ public class RokBotBootstrap {
                     || matchesSuggestionsSettingsLabel(s)
                     || matchesDataMigrationLabel(s)
                     || matchesSoftwareUpdateLabel(s)
+                    || matchesAboutLabel(s)
                     || matchesAvatarStyleLabel(s)
                     || matchesComputersLabel(s))) {
                 return null;
@@ -2131,6 +2142,9 @@ public class RokBotBootstrap {
         }
         if (matchesSoftwareUpdateLabel(s)) {
             return (paired && isInteractiveTarget && effW >= 240f && effH >= 40f && effH <= 140f) ? UpdateActivity.class : null;
+        }
+        if (matchesAboutLabel(s)) {
+            return (paired && isInteractiveTarget && effW >= 240f && effH >= 40f && effH <= 140f) ? AboutActivity.class : null;
         }
         if (matchesAvatarStyleLabel(s)) {
             return (paired && isInteractiveTarget && effW >= 240f && effH >= 40f && effH <= 140f) ? AvatarStyleActivity.class : null;
@@ -2700,6 +2714,9 @@ public class RokBotBootstrap {
         }
         if (matchesSoftwareUpdateLabel(s)) {
             return UpdateActivity.class;
+        }
+        if (matchesAboutLabel(s)) {
+            return AboutActivity.class;
         }
         if (matchesAvatarStyleLabel(s)) {
             return AvatarStyleActivity.class;

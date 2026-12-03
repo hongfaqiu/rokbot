@@ -238,6 +238,12 @@ export function buildSettingsHubSections({
   if (hasUpdates || hasKey('updates') || hasKey('about')) {
     rokbotRows.push({ id: 'updates', icon: 'info', title: t('应用更新', 'App Updates'), target: { navKey: hasKey('updates') ? 'updates' : 'about' } });
   }
+  rokbotRows.push({
+    id: 'about',
+    icon: 'info',
+    title: t('关于与免责声明', 'About & Disclaimer'),
+    target: { navKey: hasKey('about') ? 'about' : hasKey('updates') ? 'updates' : 'about', anchor: 'rokbot-about' },
+  });
 
   const botRows = [
     { id: 'timezone', icon: 'globe', title: t('时区', 'Time zone'), target: { navKey: 'general', anchor: 'timezone' } },
@@ -1207,6 +1213,10 @@ function findOfficialSettingsTab(layout, key) {
   if (navRow) return navRow;
   if (key === 'input-suggestions') return layout.querySelector('[data-rokbot-suggestions-nav="1"]');
   const cleanKey = key.replace(/^virtual:/, '');
+  if (cleanKey === 'about') {
+    const aboutNav = layout.querySelector('[data-rokbot-about-nav="1"]');
+    if (aboutNav) return aboutNav;
+  }
   const navButtons = [...layout.querySelectorAll('.sand-settings-nav__item')];
   const byAria = navButtons.find(btn => btn.getAttribute('aria-controls') === `sand-settings-panel-${cleanKey}`);
   if (byAria) return byAria;
@@ -1219,10 +1229,17 @@ function findOfficialSettingsTab(layout, key) {
     computers: /^(电脑|bot 电脑|computers?)$/i,
     migrate: /^(迁移|数据迁移|migration|migrate)$/i,
     updates: /^(更新|应用更新|updates?|app updates?)$/i,
-    about: /^(关于|about)$/i,
+    about: /^(关于|關於|about)$/i,
   };
   const re = patterns[cleanKey];
-  if (re) return navButtons.find(btn => re.test((btn.textContent || '').trim())) ?? null;
+  if (re) {
+    const direct = navButtons.find(btn => re.test((btn.textContent || '').trim()));
+    if (direct) return direct;
+    if (cleanKey === 'about') {
+      return navButtons.find(btn => patterns.updates.test((btn.textContent || '').trim())
+        || btn.getAttribute('aria-controls') === 'sand-settings-panel-updates') ?? null;
+    }
+  }
   return null;
 }
 
@@ -1233,6 +1250,7 @@ function scrollSettingsAnchorIntoView(layout, anchor) {
   const findTarget = () => {
     if (anchor === 'avatar-style') return panel.querySelector('.rok-avatar-settings, [data-rokbot-section="avatar"]');
     if (anchor === 'connection') return panel.querySelector('.rok-conn-card, [data-rokbot-connection]');
+    if (anchor === 'rokbot-about') return panel.querySelector('[data-rokbot-about-settings="1"]');
     return panel.querySelector(`[data-setting-anchor="${anchor}"], #sand-setting-${anchor}, section:has(#sand-setting-${anchor})`);
   };
   waitForElement(findTarget, target => {
@@ -1459,6 +1477,7 @@ function syncSettingsHub() {
     <div class="rokbot-settings-footer__logo">${ROKBOT_LOGO_SVG}</div>
     <div class="rokbot-settings-footer__title">rokbot</div>
     <div class="rokbot-settings-footer__version">${appVersion}</div>
+    <a class="rokbot-settings-footer__link" href="https://github.com/hongfaqiu/rokbot" target="_blank" rel="noopener noreferrer">github.com/hongfaqiu/rokbot</a>
   `;
   hub.appendChild(footer);
 }

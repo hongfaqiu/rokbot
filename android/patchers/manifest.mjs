@@ -964,6 +964,11 @@ export function patchManifest(axmlBuffer, options = {}) {
     makeAttrBool('exported', false),
   ]);
 
+  upsertAppChild('activity', 'dev.rokbot.nativeapp.AboutActivity', [
+    makeAttrStr('name', 'dev.rokbot.nativeapp.AboutActivity'),
+    makeAttrBool('exported', false),
+  ]);
+
   upsertAppChild('activity', 'dev.rokbot.nativeapp.AvatarStyleActivity', [
     makeAttrStr('name', 'dev.rokbot.nativeapp.AvatarStyleActivity'),
     makeAttrBool('exported', false),

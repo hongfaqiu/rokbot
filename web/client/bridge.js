@@ -16,6 +16,7 @@ import { installLayoutFixes, computerStageOpen, phoneBack, showConversation } fr
 import './desktop/composer-assist.js';
 import './desktop/group-create.js';
 import './desktop/settings-nav.js';
+import './desktop/about-settings.js';
 import './desktop/bot-profile.js';
 import './desktop/brand-text.js';
 import './desktop/list-groups.js';
@@ -394,8 +395,7 @@ if (settingsNavUi && typeof MutationObserver === 'function') {
     const target = m.target;
     if (!target) return false;
     if (target === document.documentElement && m.type === 'attributes' && m.attributeName === 'class') return true;
-    return typeof target.closest === 'function'
-      && Boolean(target.closest('.rokbot-settings-nav-host') || target.closest('[data-rokbot-settings-pane]'));
+    return typeof target.closest === 'function' && Boolean(target.closest('.rokbot-settings-nav-host, [data-rokbot-settings-pane], [data-rokbot-about-settings], [data-rokbot-about-page], [data-rokbot-about-nav]'));
   };
   let navObserver = null;
   const runNavSync = () => {
@@ -413,6 +413,12 @@ if (settingsNavUi && typeof MutationObserver === 'function') {
   navObserver.observe(document.documentElement, { childList: true, subtree: true, attributes: true, attributeFilter: ['aria-current', 'data-active', 'class'] });
   runNavSync();
 }
+globalThis.RokBotAboutSettings?.installAboutSettings?.({
+  document,
+  window,
+  locale,
+  version: androidBoot.appVersion || '',
+});
 // Data for the desktop Bot details page (mac/clients/desktop/bot-profile.cjs).
 globalThis.RokBotBotProfile?.installBotProfile?.({
   document,

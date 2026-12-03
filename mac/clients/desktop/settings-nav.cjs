@@ -164,11 +164,13 @@
     [/^(通知|notifications?)$/i, 'notifications'],
     [/^(模型|模型配置|model|models|model settings?)$/i, 'model'],
     [/^(输入建议|輸入建議|input suggestions)$/i, 'input-suggestions'],
+    [/^(关于|關於|about)$/i, 'about'],
   ];
 
   function sectionKey(el) {
     if (!el) return '';
     if (el.getAttribute?.('data-rokbot-suggestions-nav') === '1') return 'input-suggestions';
+    if (el.getAttribute?.('data-rokbot-about-nav') === '1') return 'about';
     const controls = el.getAttribute?.('aria-controls') || '';
     const match = /^sand-settings-panel-(.+)$/.exec(controls);
     if (match) return match[1];
@@ -640,7 +642,7 @@
     }
 
     function syncHeaderTitle(panel) {
-      if (!panel || panel.classList?.contains('rokbot-sug-page-open')) return;
+      if (!panel || panel.classList?.contains('rokbot-sug-page-open') || panel.classList?.contains('rokbot-about-page-open')) return;
       const h2 = panelTitleEl(panel);
       if (!h2) return;
       const nav = layoutOf() && officialNavOf(layoutOf());
@@ -665,7 +667,7 @@
       if (!panel) return;
       const sections = generalSectionsOf(panel);
       if (!sections.length) return;
-      if (!activeVirtualGroup || panel.classList?.contains('rokbot-sug-page-open')) {
+      if (!activeVirtualGroup || panel.classList?.contains('rokbot-sug-page-open') || panel.classList?.contains('rokbot-about-page-open')) {
         clearSectionFilter(panel);
         return;
       }
@@ -704,7 +706,7 @@
       const panel = panelOf(layout);
       activeVirtualGroup = sectionId;
       if (generalOfficialBtn) {
-        if (!isActive(generalOfficialBtn) || panel?.classList?.contains('rokbot-sug-page-open')) {
+        if (!isActive(generalOfficialBtn) || panel?.classList?.contains('rokbot-sug-page-open') || panel?.classList?.contains('rokbot-about-page-open')) {
           click(generalOfficialBtn);
         }
       }
@@ -901,12 +903,14 @@
       const panel = layout && panelOf(layout);
       if (!nav) return;
       const sugOpen = Boolean(panel?.classList?.contains('rokbot-sug-page-open'));
+      const aboutOpen = Boolean(panel?.classList?.contains('rokbot-about-page-open'));
       const activeOfficial = navItems(nav).find(el => !el.closest('.rokbot-settings-nav-host') && isActive(el)) || null;
       const entry = activeOfficial ? rows.get(activeOfficial) : null;
 
       // Determine the active functional group (respecting virtual section filter when on the General tab).
       let activeGroup = null;
       if (sugOpen) activeGroup = 'general';
+      else if (aboutOpen) activeGroup = 'about';
       else if (activeOfficial === generalOfficialBtn && activeVirtualGroup) {
         activeGroup = VIRTUAL_SECTION_MAP.get(activeVirtualGroup)?.group ?? activeVirtualGroup;
       } else if (entry) {
@@ -919,11 +923,13 @@
       for (const cell of rows.values()) {
         const match = sugOpen
           ? cell.key === 'input-suggestions'
-          : (cell.official === activeOfficial && !(cell.official === generalOfficialBtn && activeVirtualGroup && activeVirtualGroup !== 'general'));
+          : aboutOpen
+            ? cell.key === 'about'
+            : (cell.official === activeOfficial && !(cell.official === generalOfficialBtn && activeVirtualGroup && activeVirtualGroup !== 'general'));
         setActive(cell.row, match);
       }
       for (const [vSection, vCell] of virtualRows.entries()) {
-        const match = !sugOpen && activeOfficial === generalOfficialBtn && activeVirtualGroup === vSection;
+        const match = !sugOpen && !aboutOpen && activeOfficial === generalOfficialBtn && activeVirtualGroup === vSection;
         setActive(vCell.row, match);
       }
     }
