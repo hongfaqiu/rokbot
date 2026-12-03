@@ -22,6 +22,7 @@ import { tailcatLink } from '../clients/shared/tailcat-process.mjs';
 import {
   BOX_PROVIDER_CODES,
   BoxProviderError,
+  boxErrorSummary,
   createBoxProviderForEntry,
   getBoxProviderFactory,
   listBoxProviderKinds,
@@ -1026,11 +1027,29 @@ export class BoxRegistry {
         detail = { host, execPort: port };
         if (!ok) lastError = `Unable to connect to ${host}:${port}`;
       } else {
-        const provider = await this.createProvider(id);
-        const result = await provider.status();
-        status = result?.state ?? 'unknown';
-        ok = status === 'running';
-        detail = { state: status };
+        try {
+          const provider = await this.createProvider(id);
+          const result = await provider.status();
+          status = result?.state ?? 'unknown';
+          ok = status === 'running';
+          detail = { state: status };
+        } catch (error) {
+          ok = false;
+          status = 'unavailable';
+          const now = Date.now();
+          const rawRetry = error?.detail?.retryAfterSeconds;
+          const parsedRetry = (rawRetry !== null && rawRetry !== undefined && rawRetry !== '' && typeof rawRetry !== 'boolean')
+            ? Number(rawRetry)
+            : NaN;
+          const retryAfterSeconds = Number.isFinite(parsedRetry) && parsedRetry > 0 ? parsedRetry : null;
+          const retryAt = retryAfterSeconds !== null ? new Date(now + retryAfterSeconds * 1000).toISOString() : null;
+          lastError = redactBoxSecrets(boxErrorSummary(error, { now }), secrets);
+          detail = {
+            code: error?.code ?? null,
+            retryAfterSeconds,
+            retryAt,
+          };
+        }
       }
     } catch (error) {
       ok = false;

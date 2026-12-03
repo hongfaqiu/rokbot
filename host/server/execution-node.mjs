@@ -212,11 +212,19 @@ export class ExecutionNode {
         [BOX_PROVIDER_CODES.UNAUTHORIZED]: 401,
         [BOX_PROVIDER_CODES.MACHINE_NOT_FOUND]: 404,
         [BOX_PROVIDER_CODES.MACHINE_BUSY]: 409,
+        [BOX_PROVIDER_CODES.MACHINE_COOLDOWN]: 409,
         [BOX_PROVIDER_CODES.TIMEOUT]: 504,
         [BOX_PROVIDER_CODES.UNSUPPORTED]: 400,
       };
       const status = statusByCode[error?.code] ?? 502;
-      throw new HttpError(status, redact(error?.message ?? 'Instabox onboarding failed', [apiKey]));
+      const httpError = new HttpError(status, redact(error?.message ?? 'Instabox onboarding failed', [apiKey]));
+      if (error?.detail) {
+        httpError.detail = {
+          code: error.detail.code ?? null,
+          retryAfterSeconds: error.detail.retryAfterSeconds ?? null,
+        };
+      }
+      throw httpError;
     }
   }
   vnc(slot, path, { boxId = null, botId = null } = {}) {
