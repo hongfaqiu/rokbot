@@ -259,3 +259,141 @@ test('inspectBot throwing preserves original value and sets resolve-failed boxSt
     reason: 'resolve-failed',
   });
 });
+
+test('desktopUrlForBot throwing warns, preserves original value, and sets resolve-failed boxState', () => {
+  const originalWarn = globalThis.console.warn;
+  const warnings = [];
+  globalThis.console.warn = (...args) => {
+    warnings.push(args.map((arg) => String(arg)).join(' '));
+  };
+
+  try {
+    const boxRouter = {
+      inspectBot() {
+        return {
+          mode: 'box',
+          available: true,
+          box: { id: 'box-remote-1', name: 'Remote Box 1', status: 'running', enabled: true },
+          connection: { host: '127.0.0.1', executionUrl: 'http://127.0.0.1:4201' },
+        };
+      },
+      desktopUrlForBot() {
+        throw new TypeError('invalid desktop endpoint');
+      },
+    };
+
+    const out = rewriteBoxDesktopForReply(
+      {
+        agentId: 'bot-1',
+        state: 'running',
+        vncUrl: 'http://global-box:6081/vnc.html',
+        forkVncUrl: 'http://global-box:6082/vnc.html',
+      },
+      null,
+      boxRouter,
+    );
+
+    assert.equal(out.agentId, 'bot-1');
+    assert.equal(out.state, 'running');
+    assert.equal(out.vncUrl, 'http://global-box:6081/vnc.html');
+    assert.equal(out.forkVncUrl, 'http://global-box:6082/vnc.html');
+    assert.deepEqual(out.boxState, {
+      resolved: false,
+      reason: 'resolve-failed',
+    });
+    assert.ok(warnings.length >= 1);
+    assert.equal(
+      warnings[0],
+      '[vnc] box desktop rewrite failed for bot-1: TypeError: invalid desktop endpoint',
+    );
+  } finally {
+    globalThis.console.warn = originalWarn;
+  }
+});
+
+test('desktopUrlForBot returning null warns with connection diagnostics, preserves vncUrl, and marks desktop-unresolved', () => {
+  const originalWarn = globalThis.console.warn;
+  const warnings = [];
+  globalThis.console.warn = (...args) => {
+    warnings.push(args.map((arg) => String(arg)).join(' '));
+  };
+
+  try {
+    const boxRouterPresent = {
+      inspectBot() {
+        return {
+          mode: 'box',
+          available: true,
+          box: { id: 'box-remote-1', name: 'Remote Box 1', status: 'running', enabled: true },
+          connection: { host: '127.0.0.1', executionUrl: 'http://127.0.0.1:4201' },
+        };
+      },
+      desktopUrlForBot() {
+        return null;
+      },
+    };
+
+    const outA = rewriteBoxDesktopForReply(
+      {
+        agentId: 'bot-1',
+        state: 'running',
+        vncUrl: 'http://global-box:6081/vnc.html',
+        forkVncUrl: 'http://global-box:6082/vnc.html',
+      },
+      null,
+      boxRouterPresent,
+    );
+
+    assert.equal(outA.vncUrl, 'http://global-box:6081/vnc.html');
+    assert.equal(outA.forkVncUrl, 'http://global-box:6082/vnc.html');
+    assert.deepEqual(outA.boxState, {
+      state: 'running',
+      resolved: false,
+      boxId: 'box-remote-1',
+      boxName: 'Remote Box 1',
+      source: 'registry',
+      reason: 'desktop-unresolved',
+    });
+    assert.equal(warnings.length, 1);
+    assert.equal(
+      warnings[0],
+      '[vnc] box desktop unresolved for bot-1: mode=box available=true status=running host=127.0.0.1 executionUrl=present',
+    );
+
+    const boxRouterNullConn = {
+      inspectBot() {
+        return {
+          mode: 'box',
+          available: true,
+          box: { id: 'box-remote-1', name: 'Remote Box 1', status: 'running', enabled: true },
+          connection: null,
+        };
+      },
+      desktopUrlForBot() {
+        return null;
+      },
+    };
+
+    const outB = rewriteBoxDesktopForReply(
+      {
+        agentId: 'bot-2',
+        state: 'running',
+        vncUrl: 'http://global-box:6081/vnc.html',
+        forkVncUrl: 'http://global-box:6082/vnc.html',
+      },
+      null,
+      boxRouterNullConn,
+    );
+
+    assert.equal(outB.vncUrl, 'http://global-box:6081/vnc.html');
+    assert.equal(outB.boxState.resolved, false);
+    assert.equal(outB.boxState.reason, 'desktop-unresolved');
+    assert.equal(warnings.length, 2);
+    assert.equal(
+      warnings[1],
+      '[vnc] box desktop unresolved for bot-2: mode=box available=true status=running host=none executionUrl=absent',
+    );
+  } finally {
+    globalThis.console.warn = originalWarn;
+  }
+});

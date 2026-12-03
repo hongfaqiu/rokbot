@@ -293,12 +293,48 @@ export function rewriteBoxDesktopForReply(value, requestedAgentId, boxRouter) {
       box?.enabled !== false &&
       !BOX_UNAVAILABLE_STATUSES.has(box?.status);
     if (isUsableBox) {
-      const desktop = boxRouter?.desktopUrlForBot?.(agentId) ?? null;
-      if (desktop) {
-        if (typeof value.vncUrl === 'string' && value.vncUrl) next.vncUrl = desktop;
-        // A fork desktop is a window of the same box, so it follows the same address.
-        if (typeof value.forkVncUrl === 'string' && value.forkVncUrl) next.forkVncUrl = desktop;
+      let desktop = null;
+      let desktopThrew = false;
+      try {
+        desktop = boxRouter?.desktopUrlForBot?.(agentId) ?? null;
+      } catch (err) {
+        desktopThrew = true;
+        const errName = err && typeof err === 'object' && err.name ? String(err.name) : 'Error';
+        const errMessage =
+          err && typeof err === 'object' && 'message' in err ? String(err.message) : String(err);
+        console.warn(`[vnc] box desktop rewrite failed for ${agentId}: ${errName}: ${errMessage}`);
       }
+      if (desktopThrew) {
+        return {
+          ...value,
+          boxState: {
+            resolved: false,
+            reason: 'resolve-failed',
+          },
+        };
+      }
+      if (!desktop) {
+        const conn = inspected.connection ?? null;
+        const host = conn?.host ? String(conn.host) : 'none';
+        const executionUrl = conn?.executionUrl ? 'present' : 'absent';
+        console.warn(
+          `[vnc] box desktop unresolved for ${agentId}: mode=${inspected.mode} available=${inspected.available} status=${box?.status ?? 'unknown'} host=${host} executionUrl=${executionUrl}`,
+        );
+        return {
+          ...value,
+          boxState: {
+            state: 'running',
+            resolved: false,
+            boxId,
+            boxName,
+            source: 'registry',
+            reason: 'desktop-unresolved',
+          },
+        };
+      }
+      if (typeof value.vncUrl === 'string' && value.vncUrl) next.vncUrl = desktop;
+      // A fork desktop is a window of the same box, so it follows the same address.
+      if (typeof value.forkVncUrl === 'string' && value.forkVncUrl) next.forkVncUrl = desktop;
       next.boxState = {
         state: 'running',
         resolved: true,
