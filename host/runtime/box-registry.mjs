@@ -26,6 +26,7 @@ import {
   createBoxProviderForEntry,
   getBoxProviderFactory,
   listBoxProviderKinds,
+  parsePositiveSeconds,
   redactBoxSecrets,
 } from './box-provider.mjs';
 
@@ -1037,11 +1038,8 @@ export class BoxRegistry {
           ok = false;
           status = 'unavailable';
           const now = Date.now();
-          const rawRetry = error?.detail?.retryAfterSeconds;
-          const parsedRetry = (rawRetry !== null && rawRetry !== undefined && rawRetry !== '' && typeof rawRetry !== 'boolean')
-            ? Number(rawRetry)
-            : NaN;
-          const retryAfterSeconds = Number.isFinite(parsedRetry) && parsedRetry > 0 ? parsedRetry : null;
+          // The same rule `boxErrorSummary` applies, so the list's wording and this detail never disagree.
+          const retryAfterSeconds = parsePositiveSeconds(error?.detail?.retryAfterSeconds);
           const retryAt = retryAfterSeconds !== null ? new Date(now + retryAfterSeconds * 1000).toISOString() : null;
           lastError = redactBoxSecrets(boxErrorSummary(error, { now }), secrets);
           detail = {

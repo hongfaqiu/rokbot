@@ -69,7 +69,12 @@ export function redactBoxSecrets(value, secrets = []) {
   return out;
 }
 
-function parsePositiveSeconds(value) {
+/**
+ * A positive number of seconds from a provider's `retryAfterSeconds` (a number or numeric string),
+ * or null for anything else. One definition, because `boxErrorSummary` and the registry's structured
+ * `detail` must always agree on what counts as a real cooldown.
+ */
+export function parsePositiveSeconds(value) {
   if (value === null || value === undefined || value === '' || typeof value === 'boolean') return null;
   const n = Number(value);
   return Number.isFinite(n) && n > 0 ? n : null;
