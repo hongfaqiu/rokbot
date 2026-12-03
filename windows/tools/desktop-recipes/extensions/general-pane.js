@@ -1,6 +1,6 @@
 
-// Appended to the original 1.3.0 General settings module. $, Q, K, He, L, vr,
-// Wn and X are its JSX runtime, React, button, toggle, dialog parts, account
+// Appended to the original 1.7.0 General settings module. $, Q, J, q, bt, vr,
+// qn and X are its JSX runtime, React, button, toggle, dialog parts, account
 // card styles, section and row. The dialogs reuse the original modal parts.
 function GrokAccountHost() {
   const [info, setInfo] = Q.useState({ host: 'RokBot Host', state: 'connecting', role: null, accountCount: 0 });
@@ -186,11 +186,11 @@ function GrokAccountName({ className, name, onCommit }) {
       'aria-label': grokText('修改账户名称', 'Edit account name'), children: [$.jsx('span', { children: name }),
         $.jsx('svg', { viewBox: '0 0 24 24', fill: 'none', stroke: 'currentColor', strokeWidth: 1.5, 'aria-hidden': true,
           children: $.jsx('path', { d: 'm16 3 5 5L8 21H3v-5L16 3Zm-2 2 5 5' }) })] }),
-    open ? $.jsxs(L.Root, { open: true, onOpenChange: setOpen, size: 'sm',
+    open ? $.jsxs(bt.Root, { open: true, onOpenChange: setOpen, size: 'sm',
       className: 'grok-host-dialog', 'aria-label': grokText('修改账户名称', 'Edit account name'), initialFocus: input, children: [
-      $.jsx(L.CloseButton, {}),
+      $.jsx(bt.CloseButton, {}),
       $.jsxs('form', { className: 'grok-host-content', onSubmit: save, children: [
-        $.jsx('header', { children: $.jsx(L.Title, { children: grokText('修改账户名称', 'Edit account name') }) }),
+        $.jsx('header', { children: $.jsx(bt.Title, { children: grokText('修改账户名称', 'Edit account name') }) }),
         $.jsx('div', { className: 'grok-host-fields', children:
           $.jsxs('label', { children: [grokText('账户名称', 'Account name'), $.jsx('input', { ref: input, className: grokInputClass,
             value, maxLength: 80, required: true, disabled: busy, 'aria-label': grokText('账户名称', 'Account name'),
@@ -199,8 +199,8 @@ function GrokAccountName({ className, name, onCommit }) {
             onKeyDown: grokBlockComposedEnter(composing) })] }) }),
         error ? $.jsx('p', { className: 'grok-host-error', role: 'alert', children: error }) : null,
         $.jsxs('div', { className: 'grok-host-actions', children: [
-          $.jsx(L.Action, { type: 'button', variant: 'secondary', onClick: () => setOpen(false), disabled: busy, children: grokText('取消', 'Cancel') }),
-          $.jsx(L.Action, { type: 'submit', variant: 'primary', disabled: busy || !value.trim(), pending: busy, children: grokText('保存', 'Save') })] })] })] }) : null,
+          $.jsx(bt.Action, { type: 'button', variant: 'secondary', onClick: () => setOpen(false), disabled: busy, children: grokText('取消', 'Cancel') }),
+          $.jsx(bt.Action, { type: 'submit', variant: 'primary', disabled: busy || !value.trim(), pending: busy, children: grokText('保存', 'Save') })] })] })] }) : null,
   ] });
 }
 function GrokRealtimeVoiceSettings() {
@@ -219,9 +219,9 @@ function GrokRealtimeVoiceSettings() {
     finally { setBusy(false); }
   };
   const label = grokText('实时语音（实验性）', 'Realtime voice (Experimental)');
-  return $.jsx(Wn, { anchorId: 'outside-settings', title: grokText('语音', 'Voice'), children: $.jsx(X, {
+  return $.jsx(qn, { anchorId: 'outside-settings', title: grokText('语音', 'Voice'), children: $.jsx(X, {
     anchorId: null, label, description: error || null, variant: 'card',
-    children: $.jsx(He, { isChecked: enabled, isDisabled: busy, label, onToggle: toggle, size: 'md' }),
+    children: $.jsx(q, { isChecked: enabled, isDisabled: busy, label, onToggle: toggle, size: 'md' }),
   }) });
 }
 
@@ -237,9 +237,9 @@ function RokListArrangementSettings() {
   const label = grokText('按最后消息时间排列', 'Sort by last message');
   const description = grokText('最新消息在前，分为「待处理」「进行中」「未读」「已读」四组，与安卓端一致；关闭后恢复默认排列。',
     'Newest message first, in the four groups the Android app uses: Needs attention, In progress, Unread and Read. Turn off for the default order.');
-  return $.jsx(Wn, { anchorId: 'outside-settings', title: grokText('会话列表', 'Chat list'), children: $.jsx(X, {
+  return $.jsx(qn, { anchorId: 'outside-settings', title: grokText('会话列表', 'Chat list'), children: $.jsx(X, {
     anchorId: null, label, description, variant: 'card',
-    children: $.jsx(He, { isChecked: state.mode === 'activity', isDisabled: store === rokListNoStore, label,
+    children: $.jsx(q, { isChecked: state.mode === 'activity', isDisabled: store === rokListNoStore, label,
       onToggle: () => store.setMode?.(state.mode === 'activity' ? 'default' : 'activity'), size: 'md' }),
   }) });
 }
@@ -337,7 +337,7 @@ function RokAvatarStyleSettings() {
     'Every theme renders all 26 Bot shapes and colors across Quick-Add and appearance settings, or switch back to the official orb.');
   return $.jsxs($.Fragment, { children: [
     $.jsx('style', { children: grokConnectionStyles }),
-    $.jsx(Wn, {
+    $.jsx(qn, {
       anchorId: 'outside-settings',
       title,
       children: $.jsxs('div', {
@@ -1191,7 +1191,7 @@ function RokModelConfigView({ active = true, embedded = false, focusAgentId = ''
       $.jsx('style', { children: grokConnectionStyles }),
       !embedded ? $.jsxs('header', {
         children: [
-          $.jsx(L.Title, { children: grokText('对话模型配置', 'Model configuration') }),
+          $.jsx(bt.Title, { children: grokText('对话模型配置', 'Model configuration') }),
           legacyRouting ? $.jsx('p', {
             className: 'grok-host-hint',
             role: 'status',
@@ -2025,14 +2025,14 @@ function RokModelConfigView({ active = true, embedded = false, focusAgentId = ''
   });
 
   if (embedded) return content;
-  return $.jsxs(L.Root, {
+  return $.jsxs(bt.Root, {
     open: true,
     onOpenChange: value => onClose?.(value),
     size: 'lg',
     className: 'grok-host-dialog rok-model-dialog',
     'aria-label': grokText('模型配置', 'Model configuration'),
     children: [
-      $.jsx(L.CloseButton, {}),
+      $.jsx(bt.CloseButton, {}),
       content,
     ],
   });
@@ -2082,7 +2082,7 @@ function RokModelSettings() {
   return $.jsx('div', {
     ref: sectionRef,
     'data-rokbot-section': 'model',
-    children: $.jsx(Wn, {
+    children: $.jsx(qn, {
       anchorId: 'model',
       title: grokText('模型配置', 'Models'),
       children: $.jsx(RokModelConfigView, {
@@ -2229,7 +2229,7 @@ function RokUsageSettings() {
     children: $.jsxs($.Fragment, {
       children: [
         $.jsx('style', { children: rokUsageStyles + ROK_USAGE_CHART_CSS + ROK_USAGE_DASHBOARD_CSS }),
-        $.jsx(Wn, { anchorId: 'outside-settings', title: grokText('用量', 'Usage'), children: [legacy
+        $.jsx(qn, { anchorId: 'outside-settings', title: grokText('用量', 'Usage'), children: [legacy
           ? $.jsx(RokLegacyUsage, { api }, 'legacy')
           : $.jsx(RokUsageDashboard, { api, onUnsupported: () => setLegacy(true) }, 'dashboard')] }),
       ],
@@ -2355,23 +2355,23 @@ function GrokHostConnection() {
   const stateLabel = status?.state === 'online' ? grokText('已连接', 'Connected') : status?.state === 'connecting' ? grokText('正在连接', 'Connecting') : grokText('正在重新连接', 'Reconnecting');
   const formInvalid = !server.trim() || (!editing && (authMode === 'password' ? !password : !key.trim()));
   return $.jsxs($.Fragment, { children: [
-    $.jsx(K, { onClick: request, size: 'md', style: vr.actionWeakBorder, variant: 'secondary', children: grokText('账户与连接', 'Account & connection') }),
-    open ? $.jsxs(L.Root, { 'aria-label': title, open: true, onOpenChange: setOpen, size: 'sm',
+    $.jsx(J, { onClick: request, size: 'md', style: vr.actionWeakBorder, variant: 'secondary', children: grokText('账户与连接', 'Account & connection') }),
+    open ? $.jsxs(bt.Root, { 'aria-label': title, open: true, onOpenChange: setOpen, size: 'sm',
       className: 'grok-host-dialog', initialFocus: input, onKeyDown: retainFocus, children: [
-      $.jsx('style', { children: grokConnectionStyles }), $.jsx(L.CloseButton, {}),
+      $.jsx('style', { children: grokConnectionStyles }), $.jsx(bt.CloseButton, {}),
       !status ? $.jsx('div', { className: 'grok-host-content', role: 'status', children: error || grokText('正在读取连接…', 'Loading connection…') }) : paired && changingPassword ?
       $.jsxs('form', { className: 'grok-host-content', onSubmit: submitPasswordChange, children: [
-        $.jsx('header', { children: $.jsx(L.Title, { children: grokText('修改密码', 'Change password') }) }),
+        $.jsx('header', { children: $.jsx(bt.Title, { children: grokText('修改密码', 'Change password') }) }),
         $.jsxs('div', { className: 'grok-host-fields', children: [
           $.jsxs('label', { children: [grokText('当前密码', 'Current password'), $.jsx('input', { className: grokInputClass, type: 'password', value: currentPassword, maxLength: 128, required: true, disabled: busy, autoComplete: 'current-password', onChange: event => setCurrentPassword(event.currentTarget.value), onCompositionStart: () => { composing.current = true; }, onCompositionEnd: () => { composing.current = false; }, onKeyDown: grokBlockComposedEnter(composing) })] }),
           $.jsxs('label', { children: [grokText('新密码', 'New password'), $.jsx('input', { className: grokInputClass, type: 'password', value: newPassword, minLength: 8, maxLength: 128, required: true, disabled: busy, autoComplete: 'new-password', placeholder: grokText('至少 8 位', 'At least 8 characters'), onChange: event => setNewPassword(event.currentTarget.value), onCompositionStart: () => { composing.current = true; }, onCompositionEnd: () => { composing.current = false; }, onKeyDown: grokBlockComposedEnter(composing) })] }),
           $.jsxs('label', { children: [grokText('确认新密码', 'Confirm new password'), $.jsx('input', { className: grokInputClass, type: 'password', value: confirmPassword, minLength: 8, maxLength: 128, required: true, disabled: busy, autoComplete: 'new-password', onChange: event => setConfirmPassword(event.currentTarget.value), onCompositionStart: () => { composing.current = true; }, onCompositionEnd: () => { composing.current = false; }, onKeyDown: grokBlockComposedEnter(composing) })] }),
           error ? $.jsx('p', { className: 'grok-host-error', role: 'alert', children: error }) : null] }),
         $.jsxs('div', { className: 'grok-host-actions', children: [
-          $.jsx(L.Action, { type: 'button', onClick: () => { setChangingPassword(false); setError(''); }, disabled: busy, variant: 'secondary', children: grokText('取消', 'Cancel') }),
-          $.jsx(L.Action, { type: 'submit', disabled: busy || !currentPassword || newPassword.length < 8 || !confirmPassword, pending: busy, variant: 'primary', children: busy ? grokText('正在保存…', 'Saving…') : grokText('保存密码', 'Save password') })] })] }) : paired && !editing && !addingAccount ?
+          $.jsx(bt.Action, { type: 'button', onClick: () => { setChangingPassword(false); setError(''); }, disabled: busy, variant: 'secondary', children: grokText('取消', 'Cancel') }),
+          $.jsx(bt.Action, { type: 'submit', disabled: busy || !currentPassword || newPassword.length < 8 || !confirmPassword, pending: busy, variant: 'primary', children: busy ? grokText('正在保存…', 'Saving…') : grokText('保存密码', 'Save password') })] })] }) : paired && !editing && !addingAccount ?
       $.jsxs('section', { className: 'grok-host-content', children: [
-        $.jsx('header', { children: $.jsx(L.Title, { children: title }) }),
+        $.jsx('header', { children: $.jsx(bt.Title, { children: title }) }),
         $.jsxs('div', { className: 'grok-host-summary-card', children: [
           $.jsxs('div', { className: 'grok-host-identity', children: [
             person?.avatarDataUrl ? $.jsx('img', { className: 'grok-host-avatar', src: person.avatarDataUrl, alt: '' }) :
@@ -2441,10 +2441,10 @@ function GrokHostConnection() {
         notice ? $.jsx('p', { className: 'grok-host-success', role: 'status', children: notice }) : null,
         error ? $.jsx('p', { className: 'grok-host-error', role: 'alert', children: error }) : null,
         $.jsxs('div', { className: 'grok-host-actions grok-host-paired-actions', children: [
-          $.jsx(L.Action, { type: 'button', onClick: disconnect, disabled: busy, pending: busy, variant: 'secondary', children: busy ? grokText('正在退出…', 'Disconnecting…') : grokText('退出连接', 'Disconnect') }),
-          typeof window.localBot?.changePassword === 'function' ? $.jsx(L.Action, { type: 'button', onClick: () => { setError(''); setNotice(''); setChangingPassword(true); }, variant: 'secondary', children: grokText('修改密码', 'Change password') }) : null,
-          $.jsx(L.Action, { type: 'button', onClick: () => { setError(''); setNotice(''); setEditing(true); }, variant: 'secondary', children: grokText('编辑连接', 'Edit connection') }),
-          $.jsx(L.Action, { type: 'button', onClick: () => setOpen(false), variant: 'primary', children: grokText('完成', 'Done') })] })] }) :
+          $.jsx(bt.Action, { type: 'button', onClick: disconnect, disabled: busy, pending: busy, variant: 'secondary', children: busy ? grokText('正在退出…', 'Disconnecting…') : grokText('退出连接', 'Disconnect') }),
+          typeof window.localBot?.changePassword === 'function' ? $.jsx(bt.Action, { type: 'button', onClick: () => { setError(''); setNotice(''); setChangingPassword(true); }, variant: 'secondary', children: grokText('修改密码', 'Change password') }) : null,
+          $.jsx(bt.Action, { type: 'button', onClick: () => { setError(''); setNotice(''); setEditing(true); }, variant: 'secondary', children: grokText('编辑连接', 'Edit connection') }),
+          $.jsx(bt.Action, { type: 'button', onClick: () => setOpen(false), variant: 'primary', children: grokText('完成', 'Done') })] })] }) :
       $.jsxs('form', { className: 'grok-host-content', onSubmit: connect, children: [
         $.jsxs('header', { children: [
           $.jsx('div', { className: 'grok-host-brand', children: $.jsx('img', {
@@ -2452,9 +2452,9 @@ function GrokHostConnection() {
             alt: 'RokBot',
             onError: event => { event.currentTarget.style.display = 'none'; },
           }) }),
-          $.jsx(L.Title, { children: editing ? grokText('编辑连接', 'Edit connection') : addingAccount ? grokText('登录其他账号', 'Sign in another account') : grokText('连接你的 RokBot', 'Connect your RokBot') })] }),
+          $.jsx(bt.Title, { children: editing ? grokText('编辑连接', 'Edit connection') : addingAccount ? grokText('登录其他账号', 'Sign in another account') : grokText('连接你的 RokBot', 'Connect your RokBot') })] }),
         $.jsxs('div', { className: 'grok-host-fields', children: [
-          $.jsxs('div', { className: 'grok-host-detail', children: [$.jsx('span', { children: 'Tailcat' }), $.jsx(He, { isChecked: tailcat, isDisabled: busy, label: 'Tailcat', onToggle: () => setTailcat(!tailcat), size: 'md' })] }),
+          $.jsxs('div', { className: 'grok-host-detail', children: [$.jsx('span', { children: 'Tailcat' }), $.jsx(q, { isChecked: tailcat, isDisabled: busy, label: 'Tailcat', onToggle: () => setTailcat(!tailcat), size: 'md' })] }),
           field(tailcat ? grokText('连接链接', 'Connection link') : grokText('Host 地址', 'Host address'), server, setServer, 'url', tailcat ? 'tailcat://connect/…' : 'https://bot.example.com', input),
           !editing ? $.jsxs($.Fragment, { children: [
             $.jsxs('div', { className: 'grok-host-mode-toggle', role: 'group', 'aria-label': grokText('登录方式', 'Sign-in method'), children: [
@@ -2468,12 +2468,12 @@ function GrokHostConnection() {
           ] }) : null,
           error ? $.jsx('p', { className: 'grok-host-error', role: 'alert', children: error }) : null] }),
         $.jsxs('div', { className: 'grok-host-actions', children: [
-          $.jsx(L.Action, { type: 'button', onClick: () => {
+          $.jsx(bt.Action, { type: 'button', onClick: () => {
             if (addingAccount) { setAddingAccount(false); setError(''); setPassword(''); setKey(''); }
             else if (editing) { setEditing(false); setError(''); }
             else setOpen(false);
           }, variant: 'secondary', children: addingAccount ? grokText('返回', 'Back') : grokText('取消', 'Cancel') }),
-          $.jsx(L.Action, { type: 'submit', disabled: busy || formInvalid, pending: busy,
+          $.jsx(bt.Action, { type: 'submit', disabled: busy || formInvalid, pending: busy,
             variant: 'primary', children: busy ? grokText('正在连接…', 'Connecting…') : editing ? grokText('保存', 'Save') : addingAccount ? grokText('登录并添加', 'Sign in & add') : grokText('连接', 'Connect') })] })] })] }) : null,
   ] });
 }
