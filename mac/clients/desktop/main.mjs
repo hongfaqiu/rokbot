@@ -21,7 +21,7 @@ import { mintVoiceCredential, createVoiceAvailability } from './voice.mjs';
 import { externalHttpUrl } from './external-url.mjs';
 import { installExternalLinks } from './external-links.mjs';
 import { CANVAS_SCHEME, canvasAppId, createCanvasBridge } from './canvas-bridge.mjs';
-import { auth, boot, theme, language, experiments, createLocalServices, desktopEdges, probeLocalMethod } from './local-services.mjs';
+import { auth, boot, theme, language, experiments, createLocalServices, desktopEdges, localFailureFor, probeLocalMethod } from './local-services.mjs';
 import { createModelBridge } from './model-bridge.mjs';
 import {
   buildWindowsDelayedInstallCommand,
@@ -852,7 +852,11 @@ for (const method of names) ipcMain.handle(`dune-rpc:main:m:${method}`, async (e
       return { ok: true, value: null };
     }
     return { ok: true, value: await methodCall(method, args) };
-  } catch (error) { return { ok: false, failure: { code: 'edge/handler-failed', detail: error.message } }; }
+  } catch (error) {
+    // A method that knows why it cannot run names its own failure (the renderer treats
+    // `edge/handler-failed` as "still checking" and retries forever); anything else stays generic.
+    return { ok: false, failure: localFailureFor(error) ?? { code: 'edge/handler-failed', detail: error.message } };
+  }
 });
 ipcMain.handle('dune-rpc:main:probe', (event, method) => probeLocalMethod(trusted(event, mainWindow), names, methodCall, method));
 updateMenu();
