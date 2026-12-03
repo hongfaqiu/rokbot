@@ -519,3 +519,125 @@ html.rokbot-phone .rokbot-ghost__key {
   color: #df6464;
   border-color: rgba(223, 100, 100, 0.4);
 }
+
+/* ---- Mobile suggestions strip parity (rokbot-android-suggestions.png) ---------------------- */
+@media (max-width: 599px) {
+  .rokbot-suggestions {
+    padding: 0 12px 2px;
+    gap: 6px;
+    min-height: 32px;
+  }
+  .rokbot-suggestions__list {
+    gap: 5px;
+  }
+  .rokbot-suggestions__chip {
+    height: 26px;
+    min-height: 26px;
+    max-width: 200px;
+    padding: 0 11px;
+    border-radius: 13px;
+    font-size: 12px;
+    line-height: 16px;
+  }
+  .rokbot-suggestions__chip--phrase {
+    background: #eef5ff;
+    border: 0.9px solid rgba(22, 119, 255, 0.4);
+    color: #141414;
+  }
+  .rokbot-suggestions__chip--ai {
+    background: #ffffff;
+    border: 0.9px solid var(--rokbot-glass-stroke, rgba(20, 20, 20, 0.086));
+    color: #141414;
+  }
+  html[data-theme*="dark"] .rokbot-suggestions__chip--phrase {
+    background: #1d2b42;
+    border: 0.9px solid rgba(59, 130, 246, 0.6);
+    color: #f5f5f7;
+  }
+  html[data-theme*="dark"] .rokbot-suggestions__chip--ai {
+    background: #26262c;
+    border: 0.9px solid var(--rokbot-glass-stroke, rgba(252, 252, 252, 0.15));
+    color: #f5f5f7;
+  }
+  .rokbot-suggestions__skeleton {
+    height: 26px;
+    border-radius: 13px;
+  }
+  .rokbot-suggestions__dismiss {
+    width: 24px;
+    height: 24px;
+    border-radius: 12px;
+  }
+}
+
+@media (max-width: 599px) and (prefers-color-scheme: dark) {
+  html:not([data-theme*="light"]) .rokbot-suggestions__chip--phrase {
+    background: #1d2b42;
+    border: 0.9px solid rgba(59, 130, 246, 0.6);
+    color: #f5f5f7;
+  }
+  html:not([data-theme*="light"]) .rokbot-suggestions__chip--ai {
+    background: #26262c;
+    border: 0.9px solid var(--rokbot-glass-stroke, rgba(252, 252, 252, 0.15));
+    color: #f5f5f7;
+  }
+}
+
+html.rokbot-phone .rokbot-suggestions {
+  padding: 0 12px 2px;
+  gap: 6px;
+  min-height: 32px;
+}
+html.rokbot-phone .rokbot-suggestions__list {
+  gap: 5px;
+}
+html.rokbot-phone .rokbot-suggestions__chip {
+  height: 26px;
+  min-height: 26px;
+  max-width: 200px;
+  padding: 0 11px;
+  border-radius: 13px;
+  font-size: 12px;
+  line-height: 16px;
+}
+html.rokbot-phone .rokbot-suggestions__chip--phrase {
+  background: #eef5ff;
+  border: 0.9px solid rgba(22, 119, 255, 0.4);
+  color: #141414;
+}
+html.rokbot-phone .rokbot-suggestions__chip--ai {
+  background: #ffffff;
+  border: 0.9px solid var(--rokbot-glass-stroke, rgba(20, 20, 20, 0.086));
+  color: #141414;
+}
+html.rokbot-phone[data-theme*="dark"] .rokbot-suggestions__chip--phrase {
+  background: #1d2b42;
+  border: 0.9px solid rgba(59, 130, 246, 0.6);
+  color: #f5f5f7;
+}
+html.rokbot-phone[data-theme*="dark"] .rokbot-suggestions__chip--ai {
+  background: #26262c;
+  border: 0.9px solid var(--rokbot-glass-stroke, rgba(252, 252, 252, 0.15));
+  color: #f5f5f7;
+}
+@media (prefers-color-scheme: dark) {
+  html.rokbot-phone:not([data-theme*="light"]) .rokbot-suggestions__chip--phrase {
+    background: #1d2b42;
+    border: 0.9px solid rgba(59, 130, 246, 0.6);
+    color: #f5f5f7;
+  }
+  html.rokbot-phone:not([data-theme*="light"]) .rokbot-suggestions__chip--ai {
+    background: #26262c;
+    border: 0.9px solid var(--rokbot-glass-stroke, rgba(252, 252, 252, 0.15));
+    color: #f5f5f7;
+  }
+}
+html.rokbot-phone .rokbot-suggestions__skeleton {
+  height: 26px;
+  border-radius: 13px;
+}
+html.rokbot-phone .rokbot-suggestions__dismiss {
+  width: 24px;
+  height: 24px;
+  border-radius: 12px;
+}
