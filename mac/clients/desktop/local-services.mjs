@@ -253,7 +253,7 @@ export async function createLocalServices(profile, window, { command, request, a
     listComputerUseAllowedApps: () => [],
     attachProdBoxStatus: () => ({ enabled: false }),
     getGrokBotAutomationPurchase: () => null,
-    getSandMachines: () => fetchSandMachines({ request, signal: AbortSignal.timeout(10000) }),
+    getSandMachines: () => fetchSandMachines({ request, command, signal: AbortSignal.timeout(10000) }),
     getFinanceOverview: () => ({ connections: [] }),
     forceReconnectGateway: async () => { await command("listAgents"); return { connected: true }; },
     openExternal: async ({ url }) => {

@@ -2299,7 +2299,8 @@ export async function createSelfHostServer(options = {}) {
       for (const item of desktopCapabilities.list()) {
         const previous = computers.get(item.machineId);
         computers.set(item.machineId, { ...previous, id: item.machineId, label: item.label, connected: true, platform: item.platform ?? 'darwin',
-          capabilities: [...new Set([...(previous?.capabilities ?? []), 'gui'])] });
+          capabilities: [...new Set([...(previous?.capabilities ?? []), 'gui'])],
+          ...(previous?.localToolPermission ? { localToolPermission: previous.localToolPermission } : {}) });
       }
       return sendJson(response, 200, { available: status.available || computers.size > 0, computers: [...computers.values()] });
     }

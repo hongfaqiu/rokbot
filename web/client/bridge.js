@@ -343,6 +343,10 @@ window.localBot = Object.freeze({
   checkForUpdates: () => native('update-check'),
   installUpdate: expectedVersion => native('update-install', { expectedVersion: expectedVersion ?? '' }),
   getLocalStatus: () => modelBridge.getLocalStatus(),
+  listAgents: async () => {
+    const reply = await gateway.command('listAgents', {}, timeout(15000));
+    return Array.isArray(reply) ? reply : (Array.isArray(reply?.agents) ? reply.agents : []);
+  },
   changePassword: ({ currentPassword, newPassword } = {}) => gateway.request('/local/account/password', { currentPassword, newPassword }, timeout(15000), 'POST'),
   getModelConfig: () => modelBridge.getModelConfig(),
   getUsage: payload => modelBridge.getUsage(payload),

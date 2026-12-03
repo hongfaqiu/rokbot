@@ -167,7 +167,16 @@ try {
   if (defaultMachineId) {
     console.log(`[local-host] default local-exec machine: ${defaultMachineId}`);
   }
-  computers = observeHostComputers(localExecBridge);
+  computers = observeHostComputers(localExecBridge, {
+    getPermissions: async () => {
+      const settings = await host.getApi().getHostSettings();
+      return {
+        defaultPermission: settings?.localToolPermission,
+        byMachineId: settings?.localToolPermissionByMachineId,
+        ceiling: settings?.localToolPermissionCeiling,
+      };
+    },
+  });
   const localApplicationRpc = args => {
     if (args?.action === 'rokbot.manual-summary') return summarizeAgent(host, library, args.agentId);
     if (args?.action === 'rokbot.auto-compaction-status') {
@@ -202,8 +211,19 @@ try {
       ...(autoCompaction ? { autoCompaction } : {}),
     };
   };
+  const hostApi = withListArrangement(preserveGatewayReplyFields(withLocalOnboarding(withLibraryCleanup(host.getApi(), host, library), host, { library })), listArrangement);
+  const baseSetHostSettings = hostApi.setHostSettings?.bind(hostApi);
+  if (typeof baseSetHostSettings === 'function') {
+    hostApi.setHostSettings = async (args, ...rest) => {
+      const result = await baseSetHostSettings(args, ...rest);
+      if (args && (args.localToolPermission !== undefined || args.localToolPermissionByMachineId !== undefined || args.localToolPermissionCeiling !== undefined)) {
+        computers?.refresh?.();
+      }
+      return result;
+    };
+  }
   gateway = await library.startGatewayServer({
-    api: decorateLocalMigrationApi({ api: decorateLocalSharingApi({ api: withSearchAnswer({ ...withListArrangement(preserveGatewayReplyFields(withLocalOnboarding(withLibraryCleanup(host.getApi(), host, library), host, { library })), listArrangement), localApplicationRpc }), host }), host }),
+    api: decorateLocalMigrationApi({ api: decorateLocalSharingApi({ api: withSearchAnswer({ ...hostApi, localApplicationRpc }), host }), host }),
     subscribe: subscribeWithListArrangement(listener => host.subscribe(listener), listArrangement, rosterRefresher(host)),
     getHealth: getHostHealth, startedAt: host.startedAt,
     host: process.env.ROKBOT_HOST_BIND ?? process.env.GROKBOT_HOST_BIND ?? '0.0.0.0', port: Number(process.env.ROKBOT_HOST_PORT ?? process.env.GROKBOT_HOST_PORT ?? 1340),

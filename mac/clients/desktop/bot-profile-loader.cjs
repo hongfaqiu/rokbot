@@ -27,6 +27,7 @@
       usage: () => ipcRenderer.invoke('rokbot-local:usage', {}),
       modelConfig: () => ipcRenderer.invoke('rokbot-local:model-get'),
       connection: () => ipcRenderer.invoke('rokbot-local:status'),
+      openSettings: () => ipcRenderer.send?.('rokbot-local:open-settings'),
     });
     ipcRenderer.on?.('rokbot-local:locale', (_event, next) => { if (typeof next === 'string') ui?.setLocale?.(next); });
   };

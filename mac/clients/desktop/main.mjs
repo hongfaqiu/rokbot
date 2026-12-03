@@ -168,15 +168,39 @@ async function showConnection() {
   if (!app.isReady()) return;
   if (connectWindow && !connectWindow.isDestroyed()) { connectWindow.show(); connectWindow.focus(); return; }
   nativeTheme.themeSource = ['dark', 'light', 'system'].includes(clientSettings.theme) ? clientSettings.theme : 'system';
-  const connectBg = nativeTheme.shouldUseDarkColors ? '#111111' : '#ffffff';
+  const resolveConnectBg = () => (nativeTheme.shouldUseDarkColors ? '#111113' : '#ffffff');
+  const connectBg = resolveConnectBg();
   const desktopIcon = windowIcon(clientRoot);
-  connectWindow = new BrowserWindow({ width: 510, height: 550, resizable: false, maximizable: false,
-    title: localText('连接 RokBot', 'Connect RokBot'), backgroundColor: connectBg,
-    ...(desktopIcon ? { icon: desktopIcon } : {}), ...connectWindowChrome(),
-    webPreferences: { preload: path.join(clientRoot, 'connect-preload.cjs'), sandbox: true, nodeIntegration: false, contextIsolation: true } });
+  const workHeight = screen.getPrimaryDisplay?.().workAreaSize?.height ?? 800;
+  const height = Math.min(680, Math.max(520, workHeight - 48));
+  connectWindow = new BrowserWindow({
+    width: 480,
+    height,
+    minWidth: 420,
+    minHeight: 460,
+    resizable: true,
+    maximizable: false,
+    title: localText('连接 RokBot', 'Connect RokBot'),
+    backgroundColor: connectBg,
+    ...(desktopIcon ? { icon: desktopIcon } : {}),
+    ...connectWindowChrome(process.platform, connectBg),
+    webPreferences: { preload: path.join(clientRoot, 'connect-preload.cjs'), sandbox: true, nodeIntegration: false, contextIsolation: true },
+  });
+  const onConnectTheme = () => {
+    if (!connectWindow || connectWindow.isDestroyed()) return;
+    const nextBg = resolveConnectBg();
+    connectWindow.setBackgroundColor(nextBg);
+    if (isWindows) {
+      connectWindow.setTitleBarOverlay(connectWindowChrome('win32', nextBg).titleBarOverlay);
+    }
+  };
+  nativeTheme.on('updated', onConnectTheme);
   connectWindow.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
   connectWindow.webContents.on('will-navigate', event => event.preventDefault());
-  connectWindow.on('closed', () => { connectWindow = null; });
+  connectWindow.on('closed', () => {
+    nativeTheme.removeListener('updated', onConnectTheme);
+    connectWindow = null;
+  });
   await connectWindow.loadFile(path.join(clientRoot, 'connect.html'));
 }
 let migrateWindow = null;
@@ -252,6 +276,10 @@ async function showWorkspace() {
       nodeIntegration: false, sandbox: false, webviewTag: true } });
   mainWindow = win;
   const chrome = windowHandlers(win, background, { workArea: window => screen.getDisplayMatching(window.getBounds()).workArea });
+  const onModalScrim = (event, active) => {
+    if (trusted(event, win)) chrome.setModalScrim(active === true);
+  };
+  ipcMain.on('rokbot-local:modal-scrim', onModalScrim);
   voiceAvailability = createVoiceAvailability({ request: gateway.request, window: win, experiments, getPreference: () => clientSettings.realtimeVoice });
   void voiceAvailability.refresh();
   accountProfile = createProfile({ request: gateway.request, window: win, auth, server: activeConfig.server, onChange: reportConnection });
@@ -428,6 +456,7 @@ async function showWorkspace() {
     } catch { event.preventDefault(); }
   });
   win.on('closed', () => {
+    ipcMain.removeListener('rokbot-local:modal-scrim', onModalScrim);
     localExec?.close(); localExec = null;
     for (const dispose of ports) dispose(); ports.clear();
     deepLinksReady = false;
@@ -590,6 +619,10 @@ ipcMain.on('rokbot-local:open-agent', (event, id) => {
   const trimmed = id.trim();
   if (!trimmed || trimmed.length > 128) return;
   openAgent(trimmed);
+});
+ipcMain.on('rokbot-local:open-settings', event => {
+  if (!trusted(event, mainWindow) || mainWindow.isDestroyed()) return;
+  mainWindow.webContents.send('dune-rpc:main:e:open-settings', {});
 });
 ipcMain.handle('rokbot-local:bot-profile-get', (event, payload) => {
   if (!trusted(event, mainWindow) || !gateway) throw new Error('Unexpected renderer');

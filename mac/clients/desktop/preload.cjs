@@ -27,6 +27,7 @@ contextBridge.exposeInMainWorld('localBot', {
   removeAccount: accountId => ipcRenderer.invoke('rokbot-local:accounts-remove', { accountId }),
   changePassword: payload => ipcRenderer.invoke('rokbot-local:change-password', payload),
   getLocalStatus: () => ipcRenderer.invoke('rokbot-local:local-status'),
+  listAgents: () => ipcRenderer.invoke('rokbot-local:group-list-agents'),
   getModelConfig: () => ipcRenderer.invoke('rokbot-local:model-get'),
   getUsage: payload => ipcRenderer.invoke('rokbot-local:usage', payload),
   updateModelConfig: payload => ipcRenderer.invoke('rokbot-local:model-put', payload),

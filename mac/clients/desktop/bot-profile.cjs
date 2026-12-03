@@ -126,6 +126,7 @@
     setNotify,
     usage,
     modelConfig,
+    openSettings,
   } = {}) {
     if (!doc || !win) return { open() { return false; }, close() {}, setLocale() {}, get isOpen() { return false; }, get botId() { return ''; }, destroy() {} };
 
@@ -316,21 +317,8 @@
       doc.documentElement.classList.toggle(OPEN_CLASS, Boolean(visible && state));
     }
 
-    function mount() {
-      const pane = doc.querySelector('.sand-info-pane[data-open="true"]');
-      const inner = pane?.querySelector('.sand-info-pane__inner');
-      if (!inner) return false;
-      ensureStyle(doc);
-      if (root && root.parentElement === inner) {
-        setOverlayVisible(true);
-        return true;
-      }
-      root?.remove();
-      root = doc.createElement('div');
-      root.className = ROOT_CLASS;
-      root.setAttribute(BODY_ATTR, '1');
-      root.innerHTML = template();
-      inner.appendChild(root);
+    function bindControls() {
+      if (!root) return;
       root.querySelector('.rokbot-bot-details__back')?.addEventListener('click', close);
       for (const button of root.querySelectorAll('[data-bot-action]')) {
         button?.addEventListener('click', () => run(button.getAttribute('data-bot-action')));
@@ -350,6 +338,24 @@
           });
         }
       });
+    }
+
+    function mount() {
+      const pane = doc.querySelector('.sand-info-pane[data-open="true"]');
+      const inner = pane?.querySelector('.sand-info-pane__inner');
+      if (!inner) return false;
+      ensureStyle(doc);
+      if (root && root.parentElement === inner) {
+        setOverlayVisible(true);
+        return true;
+      }
+      root?.remove();
+      root = doc.createElement('div');
+      root.className = ROOT_CLASS;
+      root.setAttribute(BODY_ATTR, '1');
+      root.innerHTML = template();
+      inner.appendChild(root);
+      bindControls();
       setOverlayVisible(true);
       return true;
     }
@@ -425,14 +431,14 @@
           <div class="rokbot-bot-details__section">
             <h3 class="rokbot-bot-details__heading">${s.statusTitle}</h3>
             <div class="rokbot-bot-details__facts">
-              <div class="rokbot-bot-details__fact" data-bot-fact="model">
+              <button type="button" class="rokbot-bot-details__fact rokbot-bot-details__fact--interactive" data-bot-fact="model" data-bot-action="model">
                 <span class="rokbot-bot-details__fact-icon">${ICON.model}</span>
-                <span class="rokbot-bot-details__fact-body"><span class="rokbot-bot-details__fact-label">${s.model}</span><span class="rokbot-bot-details__fact-value"></span></span>
-              </div>
-              <div class="rokbot-bot-details__fact" data-bot-fact="usage">
+                <span class="rokbot-bot-details__fact-body"><span class="rokbot-bot-details__fact-label">${s.model}</span><span class="rokbot-bot-details__fact-value"></span></span>${ICON.chevron}
+              </button>
+              <button type="button" class="rokbot-bot-details__fact rokbot-bot-details__fact--interactive" data-bot-fact="usage" data-bot-action="usage">
                 <span class="rokbot-bot-details__fact-icon">${ICON.usage}</span>
-                <span class="rokbot-bot-details__fact-body"><span class="rokbot-bot-details__fact-label">${s.usage}</span><span class="rokbot-bot-details__fact-value"></span></span>
-              </div>
+                <span class="rokbot-bot-details__fact-body"><span class="rokbot-bot-details__fact-label">${s.usage}</span><span class="rokbot-bot-details__fact-value"></span></span>${ICON.chevron}
+              </button>
             </div>
           </div>
           <div class="rokbot-bot-details__section">
@@ -530,6 +536,37 @@
     }
 
     function run(action) {
+      if (action === 'model' || action === 'usage') {
+        const target = {
+          group: 'models',
+          section: action,
+          agentId: state?.botId || '',
+          agentName: state?.name || botName(state?.botId),
+          ...(action === 'usage' ? { range: 'today' } : {}),
+        };
+        win.__rokbotPendingSettingsTarget = target;
+        try {
+          const ev = typeof win.CustomEvent === 'function'
+            ? new win.CustomEvent('rokbot-local:open-settings-target', { detail: target })
+            : new Event('rokbot-local:open-settings-target');
+          win.dispatchEvent?.(ev);
+        } catch {}
+        if (typeof openSettings === 'function') {
+          openSettings(target);
+        } else if (!doc.querySelector('.sand-settings-layout') && typeof win.KeyboardEvent === 'function') {
+          const isMac = /mac/i.test(String(win.navigator?.platform || ''));
+          win.dispatchEvent?.(new win.KeyboardEvent('keydown', {
+            key: ',',
+            code: 'Comma',
+            metaKey: isMac,
+            ctrlKey: !isMac,
+            bubbles: true,
+            cancelable: true,
+          }));
+        }
+        return;
+      }
+
       const pane = doc.querySelector('.sand-info-pane[data-open="true"]');
       if (!pane) return;
       const clickByText = pattern => [...pane.querySelectorAll('button, [role="button"]')]
@@ -610,6 +647,11 @@
     };
     win.addEventListener('keydown', onKeyDown);
 
+    const onModelUpdated = () => {
+      if (state) void load();
+    };
+    win.addEventListener?.('rokbot-local:model-config-updated', onModelUpdated);
+
     // Keep state in sync if React closes `.sand-info-pane` externally or switches Bots.
     if (typeof win.MutationObserver === 'function' || typeof globalThis.MutationObserver === 'function') {
       const MO = win.MutationObserver || globalThis.MutationObserver;
@@ -640,10 +682,7 @@
         locale = next;
         if (root && state) {
           root.innerHTML = template();
-          root.querySelector('.rokbot-bot-details__back')?.addEventListener('click', close);
-          for (const button of root.querySelectorAll('[data-bot-action]')) {
-            button?.addEventListener('click', () => run(button.getAttribute('data-bot-action')));
-          }
+          bindControls();
           render();
         }
       },
@@ -654,6 +693,7 @@
         observer = null;
         doc.removeEventListener('click', onHeaderClick, true);
         win.removeEventListener('keydown', onKeyDown);
+        win.removeEventListener?.('rokbot-local:model-config-updated', onModelUpdated);
         unmount();
       },
     };
@@ -704,10 +744,12 @@ html.light .${ROOT_CLASS} {
 .${ROOT_CLASS}__intro { margin: 0; padding: 12px 14px; font-size: 13px; line-height: 20px; border-radius: 12px; background: color-mix(in srgb, currentColor 4%, transparent); white-space: pre-wrap; }
 .${ROOT_CLASS}__intro[data-empty="true"] { opacity: 0.6; }
 .${ROOT_CLASS}__facts { display: flex; flex-direction: column; border-radius: 12px; background: color-mix(in srgb, currentColor 4%, transparent); overflow: hidden; }
-.${ROOT_CLASS}__fact { display: flex; align-items: center; gap: 12px; min-height: 52px; padding: 8px 14px; }
+.${ROOT_CLASS}__fact { display: flex; align-items: center; gap: 12px; width: 100%; min-height: 52px; padding: 8px 14px; border: 0; background: transparent; color: inherit; font-family: inherit; text-align: left; }
+button.${ROOT_CLASS}__fact { cursor: pointer; }
+button.${ROOT_CLASS}__fact:hover { background: color-mix(in srgb, currentColor 6%, transparent); }
 .${ROOT_CLASS}__fact + .${ROOT_CLASS}__fact { border-top: 1px solid color-mix(in srgb, currentColor 8%, transparent); }
 .${ROOT_CLASS}__fact-icon, .${ROOT_CLASS}__row-icon { display: inline-flex; flex: none; opacity: 0.7; }
-.${ROOT_CLASS}__fact-body { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+.${ROOT_CLASS}__fact-body { display: flex; flex-direction: column; gap: 2px; flex: 1 1 auto; min-width: 0; }
 .${ROOT_CLASS}__fact-label { font-size: 11px; opacity: 0.6; }
 .${ROOT_CLASS}__fact-value { font-size: 13px; overflow-wrap: anywhere; }
 .${ROOT_CLASS}__card { display: flex; flex-direction: column; border-radius: 12px; background: color-mix(in srgb, currentColor 4%, transparent); overflow: hidden; }
