@@ -311,7 +311,7 @@ test('desktopUrlForBot throwing warns, preserves original value, and sets resolv
   }
 });
 
-test('desktopUrlForBot returning null warns with connection diagnostics, preserves vncUrl, and marks desktop-unresolved', () => {
+test('desktopUrlForBot returning null warns with connection diagnostics, clears the viewer, and marks desktop-unresolved', () => {
   const originalWarn = globalThis.console.warn;
   const warnings = [];
   globalThis.console.warn = (...args) => {
@@ -344,10 +344,12 @@ test('desktopUrlForBot returning null warns with connection diagnostics, preserv
       boxRouterPresent,
     );
 
-    assert.equal(outA.vncUrl, 'http://global-box:6081/vnc.html');
-    assert.equal(outA.forkVncUrl, 'http://global-box:6082/vnc.html');
+    // The box runs but has no address: the deployment-wide viewer is cleared so the client cannot show
+    // another computer as if it were this Bot's desktop.
+    assert.equal(outA.vncUrl, null);
+    assert.equal(outA.forkVncUrl, null);
     assert.deepEqual(outA.boxState, {
-      state: 'running',
+      state: 'starting',
       resolved: false,
       boxId: 'box-remote-1',
       boxName: 'Remote Box 1',
@@ -385,8 +387,9 @@ test('desktopUrlForBot returning null warns with connection diagnostics, preserv
       boxRouterNullConn,
     );
 
-    assert.equal(outB.vncUrl, 'http://global-box:6081/vnc.html');
+    assert.equal(outB.vncUrl, null);
     assert.equal(outB.boxState.resolved, false);
+    assert.equal(outB.boxState.state, 'starting');
     assert.equal(outB.boxState.reason, 'desktop-unresolved');
     assert.equal(warnings.length, 2);
     assert.equal(

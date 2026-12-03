@@ -320,10 +320,15 @@ export function rewriteBoxDesktopForReply(value, requestedAgentId, boxRouter) {
         console.warn(
           `[vnc] box desktop unresolved for ${agentId}: mode=${inspected.mode} available=${inspected.available} status=${box?.status ?? 'unknown'} host=${host} executionUrl=${executionUrl}`,
         );
+        // The box runs, but its desktop address could not be computed: leaving the deployment-wide
+        // `vncUrl` in place would show a viewer that looks connected to the wrong computer, so it is
+        // cleared and the state says "running, no address yet" rather than "running".
         return {
           ...value,
+          vncUrl: null,
+          forkVncUrl: null,
           boxState: {
-            state: 'running',
+            state: 'starting',
             resolved: false,
             boxId,
             boxName,
