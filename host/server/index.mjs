@@ -249,6 +249,109 @@ function isDirectLoopback(request) {
   const host = String(request.headers.host ?? "").trim().toLowerCase();
   return /^(?:127\.0\.0\.1|localhost|\[::1\])(?::\d{1,5})?$/.test(host);
 }
+
+const BOX_UNAVAILABLE_STATUSES = new Set(['disabled', 'stopped', 'unavailable']);
+
+/**
+ * Rewrite `getForeverBoxStatus` / `ensureForeverBox` reply `vncUrl`/`forkVncUrl` and attach
+ * `boxState` using the Bot's box resolution from `boxRouter`.
+ */
+export function rewriteBoxDesktopForReply(value, requestedAgentId, boxRouter) {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return value;
+  const agentId =
+    (typeof value.agentId === 'string' && value.agentId.trim()) ||
+    (typeof requestedAgentId === 'string' && requestedAgentId.trim()) ||
+    null;
+  if (!agentId) {
+    return {
+      ...value,
+      boxState: {
+        state: value?.state ?? null,
+        resolved: false,
+        reason: 'no-agent-id',
+      },
+    };
+  }
+  try {
+    const inspected = boxRouter?.inspectBot?.(agentId);
+    if (!inspected || typeof inspected !== 'object') {
+      return {
+        ...value,
+        boxState: {
+          resolved: false,
+          reason: 'resolve-failed',
+        },
+      };
+    }
+    const box = inspected.box ?? null;
+    const boxId = box?.id ?? null;
+    const boxName = box?.name ?? null;
+    const next = { ...value };
+    const isUsableBox =
+      inspected.mode === 'box' &&
+      inspected.available === true &&
+      box?.enabled !== false &&
+      !BOX_UNAVAILABLE_STATUSES.has(box?.status);
+    if (isUsableBox) {
+      const desktop = boxRouter?.desktopUrlForBot?.(agentId) ?? null;
+      if (desktop) {
+        if (typeof value.vncUrl === 'string' && value.vncUrl) next.vncUrl = desktop;
+        // A fork desktop is a window of the same box, so it follows the same address.
+        if (typeof value.forkVncUrl === 'string' && value.forkVncUrl) next.forkVncUrl = desktop;
+      }
+      next.boxState = {
+        state: 'running',
+        resolved: true,
+        boxId,
+        boxName,
+        source: 'registry',
+      };
+      return next;
+    }
+    if (inspected.mode === 'unavailable' || inspected.mode === 'box') {
+      next.vncUrl = null;
+      next.forkVncUrl = null;
+      next.boxState = {
+        state: 'absent',
+        resolved: true,
+        boxId,
+        boxName,
+        reason: inspected.reason ?? null,
+        code: inspected.code ?? null,
+      };
+      return next;
+    }
+    if (inspected.mode === 'none') {
+      next.vncUrl = null;
+      next.forkVncUrl = null;
+      next.boxState = {
+        state: 'absent',
+        resolved: true,
+        boxId: null,
+        boxName: null,
+        reason: inspected.reason ?? null,
+        ...(inspected.code !== undefined ? { code: inspected.code } : {}),
+      };
+      return next;
+    }
+    return {
+      ...value,
+      boxState: {
+        resolved: false,
+        reason: 'resolve-failed',
+      },
+    };
+  } catch {
+    return {
+      ...value,
+      boxState: {
+        resolved: false,
+        reason: 'resolve-failed',
+      },
+    };
+  }
+}
+
 export async function createSelfHostServer(options = {}) {
   // Primary ROKBOT_* env vars with GROKBOT_* fallback for smooth .env migration.
   const dataDir = resolve(
@@ -466,23 +569,8 @@ export async function createSelfHostServer(options = {}) {
    * with the address of the box this Bot actually runs on. The reply is left untouched whenever the
    * Bot's box cannot name a better desktop (no box, no desktop, or a local box reached in-process).
    */
-  const boxDesktopForReply = (value) => {
-    if (!value || typeof value !== 'object' || Array.isArray(value)) return value;
-    const agentId = typeof value.agentId === 'string' ? value.agentId : null;
-    if (!agentId) return value;
-    let desktop = null;
-    try {
-      desktop = executionNode.boxRouter?.desktopUrlForBot?.(agentId) ?? null;
-    } catch {
-      desktop = null;
-    }
-    if (!desktop) return value;
-    const next = { ...value };
-    if (typeof value.vncUrl === 'string' && value.vncUrl) next.vncUrl = desktop;
-    // A fork desktop is a window of the same box, so it follows the same address.
-    if (typeof value.forkVncUrl === 'string' && value.forkVncUrl) next.forkVncUrl = desktop;
-    return next;
-  };
+  const boxDesktopForReply = (value, requestedAgentId) =>
+    rewriteBoxDesktopForReply(value, requestedAgentId, executionNode.boxRouter);
   const profile = await new Profile(dataDir).load();
   const userProfilePhoto = new UserProfilePhoto({ profile, origin: request => requestOrigin(request) });
   // OAuth callbacks always return to the deployment domain, never to an ad-hoc request host.
@@ -2697,7 +2785,9 @@ export async function createSelfHostServer(options = {}) {
         }
         // The Bot computer's address must be the desktop of the box that Bot runs on, not the
         // deployment-wide one upstream builds it from.
-        if (rpcMethod === "getForeverBoxStatus" || rpcMethod === "ensureForeverBox") return boxDesktopForReply(value);
+        if (rpcMethod === "getForeverBoxStatus" || rpcMethod === "ensureForeverBox") {
+          return boxDesktopForReply(value, input?.id ?? input?.agentId);
+        }
         return value;
       };
 
