@@ -51,9 +51,9 @@
       "source": "dist/renderer/assets/chunk-general-pane-CZkpGQLQ.js",
       "newFile": false,
       "recipe": "005.gbp.gz",
-      "sha256": "4ce683bbb9fcec49763718f435da4c5c5907c0742e267eb3ab7b99c4be45c620",
-      "targetBytes": 273883,
-      "addedBytes": 141257
+      "sha256": "8f3b00fec8fc949ec931265fd089c7b3aa58297e19d210c25153941779750075",
+      "targetBytes": 277510,
+      "addedBytes": 144884
     },
     {
       "path": "dist/renderer/assets/chunk-marketplace-browse-model-CWOU11f0.js",
