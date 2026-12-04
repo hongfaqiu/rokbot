@@ -718,6 +718,7 @@ export function createModelPage({ api, toast, busy, refresh }) {
     const { form: editForm, title, body, submit, dialog } = profileEditor;
     body.replaceChildren(); editForm.reset(); title.textContent = t(entry ? '编辑模型档案' : '添加模型档案');
     const name = formField(body, 'name', '名称'), providerId = formSelect(body, 'providerId', '模型服务');
+    name.value = current.name ?? '';
     providerOptions(providerId, current.providerId);
     const modelField = node('label', 'field', t('模型 ID')), modelRow = node('div', 'inline-field'), model = document.createElement('input');
     model.name = 'model'; model.required = true; model.value = current.model; model.spellcheck = false;
