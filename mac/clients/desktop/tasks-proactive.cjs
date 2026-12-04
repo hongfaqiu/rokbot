@@ -454,6 +454,7 @@
         popoverEl.className = POPOVER_CLASS;
         popoverEl.setAttribute('role', 'dialog');
         popoverEl.hidden = true;
+        popoverEl.dataset.open = 'false';
       }
       if (!popoverEl.isConnected) doc.body.append(popoverEl);
       return popoverEl;

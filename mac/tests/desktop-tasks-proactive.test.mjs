@@ -64,3 +64,39 @@ test('Desktop preload, main.mjs, Web patcher, and Web bridge wire tasks-proactiv
   assert.ok(bridge.includes('RokBotTasksProactive?.installTasksProactive'));
   assert.ok(routes.includes('tasks(') && routes.includes('proactive('));
 });
+
+test('workspace.css prevents hidden task popovers from blocking clicks and keeps voice call controls non-draggable', () => {
+  const css = fs.readFileSync(path.join(ROOT, 'mac/clients/desktop/workspace.css'), 'utf8').replace(/\/\*[\s\S]*?\*\//g, '');
+  const extractRule = (selector) => {
+    const escaped = selector.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    const match = css.match(new RegExp(`(?:^|[\\r\\n}])\\s*${escaped}\\s*\\{([^}]*)\\}`));
+    assert.ok(match, `Missing CSS rule for ${selector}`);
+    return match[1];
+  };
+
+  assert.match(
+    css,
+    /\.rokbot-task-capsule\[hidden\][\s\S]*?\.rokbot-task-popover\[hidden\][\s\S]*?\.rokbot-proactive-pane\[hidden\]\s*\{[^}]*display:\s*none\s*!important/,
+  );
+
+  const popoverRule = extractRule('.rokbot-task-popover');
+  assert.match(popoverRule, /pointer-events:\s*none\b/);
+  assert.match(popoverRule, /-webkit-app-region:\s*no-drag\b/);
+  assert.match(popoverRule, /app-region:\s*no-drag\b/);
+
+  const popoverOpenRule = extractRule('.rokbot-task-popover[data-open="true"]');
+  assert.match(popoverOpenRule, /pointer-events:\s*auto\b/);
+
+  const capsuleRule = extractRule('.rokbot-task-capsule');
+  assert.match(capsuleRule, /-webkit-app-region:\s*no-drag\b/);
+  assert.match(capsuleRule, /app-region:\s*no-drag\b/);
+
+  assert.match(
+    css,
+    /\[data-voice-call-popover\][\s\S]*?\[data-voice-call-popover\]\s+button\s*\{[^}]*-webkit-app-region:\s*no-drag[\s\S]*?app-region:\s*no-drag/,
+  );
+  assert.doesNotMatch(
+    css,
+    /\[data-voice-call-popover\]\s+button\s*\{[^}]*pointer-events:\s*auto/,
+  );
+});
