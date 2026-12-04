@@ -18,6 +18,7 @@ import { createLocalExec } from './local-exec.mjs';
 import { createBrowserProviders } from './browser-providers.mjs';
 import { createSounds } from './sounds.mjs';
 import { mintVoiceCredential, createVoiceAvailability } from './voice.mjs';
+import voiceCallSettings from './voice-call-settings.cjs';
 import { externalHttpUrl } from './external-url.mjs';
 import { installExternalLinks } from './external-links.mjs';
 import { CANVAS_SCHEME, canvasAppId, createCanvasBridge } from './canvas-bridge.mjs';
@@ -55,6 +56,7 @@ let config, mainWindow, connectWindow, gateway, notifications, connectionError =
 let quitting = false, starting = true;
 let transport, tray;
 const transportBinary = path.join(process.resourcesPath, isWindows ? 'rokbot-tailcat.exe' : 'rokbot-tailcat');
+let voiceCallAgentId = '';
 let methodCall, accountProfile, localExec, browserProviders, voiceAvailability, deepLinksReady = false, pendingAgent = null;
 const ports = new Set();
 const store = credentialStore(profile, safeStorage);
@@ -698,10 +700,28 @@ ipcMain.handle('rokbot-local:voice-credential', async (event, agentId) => {
   if (!trusted(event, mainWindow) || !config || !gateway) throw new Error('Unexpected renderer');
   try {
     if (clientSettings.realtimeVoice !== true) throw new Error(localText('请启用实时语音。', 'Enable realtime voice.'));
-    return { ok: true, credential: await mintVoiceCredential({ request: gateway.request, server: config.server }, agentId) };
+    const voice = voiceCallSettings.requestVoice(voiceCallSettings.readPreference(clientSettings.voiceCall, agentId));
+    const credential = await mintVoiceCredential({ request: gateway.request, server: config.server }, agentId, voice);
+    voiceCallAgentId = agentId;
+    return { ok: true, credential };
   }
   // 1.1.0 reads a missing usage refusal as a usage limit; this failure is never one.
   catch (error) { return { ok: false, fault: { reason: 'unavailable' }, usageRefusal: null, detail: error.message }; }
+});
+// The gear in the call bar (voice-call-settings.cjs): the Bot of the latest call, the Host's
+// choices and this client's saved choice; a change is kept per Bot and sent to the active call.
+ipcMain.handle('rokbot-local:voice-call-settings', async event => {
+  if (!trusted(event, mainWindow) || !gateway) throw new Error('Unexpected renderer');
+  const options = await gateway.request('/local/voice/options', null, AbortSignal.timeout(10_000), 'GET');
+  return { agentId: voiceCallAgentId, options, preference: voiceCallSettings.readPreference(clientSettings.voiceCall, voiceCallAgentId) };
+});
+ipcMain.handle('rokbot-local:voice-call-preference', async (event, payload) => {
+  if (!trusted(event, mainWindow) || !gateway || !methodCall) throw new Error('Unexpected renderer');
+  const agentId = payload?.agentId;
+  const preference = await methodCall('setVoiceCallPreference', { agentId, voice: payload?.voice });
+  const result = await gateway.request('/local/voice/preference', { agentId, voice: voiceCallSettings.requestVoice(preference) ?? {} },
+    AbortSignal.timeout(10_000), 'PUT').catch(() => ({ applied: false }));
+  return { applied: result?.applied === true, preference };
 });
 ipcMain.handle('rokbot-local:voice-preference', async (event, enabled) => {
   if (!trusted(event, mainWindow) || !methodCall) throw new Error('Unexpected renderer');

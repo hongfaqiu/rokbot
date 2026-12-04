@@ -19,6 +19,7 @@ import './desktop/settings-nav.js';
 import './desktop/about-settings.js';
 import './desktop/bot-profile.js';
 import './desktop/tasks-proactive.js';
+import './desktop/voice-call-settings.js';
 import './desktop/brand-text.js';
 import './desktop/list-groups.js';
 import { installComposerSuggestions } from './suggestions.js';
@@ -129,6 +130,9 @@ function reportFocus() {
 profile = createProfile({ request: gateway.request, server, emit, onChange: reportConnection });
 const voice = createVoiceAvailability({ request: gateway.request, experiments, emit, getPreference: () => settings.realtimeVoice === true });
 const persistence = createPersistence(androidBoot.persistence);
+const voiceCallSettings = globalThis.RokBotVoiceCallSettings ?? null;
+const VOICE_CALL_KEY = 'rokbot:voice-call-settings';
+let voiceCallAgentId = '';
 const staging = createStaging();
 const attachments = createAttachments({ command: gateway.command, staging,
   onProgress: progress => emit('attachment-commit-progress', progress) });
@@ -306,7 +310,10 @@ window.localBot = Object.freeze({
   mintVoiceCredential: async agentId => {
     try {
       if (settings.realtimeVoice !== true) throw new Error(rokText('请启用实时语音。', 'Enable realtime voice.'));
-      return { ok: true, credential: await mintVoiceCredential({ request: gateway.request }, agentId) };
+      const voice = voiceCallSettings?.requestVoice(voiceCallSettings.readPreference(persistence.readClientPersistence({ key: VOICE_CALL_KEY }), agentId));
+      const credential = await mintVoiceCredential({ request: gateway.request }, agentId, voice);
+      voiceCallAgentId = agentId;
+      return { ok: true, credential };
     // 1.1.0 reads a missing usage refusal as a usage limit; this failure is never one.
     } catch (error) { return { ok: false, fault: { reason: 'unavailable' }, usageRefusal: null, detail: error.message }; }
   },
@@ -434,6 +441,27 @@ globalThis.RokBotAboutSettings?.installAboutSettings?.({
   window,
   locale,
   version: androidBoot.appVersion || '',
+});
+// The gear in the call bar (mac/clients/desktop/voice-call-settings.cjs): the voice and speed are
+// kept per Bot in the client persistence, sent with the next call and applied to the active one.
+voiceCallSettings?.installVoiceCallSettings({
+  document,
+  window,
+  locale,
+  load: async () => ({
+    agentId: voiceCallAgentId,
+    options: await gateway.request('/local/voice/options', null, timeout(10000), 'GET'),
+    preference: voiceCallSettings.readPreference(persistence.readClientPersistence({ key: VOICE_CALL_KEY }), voiceCallAgentId),
+  }),
+  save: async (agentId, voice) => {
+    if (typeof agentId !== 'string' || !/^[A-Za-z0-9_-]{1,256}$/.test(agentId)) throw new Error('Invalid Bot id');
+    const stored = voiceCallSettings.writePreference(persistence.readClientPersistence({ key: VOICE_CALL_KEY }), agentId, voice);
+    await persistence.writeClientPersistence({ key: VOICE_CALL_KEY, value: stored });
+    const preference = voiceCallSettings.readPreference(stored, agentId);
+    const result = await gateway.request('/local/voice/preference', { agentId, voice: voiceCallSettings.requestVoice(preference) ?? {} },
+      timeout(10000), 'PUT').catch(() => ({ applied: false }));
+    return { applied: result?.applied === true, preference };
+  },
 });
 // Task progress strip/drawer & Proactive interaction settings (mac/clients/desktop/tasks-proactive.cjs).
 const tasksProactiveController = globalThis.RokBotTasksProactive?.installTasksProactive?.({

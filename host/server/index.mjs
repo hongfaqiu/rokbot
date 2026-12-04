@@ -16,7 +16,7 @@ import { createAutoApproveStore } from "../runtime/auto-approve-rules.mjs";
 import { isConfiguredModelRouting, publicModelRouting } from "../runtime/model-routing.mjs";
 import { UpdatesManager } from "./updates.mjs";
 import { Speech } from "./speech.mjs";
-import { VoiceConfig } from './voice-config.mjs';
+import { VoiceConfig, callVoicePreference } from './voice-config.mjs';
 import { VoiceSynthesis } from './voice-synthesis.mjs';
 import { listFishVoices } from './voice-catalog.mjs';
 import { Voice } from './voice.mjs';
@@ -2063,8 +2063,24 @@ export async function createSelfHostServer(options = {}) {
       const found = device(request, web);
       check(userPermissionsFor(found).voice !== false, 403, '管理员已关闭该账号的语音权限');
       limiter.check(`voice-session:${found.id}`, 10);
-      const { agentId, audioProcessing } = await jsonBody(request, 2048);
-      return sendJson(response, 200, voice.issue(found.id, await verifyAgent(agentId, { includeProfile: true, userId: found.userId }), origin, audioProcessing));
+      const { agentId, audioProcessing, voice: preference } = await jsonBody(request, 2048);
+      const voicePreference = callVoicePreference(preference);
+      return sendJson(response, 200, voice.issue(found.id, await verifyAgent(agentId, { includeProfile: true, userId: found.userId }), origin, audioProcessing, voicePreference));
+    }
+    // Call settings (the gear in the call bar): the voices the administrator listed for the
+    // current provider and the speed range. IDs and names only; provider voice IDs stay here.
+    if (request.method === 'GET' && path === '/local/voice/options') {
+      const found = device(request, web);
+      check(userPermissionsFor(found).voice !== false, 403, '管理员已关闭该账号的语音权限');
+      return sendJson(response, 200, voiceConfig.callOptions());
+    }
+    if (request.method === 'PUT' && path === '/local/voice/preference') {
+      const found = device(request, web);
+      check(userPermissionsFor(found).voice !== false, 403, '管理员已关闭该账号的语音权限');
+      limiter.check(`voice-preference:${found.id}`, 60);
+      const { agentId, voice: preference } = await jsonBody(request, 2048);
+      check(typeof agentId === 'string' && agentId.length > 0 && agentId.length <= 256, 400, 'Invalid voice Bot');
+      return sendJson(response, 200, voice.updatePreference(found.id, agentId, callVoicePreference(preference) ?? null));
     }
     if (request.method === 'GET' && path === '/local/voice/status') {
       const found = device(request, web);

@@ -43,7 +43,7 @@
 ## Voice
 
 - Speech recognition uses Fish Audio or an OpenAI-compatible transcription service; a Mac can also use a local model.
-- Voice calls use the current Bot's model, context and tools, with recognition and speech synthesis handled by the services you configure.
+- Voice calls use the current Bot's model, context and tools, with recognition and speech synthesis handled by the services you configure. The gear in the call bar picks, per Bot, one of the voices the administrator offers under Voice and a speaking speed; a change during a call applies from the next reply.
 - Real-time calls are experimental.
 
 ## Scheduled tasks
