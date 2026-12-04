@@ -71,7 +71,7 @@ const blockShows = (block, id) => block.only ? mentions(block.only, id) : !menti
 
 test('the registry lists the pages in order, each with a group, title, description, icon and at most 2 tabs', async () => {
   assert.deepEqual(pages.map(page => page.id), [
-    'overview', 'usage',
+    'overview', 'usage', 'tasks',
     'bots', 'skills', 'apps', 'prompts', 'webhooks',
     'devices', 'notifications', 'network', 'execution', 'federation',
     'models', 'speech', 'media', 'web-tools', 'web-client', 'updates',
@@ -237,6 +237,7 @@ test('page labels have English text and the new files stay free of emoji and the
   assert.match(usersJs, /启动 Box/);
   assert.match(usersJs, /停止 Box/);
   assert.match(usersJs, /独立 Docker 网络/);
+  assert.match(usersJs, /\bmenu\(/);
   assert.match(usersJs, /boxRuntime\.reasonCode === 'docker-cli-missing' && boxRuntime\.expectedInContainer === true/);
   assert.match(usersJs, /classList\.remove\('is-warn'\)/);
   assert.match(usersJs, /classList\.add\('is-neutral'\)/);

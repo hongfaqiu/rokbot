@@ -18,6 +18,7 @@ import './desktop/group-create.js';
 import './desktop/settings-nav.js';
 import './desktop/about-settings.js';
 import './desktop/bot-profile.js';
+import './desktop/tasks-proactive.js';
 import './desktop/brand-text.js';
 import './desktop/list-groups.js';
 import { installComposerSuggestions } from './suggestions.js';
@@ -370,6 +371,21 @@ window.localBot = Object.freeze({
   canvasDelete: ({ id } = {}) => gateway.request(`/local/canvases/${canvasId(id)}`, null, timeout(15000), 'DELETE'),
   canvasOpenExternal: url => native('open-external', { url }),
   canvasFrameUrl: ({ id, theme } = {}) => `/canvas/app/${canvasId(id)}/frame?theme=${theme === 'dark' ? 'dark' : 'light'}`,
+  tasksOverview: () => gateway.request('/local/tasks/overview', null, timeout(15000), 'GET'),
+  tasksGet: agentId => gateway.request(`/local/tasks/${encodeURIComponent(String(agentId ?? ''))}`, null, timeout(15000), 'GET'),
+  tasksMutate: (agentId, payload) => gateway.request(`/local/tasks/${encodeURIComponent(String(agentId ?? ''))}/mutate`, payload ?? {}, timeout(15000), 'POST'),
+  tasksNudge: (agentId, payload) => gateway.request(`/local/tasks/${encodeURIComponent(String(agentId ?? ''))}/nudge`, payload ?? {}, timeout(90000), 'POST'),
+  proactiveSettingsGet: () => gateway.request('/local/proactive/settings', null, timeout(15000), 'GET'),
+  proactiveSettingsPut: payload => gateway.request('/local/proactive/settings', payload ?? {}, timeout(15000), 'PUT'),
+  proactiveHistory: opts => {
+    const params = new URLSearchParams();
+    if (opts?.agentId) params.set('agentId', String(opts.agentId));
+    if (opts?.limit) params.set('limit', String(opts.limit));
+    const qs = params.toString();
+    return gateway.request(`/local/proactive/history${qs ? `?${qs}` : ''}`, null, timeout(15000), 'GET');
+  },
+  proactiveTrigger: (agentId, payload) => gateway.request(`/local/proactive/${encodeURIComponent(String(agentId ?? ''))}/trigger`, payload ?? {}, timeout(90000), 'POST'),
+  onTaskProgress: callback => gateway.onChannel('task-progress', callback),
 });
 
 officialPreload(name => {
@@ -395,7 +411,7 @@ if (settingsNavUi && typeof MutationObserver === 'function') {
     const target = m.target;
     if (!target) return false;
     if (target === document.documentElement && m.type === 'attributes' && m.attributeName === 'class') return true;
-    return typeof target.closest === 'function' && Boolean(target.closest('.rokbot-settings-nav-host, [data-rokbot-settings-pane], [data-rokbot-about-settings], [data-rokbot-about-page], [data-rokbot-about-nav]'));
+    return typeof target.closest === 'function' && Boolean(target.closest('.rokbot-settings-nav-host, [data-rokbot-settings-pane], [data-rokbot-proactive-nav], [data-rokbot-about-settings], [data-rokbot-about-page], [data-rokbot-about-nav]'));
   };
   let navObserver = null;
   const runNavSync = () => {
@@ -419,6 +435,22 @@ globalThis.RokBotAboutSettings?.installAboutSettings?.({
   locale,
   version: androidBoot.appVersion || '',
 });
+// Task progress strip/drawer & Proactive interaction settings (mac/clients/desktop/tasks-proactive.cjs).
+const tasksProactiveController = globalThis.RokBotTasksProactive?.installTasksProactive?.({
+  document,
+  window,
+  locale,
+  getViewingAgentId: () => viewingAgentId,
+  listOverview: () => window.localBot.tasksOverview(),
+  getSnapshot: agentId => window.localBot.tasksGet(agentId),
+  mutateTask: (agentId, payload) => window.localBot.tasksMutate(agentId, payload),
+  nudgeTask: (agentId, payload) => window.localBot.tasksNudge(agentId, payload),
+  getProactiveSettings: () => window.localBot.proactiveSettingsGet(),
+  saveProactiveSettings: payload => window.localBot.proactiveSettingsPut(payload),
+  getProactiveHistory: opts => window.localBot.proactiveHistory(opts),
+  triggerProactive: (agentId, payload) => window.localBot.proactiveTrigger(agentId, payload),
+  onTaskProgress: cb => window.localBot.onTaskProgress(cb),
+});
 // Data for the desktop Bot details page (mac/clients/desktop/bot-profile.cjs).
 globalThis.RokBotBotProfile?.installBotProfile?.({
   document,
@@ -428,6 +460,11 @@ globalThis.RokBotBotProfile?.installBotProfile?.({
   usage: () => modelBridge.getUsage({}),
   modelConfig: () => modelBridge.getModelConfig(),
   connection: () => window.localBot.connectionStatus(),
+  getTaskProgress: id => window.localBot.tasksGet(id),
+  getProactiveSettings: () => window.localBot.proactiveSettingsGet(),
+  saveProactiveSettings: payload => window.localBot.proactiveSettingsPut(payload),
+  triggerProactive: (id, payload) => window.localBot.proactiveTrigger(id, payload),
+  openTaskDrawer: id => tasksProactiveController?.openDrawer?.(id),
 });
 globalThis.RokBotGroupCreate?.installGroupCreate?.({
   document,

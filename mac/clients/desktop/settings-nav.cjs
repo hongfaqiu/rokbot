@@ -59,7 +59,7 @@
     'general', 'account', 'appearance', 'theme', 'accent', 'bot', 'bot-color', 'language', 'timezone', 'spell-check',
     'microphone', 'network-debugger', 'hardware-acceleration', 'security', 'passkeys', 'security-keys',
     'selfie', 'input-suggestions',
-    'notifications', 'notification-sound-enabled', 'notification-sound',
+    'notifications', 'notification-sound-enabled', 'notification-sound', 'proactive-interaction',
     'model', 'usage-and-billing', 'usage', 'plan', 'manage-plan', 'personal-usage', 'usage-limits', 'on-demand',
     'billing', 'usage-breakdown', 'bot-usage', 'cancel-trial', 'usage-resets', 'additional-usage', 'my-plan',
     'computer', 'your-computer', 'computers', 'manage-devices', 'computer-use', 'bot-computer', 'computer-status',
@@ -77,7 +77,7 @@
       'microphone', 'network-debugger', 'hardware-acceleration', 'hardware-acceleration-restart', 'security',
       'passkeys', 'security-keys', 'selfie', 'input-suggestions',
     ],
-    notifications: ['notifications', 'notification-sound-enabled', 'notification-sound'],
+    notifications: ['notifications', 'notification-sound-enabled', 'notification-sound', 'proactive-interaction'],
     models: [
       'model', 'usage-and-billing', 'usage', 'plan', 'manage-plan', 'personal-usage', 'usage-limits',
       'additional-usage', 'my-plan', 'on-demand', 'billing', 'usage-breakdown', 'bot-usage',
@@ -164,12 +164,14 @@
     [/^(通知|notifications?)$/i, 'notifications'],
     [/^(模型|模型配置|model|models|model settings?)$/i, 'model'],
     [/^(输入建议|輸入建議|input suggestions)$/i, 'input-suggestions'],
+    [/^(主动互动|主動互動|proactive|proactive interactions?)$/i, 'proactive-interaction'],
     [/^(关于|關於|about)$/i, 'about'],
   ];
 
   function sectionKey(el) {
     if (!el) return '';
     if (el.getAttribute?.('data-rokbot-suggestions-nav') === '1') return 'input-suggestions';
+    if (el.getAttribute?.('data-rokbot-proactive-nav') === '1') return 'proactive-interaction';
     if (el.getAttribute?.('data-rokbot-about-nav') === '1') return 'about';
     const controls = el.getAttribute?.('aria-controls') || '';
     const match = /^sand-settings-panel-(.+)$/.exec(controls);

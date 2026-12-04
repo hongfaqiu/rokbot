@@ -123,6 +123,7 @@ import { routeCanvas } from "./canvas-http.mjs";
 import { routeCanvasApi } from "./canvas-api.mjs";
 import { createSpeedTest } from "./speedtest.mjs";
 import { SuggestionsService, SuggestionsSettings } from "./suggestions.mjs";
+import { createTasksProactiveApi } from "./tasks-proactive-api.mjs";
 
 const publicDir = fileURLToPath(new URL("./public/", import.meta.url));
 const assetTypes = { ".html": "text/html", ".js": "text/javascript", ".css": "text/css", ".svg": "image/svg+xml" };
@@ -721,6 +722,16 @@ export async function createSelfHostServer(options = {}) {
     webhooks,
   });
   const canAccessAgent = (userId, agentId) => tenants.canAccessAgent(userId ?? PRIMARY_USER_ID, agentId);
+  const tasksProactiveApi = createTasksProactiveApi({
+    dataDir,
+    hostCall: internalHostClient(hostUrl, internalToken),
+    canAccessAgent,
+    listAccessibleAgentIds: async (uid) => {
+      const status = await hostStatus({ userId: uid });
+      return status.connected ? status.agents.map((item) => item.id) : [];
+    },
+    limiter,
+  });
   const usageFilterFor = (userId, isAdmin) =>
     isAdmin || !userId ? null : (row) => Boolean(row?.agentId && canAccessAgent(userId, row.agentId));
   // ?timeZone= (default: the Host's) and an optional ?period=today|7d|30d to return one period.
@@ -1647,6 +1658,19 @@ export async function createSelfHostServer(options = {}) {
         return sendJson(response, 200, { settings: await autoCompactionSettings.save(await jsonBody(request)) });
       }
     }
+    if (path.startsWith('/admin/api/tasks') || path.startsWith('/admin/api/proactive')) {
+      if (method !== 'GET') requireAdmin(actor);
+      const handled = await tasksProactiveApi.handleTasksAndProactive({
+        request,
+        response,
+        path,
+        prefix: '/admin/api',
+        userId,
+        rateKey: `admin:${userId}`,
+        url,
+      });
+      if (handled !== false) return handled;
+    }
     if (method === "POST" && path === "/admin/api/pairing-keys") {
       const body = await jsonBody(request, 8192, { allowEmpty: true });
       const targetUserId = typeof body?.userId === "string" && body.userId.trim() ? body.userId.trim() : userId;
@@ -2382,6 +2406,19 @@ export async function createSelfHostServer(options = {}) {
         force: body?.force === true,
         settings: userSuggestionsSettings,
       }), requestId });
+    }
+    if (path.startsWith("/local/tasks") || path.startsWith("/local/proactive")) {
+      const found = device(request, web);
+      const handled = await tasksProactiveApi.handleTasksAndProactive({
+        request,
+        response,
+        path,
+        prefix: "/local",
+        userId: found.userId,
+        rateKey: found.id,
+        url,
+      });
+      if (handled !== false) return handled;
     }
     if (["GET", "PUT"].includes(request.method) && path === "/local/device") {
       const found = device(request, web);

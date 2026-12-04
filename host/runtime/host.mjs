@@ -140,6 +140,12 @@ async function stop(signal) {
   try {
     host.transcript?.rokbotAutoCompaction?.dispose?.();
   } catch {}
+  try {
+    host.transcript?.rokbotProactive?.dispose?.();
+  } catch {}
+  try {
+    host.transcript?.rokbotTaskProgress?.dispose?.();
+  } catch {}
   await gateway?.close();
   await host.dispose();
   await executionTransport.close();
@@ -197,10 +203,38 @@ try {
     if (args?.action === 'rokbot.box-desktop') {
       return boxRouter.requestDesktopForBot(args.agentId, { capability: args.capability });
     }
+    if (args?.action === 'rokbot.task-progress.get') {
+      return host.transcript?.rokbotTaskProgress?.getSnapshot?.(args.agentId) ?? null;
+    }
+    if (args?.action === 'rokbot.task-progress.list') {
+      return { items: host.transcript?.rokbotTaskProgress?.getOverview?.(args.agentIds) ?? [] };
+    }
+    if (args?.action === 'rokbot.task-progress.mutate') {
+      return host.transcript?.rokbotTaskProgress?.mutateTask?.(args.agentId, args.payload) ?? { ok: false, reason: 'unavailable' };
+    }
+    if (args?.action === 'rokbot.task-progress.nudge') {
+      return host.transcript?.rokbotTaskProgress?.nudge?.(args.agentId, args.payload) ?? { ok: false, reason: 'unavailable' };
+    }
+    if (args?.action === 'rokbot.proactive.overview') {
+      return { items: host.transcript?.rokbotProactive?.getOverview?.(args.agentIds) ?? [] };
+    }
+    if (args?.action === 'rokbot.proactive.history') {
+      return { items: host.transcript?.rokbotProactive?.getHistory?.(args) ?? [] };
+    }
+    if (args?.action === 'rokbot.proactive.trigger') {
+      return host.transcript?.rokbotProactive?.triggerNow?.(args.agentId, args.payload) ?? { ok: false, reason: 'unavailable' };
+    }
+    if (args?.action === 'rokbot.proactive.reload') {
+      host.transcript?.rokbotProactive?.reloadSettings?.();
+      return { ok: true };
+    }
     return host.requireHostExtensions().api('mcp').applicationRpc(args);
   };
-  // Session list fields (last message time, pending cards) for every client.
-  const listArrangement = createListArrangement({ readTail: transcriptTailReader(host) });
+  // Session list fields (last message time, pending cards, task progress summary) for every client.
+  const listArrangement = createListArrangement({
+    readTail: transcriptTailReader(host),
+    readTaskSummary: id => host.transcript?.rokbotTaskProgress?.getSummary?.(id) ?? null,
+  });
   const getHostHealth = () => {
     const base = host.getHealth();
     const searchIndex = host.hostExtensions?.api('content-search')?.getHealth?.();
@@ -222,9 +256,17 @@ try {
       return result;
     };
   }
+  const subscribeGateway = listener => {
+    const unsubHost = host.subscribe(listener);
+    const unsubProgress = host.transcript?.rokbotTaskProgress?.subscribe?.(listener);
+    return () => {
+      try { unsubProgress?.(); } catch {}
+      return unsubHost();
+    };
+  };
   gateway = await library.startGatewayServer({
     api: decorateLocalMigrationApi({ api: decorateLocalSharingApi({ api: withSearchAnswer({ ...hostApi, localApplicationRpc }), host }), host }),
-    subscribe: subscribeWithListArrangement(listener => host.subscribe(listener), listArrangement, rosterRefresher(host)),
+    subscribe: subscribeWithListArrangement(subscribeGateway, listArrangement, rosterRefresher(host)),
     getHealth: getHostHealth, startedAt: host.startedAt,
     host: process.env.ROKBOT_HOST_BIND ?? process.env.GROKBOT_HOST_BIND ?? '0.0.0.0', port: Number(process.env.ROKBOT_HOST_PORT ?? process.env.GROKBOT_HOST_PORT ?? 1340),
     ...(internalToken ? { authToken: internalToken } : {}),

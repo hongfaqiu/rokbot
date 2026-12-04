@@ -14,6 +14,7 @@ export const SCENARIO_KEYS = Object.freeze([
   'autoReview',
   'subagent',
   'automation',
+  'proactive',
 ]);
 export const ADAPTIVE_TIERS = Object.freeze(['simple', 'medium', 'complex']);
 export const DIFFICULTY_TO_ADAPTIVE_TIER = Object.freeze({ routine: 'simple', reasoning: 'medium', expert: 'complex' });

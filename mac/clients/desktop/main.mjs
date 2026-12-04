@@ -261,7 +261,11 @@ async function showWorkspace() {
     void gateway.command('setWindowFocused', { isFocused: Boolean(mainWindow?.isFocused()) }).catch(() => {});
     if (mainWindow?.isFocused()) void accountProfile?.refresh().catch(() => {});
   };
-  gateway = createGateway(activeConfig, unauthorized, reportFocus, reportConnection);
+  gateway = createGateway(activeConfig, unauthorized, reportFocus, reportConnection, (channel, payload) => {
+    if (channel === 'task-progress' && mainWindow && !mainWindow.isDestroyed()) {
+      mainWindow.webContents.send('rokbot-local:task-progress', payload);
+    }
+  });
   // The Host lists unnamed desktop clients as Macs; Windows and Linux report themselves once per session.
   if (isWindows || isLinux) void gateway.request('/local/device', { kind: 'desktop', clientKind: isWindows ? 'windows' : 'linux', appVersion: app.getVersion() },
     AbortSignal.timeout(15000), 'PUT').catch(() => {});
@@ -568,6 +572,50 @@ ipcMain.handle('rokbot-local:suggestions-feedback', (event, payload) => {
 ipcMain.handle('rokbot-local:suggestions-habits-clear', event => {
   if (!trusted(event, mainWindow) || !gateway) throw new Error('Unexpected renderer');
   return gateway.request('/local/suggestions/habits', null, AbortSignal.timeout(10000), 'DELETE');
+});
+ipcMain.handle('rokbot-local:tasks-overview', event => {
+  if (!trusted(event, mainWindow) || !gateway) throw new Error('Unexpected renderer');
+  return gateway.request('/local/tasks/overview', null, AbortSignal.timeout(15000), 'GET');
+});
+ipcMain.handle('rokbot-local:tasks-get', (event, payload) => {
+  if (!trusted(event, mainWindow) || !gateway) throw new Error('Unexpected renderer');
+  const agentId = String(payload?.agentId ?? '').trim();
+  if (!agentId) return { ok: true, snapshot: null };
+  return gateway.request(`/local/tasks/${encodeURIComponent(agentId)}`, null, AbortSignal.timeout(15000), 'GET');
+});
+ipcMain.handle('rokbot-local:tasks-mutate', (event, payload) => {
+  if (!trusted(event, mainWindow) || !gateway) throw new Error('Unexpected renderer');
+  const agentId = String(payload?.agentId ?? '').trim();
+  if (!agentId) throw new Error('Invalid agentId');
+  return gateway.request(`/local/tasks/${encodeURIComponent(agentId)}/mutate`, payload?.payload ?? {}, AbortSignal.timeout(15000), 'POST');
+});
+ipcMain.handle('rokbot-local:tasks-nudge', (event, payload) => {
+  if (!trusted(event, mainWindow) || !gateway) throw new Error('Unexpected renderer');
+  const agentId = String(payload?.agentId ?? '').trim();
+  if (!agentId) throw new Error('Invalid agentId');
+  return gateway.request(`/local/tasks/${encodeURIComponent(agentId)}/nudge`, payload?.payload ?? {}, AbortSignal.timeout(90000), 'POST');
+});
+ipcMain.handle('rokbot-local:proactive-settings-get', event => {
+  if (!trusted(event, mainWindow) || !gateway) throw new Error('Unexpected renderer');
+  return gateway.request('/local/proactive/settings', null, AbortSignal.timeout(15000), 'GET');
+});
+ipcMain.handle('rokbot-local:proactive-settings-put', (event, payload) => {
+  if (!trusted(event, mainWindow) || !gateway) throw new Error('Unexpected renderer');
+  return gateway.request('/local/proactive/settings', payload ?? {}, AbortSignal.timeout(15000), 'PUT');
+});
+ipcMain.handle('rokbot-local:proactive-history', (event, payload) => {
+  if (!trusted(event, mainWindow) || !gateway) throw new Error('Unexpected renderer');
+  const params = new URLSearchParams();
+  if (payload?.agentId) params.set('agentId', String(payload.agentId));
+  if (payload?.limit) params.set('limit', String(payload.limit));
+  const qs = params.toString();
+  return gateway.request(`/local/proactive/history${qs ? `?${qs}` : ''}`, null, AbortSignal.timeout(15000), 'GET');
+});
+ipcMain.handle('rokbot-local:proactive-trigger', (event, payload) => {
+  if (!trusted(event, mainWindow) || !gateway) throw new Error('Unexpected renderer');
+  const agentId = String(payload?.agentId ?? '').trim();
+  if (!agentId) throw new Error('Invalid agentId');
+  return gateway.request(`/local/proactive/${encodeURIComponent(agentId)}/trigger`, payload?.payload ?? {}, AbortSignal.timeout(90000), 'POST');
 });
 // Composer suggestions and inline completion. Each call carries a renderer request id so a newer
 // keystroke (rokbot-local:suggestions-cancel) aborts the Host request it replaces.

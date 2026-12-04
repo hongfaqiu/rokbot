@@ -100,6 +100,7 @@ export function scenarioForSessionOptions(options) {
   if (options?.isSummarizationSession) return 'summarization';
   if (options?.modelId === 'sand-memory-extraction') return 'memoryExtraction';
   if (options?.isSubagent) return 'subagent';
+  if (options?.isProactiveCheckIn) return 'proactive';
   if (options?.inAutomationRun) return 'automation';
   return null;
 }
@@ -109,6 +110,7 @@ const USAGE_KIND_BY_SCENARIO = {
   memoryExtraction: 'memory',
   subagent: 'subagent',
   automation: 'automation',
+  proactive: 'proactive',
 };
 
 export function createInference(config, library, services, { fetchImpl, sessionFactory = createModelSession } = {}) {
@@ -147,7 +149,7 @@ export function createInference(config, library, services, { fetchImpl, sessionF
             const selected = { ...select(scenarioRoute), fallbacks: scenarioRoute.fallbacks.map(select) };
             selectRequest = async ({ signal } = {}) => { signal?.throwIfAborted(); return selected; };
           } else {
-            const disableAdaptive = scenario === 'summarization' || scenario === 'memoryExtraction';
+            const disableAdaptive = scenario === 'summarization' || scenario === 'memoryExtraction' || scenario === 'proactive';
             const routerConfig = disableAdaptive
               ? (config.modelRouting
                 ? (config.modelRouting.adaptiveRouting?.enabled
