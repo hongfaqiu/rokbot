@@ -16,7 +16,7 @@ import { createAutoApproveStore } from "../runtime/auto-approve-rules.mjs";
 import { isConfiguredModelRouting, publicModelRouting } from "../runtime/model-routing.mjs";
 import { UpdatesManager } from "./updates.mjs";
 import { Speech } from "./speech.mjs";
-import { VoiceConfig } from './voice-config.mjs';
+import { VoiceConfig, callVoicePreference } from './voice-config.mjs';
 import { VoiceSynthesis } from './voice-synthesis.mjs';
 import { listFishVoices } from './voice-catalog.mjs';
 import { Voice } from './voice.mjs';
@@ -453,7 +453,7 @@ export async function createSelfHostServer(options = {}) {
   };
   const requestOrigin = (request, web = false) =>
     originFor(request, network.isIngress(request) || isDirectLoopback(request) ? "" : (web ? webCanonical : canonical));
-  const updatesOriginFor = (request, web = false) => {
+  const clientOriginFor = (request, web = false) => {
     if (network.isIngress(request) || isDirectLoopback(request)) {
       return originFor(request, "");
     }
@@ -476,6 +476,7 @@ export async function createSelfHostServer(options = {}) {
     }
     return requestOrigin(request, web);
   };
+  const updatesOriginFor = clientOriginFor;
   const webhookOrigin = (request, origin) =>
     resolveWebhookOrigin({ canonical, requestOrigin: origin, isIngress: network.isIngress(request) });
   const hostDataDir = resolve(
@@ -580,7 +581,10 @@ export async function createSelfHostServer(options = {}) {
   const models = new Models(dataDir, {
     filename: options.modelFile ?? process.env.ROKBOT_MODEL_ENV ?? process.env.GROKBOT_MODEL_ENV,
     onModelSaved: options.onModelSaved,
+    onModelForceReload: options.onModelForceReload ?? options.onModelSaved,
     getReloadStatus: options.getReloadStatus,
+    getRunningTurns: options.getRunningTurns ?? readCoreRunningTurns,
+    ...(options.forceGraceMs !== undefined ? { forceGraceMs: options.forceGraceMs } : {}),
     fetchImpl: options.modelFetch,
     autoSync: options.modelAutoSync !== false,
   });
@@ -947,44 +951,69 @@ export async function createSelfHostServer(options = {}) {
     const vncDevice = auth.device(found.id);
     check(vncDevice, 401, "桌面访问票据已失效，请重新打开电脑预览");
     check(userPermissionsFor(vncDevice).virtualComputer !== false, 403, "管理员已关闭该账号的虚拟电脑权限");
+    const ticketBotId = ticketValue?.botId ?? null;
     url.searchParams.delete("ticket");
-    const execution = executionNode.vnc(route.slot, `${route.path}${url.search}`);
+    // The display selection is the Host's decision, so the request cannot pick another display itself.
+    for (const name of ['token', 'password'])
+      url.searchParams.delete(name);
+    let execution;
+    try {
+      execution = executionNode.vnc(route.slot, `${route.path}${url.search}`, { botId: ticketBotId });
+    } catch (error) {
+      if (error?.code === 'E_NO_BOX') throw new HttpError(403, error.message);
+      if (error?.code === 'E_BOX_UNAVAILABLE') throw new HttpError(503, error.message);
+      throw error;
+    }
     const activeRevision = executionNode.active()?.revision;
     if (activeRevision !== executionRevision) {
       executionRevision = activeRevision; connections.close();
     }
-    // The window this ticket was issued for is checked before any other display is forwarded to (issue
-    // #175: the box writes a fork window's token after its websockify starts, so the one it named may
-    // not be answerable yet).
-    let upstream = (await viewerTargetFor(request, route.slot, ticketDisplay));
-    // The display selection is the Host's decision, so the request cannot pick another display itself.
-    for (const name of ['token', 'password'])
-      url.searchParams.delete(name);
-    // The window the box named in the vncUrl this ticket was issued for wins: a box holds one display per
-    // fork window, and a resolved or discovered display (the newest one, #92) need not be the bot's. The
-    // Host's own resolution only fills in a ticket that names no window. The shared noVNC (6081) refuses
-    // a socket without a token ("Token not present").
-    // A ticket whose window is not answerable yet (#175) has no resolved display to attach to: the socket
-    // is not forwarded, so the page reconnects with a ticket the Host knows.
-    if (upstream?.state?.source === 'pending') {
-      return { refused: upstream.state.reason, ticketCookie: `rokbot_vnc_${route.slot}=${ticket}; Path=/vnc/${route.slot}/; HttpOnly; SameSite=Strict; Max-Age=${Math.floor(tickets.ttlMs / 1000)}${origin.startsWith("https:") ? "; Secure" : ""}` };
+    let upstream;
+    let displayQuery = '';
+    if (execution?.isRemoteBox) {
+      upstream = execution.target;
+      displayQuery = ticketDisplay ? `token=${ticketDisplay}` : '';
+    } else if (execution?.isBotLocalBox) {
+      upstream = execution.target;
+      const ticketToken = ticketDisplay && selectionTokenFor(upstream.href, Number(ticketDisplay));
+      if (ticketToken) {
+        upstream = new URL(upstream.href);
+        upstream.search = `?token=${ticketToken}`;
+      }
+      displayQuery = ticketToken ? `token=${ticketToken}` : '';
+    } else {
+      // The window this ticket was issued for is checked before any other display is forwarded to (issue
+      // #175: the box writes a fork window's token after its websockify starts, so the one it named may
+      // not be answerable yet).
+      upstream = await viewerTargetFor(request, route.slot, ticketDisplay);
+      // The window the box named in the vncUrl this ticket was issued for wins: a box holds one display per
+      // fork window, and a resolved or discovered display (the newest one, #92) need not be the bot's. The
+      // Host's own resolution only fills in a ticket that names no window. The shared noVNC (6081) refuses
+      // a socket without a token ("Token not present").
+      // A ticket whose window is not answerable yet (#175) has no resolved display to attach to: the socket
+      // is not forwarded, so the page reconnects with a ticket the Host knows.
+      if (upstream?.state?.source === 'pending') {
+        return { refused: upstream.state.reason, ticketCookie: `rokbot_vnc_${route.slot}=${ticket}; Path=/vnc/${route.slot}/; HttpOnly; SameSite=Strict; Max-Age=${Math.floor(tickets.ttlMs / 1000)}${origin.startsWith("https:") ? "; Secure" : ""}` };
+      }
+      const ticketToken = ticketDisplay && selectionTokenFor(upstream.href, Number(ticketDisplay));
+      if (ticketToken) {
+        upstream = new URL(upstream.href);
+        upstream.search = `?token=${ticketToken}`;
+      }
+      if (upstream?.state?.source === 'pending') {
+        // The box has not answered the window this viewer is attached to yet. Nothing is forwarded, so the
+        // Host does not send the socket to a display the box would answer "Token 'N' not found" for; the
+        // open socket is closed and noVNC reconnects in a few seconds, now with a ticket the Host knows.
+        return { refused: upstream.state.reason, ticketCookie: `rokbot_vnc_${route.slot}=${ticket}; Path=/vnc/${route.slot}/; HttpOnly; SameSite=Strict; Max-Age=${Math.floor(tickets.ttlMs / 1000)}${origin.startsWith("https:") ? "; Secure" : ""}` };
+      }
+      displayQuery = new URLSearchParams(upstream.search).get('token') ? upstream.search.replace(/^\?/, '') : '';
     }
-    const ticketToken = ticketDisplay && selectionTokenFor(upstream.href, Number(ticketDisplay));
-    if (ticketToken) {
-      upstream = new URL(upstream.href);
-      upstream.search = `?token=${ticketToken}`;
-    }
-    if (upstream?.state?.source === 'pending') {
-      // The box has not answered the window this viewer is attached to yet. Nothing is forwarded, so the
-      // Host does not send the socket to a display the box would answer "Token 'N' not found" for; the
-      // open socket is closed and noVNC reconnects in a few seconds, now with a ticket the Host knows.
-      return { refused: upstream.state.reason, ticketCookie: `rokbot_vnc_${route.slot}=${ticket}; Path=/vnc/${route.slot}/; HttpOnly; SameSite=Strict; Max-Age=${Math.floor(tickets.ttlMs / 1000)}${origin.startsWith("https:") ? "; Secure" : ""}` };
-    }
+    const { isRemoteBox: _isRemoteBox, isBotLocalBox: _isBotLocalBox, ...executionProps } = execution ?? {};
     return {
       target: upstream,
       path: `${route.path}${url.search}`,
-      displayQuery: new URLSearchParams(upstream.search).get('token') ? upstream.search.replace(/^\?/, '') : '',
-      ...(execution ?? {}),
+      displayQuery,
+      ...executionProps,
       deviceId: found.id,
       ticketCookie: `rokbot_vnc_${route.slot}=${ticket}; Path=/vnc/${route.slot}/; HttpOnly; SameSite=Strict; Max-Age=${Math.floor(tickets.ttlMs / 1000)}${origin.startsWith("https:") ? "; Secure" : ""}`,
     };
@@ -1083,6 +1112,35 @@ export async function createSelfHostServer(options = {}) {
       };
     } catch {
       return { connected: false, agents: [] };
+    }
+  }
+  async function readCoreRunningTurns() {
+    try {
+      const result = await fetch(new URL('/health', hostUrl), {
+        method: 'GET',
+        headers: internalToken ? { authorization: `Bearer ${internalToken}` } : {},
+        redirect: 'error',
+        signal: AbortSignal.timeout(800),
+      });
+      if (!result.ok) {
+        await result.body?.cancel().catch(() => {});
+        return null;
+      }
+      const health = await result.json().catch(() => null);
+      if (Number.isInteger(health?.runningTurns) && health.runningTurns >= 0) {
+        return health.runningTurns;
+      }
+      if (health?.ok && health.isBusy === false) return 0;
+      if (health?.ok && health.isBusy === true) {
+        const status = await hostStatus();
+        if (status.connected) {
+          const running = status.agents.filter(item => item.isRunning).length;
+          if (running > 0) return running;
+        }
+      }
+      return null;
+    } catch {
+      return null;
     }
   }
   async function verifyAgent(agentId, { includeProfile = false, userId = null } = {}) {
@@ -2063,8 +2121,24 @@ export async function createSelfHostServer(options = {}) {
       const found = device(request, web);
       check(userPermissionsFor(found).voice !== false, 403, '管理员已关闭该账号的语音权限');
       limiter.check(`voice-session:${found.id}`, 10);
-      const { agentId, audioProcessing } = await jsonBody(request, 2048);
-      return sendJson(response, 200, voice.issue(found.id, await verifyAgent(agentId, { includeProfile: true, userId: found.userId }), origin, audioProcessing));
+      const { agentId, audioProcessing, voice: preference } = await jsonBody(request, 2048);
+      const voicePreference = callVoicePreference(preference);
+      return sendJson(response, 200, voice.issue(found.id, await verifyAgent(agentId, { includeProfile: true, userId: found.userId }), origin, audioProcessing, voicePreference));
+    }
+    // Call settings (the gear in the call bar): the voices the administrator listed for the
+    // current provider and the speed range. IDs and names only; provider voice IDs stay here.
+    if (request.method === 'GET' && path === '/local/voice/options') {
+      const found = device(request, web);
+      check(userPermissionsFor(found).voice !== false, 403, '管理员已关闭该账号的语音权限');
+      return sendJson(response, 200, voiceConfig.callOptions());
+    }
+    if (request.method === 'PUT' && path === '/local/voice/preference') {
+      const found = device(request, web);
+      check(userPermissionsFor(found).voice !== false, 403, '管理员已关闭该账号的语音权限');
+      limiter.check(`voice-preference:${found.id}`, 60);
+      const { agentId, voice: preference } = await jsonBody(request, 2048);
+      check(typeof agentId === 'string' && agentId.length > 0 && agentId.length <= 256, 400, 'Invalid voice Bot');
+      return sendJson(response, 200, voice.updatePreference(found.id, agentId, callVoicePreference(preference) ?? null));
     }
     if (request.method === 'GET' && path === '/local/voice/status') {
       const found = device(request, web);
@@ -2141,7 +2215,7 @@ export async function createSelfHostServer(options = {}) {
     }
     if (path.startsWith("/vnc/")) {
       check(["GET", "HEAD"].includes(request.method), 405, "不支持的请求方法");
-      const access = await vncAccess(request, url, path, origin, web);
+      const access = await vncAccess(request, url, path, clientOriginFor(request, web), web);
       connections.track(access.deviceId, response);
       // The web client's computer view gains the bridge (web-routes.mjs serves its scripts).
       const page = web && request.method === "GET" && /^\/vnc\/(desktop|fork)\/vnc(_lite|_auto)?\.html$/.test(path);
@@ -2202,7 +2276,7 @@ export async function createSelfHostServer(options = {}) {
       const found = device(request, web);
       const [summary, reload, hostVersion] = await Promise.all([
         models.statusSummary(),
-        models.localReloadStatus(),
+        models.localReloadStatus({ isAdmin: found.role === "admin" && canDeviceConfigureModel(found) }),
         readHostVersion(),
       ]);
       const policy = tenants.policyForUser(found.userId ?? PRIMARY_USER_ID);
@@ -2242,7 +2316,7 @@ export async function createSelfHostServer(options = {}) {
         needsModel: !configured,
         routingMigrated: current.routingMigrated,
         ...(current.corruptConfig ? { corruptConfig: true } : {}),
-        reload: await models.localReloadStatus(),
+        reload: await models.localReloadStatus({ isAdmin: found.role === "admin" }),
         canConfigureModel: true,
       });
     }
@@ -2257,7 +2331,7 @@ export async function createSelfHostServer(options = {}) {
         hasJevApiKey: saved.hasJevApiKey,
         configured: saved.configured,
         needsModel: !saved.configured,
-        reload: await models.localReloadStatus(),
+        reload: await models.localReloadStatus({ isAdmin: found.role === "admin" }),
         canConfigureModel: true,
       });
     }
@@ -2272,6 +2346,19 @@ export async function createSelfHostServer(options = {}) {
       await authorizeDeviceModel(request, found);
       limiter.check(`local-model-test:${found.id}`, 10);
       return sendJson(response, 200, await models.test(await jsonBody(request)));
+    }
+    if (request.method === "POST" && path === "/local/model/reload/force") {
+      const found = device(request, web);
+      check(found.role === "admin", 403, "仅管理员可强制应用模型配置");
+      await authorizeDeviceModel(request, found);
+      limiter.check(`local-model-force:${found.id}`, 5);
+      if (request.headers["content-type"]) {
+        await jsonBody(request, 4096, { allowEmpty: true });
+      }
+      const reload = await models.requestForceReload({
+        requestedBy: { deviceId: found.id, userId: found.userId ?? null },
+      });
+      return sendJson(response, 202, { ok: true, reload });
     }
     if (["GET", "PUT"].includes(request.method) && path === "/local/suggestions/settings") {
       const found = device(request, web);
@@ -2647,6 +2734,7 @@ export async function createSelfHostServer(options = {}) {
       check(!['/api/importLocalSharedBot', '/api/localApplicationRpc', '/api/importLocalMigrationBot', '/api/importLocalMigrationUserMemory'].includes(path), 403, 'Administrator operation');
 
       if (request.method === "GET" && path === "/events") {
+        const vncOrigin = clientOriginFor(request, web);
         return proxyHttp(request, response, {
           target: hostUrl,
           path: `${path}${url.search}`,
@@ -2660,7 +2748,7 @@ export async function createSelfHostServer(options = {}) {
               isPrimary: (userId ?? PRIMARY_USER_ID) === tenants.primaryUserId,
             });
             if (scoped === null) return null;
-            return rewriteSharingUrls(tickets.rewrite(scoped, found.id, origin), mainOrigin);
+            return rewriteSharingUrls(tickets.rewrite(scoped, found.id, vncOrigin), mainOrigin);
           },
         });
       }
@@ -2821,7 +2909,7 @@ export async function createSelfHostServer(options = {}) {
         return sendJson(
           response,
           200,
-          rewriteSharingUrls(tickets.rewrite(result, found.id, origin), mainOrigin),
+          rewriteSharingUrls(tickets.rewrite(result, found.id, clientOriginFor(request, web)), mainOrigin),
         );
       }
 
@@ -2852,7 +2940,7 @@ export async function createSelfHostServer(options = {}) {
             }
           }
         }
-        return sendJson(response, 200, rewriteSharingUrls(tickets.rewrite(created, found.id, origin), mainOrigin));
+        return sendJson(response, 200, rewriteSharingUrls(tickets.rewrite(created, found.id, clientOriginFor(request, web)), mainOrigin));
       }
 
       const canSee = (id) => canAccessAgent(userId, id);
@@ -2892,12 +2980,17 @@ export async function createSelfHostServer(options = {}) {
         return value;
       };
 
+      const vncOrigin = clientOriginFor(request, web);
+      const rpcBotId = typeof input?.id === "string" && input.id
+        ? input.id
+        : (typeof input?.agentId === "string" && input.agentId ? input.agentId : null);
+
       return proxyHttp(request, response, {
         target: hostUrl,
         path: `${path}${url.search}`,
         token: internalToken,
         body: raw,
-        rewrite: (value) => rewriteSharingUrls(tickets.rewrite(scopeReply(value), found.id, origin), mainOrigin),
+        rewrite: (value) => rewriteSharingUrls(tickets.rewrite(scopeReply(value), found.id, vncOrigin, { botId: rpcBotId }), mainOrigin),
         // Every listAgents caller renders the picker/notifications from id/name/title only and draws
         // an initial when avatarDataUrl is null (group-create.cjs); the full inline avatars are ~500KB
         // each and time out at 25+ bots. Ask the Host for the slim shape (~90KB) instead; a full image
@@ -2988,7 +3081,8 @@ export async function createSelfHostServer(options = {}) {
             url.searchParams.get('ticket') ?? cookie(request, `rokbot_vnc_${vncPath(url.pathname, true)?.slot}`), vncPath(url.pathname, true)?.slot);
           if (!bridgeAsk) delete request.headers[VNC_RETRY_HEADER];
         }
-        const access = await vncAccess(request, url, url.pathname, origin, web);
+        const vncOrigin = clientOriginFor(request, web);
+        const access = await vncAccess(request, url, url.pathname, vncOrigin, web);
         if (bridgeAsk) {
           // The bridge asked for a retry for its page: the same Host GET served the page, so this says
           // what that page's next socket carries, and closing this one makes noVNC reconnect with it.

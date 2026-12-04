@@ -850,10 +850,10 @@ html.rokbot-phone .rokbot-suggestions__dismiss {
   font-weight: 500;
   line-height: 1;
   box-shadow: var(--rokbot-glass-shadow, 0 2px 12px rgba(0, 0, 0, 0.06), 0 0 0 0.5px var(--tp-border));
-  -webkit-app-region: no-drag;
-  app-region: no-drag;
   cursor: pointer;
   pointer-events: auto;
+  -webkit-app-region: no-drag;
+  app-region: no-drag;
   user-select: none;
   transition: transform 180ms cubic-bezier(0.22, 1, 0.36, 1), box-shadow 180ms ease, background-color 140ms ease, opacity 140ms ease;
 }
@@ -1827,4 +1827,78 @@ html[data-theme*="dark"] .rokbot-proactive-select option {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+/* Call settings tray (voice-call-settings.cjs): RokBot's panel replaces the original voice
+   controls, which the Host does not speak with. Colors follow the text color so the panel reads
+   in both themes. */
+[data-voice-call-settings][data-rokbot-voice-settings] > :not(.rokbot-voice-settings) {
+  display: none !important;
+}
+.rokbot-voice-settings {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 4px 0 6px;
+  font-size: 13px;
+  line-height: 18px;
+  color: inherit;
+  -webkit-app-region: no-drag;
+  app-region: no-drag;
+}
+.rokbot-voice-settings__heading {
+  font-weight: 600;
+}
+.rokbot-voice-settings__label {
+  font-size: 12px;
+  color: var(--rokbot-label-2, color-mix(in srgb, currentColor 60%, transparent));
+}
+.rokbot-voice-settings__voices {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.rokbot-voice-settings__voice,
+.rokbot-voice-settings__reset {
+  border: 1px solid color-mix(in srgb, currentColor 16%, transparent);
+  border-radius: 999px;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  font-size: 12px;
+  padding: 3px 10px;
+  cursor: pointer;
+}
+.rokbot-voice-settings__voice:hover:not(:disabled),
+.rokbot-voice-settings__reset:hover:not(:disabled) {
+  background: color-mix(in srgb, currentColor 7%, transparent);
+}
+.rokbot-voice-settings__voice[aria-checked="true"] {
+  border-color: currentColor;
+  background: color-mix(in srgb, currentColor 10%, transparent);
+  font-weight: 600;
+}
+.rokbot-voice-settings__voice:disabled,
+.rokbot-voice-settings__reset:disabled {
+  cursor: default;
+  opacity: 0.5;
+}
+.rokbot-voice-settings__speed {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.rokbot-voice-settings__range {
+  flex: 1;
+  min-width: 80px;
+  accent-color: currentColor;
+}
+.rokbot-voice-settings__value {
+  min-width: 34px;
+  font-variant-numeric: tabular-nums;
+  text-align: right;
+}
+.rokbot-voice-settings__note {
+  font-size: 12px;
+  color: var(--rokbot-label-2, color-mix(in srgb, currentColor 60%, transparent));
 }

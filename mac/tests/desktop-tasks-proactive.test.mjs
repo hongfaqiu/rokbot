@@ -706,7 +706,7 @@ test('bot-profile closes panel cleanly on view tasks (never clicks back into Com
   ui.destroy();
 });
 
-test('workspace.css prevents hidden task popovers from blocking voice calls and isolates popover scroll', () => {
+test('workspace.css prevents hidden task popovers from blocking voice calls, keeps capsule non-draggable, and isolates popover scroll', () => {
   const css = fs.readFileSync(path.join(ROOT, 'mac/clients/desktop/workspace.css'), 'utf8').replace(/\/\*[\s\S]*?\*\//g, '');
   const extractRule = (selector) => {
     const escaped = selector.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
@@ -730,6 +730,10 @@ test('workspace.css prevents hidden task popovers from blocking voice calls and 
 
   const bodyRule = extractRule('.rokbot-task-popover__body');
   assert.match(bodyRule, /overscroll-behavior:\s*contain\b/);
+
+  const capsuleRule = extractRule('.rokbot-task-capsule');
+  assert.match(capsuleRule, /-webkit-app-region:\s*no-drag\b/);
+  assert.match(capsuleRule, /app-region:\s*no-drag\b/);
 
   assert.match(
     css,

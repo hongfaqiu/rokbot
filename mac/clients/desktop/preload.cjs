@@ -4,6 +4,7 @@ require('./group-create-loader.cjs');
 require('./settings-nav-loader.cjs');
 require('./bot-profile-loader.cjs');
 require('./tasks-proactive-loader.cjs');
+require('./voice-call-settings-loader.cjs');
 require('./migrate-settings.cjs');
 require('./about-settings-loader.cjs');
 require('./brand-text-loader.cjs');
@@ -35,6 +36,7 @@ contextBridge.exposeInMainWorld('localBot', {
   updateModelConfig: payload => ipcRenderer.invoke('rokbot-local:model-put', payload),
   fetchModelCatalog: payload => ipcRenderer.invoke('rokbot-local:model-catalog', payload),
   testModelConfig: payload => ipcRenderer.invoke('rokbot-local:model-test', payload),
+  forceReloadModel: payload => ipcRenderer.invoke('rokbot-local:model-force-reload', payload),
   getSuggestionsSettings: () => ipcRenderer.invoke('rokbot-local:suggestions-settings-get'),
   updateSuggestionsSettings: payload => ipcRenderer.invoke('rokbot-local:suggestions-settings-put', payload),
   addQuickPhrase: text => ipcRenderer.invoke('rokbot-local:suggestions-phrase-add', { text }),

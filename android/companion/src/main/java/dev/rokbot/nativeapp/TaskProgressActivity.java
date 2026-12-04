@@ -126,7 +126,9 @@ public class TaskProgressActivity extends Activity {
                 mMain.post(() -> {
                     mLoading = false;
                     UiChrome.setIconButtonBusy(mRefreshBtn, false);
-                    mStatusLine.setText(Localize.t(this, "加载失败: ", "Load failed: ") + err.getMessage());
+                    String msg = Localize.t(this, "加载失败: ", "Load failed: ") + err.getMessage();
+                    mStatusLine.setText(msg);
+                    Toast.makeText(this, msg, Toast.LENGTH_SHORT).show();
                 });
             }
         }).start();

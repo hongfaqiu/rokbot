@@ -5,7 +5,8 @@ import { createServer } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
-import { VoiceConfig } from '../server/voice-config.mjs';
+import { VoiceConfig, callVoicePreference } from '../server/voice-config.mjs';
+import { Voice } from '../server/voice.mjs';
 import { VoiceSynthesis } from '../server/voice-synthesis.mjs';
 import { selectVoiceCandidate } from '../server/voice-selection.mjs';
 
@@ -151,5 +152,72 @@ test('a Bot-specific voice stays selected after the default voice changes', asyn
   await Array.fromAsync(value.synthesis.stream('First', { agent: { name: 'Research Bot' } }));
   await Array.fromAsync(value.synthesis.stream('Second'));
   assert.deepEqual(received, ['sage', 'nova']);
+  await value.synthesis.close();
+});
+
+test('a caller-chosen call voice and speed override automatic selection, and unknown voices fall back', async t => {
+  const value = await fixture(t);
+  const received = [];
+  const origin = await upstream(t, async (request, response) => {
+    const chunks = [];
+    for await (const chunk of request) chunks.push(chunk);
+    const body = JSON.parse(Buffer.concat(chunks).toString('utf8'));
+    received.push([body.voice, body.speed]);
+    response.writeHead(200, { 'content-type': 'audio/pcm' }); response.end(pcm);
+  });
+  await value.config.save({ enabled: true, tts: {
+    provider: 'openai', endpoint: `${origin}/v1/audio/speech`, apiKey: key, model: 'demo-tts', voice: 'alloy', speed: 1.1,
+  }, selection: { enabled: true, candidates: [
+    { id: 'analyst', name: 'Analyst', provider: 'openai', voice: 'sage', keywords: ['research'], languages: ['en'] },
+    { id: 'warm', name: '温柔女声', provider: 'openai', voice: 'nova', keywords: ['陪伴'], languages: ['zh'] },
+    { id: 'fish-only', name: 'Fish', provider: 'fish', referenceId: 'fish-ref', keywords: ['research'] },
+  ] } });
+
+  // Options list only voices the current provider can speak; provider voice IDs stay private.
+  const options = value.config.callOptions();
+  assert.deepEqual(options, { enabled: true, automatic: true, speed: { min: 0.5, max: 2, default: 1.1 }, voices: [
+    { id: 'analyst', name: 'Analyst', languages: ['en'] }, { id: 'warm', name: '温柔女声', languages: ['zh'] },
+  ] });
+  assert.equal(JSON.stringify(options).includes('sage'), false);
+
+  const agent = { name: 'Research Bot' };
+  await Array.fromAsync(value.synthesis.stream('Auto', { agent }));
+  await Array.fromAsync(value.synthesis.stream('Chosen', { agent, preference: { id: 'warm', speed: 0.8 } }));
+  await Array.fromAsync(value.synthesis.stream('Speed only', { agent, preference: { id: '', speed: 1.5 } }));
+  await Array.fromAsync(value.synthesis.stream('Other provider', { agent, preference: { id: 'fish-only', speed: null } }));
+  await Array.fromAsync(value.synthesis.stream('Removed', { agent: { name: 'General' }, preference: { id: 'gone', speed: null } }));
+  assert.deepEqual(received, [['sage', 1.1], ['nova', 0.8], ['sage', 1.5], ['sage', 1.1], ['alloy', 1.1]]);
+
+  assert.equal(callVoicePreference(undefined), null);
+  assert.deepEqual(callVoicePreference({ id: 'warm', speed: 1.234 }), { id: 'warm', speed: 1.23 });
+  assert.deepEqual(callVoicePreference({}), { id: '', speed: null });
+  for (const bad of [[], 'warm', { id: 'a b' }, { id: 7 }, { speed: 3 }, { speed: 0.1 }, { speed: '1' }, { speed: Infinity }])
+    assert.throws(() => callVoicePreference(bad), { status: 400 });
+  await value.synthesis.close();
+});
+
+test('a call ticket carries the voice preference and an active call takes a new one live', async t => {
+  const value = await fixture(t);
+  await value.config.save({ enabled: true, tts: {
+    provider: 'openai', endpoint: 'https://voice.example.invalid/v1/audio/speech', apiKey: key, model: 'demo-tts', voice: 'alloy',
+  }, selection: { enabled: false, candidates: [
+    { id: 'warm', name: 'Warm', provider: 'openai', voice: 'nova', keywords: ['warm'] },
+  ] } });
+  assert.deepEqual(value.config.callOptions().automatic, false);
+  const voice = new Voice({ config: value.config, speech: { publicConfig: () => ({ enabled: true }) }, synthesis: value.synthesis,
+    hostCall: async () => ({}), auth: { device: () => null }, connections: { track() {} } });
+  t.after(() => voice.close());
+  voice.issue('device-1', { id: 'bot-1' }, 'http://127.0.0.1', 'native-aec-v1', { id: 'warm', speed: 1.2 });
+  const [ticket] = voice.tickets.values();
+  assert.deepEqual(ticket.voicePreference, { id: 'warm', speed: 1.2 });
+  assert.equal(value.config.resolveSynthesisConfig({ id: 'bot-1' }, ticket.voicePreference).voice, 'nova');
+
+  assert.deepEqual(voice.updatePreference('device-1', 'bot-1', { id: '', speed: null }), { applied: false });
+  const session = { agentId: 'bot-1', closed: false, voicePreference: null };
+  voice.sessions.set('device-1', session);
+  assert.deepEqual(voice.updatePreference('device-1', 'bot-2', { id: 'warm', speed: null }), { applied: false });
+  assert.deepEqual(voice.updatePreference('device-1', 'bot-1', { id: 'warm', speed: 0.9 }), { applied: true });
+  assert.deepEqual(session.voicePreference, { id: 'warm', speed: 0.9 });
+  voice.sessions.clear();
   await value.synthesis.close();
 });
