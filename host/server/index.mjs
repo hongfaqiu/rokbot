@@ -580,7 +580,10 @@ export async function createSelfHostServer(options = {}) {
   const models = new Models(dataDir, {
     filename: options.modelFile ?? process.env.ROKBOT_MODEL_ENV ?? process.env.GROKBOT_MODEL_ENV,
     onModelSaved: options.onModelSaved,
+    onModelForceReload: options.onModelForceReload ?? options.onModelSaved,
     getReloadStatus: options.getReloadStatus,
+    getRunningTurns: options.getRunningTurns ?? readCoreRunningTurns,
+    ...(options.forceGraceMs !== undefined ? { forceGraceMs: options.forceGraceMs } : {}),
     fetchImpl: options.modelFetch,
     autoSync: options.modelAutoSync !== false,
   });
@@ -1083,6 +1086,35 @@ export async function createSelfHostServer(options = {}) {
       };
     } catch {
       return { connected: false, agents: [] };
+    }
+  }
+  async function readCoreRunningTurns() {
+    try {
+      const result = await fetch(new URL('/health', hostUrl), {
+        method: 'GET',
+        headers: internalToken ? { authorization: `Bearer ${internalToken}` } : {},
+        redirect: 'error',
+        signal: AbortSignal.timeout(800),
+      });
+      if (!result.ok) {
+        await result.body?.cancel().catch(() => {});
+        return null;
+      }
+      const health = await result.json().catch(() => null);
+      if (Number.isInteger(health?.runningTurns) && health.runningTurns >= 0) {
+        return health.runningTurns;
+      }
+      if (health?.ok && health.isBusy === false) return 0;
+      if (health?.ok && health.isBusy === true) {
+        const status = await hostStatus();
+        if (status.connected) {
+          const running = status.agents.filter(item => item.isRunning).length;
+          if (running > 0) return running;
+        }
+      }
+      return null;
+    } catch {
+      return null;
     }
   }
   async function verifyAgent(agentId, { includeProfile = false, userId = null } = {}) {
@@ -2202,7 +2234,7 @@ export async function createSelfHostServer(options = {}) {
       const found = device(request, web);
       const [summary, reload, hostVersion] = await Promise.all([
         models.statusSummary(),
-        models.localReloadStatus(),
+        models.localReloadStatus({ isAdmin: found.role === "admin" && canDeviceConfigureModel(found) }),
         readHostVersion(),
       ]);
       const policy = tenants.policyForUser(found.userId ?? PRIMARY_USER_ID);
@@ -2242,7 +2274,7 @@ export async function createSelfHostServer(options = {}) {
         needsModel: !configured,
         routingMigrated: current.routingMigrated,
         ...(current.corruptConfig ? { corruptConfig: true } : {}),
-        reload: await models.localReloadStatus(),
+        reload: await models.localReloadStatus({ isAdmin: found.role === "admin" }),
         canConfigureModel: true,
       });
     }
@@ -2257,7 +2289,7 @@ export async function createSelfHostServer(options = {}) {
         hasJevApiKey: saved.hasJevApiKey,
         configured: saved.configured,
         needsModel: !saved.configured,
-        reload: await models.localReloadStatus(),
+        reload: await models.localReloadStatus({ isAdmin: found.role === "admin" }),
         canConfigureModel: true,
       });
     }
@@ -2272,6 +2304,19 @@ export async function createSelfHostServer(options = {}) {
       await authorizeDeviceModel(request, found);
       limiter.check(`local-model-test:${found.id}`, 10);
       return sendJson(response, 200, await models.test(await jsonBody(request)));
+    }
+    if (request.method === "POST" && path === "/local/model/reload/force") {
+      const found = device(request, web);
+      check(found.role === "admin", 403, "仅管理员可强制应用模型配置");
+      await authorizeDeviceModel(request, found);
+      limiter.check(`local-model-force:${found.id}`, 5);
+      if (request.headers["content-type"]) {
+        await jsonBody(request, 4096, { allowEmpty: true });
+      }
+      const reload = await models.requestForceReload({
+        requestedBy: { deviceId: found.id, userId: found.userId ?? null },
+      });
+      return sendJson(response, 202, { ok: true, reload });
     }
     if (["GET", "PUT"].includes(request.method) && path === "/local/suggestions/settings") {
       const found = device(request, web);
