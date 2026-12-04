@@ -88,6 +88,7 @@ public final class GatewayEndpointRouter {
                 setLastAgentId(id);
                 ComposerSuggestionsOverlay.onGatewayRequest(path, id);
                 TaskProgressOverlay.onGatewayRequest(path, id);
+                VoiceCallOverlay.onGatewayRequest(path, id);
             }
         }
     }
@@ -110,6 +111,7 @@ public final class GatewayEndpointRouter {
         if (!id.isEmpty() && id.length() <= 256) {
             ComposerSuggestionsOverlay.onGatewayRequest(path, id);
             TaskProgressOverlay.onGatewayRequest(path, id);
+            VoiceCallOverlay.onGatewayRequest(path, id);
         }
     }
 
@@ -522,6 +524,26 @@ public final class GatewayEndpointRouter {
     public static boolean isLocalPreferenceRpc(String path) {
         return "/aiserver.v1.DashboardService/GetTeamAdminSettingsOrEmptyIfNotInTeam".equals(path)
                 || "/aiserver.v1.BackgroundComposerService/GetBackgroundComposerUserSettings".equals(path);
+    }
+
+    /** Optional voice helper RPCs that only need a local stub response when paired to a Host. */
+    public static String localVoiceStubResponse(String path) {
+        if ("/aiserver.v1.GrokBotService/ReportGrokBotClientPresence".equals(path)
+                || "/aiserver.v1.GrokBotService/SetGrokBotAgentVoice".equals(path)) {
+            return "{}";
+        }
+        return null;
+    }
+
+    /** Attaches the saved per-call voice/speed preference to a /local/voice/session request body. */
+    public static void attachVoicePreference(Context context, JSONObject payload) {
+        if (context == null || payload == null) return;
+        JSONObject pref = Storage.getVoicePreferenceObject(context);
+        if (pref != null) {
+            try {
+                payload.put("voice", pref);
+            } catch (Throwable ignored) {}
+        }
     }
 
     public static boolean isTelemetryPath(String path) {

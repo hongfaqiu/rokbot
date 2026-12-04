@@ -179,6 +179,7 @@ public class RokBotBootstrap {
                 if (isReactActivity(activity)) ImageViewerTakeover.onReactResumed(activity);
                 if (isReactActivity(activity)) ComposerSuggestionsOverlay.onReactResumed(activity);
                 if (isReactActivity(activity)) TaskProgressOverlay.onReactResumed(activity);
+                if (isReactActivity(activity)) VoiceCallOverlay.onReactResumed(activity);
                 // Retired: BotProfileModelOverlay is replaced by the inline HBC top Bot Profile card (BotProfileCardBridge).
                 if (isReactActivity(activity) && Storage.isPaired(activity)) {
                     // Returning from ProfileActivity or another app: repaint, then re-fetch.
@@ -199,6 +200,7 @@ public class RokBotBootstrap {
                     ImageViewerTakeover.onReactPaused(activity);
                     ComposerSuggestionsOverlay.onReactPaused(activity);
                     TaskProgressOverlay.onReactPaused(activity);
+                    VoiceCallOverlay.onReactPaused(activity);
                 }
             }
 
@@ -714,6 +716,7 @@ public class RokBotBootstrap {
         }
         ComposerSuggestionsOverlay.onDeepLinkAgent(agentId);
         TaskProgressOverlay.onGatewayRequest("/api/openAgentWindowed", agentId);
+        VoiceCallOverlay.onGatewayRequest("/api/openAgentWindowed", agentId);
     }
 
     private static boolean isBootstrapProxy(Object obj) {

@@ -101,6 +101,12 @@ public final class R8OkHttpInterceptor127 implements Xl.w {
             if (voiceHarnessJson != null) {
                 return jsonOkResponse(request, voiceHarnessJson);
             }
+            String voiceStub = ("POST".equals(httpMethod) && token != null && !token.isEmpty())
+                    ? GatewayEndpointRouter.localVoiceStubResponse(path)
+                    : null;
+            if (voiceStub != null) {
+                return jsonOkResponse(request, voiceStub);
+            }
 
             String gatewayUrl;
             try {
@@ -150,6 +156,7 @@ public final class R8OkHttpInterceptor127 implements Xl.w {
                     try {
                         normalized.put("agentId", agentId);
                         normalized.put("audioProcessing", GatewayEndpointRouter.resolveAudioProcessingMode());
+                        GatewayEndpointRouter.attachVoicePreference(mContext, normalized);
                     } catch (Exception e) {
                         return jsonErrorResponse(request, 400, "Invalid voice request");
                     }
@@ -276,6 +283,7 @@ public final class R8OkHttpInterceptor127 implements Xl.w {
                         return jsonErrorResponse(request, 502, Localize.t(mContext, "无法连接语音服务。", "Could not connect to the voice service."));
                     }
                     GatewayEndpointRouter.rewriteVoiceCredentialUrls(mContext, cred);
+                    VoiceCallOverlay.onVoiceCallMinted(mContext, GatewayEndpointRouter.getLastAgentId());
                     return resp.W0()
                             .j("Content-Type", "application/json")
                             .b(Xl.G.b.d(cred.toString().getBytes(StandardCharsets.UTF_8), Xl.y.e.b("application/json")))

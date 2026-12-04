@@ -47,6 +47,7 @@ if (!enabledAtLaunch) app.disableHardwareAcceleration();
 process.env.SAND_DISABLE_UPDATES = '1';
 process.env.SAND_DISABLE_TELEMETRY = '1';
 app.commandLine.appendSwitch('disable-breakpad');
+app.commandLine.appendSwitch('enable-features', 'ChromeWideEchoCancellation');
 // Debugging is opt-in and loopback only; packaged clients expose no debug port.
 if (debugPort) {
   app.commandLine.appendSwitch('remote-debugging-address', '127.0.0.1');
@@ -761,6 +762,18 @@ ipcMain.handle('rokbot-local:voice-call-preference', async (event, payload) => {
   const result = await gateway.request('/local/voice/preference', { agentId, voice: voiceCallSettings.requestVoice(preference) ?? {} },
     AbortSignal.timeout(10_000), 'PUT').catch(() => ({ applied: false }));
   return { applied: result?.applied === true, preference };
+});
+ipcMain.handle('rokbot-local:voice-call-replay', async (event, payload) => {
+  if (!trusted(event, mainWindow) || !gateway) throw new Error('Unexpected renderer');
+  const agentId = typeof payload?.agentId === 'string' && payload.agentId.trim() ? payload.agentId.trim() : voiceCallAgentId;
+  if (!agentId) throw new Error(localText('无法识别当前 Bot。', 'Unable to identify the current Bot.'));
+  const voice = voiceCallSettings.requestVoice(voiceCallSettings.readPreference(clientSettings.voiceCall, agentId));
+  return gateway.request('/local/voice/replay', {
+    agentId,
+    speaker: payload?.speaker,
+    text: payload?.text,
+    ...(voice ? { voice } : {}),
+  }, AbortSignal.timeout(60_000), 'POST');
 });
 ipcMain.handle('rokbot-local:voice-preference', async (event, enabled) => {
   if (!trusted(event, mainWindow) || !methodCall) throw new Error('Unexpected renderer');

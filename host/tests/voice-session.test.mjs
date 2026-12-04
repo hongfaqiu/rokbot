@@ -197,3 +197,141 @@ test('VoiceSession starts emitting TTS audio before nudgeVoiceCall finishes when
   const doneTranscript = ws.sent.find((e) => e.type === 'response.audio_transcript.done')?.transcript;
   assert.equal(doneTranscript, `${firstSentence}这是第二句收尾。`);
 });
+
+test('VoiceSession clears stale speech_started before sending audio deltas and saves turn audio into audioCache', async t => {
+  const ws = new FakeWebSocket();
+  const saved = [];
+  let releaseNudge;
+  const session = new VoiceSession({
+    ws,
+    agentId: 'bot-1',
+    callId: 'call-cache',
+    audioCache: {
+      async put(meta, wav) { saved.push({ meta, bytes: wav.length }); },
+    },
+    speech: { async transcribe() { return { text: '测试保存录音' }; } },
+    synthesis: {
+      async *stream() { yield Buffer.from([1, 2, 3, 4, 5, 6]); },
+    },
+    hostCall: async (method) => {
+      if (method === 'readVoiceCallSentMessages') return [];
+      if (method === 'nudgeVoiceCall') {
+        await new Promise((resolve) => { releaseNudge = resolve; });
+        return { answer: '收到，已经保存。', refusal: null, isStillWorking: false };
+      }
+      return {};
+    },
+  });
+  t.after(async () => { await session.close(); });
+
+  session.speechStarted({ audioStartMs: 100 });
+  session.speechEnded({ pcm: PCM_SAMPLE, audioEndMs: 300 });
+  while (!releaseNudge) await new Promise((resolve) => setImmediate(resolve));
+
+  // Ambient noise triggers a second speechStarted while Bot is still thinking;
+  // it must emit speech_stopped before response.audio.delta so client isCallerSpeaking unlocks.
+  session.speechStarted({ audioStartMs: 500 });
+  releaseNudge();
+  await new Promise((resolve) => setTimeout(resolve, 30));
+
+  const stoppedIdx = ws.sent.findLastIndex((e) => e.type === 'input_audio_buffer.speech_stopped');
+  const firstDeltaIdx = ws.sent.findIndex((e) => e.type === 'response.audio.delta');
+  assert.ok(stoppedIdx !== -1 && firstDeltaIdx !== -1 && stoppedIdx < firstDeltaIdx);
+  assert.deepEqual(saved.map(s => [s.meta.speaker, s.meta.text]), [
+    ['user', '测试保存录音'],
+    ['assistant', '收到，已经保存。'],
+  ]);
+});
+
+test('VoiceSession paces audio.delta emissions beyond audioPaceLeadMs while keeping initial chunks immediate', async t => {
+  const ws = new FakeWebSocket();
+  const deltaTimes = [];
+  const baseSend = ws.send.bind(ws);
+  ws.send = (payload) => {
+    const parsed = JSON.parse(payload);
+    if (parsed.type === 'response.audio.delta') deltaTimes.push(Date.now());
+    baseSend(payload);
+  };
+  const chunks = Array.from({ length: 6 }, (_, i) => Buffer.alloc(4800, i + 1));
+  const session = new VoiceSession({
+    ws,
+    agentId: 'bot-1',
+    callId: 'call-pace',
+    audioPaceLeadMs: 120,
+    speech: { async transcribe() { return { text: '请讲长一点' }; } },
+    synthesis: {
+      async *stream() {
+        for (const chunk of chunks) yield chunk;
+      },
+    },
+    hostCall: async (method) => {
+      if (method === 'readVoiceCallSentMessages') return [];
+      if (method === 'nudgeVoiceCall') return { answer: '第一句。第二句。第三句。', refusal: null, isStillWorking: false };
+      return {};
+    },
+  });
+  t.after(async () => { await session.close(); });
+
+  session.speechStarted({ audioStartMs: 100 });
+  session.speechEnded({ pcm: PCM_SAMPLE, audioEndMs: 300 });
+  while (!ws.sent.some((e) => e.type === 'response.done')) {
+    await new Promise((resolve) => setTimeout(resolve, 15));
+  }
+
+  const emitted = ws.sent.filter((e) => e.type === 'response.audio.delta').map((e) => Buffer.from(e.delta, 'base64'));
+  assert.equal(emitted.length, 6);
+  emitted.forEach((buf, idx) => assert.equal(buf[0], idx + 1));
+  assert.ok(deltaTimes[1] - deltaTimes[0] <= 80, `expected initial lead chunks immediate, got ${deltaTimes[1] - deltaTimes[0]} ms`);
+  assert.ok(deltaTimes[5] - deltaTimes[0] >= 320, `expected total paced span >= 320 ms, got ${deltaTimes[5] - deltaTimes[0]} ms`);
+});
+
+test('VoiceSession aborts paced audio.delta emission immediately on response.cancel', async t => {
+  const ws = new FakeWebSocket();
+  const chunks = Array.from({ length: 10 }, (_, i) => Buffer.alloc(4800, i + 1));
+  let session;
+  let cancelAt;
+  const baseSend = ws.send.bind(ws);
+  ws.send = (payload) => {
+    baseSend(payload);
+    const parsed = JSON.parse(payload);
+    if (parsed.type === 'response.audio.delta' && !cancelAt) {
+      const deltaCount = ws.sent.filter((e) => e.type === 'response.audio.delta').length;
+      if (deltaCount === 2) {
+        cancelAt = Date.now();
+        session.message({ type: 'response.cancel' });
+      }
+    }
+  };
+  session = new VoiceSession({
+    ws,
+    agentId: 'bot-1',
+    callId: 'call-pace-cancel',
+    audioPaceLeadMs: 100,
+    speech: { async transcribe() { return { text: '打断测试' }; } },
+    synthesis: {
+      async *stream() {
+        for (const chunk of chunks) yield chunk;
+      },
+    },
+    hostCall: async (method) => {
+      if (method === 'readVoiceCallSentMessages') return [];
+      if (method === 'nudgeVoiceCall') return { answer: '这是一段足够长的回复用来验证中断停止。', refusal: null, isStillWorking: false };
+      return {};
+    },
+  });
+  t.after(async () => { await session.close(); });
+
+  session.speechStarted({ audioStartMs: 100 });
+  session.speechEnded({ pcm: PCM_SAMPLE, audioEndMs: 300 });
+  while (!ws.sent.some((e) => e.type === 'response.cancelled')) {
+    await new Promise((resolve) => setTimeout(resolve, 10));
+  }
+  const cancelledAt = Date.now();
+  const countAtCancel = ws.sent.filter((e) => e.type === 'response.audio.delta').length;
+  await new Promise((resolve) => setTimeout(resolve, 150));
+  const countAfterWait = ws.sent.filter((e) => e.type === 'response.audio.delta').length;
+
+  assert.ok(cancelledAt - cancelAt < 200, `expected prompt cancel, took ${cancelledAt - cancelAt} ms`);
+  assert.ok(countAtCancel >= 2 && countAtCancel < 10, `expected < 10 deltas before cancel, got ${countAtCancel}`);
+  assert.equal(countAfterWait, countAtCancel);
+});

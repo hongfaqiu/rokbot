@@ -16,10 +16,11 @@ import { createAutoApproveStore } from "../runtime/auto-approve-rules.mjs";
 import { isConfiguredModelRouting, publicModelRouting } from "../runtime/model-routing.mjs";
 import { UpdatesManager } from "./updates.mjs";
 import { Speech } from "./speech.mjs";
-import { VoiceConfig, callVoicePreference } from './voice-config.mjs';
+import { VoiceConfig, MAX_VOICE_TEXT, callVoicePreference } from './voice-config.mjs';
 import { VoiceSynthesis } from './voice-synthesis.mjs';
 import { listFishVoices } from './voice-catalog.mjs';
 import { Voice } from './voice.mjs';
+import { VoiceCallAudioCache } from './voice-call-audio.mjs';
 import { AudioSpeech, SPEECH_RPC_PATH } from './audio-speech.mjs';
 import { AvatarImage, AVATAR_IMAGE_LOCAL_PATH, AVATAR_IMAGE_RPC_PATH } from './avatar-image.mjs';
 import { HarnessSettings } from './harness-settings.mjs';
@@ -685,7 +686,9 @@ export async function createSelfHostServer(options = {}) {
       tickets.revoke(dev.id);
     }
   }
+  const voiceCallAudio = new VoiceCallAudioCache(dataDir);
   const voice = new Voice({ config: voiceConfig, speech, synthesis, auth, connections,
+    audioCache: voiceCallAudio,
     hostCall: internalHostClient(hostUrl, internalToken),
     hostEvents: internalHostEvents(hostUrl, internalToken),
     canUseVoice: (dev) => userPermissionsFor(dev).voice !== false });
@@ -2148,6 +2151,32 @@ export async function createSelfHostServer(options = {}) {
       const { agentId, voice: preference } = await jsonBody(request, 2048);
       check(typeof agentId === 'string' && agentId.length > 0 && agentId.length <= 256, 400, 'Invalid voice Bot');
       return sendJson(response, 200, voice.updatePreference(found.id, agentId, callVoicePreference(preference) ?? null));
+    }
+    if (request.method === 'POST' && path === '/local/voice/replay') {
+      const found = device(request, web);
+      check(userPermissionsFor(found).voice !== false, 403, '管理员已关闭该账号的语音权限');
+      limiter.check(`voice-replay:${found.id}`, 60);
+      connections.track(found.id, response);
+      const { agentId, speaker, text, voice: preference } = await jsonBody(request, 64 * 1024);
+      check(speaker === 'assistant' || speaker === 'user', 400, 'Invalid voice speaker');
+      check(typeof text === 'string' && text.trim().length > 0 && text.length <= MAX_VOICE_TEXT, 400, 'Voice text is required');
+      check(typeof agentId === 'string' && agentId.trim().length > 0 && agentId.length <= 256, 400, 'Invalid voice Bot');
+      const agent = await verifyAgent(agentId.trim(), { includeProfile: true, userId: found.userId });
+      const normalizedText = text.trim();
+      const cached = await voiceCallAudio.get({ agentId: agent.id, speaker, text: normalizedText });
+      if (cached) {
+        return sendJson(response, 200, { audioBase64: cached.toString('base64'), mimeType: 'audio/wav', cache: 'hit' });
+      }
+      check(speaker === 'assistant', 404, '该条用户原声缓存已过期或未保存');
+      const abort = new AbortController();
+      response.on('close', () => { if (!response.writableFinished) abort.abort(); });
+      const { wav } = await synthesis.synthesizeWav(normalizedText, {
+        agent,
+        preference: callVoicePreference(preference),
+        signal: abort.signal,
+      });
+      await voiceCallAudio.put({ agentId: agent.id, speaker, text: normalizedText }, wav).catch(() => {});
+      return sendJson(response, 200, { audioBase64: wav.toString('base64'), mimeType: 'audio/wav', cache: 'miss' });
     }
     if (request.method === 'GET' && path === '/local/voice/status') {
       const found = device(request, web);
