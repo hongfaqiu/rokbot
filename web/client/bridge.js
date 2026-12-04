@@ -451,6 +451,7 @@ const tasksProactiveController = globalThis.RokBotTasksProactive?.installTasksPr
   triggerProactive: (agentId, payload) => window.localBot.proactiveTrigger(agentId, payload),
   onTaskProgress: cb => window.localBot.onTaskProgress(cb),
 });
+globalThis.__rokbotTasksProactiveController = tasksProactiveController;
 // Data for the desktop Bot details page (mac/clients/desktop/bot-profile.cjs).
 globalThis.RokBotBotProfile?.installBotProfile?.({
   document,

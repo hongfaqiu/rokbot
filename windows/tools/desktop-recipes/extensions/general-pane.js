@@ -414,6 +414,7 @@ const ROK_SCENARIOS = [
   ['autoReview', '自动审查', 'Auto review'],
   ['subagent', '子代理', 'Subagent'],
   ['automation', '定时任务', 'Automation'],
+  ['proactive', '任务进度与主动提醒', 'Proactive & progress'],
 ];
 const ROK_SCENARIO_KEYS = ROK_SCENARIOS.map(item => item[0]);
 const ROK_BINARY_TOKEN_LABELS = new Map([
@@ -1777,7 +1778,7 @@ function RokModelConfigView({ active = true, embedded = false, focusAgentId = ''
                   className: 'rok-model-section-title',
                   children: [
                     $.jsx('strong', { children: grokText('场景路由', 'Scenario routes') }),
-                    $.jsx('span', { children: grokText('为输入建议、摘要、子代理或定时任务单独指定模型', 'Optionally route specific system scenarios to dedicated profiles') }),
+                    $.jsx('span', { children: grokText('为输入建议、摘要、子代理、定时任务或主动提醒单独指定模型', 'Optionally route specific system scenarios to dedicated profiles') }),
                   ],
                 }),
               }),

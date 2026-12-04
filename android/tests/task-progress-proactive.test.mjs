@@ -113,7 +113,10 @@ public class TaskProgressHarness {
     eq(TaskProgressModel.statusLabel("for_review", false), "Needs Review", "status en");
 
     JSONObject proactiveRes = new JSONObject()
-      .put("settings", new JSONObject().put("defaults", new JSONObject().put("enabled", true).put("mode", "full").put("maxDailyPerBot", 5)))
+      .put("settings", new JSONObject()
+        .put("defaults", new JSONObject().put("enabled", true).put("mode", "full").put("maxDailyPerBot", 5))
+        .put("bots", new JSONObject().put("bot-1", new JSONObject()
+          .put("quietHours", new JSONObject().put("enabled", true).put("start", "23:00").put("end", "07:00")))))
       .put("bots", new JSONArray().put(new JSONObject()
         .put("agentId", "bot-1")
         .put("name", "Mimi")
@@ -123,6 +126,9 @@ public class TaskProgressHarness {
     eq(bundle.defaults.maxDailyPerBot, 5, "maxDailyPerBot");
     eq(bundle.bots.size(), 1, "bots size");
     eq(bundle.bots.get(0).persona.archetype, "companion", "bot archetype");
+    eq(bundle.bots.get(0).quietMode, "custom", "bot quietMode");
+    eq(bundle.bots.get(0).quietStart, "23:00", "bot quietStart");
+    eq(bundle.bots.get(0).quietEnd, "07:00", "bot quietEnd");
   }
 }`);
 

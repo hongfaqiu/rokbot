@@ -857,6 +857,16 @@ html.rokbot-phone .rokbot-suggestions__dismiss {
   user-select: none;
   transition: transform 180ms cubic-bezier(0.22, 1, 0.36, 1), box-shadow 180ms ease, background-color 140ms ease, opacity 140ms ease;
 }
+.rokbot-task-capsule[hidden],
+.rokbot-task-popover[hidden],
+.rokbot-proactive-pane[hidden] {
+  display: none !important;
+}
+[data-voice-call-popover],
+[data-voice-call-popover] button {
+  -webkit-app-region: no-drag;
+  app-region: no-drag;
+}
 .rokbot-task-capsule * {
   -webkit-app-region: no-drag;
   app-region: no-drag;
@@ -1061,11 +1071,13 @@ html.rokbot-phone .rokbot-task-capsule__caption {
   box-shadow: var(--shadow-popover, 0 10px 28px rgba(0, 0, 0, 0.09), 0 1px 4px rgba(0, 0, 0, 0.04));
   overflow: hidden;
   opacity: 0;
+  pointer-events: none;
   transform: translateY(-10px) scale(0.95);
   transition: opacity 220ms ease, transform 260ms cubic-bezier(0.22, 1, 0.36, 1);
 }
 .rokbot-task-popover[data-open="true"] {
   opacity: 1;
+  pointer-events: auto;
   transform: translateY(0) scale(1);
 }
 .rokbot-task-popover[data-phase="blocked"] { --cap-ring: var(--tp-warn); }
@@ -1176,6 +1188,7 @@ html[data-theme*="dark"] .rokbot-task-popover {
   padding: 2px 8px 7px;
   max-height: min(36vh, 215px);
   overflow-y: auto;
+  overscroll-behavior: contain;
 }
 .rokbot-task-popover__footer {
   display: flex;
@@ -1714,4 +1727,104 @@ html[data-theme*="dark"] .rok-model-view select option {
   padding: 14px 20px 16px;
   border-radius: var(--cursor-radius-xl, 14px);
   box-shadow: inset 0 0 0 0.5px var(--sand-border-tertiary-translucent, var(--rok-usage-axis));
+}
+
+.rokbot-proactive-select {
+  appearance: none;
+  -webkit-appearance: none;
+  flex: none;
+  min-width: 148px;
+  max-width: 210px;
+  height: 30px;
+  padding: 0 26px 0 10px;
+  border-radius: var(--cursor-radius-base, 8px);
+  border: 0.5px solid var(--sand-border-secondary-translucent, color-mix(in srgb, currentColor 16%, transparent));
+  background-color: var(--sand-bg-secondary, color-mix(in srgb, currentColor 4%, transparent));
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='13' height='13' viewBox='0 0 24 24' fill='none' stroke='%236e6e73' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m6 9 6 6 6-6'/%3E%3C/svg%3E");
+  background-repeat: no-repeat;
+  background-position: right 8px center;
+  background-size: 13px 13px;
+  color: var(--sand-text-primary, inherit);
+  font-family: inherit;
+  font-size: var(--sand-font-size-xs, 12px);
+  line-height: 18px;
+  cursor: pointer;
+  box-sizing: border-box;
+}
+html.dark .rokbot-proactive-select,
+html[data-theme*="dark"] .rokbot-proactive-select {
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='13' height='13' viewBox='0 0 24 24' fill='none' stroke='%23a1a1aa' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m6 9 6 6 6-6'/%3E%3C/svg%3E");
+}
+.rokbot-proactive-select:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+.rokbot-proactive-select:focus-visible {
+  outline: 2px solid var(--sand-border-focus-primary, #1e86fc);
+  outline-offset: 2px;
+}
+.rokbot-proactive-select option {
+  background: var(--sand-bg-elevated, #ffffff);
+  color: var(--sand-text-primary, #141414);
+}
+html.dark .rokbot-proactive-select option,
+html[data-theme*="dark"] .rokbot-proactive-select option {
+  background: var(--sand-bg-elevated, #242429);
+  color: var(--sand-text-primary, #f5f5f7);
+}
+.rokbot-proactive-time-range {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex: none;
+}
+.rokbot-proactive-time-sep {
+  font-size: 12px;
+  color: var(--sand-text-secondary, color-mix(in srgb, currentColor 60%, transparent));
+}
+.rokbot-proactive-time-input {
+  height: 30px;
+  padding: 0 8px;
+  border-radius: var(--cursor-radius-base, 8px);
+  border: 0.5px solid var(--sand-border-secondary-translucent, color-mix(in srgb, currentColor 16%, transparent));
+  background: var(--sand-bg-secondary, color-mix(in srgb, currentColor 4%, transparent));
+  color: var(--sand-text-primary, inherit);
+  font-family: inherit;
+  font-size: var(--sand-font-size-xs, 12px);
+  font-variant-numeric: tabular-nums;
+  box-sizing: border-box;
+}
+.rokbot-proactive-time-input:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+.rokbot-proactive-time-input:focus-visible {
+  outline: 2px solid var(--sand-border-focus-primary, #1e86fc);
+  outline-offset: 2px;
+}
+.rokbot-proactive-link-row {
+  width: 100%;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  font-family: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+.rokbot-proactive-link-row:hover {
+  background: var(--sand-bg-secondary, color-mix(in srgb, currentColor 4%, transparent));
+}
+.rokbot-proactive-link-row__meta {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex: none;
+  max-width: 48%;
+  font-size: var(--sand-font-size-xs, 12px);
+  color: var(--sand-text-secondary, color-mix(in srgb, currentColor 64%, transparent));
+}
+.rokbot-proactive-link-row__value {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }

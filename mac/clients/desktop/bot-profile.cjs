@@ -78,6 +78,12 @@
       styleCoach: '督促教练',
       styleResearcher: '情报研究',
       styleConcise: '极简克制',
+      proactiveQuietHours: '免打扰时段',
+      quietInherit: range => (range ? `跟随全局（${range}）` : '跟随全局（已关闭）'),
+      quietCustom: '自定义时段',
+      quietOff: '不免打扰（全天）',
+      quietStart: '开始',
+      quietEnd: '结束',
     },
     en: {
       back: 'Back', details: 'Bot details', edit: 'Edit', intro: 'About', model: 'Model',
@@ -116,6 +122,12 @@
       styleCoach: 'Accountability Coach',
       styleResearcher: 'Research Analyst',
       styleConcise: 'Minimal & Quiet',
+      proactiveQuietHours: 'Quiet hours',
+      quietInherit: range => (range ? `Follow global (${range})` : 'Follow global (off)'),
+      quietCustom: 'Custom hours',
+      quietOff: 'No quiet hours (24/7)',
+      quietStart: 'Start',
+      quietEnd: 'End',
     },
   };
 
@@ -396,11 +408,18 @@
       }
       const modeEl = root.querySelector('[data-bot-proactive="mode"]');
       const styleEl = root.querySelector('[data-bot-proactive="style"]');
+      const quietModeEl = root.querySelector('[data-bot-proactive="quietMode"]');
+      const quietTimesEl = root.querySelector('[data-bot-proactive="quietTimes"]');
+      const quietStartEl = root.querySelector('[data-bot-proactive="quietStart"]');
+      const quietEndEl = root.querySelector('[data-bot-proactive="quietEnd"]');
       const hintEl = root.querySelector('[data-bot-proactive="hint"]');
-      for (const el of [modeEl, styleEl, hintEl]) {
+      for (const el of [modeEl, styleEl, quietModeEl, quietStartEl, quietEndEl, hintEl]) {
         el?.addEventListener('input', () => { el.dataset.dirty = '1'; });
         el?.addEventListener('change', () => { el.dataset.dirty = '1'; });
       }
+      quietModeEl?.addEventListener('change', () => {
+        if (quietTimesEl) quietTimesEl.hidden = quietModeEl.value !== 'custom';
+      });
       const saveBtn = root.querySelector('[data-bot-proactive="save"]');
       saveBtn?.addEventListener('click', () => {
         const s = t();
@@ -413,12 +432,24 @@
         saveBtn.disabled = true;
         const current = state.proactiveAll ?? { defaults: {}, bots: {} };
         const nextBots = { ...(current.bots ?? {}) };
-        nextBots[id] = {
+        const defQ = current.defaults?.quietHours ?? { start: '22:30', end: '08:00' };
+        const qMode = quietModeEl?.value || 'inherit';
+        const botEntry = {
           ...(nextBots[id] ?? {}),
           mode: modeEl?.value || 'inherit',
           styleOverride: styleEl?.value || 'auto',
           customHint: String(hintEl?.value || '').trim(),
         };
+        if (qMode === 'inherit') {
+          delete botEntry.quietHours;
+        } else {
+          botEntry.quietHours = {
+            enabled: qMode !== 'off',
+            start: quietStartEl?.value || defQ.start || '22:30',
+            end: quietEndEl?.value || defQ.end || '08:00',
+          };
+        }
+        nextBots[id] = botEntry;
         setText('[data-bot-proactive="status"]', s.proactiveSaving);
         void Promise.resolve(saveProactiveSettings({ defaults: current.defaults, bots: nextBots })).then((res) => {
           if (res?.ok === false) {
@@ -428,9 +459,9 @@
           if (res?.settings) state.proactiveAll = res.settings;
           const updatedBot = (res?.bots ?? []).find(b => b?.agentId === id);
           if (updatedBot) state.proactiveBot = updatedBot;
-          if (modeEl) modeEl.dataset.dirty = '';
-          if (styleEl) styleEl.dataset.dirty = '';
-          if (hintEl) hintEl.dataset.dirty = '';
+          for (const el of [modeEl, styleEl, quietModeEl, quietStartEl, quietEndEl, hintEl]) {
+            if (el) el.dataset.dirty = '';
+          }
           setText('[data-bot-proactive="status"]', s.proactiveSaved);
           render();
         }).catch((err) => {
@@ -608,12 +639,13 @@
                 <div class="rokbot-bot-details__proactive-head">
                   <div class="rokbot-bot-details__proactive-persona">
                     <span>${s.proactivePersona}</span>
-                    <strong data-bot-proactive="persona">—</strong>
+                    <span class="rokbot-bot-details__proactive-pill" data-bot-proactive="persona">—</span>
                   </div>
                   <div class="rokbot-bot-details__proactive-tone" data-bot-proactive="tone"></div>
                 </div>
-                <div class="rokbot-bot-details__proactive-fields">
-                  <label><span>${s.proactiveMode}</span>
+                <div class="rokbot-bot-details__proactive-rows">
+                  <label class="rokbot-bot-details__proactive-row">
+                    <span>${s.proactiveMode}</span>
                     <select data-bot-proactive="mode">
                       <option value="inherit">${s.modeInherit}</option>
                       <option value="full">${s.modeFull}</option>
@@ -621,7 +653,8 @@
                       <option value="off">${s.modeOff}</option>
                     </select>
                   </label>
-                  <label><span>${s.proactiveStyle}</span>
+                  <label class="rokbot-bot-details__proactive-row">
+                    <span>${s.proactiveStyle}</span>
                     <select data-bot-proactive="style">
                       <option value="auto">${s.styleAuto}</option>
                       <option value="executive">${s.styleExecutive}</option>
@@ -631,11 +664,23 @@
                       <option value="concise">${s.styleConcise}</option>
                     </select>
                   </label>
+                  <label class="rokbot-bot-details__proactive-row">
+                    <span>${s.proactiveQuietHours}</span>
+                    <select data-bot-proactive="quietMode">
+                      <option value="inherit">${s.quietInherit('')}</option>
+                      <option value="custom">${s.quietCustom}</option>
+                      <option value="off">${s.quietOff}</option>
+                    </select>
+                  </label>
+                  <div class="rokbot-bot-details__proactive-quiet-times" data-bot-proactive="quietTimes" hidden>
+                    <label><span>${s.quietStart}</span><input type="time" data-bot-proactive="quietStart" value="22:30" /></label>
+                    <label><span>${s.quietEnd}</span><input type="time" data-bot-proactive="quietEnd" value="08:00" /></label>
+                  </div>
                 </div>
                 <input type="text" class="rokbot-bot-details__proactive-hint" data-bot-proactive="hint" placeholder="${s.proactiveHint}" maxlength="500" />
                 <div class="rokbot-bot-details__proactive-actions">
-                  <button type="button" class="rokbot-bot-details__pill-btn" data-bot-proactive="save">${s.proactiveSave}</button>
-                  <button type="button" class="rokbot-bot-details__pill-btn rokbot-bot-details__pill-btn--primary" data-bot-proactive="test">${s.proactiveTest}</button>
+                  <button type="button" class="rokbot-bot-details__pill-btn" data-bot-proactive="test">${s.proactiveTest}</button>
+                  <button type="button" class="rokbot-bot-details__pill-btn rokbot-bot-details__pill-btn--primary" data-bot-proactive="save">${s.proactiveSave}</button>
                   <span class="rokbot-bot-details__proactive-status" data-bot-proactive="status"></span>
                 </div>
               </div>
@@ -736,6 +781,8 @@
       root.querySelector('[data-bot-toggle="notify"]')?.setAttribute('aria-checked', String(state.notify !== false));
 
       const botCfg = state.proactiveAll?.bots?.[state.botId] ?? {};
+      const defQuiet = state.proactiveAll?.defaults?.quietHours ?? { enabled: true, start: '22:30', end: '08:00' };
+      const defRange = defQuiet.enabled === false ? '' : `${defQuiet.start || '22:30'}–${defQuiet.end || '08:00'}`;
       const persona = state.proactiveBot?.persona ?? {};
       const isZh = /^zh\b/i.test(String(locale || doc.documentElement?.lang || ''));
       setText('[data-bot-proactive="persona"]', (isZh ? persona.labelZh : persona.labelEn) || '—');
@@ -744,6 +791,27 @@
       if (modeEl && modeEl.dataset.dirty !== '1') modeEl.value = botCfg.mode || 'inherit';
       const styleEl = root.querySelector('[data-bot-proactive="style"]');
       if (styleEl && styleEl.dataset.dirty !== '1') styleEl.value = botCfg.styleOverride || 'auto';
+      const quietModeEl = root.querySelector('[data-bot-proactive="quietMode"]');
+      const quietTimesEl = root.querySelector('[data-bot-proactive="quietTimes"]');
+      const quietStartEl = root.querySelector('[data-bot-proactive="quietStart"]');
+      const quietEndEl = root.querySelector('[data-bot-proactive="quietEnd"]');
+      if (quietModeEl) {
+        const inheritOpt = quietModeEl.querySelector?.('option[value="inherit"]');
+        if (inheritOpt) inheritOpt.textContent = s.quietInherit(defRange);
+        if (quietModeEl.dataset.dirty !== '1') {
+          const bq = botCfg.quietHours;
+          quietModeEl.value = !bq ? 'inherit' : (bq.enabled === false ? 'off' : 'custom');
+        }
+      }
+      if (quietStartEl && quietStartEl.dataset.dirty !== '1') {
+        quietStartEl.value = botCfg.quietHours?.start || defQuiet.start || '22:30';
+      }
+      if (quietEndEl && quietEndEl.dataset.dirty !== '1') {
+        quietEndEl.value = botCfg.quietHours?.end || defQuiet.end || '08:00';
+      }
+      if (quietTimesEl && quietModeEl) {
+        quietTimesEl.hidden = quietModeEl.value !== 'custom';
+      }
       const hintEl = root.querySelector('[data-bot-proactive="hint"]');
       if (hintEl && hintEl.dataset.dirty !== '1') hintEl.value = botCfg.customHint || '';
       root.dataset.botId = state.botId || '';
@@ -989,25 +1057,44 @@ button.${ROOT_CLASS}__row:hover { background: color-mix(in srgb, currentColor 6%
 .${ROOT_CLASS}__switch > span { position: absolute; top: 2px; left: 2px; width: 16px; height: 16px; border-radius: 50%; background: #fff; box-shadow: 0 1px 2px rgb(0 0 0 / 0.3); transition: transform 120ms ease; }
 .${ROOT_CLASS}__switch[aria-checked="true"] { background: var(--sand-bg-accent-primary, #1680f3); }
 .${ROOT_CLASS}__switch[aria-checked="true"] > span { transform: translateX(12px); }
-.${ROOT_CLASS}__proactive-box { display: flex; flex-direction: column; gap: 8px; padding: 10px 14px 12px; border-top: 1px solid color-mix(in srgb, currentColor 8%, transparent); }
+.${ROOT_CLASS}__proactive-box { display: flex; flex-direction: column; gap: 10px; padding: 12px 14px 14px; border-top: 0.5px solid var(--sand-border-tertiary-translucent, color-mix(in srgb, currentColor 10%, transparent)); }
 .${ROOT_CLASS}__proactive-head { display: flex; flex-direction: column; gap: 3px; }
-.${ROOT_CLASS}__proactive-persona { display: flex; justify-content: space-between; align-items: center; font-size: 13px; }
-.${ROOT_CLASS}__proactive-tone { font-size: 12px; opacity: 0.68; line-height: 1.4; }
-.${ROOT_CLASS}__proactive-fields { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
-.${ROOT_CLASS}__proactive-fields label { display: flex; flex-direction: column; gap: 4px; font-size: 11px; }
-.${ROOT_CLASS}__proactive-fields label > span { opacity: 0.6; }
-.${ROOT_CLASS}__proactive-fields select, .${ROOT_CLASS}__proactive-hint { width: 100%; min-height: 32px; padding: 4px 8px; border-radius: 8px; border: 1px solid color-mix(in srgb, currentColor 16%, transparent); background: var(--sand-bg-secondary, color-mix(in srgb, currentColor 5%, transparent)); color: inherit; font-size: 12px; font-family: inherit; box-sizing: border-box; }
-.${ROOT_CLASS}__proactive-fields select option { background: var(--cursor-bg-elevated, var(--sand-bg-primary, #1c1c1e)); color: var(--cursor-text-primary, var(--sand-text-primary, #f5f5f7)); }
-html[data-theme*="light"] .${ROOT_CLASS}__proactive-fields select option,
-html.light .${ROOT_CLASS}__proactive-fields select option { background: var(--cursor-bg-elevated, var(--sand-bg-primary, #ffffff)); color: var(--cursor-text-primary, var(--sand-text-primary, #141414)); }
+.${ROOT_CLASS}__proactive-persona { display: flex; justify-content: space-between; align-items: center; gap: 8px; font-size: 13px; }
+.${ROOT_CLASS}__proactive-pill { padding: 2px 8px; border-radius: 9999px; background: var(--sand-bg-secondary, color-mix(in srgb, currentColor 7%, transparent)); font-size: 11.5px; font-weight: 500; }
+.${ROOT_CLASS}__proactive-tone { font-size: 12px; color: var(--sand-text-secondary, color-mix(in srgb, currentColor 65%, transparent)); line-height: 1.4; }
+.${ROOT_CLASS}__proactive-rows { display: flex; flex-direction: column; gap: 8px; }
+.${ROOT_CLASS}__proactive-row { display: flex; align-items: center; justify-content: space-between; gap: 10px; font-size: 13px; }
+.${ROOT_CLASS}__proactive-row > span { flex: none; color: var(--sand-text-primary, inherit); }
+.${ROOT_CLASS}__proactive-row select {
+  appearance: none; -webkit-appearance: none; flex: 1 1 auto; min-width: 0; max-width: 176px; height: 30px;
+  padding: 0 26px 0 10px; border-radius: 8px;
+  border: 0.5px solid var(--sand-border-secondary-translucent, color-mix(in srgb, currentColor 16%, transparent));
+  background-color: var(--sand-bg-secondary, color-mix(in srgb, currentColor 5%, transparent));
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='13' height='13' viewBox='0 0 24 24' fill='none' stroke='%23888890' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m6 9 6 6 6-6'/%3E%3C/svg%3E");
+  background-repeat: no-repeat; background-position: right 8px center; background-size: 13px 13px;
+  color: inherit; font-size: 12px; font-family: inherit; box-sizing: border-box; cursor: pointer;
+}
+.${ROOT_CLASS}__proactive-quiet-times { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+.${ROOT_CLASS}__proactive-quiet-times[hidden] { display: none !important; }
+.${ROOT_CLASS}__proactive-quiet-times label { display: flex; flex-direction: column; gap: 4px; font-size: 11px; color: var(--sand-text-secondary, color-mix(in srgb, currentColor 65%, transparent)); }
+.${ROOT_CLASS}__proactive-quiet-times input[type="time"],
+.${ROOT_CLASS}__proactive-hint {
+  width: 100%; height: 30px; padding: 0 10px; border-radius: 8px;
+  border: 0.5px solid var(--sand-border-secondary-translucent, color-mix(in srgb, currentColor 16%, transparent));
+  background: var(--sand-bg-secondary, color-mix(in srgb, currentColor 5%, transparent));
+  color: inherit; font-size: 12px; font-family: inherit; font-variant-numeric: tabular-nums; box-sizing: border-box;
+}
+.${ROOT_CLASS}__proactive-row select option { background: var(--sand-bg-elevated, #1c1c1e); color: var(--sand-text-primary, #f5f5f7); }
+html[data-theme*="light"] .${ROOT_CLASS}__proactive-row select option,
+html.light .${ROOT_CLASS}__proactive-row select option { background: var(--sand-bg-elevated, #ffffff); color: var(--sand-text-primary, #141414); }
 @media (prefers-color-scheme: light) {
-  html:not([data-theme*="dark"]):not(.dark) .${ROOT_CLASS}__proactive-fields select option { background: var(--cursor-bg-elevated, var(--sand-bg-primary, #ffffff)); color: var(--cursor-text-primary, var(--sand-text-primary, #141414)); }
+  html:not([data-theme*="dark"]):not(.dark) .${ROOT_CLASS}__proactive-row select option { background: var(--sand-bg-elevated, #ffffff); color: var(--sand-text-primary, #141414); }
 }
 .${ROOT_CLASS}__proactive-actions { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
-.${ROOT_CLASS}__pill-btn { font-family: inherit; height: 30px; padding: 0 12px; border-radius: 15px; border: 1px solid color-mix(in srgb, currentColor 18%, transparent); background: transparent; color: inherit; font-size: 12px; cursor: pointer; transition: background-color 140ms ease; }
-.${ROOT_CLASS}__pill-btn:hover:not(:disabled) { background: color-mix(in srgb, currentColor 6%, transparent); }
-.${ROOT_CLASS}__pill-btn--primary { background: var(--sand-bg-accent-primary, #1680f3); border-color: var(--sand-bg-accent-primary, #1680f3); color: var(--sand-text-on-primary, #ffffff); font-weight: 600; }
-.${ROOT_CLASS}__pill-btn--primary:hover:not(:disabled) { background: var(--sand-bg-accent-primary, #1680f3); opacity: 0.92; }
+.${ROOT_CLASS}__pill-btn { font-family: inherit; height: 30px; padding: 0 13px; border-radius: 9999px; border: 0; background: var(--sand-bg-secondary, color-mix(in srgb, currentColor 8%, transparent)); box-shadow: inset 0 0 0 0.5px var(--sand-border-quaternary-translucent, color-mix(in srgb, currentColor 14%, transparent)); color: inherit; font-size: 12.5px; font-weight: 500; cursor: pointer; transition: background-color 140ms ease; }
+.${ROOT_CLASS}__pill-btn:hover:not(:disabled) { background: var(--sand-bg-secondary-hover, color-mix(in srgb, currentColor 13%, transparent)); }
+.${ROOT_CLASS}__pill-btn--primary { background: var(--sand-bg-primary, #18181b); box-shadow: none; color: var(--sand-text-inverted, #ffffff); font-weight: 500; }
+.${ROOT_CLASS}__pill-btn--primary:hover:not(:disabled) { background: var(--sand-bg-primary-hover, #333336); }
 .${ROOT_CLASS}__pill-btn:disabled { opacity: 0.55; cursor: default; }
 .${ROOT_CLASS}__proactive-status { font-size: 11.5px; opacity: 0.78; flex: 1 1 100%; min-width: 0; line-height: 1.4; white-space: normal; word-break: break-word; }
 .${ROOT_CLASS} button:focus-visible,

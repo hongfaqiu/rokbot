@@ -151,6 +151,9 @@ public final class TaskProgressModel {
         public final String mode;
         public final String styleOverride;
         public final String customHint;
+        public final String quietMode;
+        public final String quietStart;
+        public final String quietEnd;
         public final PersonaProfile persona;
         public final int dailySentCount;
         public final int maxDaily;
@@ -161,11 +164,22 @@ public final class TaskProgressModel {
         public BotProactiveConfig(String agentId, String name, String mode, String styleOverride, String customHint,
                                   PersonaProfile persona, int dailySentCount, int maxDaily, int unansweredCount,
                                   boolean inQuietHours, boolean backedOff) {
+            this(agentId, name, mode, styleOverride, customHint, "inherit", "22:30", "08:00",
+                    persona, dailySentCount, maxDaily, unansweredCount, inQuietHours, backedOff);
+        }
+
+        public BotProactiveConfig(String agentId, String name, String mode, String styleOverride, String customHint,
+                                  String quietMode, String quietStart, String quietEnd,
+                                  PersonaProfile persona, int dailySentCount, int maxDaily, int unansweredCount,
+                                  boolean inQuietHours, boolean backedOff) {
             this.agentId = agentId;
             this.name = name;
             this.mode = mode;
             this.styleOverride = styleOverride;
             this.customHint = customHint;
+            this.quietMode = quietMode;
+            this.quietStart = quietStart;
+            this.quietEnd = quietEnd;
             this.persona = persona;
             this.dailySentCount = dailySentCount;
             this.maxDaily = maxDaily;
@@ -393,12 +407,19 @@ public final class TaskProgressModel {
                         s(p, "toneZh", ""),
                         s(p, "toneEn", "")
                 );
+                JSONObject bq = cfg != null ? cfg.optJSONObject("quietHours") : null;
+                String quietMode = bq == null ? "inherit" : (bq.optBoolean("enabled", true) ? "custom" : "off");
+                String quietStart = s(bq, "start", defaults.quietStart);
+                String quietEnd = s(bq, "end", defaults.quietEnd);
                 bots.add(new BotProactiveConfig(
                         id,
                         s(b, "name", id),
                         s(cfg, "mode", "inherit"),
                         s(cfg, "styleOverride", "auto"),
                         s(cfg, "customHint", ""),
+                        quietMode,
+                        quietStart,
+                        quietEnd,
                         persona,
                         st != null ? st.optInt("dailySentCount", 0) : 0,
                         eff != null ? eff.optInt("maxDaily", defaults.maxDailyPerBot) : defaults.maxDailyPerBot,
@@ -467,6 +488,15 @@ public final class TaskProgressModel {
         if ("off".equals(mode)) return zh ? "关闭" : "Off";
         if ("task_only".equals(mode)) return zh ? "仅任务节点汇报" : "Task Milestones Only";
         return zh ? "完整主动互动" : "Full Proactive";
+    }
+
+    public static String quietModeLabel(String mode, String globalRange, boolean zh) {
+        if ("custom".equals(mode)) return zh ? "自定义时段" : "Custom hours";
+        if ("off".equals(mode)) return zh ? "不免打扰（全天允许）" : "No quiet hours (24/7)";
+        if (globalRange != null && !globalRange.isEmpty()) {
+            return zh ? ("跟随全局 (" + globalRange + ")") : ("Follow global (" + globalRange + ")");
+        }
+        return zh ? "跟随全局 (已关闭)" : "Follow global (off)";
     }
 
     public static String decisionLabel(String decision, boolean zh) {

@@ -72,7 +72,7 @@ public class ModelsActivity extends Activity {
                     "后台子代理与并发任务执行", "Background subagent and helper runs"),
             new ScenarioDef("automation", "定时任务与自动化", "Automations & Routines",
                     "定时触发的自动运行任务", "Scheduled routine and automation runs"),
-            new ScenarioDef("proactive", "主动互动", "Proactive Check-in",
+            new ScenarioDef("proactive", "任务进度与主动提醒", "Proactive & Progress",
                     "Bot 后台主动巡检与进度汇报", "Background proactive check-ins & progress updates"),
     };
 

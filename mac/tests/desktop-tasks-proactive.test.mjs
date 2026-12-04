@@ -705,3 +705,255 @@ test('bot-profile closes panel cleanly on view tasks (never clicks back into Com
 
   ui.destroy();
 });
+
+test('workspace.css prevents hidden task popovers from blocking voice calls and isolates popover scroll', () => {
+  const css = fs.readFileSync(path.join(ROOT, 'mac/clients/desktop/workspace.css'), 'utf8').replace(/\/\*[\s\S]*?\*\//g, '');
+  const extractRule = (selector) => {
+    const escaped = selector.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    const match = css.match(new RegExp(`(?:^|[\\r\\n}])\\s*${escaped}\\s*\\{([^}]*)\\}`));
+    assert.ok(match, `Missing CSS rule for ${selector}`);
+    return match[1];
+  };
+
+  assert.match(
+    css,
+    /\.rokbot-task-capsule\[hidden\][\s\S]*?\.rokbot-task-popover\[hidden\][\s\S]*?\.rokbot-proactive-pane\[hidden\]\s*\{[^}]*display:\s*none\s*!important/,
+  );
+
+  const popoverRule = extractRule('.rokbot-task-popover');
+  assert.match(popoverRule, /pointer-events:\s*none\b/);
+  assert.match(popoverRule, /-webkit-app-region:\s*no-drag\b/);
+  assert.match(popoverRule, /app-region:\s*no-drag\b/);
+
+  const popoverOpenRule = extractRule('.rokbot-task-popover[data-open="true"]');
+  assert.match(popoverOpenRule, /pointer-events:\s*auto\b/);
+
+  const bodyRule = extractRule('.rokbot-task-popover__body');
+  assert.match(bodyRule, /overscroll-behavior:\s*contain\b/);
+
+  assert.match(
+    css,
+    /\[data-voice-call-popover\][\s\S]*?\[data-voice-call-popover\]\s+button\s*\{[^}]*-webkit-app-region:\s*no-drag[\s\S]*?app-region:\s*no-drag/,
+  );
+  assert.doesNotMatch(
+    css,
+    /\[data-voice-call-popover\]\s+button\s*\{[^}]*pointer-events:\s*auto/,
+  );
+});
+
+test('left sidebar omits task progress badges, sortTasks defaults to newest, and popover preserves scroll', async () => {
+  const sortedNewest = tasksProactive.sortTasks([
+    { key: 'T-1', title: '旧完成', status: 'done', updatedAtMs: 100 },
+    { key: 'T-2', title: '较早进行中', status: 'in_progress', updatedAtMs: 200 },
+    { key: 'T-3', title: '最新进行中', status: 'in_progress', updatedAtMs: 300 },
+  ], 'newest');
+  assert.deepEqual(sortedNewest.map(t => t.key), ['T-3', 'T-2', 'T-1']);
+
+  const sortedOldest = tasksProactive.sortTasks([
+    { key: 'T-1', title: 'A', status: 'done', updatedAtMs: 100 },
+    { key: 'T-2', title: 'B', status: 'in_progress', updatedAtMs: 200 },
+    { key: 'T-3', title: 'C', status: 'in_progress', updatedAtMs: 300 },
+  ], 'oldest');
+  assert.deepEqual(sortedOldest.map(t => t.key), ['T-1', 'T-2', 'T-3']);
+
+  const doc = createDomStub();
+  const win = createWindowStub(doc);
+  const store = new Map();
+  win.localStorage = {
+    getItem: k => (store.has(k) ? store.get(k) : null),
+    setItem: (k, v) => { store.set(k, String(v)); },
+  };
+  const header = doc.createElement('div');
+  header.className = 'sand-chat-header';
+  const row = doc.createElement('div');
+  row.className = 'sand-chat-header__identity-row';
+  const identity = doc.createElement('button');
+  identity.className = 'sand-chat-header__identity';
+  row.append(identity);
+  header.append(row);
+
+  const sidebarRow = doc.createElement('div');
+  sidebarRow.setAttribute('data-agent-id', 'bot-1');
+  const staleBadge = doc.createElement('div');
+  staleBadge.className = 'rokbot-row-progress';
+  staleBadge.textContent = '1/2 · stale';
+  sidebarRow.append(staleBadge);
+  doc.body.append(header, sidebarRow);
+
+  let tasks = [
+    { key: 'T-1', title: '第一步', status: 'done', updatedAtMs: 100 },
+    { key: 'T-2', title: '第二步', status: 'in_progress', updatedAtMs: 200 },
+    { key: 'T-3', title: '第三步', status: 'in_progress', updatedAtMs: 300 },
+  ];
+  const ctrl = tasksProactive.installTasksProactive({
+    document: doc,
+    window: win,
+    locale: 'zh-CN',
+    getViewingAgentId: () => 'bot-1',
+    listOverview: async () => ({
+      items: [{ agentId: 'bot-1', isRunning: true, activeProgress: { summary: '推进中', phase: 'working', done: 1, total: 3 }, openTaskCount: 2, runningWorkerCount: 0 }],
+    }),
+    getSnapshot: async () => ({ ok: true, snapshot: { agentId: 'bot-1', isRunning: true, tasks, workers: [] } }),
+  });
+
+  await ctrl.refresh();
+  assert.equal(doc.querySelectorAll('.rokbot-row-progress').length, 0, 'left sidebar never renders or retains task progress badges');
+
+  const cap = doc.querySelector('.rokbot-task-capsule');
+  cap.click();
+  await new Promise(r => setTimeout(r, 10));
+  const popover = doc.querySelector('.rokbot-task-popover');
+  const bodyBefore = popover.querySelector('.rokbot-task-popover__body');
+  assert.deepEqual(
+    bodyBefore.querySelectorAll('.rokbot-task-drawer__item .rokbot-task-drawer__title').map(el => el.textContent),
+    ['第三步', '第二步', '第一步'],
+  );
+
+  // Unchanged refresh must NOT tear down the popover body DOM
+  await ctrl.refresh();
+  assert.equal(popover.querySelector('.rokbot-task-popover__body'), bodyBefore, 'unchanged refresh leaves popover body node intact');
+
+  // Simulate user scrolling and verify active scroll defers re-render, then preserves scrollTop when flushed
+  bodyBefore.scrollTop = 92;
+  bodyBefore.dispatchEvent({ type: 'scroll', target: bodyBefore });
+  tasks = [
+    { key: 'T-1', title: '第一步', status: 'done', updatedAtMs: 100 },
+    { key: 'T-2', title: '第二步', status: 'in_progress', updatedAtMs: 200 },
+    { key: 'T-3', title: '第三步', status: 'in_progress', updatedAtMs: 300 },
+    { key: 'T-4', title: '新到达步骤', status: 'in_progress', updatedAtMs: 400 },
+  ];
+  await ctrl.refresh();
+  assert.equal(popover.querySelector('.rokbot-task-popover__body'), bodyBefore, 're-render deferred while user is actively scrolling');
+
+  await new Promise(r => setTimeout(r, 850));
+  const bodyAfterFlush = popover.querySelector('.rokbot-task-popover__body');
+  assert.equal(bodyAfterFlush.scrollTop, 92, 'scrollTop preserved after deferred flush');
+
+  // Toggle sort order to oldest and back
+  const sortBtn = popover.querySelector('[data-rokbot-task-sort]');
+  assert.equal(sortBtn.getAttribute('data-rokbot-task-sort'), 'newest');
+  sortBtn.click();
+  assert.equal(store.get('rokbot:task-sort-order'), 'oldest');
+  assert.deepEqual(
+    popover.querySelectorAll('.rokbot-task-drawer__item .rokbot-task-drawer__title').map(el => el.textContent),
+    ['第一步', '第二步', '第三步', '新到达步骤'],
+  );
+
+  ctrl.destroy();
+});
+
+test('Global proactive settings support custom quiet hours and Bot details saves per-Bot quietHours', async () => {
+  const doc = createDomStub();
+  const win = createWindowStub(doc);
+  const layout = doc.createElement('div');
+  layout.className = 'sand-settings-layout';
+  const nav = doc.createElement('nav');
+  nav.className = 'sand-settings-nav';
+  const genBtn = doc.createElement('button');
+  genBtn.className = 'sand-settings-nav__item';
+  genBtn.setAttribute('aria-controls', 'sand-settings-panel-general');
+  genBtn.setAttribute('aria-current', 'page');
+  genBtn.textContent = '通用';
+  nav.append(genBtn);
+  const panel = doc.createElement('div');
+  panel.className = 'sand-settings-panel';
+  const body = doc.createElement('div');
+  body.className = 'sand-settings-panel__body';
+  const pane = doc.createElement('div');
+  pane.className = 'sand-settings-pane';
+  body.append(pane);
+  panel.append(body);
+  layout.append(nav, panel);
+
+  const chat = doc.createElement('div');
+  chat.className = 'sand-chat';
+  const header = doc.createElement('div');
+  header.className = 'sand-chat-header';
+  const identity = doc.createElement('button');
+  identity.className = 'sand-chat-header__identity';
+  header.append(identity);
+  chat.append(header);
+  const infoPane = doc.createElement('section');
+  infoPane.className = 'sand-info-pane';
+  infoPane.setAttribute('data-open', 'true');
+  const backWrap = doc.createElement('span');
+  backWrap.className = 'sand-info-pane__back';
+  const actionsWrap = doc.createElement('span');
+  actionsWrap.className = 'sand-info-pane__actions';
+  actionsWrap.append(doc.createElement('button'));
+  const inner = doc.createElement('div');
+  inner.className = 'sand-info-pane__inner';
+  infoPane.append(backWrap, actionsWrap, inner);
+  doc.body.append(layout, chat, infoPane);
+
+  let savedPayloads = [];
+  let storeState = {
+    defaults: { enabled: true, mode: 'full', personaAdapt: true, quietHours: { enabled: true, start: '22:30', end: '08:00' } },
+    bots: {},
+  };
+
+  const tp = tasksProactive.installTasksProactive({
+    document: doc,
+    window: win,
+    locale: 'zh-CN',
+    getProactiveSettings: async () => ({ settings: storeState, bots: [] }),
+    saveProactiveSettings: async (payload) => {
+      savedPayloads.push(payload);
+      storeState = payload;
+      return { ok: true, settings: payload, bots: [] };
+    },
+    getProactiveHistory: async () => ({ items: [] }),
+  });
+
+  await tp.refresh();
+  doc.querySelector('[data-rokbot-proactive-nav="1"]').click();
+  await new Promise(r => setTimeout(r, 10));
+
+  const startEl = doc.querySelector('[data-rokbot-proactive-quiet="start"]');
+  const endEl = doc.querySelector('[data-rokbot-proactive-quiet="end"]');
+  assert.ok(startEl && endEl, 'global proactive settings expose custom quiet hours start/end inputs');
+  startEl.value = '23:15';
+  endEl.value = '07:45';
+  endEl.dispatchEvent({ type: 'change', target: endEl });
+  await new Promise(r => setTimeout(r, 10));
+  assert.deepEqual(savedPayloads.at(-1).defaults.quietHours, { enabled: true, start: '23:15', end: '07:45' });
+
+  const bp = botProfile.installBotProfile({
+    document: doc,
+    window: win,
+    locale: 'zh-CN',
+    getViewingAgentId: () => 'bot-7',
+    getAgent: async () => ({ agent: { id: 'bot-7', name: 'Mimi' } }),
+    getAutomations: async () => ({ automations: [] }),
+    getProactiveSettings: async () => ({ ok: true, settings: storeState, bots: [] }),
+    saveProactiveSettings: async (payload) => {
+      savedPayloads.push(payload);
+      storeState = payload;
+      return { ok: true, settings: payload, bots: [] };
+    },
+  });
+
+  identity.click();
+  await new Promise(r => setTimeout(r, 10));
+  const qModeEl = inner.querySelector('[data-bot-proactive="quietMode"]');
+  const qStartEl = inner.querySelector('[data-bot-proactive="quietStart"]');
+  const qEndEl = inner.querySelector('[data-bot-proactive="quietEnd"]');
+  const saveBtn = inner.querySelector('[data-bot-proactive="save"]');
+
+  qModeEl.value = 'custom';
+  qModeEl.dispatchEvent({ type: 'change', target: qModeEl });
+  qStartEl.value = '01:00';
+  qEndEl.value = '09:00';
+  saveBtn.click();
+  await new Promise(r => setTimeout(r, 10));
+  assert.deepEqual(savedPayloads.at(-1).bots['bot-7'].quietHours, { enabled: true, start: '01:00', end: '09:00' });
+
+  qModeEl.value = 'inherit';
+  qModeEl.dispatchEvent({ type: 'change', target: qModeEl });
+  saveBtn.click();
+  await new Promise(r => setTimeout(r, 10));
+  assert.equal('quietHours' in savedPayloads.at(-1).bots['bot-7'], false);
+
+  bp.destroy();
+  tp.destroy();
+});

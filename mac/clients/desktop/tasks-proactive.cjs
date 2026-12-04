@@ -100,6 +100,25 @@
     return openTasks || runningWorkers || activeSummary || snap?.isRunning === true;
   }
 
+  function sortTasks(tasks, order = 'newest') {
+    const list = Array.isArray(tasks) ? tasks.map((item, idx) => ({ item, idx })) : [];
+    if (order === 'oldest') {
+      return list.sort((a, b) => a.idx - b.idx).map((entry) => entry.item);
+    }
+    const isFinished = (item) => item?.status === 'done' || item?.status === 'canceled';
+    const stampOf = (item) => Number(item?.updatedAtMs || item?.createdAtMs || 0);
+    return list
+      .sort((a, b) => {
+        const aDone = isFinished(a.item) ? 1 : 0;
+        const bDone = isFinished(b.item) ? 1 : 0;
+        if (aDone !== bDone) return aDone - bDone;
+        const diff = stampOf(b.item) - stampOf(a.item);
+        if (diff !== 0) return diff;
+        return b.idx - a.idx;
+      })
+      .map((entry) => entry.item);
+  }
+
   function formatProgressChip(activeProgress, isZh = true) {
     if (!activeProgress || typeof activeProgress !== 'object') return null;
     if (activeProgress.phase === 'idle') return null;
@@ -176,6 +195,20 @@
     }
     if (kind === 'plus') {
       svg.append(createSvgEl(doc, 'path', { d: 'M8 3.2v9.6M3.2 8h9.6' }));
+      return svg;
+    }
+    if (kind === 'sort-desc') {
+      svg.append(
+        createSvgEl(doc, 'path', { d: 'M5.2 3.2v9.6M3 10.6l2.2 2.2 2.2-2.2' }),
+        createSvgEl(doc, 'path', { d: 'M9 4.5h4.2M9 8h3M9 11.5h1.8' }),
+      );
+      return svg;
+    }
+    if (kind === 'sort-asc') {
+      svg.append(
+        createSvgEl(doc, 'path', { d: 'M5.2 12.8V3.2M3 5.4l2.2-2.2 2.2 2.2' }),
+        createSvgEl(doc, 'path', { d: 'M9 4.5h1.8M9 8h3M9 11.5h4.2' }),
+      );
       return svg;
     }
     // stop
@@ -390,11 +423,71 @@
     let capsuleEl = null;
     let popoverEl = null;
     let addRowOpen = false;
+    let sortOrder = (() => {
+      try {
+        const stored = win?.localStorage?.getItem?.('rokbot:task-sort-order');
+        return stored === 'oldest' || stored === 'newest' ? stored : 'newest';
+      } catch {
+        return 'newest';
+      }
+    })();
+    let lastCapsuleRenderKey = '';
+    let lastPopoverRenderKey = '';
+    let isUserScrolling = false;
+    let scrollIdleTimer = null;
+    let pendingPopoverRender = null;
+    let savedBodyScrollTop = 0;
     let observer = null;
     let pollTimer = null;
     let closeTimer = null;
     let syncing = false;
     let destroyed = false;
+
+    function persistSortOrder(next) {
+      try { win?.localStorage?.setItem?.('rokbot:task-sort-order', next); } catch {}
+    }
+
+    function capsuleRenderKey(agentId, phase, captionPhase, pct, headlineText, stateText, activeSweep, open) {
+      return JSON.stringify([agentId, phase, captionPhase, pct, headlineText, stateText, Boolean(activeSweep), Boolean(open)]);
+    }
+
+    function popoverRenderKey(agentId, phase, pct, titleText, tasks, workers, addOpen, order, zh) {
+      return JSON.stringify([
+        agentId,
+        phase,
+        pct,
+        titleText,
+        Boolean(addOpen),
+        order,
+        Boolean(zh),
+        tasks.map((task) => [task.key, task.title, task.status, task.notes || '', task.updatedAtMs || 0]),
+        workers.map((w) => [w.workId, w.kind, w.title, w.status, w.elapsedMs || 0, w.toolCallCount || 0, Boolean(w.stalled)]),
+      ]);
+    }
+
+    function isInputActiveInPopover() {
+      const active = doc.activeElement;
+      return Boolean(active && popoverEl?.contains?.(active) && active.classList?.contains?.('rokbot-task-drawer__input'));
+    }
+
+    function flushPendingPopoverRender() {
+      if (!pendingPopoverRender || !popoverOpen || destroyed) return;
+      if (isUserScrolling || isInputActiveInPopover()) return;
+      const next = pendingPopoverRender;
+      pendingPopoverRender = null;
+      renderPopoverContent(next.agentId, next.snap, next.summary, { scrollMode: 'preserve' });
+    }
+
+    function markUserScrolling() {
+      isUserScrolling = true;
+      if (scrollIdleTimer) clearTimeout(scrollIdleTimer);
+      scrollIdleTimer = setTimeout(() => {
+        scrollIdleTimer = null;
+        isUserScrolling = false;
+        flushPendingPopoverRender();
+      }, 800);
+      scrollIdleTimer.unref?.();
+    }
 
     function activeAgentId() {
       const id = typeof getViewingAgentId === 'function' ? String(getViewingAgentId() || '').trim() : '';
@@ -461,6 +554,13 @@
     function hidePopover({ syncCapsule = true } = {}) {
       const hadForced = Boolean(forcedOpenAgentId);
       forcedOpenAgentId = '';
+      pendingPopoverRender = null;
+      lastPopoverRenderKey = '';
+      isUserScrolling = false;
+      if (scrollIdleTimer) {
+        clearTimeout(scrollIdleTimer);
+        scrollIdleTimer = null;
+      }
       if (!popoverOpen && (!popoverEl || popoverEl.hidden)) {
         if (hadForced && syncCapsule) renderCapsuleAndPopover();
         return;
@@ -486,24 +586,37 @@
         popoverEl.className = POPOVER_CLASS;
         popoverEl.setAttribute('role', 'dialog');
         popoverEl.hidden = true;
+        popoverEl.dataset.open = 'false';
       }
       if (!popoverEl.isConnected) doc.body.append(popoverEl);
       return popoverEl;
     }
 
-    function renderPopoverContent(agentId, snap, summary) {
+    function renderPopoverContent(agentId, snap, summary, { force = false, scrollMode = 'preserve' } = {}) {
       const pop = ensurePopoverPortal();
       if (!pop) return;
       const zh = isZh();
-      const tasks = snap?.tasks ?? [];
+      const rawTasks = snap?.tasks ?? [];
+      const sortedTasks = sortTasks(rawTasks, sortOrder);
       const workers = snap?.workers ?? [];
-      const activity = snap?.activity ?? [];
-      const done = summary?.done ?? tasks.filter((item) => item.status === 'done').length;
-      const total = summary?.total ?? tasks.filter((item) => item.status !== 'canceled').length;
+      const done = summary?.done ?? rawTasks.filter((item) => item.status === 'done').length;
+      const total = summary?.total ?? rawTasks.filter((item) => item.status !== 'canceled').length;
       const pct = total > 0 ? Math.max(0, Math.min(100, Math.round((done / total) * 100))) : 0;
       const phase = resolvePhase(snap, summary);
       const activeSweep = phase === 'working' || workers.some((w) => w.status === 'running');
-      const titleText = summary?.summary || (tasks.length ? t(zh, '任务进度清单', 'Task Progress') : t(zh, '任务与后台进度', 'Task Progress'));
+      const titleText = summary?.summary || (rawTasks.length ? t(zh, '任务进度清单', 'Task Progress') : t(zh, '任务与后台进度', 'Task Progress'));
+
+      const nextKey = popoverRenderKey(agentId, phase, pct, titleText, sortedTasks, workers, addRowOpen, sortOrder, zh);
+      if (!force && popoverEl && !popoverEl.hidden && popoverEl.dataset.open === 'true' && nextKey === lastPopoverRenderKey) {
+        return;
+      }
+      if (!force && (isUserScrolling || isInputActiveInPopover())) {
+        pendingPopoverRender = { agentId, snap, summary };
+        return;
+      }
+
+      const prevBody = pop.querySelector?.('.rokbot-task-popover__body') || null;
+      const prevScroll = prevBody ? Number(prevBody.scrollTop || 0) : savedBodyScrollTop;
 
       pop.dataset.phase = phase;
       pop.replaceChildren();
@@ -538,16 +651,22 @@
       // Compact scrollable body
       const body = doc.createElement('div');
       body.className = 'rokbot-task-popover__body';
+      body.addEventListener('scroll', () => {
+        savedBodyScrollTop = Number(body.scrollTop || 0);
+        markUserScrolling();
+      }, { passive: true });
+      body.addEventListener('wheel', markUserScrolling, { passive: true });
+      body.addEventListener('touchmove', markUserScrolling, { passive: true });
 
       const tasksSec = doc.createElement('div');
       tasksSec.className = 'rokbot-task-drawer__section';
-      if (tasks.length === 0) {
+      if (sortedTasks.length === 0) {
         const emptyEl = doc.createElement('div');
         emptyEl.className = 'rokbot-task-drawer__empty';
         emptyEl.textContent = t(zh, '暂无步骤记录', 'No tracked steps yet');
         tasksSec.append(emptyEl);
       } else {
-        for (const task of tasks) {
+        for (const task of sortedTasks) {
           const item = doc.createElement('div');
           item.className = 'rokbot-task-drawer__item';
           item.dataset.status = task.status;
@@ -563,6 +682,7 @@
             const nextStatus = task.status === 'done' ? 'in_progress' : 'done';
             void mutateTask(agentId, { op: 'update', key: task.key, status: nextStatus }).then((res) => {
               if (res?.snapshot) snapshotMap.set(agentId, res.snapshot);
+              lastPopoverRenderKey = '';
               renderCapsuleAndPopover();
             }).catch(() => {});
           });
@@ -592,6 +712,9 @@
         input.type = 'text';
         input.className = 'rokbot-task-drawer__input';
         input.placeholder = t(zh, '+ 添加待办步骤…', '+ Add step…');
+        input.addEventListener('blur', () => {
+          setTimeout(() => flushPendingPopoverRender(), 0);
+        });
         const addSubmit = doc.createElement('button');
         addSubmit.type = 'submit';
         addSubmit.className = 'rokbot-task-btn';
@@ -604,6 +727,8 @@
           void mutateTask(agentId, { op: 'create', title, status: 'queued' }).then((res) => {
             input.value = '';
             addRowOpen = false;
+            lastPopoverRenderKey = '';
+            pendingPopoverRender = null;
             if (res?.snapshot) snapshotMap.set(agentId, res.snapshot);
             renderCapsuleAndPopover();
           }).catch(() => {});
@@ -645,6 +770,7 @@
             abortBtn.addEventListener('click', () => {
               void nudgeTask(agentId, { kind: 'cancel_worker', workId: w.workId }).then((res) => {
                 if (res?.snapshot) snapshotMap.set(agentId, res.snapshot);
+                lastPopoverRenderKey = '';
                 renderCapsuleAndPopover();
               }).catch(() => {});
             });
@@ -675,12 +801,14 @@
           addIconBtn('ping', t(zh, '催看进度', 'Ask update'), 'rokbot-task-icon-btn--primary', () => {
             void nudgeTask(agentId, { kind: 'status' }).then((res) => {
               if (res?.snapshot) snapshotMap.set(agentId, res.snapshot);
+              lastPopoverRenderKey = '';
               renderCapsuleAndPopover();
             }).catch(() => {});
           }),
           addIconBtn('resume', t(zh, '继续推进', 'Resume'), '', () => {
             void nudgeTask(agentId, { kind: 'resume' }).then((res) => {
               if (res?.snapshot) snapshotMap.set(agentId, res.snapshot);
+              lastPopoverRenderKey = '';
               renderCapsuleAndPopover();
             }).catch(() => {});
           }),
@@ -696,14 +824,33 @@
         if (typeof getSnapshot === 'function') {
           void getSnapshot(agentId).then((res) => {
             if (res?.snapshot) snapshotMap.set(agentId, res.snapshot);
+            lastPopoverRenderKey = '';
             renderCapsuleAndPopover();
           }).catch(() => {});
         }
       }));
+      const sortKind = sortOrder === 'oldest' ? 'sort-asc' : 'sort-desc';
+      const sortLabel = sortOrder === 'oldest'
+        ? t(zh, '排序：最早在前（点击切换）', 'Sort: Oldest first (click to toggle)')
+        : t(zh, '排序：最新在前（点击切换）', 'Sort: Newest first (click to toggle)');
+      const sortBtn = addIconBtn(sortKind, sortLabel, sortOrder === 'oldest' ? 'is-active' : '', () => {
+        sortOrder = sortOrder === 'oldest' ? 'newest' : 'oldest';
+        persistSortOrder(sortOrder);
+        lastPopoverRenderKey = '';
+        pendingPopoverRender = null;
+        renderPopoverContent(agentId, snap, summary, { force: true, scrollMode: 'auto-latest' });
+        positionPopover();
+      });
+      sortBtn.setAttribute('data-rokbot-task-sort', sortOrder);
+      sortBtn.setAttribute('aria-pressed', String(sortOrder === 'oldest'));
+      footer.append(sortBtn);
+
       if (typeof mutateTask === 'function') {
         footer.append(addIconBtn('plus', t(zh, '添加步骤', 'Add step'), addRowOpen ? 'is-active' : '', () => {
           addRowOpen = !addRowOpen;
-          renderCapsuleAndPopover();
+          lastPopoverRenderKey = '';
+          renderPopoverContent(agentId, snap, summary, { force: true, scrollMode: 'preserve' });
+          positionPopover();
         }));
       }
       const pctNote = doc.createElement('span');
@@ -711,6 +858,16 @@
       pctNote.textContent = `${pct}%`;
       footer.append(pctNote);
       pop.append(footer);
+
+      lastPopoverRenderKey = nextKey;
+      if (scrollMode === 'auto-latest') {
+        const targetTop = sortOrder === 'oldest' ? Number(body.scrollHeight || 0) : 0;
+        body.scrollTop = targetTop;
+        savedBodyScrollTop = targetTop;
+      } else {
+        body.scrollTop = prevScroll;
+        savedBodyScrollTop = prevScroll;
+      }
     }
 
     function showPopover(agentId, snap, summary) {
@@ -719,7 +876,7 @@
         closeTimer = null;
       }
       popoverOpen = true;
-      renderPopoverContent(agentId, snap, summary);
+      renderPopoverContent(agentId, snap, summary, { force: true, scrollMode: 'auto-latest' });
       if (popoverEl) popoverEl.hidden = false;
       positionPopover();
       capsuleEl?.setAttribute('aria-expanded', 'true');
@@ -739,6 +896,7 @@
       const hasContent = hasActiveWork(snap, summary) || isForcedOpen;
 
       if (!agentId || !hasContent) {
+        lastCapsuleRenderKey = '';
         if (capsuleEl?.isConnected) capsuleEl.hidden = true;
         hidePopover({ syncCapsule: false });
         return;
@@ -764,12 +922,6 @@
       cap.setAttribute('aria-label', summary?.summary || t(zh, '查看任务进度', 'Task Progress'));
       cap.classList.toggle('is-open', popoverOpen);
 
-      cap.replaceChildren();
-      cap.append(createProgressRingSvg(doc, pct, phase, activeSweep, 19));
-
-      const stack = doc.createElement('span');
-      stack.className = 'rokbot-task-capsule__stack';
-
       const openTaskTitle = tasks.find((item) => item.status !== 'done' && item.status !== 'canceled')?.title || '';
       const headlineText = String(summary?.summary || '').trim()
         || openTaskTitle
@@ -789,42 +941,52 @@
                   ? t(zh, '后台运行中', 'Running')
                   : t(zh, '推进中', 'Working');
 
-      const headline = doc.createElement('span');
-      headline.className = 'rokbot-task-capsule__headline';
-      headline.textContent = headlineText;
+      const capKey = capsuleRenderKey(agentId, phase, captionPhase, pct, headlineText, stateText, activeSweep, popoverOpen);
+      if (capKey !== lastCapsuleRenderKey || !cap.isConnected) {
+        cap.replaceChildren();
+        cap.append(createProgressRingSvg(doc, pct, phase, activeSweep, 19));
 
-      const capLine = doc.createElement('span');
-      capLine.className = CAPSULE_CAPTION_CLASS;
-      capLine.dataset.phase = captionPhase;
-      const indicator = doc.createElement('span');
-      indicator.className = captionPhase === 'done'
-        ? 'rokbot-task-capsule__check'
-        : 'rokbot-task-capsule__dot';
-      indicator.setAttribute('aria-hidden', 'true');
-      if (captionPhase === 'done') indicator.textContent = '✓';
-      const capTxt = doc.createElement('span');
-      capTxt.className = 'rokbot-task-capsule__caption-text';
-      capTxt.textContent = stateText;
-      capLine.append(indicator, capTxt);
+        const stack = doc.createElement('span');
+        stack.className = 'rokbot-task-capsule__stack';
 
-      stack.append(headline, capLine);
-      cap.append(stack);
+        const headline = doc.createElement('span');
+        headline.className = 'rokbot-task-capsule__headline';
+        headline.textContent = headlineText;
 
-      const chev = doc.createElementNS(SVG_NS, 'svg');
-      chev.setAttribute('class', 'rokbot-task-capsule__chev');
-      chev.setAttribute('width', '12');
-      chev.setAttribute('height', '12');
-      chev.setAttribute('viewBox', '0 0 16 16');
-      chev.setAttribute('fill', 'none');
-      chev.setAttribute('aria-hidden', 'true');
-      const chevPath = doc.createElementNS(SVG_NS, 'path');
-      chevPath.setAttribute('d', 'M4.2 6.2L8 10l3.8-3.8');
-      chevPath.setAttribute('stroke', 'currentColor');
-      chevPath.setAttribute('stroke-width', '1.8');
-      chevPath.setAttribute('stroke-linecap', 'round');
-      chevPath.setAttribute('stroke-linejoin', 'round');
-      chev.append(chevPath);
-      cap.append(chev);
+        const capLine = doc.createElement('span');
+        capLine.className = CAPSULE_CAPTION_CLASS;
+        capLine.dataset.phase = captionPhase;
+        const indicator = doc.createElement('span');
+        indicator.className = captionPhase === 'done'
+          ? 'rokbot-task-capsule__check'
+          : 'rokbot-task-capsule__dot';
+        indicator.setAttribute('aria-hidden', 'true');
+        if (captionPhase === 'done') indicator.textContent = '✓';
+        const capTxt = doc.createElement('span');
+        capTxt.className = 'rokbot-task-capsule__caption-text';
+        capTxt.textContent = stateText;
+        capLine.append(indicator, capTxt);
+
+        stack.append(headline, capLine);
+        cap.append(stack);
+
+        const chev = doc.createElementNS(SVG_NS, 'svg');
+        chev.setAttribute('class', 'rokbot-task-capsule__chev');
+        chev.setAttribute('width', '12');
+        chev.setAttribute('height', '12');
+        chev.setAttribute('viewBox', '0 0 16 16');
+        chev.setAttribute('fill', 'none');
+        chev.setAttribute('aria-hidden', 'true');
+        const chevPath = doc.createElementNS(SVG_NS, 'path');
+        chevPath.setAttribute('d', 'M4.2 6.2L8 10l3.8-3.8');
+        chevPath.setAttribute('stroke', 'currentColor');
+        chevPath.setAttribute('stroke-width', '1.8');
+        chevPath.setAttribute('stroke-linecap', 'round');
+        chevPath.setAttribute('stroke-linejoin', 'round');
+        chev.append(chevPath);
+        cap.append(chev);
+        lastCapsuleRenderKey = capKey;
+      }
 
       if (!cap.dataset.rokbotBound) {
         cap.dataset.rokbotBound = '1';
@@ -858,43 +1020,9 @@
       }
     }
 
-    // Layer 1: Sidebar row progress badges
-    function badgeHostForRow(row) {
-      const explicit = row.querySelector('.sand-agent-item__body, .sand-agent-item__content, .sand-agent-item__main, .sand-agent-item__copy, .sand-agent-item__info');
-      if (explicit) return explicit;
-      const nameEl = row.querySelector('.sand-agent-item__name, .sand-agent-item__title, [class*="name"], [class*="title"]');
-      if (nameEl?.parentElement && nameEl.parentElement !== row) return nameEl.parentElement;
-      const nonAvatarChild = [...(row.children || [])].find(
-        (el) => !el.classList?.contains(ROW_BADGE_CLASS) && !/avatar|icon|dot/i.test(String(el.className || '')),
-      );
-      return nonAvatarChild || row;
-    }
-
     function syncSidebarBadges() {
-      const zh = isZh();
-      const rows = doc.querySelectorAll('[data-agent-id], [data-testid^="agent-row-"], a[href*="/chat/"]');
-      for (const row of rows) {
-        const id = row.getAttribute('data-agent-id')
-          || (row.getAttribute('data-testid')?.startsWith('agent-row-') ? row.getAttribute('data-testid').slice(10) : '')
-          || (/\/chat\/([A-Za-z0-9_-]+)/.exec(row.getAttribute('href') || '')?.[1] ?? '');
-        if (!id) continue;
-        const item = overviewMap.get(id);
-        const chip = formatProgressChip(item?.activeProgress, zh);
-        let badge = row.querySelector(`.${ROW_BADGE_CLASS}`);
-        if (!chip) {
-          if (badge) badge.remove();
-          continue;
-        }
-        const host = badgeHostForRow(row);
-        if (!badge) {
-          badge = doc.createElement('div');
-          badge.className = ROW_BADGE_CLASS;
-          host.append(badge);
-        } else if (badge.parentElement !== host) {
-          host.append(badge);
-        }
-        badge.dataset.phase = chip.phase;
-        if (badge.textContent !== chip.text) badge.textContent = chip.text;
+      for (const el of doc.querySelectorAll?.(`.${ROW_BADGE_CLASS}`) ?? []) {
+        el.remove();
       }
     }
 
@@ -918,6 +1046,24 @@
       btn.append(label);
       btn.addEventListener('click', () => openProactiveSettingsPage());
       return btn;
+    }
+
+    let proactiveModelLabel = '';
+
+    function resolveProactiveModelLabel(cfg, zh) {
+      if (!cfg || typeof cfg !== 'object') return '';
+      const profiles = Array.isArray(cfg.profiles) ? cfg.profiles : [];
+      const route = cfg.scenarioRoutes?.proactive;
+      if (route?.profileId) {
+        const p = profiles.find((item) => item && item.id === route.profileId);
+        const name = p?.name || p?.model || route.profileId;
+        const effort = route.effort && route.effort !== 'default' ? ` · ${route.effort}` : '';
+        return `${name}${effort}`;
+      }
+      const defId = cfg.defaultRoute?.profileId;
+      const defP = defId ? profiles.find((item) => item && item.id === defId) : null;
+      const defName = defP?.name || defP?.model || cfg.model || '';
+      return defName ? t(zh, `跟随默认 (${defName})`, `Follow default (${defName})`) : t(zh, '跟随默认模型', 'Follow default');
     }
 
     function renderProactiveSettingsPane() {
@@ -966,10 +1112,7 @@
         return wrap;
       };
 
-      const mkToggle = (labelText, descText, checked, disabled, onChange) => {
-        const row = doc.createElement('div');
-        row.className = 'rokbot-sug-settings__row';
-        if (disabled) row.classList.add('rokbot-sug-settings__row--disabled');
+      const mkRowCopy = (labelText, descText) => {
         const copy = doc.createElement('div');
         copy.className = 'rokbot-sug-settings__copy';
         const lbl = doc.createElement('div');
@@ -979,6 +1122,13 @@
         desc.className = 'rokbot-sug-settings__desc';
         desc.textContent = descText;
         copy.append(lbl, desc);
+        return copy;
+      };
+
+      const mkToggle = (labelText, descText, checked, disabled, onChange) => {
+        const row = doc.createElement('div');
+        row.className = 'rokbot-sug-settings__row';
+        if (disabled) row.classList.add('rokbot-sug-settings__row--disabled');
         const sw = doc.createElement('button');
         sw.type = 'button';
         sw.className = 'rokbot-sug-settings__switch';
@@ -992,7 +1142,118 @@
         sw.addEventListener('click', () => {
           if (!disabled) onChange(!checked);
         });
-        row.append(copy, sw);
+        row.append(mkRowCopy(labelText, descText), sw);
+        return row;
+      };
+
+      const mkSelectRow = (labelText, descText, fieldKey, value, options, disabled, onChange) => {
+        const row = doc.createElement('div');
+        row.className = 'rokbot-sug-settings__row';
+        if (disabled) row.classList.add('rokbot-sug-settings__row--disabled');
+        const sel = doc.createElement('select');
+        sel.className = 'rokbot-proactive-select';
+        sel.setAttribute('data-rokbot-proactive-field', fieldKey);
+        sel.setAttribute('aria-label', labelText);
+        sel.disabled = Boolean(disabled);
+        for (const [optVal, optLabel] of options) {
+          const opt = doc.createElement('option');
+          opt.value = optVal;
+          opt.textContent = optLabel;
+          sel.append(opt);
+        }
+        sel.value = value;
+        sel.addEventListener('change', () => {
+          if (!disabled) onChange(sel.value);
+        });
+        row.append(mkRowCopy(labelText, descText), sel);
+        return row;
+      };
+
+      const mkQuietRangeRow = (quietObj, disabled) => {
+        const row = doc.createElement('div');
+        row.className = 'rokbot-sug-settings__row';
+        if (disabled) row.classList.add('rokbot-sug-settings__row--disabled');
+        const wrap = doc.createElement('div');
+        wrap.className = 'rokbot-proactive-time-range';
+        const startInput = doc.createElement('input');
+        startInput.type = 'time';
+        startInput.className = 'rokbot-proactive-time-input';
+        startInput.setAttribute('data-rokbot-proactive-quiet', 'start');
+        startInput.setAttribute('aria-label', t(zh, '开始时间', 'Start time'));
+        startInput.value = quietObj?.start || '22:30';
+        startInput.disabled = Boolean(disabled);
+        const sep = doc.createElement('span');
+        sep.className = 'rokbot-proactive-time-sep';
+        sep.textContent = '–';
+        const endInput = doc.createElement('input');
+        endInput.type = 'time';
+        endInput.className = 'rokbot-proactive-time-input';
+        endInput.setAttribute('data-rokbot-proactive-quiet', 'end');
+        endInput.setAttribute('aria-label', t(zh, '结束时间', 'End time'));
+        endInput.value = quietObj?.end || '08:00';
+        endInput.disabled = Boolean(disabled);
+        const timeRe = /^([01]\d|2[0-3]):([0-5]\d)$/;
+        const onTimeChange = () => {
+          if (disabled) return;
+          if (!timeRe.test(startInput.value) || !timeRe.test(endInput.value)) return;
+          void savePatch({
+            quietHours: {
+              ...(quietObj ?? {}),
+              enabled: quietObj?.enabled !== false,
+              start: startInput.value,
+              end: endInput.value,
+            },
+          });
+        };
+        startInput.addEventListener('change', onTimeChange);
+        endInput.addEventListener('change', onTimeChange);
+        wrap.append(startInput, sep, endInput);
+        row.append(
+          mkRowCopy(
+            t(zh, '免打扰时段', 'Quiet hours range'),
+            t(zh, '自定义每日静默起止时间（各 Bot 也可在「Bot 详情」中单独覆盖）', 'Customize daily quiet hours (each Bot can also override this in Bot details)'),
+          ),
+          wrap,
+        );
+        return row;
+      };
+
+      const mkModelRouteRow = () => {
+        const row = doc.createElement('button');
+        row.type = 'button';
+        row.className = 'rokbot-sug-settings__row rokbot-proactive-link-row';
+        row.setAttribute('data-rokbot-proactive-action', 'model-route');
+        const meta = doc.createElement('span');
+        meta.className = 'rokbot-proactive-link-row__meta';
+        const val = doc.createElement('span');
+        val.className = 'rokbot-proactive-link-row__value';
+        val.textContent = proactiveModelLabel || t(zh, '跟随默认模型', 'Follow default');
+        const chev = createSvgEl(doc, 'svg', {
+          width: 15, height: 15, viewBox: '0 0 24 24', fill: 'none',
+          stroke: 'currentColor', 'stroke-width': 2, 'stroke-linecap': 'round', 'stroke-linejoin': 'round', 'aria-hidden': 'true',
+        });
+        chev.append(createSvgEl(doc, 'path', { d: 'm9 6 6 6-6 6' }));
+        meta.append(val, chev);
+        row.append(
+          mkRowCopy(
+            t(zh, '任务进度与主动提醒模型', 'Proactive & progress model'),
+            t(zh, '前往「模型配置」的「场景路由」自定义专属模型与思考强度', 'Customize dedicated model and reasoning effort in Model Config > Scenario routes'),
+          ),
+          meta,
+        );
+        row.addEventListener('click', () => {
+          closeProactiveSettingsPage();
+          const target = { group: 'models', section: 'model' };
+          if (win) {
+            win.__rokbotPendingSettingsTarget = target;
+            try {
+              const ev = typeof win.CustomEvent === 'function'
+                ? new win.CustomEvent('rokbot-local:open-settings-target', { detail: target })
+                : new Event('rokbot-local:open-settings-target');
+              win.dispatchEvent?.(ev);
+            } catch {}
+          }
+        });
         return row;
       };
 
@@ -1010,16 +1271,30 @@
       };
 
       const globalDisabled = d.enabled === false;
+      const quietDisabled = globalDisabled || d.quietHours?.enabled === false;
       settingsPane.append(buildSection(
         t(zh, '主动互动', 'Proactive Interactions'),
         mkToggle(
           t(zh, '启用全局主动互动', 'Enable Proactive Interactions'),
           t(zh,
-            '让 Bot 在长任务推进时自动报进度，并在空闲时根据各自人设决定是否主动发消息互动。具体人设可在每个 Bot 的详情页微调。',
+            '让 Bot 在长任务推进时自动报进度，并在空闲时根据各自人设决定是否主动发消息互动。具体人设与时段可在每个 Bot 的详情页微调。',
             'Allow Bots to report progress on long tasks and check in proactively based on their persona. Fine-tune per Bot inside Bot Details.'),
           d.enabled !== false,
           false,
           (val) => void savePatch({ enabled: val }),
+        ),
+        mkSelectRow(
+          t(zh, '默认互动模式', 'Default proactive mode'),
+          t(zh, '未单独覆写的 Bot 将使用此默认互动策略。', 'Bots without a custom override inherit this mode.'),
+          'mode',
+          d.mode || 'full',
+          [
+            ['full', t(zh, '完整主动互动', 'Full proactive')],
+            ['task_only', t(zh, '仅任务节点汇报', 'Task milestones only')],
+            ['off', t(zh, '关闭', 'Off')],
+          ],
+          globalDisabled,
+          (val) => void savePatch({ mode: val }),
         ),
         mkToggle(
           t(zh, '根据 Bot 人设自动适配风格', 'Adapt Style to Bot Persona'),
@@ -1031,7 +1306,7 @@
           (val) => void savePatch({ personaAdapt: val }),
         ),
         mkToggle(
-          t(zh, `夜间免打扰 (${d.quietHours?.start || '22:30'}–${d.quietHours?.end || '08:00'})`, `Quiet Hours (${d.quietHours?.start || '22:30'}–${d.quietHours?.end || '08:00'})`),
+          t(zh, '夜间免打扰', 'Quiet hours'),
           t(zh,
             '在夜间免打扰时段内暂停发送主动互动提醒，保持静默。',
             'Pause proactive check-in notifications during configured quiet hours.'),
@@ -1039,6 +1314,8 @@
           globalDisabled,
           (val) => void savePatch({ quietHours: { ...(d.quietHours ?? {}), enabled: val } }),
         ),
+        mkQuietRangeRow(d.quietHours, quietDisabled),
+        mkModelRouteRow(),
       ));
 
       if (proactiveHistoryState.length > 0) {
@@ -1199,9 +1476,12 @@
         void Promise.all([
           getProactiveSettings().catch(() => null),
           typeof getProactiveHistory === 'function' ? getProactiveHistory({ limit: 15 }).catch(() => null) : Promise.resolve(null),
-        ]).then(([sRes, hRes]) => {
+          typeof win?.localBot?.getModelConfig === 'function' ? win.localBot.getModelConfig().catch(() => null) : Promise.resolve(null),
+        ]).then(([sRes, hRes, mRes]) => {
           if (sRes?.settings) proactiveSettingsState = sRes.settings;
           if (Array.isArray(hRes?.items)) proactiveHistoryState = hRes.items;
+          const mCfg = mRes?.config ?? mRes;
+          if (mCfg && typeof mCfg === 'object') proactiveModelLabel = resolveProactiveModelLabel(mCfg, isZh());
           if (settingsOpen) renderProactiveSettingsPane();
         });
       }
@@ -1318,6 +1598,10 @@
 
     function onAgentChange() {
       forcedOpenAgentId = '';
+      lastCapsuleRenderKey = '';
+      lastPopoverRenderKey = '';
+      savedBodyScrollTop = 0;
+      pendingPopoverRender = null;
       hidePopover({ syncCapsule: false });
       syncDom();
       void refresh();
@@ -1410,8 +1694,11 @@
         destroyed = true;
         if (pollTimer) clearTimeout(pollTimer);
         if (closeTimer) clearTimeout(closeTimer);
+        if (scrollIdleTimer) clearTimeout(scrollIdleTimer);
         pollTimer = null;
         closeTimer = null;
+        scrollIdleTimer = null;
+        pendingPopoverRender = null;
         try { unsubProgress?.(); } catch {}
         observer?.disconnect?.();
         win?.removeEventListener?.('keydown', onKeyDown);
@@ -1431,6 +1718,7 @@
     archetypeMeta,
     statusLabel,
     hasActiveWork,
+    sortTasks,
     formatProgressChip,
     installTasksProactive,
   };
