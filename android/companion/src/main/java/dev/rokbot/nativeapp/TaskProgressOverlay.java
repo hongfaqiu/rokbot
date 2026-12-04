@@ -62,7 +62,8 @@ import java.util.concurrent.Executors;
  *   right next to the Bot identity pill in the top header bar. Tapping opens a smooth
  *   spring-animated floating glassmorphic progress popover with checklist toggles, live
  *   background workers, and quick actions.
- * - In a Bot Profile screen: shows a matching floating quick-action pill ("任务进度 | 主动互动").
+ * - Bot Profile quick-action rows ("任务进度" and "主动互动") live inside the native-backed
+ *   top "Model & Status" settings card via {@link BotProfileCardBridge}.
  */
 final class TaskProgressOverlay {
     private static final String TAG = "RokBotTaskOverlay";
@@ -253,8 +254,8 @@ final class TaskProgressOverlay {
         }
 
         if (screen.isBotProfile) {
+            hideOverlay(decor);
             removePopoverImmediate(decor);
-            renderProfilePill(act, (ViewGroup) decor, agentId, sLastBotName);
             return;
         }
 
@@ -1063,47 +1064,6 @@ final class TaskProgressOverlay {
                 MAIN.post(() -> Toast.makeText(act, err.getMessage(), Toast.LENGTH_SHORT).show());
             }
         });
-    }
-
-    private static void renderProfilePill(Activity act, ViewGroup decor, String agentId, String botName) {
-        boolean zh = Localize.isChinese(act);
-        UiChrome.Palette p = UiChrome.palette(act);
-        LinearLayout box = ensureContainer(act, decor);
-        box.setVisibility(View.VISIBLE);
-        box.removeAllViews();
-
-        FrameLayout.LayoutParams flp = new FrameLayout.LayoutParams(
-                ViewGroup.LayoutParams.WRAP_CONTENT,
-                ViewGroup.LayoutParams.WRAP_CONTENT,
-                Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL
-        );
-        flp.setMargins(UiChrome.dp(act, 16), 0, UiChrome.dp(act, 16), bottomInsetPx(decor, act) + UiChrome.dp(act, 16));
-        box.setLayoutParams(flp);
-
-        LinearLayout row = new LinearLayout(act);
-        row.setOrientation(LinearLayout.HORIZONTAL);
-        row.setBackground(new TactileCapsuleDrawable(p, false, UiChrome.dp(act, 22)));
-        row.setElevation(UiChrome.dp(act, 4));
-        row.setPadding(UiChrome.dp(act, 6), UiChrome.dp(act, 6), UiChrome.dp(act, 6), UiChrome.dp(act, 6));
-
-        TextView tasksBtn = UiChrome.makePillButton(act, zh ? "任务进度" : "Tasks", false, p, v -> {
-            Intent i = new Intent(act, TaskProgressActivity.class);
-            i.putExtra(TaskProgressActivity.EXTRA_AGENT_ID, agentId);
-            if (!botName.isEmpty()) i.putExtra(TaskProgressActivity.EXTRA_AGENT_NAME, botName);
-            act.startActivity(i);
-        });
-        TextView proactiveBtn = UiChrome.makePillButton(act, zh ? "主动互动" : "Proactive", true, p, v -> {
-            Intent i = new Intent(act, ProactiveSettingsActivity.class);
-            i.putExtra(ProactiveSettingsActivity.EXTRA_AGENT_ID, agentId);
-            if (!botName.isEmpty()) i.putExtra(ProactiveSettingsActivity.EXTRA_AGENT_NAME, botName);
-            act.startActivity(i);
-        });
-        LinearLayout.LayoutParams plp = new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        plp.leftMargin = UiChrome.dp(act, 6);
-        row.addView(tasksBtn);
-        row.addView(proactiveBtn, plp);
-        box.addView(row);
     }
 
     /** Native RokBot floating glass pill drawable matching `<`, Bot name, and `...`. */

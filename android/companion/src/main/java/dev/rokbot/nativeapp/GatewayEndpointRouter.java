@@ -66,7 +66,8 @@ public final class GatewayEndpointRouter {
                 || "/api/setAgentNotifyOnUpdates".equals(path)
                 || "/api/markAgentRead".equals(path)
                 || "/api/markAgentViewed".equals(path)
-                || "/api/getForeverBoxStatus".equals(path);
+                || "/api/getForeverBoxStatus".equals(path)
+                || VOICE_CALL_HARNESS_SESSION_RPC.equals(path);
     }
 
     public static void observeAgentIdFromJson(byte[] raw) {
@@ -440,10 +441,59 @@ public final class GatewayEndpointRouter {
         return raw;
     }
 
+    public static final String VOICE_CALL_HARNESS_SESSION_RPC = "/aiserver.v1.GrokBotService/VoiceCallHarnessSession";
+    public static final String VOICE_CALL_HARNESS_TOOL_RPC = "/aiserver.v1.GrokBotService/VoiceCallHarnessTool";
+    public static final String RECORD_VOICE_CALL_RPC = "/aiserver.v1.GrokBotService/RecordGrokBotVoiceCall";
+    public static final String GET_VOICE_CALL_RPC = "/aiserver.v1.GrokBotService/GetGrokBotVoiceCall";
+
+    private static final String VOICE_CALL_HARNESS_SESSION_JSON =
+            "{\"instructions\":\"\",\"tools\":[],\"hasOverheard\":false,"
+                    + "\"greeting\":{\"direction\":\"\",\"withLandedWork\":\"\"},"
+                    + "\"receipt\":{\"output\":{\"receipt\":\"\"},\"instructions\":\"\"}}";
+    private static final String VOICE_CALL_HARNESS_TOOL_JSON =
+            "{\"kind\":\"VOICE_CALL_HARNESS_TOOL_OUTCOME_KIND_SERVED\",\"output\":{}}";
+
+    /**
+     * Local response for official VoiceCallHarness RPCs once paired. Voice turns and tool handling
+     * run on the Host over /local/voice/realtime, so the client only needs a valid empty plan/outcome
+     * instead of hitting cloud auth (which threw notAuthenticated).
+     */
+    public static String localVoiceHarnessResponseJson(String path) {
+        if (VOICE_CALL_HARNESS_SESSION_RPC.equals(path)) return VOICE_CALL_HARNESS_SESSION_JSON;
+        if (VOICE_CALL_HARNESS_TOOL_RPC.equals(path)) return VOICE_CALL_HARNESS_TOOL_JSON;
+        return null;
+    }
+
+    public static boolean isVoiceCallRecordRpc(String path) {
+        return RECORD_VOICE_CALL_RPC.equals(path) || GET_VOICE_CALL_RPC.equals(path);
+    }
+
+    /** Copies agentId -> id for Host /api/getVoiceCall (which keys device-rpc policy on "id"). */
+    public static byte[] normalizeGetVoiceCallBody(byte[] raw) {
+        JSONObject input = parseJsonObject(raw);
+        if (input == null) return raw;
+        if (input.optString("id", "").trim().isEmpty()) {
+            String agentId = input.optString("agentId", "").trim();
+            if (!agentId.isEmpty() && agentId.length() <= 256) {
+                try {
+                    input.put("id", agentId);
+                    return input.toString().getBytes(StandardCharsets.UTF_8);
+                } catch (Throwable ignored) {}
+            }
+        }
+        return raw;
+    }
+
     public static String rewriteRpcPath(String path) {
         if (path == null) return null;
         if ("/aiserver.v1.GrokBotService/MintSandVoiceCallSecret".equals(path)) {
             return "/local/voice/session";
+        }
+        if (RECORD_VOICE_CALL_RPC.equals(path)) {
+            return "/api/recordVoiceCall";
+        }
+        if (GET_VOICE_CALL_RPC.equals(path)) {
+            return "/api/getVoiceCall";
         }
         if ("/aiserver.v1.AiService/TranscribeAudio".equals(path)) {
             return "/local/audio/transcriptions";

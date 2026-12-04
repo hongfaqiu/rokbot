@@ -123,6 +123,8 @@ export const BACKEND_LOCAL_BYPASS_RPCS = [
   'aiserver.v1.GrokBotService/ListGrokBotAgents',
   'aiserver.v1.GrokBotService/UpdateGrokBotAgent',
   'aiserver.v1.GrokBotService/MintSandVoiceCallSecret',
+  'aiserver.v1.GrokBotService/RecordGrokBotVoiceCall',
+  'aiserver.v1.GrokBotService/GetGrokBotVoiceCall',
   'aiserver.v1.DashboardService/ListMarketplacePlugins',
   'aiserver.v1.GrokBotService/ListPublicGrokBotMarketplaceListings',
   'aiserver.v1.DashboardService/GetTeamPluginPopularity',
@@ -142,6 +144,13 @@ export const BACKEND_LOCAL_BYPASS_RPCS = [
   'aiserver.v1.GrokBotService/SetGrokBotMcpToolPermissions',
   'aiserver.v1.DashboardService/GetTeamAdminSettingsOrEmptyIfNotInTeam',
   'aiserver.v1.BackgroundComposerService/GetBackgroundComposerUserSettings',
+];
+
+// RPCs whose un-slashed servicePath is absent from the official HBC string table, so we compare
+// "/" + servicePath against the existing slashed path string (e.g., RPCVoiceCallHarness slices "/").
+export const BACKEND_LOCAL_BYPASS_SLASHED_RPCS = [
+  '/aiserver.v1.GrokBotService/VoiceCallHarnessSession',
+  '/aiserver.v1.GrokBotService/VoiceCallHarnessTool',
 ];
 
 const align4 = n => (n + 3) & ~3;
@@ -556,7 +565,9 @@ function buildPromiseResolveFalse(hbc) {
 export function buildBackendCallBody(hbc, innerClosureFnIdx) {
   const sidPost = requireStringId(hbc, 'post');
   const sidApply = requireStringId(hbc, 'apply');
+  const sidSlash = requireStringId(hbc, '/');
   const rpcSids = BACKEND_LOCAL_BYPASS_RPCS.map(r => requireStringId(hbc, r));
+  const slashedSids = BACKEND_LOCAL_BYPASS_SLASHED_RPCS.map(r => requireStringId(hbc, r));
 
   // Fallback original async dispatch:
   //   LoadConstUndefined r0; LoadConstUndefined r1; ReifyArgumentsStrict r1; Mov r4, r1;
@@ -595,12 +606,20 @@ export function buildBackendCallBody(hbc, innerClosureFnIdx) {
   );
 
   // Prefix: LoadParam r0, 1; for each rpcSid: LoadConstString[Long] r1, sid; JStrictEqualLong bypass, r0, r1
+  // Then r2 = "/" + r0; for each slashedSid: LoadConstString[Long] r1, sid; JStrictEqualLong bypass, r2, r1
   const prefix = [HBC98_OPCODES.LoadParam, 0, 1];
   const jmpPositions = [];
   for (const sid of rpcSids) {
     emitLoadConstString(prefix, 1, sid);
     jmpPositions.push(prefix.length);
     prefix.push(HBC98_OPCODES.JStrictEqualLong, 0, 0, 0, 0, 0, 1);
+  }
+  emitLoadConstString(prefix, 2, sidSlash);
+  prefix.push(HBC98_OPCODES.Add, 2, 2, 0);
+  for (const sid of slashedSids) {
+    emitLoadConstString(prefix, 1, sid);
+    jmpPositions.push(prefix.length);
+    prefix.push(HBC98_OPCODES.JStrictEqualLong, 0, 0, 0, 0, 2, 1);
   }
   const bypassOffset = prefix.length + fallback.length;
   for (const pos of jmpPositions) {
