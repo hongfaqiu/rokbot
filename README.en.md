@@ -249,7 +249,7 @@ Open a group for the details and screenshots.
 - **Six platforms:** web, Mac, Windows, Linux (x64 / arm64), Android and iOS all connect to one Host, so a task you start on your computer can be followed on your phone.
 - **Desktop auto-update:** desktop 1.3.3 checks for new versions through Client updates on your own Host and supports delta updates that only download what changed.
 - **Android upgrades in place:** Android releases are all signed with the RokBot release key, so a new version installs over the old one without uninstalling.
-- **Native Android client:** native screens plus system share, a native image viewer and multi-select batch saving to the gallery.
+- **Native Android client:** native screens plus system share and a native image viewer.
 
 <br clear="right" />
 

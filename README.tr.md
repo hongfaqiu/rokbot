@@ -220,7 +220,7 @@ Ayrıntılar ve ekran görüntüleri için bir grubu açın.
 - **Altı platform:** Web, Mac, Windows, Linux (x64 / arm64), Android ve iOS aynı Host'a bağlanır; böylece bilgisayarınızda başlattığınız bir görevi telefonunuzdan takip edebilirsiniz.
 - **Masaüstü otomatik güncelleme:** Masaüstü 1.3.3, kendi Host'unuzdaki İstemci güncellemeleri üzerinden yeni sürümleri denetler ve yalnızca değişenleri indiren delta güncellemeleri destekler.
 - **Android yerinde yükseltme:** Android sürümlerinin tümü RokBot sürüm anahtarıyla imzalanmıştır; bu nedenle yeni sürüm, eskisini kaldırmadan üzerine kurulur.
-- **Yerel Android istemcisi:** Yerel ekranlar artı sistem paylaşımı, yerel bir görsel görüntüleyici ve galeriye çoklu seçimle toplu kaydetme.
+- **Yerel Android istemcisi:** Yerel ekranlar artı sistem paylaşımı ve yerel bir görsel görüntüleyici.
 
 <br clear="right" />
 
