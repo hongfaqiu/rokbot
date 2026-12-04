@@ -404,10 +404,23 @@ async function loadExtensionsInVm(harness, localBot, dashboard = {}) {
     Body: ({ children }) => harness.JSX.jsx('div', { children }),
     Action: ({ children, ...p }) => harness.JSX.jsx('button', { ...p, children }),
   };
-  const Section = ({ children, title, anchorId, titleAccessory }) => harness.JSX.jsxs('section', { 'data-anchor': anchorId, children: [title ? harness.JSX.jsx('h3', { children: title }) : null, titleAccessory ?? null, children] });
+  const Section = ({ children, title, anchorId, titleAccessory, footer }) => harness.JSX.jsxs('section', { 'data-anchor': anchorId, children: [title ? harness.JSX.jsx('h3', { children: title }) : null, titleAccessory ?? null, children, footer ?? null] });
   const Row = ({ children, label, description }) => harness.JSX.jsxs('div', { 'data-row': label, children: [label, description, children] });
   const Button = ({ children, ...p }) => harness.JSX.jsx('button', { type: 'button', ...p, children });
   const Toggle = ({ isChecked, onToggle, label }) => harness.JSX.jsx('input', { type: 'checkbox', checked: isChecked, 'aria-label': label, onChange: onToggle });
+  const Select = ({ options = [], value, onValueChange, placeholder, disabled, 'aria-label': ariaLabel }) => harness.JSX.jsxs('div', {
+    'data-sand-select': '1',
+    role: 'combobox',
+    'aria-label': ariaLabel,
+    'aria-disabled': disabled ? 'true' : undefined,
+    value,
+    options,
+    onValueChange,
+    children: [
+      harness.JSX.jsx('span', { children: (options.find(o => o.value === value)?.label) || placeholder || '' }),
+      ...options.map(o => harness.JSX.jsx('span', { 'data-option': o.value, children: o.label }, o.value)),
+    ],
+  });
   const Text = ({ children, ...p }) => harness.JSX.jsx('span', { ...p, children });
   const lD = ({ title, body, actions, sentiment, dismiss }) => harness.JSX.jsxs('div', {
     'data-sand-banner': sentiment,
@@ -438,7 +451,7 @@ async function loadExtensionsInVm(harness, localBot, dashboard = {}) {
     ...sharedGlobals,
     grokText: i18nCtx.grokText,
     $: harness.JSX, Q: harness.React, J: Button, q: Toggle, bt: Dialog,
-    vr: { actionWeakBorder: {} }, qn: Section, X: Row,
+    vr: { actionWeakBorder: {} }, qn: Section, X: Row, rt: Select,
     // rok-usage-dashboard.js draws into a real element; here a stub that calls `dashboard.mount`.
     rokMountUsageDashboard: (element, options) => { dashboard.mounted = { element, options }; dashboard.mount?.(options); return { refresh() {}, destroy() { dashboard.destroyed = true; } }; },
     ROK_USAGE_DASHBOARD_CSS: '.rud{display:grid}',
@@ -560,10 +573,10 @@ test('needsModel banner opens RokModelConfigModal directly without Settings, per
 
   const fetchBtn = findNodes(harness.getTree(), n => n.tag === 'button' && n.props.children === 'Fetch catalog')[0];
   fetchBtn.props.onClick();
-  const catalogSelect = await harness.waitFor(t => findNodes(t, n => n.tag === 'select' && collectText(n).includes('gpt-4o'))[0]);
+  const catalogSelect = await harness.waitFor(t => findNodes(t, n => n.props?.['data-sand-select'] === '1' && collectText(n).includes('gpt-4o'))[0]);
   assert.match(collectText(harness.getTree()), /Fetched 2 models/);
 
-  catalogSelect.props.onChange({ currentTarget: { value: 'gpt-4o' } });
+  catalogSelect.props.onValueChange('gpt-4o');
   harness.rerender();
 
   const profForm = findNodes(harness.getTree(), n => n.tag === 'form' && collectText(n).includes('Apply profile'))[0];
@@ -1350,8 +1363,13 @@ test('RokModelSettings renders Bot names via listAgents, scenarioRoutes round-tr
   void baseGet;
 
   const gpSrc = await readFile(new URL('./desktop-recipes/extensions/general-pane.js', import.meta.url), 'utf8');
-  assert.doesNotMatch(gpSrc, /\.rok-model-btn-primary\{background:currentColor;color:#111\}/);
-  assert.match(gpSrc, /\.rok-model-btn-primary\{background:var\(--sand-bg-primary,#18181b\);color:var\(--sand-text-on-primary,#ffffff\)/);
+  assert.doesNotMatch(gpSrc, /\$\.jsxs?\('select',/);
+  assert.doesNotMatch(gpSrc, /type:\s*'checkbox'/);
+  assert.doesNotMatch(gpSrc, /\.rok-model-btn-primary\b/);
+  assert.match(gpSrc, /function RokOfficialSelect\(/);
+  assert.match(gpSrc, /\$\.jsx\(rt,\s*\{/);
+  assert.match(gpSrc, /\$\.jsx\(J,\s*\{[^}]*variant:\s*'primary'/);
+  assert.match(gpSrc, /\.rok-avatar-settings\{display:grid;gap:12px;padding:8px 16px 12px\}/);
 
   const { RokModelSettings, win } = await loadExtensionsInVm(harness, customBot);
   win.__rokbotPendingModelTarget = { agentId: '1979689f-uuid', agentName: '通用 bot' };
@@ -1365,8 +1383,8 @@ test('RokModelSettings renders Bot names via listAgents, scenarioRoutes round-tr
   // Update a scenario route and save
   const autoReviewRow = findNodes(harness.getTree(), n => n.props?.['data-scenario'] === 'autoReview')[0];
   assert.ok(autoReviewRow, 'scenarioRoutes row must render');
-  const scenarioSelect = findNodes(autoReviewRow, n => n.tag === 'select')[0];
-  scenarioSelect.props.onChange({ currentTarget: { value: 'prof-ds' } });
+  const scenarioSelect = findNodes(autoReviewRow, n => n.props?.['data-sand-select'] === '1')[0];
+  scenarioSelect.props.onValueChange('prof-ds');
   harness.rerender();
 
   const saveBtn = findNodes(harness.getTree(), n => n.tag === 'button' && n.props.children === 'Save configuration')[0];

@@ -453,9 +453,10 @@ test('workspace.css and settings-nav.cjs align Model Config and Usage Dashboard 
   const css = fs.readFileSync(path.join(ROOT, 'mac/clients/desktop/workspace.css'), 'utf8');
   const nav = fs.readFileSync(path.join(ROOT, 'mac/clients/desktop/settings-nav.cjs'), 'utf8');
 
-  assert.match(css, /\[data-rokbot-section="model"\]\s*>\s*section\s*>\s*div:has\(>\s*\.rok-model-view\)/);
+  assert.match(css, /\.rok-model-settings-root\b/);
+  assert.match(css, /\.rok-select-wrap\b/);
+  assert.match(css, /\.rokbot-proactive-select-menu\b/);
   assert.match(css, /\[data-rokbot-section="usage"\]\s*>\s*section\s*>\s*div:has\(>\s*\.rok-usage-host\)/);
-  assert.match(css, /\.rok-model-view select\s*\{[^}]*appearance:\s*none/s);
   assert.match(css, /\[data-rokbot-virtual-solo="1"\]\[data-rokbot-section="usage"\]/);
   assert.match(css, /\[data-rokbot-section="usage"\] \.rok-usage-host/);
   assert.match(nav, /data-rokbot-virtual-solo/);
@@ -1250,4 +1251,22 @@ test('capsule toggle hides header capsule, keeps Bot Details drawer working, and
   assert.equal(cap.hidden, true, 'capsule hides automatically after clearing open tasks when idle/no run');
 
   ctrl.destroy();
+});
+
+test('desktop scripts replace native select/checkbox controls with official-styled components', () => {
+  const botProfileSrc = fs.readFileSync(path.join(ROOT, 'mac/clients/desktop/bot-profile.cjs'), 'utf8');
+  assert.doesNotMatch(botProfileSrc, /<select\b/);
+  assert.match(botProfileSrc, /role="combobox"[^>]*data-bot-proactive="mode"/);
+  assert.match(botProfileSrc, /role="combobox"[^>]*data-bot-proactive="style"/);
+  assert.match(botProfileSrc, /role="combobox"[^>]*data-bot-proactive="quietMode"/);
+  assert.match(botProfileSrc, /menu\.setAttribute\('role',\s*'listbox'\)/);
+
+  const tasksProactiveSrc = fs.readFileSync(path.join(ROOT, 'mac/clients/desktop/tasks-proactive.cjs'), 'utf8');
+  assert.doesNotMatch(tasksProactiveSrc, /createElement\('select'/);
+  assert.doesNotMatch(tasksProactiveSrc, /<select\b/);
+  assert.match(tasksProactiveSrc, /sel\.setAttribute\('role',\s*'combobox'\)/);
+  assert.match(tasksProactiveSrc, /\.rokbot-proactive-select-menu/);
+
+  const groupCreateSrc = fs.readFileSync(path.join(ROOT, 'mac/clients/desktop/group-create.cjs'), 'utf8');
+  assert.match(groupCreateSrc, /\.rokbot-group-create__checkbox\s*\{[^}]*appearance:\s*none/s);
 });

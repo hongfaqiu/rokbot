@@ -260,7 +260,7 @@
   function isOwnNode(node) {
     if (!node || typeof node.closest !== 'function') return false;
     return Boolean(node.closest(
-      `.${CAPSULE_CLASS}, .${POPOVER_CLASS}, .${ROW_BADGE_CLASS}, [${NAV_ATTR}], [${PANE_ATTR}="proactive-interaction"], [${PAGE_ATTR}], [data-rokbot-suggestions-page], [data-rokbot-suggestions-nav], [data-rokbot-about-page], [data-rokbot-about-nav], [data-rokbot-about-settings], .rokbot-settings-nav-host`,
+      `.${CAPSULE_CLASS}, .${POPOVER_CLASS}, .${ROW_BADGE_CLASS}, .rokbot-proactive-select-menu, [${NAV_ATTR}], [${PANE_ATTR}="proactive-interaction"], [${PAGE_ATTR}], [data-rokbot-suggestions-page], [data-rokbot-suggestions-nav], [data-rokbot-about-page], [data-rokbot-about-nav], [data-rokbot-about-settings], .rokbot-settings-nav-host`,
     ));
   }
 
@@ -549,6 +549,7 @@
     let proactiveSettingsState = null;
     let proactiveHistoryState = [];
     let settingsOpen = false;
+    let activeProactiveMenu = null;
     let settingsNavBtn = null;
     let settingsPage = null;
     let settingsPane = null;
@@ -1344,7 +1345,117 @@
       return defName ? t(zh, `跟随默认 (${defName})`, `Follow default (${defName})`) : t(zh, '跟随默认模型', 'Follow default');
     }
 
+    function closeProactiveSelectMenu({ restoreFocus = false } = {}) {
+      if (!activeProactiveMenu) return false;
+      const { trigger, menu, cleanup } = activeProactiveMenu;
+      activeProactiveMenu = null;
+      cleanup?.();
+      menu?.remove?.();
+      trigger?.setAttribute?.('aria-expanded', 'false');
+      if (restoreFocus) trigger?.focus?.();
+      return true;
+    }
+
+    function openProactiveSelectMenu(trigger, labelText, value, options, onSelect) {
+      if (!trigger || !doc?.createElement) return;
+      if (activeProactiveMenu?.trigger === trigger) {
+        closeProactiveSelectMenu({ restoreFocus: true });
+        return;
+      }
+      closeProactiveSelectMenu();
+      const menu = doc.createElement('div');
+      menu.className = 'rokbot-proactive-select-menu';
+      menu.setAttribute('role', 'listbox');
+      menu.setAttribute('aria-label', labelText);
+      const optButtons = [];
+      for (const [optVal, optLabel] of options) {
+        const selected = optVal === value;
+        const btn = doc.createElement('button');
+        btn.type = 'button';
+        btn.className = 'rokbot-proactive-select-option';
+        btn.setAttribute('role', 'option');
+        btn.setAttribute('aria-selected', String(selected));
+        btn.dataset.optionValue = optVal;
+        const lbl = doc.createElement('span');
+        lbl.textContent = optLabel;
+        btn.append(lbl);
+        if (selected) {
+          const chk = createSvgEl(doc, 'svg', {
+            class: 'rokbot-proactive-select-check',
+            width: 14, height: 14, viewBox: '0 0 24 24', fill: 'none',
+            stroke: 'currentColor', 'stroke-width': 2.2, 'stroke-linecap': 'round', 'stroke-linejoin': 'round', 'aria-hidden': 'true',
+          });
+          chk.append(createSvgEl(doc, 'path', { d: 'M5 12.5l4.5 4.5L19 7.5' }));
+          btn.append(chk);
+        }
+        btn.addEventListener('click', (ev) => {
+          ev.stopPropagation();
+          closeProactiveSelectMenu({ restoreFocus: true });
+          onSelect(optVal, optLabel);
+        });
+        menu.append(btn);
+        optButtons.push(btn);
+      }
+      const host = doc.body || doc.documentElement;
+      host?.append?.(menu);
+      trigger.setAttribute('aria-expanded', 'true');
+      const rect = typeof trigger.getBoundingClientRect === 'function' ? trigger.getBoundingClientRect() : null;
+      if (rect && menu.style) {
+        const vw = win?.innerWidth || 1024;
+        const vh = win?.innerHeight || 768;
+        const minW = Math.max(rect.width || 0, 176);
+        const estH = options.length * 34 + 12;
+        const placeAbove = rect.bottom + 6 + estH > vh && rect.top - 6 - estH >= 8;
+        const left = Math.max(8, Math.min(rect.left, vw - minW - 8));
+        menu.style.minWidth = `${Math.round(minW)}px`;
+        menu.style.left = `${Math.round(left)}px`;
+        if (placeAbove) {
+          menu.style.bottom = `${Math.round(vh - rect.top + 4)}px`;
+          menu.style.top = 'auto';
+        } else {
+          menu.style.top = `${Math.round(rect.bottom + 4)}px`;
+          menu.style.bottom = 'auto';
+        }
+      }
+      const onMenuOutside = (ev) => {
+        if (!menu.contains?.(ev.target) && !trigger.contains?.(ev.target)) closeProactiveSelectMenu();
+      };
+      const onMenuScroll = (ev) => {
+        if (ev?.target && menu.contains?.(ev.target)) return;
+        closeProactiveSelectMenu();
+      };
+      const onMenuKey = (ev) => {
+        if (!activeProactiveMenu) return;
+        if (ev.key === 'ArrowDown' || ev.key === 'ArrowUp') {
+          ev.preventDefault();
+          const curIdx = optButtons.indexOf(doc.activeElement);
+          const delta = ev.key === 'ArrowDown' ? 1 : -1;
+          const nextIdx = curIdx < 0 ? 0 : (curIdx + delta + optButtons.length) % optButtons.length;
+          optButtons[nextIdx]?.focus?.();
+        } else if (ev.key === 'Tab') {
+          closeProactiveSelectMenu();
+        }
+      };
+      doc.addEventListener?.('pointerdown', onMenuOutside, true);
+      win?.addEventListener?.('scroll', onMenuScroll, true);
+      win?.addEventListener?.('resize', onMenuScroll);
+      menu.addEventListener?.('keydown', onMenuKey);
+      activeProactiveMenu = {
+        trigger,
+        menu,
+        cleanup: () => {
+          doc.removeEventListener?.('pointerdown', onMenuOutside, true);
+          win?.removeEventListener?.('scroll', onMenuScroll, true);
+          win?.removeEventListener?.('resize', onMenuScroll);
+          menu.removeEventListener?.('keydown', onMenuKey);
+        },
+      };
+      const selectedBtn = optButtons.find((b) => b.getAttribute('aria-selected') === 'true') || optButtons[0];
+      selectedBtn?.focus?.();
+    }
+
     function renderProactiveSettingsPane() {
+      closeProactiveSelectMenu();
       const zh = isZh();
       const titleText = t(zh, '主动互动与进度汇报', 'Proactive Interactions');
       const titleEl = settingsPage?.querySelector?.('[data-rokbot-proactive-title="1"]');
@@ -1428,20 +1539,46 @@
         const row = doc.createElement('div');
         row.className = 'rokbot-sug-settings__row';
         if (disabled) row.classList.add('rokbot-sug-settings__row--disabled');
-        const sel = doc.createElement('select');
+        const sel = doc.createElement('button');
+        sel.type = 'button';
         sel.className = 'rokbot-proactive-select';
+        sel.setAttribute('role', 'combobox');
+        sel.setAttribute('aria-haspopup', 'listbox');
+        sel.setAttribute('aria-expanded', 'false');
         sel.setAttribute('data-rokbot-proactive-field', fieldKey);
         sel.setAttribute('aria-label', labelText);
         sel.disabled = Boolean(disabled);
-        for (const [optVal, optLabel] of options) {
-          const opt = doc.createElement('option');
-          opt.value = optVal;
-          opt.textContent = optLabel;
-          sel.append(opt);
-        }
-        sel.value = value;
-        sel.addEventListener('change', () => {
-          if (!disabled) onChange(sel.value);
+        const matched = options.find(([optVal]) => optVal === value) || options[0];
+        let currentValue = matched?.[0] ?? value;
+        sel.dataset.value = currentValue;
+        const lbl = doc.createElement('span');
+        lbl.className = 'rokbot-proactive-select__label';
+        lbl.textContent = matched?.[1] ?? currentValue;
+        const chev = createSvgEl(doc, 'svg', {
+          class: 'rokbot-proactive-select__chev',
+          width: 13, height: 13, viewBox: '0 0 24 24', fill: 'none',
+          stroke: 'currentColor', 'stroke-width': 2, 'stroke-linecap': 'round', 'stroke-linejoin': 'round', 'aria-hidden': 'true',
+        });
+        chev.append(createSvgEl(doc, 'path', { d: 'm6 9 6 6 6-6' }));
+        sel.append(lbl, chev);
+        const triggerOpen = () => {
+          if (disabled) return;
+          openProactiveSelectMenu(sel, labelText, currentValue, options, (nextVal, nextLabel) => {
+            currentValue = nextVal;
+            sel.dataset.value = nextVal;
+            lbl.textContent = nextLabel;
+            onChange(nextVal);
+          });
+        };
+        sel.addEventListener('click', (ev) => {
+          ev.stopPropagation();
+          triggerOpen();
+        });
+        sel.addEventListener('keydown', (ev) => {
+          if (ev.key === 'ArrowDown' || ev.key === 'ArrowUp' || ev.key === 'Enter' || ev.key === ' ') {
+            ev.preventDefault();
+            triggerOpen();
+          }
         });
         row.append(mkRowCopy(labelText, descText), sel);
         return row;
@@ -1779,6 +1916,7 @@
     }
 
     function closeProactiveSettingsPage() {
+      closeProactiveSelectMenu();
       if (!settingsOpen && !settingsPage) return;
       settingsOpen = false;
       if (swappedNav?.el?.isConnected) {
@@ -1927,7 +2065,10 @@
     };
 
     const onKeyDown = (ev) => {
-      if (ev.key === 'Escape' && popoverOpen) hidePopover();
+      if (ev.key === 'Escape') {
+        if (closeProactiveSelectMenu({ restoreFocus: true })) return;
+        if (popoverOpen) hidePopover();
+      }
     };
     const onResize = () => {
       if (popoverOpen) positionPopover();
@@ -2022,6 +2163,7 @@
         win?.removeEventListener?.('storage', onStorage);
         doc?.removeEventListener?.('pointerdown', onPointerDown, true);
         doc?.removeEventListener?.('click', onSettingsNavClick, true);
+        closeProactiveSelectMenu();
         closeProactiveSettingsPage();
         capsuleEl?.remove?.();
         popoverEl?.remove?.();

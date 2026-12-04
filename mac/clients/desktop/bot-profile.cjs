@@ -38,6 +38,8 @@
     usage: SVG('<path d="M4 19V5"/><path d="M4 19h16"/><path d="M8 15l4-4 3 3 5-6"/>'),
     settings: SVG('<circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09a1.65 1.65 0 0 0-1-1.51 1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09a1.65 1.65 0 0 0 1.51-1 1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33h.01a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82v.01a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/>'),
     chevron: SVG('<path d="M9 6l6 6-6 6"/>', { size: 16, width: 2 }),
+    selectChevron: SVG('<path d="M6 9l6 6 6-6"/>', { size: 13, width: 1.9 }),
+    check: SVG('<path d="M5 12.5l4.5 4.5L19 7.5"/>', { size: 14, width: 2 }),
   };
 
   const STRINGS = {
@@ -248,6 +250,7 @@
     let subpageActive = false;
     let observer = null;
     let loadSeq = 0;
+    let activeMenu = null;
 
     const t = () => strings(locale || doc.documentElement?.lang);
     const query = () => win.matchMedia?.(PHONE_SPLIT_QUERY);
@@ -423,6 +426,169 @@
       doc.documentElement.classList.toggle(OPEN_CLASS, Boolean(visible && state));
     }
 
+    function currentDefRange() {
+      const defQuiet = state?.proactiveAll?.defaults?.quietHours ?? { enabled: true, start: '22:30', end: '08:00' };
+      return defQuiet.enabled === false ? '' : `${defQuiet.start || '22:30'}–${defQuiet.end || '08:00'}`;
+    }
+
+    function proactiveOptions(kind) {
+      const s = t();
+      if (kind === 'mode') {
+        return [
+          { value: 'inherit', label: s.modeInherit },
+          { value: 'full', label: s.modeFull },
+          { value: 'task_only', label: s.modeTaskOnly },
+          { value: 'off', label: s.modeOff },
+        ];
+      }
+      if (kind === 'quietMode') {
+        return [
+          { value: 'inherit', label: s.quietInherit(currentDefRange()) },
+          { value: 'custom', label: s.quietCustom },
+          { value: 'off', label: s.quietOff },
+        ];
+      }
+      return [
+        { value: 'auto', label: s.styleAuto },
+        { value: 'executive', label: s.styleExecutive },
+        { value: 'companion', label: s.styleCompanion },
+        { value: 'coach', label: s.styleCoach },
+        { value: 'researcher', label: s.styleResearcher },
+        { value: 'concise', label: s.styleConcise },
+      ];
+    }
+
+    function closeSelectMenu({ restoreFocus = false } = {}) {
+      if (!activeMenu) return false;
+      const { trigger, menu, cleanup } = activeMenu;
+      activeMenu = null;
+      cleanup?.();
+      menu?.remove?.();
+      if (trigger) trigger.setAttribute('aria-expanded', 'false');
+      if (restoreFocus) trigger?.focus?.();
+      return true;
+    }
+
+    function readSelectValue(trigger, fallback) {
+      return trigger?.dataset?.value || trigger?.getAttribute?.('data-value') || trigger?.value || fallback;
+    }
+
+    function setSelectValue(trigger, nextValue) {
+      if (!trigger) return;
+      const kind = trigger.getAttribute('data-bot-proactive');
+      const opts = proactiveOptions(kind);
+      const matched = opts.find(o => o.value === nextValue) || opts[0];
+      const value = matched?.value ?? nextValue;
+      trigger.dataset.value = value;
+      trigger.value = value;
+      trigger.setAttribute?.('data-value', value);
+      const labelEl = trigger.querySelector(`.${ROOT_CLASS}__select-label`);
+      if (labelEl) labelEl.textContent = matched?.label ?? value;
+    }
+
+    function openSelectMenu(trigger, onSelected) {
+      if (!trigger || !doc.createElement) return;
+      if (activeMenu?.trigger === trigger) {
+        closeSelectMenu({ restoreFocus: true });
+        return;
+      }
+      closeSelectMenu();
+      const s = t();
+      const kind = trigger.getAttribute('data-bot-proactive');
+      const options = proactiveOptions(kind);
+      const currentValue = readSelectValue(trigger, options[0]?.value || '');
+      const menu = doc.createElement('div');
+      menu.className = `${ROOT_CLASS}__select-menu`;
+      menu.setAttribute('role', 'listbox');
+      menu.setAttribute('aria-label', kind === 'mode' ? s.proactiveMode : kind === 'quietMode' ? s.proactiveQuietHours : s.proactiveStyle);
+      const optionBtns = [];
+      for (const opt of options) {
+        const selected = opt.value === currentValue;
+        const btn = doc.createElement('button');
+        btn.type = 'button';
+        btn.className = `${ROOT_CLASS}__select-option`;
+        btn.setAttribute('role', 'option');
+        btn.setAttribute('aria-selected', String(selected));
+        btn.dataset.optionValue = opt.value;
+        const lbl = doc.createElement('span');
+        lbl.textContent = opt.label;
+        btn.appendChild(lbl);
+        if (selected) {
+          const chk = doc.createElement('span');
+          chk.className = `${ROOT_CLASS}__select-check`;
+          chk.setAttribute('aria-hidden', 'true');
+          chk.innerHTML = ICON.check;
+          btn.appendChild(chk);
+        }
+        btn.addEventListener('click', ev => {
+          ev.stopPropagation();
+          setSelectValue(trigger, opt.value);
+          trigger.dataset.dirty = '1';
+          onSelected?.(opt.value);
+          closeSelectMenu({ restoreFocus: true });
+        });
+        menu.appendChild(btn);
+        optionBtns.push(btn);
+      }
+      const host = doc.body || doc.documentElement;
+      host?.appendChild?.(menu);
+      trigger.setAttribute('aria-expanded', 'true');
+      const rect = typeof trigger.getBoundingClientRect === 'function' ? trigger.getBoundingClientRect() : null;
+      if (rect && menu.style) {
+        const vw = win.innerWidth || 1024;
+        const vh = win.innerHeight || 768;
+        const minW = Math.max(rect.width || 0, 176);
+        const estH = options.length * 34 + 12;
+        const placeAbove = rect.bottom + 6 + estH > vh && rect.top - 6 - estH >= 8;
+        const left = Math.max(8, Math.min(rect.left, vw - minW - 8));
+        menu.style.minWidth = `${Math.round(minW)}px`;
+        menu.style.left = `${Math.round(left)}px`;
+        if (placeAbove) {
+          menu.style.bottom = `${Math.round(vh - rect.top + 4)}px`;
+          menu.style.top = 'auto';
+        } else {
+          menu.style.top = `${Math.round(rect.bottom + 4)}px`;
+          menu.style.bottom = 'auto';
+        }
+      }
+      const onPointerDown = ev => {
+        if (!menu.contains?.(ev.target) && !trigger.contains?.(ev.target)) closeSelectMenu();
+      };
+      const onScroll = ev => {
+        if (ev?.target && menu.contains?.(ev.target)) return;
+        closeSelectMenu();
+      };
+      const onMenuKeyDown = ev => {
+        if (!activeMenu) return;
+        if (ev.key === 'ArrowDown' || ev.key === 'ArrowUp') {
+          ev.preventDefault();
+          const curIdx = optionBtns.indexOf(doc.activeElement);
+          const delta = ev.key === 'ArrowDown' ? 1 : -1;
+          const nextIdx = curIdx < 0 ? 0 : (curIdx + delta + optionBtns.length) % optionBtns.length;
+          optionBtns[nextIdx]?.focus?.();
+        } else if (ev.key === 'Tab') {
+          closeSelectMenu();
+        }
+      };
+      doc.addEventListener('pointerdown', onPointerDown, true);
+      win.addEventListener('scroll', onScroll, true);
+      win.addEventListener('resize', onScroll);
+      menu.addEventListener('keydown', onMenuKeyDown);
+      activeMenu = {
+        trigger,
+        menu,
+        options,
+        cleanup: () => {
+          doc.removeEventListener('pointerdown', onPointerDown, true);
+          win.removeEventListener('scroll', onScroll, true);
+          win.removeEventListener('resize', onScroll);
+          menu.removeEventListener('keydown', onMenuKeyDown);
+        },
+      };
+      const selectedBtn = optionBtns.find(b => b.getAttribute('aria-selected') === 'true') || optionBtns[0];
+      selectedBtn?.focus?.();
+    }
+
     function bindControls() {
       if (!root) return;
       root.querySelector('.rokbot-bot-details__back')?.addEventListener('click', close);
@@ -436,13 +602,32 @@
       const quietStartEl = root.querySelector('[data-bot-proactive="quietStart"]');
       const quietEndEl = root.querySelector('[data-bot-proactive="quietEnd"]');
       const hintEl = root.querySelector('[data-bot-proactive="hint"]');
-      for (const el of [modeEl, styleEl, quietModeEl, quietStartEl, quietEndEl, hintEl]) {
+      for (const selBtn of [modeEl, styleEl, quietModeEl]) {
+        if (!selBtn) continue;
+        const onSelected = selBtn === quietModeEl
+          ? nextVal => { if (quietTimesEl) quietTimesEl.hidden = nextVal !== 'custom'; }
+          : null;
+        selBtn.addEventListener('click', ev => {
+          ev.stopPropagation();
+          openSelectMenu(selBtn, onSelected);
+        });
+        selBtn.addEventListener('keydown', ev => {
+          if (ev.key === 'ArrowDown' || ev.key === 'ArrowUp' || ev.key === 'Enter' || ev.key === ' ') {
+            ev.preventDefault();
+            openSelectMenu(selBtn, onSelected);
+          }
+        });
+        selBtn.addEventListener('change', () => {
+          const nextVal = selBtn.value || readSelectValue(selBtn, '');
+          setSelectValue(selBtn, nextVal);
+          selBtn.dataset.dirty = '1';
+          onSelected?.(readSelectValue(selBtn, nextVal));
+        });
+      }
+      for (const el of [quietStartEl, quietEndEl, hintEl]) {
         el?.addEventListener('input', () => { el.dataset.dirty = '1'; });
         el?.addEventListener('change', () => { el.dataset.dirty = '1'; });
       }
-      quietModeEl?.addEventListener('change', () => {
-        if (quietTimesEl) quietTimesEl.hidden = quietModeEl.value !== 'custom';
-      });
       const saveBtn = root.querySelector('[data-bot-proactive="save"]');
       saveBtn?.addEventListener('click', () => {
         const s = t();
@@ -456,11 +641,11 @@
         const current = state.proactiveAll ?? { defaults: {}, bots: {} };
         const nextBots = { ...(current.bots ?? {}) };
         const defQ = current.defaults?.quietHours ?? { start: '22:30', end: '08:00' };
-        const qMode = quietModeEl?.value || 'inherit';
+        const qMode = readSelectValue(quietModeEl, 'inherit');
         const botEntry = {
           ...(nextBots[id] ?? {}),
-          mode: modeEl?.value || 'inherit',
-          styleOverride: styleEl?.value || 'auto',
+          mode: readSelectValue(modeEl, 'inherit'),
+          styleOverride: readSelectValue(styleEl, 'auto'),
           customHint: String(hintEl?.value || '').trim(),
         };
         if (qMode === 'inherit') {
@@ -604,6 +789,7 @@
     function unmount() {
       loadSeq += 1;
       subpageActive = false;
+      closeSelectMenu();
       root?.remove();
       root = null;
       state = null;
@@ -669,31 +855,24 @@
                 <div class="rokbot-bot-details__proactive-rows">
                   <label class="rokbot-bot-details__proactive-row">
                     <span>${s.proactiveMode}</span>
-                    <select data-bot-proactive="mode">
-                      <option value="inherit">${s.modeInherit}</option>
-                      <option value="full">${s.modeFull}</option>
-                      <option value="task_only">${s.modeTaskOnly}</option>
-                      <option value="off">${s.modeOff}</option>
-                    </select>
+                    <button type="button" class="rokbot-bot-details__select" role="combobox" aria-haspopup="listbox" aria-expanded="false" aria-label="${s.proactiveMode}" data-bot-proactive="mode" data-value="inherit">
+                      <span class="rokbot-bot-details__select-label">${s.modeInherit}</span>
+                      <span class="rokbot-bot-details__select-chev" aria-hidden="true">${ICON.selectChevron}</span>
+                    </button>
                   </label>
                   <label class="rokbot-bot-details__proactive-row">
                     <span>${s.proactiveStyle}</span>
-                    <select data-bot-proactive="style">
-                      <option value="auto">${s.styleAuto}</option>
-                      <option value="executive">${s.styleExecutive}</option>
-                      <option value="companion">${s.styleCompanion}</option>
-                      <option value="coach">${s.styleCoach}</option>
-                      <option value="researcher">${s.styleResearcher}</option>
-                      <option value="concise">${s.styleConcise}</option>
-                    </select>
+                    <button type="button" class="rokbot-bot-details__select" role="combobox" aria-haspopup="listbox" aria-expanded="false" aria-label="${s.proactiveStyle}" data-bot-proactive="style" data-value="auto">
+                      <span class="rokbot-bot-details__select-label">${s.styleAuto}</span>
+                      <span class="rokbot-bot-details__select-chev" aria-hidden="true">${ICON.selectChevron}</span>
+                    </button>
                   </label>
                   <label class="rokbot-bot-details__proactive-row">
                     <span>${s.proactiveQuietHours}</span>
-                    <select data-bot-proactive="quietMode">
-                      <option value="inherit">${s.quietInherit('')}</option>
-                      <option value="custom">${s.quietCustom}</option>
-                      <option value="off">${s.quietOff}</option>
-                    </select>
+                    <button type="button" class="rokbot-bot-details__select" role="combobox" aria-haspopup="listbox" aria-expanded="false" aria-label="${s.proactiveQuietHours}" data-bot-proactive="quietMode" data-value="inherit">
+                      <span class="rokbot-bot-details__select-label">${s.quietInherit('')}</span>
+                      <span class="rokbot-bot-details__select-chev" aria-hidden="true">${ICON.selectChevron}</span>
+                    </button>
                   </label>
                   <div class="rokbot-bot-details__proactive-quiet-times" data-bot-proactive="quietTimes" hidden>
                     <label><span>${s.quietStart}</span><input type="time" data-bot-proactive="quietStart" value="22:30" /></label>
@@ -805,25 +984,24 @@
 
       const botCfg = state.proactiveAll?.bots?.[state.botId] ?? {};
       const defQuiet = state.proactiveAll?.defaults?.quietHours ?? { enabled: true, start: '22:30', end: '08:00' };
-      const defRange = defQuiet.enabled === false ? '' : `${defQuiet.start || '22:30'}–${defQuiet.end || '08:00'}`;
       const persona = state.proactiveBot?.persona ?? {};
       const isZh = /^zh\b/i.test(String(locale || doc.documentElement?.lang || ''));
       setText('[data-bot-proactive="persona"]', (isZh ? persona.labelZh : persona.labelEn) || '—');
       setText('[data-bot-proactive="tone"]', (isZh ? persona.toneZh : persona.toneEn) || '');
       const modeEl = root.querySelector('[data-bot-proactive="mode"]');
-      if (modeEl && modeEl.dataset.dirty !== '1') modeEl.value = botCfg.mode || 'inherit';
+      if (modeEl && modeEl.dataset.dirty !== '1') setSelectValue(modeEl, botCfg.mode || 'inherit');
       const styleEl = root.querySelector('[data-bot-proactive="style"]');
-      if (styleEl && styleEl.dataset.dirty !== '1') styleEl.value = botCfg.styleOverride || 'auto';
+      if (styleEl && styleEl.dataset.dirty !== '1') setSelectValue(styleEl, botCfg.styleOverride || 'auto');
       const quietModeEl = root.querySelector('[data-bot-proactive="quietMode"]');
       const quietTimesEl = root.querySelector('[data-bot-proactive="quietTimes"]');
       const quietStartEl = root.querySelector('[data-bot-proactive="quietStart"]');
       const quietEndEl = root.querySelector('[data-bot-proactive="quietEnd"]');
       if (quietModeEl) {
-        const inheritOpt = quietModeEl.querySelector?.('option[value="inherit"]');
-        if (inheritOpt) inheritOpt.textContent = s.quietInherit(defRange);
         if (quietModeEl.dataset.dirty !== '1') {
           const bq = botCfg.quietHours;
-          quietModeEl.value = !bq ? 'inherit' : (bq.enabled === false ? 'off' : 'custom');
+          setSelectValue(quietModeEl, !bq ? 'inherit' : (bq.enabled === false ? 'off' : 'custom'));
+        } else {
+          setSelectValue(quietModeEl, readSelectValue(quietModeEl, 'inherit'));
         }
       }
       if (quietStartEl && quietStartEl.dataset.dirty !== '1') {
@@ -833,7 +1011,7 @@
         quietEndEl.value = botCfg.quietHours?.end || defQuiet.end || '08:00';
       }
       if (quietTimesEl && quietModeEl) {
-        quietTimesEl.hidden = quietModeEl.value !== 'custom';
+        quietTimesEl.hidden = readSelectValue(quietModeEl, 'inherit') !== 'custom';
       }
       const hintEl = root.querySelector('[data-bot-proactive="hint"]');
       if (hintEl && hintEl.dataset.dirty !== '1') hintEl.value = botCfg.customHint || '';
@@ -954,7 +1132,10 @@
     doc.addEventListener('click', onHeaderClick, true);
 
     const onKeyDown = event => {
-      if (event.key === 'Escape' && state) close();
+      if (event.key === 'Escape') {
+        if (closeSelectMenu({ restoreFocus: true })) return;
+        if (state) close();
+      }
     };
     win.addEventListener('keydown', onKeyDown);
 
@@ -1010,6 +1191,7 @@
       setLocale(next) {
         if (typeof next !== 'string' || next === locale) return;
         locale = next;
+        closeSelectMenu();
         if (root && state) {
           root.innerHTML = template();
           bindControls();
@@ -1109,30 +1291,108 @@ button.${ROOT_CLASS}__row:hover { background: color-mix(in srgb, currentColor 6%
 .${ROOT_CLASS}__proactive-rows { display: flex; flex-direction: column; gap: 8px; }
 .${ROOT_CLASS}__proactive-row { display: flex; align-items: center; justify-content: space-between; gap: 10px; font-size: 13px; }
 .${ROOT_CLASS}__proactive-row > span { flex: none; color: var(--sand-text-primary, inherit); }
-.${ROOT_CLASS}__proactive-row select {
-  appearance: none; -webkit-appearance: none; flex: 1 1 auto; min-width: 0; max-width: 176px; height: 30px;
-  padding: 0 26px 0 10px; border-radius: 8px;
+.${ROOT_CLASS}__select {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  flex: 1 1 auto;
+  min-width: 0;
+  max-width: 176px;
+  height: 30px;
+  padding: 0 10px;
+  border-radius: var(--cursor-radius-lg, 8px);
   border: 0.5px solid var(--sand-border-secondary-translucent, color-mix(in srgb, currentColor 16%, transparent));
-  background-color: var(--sand-bg-secondary, color-mix(in srgb, currentColor 5%, transparent));
-  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='13' height='13' viewBox='0 0 24 24' fill='none' stroke='%23888890' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m6 9 6 6 6-6'/%3E%3C/svg%3E");
-  background-repeat: no-repeat; background-position: right 8px center; background-size: 13px 13px;
-  color: inherit; font-size: 12px; font-family: inherit; box-sizing: border-box; cursor: pointer;
+  background: var(--sand-bg-elevated, #ffffff);
+  color: var(--sand-text-primary, inherit);
+  font-size: 12px;
+  font-family: inherit;
+  text-align: left;
+  cursor: pointer;
+  box-sizing: border-box;
+  transition: background-color 140ms ease, border-color 140ms ease;
+}
+.${ROOT_CLASS}__select:hover {
+  background: var(--sand-bg-hover, color-mix(in srgb, currentColor 5%, transparent));
+}
+.${ROOT_CLASS}__select-label {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.${ROOT_CLASS}__select-chev {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  opacity: 0.65;
+  transition: transform 140ms ease;
+}
+.${ROOT_CLASS}__select[aria-expanded="true"] .${ROOT_CLASS}__select-chev {
+  transform: rotate(180deg);
+}
+.${ROOT_CLASS}__select-menu {
+  position: fixed;
+  z-index: 2147483000;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 6px;
+  border-radius: var(--cursor-radius-xl, 12px);
+  border: 0.5px solid var(--sand-border-tertiary-translucent, color-mix(in srgb, currentColor 12%, transparent));
+  background: var(--sand-bg-elevated, #ffffff);
+  color: var(--sand-text-primary, #1c1c1c);
+  box-shadow: var(--ui-popup-box-shadow, 0 10px 15px -3px rgba(0, 0, 0, 0.12), 0 4px 6px -4px rgba(0, 0, 0, 0.08));
+  box-sizing: border-box;
+}
+html[data-theme*="dark"] .${ROOT_CLASS}__select,
+html[data-theme*="dark"] .${ROOT_CLASS}__select-menu,
+html.dark .${ROOT_CLASS}__select,
+html.dark .${ROOT_CLASS}__select-menu {
+  background: var(--sand-bg-elevated, #232326);
+  color: var(--sand-text-primary, #f5f5f7);
+}
+.${ROOT_CLASS}__select-option {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  width: 100%;
+  min-height: 30px;
+  padding: 5px 10px;
+  border: 0;
+  border-radius: var(--cursor-radius-lg, 8px);
+  background: transparent;
+  color: inherit;
+  font-family: inherit;
+  font-size: 13px;
+  text-align: left;
+  cursor: pointer;
+}
+.${ROOT_CLASS}__select-option:hover,
+.${ROOT_CLASS}__select-option:focus-visible {
+  background: var(--sand-bg-hover, color-mix(in srgb, currentColor 7%, transparent));
+  outline: none;
+}
+.${ROOT_CLASS}__select-option[aria-selected="true"] {
+  font-weight: 500;
+}
+.${ROOT_CLASS}__select-check {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  color: var(--sand-text-primary, inherit);
 }
 .${ROOT_CLASS}__proactive-quiet-times { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
 .${ROOT_CLASS}__proactive-quiet-times[hidden] { display: none !important; }
 .${ROOT_CLASS}__proactive-quiet-times label { display: flex; flex-direction: column; gap: 4px; font-size: 11px; color: var(--sand-text-secondary, color-mix(in srgb, currentColor 65%, transparent)); }
 .${ROOT_CLASS}__proactive-quiet-times input[type="time"],
 .${ROOT_CLASS}__proactive-hint {
-  width: 100%; height: 30px; padding: 0 10px; border-radius: 8px;
+  width: 100%; height: 30px; padding: 0 10px; border-radius: var(--cursor-radius-lg, 8px);
   border: 0.5px solid var(--sand-border-secondary-translucent, color-mix(in srgb, currentColor 16%, transparent));
-  background: var(--sand-bg-secondary, color-mix(in srgb, currentColor 5%, transparent));
-  color: inherit; font-size: 12px; font-family: inherit; font-variant-numeric: tabular-nums; box-sizing: border-box;
-}
-.${ROOT_CLASS}__proactive-row select option { background: var(--sand-bg-elevated, #1c1c1e); color: var(--sand-text-primary, #f5f5f7); }
-html[data-theme*="light"] .${ROOT_CLASS}__proactive-row select option,
-html.light .${ROOT_CLASS}__proactive-row select option { background: var(--sand-bg-elevated, #ffffff); color: var(--sand-text-primary, #141414); }
-@media (prefers-color-scheme: light) {
-  html:not([data-theme*="dark"]):not(.dark) .${ROOT_CLASS}__proactive-row select option { background: var(--sand-bg-elevated, #ffffff); color: var(--sand-text-primary, #141414); }
+  background: var(--sand-bg-elevated, transparent);
+  color: var(--sand-text-primary, inherit); font-size: 12px; font-family: inherit; font-variant-numeric: tabular-nums; box-sizing: border-box;
 }
 .${ROOT_CLASS}__proactive-actions { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
 .${ROOT_CLASS}__pill-btn { font-family: inherit; height: 30px; padding: 0 13px; border-radius: 9999px; border: 0; background: var(--sand-bg-secondary, color-mix(in srgb, currentColor 8%, transparent)); box-shadow: inset 0 0 0 0.5px var(--sand-border-quaternary-translucent, color-mix(in srgb, currentColor 14%, transparent)); color: inherit; font-size: 12.5px; font-weight: 500; cursor: pointer; transition: background-color 140ms ease; }
@@ -1142,7 +1402,6 @@ html.light .${ROOT_CLASS}__proactive-row select option { background: var(--sand-
 .${ROOT_CLASS}__pill-btn:disabled { opacity: 0.55; cursor: default; }
 .${ROOT_CLASS}__proactive-status { font-size: 11.5px; opacity: 0.78; flex: 1 1 100%; min-width: 0; line-height: 1.4; white-space: normal; word-break: break-word; }
 .${ROOT_CLASS} button:focus-visible,
-.${ROOT_CLASS} select:focus-visible,
 .${ROOT_CLASS} input:focus-visible { outline: 2px solid var(--sand-border-focus-primary, #1e86fc); outline-offset: 2px; }
 @media (prefers-reduced-motion: reduce) {
   .${ROOT_CLASS}__switch, .${ROOT_CLASS}__switch > span { transition: none; }
