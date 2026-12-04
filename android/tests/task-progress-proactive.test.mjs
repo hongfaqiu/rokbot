@@ -165,4 +165,11 @@ test('Android companion DEX and manifest register TaskProgressActivity and Proac
   const boot = fs.readFileSync(path.join(SRC, 'RokBotBootstrap.java'), 'utf8');
   assert.ok(boot.includes('TaskProgressOverlay.onReactResumed'));
   assert.ok(!boot.includes('BotProfileModelOverlay.onReactResumed'));
+
+  const storageJava = fs.readFileSync(path.join(SRC, 'Storage.java'), 'utf8');
+  assert.ok(storageJava.includes('isTaskCapsuleEnabled') && storageJava.includes('setTaskCapsuleEnabled'));
+  const overlayJava = fs.readFileSync(path.join(SRC, 'TaskProgressOverlay.java'), 'utf8');
+  assert.ok(overlayJava.includes('Storage.isTaskCapsuleEnabled'));
+  const proactiveJava = fs.readFileSync(path.join(SRC, 'ProactiveSettingsActivity.java'), 'utf8');
+  assert.ok(proactiveJava.includes('Storage.isTaskCapsuleEnabled') && proactiveJava.includes('Storage.setTaskCapsuleEnabled'));
 });

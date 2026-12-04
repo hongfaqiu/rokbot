@@ -600,9 +600,9 @@ test('proactive settings page replaces general panel cleanly and preserves notif
   const proactivePage = panel.querySelector('[data-rokbot-proactive-page="1"]');
   assert.ok(proactivePage);
   assert.ok(proactivePage.querySelector('.rokbot-sug-settings__card'), 'proactive page uses native settings card');
-  assert.ok(proactivePage.querySelectorAll('.rokbot-sug-settings__row').length >= 3, 'proactive page uses native settings rows');
+  assert.ok(proactivePage.querySelectorAll('.rokbot-sug-settings__row').length >= 4, 'proactive page uses native settings rows');
   const switches = proactivePage.querySelectorAll('[role="switch"]');
-  assert.equal(switches.length, 3);
+  assert.equal(switches.length, 4);
   for (const sw of switches) assert.ok(sw.getAttribute('aria-label'), 'every switch has accessible aria-label');
   assert.equal(body.hidden, false, 'official body not mutated with hidden=true');
 
@@ -1112,6 +1112,142 @@ test('popover shows live execution activity, running turn state, and loading tex
   await ctrl.refresh();
   assert.match(popover.textContent, /正在执行中/);
   assert.doesNotMatch(popover.textContent, /当前暂无进行中的任务/);
+
+  ctrl.destroy();
+});
+
+test('capsule toggle hides header capsule, keeps Bot Details drawer working, and Settings switch re-enables it', async () => {
+  const doc = createDomStub();
+  const win = createWindowStub(doc);
+  const store = new Map();
+  win.localStorage = {
+    getItem: (k) => (store.has(k) ? store.get(k) : null),
+    setItem: (k, v) => { store.set(k, String(v)); },
+  };
+
+  const layout = doc.createElement('div');
+  layout.className = 'sand-settings-layout';
+  const nav = doc.createElement('nav');
+  nav.className = 'sand-settings-nav';
+  const genBtn = doc.createElement('button');
+  genBtn.className = 'sand-settings-nav__item';
+  genBtn.setAttribute('aria-controls', 'sand-settings-panel-general');
+  genBtn.setAttribute('aria-current', 'page');
+  genBtn.textContent = '通用';
+  nav.append(genBtn);
+  const panel = doc.createElement('div');
+  panel.className = 'sand-settings-panel';
+  const body = doc.createElement('div');
+  body.className = 'sand-settings-panel__body';
+  const pane = doc.createElement('div');
+  pane.className = 'sand-settings-pane';
+  body.append(pane);
+  panel.append(body);
+  layout.append(nav, panel);
+
+  const header = doc.createElement('div');
+  header.className = 'sand-chat-header';
+  const row = doc.createElement('div');
+  row.className = 'sand-chat-header__identity-row';
+  const identity = doc.createElement('button');
+  identity.className = 'sand-chat-header__identity';
+  row.append(identity);
+  header.append(row);
+  doc.body.append(layout, header);
+
+  const now = Date.now();
+  const mutated = [];
+  let tasks = [
+    { key: 'T-0', title: '已结束步骤', status: 'done', updatedAtMs: now - 50_000 },
+    { key: 'T-1', title: '步骤1', status: 'in_progress', updatedAtMs: now - 40_000 },
+    { key: 'T-2', title: '步骤2', status: 'queued', updatedAtMs: now - 30_000 },
+    { key: 'T-3', title: '步骤3', status: 'queued', updatedAtMs: now - 20_000 },
+    { key: 'T-4', title: '步骤4', status: 'queued', updatedAtMs: now - 10_000 },
+  ];
+  let isRunning = false;
+
+  const ctrl = tasksProactive.installTasksProactive({
+    document: doc,
+    window: win,
+    locale: 'zh-CN',
+    getViewingAgentId: () => 'busy-bot',
+    listOverview: async () => ({
+      items: [{
+        agentId: 'busy-bot',
+        isRunning,
+        activeProgress: { summary: '1/5 · 步骤1', phase: 'working', done: 1, total: 5 },
+        openTaskCount: tasks.filter((t) => t.status !== 'done' && t.status !== 'canceled').length,
+        runningWorkerCount: 0,
+      }],
+    }),
+    getSnapshot: async () => ({
+      ok: true,
+      snapshot: { agentId: 'busy-bot', isRunning, tasks, workers: [] },
+    }),
+    mutateTask: async (_agentId, payload) => {
+      mutated.push(payload);
+      if (payload?.op === 'clear_open') {
+        tasks = tasks.map((t) => (t.status === 'done' || t.status === 'canceled' ? t : { ...t, status: 'canceled' }));
+      }
+      return { ok: true, snapshot: { agentId: 'busy-bot', isRunning, tasks, workers: [] } };
+    },
+    getProactiveSettings: async () => ({
+      settings: { defaults: { enabled: true, personaAdapt: true, quietHours: { enabled: true } }, bots: {} },
+    }),
+    getProactiveHistory: async () => ({ items: [] }),
+  });
+
+  await ctrl.refresh();
+  const cap = doc.querySelector('.rokbot-task-capsule');
+  assert.equal(cap.hidden, false);
+  // Idle Bot with in_progress task shows 待继续 instead of 推进中 and strips legacy 1/5 prefix
+  assert.match(cap.textContent, /待继续/);
+  assert.doesNotMatch(cap.textContent, /推进中/);
+  assert.doesNotMatch(cap.textContent, /1\/5/);
+
+  cap.click();
+  const popover = doc.querySelector('.rokbot-task-popover');
+  assert.equal(popover.querySelector('.rokbot-task-popover__pct').textContent, '当前 4 项');
+  assert.equal(popover.querySelectorAll('.rokbot-task-drawer__item').length, 4);
+
+  // Clicking hide button hides capsule + popover and persists preference
+  const hideBtn = popover.querySelector('[data-rokbot-task-hide-capsule="1"]');
+  assert.ok(hideBtn, 'hide capsule button rendered in popover footer');
+  hideBtn.click();
+  assert.equal(store.get('rokbot:task-capsule-enabled'), 'false');
+  assert.equal(cap.hidden, true);
+  assert.equal(popover.dataset.open, 'false');
+
+  // Even when running, capsule stays hidden while disabled
+  isRunning = true;
+  await ctrl.refresh();
+  assert.equal(cap.hidden, true);
+
+  // Bot Details openDrawer still opens popover while keeping header capsule hidden
+  ctrl.openDrawer('busy-bot');
+  await new Promise((r) => setTimeout(r, 10));
+  assert.equal(cap.hidden, true);
+  assert.equal(popover.hidden, false);
+
+  // Settings -> Proactive switch re-enables header capsule
+  doc.querySelector('[data-rokbot-proactive-nav="1"]').click();
+  await new Promise((r) => setTimeout(r, 10));
+  const capSwitch = doc.querySelector('[data-rokbot-proactive-toggle="capsule"]');
+  assert.ok(capSwitch);
+  assert.equal(capSwitch.getAttribute('aria-checked'), 'false');
+  capSwitch.click();
+  assert.equal(store.get('rokbot:task-capsule-enabled'), 'true');
+  assert.equal(cap.hidden, false);
+
+  // Clear active tasks button cancels all remaining open tasks cleanly
+  isRunning = false;
+  cap.click();
+  const clearBtn = popover.querySelector('[data-rokbot-task-clear="1"]');
+  assert.ok(clearBtn);
+  clearBtn.click();
+  await new Promise((r) => setTimeout(r, 10));
+  assert.deepEqual(mutated.at(-1), { op: 'clear_open' });
+  assert.equal(cap.hidden, true, 'capsule hides automatically after clearing open tasks when idle/no run');
 
   ctrl.destroy();
 });

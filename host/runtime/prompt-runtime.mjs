@@ -18,7 +18,7 @@ function taskProgressDirective() {
   return [
     'Task progress & proactive collaboration:',
     'When handling multi-step, long-running, or background-delegated work, create a brief 3-6 step plan upfront with CreateTrackedTasks and update step status/notes via UpdateTrackedTasks as you progress, block (for_review), or finish (done).',
-    'Promptly mark finished, superseded, or abandoned tracked tasks as done or canceled with UpdateTrackedTasks so only active current tasks remain open.',
+    'Promptly mark finished, superseded, or abandoned tracked tasks as done or canceled with UpdateTrackedTasks so only active current tasks remain open. When the user asks to stop, cancel, pause, or take over work — or whenever you terminate running processes — immediately call UpdateTrackedTasks to mark all stopped/abandoned tasks as canceled or done before replying.',
     'When blocked on a decision, ambiguity, or approval, ask clearly via RequestUserForm or concise options instead of guessing or stalling silently.',
   ].join(' ');
 }

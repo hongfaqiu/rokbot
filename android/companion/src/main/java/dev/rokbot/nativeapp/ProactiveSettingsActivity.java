@@ -376,6 +376,12 @@ public class ProactiveSettingsActivity extends Activity {
                 zh ? "夜间免打扰时段" : "Enable Quiet Hours",
                 zh ? "非阻塞主动互动将在夜间静默延后" : "Pause non-blocking check-ins during quiet hours",
                 d.quietEnabled, p);
+        switchGroup.addView(UiChrome.makeRowDivider(this, p));
+        Switch capsuleSw = makeSwitchRow(switchGroup,
+                zh ? "显示顶部任务进度胶囊" : "Show Task Progress Capsule",
+                zh ? "在聊天顶栏显示悬浮任务胶囊，关闭后仍可从 Bot 详情查看任务" : "Show floating task capsule in chat header; tasks remain accessible in Bot Details",
+                Storage.isTaskCapsuleEnabled(this), p);
+        capsuleSw.setOnCheckedChangeListener((buttonView, isChecked) -> Storage.setTaskCapsuleEnabled(this, isChecked));
         mBody.addView(switchGroup, cardLp);
 
         LinearLayout card = UiChrome.makeCard(this, p);

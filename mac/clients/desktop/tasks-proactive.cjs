@@ -17,6 +17,7 @@
   const PANE_ATTR = 'data-rokbot-settings-pane';
   const PAGE_ATTR = 'data-rokbot-proactive-page';
   const PAGE_OPEN_CLASS = 'rokbot-proactive-page-open';
+  const CAPSULE_ENABLED_KEY = 'rokbot:task-capsule-enabled';
   const SVG_NS = 'http://www.w3.org/2000/svg';
 
   function isZhLocale(lang) {
@@ -122,11 +123,22 @@
     });
     const workers = Array.isArray(snap?.workers) ? snap.workers : [];
     const runningWorkers = workers.filter((w) => w && w.status === 'running');
-    if (summary?.phase) return summary.phase;
+    const isActivelyExecuting = Boolean(snap?.isRunning === true || runningWorkers.length > 0);
+    if (summary?.phase) {
+      if (summary.phase === 'working' && snap && !isActivelyExecuting) {
+        if (tasks.some((item) => item && item.status === 'for_review')) return 'blocked';
+        return tasks.length > 0 ? 'waiting' : 'idle';
+      }
+      return summary.phase;
+    }
     if (tasks.some((item) => item && item.status === 'for_review')) return 'blocked';
-    if (snap?.isRunning === true || runningWorkers.length > 0 || tasks.some((item) => item && item.status === 'in_progress')) return 'working';
+    if (isActivelyExecuting) return 'working';
     if (tasks.some((item) => item && item.status !== 'done' && item.status !== 'canceled')) return 'waiting';
     return 'idle';
+  }
+
+  function stripLegacyRatioPrefix(text) {
+    return String(text || '').replace(/^\d+\s*\/\s*\d+\s*·\s*/, '').trim();
   }
 
   function hasActiveWork(snap, summary) {
@@ -143,18 +155,18 @@
 
   function effectiveSnapshotState(snap, overviewSummary, nowMs = Date.now()) {
     if (!snap) {
-      const done = Number(overviewSummary?.done ?? 0);
-      const total = Number(overviewSummary?.total ?? 0);
-      const pct = total > 0 ? Math.max(0, Math.min(100, Math.round((done / total) * 100))) : 0;
+      const cleanSummary = overviewSummary && typeof overviewSummary === 'object'
+        ? { ...overviewSummary, summary: stripLegacyRatioPrefix(overviewSummary.summary) }
+        : null;
       return {
         currentTasks: [],
         workers: [],
         activity: [],
-        summary: overviewSummary ?? null,
-        done,
-        total,
-        pct,
-        phase: resolvePhase(null, overviewSummary),
+        summary: cleanSummary,
+        done: 0,
+        total: Number(cleanSummary?.open ?? cleanSummary?.total ?? 0),
+        pct: 0,
+        phase: resolvePhase(null, cleanSummary),
       };
     }
     const rawTasks = Array.isArray(snap.tasks) ? snap.tasks : [];
@@ -163,6 +175,7 @@
       ? snap.activity.filter((a) => a && String(a.label || '').trim())
       : [];
     const runningWorkers = workers.filter((w) => w && w.status === 'running');
+    const isActivelyExecuting = Boolean(snap.isRunning === true || runningWorkers.length > 0);
     const currentTasks = filterCurrentTasks(rawTasks, {
       nowMs,
       isRunning: snap.isRunning === true,
@@ -174,41 +187,35 @@
     if (snap.activeProgress === null) {
       summary = null;
     } else if (staleFiltered) {
-      const recentDone = rawTasks.filter((item) => {
-        if (!item || item.status !== 'done') return false;
-        const stamp = taskStampMs(item);
-        return stamp <= 0 || nowMs <= 0 || (nowMs - stamp) <= STALE_OPEN_MS;
-      }).length;
       const newest = sortTasks(currentTasks, 'newest');
       const curTask = newest.find((item) => item.status === 'in_progress')
         || newest.find((item) => item.status === 'for_review')
         || newest[0]
         || null;
-      const doneCount = recentDone;
-      const totalCount = currentTasks.length + recentDone;
-      const ratio = totalCount > 0 ? `${doneCount}/${totalCount}` : '';
       let phase = 'idle';
       if (newest.some((item) => item.status === 'for_review') || runningWorkers.some((w) => w.stalled)) phase = 'blocked';
-      else if (snap.isRunning === true || runningWorkers.length > 0 || newest.some((item) => item.status === 'in_progress')) phase = 'working';
+      else if (isActivelyExecuting) phase = 'working';
       else if (currentTasks.length > 0) phase = 'waiting';
       const latestActivityLabel = activity.length > 0 ? String(activity[activity.length - 1].label || '').trim() : '';
       const headlineSummary = curTask
-        ? `${ratio ? `${ratio} · ` : ''}${curTask.title || curTask.key}`
+        ? String(curTask.title || curTask.key || '').trim()
         : (runningWorkers[0]?.lastActivity
           || runningWorkers[0]?.title
           || latestActivityLabel
-          || (snap.isRunning === true ? String(snap.activeProgress?.summary || '').trim() : ''));
+          || (snap.isRunning === true ? stripLegacyRatioPrefix(snap.activeProgress?.summary) : ''));
       summary = (currentTasks.length > 0 || runningWorkers.length > 0 || snap.isRunning === true)
-        ? { summary: headlineSummary, phase, done: doneCount, total: totalCount, open: currentTasks.length, runningWorkers: runningWorkers.length }
+        ? { summary: headlineSummary, phase, done: 0, total: currentTasks.length, open: currentTasks.length, runningWorkers: runningWorkers.length }
         : null;
     } else {
-      summary = snap.activeProgress !== undefined ? snap.activeProgress : (overviewSummary ?? null);
+      const baseSummary = snap.activeProgress !== undefined ? snap.activeProgress : (overviewSummary ?? null);
+      summary = baseSummary && typeof baseSummary === 'object'
+        ? { ...baseSummary, summary: stripLegacyRatioPrefix(baseSummary.summary), done: 0, total: currentTasks.length }
+        : null;
     }
 
-    const hideHistoricalRatio = currentTasks.length === 0 && (snap.isRunning === true || runningWorkers.length > 0);
-    const done = hideHistoricalRatio ? 0 : Number(summary?.done ?? 0);
-    const total = hideHistoricalRatio ? 0 : Number(summary?.total ?? currentTasks.length);
-    const pct = total > 0 ? Math.max(0, Math.min(100, Math.round((done / total) * 100))) : 0;
+    const done = 0;
+    const total = currentTasks.length;
+    const pct = 0;
     const phase = resolvePhase({ ...snap, tasks: currentTasks }, summary);
     return { currentTasks, workers, activity, summary, done, total, pct, phase };
   }
@@ -321,6 +328,20 @@
       svg.append(
         createSvgEl(doc, 'path', { d: 'M5.2 12.8V3.2M3 5.4l2.2-2.2 2.2 2.2' }),
         createSvgEl(doc, 'path', { d: 'M9 4.5h1.8M9 8h3M9 11.5h4.2' }),
+      );
+      return svg;
+    }
+    if (kind === 'hide') {
+      svg.append(
+        createSvgEl(doc, 'path', { d: 'M2.2 8s2.2-3.8 5.8-3.8c1.1 0 2.1.3 3 .8M13.8 8s-2.2 3.8-5.8 3.8c-1.1 0-2.1-.3-3-.8' }),
+        createSvgEl(doc, 'path', { d: 'M2.4 2.4l11.2 11.2' }),
+      );
+      return svg;
+    }
+    if (kind === 'clear') {
+      svg.append(
+        createSvgEl(doc, 'path', { d: 'M3.2 4.6h9.6M6 4.6V3.2h4v1.4' }),
+        createSvgEl(doc, 'path', { d: 'M4.5 4.6l.6 8.2h5.8l.6-8.2' }),
       );
       return svg;
     }
@@ -544,6 +565,15 @@
         return 'newest';
       }
     })();
+    function readCapsuleEnabled() {
+      try {
+        const stored = win?.localStorage?.getItem?.(CAPSULE_ENABLED_KEY);
+        return stored !== 'false';
+      } catch {
+        return true;
+      }
+    }
+    let capsuleEnabled = readCapsuleEnabled();
     let lastCapsuleRenderKey = '';
     let lastPopoverRenderKey = '';
     let isUserScrolling = false;
@@ -558,6 +588,16 @@
 
     function persistSortOrder(next) {
       try { win?.localStorage?.setItem?.('rokbot:task-sort-order', next); } catch {}
+    }
+
+    function setCapsuleEnabled(next) {
+      capsuleEnabled = Boolean(next);
+      try { win?.localStorage?.setItem?.(CAPSULE_ENABLED_KEY, capsuleEnabled ? 'true' : 'false'); } catch {}
+      lastCapsuleRenderKey = '';
+      lastPopoverRenderKey = '';
+      if (!capsuleEnabled) hidePopover({ syncCapsule: false });
+      renderCapsuleAndPopover();
+      if (settingsOpen) renderProactiveSettingsPane();
     }
 
     function capsuleRenderKey(agentId, phase, captionPhase, pct, headlineText, stateText, activeSweep, open) {
@@ -647,23 +687,33 @@
     }
 
     function positionPopover() {
-      if (!popoverEl || !capsuleEl?.isConnected) return;
+      if (!popoverEl) return;
       const vw = win?.innerWidth || 1280;
       const vh = win?.innerHeight || 800;
-      const rect = capsuleEl.getBoundingClientRect();
+      const anchorEl = (capsuleEl?.isConnected && !capsuleEl.hidden)
+        ? capsuleEl
+        : (doc.querySelector?.('.sand-chat-header__identity') || null);
+      const rect = anchorEl?.getBoundingClientRect?.() ?? null;
       const targetW = vw <= 640
         ? Math.min(282, Math.max(240, vw - 88))
         : Math.min(308, vw - 32);
       popoverEl.style.width = `${targetW}px`;
 
-      const capCenter = rect.left + rect.width / 2;
-      let left = Math.round(capCenter - targetW / 2);
-      left = Math.max(14, Math.min(vw - targetW - 14, left));
-      const top = Math.min(vh - 160, Math.max(54, Math.round(rect.bottom + 8)));
-      const originX = Math.max(24, Math.min(targetW - 24, Math.round(capCenter - left)));
-      popoverEl.style.left = `${left}px`;
-      popoverEl.style.top = `${top}px`;
-      popoverEl.style.transformOrigin = `${originX}px top`;
+      if (rect && (rect.width > 0 || rect.height > 0 || rect.bottom > 0)) {
+        const capCenter = rect.left + rect.width / 2;
+        let left = Math.round(capCenter - targetW / 2);
+        left = Math.max(14, Math.min(vw - targetW - 14, left));
+        const top = Math.min(vh - 160, Math.max(54, Math.round(rect.bottom + 8)));
+        const originX = Math.max(24, Math.min(targetW - 24, Math.round(capCenter - left)));
+        popoverEl.style.left = `${left}px`;
+        popoverEl.style.top = `${top}px`;
+        popoverEl.style.transformOrigin = `${originX}px top`;
+      } else {
+        const left = Math.max(14, Math.round((vw - targetW) / 2));
+        popoverEl.style.left = `${left}px`;
+        popoverEl.style.top = '56px';
+        popoverEl.style.transformOrigin = `${Math.round(targetW / 2)}px top`;
+      }
     }
 
     function hidePopover({ syncCapsule = true } = {}) {
@@ -767,7 +817,7 @@
       track.className = 'rokbot-task-popover__track';
       const fill = doc.createElement('div');
       fill.className = 'rokbot-task-popover__fill';
-      fill.style.width = `${total > 0 ? pct : (activeSweep ? 38 : 0)}%`;
+      fill.style.width = `${activeSweep ? 38 : 0}%`;
       track.append(fill);
       pop.append(track);
 
@@ -1043,10 +1093,33 @@
           renderPopoverContent(agentId, snap, summary, { force: true, scrollMode: 'preserve' });
           positionPopover();
         }));
+        if (sortedTasks.length > 0) {
+          const clearBtn = addIconBtn('clear', t(zh, '清空当前任务列表', 'Clear active tasks'), '', () => {
+            void mutateTask(agentId, { op: 'clear_open' }).then((res) => {
+              if (res?.snapshot) snapshotMap.set(agentId, res.snapshot);
+              lastPopoverRenderKey = '';
+              renderCapsuleAndPopover();
+            }).catch(() => {});
+          });
+          clearBtn.setAttribute('data-rokbot-task-clear', '1');
+          footer.append(clearBtn);
+        }
+      }
+      if (capsuleEnabled) {
+        const hideCapBtn = addIconBtn(
+          'hide',
+          t(zh, '关闭顶部任务胶囊（可在设置 → 主动互动重新开启）', 'Hide task capsule (re-enable in Settings → Proactive)'),
+          '',
+          () => setCapsuleEnabled(false),
+        );
+        hideCapBtn.setAttribute('data-rokbot-task-hide-capsule', '1');
+        footer.append(hideCapBtn);
       }
       const pctNote = doc.createElement('span');
       pctNote.className = 'rokbot-task-popover__pct';
-      pctNote.textContent = (total === 0 && activeSweep) ? t(zh, '进行中', 'Running') : `${pct}%`;
+      pctNote.textContent = sortedTasks.length > 0
+        ? t(zh, `当前 ${sortedTasks.length} 项`, `${sortedTasks.length} active`)
+        : (activeSweep ? t(zh, '进行中', 'Running') : '');
       footer.append(pctNote);
       pop.append(footer);
 
@@ -1088,10 +1161,22 @@
       const isForcedOpen = Boolean(forcedOpenAgentId && forcedOpenAgentId === agentId && popoverOpen);
       const hasContent = hasActiveWork(snap, summary) || isForcedOpen;
 
-      if (!agentId || !hasContent) {
+      if (!agentId || !hasContent || (!capsuleEnabled && !isForcedOpen)) {
         lastCapsuleRenderKey = '';
         if (capsuleEl?.isConnected) capsuleEl.hidden = true;
         hidePopover({ syncCapsule: false });
+        return;
+      }
+
+      if (!capsuleEnabled && isForcedOpen) {
+        lastCapsuleRenderKey = '';
+        if (capsuleEl?.isConnected) capsuleEl.hidden = true;
+        if (!popoverEl || popoverEl.hidden || popoverEl.dataset.open !== 'true') {
+          showPopover(agentId, snap, summary);
+        } else {
+          renderPopoverContent(agentId, snap, summary);
+          positionPopover();
+        }
         return;
       }
 
@@ -1127,7 +1212,7 @@
           : captionPhase === 'done'
             ? t(zh, '已完成', 'Done')
             : captionPhase === 'waiting'
-              ? t(zh, '待开始', 'Queued')
+              ? t(zh, '待继续', 'Paused')
               : captionPhase === 'idle'
                 ? t(zh, '空闲', 'Idle')
                 : workers.some((w) => w.status === 'running')
@@ -1508,6 +1593,19 @@
           (val) => void savePatch({ quietHours: { ...(d.quietHours ?? {}), enabled: val } }),
         ),
         mkQuietRangeRow(d.quietHours, quietDisabled),
+        (() => {
+          const capRow = mkToggle(
+            t(zh, '显示顶部任务进度胶囊', 'Show task progress capsule'),
+            t(zh,
+              '在聊天顶栏显示实时任务进度胶囊，关闭后仍可从「Bot 详情 → 查看任务进度」查看。',
+              'Show the task progress capsule in the chat header. Tasks remain accessible from Bot Details when off.'),
+            capsuleEnabled,
+            false,
+            (val) => setCapsuleEnabled(val),
+          );
+          capRow.querySelector?.('[role="switch"]')?.setAttribute('data-rokbot-proactive-toggle', 'capsule');
+          return capRow;
+        })(),
         mkModelRouteRow(),
       ));
 
@@ -1840,8 +1938,18 @@
       if (popoverEl?.contains?.(tgt) || capsuleEl?.contains?.(tgt)) return;
       hidePopover();
     };
+    const onStorage = (ev) => {
+      if (!ev || ev.key !== CAPSULE_ENABLED_KEY) return;
+      capsuleEnabled = ev.newValue !== 'false';
+      lastCapsuleRenderKey = '';
+      lastPopoverRenderKey = '';
+      if (!capsuleEnabled) hidePopover({ syncCapsule: false });
+      renderCapsuleAndPopover();
+      if (settingsOpen) renderProactiveSettingsPane();
+    };
     win?.addEventListener?.('keydown', onKeyDown);
     win?.addEventListener?.('resize', onResize);
+    win?.addEventListener?.('storage', onStorage);
     doc?.addEventListener?.('pointerdown', onPointerDown, true);
     doc?.addEventListener?.('click', onSettingsNavClick, true);
 
@@ -1891,6 +1999,8 @@
       closeDrawer,
       onAgentChange,
       refresh,
+      setCapsuleEnabled,
+      isCapsuleEnabled: () => capsuleEnabled,
       setLocale(next) {
         currentLocale = next || currentLocale;
         syncDom();
@@ -1909,6 +2019,7 @@
         observer?.disconnect?.();
         win?.removeEventListener?.('keydown', onKeyDown);
         win?.removeEventListener?.('resize', onResize);
+        win?.removeEventListener?.('storage', onStorage);
         doc?.removeEventListener?.('pointerdown', onPointerDown, true);
         doc?.removeEventListener?.('click', onSettingsNavClick, true);
         closeProactiveSettingsPage();

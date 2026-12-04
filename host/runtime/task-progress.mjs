@@ -49,6 +49,17 @@ function clip(text, max = 140) {
   return value.length > max ? `${value.slice(0, max - 1)}…` : value;
 }
 
+const STOP_PROMPT_RE = /(?:别跑了|都别跑了|停止(?:任务|运行|执行)?|取消(?:全部|当前)?任务|不用跑了|停掉(?:任务|进程)?|我自己(?:去)?解决|stop\s+(?:it|now|all|running|tasks?)|cancel\s+(?:all|current\s+)?tasks?)/i;
+const STOP_PREFIX_RE = /^(?:别跑|都别跑|停止|取消|不用跑|停掉|stop\b|cancel\b)/i;
+
+export function isStopTaskPrompt(text) {
+  if (typeof text !== 'string') return false;
+  const cleaned = text.replace(/\s+/g, ' ').trim();
+  if (!cleaned) return false;
+  if (cleaned.length > 120 && !STOP_PREFIX_RE.test(cleaned)) return false;
+  return STOP_PROMPT_RE.test(cleaned);
+}
+
 function defaultAgentDirResolver(library, tm, agentId) {
   const fromStore = tm?.sessions?.store?.getAgentDir?.(agentId)
     ?? tm?.sessionStore?.getAgentDir?.(agentId);
@@ -74,17 +85,13 @@ export function computeActiveProgress({
   const openTasks = selectCurrentTasks(list, { nowMs, isRunning, workers: workerList });
   const inProgressTasks = openTasks.filter((t) => t.status === 'in_progress');
   const blockedTasks = openTasks.filter((t) => t.status === 'for_review');
-  const recentDoneTasks = list.filter((t) => {
-    if (!t || t.status !== 'done') return false;
-    const stamp = taskStampMs(t);
-    return stamp <= 0 || nowMs <= 0 || (nowMs - stamp) <= STALE_OPEN_MS;
-  });
   const activeWorkers = workerList.filter((w) => w.status === 'running' && w.kind !== 'turn');
   const runningTurns = workerList.filter((w) => w.status === 'running' && w.kind === 'turn');
   const stalledWorkers = activeWorkers.filter((w) => w.stalled);
+  const activelyExecuting = Boolean(isRunning || runningTurns.length > 0 || activeWorkers.length > 0);
 
-  const done = recentDoneTasks.length;
-  const total = openTasks.length + done;
+  const done = 0;
+  const total = openTasks.length;
   const inProgress = inProgressTasks.length;
   const blocked = blockedTasks.length + (pendingAction ? 1 : 0);
   const runningWorkers = activeWorkers.length;
@@ -94,11 +101,9 @@ export function computeActiveProgress({
 
   let phase = 'idle';
   if (pendingAction || blockedTasks.length > 0 || stalledWorkers.length > 0) phase = 'blocked';
-  else if (isRunning || runningTurns.length > 0 || runningWorkers > 0 || inProgressTasks.length > 0) phase = 'working';
+  else if (activelyExecuting) phase = 'working';
   else if (openTasks.length > 0) phase = 'waiting';
-  else if (total > 0 && done === total) phase = 'done';
 
-  const ratio = total > 0 ? `${done}/${total}` : '';
   const currentTask = inProgressTasks[0] ?? blockedTasks[0] ?? openTasks[0] ?? null;
   const primaryWorker = activeWorkers[0] ?? runningTurns[0] ?? null;
   const liveLabel = primaryWorker?.lastActivity || primaryWorker?.title || activity?.at?.(-1)?.label || '';
@@ -109,9 +114,9 @@ export function computeActiveProgress({
   else if (stalledWorkers.length > 0) summary = `后台任务停滞 · ${clip(stalledWorkers[0].title, 40)}`;
   else if (blockedTasks.length > 0) summary = `待确认 · ${clip(blockedTasks[0].title, 48)}`;
   else if (currentTask && liveLabel && liveLabel !== currentTask.title) {
-    summary = `${ratio ? `${ratio} · ` : ''}${clip(currentTask.title, 34)} (${clip(liveLabel, 28)})`;
+    summary = `${clip(currentTask.title, 36)} (${clip(liveLabel, 28)})`;
   } else if (currentTask) {
-    summary = `${ratio ? `${ratio} · ` : ''}${clip(currentTask.title, 56)}`;
+    summary = clip(currentTask.title, 56);
   } else if (liveLabel) {
     summary = clip(liveLabel, 60);
   } else if (runningWorkers > 0) {
@@ -354,7 +359,9 @@ export function createTaskProgressHub({
         ? `新增任务: ${result.task?.title ?? ''}`
         : payload?.op === 'clear_closed'
           ? '清理已结束任务'
-          : `更新任务 ${result.task?.key ?? ''}: ${result.task?.status ?? ''}`;
+          : payload?.op === 'clear_open'
+            ? '清空当前任务'
+            : `更新任务 ${result.task?.key ?? ''}: ${result.task?.status ?? ''}`;
       noteActivity(agentId, { kind: 'tasks', label });
       invalidateAndEmit(agentId);
     }
@@ -364,6 +371,23 @@ export function createTaskProgressHub({
       task: result.task,
       snapshot: getSnapshot(agentId),
     };
+  }
+
+  function reconcileStoppedTurn(agentId, { turnStartMs = 0, aborted = false } = {}) {
+    if (disposed || !agentId) return { changed: false };
+    const agentDir = resolveAgentDir(agentId);
+    if (!agentDir) return { changed: false };
+    const workers = tm?.rokbotBackgroundRecovery?.getLiveWork?.(agentId) ?? [];
+    if (workers.some((w) => w && w.status === 'running' && w.kind !== 'turn')) {
+      return { changed: false };
+    }
+    const tracked = readTrackedTasksFile(agentDir);
+    const open = (tracked.tasks ?? []).filter((t) => t && t.status !== 'done' && t.status !== 'canceled');
+    if (open.length === 0) return { changed: false };
+    const updatedDuringTurn = turnStartMs > 0 && open.some((t) => taskStampMs(t) >= turnStartMs);
+    if (!aborted && updatedDuringTurn) return { changed: false };
+    mutateTask(agentId, { op: 'clear_open' });
+    return { changed: true };
   }
 
   async function nudge(agentId, { kind = 'status', workId = '', message = '' } = {}) {
@@ -423,6 +447,7 @@ export function createTaskProgressHub({
     noteActivity,
     notifyTasksChanged,
     invalidateAndEmit,
+    reconcileStoppedTurn,
     getSnapshot,
     getSummary,
     getOverview,
