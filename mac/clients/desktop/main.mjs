@@ -532,6 +532,10 @@ ipcMain.handle('rokbot-local:model-test', (event, payload) => {
   if (!trusted(event, mainWindow)) throw new Error('Unexpected renderer');
   return modelBridge.testModelConfig(payload);
 });
+ipcMain.handle('rokbot-local:model-force-reload', (event, payload) => {
+  if (!trusted(event, mainWindow)) throw new Error('Unexpected renderer');
+  return modelBridge.forceReloadModel(payload);
+});
 ipcMain.handle('rokbot-local:suggestions-settings-get', event => {
   if (!trusted(event, mainWindow) || !gateway) throw new Error('Unexpected renderer');
   return gateway.request('/local/suggestions/settings', null, AbortSignal.timeout(10000), 'GET');

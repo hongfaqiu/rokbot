@@ -35,6 +35,7 @@ contextBridge.exposeInMainWorld('localBot', {
   updateModelConfig: payload => ipcRenderer.invoke('rokbot-local:model-put', payload),
   fetchModelCatalog: payload => ipcRenderer.invoke('rokbot-local:model-catalog', payload),
   testModelConfig: payload => ipcRenderer.invoke('rokbot-local:model-test', payload),
+  forceReloadModel: payload => ipcRenderer.invoke('rokbot-local:model-force-reload', payload),
   getSuggestionsSettings: () => ipcRenderer.invoke('rokbot-local:suggestions-settings-get'),
   updateSuggestionsSettings: payload => ipcRenderer.invoke('rokbot-local:suggestions-settings-put', payload),
   addQuickPhrase: text => ipcRenderer.invoke('rokbot-local:suggestions-phrase-add', { text }),

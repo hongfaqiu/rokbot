@@ -355,6 +355,7 @@ window.localBot = Object.freeze({
   updateModelConfig: payload => modelBridge.updateModelConfig(payload),
   fetchModelCatalog: payload => modelBridge.fetchModelCatalog(payload),
   testModelConfig: payload => modelBridge.testModelConfig(payload),
+  forceReloadModel: payload => modelBridge.forceReloadModel(payload),
   getSuggestionsSettings: () => gateway.request('/local/suggestions/settings', null, timeout(10000), 'GET'),
   updateSuggestionsSettings: payload => gateway.request('/local/suggestions/settings', payload, timeout(10000), 'PUT'),
   addQuickPhrase: text => gateway.request('/local/suggestions/phrases', { text }, timeout(10000), 'POST'),

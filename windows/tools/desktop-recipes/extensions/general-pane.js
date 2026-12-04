@@ -528,6 +528,16 @@ function rokUnwrapRouting(raw) {
 function rokReloadText(reload) {
   if (!reload?.status || reload.status === 'none') return '';
   if (reload.status === 'waiting' || reload.status === 'pending') {
+    if (reload.forceRequestedAt) {
+      return grokText('已请求强制应用，正在等待 Host 重启…', 'Force apply requested. Waiting for Host to restart…');
+    }
+    const running = Number.isInteger(reload.runningTurns) && reload.runningTurns > 0 ? reload.runningTurns : 0;
+    if (running > 0) {
+      return grokText(
+        `已保存。当前有 ${running} 个会话在运行，空闲后自动应用。`,
+        `Saved. ${running} ${running === 1 ? 'session is' : 'sessions are'} currently running; changes will apply automatically once idle.`,
+      );
+    }
     return grokText('已保存，正在等待 Host 应用配置…', 'Saved. Waiting for Host to apply configuration…');
   }
   if (reload.status === 'applied') {
@@ -572,6 +582,7 @@ function RokModelConfigView({ active = true, embedded = false, focusAgentId = ''
   const [catalogBusy, setCatalogBusy] = Q.useState(false);
   const [testBusyId, setTestBusyId] = Q.useState('');
   const [testResult, setTestResult] = Q.useState(null);
+  const [forceBusy, setForceBusy] = Q.useState(false);
 
   const aliveRef = Q.useRef(Boolean(active));
   const openRef = Q.useRef(Boolean(active));
@@ -721,6 +732,7 @@ function RokModelConfigView({ active = true, embedded = false, focusAgentId = ''
     aliveRef.current = Boolean(active);
     stopPolling();
     setBusy(false);
+    setForceBusy(false);
     setCatalogBusy(false);
     setTestBusyId('');
     if (active) {
@@ -1175,6 +1187,44 @@ function RokModelConfigView({ active = true, embedded = false, focusAgentId = ''
       setError(err.message);
     } finally {
       if (aliveRef.current && openRef.current && openSessionRef.current === mySession) setBusy(false);
+    }
+  };
+
+  const forceApplyReload = async () => {
+    if (!aliveRef.current || !openRef.current || forceBusy || busy) return;
+    const forceFn = globalThis.window?.localBot?.forceReloadModel;
+    if (typeof forceFn !== 'function') {
+      setError(grokText('当前客户端版本不支持强制应用配置。', 'Force apply is unavailable in this client version.'));
+      return;
+    }
+    const confirmMsg = grokText(
+      '这会中断当前正在运行的任务并重启 Host，被中断的会话会自动恢复。确定立即应用吗？',
+      'This will interrupt currently running tasks and restart the Host. Interrupted sessions will resume automatically. Apply now?',
+    );
+    const confirmFn = globalThis.window?.confirm ?? globalThis.confirm;
+    if (typeof confirmFn === 'function' && !confirmFn(confirmMsg)) return;
+    const mySession = openSessionRef.current;
+    setForceBusy(true);
+    setError('');
+    try {
+      const res = await forceFn();
+      if (!aliveRef.current || !openRef.current || openSessionRef.current !== mySession) return;
+      if (!res || res.ok === false) {
+        const err = rokNormalizeApiError(res, grokText('强制应用配置失败', 'Failed to force apply configuration'));
+        setError(err.message);
+        if (err.status === 409) schedulePoll(0);
+        return;
+      }
+      const nextReload = res.reload ?? { ...(reload ?? {}), status: 'waiting', forceRequestedAt: new Date().toISOString() };
+      setReload(nextReload);
+      setNotice(rokReloadText(nextReload));
+      schedulePoll(0);
+    } catch (failure) {
+      if (!aliveRef.current || !openRef.current || openSessionRef.current !== mySession) return;
+      const err = rokNormalizeApiError(failure, grokText('强制应用配置失败', 'Failed to force apply configuration'));
+      setError(err.message);
+    } finally {
+      if (aliveRef.current && openRef.current && openSessionRef.current === mySession) setForceBusy(false);
     }
   };
 
@@ -1989,7 +2039,25 @@ function RokModelConfigView({ active = true, embedded = false, focusAgentId = ''
           notice ? $.jsx('p', { className: 'grok-host-success', role: 'status', children: notice }) : null,
           error && canConfigure ? $.jsx('p', { className: 'grok-host-error', role: 'alert', children: error }) : null,
           reload?.status === 'waiting' || reload?.status === 'pending'
-            ? $.jsx('p', { className: 'grok-host-hint', role: 'status', children: grokText('正在轮询 Host 重载状态…', 'Polling Host reload status…') })
+            ? $.jsxs('div', {
+                className: 'rok-model-inline',
+                style: { alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: '8px' },
+                children: [
+                  $.jsx('p', { className: 'grok-host-hint', role: 'status', style: { margin: 0 }, children: grokText('正在轮询 Host 重载状态…', 'Polling Host reload status…') }),
+                  reload?.status === 'waiting' && reload?.forceable === true
+                    ? $.jsx('button', {
+                        type: 'button',
+                        className: 'rok-model-btn rok-model-btn-danger',
+                        'data-rokbot-force-reload': 'true',
+                        disabled: forceBusy || busy || Boolean(reload?.forceRequestedAt),
+                        onClick: () => void forceApplyReload(),
+                        children: forceBusy || reload?.forceRequestedAt
+                          ? grokText('正在强制应用…', 'Force applying…')
+                          : grokText('立即强制应用', 'Force apply now'),
+                      })
+                    : null,
+                ],
+              })
             : null,
 
           $.jsxs('div', {
