@@ -58,9 +58,16 @@
       proactiveStyle: '互动风格',
       proactiveHint: '主动互动提示（可选）',
       proactiveSave: '保存',
+      proactiveSaving: '保存中…',
       proactiveTest: '立即测试互动',
+      proactiveTesting: '测试中…',
       proactiveSaved: '已保存',
+      proactiveSent: '已触发主动消息',
       proactiveSilent: '评估后保持静默',
+      proactiveSuperseded: '触发被新消息打断',
+      proactiveInFlight: '当前正在执行，请稍后再试',
+      proactiveUnsupported: '当前 Host 暂不支持主动互动',
+      proactiveFailed: msg => (msg ? `失败：${msg}` : '请求失败，请稍后重试'),
       modeInherit: '跟随默认',
       modeFull: '完整主动互动',
       modeTaskOnly: '仅任务节点汇报',
@@ -89,9 +96,16 @@
       proactiveStyle: 'Interaction style',
       proactiveHint: 'Custom proactive hint (optional)',
       proactiveSave: 'Save',
+      proactiveSaving: 'Saving…',
       proactiveTest: 'Test check-in',
+      proactiveTesting: 'Testing…',
       proactiveSaved: 'Saved',
+      proactiveSent: 'Check-in sent',
       proactiveSilent: 'Stayed silent',
+      proactiveSuperseded: 'Superseded by active turn',
+      proactiveInFlight: 'Busy right now, try again shortly',
+      proactiveUnsupported: 'Not supported by this Host',
+      proactiveFailed: msg => (msg ? `Failed: ${msg}` : 'Request failed'),
       modeInherit: 'Inherit default',
       modeFull: 'Full proactive',
       modeTaskOnly: 'Task milestones only',
@@ -387,10 +401,16 @@
         el?.addEventListener('input', () => { el.dataset.dirty = '1'; });
         el?.addEventListener('change', () => { el.dataset.dirty = '1'; });
       }
-      root.querySelector('[data-bot-proactive="save"]')?.addEventListener('click', () => {
-        const id = state?.botId;
-        if (!id || typeof saveProactiveSettings !== 'function') return;
+      const saveBtn = root.querySelector('[data-bot-proactive="save"]');
+      saveBtn?.addEventListener('click', () => {
         const s = t();
+        const id = state?.botId || botId();
+        if (!id || typeof saveProactiveSettings !== 'function') {
+          setText('[data-bot-proactive="status"]', s.proactiveUnsupported);
+          return;
+        }
+        if (saveBtn.disabled) return;
+        saveBtn.disabled = true;
         const current = state.proactiveAll ?? { defaults: {}, bots: {} };
         const nextBots = { ...(current.bots ?? {}) };
         nextBots[id] = {
@@ -399,8 +419,12 @@
           styleOverride: styleEl?.value || 'auto',
           customHint: String(hintEl?.value || '').trim(),
         };
-        setText('[data-bot-proactive="status"]', '…');
-        void saveProactiveSettings({ defaults: current.defaults, bots: nextBots }).then((res) => {
+        setText('[data-bot-proactive="status"]', s.proactiveSaving);
+        void Promise.resolve(saveProactiveSettings({ defaults: current.defaults, bots: nextBots })).then((res) => {
+          if (res?.ok === false) {
+            setText('[data-bot-proactive="status"]', s.proactiveFailed(res.reason || res.error || ''));
+            return;
+          }
           if (res?.settings) state.proactiveAll = res.settings;
           const updatedBot = (res?.bots ?? []).find(b => b?.agentId === id);
           if (updatedBot) state.proactiveBot = updatedBot;
@@ -409,16 +433,50 @@
           if (hintEl) hintEl.dataset.dirty = '';
           setText('[data-bot-proactive="status"]', s.proactiveSaved);
           render();
-        }).catch(() => {});
+        }).catch((err) => {
+          const msg = String(err?.message || '');
+          const unsupported = err?.httpStatus === 404 || /404|not found/i.test(msg);
+          setText('[data-bot-proactive="status"]', unsupported ? s.proactiveUnsupported : s.proactiveFailed(msg));
+        }).finally(() => {
+          saveBtn.disabled = false;
+        });
       });
-      root.querySelector('[data-bot-proactive="test"]')?.addEventListener('click', () => {
-        const id = state?.botId;
-        if (!id || typeof triggerProactive !== 'function') return;
+      const testBtn = root.querySelector('[data-bot-proactive="test"]');
+      testBtn?.addEventListener('click', () => {
         const s = t();
-        setText('[data-bot-proactive="status"]', '…');
-        void triggerProactive(id, { promptHint: String(hintEl?.value || '').trim() }).then((res) => {
-          setText('[data-bot-proactive="status"]', res?.decision === 'sent' ? (res.preview || s.proactiveSaved) : s.proactiveSilent);
-        }).catch(() => {});
+        const id = state?.botId || botId();
+        if (!id || typeof triggerProactive !== 'function') {
+          setText('[data-bot-proactive="status"]', s.proactiveUnsupported);
+          return;
+        }
+        if (testBtn.disabled) return;
+        testBtn.disabled = true;
+        setText('[data-bot-proactive="status"]', s.proactiveTesting);
+        void Promise.resolve(triggerProactive(id, { promptHint: String(hintEl?.value || '').trim() })).then((res) => {
+          if (res?.ok === false) {
+            const reason = String(res.reason || res.error || '');
+            const text = reason === 'in_flight'
+              ? s.proactiveInFlight
+              : (reason === 'unavailable' || reason === 'wake-unavailable' || reason === 'wake_unavailable')
+                ? s.proactiveUnsupported
+                : s.proactiveFailed(reason);
+            setText('[data-bot-proactive="status"]', text);
+            return;
+          }
+          if (res?.decision === 'sent') {
+            setText('[data-bot-proactive="status"]', res.preview ? `${s.proactiveSent}：${res.preview}` : s.proactiveSent);
+          } else if (res?.decision === 'superseded') {
+            setText('[data-bot-proactive="status"]', s.proactiveSuperseded);
+          } else {
+            setText('[data-bot-proactive="status"]', s.proactiveSilent);
+          }
+        }).catch((err) => {
+          const msg = String(err?.message || '');
+          const unsupported = err?.httpStatus === 404 || /404|not found/i.test(msg);
+          setText('[data-bot-proactive="status"]', unsupported ? s.proactiveUnsupported : s.proactiveFailed(msg));
+        }).finally(() => {
+          testBtn.disabled = false;
+        });
       });
       const toggle = root.querySelector('[data-bot-toggle="notify"]');
       toggle?.addEventListener('click', () => {
@@ -500,12 +558,12 @@
 
     function close() {
       const pane = doc.querySelector('.sand-info-pane[data-open="true"]');
-      if (pane) {
-        const back = pane.querySelector('.sand-info-pane__back button');
-        if (back) back.click();
-        else [...pane.querySelectorAll('.sand-info-pane__actions button')].pop()?.click();
-      }
       unmount();
+      if (pane) {
+        const closeBtn = [...pane.querySelectorAll('.sand-info-pane__actions button')].pop();
+        if (closeBtn) closeBtn.click();
+        else pane.querySelector('.sand-info-pane__back button')?.click();
+      }
     }
 
     function template() {
@@ -547,11 +605,13 @@
                 <span class="rokbot-bot-details__row-meta" data-bot-meta="tasks"></span>${ICON.chevron}
               </button>
               <div class="rokbot-bot-details__proactive-box">
-                <div class="rokbot-bot-details__proactive-persona">
-                  <span>${s.proactivePersona}</span>
-                  <strong data-bot-proactive="persona">—</strong>
+                <div class="rokbot-bot-details__proactive-head">
+                  <div class="rokbot-bot-details__proactive-persona">
+                    <span>${s.proactivePersona}</span>
+                    <strong data-bot-proactive="persona">—</strong>
+                  </div>
+                  <div class="rokbot-bot-details__proactive-tone" data-bot-proactive="tone"></div>
                 </div>
-                <div class="rokbot-bot-details__proactive-tone" data-bot-proactive="tone"></div>
                 <div class="rokbot-bot-details__proactive-fields">
                   <label><span>${s.proactiveMode}</span>
                     <select data-bot-proactive="mode">
@@ -619,6 +679,7 @@
       const el = root?.querySelector(selector);
       if (!el) return;
       if (el.textContent !== text) el.textContent = text;
+      if (selector === '[data-bot-proactive="status"]') el.title = String(text || '');
     }
 
     function render() {
@@ -676,7 +737,7 @@
 
       const botCfg = state.proactiveAll?.bots?.[state.botId] ?? {};
       const persona = state.proactiveBot?.persona ?? {};
-      const isZh = /^zh\b/i.test(String(locale || ''));
+      const isZh = /^zh\b/i.test(String(locale || doc.documentElement?.lang || ''));
       setText('[data-bot-proactive="persona"]', (isZh ? persona.labelZh : persona.labelEn) || '—');
       setText('[data-bot-proactive="tone"]', (isZh ? persona.toneZh : persona.toneEn) || '');
       const modeEl = root.querySelector('[data-bot-proactive="mode"]');
@@ -882,6 +943,11 @@ html[data-theme*="light"] .${ROOT_CLASS},
 html.light .${ROOT_CLASS} {
   background: var(--cursor-bg-elevated, var(--sand-bg-primary, #ffffff));
 }
+@media (prefers-color-scheme: light) {
+  html:not([data-theme*="dark"]):not(.dark) .${ROOT_CLASS} {
+    background: var(--cursor-bg-elevated, var(--sand-bg-primary, #ffffff));
+  }
+}
 .${ROOT_CLASS}[hidden] {
   display: none !important;
 }
@@ -919,20 +985,34 @@ button.${ROOT_CLASS}__row:hover { background: color-mix(in srgb, currentColor 6%
 .${ROOT_CLASS}__row-label { flex: 1 1 auto; min-width: 0; }
 .${ROOT_CLASS}__row-meta { flex: none; font-size: 12px; opacity: 0.6; }
 .${ROOT_CLASS}__caption { margin: 0 4px 2px; font-size: 12px; line-height: 17px; opacity: 0.55; }
-.${ROOT_CLASS}__switch { position: relative; flex: none; width: 40px; height: 24px; margin-left: auto; border: 0; border-radius: 12px; background: color-mix(in srgb, currentColor 20%, transparent); cursor: pointer; transition: background 120ms ease; }
-.${ROOT_CLASS}__switch > span { position: absolute; top: 2px; left: 2px; width: 20px; height: 20px; border-radius: 50%; background: #fff; box-shadow: 0 1px 2px rgb(0 0 0 / 0.3); transition: transform 120ms ease; }
-.${ROOT_CLASS}__switch[aria-checked="true"] { background: #2f7cf6; }
-.${ROOT_CLASS}__switch[aria-checked="true"] > span { transform: translateX(16px); }
+.${ROOT_CLASS}__switch { position: relative; flex: none; width: 32px; height: 20px; margin-left: auto; border: 0; border-radius: 10px; background: color-mix(in srgb, currentColor 20%, transparent); cursor: pointer; transition: background 120ms ease; }
+.${ROOT_CLASS}__switch > span { position: absolute; top: 2px; left: 2px; width: 16px; height: 16px; border-radius: 50%; background: #fff; box-shadow: 0 1px 2px rgb(0 0 0 / 0.3); transition: transform 120ms ease; }
+.${ROOT_CLASS}__switch[aria-checked="true"] { background: var(--sand-bg-accent-primary, #1680f3); }
+.${ROOT_CLASS}__switch[aria-checked="true"] > span { transform: translateX(12px); }
 .${ROOT_CLASS}__proactive-box { display: flex; flex-direction: column; gap: 8px; padding: 10px 14px 12px; border-top: 1px solid color-mix(in srgb, currentColor 8%, transparent); }
+.${ROOT_CLASS}__proactive-head { display: flex; flex-direction: column; gap: 3px; }
 .${ROOT_CLASS}__proactive-persona { display: flex; justify-content: space-between; align-items: center; font-size: 13px; }
 .${ROOT_CLASS}__proactive-tone { font-size: 12px; opacity: 0.68; line-height: 1.4; }
 .${ROOT_CLASS}__proactive-fields { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
-.${ROOT_CLASS}__proactive-fields label { display: flex; flex-direction: column; gap: 4px; font-size: 11px; opacity: 0.78; }
-.${ROOT_CLASS}__proactive-fields select, .${ROOT_CLASS}__proactive-hint { width: 100%; min-height: 30px; padding: 4px 8px; border-radius: 8px; border: 1px solid color-mix(in srgb, currentColor 16%, transparent); background: transparent; color: inherit; font-size: 12px; font-family: inherit; box-sizing: border-box; }
+.${ROOT_CLASS}__proactive-fields label { display: flex; flex-direction: column; gap: 4px; font-size: 11px; }
+.${ROOT_CLASS}__proactive-fields label > span { opacity: 0.6; }
+.${ROOT_CLASS}__proactive-fields select, .${ROOT_CLASS}__proactive-hint { width: 100%; min-height: 32px; padding: 4px 8px; border-radius: 8px; border: 1px solid color-mix(in srgb, currentColor 16%, transparent); background: var(--sand-bg-secondary, color-mix(in srgb, currentColor 5%, transparent)); color: inherit; font-size: 12px; font-family: inherit; box-sizing: border-box; }
+.${ROOT_CLASS}__proactive-fields select option { background: var(--cursor-bg-elevated, var(--sand-bg-primary, #1c1c1e)); color: var(--cursor-text-primary, var(--sand-text-primary, #f5f5f7)); }
+html[data-theme*="light"] .${ROOT_CLASS}__proactive-fields select option,
+html.light .${ROOT_CLASS}__proactive-fields select option { background: var(--cursor-bg-elevated, var(--sand-bg-primary, #ffffff)); color: var(--cursor-text-primary, var(--sand-text-primary, #141414)); }
+@media (prefers-color-scheme: light) {
+  html:not([data-theme*="dark"]):not(.dark) .${ROOT_CLASS}__proactive-fields select option { background: var(--cursor-bg-elevated, var(--sand-bg-primary, #ffffff)); color: var(--cursor-text-primary, var(--sand-text-primary, #141414)); }
+}
 .${ROOT_CLASS}__proactive-actions { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
-.${ROOT_CLASS}__pill-btn { height: 28px; padding: 0 12px; border-radius: 14px; border: 1px solid color-mix(in srgb, currentColor 18%, transparent); background: transparent; color: inherit; font-size: 12px; cursor: pointer; }
-.${ROOT_CLASS}__pill-btn--primary { background: var(--rokbot-accent, #141414); border-color: var(--rokbot-accent, #141414); color: var(--rokbot-accent-text, #ffffff); font-weight: 600; }
-.${ROOT_CLASS}__proactive-status { font-size: 11px; opacity: 0.75; flex: 1; min-width: 80px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.${ROOT_CLASS}__pill-btn { font-family: inherit; height: 30px; padding: 0 12px; border-radius: 15px; border: 1px solid color-mix(in srgb, currentColor 18%, transparent); background: transparent; color: inherit; font-size: 12px; cursor: pointer; transition: background-color 140ms ease; }
+.${ROOT_CLASS}__pill-btn:hover:not(:disabled) { background: color-mix(in srgb, currentColor 6%, transparent); }
+.${ROOT_CLASS}__pill-btn--primary { background: var(--sand-bg-accent-primary, #1680f3); border-color: var(--sand-bg-accent-primary, #1680f3); color: var(--sand-text-on-primary, #ffffff); font-weight: 600; }
+.${ROOT_CLASS}__pill-btn--primary:hover:not(:disabled) { background: var(--sand-bg-accent-primary, #1680f3); opacity: 0.92; }
+.${ROOT_CLASS}__pill-btn:disabled { opacity: 0.55; cursor: default; }
+.${ROOT_CLASS}__proactive-status { font-size: 11.5px; opacity: 0.78; flex: 1 1 100%; min-width: 0; line-height: 1.4; white-space: normal; word-break: break-word; }
+.${ROOT_CLASS} button:focus-visible,
+.${ROOT_CLASS} select:focus-visible,
+.${ROOT_CLASS} input:focus-visible { outline: 2px solid var(--sand-border-focus-primary, #1e86fc); outline-offset: 2px; }
 @media (prefers-reduced-motion: reduce) {
   .${ROOT_CLASS}__switch, .${ROOT_CLASS}__switch > span { transition: none; }
 }

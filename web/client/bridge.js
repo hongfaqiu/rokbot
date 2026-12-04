@@ -411,7 +411,7 @@ if (settingsNavUi && typeof MutationObserver === 'function') {
     const target = m.target;
     if (!target) return false;
     if (target === document.documentElement && m.type === 'attributes' && m.attributeName === 'class') return true;
-    return typeof target.closest === 'function' && Boolean(target.closest('.rokbot-settings-nav-host, [data-rokbot-settings-pane], [data-rokbot-proactive-nav], [data-rokbot-about-settings], [data-rokbot-about-page], [data-rokbot-about-nav]'));
+    return typeof target.closest === 'function' && Boolean(target.closest('.rokbot-settings-nav-host, [data-rokbot-settings-pane], [data-rokbot-proactive-page], [data-rokbot-proactive-nav], [data-rokbot-about-settings], [data-rokbot-about-page], [data-rokbot-about-nav], [data-rokbot-suggestions-page], [data-rokbot-suggestions-nav]'));
   };
   let navObserver = null;
   const runNavSync = () => {

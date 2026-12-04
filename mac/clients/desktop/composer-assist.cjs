@@ -1950,7 +1950,7 @@
     void syncSettings(true).then(() => schedulePrefetch());
 
     const observer = new MutationObserver(mutations => {
-      if (mutations.every(m => m.target instanceof Element && (m.target.closest('.rokbot-suggestions') || m.target.closest('.rokbot-ghost') || m.target.closest('[data-rokbot-suggestions-page]') || m.target.closest('[data-rokbot-suggestions-nav]') || m.target.closest('.rokbot-settings-nav-host') || m.target.closest('[data-rokbot-about-settings]') || m.target.closest('[data-rokbot-about-page]') || m.target.closest('[data-rokbot-about-nav]')))) return;
+      if (mutations.every(m => m.target instanceof Element && (m.target.closest('.rokbot-suggestions') || m.target.closest('.rokbot-ghost') || m.target.closest('[data-rokbot-suggestions-page]') || m.target.closest('[data-rokbot-suggestions-nav]') || m.target.closest('.rokbot-settings-nav-host') || m.target.closest('[data-rokbot-about-settings]') || m.target.closest('[data-rokbot-about-page]') || m.target.closest('[data-rokbot-about-nav]') || m.target.closest('[data-rokbot-proactive-page]') || m.target.closest('[data-rokbot-proactive-nav]') || m.target.closest('[data-rokbot-settings-pane]') || m.target.closest('.rokbot-task-capsule') || m.target.closest('.rokbot-task-popover') || m.target.closest('.rokbot-row-progress')))) return;
       // A page at the bottom keeps its last message in view while the input area changes height.
       // (The strip's own changes are handled in renderBar; this covers the transcript's re-pin.)
       claimTranscriptBottom(doc);
@@ -2224,6 +2224,7 @@
       clearBtn.type = 'button';
       clearBtn.id = 'rokbot-setting-suggestions-clear-habits';
       clearBtn.className = 'rokbot-sug-settings__add-btn rokbot-sug-settings__danger-btn';
+      clearBtn.dataset.armed = clearArmed ? 'true' : 'false';
       clearBtn.textContent = clearArmed ? t(isZh, '确认清空', 'Confirm') : t(isZh, '清空', 'Clear');
       clearBtn.addEventListener('click', async () => {
         if (!clearArmed) { clearArmed = true; statusNote = ''; renderPage(); return; }
@@ -2387,8 +2388,18 @@
       page.setAttribute('data-rokbot-suggestions-page', '1');
       page.setAttribute('role', 'region');
       // Reuse the official header and body containers so spacing and type match the other panes.
-      const officialHeader = panel.querySelector(':scope > .sand-settings-pane-header, :scope > header, :scope > div:has(> h2)');
-      const officialBody = panel.querySelector(':scope > .sand-settings-panel__body');
+      const officialChildren = [...(panel.children || [])].filter(el =>
+        el !== page
+        && !el.classList?.contains('rokbot-sug-page')
+        && !el.classList?.contains('rokbot-about-page')
+        && !el.classList?.contains('rokbot-proactive-page')
+      );
+      const officialHeader = officialChildren.find(el =>
+        el.classList?.contains('sand-settings-pane-header')
+        || String(el.tagName || '').toUpperCase() === 'HEADER'
+        || (String(el.tagName || '').toUpperCase() === 'DIV' && [...(el.children || [])].some(c => String(c.tagName || '').toUpperCase() === 'H2'))
+      ) || null;
+      const officialBody = officialChildren.find(el => el.classList?.contains('sand-settings-panel__body')) || null;
       const officialPane = officialBody?.querySelector('.sand-settings-pane');
       const officialSection = officialPane?.querySelector('section');
       look = {
@@ -2440,6 +2451,10 @@
       if (!navButton || !navButton.isConnected || navButton.parentElement !== nav) {
         navButton?.remove();
         navButton = buildNavButton(nav);
+      } else {
+        const label = navButton.querySelector?.('span:last-child') || navButton.querySelector?.('span');
+        const nextLabel = t(zh(), '输入建议', 'Input suggestions');
+        if (label && label.textContent !== nextLabel) label.textContent = nextLabel;
       }
       placeNavButton(nav);
       if (open) {
@@ -2455,14 +2470,31 @@
 
     // Any official entry closes the page (capture: before React handles the click).
     const onNavClick = ev => {
-      const item = ev.target?.closest?.('.sand-settings-nav__item');
-      if (!item || item === navButton || item.closest('[data-rokbot-suggestions-nav]')) return;
-      closePage();
+      if (!open) return;
+      const target = ev?.target;
+      if (!target || typeof target.closest !== 'function') return;
+      const item = target.closest('.sand-settings-nav__item');
+      if (item) {
+        if (item !== navButton && !item.closest('[data-rokbot-suggestions-nav]')) closePage();
+        return;
+      }
+      const row = target.closest('.rokbot-settings-nav-list__row');
+      if (row) {
+        if (row.getAttribute('data-rokbot-settings-row') !== 'input-suggestions') closePage();
+        return;
+      }
+      const groupBtn = target.closest('.rokbot-settings-nav-list__group');
+      if (groupBtn) {
+        const section = groupBtn.closest('.rokbot-settings-nav-list__section');
+        const ownRow = section?.querySelector?.('[data-rokbot-settings-row="input-suggestions"]');
+        const firstRow = section?.querySelector?.('.rokbot-settings-nav-list__row');
+        if (!ownRow || (firstRow && firstRow !== ownRow)) closePage();
+      }
     };
     doc.addEventListener('click', onNavClick, true);
 
     const observer = new MutationObserver(mutations => {
-      if (mutations.every(m => m.target instanceof Element && (m.target.closest('[data-rokbot-suggestions-page]') || m.target.closest('[data-rokbot-suggestions-nav]') || m.target.closest('.rokbot-settings-nav-host') || m.target.closest('[data-rokbot-about-settings]') || m.target.closest('[data-rokbot-about-page]') || m.target.closest('[data-rokbot-about-nav]')))) return;
+      if (mutations.every(m => m.target instanceof Element && (m.target.closest('[data-rokbot-suggestions-page]') || m.target.closest('[data-rokbot-suggestions-nav]') || m.target.closest('.rokbot-settings-nav-host') || m.target.closest('[data-rokbot-about-settings]') || m.target.closest('[data-rokbot-about-page]') || m.target.closest('[data-rokbot-about-nav]') || m.target.closest('[data-rokbot-proactive-page]') || m.target.closest('[data-rokbot-proactive-nav]') || m.target.closest('[data-rokbot-settings-pane]') || m.target.closest('.rokbot-task-capsule') || m.target.closest('.rokbot-task-popover') || m.target.closest('.rokbot-row-progress')))) return;
       ensureMounted();
     });
     observer.observe(doc.documentElement, { childList: true, subtree: true });

@@ -10,6 +10,361 @@ const require = createRequire(import.meta.url);
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
 const tasksProactive = require('../clients/desktop/tasks-proactive.cjs');
 const settingsNav = require('../clients/desktop/settings-nav.cjs');
+const botProfile = require('../clients/desktop/bot-profile.cjs');
+
+function createDomStub() {
+  const matchSingle = (el, part) => {
+    if (!el || el.nodeType !== 1) return false;
+    let rest = part.trim();
+    const tagMatch = /^[a-zA-Z0-9_-]+/.exec(rest);
+    if (tagMatch) {
+      if (el.tagName.toLowerCase() !== tagMatch[0].toLowerCase()) return false;
+      rest = rest.slice(tagMatch[0].length);
+    }
+    const attrRe = /\[([^\]]+)\]/g;
+    let m;
+    while ((m = attrRe.exec(rest)) !== null) {
+      const expr = m[1];
+      const eq = expr.indexOf('=');
+      if (eq < 0) {
+        if (!el.hasAttribute(expr)) return false;
+      } else {
+        const key = expr.slice(0, eq);
+        const val = expr.slice(eq + 1).replace(/^["']|["']$/g, '');
+        if (key.endsWith('^')) {
+          if (!String(el.getAttribute(key.slice(0, -1)) || '').startsWith(val)) return false;
+        } else if (key.endsWith('*')) {
+          if (!String(el.getAttribute(key.slice(0, -1)) || '').includes(val)) return false;
+        } else if (el.getAttribute(key) !== val) {
+          return false;
+        }
+      }
+    }
+    rest = rest.replace(attrRe, '');
+    for (const seg of rest.split(/(?=[.#])/).filter(Boolean)) {
+      if (seg.startsWith('.')) {
+        if (!el.classList.contains(seg.slice(1))) return false;
+      } else if (seg.startsWith('#')) {
+        if (el.id !== seg.slice(1)) return false;
+      }
+    }
+    return true;
+  };
+
+  const matchSelector = (el, sel) => {
+    if (!el || el.nodeType !== 1) return false;
+    return sel.split(',').some(branch => {
+      const tokens = branch.trim().split(/\s+/).filter(Boolean);
+      if (!tokens.length) return false;
+      let i = tokens.length - 1;
+      if (!matchSingle(el, tokens[i])) return false;
+      i -= 1;
+      let cur = el.parentElement;
+      while (i >= 0) {
+        if (tokens[i] === '>') {
+          i -= 1;
+          if (!cur || !matchSingle(cur, tokens[i])) return false;
+          cur = cur.parentElement;
+          i -= 1;
+          continue;
+        }
+        while (cur && !matchSingle(cur, tokens[i])) cur = cur.parentElement;
+        if (!cur) return false;
+        cur = cur.parentElement;
+        i -= 1;
+      }
+      return true;
+    });
+  };
+
+  class StubNode {
+    constructor(nodeType, tagName = '', ownerDocument = null) {
+      this.nodeType = nodeType;
+      this.tagName = String(tagName).toUpperCase();
+      this.ownerDocument = ownerDocument;
+      this.children = [];
+      this.parentElement = null;
+      this.attributes = new Map();
+      this.listeners = new Map();
+      this.style = {};
+      this.dataset = {};
+      this.hidden = false;
+      this.disabled = false;
+      this.value = '';
+      this._text = '';
+      this._html = '';
+      this.classList = {
+        add: (...names) => {
+          const cur = new Set(this.className.split(/\s+/).filter(Boolean));
+          names.forEach(n => cur.add(n));
+          this.className = [...cur].join(' ');
+        },
+        remove: (...names) => {
+          const cur = new Set(this.className.split(/\s+/).filter(Boolean));
+          names.forEach(n => cur.delete(n));
+          this.className = [...cur].join(' ');
+        },
+        toggle: (name, force) => {
+          const has = this.classList.contains(name);
+          const next = force !== undefined ? Boolean(force) : !has;
+          if (next) this.classList.add(name);
+          else this.classList.remove(name);
+          return next;
+        },
+        contains: name => this.className.split(/\s+/).filter(Boolean).includes(name),
+      };
+    }
+    get isConnected() {
+      let cur = this;
+      while (cur) {
+        if (cur === this.ownerDocument?.documentElement) return true;
+        cur = cur.parentElement;
+      }
+      return false;
+    }
+    get className() { return this.attributes.get('class') || ''; }
+    set className(val) { this.attributes.set('class', String(val || '')); }
+    get id() { return this.attributes.get('id') || ''; }
+    set id(val) { this.attributes.set('id', String(val || '')); }
+    get firstElementChild() { return this.children[0] || null; }
+    get previousElementSibling() {
+      const sibs = this.parentElement?.children || [];
+      const idx = sibs.indexOf(this);
+      return idx > 0 ? sibs[idx - 1] : null;
+    }
+    get textContent() {
+      if (this.children.length) return this.children.map(c => c.textContent).join('');
+      return this._text;
+    }
+    set textContent(val) {
+      this._text = val == null ? '' : String(val);
+      this.children = [];
+    }
+    get innerHTML() { return this._html; }
+    set innerHTML(val) {
+      this._html = String(val || '');
+      this.children = [];
+      // Lightweight HTML parser for SVG icons and template blocks used in bot-profile / tasks-proactive.
+      const attrMatches = (attrStr, node) => {
+        const re = /([a-zA-Z0-9_:-]+)="([^"]*)"/g;
+        let m;
+        while ((m = re.exec(attrStr)) !== null) {
+          node.setAttribute(m[1], m[2]);
+        }
+      };
+      const stack = [this];
+      const tagRe = /<\/?([a-zA-Z0-9_-]+)([^>]*)>|([^<]+)/g;
+      let tok;
+      while ((tok = tagRe.exec(this._html)) !== null) {
+        if (tok[3]) {
+          const txt = tok[3].trim();
+          if (txt && stack[stack.length - 1]) {
+            stack[stack.length - 1]._text += tok[3];
+          }
+          continue;
+        }
+        const raw = tok[0];
+        const tag = tok[1];
+        const attrs = tok[2] || '';
+        if (raw.startsWith('</')) {
+          if (stack.length > 1) stack.pop();
+          continue;
+        }
+        const el = this.ownerDocument.createElement(tag);
+        attrMatches(attrs, el);
+        stack[stack.length - 1].appendChild(el);
+        if (!raw.endsWith('/>') && !['input'].includes(tag.toLowerCase())) {
+          stack.push(el);
+        }
+      }
+    }
+    setAttribute(k, v) { this.attributes.set(k, String(v)); }
+    getAttribute(k) { return this.attributes.has(k) ? this.attributes.get(k) : null; }
+    hasAttribute(k) { return this.attributes.has(k); }
+    removeAttribute(k) { this.attributes.delete(k); }
+    appendChild(child) {
+      if (!child) return child;
+      if (child.parentElement) child.parentElement.removeChild(child);
+      child.parentElement = this;
+      this.children.push(child);
+      return child;
+    }
+    removeChild(child) {
+      const idx = this.children.indexOf(child);
+      if (idx >= 0) {
+        this.children.splice(idx, 1);
+        child.parentElement = null;
+      }
+      return child;
+    }
+    append(...nodes) { for (const n of nodes) if (n) this.appendChild(n); }
+    prepend(...nodes) {
+      const list = nodes.filter(Boolean);
+      for (let i = list.length - 1; i >= 0; i--) {
+        const child = list[i];
+        if (child.parentElement) child.parentElement.removeChild(child);
+        child.parentElement = this;
+        this.children.unshift(child);
+      }
+    }
+    after(...nodes) {
+      if (!this.parentElement) return;
+      const sibs = this.parentElement.children;
+      const idx = sibs.indexOf(this);
+      let insertAt = idx + 1;
+      for (const n of nodes) {
+        if (!n) continue;
+        if (n.parentElement) n.parentElement.removeChild(n);
+        n.parentElement = this.parentElement;
+        sibs.splice(insertAt++, 0, n);
+      }
+    }
+    replaceChildren(...nodes) {
+      for (const c of [...this.children]) this.removeChild(c);
+      this.append(...nodes);
+    }
+    remove() { this.parentElement?.removeChild(this); }
+    cloneNode(deep = false) {
+      const copy = new StubNode(this.nodeType, this.tagName, this.ownerDocument);
+      for (const [k, v] of this.attributes.entries()) copy.setAttribute(k, v);
+      copy._text = this._text;
+      if (deep) {
+        for (const c of this.children) copy.appendChild(c.cloneNode(true));
+      }
+      return copy;
+    }
+    addEventListener(type, fn, capture = false) {
+      const key = `${type}:${capture ? 'cap' : 'bub'}`;
+      if (!this.listeners.has(key)) this.listeners.set(key, []);
+      this.listeners.get(key).push(fn);
+    }
+    removeEventListener(type, fn, capture = false) {
+      const key = `${type}:${capture ? 'cap' : 'bub'}`;
+      const arr = this.listeners.get(key) || [];
+      const idx = arr.indexOf(fn);
+      if (idx >= 0) arr.splice(idx, 1);
+    }
+    dispatchEvent(ev) {
+      ev.target = ev.target || this;
+      ev.preventDefault = ev.preventDefault || (() => { ev.defaultPrevented = true; });
+      ev.stopPropagation = ev.stopPropagation || (() => { ev.propagationStopped = true; });
+      const pathNodes = [];
+      let cur = this;
+      while (cur) { pathNodes.unshift(cur); cur = cur.parentElement; }
+      for (const node of pathNodes) {
+        for (const fn of [...(node.listeners.get(`${ev.type}:cap`) || [])]) fn(ev);
+        if (ev.propagationStopped) return;
+      }
+      for (const fn of [...(this.ownerDocument?.listeners.get(`${ev.type}:cap`) || [])]) fn(ev);
+      if (ev.propagationStopped) return;
+      for (let i = pathNodes.length - 1; i >= 0; i--) {
+        for (const fn of [...(pathNodes[i].listeners.get(`${ev.type}:bub`) || [])]) fn(ev);
+        if (ev.propagationStopped) return;
+      }
+      for (const fn of [...(this.ownerDocument?.listeners.get(`${ev.type}:bub`) || [])]) fn(ev);
+    }
+    click() {
+      this.clicked = (this.clicked || 0) + 1;
+      this.dispatchEvent({ type: 'click', target: this });
+    }
+    contains(other) {
+      let cur = other;
+      while (cur) {
+        if (cur === this) return true;
+        cur = cur.parentElement;
+      }
+      return false;
+    }
+    closest(sel) {
+      let cur = this;
+      while (cur) {
+        if (matchSelector(cur, sel)) return cur;
+        cur = cur.parentElement;
+      }
+      return null;
+    }
+    matches(sel) { return matchSelector(this, sel); }
+    querySelector(sel) { return this.querySelectorAll(sel)[0] || null; }
+    querySelectorAll(sel) {
+      const results = [];
+      const walk = node => {
+        for (const c of node.children || []) {
+          if (matchSelector(c, sel)) results.push(c);
+          walk(c);
+        }
+      };
+      walk(this);
+      return results;
+    }
+    getBoundingClientRect() {
+      return { left: 260, top: 8, width: 140, height: 36, bottom: 44, right: 400 };
+    }
+  }
+
+  const doc = {
+    listeners: new Map(),
+    createElement(tag) { return new StubNode(1, tag, doc); },
+    createElementNS(_ns, tag) { return new StubNode(1, tag, doc); },
+    addEventListener(type, fn, capture = false) {
+      const key = `${type}:${capture ? 'cap' : 'bub'}`;
+      if (!this.listeners.has(key)) this.listeners.set(key, []);
+      this.listeners.get(key).push(fn);
+    },
+    removeEventListener(type, fn, capture = false) {
+      const key = `${type}:${capture ? 'cap' : 'bub'}`;
+      const arr = this.listeners.get(key) || [];
+      const idx = arr.indexOf(fn);
+      if (idx >= 0) arr.splice(idx, 1);
+    },
+    querySelector(sel) { return this.documentElement.querySelector(sel); },
+    querySelectorAll(sel) { return this.documentElement.querySelectorAll(sel); },
+    getElementById(id) {
+      const walk = n => {
+        if (n.id === id) return n;
+        for (const c of n.children || []) {
+          const hit = walk(c);
+          if (hit) return hit;
+        }
+        return null;
+      };
+      return walk(this.documentElement);
+    },
+  };
+  doc.documentElement = new StubNode(1, 'html', doc);
+  doc.documentElement.setAttribute('lang', 'zh-CN');
+  doc.head = new StubNode(1, 'head', doc);
+  doc.body = new StubNode(1, 'body', doc);
+  doc.documentElement.append(doc.head, doc.body);
+  return doc;
+}
+
+function createWindowStub(doc) {
+  const win = {
+    document: doc,
+    innerWidth: 1280,
+    innerHeight: 800,
+    navigator: { platform: 'Win32' },
+    matchMedia: () => ({ matches: true }),
+    requestAnimationFrame: fn => { fn(0); return 1; },
+    setTimeout,
+    clearTimeout,
+    listeners: new Map(),
+    addEventListener(type, fn) {
+      if (!this.listeners.has(type)) this.listeners.set(type, []);
+      this.listeners.get(type).push(fn);
+    },
+    removeEventListener(type, fn) {
+      const arr = this.listeners.get(type) || [];
+      const idx = arr.indexOf(fn);
+      if (idx >= 0) arr.splice(idx, 1);
+    },
+    dispatchEvent(ev) {
+      for (const fn of [...(this.listeners.get(ev.type) || [])]) fn(ev);
+    },
+  };
+  doc.defaultView = win;
+  return win;
+}
 
 test('tasks-proactive.cjs pure helpers format durations, personas, statuses, and progress chips', () => {
   assert.equal(tasksProactive.formatDuration(45_000, true), '45秒');
@@ -63,4 +418,278 @@ test('Desktop preload, main.mjs, Web patcher, and Web bridge wire tasks-proactiv
   assert.ok(bridge.includes("import './desktop/tasks-proactive.js'"));
   assert.ok(bridge.includes('RokBotTasksProactive?.installTasksProactive'));
   assert.ok(routes.includes('tasks(') && routes.includes('proactive('));
+});
+
+test('hasActiveWork keeps idle/sleeping Bots hidden and never falls back to Working caption', () => {
+  assert.equal(tasksProactive.hasActiveWork(null, null), false);
+  assert.equal(tasksProactive.hasActiveWork({ isRunning: false, tasks: [], workers: [] }, null), false);
+  assert.equal(tasksProactive.hasActiveWork({ isRunning: false, tasks: [{ status: 'done', title: 'Finished' }], workers: [] }, { phase: 'done' }), false);
+  assert.equal(tasksProactive.hasActiveWork({ isRunning: false, tasks: [], workers: [] }, { phase: 'idle', summary: '' }), false);
+  assert.equal(tasksProactive.hasActiveWork({ isRunning: false, tasks: [{ status: 'in_progress', title: 'Render' }], workers: [] }, null), true);
+  assert.equal(tasksProactive.hasActiveWork({ isRunning: true, tasks: [], workers: [] }, null), true);
+  assert.equal(tasksProactive.formatProgressChip({ phase: 'idle', summary: 'Idle' }, true), null);
+});
+
+test('workspace.css exempts task capsule and popover from Electron drag region and keeps hover chevron reveal', () => {
+  const css = fs.readFileSync(path.join(ROOT, 'mac/clients/desktop/workspace.css'), 'utf8');
+  const capIdx = css.indexOf('.rokbot-task-capsule {');
+  const capBlock = css.slice(capIdx, capIdx + 1100);
+  assert.match(capBlock, /-webkit-app-region:\s*no-drag/);
+  assert.match(capBlock, /app-region:\s*no-drag/);
+  assert.match(capBlock, /--cap-reveal:\s*0/);
+
+  const popIdx = css.indexOf('\n.rokbot-task-popover {');
+  const popBlock = css.slice(popIdx, popIdx + 350);
+  assert.match(popBlock, /-webkit-app-region:\s*no-drag/);
+  assert.match(popBlock, /app-region:\s*no-drag/);
+  assert.match(css, /\.rokbot-proactive-page-open\s*>/);
+  assert.match(css, /--tp-bg:/);
+  assert.match(css, /--tp-surface:/);
+  assert.match(css, /--tp-text:/);
+  assert.doesNotMatch(css, /\.sand-grok-bot-mark\b/);
+});
+
+test('host admin pages.css and usage-dashboard.css use valid Sand tokens for cards and dark primary buttons', () => {
+  const pagesCss = fs.readFileSync(path.join(ROOT, 'host/server/public/pages.css'), 'utf8');
+  assert.doesNotMatch(pagesCss, /--surface-card|--sand-surface-primary|--sand-surface-secondary|--border-subtle/);
+  assert.match(pagesCss, /--sand-bg-elevated/);
+  assert.match(pagesCss, /--sand-border-tertiary-translucent/);
+
+  const usageCss = fs.readFileSync(path.join(ROOT, 'host/server/public/usage-dashboard.css'), 'utf8');
+  const btnIdx = usageCss.indexOf('.rud-button-primary');
+  const btnBlock = usageCss.slice(btnIdx, btnIdx + 250);
+  assert.match(btnBlock, /--sand-text-inverted/);
+});
+
+test('idle Bot hides capsule and only shows popover while manually opened from drawer', async () => {
+  const doc = createDomStub();
+  const win = createWindowStub(doc);
+  const header = doc.createElement('div');
+  header.className = 'sand-chat-header';
+  const row = doc.createElement('div');
+  row.className = 'sand-chat-header__identity-row';
+  const identity = doc.createElement('button');
+  identity.className = 'sand-chat-header__identity';
+  row.append(identity);
+  header.append(row);
+  doc.body.append(header);
+
+  let activeId = 'idle-bot';
+  const ctrl = tasksProactive.installTasksProactive({
+    document: doc,
+    window: win,
+    locale: 'zh-CN',
+    getViewingAgentId: () => activeId,
+    listOverview: async () => ({
+      items: [
+        { agentId: 'idle-bot', isRunning: false, activeProgress: null, openTaskCount: 0, runningWorkerCount: 0 },
+        { agentId: 'busy-bot', isRunning: true, activeProgress: { summary: '第 1 镜生成中', phase: 'working', done: 1, total: 3 }, openTaskCount: 1, runningWorkerCount: 0 },
+      ],
+    }),
+    getSnapshot: async (id) => ({
+      ok: true,
+      snapshot: id === 'busy-bot'
+        ? { agentId: 'busy-bot', isRunning: true, tasks: [{ key: 't1', title: '第 1 镜生成中', status: 'in_progress' }], workers: [] }
+        : { agentId: 'idle-bot', isRunning: false, tasks: [], workers: [] },
+    }),
+  });
+
+  await ctrl.refresh();
+  const capIdle = doc.querySelector('.rokbot-task-capsule');
+  assert.ok(!capIdle || capIdle.hidden === true, 'idle Bot hides capsule instead of showing 推进中');
+
+  ctrl.openDrawer('idle-bot');
+  await new Promise(r => setTimeout(r, 10));
+  const popover = doc.querySelector('.rokbot-task-popover');
+  assert.ok(popover && popover.hidden === false, 'openDrawer shows task popover even for idle Bot');
+
+  ctrl.closeDrawer();
+  assert.equal(doc.querySelector('.rokbot-task-capsule').hidden, true, 'closing drawer re-hides idle Bot capsule');
+
+  activeId = 'busy-bot';
+  ctrl.onAgentChange('busy-bot');
+  await new Promise(r => setTimeout(r, 10));
+  const capBusy = doc.querySelector('.rokbot-task-capsule');
+  assert.equal(capBusy.hidden, false);
+  assert.match(capBusy.textContent, /第 1 镜生成中/);
+  assert.match(capBusy.textContent, /推进中/);
+
+  capBusy.click();
+  assert.equal(popover.hidden, false, 'clicking capsule toggles popover open');
+  capBusy.click();
+  assert.equal(capBusy.classList.contains('is-open'), false, 'second click closes popover');
+
+  ctrl.destroy();
+});
+
+test('proactive settings page replaces general panel cleanly and preserves notifications group under settings-nav', async () => {
+  const doc = createDomStub();
+  const win = createWindowStub(doc);
+  const layout = doc.createElement('div');
+  layout.className = 'sand-settings-layout';
+  const nav = doc.createElement('nav');
+  nav.className = 'sand-settings-nav';
+  const genBtn = doc.createElement('button');
+  genBtn.className = 'sand-settings-nav__item';
+  genBtn.setAttribute('aria-controls', 'sand-settings-panel-general');
+  genBtn.setAttribute('aria-current', 'page');
+  genBtn.textContent = '通用';
+  nav.append(genBtn);
+
+  const panel = doc.createElement('div');
+  panel.className = 'sand-settings-panel';
+  const header = doc.createElement('div');
+  header.className = 'sand-settings-pane-header';
+  const h2 = doc.createElement('h2');
+  h2.textContent = '通用';
+  header.append(h2);
+  const body = doc.createElement('div');
+  body.className = 'sand-settings-panel__body';
+  const pane = doc.createElement('div');
+  pane.className = 'sand-settings-pane';
+  const generalRoot = doc.createElement('div');
+  generalRoot.className = 'sand-settings-general';
+  const secGen = doc.createElement('section');
+  const secGenH = doc.createElement('h3');
+  secGenH.textContent = '账户';
+  secGen.append(secGenH);
+  const secNotif = doc.createElement('section');
+  const secNotifH = doc.createElement('h3');
+  secNotifH.textContent = '通知';
+  secNotif.append(secNotifH);
+  generalRoot.append(secGen, secNotif);
+  pane.append(generalRoot);
+  body.append(pane);
+  panel.append(header, body);
+  layout.append(nav, panel);
+  doc.body.append(layout);
+
+  const navUi = settingsNav.installSettingsNav({ document: doc, locale: 'zh-CN' });
+  const tpUi = tasksProactive.installTasksProactive({
+    document: doc,
+    window: win,
+    locale: 'zh-CN',
+    getProactiveSettings: async () => ({ settings: { defaults: { enabled: true, personaAdapt: true, quietHours: { enabled: true } }, bots: {} } }),
+    getProactiveHistory: async () => ({ items: [] }),
+  });
+  await tpUi.refresh();
+  navUi.sync();
+
+  const notifGroup = navUi.groups.find(g => g.group === 'notifications');
+  assert.ok(notifGroup, 'notifications group present');
+  assert.deepEqual(notifGroup.rows.map(r => r.key), ['virtual:notifications', 'proactive-interaction']);
+
+  const proactiveRow = doc.querySelector('[data-rokbot-settings-row="proactive-interaction"]');
+  assert.ok(proactiveRow, 'proactive-interaction row rendered under notifications');
+  proactiveRow.click();
+  navUi.sync();
+
+  assert.equal(panel.classList.contains('rokbot-proactive-page-open'), true);
+  const proactivePage = panel.querySelector('[data-rokbot-proactive-page="1"]');
+  assert.ok(proactivePage);
+  assert.ok(proactivePage.querySelector('.rokbot-sug-settings__card'), 'proactive page uses native settings card');
+  assert.ok(proactivePage.querySelectorAll('.rokbot-sug-settings__row').length >= 3, 'proactive page uses native settings rows');
+  const switches = proactivePage.querySelectorAll('[role="switch"]');
+  assert.equal(switches.length, 3);
+  for (const sw of switches) assert.ok(sw.getAttribute('aria-label'), 'every switch has accessible aria-label');
+  assert.equal(body.hidden, false, 'official body not mutated with hidden=true');
+
+  const notifRow = doc.querySelector('[data-rokbot-settings-row="virtual:notifications"]');
+  assert.ok(notifRow);
+  notifRow.click();
+  navUi.sync();
+
+  assert.equal(panel.classList.contains('rokbot-proactive-page-open'), false, 'switching to Notifications closes proactive page');
+  assert.equal(panel.querySelector('[data-rokbot-proactive-page="1"]'), null, 'proactive page removed instead of stacked');
+
+  navUi.destroy();
+  tpUi.destroy();
+});
+
+test('bot-profile closes panel cleanly on view tasks (never clicks back into Computer) and surfaces test-check-in feedback', async () => {
+  const doc = createDomStub();
+  const win = createWindowStub(doc);
+
+  const chat = doc.createElement('div');
+  chat.className = 'sand-chat';
+  const header = doc.createElement('div');
+  header.className = 'sand-chat-header';
+  const identity = doc.createElement('button');
+  identity.className = 'sand-chat-header__identity';
+  header.append(identity);
+  chat.append(header);
+
+  const pane = doc.createElement('section');
+  pane.className = 'sand-info-pane';
+  pane.setAttribute('data-open', 'true');
+  const backWrap = doc.createElement('span');
+  backWrap.className = 'sand-info-pane__back';
+  const backBtn = doc.createElement('button');
+  backBtn.addEventListener('click', () => { backBtn.clickedBack = (backBtn.clickedBack || 0) + 1; });
+  backWrap.append(backBtn);
+  const actionsWrap = doc.createElement('span');
+  actionsWrap.className = 'sand-info-pane__actions';
+  const gearBtn = doc.createElement('button');
+  const closeBtn = doc.createElement('button');
+  closeBtn.addEventListener('click', () => { closeBtn.clickedClose = (closeBtn.clickedClose || 0) + 1; });
+  actionsWrap.append(gearBtn, closeBtn);
+  const inner = doc.createElement('div');
+  inner.className = 'sand-info-pane__inner';
+  pane.append(backWrap, actionsWrap, inner);
+  doc.body.append(chat, pane);
+
+  let openedDrawerFor = '';
+  let triggerCalls = 0;
+  let triggerMode = 'sent';
+  const ui = botProfile.installBotProfile({
+    document: doc,
+    window: win,
+    locale: 'zh-CN',
+    getViewingAgentId: () => 'bot-42',
+    getAgent: async () => ({ agent: { id: 'bot-42', name: 'Colab' } }),
+    getAutomations: async () => ({ automations: [] }),
+    setNotify: async () => ({ ok: true }),
+    usage: async () => null,
+    modelConfig: async () => null,
+    getTaskProgress: async () => ({ ok: true, snapshot: { tasks: [] } }),
+    getProactiveSettings: async () => ({ ok: true, settings: { defaults: {}, bots: {} }, bots: [] }),
+    saveProactiveSettings: async () => ({ ok: true, settings: { defaults: {}, bots: {} }, bots: [] }),
+    triggerProactive: async () => {
+      triggerCalls += 1;
+      if (triggerMode === '404') throw Object.assign(new Error('HTTP 404'), { httpStatus: 404 });
+      if (triggerMode === 'busy') return { ok: false, reason: 'in_flight' };
+      return { ok: true, decision: 'sent', preview: '已完成第 1 镜测试' };
+    },
+    openTaskDrawer: (id) => { openedDrawerFor = id; },
+  });
+
+  identity.click();
+  await new Promise(r => setTimeout(r, 10));
+  assert.equal(ui.isOpen, true);
+
+  const testBtn = inner.querySelector('[data-bot-proactive="test"]');
+  const statusEl = inner.querySelector('[data-bot-proactive="status"]');
+  testBtn.click();
+  await new Promise(r => setTimeout(r, 10));
+  assert.equal(triggerCalls, 1);
+  assert.match(statusEl.textContent, /已完成第 1 镜测试/);
+
+  triggerMode = '404';
+  testBtn.click();
+  await new Promise(r => setTimeout(r, 10));
+  assert.match(statusEl.textContent, /暂不支持/);
+
+  triggerMode = 'busy';
+  testBtn.click();
+  await new Promise(r => setTimeout(r, 10));
+  assert.match(statusEl.textContent, /正在执行/);
+
+  const tasksBtn = inner.querySelector('[data-bot-action="tasks"]');
+  tasksBtn.click();
+  assert.equal(ui.isOpen, false);
+  assert.equal(openedDrawerFor, 'bot-42');
+  assert.equal(closeBtn.clickedClose, 1, 'clicks pane close button rather than back button');
+  assert.equal(backBtn.clickedBack || 0, 0, 'does not click back button into Computer/overview view');
+
+  ui.destroy();
 });

@@ -57,7 +57,7 @@ export function windowChrome(background, platform = process.platform) {
 }
 
 /** The pairing window keeps its 42 px drag strip on macOS/Windows and uses native chrome on Linux. */
-export function connectWindowChrome(platform = process.platform, background = '#111111') {
+export function connectWindowChrome(platform = process.platform, background = '#161616') {
   if (platform === 'win32') return { frame: false, titleBarStyle: 'hidden', titleBarOverlay: { color: background, symbolColor: symbolColor(background), height: 42 } };
   if (platform === 'linux') return {};
   return { titleBarStyle: 'hiddenInset', trafficLightPosition: { x: 16, y: 15 } };

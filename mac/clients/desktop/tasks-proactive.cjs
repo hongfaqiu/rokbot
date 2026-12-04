@@ -15,6 +15,8 @@
   const ROW_BADGE_CLASS = 'rokbot-row-progress';
   const NAV_ATTR = 'data-rokbot-proactive-nav';
   const PANE_ATTR = 'data-rokbot-settings-pane';
+  const PAGE_ATTR = 'data-rokbot-proactive-page';
+  const PAGE_OPEN_CLASS = 'rokbot-proactive-page-open';
   const SVG_NS = 'http://www.w3.org/2000/svg';
 
   function isZhLocale(lang) {
@@ -77,8 +79,30 @@
     return map[status] || String(status || '');
   }
 
+  function resolvePhase(snap, summary) {
+    const tasks = Array.isArray(snap?.tasks) ? snap.tasks : [];
+    const workers = Array.isArray(snap?.workers) ? snap.workers : [];
+    const runningWorkers = workers.filter((w) => w && w.status === 'running');
+    if (summary?.phase) return summary.phase;
+    if (tasks.some((item) => item && item.status === 'for_review')) return 'blocked';
+    if (snap?.isRunning === true || runningWorkers.length > 0 || tasks.some((item) => item && item.status === 'in_progress')) return 'working';
+    if (tasks.some((item) => item && item.status !== 'done' && item.status !== 'canceled')) return 'waiting';
+    if (tasks.some((item) => item && item.status === 'done')) return 'done';
+    return 'idle';
+  }
+
+  function hasActiveWork(snap, summary) {
+    const tasks = Array.isArray(snap?.tasks) ? snap.tasks : [];
+    const workers = Array.isArray(snap?.workers) ? snap.workers : [];
+    const openTasks = tasks.some((item) => item && item.status !== 'done' && item.status !== 'canceled');
+    const runningWorkers = workers.some((w) => w && w.status === 'running');
+    const activeSummary = Boolean(summary && summary.phase && summary.phase !== 'idle' && summary.phase !== 'done');
+    return openTasks || runningWorkers || activeSummary || snap?.isRunning === true;
+  }
+
   function formatProgressChip(activeProgress, isZh = true) {
     if (!activeProgress || typeof activeProgress !== 'object') return null;
+    if (activeProgress.phase === 'idle') return null;
     const ratio = activeProgress.total > 0 ? `${activeProgress.done ?? 0}/${activeProgress.total}` : '';
     const text = String(activeProgress.summary || '').trim()
       || (activeProgress.phase === 'blocked'
@@ -97,7 +121,7 @@
   function isOwnNode(node) {
     if (!node || typeof node.closest !== 'function') return false;
     return Boolean(node.closest(
-      `.${CAPSULE_CLASS}, .${POPOVER_CLASS}, .${ROW_BADGE_CLASS}, [${NAV_ATTR}], [${PANE_ATTR}="proactive-interaction"]`,
+      `.${CAPSULE_CLASS}, .${POPOVER_CLASS}, .${ROW_BADGE_CLASS}, [${NAV_ATTR}], [${PANE_ATTR}="proactive-interaction"], [${PAGE_ATTR}], [data-rokbot-suggestions-page], [data-rokbot-suggestions-nav], [data-rokbot-about-page], [data-rokbot-about-nav], [data-rokbot-about-settings], .rokbot-settings-nav-host`,
     ));
   }
 
@@ -359,8 +383,10 @@
     let proactiveHistoryState = [];
     let settingsOpen = false;
     let settingsNavBtn = null;
+    let settingsPage = null;
     let settingsPane = null;
     let swappedNav = null;
+    let look = {};
     let capsuleEl = null;
     let popoverEl = null;
     let addRowOpen = false;
@@ -432,8 +458,13 @@
       popoverEl.style.transformOrigin = `${originX}px top`;
     }
 
-    function hidePopover() {
-      if (!popoverOpen && (!popoverEl || popoverEl.hidden)) return;
+    function hidePopover({ syncCapsule = true } = {}) {
+      const hadForced = Boolean(forcedOpenAgentId);
+      forcedOpenAgentId = '';
+      if (!popoverOpen && (!popoverEl || popoverEl.hidden)) {
+        if (hadForced && syncCapsule) renderCapsuleAndPopover();
+        return;
+      }
       popoverOpen = false;
       capsuleEl?.setAttribute('aria-expanded', 'false');
       capsuleEl?.classList.remove('is-open');
@@ -445,6 +476,7 @@
         }
       }, 220);
       closeTimer.unref?.();
+      if (hadForced && syncCapsule) renderCapsuleAndPopover();
     }
 
     function ensurePopoverPortal() {
@@ -469,7 +501,7 @@
       const done = summary?.done ?? tasks.filter((item) => item.status === 'done').length;
       const total = summary?.total ?? tasks.filter((item) => item.status !== 'canceled').length;
       const pct = total > 0 ? Math.max(0, Math.min(100, Math.round((done / total) * 100))) : 0;
-      const phase = summary?.phase || (tasks.some((item) => item.status === 'for_review') ? 'blocked' : 'working');
+      const phase = resolvePhase(snap, summary);
       const activeSweep = phase === 'working' || workers.some((w) => w.status === 'running');
       const titleText = summary?.summary || (tasks.length ? t(zh, '任务进度清单', 'Task Progress') : t(zh, '任务与后台进度', 'Task Progress'));
 
@@ -703,13 +735,12 @@
       const agentId = activeAgentId();
       const snap = agentId ? snapshotMap.get(agentId) : null;
       const summary = snap?.activeProgress ?? (agentId ? overviewMap.get(agentId)?.activeProgress : null);
-      const hasContent = Boolean(
-        snap && ((snap.tasks?.length ?? 0) > 0 || (snap.workers?.length ?? 0) > 0 || summary),
-      ) || Boolean(summary) || (forcedOpenAgentId && forcedOpenAgentId === agentId);
+      const isForcedOpen = Boolean(forcedOpenAgentId && forcedOpenAgentId === agentId && popoverOpen);
+      const hasContent = hasActiveWork(snap, summary) || isForcedOpen;
 
       if (!agentId || !hasContent) {
         if (capsuleEl?.isConnected) capsuleEl.hidden = true;
-        hidePopover();
+        hidePopover({ syncCapsule: false });
         return;
       }
 
@@ -723,7 +754,7 @@
       const done = summary?.done ?? tasks.filter((item) => item.status === 'done').length;
       const total = summary?.total ?? tasks.filter((item) => item.status !== 'canceled').length;
       const pct = total > 0 ? Math.max(0, Math.min(100, Math.round((done / total) * 100))) : 0;
-      const phase = summary?.phase || (tasks.some((item) => item.status === 'for_review') ? 'blocked' : 'working');
+      const phase = resolvePhase(snap, summary);
       const hasStalled = workers.some((w) => w.stalled);
       const captionPhase = hasStalled ? 'stalled' : phase;
       const activeSweep = phase === 'working' || workers.some((w) => w.status === 'running');
@@ -750,9 +781,13 @@
           ? t(zh, '待确认', 'Needs input')
           : captionPhase === 'done'
             ? t(zh, '已完成', 'Done')
-            : workers.some((w) => w.status === 'running')
-              ? t(zh, '后台运行中', 'Running')
-              : t(zh, '推进中', 'Working');
+            : captionPhase === 'waiting'
+              ? t(zh, '待开始', 'Queued')
+              : captionPhase === 'idle'
+                ? t(zh, '空闲', 'Idle')
+                : workers.some((w) => w.status === 'running')
+                  ? t(zh, '后台运行中', 'Running')
+                  : t(zh, '推进中', 'Working');
 
       const headline = doc.createElement('span');
       headline.className = 'rokbot-task-capsule__headline';
@@ -794,6 +829,7 @@
       if (!cap.dataset.rokbotBound) {
         cap.dataset.rokbotBound = '1';
         cap.addEventListener('click', (ev) => {
+          ev.preventDefault();
           ev.stopPropagation();
           const curId = activeAgentId();
           if (popoverOpen) {
@@ -813,8 +849,12 @@
       }
 
       if (popoverOpen) {
-        renderPopoverContent(agentId, snap, summary);
-        positionPopover();
+        if (!popoverEl || popoverEl.hidden || popoverEl.dataset.open !== 'true') {
+          showPopover(agentId, snap, summary);
+        } else {
+          renderPopoverContent(agentId, snap, summary);
+          positionPopover();
+        }
       }
     }
 
@@ -881,41 +921,78 @@
     }
 
     function renderProactiveSettingsPane() {
-      if (!settingsPane) return;
       const zh = isZh();
+      const titleText = t(zh, '主动互动与进度汇报', 'Proactive Interactions');
+      const titleEl = settingsPage?.querySelector?.('[data-rokbot-proactive-title="1"]');
+      if (titleEl) titleEl.textContent = titleText;
+      settingsPage?.setAttribute?.('aria-label', titleText);
+      if (!settingsPane) return;
       const d = proactiveSettingsState?.defaults ?? {
         enabled: true, mode: 'full', personaAdapt: true,
         quietHours: { enabled: true, start: '22:30', end: '08:00' },
         maxDailyPerBot: 3, checkInIntervalMinutes: 120, milestoneReportMinutes: 5, backoffAfterUnanswered: 2,
       };
       settingsPane.replaceChildren();
-      const title = doc.createElement('h3');
-      title.className = 'rokbot-proactive-pane__title';
-      title.textContent = t(zh, '主动互动与进度汇报', 'Proactive Interactions');
-      settingsPane.append(title);
 
-      const desc = doc.createElement('p');
-      desc.className = 'rokbot-proactive-pane__desc';
-      desc.textContent = t(zh,
-        '让 Bot 在长任务推进时自动报进度，并在空闲时根据各自人设决定是否主动发消息互动。具体人设可在每个 Bot 的详情页微调。',
-        'Allow Bots to report progress on long tasks and check in proactively based on their persona. Fine-tune per Bot inside Bot Details.');
-      settingsPane.append(desc);
+      const buildSection = (headingText, ...children) => {
+        const wrap = doc.createElement('section');
+        wrap.className = `${look.section || ''} rokbot-sug-settings__section`.trim();
+        let h;
+        if (look.title && typeof look.title.cloneNode === 'function') {
+          h = look.title.cloneNode(true);
+          h.querySelectorAll?.('button, input, select, a, svg').forEach((el) => el.remove?.());
+          const leaves = [...(h.querySelectorAll?.('*') || [])].filter(
+            (el) => (el.children?.length || 0) === 0 && String(el.textContent || '').trim(),
+          );
+          if (leaves.length) {
+            leaves[0].textContent = headingText;
+            leaves.slice(1).forEach((el) => el.remove?.());
+          } else {
+            h.textContent = headingText;
+          }
+          h.classList?.add('rokbot-sug-settings__title-row');
+        } else {
+          h = doc.createElement('h3');
+          h.className = 'rokbot-sug-settings__heading';
+          h.textContent = headingText;
+        }
+        const card = doc.createElement('div');
+        card.className = 'rokbot-sug-settings__card';
+        if (look.card) {
+          card.classList.add('rokbot-sug-settings__card--official', ...String(look.card).split(/\s+/).filter(Boolean));
+        }
+        card.append(...children);
+        wrap.append(h, card);
+        return wrap;
+      };
 
-      const mkToggle = (labelText, checked, onChange) => {
+      const mkToggle = (labelText, descText, checked, disabled, onChange) => {
         const row = doc.createElement('div');
-        row.className = 'rokbot-proactive-pane__row';
-        const lbl = doc.createElement('span');
+        row.className = 'rokbot-sug-settings__row';
+        if (disabled) row.classList.add('rokbot-sug-settings__row--disabled');
+        const copy = doc.createElement('div');
+        copy.className = 'rokbot-sug-settings__copy';
+        const lbl = doc.createElement('div');
+        lbl.className = 'rokbot-sug-settings__label';
         lbl.textContent = labelText;
+        const desc = doc.createElement('div');
+        desc.className = 'rokbot-sug-settings__desc';
+        desc.textContent = descText;
+        copy.append(lbl, desc);
         const sw = doc.createElement('button');
         sw.type = 'button';
         sw.className = 'rokbot-sug-settings__switch';
         sw.setAttribute('role', 'switch');
+        sw.setAttribute('aria-label', labelText);
         sw.setAttribute('aria-checked', String(Boolean(checked)));
+        sw.disabled = Boolean(disabled);
         const thumb = doc.createElement('span');
         thumb.className = 'rokbot-sug-settings__switch-thumb';
         sw.append(thumb);
-        sw.addEventListener('click', () => onChange(!checked));
-        row.append(lbl, sw);
+        sw.addEventListener('click', () => {
+          if (!disabled) onChange(!checked);
+        });
+        row.append(copy, sw);
         return row;
       };
 
@@ -932,61 +1009,192 @@
         }
       };
 
-      settingsPane.append(
-        mkToggle(t(zh, '启用全局主动互动', 'Enable Proactive Interactions'), d.enabled !== false, (val) => void savePatch({ enabled: val })),
-        mkToggle(t(zh, '根据 Bot 人设自动适配风格', 'Adapt Style to Bot Persona'), d.personaAdapt !== false, (val) => void savePatch({ personaAdapt: val })),
-        mkToggle(t(zh, `夜间免打扰 (${d.quietHours?.start || '22:30'}–${d.quietHours?.end || '08:00'})`, `Quiet Hours (${d.quietHours?.start || '22:30'}–${d.quietHours?.end || '08:00'})`),
+      const globalDisabled = d.enabled === false;
+      settingsPane.append(buildSection(
+        t(zh, '主动互动', 'Proactive Interactions'),
+        mkToggle(
+          t(zh, '启用全局主动互动', 'Enable Proactive Interactions'),
+          t(zh,
+            '让 Bot 在长任务推进时自动报进度，并在空闲时根据各自人设决定是否主动发消息互动。具体人设可在每个 Bot 的详情页微调。',
+            'Allow Bots to report progress on long tasks and check in proactively based on their persona. Fine-tune per Bot inside Bot Details.'),
+          d.enabled !== false,
+          false,
+          (val) => void savePatch({ enabled: val }),
+        ),
+        mkToggle(
+          t(zh, '根据 Bot 人设自动适配风格', 'Adapt Style to Bot Persona'),
+          t(zh,
+            '依据各 Bot 的人设定位自动调整主动汇报的语气、节奏与内容重心。',
+            'Automatically tailor check-in tone, cadence, and focus to each Bot persona.'),
+          d.personaAdapt !== false,
+          globalDisabled,
+          (val) => void savePatch({ personaAdapt: val }),
+        ),
+        mkToggle(
+          t(zh, `夜间免打扰 (${d.quietHours?.start || '22:30'}–${d.quietHours?.end || '08:00'})`, `Quiet Hours (${d.quietHours?.start || '22:30'}–${d.quietHours?.end || '08:00'})`),
+          t(zh,
+            '在夜间免打扰时段内暂停发送主动互动提醒，保持静默。',
+            'Pause proactive check-in notifications during configured quiet hours.'),
           d.quietHours?.enabled !== false,
-          (val) => void savePatch({ quietHours: { ...(d.quietHours ?? {}), enabled: val } })),
-      );
+          globalDisabled,
+          (val) => void savePatch({ quietHours: { ...(d.quietHours ?? {}), enabled: val } }),
+        ),
+      ));
 
       if (proactiveHistoryState.length > 0) {
-        const hTitle = doc.createElement('div');
-        hTitle.className = 'rokbot-task-drawer__heading';
-        hTitle.textContent = t(zh, '最近主动互动记录', 'Recent Proactive Check-ins');
-        settingsPane.append(hTitle);
-        for (const item of proactiveHistoryState.slice(0, 8)) {
-          const hRow = doc.createElement('div');
-          hRow.className = 'rokbot-proactive-pane__history-item';
+        const historyRows = proactiveHistoryState.slice(0, 8).map((item) => {
+          const row = doc.createElement('div');
+          row.className = 'rokbot-sug-settings__row';
+          const copy = doc.createElement('div');
+          copy.className = 'rokbot-sug-settings__copy';
+          const label = doc.createElement('div');
+          label.className = 'rokbot-sug-settings__label';
           const meta = archetypeMeta(item.archetype, zh);
-          const status = item.decision === 'sent' ? t(zh, '已发送', 'Sent') : t(zh, '静默', 'Silent');
-          hRow.textContent = `${item.botName || item.agentId} · ${meta.label} · ${status}${item.preview ? ` — ${item.preview}` : ''}`;
-          settingsPane.append(hRow);
-        }
+          label.textContent = `${item.botName || item.agentId} · ${meta.label}`;
+          copy.append(label);
+          if (item.preview) {
+            const preview = doc.createElement('div');
+            preview.className = 'rokbot-sug-settings__desc';
+            preview.textContent = item.preview;
+            copy.append(preview);
+          }
+          const isSent = item.decision === 'sent';
+          const badge = doc.createElement('span');
+          badge.className = 'rokbot-proactive-history__badge';
+          badge.setAttribute('data-decision', isSent ? 'sent' : 'silent');
+          badge.textContent = isSent ? t(zh, '已发送', 'Sent') : t(zh, '静默', 'Silent');
+          row.append(copy, badge);
+          return row;
+        });
+        settingsPane.append(buildSection(
+          t(zh, '最近主动互动记录', 'Recent Proactive Check-ins'),
+          ...historyRows,
+        ));
       }
     }
 
+    function isInjectedSettingsPage(el) {
+      return el === settingsPage
+        || el?.classList?.contains('rokbot-proactive-page')
+        || el?.classList?.contains('rokbot-sug-page')
+        || el?.classList?.contains('rokbot-about-page');
+    }
+
+    function findPanelHeader(panel) {
+      for (const child of panel.children || []) {
+        if (isInjectedSettingsPage(child)) continue;
+        if (child.classList?.contains('sand-settings-pane-header')
+          || String(child.tagName || '').toUpperCase() === 'HEADER'
+          || child.querySelector?.('h2')) {
+          return child;
+        }
+      }
+      return null;
+    }
+
+    function findPanelBody(panel) {
+      for (const child of panel.children || []) {
+        if (isInjectedSettingsPage(child)) continue;
+        if (child.classList?.contains('sand-settings-panel__body')) {
+          return child;
+        }
+      }
+      return null;
+    }
+
+    function mountProactiveSettingsPage(panel) {
+      if (!panel) return;
+      panel.classList?.add(PAGE_OPEN_CLASS);
+      if (settingsPage && settingsPage.isConnected && settingsPage.parentElement === panel) {
+        renderProactiveSettingsPane();
+        return;
+      }
+      settingsPage?.remove?.();
+      settingsPage = doc.createElement('div');
+      settingsPage.className = 'rokbot-proactive-page';
+      settingsPage.setAttribute(PAGE_ATTR, '1');
+      settingsPage.setAttribute('role', 'region');
+
+      const officialHeader = findPanelHeader(panel);
+      const officialBody = findPanelBody(panel);
+      const officialPane = officialBody?.querySelector?.('.sand-settings-pane');
+      const officialSection = officialPane?.querySelector?.('section');
+      look = {
+        pane: officialPane?.getAttribute?.('class') ?? '',
+        section: officialSection?.getAttribute?.('class') ?? '',
+        title: officialSection?.children?.length >= 2 ? officialSection.children[0] : null,
+        card: officialSection?.children?.length >= 2 ? officialSection.children[1].getAttribute?.('class') : '',
+      };
+
+      let header;
+      if (officialHeader && typeof officialHeader.cloneNode === 'function') {
+        header = officialHeader.cloneNode(true);
+        header.querySelectorAll?.('button, input, select, a').forEach((el) => el.remove?.());
+        header.removeAttribute?.('id');
+        const h2 = header.querySelector?.('h2') || header;
+        h2.removeAttribute?.('id');
+        h2.setAttribute('data-rokbot-proactive-title', '1');
+        h2.textContent = '';
+      } else {
+        header = doc.createElement('div');
+        header.className = 'rokbot-proactive-page__header';
+        const h2 = doc.createElement('h2');
+        h2.setAttribute('data-rokbot-proactive-title', '1');
+        header.append(h2);
+      }
+      header.classList?.add('rokbot-proactive-page__header');
+
+      const body = doc.createElement('div');
+      body.className = officialBody?.className || 'sand-settings-panel__body';
+      body.classList?.add('rokbot-proactive-page__body');
+
+      settingsPane = doc.createElement('div');
+      settingsPane.className = `${look.pane || 'sand-settings-pane'} rokbot-sug-settings rokbot-proactive-pane`;
+      settingsPane.setAttribute(PANE_ATTR, 'proactive-interaction');
+      body.append(settingsPane);
+      settingsPage.append(header, body);
+
+      const first = panel.firstElementChild;
+      if (first && String(first.tagName || '').toUpperCase() === 'BUTTON' && typeof first.after === 'function') {
+        first.after(settingsPage);
+      } else if (typeof panel.prepend === 'function') {
+        panel.prepend(settingsPage);
+      } else {
+        panel.append(settingsPage);
+      }
+      renderProactiveSettingsPane();
+    }
+
     function openProactiveSettingsPage() {
-      const layout = settingsNavBtn?.closest('.sand-settings-layout');
+      const layout = settingsNavBtn?.closest('.sand-settings-layout') || doc.querySelector('.sand-settings-layout');
       const panel = layout?.querySelector('.sand-settings-panel');
       if (!layout || !panel) return;
       settingsOpen = true;
-      const nav = settingsNavBtn.parentElement;
-      const items = [...nav.querySelectorAll(':scope > .sand-settings-nav__item')].filter((el) => el !== settingsNavBtn);
-      const active = items.find((el) => el.getAttribute('aria-current') === 'page' || el.getAttribute('data-active') === 'true');
+      const nav = settingsNavBtn?.parentElement;
+      const items = nav ? [...nav.querySelectorAll('.sand-settings-nav__item')].filter((el) => el !== settingsNavBtn) : [];
+      const isItemActive = (el) => el.getAttribute?.('aria-current') === 'page' || el.getAttribute?.('data-active') === 'true';
+      const active = items.find(isItemActive);
       if (active && !swappedNav) {
         swappedNav = {
           el: active,
           className: active.className,
-          ariaCurrent: active.getAttribute('aria-current'),
-          dataActive: active.getAttribute('data-active'),
+          ariaCurrent: active.getAttribute?.('aria-current') ?? null,
+          dataActive: active.getAttribute?.('data-active') ?? null,
+          activeIcon: active.querySelector?.('svg')?.getAttribute?.('class') ?? null,
         };
-        active.removeAttribute('aria-current');
-        active.removeAttribute('data-active');
+        const inactive = items.find((el) => el !== active && !isItemActive(el));
+        if (settingsNavBtn) settingsNavBtn.className = active.className;
+        if (inactive) active.className = inactive.className;
+        active.removeAttribute?.('aria-current');
+        active.removeAttribute?.('data-active');
+        const ownIcon = settingsNavBtn?.querySelector?.('svg');
+        const inactiveIcon = inactive?.querySelector?.('svg')?.getAttribute?.('class');
+        if (ownIcon && swappedNav.activeIcon) ownIcon.setAttribute('class', swappedNav.activeIcon);
+        if (inactiveIcon) active.querySelector?.('svg')?.setAttribute?.('class', inactiveIcon);
       }
-      settingsNavBtn.setAttribute('aria-current', 'page');
-      settingsNavBtn.setAttribute('data-active', 'true');
-      for (const child of [...panel.children]) {
-        if (child !== settingsPane) child.hidden = true;
-      }
-      if (!settingsPane) {
-        settingsPane = doc.createElement('div');
-        settingsPane.className = 'rokbot-proactive-pane';
-        settingsPane.setAttribute(PANE_ATTR, 'proactive-interaction');
-      }
-      settingsPane.hidden = false;
-      if (settingsPane.parentElement !== panel) panel.append(settingsPane);
-      renderProactiveSettingsPane();
+      settingsNavBtn?.setAttribute('aria-current', 'page');
+      settingsNavBtn?.setAttribute('data-active', 'true');
+      mountProactiveSettingsPage(panel);
       if (typeof getProactiveSettings === 'function') {
         void Promise.all([
           getProactiveSettings().catch(() => null),
@@ -994,34 +1202,47 @@
         ]).then(([sRes, hRes]) => {
           if (sRes?.settings) proactiveSettingsState = sRes.settings;
           if (Array.isArray(hRes?.items)) proactiveHistoryState = hRes.items;
-          renderProactiveSettingsPane();
+          if (settingsOpen) renderProactiveSettingsPane();
         });
       }
     }
 
     function closeProactiveSettingsPage() {
-      if (!settingsOpen) return;
+      if (!settingsOpen && !settingsPage) return;
       settingsOpen = false;
       if (swappedNav?.el?.isConnected) {
+        const nav = settingsNavBtn?.parentElement;
+        const items = nav ? [...nav.querySelectorAll('.sand-settings-nav__item')].filter((el) => el !== settingsNavBtn) : [];
+        const isItemActive = (el) => el.getAttribute?.('aria-current') === 'page' || el.getAttribute?.('data-active') === 'true';
+        const inactive = items.find((el) => el !== swappedNav.el && !isItemActive(el));
+        swappedNav.el.className = swappedNav.className;
         if (swappedNav.ariaCurrent !== null) swappedNav.el.setAttribute('aria-current', swappedNav.ariaCurrent);
         if (swappedNav.dataActive !== null) swappedNav.el.setAttribute('data-active', swappedNav.dataActive);
+        if (swappedNav.activeIcon) swappedNav.el.querySelector?.('svg')?.setAttribute?.('class', swappedNav.activeIcon);
+        if (settingsNavBtn && inactive) {
+          settingsNavBtn.className = inactive.className;
+          const inactiveIcon = inactive.querySelector?.('svg')?.getAttribute?.('class');
+          if (inactiveIcon) settingsNavBtn.querySelector?.('svg')?.setAttribute?.('class', inactiveIcon);
+        }
       }
       swappedNav = null;
       settingsNavBtn?.removeAttribute('aria-current');
       settingsNavBtn?.removeAttribute('data-active');
-      if (settingsPane) settingsPane.hidden = true;
-      const panel = settingsNavBtn?.closest('.sand-settings-layout')?.querySelector('.sand-settings-panel');
-      if (panel) {
-        for (const child of [...panel.children]) {
-          if (!child.hasAttribute(PANE_ATTR)) child.hidden = false;
-        }
-      }
+      settingsPage?.closest?.('.sand-settings-panel')?.classList?.remove(PAGE_OPEN_CLASS);
+      settingsPage?.remove?.();
+      settingsPage = null;
+      settingsPane = null;
     }
 
     function syncSettingsNav() {
-      const nav = doc.querySelector('.sand-settings-layout .sand-settings-nav');
+      const layout = doc.querySelector('.sand-settings-layout');
+      const nav = layout?.querySelector('.sand-settings-nav');
+      const panel = layout?.querySelector('.sand-settings-panel');
       if (!nav) {
+        settingsPage?.closest?.('.sand-settings-panel')?.classList?.remove(PAGE_OPEN_CLASS);
+        settingsPage?.remove?.();
         settingsNavBtn = null;
+        settingsPage = null;
         settingsPane = null;
         settingsOpen = false;
         swappedNav = null;
@@ -1030,11 +1251,18 @@
       if (!settingsNavBtn || !settingsNavBtn.isConnected) {
         settingsNavBtn = buildProactiveSettingsNavBtn(nav);
         nav.append(settingsNavBtn);
-        for (const item of nav.querySelectorAll(':scope > .sand-settings-nav__item')) {
-          if (item !== settingsNavBtn && !item.dataset.rokbotProactiveWatched) {
-            item.dataset.rokbotProactiveWatched = '1';
-            item.addEventListener('click', () => closeProactiveSettingsPage());
-          }
+      } else {
+        const label = settingsNavBtn.querySelector?.('span');
+        const nextLabel = t(isZh(), '主动互动', 'Proactive');
+        if (label && label.textContent !== nextLabel) label.textContent = nextLabel;
+      }
+      if (settingsOpen) {
+        if (panel && (!settingsPage || !settingsPage.isConnected)) {
+          mountProactiveSettingsPage(panel);
+        }
+        if (swappedNav?.el?.isConnected && (swappedNav.el.getAttribute?.('aria-current') === 'page' || swappedNav.el.getAttribute?.('data-active') === 'true')) {
+          swappedNav.el.removeAttribute?.('aria-current');
+          swappedNav.el.removeAttribute?.('data-active');
         }
       }
     }
@@ -1073,14 +1301,54 @@
     }
 
     function openDrawer(agentId) {
-      if (agentId) forcedOpenAgentId = agentId;
+      const targetId = String(agentId || activeAgentId() || '').trim();
+      if (!targetId) return;
+      forcedOpenAgentId = targetId;
       popoverOpen = true;
+      renderCapsuleAndPopover();
+      const snap = snapshotMap.get(targetId) ?? null;
+      const summary = snap?.activeProgress ?? overviewMap.get(targetId)?.activeProgress ?? null;
+      showPopover(targetId, snap, summary);
       void refresh();
     }
 
     function closeDrawer() {
       hidePopover();
     }
+
+    function onAgentChange() {
+      forcedOpenAgentId = '';
+      hidePopover({ syncCapsule: false });
+      syncDom();
+      void refresh();
+    }
+
+    const onSettingsNavClick = (ev) => {
+      if (!settingsOpen) return;
+      const target = ev?.target;
+      if (!target || typeof target.closest !== 'function') return;
+      const item = target.closest('.sand-settings-nav__item');
+      if (item && item !== settingsNavBtn && !item.closest(`[${NAV_ATTR}]`)) {
+        closeProactiveSettingsPage();
+        return;
+      }
+      const row = target.closest('.rokbot-settings-nav-list__row');
+      if (row) {
+        if (row.getAttribute('data-rokbot-settings-row') !== 'proactive-interaction') {
+          closeProactiveSettingsPage();
+        }
+        return;
+      }
+      const groupBtn = target.closest('.rokbot-settings-nav-list__group');
+      if (groupBtn) {
+        const section = groupBtn.closest('.rokbot-settings-nav-list__section');
+        const ownRow = section?.querySelector?.('[data-rokbot-settings-row="proactive-interaction"]');
+        const firstRow = section?.querySelector?.('.rokbot-settings-nav-list__row');
+        if (!ownRow || (firstRow && firstRow !== ownRow)) {
+          closeProactiveSettingsPage();
+        }
+      }
+    };
 
     const onKeyDown = (ev) => {
       if (ev.key === 'Escape' && popoverOpen) hidePopover();
@@ -1097,6 +1365,7 @@
     win?.addEventListener?.('keydown', onKeyDown);
     win?.addEventListener?.('resize', onResize);
     doc?.addEventListener?.('pointerdown', onPointerDown, true);
+    doc?.addEventListener?.('click', onSettingsNavClick, true);
 
     let unsubProgress = null;
     if (typeof onTaskProgress === 'function') {
@@ -1130,6 +1399,7 @@
     return {
       openDrawer,
       closeDrawer,
+      onAgentChange,
       refresh,
       setLocale(next) {
         currentLocale = next || currentLocale;
@@ -1147,6 +1417,8 @@
         win?.removeEventListener?.('keydown', onKeyDown);
         win?.removeEventListener?.('resize', onResize);
         doc?.removeEventListener?.('pointerdown', onPointerDown, true);
+        doc?.removeEventListener?.('click', onSettingsNavClick, true);
+        closeProactiveSettingsPage();
         capsuleEl?.remove?.();
         popoverEl?.remove?.();
       },
@@ -1158,6 +1430,7 @@
     formatDuration,
     archetypeMeta,
     statusLabel,
+    hasActiveWork,
     formatProgressChip,
     installTasksProactive,
   };

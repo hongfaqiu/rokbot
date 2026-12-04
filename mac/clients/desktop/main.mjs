@@ -168,7 +168,7 @@ async function showConnection() {
   if (!app.isReady()) return;
   if (connectWindow && !connectWindow.isDestroyed()) { connectWindow.show(); connectWindow.focus(); return; }
   nativeTheme.themeSource = ['dark', 'light', 'system'].includes(clientSettings.theme) ? clientSettings.theme : 'system';
-  const resolveConnectBg = () => (nativeTheme.shouldUseDarkColors ? '#111113' : '#ffffff');
+  const resolveConnectBg = () => (nativeTheme.shouldUseDarkColors ? '#161616' : '#ffffff');
   const connectBg = resolveConnectBg();
   const desktopIcon = windowIcon(clientRoot);
   const workHeight = screen.getPrimaryDisplay?.().workAreaSize?.height ?? 800;
@@ -212,14 +212,27 @@ const migration = createMigration({ getConfig: () => config, request: (...args) 
 async function showMigration() {
   if (!app.isReady() || !config) return;
   if (migrateWindow && !migrateWindow.isDestroyed()) { migrateWindow.show(); migrateWindow.focus(); return; }
-  const background = nativeTheme.shouldUseDarkColors ? '#1c1c1e' : '#ffffff';
+  const resolveMigrateBg = () => (nativeTheme.shouldUseDarkColors ? '#161616' : '#ffffff');
+  const background = resolveMigrateBg();
   const desktopIcon = windowIcon(clientRoot);
   migrateWindow = new BrowserWindow({ width: 940, height: 780, minWidth: 560, minHeight: 520, title: localText('从 Grok Bot 迁移', 'Migrate from Grok Bot'),
     backgroundColor: background, ...(desktopIcon ? { icon: desktopIcon } : {}), ...windowChrome(background),
     webPreferences: { preload: path.join(clientRoot, 'migrate-preload.cjs'), sandbox: true, nodeIntegration: false, contextIsolation: true } });
+  const onMigrateTheme = () => {
+    if (!migrateWindow || migrateWindow.isDestroyed()) return;
+    const nextBg = resolveMigrateBg();
+    migrateWindow.setBackgroundColor(nextBg);
+    if (isWindows) {
+      migrateWindow.setTitleBarOverlay(windowChrome(nextBg, 'win32').titleBarOverlay);
+    }
+  };
+  nativeTheme.on('updated', onMigrateTheme);
   migrateWindow.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
   migrateWindow.webContents.on('will-navigate', event => event.preventDefault());
-  migrateWindow.on('closed', () => { migrateWindow = null; });
+  migrateWindow.on('closed', () => {
+    nativeTheme.removeListener('updated', onMigrateTheme);
+    migrateWindow = null;
+  });
   await migrateWindow.loadFile(path.join(clientRoot, 'migrate.html'));
 }
 for (const [name, handler] of Object.entries({
