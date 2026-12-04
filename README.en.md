@@ -207,6 +207,7 @@ Open a group for the details and screenshots.
 <table>
   <tr>
     <td align="center"><img src="docs/images/readme/android-migrate.webp" width="200" alt="Android client Migrate from Grok Bot page" /><br /><sub>Migrate from Grok Bot</sub></td>
+    <td align="center"><img src="docs/images/readme/android-scenario-models.webp" width="200" alt="Android client seven scenario model routes" /><br /><sub>7 scenario routes</sub></td>
     <td align="center"><img src="site/img/admin-network-external.webp" width="380" alt="Admin console Remote access showing an external native Tailcat node" /><br /><sub>Remote access (external Tailcat)</sub></td>
   </tr>
 </table>
@@ -256,7 +257,12 @@ Open a group for the details and screenshots.
 <table>
   <tr>
     <td align="center"><img src="docs/images/windows-installer/wizard-phases.png" width="300" alt="Redesigned Windows setup wizard showing phase progress" /><br /><sub>Windows setup wizard</sub></td>
+    <td align="center"><img src="docs/images/readme/desktop-sidebar-groups.webp" width="340" alt="Desktop 1.7.0 conversation list grouped by status" /><br /><sub>Desktop 1.7.0 grouped sidebar</sub></td>
     <td align="center"><img src="docs/images/readme/web-settings-main.webp" width="300" alt="Web 1.7.0 General settings, account/connection switcher and Bot avatars" /><br /><sub>Web 1.7.0 settings &amp; account switcher</sub></td>
+  </tr>
+  <tr>
+    <td align="center"><img src="docs/images/readme/android-chat-home.webp" width="180" alt="Android 1.27.0-rokbot.7 chat home screen" /><br /><sub>Android 1.27 chat home</sub></td>
+    <td align="center"><img src="docs/images/readme/desktop-bot-details.webp" width="340" alt="Desktop 1.7.0 Bot details with task progress and proactive entries" /><br /><sub>Desktop 1.7.0 Bot details</sub></td>
     <td align="center"><img src="docs/images/readme/web-login-mobile.webp" width="140" alt="Web mobile login matching the Android layout" /><br /><sub>Web mobile parity with Android</sub></td>
   </tr>
 </table>
@@ -274,8 +280,10 @@ Open a group for the details and screenshots.
 
 <table>
   <tr>
-    <td align="center"><img src="docs/images/readme/android-suggestions.webp" width="200" alt="Android client input suggestions above the composer" /><br /><sub>Input suggestions</sub></td>
-    <td align="center"><img src="site/img/android-image-generation.webp" width="200" alt="Android client chatting with a design Bot that generates images" /><br /><sub>Image generation</sub></td>
+    <td align="center"><img src="docs/images/readme/android-suggestions.webp" width="190" alt="Android client input suggestions above the composer" /><br /><sub>Android input suggestions</sub></td>
+    <td align="center"><img src="docs/images/readme/android-suggestions-settings.webp" width="190" alt="Android client input suggestions settings" /><br /><sub>Suggestion settings</sub></td>
+    <td align="center"><img src="docs/images/readme/desktop-suggestions.webp" width="340" alt="Desktop 1.7.0 input suggestions above the composer" /><br /><sub>Desktop suggestions</sub></td>
+    <td align="center"><img src="site/img/android-image-generation.webp" width="190" alt="Android client chatting with a design Bot that generates images" /><br /><sub>Image generation</sub></td>
   </tr>
 </table>
 
@@ -330,6 +338,13 @@ Open a group for the details and screenshots.
 - **Private by default, public on demand:** a new canvas is visible only to you; sharing creates a public link you can copy or regenerate, and unsharing kills the link at once.
 - **Canvas list in Bot details:** see, open and manage every canvas a Bot has created from its details page.
 
+<table>
+  <tr>
+    <td align="center"><img src="docs/images/readme/desktop-canvas-view.webp" width="380" alt="Desktop 1.7.0 live interactive canvas rendered in-app (demo data)" /><br /><sub>Live canvas view (demo data)</sub></td>
+    <td align="center"><img src="docs/images/readme/desktop-canvas-card.webp" width="380" alt="Desktop 1.7.0 inline canvas preview card in chat" /><br /><sub>Inline canvas card</sub></td>
+  </tr>
+</table>
+
 </details>
 
 <details>
@@ -373,8 +388,14 @@ Open a group for the details and screenshots.
 
 <table>
   <tr>
-    <td align="center"><img src="docs/images/readme/android-chat-list.webp" width="200" alt="Android client chat list grouped into In progress and Read" /><br /><sub>Chat list grouped by status</sub></td>
-    <td align="center"><img src="docs/images/readme/android-create-group.webp" width="200" alt="Android client Create group chat with the To: recipient bar" /><br /><sub>Create a group chat</sub></td>
+    <td align="center"><img src="docs/images/readme/android-chat-list.webp" width="190" alt="Android client chat list grouped into Needs attention, In progress, Unread, and Read" /><br /><sub>Chat list grouped by status</sub></td>
+    <td align="center"><img src="docs/images/readme/android-create-group.webp" width="190" alt="Android client Create group chat with recipient picker" /><br /><sub>Android create group</sub></td>
+    <td align="center"><img src="docs/images/readme/android-group-chat.webp" width="190" alt="Android client multi-Bot group chat" /><br /><sub>Android group chat</sub></td>
+  </tr>
+  <tr>
+    <td align="center"><img src="docs/images/readme/desktop-create-group.webp" width="260" alt="Desktop 1.7.0 New group dialog" /><br /><sub>Desktop new group</sub></td>
+    <td align="center"><img src="docs/images/readme/desktop-group-chat.webp" width="260" alt="Desktop 1.7.0 multi-Bot group chat" /><br /><sub>Desktop group chat</sub></td>
+    <td align="center"><img src="docs/images/readme/desktop-group-members.webp" width="260" alt="Desktop 1.7.0 group details and member settings" /><br /><sub>Group details &amp; members</sub></td>
   </tr>
 </table>
 
@@ -390,8 +411,10 @@ Open a group for the details and screenshots.
 
 <table>
   <tr>
-    <td align="center"><img src="docs/images/readme/android-settings.webp" width="200" alt="Android client Settings with RokBot top-level entries" /><br /><sub>Settings with RokBot entries</sub></td>
-    <td align="center"><img src="site/img/android-models.webp" width="200" alt="Android client model settings page" /><br /><sub>Model settings</sub></td>
+    <td align="center"><img src="docs/images/readme/android-settings.webp" width="190" alt="Android client Settings with RokBot top-level entries" /><br /><sub>Settings with RokBot entries</sub></td>
+    <td align="center"><img src="site/img/android-models.webp" width="190" alt="Android client model settings page" /><br /><sub>Model settings</sub></td>
+    <td align="center"><img src="docs/images/readme/android-avatar-style.webp" width="190" alt="Android client animated Bot icon style picker" /><br /><sub>Bot icon styles</sub></td>
+    <td align="center"><img src="docs/images/readme/android-connection.webp" width="190" alt="Android client Connection and diagnostics with Host URL and Device ID masked" /><br /><sub>Connection &amp; diagnostics</sub></td>
   </tr>
 </table>
 
