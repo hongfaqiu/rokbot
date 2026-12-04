@@ -449,6 +449,18 @@ test('workspace.css exempts task capsule and popover from Electron drag region a
   assert.doesNotMatch(css, /\.sand-grok-bot-mark\b/);
 });
 
+test('workspace.css and settings-nav.cjs align Model Config and Usage Dashboard with Sand 1.7.0', () => {
+  const css = fs.readFileSync(path.join(ROOT, 'mac/clients/desktop/workspace.css'), 'utf8');
+  const nav = fs.readFileSync(path.join(ROOT, 'mac/clients/desktop/settings-nav.cjs'), 'utf8');
+
+  assert.match(css, /\[data-rokbot-section="model"\]\s*>\s*section\s*>\s*div:has\(>\s*\.rok-model-view\)/);
+  assert.match(css, /\[data-rokbot-section="usage"\]\s*>\s*section\s*>\s*div:has\(>\s*\.rok-usage-host\)/);
+  assert.match(css, /\.rok-model-view select\s*\{[^}]*appearance:\s*none/s);
+  assert.match(css, /\[data-rokbot-virtual-solo="1"\]\[data-rokbot-section="usage"\]/);
+  assert.match(css, /\[data-rokbot-section="usage"\] \.rok-usage-host/);
+  assert.match(nav, /data-rokbot-virtual-solo/);
+});
+
 test('host admin pages.css and usage-dashboard.css use valid Sand tokens for cards and dark primary buttons', () => {
   const pagesCss = fs.readFileSync(path.join(ROOT, 'host/server/public/pages.css'), 'utf8');
   assert.doesNotMatch(pagesCss, /--surface-card|--sand-surface-primary|--sand-surface-secondary|--border-subtle/);

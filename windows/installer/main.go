@@ -405,6 +405,14 @@ func installToGuided(self, directory, version string, shell shellIntegration, op
 		fmt.Sprintf("Install %s %s to:\n%s\n\nExisting pairing and settings are kept.", appName, version, directory)), mbIconInfo) {
 		return false, nil
 	}
+	reportProgress := func(pct int, msg string) {
+		if onProgress != nil {
+			onProgress(pct, msg)
+		}
+	}
+	if inUse(directory) {
+		reportProgress(2, text("正在关闭运行中的 RokBot…", "Closing running RokBot…"))
+	}
 	if proceed, err := waitUntilClosed(directory); !proceed {
 		return false, err
 	}
@@ -413,7 +421,7 @@ func installToGuided(self, directory, version string, shell shellIntegration, op
 		window = showProgress(text("正在安装 RokBot…", "Installing RokBot…"))
 		defer window.close()
 	}
-	reportProgress := func(pct int, msg string) {
+	reportProgress = func(pct int, msg string) {
 		if onProgress != nil {
 			onProgress(pct, msg)
 		} else if window != nil {

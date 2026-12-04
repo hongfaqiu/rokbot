@@ -635,6 +635,9 @@
       for (const el of panel.querySelectorAll?.('[data-rokbot-section-hidden]') ?? []) {
         el.removeAttribute('data-rokbot-section-hidden');
       }
+      for (const el of panel.querySelectorAll?.('[data-rokbot-virtual-solo]') ?? []) {
+        el.removeAttribute('data-rokbot-virtual-solo');
+      }
     }
 
     function panelTitleEl(panel) {
@@ -703,8 +706,16 @@
         const sec = classifyGeneralSection(el);
         if (sec === activeVirtualGroup) {
           if (el.hasAttribute?.('data-rokbot-section-hidden')) el.removeAttribute('data-rokbot-section-hidden');
-        } else if (el.getAttribute?.('data-rokbot-section-hidden') !== '1') {
-          el.setAttribute('data-rokbot-section-hidden', '1');
+          if (activeVirtualGroup !== 'general') {
+            if (el.getAttribute?.('data-rokbot-virtual-solo') !== '1') el.setAttribute('data-rokbot-virtual-solo', '1');
+          } else if (el.hasAttribute?.('data-rokbot-virtual-solo')) {
+            el.removeAttribute('data-rokbot-virtual-solo');
+          }
+        } else {
+          if (el.getAttribute?.('data-rokbot-section-hidden') !== '1') {
+            el.setAttribute('data-rokbot-section-hidden', '1');
+          }
+          if (el.hasAttribute?.('data-rokbot-virtual-solo')) el.removeAttribute('data-rokbot-virtual-solo');
         }
       }
     }
