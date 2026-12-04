@@ -355,13 +355,20 @@ export function createModelSession({ baseUrl, apiKey, model, onRequestId, apiFor
         let notified = false;
         let recordedUsage, reportedModel = model, reportedId, selectedEffort, reportedCandidate;
         let usageWrite, usagePending = false;
-        // The open attempt: its start (for durationMs) until its usage is taken with a status.
-        let attemptStartedAt;
+        // The open attempt: its start (for durationMs), first token (ttftMs), and stream end (generationMs).
+        let attemptStartedAt, firstTokenAt, streamFinishedAt, tokenChunkCount = 0;
         const attemptUsages = [];
         const snapshotUsage = (status, error) => {
           if (attemptStartedAt === undefined) return;
-          const durationMs = Date.now() - attemptStartedAt;
+          const endAt = status === 'ok' && streamFinishedAt !== undefined ? streamFinishedAt : Date.now();
+          const durationMs = Math.max(0, endAt - attemptStartedAt);
+          const ttftMs = firstTokenAt !== undefined ? Math.max(0, firstTokenAt - attemptStartedAt) : undefined;
+          const rawGenMs = firstTokenAt !== undefined ? Math.max(0, endAt - firstTokenAt) : undefined;
+          const generationMs = status === 'ok' && tokenChunkCount >= 2 && rawGenMs >= 5 ? rawGenMs : undefined;
           attemptStartedAt = undefined;
+          firstTokenAt = undefined;
+          streamFinishedAt = undefined;
+          tokenChunkCount = 0;
           // A finished attempt without usage (a provider that reports none) is not a request to count.
           if (!recordedUsage && status === 'ok') return;
           attemptUsages.push({
@@ -371,7 +378,10 @@ export function createModelSession({ baseUrl, apiKey, model, onRequestId, apiFor
             effort: selectedEffort,
             profileId: reportedCandidate?.profileId,
             providerId: reportedCandidate?.providerId,
-            durationMs, status,
+            durationMs,
+            ...(ttftMs !== undefined ? { ttftMs } : {}),
+            ...(generationMs !== undefined ? { generationMs } : {}),
+            status,
             ...(status === 'error' ? { error: usageErrorCode(error) } : {}),
           });
           recordedUsage = undefined;
@@ -507,6 +517,9 @@ export function createModelSession({ baseUrl, apiKey, model, onRequestId, apiFor
             }
             selectedEffort = resolvedEffort;
             reportedCandidate = candidate;
+            firstTokenAt = undefined;
+            streamFinishedAt = undefined;
+            tokenChunkCount = 0;
             attemptStartedAt = Date.now();
             try {
               const iterator = format.turn({ fetchImpl, endpoint: format.endpoint(candidate.baseUrl), apiKey: candidate.apiKey,
@@ -517,11 +530,12 @@ export function createModelSession({ baseUrl, apiKey, model, onRequestId, apiFor
                 state: adaptations.get(adaptationKey), notifyRequest,
                 providerId: candidate.providerId,
                 onModel: value => { reportedModel = value; }, onId: value => { reportedId = value; },
-                onUsage: value => { recordedUsage = value; } });
+                onUsage: value => { recordedUsage = value; },
+                onToken: () => { if (firstTokenAt === undefined) firstTokenAt = Date.now(); tokenChunkCount += 1; } });
               activeIterator = iterator;
               while (true) {
                 const next = await iterator.next();
-                if (next.done) { turn = next.value; break; }
+                if (next.done) { streamFinishedAt = Date.now(); turn = next.value; break; }
                 // Reasoning, its signature and redacted reasoning are hidden. A fallback is still safe
                 // until text or a tool call escapes.
                 if (!HIDDEN_PARTS.has(next.value?.type)) emittedVisibleOutput = true;

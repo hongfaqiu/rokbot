@@ -168,9 +168,9 @@
       "source": null,
       "newFile": true,
       "recipe": "018.gbp.gz",
-      "sha256": "333e2b05949a73c0b261a01eb88cfa83b9eb4c899aa771b4ec60548bd2816f83",
-      "targetBytes": 113171,
-      "addedBytes": 113171
+      "sha256": "131b92fdb334f60fede194c26bf02c604d07bb8298abfe945d2e045fbe0b1f08",
+      "targetBytes": 113538,
+      "addedBytes": 113538
     },
     {
       "path": "dist/renderer/assets/rok-usage-format.js",
