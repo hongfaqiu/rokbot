@@ -491,6 +491,7 @@ function profileStrings() {
     notify: '通知',
     notifyCaption: 'Bot完成任务或等你处理时通知你',
     activeCount: n => `${n}已开启`,
+    tasksCount: n => (n > 0 ? `${n} 进行中` : ''),
     idle: '空闲',
     viewTasks: '查看任务进度',
     proactiveMode: '主动模式',
@@ -523,6 +524,7 @@ function profileStrings() {
     notify: 'Notifications',
     notifyCaption: 'Notify when this Bot finishes a task or needs your input',
     activeCount: n => `${n} active`,
+    tasksCount: n => (n > 0 ? `${n} active` : ''),
     idle: 'Idle',
     viewTasks: 'View task progress',
     proactiveMode: 'Mode',
@@ -587,10 +589,53 @@ function getAgentProfileEntry(agentId) {
       const saved = localStorage.getItem(`rokbot.notify.${agentId}`);
       if (saved === 'false') notify = false;
     } catch {}
-    entry = { notify, activeRoutines: null, proactiveAll: null, proactiveBot: null, loadedFor: '', loading: false };
+    entry = { notify, activeRoutines: null, openTasks: null, proactiveAll: null, proactiveBot: null, loadedFor: '', loading: false };
     phone.profileState.set(agentId, entry);
   }
   return entry;
+}
+
+function countCurrentTasksSnapshot(snap) {
+  if (!snap || typeof snap !== 'object') return 0;
+  const tasks = Array.isArray(snap.tasks) ? snap.tasks : [];
+  const workers = Array.isArray(snap.workers) ? snap.workers : [];
+  const isRunning = snap.isRunning === true;
+  const filterFn = globalThis.RokBotTasksProactive?.filterCurrentTasks;
+  if (typeof filterFn === 'function') {
+    return filterFn(tasks, { isRunning, workers }).length;
+  }
+  const nowMs = Date.now();
+  const hasWorker = workers.some(w => w && w.status === 'running');
+  return tasks.filter(t => {
+    if (!t || t.status === 'done' || t.status === 'canceled') return false;
+    const stamp = Number(t.updatedAtMs || t.createdAtMs || 0);
+    if (stamp > 0) {
+      const age = nowMs - stamp;
+      if (age > 24 * 60 * 60 * 1000) return false;
+      if (t.status === 'in_progress' && !isRunning && !hasWorker && age > 6 * 60 * 60 * 1000) return false;
+    }
+    return true;
+  }).length;
+}
+
+function ensurePhoneLiveSubscriptions() {
+  if (phone.profileLiveSubscribed) return;
+  const lb = globalThis.window?.localBot;
+  if (!lb) return;
+  if (typeof lb.onTaskProgress !== 'function' && typeof lb.onAutomations !== 'function') return;
+  phone.profileLiveSubscribed = true;
+  lb.onTaskProgress?.(payload => {
+    if (!payload?.agentId) return;
+    const entry = getAgentProfileEntry(payload.agentId);
+    if (payload.snapshot) entry.openTasks = countCurrentTasksSnapshot(payload.snapshot);
+    if (phone.infoOpen && (phone.agent || currentAgentId()) === payload.agentId) renderBotProfile();
+  });
+  lb.onAutomations?.(payload => {
+    if (!payload?.agentId || !Array.isArray(payload.automations)) return;
+    const entry = getAgentProfileEntry(payload.agentId);
+    entry.activeRoutines = countActiveRoutines(payload.automations);
+    if (phone.infoOpen && (phone.agent || currentAgentId()) === payload.agentId) renderBotProfile();
+  });
 }
 
 function countDomWorkflows(pane) {
@@ -608,14 +653,16 @@ export function countActiveRoutines(list) {
 function refreshBotProfileData(agentId) {
   const api = globalThis.__rokbotProfile;
   if (!agentId || !api) return;
+  ensurePhoneLiveSubscriptions();
   const entry = getAgentProfileEntry(agentId);
   if (entry.loading || entry.loadedFor === agentId) return;
   entry.loading = true;
   Promise.all([
     api.getAgent?.(agentId).catch(() => null),
     api.getAutomations?.(agentId).catch(() => null),
+    globalThis.window?.localBot?.tasksGet?.(agentId).catch(() => null),
     globalThis.window?.localBot?.proactiveSettingsGet?.().catch(() => null),
-  ]).then(([agentRes, wfRes, proactiveRes]) => {
+  ]).then(([agentRes, wfRes, taskRes, proactiveRes]) => {
     const agentObj = agentRes?.agent ?? agentRes;
     if (typeof agentObj?.notifyOnUpdatesEnabled === 'boolean') {
       entry.notify = agentObj.notifyOnUpdatesEnabled;
@@ -623,6 +670,7 @@ function refreshBotProfileData(agentId) {
     const list = Array.isArray(wfRes?.automations) ? wfRes.automations
       : Array.isArray(wfRes) ? wfRes : null;
     if (list) entry.activeRoutines = countActiveRoutines(list);
+    if (taskRes?.snapshot) entry.openTasks = countCurrentTasksSnapshot(taskRes.snapshot);
     if (proactiveRes?.settings) entry.proactiveAll = proactiveRes.settings;
     if (Array.isArray(proactiveRes?.bots)) {
       entry.proactiveBot = proactiveRes.bots.find(b => b?.agentId === agentId) ?? null;
@@ -802,7 +850,10 @@ function ensureBotProfile(inner) {
           <span class="rokbot-bot-profile__row-icon">${CLOCK_ICON}</span>
           <span data-profile-label="tasks"></span>
         </span>
-        <span class="rokbot-bot-profile__row-right">${CHEVRON_ICON}</span>
+        <span class="rokbot-bot-profile__row-right">
+          <span class="rokbot-bot-profile__row-meta" data-profile-meta="tasks"></span>
+          ${CHEVRON_ICON}
+        </span>
       </button>
       <label class="rokbot-bot-profile__row">
         <span class="rokbot-bot-profile__row-left">
@@ -1112,6 +1163,10 @@ function renderBotProfile() {
   setAttr(root.querySelector('[data-profile-toggle="notify"]'), 'aria-checked', String(entry ? entry.notify !== false : true));
 
   setText(root.querySelector('[data-profile-label="tasks"]'), s.viewTasks);
+  setText(
+    root.querySelector('[data-profile-meta="tasks"]'),
+    typeof entry?.openTasks === 'number' ? s.tasksCount(entry.openTasks) : '',
+  );
   setText(root.querySelector('[data-profile-label="proactiveMode"]'), s.proactiveMode);
   setText(root.querySelector('[data-profile-label="proactiveStyle"]'), s.proactiveStyle);
   setText(root.querySelector('[data-profile-label="proactiveQuiet"]'), s.proactiveQuiet);

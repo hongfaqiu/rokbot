@@ -73,4 +73,9 @@ contextBridge.exposeInMainWorld('localBot', {
     ipcRenderer.on('rokbot-local:task-progress', listener);
     return () => ipcRenderer.removeListener('rokbot-local:task-progress', listener);
   },
+  onAutomations: callback => {
+    const listener = (_event, payload) => callback(payload);
+    ipcRenderer.on('rokbot-local:automations', listener);
+    return () => ipcRenderer.removeListener('rokbot-local:automations', listener);
+  },
 });

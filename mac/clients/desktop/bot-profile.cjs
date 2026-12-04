@@ -200,10 +200,34 @@
     saveProactiveSettings,
     triggerProactive,
     openTaskDrawer,
+    onTaskProgress,
+    onAutomations,
   } = {}) {
     if (!doc || !win) return { open() { return false; }, close() {}, setLocale() {}, get isOpen() { return false; }, get botId() { return ''; }, destroy() {} };
 
     let locale = initialLocale;
+    const countCurrentTasks = snap => {
+      if (!snap || typeof snap !== 'object') return 0;
+      const tasks = Array.isArray(snap.tasks) ? snap.tasks : [];
+      const workers = Array.isArray(snap.workers) ? snap.workers : [];
+      const isRunning = snap.isRunning === true;
+      const filterFn = globalThis.RokBotTasksProactive?.filterCurrentTasks;
+      if (typeof filterFn === 'function') {
+        return filterFn(tasks, { isRunning, workers }).length;
+      }
+      const nowMs = Date.now();
+      const hasWorker = workers.some(w => w && w.status === 'running');
+      return tasks.filter(t => {
+        if (!t || t.status === 'done' || t.status === 'canceled') return false;
+        const stamp = Number(t.updatedAtMs || t.createdAtMs || 0);
+        if (stamp > 0) {
+          const age = nowMs - stamp;
+          if (age > 24 * 60 * 60 * 1000) return false;
+          if (t.status === 'in_progress' && !isRunning && !hasWorker && age > 6 * 60 * 60 * 1000) return false;
+        }
+        return true;
+      }).length;
+    };
     const usageOf = () => (usage || globalThis.RokBotBotProfileDeps?.usage)?.() ?? Promise.resolve(null);
     const modelOf = () => (modelConfig || globalThis.RokBotBotProfileDeps?.modelConfig)?.() ?? Promise.resolve(null);
     const agentOf = id => {
@@ -384,8 +408,7 @@
         state.defaultModel = defaultModelName(cfg);
       }
       if (taskRes.status === 'fulfilled' && taskRes.value?.snapshot) {
-        const snap = taskRes.value.snapshot;
-        state.openTasks = (snap.tasks ?? []).filter(t => t.status !== 'done' && t.status !== 'canceled').length;
+        state.openTasks = countCurrentTasks(taskRes.value.snapshot);
       }
       if (proactiveRes.status === 'fulfilled' && proactiveRes.value) {
         state.proactiveAll = proactiveRes.value.settings ?? null;
@@ -940,6 +963,25 @@
     };
     win.addEventListener?.('rokbot-local:model-config-updated', onModelUpdated);
 
+    const taskSub = typeof onTaskProgress === 'function'
+      ? onTaskProgress(payload => {
+        if (!state || !payload?.agentId || payload.agentId !== state.botId) return;
+        if (payload.snapshot) state.openTasks = countCurrentTasks(payload.snapshot);
+        render();
+      })
+      : null;
+
+    const autoSub = typeof onAutomations === 'function'
+      ? onAutomations(payload => {
+        if (!state || !payload?.agentId || payload.agentId !== state.botId) return;
+        const list = Array.isArray(payload.automations) ? payload.automations : null;
+        if (list) {
+          state.routines = list.filter(item => item && item.isEnabled !== false && item.enabled !== false && item.paused !== true).length;
+          render();
+        }
+      })
+      : null;
+
     // Keep state in sync if React closes `.sand-info-pane` externally or switches Bots.
     if (typeof win.MutationObserver === 'function' || typeof globalThis.MutationObserver === 'function') {
       const MO = win.MutationObserver || globalThis.MutationObserver;
@@ -982,6 +1024,8 @@
         doc.removeEventListener('click', onHeaderClick, true);
         win.removeEventListener('keydown', onKeyDown);
         win.removeEventListener?.('rokbot-local:model-config-updated', onModelUpdated);
+        try { taskSub?.(); } catch {}
+        try { autoSub?.(); } catch {}
         unmount();
       },
     };

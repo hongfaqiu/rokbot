@@ -47,6 +47,7 @@ import {
 } from './model-change.mjs';
 import { installAutoCompaction } from './auto-compaction.mjs';
 import { createTaskProgressHub } from './task-progress.mjs';
+import { publishAutomationsForSession } from './local-state-tools.mjs';
 import { createProactiveEngine } from './proactive-engine.mjs';
 import { isSummarizingAgent } from './host-summarize.mjs';
 import { Models } from '../server/models.mjs';
@@ -2003,7 +2004,7 @@ export function installLocalHarnessBridge(library, { extensions, emitGatewayEven
                 ...(detail ? { detail } : {}),
               });
               session.automations?.recordRunDefinition?.(automation.id, finishedAt);
-              try { this.automationRuntime?.emitAutomations?.(session); } catch {}
+              publishAutomationsForSession(this, session);
             }
           };
           if (this.runLifecycle?.enqueueExclusiveRun) {
@@ -2060,7 +2061,7 @@ export function installLocalHarnessBridge(library, { extensions, emitGatewayEven
                 ...(detail ? { detail } : {}),
               });
               session.automations?.recordRunDefinition?.(automation.id, finishedAt);
-              try { this.automationRuntime?.emitAutomations?.(session); } catch {}
+              publishAutomationsForSession(this, session);
             }
           };
           if (this.runLifecycle?.enqueueExclusiveRun) {

@@ -3,8 +3,14 @@ import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
-import { createTaskProgressHub, computeActiveProgress } from '../runtime/task-progress.mjs';
-import { createLocalTrackedTasksPort } from '../runtime/local-state-tools.mjs';
+import {
+  createTaskProgressHub,
+  computeActiveProgress,
+  selectCurrentTasks,
+  STALE_IN_PROGRESS_MS,
+  STALE_OPEN_MS,
+} from '../runtime/task-progress.mjs';
+import { createLocalTrackedTasksPort, publishAutomationsForSession } from '../runtime/local-state-tools.mjs';
 import { createListArrangement } from '../runtime/list-arrangement.mjs';
 import { scopeEventFrame } from '../server/event-frame-filter.mjs';
 
@@ -113,4 +119,60 @@ test('list-arrangement attaches activeProgress and event-frame-filter isolates t
   const deniedFrame = scopeEventFrame({ channel: 'task-progress', payload: { agentId: 'bot-b', activeProgress: { done: 1 } } }, { canAccess, isPrimary: false });
   assert.ok(allowedFrame);
   assert.equal(deniedFrame, null);
+});
+
+test('selectCurrentTasks and computeActiveProgress exclude done, canceled, and stale tasks, and pick newest first', async (t) => {
+  const now = 1_800_000_000_000;
+  const tasks = [
+    { key: 'T-1', title: 'Old Done', status: 'done', updatedAtMs: now - STALE_OPEN_MS - 1000 },
+    { key: 'T-2', title: 'Recent Done', status: 'done', updatedAtMs: now - 60_000 },
+    { key: 'T-3', title: 'Canceled', status: 'canceled', updatedAtMs: now - 30_000 },
+    { key: 'T-4', title: 'Stale Idle InProgress', status: 'in_progress', updatedAtMs: now - STALE_IN_PROGRESS_MS - 1000 },
+    { key: 'T-5', title: 'Stale Old Review', status: 'for_review', updatedAtMs: now - STALE_OPEN_MS - 1000 },
+    { key: 'T-6', title: 'Active Earlier', status: 'in_progress', updatedAtMs: now - 120_000 },
+    { key: 'T-7', title: 'Active Latest', status: 'in_progress', updatedAtMs: now - 10_000 },
+  ];
+  const current = selectCurrentTasks(tasks, { nowMs: now, isRunning: false, workers: [] });
+  assert.deepEqual(current.map((x) => x.key), ['T-7', 'T-6']);
+
+  // While a live run is active, recently paused in_progress (>6h but <=24h) still remains visible
+  const whileRunning = selectCurrentTasks(tasks, { nowMs: now, isRunning: true, workers: [] });
+  assert.deepEqual(whileRunning.map((x) => x.key), ['T-7', 'T-6', 'T-4']);
+
+  const ap = computeActiveProgress({ tasks, workers: [], isRunning: false, nowMs: now });
+  assert.equal(ap.done, 1);
+  assert.equal(ap.total, 3);
+  assert.match(ap.summary, /1\/3 · Active Latest/);
+
+  // Snapshot returns only current open tasks (never historical done/stale)
+  const dir = await mkdtemp(join(tmpdir(), 'rokbot-tp-cur-'));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  let tick = now;
+  const hub = createTaskProgressHub({ tm: {}, resolveAgentDir: () => dir, now: () => tick });
+  t.after(() => hub.dispose());
+  const port = createLocalTrackedTasksPort({ library: {}, agentDir: dir, onChange: () => hub.notifyTasksChanged('b1') });
+  const createTool = port.tools.find((x) => x.name === 'CreateTrackedTasks');
+  await createTool.execute({}, null, (async function* () {
+    yield JSON.stringify({ tasks: [{ title: 'Done Step', status: 'done' }, { title: 'Live Step', status: 'in_progress' }] });
+  })());
+  tick = Date.now() + 1000;
+  const snap = hub.getSnapshot('b1');
+  assert.deepEqual(snap.tasks.map((x) => x.title), ['Live Step']);
+  assert.equal(snap.archivedCount, 1);
+});
+
+test('publishAutomationsForSession broadcasts even when session is not Host activeSession', () => {
+  const published = [];
+  const emitted = [];
+  const fakeTm = {
+    sessions: { activeSession: { id: 'other-bot' } },
+    automationRuntime: {
+      publishAutomations: (agentId, automations) => published.push({ agentId, automations }),
+      emitAutomations: (s) => emitted.push(s.id),
+    },
+  };
+  const session = { id: 'bg-bot', automations: { list: () => [{ id: 'r1', isEnabled: true }] } };
+  publishAutomationsForSession(fakeTm, session);
+  assert.equal(emitted.length, 0);
+  assert.deepEqual(published, [{ agentId: 'bg-bot', automations: [{ id: 'r1', isEnabled: true }] }]);
 });

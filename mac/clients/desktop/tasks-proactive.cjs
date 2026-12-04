@@ -79,25 +79,116 @@
     return map[status] || String(status || '');
   }
 
+  const STALE_IN_PROGRESS_MS = 6 * 60 * 60 * 1000;
+  const STALE_OPEN_MS = 24 * 60 * 60 * 1000;
+
+  function taskStampMs(task) {
+    return Number(task?.updatedAtMs || task?.createdAtMs || 0);
+  }
+
+  function filterCurrentTasks(tasks, { nowMs = Date.now(), isRunning = false, workers = [] } = {}) {
+    const list = Array.isArray(tasks) ? tasks : [];
+    const hasRunningWorker = Array.isArray(workers) && workers.some((w) => w && w.status === 'running');
+    const activeRun = Boolean(isRunning || hasRunningWorker);
+    return list.filter((item) => {
+      if (!item || item.status === 'done' || item.status === 'canceled') return false;
+      const stamp = taskStampMs(item);
+      if (stamp > 0 && nowMs > 0) {
+        const age = nowMs - stamp;
+        if (age > STALE_OPEN_MS) return false;
+        if (item.status === 'in_progress' && !activeRun && age > STALE_IN_PROGRESS_MS) return false;
+      }
+      return true;
+    });
+  }
+
   function resolvePhase(snap, summary) {
-    const tasks = Array.isArray(snap?.tasks) ? snap.tasks : [];
+    const tasks = filterCurrentTasks(snap?.tasks ?? [], {
+      isRunning: snap?.isRunning === true,
+      workers: snap?.workers ?? [],
+    });
     const workers = Array.isArray(snap?.workers) ? snap.workers : [];
     const runningWorkers = workers.filter((w) => w && w.status === 'running');
     if (summary?.phase) return summary.phase;
     if (tasks.some((item) => item && item.status === 'for_review')) return 'blocked';
     if (snap?.isRunning === true || runningWorkers.length > 0 || tasks.some((item) => item && item.status === 'in_progress')) return 'working';
     if (tasks.some((item) => item && item.status !== 'done' && item.status !== 'canceled')) return 'waiting';
-    if (tasks.some((item) => item && item.status === 'done')) return 'done';
     return 'idle';
   }
 
   function hasActiveWork(snap, summary) {
-    const tasks = Array.isArray(snap?.tasks) ? snap.tasks : [];
     const workers = Array.isArray(snap?.workers) ? snap.workers : [];
-    const openTasks = tasks.some((item) => item && item.status !== 'done' && item.status !== 'canceled');
+    const currentTasks = filterCurrentTasks(snap?.tasks ?? [], {
+      isRunning: snap?.isRunning === true,
+      workers,
+    });
     const runningWorkers = workers.some((w) => w && w.status === 'running');
-    const activeSummary = Boolean(summary && summary.phase && summary.phase !== 'idle' && summary.phase !== 'done');
-    return openTasks || runningWorkers || activeSummary || snap?.isRunning === true;
+    const staleFiltered = Boolean(snap && Array.isArray(snap.tasks) && snap.tasks.length > currentTasks.length);
+    const activeSummary = Boolean(!staleFiltered && summary && summary.phase && summary.phase !== 'idle' && summary.phase !== 'done');
+    return currentTasks.length > 0 || runningWorkers || activeSummary || snap?.isRunning === true;
+  }
+
+  function effectiveSnapshotState(snap, overviewSummary, nowMs = Date.now()) {
+    if (!snap) {
+      const done = Number(overviewSummary?.done ?? 0);
+      const total = Number(overviewSummary?.total ?? 0);
+      const pct = total > 0 ? Math.max(0, Math.min(100, Math.round((done / total) * 100))) : 0;
+      return {
+        currentTasks: [],
+        workers: [],
+        summary: overviewSummary ?? null,
+        done,
+        total,
+        pct,
+        phase: resolvePhase(null, overviewSummary),
+      };
+    }
+    const rawTasks = Array.isArray(snap.tasks) ? snap.tasks : [];
+    const workers = Array.isArray(snap.workers) ? snap.workers : [];
+    const runningWorkers = workers.filter((w) => w && w.status === 'running');
+    const currentTasks = filterCurrentTasks(rawTasks, {
+      nowMs,
+      isRunning: snap.isRunning === true,
+      workers,
+    });
+    const staleFiltered = rawTasks.length > currentTasks.length;
+
+    let summary;
+    if (snap.activeProgress === null) {
+      summary = null;
+    } else if (staleFiltered) {
+      const recentDone = rawTasks.filter((item) => {
+        if (!item || item.status !== 'done') return false;
+        const stamp = taskStampMs(item);
+        return stamp <= 0 || nowMs <= 0 || (nowMs - stamp) <= STALE_OPEN_MS;
+      }).length;
+      const newest = sortTasks(currentTasks, 'newest');
+      const curTask = newest.find((item) => item.status === 'in_progress')
+        || newest.find((item) => item.status === 'for_review')
+        || newest[0]
+        || null;
+      const doneCount = recentDone;
+      const totalCount = currentTasks.length + recentDone;
+      const ratio = totalCount > 0 ? `${doneCount}/${totalCount}` : '';
+      let phase = 'idle';
+      if (newest.some((item) => item.status === 'for_review') || runningWorkers.some((w) => w.stalled)) phase = 'blocked';
+      else if (snap.isRunning === true || runningWorkers.length > 0 || newest.some((item) => item.status === 'in_progress')) phase = 'working';
+      else if (currentTasks.length > 0) phase = 'waiting';
+      const headlineSummary = curTask
+        ? `${ratio ? `${ratio} · ` : ''}${curTask.title || curTask.key}`
+        : (runningWorkers[0]?.lastActivity || runningWorkers[0]?.title || '');
+      summary = (currentTasks.length > 0 || runningWorkers.length > 0 || snap.isRunning === true)
+        ? { summary: headlineSummary, phase, done: doneCount, total: totalCount, open: currentTasks.length, runningWorkers: runningWorkers.length }
+        : null;
+    } else {
+      summary = snap.activeProgress !== undefined ? snap.activeProgress : (overviewSummary ?? null);
+    }
+
+    const done = Number(summary?.done ?? 0);
+    const total = Number(summary?.total ?? currentTasks.length);
+    const pct = total > 0 ? Math.max(0, Math.min(100, Math.round((done / total) * 100))) : 0;
+    const phase = resolvePhase({ ...snap, tasks: currentTasks }, summary);
+    return { currentTasks, workers, summary, done, total, pct, phase };
   }
 
   function sortTasks(tasks, order = 'newest') {
@@ -596,15 +687,17 @@
       const pop = ensurePopoverPortal();
       if (!pop) return;
       const zh = isZh();
-      const rawTasks = snap?.tasks ?? [];
+      const eff = effectiveSnapshotState(snap, summary);
+      const rawTasks = eff.currentTasks;
       const sortedTasks = sortTasks(rawTasks, sortOrder);
-      const workers = snap?.workers ?? [];
-      const done = summary?.done ?? rawTasks.filter((item) => item.status === 'done').length;
-      const total = summary?.total ?? rawTasks.filter((item) => item.status !== 'canceled').length;
-      const pct = total > 0 ? Math.max(0, Math.min(100, Math.round((done / total) * 100))) : 0;
-      const phase = resolvePhase(snap, summary);
+      const workers = eff.workers;
+      const effSummary = eff.summary;
+      const done = eff.done;
+      const total = eff.total;
+      const pct = eff.pct;
+      const phase = eff.phase;
       const activeSweep = phase === 'working' || workers.some((w) => w.status === 'running');
-      const titleText = summary?.summary || (rawTasks.length ? t(zh, '任务进度清单', 'Task Progress') : t(zh, '任务与后台进度', 'Task Progress'));
+      const titleText = effSummary?.summary || (rawTasks.length ? t(zh, '当前任务清单', 'Current Tasks') : t(zh, '任务与后台进度', 'Task Progress'));
 
       const nextKey = popoverRenderKey(agentId, phase, pct, titleText, sortedTasks, workers, addRowOpen, sortOrder, zh);
       if (!force && popoverEl && !popoverEl.hidden && popoverEl.dataset.open === 'true' && nextKey === lastPopoverRenderKey) {
@@ -663,7 +756,7 @@
       if (sortedTasks.length === 0) {
         const emptyEl = doc.createElement('div');
         emptyEl.className = 'rokbot-task-drawer__empty';
-        emptyEl.textContent = t(zh, '暂无步骤记录', 'No tracked steps yet');
+        emptyEl.textContent = t(zh, '当前暂无进行中的任务', 'No active tasks');
         tasksSec.append(emptyEl);
       } else {
         for (const task of sortedTasks) {
@@ -891,7 +984,9 @@
     function renderCapsuleAndPopover() {
       const agentId = activeAgentId();
       const snap = agentId ? snapshotMap.get(agentId) : null;
-      const summary = snap?.activeProgress ?? (agentId ? overviewMap.get(agentId)?.activeProgress : null);
+      const overviewSummary = agentId ? overviewMap.get(agentId)?.activeProgress : null;
+      const eff = effectiveSnapshotState(snap, overviewSummary);
+      const summary = eff.summary;
       const isForcedOpen = Boolean(forcedOpenAgentId && forcedOpenAgentId === agentId && popoverOpen);
       const hasContent = hasActiveWork(snap, summary) || isForcedOpen;
 
@@ -907,12 +1002,12 @@
       cap.hidden = false;
       cap.style.order = '';
       const zh = isZh();
-      const tasks = snap?.tasks ?? [];
-      const workers = snap?.workers ?? [];
-      const done = summary?.done ?? tasks.filter((item) => item.status === 'done').length;
-      const total = summary?.total ?? tasks.filter((item) => item.status !== 'canceled').length;
-      const pct = total > 0 ? Math.max(0, Math.min(100, Math.round((done / total) * 100))) : 0;
-      const phase = resolvePhase(snap, summary);
+      const tasks = sortTasks(eff.currentTasks, 'newest');
+      const workers = eff.workers;
+      const done = eff.done;
+      const total = eff.total;
+      const pct = eff.pct;
+      const phase = eff.phase;
       const hasStalled = workers.some((w) => w.stalled);
       const captionPhase = hasStalled ? 'stalled' : phase;
       const activeSweep = phase === 'working' || workers.some((w) => w.status === 'running');
@@ -922,7 +1017,7 @@
       cap.setAttribute('aria-label', summary?.summary || t(zh, '查看任务进度', 'Task Progress'));
       cap.classList.toggle('is-open', popoverOpen);
 
-      const openTaskTitle = tasks.find((item) => item.status !== 'done' && item.status !== 'canceled')?.title || '';
+      const openTaskTitle = tasks[0]?.title || '';
       const headlineText = String(summary?.summary || '').trim()
         || openTaskTitle
         || t(zh, '任务进度', 'Task Progress');
@@ -1657,7 +1752,19 @@
         if (!payload?.agentId) return;
         if (payload.snapshot) snapshotMap.set(payload.agentId, payload.snapshot);
         const existing = overviewMap.get(payload.agentId) ?? { agentId: payload.agentId };
-        overviewMap.set(payload.agentId, { ...existing, activeProgress: payload.activeProgress ?? null });
+        const workers = Array.isArray(payload.snapshot?.workers) ? payload.snapshot.workers : [];
+        const current = payload.snapshot
+          ? filterCurrentTasks(payload.snapshot.tasks ?? [], { isRunning: payload.snapshot.isRunning === true, workers })
+          : [];
+        overviewMap.set(payload.agentId, {
+          ...existing,
+          activeProgress: payload.activeProgress ?? null,
+          ...(payload.snapshot ? {
+            isRunning: payload.snapshot.isRunning === true,
+            openTaskCount: current.length,
+            runningWorkerCount: workers.filter((w) => w && w.status === 'running' && w.kind !== 'turn').length,
+          } : {}),
+        });
         syncDom();
       });
     }
@@ -1719,6 +1826,9 @@
     statusLabel,
     hasActiveWork,
     sortTasks,
+    filterCurrentTasks,
+    STALE_IN_PROGRESS_MS,
+    STALE_OPEN_MS,
     formatProgressChip,
     installTasksProactive,
   };

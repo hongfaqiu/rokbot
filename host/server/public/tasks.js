@@ -234,7 +234,7 @@ export function createTasksPage({ api, toast, act }) {
     const targets = await ensureSnapshots(overviewItems);
     const container = $('#tasks-bot-cards');
     if (targets.length === 0) {
-      container.replaceChildren(empty(t('当前没有匹配的任务进度'), t('当 Bot 拆分多步任务或启动后台子任务时，进度会实时显示在这里。')));
+      container.replaceChildren(empty(t('当前暂无进行中的任务'), t('仅展示当前正在推进或待确认的活跃任务；历史已完成或长时间停滞的任务会自动隐藏。')));
       return;
     }
 

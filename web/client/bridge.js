@@ -386,6 +386,7 @@ window.localBot = Object.freeze({
   },
   proactiveTrigger: (agentId, payload) => gateway.request(`/local/proactive/${encodeURIComponent(String(agentId ?? ''))}/trigger`, payload ?? {}, timeout(90000), 'POST'),
   onTaskProgress: callback => gateway.onChannel('task-progress', callback),
+  onAutomations: callback => gateway.onChannel('automations', callback),
 });
 
 officialPreload(name => {
@@ -466,6 +467,8 @@ globalThis.RokBotBotProfile?.installBotProfile?.({
   saveProactiveSettings: payload => window.localBot.proactiveSettingsPut(payload),
   triggerProactive: (id, payload) => window.localBot.proactiveTrigger(id, payload),
   openTaskDrawer: id => tasksProactiveController?.openDrawer?.(id),
+  onTaskProgress: cb => window.localBot.onTaskProgress(cb),
+  onAutomations: cb => window.localBot.onAutomations(cb),
 });
 globalThis.RokBotGroupCreate?.installGroupCreate?.({
   document,

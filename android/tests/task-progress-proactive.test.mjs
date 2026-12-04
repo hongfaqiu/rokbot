@@ -129,6 +129,19 @@ public class TaskProgressHarness {
     eq(bundle.bots.get(0).quietMode, "custom", "bot quietMode");
     eq(bundle.bots.get(0).quietStart, "23:00", "bot quietStart");
     eq(bundle.bots.get(0).quietEnd, "07:00", "bot quietEnd");
+
+    long nowMs = 1_800_000_000_000L;
+    java.util.List<TaskProgressModel.TaskItem> rawTasks = java.util.Arrays.asList(
+      new TaskProgressModel.TaskItem("T-1", "Done", "done", "", nowMs - 1000L),
+      new TaskProgressModel.TaskItem("T-2", "Old", "for_review", "", nowMs - TaskProgressModel.STALE_OPEN_MS - 1000L),
+      new TaskProgressModel.TaskItem("T-3", "Stale", "in_progress", "", nowMs - TaskProgressModel.STALE_IN_PROGRESS_MS - 1000L),
+      new TaskProgressModel.TaskItem("T-4", "Older", "in_progress", "", nowMs - 60_000L),
+      new TaskProgressModel.TaskItem("T-5", "Newest", "in_progress", "", nowMs - 5_000L)
+    );
+    java.util.List<TaskProgressModel.TaskItem> filtered = TaskProgressModel.filterCurrentTasks(rawTasks, false, false, nowMs);
+    eq(filtered.size(), 2, "filtered current tasks size");
+    eq(filtered.get(0).key, "T-5", "filtered newest first");
+    eq(filtered.get(1).key, "T-4", "filtered second");
   }
 }`);
 

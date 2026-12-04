@@ -780,20 +780,25 @@ test('left sidebar omits task progress badges, sortTasks defaults to newest, and
   sidebarRow.append(staleBadge);
   doc.body.append(header, sidebarRow);
 
+  const now = Date.now();
   let tasks = [
-    { key: 'T-1', title: '第一步', status: 'done', updatedAtMs: 100 },
-    { key: 'T-2', title: '第二步', status: 'in_progress', updatedAtMs: 200 },
-    { key: 'T-3', title: '第三步', status: 'in_progress', updatedAtMs: 300 },
+    { key: 'T-1', title: '第一步（历史完成）', status: 'done', updatedAtMs: now - 300_000 },
+    { key: 'T-old', title: '六天前未关闭旧任务', status: 'for_review', updatedAtMs: now - (48 * 3600_000) },
+    { key: 'T-stuck', title: '十小时未动处理中', status: 'in_progress', updatedAtMs: now - (10 * 3600_000) },
+    { key: 'T-2', title: '第二步', status: 'in_progress', updatedAtMs: now - 200_000 },
+    { key: 'T-3', title: '第三步', status: 'in_progress', updatedAtMs: now - 100_000 },
   ];
+  let overviewActive = { summary: '1/3 · 推进中', phase: 'working', done: 1, total: 3 };
+  let isBotRunning = false;
   const ctrl = tasksProactive.installTasksProactive({
     document: doc,
     window: win,
     locale: 'zh-CN',
     getViewingAgentId: () => 'bot-1',
     listOverview: async () => ({
-      items: [{ agentId: 'bot-1', isRunning: true, activeProgress: { summary: '推进中', phase: 'working', done: 1, total: 3 }, openTaskCount: 2, runningWorkerCount: 0 }],
+      items: [{ agentId: 'bot-1', isRunning: isBotRunning, activeProgress: overviewActive, openTaskCount: 2, runningWorkerCount: 0 }],
     }),
-    getSnapshot: async () => ({ ok: true, snapshot: { agentId: 'bot-1', isRunning: true, tasks, workers: [] } }),
+    getSnapshot: async () => ({ ok: true, snapshot: { agentId: 'bot-1', isRunning: isBotRunning, tasks, workers: [] } }),
   });
 
   await ctrl.refresh();
@@ -806,7 +811,8 @@ test('left sidebar omits task progress badges, sortTasks defaults to newest, and
   const bodyBefore = popover.querySelector('.rokbot-task-popover__body');
   assert.deepEqual(
     bodyBefore.querySelectorAll('.rokbot-task-drawer__item .rokbot-task-drawer__title').map(el => el.textContent),
-    ['第三步', '第二步', '第一步'],
+    ['第三步', '第二步'],
+    'popover hides done and stale tasks and orders current tasks newest-first',
   );
 
   // Unchanged refresh must NOT tear down the popover body DOM
@@ -817,10 +823,8 @@ test('left sidebar omits task progress badges, sortTasks defaults to newest, and
   bodyBefore.scrollTop = 92;
   bodyBefore.dispatchEvent({ type: 'scroll', target: bodyBefore });
   tasks = [
-    { key: 'T-1', title: '第一步', status: 'done', updatedAtMs: 100 },
-    { key: 'T-2', title: '第二步', status: 'in_progress', updatedAtMs: 200 },
-    { key: 'T-3', title: '第三步', status: 'in_progress', updatedAtMs: 300 },
-    { key: 'T-4', title: '新到达步骤', status: 'in_progress', updatedAtMs: 400 },
+    ...tasks,
+    { key: 'T-4', title: '新到达步骤', status: 'in_progress', updatedAtMs: now - 50_000 },
   ];
   await ctrl.refresh();
   assert.equal(popover.querySelector('.rokbot-task-popover__body'), bodyBefore, 're-render deferred while user is actively scrolling');
@@ -836,10 +840,67 @@ test('left sidebar omits task progress badges, sortTasks defaults to newest, and
   assert.equal(store.get('rokbot:task-sort-order'), 'oldest');
   assert.deepEqual(
     popover.querySelectorAll('.rokbot-task-drawer__item .rokbot-task-drawer__title').map(el => el.textContent),
-    ['第一步', '第二步', '第三步', '新到达步骤'],
+    ['第二步', '第三步', '新到达步骤'],
   );
 
+  // Snapshot with activeProgress: null and no current work hides capsule instead of falling back to stale overviewActive
+  tasks = [
+    { key: 'T-1', title: '第一步（历史完成）', status: 'done', updatedAtMs: now - 300_000 },
+    { key: 'T-old', title: '六天前未关闭旧任务', status: 'for_review', updatedAtMs: now - (48 * 3600_000) },
+  ];
+  isBotRunning = false;
+  await ctrl.refresh();
+  assert.equal(doc.querySelector('.rokbot-task-capsule').hidden, true, 'capsule hides when only historical/stale tasks remain');
+
   ctrl.destroy();
+});
+
+test('bot-profile updates routines and current tasks live via onAutomations and onTaskProgress', async () => {
+  const doc = createDomStub();
+  const win = createWindowStub(doc);
+  const chat = doc.createElement('div');
+  chat.className = 'sand-chat';
+  const header = doc.createElement('div');
+  header.className = 'sand-chat-header';
+  const identity = doc.createElement('button');
+  identity.className = 'sand-chat-header__identity';
+  header.append(identity);
+  chat.append(header);
+  const pane = doc.createElement('section');
+  pane.className = 'sand-info-pane';
+  pane.setAttribute('data-open', 'true');
+  const inner = doc.createElement('div');
+  inner.className = 'sand-info-pane__inner';
+  pane.append(inner);
+  doc.body.append(chat, pane);
+
+  let emitTasks = null;
+  let emitAutomations = null;
+  const ui = botProfile.installBotProfile({
+    document: doc,
+    window: win,
+    locale: 'zh-CN',
+    getViewingAgentId: () => 'bot-live',
+    getAgent: async () => ({ agent: { id: 'bot-live', name: 'LiveBot' } }),
+    getAutomations: async () => ({ automations: [{ id: 'a1', isEnabled: true }] }),
+    getTaskProgress: async () => ({ ok: true, snapshot: { tasks: [{ key: 'T-1', title: '旧完成', status: 'done' }] } }),
+    getProactiveSettings: async () => ({ ok: true, settings: { defaults: {}, bots: {} }, bots: [] }),
+    onTaskProgress: cb => { emitTasks = cb; return () => {}; },
+    onAutomations: cb => { emitAutomations = cb; return () => {}; },
+  });
+
+  identity.click();
+  await new Promise(r => setTimeout(r, 15));
+  assert.equal(inner.querySelector('[data-bot-meta="routines"]').textContent, '1 已开启');
+  assert.equal(inner.querySelector('[data-bot-meta="tasks"]').textContent, '暂无进行中');
+
+  const now = Date.now();
+  emitAutomations({ agentId: 'bot-live', automations: [{ id: 'a1', isEnabled: true }, { id: 'a2', isEnabled: true }] });
+  emitTasks({ agentId: 'bot-live', snapshot: { isRunning: true, tasks: [{ key: 'T-2', title: '新任务', status: 'in_progress', updatedAtMs: now }] } });
+  assert.equal(inner.querySelector('[data-bot-meta="routines"]').textContent, '2 已开启');
+  assert.equal(inner.querySelector('[data-bot-meta="tasks"]').textContent, '1 个进行中');
+
+  ui.destroy();
 });
 
 test('Global proactive settings support custom quiet hours and Bot details saves per-Bot quietHours', async () => {

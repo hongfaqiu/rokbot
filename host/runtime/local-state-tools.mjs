@@ -151,10 +151,25 @@ function isSupportedImageBytes(bytes) {
   return false;
 }
 
-function notifyAutomationsChanged(tm, session, automationsExt) {
+/**
+ * Broadcasts routine changes for `session` even when it is not currently the Host's `activeSession`,
+ * because upstream `emitAutomations` drops non-active sessions while clients rely on live SSE updates.
+ */
+export function publishAutomationsForSession(tm, session) {
+  if (!tm || !session) return;
+  try {
+    if (typeof tm.automationRuntime?.publishAutomations === 'function' && session.id && typeof session.automations?.list === 'function') {
+      tm.automationRuntime.publishAutomations(session.id, session.automations.list().slice(0, 50));
+      return;
+    }
+  } catch {}
   try {
     tm.automationRuntime?.emitAutomations?.(session);
   } catch {}
+}
+
+function notifyAutomationsChanged(tm, session, automationsExt) {
+  publishAutomationsForSession(tm, session);
   try {
     void automationsExt?.reconcileNow?.().catch?.(() => {});
   } catch {}

@@ -277,6 +277,8 @@ async function showWorkspace() {
   gateway = createGateway(activeConfig, unauthorized, reportFocus, reportConnection, (channel, payload) => {
     if (channel === 'task-progress' && mainWindow && !mainWindow.isDestroyed()) {
       mainWindow.webContents.send('rokbot-local:task-progress', payload);
+    } else if (channel === 'automations' && mainWindow && !mainWindow.isDestroyed()) {
+      mainWindow.webContents.send('rokbot-local:automations', payload);
     }
   });
   // The Host lists unnamed desktop clients as Macs; Windows and Linux report themselves once per session.
