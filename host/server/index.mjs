@@ -74,7 +74,7 @@ import {
   validateAttachmentFilename,
 } from "./attachments.mjs";
 import { DeviceConnections, proxyHttp, proxyWebSocket } from "./proxy.mjs";
-import { proxyLocalExec } from "./local-exec-proxy.mjs";
+import { LocalExecProxy } from "./local-exec-proxy.mjs";
 import { handleUpdateProxy, normalizeSelfOrigins } from "./update-proxy.mjs";
 import { VncTickets, vncPath, normalizeVncUpgradeUrl, vncUpgradeRejectionLog, NATIVE_APP_VNC_PLATFORMS, BRIDGE_VNC_RETRY, VNC_RETRY_HEADER, VNC_RETRY_ASK, VNC_RETRY_QUERY, windowToken } from "./vnc.mjs";
 import { selectionTokenFor, socketPath, withDisplayQuery } from "../runtime/box-desktop-display.mjs";
@@ -700,6 +700,7 @@ export async function createSelfHostServer(options = {}) {
   modelContextSyncTimer?.unref();
   const desktopCapabilities = new DesktopCapabilities({ authenticate: device, connections, internalToken, enabled: () => harness.current().macComputer });
   const browserProviders = new DesktopBrowserProviders({ authenticate: device, connections, hostUrl, internalToken, enabled: key => harness.current()[key] });
+  const localExecProxy = new LocalExecProxy({ authenticate: device, connections, hostUrl, internalToken });
   let executionRevision = executionNode.active()?.revision;
   const limiter = options.rateLimit ?? new RateLimit();
   const speedTest = createSpeedTest({ limiter });
@@ -2237,14 +2238,7 @@ export async function createSelfHostServer(options = {}) {
     }
     if (await desktopCapabilities.route(request, response, path)) return;
     if (await browserProviders.route(request, response, path)) return;
-    if (
-      proxyLocalExec(request, response, path, {
-        authenticate: device,
-        connections,
-        hostUrl,
-        internalToken,
-      })
-    ) return;
+    if (await localExecProxy.route(request, response, path)) return;
     if (request.method === "GET" && path === "/connect/status") {
       const hasCredential = web ? Boolean(cookie(request, "rokbot_web")) : request.headers.authorization !== undefined;
       const summary = await models.statusSummary();
@@ -3181,7 +3175,7 @@ export async function createSelfHostServer(options = {}) {
       tenantBoxes.stopIdleSweeper();
       await federation.close();
       await network.close();
-      desktopCapabilities.close(); browserProviders.close();
+      desktopCapabilities.close(); browserProviders.close(); localExecProxy.close();
       if (modelContextSyncTimer) clearInterval(modelContextSyncTimer);
       await models.close();
       await voice.close(); await synthesis.close(); await voiceConfig.close();
