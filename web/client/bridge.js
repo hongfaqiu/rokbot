@@ -28,7 +28,7 @@ import { rokText } from './desktop/i18n.mjs';
 import { createModelBridge } from './desktop/model-bridge.mjs';
 import {
   auth, themeState, languageState, createStaging, createAttachments, createProfile,
-  createVoiceAvailability, mintVoiceCredential, createPersistence, createServices,
+  createVoiceAvailability, mintVoiceCredential, createPersistence, createServices, localFailureFor,
 } from './services.js';
 
 // Before the renderer sets any inline style (module scripts run in document order).
@@ -252,7 +252,7 @@ async function invoke(channel, args) {
   if (channel.startsWith('dune-rpc:main:m:')) {
     const method = channel.slice('dune-rpc:main:m:'.length);
     try { return { ok: true, value: await services.call(method, args) }; }
-    catch (error) { return { ok: false, failure: { code: 'edge/handler-failed', detail: error?.message ?? String(error) } }; }
+    catch (error) { return { ok: false, failure: localFailureFor(error) ?? { code: 'edge/handler-failed', detail: error?.message ?? String(error) } }; }
   }
   const edge = /^dune-rpc:([a-z][a-z-]*):(probe|m:)/.exec(channel);
   if (edge && otherEdges.has(edge[1])) return edge[2] === 'probe' ? { ok: true, value: false }
