@@ -388,14 +388,22 @@ async function showWorkspace() {
       if (isWindows && String(file).toLowerCase().endsWith('.exe')) {
         // Ensure child processes (transport / Tailcat) and tray handles release all install-dir locks before replacing.
         await prepareBeforeQuit();
+        const installDir = path.win32.dirname(process.execPath);
+        const processName = path.win32.basename(process.execPath, '.exe') || 'RokBot';
         try {
-          spawn('powershell.exe', buildWindowsDelayedInstallCommand(file, process.pid, { profileDir: profile }), {
+          spawn('powershell.exe', buildWindowsDelayedInstallCommand(file, process.pid, {
+            profileDir: profile,
+            installDir,
+            execPath: process.execPath,
+            processName,
+            version: version || app.getVersion(),
+          }), {
             detached: true,
             stdio: 'ignore',
             windowsHide: true,
           }).unref();
         } catch {
-          spawn(file, ['/S', '/LAUNCH'], { detached: true, stdio: 'ignore', windowsHide: true }).unref();
+          spawn(file, ['/S', '/LAUNCH', `/D=${installDir}`], { detached: true, stdio: 'ignore', windowsHide: true }).unref();
         }
         app.quit();
         return;

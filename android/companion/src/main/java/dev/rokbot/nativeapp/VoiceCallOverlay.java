@@ -6,7 +6,11 @@ import android.content.Context;
 import android.graphics.Canvas;
 import android.graphics.Paint;
 import android.graphics.Path;
+import android.graphics.PixelFormat;
+import android.graphics.Rect;
 import android.graphics.RectF;
+import android.graphics.drawable.ColorDrawable;
+import android.graphics.drawable.Drawable;
 import android.media.AudioAttributes;
 import android.media.MediaPlayer;
 import android.os.Handler;
@@ -69,6 +73,7 @@ final class VoiceCallOverlay {
     private static WeakReference<Activity> sActivity = new WeakReference<>(null);
     private static boolean sResumed = false;
     private static boolean sScanScheduled = false;
+    private static volatile boolean sCallScreenVisible = false;
     private static volatile String sCurrentAgentId = "";
     private static volatile String sCallAgentId = "";
     private static volatile long sLastVoiceMintMs = 0L;
@@ -115,8 +120,13 @@ final class VoiceCallOverlay {
         scheduleScan(160L);
     }
 
+    static boolean isCallScreenActive() {
+        return sCallScreenVisible;
+    }
+
     static void onReactPaused(Activity activity) {
         sResumed = false;
+        sCallScreenVisible = false;
         MAIN.removeCallbacks(SCAN);
         sScanScheduled = false;
         stopPlayback(false);
@@ -170,6 +180,10 @@ final class VoiceCallOverlay {
     }
 
     private static void hideAll(View decor) {
+        if (sCallScreenVisible) {
+            sCallScreenVisible = false;
+            TaskProgressOverlay.onVoiceCallScreenChanged();
+        }
         if (!(decor instanceof ViewGroup)) return;
         View gear = decor.findViewWithTag(GEAR_TAG);
         if (gear != null) gear.setVisibility(View.GONE);
@@ -203,9 +217,16 @@ final class VoiceCallOverlay {
 
     private static final class ScanState {
         boolean hasComposer = false;
+        boolean hasSearchBar = false;
+        boolean hasHomeSection = false;
+        boolean hasSettingsSheet = false;
+        int profileHits = 0;
         boolean hasVoiceReceipt = false;
-        boolean hasCallUi = false;
-        boolean hasBackOrHeaderTitle = false;
+        boolean hasCallStatusText = false;
+        boolean hasCenteredCallTimer = false;
+        boolean hasBottomCallLeft = false;
+        boolean hasBottomCallRight = false;
+        int topLeftCallControlTop = -1;
         int minRightHeaderControlLeft = Integer.MAX_VALUE;
         final List<TextView> receiptHeaders = new ArrayList<>();
         final List<TextView> textNodes = new ArrayList<>();
@@ -227,16 +248,27 @@ final class VoiceCallOverlay {
 
         boolean recentMint = sLastVoiceMintMs > 0L && (SystemClock.uptimeMillis() - sLastVoiceMintMs) < ACTIVE_CALL_WINDOW_MS;
         boolean hasActiveAgent = !activeAgentId().isEmpty();
-        boolean inBotOrCallScreen = hasActiveAgent && (st.hasCallUi || recentMint || st.hasVoiceReceipt || st.hasComposer || st.hasBackOrHeaderTitle);
+        boolean isHomeScreen = !st.hasComposer && (st.hasSearchBar || st.hasHomeSection);
+        boolean isBotProfile = !st.hasSettingsSheet && st.profileHits >= 2;
+        boolean isCallScreen = !isHomeScreen && !isBotProfile && !st.hasSettingsSheet && !st.hasComposer
+                && (st.hasCallStatusText || st.hasCenteredCallTimer
+                || (recentMint && st.hasBottomCallLeft && st.hasBottomCallRight));
 
-        renderGearButton(act, decorGroup, st, inBotOrCallScreen, screenW, topInset);
-        renderReplayButtons(act, decorGroup, st, hasActiveAgent, recentMint, screenW, screenH, headerMaxY, bottomInset);
+        boolean prevCall = sCallScreenVisible;
+        sCallScreenVisible = isCallScreen;
+        if (prevCall != isCallScreen) {
+            TaskProgressOverlay.onVoiceCallScreenChanged();
+        }
+
+        renderGearButton(act, decorGroup, st, hasActiveAgent && isCallScreen, screenW, topInset);
+        boolean allowReplay = hasActiveAgent && !isHomeScreen && !isCallScreen && st.hasComposer && st.hasVoiceReceipt;
+        renderReplayButtons(act, decorGroup, st, allowReplay, screenW, screenH, headerMaxY, bottomInset);
     }
 
     private static void walkTree(
             Activity act, View v, ScanState st,
             int screenW, int screenH, int headerMinY, int headerMaxY, int depth) {
-        if (v == null || depth > 40 || v.getVisibility() != View.VISIBLE) return;
+        if (v == null || depth > 40 || v.getVisibility() != View.VISIBLE || v.getAlpha() <= 0.05f) return;
         Object tag = v.getTag();
         if (GEAR_TAG.equals(tag) || REPLAY_LAYER_TAG.equals(tag)) return;
 
@@ -250,16 +282,34 @@ final class VoiceCallOverlay {
         int top = loc[1];
         int right = left + w;
         int bottom = top + h;
+        if (right <= 0 || left >= screenW || bottom <= 0 || top >= screenH) return;
+        Rect visibleRect = new Rect();
+        if (!v.getGlobalVisibleRect(visibleRect) || !visibleRect.intersect(0, 0, screenW, screenH)) return;
 
-        if (v instanceof EditText && top > screenH * 0.45f) {
-            st.hasComposer = true;
+        if (v instanceof EditText) {
+            CharSequence hintCs = ((EditText) v).getHint();
+            CharSequence txtCs = ((EditText) v).getText();
+            String combined = ((hintCs != null ? hintCs.toString() : "") + " " + (txtCs != null ? txtCs.toString() : "")).trim().toLowerCase(Locale.US);
+            if (combined.contains("搜索") || combined.contains("search")) {
+                st.hasSearchBar = true;
+            } else if (top > screenH * 0.45f) {
+                st.hasComposer = true;
+            }
         }
 
-        if (v.isClickable() && w >= UiChrome.dp(act, 24) && h >= UiChrome.dp(act, 24) && h <= UiChrome.dp(act, 60)) {
-            if (top >= headerMinY && top <= headerMaxY && left >= Math.round(screenW * 0.62f) && w <= UiChrome.dp(act, 72)) {
-                if (left < st.minRightHeaderControlLeft) {
-                    st.minRightHeaderControlLeft = left;
+        if (v.isClickable() && w >= UiChrome.dp(act, 24) && h >= UiChrome.dp(act, 24)) {
+            if (h <= UiChrome.dp(act, 64) && top >= headerMinY && top <= headerMaxY) {
+                if (left < screenW * 0.25f && w <= UiChrome.dp(act, 64) && st.topLeftCallControlTop < 0) {
+                    st.topLeftCallControlTop = top;
+                } else if (left >= Math.round(screenW * 0.62f) && w <= UiChrome.dp(act, 72)) {
+                    if (left < st.minRightHeaderControlLeft) {
+                        st.minRightHeaderControlLeft = left;
+                    }
                 }
+            } else if (top >= screenH * 0.76f && w <= UiChrome.dp(act, 76) && h <= UiChrome.dp(act, 76)) {
+                int cx = (left + right) / 2;
+                if (cx < screenW * 0.42f) st.hasBottomCallLeft = true;
+                else if (cx > screenW * 0.58f) st.hasBottomCallRight = true;
             }
         }
 
@@ -267,15 +317,35 @@ final class VoiceCallOverlay {
             CharSequence cs = ((TextView) v).getText();
             String text = cs != null ? cs.toString().trim() : "";
             if (!text.isEmpty()) {
-                if (top >= headerMinY && top <= headerMaxY && left >= UiChrome.dp(act, 40) && right <= Math.round(screenW * 0.78f)) {
-                    st.hasBackOrHeaderTitle = true;
+                if ("Model Settings".equalsIgnoreCase(text) || "模型设置".equals(text)
+                        || "Connection & Diagnostics".equalsIgnoreCase(text) || "连接与诊断".equals(text)) {
+                    st.hasSettingsSheet = true;
+                }
+                if ("Library".equalsIgnoreCase(text) || "资料库".equals(text)
+                        || "Routines".equalsIgnoreCase(text) || "例行任务".equals(text)
+                        || "Instructions".equalsIgnoreCase(text) || "指令".equals(text)
+                        || "Computer".equalsIgnoreCase(text) || "电脑".equals(text)) {
+                    st.profileHits++;
+                }
+                if (("搜索".equals(text) || "Search".equalsIgnoreCase(text)) && top > screenH * 0.65f) {
+                    st.hasSearchBar = true;
+                }
+                if (("进行中".equals(text) || "已读".equals(text)) && left < screenW * 0.45f
+                        && top > headerMaxY && top < screenH * 0.85f) {
+                    st.hasHomeSection = true;
+                }
+                if (TIME_ONLY_RE.matcher(text).matches() && top > headerMaxY && bottom <= screenH * 0.50f) {
+                    int cx = (left + right) / 2;
+                    if (cx >= screenW * 0.30f && cx <= screenW * 0.70f) {
+                        st.hasCenteredCallTimer = true;
+                    }
                 }
                 if (RECEIPT_HEADER_RE.matcher(text).matches()) {
                     st.hasVoiceReceipt = true;
                     st.receiptHeaders.add((TextView) v);
                 }
                 if (isCallStatusLabel(text)) {
-                    st.hasCallUi = true;
+                    st.hasCallStatusText = true;
                 }
                 if (bottom > 0 && top < screenH && h < Math.round(screenH * 0.55f)) {
                     st.textNodes.add((TextView) v);
@@ -285,10 +355,44 @@ final class VoiceCallOverlay {
 
         if (v instanceof ViewGroup) {
             ViewGroup vg = (ViewGroup) v;
-            for (int i = 0; i < vg.getChildCount(); i++) {
-                walkTree(act, vg.getChildAt(i), st, screenW, screenH, headerMinY, headerMaxY, depth + 1);
+            String clsName = vg.getClass().getSimpleName();
+            boolean isScreenStack = clsName.contains("ScreenStack") || clsName.contains("ScreenContainer");
+            int count = vg.getChildCount();
+            for (int i = count - 1; i >= 0; i--) {
+                View child = vg.getChildAt(i);
+                if (child == null || child.getVisibility() != View.VISIBLE || child.getAlpha() <= 0.05f) continue;
+                int cw = child.getWidth();
+                int ch = child.getHeight();
+                if (cw <= 0 || ch <= 0) continue;
+                int[] cLoc = new int[2];
+                child.getLocationOnScreen(cLoc);
+                int cLeft = cLoc[0];
+                int cTop = cLoc[1];
+                int cRight = cLeft + cw;
+                int cBottom = cTop + ch;
+                if (cRight <= 0 || cLeft >= screenW || cBottom <= 0 || cTop >= screenH) continue;
+                walkTree(act, child, st, screenW, screenH, headerMinY, headerMaxY, depth + 1);
+                if (isScreenStack || isOccludingFullScreenChild(child, cw, ch, cLeft, cTop, cRight, screenW, screenH)) {
+                    break;
+                }
             }
         }
+    }
+
+    private static boolean isOccludingFullScreenChild(
+            View child, int cw, int ch, int cLeft, int cTop, int cRight, int screenW, int screenH) {
+        Object tag = child.getTag();
+        if (GEAR_TAG.equals(tag) || REPLAY_LAYER_TAG.equals(tag)) return false;
+        if (cw < screenW * 0.85f || ch < screenH * 0.72f) return false;
+        if (cLeft > screenW * 0.15f || cRight < screenW * 0.85f || cTop > screenH * 0.20f) return false;
+        if (child.getAlpha() < 0.90f) return false;
+        if (child.getClass().getSimpleName().contains("Screen")) return true;
+        if (child.isOpaque()) return true;
+        Drawable bg = child.getBackground();
+        if (bg instanceof ColorDrawable) {
+            return ((ColorDrawable) bg).getAlpha() >= 220;
+        }
+        return bg != null && bg.getOpacity() == PixelFormat.OPAQUE && bg.getAlpha() >= 220;
     }
 
     private static boolean isCallStatusLabel(String text) {
@@ -321,16 +425,10 @@ final class VoiceCallOverlay {
         }
 
         UiChrome.Palette p = UiChrome.palette(act);
-        int size = UiChrome.dp(act, 34);
-        int rightMargin = UiChrome.dp(act, 10);
-        int topPx = topInset + UiChrome.dp(act, 10);
-        int leftPx;
-        if (st.minRightHeaderControlLeft < Integer.MAX_VALUE) {
-            leftPx = Math.max(Math.round(screenW * 0.46f), st.minRightHeaderControlLeft - size - UiChrome.dp(act, 8));
-        } else {
-            leftPx = screenW - size - UiChrome.dp(act, 56);
-        }
-        leftPx = Math.max(UiChrome.dp(act, 120), Math.min(leftPx, screenW - size - rightMargin));
+        int size = UiChrome.dp(act, 42);
+        int rightMargin = UiChrome.dp(act, 16);
+        int topPx = st.topLeftCallControlTop > 0 ? st.topLeftCallControlTop : (topInset + UiChrome.dp(act, 10));
+        int leftPx = Math.max(Math.round(screenW * 0.60f), screenW - size - rightMargin);
 
         btn.updatePalette(p, Storage.getVoicePreferenceObject(act) != null);
         FrameLayout.LayoutParams lp = new FrameLayout.LayoutParams(size, size);
@@ -338,13 +436,13 @@ final class VoiceCallOverlay {
         lp.leftMargin = leftPx;
         lp.topMargin = topPx;
         btn.setLayoutParams(lp);
-        btn.setElevation(UiChrome.dp(act, 10));
+        btn.setElevation(UiChrome.dp(act, 6));
         btn.setVisibility(View.VISIBLE);
     }
 
     private static void renderReplayButtons(
             Activity act, ViewGroup decorGroup, ScanState st,
-            boolean hasActiveAgent, boolean recentMint,
+            boolean allowReplay,
             int screenW, int screenH, int headerMaxY, int bottomInset) {
         FrameLayout layer;
         View existingLayer = decorGroup.findViewWithTag(REPLAY_LAYER_TAG);
@@ -358,7 +456,7 @@ final class VoiceCallOverlay {
                     ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
         }
 
-        if (!hasActiveAgent || (!st.hasVoiceReceipt && !st.hasCallUi && !recentMint)) {
+        if (!allowReplay) {
             layer.removeAllViews();
             return;
         }
@@ -394,9 +492,8 @@ final class VoiceCallOverlay {
                 }
             }
 
-            boolean allowByCallContext = st.hasCallUi || recentMint;
-            if (matchedContainer == null && !allowByCallContext) {
-                // Also match bubbles tucked immediately above a visible voice-call receipt footer card.
+            if (matchedContainer == null) {
+                // Only match bubbles inside or immediately above a visible voice-call receipt footer card.
                 if (!isJustAboveReceiptFooter(tv, bottom, left, right, st.receiptHeaders, act)) {
                     continue;
                 }
@@ -937,7 +1034,7 @@ final class VoiceCallOverlay {
         return UiChrome.dp(act, 12);
     }
 
-    /** Crisp 34dp floating circular gear button drawn directly with Canvas (no font/emoji fallback). */
+    /** Crisp 42dp floating circular gear button drawn directly with Canvas (no font/emoji fallback). */
     private static final class GearButtonView extends View {
         private final Paint bgPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
         private final Paint borderPaint = new Paint(Paint.ANTI_ALIAS_FLAG);

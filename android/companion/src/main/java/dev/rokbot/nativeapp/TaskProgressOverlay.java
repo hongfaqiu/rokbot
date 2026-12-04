@@ -153,6 +153,10 @@ final class TaskProgressOverlay {
         }
     }
 
+    static void onVoiceCallScreenChanged() {
+        if (sResumed) scheduleScan(0L);
+    }
+
     static void onGatewayRequest(String path, String agentId) {
         if (agentId == null || agentId.trim().isEmpty()) return;
         String clean = agentId.trim();
@@ -258,6 +262,11 @@ final class TaskProgressOverlay {
             removePopoverImmediate(decor);
             return;
         }
+        if (VoiceCallOverlay.isCallScreenActive()) {
+            hideOverlay(decor);
+            removePopoverImmediate(decor);
+            return;
+        }
 
         if (!Storage.isTaskCapsuleEnabled(act)) {
             hideOverlay(decor);
@@ -324,9 +333,15 @@ final class TaskProgressOverlay {
 
     private static void walkTree(Activity act, View v, ScreenState st, int[] profileHits,
                                  int screenW, int headerMinY, int headerMaxY, int depth) {
-        if (v == null || v.getVisibility() != View.VISIBLE || depth > 64) return;
+        if (v == null || v.getVisibility() != View.VISIBLE || v.getAlpha() <= 0.05f || depth > 64) return;
         Object tag = v.getTag();
         if (Integer.valueOf(OVERLAY_TAG).equals(tag) || Integer.valueOf(POPOVER_TAG).equals(tag)) return;
+        int w = v.getWidth();
+        int h = v.getHeight();
+        if (w <= 0 || h <= 0) return;
+        int[] vLoc = new int[2];
+        v.getLocationOnScreen(vLoc);
+        if (vLoc[0] + w <= 0 || vLoc[0] >= screenW || vLoc[1] + h <= 0) return;
 
         if (v instanceof EditText) {
             if (v.getHeight() > 0 && v.getWidth() > 0) st.hasComposer = true;
@@ -393,8 +408,19 @@ final class TaskProgressOverlay {
 
         if (v instanceof ViewGroup) {
             ViewGroup vg = (ViewGroup) v;
-            for (int i = 0; i < vg.getChildCount(); i++) {
-                walkTree(act, vg.getChildAt(i), st, profileHits, screenW, headerMinY, headerMaxY, depth + 1);
+            String clsName = vg.getClass().getSimpleName();
+            boolean isScreenStack = clsName.contains("ScreenStack") || clsName.contains("ScreenContainer");
+            for (int i = vg.getChildCount() - 1; i >= 0; i--) {
+                View child = vg.getChildAt(i);
+                if (child == null || child.getVisibility() != View.VISIBLE || child.getAlpha() <= 0.05f) continue;
+                int cw = child.getWidth();
+                int ch = child.getHeight();
+                if (cw <= 0 || ch <= 0) continue;
+                int[] cLoc = new int[2];
+                child.getLocationOnScreen(cLoc);
+                if (cLoc[0] + cw <= 0 || cLoc[0] >= screenW) continue;
+                walkTree(act, child, st, profileHits, screenW, headerMinY, headerMaxY, depth + 1);
+                if (isScreenStack) break;
             }
         }
     }

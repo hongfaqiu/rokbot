@@ -125,3 +125,17 @@ test('buildAndroidHbcRecipes exposes realtime endpoint patching helpers', () => 
   assert.equal(typeof allowLocalVoiceRealtimeEndpoint, 'function');
   assert.equal(typeof buildAndroidHbcRecipes, 'function');
 });
+
+test('VoiceCallOverlay and TaskProgressOverlay isolate occluded screens, keep gear on active call screen only, and restrict replay to chat transcript cards', () => {
+  const voiceSrc = fs.readFileSync(path.join(COMPANION_DIR, 'VoiceCallOverlay.java'), 'utf8');
+  assert.ok(voiceSrc.includes('static boolean isCallScreenActive()'), 'missing VoiceCallOverlay.isCallScreenActive');
+  assert.ok(voiceSrc.includes('isOccludingFullScreenChild'), 'missing full-screen occlusion guard');
+  assert.ok(voiceSrc.includes('clsName.contains("ScreenStack")'), 'missing ScreenStack topmost-child filter');
+  assert.ok(voiceSrc.includes('renderGearButton(act, decorGroup, st, hasActiveAgent && isCallScreen'), 'gear button must only show on active call screen');
+  assert.ok(voiceSrc.includes('boolean allowReplay = hasActiveAgent && !isHomeScreen && !isCallScreen && st.hasComposer && st.hasVoiceReceipt'), 'replay buttons must only render inside chat voice receipts');
+  assert.ok(!voiceSrc.includes('allowByCallContext'), 'legacy allowByCallContext must not attach replay pills to live captions');
+
+  const taskSrc = fs.readFileSync(path.join(COMPANION_DIR, 'TaskProgressOverlay.java'), 'utf8');
+  assert.ok(taskSrc.includes('VoiceCallOverlay.isCallScreenActive()'), 'TaskProgressOverlay must hide when call screen is active');
+  assert.ok(taskSrc.includes('clsName.contains("ScreenStack")'), 'TaskProgressOverlay must filter hidden ScreenStack children');
+});
