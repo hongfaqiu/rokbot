@@ -335,3 +335,111 @@ test('VoiceSession aborts paced audio.delta emission immediately on response.can
   assert.ok(countAtCancel >= 2 && countAtCancel < 10, `expected < 10 deltas before cancel, got ${countAtCancel}`);
   assert.equal(countAfterWait, countAtCancel);
 });
+
+test('VoiceSession persists assistant turn on close without response.playback.done', async () => {
+  const ws = new FakeWebSocket();
+  let recorded = null;
+  const session = new VoiceSession({
+    ws,
+    agentId: 'bot-1',
+    callId: 'call-no-playback-done',
+    speech: { async transcribe() { return { text: '你好吗？' }; } },
+    synthesis: {
+      async *stream() { yield Buffer.from([1, 2, 3, 4]); },
+    },
+    hostCall: async (method, args) => {
+      if (method === 'readVoiceCallSentMessages') return [];
+      if (method === 'nudgeVoiceCall') return { answer: '我很好，谢谢！', refusal: null, isStillWorking: false };
+      if (method === 'recordVoiceCall') { recorded = args.record; return {}; }
+      return {};
+    },
+  });
+
+  session.speechStarted({ audioStartMs: 100 });
+  session.speechEnded({ pcm: PCM_SAMPLE, audioEndMs: 300 });
+  while (!ws.sent.some((e) => e.type === 'response.done')) {
+    await new Promise((resolve) => setTimeout(resolve, 10));
+  }
+  await session.close('hung-up');
+
+  assert.ok(recorded, 'recordVoiceCall should be called on close');
+  assert.deepEqual(
+    recorded.turns.map((turn) => [turn.speaker, turn.text]),
+    [
+      ['user', '你好吗？'],
+      ['assistant', '我很好，谢谢！'],
+    ],
+  );
+});
+
+test('VoiceSession saves partial spoken assistant text when interrupted mid-stream before nudge resolves', async () => {
+  const ws = new FakeWebSocket();
+  let emitEvent;
+  let finishNudge;
+  let recorded = null;
+  const session = new VoiceSession({
+    ws,
+    agentId: 'bot-1',
+    callId: 'call-mid-cancel',
+    speech: { async transcribe() { return { text: '说点什么' }; } },
+    synthesis: {
+      async *stream(sentence) { yield Buffer.from(`pcm:${sentence}`); },
+    },
+    hostEvents: async ({ signal, onEvent }) => {
+      emitEvent = onEvent;
+      await new Promise((resolve) => signal.addEventListener('abort', resolve, { once: true }));
+    },
+    hostCall: async (method, args) => {
+      if (method === 'readVoiceCallSentMessages') return [];
+      if (method === 'nudgeVoiceCall') return await new Promise((resolve) => { finishNudge = resolve; });
+      if (method === 'recordVoiceCall') { recorded = args.record; return {}; }
+      return {};
+    },
+  });
+
+  session.speechStarted({ audioStartMs: 100 });
+  session.speechEnded({ pcm: PCM_SAMPLE, audioEndMs: 300 });
+  while (!finishNudge || !emitEvent) await new Promise((resolve) => setImmediate(resolve));
+
+  const partial = '第一句话已经合成并开始播放了。'.repeat(12);
+  const firstSentence = `${partial}第一句话已经合成并开始播放了。`;
+  emitEvent({
+    channel: 'voice-call-stream',
+    payload: { agentId: 'bot-1', callId: 'call-mid-cancel', turnSeq: 1, type: 'text-delta', delta: firstSentence },
+  });
+  while (!ws.sent.some((e) => e.type === 'response.audio.delta')) {
+    await new Promise((resolve) => setTimeout(resolve, 10));
+  }
+  const closing = session.close('hung-up');
+  finishNudge({ answer: `${firstSentence}未说完的后半句。`, refusal: null, isStillWorking: false });
+  await closing;
+
+  assert.ok(recorded, 'recordVoiceCall should be called on hang-up');
+  assert.deepEqual(
+    recorded.turns.map((turn) => [turn.speaker, turn.text]),
+    [
+      ['user', '说点什么'],
+      ['assistant', partial],
+    ],
+  );
+});
+
+test('Voice.hasRecentCall tracks active and recently closed calls per device and agent', async () => {
+  const { Voice } = await import('../server/voice.mjs');
+  const voice = new Voice({
+    config: { resolveSynthesisConfig() { return {}; } },
+    speech: { publicConfig() { return { enabled: true }; } },
+    synthesis: {},
+    hostCall: async () => ({}),
+    auth: { device() { return null; } },
+    connections: { track() {} },
+  });
+  assert.equal(voice.hasRecentCall('dev-1', 'bot-1'), false);
+  voice.recentCalls.set('dev-1:bot-1', { endedAtMs: null });
+  assert.equal(voice.hasRecentCall('dev-1', 'bot-1'), true);
+  assert.equal(voice.hasRecentCall('dev-1', 'bot-2'), false);
+  voice.recentCalls.set('dev-1:bot-1', { endedAtMs: Date.now() - 5000 });
+  assert.equal(voice.hasRecentCall('dev-1', 'bot-1', 60_000), true);
+  voice.recentCalls.set('dev-1:bot-1', { endedAtMs: Date.now() - 90_000 });
+  assert.equal(voice.hasRecentCall('dev-1', 'bot-1', 60_000), false);
+});

@@ -32,6 +32,7 @@ export class VoiceSession {
     Object.assign(this, { ws, speech, synthesis, audioCache, agent, agentId, callId, clientAEC, bargeInMs, bufferedBargeIn, voicePreference, audioPaceLeadMs, onClose });
     this.host = createVoiceHostSession({ hostCall, hostEvents, agentId, callId });
     this.closed = false; this.jobs = new Set(); this.limiter = new RateLimit(); this.playback = new Map();
+    this.activeSpoken = new Map();
     this.speaker = new VoicePlayback();
     this.alive = true;
     this.vad = new VoiceActivity({ onStart: event => this.speechStarted(event), onEnd: event => this.speechEnded(event),
@@ -99,7 +100,8 @@ export class VoiceSession {
       case 'response.playback.done': {
         const pending = this.playback.get(event.item_id);
         if (pending) {
-          this.host.spoken(pending.id, pending.text);
+          this.activeSpoken.delete(event.item_id);
+          try { this.host.spoken(pending.id, pending.text); } catch {}
           this.playback.delete(event.item_id);
           this.speaker.finish(event.item_id);
           console.info('[voice-call]', JSON.stringify({ event: 'playback.done', callId: shortId(this.callId), itemId: shortId(event.item_id) }));
@@ -113,7 +115,15 @@ export class VoiceSession {
       default: break;
     }
   }
+  flushSpoken() {
+    if (!this.activeSpoken.size) return;
+    for (const pending of this.activeSpoken.values()) {
+      try { this.host.spoken(pending.id, pending.text); } catch {}
+    }
+    this.activeSpoken.clear();
+  }
   cancel(exclude = null) {
+    this.flushSpoken();
     const hadResponse = Boolean(this.responseId || this.playback.size || this.jobs.size);
     this.playback.clear();
     this.speaker.cancel();
@@ -205,6 +215,9 @@ export class VoiceSession {
         ensureItemStarted();
         const delta = streamedTranscript ? ` ${sentence}` : sentence;
         streamedTranscript += delta;
+        if (audioChunksCount > 0 && streamedTranscript) {
+          this.activeSpoken.set(itemId, { id, text: streamedTranscript });
+        }
         this.emit('response.audio_transcript.delta', { response_id: responseId, item_id: itemId, output_index: 0, content_index: 0, delta });
       },
       onChunk: async (chunk) => {
@@ -234,6 +247,9 @@ export class VoiceSession {
           }));
         }
         audioChunksCount += 1;
+        if (streamedTranscript) {
+          this.activeSpoken.set(itemId, { id, text: streamedTranscript });
+        }
         audioBytes += chunk.length;
         if (this.audioCache && cachedPcmBytes + chunk.length <= MAX_REPLAY_PCM_BYTES) {
           replyChunks.push(chunk);
@@ -266,7 +282,11 @@ export class VoiceSession {
     signal.throwIfAborted();
     if (itemStarted) {
       const spokenText = reply.text || streamedTranscript;
-      if (spokenText) this.playback.set(itemId, { id, text: spokenText });
+      if (spokenText) {
+        this.activeSpoken.delete(itemId);
+        this.playback.set(itemId, { id, text: spokenText });
+        try { this.host.spoken(id, spokenText); } catch {}
+      }
       if (spokenText && replyChunks.length && this.audioCache) {
         void this.audioCache.put({ agentId: this.agentId, speaker: 'assistant', text: spokenText }, pcmWav(Buffer.concat(replyChunks), { sampleRate: 24_000 })).catch(() => {});
       }

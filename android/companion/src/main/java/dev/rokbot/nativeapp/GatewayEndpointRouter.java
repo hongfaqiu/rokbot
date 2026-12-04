@@ -529,7 +529,8 @@ public final class GatewayEndpointRouter {
     /** Optional voice helper RPCs that only need a local stub response when paired to a Host. */
     public static String localVoiceStubResponse(String path) {
         if ("/aiserver.v1.GrokBotService/ReportGrokBotClientPresence".equals(path)
-                || "/aiserver.v1.GrokBotService/SetGrokBotAgentVoice".equals(path)) {
+                || "/aiserver.v1.GrokBotService/SetGrokBotAgentVoice".equals(path)
+                || RECORD_VOICE_CALL_RPC.equals(path)) {
             return "{}";
         }
         return null;

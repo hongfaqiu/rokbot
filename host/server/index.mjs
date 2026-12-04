@@ -2847,6 +2847,9 @@ export async function createSelfHostServer(options = {}) {
       if (VOICE_RPCS.has(rpcMethod)) {
         check(userPermissionsFor(found).voice !== false, 403, "管理员已关闭该账号的语音权限");
       }
+      if (rpcMethod === "recordVoiceCall" && voice?.hasRecentCall?.(found.id, input?.record?.agentId)) {
+        return sendJson(response, 200, {});
+      }
       if (rpcMethod === "setHostSettings" && found.role !== "admin") {
         check(input && typeof input === "object" && !Array.isArray(input), 400, "配置格式无效");
         const keys = Object.keys(input);

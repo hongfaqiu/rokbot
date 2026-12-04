@@ -6,7 +6,7 @@ import { VoiceSession } from './voice-session.mjs';
 export class Voice {
   constructor({ config, speech, synthesis, hostCall, hostEvents = null, audioCache = null, auth, connections, canUseVoice = null }) {
     Object.assign(this, { config, speech, synthesis, hostCall, hostEvents, audioCache, auth, connections, canUseVoice });
-    this.tickets = new Map(); this.sessions = new Map();
+    this.tickets = new Map(); this.sessions = new Map(); this.recentCalls = new Map();
     this.websockets = new WebSocketServer({ noServer: true, maxPayload: 256 * 1024, perMessageDeflate: false,
       handleProtocols: protocols => [...protocols].find(value => value.startsWith('xai-client-secret.')) ?? false });
   }
@@ -31,6 +31,14 @@ export class Voice {
     session.voicePreference = voicePreference;
     return { applied: true };
   }
+  hasRecentCall(deviceId, agentId, windowMs = 60_000) {
+    if (typeof deviceId !== 'string' || typeof agentId !== 'string' || !deviceId || !agentId) return false;
+    const key = `${deviceId}:${agentId}`;
+    const entry = this.recentCalls.get(key);
+    if (!entry) return false;
+    if (entry.endedAtMs === null) return true;
+    return Date.now() - entry.endedAtMs <= windowMs;
+  }
   upgrade(request, socket, head) {
     const protocols = String(request.headers['sec-websocket-protocol'] ?? '').split(',').map(item => item.trim());
     const credentials = protocols.filter(item => /^xai-client-secret\.[A-Za-z0-9_-]{43}$/.test(item));
@@ -48,9 +56,18 @@ export class Voice {
     this.tickets.delete(key);
     this.websockets.handleUpgrade(request, socket, head, ws => {
       this.connections.track(ticket.deviceId, socket);
+      const callKey = `${ticket.deviceId}:${ticket.agentId}`;
+      const now = Date.now();
+      for (const [k, v] of this.recentCalls) {
+        if (v.endedAtMs !== null && now - v.endedAtMs > 120_000) this.recentCalls.delete(k);
+      }
+      this.recentCalls.set(callKey, { endedAtMs: null });
       const session = new VoiceSession({ ...ticket, ws, speech: this.speech, synthesis: this.synthesis,
         hostCall: this.hostCall, hostEvents: this.hostEvents, audioCache: this.audioCache,
-        onClose: () => this.sessions.delete(ticket.deviceId) });
+        onClose: () => {
+          this.sessions.delete(ticket.deviceId);
+          this.recentCalls.set(callKey, { endedAtMs: Date.now() });
+        } });
       this.sessions.set(ticket.deviceId, session);
     });
   }

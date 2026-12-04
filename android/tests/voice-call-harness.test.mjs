@@ -126,13 +126,16 @@ test('buildAndroidHbcRecipes exposes realtime endpoint patching helpers', () => 
   assert.equal(typeof buildAndroidHbcRecipes, 'function');
 });
 
-test('VoiceCallOverlay and TaskProgressOverlay isolate occluded screens, keep gear on active call screen only, and restrict replay to chat transcript cards', () => {
+test('VoiceCallOverlay and TaskProgressOverlay isolate occluded screens, replace voice-call-settings cleanly, and enable replay on voice-call transcripts', () => {
   const voiceSrc = fs.readFileSync(path.join(COMPANION_DIR, 'VoiceCallOverlay.java'), 'utf8');
   assert.ok(voiceSrc.includes('static boolean isCallScreenActive()'), 'missing VoiceCallOverlay.isCallScreenActive');
   assert.ok(voiceSrc.includes('isOccludingFullScreenChild'), 'missing full-screen occlusion guard');
   assert.ok(voiceSrc.includes('clsName.contains("ScreenStack")'), 'missing ScreenStack topmost-child filter');
-  assert.ok(voiceSrc.includes('renderGearButton(act, decorGroup, st, hasActiveAgent && isCallScreen'), 'gear button must only show on active call screen');
-  assert.ok(voiceSrc.includes('boolean allowReplay = hasActiveAgent && !isHomeScreen && !isCallScreen && st.hasComposer && st.hasVoiceReceipt'), 'replay buttons must only render inside chat voice receipts');
+  assert.ok(voiceSrc.includes('"voice-call-settings"'), 'VoiceCallOverlay must replace RN voice-call-settings panel');
+  assert.ok(voiceSrc.includes('SETTINGS_CARD_TAG'), 'VoiceCallOverlay must render Host settings card over voice-call-settings');
+  assert.ok(!voiceSrc.includes('GEAR_TAG'), 'duplicate top-right GEAR_TAG button must be removed');
+  assert.ok(voiceSrc.includes('"voice-call-turn"') && voiceSrc.includes('"voice-call-transcript"'), 'replay buttons must support voice-call-transcript/voice-call-turn views');
+  assert.ok(!voiceSrc.includes('st.hasComposer && st.hasVoiceReceipt'), 'replay buttons must not require st.hasComposer');
   assert.ok(!voiceSrc.includes('allowByCallContext'), 'legacy allowByCallContext must not attach replay pills to live captions');
 
   const taskSrc = fs.readFileSync(path.join(COMPANION_DIR, 'TaskProgressOverlay.java'), 'utf8');
