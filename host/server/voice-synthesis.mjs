@@ -24,6 +24,35 @@ function upstreamError(status) {
   return new HttpError(502, `Voice service returned HTTP ${status}`);
 }
 
+
+/** Parses "rate=44100" from a Content-Type such as audio/pcm;rate=44100;channels=1. */
+function pcmRate(contentType) {
+  const match = /(?:^|;)\s*rate\s*=\s*(\d{3,6})/i.exec(contentType || "");
+  const rate = match ? Number(match[1]) : VOICE_OUTPUT.sampleRate;
+  return rate >= 8000 && rate <= 192000 ? rate : VOICE_OUTPUT.sampleRate;
+}
+
+/** Streaming linear resampler for 16-bit mono PCM; keeps the fractional position across chunks. */
+async function* resamplePcm(chunks, fromRate, toRate) {
+  if (fromRate === toRate) { yield* chunks; return; }
+  const step = fromRate / toRate;
+  let position = 0, previous = null;
+  for await (const chunk of chunks) {
+    const input = new Int16Array(chunk.buffer.slice(chunk.byteOffset, chunk.byteOffset + chunk.length));
+    const length = input.length + (previous === null ? 0 : 1);
+    const sample = index => (previous === null ? input[index] : index === 0 ? previous : input[index - 1]);
+    const out = [];
+    while (position + 1 < length) {
+      const base = Math.floor(position), fraction = position - base;
+      out.push(Math.round(sample(base) * (1 - fraction) + sample(base + 1) * fraction));
+      position += step;
+    }
+    position -= length - 1;
+    previous = input[input.length - 1];
+    if (out.length) yield Buffer.from(Int16Array.from(out).buffer);
+  }
+}
+
 /** Yields PCM as it arrives, preserving sample boundaries and bounding output memory. */
 async function* audioChunks(body, signal) {
   const reader = body.getReader();
@@ -81,7 +110,7 @@ export class VoiceSynthesis {
       check(!type || ['audio/pcm', 'audio/x-pcm', 'audio/raw', 'application/octet-stream'].includes(type),
         502, 'Voice service did not return PCM audio');
       check(response.body, 502, 'Voice service returned no audio');
-      yield* audioChunks(response.body, combined);
+      yield* resamplePcm(audioChunks(response.body, combined), pcmRate(response.headers.get("content-type")), VOICE_OUTPUT.sampleRate);
     } catch (error) {
       if (timeout.aborted) throw new HttpError(504, 'Voice synthesis timed out');
       if (combined.aborted) throw new HttpError(499, 'Voice synthesis cancelled');

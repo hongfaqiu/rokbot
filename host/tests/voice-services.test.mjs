@@ -153,3 +153,45 @@ test('a Bot-specific voice stays selected after the default voice changes', asyn
   assert.deepEqual(received, ['sage', 'nova']);
   await value.synthesis.close();
 });
+
+// OpenRouter and some OpenAI-compatible services answer response_format=pcm at their own rate
+// (for example audio/pcm;rate=44100). The call is fixed at 24 kHz, so these must be resampled.
+async function resampleFixture(t, contentType, samples, split = samples.length * 2) {
+  const value = await fixture(t);
+  const body = Buffer.from(new Int16Array(samples).buffer);
+  const origin = await upstream(t, (request, response) => {
+    request.resume();
+    response.writeHead(200, { 'content-type': contentType });
+    response.write(body.subarray(0, split));
+    response.end(body.subarray(split));
+  });
+  await value.config.save({ enabled: true, tts: {
+    provider: 'openai', endpoint: `${origin}/v1/audio/speech`, apiKey: key, model: 'm', voice: 'v',
+  } });
+  const output = Buffer.concat(await Array.fromAsync(value.synthesis.stream('Hello')));
+  await value.synthesis.close();
+  return output;
+}
+
+test('44.1 kHz PCM from an OpenAI-compatible service is resampled to the 24 kHz call format', async t => {
+  const samples = Array.from({ length: 4410 }, (_, index) => Math.round(Math.sin(index / 20) * 12000));
+  const output = await resampleFixture(t, 'audio/pcm;rate=44100;channels=1', samples);
+  // 4410 samples at 44.1 kHz last 100 ms, which is 2400 samples at 24 kHz.
+  assert.ok(Math.abs(output.length / 2 - 2400) <= 2, `got ${output.length / 2} samples`);
+  const resampled = new Int16Array(output.buffer, output.byteOffset, output.length / 2);
+  assert.ok(Math.max(...resampled) > 11000 && Math.min(...resampled) < -11000, 'amplitude is preserved');
+});
+
+test('PCM already at 24 kHz, or with no declared rate, is passed through unchanged', async t => {
+  const samples = [10, -20, 30, -40, 50, -60];
+  const expected = Buffer.from(new Int16Array(samples).buffer);
+  assert.deepEqual(await resampleFixture(t, 'audio/pcm;rate=24000', samples), expected);
+  assert.deepEqual(await resampleFixture(t, 'audio/pcm', samples), expected);
+});
+
+test('resampling gives the same length when the stream arrives in odd-sized chunks', async t => {
+  const samples = Array.from({ length: 2205 }, (_, index) => Math.round(Math.sin(index / 9) * 9000));
+  const whole = await resampleFixture(t, 'audio/pcm;rate=44100', samples);
+  const split = await resampleFixture(t, 'audio/pcm;rate=44100', samples, 1002);
+  assert.ok(Math.abs(whole.length - split.length) <= 4, `${whole.length} vs ${split.length}`);
+});
