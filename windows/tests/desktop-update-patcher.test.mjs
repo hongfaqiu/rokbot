@@ -211,7 +211,7 @@ test('Windows 1.3.0 pins, notification-policy.json, and desktop local-client bun
     assert.equal(existsSync(path.join(repoRoot, rel)), true, `Missing desktop client file: ${rel}`);
   }
   const preload = await readFile(path.join(repoRoot, 'mac/clients/desktop/preload.cjs'), 'utf8');
-  for (const method of ['getLocalStatus', 'getModelConfig', 'updateModelConfig', 'fetchModelCatalog', 'testModelConfig']) {
+  for (const method of ['getLocalStatus', 'getModelConfig', 'updateModelConfig', 'fetchModelCatalog', 'testModelConfig', 'forceReloadModel']) {
     assert.match(preload, new RegExp(`\\b${method}\\b`), `preload.cjs missing window.localBot.${method}`);
   }
 });

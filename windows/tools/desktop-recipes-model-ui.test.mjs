@@ -326,6 +326,13 @@ async function startModelTestServer() {
         return send(400, { error: err.message });
       }
     }
+    if (req.url === '/local/model/reload/force' && req.method === 'POST') {
+      if (reload?.status !== 'waiting') {
+        return send(409, { error: 'No model configuration is waiting to be applied.', code: 'reload-not-waiting' });
+      }
+      reload = { ...reload, forceRequestedAt: new Date().toISOString() };
+      return send(202, { ok: true, reload });
+    }
     return send(404, { error: 'Not found' });
   });
 
@@ -357,6 +364,7 @@ async function startModelTestServer() {
     updateModelConfig: payload => httpLocalBot._req('/local/model', 'PUT', payload),
     fetchModelCatalog: payload => httpLocalBot._req('/local/model/catalog', 'POST', payload),
     testModelConfig: payload => httpLocalBot._req('/local/model/test', 'POST', payload),
+    forceReloadModel: payload => httpLocalBot._req('/local/model/reload/force', 'POST', payload ?? {}),
   };
 
   return {
@@ -1368,4 +1376,97 @@ test('RokModelSettings renders Bot names via listAgents, scenarioRoutes round-tr
     suggestions: { profileId: 'prof-ds', effort: 'low' },
     autoReview: { profileId: 'prof-ds', effort: 'default' },
   });
+});
+
+test('RokModelConfigModal renders runningTurns waiting copy, bilingual Force apply button with confirm, and continues polling to applied', async t => {
+  const harness = createReactTestHarness();
+  t.after(() => harness.unmount());
+
+  let locale = 'zh-CN';
+  let reloadState = {
+    revision: 'rev-wait-1',
+    status: 'waiting',
+    runningTurns: 2,
+    forceable: true,
+    forceRequestedAt: null,
+  };
+  let forceCalls = 0;
+  let confirmCalls = [];
+  let confirmResult = false;
+  harness.window.confirm = msg => {
+    confirmCalls.push(msg);
+    return confirmResult;
+  };
+
+  const localBot = {
+    get locale() { return locale; },
+    getLocalStatus: async () => ({ ok: true, role: 'admin', needsModel: false, canConfigureModel: true }),
+    getModelConfig: async () => ({
+      ok: true,
+      config: { version: 1, providers: [], profiles: [], defaultRoute: null, botRoutes: {} },
+      configured: true,
+      needsModel: false,
+      routingMigrated: false,
+      reload: reloadState,
+      canConfigureModel: true,
+    }),
+    forceReloadModel: async () => {
+      forceCalls++;
+      reloadState = { ...reloadState, forceRequestedAt: '2026-12-04T09:00:00.000Z' };
+      return { ok: true, reload: reloadState };
+    },
+  };
+
+  const { RokModelConfigModal } = await loadExtensionsInVm(harness, localBot);
+
+  // 1) Chinese waiting with runningTurns: 2 + forceable: true
+  harness.mount(harness.JSX.jsx(RokModelConfigModal, { open: true, onOpenChange: () => {} }));
+  await harness.waitFor(tree => /当前有 2 个会话在运行/.test(collectText(tree)));
+  assert.match(collectText(harness.getTree()), /已保存。当前有 2 个会话在运行，空闲后自动应用。/);
+
+  const forceBtnZh = findNodes(harness.getTree(), n => n.tag === 'button' && n.props['data-rokbot-force-reload'] === 'true')[0];
+  assert.ok(forceBtnZh, 'force apply button must render when waiting && forceable');
+  assert.equal(forceBtnZh.props.children, '立即强制应用');
+
+  // Cancelling confirm does not call forceReloadModel
+  confirmResult = false;
+  forceBtnZh.props.onClick();
+  await harness.flushMicrotasks();
+  assert.equal(confirmCalls.length, 1);
+  assert.match(confirmCalls[0], /这会中断当前正在运行的任务并重启 Host，被中断的会话会自动恢复。确定立即应用吗？/);
+  assert.equal(forceCalls, 0);
+
+  // Confirming calls forceReloadModel and updates notice + disables button
+  confirmResult = true;
+  forceBtnZh.props.onClick();
+  await harness.waitFor(() => forceCalls === 1);
+  await harness.waitFor(tree => /已请求强制应用/.test(collectText(tree)));
+  const disabledBtn = findNodes(harness.getTree(), n => n.tag === 'button' && n.props['data-rokbot-force-reload'] === 'true')[0];
+  assert.equal(disabledBtn.props.disabled, true);
+
+  // Poll transitions to applied and removes force button
+  reloadState = { revision: 'rev-wait-1', status: 'applied', runningTurns: 0, forceable: false, forceRequestedAt: null };
+  await harness.runNextTimer();
+  await harness.waitFor(tree => /配置已应用到 Host/.test(collectText(tree)));
+  assert.equal(findNodes(harness.getTree(), n => n.tag === 'button' && n.props['data-rokbot-force-reload'] === 'true').length, 0);
+
+  // 2) English waiting with runningTurns: null & forceable: false hides button and shows generic waiting copy
+  locale = 'en-US';
+  reloadState = { revision: 'rev-wait-2', status: 'waiting', runningTurns: null, forceable: false, forceRequestedAt: null };
+  harness.unmount();
+  harness.mount(harness.JSX.jsx(RokModelConfigModal, { open: true, onOpenChange: () => {} }));
+  await harness.waitFor(tree => /Saved\. Waiting for Host to apply configuration/.test(collectText(tree)));
+  assert.equal(findNodes(harness.getTree(), n => n.tag === 'button' && n.props['data-rokbot-force-reload'] === 'true').length, 0);
+
+  // 3) English waiting with forceable: true & runningTurns: 1 shows Force apply now and English confirm copy
+  reloadState = { revision: 'rev-wait-3', status: 'waiting', runningTurns: 1, forceable: true, forceRequestedAt: null };
+  await harness.runNextTimer();
+  await harness.waitFor(tree => /1 session is currently running/.test(collectText(tree)));
+  const forceBtnEn = findNodes(harness.getTree(), n => n.tag === 'button' && n.props['data-rokbot-force-reload'] === 'true')[0];
+  assert.ok(forceBtnEn);
+  assert.equal(forceBtnEn.props.children, 'Force apply now');
+  confirmResult = false;
+  forceBtnEn.props.onClick();
+  await harness.flushMicrotasks();
+  assert.match(confirmCalls.at(-1), /interrupt currently running tasks and restart the Host/i);
 });
