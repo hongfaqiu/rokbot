@@ -204,14 +204,18 @@ export function createTaskProgressHub({
       if (Array.isArray(snap)) runnerActivity = snap.slice(-8).map((line) => clip(line, 160));
     } catch {}
     const activity = activityByAgent.get(agentId) ?? [];
-    const mergedActivity = activity.length > 0
-      ? activity
-      : runnerActivity.map((line, i) => ({
-          id: `runner-${i}`,
-          atMs: now(),
-          kind: 'tool',
-          label: line,
-        }));
+    const seenTail = new Set(activity.slice(-8).map((entry) => entry.label));
+    const extraRunner = runnerActivity
+      .filter((line) => line && !seenTail.has(line))
+      .map((line, i) => ({
+        id: `runner-${i}`,
+        atMs: now(),
+        kind: 'tool',
+        label: line,
+      }));
+    const mergedActivity = extraRunner.length > 0
+      ? [...activity, ...extraRunner].slice(-ACTIVITY_RING_LIMIT)
+      : activity;
     const currentNowMs = now();
     const rosterEntry = readAgentSummaryRecord(agentId);
     const isRunning = rosterEntry?.isRunning === true || workers.some((w) => w.status === 'running');

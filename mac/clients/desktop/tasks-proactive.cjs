@@ -36,6 +36,19 @@
     return isZh ? `${hr}小时${min % 60}分` : `${hr}h ${min % 60}m`;
   }
 
+  function formatActivityTime(atMs) {
+    const ts = Number(atMs || 0);
+    if (!Number.isFinite(ts) || ts <= 0) return '';
+    try {
+      const d = new Date(ts);
+      if (Number.isNaN(d.getTime())) return '';
+      const pad = (n) => String(n).padStart(2, '0');
+      return `${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}`;
+    } catch {
+      return '';
+    }
+  }
+
   const ARCHETYPES = {
     executive: {
       zh: '执行助理', en: 'Executive Assistant',
@@ -136,6 +149,7 @@
       return {
         currentTasks: [],
         workers: [],
+        activity: [],
         summary: overviewSummary ?? null,
         done,
         total,
@@ -145,6 +159,9 @@
     }
     const rawTasks = Array.isArray(snap.tasks) ? snap.tasks : [];
     const workers = Array.isArray(snap.workers) ? snap.workers : [];
+    const activity = Array.isArray(snap.activity)
+      ? snap.activity.filter((a) => a && String(a.label || '').trim())
+      : [];
     const runningWorkers = workers.filter((w) => w && w.status === 'running');
     const currentTasks = filterCurrentTasks(rawTasks, {
       nowMs,
@@ -174,9 +191,13 @@
       if (newest.some((item) => item.status === 'for_review') || runningWorkers.some((w) => w.stalled)) phase = 'blocked';
       else if (snap.isRunning === true || runningWorkers.length > 0 || newest.some((item) => item.status === 'in_progress')) phase = 'working';
       else if (currentTasks.length > 0) phase = 'waiting';
+      const latestActivityLabel = activity.length > 0 ? String(activity[activity.length - 1].label || '').trim() : '';
       const headlineSummary = curTask
         ? `${ratio ? `${ratio} · ` : ''}${curTask.title || curTask.key}`
-        : (runningWorkers[0]?.lastActivity || runningWorkers[0]?.title || '');
+        : (runningWorkers[0]?.lastActivity
+          || runningWorkers[0]?.title
+          || latestActivityLabel
+          || (snap.isRunning === true ? String(snap.activeProgress?.summary || '').trim() : ''));
       summary = (currentTasks.length > 0 || runningWorkers.length > 0 || snap.isRunning === true)
         ? { summary: headlineSummary, phase, done: doneCount, total: totalCount, open: currentTasks.length, runningWorkers: runningWorkers.length }
         : null;
@@ -184,11 +205,12 @@
       summary = snap.activeProgress !== undefined ? snap.activeProgress : (overviewSummary ?? null);
     }
 
-    const done = Number(summary?.done ?? 0);
-    const total = Number(summary?.total ?? currentTasks.length);
+    const hideHistoricalRatio = currentTasks.length === 0 && (snap.isRunning === true || runningWorkers.length > 0);
+    const done = hideHistoricalRatio ? 0 : Number(summary?.done ?? 0);
+    const total = hideHistoricalRatio ? 0 : Number(summary?.total ?? currentTasks.length);
     const pct = total > 0 ? Math.max(0, Math.min(100, Math.round((done / total) * 100))) : 0;
     const phase = resolvePhase({ ...snap, tasks: currentTasks }, summary);
-    return { currentTasks, workers, summary, done, total, pct, phase };
+    return { currentTasks, workers, activity, summary, done, total, pct, phase };
   }
 
   function sortTasks(tasks, order = 'newest') {
@@ -542,17 +564,19 @@
       return JSON.stringify([agentId, phase, captionPhase, pct, headlineText, stateText, Boolean(activeSweep), Boolean(open)]);
     }
 
-    function popoverRenderKey(agentId, phase, pct, titleText, tasks, workers, addOpen, order, zh) {
+    function popoverRenderKey(agentId, phase, pct, titleText, tasks, workers, activity, isRunning, addOpen, order, zh) {
       return JSON.stringify([
         agentId,
         phase,
         pct,
         titleText,
+        Boolean(isRunning),
         Boolean(addOpen),
         order,
         Boolean(zh),
         tasks.map((task) => [task.key, task.title, task.status, task.notes || '', task.updatedAtMs || 0]),
-        workers.map((w) => [w.workId, w.kind, w.title, w.status, w.elapsedMs || 0, w.toolCallCount || 0, Boolean(w.stalled)]),
+        workers.map((w) => [w.workId, w.kind, w.title, w.status, w.lastActivity || '', w.elapsedMs || 0, w.toolCallCount || 0, Boolean(w.stalled)]),
+        activity.map((a) => [a.id || '', a.label || '', a.detail || '', a.atMs || 0, a.status || '']),
       ]);
     }
 
@@ -691,15 +715,21 @@
       const rawTasks = eff.currentTasks;
       const sortedTasks = sortTasks(rawTasks, sortOrder);
       const workers = eff.workers;
+      const activity = eff.activity;
+      const orderedActivity = sortOrder === 'oldest' ? activity.slice(-12) : activity.slice(-12).reverse();
       const effSummary = eff.summary;
       const done = eff.done;
       const total = eff.total;
       const pct = eff.pct;
       const phase = eff.phase;
-      const activeSweep = phase === 'working' || workers.some((w) => w.status === 'running');
-      const titleText = effSummary?.summary || (rawTasks.length ? t(zh, '当前任务清单', 'Current Tasks') : t(zh, '任务与后台进度', 'Task Progress'));
+      const isRunning = snap?.isRunning === true;
+      const activeSweep = phase === 'working' || isRunning || workers.some((w) => w.status === 'running');
+      const titleText = effSummary?.summary
+        || (rawTasks.length ? t(zh, '当前任务清单', 'Current Tasks')
+          : (workers.length || orderedActivity.length || isRunning ? t(zh, '正在处理当前请求…', 'Processing request…')
+            : t(zh, '任务与后台进度', 'Task Progress')));
 
-      const nextKey = popoverRenderKey(agentId, phase, pct, titleText, sortedTasks, workers, addRowOpen, sortOrder, zh);
+      const nextKey = popoverRenderKey(agentId, phase, pct, titleText, sortedTasks, workers, orderedActivity, isRunning, addRowOpen, sortOrder, zh);
       if (!force && popoverEl && !popoverEl.hidden && popoverEl.dataset.open === 'true' && nextKey === lastPopoverRenderKey) {
         return;
       }
@@ -751,14 +781,10 @@
       body.addEventListener('wheel', markUserScrolling, { passive: true });
       body.addEventListener('touchmove', markUserScrolling, { passive: true });
 
-      const tasksSec = doc.createElement('div');
-      tasksSec.className = 'rokbot-task-drawer__section';
-      if (sortedTasks.length === 0) {
-        const emptyEl = doc.createElement('div');
-        emptyEl.className = 'rokbot-task-drawer__empty';
-        emptyEl.textContent = t(zh, '当前暂无进行中的任务', 'No active tasks');
-        tasksSec.append(emptyEl);
-      } else {
+      const hasAddForm = typeof mutateTask === 'function' && addRowOpen;
+      if (sortedTasks.length > 0 || hasAddForm) {
+        const tasksSec = doc.createElement('div');
+        tasksSec.className = 'rokbot-task-drawer__section';
         for (const task of sortedTasks) {
           const item = doc.createElement('div');
           item.className = 'rokbot-task-drawer__item';
@@ -786,7 +812,7 @@
           titleLine.className = 'rokbot-task-drawer__title';
           titleLine.textContent = task.title || task.key;
           copy.append(titleLine);
-          if (task.notes && (task.status === 'for_review' || task.status === 'in_progress')) {
+          if (task.notes) {
             const notesLine = doc.createElement('div');
             notesLine.className = 'rokbot-task-drawer__note';
             notesLine.textContent = task.notes;
@@ -796,39 +822,39 @@
           item.append(check, copy);
           tasksSec.append(item);
         }
-      }
 
-      if (typeof mutateTask === 'function' && addRowOpen) {
-        const addForm = doc.createElement('form');
-        addForm.className = 'rokbot-task-drawer__add';
-        const input = doc.createElement('input');
-        input.type = 'text';
-        input.className = 'rokbot-task-drawer__input';
-        input.placeholder = t(zh, '+ 添加待办步骤…', '+ Add step…');
-        input.addEventListener('blur', () => {
-          setTimeout(() => flushPendingPopoverRender(), 0);
-        });
-        const addSubmit = doc.createElement('button');
-        addSubmit.type = 'submit';
-        addSubmit.className = 'rokbot-task-btn';
-        addSubmit.textContent = t(zh, '添加', 'Add');
-        addForm.append(input, addSubmit);
-        addForm.addEventListener('submit', (ev) => {
-          ev.preventDefault();
-          const title = input.value.trim();
-          if (!title) return;
-          void mutateTask(agentId, { op: 'create', title, status: 'queued' }).then((res) => {
-            input.value = '';
-            addRowOpen = false;
-            lastPopoverRenderKey = '';
-            pendingPopoverRender = null;
-            if (res?.snapshot) snapshotMap.set(agentId, res.snapshot);
-            renderCapsuleAndPopover();
-          }).catch(() => {});
-        });
-        tasksSec.append(addForm);
+        if (hasAddForm) {
+          const addForm = doc.createElement('form');
+          addForm.className = 'rokbot-task-drawer__add';
+          const input = doc.createElement('input');
+          input.type = 'text';
+          input.className = 'rokbot-task-drawer__input';
+          input.placeholder = t(zh, '+ 添加待办步骤…', '+ Add step…');
+          input.addEventListener('blur', () => {
+            setTimeout(() => flushPendingPopoverRender(), 0);
+          });
+          const addSubmit = doc.createElement('button');
+          addSubmit.type = 'submit';
+          addSubmit.className = 'rokbot-task-btn';
+          addSubmit.textContent = t(zh, '添加', 'Add');
+          addForm.append(input, addSubmit);
+          addForm.addEventListener('submit', (ev) => {
+            ev.preventDefault();
+            const title = input.value.trim();
+            if (!title) return;
+            void mutateTask(agentId, { op: 'create', title, status: 'queued' }).then((res) => {
+              input.value = '';
+              addRowOpen = false;
+              lastPopoverRenderKey = '';
+              pendingPopoverRender = null;
+              if (res?.snapshot) snapshotMap.set(agentId, res.snapshot);
+              renderCapsuleAndPopover();
+            }).catch(() => {});
+          });
+          tasksSec.append(addForm);
+        }
+        body.append(tasksSec);
       }
-      body.append(tasksSec);
 
       // Compact Live Background Workers
       if (workers.length > 0) {
@@ -847,6 +873,7 @@
           const wMeta = doc.createElement('div');
           wMeta.className = 'rokbot-task-drawer__note';
           wMeta.textContent = [
+            w.lastActivity ? String(w.lastActivity).trim() : '',
             formatDuration(w.elapsedMs, zh),
             t(zh, `${w.toolCallCount ?? 0} 次调用`, `${w.toolCallCount ?? 0} calls`),
             w.stalled ? t(zh, '停滞', 'Stalled') : '',
@@ -872,6 +899,77 @@
           workersSec.append(wRow);
         }
         body.append(workersSec);
+      }
+
+      // Live execution activity or active turn status when no tracked tasks exist
+      if (orderedActivity.length > 0) {
+        const actSec = doc.createElement('div');
+        actSec.className = 'rokbot-task-drawer__section';
+        if (sortedTasks.length > 0 || workers.length > 0) {
+          const subhead = doc.createElement('div');
+          subhead.className = 'rokbot-task-drawer__subhead';
+          subhead.textContent = t(zh, '实时执行动态', 'Live activity');
+          actSec.append(subhead);
+        }
+        for (let idx = 0; idx < orderedActivity.length; idx += 1) {
+          const entry = orderedActivity[idx];
+          const actRow = doc.createElement('div');
+          actRow.className = 'rokbot-task-drawer__activity';
+          const isLatest = sortOrder === 'oldest' ? idx === orderedActivity.length - 1 : idx === 0;
+          const dot = doc.createElement('span');
+          dot.className = (isRunning && isLatest) ? 'rokbot-worker-pulse' : 'rokbot-task-drawer__activity-dot';
+          const actCopy = doc.createElement('div');
+          actCopy.className = 'rokbot-task-drawer__copy';
+          const actTitle = doc.createElement('div');
+          actTitle.className = 'rokbot-task-drawer__title';
+          actTitle.textContent = String(entry.label || '').trim();
+          actCopy.append(actTitle);
+          if (entry.detail) {
+            const actNote = doc.createElement('div');
+            actNote.className = 'rokbot-task-drawer__note';
+            actNote.textContent = String(entry.detail).trim();
+            actCopy.append(actNote);
+          }
+          actRow.append(dot, actCopy);
+          const timeText = formatActivityTime(entry.atMs);
+          if (timeText) {
+            const timeEl = doc.createElement('span');
+            timeEl.className = 'rokbot-task-drawer__activity-time';
+            timeEl.textContent = timeText;
+            actRow.append(timeEl);
+          }
+          actSec.append(actRow);
+        }
+        body.append(actSec);
+      } else if (isRunning && sortedTasks.length === 0 && workers.length === 0) {
+        const turnSec = doc.createElement('div');
+        turnSec.className = 'rokbot-task-drawer__section';
+        const turnRow = doc.createElement('div');
+        turnRow.className = 'rokbot-task-drawer__worker';
+        const pulseDot = doc.createElement('span');
+        pulseDot.className = 'rokbot-worker-pulse';
+        const turnCopy = doc.createElement('div');
+        turnCopy.className = 'rokbot-task-drawer__copy';
+        const turnTitle = doc.createElement('div');
+        turnTitle.className = 'rokbot-task-drawer__title';
+        turnTitle.textContent = effSummary?.summary || t(zh, '正在处理当前请求…', 'Processing current request…');
+        const turnNote = doc.createElement('div');
+        turnNote.className = 'rokbot-task-drawer__note';
+        turnNote.textContent = t(zh, '正在执行中，实时步骤将在此更新', 'Running turn — live steps appear here');
+        turnCopy.append(turnTitle, turnNote);
+        turnRow.append(pulseDot, turnCopy);
+        turnSec.append(turnRow);
+        body.append(turnSec);
+      } else if (sortedTasks.length === 0 && workers.length === 0) {
+        const emptySec = doc.createElement('div');
+        emptySec.className = 'rokbot-task-drawer__section';
+        const emptyEl = doc.createElement('div');
+        emptyEl.className = 'rokbot-task-drawer__empty';
+        emptyEl.textContent = !snap
+          ? t(zh, '正在加载任务详情…', 'Loading task details…')
+          : t(zh, '当前暂无进行中的任务', 'No active tasks');
+        emptySec.append(emptyEl);
+        body.append(emptySec);
       }
 
       pop.append(body);
@@ -948,7 +1046,7 @@
       }
       const pctNote = doc.createElement('span');
       pctNote.className = 'rokbot-task-popover__pct';
-      pctNote.textContent = `${pct}%`;
+      pctNote.textContent = (total === 0 && activeSweep) ? t(zh, '进行中', 'Running') : `${pct}%`;
       footer.append(pctNote);
       pop.append(footer);
 
@@ -1666,6 +1764,7 @@
             if (item?.agentId) next.set(item.agentId, item);
           }
           overviewMap = next;
+          if (id && !snapshotMap.has(id)) syncDom();
         }
         if (id && typeof getSnapshot === 'function') {
           const res = await getSnapshot(id);

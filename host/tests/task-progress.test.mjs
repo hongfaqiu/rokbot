@@ -176,3 +176,24 @@ test('publishAutomationsForSession broadcasts even when session is not Host acti
   assert.equal(emitted.length, 0);
   assert.deepEqual(published, [{ agentId: 'bg-bot', automations: [{ id: 'r1', isEnabled: true }] }]);
 });
+
+test('getSnapshot merges runner.getActivitySnapshot() lines even when noteActivity has prior entries', async (t) => {
+  const dir = await mkdtemp(join(tmpdir(), 'rokbot-tp-act-'));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const hub = createTaskProgressHub({
+    tm: {
+      roster: { listAgentsSync: () => [{ id: 'b1', name: 'Bot 1', isRunning: true }] },
+      runnerRegistry: {
+        peekRunner: (id) => (id === 'b1' ? { getActivitySnapshot: () => ['Reading server.mjs', 'Running grep'] } : null),
+      },
+    },
+    resolveAgentDir: () => dir,
+  });
+  t.after(() => hub.dispose());
+  hub.noteActivity('b1', { kind: 'message', label: '收到用户消息' });
+  const snap = hub.getSnapshot('b1');
+  assert.deepEqual(
+    snap.activity.map((x) => x.label),
+    ['收到用户消息', 'Reading server.mjs', 'Running grep'],
+  );
+});

@@ -1022,3 +1022,96 @@ test('Global proactive settings support custom quiet hours and Bot details saves
   bp.destroy();
   tp.destroy();
 });
+
+test('popover shows live execution activity, running turn state, and loading text instead of empty placeholder', async () => {
+  const doc = createDomStub();
+  const win = createWindowStub(doc);
+  const header = doc.createElement('div');
+  header.className = 'sand-chat-header';
+  const row = doc.createElement('div');
+  row.className = 'sand-chat-header__identity-row';
+  const identity = doc.createElement('button');
+  identity.className = 'sand-chat-header__identity';
+  row.append(identity);
+  header.append(row);
+  doc.body.append(header);
+
+  const now = Date.now();
+  let mode = 'slow-load';
+  let resolveSlow = null;
+  const ctrl = tasksProactive.installTasksProactive({
+    document: doc,
+    window: win,
+    locale: 'zh-CN',
+    getViewingAgentId: () => 'live-bot',
+    listOverview: async () => ({
+      items: [{
+        agentId: 'live-bot',
+        isRunning: true,
+        activeProgress: { summary: '正在处理中…', phase: 'working', done: 0, total: 0 },
+        openTaskCount: 0,
+        runningWorkerCount: 0,
+      }],
+    }),
+    getSnapshot: async () => {
+      if (mode === 'slow-load') {
+        await new Promise((r) => { resolveSlow = r; });
+      }
+      if (mode === 'activity') {
+        return {
+          ok: true,
+          snapshot: {
+            agentId: 'live-bot',
+            isRunning: true,
+            tasks: [{ key: 'T-old', title: '历史已完成', status: 'done', updatedAtMs: now - 1000 }],
+            workers: [],
+            activity: [
+              { id: 'a1', kind: 'tool', label: '执行工具: readFile', atMs: now - 1000 },
+              { id: 'a2', kind: 'tool', label: '执行工具: grep', atMs: now },
+            ],
+            activeProgress: { summary: '正在处理中…', phase: 'working', done: 0, total: 0 },
+          },
+        };
+      }
+      return {
+        ok: true,
+        snapshot: {
+          agentId: 'live-bot',
+          isRunning: true,
+          tasks: [],
+          workers: [],
+          activity: [],
+          activeProgress: { summary: '正在处理中…', phase: 'working', done: 0, total: 0 },
+        },
+      };
+    },
+  });
+
+  // Initial click before snapshot finishes loading shows loading text, not empty placeholder
+  await new Promise((r) => setTimeout(r, 10));
+  const cap = doc.querySelector('.rokbot-task-capsule');
+  assert.ok(cap && cap.hidden === false);
+  cap.click();
+  const popover = doc.querySelector('.rokbot-task-popover');
+  assert.match(popover.textContent, /正在加载任务详情/);
+  assert.doesNotMatch(popover.textContent, /当前暂无进行中的任务/);
+
+  // Complete with activity + stale/done task filtered out -> shows live activity newest-first and "进行中"
+  mode = 'activity';
+  resolveSlow?.();
+  await new Promise((r) => setTimeout(r, 20));
+  await ctrl.refresh();
+  assert.match(cap.textContent, /执行工具: grep/);
+  const actTitles = popover.querySelectorAll('.rokbot-task-drawer__activity .rokbot-task-drawer__title').map((el) => el.textContent);
+  assert.deepEqual(actTitles, ['执行工具: grep', '执行工具: readFile']);
+  assert.doesNotMatch(popover.textContent, /当前暂无进行中的任务/);
+  assert.equal(popover.querySelector('.rokbot-task-popover__pct').textContent, '进行中');
+
+  // Switch to running turn with empty tasks/workers/activity -> shows running row instead of empty placeholder
+  mode = 'running-turn';
+  await ctrl.refresh();
+  assert.match(popover.textContent, /正在执行中/);
+  assert.doesNotMatch(popover.textContent, /当前暂无进行中的任务/);
+
+  ctrl.destroy();
+});
