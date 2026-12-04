@@ -204,5 +204,29 @@ export class VoiceConfig {
     if (!candidate) return { ...base, speed };
     return { ...base, speed, referenceId: candidate.referenceId || base.referenceId, voice: candidate.voice || base.voice };
   }
+  resolvePreviewConfig(override) {
+    check(this.store.value.enabled, 503, 'Voice chat is not configured');
+    const base = this.validateReady(this.store.value.tts, 503);
+    if (override == null) return base;
+    check(typeof override === 'object' && !Array.isArray(override), 400, 'Invalid voice configuration');
+    if (override.provider !== undefined && override.provider !== '') {
+      const provider = field(override.provider, 'candidate provider', 20);
+      check(provider === base.provider, 400, 'Voice candidate does not match its provider');
+    }
+    const next = { ...base };
+    if (base.provider === 'fish' && override.referenceId !== undefined) {
+      const referenceId = field(override.referenceId, 'reference ID');
+      if (referenceId) next.referenceId = referenceId;
+    }
+    if (base.provider === 'openai' && override.voice !== undefined) {
+      const voice = field(override.voice, 'voice');
+      if (voice) next.voice = voice;
+    }
+    if (override.speed !== undefined) {
+      check(Number.isFinite(override.speed) && override.speed >= 0.5 && override.speed <= 2, 400, 'Voice speed must be 0.5–2');
+      next.speed = override.speed;
+    }
+    return next;
+  }
   async close() { await this.store.tail; }
 }

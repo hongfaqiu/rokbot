@@ -20,7 +20,6 @@ import { VoiceConfig, callVoicePreference } from './voice-config.mjs';
 import { VoiceSynthesis } from './voice-synthesis.mjs';
 import { listFishVoices } from './voice-catalog.mjs';
 import { Voice } from './voice.mjs';
-import { pcmWav } from './voice-audio.mjs';
 import { AudioSpeech, SPEECH_RPC_PATH } from './audio-speech.mjs';
 import { AvatarImage, AVATAR_IMAGE_LOCAL_PATH, AVATAR_IMAGE_RPC_PATH } from './avatar-image.mjs';
 import { HarnessSettings } from './harness-settings.mjs';
@@ -1500,14 +1499,22 @@ export async function createSelfHostServer(options = {}) {
     }
     if (method === 'POST' && path === '/admin/api/voice/test') {
       requireAdmin(actor);
-      limiter.check(`voice-test:${request.socket.remoteAddress}`, 6);
-      const { text } = await jsonBody(request, 8192);
+      limiter.check(`voice-test:${request.socket.remoteAddress}`, 30);
+      const body = await jsonBody(request, 8192);
+      const text = body?.text;
       check(typeof text === 'string' && text.length <= 300, 400, '试听文字最多 300 字');
+      check(text.trim().length > 0, 400, '请输入试听文字');
+      const override = ['voice', 'referenceId', 'provider', 'speed'].some(key => body[key] !== undefined)
+        ? { voice: body.voice, referenceId: body.referenceId, provider: body.provider, speed: body.speed }
+        : undefined;
       const abort = new AbortController(); response.on('close', () => abort.abort());
-      const chunks = [];
-      for await (const chunk of synthesis.stream(text, { signal: abort.signal })) chunks.push(chunk);
-      const wav = pcmWav(Buffer.concat(chunks));
-      response.writeHead(200, { 'content-type': 'audio/wav', 'content-length': wav.length });
+      const { wav, sampleRate } = await synthesis.synthesizeWav(text, { signal: abort.signal, override });
+      response.writeHead(200, {
+        'content-type': 'audio/wav',
+        'content-length': wav.length,
+        'x-audio-sample-rate': String(sampleRate),
+        'cache-control': 'no-store',
+      });
       return response.end(wav);
     }
     // Auto-approve rules, the approval audit log and "always allow" grants are Host-wide policy.
