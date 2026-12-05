@@ -1,7 +1,6 @@
 package dev.rokbot.nativeapp;
 
 import android.app.Activity;
-import android.app.AlertDialog;
 import android.content.Context;
 import android.graphics.Canvas;
 import android.graphics.Paint;
@@ -31,7 +30,6 @@ import android.widget.FrameLayout;
 import android.widget.LinearLayout;
 import android.widget.ProgressBar;
 import android.widget.ScrollView;
-import android.widget.SeekBar;
 import android.widget.TextView;
 import android.widget.Toast;
 
@@ -66,6 +64,7 @@ final class VoiceCallOverlay {
     private static final String TAG = "RokBotVoiceOverlay";
     private static final String SETTINGS_CARD_TAG = "rokbot_voice_settings_card";
     private static final String EDIT_VOICE_CARD_TAG = "rokbot_edit_voice_card";
+    private static final String DROPDOWN_LAYER_TAG = "rokbot_voice_dropdown_layer";
     private static final String REPLAY_LAYER_TAG = "rokbot_voice_replay_layer";
     private static final long ACTIVE_CALL_WINDOW_MS = 30L * 60L * 1000L;
     private static final Pattern TIME_ONLY_RE = Pattern.compile("^\\d{1,2}:\\d{2}$");
@@ -92,18 +91,20 @@ final class VoiceCallOverlay {
     private static volatile String sCallAgentId = "";
     private static volatile long sLastVoiceMintMs = 0L;
 
-    // In-place Host voice settings card state
-    private static boolean sSettingsOpen = false;
-    private static String sSettingsAgentId = "";
+    // Shared Host voice options cache
     private static boolean sOptionsLoading = false;
     private static boolean sOptionsLoaded = false;
     private static JSONObject sCachedOptions = null;
     private static String sOptionsError = null;
+
+    // In-call Host voice card state
+    private static boolean sSettingsOpen = false;
+    private static String sSettingsAgentId = "";
     private static String sLastSettingsLayoutSig = "";
-    private static WeakReference<LinearLayout> sVoiceListRef = new WeakReference<>(null);
-    private static WeakReference<ProgressBar> sSpinnerRef = new WeakReference<>(null);
-    private static WeakReference<TextView> sHintRef = new WeakReference<>(null);
-    private static final List<Map<String, Object>> sVoiceRowRefs = new ArrayList<>();
+    private static WeakReference<ViewGroup> sHiddenSettingsTarget = new WeakReference<>(null);
+    private static WeakReference<ViewGroup> sHiddenSettingsSibling = new WeakReference<>(null);
+    private static WeakReference<TextView> sInCallVoiceValueRef = new WeakReference<>(null);
+    private static WeakReference<TextView> sInCallSpeedValueRef = new WeakReference<>(null);
 
     // Bot Edit screen Host voice card state
     private static boolean sEditVoiceOpen = false;
@@ -112,11 +113,17 @@ final class VoiceCallOverlay {
     private static WeakReference<ViewGroup> sHiddenEditVoiceTarget = new WeakReference<>(null);
     private static WeakReference<TextView> sEditVoiceValueRef = new WeakReference<>(null);
     private static WeakReference<TextView> sEditSpeedValueRef = new WeakReference<>(null);
-    private static AlertDialog sEditPickerDialog = null;
-    private static WeakReference<LinearLayout> sEditPickerListRef = new WeakReference<>(null);
-    private static WeakReference<ProgressBar> sEditPickerSpinnerRef = new WeakReference<>(null);
-    private static WeakReference<TextView> sEditPickerHintRef = new WeakReference<>(null);
-    private static final List<Map<String, Object>> sEditPickerRowRefs = new ArrayList<>();
+
+    // Floating dropdown state (shared by Bot Edit and In-Call cards)
+    private static String sDropdownKind = ""; // "voice" | "speed" | ""
+    private static String sDropdownAgentId = "";
+    private static boolean sDropdownInCall = false;
+    private static final Rect sDropdownCardRect = new Rect();
+    private static final Rect sDropdownAnchorRect = new Rect();
+    private static WeakReference<LinearLayout> sDropdownListRef = new WeakReference<>(null);
+    private static WeakReference<ProgressBar> sDropdownSpinnerRef = new WeakReference<>(null);
+    private static WeakReference<TextView> sDropdownHintRef = new WeakReference<>(null);
+    private static final List<Map<String, Object>> sDropdownRowRefs = new ArrayList<>();
 
     // Audio replay state
     private static MediaPlayer sMediaPlayer = null;
@@ -248,6 +255,7 @@ final class VoiceCallOverlay {
             sCallScreenVisible = false;
             TaskProgressOverlay.onVoiceCallScreenChanged();
         }
+        dismissDropdown(decor);
         resetSettingsState(decor);
         resetEditVoiceState(decor);
         sLastReplaySig = "";
@@ -260,13 +268,26 @@ final class VoiceCallOverlay {
     private static void resetSettingsState(View decor) {
         sSettingsOpen = false;
         sSettingsAgentId = "";
+        sLastSettingsLayoutSig = "";
+        sInCallVoiceValueRef = new WeakReference<>(null);
+        sInCallSpeedValueRef = new WeakReference<>(null);
+        ViewGroup prevTarget = sHiddenSettingsTarget.get();
+        sHiddenSettingsTarget = new WeakReference<>(null);
+        if (prevTarget != null) {
+            try { prevTarget.setAlpha(1f); } catch (Throwable ignored) {}
+        }
+        ViewGroup prevSib = sHiddenSettingsSibling.get();
+        sHiddenSettingsSibling = new WeakReference<>(null);
+        if (prevSib != null) {
+            try { prevSib.setAlpha(1f); } catch (Throwable ignored) {}
+        }
+        if (sDropdownInCall) dismissDropdown(decor);
         if (!sEditVoiceOpen) {
             sOptionsLoading = false;
             sOptionsLoaded = false;
             sCachedOptions = null;
             sOptionsError = null;
         }
-        sLastSettingsLayoutSig = "";
         restoreHiddenChildren(HIDDEN_SETTINGS_CHILDREN);
         if (decor instanceof ViewGroup) {
             View card = decor.findViewWithTag(SETTINGS_CARD_TAG);
@@ -278,10 +299,14 @@ final class VoiceCallOverlay {
         sEditVoiceOpen = false;
         sEditVoiceAgentId = "";
         sLastEditVoiceLayoutSig = "";
-        sHiddenEditVoiceTarget = new WeakReference<>(null);
         sEditVoiceValueRef = new WeakReference<>(null);
         sEditSpeedValueRef = new WeakReference<>(null);
-        dismissEditPickerDialog();
+        ViewGroup prevTarget = sHiddenEditVoiceTarget.get();
+        sHiddenEditVoiceTarget = new WeakReference<>(null);
+        if (prevTarget != null) {
+            try { prevTarget.setAlpha(1f); } catch (Throwable ignored) {}
+        }
+        if (!sDropdownInCall) dismissDropdown(decor);
         if (!sSettingsOpen) {
             sOptionsLoading = false;
             sOptionsLoaded = false;
@@ -295,15 +320,19 @@ final class VoiceCallOverlay {
         }
     }
 
-    private static void dismissEditPickerDialog() {
-        AlertDialog dlg = sEditPickerDialog;
-        sEditPickerDialog = null;
-        sEditPickerListRef = new WeakReference<>(null);
-        sEditPickerSpinnerRef = new WeakReference<>(null);
-        sEditPickerHintRef = new WeakReference<>(null);
-        sEditPickerRowRefs.clear();
-        if (dlg != null) {
-            try { dlg.dismiss(); } catch (Throwable ignored) {}
+    private static void dismissDropdown(View decor) {
+        sDropdownKind = "";
+        sDropdownAgentId = "";
+        sDropdownListRef = new WeakReference<>(null);
+        sDropdownSpinnerRef = new WeakReference<>(null);
+        sDropdownHintRef = new WeakReference<>(null);
+        sDropdownRowRefs.clear();
+        if (decor instanceof ViewGroup) {
+            View layer = decor.findViewWithTag(DROPDOWN_LAYER_TAG);
+            if (layer instanceof ViewGroup) {
+                ((ViewGroup) layer).removeAllViews();
+                layer.setVisibility(View.GONE);
+            }
         }
     }
 
@@ -428,9 +457,12 @@ final class VoiceCallOverlay {
     private static void walkTree(
             Activity act, View v, ScanState st,
             int screenW, int screenH, int headerMinY, int headerMaxY, int depth) {
-        if (v == null || depth > 40 || v.getVisibility() != View.VISIBLE || v.getAlpha() <= 0.05f) return;
+        boolean isTrackedTarget = v != null && (v == sHiddenSettingsTarget.get()
+                || v == sHiddenSettingsSibling.get() || v == sHiddenEditVoiceTarget.get());
+        if (v == null || depth > 40 || v.getVisibility() != View.VISIBLE || (!isTrackedTarget && v.getAlpha() <= 0.05f)) return;
         Object tag = v.getTag();
-        if (SETTINGS_CARD_TAG.equals(tag) || EDIT_VOICE_CARD_TAG.equals(tag) || REPLAY_LAYER_TAG.equals(tag)) return;
+        if (SETTINGS_CARD_TAG.equals(tag) || EDIT_VOICE_CARD_TAG.equals(tag)
+                || DROPDOWN_LAYER_TAG.equals(tag) || REPLAY_LAYER_TAG.equals(tag)) return;
 
         int w = v.getWidth();
         int h = v.getHeight();
@@ -565,7 +597,9 @@ final class VoiceCallOverlay {
             int count = vg.getChildCount();
             for (int i = count - 1; i >= 0; i--) {
                 View child = vg.getChildAt(i);
-                if (child == null || child.getVisibility() != View.VISIBLE || child.getAlpha() <= 0.05f) continue;
+                boolean isTrackedChild = child != null && (child == sHiddenSettingsTarget.get()
+                        || child == sHiddenSettingsSibling.get() || child == sHiddenEditVoiceTarget.get());
+                if (child == null || child.getVisibility() != View.VISIBLE || (!isTrackedChild && child.getAlpha() <= 0.05f)) continue;
                 int cw = child.getWidth();
                 int ch = child.getHeight();
                 if (cw <= 0 || ch <= 0) continue;
@@ -595,7 +629,8 @@ final class VoiceCallOverlay {
     private static boolean isOccludingFullScreenChild(
             View child, int cw, int ch, int cLeft, int cTop, int cRight, int screenW, int screenH) {
         Object tag = child.getTag();
-        if (SETTINGS_CARD_TAG.equals(tag) || EDIT_VOICE_CARD_TAG.equals(tag) || REPLAY_LAYER_TAG.equals(tag)) return false;
+        if (SETTINGS_CARD_TAG.equals(tag) || EDIT_VOICE_CARD_TAG.equals(tag)
+                || DROPDOWN_LAYER_TAG.equals(tag) || REPLAY_LAYER_TAG.equals(tag)) return false;
         if (cw < screenW * 0.85f || ch < screenH * 0.72f) return false;
         if (cLeft > screenW * 0.15f || cRight < screenW * 0.85f || cTop > screenH * 0.20f) return false;
         if (child.getAlpha() < 0.90f) return false;
@@ -631,14 +666,31 @@ final class VoiceCallOverlay {
             return;
         }
 
-        // Hide React Native's upstream Altair/Ara/Liora rows inside voice-call-settings while keeping the
-        // container itself VISIBLE so walkTree keeps tracking its lifecycle and screen bounds cleanly.
+        // Hide React Native's upstream 3-row card visually. In RN Android 1.27.0, testID
+        // "voice-call-settings" sits on a childless placeholder sibling right alongside the
+        // actual rounded 3-row card ViewGroup; hide both so Language | Auto and the 3rd-row stub vanish.
         ViewGroup panel = st.settingsPanel;
+        sHiddenSettingsTarget = new WeakReference<>(panel);
+        if (panel.getAlpha() > 0.01f) panel.setAlpha(0f);
         for (int i = 0; i < panel.getChildCount(); i++) {
             View child = panel.getChildAt(i);
             if (child != null && child.getVisibility() == View.VISIBLE) {
                 child.setVisibility(View.INVISIBLE);
                 HIDDEN_SETTINGS_CHILDREN.put(child, Boolean.TRUE);
+            }
+        }
+
+        Rect sibRect = new Rect();
+        ViewGroup actualCard = findInCallSettingsCardSibling(act, panel, st.settingsRect, screenW, sibRect);
+        if (actualCard != null) {
+            sHiddenSettingsSibling = new WeakReference<>(actualCard);
+            if (actualCard.getAlpha() > 0.01f) actualCard.setAlpha(0f);
+            for (int i = 0; i < actualCard.getChildCount(); i++) {
+                View child = actualCard.getChildAt(i);
+                if (child != null && child.getVisibility() == View.VISIBLE) {
+                    child.setVisibility(View.INVISIBLE);
+                    HIDDEN_SETTINGS_CHILDREN.put(child, Boolean.TRUE);
+                }
             }
         }
 
@@ -648,115 +700,268 @@ final class VoiceCallOverlay {
         sSettingsAgentId = agentId != null ? agentId : "";
 
         int horizontalPad = UiChrome.dp(act, 16);
-        int leftPx = st.settingsRect.left >= 0 && st.settingsRect.width() >= Math.round(screenW * 0.65f)
-                ? st.settingsRect.left
+        Rect anchorRect = (actualCard != null && sibRect.width() > 0) ? sibRect : st.settingsRect;
+        int minLeft = UiChrome.dp(act, 12);
+        int leftPx = anchorRect.left >= minLeft && anchorRect.width() >= Math.round(screenW * 0.65f)
+                ? anchorRect.left
                 : horizontalPad;
-        int cardW = st.settingsRect.width() >= Math.round(screenW * 0.65f)
-                ? Math.min(st.settingsRect.width(), screenW - leftPx - UiChrome.dp(act, 8))
+        int cardW = anchorRect.left >= minLeft && anchorRect.width() >= Math.round(screenW * 0.65f)
+                ? Math.min(anchorRect.width(), screenW - 2 * leftPx)
                 : (screenW - 2 * horizontalPad);
         cardW = Math.max(UiChrome.dp(act, 260), Math.min(cardW, screenW - leftPx));
 
         int toolbarCeiling = st.toolbarTop > headerMaxY
                 ? st.toolbarTop - UiChrome.dp(act, 12)
                 : (screenH - bottomInset - UiChrome.dp(act, 96));
-        int topPx = Math.max(headerMaxY + UiChrome.dp(act, 4), st.settingsRect.top);
-        topPx = Math.min(topPx, Math.max(headerMaxY + UiChrome.dp(act, 4), toolbarCeiling - UiChrome.dp(act, 180)));
-        int availH = Math.max(UiChrome.dp(act, 180), toolbarCeiling - topPx);
+        int topPx = Math.max(headerMaxY + UiChrome.dp(act, 4), anchorRect.top);
+        topPx = Math.min(topPx, Math.max(headerMaxY + UiChrome.dp(act, 4), toolbarCeiling - UiChrome.dp(act, 120)));
 
-        LinearLayout card;
-        View existing = decorGroup.findViewWithTag(SETTINGS_CARD_TAG);
-        if (existing instanceof LinearLayout) {
-            card = (LinearLayout) existing;
-        } else {
-            if (existing != null) decorGroup.removeView(existing);
-            card = buildSettingsCardView(act);
-            decorGroup.addView(card);
-        }
-
+        LinearLayout card = getOrCreateOverlayCard(act, decorGroup, SETTINGS_CARD_TAG);
         if (newlyOpened) {
-            rebuildSettingsCardContents(act, card, availH, sSettingsAgentId);
+            populateNativeVoiceCard(act, card, decorGroup, sSettingsAgentId, true);
             fetchHostVoiceOptions(act);
         }
 
-        String layoutSig = leftPx + ":" + topPx + ":" + cardW + ":" + availH + ":" + st.settingsRect.height() + ":" + sSettingsAgentId;
+        String layoutSig = leftPx + ":" + topPx + ":" + cardW + ":" + sSettingsAgentId;
         if (!layoutSig.equals(sLastSettingsLayoutSig) || card.getVisibility() != View.VISIBLE) {
             sLastSettingsLayoutSig = layoutSig;
             UiChrome.Palette p = UiChrome.palette(act);
-            card.setBackground(UiChrome.roundRect(p.bgCard, UiChrome.dp(act, 18), p.border, UiChrome.dp(act, 1)));
-            card.setMinimumHeight(Math.min(availH, Math.max(st.settingsRect.height(), UiChrome.dp(act, 150))));
+            int bg = p.dark ? 0xFF1C1C1E : 0xFFF4F4F5;
+            card.setBackground(UiChrome.roundRect(bg, UiChrome.dp(act, 18), 0, 0));
             FrameLayout.LayoutParams lp = new FrameLayout.LayoutParams(cardW, ViewGroup.LayoutParams.WRAP_CONTENT);
             lp.gravity = Gravity.TOP | Gravity.START;
             lp.leftMargin = leftPx;
             lp.topMargin = topPx;
             card.setLayoutParams(lp);
-            card.setElevation(UiChrome.dp(act, 8));
+            card.setElevation(0f);
             card.setVisibility(View.VISIBLE);
             card.bringToFront();
         }
+        keepDropdownOnTop(decorGroup);
     }
 
-    private static LinearLayout buildSettingsCardView(Activity act) {
+    private static ViewGroup findInCallSettingsCardSibling(
+            Activity act, ViewGroup settingsPanel, Rect panelRect, int screenW, Rect outRect) {
+        ViewParent parent = settingsPanel != null ? settingsPanel.getParent() : null;
+        if (!(parent instanceof ViewGroup)) return null;
+        ViewGroup vg = (ViewGroup) parent;
+        int minW = Math.round(screenW * 0.70f);
+        int maxW = Math.round(screenW * 0.98f);
+        int minH = UiChrome.dp(act, 90);
+        int maxH = UiChrome.dp(act, 260);
+        for (int i = 0; i < vg.getChildCount(); i++) {
+            View sib = vg.getChildAt(i);
+            if (!(sib instanceof ViewGroup) || sib == settingsPanel || sib.getVisibility() != View.VISIBLE) continue;
+            ViewGroup sibGroup = (ViewGroup) sib;
+            if (sibGroup.getChildCount() < 2) continue;
+            int w = sibGroup.getWidth();
+            int h = sibGroup.getHeight();
+            if (w < minW || w > maxW || h < minH || h > maxH) continue;
+            int[] loc = new int[2];
+            sibGroup.getLocationOnScreen(loc);
+            int top = loc[1];
+            int bottom = top + h;
+            if (bottom > panelRect.top && top < panelRect.bottom) {
+                outRect.set(loc[0], top, loc[0] + w, bottom);
+                return sibGroup;
+            }
+        }
+        return null;
+    }
+
+    private static LinearLayout getOrCreateOverlayCard(Activity act, ViewGroup decorGroup, String cardTag) {
+        View existing = decorGroup.findViewWithTag(cardTag);
+        if (existing instanceof LinearLayout) {
+            return (LinearLayout) existing;
+        }
+        if (existing != null) decorGroup.removeView(existing);
         LinearLayout card = new LinearLayout(act);
-        card.setTag(SETTINGS_CARD_TAG);
+        card.setTag(cardTag);
         card.setOrientation(LinearLayout.VERTICAL);
         card.setClickable(true);
         card.setFocusable(true);
-        int pad = UiChrome.dp(act, 16);
-        card.setPadding(pad, UiChrome.dp(act, 14), pad, UiChrome.dp(act, 14));
+        decorGroup.addView(card);
         return card;
     }
 
-    private static void rebuildSettingsCardContents(Activity act, LinearLayout card, int availH, String agentId) {
+    private static void keepDropdownOnTop(ViewGroup decorGroup) {
+        View layer = decorGroup.findViewWithTag(DROPDOWN_LAYER_TAG);
+        if (layer != null && layer.getVisibility() == View.VISIBLE) {
+            layer.bringToFront();
+        }
+    }
+
+    private static void populateNativeVoiceCard(
+            Activity act, LinearLayout card, ViewGroup decorGroup, String agentId, boolean isInCall) {
         card.removeAllViews();
-        sVoiceRowRefs.clear();
+        UiChrome.Palette p = UiChrome.palette(act);
+        int hPadLeft = UiChrome.dp(act, 18);
+        int hPadRight = UiChrome.dp(act, 16);
+        int dividerColor = p.dark ? 0xFF2C2C2E : (isInCall ? 0xFFE5E5E7 : 0xFFEAEAEA);
+        int valueColor = p.dark ? 0xFF8E8E93 : 0xFF8E8E93;
+        int chevronColor = p.dark ? 0xFF8E8E93 : 0xFFAEAEB2;
 
-        final UiChrome.Palette p = UiChrome.palette(act);
-        final String[] selectedId = new String[] { Storage.getVoicePreferenceId(act, agentId) };
-        final float[] selectedSpeed = new float[] { Storage.getVoicePreferenceSpeed(act, agentId) };
+        // Row 1: Voice
+        LinearLayout voiceRow = new LinearLayout(act);
+        voiceRow.setOrientation(LinearLayout.HORIZONTAL);
+        voiceRow.setGravity(Gravity.CENTER_VERTICAL);
+        voiceRow.setMinimumHeight(UiChrome.dp(act, 54));
+        voiceRow.setPadding(hPadLeft, UiChrome.dp(act, 14), hPadRight, UiChrome.dp(act, 14));
+        voiceRow.setClickable(true);
 
-        LinearLayout headerRow = new LinearLayout(act);
-        headerRow.setOrientation(LinearLayout.HORIZONTAL);
-        headerRow.setGravity(Gravity.CENTER_VERTICAL);
-        TextView titleView = new TextView(act);
-        titleView.setText(Localize.t(act, "Host 语音设置", "Host voice settings"));
-        titleView.setTextColor(p.textPrimary);
-        titleView.setTextSize(15);
-        titleView.setTypeface(null, Typeface.BOLD);
-        headerRow.addView(titleView, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        TextView voiceTitle = new TextView(act);
+        voiceTitle.setText(Localize.t(act, "语音", "Voice"));
+        voiceTitle.setTextColor(p.textPrimary);
+        voiceTitle.setTextSize(16);
+        voiceRow.addView(voiceTitle, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
 
-        TextView badgeView = new TextView(act);
-        badgeView.setText("Host");
-        badgeView.setTextColor(p.blueAccent);
-        badgeView.setTextSize(11);
-        badgeView.setPadding(UiChrome.dp(act, 8), UiChrome.dp(act, 2), UiChrome.dp(act, 8), UiChrome.dp(act, 2));
-        badgeView.setBackground(UiChrome.roundRect(p.dark ? 0x2660A5FA : 0x1A2563EB, UiChrome.dp(act, 10), p.blueAccent, UiChrome.dp(act, 1)));
-        headerRow.addView(badgeView);
-        card.addView(headerRow);
+        TextView voiceVal = new TextView(act);
+        voiceVal.setTextColor(valueColor);
+        voiceVal.setTextSize(16);
+        voiceVal.setSingleLine(true);
+        voiceVal.setEllipsize(TextUtils.TruncateAt.END);
+        voiceVal.setGravity(Gravity.END);
+        voiceVal.setMaxWidth(Math.round(act.getResources().getDisplayMetrics().widthPixels * 0.48f));
+        voiceRow.addView(voiceVal);
 
-        TextView voiceHeader = new TextView(act);
-        voiceHeader.setTextColor(p.textSecondary);
-        voiceHeader.setTextSize(12.5f);
-        voiceHeader.setText(Localize.t(act, "通话音色（点击立即切换）", "Voice (tap to switch immediately)"));
-        LinearLayout.LayoutParams vhLp = new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        vhLp.topMargin = UiChrome.dp(act, 10);
-        vhLp.bottomMargin = UiChrome.dp(act, 6);
-        card.addView(voiceHeader, vhLp);
+        UpDownChevronView voiceChevron = new UpDownChevronView(act, chevronColor);
+        LinearLayout.LayoutParams vchLp = new LinearLayout.LayoutParams(UiChrome.dp(act, 12), UiChrome.dp(act, 16));
+        vchLp.leftMargin = UiChrome.dp(act, 6);
+        voiceRow.addView(voiceChevron, vchLp);
+
+        if (isInCall) sInCallVoiceValueRef = new WeakReference<>(voiceVal);
+        else sEditVoiceValueRef = new WeakReference<>(voiceVal);
+
+        voiceRow.setOnClickListener(v -> showFloatingDropdown(act, decorGroup, card, v, "voice", agentId, isInCall));
+        card.addView(voiceRow);
+
+        // Inset 1px divider
+        View div = new View(act);
+        div.setBackgroundColor(dividerColor);
+        LinearLayout.LayoutParams dlp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 1);
+        dlp.leftMargin = hPadLeft;
+        dlp.rightMargin = hPadLeft;
+        card.addView(div, dlp);
+
+        // Row 2: Speed
+        LinearLayout speedRow = new LinearLayout(act);
+        speedRow.setOrientation(LinearLayout.HORIZONTAL);
+        speedRow.setGravity(Gravity.CENTER_VERTICAL);
+        speedRow.setMinimumHeight(UiChrome.dp(act, 54));
+        speedRow.setPadding(hPadLeft, UiChrome.dp(act, 14), hPadRight, UiChrome.dp(act, 14));
+        speedRow.setClickable(true);
+
+        TextView speedTitle = new TextView(act);
+        speedTitle.setText(Localize.t(act, "速度", "Speed"));
+        speedTitle.setTextColor(p.textPrimary);
+        speedTitle.setTextSize(16);
+        speedRow.addView(speedTitle, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+
+        TextView speedVal = new TextView(act);
+        speedVal.setTextColor(valueColor);
+        speedVal.setTextSize(16);
+        speedVal.setSingleLine(true);
+        speedRow.addView(speedVal);
+
+        UpDownChevronView speedChevron = new UpDownChevronView(act, chevronColor);
+        LinearLayout.LayoutParams schLp = new LinearLayout.LayoutParams(UiChrome.dp(act, 12), UiChrome.dp(act, 16));
+        schLp.leftMargin = UiChrome.dp(act, 6);
+        speedRow.addView(speedChevron, schLp);
+
+        if (isInCall) sInCallSpeedValueRef = new WeakReference<>(speedVal);
+        else sEditSpeedValueRef = new WeakReference<>(speedVal);
+
+        speedRow.setOnClickListener(v -> showFloatingDropdown(act, decorGroup, card, v, "speed", agentId, isInCall));
+        card.addView(speedRow);
+
+        refreshCardLabels(act, agentId, isInCall);
+    }
+
+    private static void refreshCardLabels(Activity act, String agentId, boolean isInCall) {
+        String id = Storage.getVoicePreferenceId(act, agentId);
+        float speed = Storage.getVoicePreferenceSpeed(act, agentId);
+        TextView voiceVal = (isInCall ? sInCallVoiceValueRef : sEditVoiceValueRef).get();
+        if (voiceVal != null) {
+            voiceVal.setText(resolveVoiceDisplayName(act, id, sCachedOptions));
+        }
+        TextView speedVal = (isInCall ? sInCallSpeedValueRef : sEditSpeedValueRef).get();
+        if (speedVal != null) {
+            speedVal.setText(formatSpeedShort(speed));
+        }
+    }
+
+    private static void refreshAllOpenCardLabels(Activity act) {
+        if (sSettingsOpen) refreshCardLabels(act, sSettingsAgentId, true);
+        if (sEditVoiceOpen) refreshCardLabels(act, sEditVoiceAgentId, false);
+    }
+
+    private static void showFloatingDropdown(
+            Activity act, ViewGroup decorGroup, View card, View anchorRow,
+            String kind, String agentId, boolean isInCall) {
+        int[] cardLoc = new int[2];
+        card.getLocationOnScreen(cardLoc);
+        int[] rowLoc = new int[2];
+        anchorRow.getLocationOnScreen(rowLoc);
+        sDropdownCardRect.set(cardLoc[0], cardLoc[1], cardLoc[0] + card.getWidth(), cardLoc[1] + card.getHeight());
+        sDropdownAnchorRect.set(rowLoc[0], rowLoc[1], rowLoc[0] + anchorRow.getWidth(), rowLoc[1] + anchorRow.getHeight());
+        sDropdownKind = kind;
+        sDropdownAgentId = agentId != null ? agentId : "";
+        sDropdownInCall = isInCall;
+
+        if ("voice".equals(kind) && !sOptionsLoaded && !sOptionsLoading) {
+            fetchHostVoiceOptions(act);
+        }
+
+        FrameLayout layer;
+        View existing = decorGroup.findViewWithTag(DROPDOWN_LAYER_TAG);
+        if (existing instanceof FrameLayout) {
+            layer = (FrameLayout) existing;
+            layer.removeAllViews();
+        } else {
+            if (existing != null) decorGroup.removeView(existing);
+            layer = new FrameLayout(act);
+            layer.setTag(DROPDOWN_LAYER_TAG);
+            decorGroup.addView(layer, new FrameLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+        }
+        layer.setClickable(true);
+        layer.setOnClickListener(v -> dismissDropdown(decorGroup));
+
+        UiChrome.Palette p = UiChrome.palette(act);
+        int screenW = act.getResources().getDisplayMetrics().widthPixels;
+        int screenH = act.getResources().getDisplayMetrics().heightPixels;
+        int headerMaxY = topInsetPx(decorGroup, act) + UiChrome.dp(act, 68);
+        int bottomInset = bottomInsetPx(decorGroup, act);
+
+        int menuW = Math.min(UiChrome.dp(act, 256), Math.round(screenW * 0.68f));
+        int maxMenuH = Math.min(UiChrome.dp(act, 420), Math.round(screenH * 0.48f));
+        int leftPx = Math.max(UiChrome.dp(act, 16), Math.min(sDropdownCardRect.left, screenW - menuW - UiChrome.dp(act, 16)));
+
+        LinearLayout menu = new LinearLayout(act);
+        menu.setOrientation(LinearLayout.VERTICAL);
+        menu.setClickable(true);
+        menu.setPadding(0, UiChrome.dp(act, 8), 0, UiChrome.dp(act, 8));
+        int menuBg = p.dark ? 0xFF2C2C2E : 0xFFFFFFFF;
+        int menuBorder = p.dark ? 0x22FFFFFF : 0x12000000;
+        menu.setBackground(UiChrome.roundRect(menuBg, UiChrome.dp(act, 22), menuBorder, 1));
+        menu.setElevation(UiChrome.dp(act, 14));
 
         ProgressBar spinner = new ProgressBar(act);
-        LinearLayout.LayoutParams spinLp = new LinearLayout.LayoutParams(UiChrome.dp(act, 22), UiChrome.dp(act, 22));
+        LinearLayout.LayoutParams spinLp = new LinearLayout.LayoutParams(UiChrome.dp(act, 20), UiChrome.dp(act, 20));
+        spinLp.gravity = Gravity.CENTER_HORIZONTAL;
+        spinLp.topMargin = UiChrome.dp(act, 6);
         spinLp.bottomMargin = UiChrome.dp(act, 6);
-        spinner.setVisibility(sOptionsLoaded ? View.GONE : View.VISIBLE);
-        card.addView(spinner, spinLp);
-        sSpinnerRef = new WeakReference<>(spinner);
+        spinner.setVisibility(("voice".equals(kind) && !sOptionsLoaded && sOptionsLoading) ? View.VISIBLE : View.GONE);
+        menu.addView(spinner, spinLp);
+        sDropdownSpinnerRef = new WeakReference<>(spinner);
 
         TextView hint = new TextView(act);
         hint.setTextColor(p.textSecondary);
-        hint.setTextSize(12);
-        hint.setPadding(0, UiChrome.dp(act, 4), 0, UiChrome.dp(act, 6));
+        hint.setTextSize(13);
+        hint.setPadding(UiChrome.dp(act, 24), UiChrome.dp(act, 8), UiChrome.dp(act, 20), UiChrome.dp(act, 8));
         hint.setVisibility(View.GONE);
         hint.setOnClickListener(v -> {
-            if (!sOptionsLoading && sOptionsError != null) {
+            if ("voice".equals(sDropdownKind) && !sOptionsLoading && sOptionsError != null) {
                 sOptionsError = null;
                 sOptionsLoaded = false;
                 spinner.setVisibility(View.VISIBLE);
@@ -764,89 +969,48 @@ final class VoiceCallOverlay {
                 fetchHostVoiceOptions(act);
             }
         });
-        card.addView(hint, new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
-        sHintRef = new WeakReference<>(hint);
+        menu.addView(hint);
+        sDropdownHintRef = new WeakReference<>(hint);
 
         ScrollView scroll = new ScrollView(act);
-        LinearLayout voiceList = new LinearLayout(act);
-        voiceList.setOrientation(LinearLayout.VERTICAL);
-        scroll.addView(voiceList);
-        sVoiceListRef = new WeakReference<>(voiceList);
+        LinearLayout list = new LinearLayout(act);
+        list.setOrientation(LinearLayout.VERTICAL);
+        scroll.addView(list);
+        sDropdownListRef = new WeakReference<>(list);
 
-        int maxListH = Math.max(UiChrome.dp(act, 110), Math.min(UiChrome.dp(act, 230), availH - UiChrome.dp(act, 175)));
-        LinearLayout.LayoutParams scrollLp = new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, maxListH);
-        card.addView(scroll, scrollLp);
+        menu.addView(scroll, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
 
-        View divider = new View(act);
-        divider.setBackgroundColor(p.border);
-        LinearLayout.LayoutParams divLp = new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, Math.max(1, UiChrome.dp(act, 1)));
-        divLp.topMargin = UiChrome.dp(act, 8);
-        divLp.bottomMargin = UiChrome.dp(act, 10);
-        card.addView(divider, divLp);
-
-        TextView speedHeader = new TextView(act);
-        speedHeader.setTextColor(p.textPrimary);
-        speedHeader.setTextSize(13.5f);
-        speedHeader.setText(formatSpeedTitle(act, selectedSpeed[0]));
-        card.addView(speedHeader);
-
-        SeekBar seekBar = new SeekBar(act);
-        seekBar.setMax(30); // 0.50 .. 2.00 step 0.05
-        seekBar.setProgress(Math.max(0, Math.min(30, Math.round((selectedSpeed[0] - 0.5f) / 0.05f))));
-        LinearLayout.LayoutParams seekLp = new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        seekLp.topMargin = UiChrome.dp(act, 4);
-        card.addView(seekBar, seekLp);
-
-        LinearLayout speedChips = new LinearLayout(act);
-        speedChips.setOrientation(LinearLayout.HORIZONTAL);
-        LinearLayout.LayoutParams chipsLp = new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        chipsLp.topMargin = UiChrome.dp(act, 4);
-        card.addView(speedChips, chipsLp);
-
-        final List<TextView> chipViews = new ArrayList<>();
-        final float[] presets = new float[] { 0.75f, 1.0f, 1.25f, 1.5f };
-        for (float preset : presets) {
-            TextView chip = new TextView(act);
-            chip.setText(formatSpeedShort(preset));
-            chip.setTextSize(12);
-            chip.setGravity(Gravity.CENTER);
-            chip.setPadding(UiChrome.dp(act, 8), UiChrome.dp(act, 5), UiChrome.dp(act, 8), UiChrome.dp(act, 5));
-            LinearLayout.LayoutParams clp = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
-            clp.setMargins(UiChrome.dp(act, 3), 0, UiChrome.dp(act, 3), 0);
-            chip.setTag(preset);
-            chip.setOnClickListener(v -> {
-                selectedSpeed[0] = preset;
-                seekBar.setProgress(Math.round((preset - 0.5f) / 0.05f));
-                speedHeader.setText(formatSpeedTitle(act, preset));
-                refreshSpeedChips(act, p, chipViews, preset);
-                applyVoicePreference(act, agentId, selectedId[0], selectedSpeed[0]);
-            });
-            speedChips.addView(chip, clp);
-            chipViews.add(chip);
+        if ("voice".equals(kind)) {
+            populateVoiceDropdownRows(act, decorGroup, p, list, sCachedOptions, sOptionsError, hint, sDropdownAgentId);
+        } else {
+            populateSpeedDropdownRows(act, decorGroup, p, list, sDropdownAgentId);
         }
-        refreshSpeedChips(act, p, chipViews, selectedSpeed[0]);
 
-        seekBar.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
-            @Override
-            public void onProgressChanged(SeekBar bar, int progress, boolean fromUser) {
-                float val = 0.5f + progress * 0.05f;
-                selectedSpeed[0] = val;
-                speedHeader.setText(formatSpeedTitle(act, val));
-                refreshSpeedChips(act, p, chipViews, val);
-            }
-            @Override public void onStartTrackingTouch(SeekBar bar) {}
-            @Override
-            public void onStopTrackingTouch(SeekBar bar) {
-                applyVoicePreference(act, agentId, selectedId[0], selectedSpeed[0]);
-            }
-        });
+        menu.measure(
+                View.MeasureSpec.makeMeasureSpec(menuW, View.MeasureSpec.EXACTLY),
+                View.MeasureSpec.makeMeasureSpec(maxMenuH, View.MeasureSpec.AT_MOST));
+        int actualMenuH = Math.min(maxMenuH, menu.getMeasuredHeight());
+        if (menu.getMeasuredHeight() > maxMenuH) {
+            ViewGroup.LayoutParams slp = scroll.getLayoutParams();
+            slp.height = maxMenuH - UiChrome.dp(act, 20);
+            scroll.setLayoutParams(slp);
+        }
 
-        populateVoiceRows(act, p, voiceList, sVoiceRowRefs, sCachedOptions, sOptionsError, hint, agentId, selectedId, false);
+        int topPx = sDropdownAnchorRect.bottom + UiChrome.dp(act, 4);
+        int maxTop = screenH - bottomInset - actualMenuH - UiChrome.dp(act, 16);
+        if (topPx > maxTop) {
+            topPx = Math.max(headerMaxY + UiChrome.dp(act, 8), maxTop);
+        }
+
+        FrameLayout.LayoutParams mlp = new FrameLayout.LayoutParams(menuW, ViewGroup.LayoutParams.WRAP_CONTENT);
+        mlp.gravity = Gravity.TOP | Gravity.START;
+        mlp.leftMargin = leftPx;
+        mlp.topMargin = topPx;
+
+        layer.addView(menu, mlp);
+        layer.setVisibility(View.VISIBLE);
+        layer.bringToFront();
     }
 
     private static void fetchHostVoiceOptions(Activity act) {
@@ -869,43 +1033,32 @@ final class VoiceCallOverlay {
                 sOptionsLoaded = (fErr == null);
                 sCachedOptions = fOpts;
                 sOptionsError = fErr;
-                UiChrome.Palette pal = UiChrome.palette(act);
-                ProgressBar sp = sSpinnerRef.get();
+                refreshAllOpenCardLabels(act);
+
+                ProgressBar sp = sDropdownSpinnerRef.get();
                 if (sp != null) sp.setVisibility(View.GONE);
-                LinearLayout list = sVoiceListRef.get();
-                TextView hint = sHintRef.get();
-                if (sSettingsOpen && list != null && hint != null) {
-                    String agentId = sSettingsAgentId;
-                    String[] selId = new String[] { Storage.getVoicePreferenceId(act, agentId) };
-                    populateVoiceRows(act, pal, list, sVoiceRowRefs, fOpts, fErr, hint, agentId, selId, false);
-                }
-                if (sEditVoiceOpen) {
-                    refreshEditVoiceCardLabels(act, sEditVoiceAgentId);
-                    ProgressBar psp = sEditPickerSpinnerRef.get();
-                    if (psp != null) psp.setVisibility(View.GONE);
-                    LinearLayout plist = sEditPickerListRef.get();
-                    TextView phint = sEditPickerHintRef.get();
-                    if (plist != null && phint != null && sEditPickerDialog != null && sEditPickerDialog.isShowing()) {
-                        String[] selId = new String[] { Storage.getVoicePreferenceId(act, sEditVoiceAgentId) };
-                        populateVoiceRows(act, pal, plist, sEditPickerRowRefs, fOpts, fErr, phint, sEditVoiceAgentId, selId, true);
+                LinearLayout list = sDropdownListRef.get();
+                TextView hint = sDropdownHintRef.get();
+                if ("voice".equals(sDropdownKind) && list != null && hint != null) {
+                    View decor = act.getWindow() != null ? act.getWindow().getDecorView() : null;
+                    if (decor instanceof ViewGroup) {
+                        populateVoiceDropdownRows(act, (ViewGroup) decor, UiChrome.palette(act), list, fOpts, fErr, hint, sDropdownAgentId);
                     }
                 }
             });
         });
     }
 
-    private static void populateVoiceRows(
-            Activity act, UiChrome.Palette p, LinearLayout container,
-            List<Map<String, Object>> rowRefs,
-            JSONObject opts, String err, TextView hint,
-            String agentId, String[] selectedId, boolean dismissPickerOnSelect) {
+    private static void populateVoiceDropdownRows(
+            Activity act, ViewGroup decorGroup, UiChrome.Palette p, LinearLayout container,
+            JSONObject opts, String err, TextView hint, String agentId) {
         container.removeAllViews();
-        rowRefs.clear();
+        sDropdownRowRefs.clear();
 
         List<String[]> items = new ArrayList<>();
         boolean allowAuto = opts == null || opts.optBoolean("automatic", true);
         if (allowAuto) {
-            items.add(new String[] { "", Localize.t(act, "自动（Host 默认）", "Automatic (Host default)"), "" });
+            items.add(new String[] { "", Localize.t(act, "自动", "Automatic") });
         }
 
         JSONArray voices = opts != null ? opts.optJSONArray("voices") : null;
@@ -915,123 +1068,97 @@ final class VoiceCallOverlay {
                 if (v == null) continue;
                 String id = v.optString("id", "").trim();
                 String name = v.optString("name", id).trim();
-                if (id.isEmpty()) continue;
-                String langs = "";
-                JSONArray la = v.optJSONArray("languages");
-                if (la != null && la.length() > 0) {
-                    StringBuilder sb = new StringBuilder();
-                    for (int j = 0; j < la.length(); j++) {
-                        if (j > 0) sb.append(", ");
-                        sb.append(la.optString(j, ""));
-                    }
-                    langs = sb.toString();
+                if (!id.isEmpty()) {
+                    items.add(new String[] { id, name });
                 }
-                items.add(new String[] { id, name, langs });
             }
         }
 
         if (err != null && !err.trim().isEmpty()) {
-            hint.setText(Localize.t(act, "加载音色失败（点击重试）：", "Load failed (tap to retry): ") + err);
+            hint.setText(Localize.t(act, "加载音色失败，点击重试", "Load failed, tap to retry"));
             hint.setTextColor(p.danger);
             hint.setVisibility(View.VISIBLE);
         } else if (opts != null && (voices == null || voices.length() == 0)) {
-            hint.setText(Localize.t(act, "Host 暂未配置可选音色，可先调节语速。", "No Host voices configured; speed still applies."));
+            hint.setText(Localize.t(act, "Host 暂未配置额外音色", "No custom Host voices"));
             hint.setTextColor(p.textSecondary);
             hint.setVisibility(View.VISIBLE);
         } else {
             hint.setVisibility(View.GONE);
         }
 
+        String selectedId = Storage.getVoicePreferenceId(act, agentId);
         for (String[] item : items) {
             final String id = item[0];
             final String label = item[1];
-            final String sub = item[2];
-
-            LinearLayout row = new LinearLayout(act);
-            row.setOrientation(LinearLayout.HORIZONTAL);
-            row.setGravity(Gravity.CENTER_VERTICAL);
-            row.setClickable(true);
-            row.setPadding(UiChrome.dp(act, 10), UiChrome.dp(act, 9), UiChrome.dp(act, 10), UiChrome.dp(act, 9));
-
-            TextView titleView = new TextView(act);
-            titleView.setText(sub.isEmpty() ? label : (label + "  ·  " + sub));
-            titleView.setTextSize(13.5f);
-            LinearLayout.LayoutParams tlp = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
-            row.addView(titleView, tlp);
-
-            TextView checkView = new TextView(act);
-            checkView.setText("✓");
-            checkView.setTextSize(14);
-            row.addView(checkView);
-
-            Map<String, Object> ref = new HashMap<>();
-            ref.put("id", id);
-            ref.put("row", row);
-            ref.put("title", titleView);
-            ref.put("check", checkView);
-            rowRefs.add(ref);
-
-            row.setOnClickListener(v -> {
-                selectedId[0] = id;
-                refreshVoiceRowStyles(act, p, rowRefs, selectedId[0]);
+            addDropdownOptionRow(act, p, container, id, label, selectedId.equals(id), v -> {
                 applyVoicePreference(act, agentId, id, Storage.getVoicePreferenceSpeed(act, agentId));
-                if (dismissPickerOnSelect) {
-                    dismissEditPickerDialog();
-                }
+                dismissDropdown(decorGroup);
             });
-
-            LinearLayout.LayoutParams rlp = new LinearLayout.LayoutParams(
-                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-            rlp.bottomMargin = UiChrome.dp(act, 6);
-            container.addView(row, rlp);
-        }
-
-        refreshVoiceRowStyles(act, p, rowRefs, selectedId[0]);
-    }
-
-    private static void refreshVoiceRowStyles(
-            Activity act, UiChrome.Palette p, List<Map<String, Object>> rowRefs, String selectedId) {
-        for (Map<String, Object> ref : rowRefs) {
-            String id = (String) ref.get("id");
-            boolean active = selectedId != null ? selectedId.equals(id) : "".equals(id);
-            LinearLayout row = (LinearLayout) ref.get("row");
-            TextView title = (TextView) ref.get("title");
-            TextView check = (TextView) ref.get("check");
-            row.setBackground(UiChrome.roundRect(
-                    active ? (p.dark ? 0x2660A5FA : 0x1A2563EB) : p.bgSurface2,
-                    UiChrome.dp(act, 10),
-                    active ? p.blueAccent : p.border,
-                    UiChrome.dp(act, 1)));
-            title.setTextColor(active ? p.textPrimary : p.textSecondary);
-            check.setTextColor(p.blueAccent);
-            check.setVisibility(active ? View.VISIBLE : View.INVISIBLE);
         }
     }
 
-    private static void refreshSpeedChips(Activity act, UiChrome.Palette p, List<TextView> chips, float speed) {
-        for (TextView chip : chips) {
-            float val = (Float) chip.getTag();
-            boolean active = Math.abs(val - speed) < 0.025f;
-            chip.setBackground(UiChrome.roundRect(
-                    active ? p.accent : p.bgSurface2,
-                    UiChrome.dp(act, 8),
-                    active ? p.accent : p.border,
-                    UiChrome.dp(act, 1)));
-            chip.setTextColor(active ? p.accentText : p.textSecondary);
+    private static void populateSpeedDropdownRows(
+            Activity act, ViewGroup decorGroup, UiChrome.Palette p, LinearLayout container, String agentId) {
+        container.removeAllViews();
+        sDropdownRowRefs.clear();
+        float curSpeed = Storage.getVoicePreferenceSpeed(act, agentId);
+        String voiceId = Storage.getVoicePreferenceId(act, agentId);
+        float[] speeds = new float[] { 0.5f, 0.75f, 1.0f, 1.25f, 1.5f, 1.75f, 2.0f };
+        for (float spd : speeds) {
+            String label = formatSpeedShort(spd);
+            boolean active = Math.abs(spd - curSpeed) < 0.025f;
+            addDropdownOptionRow(act, p, container, label, label, active, v -> {
+                applyVoicePreference(act, agentId, voiceId, spd);
+                dismissDropdown(decorGroup);
+            });
         }
+    }
+
+    private static void addDropdownOptionRow(
+            Activity act, UiChrome.Palette p, LinearLayout container,
+            String key, String label, boolean active, View.OnClickListener onClick) {
+        LinearLayout row = new LinearLayout(act);
+        row.setOrientation(LinearLayout.HORIZONTAL);
+        row.setGravity(Gravity.CENTER_VERTICAL);
+        row.setClickable(true);
+        row.setMinimumHeight(UiChrome.dp(act, 48));
+        row.setPadding(UiChrome.dp(act, 24), UiChrome.dp(act, 12), UiChrome.dp(act, 20), UiChrome.dp(act, 12));
+        if (active) {
+            row.setBackgroundColor(p.dark ? 0x14FFFFFF : 0x08000000);
+        }
+
+        TextView titleView = new TextView(act);
+        titleView.setText(label);
+        titleView.setTextSize(16);
+        titleView.setTextColor(p.textPrimary);
+        titleView.setTypeface(null, active ? Typeface.BOLD : Typeface.NORMAL);
+        titleView.setSingleLine(true);
+        titleView.setEllipsize(TextUtils.TruncateAt.END);
+        row.addView(titleView, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+
+        TextView checkView = new TextView(act);
+        checkView.setText("✓");
+        checkView.setTextSize(15);
+        checkView.setTextColor(p.textPrimary);
+        checkView.setVisibility(active ? View.VISIBLE : View.INVISIBLE);
+        row.addView(checkView);
+
+        Map<String, Object> ref = new HashMap<>();
+        ref.put("id", key);
+        ref.put("row", row);
+        sDropdownRowRefs.add(ref);
+        row.setOnClickListener(onClick);
+        container.addView(row, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
     }
 
     private static String formatSpeedShort(float speed) {
         return String.format(Locale.US, "%.2fx", speed).replaceAll("\\.?0+x$", "x");
     }
 
-    private static String formatSpeedTitle(Context ctx, float speed) {
-        return Localize.t(ctx, "语速：", "Speed: ") + formatSpeedShort(speed);
-    }
-
     private static String resolveVoiceDisplayName(Context ctx, String voiceId, JSONObject opts) {
         if (voiceId == null || voiceId.trim().isEmpty()) {
-            return Localize.t(ctx, "自动（Host 默认）", "Automatic (Host default)");
+            return Localize.t(ctx, "自动", "Automatic");
         }
         String cleanId = voiceId.trim();
         JSONArray voices = opts != null ? opts.optJSONArray("voices") : null;
@@ -1185,6 +1312,7 @@ final class VoiceCallOverlay {
         }
 
         sHiddenEditVoiceTarget = new WeakReference<>(targetCard);
+        if (targetCard.getAlpha() > 0.01f) targetCard.setAlpha(0f);
         for (int i = 0; i < targetCard.getChildCount(); i++) {
             View child = targetCard.getChildAt(i);
             if (child != null && child.getVisibility() == View.VISIBLE) {
@@ -1198,345 +1326,34 @@ final class VoiceCallOverlay {
         sEditVoiceOpen = true;
         sEditVoiceAgentId = agentId != null ? agentId : "";
 
-        LinearLayout card;
-        View existing = decorGroup.findViewWithTag(EDIT_VOICE_CARD_TAG);
-        if (existing instanceof LinearLayout) {
-            card = (LinearLayout) existing;
-        } else {
-            if (existing != null) decorGroup.removeView(existing);
-            card = buildEditVoiceCardView(act);
-            decorGroup.addView(card);
-        }
-
+        LinearLayout card = getOrCreateOverlayCard(act, decorGroup, EDIT_VOICE_CARD_TAG);
         if (newlyOpened) {
-            populateEditVoiceCard(act, card, sEditVoiceAgentId);
+            populateNativeVoiceCard(act, card, decorGroup, sEditVoiceAgentId, false);
             fetchHostVoiceOptions(act);
         }
 
-        String layoutSig = rect.left + ":" + rect.top + ":" + rect.width() + ":" + rect.height() + ":" + sEditVoiceAgentId;
+        String layoutSig = rect.left + ":" + rect.top + ":" + rect.width() + ":" + sEditVoiceAgentId;
         if (!layoutSig.equals(sLastEditVoiceLayoutSig) || card.getVisibility() != View.VISIBLE) {
             sLastEditVoiceLayoutSig = layoutSig;
             UiChrome.Palette p = UiChrome.palette(act);
-            card.setBackground(UiChrome.roundRect(p.bgCard, UiChrome.dp(act, 18), p.border, UiChrome.dp(act, 1)));
-            card.setMinimumHeight(rect.height());
+            int bg = p.dark ? 0xFF1C1C1E : 0xFFFFFFFF;
+            card.setBackground(UiChrome.roundRect(bg, UiChrome.dp(act, 18), 0, 0));
             FrameLayout.LayoutParams lp = new FrameLayout.LayoutParams(rect.width(), ViewGroup.LayoutParams.WRAP_CONTENT);
             lp.gravity = Gravity.TOP | Gravity.START;
             lp.leftMargin = rect.left;
             lp.topMargin = rect.top;
             card.setLayoutParams(lp);
-            card.setElevation(UiChrome.dp(act, 2));
+            card.setElevation(0f);
             card.setVisibility(View.VISIBLE);
             card.bringToFront();
         }
-    }
-
-    private static LinearLayout buildEditVoiceCardView(Activity act) {
-        LinearLayout card = new LinearLayout(act);
-        card.setTag(EDIT_VOICE_CARD_TAG);
-        card.setOrientation(LinearLayout.VERTICAL);
-        card.setClickable(true);
-        card.setFocusable(true);
-        return card;
-    }
-
-    private static void populateEditVoiceCard(Activity act, LinearLayout card, String agentId) {
-        card.removeAllViews();
-        UiChrome.Palette p = UiChrome.palette(act);
-        int hPad = UiChrome.dp(act, 16);
-
-        // Row 1: Voice
-        LinearLayout voiceRow = new LinearLayout(act);
-        voiceRow.setOrientation(LinearLayout.HORIZONTAL);
-        voiceRow.setGravity(Gravity.CENTER_VERTICAL);
-        voiceRow.setMinimumHeight(UiChrome.dp(act, 52));
-        voiceRow.setPadding(hPad, UiChrome.dp(act, 12), hPad, UiChrome.dp(act, 12));
-        voiceRow.setClickable(true);
-        voiceRow.setOnClickListener(v -> showEditVoicePickerDialog(act, agentId));
-
-        TextView voiceTitle = new TextView(act);
-        voiceTitle.setText(Localize.t(act, "语音", "Voice"));
-        voiceTitle.setTextColor(p.textPrimary);
-        voiceTitle.setTextSize(15);
-        voiceRow.addView(voiceTitle, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
-
-        TextView voiceVal = new TextView(act);
-        voiceVal.setTextColor(p.textSecondary);
-        voiceVal.setTextSize(14);
-        voiceVal.setSingleLine(true);
-        voiceVal.setEllipsize(TextUtils.TruncateAt.END);
-        voiceVal.setGravity(Gravity.END);
-        voiceRow.addView(voiceVal);
-        sEditVoiceValueRef = new WeakReference<>(voiceVal);
-        card.addView(voiceRow);
-
-        card.addView(buildInsetDivider(act, p, hPad));
-
-        // Row 2: Speed
-        LinearLayout speedRow = new LinearLayout(act);
-        speedRow.setOrientation(LinearLayout.HORIZONTAL);
-        speedRow.setGravity(Gravity.CENTER_VERTICAL);
-        speedRow.setMinimumHeight(UiChrome.dp(act, 52));
-        speedRow.setPadding(hPad, UiChrome.dp(act, 12), hPad, UiChrome.dp(act, 12));
-        speedRow.setClickable(true);
-        speedRow.setOnClickListener(v -> showEditSpeedPickerDialog(act, agentId));
-
-        TextView speedTitle = new TextView(act);
-        speedTitle.setText(Localize.t(act, "速度", "Speed"));
-        speedTitle.setTextColor(p.textPrimary);
-        speedTitle.setTextSize(15);
-        speedRow.addView(speedTitle, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
-
-        TextView speedVal = new TextView(act);
-        speedVal.setTextColor(p.textSecondary);
-        speedVal.setTextSize(14);
-        speedRow.addView(speedVal);
-        sEditSpeedValueRef = new WeakReference<>(speedVal);
-        card.addView(speedRow);
-
-        card.addView(buildInsetDivider(act, p, hPad));
-
-        // Footer row: Host attribution (replaces non-functional "Language: Auto" row)
-        LinearLayout footerRow = new LinearLayout(act);
-        footerRow.setOrientation(LinearLayout.HORIZONTAL);
-        footerRow.setGravity(Gravity.CENTER_VERTICAL);
-        footerRow.setMinimumHeight(UiChrome.dp(act, 42));
-        footerRow.setPadding(hPad, UiChrome.dp(act, 9), hPad, UiChrome.dp(act, 9));
-
-        TextView noteView = new TextView(act);
-        noteView.setText(Localize.t(act, "Host 音色 · 仅对当前 Bot 生效", "Host voice · per-Bot setting"));
-        noteView.setTextColor(p.textSecondary);
-        noteView.setTextSize(12);
-        footerRow.addView(noteView, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
-
-        TextView badgeView = new TextView(act);
-        badgeView.setText("Host");
-        badgeView.setTextColor(p.blueAccent);
-        badgeView.setTextSize(11);
-        badgeView.setPadding(UiChrome.dp(act, 8), UiChrome.dp(act, 2), UiChrome.dp(act, 8), UiChrome.dp(act, 2));
-        badgeView.setBackground(UiChrome.roundRect(p.dark ? 0x2660A5FA : 0x1A2563EB, UiChrome.dp(act, 10), p.blueAccent, UiChrome.dp(act, 1)));
-        footerRow.addView(badgeView);
-        card.addView(footerRow);
-
-        refreshEditVoiceCardLabels(act, agentId);
-    }
-
-    private static View buildInsetDivider(Activity act, UiChrome.Palette p, int hPad) {
-        View div = new View(act);
-        div.setBackgroundColor(p.border);
-        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, Math.max(1, UiChrome.dp(act, 1)));
-        lp.leftMargin = hPad;
-        lp.rightMargin = hPad;
-        return setViewLp(div, lp);
-    }
-
-    private static View setViewLp(View v, LinearLayout.LayoutParams lp) {
-        v.setLayoutParams(lp);
-        return v;
-    }
-
-    private static void refreshEditVoiceCardLabels(Activity act, String agentId) {
-        String id = Storage.getVoicePreferenceId(act, agentId);
-        float speed = Storage.getVoicePreferenceSpeed(act, agentId);
-        TextView voiceVal = sEditVoiceValueRef.get();
-        if (voiceVal != null) {
-            voiceVal.setText(resolveVoiceDisplayName(act, id, sCachedOptions) + "  ⌄");
-        }
-        TextView speedVal = sEditSpeedValueRef.get();
-        if (speedVal != null) {
-            speedVal.setText(formatSpeedShort(speed) + "  ⌄");
-        }
-    }
-
-    private static void showEditVoicePickerDialog(Activity act, String agentId) {
-        dismissEditPickerDialog();
-        UiChrome.Palette p = UiChrome.palette(act);
-        LinearLayout root = new LinearLayout(act);
-        root.setOrientation(LinearLayout.VERTICAL);
-        int pad = UiChrome.dp(act, 16);
-        root.setPadding(pad, UiChrome.dp(act, 14), pad, UiChrome.dp(act, 14));
-        root.setBackground(UiChrome.roundRect(p.bgCard, UiChrome.dp(act, 18), p.border, UiChrome.dp(act, 1)));
-
-        LinearLayout headerRow = new LinearLayout(act);
-        headerRow.setOrientation(LinearLayout.HORIZONTAL);
-        headerRow.setGravity(Gravity.CENTER_VERTICAL);
-        TextView titleView = new TextView(act);
-        titleView.setText(Localize.t(act, "选择语音音色", "Choose Voice"));
-        titleView.setTextColor(p.textPrimary);
-        titleView.setTextSize(15.5f);
-        titleView.setTypeface(null, Typeface.BOLD);
-        headerRow.addView(titleView, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
-
-        TextView closeBtn = new TextView(act);
-        closeBtn.setText("✕");
-        closeBtn.setTextColor(p.textSecondary);
-        closeBtn.setTextSize(15);
-        closeBtn.setPadding(UiChrome.dp(act, 8), UiChrome.dp(act, 4), UiChrome.dp(act, 4), UiChrome.dp(act, 4));
-        closeBtn.setOnClickListener(v -> dismissEditPickerDialog());
-        headerRow.addView(closeBtn);
-        root.addView(headerRow);
-
-        ProgressBar spinner = new ProgressBar(act);
-        LinearLayout.LayoutParams spinLp = new LinearLayout.LayoutParams(UiChrome.dp(act, 22), UiChrome.dp(act, 22));
-        spinLp.topMargin = UiChrome.dp(act, 8);
-        spinner.setVisibility(sOptionsLoaded ? View.GONE : View.VISIBLE);
-        root.addView(spinner, spinLp);
-        sEditPickerSpinnerRef = new WeakReference<>(spinner);
-
-        TextView hint = new TextView(act);
-        hint.setTextColor(p.textSecondary);
-        hint.setTextSize(12);
-        hint.setPadding(0, UiChrome.dp(act, 6), 0, UiChrome.dp(act, 6));
-        hint.setVisibility(View.GONE);
-        hint.setOnClickListener(v -> {
-            if (!sOptionsLoading && sOptionsError != null) {
-                sOptionsError = null;
-                sOptionsLoaded = false;
-                spinner.setVisibility(View.VISIBLE);
-                hint.setVisibility(View.GONE);
-                fetchHostVoiceOptions(act);
-            }
-        });
-        root.addView(hint);
-        sEditPickerHintRef = new WeakReference<>(hint);
-
-        ScrollView scroll = new ScrollView(act);
-        LinearLayout list = new LinearLayout(act);
-        list.setOrientation(LinearLayout.VERTICAL);
-        scroll.addView(list);
-        sEditPickerListRef = new WeakReference<>(list);
-
-        int maxH = Math.min(UiChrome.dp(act, 320), Math.round(act.getResources().getDisplayMetrics().heightPixels * 0.45f));
-        LinearLayout.LayoutParams slp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, maxH);
-        slp.topMargin = UiChrome.dp(act, 10);
-        root.addView(scroll, slp);
-
-        String[] selId = new String[] { Storage.getVoicePreferenceId(act, agentId) };
-        populateVoiceRows(act, p, list, sEditPickerRowRefs, sCachedOptions, sOptionsError, hint, agentId, selId, true);
-        if (!sOptionsLoaded && !sOptionsLoading) {
-            fetchHostVoiceOptions(act);
-        }
-
-        AlertDialog dlg = new AlertDialog.Builder(act).setView(root).create();
-        if (dlg.getWindow() != null) {
-            dlg.getWindow().setBackgroundDrawable(new ColorDrawable(0));
-        }
-        dlg.setOnDismissListener(d -> {
-            if (sEditPickerDialog == d) {
-                sEditPickerDialog = null;
-                sEditPickerListRef = new WeakReference<>(null);
-                sEditPickerSpinnerRef = new WeakReference<>(null);
-                sEditPickerHintRef = new WeakReference<>(null);
-                sEditPickerRowRefs.clear();
-            }
-        });
-        sEditPickerDialog = dlg;
-        dlg.show();
-    }
-
-    private static void showEditSpeedPickerDialog(Activity act, String agentId) {
-        dismissEditPickerDialog();
-        UiChrome.Palette p = UiChrome.palette(act);
-        final float[] selectedSpeed = new float[] { Storage.getVoicePreferenceSpeed(act, agentId) };
-        final String curId = Storage.getVoicePreferenceId(act, agentId);
-
-        LinearLayout root = new LinearLayout(act);
-        root.setOrientation(LinearLayout.VERTICAL);
-        int pad = UiChrome.dp(act, 16);
-        root.setPadding(pad, UiChrome.dp(act, 14), pad, UiChrome.dp(act, 14));
-        root.setBackground(UiChrome.roundRect(p.bgCard, UiChrome.dp(act, 18), p.border, UiChrome.dp(act, 1)));
-
-        TextView speedHeader = new TextView(act);
-        speedHeader.setTextColor(p.textPrimary);
-        speedHeader.setTextSize(15.5f);
-        speedHeader.setTypeface(null, Typeface.BOLD);
-        speedHeader.setText(formatSpeedTitle(act, selectedSpeed[0]));
-        root.addView(speedHeader);
-
-        SeekBar seekBar = new SeekBar(act);
-        seekBar.setMax(30);
-        seekBar.setProgress(Math.max(0, Math.min(30, Math.round((selectedSpeed[0] - 0.5f) / 0.05f))));
-        LinearLayout.LayoutParams seekLp = new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        seekLp.topMargin = UiChrome.dp(act, 12);
-        root.addView(seekBar, seekLp);
-
-        LinearLayout speedChips = new LinearLayout(act);
-        speedChips.setOrientation(LinearLayout.HORIZONTAL);
-        LinearLayout.LayoutParams chipsLp = new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        chipsLp.topMargin = UiChrome.dp(act, 8);
-        root.addView(speedChips, chipsLp);
-
-        final List<TextView> chipViews = new ArrayList<>();
-        final float[] presets = new float[] { 0.75f, 1.0f, 1.25f, 1.5f };
-        for (float preset : presets) {
-            TextView chip = new TextView(act);
-            chip.setText(formatSpeedShort(preset));
-            chip.setTextSize(12.5f);
-            chip.setGravity(Gravity.CENTER);
-            chip.setPadding(UiChrome.dp(act, 8), UiChrome.dp(act, 7), UiChrome.dp(act, 8), UiChrome.dp(act, 7));
-            LinearLayout.LayoutParams clp = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
-            clp.setMargins(UiChrome.dp(act, 3), 0, UiChrome.dp(act, 3), 0);
-            chip.setTag(preset);
-            chip.setOnClickListener(v -> {
-                selectedSpeed[0] = preset;
-                seekBar.setProgress(Math.round((preset - 0.5f) / 0.05f));
-                speedHeader.setText(formatSpeedTitle(act, preset));
-                refreshSpeedChips(act, p, chipViews, preset);
-                applyVoicePreference(act, agentId, curId, selectedSpeed[0]);
-            });
-            speedChips.addView(chip, clp);
-            chipViews.add(chip);
-        }
-        refreshSpeedChips(act, p, chipViews, selectedSpeed[0]);
-
-        seekBar.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
-            @Override
-            public void onProgressChanged(SeekBar bar, int progress, boolean fromUser) {
-                float val = 0.5f + progress * 0.05f;
-                selectedSpeed[0] = val;
-                speedHeader.setText(formatSpeedTitle(act, val));
-                refreshSpeedChips(act, p, chipViews, val);
-            }
-            @Override public void onStartTrackingTouch(SeekBar bar) {}
-            @Override
-            public void onStopTrackingTouch(SeekBar bar) {
-                applyVoicePreference(act, agentId, curId, selectedSpeed[0]);
-            }
-        });
-
-        TextView doneBtn = new TextView(act);
-        doneBtn.setText(Localize.t(act, "完成", "Done"));
-        doneBtn.setGravity(Gravity.CENTER);
-        doneBtn.setTextSize(14);
-        doneBtn.setTypeface(null, Typeface.BOLD);
-        doneBtn.setTextColor(p.accentText);
-        doneBtn.setBackground(UiChrome.roundRect(p.accent, UiChrome.dp(act, 10), p.accent, 0));
-        doneBtn.setPadding(pad, UiChrome.dp(act, 10), pad, UiChrome.dp(act, 10));
-        doneBtn.setOnClickListener(v -> dismissEditPickerDialog());
-        LinearLayout.LayoutParams dlp = new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        dlp.topMargin = UiChrome.dp(act, 14);
-        root.addView(doneBtn, dlp);
-
-        AlertDialog dlg = new AlertDialog.Builder(act).setView(root).create();
-        if (dlg.getWindow() != null) {
-            dlg.getWindow().setBackgroundDrawable(new ColorDrawable(0));
-        }
-        dlg.setOnDismissListener(d -> {
-            if (sEditPickerDialog == d) sEditPickerDialog = null;
-        });
-        sEditPickerDialog = dlg;
-        dlg.show();
+        keepDropdownOnTop(decorGroup);
     }
 
     private static void applyVoicePreference(Activity act, String agentId, String voiceId, float speed) {
         String cleanAgent = agentId != null ? agentId.trim() : "";
         Storage.saveVoicePreference(act, cleanAgent, voiceId, speed);
-        if (sEditVoiceOpen && (cleanAgent.isEmpty() || cleanAgent.equals(sEditVoiceAgentId))) {
-            refreshEditVoiceCardLabels(act, sEditVoiceAgentId);
-        }
+        refreshAllOpenCardLabels(act);
         JSONObject pref = Storage.getVoicePreferenceObject(act, cleanAgent);
         if (cleanAgent.isEmpty()) {
             toast(act, Localize.t(act, "已保存语音通话设置。", "Saved voice call settings."));
@@ -1547,12 +1364,12 @@ final class VoiceCallOverlay {
             try {
                 JSONObject res = HostApiClient.putVoicePreference(appCtx, cleanAgent, pref);
                 boolean applied = res != null && res.optBoolean("applied", false);
-                MAIN.post(() -> toast(act, applied
-                        ? Localize.t(act, "已切换音色，下一句实时生效。", "Applied to active call.")
-                        : Localize.t(act, "已为当前 Bot 保存语音设置。", "Saved voice setting for this Bot.")));
-            } catch (Throwable t) {
-                MAIN.post(() -> toast(act, Localize.t(act, "已本地保存（未能同步 Host）。", "Saved locally.")));
-            }
+                MAIN.post(() -> {
+                    if (applied) {
+                        toast(act, Localize.t(act, "已切换音色，下一句实时生效。", "Applied to active call."));
+                    }
+                });
+            } catch (Throwable ignored) {}
         });
     }
 
@@ -2005,6 +1822,42 @@ final class VoiceCallOverlay {
                 triPath.close();
                 canvas.drawPath(triPath, fgPaint);
             }
+        }
+    }
+
+    /** Crisp stacked up/down chevrons (⇅) matching the official RN picker indicator. */
+    private static final class UpDownChevronView extends View {
+        private final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
+        private final Path path = new Path();
+
+        UpDownChevronView(Context context, int color) {
+            super(context);
+            paint.setStyle(Paint.Style.STROKE);
+            paint.setStrokeCap(Paint.Cap.ROUND);
+            paint.setStrokeJoin(Paint.Join.ROUND);
+            paint.setStrokeWidth(Math.max(2f, UiChrome.dp(context, 1.4f)));
+            paint.setColor(color);
+        }
+
+        @Override
+        protected void onDraw(Canvas canvas) {
+            float w = getWidth();
+            float h = getHeight();
+            float cx = w * 0.5f;
+            float dx = w * 0.28f;
+            float dy = h * 0.17f;
+            float topCy = h * 0.34f;
+            float botCy = h * 0.66f;
+
+            path.reset();
+            path.moveTo(cx - dx, topCy + dy * 0.5f);
+            path.lineTo(cx, topCy - dy * 0.5f);
+            path.lineTo(cx + dx, topCy + dy * 0.5f);
+
+            path.moveTo(cx - dx, botCy - dy * 0.5f);
+            path.lineTo(cx, botCy + dy * 0.5f);
+            path.lineTo(cx + dx, botCy - dy * 0.5f);
+            canvas.drawPath(path, paint);
         }
     }
 }

@@ -154,6 +154,8 @@ test('Per-Bot Host voice preferences replace Bot Edit voice settings cleanly', (
 
   const voiceSrc = fs.readFileSync(path.join(COMPANION_DIR, 'VoiceCallOverlay.java'), 'utf8');
   assert.ok(voiceSrc.includes('EDIT_VOICE_CARD_TAG'), 'VoiceCallOverlay must define EDIT_VOICE_CARD_TAG');
+  assert.ok(voiceSrc.includes('DROPDOWN_LAYER_TAG'), 'VoiceCallOverlay must define DROPDOWN_LAYER_TAG');
+  assert.ok(voiceSrc.includes('UpDownChevronView'), 'VoiceCallOverlay must draw native UpDownChevronView');
   assert.ok(voiceSrc.includes('HIDDEN_EDIT_VOICE_CHILDREN'), 'VoiceCallOverlay must track hidden Bot Edit voice children non-destructively');
   assert.ok(voiceSrc.includes('"edit-bot-save"') && voiceSrc.includes('"voice-settings-row-slot"'), 'VoiceCallOverlay must recognize Bot Edit screen markers');
   assert.ok(voiceSrc.includes('Storage.getVoicePreferenceId(act, agentId)'), 'VoiceCallOverlay must read per-Bot voice id');
