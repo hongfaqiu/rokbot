@@ -16,7 +16,13 @@ class FakeWebSocket extends EventEmitter {
   terminate() { this.readyState = 3; }
 }
 
-const PCM_SAMPLE = Buffer.alloc(480);
+// Audible speech-level tone (rms ~ 2000). Silent or very quiet short segments are dropped as ambient noise before ASR.
+function tonePcm(bytes, amp = 3000) {
+  const buf = Buffer.alloc(bytes);
+  for (let i = 0; i < bytes / 2; i++) buf.writeInt16LE(Math.round(amp * Math.sin(2 * Math.PI * 260 * (i / 24000))), i * 2);
+  return buf;
+}
+const PCM_SAMPLE = tonePcm(480);
 
 test('empty ambient noise after speech does not cancel an in-flight voice turn before playback starts', async t => {
   const ws = new FakeWebSocket();
@@ -668,4 +674,57 @@ test('Voice.hasRecentCall tracks active and recently closed calls per device and
   assert.equal(voice.hasRecentCall('dev-1', 'bot-1', 60_000), true);
   voice.recentCalls.set('dev-1:bot-1', { endedAtMs: Date.now() - 90_000 });
   assert.equal(voice.hasRecentCall('dev-1', 'bot-1', 60_000), false);
+});
+
+test('quiet short segments are dropped as ambient noise before ASR', async t => {
+  const ws = new FakeWebSocket();
+  let transcribeCalls = 0;
+  const session = new VoiceSession({
+    ws,
+    agentId: 'bot-1',
+    speech: { async transcribe() { transcribeCalls += 1; return { text: 'noise' }; } },
+    synthesis: { async *stream() { yield Buffer.from([1, 2, 3, 4]); } },
+    hostCall: async () => ({}),
+  });
+  t.after(async () => { await session.close(); });
+
+  // Silent 0.6 s segment (rms 0): never reaches ASR and never starts a turn.
+  session.speechStarted({ audioStartMs: 0 });
+  session.speechEnded({ pcm: Buffer.alloc(28_800), audioEndMs: 600 });
+  await new Promise((resolve) => setTimeout(resolve, 30));
+
+  assert.equal(transcribeCalls, 0);
+  assert.equal(ws.sent.some((e) => e.type === 'response.created'), false);
+});
+
+test('an unfinished utterance is held and merged with the continuation into one turn', async t => {
+  const ws = new FakeWebSocket();
+  const transcripts = ['我想把这个文件发给', '小王，今天下午就要。'];
+  const prompts = [];
+  const session = new VoiceSession({
+    ws,
+    agentId: 'bot-1',
+    speech: { async transcribe() { return { text: transcripts.shift() ?? '' }; } },
+    synthesis: { async *stream() { yield Buffer.from([1, 2, 3, 4]); } },
+    hostCall: async (method, payload) => {
+      if (method === 'readVoiceCallSentMessages') return [];
+      if (method === 'nudgeVoiceCall') { prompts.push(JSON.stringify(payload)); return { answer: 'ok', refusal: null, isStillWorking: false }; }
+      return {};
+    },
+  });
+  t.after(async () => { await session.close(); });
+
+  const loud = tonePcm(96_000); // 2 s of audible speech
+  session.speechStarted({ audioStartMs: 0 });
+  session.speechEnded({ pcm: loud, audioEndMs: 2000 });
+  await new Promise((resolve) => setTimeout(resolve, 200)); // inside the 1.2 s hold window
+  assert.equal(prompts.length, 0, 'unfinished text must not be answered immediately');
+
+  session.speechStarted({ audioStartMs: 2400 });
+  session.speechEnded({ pcm: loud, audioEndMs: 4400 });
+  await new Promise((resolve) => setTimeout(resolve, 300));
+
+  const done = ws.sent.filter((e) => e.type === 'conversation.item.input_audio_transcription.completed');
+  assert.equal(done.length >= 1, true);
+  assert.equal(done.some((e) => e.transcript.includes('发给') && e.transcript.includes('小王')), true, 'held text and continuation merged');
 });

@@ -14,9 +14,9 @@ test('VoiceSentenceChunker streams after a short first sentence while batching f
     firstStrongMin: 14,
     firstSoftMin: 28,
     firstHardMax: 60,
-    nextStrongMin: 120,
-    nextSoftMin: 180,
-    nextHardMax: 260,
+    nextStrongMin: 40,
+    nextSoftMin: 70,
+    nextHardMax: 120,
   });
 
   const chunker = new VoiceSentenceChunker();
@@ -25,14 +25,13 @@ test('VoiceSentenceChunker streams after a short first sentence while batching f
   // Combined with the first sentence (>= 14 chars ending with 。), it emits immediately.
   assert.deepEqual(chunker.push('我这就帮你看一下现在的语音配置。'), ['好的。我这就帮你看一下现在的语音配置。']);
 
-  // Subsequent sentences (< 120 visible chars) stay grouped together until nextStrongMin.
-  const f1 = '第一句还不到一百二十字，先把这段内容留在缓冲区里等待凑够整段。'; // 31 chars
-  const f2 = '然后第二句继续补充一些具体情况用来测试不会过早拆成太多短请求从而避免上游限流影响后续播放的稳定性与连贯感。'; // 52 chars (total 83 < 120)
-  const f3 = '最后第三句加上之后总长度就会超过一百二十个字符的后续阈值。'; // 29 chars (112 < 120), wait: make >= 120
-  const f4 = '现在凑满并触发切分。';
+  // Subsequent sentences (< 40 visible chars) stay grouped together until nextStrongMin.
+  const f1 = '第一句还不到四十字，先留在缓冲区。'; // 16 visible chars
+  const f2 = '第二句继续补充一些内容但仍然不够。'; // 16 visible chars (total 32 < 40)
+  const f3 = '第三句加上之后总长度就会达到阈值了。'; // 17 visible chars (total 49 >= 40)
   assert.deepEqual(chunker.push(f1), []);
   assert.deepEqual(chunker.push(f2), []);
-  assert.deepEqual(chunker.push(f3 + f4), [f1 + f2 + f3 + f4]);
+  assert.deepEqual(chunker.push(f3), [f1 + f2 + f3]);
   assert.deepEqual(chunker.flush(), []);
 
   // First long sentence without strong break falls back to a soft break (，) at >= 28 visible chars.
@@ -45,7 +44,7 @@ test('VoiceSentenceChunker streams after a short first sentence while batching f
   assert.deepEqual(softChunker.flush(), []);
 });
 
-test('VoiceSentenceChunker guards ASCII periods, attaches closing quotes, and hard-splits at 60/260 chars', () => {
+test('VoiceSentenceChunker guards ASCII periods, attaches closing quotes, and hard-splits at 60/120 chars', () => {
   const chunker = new VoiceSentenceChunker();
   // Version numbers, decimals, domains, and ellipses must not split mid-token; trailing '.' waits.
   assert.deepEqual(chunker.push('Check 1.7.3 on a.bc with 3.14...'), []);
@@ -60,18 +59,19 @@ test('VoiceSentenceChunker guards ASCII periods, attaches closing quotes, and ha
   ]);
   assert.deepEqual(quoteChunker.flush(), ['然后继续检查']);
 
-  // Unpunctuated long text hard-splits at 60 chars first, then 260 chars cleanly.
+  // Unpunctuated long text hard-splits at 60 chars first, then 120 chars cleanly.
   const hardChunker = new VoiceSentenceChunker();
   const unit = '没有标点的连续中文测试内容一共十八字'; // 18 chars
-  const longText = unit.repeat(20); // 360 chars (> 60 + 260)
+  const longText = unit.repeat(20); // 360 chars (> 60 + 120 + 120)
   const segments = hardChunker.push(longText);
-  assert.equal(segments.length, 2);
+  assert.equal(segments.length, 3);
   assert.equal(segments[0].length, 60);
-  assert.equal(segments[1].length, 260);
+  assert.equal(segments[1].length, 120);
+  assert.equal(segments[2].length, 120);
   const tail = hardChunker.flush();
   assert.equal(tail.length, 1);
-  assert.equal(tail[0].length, 40);
-  assert.equal(segments[0] + segments[1] + tail[0], longText);
+  assert.equal(tail[0].length, 60);
+  assert.equal(segments[0] + segments[1] + segments[2] + tail[0], longText);
 });
 
 test('createVoiceSynthesisPipeline prefetches the next sentence while streaming the current one in order', async () => {
@@ -204,8 +204,8 @@ test('VoiceActivity bridges a brief 0.35s pause and commits cleanly after 1.0s t
   }
 });
 
-test('VoiceActivity uses 550ms default silence cutoff and trims excess leading/trailing silence before ASR', () => {
-  assert.equal(DEFAULT_VAD_SILENCE_MS, 550);
+test('VoiceActivity uses 500ms default silence cutoff and trims excess leading/trailing silence before ASR', () => {
+  assert.equal(DEFAULT_VAD_SILENCE_MS, 500);
   const commits = [];
   const vad = new VoiceActivity({
     onEnd: ({ pcm, audioEndMs }) => { commits.push({ pcm, audioEndMs }); },
@@ -339,4 +339,19 @@ test('VoiceOnset tolerates brief AEC3/syllable dips during barge-in and keeps id
   assert.equal(last.confirmed, false);
   last = buffered.push(true, { buffered: true, onsetMs: 400 });
   assert.equal(last.confirmed, true);
+});
+
+test('VoiceSentenceChunker carries a leading tone tag across split segments', () => {
+  const chunker = new VoiceSentenceChunker();
+  const out = [];
+  const text = '[温柔]你好呀，今天过得怎么样？我这边一切正常，有什么想聊的随时说，我都在这里陪着你，不着急慢慢来。然后呢，再补充一点说明让后面的段落也带上同样的语气。';
+  for (const ch of text) out.push(...chunker.push(ch));
+  out.push(...chunker.flush());
+  assert.ok(out.length >= 2, `expected at least two segments, got ${out.length}`);
+  assert.ok(out[0].startsWith('[温柔]'));
+  for (const seg of out.slice(1)) assert.ok(seg.startsWith('[温柔]'), `later segment should carry the tag: ${seg}`);
+
+  // An explicit new tag replaces the carried one; untagged text before any tag stays untagged.
+  const next = new VoiceSentenceChunker();
+  assert.deepEqual(next.push('没有标记的第一句话够长够长够长。'), ['没有标记的第一句话够长够长够长。']);
 });

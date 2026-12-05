@@ -5,7 +5,7 @@ import { VoiceOnset } from './voice-onset.mjs';
 const WebRTCVoiceDetector = await createVAD();
 
 export const SAMPLE_RATE = 24_000;
-export const DEFAULT_VAD_SILENCE_MS = 550;
+export const DEFAULT_VAD_SILENCE_MS = 500;
 const ASR_LEAD_PAD_FRAMES = 12; // 240 ms @ 20 ms/frame
 const ASR_TRAIL_PAD_FRAMES = 8; // 160 ms @ 20 ms/frame
 const FRAME_BYTES = SAMPLE_RATE * 2 * 0.02;

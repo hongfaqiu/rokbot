@@ -162,6 +162,12 @@ export class VoiceSession {
     const id = this.inputId ?? randomUUID(); this.inputId = null;
     const durMs = Math.round(pcm.length / 48);
     console.info('[voice-call]', JSON.stringify({ event: 'speech.end', callId: shortId(this.callId), itemId: shortId(id), pcmBytes: pcm.length, durMs, rawRms: pcmRms(pcm) }));
+    // Quiet, short segments (breath, clicks, hiss) are ambient noise: drop before ASR.
+    if (durMs < 1500 && pcmRms(pcm) < 400) {
+      console.info("[voice-call]", JSON.stringify({ event: "noise.dropped", callId: shortId(this.callId), itemId: shortId(id), durMs, rawRms: pcmRms(pcm) }));
+      this.emit("input_audio_buffer.speech_stopped", { item_id: id, audio_end_ms: audioEndMs });
+      return;
+    }
     const job = { abort: new AbortController() };
     this.commitInput(id, audioEndMs);
     this.jobs.add(job);
@@ -180,12 +186,27 @@ export class VoiceSession {
     const asrWav = prepareAsrWav(pcm);
     const result = await this.speech.transcribe({ audioBase64: asrWav.toString('base64'), mimeType: 'audio/wav' }, signal);
     signal.throwIfAborted();
-    const userText = result.text.trim();
+    let userText = result.text.trim();
+    // Utterance-completeness hold: if the text looks unfinished, keep it and wait briefly for a continuation.
+    const carried = this.heldText || '';
+    if (carried) userText = (carried + ' ' + userText).trim();
     console.info('[voice-call]', JSON.stringify({ event: 'asr.done', callId: shortId(this.callId), itemId: shortId(id), asrMs: Date.now() - asrStarted, chars: userText.length, wavBytes: asrWav.length }));
     if (!userText) return;
+    {
+      const plain = userText.replace(/\[[^\]\n]{1,12}\]/g, '').replace(/\s+/g, '');
+      const unfinished = plain.length < 1 || /[，,、；;：:]$/.test(plain) || /(然后|因为|但是|所以|而且|就是|那个|这个|还有|或者|如果|嗯|啊|呃|那|和|跟|在|把|给|改成|变成|发给|告诉|帮我|想要|需要|能不能|是不是)$/.test(plain);
+      if (unfinished && !this.closed) {
+        this.heldText = userText;
+        console.info('[voice-call]', JSON.stringify({ event: 'turn.held', callId: shortId(this.callId), itemId: shortId(id), chars: userText.length }));
+        await sleepAbortable(1200, signal);
+        signal.throwIfAborted();
+        if (this.heldText !== userText) return;
+      }
+      this.heldText = '';
+    }
     if (this.audioCache) void this.audioCache.put({ agentId: this.agentId, speaker: 'user', text: userText }, asrWav).catch(() => {});
     if (this.responseId || this.jobs.size > 1) this.cancel(job);
-    this.emit('conversation.item.input_audio_transcription.completed', { item_id: id, content_index: 0, transcript: result.text });
+    this.emit('conversation.item.input_audio_transcription.completed', { item_id: id, content_index: 0, transcript: userText });
     const responseId = randomUUID(), itemId = randomUUID(); this.responseId = responseId;
     this.emit('response.created', { response: { id: responseId, object: 'realtime.response', status: 'in_progress', output: [] } });
     const turnStarted = Date.now();
@@ -301,9 +322,12 @@ export class VoiceSession {
       signal,
       prefetch: 1,
       synthesize: (sentence, ttsSignal) => this.synthesis.stream(sentence, { signal: ttsSignal, agent: this.agent, preference: this.voicePreference }),
-      onSegmentStart: (sentence) => {
+      onSegmentStart: (sentenceIn) => {
+        let sentence = sentenceIn;
         signal.throwIfAborted();
         ensureItemStarted();
+        // Tone tags re-added by the chunker for TTS continuity must not be duplicated in the transcript.
+        if (spokenTranscript) sentence = sentence.replace(/^\s*\[[^\]\n]{1,12}\]\s*/, '');
         const delta = joinTranscriptSegment(spokenTranscript, sentence);
         spokenTranscript += delta;
         if (audioChunksCount > 0 && spokenTranscript) {
@@ -333,7 +357,7 @@ export class VoiceSession {
     let sawDeltas = false;
     const reply = await this.host.turn({
       id,
-      text: result.text,
+      text: userText,
       signal,
       onDelta: (delta) => {
         if (signal.aborted) return;

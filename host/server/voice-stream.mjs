@@ -2,9 +2,9 @@ export const VOICE_CHUNK_DEFAULTS = Object.freeze({
   firstStrongMin: 14,
   firstSoftMin: 28,
   firstHardMax: 60,
-  nextStrongMin: 120,
-  nextSoftMin: 180,
-  nextHardMax: 260,
+  nextStrongMin: 40,
+  nextSoftMin: 70,
+  nextHardMax: 120,
 });
 
 const STRONG_BREAK_RE = /[。！？.!?\n]/;
@@ -25,6 +25,7 @@ export class VoiceSentenceChunker {
   constructor(options = {}) {
     this.buffer = '';
     this.emittedFirst = false;
+    this.carryTag = '';
     this.thresholds = { ...VOICE_CHUNK_DEFAULTS, ...options };
   }
 
@@ -38,19 +39,27 @@ export class VoiceSentenceChunker {
       const segment = this.buffer.slice(0, cut).trim();
       this.buffer = this.buffer.slice(cut);
       if (segment && isSpeakable(segment)) {
+        out.push(this.withTag(segment));
         this.emittedFirst = true;
-        out.push(segment);
       }
     }
     return out;
+  }
+
+  // Keep the emotion/tone tag such as [温柔] going across split segments so TTS does not reset tone.
+  withTag(segment) {
+    const m = /^\s*(\[[^\]\n]{1,12}\])/.exec(segment);
+    if (m) { this.carryTag = m[1]; return segment; }
+    return this.carryTag ? this.carryTag + ' ' + segment : segment;
   }
 
   flush() {
     const tail = this.buffer.trim();
     this.buffer = '';
     if (!tail || !isSpeakable(tail)) return [];
+    const withTag = this.withTag(tail);
     this.emittedFirst = true;
-    return [tail];
+    return [withTag];
   }
 
   nextBoundary() {
