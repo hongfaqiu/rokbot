@@ -193,25 +193,42 @@ export class VoiceSession {
     let firstAudioAt = 0;
     let paceOriginAt = 0;
     let pacedAudioMs = 0;
-    let streamedTranscript = '';
+    let emittedTranscript = '';
+    let spokenTranscript = '';
+    let transcriptDoneSent = false;
     let audioChunksCount = 0;
     let audioBytes = 0;
     let cachedPcmBytes = 0;
     const replyChunks = [];
+    const clearStaleSpeechStart = () => {
+      if (!this.inputId) return;
+      const staleId = this.inputId;
+      this.inputId = null;
+      this.vad.clear();
+      this.emit('input_audio_buffer.speech_stopped', { item_id: staleId, audio_end_ms: this.vad.offsetMs });
+      clearedStaleSpeechStart = true;
+    };
     const ensureItemStarted = () => {
       if (itemStarted) return;
       itemStarted = true;
       // If ambient noise triggered speech_started while the Bot was thinking, clear it before
-      // sending audio deltas so the client does not silently drop deltas while isCallerSpeaking is true.
-      if (this.inputId) {
-        const staleId = this.inputId;
-        this.inputId = null;
-        this.vad.clear();
-        this.emit('input_audio_buffer.speech_stopped', { item_id: staleId, audio_end_ms: this.vad.offsetMs });
-        clearedStaleSpeechStart = true;
-      }
+      // sending deltas so the client does not silently drop deltas while isCallerSpeaking is true.
+      clearStaleSpeechStart();
       this.emit('response.output_item.added', { response_id: responseId, output_index: 0,
         item: { id: itemId, type: 'message', role: 'assistant', status: 'in_progress', content: [] } });
+    };
+    const emitTranscriptDelta = (delta) => {
+      if (typeof delta !== 'string' || !delta || signal.aborted) return;
+      const text = emittedTranscript ? delta : delta.trimStart();
+      if (!text) return;
+      ensureItemStarted();
+      emittedTranscript += text;
+      this.emit('response.audio_transcript.delta', { response_id: responseId, item_id: itemId, output_index: 0, content_index: 0, delta: text });
+    };
+    const emitTranscriptDone = (transcript) => {
+      if (transcriptDoneSent || !itemStarted || signal.aborted) return;
+      transcriptDoneSent = true;
+      this.emit('response.audio_transcript.done', { response_id: responseId, item_id: itemId, output_index: 0, content_index: 0, transcript });
     };
     const pipeline = createVoiceSynthesisPipeline({
       signal,
@@ -219,12 +236,11 @@ export class VoiceSession {
       onSegmentStart: (sentence) => {
         signal.throwIfAborted();
         ensureItemStarted();
-        const delta = joinTranscriptSegment(streamedTranscript, sentence);
-        streamedTranscript += delta;
-        if (audioChunksCount > 0 && streamedTranscript) {
-          this.activeSpoken.set(itemId, { id, text: streamedTranscript });
+        const delta = joinTranscriptSegment(spokenTranscript, sentence);
+        spokenTranscript += delta;
+        if (audioChunksCount > 0 && spokenTranscript) {
+          this.activeSpoken.set(itemId, { id, text: spokenTranscript });
         }
-        this.emit('response.audio_transcript.delta', { response_id: responseId, item_id: itemId, output_index: 0, content_index: 0, delta });
       },
       onChunk: async (chunk) => {
         signal.throwIfAborted();
@@ -241,6 +257,7 @@ export class VoiceSession {
         }
         ensureItemStarted();
         if (!firstAudioLogged) {
+          clearStaleSpeechStart();
           firstAudioLogged = true;
           firstAudioAt = Date.now();
           console.info('[voice-call]', JSON.stringify({
@@ -253,8 +270,8 @@ export class VoiceSession {
           }));
         }
         audioChunksCount += 1;
-        if (streamedTranscript) {
-          this.activeSpoken.set(itemId, { id, text: streamedTranscript });
+        if (spokenTranscript) {
+          this.activeSpoken.set(itemId, { id, text: spokenTranscript });
         }
         audioBytes += chunk.length;
         if (this.audioCache && cachedPcmBytes + chunk.length <= MAX_REPLAY_PCM_BYTES) {
@@ -273,7 +290,9 @@ export class VoiceSession {
       text: result.text,
       signal,
       onDelta: (delta) => {
+        if (signal.aborted) return;
         sawDeltas = true;
+        emitTranscriptDelta(delta);
         for (const segment of chunker.push(delta)) pipeline.push(segment);
       },
     });
@@ -282,12 +301,16 @@ export class VoiceSession {
     if (sawDeltas) {
       for (const tail of chunker.flush()) pipeline.push(tail);
     } else if (reply.text) {
+      emitTranscriptDelta(reply.text);
       pipeline.push(reply.text);
+    }
+    if (itemStarted) {
+      emitTranscriptDone(reply.text || emittedTranscript.trim());
     }
     await pipeline.finish();
     signal.throwIfAborted();
     if (itemStarted) {
-      const spokenText = reply.text || streamedTranscript;
+      const spokenText = reply.text || spokenTranscript || emittedTranscript.trim();
       if (spokenText) {
         this.activeSpoken.delete(itemId);
         this.playback.set(itemId, { id, text: spokenText });
@@ -307,7 +330,7 @@ export class VoiceSession {
         audioMs: Math.round(audioBytes / 48),
       }));
       this.emit('response.audio.done', { response_id: responseId, item_id: itemId, output_index: 0, content_index: 0 });
-      this.emit('response.audio_transcript.done', { response_id: responseId, item_id: itemId, output_index: 0, content_index: 0, transcript: spokenText });
+      emitTranscriptDone(spokenText);
     }
     this.emit('response.done', { response: { id: responseId, object: 'realtime.response', status: 'completed', output: [] } });
     if (this.responseId === responseId) this.responseId = null;

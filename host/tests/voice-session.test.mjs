@@ -470,6 +470,125 @@ test('VoiceSession inserts spaces between English streamed transcript segments',
   assert.equal(joined, 'Sure thing! Let me check. Second part.');
 });
 
+test('VoiceSession streams all generated transcript text immediately without waiting for paced audio playback', async t => {
+  const ws = new FakeWebSocket();
+  let emitEvent;
+  let finishNudge;
+  let releaseSeg1;
+  let segIndex = 0;
+  const session = new VoiceSession({
+    ws,
+    agentId: 'bot-1',
+    callId: 'call-fast-text',
+    audioPaceLeadMs: 120,
+    speech: { async transcribe() { return { text: '测试快速字幕' }; } },
+    synthesis: {
+      async *stream(sentence) {
+        segIndex += 1;
+        yield Buffer.from(`pcm:${sentence}`);
+        if (segIndex === 1) {
+          await new Promise((resolve) => { releaseSeg1 = resolve; });
+        }
+      },
+    },
+    hostEvents: async ({ signal, onEvent }) => {
+      emitEvent = onEvent;
+      await new Promise((resolve) => signal.addEventListener('abort', resolve, { once: true }));
+    },
+    hostCall: async (method) => {
+      if (method === 'readVoiceCallSentMessages') return [];
+      if (method === 'nudgeVoiceCall') return await new Promise((resolve) => { finishNudge = resolve; });
+      return {};
+    },
+  });
+  t.after(async () => { releaseSeg1?.(); await session.close(); });
+
+  session.speechStarted({ audioStartMs: 100 });
+  session.speechEnded({ pcm: PCM_SAMPLE, audioEndMs: 300 });
+  while (!finishNudge || !emitEvent) await new Promise((resolve) => setImmediate(resolve));
+
+  const d0 = '好，'; // < 12 chars (must still stream text immediately before any TTS segment cuts!)
+  const d1 = '我现在帮你先看一下状态，';
+  const d2 = '接着把后面的说明也一并生成出来并且不需要等待语音播放完毕再显示。';
+  const d3 = '全部文字都已经生成完了。';
+  const full = d0 + d1 + d2 + d3;
+
+  emitEvent({ channel: 'voice-call-stream', payload: { agentId: 'bot-1', callId: 'call-fast-text', turnSeq: 1, type: 'text-delta', delta: d0 } });
+  await new Promise((resolve) => setTimeout(resolve, 10));
+  assert.equal(ws.sent.filter((e) => e.type === 'response.audio_transcript.delta').map((e) => e.delta).join(''), d0);
+
+  emitEvent({ channel: 'voice-call-stream', payload: { agentId: 'bot-1', callId: 'call-fast-text', turnSeq: 1, type: 'text-delta', delta: d1 } });
+  emitEvent({ channel: 'voice-call-stream', payload: { agentId: 'bot-1', callId: 'call-fast-text', turnSeq: 1, type: 'text-delta', delta: d2 } });
+  emitEvent({ channel: 'voice-call-stream', payload: { agentId: 'bot-1', callId: 'call-fast-text', turnSeq: 1, type: 'text-delta', delta: d3 } });
+  while (!releaseSeg1) await new Promise((resolve) => setTimeout(resolve, 10));
+  finishNudge({ answer: full, refusal: null, isStillWorking: false });
+  await new Promise((resolve) => setTimeout(resolve, 20));
+
+  // Before segment 1 finishes audio streaming, all text deltas AND transcript.done are already emitted!
+  assert.equal(ws.sent.filter((e) => e.type === 'response.audio_transcript.delta').map((e) => e.delta).join(''), full);
+  const transcriptDoneBeforeAudio = ws.sent.filter((e) => e.type === 'response.audio_transcript.done');
+  assert.equal(transcriptDoneBeforeAudio.length, 1);
+  assert.equal(transcriptDoneBeforeAudio[0].transcript, full);
+  assert.equal(ws.sent.some((e) => e.type === 'response.audio.done'), false);
+  assert.equal(ws.sent.some((e) => e.type === 'response.done'), false);
+
+  releaseSeg1();
+  while (!ws.sent.some((e) => e.type === 'response.done')) {
+    await new Promise((resolve) => setTimeout(resolve, 10));
+  }
+  assert.equal(ws.sent.some((e) => e.type === 'response.audio.done'), true);
+  assert.equal(ws.sent.filter((e) => e.type === 'response.audio_transcript.done').length, 1);
+});
+
+test('VoiceSession clears stale speech_started arriving between early text deltas and first audio chunk', async t => {
+  const ws = new FakeWebSocket();
+  let emitEvent;
+  let finishNudge;
+  const session = new VoiceSession({
+    ws,
+    agentId: 'bot-1',
+    callId: 'call-stale-between',
+    speech: { async transcribe() { return { text: '停顿测试' }; } },
+    synthesis: {
+      async *stream(sentence) { yield Buffer.from(`pcm:${sentence}`); },
+    },
+    hostEvents: async ({ signal, onEvent }) => {
+      emitEvent = onEvent;
+      await new Promise((resolve) => signal.addEventListener('abort', resolve, { once: true }));
+    },
+    hostCall: async (method) => {
+      if (method === 'readVoiceCallSentMessages') return [];
+      if (method === 'nudgeVoiceCall') return await new Promise((resolve) => { finishNudge = resolve; });
+      return {};
+    },
+  });
+  t.after(async () => { await session.close(); });
+
+  session.speechStarted({ audioStartMs: 100 });
+  session.speechEnded({ pcm: PCM_SAMPLE, audioEndMs: 300 });
+  while (!finishNudge || !emitEvent) await new Promise((resolve) => setImmediate(resolve));
+
+  // Early short text delta triggers output_item.added before any audio is synthesized.
+  emitEvent({ channel: 'voice-call-stream', payload: { agentId: 'bot-1', callId: 'call-stale-between', turnSeq: 1, type: 'text-delta', delta: '好的，' } });
+  await new Promise((resolve) => setTimeout(resolve, 15));
+  assert.equal(ws.sent.some((e) => e.type === 'response.output_item.added'), true);
+  assert.equal(ws.sent.some((e) => e.type === 'response.audio.delta'), false);
+
+  // Ambient noise triggers speechStarted AFTER text started, BEFORE first audio chunk arrives.
+  session.speechStarted({ audioStartMs: 600 });
+
+  const rest = '我马上开始播放第一段语音内容。';
+  emitEvent({ channel: 'voice-call-stream', payload: { agentId: 'bot-1', callId: 'call-stale-between', turnSeq: 1, type: 'text-delta', delta: rest } });
+  finishNudge({ answer: `好的，${rest}`, refusal: null, isStillWorking: false });
+  while (!ws.sent.some((e) => e.type === 'response.done')) {
+    await new Promise((resolve) => setTimeout(resolve, 10));
+  }
+
+  const stoppedIdx = ws.sent.findLastIndex((e) => e.type === 'input_audio_buffer.speech_stopped');
+  const firstAudioIdx = ws.sent.findIndex((e) => e.type === 'response.audio.delta');
+  assert.ok(stoppedIdx !== -1 && firstAudioIdx !== -1 && stoppedIdx < firstAudioIdx);
+});
+
 test('Voice.hasRecentCall tracks active and recently closed calls per device and agent', async () => {
   const { Voice } = await import('../server/voice.mjs');
   const voice = new Voice({
