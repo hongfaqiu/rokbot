@@ -173,14 +173,14 @@ test('VoiceSession starts emitting TTS audio before nudgeVoiceCall finishes when
   session.speechEnded({ pcm: PCM_SAMPLE, audioEndMs: 300 });
   while (!finishNudge || !emitEvent) await new Promise((resolve) => setImmediate(resolve));
 
-  const firstSentence = `${'没问题，我现在开始帮你一步一步说明当前的处理进度和接下来的优化计划，保证声音音色前后连贯一致。'.repeat(4)}`;
+  const firstSentence = '没问题，我现在帮你查一下现在的配置。';
   emitEvent({
     channel: 'voice-call-stream',
     payload: { agentId: 'bot-1', callId: 'call-live', turnSeq: 1, type: 'text-delta', delta: firstSentence },
   });
   await new Promise((resolve) => setTimeout(resolve, 20));
 
-  // Audio already streamed out while nudgeVoiceCall is still waiting for the rest of the reply!
+  // Audio already streamed out after the first short sentence while nudgeVoiceCall is still waiting!
   assert.deepEqual(synthesized, [firstSentence]);
   assert.equal(ws.sent.some((e) => e.type === 'response.audio.delta'), true);
   assert.equal(ws.sent.some((e) => e.type === 'response.done'), false);
@@ -194,6 +194,8 @@ test('VoiceSession starts emitting TTS audio before nudgeVoiceCall finishes when
 
   assert.deepEqual(synthesized, [firstSentence, '这是第二句收尾。']);
   assert.equal(ws.sent.some((e) => e.type === 'response.done'), true);
+  const streamedDeltas = ws.sent.filter((e) => e.type === 'response.audio_transcript.delta').map((e) => e.delta).join('');
+  assert.equal(streamedDeltas, `${firstSentence}这是第二句收尾。`);
   const doneTranscript = ws.sent.find((e) => e.type === 'response.audio_transcript.done')?.transcript;
   assert.equal(doneTranscript, `${firstSentence}这是第二句收尾。`);
 });
@@ -401,17 +403,17 @@ test('VoiceSession saves partial spoken assistant text when interrupted mid-stre
   session.speechEnded({ pcm: PCM_SAMPLE, audioEndMs: 300 });
   while (!finishNudge || !emitEvent) await new Promise((resolve) => setImmediate(resolve));
 
-  const partial = '第一句话已经合成并开始播放了。'.repeat(12);
-  const firstSentence = `${partial}第一句话已经合成并开始播放了。`;
+  const partial = '第一句话已经合成并开始播放了。';
+  const pendingTail = '后面还没有说完的内容';
   emitEvent({
     channel: 'voice-call-stream',
-    payload: { agentId: 'bot-1', callId: 'call-mid-cancel', turnSeq: 1, type: 'text-delta', delta: firstSentence },
+    payload: { agentId: 'bot-1', callId: 'call-mid-cancel', turnSeq: 1, type: 'text-delta', delta: partial + pendingTail },
   });
   while (!ws.sent.some((e) => e.type === 'response.audio.delta')) {
     await new Promise((resolve) => setTimeout(resolve, 10));
   }
   const closing = session.close('hung-up');
-  finishNudge({ answer: `${firstSentence}未说完的后半句。`, refusal: null, isStillWorking: false });
+  finishNudge({ answer: `${partial}${pendingTail}。`, refusal: null, isStillWorking: false });
   await closing;
 
   assert.ok(recorded, 'recordVoiceCall should be called on hang-up');
@@ -422,6 +424,50 @@ test('VoiceSession saves partial spoken assistant text when interrupted mid-stre
       ['assistant', partial],
     ],
   );
+});
+
+test('VoiceSession inserts spaces between English streamed transcript segments', async t => {
+  const ws = new FakeWebSocket();
+  let emitEvent;
+  let finishNudge;
+  const session = new VoiceSession({
+    ws,
+    agentId: 'bot-1',
+    callId: 'call-en-join',
+    speech: { async transcribe() { return { text: 'Hello' }; } },
+    synthesis: {
+      async *stream(sentence) { yield Buffer.from(`pcm:${sentence}`); },
+    },
+    hostEvents: async ({ signal, onEvent }) => {
+      emitEvent = onEvent;
+      await new Promise((resolve) => signal.addEventListener('abort', resolve, { once: true }));
+    },
+    hostCall: async (method) => {
+      if (method === 'readVoiceCallSentMessages') return [];
+      if (method === 'nudgeVoiceCall') return await new Promise((resolve) => { finishNudge = resolve; });
+      return {};
+    },
+  });
+  t.after(async () => { await session.close(); });
+
+  session.speechStarted({ audioStartMs: 100 });
+  session.speechEnded({ pcm: PCM_SAMPLE, audioEndMs: 300 });
+  while (!finishNudge || !emitEvent) await new Promise((resolve) => setImmediate(resolve));
+
+  emitEvent({
+    channel: 'voice-call-stream',
+    payload: { agentId: 'bot-1', callId: 'call-en-join', turnSeq: 1, type: 'text-delta', delta: 'Sure thing! Let me check. ' },
+  });
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  emitEvent({
+    channel: 'voice-call-stream',
+    payload: { agentId: 'bot-1', callId: 'call-en-join', turnSeq: 1, type: 'text-delta', delta: 'Second part.' },
+  });
+  finishNudge({ answer: 'Sure thing! Let me check. Second part.', refusal: null, isStillWorking: false });
+  await new Promise((resolve) => setTimeout(resolve, 20));
+
+  const joined = ws.sent.filter((e) => e.type === 'response.audio_transcript.delta').map((e) => e.delta).join('');
+  assert.equal(joined, 'Sure thing! Let me check. Second part.');
 });
 
 test('Voice.hasRecentCall tracks active and recently closed calls per device and agent', async () => {

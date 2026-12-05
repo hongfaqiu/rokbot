@@ -1,12 +1,15 @@
-const FIRST_STRONG_MIN_CHARS = 180;
-const FIRST_SOFT_MIN_CHARS = 240;
-const FIRST_HARD_CHARS = 320;
-const NEXT_STRONG_MIN_CHARS = 180;
-const NEXT_SOFT_MIN_CHARS = 240;
-const NEXT_HARD_CHARS = 320;
+export const VOICE_CHUNK_DEFAULTS = Object.freeze({
+  firstStrongMin: 12,
+  firstSoftMin: 24,
+  firstHardMax: 60,
+  nextStrongMin: 36,
+  nextSoftMin: 72,
+  nextHardMax: 120,
+});
 
 const STRONG_BREAK_RE = /[。！？.!?\n]/;
 const SOFT_BREAK_RE = /[，,、；;：:]/;
+const CLOSING_PUNCT_RE = /[”’」』）)\]"']/;
 const SPEAKABLE_RE = /[\p{L}\p{N}]/u;
 
 function isSpeakable(text) {
@@ -15,13 +18,14 @@ function isSpeakable(text) {
 
 /**
  * Splits streamed LLM text deltas into speakable clauses/sentences for low-latency TTS.
- * Keeps normal replies (<= 180 chars) in a single TTS request so zero-shot neural voices
- * keep consistent timbre/prosody, while still splitting long replies at sentence boundaries.
+ * Uses shorter thresholds on the first segment so playback starts quickly while keeping
+ * follow-up segments larger for smooth prosody.
  */
 export class VoiceSentenceChunker {
-  constructor() {
+  constructor(options = {}) {
     this.buffer = '';
     this.emittedFirst = false;
+    this.thresholds = { ...VOICE_CHUNK_DEFAULTS, ...options };
   }
 
   push(delta) {
@@ -53,9 +57,10 @@ export class VoiceSentenceChunker {
     const trimmedStart = this.buffer.search(/\S/);
     if (trimmedStart === -1) return 0;
 
-    const strongMin = this.emittedFirst ? NEXT_STRONG_MIN_CHARS : FIRST_STRONG_MIN_CHARS;
-    const softMin = this.emittedFirst ? NEXT_SOFT_MIN_CHARS : FIRST_SOFT_MIN_CHARS;
-    const hardMax = this.emittedFirst ? NEXT_HARD_CHARS : FIRST_HARD_CHARS;
+    const { firstStrongMin, firstSoftMin, firstHardMax, nextStrongMin, nextSoftMin, nextHardMax } = this.thresholds;
+    const strongMin = this.emittedFirst ? nextStrongMin : firstStrongMin;
+    const softMin = this.emittedFirst ? nextSoftMin : firstSoftMin;
+    const hardMax = this.emittedFirst ? nextHardMax : firstHardMax;
 
     let visible = 0;
     let lastWhitespace = -1;
@@ -66,7 +71,13 @@ export class VoiceSentenceChunker {
       else lastWhitespace = i + 1;
 
       if (STRONG_BREAK_RE.test(ch) && visible >= strongMin) {
-        return i + 1;
+        if (ch === '.') {
+          if (i + 1 >= this.buffer.length) return 0;
+          if ((i > 0 && this.buffer[i - 1] === '.') || /[A-Za-z0-9.]/.test(this.buffer[i + 1])) continue;
+        }
+        let end = i + 1;
+        while (end < this.buffer.length && CLOSING_PUNCT_RE.test(this.buffer[end])) end += 1;
+        return end;
       }
       if (SOFT_BREAK_RE.test(ch)) {
         lastSoftBreak = i + 1;
@@ -74,7 +85,9 @@ export class VoiceSentenceChunker {
       }
       if (visible >= hardMax) {
         if (lastSoftBreak > trimmedStart) return lastSoftBreak;
-        return lastWhitespace > trimmedStart ? lastWhitespace : i + 1;
+        if (lastWhitespace > trimmedStart) return lastWhitespace;
+        const code = this.buffer.charCodeAt(i);
+        return code >= 0xd800 && code <= 0xdbff && i + 1 < this.buffer.length ? i + 2 : i + 1;
       }
     }
     return 0;

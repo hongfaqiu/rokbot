@@ -9,6 +9,12 @@ const MAX_REPLAY_PCM_BYTES = 14 * 1024 * 1024;
 const DEFAULT_AUDIO_PACE_LEAD_MS = 1200;
 const shortId = value => (typeof value === 'string' ? value.slice(0, 8) : '');
 
+function joinTranscriptSegment(existing, segment) {
+  if (!existing) return segment;
+  const needsSpace = /[A-Za-z0-9.!?,;:)\]]$/.test(existing) && /^[A-Za-z0-9("'[]/.test(segment);
+  return needsSpace ? ` ${segment}` : segment;
+}
+
 function sleepAbortable(ms, signal) {
   if (!signal) return ms > 0 ? new Promise((resolve) => setTimeout(resolve, ms)) : Promise.resolve();
   if (signal.aborted) return Promise.reject(signal.reason ?? new DOMException('Aborted', 'AbortError'));
@@ -213,7 +219,7 @@ export class VoiceSession {
       onSegmentStart: (sentence) => {
         signal.throwIfAborted();
         ensureItemStarted();
-        const delta = streamedTranscript ? ` ${sentence}` : sentence;
+        const delta = joinTranscriptSegment(streamedTranscript, sentence);
         streamedTranscript += delta;
         if (audioChunksCount > 0 && streamedTranscript) {
           this.activeSpoken.set(itemId, { id, text: streamedTranscript });

@@ -4,40 +4,72 @@ import test from 'node:test';
 import { scopeEventFrame } from '../server/event-frame-filter.mjs';
 import { normalizeAsrPcm, VoiceActivity } from '../server/voice-audio.mjs';
 import { VoiceOnset } from '../server/voice-onset.mjs';
-import { createVoiceSynthesisPipeline, VoiceSentenceChunker } from '../server/voice-stream.mjs';
+import { createVoiceSynthesisPipeline, VOICE_CHUNK_DEFAULTS, VoiceSentenceChunker } from '../server/voice-stream.mjs';
 
 const require = createRequire(import.meta.url);
 const { patchVoiceMicAgcInTarget } = require('../../mac/clients/desktop/voice-mic-agc.cjs');
 
-test('VoiceSentenceChunker keeps normal replies in one TTS call and splits long replies at sentence boundaries', () => {
-  const chunker = new VoiceSentenceChunker();
-  // Conversational replies under 180 chars do not split across TTS calls (prevents neural voice timbre drift).
-  assert.deepEqual(chunker.push('我这边没法听到自己的声音，所以也不确定为什么刚才会变。'), []);
-  assert.deepEqual(chunker.push('多半是语音通道用了不同的合成设置或者网络有点波动。'), []);
-  const flushed = chunker.flush();
-  assert.deepEqual(flushed, ['我这边没法听到自己的声音，所以也不确定为什么刚才会变。多半是语音通道用了不同的合成设置或者网络有点波动。']);
+test('VoiceSentenceChunker streams after a short first sentence while batching follow-up clauses', () => {
+  assert.deepEqual(VOICE_CHUNK_DEFAULTS, {
+    firstStrongMin: 12,
+    firstSoftMin: 24,
+    firstHardMax: 60,
+    nextStrongMin: 36,
+    nextSoftMin: 72,
+    nextHardMax: 120,
+  });
 
-  // Long replies >= 180 chars still stream incrementally on strong sentence boundaries.
-  const longChunker = new VoiceSentenceChunker();
-  const baseUnit = '这是测试长回复流式切分效果的完整说明文本用来验证达到一百八十字以后就会在句末自动切出第一段语音并且前面的日常短对话全部保持同一声线连贯不变。';
-  const part1 = baseUnit.repeat(3); // 73 * 3 = 219 chars (>= 180)
-  const tailSentence = '这一句用来触发收尾。';
-  const segs = longChunker.push(part1 + tailSentence);
-  assert.deepEqual(segs, [part1]);
-  assert.deepEqual(longChunker.flush(), [tailSentence]);
-  assert.deepEqual(longChunker.push('   ...   '), []);
-  assert.deepEqual(longChunker.flush(), []);
+  const chunker = new VoiceSentenceChunker();
+  // Tiny utterance (< 12 visible chars) stays buffered for more context or flush().
+  assert.deepEqual(chunker.push('好的。'), []);
+  // Combined with the first sentence (>= 12 chars ending with 。), it emits immediately.
+  assert.deepEqual(chunker.push('我这就帮你看一下现在的语音配置。'), ['好的。我这就帮你看一下现在的语音配置。']);
+
+  // Subsequent short sentences (< 36 visible chars) stay grouped together until nextStrongMin.
+  assert.deepEqual(chunker.push('第一句还不到三十六字。'), []);
+  assert.deepEqual(
+    chunker.push('再加上第二句和第三句之后就超过了三十六字的连续阈值。'),
+    ['第一句还不到三十六字。再加上第二句和第三句之后就超过了三十六字的连续阈值。'],
+  );
+  assert.deepEqual(chunker.flush(), []);
+
+  // First long sentence without strong break falls back to a soft break (，) at >= 24 visible chars.
+  const softChunker = new VoiceSentenceChunker();
+  assert.deepEqual(softChunker.push('这是一个没有句号但是比较长的文本，接下来马上超过二十四字，应该在这里断开'), [
+    '这是一个没有句号但是比较长的文本，接下来马上超过二十四字，',
+  ]);
+  assert.deepEqual(softChunker.flush(), ['应该在这里断开']);
+  assert.deepEqual(softChunker.push('   ...   '), []);
+  assert.deepEqual(softChunker.flush(), []);
 });
 
-test('VoiceSentenceChunker hard-splits very long unpunctuated clauses at 320 chars and skips punctuation-only tails', () => {
+test('VoiceSentenceChunker guards ASCII periods, attaches closing quotes, and hard-splits at 60/120 chars', () => {
   const chunker = new VoiceSentenceChunker();
-  const longStart = '这是一段没有标点符号的长文本用于验证在极端情况下达到三百二十字阈值会自动安全切分不会一直等待句末标点从而保持语音通话流畅输出'.repeat(6);
-  const segments = chunker.push(longStart);
-  assert.equal(segments.length, 1);
-  assert.equal(segments[0].length, 320);
-  const tail = chunker.flush();
+  // Version numbers, decimals, domains, and ellipses must not split mid-token; trailing '.' waits.
+  assert.deepEqual(chunker.push('Check 1.7.3 on a.bc with 3.14...'), []);
+  assert.deepEqual(chunker.push(' next.'), []);
+  assert.deepEqual(chunker.push(' Done!'), ['Check 1.7.3 on a.bc with 3.14... next.']);
+  assert.deepEqual(chunker.flush(), ['Done!']);
+
+  // Closing quotes/brackets after sentence-ending punctuation stay attached.
+  const quoteChunker = new VoiceSentenceChunker();
+  assert.deepEqual(quoteChunker.push('他说：「好的，我马上帮你处理。」然后继续检查'), [
+    '他说：「好的，我马上帮你处理。」',
+  ]);
+  assert.deepEqual(quoteChunker.flush(), ['然后继续检查']);
+
+  // Unpunctuated long text hard-splits at 60 chars first, then 120 chars cleanly.
+  const hardChunker = new VoiceSentenceChunker();
+  const unit = '没有标点的连续中文测试内容一共十八字'; // 18 chars
+  const longText = unit.repeat(12); // 216 chars (> 60 + 120)
+  const segments = hardChunker.push(longText);
+  assert.equal(segments.length, 2);
+  assert.equal(segments[0].length, 60);
+  assert.equal(segments[1].length, 120);
+  const tail = hardChunker.flush();
   assert.equal(tail.length, 1);
-  assert.equal(segments[0] + tail[0], longStart);
+  assert.equal(tail[0].length, 36);
+  assert.equal(segments[0] + segments[1] + tail[0], longText);
 });
 
 test('createVoiceSynthesisPipeline prefetches the next sentence while streaming the current one in order', async () => {
