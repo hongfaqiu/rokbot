@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { createRequire } from 'node:module';
 import test from 'node:test';
 import { scopeEventFrame } from '../server/event-frame-filter.mjs';
-import { normalizeAsrPcm, VoiceActivity } from '../server/voice-audio.mjs';
+import { DEFAULT_VAD_SILENCE_MS, normalizeAsrPcm, VoiceActivity } from '../server/voice-audio.mjs';
 import { VoiceOnset } from '../server/voice-onset.mjs';
 import { createVoiceSynthesisPipeline, VOICE_CHUNK_DEFAULTS, VoiceSentenceChunker } from '../server/voice-stream.mjs';
 
@@ -197,6 +197,39 @@ test('VoiceActivity bridges a brief 0.35s pause and commits cleanly after 1.0s t
     vad.append(Buffer.concat([silence(0.2), tone(0.5), silence(0.35), tone(0.5), silence(1.0)]));
     assert.equal(starts, 1);
     assert.equal(commits.length, 1);
+  } finally {
+    vad.close();
+  }
+});
+
+test('VoiceActivity uses 550ms default silence cutoff and trims excess leading/trailing silence before ASR', () => {
+  assert.equal(DEFAULT_VAD_SILENCE_MS, 550);
+  const commits = [];
+  const vad = new VoiceActivity({
+    onEnd: ({ pcm, audioEndMs }) => { commits.push({ pcm, audioEndMs }); },
+  });
+  try {
+    const tone = (sec, amp = 1000) => {
+      const buf = Buffer.alloc(Math.round(24000 * sec) * 2);
+      for (let i = 0; i < buf.length / 2; i++) {
+        buf.writeInt16LE(Math.round(amp * Math.sin(2 * Math.PI * 260 * (i / 24000))), i * 2);
+      }
+      return buf;
+    };
+    const silence = (sec) => Buffer.alloc(Math.round(24000 * sec) * 2);
+    // 1.0s silence + 0.5s speech + 0.34s mid-pause (bridged) + 0.4s speech + 0.56s trailing silence
+    vad.append(Buffer.concat([silence(1.0), tone(0.5), silence(0.34), tone(0.4), silence(0.56)]));
+    assert.equal(commits.length, 1);
+    // Expected active speech span is ~1.25s + up to 0.24s lead + 0.16s trail (~1.65s), trimming off > 0.7s of silence.
+    const committedSec = commits[0].pcm.length / (24000 * 2);
+    assert.ok(committedSec >= 1.25 && committedSec <= 1.80, `expected trimmed duration in [1.25s, 1.80s], got ${committedSec.toFixed(3)}s`);
+
+    // Single isolated utterance: 1.0s silence + 0.5s speech + 0.6s trailing silence -> ~0.90s (< 1.1s vs 2.1s untrimmed)
+    commits.length = 0;
+    vad.append(Buffer.concat([silence(1.0), tone(0.5), silence(0.6)]));
+    assert.equal(commits.length, 1);
+    const singleSec = commits[0].pcm.length / (24000 * 2);
+    assert.ok(singleSec >= 0.6 && singleSec <= 1.1, `expected single trimmed utterance < 1.1s, got ${singleSec.toFixed(3)}s`);
   } finally {
     vad.close();
   }

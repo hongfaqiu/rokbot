@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { pcmRms, pcmWav, prepareAsrWav, VoiceActivity, decodeAudio } from './voice-audio.mjs';
+import { DEFAULT_VAD_SILENCE_MS, pcmRms, pcmWav, prepareAsrWav, VoiceActivity, decodeAudio } from './voice-audio.mjs';
 import { createVoiceHostSession } from './voice-host.mjs';
 import { check, RateLimit } from './security.mjs';
 import { VoicePlayback } from './voice-playback.mjs';
@@ -67,7 +67,7 @@ export class VoiceSession {
   description() {
     return { id: this.callId, object: 'realtime.session', model: 'host-configured',
       audio: { input: { format: { type: 'audio/pcm', rate: 24000 } }, output: { format: { type: 'audio/pcm', rate: 24000 } } },
-      turn_detection: { type: 'server_vad', silence_duration_ms: 850 } };
+      turn_detection: { type: 'server_vad', silence_duration_ms: DEFAULT_VAD_SILENCE_MS } };
   }
   emit(type, fields = {}) {
     if (this.closed || this.ws.readyState !== 1) return;
