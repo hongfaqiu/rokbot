@@ -144,6 +144,8 @@ export const BACKEND_LOCAL_BYPASS_RPCS = [
   'aiserver.v1.GrokBotService/SetGrokBotMcpToolPermissions',
   'aiserver.v1.DashboardService/GetTeamAdminSettingsOrEmptyIfNotInTeam',
   'aiserver.v1.BackgroundComposerService/GetBackgroundComposerUserSettings',
+  'aiserver.v1.GrokBotService/GetGrokBotUserRuntimeSettings',
+  'aiserver.v1.GrokBotService/UpdateGrokBotUserRuntimeSettings',
 ];
 
 // RPCs whose un-slashed servicePath is absent from the official HBC string table, so we compare
