@@ -9,9 +9,13 @@ import { fileURLToPath } from 'node:url';
 import {
   BACKEND_LOCAL_BYPASS_RPCS,
   BACKEND_LOCAL_BYPASS_SLASHED_RPCS,
+  HBC98_OPCODES,
   buildBackendCallBody,
+  discoverHbcAnchors,
 } from '../patchers/build-hbc-recipe.mjs';
+import { applyBytepatch } from '../patchers/hermes.mjs';
 import { HbcVm } from './hbc-vm.mjs';
+import zlib from 'node:zlib';
 
 const NATIVE_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const SOURCE_DIR = path.join(NATIVE_ROOT, 'companion/src/main/java/dev/rokbot/nativeapp');
@@ -604,4 +608,45 @@ public class OnboardingSignInTrapHarness {
   );
   const out = cp.execFileSync(java, ['-cp', `${overrideClasses}:${classes}:${companionClasses}:${androidJar}`, 'OnboardingSignInTrapHarness'], { encoding: 'utf8' });
   assert.match(out, /ONBOARDING_SIGNIN_TRAP_OK/);
+});
+
+test('1.27.0 gateway-template disables FirstRunPhase.seen and HomeGate meetFirstTeammate trap only when paired', (t) => {
+  const xapkPath = path.resolve(NATIVE_ROOT, '../inputs/android/grok-bot-1.27.0.xapk');
+  if (!fs.existsSync(xapkPath)) return t.skip('inputs/android/grok-bot-1.27.0.xapk not present');
+
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'rokbot-127-onboard-'));
+  t.after(() => fs.rmSync(tmp, { recursive: true, force: true }));
+
+  cp.execFileSync('unzip', ['-q', '-o', xapkPath, 'ai.x.grok.bot.apk', '-d', tmp]);
+  cp.execFileSync('unzip', ['-q', '-o', path.join(tmp, 'ai.x.grok.bot.apk'), 'assets/index.android.bundle', '-d', tmp]);
+  const origBuf = fs.readFileSync(path.join(tmp, 'assets/index.android.bundle'));
+  const { anchors } = discoverHbcAnchors(origBuf);
+  assert.ok(anchors.firstRunPhaseSeen, '1.27.0 bundle must resolve FirstRunPhase.seen anchor');
+  assert.ok(anchors.homeGateNoAgentsJump, '1.27.0 bundle must resolve HomeGate.decide no-agents jump anchor');
+
+  const loadPatch = name => JSON.parse(zlib.gunzipSync(fs.readFileSync(path.join(NATIVE_ROOT, 'recipes', name))).toString('utf8'));
+  const gwBuf = applyBytepatch(origBuf, loadPatch('gateway-template-3283.hbc.gbp.gz'));
+  const unpBuf = applyBytepatch(origBuf, loadPatch('unpaired-3283.hbc.gbp.gz'));
+
+  // 1. FirstRunPhase.seen -> LoadConstTrue r0; Ret r0 in gateway-template only
+  const seenOff = anchors.firstRunPhaseSeen.offset;
+  assert.deepEqual(
+    [...gwBuf.subarray(seenOff, seenOff + 4)],
+    [HBC98_OPCODES.LoadConstTrue, 0, HBC98_OPCODES.Ret, 0],
+    'gateway-template must patch FirstRunPhase.seen to return true'
+  );
+  assert.deepEqual(
+    [...unpBuf.subarray(seenOff, seenOff + 4)],
+    [...origBuf.subarray(seenOff, seenOff + 4)],
+    'unpaired bundle must leave FirstRunPhase.seen untouched'
+  );
+
+  // 2. HomeGate.decide hasConfirmedNoAgents JmpTrue offset rewritten to instruction length (skips meetFirstTeammate)
+  const j = anchors.homeGateNoAgentsJump;
+  const gwRel = j.opcodeName === 'JmpTrue' ? gwBuf.readInt8(j.abs + 1) : gwBuf.readInt32LE(j.abs + 1);
+  const unpRel = j.opcodeName === 'JmpTrue' ? unpBuf.readInt8(j.abs + 1) : unpBuf.readInt32LE(j.abs + 1);
+  const origRel = j.opcodeName === 'JmpTrue' ? origBuf.readInt8(j.abs + 1) : origBuf.readInt32LE(j.abs + 1);
+  assert.equal(gwRel, j.insnLength, 'gateway-template must skip meetFirstTeammate jump');
+  assert.equal(unpRel, origRel, 'unpaired bundle must leave HomeGate.decide untouched');
+  assert.notEqual(origRel, j.insnLength);
 });
