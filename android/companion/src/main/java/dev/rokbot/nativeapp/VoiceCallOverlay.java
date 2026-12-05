@@ -1,6 +1,7 @@
 package dev.rokbot.nativeapp;
 
 import android.app.Activity;
+import android.app.AlertDialog;
 import android.content.Context;
 import android.graphics.Canvas;
 import android.graphics.Paint;
@@ -22,6 +23,7 @@ import android.util.Log;
 import android.view.Gravity;
 import android.view.View;
 import android.view.ViewGroup;
+import android.view.ViewParent;
 import android.view.ViewTreeObserver;
 import android.view.WindowInsets;
 import android.widget.EditText;
@@ -54,13 +56,16 @@ import java.util.regex.Pattern;
 /**
  * Native overlay helpers for React Native voice calls and saved voice-call receipts:
  *   1) In-place Host voice/speed settings card rendered over React Native's {@code voice-call-settings}
- *      panel (backed by GET /local/voice/options, PUT /local/voice/preference, and Storage).
- *   2) Click-to-replay pill buttons beside visible voice-call transcript bubbles backed by
+ *      panel (backed by GET /local/voice/options, PUT /local/voice/preference, and per-Bot Storage).
+ *   2) In-place Host voice/speed card rendered over React Native's Bot Edit screen ("语音通话" /
+ *      "Voice Calls") replacing the upstream Carina/Liora voice/speed/language card cleanly.
+ *   3) Click-to-replay pill buttons beside visible voice-call transcript bubbles backed by
  *      POST /local/voice/replay + MediaPlayer WAV playback.
  */
 final class VoiceCallOverlay {
     private static final String TAG = "RokBotVoiceOverlay";
     private static final String SETTINGS_CARD_TAG = "rokbot_voice_settings_card";
+    private static final String EDIT_VOICE_CARD_TAG = "rokbot_edit_voice_card";
     private static final String REPLAY_LAYER_TAG = "rokbot_voice_replay_layer";
     private static final long ACTIVE_CALL_WINDOW_MS = 30L * 60L * 1000L;
     private static final Pattern TIME_ONLY_RE = Pattern.compile("^\\d{1,2}:\\d{2}$");
@@ -73,6 +78,7 @@ final class VoiceCallOverlay {
     private static final ExecutorService IO = Executors.newSingleThreadExecutor();
     private static final WeakHashMap<View, Boolean> HOOKED_DECORS = new WeakHashMap<>();
     private static final WeakHashMap<View, Boolean> HIDDEN_SETTINGS_CHILDREN = new WeakHashMap<>();
+    private static final WeakHashMap<View, Boolean> HIDDEN_EDIT_VOICE_CHILDREN = new WeakHashMap<>();
 
     private static int sReactTestIdRes = -1;
     private static boolean sReactTestIdResolved = false;
@@ -88,6 +94,7 @@ final class VoiceCallOverlay {
 
     // In-place Host voice settings card state
     private static boolean sSettingsOpen = false;
+    private static String sSettingsAgentId = "";
     private static boolean sOptionsLoading = false;
     private static boolean sOptionsLoaded = false;
     private static JSONObject sCachedOptions = null;
@@ -97,6 +104,19 @@ final class VoiceCallOverlay {
     private static WeakReference<ProgressBar> sSpinnerRef = new WeakReference<>(null);
     private static WeakReference<TextView> sHintRef = new WeakReference<>(null);
     private static final List<Map<String, Object>> sVoiceRowRefs = new ArrayList<>();
+
+    // Bot Edit screen Host voice card state
+    private static boolean sEditVoiceOpen = false;
+    private static String sEditVoiceAgentId = "";
+    private static String sLastEditVoiceLayoutSig = "";
+    private static WeakReference<ViewGroup> sHiddenEditVoiceTarget = new WeakReference<>(null);
+    private static WeakReference<TextView> sEditVoiceValueRef = new WeakReference<>(null);
+    private static WeakReference<TextView> sEditSpeedValueRef = new WeakReference<>(null);
+    private static AlertDialog sEditPickerDialog = null;
+    private static WeakReference<LinearLayout> sEditPickerListRef = new WeakReference<>(null);
+    private static WeakReference<ProgressBar> sEditPickerSpinnerRef = new WeakReference<>(null);
+    private static WeakReference<TextView> sEditPickerHintRef = new WeakReference<>(null);
+    private static final List<Map<String, Object>> sEditPickerRowRefs = new ArrayList<>();
 
     // Audio replay state
     private static MediaPlayer sMediaPlayer = null;
@@ -229,6 +249,7 @@ final class VoiceCallOverlay {
             TaskProgressOverlay.onVoiceCallScreenChanged();
         }
         resetSettingsState(decor);
+        resetEditVoiceState(decor);
         sLastReplaySig = "";
         if (decor instanceof ViewGroup) {
             View layer = decor.findViewWithTag(REPLAY_LAYER_TAG);
@@ -238,28 +259,64 @@ final class VoiceCallOverlay {
 
     private static void resetSettingsState(View decor) {
         sSettingsOpen = false;
-        sOptionsLoading = false;
-        sOptionsLoaded = false;
-        sCachedOptions = null;
-        sOptionsError = null;
+        sSettingsAgentId = "";
+        if (!sEditVoiceOpen) {
+            sOptionsLoading = false;
+            sOptionsLoaded = false;
+            sCachedOptions = null;
+            sOptionsError = null;
+        }
         sLastSettingsLayoutSig = "";
-        restoreHiddenSettingsChildren();
+        restoreHiddenChildren(HIDDEN_SETTINGS_CHILDREN);
         if (decor instanceof ViewGroup) {
             View card = decor.findViewWithTag(SETTINGS_CARD_TAG);
             if (card != null) card.setVisibility(View.GONE);
         }
     }
 
-    private static void restoreHiddenSettingsChildren() {
-        if (HIDDEN_SETTINGS_CHILDREN.isEmpty()) return;
-        for (View v : new ArrayList<>(HIDDEN_SETTINGS_CHILDREN.keySet())) {
+    private static void resetEditVoiceState(View decor) {
+        sEditVoiceOpen = false;
+        sEditVoiceAgentId = "";
+        sLastEditVoiceLayoutSig = "";
+        sHiddenEditVoiceTarget = new WeakReference<>(null);
+        sEditVoiceValueRef = new WeakReference<>(null);
+        sEditSpeedValueRef = new WeakReference<>(null);
+        dismissEditPickerDialog();
+        if (!sSettingsOpen) {
+            sOptionsLoading = false;
+            sOptionsLoaded = false;
+            sCachedOptions = null;
+            sOptionsError = null;
+        }
+        restoreHiddenChildren(HIDDEN_EDIT_VOICE_CHILDREN);
+        if (decor instanceof ViewGroup) {
+            View card = decor.findViewWithTag(EDIT_VOICE_CARD_TAG);
+            if (card != null) card.setVisibility(View.GONE);
+        }
+    }
+
+    private static void dismissEditPickerDialog() {
+        AlertDialog dlg = sEditPickerDialog;
+        sEditPickerDialog = null;
+        sEditPickerListRef = new WeakReference<>(null);
+        sEditPickerSpinnerRef = new WeakReference<>(null);
+        sEditPickerHintRef = new WeakReference<>(null);
+        sEditPickerRowRefs.clear();
+        if (dlg != null) {
+            try { dlg.dismiss(); } catch (Throwable ignored) {}
+        }
+    }
+
+    private static void restoreHiddenChildren(WeakHashMap<View, Boolean> hiddenMap) {
+        if (hiddenMap.isEmpty()) return;
+        for (View v : new ArrayList<>(hiddenMap.keySet())) {
             if (v != null) {
                 try {
                     if (v.getVisibility() == View.INVISIBLE) v.setVisibility(View.VISIBLE);
                 } catch (Throwable ignored) {}
             }
         }
-        HIDDEN_SETTINGS_CHILDREN.clear();
+        hiddenMap.clear();
     }
 
     private static final class TurnCandidate {
@@ -292,6 +349,14 @@ final class VoiceCallOverlay {
         boolean hasHomeSection = false;
         boolean hasSettingsSheet = false;
         int profileHits = 0;
+        boolean hasEditBotSave = false;
+        int editBotHits = 0;
+        int editVoiceHeaderBottom = -1;
+        ViewGroup trackedEditVoiceCard = null;
+        final List<View> voiceSettingsSlots = new ArrayList<>();
+        TextView editVoiceLabel = null;
+        TextView editSpeedLabel = null;
+        TextView editLangLabel = null;
         boolean hasVoiceReceipt = false;
         boolean hasFullCallChrome = false;
         boolean hasCallStatusText = false;
@@ -322,7 +387,8 @@ final class VoiceCallOverlay {
         walkTree(act, decorGroup, st, screenW, screenH, headerMinY, headerMaxY, 0);
 
         boolean recentMint = sLastVoiceMintMs > 0L && (SystemClock.uptimeMillis() - sLastVoiceMintMs) < ACTIVE_CALL_WINDOW_MS;
-        boolean hasActiveAgent = !activeAgentId().isEmpty();
+        String agentId = activeAgentId();
+        boolean hasActiveAgent = !agentId.isEmpty();
         boolean isHomeScreen = !st.hasComposer && (st.hasSearchBar || st.hasHomeSection);
         boolean isBotProfile = !st.hasSettingsSheet && st.profileHits >= 2;
         boolean isCallScreen = !isHomeScreen && !isBotProfile && !st.hasSettingsSheet && !st.hasComposer
@@ -336,9 +402,18 @@ final class VoiceCallOverlay {
         }
 
         boolean showSettings = hasActiveAgent && st.settingsPanel != null && st.settingsRect.width() > 0 && st.settingsRect.height() > 0;
-        renderSettingsCard(act, decorGroup, st, showSettings, screenW, screenH, headerMaxY, bottomInset);
+        renderSettingsCard(act, decorGroup, st, agentId, showSettings, screenW, screenH, headerMaxY, bottomInset);
+
+        boolean canShowEditVoice = hasActiveAgent && !showSettings && !isHomeScreen && !isCallScreen
+                && !st.hasSettingsSheet && !st.hasComposer && (st.hasEditBotSave || st.editBotHits >= 2);
+        Rect editVoiceRect = new Rect();
+        ViewGroup editVoiceCard = canShowEditVoice
+                ? findEditVoiceCard(act, st, editVoiceRect, screenW, screenH, headerMaxY)
+                : null;
+        renderEditVoiceCard(act, decorGroup, editVoiceCard, editVoiceRect, agentId);
 
         boolean allowReplay = hasActiveAgent && !isHomeScreen && !isCallScreen && !isBotProfile
+                && !canShowEditVoice
                 && (st.hasVoiceReceipt || !st.transcriptContainers.isEmpty() || !st.turnViews.isEmpty());
         if (Log.isLoggable(TAG, Log.DEBUG)
                 && (st.hasVoiceReceipt || !st.transcriptContainers.isEmpty() || !st.turnViews.isEmpty())) {
@@ -355,7 +430,7 @@ final class VoiceCallOverlay {
             int screenW, int screenH, int headerMinY, int headerMaxY, int depth) {
         if (v == null || depth > 40 || v.getVisibility() != View.VISIBLE || v.getAlpha() <= 0.05f) return;
         Object tag = v.getTag();
-        if (SETTINGS_CARD_TAG.equals(tag) || REPLAY_LAYER_TAG.equals(tag)) return;
+        if (SETTINGS_CARD_TAG.equals(tag) || EDIT_VOICE_CARD_TAG.equals(tag) || REPLAY_LAYER_TAG.equals(tag)) return;
 
         int w = v.getWidth();
         int h = v.getHeight();
@@ -376,6 +451,17 @@ final class VoiceCallOverlay {
             st.settingsPanel = (ViewGroup) v;
             st.settingsRect.set(left, top, right, bottom);
             return;
+        }
+        ViewGroup trackedEdit = sHiddenEditVoiceTarget.get();
+        if (trackedEdit != null && v == trackedEdit) {
+            st.trackedEditVoiceCard = trackedEdit;
+            return;
+        }
+        if ("edit-bot-save".equals(testId) || "voice-call-voice-save".equals(testId)) {
+            st.hasEditBotSave = true;
+        }
+        if ("voice-settings-row-slot".equals(testId)) {
+            st.voiceSettingsSlots.add(v);
         }
         if ("voice-call-island".equals(testId)) {
             return;
@@ -425,6 +511,26 @@ final class VoiceCallOverlay {
                         || "Instructions".equalsIgnoreCase(text) || "指令".equals(text)
                         || "Computer".equalsIgnoreCase(text) || "电脑".equals(text)) {
                     st.profileHits++;
+                }
+                if ("名称".equals(text) || "Name".equalsIgnoreCase(text)
+                        || "外观".equals(text) || "Appearance".equalsIgnoreCase(text)
+                        || "头像".equals(text) || "Avatar".equalsIgnoreCase(text)
+                        || "语音通话".equals(text) || "Voice Calls".equalsIgnoreCase(text)
+                        || "Voice Call".equalsIgnoreCase(text)) {
+                    st.editBotHits++;
+                }
+                if (("语音通话".equals(text) || "Voice Calls".equalsIgnoreCase(text) || "Voice Call".equalsIgnoreCase(text))
+                        && left < screenW * 0.45f) {
+                    if (st.editVoiceHeaderBottom < 0 || bottom > st.editVoiceHeaderBottom) {
+                        st.editVoiceHeaderBottom = bottom;
+                    }
+                }
+                if (("语音".equals(text) || "Voice".equalsIgnoreCase(text)) && left < screenW * 0.45f) {
+                    st.editVoiceLabel = (TextView) v;
+                } else if (("速度".equals(text) || "Speed".equalsIgnoreCase(text)) && left < screenW * 0.45f) {
+                    st.editSpeedLabel = (TextView) v;
+                } else if (("语言".equals(text) || "Language".equalsIgnoreCase(text)) && left < screenW * 0.45f) {
+                    st.editLangLabel = (TextView) v;
                 }
                 if (("搜索".equals(text) || "Search".equalsIgnoreCase(text)) && top > screenH * 0.65f) {
                     st.hasSearchBar = true;
@@ -489,7 +595,7 @@ final class VoiceCallOverlay {
     private static boolean isOccludingFullScreenChild(
             View child, int cw, int ch, int cLeft, int cTop, int cRight, int screenW, int screenH) {
         Object tag = child.getTag();
-        if (SETTINGS_CARD_TAG.equals(tag) || REPLAY_LAYER_TAG.equals(tag)) return false;
+        if (SETTINGS_CARD_TAG.equals(tag) || EDIT_VOICE_CARD_TAG.equals(tag) || REPLAY_LAYER_TAG.equals(tag)) return false;
         if (cw < screenW * 0.85f || ch < screenH * 0.72f) return false;
         if (cLeft > screenW * 0.15f || cRight < screenW * 0.85f || cTop > screenH * 0.20f) return false;
         if (child.getAlpha() < 0.90f) return false;
@@ -511,7 +617,7 @@ final class VoiceCallOverlay {
     }
 
     private static void renderSettingsCard(
-            Activity act, ViewGroup decorGroup, ScanState st,
+            Activity act, ViewGroup decorGroup, ScanState st, String agentId,
             boolean show, int screenW, int screenH, int headerMaxY, int bottomInset) {
         if (!show) {
             if (sSettingsOpen) {
@@ -536,8 +642,10 @@ final class VoiceCallOverlay {
             }
         }
 
-        boolean newlyOpened = !sSettingsOpen;
+        boolean agentChanged = agentId != null && !agentId.equals(sSettingsAgentId);
+        boolean newlyOpened = !sSettingsOpen || agentChanged;
         sSettingsOpen = true;
+        sSettingsAgentId = agentId != null ? agentId : "";
 
         int horizontalPad = UiChrome.dp(act, 16);
         int leftPx = st.settingsRect.left >= 0 && st.settingsRect.width() >= Math.round(screenW * 0.65f)
@@ -566,15 +674,11 @@ final class VoiceCallOverlay {
         }
 
         if (newlyOpened) {
-            sOptionsLoaded = false;
-            sOptionsLoading = false;
-            sCachedOptions = null;
-            sOptionsError = null;
-            rebuildSettingsCardContents(act, card, availH);
+            rebuildSettingsCardContents(act, card, availH, sSettingsAgentId);
             fetchHostVoiceOptions(act);
         }
 
-        String layoutSig = leftPx + ":" + topPx + ":" + cardW + ":" + availH + ":" + st.settingsRect.height();
+        String layoutSig = leftPx + ":" + topPx + ":" + cardW + ":" + availH + ":" + st.settingsRect.height() + ":" + sSettingsAgentId;
         if (!layoutSig.equals(sLastSettingsLayoutSig) || card.getVisibility() != View.VISIBLE) {
             sLastSettingsLayoutSig = layoutSig;
             UiChrome.Palette p = UiChrome.palette(act);
@@ -602,13 +706,13 @@ final class VoiceCallOverlay {
         return card;
     }
 
-    private static void rebuildSettingsCardContents(Activity act, LinearLayout card, int availH) {
+    private static void rebuildSettingsCardContents(Activity act, LinearLayout card, int availH, String agentId) {
         card.removeAllViews();
         sVoiceRowRefs.clear();
 
         final UiChrome.Palette p = UiChrome.palette(act);
-        final String[] selectedId = new String[] { Storage.getVoicePreferenceId(act) };
-        final float[] selectedSpeed = new float[] { Storage.getVoicePreferenceSpeed(act) };
+        final String[] selectedId = new String[] { Storage.getVoicePreferenceId(act, agentId) };
+        final float[] selectedSpeed = new float[] { Storage.getVoicePreferenceSpeed(act, agentId) };
 
         LinearLayout headerRow = new LinearLayout(act);
         headerRow.setOrientation(LinearLayout.HORIZONTAL);
@@ -642,6 +746,7 @@ final class VoiceCallOverlay {
         ProgressBar spinner = new ProgressBar(act);
         LinearLayout.LayoutParams spinLp = new LinearLayout.LayoutParams(UiChrome.dp(act, 22), UiChrome.dp(act, 22));
         spinLp.bottomMargin = UiChrome.dp(act, 6);
+        spinner.setVisibility(sOptionsLoaded ? View.GONE : View.VISIBLE);
         card.addView(spinner, spinLp);
         sSpinnerRef = new WeakReference<>(spinner);
 
@@ -707,7 +812,7 @@ final class VoiceCallOverlay {
         final float[] presets = new float[] { 0.75f, 1.0f, 1.25f, 1.5f };
         for (float preset : presets) {
             TextView chip = new TextView(act);
-            chip.setText(String.format(Locale.US, "%.2fx", preset).replaceAll("\\.?0+x$", "x"));
+            chip.setText(formatSpeedShort(preset));
             chip.setTextSize(12);
             chip.setGravity(Gravity.CENTER);
             chip.setPadding(UiChrome.dp(act, 8), UiChrome.dp(act, 5), UiChrome.dp(act, 8), UiChrome.dp(act, 5));
@@ -719,7 +824,7 @@ final class VoiceCallOverlay {
                 seekBar.setProgress(Math.round((preset - 0.5f) / 0.05f));
                 speedHeader.setText(formatSpeedTitle(act, preset));
                 refreshSpeedChips(act, p, chipViews, preset);
-                applyVoicePreference(act, selectedId[0], selectedSpeed[0]);
+                applyVoicePreference(act, agentId, selectedId[0], selectedSpeed[0]);
             });
             speedChips.addView(chip, clp);
             chipViews.add(chip);
@@ -737,11 +842,11 @@ final class VoiceCallOverlay {
             @Override public void onStartTrackingTouch(SeekBar bar) {}
             @Override
             public void onStopTrackingTouch(SeekBar bar) {
-                applyVoicePreference(act, selectedId[0], selectedSpeed[0]);
+                applyVoicePreference(act, agentId, selectedId[0], selectedSpeed[0]);
             }
         });
 
-        populateVoiceRows(act, p, voiceList, null, null, hint, selectedId, selectedSpeed);
+        populateVoiceRows(act, p, voiceList, sVoiceRowRefs, sCachedOptions, sOptionsError, hint, agentId, selectedId, false);
     }
 
     private static void fetchHostVoiceOptions(Activity act) {
@@ -760,18 +865,30 @@ final class VoiceCallOverlay {
             final String fErr = err;
             MAIN.post(() -> {
                 sOptionsLoading = false;
-                if (!sSettingsOpen) return;
+                if (!sSettingsOpen && !sEditVoiceOpen) return;
                 sOptionsLoaded = (fErr == null);
                 sCachedOptions = fOpts;
                 sOptionsError = fErr;
+                UiChrome.Palette pal = UiChrome.palette(act);
                 ProgressBar sp = sSpinnerRef.get();
                 if (sp != null) sp.setVisibility(View.GONE);
                 LinearLayout list = sVoiceListRef.get();
                 TextView hint = sHintRef.get();
-                if (list != null && hint != null) {
-                    String[] selId = new String[] { Storage.getVoicePreferenceId(act) };
-                    float[] selSpeed = new float[] { Storage.getVoicePreferenceSpeed(act) };
-                    populateVoiceRows(act, UiChrome.palette(act), list, fOpts, fErr, hint, selId, selSpeed);
+                if (sSettingsOpen && list != null && hint != null) {
+                    String agentId = sSettingsAgentId;
+                    String[] selId = new String[] { Storage.getVoicePreferenceId(act, agentId) };
+                    populateVoiceRows(act, pal, list, sVoiceRowRefs, fOpts, fErr, hint, agentId, selId, false);
+                }
+                if (sEditVoiceOpen) {
+                    refreshEditVoiceCardLabels(act, sEditVoiceAgentId);
+                    ProgressBar psp = sEditPickerSpinnerRef.get();
+                    if (psp != null) psp.setVisibility(View.GONE);
+                    LinearLayout plist = sEditPickerListRef.get();
+                    TextView phint = sEditPickerHintRef.get();
+                    if (plist != null && phint != null && sEditPickerDialog != null && sEditPickerDialog.isShowing()) {
+                        String[] selId = new String[] { Storage.getVoicePreferenceId(act, sEditVoiceAgentId) };
+                        populateVoiceRows(act, pal, plist, sEditPickerRowRefs, fOpts, fErr, phint, sEditVoiceAgentId, selId, true);
+                    }
                 }
             });
         });
@@ -779,9 +896,11 @@ final class VoiceCallOverlay {
 
     private static void populateVoiceRows(
             Activity act, UiChrome.Palette p, LinearLayout container,
-            JSONObject opts, String err, TextView hint, String[] selectedId, float[] selectedSpeed) {
+            List<Map<String, Object>> rowRefs,
+            JSONObject opts, String err, TextView hint,
+            String agentId, String[] selectedId, boolean dismissPickerOnSelect) {
         container.removeAllViews();
-        sVoiceRowRefs.clear();
+        rowRefs.clear();
 
         List<String[]> items = new ArrayList<>();
         boolean allowAuto = opts == null || opts.optBoolean("automatic", true);
@@ -850,12 +969,15 @@ final class VoiceCallOverlay {
             ref.put("row", row);
             ref.put("title", titleView);
             ref.put("check", checkView);
-            sVoiceRowRefs.add(ref);
+            rowRefs.add(ref);
 
             row.setOnClickListener(v -> {
                 selectedId[0] = id;
-                refreshVoiceRowStyles(act, p, sVoiceRowRefs, selectedId[0]);
-                applyVoicePreference(act, id, Storage.getVoicePreferenceSpeed(act));
+                refreshVoiceRowStyles(act, p, rowRefs, selectedId[0]);
+                applyVoicePreference(act, agentId, id, Storage.getVoicePreferenceSpeed(act, agentId));
+                if (dismissPickerOnSelect) {
+                    dismissEditPickerDialog();
+                }
             });
 
             LinearLayout.LayoutParams rlp = new LinearLayout.LayoutParams(
@@ -864,7 +986,7 @@ final class VoiceCallOverlay {
             container.addView(row, rlp);
         }
 
-        refreshVoiceRowStyles(act, p, sVoiceRowRefs, selectedId[0]);
+        refreshVoiceRowStyles(act, p, rowRefs, selectedId[0]);
     }
 
     private static void refreshVoiceRowStyles(
@@ -899,27 +1021,535 @@ final class VoiceCallOverlay {
         }
     }
 
-    private static String formatSpeedTitle(Context ctx, float speed) {
-        String s = String.format(Locale.US, "%.2fx", speed).replaceAll("0+x$", "x").replace(".x", ".0x");
-        return Localize.t(ctx, "语速：", "Speed: ") + s;
+    private static String formatSpeedShort(float speed) {
+        return String.format(Locale.US, "%.2fx", speed).replaceAll("\\.?0+x$", "x");
     }
 
-    private static void applyVoicePreference(Activity act, String voiceId, float speed) {
-        Storage.saveVoicePreference(act, voiceId, speed);
-        String agentId = activeAgentId();
-        JSONObject pref = Storage.getVoicePreferenceObject(act);
-        if (agentId.isEmpty()) {
+    private static String formatSpeedTitle(Context ctx, float speed) {
+        return Localize.t(ctx, "语速：", "Speed: ") + formatSpeedShort(speed);
+    }
+
+    private static String resolveVoiceDisplayName(Context ctx, String voiceId, JSONObject opts) {
+        if (voiceId == null || voiceId.trim().isEmpty()) {
+            return Localize.t(ctx, "自动（Host 默认）", "Automatic (Host default)");
+        }
+        String cleanId = voiceId.trim();
+        JSONArray voices = opts != null ? opts.optJSONArray("voices") : null;
+        if (voices != null) {
+            for (int i = 0; i < voices.length(); i++) {
+                JSONObject v = voices.optJSONObject(i);
+                if (v == null) continue;
+                if (cleanId.equals(v.optString("id", "").trim())) {
+                    String name = v.optString("name", "").trim();
+                    if (!name.isEmpty()) return name;
+                }
+            }
+        }
+        return cleanId;
+    }
+
+    private static ViewGroup findEditVoiceCard(
+            Activity act, ScanState st, Rect outRect, int screenW, int screenH, int headerMaxY) {
+        int minW = Math.round(screenW * 0.70f);
+        int maxW = Math.round(screenW * 0.98f);
+        int minH = UiChrome.dp(act, 80);
+        int maxH = UiChrome.dp(act, 280);
+        int minVisibleH = UiChrome.dp(act, 70);
+
+        if (st.trackedEditVoiceCard != null) {
+            ViewGroup cur = st.trackedEditVoiceCard;
+            int w = cur.getWidth();
+            int h = cur.getHeight();
+            int[] loc = new int[2];
+            cur.getLocationOnScreen(loc);
+            Rect visible = new Rect();
+            boolean vis = cur.getGlobalVisibleRect(visible) && visible.intersect(0, 0, screenW, screenH);
+            if (vis && w >= minW && w <= maxW && h >= minH && h <= maxH
+                    && visible.height() >= minVisibleH && loc[1] >= headerMaxY - UiChrome.dp(act, 8)) {
+                outRect.set(loc[0], loc[1], loc[0] + w, loc[1] + h);
+                return cur;
+            }
+            return null;
+        }
+
+        List<View> anchors = new ArrayList<>();
+        if (!st.voiceSettingsSlots.isEmpty()) {
+            anchors.addAll(st.voiceSettingsSlots);
+        }
+        if (anchors.isEmpty()) {
+            if (st.editVoiceLabel != null) anchors.add(st.editVoiceLabel);
+            if (st.editSpeedLabel != null) anchors.add(st.editSpeedLabel);
+            if (st.editLangLabel != null) anchors.add(st.editLangLabel);
+        }
+        if (anchors.isEmpty()) return null;
+
+        if (st.editVoiceHeaderBottom > 0) {
+            int[] firstLoc = new int[2];
+            anchors.get(0).getLocationOnScreen(firstLoc);
+            if (firstLoc[1] < st.editVoiceHeaderBottom - UiChrome.dp(act, 12)) {
+                return null;
+            }
+        }
+
+        ViewGroup candidate;
+        if (anchors.size() == 1 && anchors.get(0) instanceof ViewGroup
+                && anchors.get(0).getWidth() >= minW && anchors.get(0).getHeight() >= minH) {
+            candidate = (ViewGroup) anchors.get(0);
+        } else {
+            candidate = commonAncestorGroup(anchors);
+        }
+        if (candidate == null) return null;
+
+        ViewGroup cur = candidate;
+        for (int step = 0; step < 5 && cur != null; step++) {
+            int w = cur.getWidth();
+            int h = cur.getHeight();
+            if (w >= minW && w <= maxW && h >= minH && h <= maxH && !containsDisqualifyingEditContent(cur, 0)) {
+                int[] loc = new int[2];
+                cur.getLocationOnScreen(loc);
+                Rect visible = new Rect();
+                boolean vis = cur.getGlobalVisibleRect(visible) && visible.intersect(0, 0, screenW, screenH);
+                if (vis && visible.height() >= minVisibleH && loc[1] >= headerMaxY - UiChrome.dp(act, 8)) {
+                    outRect.set(loc[0], loc[1], loc[0] + w, loc[1] + h);
+                    return cur;
+                }
+                return null;
+            }
+            ViewParent parent = cur.getParent();
+            cur = parent instanceof ViewGroup ? (ViewGroup) parent : null;
+        }
+        return null;
+    }
+
+    private static ViewGroup commonAncestorGroup(List<View> views) {
+        if (views == null || views.isEmpty()) return null;
+        List<View> chain0 = new ArrayList<>();
+        for (ViewParent p = views.get(0).getParent(); p instanceof ViewGroup; p = p.getParent()) {
+            chain0.add((ViewGroup) p);
+        }
+        if (chain0.isEmpty()) return null;
+        if (views.size() == 1) return (ViewGroup) chain0.get(0);
+        for (View v : chain0) {
+            boolean allContain = true;
+            for (int i = 1; i < views.size(); i++) {
+                if (!isDescendantOf(views.get(i), v)) {
+                    allContain = false;
+                    break;
+                }
+            }
+            if (allContain) return (ViewGroup) v;
+        }
+        return null;
+    }
+
+    private static boolean isDescendantOf(View child, View ancestor) {
+        for (ViewParent p = child != null ? child.getParent() : null; p instanceof View; p = p.getParent()) {
+            if (p == ancestor) return true;
+        }
+        return false;
+    }
+
+    private static boolean containsDisqualifyingEditContent(View v, int depth) {
+        if (v == null || depth > 8) return false;
+        if (v instanceof EditText) return true;
+        if (v instanceof TextView) {
+            CharSequence cs = ((TextView) v).getText();
+            String t = cs != null ? cs.toString().trim() : "";
+            if ("名称".equals(t) || "Name".equalsIgnoreCase(t)
+                    || "外观".equals(t) || "Appearance".equalsIgnoreCase(t)
+                    || "头像".equals(t) || "Avatar".equalsIgnoreCase(t)) {
+                return true;
+            }
+        }
+        if (v instanceof ViewGroup) {
+            ViewGroup vg = (ViewGroup) v;
+            for (int i = 0; i < vg.getChildCount(); i++) {
+                if (containsDisqualifyingEditContent(vg.getChildAt(i), depth + 1)) return true;
+            }
+        }
+        return false;
+    }
+
+    private static void renderEditVoiceCard(
+            Activity act, ViewGroup decorGroup, ViewGroup targetCard, Rect rect, String agentId) {
+        if (targetCard == null || rect.width() <= 0 || rect.height() <= 0) {
+            if (sEditVoiceOpen) {
+                resetEditVoiceState(decorGroup);
+            } else {
+                View existing = decorGroup.findViewWithTag(EDIT_VOICE_CARD_TAG);
+                if (existing != null && existing.getVisibility() != View.GONE) {
+                    existing.setVisibility(View.GONE);
+                }
+            }
+            return;
+        }
+
+        sHiddenEditVoiceTarget = new WeakReference<>(targetCard);
+        for (int i = 0; i < targetCard.getChildCount(); i++) {
+            View child = targetCard.getChildAt(i);
+            if (child != null && child.getVisibility() == View.VISIBLE) {
+                child.setVisibility(View.INVISIBLE);
+                HIDDEN_EDIT_VOICE_CHILDREN.put(child, Boolean.TRUE);
+            }
+        }
+
+        boolean agentChanged = agentId != null && !agentId.equals(sEditVoiceAgentId);
+        boolean newlyOpened = !sEditVoiceOpen || agentChanged;
+        sEditVoiceOpen = true;
+        sEditVoiceAgentId = agentId != null ? agentId : "";
+
+        LinearLayout card;
+        View existing = decorGroup.findViewWithTag(EDIT_VOICE_CARD_TAG);
+        if (existing instanceof LinearLayout) {
+            card = (LinearLayout) existing;
+        } else {
+            if (existing != null) decorGroup.removeView(existing);
+            card = buildEditVoiceCardView(act);
+            decorGroup.addView(card);
+        }
+
+        if (newlyOpened) {
+            populateEditVoiceCard(act, card, sEditVoiceAgentId);
+            fetchHostVoiceOptions(act);
+        }
+
+        String layoutSig = rect.left + ":" + rect.top + ":" + rect.width() + ":" + rect.height() + ":" + sEditVoiceAgentId;
+        if (!layoutSig.equals(sLastEditVoiceLayoutSig) || card.getVisibility() != View.VISIBLE) {
+            sLastEditVoiceLayoutSig = layoutSig;
+            UiChrome.Palette p = UiChrome.palette(act);
+            card.setBackground(UiChrome.roundRect(p.bgCard, UiChrome.dp(act, 18), p.border, UiChrome.dp(act, 1)));
+            card.setMinimumHeight(rect.height());
+            FrameLayout.LayoutParams lp = new FrameLayout.LayoutParams(rect.width(), ViewGroup.LayoutParams.WRAP_CONTENT);
+            lp.gravity = Gravity.TOP | Gravity.START;
+            lp.leftMargin = rect.left;
+            lp.topMargin = rect.top;
+            card.setLayoutParams(lp);
+            card.setElevation(UiChrome.dp(act, 2));
+            card.setVisibility(View.VISIBLE);
+            card.bringToFront();
+        }
+    }
+
+    private static LinearLayout buildEditVoiceCardView(Activity act) {
+        LinearLayout card = new LinearLayout(act);
+        card.setTag(EDIT_VOICE_CARD_TAG);
+        card.setOrientation(LinearLayout.VERTICAL);
+        card.setClickable(true);
+        card.setFocusable(true);
+        return card;
+    }
+
+    private static void populateEditVoiceCard(Activity act, LinearLayout card, String agentId) {
+        card.removeAllViews();
+        UiChrome.Palette p = UiChrome.palette(act);
+        int hPad = UiChrome.dp(act, 16);
+
+        // Row 1: Voice
+        LinearLayout voiceRow = new LinearLayout(act);
+        voiceRow.setOrientation(LinearLayout.HORIZONTAL);
+        voiceRow.setGravity(Gravity.CENTER_VERTICAL);
+        voiceRow.setMinimumHeight(UiChrome.dp(act, 52));
+        voiceRow.setPadding(hPad, UiChrome.dp(act, 12), hPad, UiChrome.dp(act, 12));
+        voiceRow.setClickable(true);
+        voiceRow.setOnClickListener(v -> showEditVoicePickerDialog(act, agentId));
+
+        TextView voiceTitle = new TextView(act);
+        voiceTitle.setText(Localize.t(act, "语音", "Voice"));
+        voiceTitle.setTextColor(p.textPrimary);
+        voiceTitle.setTextSize(15);
+        voiceRow.addView(voiceTitle, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+
+        TextView voiceVal = new TextView(act);
+        voiceVal.setTextColor(p.textSecondary);
+        voiceVal.setTextSize(14);
+        voiceVal.setSingleLine(true);
+        voiceVal.setEllipsize(TextUtils.TruncateAt.END);
+        voiceVal.setGravity(Gravity.END);
+        voiceRow.addView(voiceVal);
+        sEditVoiceValueRef = new WeakReference<>(voiceVal);
+        card.addView(voiceRow);
+
+        card.addView(buildInsetDivider(act, p, hPad));
+
+        // Row 2: Speed
+        LinearLayout speedRow = new LinearLayout(act);
+        speedRow.setOrientation(LinearLayout.HORIZONTAL);
+        speedRow.setGravity(Gravity.CENTER_VERTICAL);
+        speedRow.setMinimumHeight(UiChrome.dp(act, 52));
+        speedRow.setPadding(hPad, UiChrome.dp(act, 12), hPad, UiChrome.dp(act, 12));
+        speedRow.setClickable(true);
+        speedRow.setOnClickListener(v -> showEditSpeedPickerDialog(act, agentId));
+
+        TextView speedTitle = new TextView(act);
+        speedTitle.setText(Localize.t(act, "速度", "Speed"));
+        speedTitle.setTextColor(p.textPrimary);
+        speedTitle.setTextSize(15);
+        speedRow.addView(speedTitle, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+
+        TextView speedVal = new TextView(act);
+        speedVal.setTextColor(p.textSecondary);
+        speedVal.setTextSize(14);
+        speedRow.addView(speedVal);
+        sEditSpeedValueRef = new WeakReference<>(speedVal);
+        card.addView(speedRow);
+
+        card.addView(buildInsetDivider(act, p, hPad));
+
+        // Footer row: Host attribution (replaces non-functional "Language: Auto" row)
+        LinearLayout footerRow = new LinearLayout(act);
+        footerRow.setOrientation(LinearLayout.HORIZONTAL);
+        footerRow.setGravity(Gravity.CENTER_VERTICAL);
+        footerRow.setMinimumHeight(UiChrome.dp(act, 42));
+        footerRow.setPadding(hPad, UiChrome.dp(act, 9), hPad, UiChrome.dp(act, 9));
+
+        TextView noteView = new TextView(act);
+        noteView.setText(Localize.t(act, "Host 音色 · 仅对当前 Bot 生效", "Host voice · per-Bot setting"));
+        noteView.setTextColor(p.textSecondary);
+        noteView.setTextSize(12);
+        footerRow.addView(noteView, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+
+        TextView badgeView = new TextView(act);
+        badgeView.setText("Host");
+        badgeView.setTextColor(p.blueAccent);
+        badgeView.setTextSize(11);
+        badgeView.setPadding(UiChrome.dp(act, 8), UiChrome.dp(act, 2), UiChrome.dp(act, 8), UiChrome.dp(act, 2));
+        badgeView.setBackground(UiChrome.roundRect(p.dark ? 0x2660A5FA : 0x1A2563EB, UiChrome.dp(act, 10), p.blueAccent, UiChrome.dp(act, 1)));
+        footerRow.addView(badgeView);
+        card.addView(footerRow);
+
+        refreshEditVoiceCardLabels(act, agentId);
+    }
+
+    private static View buildInsetDivider(Activity act, UiChrome.Palette p, int hPad) {
+        View div = new View(act);
+        div.setBackgroundColor(p.border);
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, Math.max(1, UiChrome.dp(act, 1)));
+        lp.leftMargin = hPad;
+        lp.rightMargin = hPad;
+        return setViewLp(div, lp);
+    }
+
+    private static View setViewLp(View v, LinearLayout.LayoutParams lp) {
+        v.setLayoutParams(lp);
+        return v;
+    }
+
+    private static void refreshEditVoiceCardLabels(Activity act, String agentId) {
+        String id = Storage.getVoicePreferenceId(act, agentId);
+        float speed = Storage.getVoicePreferenceSpeed(act, agentId);
+        TextView voiceVal = sEditVoiceValueRef.get();
+        if (voiceVal != null) {
+            voiceVal.setText(resolveVoiceDisplayName(act, id, sCachedOptions) + "  ⌄");
+        }
+        TextView speedVal = sEditSpeedValueRef.get();
+        if (speedVal != null) {
+            speedVal.setText(formatSpeedShort(speed) + "  ⌄");
+        }
+    }
+
+    private static void showEditVoicePickerDialog(Activity act, String agentId) {
+        dismissEditPickerDialog();
+        UiChrome.Palette p = UiChrome.palette(act);
+        LinearLayout root = new LinearLayout(act);
+        root.setOrientation(LinearLayout.VERTICAL);
+        int pad = UiChrome.dp(act, 16);
+        root.setPadding(pad, UiChrome.dp(act, 14), pad, UiChrome.dp(act, 14));
+        root.setBackground(UiChrome.roundRect(p.bgCard, UiChrome.dp(act, 18), p.border, UiChrome.dp(act, 1)));
+
+        LinearLayout headerRow = new LinearLayout(act);
+        headerRow.setOrientation(LinearLayout.HORIZONTAL);
+        headerRow.setGravity(Gravity.CENTER_VERTICAL);
+        TextView titleView = new TextView(act);
+        titleView.setText(Localize.t(act, "选择语音音色", "Choose Voice"));
+        titleView.setTextColor(p.textPrimary);
+        titleView.setTextSize(15.5f);
+        titleView.setTypeface(null, Typeface.BOLD);
+        headerRow.addView(titleView, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+
+        TextView closeBtn = new TextView(act);
+        closeBtn.setText("✕");
+        closeBtn.setTextColor(p.textSecondary);
+        closeBtn.setTextSize(15);
+        closeBtn.setPadding(UiChrome.dp(act, 8), UiChrome.dp(act, 4), UiChrome.dp(act, 4), UiChrome.dp(act, 4));
+        closeBtn.setOnClickListener(v -> dismissEditPickerDialog());
+        headerRow.addView(closeBtn);
+        root.addView(headerRow);
+
+        ProgressBar spinner = new ProgressBar(act);
+        LinearLayout.LayoutParams spinLp = new LinearLayout.LayoutParams(UiChrome.dp(act, 22), UiChrome.dp(act, 22));
+        spinLp.topMargin = UiChrome.dp(act, 8);
+        spinner.setVisibility(sOptionsLoaded ? View.GONE : View.VISIBLE);
+        root.addView(spinner, spinLp);
+        sEditPickerSpinnerRef = new WeakReference<>(spinner);
+
+        TextView hint = new TextView(act);
+        hint.setTextColor(p.textSecondary);
+        hint.setTextSize(12);
+        hint.setPadding(0, UiChrome.dp(act, 6), 0, UiChrome.dp(act, 6));
+        hint.setVisibility(View.GONE);
+        hint.setOnClickListener(v -> {
+            if (!sOptionsLoading && sOptionsError != null) {
+                sOptionsError = null;
+                sOptionsLoaded = false;
+                spinner.setVisibility(View.VISIBLE);
+                hint.setVisibility(View.GONE);
+                fetchHostVoiceOptions(act);
+            }
+        });
+        root.addView(hint);
+        sEditPickerHintRef = new WeakReference<>(hint);
+
+        ScrollView scroll = new ScrollView(act);
+        LinearLayout list = new LinearLayout(act);
+        list.setOrientation(LinearLayout.VERTICAL);
+        scroll.addView(list);
+        sEditPickerListRef = new WeakReference<>(list);
+
+        int maxH = Math.min(UiChrome.dp(act, 320), Math.round(act.getResources().getDisplayMetrics().heightPixels * 0.45f));
+        LinearLayout.LayoutParams slp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, maxH);
+        slp.topMargin = UiChrome.dp(act, 10);
+        root.addView(scroll, slp);
+
+        String[] selId = new String[] { Storage.getVoicePreferenceId(act, agentId) };
+        populateVoiceRows(act, p, list, sEditPickerRowRefs, sCachedOptions, sOptionsError, hint, agentId, selId, true);
+        if (!sOptionsLoaded && !sOptionsLoading) {
+            fetchHostVoiceOptions(act);
+        }
+
+        AlertDialog dlg = new AlertDialog.Builder(act).setView(root).create();
+        if (dlg.getWindow() != null) {
+            dlg.getWindow().setBackgroundDrawable(new ColorDrawable(0));
+        }
+        dlg.setOnDismissListener(d -> {
+            if (sEditPickerDialog == d) {
+                sEditPickerDialog = null;
+                sEditPickerListRef = new WeakReference<>(null);
+                sEditPickerSpinnerRef = new WeakReference<>(null);
+                sEditPickerHintRef = new WeakReference<>(null);
+                sEditPickerRowRefs.clear();
+            }
+        });
+        sEditPickerDialog = dlg;
+        dlg.show();
+    }
+
+    private static void showEditSpeedPickerDialog(Activity act, String agentId) {
+        dismissEditPickerDialog();
+        UiChrome.Palette p = UiChrome.palette(act);
+        final float[] selectedSpeed = new float[] { Storage.getVoicePreferenceSpeed(act, agentId) };
+        final String curId = Storage.getVoicePreferenceId(act, agentId);
+
+        LinearLayout root = new LinearLayout(act);
+        root.setOrientation(LinearLayout.VERTICAL);
+        int pad = UiChrome.dp(act, 16);
+        root.setPadding(pad, UiChrome.dp(act, 14), pad, UiChrome.dp(act, 14));
+        root.setBackground(UiChrome.roundRect(p.bgCard, UiChrome.dp(act, 18), p.border, UiChrome.dp(act, 1)));
+
+        TextView speedHeader = new TextView(act);
+        speedHeader.setTextColor(p.textPrimary);
+        speedHeader.setTextSize(15.5f);
+        speedHeader.setTypeface(null, Typeface.BOLD);
+        speedHeader.setText(formatSpeedTitle(act, selectedSpeed[0]));
+        root.addView(speedHeader);
+
+        SeekBar seekBar = new SeekBar(act);
+        seekBar.setMax(30);
+        seekBar.setProgress(Math.max(0, Math.min(30, Math.round((selectedSpeed[0] - 0.5f) / 0.05f))));
+        LinearLayout.LayoutParams seekLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        seekLp.topMargin = UiChrome.dp(act, 12);
+        root.addView(seekBar, seekLp);
+
+        LinearLayout speedChips = new LinearLayout(act);
+        speedChips.setOrientation(LinearLayout.HORIZONTAL);
+        LinearLayout.LayoutParams chipsLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        chipsLp.topMargin = UiChrome.dp(act, 8);
+        root.addView(speedChips, chipsLp);
+
+        final List<TextView> chipViews = new ArrayList<>();
+        final float[] presets = new float[] { 0.75f, 1.0f, 1.25f, 1.5f };
+        for (float preset : presets) {
+            TextView chip = new TextView(act);
+            chip.setText(formatSpeedShort(preset));
+            chip.setTextSize(12.5f);
+            chip.setGravity(Gravity.CENTER);
+            chip.setPadding(UiChrome.dp(act, 8), UiChrome.dp(act, 7), UiChrome.dp(act, 8), UiChrome.dp(act, 7));
+            LinearLayout.LayoutParams clp = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+            clp.setMargins(UiChrome.dp(act, 3), 0, UiChrome.dp(act, 3), 0);
+            chip.setTag(preset);
+            chip.setOnClickListener(v -> {
+                selectedSpeed[0] = preset;
+                seekBar.setProgress(Math.round((preset - 0.5f) / 0.05f));
+                speedHeader.setText(formatSpeedTitle(act, preset));
+                refreshSpeedChips(act, p, chipViews, preset);
+                applyVoicePreference(act, agentId, curId, selectedSpeed[0]);
+            });
+            speedChips.addView(chip, clp);
+            chipViews.add(chip);
+        }
+        refreshSpeedChips(act, p, chipViews, selectedSpeed[0]);
+
+        seekBar.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
+            @Override
+            public void onProgressChanged(SeekBar bar, int progress, boolean fromUser) {
+                float val = 0.5f + progress * 0.05f;
+                selectedSpeed[0] = val;
+                speedHeader.setText(formatSpeedTitle(act, val));
+                refreshSpeedChips(act, p, chipViews, val);
+            }
+            @Override public void onStartTrackingTouch(SeekBar bar) {}
+            @Override
+            public void onStopTrackingTouch(SeekBar bar) {
+                applyVoicePreference(act, agentId, curId, selectedSpeed[0]);
+            }
+        });
+
+        TextView doneBtn = new TextView(act);
+        doneBtn.setText(Localize.t(act, "完成", "Done"));
+        doneBtn.setGravity(Gravity.CENTER);
+        doneBtn.setTextSize(14);
+        doneBtn.setTypeface(null, Typeface.BOLD);
+        doneBtn.setTextColor(p.accentText);
+        doneBtn.setBackground(UiChrome.roundRect(p.accent, UiChrome.dp(act, 10), p.accent, 0));
+        doneBtn.setPadding(pad, UiChrome.dp(act, 10), pad, UiChrome.dp(act, 10));
+        doneBtn.setOnClickListener(v -> dismissEditPickerDialog());
+        LinearLayout.LayoutParams dlp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        dlp.topMargin = UiChrome.dp(act, 14);
+        root.addView(doneBtn, dlp);
+
+        AlertDialog dlg = new AlertDialog.Builder(act).setView(root).create();
+        if (dlg.getWindow() != null) {
+            dlg.getWindow().setBackgroundDrawable(new ColorDrawable(0));
+        }
+        dlg.setOnDismissListener(d -> {
+            if (sEditPickerDialog == d) sEditPickerDialog = null;
+        });
+        sEditPickerDialog = dlg;
+        dlg.show();
+    }
+
+    private static void applyVoicePreference(Activity act, String agentId, String voiceId, float speed) {
+        String cleanAgent = agentId != null ? agentId.trim() : "";
+        Storage.saveVoicePreference(act, cleanAgent, voiceId, speed);
+        if (sEditVoiceOpen && (cleanAgent.isEmpty() || cleanAgent.equals(sEditVoiceAgentId))) {
+            refreshEditVoiceCardLabels(act, sEditVoiceAgentId);
+        }
+        JSONObject pref = Storage.getVoicePreferenceObject(act, cleanAgent);
+        if (cleanAgent.isEmpty()) {
             toast(act, Localize.t(act, "已保存语音通话设置。", "Saved voice call settings."));
             return;
         }
         final Context appCtx = act.getApplicationContext();
         IO.execute(() -> {
             try {
-                JSONObject res = HostApiClient.putVoicePreference(appCtx, agentId, pref);
+                JSONObject res = HostApiClient.putVoicePreference(appCtx, cleanAgent, pref);
                 boolean applied = res != null && res.optBoolean("applied", false);
                 MAIN.post(() -> toast(act, applied
                         ? Localize.t(act, "已切换音色，下一句实时生效。", "Applied to active call.")
-                        : Localize.t(act, "已保存语音设置，将在通话中使用。", "Saved for voice calls.")));
+                        : Localize.t(act, "已为当前 Bot 保存语音设置。", "Saved voice setting for this Bot.")));
             } catch (Throwable t) {
                 MAIN.post(() -> toast(act, Localize.t(act, "已本地保存（未能同步 Host）。", "Saved locally.")));
             }
@@ -1193,7 +1823,7 @@ final class VoiceCallOverlay {
         sErrorKey = "";
         scheduleScan(0L);
 
-        final JSONObject voicePref = Storage.getVoicePreferenceObject(act);
+        final JSONObject voicePref = Storage.getVoicePreferenceObject(act, agentId);
         final Context appCtx = act.getApplicationContext();
         IO.execute(() -> {
             try {
