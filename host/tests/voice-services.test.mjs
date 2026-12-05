@@ -521,3 +521,27 @@ test('VoiceSynthesis.stream coalesces tiny upstream PCM fragments into 960ms ini
   assert.ok(Math.abs(shortTotal - 24_000 * 2 * 0.4) <= 6, `expected ~19200 bytes, got ${shortTotal}`);
   await value.synthesis.close();
 });
+
+test('VoiceSynthesis.stream retries transient HTTP 429 before failing', async t => {
+  const value = await fixture(t);
+  let attempts = 0;
+  const origin = await upstream(t, (_request, response) => {
+    attempts += 1;
+    if (attempts === 1) {
+      response.writeHead(429, { 'retry-after': '0.01' }).end('rate limited');
+      return;
+    }
+    response.writeHead(200, { 'content-type': 'audio/pcm;rate=24000;channels=1' });
+    response.end(pcm);
+  });
+  await value.config.save({ enabled: true, tts: {
+    provider: 'openai', endpoint: `${origin}/v1/audio/speech`, apiKey: key, model: 'fish-audio/s3-pro:free', voice: 'v1',
+  } });
+
+  const retrying = new VoiceSynthesis(value.config, { retryDelaysMs: [10, 20] });
+  const chunks = await Array.fromAsync(retrying.stream('重试限流测试。'));
+  assert.equal(attempts, 2);
+  assert.deepEqual(Buffer.concat(chunks), pcm);
+  await retrying.close();
+  await value.synthesis.close();
+});

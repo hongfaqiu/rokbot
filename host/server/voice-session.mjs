@@ -76,8 +76,10 @@ export class VoiceSession {
     this.ws.send(JSON.stringify({ type, event_id: randomUUID(), ...fields }));
   }
   error(error) {
-    this.emit('error', { error: { type: 'server_error', code: String(error.status ?? 500),
-      message: error.status ? error.message : 'Voice service unavailable' } });
+    const code = String(error?.status ?? 500);
+    const message = error?.status ? error.message : 'Voice service unavailable';
+    console.warn('[voice-call]', JSON.stringify({ event: 'error', callId: shortId(this.callId), code, message }));
+    this.emit('error', { error: { type: 'server_error', code, message } });
   }
   message(event) {
     check(event && typeof event.type === 'string', 400, 'Invalid realtime event');
@@ -297,7 +299,7 @@ export class VoiceSession {
     };
     const pipeline = createVoiceSynthesisPipeline({
       signal,
-      prefetch: 2,
+      prefetch: 1,
       synthesize: (sentence, ttsSignal) => this.synthesis.stream(sentence, { signal: ttsSignal, agent: this.agent, preference: this.voicePreference }),
       onSegmentStart: (sentence) => {
         signal.throwIfAborted();

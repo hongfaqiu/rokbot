@@ -5,7 +5,7 @@ import { selectVoiceCandidate } from './voice-selection.mjs';
 
 export const VOICE_OUTPUT = Object.freeze({ sampleRate: 24_000, channels: 1, encoding: 'pcm16le' });
 export const MAX_VOICE_TEXT = 8000;
-export const MAX_VOICE_CONCURRENT = 6;
+export const MAX_VOICE_CONCURRENT = 4;
 export const voiceProviders = Object.freeze({
   fish: { endpoint: 'https://api.fish.audio/v1/tts' },
   openai: { endpoint: '' },

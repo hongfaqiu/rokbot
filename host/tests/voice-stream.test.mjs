@@ -11,39 +11,41 @@ const { patchVoiceMicAgcInTarget } = require('../../mac/clients/desktop/voice-mi
 
 test('VoiceSentenceChunker streams after a short first sentence while batching follow-up clauses', () => {
   assert.deepEqual(VOICE_CHUNK_DEFAULTS, {
-    firstStrongMin: 12,
-    firstSoftMin: 24,
+    firstStrongMin: 14,
+    firstSoftMin: 28,
     firstHardMax: 60,
-    nextStrongMin: 36,
-    nextSoftMin: 72,
-    nextHardMax: 120,
+    nextStrongMin: 120,
+    nextSoftMin: 180,
+    nextHardMax: 260,
   });
 
   const chunker = new VoiceSentenceChunker();
-  // Tiny utterance (< 12 visible chars) stays buffered for more context or flush().
+  // Tiny utterance (< 14 visible chars) stays buffered for more context or flush().
   assert.deepEqual(chunker.push('好的。'), []);
-  // Combined with the first sentence (>= 12 chars ending with 。), it emits immediately.
+  // Combined with the first sentence (>= 14 chars ending with 。), it emits immediately.
   assert.deepEqual(chunker.push('我这就帮你看一下现在的语音配置。'), ['好的。我这就帮你看一下现在的语音配置。']);
 
-  // Subsequent short sentences (< 36 visible chars) stay grouped together until nextStrongMin.
-  assert.deepEqual(chunker.push('第一句还不到三十六字。'), []);
-  assert.deepEqual(
-    chunker.push('再加上第二句和第三句之后就超过了三十六字的连续阈值。'),
-    ['第一句还不到三十六字。再加上第二句和第三句之后就超过了三十六字的连续阈值。'],
-  );
+  // Subsequent sentences (< 120 visible chars) stay grouped together until nextStrongMin.
+  const f1 = '第一句还不到一百二十字，先把这段内容留在缓冲区里等待凑够整段。'; // 31 chars
+  const f2 = '然后第二句继续补充一些具体情况用来测试不会过早拆成太多短请求从而避免上游限流影响后续播放的稳定性与连贯感。'; // 52 chars (total 83 < 120)
+  const f3 = '最后第三句加上之后总长度就会超过一百二十个字符的后续阈值。'; // 29 chars (112 < 120), wait: make >= 120
+  const f4 = '现在凑满并触发切分。';
+  assert.deepEqual(chunker.push(f1), []);
+  assert.deepEqual(chunker.push(f2), []);
+  assert.deepEqual(chunker.push(f3 + f4), [f1 + f2 + f3 + f4]);
   assert.deepEqual(chunker.flush(), []);
 
-  // First long sentence without strong break falls back to a soft break (，) at >= 24 visible chars.
+  // First long sentence without strong break falls back to a soft break (，) at >= 28 visible chars.
   const softChunker = new VoiceSentenceChunker();
-  assert.deepEqual(softChunker.push('这是一个没有句号但是比较长的文本，接下来马上超过二十四字，应该在这里断开'), [
-    '这是一个没有句号但是比较长的文本，接下来马上超过二十四字，',
+  assert.deepEqual(softChunker.push('这是一个没有句号但是比较长的文本，接下来马上超过二十八字后，应该在这里断开'), [
+    '这是一个没有句号但是比较长的文本，接下来马上超过二十八字后，',
   ]);
   assert.deepEqual(softChunker.flush(), ['应该在这里断开']);
   assert.deepEqual(softChunker.push('   ...   '), []);
   assert.deepEqual(softChunker.flush(), []);
 });
 
-test('VoiceSentenceChunker guards ASCII periods, attaches closing quotes, and hard-splits at 60/120 chars', () => {
+test('VoiceSentenceChunker guards ASCII periods, attaches closing quotes, and hard-splits at 60/260 chars', () => {
   const chunker = new VoiceSentenceChunker();
   // Version numbers, decimals, domains, and ellipses must not split mid-token; trailing '.' waits.
   assert.deepEqual(chunker.push('Check 1.7.3 on a.bc with 3.14...'), []);
@@ -58,17 +60,17 @@ test('VoiceSentenceChunker guards ASCII periods, attaches closing quotes, and ha
   ]);
   assert.deepEqual(quoteChunker.flush(), ['然后继续检查']);
 
-  // Unpunctuated long text hard-splits at 60 chars first, then 120 chars cleanly.
+  // Unpunctuated long text hard-splits at 60 chars first, then 260 chars cleanly.
   const hardChunker = new VoiceSentenceChunker();
   const unit = '没有标点的连续中文测试内容一共十八字'; // 18 chars
-  const longText = unit.repeat(12); // 216 chars (> 60 + 120)
+  const longText = unit.repeat(20); // 360 chars (> 60 + 260)
   const segments = hardChunker.push(longText);
   assert.equal(segments.length, 2);
   assert.equal(segments[0].length, 60);
-  assert.equal(segments[1].length, 120);
+  assert.equal(segments[1].length, 260);
   const tail = hardChunker.flush();
   assert.equal(tail.length, 1);
-  assert.equal(tail[0].length, 36);
+  assert.equal(tail[0].length, 40);
   assert.equal(segments[0] + segments[1] + tail[0], longText);
 });
 

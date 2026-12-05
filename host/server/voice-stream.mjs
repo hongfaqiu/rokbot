@@ -1,10 +1,10 @@
 export const VOICE_CHUNK_DEFAULTS = Object.freeze({
-  firstStrongMin: 12,
-  firstSoftMin: 24,
+  firstStrongMin: 14,
+  firstSoftMin: 28,
   firstHardMax: 60,
-  nextStrongMin: 36,
-  nextSoftMin: 72,
-  nextHardMax: 120,
+  nextStrongMin: 120,
+  nextSoftMin: 180,
+  nextHardMax: 260,
 });
 
 const STRONG_BREAK_RE = /[。！？.!?\n]/;
