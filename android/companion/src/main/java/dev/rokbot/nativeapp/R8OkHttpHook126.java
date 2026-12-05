@@ -8,7 +8,7 @@ import java.lang.reflect.Proxy;
 import java.util.Collections;
 import java.util.List;
 import java.util.concurrent.ExecutorService;
-import java.util.concurrent.LinkedBlockingQueue;
+import java.util.concurrent.SynchronousQueue;
 import java.util.concurrent.ThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
 
@@ -22,7 +22,7 @@ public final class R8OkHttpHook126 {
     private static volatile Tl.B sHookedClient;
     private static volatile Tl.B sHookedFsClient;
     private static final ExecutorService sSharedPool = new ThreadPoolExecutor(
-            0, 64, 60L, TimeUnit.SECONDS, new LinkedBlockingQueue<>(),
+            0, Integer.MAX_VALUE, 60L, TimeUnit.SECONDS, new SynchronousQueue<>(),
             r -> {
                 Thread t = new Thread(r, "RokBotOkHttpDispatcher");
                 t.setDaemon(false);
