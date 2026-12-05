@@ -677,10 +677,34 @@ public class RokBotBootstrap {
         normalizeIncomingDeepLinkIntent(activity, activity.getIntent());
     }
 
+    private static final String EXTRA_SUGGESTIONS_NAV_SEEN = "dev.rokbot.nativeapp.SUGGESTIONS_NAV_SEEN";
+    private static final String EXTRA_SETTINGS_LINK_HANDLED = "dev.rokbot.nativeapp.SETTINGS_LINK_HANDLED";
+
     private static void normalizeIncomingDeepLinkIntent(Activity activity, Intent intent) {
         if (intent == null) return;
         Uri data = intent.getData();
         if (data == null) return;
+        String settingsAnchor = SettingsDeepLinkRouter.parseAnchor(data);
+        if (settingsAnchor != null) {
+            if (!intent.getBooleanExtra(EXTRA_SETTINGS_LINK_HANDLED, false)
+                    && SettingsDeepLinkRouter.resolveTargetActivity(settingsAnchor) != null) {
+                intent.putExtra(EXTRA_SETTINGS_LINK_HANDLED, true);
+                if (SettingsDeepLinkRouter.tryOpen(activity, data)) {
+                    intent.setData(null);
+                    return;
+                }
+            }
+            if ("rokbot-local".equalsIgnoreCase(data.getScheme()) || "grokbot-local".equalsIgnoreCase(data.getScheme())) {
+                intent.setData(new Uri.Builder()
+                        .scheme("grokbot")
+                        .authority("app")
+                        .appendPath("v1")
+                        .appendPath("settings")
+                        .appendQueryParameter("id", settingsAnchor)
+                        .build());
+            }
+            return;
+        }
         if ("rokbot-local".equalsIgnoreCase(data.getScheme())) {
             String agentId = parseAgentId(data);
             if (agentId != null && !agentId.isEmpty()) {
@@ -699,8 +723,6 @@ public class RokBotBootstrap {
             }
         }
     }
-
-    private static final String EXTRA_SUGGESTIONS_NAV_SEEN = "dev.rokbot.nativeapp.SUGGESTIONS_NAV_SEEN";
 
     /**
      * A deep link / notification tap is a navigation signal for the input suggestions, once per
