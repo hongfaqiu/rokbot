@@ -167,6 +167,18 @@ public class TaskProgressHarness {
 
     TaskProgressModel.InlineHeaderLayout blocked = TaskProgressModel.computeInlineHeaderLayout(120, 6, 170, 84, 136, 86, 68, 78);
     ok(!blocked.fits, "ultra-narrow header returns fits=false");
+
+    TaskProgressModel.InlineHeaderLayout normalBot = TaskProgressModel.computeInlineHeaderLayout(224, 6, 119, 84, 148, 98, 86, 68, 78);
+    ok(normalBot.fits, "normalBot header fits");
+    eq(normalBot.botPillWidth, 119, "normalBot keeps full untruncated pill width");
+    eq(normalBot.capsuleWidth, 99, "normalBot trims capsule down toward reserved width");
+    eq(normalBot.botPillWidth + 6 + normalBot.capsuleWidth, 224, "normalBot fills row exactly");
+
+    TaskProgressModel.InlineHeaderLayout longBot = TaskProgressModel.computeInlineHeaderLayout(230, 6, 170, 84, 136, 98, 86, 68, 78);
+    ok(longBot.fits, "longBot header fits");
+    ok(longBot.botPillWidth < 170, "longBot shrinks bot pill when reserved capsule width is reached");
+    ok(longBot.capsuleWidth < 136, "longBot shrinks capsule too");
+    eq(longBot.botPillWidth + 6 + longBot.capsuleWidth, 230, "longBot fills row exactly");
   }
 }`);
 
@@ -200,6 +212,8 @@ test('Android companion DEX and manifest register TaskProgressActivity and Proac
   assert.ok(!overlayJava.includes('dropBaseInDecor') && !overlayJava.includes('fitsInline'), 'TaskProgressOverlay must never drop capsule onto a second row');
   assert.ok(overlayJava.includes('computeInlineHeaderLayout') && overlayJava.includes('applyPillShrink') && overlayJava.includes('restoreShrunkPill'),
     'TaskProgressOverlay must allocate single-row header widths and shrink/restore Bot pill');
+  assert.ok(overlayJava.includes('hasVisibleButtonContent'),
+    'TaskProgressOverlay must verify visible button content before constraining rightControlLeft');
   assert.ok(overlayJava.includes('RECEIPT_HEADER_RE') && overlayJava.includes('isModalOverlay'),
     'TaskProgressOverlay must hide on voice-call receipt and modal overlays');
   assert.ok(overlayJava.includes('VoiceCallOverlay.isCallScreenActive()') && overlayJava.includes('clsName.contains("ScreenStack")'),

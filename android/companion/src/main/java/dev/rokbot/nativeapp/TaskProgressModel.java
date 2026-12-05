@@ -586,6 +586,28 @@ public final class TaskProgressModel {
             int minCapsuleW,
             int ultraMinBotPillW,
             int ultraMinCapsuleW) {
+        return computeInlineHeaderLayout(
+                totalRowW,
+                gap,
+                naturalBotPillW,
+                minBotPillW,
+                desiredCapsuleW,
+                minCapsuleW,
+                minCapsuleW,
+                ultraMinBotPillW,
+                ultraMinCapsuleW);
+    }
+
+    public static InlineHeaderLayout computeInlineHeaderLayout(
+            int totalRowW,
+            int gap,
+            int naturalBotPillW,
+            int minBotPillW,
+            int desiredCapsuleW,
+            int reservedCapsuleW,
+            int minCapsuleW,
+            int ultraMinBotPillW,
+            int ultraMinCapsuleW) {
         int g = Math.max(0, gap);
         int sharedW = totalRowW - g;
         int natBot = Math.max(0, naturalBotPillW);
@@ -602,9 +624,16 @@ public final class TaskProgressModel {
             return new InlineHeaderLayout(true, natBot, desCap);
         }
         if (sharedW >= minBot + minCap) {
+            int resCap = Math.max(minCap, Math.min(desCap, reservedCapsuleW));
             int excess = (natBot + desCap) - sharedW;
+            int capFirstTrim = Math.min(excess, Math.max(0, desCap - resCap));
+            excess -= capFirstTrim;
+            int capCur = desCap - capFirstTrim;
+            if (excess == 0) {
+                return new InlineHeaderLayout(true, natBot, capCur);
+            }
             int botSlack = Math.max(0, natBot - minBot);
-            int capSlack = Math.max(0, desCap - minCap);
+            int capSlack = Math.max(0, capCur - minCap);
             int totalSlack = botSlack + capSlack;
             int trimBot = totalSlack > 0 ? Math.round((float) excess * botSlack / totalSlack) : 0;
             trimBot = Math.max(0, Math.min(botSlack, trimBot));
@@ -619,7 +648,7 @@ public final class TaskProgressModel {
                     trimCap += dCap;
                 }
             }
-            return new InlineHeaderLayout(true, natBot - trimBot, desCap - trimCap);
+            return new InlineHeaderLayout(true, natBot - trimBot, capCur - trimCap);
         }
 
         int extra = sharedW - (ultraBot + ultraCap);
