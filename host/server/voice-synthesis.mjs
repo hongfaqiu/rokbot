@@ -4,8 +4,8 @@ import { parseSampleRateHeader, PcmResampler, pcmToInt16LE, pcmWav, WavStreamDec
 
 export const MAX_SYNTHESIS_BYTES = VOICE_OUTPUT.sampleRate * 2 * 300;
 const MAX_UPSTREAM_BYTES = MAX_SYNTHESIS_BYTES * 4;
-const INITIAL_BUFFER_BYTES = 11_520; // 240 ms @ 24 kHz 16-bit mono
-const MIN_CHUNK_BYTES = 7_680; // 160 ms @ 24 kHz 16-bit mono
+export const INITIAL_BUFFER_BYTES = 46_080; // 960 ms @ 24 kHz 16-bit mono
+export const MIN_CHUNK_BYTES = 11_520; // 240 ms @ 24 kHz 16-bit mono
 const maxChunkBytes = 24_000; // 500 ms @ 24 kHz 16-bit mono
 const ALLOWED_TYPES = new Set([
   'audio/wav', 'audio/x-wav', 'audio/wave', 'audio/vnd.wave',

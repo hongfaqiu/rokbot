@@ -589,6 +589,67 @@ test('VoiceSession clears stale speech_started arriving between early text delta
   assert.ok(stoppedIdx !== -1 && firstAudioIdx !== -1 && stoppedIdx < firstAudioIdx);
 });
 
+test('VoiceSession rebuffers after a mid-turn underrun before resuming audio.delta emissions', async t => {
+  const ws = new FakeWebSocket();
+  const c1 = Buffer.alloc(4800, 1); // 100 ms
+  const c2 = Buffer.alloc(2400, 2); // 50 ms (< 120 ms target)
+  const c3 = Buffer.alloc(4800, 3); // +100 ms => 150 ms >= 120 ms target
+  let pushNext;
+  const session = new VoiceSession({
+    ws,
+    agentId: 'bot-1',
+    callId: 'call-rebuffer',
+    audioPaceLeadMs: 1200,
+    rebufferMs: 120,
+    speech: { async transcribe() { return { text: '重缓冲测试' }; } },
+    synthesis: {
+      async *stream() {
+        yield c1;
+        await new Promise((resolve) => { pushNext = resolve; });
+        yield c2;
+        await new Promise((resolve) => { pushNext = resolve; });
+        yield c3;
+      },
+    },
+    hostCall: async (method) => {
+      if (method === 'readVoiceCallSentMessages') return [];
+      if (method === 'nudgeVoiceCall') return { answer: '这是一句测试重缓冲机制的语音回复。', refusal: null, isStillWorking: false };
+      return {};
+    },
+  });
+  t.after(async () => { await session.close(); });
+
+  session.speechStarted({ audioStartMs: 100 });
+  session.speechEnded({ pcm: PCM_SAMPLE, audioEndMs: 300 });
+  while (!pushNext) await new Promise((resolve) => setImmediate(resolve));
+
+  assert.equal(ws.sent.filter((e) => e.type === 'response.audio.delta').length, 1);
+
+  // Wait > 100ms so client playback buffer underruns before c2 arrives.
+  await new Promise((resolve) => setTimeout(resolve, 130));
+  const releaseC2 = pushNext;
+  pushNext = null;
+  releaseC2();
+  while (!pushNext) await new Promise((resolve) => setImmediate(resolve));
+  await new Promise((resolve) => setTimeout(resolve, 20));
+
+  // c2 (50ms) stays held in the rebuffer queue until targetRebufferBytes (120ms) is met.
+  assert.equal(ws.sent.filter((e) => e.type === 'response.audio.delta').length, 1);
+
+  const releaseC3 = pushNext;
+  pushNext = null;
+  releaseC3();
+  while (!ws.sent.some((e) => e.type === 'response.done')) {
+    await new Promise((resolve) => setTimeout(resolve, 10));
+  }
+
+  const emitted = ws.sent.filter((e) => e.type === 'response.audio.delta').map((e) => Buffer.from(e.delta, 'base64'));
+  assert.equal(emitted.length, 3);
+  assert.equal(emitted[0].equals(c1), true);
+  assert.equal(emitted[1].equals(c2), true);
+  assert.equal(emitted[2].equals(c3), true);
+});
+
 test('Voice.hasRecentCall tracks active and recently closed calls per device and agent', async () => {
   const { Voice } = await import('../server/voice.mjs');
   const voice = new Voice({

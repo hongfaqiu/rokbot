@@ -7,6 +7,7 @@ import { createVoiceSynthesisPipeline, VoiceSentenceChunker } from './voice-stre
 
 const MAX_REPLAY_PCM_BYTES = 14 * 1024 * 1024;
 const DEFAULT_AUDIO_PACE_LEAD_MS = 1200;
+const DEFAULT_AUDIO_REBUFFER_MS = 640;
 const shortId = value => (typeof value === 'string' ? value.slice(0, 8) : '');
 
 function joinTranscriptSegment(existing, segment) {
@@ -34,8 +35,8 @@ function sleepAbortable(ms, signal) {
 
 /** Adapts the original client's realtime events to Host voice turns and configurable speech services. */
 export class VoiceSession {
-  constructor({ ws, speech, synthesis, hostCall, hostEvents = null, audioCache = null, agent, agentId, callId = randomUUID(), clientAEC = false, bargeInMs = 400, bufferedBargeIn = false, voicePreference = null, audioPaceLeadMs = DEFAULT_AUDIO_PACE_LEAD_MS, onClose }) {
-    Object.assign(this, { ws, speech, synthesis, audioCache, agent, agentId, callId, clientAEC, bargeInMs, bufferedBargeIn, voicePreference, audioPaceLeadMs, onClose });
+  constructor({ ws, speech, synthesis, hostCall, hostEvents = null, audioCache = null, agent, agentId, callId = randomUUID(), clientAEC = false, bargeInMs = 400, bufferedBargeIn = false, voicePreference = null, audioPaceLeadMs = DEFAULT_AUDIO_PACE_LEAD_MS, rebufferMs = DEFAULT_AUDIO_REBUFFER_MS, onClose }) {
+    Object.assign(this, { ws, speech, synthesis, audioCache, agent, agentId, callId, clientAEC, bargeInMs, bufferedBargeIn, voicePreference, audioPaceLeadMs, rebufferMs, onClose });
     this.host = createVoiceHostSession({ hostCall, hostEvents, agentId, callId });
     this.closed = false; this.jobs = new Set(); this.limiter = new RateLimit(); this.playback = new Map();
     this.activeSpoken = new Map();
@@ -230,8 +231,73 @@ export class VoiceSession {
       transcriptDoneSent = true;
       this.emit('response.audio_transcript.done', { response_id: responseId, item_id: itemId, output_index: 0, content_index: 0, transcript });
     };
+    const targetRebufferBytes =
+      Number.isFinite(this.audioPaceLeadMs) && this.audioPaceLeadMs > 0 && Number.isFinite(this.rebufferMs) && this.rebufferMs > 0
+        ? Math.round(Math.min(this.rebufferMs, this.audioPaceLeadMs) * 48)
+        : 0;
+    let rebuffering = false;
+    let rebufferQueue = [];
+    let rebufferBytes = 0;
+    let rebufferCount = 0;
+    const emitAudioChunk = async (chunk) => {
+      signal.throwIfAborted();
+      const now = Date.now();
+      if (paceOriginAt === 0 || now >= paceOriginAt + pacedAudioMs) {
+        paceOriginAt = now;
+        pacedAudioMs = 0;
+      } else if (Number.isFinite(this.audioPaceLeadMs) && pacedAudioMs > this.audioPaceLeadMs) {
+        const waitMs = (paceOriginAt + pacedAudioMs - this.audioPaceLeadMs) - now;
+        if (waitMs > 0) {
+          await sleepAbortable(waitMs, signal);
+          signal.throwIfAborted();
+        }
+      }
+      ensureItemStarted();
+      if (!firstAudioLogged) {
+        clearStaleSpeechStart();
+        firstAudioLogged = true;
+        firstAudioAt = Date.now();
+        console.info('[voice-call]', JSON.stringify({
+          event: 'response.audio.first',
+          callId: shortId(this.callId),
+          itemId: shortId(itemId),
+          ttsFirstMs: firstAudioAt - turnStarted,
+          clearedStaleSpeechStart,
+          firstChunkBytes: chunk.length,
+        }));
+      }
+      audioChunksCount += 1;
+      if (spokenTranscript) {
+        this.activeSpoken.set(itemId, { id, text: spokenTranscript });
+      }
+      audioBytes += chunk.length;
+      if (this.audioCache && cachedPcmBytes + chunk.length <= MAX_REPLAY_PCM_BYTES) {
+        replyChunks.push(chunk);
+        cachedPcmBytes += chunk.length;
+      }
+      this.speaker.append(itemId, chunk.length);
+      if (!this.clientAEC) this.vad.clear();
+      this.emit('response.audio.delta', { response_id: responseId, item_id: itemId, output_index: 0, content_index: 0, delta: chunk.toString('base64') });
+      pacedAudioMs += chunk.length / 48;
+    };
+    const flushRebuffer = async () => {
+      if (!rebufferQueue.length) {
+        rebuffering = false;
+        return;
+      }
+      const queued = rebufferQueue;
+      rebufferQueue = [];
+      rebufferBytes = 0;
+      rebuffering = false;
+      paceOriginAt = Date.now();
+      pacedAudioMs = 0;
+      for (const bufferedChunk of queued) {
+        await emitAudioChunk(bufferedChunk);
+      }
+    };
     const pipeline = createVoiceSynthesisPipeline({
       signal,
+      prefetch: 2,
       synthesize: (sentence, ttsSignal) => this.synthesis.stream(sentence, { signal: ttsSignal, agent: this.agent, preference: this.voicePreference }),
       onSegmentStart: (sentence) => {
         signal.throwIfAborted();
@@ -242,46 +308,24 @@ export class VoiceSession {
           this.activeSpoken.set(itemId, { id, text: spokenTranscript });
         }
       },
+      onSegmentEnd: async () => {
+        await flushRebuffer();
+      },
       onChunk: async (chunk) => {
         signal.throwIfAborted();
-        const now = Date.now();
-        if (paceOriginAt === 0 || now >= paceOriginAt + pacedAudioMs) {
-          paceOriginAt = now;
-          pacedAudioMs = 0;
-        } else if (Number.isFinite(this.audioPaceLeadMs) && pacedAudioMs > this.audioPaceLeadMs) {
-          const waitMs = (paceOriginAt + pacedAudioMs - this.audioPaceLeadMs) - now;
-          if (waitMs > 0) {
-            await sleepAbortable(waitMs, signal);
-            signal.throwIfAborted();
+        if (targetRebufferBytes > 0 && !rebuffering && paceOriginAt > 0 && Date.now() >= paceOriginAt + pacedAudioMs) {
+          rebuffering = true;
+          rebufferCount += 1;
+        }
+        if (rebuffering) {
+          rebufferQueue.push(chunk);
+          rebufferBytes += chunk.length;
+          if (rebufferBytes >= targetRebufferBytes) {
+            await flushRebuffer();
           }
+          return;
         }
-        ensureItemStarted();
-        if (!firstAudioLogged) {
-          clearStaleSpeechStart();
-          firstAudioLogged = true;
-          firstAudioAt = Date.now();
-          console.info('[voice-call]', JSON.stringify({
-            event: 'response.audio.first',
-            callId: shortId(this.callId),
-            itemId: shortId(itemId),
-            ttsFirstMs: firstAudioAt - turnStarted,
-            clearedStaleSpeechStart,
-            firstChunkBytes: chunk.length,
-          }));
-        }
-        audioChunksCount += 1;
-        if (spokenTranscript) {
-          this.activeSpoken.set(itemId, { id, text: spokenTranscript });
-        }
-        audioBytes += chunk.length;
-        if (this.audioCache && cachedPcmBytes + chunk.length <= MAX_REPLAY_PCM_BYTES) {
-          replyChunks.push(chunk);
-          cachedPcmBytes += chunk.length;
-        }
-        this.speaker.append(itemId, chunk.length);
-        if (!this.clientAEC) this.vad.clear();
-        this.emit('response.audio.delta', { response_id: responseId, item_id: itemId, output_index: 0, content_index: 0, delta: chunk.toString('base64') });
-        pacedAudioMs += chunk.length / 48;
+        await emitAudioChunk(chunk);
       },
     });
     let sawDeltas = false;
@@ -308,6 +352,7 @@ export class VoiceSession {
       emitTranscriptDone(reply.text || emittedTranscript.trim());
     }
     await pipeline.finish();
+    await flushRebuffer();
     signal.throwIfAborted();
     if (itemStarted) {
       const spokenText = reply.text || spokenTranscript || emittedTranscript.trim();
@@ -328,6 +373,7 @@ export class VoiceSession {
         chunks: audioChunksCount,
         audioBytes,
         audioMs: Math.round(audioBytes / 48),
+        rebuffers: rebufferCount,
       }));
       this.emit('response.audio.done', { response_id: responseId, item_id: itemId, output_index: 0, content_index: 0 });
       emitTranscriptDone(spokenText);
