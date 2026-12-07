@@ -1,0 +1,51 @@
+# Validate local-only Docker builds; never upload or publish upstream binaries.
+name: Docker build validation
+
+on:
+  pull_request:
+    paths:
+      - 'host/**'
+      - '.github/workflows/docker-build.yml'
+  push:
+    branches: [main]
+    tags: ['v20*']
+    paths:
+      - 'host/**'
+      - '.github/workflows/docker-build.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: docker-build-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  amd64:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - name: Check Docker environment
+        run: |
+          docker version
+          docker compose version
+          df -h
+      - name: Build local-only Host and prepare verified Box
+        run: python3 host/release/build-docker.py
+      - name: Validate image architecture and Compose configuration
+        env:
+          ROKBOT_HOST_IMAGE: rokbot-host:local
+          ROKBOT_BOX_IMAGE: rokbot-box-input:7891cb0
+        run: |
+          set -euo pipefail
+          for image in "$ROKBOT_HOST_IMAGE" "$ROKBOT_BOX_IMAGE"; do
+            test "$(docker image inspect --format '{{.Os}}/{{.Architecture}}' "$image")" = linux/amd64
+          done
+          docker compose -f host/release/docker-compose.images.yml config --quiet
+      - name: Remove local-only images
+        if: always()
+        run: docker image rm rokbot-host:local rokbot-patch-base:local rokbot-box-input:7891cb0 || true
