@@ -80,6 +80,14 @@ const ALT_MAP = new Map([
   ['Host 管理页远程访问外部 Tailcat 节点（浅色）', 'Host Admin Console external native Tailcat node in Remote Access (light theme)'],
   ['Host 管理页远程访问外部 Tailcat 节点（深色）', 'Host Admin Console external native Tailcat node in Remote Access (dark theme)'],
   ['RokBot 产品宣传片动态预览', 'RokBot product walkthrough animated preview'],
+  ['移动端深色聊天页内编码浮动抽屉', 'Mobile dark in-chat floating coding drawer'],
+  ['移动端浅色聊天页内编码浮动抽屉 Diff 视图', 'Mobile light in-chat floating coding drawer Diff view'],
+  ['聊天页内嵌 Orca 编码会话卡片（实验性质）', 'In-chat Orca coding session card (Experimental)'],
+  ['桌面端聊天页内浮动编码抽屉（浅色）', 'Desktop in-chat floating coding drawer (light theme)'],
+  ['桌面端聊天页内浮动编码抽屉（深色）', 'Desktop in-chat floating coding drawer (dark theme)'],
+  ['页内编码抽屉 Diff 审阅与提交操作', 'In-chat coding drawer Diff review and commit actions'],
+  ['独立 Orca 编码工作台（浅色，实验性质）', 'Standalone Orca coding workbench (light theme, Experimental)'],
+  ['独立 Orca 编码工作台（深色，实验性质）', 'Standalone Orca coding workbench (dark theme, Experimental)'],
 ]);
 
 const ATTR_MAP = new Map([
@@ -122,6 +130,16 @@ const ATTR_MAP = new Map([
   ['aria-label="关闭 Close"', 'aria-label="Close"'],
   ['aria-label="上一张 Previous"', 'aria-label="Previous"'],
   ['aria-label="下一张 Next"', 'aria-label="Next"'],
+  ['aria-label="聊天页内编码浮动抽屉动态演示"', 'aria-label="In-chat floating coding drawer interactive demo"'],
+  ['aria-label="收起抽屉"', 'aria-label="Collapse drawer"'],
+  ['aria-label="插件宿主与 CUA 驱动模式切换"', 'aria-label="Plugin host and CUA Driver mode toggle"'],
+  ['aria-label="任务同步与群聊续跑演示"', 'aria-label="Task sync and group relay demo"'],
+  ['aria-label="1.7.5 图片护栏与稳定性切换"', 'aria-label="1.7.5 image guardrail and stability toggle"'],
+  ['aria-label="页内编码会话抽屉演示"', 'aria-label="In-chat coding session drawer demo"'],
+  ['aria-label="关闭抽屉"', 'aria-label="Close drawer"'],
+  ['aria-label="编码抽屉子页"', 'aria-label="Coding drawer tabs"'],
+  ['aria-label="切换引擎"', 'aria-label="Switch engine"'],
+  ['aria-label="添加行级批注"', 'aria-label="Add inline review comment"'],
 ]);
 
 function buildEnglishJsonLd() {
@@ -168,7 +186,7 @@ function buildEnglishJsonLd() {
         },
         inLanguage: 'en',
         datePublished: '2026-11-27',
-        dateModified: '2026-12-05',
+        dateModified: '2026-12-07',
       },
       {
         '@type': 'SoftwareApplication',
@@ -177,7 +195,7 @@ function buildEnglishJsonLd() {
         applicationCategory: 'DeveloperApplication',
         applicationSubCategory: 'Self-Hosted AI Assistant',
         operatingSystem: 'Linux (Docker amd64/arm64), macOS, Windows, Linux Desktop, Android, iOS, Web',
-        softwareVersion: '1.7.1 / Android 1.27.0-rokbot.8',
+        softwareVersion: '1.7.5 / Android 1.27.0-rokbot.12',
         softwareRequirements: 'Docker Engine 26.0+, Docker Compose v2.26+, Python 3.9+, Node.js 22.12+ (20+ for CLI)',
         memoryRequirements: '4 GB RAM minimum, 8 GB RAM recommended',
         storageRequirements: '20 GB free disk minimum, 40 GB recommended',
@@ -185,12 +203,13 @@ function buildEnglishJsonLd() {
         image: `${SITE_URL}/og.png`,
         screenshot: [
           `${SITE_URL}/img/desktop-live-vnc.webp`,
+          `${SITE_URL}/img/coding-drawer-dark.webp`,
           `${SITE_URL}/img/android-bot-list.webp`,
           `${SITE_URL}/img/admin-overview.webp`,
         ],
         codeRepository: 'https://github.com/hongfaqiu/rokbot',
         license: 'https://github.com/hongfaqiu/rokbot/blob/main/LICENSE',
-        releaseNotes: 'https://github.com/hongfaqiu/rokbot/blob/main/docs/releases/2026-12-05.md',
+        releaseNotes: 'https://github.com/hongfaqiu/rokbot/blob/main/docs/releases/2026-12-07.md',
         publisher: { '@id': `${SITE_URL}/#organization` },
         offers: {
           '@type': 'Offer',
@@ -202,8 +221,9 @@ function buildEnglishJsonLd() {
           'Docker Bot Host and isolated Linux execution cloud desktop (box) with live noVNC takeover',
           'Full support for OpenAI Chat Completions, OpenAI Responses, and Anthropic Messages APIs',
           '7 per-scenario model routes (incl. proactive check-ins) with up to 8 pre-stream fallback models',
+          'Experimental desktop plugin host with CUA GUI Driver and Local Coding Agents (Codex / Claude Code / Antigravity, Worktree isolation, Orca workbench & in-chat floating drawer)',
           'Sentence-chunked streaming TTS voice calls, responsive barge-in, ASR tag cleanup, and click-to-replay',
-          'Muse-style task progress capsule and persona-adaptive proactive check-ins',
+          'Muse-style task progress capsule, humanized shell activity, and persona-adaptive proactive check-ins',
           'Multi-Box registry, per-Bot execution routing, and No-Box local execution mode',
           'Native clients for macOS, Windows, Linux, Android, iOS, and Web with real-time handoff',
           'Multi-user isolation with per-user policies, 3-tier Box quotas, built-in Tailcat networking, and zero telemetry',
