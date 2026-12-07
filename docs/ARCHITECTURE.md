@@ -249,6 +249,10 @@ RokBot 彻底舍弃了旧版「WebView 套壳 Windows 前端」的做法，改�
 | `ci/` | 输入检查、共享签名（`release-sign.mjs`）、首页版本表、官方通道快照、发布打包与校验测试 |
 | `*/recipes/`、`*/THIRD_PARTY/` | 补丁数据；第三方许可证 |
 
+<a id="box-readiness-probe"></a>
+**箱就绪探针（Box readiness probe）**：内置 box 的工具是否出现，取决于 `pingBoxTransportClassified` 对 `127.0.0.1:1337` 上 exec-daemon 的探测结果：`waitUntilReady` 只要没拿到 `ok` 就一直重试，超时后 `ensureReady` 抛 `SandBoxDaemonUnreachableError`，`shellStreamExecutorResource` 随之不注册，Bot 就只剩 Host 侧工具。原版实现用 `createContextPropagatingClient(ControlService, transport)` 加 `new PingRequest()`，但 `ControlService` 和 `PingRequest` 都是 `init_control_service_pb` 这个 `__esm` 懒初始化闭包里的自由变量，不是本库的顶层绑定，导出它们只会得到 `undefined`；而且 `ControlService.Ping` 是 Unary 方法，构造它需要 `MethodKind`，本库同样没有这个绑定（见 issue #258）。所以就绪探针改由 `host-library-box-readiness-probe.cjs` 提供：用 `fetch` 按 connect 客户端协议（`content-type: application/json`、`connect-protocol-version: 1`）向 `ControlService.Exec` 发一个 unary 请求，body 仍写明 `execId`，流式应答会解析失败而不是默默通过；`ok` / `timeout` / `refused` / `crash` 与 `latencyMs` / `causeSummary` 的含义不变，请求还没发出去就出错时会额外报 `box_readiness_probe_failed` 诊断，免得它被读成“盒子慢”。
+
+
 ## Linux 部署要点
 
 - 两种架构走同一套 Host 补丁。amd64 Host 保留原版镜像基底；ARM64 用 Node 22、锁定的 ARM 原生模块（`host/release/arm-runtime/`）和按架构编译的 Tailcat。官方桌面始终是 `linux/amd64`。

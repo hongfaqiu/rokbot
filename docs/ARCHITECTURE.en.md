@@ -249,6 +249,10 @@ An app is one `rokbot-app` JSON file that declares code, a remote MCP server or 
 | `ci/` | Input checks, shared signing (`release-sign.mjs`), homepage version helpers, official channel snapshots, release packaging and verification tests |
 | `*/recipes/`, `*/THIRD_PARTY/` | Patch data; third-party licenses |
 
+<a id="box-readiness-probe"></a>
+**Box readiness probe**: whether a built-in box shows any tools depends on what `pingBoxTransportClassified` says about the exec-daemon at `127.0.0.1:1337`: `waitUntilReady` keeps retrying until it hears `ok`, gives up after its timeout with `ensureReady` throwing `SandBoxDaemonUnreachableError`, `shellStreamExecutorResource` is never registered and the Bot is left with Host-side tools only. The bundled probe asked with `createContextPropagatingClient(ControlService, transport)` and `new PingRequest()`, but `ControlService` and `PingRequest` are free variables of the `init_control_service_pb` lazy-init (`__esm`) closure, not top-level bindings of this library, so exporting them only ever yields `undefined`; and `ControlService.Ping` is Unary, whose method needs `MethodKind`, which this library does not bind either (issue #258). The probe now comes from `host-library-box-readiness-probe.cjs`: `fetch` sends one unary request over the connect client protocol (`content-type: application/json`, `connect-protocol-version: 1`) to `ControlService.Exec` with the requested `execId` in the body, so a streaming answer fails to parse instead of passing silently; `ok` / `timeout` / `refused` / `crash` and `latencyMs` / `causeSummary` keep their meaning, and a failure before the request goes out also reports a `box_readiness_probe_failed` diagnostic so it cannot read as a slow box.
+
+
 ## Linux deployment notes
 
 - Both architectures use the same Host patch. An amd64 Host keeps the official image base; ARM64 uses Node 22, pinned ARM native modules (`host/release/arm-runtime/`) and Tailcat built for the architecture. The official desktop is always `linux/amd64`.

@@ -914,3 +914,24 @@ if (configuredSeed || configuredArchive) {
     }
   });
 }
+
+test('the box readiness probe never asks through ControlService.Ping / PingRequest', async () => {
+  // Both names are lazy-init locals of init_control_service_pb, so the library cannot carry them; a
+  // probe that still constructs `new PingRequest()` inside its own `try` classifies every attempt as
+  // `crash` and every box tool disappears after the 90000 ms ready timeout (issue #258).
+  const { gunzipSync } = await import('node:zlib');
+  const manifest = JSON.parse(await readFile(join(HOST_DIR, 'recipes/host/manifest.json'), 'utf8'));
+  for (const target of ['host-library.cjs', 'release-reliability/host-library-reliable.cjs']) {
+    const entry = manifest.files.find(file => file.target === target);
+    assert.ok(entry, `${target} is in the pinned manifest`);
+    const recipe = JSON.parse(gunzipSync(await readFile(join(HOST_DIR, 'recipes/host', entry.patch))));
+    // The probe's comment documents what it replaced, so only executable lines count.
+    const added = recipe.ops.filter(op => op[0] === 'add').map(op => Buffer.from(op[1], 'base64').toString('latin1')).join('')
+      .split('\n').filter(line => !line.trim().startsWith('//')).join('\n');
+    assert.match(added, /async function __rokbotProbeClassified\(ctx, endpoint, timeoutMs\) \{/, `${target} carries the client-protocol probe`);
+    assert.match(added, /connect-protocol-version/, `${target} speaks the client protocol`);
+    assert.match(added, /agent\.v1\.ControlService\/Exec/, `${target} probes ControlService.Exec`);
+    assert.doesNotMatch(added, /new PingRequest\(|createContextPropagatingClient\(ControlService, transport\)/, `${target} does not construct a PingRequest`);
+    assert.match(added, /return await __rokbotProbeClassified\(ctx, endpoint, timeoutMs\);/, `${target} routes pingBoxClassified through the probe`);
+  }
+});

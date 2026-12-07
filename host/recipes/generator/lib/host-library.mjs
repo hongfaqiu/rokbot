@@ -84,6 +84,40 @@ export function createHostLibraryRule({
       add(insert(0, fixture('host-library-dependency-bridge.cjs'), 'insert-dependency-bridge'),
         (text, _edit, producedAt) => text.startsWith(fixture('host-library-dependency-bridge.cjs'), producedAt));
 
+      // 7. The box readiness probe stops asking through ControlService.Ping / PingRequest: both are
+      //    lazy-init (`__esm`) locals of init_control_service_pb, and the call lived in the same `try`
+      //    as the request, so `new PingRequest()` read as `crash` on every attempt. The transport
+      //    function becomes one formatted block (helpers + the client-protocol request + itself), its
+      //    one caller is rewritten to pass its endpoint, and the comment header documents why. The
+      //    function anchor is an AST declaration; the caller is matched by its whole text, exactly once.
+      const pingFn = declaration(s, 'pingBoxTransportClassified');
+      if (pingFn.kind !== 'function') throw new Error(`${s.name}: pingBoxTransportClassified is not a function declaration`);
+      const pingBody = textOf(s, pingFn.statement);
+      const expectedPing = 'async function pingBoxTransportClassified(ctx, transport, timeoutMs = 1500) {\n  const control = createContextPropagatingClient(ControlService, transport);';
+      if (!pingBody.startsWith(expectedPing)) throw new Error(`${s.name}: pingBoxTransportClassified does not start with the ControlService.Ping request`);
+      if (!pingBody.includes('new PingRequest()')) throw new Error(`${s.name}: pingBoxTransportClassified does not construct a PingRequest`);
+      const probe = fixture('host-library-box-readiness-probe.cjs');
+      const marker = 'async function __rokbotProbeClassified(';
+      const at = probe.indexOf(marker);
+      if (!probe.startsWith('//') || at < 0 || probe.indexOf(marker, at + 1) >= 0) {
+        throw new Error('host-library-box-readiness-probe.cjs: expected one comment header and one __rokbotProbeClassified');
+      }
+      // The comment header never sits inside a node, so a payload that starts with it would reach the
+      // generic path as an ADD, and the two front blocks would then order the copy and that ADD
+      // differently. Carrying the header in the replaced span keeps the whole probe one inserted block.
+      const wrapperSig = 'async function pingBoxClassified(ctx, endpoint, timeoutMs = 1500) {\n  return await pingBoxTransportClassified(ctx, createBoxTransport(endpoint), timeoutMs);\n}';
+      const wrapperAt = s.text.indexOf(wrapperSig);
+      if (wrapperAt < 0 || s.text.indexOf(wrapperSig, wrapperAt + 1) >= 0) throw new Error(`${s.name}: expected exactly one pingBoxClassified(endpoint) wrapper`);
+      const probeCall = 'return await __rokbotProbeClassified(ctx, endpoint, timeoutMs);';
+      const wrapperProbe = wrapperSig.replace('return await pingBoxTransportClassified(ctx, createBoxTransport(endpoint), timeoutMs);', probeCall);
+      if (wrapperProbe === wrapperSig) throw new Error(`${s.name}: the wrapper no longer builds a transport from its endpoint`);
+      if (!probe.includes('async function pingBoxTransportClassified(ctx, transport, timeoutMs = 1500) {')) throw new Error('host-library-box-readiness-probe.cjs: the transport entry point is missing');
+      const probeBody = probe.trimEnd();
+      add(replace(pingFn.statement.start, pingFn.statement.end, probeBody, 'box-readiness-probe'),
+        (text, _edit, producedAt) => text.startsWith(probeBody, producedAt));
+      add(replace(wrapperAt, wrapperAt + wrapperSig.length, wrapperProbe, 'box-readiness-probe-endpoint'),
+        (text, _edit, producedAt) => text.startsWith(wrapperProbe, producedAt));
+
       if (extraEdits) {
         for (const e of extraEdits(s)) edits.push(e);
       }
@@ -113,6 +147,19 @@ export function createHostLibraryRule({
       const exported = /^module\.exports = \{([^}]*)\};$/m.exec(targetAst.text.slice(targetAst.text.lastIndexOf('\nmodule.exports = {')));
       if (!exported) problems.push('the exports block cannot be read');
       else for (const name of exported[1].split(',').map(part => part.trim()).filter(Boolean)) if (!names.has(name)) problems.push(`exports ${name}, which the bundle does not bind`);
+      // Checked on the produced bindings, not on the text: the probe's own comment says what it
+      // replaced, applyBoxEnvironmentViaTransport still opens ControlService clients of its own, and
+      // classifyPingFailure stays as dead code. What matters is that no probe function reaches them.
+      const probeNames = ['__rokbotProbeUrl', '__rokbotProbeClassified', 'pingBoxTransportClassified', 'pingBoxClassified'];
+      for (const name of probeNames) {
+        const found = declaration(targetAst, name);
+        const body = textOf(targetAst, found.statement);
+        for (const leftover of ['new PingRequest', 'ControlService.Ping', 'PingRequest', 'classifyPingFailure', 'createContextPropagatingClient', 'createBoxTransport']) {
+          if (body.includes(leftover)) problems.push(`${name} still uses ${leftover}`);
+        }
+      }
+      if (!/async function pingBoxTransportClassified\(ctx, transport, timeoutMs = 1500\) \{\n  return await __rokbotProbeClassified\(ctx, transport\.endpoint, timeoutMs\);\n\}/.test(targetAst.text)) problems.push('pingBoxTransportClassified does not probe the transport endpoint');
+      if (!/async function pingBoxClassified\(ctx, endpoint, timeoutMs = 1500\) \{\n  return await __rokbotProbeClassified\(ctx, endpoint, timeoutMs\);\n\}/.test(targetAst.text)) problems.push('pingBoxClassified does not use the shared classifier');
       if (extraCheck) extraCheck(targetAst, problems);
       if (problems.length) throw new Error(`${target} target: ${problems.join('; ')}`);
     },
