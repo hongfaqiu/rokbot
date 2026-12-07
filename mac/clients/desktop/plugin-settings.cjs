@@ -21,6 +21,61 @@
     + '<rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/>'
     + '<rect x="3" y="14" width="7" height="7" rx="1.5"/><path d="M14 17.5h7M17.5 14v7"/></svg>';
 
+  const PLUGIN_ICON_SVGS = {
+    terminal: '<svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="3"/><path d="M7.5 9.5L10.5 12l-3 2.5"/><path d="M12.5 14.5h4"/></svg>',
+    desktop: '<svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="4" width="18" height="13" rx="2.5"/><path d="M8 20h8M12 17v3"/><path d="M10.5 8.5l5 2.5-2.1.8-.9 2.2z"/></svg>',
+    monitor: '<svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="4" width="18" height="13" rx="2.5"/><path d="M8 20h8M12 17v3"/><path d="M7 12l3-3 2.5 2.5L16.5 7.5"/></svg>',
+    code: '<svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M8.5 8.5L4 12l4.5 3.5"/><path d="M15.5 8.5L20 12l-4.5 3.5"/><path d="M13.5 6.5l-3 11"/></svg>',
+    spark: '<svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3l2.1 5.9L20 11l-5.9 2.1L12 19l-2.1-5.9L4 11l5.9-2.1z"/></svg>',
+    puzzle: '<svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3.5" y="3.5" width="7" height="7" rx="1.8"/><rect x="13.5" y="3.5" width="7" height="7" rx="1.8"/><rect x="3.5" y="13.5" width="7" height="7" rx="1.8"/><path d="M13.5 17h7M17 13.5v7"/></svg>',
+  };
+
+  function resolvePluginIconMeta(plugin) {
+    const rawKey = typeof plugin?.icon === 'string' ? plugin.icon.trim() : '';
+    const lowKey = rawKey.toLowerCase();
+    const id = String(plugin?.id || '').toLowerCase();
+    let preset = 'puzzle';
+    if (PLUGIN_ICON_SVGS[lowKey]) preset = lowKey;
+    else if (id === 'coding-agents') preset = 'terminal';
+    else if (id === 'cua-driver' || id === 'cua') preset = 'desktop';
+    else if (id === 'native-computer') preset = 'monitor';
+    else if (id === 'codex-legacy') preset = 'code';
+
+    let tone = 'neutral';
+    if (preset === 'terminal') tone = 'indigo';
+    else if (preset === 'desktop' || preset === 'monitor') tone = 'emerald';
+    else if (preset === 'code') tone = 'violet';
+
+    const dataUrl = typeof plugin?.iconDataUrl === 'string' && /^data:image\/(?:png|jpe?g|webp);base64,/i.test(plugin.iconDataUrl.trim())
+      ? plugin.iconDataUrl.trim()
+      : null;
+    const httpsUrl = !dataUrl && /^https:\/\/[^\s]+$/i.test(rawKey) ? rawKey : null;
+    return { preset, tone, imageSrc: dataUrl || httpsUrl };
+  }
+
+  function buildPluginIconEl(doc, plugin, { marketplaceHero = false } = {}) {
+    const meta = marketplaceHero ? { preset: 'puzzle', tone: 'hero', imageSrc: null } : resolvePluginIconMeta(plugin);
+    const wrap = doc.createElement('div');
+    wrap.className = marketplaceHero
+      ? 'rokbot-plugin-settings__hero-icon'
+      : 'rokbot-plugin-settings__icon';
+    wrap.setAttribute('data-icon-tone', meta.tone);
+    wrap.setAttribute('data-icon-preset', meta.preset);
+    if (meta.imageSrc) {
+      const img = doc.createElement('img');
+      img.className = 'rokbot-plugin-settings__icon-img';
+      img.setAttribute('alt', '');
+      img.src = meta.imageSrc;
+      img.addEventListener?.('error', () => {
+        wrap.innerHTML = PLUGIN_ICON_SVGS[meta.preset] || PLUGIN_ICON_SVGS.puzzle;
+      });
+      wrap.appendChild(img);
+    } else {
+      wrap.innerHTML = PLUGIN_ICON_SVGS[meta.preset] || PLUGIN_ICON_SVGS.puzzle;
+    }
+    return wrap;
+  }
+
   function isZhLocale(locale, doc) {
     const raw = locale || doc?.documentElement?.lang || '';
     return /^zh\b/i.test(String(raw));
@@ -212,18 +267,92 @@
       }
       .rokbot-plugins-page .rokbot-plugin-settings__section { margin-top: 0; }
       .rokbot-plugin-settings__section { margin-top: 20px; }
-      .rokbot-plugin-settings__list { display: flex; flex-direction: column; gap: 10px; }
+      .rokbot-plugin-settings__hero {
+        display: flex;
+        align-items: center;
+        gap: 14px;
+        border: 1px solid var(--border-color, rgba(128, 128, 128, 0.22));
+        border-radius: 16px;
+        padding: 16px 18px;
+        margin-bottom: 14px;
+        background: linear-gradient(135deg, rgba(99, 102, 241, 0.08), rgba(16, 185, 129, 0.05));
+      }
+      .rokbot-plugin-settings__hero-icon,
+      .rokbot-plugin-settings__icon {
+        flex: none;
+        width: 44px;
+        height: 44px;
+        border-radius: 12px;
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        overflow: hidden;
+        border: 1px solid rgba(128, 128, 128, 0.22);
+        background: rgba(148, 163, 184, 0.14);
+        color: var(--color-text-primary, inherit);
+      }
+      .rokbot-plugin-settings__hero-icon {
+        width: 46px;
+        height: 46px;
+        border-radius: 13px;
+        background: rgba(99, 102, 241, 0.14);
+        border-color: rgba(99, 102, 241, 0.28);
+        color: #6366f1;
+      }
+      .rokbot-plugin-settings__icon[data-icon-tone="indigo"] {
+        background: rgba(99, 102, 241, 0.13);
+        border-color: rgba(99, 102, 241, 0.26);
+        color: #6366f1;
+      }
+      .rokbot-plugin-settings__icon[data-icon-tone="emerald"] {
+        background: rgba(16, 185, 129, 0.13);
+        border-color: rgba(16, 185, 129, 0.26);
+        color: #10b981;
+      }
+      .rokbot-plugin-settings__icon[data-icon-tone="violet"] {
+        background: rgba(139, 92, 246, 0.13);
+        border-color: rgba(139, 92, 246, 0.26);
+        color: #8b5cf6;
+      }
+      .rokbot-plugin-settings__icon-img {
+        width: 100%;
+        height: 100%;
+        object-fit: cover;
+        display: block;
+      }
+      .rokbot-plugin-settings__hero-copy { flex: 1 1 auto; min-width: 0; }
+      .rokbot-plugin-settings__hero-stats {
+        flex: none;
+        font-size: 12px;
+        font-weight: 600;
+        padding: 4px 10px;
+        border-radius: 999px;
+        border: 1px solid var(--border-color, rgba(128, 128, 128, 0.24));
+        color: var(--color-text-secondary, #64748b);
+      }
+      .rokbot-plugin-settings__list { display: flex; flex-direction: column; gap: 12px; }
       .rokbot-plugin-settings__card {
         border: 1px solid var(--border-color, rgba(128, 128, 128, 0.22));
-        border-radius: 12px;
-        padding: 14px 16px;
-        background: var(--surface-secondary, rgba(128, 128, 128, 0.06));
+        border-radius: 16px;
+        padding: 16px 18px;
+        background: var(--surface-secondary, rgba(128, 128, 128, 0.05));
+        transition: border-color 150ms ease, background-color 150ms ease;
+      }
+      .rokbot-plugin-settings__card:hover {
+        border-color: rgba(128, 128, 128, 0.42);
       }
       .rokbot-plugin-settings__top {
         display: flex;
         align-items: flex-start;
         justify-content: space-between;
+        gap: 14px;
+      }
+      .rokbot-plugin-settings__lead {
+        display: flex;
+        align-items: flex-start;
         gap: 12px;
+        flex: 1 1 auto;
+        min-width: 0;
       }
       .rokbot-plugin-settings__copy { flex: 1 1 auto; min-width: 0; }
       .rokbot-plugin-settings__title-line {
@@ -234,14 +363,14 @@
         margin-bottom: 4px;
       }
       .rokbot-plugin-settings__name {
-        font-size: 14px;
+        font-size: 14.5px;
         font-weight: 600;
         color: var(--color-text-primary, inherit);
       }
       .rokbot-plugin-settings__badge {
         display: inline-flex;
         align-items: center;
-        padding: 2px 8px;
+        padding: 2px 9px;
         border-radius: 999px;
         font-size: 11px;
         font-weight: 600;
@@ -253,23 +382,24 @@
       .rokbot-plugin-settings__badge[data-tone="idle"] { background: rgba(148, 163, 184, 0.18); color: var(--color-text-secondary, #64748b); }
       .rokbot-plugin-settings__desc {
         font-size: 12.5px;
-        line-height: 1.5;
+        line-height: 1.55;
         color: var(--color-text-secondary, #888);
       }
       .rokbot-plugin-settings__engines {
         display: flex;
         flex-wrap: wrap;
         gap: 6px;
-        margin-top: 8px;
+        margin-top: 10px;
       }
       .rokbot-plugin-settings__engine-chip {
         display: inline-flex;
         align-items: center;
         gap: 5px;
-        padding: 2px 8px;
+        padding: 3px 9px;
         border-radius: 999px;
         font-size: 11px;
-        border: 1px solid var(--border-color, rgba(128, 128, 128, 0.25));
+        background: rgba(148, 163, 184, 0.08);
+        border: 1px solid var(--border-color, rgba(128, 128, 128, 0.24));
       }
       .rokbot-plugin-settings__dot {
         width: 6px;
@@ -282,13 +412,14 @@
         display: flex;
         flex-wrap: wrap;
         gap: 8px;
-        margin-top: 10px;
+        margin-top: 12px;
+        padding-left: 56px;
       }
       .rokbot-plugin-settings__btn {
         appearance: none;
         border: 1px solid var(--border-color, rgba(128, 128, 128, 0.28));
-        border-radius: 8px;
-        padding: 6px 12px;
+        border-radius: 9px;
+        padding: 6px 13px;
         font-size: 12.5px;
         font-weight: 500;
         cursor: pointer;
@@ -415,10 +546,41 @@
       heading.textContent = tr('扩展插件与本地编码代理', 'Plugins & Local Coding Agents');
       section.appendChild(heading);
 
+      const plugins = Array.isArray(snapshot?.plugins) ? snapshot.plugins : [];
+
+      const hero = doc.createElement('div');
+      hero.className = 'rokbot-plugin-settings__hero';
+      hero.setAttribute('data-rokbot-plugin-hero', '1');
+      const heroIcon = buildPluginIconEl(doc, null, { marketplaceHero: true });
+      const heroCopy = doc.createElement('div');
+      heroCopy.className = 'rokbot-plugin-settings__hero-copy';
+      const heroTitleRow = doc.createElement('div');
+      heroTitleRow.className = 'rokbot-plugin-settings__title-line';
+      const heroTitle = doc.createElement('span');
+      heroTitle.className = 'rokbot-plugin-settings__name';
+      heroTitle.textContent = tr('插件市场', 'Plugin Marketplace');
+      const heroExpBadge = doc.createElement('span');
+      heroExpBadge.className = 'rokbot-plugin-settings__badge';
+      heroExpBadge.setAttribute('data-tone', 'warn');
+      heroExpBadge.textContent = tr('实验性质', 'Experimental');
+      heroTitleRow.append(heroTitle, heroExpBadge);
+      const heroDesc = doc.createElement('div');
+      heroDesc.className = 'rokbot-plugin-settings__desc';
+      heroDesc.textContent = tr(
+        '在本机管理桌面插件、图标与编码工作台能力，接口仍在快速迭代。',
+        'Manage local desktop extensions, icons, and coding workbench capabilities.',
+      );
+      heroCopy.append(heroTitleRow, heroDesc);
+      const enabledCount = plugins.filter(p => p?.enabled).length;
+      const heroStats = doc.createElement('span');
+      heroStats.className = 'rokbot-plugin-settings__hero-stats';
+      heroStats.textContent = tr(`已启用 ${enabledCount} / ${plugins.length}`, `${enabledCount} / ${plugins.length} active`);
+      hero.append(heroIcon, heroCopy, heroStats);
+      section.appendChild(hero);
+
       const list = doc.createElement('div');
       list.className = 'rokbot-plugin-settings__list';
 
-      const plugins = Array.isArray(snapshot?.plugins) ? snapshot.plugins : [];
       if (plugins.length === 0) {
         const card = doc.createElement('div');
         card.className = `${currentLook?.card || ''} rokbot-plugin-settings__card`.trim();
@@ -451,6 +613,10 @@
         const top = doc.createElement('div');
         top.className = 'rokbot-plugin-settings__top';
 
+        const lead = doc.createElement('div');
+        lead.className = 'rokbot-plugin-settings__lead';
+        const iconEl = buildPluginIconEl(doc, plugin);
+
         const copyWrap = doc.createElement('div');
         copyWrap.className = 'rokbot-plugin-settings__copy';
 
@@ -467,12 +633,20 @@
         badge.textContent = badgeInfo.label;
 
         titleLine.append(nameEl, badge);
+        if (plugin?.experimental) {
+          const expTag = doc.createElement('span');
+          expTag.className = 'rokbot-plugin-settings__badge';
+          expTag.setAttribute('data-tone', 'warn');
+          expTag.textContent = tr('实验性质', 'Experimental');
+          titleLine.append(expTag);
+        }
 
         const descEl = doc.createElement('div');
         descEl.className = 'rokbot-plugin-settings__desc';
         descEl.textContent = copy.desc;
 
         copyWrap.append(titleLine, descEl);
+        lead.append(iconEl, copyWrap);
 
         if (plugin.id === 'coding-agents' && plugin.status?.engines) {
           const enginesRow = doc.createElement('div');
@@ -543,7 +717,7 @@
         toggleText.textContent = plugin.enabled ? tr('已启用', 'On') : tr('已停用', 'Off');
         toggleWrap.append(toggleInput, toggleText);
 
-        top.append(copyWrap, toggleWrap);
+        top.append(lead, toggleWrap);
         card.appendChild(top);
 
         const actionsRow = doc.createElement('div');

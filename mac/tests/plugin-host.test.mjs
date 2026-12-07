@@ -171,6 +171,11 @@ test('non-exclusive plugins coexist, honor platform/defaultEnabled, and persist 
     id: 'custom-agent',
     name: 'Custom Agent',
     description: 'Factory plugin',
+    icon: 'spark',
+    iconDataUrl: 'data:image/png;base64,iVBORw0KGgo=',
+    category: 'development',
+    version: '1.2.3',
+    experimental: true,
     slot: 'coding-agent',
     priority: 80,
     defaultEnabled: false,
@@ -221,6 +226,12 @@ test('non-exclusive plugins coexist, honor platform/defaultEnabled, and persist 
   assert.deepEqual(host.computer.tools.map(tool => tool.name), ['codex_start']);
   assert.equal(host.computer.tools[0].hints.pluginId, 'codex-legacy');
   assert.equal(host.getPlugin('custom-agent').enabled, false);
+  assert.equal(host.getPlugin('custom-agent').icon, 'spark');
+  assert.equal(host.getPlugin('custom-agent').iconDataUrl, 'data:image/png;base64,iVBORw0KGgo=');
+  assert.equal(host.getPlugin('custom-agent').category, 'development');
+  assert.equal(host.getPlugin('custom-agent').version, '1.2.3');
+  assert.equal(host.getPlugin('custom-agent').experimental, true);
+  assert.equal(host.getPlugin('codex-legacy').icon, 'code');
   assert.equal(host.getPlugin('win-only').available, false);
 
   await assert.rejects(() => host.handlePluginCommand('custom-agent', 'ping', {}), /disabled or inactive/i);

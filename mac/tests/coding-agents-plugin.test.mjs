@@ -712,7 +712,7 @@ test('MCP tools round-trips and 50ms delta batching', async () => {
     const batchedDeltas = [];
     const plugin = createCodingAgentsPlugin({
       profile: profileDir,
-      config: { server: 'https://rok.local', deviceId: 'dev-mcp' },
+      config: { server: 'https://rok.test', deviceId: 'dev-mcp' },
       env: { PATH: `${binDir}:${process.env.PATH}` },
       decideLocalUse: async () => ({ kind: 'allow' }),
       emitEvent: (name, payload) => {
@@ -736,7 +736,7 @@ test('MCP tools round-trips and 50ms delta batching', async () => {
     const sess = JSON.parse(JSON.parse(startOut.outputJson).content[0].text).session;
     assert.ok(sess.workbenchUrl, 'coding_start must return workbenchUrl');
     const wbUrl = new URL(sess.workbenchUrl);
-    assert.equal(wbUrl.origin, 'https://rok.local');
+    assert.equal(wbUrl.origin, 'https://rok.test');
     assert.equal(wbUrl.pathname, '/plugin-ui/coding-agents/');
     assert.equal(wbUrl.searchParams.get('session'), sess.id);
     assert.ok(wbUrl.searchParams.get('machine').includes('dev-mcp'));
@@ -882,7 +882,7 @@ test('Orca git source control, terminal runner, repo discovery, file explorer, a
     assert.ok(!session.workbenchUrl.includes('127.0.0.1'));
     assert.equal(session.repoName, 'sample-repo');
 
-    // Relative workbenchUrl fallback when only loopback server is present (no publicServer)
+    // Safe https://rokbot.local workbenchUrl fallback when only loopback or LAN server is present (no publicServer)
     const loopbackPlugin = createCodingAgentsPlugin({
       profile: path.join(tmp, 'profile-loop'),
       home: tmp,
@@ -892,8 +892,21 @@ test('Orca git source control, terminal runner, repo discovery, file explorer, a
     });
     await loopbackPlugin.init();
     const loopCreated = await loopbackPlugin.handleCommand('sessions.create', { engine: 'codex', cwd: repoDir });
-    assert.ok(loopCreated.session.workbenchUrl.startsWith('/plugin-ui/coding-agents/?'));
+    assert.ok(loopCreated.session.workbenchUrl.startsWith('https://rokbot.local/plugin-ui/coding-agents/?'));
     await loopbackPlugin.close();
+
+    const lanPlugin = createCodingAgentsPlugin({
+      profile: path.join(tmp, 'profile-lan'),
+      home: tmp,
+      machineId: 'mac-lan',
+      config: { deviceId: 'lan', server: 'http://192.168.1.50:8000' },
+      engines: { codex: { executable: process.execPath } },
+    });
+    await lanPlugin.init();
+    const lanCreated = await lanPlugin.handleCommand('sessions.create', { engine: 'codex', cwd: repoDir });
+    assert.ok(lanCreated.session.workbenchUrl.startsWith('https://rokbot.local/plugin-ui/coding-agents/?'));
+    assert.ok(!lanCreated.session.workbenchUrl.includes('192.168.1.50'));
+    await lanPlugin.close();
 
     // Edit file in worktree & inspect staged/unstaged diff + git stage/unstage/commit/log
     await writeFile(path.join(session.cwd, 'notes.txt'), 'line 1\nline 2\n', 'utf8');

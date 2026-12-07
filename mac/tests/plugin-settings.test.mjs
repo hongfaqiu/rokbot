@@ -270,6 +270,8 @@ test('plugin-settings adds standalone Plugins tab & virtual page outside Compute
       {
         id: 'coding-agents',
         name: 'Coding Agents',
+        icon: 'terminal',
+        experimental: true,
         enabled: true,
         available: true,
         status: {
@@ -285,6 +287,7 @@ test('plugin-settings adds standalone Plugins tab & virtual page outside Compute
       {
         id: 'cua-driver',
         name: 'Cua Driver',
+        iconDataUrl: 'data:image/png;base64,iVBORw0KGgo=',
         enabled: true,
         available: false,
         status: { installed: false },
@@ -328,6 +331,13 @@ test('plugin-settings adds standalone Plugins tab & virtual page outside Compute
 
   const section = page.querySelector('[data-rokbot-plugin-settings]');
   assert.ok(section, 'plugin settings section should mount inside Plugins page');
+  assert.ok(section.querySelector('[data-rokbot-plugin-hero="1"]'), 'marketplace hero banner should render');
+  const codingCard = section.querySelector('[data-rokbot-plugin-id="coding-agents"]');
+  const codingIcon = codingCard?.querySelector('.rokbot-plugin-settings__icon');
+  assert.equal(codingIcon?.getAttribute('data-icon-preset'), 'terminal');
+  assert.ok(codingIcon?.querySelector('svg'), 'preset plugin icon renders inline SVG');
+  const cuaImg = section.querySelector('[data-rokbot-plugin-id="cua-driver"]')?.querySelector('.rokbot-plugin-settings__icon-img');
+  assert.equal(cuaImg?.src, 'data:image/png;base64,iVBORw0KGgo=');
   assert.ok(section.textContent.includes('Antigravity: 已检测'));
   assert.ok(section.textContent.includes('Claude Code: 已检测'));
   assert.ok(section.textContent.includes('Codex: 未安装'));

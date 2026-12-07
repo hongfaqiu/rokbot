@@ -23,6 +23,8 @@ export function createNativeComputerPlugin({ createNative = createNativeComputer
     id: 'native-computer',
     name: 'Native Computer',
     description: 'Built-in macOS native computer-use helper.',
+    icon: 'monitor',
+    category: 'automation',
     slot: 'computer-gui',
     priority: 50,
     platforms: ['darwin'],

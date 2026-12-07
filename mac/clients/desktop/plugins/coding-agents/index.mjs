@@ -63,6 +63,9 @@ const PLUGIN_DESCRIPTOR = Object.freeze({
   id: CODING_AGENTS_PLUGIN_ID,
   name: 'Coding Agents',
   description: 'Orchestrate local Antigravity, Claude Code & Codex with Git Worktree and Workbench GUI',
+  icon: 'terminal',
+  category: 'development',
+  experimental: true,
   slot: 'coding-agent',
   priority: 100,
   platforms: Object.freeze(['darwin', 'win32', 'linux']),
@@ -187,9 +190,31 @@ const outcome = value => ({
   outputJson: JSON.stringify({ content: [{ type: 'text', text: JSON.stringify(value) }] }),
 });
 
-function isLoopbackHost(hostname) {
-  const host = String(hostname ?? '').trim().toLowerCase();
-  return host === 'localhost' || host === '127.0.0.1' || host === '[::1]' || host === '::1';
+function isNonPublicHost(hostname) {
+  let host = String(hostname ?? '').trim().toLowerCase();
+  if (!host) return true;
+  if (host.startsWith('[') && host.endsWith(']')) host = host.slice(1, -1);
+  if (
+    host === 'localhost'
+    || host === '::1'
+    || host.endsWith('.local')
+    || host.endsWith('.lan')
+    || host.endsWith('.internal')
+  ) {
+    return true;
+  }
+  const ipv4 = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/.exec(host);
+  if (ipv4) {
+    const a = Number(ipv4[1]);
+    const b = Number(ipv4[2]);
+    if (a === 127 || a === 10 || a === 0) return true;
+    if (a === 192 && b === 168) return true;
+    if (a === 172 && b >= 16 && b <= 31) return true;
+    if (a === 169 && b === 254) return true;
+    if (a === 100 && b >= 64 && b <= 127) return true; // CGNAT / Tailscale
+  }
+  if (/^(fe80|fc[0-9a-f]{2}|fd[0-9a-f]{2}):/i.test(host)) return true;
+  return false;
 }
 
 function validPublicOrigin(rawUrl) {
@@ -197,7 +222,7 @@ function validPublicOrigin(rawUrl) {
   try {
     const parsed = new URL(String(rawUrl).trim());
     if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return '';
-    if (isLoopbackHost(parsed.hostname)) return '';
+    if (isNonPublicHost(parsed.hostname)) return '';
     return parsed.origin;
   } catch {
     return '';
@@ -382,7 +407,7 @@ export function createCodingAgentsPlugin(options = {}) {
     const origin = validPublicOrigin(config.publicServer)
       || validPublicOrigin(config.server ?? config.address ?? '');
     const suffix = `/plugin-ui/${CODING_AGENTS_PLUGIN_ID}/?${params.toString()}`;
-    return origin ? `${origin}${suffix}` : suffix;
+    return `${origin || 'https://rokbot.local'}${suffix}`;
   }
 
   function summary(session) {

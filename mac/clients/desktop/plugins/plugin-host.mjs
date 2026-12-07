@@ -41,6 +41,31 @@ function pickLabel(value, fallback = '') {
   return fallback;
 }
 
+const ICON_PRESET_RE = /^[a-z0-9][a-z0-9_-]{0,31}$/i;
+const ICON_DATA_URL_RE = /^data:image\/(?:png|jpe?g|webp|svg\+xml);base64,[A-Za-z0-9+/=]+$/i;
+
+function sanitizePluginIcon(raw) {
+  if (typeof raw !== 'string') return null;
+  const trimmed = raw.trim();
+  if (!trimmed) return null;
+  if (ICON_PRESET_RE.test(trimmed)) return trimmed.toLowerCase();
+  if (trimmed.length <= 262144 && ICON_DATA_URL_RE.test(trimmed)) return trimmed;
+  if (trimmed.length <= 2048) {
+    try {
+      const u = new URL(trimmed);
+      if (u.protocol === 'https:' && !u.username && !u.password) return u.toString();
+    } catch {}
+  }
+  return null;
+}
+
+function sanitizePluginIconDataUrl(raw) {
+  if (typeof raw !== 'string') return null;
+  const trimmed = raw.trim();
+  if (!trimmed || trimmed.length > 262144) return null;
+  return ICON_DATA_URL_RE.test(trimmed) ? trimmed : null;
+}
+
 function sanitizeAction(action) {
   if (!isPlainObject(action) || typeof action.id !== 'string' || !action.id) return null;
   const label = pickLabel(action.label, action.id) || action.id;
@@ -309,6 +334,16 @@ export function createPluginHost({
         })
       : undefined;
 
+    const icon = sanitizePluginIcon(plugin.icon);
+    const iconDataUrl = sanitizePluginIconDataUrl(plugin.iconDataUrl);
+    const category = typeof plugin.category === 'string' && plugin.category.trim()
+      ? plugin.category.trim().slice(0, 32)
+      : undefined;
+    const version = typeof plugin.version === 'string' && plugin.version.trim()
+      ? plugin.version.trim().slice(0, 32)
+      : undefined;
+    const experimental = typeof plugin.experimental === 'boolean' ? plugin.experimental : undefined;
+
     return {
       id: plugin.id,
       name: pickLabel(plugin.name, plugin.id) || plugin.id,
@@ -317,6 +352,11 @@ export function createPluginHost({
       enabled,
       available,
       status,
+      ...(icon ? { icon } : {}),
+      ...(iconDataUrl ? { iconDataUrl } : {}),
+      ...(category ? { category } : {}),
+      ...(version ? { version } : {}),
+      ...(experimental !== undefined ? { experimental } : {}),
       ...(ui ? { ui } : {}),
       ...(actions.length > 0 ? { actions } : {}),
       ...(plugin.settingsSchema !== undefined && plugin.settingsSchema !== null ? { settingsSchema: cloneJson(plugin.settingsSchema) } : {}),
