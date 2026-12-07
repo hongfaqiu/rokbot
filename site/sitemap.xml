@@ -61,4 +61,22 @@
       <image:title>RokBot Host Admin Console overview and runtime status</image:title>
     </image:image>
   </url>
+  <url>
+    <loc>https://rokbot.cosfoc.com/changelog/</loc>
+    <lastmod>2026-12-07</lastmod>
+    <changefreq>weekly</changefreq>
+    <priority>0.85</priority>
+    <xhtml:link rel="alternate" hreflang="zh-CN" href="https://rokbot.cosfoc.com/changelog/" />
+    <xhtml:link rel="alternate" hreflang="en" href="https://rokbot.cosfoc.com/en/changelog/" />
+    <xhtml:link rel="alternate" hreflang="x-default" href="https://rokbot.cosfoc.com/changelog/" />
+  </url>
+  <url>
+    <loc>https://rokbot.cosfoc.com/en/changelog/</loc>
+    <lastmod>2026-12-07</lastmod>
+    <changefreq>weekly</changefreq>
+    <priority>0.8</priority>
+    <xhtml:link rel="alternate" hreflang="zh-CN" href="https://rokbot.cosfoc.com/changelog/" />
+    <xhtml:link rel="alternate" hreflang="en" href="https://rokbot.cosfoc.com/en/changelog/" />
+    <xhtml:link rel="alternate" hreflang="x-default" href="https://rokbot.cosfoc.com/changelog/" />
+  </url>
 </urlset>

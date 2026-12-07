@@ -4,6 +4,7 @@
 
 - Website (Simplified Chinese / Bilingual): https://rokbot.cosfoc.com/
 - Website (English): https://rokbot.cosfoc.com/en/
+- Changelog (ZH / EN): https://rokbot.cosfoc.com/changelog/ · https://rokbot.cosfoc.com/en/changelog/
 - Complete AI Technical Reference: https://rokbot.cosfoc.com/llms-full.txt
 - Source Repository: https://github.com/hongfaqiu/rokbot
 - CLI Package (npm): https://www.npmjs.com/package/rokbot

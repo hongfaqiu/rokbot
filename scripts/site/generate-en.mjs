@@ -15,12 +15,17 @@ import { fileURLToPath } from 'node:url';
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '../..');
 const srcPath = resolve(root, 'site/index.html');
 const outPath = resolve(root, 'site/en/index.html');
+const srcChangelogPath = resolve(root, 'site/changelog/index.html');
+const outChangelogPath = resolve(root, 'site/en/changelog/index.html');
 
 const SITE_URL = 'https://rokbot.cosfoc.com';
 
 const EN_TITLE = 'RokBot · Self-Hosted AI Bot Team, Linux Cloud Desktop & 6 Native Clients';
 const EN_DESC = 'RokBot is a self-hosted private AI Bot team on your own server: Docker Host and Linux execution desktop (box) with live VNC takeover, bring-your-own OpenAI / Anthropic-compatible models with 7 per-scenario routes and up to 8 fallbacks, streaming sentence-chunked voice calls, task progress capsule and proactive check-ins, multi-user isolation, built-in Tailcat networking, zero telemetry, and native clients for macOS, Windows, Linux, Android, iOS, and Web.';
 const EN_KEYWORDS = 'RokBot, self-hosted AI assistant, private AI Bot, Bot Host, Docker cloud desktop, noVNC, OpenAI, Anthropic, per-scenario model routing, Tailcat, Android, iOS, macOS, Windows, Linux';
+const EN_CHANGELOG_TITLE = 'Changelog · RokBot';
+const EN_CHANGELOG_DESC = 'Chronological changelog and interactive highlights for RokBot Host and all 6 clients, covering v2026.12.07 (1.7.5, experimental plugin host, CUA Driver & in-chat coding drawer), v2026.12.06, v2026.12.05, v2026.12.03, v2026.12.01, and v2026.11.27.';
+const EN_CHANGELOG_KEYWORDS = 'RokBot Changelog, RokBot Release Notes, 1.7.5, 1.27.0-rokbot.12, Experimental Plugins, CUA Driver, Orca Workbench';
 
 const ALT_MAP = new Map([
   ['RokBot 桌面客户端与 Bot 实时 VNC 云电脑画面', 'RokBot Desktop client with Bot live VNC cloud desktop view'],
@@ -140,6 +145,7 @@ const ATTR_MAP = new Map([
   ['aria-label="编码抽屉子页"', 'aria-label="Coding drawer tabs"'],
   ['aria-label="切换引擎"', 'aria-label="Switch engine"'],
   ['aria-label="添加行级批注"', 'aria-label="Add inline review comment"'],
+  ['aria-label="版本时间线跳转 Release timeline"', 'aria-label="Release timeline"'],
 ]);
 
 function buildEnglishJsonLd() {
@@ -411,6 +417,58 @@ function stripLangZhSpans(html) {
   return out;
 }
 
+function applyCommonEnglishTransforms(html) {
+  // Localize static anchor hrefs carrying data-href-en
+  html = html.replace(
+    /(<a\b[^>]*?)\shref="([^"]*)"([^>]*?\sdata-href-en="([^"]*)"[^>]*>)/g,
+    '$1 href="$4"$3',
+  );
+
+  // Footer language switch link points back to Chinese route
+  html = html.replace(
+    '<a href="/en/" data-lang-link="en">English</a>',
+    '<a href="/" data-lang-link="zh">简体中文</a>',
+  );
+  html = html.replace(
+    '<a href="/en/changelog/" data-lang-link="en">English</a>',
+    '<a href="/changelog/" data-lang-link="zh">简体中文</a>',
+  );
+
+  // Localize image alt attributes and interactive widget aria/placeholder/title attributes
+  for (const [zhAlt, enAlt] of ALT_MAP.entries()) {
+    html = html.replaceAll(`alt="${zhAlt}"`, `alt="${enAlt}"`);
+  }
+  for (const [zhAttr, enAttr] of ATTR_MAP.entries()) {
+    html = html.replaceAll(zhAttr, enAttr);
+  }
+
+  // Initial UI strings controlled by demos.js (before hydration)
+  html = html.replace(
+    '<span id="demoToggleTxt">暂停演示</span>',
+    '<span id="demoToggleTxt">Pause demo</span>',
+  );
+  html = html.replace(
+    '<span class="vnc-status-badge" id="vncModeBadge"><i></i><span>Bot 自主操作中</span></span>',
+    '<span class="vnc-status-badge" id="vncModeBadge"><i></i><span>Bot operating autonomously</span></span>',
+  );
+  html = html.replace(
+    '<button class="sim-btn is-amber" id="vncTakeBtn" type="button">接管操作</button>',
+    '<button class="sim-btn is-amber" id="vncTakeBtn" type="button">Take over</button>',
+  );
+  html = html.replace(
+    '<strong id="androidPreviewName">代码审查</strong>',
+    '<strong id="androidPreviewName">Code Review</strong>',
+  );
+  html = html.replace(
+    '<span class="sim-group-tag g-pending" id="androidPreviewGroup">待处理</span>',
+    '<span class="sim-group-tag g-pending" id="androidPreviewGroup">Needs attention</span>',
+  );
+  html = html.replaceAll('<span class="chain-status">就绪</span>', '<span class="chain-status">Ready</span>');
+  html = html.replaceAll('<span class="cron-pill">等待</span>', '<span class="cron-pill">Pending</span>');
+
+  return html;
+}
+
 export function transformToEnglish(srcHtml) {
   let html = stripLangZhSpans(srcHtml);
 
@@ -478,79 +536,106 @@ export function transformToEnglish(srcHtml) {
     `<script type="application/ld+json">${ldJson}</script>`,
   );
 
-  // 4. Localize static anchor hrefs carrying data-href-en
-  html = html.replace(
-    /(<a\b[^>]*?)\shref="([^"]*)"([^>]*?\sdata-href-en="([^"]*)"[^>]*>)/g,
-    '$1 href="$4"$3',
-  );
-
-  // 5. Footer language switch link points back to Chinese root
-  html = html.replace(
-    '<a href="/en/" data-lang-link="en">English</a>',
-    '<a href="/" data-lang-link="zh">简体中文</a>',
-  );
-
-  // 6. Localize image alt attributes and interactive widget aria/placeholder/title attributes
-  for (const [zhAlt, enAlt] of ALT_MAP.entries()) {
-    html = html.replaceAll(`alt="${zhAlt}"`, `alt="${enAlt}"`);
-  }
-  for (const [zhAttr, enAttr] of ATTR_MAP.entries()) {
-    html = html.replaceAll(zhAttr, enAttr);
-  }
-
-  // 7. Initial UI strings controlled by demos.js (before hydration)
-  html = html.replace(
-    '<span id="demoToggleTxt">暂停演示</span>',
-    '<span id="demoToggleTxt">Pause demo</span>',
-  );
-  html = html.replace(
-    '<span class="vnc-status-badge" id="vncModeBadge"><i></i><span>Bot 自主操作中</span></span>',
-    '<span class="vnc-status-badge" id="vncModeBadge"><i></i><span>Bot operating autonomously</span></span>',
-  );
-  html = html.replace(
-    '<button class="sim-btn is-amber" id="vncTakeBtn" type="button">接管操作</button>',
-    '<button class="sim-btn is-amber" id="vncTakeBtn" type="button">Take over</button>',
-  );
-  html = html.replace(
-    '<strong id="androidPreviewName">代码审查</strong>',
-    '<strong id="androidPreviewName">Code Review</strong>',
-  );
-  html = html.replace(
-    '<span class="sim-group-tag g-pending" id="androidPreviewGroup">待处理</span>',
-    '<span class="sim-group-tag g-pending" id="androidPreviewGroup">Needs attention</span>',
-  );
-  html = html.replaceAll('<span class="chain-status">就绪</span>', '<span class="chain-status">Ready</span>');
-  html = html.replaceAll('<span class="cron-pill">等待</span>', '<span class="cron-pill">Pending</span>');
-
-  return html;
+  return applyCommonEnglishTransforms(html);
 }
 
-async function main() {
-  const checkMode = process.argv.includes('--check');
-  const srcHtml = await readFile(srcPath, 'utf8');
-  const generated = transformToEnglish(srcHtml);
+export function transformChangelogToEnglish(srcHtml) {
+  let html = stripLangZhSpans(srcHtml);
 
+  html = html.replace(
+    '<html lang="zh-CN" data-lang="zh" data-page="changelog">',
+    '<html lang="en" data-lang="en" data-page="en-changelog">',
+  );
+  html = html.replace(/<title>[\s\S]*?<\/title>/, `<title>${EN_CHANGELOG_TITLE}</title>`);
+  html = html.replace(
+    /<meta name="description" content="[^"]*">/,
+    `<meta name="description" content="${EN_CHANGELOG_DESC}">`,
+  );
+  html = html.replace(
+    /<meta name="keywords" content="[^"]*">/,
+    `<meta name="keywords" content="${EN_CHANGELOG_KEYWORDS}">`,
+  );
+  html = html.replace(
+    /<link rel="canonical" href="[^"]*">/,
+    `<link rel="canonical" href="${SITE_URL}/en/changelog/">`,
+  );
+  html = html.replace(
+    /<meta property="og:title" content="[^"]*">/,
+    `<meta property="og:title" content="${EN_CHANGELOG_TITLE}">`,
+  );
+  html = html.replace(
+    /<meta property="og:description" content="[^"]*">/,
+    `<meta property="og:description" content="${EN_CHANGELOG_DESC}">`,
+  );
+  html = html.replace(
+    /<meta property="og:url" content="[^"]*">/,
+    `<meta property="og:url" content="${SITE_URL}/en/changelog/">`,
+  );
+  html = html.replace(
+    /<meta property="og:locale" content="zh_CN">/,
+    `<meta property="og:locale" content="en_US">`,
+  );
+  html = html.replace(
+    /<meta property="og:locale:alternate" content="en_US">/,
+    `<meta property="og:locale:alternate" content="zh_CN">`,
+  );
+  html = html.replace(
+    /<meta name="twitter:title" content="[^"]*">/,
+    `<meta name="twitter:title" content="${EN_CHANGELOG_TITLE}">`,
+  );
+  html = html.replace(
+    /<meta name="twitter:description" content="[^"]*">/,
+    `<meta name="twitter:description" content="${EN_CHANGELOG_DESC}">`,
+  );
+
+  const changelogLd = JSON.stringify({
+    '@context': 'https://schema.org',
+    '@type': 'CollectionPage',
+    url: `${SITE_URL}/en/changelog/`,
+    name: EN_CHANGELOG_TITLE,
+    description: EN_CHANGELOG_DESC,
+    inLanguage: 'en',
+    datePublished: '2026-11-27',
+    dateModified: '2026-12-07',
+    isPartOf: { '@id': `${SITE_URL}/#website` },
+  }, null, 2);
+  html = html.replace(
+    /<script type="application\/ld\+json">[\s\S]*?<\/script>/,
+    `<script type="application/ld+json">${changelogLd}</script>`,
+  );
+
+  return applyCommonEnglishTransforms(html);
+}
+
+async function syncTarget(inFile, outFile, transformFn, checkMode, label) {
+  const srcHtml = await readFile(inFile, 'utf8');
+  const generated = transformFn(srcHtml);
   if (checkMode) {
     let existing = '';
     try {
-      existing = await readFile(outPath, 'utf8');
+      existing = await readFile(outFile, 'utf8');
     } catch {
-      console.error('site/en/index.html does not exist. Run: node scripts/site/generate-en.mjs');
+      console.error(`${label} does not exist. Run: node scripts/site/generate-en.mjs`);
       process.exitCode = 1;
       return;
     }
     if (existing !== generated) {
-      console.error('site/en/index.html is out of sync with site/index.html. Run: node scripts/site/generate-en.mjs');
+      console.error(`${label} is out of sync. Run: node scripts/site/generate-en.mjs`);
       process.exitCode = 1;
       return;
     }
-    console.log('site/en/index.html is up to date.');
+    console.log(`${label} is up to date.`);
     return;
   }
+  await mkdir(dirname(outFile), { recursive: true });
+  await writeFile(outFile, generated, 'utf8');
+  console.log(`Generated ${label}`);
+}
 
-  await mkdir(dirname(outPath), { recursive: true });
-  await writeFile(outPath, generated, 'utf8');
-  console.log('Generated site/en/index.html');
+async function main() {
+  const checkMode = process.argv.includes('--check');
+  await syncTarget(srcPath, outPath, transformToEnglish, checkMode, 'site/en/index.html');
+  await syncTarget(srcChangelogPath, outChangelogPath, transformChangelogToEnglish, checkMode, 'site/en/changelog/index.html');
 }
 
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
