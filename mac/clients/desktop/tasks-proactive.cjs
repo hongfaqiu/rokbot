@@ -304,7 +304,7 @@
   function isOwnNode(node) {
     if (!node || typeof node.closest !== 'function') return false;
     return Boolean(node.closest(
-      `.${CAPSULE_CLASS}, .${POPOVER_CLASS}, .${ROW_BADGE_CLASS}, .rokbot-proactive-select-menu, [${NAV_ATTR}], [${PANE_ATTR}="proactive-interaction"], [${PAGE_ATTR}], [data-rokbot-suggestions-page], [data-rokbot-suggestions-nav], [data-rokbot-about-page], [data-rokbot-about-nav], [data-rokbot-about-settings], .rokbot-settings-nav-host`,
+      `.${CAPSULE_CLASS}, .${POPOVER_CLASS}, .${ROW_BADGE_CLASS}, .rokbot-proactive-select-menu, [${NAV_ATTR}], [${PANE_ATTR}="proactive-interaction"], [${PAGE_ATTR}], [data-rokbot-suggestions-page], [data-rokbot-suggestions-nav], [data-rokbot-about-page], [data-rokbot-about-nav], [data-rokbot-about-settings], [data-rokbot-plugins-page], [data-rokbot-plugins-nav], [data-rokbot-plugin-settings], [data-rokbot-coding-entry], [data-rokbot-coding-card], .rokbot-settings-nav-host`,
     ));
   }
 
@@ -1834,7 +1834,8 @@
       return el === settingsPage
         || el?.classList?.contains('rokbot-proactive-page')
         || el?.classList?.contains('rokbot-sug-page')
-        || el?.classList?.contains('rokbot-about-page');
+        || el?.classList?.contains('rokbot-about-page')
+        || el?.classList?.contains('rokbot-plugins-page');
     }
 
     function findPanelHeader(panel) {
