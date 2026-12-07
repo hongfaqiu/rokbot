@@ -48,7 +48,12 @@ import {
   installModelChangeConfirmation, userTypedTextForRun,
 } from './model-change.mjs';
 import { installAutoCompaction } from './auto-compaction.mjs';
-import { createTaskProgressHub, isStopTaskPrompt } from './task-progress.mjs';
+import {
+  createTaskProgressHub,
+  humanizeActivityLabel,
+  isBookkeepingActivity,
+  isStopTaskPrompt,
+} from './task-progress.mjs';
 import { publishAutomationsForSession } from './local-state-tools.mjs';
 import { createProactiveEngine } from './proactive-engine.mjs';
 import { isSummarizingAgent } from './host-summarize.mjs';
@@ -1141,14 +1146,37 @@ export function createRunnerForSession(library, tm, session, { extensions, emitG
         return;
       }
       if (typeof update.toolName === 'string' || typeof update.name === 'string') {
-        tm.rokbotTaskProgress?.noteActivity?.(agentId, {
-          kind: 'tool',
-          label: `执行工具: ${update.toolName || update.name}`,
-          status: update.status,
-        });
+        const toolName = String(update.toolName || update.name || '').trim();
+        if (!isBookkeepingActivity(toolName)) {
+          const rawDetail = update.command
+            || update.args?.command
+            || update.input?.command
+            || update.path
+            || update.args?.path
+            || update.input?.path
+            || update.query
+            || update.args?.query
+            || update.label
+            || update.title
+            || update.description
+            || '';
+          const detailText = typeof rawDetail === 'string' ? rawDetail.replace(/\s+/g, ' ').trim() : '';
+          const rawLine = detailText ? `${toolName}: ${detailText}` : toolName;
+          const label = humanizeActivityLabel(rawLine);
+          if (label) {
+            tm.rokbotTaskProgress?.noteActivity?.(agentId, {
+              kind: 'tool',
+              label,
+              status: update.status,
+            });
+          }
+        }
       } else if (update.type === 'status' || update.type === 'progress' || update.type === 'activity') {
-        const text = update.label || update.message || update.text || update.status;
-        if (text) tm.rokbotTaskProgress?.noteActivity?.(agentId, { kind: 'tool', label: String(text) });
+        const text = String(update.label || update.message || update.text || update.status || '').trim();
+        if (text && !isBookkeepingActivity(text)) {
+          const label = humanizeActivityLabel(text);
+          if (label) tm.rokbotTaskProgress?.noteActivity?.(agentId, { kind: 'tool', label });
+        }
       }
       emitGatewayEvent?.({ type: 'transcript', agentId, update });
     },

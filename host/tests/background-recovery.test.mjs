@@ -670,3 +670,44 @@ test('a task resumed during its completion wake keeps its new marker', async (t)
   const saved = parsePendingWakeFile(readFileSync(r.store.filePath, 'utf8'));
   assert.equal(saved[0].status, 'running', 'a restart would report it as interrupted, not replay the old result');
 });
+
+test('getLiveWork, subscribe, and abortWorker expose real-time running work and abort cleanly', async (t) => {
+  const { r, c } = recovery(t, { config: { tickMs: 60_000 } });
+  const runner = r.attachRunner(fakeRunner(DREAM), DREAM);
+  const abortedSubagents = [];
+  const abortedShells = [];
+  runner.abortSubagent = (id) => { abortedSubagents.push(id); };
+  runner.abortBackgroundShell = (id) => { abortedShells.push(id); };
+  const changed = [];
+  const unsub = r.subscribe((agentId) => changed.push(agentId));
+  t.after(unsub);
+
+  r.start();
+  await settle();
+  await runner.subagents.dispatchBackgroundSubagent({ subagentAgentId: 'sub-live-1', subagentType: 'executor', prompt: 'Deploy site' });
+  runner.watchBackgroundShell('sh-live-1', { title: 'scp bundle.tar.gz sv:/tmp' });
+
+  const live = r.getLiveWork(DREAM);
+  assert.equal(live.length, 2);
+  assert.ok(live.some((w) => w.kind === 'subagent' && w.workId === 'sub-live-1'));
+  assert.ok(live.some((w) => w.kind === 'shell' && w.workId === 'sh-live-1'));
+  assert.ok(changed.includes(DREAM));
+
+  runner.progress('sub-live-1', '[running] Shell: docker compose up -d');
+  c.advance(60_000);
+  await c.runDue();
+  const updatedSub = r.getLiveWork(DREAM).find((w) => w.workId === 'sub-live-1');
+  assert.equal(updatedSub.lastActivity, '[running] Shell: docker compose up -d');
+
+  const resSub = r.abortWorker(DREAM, 'sub-live-1');
+  assert.equal(resSub.ok, true);
+  assert.equal(resSub.abortedLive, true);
+  assert.deepEqual(abortedSubagents, ['sub-live-1']);
+
+  const resShell = r.abortWorker(DREAM, 'sh-live-1');
+  assert.equal(resShell.ok, true);
+  assert.equal(resShell.abortedLive, true);
+  assert.deepEqual(abortedShells, ['sh-live-1']);
+  assert.equal(r.getLiveWork(DREAM).length, 0);
+  assert.equal(r.abortWorker(DREAM, 'missing').ok, false);
+});
