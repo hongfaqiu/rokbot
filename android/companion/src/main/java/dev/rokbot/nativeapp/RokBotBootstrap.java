@@ -1316,7 +1316,9 @@ public class RokBotBootstrap {
                                     if (rowHit != null) {
                                         mLongPressDownX = ev.getRawX();
                                         mLongPressDownY = ev.getRawY();
-                                        long delayMs = Math.max(460L, ViewConfiguration.getLongPressTimeout());
+                                        // Fire before React Native's ~500ms row context-menu timeout so
+                                        // ACTION_CANCEL suppresses the upstream Hide/Pin popover cleanly.
+                                        long delayMs = Math.min(400L, Math.max(360L, ViewConfiguration.getLongPressTimeout()));
                                         final MotionEvent downSnapshot = MotionEvent.obtain(ev);
                                         mLongPressRunnable = () -> {
                                             mLongPressRunnable = null;

@@ -60,7 +60,9 @@ public class JSONObject {
     public JSONObject put(String k, long v) { map.put(k, Long.valueOf(v)); return this; }
     public JSONObject put(String k, boolean v) { map.put(k, Boolean.valueOf(v)); return this; }
     public Object opt(String k) { return map.get(k); }
-    public String optString(String k, String d) { Object v = map.get(k); return v == null || v == NULL ? d : String.valueOf(v); }
+    public boolean isNull(String k) { Object v = map.get(k); return v == null || v == NULL; }
+    // Mirror real Android org.json.JSONObject.optString semantics (JSONObject.NULL -> "null")
+    public String optString(String k, String d) { Object v = map.get(k); if (v == null) return d; return v == NULL ? "null" : String.valueOf(v); }
     public boolean optBoolean(String k, boolean d) { Object v = map.get(k); return v instanceof Boolean ? (Boolean) v : d; }
     public JSONArray optJSONArray(String k) { Object v = map.get(k); return v instanceof JSONArray ? (JSONArray) v : null; }
 }
@@ -116,11 +118,14 @@ public class VerifyConvDelete {
         arr.put(new JSONObject().put("id", "bot-newer").put("name", "Planner").put("lastMessagePreview", "Sprint roadmap").put("lastMessageAt", 3000L));
         arr.put(new JSONObject().put("id", "grp-1").put("name", "Design Squad").put("isGroup", true).put("lastMessagePreview", "Mockups ready").put("lastMessageAt", 2000L));
         arr.put(new JSONObject().put("id", "bot-long").put("name", "Very Long Assistant Name Here").put("lastMessagePreview", "Summary done").put("lastMessageAt", 1500L));
+        arr.put(new JSONObject().put("id", "bot-null").put("name", "Null Preview Bot").put("lastMessagePreview", JSONObject.NULL).put("description", JSONObject.NULL).put("title", JSONObject.NULL).put("lastMessageAt", 500L));
 
         List<ConversationDeleteHelper.AgentEntry> parsed = ConversationDeleteHelper.parseAgents(arr);
-        check(parsed.size() == 4, "Hidden agent must be filtered out, got " + parsed.size());
+        check(parsed.size() == 5, "Hidden agent must be filtered out, got " + parsed.size());
         check("bot-newer".equals(parsed.get(0).id), "Must sort newest-first");
         check("grp-1".equals(parsed.get(1).id) && parsed.get(1).isGroup, "Group flag must be preserved");
+        check("bot-null".equals(parsed.get(4).id) && "".equals(parsed.get(4).preview),
+                "JSONObject.NULL preview fields must yield empty string, got: " + parsed.get(4).preview);
 
         ConversationDeleteHelper.AgentEntry byHint = ConversationDeleteHelper.matchRowAgent(parsed, "Wrong Name", "", "agent-row-bot-older");
         check(byHint != null && "bot-older".equals(byHint.id), "testIdHint exact ID match must win");
@@ -136,6 +141,11 @@ public class VerifyConvDelete {
 
         ConversationDeleteHelper.AgentEntry ellip = ConversationDeleteHelper.matchRowAgent(parsed, "Very Long Assistant\\u2026", "", "");
         check(ellip != null && "bot-long".equals(ellip.id), "Ellipsized prefix match must work");
+
+        check(ConversationDeleteHelper.isCandidateRowGeometry(118f, 411f, 80f), "Realistic Bots List row geometry must match");
+        check(!ConversationDeleteHelper.isCandidateRowGeometry(40f, 411f, 80f), "Header region must be rejected");
+        check(!ConversationDeleteHelper.isCandidateRowGeometry(120f, 120f, 80f), "Narrow chip/button must be rejected");
+        check(!ConversationDeleteHelper.isCandidateRowGeometry(120f, 411f, 220f), "Oversized card must be rejected");
 
         System.out.println("CONV_DELETE_JVM_OK");
     }
@@ -159,10 +169,14 @@ public class VerifyConvDelete {
 
 test('Android RokBotBootstrap and ConversationDeleteSheet wire long-press delete + multi-select', () => {
   const boot = fs.readFileSync(path.join(SRC, 'RokBotBootstrap.java'), 'utf8');
+  const helper = fs.readFileSync(path.join(SRC, 'ConversationDeleteHelper.java'), 'utf8');
   const sheet = fs.readFileSync(path.join(SRC, 'ConversationDeleteSheet.java'), 'utf8');
   assert.match(boot, /ConversationDeleteHelper\.findBotsListRowAtPoint/);
   assert.match(boot, /ConversationDeleteSheet\.showRowActions/);
   assert.match(sheet, /HostApiClient\.deleteAgents/);
   assert.match(sheet, /showMultiSelect/);
   assert.match(boot, /isInBotProfileScreen/);
+  // Must traverse deep RN Fabric trees (> 24 levels, > 320 nodes) rather than capping shallowly.
+  assert.doesNotMatch(helper, /depth > 18 \|\| visited\[0\] >= 320/);
+  assert.doesNotMatch(helper, /depth > 24/);
 });

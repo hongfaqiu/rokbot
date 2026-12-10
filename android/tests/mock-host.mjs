@@ -2824,6 +2824,10 @@ export class MockHostServer {
         this.transcripts.delete(id);
         this._broadcastEvent('agent-deleted', { id });
       }
+      this._broadcastEvent('agents', {
+        agents: this.agents.map(a => this._serializeAgent(a, false)),
+        activeAgentId: this.agents[0]?.id || '',
+      });
       return this._json(res, 200, { ok: true, deletedIds: Array.from(ids) });
     }
 

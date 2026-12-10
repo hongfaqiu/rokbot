@@ -60,16 +60,16 @@ final class ConversationDeleteHelper {
         for (int i = 0; i < arr.length(); i++) {
             JSONObject obj = arr.optJSONObject(i);
             if (obj == null) continue;
-            String id = obj.optString("id", "").trim();
+            String id = UiChrome.jsonStr(obj, "id").trim();
             if (id.isEmpty()) continue;
             boolean hidden = obj.optBoolean("isHiddenFromSidebar", false);
             if (hidden) continue;
-            String name = obj.optString("name", "").trim();
-            if (name.isEmpty()) name = obj.optString("title", "").trim();
+            String name = UiChrome.jsonStr(obj, "name").trim();
+            if (name.isEmpty()) name = UiChrome.jsonStr(obj, "title").trim();
             if (name.isEmpty()) name = id;
-            String preview = obj.optString("lastMessagePreview", "").trim();
-            if (preview.isEmpty()) preview = obj.optString("description", "").trim();
-            if (preview.isEmpty()) preview = obj.optString("title", "").trim();
+            String preview = UiChrome.jsonStr(obj, "lastMessagePreview").trim();
+            if (preview.isEmpty()) preview = UiChrome.jsonStr(obj, "description").trim();
+            if (preview.isEmpty()) preview = UiChrome.jsonStr(obj, "title").trim();
             JSONArray members = obj.optJSONArray("memberIds");
             boolean isGroup = obj.optBoolean("isGroup", false) || (members != null && members.length() > 0);
             long ts = Math.max(
@@ -187,18 +187,60 @@ final class ConversationDeleteHelper {
         return s.replaceAll("\\s+", " ").trim();
     }
 
+    private static final int MAX_SCREEN_SCAN_DEPTH = 64;
+    private static final int MAX_SCREEN_SCAN_NODES = 4096;
+    private static final int MAX_ROW_SEARCH_DEPTH = 64;
+    private static final int MAX_TEXT_DEPTH = 14;
+    private static final int MAX_TEXT_NODES = 96;
+    private static final float MIN_VISIBLE_ALPHA = 0.05f;
+
     static boolean isBotsListScreen(Activity activity, View decor) {
         if (activity == null || decor == null) return false;
         if (RokBotBootstrap.findSingleChatComposerInput(activity, decor) != null) return false;
         float density = RokBotBootstrap.resolveDensity(decor);
+        View root = findTopScreenRoot(decor);
         boolean[] flags = new boolean[2]; // [0]=hasHeaderNewBtn, [1]=hasSettingsOrProfileMarker
-        scanScreenFlags(decor, density, 0, new int[1], flags);
+        int[] markerCount = new int[1];
+        scanScreenFlags(root != null ? root : decor, density, 0, new int[1], markerCount, flags);
         return flags[0] && !flags[1];
     }
 
-    private static void scanScreenFlags(View v, float density, int depth, int[] visited, boolean[] flags) {
-        if (v == null || depth > 18 || visited[0] >= 320 || flags[1]) return;
-        if (v.getVisibility() != View.VISIBLE) return;
+    private static View findTopScreenRoot(View v) {
+        return findTopScreenRootRecursive(v, 0, false);
+    }
+
+    private static View findTopScreenRootRecursive(View v, int depth, boolean insideScreen) {
+        if (v == null || depth > 28 || !isViewActuallyVisible(v)) return null;
+        if (v instanceof ViewGroup) {
+            ViewGroup vg = (ViewGroup) v;
+            String cls = v.getClass().getName();
+            boolean isScreen = cls.startsWith("com.swmansion.rnscreens.");
+            if (isScreen && vg.getChildCount() > 0) {
+                for (int i = vg.getChildCount() - 1; i >= 0; i--) {
+                    View child = vg.getChildAt(i);
+                    if (isViewActuallyVisible(child) && child.getWidth() > 0 && child.getHeight() > 0) {
+                        View deeper = findTopScreenRootRecursive(child, depth + 1, true);
+                        return deeper != null ? deeper : child;
+                    }
+                }
+            }
+            if (!insideScreen || depth < 22) {
+                for (int i = vg.getChildCount() - 1; i >= 0; i--) {
+                    View found = findTopScreenRootRecursive(vg.getChildAt(i), depth + 1, insideScreen);
+                    if (found != null) return found;
+                }
+            }
+        }
+        return null;
+    }
+
+    private static boolean isViewActuallyVisible(View v) {
+        return v != null && v.getVisibility() == View.VISIBLE && v.getAlpha() > MIN_VISIBLE_ALPHA;
+    }
+
+    private static void scanScreenFlags(View v, float density, int depth, int[] visited, int[] markerCount, boolean[] flags) {
+        if (v == null || depth > MAX_SCREEN_SCAN_DEPTH || visited[0] >= MAX_SCREEN_SCAN_NODES || flags[1]) return;
+        if (!isViewActuallyVisible(v)) return;
         visited[0]++;
         String txt = RokBotBootstrap.extractViewText(v);
         if (txt != null && !txt.isEmpty()) {
@@ -210,8 +252,11 @@ final class ConversationDeleteHelper {
                     || "模型配置".equals(trimmed) || "model settings".equals(low)
                     || "定时任务".equals(trimmed) || "routines".equals(low)
                     || "上下文窗口".equals(trimmed) || "context window".equals(low)) {
-                flags[1] = true;
-                return;
+                markerCount[0]++;
+                if (markerCount[0] >= 2) {
+                    flags[1] = true;
+                    return;
+                }
             }
             if (!flags[0] && RokBotBootstrap.matchesNewChatButtonLabel(trimmed)) {
                 Rect r = RokBotBootstrap.getScreenRect(v);
@@ -222,10 +267,10 @@ final class ConversationDeleteHelper {
                 }
             }
         }
-        if (v instanceof ViewGroup && depth < 18) {
+        if (v instanceof ViewGroup && depth < MAX_SCREEN_SCAN_DEPTH) {
             ViewGroup vg = (ViewGroup) v;
             for (int i = 0; i < vg.getChildCount(); i++) {
-                scanScreenFlags(vg.getChildAt(i), density, depth + 1, visited, flags);
+                scanScreenFlags(vg.getChildAt(i), density, depth + 1, visited, markerCount, flags);
                 if (flags[1]) return;
             }
         }
@@ -235,9 +280,9 @@ final class ConversationDeleteHelper {
         if (activity == null || decor == null) return null;
         if (!isBotsListScreen(activity, decor)) return null;
         float density = RokBotBootstrap.resolveDensity(decor);
-        View hitRow = findRowRecursive(activity, decor, rawX, rawY, density, false, 0);
+        RowSearchResult search = findRowRecursive(decor, rawX, rawY, density, false, 0);
+        View hitRow = search != null ? search.row : null;
         if (hitRow == null) return null;
-        if (RokBotBootstrap.isInBotProfileScreen(activity, hitRow)) return null;
         Rect rowRect = RokBotBootstrap.getScreenRect(hitRow);
         if (rowRect == null) return null;
 
@@ -248,7 +293,7 @@ final class ConversationDeleteHelper {
         Collections.sort(textNodes, Comparator.<TextNode>comparingInt(n -> n.rect.top).thenComparingInt(n -> n.rect.left));
         String title = "";
         String preview = "";
-        int titleLimitX = rowRect.left + Math.round(rowRect.width() * 0.76f);
+        int titleLimitX = rowRect.left + Math.round(rowRect.width() * 0.68f);
         TextNode titleNode = null;
         for (TextNode node : textNodes) {
             if (node.rect.left <= titleLimitX && !looksLikeShortTimeOrCount(node.text)) {
@@ -263,7 +308,8 @@ final class ConversationDeleteHelper {
         }
         for (TextNode node : textNodes) {
             if (node == titleNode) continue;
-            if (node.rect.top >= titleNode.rect.top && !node.text.equals(title)
+            boolean inRightDateColumn = node.rect.left > titleLimitX && node.rect.top < titleNode.rect.bottom;
+            if (node.rect.top >= titleNode.rect.top && !inRightDateColumn && !node.text.equals(title)
                     && !looksLikeShortTimeOrCount(node.text)) {
                 preview = node.text;
                 break;
@@ -274,33 +320,52 @@ final class ConversationDeleteHelper {
         return new BotsListRowHit(title, preview, testId, rowRect);
     }
 
-    private static View findRowRecursive(Context ctx, View v, float rawX, float rawY, float density,
-                                         boolean insideScroll, int depth) {
-        if (v == null || depth > 24 || v.getVisibility() != View.VISIBLE || !v.isShown()) return null;
+    private static final class RowSearchResult {
+        final View row;
+        final boolean occluded;
+
+        RowSearchResult(View row, boolean occluded) {
+            this.row = row;
+            this.occluded = occluded;
+        }
+    }
+
+    static boolean isCandidateRowGeometry(float dpTop, float dpW, float dpH) {
+        return dpTop >= 68f && dpW >= 180f && dpH >= 48f && dpH <= 180f;
+    }
+
+    private static RowSearchResult findRowRecursive(View v, float rawX, float rawY, float density,
+                                                    boolean insideScroll, int depth) {
+        if (v == null || depth > MAX_ROW_SEARCH_DEPTH || !isViewActuallyVisible(v) || !v.isShown()) return null;
         Rect r = RokBotBootstrap.getScreenRect(v);
         if (r == null || !r.contains((int) rawX, (int) rawY)) return null;
 
         boolean nowInsideScroll = insideScroll || isVerticalScrollable(v);
-        if (v instanceof ViewGroup && depth < 24) {
+        if (v instanceof ViewGroup && depth < MAX_ROW_SEARCH_DEPTH) {
             ViewGroup vg = (ViewGroup) v;
             for (int i = vg.getChildCount() - 1; i >= 0; i--) {
                 View child = vg.getChildAt(i);
-                View found = findRowRecursive(ctx, child, rawX, rawY, density, nowInsideScroll, depth + 1);
-                if (found != null) return found;
+                RowSearchResult res = findRowRecursive(child, rawX, rawY, density, nowInsideScroll, depth + 1);
+                if (res != null) return res;
             }
         }
 
-        if (nowInsideScroll && (v.isClickable() || v.hasOnClickListeners())) {
+        boolean clickable = v.isClickable() || v.hasOnClickListeners();
+        if (nowInsideScroll && clickable) {
             float dpW = r.width() / density;
             float dpH = r.height() / density;
             float dpTop = r.top / density;
-            if (dpTop >= 68f && dpW >= 80f && dpH >= 48f && dpH <= 180f) {
+            if (isCandidateRowGeometry(dpTop, dpW, dpH)) {
                 List<TextNode> texts = new ArrayList<>();
                 collectVisibleTexts(v, texts, 0, new int[1]);
                 if (!texts.isEmpty()) {
-                    return v;
+                    return new RowSearchResult(v, false);
                 }
             }
+        }
+        // Any interactive surface outside a vertical list (header/search buttons, modal backdrop) owns the touch.
+        if (!nowInsideScroll && clickable && !isVerticalScrollable(v)) {
+            return new RowSearchResult(null, true);
         }
         return null;
     }
@@ -324,7 +389,7 @@ final class ConversationDeleteHelper {
     }
 
     private static void collectVisibleTexts(View v, List<TextNode> out, int depth, int[] visited) {
-        if (v == null || depth > 8 || visited[0] >= 48 || v.getVisibility() != View.VISIBLE) return;
+        if (v == null || depth > MAX_TEXT_DEPTH || visited[0] >= MAX_TEXT_NODES || !isViewActuallyVisible(v)) return;
         visited[0]++;
         if (v instanceof TextView) {
             CharSequence cs = ((TextView) v).getText();
@@ -336,7 +401,7 @@ final class ConversationDeleteHelper {
                 }
             }
         }
-        if (v instanceof ViewGroup && depth < 8) {
+        if (v instanceof ViewGroup && depth < MAX_TEXT_DEPTH) {
             ViewGroup vg = (ViewGroup) v;
             for (int i = 0; i < vg.getChildCount(); i++) {
                 collectVisibleTexts(vg.getChildAt(i), out, depth + 1, visited);
@@ -345,13 +410,19 @@ final class ConversationDeleteHelper {
     }
 
     private static String findTestIdHint(Context ctx, View row) {
-        String id = RokBotAvatarManager.testIdOf(ctx, row);
+        return findTestIdHintRecursive(ctx, row, 0, new int[1]);
+    }
+
+    private static String findTestIdHintRecursive(Context ctx, View v, int depth, int[] visited) {
+        if (v == null || depth > 4 || visited[0] >= 32) return "";
+        visited[0]++;
+        String id = RokBotAvatarManager.testIdOf(ctx, v);
         if (id != null && !id.isEmpty()) return id;
-        if (row instanceof ViewGroup) {
-            ViewGroup vg = (ViewGroup) row;
+        if (v instanceof ViewGroup && depth < 4) {
+            ViewGroup vg = (ViewGroup) v;
             for (int i = 0; i < vg.getChildCount(); i++) {
-                String childId = RokBotAvatarManager.testIdOf(ctx, vg.getChildAt(i));
-                if (childId != null && !childId.isEmpty()) return childId;
+                String childId = findTestIdHintRecursive(ctx, vg.getChildAt(i), depth + 1, visited);
+                if (!childId.isEmpty()) return childId;
             }
         }
         return "";
