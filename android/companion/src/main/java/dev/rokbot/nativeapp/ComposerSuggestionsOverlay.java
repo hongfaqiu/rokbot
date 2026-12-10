@@ -187,7 +187,14 @@ final class ComposerSuggestionsOverlay {
             HOOKED.put(decor, Boolean.TRUE);
             ViewTreeObserver vto = decor.getViewTreeObserver();
             vto.addOnGlobalLayoutListener(() -> scheduleScan(0L));
-            vto.addOnDrawListener(() -> scheduleScan(0L));
+            vto.addOnDrawListener(() -> {
+                if ((sBar != null && sBar.getVisibility() == View.VISIBLE)
+                        || (sPill != null && sPill.getVisibility() == View.VISIBLE)
+                        || (sGhost != null && sGhost.getVisibility() == View.VISIBLE)
+                        || activity.getCurrentFocus() instanceof EditText) {
+                    scheduleScan(0L);
+                }
+            });
             vto.addOnGlobalFocusChangeListener((oldFocus, newFocus) -> scheduleScan(0L));
         }
         if (Storage.isPaired(activity)) {
@@ -407,8 +414,16 @@ final class ComposerSuggestionsOverlay {
             clearCompletion();
             return;
         }
+        View focusedView = act.getCurrentFocus();
+        if (!(focusedView instanceof EditText)) {
+            hideBar();
+            clearCompletion();
+            return;
+        }
 
-        EditText composer = findChatComposerInput(act, decor);
+        EditText composer = (focusedView == sActiveInput.get() && focusedView.isAttachedToWindow())
+                ? (EditText) focusedView
+                : findChatComposerInput(act, decor);
         if (composer == null) {
             hideBar();
             clearCompletion();
