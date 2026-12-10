@@ -795,7 +795,7 @@
       const isSendLabel = label.includes('send') || label.includes('发送') || label.includes('傳送');
       const isSubmit = btn.type === 'submit' || btn.getAttribute?.('type') === 'submit';
       if (isSendLabel || isSubmit) {
-        if (label.includes('stop') || label.includes('停止') || label.includes('voice') || label.includes('语音') || label.includes('mic')) continue;
+        if (label.includes('stop') || label.includes('停止') || label.includes('voice') || label.includes('语音') || label.includes('mic') || label.includes('dictat') || label.includes('transcrib') || label.includes('record') || label.includes('speech') || label.includes('听写') || label.includes('麦克风') || label.includes('录音')) continue;
         return btn;
       }
     }
