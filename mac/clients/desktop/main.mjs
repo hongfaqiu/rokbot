@@ -1008,6 +1008,21 @@ ipcMain.handle('rokbot-local:group-create', (event, payload) => {
   if (memberAgentIds.length < 1 || memberAgentIds.length > 6) throw new Error('A group must have 1 to 6 Bots');
   return gateway.command('createGroup', { name, description: '', memberAgentIds }, AbortSignal.timeout(30000));
 });
+ipcMain.handle('rokbot-local:delete-agents', (event, payload) => {
+  if (!trusted(event, mainWindow) || !gateway) throw new Error('Unexpected renderer');
+  const raw = Array.isArray(payload?.ids) ? payload.ids : [];
+  const seen = new Set();
+  const ids = [];
+  for (const item of raw) {
+    if (typeof item !== 'string') continue;
+    const id = item.trim();
+    if (!id || id.length > 128 || seen.has(id)) continue;
+    seen.add(id);
+    ids.push(id);
+  }
+  if (!ids.length || ids.length > 1000) throw new Error('Invalid agent ids');
+  return gateway.command('deleteAgents', { ids }, AbortSignal.timeout(30000));
+});
 ipcMain.on('rokbot-local:open-agent', (event, id) => {
   if (!trusted(event, mainWindow) || typeof id !== 'string') return;
   const trimmed = id.trim();

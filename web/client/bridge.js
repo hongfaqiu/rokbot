@@ -15,6 +15,7 @@ import { installWebviewFrames } from './webview.js';
 import { installLayoutFixes, computerStageOpen, phoneBack, showConversation } from './layout.js';
 import './desktop/composer-assist.js';
 import './desktop/group-create.js';
+import './desktop/conversation-delete.js';
 import './desktop/coding-workbench-entry.js';
 import './desktop/settings-nav.js';
 import './desktop/about-settings.js';
@@ -383,6 +384,7 @@ window.localBot = Object.freeze({
     const reply = await gateway.command('listAgents', {}, timeout(15000));
     return Array.isArray(reply) ? reply : (Array.isArray(reply?.agents) ? reply.agents : []);
   },
+  deleteAgents: ids => gateway.command('deleteAgents', { ids }, timeout(30000)),
   changePassword: ({ currentPassword, newPassword } = {}) => gateway.request('/local/account/password', { currentPassword, newPassword }, timeout(15000), 'POST'),
   getModelConfig: () => modelBridge.getModelConfig(),
   getUsage: payload => modelBridge.getUsage(payload),
@@ -617,6 +619,12 @@ globalThis.RokBotGroupCreate?.installGroupCreate?.({
   listAgents: () => gateway.command('listAgents', {}),
   createGroup: body => gateway.command('createGroup', body),
   openAgent,
+});
+globalThis.RokBotConversationDelete?.installConversationDelete?.({
+  document,
+  window,
+  locale,
+  deleteAgents: ids => gateway.command('deleteAgents', { ids }, timeout(30000)),
 });
 if (anchorFallback) log(`[webview] CSS anchor positioning fallback active (${navigator.userAgent.match(/Chrome\/[\d.]+/)?.[0] ?? 'unknown'})`);
 

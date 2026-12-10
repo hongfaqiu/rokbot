@@ -1,6 +1,7 @@
 require('./workspace-keys.cjs');
 require('./suggestions-composer.cjs');
 require('./group-create-loader.cjs');
+require('./conversation-delete-loader.cjs');
 require('./settings-nav-loader.cjs');
 require('./bot-profile-loader.cjs');
 require('./tasks-proactive-loader.cjs');
@@ -50,6 +51,7 @@ contextBridge.exposeInMainWorld('localBot', {
     return () => ipcRenderer.removeListener('rokbot-local:plugins-changed', listener);
   },
   listAgents: () => ipcRenderer.invoke('rokbot-local:group-list-agents'),
+  deleteAgents: ids => ipcRenderer.invoke('rokbot-local:delete-agents', { ids }),
   getModelConfig: () => ipcRenderer.invoke('rokbot-local:model-get'),
   getUsage: payload => ipcRenderer.invoke('rokbot-local:usage', payload),
   updateModelConfig: payload => ipcRenderer.invoke('rokbot-local:model-put', payload),

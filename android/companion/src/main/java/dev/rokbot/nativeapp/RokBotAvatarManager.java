@@ -529,7 +529,7 @@ final class RokBotAvatarManager {
     }
 
     /** React Native keeps testID in the view tag R.id.react_test_id of the official package. */
-    private static String testIdOf(Context ctx, View v) {
+    static String testIdOf(Context ctx, View v) {
         if (sTestIdKey == -1) {
             int key = 0;
             for (String pkg : new String[] { ctx.getPackageName(), "ai.x.grok.bot", "co.anysphere.sand" }) {

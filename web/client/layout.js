@@ -2577,6 +2577,7 @@ function syncSettingsHub() {
 
 /** Handles the full hierarchical mobile back stack across overlays, settings, details, search, and chat. */
 export function mobileBack() {
+  if (globalThis.__rokbotConversationDelete?.handleBack?.()) return 'handled';
   const settingsLayout = document.querySelector('.sand-settings-layout');
   const settingsDialog = settingsLayout?.closest('[role="dialog"], [data-component="base-dialog-popup"]') || null;
   const searchPalette = document.querySelector('.sand-command-palette');
@@ -3195,9 +3196,8 @@ function installLongPressContextMenu() {
   addEventListener('touchstart', event => {
     cancel();
     if (!isPhone() || event.touches.length !== 1 || !(event.target instanceof Element)) return;
-    const row = event.target.closest('.sand-agents-sidebar .sand-agent-item');
-    const msg = !row ? event.target.closest('.sand-virtual-transcript .sand-message-action-anchor') : null;
-    const target = row || msg;
+    const msg = event.target.closest('.sand-virtual-transcript .sand-message-action-anchor');
+    const target = msg;
     if (!target) return;
     if (msg && event.target.closest('button, a, input, textarea, [contenteditable="true"]')) return;
     const touch = event.touches[0];
@@ -3502,7 +3502,9 @@ function installPhone() {
     if (event.target.closest('.sand-create-bot-dialog > :last-child > button[data-variant="primary"]'))
       phone.creatingAt = performance.now();
     // A Bot opened from the list or from search shows its conversation.
-    if (event.target.closest('.sand-agents-sidebar .sand-agent-item')
+    if ((event.target.closest('.sand-agents-sidebar .sand-agent-item')
+        && !document.documentElement.classList.contains('rokbot-conv-select-mode')
+        && !document.documentElement.hasAttribute('data-rokbot-conv-longpress'))
       || event.target.closest('.sand-command-palette [role="option"]')?.querySelector('.sand-kit-base-avatar, .sand-grok-bot-mark'))
       setScreen('chat');
   }, true);
@@ -3554,7 +3556,7 @@ export function installLayoutFixes() {
         }
       }
     }
-    if (mutations.every(m => m.target instanceof Element && m.target.closest('.rokbot-bot-profile, .rokbot-settings-hub, .rokbot-settings-subpage-bar, .rokbot-chooser-backdrop, .rokbot-chat-more-btn, .rokbot-search-cancel, .rokbot-viewer-counter, .rokbot-agent-active-dot'))) return;
+    if (mutations.every(m => m.target instanceof Element && m.target.closest('.rokbot-bot-profile, .rokbot-settings-hub, .rokbot-settings-subpage-bar, .rokbot-chooser-backdrop, .rokbot-chat-more-btn, .rokbot-search-cancel, .rokbot-viewer-counter, .rokbot-agent-active-dot, .rokbot-conv-menu, .rokbot-conv-menu-backdrop, .rokbot-conv-bar, .rokbot-conv-check, .rokbot-conv-modal-backdrop, .rokbot-conv-toast'))) return;
     schedule();
   }).observe(document.documentElement,
     { childList: true, subtree: true, attributes: true, attributeFilter: ['style', 'class', 'aria-current', 'data-open', 'title'] });

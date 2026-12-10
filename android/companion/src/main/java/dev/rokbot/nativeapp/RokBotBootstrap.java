@@ -60,7 +60,7 @@ public class RokBotBootstrap {
     private static final Set<Activity> sStartedActivities = Collections.synchronizedSet(Collections.newSetFromMap(new WeakHashMap<>()));
     private static final WeakHashMap<Activity, Boolean> sHookedDeepLinks = new WeakHashMap<>();
 
-    private static synchronized Handler getMainHandler() {
+    static synchronized Handler getMainHandler() {
         if (sMainHandler == null) {
             sMainHandler = new Handler(Looper.getMainLooper());
         }
@@ -1257,11 +1257,22 @@ public class RokBotBootstrap {
         private final Window mWindow;
         private final Window.Callback mOrig;
         private PendingTap mPendingTap;
+        private Runnable mLongPressRunnable;
+        private float mLongPressDownX;
+        private float mLongPressDownY;
+        private boolean mLongPressConsumed;
 
         TouchInterceptWindowCallback(Activity activity, Window window, Window.Callback orig) {
             this.mActivity = activity;
             this.mWindow = window;
             this.mOrig = orig;
+        }
+
+        private void cancelPendingLongPress() {
+            if (mLongPressRunnable != null) {
+                getMainHandler().removeCallbacks(mLongPressRunnable);
+                mLongPressRunnable = null;
+            }
         }
 
         @Override
@@ -1271,6 +1282,8 @@ public class RokBotBootstrap {
                     int action = ev.getActionMasked();
                     if (action == MotionEvent.ACTION_DOWN) {
                         mPendingTap = null;
+                        cancelPendingLongPress();
+                        mLongPressConsumed = false;
                         View decor = mWindow.getDecorView();
                         if (decor != null) {
                             if (ComposerMentionPopup.isShowing()
@@ -1297,65 +1310,127 @@ public class RokBotBootstrap {
                                 HitResult hit = findNativeTargetAtPoint(mActivity, decor, ev.getRawX(), ev.getRawY());
                                 if (hit != null) {
                                     mPendingTap = new PendingTap(hit.target, hit.hitRect, hit.inScrollable, ev.getRawX(), ev.getRawY());
+                                } else if (Storage.isPaired(mActivity) && isReactActivity(mActivity)) {
+                                    ConversationDeleteHelper.BotsListRowHit rowHit =
+                                            ConversationDeleteHelper.findBotsListRowAtPoint(mActivity, decor, ev.getRawX(), ev.getRawY());
+                                    if (rowHit != null) {
+                                        mLongPressDownX = ev.getRawX();
+                                        mLongPressDownY = ev.getRawY();
+                                        long delayMs = Math.max(460L, ViewConfiguration.getLongPressTimeout());
+                                        final MotionEvent downSnapshot = MotionEvent.obtain(ev);
+                                        mLongPressRunnable = () -> {
+                                            mLongPressRunnable = null;
+                                            if (mActivity.isFinishing() || mActivity.isDestroyed()) {
+                                                if (downSnapshot != null) downSnapshot.recycle();
+                                                return;
+                                            }
+                                            mLongPressConsumed = true;
+                                            if (downSnapshot != null) {
+                                                downSnapshot.setAction(MotionEvent.ACTION_CANCEL);
+                                                try {
+                                                    mOrig.dispatchTouchEvent(downSnapshot);
+                                                } catch (Throwable ignored) {
+                                                } finally {
+                                                    downSnapshot.recycle();
+                                                }
+                                            }
+                                            try {
+                                                decor.performHapticFeedback(android.view.HapticFeedbackConstants.LONG_PRESS);
+                                            } catch (Throwable ignored) {}
+                                            ConversationDeleteSheet.showRowActions(
+                                                    mActivity, rowHit.rowTitle, rowHit.rowPreview, rowHit.testIdHint);
+                                        };
+                                        getMainHandler().postDelayed(mLongPressRunnable, delayMs);
+                                    }
                                 }
                             }
                         }
-                    } else if (action == MotionEvent.ACTION_POINTER_DOWN || action == MotionEvent.ACTION_CANCEL) {
+                    } else if (action == MotionEvent.ACTION_POINTER_DOWN) {
                         mPendingTap = null;
-                    } else if (mPendingTap != null && action == MotionEvent.ACTION_MOVE) {
-                        PendingTap tap = mPendingTap;
-                        float density = Math.max(1f, mActivity.getResources().getDisplayMetrics().density);
-                        float touchSlop = ViewConfiguration.get(mActivity).getScaledTouchSlop();
-                        if (tap.inScrollable) {
-                            float dist = (float) Math.hypot(ev.getRawX() - tap.downX, ev.getRawY() - tap.downY);
-                            if (dist > Math.max(touchSlop * 2f, 20f * density)) {
-                                mPendingTap = null;
-                            }
-                        } else if (tap.hitRect != null) {
-                            if (!isPointInExpandedRect(tap.hitRect, ev.getRawX(), ev.getRawY(), 24f * density)) {
-                                mPendingTap = null;
-                            }
-                        } else {
-                            float dist = (float) Math.hypot(ev.getRawX() - tap.downX, ev.getRawY() - tap.downY);
-                            if (dist > Math.max(touchSlop * 2.5f, 24f * density)) {
-                                mPendingTap = null;
-                            }
-                        }
-                    } else if (mPendingTap != null && action == MotionEvent.ACTION_UP) {
-                        PendingTap tap = mPendingTap;
+                        cancelPendingLongPress();
+                    } else if (action == MotionEvent.ACTION_CANCEL) {
                         mPendingTap = null;
-                        float density = Math.max(1f, mActivity.getResources().getDisplayMetrics().density);
-                        float touchSlop = ViewConfiguration.get(mActivity).getScaledTouchSlop();
-                        float dist = (float) Math.hypot(ev.getRawX() - tap.downX, ev.getRawY() - tap.downY);
-                        float slop = Math.max(touchSlop * 2f, 24f * density);
-                        boolean acceptTap = tap.inScrollable
-                                ? (dist <= slop)
-                                : ((tap.hitRect != null && isPointInExpandedRect(tap.hitRect, ev.getRawX(), ev.getRawY(), 24f * density)) || dist <= slop);
-                        if (acceptTap) {
-                            MotionEvent cancelEv = MotionEvent.obtain(ev);
-                            if (cancelEv != null) {
-                                cancelEv.setAction(MotionEvent.ACTION_CANCEL);
-                                try {
-                                    mOrig.dispatchTouchEvent(cancelEv);
-                                } catch (Throwable ignored) {
-                                } finally {
-                                    cancelEv.recycle();
-                                }
-                            }
-                            if (tap.target == NewChatChooserTarget.class) {
-                                showNewChatChooser(mActivity, mOrig, tap.downX, tap.downY);
-                            } else if (tap.target == PluginMentionTarget.class) {
-                                showPluginDetailForMention(mActivity, tap.mentionOption);
-                            } else if (tap.target == SignOutTarget.class) {
-                                confirmSignOutAndOpenPairing(mActivity);
-                            } else {
-                                launchNativeTarget(mActivity, tap.target);
-                            }
+                        cancelPendingLongPress();
+                        if (mLongPressConsumed) {
+                            mLongPressConsumed = false;
                             return true;
+                        }
+                    } else if (action == MotionEvent.ACTION_MOVE) {
+                        if (mLongPressConsumed) {
+                            return true;
+                        }
+                        if (mLongPressRunnable != null) {
+                            float density = resolveDensity(mWindow.getDecorView());
+                            float touchSlop = ViewConfiguration.get(mActivity).getScaledTouchSlop();
+                            float dist = (float) Math.hypot(ev.getRawX() - mLongPressDownX, ev.getRawY() - mLongPressDownY);
+                            if (dist > Math.max(touchSlop * 1.5f, 14f * density)) {
+                                cancelPendingLongPress();
+                            }
+                        }
+                        if (mPendingTap != null) {
+                            PendingTap tap = mPendingTap;
+                            float density = Math.max(1f, mActivity.getResources().getDisplayMetrics().density);
+                            float touchSlop = ViewConfiguration.get(mActivity).getScaledTouchSlop();
+                            if (tap.inScrollable) {
+                                float dist = (float) Math.hypot(ev.getRawX() - tap.downX, ev.getRawY() - tap.downY);
+                                if (dist > Math.max(touchSlop * 2f, 20f * density)) {
+                                    mPendingTap = null;
+                                }
+                            } else if (tap.hitRect != null) {
+                                if (!isPointInExpandedRect(tap.hitRect, ev.getRawX(), ev.getRawY(), 24f * density)) {
+                                    mPendingTap = null;
+                                }
+                            } else {
+                                float dist = (float) Math.hypot(ev.getRawX() - tap.downX, ev.getRawY() - tap.downY);
+                                if (dist > Math.max(touchSlop * 2.5f, 24f * density)) {
+                                    mPendingTap = null;
+                                }
+                            }
+                        }
+                    } else if (action == MotionEvent.ACTION_UP) {
+                        cancelPendingLongPress();
+                        if (mLongPressConsumed) {
+                            mLongPressConsumed = false;
+                            return true;
+                        }
+                        if (mPendingTap != null) {
+                            PendingTap tap = mPendingTap;
+                            mPendingTap = null;
+                            float density = Math.max(1f, mActivity.getResources().getDisplayMetrics().density);
+                            float touchSlop = ViewConfiguration.get(mActivity).getScaledTouchSlop();
+                            float dist = (float) Math.hypot(ev.getRawX() - tap.downX, ev.getRawY() - tap.downY);
+                            float slop = Math.max(touchSlop * 2f, 24f * density);
+                            boolean acceptTap = tap.inScrollable
+                                    ? (dist <= slop)
+                                    : ((tap.hitRect != null && isPointInExpandedRect(tap.hitRect, ev.getRawX(), ev.getRawY(), 24f * density)) || dist <= slop);
+                            if (acceptTap) {
+                                MotionEvent cancelEv = MotionEvent.obtain(ev);
+                                if (cancelEv != null) {
+                                    cancelEv.setAction(MotionEvent.ACTION_CANCEL);
+                                    try {
+                                        mOrig.dispatchTouchEvent(cancelEv);
+                                    } catch (Throwable ignored) {
+                                    } finally {
+                                        cancelEv.recycle();
+                                    }
+                                }
+                                if (tap.target == NewChatChooserTarget.class) {
+                                    showNewChatChooser(mActivity, mOrig, tap.downX, tap.downY);
+                                } else if (tap.target == PluginMentionTarget.class) {
+                                    showPluginDetailForMention(mActivity, tap.mentionOption);
+                                } else if (tap.target == SignOutTarget.class) {
+                                    confirmSignOutAndOpenPairing(mActivity);
+                                } else {
+                                    launchNativeTarget(mActivity, tap.target);
+                                }
+                                return true;
+                            }
                         }
                     }
                 } catch (Throwable t) {
                     mPendingTap = null;
+                    cancelPendingLongPress();
+                    mLongPressConsumed = false;
                     android.util.Log.w("RokBotBootstrap", "Touch intercept error: " + t.getClass().getSimpleName());
                 }
             }
@@ -1530,7 +1605,7 @@ public class RokBotBootstrap {
         return clipToScrollableAncestors(leaf, best);
     }
 
-    private static boolean isScrollableContainer(View v) {
+    static boolean isScrollableContainer(View v) {
         if (v == null) return false;
         if (v instanceof ScrollView || v instanceof HorizontalScrollView) return true;
         String cls = v.getClass().getName();
@@ -1568,7 +1643,7 @@ public class RokBotBootstrap {
         return (right > left && bottom > top) ? new Rect(left, top, right, bottom) : null;
     }
 
-    private static Rect getScreenRect(View v) {
+    static Rect getScreenRect(View v) {
         if (v == null || v.getWidth() <= 0 || v.getHeight() <= 0) return null;
         int[] loc = new int[2];
         v.getLocationOnScreen(loc);
@@ -1579,7 +1654,7 @@ public class RokBotBootstrap {
         return v != null && v.getClass().getName().startsWith("com.facebook.react.");
     }
 
-    private static float resolveDensity(View v) {
+    static float resolveDensity(View v) {
         try {
             if (v != null && v.getResources() != null && v.getResources().getDisplayMetrics() != null) {
                 float d = v.getResources().getDisplayMetrics().density;
@@ -1972,6 +2047,62 @@ public class RokBotBootstrap {
         return false;
     }
 
+    static boolean isInBotProfileScreen(Activity activity, View view) {
+        if (view == null) return false;
+        View root = view;
+        View cur = view;
+        for (int depth = 0; depth < 24; depth++) {
+            String clsName = cur.getClass().getName();
+            if (clsName.startsWith("com.swmansion.rnscreens.")) {
+                root = cur;
+                break;
+            }
+            if (!(cur.getParent() instanceof ViewGroup)) break;
+            ViewGroup parent = (ViewGroup) cur.getParent();
+            String parentCls = parent.getClass().getName();
+            if ("com.android.internal.policy.DecorView".equals(parentCls)
+                    || parent.getId() == android.R.id.content) {
+                break;
+            }
+            root = parent;
+            cur = parent;
+        }
+        return scanForBotProfileMarker(root, 0, new int[1]);
+    }
+
+    private static boolean scanForBotProfileMarker(View node, int depth, int[] visited) {
+        if (node == null || depth > 18 || visited[0] >= 256 || node.getVisibility() != View.VISIBLE) {
+            return false;
+        }
+        visited[0]++;
+        String txt = extractViewText(node);
+        if (txt != null && !txt.isEmpty()) {
+            String low = txt.trim().toLowerCase(java.util.Locale.US);
+            if ("定时任务".equals(low) || "定時任務".equals(low) || "routines".equals(low)
+                    || "指令".equals(low) || "instructions".equals(low)
+                    || "上下文窗口".equals(low) || "context window".equals(low)
+                    || "任务进度".equals(low) || "任務進度".equals(low) || "task progress".equals(low)) {
+                return true;
+            }
+            if (low.contains("bot完成任务") || low.contains("bot 完成任务")
+                    || low.contains("等你处理时通知") || low.contains("需要你处理时通知")
+                    || low.contains("finishes a task") || low.contains("when this bot")
+                    || low.contains("alerts when replies") || low.contains("notify when this bot")
+                    || low.contains("get notified when")) {
+                return true;
+            }
+        }
+        if (node instanceof ViewGroup && depth < 18) {
+            ViewGroup vg = (ViewGroup) node;
+            for (int i = 0; i < vg.getChildCount(); i++) {
+                if (scanForBotProfileMarker(vg.getChildAt(i), depth + 1, visited)) {
+                    return true;
+                }
+            }
+        }
+        return false;
+    }
+
     private static boolean matchesLabelOrCommaPrefix(String s, String exact, boolean ignoreCase) {
         if (s == null) return false;
         if (ignoreCase) {
@@ -2331,6 +2462,9 @@ public class RokBotBootstrap {
         }
         if (matchesNotificationsLabel(s)) {
             if (!paired) return null;
+            if (isInBotProfileScreen(activity, view)) {
+                return null;
+            }
             if (isInteractiveTarget && effW >= 300f && effH >= 40f && effH <= 140f
                     && !hasNotificationsSubtitleSibling(view, host, density)) {
                 return PushSettingsActivity.class;
@@ -2378,7 +2512,7 @@ public class RokBotBootstrap {
         }
     }
 
-    private static EditText findSingleChatComposerInput(Activity activity, View root) {
+    static EditText findSingleChatComposerInput(Activity activity, View root) {
         if (activity == null || root == null) return null;
         int screenW = activity.getResources().getDisplayMetrics().widthPixels;
         int screenH = activity.getResources().getDisplayMetrics().heightPixels;
@@ -2966,7 +3100,7 @@ public class RokBotBootstrap {
         return count;
     }
 
-    private static String extractViewText(View v) {
+    static String extractViewText(View v) {
         if (v instanceof TextView) {
             CharSequence cs = ((TextView) v).getText();
             if (cs != null && cs.length() > 0) return cs.toString().trim();
