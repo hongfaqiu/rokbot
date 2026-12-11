@@ -216,10 +216,92 @@ void RBMessageDeleteNoteTouch(id touchesObj, __unused id eventObj) {
   }
 }
 
-#pragma mark - Custom Sand Confirmation Sheet
+#pragma mark - Centered Sand Confirmation Modal
+
+static UIColor *RBMessageDeleteDynamicHex(uint32_t lightRgb, CGFloat lightAlpha,
+                                          uint32_t darkRgb, CGFloat darkAlpha) {
+  return [UIColor colorWithDynamicProvider:^UIColor *(UITraitCollection *traits) {
+    uint32_t rgb = traits.userInterfaceStyle == UIUserInterfaceStyleDark ? darkRgb : lightRgb;
+    CGFloat a = traits.userInterfaceStyle == UIUserInterfaceStyleDark ? darkAlpha : lightAlpha;
+    return [UIColor colorWithRed:((rgb >> 16) & 0xFF) / 255.0
+                           green:((rgb >> 8) & 0xFF) / 255.0
+                            blue:(rgb & 0xFF) / 255.0
+                           alpha:a];
+  }];
+}
+
+static UIColor *RBMessageDeleteDangerFill(void) {
+  return [UIColor colorWithRed:0xE7 / 255.0 green:0x2E / 255.0 blue:0x3B / 255.0 alpha:1.0];
+}
+
+static UIColor *RBMessageDeleteDangerText(void) {
+  return RBMessageDeleteDynamicHex(0xCD2834, 1.0, 0xFF6161, 1.0);
+}
+
+typedef NS_ENUM(NSInteger, RBMessageDeleteGlyphKind) {
+  RBMessageDeleteGlyphListChecks = 1,
+  RBMessageDeleteGlyphTrash = 2,
+};
+
+static UIImage *RBMessageDeleteIconImage(RBMessageDeleteGlyphKind kind, CGFloat size) {
+  NSString *code = (kind == RBMessageDeleteGlyphListChecks) ? @"\uEAB3" : @"\uEA81";
+  UIFont *cursorFont = [UIFont fontWithName:@"CursorIcons16-Regular" size:size];
+  UIGraphicsImageRendererFormat *fmt = [UIGraphicsImageRendererFormat preferredFormat];
+  UIGraphicsImageRenderer *renderer =
+      [[UIGraphicsImageRenderer alloc] initWithSize:CGSizeMake(size, size) format:fmt];
+  UIImage *img = [renderer imageWithActions:^(UIGraphicsImageRendererContext *ctx) {
+    if (cursorFont) {
+      NSDictionary *attrs = @{
+        NSFontAttributeName: cursorFont,
+        NSForegroundColorAttributeName: UIColor.blackColor,
+      };
+      CGSize gs = [code sizeWithAttributes:attrs];
+      CGRect drawR = CGRectMake((size - gs.width) * 0.5, (size - gs.height) * 0.5, gs.width, gs.height);
+      [code drawInRect:drawR withAttributes:attrs];
+      return;
+    }
+    CGFloat s = size;
+    UIBezierPath *p = [UIBezierPath bezierPath];
+    p.lineWidth = MAX(1.35, s * 0.088);
+    p.lineCapStyle = kCGLineCapRound;
+    p.lineJoinStyle = kCGLineJoinRound;
+    [UIColor.blackColor setStroke];
+    if (kind == RBMessageDeleteGlyphListChecks) {
+      // CursorIcons list-checks outline fallback
+      [p moveToPoint:CGPointMake(s * 0.14, s * 0.34)];
+      [p addLineToPoint:CGPointMake(s * 0.24, s * 0.44)];
+      [p addLineToPoint:CGPointMake(s * 0.39, s * 0.25)];
+      [p moveToPoint:CGPointMake(s * 0.48, s * 0.34)];
+      [p addLineToPoint:CGPointMake(s * 0.86, s * 0.34)];
+
+      [p moveToPoint:CGPointMake(s * 0.14, s * 0.69)];
+      [p addLineToPoint:CGPointMake(s * 0.24, s * 0.79)];
+      [p addLineToPoint:CGPointMake(s * 0.39, s * 0.60)];
+      [p moveToPoint:CGPointMake(s * 0.48, s * 0.69)];
+      [p addLineToPoint:CGPointMake(s * 0.86, s * 0.69)];
+    } else {
+      // CursorIcons trash outline fallback
+      [p moveToPoint:CGPointMake(s * 0.18, s * 0.28)];
+      [p addLineToPoint:CGPointMake(s * 0.82, s * 0.28)];
+      [p moveToPoint:CGPointMake(s * 0.38, s * 0.28)];
+      [p addLineToPoint:CGPointMake(s * 0.40, s * 0.17)];
+      [p addLineToPoint:CGPointMake(s * 0.60, s * 0.17)];
+      [p addLineToPoint:CGPointMake(s * 0.62, s * 0.28)];
+      [p moveToPoint:CGPointMake(s * 0.26, s * 0.28)];
+      [p addLineToPoint:CGPointMake(s * 0.29, s * 0.79)];
+      [p addQuadCurveToPoint:CGPointMake(s * 0.36, s * 0.85) controlPoint:CGPointMake(s * 0.30, s * 0.85)];
+      [p addLineToPoint:CGPointMake(s * 0.64, s * 0.85)];
+      [p addQuadCurveToPoint:CGPointMake(s * 0.71, s * 0.79) controlPoint:CGPointMake(s * 0.70, s * 0.85)];
+      [p addLineToPoint:CGPointMake(s * 0.74, s * 0.28)];
+    }
+    [p stroke];
+  }];
+  return [img imageWithRenderingMode:UIImageRenderingModeAlwaysTemplate];
+}
 
 @interface RBMessageConfirmSheet : UIViewController
 @property(nonatomic, copy) NSString *confirmTitle;
+@property(nonatomic, copy) NSString *confirmQuote;
 @property(nonatomic, copy) NSString *confirmBody;
 @property(nonatomic, copy) NSString *confirmLabel;
 @property(nonatomic, assign) BOOL danger;
@@ -227,13 +309,30 @@ void RBMessageDeleteNoteTouch(id touchesObj, __unused id eventObj) {
 @property(nonatomic, copy) void (^onConfirm)(void);
 @property(nonatomic, strong) UIView *scrim;
 @property(nonatomic, strong) UIView *panel;
-@property(nonatomic, strong) NSLayoutConstraint *panelBottom;
 @end
 
 @implementation RBMessageConfirmSheet
 
 + (void)presentFrom:(UIViewController *)presenter
               title:(NSString *)title
+               body:(NSString *)body
+       confirmLabel:(NSString *)confirmLabel
+             danger:(BOOL)danger
+       singleButton:(BOOL)singleButton
+          onConfirm:(void (^)(void))onConfirm {
+  [self presentFrom:presenter
+              title:title
+              quote:nil
+               body:body
+       confirmLabel:confirmLabel
+             danger:danger
+       singleButton:singleButton
+          onConfirm:onConfirm];
+}
+
++ (void)presentFrom:(UIViewController *)presenter
+              title:(NSString *)title
+              quote:(NSString *)quote
                body:(NSString *)body
        confirmLabel:(NSString *)confirmLabel
              danger:(BOOL)danger
@@ -248,6 +347,7 @@ void RBMessageDeleteNoteTouch(id touchesObj, __unused id eventObj) {
   vc.modalPresentationStyle = UIModalPresentationOverFullScreen;
   vc.modalTransitionStyle = UIModalTransitionStyleCrossDissolve;
   vc.confirmTitle = title ?: @"";
+  vc.confirmQuote = quote ?: @"";
   vc.confirmBody = body ?: @"";
   vc.confirmLabel = confirmLabel ?: @"";
   vc.danger = danger;
@@ -263,7 +363,7 @@ void RBMessageDeleteNoteTouch(id touchesObj, __unused id eventObj) {
 
   self.scrim = [UIView new];
   self.scrim.translatesAutoresizingMaskIntoConstraints = NO;
-  self.scrim.backgroundColor = RBThemeScrim();
+  self.scrim.backgroundColor = RBMessageDeleteDynamicHex(0x000000, 0.44, 0x000000, 0.58);
   self.scrim.alpha = 0;
   [self.scrim addGestureRecognizer:[[UITapGestureRecognizer alloc] initWithTarget:self action:@selector(cancelTapped)]];
   [self.view addSubview:self.scrim];
@@ -271,29 +371,58 @@ void RBMessageDeleteNoteTouch(id touchesObj, __unused id eventObj) {
   self.panel = [UIView new];
   self.panel.translatesAutoresizingMaskIntoConstraints = NO;
   self.panel.backgroundColor = RBThemeElevated();
-  self.panel.layer.cornerRadius = 24;
+  self.panel.layer.cornerRadius = 20;
   if (@available(iOS 13.0, *)) {
     self.panel.layer.cornerCurve = kCACornerCurveContinuous;
   }
-  self.panel.layer.maskedCorners = kCALayerMinXMinYCorner | kCALayerMaxXMinYCorner;
   self.panel.layer.borderWidth = 1.0 / UIScreen.mainScreen.scale;
   self.panel.layer.borderColor = RBThemeBorder().CGColor;
+  self.panel.layer.shadowColor = UIColor.blackColor.CGColor;
+  self.panel.layer.shadowOpacity = 0.16;
+  self.panel.layer.shadowRadius = 22;
+  self.panel.layer.shadowOffset = CGSizeMake(0, 10);
+  self.panel.alpha = 0;
+  self.panel.transform = CGAffineTransformMakeScale(0.95, 0.95);
   self.panel.accessibilityIdentifier = @"rb_msg_confirm_sheet";
   [self.view addSubview:self.panel];
 
-  UIView *grabber = [UIView new];
-  grabber.translatesAutoresizingMaskIntoConstraints = NO;
-  grabber.backgroundColor = RBThemeBorder();
-  grabber.layer.cornerRadius = 2.5;
-  [self.panel addSubview:grabber];
-
   UILabel *titleLbl = [UILabel new];
   titleLbl.translatesAutoresizingMaskIntoConstraints = NO;
-  titleLbl.font = RBThemeFont(18, UIFontWeightSemibold);
+  titleLbl.font = RBThemeFont(17, UIFontWeightSemibold);
   titleLbl.textColor = RBThemeTextPrimary();
   titleLbl.numberOfLines = 0;
   titleLbl.text = self.confirmTitle;
   [self.panel addSubview:titleLbl];
+
+  UIView *lastAnchor = titleLbl;
+  if (self.confirmQuote.length) {
+    UIView *quoteWrap = [UIView new];
+    quoteWrap.translatesAutoresizingMaskIntoConstraints = NO;
+    quoteWrap.backgroundColor = RBThemeSecondaryFill();
+    quoteWrap.layer.cornerRadius = 12;
+    if (@available(iOS 13.0, *)) quoteWrap.layer.cornerCurve = kCACornerCurveContinuous;
+    [self.panel addSubview:quoteWrap];
+
+    UILabel *quoteLbl = [UILabel new];
+    quoteLbl.translatesAutoresizingMaskIntoConstraints = NO;
+    quoteLbl.font = RBThemeFont(13.5, UIFontWeightRegular);
+    quoteLbl.textColor = RBThemeTextPrimary();
+    quoteLbl.numberOfLines = 2;
+    quoteLbl.lineBreakMode = NSLineBreakByTruncatingTail;
+    quoteLbl.text = [NSString stringWithFormat:@"“%@”", self.confirmQuote];
+    [quoteWrap addSubview:quoteLbl];
+
+    [NSLayoutConstraint activateConstraints:@[
+      [quoteWrap.topAnchor constraintEqualToAnchor:titleLbl.bottomAnchor constant:12],
+      [quoteWrap.leadingAnchor constraintEqualToAnchor:self.panel.leadingAnchor constant:20],
+      [quoteWrap.trailingAnchor constraintEqualToAnchor:self.panel.trailingAnchor constant:-20],
+      [quoteLbl.topAnchor constraintEqualToAnchor:quoteWrap.topAnchor constant:9],
+      [quoteLbl.bottomAnchor constraintEqualToAnchor:quoteWrap.bottomAnchor constant:-9],
+      [quoteLbl.leadingAnchor constraintEqualToAnchor:quoteWrap.leadingAnchor constant:12],
+      [quoteLbl.trailingAnchor constraintEqualToAnchor:quoteWrap.trailingAnchor constant:-12],
+    ]];
+    lastAnchor = quoteWrap;
+  }
 
   UILabel *bodyLbl = [UILabel new];
   bodyLbl.translatesAutoresizingMaskIntoConstraints = NO;
@@ -313,76 +442,78 @@ void RBMessageDeleteNoteTouch(id touchesObj, __unused id eventObj) {
   if (!self.singleButton) {
     UIButton *cancelBtn = [UIButton buttonWithType:UIButtonTypeSystem];
     RBThemeStyleButton(cancelBtn, RBL(@"取消", @"Cancel"), NO);
-    cancelBtn.layer.cornerRadius = 23;
+    cancelBtn.layer.cornerRadius = 21;
     cancelBtn.accessibilityIdentifier = @"rb_msg_confirm_cancel";
     [cancelBtn addTarget:self action:@selector(cancelTapped) forControlEvents:UIControlEventTouchUpInside];
-    [cancelBtn.heightAnchor constraintEqualToConstant:46].active = YES;
+    [cancelBtn.heightAnchor constraintEqualToConstant:42].active = YES;
     [buttons addArrangedSubview:cancelBtn];
   }
 
   UIButton *okBtn = [UIButton buttonWithType:UIButtonTypeSystem];
   RBThemeStyleButton(okBtn, self.confirmLabel, YES);
   if (self.danger) {
-    okBtn.backgroundColor = RBThemeDanger();
-    [okBtn setTitleColor:UIColor.whiteColor forState:UIControlStateNormal];
+    UIButtonConfiguration *cfg = okBtn.configuration;
+    if (cfg) {
+      cfg.baseBackgroundColor = RBMessageDeleteDangerFill();
+      cfg.baseForegroundColor = UIColor.whiteColor;
+      cfg.background.backgroundColor = RBMessageDeleteDangerFill();
+      okBtn.configuration = cfg;
+    } else {
+      okBtn.backgroundColor = RBMessageDeleteDangerFill();
+      [okBtn setTitleColor:UIColor.whiteColor forState:UIControlStateNormal];
+    }
   }
-  okBtn.layer.cornerRadius = 23;
+  okBtn.layer.cornerRadius = 21;
   okBtn.accessibilityIdentifier = @"rb_msg_confirm_action";
   [okBtn addTarget:self action:@selector(confirmTapped) forControlEvents:UIControlEventTouchUpInside];
-  [okBtn.heightAnchor constraintEqualToConstant:46].active = YES;
+  [okBtn.heightAnchor constraintEqualToConstant:42].active = YES;
   [buttons addArrangedSubview:okBtn];
 
-  self.panelBottom = [self.panel.bottomAnchor constraintEqualToAnchor:self.view.bottomAnchor constant:360];
+  CGFloat cardW = MIN(320.0, MAX(240.0, UIScreen.mainScreen.bounds.size.width - 48.0));
   [NSLayoutConstraint activateConstraints:@[
     [self.scrim.topAnchor constraintEqualToAnchor:self.view.topAnchor],
     [self.scrim.leadingAnchor constraintEqualToAnchor:self.view.leadingAnchor],
     [self.scrim.trailingAnchor constraintEqualToAnchor:self.view.trailingAnchor],
     [self.scrim.bottomAnchor constraintEqualToAnchor:self.view.bottomAnchor],
 
-    [self.panel.leadingAnchor constraintEqualToAnchor:self.view.leadingAnchor],
-    [self.panel.trailingAnchor constraintEqualToAnchor:self.view.trailingAnchor],
-    self.panelBottom,
+    [self.panel.centerXAnchor constraintEqualToAnchor:self.view.centerXAnchor],
+    [self.panel.centerYAnchor constraintEqualToAnchor:self.view.centerYAnchor],
+    [self.panel.widthAnchor constraintEqualToConstant:cardW],
 
-    [grabber.topAnchor constraintEqualToAnchor:self.panel.topAnchor constant:10],
-    [grabber.centerXAnchor constraintEqualToAnchor:self.panel.centerXAnchor],
-    [grabber.widthAnchor constraintEqualToConstant:36],
-    [grabber.heightAnchor constraintEqualToConstant:5],
-
-    [titleLbl.topAnchor constraintEqualToAnchor:grabber.bottomAnchor constant:16],
+    [titleLbl.topAnchor constraintEqualToAnchor:self.panel.topAnchor constant:20],
     [titleLbl.leadingAnchor constraintEqualToAnchor:self.panel.leadingAnchor constant:20],
     [titleLbl.trailingAnchor constraintEqualToAnchor:self.panel.trailingAnchor constant:-20],
 
-    [bodyLbl.topAnchor constraintEqualToAnchor:titleLbl.bottomAnchor constant:8],
+    [bodyLbl.topAnchor constraintEqualToAnchor:lastAnchor.bottomAnchor constant:8],
     [bodyLbl.leadingAnchor constraintEqualToAnchor:self.panel.leadingAnchor constant:20],
     [bodyLbl.trailingAnchor constraintEqualToAnchor:self.panel.trailingAnchor constant:-20],
 
     [buttons.topAnchor constraintEqualToAnchor:bodyLbl.bottomAnchor constant:20],
     [buttons.leadingAnchor constraintEqualToAnchor:self.panel.leadingAnchor constant:20],
     [buttons.trailingAnchor constraintEqualToAnchor:self.panel.trailingAnchor constant:-20],
-    [buttons.bottomAnchor constraintEqualToAnchor:self.view.safeAreaLayoutGuide.bottomAnchor constant:-16],
+    [buttons.bottomAnchor constraintEqualToAnchor:self.panel.bottomAnchor constant:-20],
   ]];
 }
 
 - (void)viewDidAppear:(BOOL)animated {
   [super viewDidAppear:animated];
-  [self.view layoutIfNeeded];
-  self.panelBottom.constant = 0;
-  [UIView animateWithDuration:0.24
+  [UIView animateWithDuration:0.20
                         delay:0
-       usingSpringWithDamping:0.92
-        initialSpringVelocity:0.4
+       usingSpringWithDamping:0.9
+        initialSpringVelocity:0.3
                       options:UIViewAnimationOptionCurveEaseOut
                    animations:^{
     self.scrim.alpha = 1.0;
-    [self.view layoutIfNeeded];
+    self.panel.alpha = 1.0;
+    self.panel.transform = CGAffineTransformIdentity;
   } completion:nil];
 }
 
 - (void)dismissSheetWithCompletion:(void (^)(void))done {
-  self.panelBottom.constant = self.panel.bounds.size.height + 40;
-  [UIView animateWithDuration:0.18 animations:^{
+  [UIView animateWithDuration:0.16 animations:^{
     self.scrim.alpha = 0;
-    [self.view layoutIfNeeded];
+    self.panel.alpha = 0;
+    self.panel.transform = CGAffineTransformMakeScale(0.95, 0.95);
   } completion:^(__unused BOOL finished) {
     [self dismissViewControllerAnimated:NO completion:done];
   }];
@@ -421,7 +552,10 @@ static void RBShowMessageErrorSheet(NSString *title, NSString *message) {
 @property(nonatomic, weak) UIScrollView *chatScrollView;
 @property(nonatomic, strong) UIView *inlineRoot;
 @property(nonatomic, strong) UIView *checkboxLayer;
+@property(nonatomic, strong) UIView *topBar;
+@property(nonatomic, strong) UILabel *headerPillLabel;
 @property(nonatomic, strong) UIView *bottomBar;
+@property(nonatomic, strong) UIView *bottomCapsule;
 @property(nonatomic, strong) UILabel *countLabel;
 @property(nonatomic, strong) UIButton *selectAllButton;
 @property(nonatomic, strong) UIButton *deleteButton;
@@ -508,6 +642,7 @@ static UIScrollView *RBFindChatScrollViewInWindow(UIWindow *win) {
   self.checkboxLayer = cbLayer;
   [root addSubview:cbLayer];
 
+  [self buildTopBarInRoot:root];
   [self buildBottomBarInRoot:root];
   [win addSubview:root];
 
@@ -539,42 +674,114 @@ static UIScrollView *RBFindChatScrollViewInWindow(UIWindow *win) {
   [self.inlineRoot removeFromSuperview];
   self.inlineRoot = nil;
   self.checkboxLayer = nil;
+  self.topBar = nil;
+  self.headerPillLabel = nil;
   self.bottomBar = nil;
+  self.bottomCapsule = nil;
   [self.rowViews removeAllObjects];
   [self.rowEntryIds removeAllObjects];
   [self.checkboxPool removeAllObjects];
 }
 
+static void RBStyleFloatingSandPill(UIView *v, CGFloat radius) {
+  v.backgroundColor = RBMessageDeleteDynamicHex(0xFFFFFF, 0.97, 0x26262A, 0.96);
+  v.layer.cornerRadius = radius;
+  if (@available(iOS 13.0, *)) v.layer.cornerCurve = kCACornerCurveContinuous;
+  v.layer.borderWidth = 1.0 / UIScreen.mainScreen.scale;
+  v.layer.borderColor = RBThemeBorder().CGColor;
+  v.layer.shadowColor = UIColor.blackColor.CGColor;
+  v.layer.shadowOpacity = 0.08;
+  v.layer.shadowRadius = 8;
+  v.layer.shadowOffset = CGSizeMake(0, 2);
+}
+
+- (void)buildTopBarInRoot:(UIView *)root {
+  UIView *top = [UIView new];
+  top.translatesAutoresizingMaskIntoConstraints = NO;
+  top.accessibilityIdentifier = @"rb_msg_top_bar";
+  top.backgroundColor = RBThemeChrome();
+  self.topBar = top;
+  [root addSubview:top];
+
+  UIButton *closeBtn = [UIButton buttonWithType:UIButtonTypeSystem];
+  closeBtn.translatesAutoresizingMaskIntoConstraints = NO;
+  RBStyleFloatingSandPill(closeBtn, 22);
+  closeBtn.tintColor = RBThemeTextPrimary();
+  [closeBtn setImage:[RBGlyphImage(RBGlyphClose, 18, 1.9) imageWithRenderingMode:UIImageRenderingModeAlwaysTemplate]
+            forState:UIControlStateNormal];
+  closeBtn.accessibilityIdentifier = @"rb_msg_cancel_multi_top";
+  [closeBtn addTarget:self action:@selector(cancelTapped) forControlEvents:UIControlEventTouchUpInside];
+  [top addSubview:closeBtn];
+
+  UIView *headerPill = [UIView new];
+  headerPill.translatesAutoresizingMaskIntoConstraints = NO;
+  RBStyleFloatingSandPill(headerPill, 22);
+  [top addSubview:headerPill];
+
+  UILabel *headerLbl = [UILabel new];
+  headerLbl.translatesAutoresizingMaskIntoConstraints = NO;
+  headerLbl.font = RBThemeFont(15, UIFontWeightSemibold);
+  headerLbl.textColor = RBThemeTextPrimary();
+  self.headerPillLabel = headerLbl;
+  [headerPill addSubview:headerLbl];
+
+  UIButton *selAll = [UIButton buttonWithType:UIButtonTypeSystem];
+  selAll.translatesAutoresizingMaskIntoConstraints = NO;
+  RBStyleFloatingSandPill(selAll, 22);
+  selAll.titleLabel.font = RBThemeFont(14.5, UIFontWeightSemibold);
+  [selAll setTitleColor:RBThemeTextPrimary() forState:UIControlStateNormal];
+  selAll.contentEdgeInsets = UIEdgeInsetsMake(0, 16, 0, 16);
+  selAll.accessibilityIdentifier = @"rb_msg_select_all";
+  [selAll addTarget:self action:@selector(toggleSelectAll) forControlEvents:UIControlEventTouchUpInside];
+  self.selectAllButton = selAll;
+  [top addSubview:selAll];
+
+  [NSLayoutConstraint activateConstraints:@[
+    [top.topAnchor constraintEqualToAnchor:root.topAnchor],
+    [top.leadingAnchor constraintEqualToAnchor:root.leadingAnchor],
+    [top.trailingAnchor constraintEqualToAnchor:root.trailingAnchor],
+
+    [closeBtn.topAnchor constraintEqualToAnchor:root.safeAreaLayoutGuide.topAnchor constant:6],
+    [closeBtn.leadingAnchor constraintEqualToAnchor:top.leadingAnchor constant:16],
+    [closeBtn.widthAnchor constraintEqualToConstant:44],
+    [closeBtn.heightAnchor constraintEqualToConstant:44],
+    [closeBtn.bottomAnchor constraintEqualToAnchor:top.bottomAnchor constant:-10],
+
+    [headerPill.centerYAnchor constraintEqualToAnchor:closeBtn.centerYAnchor],
+    [headerPill.leadingAnchor constraintEqualToAnchor:closeBtn.trailingAnchor constant:10],
+    [headerPill.heightAnchor constraintEqualToConstant:44],
+    [headerLbl.leadingAnchor constraintEqualToAnchor:headerPill.leadingAnchor constant:16],
+    [headerLbl.trailingAnchor constraintEqualToAnchor:headerPill.trailingAnchor constant:-16],
+    [headerLbl.centerYAnchor constraintEqualToAnchor:headerPill.centerYAnchor],
+
+    [selAll.centerYAnchor constraintEqualToAnchor:closeBtn.centerYAnchor],
+    [selAll.trailingAnchor constraintEqualToAnchor:top.trailingAnchor constant:-16],
+    [selAll.heightAnchor constraintEqualToConstant:44],
+  ]];
+}
+
 - (void)buildBottomBarInRoot:(UIView *)root {
   UIView *bar = [UIView new];
   bar.translatesAutoresizingMaskIntoConstraints = NO;
-  bar.backgroundColor = RBThemeElevated();
+  bar.backgroundColor = RBThemeChrome();
   bar.accessibilityIdentifier = @"rb_msg_inline_bar";
   self.bottomBar = bar;
   [root addSubview:bar];
 
-  UIView *topLine = [UIView new];
-  topLine.translatesAutoresizingMaskIntoConstraints = NO;
-  topLine.backgroundColor = RBThemeBorder();
-  [bar addSubview:topLine];
+  UIView *capsule = [UIView new];
+  capsule.translatesAutoresizingMaskIntoConstraints = NO;
+  RBStyleFloatingSandPill(capsule, 28);
+  self.bottomCapsule = capsule;
+  [bar addSubview:capsule];
 
   UIButton *cancelBtn = [UIButton buttonWithType:UIButtonTypeSystem];
   cancelBtn.translatesAutoresizingMaskIntoConstraints = NO;
   RBThemeStyleButton(cancelBtn, RBL(@"取消", @"Cancel"), NO);
-  cancelBtn.contentEdgeInsets = UIEdgeInsetsMake(7, 14, 7, 14);
-  cancelBtn.layer.cornerRadius = 17;
+  cancelBtn.contentEdgeInsets = UIEdgeInsetsMake(0, 16, 0, 16);
+  cancelBtn.layer.cornerRadius = 19;
   cancelBtn.accessibilityIdentifier = @"rb_msg_cancel_multi";
   [cancelBtn addTarget:self action:@selector(cancelTapped) forControlEvents:UIControlEventTouchUpInside];
-  [bar addSubview:cancelBtn];
-
-  UIButton *selAll = [UIButton buttonWithType:UIButtonTypeSystem];
-  selAll.translatesAutoresizingMaskIntoConstraints = NO;
-  selAll.titleLabel.font = RBThemeFont(14, UIFontWeightSemibold);
-  [selAll setTitleColor:RBThemeAccent() forState:UIControlStateNormal];
-  selAll.accessibilityIdentifier = @"rb_msg_select_all";
-  [selAll addTarget:self action:@selector(toggleSelectAll) forControlEvents:UIControlEventTouchUpInside];
-  self.selectAllButton = selAll;
-  [bar addSubview:selAll];
+  [capsule addSubview:cancelBtn];
 
   UILabel *cnt = [UILabel new];
   cnt.translatesAutoresizingMaskIntoConstraints = NO;
@@ -582,42 +789,42 @@ static UIScrollView *RBFindChatScrollViewInWindow(UIWindow *win) {
   cnt.textColor = RBThemeTextSecondary();
   cnt.textAlignment = NSTextAlignmentCenter;
   self.countLabel = cnt;
-  [bar addSubview:cnt];
+  [capsule addSubview:cnt];
 
   UIButton *del = [UIButton buttonWithType:UIButtonTypeSystem];
   del.translatesAutoresizingMaskIntoConstraints = NO;
   del.titleLabel.font = RBThemeFont(14, UIFontWeightSemibold);
-  del.layer.cornerRadius = 18;
-  del.contentEdgeInsets = UIEdgeInsetsMake(8, 16, 8, 16);
+  del.layer.cornerRadius = 19;
+  del.contentEdgeInsets = UIEdgeInsetsMake(0, 18, 0, 18);
   del.accessibilityIdentifier = @"rb_msg_delete_confirm_multi";
   [del setTitleColor:UIColor.whiteColor forState:UIControlStateNormal];
   [del addTarget:self action:@selector(deleteTapped) forControlEvents:UIControlEventTouchUpInside];
   self.deleteButton = del;
-  [bar addSubview:del];
+  [capsule addSubview:del];
 
   [NSLayoutConstraint activateConstraints:@[
     [bar.leadingAnchor constraintEqualToAnchor:root.leadingAnchor],
     [bar.trailingAnchor constraintEqualToAnchor:root.trailingAnchor],
     [bar.bottomAnchor constraintEqualToAnchor:root.bottomAnchor],
 
-    [topLine.topAnchor constraintEqualToAnchor:bar.topAnchor],
-    [topLine.leadingAnchor constraintEqualToAnchor:bar.leadingAnchor],
-    [topLine.trailingAnchor constraintEqualToAnchor:bar.trailingAnchor],
-    [topLine.heightAnchor constraintEqualToConstant:1.0 / UIScreen.mainScreen.scale],
+    [capsule.topAnchor constraintEqualToAnchor:bar.topAnchor constant:16],
+    [capsule.leadingAnchor constraintEqualToAnchor:bar.leadingAnchor constant:16],
+    [capsule.trailingAnchor constraintEqualToAnchor:bar.trailingAnchor constant:-16],
+    [capsule.heightAnchor constraintEqualToConstant:56],
+    [capsule.bottomAnchor constraintEqualToAnchor:root.safeAreaLayoutGuide.bottomAnchor constant:-10],
 
-    [cancelBtn.leadingAnchor constraintEqualToAnchor:bar.leadingAnchor constant:14],
-    [cancelBtn.centerYAnchor constraintEqualToAnchor:del.centerYAnchor],
+    [cancelBtn.leadingAnchor constraintEqualToAnchor:capsule.leadingAnchor constant:9],
+    [cancelBtn.centerYAnchor constraintEqualToAnchor:capsule.centerYAnchor],
+    [cancelBtn.heightAnchor constraintEqualToConstant:38],
 
-    [selAll.leadingAnchor constraintEqualToAnchor:cancelBtn.trailingAnchor constant:10],
-    [selAll.centerYAnchor constraintEqualToAnchor:del.centerYAnchor],
+    [cnt.leadingAnchor constraintGreaterThanOrEqualToAnchor:cancelBtn.trailingAnchor constant:8],
+    [cnt.trailingAnchor constraintLessThanOrEqualToAnchor:del.leadingAnchor constant:-8],
+    [cnt.centerXAnchor constraintEqualToAnchor:capsule.centerXAnchor],
+    [cnt.centerYAnchor constraintEqualToAnchor:capsule.centerYAnchor],
 
-    [cnt.leadingAnchor constraintGreaterThanOrEqualToAnchor:selAll.trailingAnchor constant:6],
-    [cnt.trailingAnchor constraintLessThanOrEqualToAnchor:del.leadingAnchor constant:-6],
-    [cnt.centerYAnchor constraintEqualToAnchor:del.centerYAnchor],
-
-    [del.topAnchor constraintEqualToAnchor:bar.topAnchor constant:12],
-    [del.trailingAnchor constraintEqualToAnchor:bar.trailingAnchor constant:-14],
-    [del.bottomAnchor constraintEqualToAnchor:root.safeAreaLayoutGuide.bottomAnchor constant:-12],
+    [del.trailingAnchor constraintEqualToAnchor:capsule.trailingAnchor constant:-9],
+    [del.centerYAnchor constraintEqualToAnchor:capsule.centerYAnchor],
+    [del.heightAnchor constraintEqualToConstant:38],
   ]];
 }
 
@@ -641,10 +848,13 @@ static UIScrollView *RBFindChatScrollViewInWindow(UIWindow *win) {
   }
   if (!host) return;
 
-  CGFloat barTopY = self.bottomBar.frame.origin.y > 100
-      ? self.bottomBar.frame.origin.y
-      : (win.bounds.size.height - 96);
-  CGFloat minTopY = MAX(64.0, [sv convertRect:sv.bounds toView:win].origin.y);
+  CGFloat barTopY = self.bottomCapsule.frame.origin.y > 100
+      ? (self.bottomBar.frame.origin.y + self.bottomCapsule.frame.origin.y - 6)
+      : (self.bottomBar.frame.origin.y > 100 ? self.bottomBar.frame.origin.y : (win.bounds.size.height - 96));
+  CGFloat topBarMax = (self.topBar && self.topBar.frame.size.height > 10)
+      ? CGRectGetMaxY(self.topBar.frame)
+      : 64.0;
+  CGFloat minTopY = MAX(topBarMax, [sv convertRect:sv.bounds toView:win].origin.y);
 
   NSMutableArray<UIView *> *nextViews = [NSMutableArray array];
   NSMutableArray<NSString *> *nextIds = [NSMutableArray array];
@@ -746,14 +956,14 @@ static UIScrollView *RBFindChatScrollViewInWindow(UIWindow *win) {
     cb.frame = CGRectMake(12.0, cy - 11.0, 22.0, 22.0);
     BOOL checked = [self.selectedIds containsObject:mid];
     if (checked) {
-      cb.backgroundColor = RBThemeDanger();
+      cb.backgroundColor = RBThemePrimaryButton();
       cb.layer.borderWidth = 0;
-      cb.image = [RBGlyphImage(RBGlyphCheck, 13, 2.4) imageWithRenderingMode:UIImageRenderingModeAlwaysTemplate];
-      cb.tintColor = UIColor.whiteColor;
+      cb.image = [RBGlyphImage(RBGlyphCheck, 13, 2.3) imageWithRenderingMode:UIImageRenderingModeAlwaysTemplate];
+      cb.tintColor = RBThemeOnPrimaryButton();
     } else {
       cb.backgroundColor = RBThemeElevated();
       cb.layer.borderWidth = 1.5;
-      cb.layer.borderColor = RBThemeTextMuted().CGColor;
+      cb.layer.borderColor = RBMessageDeleteDynamicHex(0xC7C7CC, 1.0, 0x52525B, 1.0).CGColor;
       cb.image = nil;
     }
     cb.accessibilityIdentifier = [NSString stringWithFormat:@"rb_msg_cb_%@", mid];
@@ -770,14 +980,16 @@ static UIScrollView *RBFindChatScrollViewInWindow(UIWindow *win) {
 
 - (BOOL)gestureRecognizer:(UIGestureRecognizer *)gestureRecognizer shouldReceiveTouch:(UITouch *)touch {
   CGPoint pt = [touch locationInView:self.inlineRoot];
-  if (pt.y >= self.bottomBar.frame.origin.y) return NO;
+  if (self.topBar && pt.y <= CGRectGetMaxY(self.topBar.frame)) return NO;
+  if (self.bottomBar && pt.y >= self.bottomBar.frame.origin.y) return NO;
   return YES;
 }
 
 - (void)handleChatTap:(UITapGestureRecognizer *)tap {
   if (self.deleting || tap.state != UIGestureRecognizerStateEnded) return;
   CGPoint winPt = [tap locationInView:self.hostWindow];
-  if (winPt.y >= self.bottomBar.frame.origin.y) return;
+  if (self.topBar && winPt.y <= CGRectGetMaxY(self.topBar.frame)) return;
+  if (self.bottomBar && winPt.y >= self.bottomBar.frame.origin.y) return;
 
   for (NSUInteger i = 0; i < self.rowViews.count && i < self.rowEntryIds.count; i++) {
     UIView *rv = self.rowViews[i];
@@ -786,6 +998,10 @@ static UIScrollView *RBFindChatScrollViewInWindow(UIWindow *win) {
       NSString *mid = self.rowEntryIds[i];
       if ([self.selectedIds containsObject:mid]) [self.selectedIds removeObject:mid];
       else [self.selectedIds addObject:mid];
+      if (@available(iOS 10.0, *)) {
+        UIImpactFeedbackGenerator *haptic = [[UIImpactFeedbackGenerator alloc] initWithStyle:UIImpactFeedbackStyleLight];
+        [haptic impactOccurred];
+      }
       [self updateBottomBar];
       [self syncFrame];
       return;
@@ -795,18 +1011,25 @@ static UIScrollView *RBFindChatScrollViewInWindow(UIWindow *win) {
 
 - (void)updateBottomBar {
   NSUInteger n = self.selectedIds.count;
-  self.countLabel.text = [NSString stringWithFormat:RBL(@"已选 %lu 条", @"%lu selected"), (unsigned long)n];
+  if (self.headerPillLabel) {
+    self.headerPillLabel.text = n > 0
+        ? [NSString stringWithFormat:RBL(@"已选 %lu 条", @"%lu selected"), (unsigned long)n]
+        : RBL(@"选择消息", @"Select messages");
+  }
+  self.countLabel.text = n > 0
+      ? [NSString stringWithFormat:RBL(@"已选 %lu 条", @"%lu selected"), (unsigned long)n]
+      : RBL(@"轻点消息进行选择", @"Tap to select");
   NSString *btnTitle = n > 0
       ? [NSString stringWithFormat:RBL(@"删除 (%lu)", @"Delete (%lu)"), (unsigned long)n]
       : RBL(@"删除", @"Delete");
   [self.deleteButton setTitle:btnTitle forState:UIControlStateNormal];
   BOOL canDelete = (n > 0 && !self.deleting);
   self.deleteButton.enabled = canDelete;
-  self.deleteButton.backgroundColor = canDelete ? RBThemeDanger() : RBThemeSecondaryFill();
+  self.deleteButton.backgroundColor = canDelete ? RBMessageDeleteDangerFill() : RBThemeSecondaryFill();
   [self.deleteButton setTitleColor:(canDelete ? UIColor.whiteColor : RBThemeTextMuted()) forState:UIControlStateNormal];
 
   BOOL allSelected = (self.messages.count > 0 && n == self.messages.count);
-  [self.selectAllButton setTitle:(allSelected ? RBL(@"取消全选", @"Clear") : RBL(@"全选", @"Select all"))
+  [self.selectAllButton setTitle:(allSelected ? RBL(@"取消全选", @"Deselect all") : RBL(@"全选", @"Select all"))
                         forState:UIControlStateNormal];
 }
 
@@ -1001,13 +1224,11 @@ static void RBStartSingleDelete(NSString *agentId, NSString *touchedText) {
     }
     NSString *msgId = matched[@"id"];
     NSString *preview = RBMessageDeleteSafeStr(matched[@"text"]);
-    NSString *clipped = preview.length > 72 ? [[preview substringToIndex:69] stringByAppendingString:@"..."] : preview;
-    NSString *body = clipped.length
-        ? [NSString stringWithFormat:RBL(@"“%@”将被永久删除，无法恢复。", @"\"%@\" will be permanently deleted."), clipped]
-        : RBL(@"这条消息将被永久删除，无法恢复。", @"This message will be permanently deleted.");
+    NSString *clipped = preview.length > 140 ? [[preview substringToIndex:139] stringByAppendingString:@"…"] : preview;
     [RBMessageConfirmSheet presentFrom:RBTopController()
                                  title:RBL(@"删除这条消息？", @"Delete this message?")
-                                  body:body
+                                 quote:clipped
+                                  body:RBL(@"删除后将无法恢复。", @"Deleted messages cannot be recovered.")
                           confirmLabel:RBL(@"删除", @"Delete")
                                 danger:YES
                           singleButton:NO
@@ -1046,18 +1267,22 @@ static void RBStartMultiSelect(NSString *agentId, NSString *touchedText) {
 
 @implementation RBSheetAttachment
 
-- (UIButton *)makeRowButton:(NSString *)aid glyph:(RBGlyph)glyph title:(NSString *)title tint:(UIColor *)tint target:(SEL)sel {
+- (UIButton *)makeRowButton:(NSString *)aid
+                  glyphKind:(RBMessageDeleteGlyphKind)glyphKind
+                      title:(NSString *)title
+                       tint:(UIColor *)tint
+                     target:(SEL)sel {
   UIButton *btn = [UIButton buttonWithType:UIButtonTypeSystem];
   btn.translatesAutoresizingMaskIntoConstraints = NO;
   btn.accessibilityIdentifier = aid;
   btn.contentHorizontalAlignment = UIControlContentHorizontalAlignmentLeading;
-  [btn setImage:[RBGlyphImage(glyph, 18, 1.9) imageWithRenderingMode:UIImageRenderingModeAlwaysTemplate]
+  [btn setImage:RBMessageDeleteIconImage(glyphKind, 18.5)
        forState:UIControlStateNormal];
-  [btn setTitle:[NSString stringWithFormat:@"  %@", title] forState:UIControlStateNormal];
+  [btn setTitle:[NSString stringWithFormat:@"   %@", title] forState:UIControlStateNormal];
   btn.tintColor = tint;
   [btn setTitleColor:tint forState:UIControlStateNormal];
   btn.titleLabel.font = RBThemeFont(16, UIFontWeightRegular);
-  btn.contentEdgeInsets = UIEdgeInsetsMake(0, 18, 0, 18);
+  btn.contentEdgeInsets = UIEdgeInsetsMake(0, 20, 0, 20);
   [btn addTarget:self action:sel forControlEvents:UIControlEventTouchUpInside];
   return btn;
 }
@@ -1072,7 +1297,7 @@ static void RBStartMultiSelect(NSString *agentId, NSString *touchedText) {
   card.layer.borderWidth = 0;
 
   UIButton *multiBtn = [self makeRowButton:@"rb_msg_delete_multi"
-                                     glyph:RBGlyphFilter
+                                 glyphKind:RBMessageDeleteGlyphListChecks
                                      title:RBL(@"多选", @"Select")
                                       tint:RBThemeTextPrimary()
                                     target:@selector(multiTapped)];
@@ -1080,16 +1305,16 @@ static void RBStartMultiSelect(NSString *agentId, NSString *touchedText) {
   div.translatesAutoresizingMaskIntoConstraints = NO;
   div.backgroundColor = RBThemeBorder();
   UIButton *singleBtn = [self makeRowButton:@"rb_msg_delete_single"
-                                      glyph:RBGlyphTrash
+                                  glyphKind:RBMessageDeleteGlyphTrash
                                       title:RBL(@"删除", @"Delete")
-                                       tint:RBThemeDanger()
+                                       tint:RBMessageDeleteDangerText()
                                      target:@selector(singleTapped)];
 
   [card addSubview:multiBtn];
   [card addSubview:div];
   [card addSubview:singleBtn];
 
-  CGFloat rowH = 46.0;
+  CGFloat rowH = 52.0;
   CGFloat divH = 1.0 / UIScreen.mainScreen.scale;
   self.cardHeight = rowH * 2 + divH;
 
@@ -1100,7 +1325,7 @@ static void RBStartMultiSelect(NSString *agentId, NSString *touchedText) {
     [multiBtn.heightAnchor constraintEqualToConstant:rowH],
 
     [div.topAnchor constraintEqualToAnchor:multiBtn.bottomAnchor],
-    [div.leadingAnchor constraintEqualToAnchor:card.leadingAnchor constant:50],
+    [div.leadingAnchor constraintEqualToAnchor:card.leadingAnchor constant:54],
     [div.trailingAnchor constraintEqualToAnchor:card.trailingAnchor],
     [div.heightAnchor constraintEqualToConstant:divH],
 

@@ -47,23 +47,24 @@
     '.rokbot-bot-profile',
   ].join(', ');
 
-  const ICON_TRASH = '<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" '
-    + 'stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">'
-    + '<polyline points="3 6 5 6 21 6"/>'
-    + '<path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6"/>'
-    + '<path d="M10 11v6M14 11v6"/>'
-    + '<path d="M9 6V4a1 1 0 0 1 1-1h4a1 1 0 0 1 1 1v2"/>'
+  const ICON_TRASH = '<svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" '
+    + 'stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">'
+    + '<path d="M2.75 4.25h10.5"/>'
+    + '<path d="M6.25 4.25V3a1 1 0 0 1 1-1h1.5a1 1 0 0 1 1 1v1.25"/>'
+    + '<path d="M4.25 4.25l.55 8.1a1.25 1.25 0 0 0 1.25 1.15h3.9a1.25 1.25 0 0 0 1.25-1.15l.55-8.1"/>'
     + '</svg>';
 
-  const ICON_SELECT = '<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" '
-    + 'stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">'
-    + '<rect x="3" y="3" width="18" height="18" rx="4"/>'
-    + '<path d="M8 12.5l2.7 2.7L16.5 9"/>'
+  const ICON_SELECT = '<svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" '
+    + 'stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">'
+    + '<path d="M2.25 5.25l1.35 1.35L5.85 4"/>'
+    + '<path d="M7.5 5.25h6.25"/>'
+    + '<path d="M2.25 10.75l1.35 1.35L5.85 9.5"/>'
+    + '<path d="M7.5 10.75h6.25"/>'
     + '</svg>';
 
-  const ICON_CHECK = '<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" '
-    + 'stroke-width="2.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">'
-    + '<path d="M5 12.5l4.5 4.5L19 7"/>'
+  const ICON_CHECK = '<svg width="11" height="11" viewBox="0 0 16 16" fill="none" stroke="currentColor" '
+    + 'stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">'
+    + '<path d="M3.25 8.5l3.1 3.1L12.75 4.75"/>'
     + '</svg>';
 
   function safeStr(v) {
@@ -178,55 +179,61 @@
   position: fixed;
   z-index: 2147483000;
   min-width: 196px;
-  padding: 6px;
-  border-radius: 12px;
-  background: var(--cursor-bg-elevated, var(--bg-elevated, #ffffff));
-  color: var(--cursor-text-primary, var(--text-primary, #141416));
-  border: 1px solid var(--cursor-stroke-quaternary, var(--border-subtle, rgba(0, 0, 0, 0.1)));
-  box-shadow: 0 12px 32px rgba(0, 0, 0, 0.16), 0 2px 6px rgba(0, 0, 0, 0.08);
-  font-family: var(--font-sans, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif);
-  backdrop-filter: blur(18px);
+  padding: 5px;
+  border-radius: var(--sand-menu-radius, 16px);
+  background: var(--sand-bg-elevated, var(--cursor-bg-elevated, #ffffff));
+  color: var(--sand-text-primary, var(--cursor-text-primary, #1c1c1c));
+  border: 1px solid var(--sand-border-secondary-translucent, var(--cursor-stroke-secondary, rgba(28, 28, 28, 0.12)));
+  box-shadow: var(--cursor-box-shadow-lg, 0 12px 32px rgba(0, 0, 0, 0.14), 0 2px 6px rgba(0, 0, 0, 0.06));
+  font-family: var(--cursor-font-family-sans, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif);
 }
 html.dark [${MENU_ATTR}],
 html[data-theme*="dark"] [${MENU_ATTR}],
 .cursor-dark [${MENU_ATTR}],
 [data-theme="dark"] [${MENU_ATTR}] {
-  background: var(--cursor-bg-elevated, var(--bg-elevated, #222226));
-  color: var(--cursor-text-primary, var(--text-primary, #f4f4f6));
-  border-color: var(--cursor-stroke-quaternary, var(--border-subtle, rgba(255, 255, 255, 0.12)));
+  background: var(--sand-bg-elevated, var(--cursor-bg-elevated, #222226));
+  color: var(--sand-text-primary, var(--cursor-text-primary, #f5f5f7));
+  border-color: var(--sand-border-secondary-translucent, rgba(255, 255, 255, 0.14));
   box-shadow: 0 18px 42px rgba(0, 0, 0, 0.48);
 }
 .rokbot-msg-menu__divider {
   height: 1px;
   margin: 4px 8px;
-  background: var(--ui-menu-divider-color, var(--cursor-stroke-quaternary, rgba(128, 128, 140, 0.22)));
+  background: var(--ui-menu-divider-color, var(--sand-border-tertiary-translucent, rgba(28, 28, 28, 0.08)));
 }
 .rokbot-msg-menu__item {
   width: 100%;
+  min-height: var(--sand-menu-row-height, 32px);
   display: flex;
   align-items: center;
-  gap: 8px;
-  padding: 7px 10px;
+  gap: var(--sand-menu-row-gap, 8px);
+  padding: 6px 10px;
   border: 0;
-  border-radius: 8px;
+  border-radius: var(--sand-menu-row-radius, 10px);
   background: transparent;
   color: inherit;
-  font-size: 13px;
-  font-weight: 500;
+  font-size: var(--sand-menu-font-size, 14px);
+  line-height: var(--sand-menu-line-height, 20px);
+  font-weight: 400;
   text-align: left;
   cursor: pointer;
 }
-.rokbot-msg-menu__item:hover {
-  background: var(--cursor-bg-hover, var(--bg-hover, rgba(128, 128, 140, 0.12)));
+.rokbot-msg-menu__item:hover,
+.rokbot-msg-menu__item[data-highlighted] {
+  background: var(--sand-bg-hover, var(--cursor-bg-hover, rgba(28, 28, 28, 0.06)));
 }
-.rokbot-msg-menu__item--danger {
-  color: #dc2626 !important;
+.rokbot-msg-menu__item--danger,
+.rokbot-msg-menu__item--danger [data-component="menu-item-left"],
+.rokbot-msg-menu__item--danger [data-component="menu-item-label"] {
+  color: var(--sand-text-red-primary, var(--cursor-danger, #cd2834)) !important;
 }
 html.dark .rokbot-msg-menu__item--danger,
+html.dark .rokbot-msg-menu__item--danger [data-component="menu-item-left"],
+html.dark .rokbot-msg-menu__item--danger [data-component="menu-item-label"],
 html[data-theme*="dark"] .rokbot-msg-menu__item--danger,
 .cursor-dark .rokbot-msg-menu__item--danger,
 [data-theme="dark"] .rokbot-msg-menu__item--danger {
-  color: #f87171 !important;
+  color: var(--cursor-danger, #ff6161) !important;
 }
 .rokbot-msg-confirm__backdrop {
   position: fixed;
@@ -235,40 +242,39 @@ html[data-theme*="dark"] .rokbot-msg-menu__item--danger,
   display: flex;
   align-items: center;
   justify-content: center;
-  padding: 20px;
-  background: rgba(0, 0, 0, 0.44);
+  padding: 16px;
+  background: var(--sand-bg-scrim, rgba(0, 0, 0, 0.48));
   backdrop-filter: blur(4px);
 }
 .rokbot-msg-confirm__dialog {
-  width: min(380px, 100%);
-  padding: 18px 20px;
-  border-radius: 14px;
-  background: var(--cursor-bg-elevated, var(--bg-elevated, #ffffff));
-  color: var(--cursor-text-primary, var(--text-primary, #141416));
-  border: 1px solid var(--cursor-stroke-quaternary, var(--border-subtle, rgba(0, 0, 0, 0.1)));
-  box-shadow: 0 22px 48px rgba(0, 0, 0, 0.24);
-  font-family: var(--font-sans, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif);
+  width: min(400px, calc(100vw - 32px));
+  padding: var(--cursor-spacing-4, 18px) 20px;
+  border-radius: var(--cursor-radius-xl, 16px);
+  background: var(--sand-bg-elevated, var(--cursor-bg-elevated, #ffffff));
+  color: var(--sand-text-primary, var(--cursor-text-primary, #1c1c1c));
+  border: 1px solid var(--sand-border-secondary-translucent, var(--cursor-stroke-secondary, rgba(28, 28, 28, 0.12)));
+  box-shadow: var(--cursor-box-shadow-lg, 0 22px 48px rgba(0, 0, 0, 0.20));
+  font-family: var(--cursor-font-family-sans, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif);
 }
 html.dark .rokbot-msg-confirm__dialog,
 html[data-theme*="dark"] .rokbot-msg-confirm__dialog,
 .cursor-dark .rokbot-msg-confirm__dialog,
 [data-theme="dark"] .rokbot-msg-confirm__dialog {
-  background: var(--cursor-bg-elevated, var(--bg-elevated, #202024));
-  color: var(--cursor-text-primary, var(--text-primary, #f4f4f6));
-  border-color: var(--cursor-stroke-quaternary, var(--border-subtle, rgba(255, 255, 255, 0.12)));
+  background: var(--sand-bg-elevated, var(--cursor-bg-elevated, #202024));
+  color: var(--sand-text-primary, var(--cursor-text-primary, #f5f5f7));
+  border-color: var(--sand-border-secondary-translucent, rgba(255, 255, 255, 0.14));
 }
 .rokbot-msg-confirm__title {
   margin: 0 0 8px;
-  font-size: 15px;
+  font-size: var(--sand-font-size-xl, 17px);
   font-weight: 600;
   line-height: 1.35;
 }
 .rokbot-msg-confirm__body {
   margin: 0 0 18px;
-  font-size: 13px;
-  line-height: 1.5;
-  color: var(--cursor-text-secondary, var(--text-secondary, inherit));
-  opacity: 0.85;
+  font-size: var(--sand-font-size-base, 14px);
+  line-height: 1.48;
+  color: var(--sand-text-secondary, var(--cursor-text-secondary, rgba(28, 28, 28, 0.7)));
   word-break: break-word;
 }
 .rokbot-msg-confirm__actions {
@@ -277,23 +283,30 @@ html[data-theme*="dark"] .rokbot-msg-confirm__dialog,
   gap: 8px;
 }
 .rokbot-msg-btn {
-  border: 1px solid var(--cursor-stroke-quaternary, var(--border-subtle, rgba(128, 128, 140, 0.24)));
-  border-radius: 8px;
+  border: 1px solid var(--sand-border-secondary-translucent, rgba(28, 28, 28, 0.12));
+  border-radius: var(--sand-menu-row-radius, 10px);
+  min-height: 34px;
   padding: 6px 14px;
-  font-size: 13px;
+  font-size: var(--sand-font-size-base, 14px);
   font-weight: 500;
   cursor: pointer;
-  background: var(--cursor-bg-secondary, var(--bg-secondary, rgba(128, 128, 140, 0.12)));
-  color: inherit;
+  background: var(--sand-bg-secondary, rgba(28, 28, 28, 0.06));
+  color: var(--sand-text-primary, inherit);
+}
+.rokbot-msg-btn:hover:not(:disabled) {
+  background: var(--sand-bg-secondary-hover, rgba(28, 28, 28, 0.10));
 }
 .rokbot-msg-btn:disabled {
-  opacity: 0.45;
+  opacity: 0.42;
   cursor: not-allowed;
 }
 .rokbot-msg-btn--danger {
   border-color: transparent;
-  background: #dc2626;
+  background: var(--sand-bg-red-primary, #e72e3b);
   color: #ffffff;
+}
+.rokbot-msg-btn--danger:hover:not(:disabled) {
+  background: var(--sand-bg-red-primary-hover, #c82532);
 }
 .rokbot-msg-selecting [${ROW_KEY_ATTR}] {
   position: relative;
@@ -303,8 +316,14 @@ html[data-theme*="dark"] .rokbot-msg-confirm__dialog,
   transition: background-color 120ms ease;
 }
 .rokbot-msg-row--selected {
-  background: rgba(220, 38, 38, 0.08) !important;
+  background: var(--sand-bg-hover, rgba(28, 28, 28, 0.06)) !important;
   border-radius: 12px;
+}
+html.dark .rokbot-msg-row--selected,
+html[data-theme*="dark"] .rokbot-msg-row--selected,
+.cursor-dark .rokbot-msg-row--selected,
+[data-theme="dark"] .rokbot-msg-row--selected {
+  background: var(--sand-bg-hover, rgba(255, 255, 255, 0.08)) !important;
 }
 [${CHECK_ATTR}] {
   position: absolute;
@@ -313,42 +332,52 @@ html[data-theme*="dark"] .rokbot-msg-confirm__dialog,
   width: 20px;
   height: 20px;
   border-radius: 999px;
-  border: 1.5px solid var(--cursor-stroke-tertiary, rgba(128, 128, 140, 0.55));
-  background: var(--cursor-bg-elevated, var(--bg-elevated, #ffffff));
+  border: 1.5px solid var(--sand-border-secondary-translucent, rgba(28, 28, 28, 0.28));
+  background: var(--sand-bg-elevated, var(--cursor-bg-elevated, #ffffff));
   color: transparent;
   display: inline-flex;
   align-items: center;
   justify-content: center;
   pointer-events: none;
   z-index: 4;
+  transition: background-color 120ms ease, border-color 120ms ease, transform 120ms ease;
 }
 html.dark [${CHECK_ATTR}],
 html[data-theme*="dark"] [${CHECK_ATTR}],
 .cursor-dark [${CHECK_ATTR}],
 [data-theme="dark"] [${CHECK_ATTR}] {
-  background: var(--cursor-bg-elevated, var(--bg-elevated, #242428));
+  border-color: var(--sand-border-secondary-translucent, rgba(255, 255, 255, 0.30));
+  background: var(--sand-bg-elevated, var(--cursor-bg-elevated, #242428));
 }
 .rokbot-msg-row--selected [${CHECK_ATTR}] {
-  border-color: #dc2626;
-  background: #dc2626;
-  color: #ffffff;
+  border-color: var(--sand-bg-primary, #1c1c1c);
+  background: var(--sand-bg-primary, #1c1c1c);
+  color: var(--sand-text-inverted, #ffffff);
+}
+html.dark .rokbot-msg-row--selected [${CHECK_ATTR}],
+html[data-theme*="dark"] .rokbot-msg-row--selected [${CHECK_ATTR}],
+.cursor-dark .rokbot-msg-row--selected [${CHECK_ATTR}],
+[data-theme="dark"] .rokbot-msg-row--selected [${CHECK_ATTR}] {
+  border-color: var(--sand-bg-primary, #f5f5f7);
+  background: var(--sand-bg-primary, #f5f5f7);
+  color: var(--sand-text-inverted, #1c1c1c);
 }
 .rokbot-msg-select-bar {
   position: fixed;
   left: 50%;
-  bottom: max(16px, env(safe-area-inset-bottom, 16px));
+  bottom: max(18px, env(safe-area-inset-bottom, 18px));
   transform: translateX(-50%);
   z-index: 2147482950;
   display: flex;
   align-items: center;
-  gap: 10px;
-  padding: 9px 14px;
+  gap: 8px;
+  padding: 8px 10px 8px 16px;
   border-radius: 999px;
-  background: var(--cursor-bg-elevated, var(--bg-elevated, #ffffff));
-  color: var(--cursor-text-primary, var(--text-primary, #141416));
-  border: 1px solid var(--cursor-stroke-quaternary, var(--border-subtle, rgba(0, 0, 0, 0.12)));
-  box-shadow: 0 14px 36px rgba(0, 0, 0, 0.2);
-  font-family: var(--font-sans, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif);
+  background: var(--sand-bg-elevated, var(--cursor-bg-elevated, #ffffff));
+  color: var(--sand-text-primary, var(--cursor-text-primary, #1c1c1c));
+  border: 1px solid var(--sand-border-secondary-translucent, rgba(28, 28, 28, 0.14));
+  box-shadow: 0 12px 32px rgba(0, 0, 0, 0.14);
+  font-family: var(--cursor-font-family-sans, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif);
   backdrop-filter: blur(18px);
   max-width: calc(100vw - 24px);
 }
@@ -356,15 +385,19 @@ html.dark .rokbot-msg-select-bar,
 html[data-theme*="dark"] .rokbot-msg-select-bar,
 .cursor-dark .rokbot-msg-select-bar,
 [data-theme="dark"] .rokbot-msg-select-bar {
-  background: var(--cursor-bg-elevated, var(--bg-elevated, #222226));
-  color: var(--cursor-text-primary, var(--text-primary, #f4f4f6));
-  border-color: var(--cursor-stroke-quaternary, var(--border-subtle, rgba(255, 255, 255, 0.14)));
+  background: var(--sand-bg-elevated, var(--cursor-bg-elevated, #222226));
+  color: var(--sand-text-primary, var(--cursor-text-primary, #f5f5f7));
+  border-color: var(--sand-border-secondary-translucent, rgba(255, 255, 255, 0.14));
+}
+.rokbot-msg-select-bar .rokbot-msg-btn {
+  border-radius: 999px;
 }
 .rokbot-msg-select-bar__count {
-  font-size: 13px;
-  font-weight: 600;
+  font-size: var(--sand-font-size-base, 14px);
+  font-weight: 500;
+  color: var(--sand-text-secondary, inherit);
   white-space: nowrap;
-  padding: 0 4px;
+  padding-right: 4px;
 }
 `;
 
@@ -682,37 +715,73 @@ html[data-theme*="dark"] .rokbot-msg-select-bar,
       } catch {}
     };
 
-    const makeMenuItems = (rowInfo, itemClassName) => {
-      const multiItem = doc.createElement('button');
-      multiItem.type = 'button';
-      multiItem.setAttribute('role', 'menuitem');
-      multiItem.setAttribute('data-rokbot-msg-injected', '1');
-      multiItem.className = itemClassName
-        ? `${itemClassName} rokbot-msg-menu__item`
-        : 'rokbot-msg-menu__item';
-      multiItem.dataset.action = 'multi';
-      multiItem.innerHTML = `${ICON_SELECT}<span>${t('多选', 'Select')}</span>`;
-      multiItem.addEventListener('click', ev => {
+    const buildMenuRowElement = (sampleItem, { action, label, iconHtml, danger = false, onSelect }) => {
+      if (sampleItem && typeof sampleItem.cloneNode === 'function'
+          && sampleItem.querySelector?.('[data-component="menu-item-label"]')) {
+        const cloned = sampleItem.cloneNode(true);
+        cloned.removeAttribute('id');
+        cloned.removeAttribute('data-highlighted');
+        cloned.setAttribute('role', 'menuitem');
+        cloned.setAttribute('data-rokbot-msg-injected', '1');
+        cloned.dataset.action = action;
+        if (danger) cloned.classList.add('rokbot-msg-menu__item--danger');
+        const labelEl = cloned.querySelector('[data-component="menu-item-label"]');
+        if (labelEl) labelEl.textContent = label;
+        const leftEl = cloned.querySelector('[data-component="menu-item-left"]');
+        if (leftEl) leftEl.innerHTML = iconHtml;
+        const descEl = cloned.querySelector('[data-component="menu-item-description"]');
+        if (descEl) descEl.remove();
+        const trailEl = cloned.querySelector('[data-component="menu-item-trailing"], [data-component="menu-item-right"]');
+        if (trailEl) trailEl.remove();
+        cloned.addEventListener('mouseenter', () => cloned.setAttribute('data-highlighted', ''));
+        cloned.addEventListener('mouseleave', () => cloned.removeAttribute('data-highlighted'));
+        cloned.addEventListener('click', ev => {
+          ev.stopPropagation();
+          onSelect();
+        });
+        return cloned;
+      }
+
+      const btn = doc.createElement('button');
+      btn.type = 'button';
+      btn.setAttribute('role', 'menuitem');
+      btn.setAttribute('data-rokbot-msg-injected', '1');
+      const baseClass = sampleItem?.className || '';
+      btn.className = baseClass
+        ? `${baseClass} rokbot-msg-menu__item${danger ? ' rokbot-msg-menu__item--danger' : ''}`
+        : `rokbot-msg-menu__item${danger ? ' rokbot-msg-menu__item--danger' : ''}`;
+      btn.dataset.action = action;
+      btn.innerHTML = `<span data-component="menu-item-left">${iconHtml}</span><span data-component="menu-item-label">${label}</span>`;
+      btn.addEventListener('click', ev => {
         ev.stopPropagation();
-        closeMenu();
-        dismissOfficialMenus();
-        void enterMultiSelect(rowInfo);
+        onSelect();
+      });
+      return btn;
+    };
+
+    const makeMenuItems = (rowInfo, sampleItem) => {
+      const multiItem = buildMenuRowElement(sampleItem, {
+        action: 'multi',
+        label: t('多选', 'Select'),
+        iconHtml: ICON_SELECT,
+        danger: false,
+        onSelect: () => {
+          closeMenu();
+          dismissOfficialMenus();
+          void enterMultiSelect(rowInfo);
+        },
       });
 
-      const singleItem = doc.createElement('button');
-      singleItem.type = 'button';
-      singleItem.setAttribute('role', 'menuitem');
-      singleItem.setAttribute('data-rokbot-msg-injected', '1');
-      singleItem.className = itemClassName
-        ? `${itemClassName} rokbot-msg-menu__item rokbot-msg-menu__item--danger`
-        : 'rokbot-msg-menu__item rokbot-msg-menu__item--danger';
-      singleItem.dataset.action = 'single';
-      singleItem.innerHTML = `${ICON_TRASH}<span>${t('删除', 'Delete')}</span>`;
-      singleItem.addEventListener('click', ev => {
-        ev.stopPropagation();
-        closeMenu();
-        dismissOfficialMenus();
-        void runSingleDelete(rowInfo);
+      const singleItem = buildMenuRowElement(sampleItem, {
+        action: 'single',
+        label: t('删除', 'Delete'),
+        iconHtml: ICON_TRASH,
+        danger: true,
+        onSelect: () => {
+          closeMenu();
+          dismissOfficialMenus();
+          void runSingleDelete(rowInfo);
+        },
       });
 
       return { multiItem, singleItem };
@@ -735,6 +804,8 @@ html[data-theme*="dark"] .rokbot-msg-select-bar,
           if (listEl?.querySelector?.('[data-rokbot-msg-injected="1"]')) injectedAny = true;
           continue;
         }
+        // Skip emoji quick-reaction popup strips.
+        if (listEl.querySelector?.('[data-component="quick-reaction-row-more"]')) continue;
         const siblingItems = listEl.querySelectorAll('[role="menuitem"]');
         if (!siblingItems || siblingItems.length === 0) continue;
         const sampleItem = siblingItems[siblingItems.length - 1];
@@ -745,7 +816,7 @@ html[data-theme*="dark"] .rokbot-msg-select-bar,
         sep.className = sampleSep?.className
           ? `${sampleSep.className} rokbot-msg-menu__divider`
           : 'rokbot-msg-menu__divider';
-        const { multiItem, singleItem } = makeMenuItems(pendingMenuContext.rowInfo, sampleItem?.className || '');
+        const { multiItem, singleItem } = makeMenuItems(pendingMenuContext.rowInfo, sampleItem || null);
         listEl.append(sep, multiItem, singleItem);
         injectedAny = true;
       }
@@ -764,7 +835,7 @@ html[data-theme*="dark"] .rokbot-msg-select-bar,
 
       const list = doc.createElement('div');
       list.setAttribute('data-component', 'menu-list');
-      const { multiItem, singleItem } = makeMenuItems(rowInfo, '');
+      const { multiItem, singleItem } = makeMenuItems(rowInfo, null);
       list.append(multiItem, singleItem);
       menu.appendChild(list);
       doc.body.appendChild(menu);
@@ -827,11 +898,25 @@ html[data-theme*="dark"] .rokbot-msg-select-bar,
       }, 90);
     };
 
+    const maybeArmHoverMenuContext = target => {
+      if (selecting || !activeAgent()) return;
+      const hoverBtn = target?.closest?.('.sand-message-hover-actions button, .sand-message-hover-actions__button');
+      if (!hoverBtn) return;
+      const row = findRow(hoverBtn);
+      if (!row) return;
+      pendingMenuContext = { rowInfo: extractRowInfo(row), at: Date.now() };
+      (win.requestAnimationFrame || (fn => win.setTimeout(fn, 16)))(() => injectIntoOfficialMenus());
+    };
+
     const onPointerDown = event => {
       if (menuEl && !menuEl.contains(event.target)) closeMenu();
       clearPressTimer();
       if (selecting) return;
       if (event.button && event.button !== 0) return;
+      if (event.target?.closest?.('.sand-message-hover-actions button, .sand-message-hover-actions__button')) {
+        maybeArmHoverMenuContext(event.target);
+        return;
+      }
       const row = findRow(event.target);
       if (!row || !activeAgent()) return;
       const startX = event.clientX || 0;
@@ -855,6 +940,7 @@ html[data-theme*="dark"] .rokbot-msg-select-bar,
     const onPointerEnd = () => clearPressTimer();
 
     const onClickCapture = event => {
+      maybeArmHoverMenuContext(event.target);
       if (Date.now() < suppressClickUntil) {
         event.preventDefault();
         event.stopPropagation();

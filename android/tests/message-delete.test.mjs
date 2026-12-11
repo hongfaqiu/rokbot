@@ -163,7 +163,10 @@ test('Android RokBotBootstrap, HostApiClient, and MessageDeleteSheet wire chat m
   assert.match(sheet, /msg_delete_sheet_card/);
   assert.match(sheet, /msg_delete_inline_bar/);
   assert.match(sheet, /msg_delete_inline_checkboxes/);
-  assert.match(sheet, /RokBotSheet\.showConfirm/);
+  assert.match(sheet, /msg_delete_top_bar/);
+  assert.match(sheet, /msg_delete_confirm_dialog/);
+  assert.match(sheet, /CursorIcons16-Regular\.ttf/);
+  assert.match(sheet, /showSandConfirmModal/);
   assert.doesNotMatch(sheet, /AlertDialog/);
   assert.doesNotMatch(sheet, /ActionDockDialog|MultiSelectDialog/);
 });
