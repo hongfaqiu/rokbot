@@ -1,10 +1,7 @@
 package dev.rokbot.nativeapp;
 
 import android.app.Activity;
-import android.app.AlertDialog;
-import android.app.Dialog;
 import android.content.Context;
-import android.content.res.ColorStateList;
 import android.graphics.Canvas;
 import android.graphics.Color;
 import android.graphics.ColorFilter;
@@ -12,29 +9,23 @@ import android.graphics.Insets;
 import android.graphics.Paint;
 import android.graphics.Path;
 import android.graphics.PixelFormat;
+import android.graphics.Rect;
 import android.graphics.Typeface;
-import android.graphics.drawable.ColorDrawable;
 import android.graphics.drawable.Drawable;
 import android.graphics.drawable.GradientDrawable;
-import android.graphics.drawable.RippleDrawable;
 import android.os.Build;
 import android.os.Handler;
 import android.os.Looper;
 import android.os.SystemClock;
-import android.text.Editable;
-import android.text.TextUtils;
-import android.text.TextWatcher;
 import android.util.TypedValue;
 import android.view.Gravity;
+import android.view.KeyEvent;
 import android.view.MotionEvent;
 import android.view.View;
+import android.view.ViewConfiguration;
 import android.view.ViewGroup;
 import android.view.ViewTreeObserver;
-import android.view.Window;
 import android.view.WindowInsets;
-import android.view.WindowInsetsController;
-import android.view.WindowManager;
-import android.widget.EditText;
 import android.widget.FrameLayout;
 import android.widget.ImageView;
 import android.widget.LinearLayout;
@@ -46,667 +37,1047 @@ import org.json.JSONArray;
 import org.json.JSONObject;
 
 import java.lang.ref.WeakReference;
-import java.text.DateFormat;
 import java.util.ArrayList;
 import java.util.Collections;
-import java.util.Date;
+import java.util.HashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
-import java.util.Locale;
+import java.util.Map;
 import java.util.Set;
+import java.util.WeakHashMap;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 
 /**
- * Docks native "Delete message" + "Select to delete" actions cleanly above the upstream
- * React Native chat message long-press sheet, and provides a native multi-select sheet.
+ * Integrates message single-delete and multi-select actions directly into the
+ * native message bottom sheet, provides an in-place conversation list
+ * multi-select mode with left-gutter checkboxes, and confirms destructive
+ * actions via custom Sand bottom sheets ({@link RokBotSheet}).
  */
 final class MessageDeleteSheet {
-    private static final ExecutorService IO = Executors.newSingleThreadExecutor();
     private static final Handler MAIN = new Handler(Looper.getMainLooper());
-    private static final long WATCH_INTERVAL_MS = 180L;
+    private static final ExecutorService IO = Executors.newSingleThreadExecutor();
+    private static final long POLL_INTERVAL_MS = 160L;
+    private static final String TAG_SHEET_CARD = "msg_delete_sheet_card";
+    private static final String TAG_INLINE_ROOT = "msg_delete_inline_root";
 
-    private static WeakReference<Activity> sActivityRef = new WeakReference<>(null);
-    private static ViewTreeObserver.OnWindowFocusChangeListener sFocusListener;
-    private static WeakReference<View> sObservedDecor = new WeakReference<>(null);
-    private static WeakReference<ActionDockDialog> sDockDialog = new WeakReference<>(null);
-    private static WeakReference<Dialog> sModalDialog = new WeakReference<>(null);
-    private static final Runnable sPollRunnable = MessageDeleteSheet::pollUpstreamSheet;
+    private static WeakReference<Activity> sResumedActivity = new WeakReference<>(null);
+    private static boolean sWatching = false;
+    private static SheetAttachment sActiveSheetAttachment = null;
+    private static InlineMultiSelectController sInlineMulti = null;
+    private static long sSuppressAttachUntilMs = 0L;
+
+    private static final Runnable WATCH_TICK = new Runnable() {
+        @Override
+        public void run() {
+            if (!sWatching) return;
+            Activity act = sResumedActivity.get();
+            if (act != null && !act.isFinishing() && !act.isDestroyed()) {
+                try {
+                    tickWatch(act);
+                } catch (Throwable ignored) {}
+            }
+            if (sWatching) {
+                MAIN.postDelayed(this, POLL_INTERVAL_MS);
+            }
+        }
+    };
 
     private MessageDeleteSheet() {}
 
     static void onReactResumed(Activity activity) {
         if (activity == null) return;
-        sActivityRef = new WeakReference<>(activity);
-        attachFocusListener(activity);
+        sResumedActivity = new WeakReference<>(activity);
+        if (!sWatching) {
+            sWatching = true;
+            MAIN.removeCallbacks(WATCH_TICK);
+            MAIN.postDelayed(WATCH_TICK, 260L);
+        }
     }
 
     static void onReactPaused(Activity activity) {
-        MAIN.removeCallbacks(sPollRunnable);
-        dismissDock();
-        if (activity != null && sActivityRef.get() == activity) {
-            sActivityRef = new WeakReference<>(null);
-        }
-    }
-
-    private static void attachFocusListener(Activity activity) {
-        View decor = activity.getWindow() != null ? activity.getWindow().getDecorView() : null;
-        if (decor == null) return;
-        View prev = sObservedDecor.get();
-        if (prev == decor && sFocusListener != null) return;
-        if (prev != null && sFocusListener != null) {
-            try {
-                prev.getViewTreeObserver().removeOnWindowFocusChangeListener(sFocusListener);
-            } catch (Throwable ignored) {}
-        }
-        sFocusListener = hasFocus -> {
-            if (!hasFocus && Storage.isPaired(activity)) {
-                MAIN.removeCallbacks(sPollRunnable);
-                MAIN.postDelayed(sPollRunnable, 80L);
-                MAIN.postDelayed(sPollRunnable, 220L);
-            } else if (hasFocus) {
-                MAIN.removeCallbacks(sPollRunnable);
-                dismissDock();
+        Activity cur = sResumedActivity.get();
+        if (cur == null || cur == activity) {
+            sWatching = false;
+            MAIN.removeCallbacks(WATCH_TICK);
+            detachActiveSheetCard();
+            if (sInlineMulti != null) {
+                sInlineMulti.exit();
+                sInlineMulti = null;
             }
-        };
-        try {
-            decor.getViewTreeObserver().addOnWindowFocusChangeListener(sFocusListener);
-            sObservedDecor = new WeakReference<>(decor);
-        } catch (Throwable ignored) {}
+        }
     }
 
-    private static void pollUpstreamSheet() {
-        Activity activity = sActivityRef.get();
-        if (activity == null || activity.isFinishing() || activity.isDestroyed()) {
-            dismissDock();
-            return;
+    static boolean isMultiSelectActive() {
+        return sInlineMulti != null && sInlineMulti.isAttached();
+    }
+
+    static boolean handleBackPressed(Activity activity) {
+        if (sInlineMulti != null && sInlineMulti.isAttached()) {
+            sInlineMulti.exit();
+            sInlineMulti = null;
+            return true;
         }
+        return false;
+    }
+
+    /**
+     * Tracks pointer gestures while inline multi-select is open. Returns true when a quick
+     * tap on a chat row toggled selection (caller should dispatch ACTION_CANCEL to downstream).
+     */
+    static boolean shouldInterceptChatTap(Activity activity, View decor, MotionEvent ev) {
+        if (sInlineMulti == null || !sInlineMulti.isAttached()) return false;
+        return sInlineMulti.onTouchEvent(activity, decor, ev);
+    }
+
+    private static void tickWatch(Activity activity) {
         if (!Storage.isPaired(activity)) {
-            dismissDock();
+            detachActiveSheetCard();
             return;
         }
-        Dialog activeModal = sModalDialog.get();
-        if (activeModal != null && activeModal.isShowing()) {
-            dismissDock();
+        if (sInlineMulti != null && !sInlineMulti.isAttached()) {
+            sInlineMulti = null;
+        }
+        if (sInlineMulti != null) {
+            detachActiveSheetCard();
+            return;
+        }
+        if (SystemClock.uptimeMillis() < sSuppressAttachUntilMs) {
+            detachActiveSheetCard();
             return;
         }
         MessageDeleteHelper.UpstreamSheetInfo info = MessageDeleteHelper.detectUpstreamMessageSheet(activity);
         if (info == null) {
-            dismissDock();
+            detachActiveSheetCard();
             return;
         }
-        String agentId = MessageDeleteHelper.activeAgentId();
-        if (agentId == null || agentId.isEmpty()) {
-            dismissDock();
+        if (sActiveSheetAttachment != null && sActiveSheetAttachment.matches(info)) {
+            sActiveSheetAttachment.syncPositions();
             return;
         }
-        showOrUpdateDock(activity, agentId, info);
-        MAIN.removeCallbacks(sPollRunnable);
-        MAIN.postDelayed(sPollRunnable, WATCH_INTERVAL_MS);
+        detachActiveSheetCard();
+        sActiveSheetAttachment = attachSheetCard(activity, info);
     }
 
-    private static void showOrUpdateDock(Activity activity, String agentId, MessageDeleteHelper.UpstreamSheetInfo info) {
-        ActionDockDialog existing = sDockDialog.get();
-        if (existing != null && existing.isShowing() && existing.mActivity == activity) {
-            existing.updateAnchor(info);
-            return;
-        }
-        dismissDock();
-        ActionDockDialog dock = new ActionDockDialog(activity, agentId, info, MessageDeleteHelper.lastTouchedText());
-        sDockDialog = new WeakReference<>(dock);
-        try {
-            dock.show();
-        } catch (Throwable ignored) {}
-    }
-
-    static void dismissDock() {
-        ActionDockDialog dock = sDockDialog.get();
-        if (dock != null) {
-            try {
-                if (dock.isShowing()) dock.dismiss();
-            } catch (Throwable ignored) {}
-            sDockDialog = new WeakReference<>(null);
+    private static void detachActiveSheetCard() {
+        if (sActiveSheetAttachment != null) {
+            sActiveSheetAttachment.detach();
+            sActiveSheetAttachment = null;
         }
     }
 
-    private static void closeUpstreamSheet(Activity activity, MessageDeleteHelper.UpstreamSheetInfo info) {
-        if (info != null && info.closeScrimView != null) {
-            try {
-                if (info.closeScrimView.performClick()) return;
-            } catch (Throwable ignored) {}
+    private static SheetAttachment attachSheetCard(Activity activity, MessageDeleteHelper.UpstreamSheetInfo info) {
+        if (info.sheetFrame == null || info.scrollView == null || info.contentView == null) {
+            return null;
         }
-        if (info != null && info.rootDecor != null) {
-            try {
-                int x = Math.max(100, info.rootDecor.getWidth() / 2);
-                int y = Math.max(120, Math.min(360, info.sheetTopPx / 2));
-                long now = SystemClock.uptimeMillis();
-                MotionEvent down = MotionEvent.obtain(now, now, MotionEvent.ACTION_DOWN, x, y, 0);
-                MotionEvent up = MotionEvent.obtain(now, now + 25L, MotionEvent.ACTION_UP, x, y, 0);
-                info.rootDecor.dispatchTouchEvent(down);
-                info.rootDecor.dispatchTouchEvent(up);
-                down.recycle();
-                up.recycle();
-                return;
-            } catch (Throwable ignored) {}
+        View existing = info.sheetFrame.findViewWithTag(TAG_SHEET_CARD);
+        if (existing != null && existing.getParent() instanceof ViewGroup) {
+            ((ViewGroup) existing.getParent()).removeView(existing);
         }
-        if (activity != null) {
-            try {
-                activity.dispatchKeyEvent(new android.view.KeyEvent(android.view.KeyEvent.ACTION_DOWN, android.view.KeyEvent.KEYCODE_BACK));
-                activity.dispatchKeyEvent(new android.view.KeyEvent(android.view.KeyEvent.ACTION_UP, android.view.KeyEvent.KEYCODE_BACK));
-            } catch (Throwable ignored) {}
-        }
+        SheetAttachment att = new SheetAttachment(activity, info);
+        att.attach();
+        return att;
     }
 
-    static void startSingleDelete(Activity activity, String agentId, String touchedText) {
-        if (activity == null || activity.isFinishing() || activity.isDestroyed()) return;
-        final Context appCtx = activity.getApplicationContext();
-        IO.execute(() -> {
-            List<MessageDeleteHelper.MessageEntry> loaded = Collections.emptyList();
-            String errMsg = null;
-            try {
-                JSONArray arr = HostApiClient.listMessages(appCtx, agentId, 200);
-                loaded = MessageDeleteHelper.parseMessages(arr);
-            } catch (Throwable t) {
-                errMsg = t.getMessage();
+    /**
+     * Attaches the grouped [Multi-select | Delete] card directly inside the upstream bottom
+     * sheet's ViewGroup wrapper without modifying Fabric's ReactViewGroup child list.
+     */
+    private static final class SheetAttachment {
+        private final Activity mActivity;
+        private final MessageDeleteHelper.UpstreamSheetInfo mInfo;
+        private final float mDensity;
+        private final UiChrome.Palette mPalette;
+        private final int mOrigScrollBottomPad;
+        private final List<Float> mOrigEmojiTy = new ArrayList<>();
+        private final float mOrigReplyTy;
+        private final float mOrigCopyTy;
+        private final float mOrigReportTy;
+        private LinearLayout mCard;
+        private int mCardHeightPx;
+        private ViewTreeObserver.OnPreDrawListener mPreDrawListener;
+        private boolean mDetached = false;
+
+        SheetAttachment(Activity activity, MessageDeleteHelper.UpstreamSheetInfo info) {
+            mActivity = activity;
+            mInfo = info;
+            mDensity = RokBotBootstrap.resolveDensity(info.rootDecor);
+            mPalette = UiChrome.palette(activity);
+            mOrigScrollBottomPad = info.scrollView.getPaddingBottom();
+            for (View ev : info.emojiViews) {
+                mOrigEmojiTy.add(ev.getTranslationY());
             }
-            final List<MessageDeleteHelper.MessageEntry> messages = loaded;
-            final String finalErr = errMsg;
-            activity.runOnUiThread(() -> {
-                if (activity.isFinishing() || activity.isDestroyed()) return;
-                if (messages.isEmpty()) {
-                    Toast.makeText(activity,
-                            finalErr != null && !finalErr.isEmpty()
-                                    ? finalErr
-                                    : Localize.t(activity, "当前对话没有可删除的消息", "No deletable messages"),
-                            Toast.LENGTH_SHORT).show();
-                    return;
+            mOrigReplyTy = info.replyCardView != null ? info.replyCardView.getTranslationY() : 0f;
+            mOrigCopyTy = info.copyCardView != null ? info.copyCardView.getTranslationY() : 0f;
+            mOrigReportTy = info.reportCardView != null ? info.reportCardView.getTranslationY() : 0f;
+        }
+
+        boolean matches(MessageDeleteHelper.UpstreamSheetInfo info) {
+            return !mDetached
+                    && info != null
+                    && mInfo.rootDecor == info.rootDecor
+                    && mInfo.sheetFrame == info.sheetFrame
+                    && mCard != null
+                    && mCard.getParent() == mInfo.sheetFrame;
+        }
+
+        void attach() {
+            mCard = buildSheetMenuCard();
+            int sideMargin = dp(16);
+            int availW = mInfo.sheetFrame.getWidth() > sideMargin * 2
+                    ? mInfo.sheetFrame.getWidth() - sideMargin * 2
+                    : Math.max(dp(240), mActivity.getResources().getDisplayMetrics().widthPixels - sideMargin * 2);
+            FrameLayout.LayoutParams lp = new FrameLayout.LayoutParams(
+                    availW, ViewGroup.LayoutParams.WRAP_CONTENT);
+            lp.leftMargin = sideMargin;
+            lp.rightMargin = sideMargin;
+            mInfo.sheetFrame.addView(mCard, lp);
+            mCard.bringToFront();
+
+            mCard.measure(
+                    View.MeasureSpec.makeMeasureSpec(availW, View.MeasureSpec.EXACTLY),
+                    View.MeasureSpec.makeMeasureSpec(0, View.MeasureSpec.UNSPECIFIED));
+            mCardHeightPx = mCard.getMeasuredHeight();
+            mCard.layout(sideMargin, 0, sideMargin + availW, mCardHeightPx);
+
+            // Gently compact excessive gaps uniformly so all emoji rows + cards + our actions fit cleanly
+            for (int i = 0; i < mInfo.emojiViews.size() && i < mOrigEmojiTy.size(); i++) {
+                mInfo.emojiViews.get(i).setTranslationY(mOrigEmojiTy.get(i) - dpf(16f));
+            }
+            if (mInfo.replyCardView != null) {
+                mInfo.replyCardView.setTranslationY(mOrigReplyTy - dpf(30f));
+            }
+            if (mInfo.copyCardView != null) {
+                mInfo.copyCardView.setTranslationY(mOrigCopyTy - dpf(39f));
+            }
+
+            int gapPx = dpf(6f);
+            if (mInfo.reportCardView != null && mInfo.reportCardView != mInfo.copyCardView) {
+                mInfo.reportCardView.setTranslationY(mOrigReportTy - dpf(39f) + mCardHeightPx + gapPx);
+            }
+            mInfo.scrollView.setPadding(
+                    mInfo.scrollView.getPaddingLeft(),
+                    mInfo.scrollView.getPaddingTop(),
+                    mInfo.scrollView.getPaddingRight(),
+                    mOrigScrollBottomPad + mCardHeightPx + dpf(28f));
+
+            syncPositions();
+
+            mPreDrawListener = () -> {
+                if (!mDetached) syncPositions();
+                return true;
+            };
+            mInfo.sheetFrame.getViewTreeObserver().addOnPreDrawListener(mPreDrawListener);
+            mInfo.sheetFrame.post(this::syncPositions);
+        }
+
+        void syncPositions() {
+            if (mDetached || mCard == null || mCard.getParent() != mInfo.sheetFrame) return;
+            View anchor = mInfo.copyCardView != null
+                    ? mInfo.copyCardView
+                    : (mInfo.replyCardView != null ? mInfo.replyCardView : mInfo.contentView);
+            if (anchor == null) return;
+
+            int anchorLeft = anchor != mInfo.contentView && anchor.getWidth() > dp(120) ? anchor.getLeft() : dp(16);
+            int anchorW = anchor != mInfo.contentView && anchor.getWidth() > dp(120)
+                    ? anchor.getWidth()
+                    : Math.max(dp(240), mInfo.sheetFrame.getWidth() - dp(32));
+
+            // Compose AndroidViewHolder often skips FrameLayout child re-layout when views are added post-mount;
+            // explicitly enforce exact measure & layout so the injected card always has real clickable bounds.
+            if (mCard.getWidth() != anchorW || mCard.getMeasuredHeight() != mCardHeightPx
+                    || mCard.getLeft() != anchorLeft) {
+                FrameLayout.LayoutParams lp = (FrameLayout.LayoutParams) mCard.getLayoutParams();
+                if (lp != null) {
+                    lp.width = anchorW;
+                    lp.leftMargin = anchorLeft;
+                    lp.rightMargin = 0;
+                    mCard.setLayoutParams(lp);
                 }
-                MessageDeleteHelper.MessageEntry matched = MessageDeleteHelper.matchMessageEntry(messages, touchedText);
-                if (matched == null) {
-                    showMultiSelect(activity, agentId, messages, null);
-                    return;
+                mCard.measure(
+                        View.MeasureSpec.makeMeasureSpec(anchorW, View.MeasureSpec.EXACTLY),
+                        View.MeasureSpec.makeMeasureSpec(0, View.MeasureSpec.UNSPECIFIED));
+                mCardHeightPx = mCard.getMeasuredHeight();
+                mCard.layout(anchorLeft, 0, anchorLeft + anchorW, mCardHeightPx);
+            }
+
+            int bottomInContent = anchor == mInfo.contentView
+                    ? mInfo.contentView.getHeight()
+                    : anchor.getBottom() + Math.round(anchor.getTranslationY());
+            float targetY = mInfo.contentView.getTop() + bottomInContent + dpf(6f) - mInfo.scrollView.getScrollY();
+            if (Math.abs(mCard.getTranslationY() - targetY) >= 0.5f) {
+                mCard.setTranslationY(targetY);
+            }
+        }
+
+        void detach() {
+            if (mDetached) return;
+            mDetached = true;
+            try {
+                if (mPreDrawListener != null && mInfo.sheetFrame != null) {
+                    mInfo.sheetFrame.getViewTreeObserver().removeOnPreDrawListener(mPreDrawListener);
                 }
-                confirmSingleDelete(activity, agentId, matched);
+            } catch (Throwable ignored) {}
+            mPreDrawListener = null;
+            try {
+                for (int i = 0; i < mInfo.emojiViews.size() && i < mOrigEmojiTy.size(); i++) {
+                    mInfo.emojiViews.get(i).setTranslationY(mOrigEmojiTy.get(i));
+                }
+                if (mInfo.replyCardView != null) mInfo.replyCardView.setTranslationY(mOrigReplyTy);
+                if (mInfo.copyCardView != null) mInfo.copyCardView.setTranslationY(mOrigCopyTy);
+                if (mInfo.reportCardView != null) mInfo.reportCardView.setTranslationY(mOrigReportTy);
+                if (mInfo.scrollView != null) {
+                    mInfo.scrollView.setPadding(
+                            mInfo.scrollView.getPaddingLeft(),
+                            mInfo.scrollView.getPaddingTop(),
+                            mInfo.scrollView.getPaddingRight(),
+                            mOrigScrollBottomPad);
+                }
+                if (mCard != null && mCard.getParent() instanceof ViewGroup) {
+                    ((ViewGroup) mCard.getParent()).removeView(mCard);
+                }
+            } catch (Throwable ignored) {}
+            mCard = null;
+        }
+
+        private LinearLayout buildSheetMenuCard() {
+            int cardColor = mInfo.cardBgColor != 0
+                    ? mInfo.cardBgColor
+                    : (mPalette.dark ? 0xFF26262A : 0xFFF4F4F6);
+
+            LinearLayout card = new LinearLayout(mActivity);
+            card.setTag(TAG_SHEET_CARD);
+            card.setContentDescription(TAG_SHEET_CARD);
+            card.setOrientation(LinearLayout.VERTICAL);
+            GradientDrawable bg = new GradientDrawable();
+            bg.setColor(cardColor);
+            bg.setCornerRadius(dp(16));
+            card.setBackground(bg);
+
+            // Row 1: Multi-select
+            LinearLayout multiRow = makeCardRow(
+                    "msg_delete_multi",
+                    GlyphDrawable.MULTI,
+                    Localize.t(mActivity, "多选", "Select"),
+                    mPalette.textPrimary,
+                    () -> onSelectMultiClicked());
+            card.addView(multiRow);
+
+            // Hairline divider inset matching sibling Reply/Copy cards
+            View divider = new View(mActivity);
+            divider.setBackgroundColor(mPalette.dark ? 0x1FFFFFFF : 0x14000000);
+            LinearLayout.LayoutParams dlp = new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, Math.max(1, Math.round(0.75f * mDensity)));
+            dlp.leftMargin = dpf(52.2f);
+            divider.setLayoutParams(dlp);
+            card.addView(divider);
+
+            // Row 2: Single delete (danger)
+            LinearLayout deleteRow = makeCardRow(
+                    "msg_delete_single",
+                    GlyphDrawable.TRASH,
+                    Localize.t(mActivity, "删除", "Delete"),
+                    mPalette.danger,
+                    () -> onDeleteSingleClicked());
+            card.addView(deleteRow);
+
+            return card;
+        }
+
+        private LinearLayout makeCardRow(String contentDesc, int glyphKind, String label, int tint, Runnable onClick) {
+            LinearLayout row = new LinearLayout(mActivity);
+            row.setContentDescription(contentDesc);
+            row.setOrientation(LinearLayout.HORIZONTAL);
+            row.setGravity(Gravity.CENTER_VERTICAL);
+            row.setMinimumHeight(dpf(38f));
+            row.setPadding(dpf(20.6f), dpf(7f), dpf(20.6f), dpf(7f));
+            row.setClickable(true);
+            row.setFocusable(true);
+            row.setOnTouchListener((v, ev) -> {
+                if (ev.getActionMasked() == MotionEvent.ACTION_DOWN) v.setAlpha(0.55f);
+                else if (ev.getActionMasked() == MotionEvent.ACTION_UP || ev.getActionMasked() == MotionEvent.ACTION_CANCEL) v.setAlpha(1f);
+                return false;
             });
-        });
+            row.setOnClickListener(v -> onClick.run());
+
+            ImageView icon = new ImageView(mActivity);
+            int iconSize = dpf(18.3f);
+            LinearLayout.LayoutParams ilp = new LinearLayout.LayoutParams(iconSize, iconSize);
+            ilp.rightMargin = dpf(13f);
+            icon.setLayoutParams(ilp);
+            icon.setImageDrawable(new GlyphDrawable(glyphKind, tint, iconSize, Math.max(3, Math.round(1.9f * mDensity))));
+            row.addView(icon);
+
+            TextView tv = new TextView(mActivity);
+            tv.setText(label);
+            tv.setTextColor(tint);
+            tv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 16f);
+            tv.setTypeface(Typeface.create(Typeface.DEFAULT, Typeface.NORMAL));
+            tv.setLayoutParams(new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+            row.addView(tv);
+
+            return row;
+        }
+
+        private void onDeleteSingleClicked() {
+            final String agentId = MessageDeleteHelper.activeAgentId();
+            final String capturedText = MessageDeleteHelper.lastTouchedText();
+            final MessageDeleteHelper.UpstreamSheetInfo sheetInfo = mInfo;
+            sSuppressAttachUntilMs = SystemClock.uptimeMillis() + 750L;
+            detachActiveSheetCard();
+            if (agentId.isEmpty()) {
+                dismissUpstreamSheetThen(mActivity, sheetInfo, () ->
+                        Toast.makeText(mActivity, Localize.t(mActivity, "当前对话未就绪", "Chat is not ready yet"), Toast.LENGTH_SHORT).show());
+                return;
+            }
+            dismissUpstreamSheetThen(mActivity, sheetInfo, () ->
+                    loadMessages(mActivity, agentId, (entries, err) -> {
+                        if (entries == null || entries.isEmpty()) {
+                            Toast.makeText(mActivity,
+                                    err != null && !err.isEmpty() ? err : Localize.t(mActivity, "没有可删除的消息", "No messages to delete"),
+                                    Toast.LENGTH_SHORT).show();
+                            return;
+                        }
+                        MessageDeleteHelper.MessageEntry matched = MessageDeleteHelper.matchMessageEntry(entries, capturedText);
+                        if (matched != null) {
+                            confirmSingleDelete(mActivity, agentId, matched);
+                        } else {
+                            enterInlineMultiSelect(mActivity, agentId, entries, capturedText);
+                        }
+                    }));
+        }
+
+        private void onSelectMultiClicked() {
+            final String agentId = MessageDeleteHelper.activeAgentId();
+            final String capturedText = MessageDeleteHelper.lastTouchedText();
+            final MessageDeleteHelper.UpstreamSheetInfo sheetInfo = mInfo;
+            sSuppressAttachUntilMs = SystemClock.uptimeMillis() + 750L;
+            detachActiveSheetCard();
+            if (agentId.isEmpty()) {
+                dismissUpstreamSheetThen(mActivity, sheetInfo, () ->
+                        Toast.makeText(mActivity, Localize.t(mActivity, "当前对话未就绪", "Chat is not ready yet"), Toast.LENGTH_SHORT).show());
+                return;
+            }
+            dismissUpstreamSheetThen(mActivity, sheetInfo, () ->
+                    loadMessages(mActivity, agentId, (entries, err) -> {
+                        if (entries == null || entries.isEmpty()) {
+                            Toast.makeText(mActivity,
+                                    err != null && !err.isEmpty() ? err : Localize.t(mActivity, "没有可删除的消息", "No messages to delete"),
+                                    Toast.LENGTH_SHORT).show();
+                            return;
+                        }
+                        enterInlineMultiSelect(mActivity, agentId, entries, capturedText);
+                    }));
+        }
+
+        private int dp(int v) {
+            return Math.max(1, Math.round(v * mDensity));
+        }
+
+        private int dpf(float v) {
+            return Math.max(1, Math.round(v * mDensity));
+        }
     }
 
-    static void openMultiSelect(Activity activity, String agentId, String touchedText) {
-        if (activity == null || activity.isFinishing() || activity.isDestroyed()) return;
+    private interface MessagesCallback {
+        void onResult(List<MessageDeleteHelper.MessageEntry> entries, String errMsg);
+    }
+
+    private static void loadMessages(Activity activity, String agentId, MessagesCallback cb) {
         final Context appCtx = activity.getApplicationContext();
         IO.execute(() -> {
-            List<MessageDeleteHelper.MessageEntry> loaded = Collections.emptyList();
+            List<MessageDeleteHelper.MessageEntry> entries = null;
             String errMsg = null;
             try {
-                JSONArray arr = HostApiClient.listMessages(appCtx, agentId, 200);
-                loaded = MessageDeleteHelper.parseMessages(arr);
+                JSONArray arr = HostApiClient.listMessages(appCtx, agentId, 160);
+                entries = MessageDeleteHelper.parseMessages(arr);
             } catch (Throwable t) {
                 errMsg = t.getMessage();
             }
-            final List<MessageDeleteHelper.MessageEntry> messages = loaded;
+            final List<MessageDeleteHelper.MessageEntry> finalEntries = entries;
             final String finalErr = errMsg;
-            activity.runOnUiThread(() -> {
+            MAIN.post(() -> {
                 if (activity.isFinishing() || activity.isDestroyed()) return;
-                if (messages.isEmpty()) {
-                    Toast.makeText(activity,
-                            finalErr != null && !finalErr.isEmpty()
-                                    ? finalErr
-                                    : Localize.t(activity, "暂时无法读取消息列表", "Unable to load messages"),
-                            Toast.LENGTH_SHORT).show();
-                    return;
-                }
-                MessageDeleteHelper.MessageEntry matched = MessageDeleteHelper.matchMessageEntry(messages, touchedText);
-                showMultiSelect(activity, agentId, messages, matched != null ? matched.id : null);
+                cb.onResult(finalEntries, finalErr);
             });
         });
     }
 
     private static void confirmSingleDelete(Activity activity, String agentId, MessageDeleteHelper.MessageEntry entry) {
-        String snippet = entry.text.length() > 64 ? entry.text.substring(0, 64) + "\u2026" : entry.text;
-        new AlertDialog.Builder(activity)
-                .setTitle(Localize.t(activity, "删除这条消息？", "Delete this message?"))
-                .setMessage(Localize.t(activity,
-                        "“" + snippet + "”\n\n删除后无法恢复。",
-                        "“" + snippet + "”\n\nThis cannot be undone."))
-                .setNegativeButton(Localize.t(activity, "取消", "Cancel"), null)
-                .setPositiveButton(Localize.t(activity, "删除", "Delete"), (d, w) -> {
-                    final Context appCtx = activity.getApplicationContext();
-                    IO.execute(() -> {
-                        boolean ok = false;
-                        String errMsg = null;
-                        try {
-                            HostApiClient.deleteMessages(appCtx, agentId, Collections.singletonList(entry.id));
-                            ok = true;
-                        } catch (Throwable t) {
-                            errMsg = t.getMessage();
-                        }
-                        final boolean finalOk = ok;
-                        final String finalErr = errMsg;
-                        activity.runOnUiThread(() -> {
-                            if (activity.isFinishing() || activity.isDestroyed()) return;
-                            if (finalOk) {
-                                MessageDeleteHelper.clearLastTouchedText();
-                                Toast.makeText(activity,
-                                        Localize.t(activity, "已删除消息", "Message deleted"),
-                                        Toast.LENGTH_SHORT).show();
-                            } else {
-                                Toast.makeText(activity,
-                                        finalErr != null && !finalErr.isEmpty()
-                                                ? finalErr
-                                                : Localize.t(activity, "删除失败，请稍后重试", "Could not delete message"),
-                                        Toast.LENGTH_SHORT).show();
-                            }
-                        });
-                    });
-                })
-                .show();
+        String preview = entry.text;
+        if (preview.length() > 140) preview = preview.substring(0, 139) + "…";
+        String body = preview.isEmpty()
+                ? Localize.t(activity, "删除后将无法恢复。", "Deleted messages cannot be recovered.")
+                : "“" + preview + "”\n\n" + Localize.t(activity, "删除后将无法恢复。", "Deleted messages cannot be recovered.");
+        RokBotSheet.showConfirm(
+                activity,
+                Localize.t(activity, "删除这条消息？", "Delete this message?"),
+                body,
+                Localize.t(activity, "删除", "Delete"),
+                true,
+                () -> executeDeleteIds(activity, agentId, Collections.singletonList(entry.id), null));
     }
 
-    static void showMultiSelect(Activity activity, String agentId,
-                                List<MessageDeleteHelper.MessageEntry> messages, String preselectedId) {
-        if (activity == null || activity.isFinishing() || activity.isDestroyed()) return;
-        Dialog prev = sModalDialog.get();
-        if (prev != null && prev.isShowing()) {
-            try { prev.dismiss(); } catch (Throwable ignored) {}
-        }
-        MultiSelectDialog dialog = new MultiSelectDialog(activity, agentId, messages, preselectedId);
-        sModalDialog = new WeakReference<>(dialog);
-        dialog.show();
+    private interface DeleteDoneCallback {
+        void onDone(boolean ok, int deletedCount, String errMsg);
     }
 
-    private static final class ActionDockDialog extends Dialog {
-        final Activity mActivity;
-        private MessageDeleteHelper.UpstreamSheetInfo mSheetInfo;
-        private final String mAgentId;
-        private final String mTouchedText;
-
-        ActionDockDialog(Activity activity, String agentId,
-                         MessageDeleteHelper.UpstreamSheetInfo info, String touchedText) {
-            super(activity, android.R.style.Theme_Translucent_NoTitleBar);
-            mActivity = activity;
-            mAgentId = agentId;
-            mSheetInfo = info;
-            mTouchedText = touchedText;
-
-            UiChrome.Palette p = UiChrome.palette(activity);
-            Window w = getWindow();
-            if (w != null) {
-                w.requestFeature(Window.FEATURE_NO_TITLE);
-                w.setBackgroundDrawable(new ColorDrawable(Color.TRANSPARENT));
-                w.clearFlags(WindowManager.LayoutParams.FLAG_DIM_BEHIND);
-                w.addFlags(WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE
-                        | WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL
-                        | WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN);
-                w.setLayout(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-                applyWindowPosition(w, info);
+    private static void executeDeleteIds(Activity activity, String agentId, List<String> ids, DeleteDoneCallback cb) {
+        if (ids == null || ids.isEmpty()) return;
+        final Context appCtx = activity.getApplicationContext();
+        IO.execute(() -> {
+            boolean ok = false;
+            int deletedCount = ids.size();
+            String errMsg = null;
+            try {
+                JSONObject res = HostApiClient.deleteMessages(appCtx, agentId, ids);
+                if (res != null && res.has("deletedIds")) {
+                    JSONArray arr = res.optJSONArray("deletedIds");
+                    if (arr != null) deletedCount = arr.length();
+                }
+                ok = true;
+            } catch (Throwable t) {
+                errMsg = t.getMessage();
             }
-            setCancelable(false);
+            final boolean finalOk = ok;
+            final int finalCount = deletedCount;
+            final String finalErr = errMsg;
+            MAIN.post(() -> {
+                if (activity.isFinishing() || activity.isDestroyed()) return;
+                if (finalOk) {
+                    MessageDeleteHelper.clearLastTouchedText();
+                    Toast.makeText(activity,
+                            finalCount == 1
+                                    ? Localize.t(activity, "已删除消息", "Message deleted")
+                                    : Localize.t(activity, "已删除 " + finalCount + " 条消息", "Deleted " + finalCount + " messages"),
+                            Toast.LENGTH_SHORT).show();
+                } else {
+                    Toast.makeText(activity,
+                            finalErr != null && !finalErr.isEmpty()
+                                    ? finalErr
+                                    : Localize.t(activity, "删除失败，请稍后重试", "Could not delete. Try again."),
+                            Toast.LENGTH_SHORT).show();
+                }
+                if (cb != null) cb.onDone(finalOk, finalCount, finalErr);
+            });
+        });
+    }
 
-            LinearLayout dock = new LinearLayout(activity);
-            dock.setOrientation(LinearLayout.HORIZONTAL);
-            dock.setGravity(Gravity.CENTER_VERTICAL);
-            dock.setContentDescription("msg_delete_action_dock");
-            dock.setPadding(UiChrome.dp(activity, 8), UiChrome.dp(activity, 6), UiChrome.dp(activity, 8), UiChrome.dp(activity, 6));
-            GradientDrawable bg = new GradientDrawable();
-            bg.setColor(p.dark ? 0xF5222226 : 0xF7FFFFFF);
-            bg.setCornerRadius(UiChrome.dp(activity, 999));
-            bg.setStroke(Math.max(1, UiChrome.dp(activity, 0.8f)), p.border);
-            dock.setBackground(bg);
-            dock.setElevation(UiChrome.dp(activity, 12));
-
-            dock.addView(makePillBtn(activity, p, "msg_delete_single", true,
-                    Localize.t(activity, "删除消息", "Delete message"), v -> {
-                        dismissDock();
-                        closeUpstreamSheet(mActivity, mSheetInfo);
-                        MAIN.postDelayed(() -> startSingleDelete(mActivity, mAgentId, mTouchedText), 140L);
-                    }));
-
-            View div = new View(activity);
-            div.setBackgroundColor(p.border);
-            LinearLayout.LayoutParams dlp = new LinearLayout.LayoutParams(Math.max(1, UiChrome.dp(activity, 0.8f)), UiChrome.dp(activity, 20));
-            dlp.leftMargin = UiChrome.dp(activity, 4);
-            dlp.rightMargin = UiChrome.dp(activity, 4);
-            dock.addView(div, dlp);
-
-            dock.addView(makePillBtn(activity, p, "msg_delete_multi", false,
-                    Localize.t(activity, "多选删除", "Select to delete"), v -> {
-                        dismissDock();
-                        closeUpstreamSheet(mActivity, mSheetInfo);
-                        MAIN.postDelayed(() -> openMultiSelect(mActivity, mAgentId, mTouchedText), 140L);
-                    }));
-
-            setContentView(dock);
+    private static void enterInlineMultiSelect(Activity activity, String agentId,
+                                               List<MessageDeleteHelper.MessageEntry> entries,
+                                               String preselectText) {
+        if (sInlineMulti != null) {
+            sInlineMulti.exit();
+            sInlineMulti = null;
         }
-
-        void updateAnchor(MessageDeleteHelper.UpstreamSheetInfo info) {
-            mSheetInfo = info;
-            Window w = getWindow();
-            if (w != null) applyWindowPosition(w, info);
-        }
-
-        private void applyWindowPosition(Window w, MessageDeleteHelper.UpstreamSheetInfo info) {
-            int screenH = mActivity.getResources().getDisplayMetrics().heightPixels;
-            int pillH = UiChrome.dp(mActivity, 52);
-            int marginAbove = UiChrome.dp(mActivity, 14);
-            int minTop = UiChrome.dp(mActivity, 92);
-            int sheetTop = info != null ? info.sheetTopPx : Math.round(screenH * 0.5f);
-            int yPos = Math.max(minTop, sheetTop - pillH - marginAbove);
-            WindowManager.LayoutParams lp = w.getAttributes();
-            lp.gravity = Gravity.TOP | Gravity.CENTER_HORIZONTAL;
-            lp.x = 0;
-            lp.y = yPos;
-            w.setAttributes(lp);
-        }
-
-        private static View makePillBtn(Context ctx, UiChrome.Palette p, String contentDesc, boolean danger,
-                                        String label, View.OnClickListener onClick) {
-            LinearLayout btn = new LinearLayout(ctx);
-            btn.setOrientation(LinearLayout.HORIZONTAL);
-            btn.setGravity(Gravity.CENTER_VERTICAL);
-            btn.setContentDescription(contentDesc);
-            btn.setPadding(UiChrome.dp(ctx, 12), UiChrome.dp(ctx, 8), UiChrome.dp(ctx, 12), UiChrome.dp(ctx, 8));
-            btn.setClickable(true);
-            GradientDrawable mask = new GradientDrawable();
-            mask.setColor(Color.WHITE);
-            mask.setCornerRadius(UiChrome.dp(ctx, 999));
-            btn.setBackground(new RippleDrawable(
-                    ColorStateList.valueOf((p.textPrimary & 0x00FFFFFF) | 0x1A000000),
-                    null, mask));
-            btn.setOnClickListener(onClick);
-
-            ImageView icon = new ImageView(ctx);
-            int sz = UiChrome.dp(ctx, 18);
-            LinearLayout.LayoutParams ilp = new LinearLayout.LayoutParams(sz, sz);
-            ilp.rightMargin = UiChrome.dp(ctx, 6);
-            icon.setLayoutParams(ilp);
-            icon.setImageDrawable(new GlyphDrawable(danger ? GlyphDrawable.TRASH : GlyphDrawable.MULTI,
-                    danger ? p.danger : p.textPrimary, sz, Math.max(2, UiChrome.dp(ctx, 1.8f))));
-            btn.addView(icon);
-
-            TextView tv = new TextView(ctx);
-            tv.setText(label);
-            tv.setTextColor(danger ? p.danger : p.textPrimary);
-            tv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14);
-            tv.setTypeface(Typeface.DEFAULT_BOLD);
-            btn.addView(tv);
-            return btn;
+        InlineMultiSelectController ctrl = new InlineMultiSelectController(activity, agentId, entries, preselectText);
+        if (ctrl.enter()) {
+            sInlineMulti = ctrl;
+        } else {
+            Toast.makeText(activity, Localize.t(activity, "请先打开对话页面", "Open a conversation first"), Toast.LENGTH_SHORT).show();
         }
     }
 
-    private static final class MultiSelectDialog extends Dialog {
+    private static void dismissUpstreamSheetThen(Activity activity,
+                                                 MessageDeleteHelper.UpstreamSheetInfo info,
+                                                 Runnable next) {
+        if (info != null && info.rootDecor != null) {
+            try {
+                int scrimH = info.closeScrimView != null && info.closeScrimView.getHeight() > 40
+                        ? info.closeScrimView.getHeight()
+                        : Math.max(80, info.sheetTopPx);
+                float tapX = Math.max(40f, info.rootDecor.getWidth() * 0.5f);
+                float tapY = Math.max(24f, Math.min(scrimH * 0.5f, 240f));
+                long downTime = SystemClock.uptimeMillis();
+                MotionEvent down = MotionEvent.obtain(downTime, downTime, MotionEvent.ACTION_DOWN, tapX, tapY, 0);
+                MotionEvent up = MotionEvent.obtain(downTime, downTime + 20L, MotionEvent.ACTION_UP, tapX, tapY, 0);
+                info.rootDecor.dispatchTouchEvent(down);
+                info.rootDecor.dispatchTouchEvent(up);
+                down.recycle();
+                up.recycle();
+            } catch (Throwable ignored) {}
+        }
+        MAIN.postDelayed(() -> {
+            if (activity == null || activity.isFinishing() || activity.isDestroyed()) return;
+            if (MessageDeleteHelper.detectUpstreamMessageSheet(activity) != null
+                    && info != null && info.rootDecor != null && info.rootDecor.isAttachedToWindow()) {
+                try {
+                    long now = SystemClock.uptimeMillis();
+                    info.rootDecor.dispatchKeyEvent(new KeyEvent(now, now, KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_BACK, 0));
+                    info.rootDecor.dispatchKeyEvent(new KeyEvent(now, now + 10L, KeyEvent.ACTION_UP, KeyEvent.KEYCODE_BACK, 0));
+                } catch (Throwable ignored) {}
+                MAIN.postDelayed(() -> {
+                    if (!activity.isFinishing() && !activity.isDestroyed()) {
+                        next.run();
+                    }
+                }, 180L);
+                return;
+            }
+            next.run();
+        }, 200L);
+    }
+
+    /**
+     * In-place inline multi-select overlay rendered directly on the live conversation screen:
+     * shifts left-aligned message bubbles cleanly rightward, draws circular left-gutter
+     * checkboxes synced with the chat ScrollView, toggles rows via quick taps without blocking
+     * scrolling, and presents a native Sand bottom bar.
+     */
+    private static final class InlineMultiSelectController {
         private final Activity mActivity;
         private final String mAgentId;
-        private final UiChrome.Palette mPalette;
-        private final List<MessageDeleteHelper.MessageEntry> mAllMessages;
+        private final List<MessageDeleteHelper.MessageEntry> mEntries;
         private final Set<String> mSelected = new LinkedHashSet<>();
-        private final LinearLayout mListContainer;
-        private final TextView mSelectAllBtn;
-        private final TextView mCountLabel;
-        private final TextView mDeleteBtn;
-        private String mFilter = "";
+        private final UiChrome.Palette mPalette;
+        private final float mDensity;
+        private final float mShiftPx;
+        private final Map<View, Float> mOrigTx = new WeakHashMap<>();
+        private final Map<View, Float> mSignedShiftPx = new WeakHashMap<>();
+        private final Map<View, Boolean> mCurrentlyShifted = new WeakHashMap<>();
+        private final List<VisibleRowSlot> mVisibleSlots = new ArrayList<>();
+
+        private ViewGroup mDecor;
+        private ScrollView mChatScroll;
+        private FrameLayout mInlineRoot;
+        private CheckboxCanvasView mCanvasView;
+        private FrameLayout mA11yOverlayLayer;
+        private LinearLayout mBottomBar;
+        private TextView mSelectAllBtn;
+        private TextView mCountLabel;
+        private TextView mDeleteBtn;
+        private ViewTreeObserver.OnPreDrawListener mPreDrawListener;
+        private boolean mAttached = false;
         private boolean mBusy = false;
+        private String mLastSlotSignature = "";
 
-        MultiSelectDialog(Activity activity, String agentId,
-                          List<MessageDeleteHelper.MessageEntry> messages, String preselectedId) {
-            super(activity, android.R.style.Theme_Translucent_NoTitleBar);
-            mActivity = activity;
-            mAgentId = agentId;
-            mPalette = UiChrome.palette(activity);
-            mAllMessages = messages != null ? messages : Collections.emptyList();
-            if (preselectedId != null && !preselectedId.isEmpty()) {
-                mSelected.add(preselectedId);
+        private float mDownX;
+        private float mDownY;
+        private long mDownAt;
+        private boolean mTrackingTap = false;
+
+        private static final class VisibleRowSlot {
+            final Rect screenRect;
+            final String entryId;
+            final int checkboxCx;
+            final int checkboxCy;
+            final int checkboxRadius;
+
+            VisibleRowSlot(Rect screenRect, String entryId, int checkboxCx, int checkboxCy, int checkboxRadius) {
+                this.screenRect = screenRect;
+                this.entryId = entryId;
+                this.checkboxCx = checkboxCx;
+                this.checkboxCy = checkboxCy;
+                this.checkboxRadius = checkboxRadius;
             }
-            configureSheetWindow(this, mPalette);
-            setCancelable(true);
-            setCanceledOnTouchOutside(true);
-
-            FrameLayout root = new FrameLayout(activity);
-            View scrim = new View(activity);
-            scrim.setBackgroundColor(mPalette.dark ? 0x8A000000 : 0x66000000);
-            scrim.setOnClickListener(v -> { if (!mBusy) dismiss(); });
-            root.addView(scrim, new FrameLayout.LayoutParams(
-                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
-
-            LinearLayout sheet = new LinearLayout(activity);
-            sheet.setOrientation(LinearLayout.VERTICAL);
-            sheet.setContentDescription("msg_delete_multi_sheet");
-            sheet.setBackground(makeSheetBg(activity, mPalette));
-            sheet.setClickable(true);
-            sheet.setElevation(UiChrome.dp(activity, 16));
-
-            View handle = new View(activity);
-            handle.setBackground(UiChrome.roundRect(mPalette.dark ? 0xFF4B4B55 : 0xFFD4D4D8, UiChrome.dp(activity, 2.5f), 0, 0));
-            LinearLayout.LayoutParams hlp = new LinearLayout.LayoutParams(UiChrome.dp(activity, 38), UiChrome.dp(activity, 4.5f));
-            hlp.gravity = Gravity.CENTER_HORIZONTAL;
-            hlp.bottomMargin = UiChrome.dp(activity, 10);
-            sheet.addView(handle, hlp);
-
-            LinearLayout topBar = new LinearLayout(activity);
-            topBar.setOrientation(LinearLayout.HORIZONTAL);
-            topBar.setGravity(Gravity.CENTER_VERTICAL);
-            topBar.setPadding(UiChrome.dp(activity, 14), UiChrome.dp(activity, 2), UiChrome.dp(activity, 14), UiChrome.dp(activity, 10));
-
-            TextView cancelBtn = new TextView(activity);
-            cancelBtn.setText(Localize.t(activity, "取消", "Cancel"));
-            cancelBtn.setTextColor(mPalette.textSecondary);
-            cancelBtn.setTextSize(TypedValue.COMPLEX_UNIT_SP, 15);
-            cancelBtn.setPadding(UiChrome.dp(activity, 6), UiChrome.dp(activity, 6), UiChrome.dp(activity, 6), UiChrome.dp(activity, 6));
-            cancelBtn.setOnClickListener(v -> { if (!mBusy) dismiss(); });
-            topBar.addView(cancelBtn);
-
-            TextView titleTv = new TextView(activity);
-            titleTv.setText(Localize.t(activity, "选择要删除的消息", "Select messages"));
-            titleTv.setTextColor(mPalette.textPrimary);
-            titleTv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 16.5f);
-            titleTv.setTypeface(Typeface.DEFAULT_BOLD);
-            titleTv.setGravity(Gravity.CENTER);
-            titleTv.setLayoutParams(new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
-            topBar.addView(titleTv);
-
-            mSelectAllBtn = new TextView(activity);
-            mSelectAllBtn.setContentDescription("msg_delete_select_all");
-            mSelectAllBtn.setTextColor(mPalette.blueAccent);
-            mSelectAllBtn.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14.5f);
-            mSelectAllBtn.setTypeface(Typeface.DEFAULT_BOLD);
-            mSelectAllBtn.setPadding(UiChrome.dp(activity, 6), UiChrome.dp(activity, 6), UiChrome.dp(activity, 6), UiChrome.dp(activity, 6));
-            mSelectAllBtn.setOnClickListener(v -> toggleSelectAll());
-            topBar.addView(mSelectAllBtn);
-            sheet.addView(topBar);
-
-            if (mAllMessages.size() > 6) {
-                EditText search = new EditText(activity);
-                search.setHint(Localize.t(activity, "搜索消息内容", "Search messages"));
-                search.setSingleLine(true);
-                UiChrome.styleEditText(search, mPalette, activity);
-                LinearLayout.LayoutParams slp = new LinearLayout.LayoutParams(
-                        ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-                slp.leftMargin = UiChrome.dp(activity, 14);
-                slp.rightMargin = UiChrome.dp(activity, 14);
-                slp.bottomMargin = UiChrome.dp(activity, 8);
-                search.setLayoutParams(slp);
-                search.addTextChangedListener(new TextWatcher() {
-                    @Override public void beforeTextChanged(CharSequence s, int start, int count, int after) {}
-                    @Override public void onTextChanged(CharSequence s, int start, int before, int count) {}
-                    @Override public void afterTextChanged(Editable s) {
-                        mFilter = s != null ? s.toString().trim().toLowerCase(Locale.US) : "";
-                        renderRows();
-                    }
-                });
-                sheet.addView(search);
-            }
-
-            ScrollView scroll = new ScrollView(activity);
-            int maxListH = Math.round(activity.getResources().getDisplayMetrics().heightPixels * 0.56f);
-            scroll.setLayoutParams(new LinearLayout.LayoutParams(
-                    ViewGroup.LayoutParams.MATCH_PARENT, Math.min(maxListH, UiChrome.dp(activity, 460))));
-
-            mListContainer = new LinearLayout(activity);
-            mListContainer.setOrientation(LinearLayout.VERTICAL);
-            mListContainer.setPadding(UiChrome.dp(activity, 14), UiChrome.dp(activity, 4), UiChrome.dp(activity, 14), UiChrome.dp(activity, 8));
-            scroll.addView(mListContainer);
-            sheet.addView(scroll);
-
-            sheet.addView(UiChrome.makeRowDivider(activity, mPalette));
-
-            LinearLayout footer = new LinearLayout(activity);
-            footer.setOrientation(LinearLayout.HORIZONTAL);
-            footer.setGravity(Gravity.CENTER_VERTICAL);
-            footer.setPadding(UiChrome.dp(activity, 18), UiChrome.dp(activity, 12), UiChrome.dp(activity, 18), UiChrome.dp(activity, 4));
-
-            mCountLabel = new TextView(activity);
-            mCountLabel.setTextColor(mPalette.textSecondary);
-            mCountLabel.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14);
-            mCountLabel.setLayoutParams(new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
-            footer.addView(mCountLabel);
-
-            mDeleteBtn = new TextView(activity);
-            mDeleteBtn.setContentDescription("msg_delete_confirm_multi");
-            mDeleteBtn.setTextColor(Color.WHITE);
-            mDeleteBtn.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14.5f);
-            mDeleteBtn.setTypeface(Typeface.DEFAULT_BOLD);
-            mDeleteBtn.setGravity(Gravity.CENTER);
-            mDeleteBtn.setPadding(UiChrome.dp(activity, 18), UiChrome.dp(activity, 10), UiChrome.dp(activity, 18), UiChrome.dp(activity, 10));
-            mDeleteBtn.setBackground(UiChrome.roundRect(mPalette.danger, UiChrome.dp(activity, 999), 0, 0));
-            mDeleteBtn.setOnClickListener(v -> onConfirmBatchDelete());
-            footer.addView(mDeleteBtn);
-            sheet.addView(footer);
-
-            FrameLayout.LayoutParams sheetLp = new FrameLayout.LayoutParams(
-                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-            sheetLp.gravity = Gravity.BOTTOM;
-            root.addView(sheet, sheetLp);
-            applyBottomInsets(activity, root, sheet, UiChrome.dp(activity, 14));
-            setContentView(root);
-
-            renderRows();
-            updateFooter();
         }
 
-        private List<MessageDeleteHelper.MessageEntry> visibleMessages() {
-            if (mFilter.isEmpty()) return mAllMessages;
-            List<MessageDeleteHelper.MessageEntry> out = new ArrayList<>();
-            for (MessageDeleteHelper.MessageEntry m : mAllMessages) {
-                if (m.text.toLowerCase(Locale.US).contains(mFilter)
-                        || m.senderName.toLowerCase(Locale.US).contains(mFilter)) {
-                    out.add(m);
+        InlineMultiSelectController(Activity activity, String agentId,
+                                    List<MessageDeleteHelper.MessageEntry> entries,
+                                    String preselectText) {
+            mActivity = activity;
+            mAgentId = agentId != null ? agentId : "";
+            mEntries = entries != null ? new ArrayList<>(entries) : new ArrayList<>();
+            mPalette = UiChrome.palette(activity);
+            mDensity = activity.getResources().getDisplayMetrics().density;
+            mShiftPx = 38f * mDensity;
+
+            MessageDeleteHelper.MessageEntry initial = MessageDeleteHelper.matchMessageEntry(mEntries, preselectText);
+            if (initial == null && preselectText != null && !preselectText.trim().isEmpty()) {
+                String norm = MessageDeleteHelper.normalizeText(preselectText);
+                for (int i = mEntries.size() - 1; i >= 0; i--) {
+                    String en = MessageDeleteHelper.normalizeText(mEntries.get(i).text);
+                    if (en.equals(norm) || (!en.isEmpty() && norm.contains(en))) {
+                        initial = mEntries.get(i);
+                        break;
+                    }
                 }
             }
-            return out;
+            if (initial != null && !initial.id.isEmpty()) {
+                mSelected.add(initial.id);
+            }
+        }
+
+        boolean isAttached() {
+            return mAttached && mInlineRoot != null && mInlineRoot.isAttachedToWindow();
+        }
+
+        boolean enter() {
+            View rawDecor = mActivity.getWindow() != null ? mActivity.getWindow().getDecorView() : null;
+            if (!(rawDecor instanceof ViewGroup)) return false;
+            mDecor = (ViewGroup) rawDecor;
+            mChatScroll = MessageDeleteHelper.findChatScrollView(mActivity, mDecor);
+            if (mChatScroll == null) return false;
+
+            View old = mDecor.findViewWithTag(TAG_INLINE_ROOT);
+            if (old != null && old.getParent() instanceof ViewGroup) {
+                ((ViewGroup) old.getParent()).removeView(old);
+            }
+
+            mInlineRoot = new FrameLayout(mActivity);
+            mInlineRoot.setTag(TAG_INLINE_ROOT);
+            mInlineRoot.setContentDescription(TAG_INLINE_ROOT);
+            mInlineRoot.setClickable(false);
+            mInlineRoot.setFocusable(false);
+
+            mCanvasView = new CheckboxCanvasView(mActivity);
+            mCanvasView.setContentDescription("msg_delete_inline_checkboxes");
+            mCanvasView.setClickable(false);
+            mCanvasView.setFocusable(false);
+            mInlineRoot.addView(mCanvasView, new FrameLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+
+            mA11yOverlayLayer = new FrameLayout(mActivity);
+            mA11yOverlayLayer.setClickable(false);
+            mA11yOverlayLayer.setFocusable(false);
+            mInlineRoot.addView(mA11yOverlayLayer, new FrameLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+
+            buildBottomBar();
+            FrameLayout.LayoutParams blp = new FrameLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+            blp.gravity = Gravity.BOTTOM;
+            mInlineRoot.addView(mBottomBar, blp);
+
+            applyBottomInsets();
+
+            mDecor.addView(mInlineRoot, new ViewGroup.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+            mAttached = true;
+
+            mPreDrawListener = () -> {
+                if (mAttached) syncChatRows();
+                return true;
+            };
+            mDecor.getViewTreeObserver().addOnPreDrawListener(mPreDrawListener);
+
+            updateBottomBarState();
+            mInlineRoot.post(this::syncChatRows);
+            return true;
+        }
+
+        void exit() {
+            if (!mAttached) return;
+            mAttached = false;
+            try {
+                if (mPreDrawListener != null && mDecor != null) {
+                    mDecor.getViewTreeObserver().removeOnPreDrawListener(mPreDrawListener);
+                }
+            } catch (Throwable ignored) {}
+            mPreDrawListener = null;
+
+            for (Map.Entry<View, Float> e : mOrigTx.entrySet()) {
+                View v = e.getKey();
+                Float orig = e.getValue();
+                if (v != null && orig != null) {
+                    try {
+                        v.setTranslationX(orig);
+                    } catch (Throwable ignored) {}
+                }
+            }
+            mOrigTx.clear();
+            mSignedShiftPx.clear();
+            mCurrentlyShifted.clear();
+            mVisibleSlots.clear();
+
+            try {
+                if (mInlineRoot != null && mInlineRoot.getParent() instanceof ViewGroup) {
+                    ((ViewGroup) mInlineRoot.getParent()).removeView(mInlineRoot);
+                }
+            } catch (Throwable ignored) {}
+            mInlineRoot = null;
+            mCanvasView = null;
+            mA11yOverlayLayer = null;
+            mBottomBar = null;
+        }
+
+        private void buildBottomBar() {
+            mBottomBar = new LinearLayout(mActivity);
+            mBottomBar.setContentDescription("msg_delete_inline_bar");
+            mBottomBar.setOrientation(LinearLayout.VERTICAL);
+            mBottomBar.setBackgroundColor(mPalette.dark ? 0xFF1A1A1E : 0xFFFFFFFF);
+            mBottomBar.setClickable(true);
+            mBottomBar.setFocusable(true);
+            if (Build.VERSION.SDK_INT >= 21) {
+                mBottomBar.setElevation(dp(10));
+            }
+
+            View border = new View(mActivity);
+            border.setBackgroundColor(mPalette.border);
+            mBottomBar.addView(border, new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, Math.max(1, Math.round(0.75f * mDensity))));
+
+            LinearLayout row = new LinearLayout(mActivity);
+            row.setOrientation(LinearLayout.HORIZONTAL);
+            row.setGravity(Gravity.CENTER_VERTICAL);
+            row.setMinimumHeight(dp(74));
+            row.setPadding(dp(14), dp(16), dp(14), dp(14));
+
+            TextView cancelBtn = new TextView(mActivity);
+            cancelBtn.setContentDescription("msg_delete_cancel_multi");
+            cancelBtn.setText(Localize.t(mActivity, "取消", "Cancel"));
+            cancelBtn.setTextColor(mPalette.textPrimary);
+            cancelBtn.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14);
+            cancelBtn.setTypeface(Typeface.DEFAULT_BOLD);
+            cancelBtn.setPadding(dp(14), dp(8), dp(14), dp(8));
+            cancelBtn.setBackground(UiChrome.roundRect(mPalette.bgSurface2, dp(999), 0, 0));
+            cancelBtn.setOnClickListener(v -> {
+                if (!mBusy) {
+                    exit();
+                    sInlineMulti = null;
+                }
+            });
+            row.addView(cancelBtn);
+
+            mSelectAllBtn = new TextView(mActivity);
+            mSelectAllBtn.setContentDescription("msg_delete_select_all");
+            mSelectAllBtn.setTextColor(mPalette.blueAccent);
+            mSelectAllBtn.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14);
+            mSelectAllBtn.setTypeface(Typeface.DEFAULT_BOLD);
+            mSelectAllBtn.setPadding(dp(12), dp(8), dp(10), dp(8));
+            mSelectAllBtn.setOnClickListener(v -> toggleSelectAll());
+            LinearLayout.LayoutParams salp = new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+            salp.leftMargin = dp(4);
+            row.addView(mSelectAllBtn, salp);
+
+            mCountLabel = new TextView(mActivity);
+            mCountLabel.setContentDescription("msg_delete_selected_count");
+            mCountLabel.setTextColor(mPalette.textSecondary);
+            mCountLabel.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13.5f);
+            mCountLabel.setGravity(Gravity.CENTER);
+            mCountLabel.setLayoutParams(new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+            row.addView(mCountLabel);
+
+            mDeleteBtn = new TextView(mActivity);
+            mDeleteBtn.setContentDescription("msg_delete_confirm_multi");
+            mDeleteBtn.setTextColor(Color.WHITE);
+            mDeleteBtn.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14);
+            mDeleteBtn.setTypeface(Typeface.DEFAULT_BOLD);
+            mDeleteBtn.setGravity(Gravity.CENTER);
+            mDeleteBtn.setPadding(dp(16), dp(9), dp(16), dp(9));
+            mDeleteBtn.setBackground(UiChrome.roundRect(mPalette.danger, dp(999), 0, 0));
+            mDeleteBtn.setOnClickListener(v -> onConfirmBatchDelete());
+            row.addView(mDeleteBtn);
+
+            mBottomBar.addView(row);
+        }
+
+        private void applyBottomInsets() {
+            if (Build.VERSION.SDK_INT >= 30) {
+                mInlineRoot.setOnApplyWindowInsetsListener((v, insets) -> {
+                    Insets bars = insets.getInsets(WindowInsets.Type.systemBars() | WindowInsets.Type.displayCutout());
+                    mBottomBar.setPadding(bars.left, 0, bars.right, Math.max(dp(18), bars.bottom));
+                    return WindowInsets.CONSUMED;
+                });
+                mInlineRoot.requestApplyInsets();
+            } else {
+                int resId = mActivity.getResources().getIdentifier("navigation_bar_height", "dimen", "android");
+                int navH = resId > 0 ? mActivity.getResources().getDimensionPixelSize(resId) : 0;
+                mBottomBar.setPadding(0, 0, 0, Math.max(dp(18), navH));
+            }
+        }
+
+        private void syncChatRows() {
+            if (!isAttached()) return;
+            if (mChatScroll == null || !mChatScroll.isAttachedToWindow()) {
+                mChatScroll = MessageDeleteHelper.findChatScrollView(mActivity, mDecor);
+                if (mChatScroll == null) return;
+            }
+            int barTopPx = mDecor.getHeight();
+            if (mBottomBar != null && mBottomBar.getHeight() > 0) {
+                int[] loc = new int[2];
+                mBottomBar.getLocationOnScreen(loc);
+                if (loc[1] > 0) barTopPx = loc[1];
+            } else {
+                barTopPx -= dp(76);
+            }
+
+            List<MessageDeleteHelper.ChatRowHit> rows =
+                    MessageDeleteHelper.collectVisibleChatRows(mChatScroll, barTopPx, mDensity);
+            List<MessageDeleteHelper.MessageEntry> resolved =
+                    MessageDeleteHelper.resolveEntriesForVisibleRows(mEntries, rows);
+
+            int cbCx = dp(22);
+            int cbR = dp(10.5f);
+            List<VisibleRowSlot> nextSlots = new ArrayList<>();
+            StringBuilder sig = new StringBuilder();
+            for (int i = 0; i < rows.size(); i++) {
+                MessageDeleteHelper.ChatRowHit hit = rows.get(i);
+                MessageDeleteHelper.MessageEntry entry = resolved.get(i);
+                View v = hit.rowView;
+
+                Float orig = mOrigTx.get(v);
+                Float signedShift = mSignedShiftPx.get(v);
+                if (orig == null || signedShift == null) {
+                    orig = v.getTranslationX();
+                    Rect baseR = MessageDeleteHelper.getTransformedScreenRect(v);
+                    v.setTranslationX(orig + mShiftPx);
+                    Rect probeR = MessageDeleteHelper.getTransformedScreenRect(v);
+                    v.setTranslationX(orig);
+                    signedShift = (baseR != null && probeR != null && probeR.left < baseR.left)
+                            ? -mShiftPx
+                            : mShiftPx;
+                    mOrigTx.put(v, orig);
+                    mSignedShiftPx.put(v, signedShift);
+                }
+                boolean wasShifted = Boolean.TRUE.equals(mCurrentlyShifted.get(v));
+                int unshiftedLeft = hit.bubbleRect.left - (wasShifted ? Math.round(mShiftPx) : 0);
+                boolean shouldShiftLeft = unshiftedLeft < dp(48);
+                float desiredTx = shouldShiftLeft ? (orig + signedShift) : orig;
+                if (Math.abs(v.getTranslationX() - desiredTx) > 0.5f) {
+                    v.setTranslationX(desiredTx);
+                }
+                mCurrentlyShifted.put(v, shouldShiftLeft);
+
+                if (entry == null || entry.id.isEmpty()) continue;
+                Rect targetRect = hit.bubbleRect;
+                int clampedTop = Math.max(targetRect.top + dp(18), Math.min(targetRect.bottom - dp(18), targetRect.top + dp(24)));
+                int cy = targetRect.height() <= dp(64) ? targetRect.centerY() : clampedTop;
+                if (cy <= dp(54) || cy >= barTopPx - dp(12)) continue;
+                nextSlots.add(new VisibleRowSlot(targetRect, entry.id, cbCx, cy, cbR));
+                sig.append(entry.id).append('@').append(cy / 4)
+                        .append(':').append(mSelected.contains(entry.id) ? '1' : '0').append(';');
+            }
+
+            mVisibleSlots.clear();
+            mVisibleSlots.addAll(nextSlots);
+            if (mCanvasView != null) {
+                mCanvasView.invalidate();
+            }
+
+            String newSig = sig.toString();
+            if (!newSig.equals(mLastSlotSignature)) {
+                mLastSlotSignature = newSig;
+                mInlineRoot.post(this::rebuildA11yMarkers);
+            }
+        }
+
+        private void rebuildA11yMarkers() {
+            if (!isAttached() || mA11yOverlayLayer == null) return;
+            mA11yOverlayLayer.removeAllViews();
+            int size = dp(24);
+            for (VisibleRowSlot slot : mVisibleSlots) {
+                View marker = new View(mActivity);
+                marker.setContentDescription("msg_delete_cb_" + slot.entryId + ":"
+                        + (mSelected.contains(slot.entryId) ? "checked" : "unchecked"));
+                marker.setClickable(false);
+                marker.setFocusable(false);
+                marker.setEnabled(false);
+                FrameLayout.LayoutParams lp = new FrameLayout.LayoutParams(size, size);
+                lp.leftMargin = Math.max(0, slot.checkboxCx - size / 2);
+                lp.topMargin = Math.max(0, slot.checkboxCy - size / 2);
+                mA11yOverlayLayer.addView(marker, lp);
+            }
+        }
+
+        boolean onTouchEvent(Activity activity, View decor, MotionEvent ev) {
+            if (!isAttached() || mBusy) return false;
+            int action = ev.getActionMasked();
+            float rawX = ev.getRawX();
+            float rawY = ev.getRawY();
+
+            if (mBottomBar != null && mBottomBar.getHeight() > 0) {
+                int[] loc = new int[2];
+                mBottomBar.getLocationOnScreen(loc);
+                if (rawY >= loc[1]) {
+                    if (action == MotionEvent.ACTION_DOWN) mTrackingTap = false;
+                    return false;
+                }
+            }
+
+            if (action == MotionEvent.ACTION_DOWN) {
+                mDownX = rawX;
+                mDownY = rawY;
+                mDownAt = SystemClock.uptimeMillis();
+                mTrackingTap = true;
+                return false;
+            }
+            if (action == MotionEvent.ACTION_MOVE && mTrackingTap) {
+                float slop = ViewConfiguration.get(activity).getScaledTouchSlop() * 1.4f;
+                if (Math.hypot(rawX - mDownX, rawY - mDownY) > slop) {
+                    mTrackingTap = false;
+                }
+                return false;
+            }
+            if (action == MotionEvent.ACTION_CANCEL) {
+                mTrackingTap = false;
+                return false;
+            }
+            if (action == MotionEvent.ACTION_UP && mTrackingTap) {
+                mTrackingTap = false;
+                long dt = SystemClock.uptimeMillis() - mDownAt;
+                float slop = ViewConfiguration.get(activity).getScaledTouchSlop() * 1.5f;
+                if (dt > 500L || Math.hypot(rawX - mDownX, rawY - mDownY) > slop) {
+                    return false;
+                }
+                syncChatRows();
+                VisibleRowSlot hit = findTappedSlot(rawY);
+                if (hit != null) {
+                    if (mSelected.contains(hit.entryId)) mSelected.remove(hit.entryId);
+                    else mSelected.add(hit.entryId);
+                    updateBottomBarState();
+                    if (mCanvasView != null) mCanvasView.invalidate();
+                    mLastSlotSignature = "";
+                    mInlineRoot.post(this::rebuildA11yMarkers);
+                    return true;
+                }
+            }
+            return false;
+        }
+
+        private VisibleRowSlot findTappedSlot(float rawY) {
+            for (VisibleRowSlot slot : mVisibleSlots) {
+                if (rawY >= slot.screenRect.top - dp(4) && rawY <= slot.screenRect.bottom + dp(4)) {
+                    return slot;
+                }
+            }
+            VisibleRowSlot nearest = null;
+            float bestDist = dp(28);
+            for (VisibleRowSlot slot : mVisibleSlots) {
+                float d = Math.abs(rawY - slot.checkboxCy);
+                if (d < bestDist) {
+                    bestDist = d;
+                    nearest = slot;
+                }
+            }
+            return nearest;
         }
 
         private void toggleSelectAll() {
-            if (mBusy) return;
-            List<MessageDeleteHelper.MessageEntry> vis = visibleMessages();
-            boolean allSelected = !vis.isEmpty();
-            for (MessageDeleteHelper.MessageEntry m : vis) {
-                if (!mSelected.contains(m.id)) {
+            if (mBusy || mEntries.isEmpty()) return;
+            boolean allSelected = true;
+            for (MessageDeleteHelper.MessageEntry m : mEntries) {
+                if (!m.id.isEmpty() && !mSelected.contains(m.id)) {
                     allSelected = false;
                     break;
                 }
             }
             if (allSelected) {
-                for (MessageDeleteHelper.MessageEntry m : vis) mSelected.remove(m.id);
+                mSelected.clear();
             } else {
-                for (MessageDeleteHelper.MessageEntry m : vis) mSelected.add(m.id);
-            }
-            renderRows();
-            updateFooter();
-        }
-
-        private void renderRows() {
-            mListContainer.removeAllViews();
-            List<MessageDeleteHelper.MessageEntry> vis = visibleMessages();
-            DateFormat timeFmt = DateFormat.getTimeInstance(DateFormat.SHORT);
-            for (int i = 0; i < vis.size(); i++) {
-                final MessageDeleteHelper.MessageEntry entry = vis.get(i);
-                final boolean checked = mSelected.contains(entry.id);
-
-                LinearLayout row = new LinearLayout(mActivity);
-                row.setOrientation(LinearLayout.HORIZONTAL);
-                row.setGravity(Gravity.CENTER_VERTICAL);
-                row.setPadding(UiChrome.dp(mActivity, 12), UiChrome.dp(mActivity, 10), UiChrome.dp(mActivity, 12), UiChrome.dp(mActivity, 10));
-                LinearLayout.LayoutParams rlp = new LinearLayout.LayoutParams(
-                        ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-                rlp.bottomMargin = UiChrome.dp(mActivity, 6);
-                row.setLayoutParams(rlp);
-                int bg = checked
-                        ? (mPalette.dark ? 0x26F87171 : 0x16DC2626)
-                        : mPalette.bgSurface2;
-                int stroke = checked ? mPalette.danger : mPalette.border;
-                row.setBackground(UiChrome.roundRect(bg, UiChrome.dp(mActivity, 14), stroke, Math.max(1, UiChrome.dp(mActivity, 0.7f))));
-                row.setOnClickListener(v -> {
-                    if (mBusy) return;
-                    if (mSelected.contains(entry.id)) mSelected.remove(entry.id);
-                    else mSelected.add(entry.id);
-                    renderRows();
-                    updateFooter();
-                });
-
-                ImageView checkView = new ImageView(mActivity);
-                int cbSize = UiChrome.dp(mActivity, 22);
-                LinearLayout.LayoutParams cblp = new LinearLayout.LayoutParams(cbSize, cbSize);
-                cblp.rightMargin = UiChrome.dp(mActivity, 12);
-                checkView.setLayoutParams(cblp);
-                checkView.setImageDrawable(new CheckboxDrawable(checked, mPalette));
-                row.addView(checkView);
-
-                LinearLayout col = new LinearLayout(mActivity);
-                col.setOrientation(LinearLayout.VERTICAL);
-                col.setLayoutParams(new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
-
-                LinearLayout metaRow = new LinearLayout(mActivity);
-                metaRow.setOrientation(LinearLayout.HORIZONTAL);
-                metaRow.setGravity(Gravity.CENTER_VERTICAL);
-
-                String roleText = !entry.senderName.isEmpty()
-                        ? entry.senderName
-                        : ("user".equals(entry.role)
-                                ? Localize.t(mActivity, "你", "You")
-                                : Localize.t(mActivity, "Bot", "Bot"));
-                TextView roleTv = new TextView(mActivity);
-                roleTv.setText(roleText);
-                roleTv.setTextColor("user".equals(entry.role) ? mPalette.blueAccent : mPalette.textSecondary);
-                roleTv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
-                roleTv.setTypeface(Typeface.DEFAULT_BOLD);
-                roleTv.setLayoutParams(new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
-                metaRow.addView(roleTv);
-
-                if (entry.timestampMs > 0L) {
-                    TextView timeTv = new TextView(mActivity);
-                    timeTv.setText(timeFmt.format(new Date(entry.timestampMs)));
-                    timeTv.setTextColor(mPalette.textMuted);
-                    timeTv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11);
-                    metaRow.addView(timeTv);
+                for (MessageDeleteHelper.MessageEntry m : mEntries) {
+                    if (!m.id.isEmpty()) mSelected.add(m.id);
                 }
-                col.addView(metaRow);
-
-                TextView bodyTv = new TextView(mActivity);
-                bodyTv.setText(entry.text);
-                bodyTv.setTextColor(mPalette.textPrimary);
-                bodyTv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14);
-                bodyTv.setMaxLines(2);
-                bodyTv.setEllipsize(TextUtils.TruncateAt.END);
-                bodyTv.setPadding(0, UiChrome.dp(mActivity, 3), 0, 0);
-                col.addView(bodyTv);
-
-                row.addView(col);
-                mListContainer.addView(row);
             }
+            updateBottomBarState();
+            if (mCanvasView != null) mCanvasView.invalidate();
+            mLastSlotSignature = "";
+            mInlineRoot.post(this::rebuildA11yMarkers);
         }
 
-        private void updateFooter() {
+        private void updateBottomBarState() {
+            if (mBottomBar == null) return;
             int n = mSelected.size();
-            mCountLabel.setText(Localize.t(mActivity, "已选 " + n + " 条消息", n + " selected"));
+            mCountLabel.setText(Localize.t(mActivity, "已选 " + n + " 条", n + " selected"));
             mDeleteBtn.setText(n > 0
                     ? Localize.t(mActivity, "删除 (" + n + ")", "Delete (" + n + ")")
                     : Localize.t(mActivity, "删除", "Delete"));
             mDeleteBtn.setEnabled(n > 0 && !mBusy);
-            mDeleteBtn.setAlpha(n > 0 && !mBusy ? 1f : 0.45f);
+            mDeleteBtn.setAlpha(n > 0 && !mBusy ? 1f : 0.42f);
 
-            List<MessageDeleteHelper.MessageEntry> vis = visibleMessages();
-            boolean allSelected = !vis.isEmpty();
-            for (MessageDeleteHelper.MessageEntry m : vis) {
-                if (!mSelected.contains(m.id)) {
+            boolean allSelected = !mEntries.isEmpty();
+            for (MessageDeleteHelper.MessageEntry m : mEntries) {
+                if (!m.id.isEmpty() && !mSelected.contains(m.id)) {
                     allSelected = false;
                     break;
                 }
@@ -720,156 +1091,85 @@ final class MessageDeleteSheet {
             if (mBusy || mSelected.isEmpty()) return;
             final List<String> ids = new ArrayList<>(mSelected);
             int n = ids.size();
-            new AlertDialog.Builder(mActivity)
-                    .setTitle(n == 1
-                            ? Localize.t(mActivity, "删除已选消息？", "Delete selected message?")
-                            : Localize.t(mActivity, "删除已选的 " + n + " 条消息？", "Delete " + n + " messages?"))
-                    .setMessage(Localize.t(mActivity,
-                            "所选消息将被永久删除，此操作无法撤销。",
-                            "Selected messages will be permanently deleted. This cannot be undone."))
-                    .setNegativeButton(Localize.t(mActivity, "取消", "Cancel"), null)
-                    .setPositiveButton(Localize.t(mActivity, "删除", "Delete"), (d, w) -> executeBatchDelete(ids))
-                    .show();
+            String title = n == 1
+                    ? Localize.t(mActivity, "删除已选消息？", "Delete selected message?")
+                    : Localize.t(mActivity, "删除已选的 " + n + " 条消息？", "Delete " + n + " messages?");
+            String body = Localize.t(mActivity,
+                    "所选消息将被永久删除，此操作无法撤销。",
+                    "Selected messages will be permanently deleted. This cannot be undone.");
+            RokBotSheet.showConfirm(
+                    mActivity,
+                    title,
+                    body,
+                    Localize.t(mActivity, "删除", "Delete"),
+                    true,
+                    () -> {
+                        if (!isAttached()) return;
+                        mBusy = true;
+                        mDeleteBtn.setEnabled(false);
+                        mDeleteBtn.setAlpha(0.6f);
+                        mDeleteBtn.setText(Localize.t(mActivity, "正在删除…", "Deleting…"));
+                        executeDeleteIds(mActivity, mAgentId, ids, (ok, deletedCount, err) -> {
+                            mBusy = false;
+                            if (ok) {
+                                exit();
+                                sInlineMulti = null;
+                            } else {
+                                updateBottomBarState();
+                            }
+                        });
+                    });
         }
 
-        private void executeBatchDelete(List<String> ids) {
-            mBusy = true;
-            mDeleteBtn.setEnabled(false);
-            mDeleteBtn.setAlpha(0.6f);
-            mDeleteBtn.setText(Localize.t(mActivity, "正在删除…", "Deleting…"));
-            final Context appCtx = mActivity.getApplicationContext();
-            IO.execute(() -> {
-                boolean ok = false;
-                int deletedCount = ids.size();
-                String errMsg = null;
-                try {
-                    JSONObject res = HostApiClient.deleteMessages(appCtx, mAgentId, ids);
-                    if (res != null && res.has("deletedIds")) {
-                        JSONArray arr = res.optJSONArray("deletedIds");
-                        if (arr != null) deletedCount = arr.length();
-                    }
-                    ok = true;
-                } catch (Throwable t) {
-                    errMsg = t.getMessage();
-                }
-                final boolean finalOk = ok;
-                final int finalCount = deletedCount;
-                final String finalErr = errMsg;
-                mActivity.runOnUiThread(() -> {
-                    if (mActivity.isFinishing() || mActivity.isDestroyed()) return;
-                    mBusy = false;
-                    if (finalOk) {
-                        MessageDeleteHelper.clearLastTouchedText();
-                        Toast.makeText(mActivity,
-                                finalCount == 1
-                                        ? Localize.t(mActivity, "已删除消息", "Message deleted")
-                                        : Localize.t(mActivity, "已删除 " + finalCount + " 条消息", "Deleted " + finalCount + " messages"),
-                                Toast.LENGTH_SHORT).show();
-                        dismiss();
+        private int dp(float v) {
+            return Math.max(1, Math.round(v * mDensity));
+        }
+
+        private final class CheckboxCanvasView extends View {
+            private final Paint mPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+            private final Path mCheckPath = new Path();
+
+            CheckboxCanvasView(Context context) {
+                super(context);
+            }
+
+            @Override
+            protected void onDraw(Canvas canvas) {
+                super.onDraw(canvas);
+                if (!mAttached) return;
+                for (VisibleRowSlot slot : mVisibleSlots) {
+                    boolean checked = mSelected.contains(slot.entryId);
+                    float cx = slot.checkboxCx;
+                    float cy = slot.checkboxCy;
+                    float r = slot.checkboxRadius;
+                    if (checked) {
+                        mPaint.setStyle(Paint.Style.FILL);
+                        mPaint.setColor(mPalette.danger);
+                        canvas.drawCircle(cx, cy, r, mPaint);
+
+                        mPaint.setStyle(Paint.Style.STROKE);
+                        mPaint.setStrokeWidth(Math.max(2f, r * 0.22f));
+                        mPaint.setStrokeCap(Paint.Cap.ROUND);
+                        mPaint.setStrokeJoin(Paint.Join.ROUND);
+                        mPaint.setColor(Color.WHITE);
+                        mCheckPath.reset();
+                        mCheckPath.moveTo(cx - r * 0.42f, cy + r * 0.03f);
+                        mCheckPath.lineTo(cx - r * 0.1f, cy + r * 0.34f);
+                        mCheckPath.lineTo(cx + r * 0.44f, cy - r * 0.3f);
+                        canvas.drawPath(mCheckPath, mPaint);
                     } else {
-                        updateFooter();
-                        Toast.makeText(mActivity,
-                                finalErr != null && !finalErr.isEmpty()
-                                        ? finalErr
-                                        : Localize.t(mActivity, "删除失败，请稍后重试", "Could not delete. Try again."),
-                                Toast.LENGTH_SHORT).show();
+                        mPaint.setStyle(Paint.Style.FILL);
+                        mPaint.setColor(mPalette.dark ? 0x331E1E22 : 0xD9FFFFFF);
+                        canvas.drawCircle(cx, cy, r, mPaint);
+
+                        mPaint.setStyle(Paint.Style.STROKE);
+                        mPaint.setStrokeWidth(Math.max(1.5f, r * 0.15f));
+                        mPaint.setColor(mPalette.textMuted);
+                        canvas.drawCircle(cx, cy, r, mPaint);
                     }
-                });
-            });
-        }
-    }
-
-    private static void configureSheetWindow(Dialog dialog, UiChrome.Palette p) {
-        Window w = dialog.getWindow();
-        if (w == null) return;
-        w.requestFeature(Window.FEATURE_NO_TITLE);
-        w.setBackgroundDrawable(new ColorDrawable(Color.TRANSPARENT));
-        w.setLayout(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT);
-        w.clearFlags(WindowManager.LayoutParams.FLAG_DIM_BEHIND);
-        w.addFlags(WindowManager.LayoutParams.FLAG_DRAWS_SYSTEM_BAR_BACKGROUNDS);
-        w.setStatusBarColor(Color.TRANSPARENT);
-        w.setNavigationBarColor(Color.TRANSPARENT);
-        if (Build.VERSION.SDK_INT >= 30) {
-            w.setDecorFitsSystemWindows(false);
-            try {
-                WindowInsetsController ctrl = w.getInsetsController();
-                if (ctrl != null) {
-                    int lightNav = WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS;
-                    ctrl.setSystemBarsAppearance(p.dark ? 0 : lightNav, lightNav);
                 }
-            } catch (Throwable ignored) {}
-        }
-        if (Build.VERSION.SDK_INT >= 29) {
-            w.setNavigationBarContrastEnforced(false);
-        }
-    }
-
-    private static void applyBottomInsets(Activity activity, View root, View sheet, int extraBottomPad) {
-        if (Build.VERSION.SDK_INT >= 30) {
-            root.setOnApplyWindowInsetsListener((v, insets) -> {
-                Insets bars = insets.getInsets(WindowInsets.Type.systemBars() | WindowInsets.Type.displayCutout());
-                sheet.setPadding(bars.left, UiChrome.dp(activity, 10), bars.right, extraBottomPad + bars.bottom);
-                return WindowInsets.CONSUMED;
-            });
-            root.requestApplyInsets();
-        } else {
-            int resId = activity.getResources().getIdentifier("navigation_bar_height", "dimen", "android");
-            int navH = resId > 0 ? activity.getResources().getDimensionPixelSize(resId) : 0;
-            sheet.setPadding(0, UiChrome.dp(activity, 10), 0, extraBottomPad + navH);
-        }
-    }
-
-    private static Drawable makeSheetBg(Context ctx, UiChrome.Palette p) {
-        GradientDrawable d = new GradientDrawable();
-        d.setColor(p.bgCard);
-        float r = UiChrome.dp(ctx, 24);
-        d.setCornerRadii(new float[]{r, r, r, r, 0f, 0f, 0f, 0f});
-        d.setStroke(Math.max(1, UiChrome.dp(ctx, 0.7f)), p.border);
-        return d;
-    }
-
-    private static final class CheckboxDrawable extends Drawable {
-        private final boolean mChecked;
-        private final UiChrome.Palette mPalette;
-        private final Paint mPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
-
-        CheckboxDrawable(boolean checked, UiChrome.Palette palette) {
-            mChecked = checked;
-            mPalette = palette;
-        }
-
-        @Override
-        public void draw(Canvas canvas) {
-            android.graphics.Rect b = getBounds();
-            float cx = b.exactCenterX();
-            float cy = b.exactCenterY();
-            float r = Math.min(b.width(), b.height()) * 0.44f;
-            if (mChecked) {
-                mPaint.setStyle(Paint.Style.FILL);
-                mPaint.setColor(mPalette.danger);
-                canvas.drawCircle(cx, cy, r, mPaint);
-
-                mPaint.setStyle(Paint.Style.STROKE);
-                mPaint.setStrokeWidth(Math.max(2f, r * 0.22f));
-                mPaint.setStrokeCap(Paint.Cap.ROUND);
-                mPaint.setStrokeJoin(Paint.Join.ROUND);
-                mPaint.setColor(Color.WHITE);
-                Path check = new Path();
-                check.moveTo(cx - r * 0.42f, cy + r * 0.02f);
-                check.lineTo(cx - r * 0.1f, cy + r * 0.34f);
-                check.lineTo(cx + r * 0.44f, cy - r * 0.3f);
-                canvas.drawPath(check, mPaint);
-            } else {
-                mPaint.setStyle(Paint.Style.STROKE);
-                mPaint.setStrokeWidth(Math.max(1.5f, r * 0.16f));
-                mPaint.setColor(mPalette.textMuted);
-                canvas.drawCircle(cx, cy, r, mPaint);
             }
         }
-
-        @Override public void setAlpha(int alpha) {}
-        @Override public void setColorFilter(ColorFilter colorFilter) {}
-        @Override public int getOpacity() { return PixelFormat.TRANSLUCENT; }
     }
 
     private static final class GlyphDrawable extends Drawable {
@@ -895,7 +1195,7 @@ final class MessageDeleteSheet {
 
         @Override
         public void draw(Canvas canvas) {
-            android.graphics.Rect b = getBounds();
+            Rect b = getBounds();
             float s = Math.min(b.width(), b.height()) / 24f;
             float ox = b.left + (b.width() - 24f * s) * 0.5f;
             float oy = b.top + (b.height() - 24f * s) * 0.5f;

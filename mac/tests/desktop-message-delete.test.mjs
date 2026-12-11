@@ -43,4 +43,11 @@ test('Desktop main.mjs, preload.cjs, and message-delete-loader.cjs wire message 
   assert.ok(preloadSrc.includes('deleteMessages:'));
   assert.ok(loaderSrc.includes("require('./message-delete.cjs')"));
   assert.ok(loaderSrc.includes("ipcRenderer.invoke('rokbot-local:delete-messages'"));
+
+  const sharedSrc = fs.readFileSync(path.join(repoRoot, 'mac/clients/desktop/message-delete.cjs'), 'utf8');
+  assert.ok(sharedSrc.includes('[data-component="menu-list"]'), 'must inject items inside official Sand menu-list');
+  assert.ok(sharedSrc.includes('data-rokbot-msg-injected'), 'must mark injected menu items safely');
+  assert.ok(!/onContextMenu[\s\S]{0,220}preventDefault/.test(sharedSrc), 'onContextMenu must not hijack official Sand menu');
+  assert.ok(sharedSrc.includes('base-alert-dialog-popup'), 'confirm dialog must align with Sand base-alert-dialog-popup');
+  assert.ok(sharedSrc.includes('padding-left: 44px'), 'inline multi-select must indent rows for left-side checkboxes');
 });

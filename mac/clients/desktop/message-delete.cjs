@@ -179,11 +179,11 @@
   z-index: 2147483000;
   min-width: 196px;
   padding: 6px;
-  border-radius: 14px;
-  background: var(--bg-elevated, #ffffff);
-  color: var(--text-primary, #141416);
-  border: 1px solid var(--border-subtle, rgba(0, 0, 0, 0.1));
-  box-shadow: 0 14px 36px rgba(0, 0, 0, 0.18), 0 2px 8px rgba(0, 0, 0, 0.08);
+  border-radius: 12px;
+  background: var(--cursor-bg-elevated, var(--bg-elevated, #ffffff));
+  color: var(--cursor-text-primary, var(--text-primary, #141416));
+  border: 1px solid var(--cursor-stroke-quaternary, var(--border-subtle, rgba(0, 0, 0, 0.1)));
+  box-shadow: 0 12px 32px rgba(0, 0, 0, 0.16), 0 2px 6px rgba(0, 0, 0, 0.08);
   font-family: var(--font-sans, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif);
   backdrop-filter: blur(18px);
 }
@@ -191,37 +191,42 @@ html.dark [${MENU_ATTR}],
 html[data-theme*="dark"] [${MENU_ATTR}],
 .cursor-dark [${MENU_ATTR}],
 [data-theme="dark"] [${MENU_ATTR}] {
-  background: var(--bg-elevated, #222226);
-  color: var(--text-primary, #f4f4f6);
-  border-color: var(--border-subtle, rgba(255, 255, 255, 0.12));
+  background: var(--cursor-bg-elevated, var(--bg-elevated, #222226));
+  color: var(--cursor-text-primary, var(--text-primary, #f4f4f6));
+  border-color: var(--cursor-stroke-quaternary, var(--border-subtle, rgba(255, 255, 255, 0.12)));
   box-shadow: 0 18px 42px rgba(0, 0, 0, 0.48);
+}
+.rokbot-msg-menu__divider {
+  height: 1px;
+  margin: 4px 8px;
+  background: var(--ui-menu-divider-color, var(--cursor-stroke-quaternary, rgba(128, 128, 140, 0.22)));
 }
 .rokbot-msg-menu__item {
   width: 100%;
   display: flex;
   align-items: center;
-  gap: 10px;
-  padding: 9px 12px;
+  gap: 8px;
+  padding: 7px 10px;
   border: 0;
-  border-radius: 10px;
+  border-radius: 8px;
   background: transparent;
   color: inherit;
-  font-size: 13.5px;
+  font-size: 13px;
   font-weight: 500;
   text-align: left;
   cursor: pointer;
 }
 .rokbot-msg-menu__item:hover {
-  background: var(--bg-hover, rgba(128, 128, 140, 0.12));
+  background: var(--cursor-bg-hover, var(--bg-hover, rgba(128, 128, 140, 0.12)));
 }
 .rokbot-msg-menu__item--danger {
-  color: #dc2626;
+  color: #dc2626 !important;
 }
 html.dark .rokbot-msg-menu__item--danger,
 html[data-theme*="dark"] .rokbot-msg-menu__item--danger,
 .cursor-dark .rokbot-msg-menu__item--danger,
 [data-theme="dark"] .rokbot-msg-menu__item--danger {
-  color: #f87171;
+  color: #f87171 !important;
 }
 .rokbot-msg-confirm__backdrop {
   position: fixed;
@@ -236,11 +241,11 @@ html[data-theme*="dark"] .rokbot-msg-menu__item--danger,
 }
 .rokbot-msg-confirm__dialog {
   width: min(380px, 100%);
-  padding: 20px;
-  border-radius: 18px;
-  background: var(--bg-elevated, #ffffff);
-  color: var(--text-primary, #141416);
-  border: 1px solid var(--border-subtle, rgba(0, 0, 0, 0.1));
+  padding: 18px 20px;
+  border-radius: 14px;
+  background: var(--cursor-bg-elevated, var(--bg-elevated, #ffffff));
+  color: var(--cursor-text-primary, var(--text-primary, #141416));
+  border: 1px solid var(--cursor-stroke-quaternary, var(--border-subtle, rgba(0, 0, 0, 0.1)));
   box-shadow: 0 22px 48px rgba(0, 0, 0, 0.24);
   font-family: var(--font-sans, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif);
 }
@@ -248,21 +253,22 @@ html.dark .rokbot-msg-confirm__dialog,
 html[data-theme*="dark"] .rokbot-msg-confirm__dialog,
 .cursor-dark .rokbot-msg-confirm__dialog,
 [data-theme="dark"] .rokbot-msg-confirm__dialog {
-  background: var(--bg-elevated, #202024);
-  color: var(--text-primary, #f4f4f6);
-  border-color: var(--border-subtle, rgba(255, 255, 255, 0.12));
+  background: var(--cursor-bg-elevated, var(--bg-elevated, #202024));
+  color: var(--cursor-text-primary, var(--text-primary, #f4f4f6));
+  border-color: var(--cursor-stroke-quaternary, var(--border-subtle, rgba(255, 255, 255, 0.12)));
 }
 .rokbot-msg-confirm__title {
   margin: 0 0 8px;
-  font-size: 16px;
-  font-weight: 650;
+  font-size: 15px;
+  font-weight: 600;
   line-height: 1.35;
 }
 .rokbot-msg-confirm__body {
   margin: 0 0 18px;
-  font-size: 13.5px;
+  font-size: 13px;
   line-height: 1.5;
-  opacity: 0.78;
+  color: var(--cursor-text-secondary, var(--text-secondary, inherit));
+  opacity: 0.85;
   word-break: break-word;
 }
 .rokbot-msg-confirm__actions {
@@ -271,13 +277,13 @@ html[data-theme*="dark"] .rokbot-msg-confirm__dialog,
   gap: 8px;
 }
 .rokbot-msg-btn {
-  border: 1px solid var(--border-subtle, rgba(128, 128, 140, 0.24));
-  border-radius: 999px;
-  padding: 7px 16px;
+  border: 1px solid var(--cursor-stroke-quaternary, var(--border-subtle, rgba(128, 128, 140, 0.24)));
+  border-radius: 8px;
+  padding: 6px 14px;
   font-size: 13px;
-  font-weight: 600;
+  font-weight: 500;
   cursor: pointer;
-  background: var(--bg-secondary, rgba(128, 128, 140, 0.12));
+  background: var(--cursor-bg-secondary, var(--bg-secondary, rgba(128, 128, 140, 0.12)));
   color: inherit;
 }
 .rokbot-msg-btn:disabled {
@@ -291,7 +297,8 @@ html[data-theme*="dark"] .rokbot-msg-confirm__dialog,
 }
 .rokbot-msg-selecting [${ROW_KEY_ATTR}] {
   position: relative;
-  padding-left: 38px !important;
+  padding-left: 44px !important;
+  box-sizing: border-box;
   cursor: pointer;
   transition: background-color 120ms ease;
 }
@@ -301,14 +308,13 @@ html[data-theme*="dark"] .rokbot-msg-confirm__dialog,
 }
 [${CHECK_ATTR}] {
   position: absolute;
-  left: 8px;
-  top: 50%;
-  transform: translateY(-50%);
-  width: 22px;
-  height: 22px;
+  left: 12px;
+  top: 14px;
+  width: 20px;
+  height: 20px;
   border-radius: 999px;
-  border: 1.6px solid rgba(128, 128, 140, 0.55);
-  background: var(--bg-elevated, #ffffff);
+  border: 1.5px solid var(--cursor-stroke-tertiary, rgba(128, 128, 140, 0.55));
+  background: var(--cursor-bg-elevated, var(--bg-elevated, #ffffff));
   color: transparent;
   display: inline-flex;
   align-items: center;
@@ -320,7 +326,7 @@ html.dark [${CHECK_ATTR}],
 html[data-theme*="dark"] [${CHECK_ATTR}],
 .cursor-dark [${CHECK_ATTR}],
 [data-theme="dark"] [${CHECK_ATTR}] {
-  background: var(--bg-elevated, #242428);
+  background: var(--cursor-bg-elevated, var(--bg-elevated, #242428));
 }
 .rokbot-msg-row--selected [${CHECK_ATTR}] {
   border-color: #dc2626;
@@ -336,22 +342,23 @@ html[data-theme*="dark"] [${CHECK_ATTR}],
   display: flex;
   align-items: center;
   gap: 10px;
-  padding: 10px 14px;
+  padding: 9px 14px;
   border-radius: 999px;
-  background: var(--bg-elevated, #ffffff);
-  color: var(--text-primary, #141416);
-  border: 1px solid var(--border-subtle, rgba(0, 0, 0, 0.12));
-  box-shadow: 0 14px 36px rgba(0, 0, 0, 0.22);
+  background: var(--cursor-bg-elevated, var(--bg-elevated, #ffffff));
+  color: var(--cursor-text-primary, var(--text-primary, #141416));
+  border: 1px solid var(--cursor-stroke-quaternary, var(--border-subtle, rgba(0, 0, 0, 0.12)));
+  box-shadow: 0 14px 36px rgba(0, 0, 0, 0.2);
   font-family: var(--font-sans, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif);
+  backdrop-filter: blur(18px);
   max-width: calc(100vw - 24px);
 }
 html.dark .rokbot-msg-select-bar,
 html[data-theme*="dark"] .rokbot-msg-select-bar,
 .cursor-dark .rokbot-msg-select-bar,
 [data-theme="dark"] .rokbot-msg-select-bar {
-  background: var(--bg-elevated, #222226);
-  color: var(--text-primary, #f4f4f6);
-  border-color: var(--border-subtle, rgba(255, 255, 255, 0.14));
+  background: var(--cursor-bg-elevated, var(--bg-elevated, #222226));
+  color: var(--cursor-text-primary, var(--text-primary, #f4f4f6));
+  border-color: var(--cursor-stroke-quaternary, var(--border-subtle, rgba(255, 255, 255, 0.14)));
 }
 .rokbot-msg-select-bar__count {
   font-size: 13px;
@@ -397,6 +404,8 @@ html[data-theme*="dark"] .rokbot-msg-select-bar,
     let pressTimer = null;
     let pressState = null;
     let rafPending = false;
+    let pendingMenuContext = null;
+    let fallbackMenuTimer = null;
 
     const findRow = target => {
       if (!target || typeof target.closest !== 'function') return null;
@@ -536,6 +545,7 @@ html[data-theme*="dark"] .rokbot-msg-select-bar,
 
       const dialog = doc.createElement('div');
       dialog.className = 'rokbot-msg-confirm__dialog';
+      dialog.setAttribute('data-component', 'base-alert-dialog-popup');
       dialog.setAttribute('role', 'alertdialog');
       dialog.setAttribute('aria-modal', 'true');
 
@@ -666,35 +676,97 @@ html[data-theme*="dark"] .rokbot-msg-select-bar,
       syncTranscriptCheckboxes();
     };
 
+    const dismissOfficialMenus = () => {
+      try {
+        doc.dispatchEvent(new win.KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+      } catch {}
+    };
+
+    const makeMenuItems = (rowInfo, itemClassName) => {
+      const multiItem = doc.createElement('button');
+      multiItem.type = 'button';
+      multiItem.setAttribute('role', 'menuitem');
+      multiItem.setAttribute('data-rokbot-msg-injected', '1');
+      multiItem.className = itemClassName
+        ? `${itemClassName} rokbot-msg-menu__item`
+        : 'rokbot-msg-menu__item';
+      multiItem.dataset.action = 'multi';
+      multiItem.innerHTML = `${ICON_SELECT}<span>${t('多选', 'Select')}</span>`;
+      multiItem.addEventListener('click', ev => {
+        ev.stopPropagation();
+        closeMenu();
+        dismissOfficialMenus();
+        void enterMultiSelect(rowInfo);
+      });
+
+      const singleItem = doc.createElement('button');
+      singleItem.type = 'button';
+      singleItem.setAttribute('role', 'menuitem');
+      singleItem.setAttribute('data-rokbot-msg-injected', '1');
+      singleItem.className = itemClassName
+        ? `${itemClassName} rokbot-msg-menu__item rokbot-msg-menu__item--danger`
+        : 'rokbot-msg-menu__item rokbot-msg-menu__item--danger';
+      singleItem.dataset.action = 'single';
+      singleItem.innerHTML = `${ICON_TRASH}<span>${t('删除', 'Delete')}</span>`;
+      singleItem.addEventListener('click', ev => {
+        ev.stopPropagation();
+        closeMenu();
+        dismissOfficialMenus();
+        void runSingleDelete(rowInfo);
+      });
+
+      return { multiItem, singleItem };
+    };
+
+    const injectIntoOfficialMenus = () => {
+      if (!pendingMenuContext || Date.now() - pendingMenuContext.at > 2500 || !activeAgent()) {
+        return false;
+      }
+      const candidates = doc.querySelectorAll(
+        `[data-component="menu-list"], [data-component="menu-popup"][data-open] [role="menu"], [role="menu"]:not([${MENU_ATTR}])`
+      );
+      let injectedAny = false;
+      for (const candidate of candidates) {
+        if (!candidate || candidate.closest?.(`[${MENU_ATTR}]`)) continue;
+        const listEl = candidate.matches?.('[data-component="menu-list"]')
+          ? candidate
+          : (candidate.querySelector?.('[data-component="menu-list"]') || candidate);
+        if (!listEl || listEl.querySelector?.('[data-rokbot-msg-injected="1"]')) {
+          if (listEl?.querySelector?.('[data-rokbot-msg-injected="1"]')) injectedAny = true;
+          continue;
+        }
+        const siblingItems = listEl.querySelectorAll('[role="menuitem"]');
+        if (!siblingItems || siblingItems.length === 0) continue;
+        const sampleItem = siblingItems[siblingItems.length - 1];
+        const sampleSep = listEl.querySelector('[role="separator"]');
+        const sep = doc.createElement('div');
+        sep.setAttribute('role', 'separator');
+        sep.setAttribute('data-rokbot-msg-injected', '1');
+        sep.className = sampleSep?.className
+          ? `${sampleSep.className} rokbot-msg-menu__divider`
+          : 'rokbot-msg-menu__divider';
+        const { multiItem, singleItem } = makeMenuItems(pendingMenuContext.rowInfo, sampleItem?.className || '');
+        listEl.append(sep, multiItem, singleItem);
+        injectedAny = true;
+      }
+      return injectedAny;
+    };
+
     const openMenuAt = (x, y, rowInfo) => {
       if (!activeAgent()) return;
       closeMenu();
       const menu = doc.createElement('div');
       menu.setAttribute(MENU_ATTR, '1');
+      menu.setAttribute('data-component', 'menu-popup');
+      menu.setAttribute('data-open', '');
       menu.className = 'rokbot-msg-menu';
       menu.setAttribute('role', 'menu');
 
-      const singleItem = doc.createElement('button');
-      singleItem.type = 'button';
-      singleItem.className = 'rokbot-msg-menu__item rokbot-msg-menu__item--danger';
-      singleItem.dataset.action = 'single';
-      singleItem.innerHTML = `${ICON_TRASH}<span>${t('删除消息', 'Delete message')}</span>`;
-      singleItem.addEventListener('click', () => {
-        closeMenu();
-        void runSingleDelete(rowInfo);
-      });
-
-      const multiItem = doc.createElement('button');
-      multiItem.type = 'button';
-      multiItem.className = 'rokbot-msg-menu__item';
-      multiItem.dataset.action = 'multi';
-      multiItem.innerHTML = `${ICON_SELECT}<span>${t('多选删除', 'Select to delete')}</span>`;
-      multiItem.addEventListener('click', () => {
-        closeMenu();
-        void enterMultiSelect(rowInfo);
-      });
-
-      menu.append(singleItem, multiItem);
+      const list = doc.createElement('div');
+      list.setAttribute('data-component', 'menu-list');
+      const { multiItem, singleItem } = makeMenuItems(rowInfo, '');
+      list.append(multiItem, singleItem);
+      menu.appendChild(list);
       doc.body.appendChild(menu);
       const vw = win.innerWidth || 1024;
       const vh = win.innerHeight || 768;
@@ -706,13 +778,53 @@ html[data-theme*="dark"] .rokbot-msg-select-bar,
       menuEl = menu;
     };
 
+    const triggerContextMenuOrFallback = (startX, startY, row, rowInfo) => {
+      pendingMenuContext = { rowInfo, at: Date.now() };
+      if (fallbackMenuTimer) {
+        win.clearTimeout(fallbackMenuTimer);
+        fallbackMenuTimer = null;
+      }
+      try {
+        if (typeof win.MouseEvent === 'function' && row?.dispatchEvent) {
+          row.dispatchEvent(new win.MouseEvent('contextmenu', {
+            bubbles: true,
+            cancelable: true,
+            clientX: startX,
+            clientY: startY,
+            button: 2,
+          }));
+        }
+      } catch {}
+      injectIntoOfficialMenus();
+      fallbackMenuTimer = win.setTimeout(() => {
+        fallbackMenuTimer = null;
+        if (!injectIntoOfficialMenus() && !menuEl) {
+          openMenuAt(startX, startY, rowInfo);
+        }
+      }, 80);
+    };
+
     const onContextMenu = event => {
       if (selecting) return;
       const row = findRow(event.target);
       if (!row || !activeAgent()) return;
-      event.preventDefault();
-      event.stopPropagation();
-      openMenuAt(event.clientX || 24, event.clientY || 24, extractRowInfo(row));
+      const rowInfo = extractRowInfo(row);
+      const startX = event.clientX || 24;
+      const startY = event.clientY || 24;
+      pendingMenuContext = { rowInfo, at: Date.now() };
+      if (fallbackMenuTimer) {
+        win.clearTimeout(fallbackMenuTimer);
+        fallbackMenuTimer = null;
+      }
+      // Do NOT preventDefault/stopPropagation on native contextmenu so Sand opens its official
+      // reaction + Reply/Copy menu; inject our Select/Delete items cleanly once it mounts.
+      (win.requestAnimationFrame || (fn => win.setTimeout(fn, 16)))(() => injectIntoOfficialMenus());
+      fallbackMenuTimer = win.setTimeout(() => {
+        fallbackMenuTimer = null;
+        if (!injectIntoOfficialMenus() && !menuEl) {
+          openMenuAt(startX, startY, rowInfo);
+        }
+      }, 90);
     };
 
     const onPointerDown = event => {
@@ -729,7 +841,7 @@ html[data-theme*="dark"] .rokbot-msg-select-bar,
       pressTimer = win.setTimeout(() => {
         pressTimer = null;
         suppressClickUntil = Date.now() + 450;
-        openMenuAt(startX, startY, rowInfo);
+        triggerContextMenuOrFallback(startX, startY, row, rowInfo);
       }, LONG_PRESS_MS);
     };
 
@@ -791,6 +903,7 @@ html[data-theme*="dark"] .rokbot-msg-select-bar,
     let observer = null;
     if (typeof win.MutationObserver === 'function' && doc.body) {
       observer = new win.MutationObserver(() => {
+        injectIntoOfficialMenus();
         if (!selecting) return;
         const nowAgent = activeAgent();
         if (selectingAgentId && nowAgent && nowAgent !== selectingAgentId) {
@@ -810,6 +923,10 @@ html[data-theme*="dark"] .rokbot-msg-select-bar,
       exitMultiSelect,
       destroy: () => {
         clearPressTimer();
+        if (fallbackMenuTimer) {
+          win.clearTimeout(fallbackMenuTimer);
+          fallbackMenuTimer = null;
+        }
         closeMenu();
         closeConfirm();
         exitMultiSelect();
