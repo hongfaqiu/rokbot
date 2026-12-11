@@ -60,7 +60,7 @@ public class RokBotBootstrap {
     private static final Set<Activity> sStartedActivities = Collections.synchronizedSet(Collections.newSetFromMap(new WeakHashMap<>()));
     private static final WeakHashMap<Activity, Boolean> sHookedDeepLinks = new WeakHashMap<>();
 
-    static synchronized Handler getMainHandler() {
+    private static synchronized Handler getMainHandler() {
         if (sMainHandler == null) {
             sMainHandler = new Handler(Looper.getMainLooper());
         }
@@ -183,6 +183,7 @@ public class RokBotBootstrap {
                 if (isReactActivity(activity)) TaskProgressOverlay.onReactResumed(activity);
                 if (isReactActivity(activity)) CodingLinkCardOverlay.onReactResumed(activity);
                 if (isReactActivity(activity)) VoiceCallOverlay.onReactResumed(activity);
+                if (isReactActivity(activity)) MessageDeleteSheet.onReactResumed(activity);
                 // Retired: BotProfileModelOverlay is replaced by the inline HBC top Bot Profile card (BotProfileCardBridge).
                 if (isReactActivity(activity) && Storage.isPaired(activity)) {
                     // Returning from ProfileActivity or another app: repaint, then re-fetch.
@@ -207,6 +208,7 @@ public class RokBotBootstrap {
                     TaskProgressOverlay.onReactPaused(activity);
                     CodingLinkCardOverlay.onReactPaused(activity);
                     VoiceCallOverlay.onReactPaused(activity);
+                    MessageDeleteSheet.onReactPaused(activity);
                 }
             }
 
@@ -755,6 +757,7 @@ public class RokBotBootstrap {
         TaskProgressOverlay.onGatewayRequest("/api/openAgentWindowed", agentId);
         CodingLinkCardOverlay.onGatewayRequest("/api/openAgentWindowed", agentId);
         VoiceCallOverlay.onGatewayRequest("/api/openAgentWindowed", agentId);
+        MessageDeleteHelper.onGatewayRequest("/api/openAgentWindowed", agentId);
     }
 
     private static boolean isBootstrapProxy(Object obj) {
@@ -1257,22 +1260,11 @@ public class RokBotBootstrap {
         private final Window mWindow;
         private final Window.Callback mOrig;
         private PendingTap mPendingTap;
-        private Runnable mLongPressRunnable;
-        private float mLongPressDownX;
-        private float mLongPressDownY;
-        private boolean mLongPressConsumed;
 
         TouchInterceptWindowCallback(Activity activity, Window window, Window.Callback orig) {
             this.mActivity = activity;
             this.mWindow = window;
             this.mOrig = orig;
-        }
-
-        private void cancelPendingLongPress() {
-            if (mLongPressRunnable != null) {
-                getMainHandler().removeCallbacks(mLongPressRunnable);
-                mLongPressRunnable = null;
-            }
         }
 
         @Override
@@ -1282,8 +1274,6 @@ public class RokBotBootstrap {
                     int action = ev.getActionMasked();
                     if (action == MotionEvent.ACTION_DOWN) {
                         mPendingTap = null;
-                        cancelPendingLongPress();
-                        mLongPressConsumed = false;
                         View decor = mWindow.getDecorView();
                         if (decor != null) {
                             if (ComposerMentionPopup.isShowing()
@@ -1311,64 +1301,13 @@ public class RokBotBootstrap {
                                 if (hit != null) {
                                     mPendingTap = new PendingTap(hit.target, hit.hitRect, hit.inScrollable, ev.getRawX(), ev.getRawY());
                                 } else if (Storage.isPaired(mActivity) && isReactActivity(mActivity)) {
-                                    ConversationDeleteHelper.BotsListRowHit rowHit =
-                                            ConversationDeleteHelper.findBotsListRowAtPoint(mActivity, decor, ev.getRawX(), ev.getRawY());
-                                    if (rowHit != null) {
-                                        mLongPressDownX = ev.getRawX();
-                                        mLongPressDownY = ev.getRawY();
-                                        // Fire before React Native's ~500ms row context-menu timeout so
-                                        // ACTION_CANCEL suppresses the upstream Hide/Pin popover cleanly.
-                                        long delayMs = Math.min(400L, Math.max(360L, ViewConfiguration.getLongPressTimeout()));
-                                        final MotionEvent downSnapshot = MotionEvent.obtain(ev);
-                                        mLongPressRunnable = () -> {
-                                            mLongPressRunnable = null;
-                                            if (mActivity.isFinishing() || mActivity.isDestroyed()) {
-                                                if (downSnapshot != null) downSnapshot.recycle();
-                                                return;
-                                            }
-                                            mLongPressConsumed = true;
-                                            if (downSnapshot != null) {
-                                                downSnapshot.setAction(MotionEvent.ACTION_CANCEL);
-                                                try {
-                                                    mOrig.dispatchTouchEvent(downSnapshot);
-                                                } catch (Throwable ignored) {
-                                                } finally {
-                                                    downSnapshot.recycle();
-                                                }
-                                            }
-                                            try {
-                                                decor.performHapticFeedback(android.view.HapticFeedbackConstants.LONG_PRESS);
-                                            } catch (Throwable ignored) {}
-                                            ConversationDeleteSheet.showRowActions(
-                                                    mActivity, rowHit.rowTitle, rowHit.rowPreview, rowHit.testIdHint);
-                                        };
-                                        getMainHandler().postDelayed(mLongPressRunnable, delayMs);
-                                    }
+                                    MessageDeleteHelper.onChatTouchDown(mActivity, decor, ev.getRawX(), ev.getRawY());
                                 }
                             }
                         }
-                    } else if (action == MotionEvent.ACTION_POINTER_DOWN) {
+                    } else if (action == MotionEvent.ACTION_POINTER_DOWN || action == MotionEvent.ACTION_CANCEL) {
                         mPendingTap = null;
-                        cancelPendingLongPress();
-                    } else if (action == MotionEvent.ACTION_CANCEL) {
-                        mPendingTap = null;
-                        cancelPendingLongPress();
-                        if (mLongPressConsumed) {
-                            mLongPressConsumed = false;
-                            return true;
-                        }
                     } else if (action == MotionEvent.ACTION_MOVE) {
-                        if (mLongPressConsumed) {
-                            return true;
-                        }
-                        if (mLongPressRunnable != null) {
-                            float density = resolveDensity(mWindow.getDecorView());
-                            float touchSlop = ViewConfiguration.get(mActivity).getScaledTouchSlop();
-                            float dist = (float) Math.hypot(ev.getRawX() - mLongPressDownX, ev.getRawY() - mLongPressDownY);
-                            if (dist > Math.max(touchSlop * 1.5f, 14f * density)) {
-                                cancelPendingLongPress();
-                            }
-                        }
                         if (mPendingTap != null) {
                             PendingTap tap = mPendingTap;
                             float density = Math.max(1f, mActivity.getResources().getDisplayMetrics().density);
@@ -1390,11 +1329,6 @@ public class RokBotBootstrap {
                             }
                         }
                     } else if (action == MotionEvent.ACTION_UP) {
-                        cancelPendingLongPress();
-                        if (mLongPressConsumed) {
-                            mLongPressConsumed = false;
-                            return true;
-                        }
                         if (mPendingTap != null) {
                             PendingTap tap = mPendingTap;
                             mPendingTap = null;
@@ -1431,8 +1365,6 @@ public class RokBotBootstrap {
                     }
                 } catch (Throwable t) {
                     mPendingTap = null;
-                    cancelPendingLongPress();
-                    mLongPressConsumed = false;
                     android.util.Log.w("RokBotBootstrap", "Touch intercept error: " + t.getClass().getSimpleName());
                 }
             }

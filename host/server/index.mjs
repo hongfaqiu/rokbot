@@ -2746,6 +2746,51 @@ export async function createSelfHostServer(options = {}) {
       connections.track(found.id, response);
       return userProfilePhoto.serveAvatar(response, { userId: found.userId });
     }
+    if ((request.method === "GET" && path === "/local/messages") || (request.method === "POST" && path === "/local/messages/list")) {
+      const found = device(request, web);
+      connections.track(found.id, response);
+      const body = request.method === "POST" ? await jsonBody(request, 16 * 1024, { allowEmpty: true }) : {};
+      const agentId = typeof (request.method === "POST" ? body?.agentId : url.searchParams.get("agentId")) === "string"
+        ? String(request.method === "POST" ? body.agentId : url.searchParams.get("agentId")).trim()
+        : "";
+      const limitRaw = request.method === "POST" ? body?.limit : url.searchParams.get("limit");
+      check(agentId && /^[A-Za-z0-9_-]{1,128}$/.test(agentId), 400, "Bot ID 无效");
+      check(canAccessAgent(found.userId, agentId), 404, "Bot 不存在");
+      const result = await internalHostClient(hostUrl, internalToken)("localApplicationRpc", {
+        action: "rokbot.messages.list",
+        agentId,
+        ...(limitRaw !== undefined && limitRaw !== null ? { limit: Number(limitRaw) } : {}),
+      });
+      return sendJson(response, 200, result);
+    }
+    if (request.method === "POST" && path === "/local/messages/delete") {
+      const found = device(request, web);
+      limiter.check(`messages-delete:${found.userId}`, 60);
+      connections.track(found.id, response);
+      const body = await jsonBody(request, 128 * 1024);
+      const agentId = typeof body?.agentId === "string" ? body.agentId.trim() : "";
+      check(agentId && /^[A-Za-z0-9_-]{1,128}$/.test(agentId), 400, "Bot ID 无效");
+      check(canAccessAgent(found.userId, agentId), 404, "Bot 不存在");
+      const rawIds = Array.isArray(body?.ids) ? body.ids : [];
+      const seen = new Set();
+      const ids = [];
+      for (const item of rawIds) {
+        if (typeof item !== "string") continue;
+        const clean = item.trim();
+        if (!clean || clean.length > 128 || /[\r\n\0]/.test(clean) || seen.has(clean)) continue;
+        seen.add(clean);
+        ids.push(clean);
+        if (ids.length > 500) break;
+      }
+      check(ids.length >= 1 && ids.length <= 500, 400, "请选择 1 到 500 条消息");
+      const result = await internalHostClient(hostUrl, internalToken)("localApplicationRpc", {
+        action: "rokbot.messages.delete",
+        agentId,
+        ids,
+      });
+      invalidateOutlineCache(agentId);
+      return sendJson(response, 200, result);
+    }
     if (request.method === "GET" && path === "/local/files/content") {
       const found = device(request, web);
       connections.track(found.id, response);

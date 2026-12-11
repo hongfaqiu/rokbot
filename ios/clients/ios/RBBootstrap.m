@@ -10,8 +10,8 @@
 #import "RBDeepLinks.h"
 #import "RBDiagnostics.h"
 #import "RBGroupCreate.h"
-#import "RBConversationDelete.h"
 #import "RBLocalize.h"
+#import "RBMessageDelete.h"
 #import "RBModels.h"
 #import "RBSuggestions.h"
 #import "RBUpdater.h"
@@ -857,7 +857,6 @@ static void RBNoteSettingsMarkerOnView(UIView *view) {
   if (!window)
     return;
   RBInvalidateSettingsContextCache();
-  RBEnsureConversationDeleteOnWindow(window);
   [self replaceLogin:window];
 }
 
@@ -1055,12 +1054,9 @@ static void RBTouches(id self, SEL selector, NSSet<UITouch *> *touches, UIEvent 
     for (UIView *v = touch.view; v; v = v.superview)
       if (RBIsPluginTag(v.tag))
         return;
+  RBMessageDeleteNoteTouch(touches, event);
   NSSet<NSString *> *touchHostLabels = RBTouchHostLabels();
   BOOL paired = RBConnection.shared.isPaired;
-  if (paired) {
-    UIWindow *win = touches.anyObject.window;
-    if (win) RBEnsureConversationDeleteOnWindow(win);
-  }
   Class scrollViewClass = RBScrollViewClass();
   for (UITouch *touch in touches)
     for (UIView *v = touch.view; v; v = v.superview) {
@@ -1114,6 +1110,7 @@ static id RBTask(id self, SEL selector, NSURLRequest *request, id completion) {
 static void RBInstall(void) {
   RBInstallDeepLinks();
   RBInstallSuggestions();
+  RBInstallMessageDelete();
   if (!RBOriginalLayout) {
     Class cls = NSClassFromString(@"RCTViewComponentView");
     Method method = class_getInstanceMethod(cls, @selector(layoutSubviews));

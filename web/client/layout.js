@@ -2577,7 +2577,7 @@ function syncSettingsHub() {
 
 /** Handles the full hierarchical mobile back stack across overlays, settings, details, search, and chat. */
 export function mobileBack() {
-  if (globalThis.__rokbotConversationDelete?.handleBack?.()) return 'handled';
+  if (globalThis.__rokbotMessageDeleteBack?.()) return 'handled';
   const settingsLayout = document.querySelector('.sand-settings-layout');
   const settingsDialog = settingsLayout?.closest('[role="dialog"], [data-component="base-dialog-popup"]') || null;
   const searchPalette = document.querySelector('.sand-command-palette');
@@ -3113,6 +3113,7 @@ function installMessageSwipeReply() {
 
 function findSwipeableBottomSheet(target) {
   if (!(target instanceof Element)) return null;
+  if (target.closest('[data-rokbot-msg-menu], [data-rokbot-msg-confirm], [data-rokbot-msg-bar]')) return null;
   const chooser = target.closest('.rokbot-chooser-sheet');
   if (chooser) return { el: chooser, kind: 'chooser' };
   const menu = target.closest('[data-component="menu-popup"], [data-component="select-popup"], .ui-menu:not(.ui-menu--virtualized)');
@@ -3199,7 +3200,8 @@ function installLongPressContextMenu() {
     const msg = event.target.closest('.sand-virtual-transcript .sand-message-action-anchor');
     const target = msg;
     if (!target) return;
-    if (msg && event.target.closest('button, a, input, textarea, [contenteditable="true"]')) return;
+    if (msg && event.target.closest('button, a, input, textarea, [contenteditable="true"], .rokbot-msg-select-bar, [data-rokbot-msg-menu], [data-rokbot-msg-confirm]')) return;
+    if (document.querySelector('.rokbot-msg-selecting')) return;
     const touch = event.touches[0];
     const startX = touch.clientX;
     const startY = touch.clientY;
@@ -3502,9 +3504,7 @@ function installPhone() {
     if (event.target.closest('.sand-create-bot-dialog > :last-child > button[data-variant="primary"]'))
       phone.creatingAt = performance.now();
     // A Bot opened from the list or from search shows its conversation.
-    if ((event.target.closest('.sand-agents-sidebar .sand-agent-item')
-        && !document.documentElement.classList.contains('rokbot-conv-select-mode')
-        && !document.documentElement.hasAttribute('data-rokbot-conv-longpress'))
+    if (event.target.closest('.sand-agents-sidebar .sand-agent-item')
       || event.target.closest('.sand-command-palette [role="option"]')?.querySelector('.sand-kit-base-avatar, .sand-grok-bot-mark'))
       setScreen('chat');
   }, true);
@@ -3556,7 +3556,7 @@ export function installLayoutFixes() {
         }
       }
     }
-    if (mutations.every(m => m.target instanceof Element && m.target.closest('.rokbot-bot-profile, .rokbot-settings-hub, .rokbot-settings-subpage-bar, .rokbot-chooser-backdrop, .rokbot-chat-more-btn, .rokbot-search-cancel, .rokbot-viewer-counter, .rokbot-agent-active-dot, .rokbot-conv-menu, .rokbot-conv-menu-backdrop, .rokbot-conv-bar, .rokbot-conv-check, .rokbot-conv-modal-backdrop, .rokbot-conv-toast'))) return;
+    if (mutations.every(m => m.target instanceof Element && m.target.closest('.rokbot-bot-profile, .rokbot-settings-hub, .rokbot-settings-subpage-bar, .rokbot-chooser-backdrop, .rokbot-chat-more-btn, .rokbot-search-cancel, .rokbot-viewer-counter, .rokbot-agent-active-dot'))) return;
     schedule();
   }).observe(document.documentElement,
     { childList: true, subtree: true, attributes: true, attributeFilter: ['style', 'class', 'aria-current', 'data-open', 'title'] });
