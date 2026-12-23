@@ -2,7 +2,7 @@ import { mobileRpc } from "./connectors-mobile.mjs";
 export { mobileConnectorMethods } from "./connectors-mobile.mjs";
 import { ConnectorStore, numericId } from "./connectors-store.mjs";
 import { ConnectorOAuth } from "./connectors-oauth.mjs";
-import { ConnectorMcp } from "./connectors-mcp.mjs";
+import { ConnectorMcp, isRemoteDiscoveryTimeout } from "./connectors-mcp.mjs";
 import { OAuthAppDirectory, findOAuthApp, OAUTH_APPS } from "./oauth-app-catalog.mjs";
 import { numericId as numericIdOf } from "./connectors-store.mjs";
 
@@ -660,11 +660,19 @@ export class Connectors {
           const accountKey = row.oauthApp ? this.activeAccount(row.id) : undefined;
           const accounts = row.oauthApp ? row.accounts.items.filter(item => item.sealedCredential) : [];
           if (row.auth.type === "none" || row.credential || accounts.length) {
+            const credential = row.credential;
             try {
               tools = await this.mcp.tools(row.id, { accountKey });
               status = "connected";
-            } catch {
+            } catch (error) {
               status = "error";
+              // The Host caches this listing. Preserve the last complete schemas
+              // on timeout unless the connector changed during discovery.
+              if (isRemoteDiscoveryTimeout(row, error) && !row.oauthApp &&
+                  row.enabled && row.installed && row.credential === credential &&
+                  this.store.findConnector(row.id) === row) {
+                tools = row.tools;
+              }
             }
           }
           if (row.oauthApp) {

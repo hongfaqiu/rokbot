@@ -35,7 +35,7 @@ export async function createRemoteMcp(library) {
       },
       body: JSON.stringify(args),
       redirect: "error",
-      signal: AbortSignal.timeout(method === "call" ? 70_000 : 25_000),
+      signal: AbortSignal.timeout(method === "call" || method === "list-tools" ? 70_000 : 25_000),
     });
     if (!response.ok)
       throw new Error(

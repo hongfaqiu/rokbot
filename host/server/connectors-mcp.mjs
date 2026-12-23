@@ -1,7 +1,16 @@
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
 import { SSEClientTransport } from "@modelcontextprotocol/sdk/client/sse.js";
+import { ErrorCode, McpError } from "@modelcontextprotocol/sdk/types.js";
 import { check } from "./security.mjs";
+
+// Keep the entire remote listing inside the Host's 70s list-tools request.
+const DISCOVERY_TIMEOUT_MS = 60_000;
+const isRemote = row => !row.builtin && (!row.pluginId || row.pluginRuntime === "remote-mcp");
+
+export function isRemoteDiscoveryTimeout(row, error) {
+  return isRemote(row) && (error?.code === ErrorCode.RequestTimeout || error?.name === "TimeoutError");
+}
 
 export class ConnectorMcp {
   constructor(store, oauth) {
@@ -79,8 +88,10 @@ export class ConnectorMcp {
               });
         try {
           await client.connect(transport, { timeout: 20_000 });
-        } catch {
+        } catch (error) {
           await client.close().catch(() => {});
+          if (isRemoteDiscoveryTimeout(row, error))
+            throw new McpError(ErrorCode.RequestTimeout, "MCP 连接超时");
           throw new Error("MCP 连接失败，请检查服务地址、传输类型和授权");
         }
         client.onclose = () => {
@@ -98,16 +109,22 @@ export class ConnectorMcp {
   }
   async tools(id, { accountKey, persist = true } = {}) {
     const row = this.store.find(id), tools = [];
+    const deadline = performance.now() + DISCOVERY_TIMEOUT_MS;
     let client = await this.client(row, accountKey);
+    const listPage = cursor => {
+      const timeout = isRemote(row) ? Math.ceil(deadline - performance.now()) : 20_000;
+      if (timeout <= 0) throw new McpError(ErrorCode.RequestTimeout, "MCP tool discovery timed out");
+      return client.listTools(cursor ? { cursor } : undefined, { timeout });
+    };
     let cursor;
     for (let page = 0; page < 20; page++) {
       let result;
-      try { result = await client.listTools(cursor ? { cursor } : undefined, { timeout: 20_000 }); }
+      try { result = await listPage(cursor); }
       catch (error) {
         if (!row.pluginId || error.status !== 404 || cursor) throw error;
         // Only discovery is replayed after an idle container has been reclaimed.
         await this.close(id); client = await this.client(row, accountKey);
-        result = await client.listTools(undefined, { timeout: 20_000 });
+        result = await listPage();
       }
       for (const tool of result.tools) {
         check(
