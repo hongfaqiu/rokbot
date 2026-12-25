@@ -4733,11 +4733,45 @@ export class AgentKernel {
   ): Promise<{ text: string; ok: boolean }> {
     const agent = this.db.getAgentRecord(agentId);
     if (!agent) return { text: '', ok: false };
-    const messages = this.buildChatHistory(agentId, agent, {
+    const hasVoiceCallRoute = Boolean(this.db.getModelConfigRow()?.config?.scenarioRoutes?.voiceCall?.profileId);
+    const rawMessages = this.buildChatHistory(agentId, agent, {
       role: 'parent',
       userId,
       voiceCallMode: true,
     });
+    let messages: ChatMessage[];
+    if (hasVoiceCallRoute) {
+      const capVoiceText = (raw: string, maxLen = 2000): string =>
+        raw.length > maxLen ? `${raw.slice(0, maxLen)}...[truncated]` : raw;
+      const sysMsgs: ChatMessage[] = [];
+      const convMsgs: ChatMessage[] = [];
+      for (const m of rawMessages) {
+        if (m.role === 'system') {
+          sysMsgs.push(m);
+          continue;
+        }
+        if (m.role === 'tool') continue;
+        if (m.role === 'user') {
+          const base = capVoiceText((m.content ?? '').trim());
+          const imgNote =
+            Array.isArray(m.images) && m.images.length > 0
+              ? `[${m.images.length} image(s) omitted]`
+              : '';
+          const combined = [base, imgNote].filter(Boolean).join('\n');
+          if (!combined) continue;
+          convMsgs.push({ role: 'user', content: combined });
+          continue;
+        }
+        if (m.role === 'assistant') {
+          const text = capVoiceText((m.content ?? '').trim());
+          if (!text) continue;
+          convMsgs.push({ role: 'assistant', content: text });
+        }
+      }
+      messages = [...sysMsgs, ...convMsgs.slice(-12)];
+    } else {
+      messages = rawMessages;
+    }
     if (Array.isArray(priorCallTurns) && priorCallTurns.length > 0) {
       for (const turn of priorCallTurns.slice(-16)) {
         const text = typeof turn.text === 'string' ? turn.text.trim() : '';
@@ -4748,30 +4782,54 @@ export class AgentKernel {
         });
       }
     }
-    const voicePrompt = [
-      '[Voice call]',
-      "This is the user's active voice call request while the caller is on the line.",
-      'Answer directly in concise plain spoken text so the Host can read your reply aloud (NO markdown formatting, NO raw URLs).',
-      '',
-      `Caller just said: ${userText}`,
-    ].join('\n');
+    const voicePrompt = (hasVoiceCallRoute
+      ? [
+          '[Voice call — lightweight voice sidecar]',
+          "This is the user's live voice call while the caller is on the line.",
+          'Answer naturally and clearly in plain spoken text for real-time TTS (NO markdown, NO code fences, NO raw URLs).',
+          'Start with a short natural opening sentence for low-latency streaming, then give a complete helpful answer with normal sentence punctuation.',
+          'Do not pretend to run computer/browser/file tools in this voice sidecar; if the caller asks for computer or file execution, briefly ask them to send that request in text chat so the primary model handles it.',
+          '',
+          `Caller just said: ${userText}`,
+        ]
+      : [
+          '[Voice call]',
+          "This is the user's active voice call request while the caller is on the line.",
+          'Answer directly in concise plain spoken text so the Host can read your reply aloud (NO markdown formatting, NO raw URLs).',
+          '',
+          `Caller just said: ${userText}`,
+        ]
+    ).join('\n');
     messages.push({ role: 'user', content: voicePrompt });
 
     let textAccum = '';
     try {
-      const voiceTools = this.tools.getToolsForAgent(agentId, {
-        conversationAgentId: agentId,
-        userId,
-      });
-      for (let step = 0; step < 4; step++) {
+      const voiceTools = hasVoiceCallRoute
+        ? []
+        : this.tools.getToolsForAgent(agentId, {
+            conversationAgentId: agentId,
+            userId,
+          });
+      const maxSteps = hasVoiceCallRoute ? 1 : 4;
+      for (let step = 0; step < maxSteps; step++) {
         let stepText = '';
         const stepCalls: ToolCall[] = [];
-        for await (const { event, candidate } of this.router.streamWithFallback(agentId, {
-          messages,
-          tools: voiceTools,
-          signal,
-          metadata: { agentId, botId: agent.id, botName: agent.name, voiceCall: true },
-        })) {
+        for await (const { event, candidate } of this.router.streamWithFallback(
+          agentId,
+          {
+            messages,
+            tools: voiceTools,
+            signal,
+            metadata: {
+              agentId,
+              botId: agent.id,
+              botName: agent.name,
+              voiceCall: true,
+              ...(hasVoiceCallRoute ? { voiceSidecar: true } : {}),
+            },
+          },
+          hasVoiceCallRoute ? 'voiceCall' : undefined,
+        )) {
           if (signal?.aborted) break;
           if (event.type === 'text') {
             stepText += event.delta;
