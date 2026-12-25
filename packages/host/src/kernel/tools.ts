@@ -4064,11 +4064,22 @@ export class ToolRunner {
     if (toolName === 'load_skill') {
       const skillId = typeof args.skillId === 'string' ? args.skillId.trim() : '';
       const name = typeof args.name === 'string' ? args.name.trim() : '';
-      const row = (
-        skillId
-          ? this.db.db.prepare('SELECT id, name, description, content FROM skills WHERE id = ?').get(skillId)
-          : this.db.db.prepare('SELECT id, name, description, content FROM skills WHERE LOWER(name) = LOWER(?)').get(name)
-      ) as { id: string; name: string; description: string; content: string } | undefined;
+      type SkillRow = { id: string; name: string; description: string; content: string };
+      let row: SkillRow | undefined;
+      if (skillId) {
+        row = this.db.db
+          .prepare(
+            'SELECT id, name, description, content FROM skills WHERE id = ? OR LOWER(name) = LOWER(?) ORDER BY CASE WHEN id = ? THEN 0 ELSE 1 END LIMIT 1',
+          )
+          .get(skillId, skillId, skillId) as SkillRow | undefined;
+      }
+      if (!row && name) {
+        row = this.db.db
+          .prepare(
+            'SELECT id, name, description, content FROM skills WHERE LOWER(name) = LOWER(?) OR id = ? ORDER BY CASE WHEN LOWER(name) = LOWER(?) THEN 0 ELSE 1 END LIMIT 1',
+          )
+          .get(name, name, name) as SkillRow | undefined;
+      }
       if (!row) return { output: { error: 'skill not found' }, isError: true };
       return { output: { ok: true, id: row.id, name: row.name, description: row.description, content: row.content } };
     }
