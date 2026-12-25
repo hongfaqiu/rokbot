@@ -102,28 +102,29 @@ describe('voiceCall scenario route (lightweight voice sidecar)', () => {
     // Seed main transcript with text + tool-call/tool-result entries
     server.db.appendTranscriptEntry('main', {
       id: 'u-1',
-      kind: 'send-message',
-      message: { id: 'u-1', sender: 'user', content: 'Remember my favorite tea is oolong.' },
+      kind: 'message',
+      role: 'user',
+      content: 'Remember my favorite tea is oolong.',
     } as never);
     server.db.appendTranscriptEntry('main', {
       id: 'tc-1',
       kind: 'tool-call',
       toolCallId: 'call_1',
-      toolName: 'HostSystemInfo',
-      arguments: {},
+      name: 'HostSystemInfo',
+      input: {},
     } as never);
     server.db.appendTranscriptEntry('main', {
       id: 'tr-1',
       kind: 'tool-result',
       toolCallId: 'call_1',
-      toolName: 'HostSystemInfo',
       output: { platform: 'linux' },
       isError: false,
     } as never);
     server.db.appendTranscriptEntry('main', {
       id: 'a-1',
-      kind: 'send-message',
-      message: { id: 'a-1', sender: 'assistant', content: 'Got it, I will remember oolong tea.' },
+      kind: 'message',
+      role: 'assistant',
+      content: 'Got it, I will remember oolong tea.',
     } as never);
 
     const deltas: string[] = [];
@@ -193,6 +194,173 @@ describe('voiceCall scenario route (lightweight voice sidecar)', () => {
     expect(res.text).toBe('Reply from primary-heavy-model');
     expect(mock.calls).toHaveLength(1);
     expect(mock.calls[0]!.model).toBe('primary-heavy-model');
+    expect(Array.isArray(mock.calls[0]!.tools) && mock.calls[0]!.tools!.length > 0).toBe(true);
+  });
+
+  it('normalizes leading assistant turns and merges consecutive same-role turns in voice sidecar mode', async () => {
+    const mock = await startMockOpenAi();
+    const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'rokbot-voice-norm-'));
+    tmpDirs.push(dataDir);
+    const server = createHostServer({ dataDir, port: 0, forceDemoLlm: false });
+    servers.push(server);
+    const admin = server.auth.setupFirstRun({
+      username: 'admin',
+      displayName: 'Admin',
+      password: 'password123',
+    });
+
+    server.db.saveModelConfig(
+      {
+        version: 1,
+        providers: [{ id: 'p-mock', name: 'Mock', apiFormat: 'openai', baseUrl: mock.url, apiKey: 'sk-test' }],
+        profiles: [
+          { id: 'prof-primary', name: 'Primary', providerId: 'p-mock', model: 'primary-heavy-model' },
+          { id: 'prof-voice', name: 'VoiceFast', providerId: 'p-mock', model: 'voice-fast-chat' },
+        ],
+        defaultRoute: { profileId: 'prof-primary', effort: 'medium', fallbacks: [] },
+        botRoutes: {},
+        scenarioRoutes: {
+          voiceCall: { profileId: 'prof-voice', effort: 'default' },
+        },
+      },
+      'ok',
+      null,
+    );
+
+    // Seed 13 messages so .slice(-12) starts on an assistant turn ('a-0'), and insert a tool-only assistant turn
+    // between two user messages so consecutive user turns appear after tool stripping.
+    server.db.appendTranscriptEntry('main', {
+      id: 'u-0',
+      kind: 'message',
+      role: 'user',
+      content: 'Oldest user message (dropped by slice)',
+    } as never);
+    server.db.appendTranscriptEntry('main', {
+      id: 'a-0',
+      kind: 'message',
+      role: 'assistant',
+      content: 'Leading assistant after slice (must be dropped)',
+    } as never);
+    for (let i = 1; i <= 4; i++) {
+      server.db.appendTranscriptEntry('main', {
+        id: `u-${i}`,
+        kind: 'message',
+        role: 'user',
+        content: `User turn ${i}`,
+      } as never);
+      server.db.appendTranscriptEntry('main', {
+        id: `a-${i}`,
+        kind: 'message',
+        role: 'assistant',
+        content: `Assistant turn ${i}`,
+      } as never);
+    }
+    // Consecutive user turns separated only by a tool-only assistant turn
+    server.db.appendTranscriptEntry('main', {
+      id: 'u-tool-a',
+      kind: 'message',
+      role: 'user',
+      content: 'Check disk space',
+    } as never);
+    server.db.appendTranscriptEntry('main', {
+      id: 'tc-only',
+      kind: 'tool-call',
+      toolCallId: 'call_only',
+      name: 'HostSystemInfo',
+      input: {},
+    } as never);
+    server.db.appendTranscriptEntry('main', {
+      id: 'tr-only',
+      kind: 'tool-result',
+      toolCallId: 'call_only',
+      output: { ok: true },
+      isError: false,
+    } as never);
+    server.db.appendTranscriptEntry('main', {
+      id: 'u-tool-b',
+      kind: 'message',
+      role: 'user',
+      content: 'And check memory too',
+    } as never);
+    server.db.appendTranscriptEntry('main', {
+      id: 'a-last',
+      kind: 'message',
+      role: 'assistant',
+      content: 'All healthy.',
+    } as never);
+
+    // Also include consecutive user priorCallTurns ending with user right before voicePrompt (user)
+    const res = await server.kernel.streamVoiceTurn(
+      'main',
+      admin.id,
+      'Final caller question',
+      () => {},
+      undefined,
+      [
+        { speaker: 'assistant', text: 'Adjacent assistant call turn' },
+        { speaker: 'user', text: 'First call user turn' },
+        { speaker: 'user', text: 'Second call user turn' },
+      ],
+    );
+
+    expect(res.ok).toBe(true);
+    expect(mock.calls).toHaveLength(1);
+    const nonSys = mock.calls[0]!.messages.filter((m) => m.role !== 'system');
+    expect(nonSys.length).toBeGreaterThan(0);
+    // 1) Never starts with assistant
+    expect(nonSys[0]!.role).toBe('user');
+    expect(JSON.stringify(nonSys)).not.toContain('Leading assistant after slice');
+    // 2) Strictly alternating user/assistant roles (no adjacent same-role turns)
+    for (let i = 1; i < nonSys.length; i++) {
+      expect(nonSys[i]!.role).not.toBe(nonSys[i - 1]!.role);
+    }
+    // 3) Consecutive same-role content merged with '\n\n'
+    const mergedToolUsers = nonSys.find(
+      (m) => m.role === 'user' && typeof m.content === 'string' && m.content.includes('Check disk space'),
+    );
+    expect(mergedToolUsers?.content).toContain('Check disk space\n\nAnd check memory too');
+
+    const finalUser = nonSys[nonSys.length - 1]!;
+    expect(finalUser.role).toBe('user');
+    expect(String(finalUser.content)).toContain('First call user turn\n\nSecond call user turn\n\n[Voice call');
+    expect(String(finalUser.content)).toContain('Final caller question');
+  });
+
+  it('ignores stale scenarioRoutes.voiceCall.profileId missing from config.profiles', async () => {
+    const mock = await startMockOpenAi();
+    const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'rokbot-voice-stale-'));
+    tmpDirs.push(dataDir);
+    const server = createHostServer({ dataDir, port: 0, forceDemoLlm: false });
+    servers.push(server);
+    const admin = server.auth.setupFirstRun({
+      username: 'admin',
+      displayName: 'Admin',
+      password: 'password123',
+    });
+
+    server.db.saveModelConfig(
+      {
+        version: 1,
+        providers: [{ id: 'p-mock', name: 'Mock', apiFormat: 'openai', baseUrl: mock.url, apiKey: 'sk-test' }],
+        profiles: [
+          { id: 'prof-primary', name: 'Primary', providerId: 'p-mock', model: 'primary-heavy-model' },
+        ],
+        defaultRoute: { profileId: 'prof-primary', effort: 'medium', fallbacks: [] },
+        botRoutes: {},
+        scenarioRoutes: {
+          voiceCall: { profileId: 'prof-deleted-stale', effort: 'default' },
+        },
+      },
+      'ok',
+      null,
+    );
+
+    const res = await server.kernel.streamVoiceTurn('main', admin.id, 'Still works?', () => {});
+    expect(res.ok).toBe(true);
+    expect(res.text).toBe('Reply from primary-heavy-model');
+    expect(mock.calls).toHaveLength(1);
+    expect(mock.calls[0]!.model).toBe('primary-heavy-model');
+    // Primary fallback keeps full tool access instead of silently disabling tools
     expect(Array.isArray(mock.calls[0]!.tools) && mock.calls[0]!.tools!.length > 0).toBe(true);
   });
 });

@@ -2169,7 +2169,7 @@ export const ADMIN_UI_PAGES_CAPABILITIES_JS = `
         '</div>' +
         '</div>' +
 
-        '<div class="section-head"><span class="section-title">' + esc(t('7 大场景专属路由', '7 Scenario Routes')) + '</span></div>' +
+        '<div class="section-head"><span class="section-title">' + esc(t('场景专属路由', 'Scenario Routes')) + '</span></div>' +
         '<div class="scenario-grid" style="margin-bottom:18px">' + scenariosHtml + '</div>' +
 
         botRoutesCardHtml +
