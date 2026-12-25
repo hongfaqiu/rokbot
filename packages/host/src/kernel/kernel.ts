@@ -2068,6 +2068,7 @@ export class AgentKernel {
       }
     }
 
+    const historyStartIdx = msgs.length;
     const slice = tail.slice(startIdx);
     const toolResultById = new Map<string, { output: unknown; isError: boolean }>();
     for (const e of slice) {
@@ -2105,7 +2106,12 @@ export class AgentKernel {
       if (pendingToolCalls.length === 0) return;
       const calls = pendingToolCalls;
       pendingToolCalls = [];
-      msgs.push({ role: 'assistant', content: '', toolCalls: calls });
+      const prev = msgs[msgs.length - 1];
+      if (prev && prev.role === 'assistant' && (!prev.toolCalls || prev.toolCalls.length === 0)) {
+        prev.toolCalls = calls;
+      } else {
+        msgs.push({ role: 'assistant', content: '', toolCalls: calls });
+      }
       for (const tc of calls) {
         const res = toolResultById.get(tc.id)!;
         emittedToolResultIds.add(tc.id);
@@ -2320,6 +2326,14 @@ export class AgentKernel {
     flushPending();
     if (opts?.injectedUserPrompt && opts.injectedUserPrompt.trim()) {
       msgs.push({ role: 'user', content: opts.injectedUserPrompt });
+    }
+    const firstUserIdx = msgs.findIndex((m, idx) => idx >= historyStartIdx && m.role === 'user');
+    const prefixEnd = firstUserIdx >= 0 ? firstUserIdx : msgs.length;
+    const hasLeadingOrphanToolTurn = msgs
+      .slice(historyStartIdx, prefixEnd)
+      .some((m) => m.role === 'tool' || (m.role === 'assistant' && Array.isArray(m.toolCalls) && m.toolCalls.length > 0));
+    if (hasLeadingOrphanToolTurn) {
+      msgs.splice(historyStartIdx, prefixEnd - historyStartIdx);
     }
     return msgs;
   }
