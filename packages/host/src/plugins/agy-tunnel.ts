@@ -95,7 +95,7 @@ export function isTailcatLink(raw: string | null | undefined): boolean {
 }
 
 export class AgyTunnelHub {
-  private readonly wss = new WebSocketServer({ noServer: true, maxPayload: 16 * 1024 * 1024 });
+  private readonly wss = new WebSocketServer({ noServer: true, maxPayload: 32 * 1024 * 1024 });
   private readonly sessions = new Map<string, AgyTunnelSession>();
   private onTaskDoneCallback?: (userId: string, machineId: string, info: { id?: string; title?: string; elapsedSec?: number }) => void;
   private getRelayConfig?: () => AgyTailcatRelayConfig;

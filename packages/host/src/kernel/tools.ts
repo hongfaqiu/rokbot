@@ -5194,7 +5194,65 @@ export class ToolRunner {
 
     const pluginEngine = getPluginEngine(this.db);
     if (pluginEngine.findEnabledTool(toolName)) {
-      return await pluginEngine.executeTool(agentId, userId, toolName, args);
+      return await pluginEngine.executeTool(agentId, userId, toolName, args, {
+        conversationAgentId: convId,
+        readBoxFile: async (boxPath: string, maxBytes: number) => {
+          const resolvedBox = this.boxManager.resolveBoxForAgent(convId, userId);
+          if (resolvedBox.kind === 'none') {
+            return { ok: false, error: BOX_DISABLED_MSG };
+          }
+          if (resolvedBox.kind === 'unavailable') {
+            return {
+              ok: false,
+              error: resolvedBox.reason ?? 'Bound box is unavailable',
+              code: resolvedBox.errorCode,
+            };
+          }
+          try {
+            const readRes = await this.withBoxClientRetry(convId, userId, async (client) => {
+              const chunks: Buffer[] = [];
+              let offset = 0;
+              let totalRead = 0;
+              const maxPages = Math.ceil((maxBytes + 1) / 1048576) + 2;
+              for (let page = 0; page < maxPages; page++) {
+                const res = await client.readFileChunk(boxPath, offset, 1048576);
+                const chunk = Buffer.from(res.data ?? '', 'base64');
+                if (chunk.length > 0) {
+                  totalRead += chunk.length;
+                  if (totalRead > maxBytes) {
+                    return { tooLarge: true as const, totalRead };
+                  }
+                  chunks.push(chunk);
+                  offset += chunk.length;
+                }
+                if (res.eof || chunk.length === 0 || (res.size > 0 && offset >= res.size)) {
+                  break;
+                }
+              }
+              return { tooLarge: false as const, buf: Buffer.concat(chunks) };
+            });
+            if (readRes.missing) {
+              return { ok: false, error: BOX_UNCONFIGURED_MSG };
+            }
+            if (readRes.value.tooLarge) {
+              return {
+                ok: false,
+                error: `file exceeds ${Math.round(maxBytes / (1024 * 1024))} MiB limit (${(readRes.value.totalRead / (1024 * 1024)).toFixed(2)} MiB)`,
+              };
+            }
+            return {
+              ok: true,
+              bytes: readRes.value.buf,
+              fileName: path.posix.basename(boxPath.replace(/\\/g, '/')) || 'image',
+            };
+          } catch (err) {
+            return {
+              ok: false,
+              error: err instanceof Error ? err.message : String(err),
+            };
+          }
+        },
+      });
     }
 
     return { output: { error: `Unknown tool: ${toolName}` }, isError: true };

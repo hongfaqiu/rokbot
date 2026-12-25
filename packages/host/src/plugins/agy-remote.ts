@@ -1091,7 +1091,7 @@ function getMachineCookie(cookieHeader: string | undefined): string | null {
   }
 }
 
-function readReqBodyBuffer(req: IncomingMessage, maxBytes = 16 * 1024 * 1024): Promise<Buffer> {
+function readReqBodyBuffer(req: IncomingMessage, maxBytes = 32 * 1024 * 1024): Promise<Buffer> {
   return new Promise((resolve, reject) => {
     if (req.method === 'GET' || req.method === 'HEAD') {
       resolve(Buffer.alloc(0));
