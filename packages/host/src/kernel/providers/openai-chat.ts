@@ -20,6 +20,7 @@ import {
   type SseEvent,
   type StreamDecoder,
 } from './sse-lines.js';
+import { LeadingThinkTagSplitter } from './think-tag-filter.js';
 import {
   createProviderAdaptationState,
   ProviderError,
@@ -204,6 +205,7 @@ function parseUsage(raw: Record<string, unknown>): Usage {
 class OpenAiChatDecoder implements StreamDecoder {
   finished = false;
   private readonly pendingCalls = new Map<number, PendingToolCall>();
+  private readonly thinkSplitter = new LeadingThinkTagSplitter();
   private finishReason: unknown;
 
   constructor(private readonly providerId: string) {}
@@ -242,9 +244,14 @@ class OpenAiChatDecoder implements StreamDecoder {
         }
 
         if (typeof delta.content === 'string' && delta.content.length > 0) {
-          out.push({ type: 'text', delta: delta.content });
+          for (const part of this.thinkSplitter.push(delta.content)) {
+            out.push(part);
+          }
         }
         if (typeof delta.refusal === 'string' && delta.refusal.length > 0) {
+          for (const part of this.thinkSplitter.finish()) {
+            out.push(part);
+          }
           out.push({ type: 'text', delta: delta.refusal });
         }
 
@@ -296,7 +303,7 @@ class OpenAiChatDecoder implements StreamDecoder {
 
   finish(): { events: StreamEvent[]; stopReason: DoneReason } {
     const sorted = [...this.pendingCalls.values()].sort((a, b) => a.index - b.index);
-    const events: StreamEvent[] = [];
+    const events: StreamEvent[] = [...this.thinkSplitter.finish()];
     for (const tc of sorted) {
       if (!isValidFunctionName(tc.name)) {
         throw new ProviderError('Model response included an invalid function name', 502, false, this.providerId);

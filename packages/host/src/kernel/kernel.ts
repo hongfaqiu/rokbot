@@ -61,8 +61,10 @@ import { isOasisAvailable } from './oasis-browser.js';
 import { ProactiveEngine } from './proactive.js';
 import { PromptAssembler, type PromptRole } from './prompt-assembler.js';
 import { isInputTokenLimitError, ProviderError } from './providers/index.js';
+import { LeadingThinkTagSplitter } from './providers/think-tag-filter.js';
 import type { ChatMessage, FetchLike, ReasoningOrigin, ThinkingBlock, ToolCall, Usage } from './providers/types.js';
 import type { ModelRouter } from './router.js';
+import { formatCardAssistantPrompt, formatFormSubmissionPrompt, formatWidgetSelectionPrompt } from './widget-selection.js';
 import { signWebhookHmac, type AutomationScheduler } from './scheduler.js';
 import { APPROVAL_CARD_TTL_MS, buildActionSignature, ToolRunner, type ToolExecutionResult } from './tools.js';
 import { BackgroundWorkWatchdog, describeInterruptedWork, PendingWorkLedger, recoverInterruptedRuns } from './turn-continuity.js';
@@ -2268,20 +2270,26 @@ export class AgentKernel {
           widgetDismissed?: boolean;
         };
         if (sm.message?.type === 'widget' || sm.message?.type === 'user-form') {
-          const card = sm.message.type === 'widget' ? sm.message.widget : sm.message.form;
-          const cardPrompt =
-            typeof card?.prompt === 'string' && card.prompt
-              ? card.prompt
-              : typeof card?.title === 'string' && card.title
-                ? card.title
-                : 'Interactive selection';
-          msgs.push({ role: 'assistant', content: `[Choice prompt] ${cardPrompt}` });
+          const card =
+            sm.message.type === 'widget'
+              ? (sm.message.widget ?? (sm.message as Record<string, unknown>))
+              : (sm.message.form ?? (sm.message as Record<string, unknown>));
+          const assistantCardText = formatCardAssistantPrompt(card);
+          const prevMsg = msgs[msgs.length - 1];
+          if (prevMsg && prevMsg.role === 'assistant' && (!prevMsg.toolCalls || prevMsg.toolCalls.length === 0)) {
+            prevMsg.content = prevMsg.content ? `${prevMsg.content}\n\n${assistantCardText}` : assistantCardText;
+          } else {
+            msgs.push({ role: 'assistant', content: assistantCardText });
+          }
           if (!sm.widgetDismissed && sm.respondedValue !== null && sm.respondedValue !== undefined) {
-            const valStr = typeof sm.respondedValue === 'string' ? sm.respondedValue : JSON.stringify(sm.respondedValue);
-            msgs.push({ role: 'user', content: `[Selection] ${valStr}` });
+            msgs.push({ role: 'user', content: formatWidgetSelectionPrompt(card, sm.respondedValue) });
           } else if (sm.formResolution && sm.formResolution.status === 'submitted') {
-            const vals = sm.formResolution.values ?? sm.formResolution;
-            msgs.push({ role: 'user', content: `[Selection] ${JSON.stringify(vals)}` });
+            const rawVals = sm.formResolution.values ?? sm.formResolution;
+            const vals =
+              rawVals && typeof rawVals === 'object' && !Array.isArray(rawVals)
+                ? (rawVals as Record<string, unknown>)
+                : { value: rawVals };
+            msgs.push({ role: 'user', content: formatFormSubmissionPrompt(card, vals) });
           } else if (sm.widgetDismissed || sm.formResolution?.status === 'dismissed') {
             msgs.push({ role: 'user', content: '[User dismissed selection card]' });
           }
@@ -2528,6 +2536,111 @@ export class AgentKernel {
           return false;
         });
       }
+      const thinkSplitter = new LeadingThinkTagSplitter();
+      const handleStreamTextOrReasoning = (part: { type: 'reasoning' | 'text'; delta: string }) => {
+        if (part.type === 'reasoning') {
+          if (stepFirstTokenMs === null) stepFirstTokenMs = Date.now();
+          if (reasoningLoopDetector.push(part.delta)) {
+            stepLoopDetected = true;
+            stepAbort.abort(new DOMException('Single-message reasoning loop detected', 'AbortError'));
+            return;
+          }
+          // Keep reasoning internal for replay (thinkingBlocks/reasoningAccum) and loop detection only;
+          // do not persist or broadcast standalone reasoning cards to clients.
+          reasoningAccum += part.delta;
+          return;
+        }
+
+        if (textLoopDetector.push(part.delta)) {
+          stepLoopDetected = true;
+          if (textAccum.length === 0 && part.delta.trim().length > 0) {
+            if (stepFirstTokenMs === null) stepFirstTokenMs = Date.now();
+            if (textTs === null) textTs = Date.now();
+            textAccum = part.delta.slice(0, 512);
+          }
+          stepAbort.abort(new DOMException('Single-message response loop detected', 'AbortError'));
+          return;
+        }
+
+        if (!streamingRepliesEnabled || (turnOpts?.isOnboarding && sentViaToolInTurn > 0)) {
+          textAccum += part.delta;
+          if (textAccum.trim().length > 0) {
+            if (!emittedVisibleInStep) {
+              emittedVisibleInStep = true;
+              if (steerHandle) this.turnSteer.setIdleSamplePreempter(convId, steerHandle, undefined);
+            }
+            if (stepFirstTokenMs === null) stepFirstTokenMs = Date.now();
+            if (textTs === null) textTs = Date.now();
+            if (!markedComposing && !(turnOpts?.isOnboarding && sentViaToolInTurn > 0)) {
+              markedComposing = true;
+              this.db.updateAgentFields(convId, { isComposingMessage: true });
+              const rec = this.db.getAgentRecord(convId);
+              if (rec) {
+                this.bus.publish(
+                  'agent-upserted',
+                  { agent: this.db.toAgentSummary(rec) },
+                  { ownerUserId: conversation.ownerUserId, agentId: convId },
+                );
+              }
+            }
+          }
+        } else if (!textEntryId) {
+          textAccum += part.delta;
+          if (textAccum.trim().length === 0) {
+            // Buffer whitespace-only chunks so models like DeepSeek never create blank bubbles.
+          } else if (
+            sentViaToolInTurn > 0 &&
+            (textAccum.trim().length < 32 || isSilentSentinelText(textAccum, { afterSend: true }))
+          ) {
+            // Buffer short post-send prose so silent sentinels or bare confirmations never flash in chat.
+          } else {
+            if (!emittedVisibleInStep) {
+              emittedVisibleInStep = true;
+              if (steerHandle) this.turnSteer.setIdleSamplePreempter(convId, steerHandle, undefined);
+            }
+            if (stepFirstTokenMs === null) stepFirstTokenMs = Date.now();
+            if (textTs === null) textTs = Date.now();
+            textAccum = textAccum.replace(/^(?:[ \t]*\r?\n)+/, '');
+            textEntryId = `reply-${uuid().slice(0, 12)}`;
+            const created = this.db.appendTranscriptEntry(convId, {
+              kind: 'send-message',
+              id: textEntryId,
+              streaming: true,
+              requestId,
+              ...(regeneratedFromEntryId ? { regeneratedFromEntryId } : {}),
+              ...(author ? { author } : {}),
+              message: { type: 'text', content: textAccum },
+              timestampMs: textTs,
+            });
+            textSeq = created.seq ?? null;
+            this.db.updateAgentFields(convId, { isComposingMessage: true });
+            this.bus.publish(
+              'transcript',
+              { type: 'appended', agentId: convId, entry: created },
+              { ownerUserId: conversation.ownerUserId, agentId: convId },
+            );
+          }
+        } else {
+          if (stepFirstTokenMs === null) stepFirstTokenMs = Date.now();
+          textAccum += part.delta;
+          const updated = this.db.updateTranscriptEntry(convId, {
+            kind: 'send-message',
+            id: textEntryId,
+            seq: textSeq ?? undefined,
+            streaming: true,
+            requestId,
+            ...(regeneratedFromEntryId ? { regeneratedFromEntryId } : {}),
+            ...(author ? { author } : {}),
+            message: { type: 'text', content: textAccum },
+            timestampMs: textTs ?? Date.now(),
+          });
+          this.bus.publish(
+            'transcript',
+            { type: 'updated', agentId: convId, entry: updated },
+            { ownerUserId: conversation.ownerUserId, agentId: convId },
+          );
+        }
+      };
       try {
         for await (const { event, candidate } of this.router.streamWithFallback(
           speaker.id,
@@ -2550,6 +2663,11 @@ export class AgentKernel {
             : undefined;
 
           if (event.type === 'done') {
+            for (const part of thinkSplitter.finish()) {
+              handleStreamTextOrReasoning(part);
+              if (stepLoopDetected) break;
+            }
+            if (stepLoopDetected) break;
             stepStopReason = event.stopReason;
             continue;
           }
@@ -2565,106 +2683,20 @@ export class AgentKernel {
           }
 
           if (event.type === 'reasoning') {
-            if (stepFirstTokenMs === null) stepFirstTokenMs = Date.now();
-            if (reasoningLoopDetector.push(event.delta)) {
-              stepLoopDetected = true;
-              stepAbort.abort(new DOMException('Single-message reasoning loop detected', 'AbortError'));
-              break;
-            }
-            // Keep reasoning internal for replay (thinkingBlocks/reasoningAccum) and loop detection only;
-            // do not persist or broadcast standalone reasoning cards to clients.
-            reasoningAccum += event.delta;
+            handleStreamTextOrReasoning({ type: 'reasoning', delta: event.delta });
+            if (stepLoopDetected) break;
           } else if (event.type === 'text') {
-            if (textLoopDetector.push(event.delta)) {
-              stepLoopDetected = true;
-              if (textAccum.length === 0 && event.delta.trim().length > 0) {
-                if (stepFirstTokenMs === null) stepFirstTokenMs = Date.now();
-                if (textTs === null) textTs = Date.now();
-                textAccum = event.delta.slice(0, 512);
-              }
-              stepAbort.abort(new DOMException('Single-message response loop detected', 'AbortError'));
-              break;
+            for (const part of thinkSplitter.push(event.delta)) {
+              handleStreamTextOrReasoning(part);
+              if (stepLoopDetected) break;
             }
-
-            if (!streamingRepliesEnabled || (turnOpts?.isOnboarding && sentViaToolInTurn > 0)) {
-              textAccum += event.delta;
-              if (textAccum.trim().length > 0) {
-                if (!emittedVisibleInStep) {
-                  emittedVisibleInStep = true;
-                  if (steerHandle) this.turnSteer.setIdleSamplePreempter(convId, steerHandle, undefined);
-                }
-                if (stepFirstTokenMs === null) stepFirstTokenMs = Date.now();
-                if (textTs === null) textTs = Date.now();
-                if (!markedComposing && !(turnOpts?.isOnboarding && sentViaToolInTurn > 0)) {
-                  markedComposing = true;
-                  this.db.updateAgentFields(convId, { isComposingMessage: true });
-                  const rec = this.db.getAgentRecord(convId);
-                  if (rec) {
-                    this.bus.publish(
-                      'agent-upserted',
-                      { agent: this.db.toAgentSummary(rec) },
-                      { ownerUserId: conversation.ownerUserId, agentId: convId },
-                    );
-                  }
-                }
-              }
-            } else if (!textEntryId) {
-              textAccum += event.delta;
-              if (textAccum.trim().length === 0) {
-                // Buffer whitespace-only chunks so models like DeepSeek never create blank bubbles.
-              } else if (
-                sentViaToolInTurn > 0 &&
-                (textAccum.trim().length < 32 || isSilentSentinelText(textAccum, { afterSend: true }))
-              ) {
-                // Buffer short post-send prose so silent sentinels or bare confirmations never flash in chat.
-              } else {
-                if (!emittedVisibleInStep) {
-                  emittedVisibleInStep = true;
-                  if (steerHandle) this.turnSteer.setIdleSamplePreempter(convId, steerHandle, undefined);
-                }
-                if (stepFirstTokenMs === null) stepFirstTokenMs = Date.now();
-                if (textTs === null) textTs = Date.now();
-                textAccum = textAccum.replace(/^(?:[ \t]*\r?\n)+/, '');
-                textEntryId = `reply-${uuid().slice(0, 12)}`;
-                const created = this.db.appendTranscriptEntry(convId, {
-                  kind: 'send-message',
-                  id: textEntryId,
-                  streaming: true,
-                  requestId,
-                  ...(regeneratedFromEntryId ? { regeneratedFromEntryId } : {}),
-                  ...(author ? { author } : {}),
-                  message: { type: 'text', content: textAccum },
-                  timestampMs: textTs,
-                });
-                textSeq = created.seq ?? null;
-                this.db.updateAgentFields(convId, { isComposingMessage: true });
-                this.bus.publish(
-                  'transcript',
-                  { type: 'appended', agentId: convId, entry: created },
-                  { ownerUserId: conversation.ownerUserId, agentId: convId },
-                );
-              }
-            } else {
-              if (stepFirstTokenMs === null) stepFirstTokenMs = Date.now();
-              textAccum += event.delta;
-              const updated = this.db.updateTranscriptEntry(convId, {
-                kind: 'send-message',
-                id: textEntryId,
-                seq: textSeq ?? undefined,
-                streaming: true,
-                requestId,
-                ...(regeneratedFromEntryId ? { regeneratedFromEntryId } : {}),
-                ...(author ? { author } : {}),
-                message: { type: 'text', content: textAccum },
-                timestampMs: textTs ?? Date.now(),
-              });
-              this.bus.publish(
-                'transcript',
-                { type: 'updated', agentId: convId, entry: updated },
-                { ownerUserId: conversation.ownerUserId, agentId: convId },
-              );
-            }
+            if (stepLoopDetected) break;
           } else if (event.type === 'tool-call') {
+            for (const part of thinkSplitter.finish()) {
+              handleStreamTextOrReasoning(part);
+              if (stepLoopDetected) break;
+            }
+            if (stepLoopDetected) break;
             if (!emittedVisibleInStep) {
               emittedVisibleInStep = true;
               if (steerHandle) this.turnSteer.setIdleSamplePreempter(convId, steerHandle, undefined);
@@ -2749,6 +2781,12 @@ export class AgentKernel {
               generationMs: stepFirstTokenMs !== null ? Math.max(1, Date.now() - stepFirstTokenMs) : undefined,
               ...(stepCostUsd !== null ? { costUsd: stepCostUsd } : {}),
             });
+          }
+        }
+        if (!stepLoopDetected) {
+          for (const part of thinkSplitter.finish()) {
+            handleStreamTextOrReasoning(part);
+            if (stepLoopDetected) break;
           }
         }
       } catch (err) {
@@ -4392,7 +4430,9 @@ export class AgentKernel {
     if (agent) {
       this.bus.publish('agent-upserted', { activeAgentId: agentId, agent: this.db.toAgentSummary(agent, false) }, { ownerUserId: agent.ownerUserId, agentId });
       if (!wasDismissed && !wasResponded && !this.activeAborts.has(agentId) && !this.queues.has(agentId)) {
-        this.runFollowUpTurn(agentId, agent.ownerUserId, `[Selection] ${JSON.stringify(values)}`);
+        const sm = entry as { message?: { form?: Record<string, unknown>; widget?: Record<string, unknown> } };
+        const card = sm.message?.form ?? sm.message?.widget ?? (sm.message as Record<string, unknown> | undefined);
+        this.runFollowUpTurn(agentId, agent.ownerUserId, formatFormSubmissionPrompt(card, values));
       }
     }
   }
@@ -4446,8 +4486,9 @@ export class AgentKernel {
         !this.activeAborts.has(agentId) &&
         !this.queues.has(agentId)
       ) {
-        const summary = typeof value === 'string' ? value : JSON.stringify(value);
-        this.runFollowUpTurn(agentId, agent.ownerUserId, `[Selection] ${summary}`);
+        const sm = entry as { message?: { widget?: Record<string, unknown>; form?: Record<string, unknown> } };
+        const card = sm.message?.widget ?? sm.message?.form ?? (sm.message as Record<string, unknown> | undefined);
+        this.runFollowUpTurn(agentId, agent.ownerUserId, formatWidgetSelectionPrompt(card, value));
       }
     }
   }
