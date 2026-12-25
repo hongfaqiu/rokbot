@@ -811,6 +811,18 @@ export function installForkWindowEnvironment(cls, env = process.env) {
   return true;
 }
 
+// Even a background ping to an Instabox port can wake a suspended machine.
+// The default execution node only has a hostname; registry entries also carry the provider kind.
+function createRemoteBox(Box, options, kind) {
+  if (kind !== 'instabox' && !options.host.toLowerCase().endsWith('.instabox.tech')) {
+    return new Box(options);
+  }
+  const box = new Box({ ...options, watchdogIntervalMs: 0 });
+  // The shared desktop sweeper checks for this optional capability before reading the seat table.
+  box.readDesktopActivity = undefined;
+  return box;
+}
+
 /** Keep the original Exec/window protocol; replace assumptions about shared local files. */
 export function installRemoteBoxAdapter(bindings, original, env = process.env, extraLoopbackClasses = []) {
   const { LoopbackSandBox, buildHostShellArgs } = bindings;
@@ -970,7 +982,7 @@ export function installRemoteBoxAdapter(bindings, original, env = process.env, e
     }
   }
 
-  bindings.createSandBox = options => new RemoteBox({ ...options, host, authToken: token, homeDir: '/home/box' });
+  bindings.createSandBox = options => createRemoteBox(RemoteBox, { ...options, host, authToken: token, homeDir: '/home/box' });
 
   const patchListBoundForkWindows = (cls) => {
     if (typeof cls !== 'function' || typeof cls.prototype !== 'object' || !cls.prototype) return false;
@@ -1053,7 +1065,7 @@ export function createSandBoxForConnection(connection, bindings, original, env =
 
   class RoutedSandBox extends LoopbackSandBox {
     constructor(options = {}) {
-      super({ ...options, host, authToken, homeDir: '/home/box' });
+      super(options);
       this.boxId = connection?.boxId ?? null;
       this.boxKind = connection?.kind ?? 'remote';
       this.executionUrl = executionUrl;
@@ -1161,5 +1173,5 @@ export function createSandBoxForConnection(connection, bindings, original, env =
     }
   }
 
-  return new RoutedSandBox();
+  return createRemoteBox(RoutedSandBox, { host, authToken, homeDir: '/home/box' }, connection?.kind);
 }

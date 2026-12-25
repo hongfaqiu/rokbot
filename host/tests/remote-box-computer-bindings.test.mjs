@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 
-import { computerSandBoxBindings, createSandBoxForConnection } from '../runtime/remote-box.mjs';
+import { computerSandBoxBindings, createSandBoxForConnection, installRemoteBoxAdapter } from '../runtime/remote-box.mjs';
 
 class RecoveredLoopbackSandBox { constructor(options) { this.options = options; } }
 class BundledLoopbackSandBox { constructor(options) { this.options = options; } }
@@ -27,4 +27,35 @@ test('without the recovered core the bundled class and the original shell helper
   assert.ok(createSandBoxForConnection(local, bindings, {}) instanceof BundledLoopbackSandBox);
   assert.equal(computerSandBoxBindings({ bindings: [] }, {}, { LoopbackSandBox: RecoveredLoopbackSandBox }).LoopbackSandBox,
     RecoveredLoopbackSandBox, 'the original binding is the last resort');
+});
+
+class PollingBox {
+  constructor({ watchdogIntervalMs = 30_000 }) { this.watchdogIntervalMs = watchdogIntervalMs; }
+  readDesktopActivity() { return 'active'; }
+  ensureReady() { return 'ready'; }
+}
+
+test('the Host default skips idle probes for Instabox but still checks readiness on demand', async () => {
+  const bindings = { LoopbackSandBox: PollingBox, buildHostShellArgs };
+  const original = { shellExecutorResource: Symbol('shell') };
+  installRemoteBoxAdapter(bindings, original, { ROKBOT_BOX_HOST: '18443-demo.instabox.tech' });
+  const box = bindings.createSandBox({});
+  assert.equal(box.watchdogIntervalMs, 0);
+  assert.equal(box.readDesktopActivity, undefined);
+  assert.equal(await box.ensureReady(), 'ready');
+
+  installRemoteBoxAdapter(bindings, original, { ROKBOT_BOX_HOST: 'notinstabox.tech' });
+  const other = bindings.createSandBox({ watchdogIntervalMs: 5000 });
+  assert.equal(other.watchdogIntervalMs, 5000);
+  assert.equal(other.readDesktopActivity(), 'active');
+});
+
+test('per-Bot Instabox routing skips idle probes even on a custom gateway', () => {
+  const bindings = { LoopbackSandBox: PollingBox, buildHostShellArgs };
+  const box = createSandBoxForConnection({ kind: 'instabox', host: 'gateway.example' }, bindings, {});
+  const other = createSandBoxForConnection(local, bindings, {});
+  assert.equal(box.watchdogIntervalMs, 0);
+  assert.equal(box.readDesktopActivity, undefined);
+  assert.equal(other.watchdogIntervalMs, 30_000);
+  assert.equal(other.readDesktopActivity(), 'active');
 });
