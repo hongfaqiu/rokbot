@@ -478,7 +478,10 @@ export class AutomationScheduler {
     const webhookId = triggerType === 'webhook' ? uuid() : null;
     const secret = triggerType === 'webhook' ? randomBytes(32).toString('hex') : '';
     const cron = triggerType === 'cron' ? String(input.cron ?? input.schedule?.cron ?? '').trim() : '';
-    const timeZone = input.timeZone ?? input.schedule?.timeZone ?? null;
+    const explicitTimeZone = (input.timeZone ?? input.schedule?.timeZone)?.trim();
+    const ownerUserId = this.db.getAgentRecord(agentId)?.ownerUserId;
+    const ownerTimeZone = ownerUserId ? this.db.getHostSettings(ownerUserId).userTimeZone?.trim() : undefined;
+    const timeZone = triggerType === 'cron' ? (explicitTimeZone || ownerTimeZone || null) : (explicitTimeZone || null);
     if (triggerType === 'cron' && (!cron || !isValidCron(cron))) {
       throw badRequest('invalid cron expression');
     }

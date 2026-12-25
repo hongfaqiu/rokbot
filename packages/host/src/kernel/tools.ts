@@ -635,13 +635,15 @@ export const KERNEL_TOOL_SPECS: ToolSpec[] = [
   },
   {
     name: 'CreateRoutine',
-    description: 'Create a scheduled cron or webhook routine for this agent.',
+    description:
+      'Create a scheduled cron or webhook routine for this agent. Cron schedules default to the user configured timeZone unless timeZone is specified.',
     parameters: {
       type: 'object',
       properties: {
         name: { type: 'string' },
         triggerType: { type: 'string', enum: ['cron', 'webhook'] },
         cron: { type: 'string' },
+        timeZone: { type: 'string', description: 'Optional IANA time zone (e.g. Asia/Shanghai, UTC).' },
         prompt: { type: 'string' },
         enabled: { type: 'boolean' },
       },
@@ -658,6 +660,7 @@ export const KERNEL_TOOL_SPECS: ToolSpec[] = [
         name: { type: 'string' },
         triggerType: { type: 'string', enum: ['cron', 'webhook'] },
         cron: { type: 'string' },
+        timeZone: { type: 'string', description: 'Optional IANA time zone (e.g. Asia/Shanghai, UTC).' },
         prompt: { type: 'string' },
         enabled: { type: 'boolean' },
       },
@@ -3144,6 +3147,13 @@ export class ToolRunner {
       const triggerType = args.triggerType === 'webhook' ? 'webhook' : 'cron';
       const cron = triggerType === 'webhook' ? '' : String(args.cron ?? '').trim();
       const prompt = String(args.prompt ?? '').trim();
+      const explicitTimeZone =
+        typeof args.timeZone === 'string' && args.timeZone.trim() ? args.timeZone.trim() : undefined;
+      const defaultTimeZone =
+        this.db.getHostSettings(userId).userTimeZone?.trim() ||
+        Intl.DateTimeFormat().resolvedOptions().timeZone ||
+        undefined;
+      const timeZone = triggerType === 'cron' ? (explicitTimeZone ?? defaultTimeZone) : explicitTimeZone;
       if (triggerType === 'cron' && (!cron || !isValidCron(cron))) {
         return { output: { error: 'invalid cron expression' }, isError: true };
       }
@@ -3155,6 +3165,7 @@ export class ToolRunner {
           name,
           triggerType,
           cron,
+          timeZone,
           prompt,
           enabled: args.enabled !== false,
         });
@@ -3172,6 +3183,8 @@ export class ToolRunner {
       const triggerType =
         args.triggerType === 'webhook' || args.triggerType === 'cron' ? args.triggerType : undefined;
       const cron = typeof args.cron === 'string' ? args.cron : undefined;
+      const timeZone =
+        typeof args.timeZone === 'string' && args.timeZone.trim() ? args.timeZone.trim() : undefined;
       if (triggerType !== 'webhook' && cron && !isValidCron(cron)) {
         return { output: { error: 'invalid cron expression' }, isError: true };
       }
@@ -3179,6 +3192,7 @@ export class ToolRunner {
         name: typeof args.name === 'string' ? args.name : undefined,
         triggerType,
         cron,
+        timeZone,
         prompt: typeof args.prompt === 'string' ? args.prompt : undefined,
         enabled: typeof args.enabled === 'boolean' ? args.enabled : undefined,
       });

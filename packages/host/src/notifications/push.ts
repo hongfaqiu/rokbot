@@ -80,7 +80,13 @@ export class PushDispatcher {
     }
 
     if (provider === 'webhook' || provider === 'bark' || provider === 'ntfy') {
-      const targetUrl = String(pushConfig.url ?? pushConfig.serverUrl ?? '').trim();
+      const providerUrl =
+        provider === 'bark'
+          ? pushConfig.barkUrl
+          : provider === 'ntfy'
+            ? pushConfig.ntfyUrl
+            : pushConfig.webhookUrl;
+      const targetUrl = String(pushConfig.url ?? providerUrl ?? pushConfig.serverUrl ?? '').trim();
       if (!targetUrl) {
         return { provider, delivered: false, configured: false, error: `missing ${provider} url` };
       }
@@ -101,6 +107,7 @@ export class PushDispatcher {
               : JSON.stringify({
                   title: msg.title,
                   body: msg.body,
+                  ...(provider === 'bark' ? { group: 'RokBot' } : {}),
                   deepLink: msg.deepLink ?? '',
                   agentId: msg.agentId ?? '',
                 }),
