@@ -606,23 +606,39 @@ export class BoxManager {
     const envGuiRaw = (process.env.ROKBOT_HOST_BOX_GUI ?? '').trim().toLowerCase();
     const envGuiEnabled = envGuiRaw ? envGuiRaw !== '0' && envGuiRaw !== 'false' && envGuiRaw !== 'off' : true;
 
+    const nonEmptyUrl = (v: unknown): string | undefined =>
+      typeof v === 'string' && v.trim() !== '' ? v.trim() : undefined;
+    const nonEmptyToken = (v: unknown): string | undefined =>
+      typeof v === 'string' && v.trim() !== '' ? v : undefined;
+
     return {
       mode,
-      remoteExecUrl: typeof stored.remoteExecUrl === 'string'
-        ? stored.remoteExecUrl
-        : (this.opts.defaultExecUrl ?? process.env.ROKBOT_BOX_EXEC_URL ?? ''),
-      remoteWindowUrl: typeof stored.remoteWindowUrl === 'string'
-        ? stored.remoteWindowUrl
-        : (this.opts.defaultWindowUrl ?? process.env.ROKBOT_BOX_WINDOW_URL ?? ''),
-      remoteVncUrl: typeof stored.remoteVncUrl === 'string'
-        ? stored.remoteVncUrl
-        : (this.opts.defaultVncUrl ?? process.env.ROKBOT_BOX_VNC_URL ?? process.env.ROKBOT_BOX_NOVNC_URL ?? ''),
-      remoteDesktopVncUrl: typeof stored.remoteDesktopVncUrl === 'string'
-        ? stored.remoteDesktopVncUrl
-        : (this.opts.defaultDesktopVncUrl ?? process.env.ROKBOT_BOX_DESKTOP_VNC_URL ?? ''),
-      remoteToken: typeof stored.remoteToken === 'string'
-        ? stored.remoteToken
-        : (this.opts.defaultBoxToken ?? process.env.ROKBOT_BOX_TOKEN ?? ''),
+      remoteExecUrl:
+        nonEmptyUrl(stored.remoteExecUrl) ??
+        nonEmptyUrl(this.opts.defaultExecUrl) ??
+        nonEmptyUrl(process.env.ROKBOT_BOX_EXEC_URL) ??
+        '',
+      remoteWindowUrl:
+        nonEmptyUrl(stored.remoteWindowUrl) ??
+        nonEmptyUrl(this.opts.defaultWindowUrl) ??
+        nonEmptyUrl(process.env.ROKBOT_BOX_WINDOW_URL) ??
+        '',
+      remoteVncUrl:
+        nonEmptyUrl(stored.remoteVncUrl) ??
+        nonEmptyUrl(this.opts.defaultVncUrl) ??
+        nonEmptyUrl(process.env.ROKBOT_BOX_VNC_URL) ??
+        nonEmptyUrl(process.env.ROKBOT_BOX_NOVNC_URL) ??
+        '',
+      remoteDesktopVncUrl:
+        nonEmptyUrl(stored.remoteDesktopVncUrl) ??
+        nonEmptyUrl(this.opts.defaultDesktopVncUrl) ??
+        nonEmptyUrl(process.env.ROKBOT_BOX_DESKTOP_VNC_URL) ??
+        '',
+      remoteToken:
+        nonEmptyToken(stored.remoteToken) ??
+        nonEmptyToken(this.opts.defaultBoxToken) ??
+        nonEmptyToken(process.env.ROKBOT_BOX_TOKEN) ??
+        '',
       hostWorkspaceDir: (typeof stored.hostWorkspaceDir === 'string' && stored.hostWorkspaceDir.trim())
         ? stored.hostWorkspaceDir.trim()
         : (this.opts.hostWorkspaceDir || process.env.ROKBOT_HOST_BOX_WORKSPACE || path.join(this.db.dataDir, 'host-workspace')),
