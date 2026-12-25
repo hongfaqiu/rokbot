@@ -86,7 +86,10 @@ export class PushDispatcher {
           : provider === 'ntfy'
             ? pushConfig.ntfyUrl
             : pushConfig.webhookUrl;
-      const targetUrl = String(pushConfig.url ?? providerUrl ?? pushConfig.serverUrl ?? '').trim();
+      const targetUrl =
+        [pushConfig.url, providerUrl, pushConfig.serverUrl]
+          .find((v): v is string => typeof v === 'string' && v.trim().length > 0)
+          ?.trim() ?? '';
       if (!targetUrl) {
         return { provider, delivered: false, configured: false, error: `missing ${provider} url` };
       }

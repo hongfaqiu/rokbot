@@ -78,6 +78,20 @@ describe('cron routine timezone defaults & push provider URL keys', () => {
       prompt: 'Direct check',
     });
     expect(direct.timeZone).toBe('Asia/Shanghai');
+
+    // Converting an existing webhook routine (timeZone=null) to cron without specifying timeZone also defaults to owner userTimeZone
+    const webhookRoutine = server.scheduler.createAutomation('main', {
+      name: 'Webhook to cron',
+      triggerType: 'webhook',
+      prompt: 'Handle event',
+    });
+    expect(webhookRoutine.timeZone).toBeUndefined();
+    const converted = server.scheduler.updateAutomation('main', webhookRoutine.id, {
+      triggerType: 'cron',
+      cron: '30 9 * * *',
+    });
+    expect(converted?.timeZone).toBe('Asia/Shanghai');
+    expect(converted?.nextRunAtMs).toBe(computeNextCronRunMs('30 9 * * *', beforeMs, 'Asia/Shanghai'));
   });
 
   it('dispatches bark, ntfy, and webhook using schema-specific URL keys (barkUrl, ntfyUrl, webhookUrl)', async () => {
@@ -121,5 +135,13 @@ describe('cron routine timezone defaults & push provider URL keys', () => {
     );
     expect(hookRes.delivered).toBe(true);
     expect(calls[2]?.url).toBe('https://hooks.example.com/rokbot');
+
+    // Empty string url should fall through to provider-specific URL key instead of short-circuiting on ""
+    const emptyUrlFallback = await dispatcher.dispatchToDeviceConfig(
+      { provider: 'bark', url: '   ', barkUrl: 'https://api.day.app/fallback-key/' },
+      { title: 'RokBot', body: 'Fallback bark' },
+    );
+    expect(emptyUrlFallback.delivered).toBe(true);
+    expect(calls[3]?.url).toBe('https://api.day.app/fallback-key/');
   });
 });

@@ -558,7 +558,14 @@ export class AutomationScheduler {
       rawKind === 'webhook' || rawKind === 'event' || rawKind === 'manual' || rawKind === 'cron'
         ? rawKind
         : cur.triggerType;
-    const nextTimeZone = patch.timeZone ?? patch.schedule?.timeZone ?? cur.timeZone ?? null;
+    const explicitTimeZone = (patch.timeZone ?? patch.schedule?.timeZone)?.trim();
+    const existingTimeZone = cur.timeZone?.trim();
+    const ownerUserId =
+      nextTriggerType === 'cron' && !explicitTimeZone && !existingTimeZone
+        ? this.db.getAgentRecord(agentId)?.ownerUserId
+        : undefined;
+    const ownerTimeZone = ownerUserId ? this.db.getHostSettings(ownerUserId).userTimeZone?.trim() : undefined;
+    const nextTimeZone = explicitTimeZone || existingTimeZone || ownerTimeZone || null;
     const nextEnabled = patch.enabled !== undefined ? patch.enabled : cur.enabled;
     let nextCron = '';
     let nextRunAtMs: number | null = null;
