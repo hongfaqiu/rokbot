@@ -2980,6 +2980,7 @@ fun ChatScreen(
                     true
                 }
                 is ChatLinkRoute.InAppOther -> {
+                    RokBotHaptics.tick(hostView)
                     NativeActivityLauncher.launchSettingsDeepLink(context, route.url) ||
                         currentParentInAppLinkHandler?.invoke(route.url) == true
                 }
@@ -7602,7 +7603,7 @@ private fun extractCanvasIdFromLink(rawUrl: String): String? {
     val trimmed = rawUrl.trim()
     val patterns = listOf(
         Regex("^canvas://([^/?#\\s]+)", RegexOption.IGNORE_CASE),
-        Regex("^(?:rokbot|rokbot)://(?:app/v\\d+/)?canvas/([^/?#\\s]+)", RegexOption.IGNORE_CASE),
+        Regex("^(?:rokbot|rokbot-local|grokbot|sand)://(?:app/v\\d+/)?canvas/([^/?#\\s]+)", RegexOption.IGNORE_CASE),
         Regex("/canvas/app/([^/?#\\s]+)", RegexOption.IGNORE_CASE)
     )
     for (p in patterns) {
