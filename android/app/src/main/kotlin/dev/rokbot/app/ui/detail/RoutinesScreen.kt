@@ -488,7 +488,7 @@ internal fun buildVisualCronFromState(state: RoutineVisualCronState): String {
         "weekdays" -> "$minute $hour * * 1-5"
         "weekly" -> {
             val days = state.weekdays.filter { it in 0..6 }.distinct().sorted()
-            val dowField = if (days.isEmpty()) "0" else days.joinToString(",")
+            val dowField = if (days.isEmpty()) "1" else days.joinToString(",")
             "$minute $hour * * $dowField"
         }
         "monthly" -> "$minute $hour ${state.dayOfMonth.coerceIn(1, 31)} * *"
@@ -1035,7 +1035,7 @@ private fun RoutinesCrudContent(
                         val tType = auto.triggerType.lowercase(Locale.US)
                         val scheduleLabel = describeRoutineTrigger(auto, isZh)
                         val nextRunAt = auto.nextRunAtMs ?: auto.nextRunAt
-                        val nextRunLabel = if (effectiveEnabled && nextRunAt != null) {
+                        val nextRunLabel = if ((tType == "cron" || tType.isBlank()) && effectiveEnabled && nextRunAt != null) {
                             formatRoutineNextRun(nextRunAt, isZh, auto.timeZone)
                         } else {
                             null
@@ -1455,6 +1455,7 @@ private fun RoutineEditorSheet(
                                                 )
                                                 "interval" -> base.copy(
                                                     frequency = "interval",
+                                                    minute = 0,
                                                     intervalValue = if (base.intervalUnit == "hour") {
                                                         base.intervalValue.coerceIn(1, 23)
                                                     } else {

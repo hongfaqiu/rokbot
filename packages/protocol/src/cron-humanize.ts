@@ -502,14 +502,20 @@ export function parseCronToVisual(cron: string): VisualCronState {
     };
   }
 
-  // 0 */N * * * (interval hours)
+  // M */N * * * (interval hours)
   const hourStep = isStarStep(parsed.hourRaw);
-  if (hourStep !== null && isSingleNumber(parsed.minuteRaw) === 0 && domMonthDowAllWildcard) {
+  if (
+    hourStep !== null &&
+    isNumberList(parsed.minuteRaw) &&
+    parsed.minutes.length === 1 &&
+    domMonthDowAllWildcard
+  ) {
+    const minute = parsed.minutes[0]!;
     if (hourStep === 1) {
       return {
         ...fallback,
         frequency: 'hourly',
-        minute: 0,
+        minute,
         hour: 0,
         customCron: raw,
       };
@@ -520,7 +526,7 @@ export function parseCronToVisual(cron: string): VisualCronState {
       intervalUnit: 'hour',
       intervalValue: Math.min(23, Math.max(1, hourStep)),
       hour: 0,
-      minute: 0,
+      minute,
       customCron: raw,
     };
   }
@@ -589,7 +595,7 @@ export function buildCronFromVisual(state: VisualCronState): string {
             .filter((d) => Number.isInteger(d) && d >= 0 && d <= 6),
         ),
       ).sort((a, b) => a - b);
-      const list = days.length > 0 ? days.join(',') : '0';
+      const list = days.length > 0 ? days.join(',') : '1';
       return `${minute} ${hour} * * ${list}`;
     }
     case 'monthly': {

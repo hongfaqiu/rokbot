@@ -532,6 +532,7 @@ export const RoutinesSubTab: React.FC<{ agentId: string }> = ({ agentId }) => {
         : {
             ...visualCron,
             frequency,
+            minute: frequency === 'interval' ? 0 : visualCron.minute,
             weekdays:
               frequency === 'weekly' && visualCron.weekdays.length === 0 ? [1] : visualCron.weekdays,
             dayOfMonth: Math.min(31, Math.max(1, visualCron.dayOfMonth || 1)),
@@ -1656,7 +1657,7 @@ export const RoutinesSubTab: React.FC<{ agentId: string }> = ({ agentId }) => {
               lang,
             );
             const nextRunText =
-              r.enabled && r.nextRunAtMs
+              triggerKind === 'cron' && r.enabled && r.nextRunAtMs
                 ? formatNextRunTime(r.nextRunAtMs, lang, { timeZone: routineTz || undefined })
                 : '';
             const showTzHint =

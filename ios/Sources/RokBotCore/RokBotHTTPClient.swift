@@ -1162,7 +1162,7 @@ public actor RokBotHTTPClient {
         var automation: [String: JSONValue] = [
             "name": .string(name),
             "triggerType": .string(triggerType),
-            "cron": .string(triggerType == "webhook" ? "" : cron),
+            "cron": .string(triggerType == "cron" ? cron : ""),
             "prompt": .string(prompt),
             "enabled": .bool(enabled),
         ]
@@ -1189,7 +1189,7 @@ public actor RokBotHTTPClient {
             "id": .string(automationId),
             "name": .string(name),
             "triggerType": .string(triggerType),
-            "cron": .string(triggerType == "webhook" ? "" : cron),
+            "cron": .string(triggerType == "cron" ? cron : ""),
             "prompt": .string(prompt),
             "enabled": .bool(enabled),
         ]

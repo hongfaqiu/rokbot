@@ -187,6 +187,22 @@ class RoutineCronHumanizerTest {
         assertEquals(2, hourInterval.intervalValue)
         assertEquals("0 */2 * * *", buildVisualCronFromState(hourInterval))
 
+        val hourIntervalWithMinute = parseRoutineCronVisual("30 */3 * * *")
+        assertEquals("interval", hourIntervalWithMinute.frequency)
+        assertEquals("hour", hourIntervalWithMinute.intervalUnit)
+        assertEquals(3, hourIntervalWithMinute.intervalValue)
+        assertEquals(30, hourIntervalWithMinute.minute)
+        assertEquals("30 */3 * * *", buildVisualCronFromState(hourIntervalWithMinute))
+
+        val emptyWeekly = RoutineVisualCronState(
+            frequency = "weekly",
+            hour = 9,
+            minute = 30,
+            weekdays = emptySet(),
+            customCron = ""
+        )
+        assertEquals("30 9 * * 1", buildVisualCronFromState(emptyWeekly))
+
         val hourly = parseRoutineCronVisual("15 * * * *")
         assertEquals("hourly", hourly.frequency)
         assertEquals(15, hourly.minute)

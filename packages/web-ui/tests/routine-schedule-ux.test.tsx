@@ -64,6 +64,7 @@ describe('routine schedule UX', () => {
         prompt: 'Handle hook',
         enabled: true,
         triggerType: 'webhook',
+        nextRunAtMs: nextAt,
         schedule: { kind: 'webhook' },
       },
       {
@@ -74,6 +75,7 @@ describe('routine schedule UX', () => {
         prompt: 'On event',
         enabled: true,
         triggerType: 'event',
+        nextRunAtMs: nextAt,
         eventTrigger: { event: 'file.changed' },
         schedule: { kind: 'event' },
       },
@@ -102,8 +104,12 @@ describe('routine schedule UX', () => {
     // Raw cron stays available via hover title
     expect(cronRow.querySelector('[title*="0 4 * * 0"]')).toBeTruthy();
 
-    expect(screen.getByTestId('routine-item-wh')).toHaveTextContent('当 Webhook 被触发时');
-    expect(screen.getByTestId('routine-item-evt')).toHaveTextContent('文件变更时');
+    const webhookRow = screen.getByTestId('routine-item-wh');
+    expect(webhookRow).toHaveTextContent('当 Webhook 被触发时');
+    expect(webhookRow.querySelector('[data-testid="routine-next-run"]')).toBeNull();
+    const eventRow = screen.getByTestId('routine-item-evt');
+    expect(eventRow).toHaveTextContent('文件变更时');
+    expect(eventRow.querySelector('[data-testid="routine-next-run"]')).toBeNull();
     const manualRow = screen.getByTestId('routine-item-man');
     expect(manualRow).toHaveTextContent('仅手动触发');
     expect(manualRow).not.toHaveTextContent('0 9 * * *');
@@ -161,12 +167,12 @@ describe('routine schedule UX', () => {
     expect(cronInput.value).toBe('0 4 * * 0');
     expect(screen.getByTestId('routine-cron-preview')).toHaveTextContent('每周日 04:00');
 
-    // Monthly on day 15 at 10:00
+    // Monthly on day 15 at 10:30 (also verifies minute resets to 0 when switching to interval)
     await userEvent.click(screen.getByTestId('routine-visual-freq-monthly'));
     fireEvent.change(screen.getByTestId('routine-visual-dom'), { target: { value: '15' } });
-    fireEvent.change(screen.getByTestId('routine-visual-time'), { target: { value: '10:00' } });
-    expect(cronInput.value).toBe('0 10 15 * *');
-    expect(screen.getByTestId('routine-cron-preview')).toHaveTextContent('每月 15 日 10:00');
+    fireEvent.change(screen.getByTestId('routine-visual-time'), { target: { value: '10:30' } });
+    expect(cronInput.value).toBe('30 10 15 * *');
+    expect(screen.getByTestId('routine-cron-preview')).toHaveTextContent('每月 15 日 10:30');
 
     // Interval minutes / hours
     await userEvent.click(screen.getByTestId('routine-visual-freq-interval'));

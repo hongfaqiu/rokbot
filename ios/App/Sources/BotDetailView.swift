@@ -2567,7 +2567,8 @@ private struct RoutinesSheet: View {
                                         )
                                         .font(.caption)
                                         .foregroundStyle(p.textSecondary)
-                                        if enabled,
+                                        if triggerType == "cron",
+                                           enabled,
                                            let nextMs = routineNextRunAtMs(for: item),
                                            let nextText = RoutineScheduleFormatter.formatNextRun(
                                                nextRunAtMs: nextMs,
@@ -3957,6 +3958,7 @@ private struct RoutineCronEditorSection: View {
         case .monthly:
             next.dayOfMonth = min(31, max(1, next.dayOfMonth))
         case .interval:
+            next.minute = 0
             let maxValue = next.intervalUnit == .hour ? 23 : 59
             next.intervalValue = min(maxValue, max(1, next.intervalValue))
         default:

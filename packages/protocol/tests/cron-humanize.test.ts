@@ -222,6 +222,15 @@ describe('visual cron round-trip', () => {
       }),
     ).toBe('0 */2 * * *');
     expect(
+      buildCronFromVisual({ ...base, frequency: 'weekly', hour: 9, minute: 30, weekdays: [] }),
+    ).toBe('30 9 * * 1');
+    const hourIntervalWithMinute = parseCronToVisual('30 */3 * * *');
+    expect(hourIntervalWithMinute.frequency).toBe('interval');
+    expect(hourIntervalWithMinute.intervalUnit).toBe('hour');
+    expect(hourIntervalWithMinute.intervalValue).toBe(3);
+    expect(hourIntervalWithMinute.minute).toBe(30);
+    expect(buildCronFromVisual(hourIntervalWithMinute)).toBe('30 */3 * * *');
+    expect(
       buildCronFromVisual({ ...base, frequency: 'custom', customCron: '0 20 28 12 *' }),
     ).toBe('0 20 28 12 *');
   });
