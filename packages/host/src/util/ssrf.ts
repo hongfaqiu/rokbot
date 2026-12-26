@@ -1,6 +1,56 @@
 import dns from 'node:dns/promises';
 import net from 'node:net';
 
+function parseIpv6Groups(ip: string): number[] | null {
+  let addr = ip.trim().toLowerCase();
+  const zoneIdx = addr.indexOf('%');
+  if (zoneIdx !== -1) addr = addr.slice(0, zoneIdx);
+  if (!addr) return null;
+
+  let ipv4Tail: [number, number] | null = null;
+  const lastColon = addr.lastIndexOf(':');
+  if (lastColon !== -1 && addr.slice(lastColon + 1).includes('.')) {
+    const v4Part = addr.slice(lastColon + 1);
+    if (!net.isIPv4(v4Part)) return null;
+    const octets = v4Part.split('.').map(Number);
+    ipv4Tail = [(octets[0]! << 8) | octets[1]!, (octets[2]! << 8) | octets[3]!];
+    addr = addr.slice(0, lastColon);
+    if (addr.endsWith(':')) addr += '0';
+  }
+
+  const halves = addr.split('::');
+  if (halves.length > 2) return null;
+
+  const parsePart = (part: string): number[] | null => {
+    if (!part) return [];
+    const tokens = part.split(':');
+    const out: number[] = [];
+    for (const tok of tokens) {
+      if (!/^[0-9a-f]{1,4}$/.test(tok)) return null;
+      out.push(Number.parseInt(tok, 16));
+    }
+    return out;
+  };
+
+  const left = parsePart(halves[0]!);
+  if (!left) return null;
+  const right = halves.length === 2 ? parsePart(halves[1]!) : [];
+  if (!right) return null;
+
+  const targetLen = ipv4Tail ? 6 : 8;
+  let groups: number[];
+  if (halves.length === 2) {
+    const missing = targetLen - left.length - right.length;
+    if (missing < 1) return null;
+    groups = [...left, ...new Array<number>(missing).fill(0), ...right];
+  } else {
+    if (left.length !== targetLen) return null;
+    groups = left;
+  }
+
+  return ipv4Tail ? [...groups, ipv4Tail[0], ipv4Tail[1]] : groups;
+}
+
 /**
  * Shared SSRF guard for outbound HTTP/MCP/OAuth/Webhook/Push/Browser requests.
  */
@@ -11,7 +61,7 @@ export function isPrivateOrBlockedIpv4(ip: string, allowLocalhost: boolean, allo
   }
   const [a, b] = parts as [number, number, number, number];
   if (a === 169 && b === 254) return true; // link-local & cloud metadata (always blocked)
-  if (a === 127) return !allowLocalhost && !allowPrivate; // loopback
+  if (a === 127) return !allowLocalhost; // loopback strictly gated by allowLocalhost
   if (a === 0) return true; // "this" network
   if (a === 10) return !allowPrivate; // RFC1918
   if (a === 172 && b >= 16 && b <= 31) return !allowPrivate; // RFC1918
@@ -27,24 +77,37 @@ export function isPrivateOrBlockedIp(ip: string, allowLocalhost: boolean, allowP
     return isPrivateOrBlockedIpv4(cleaned, allowLocalhost, allowPrivate);
   }
   if (net.isIPv6(cleaned)) {
-    if (cleaned.startsWith('::ffff:')) {
-      const v4 = cleaned.slice('::ffff:'.length);
-      if (net.isIPv4(v4)) return isPrivateOrBlockedIpv4(v4, allowLocalhost, allowPrivate);
+    const groups = parseIpv6Groups(cleaned);
+    if (!groups || groups.length !== 8) return true;
+    const [g0, g1, g2, g3, g4, g5, g6, g7] = groups as [
+      number,
+      number,
+      number,
+      number,
+      number,
+      number,
+      number,
+      number,
+    ];
+    // IPv4-mapped IPv6 (::ffff:0:0/96), including WHATWG URL hex form (::ffff:a9fe:a9fe)
+    if (g0 === 0 && g1 === 0 && g2 === 0 && g3 === 0 && g4 === 0 && g5 === 0xffff) {
+      const dotted = `${g6 >> 8}.${g6 & 0xff}.${g7 >> 8}.${g7 & 0xff}`;
+      return isPrivateOrBlockedIpv4(dotted, allowLocalhost, allowPrivate);
     }
-    if (cleaned === '::1' || cleaned === '0:0:0:0:0:0:0:1') {
-      return !allowLocalhost && !allowPrivate;
-    }
-    if (
-      cleaned === '::' ||
-      cleaned.startsWith('ff') ||
-      cleaned.startsWith('fe80:') ||
-      cleaned.startsWith('fe9') ||
-      cleaned.startsWith('fea') ||
-      cleaned.startsWith('feb') ||
-      (!allowPrivate && (cleaned.startsWith('fc') || cleaned.startsWith('fd')))
-    ) {
+    // Unspecified ::
+    if (g0 === 0 && g1 === 0 && g2 === 0 && g3 === 0 && g4 === 0 && g5 === 0 && g6 === 0 && g7 === 0) {
       return true;
     }
+    // Loopback ::1 (strictly gated by allowLocalhost)
+    if (g0 === 0 && g1 === 0 && g2 === 0 && g3 === 0 && g4 === 0 && g5 === 0 && g6 === 0 && g7 === 1) {
+      return !allowLocalhost;
+    }
+    // Multicast ff00::/8
+    if ((g0 & 0xff00) === 0xff00) return true;
+    // Link-local fe80::/10 (fe80: through febf:)
+    if ((g0 & 0xffc0) === 0xfe80) return true;
+    // Unique local fc00::/7 (fc00:: - fdff::)
+    if ((g0 & 0xfe00) === 0xfc00) return !allowPrivate;
     return false;
   }
   return true;

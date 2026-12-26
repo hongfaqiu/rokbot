@@ -9,15 +9,37 @@ describe('SSRF private-network policy', () => {
     }
   });
 
-  it('always blocks cloud metadata and link-local destinations', () => {
+  it('always blocks cloud metadata and link-local destinations (including IPv4-mapped IPv6 URLs)', () => {
     for (const url of [
       'http://169.254.169.254/latest/meta-data/',
       'http://169.254.10.20/',
+      'http://[::ffff:169.254.169.254]/latest/meta-data/',
+      'http://[::ffff:a9fe:a9fe]/',
+      'http://[0:0:0:0:0:ffff:169.254.169.254]/',
       'http://[fe80::1]/',
+      'http://[fe81::1]/',
+      'http://[febf::1]/',
       'http://metadata.google.internal/',
       'http://metadata.internal/',
     ]) {
       expect(() => assertSafeEndpointUrlSync(url, true, true)).toThrow(/SSRF blocked/);
+    }
+  });
+
+  it('enforces private-network policy on URL-parsed IPv4-mapped IPv6 addresses', () => {
+    for (const url of [
+      'http://[::ffff:192.168.1.170]/',
+      'http://[0:0:0:0:0:ffff:c0a8:1aa]/',
+    ]) {
+      expect(() => assertSafeEndpointUrlSync(url, false, false)).toThrow(/SSRF blocked/);
+      expect(assertSafeEndpointUrlSync(url, false, true)).toBeInstanceOf(URL);
+    }
+  });
+
+  it('keeps loopback addresses gated strictly by allowLocalhost even when allowPrivate is true', () => {
+    for (const url of ['http://127.0.0.1/', 'http://[::1]/', 'http://[::ffff:127.0.0.1]/']) {
+      expect(() => assertSafeEndpointUrlSync(url, false, true)).toThrow(/SSRF blocked/);
+      expect(assertSafeEndpointUrlSync(url, true, false)).toBeInstanceOf(URL);
     }
   });
 
