@@ -1689,14 +1689,14 @@ export class AgentKernel {
       }
 
       const hostNotifSettings = this.db.getHostSettings(syncedFinal.ownerUserId) as {
-        notifications?: { isEnabled?: boolean };
+        notifications?: { isEnabled?: boolean; frequency?: string };
       };
       const globalNotifsEnabled = hostNotifSettings?.notifications?.isEnabled !== false;
       const userNotifPrefs = this.db.getJsonScope<{ frequency?: string }>(
         `notif_settings:${syncedFinal.ownerUserId}`,
         {},
       );
-      const replyFreq = userNotifPrefs.frequency ?? 'every-reply';
+      const replyFreq = userNotifPrefs.frequency ?? hostNotifSettings?.notifications?.frequency ?? 'every-reply';
       const replyPreview = summary.lastMessagePreview ?? '';
       const allowReplyNotif =
         globalNotifsEnabled &&
