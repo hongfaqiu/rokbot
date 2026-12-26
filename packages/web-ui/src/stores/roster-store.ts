@@ -773,11 +773,12 @@ export const useRosterStore = create<RosterState>((set, get) => ({
     const now = Date.now();
     set({
       manualUnreadAgentIds: {},
-      agents: prev.map((a) =>
-        a.hasUnread || (a.unreadCount ?? 0) > 0
-          ? { ...a, hasUnread: false, unreadCount: 0, lastViewedAt: Math.max(now, a.lastMessageAt ?? 0) }
-          : a,
-      ),
+      agents: prev.map((a) => {
+        const nextViewed = Math.max(now, a.lastMessageAt ?? 0);
+        return a.hasUnread || (a.unreadCount ?? 0) > 0 || (a.lastMessageAt ?? 0) > (a.lastViewedAt ?? 0)
+          ? { ...a, hasUnread: false, unreadCount: 0, lastViewedAt: Math.max(a.lastViewedAt ?? 0, nextViewed) }
+          : a;
+      }),
     });
     useSessionStore.getState().clearUnreadNotifications();
     try {

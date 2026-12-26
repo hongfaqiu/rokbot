@@ -17,6 +17,7 @@ import dev.rokbot.app.ui.chat.humanizeApprovalTitle
 import dev.rokbot.app.ui.chat.shouldShowApprovalExpandLink
 import dev.rokbot.app.ui.home.computeHomeElasticOverscrollPx
 import dev.rokbot.app.ui.home.computeHomeElasticStretchScale
+import dev.rokbot.app.ui.home.filterAgentsByUnreadMode
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -292,5 +293,52 @@ class R27UxPolishUnitTest {
         )
         assertEquals(HomeGroupKey.READ, TranscriptNormalizer.classifyGroup(userLastBySource))
         assertFalse(TranscriptNormalizer.shouldShowUnreadDot(userLastBySource))
+    }
+
+    @Test
+    fun badgeCountsAndUnreadFilter_excludeRunningHiddenAndCurrentAgents() {
+        val currentUnread = AgentSummary(id = "cur", name = "Current", hasUnread = true, unreadCount = 2)
+        val hiddenUnread = AgentSummary(id = "hid", name = "Hidden", isHiddenFromSidebar = true, hasUnread = true, unreadCount = 1)
+        val runningUnread = AgentSummary(id = "run", name = "Running", isRunning = true, hasUnread = true, unreadCount = 3)
+        val idleUnread = AgentSummary(id = "unr", name = "Unread", hasUnread = true, unreadCount = 1)
+        val pendingUnread = AgentSummary(
+            id = "pen",
+            name = "Pending",
+            hasUnread = true,
+            unreadCount = 1,
+            pendingAction = dev.rokbot.app.data.model.PendingAction(kind = "question", since = 100L)
+        )
+        val list = listOf(currentUnread, hiddenUnread, runningUnread, idleUnread, pendingUnread)
+
+        // Excludes current, hidden, and running; includes idle UNREAD and PENDING
+        assertEquals(2, TranscriptNormalizer.countOtherUnreadAgents(list, "cur"))
+        assertEquals(
+            listOf("cur", "hid", "unr", "pen"),
+            filterAgentsByUnreadMode(list, "unread").map { it.id }
+        )
+    }
+
+    @Test
+    fun backgroundTranscriptUnreadFilter_ignoresFromAgentAndRunningAgentEntries() {
+        val fromAgentMsg = TranscriptEntry(
+            kind = "message",
+            id = "from-bot-1",
+            role = "assistant",
+            content = "ping from peer",
+            fromAgent = buildJsonObject { put("id", "bot-1") },
+            timestampMs = 2_000L
+        )
+        assertFalse(isUnreadTriggeringTranscriptEntry(fromAgentMsg))
+
+        val sendMessage = TranscriptEntry(
+            kind = "send-message",
+            id = "sm-midturn",
+            message = buildJsonObject { put("type", "text"); put("content", "working...") },
+            timestampMs = 2_000L
+        )
+        val runningAgent = AgentSummary(id = "bot-r", name = "Running Bot", isRunning = true, lastViewedAt = 1_000L)
+        val composingAgent = AgentSummary(id = "bot-c", name = "Composing Bot", isComposingMessage = true, lastViewedAt = 1_000L)
+        assertFalse(shouldMarkBackgroundTranscriptEntryUnread(sendMessage, emptySet(), runningAgent, 0L))
+        assertFalse(shouldMarkBackgroundTranscriptEntryUnread(sendMessage, emptySet(), composingAgent, 0L))
     }
 }

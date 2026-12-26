@@ -438,8 +438,11 @@ export const Sidebar: React.FC<{ isCompact?: boolean }> = ({ isCompact = false }
   const visibleAgents = useMemo(() => agents.filter((a) => !a.isHiddenFromSidebar), [agents]);
   const unreadBotCount = useMemo(
     () =>
-      agents.filter((a) => !a.isHiddenFromSidebar && (a.hasUnread || (a.unreadCount ?? 0) > 0))
-        .length,
+      agents.filter((a) => {
+        if (a.isHiddenFromSidebar) return false;
+        const g = classifyAgentGroup(a);
+        return g === 'unread' || g === 'pending';
+      }).length,
     [agents],
   );
   const [framelessMacState, setFramelessMacState] = useState<boolean>(() => isMacDesktopFrameless());

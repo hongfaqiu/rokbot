@@ -1115,9 +1115,7 @@ fun ChatScreen(
         homeState.agents.find { it.id == agentId } ?: AgentSummary(id = agentId, name = agentId)
     }
     val otherUnreadCount = remember(homeState.agents, agentId) {
-        homeState.agents.count { a ->
-            a.id != agentId && !a.isHiddenFromSidebar && (a.hasUnread || a.unreadCount > 0)
-        }
+        TranscriptNormalizer.countOtherUnreadAgents(homeState.agents, agentId)
     }
     val timeZone = homeState.hostSettings.userTimeZone.takeIf { homeState.hostSettings.userTimeZoneOverride }
     val isRunning = agent.isRunning || agent.isComposingMessage

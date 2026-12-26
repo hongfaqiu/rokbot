@@ -240,7 +240,7 @@ internal fun filterAgentsByUnreadMode(
         "attention" -> agents.filter { TranscriptNormalizer.classifyGroup(it) == HomeGroupKey.PENDING }
         "unread" -> agents.filter {
             val g = TranscriptNormalizer.classifyGroup(it)
-            g == HomeGroupKey.UNREAD || g == HomeGroupKey.PENDING || it.hasUnread || it.unreadCount > 0
+            g == HomeGroupKey.UNREAD || g == HomeGroupKey.PENDING
         }
         else -> agents
     }

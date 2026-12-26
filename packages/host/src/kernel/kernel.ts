@@ -1080,17 +1080,18 @@ export class AgentKernel {
       isStreaming: false,
       timestampMs: now,
     });
+    const shouldDispatch = params.dispatchTurn !== false;
+    const activeForegroundView = Boolean(target.isActive && this.bus.hasForegroundClient(target.ownerUserId));
+    const markTargetUnreadNow = !shouldDispatch && !activeForegroundView;
     const updatedTarget = this.db.updateAgentFields(target.id, {
       lastActivityAtMs: now,
-      hasUnread: true,
-      unreadCount: target.unreadCount + 1,
+      ...(markTargetUnreadNow ? { hasUnread: true, unreadCount: target.unreadCount + 1 } : {}),
     });
     this.bus.publish('transcript', { type: 'appended', agentId: target.id, entry: recipientEntry }, { ownerUserId: target.ownerUserId, agentId: target.id });
     if (updatedTarget) {
       this.bus.publish('agent-upserted', { activeAgentId: target.id, agent: this.db.toAgentSummary(updatedTarget, false) }, { ownerUserId: updatedTarget.ownerUserId, agentId: target.id });
     }
 
-    const shouldDispatch = params.dispatchTurn !== false;
     if (shouldDispatch) {
       this.runFollowUpTurn(target.id, target.ownerUserId, text, { preserveUnread: true });
     }
@@ -1659,11 +1660,15 @@ export class AgentKernel {
     const shouldUnread = Boolean(
       latest && effectiveOutputTs > 0 && !userViewedAfterOutput && !activeForegroundView,
     );
+    const shouldAdvanceViewedForSilentRead = Boolean(
+      latest && !shouldUnread && !latest.hasUnread && latest.unreadCount === 0,
+    );
     const finalRec = this.db.updateAgentFields(agentId, {
       isRunning: false,
       isComposingMessage: false,
       lastActivityAtMs: endMs,
       ...(shouldUnread ? { hasUnread: true, unreadCount: (latest?.unreadCount ?? 0) + 1 } : {}),
+      ...(shouldAdvanceViewedForSilentRead ? { lastViewedAtMs: Math.max(latest!.lastViewedAtMs ?? 0, endMs) } : {}),
     });
     const syncedFinal = this.syncActiveProgress(agentId) ?? finalRec;
 

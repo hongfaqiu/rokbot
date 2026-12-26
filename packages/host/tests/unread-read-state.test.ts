@@ -167,4 +167,135 @@ describe('Unread & Read State Accuracy', () => {
     const afterAssistant = server.db.toAgentSummary(server.db.getAgentRecord(agent.id)!, true);
     expect(afterAssistant.lastMessagePreviewSource).toBe('assistant');
   });
+
+  it('sendAgentMessage with dispatchTurn=true defers unread until turn emits user-visible output (silent turn stays read)', async () => {
+    const { agent: target } = (await client.request('POST', '/api/createAgent', {
+      body: { name: 'TargetSilent' },
+    })) as { agent: { id: string } };
+    const ownerUserId = server.db.listUsers()[0]!.id;
+    let sawUnreadWhileRunning: boolean | null = null;
+
+    vi.spyOn(server.kernel as any, 'runBotLoop').mockImplementation(async (rec: { id: string }) => {
+      const mid = server.db.getAgentRecord(rec.id)!;
+      sawUnreadWhileRunning = mid.hasUnread;
+      const baseTs = Date.now() - 10;
+      // Silent turn: only emits a tool-call and an outbound inter-bot message (no user-visible reply)
+      server.db.appendTranscriptEntry(rec.id, {
+        kind: 'tool-call',
+        id: 'tc-peer-1',
+        name: 'noop',
+        status: 'done',
+        timestampMs: baseTs,
+      });
+      server.db.appendTranscriptEntry(rec.id, {
+        kind: 'message',
+        id: 'out-peer-1',
+        role: 'assistant',
+        content: 'ack back to sender',
+        toAgent: { id: 'main', name: 'Main', kind: 'agent' },
+        timestampMs: baseTs + 5,
+      });
+      return { input: 10, output: 5 };
+    });
+
+    server.db.updateAgentFields(target.id, { hasUnread: false, unreadCount: 0, lastViewedAtMs: Date.now() - 10_000 });
+    const res = server.kernel.sendAgentMessage({
+      fromAgentId: 'main',
+      userId: ownerUserId,
+      toAgentId: target.id,
+      message: 'Please handle quietly',
+      dispatchTurn: true,
+    });
+    expect(res.ok).toBe(true);
+    await server.kernel.drainAgent(target.id);
+
+    expect(sawUnreadWhileRunning).toBe(false);
+    const rec = server.db.getAgentRecord(target.id)!;
+    expect(rec.hasUnread).toBe(false);
+    expect(rec.unreadCount).toBe(0);
+    const summary = server.db.toAgentSummary(rec, true);
+    expect(summary.lastViewedAt).toBeGreaterThanOrEqual(summary.lastMessageAt ?? 0);
+  });
+
+  it('sendAgentMessage with dispatchTurn=true marks target unread at turn end when visible reply is emitted', async () => {
+    const { agent: target } = (await client.request('POST', '/api/createAgent', {
+      body: { name: 'TargetVisible' },
+    })) as { agent: { id: string } };
+    const ownerUserId = server.db.listUsers()[0]!.id;
+    let sawUnreadWhileRunning: boolean | null = null;
+
+    vi.spyOn(server.kernel as any, 'runBotLoop').mockImplementation(async (rec: { id: string }) => {
+      sawUnreadWhileRunning = server.db.getAgentRecord(rec.id)!.hasUnread;
+      server.db.appendTranscriptEntry(rec.id, {
+        kind: 'send-message',
+        id: 'sm-target-reply',
+        message: { type: 'text', content: 'Done and reporting to user!' },
+        timestampMs: Date.now(),
+      });
+      return { input: 10, output: 5 };
+    });
+
+    server.db.updateAgentFields(target.id, { hasUnread: false, unreadCount: 0, lastViewedAtMs: Date.now() - 10_000 });
+    const res = server.kernel.sendAgentMessage({
+      fromAgentId: 'main',
+      userId: ownerUserId,
+      toAgentId: target.id,
+      message: 'Report back to user',
+      dispatchTurn: true,
+    });
+    expect(res.ok).toBe(true);
+    await server.kernel.drainAgent(target.id);
+
+    expect(sawUnreadWhileRunning).toBe(false);
+    const rec = server.db.getAgentRecord(target.id)!;
+    expect(rec.hasUnread).toBe(true);
+    expect(rec.unreadCount).toBeGreaterThanOrEqual(1);
+  });
+
+  it('sendAgentMessage with dispatchTurn=false marks target unread when not actively viewed in foreground', async () => {
+    const { agent: target } = (await client.request('POST', '/api/createAgent', {
+      body: { name: 'TargetNoDispatch' },
+    })) as { agent: { id: string } };
+    const ownerUserId = server.db.listUsers()[0]!.id;
+
+    server.db.updateAgentFields(target.id, { hasUnread: false, unreadCount: 0, lastViewedAtMs: Date.now() - 10_000 });
+    const res = server.kernel.sendAgentMessage({
+      fromAgentId: 'main',
+      userId: ownerUserId,
+      toAgentId: target.id,
+      message: 'FYI note',
+      dispatchTurn: false,
+    });
+    expect(res.ok).toBe(true);
+
+    const rec = server.db.getAgentRecord(target.id)!;
+    expect(rec.hasUnread).toBe(true);
+    expect(rec.unreadCount).toBe(1);
+  });
+
+  it('does not mark an agent unread when only a fromAgent message is appended mid-turn', async () => {
+    const { agent } = (await client.request('POST', '/api/createAgent', {
+      body: { name: 'MidTurnPeerBot' },
+    })) as { agent: { id: string } };
+
+    vi.spyOn(server.kernel as any, 'runBotLoop').mockImplementation(async (rec: { id: string }) => {
+      server.db.appendTranscriptEntry(rec.id, {
+        kind: 'message',
+        id: 'peer-mid-1',
+        role: 'assistant',
+        content: 'ping from another bot',
+        fromAgent: { id: 'main', name: 'Main', kind: 'agent' },
+        timestampMs: Date.now(),
+      });
+      return { input: 10, output: 5 };
+    });
+
+    server.db.updateAgentFields(agent.id, { hasUnread: false, unreadCount: 0, lastViewedAtMs: Date.now() - 10_000 });
+    await server.kernel.runHiddenTurn(agent.id, server.db.listUsers()[0]!.id, 'check peer');
+    await server.kernel.drainAgent(agent.id);
+
+    const rec = server.db.getAgentRecord(agent.id)!;
+    expect(rec.hasUnread).toBe(false);
+    expect(rec.unreadCount).toBe(0);
+  });
 });

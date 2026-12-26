@@ -749,6 +749,15 @@ object TranscriptNormalizer {
         return groupKey == HomeGroupKey.UNREAD || agent.hasUnread || agent.unreadCount > 0
     }
 
+    fun isBadgeUnread(agent: AgentSummary): Boolean {
+        if (agent.isHiddenFromSidebar) return false
+        val g = classifyGroup(agent)
+        return g == HomeGroupKey.UNREAD || g == HomeGroupKey.PENDING
+    }
+
+    fun countOtherUnreadAgents(agents: List<AgentSummary>, currentAgentId: String): Int =
+        agents.count { a -> a.id != currentAgentId && isBadgeUnread(a) }
+
     fun computePendingAction(entries: List<TranscriptEntry>, nowMs: Long = System.currentTimeMillis()): PendingAction? {
         val tail = entries.takeLast(48)
         var lastBotChatTs: Long? = null

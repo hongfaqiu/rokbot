@@ -1903,13 +1903,22 @@ class ChatRepository(
     suspend fun markAllAgentsRead() {
         val now = System.currentTimeMillis()
         explicitlyUnreadAgents.clear()
+        val watermarksById = HashMap<String, Long>()
         _homeState.value.agents.forEach { ag ->
-            localReadWatermarks[ag.id] = maxOf(localReadWatermarks[ag.id] ?: 0L, ag.sortTimestamp, now)
+            val wm = maxOf(localReadWatermarks[ag.id] ?: 0L, ag.lastMessageAt ?: 0L, ag.sortTimestamp, now)
+            localReadWatermarks[ag.id] = wm
+            watermarksById[ag.id] = wm
+            ChatReadStateStore.update(context, currentHostId, ag.id) { pos ->
+                if (pos.unreadCount != 0) pos.copy(unreadCount = 0) else pos
+            }
         }
         _homeState.update { st ->
             st.copy(
                 agents = st.agents.map { ag ->
-                    if (ag.hasUnread || ag.unreadCount > 0) ag.copy(hasUnread = false, unreadCount = 0) else ag
+                    val wm = watermarksById[ag.id] ?: now
+                    if (ag.hasUnread || ag.unreadCount > 0 || ag.lastViewedAt < wm) {
+                        ag.copy(hasUnread = false, unreadCount = 0, lastViewedAt = maxOf(ag.lastViewedAt, wm))
+                    } else ag
                 }
             )
         }
@@ -5024,6 +5033,7 @@ internal fun isUnreadTriggeringTranscriptEntry(entry: TranscriptEntry): Boolean 
         "message" -> {
             if (entry.role == "user" || entry.role == "system") return false
             if (entry.toAgent != null) return false
+            if (entry.fromAgent != null && entry.fromAgent !is JsonNull) return false
             !isUnreadOffChatChannel(entry.channel)
         }
         "send-message" -> {
@@ -5045,6 +5055,7 @@ internal fun shouldMarkBackgroundTranscriptEntryUnread(
     readWatermarkMs: Long
 ): Boolean {
     if (!isUnreadTriggeringTranscriptEntry(entry)) return false
+    if (agent?.isRunning == true || agent?.isComposingMessage == true) return false
     if (entry.id.isNotBlank() && entry.id in existingTailIds) return false
     if (agent != null && entry.id.isNotBlank() && entry.id == agent.lastMessageId) return false
     val effectiveWatermark = maxOf(readWatermarkMs, agent?.lastViewedAt ?: 0L)

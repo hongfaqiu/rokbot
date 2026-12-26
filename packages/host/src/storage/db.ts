@@ -151,6 +151,7 @@ function isVisibleBotChatEntry(entry: TolerantTranscriptEntry): boolean {
     const role = (entry as { role?: string }).role;
     if (role === 'user' || role === 'system') return false;
     if ((entry as { toAgent?: unknown }).toAgent != null) return false;
+    if ((entry as { fromAgent?: unknown }).fromAgent != null) return false;
     if (isOffChat((entry as { channel?: string }).channel)) return false;
     return true;
   }
