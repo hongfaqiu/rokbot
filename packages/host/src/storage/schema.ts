@@ -226,6 +226,7 @@ CREATE TABLE IF NOT EXISTS token_usage_events (
   created_at_ms INTEGER NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_token_usage_events_created ON token_usage_events(created_at_ms);
+CREATE INDEX IF NOT EXISTS idx_token_usage_events_user_created ON token_usage_events(user_id, created_at_ms);
 
 CREATE TABLE IF NOT EXISTS skill_revisions (
   id TEXT PRIMARY KEY,
@@ -416,6 +417,7 @@ CREATE TABLE IF NOT EXISTS usage_ledger (
   created_at_ms INTEGER NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_usage_created ON usage_ledger(created_at_ms);
+CREATE INDEX IF NOT EXISTS idx_usage_user_created ON usage_ledger(user_id, created_at_ms);
 
 CREATE TABLE IF NOT EXISTS canvases (
   id TEXT PRIMARY KEY,
