@@ -2088,6 +2088,11 @@ export const DiagnosticsSettingsPanel: React.FC = () => {
   const [tailcatBusy, setTailcatBusy] = useState(false);
   const bridge = getDesktopBridge();
 
+  const refreshTailcatStatus = () => {
+    if (!bridge?.tailcat?.status) return;
+    void bridge.tailcat.status().then(setTailcatStatus).catch(() => undefined);
+  };
+
   useEffect(() => {
     void api
       .getHostStatus()
@@ -2102,10 +2107,25 @@ export const DiagnosticsSettingsPanel: React.FC = () => {
         setHostVersion(ver);
       })
       .catch(() => undefined);
-    if (bridge?.tailcat?.status) {
-      void bridge.tailcat.status().then(setTailcatStatus).catch(() => undefined);
-    }
+    refreshTailcatStatus();
   }, [bridge]);
+
+  useEffect(() => {
+    const cleanPath =
+      tailcatStatus?.path && tailcatStatus.path !== 'unknown' ? tailcatStatus.path : '';
+    const shouldPoll =
+      Boolean(bridge?.tailcat?.status) &&
+      Boolean(tailcatStatus?.enabled) &&
+      (tailcatStatus?.state === 'starting' ||
+        (tailcatStatus?.state === 'running' && cleanPath !== 'direct'));
+    if (!shouldPoll) {
+      return;
+    }
+    const timer = window.setInterval(() => {
+      refreshTailcatStatus();
+    }, 3_000);
+    return () => window.clearInterval(timer);
+  }, [bridge, tailcatStatus?.enabled, tailcatStatus?.state, tailcatStatus?.path]);
 
   const handleToggleTailcat = async (enabled: boolean) => {
     if (!bridge?.tailcat?.setEnabled || tailcatBusy) return;
@@ -2141,6 +2161,7 @@ export const DiagnosticsSettingsPanel: React.FC = () => {
       pushToast(bi('测速失败', 'Speedtest failed', lang), 'danger');
     } finally {
       setSpeedRunning(false);
+      refreshTailcatStatus();
     }
   };
 
@@ -2208,6 +2229,7 @@ export const DiagnosticsSettingsPanel: React.FC = () => {
       pushToast(err instanceof Error ? err.message : 'Diagnostics failed', 'danger');
     } finally {
       setDiagRunning(false);
+      refreshTailcatStatus();
     }
   };
 
@@ -2254,17 +2276,34 @@ export const DiagnosticsSettingsPanel: React.FC = () => {
                 {bi('Tailcat 加密连接', 'Tailcat Tunnel', lang)}
               </div>
               <div className="text-[11.5px] text-[var(--rok-text-muted)]">
-                {!tailcatStatus?.enabled
-                  ? bi('已关闭', 'Disabled', lang)
-                  : tailcatStatus.state === 'running'
-                    ? bi(`已连接${tailcatStatus.path ? ` · ${tailcatStatus.path}` : ''}`, `Connected${tailcatStatus.path ? ` · ${tailcatStatus.path}` : ''}`, lang)
-                    : tailcatStatus.state === 'starting'
-                      ? bi('正在建立隧道…', 'Connecting tunnel…', lang)
-                      : tailcatStatus.state === 'unavailable'
-                        ? bi('未检测到 tailcat 组件', 'Tailcat binary unavailable', lang)
-                        : tailcatStatus.state === 'error'
-                          ? bi(`连接异常：${tailcatStatus.error || '重试中'}`, `Error: ${tailcatStatus.error || 'retrying'}`, lang)
-                          : bi('已默认开启 · 等待 Host 分配隧道链接（当前直连）', 'Enabled by default · Standby (direct until Host provides link)', lang)}
+                {(() => {
+                  const cleanPath =
+                    tailcatStatus?.path && tailcatStatus.path !== 'unknown' ? tailcatStatus.path : '';
+                  if (!tailcatStatus?.enabled) return bi('已关闭', 'Disabled', lang);
+                  if (tailcatStatus.state === 'running') {
+                    return bi(
+                      `已连接${cleanPath ? ` · ${cleanPath}` : ''}`,
+                      `Connected${cleanPath ? ` · ${cleanPath}` : ''}`,
+                      lang,
+                    );
+                  }
+                  if (tailcatStatus.state === 'starting') return bi('正在建立隧道…', 'Connecting tunnel…', lang);
+                  if (tailcatStatus.state === 'unavailable') {
+                    return bi('未检测到 tailcat 组件', 'Tailcat binary unavailable', lang);
+                  }
+                  if (tailcatStatus.state === 'error') {
+                    return bi(
+                      `连接异常：${tailcatStatus.error || '重试中'}`,
+                      `Error: ${tailcatStatus.error || 'retrying'}`,
+                      lang,
+                    );
+                  }
+                  return bi(
+                    '已默认开启 · 等待 Host 分配隧道链接（当前直连）',
+                    'Enabled by default · Standby (direct until Host provides link)',
+                    lang,
+                  );
+                })()}
               </div>
             </div>
             <RokBotSwitch

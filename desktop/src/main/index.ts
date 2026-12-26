@@ -950,12 +950,50 @@ async function main(): Promise<void> {
       }
     },
     startTailcatForward: (link) => tailcat.startForward(link),
+    onTailcatTransportFailure: (reason) => tailcat.reportTransportFailure(reason),
     onAuthInvalid: (accountId) => {
       latestHostStreamOpen = false;
       broadcastToAllRenderers(IPC.HOST_AUTH_INVALID, accountId);
       syncTrayStatus();
     },
   });
+
+  let tailcatLinkRefreshInFlight: Promise<void> | null = null;
+  let lastTailcatLinkRefreshAt = 0;
+  const refreshTailcatLinkFromHost = async (opts?: {
+    force?: boolean;
+    minIntervalMs?: number;
+  }): Promise<void> => {
+    const minIntervalMs = opts?.minIntervalMs ?? 0;
+    const now = Date.now();
+    if (tailcatLinkRefreshInFlight) {
+      return await tailcatLinkRefreshInFlight;
+    }
+    if (minIntervalMs > 0 && now - lastTailcatLinkRefreshAt < minIntervalMs) {
+      return;
+    }
+    const task = (async (): Promise<void> => {
+      lastTailcatLinkRefreshAt = Date.now();
+      const current = await credentialStore.getActiveAccount();
+      if (!current || current.preferTailcat === false) return;
+      await hostBridge.discoverTailcatLink({ force: opts?.force ?? true }).catch(() => null);
+      const refreshed = await credentialStore.getActiveAccount();
+      if (!refreshed) return;
+      const nextLink = refreshed.tailcatLink ?? null;
+      const currentStatusLink = tailcat.getStatus().link ?? null;
+      if (nextLink !== currentStatusLink || (!nextLink && currentStatusLink)) {
+        await tailcat.syncAccount(refreshed).catch(() => undefined);
+      }
+    })();
+    tailcatLinkRefreshInFlight = task;
+    try {
+      await task;
+    } finally {
+      if (tailcatLinkRefreshInFlight === task) {
+        tailcatLinkRefreshInFlight = null;
+      }
+    }
+  };
 
   const relaunchDesktop = () => {
     isQuitting = true;
@@ -2050,6 +2088,9 @@ async function main(): Promise<void> {
       const account = await credentialStore.switchActive(id);
       await clearStableProxyCookies();
       await tailcat.syncAccount(account).catch(() => undefined);
+      if (account && account.preferTailcat !== false) {
+        void refreshTailcatLinkFromHost({ force: true, minIntervalMs: 0 });
+      }
       currentAccountIsAdmin = account?.user?.role?.toLowerCase() === 'admin';
       resetAccountTrayState();
       installApplicationMenu(
@@ -2673,6 +2714,7 @@ async function main(): Promise<void> {
       await runtimeSettingsStore.setTailcatEnabled(enabled);
       const next = await tailcat.setEnabled(enabled);
       if (enabled) {
+        await refreshTailcatLinkFromHost({ force: true, minIntervalMs: 0 }).catch(() => undefined);
         const active = await credentialStore.getActiveAccount();
         await tailcat.syncAccount(active).catch(() => undefined);
       }
@@ -2687,12 +2729,20 @@ async function main(): Promise<void> {
     cuaRelay.reconnect();
     agyRemoteService.reconnect();
   });
+  tailcat.setOnUnhealthy(() => {
+    void refreshTailcatLinkFromHost({ force: true, minIntervalMs: 15_000 });
+  });
 
   await pluginHost.reload();
   await tailcat.start();
   void credentialStore
     .getActiveAccount()
-    .then((active) => tailcat.syncAccount(active))
+    .then(async (active) => {
+      await tailcat.syncAccount(active);
+      if (active && active.preferTailcat !== false) {
+        void refreshTailcatLinkFromHost({ force: true, minIntervalMs: 0 });
+      }
+    })
     .catch(() => undefined);
 
   // Multi-display bounds clamping via screen.getAllDisplays() on restore.
@@ -3039,7 +3089,14 @@ async function main(): Promise<void> {
     windowInactiveAtMs = 0;
     hostBridge.setForeground(true);
     if (inactiveMs >= 5 * 60_000 || (inactiveMs >= 30_000 && !hostBridge.isEventsStreamHealthy(20_000))) {
-      void tailcat.ensureHealthyOnWake().catch(() => undefined);
+      void tailcat
+        .ensureHealthyOnWake()
+        .then((ok) => {
+          if (!ok) {
+            void refreshTailcatLinkFromHost({ force: true, minIntervalMs: 15_000 });
+          }
+        })
+        .catch(() => undefined);
     }
     notificationDecider.setWindowFocused(true);
     if (currentViewingAgentId) {
@@ -3225,7 +3282,14 @@ async function main(): Promise<void> {
   const handlePowerWake = () => {
     broadcastToAllRenderers(IPC.POWER_RESUME);
     hostBridge.restartStreams();
-    void tailcat.ensureHealthyOnWake().catch(() => undefined);
+    void tailcat
+      .ensureHealthyOnWake()
+      .then((ok) => {
+        if (!ok) {
+          void refreshTailcatLinkFromHost({ force: true, minIntervalMs: 15_000 });
+        }
+      })
+      .catch(() => undefined);
     void credentialStore.getActiveAccount().then((acc) => {
       if (acc) {
         cuaRelay.reconnect();
