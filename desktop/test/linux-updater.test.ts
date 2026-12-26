@@ -293,4 +293,99 @@ describe('Linux in-app auto-update (AppImage delta/full & .deb)', () => {
       }),
     ).rejects.toThrow(/APPIMAGE env missing/);
   });
+
+  it('never falls back to x64 for arm64 or unsupported arches and refuses non-.AppImage downloadUrl fallback', async () => {
+    const x64OnlyManifest: UpdateManifest = {
+      version: '0.1.31',
+      appImageUrl: 'https://updates.example/x64.AppImage',
+      appImageSha256: 'a'.repeat(64),
+      debUrl: 'https://updates.example/x64.deb',
+      debSha256: 'b'.repeat(64),
+      downloadUrl: 'https://updates.example/x64.AppImage',
+    };
+
+    expect(
+      resolveLinuxUpdateArtifact(x64OnlyManifest, { arch: 'arm64', appImagePath: '/opt/RokBot.AppImage', hasDpkg: true }),
+    ).toBeNull();
+    expect(
+      resolveLinuxUpdateArtifact(x64OnlyManifest, { arch: 'riscv64', hasDpkg: true }),
+    ).toBeNull();
+
+    const debOnlyManifest: UpdateManifest = {
+      version: '0.1.31',
+      debUrl: 'https://updates.example/x64.deb',
+      debSha256: 'b'.repeat(64),
+      downloadUrl: 'https://updates.example/x64.deb',
+      url: 'https://updates.example/',
+    };
+    expect(
+      resolveLinuxUpdateArtifact(debOnlyManifest, { arch: 'x64', appImagePath: '/opt/RokBot.AppImage', hasDpkg: true }),
+    ).toBeNull();
+    expect(
+      resolveLinuxUpdateArtifact(debOnlyManifest, { arch: 'x64', hasDpkg: true }),
+    ).toEqual({
+      mode: 'deb',
+      url: 'https://updates.example/x64.deb',
+      sha256: 'b'.repeat(64),
+      size: 0,
+    });
+
+    const dir = await makeTempDir();
+    const hostBridge = { request: async () => ({ status: 404, headers: {}, body: {} }) } as unknown as HostBridge;
+    const fetchMock: typeof fetch = async () =>
+      new Response(JSON.stringify(x64OnlyManifest), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' },
+      });
+
+    // arm64 host with x64-only manifest must report available=false and no x64 downloadUrl
+    const arm64Controller = new UpdaterController({
+      prefsFilePath: path.join(dir, 'prefs-arm64.json'),
+      userDataDir: dir,
+      currentVersion: '0.1.25',
+      platform: 'linux',
+      arch: 'arm64',
+      hasDpkg: true,
+      hostBridge,
+      manifestUrl: 'https://updates.example/linux.json',
+      fetchImpl: fetchMock,
+    });
+    const arm64Info = await arm64Controller.checkForUpdates();
+    expect(arm64Info.available).toBe(false);
+    expect(arm64Info.downloadUrl).toBeUndefined();
+
+    // x64 .deb install (hasDpkg=true, no APPIMAGE) must advertise debUrl in checkForUpdates
+    const x64DebController = new UpdaterController({
+      prefsFilePath: path.join(dir, 'prefs-x64.json'),
+      userDataDir: dir,
+      currentVersion: '0.1.25',
+      platform: 'linux',
+      arch: 'x64',
+      hasDpkg: true,
+      hostBridge,
+      manifestUrl: 'https://updates.example/linux.json',
+      fetchImpl: fetchMock,
+    });
+    const x64DebInfo = await x64DebController.checkForUpdates();
+    expect(x64DebInfo.available).toBe(true);
+    expect(x64DebInfo.downloadUrl).toBe('https://updates.example/x64.deb');
+  });
+
+  it('requires debSha256 when staging Linux .deb packages', async () => {
+    const dir = await makeTempDir();
+    const manifest: UpdateManifest = {
+      version: '0.1.31',
+      debUrl: 'https://updates.example/x64.deb',
+    };
+    await expect(
+      stageDesktopUpdatePackage({
+        manifest,
+        outPath: path.join(dir, 'staged.deb'),
+        platform: 'linux',
+        arch: 'x64',
+        hasDpkg: true,
+        fetchImpl: async () => new Response(new Uint8Array([1, 2, 3]), { status: 200 }),
+      }),
+    ).rejects.toThrow(/missing required debSha256/);
+  });
 });

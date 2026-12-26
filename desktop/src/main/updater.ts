@@ -731,6 +731,15 @@ export interface LinuxUpdateArtifact {
   size: number;
 }
 
+function isAppImageUrl(u?: string): boolean {
+  if (!u || typeof u !== 'string') return false;
+  try {
+    return new URL(u).pathname.toLowerCase().endsWith('.appimage');
+  } catch {
+    return u.toLowerCase().split('?')[0]!.endsWith('.appimage');
+  }
+}
+
 /**
  * Resolves the appropriate Linux artifact (AppImage vs .deb, x64 vs arm64) from a Linux update manifest.
  */
@@ -740,15 +749,35 @@ export function resolveLinuxUpdateArtifact(
 ): LinuxUpdateArtifact | null {
   const arch = (opts.arch ?? process.arch).trim().toLowerCase();
   const isArm64 = arch === 'arm64';
-  const variant: UpdateLinuxArchVariant | UpdateManifest = isArm64 && manifest.arm64 ? manifest.arm64 : manifest;
+  const manifestArch =
+    typeof (manifest as { arch?: unknown }).arch === 'string'
+      ? (manifest as { arch: string }).arch.trim().toLowerCase()
+      : '';
 
-  const appImageUrl =
-    variant.appImageUrl ??
-    (!isArm64 ? manifest.downloadUrl ?? manifest.url : undefined);
+  let variant: UpdateLinuxArchVariant | UpdateManifest;
+  if (isArm64) {
+    if (!manifest.arm64) return null;
+    variant = manifest.arm64;
+  } else if (arch === 'x64') {
+    if (manifestArch && manifestArch !== 'x64') return null;
+    variant = manifest;
+  } else {
+    if (manifestArch !== arch) return null;
+    variant = manifest;
+  }
+
+  const fallbackAppImageUrl = !isArm64
+    ? isAppImageUrl(manifest.downloadUrl)
+      ? manifest.downloadUrl
+      : isAppImageUrl(manifest.url)
+        ? manifest.url
+        : undefined
+    : undefined;
+  const appImageUrl = variant.appImageUrl ?? fallbackAppImageUrl;
   const appImageSha256 =
-    variant.appImageSha256 ?? (!isArm64 ? manifest.sha256 : undefined);
+    variant.appImageSha256 ?? (!variant.appImageUrl && fallbackAppImageUrl ? manifest.sha256 : undefined);
   const appImageSize =
-    variant.appImageSize ?? (!isArm64 ? manifest.size : undefined) ?? 0;
+    variant.appImageSize ?? (!variant.appImageUrl && fallbackAppImageUrl ? manifest.size : undefined) ?? 0;
 
   if (opts.appImagePath && opts.appImagePath.trim()) {
     return appImageUrl
@@ -1057,6 +1086,9 @@ export async function stageDesktopUpdatePackage(options: {
       throw new Error(`Linux update manifest has no compatible package URL for arch: ${arch}`);
     }
     const expectedSha = artifact.sha256?.toLowerCase();
+    if (artifact.mode === 'deb' && !expectedSha) {
+      throw new Error('Linux .deb update manifest is missing required debSha256');
+    }
 
     if (
       artifact.mode === 'appimage' &&
@@ -1694,7 +1726,7 @@ export async function applyStagedDesktopUpdate(params: {
   linuxDebElevation?: LinuxDebElevation;
 }): Promise<void> {
   const ts = Date.now();
-  await fs.mkdir(params.stagingDir, { recursive: true });
+  await fs.mkdir(params.stagingDir, { recursive: true, mode: 0o700 });
   const baselineZipPath = path.join(params.stagingDir, 'installed-baseline.zip');
 
   if (params.platform === 'win32') {
@@ -1779,14 +1811,17 @@ export async function applyStagedDesktopUpdate(params: {
           `No write permission for ${path.dirname(targetAppImagePath)}. Move the AppImage to a writable directory or replace it manually using: ${params.stagedPath}`,
         );
       }
-      const scriptPath = path.join(os.tmpdir(), `rokbot-update-${ts}.sh`);
+      const scriptPath = path.join(
+        params.stagingDir,
+        `rokbot-update-${ts}-${crypto.randomBytes(6).toString('hex')}.sh`,
+      );
       const script = buildLinuxAppImageUpdateScript({
         parentPid: params.parentPid,
         stagedAppImagePath: params.stagedPath,
         targetAppImagePath,
         launchArgs: params.launchArgs,
       });
-      await fs.writeFile(scriptPath, script, { encoding: 'utf8', mode: 0o700 });
+      await fs.writeFile(scriptPath, script, { encoding: 'utf8', mode: 0o700, flag: 'wx' });
       const child = spawn('/bin/sh', [scriptPath], {
         detached: true,
         stdio: 'ignore',
@@ -1802,7 +1837,10 @@ export async function applyStagedDesktopUpdate(params: {
           `Linux .deb auto-update requires root, passwordless sudo, or pkexec in a GUI session. Staged package saved at ${params.stagedPath}; run: sudo dpkg -i ${shQuote(params.stagedPath)}`,
         );
       }
-      const scriptPath = path.join(os.tmpdir(), `rokbot-update-${ts}.sh`);
+      const scriptPath = path.join(
+        params.stagingDir,
+        `rokbot-update-${ts}-${crypto.randomBytes(6).toString('hex')}.sh`,
+      );
       const script = buildLinuxDebUpdateScript({
         parentPid: params.parentPid,
         stagedDebPath: params.stagedPath,
@@ -1810,7 +1848,7 @@ export async function applyStagedDesktopUpdate(params: {
         elevate,
         launchArgs: params.launchArgs,
       });
-      await fs.writeFile(scriptPath, script, { encoding: 'utf8', mode: 0o700 });
+      await fs.writeFile(scriptPath, script, { encoding: 'utf8', mode: 0o700, flag: 'wx' });
       const child = spawn('/bin/sh', [scriptPath], {
         detached: true,
         stdio: 'ignore',
@@ -1935,6 +1973,9 @@ async function fetchUpdateManifestResult(options: {
   manifestUrl?: string;
   disableFallback?: boolean;
   fetchImpl?: typeof fetch;
+  arch?: string;
+  appImagePath?: string;
+  hasDpkg?: boolean;
 }): Promise<{ info: DesktopUpdateInfo; manifest: UpdateManifest | null }> {
   const slug = updatePlatformSlug(options.platform);
   const track: DesktopUpdateTrack = normalizeUpdateTrack(options.track, 'update');
@@ -2019,21 +2060,32 @@ async function fetchUpdateManifestResult(options: {
     };
   }
 
+  let linuxArtifact: LinuxUpdateArtifact | null = null;
+  if (options.platform === 'linux') {
+    const linuxArch = options.arch ?? process.arch;
+    const linuxAppImagePath =
+      options.appImagePath ?? (process.platform === 'linux' ? process.env.APPIMAGE : undefined);
+    const linuxHasDpkg =
+      options.hasDpkg ?? (process.platform === 'linux' ? await detectLinuxHasDpkg() : false);
+    linuxArtifact = resolveLinuxUpdateArtifact(manifest, {
+      arch: linuxArch,
+      appImagePath: linuxAppImagePath,
+      hasDpkg: linuxHasDpkg,
+    });
+  }
+
   const archMismatch =
-    options.platform === process.platform &&
-    (options.platform === 'darwin' || options.platform === 'win32') &&
-    typeof (manifest as { arch?: unknown }).arch === 'string' &&
-    Boolean((manifest as { arch: string }).arch.trim()) &&
-    (manifest as { arch: string }).arch.trim().toLowerCase() !== process.arch;
+    options.platform === 'linux'
+      ? !linuxArtifact
+      : options.platform === process.platform &&
+        (options.platform === 'darwin' || options.platform === 'win32') &&
+        typeof (manifest as { arch?: unknown }).arch === 'string' &&
+        Boolean((manifest as { arch: string }).arch.trim()) &&
+        (manifest as { arch: string }).arch.trim().toLowerCase() !== process.arch;
   const newer = !archMismatch && compareSemver(resolvedVersion, options.currentVersion) > 0;
   const resolvedDownloadUrl =
     options.platform === 'linux'
-      ? resolveLinuxUpdateArtifact(manifest, {
-          arch: process.arch,
-          appImagePath: process.platform === 'linux' ? process.env.APPIMAGE : undefined,
-        })?.url ??
-        manifest.downloadUrl ??
-        manifest.url
+      ? linuxArtifact?.url
       : manifest.downloadUrl ?? manifest.url;
   return {
     info: {
@@ -2057,6 +2109,9 @@ export async function checkUpdateManifest(options: {
   manifestUrl?: string;
   disableFallback?: boolean;
   fetchImpl?: typeof fetch;
+  arch?: string;
+  appImagePath?: string;
+  hasDpkg?: boolean;
 }): Promise<DesktopUpdateInfo> {
   const { info } = await fetchUpdateManifestResult(options);
   return info;
@@ -2220,6 +2275,9 @@ export class UpdaterController {
           track: prefs.track,
           manifestUrl: this.manifestUrl,
           fetchImpl: this.fetchImpl,
+          arch: this.arch,
+          appImagePath: this.appImagePath,
+          hasDpkg: this.hasDpkg,
         });
         this.lastManifest = manifest;
         this.status = info.available ? 'available' : 'idle';
