@@ -1,6 +1,6 @@
 import fs from 'node:fs';
 import path from 'node:path';
-import type { TolerantTranscriptEntry } from '@rokbot/protocol';
+import type { ScenarioKey, TolerantTranscriptEntry } from '@rokbot/protocol';
 import type { EventBus } from '../events/bus.js';
 import type { BoxManager } from '../box/client.js';
 import type { ConnectorsManager } from '../connectors/manager.js';
@@ -1698,11 +1698,12 @@ export class AgentKernel {
       );
       const replyFreq = userNotifPrefs.frequency ?? 'every-reply';
       const replyPreview = summary.lastMessagePreview ?? '';
+      const isAutomationTurn = turnOpts?.role === 'automation';
       const allowReplyNotif =
         globalNotifsEnabled &&
         syncedFinal.notifyOnUpdatesEnabled &&
         replyFreq !== 'action-needed' &&
-        !activeForegroundView &&
+        (isAutomationTurn || !activeForegroundView) &&
         status === 'completed' &&
         replyPreview.length > 0;
 
@@ -2106,6 +2107,7 @@ export class AgentKernel {
       role?: PromptRole;
       userId?: string;
       voiceCallMode?: boolean;
+      scenario?: ScenarioKey;
       syncedAttachments?: Array<{ name: string; hostPath: string; boxPath: string }>;
       injectedUserPrompt?: string;
     },
@@ -2120,6 +2122,7 @@ export class AgentKernel {
       userId: effectiveUserId,
       isGroup: conversation.isGroup,
       voiceCallMode: opts?.voiceCallMode,
+      scenario: opts?.scenario,
       ...boxEnv,
       syncedAttachments: opts?.syncedAttachments,
     });
@@ -2427,15 +2430,16 @@ export class AgentKernel {
     const convId = conversation.id;
     const rawTail = this.db.getTranscriptTail(convId, undefined, 20).entries;
     const syncedAttachments = await this.syncTurnAttachmentsToBox(convId, rawTail);
+    const scenario = turnOpts?.role === 'automation' ? ('automation' as const) : undefined;
     const messages = this.buildChatHistory(convId, speaker, {
       userId,
       role: turnOpts?.role,
+      scenario,
       syncedAttachments,
       injectedUserPrompt: turnOpts?.hiddenPrompt,
     });
     const author = isGroup ? { id: speaker.id, name: speaker.name, kind: 'agent' as const } : undefined;
     const agg: Usage = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, reasoning: 0 };
-    const scenario = turnOpts?.role === 'automation' ? ('automation' as const) : undefined;
     // Snapshot the turn's effective route at turn start so mid-turn bot model switches apply on next_turn only.
     const routeSnapshot = this.router.snapshotRoute(speaker.id, scenario);
 
@@ -4973,6 +4977,7 @@ export class AgentKernel {
           conversation: conv,
           userId: params.userId,
           isGroup: false,
+          scenario: 'subagent',
           ...boxEnv,
         });
         const messages: ChatMessage[] = [
@@ -5211,6 +5216,7 @@ export class AgentKernel {
       role: 'parent',
       userId,
       voiceCallMode: true,
+      scenario: hasVoiceCallRoute ? 'voiceCall' : undefined,
     });
     const voicePrompt = (hasVoiceCallRoute
       ? [
