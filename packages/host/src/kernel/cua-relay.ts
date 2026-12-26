@@ -248,7 +248,8 @@ export class CuaRelay {
       return comp;
     }
     const all = this.listComputers(userId, role);
-    return all.find((c) => c.connected && c.cuaEnabled) ?? all[0] ?? null;
+    const connectedCua = all.filter((c) => c.connected && c.cuaEnabled).sort((a, b) => a.id.localeCompare(b.id));
+    return connectedCua[0] ?? all[0] ?? null;
   }
 
   private mapComputer(r: Record<string, unknown>): ExtendedDesktopComputer {
@@ -426,6 +427,27 @@ export class CuaRelay {
   ): Promise<CuaActionResult> {
     if (!this.isCuaPluginEnabled()) {
       throw new HttpError(403, 'cua-driver plugin is disabled');
+    }
+    const isImplicitDefault = !computerId || computerId === 'local' || computerId === 'local-virtual';
+    if (isImplicitDefault) {
+      const onlineCua = this.listComputers(caller?.userId, caller?.role)
+        .filter((c) => c.online && c.cuaEnabled)
+        .sort((a, b) => a.id.localeCompare(b.id));
+      if (onlineCua.length > 1) {
+        const computers = onlineCua.map((c) => ({
+          id: c.id,
+          label: c.label,
+          platform: c.platform,
+          ...(c.hostname ? { hostname: c.hostname } : {}),
+        }));
+        const summary = computers.map((c) => `${c.id} (${c.label}, ${c.platform})`).join(', ');
+        return Promise.resolve({
+          ok: false,
+          action,
+          error: `Multiple CUA-enabled desktop computers are online (${summary}); please specify computerId explicitly.`,
+          metadata: { ambiguousTarget: true, computers },
+        });
+      }
     }
     const target = this.resolveTargetComputer(computerId, caller?.userId, caller?.role);
     if (!target) {

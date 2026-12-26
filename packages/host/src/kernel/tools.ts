@@ -4931,7 +4931,7 @@ export class ToolRunner {
         return { output: { error: 'CUA relay not configured' }, isError: true };
       }
       const action = this.normalizeCuaAction(toolName);
-      const computerId = typeof args.computerId === 'string' && args.computerId ? args.computerId : 'local';
+      const computerId = typeof args.computerId === 'string' && args.computerId.trim() ? args.computerId.trim() : 'local';
       const timeoutMs = typeof args.timeoutMs === 'number' ? args.timeoutMs : 15_000;
       const userRole = this.db.getUserById(userId)?.role ?? 'member';
       const result = await this.cuaRelay.dispatchCommand(computerId, action, args, timeoutMs, { userId, role: userRole });
