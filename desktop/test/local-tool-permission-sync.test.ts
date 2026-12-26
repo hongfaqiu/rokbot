@@ -4,7 +4,13 @@ import os from 'node:os';
 import path from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import { CredentialStore, type SafeCipher } from '../src/main/credential-store.js';
-import { CuaDriver, CuaHostRelay, type CuaPlatformAdapter } from '../src/main/cua-driver.js';
+import {
+  CuaDriver,
+  CuaHostRelay,
+  resolveDesktopLocalToolPermission,
+  shouldSyncLocalToolPermissionFromSse,
+  type CuaPlatformAdapter,
+} from '../src/main/cua-driver.js';
 import { HostBridge } from '../src/main/host-bridge.js';
 import { LocalPermissionStore } from '../src/main/local-permissions.js';
 
@@ -34,15 +40,15 @@ function makeMinimalAdapter(platform: 'win32' | 'darwin' | 'linux' = 'win32'): C
     listWindows: async () => [],
     focusWindow: async () => true,
     launchApp: async () => ({ launched: true }),
-    getUiTree: async () => ({ nodes: [] }),
+    getUiTree: async () => ({ appName: '', windowTitle: '', nodes: [] }),
     mouseMove: async () => undefined,
     mouseClick: async () => undefined,
     mouseDrag: async () => undefined,
     mouseScroll: async () => undefined,
     typeText: async () => undefined,
-    pressHotkey: async () => undefined,
-    readClipboard: async () => '',
-    writeClipboard: async () => undefined,
+    hotkey: async () => undefined,
+    clipboardRead: async () => '',
+    clipboardWrite: async () => undefined,
   };
 }
 
@@ -197,5 +203,35 @@ describe('Native CuaHostRelay localToolPermission sync on connect', () => {
     await relay.registerNow();
     await waitFor(async () => (await permissionStore.getPermission()) === 'always');
     expect(await permissionStore.getPermission()).toBe('always');
+  });
+
+  it('ignores unrelated host-settings SSE fields and resolves canonical machineId before legacy fallback', () => {
+    expect(shouldSyncLocalToolPermissionFromSse({ fields: ['pinnedAgentIds', 'updates'] })).toBe(false);
+    expect(shouldSyncLocalToolPermissionFromSse({ fields: ['localToolPermission'] })).toBe(true);
+    expect(shouldSyncLocalToolPermissionFromSse({ fields: ['localToolPermissionByMachineId'] })).toBe(true);
+    expect(shouldSyncLocalToolPermissionFromSse({ localToolPermission: 'always' })).toBe(true);
+
+    expect(
+      resolveDesktopLocalToolPermission(
+        {
+          localToolPermission: 'ask',
+          localToolPermissionByMachineId: {
+            '4cbed630ec079a1b0f6f70e6276eef32': 'never',
+            'win-dev-legacy': 'always',
+          },
+        },
+        ['4cbed630ec079a1b0f6f70e6276eef32', 'win-dev-legacy'],
+      ),
+    ).toBe('never');
+
+    expect(
+      resolveDesktopLocalToolPermission(
+        {
+          localToolPermission: 'never',
+          localToolPermissionByMachineId: {},
+        },
+        ['toString', '__proto__', 'constructor'],
+      ),
+    ).toBe('never');
   });
 });

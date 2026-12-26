@@ -17,6 +17,7 @@ describe('Local tool permission SettingsPanelsB single-source & no duplicate RPC
         gatewayUrl: 'http://127.0.0.1:8787',
         deviceId: 'dev-1',
         label: 'Admin',
+        pairedAt: Date.now(),
         user: { id: 'u-1', username: 'admin', displayName: 'Admin', role: 'admin' },
       },
       hostSettings: {

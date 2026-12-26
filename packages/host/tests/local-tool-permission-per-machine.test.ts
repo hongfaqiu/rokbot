@@ -124,4 +124,116 @@ describe('Per-machine localToolPermission storage and resolution', () => {
     expect(byId.get('desk-never')).toBe('never');
     expect(byId.get('desk-default')).toBe('ask');
   });
+
+  it('blocks prototype-chain keys, rejects invalid map values without wiping existing entries, and enforces local-virtual target resolution', async () => {
+    const { server, admin, token } = await setupServer();
+
+    const reg = await fetch(`${server.url}/local/computers/register`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ id: 'desk-strict', label: 'Strict Win', platform: 'win32', cuaEnabled: true }),
+    });
+    expect(reg.status).toBe(201);
+
+    server.db.setHostSettings(admin.id, 'admin', { localToolPermission: 'never' });
+    server.db.setHostSettings(admin.id, 'admin', {
+      localToolPermission: 'always',
+      localToolPermissionMachineId: 'desk-strict',
+    });
+
+    // Prototype key lookup must not downgrade global 'never' to 'ask'
+    const protoCheck = server.kernel.tools.checkAutoReview(
+      'main',
+      admin.id,
+      'plg_cua_driver_local_exec',
+      { computerId: 'toString', command: 'echo x' },
+    );
+    expect(protoCheck.blocked).toBe(true);
+
+    // Forbidden machineId keys and invalid map values throw 400 without wiping existing entries
+    expect(() =>
+      server.db.setHostSettings(admin.id, 'admin', {
+        localToolPermission: 'always',
+        localToolPermissionMachineId: '__proto__',
+      }),
+    ).toThrow();
+    expect(() =>
+      server.db.setHostSettings(admin.id, 'admin', {
+        localToolPermissionByMachineId: { 'desk-strict': 'bogus' },
+      }),
+    ).toThrow();
+    expect(server.db.getHostSettings(admin.id).localToolPermissionByMachineId).toEqual({
+      'desk-strict': 'always',
+    });
+
+    // local-virtual must resolve against the single target computer instead of bypassing its override
+    server.db.setHostSettings(admin.id, 'admin', { localToolPermission: 'always' });
+    server.db.setHostSettings(admin.id, 'admin', {
+      localToolPermission: 'never',
+      localToolPermissionMachineId: 'desk-strict',
+    });
+    const localVirtualCheck = server.kernel.tools.checkAutoReview(
+      'main',
+      admin.id,
+      'plg_cua_driver_local_exec',
+      { computerId: 'local-virtual', command: 'echo bypass' },
+    );
+    expect(localVirtualCheck.blocked).toBe(true);
+  });
+
+  it('scopes member per-machine updates and getHostSettings visibility strictly to owned computers', async () => {
+    const { server, admin, token: adminToken } = await setupServer();
+    const member = server.auth.createUser({
+      username: 'alice',
+      displayName: 'Alice',
+      password: 'password123',
+      role: 'member',
+    });
+    const { token: memberToken } = server.auth.pair(
+      {
+        deviceName: 'Alice Desktop',
+        platform: 'desktop',
+        clientDeviceId: 'desk-alice',
+        username: 'alice',
+        password: 'password123',
+      },
+      server.url,
+    );
+
+    await fetch(`${server.url}/local/computers/register`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${adminToken}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ id: 'desk-admin', label: 'Admin PC', platform: 'win32', cuaEnabled: true }),
+    });
+    await fetch(`${server.url}/local/computers/register`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${memberToken}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ id: 'desk-alice', label: 'Alice PC', platform: 'win32', cuaEnabled: true }),
+    });
+
+    server.db.setHostSettings(admin.id, 'admin', {
+      localToolPermission: 'always',
+      localToolPermissionMachineId: 'desk-admin',
+    });
+
+    // Member can update their own computer
+    const memberUpdate = server.db.setHostSettings(member.id, 'member', {
+      localToolPermission: 'never',
+      localToolPermissionMachineId: 'desk-alice',
+    });
+    expect(memberUpdate.fields).toEqual(['localToolPermissionByMachineId']);
+    expect(memberUpdate.userScopedOnly).toBe(true);
+
+    // Member cannot update admin's computer
+    expect(() =>
+      server.db.setHostSettings(member.id, 'member', {
+        localToolPermission: 'always',
+        localToolPermissionMachineId: 'desk-admin',
+      }),
+    ).toThrow();
+
+    // Member's getHostSettings only exposes owned machineIds
+    const memberSettings = server.db.getHostSettings(member.id);
+    expect(memberSettings.localToolPermissionByMachineId).toEqual({ 'desk-alice': 'never' });
+  });
 });
