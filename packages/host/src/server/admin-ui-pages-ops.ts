@@ -1970,9 +1970,13 @@ export const ADMIN_UI_PAGES_OPS_JS = `
       '<div class="card" style="padding:16px">' +
       '<div class="row" style="justify-content:space-between;align-items:center;gap:8px;margin-bottom:6px">' +
       '<div class="row" style="gap:8px;align-items:center"><strong style="font-size:14.5px">' + t('Box 云电脑镜像', 'Box Runtime Image') + '</strong>' +
-      (boxOv.updateAvailable ? '<span class="badge badge-info">' + t('可更新', 'Update') + '</span>' : '<span class="badge badge-success">' + t('已同步', 'Synced') + '</span>') +
+      (boxOv.updateAvailable
+        ? '<span class="badge badge-info">' + t('可更新', 'Update') + '</span>'
+        : (boxOv.digestCheckUnavailable
+          ? '<span class="badge">' + t('未校验 Digest', 'Unverified') + '</span>'
+          : '<span class="badge badge-success">' + t('已同步', 'Synced') + '</span>')) +
       '</div>' +
-      '<span class="mono" style="font-size:12px;color:var(--text-secondary)">' + esc(boxOv.containerName || '-') + '</span>' +
+      '<span class="mono" style="font-size:12px;color:var(--text-secondary)">' + esc(boxOv.containerName || (boxOv.currentImageVersion ? ('v' + String(boxOv.currentImageVersion).replace(/^v/i, '')) : '-')) + '</span>' +
       '</div>' +
       '<div class="mono" style="font-size:11.5px;color:var(--text-secondary);margin-bottom:10px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">' +
       esc(boxOv.currentImage || boxOv.configuredImage || t('点击检查上游镜像变更', 'Click to check upstream image')) +
