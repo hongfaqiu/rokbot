@@ -55,7 +55,18 @@ import type { FetchLike, ToolSpec } from './providers/types.js';
 import { isValidCron, type AutomationScheduler } from './scheduler.js';
 
 export const ALWAYS_ALLOW_TTL_MS = 24 * 60 * 60 * 1000;
-export const APPROVAL_CARD_TTL_MS = 30 * 60 * 1000;
+/** How long an approval card waits for an answer before it expires. */
+const DEFAULT_APPROVAL_CARD_TTL_MS = 30 * 60 * 1000;
+/**
+ * Lifetime of an approval card. `ROKBOT_APPROVAL_CARD_TTL_MS` overrides it with a positive
+ * number of milliseconds (useful to exercise expiry quickly on a test deployment).
+ */
+export const APPROVAL_CARD_TTL_MS = positiveIntEnv(process.env.ROKBOT_APPROVAL_CARD_TTL_MS) ?? DEFAULT_APPROVAL_CARD_TTL_MS;
+
+function positiveIntEnv(raw: string | undefined): number | null {
+  const value = Number(raw);
+  return Number.isSafeInteger(value) && value > 0 ? value : null;
+}
 
 const BOX_UNCONFIGURED_MSG = 'Cloud computer (boxd) is not configured — set ROKBOT_BOX_EXEC_URL';
 const BOX_DISABLED_MSG =

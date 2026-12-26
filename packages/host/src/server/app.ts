@@ -703,6 +703,8 @@ export class HostServer {
       });
     }
     this.restoreCompactionArchivedEntries();
+    // Settles approval cards that expired while the Host was down and keeps watching the rest.
+    this.kernel.approvalExpiry.start();
     const maxBindAttempts = process.env.ROKBOT_HANDOFF_WAIT_PID ? 60 : 1;
     let lastBindErr: unknown = null;
     for (let attempt = 0; attempt < maxBindAttempts; attempt++) {
