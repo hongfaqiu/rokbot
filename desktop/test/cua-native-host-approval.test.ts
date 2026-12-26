@@ -25,7 +25,7 @@ function createMockAdapter(): { adapter: CuaPlatformAdapter; clicks: number } {
     listWindows: async () => [],
     focusWindow: async () => true,
     launchApp: async () => ({ launched: true }),
-    getUiTree: async () => ({ nodes: [] }),
+    getUiTree: async () => ({ appName: '', windowTitle: '', nodes: [] }),
     mouseMove: async () => undefined,
     mouseClick: async () => {
       state.clicks += 1;
@@ -33,9 +33,9 @@ function createMockAdapter(): { adapter: CuaPlatformAdapter; clicks: number } {
     mouseDrag: async () => undefined,
     mouseScroll: async () => undefined,
     typeText: async () => undefined,
-    pressHotkey: async () => undefined,
-    readClipboard: async () => '',
-    writeClipboard: async () => undefined,
+    hotkey: async () => undefined,
+    clipboardRead: async () => '',
+    clipboardWrite: async () => undefined,
   };
   return {
     adapter,
@@ -69,44 +69,71 @@ describe('Native CuaDriver single-use Host approval token enforcement', () => {
       code: 'LOCAL_TOOL_APPROVAL_REQUIRED',
     });
 
-    // 2. With a valid Host approval token in ask mode -> allowed once
-    const res = await driver.executeCommand('cua_click', {
-      x: 10,
-      y: 20,
-      approvalId: 'rokbot-host-approval:single-use-1',
-    });
-    expect(res.ok).toBe(true);
-    expect(mock.clicks).toBe(1);
-
-    // 3. Replaying the same token -> denied
+    // 2. Direct IPC call (without allowHostApprovalToken) MUST NOT honor host approval tokens
     await expect(
       driver.executeCommand('cua_click', {
         x: 10,
         y: 20,
-        approvalId: 'rokbot-host-approval:single-use-1',
-      }),
-    ).rejects.toBeInstanceOf(LocalToolDeniedError);
-    expect(mock.clicks).toBe(1);
-
-    // 4. Empty suffix token -> still rejected
-    await expect(
-      driver.executeCommand('cua_click', {
-        x: 10,
-        y: 20,
-        approvalId: 'rokbot-host-approval:',
+        approvalId: 'rokbot-host-approval:direct-ipc-spoof',
       }),
     ).rejects.toMatchObject({
       code: 'LOCAL_TOOL_APPROVAL_REQUIRED',
     });
 
-    // 5. In never mode -> even a fresh Host approval token is denied
-    await permissionStore.setPermission('never');
-    await expect(
-      driver.executeCommand('cua_click', {
+    // 3. Relayed call with a valid Host approval token in ask mode -> allowed once
+    const res = await driver.executeCommand(
+      'cua_click',
+      {
         x: 10,
         y: 20,
-        approvalId: 'rokbot-host-approval:fresh-in-never',
-      }),
+        approvalId: 'rokbot-host-approval:single-use-1',
+      },
+      { allowHostApprovalToken: true },
+    );
+    expect(res.ok).toBe(true);
+    expect(mock.clicks).toBe(1);
+
+    // 4. Replaying the same token -> denied
+    await expect(
+      driver.executeCommand(
+        'cua_click',
+        {
+          x: 10,
+          y: 20,
+          approvalId: 'rokbot-host-approval:single-use-1',
+        },
+        { allowHostApprovalToken: true },
+      ),
+    ).rejects.toBeInstanceOf(LocalToolDeniedError);
+    expect(mock.clicks).toBe(1);
+
+    // 5. Empty or whitespace-only suffix token -> still rejected
+    await expect(
+      driver.executeCommand(
+        'cua_click',
+        {
+          x: 10,
+          y: 20,
+          approvalId: 'rokbot-host-approval:   ',
+        },
+        { allowHostApprovalToken: true },
+      ),
+    ).rejects.toMatchObject({
+      code: 'LOCAL_TOOL_APPROVAL_REQUIRED',
+    });
+
+    // 6. In never mode -> even a fresh Host approval token is denied
+    await permissionStore.setPermission('never');
+    await expect(
+      driver.executeCommand(
+        'cua_click',
+        {
+          x: 10,
+          y: 20,
+          approvalId: 'rokbot-host-approval:fresh-in-never',
+        },
+        { allowHostApprovalToken: true },
+      ),
     ).rejects.toMatchObject({
       code: 'LOCAL_TOOL_DENIED',
     });

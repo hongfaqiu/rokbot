@@ -179,4 +179,32 @@ describe('Host CUA approval token forwarding', () => {
     });
     await resolvePromise;
   });
+
+  it('strips forged approvalId sent through direct HTTP /local/computers/:id/cua endpoint', async () => {
+    const { server, token } = await setupServer();
+
+    const httpPromise = fetch(`${server.url}/local/computers/desk-exec/cua`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        action: 'local_exec',
+        command: 'echo spoof',
+        approvalId: 'rokbot-host-approval:forged-http',
+        timeoutMs: 5000,
+      }),
+    });
+
+    const cmd = await waitForPendingCommand(server.url, token, 'desk-exec');
+    expect(cmd.args.approvalId).toBeUndefined();
+
+    await fetch(`${server.url}/local/computers/desk-exec/cua/result`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        requestId: cmd.requestId,
+        result: { ok: false, action: 'cua_local_exec', error: 'denied' },
+      }),
+    });
+    await httpPromise;
+  });
 });
