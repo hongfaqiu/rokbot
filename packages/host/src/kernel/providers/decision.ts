@@ -103,7 +103,7 @@ export function matchDecisionLabel(rawText: string, candidates?: readonly string
  */
 export function resolveGoogleDecisionUrl(baseUrl: string, model: string, endpointUrl?: string): string {
   const override = endpointUrl?.trim();
-  if (override) {
+  if (override && !/\/(?:rerank|moderations)(?:$|\?)/i.test(override)) {
     if (override.toLowerCase().includes(':createdecision')) {
       return override;
     }
@@ -125,7 +125,7 @@ export function resolveGoogleDecisionUrl(baseUrl: string, model: string, endpoin
  */
 export function resolveRerankUrl(baseUrl: string, endpointUrl?: string): string {
   const override = endpointUrl?.trim();
-  if (override) return override;
+  if (override && !/\/moderations(?:$|\?)|:createdecision/i.test(override)) return override;
   const normBase = baseUrl
     .trim()
     .replace(/\/+$/, '')
@@ -145,29 +145,38 @@ export function detectDecisionProviderKind(
   modelId: string,
   hints?: { supportedGenerationMethods?: string[] },
 ): DecisionProviderKind {
+  // 1) Explicit model-ID / capability matches win over provider-level URL hints.
   if (/(?:^|\/)(?:omni-moderation|text-moderation)/i.test(modelId)) {
     return 'openai-moderation';
   }
+  const hasCreateDecision = (hints?.supportedGenerationMethods ?? []).some(
+    (m) => m.trim().toLowerCase() === 'createdecision',
+  );
+  if (/(?:^|\/)gemini-decision/i.test(modelId) || hasCreateDecision) {
+    return 'google-decision';
+  }
+  if (/(?:^|\/|-)rerank/i.test(modelId)) {
+    return 'rerank';
+  }
+
+  // 2) Provider-level extraEndpoints.decision / baseUrl heuristics for generic model IDs.
   const customDecisionEp = (cfg.extraEndpoints?.decision ?? '').toLowerCase();
   if (
-    /(?:^|\/|-)rerank/i.test(modelId) ||
     customDecisionEp.includes('/rerank') ||
     (classifyModelModality(modelId) === 'decision' &&
       /api\.cohere\.com|api\.jina\.ai/i.test(cfg.baseUrl ?? ''))
   ) {
     return 'rerank';
   }
-  const hasCreateDecision = (hints?.supportedGenerationMethods ?? []).some(
-    (m) => m.trim().toLowerCase() === 'createdecision',
-  );
   if (
-    /(?:^|\/)gemini-decision/i.test(modelId) ||
     customDecisionEp.includes(':createdecision') ||
-    hasCreateDecision ||
     ((cfg.baseUrl ?? '').toLowerCase().includes('generativelanguage.googleapis.com') &&
       classifyModelModality(modelId) === 'decision')
   ) {
     return 'google-decision';
+  }
+  if (customDecisionEp.includes('/moderations')) {
+    return 'openai-moderation';
   }
   return 'chat-classifier';
 }
@@ -371,7 +380,11 @@ export function createOpenAiModerationProvider(
     .replace(/\/+$/, '')
     .replace(/\/chat\/completions$/i, '')
     .replace(/\/responses$/i, '');
-  const url = cfg.endpointUrl?.trim() || joinUrl(normBase, '/moderations');
+  const modOverride = cfg.endpointUrl?.trim();
+  const url =
+    modOverride && !/\/rerank(?:$|\?)|:createdecision/i.test(modOverride)
+      ? modOverride
+      : joinUrl(normBase, '/moderations');
 
   return {
     id: cfg.id,

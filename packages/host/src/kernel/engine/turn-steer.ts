@@ -8,6 +8,8 @@
  * so the new instruction is picked up immediately instead of waiting for turn end.
  */
 
+import type { DecisionProvider } from '../providers/decision.js';
+
 export interface SteerMessage {
   text: string;
   entryId?: string;
@@ -90,8 +92,6 @@ export class TurnSteerController {
     return Boolean(slot && slot.queue.length > 0);
   }
 }
-
-import type { DecisionProvider } from '../providers/decision.js';
 
 export type MidTurnSteerDecision = 'INTERRUPT_STEER' | 'QUEUE_NEXT_TURN';
 

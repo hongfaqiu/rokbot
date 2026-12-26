@@ -130,6 +130,34 @@ describe('Phase 2A: rerank classification, URL overrides & adapter', () => {
         'custom-decision',
       ),
     ).toBe('google-decision');
+    expect(
+      detectDecisionProviderKind(
+        {
+          baseUrl: 'https://relay.example.com/v1',
+          extraEndpoints: { decision: 'https://relay.example.com/v2/rerank' },
+        },
+        'gemini-decision-1',
+      ),
+    ).toBe('google-decision');
+    expect(
+      detectDecisionProviderKind(
+        {
+          baseUrl: 'https://relay.example.com/v1',
+          extraEndpoints: { decision: 'https://relay.example.com/v2/rerank' },
+        },
+        'omni-moderation-latest',
+      ),
+    ).toBe('openai-moderation');
+    expect(
+      resolveGoogleDecisionUrl(
+        'https://generativelanguage.googleapis.com/v1beta/openai',
+        'gemini-decision-1',
+        'https://relay.example.com/v2/rerank',
+      ),
+    ).toBe('https://generativelanguage.googleapis.com/v1beta/models/gemini-decision-1:createDecision');
+    expect(
+      resolveRerankUrl('https://api.cohere.com/v2', 'https://relay.example.com/v1/moderations'),
+    ).toBe('https://api.cohere.com/v2/rerank');
   });
 
   it('executes /rerank requests, picks top candidate, enforces minScore, and handles edge cases', async () => {

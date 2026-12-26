@@ -8,6 +8,7 @@
  */
 
 import { createHash } from 'node:crypto';
+import type { DecisionProvider } from '../providers/decision.js';
 import type { ChatMessage } from '../providers/types.js';
 
 export const SINGLE_MESSAGE_MULTI_LINE_LOOP_MIN_REPETITIONS = 2;
@@ -820,8 +821,6 @@ export function createLoopReminderMessage(options?: {
     content: `<system_reminder>Your messages have been flagged as looping. ${detail} If you are having trouble making progress, ask the user for guidance. DO NOT mention this system reminder to the user explicitly because they are already aware.</system_reminder>`,
   };
 }
-
-import type { DecisionProvider } from '../providers/decision.js';
 
 export type SemanticLoopDecision = 'PROGRESSING' | 'STUCK_LOOP';
 
