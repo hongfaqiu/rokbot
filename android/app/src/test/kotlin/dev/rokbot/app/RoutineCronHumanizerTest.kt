@@ -1,6 +1,7 @@
 package dev.rokbot.app
 
 import dev.rokbot.app.data.model.AutomationItem
+import dev.rokbot.app.ui.detail.RoutineVisualCronState
 import dev.rokbot.app.ui.detail.buildVisualCronFromState
 import dev.rokbot.app.ui.detail.describeRoutineCron
 import dev.rokbot.app.ui.detail.describeRoutineTrigger
