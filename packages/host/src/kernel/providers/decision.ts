@@ -42,10 +42,12 @@ function escapeRegExp(s: string): string {
 }
 
 function cleanDecisionText(raw: string): string {
-  return raw
-    .trim()
-    .replace(/^`{1,3}(?:[a-z]+\s*)?/i, '')
-    .replace(/`{1,3}$/, '')
+  let s = raw.trim();
+  if (s.startsWith('```')) {
+    s = s.replace(/^```[a-z0-9_-]*\s*/i, '').replace(/```$/i, '').trim();
+  }
+  return s
+    .replace(/^`+|`+$/g, '')
     .replace(/^["'\u201C\u201D\u2018\u2019]+|["'\u201C\u201D\u2018\u2019.,;:!?]+$/g, '')
     .trim();
 }

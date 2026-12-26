@@ -321,11 +321,11 @@ describe('Phase 1B: adaptiveRouting in ModelRouter', () => {
     expect(scenarioSnap.orderedItems[0]?.profileId).toBe('prof-medium');
   });
 
-  it('omits adaptiveRouting when classifierModel is empty during saveConfig', () => {
+  it('omits adaptiveRouting when classifierModel is empty during updateConfig', () => {
     const db = new HostDatabase(makeTempDir('rokbot-save-ar-'));
     dbs.push(db);
     const router = new ModelRouter(db, { forceDemo: true });
-    router.saveConfig({
+    router.updateConfig({
       version: 1,
       providers: [{ id: 'p1', name: 'P1', apiFormat: 'openai', baseUrl: 'https://api.example.com/v1', apiKey: 'k' }],
       profiles: [{ id: 'prof-1', name: 'M1', providerId: 'p1', model: 'm1' }],
