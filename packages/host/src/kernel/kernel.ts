@@ -21,6 +21,10 @@ import {
   checkForAgentMessageLooping,
   ContextCacheTracker,
   createLoopReminderMessage,
+  createMaxStepsFallbackNotice,
+  createMaxStepsWrapUpPrompt,
+  createStepBudgetWarningReminder,
+  createSubagentMaxStepsFallbackText,
   createUnofferedToolCallsReminder,
   DeferredInteractionPauseError,
   drainPendingWrites,
@@ -68,6 +72,14 @@ import { formatCardAssistantPrompt, formatFormSubmissionPrompt, formatWidgetSele
 import { signWebhookHmac, type AutomationScheduler } from './scheduler.js';
 import { APPROVAL_CARD_TTL_MS, buildActionSignature, ToolRunner, type ToolExecutionResult } from './tools.js';
 import { BackgroundWorkWatchdog, describeInterruptedWork, PendingWorkLedger, recoverInterruptedRuns } from './turn-continuity.js';
+
+export function isAgentGoneForeignKeyError(err: unknown): boolean {
+  if (!err) return false;
+  const rec = typeof err === 'object' ? (err as { code?: unknown; message?: unknown }) : null;
+  const code = typeof rec?.code === 'string' ? rec.code : '';
+  const message = err instanceof Error ? err.message : String(rec?.message ?? err);
+  return code === 'SQLITE_CONSTRAINT_FOREIGNKEY' || message.includes('SQLITE_CONSTRAINT_FOREIGNKEY');
+}
 
 export const WEBHOOK_EVENT_NAMES = [
   'message.created',
@@ -1423,12 +1435,24 @@ export class AgentKernel {
       if ((this.agentEpochs.get(agentId) ?? 0) !== enqueuedEpoch) return;
       await fn();
     };
-    const next = prev.then(runIfCurrent, runIfCurrent).finally(() => {
-      if (this.queues.get(agentId) === next) {
-        this.queues.delete(agentId);
-      }
-    });
+    const next = prev
+      .then(runIfCurrent, runIfCurrent)
+      .finally(() => {
+        if (this.queues.get(agentId) === next) {
+          this.queues.delete(agentId);
+        }
+      })
+      .catch((err) => {
+        console.error(
+          `[rokbot-host] queued turn failed for agent ${agentId}:`,
+          err instanceof Error ? err.message : err,
+        );
+      });
     this.queues.set(agentId, next);
+  }
+
+  private isAgentAlive(agentId: string): boolean {
+    return this.db.db.open && Boolean(this.db.getAgentRecord(agentId));
   }
 
   /** Returns true if this specific agent currently has an active/queued turn. */
@@ -1545,19 +1569,30 @@ export class AgentKernel {
         } else {
           // Turn error is rendered from the turn-ended(status: 'error') entry across all clients;
           // avoid appending a duplicate err-* send-message bubble.
-          const errAct = this.db.createActivityItem({
-            userId: agent.ownerUserId,
-            agentId,
-            kind: 'run-error',
-            title: `${agent.name} encountered an error`,
-            body: errorMsg.slice(0, 500),
-            payload: { turnId, requestId },
-          });
-          this.bus.publish(
-            'activity-inbox',
-            { action: 'created', itemId: errAct.id, agentId },
-            { ownerUserId: agent.ownerUserId, agentId },
-          );
+          if (this.isAgentAlive(agentId)) {
+            try {
+              const errAct = this.db.createActivityItem({
+                userId: agent.ownerUserId,
+                agentId,
+                kind: 'run-error',
+                title: `${agent.name} encountered an error`,
+                body: errorMsg.slice(0, 500),
+                payload: { turnId, requestId },
+              });
+              this.bus.publish(
+                'activity-inbox',
+                { action: 'created', itemId: errAct.id, agentId },
+                { ownerUserId: agent.ownerUserId, agentId },
+              );
+            } catch (activityErr) {
+              if (!isAgentGoneForeignKeyError(activityErr) || this.isAgentAlive(agentId)) {
+                console.error(
+                  `[rokbot-host] failed to record activity item for ${agentId}:`,
+                  activityErr instanceof Error ? activityErr.message : activityErr,
+                );
+              }
+            }
+          }
         }
       }
     } finally {
@@ -1574,24 +1609,34 @@ export class AgentKernel {
       }
     }
 
+    if (!this.isAgentAlive(agentId)) return;
+
     const endMs = Date.now();
-    const endedEntry = this.db.appendTranscriptEntry(agentId, {
-      kind: 'turn-ended',
-      id: `te-${turnId}`,
-      turnId,
-      requestId,
-      status,
-      ...(errorMsg ? { error: errorMsg } : {}),
-      durationMs: endMs - turnStart,
-      usage: {
-        input: totalUsage.input,
-        output: totalUsage.output,
-        ...(totalUsage.cacheRead ? { cached: totalUsage.cacheRead } : {}),
-        ...(totalUsage.reasoning ? { reasoning: totalUsage.reasoning } : {}),
-        total: totalUsage.input + totalUsage.output,
-      },
-      timestampMs: endMs,
-    });
+    let endedEntry: TolerantTranscriptEntry;
+    try {
+      endedEntry = this.db.appendTranscriptEntry(agentId, {
+        kind: 'turn-ended',
+        id: `te-${turnId}`,
+        turnId,
+        requestId,
+        status,
+        ...(errorMsg ? { error: errorMsg } : {}),
+        durationMs: endMs - turnStart,
+        usage: {
+          input: totalUsage.input,
+          output: totalUsage.output,
+          ...(totalUsage.cacheRead ? { cached: totalUsage.cacheRead } : {}),
+          ...(totalUsage.reasoning ? { reasoning: totalUsage.reasoning } : {}),
+          total: totalUsage.input + totalUsage.output,
+        },
+        timestampMs: endMs,
+      });
+    } catch (endErr) {
+      if (isAgentGoneForeignKeyError(endErr) && !this.db.getAgentRecord(agentId)) {
+        return;
+      }
+      throw endErr;
+    }
     this.bus.publish(
       'transcript',
       { type: 'appended', agentId, entry: endedEntry },
@@ -2414,10 +2459,17 @@ export class AgentKernel {
     }
     let sentState: SentPrefixState | null = null;
     const steerHandle: TurnSteerHandle | null = !isGroup ? this.turnSteer.registerTurn(convId) : null;
+    let loopBrokeEarly = false;
+    let stepBudgetWarningInjected = false;
+    let lastStepExecutedToolCalls = false;
 
     try {
       for (turnState.stepIndex = 0; turnState.stepIndex < turnState.maxSteps; turnState.stepIndex++) {
-        if (signal.aborted) break;
+        lastStepExecutedToolCalls = false;
+        if (signal.aborted) {
+          loopBrokeEarly = true;
+          break;
+        }
         if (skipPerStepCounterReset) {
           skipPerStepCounterReset = false;
         } else {
@@ -2450,7 +2502,10 @@ export class AgentKernel {
       const reasoningLoopDetector = new SingleMessageLoopDetector({ channel: 'reasoning' });
       const stepAbort = new AbortController();
       const onParentAbort = () => stepAbort.abort(signal.reason);
-      if (signal.aborted) break;
+      if (signal.aborted) {
+        loopBrokeEarly = true;
+        break;
+      }
       signal.addEventListener('abort', onParentAbort, { once: true });
 
       const thinkingBlocks: ThinkingBlock[] = [];
@@ -3000,11 +3055,15 @@ export class AgentKernel {
           );
           continue;
         }
+        loopBrokeEarly = true;
         break;
       }
 
       if (toolCalls.length === 0) {
-        if (signal.aborted) break;
+        if (signal.aborted) {
+          loopBrokeEarly = true;
+          break;
+        }
         if (turnState.canRetryLengthTruncation(stepStopReason, false)) {
           if (textAccum.trim().length > 0) {
             messages.push({ role: 'assistant', content: textAccum });
@@ -3043,9 +3102,11 @@ export class AgentKernel {
           }
           continue;
         }
+        loopBrokeEarly = true;
         break;
       }
       if (signal.aborted) {
+        loopBrokeEarly = true;
         break;
       }
 
@@ -3690,6 +3751,7 @@ export class AgentKernel {
               .catch(() => {});
           }
         }
+        loopBrokeEarly = true;
         break;
       }
 
@@ -3760,6 +3822,7 @@ export class AgentKernel {
             { type: 'appended', agentId: convId, entry: stopEntry },
             { ownerUserId: conversation.ownerUserId, agentId: convId },
           );
+          loopBrokeEarly = true;
           break;
         }
       }
@@ -3784,6 +3847,21 @@ export class AgentKernel {
         });
       }
 
+      const remainingSteps = turnState.maxSteps - turnState.stepIndex - 1;
+      if (
+        !stepBudgetWarningInjected &&
+        turnState.maxSteps >= 6 &&
+        !turnOpts?.isOnboarding &&
+        remainingSteps > 0 &&
+        remainingSteps <= 1
+      ) {
+        stepBudgetWarningInjected = true;
+        messages.push({
+          role: 'user',
+          content: createStepBudgetWarningReminder(remainingSteps, turnState.maxSteps),
+        });
+      }
+
       // Best-effort speculative background summarization once context crosses 85% threshold.
       if (!this.isDemoLlmMode()) {
         const thresholdTokens =
@@ -3804,7 +3882,74 @@ export class AgentKernel {
           });
         }
       }
+      lastStepExecutedToolCalls = toolCalls.length > 0;
       void lastCandidateInfo;
+    }
+
+    const hitMaxSteps = !loopBrokeEarly && !signal.aborted && lastStepExecutedToolCalls;
+    if (
+      hitMaxSteps &&
+      !turnOpts?.isOnboarding &&
+      !signal.aborted &&
+      !this.pendingWorkLedger.shuttingDown &&
+      this.isAgentAlive(convId)
+    ) {
+      let wrapUpText = '';
+      try {
+        const wrapUp = await this.runMaxStepsWrapUp({
+          speaker,
+          conversation,
+          userId,
+          requestId,
+          messages,
+          signal,
+          streamingRepliesEnabled,
+          scenario,
+          routeSnapshot,
+          author,
+          regeneratedFromEntryId,
+          maxSteps: turnState.maxSteps,
+        });
+        agg.input += wrapUp.usage.input;
+        agg.output += wrapUp.usage.output;
+        agg.cacheRead = (agg.cacheRead ?? 0) + (wrapUp.usage.cacheRead ?? 0);
+        agg.cacheWrite = (agg.cacheWrite ?? 0) + (wrapUp.usage.cacheWrite ?? 0);
+        agg.reasoning = (agg.reasoning ?? 0) + (wrapUp.usage.reasoning ?? 0);
+        wrapUpText = wrapUp.text;
+      } catch (wrapErr) {
+        const aborted = wrapErr instanceof Error && wrapErr.name === 'AbortError';
+        if (!aborted && !signal.aborted) {
+          console.error(
+            `[rokbot-host] max-steps wrap-up failed for ${convId}:`,
+            wrapErr instanceof Error ? wrapErr.message : wrapErr,
+          );
+        }
+      }
+      if (!wrapUpText && !signal.aborted && this.isAgentAlive(convId)) {
+        try {
+          const fallbackEntry = this.db.appendTranscriptEntry(convId, {
+            kind: 'send-message',
+            id: `reply-${uuid().slice(0, 12)}`,
+            streaming: false,
+            requestId,
+            ...(author ? { author } : {}),
+            message: { type: 'text', content: createMaxStepsFallbackNotice(turnState.maxSteps) },
+            timestampMs: Date.now(),
+          });
+          this.bus.publish(
+            'transcript',
+            { type: 'appended', agentId: convId, entry: fallbackEntry },
+            { ownerUserId: conversation.ownerUserId, agentId: convId },
+          );
+        } catch (fallbackErr) {
+          if (!isAgentGoneForeignKeyError(fallbackErr) || this.isAgentAlive(convId)) {
+            console.error(
+              `[rokbot-host] failed to append max-steps fallback notice for ${convId}:`,
+              fallbackErr instanceof Error ? fallbackErr.message : fallbackErr,
+            );
+          }
+        }
+      }
     }
     } finally {
       const obs = this.lastObservedContext.get(convId);
@@ -3821,6 +3966,232 @@ export class AgentKernel {
     }
 
     return agg;
+  }
+
+  private async runMaxStepsWrapUp(params: {
+    speaker: AgentRecord;
+    conversation: AgentRecord;
+    userId: string;
+    requestId: string;
+    messages: ChatMessage[];
+    signal: AbortSignal;
+    streamingRepliesEnabled: boolean;
+    scenario: Parameters<ModelRouter['streamWithFallback']>[2];
+    routeSnapshot: ReturnType<ModelRouter['snapshotRoute']>;
+    author?: { id: string; name: string; kind: 'agent' };
+    regeneratedFromEntryId?: string;
+    maxSteps: number;
+  }): Promise<{ usage: Usage; text: string }> {
+    const { speaker, conversation, userId, requestId, messages, signal, streamingRepliesEnabled, author } = params;
+    const convId = conversation.id;
+    const usage: Usage = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, reasoning: 0 };
+    const activeCandidate = this.router.resolveCandidates(speaker.id, params.scenario, params.routeSnapshot)[0];
+    const windowLimit = activeCandidate?.contextWindowTokens ?? 128_000;
+    messages.push({ role: 'user', content: createMaxStepsWrapUpPrompt(params.maxSteps) });
+    const pruned = pruneToolMessagesForWindow(pruneHistoricalToolResults(messages), {
+      maxContextTokens: windowLimit,
+    });
+    const thinkSplitter = new LeadingThinkTagSplitter();
+    const startedMs = Date.now();
+    let textAccum = '';
+    let textEntryId: string | null = null;
+    let textSeq: number | null = null;
+    let textTs: number | null = null;
+    let markedComposing = false;
+    let finalized = false;
+
+    const markComposing = () => {
+      if (markedComposing) return;
+      markedComposing = true;
+      this.db.updateAgentFields(convId, { isComposingMessage: true });
+      const rec = this.db.getAgentRecord(convId);
+      if (rec) {
+        this.bus.publish(
+          'agent-upserted',
+          { agent: this.db.toAgentSummary(rec) },
+          { ownerUserId: conversation.ownerUserId, agentId: convId },
+        );
+      }
+    };
+
+    const appendDelta = (delta: string) => {
+      if (!delta) return;
+      textAccum += delta;
+      if (textAccum.trim().length === 0) return;
+      markComposing();
+      if (textTs === null) textTs = Date.now();
+      if (!streamingRepliesEnabled) return;
+      if (!textEntryId) {
+        textAccum = textAccum.replace(/^(?:[ \t]*\r?\n)+/, '');
+        textEntryId = `reply-${uuid().slice(0, 12)}`;
+        const created = this.db.appendTranscriptEntry(convId, {
+          kind: 'send-message',
+          id: textEntryId,
+          streaming: true,
+          requestId,
+          ...(params.regeneratedFromEntryId ? { regeneratedFromEntryId: params.regeneratedFromEntryId } : {}),
+          ...(author ? { author } : {}),
+          message: { type: 'text', content: textAccum },
+          timestampMs: textTs,
+        });
+        textSeq = created.seq ?? null;
+        this.bus.publish(
+          'transcript',
+          { type: 'appended', agentId: convId, entry: created },
+          { ownerUserId: conversation.ownerUserId, agentId: convId },
+        );
+      } else {
+        const updated = this.db.updateTranscriptEntry(convId, {
+          kind: 'send-message',
+          id: textEntryId,
+          seq: textSeq ?? undefined,
+          streaming: true,
+          requestId,
+          ...(params.regeneratedFromEntryId ? { regeneratedFromEntryId: params.regeneratedFromEntryId } : {}),
+          ...(author ? { author } : {}),
+          message: { type: 'text', content: textAccum },
+          timestampMs: textTs ?? Date.now(),
+        });
+        this.bus.publish(
+          'transcript',
+          { type: 'updated', agentId: convId, entry: updated },
+          { ownerUserId: conversation.ownerUserId, agentId: convId },
+        );
+      }
+    };
+
+    try {
+      for await (const { event, candidate } of this.router.streamWithFallback(
+        speaker.id,
+        {
+          messages: pruned.messages,
+          tools: [],
+          signal,
+          metadata: {
+            agentId: convId,
+            botId: speaker.id,
+            botName: speaker.name,
+            isGroup: conversation.isGroup,
+          },
+        },
+        params.scenario,
+        params.routeSnapshot,
+      )) {
+        if (event.type === 'done') {
+          for (const part of thinkSplitter.finish()) {
+            if (part.type === 'text') appendDelta(part.delta);
+          }
+          continue;
+        }
+        if (event.type === 'reasoning' || event.type === 'reasoning-signature' || event.type === 'tool-call') {
+          continue;
+        }
+        if (event.type === 'text') {
+          for (const part of thinkSplitter.push(event.delta)) {
+            if (part.type === 'text') appendDelta(part.delta);
+          }
+          continue;
+        }
+        if (event.type === 'usage') {
+          usage.input += event.usage.input;
+          usage.output += event.usage.output;
+          usage.cacheRead = (usage.cacheRead ?? 0) + (event.usage.cacheRead ?? 0);
+          usage.cacheWrite = (usage.cacheWrite ?? 0) + (event.usage.cacheWrite ?? 0);
+          usage.reasoning = (usage.reasoning ?? 0) + (event.usage.reasoning ?? 0);
+          this.db.recordUsage({
+            userId,
+            agentId: convId,
+            providerId: candidate.providerId,
+            profileId: candidate.profileId,
+            model: candidate.model,
+            input: event.usage.input,
+            output: event.usage.output,
+            cacheRead: event.usage.cacheRead,
+            cacheWrite: event.usage.cacheWrite,
+            reasoning: event.usage.reasoning,
+            latencyMs: Math.max(1, Date.now() - startedMs),
+            ttftMs: undefined,
+            generationMs: undefined,
+          });
+        }
+      }
+      for (const part of thinkSplitter.finish()) {
+        if (part.type === 'text') appendDelta(part.delta);
+      }
+
+      const content = textAccum.trim();
+      if (content.length > 0 && this.isAgentAlive(convId)) {
+        if (textEntryId) {
+          const doneMsg = this.db.updateTranscriptEntry(convId, {
+            kind: 'send-message',
+            id: textEntryId,
+            seq: textSeq ?? undefined,
+            streaming: false,
+            requestId,
+            ...(params.regeneratedFromEntryId ? { regeneratedFromEntryId: params.regeneratedFromEntryId } : {}),
+            ...(author ? { author } : {}),
+            message: { type: 'text', content },
+            timestampMs: textTs ?? Date.now(),
+          });
+          this.bus.publish(
+            'transcript',
+            { type: 'updated', agentId: convId, entry: doneMsg },
+            { ownerUserId: conversation.ownerUserId, agentId: convId },
+          );
+        } else {
+          const doneMsg = this.db.appendTranscriptEntry(convId, {
+            kind: 'send-message',
+            id: `reply-${uuid().slice(0, 12)}`,
+            streaming: false,
+            requestId,
+            ...(params.regeneratedFromEntryId ? { regeneratedFromEntryId: params.regeneratedFromEntryId } : {}),
+            ...(author ? { author } : {}),
+            message: { type: 'text', content },
+            timestampMs: textTs ?? Date.now(),
+          });
+          this.bus.publish(
+            'transcript',
+            { type: 'appended', agentId: convId, entry: doneMsg },
+            { ownerUserId: conversation.ownerUserId, agentId: convId },
+          );
+        }
+        finalized = true;
+      }
+      return { usage, text: content };
+    } finally {
+      if (!finalized && textEntryId && this.isAgentAlive(convId)) {
+        try {
+          const doneMsg = this.db.updateTranscriptEntry(convId, {
+            kind: 'send-message',
+            id: textEntryId,
+            seq: textSeq ?? undefined,
+            streaming: false,
+            requestId,
+            ...(author ? { author } : {}),
+            message: { type: 'text', content: textAccum.trim() },
+            timestampMs: textTs ?? Date.now(),
+          });
+          this.bus.publish(
+            'transcript',
+            { type: 'updated', agentId: convId, entry: doneMsg },
+            { ownerUserId: conversation.ownerUserId, agentId: convId },
+          );
+        } catch {
+          // Agent was deleted mid-wrap-up; nothing to finalize.
+        }
+      }
+      if (markedComposing && this.isAgentAlive(convId)) {
+        this.db.updateAgentFields(convId, { isComposingMessage: false });
+        const rec = this.db.getAgentRecord(convId);
+        if (rec) {
+          this.bus.publish(
+            'agent-upserted',
+            { agent: this.db.toAgentSummary(rec) },
+            { ownerUserId: conversation.ownerUserId, agentId: convId },
+          );
+        }
+      }
+    }
   }
 
   private readImageForVisionFeedback(imageAttachment: {
@@ -4614,8 +4985,11 @@ export class AgentKernel {
         const maxSteps = Math.max(1, Math.min(32, params.maxSteps ?? 16));
         const turnState = new TurnStateHandle({ maxSteps });
         let finalText = '';
+        let loopBrokeEarly = false;
+        let lastStepExecutedToolCalls = false;
 
         for (turnState.stepIndex = 0; turnState.stepIndex < turnState.maxSteps; turnState.stepIndex++) {
+          lastStepExecutedToolCalls = false;
           if (ctx.signal.aborted) {
             return { ok: false, result: '', aborted: true };
           }
@@ -4645,7 +5019,10 @@ export class AgentKernel {
           }
           ctx.recordStep();
           if (textAccum.trim()) finalText = textAccum.trim();
-          if (toolCalls.length === 0 || ctx.signal.aborted) break;
+          if (toolCalls.length === 0 || ctx.signal.aborted) {
+            loopBrokeEarly = true;
+            break;
+          }
 
           messages.push({ role: 'assistant', content: textAccum, toolCalls });
           for (const tc of toolCalls) {
@@ -4680,6 +5057,7 @@ export class AgentKernel {
             });
           }
 
+          lastStepExecutedToolCalls = toolCalls.length > 0;
           const loopCheck = checkForAgentMessageLooping({
             currentMessages: messages,
             isToolCall: true,
@@ -4695,6 +5073,7 @@ export class AgentKernel {
                 }),
               );
             } else {
+              loopBrokeEarly = true;
               break;
             }
           }
@@ -4702,6 +5081,39 @@ export class AgentKernel {
 
         if (ctx.signal.aborted) {
           return { ok: false, result: '', aborted: true };
+        }
+        if (!loopBrokeEarly && lastStepExecutedToolCalls) {
+          messages.push({ role: 'user', content: createMaxStepsWrapUpPrompt(maxSteps) });
+          let wrapUpText = '';
+          try {
+            for await (const { event } of this.router.streamWithFallback(
+              speaker.id,
+              {
+                messages,
+                tools: [],
+                signal: ctx.signal,
+                metadata: {
+                  agentId: conv.id,
+                  botId: speaker.id,
+                  botName: speaker.name,
+                  subagentType: params.subagentType,
+                },
+              },
+              'subagent',
+              routeSnapshot,
+            )) {
+              if (event.type === 'text') wrapUpText += event.delta;
+            }
+          } catch {
+            if (ctx.signal.aborted) {
+              return { ok: false, result: '', aborted: true };
+            }
+          }
+          if (ctx.signal.aborted) {
+            return { ok: false, result: '', aborted: true };
+          }
+          const trimmed = wrapUpText.trim();
+          finalText = trimmed || createSubagentMaxStepsFallbackText(maxSteps);
         }
         return { ok: true, result: finalText || 'Subagent task completed.' };
       },
