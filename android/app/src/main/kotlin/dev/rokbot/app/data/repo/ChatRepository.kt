@@ -4547,25 +4547,7 @@ class ChatRepository(
                         }
                     }
                     is HostEvent.ReasoningDelta -> {
-                        if (activeAgentId == ev.agentId) {
-                            synchronized(pendingEntriesLock) {
-                                val existing = pendingTranscriptMap[ev.entryId]
-                                val updated = if (existing != null) {
-                                    existing.copy(text = (existing.text ?: existing.content ?: "") + ev.delta, isStreaming = true)
-                                } else {
-                                    TranscriptEntry(
-                                        kind = "reasoning",
-                                        id = ev.entryId,
-                                        seq = (pendingTranscriptMap.values.maxOfOrNull { it.seq } ?: 0L) + 1L,
-                                        timestampMs = System.currentTimeMillis(),
-                                        text = ev.delta,
-                                        isStreaming = true
-                                    )
-                                }
-                                pendingTranscriptMap[ev.entryId] = updated
-                            }
-                            scheduleCoalesceFlush(ev.agentId)
-                        }
+                        // Reasoning deltas are kept hidden from chat UI.
                     }
                     is HostEvent.TranscriptSnapshot -> {
                         agentTranscriptCache[ev.agentId] = ev.entries.takeLast(80)

@@ -371,8 +371,114 @@ object TranscriptNormalizer {
         "memory-extraction",
         "introduction-pending",
         "runner-event",
-        "turn-started"
+        "turn-started",
+        "reasoning",
+        "thinking"
     )
+
+    private val THINK_TAG_LINE_FENCE_REGEX = Regex("^\\s{0,3}(`{3,}|~{3,}).*$")
+    private val THINK_BLOCK_TAGS = listOf("think", "thinking", "thought", "reasoning")
+    private val THINK_STRAY_CLOSE_REGEX = Regex("</(?:think|thinking|thought|reasoning)>", RegexOption.IGNORE_CASE)
+
+    /**
+     * Strips `<think>`, `<thinking>`, `<thought>`, and `<reasoning>` blocks (including unclosed
+     * streaming blocks) outside Markdown code fences and inline backtick spans.
+     */
+    fun stripThinkingTags(raw: String): String {
+        if (raw.isEmpty() || !raw.contains('<')) return raw
+        val sb = StringBuilder(raw.length)
+        var i = 0
+        val n = raw.length
+        var inFenceChar: Char? = null
+        var inFenceLen = 0
+        var inlineBackticks = 0
+        var atLineStart = true
+
+        while (i < n) {
+            if (atLineStart) {
+                var ws = i
+                while (ws < n && (raw[ws] == ' ' || raw[ws] == '\t') && ws - i < 3) ws++
+                if (ws < n && (raw[ws] == '`' || raw[ws] == '~')) {
+                    val fc = raw[ws]
+                    var fe = ws
+                    while (fe < n && raw[fe] == fc) fe++
+                    val flen = fe - ws
+                    if (flen >= 3) {
+                        val lineEnd = raw.indexOf('\n', fe).let { if (it < 0) n else it + 1 }
+                        if (inFenceChar == null) {
+                            inFenceChar = fc
+                            inFenceLen = flen
+                            inlineBackticks = 0
+                        } else if (inFenceChar == fc && flen >= inFenceLen && raw.substring(fe, lineEnd).isBlank()) {
+                            inFenceChar = null
+                            inFenceLen = 0
+                        }
+                        sb.append(raw, i, lineEnd)
+                        i = lineEnd
+                        atLineStart = true
+                        continue
+                    }
+                }
+            }
+
+            val ch = raw[i]
+            if (inFenceChar != null) {
+                sb.append(ch)
+                atLineStart = ch == '\n' || ch == '\r'
+                i++
+                continue
+            }
+
+            if (ch == '`') {
+                var end = i
+                while (end < n && raw[end] == '`') end++
+                val count = end - i
+                if (inlineBackticks == 0) inlineBackticks = count
+                else if (inlineBackticks == count) inlineBackticks = 0
+                sb.append(raw, i, end)
+                atLineStart = false
+                i = end
+                continue
+            }
+
+            if (inlineBackticks == 0 && ch == '<') {
+                var matched = false
+                for (tag in THINK_BLOCK_TAGS) {
+                    val openTag = "<$tag>"
+                    if (raw.regionMatches(i, openTag, 0, openTag.length, ignoreCase = true)) {
+                        val closeTag = "</$tag>"
+                        val closeIdx = raw.indexOf(closeTag, startIndex = i + openTag.length, ignoreCase = true)
+                        if (closeIdx >= 0) {
+                            var nextIdx = closeIdx + closeTag.length
+                            while (nextIdx < n && (raw[nextIdx] == ' ' || raw[nextIdx] == '\t' || raw[nextIdx] == '\r' || raw[nextIdx] == '\n')) {
+                                if (sb.isNotEmpty() && sb[sb.length - 1] != '\n') break
+                                nextIdx++
+                            }
+                            i = nextIdx
+                        } else {
+                            // Unclosed streaming think block: strip until end of text
+                            i = n
+                        }
+                        matched = true
+                        break
+                    }
+                    val closeTag = "</$tag>"
+                    if (raw.regionMatches(i, closeTag, 0, closeTag.length, ignoreCase = true)) {
+                        i += closeTag.length
+                        matched = true
+                        break
+                    }
+                }
+                if (matched) continue
+            }
+
+            sb.append(ch)
+            atLineStart = ch == '\n' || ch == '\r'
+            i++
+        }
+
+        return sb.toString().trimStart('\r', '\n').trimEnd()
+    }
 
     /** Drops empty / blank reaction buckets and de-duplicates reactor ids (stable emoji order). */
     fun normalizeReactions(raw: Map<String, List<String>>?): Map<String, List<String>> {
@@ -466,8 +572,9 @@ object TranscriptNormalizer {
      * while preserving inline formatting (`**bold**`, `*italic*`, `` `code` ``, `~~strike~~`).
      */
     fun normalizeInlineRichPreview(raw: String): String {
-        if (raw.isBlank()) return ""
-        var text = raw
+        val noThink = stripThinkingTags(raw)
+        if (noThink.isBlank()) return ""
+        var text = noThink
             .replace(PREVIEW_FENCED_BLOCK_REGEX) { match ->
                 match.value.replace(PREVIEW_FENCE_MARKER_REGEX, " ")
             }
@@ -529,8 +636,9 @@ object TranscriptNormalizer {
 
     /** Strips raw Markdown syntax for clean single-line previews in Home rows and Search snippets. */
     fun stripMarkdownForPreview(raw: String): String {
-        if (raw.isBlank()) return ""
-        return raw
+        val noThink = stripThinkingTags(raw)
+        if (noThink.isBlank()) return ""
+        return noThink
             .replace(PREVIEW_FENCE_LANG_REGEX, " ")
             .replace("```", " ")
             .replace(PREVIEW_IMAGE_REGEX, "$1")
@@ -907,7 +1015,15 @@ object TranscriptNormalizer {
                         ?: extractTextFromJsonElement(entry.message?.get("content"))
                         ?: extractTextFromJsonElement(entry.message?.get("text"))
                         ?: entry.text
-                    val resolvedContent = resolveEntryContent(plainContent, richElem)
+                    val rawResolved = resolveEntryContent(plainContent, richElem)
+                    val resolvedContent = if (isUser) rawResolved else stripThinkingTags(rawResolved)
+                    val parsedAttachments = entry.allAttachments()
+                    val isStreaming = entry.isStreaming == true
+                    if (!isUser && resolvedContent.isBlank() && parsedAttachments.isEmpty() &&
+                        entry.replyTo.isNullOrBlank() && parsedFromAgent == null && parsedToAgent == null && !isStreaming
+                    ) {
+                        continue
+                    }
                     out.add(
                         NormalizedChatItem.MessageBubble(
                             entryId = entry.id,
@@ -915,10 +1031,10 @@ object TranscriptNormalizer {
                             timestampMs = entry.effectiveTimestampMs,
                             isUser = isUser,
                             content = resolvedContent,
-                            isStreaming = entry.isStreaming == true,
+                            isStreaming = isStreaming,
                             author = entry.author,
                             senderName = entry.senderName,
-                            attachments = entry.allAttachments(),
+                            attachments = parsedAttachments,
                             replyTo = entry.replyTo,
                             localStatus = entry.localStatus,
                             localError = entry.localError,
@@ -947,7 +1063,15 @@ object TranscriptNormalizer {
                         ?: extractTextFromJsonElement(entry.message?.get("content"))
                         ?: extractTextFromJsonElement(entry.message?.get("text"))
                         ?: entry.text
-                    val resolvedContent = resolveEntryContent(plainContent, richElem)
+                    val rawResolved = resolveEntryContent(plainContent, richElem)
+                    val resolvedContent = if (isUser) rawResolved else stripThinkingTags(rawResolved)
+                    val parsedAttachments = entry.allAttachments()
+                    val isStreaming = entry.streaming == true || entry.isStreaming == true
+                    if (!isUser && resolvedContent.isBlank() && parsedAttachments.isEmpty() &&
+                        entry.replyTo.isNullOrBlank() && parsedFromAgent == null && parsedToAgent == null && !isStreaming
+                    ) {
+                        continue
+                    }
                     out.add(
                         NormalizedChatItem.MessageBubble(
                             entryId = entry.id,
@@ -955,10 +1079,10 @@ object TranscriptNormalizer {
                             timestampMs = entry.effectiveTimestampMs,
                             isUser = isUser,
                             content = resolvedContent,
-                            isStreaming = entry.streaming == true || entry.isStreaming == true,
+                            isStreaming = isStreaming,
                             author = entry.author,
                             senderName = entry.senderName,
-                            attachments = entry.allAttachments(),
+                            attachments = parsedAttachments,
                             replyTo = entry.replyTo,
                             localStatus = entry.localStatus,
                             localError = entry.localError,
@@ -1021,10 +1145,16 @@ object TranscriptNormalizer {
                                     continue
                                 }
                             } else {
-                                txt
+                                stripThinkingTags(txt)
                             }
                             val (parsedFromAgent, parsedFromName) = parseAgentRef(entry.fromAgent ?: msg?.get("fromAgent"))
                             val parsedToAgent = entry.toAgent ?: parseAgentRef(msg?.get("toAgent")).first
+                            val isStreaming = entry.streaming == true
+                            if (resolvedTxt.isBlank() && parsedAttachments.isEmpty() &&
+                                entry.replyTo.isNullOrBlank() && parsedFromAgent == null && parsedToAgent == null && !isStreaming
+                            ) {
+                                continue
+                            }
                             out.add(
                                 NormalizedChatItem.MessageBubble(
                                     entryId = entry.id,
@@ -1032,7 +1162,7 @@ object TranscriptNormalizer {
                                     timestampMs = entry.effectiveTimestampMs,
                                     isUser = false,
                                     content = resolvedTxt,
-                                    isStreaming = entry.streaming == true,
+                                    isStreaming = isStreaming,
                                     author = entry.author,
                                     senderName = entry.senderName,
                                     attachments = parsedAttachments,
@@ -1159,19 +1289,8 @@ object TranscriptNormalizer {
                     }
                 }
                 "reasoning", "thinking" -> {
-                    val body = entry.text ?: entry.content ?: ""
-                    if (body.isNotBlank() || entry.isStreaming == true) {
-                        out.add(
-                            NormalizedChatItem.ReasoningCard(
-                                entryId = entry.id,
-                                seq = entry.seq,
-                                timestampMs = entry.effectiveTimestampMs,
-                                text = body,
-                                isStreaming = entry.isStreaming == true,
-                                durationMs = entry.durationMs
-                            )
-                        )
-                    }
+                    // Internal reasoning / thinking entries are never surfaced in chat transcripts.
+                    continue
                 }
                 "approval" -> {
                     val apprType = entry.approvalType ?: "auto-review-approval"
@@ -1283,14 +1402,21 @@ object TranscriptNormalizer {
                             ?: extractTextFromJsonElement(entry.message?.get("text"))?.takeIf { it.isNotBlank() }
                         val fallbackAtts = entry.allAttachments()
                         val isMsgRole = entry.role in setOf("user", "assistant")
-                        if (isMsgRole || fallbackText != null || fallbackAtts.isNotEmpty()) {
+                        val isUserMsg = entry.role == "user" || entry.kind == "user" || entry.kind == "user-message"
+                        val cleanedFallback = if (isUserMsg) fallbackText.orEmpty() else stripThinkingTags(fallbackText.orEmpty())
+                        if (isMsgRole || cleanedFallback.isNotBlank() || fallbackAtts.isNotEmpty()) {
+                            if (!isUserMsg && cleanedFallback.isBlank() && fallbackAtts.isEmpty() &&
+                                entry.replyTo.isNullOrBlank() && entry.isStreaming != true && entry.streaming != true
+                            ) {
+                                continue
+                            }
                             out.add(
                                 NormalizedChatItem.MessageBubble(
                                     entryId = entry.id,
                                     seq = entry.seq,
                                     timestampMs = entry.effectiveTimestampMs,
-                                    isUser = entry.role == "user" || entry.kind == "user" || entry.kind == "user-message",
-                                    content = fallbackText.orEmpty(),
+                                    isUser = isUserMsg,
+                                    content = cleanedFallback,
                                     isStreaming = entry.isStreaming == true || entry.streaming == true,
                                     author = entry.author,
                                     senderName = entry.senderName,

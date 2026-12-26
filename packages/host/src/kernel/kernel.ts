@@ -34,6 +34,7 @@ import {
   executeToolBatch,
   FireAndForgetCheckpointWrites,
   LENGTH_CONTINUATION_PROMPT,
+  LENGTH_REASONING_TRUNCATION_PROMPT,
   messageDigest,
   optimizeMessageImages,
   parseParkedBatch,
@@ -65,7 +66,7 @@ import { isOasisAvailable } from './oasis-browser.js';
 import { ProactiveEngine } from './proactive.js';
 import { PromptAssembler, type PromptRole } from './prompt-assembler.js';
 import { isInputTokenLimitError, ProviderError } from './providers/index.js';
-import { LeadingThinkTagSplitter } from './providers/think-tag-filter.js';
+import { stripThinkTagBlocks, ThinkTagSplitter } from './providers/think-tag-filter.js';
 import type { ChatMessage, FetchLike, ReasoningOrigin, ThinkingBlock, ToolCall, Usage } from './providers/types.js';
 import type { ModelRouter } from './router.js';
 import { formatCardAssistantPrompt, formatFormSubmissionPrompt, formatWidgetSelectionPrompt } from './widget-selection.js';
@@ -376,8 +377,8 @@ export function isSilentSentinelText(text: string, opts?: { afterSend?: boolean 
   const trimmed = String(text ?? '').trim();
   if (!trimmed) return true;
   let normalized = trimmed
-    .replace(/^[\s([（【]+/, '')
-    .replace(/[\s)\]）】]+$/, '')
+    .replace(/^[\s([（【*`_]+/, '')
+    .replace(/[\s)\]）】*`_]+$/, '')
     .replace(/[.。!！]+$/, '')
     .trim()
     .toLowerCase();
@@ -2311,8 +2312,10 @@ export class AgentKernel {
           msgs.push(this.buildUserChatMessage(conversationAgentId, msgText, combinedRefs));
         } else if (m.role === 'assistant') {
           flushPending();
+          const cleanedContent = stripThinkTagBlocks(m.content);
+          if (!cleanedContent.trim()) continue;
           const authorName = m.author?.name?.trim();
-          const content = authorName && conversation.isGroup ? `[${authorName}]: ${m.content}` : m.content;
+          const content = authorName && conversation.isGroup ? `[${authorName}]: ${cleanedContent}` : cleanedContent;
           msgs.push({ role: m.role, content });
         }
         continue;
@@ -2373,9 +2376,10 @@ export class AgentKernel {
           : voiceTranscripts.length > 0
             ? `[Voice note]: ${voiceTranscripts.join(' ')}`
             : '';
-        if (resolvedTxt) {
+        const cleanedTxt = resolvedTxt ? stripThinkTagBlocks(resolvedTxt) : '';
+        if (cleanedTxt.trim()) {
           const authorName = sm.author?.name?.trim();
-          const formatted = authorName && conversation.isGroup ? `[${authorName}]: ${resolvedTxt}` : resolvedTxt;
+          const formatted = authorName && conversation.isGroup ? `[${authorName}]: ${cleanedTxt}` : cleanedTxt;
           msgs.push({ role: 'assistant', content: formatted });
         }
         continue;
@@ -2443,6 +2447,15 @@ export class AgentKernel {
       syncedAttachments,
       injectedUserPrompt: turnOpts?.hiddenPrompt,
     });
+    if (messages.length > 0 && messages[messages.length - 1]!.role === 'assistant') {
+      messages.push({
+        role: 'user',
+        content: '[System: Continue the conversation based on the latest completed action and respond to the user if needed.]',
+      });
+    }
+    const isHiddenTurn = Boolean(turnOpts?.hiddenPrompt);
+    const isSilenceAllowedTurn =
+      isHiddenTurn || isGroup || Boolean(turnOpts?.isOnboarding) || turnOpts?.role === 'automation';
     const author = isGroup ? { id: speaker.id, name: speaker.name, kind: 'agent' as const } : undefined;
     const agg: Usage = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, reasoning: 0 };
     // Snapshot the turn's effective route at turn start so mid-turn bot model switches apply on next_turn only.
@@ -2471,6 +2484,10 @@ export class AgentKernel {
     let loopBrokeEarly = false;
     let stepBudgetWarningInjected = false;
     let lastStepExecutedToolCalls = false;
+    let pendingLengthText = '';
+    let pendingLengthEntryId: string | null = null;
+    let pendingLengthSeq: number | null = null;
+    let pendingLengthTs: number | null = null;
 
     try {
       for (turnState.stepIndex = 0; turnState.stepIndex < turnState.maxSteps; turnState.stepIndex++) {
@@ -2497,10 +2514,14 @@ export class AgentKernel {
 
       const stepStartMs = Date.now();
       let stepFirstTokenMs: number | null = null;
-      let textAccum = '';
-      let textEntryId: string | null = null;
-      let textSeq: number | null = null;
-      let textTs: number | null = null;
+      let textAccum = pendingLengthText;
+      let textEntryId: string | null = pendingLengthEntryId;
+      let textSeq: number | null = pendingLengthSeq;
+      let textTs: number | null = pendingLengthTs;
+      pendingLengthText = '';
+      pendingLengthEntryId = null;
+      pendingLengthSeq = null;
+      pendingLengthTs = null;
       let markedComposing = false;
 
       let reasoningAccum = '';
@@ -2614,7 +2635,7 @@ export class AgentKernel {
           return false;
         });
       }
-      const thinkSplitter = new LeadingThinkTagSplitter();
+      const thinkSplitter = new ThinkTagSplitter();
       const handleStreamTextOrReasoning = (part: { type: 'reasoning' | 'text'; delta: string }) => {
         if (part.type === 'reasoning') {
           if (stepFirstTokenMs === null) stepFirstTokenMs = Date.now();
@@ -2995,12 +3016,34 @@ export class AgentKernel {
         });
       }
 
-      // Finalize open text entry (or emit buffered non-streaming reply as a single message)
+      const willRetryLength =
+        !stepLoopDetected &&
+        toolCalls.length === 0 &&
+        !signal.aborted &&
+        turnState.canRetryLengthTruncation(stepStopReason, false);
+
+      // Finalize open text entry (or hold truncated draft while retrying length continuation in the same turn)
       const suppressTrailingText =
         textAccum.trim().length === 0 ||
         (Boolean(turnOpts?.isOnboarding) && sentViaToolInTurn > 0) ||
         isSilentSentinelText(textAccum, { afterSend: sentViaToolInTurn > 0 });
-      if (suppressTrailingText) {
+      if (willRetryLength) {
+        if (!suppressTrailingText) {
+          pendingLengthText = textAccum;
+          pendingLengthEntryId = textEntryId;
+          pendingLengthSeq = textSeq;
+          pendingLengthTs = textTs;
+        } else if (textEntryId) {
+          this.db.deleteTranscriptEntries(convId, [textEntryId]);
+          this.bus.publish(
+            'transcript',
+            { type: 'removed', agentId: convId, entryIds: [textEntryId] },
+            { ownerUserId: conversation.ownerUserId, agentId: convId },
+          );
+          textAccum = '';
+          textEntryId = null;
+        }
+      } else if (suppressTrailingText) {
         if (textEntryId) {
           this.db.deleteTranscriptEntries(convId, [textEntryId]);
           this.bus.publish(
@@ -3073,16 +3116,19 @@ export class AgentKernel {
           loopBrokeEarly = true;
           break;
         }
-        if (turnState.canRetryLengthTruncation(stepStopReason, false)) {
+        if (willRetryLength) {
           if (textAccum.trim().length > 0) {
             messages.push({ role: 'assistant', content: textAccum });
+            messages.push({ role: 'user', content: LENGTH_CONTINUATION_PROMPT });
+          } else {
+            messages.push({ role: 'user', content: LENGTH_REASONING_TRUNCATION_PROMPT });
           }
-          messages.push({ role: 'user', content: LENGTH_CONTINUATION_PROMPT });
           turnState.recordLengthContinuation();
           skipPerStepCounterReset = true;
           continue;
         }
         if (
+          !isSilenceAllowedTurn &&
           sentViaToolInTurn === 0 &&
           turnState.canRetryEmptyResponse(textAccum, false, stepStopReason, signal.aborted)
         ) {
@@ -3092,6 +3138,7 @@ export class AgentKernel {
         }
         // Catch unbacked "I'll get back to you / 稍后告诉你" promises when no background work is running.
         if (
+          !isSilenceAllowedTurn &&
           !this.isDemoLlmMode() &&
           !unbackedPromiseNudged &&
           textAccum.trim().length > 0 &&
@@ -3968,8 +4015,20 @@ export class AgentKernel {
       if (steerHandle) {
         const leftover = this.turnSteer.unregisterTurn(convId, steerHandle);
         if (leftover.length > 0 && !signal.aborted && !this.pendingWorkLedger.shuttingDown && this.db.db.open) {
+          const unpersisted = leftover
+            .filter((s) => !s.entryId)
+            .map((s) => s.text)
+            .join('\n\n');
           const combined = leftover.map((s) => s.text).join('\n\n');
-          this.enqueueTurn(convId, () => this.executeTurn(convId, userId, combined));
+          this.enqueueTurn(convId, () =>
+            this.executeTurn(
+              convId,
+              userId,
+              combined,
+              undefined,
+              unpersisted ? { hiddenPrompt: unpersisted } : undefined,
+            ),
+          );
         }
       }
     }
@@ -4000,7 +4059,7 @@ export class AgentKernel {
     const pruned = pruneToolMessagesForWindow(pruneHistoricalToolResults(messages), {
       maxContextTokens: windowLimit,
     });
-    const thinkSplitter = new LeadingThinkTagSplitter();
+    const thinkSplitter = new ThinkTagSplitter();
     const startedMs = Date.now();
     let textAccum = '';
     let textEntryId: string | null = null;
@@ -4235,6 +4294,7 @@ export class AgentKernel {
     signal: AbortSignal;
   }): Promise<string> {
     let llmSummary = '';
+    const thinkSplitter = new ThinkTagSplitter();
     for await (const { event } of this.router.streamWithFallback(
       params.agentId,
       {
@@ -4247,7 +4307,14 @@ export class AgentKernel {
       },
       'compaction',
     )) {
-      if (event.type === 'text') llmSummary += event.delta;
+      if (event.type === 'text') {
+        for (const part of thinkSplitter.push(event.delta)) {
+          if (part.type === 'text') llmSummary += part.delta;
+        }
+      }
+    }
+    for (const part of thinkSplitter.finish()) {
+      if (part.type === 'text') llmSummary += part.delta;
     }
     return llmSummary;
   }
@@ -5013,6 +5080,7 @@ export class AgentKernel {
 
           let textAccum = '';
           const toolCalls: ToolCall[] = [];
+          const subThinkSplitter = new ThinkTagSplitter();
           for await (const { event } of this.router.streamWithFallback(
             speaker.id,
             {
@@ -5024,8 +5092,19 @@ export class AgentKernel {
             'subagent',
             routeSnapshot,
           )) {
-            if (event.type === 'text') textAccum += event.delta;
-            else if (event.type === 'tool-call') toolCalls.push(event.call);
+            if (event.type === 'text') {
+              for (const part of subThinkSplitter.push(event.delta)) {
+                if (part.type === 'text') textAccum += part.delta;
+              }
+            } else if (event.type === 'tool-call') {
+              for (const part of subThinkSplitter.finish()) {
+                if (part.type === 'text') textAccum += part.delta;
+              }
+              toolCalls.push(event.call);
+            }
+          }
+          for (const part of subThinkSplitter.finish()) {
+            if (part.type === 'text') textAccum += part.delta;
           }
           ctx.recordStep();
           if (textAccum.trim()) finalText = textAccum.trim();
@@ -5095,6 +5174,7 @@ export class AgentKernel {
         if (!loopBrokeEarly && lastStepExecutedToolCalls) {
           messages.push({ role: 'user', content: createMaxStepsWrapUpPrompt(maxSteps) });
           let wrapUpText = '';
+          const wrapThinkSplitter = new ThinkTagSplitter();
           try {
             for await (const { event } of this.router.streamWithFallback(
               speaker.id,
@@ -5112,7 +5192,14 @@ export class AgentKernel {
               'subagent',
               routeSnapshot,
             )) {
-              if (event.type === 'text') wrapUpText += event.delta;
+              if (event.type === 'text') {
+                for (const part of wrapThinkSplitter.push(event.delta)) {
+                  if (part.type === 'text') wrapUpText += part.delta;
+                }
+              }
+            }
+            for (const part of wrapThinkSplitter.finish()) {
+              if (part.type === 'text') wrapUpText += part.delta;
             }
           } catch {
             if (ctx.signal.aborted) {
@@ -5328,6 +5415,16 @@ export class AgentKernel {
       for (let step = 0; step < maxSteps; step++) {
         let stepText = '';
         const stepCalls: ToolCall[] = [];
+        const voiceThinkSplitter = new ThinkTagSplitter();
+        const emitVoiceText = (delta: string) => {
+          if (!delta) return;
+          stepText += delta;
+          try {
+            onTextDelta(delta);
+          } catch {
+            // ignore delta listener errors
+          }
+        };
         for await (const { event, candidate } of this.router.streamWithFallback(
           agentId,
           {
@@ -5346,15 +5443,13 @@ export class AgentKernel {
         )) {
           if (signal?.aborted) break;
           if (event.type === 'text') {
-            stepText += event.delta;
-            if (event.delta) {
-              try {
-                onTextDelta(event.delta);
-              } catch {
-                // ignore delta listener errors
-              }
+            for (const part of voiceThinkSplitter.push(event.delta)) {
+              if (part.type === 'text') emitVoiceText(part.delta);
             }
           } else if (event.type === 'tool-call') {
+            for (const part of voiceThinkSplitter.finish()) {
+              if (part.type === 'text') emitVoiceText(part.delta);
+            }
             stepCalls.push(event.call);
           } else if (event.type === 'usage') {
             const voiceCostUsd = computeUsageCostUsd(
@@ -5381,6 +5476,11 @@ export class AgentKernel {
               reasoning: event.usage.reasoning,
               ...(voiceCostUsd !== null ? { costUsd: voiceCostUsd } : {}),
             });
+          }
+        }
+        if (!signal?.aborted) {
+          for (const part of voiceThinkSplitter.finish()) {
+            if (part.type === 'text') emitVoiceText(part.delta);
           }
         }
         textAccum += stepText;

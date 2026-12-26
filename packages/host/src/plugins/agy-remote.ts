@@ -1662,6 +1662,7 @@ export class AgyRemoteEventBridge {
     { ts: number; projectId?: string; projectName?: string; title?: string; workspace?: string }
   >();
   private readonly warnLastAt = new Map<string, number>();
+  private readonly recentDispatchedEvents = new Map<string, number>();
   private backoffMs = 3_000;
 
   constructor(
@@ -1867,6 +1868,21 @@ export class AgyRemoteEventBridge {
     rawInfo: Record<string, unknown>,
     opts: { ownerUserId?: string; machineId?: string; broadcast?: boolean; trajInfo?: Record<string, unknown> } = {},
   ): Promise<void> {
+    const convKey = String(rawInfo.conversationId ?? rawInfo.id ?? '').trim();
+    if (convKey) {
+      const dedupeKey = `${target?.key ?? 'global'}:${eventName}:${convKey}`;
+      const now = Date.now();
+      const prevAt = this.recentDispatchedEvents.get(dedupeKey) ?? 0;
+      if (now - prevAt < 5_000) {
+        return;
+      }
+      this.recentDispatchedEvents.set(dedupeKey, now);
+      if (this.recentDispatchedEvents.size > 256) {
+        for (const [k, ts] of this.recentDispatchedEvents) {
+          if (now - ts >= 10_000) this.recentDispatchedEvents.delete(k);
+        }
+      }
+    }
     const enriched = await this.enrichEventPayload(target, rawInfo, opts.trajInfo);
     const machineId = opts.machineId ?? target?.machineId;
     if (opts.broadcast && eventName === 'task_done') {

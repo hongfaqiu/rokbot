@@ -572,7 +572,7 @@ export class PluginTriggerEngine {
     const body = enriched.body || defaultSummary;
     const prompt =
       renderTemplate(trigger.promptTemplate, vars)
-      || `插件事件提醒\n插件: ${evt.pluginId}\n事件: ${evt.event}\n详情: ${enriched.promptContext || defaultSummary}`;
+      || `插件事件提醒\n插件: ${evt.pluginId}\n事件: ${evt.event}\n详情: ${enriched.promptContext || defaultSummary}\n\n[静默原则：如果该事件不需要向用户汇报或无需回复，请保持完全静默（不要输出任何文字，也不要确认或重复你之前的回复）。]`;
 
     const results: Record<string, unknown> = {};
     let ok = true;
