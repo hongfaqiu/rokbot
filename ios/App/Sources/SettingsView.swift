@@ -5677,7 +5677,7 @@ private struct UpdatesSettingsView: View {
                                 Task { await triggerHostUpdate() }
                             }
                             .font(.caption.weight(.semibold))
-                            .disabled(isUpdatingHost || ov.host.latestVersion == nil)
+                            .disabled(isUpdatingHost || !ov.host.updateAvailable || ov.host.latestVersion == nil)
                         }
 
                         HStack {
@@ -5692,7 +5692,7 @@ private struct UpdatesSettingsView: View {
                                 Task { await triggerWebUpdate() }
                             }
                             .font(.caption.weight(.semibold))
-                            .disabled(isUpdatingWeb || ov.web.latestVersion == nil)
+                            .disabled(isUpdatingWeb || !ov.web.updateAvailable || ov.web.latestVersion == nil)
                         }
 
                         ForEach(ov.computers) { pc in
@@ -5713,7 +5713,12 @@ private struct UpdatesSettingsView: View {
                                     Task { await triggerComputerUpdate(pc.id, targetVersion: pc.latestVersion) }
                                 }
                                 .font(.caption.weight(.semibold))
-                                .disabled(updatingComputerId == pc.id)
+                                .disabled(
+                                    updatingComputerId == pc.id
+                                        || !pc.updateAvailable
+                                        || pc.latestVersion == nil
+                                        || ["downloading", "verifying", "installing"].contains(pc.updateState)
+                                )
                             }
                         }
                     }
