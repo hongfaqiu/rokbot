@@ -1,6 +1,7 @@
 import { execFile } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import fs from 'node:fs';
+import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -15,6 +16,7 @@ const START_CONTAINER_SCRIPT = path.resolve(__dirname, '..', 'start-container.mj
 
 const tmpDirs: string[] = [];
 const dbs: HostDatabase[] = [];
+const cleanupServers: Array<() => Promise<void>> = [];
 
 function makeTempDir(prefix: string): string {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), prefix));
@@ -127,7 +129,8 @@ function setupFakeAppAndActive(opts: {
   return { root, appDir, dataDir, activeDir, depName };
 }
 
-afterEach(() => {
+afterEach(async () => {
+  await Promise.allSettled(cleanupServers.splice(0).map((close) => close()));
   for (const db of dbs.splice(0)) {
     try {
       db.close();
@@ -204,28 +207,39 @@ describe('start-container.mjs ESM node_modules linking and fallback (#374)', () 
     ]);
     const sha256 = createHash('sha256').update(tarBuf).digest('hex');
 
+    const bundleSrv = http.createServer((req, res) => {
+      if (req.url === '/rokbot-host-v0.1.24.tar.gz') {
+        res.writeHead(200, { 'Content-Type': 'application/gzip', 'Content-Length': tarBuf.length });
+        res.end(tarBuf);
+        return;
+      }
+      res.writeHead(404);
+      res.end();
+    });
+    await new Promise<void>((resolve) => bundleSrv.listen(0, '127.0.0.1', resolve));
+    cleanupServers.push(() => new Promise<void>((resolve) => bundleSrv.close(() => resolve())));
+    const bundleAddr = bundleSrv.address() as { port: number };
+    const downloadUrl = `http://127.0.0.1:${bundleAddr.port}/rokbot-host-v0.1.24.tar.gz`;
+
     const mockFetch = async (input: string) => {
       if (input.endsWith('/host.json')) {
         return new Response(
           JSON.stringify({
             platform: 'host',
             version: '0.1.24',
-            downloadUrl: 'https://updates.example.com/rokbot-host-v0.1.24.tar.gz',
+            downloadUrl,
             sha256,
             size: tarBuf.length,
           }),
           { status: 200, headers: { 'Content-Type': 'application/json' } },
         );
       }
-      if (input.endsWith('/rokbot-host-v0.1.24.tar.gz')) {
-        return new Response(tarBuf, { status: 200, headers: { 'Content-Type': 'application/gzip' } });
-      }
       return new Response('not found', { status: 404 });
     };
 
     const db = new HostDatabase(dataDir);
     dbs.push(db);
-    const updates = new HostUpdatesService(db, new EventBus(), {
+    const updates = new HostUpdatesService(db, new EventBus(db), {
       dataDir,
       fetchImpl: mockFetch,
       allowPrivateUpstream: true,
