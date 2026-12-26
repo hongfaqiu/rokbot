@@ -27,7 +27,7 @@ import { ModelRouter } from '../kernel/router.js';
 import { AutomationScheduler, verifyWebhookBearer, verifyWebhookHmac } from '../kernel/scheduler.js';
 import { TeachRecordingService } from '../kernel/teach.js';
 import { DEFAULT_MAX_RESUME_ATTEMPTS, recoverInterruptedRuns } from '../kernel/turn-continuity.js';
-import { HostDatabase } from '../storage/db.js';
+import { HostDatabase, type CompactionArchiveRestoreReport } from '../storage/db.js';
 import { runCheckpointAndVacuum, runIntegrityCheck } from '../storage/maintenance.js';
 import {
   badRequest,
@@ -669,6 +669,30 @@ export class HostServer {
     };
   }
 
+  /** Makes chat history that older auto-compaction checkpoints hid visible again; see HostDatabase. */
+  private restoreCompactionArchivedEntries(): void {
+    let report: CompactionArchiveRestoreReport;
+    try {
+      report = this.db.restoreCompactionArchivedEntries();
+    } catch (err) {
+      console.warn(
+        `[rokbot-host] Could not restore entries hidden by old compaction checkpoints: ${(err as Error)?.message ?? err}`,
+      );
+      return;
+    }
+    if (report.restoredEntries > 0) {
+      console.log(
+        `[rokbot-host] Restored ${report.restoredEntries} entries hidden by old compaction checkpoints` +
+          (report.keptSupersededEntries > 0 ? ` (${report.keptSupersededEntries} superseded entries left hidden)` : ''),
+      );
+    }
+    if (report.ambiguousAgents.length > 0) {
+      console.warn(
+        `[rokbot-host] Left ${report.ambiguousAgents.length} conversation(s) untouched: hidden entries below a compaction boundary could not be attributed unambiguously (${report.ambiguousAgents.slice(0, 5).join(', ')}${report.ambiguousAgents.length > 5 ? ', …' : ''})`,
+      );
+    }
+  }
+
   async start(startScheduler = true): Promise<void> {
     const integrity = runIntegrityCheck(this.db.db);
     if (!integrity.ok) {
@@ -678,6 +702,7 @@ export class HostServer {
         detail: { messages: integrity.messages },
       });
     }
+    this.restoreCompactionArchivedEntries();
     const maxBindAttempts = process.env.ROKBOT_HANDOFF_WAIT_PID ? 60 : 1;
     let lastBindErr: unknown = null;
     for (let attempt = 0; attempt < maxBindAttempts; attempt++) {

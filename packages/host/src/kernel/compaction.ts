@@ -11,6 +11,11 @@ import type { ChatMessage } from './providers/types.js';
  * Monitors estimated context window utilization per agent and appends
  * a structured compaction checkpoint when usage crosses the summary threshold,
  * preserving the most recent turns verbatim.
+ *
+ * The entries before the checkpoint's `compactedThroughSeq` boundary stay in the
+ * transcript: chat history and search keep showing them. Only the boundary removes
+ * them from the model's context (see `getLatestActiveCompaction`). `branched` is
+ * reserved for entries that an edit, regeneration or rollback superseded.
  */
 
 export interface CompactionCheckResult {
@@ -53,6 +58,17 @@ export class AutoCompactionController {
     return Date.now() - last > 30_000;
   }
 
+  /**
+   * Live context of one agent, oldest first: the entries after the latest active compaction's
+   * boundary. Archived and superseded entries are excluded, so a new checkpoint only ever
+   * summarizes what the model currently sees besides the previous summary.
+   */
+  private liveContextEntries(agentId: string): TolerantTranscriptEntry[] {
+    const latest = this.db.getLatestActiveCompaction(agentId);
+    const boundary = latest ? (latest.compactedThroughSeq ?? latest.seq) : 0;
+    return this.db.getActiveTranscriptAfterSeq(agentId, boundary, 2000);
+  }
+
   compactIfNeeded(params: {
     agentId: string;
     ownerUserId: string;
@@ -63,9 +79,7 @@ export class AutoCompactionController {
     if (!this.shouldCompact(params.agentId, params.estimatedTokens, params.summaryThresholdTokens)) {
       return { compacted: false, entryCountBefore: 0, entryCountRetained: 0 };
     }
-    const tail = this.db.getTranscriptTail(params.agentId, undefined, 2000).entries.filter(
-      (e) => !(e as { branched?: boolean }).branched,
-    );
+    const tail = this.liveContextEntries(params.agentId);
     const keepRecent = Math.max(8, params.keepRecentEntries ?? 16);
     if (tail.length <= keepRecent) {
       return { compacted: false, entryCountBefore: tail.length, entryCountRetained: tail.length };
@@ -113,51 +127,17 @@ export class AutoCompactionController {
 
     const summaryId = `cmp-${uuid().slice(0, 10)}`;
     const now = Date.now();
-    const tx = this.db.db.transaction(() => {
-      const upd = this.db.db.prepare(
-        'UPDATE transcript_entries SET branched = 1, payload_json = ? WHERE agent_id = ? AND id = ?',
-      );
-      const sel = this.db.db.prepare('SELECT payload_json FROM transcript_entries WHERE agent_id = ? AND id = ?');
-      for (const old of toArchive) {
-        if (old.id) {
-          const row = sel.get(params.agentId, old.id) as { payload_json?: string } | undefined;
-          if (row?.payload_json) {
-            try {
-              const obj = JSON.parse(row.payload_json) as Record<string, unknown>;
-              obj.branched = true;
-              upd.run(JSON.stringify(obj), params.agentId, old.id);
-              continue;
-            } catch {
-              // fall through to flag-only update
-            }
-          }
-          this.db.db
-            .prepare('UPDATE transcript_entries SET branched = 1 WHERE agent_id = ? AND id = ?')
-            .run(params.agentId, old.id);
-        }
-      }
-      const entry = this.db.appendTranscriptEntry(params.agentId, {
-        id: summaryId,
-        kind: 'context-compaction',
-        summary: summaryText,
-        isSummary: true,
-        compactedCount: toArchive.length,
-        ...(compactedThroughSeq > 0 ? { compactedThroughSeq } : {}),
-        timestampMs: now,
-      } as unknown as TolerantTranscriptEntry);
-      return entry;
-    });
-
-    const entry = tx();
-    for (const old of toArchive) {
-      if (old.id) {
-        try {
-          this.db.search.removeTranscriptEntry(params.agentId, old.id);
-        } catch {
-          // non-fatal
-        }
-      }
-    }
+    // Only the checkpoint is written. The archived entries themselves are left untouched so
+    // they remain visible in chat history and searchable.
+    const entry = this.db.appendTranscriptEntry(params.agentId, {
+      id: summaryId,
+      kind: 'context-compaction',
+      summary: summaryText,
+      isSummary: true,
+      compactedCount: toArchive.length,
+      ...(compactedThroughSeq > 0 ? { compactedThroughSeq } : {}),
+      timestampMs: now,
+    } as unknown as TolerantTranscriptEntry);
     this.lastCompactAtMs.set(params.agentId, now);
     this.bus.publish(
       'transcript',
@@ -190,9 +170,7 @@ export class AutoCompactionController {
     if (!this.shouldCompact(params.agentId, params.estimatedTokens, params.summaryThresholdTokens)) {
       return { compacted: false, entryCountBefore: 0, entryCountRetained: 0 };
     }
-    const tail = this.db.getTranscriptTail(params.agentId, undefined, 2000).entries.filter(
-      (e) => !(e as { branched?: boolean }).branched,
-    );
+    const tail = this.liveContextEntries(params.agentId);
     const keepRecent = Math.max(8, params.keepRecentEntries ?? 16);
     if (tail.length <= keepRecent) {
       return { compacted: false, entryCountBefore: tail.length, entryCountRetained: tail.length };
@@ -239,50 +217,17 @@ export class AutoCompactionController {
 
     const summaryId = `cmp-${uuid().slice(0, 10)}`;
     const now = Date.now();
-    const tx = this.db.db.transaction(() => {
-      const upd = this.db.db.prepare(
-        'UPDATE transcript_entries SET branched = 1, payload_json = ? WHERE agent_id = ? AND id = ?',
-      );
-      const sel = this.db.db.prepare('SELECT payload_json FROM transcript_entries WHERE agent_id = ? AND id = ?');
-      for (const old of toArchive) {
-        if (old.id) {
-          const row = sel.get(params.agentId, old.id) as { payload_json?: string } | undefined;
-          if (row?.payload_json) {
-            try {
-              const obj = JSON.parse(row.payload_json) as Record<string, unknown>;
-              obj.branched = true;
-              upd.run(JSON.stringify(obj), params.agentId, old.id);
-              continue;
-            } catch {
-              // fall through to flag-only update
-            }
-          }
-          this.db.db
-            .prepare('UPDATE transcript_entries SET branched = 1 WHERE agent_id = ? AND id = ?')
-            .run(params.agentId, old.id);
-        }
-      }
-      return this.db.appendTranscriptEntry(params.agentId, {
-        id: summaryId,
-        kind: 'context-compaction',
-        summary: summaryText,
-        isSummary: true,
-        compactedCount: toArchive.length,
-        ...(compactedThroughSeq > 0 ? { compactedThroughSeq } : {}),
-        timestampMs: now,
-      } as unknown as TolerantTranscriptEntry);
-    });
-
-    const entry = tx();
-    for (const old of toArchive) {
-      if (old.id) {
-        try {
-          this.db.search.removeTranscriptEntry(params.agentId, old.id);
-        } catch {
-          // non-fatal
-        }
-      }
-    }
+    // Only the checkpoint is written. The archived entries themselves are left untouched so
+    // they remain visible in chat history and searchable.
+    const entry = this.db.appendTranscriptEntry(params.agentId, {
+      id: summaryId,
+      kind: 'context-compaction',
+      summary: summaryText,
+      isSummary: true,
+      compactedCount: toArchive.length,
+      ...(compactedThroughSeq > 0 ? { compactedThroughSeq } : {}),
+      timestampMs: now,
+    } as unknown as TolerantTranscriptEntry);
     this.lastCompactAtMs.set(params.agentId, now);
     this.bus.publish(
       'transcript',

@@ -671,6 +671,17 @@ function pickLeadOpenTask(tasks: readonly AgentTaskRow[]): AgentTaskRow | null {
   );
 }
 
+export interface CompactionArchiveRestoreReport {
+  /** Conversations with hidden entries below a compaction boundary that were examined. */
+  examinedAgents: number;
+  /** Entries hidden by an old auto-compaction checkpoint that are visible again. */
+  restoredEntries: number;
+  /** Hidden entries that an edit or a regeneration had superseded; left hidden. */
+  keptSupersededEntries: number;
+  /** Conversations left untouched because their hidden entries cannot be attributed unambiguously. */
+  ambiguousAgents: string[];
+}
+
 export class HostDatabase {
   readonly db: Database.Database;
   readonly dataDir: string;
@@ -2040,6 +2051,177 @@ export class HostDatabase {
       }
     }
     return ids;
+  }
+
+  /**
+   * Undo the effect of auto-compaction checkpoints written before archiving stopped flagging
+   * entries `branched`: those entries vanished from chat history and search although nothing had
+   * superseded them. Only entries below the latest active checkpoint's boundary that are provably
+   * archived are restored. A conversation whose hidden entries do not add up is left untouched
+   * and reported instead of guessed at. Idempotent.
+   */
+  restoreCompactionArchivedEntries(): CompactionArchiveRestoreReport {
+    const report: CompactionArchiveRestoreReport = {
+      examinedAgents: 0,
+      restoredEntries: 0,
+      keptSupersededEntries: 0,
+      ambiguousAgents: [],
+    };
+    const agentIds = (
+      this.db
+        .prepare("SELECT DISTINCT agent_id FROM transcript_entries WHERE kind = 'context-compaction'")
+        .all() as { agent_id: string }[]
+    ).map((r) => r.agent_id);
+    const archivedByCheckpoints = this.db.prepare(
+      `SELECT COALESCE(SUM(CAST(json_extract(payload_json, '$.compactedCount') AS INTEGER)), 0) AS archived
+       FROM transcript_entries
+       WHERE agent_id = ? AND kind = 'context-compaction'
+         AND json_type(payload_json, '$.compactedCount') = 'integer'
+         AND json_extract(payload_json, '$.compactedThroughSeq') <= ?`,
+    );
+    const hiddenUpTo = this.db.prepare(
+      'SELECT seq, id, payload_json FROM transcript_entries WHERE agent_id = ? AND branched = 1 AND seq <= ? ORDER BY seq ASC',
+    );
+    const unbranch = this.db.prepare(
+      'UPDATE transcript_entries SET branched = 0, payload_json = ? WHERE agent_id = ? AND id = ?',
+    );
+
+    for (const agentId of agentIds) {
+      // A checkpoint without `compactedThroughSeq` (manual compaction) never hid anything.
+      const boundary = this.getLatestActiveCompaction(agentId)?.compactedThroughSeq;
+      if (typeof boundary !== 'number') continue;
+      const hidden = hiddenUpTo.all(agentId, boundary) as { seq: number; id: string; payload_json: string }[];
+      if (hidden.length === 0) continue;
+      report.examinedAgents += 1;
+
+      const superseded = this.supersededTranscriptSeqRanges(agentId);
+      const provablySuperseded = hidden.filter((r) =>
+        superseded.some(([from, to]) => r.seq >= from && r.seq < to),
+      );
+      const archived = (archivedByCheckpoints.get(agentId, boundary) as { archived: number }).archived;
+      const unexplained = hidden.length - provablySuperseded.length - archived;
+      if (unexplained > 0) {
+        report.ambiguousAgents.push(agentId);
+        continue;
+      }
+
+      const restored: TolerantTranscriptEntry[] = [];
+      this.db.transaction(() => {
+        for (const row of hidden) {
+          if (provablySuperseded.includes(row)) continue;
+          const payload = JSON.parse(row.payload_json) as Record<string, unknown>;
+          delete payload.branched;
+          unbranch.run(JSON.stringify(payload), agentId, row.id);
+          restored.push({ ...payload, id: row.id, seq: row.seq } as TolerantTranscriptEntry);
+        }
+      })();
+      for (const entry of restored) {
+        try {
+          this.search.indexTranscriptEntry(agentId, entry);
+        } catch {
+          // non-fatal search index rebuild
+        }
+      }
+      report.restoredEntries += restored.length;
+      report.keptSupersededEntries += provablySuperseded.length;
+    }
+    return report;
+  }
+
+  /**
+   * Half-open `[from, to)` seq ranges that an edit with rerun or a regeneration cut out of a
+   * conversation, derived only from marks those operations leave on the transcript itself: a
+   * regeneration stamps its replacement with `regeneratedFromEntryId`; an edit stamps the edited
+   * entry with `editedAtMs`, and its rerun opens a turn at once. A rollback leaves no mark, so it
+   * is deliberately not inferred here.
+   */
+  private supersededTranscriptSeqRanges(agentId: string): Array<[number, number]> {
+    type Row = { seq: number; payload: Record<string, unknown> };
+    const rows = (
+      this.db
+        .prepare('SELECT seq, payload_json FROM transcript_entries WHERE agent_id = ? ORDER BY seq ASC')
+        .all(agentId) as { seq: number; payload_json: string }[]
+    ).flatMap((r): Row[] => {
+      try {
+        return [{ seq: r.seq, payload: JSON.parse(r.payload_json) as Record<string, unknown> }];
+      } catch {
+        return [];
+      }
+    });
+    const isUserEntry = (p: Record<string, unknown>) =>
+      (p.kind === 'message' && p.role === 'user') || p.kind === 'user-attachment';
+    // An edit or regeneration cuts after the whole batch of user entries that share its batch id
+    // or client nonce, exactly as `editMessage` and `regenerateMessage` do.
+    const batchEndSeq = (index: number): number => {
+      const first = rows[index]!.payload;
+      for (let j = index + 1; j < rows.length; j += 1) {
+        const next = rows[j]!.payload;
+        const sameBatch =
+          isUserEntry(next) &&
+          ((Boolean(first.batchId) && next.batchId === first.batchId) ||
+            (Boolean(first.clientNonce) && next.clientNonce === first.clientNonce));
+        if (!sameBatch) return rows[j - 1]!.seq;
+      }
+      return rows[rows.length - 1]!.seq;
+    };
+    const userEntryBefore = (seq: number): Row | undefined => {
+      for (let j = rows.length - 1; j >= 0; j -= 1) {
+        if (rows[j]!.seq >= seq) continue;
+        if (isUserEntry(rows[j]!.payload)) return rows[j];
+      }
+      return undefined;
+    };
+
+    const ranges: Array<[number, number]> = [];
+    const byId = new Map(rows.map((r) => [r.payload.id, r] as const));
+    const firstReplacementSeq = new Map<string, number>();
+    for (const r of rows) {
+      const origin = r.payload.regeneratedFromEntryId;
+      if (typeof origin !== 'string') continue;
+      firstReplacementSeq.set(origin, Math.min(firstReplacementSeq.get(origin) ?? Infinity, r.seq));
+    }
+    // Regeneration cuts after the user batch and stamps the replacement with `regeneratedFromEntryId`.
+    for (const [originId, replacementSeq] of firstReplacementSeq) {
+      const origin = byId.get(originId);
+      if (!origin) continue;
+      const question = isUserEntry(origin.payload) ? origin : userEntryBefore(origin.seq);
+      const from = question ? batchEndSeq(rows.indexOf(question)) + 1 : origin.seq;
+      // The replacement turn opens with its own `turn-started` marker, which is not superseded.
+      const before = rows[rows.findIndex((r) => r.seq === replacementSeq) - 1];
+      const to = before?.payload.kind === 'turn-started' ? before.seq : replacementSeq;
+      if (from < to) ranges.push([from, to]);
+    }
+    // An edit with rerun leaves no mark on the new turn. It is recognisable because the turn starts
+    // at once without a new user entry: the first `turn-started` after the edited batch began right
+    // at the edit, and nothing was written after the edit before it. An edit without rerun starts
+    // no turn, and a later user message is itself written before its `turn-started`.
+    for (let i = 0; i < rows.length; i += 1) {
+      const edited = rows[i]!.payload;
+      if (!isUserEntry(edited) || typeof edited.editedAtMs !== 'number') continue;
+      const from = batchEndSeq(i) + 1;
+      const editedAt = edited.editedAtMs;
+      const createdAfterEdit = (r: Row) =>
+        typeof r.payload.timestampMs === 'number' && r.payload.timestampMs > editedAt;
+      const turnStart = rows.find(
+        (r) =>
+          r.seq >= from &&
+          r.payload.kind === 'turn-started' &&
+          typeof r.payload.timestampMs === 'number' &&
+          r.payload.timestampMs >= editedAt &&
+          r.payload.timestampMs - editedAt <= 10_000,
+      );
+      if (!turnStart || rows.some((r) => r.seq >= from && r.seq < turnStart.seq && createdAfterEdit(r))) continue;
+      if (from < turnStart.seq) ranges.push([from, turnStart.seq]);
+    }
+
+    ranges.sort((a, b) => a[0] - b[0]);
+    const merged: Array<[number, number]> = [];
+    for (const range of ranges) {
+      const last = merged[merged.length - 1];
+      if (last && range[0] <= last[1]) last[1] = Math.max(last[1], range[1]);
+      else merged.push([range[0], range[1]]);
+    }
+    return merged;
   }
 
   expirePendingApprovalsForEntries(agentId: string, entryIds: string[]): number {

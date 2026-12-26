@@ -3486,7 +3486,16 @@ export class AgentKernel {
             const retainedCount = Math.max(0, compacted.messages.filter((m) => m.role !== 'system').length - 1);
             messages.splice(0, messages.length, ...compacted.messages);
             sentState = null;
-            const activeBeforeCmp = this.db.getActiveTranscriptAfterSeq(convId, 0, 500);
+            // Map the retained message count back onto transcript entries, counting from where
+            // the in-flight history itself started (the previous compaction's boundary, as in
+            // buildChatHistory). Archived entries are not flagged `branched`, so counting from
+            // the beginning would push the new boundary past turns that are still retained.
+            const previousCmp = this.db.getLatestActiveCompaction(convId);
+            const activeBeforeCmp = this.db.getActiveTranscriptAfterSeq(
+              convId,
+              previousCmp ? (previousCmp.compactedThroughSeq ?? previousCmp.seq) : 0,
+              500,
+            );
             const archiveEndIdx = Math.max(0, activeBeforeCmp.length - retainedCount);
             const compactedThroughSeq = activeBeforeCmp
               .slice(0, archiveEndIdx)
