@@ -1364,7 +1364,7 @@ const MarkdownTableCard: React.FC<{ children: React.ReactNode }> = ({ children }
         open={fullscreenOpen}
         onClose={() => setFullscreenOpen(false)}
         title={bi('表格详情', 'Table View', lang)}
-        maxWidthClass="max-w-4xl"
+        maxWidthClass="w-full sm:w-fit sm:min-w-[min(94vw,680px)] sm:max-w-[min(94vw,1560px)]"
         testId="table-fullscreen-modal"
       >
         <div className="p-4 space-y-3">
@@ -1386,7 +1386,7 @@ const MarkdownTableCard: React.FC<{ children: React.ReactNode }> = ({ children }
               <span>{bi('复制 Markdown', 'Copy Markdown', lang)}</span>
             </button>
           </div>
-          <div className="rok-table-card max-h-[70vh] overflow-auto">
+          <div className="rok-table-card rok-table-fullscreen !my-0 max-h-[calc(92vh-132px)] overflow-auto">
             <div className="rok-table-wrap">
               <table>{children}</table>
             </div>
