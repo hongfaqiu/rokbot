@@ -39,6 +39,12 @@ function makeAgent(
   opts: { id: string; ownerUserId: string; name: string; title?: string; description?: string; isGroup?: boolean },
 ): AgentRecord {
   const now = Date.now();
+  db.db
+    .prepare(
+      `INSERT OR IGNORE INTO users (id, username, display_name, password_hash, role, created_at_ms, updated_at_ms)
+       VALUES (?, ?, ?, 'hash', 'admin', ?, ?)`,
+    )
+    .run(opts.ownerUserId, opts.ownerUserId, opts.ownerUserId, now, now);
   db.insertAgent({
     id: opts.id,
     ownerUserId: opts.ownerUserId,
