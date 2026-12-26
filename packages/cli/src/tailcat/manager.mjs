@@ -230,6 +230,14 @@ export function installExternalTailcat({
   installService = false,
 } = {}) {
   const p = tailcatPaths(dir);
+  const binName = process.platform === 'win32' ? 'rokbot-tailcat.exe' : 'rokbot-tailcat';
+  const expectedBinaryPath = path.join(p.binDir, binName);
+  const explicitBinary = typeof binaryPath === 'string' ? binaryPath.trim() : '';
+
+  if (explicitBinary && !isExecutableFile(explicitBinary)) {
+    fail(`指定的 rokbot-tailcat 可执行文件不存在或无执行权限：${path.resolve(explicitBinary)}`, 2);
+  }
+
   ensurePrivateDir(p.root);
   ensurePrivateDir(p.stateDir);
   ensurePrivateDir(p.publicDir);
@@ -239,14 +247,13 @@ export function installExternalTailcat({
   fs.copyFileSync(RUNNER_SRC, p.runnerFile);
   fs.chmodSync(p.runnerFile, 0o755);
 
-  let resolvedBinary = locateTailcatBinary(binaryPath, p.root);
-  if (binaryPath && isExecutableFile(binaryPath)) {
-    const destBin = path.join(p.binDir, process.platform === 'win32' ? 'rokbot-tailcat.exe' : 'rokbot-tailcat');
-    if (path.resolve(binaryPath) !== destBin) {
-      fs.copyFileSync(binaryPath, destBin);
-      fs.chmodSync(destBin, 0o755);
+  let resolvedBinary = locateTailcatBinary(explicitBinary || undefined, p.root);
+  if (explicitBinary && isExecutableFile(explicitBinary)) {
+    if (path.resolve(explicitBinary) !== expectedBinaryPath) {
+      fs.copyFileSync(explicitBinary, expectedBinaryPath);
+      fs.chmodSync(expectedBinaryPath, 0o755);
     }
-    resolvedBinary = destBin;
+    resolvedBinary = expectedBinaryPath;
   }
 
   const existing = readJsonOrNull(p.configFile) || {};
@@ -262,14 +269,14 @@ export function installExternalTailcat({
   writePrivateFile(p.configFile, `${JSON.stringify(nextCfg, null, 2)}\n`);
 
   let serviceInstalled = null;
-  if (installService) {
-    const binForSvc = resolvedBinary || path.join(p.binDir, 'rokbot-tailcat');
+  let serviceSkippedReason = null;
+  if (installService && resolvedBinary) {
     if (process.platform === 'darwin') {
       ensurePrivateDir(path.dirname(p.plistFile));
       const plist = renderLaunchdPlist({
         nodeBin: process.execPath,
         dir: p.root,
-        binary: binForSvc,
+        binary: resolvedBinary,
         target: nextCfg.target,
         port: nextCfg.port,
       });
@@ -281,16 +288,36 @@ export function installExternalTailcat({
       const unit = renderSystemdUnit({
         nodeBin: process.execPath,
         dir: p.root,
-        binary: binForSvc,
+        binary: resolvedBinary,
         target: nextCfg.target,
         port: nextCfg.port,
       });
       writePrivateFile(p.systemdFile, unit);
       serviceInstalled = 'systemd';
     }
+  } else if (installService && !resolvedBinary) {
+    serviceSkippedReason = 'missing-binary';
   }
 
-  return { ok: true, dir: p.root, publicDir: p.publicDir, binaryPath: resolvedBinary, serviceInstalled, config: nextCfg };
+  const binaryAvailable = Boolean(resolvedBinary);
+  const warning = binaryAvailable
+    ? null
+    : `配置与 runner 已创建到 ${p.root}，但未找到 ${binName} 可执行文件（${expectedBinaryPath}）。${
+        serviceSkippedReason === 'missing-binary' ? '已跳过系统自启服务注册。' : ''
+      }请将二进制放入该路径，或使用 --binary <path> / 环境变量 ROKBOT_TAILCAT_BIN 指定后重新安装或启动。`;
+
+  return {
+    ok: true,
+    dir: p.root,
+    publicDir: p.publicDir,
+    binaryPath: resolvedBinary,
+    binaryAvailable,
+    expectedBinaryPath,
+    serviceInstalled,
+    serviceSkippedReason,
+    warning,
+    config: nextCfg,
+  };
 }
 
 export async function startExternalTailcat({ dir = defaultTailcatDir(), binaryPath, waitMs = 15_000 } = {}) {

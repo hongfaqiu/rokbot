@@ -14,8 +14,16 @@ export interface TailcatStoredConfig {
   identity: Record<string, unknown> | null;
 }
 
+export type TailcatStatusReason =
+  | 'missing-binary'
+  | 'external-dir-missing'
+  | 'external-stale'
+  | 'relay-error'
+  | 'helper-error';
+
 export interface TailcatRuntimeStatus {
   state: 'disabled' | 'connecting' | 'ready' | 'reconnecting' | 'unavailable' | 'error';
+  reason: TailcatStatusReason | null;
   listening: boolean;
   path: string;
   publicKey: string;
@@ -37,6 +45,7 @@ export interface TailcatPublicConfig {
   externalDir: string | null;
   binaryAvailable: boolean;
   state: TailcatRuntimeStatus['state'];
+  reason: TailcatStatusReason | null;
   listening: boolean;
   path: string;
   publicKey: string;
@@ -49,6 +58,13 @@ export interface TailcatPublicConfig {
   error: string;
   updatedAt: string | null;
   hasLink: boolean;
+}
+
+export function classifyTailcatErrorReason(rawError: string | null | undefined): TailcatStatusReason | null {
+  const msg = String(rawError ?? '').trim();
+  if (!msg) return null;
+  if (/\b(relay|derp|netcheck)\b|中继/i.test(msg)) return 'relay-error';
+  return 'helper-error';
 }
 
 const DEFAULT_VIRTUAL_PORT = 8000;
@@ -112,6 +128,7 @@ export class ExternalTailcatWatcher {
   private timer: ReturnType<typeof setInterval> | null = null;
   private status: TailcatRuntimeStatus = {
     state: 'connecting',
+    reason: null,
     listening: false,
     path: 'unknown',
     publicKey: '',
@@ -138,6 +155,17 @@ export class ExternalTailcatWatcher {
 
   async refresh(): Promise<TailcatRuntimeStatus> {
     const staleMs = this.opts.staleMs ?? EXTERNAL_STALE_MS;
+    if (!fs.existsSync(this.directory)) {
+      this.status = {
+        ...this.status,
+        state: 'unavailable',
+        reason: 'external-dir-missing',
+        listening: false,
+        link: null,
+        error: `外部 Tailcat 状态目录不存在或未挂载：${this.directory}（请在 Docker 中只读挂载宿主机的 ~/rokbot-tailcat/public:/tailcat-public:ro）`,
+      };
+      return this.getStatus();
+    }
     try {
       const statusRaw = await fsp.readFile(path.join(this.directory, 'status.json'), 'utf8');
       const value = JSON.parse(statusRaw) as Record<string, unknown>;
@@ -149,15 +177,29 @@ export class ExternalTailcatWatcher {
       const reportedState = typeof value.state === 'string' ? value.state : 'connecting';
       const listening = value.listening !== false;
       const ready = fresh && reportedState === 'ready' && listening && Boolean(validLink);
-
-      this.status = {
-        state: ready
-          ? 'ready'
-          : fresh
-            ? reportedState === 'ready'
+      const errorText = fresh
+        ? redactTailcat(typeof value.error === 'string' ? value.error : '')
+        : '外部 Tailcat 节点心跳超时（请检查宿主机 rokbot tailcat status / logs）';
+      const nextState: TailcatRuntimeStatus['state'] = ready
+        ? 'ready'
+        : fresh
+          ? reportedState === 'no-binary'
+            ? 'unavailable'
+            : reportedState === 'ready'
               ? 'connecting'
               : (reportedState as TailcatRuntimeStatus['state'])
-            : 'reconnecting',
+          : 'reconnecting';
+      const nextReason: TailcatStatusReason | null = ready
+        ? null
+        : !fresh
+          ? 'external-stale'
+          : reportedState === 'no-binary'
+            ? 'missing-binary'
+            : classifyTailcatErrorReason(errorText);
+
+      this.status = {
+        state: nextState,
+        reason: nextReason,
         listening: fresh ? listening : false,
         path: typeof value.path === 'string' && value.path ? value.path : 'unknown',
         publicKey: typeof value.publicKey === 'string' ? value.publicKey : '',
@@ -171,19 +213,29 @@ export class ExternalTailcatWatcher {
         pid: Number.isInteger(Number(value.pid)) && Number(value.pid) > 0 ? Number(value.pid) : null,
         accepted: Number.isFinite(Number(value.accepted)) ? Number(value.accepted) : 0,
         forwarded: Number.isFinite(Number(value.forwarded)) ? Number(value.forwarded) : 0,
-        error: fresh
-          ? redactTailcat(typeof value.error === 'string' ? value.error : '')
-          : '外部 Tailcat 节点未上报心跳（请检查宿主机 rokbot tailcat status）',
+        error: errorText,
         updatedAt,
       };
-    } catch {
-      this.status = {
-        ...this.status,
-        state: 'reconnecting',
-        listening: false,
-        link: null,
-        error: '外部 Tailcat 节点未上报心跳（请检查宿主机 rokbot tailcat status）',
-      };
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException)?.code === 'ENOENT') {
+        this.status = {
+          ...this.status,
+          state: 'unavailable',
+          reason: 'external-dir-missing',
+          listening: false,
+          link: null,
+          error: `外部 Tailcat 目录 ${this.directory} 中未找到 status.json（请确认宿主机已执行 rokbot tailcat start 并挂载 public 目录）`,
+        };
+      } else {
+        this.status = {
+          ...this.status,
+          state: 'reconnecting',
+          reason: 'external-stale',
+          listening: false,
+          link: null,
+          error: '外部 Tailcat 状态文件暂不可读，等待宿主机刷新心跳（请检查 rokbot tailcat status）',
+        };
+      }
     }
     return this.getStatus();
   }
@@ -206,6 +258,7 @@ export class ExternalTailcatWatcher {
     this.status = {
       ...this.status,
       state: 'disabled',
+      reason: null,
       listening: false,
       link: null,
     };
@@ -221,6 +274,7 @@ class EmbeddedTailcatProcess {
   private netcheck = '';
   private status: TailcatRuntimeStatus = {
     state: 'connecting',
+    reason: null,
     listening: false,
     path: 'unknown',
     publicKey: '',
@@ -258,6 +312,7 @@ class EmbeddedTailcatProcess {
   start(): void {
     if (this.closed || this.child) return;
     this.status.state = 'connecting';
+    this.status.reason = null;
     this.status.error = '';
 
     const child = spawn(this.binaryPath, [], {
@@ -290,8 +345,10 @@ class EmbeddedTailcatProcess {
           return;
         }
         if (val.error) {
+          const msg = redactTailcat(String(val.error));
           this.status.state = 'error';
-          this.status.error = redactTailcat(String(val.error));
+          this.status.error = msg;
+          this.status.reason = classifyTailcatErrorReason(msg);
           return;
         }
         if (val.ready && val.identity && typeof val.identity === 'object') {
@@ -302,8 +359,12 @@ class EmbeddedTailcatProcess {
         if (val.status && typeof val.status === 'object') {
           const st = val.status as Record<string, unknown>;
           const link = safeParseLink(typeof st.link === 'string' ? st.link : null);
+          const errMsg = typeof st.error === 'string' ? redactTailcat(st.error) : '';
+          const nextState: TailcatRuntimeStatus['state'] =
+            st.state === 'ready' ? 'ready' : st.state === 'error' ? 'error' : 'connecting';
           this.status = {
-            state: st.state === 'ready' ? 'ready' : st.state === 'error' ? 'error' : 'connecting',
+            state: nextState,
+            reason: nextState === 'ready' ? null : classifyTailcatErrorReason(errMsg),
             listening: st.listening !== false,
             path: typeof st.path === 'string' ? st.path : 'unknown',
             publicKey: typeof st.publicKey === 'string' ? st.publicKey : '',
@@ -315,7 +376,7 @@ class EmbeddedTailcatProcess {
             pid: child.pid ?? null,
             accepted: Number.isFinite(Number(st.accepted)) ? Number(st.accepted) : 0,
             forwarded: Number.isFinite(Number(st.forwarded)) ? Number(st.forwarded) : 0,
-            error: typeof st.error === 'string' ? redactTailcat(st.error) : '',
+            error: errMsg,
             updatedAt: new Date().toISOString(),
           };
         }
@@ -344,14 +405,17 @@ class EmbeddedTailcatProcess {
 
     child.on('error', (err) => {
       if (child !== this.child || this.closed) return;
+      const msg = redactTailcat(err.message);
       this.status.state = 'error';
-      this.status.error = redactTailcat(err.message);
+      this.status.error = msg;
+      this.status.reason = classifyTailcatErrorReason(msg);
     });
 
     child.once('close', () => {
       if (child !== this.child || this.closed) return;
       this.child = null;
       this.status.state = 'reconnecting';
+      this.status.reason = classifyTailcatErrorReason(this.status.error);
       this.status.listening = false;
       this.status.pid = null;
       const delay = Math.min(30_000, 1_000 * 2 ** Math.min(this.failures++, 5));
@@ -392,6 +456,7 @@ class EmbeddedTailcatProcess {
       });
     }
     this.status.state = 'disabled';
+    this.status.reason = null;
     this.status.listening = false;
     this.status.pid = null;
   }
@@ -480,6 +545,7 @@ export class TailcatNetworkService {
     if (envLink) {
       return {
         state: 'ready',
+        reason: null,
         listening: true,
         path: 'env',
         publicKey: '',
@@ -495,8 +561,36 @@ export class TailcatNetworkService {
         updatedAt: new Date().toISOString(),
       };
     }
+    const extDir = this.resolveExternalDir();
+    const hasBin = Boolean(this.getBinaryPath());
+    let state: TailcatRuntimeStatus['state'] = 'disabled';
+    let reason: TailcatStatusReason | null = null;
+    let error = '';
+    if (this.stored.enabled) {
+      if (extDir) {
+        if (!fs.existsSync(extDir)) {
+          state = 'unavailable';
+          reason = 'external-dir-missing';
+          error = `外部 Tailcat 状态目录不存在或未挂载：${extDir}（请在 Docker 中只读挂载宿主机的 ~/rokbot-tailcat/public:/tailcat-public:ro）`;
+        } else if (!fs.existsSync(path.join(extDir, 'status.json'))) {
+          state = 'unavailable';
+          reason = 'external-dir-missing';
+          error = `外部 Tailcat 目录 ${extDir} 中未找到 status.json（请确认宿主机已执行 rokbot tailcat start 并挂载 public 目录）`;
+        } else {
+          state = 'connecting';
+        }
+      } else if (!hasBin) {
+        state = 'unavailable';
+        reason = 'missing-binary';
+        error =
+          '未检测到 rokbot-tailcat helper 二进制：请将二进制放入 ~/rokbot-tailcat/bin/rokbot-tailcat（或设置 ROKBOT_TAILCAT_BIN），或在宿主机运行外部节点并挂载 /tailcat-public:ro';
+      } else {
+        state = 'connecting';
+      }
+    }
     return {
-      state: this.stored.enabled ? (this.getBinaryPath() || this.isExternal() ? 'connecting' : 'unavailable') : 'disabled',
+      state,
+      reason,
       listening: false,
       path: 'unknown',
       publicKey: '',
@@ -508,23 +602,26 @@ export class TailcatNetworkService {
       pid: null,
       accepted: 0,
       forwarded: 0,
-      error:
-        this.stored.enabled && !this.isExternal() && !this.getBinaryPath()
-          ? '未检测到 rokbot-tailcat 二进制，请在宿主机运行 rokbot tailcat install 或挂载 /tailcat-public'
-          : '',
+      error,
       updatedAt: null,
     };
   }
 
   getConfig(): TailcatPublicConfig {
     const extDir = this.resolveExternalDir();
+    const binaryAvailable = Boolean(this.getBinaryPath());
     const st = this.currentStatus();
     return {
       enabled: this.stored.enabled || Boolean(extDir && st.state === 'ready'),
       external: Boolean(extDir),
       externalDir: extDir,
-      binaryAvailable: Boolean(this.getBinaryPath()),
+      binaryAvailable,
       state: st.state,
+      reason:
+        st.reason ??
+        (st.state === 'unavailable' && !extDir && !binaryAvailable
+          ? 'missing-binary'
+          : classifyTailcatErrorReason(st.error)),
       listening: st.listening,
       path: st.path,
       publicKey: st.publicKey,

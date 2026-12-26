@@ -583,7 +583,11 @@ export async function runTui({ homeFlag, urlFlag } = {}) {
         const svc = await openModal({ kind: 'confirm', title: 'OS 开机自启', message: '同时安装 launchd / systemd 用户级自启服务？' });
         const r = installExternalTailcat({ binaryPath: bin || undefined, target, installService: Boolean(svc) });
         state.data.tailcat = getExternalTailcatStatus();
-        setToast(`已安装到 ${r.dir}${r.serviceInstalled ? ` (${r.serviceInstalled})` : ''}`, 'ok');
+        if (r.binaryAvailable) {
+          setToast(`已安装到 ${r.dir}${r.serviceInstalled ? ` (${r.serviceInstalled})` : ''}`, 'ok');
+        } else {
+          setToast(r.warning || `配置已创建到 ${r.dir}，但缺少 rokbot-tailcat 二进制`, 'error');
+        }
         return;
       }
       if (actionId === 'tc-start') {

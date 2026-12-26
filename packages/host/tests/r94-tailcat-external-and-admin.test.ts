@@ -139,5 +139,102 @@ describe('r94: external Tailcat watcher, admin network API, and UI card', () => 
     expect(ADMIN_HTML).toContain('tailcatEnabledToggle');
     expect(ADMIN_HTML).toContain('tailcatRotateBtn');
     expect(ADMIN_HTML).toContain('tailcatTestBtn');
+    expect(ADMIN_HTML).toContain('missing-binary');
+    expect(ADMIN_HTML).toContain('external-dir-missing');
+    expect(ADMIN_HTML).toContain('relay-error');
+    expect(ADMIN_HTML).toContain('external-stale');
+  });
+
+  it('classifies missing binary, missing external dir, relay error, and stale heartbeat reasons', async () => {
+    const { TailcatNetworkService, classifyTailcatErrorReason } = await import('../src/server/tailcat.js');
+    expect(classifyTailcatErrorReason('Tailcat relay unavailable')).toBe('relay-error');
+    expect(classifyTailcatErrorReason('DERP dial failed')).toBe('relay-error');
+    expect(classifyTailcatErrorReason('unexpected exit')).toBe('helper-error');
+    expect(classifyTailcatErrorReason('')).toBeNull();
+
+    // 1. Embedded mode enabled without binary -> unavailable + missing-binary
+    const noBinDir = fs.mkdtempSync(path.join(os.tmpdir(), 'rokbot-tc-nobin-'));
+    cleanupDirs.push(noBinDir);
+    fs.writeFileSync(
+      path.join(noBinDir, 'tailcat.json'),
+      JSON.stringify({ version: 1, enabled: true, derpMapURL: '', relay: '', identity: null }),
+    );
+    const savedBin = process.env.ROKBOT_TAILCAT_BIN;
+    const savedBinary = process.env.ROKBOT_TAILCAT_BINARY;
+    const savedHome = process.env.HOME;
+    delete process.env.ROKBOT_TAILCAT_BIN;
+    delete process.env.ROKBOT_TAILCAT_BINARY;
+    process.env.HOME = noBinDir;
+    try {
+      const svc = new TailcatNetworkService(noBinDir, { binaryPath: path.join(noBinDir, 'missing-tailcat') });
+      const cfg = svc.getConfig();
+      expect(cfg.state).toBe('unavailable');
+      expect(cfg.binaryAvailable).toBe(false);
+      expect(cfg.reason).toBe('missing-binary');
+      expect(cfg.error).toContain('rokbot-tailcat');
+      await svc.close();
+    } finally {
+      if (savedBin === undefined) delete process.env.ROKBOT_TAILCAT_BIN;
+      else process.env.ROKBOT_TAILCAT_BIN = savedBin;
+      if (savedBinary === undefined) delete process.env.ROKBOT_TAILCAT_BINARY;
+      else process.env.ROKBOT_TAILCAT_BINARY = savedBinary;
+      if (savedHome === undefined) delete process.env.HOME;
+      else process.env.HOME = savedHome;
+    }
+
+    // 2. External mode with missing dir -> unavailable + external-dir-missing
+    const extDataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'rokbot-tc-extdata-'));
+    cleanupDirs.push(extDataDir);
+    const missingExtDir = path.join(extDataDir, 'does-not-exist');
+    const missingExtSvc = new TailcatNetworkService(extDataDir, { externalDir: missingExtDir });
+    await missingExtSvc.start('127.0.0.1:18990');
+    const missingCfg = missingExtSvc.getConfig();
+    expect(missingCfg.state).toBe('unavailable');
+    expect(missingCfg.reason).toBe('external-dir-missing');
+    await missingExtSvc.close();
+
+    // 2b. External mode dir exists without status.json -> unavailable + external-dir-missing
+    const emptyExtDir = fs.mkdtempSync(path.join(os.tmpdir(), 'rokbot-tc-emptyext-'));
+    cleanupDirs.push(emptyExtDir);
+    const emptyExtSvc = new TailcatNetworkService(extDataDir, { externalDir: emptyExtDir });
+    await emptyExtSvc.start('127.0.0.1:18990');
+    const emptyCfg = emptyExtSvc.getConfig();
+    expect(emptyCfg.state).toBe('unavailable');
+    expect(emptyCfg.reason).toBe('external-dir-missing');
+    await emptyExtSvc.close();
+
+    // 3. External mode fresh relay error -> error + relay-error
+    fs.writeFileSync(
+      path.join(emptyExtDir, 'status.json'),
+      JSON.stringify({
+        updatedAt: new Date().toISOString(),
+        state: 'error',
+        listening: false,
+        error: 'Tailcat relay unavailable',
+      }),
+    );
+    const relaySvc = new TailcatNetworkService(extDataDir, { externalDir: emptyExtDir });
+    await relaySvc.start('127.0.0.1:18990');
+    const relayCfg = relaySvc.getConfig();
+    expect(relayCfg.state).toBe('error');
+    expect(relayCfg.reason).toBe('relay-error');
+    expect(relayCfg.error).toContain('Tailcat relay unavailable');
+    await relaySvc.close();
+
+    // 4. External mode stale status.json -> reconnecting + external-stale
+    fs.writeFileSync(
+      path.join(emptyExtDir, 'status.json'),
+      JSON.stringify({
+        updatedAt: new Date(Date.now() - 10 * 60_000).toISOString(),
+        state: 'ready',
+        listening: true,
+      }),
+    );
+    const staleSvc = new TailcatNetworkService(extDataDir, { externalDir: emptyExtDir });
+    await staleSvc.start('127.0.0.1:18990');
+    const staleCfg = staleSvc.getConfig();
+    expect(staleCfg.state).toBe('reconnecting');
+    expect(staleCfg.reason).toBe('external-stale');
+    await staleSvc.close();
   });
 });

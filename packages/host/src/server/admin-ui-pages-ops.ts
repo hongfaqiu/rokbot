@@ -1572,13 +1572,73 @@ export const ADMIN_UI_PAGES_OPS_JS = `
         if (!tc) return '';
         var tcLink = state.tailcatLink || '';
         var tcReady = tc.state === 'ready';
-        var tcBadgeCls = tcReady ? 'badge-success' : (tc.state === 'reconnecting' || tc.state === 'error' ? 'badge-danger' : 'badge-warning');
-        var tcStateLabel = tcReady ? t('已就绪', 'Ready') : (tc.state === 'disabled' ? t('已停用', 'Disabled') : (tc.state === 'unavailable' ? t('未安装', 'Unavailable') : (tc.state === 'reconnecting' ? t('重连中 / 心跳超时', 'Reconnecting') : String(tc.state || 'connecting'))));
+        var tcReason = tc.reason || '';
+        var isErrState = tc.state === 'error' || tcReason === 'relay-error' || tcReason === 'helper-error';
+        var tcBadgeCls = tcReady
+          ? 'badge-success'
+          : (isErrState || tc.state === 'reconnecting' ? 'badge-danger' : 'badge-warning');
+        var tcStateLabel = tcReady
+          ? t('已就绪', 'Ready')
+          : (tc.state === 'disabled'
+            ? t('已停用', 'Disabled')
+            : (tcReason === 'relay-error'
+              ? t('中继连接失败', 'Relay Unavailable')
+              : (tc.state === 'error' || tcReason === 'helper-error'
+                ? t('运行异常', 'Error')
+                : (tc.state === 'unavailable' && tcReason === 'external-dir-missing'
+                  ? t('外部状态目录不可用', 'External Dir Unavailable')
+                  : (tc.state === 'unavailable' && (tcReason === 'missing-binary' || (!tc.binaryAvailable && !tc.external))
+                    ? t('缺少 Helper 二进制', 'Helper Binary Missing')
+                    : (tc.state === 'unavailable'
+                      ? t('不可用', 'Unavailable')
+                      : (tc.state === 'reconnecting' && tcReason === 'external-stale'
+                        ? t('外部心跳超时', 'External Heartbeat Stale')
+                        : (tc.state === 'reconnecting'
+                          ? t('重连中', 'Reconnecting')
+                          : (tc.state === 'connecting' ? t('连接中', 'Connecting') : String(tc.state || 'connecting'))))))))));
         var tcModeBadge = tc.external
           ? '<span class="badge badge-info">' + t('外部宿主机托管', 'External Node') + '</span>'
           : '<span class="badge">' + t('内嵌模式', 'Embedded') + '</span>';
         var epList = Array.isArray(tc.endpoints) && tc.endpoints.length > 0
           ? '<div style="margin-top:8px;display:flex;gap:6px;flex-wrap:wrap">' + tc.endpoints.slice(0, 8).map(function (ep) { return '<span class="badge mono" style="font-size:11px" data-private>' + esc(ep) + '</span>'; }).join('') + '</div>'
+          : '';
+        var tcHint = '';
+        if (tcReason === 'missing-binary' || (tc.state === 'unavailable' && !tc.external && !tc.binaryAvailable)) {
+          tcHint = t(
+            'Docker 内置模式：请将对应平台的 rokbot-tailcat 只读挂载到 /root/rokbot-tailcat/bin/rokbot-tailcat（或设置 ROKBOT_TAILCAT_BIN）；宿主机外置模式：在宿主机执行 rokbot tailcat install --binary <path> 并只读挂载 ~/rokbot-tailcat/public:/tailcat-public:ro。',
+            'Docker embedded mode: mount rokbot-tailcat read-only to /root/rokbot-tailcat/bin/rokbot-tailcat (or set ROKBOT_TAILCAT_BIN). External host mode: run rokbot tailcat install --binary <path> on the host and mount ~/rokbot-tailcat/public:/tailcat-public:ro.'
+          );
+        } else if (tcReason === 'external-dir-missing') {
+          tcHint = t(
+            '当前配置的外部目录为 ' + (tc.externalDir || '/tailcat-public') + '。请确认已将宿主机的 ~/rokbot-tailcat/public:/tailcat-public:ro 只读挂载到容器，并在宿主机运行 rokbot tailcat start / status。',
+            'Configured external directory: ' + (tc.externalDir || '/tailcat-public') + '. Verify ~/rokbot-tailcat/public:/tailcat-public:ro is mounted read-only and run rokbot tailcat start / status on the host.'
+          );
+        } else if (tcReason === 'relay-error') {
+          tcHint = tc.external
+            ? t(
+                '请在宿主机执行 rokbot tailcat config --relay <host>（例如 tc304a.ipn.dev 或自建 DERP）后重启外部节点。',
+                'On the host, configure a reachable relay with rokbot tailcat config --relay <host> (e.g. tc304a.ipn.dev or your own DERP) and restart.'
+              )
+            : t(
+                '默认中继不可用时，请在下方「自定义 Relay」填入可达的 DERP 地址（例如 tc304a.ipn.dev 或自建 DERP）并保存。',
+                'If the default relay is unreachable, set a reachable DERP address in Custom Relay below (e.g. tc304a.ipn.dev or your own DERP) and save.'
+              );
+        } else if (tc.state === 'disabled' && !tc.external && !tc.binaryAvailable) {
+          tcHint = t(
+            '当前环境尚未检测到 rokbot-tailcat helper 二进制；启用内置模式前需提供该二进制，或挂载宿主机外置目录 /tailcat-public:ro。',
+            'No rokbot-tailcat helper binary detected yet; provide the binary before enabling embedded mode, or mount /tailcat-public:ro.'
+          );
+        }
+        var diagStyle = isErrState
+          ? 'background:var(--danger-bg);color:var(--danger)'
+          : (tc.state === 'disabled'
+            ? 'background:var(--bg-subtle, rgba(127,127,127,0.08));color:var(--text-secondary)'
+            : 'background:var(--warning-bg);color:var(--warning)');
+        var diagBlock = (!tcReady && (tc.error || tcHint))
+          ? '<div style="margin-top:10px;padding:9px 11px;border-radius:10px;' + diagStyle + ';font-size:12px;line-height:1.5">' +
+            (tc.error ? '<div style="font-weight:500">' + esc(tc.error) + '</div>' : '') +
+            (tcHint ? '<div style="' + (tc.error ? 'margin-top:4px;opacity:0.92' : '') + '">' + esc(tcHint) + '</div>' : '') +
+            '</div>'
           : '';
         var linkBlock = tcLink
           ? '<div class="grid-2" style="gap:16px;align-items:center;margin-top:12px;padding-top:12px;border-top:1px solid var(--border-subtle)">' +
@@ -1595,7 +1655,7 @@ export const ADMIN_UI_PAGES_OPS_JS = `
             '</div>' +
             '<div style="display:flex;flex-direction:column;align-items:center;gap:6px"><div class="qr-box">' + opsRenderQrSafe(tcLink, hostOrigin, 132) + '</div><span style="font-size:11.5px;color:var(--text-secondary)">' + t('扫码通过 Tailcat 直连', 'Scan for Tailcat P2P') + '</span></div>' +
             '</div>'
-          : (tc.error ? '<div style="margin-top:10px;padding:9px 11px;border-radius:10px;background:var(--warning-bg);color:var(--warning);font-size:12px">' + esc(tc.error) + '</div>' : '');
+          : '';
         var ctrlBlock = tc.external
           ? '<div style="margin-top:10px;font-size:12px;color:var(--text-secondary);line-height:1.5">' +
             t('当前为宿主机外部 Tailcat 托管模式（推荐用于 macOS / Docker，获得稳定 EIM UDP 打洞）。请在宿主机终端使用 ', 'Managed externally on the host machine for optimal UDP hole-punching. Use ') +
@@ -1625,6 +1685,7 @@ export const ADMIN_UI_PAGES_OPS_JS = `
           switchHtml('tailcatEnabledToggle', Boolean(tc.enabled)) +
           '<button type="button" class="btn btn-ghost btn-xs" id="tailcatRefreshBtn">' + t('刷新', 'Refresh') + '</button>' +
           '</div></div>' +
+          diagBlock +
           linkBlock +
           ctrlBlock +
           '</div>'

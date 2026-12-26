@@ -112,7 +112,9 @@ readline.createInterface({ input: child.stdout }).on('line', (line) => {
     return;
   }
   if (value.error) {
-    log(`helper error: ${redact(String(value.error))}`);
+    const errText = redact(String(value.error));
+    log(`helper error: ${errText}`);
+    writeStatus({ ...(lastStatus || {}), state: 'error', listening: false, error: errText });
     return;
   }
   if (value.ready) {

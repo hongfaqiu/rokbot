@@ -150,3 +150,84 @@ test('renderDockerCompose defaults to public GHCR images, real LLM mode, and hea
   assert.match(compose, /ROKBOT_DEMO_LLM:\s*"0"/);
   assert.match(compose, /condition:\s*service_healthy/);
 });
+
+test('tailcat install guards missing binary, rejects invalid explicit --binary, and warns clearly', async () => {
+  const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'rokbot-cli-tc-missing-'));
+  const savedBin = process.env.ROKBOT_TAILCAT_BIN;
+  const savedBinary = process.env.ROKBOT_TAILCAT_BINARY;
+  const savedHome = process.env.HOME;
+  const origOut = process.stdout.write.bind(process.stdout);
+  delete process.env.ROKBOT_TAILCAT_BIN;
+  delete process.env.ROKBOT_TAILCAT_BINARY;
+  process.env.HOME = tmpRoot;
+
+  try {
+    const tcDir = path.join(tmpRoot, 'tc-no-bin');
+    const res = installExternalTailcat({ dir: tcDir, installService: true });
+    assert.equal(res.ok, true);
+    assert.equal(res.binaryAvailable, false);
+    assert.equal(res.binaryPath, null);
+    assert.equal(res.serviceInstalled, null);
+    assert.equal(res.serviceSkippedReason, 'missing-binary');
+    assert.match(String(res.warning), /未找到/);
+    const p = tailcatPaths(tcDir);
+    assert.equal(fs.existsSync(p.plistFile), false);
+    assert.equal(fs.existsSync(p.systemdFile), false);
+
+    // Invalid explicit binaryPath must fail fast
+    assert.throws(
+      () => installExternalTailcat({ dir: path.join(tmpRoot, 'tc-bad-bin'), binaryPath: path.join(tmpRoot, 'missing-helper') }),
+      /不存在或无执行权限/,
+    );
+
+    // CLI human output should warn instead of claiming ready installation
+    let buf = '';
+    process.stdout.write = (chunk) => { buf += String(chunk); return true; };
+    const code = await main(['tailcat', 'install', '--dir', path.join(tmpRoot, 'tc-cli-warn'), '--service']);
+    assert.equal(code, 0);
+    assert.match(buf, /未找到 rokbot-tailcat 可执行文件/);
+    assert.match(buf, /已跳过系统自启服务注册/);
+    assert.equal(buf.includes('已安装到'), false);
+  } finally {
+    process.stdout.write = origOut;
+    if (savedBin === undefined) delete process.env.ROKBOT_TAILCAT_BIN;
+    else process.env.ROKBOT_TAILCAT_BIN = savedBin;
+    if (savedBinary === undefined) delete process.env.ROKBOT_TAILCAT_BINARY;
+    else process.env.ROKBOT_TAILCAT_BINARY = savedBinary;
+    if (savedHome === undefined) delete process.env.HOME;
+    else process.env.HOME = savedHome;
+    fs.rmSync(tmpRoot, { recursive: true, force: true });
+  }
+});
+
+test('External Tailcat runner persists helper JSON error into status.json', async () => {
+  const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'rokbot-cli-tc-err-'));
+  try {
+    const errBin = path.join(tmpRoot, 'err-tailcat.mjs');
+    fs.writeFileSync(
+      errBin,
+      `#!/usr/bin/env node
+import readline from 'node:readline';
+const rl = readline.createInterface({ input: process.stdin });
+rl.once('line', () => {
+  process.stdout.write(JSON.stringify({ error: 'Tailcat relay unavailable' }) + '\\n');
+  setTimeout(() => process.exit(1), 200);
+});
+`,
+      { mode: 0o755 },
+    );
+    fs.chmodSync(errBin, 0o755);
+
+    const tcDir = path.join(tmpRoot, 'tc');
+    installExternalTailcat({ dir: tcDir, binaryPath: errBin, installService: false });
+    const st = await startExternalTailcat({ dir: tcDir, waitMs: 5_000 });
+    assert.equal(st.state, 'error');
+    assert.match(st.error, /Tailcat relay unavailable/);
+    const pubStatus = JSON.parse(fs.readFileSync(path.join(tailcatPaths(tcDir).publicDir, 'status.json'), 'utf8'));
+    assert.equal(pubStatus.state, 'error');
+    assert.equal(pubStatus.listening, false);
+    assert.equal(pubStatus.error, 'Tailcat relay unavailable');
+  } finally {
+    fs.rmSync(tmpRoot, { recursive: true, force: true });
+  }
+});

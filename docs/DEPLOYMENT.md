@@ -148,3 +148,64 @@ rokbot-host migrate-legacy \
 ```
 
 小型实例（≤ 500 MB）也可直接在管理后台 **`/admin/` → 备份与诊断 → 旧版迁移** 中通过「在线一键迁移」或上传备份包完成。完整的零停机并行迁移步骤、Docker 排除缓存清单、逐库 `quick_check`、macOS 外接盘 `launchd` 避坑与回滚方案见 **[docs/MIGRATION.md](./MIGRATION.md)**。
+
+---
+
+## 7. Tailcat P2P 直连网络（Docker 与宿主机部署）
+
+> **说明**：当前 `rokbot-host` Docker 镜像与 `rokbot` npm CLI 包**未内置** `rokbot-tailcat` helper 可执行文件。在启用 Tailcat 前，请先准备对应平台（如 Linux amd64/arm64、macOS arm64/x64）的 `rokbot-tailcat` 二进制。
+
+### 模式 A：Docker 容器内置模式（Embedded）
+
+将宿主机准备好的 `rokbot-tailcat` 二进制以只读方式挂载到容器默认搜索路径 `/root/rokbot-tailcat/bin/rokbot-tailcat`（或自定义路径并设置 `ROKBOT_TAILCAT_BIN`）：
+
+```yaml
+services:
+  host:
+    image: ghcr.io/hongfaqiu/rokbot-host:latest
+    environment:
+      ROKBOT_TAILCAT_BIN: /opt/rokbot/bin/rokbot-tailcat # 可选：使用默认路径时可省略
+    volumes:
+      - ./rokbot-tailcat:/root/rokbot-tailcat/bin/rokbot-tailcat:ro
+```
+
+Host 查找 `rokbot-tailcat` 的顺序为：显式传入路径 → `ROKBOT_TAILCAT_BIN` / `ROKBOT_TAILCAT_BINARY` → 桌面端资源目录 → `~/rokbot-tailcat/bin/rokbot-tailcat` → `<cwd>/assets/bin` → `<cwd>/desktop/assets/bin` → `~/.rokbot-local/bin`。
+
+### 模式 B：宿主机外置模式（External Node，推荐 macOS / Docker Desktop）
+
+在宿主机直接运行 Tailcat helper 可绕过容器 NAT，获得更稳定的 UDP 直连打洞体验：
+
+```bash
+# 1. 在宿主机安装 runner 与配置（需传入可用二进制，否则会跳过系统自启服务注册）
+npx rokbot tailcat install --binary /path/to/rokbot-tailcat --service
+
+# 2. 启动外部节点并确认状态
+npx rokbot tailcat start
+npx rokbot tailcat status
+```
+
+然后在 Docker Compose 中**仅只读挂载 `public/` 目录**（切勿挂载包含身份私钥的 `state/` 目录）：
+
+```yaml
+services:
+  host:
+    image: ghcr.io/hongfaqiu/rokbot-host:latest
+    volumes:
+      - ~/rokbot-tailcat/public:/tailcat-public:ro
+```
+
+如挂载到非默认路径，请同时设置环境变量 `ROKBOT_TAILCAT_EXTERNAL_DIR=/your/mount/path`。
+
+### 自定义 Relay / DERP 与状态排查
+
+若当前网络环境下默认中继返回 `Tailcat relay unavailable`，可指定可达的 Relay（如 `tc304a.ipn.dev` 或自建 DERP）或自定义 HTTPS `derpMapURL`：
+
+- **内置模式**：在管理后台 `/admin/` 的 **Tailcat P2P 直连网络 → 自定义 Relay** 填入 `host[:port]` 并保存。
+- **外置模式**：在宿主机执行 `npx rokbot tailcat config --relay tc304a.ipn.dev && npx rokbot tailcat restart`。
+
+| 管理后台状态 | 含义 | 排查建议 |
+| :--- | :--- | :--- |
+| `缺少 Helper 二进制` | 内置模式已启用，但未检测到 `rokbot-tailcat` | 按模式 A 挂载二进制，或改用模式 B 挂载 `/tailcat-public:ro` |
+| `外部状态目录不可用` | 外置模式目录不存在或缺少 `status.json` | 确认 `~/rokbot-tailcat/public:/tailcat-public:ro` 挂载且宿主机已 `start` |
+| `外部心跳超时` | `status.json` 超过 90 秒未刷新 | 在宿主机运行 `npx rokbot tailcat status` / `logs` 检查进程状态 |
+| `中继连接失败` | helper 报告 DERP/relay 不可达 | 按上文配置可达的自定义 Relay 或检查出站网络 |

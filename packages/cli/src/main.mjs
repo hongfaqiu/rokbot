@@ -336,7 +336,21 @@ async function cmdTailcat(argv) {
       installService: Boolean(values.service),
     });
     if (values.json) out(JSON.stringify(res, null, 2));
-    else out(`[tailcat] 已安装到 ${res.dir}${res.serviceInstalled ? ` (service=${res.serviceInstalled})` : ''}`, `[tailcat] Docker 挂载只读目录：${res.publicDir}:/tailcat-public:ro`);
+    else if (res.binaryAvailable) {
+      out(
+        `[tailcat] 已安装到 ${res.dir} (binary=${res.binaryPath}${res.serviceInstalled ? `, service=${res.serviceInstalled}` : ''})`,
+        `[tailcat] Docker 挂载只读目录：${res.publicDir}:/tailcat-public:ro`,
+      );
+    } else {
+      out(
+        `[tailcat] 配置与 runner 已创建到 ${res.dir}，但未找到 rokbot-tailcat 可执行文件（尚未就绪）。`,
+        ...(res.serviceSkippedReason === 'missing-binary'
+          ? ['[tailcat] 已跳过系统自启服务注册（请先准备 rokbot-tailcat 后重新执行 rokbot tailcat install --service）。']
+          : []),
+        `[tailcat] 请将对应平台二进制放入 ${res.expectedBinaryPath}，或通过 --binary <path> / 环境变量 ROKBOT_TAILCAT_BIN 指定。`,
+        `[tailcat] 就绪并启动后，Docker 外置模式请只读挂载：${res.publicDir}:/tailcat-public:ro`,
+      );
+    }
     return 0;
   }
   if (sub === 'start') {
