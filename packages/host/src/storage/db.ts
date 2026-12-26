@@ -136,25 +136,111 @@ function isChatEntry(entry: TolerantTranscriptEntry): boolean {
   return entry.kind === 'send-message' || entry.kind === 'user-attachment';
 }
 
+const APPROVAL_SEND_MESSAGE_TYPES = new Set([
+  'auto-review-approval',
+  'local-tool-permission',
+  'connector-grant',
+  'device-action-approval',
+  'approval',
+  'approval-request',
+]);
+
+function isOffChatChannel(ch: unknown): boolean {
+  return typeof ch === 'string' && (ch === 'voice' || OFF_CHAT_PREFIXES.some((p) => ch.startsWith(p)));
+}
+
+function nonEmptyTrimmedString(v: unknown): string {
+  return typeof v === 'string' && v.trim().length > 0 ? v.trim() : '';
+}
+
+function extractBotReplyPreview(entry: TolerantTranscriptEntry): string | null {
+  if (!entry || typeof entry !== 'object') return null;
+  if ((entry as { branched?: boolean }).branched === true) return null;
+  if (entry.kind === 'send-message') {
+    const msg = (entry as { message?: Record<string, unknown> }).message ?? {};
+    const msgType = typeof msg.type === 'string' ? msg.type : '';
+    if (APPROVAL_SEND_MESSAGE_TYPES.has(msgType)) return null;
+    const ch = (typeof msg.channel === 'string' ? msg.channel : undefined) ?? (entry as { channel?: string }).channel;
+    if (msgType !== 'voice-call-receipt' && isOffChatChannel(ch)) return null;
+    if (msgType === 'voice-call-receipt') {
+      return (nonEmptyTrimmedString(msg.summary) || nonEmptyTrimmedString(msg.content) || '[Voice call]').slice(0, 200);
+    }
+    const atts = Array.isArray(msg.attachments) ? (msg.attachments as Record<string, unknown>[]) : [];
+    if (msgType === 'image' || atts.length > 0) {
+      const firstAtt = atts[0];
+      const firstKind = firstAtt
+        ? String(firstAtt.kind ?? extensionToKind(String(firstAtt.fileName ?? ''), String(firstAtt.mimeType ?? '')))
+        : 'image';
+      return (
+        stripThinkTagBlocks(nonEmptyTrimmedString(msg.content)).trim() ||
+        nonEmptyTrimmedString(msg.caption) ||
+        nonEmptyTrimmedString(firstAtt?.transcript) ||
+        `[${firstKind}]`
+      ).slice(0, 200);
+    }
+    const text = stripThinkTagBlocks(String(msg.content ?? msg.text ?? msg.title ?? '')).trim();
+    return text ? text.slice(0, 200) : null;
+  }
+  if (entry.kind === 'message') {
+    const role = (entry as { role?: string }).role;
+    if (role === 'user' || role === 'system') return null;
+    if ((entry as { toAgent?: unknown }).toAgent != null) return null;
+    if ((entry as { fromAgent?: unknown }).fromAgent != null) return null;
+    if (isOffChatChannel((entry as { channel?: string }).channel)) return null;
+    const text = stripThinkTagBlocks(String((entry as { content?: string }).content ?? '')).trim();
+    return text ? text.slice(0, 200) : null;
+  }
+  if (entry.kind === 'agent-message') {
+    const msg = (entry as { message?: Record<string, unknown> }).message;
+    const text = stripThinkTagBlocks(
+      String(msg?.content ?? msg?.text ?? (entry as { content?: string }).content ?? ''),
+    ).trim();
+    return text ? text.slice(0, 200) : null;
+  }
+  if (entry.kind === 'render-card') {
+    const rec = entry as { title?: unknown; summary?: unknown; subtitle?: unknown };
+    return (
+      nonEmptyTrimmedString(rec.title) ||
+      nonEmptyTrimmedString(rec.summary) ||
+      nonEmptyTrimmedString(rec.subtitle) ||
+      '[Card]'
+    ).slice(0, 200);
+  }
+  if (entry.kind === 'voice-call-receipt') {
+    const rec = entry as { summary?: unknown };
+    return (nonEmptyTrimmedString(rec.summary) || '[Voice call]').slice(0, 200);
+  }
+  return null;
+}
+
 function isVisibleBotChatEntry(entry: TolerantTranscriptEntry): boolean {
   if (!entry || typeof entry !== 'object') return false;
   if ((entry as { branched?: boolean }).branched === true) return false;
-  const isOffChat = (ch: unknown): boolean =>
-    typeof ch === 'string' && (ch === 'voice' || OFF_CHAT_PREFIXES.some((p) => ch.startsWith(p)));
   if (entry.kind === 'send-message') {
-    const msg = (entry as { message?: Record<string, unknown> }).message;
-    const msgType = typeof msg?.type === 'string' ? msg.type : '';
-    const ch = (typeof msg?.channel === 'string' ? msg.channel : undefined) ?? (entry as { channel?: string }).channel;
-    if (msgType !== 'voice-call-receipt' && isOffChat(ch)) return false;
-    return true;
+    const msg = (entry as { message?: Record<string, unknown> }).message ?? {};
+    const msgType = typeof msg.type === 'string' ? msg.type : '';
+    const ch = (typeof msg.channel === 'string' ? msg.channel : undefined) ?? (entry as { channel?: string }).channel;
+    if (msgType !== 'voice-call-receipt' && isOffChatChannel(ch)) return false;
+    const atts = Array.isArray(msg.attachments) ? (msg.attachments as Record<string, unknown>[]) : [];
+    if (
+      APPROVAL_SEND_MESSAGE_TYPES.has(msgType) ||
+      msgType === 'voice-call-receipt' ||
+      msgType === 'image' ||
+      msgType === 'widget' ||
+      msgType === 'form' ||
+      atts.length > 0
+    ) {
+      return true;
+    }
+    return stripThinkTagBlocks(String(msg.content ?? msg.text ?? msg.title ?? '')).trim().length > 0;
   }
   if (entry.kind === 'message') {
     const role = (entry as { role?: string }).role;
     if (role === 'user' || role === 'system') return false;
     if ((entry as { toAgent?: unknown }).toAgent != null) return false;
     if ((entry as { fromAgent?: unknown }).fromAgent != null) return false;
-    if (isOffChat((entry as { channel?: string }).channel)) return false;
-    return true;
+    if (isOffChatChannel((entry as { channel?: string }).channel)) return false;
+    return stripThinkTagBlocks(String((entry as { content?: string }).content ?? '')).trim().length > 0;
   }
   return (
     entry.kind === 'agent-message' ||
@@ -1483,6 +1569,32 @@ export class HostDatabase {
         return typeof parsed.timestampMs === 'number' && Number.isFinite(parsed.timestampMs)
           ? parsed.timestampMs
           : Number(row.timestamp_ms ?? 0);
+      }
+    }
+    return null;
+  }
+
+  getLatestVisibleBotReplyAfterSeq(
+    agentId: string,
+    afterSeq: number,
+  ): { timestampMs: number; preview: string } | null {
+    const rows = this.db
+      .prepare(
+        `SELECT payload_json, timestamp_ms FROM transcript_entries
+         WHERE agent_id = ? AND seq > ? AND branched = 0
+         ORDER BY seq DESC LIMIT 200`,
+      )
+      .all(agentId, afterSeq) as Array<{ payload_json: string; timestamp_ms: number }>;
+    for (const row of rows) {
+      const parsed = safeJsonParse<TolerantTranscriptEntry | null>(row.payload_json, null);
+      if (!parsed) continue;
+      const preview = extractBotReplyPreview(parsed);
+      if (preview !== null) {
+        const timestampMs =
+          typeof parsed.timestampMs === 'number' && Number.isFinite(parsed.timestampMs)
+            ? parsed.timestampMs
+            : Number(row.timestamp_ms ?? 0);
+        return { timestampMs, preview };
       }
     }
     return null;

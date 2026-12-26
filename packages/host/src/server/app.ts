@@ -320,6 +320,7 @@ export class HostServer {
     this.scheduler.setTriggerHandler(async (agentId, prompt) => {
       const ag = this.db.getAgentRecord(agentId);
       if (!ag) return;
+      const beforeSeq = this.db.nextSeq(agentId) - 1;
       if (prompt.includes('[Inbound Webhook Payload]')) {
         this.kernel.sendPrompt({
           agentId,
@@ -332,18 +333,8 @@ export class HostServer {
         await this.kernel.runHiddenTurn(agentId, ag.ownerUserId, prompt, { role: 'automation' });
       }
       await this.kernel.drainAgent(agentId);
-      const tail = this.db.getTranscriptTail(agentId, undefined, 20).entries;
-      for (let i = tail.length - 1; i >= 0; i--) {
-        const entry = tail[i];
-        if (entry?.kind === 'send-message') {
-          const msg = (entry as { message?: { type?: string; content?: string; text?: string } }).message;
-          const raw = (msg?.content ?? msg?.text ?? '').trim();
-          if (raw && (!msg?.type || msg.type === 'text')) {
-            return raw.replace(/\s+/g, ' ').slice(0, 240);
-          }
-        }
-      }
-      return undefined;
+      const turnReply = this.db.getLatestVisibleBotReplyAfterSeq(agentId, beforeSeq);
+      return turnReply?.preview ? turnReply.preview.replace(/\s+/g, ' ').slice(0, 240) : undefined;
     });
     this.voice = new VoiceGateway(this.db, this.bus, this.kernel, opts.fetchImpl);
     this.kernel.tools.setHooks({

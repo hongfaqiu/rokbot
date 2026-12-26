@@ -1376,7 +1376,11 @@ export class AgentKernel {
       if (opts.isOnboarding) this.onboardingInFlight.delete(agentId);
       return;
     }
-    const updated = this.db.updateAgentFields(agentId, { isRunning: true });
+    const beforeRun = this.db.getAgentRecord(agentId);
+    const updated = this.db.updateAgentFields(agentId, {
+      isRunning: true,
+      ...(beforeRun ? { updatedAtMs: beforeRun.updatedAtMs } : {}),
+    });
     if (updated) {
       this.bus.publish(
         'agent-upserted',
@@ -1569,7 +1573,10 @@ export class AgentKernel {
       { ownerUserId: agent.ownerUserId, agentId },
     );
 
-    const runningRec = this.db.updateAgentFields(agentId, { isRunning: true });
+    const runningRec = this.db.updateAgentFields(agentId, {
+      isRunning: true,
+      ...(turnOpts?.hiddenPrompt ? { updatedAtMs: agent.updatedAtMs } : {}),
+    });
     const syncedRunning = this.syncActiveProgress(agentId) ?? runningRec;
     if (syncedRunning) {
       this.bus.publish(
@@ -1681,6 +1688,7 @@ export class AgentKernel {
       latest && latest.isActive && this.bus.hasForegroundClient(latest.ownerUserId),
     );
     const latestVisibleBotTs = this.db.getLatestVisibleBotEntryTimestampMsAfterSeq(agentId, turnStartSeq);
+    const latestTurnReply = this.db.getLatestVisibleBotReplyAfterSeq(agentId, turnStartSeq);
     const hasVisibleError = status === 'error' && !turnOpts?.isOnboarding;
     const effectiveOutputTs = hasVisibleError
       ? Math.max(latestVisibleBotTs ?? 0, endMs)
@@ -1698,7 +1706,11 @@ export class AgentKernel {
     const finalRec = this.db.updateAgentFields(agentId, {
       isRunning: false,
       isComposingMessage: false,
-      lastActivityAtMs: endMs,
+      ...(effectiveOutputTs > 0
+        ? { lastActivityAtMs: endMs }
+        : latest
+          ? { updatedAtMs: latest.updatedAtMs }
+          : {}),
       ...(shouldUnread ? { hasUnread: true, unreadCount: (latest?.unreadCount ?? 0) + 1 } : {}),
       ...(shouldAdvanceViewedForSilentRead ? { lastViewedAtMs: Math.max(latest!.lastViewedAtMs ?? 0, endMs) } : {}),
     });
@@ -1712,13 +1724,13 @@ export class AgentKernel {
         { ownerUserId: syncedFinal.ownerUserId, agentId },
       );
 
-      if (status === 'completed') {
+      if (status === 'completed' && (latestVisibleBotTs !== null || !turnOpts?.hiddenPrompt)) {
         this.emitWebhookEvent(agentId, 'reply.completed', {
           agentId,
           turnId,
           requestId,
           status,
-          preview: summary.lastMessagePreview ?? '',
+          preview: latestTurnReply?.preview ?? '',
           durationMs: endMs - turnStart,
           usage: totalUsage,
           timestampMs: endMs,
@@ -1734,14 +1746,15 @@ export class AgentKernel {
         {},
       );
       const replyFreq = userNotifPrefs.frequency ?? hostNotifSettings?.notifications?.frequency ?? 'every-reply';
-      const replyPreview = summary.lastMessagePreview ?? '';
+      const replyPreview = latestTurnReply?.preview ?? '';
       const isAutomationTurn = turnOpts?.role === 'automation';
       const allowReplyNotif =
         globalNotifsEnabled &&
         syncedFinal.notifyOnUpdatesEnabled &&
         replyFreq !== 'action-needed' &&
-        (isAutomationTurn || !activeForegroundView) &&
+        (isAutomationTurn || (!activeForegroundView && !userViewedAfterOutput)) &&
         status === 'completed' &&
+        latestTurnReply !== null &&
         replyPreview.length > 0;
 
       if (allowReplyNotif) {
