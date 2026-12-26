@@ -137,6 +137,7 @@ struct SettingsView: View {
     }
 
     var body: some View {
+        let _ = session.language
         let p = RokBotPalette.forScheme(scheme)
         NavigationStack(path: $path) {
             ZStack(alignment: .top) {
@@ -2307,7 +2308,7 @@ private struct AppearanceSettingsView: View {
                                 .font(.system(size: RokBotType.navRowSize))
                                 .foregroundStyle(p.textPrimary)
                             Spacer()
-                            Text(L10n.isChinese ? session.globalAvatarStyle.nameZh : session.globalAvatarStyle.nameEn)
+                            Text(L10n.t(session.globalAvatarStyle.nameZh, session.globalAvatarStyle.nameEn))
                                 .font(.system(size: 14))
                                 .foregroundStyle(p.textSecondary)
                             ChevronGlyph()
@@ -2531,7 +2532,6 @@ private struct AppearanceSettingsView: View {
 private struct LanguageSettingsView: View {
     @Bindable var session: AppSessionViewModel
     @Environment(\.colorScheme) private var scheme
-    @State private var selectedKey: String = "system"
     @State private var searchText: String = ""
 
     private var filteredLanguages: [AppLanguage] {
@@ -2545,6 +2545,7 @@ private struct LanguageSettingsView: View {
     }
 
     var body: some View {
+        let selectedKey = effectiveLanguageKey(for: session.language)
         let p = RokBotPalette.forScheme(scheme)
         ScrollView {
             VStack(spacing: 12) {
@@ -2562,7 +2563,13 @@ private struct LanguageSettingsView: View {
 
                 RokBotCardGroup {
                     if searchText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                        languageRow(key: "system", title: L10n.t("跟随系统", "System"), subtitle: nil, palette: p) {
+                        languageRow(
+                            key: "system",
+                            selectedKey: selectedKey,
+                            title: L10n.t("跟随系统", "System"),
+                            subtitle: nil,
+                            palette: p
+                        ) {
                             UserDefaults.standard.set("", forKey: languageVariantDefaultsKey)
                             session.setLanguage(.system)
                         }
@@ -2573,6 +2580,7 @@ private struct LanguageSettingsView: View {
                         }
                         languageRow(
                             key: lang.rawValue,
+                            selectedKey: selectedKey,
                             title: lang.nativeName,
                             subtitle: lang.nativeName == lang.englishName ? nil : lang.englishName,
                             palette: p
@@ -2589,13 +2597,11 @@ private struct LanguageSettingsView: View {
         .background(p.bgPaper.ignoresSafeArea())
         .navigationTitle(L10n.t("语言", "Language"))
         .navigationBarTitleDisplayMode(.inline)
-        .onAppear {
-            selectedKey = effectiveLanguageKey(for: session.language)
-        }
     }
 
     private func languageRow(
         key: String,
+        selectedKey: String,
         title: String,
         subtitle: String?,
         palette p: RokBotPalette,
@@ -2603,7 +2609,6 @@ private struct LanguageSettingsView: View {
     ) -> some View {
         Button {
             RokBotHaptics.tick()
-            selectedKey = key
             action()
         } label: {
             HStack {
