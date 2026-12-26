@@ -1,26 +1,155 @@
 /**
- * Stateful streaming splitter & static sanitizer that isolates `<think>...</think>`,
- * `<thinking>...</thinking>`, `<thought>...</thought>`, and `<reasoning>...</reasoning>`
- * blocks (both leading and mid-stream) outside Markdown code fences / inline code
- * and routes them to `reasoning` events so internal thoughts never leak into chat replies.
+ * Stateful streaming splitter & static sanitizer that isolates reasoning blocks
+ * (`<think>`, `<thinking>`, `<thought>`, `<reasoning>`, `<antThinking>`,
+ * `<inner_monologue>`, `<reflection>`, `<scratchpad>`, optional attributes, and
+ * `<|thought|>`, `<|think|>`, `<|begin_of_thought|>` delimiters) outside Markdown
+ * code fences / inline code and routes them to `reasoning` events so internal
+ * thoughts never leak into user-visible chat replies.
+ *
+ * Also detects orphan leading closing tags emitted by chat templates that prefill
+ * `<think>` in the prompt (e.g. vLLM/Ollama/DeepSeek/Qwen/OpenRouter) and emits
+ * `{ type: 'discard-prefix-as-reasoning' }` so any pre-close draft is retroactively removed.
  */
 
-export type ThinkSplitEvent = { type: 'reasoning' | 'text'; delta: string };
+export type ThinkSplitEvent =
+  | { type: 'reasoning' | 'text'; delta: string }
+  | { type: 'discard-prefix-as-reasoning' };
 
-const THINK_TAG_NAMES = ['think', 'thinking', 'thought', 'reasoning'] as const;
-type ThinkTagName = (typeof THINK_TAG_NAMES)[number];
+const XML_THINK_TAGS = [
+  'think',
+  'thinking',
+  'thought',
+  'reasoning',
+  'antthinking',
+  'inner_monologue',
+  'reflection',
+  'scratchpad',
+] as const;
+type XmlThinkTagName = (typeof XML_THINK_TAGS)[number];
 
-const OPEN_TAGS = THINK_TAG_NAMES.map((t) => `<${t}>`);
-const CLOSE_TAGS = THINK_TAG_NAMES.map((t) => `</${t}>`);
+const SPECIAL_DELIMITERS = [
+  { open: '<|thought|>', close: '<|/thought|>' },
+  { open: '<|think|>', close: '<|/think|>' },
+  { open: '<|begin_of_thought|>', close: '<|end_of_thought|>' },
+] as const;
+
 const MAX_LEADING_WS_BUFFER = 64;
+const MAX_TAG_BUFFER_LEN = 64;
+
+type TagMatchResult =
+  | { kind: 'open'; closeTag: string; isXml: boolean }
+  | { kind: 'close' }
+  | { kind: 'prefix' }
+  | { kind: 'none' };
+
+function isTagAttrBoundary(ch: string | undefined): boolean {
+  return ch === ' ' || ch === '\t' || ch === '\r' || ch === '\n';
+}
+
+function classifyTagBuffer(buf: string): TagMatchResult {
+  const lower = buf.toLowerCase();
+
+  // 1. Special token delimiters (`<|thought|>`, `<|/thought|>`, `<|begin_of_thought|>`, etc.)
+  for (const delim of SPECIAL_DELIMITERS) {
+    if (lower === delim.open) {
+      return { kind: 'open', closeTag: delim.close, isXml: false };
+    }
+    if (lower === delim.close) {
+      return { kind: 'close' };
+    }
+  }
+  const couldBeSpecial = SPECIAL_DELIMITERS.some(
+    (d) => d.open.startsWith(lower) || d.close.startsWith(lower),
+  );
+  if (couldBeSpecial) {
+    return { kind: 'prefix' };
+  }
+
+  // 2. XML closing tags (`</think>`, `</think >`, etc.)
+  if (lower.startsWith('</')) {
+    const rest = lower.slice(2);
+    if (rest.length === 0) return { kind: 'prefix' };
+    for (const tag of XML_THINK_TAGS) {
+      if (tag.startsWith(rest)) return { kind: 'prefix' };
+      if (rest.startsWith(tag)) {
+        const after = rest.slice(tag.length);
+        if (after === '>') return { kind: 'close' };
+        if (/^[ \t\r\n]+>$/.test(after)) return { kind: 'close' };
+        if (/^[ \t\r\n]*$/.test(after) && buf.length <= MAX_TAG_BUFFER_LEN) {
+          return { kind: 'prefix' };
+        }
+        return { kind: 'none' };
+      }
+    }
+    return { kind: 'none' };
+  }
+
+  // 3. XML opening tags (`<think>`, `<think >`, `<thought type="internal">`, etc.)
+  if (!lower.startsWith('<')) return { kind: 'none' };
+  const body = lower.slice(1);
+  if (body.length === 0) return { kind: 'prefix' };
+
+  for (const tag of XML_THINK_TAGS) {
+    if (tag.startsWith(body)) return { kind: 'prefix' };
+    if (body.startsWith(tag)) {
+      const after = body.slice(tag.length);
+      if (after === '>') {
+        return { kind: 'open', closeTag: `</${tag}>`, isXml: true };
+      }
+      const nextCh = after[0];
+      if (!isTagAttrBoundary(nextCh)) {
+        continue;
+      }
+      if (after.endsWith('>')) {
+        // Reject self-closing tags like `<think/>` or embedded `<` in malformed buffers.
+        if (after.slice(0, -1).includes('<')) continue;
+        return { kind: 'open', closeTag: `</${tag}>`, isXml: true };
+      }
+      if (buf.length >= MAX_TAG_BUFFER_LEN || after.includes('<')) {
+        continue;
+      }
+      return { kind: 'prefix' };
+    }
+  }
+
+  // Keep buffering `<|` prefix check was handled above; nothing else matches.
+  return { kind: 'none' };
+}
+
+function findCloseTag(
+  buffer: string,
+  closeTag: string,
+  isXml: boolean,
+): { start: number; end: number } | null {
+  const lower = buffer.toLowerCase();
+  if (!isXml) {
+    const idx = lower.indexOf(closeTag);
+    return idx >= 0 ? { start: idx, end: idx + closeTag.length } : null;
+  }
+  const stem = closeTag.slice(0, -1); // e.g. `</think`
+  let searchFrom = 0;
+  while (searchFrom < lower.length) {
+    const idx = lower.indexOf(stem, searchFrom);
+    if (idx < 0) return null;
+    let p = idx + stem.length;
+    while (p < lower.length && isTagAttrBoundary(lower[p])) p += 1;
+    if (p < lower.length && lower[p] === '>') {
+      return { start: idx, end: p + 1 };
+    }
+    searchFrom = idx + 1;
+  }
+  return null;
+}
 
 export class ThinkTagSplitter {
   private state: 'leading' | 'normal' | 'inside' | 'post-close' | 'done' = 'leading';
   private leadingWsBuffer = '';
   private hasEmittedText = false;
+  private seenClosedThinkBlock = false;
   private tagBuffer = '';
   private closeBuffer = '';
-  private activeTag: ThinkTagName | null = null;
+  private activeCloseTag = '</think>';
+  private activeIsXml = true;
 
   // Code-context tracking (outside thinking blocks) so code examples are never stripped.
   private atLineStart = true;
@@ -40,7 +169,7 @@ export class ThinkTagSplitter {
     const out: ThinkSplitEvent[] = [];
     if (this.state === 'inside') {
       if (this.closeBuffer.length > 0) {
-        out.push({ type: 'reasoning', delta: this.closeBuffer });
+        this.emitReasoning(this.closeBuffer, out);
         this.closeBuffer = '';
       }
     } else {
@@ -54,7 +183,6 @@ export class ThinkTagSplitter {
       }
     }
     this.state = 'done';
-    this.activeTag = null;
     return out;
   }
 
@@ -89,27 +217,31 @@ export class ThinkTagSplitter {
     }
   }
 
-  private processChunk(chunk: string, out: ThinkSplitEvent[]): void {
+  private processChunk(initialChunk: string, out: ThinkSplitEvent[]): void {
+    let chunk = initialChunk;
     let i = 0;
     while (i < chunk.length) {
       if (this.state === 'inside') {
-        const closeTag = `</${this.activeTag ?? 'think'}>`;
+        const closeTag = this.activeCloseTag;
         this.closeBuffer += chunk.slice(i);
         i = chunk.length;
-        const closeIdx = this.closeBuffer.toLowerCase().indexOf(closeTag);
-        if (closeIdx >= 0) {
-          const reasoningPart = this.closeBuffer.slice(0, closeIdx);
-          const afterClose = this.closeBuffer.slice(closeIdx + closeTag.length);
+        const match = findCloseTag(this.closeBuffer, closeTag, this.activeIsXml);
+        if (match) {
+          const reasoningPart = this.closeBuffer.slice(0, match.start);
+          const afterClose = this.closeBuffer.slice(match.end);
           this.closeBuffer = '';
-          this.activeTag = null;
+          this.seenClosedThinkBlock = true;
           this.state = 'post-close';
           this.emitReasoning(reasoningPart, out);
           if (afterClose.length > 0) {
-            this.processChunk(afterClose, out);
+            chunk = afterClose;
+            i = 0;
+            continue;
           }
           return;
         }
-        const holdLen = closeTag.length - 1;
+        // Hold back enough tail chars for split closing tags (allow modest whitespace before `>` for XML).
+        const holdLen = Math.max(closeTag.length - 1, this.activeIsXml ? closeTag.length + 7 : closeTag.length - 1);
         if (this.closeBuffer.length > holdLen) {
           const emitLen = this.closeBuffer.length - holdLen;
           const emitPart = this.closeBuffer.slice(0, emitLen);
@@ -134,13 +266,13 @@ export class ThinkTagSplitter {
         }
       }
 
-      // If buffering a candidate `<think...>` or `</think...>` tag
+      // If buffering a candidate opening/closing think tag or delimiter
       if (this.tagBuffer.length > 0) {
         this.tagBuffer += ch;
-        const lower = this.tagBuffer.toLowerCase();
-        const openIdx = OPEN_TAGS.indexOf(lower);
-        if (openIdx >= 0) {
-          this.activeTag = THINK_TAG_NAMES[openIdx]!;
+        const res = classifyTagBuffer(this.tagBuffer);
+        if (res.kind === 'open') {
+          this.activeCloseTag = res.closeTag;
+          this.activeIsXml = res.isXml;
           this.tagBuffer = '';
           if (!this.hasEmittedText) {
             this.leadingWsBuffer = '';
@@ -148,21 +280,40 @@ export class ThinkTagSplitter {
           this.state = 'inside';
           continue;
         }
-        if (CLOSE_TAGS.includes(lower)) {
-          // Stray unmatched closing think tag outside a think block: drop tag cleanly.
+        if (res.kind === 'close') {
           this.tagBuffer = '';
-          this.state = 'post-close';
+          if (!this.seenClosedThinkBlock) {
+            // Prefill-opened thinking block (e.g. prompt ended with `<think>`):
+            // retroactively discard everything emitted before this closing tag as reasoning.
+            this.seenClosedThinkBlock = true;
+            this.hasEmittedText = false;
+            this.leadingWsBuffer = '';
+            this.fenceProbe = '';
+            this.backtickRun = '';
+            this.atLineStart = true;
+            this.inFence = null;
+            this.inlineBackticks = 0;
+            this.state = 'post-close';
+            out.push({ type: 'discard-prefix-as-reasoning' });
+          } else {
+            this.state = 'post-close';
+          }
           continue;
         }
-        if (OPEN_TAGS.some((t) => t.startsWith(lower)) || CLOSE_TAGS.some((t) => t.startsWith(lower))) {
+        if (res.kind === 'prefix') {
           continue;
         }
-        // Not a think tag: flush buffered prefix and continue normal processing.
+        // Not a think tag: emit ONLY the first char as normal text and re-scan the rest
+        // so sequences like `<<think>` immediately start a fresh tag probe at index 1.
         const flushed = this.tagBuffer;
         this.tagBuffer = '';
         this.flushLeadingWsAsText(out);
         if (this.state === 'leading') this.state = 'normal';
-        this.processNormalNonTagChars(flushed, out);
+        this.processNormalChar(flushed[0]!, out);
+        if (flushed.length > 1) {
+          chunk = flushed.slice(1) + chunk.slice(i);
+          i = 0;
+        }
         continue;
       }
 
@@ -200,12 +351,6 @@ export class ThinkTagSplitter {
     }
   }
 
-  private processNormalNonTagChars(text: string, out: ThinkSplitEvent[]): void {
-    for (let j = 0; j < text.length; j++) {
-      this.processNormalChar(text[j]!, out);
-    }
-  }
-
   private processNormalChar(ch: string, out: ThinkSplitEvent[]): void {
     // Handle pending inline backtick run (when not probing a line-start fence)
     if (this.backtickRun.length > 0) {
@@ -235,7 +380,12 @@ export class ThinkTagSplitter {
         this.fenceProbe = ch;
         return;
       }
-      if (this.fenceProbe.length > 0 && (ch === ' ' || ch === '\t') && !this.fenceProbe.includes('`') && !this.fenceProbe.includes('~')) {
+      if (
+        this.fenceProbe.length > 0 &&
+        (ch === ' ' || ch === '\t') &&
+        !this.fenceProbe.includes('`') &&
+        !this.fenceProbe.includes('~')
+      ) {
         this.fenceProbe += ch;
         if (this.fenceProbe.length > 4) {
           const flushed = this.fenceProbe;
@@ -271,7 +421,11 @@ export class ThinkTagSplitter {
           if (!this.inFence) {
             this.inFence = { char: fenceChar, len: trimmed.length };
             this.inlineBackticks = 0;
-          } else if (this.inFence.char === fenceChar && trimmed.length >= this.inFence.len && (ch === '\n' || ch === '\r')) {
+          } else if (
+            this.inFence.char === fenceChar &&
+            trimmed.length >= this.inFence.len &&
+            (ch === '\n' || ch === '\r')
+          ) {
             this.inFence = null;
           }
           this.emitText(probe, out);
@@ -297,7 +451,6 @@ export class ThinkTagSplitter {
       }
     }
 
-    // Check closing fence when inside a fenced code block (Wait: line-start handled above, except when line started directly with ```)
     if (!this.inFence && ch === '`') {
       this.backtickRun = '`';
       this.atLineStart = false;
@@ -316,16 +469,21 @@ export class ThinkTagSplitter {
 export class LeadingThinkTagSplitter extends ThinkTagSplitter {}
 
 /**
- * Strip all `<think>`, `<thinking>`, `<thought>`, `<reasoning>` blocks (including unclosed trailing ones)
- * outside Markdown code fences and inline code spans.
+ * Strip all supported thinking/reasoning blocks (including unclosed trailing blocks
+ * and prefill-opened orphan leading closing tags) outside Markdown code fences and
+ * inline code spans.
  */
 export function stripThinkTagBlocks(raw: string): string {
-  if (!raw || !/[<]/.test(raw)) return raw;
+  if (!raw || !raw.includes('<')) return raw;
   const splitter = new ThinkTagSplitter();
   const events = [...splitter.push(raw), ...splitter.finish()];
-  return events
-    .filter((e) => e.type === 'text')
-    .map((e) => e.delta)
-    .join('')
-    .replace(/^(?:[ \t]*\r?\n)+/, '');
+  let text = '';
+  for (const ev of events) {
+    if (ev.type === 'text') {
+      text += ev.delta;
+    } else if (ev.type === 'discard-prefix-as-reasoning') {
+      text = '';
+    }
+  }
+  return text.replace(/^(?:[ \t]*\r?\n)+/, '');
 }

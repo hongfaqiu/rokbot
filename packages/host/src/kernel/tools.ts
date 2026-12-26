@@ -40,6 +40,7 @@ import { isOasisAvailable, runOasisAction } from './oasis-browser.js';
 import { compileVmprintPdf, type VmprintMargins, type VmprintPageSize, type VmprintPreset } from './vmprint-doc.js';
 import { registerToolHints } from './engine/tool-hints.js';
 import type { PromptRole } from './prompt-assembler.js';
+import { stripThinkTagBlocks } from './providers/think-tag-filter.js';
 import type { FetchLike, ToolSpec } from './providers/types.js';
 import { isValidCron, type AutomationScheduler } from './scheduler.js';
 
@@ -769,6 +770,10 @@ export const KERNEL_TOOL_SPECS: ToolSpec[] = [
         content: { type: 'string' },
         message: { type: 'string' },
         replyTo: { type: 'string', description: 'Optional transcript entry ID to quote-reply to.' },
+        end_turn: {
+          type: 'boolean',
+          description: 'Set true when this message finishes your turn so no extra follow-up step runs.',
+        },
       },
       required: ['content'],
     },
@@ -3735,7 +3740,7 @@ export class ToolRunner {
     }
 
     if (toolName === 'SendToUser') {
-      const content = String(args.content ?? args.message ?? '').trim();
+      const content = stripThinkTagBlocks(String(args.content ?? args.message ?? '')).trim();
       if (!content) return { output: { error: 'content is required' }, isError: true };
       if (this.hooks.sendToUserFn) {
         const res = this.hooks.sendToUserFn({
@@ -3746,9 +3751,18 @@ export class ToolRunner {
           author: opts?.author,
           ...(typeof args.replyTo === 'string' && args.replyTo.trim() ? { replyTo: args.replyTo.trim() } : {}),
         });
-        return { output: res, isError: !res.ok };
+        return {
+          output: args.end_turn === true ? { ...res, endTurn: true } : res,
+          isError: !res.ok,
+        };
       }
-      return { output: { ok: true, content } };
+      return {
+        output: {
+          ok: true,
+          content,
+          ...(args.end_turn === true ? { endTurn: true } : {}),
+        },
+      };
     }
 
     if (BOX_DISABLED_TOOLS.has(toolName)) {

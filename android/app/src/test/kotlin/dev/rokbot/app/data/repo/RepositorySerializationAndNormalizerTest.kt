@@ -158,5 +158,23 @@ class RepositorySerializationAndNormalizerTest {
         assertTrue(reply.content.contains("<think>keep in code</think>"))
         assertFalse(TranscriptNormalizer.stripMarkdownForPreview("<thought>secret</thought>Hello").contains("secret"))
         assertEquals("Hello", TranscriptNormalizer.stripMarkdownForPreview("<thought>secret</thought>Hello"))
+
+        // Orphan leading closing tag (prefill-opened thinking block) discards prefix
+        assertEquals("Final answer", TranscriptNormalizer.stripThinkingTags("Internal draft...</think>\nFinal answer"))
+        // Attributes and special-token delimiters
+        assertEquals(
+            "Clean reply",
+            TranscriptNormalizer.stripThinkingTags(
+                "<thought type=\"internal\">hidden</thought>\n<|thought|>also hidden<|/thought|>\nClean reply"
+            )
+        )
+        assertEquals(
+            "Ok",
+            TranscriptNormalizer.stripThinkingTags("<|begin_of_thought|>deep thought<|end_of_thought|>\nOk")
+        )
+        assertEquals(
+            "Use `<think>x</think>` or `</think>` literally.",
+            TranscriptNormalizer.stripThinkingTags("Use `<think>x</think>` or `</think>` literally.")
+        )
     }
 }

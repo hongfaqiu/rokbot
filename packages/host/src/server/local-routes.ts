@@ -28,6 +28,7 @@ import type { EventBus } from '../events/bus.js';
 import type { CuaRelay } from '../kernel/cua-relay.js';
 import { isUserVoiceHabitCandidate, type AgentKernel } from '../kernel/kernel.js';
 import { sanitizeOAuthErrorMessage, type ModelOAuthManager } from '../kernel/oauth-providers.js';
+import { stripThinkTagBlocks } from '../kernel/providers/think-tag-filter.js';
 import type { FetchLike } from '../kernel/providers/types.js';
 import type { ModelRouter } from '../kernel/router.js';
 import { isValidCron, type AutomationScheduler } from '../kernel/scheduler.js';
@@ -939,9 +940,10 @@ export async function handleLocalRoute(
                 },
                 'suggestions',
               )) {
-                if (event.type === 'text') raw += event.delta;
+                if (event.type === 'discard-prefix-as-reasoning') raw = '';
+                else if (event.type === 'text') raw += event.delta;
               }
-              const m = /\[[\s\S]*\]/.exec(raw);
+              const m = /\[[\s\S]*\]/.exec(stripThinkTagBlocks(raw));
               if (m) {
                 const arr = JSON.parse(m[0]) as unknown[];
                 const cleaned = arr.map((x) => sanitizeUserVoiceText(String(x ?? ''))).filter(Boolean).slice(0, 3);
@@ -1000,9 +1002,10 @@ export async function handleLocalRoute(
               },
               'suggestions',
             )) {
-              if (event.type === 'text') raw += event.delta;
+              if (event.type === 'discard-prefix-as-reasoning') raw = '';
+              else if (event.type === 'text') raw += event.delta;
             }
-            const m = /\[[\s\S]*\]/.exec(raw);
+            const m = /\[[\s\S]*\]/.exec(stripThinkTagBlocks(raw));
             if (m) {
               const arr = JSON.parse(m[0]) as unknown[];
               aiSuggestions = arr.map((x) => sanitizeUserVoiceText(String(x ?? ''))).filter(Boolean).slice(0, 3);
@@ -1123,9 +1126,10 @@ export async function handleLocalRoute(
             },
             'suggestions',
           )) {
-            if (event.type === 'text') raw += event.delta;
+            if (event.type === 'discard-prefix-as-reasoning') raw = '';
+            else if (event.type === 'text') raw += event.delta;
           }
-          const suffix = raw.replace(/[\r\n]+/g, ' ').slice(0, 80);
+          const suffix = stripThinkTagBlocks(raw).replace(/[\r\n]+/g, ' ').slice(0, 80);
           if (suffix.trim() && isUserVoiceHabitCandidate(text.trim() + suffix)) {
             completion = suffix;
             source = 'model';

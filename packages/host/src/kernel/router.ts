@@ -1454,6 +1454,8 @@ export class ModelRouter {
                 }
                 bufferedEvents.length = 0;
                 yield { event, candidate: cand };
+              } else if (event.type === 'discard-prefix-as-reasoning') {
+                // No visible text has been forwarded yet during pre-visible buffering.
               } else {
                 bufferedEvents.push(event);
               }

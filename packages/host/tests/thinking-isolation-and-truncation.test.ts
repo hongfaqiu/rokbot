@@ -5,7 +5,11 @@ import path from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import { HostHttpClient } from '@rokbot/protocol';
 import { LENGTH_REASONING_TRUNCATION_PROMPT } from '../src/kernel/engine/turn-state.js';
+import { createAnthropicProvider } from '../src/kernel/providers/anthropic.js';
+import { createOpenAiChatProvider } from '../src/kernel/providers/openai-chat.js';
+import { createOpenAiResponsesProvider } from '../src/kernel/providers/openai-responses.js';
 import { stripThinkTagBlocks, ThinkTagSplitter } from '../src/kernel/providers/think-tag-filter.js';
+import type { StreamEvent } from '../src/kernel/providers/types.js';
 import { createHostServer, type HostServer } from '../src/server/app.js';
 import { uuid } from '../src/util/ids.js';
 
@@ -110,7 +114,37 @@ describe('Thinking isolation, length truncation continuation, and hidden-turn si
     expect(text).not.toContain('hidden tail');
 
     expect(stripThinkTagBlocks('<thought>secret</thought>\nVisible answer')).toBe('Visible answer');
-    expect(stripThinkTagBlocks('Visible</think>\nMore')).toBe('Visible\nMore');
+    // Orphan leading closing tag (prefill-opened thinking block) discards prefix before close tag
+    expect(stripThinkTagBlocks('Internal draft...</think>\nFinal answer')).toBe('Final answer');
+    // Chained `<` prefix-flush bug: `<<think>` must still strip `<think>...</think>`
+    expect(stripThinkTagBlocks('<<think>secret</think>ok')).toBe('<ok');
+    // Extended tags, attributes, and special delimiters
+    expect(
+      stripThinkTagBlocks(
+        '<antThinking>a</antThinking><inner_monologue>b</inner_monologue><reflection>c</reflection><scratchpad>d</scratchpad>' +
+          '<thought type="internal">e</thought><|thought|>f<|/thought|><|think|>g<|/think|><|begin_of_thought|>h<|end_of_thought|>Clean',
+      ),
+    ).toBe('Clean');
+    // Preserve code examples containing closing tags and special delimiters
+    expect(stripThinkTagBlocks('Use `</think>` and `<think>x</think>` literally.')).toBe(
+      'Use `</think>` and `<think>x</think>` literally.',
+    );
+
+    // Streaming orphan close emits discard-prefix-as-reasoning once, not on later stray close tags
+    const orphanSplitter = new ThinkTagSplitter();
+    const orphanEvents = [
+      ...orphanSplitter.push('prefill thought '),
+      ...orphanSplitter.push('still thinking</th'),
+      ...orphanSplitter.push('ink>\n\nReal reply</think> tail'),
+      ...orphanSplitter.finish(),
+    ];
+    expect(orphanEvents.filter((e) => e.type === 'discard-prefix-as-reasoning')).toHaveLength(1);
+    let reconstructed = '';
+    for (const ev of orphanEvents) {
+      if (ev.type === 'discard-prefix-as-reasoning') reconstructed = '';
+      else if (ev.type === 'text') reconstructed += ev.delta;
+    }
+    expect(reconstructed).toBe('Real reply tail');
   });
 
   it('handles OpenAI-compat thinking/thought/reasoning_details and array content without leaking to transcript', async () => {
@@ -240,5 +274,420 @@ describe('Thinking isolation, length truncation continuation, and hidden-turn si
     expect(prevAssistant?.content).toBe('Initial answer.');
     expect(String(prevAssistant?.content ?? '')).not.toContain('legacy leaked thought');
     expect(sentMessages.at(-1)?.role).toBe('user');
+  });
+
+  it('retroactively removes a streamed bubble when an orphan leading </think> arrives', async () => {
+    const h = await setupMockServer(() => [
+      { choices: [{ delta: { content: 'Prefill internal analysis before tag. ' }, finish_reason: null }] },
+      { choices: [{ delta: { content: 'Still drafting...</think>\n\nClean final answer.' }, finish_reason: null }] },
+      { choices: [{ delta: {}, finish_reason: 'stop' }] },
+    ]);
+    await fetch(`${h.server.url}/local/settings`, {
+      method: 'PATCH',
+      headers: { Authorization: `Bearer ${h.token}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ streamingReplies: true }),
+    });
+
+    await h.client.sendPrompt({ agentId: 'main', clientNonce: uuid(), prompt: 'Answer cleanly' });
+    await h.server.kernel.drainAgent('main');
+
+    const tail = h.server.db.getTranscriptTail('main', undefined, 20).entries;
+    const replies = tail
+      .filter((e) => e.kind === 'send-message')
+      .map((e) => String((e as { message?: { content?: string } }).message?.content ?? ''));
+    expect(replies).toEqual(['Clean final answer.']);
+  });
+
+  it('suppresses post-SendToUser untagged self-talk (streaming OFF and ON) and post-SendToUser length retries', async () => {
+    for (const streamingReplies of [false, true]) {
+      const h = await setupMockServer((_body, callIdx) => {
+        if (callIdx === 1) {
+          return [
+            {
+              choices: [
+                {
+                  delta: {
+                    tool_calls: [
+                      {
+                        index: 0,
+                        id: 'tc-stu-1',
+                        type: 'function',
+                        function: {
+                          name: 'SendToUser',
+                          arguments: JSON.stringify({ content: '已经派反重力去修了，修完发你。' }),
+                        },
+                      },
+                    ],
+                  },
+                  finish_reason: null,
+                },
+              ],
+            },
+            { choices: [{ delta: {}, finish_reason: 'tool_calls' }] },
+          ];
+        }
+        return [
+          {
+            choices: [
+              {
+                delta: {
+                  content:
+                    'plets.\n\nWait — I should double-check my claim "decode 100% fails" is right.\n\nI\'ll end. Not needed.',
+                },
+                finish_reason: 'stop',
+              },
+            ],
+          },
+        ];
+      });
+      await fetch(`${h.server.url}/local/settings`, {
+        method: 'PATCH',
+        headers: { Authorization: `Bearer ${h.token}`, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ streamingReplies }),
+      });
+
+      await h.client.sendPrompt({ agentId: 'main', clientNonce: uuid(), prompt: '修一下头像' });
+      await h.server.kernel.drainAgent('main');
+
+      const replies = h.server.db
+        .getTranscriptTail('main', undefined, 20)
+        .entries.filter((e) => e.kind === 'send-message')
+        .map((e) => String((e as { message?: { content?: string } }).message?.content ?? ''));
+      expect(replies).toEqual(['已经派反重力去修了，修完发你。']);
+    }
+
+    // Length truncation after SendToUser must NOT trigger continuation retry
+    const hLen = await setupMockServer((_body, callIdx) => {
+      if (callIdx === 1) {
+        return [
+          {
+            choices: [
+              {
+                delta: {
+                  tool_calls: [
+                    {
+                      index: 0,
+                      id: 'tc-stu-len',
+                      type: 'function',
+                      function: {
+                        name: 'SendToUser',
+                        arguments: JSON.stringify({ content: '已处理完成。' }),
+                      },
+                    },
+                  ],
+                },
+                finish_reason: null,
+              },
+            ],
+          },
+          { choices: [{ delta: {}, finish_reason: 'tool_calls' }] },
+        ];
+      }
+      return [{ choices: [{ delta: { reasoning_content: 'Long post-send thought' }, finish_reason: 'length' }] }];
+    });
+    await hLen.client.sendPrompt({ agentId: 'main', clientNonce: uuid(), prompt: '完成吧' });
+    await hLen.server.kernel.drainAgent('main');
+    expect(hLen.getCalls()).toBe(2);
+    const lenReplies = hLen.server.db
+      .getTranscriptTail('main', undefined, 20)
+      .entries.filter((e) => e.kind === 'send-message')
+      .map((e) => String((e as { message?: { content?: string } }).message?.content ?? ''));
+    expect(lenReplies).toEqual(['已处理完成。']);
+  });
+
+  it('delivers plain-text conclusion after substantive work post-SendToUser (issue #14 parity), suppresses same-step pre-tool text, deduplicates, and honors end_turn', async () => {
+    // 1. Issue #14 parity
+    const h14 = await setupMockServer((_body, callIdx) => {
+      if (callIdx === 1) {
+        return [
+          {
+            choices: [
+              {
+                delta: {
+                  tool_calls: [
+                    {
+                      index: 0,
+                      id: 'tc-prog-1',
+                      type: 'function',
+                      function: { name: 'SendToUser', arguments: JSON.stringify({ content: '收到，我去查一下' }) },
+                    },
+                  ],
+                },
+              },
+            ],
+          },
+          { choices: [{ delta: {}, finish_reason: 'tool_calls' }] },
+        ];
+      }
+      if (callIdx === 2) {
+        return [
+          {
+            choices: [
+              {
+                delta: {
+                  tool_calls: [
+                    {
+                      index: 0,
+                      id: 'tc-list-1',
+                      type: 'function',
+                      function: { name: 'ListAgents', arguments: '{}' },
+                    },
+                  ],
+                },
+              },
+            ],
+          },
+          { choices: [{ delta: {}, finish_reason: 'tool_calls' }] },
+        ];
+      }
+      return [{ choices: [{ delta: { content: '查完了。' }, finish_reason: 'stop' }] }];
+    });
+    await h14.client.sendPrompt({ agentId: 'main', clientNonce: uuid(), prompt: '查一下列表' });
+    await h14.server.kernel.drainAgent('main');
+    const r14 = h14.server.db
+      .getTranscriptTail('main', undefined, 30)
+      .entries.filter((e) => e.kind === 'send-message')
+      .map((e) => String((e as { message?: { content?: string } }).message?.content ?? ''));
+    expect(r14).toEqual(['收到，我去查一下', '查完了。']);
+
+    // 2. Same-step SendToUser suppresses pre-tool streamed text
+    const hSame = await setupMockServer((_body, callIdx) => {
+      if (callIdx === 1) {
+        return [
+          { choices: [{ delta: { content: 'Let me send this reply now to the user properly.' }, finish_reason: null }] },
+          {
+            choices: [
+              {
+                delta: {
+                  tool_calls: [
+                    {
+                      index: 0,
+                      id: 'tc-same-1',
+                      type: 'function',
+                      function: { name: 'SendToUser', arguments: JSON.stringify({ content: '正式回复' }) },
+                    },
+                  ],
+                },
+              },
+            ],
+          },
+          { choices: [{ delta: {}, finish_reason: 'tool_calls' }] },
+        ];
+      }
+      return [{ choices: [{ delta: {}, finish_reason: 'stop' }] }];
+    });
+    await fetch(`${hSame.server.url}/local/settings`, {
+      method: 'PATCH',
+      headers: { Authorization: `Bearer ${hSame.token}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ streamingReplies: true }),
+    });
+    await hSame.client.sendPrompt({ agentId: 'main', clientNonce: uuid(), prompt: '发送' });
+    await hSame.server.kernel.drainAgent('main');
+    const rSame = hSame.server.db
+      .getTranscriptTail('main', undefined, 20)
+      .entries.filter((e) => e.kind === 'send-message')
+      .map((e) => String((e as { message?: { content?: string } }).message?.content ?? ''));
+    expect(rSame).toEqual(['正式回复']);
+
+    // 3. end_turn: true stops turn after 1 LLM call
+    const hEnd = await setupMockServer(() => [
+      {
+        choices: [
+          {
+            delta: {
+              tool_calls: [
+                {
+                  index: 0,
+                  id: 'tc-end-1',
+                  type: 'function',
+                  function: { name: 'SendToUser', arguments: JSON.stringify({ content: '搞定了', end_turn: true }) },
+                },
+              ],
+            },
+          },
+        ],
+      },
+      { choices: [{ delta: {}, finish_reason: 'tool_calls' }] },
+    ]);
+    await hEnd.client.sendPrompt({ agentId: 'main', clientNonce: uuid(), prompt: '搞定' });
+    await hEnd.server.kernel.drainAgent('main');
+    expect(hEnd.getCalls()).toBe(1);
+    const rEnd = hEnd.server.db
+      .getTranscriptTail('main', undefined, 20)
+      .entries.filter((e) => e.kind === 'send-message')
+      .map((e) => String((e as { message?: { content?: string } }).message?.content ?? ''));
+    expect(rEnd).toEqual(['搞定了']);
+
+    // 4. alreadySentThisTurn deduplication after substantive work
+    const hDedup = await setupMockServer((_body, callIdx) => {
+      if (callIdx === 1) {
+        return [
+          {
+            choices: [
+              {
+                delta: {
+                  tool_calls: [
+                    {
+                      index: 0,
+                      id: 'tc-dd-1',
+                      type: 'function',
+                      function: { name: 'SendToUser', arguments: JSON.stringify({ content: '结果如下' }) },
+                    },
+                  ],
+                },
+              },
+            ],
+          },
+          { choices: [{ delta: {}, finish_reason: 'tool_calls' }] },
+        ];
+      }
+      if (callIdx === 2) {
+        return [
+          {
+            choices: [
+              {
+                delta: {
+                  tool_calls: [
+                    { index: 0, id: 'tc-dd-2', type: 'function', function: { name: 'ListAgents', arguments: '{}' } },
+                  ],
+                },
+              },
+            ],
+          },
+          { choices: [{ delta: {}, finish_reason: 'tool_calls' }] },
+        ];
+      }
+      return [{ choices: [{ delta: { content: '结果如下' }, finish_reason: 'stop' }] }];
+    });
+    await hDedup.client.sendPrompt({ agentId: 'main', clientNonce: uuid(), prompt: '汇报' });
+    await hDedup.server.kernel.drainAgent('main');
+    const rDedup = hDedup.server.db
+      .getTranscriptTail('main', undefined, 20)
+      .entries.filter((e) => e.kind === 'send-message')
+      .map((e) => String((e as { message?: { content?: string } }).message?.content ?? ''));
+    expect(rDedup).toEqual(['结果如下']);
+  });
+
+  it('hardens openai-chat, anthropic, and openai-responses adapters against reasoning leaks and default-effort 4096 caps', async () => {
+    const collect = async (it: AsyncIterable<StreamEvent>): Promise<StreamEvent[]> => {
+      const out: StreamEvent[] = [];
+      for await (const e of it) out.push(e);
+      return out;
+    };
+
+    // OpenAI Chat: reasoning_text, Gemini thought: true, redacted_thinking
+    const chatFetch = async () =>
+      new Response(
+        [
+          { choices: [{ delta: { reasoning_text: 'Cursor reasoning. ' } }] },
+          {
+            choices: [
+              {
+                delta: {
+                  content: [
+                    { type: 'text', text: 'Gemini internal thought. ', thought: true },
+                    { type: 'redacted_thinking', content: 'Redacted. ' },
+                    { type: 'text', text: 'Visible chat answer.' },
+                  ],
+                },
+              },
+            ],
+          },
+          { choices: [{ delta: {}, finish_reason: 'stop' }] },
+        ]
+          .map((f) => `data: ${JSON.stringify(f)}\n\n`)
+          .join('') + 'data: [DONE]\n\n',
+        { status: 200, headers: { 'content-type': 'text/event-stream' } },
+      );
+    const chatProvider = createOpenAiChatProvider(
+      { id: 'p-chat', name: 'Chat', apiFormat: 'openai', baseUrl: 'http://mock/v1', apiKey: 'sk-test' },
+      chatFetch as typeof fetch,
+    );
+    const chatEvents = await collect(
+      chatProvider.stream({ model: 'gemini-2.5-pro', messages: [{ role: 'user', content: 'hi' }] }),
+    );
+    expect(chatEvents.filter((e) => e.type === 'text').map((e) => e.delta).join('')).toBe('Visible chat answer.');
+    expect(chatEvents.filter((e) => e.type === 'reasoning').map((e) => e.delta).join('')).toBe(
+      'Cursor reasoning. Gemini internal thought. Redacted. ',
+    );
+
+    // Anthropic: claude-sonnet-4-6 default effort uses adaptive thinking & max_tokens: 64000; isolates thought/reasoning blocks & <think>
+    let anthBody: Record<string, unknown> = {};
+    const anthFetch = async (_url: string, init: RequestInit) => {
+      anthBody = JSON.parse(String(init.body ?? '{}')) as Record<string, unknown>;
+      const sse =
+        'event: content_block_start\ndata: {"type":"content_block_start","index":0,"content_block":{"type":"thought","thought":"Proxy thought"}}\n\n' +
+        'event: content_block_start\ndata: {"type":"content_block_start","index":1,"content_block":{"type":"text","text":""}}\n\n' +
+        'event: content_block_delta\ndata: {"type":"content_block_delta","index":1,"delta":{"type":"reasoning_delta","reasoning":"More hidden"}}\n\n' +
+        'event: content_block_delta\ndata: {"type":"content_block_delta","index":1,"delta":{"type":"text_delta","text":"<think>In text</think>Anthropic answer"}}\n\n' +
+        'event: content_block_stop\ndata: {"type":"content_block_stop","index":1}\n\n' +
+        'event: message_delta\ndata: {"type":"message_delta","delta":{"stop_reason":"end_turn"},"usage":{"input_tokens":10,"output_tokens":5}}\n\n' +
+        'event: message_stop\ndata: {"type":"message_stop"}\n\n';
+      return new Response(sse, { status: 200, headers: { 'content-type': 'text/event-stream' } });
+    };
+    const anthProvider = createAnthropicProvider(
+      { id: 'p-anth', name: 'Anth', apiFormat: 'anthropic', baseUrl: 'http://mock/v1', apiKey: 'sk-ant' },
+      anthFetch as typeof fetch,
+    );
+    const anthEvents = await collect(
+      anthProvider.stream({
+        model: 'claude-sonnet-4-6',
+        effort: 'default',
+        messages: [{ role: 'user', content: 'hi' }],
+      }),
+    );
+    expect(anthBody.max_tokens).toBe(64_000);
+    expect(anthBody.thinking).toEqual({ type: 'adaptive', display: 'summarized' });
+    expect(anthBody.output_config).toBeUndefined();
+    expect(anthEvents.filter((e) => e.type === 'text').map((e) => e.delta).join('')).toBe('Anthropic answer');
+    expect(anthEvents.filter((e) => e.type === 'reasoning').map((e) => e.delta).join('')).toContain('Proxy thought');
+    expect(anthEvents.filter((e) => e.type === 'reasoning').map((e) => e.delta).join('')).toContain('In text');
+
+    // OpenAI Responses: commentary phase + reasoning item + response.reasoning.delta + <think> in final_answer
+    const respFetch = async () => {
+      const sse =
+        'event: response.reasoning.delta\ndata: {"type":"response.reasoning.delta","output_index":0,"item_id":"rs_1","delta":"R1 "}\n\n' +
+        'event: response.output_item.added\ndata: {"type":"response.output_item.added","output_index":1,"item":{"id":"msg_c","type":"message","phase":"commentary"}}\n\n' +
+        'event: response.output_text.delta\ndata: {"type":"response.output_text.delta","output_index":1,"item_id":"msg_c","delta":"Commentary hidden "}\n\n' +
+        'event: response.output_item.done\ndata: {"type":"response.output_item.done","output_index":1,"item":{"id":"msg_c","type":"message","phase":"commentary"}}\n\n' +
+        'event: response.output_item.added\ndata: {"type":"response.output_item.added","output_index":2,"item":{"id":"msg_f","type":"message","phase":"final_answer"}}\n\n' +
+        'event: response.output_text.delta\ndata: {"type":"response.output_text.delta","output_index":2,"item_id":"msg_f","delta":"<think>Draft</think>Final Responses Answer"}\n\n' +
+        'event: response.output_item.done\ndata: {"type":"response.output_item.done","output_index":2,"item":{"id":"msg_f","type":"message","phase":"final_answer"}}\n\n' +
+        'event: response.completed\ndata: {"type":"response.completed","response":{"status":"completed","model":"gpt-5"}}\n\n';
+      return new Response(sse, { status: 200, headers: { 'content-type': 'text/event-stream' } });
+    };
+    const respProvider = createOpenAiResponsesProvider(
+      { id: 'p-resp', name: 'Resp', apiFormat: 'openai-responses', baseUrl: 'http://mock/v1', apiKey: 'sk-resp' },
+      respFetch as typeof fetch,
+    );
+    const respEvents = await collect(
+      respProvider.stream({ model: 'gpt-5', messages: [{ role: 'user', content: 'hi' }] }),
+    );
+    expect(respEvents.filter((e) => e.type === 'text').map((e) => e.delta).join('')).toBe('Final Responses Answer');
+    const respReasoning = respEvents.filter((e) => e.type === 'reasoning').map((e) => e.delta).join('');
+    expect(respReasoning).toContain('R1 ');
+    expect(respReasoning).toContain('Commentary hidden ');
+    expect(respReasoning).toContain('Draft');
+  });
+
+  it('sanitizes historical leaked <think> tags on DB transcript reads and sidebar previews', async () => {
+    const h = await setupMockServer(() => [
+      { choices: [{ delta: { content: 'ok' }, finish_reason: 'stop' }] },
+    ]);
+    h.server.db.appendTranscriptEntry('main', {
+      kind: 'send-message',
+      id: 'sm-legacy-think',
+      message: { type: 'text', content: '<think>secret historical thought</think>\nVisible historical reply' },
+      timestampMs: Date.now(),
+    });
+
+    const summary = h.server.db.toAgentSummary(h.server.db.getAgentRecord('main')!, false);
+    expect(summary.lastMessagePreview).toBe('Visible historical reply');
+    const tail = h.server.db.getTranscriptTail('main', undefined, 10).entries;
+    const msg = tail.find((e) => e.id === 'sm-legacy-think') as { message: { content: string } };
+    expect(msg.message.content).toBe('Visible historical reply');
+    const win = h.server.db.getTranscriptWindowForDisplay('main', undefined, 10).entries;
+    const winMsg = win.find((e) => e.id === 'sm-legacy-think') as { message: { content: string } };
+    expect(winMsg.message.content).toBe('Visible historical reply');
   });
 });

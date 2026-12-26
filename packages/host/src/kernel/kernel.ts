@@ -369,6 +369,33 @@ const LONG_TASK_TOOL_NAMES = new Set([
   'CreateGroupChat',
 ]);
 
+const EXPLICIT_MESSAGE_DELIVERY_TOOLS = new Set([
+  'SendToUser',
+  'SendVoiceNote',
+  'send_voice_note',
+]);
+
+const NON_SUBSTANTIVE_BOOKKEEPING_TOOLS = new Set([
+  'SendToUser',
+  'SendVoiceNote',
+  'send_voice_note',
+  'ReactToMessage',
+  'react_to_message',
+  'add_reaction',
+  'UpdateTrackedTasks',
+  'CreateTrackedTasks',
+  'ListTrackedTasks',
+  'update_state',
+  'TodoWrite',
+  'todo_write',
+  'SetStatus',
+  'proactive_schedule_hint',
+]);
+
+function normalizeDeliveredTextForDedupe(text: string): string {
+  return text.replace(/\s+/g, ' ').trim();
+}
+
 export function isLongTaskToolName(toolName: string): boolean {
   return LONG_TASK_TOOL_NAMES.has(toolName) || toolName.startsWith('plg_cua_driver_');
 }
@@ -598,6 +625,10 @@ export class AgentKernel {
       {
         fetchImpl: webhookFetchImpl,
         sendToUserFn: ({ agentId, userId, content, requestId, author, replyTo }) => {
+          const cleaned = stripThinkTagBlocks(content).trim();
+          if (!cleaned) {
+            return { ok: false, error: 'content is empty after removing thinking blocks' };
+          }
           const ag = this.db.getAgentRecord(agentId);
           const ownerId = ag?.ownerUserId ?? userId;
           const entry = this.db.appendTranscriptEntry(agentId, {
@@ -607,7 +638,7 @@ export class AgentKernel {
             ...(requestId ? { requestId } : {}),
             ...(author ? { author } : {}),
             ...(replyTo ? { replyTo } : {}),
-            message: { type: 'text', content },
+            message: { type: 'text', content: cleaned },
             timestampMs: Date.now(),
           });
           this.bus.publish('transcript', { type: 'appended', agentId, entry }, { ownerUserId: ownerId, agentId });
@@ -2463,6 +2494,10 @@ export class AgentKernel {
 
     const turnStartMs = Date.now();
     let sentViaToolInTurn = 0;
+    let sentViaExplicitMessageToolInTurn = 0;
+    let workAfterLastExplicitDelivery = false;
+    const deliveredViaSendToUserTexts: string[] = [];
+    let endTurnAfterToolBatch = false;
     let deliveredUserVisibleInTurn = false;
     let midTurnAckNudged = false;
     const streamingRepliesEnabled = this.db.getHostSettings(conversation.ownerUserId).streamingReplies === true;
@@ -2636,7 +2671,34 @@ export class AgentKernel {
         });
       }
       const thinkSplitter = new ThinkTagSplitter();
-      const handleStreamTextOrReasoning = (part: { type: 'reasoning' | 'text'; delta: string }) => {
+      const suppressLiveStreamingForPostDelivery =
+        sentViaExplicitMessageToolInTurn > 0 && !workAfterLastExplicitDelivery;
+      const handleStreamTextOrReasoning = (
+        part: { type: 'reasoning' | 'text'; delta: string } | { type: 'discard-prefix-as-reasoning' },
+      ) => {
+        if (part.type === 'discard-prefix-as-reasoning') {
+          if (textAccum.length > 0) {
+            reasoningAccum += textAccum;
+            if (reasoningLoopDetector.push(textAccum)) {
+              stepLoopDetected = true;
+              stepAbort.abort(new DOMException('Single-message reasoning loop detected', 'AbortError'));
+            }
+            textAccum = '';
+          }
+          if (textEntryId) {
+            const removedId = textEntryId;
+            textEntryId = null;
+            textSeq = null;
+            textTs = null;
+            this.db.deleteTranscriptEntries(convId, [removedId]);
+            this.bus.publish(
+              'transcript',
+              { type: 'removed', agentId: convId, entryIds: [removedId] },
+              { ownerUserId: conversation.ownerUserId, agentId: convId },
+            );
+          }
+          return;
+        }
         if (part.type === 'reasoning') {
           if (stepFirstTokenMs === null) stepFirstTokenMs = Date.now();
           if (reasoningLoopDetector.push(part.delta)) {
@@ -2661,25 +2723,31 @@ export class AgentKernel {
           return;
         }
 
-        if (!streamingRepliesEnabled || (turnOpts?.isOnboarding && sentViaToolInTurn > 0)) {
+        if (
+          !streamingRepliesEnabled ||
+          (turnOpts?.isOnboarding && sentViaToolInTurn > 0) ||
+          suppressLiveStreamingForPostDelivery
+        ) {
           textAccum += part.delta;
           if (textAccum.trim().length > 0) {
-            if (!emittedVisibleInStep) {
-              emittedVisibleInStep = true;
-              if (steerHandle) this.turnSteer.setIdleSamplePreempter(convId, steerHandle, undefined);
-            }
-            if (stepFirstTokenMs === null) stepFirstTokenMs = Date.now();
-            if (textTs === null) textTs = Date.now();
-            if (!markedComposing && !(turnOpts?.isOnboarding && sentViaToolInTurn > 0)) {
-              markedComposing = true;
-              this.db.updateAgentFields(convId, { isComposingMessage: true });
-              const rec = this.db.getAgentRecord(convId);
-              if (rec) {
-                this.bus.publish(
-                  'agent-upserted',
-                  { agent: this.db.toAgentSummary(rec) },
-                  { ownerUserId: conversation.ownerUserId, agentId: convId },
-                );
+            if (!suppressLiveStreamingForPostDelivery) {
+              if (!emittedVisibleInStep) {
+                emittedVisibleInStep = true;
+                if (steerHandle) this.turnSteer.setIdleSamplePreempter(convId, steerHandle, undefined);
+              }
+              if (stepFirstTokenMs === null) stepFirstTokenMs = Date.now();
+              if (textTs === null) textTs = Date.now();
+              if (!markedComposing && !(turnOpts?.isOnboarding && sentViaToolInTurn > 0)) {
+                markedComposing = true;
+                this.db.updateAgentFields(convId, { isComposingMessage: true });
+                const rec = this.db.getAgentRecord(convId);
+                if (rec) {
+                  this.bus.publish(
+                    'agent-upserted',
+                    { agent: this.db.toAgentSummary(rec) },
+                    { ownerUserId: conversation.ownerUserId, agentId: convId },
+                  );
+                }
               }
             }
           }
@@ -2781,7 +2849,10 @@ export class AgentKernel {
             continue;
           }
 
-          if (event.type === 'reasoning') {
+          if (event.type === 'discard-prefix-as-reasoning') {
+            handleStreamTextOrReasoning(event);
+            if (stepLoopDetected) break;
+          } else if (event.type === 'reasoning') {
             handleStreamTextOrReasoning({ type: 'reasoning', delta: event.delta });
             if (stepLoopDetected) break;
           } else if (event.type === 'text') {
@@ -3016,15 +3087,35 @@ export class AgentKernel {
         });
       }
 
+      const stepCallsSendToUser = toolCalls.some((tc) => tc.name === 'SendToUser');
+      const postExplicitDeliveryWithoutNewWork =
+        sentViaExplicitMessageToolInTurn > 0 &&
+        !workAfterLastExplicitDelivery &&
+        toolCalls.length === 0;
+      const alreadyDeliveredViaSendToUser =
+        deliveredViaSendToUserTexts.length > 0 &&
+        (() => {
+          const norm = normalizeDeliveredTextForDedupe(textAccum);
+          return (
+            Boolean(norm) &&
+            deliveredViaSendToUserTexts.some((s) => s === norm || s.includes(norm))
+          );
+        })();
+
       const willRetryLength =
         !stepLoopDetected &&
         toolCalls.length === 0 &&
         !signal.aborted &&
+        !postExplicitDeliveryWithoutNewWork &&
+        !(isSilenceAllowedTurn && deliveredUserVisibleInTurn && !workAfterLastExplicitDelivery) &&
         turnState.canRetryLengthTruncation(stepStopReason, false);
 
       // Finalize open text entry (or hold truncated draft while retrying length continuation in the same turn)
       const suppressTrailingText =
         textAccum.trim().length === 0 ||
+        stepCallsSendToUser ||
+        postExplicitDeliveryWithoutNewWork ||
+        alreadyDeliveredViaSendToUser ||
         (Boolean(turnOpts?.isOnboarding) && sentViaToolInTurn > 0) ||
         isSilentSentinelText(textAccum, { afterSend: sentViaToolInTurn > 0 });
       if (willRetryLength) {
@@ -3226,6 +3317,7 @@ export class AgentKernel {
       const releaseOrder = recordToolCallOrder(
         toolCalls.map((tc) => ({ toolCallId: tc.id, toolName: tc.name })),
       );
+      const toolOutcomeOkById = new Map<string, boolean>();
       let batchResult: Awaited<ReturnType<typeof executeToolBatch<ToolOutcomePayload>>>;
       try {
         batchResult = await executeToolBatch<ToolOutcomePayload>(toolCalls, {
@@ -3474,6 +3566,7 @@ export class AgentKernel {
           }
 
           const { tcEntry, execRes } = outcome.result;
+          toolOutcomeOkById.set(tc.id, !execRes.isError);
           const tcDone = this.db.updateTranscriptEntry(convId, {
             ...tcEntry,
             status: execRes.isError ? 'error' : 'done',
@@ -3807,6 +3900,37 @@ export class AgentKernel {
               .catch(() => {});
           }
         }
+        loopBrokeEarly = true;
+        break;
+      }
+
+      // Track explicit message delivery vs. subsequent substantive tool work in deterministic toolCalls order.
+      for (const tc of toolCalls) {
+        const ok = toolOutcomeOkById.get(tc.id) === true;
+        if (ok && EXPLICIT_MESSAGE_DELIVERY_TOOLS.has(tc.name)) {
+          sentViaExplicitMessageToolInTurn += 1;
+          workAfterLastExplicitDelivery = false;
+          if (tc.name === 'SendToUser') {
+            const norm = normalizeDeliveredTextForDedupe(
+              stripThinkTagBlocks(String(tc.arguments.content ?? tc.arguments.message ?? '')),
+            );
+            if (norm) deliveredViaSendToUserTexts.push(norm);
+            if (tc.arguments.end_turn === true) {
+              endTurnAfterToolBatch = true;
+            }
+          }
+        } else if (!NON_SUBSTANTIVE_BOOKKEEPING_TOOLS.has(tc.name)) {
+          workAfterLastExplicitDelivery = true;
+          endTurnAfterToolBatch = false;
+        }
+      }
+
+      if (
+        endTurnAfterToolBatch &&
+        !workAfterLastExplicitDelivery &&
+        !signal.aborted &&
+        !(steerHandle && this.turnSteer.hasPending(convId))
+      ) {
         loopBrokeEarly = true;
         break;
       }
@@ -4147,7 +4271,39 @@ export class AgentKernel {
       )) {
         if (event.type === 'done') {
           for (const part of thinkSplitter.finish()) {
-            if (part.type === 'text') appendDelta(part.delta);
+            if (part.type === 'discard-prefix-as-reasoning') {
+              textAccum = '';
+              if (textEntryId) {
+                const removedId = textEntryId;
+                textEntryId = null;
+                textSeq = null;
+                textTs = null;
+                this.db.deleteTranscriptEntries(convId, [removedId]);
+                this.bus.publish(
+                  'transcript',
+                  { type: 'removed', agentId: convId, entryIds: [removedId] },
+                  { ownerUserId: conversation.ownerUserId, agentId: convId },
+                );
+              }
+            } else if (part.type === 'text') {
+              appendDelta(part.delta);
+            }
+          }
+          continue;
+        }
+        if (event.type === 'discard-prefix-as-reasoning') {
+          textAccum = '';
+          if (textEntryId) {
+            const removedId = textEntryId;
+            textEntryId = null;
+            textSeq = null;
+            textTs = null;
+            this.db.deleteTranscriptEntries(convId, [removedId]);
+            this.bus.publish(
+              'transcript',
+              { type: 'removed', agentId: convId, entryIds: [removedId] },
+              { ownerUserId: conversation.ownerUserId, agentId: convId },
+            );
           }
           continue;
         }
@@ -4156,7 +4312,23 @@ export class AgentKernel {
         }
         if (event.type === 'text') {
           for (const part of thinkSplitter.push(event.delta)) {
-            if (part.type === 'text') appendDelta(part.delta);
+            if (part.type === 'discard-prefix-as-reasoning') {
+              textAccum = '';
+              if (textEntryId) {
+                const removedId = textEntryId;
+                textEntryId = null;
+                textSeq = null;
+                textTs = null;
+                this.db.deleteTranscriptEntries(convId, [removedId]);
+                this.bus.publish(
+                  'transcript',
+                  { type: 'removed', agentId: convId, entryIds: [removedId] },
+                  { ownerUserId: conversation.ownerUserId, agentId: convId },
+                );
+              }
+            } else if (part.type === 'text') {
+              appendDelta(part.delta);
+            }
           }
           continue;
         }
@@ -4307,14 +4479,18 @@ export class AgentKernel {
       },
       'compaction',
     )) {
-      if (event.type === 'text') {
+      if (event.type === 'discard-prefix-as-reasoning') {
+        llmSummary = '';
+      } else if (event.type === 'text') {
         for (const part of thinkSplitter.push(event.delta)) {
-          if (part.type === 'text') llmSummary += part.delta;
+          if (part.type === 'discard-prefix-as-reasoning') llmSummary = '';
+          else if (part.type === 'text') llmSummary += part.delta;
         }
       }
     }
     for (const part of thinkSplitter.finish()) {
-      if (part.type === 'text') llmSummary += part.delta;
+      if (part.type === 'discard-prefix-as-reasoning') llmSummary = '';
+      else if (part.type === 'text') llmSummary += part.delta;
     }
     return llmSummary;
   }
@@ -5092,19 +5268,24 @@ export class AgentKernel {
             'subagent',
             routeSnapshot,
           )) {
-            if (event.type === 'text') {
+            if (event.type === 'discard-prefix-as-reasoning') {
+              textAccum = '';
+            } else if (event.type === 'text') {
               for (const part of subThinkSplitter.push(event.delta)) {
-                if (part.type === 'text') textAccum += part.delta;
+                if (part.type === 'discard-prefix-as-reasoning') textAccum = '';
+                else if (part.type === 'text') textAccum += part.delta;
               }
             } else if (event.type === 'tool-call') {
               for (const part of subThinkSplitter.finish()) {
-                if (part.type === 'text') textAccum += part.delta;
+                if (part.type === 'discard-prefix-as-reasoning') textAccum = '';
+                else if (part.type === 'text') textAccum += part.delta;
               }
               toolCalls.push(event.call);
             }
           }
           for (const part of subThinkSplitter.finish()) {
-            if (part.type === 'text') textAccum += part.delta;
+            if (part.type === 'discard-prefix-as-reasoning') textAccum = '';
+            else if (part.type === 'text') textAccum += part.delta;
           }
           ctx.recordStep();
           if (textAccum.trim()) finalText = textAccum.trim();
@@ -5192,14 +5373,18 @@ export class AgentKernel {
               'subagent',
               routeSnapshot,
             )) {
-              if (event.type === 'text') {
+              if (event.type === 'discard-prefix-as-reasoning') {
+                wrapUpText = '';
+              } else if (event.type === 'text') {
                 for (const part of wrapThinkSplitter.push(event.delta)) {
-                  if (part.type === 'text') wrapUpText += part.delta;
+                  if (part.type === 'discard-prefix-as-reasoning') wrapUpText = '';
+                  else if (part.type === 'text') wrapUpText += part.delta;
                 }
               }
             }
             for (const part of wrapThinkSplitter.finish()) {
-              if (part.type === 'text') wrapUpText += part.delta;
+              if (part.type === 'discard-prefix-as-reasoning') wrapUpText = '';
+              else if (part.type === 'text') wrapUpText += part.delta;
             }
           } catch {
             if (ctx.signal.aborted) {
@@ -5442,13 +5627,17 @@ export class AgentKernel {
           hasVoiceCallRoute ? 'voiceCall' : undefined,
         )) {
           if (signal?.aborted) break;
-          if (event.type === 'text') {
+          if (event.type === 'discard-prefix-as-reasoning') {
+            stepText = '';
+          } else if (event.type === 'text') {
             for (const part of voiceThinkSplitter.push(event.delta)) {
-              if (part.type === 'text') emitVoiceText(part.delta);
+              if (part.type === 'discard-prefix-as-reasoning') stepText = '';
+              else if (part.type === 'text') emitVoiceText(part.delta);
             }
           } else if (event.type === 'tool-call') {
             for (const part of voiceThinkSplitter.finish()) {
-              if (part.type === 'text') emitVoiceText(part.delta);
+              if (part.type === 'discard-prefix-as-reasoning') stepText = '';
+              else if (part.type === 'text') emitVoiceText(part.delta);
             }
             stepCalls.push(event.call);
           } else if (event.type === 'usage') {
@@ -5480,7 +5669,8 @@ export class AgentKernel {
         }
         if (!signal?.aborted) {
           for (const part of voiceThinkSplitter.finish()) {
-            if (part.type === 'text') emitVoiceText(part.delta);
+            if (part.type === 'discard-prefix-as-reasoning') stepText = '';
+            else if (part.type === 'text') emitVoiceText(part.delta);
           }
         }
         textAccum += stepText;

@@ -206,6 +206,9 @@ function extractReasoningDelta(container: Record<string, unknown>): string {
   if (typeof container.reasoning_content === 'string' && container.reasoning_content) {
     return container.reasoning_content;
   }
+  if (typeof container.reasoning_text === 'string' && container.reasoning_text) {
+    return container.reasoning_text;
+  }
   if (typeof container.reasoning === 'string' && container.reasoning) {
     return container.reasoning;
   }
@@ -290,17 +293,25 @@ class OpenAiChatDecoder implements StreamDecoder {
             if (!rawPart || typeof rawPart !== 'object') continue;
             const partObj = rawPart as Record<string, unknown>;
             const partType = typeof partObj.type === 'string' ? partObj.type.toLowerCase() : '';
-            if (partType === 'thinking' || partType === 'reasoning' || partType === 'thought') {
+            if (
+              partObj.thought === true ||
+              partType === 'thinking' ||
+              partType === 'reasoning' ||
+              partType === 'thought' ||
+              partType === 'redacted_thinking'
+            ) {
               const r =
                 typeof partObj.thinking === 'string'
                   ? partObj.thinking
-                  : typeof partObj.reasoning === 'string'
-                    ? partObj.reasoning
-                    : typeof partObj.text === 'string'
-                      ? partObj.text
-                      : typeof partObj.content === 'string'
-                        ? partObj.content
-                        : '';
+                  : typeof partObj.thought === 'string'
+                    ? partObj.thought
+                    : typeof partObj.reasoning === 'string'
+                      ? partObj.reasoning
+                      : typeof partObj.text === 'string'
+                        ? partObj.text
+                        : typeof partObj.content === 'string'
+                          ? partObj.content
+                          : '';
               if (r) out.push({ type: 'reasoning', delta: r });
             } else if (typeof partObj.text === 'string' && partObj.text.length > 0) {
               for (const part of this.thinkSplitter.push(partObj.text)) {

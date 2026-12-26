@@ -377,12 +377,102 @@ object TranscriptNormalizer {
     )
 
     private val THINK_TAG_LINE_FENCE_REGEX = Regex("^\\s{0,3}(`{3,}|~{3,}).*$")
-    private val THINK_BLOCK_TAGS = listOf("think", "thinking", "thought", "reasoning")
-    private val THINK_STRAY_CLOSE_REGEX = Regex("</(?:think|thinking|thought|reasoning)>", RegexOption.IGNORE_CASE)
+    private val THINK_BLOCK_TAGS = listOf(
+        "think",
+        "thinking",
+        "thought",
+        "reasoning",
+        "antthinking",
+        "inner_monologue",
+        "reflection",
+        "scratchpad"
+    )
+    private val THINK_SPECIAL_DELIMITERS = listOf(
+        "<|thought|>" to "<|/thought|>",
+        "<|think|>" to "<|/think|>",
+        "<|begin_of_thought|>" to "<|end_of_thought|>"
+    )
+    private const val MAX_THINK_OPEN_TAG_LEN = 64
+
+    private fun isThinkAttrBoundary(c: Char): Boolean =
+        c == ' ' || c == '\t' || c == '\r' || c == '\n'
+
+    private fun matchThinkOpenTag(raw: String, start: Int): Pair<Int, String>? {
+        val n = raw.length
+        for ((open, close) in THINK_SPECIAL_DELIMITERS) {
+            if (raw.regionMatches(start, open, 0, open.length, ignoreCase = true)) {
+                return (start + open.length) to close
+            }
+        }
+        if (start + 2 >= n || raw[start] != '<' || raw[start + 1] == '/') return null
+        for (tag in THINK_BLOCK_TAGS) {
+            val prefix = "<$tag"
+            if (!raw.regionMatches(start, prefix, 0, prefix.length, ignoreCase = true)) continue
+            val after = start + prefix.length
+            if (after >= n) return null
+            if (raw[after] == '>') {
+                return (after + 1) to "</$tag>"
+            }
+            if (!isThinkAttrBoundary(raw[after])) continue
+            val limit = minOf(n, start + MAX_THINK_OPEN_TAG_LEN)
+            var p = after + 1
+            while (p < limit) {
+                val c = raw[p]
+                if (c == '<') return null
+                if (c == '>') {
+                    return (p + 1) to "</$tag>"
+                }
+                p++
+            }
+            return null
+        }
+        return null
+    }
+
+    private fun matchThinkCloseTag(raw: String, start: Int): Int? {
+        val n = raw.length
+        for ((_, close) in THINK_SPECIAL_DELIMITERS) {
+            if (raw.regionMatches(start, close, 0, close.length, ignoreCase = true)) {
+                return start + close.length
+            }
+        }
+        if (start + 3 >= n || raw[start] != '<' || raw[start + 1] != '/') return null
+        for (tag in THINK_BLOCK_TAGS) {
+            val stem = "</$tag"
+            if (!raw.regionMatches(start, stem, 0, stem.length, ignoreCase = true)) continue
+            var p = start + stem.length
+            while (p < n && isThinkAttrBoundary(raw[p])) p++
+            if (p < n && raw[p] == '>') return p + 1
+        }
+        return null
+    }
+
+    private fun findThinkCloseTag(raw: String, fromIndex: Int, closeTag: String): Pair<Int, Int>? {
+        val isXml = !closeTag.startsWith("<|")
+        if (!isXml) {
+            val idx = raw.indexOf(closeTag, startIndex = fromIndex, ignoreCase = true)
+            return if (idx >= 0) idx to (idx + closeTag.length) else null
+        }
+        val stem = closeTag.dropLast(1)
+        val n = raw.length
+        var searchFrom = fromIndex
+        while (searchFrom < n) {
+            val idx = raw.indexOf(stem, startIndex = searchFrom, ignoreCase = true)
+            if (idx < 0) return null
+            var p = idx + stem.length
+            while (p < n && isThinkAttrBoundary(raw[p])) p++
+            if (p < n && raw[p] == '>') return idx to (p + 1)
+            searchFrom = idx + 1
+        }
+        return null
+    }
 
     /**
-     * Strips `<think>`, `<thinking>`, `<thought>`, and `<reasoning>` blocks (including unclosed
-     * streaming blocks) outside Markdown code fences and inline backtick spans.
+     * Strips reasoning blocks (`<think>`, `<thinking>`, `<thought>`, `<reasoning>`,
+     * `<antThinking>`, `<inner_monologue>`, `<reflection>`, `<scratchpad>`, optional
+     * attributes, and `<|thought|>`, `<|think|>`, `<|begin_of_thought|>` delimiters),
+     * including unclosed streaming blocks and prefill-opened orphan leading closing tags,
+     * outside Markdown code fences and inline backtick spans.
      */
     fun stripThinkingTags(raw: String): String {
         if (raw.isEmpty() || !raw.contains('<')) return raw
@@ -393,6 +483,7 @@ object TranscriptNormalizer {
         var inFenceLen = 0
         var inlineBackticks = 0
         var atLineStart = true
+        var seenClosedBlock = false
 
         while (i < n) {
             if (atLineStart) {
@@ -442,34 +533,43 @@ object TranscriptNormalizer {
             }
 
             if (inlineBackticks == 0 && ch == '<') {
-                var matched = false
-                for (tag in THINK_BLOCK_TAGS) {
-                    val openTag = "<$tag>"
-                    if (raw.regionMatches(i, openTag, 0, openTag.length, ignoreCase = true)) {
-                        val closeTag = "</$tag>"
-                        val closeIdx = raw.indexOf(closeTag, startIndex = i + openTag.length, ignoreCase = true)
-                        if (closeIdx >= 0) {
-                            var nextIdx = closeIdx + closeTag.length
-                            while (nextIdx < n && (raw[nextIdx] == ' ' || raw[nextIdx] == '\t' || raw[nextIdx] == '\r' || raw[nextIdx] == '\n')) {
-                                if (sb.isNotEmpty() && sb[sb.length - 1] != '\n') break
-                                nextIdx++
-                            }
-                            i = nextIdx
-                        } else {
-                            // Unclosed streaming think block: strip until end of text
-                            i = n
+                val openMatch = matchThinkOpenTag(raw, i)
+                if (openMatch != null) {
+                    val (contentStart, closeTag) = openMatch
+                    val closeMatch = findThinkCloseTag(raw, contentStart, closeTag)
+                    if (closeMatch != null) {
+                        seenClosedBlock = true
+                        var nextIdx = closeMatch.second
+                        while (nextIdx < n && (raw[nextIdx] == ' ' || raw[nextIdx] == '\t' || raw[nextIdx] == '\r' || raw[nextIdx] == '\n')) {
+                            if (sb.isNotEmpty() && sb[sb.length - 1] != '\n') break
+                            nextIdx++
                         }
-                        matched = true
-                        break
+                        i = nextIdx
+                        atLineStart = sb.isEmpty() || sb[sb.length - 1] == '\n'
+                    } else {
+                        // Unclosed streaming think block: strip until end of text
+                        i = n
                     }
-                    val closeTag = "</$tag>"
-                    if (raw.regionMatches(i, closeTag, 0, closeTag.length, ignoreCase = true)) {
-                        i += closeTag.length
-                        matched = true
-                        break
-                    }
+                    continue
                 }
-                if (matched) continue
+                val closeEnd = matchThinkCloseTag(raw, i)
+                if (closeEnd != null) {
+                    var nextIdx = closeEnd
+                    if (!seenClosedBlock) {
+                        // Prefill-opened thinking block: discard everything before this orphan closing tag.
+                        sb.setLength(0)
+                        seenClosedBlock = true
+                        inFenceChar = null
+                        inFenceLen = 0
+                        inlineBackticks = 0
+                        while (nextIdx < n && (raw[nextIdx] == ' ' || raw[nextIdx] == '\t' || raw[nextIdx] == '\r' || raw[nextIdx] == '\n')) {
+                            nextIdx++
+                        }
+                        atLineStart = true
+                    }
+                    i = nextIdx
+                    continue
+                }
             }
 
             sb.append(ch)

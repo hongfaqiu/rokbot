@@ -77,7 +77,6 @@ export function isEntryRenderable(entry: TolerantTranscriptEntry): boolean {
     k === 'send-message' ||
     k === 'agent-message' ||
     k === 'user-attachment' ||
-    k === 'reasoning' ||
     k === 'tool-call' ||
     k === 'tool-result' ||
     k === 'approval' ||
@@ -171,12 +170,16 @@ function extractVoiceCallId(e: TolerantTranscriptEntry): string | undefined {
   return r.callId || r.call?.callId || r.message?.callId || r.message?.call?.callId || undefined;
 }
 
+const HIDDEN_TRANSCRIPT_KINDS = new Set(['reasoning', 'thinking']);
+
 export function mergeTranscriptEntries(
   existing: TolerantTranscriptEntry[],
   incoming: TolerantTranscriptEntry[],
   mode: 'prepend' | 'replace' | 'upsert',
 ): TolerantTranscriptEntry[] {
-  const normalised = normaliseTranscript(incoming);
+  const normalised = normaliseTranscript(incoming).filter(
+    (e) => !HIDDEN_TRANSCRIPT_KINDS.has(e.kind as string),
+  );
   if (mode === 'replace') {
     return normalised;
   }
@@ -814,6 +817,9 @@ function flushDeltaBuffer(): void {
 
       if (item.kind === 'transcript') {
         const norm = normaliseTranscriptEntry(item.entry);
+        if (HIDDEN_TRANSCRIPT_KINDS.has(norm.kind as string)) {
+          continue;
+        }
         const nonce = (norm as { clientNonce?: string }).clientNonce;
         const optList = (nextOptimistic ?? state.optimisticByAgent)[item.agentId];
         if (nonce && optList && optList.some((o) => o.clientNonce === nonce)) {
@@ -852,30 +858,8 @@ function flushDeltaBuffer(): void {
         }
         nextByAgent[item.agentId] = nextList;
       } else if (item.kind === 'reasoning') {
-        const idx = current.findIndex((e) => e.id === item.entryId);
-        if (idx >= 0) {
-          const copy = [...current];
-          const prev = copy[idx] as { content?: string; text?: string };
-          const prevText = prev.content ?? prev.text ?? '';
-          copy[idx] = {
-            ...copy[idx],
-            kind: 'reasoning',
-            content: prevText + item.delta,
-            isStreaming: true,
-          } as TolerantTranscriptEntry;
-          nextByAgent[item.agentId] = copy;
-        } else {
-          nextByAgent[item.agentId] = [
-            ...current,
-            {
-              id: item.entryId,
-              kind: 'reasoning',
-              timestampMs: Date.now(),
-              content: item.delta,
-              isStreaming: true,
-            } as TolerantTranscriptEntry,
-          ];
-        }
+        // Internal reasoning deltas are hidden from chat UI.
+        continue;
       }
     }
 
@@ -1440,7 +1424,9 @@ export const useChatStore = create<ChatState>((set, get) => ({
   },
 
   applyTranscriptSnapshot: (agentId, rawEntries) => {
-    const entries = normaliseTranscript(rawEntries);
+    const entries = normaliseTranscript(rawEntries).filter(
+      (e) => !HIDDEN_TRANSCRIPT_KINDS.has(e.kind as string),
+    );
     useSessionStore.getState().cache?.writeTranscriptTail(agentId, entries);
     set((s) => {
       const nonces = new Set(
@@ -1478,9 +1464,8 @@ export const useChatStore = create<ChatState>((set, get) => ({
     streamFlushPacer.schedule(flushDeltaBuffer);
   },
 
-  queueReasoningDelta: (agentId, entryId, delta) => {
-    deltaBuffer.push({ kind: 'reasoning', agentId, entryId, delta });
-    streamFlushPacer.schedule(flushDeltaBuffer);
+  queueReasoningDelta: (_agentId, _entryId, _delta) => {
+    // Internal reasoning deltas are intentionally suppressed from visible chat bubbles.
   },
 
   getDraft: (agentId) => get().draftByAgent[agentId] ?? EMPTY_DRAFT,
