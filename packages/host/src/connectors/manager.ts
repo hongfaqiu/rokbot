@@ -698,7 +698,7 @@ export class ConnectorsManager {
       .get(connectorId) as { owner_user_id?: string | null } | undefined;
     const isAdminGlobalConnector = !connRow || connRow.owner_user_id == null;
     try {
-      await assertSafeFetchUrl(endpointUrl, isAdminGlobalConnector);
+      await assertSafeFetchUrl(endpointUrl, isAdminGlobalConnector, undefined, isAdminGlobalConnector);
     } catch (err) {
       throw new HttpError(403, err instanceof Error ? err.message : 'MCP endpoint blocked by SSRF guard');
     }

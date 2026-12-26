@@ -4,44 +4,44 @@ import net from 'node:net';
 /**
  * Shared SSRF guard for outbound HTTP/MCP/OAuth/Webhook/Push/Browser requests.
  */
-export function isPrivateOrBlockedIpv4(ip: string, allowLocalhost: boolean): boolean {
+export function isPrivateOrBlockedIpv4(ip: string, allowLocalhost: boolean, allowPrivate = false): boolean {
   const parts = ip.split('.').map(Number);
   if (parts.length !== 4 || parts.some((n) => !Number.isInteger(n) || n < 0 || n > 255)) {
     return true;
   }
   const [a, b] = parts as [number, number, number, number];
   if (a === 169 && b === 254) return true; // link-local & cloud metadata (always blocked)
-  if (a === 127) return !allowLocalhost; // loopback
+  if (a === 127) return !allowLocalhost && !allowPrivate; // loopback
   if (a === 0) return true; // "this" network
-  if (a === 10) return true; // RFC1918
-  if (a === 172 && b >= 16 && b <= 31) return true; // RFC1918
-  if (a === 192 && b === 168) return true; // RFC1918
-  if (a === 100 && b >= 64 && b <= 127) return true; // CGNAT 100.64.0.0/10
+  if (a === 10) return !allowPrivate; // RFC1918
+  if (a === 172 && b >= 16 && b <= 31) return !allowPrivate; // RFC1918
+  if (a === 192 && b === 168) return !allowPrivate; // RFC1918
+  if (a === 100 && b >= 64 && b <= 127) return !allowPrivate; // CGNAT 100.64.0.0/10
   if (a >= 224) return true; // multicast / reserved
   return false;
 }
 
-export function isPrivateOrBlockedIp(ip: string, allowLocalhost: boolean): boolean {
+export function isPrivateOrBlockedIp(ip: string, allowLocalhost: boolean, allowPrivate = false): boolean {
   const cleaned = ip.trim().toLowerCase();
   if (net.isIPv4(cleaned)) {
-    return isPrivateOrBlockedIpv4(cleaned, allowLocalhost);
+    return isPrivateOrBlockedIpv4(cleaned, allowLocalhost, allowPrivate);
   }
   if (net.isIPv6(cleaned)) {
     if (cleaned.startsWith('::ffff:')) {
       const v4 = cleaned.slice('::ffff:'.length);
-      if (net.isIPv4(v4)) return isPrivateOrBlockedIpv4(v4, allowLocalhost);
+      if (net.isIPv4(v4)) return isPrivateOrBlockedIpv4(v4, allowLocalhost, allowPrivate);
     }
     if (cleaned === '::1' || cleaned === '0:0:0:0:0:0:0:1') {
-      return !allowLocalhost;
+      return !allowLocalhost && !allowPrivate;
     }
     if (
       cleaned === '::' ||
+      cleaned.startsWith('ff') ||
       cleaned.startsWith('fe80:') ||
       cleaned.startsWith('fe9') ||
       cleaned.startsWith('fea') ||
       cleaned.startsWith('feb') ||
-      cleaned.startsWith('fc') ||
-      cleaned.startsWith('fd')
+      (!allowPrivate && (cleaned.startsWith('fc') || cleaned.startsWith('fd')))
     ) {
       return true;
     }
@@ -53,7 +53,7 @@ export function isPrivateOrBlockedIp(ip: string, allowLocalhost: boolean): boole
 /**
  * Synchronous URL safety check (protocol + literal IP + special hostnames).
  */
-export function assertSafeEndpointUrlSync(rawUrl: string, allowLocalhost = false): URL {
+export function assertSafeEndpointUrlSync(rawUrl: string, allowLocalhost = false, allowPrivate = false): URL {
   let parsed: URL;
   try {
     parsed = new URL(rawUrl);
@@ -80,7 +80,7 @@ export function assertSafeEndpointUrlSync(rawUrl: string, allowLocalhost = false
   }
 
   if (net.isIP(hostname)) {
-    if (isPrivateOrBlockedIp(hostname, allowLocalhost)) {
+    if (isPrivateOrBlockedIp(hostname, allowLocalhost, allowPrivate)) {
       throw new Error(`SSRF blocked IP address: ${hostname}`);
     }
     return parsed;
@@ -98,8 +98,10 @@ export async function assertSafeFetchUrl(
   rawUrl: string,
   allowLocalhost = false,
   lookupFn?: DnsLookupFn,
+  // Reserved for trusted admin-global MCP endpoints; all other callers stay strict.
+  allowPrivateNetworks = false,
 ): Promise<URL> {
-  const parsed = assertSafeEndpointUrlSync(rawUrl, allowLocalhost);
+  const parsed = assertSafeEndpointUrlSync(rawUrl, allowLocalhost, allowPrivateNetworks);
   const hostname = parsed.hostname.replace(/^\[|\]$/g, '').toLowerCase();
 
   if (hostname === 'localhost' || hostname.endsWith('.localhost') || net.isIP(hostname)) {
@@ -111,7 +113,7 @@ export async function assertSafeFetchUrl(
     throw new Error(`Unable to resolve host: ${hostname}`);
   }
   for (const entry of resolved) {
-    if (isPrivateOrBlockedIp(entry.address, allowLocalhost)) {
+    if (isPrivateOrBlockedIp(entry.address, allowLocalhost, allowPrivateNetworks)) {
       throw new Error(`SSRF blocked resolved IP ${entry.address} for host ${hostname}`);
     }
   }
