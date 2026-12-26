@@ -103,6 +103,7 @@ import {
   UpdaterController,
   applyStagedDesktopUpdate,
   consumePendingUpdateToast,
+  extractLinuxRelaunchArgs,
 } from './updater.js';
 import {
   DiskAssetCache,
@@ -890,6 +891,7 @@ async function main(): Promise<void> {
     stagingDir: updateStagingDir,
     execPath: process.execPath,
     installedAsarPath: path.join(process.resourcesPath, 'app.asar'),
+    appImagePath: process.env.APPIMAGE,
     currentElectronVersion: process.versions.electron,
     applyUpdate: async ({ stagedPath, updateKind, version }) => {
       await applyStagedDesktopUpdate({
@@ -900,6 +902,8 @@ async function main(): Promise<void> {
         version,
         parentPid: process.pid,
         stagingDir: updateStagingDir,
+        appImagePath: process.env.APPIMAGE,
+        launchArgs: extractLinuxRelaunchArgs(process.argv),
       });
     },
     onExitForUpdate: () => {
