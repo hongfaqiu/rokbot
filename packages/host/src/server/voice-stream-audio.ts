@@ -212,8 +212,19 @@ export function createVoiceSynthesisPipeline<TChunk>(opts: {
           break;
         }
         await new Promise<void>((resolve) => {
-          item.notify = resolve;
-          if (item.chunks.length > 0 || item.done || signal?.aborted) resolve();
+          const onAbort = () => {
+            finishWait();
+          };
+          const finishWait = () => {
+            if (signal) signal.removeEventListener('abort', onAbort);
+            if (item.notify === finishWait) item.notify = null;
+            resolve();
+          };
+          item.notify = finishWait;
+          if (signal) signal.addEventListener('abort', onAbort, { once: true });
+          if (item.chunks.length > 0 || item.done || signal?.aborted) {
+            finishWait();
+          }
         });
         item.notify = null;
       }

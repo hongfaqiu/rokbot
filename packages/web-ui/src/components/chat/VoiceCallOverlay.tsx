@@ -582,6 +582,9 @@ export const VoiceCallOverlay: React.FC<{ hiddenByNav?: boolean }> = ({ hiddenBy
   const pendingMp3DecodesRef = useRef(0);
   const currentRespTextRef = useRef<string>('');
   const activeRespIdRef = useRef<string | null>(null);
+  const cancelledRespIdsRef = useRef<Set<string>>(new Set());
+  const cancelledItemIdsRef = useRef<Set<string>>(new Set());
+  const awaitingNewResponseAfterBargeInRef = useRef(false);
   const lastCommittedRespRef = useRef<{ id: string; text: string } | null>(null);
   const userEndedRef = useRef(false);
   const mutedRef = useRef(muted);
@@ -768,19 +771,42 @@ export const VoiceCallOverlay: React.FC<{ hiddenByNav?: boolean }> = ({ hiddenBy
     return text;
   }, []);
 
+  const recordCancelledIds = useCallback((respId?: string | null, itemId?: string | null) => {
+    const cleanResp = respId?.trim();
+    if (cleanResp) {
+      cancelledRespIdsRef.current.add(cleanResp);
+      if (cancelledRespIdsRef.current.size > 32) {
+        const oldest = cancelledRespIdsRef.current.values().next().value;
+        if (oldest) cancelledRespIdsRef.current.delete(oldest);
+      }
+    }
+    const cleanItem = itemId?.trim();
+    if (cleanItem) {
+      cancelledItemIdsRef.current.add(cleanItem);
+      if (cancelledItemIdsRef.current.size > 32) {
+        const oldest = cancelledItemIdsRef.current.values().next().value;
+        if (oldest) cancelledItemIdsRef.current.delete(oldest);
+      }
+    }
+  }, []);
+
   /**
    * Captures the currently playing assistant item ID and played `audio_end_ms` BEFORE
    * stopping playback, commits any streamed reply text so it never vanishes on barge-in,
    * then emits `response.cancel` + `conversation.item.truncate`.
    */
   const triggerBargeIn = useCallback(() => {
+    const respId = activeRespIdRef.current;
+    const doneRespId = responseDoneForRespIdRef.current;
+    const itemId = activeOutputItemIdRef.current;
     const hasPendingText = currentRespTextRef.current.trim().length > 0;
     const hasPlayingOutput =
       Boolean(activeAudioRef.current) ||
       activePcmSourcesRef.current.size > 0 ||
       pendingMp3DecodesRef.current > 0 ||
-      Boolean(activeOutputItemIdRef.current) ||
-      activityRef.current === 'agent-speaking';
+      Boolean(itemId) ||
+      activityRef.current === 'agent-speaking' ||
+      (Boolean(respId) && activityRef.current === 'agent-thinking');
 
     if (hasPendingText) {
       commitPendingBotLine();
@@ -788,7 +814,11 @@ export const VoiceCallOverlay: React.FC<{ hiddenByNav?: boolean }> = ({ hiddenBy
 
     if (!hasPlayingOutput) return;
 
-    const itemId = activeOutputItemIdRef.current;
+    recordCancelledIds(respId, itemId);
+    recordCancelledIds(doneRespId, null);
+    awaitingNewResponseAfterBargeInRef.current = true;
+    responseDoneForRespIdRef.current = null;
+
     const audioEl = activeAudioRef.current;
     let playedMs = 0;
     if (audioEl && Number.isFinite(audioEl.currentTime) && audioEl.currentTime > 0) {
@@ -818,7 +848,7 @@ export const VoiceCallOverlay: React.FC<{ hiddenByNav?: boolean }> = ({ hiddenBy
         // ignore send errors
       }
     }
-  }, [stopActiveAudio]);
+  }, [commitPendingBotLine, recordCancelledIds, stopActiveAudio]);
 
   const ensureAudioContext = useCallback((): AudioContext | null => {
     if (audioCtxRef.current && audioCtxRef.current.state !== 'closed') {
@@ -1116,6 +1146,9 @@ export const VoiceCallOverlay: React.FC<{ hiddenByNav?: boolean }> = ({ hiddenBy
     }
     let cancelled = false;
     userEndedRef.current = false;
+    cancelledRespIdsRef.current.clear();
+    cancelledItemIdsRef.current.clear();
+    awaitingNewResponseAfterBargeInRef.current = false;
     setPhase(reconnectAttempt > 0 ? 'reconnecting' : 'connecting');
     setActivity('quiet');
     if (reconnectAttempt === 0) {
@@ -1267,6 +1300,7 @@ export const VoiceCallOverlay: React.FC<{ hiddenByNav?: boolean }> = ({ hiddenBy
           silenceMs: silenceMsForPacing(activePacing),
           onSpeechStart: () => {
             triggerBargeIn();
+            activityRef.current = 'caller-speaking';
             setActivity('caller-speaking');
           },
           onSilenceCommit: () => {
@@ -1516,6 +1550,15 @@ export const VoiceCallOverlay: React.FC<{ hiddenByNav?: boolean }> = ({ hiddenBy
                 session?: { callId?: string; id?: string };
               };
 
+              const isStaleCancelledEvent = () => {
+                const msgRespId = msg.response?.id ?? msg.response_id;
+                const msgItemId = msg.item?.id ?? msg.item_id;
+                if (msgRespId && cancelledRespIdsRef.current.has(msgRespId)) return true;
+                if (msgItemId && cancelledItemIdsRef.current.has(msgItemId)) return true;
+                if (awaitingNewResponseAfterBargeInRef.current && !msgRespId && !msgItemId) return true;
+                return false;
+              };
+
               if (msg.type === 'session.created' && msg.session?.callId) {
                 callIdRef.current = msg.session.callId;
               } else if (msg.type === 'voice.request_screen_frame') {
@@ -1532,10 +1575,13 @@ export const VoiceCallOverlay: React.FC<{ hiddenByNav?: boolean }> = ({ hiddenBy
                 );
               } else if (msg.type === 'input_audio_buffer.speech_started') {
                 triggerBargeIn();
+                activityRef.current = 'caller-speaking';
                 setActivity('caller-speaking');
               } else if (msg.type === 'input_audio_buffer.speech_stopped') {
+                vadRef.current?.reset();
                 setActivity('agent-thinking');
               } else if (msg.type === 'response.created') {
+                awaitingNewResponseAfterBargeInRef.current = false;
                 commitPendingBotLine();
                 receivedMp3RespRef.current = null;
                 receivedAudioRespRef.current = null;
@@ -1544,8 +1590,10 @@ export const VoiceCallOverlay: React.FC<{ hiddenByNav?: boolean }> = ({ hiddenBy
                 activeOutputItemIdRef.current = null;
                 setActivity('agent-thinking');
               } else if (msg.type === 'response.output_item.added' && msg.item?.id) {
+                if (isStaleCancelledEvent()) return;
                 activeOutputItemIdRef.current = msg.item.id;
               } else if (msg.type === 'response.audio_transcript.delta' && msg.delta) {
+                if (isStaleCancelledEvent()) return;
                 if (!activeRespIdRef.current) {
                   activeRespIdRef.current = msg.response_id ?? msg.response?.id ?? `bot-${Date.now()}`;
                 }
@@ -1553,26 +1601,32 @@ export const VoiceCallOverlay: React.FC<{ hiddenByNav?: boolean }> = ({ hiddenBy
                 setStreamingBotLine(currentRespTextRef.current);
                 setActivity('agent-speaking');
               } else if (msg.type === 'response.audio_transcript.done') {
+                if (isStaleCancelledEvent()) return;
                 commitPendingBotLine(
                   msg.response_id ?? msg.response?.id,
                   msg.transcript || currentRespTextRef.current,
                 );
               } else if (msg.type === 'response.cancelled') {
+                recordCancelledIds(msg.response?.id ?? msg.response_id, msg.item_id);
                 commitPendingBotLine(msg.response?.id ?? msg.response_id);
                 if (
                   !activeAudioRef.current &&
                   activePcmSourcesRef.current.size === 0 &&
                   pendingMp3DecodesRef.current === 0
                 ) {
-                  setActivity('quiet');
+                  setActivity((prev) =>
+                    prev === 'agent-speaking' || prev === 'agent-thinking' ? 'quiet' : prev,
+                  );
                 }
               } else if (msg.type === 'response.audio.mp3' && msg.audio) {
+                if (isStaleCancelledEvent()) return;
                 const effRespId = msg.response_id ?? activeRespIdRef.current ?? 'mp3';
                 receivedMp3RespRef.current = effRespId;
                 receivedAudioRespRef.current = effRespId;
                 if (msg.item_id) activeOutputItemIdRef.current = msg.item_id;
                 void playAudioPayload(msg.audio, msg.mimeType || 'audio/mpeg', msg.item_id);
               } else if (msg.type === 'response.audio.delta' && msg.delta) {
+                if (isStaleCancelledEvent()) return;
                 if (msg.item_id && !activeOutputItemIdRef.current) {
                   activeOutputItemIdRef.current = msg.item_id;
                 }
@@ -1656,6 +1710,7 @@ export const VoiceCallOverlay: React.FC<{ hiddenByNav?: boolean }> = ({ hiddenBy
                 setVoiceError(friendlyMsg);
                 pushToast(friendlyMsg, 'danger');
               } else if (msg.type === 'response.done') {
+                if (isStaleCancelledEvent()) return;
                 const respId = msg.response?.id ?? msg.response_id ?? activeRespIdRef.current ?? 'done';
                 responseDoneForRespIdRef.current = respId;
                 const committed = commitPendingBotLine(respId);
@@ -1675,7 +1730,12 @@ export const VoiceCallOverlay: React.FC<{ hiddenByNav?: boolean }> = ({ hiddenBy
                     void api
                       .synthesizeSpeech(finalText, agentId, selectedVoiceRef.current || undefined)
                       .then((res) => {
-                        if (!cancelled && !userEndedRef.current && res?.audio) {
+                        if (
+                          !cancelled &&
+                          !userEndedRef.current &&
+                          !cancelledRespIdsRef.current.has(respId) &&
+                          res?.audio
+                        ) {
                           receivedAudioRespRef.current = respId;
                           void playAudioPayload(
                             res.audio,

@@ -100,6 +100,24 @@ export function computePcm16Rms(pcm: Buffer): number {
 }
 
 /**
+ * Trim excess trailing silence from captured barge-in frames while keeping up to
+ * 300ms (15 frames @ 20ms) after the last active frame. Falls back to returning
+ * all frames unchanged if none exceed the floor so quiet speech still reaches STT.
+ */
+function trimTrailingSilenceFrames(frames: Buffer[], silenceThreshold: number): Buffer[] {
+  const activeFloor = Math.max(0.002, silenceThreshold * 0.5);
+  let lastActiveIdx = -1;
+  for (let i = frames.length - 1; i >= 0; i--) {
+    if (computePcm16Rms(frames[i]!) >= activeFloor) {
+      lastActiveIdx = i;
+      break;
+    }
+  }
+  if (lastActiveIdx < 0) return frames;
+  return frames.slice(0, Math.min(frames.length, lastActiveIdx + 1 + 15));
+}
+
+/**
  * Normalize quiet mono PCM16LE speech buffers before STT so normal-distance
  * Windows WASAPI recordings are not dropped as silence, while leaving loud
  * speech and digital silence untouched.
@@ -575,35 +593,76 @@ export function stripAssistantEchoFromTranscript(transcript: string, recentAssis
   const trimmed = transcript.trim();
   if (!trimmed || !recentAssistantText.trim()) return trimmed;
   const normAssistant = normalizeForEchoMatch(recentAssistantText);
-  const normFull = normalizeForEchoMatch(trimmed);
-  if (!normAssistant || !normFull) return trimmed;
+  if (!normAssistant) return trimmed;
 
-  if (isEligibleEchoClause(normFull) && computeEchoOverlapScore(normFull, normAssistant) >= 0.7) {
-    return '';
-  }
-
-  // Split by strong sentence terminators (grouping runs like "……", "...", "？！") while keeping terminators attached.
-  const clauses = (trimmed.match(/[^。！？!?…\n]+(?:[。！？!?…\n]+|$)/gu) ?? [trimmed])
+  // Split by strong sentence terminators FIRST so a long echo prefix followed by a short user barge-in is never dropped wholesale.
+  const strongClauses = (trimmed.match(/[^。！？!?…\n]+(?:[。！？!?…\n]+|$)/gu) ?? [trimmed])
     .map((c) => c.trim())
     .filter(Boolean);
-  if (clauses.length <= 1) return trimmed;
 
-  let dropCount = 0;
-  while (dropCount < clauses.length) {
-    const normClause = normalizeForEchoMatch(clauses[dropCount]!);
-    if (!isEligibleEchoClause(normClause)) break;
-    if (computeEchoOverlapScore(normClause, normAssistant) >= 0.65) {
-      dropCount += 1;
-    } else {
-      break;
+  let current = trimmed;
+  if (strongClauses.length > 1) {
+    let dropCount = 0;
+    while (dropCount < strongClauses.length) {
+      const normClause = normalizeForEchoMatch(strongClauses[dropCount]!);
+      if (!isEligibleEchoClause(normClause)) break;
+      if (computeEchoOverlapScore(normClause, normAssistant) >= 0.65) {
+        dropCount += 1;
+      } else {
+        break;
+      }
+    }
+    if (dropCount >= strongClauses.length) return '';
+    if (dropCount > 0) {
+      current = strongClauses
+        .slice(dropCount)
+        .join(' ')
+        .replace(/^[。！？!?….,，、\s]+/u, '')
+        .trim();
     }
   }
-  if (dropCount === 0) return trimmed;
-  return clauses
-    .slice(dropCount)
-    .join(' ')
-    .replace(/^[。！？!?….,，、\s]+/u, '')
-    .trim();
+
+  const normCurr = normalizeForEchoMatch(current);
+  if (!normCurr) return '';
+  if (!isEligibleEchoClause(normCurr) || computeEchoOverlapScore(normCurr, normAssistant) < 0.7) {
+    return current;
+  }
+
+  // Rescue non-echo trailing user barge-in clauses separated by soft punctuation (e.g. comma).
+  const softClauses = (current.match(/[^,，、;；]+(?:[,，、;；]+|$)/gu) ?? [current])
+    .map((c) => c.trim())
+    .filter(Boolean);
+  if (softClauses.length > 1) {
+    let softDrop = 0;
+    while (softDrop < softClauses.length) {
+      const normSub = normalizeForEchoMatch(softClauses[softDrop]!);
+      if (!normSub) {
+        softDrop += 1;
+        continue;
+      }
+      const isEchoSub = isEligibleEchoClause(normSub)
+        ? computeEchoOverlapScore(normSub, normAssistant) >= 0.65
+        : normAssistant.includes(normSub);
+      if (isEchoSub) {
+        softDrop += 1;
+      } else {
+        break;
+      }
+    }
+    if (softDrop < softClauses.length) {
+      const tail = softClauses
+        .slice(softDrop)
+        .join(' ')
+        .replace(/^[,，、;；。！？!?….\s]+/u, '')
+        .trim();
+      const normTail = normalizeForEchoMatch(tail);
+      if (normTail.length >= 2 && computeEchoOverlapScore(normTail, normAssistant) < 0.45) {
+        return tail;
+      }
+    }
+  }
+
+  return '';
 }
 
 /**
@@ -2145,6 +2204,11 @@ export class VoiceGateway {
     const MAX_USER_PCM_BYTES = 6000 * VAD_FRAME_BYTES;
     let postPlaybackCooldownUntilMs = 0;
     let lastAssistantEchoContext: { text: string; atMs: number } | null = null;
+    let bargeInCaptureActive = false;
+    let bargeInCaptureBuffers: Buffer[] = [];
+    let bargeInCaptureBytes = 0;
+    const cancelledOutputItemIds = new Set<string>();
+    let suppressPlaybackDoneUntilNextResponse = false;
     let inSpeech = false;
     let speechAccumMs = 0;
     let silenceAccumMs = 0;
@@ -2162,6 +2226,46 @@ export class VoiceGateway {
       abortController: AbortController;
     } | null = null;
 
+    const recordCancelledOutputItemId = (id: string | undefined) => {
+      const clean = id?.trim();
+      if (!clean) return;
+      cancelledOutputItemIds.add(clean);
+      if (cancelledOutputItemIds.size > 32) {
+        const oldest = cancelledOutputItemIds.values().next().value;
+        if (oldest) cancelledOutputItemIds.delete(oldest);
+      }
+    };
+
+    const beginBargeInAudioCapture = (itemId?: string) => {
+      postPlaybackCooldownUntilMs = 0;
+      pendingAutoCommitDedup = false;
+      suppressPlaybackDoneUntilNextResponse = true;
+      recordCancelledOutputItemId(itemId);
+      if (activeResponse?.outItemId) {
+        recordCancelledOutputItemId(activeResponse.outItemId);
+      }
+      if (!inSpeech && !bargeInCaptureActive) {
+        bargeInCaptureActive = true;
+        bargeInCaptureBuffers = preRollFrames.slice();
+        bargeInCaptureBytes = bargeInCaptureBuffers.reduce((acc, b) => acc + b.length, 0);
+      }
+    };
+
+    const setActiveResponseState = (
+      next: {
+        respId: string;
+        outItemId: string;
+        cancelled: boolean;
+        completed: boolean;
+        abortController: AbortController;
+      } | null,
+    ) => {
+      if (next) {
+        suppressPlaybackDoneUntilNextResponse = false;
+      }
+      activeResponse = next;
+    };
+
     const callTurns: VoiceCallTurnRecord[] = [];
     let closedHandled = false;
     let turnQueue: Promise<void> = Promise.resolve();
@@ -2171,6 +2275,9 @@ export class VoiceGateway {
       userPcmBuffers = [];
       userPcmBytes = 0;
       preRollFrames = [];
+      bargeInCaptureActive = false;
+      bargeInCaptureBuffers = [];
+      bargeInCaptureBytes = 0;
       inSpeech = false;
       speechAccumMs = 0;
       silenceAccumMs = 0;
@@ -2182,6 +2289,8 @@ export class VoiceGateway {
       if (activeResponse && !activeResponse.cancelled && !activeResponse.completed) {
         activeResponse.cancelled = true;
         activeResponse.abortController.abort();
+        recordCancelledOutputItemId(activeResponse.outItemId);
+        suppressPlaybackDoneUntilNextResponse = true;
         sendEvent('response.cancelled', { response_id: activeResponse.respId });
         return true;
       }
@@ -2200,7 +2309,7 @@ export class VoiceGateway {
             userPcm,
             callTurns,
             (next) => {
-              activeResponse = next;
+              setActiveResponseState(next);
             },
             {
               getRecentAssistantEcho: () =>
@@ -2277,7 +2386,7 @@ export class VoiceGateway {
             spoken,
             callTurns,
             (next) => {
-              activeResponse = next;
+              setActiveResponseState(next);
             },
             (spokenText) => {
               if (spokenText.trim()) {
@@ -2385,7 +2494,11 @@ export class VoiceGateway {
             continue;
           }
           if (session.audioProcessing === 'legacy' && activeResponse && !activeResponse.completed && !activeResponse.cancelled) {
-            // Half-duplex speaker echo guard matching legacy Host: ignore mic while Bot reply is active.
+            // Half-duplex speaker echo guard matching legacy Host: keep bounded pre-roll so barge-in cancel preserves onset audio.
+            preRollFrames.push(frame);
+            if (preRollFrames.length > PRE_ROLL_FRAMES) {
+              preRollFrames.shift();
+            }
             continue;
           }
 
@@ -2398,6 +2511,10 @@ export class VoiceGateway {
             preRollFrames.push(frame);
             if (preRollFrames.length > PRE_ROLL_FRAMES) {
               preRollFrames.shift();
+            }
+            if (bargeInCaptureActive && bargeInCaptureBytes + frame.length <= MAX_USER_PCM_BYTES) {
+              bargeInCaptureBuffers.push(frame);
+              bargeInCaptureBytes += frame.length;
             }
           }
 
@@ -2413,9 +2530,14 @@ export class VoiceGateway {
               speechAccumMs += frameMs;
               if (speechAccumMs >= vadConfig.onsetMs) {
                 inSpeech = true;
-                userPcmBuffers = preRollFrames.slice();
+                const seedFrames =
+                  bargeInCaptureActive && bargeInCaptureBuffers.length > 0 ? bargeInCaptureBuffers : preRollFrames;
+                userPcmBuffers = seedFrames.slice();
                 userPcmBytes = userPcmBuffers.reduce((acc, b) => acc + b.length, 0);
                 preRollFrames = [];
+                bargeInCaptureActive = false;
+                bargeInCaptureBuffers = [];
+                bargeInCaptureBytes = 0;
                 cancelActiveResponse();
                 sendEvent('input_audio_buffer.speech_started', {
                   item_id: currentTurnItemId,
@@ -2452,17 +2574,30 @@ export class VoiceGateway {
         }
       } else if (type === 'input_audio_buffer.commit') {
         const reqItemId = typeof msg.item_id === 'string' && msg.item_id.trim() ? msg.item_id.trim() : '';
+        const hasCapturedAudio =
+          inSpeech ||
+          speechAccumMs > 0 ||
+          userPcmBuffers.length > 0 ||
+          (bargeInCaptureActive && bargeInCaptureBuffers.length > 0);
         if (
           (reqItemId && reqItemId === lastAutoCommittedItemId) ||
-          (pendingAutoCommitDedup && !inSpeech && speechAccumMs === 0)
+          (pendingAutoCommitDedup && !hasCapturedAudio)
         ) {
           pendingAutoCommitDedup = false;
           return;
         }
+        postPlaybackCooldownUntilMs = 0;
+        cancelActiveResponse();
         const itemId = reqItemId || `item-${uuid().slice(0, 8)}`;
         const audioEndMs = totalBufferMs > 0 ? Math.round(totalBufferMs) : speechChunks * 20;
         sendEvent('input_audio_buffer.speech_stopped', { item_id: itemId, audio_end_ms: audioEndMs });
-        const committedFrames = userPcmBuffers.length > 0 ? userPcmBuffers : preRollFrames;
+        const effectiveSilenceThreshold = Math.min(vadConfig.silenceThreshold, vadConfig.speechThreshold);
+        const committedFrames =
+          userPcmBuffers.length > 0
+            ? userPcmBuffers
+            : bargeInCaptureBuffers.length > 0
+              ? trimTrailingSilenceFrames(bargeInCaptureBuffers, effectiveSilenceThreshold)
+              : preRollFrames;
         const userPcm = committedFrames.length > 0 ? Buffer.concat(committedFrames) : null;
         resetTurnAudioState();
         pendingAutoCommitDedup = false;
@@ -2480,6 +2615,9 @@ export class VoiceGateway {
         if (role !== 'user') return;
         const itemId = typeof item?.id === 'string' && item.id.trim() ? item.id.trim() : `item-${uuid().slice(0, 8)}`;
         const userText = this.extractVoiceText(msg) || '语音对话输入';
+        bargeInCaptureActive = false;
+        bargeInCaptureBuffers = [];
+        bargeInCaptureBytes = 0;
         pendingAutoCommitDedup = false;
         enqueueTurn(itemId, userText, null);
       } else if (type === 'conversation.item.truncate') {
@@ -2492,6 +2630,7 @@ export class VoiceGateway {
           typeof msg.audio_end_ms === 'number' && Number.isFinite(msg.audio_end_ms)
             ? Math.max(0, Math.round(msg.audio_end_ms))
             : 0;
+        beginBargeInAudioCapture(itemId);
         if (
           activeResponse &&
           !activeResponse.cancelled &&
@@ -2506,14 +2645,21 @@ export class VoiceGateway {
           content_index: contentIndex,
           audio_end_ms: audioEndMs,
         });
-        postPlaybackCooldownUntilMs = 0;
       } else if (type === 'response.playback.done') {
+        const doneItemId = typeof msg.item_id === 'string' ? msg.item_id.trim() : '';
+        if (
+          suppressPlaybackDoneUntilNextResponse ||
+          bargeInCaptureActive ||
+          (doneItemId && cancelledOutputItemIds.has(doneItemId))
+        ) {
+          return;
+        }
         // Client confirmed speaker buffer drained: drop any speaker echo captured during playback
         // and apply a brief room-echo tail cooldown before resuming VAD capture.
         resetTurnAudioState();
         postPlaybackCooldownUntilMs = Date.now() + POST_PLAYBACK_ECHO_COOLDOWN_MS;
       } else if (type === 'response.cancel') {
-        postPlaybackCooldownUntilMs = 0;
+        beginBargeInAudioCapture();
         if (!cancelActiveResponse()) {
           sendEvent('response.cancelled', {});
         }
@@ -2947,6 +3093,7 @@ export class VoiceGateway {
     setActiveResponse?.(respState);
 
     if (respState.cancelled || respState.abortController.signal.aborted) {
+      setActiveResponse?.(null);
       return;
     }
 
@@ -2982,6 +3129,7 @@ export class VoiceGateway {
     const recordInterruptedTurn = () => {
       if (turnRecorded) return;
       turnRecorded = true;
+      setActiveResponse?.(null);
       callTurns.push({ speaker: 'user', text: resolvedUserText, timestampMs: now, hasCachedAudio: userCached });
       const partial = streamedReplySoFar.trim();
       if (partial) {
@@ -3216,6 +3364,7 @@ export class VoiceGateway {
     }
 
     if (respState.cancelled || respState.abortController.signal.aborted) {
+      setActiveResponse?.(null);
       return;
     }
 

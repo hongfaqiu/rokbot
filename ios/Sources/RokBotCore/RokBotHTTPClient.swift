@@ -3082,7 +3082,7 @@ public actor RokBotHTTPClient {
     ) async throws -> JSONValue {
         var body: [String: JSONValue] = [
             "agentId": .string(agentId),
-            "audioProcessing": .string("legacy"),
+            "audioProcessing": .string("native-aec-v1"),
         ]
         let cleanVoiceId = voiceId?.trimmingCharacters(in: .whitespacesAndNewlines)
         let validVoiceId = (cleanVoiceId?.isEmpty == false) ? cleanVoiceId : nil
