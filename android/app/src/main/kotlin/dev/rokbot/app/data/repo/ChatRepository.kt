@@ -1582,7 +1582,18 @@ class ChatRepository(
                 isPaired = st.isPaired,
                 nowMs = now
             )
-            WidgetDeckStore.save(context, localDeck)
+            val existingDeck = WidgetDeckStore.load(context)
+            val skipLocalOverwrite =
+                (localDeck.items.isEmpty() && existingDeck != null && existingDeck.items.isNotEmpty()) ||
+                    (existingDeck != null && existingDeck.items.size > 1 && localDeck.items.size <= 1)
+            if (!skipLocalOverwrite) {
+                WidgetDeckStore.applyAndSaveFreshDeck(
+                    context = context,
+                    fresh = localDeck,
+                    nowMs = now,
+                    allowAdvanceRotation = false
+                )
+            }
             RokBotStatusWidgetProvider.requestRefresh(context)
             RokBotSmartWidgetUpdater.requestRefresh(context)
             if (st.isPaired) {

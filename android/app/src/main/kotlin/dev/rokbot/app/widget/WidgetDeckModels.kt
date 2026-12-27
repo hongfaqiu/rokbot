@@ -114,7 +114,15 @@ data class WidgetDeckSnapshot(
         get() = hero ?: items.firstOrNull()
 
     val resolvedQuickJump: List<WidgetDeckItem>
-        get() = if (quickJump.isNotEmpty()) quickJump.take(3) else items.drop(1).take(3)
+        get() {
+            val heroId = resolvedHero?.agentId
+            val explicit = quickJump.filter { it.agentId.isNotBlank() && it.agentId != heroId }
+            return if (explicit.isNotEmpty()) {
+                explicit.take(3)
+            } else {
+                items.filter { it.agentId.isNotBlank() && it.agentId != heroId }.take(3)
+            }
+        }
 
     val wallItems: List<WidgetDeckItem>
         get() = items.take(4)

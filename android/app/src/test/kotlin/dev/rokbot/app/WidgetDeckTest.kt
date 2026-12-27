@@ -7,14 +7,19 @@ import dev.rokbot.app.data.model.ActiveProgress
 import dev.rokbot.app.data.model.AgentSummary
 import dev.rokbot.app.data.model.PendingAction
 import dev.rokbot.app.data.remote.HostEventDecoder
+import androidx.compose.ui.unit.DpSize
+import androidx.compose.ui.unit.dp
+import dev.rokbot.app.widget.RokBotSmartWidgetReceiver
 import dev.rokbot.app.widget.WidgetAvatarBitmapRenderer
 import dev.rokbot.app.widget.WidgetDeckContextDetector
 import dev.rokbot.app.widget.WidgetDeckItem
 import dev.rokbot.app.widget.WidgetDeckLocalBuilder
 import dev.rokbot.app.widget.WidgetDeckSnapshot
 import dev.rokbot.app.widget.WidgetDeckStore
+import dev.rokbot.app.widget.WidgetLayoutBucket
 import dev.rokbot.app.widget.WidgetStyleConfig
 import dev.rokbot.app.widget.WidgetStylePalette
+import dev.rokbot.app.widget.classifyWidgetBucket
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
@@ -344,5 +349,38 @@ class WidgetDeckTest {
         )
         assertFalse(inkLight.isDark)
         assertEquals(0xFFF7F6F2.toInt(), inkLight.cardBgArgb)
+    }
+
+    @Test
+    fun classifyWidgetBucketRoutesStandardShort4x2WithQuickJump() {
+        assertEquals(WidgetLayoutBucket.MEDIUM_4X2_STANDARD, classifyWidgetBucket(DpSize(320.dp, 115.dp)))
+        assertEquals(WidgetLayoutBucket.MEDIUM_4X2_STANDARD, classifyWidgetBucket(DpSize(320.dp, 135.dp)))
+        assertEquals(WidgetLayoutBucket.MEDIUM_4X2_STANDARD, classifyWidgetBucket(DpSize(320.dp, 150.dp)))
+        assertEquals(WidgetLayoutBucket.MEDIUM_4X2_TALL, classifyWidgetBucket(DpSize(320.dp, 224.dp)))
+        assertEquals(WidgetLayoutBucket.COMPACT_4X1, classifyWidgetBucket(DpSize(320.dp, 80.dp)))
+        assertEquals(WidgetLayoutBucket.COMPACT_4X1, classifyWidgetBucket(DpSize(320.dp, 104.dp)))
+        assertEquals(WidgetLayoutBucket.SMALL_2X2, classifyWidgetBucket(DpSize(160.dp, 130.dp)))
+        assertEquals(WidgetLayoutBucket.SMALL_2X2, classifyWidgetBucket(DpSize(170.dp, 224.dp)))
+        assertEquals(WidgetLayoutBucket.COMPACT_2X1, classifyWidgetBucket(DpSize(160.dp, 80.dp)))
+    }
+
+    @Test
+    fun resolvedQuickJumpExcludesHeroAndFallsBackToItems() {
+        val hero = WidgetDeckItem(agentId = "a1", name = "One")
+        val b = WidgetDeckItem(agentId = "a2", name = "Two")
+        val c = WidgetDeckItem(agentId = "a3", name = "Three")
+        val snap = WidgetDeckSnapshot(
+            isPaired = true,
+            hero = hero,
+            quickJump = listOf(hero),
+            items = listOf(hero, b, c)
+        )
+        assertEquals(listOf("a2", "a3"), snap.resolvedQuickJump.map { it.agentId })
+    }
+
+    @Test
+    fun buildPinPreviewRemoteViewsSucceeds() {
+        val rv = RokBotSmartWidgetReceiver.buildPinPreviewRemoteViews(context)
+        assertNotNull(rv)
     }
 }

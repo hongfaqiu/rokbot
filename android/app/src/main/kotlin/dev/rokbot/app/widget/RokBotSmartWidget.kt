@@ -7,6 +7,9 @@ import android.content.Context
 import android.content.Intent
 import android.content.res.Configuration
 import android.net.Uri
+import android.os.Bundle
+import android.view.View
+import android.widget.RemoteViews
 import android.widget.Toast
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.graphics.Color
@@ -60,18 +63,39 @@ import kotlinx.coroutines.launch
 
 /**
  * Minimalist Jetpack Glance Smart Widget for RokBot:
- * - 4x2 (Medium): Plan 1 "1 Hero + 3 Direct Quick-Jump Tiles" (zero text buttons, tight balanced layout)
- * - 4x1 (Compact): Single-row hero focus with circular voice button
+ * - 4x2 Tall (>=170dp): Plan 1 "1 Hero + 3 Direct Quick-Jump Rounded Sub-Cards"
+ * - 4x2 Standard (108..169dp): Plan 1 compact "1 Hero + 3 Horizontal Quick-Jump Pills" (fixes short 4x2 grids)
+ * - 4x1 (Compact, <106dp): Single-row hero focus with circular voice button
  * - 2x2 (Small): Plan 2 "Pure 4-Grid Bot Wall" (tactile rounded tiles, each cell opens that Bot)
- * - 2x1 (Tiny): Single compact hero pill (avatar + name + status)
+ * - 2x1 (Tiny, <106dp): Single compact hero pill (avatar + name + status)
  */
+internal enum class WidgetLayoutBucket {
+    COMPACT_2X1,
+    COMPACT_4X1,
+    SMALL_2X2,
+    MEDIUM_4X2_STANDARD,
+    MEDIUM_4X2_TALL
+}
+
+internal fun classifyWidgetBucket(size: DpSize): WidgetLayoutBucket {
+    val isWide = size.width >= 190.dp
+    return when {
+        !isWide && size.height < 106.dp -> WidgetLayoutBucket.COMPACT_2X1
+        isWide && size.height < 106.dp -> WidgetLayoutBucket.COMPACT_4X1
+        !isWide -> WidgetLayoutBucket.SMALL_2X2
+        size.height < 170.dp -> WidgetLayoutBucket.MEDIUM_4X2_STANDARD
+        else -> WidgetLayoutBucket.MEDIUM_4X2_TALL
+    }
+}
+
 class RokBotSmartWidget : GlanceAppWidget() {
 
     companion object {
         private val COMPACT_2X1_SIZE = DpSize(110.dp, 48.dp)
-        private val COMPACT_4X1_SIZE = DpSize(220.dp, 48.dp)
-        private val SMALL_2X2_SIZE = DpSize(110.dp, 140.dp)
-        private val MEDIUM_4X2_SIZE = DpSize(220.dp, 155.dp)
+        private val COMPACT_4X1_SIZE = DpSize(195.dp, 48.dp)
+        private val SMALL_2X2_SIZE = DpSize(110.dp, 108.dp)
+        private val MEDIUM_4X2_STD_SIZE = DpSize(195.dp, 108.dp)
+        private val MEDIUM_4X2_TALL_SIZE = DpSize(195.dp, 170.dp)
 
         internal data class WidgetGlanceColors(
             val cardBg: GlanceColorProvider,
@@ -135,7 +159,13 @@ class RokBotSmartWidget : GlanceAppWidget() {
     }
 
     override val sizeMode: SizeMode = SizeMode.Responsive(
-        setOf(COMPACT_2X1_SIZE, COMPACT_4X1_SIZE, SMALL_2X2_SIZE, MEDIUM_4X2_SIZE)
+        setOf(
+            COMPACT_2X1_SIZE,
+            COMPACT_4X1_SIZE,
+            SMALL_2X2_SIZE,
+            MEDIUM_4X2_STD_SIZE,
+            MEDIUM_4X2_TALL_SIZE
+        )
     )
 
     override suspend fun provideGlance(context: Context, id: GlanceId) {
@@ -147,15 +177,12 @@ class RokBotSmartWidget : GlanceAppWidget() {
         val palette = buildGlanceColors(style, snapshot.resolvedHero?.avatarColor, isSystemDark)
 
         provideContent {
-            val size = LocalSize.current
-            val isWide = size.width >= 210.dp
-            val isCompactHeight = size.height < 145.dp
+            val bucket = classifyWidgetBucket(LocalSize.current)
             SmartWidgetSurface(
                 snapshot = snapshot,
                 style = style,
                 palette = palette,
-                isWide = isWide,
-                isCompactHeight = isCompactHeight,
+                bucket = bucket,
                 isZh = isZh
             )
         }
@@ -166,25 +193,23 @@ class RokBotSmartWidget : GlanceAppWidget() {
         snapshot: WidgetDeckSnapshot,
         style: WidgetStyleConfig,
         palette: WidgetGlanceColors,
-        isWide: Boolean,
-        isCompactHeight: Boolean,
+        bucket: WidgetLayoutBucket,
         isZh: Boolean
     ) {
         val context = LocalContext.current
-        val isMedium = isWide && !isCompactHeight
-        val isCompact4x1 = isWide && isCompactHeight
-        val isCompact2x1 = !isWide && isCompactHeight
         val isCompact = style.isCompact
-        val padH = when {
-            isCompact4x1 -> if (isCompact) 10.dp else 12.dp
-            isMedium -> if (isCompact) 11.dp else 14.dp
+        val padH = when (bucket) {
+            WidgetLayoutBucket.COMPACT_4X1 -> if (isCompact) 10.dp else 12.dp
+            WidgetLayoutBucket.MEDIUM_4X2_STANDARD -> if (isCompact) 9.dp else 11.dp
+            WidgetLayoutBucket.MEDIUM_4X2_TALL -> if (isCompact) 11.dp else 14.dp
             else -> if (isCompact) 8.dp else 10.dp
         }
-        val padV = when {
-            isCompact2x1 -> if (isCompact) 6.dp else 8.dp
-            isCompact4x1 -> if (isCompact) 7.dp else 10.dp
-            isMedium -> if (isCompact) 10.dp else 14.dp
-            else -> if (isCompact) 8.dp else 10.dp
+        val padV = when (bucket) {
+            WidgetLayoutBucket.COMPACT_2X1 -> if (isCompact) 6.dp else 8.dp
+            WidgetLayoutBucket.COMPACT_4X1 -> if (isCompact) 7.dp else 10.dp
+            WidgetLayoutBucket.MEDIUM_4X2_STANDARD -> if (isCompact) 7.dp else 9.dp
+            WidgetLayoutBucket.MEDIUM_4X2_TALL -> if (isCompact) 10.dp else 14.dp
+            WidgetLayoutBucket.SMALL_2X2 -> if (isCompact) 8.dp else 10.dp
         }
 
         Box(
@@ -214,27 +239,33 @@ class RokBotSmartWidget : GlanceAppWidget() {
                         palette = palette,
                         onClickIntent = buildLaunchIntent(context, "rokbot-local://home")
                     )
-                } else if (isCompact2x1) {
-                    Compact2x1HeroContent(hero = hero, style = style, palette = palette, isZh = isZh)
-                } else if (isCompact4x1) {
-                    Compact4x1HeroContent(hero = hero, style = style, palette = palette, isZh = isZh)
-                } else if (isMedium) {
-                    MediumPlan1Content(
-                        hero = hero,
-                        quickJump = snapshot.resolvedQuickJump,
-                        style = style,
-                        palette = palette,
-                        isZh = isZh
-                    )
-                } else if (snapshot.wallItems.size >= 2) {
-                    SmallPlan2WallContent(
-                        items = snapshot.wallItems,
-                        style = style,
-                        palette = palette,
-                        isZh = isZh
-                    )
-                } else {
-                    SmallSingleHeroContent(hero = hero, style = style, palette = palette, isZh = isZh)
+                } else when (bucket) {
+                    WidgetLayoutBucket.COMPACT_2X1 ->
+                        Compact2x1HeroContent(hero = hero, style = style, palette = palette, isZh = isZh)
+                    WidgetLayoutBucket.COMPACT_4X1 ->
+                        Compact4x1HeroContent(hero = hero, style = style, palette = palette, isZh = isZh)
+                    WidgetLayoutBucket.MEDIUM_4X2_STANDARD ->
+                        MediumPlan1StandardContent(
+                            hero = hero,
+                            quickJump = snapshot.resolvedQuickJump,
+                            style = style,
+                            palette = palette,
+                            isZh = isZh
+                        )
+                    WidgetLayoutBucket.MEDIUM_4X2_TALL ->
+                        MediumPlan1Content(
+                            hero = hero,
+                            quickJump = snapshot.resolvedQuickJump,
+                            style = style,
+                            palette = palette,
+                            isZh = isZh
+                        )
+                    WidgetLayoutBucket.SMALL_2X2 ->
+                        if (snapshot.wallItems.size >= 2) {
+                            SmallPlan2WallContent(items = snapshot.wallItems, style = style, palette = palette, isZh = isZh)
+                        } else {
+                            SmallSingleHeroContent(hero = hero, style = style, palette = palette, isZh = isZh)
+                        }
                 }
             }
         }
@@ -385,6 +416,185 @@ class RokBotSmartWidget : GlanceAppWidget() {
     }
 
     @Composable
+    private fun EmptyQuickJumpBar(
+        palette: WidgetGlanceColors,
+        isZh: Boolean
+    ) {
+        val context = LocalContext.current
+        Row(
+            modifier = GlanceModifier
+                .fillMaxWidth()
+                .height(34.dp)
+                .cornerRadius(12.dp)
+                .background(palette.tileBg)
+                .padding(horizontal = 12.dp)
+                .clickable(actionStartActivity(buildLaunchIntent(context, "rokbot-local://home"))),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalAlignment = Alignment.CenterHorizontally
+        ) {
+            Text(
+                text = if (isZh) "打开 RokBot · 添加更多常用 Bot" else "Open RokBot · More Bots appear here",
+                maxLines = 1,
+                style = TextStyle(
+                    color = palette.textSecondary,
+                    fontSize = 11.5.sp,
+                    fontWeight = FontWeight.Medium
+                )
+            )
+        }
+    }
+
+    @Composable
+    private fun MediumPlan1StandardContent(
+        hero: WidgetDeckItem,
+        quickJump: List<WidgetDeckItem>,
+        style: WidgetStyleConfig,
+        palette: WidgetGlanceColors,
+        isZh: Boolean
+    ) {
+        val context = LocalContext.current
+        val isCompact = style.isCompact
+        val heroBitmap = WidgetAvatarBitmapRenderer.render(
+            shapeKey = hero.avatarShape,
+            colorKey = hero.avatarColor,
+            statusKind = hero.statusKind,
+            sizePx = 112,
+            isDark = palette.isDark,
+            ringColorArgb = palette.cardRingArgb
+        )
+
+        Column(modifier = GlanceModifier.fillMaxSize()) {
+            Row(
+                modifier = GlanceModifier
+                    .fillMaxWidth()
+                    .defaultWeight(),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Row(
+                    modifier = GlanceModifier
+                        .defaultWeight()
+                        .fillMaxHeight()
+                        .clickable(actionStartActivity(buildLaunchIntent(context, hero.resolvedChatUri()))),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Image(
+                        provider = ImageProvider(heroBitmap),
+                        contentDescription = hero.name,
+                        modifier = GlanceModifier.size(if (isCompact) 38.dp else 42.dp)
+                    )
+                    Spacer(modifier = GlanceModifier.width(9.dp))
+                    Column(modifier = GlanceModifier.defaultWeight()) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Text(
+                                text = hero.name,
+                                maxLines = 1,
+                                style = TextStyle(
+                                    color = palette.textPrimary,
+                                    fontSize = 15.sp,
+                                    fontWeight = FontWeight.Bold
+                                )
+                            )
+                            Spacer(modifier = GlanceModifier.width(5.dp))
+                            Text(
+                                text = hero.localizedReason(isZh),
+                                maxLines = 1,
+                                style = TextStyle(
+                                    color = statusTextColor(hero.statusKind, palette),
+                                    fontSize = 11.5.sp,
+                                    fontWeight = FontWeight.Medium
+                                )
+                            )
+                        }
+                        if (style.showPreview) {
+                            Spacer(modifier = GlanceModifier.height(1.dp))
+                            Text(
+                                text = hero.preview,
+                                maxLines = if (isCompact) 1 else 2,
+                                style = TextStyle(
+                                    color = palette.textSecondary,
+                                    fontSize = 12.sp
+                                )
+                            )
+                        }
+                    }
+                }
+
+                val voiceUri = hero.resolvedVoiceUri()
+                if (style.showVoiceButton && voiceUri != null) {
+                    Spacer(modifier = GlanceModifier.width(6.dp))
+                    Box(
+                        modifier = GlanceModifier
+                            .size(32.dp)
+                            .cornerRadius(16.dp)
+                            .background(palette.tileBg)
+                            .clickable(actionStartActivity(buildLaunchIntent(context, voiceUri, startVoice = true))),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Image(
+                            provider = ImageProvider(R.drawable.ic_widget_mic),
+                            contentDescription = if (isZh) "语音通话" else "Voice Call",
+                            colorFilter = ColorFilter.tint(palette.textPrimary),
+                            modifier = GlanceModifier.size(15.dp)
+                        )
+                    }
+                }
+            }
+
+            Spacer(modifier = GlanceModifier.height(if (isCompact) 5.dp else 6.dp))
+
+            if (quickJump.isNotEmpty()) {
+                Row(
+                    modifier = GlanceModifier
+                        .fillMaxWidth()
+                        .height(34.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    val gap = if (isCompact) 5.dp else 6.dp
+                    quickJump.take(3).forEachIndexed { idx, item ->
+                        if (idx > 0) Spacer(modifier = GlanceModifier.width(gap))
+                        val miniBmp = WidgetAvatarBitmapRenderer.render(
+                            shapeKey = item.avatarShape,
+                            colorKey = item.avatarColor,
+                            statusKind = item.statusKind,
+                            sizePx = 64,
+                            isDark = palette.isDark,
+                            ringColorArgb = palette.tileRingArgb
+                        )
+                        Row(
+                            modifier = GlanceModifier
+                                .defaultWeight()
+                                .fillMaxHeight()
+                                .cornerRadius(12.dp)
+                                .background(palette.tileBg)
+                                .padding(horizontal = 7.dp)
+                                .clickable(actionStartActivity(buildLaunchIntent(context, item.resolvedChatUri()))),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Image(
+                                provider = ImageProvider(miniBmp),
+                                contentDescription = item.name,
+                                modifier = GlanceModifier.size(20.dp)
+                            )
+                            Spacer(modifier = GlanceModifier.width(5.dp))
+                            Text(
+                                text = item.name,
+                                maxLines = 1,
+                                style = TextStyle(
+                                    color = palette.textPrimary,
+                                    fontSize = 11.5.sp,
+                                    fontWeight = FontWeight.Medium
+                                )
+                            )
+                        }
+                    }
+                }
+            } else {
+                EmptyQuickJumpBar(palette = palette, isZh = isZh)
+            }
+        }
+    }
+
+    @Composable
     private fun MediumPlan1Content(
         hero: WidgetDeckItem,
         quickJump: List<WidgetDeckItem>,
@@ -398,7 +608,7 @@ class RokBotSmartWidget : GlanceAppWidget() {
             shapeKey = hero.avatarShape,
             colorKey = hero.avatarColor,
             statusKind = hero.statusKind,
-            sizePx = 128,
+            sizePx = 112,
             isDark = palette.isDark,
             ringColorArgb = palette.cardRingArgb
         )
@@ -480,9 +690,9 @@ class RokBotSmartWidget : GlanceAppWidget() {
                 }
             }
 
-            if (quickJump.isNotEmpty()) {
-                Spacer(modifier = GlanceModifier.height(if (isCompact) 8.dp else 12.dp))
+            Spacer(modifier = GlanceModifier.height(if (isCompact) 8.dp else 12.dp))
 
+            if (quickJump.isNotEmpty()) {
                 Row(
                     modifier = GlanceModifier
                         .fillMaxWidth()
@@ -496,7 +706,7 @@ class RokBotSmartWidget : GlanceAppWidget() {
                             shapeKey = item.avatarShape,
                             colorKey = item.avatarColor,
                             statusKind = item.statusKind,
-                            sizePx = 96,
+                            sizePx = 80,
                             isDark = palette.isDark,
                             ringColorArgb = palette.tileRingArgb
                         )
@@ -537,6 +747,8 @@ class RokBotSmartWidget : GlanceAppWidget() {
                         }
                     }
                 }
+            } else {
+                EmptyQuickJumpBar(palette = palette, isZh = isZh)
             }
         }
     }
@@ -613,7 +825,7 @@ class RokBotSmartWidget : GlanceAppWidget() {
             shapeKey = item.avatarShape,
             colorKey = item.avatarColor,
             statusKind = item.statusKind,
-            sizePx = 96,
+            sizePx = 80,
             isDark = palette.isDark,
             ringColorArgb = palette.tileRingArgb
         )
@@ -821,9 +1033,100 @@ class RokBotSmartWidgetReceiver : GlanceAppWidgetReceiver() {
         }.getOrDefault(0)
 
         /**
+         * Builds a styled 4x2 RemoteViews preview matching the user's current `WidgetStyleConfig`
+         * and live Bots (falling back to the 4-Bot sample deck when fewer than 2 Bots are stored)
+         * for `AppWidgetManager.EXTRA_APPWIDGET_PREVIEW`.
+         */
+        internal fun buildPinPreviewRemoteViews(context: Context): RemoteViews {
+            val style = WidgetDeckStore.loadStyle(context)
+            val isZh = runCatching { Localize.isChinese(context) }.getOrDefault(false)
+            val isSystemDark = (context.resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK) ==
+                Configuration.UI_MODE_NIGHT_YES
+            val stored = WidgetDeckStore.load(context)
+            val snapshot = if (stored != null && stored.isPaired && stored.items.size >= 2) {
+                stored
+            } else {
+                WidgetStylePalette.samplePreviewSnapshot(isZh)
+            }
+            val hero = snapshot.resolvedHero ?: WidgetStylePalette.samplePreviewSnapshot(isZh).resolvedHero!!
+            val palette = WidgetStylePalette.resolve(style, hero.avatarColor, isSystemDark)
+
+            fun statusColor(statusKind: String): Int = when (statusKind) {
+                "pending" -> palette.pendingArgb
+                "running" -> palette.runningArgb
+                "unread" -> palette.unreadArgb
+                else -> palette.textMutedArgb
+            }
+
+            val views = RemoteViews(context.packageName, R.layout.rokbot_smart_widget_preview)
+            views.setInt(R.id.preview_card_bg, "setColorFilter", palette.cardBgArgb)
+
+            val heroBmp = WidgetAvatarBitmapRenderer.render(
+                shapeKey = hero.avatarShape,
+                colorKey = hero.avatarColor,
+                statusKind = hero.statusKind,
+                sizePx = 112,
+                isDark = palette.isDark,
+                ringColorArgb = palette.cardBgArgb
+            )
+            views.setImageViewBitmap(R.id.preview_hero_avatar, heroBmp)
+            views.setTextViewText(R.id.preview_hero_name, hero.name)
+            views.setTextColor(R.id.preview_hero_name, palette.textPrimaryArgb)
+            views.setTextViewText(R.id.preview_hero_status, hero.localizedReason(isZh))
+            views.setTextColor(R.id.preview_hero_status, statusColor(hero.statusKind))
+
+            if (style.showPreview) {
+                views.setViewVisibility(R.id.preview_hero_snippet, View.VISIBLE)
+                views.setTextViewText(R.id.preview_hero_snippet, hero.preview)
+                views.setTextColor(R.id.preview_hero_snippet, palette.textSecondaryArgb)
+            } else {
+                views.setViewVisibility(R.id.preview_hero_snippet, View.GONE)
+            }
+
+            if (style.showVoiceButton && hero.voiceEnabled) {
+                views.setViewVisibility(R.id.preview_mic_container, View.VISIBLE)
+                views.setInt(R.id.preview_mic_bg, "setColorFilter", palette.tileBgArgb)
+                views.setInt(R.id.preview_mic_icon, "setColorFilter", palette.textPrimaryArgb)
+            } else {
+                views.setViewVisibility(R.id.preview_mic_container, View.GONE)
+            }
+
+            val tileSlots = listOf(
+                Triple(R.id.preview_tile_1, R.id.preview_tile_bg_1, Triple(R.id.preview_tile_avatar_1, R.id.preview_tile_name_1, R.id.preview_tile_status_1)),
+                Triple(R.id.preview_tile_2, R.id.preview_tile_bg_2, Triple(R.id.preview_tile_avatar_2, R.id.preview_tile_name_2, R.id.preview_tile_status_2)),
+                Triple(R.id.preview_tile_3, R.id.preview_tile_bg_3, Triple(R.id.preview_tile_avatar_3, R.id.preview_tile_name_3, R.id.preview_tile_status_3))
+            )
+            val quickJump = snapshot.resolvedQuickJump
+            tileSlots.forEachIndexed { idx, (containerId, bgId, innerIds) ->
+                val item = quickJump.getOrNull(idx)
+                if (item == null) {
+                    views.setViewVisibility(containerId, View.INVISIBLE)
+                } else {
+                    views.setViewVisibility(containerId, View.VISIBLE)
+                    views.setInt(bgId, "setColorFilter", palette.tileBgArgb)
+                    val bmp = WidgetAvatarBitmapRenderer.render(
+                        shapeKey = item.avatarShape,
+                        colorKey = item.avatarColor,
+                        statusKind = item.statusKind,
+                        sizePx = 72,
+                        isDark = palette.isDark,
+                        ringColorArgb = palette.tileBgArgb
+                    )
+                    views.setImageViewBitmap(innerIds.first, bmp)
+                    views.setTextViewText(innerIds.second, item.name)
+                    views.setTextColor(innerIds.second, palette.textPrimaryArgb)
+                    views.setTextViewText(innerIds.third, item.compactStatusLabel(isZh))
+                    views.setTextColor(innerIds.third, if (item.statusKind == "idle") palette.textMutedArgb else statusColor(item.statusKind))
+                }
+            }
+
+            return views
+        }
+
+        /**
          * Requests the default launcher to pin RokBot's smart widget directly to the Home Screen.
-         * Returns `false` if the launcher does not support `requestPinAppWidget` so the caller can
-         * present manual placement steps.
+         * Passes a full styled 4x2 `EXTRA_APPWIDGET_PREVIEW` so the system confirmation sheet shows
+         * the real Hero + 3 bottom quick-jump Bots layout.
          */
         fun requestPinSmartWidget(context: Context): Boolean = runCatching {
             val manager = AppWidgetManager.getInstance(context) ?: return@runCatching false
@@ -838,7 +1141,12 @@ class RokBotSmartWidgetReceiver : GlanceAppWidgetReceiver() {
                 callbackIntent,
                 PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
             )
-            manager.requestPinAppWidget(provider, null, successCallback)
+            val extras = Bundle().apply {
+                runCatching {
+                    putParcelable(AppWidgetManager.EXTRA_APPWIDGET_PREVIEW, buildPinPreviewRemoteViews(context))
+                }
+            }
+            manager.requestPinAppWidget(provider, extras, successCallback)
         }.getOrDefault(false)
     }
 }
