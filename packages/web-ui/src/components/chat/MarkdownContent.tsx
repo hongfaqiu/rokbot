@@ -1115,6 +1115,7 @@ function mapAnchorToSettingsSection(anchor?: string): SettingsAnchor {
   if (a.includes('connector') || a.includes('connected-app') || a.includes('mcp')) return 'connectors';
   if (a.includes('review') || a.includes('permission')) return 'autoreview';
   if (a.includes('vault') || a.includes('secret')) return 'vault';
+  if (a.includes('memory')) return 'memory';
   if (a.includes('notification') || a.includes('sound')) return 'notifications';
   if (a.includes('timezone')) return 'account';
   if (

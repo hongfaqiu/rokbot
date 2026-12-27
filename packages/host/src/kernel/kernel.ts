@@ -6,6 +6,7 @@ import type { BoxManager } from '../box/client.js';
 import type { ConnectorsManager } from '../connectors/manager.js';
 import type { PushDispatcher } from '../notifications/push.js';
 import { mimeForFilename } from '../server/attachments.js';
+import { getDecryptedEnvForAgent } from '../server/r24-routes.js';
 import { normalizeAvatarStyle, type AgentRecord, type HostDatabase } from '../storage/db.js';
 import { isRichDocumentExtension } from '../util/doc-extract.js';
 import { assertSafeEndpointUrlSync, assertSafeFetchUrl, type DnsLookupFn } from '../util/ssrf.js';
@@ -73,6 +74,8 @@ import {
   type LegacyToolBloatStats,
   HybridMemoryEngine,
   IdleCompactionScheduler,
+  MemoryExtractionController,
+  MemoryLifecycleScheduler,
   isCancelOrRedirectToolMessage,
   isStatusCheckMessage,
   isUnrelatedChatMessage,
@@ -841,6 +844,8 @@ export class AgentKernel {
   readonly planMode: PlanModeManager;
   readonly workingState: WorkingStateProjector;
   readonly memoryEngine: HybridMemoryEngine;
+  readonly memoryExtractor: MemoryExtractionController;
+  readonly memoryScheduler: MemoryLifecycleScheduler;
   readonly fsGuard: FileObservationGuard;
   readonly idleCompaction: IdleCompactionScheduler;
   readonly modelObserver: ModelObservationRecorder;
@@ -897,6 +902,22 @@ export class AgentKernel {
     this.planMode = new PlanModeManager(db);
     this.workingState = new WorkingStateProjector(db);
     this.memoryEngine = new HybridMemoryEngine(db);
+    this.memoryExtractor = new MemoryExtractionController({
+      db,
+      bus,
+      memoryEngine: this.memoryEngine,
+      streamMemoryLlmFn: (p) => this.streamMemoryText(p),
+      isDemoLlmMode: () => this.isDemoLlmMode(),
+      getVaultPlaintexts: (uid, aid) => {
+        try {
+          return getDecryptedEnvForAgent(this.db, uid, aid).plaintexts;
+        } catch {
+          return [];
+        }
+      },
+      fetchImpl: webhookFetchImpl ? (input, init) => webhookFetchImpl(String(input), init ?? {}) : undefined,
+    });
+    this.memoryScheduler = new MemoryLifecycleScheduler(this.memoryExtractor);
     this.fsGuard = new FileObservationGuard();
     this.modelObserver = new ModelObservationRecorder(db.dataDir);
     this.tracer = new SpanCollector();
@@ -907,6 +928,7 @@ export class AgentKernel {
       compactAgent: async (agentId, estimatedTokens) => {
         const rec = this.db.getAgentRecord(agentId);
         if (!rec || !this.db.db.open) return false;
+        await this.memoryExtractor.flushBeforeCompaction(agentId);
         const win = this.router.resolveCandidates(agentId)[0]?.contextWindowTokens ?? 128_000;
         const res = this.compactor.compactIfNeeded({
           agentId,
@@ -1185,7 +1207,7 @@ export class AgentKernel {
       cuaRelay,
       (params) => this.sendAgentMessage(params),
       {
-        fetchImpl: webhookFetchImpl,
+        fetchImpl: webhookFetchImpl ? (input, init) => webhookFetchImpl(String(input), init ?? {}) : undefined,
         sendToUserFn: ({ agentId, userId, content, requestId, author, replyTo }) => {
           const cleaned = stripThinkTagBlocks(content).trim();
           if (!cleaned) {
@@ -1234,6 +1256,7 @@ export class AgentKernel {
         shellSessions: this.shellSessions,
         planMode: this.planMode,
         workingState: this.workingState,
+        memoryExtractor: this.memoryExtractor,
         fsGuard: this.fsGuard,
         runWorkflowFn: (params) => this.runWorkflow(params),
         activateDeferredToolsFn: (convId, names) => this.activateDeferredTools(convId, names),
@@ -2384,6 +2407,8 @@ export class AgentKernel {
     this.approvalExpiry.stop();
     this.backgroundWatchdog.stop();
     this.idleCompaction.stop();
+    this.memoryScheduler.stop();
+    this.memoryExtractor.stop();
     this.pendingWorkLedger.shuttingDown = true;
     for (const timer of this.goalContinuationTimers.values()) {
       clearTimeout(timer);
@@ -3493,6 +3518,9 @@ export class AgentKernel {
       const summaryThreshold = cands[0]?.summaryThresholdTokens ?? 96_000;
       const latestInputTokens =
         this.lastObservedContext.get(agentId)?.inputTokens || this.inspectContext(agentId).usedTokens;
+      if (latestInputTokens >= summaryThreshold) {
+        await this.memoryExtractor.flushBeforeCompaction(agentId);
+      }
       const cmpRes = await this.compactor.compactIfNeededAsync({
         agentId,
         ownerUserId: agent.ownerUserId,
@@ -6968,12 +6996,16 @@ export class AgentKernel {
       this.idleCompaction.markActivity(convId, estAfterTurn);
       if (!isHiddenTurn && lastUserPromptText.trim()) {
         const snapshotPrompt = lastUserPromptText;
+        const convRec = this.db.getAgentRecord(convId);
+        const isCron = Boolean(turnOpts?.role === 'automation');
         setImmediate(() => {
           if (!this.db.db.open || this.pendingWorkLedger.shuttingDown || !this.isAgentAlive(convId)) return;
           try {
-            this.memoryEngine.consolidateTurnFacts({
+            this.memoryExtractor.noteTurnCompleted({
               agentId: convId,
               userId,
+              isCronTurn: isCron,
+              isGroupChat: Boolean(convRec?.isGroup),
               userText: snapshotPrompt,
             });
           } catch {
@@ -7420,6 +7452,80 @@ export class AgentKernel {
     } catch {
       return null;
     }
+  }
+
+  private async streamMemoryText(params: {
+    agentId: string;
+    systemPrompt: string;
+    userPrompt: string;
+    signal: AbortSignal;
+    fallbackToChatModel: boolean;
+  }): Promise<string | null> {
+    const modelCfg = this.db.getModelConfigRow().config;
+    const hasMemoryRoute = Boolean(modelCfg.scenarioRoutes?.memory?.profileId);
+    if (!hasMemoryRoute && !params.fallbackToChatModel) {
+      return null;
+    }
+    const ownerUserId = this.db.getAgentRecord(params.agentId)?.ownerUserId ?? '';
+    let out = '';
+    const thinkSplitter = new ThinkTagSplitter();
+    for await (const { event, candidate } of this.router.streamWithFallback(
+      params.agentId,
+      {
+        messages: [
+          { role: 'system', content: params.systemPrompt },
+          { role: 'user', content: params.userPrompt },
+        ],
+        signal: params.signal,
+        metadata: { agentId: params.agentId, scenario: 'memory' },
+      },
+      hasMemoryRoute ? 'memory' : undefined,
+    )) {
+      if (event.type === 'discard-prefix-as-reasoning') {
+        out = '';
+      } else if (event.type === 'text') {
+        for (const part of thinkSplitter.push(event.delta)) {
+          if (part.type === 'discard-prefix-as-reasoning') out = '';
+          else if (part.type === 'text') out += part.delta;
+        }
+      } else if (event.type === 'usage') {
+        const memCostUsd = computeUsageCostUsd(
+          {
+            inputTokens: event.usage.input,
+            outputTokens: event.usage.output,
+            cachedTokens: event.usage.cacheRead,
+            cacheWriteTokens: event.usage.cacheWrite,
+          },
+          this.router.getPricingForModel(candidate.model, {
+            providerId: candidate.providerId,
+            profileId: candidate.profileId,
+          }),
+        );
+        try {
+          this.db.recordUsage({
+            userId: ownerUserId,
+            agentId: params.agentId,
+            providerId: candidate.providerId,
+            profileId: candidate.profileId,
+            model: candidate.model,
+            kind: 'memory',
+            input: event.usage.input,
+            output: event.usage.output,
+            cacheRead: event.usage.cacheRead,
+            cacheWrite: event.usage.cacheWrite,
+            reasoning: event.usage.reasoning,
+            ...(memCostUsd !== null ? { costUsd: memCostUsd } : {}),
+          });
+        } catch {
+          // non-fatal usage accounting
+        }
+      }
+    }
+    for (const part of thinkSplitter.finish()) {
+      if (part.type === 'discard-prefix-as-reasoning') out = '';
+      else if (part.type === 'text') out += part.delta;
+    }
+    return out.trim() || null;
   }
 
   private async streamSummaryText(params: {
@@ -11483,6 +11589,7 @@ export class AgentKernel {
     }
 
     const before = this.inspectContext(agentId, false);
+    await this.memoryExtractor.flushBeforeCompaction(agentId);
     const entries = this.db.getTranscriptTail(agentId, undefined, 500).entries;
     const { summary } = await this.summarizer.summarizeNow({
       agentId,

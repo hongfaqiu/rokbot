@@ -304,10 +304,18 @@ public enum RokBotDeepLink: Sendable, Equatable {
             }
             return .agent(id: id)
         }
-        if host == "settings" || comps.last?.lowercased() == "settings" {
-            let rawAnchor = comps.last?.lowercased() == "settings"
-                ? (q?.first(where: { $0.name == "id" })?.value ?? "")
-                : (comps.first ?? "")
+        if host == "settings" || comps.contains(where: { $0.lowercased() == "settings" }) {
+            let settingsIdx = comps.firstIndex(where: { $0.lowercased() == "settings" })
+            let afterSettings: String? = settingsIdx.flatMap { idx in
+                let nextIdx = comps.index(after: idx)
+                return nextIdx < comps.endIndex ? comps[nextIdx] : nil
+            }
+            let rawAnchor: String
+            if host == "settings" {
+                rawAnchor = comps.first ?? (q?.first(where: { $0.name == "id" })?.value ?? "")
+            } else {
+                rawAnchor = afterSettings ?? (q?.first(where: { $0.name == "id" })?.value ?? "")
+            }
             let anchor = Self.canonicalSettingsAnchor(rawAnchor)
             let aid = q?.first(where: { $0.name == "agentId" })?.value
             return .settings(anchor: anchor, agentId: aid)
@@ -343,6 +351,10 @@ public enum RokBotDeepLink: Sendable, Equatable {
             return "coding-workbench"
         case "notifications", "push":
             return "notifications"
+        case "vault", "secrets", "vault-secrets":
+            return "vault"
+        case "memory", "shared-memory":
+            return "memory"
         case "context":
             return "context"
         case "connection", "pairing":

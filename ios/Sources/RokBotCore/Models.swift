@@ -5600,13 +5600,36 @@ public struct WebhookCreateResult: Sendable {
 public struct BotMemoryItem: Sendable, Identifiable, Equatable {
     public var id: String
     public var kind: String
+    public var category: String
+    public var status: String
     public var content: String
+    public var confidence: Double
+    public var pinned: Bool
+    public var source: String
+    public var evidenceCount: Int
     public var updatedAtMs: Double?
 
-    public init(id: String = UUID().uuidString, kind: String = "note", content: String, updatedAtMs: Double? = nil) {
+    public init(
+        id: String = UUID().uuidString,
+        kind: String = "note",
+        category: String? = nil,
+        status: String = "active",
+        content: String,
+        confidence: Double = 1.0,
+        pinned: Bool = false,
+        source: String = "manual",
+        evidenceCount: Int = 1,
+        updatedAtMs: Double? = nil
+    ) {
         self.id = id
         self.kind = kind
+        self.category = category ?? kind
+        self.status = status
         self.content = content
+        self.confidence = confidence
+        self.pinned = pinned
+        self.source = source
+        self.evidenceCount = max(1, evidenceCount)
         self.updatedAtMs = updatedAtMs
     }
 
@@ -5614,16 +5637,23 @@ public struct BotMemoryItem: Sendable, Identifiable, Equatable {
         if let str = json.string {
             let trimmed = str.trimmingCharacters(in: .whitespacesAndNewlines)
             guard !trimmed.isEmpty else { return nil }
-            self.init(id: trimmed, kind: "fact", content: trimmed, updatedAtMs: nil)
+            self.init(id: trimmed, kind: "fact", category: "fact", content: trimmed, updatedAtMs: nil)
             return
         }
         guard let content = json["content"]?.string ?? json["text"]?.string ?? json["fact"]?.string else {
             return nil
         }
+        let cat = json["category"]?.text ?? json["kind"]?.text ?? "fact"
         self.init(
             id: json["id"]?.text ?? UUID().uuidString,
-            kind: json["kind"]?.text ?? json["category"]?.text ?? "note",
+            kind: json["kind"]?.text ?? cat,
+            category: cat,
+            status: json["status"]?.text ?? "active",
             content: content,
+            confidence: json["confidence"]?.double ?? 1.0,
+            pinned: json["pinned"]?.bool ?? false,
+            source: json["source"]?.text ?? "manual",
+            evidenceCount: json["evidenceCount"]?.int ?? 1,
             updatedAtMs: json["updatedAtMs"]?.double ?? json["updatedAt"]?.double
         )
     }
@@ -5632,7 +5662,13 @@ public struct BotMemoryItem: Sendable, Identifiable, Equatable {
         var obj: [String: JSONValue] = [
             "id": .string(id),
             "kind": .string(kind),
+            "category": .string(category),
+            "status": .string(status),
             "content": .string(content),
+            "confidence": .number(confidence),
+            "pinned": .bool(pinned),
+            "source": .string(source),
+            "evidenceCount": .number(Double(evidenceCount)),
         ]
         if let updatedAtMs { obj["updatedAtMs"] = .number(updatedAtMs) }
         return .object(obj)
@@ -5642,12 +5678,35 @@ public struct BotMemoryItem: Sendable, Identifiable, Equatable {
 public struct BotMemoryDocument: Sendable, Equatable {
     public var content: String
     public var items: [BotMemoryItem]
+    public var activeCount: Int
+    public var archivedCount: Int
+    public var learnEnabled: Bool
+    public var lastExtractedAtMs: Double?
+    public var lastDreamAtMs: Double?
+    public var externalProviderKind: String?
     public var updatedAtMs: Double?
     public var readOnly: Bool
 
-    public init(content: String = "", items: [BotMemoryItem] = [], updatedAtMs: Double? = nil, readOnly: Bool = false) {
+    public init(
+        content: String = "",
+        items: [BotMemoryItem] = [],
+        activeCount: Int? = nil,
+        archivedCount: Int? = nil,
+        learnEnabled: Bool = true,
+        lastExtractedAtMs: Double? = nil,
+        lastDreamAtMs: Double? = nil,
+        externalProviderKind: String? = nil,
+        updatedAtMs: Double? = nil,
+        readOnly: Bool = false
+    ) {
         self.content = content
         self.items = items
+        self.activeCount = activeCount ?? items.filter { $0.status == "active" }.count
+        self.archivedCount = archivedCount ?? items.filter { $0.status == "archived" || $0.status == "superseded" }.count
+        self.learnEnabled = learnEnabled
+        self.lastExtractedAtMs = lastExtractedAtMs
+        self.lastDreamAtMs = lastDreamAtMs
+        self.externalProviderKind = externalProviderKind
         self.updatedAtMs = updatedAtMs
         self.readOnly = readOnly
     }
@@ -5656,11 +5715,53 @@ public struct BotMemoryDocument: Sendable, Equatable {
         let items = (json["items"]?.array ?? json["memories"]?.array ?? json["entries"]?.array ?? [])
             .compactMap(BotMemoryItem.init(json:))
         let directContent = json["content"]?.string ?? json["markdown"]?.string ?? json["text"]?.string
-        let resolvedContent = directContent ?? items.map(\.content).joined(separator: "\n")
+        let resolvedContent = directContent ?? ""
         self.content = resolvedContent
         self.items = items
+        self.activeCount = json["activeCount"]?.int ?? items.filter { $0.status == "active" }.count
+        self.archivedCount = json["archivedCount"]?.int ?? items.filter { $0.status == "archived" || $0.status == "superseded" }.count
+        self.learnEnabled = json["learnEnabled"]?.bool ?? json["settings"]?["enabled"]?.bool ?? true
+        self.lastExtractedAtMs = json["lastExtractedAtMs"]?.double
+        self.lastDreamAtMs = json["lastDreamAtMs"]?.double
+        self.externalProviderKind = json["externalProviderKind"]?.text ?? json["settings"]?["externalProviderKind"]?.text
         self.updatedAtMs = json["updatedAtMs"]?.double ?? json["updatedAt"]?.double
         self.readOnly = json["readOnly"]?.bool ?? false
+    }
+}
+
+public struct MemoryExtractResult: Sendable, Equatable {
+    public var ok: Bool
+    public var added: Int
+    public var superseded: Int
+    public var reinforced: Int
+    public var archived: Int
+    public var skippedReason: String?
+
+    public init(json: JSONValue) {
+        self.ok = json["ok"]?.bool ?? true
+        self.added = json["added"]?.int ?? 0
+        self.superseded = json["superseded"]?.int ?? 0
+        self.reinforced = json["reinforced"]?.int ?? 0
+        self.archived = json["archived"]?.int ?? 0
+        self.skippedReason = json["skippedReason"]?.text
+    }
+}
+
+public struct MemoryDreamResult: Sendable, Equatable {
+    public var ok: Bool
+    public var scannedAgents: Int
+    public var merged: Int
+    public var superseded: Int
+    public var archived: Int
+    public var skippedReason: String?
+
+    public init(json: JSONValue) {
+        self.ok = json["ok"]?.bool ?? true
+        self.scannedAgents = json["scannedAgents"]?.int ?? 0
+        self.merged = json["merged"]?.int ?? 0
+        self.superseded = json["superseded"]?.int ?? 0
+        self.archived = json["archived"]?.int ?? 0
+        self.skippedReason = json["skippedReason"]?.text
     }
 }
 
@@ -6577,5 +6678,76 @@ public struct IncomingVoiceCall: Sendable, Hashable, Identifiable, Codable {
             createdAtMs: json["createdAtMs"]?.double ?? nowMs,
             expiresAtMs: json["expiresAtMs"]?.double ?? (nowMs + 45_000)
         )
+    }
+}
+// MARK: - Encrypted Vault Secrets (/local/secrets*)
+
+public enum VaultSecretScope: String, Sendable, Hashable, Codable, CaseIterable {
+    case global
+    case agent
+}
+
+public struct VaultSecretItem: Sendable, Hashable, Codable, Identifiable {
+    public var id: String
+    public var name: String
+    public var scope: VaultSecretScope
+    public var agentId: String?
+    public var envVarName: String?
+    public var description: String
+    public var hasValue: Bool
+    public var maskedPreview: String?
+    public var createdAtMs: Double
+    public var updatedAtMs: Double
+
+    public init(
+        id: String,
+        name: String,
+        scope: VaultSecretScope = .global,
+        agentId: String? = nil,
+        envVarName: String? = nil,
+        description: String = "",
+        hasValue: Bool = true,
+        maskedPreview: String? = nil,
+        createdAtMs: Double = 0,
+        updatedAtMs: Double = 0
+    ) {
+        self.id = id
+        self.name = name
+        self.scope = scope
+        self.agentId = agentId
+        self.envVarName = envVarName
+        self.description = description
+        self.hasValue = hasValue
+        self.maskedPreview = maskedPreview
+        self.createdAtMs = createdAtMs
+        self.updatedAtMs = updatedAtMs
+    }
+
+    public init?(json: JSONValue) {
+        guard let id = json["id"]?.text, !id.isEmpty,
+              let name = json["name"]?.text, !name.isEmpty else { return nil }
+        let scope: VaultSecretScope = json["scope"]?.text == "agent" ? .agent : .global
+        self.init(
+            id: id,
+            name: name,
+            scope: scope,
+            agentId: json["agentId"]?.text,
+            envVarName: json["envVarName"]?.text,
+            description: json["description"]?.string ?? "",
+            hasValue: json["hasValue"]?.bool ?? true,
+            maskedPreview: json["maskedPreview"]?.text,
+            createdAtMs: json["createdAtMs"]?.double ?? 0,
+            updatedAtMs: json["updatedAtMs"]?.double ?? 0
+        )
+    }
+}
+
+public struct VaultSecretRevealResult: Sendable, Hashable {
+    public var secret: VaultSecretItem?
+    public var value: String
+
+    public init(secret: VaultSecretItem? = nil, value: String) {
+        self.secret = secret
+        self.value = value
     }
 }

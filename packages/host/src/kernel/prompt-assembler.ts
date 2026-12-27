@@ -7,7 +7,7 @@ import { getPluginEngine } from '../plugins/engine.js';
 import { getConfiguredMediaCapabilities } from '../server/external-services.js';
 import type { AgentRecord, HostDatabase } from '../storage/db.js';
 import { HttpError } from '../util/http.js';
-import { HybridMemoryEngine } from './engine/memory-engine.js';
+import { DURABLE_MEMORY_GUARD_NOTE, HybridMemoryEngine } from './engine/memory-engine.js';
 import { modelSupportsNativeVision } from './model-catalog.js';
 
 export type PromptRole = 'parent' | 'automation' | 'generalPurpose' | 'computerUse' | 'browserUse';
@@ -1363,17 +1363,38 @@ export class PromptAssembler {
     const botMem = this.db.getAgentMemory(speaker.id);
     const userMem = this.db.getUserMemory(userId);
     const memEngine = new HybridMemoryEngine(this.db);
+    const memBudget = this.db.getMemoryConfigPublic().promptBudgetChars;
+    const botItems = this.db.listMemoryItems({
+      owners: [{ scope: 'agent', ownerId: speaker.id }],
+      status: 'active',
+      limit: 100,
+    });
+    const userItems = this.db.listMemoryItems({
+      owners: [{ scope: 'user', ownerId: userId }],
+      status: 'active',
+      limit: 100,
+    });
     const memLines: string[] = [];
-    if (botMem.content.trim()) {
-      const botItems = this.db.listMemoryItemsForOwners([{ scope: 'agent', ownerId: speaker.id }], 100);
-      memLines.push(`## Memory\n${memEngine.formatBoundedPromptMemory(botMem.content.trim(), botItems, 4000)}`);
-    }
-    if (userMem.content.trim()) {
-      const userItems = this.db.listMemoryItemsForOwners([{ scope: 'user', ownerId: userId }], 100);
-      memLines.push(`## Shared user memory\n${memEngine.formatBoundedPromptMemory(userMem.content.trim(), userItems, 4000)}`);
-    }
+    const botMemSection = memEngine.formatDurableMemoryPromptSection({
+      heading: '## Memory',
+      manualMarkdown: botMem.content.trim(),
+      activeItems: botItems,
+      maxChars: memBudget,
+    });
+    if (botMemSection) memLines.push(botMemSection);
+    const userMemSection = memEngine.formatDurableMemoryPromptSection({
+      heading: '## Shared user memory',
+      manualMarkdown: userMem.content.trim(),
+      activeItems: userItems,
+      maxChars: memBudget,
+    });
+    if (userMemSection) memLines.push(userMemSection);
     if (memLines.length > 0) {
-      sections.push({ tier: 'bot', key: 'memory', content: memLines.join('\n\n') });
+      sections.push({
+        tier: 'bot',
+        key: 'memory',
+        content: `<durable-memory-data>\n${DURABLE_MEMORY_GUARD_NOTE}\n\n${memLines.join('\n\n')}\n</durable-memory-data>`,
+      });
     }
 
     const autoRows = this.db.db
