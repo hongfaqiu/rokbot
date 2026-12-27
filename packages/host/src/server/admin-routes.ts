@@ -6254,6 +6254,8 @@ export async function handleAdminApi(
       });
       return {
         ...merged,
+        dualBrainFrontdesk: merged.dualBrainFrontdesk === true,
+        dualBrainFrontdeskEnvForced: process.env.ROKBOT_DUAL_BRAIN_FRONTDESK === '1',
         userTimeZone: resolvedTz,
         timeZone: resolvedTz,
         notifications: globalNotifs,

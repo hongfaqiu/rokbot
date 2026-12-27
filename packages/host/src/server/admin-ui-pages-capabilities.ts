@@ -584,7 +584,8 @@ export const ADMIN_UI_PAGES_CAPABILITIES_JS = `
       api('/model/oauth/catalog').catch(function () { return { catalog: [], accounts: [] }; }),
       api('/model/oauth/quotas').catch(function () { return { cards: [] }; }),
       api('/media-config').catch(function () { return { config: {} }; }),
-      api('/model/providers/catalog').catch(function () { return { subscriptions: [], commonProviders: [], installedPlugins: [], pluginMarketplace: [] }; })
+      api('/model/providers/catalog').catch(function () { return { subscriptions: [], commonProviders: [], installedPlugins: [], pluginMarketplace: [] }; }),
+      api('/tenant-settings').catch(function () { return {}; })
     ];
     if (!state.bots || state.bots.length === 0) {
       tasks.push(api('/agents').catch(function () { return { agents: [] }; }));
@@ -607,8 +608,9 @@ export const ADMIN_UI_PAGES_CAPABILITIES_JS = `
       state.magpieInstalledPlugins = results[5].magpieInstalledPlugins || [];
       state.magpieMarketplace = results[5].magpieMarketplace || [];
     }
-    if (results[6] && Array.isArray(results[6].agents)) {
-      state.bots = results[6].agents;
+    state.tenantSettings = results[6] || state.tenantSettings || {};
+    if (results[7] && Array.isArray(results[7].agents)) {
+      state.bots = results[7].agents;
     }
     if (state.routingLogOpen) {
       var logRes = await api('/model/routing-log').catch(function () { return { entries: [] }; });
@@ -2635,6 +2637,25 @@ export const ADMIN_UI_PAGES_CAPABILITIES_JS = `
         '<div class="scenario-grid" style="margin-bottom:18px">' + scenariosHtml + '</div>' +
 
         (function () {
+          var ts = state.tenantSettings || {};
+          var dbEnabled = Boolean(ts.dualBrainFrontdesk);
+          var envForced = Boolean(ts.dualBrainFrontdeskEnvForced);
+          return (
+            '<div class="card-flush" style="margin-bottom:16px" id="dualBrainFrontdeskCard">' +
+            '<div class="row" style="padding:14px 18px;justify-content:space-between;gap:12px;flex-wrap:wrap;align-items:center">' +
+            '<div style="flex:1;min-width:240px"><strong style="font-size:14px">' + esc(t('双脑前台统筹模式', 'Dual-Brain Frontdesk Orchestration')) + '</strong>' +
+            (envForced ? ' <span class="badge">' + esc(t('环境变量强制开启', 'Forced by env')) + '</span>' : '') +
+            '<div style="font-size:12px;color:var(--text-muted);margin-top:2px">' + esc(t('主线程仅负责快速回复与统筹协调，将耗时工具执行（命令、改代码、桌面/浏览器操作、长调研等）自动派发给独立后台工作子线程，避免主线程阻塞与上下文污染（默认关闭，建议配合强主模型或 JEV 决策模型启用）', 'Keeps the main thread focused on fast replies and coordination while automatically delegating heavy tool tasks (shell, code edits, desktop/browser automation, deep research) to isolated background workers (opt-in; recommended with a strong main model or JEV decision model)')) + '</div></div>' +
+            '<div class="row" style="gap:10px;align-items:center">' +
+            switchHtml('dualBrainFrontdeskToggle', dbEnabled || envForced) +
+            '<span style="font-size:12.5px">' + esc((dbEnabled || envForced) ? t('已启用', 'Enabled') : t('已关闭', 'Disabled')) + '</span>' +
+            '</div>' +
+            '</div>' +
+            '</div>'
+          );
+        })() +
+
+        (function () {
           var ar = cfg.adaptiveRouting || {};
           var arEnabled = Boolean(ar.enabled);
           var arModel = ar.classifierModel || '';
@@ -4378,6 +4399,22 @@ export const ADMIN_UI_PAGES_CAPABILITIES_JS = `
     if (saveBotRoutesBtn) saveBotRoutesBtn.onclick = saveRoutingHandler;
     var saveAdaptiveRoutingBtn = document.getElementById('saveAdaptiveRoutingBtn');
     if (saveAdaptiveRoutingBtn) saveAdaptiveRoutingBtn.onclick = saveRoutingHandler;
+
+    var dualBrainToggle = document.getElementById('dualBrainFrontdeskToggle');
+    if (dualBrainToggle) dualBrainToggle.onchange = async function () {
+      var enabled = Boolean(this.checked);
+      try {
+        state.tenantSettings = await api('/tenant-settings', {
+          method: 'PUT',
+          body: JSON.stringify({ dualBrainFrontdesk: enabled })
+        });
+        toast(enabled ? t('已启用双脑前台统筹模式', 'Dual-brain frontdesk enabled') : t('已关闭双脑前台统筹模式', 'Dual-brain frontdesk disabled'), 'success');
+        render();
+      } catch (e) {
+        this.checked = !enabled;
+        toast(e.message, 'danger');
+      }
+    };
 
     var addFbBtn = document.getElementById('addFallbackBtn');
     if (addFbBtn) addFbBtn.onclick = function () {

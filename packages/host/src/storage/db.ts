@@ -150,6 +150,7 @@ export const DEFAULT_HOST_SETTINGS: HostSettings = {
   autoReviewInstructions: { isEnabled: false, allowInstructions: [], blockInstructions: [] },
   localToolPermission: 'ask',
   highRiskCommandApprovalEnabled: true,
+  dualBrainFrontdesk: false,
   webauthnProxyEnabled: true,
   pinnedAgentIds: [],
   sidebarSections: [],
@@ -2623,6 +2624,7 @@ export class HostDatabase {
       blockInstructions: Array.isArray(rawAuto?.blockInstructions) ? rawAuto.blockInstructions.map(String) : [],
     };
     merged.highRiskCommandApprovalEnabled = globalSettings.highRiskCommandApprovalEnabled !== false;
+    merged.dualBrainFrontdesk = globalSettings.dualBrainFrontdesk === true;
     if (!Array.isArray(merged.pinnedAgentIds)) {
       merged.pinnedAgentIds = [];
     }
@@ -2719,6 +2721,9 @@ export class HostDatabase {
       } else if (role === 'admin') {
         if (k === 'highRiskCommandApprovalEnabled' && typeof v !== 'boolean') {
           throw badRequest('highRiskCommandApprovalEnabled must be a boolean');
+        }
+        if (k === 'dualBrainFrontdesk' && typeof v !== 'boolean') {
+          throw badRequest('dualBrainFrontdesk must be a boolean');
         }
         if (k === 'localToolPermission') {
           if (!isLocalToolPermission(v)) {
