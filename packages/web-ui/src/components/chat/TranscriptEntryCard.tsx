@@ -2322,9 +2322,16 @@ const TranscriptEntryCardInner: React.FC<EntryCardProps> = ({
   // Extract text content and attachments (supports legacy Host direct send-message images/files)
   let textContent = '';
   let isStreaming = false;
+  const rawEntryForVoiceMemo = entry as {
+    voice_memo?: boolean;
+    voiceMemo?: boolean;
+    message?: { voice_memo?: boolean; voiceMemo?: boolean };
+  };
   const isVoiceMemo = Boolean(
-    (entry as { voice_memo?: boolean; voiceMemo?: boolean }).voice_memo ??
-      (entry as { voiceMemo?: boolean }).voiceMemo,
+    rawEntryForVoiceMemo.voice_memo ??
+      rawEntryForVoiceMemo.voiceMemo ??
+      rawEntryForVoiceMemo.message?.voice_memo ??
+      rawEntryForVoiceMemo.message?.voiceMemo,
   );
   const attachments: ExtractedAttachment[] = useMemo(() => extractEntryAttachments(entry), [entry]);
 
