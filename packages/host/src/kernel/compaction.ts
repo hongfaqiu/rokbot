@@ -2,7 +2,7 @@ import type { TolerantTranscriptEntry } from '@rokbot/protocol';
 import type { EventBus } from '../events/bus.js';
 import type { HostDatabase } from '../storage/db.js';
 import { uuid } from '../util/ids.js';
-import type { SummarizableEntry, SummarizationOrchestrator } from './engine/summarization-orchestrator.js';
+import type { SummarizableEntry, SummarizationOrchestrator, WarmCompactionPrefix } from './engine/summarization-orchestrator.js';
 import type { ChatMessage } from './providers/types.js';
 
 /**
@@ -127,17 +127,26 @@ export class AutoCompactionController {
 
     const summaryId = `cmp-${uuid().slice(0, 10)}`;
     const now = Date.now();
-    // Only the checkpoint is written. The archived entries themselves are left untouched so
-    // they remain visible in chat history and searchable.
-    const entry = this.db.appendTranscriptEntry(params.agentId, {
-      id: summaryId,
-      kind: 'context-compaction',
-      summary: summaryText,
-      isSummary: true,
-      compactedCount: toArchive.length,
-      ...(compactedThroughSeq > 0 ? { compactedThroughSeq } : {}),
-      timestampMs: now,
-    } as unknown as TolerantTranscriptEntry);
+    // Only the checkpoint is written (plus clearing internal `runtime-context` rows below the
+    // boundary). Archived chat entries are left untouched so they remain visible and searchable.
+    const entry = this.db.db.transaction(() => {
+      if (compactedThroughSeq > 0) {
+        this.db.db
+          .prepare(
+            "UPDATE transcript_entries SET branched = 1 WHERE agent_id = ? AND branched = 0 AND kind = 'runtime-context' AND seq <= ?",
+          )
+          .run(params.agentId, compactedThroughSeq);
+      }
+      return this.db.appendTranscriptEntry(params.agentId, {
+        id: summaryId,
+        kind: 'context-compaction',
+        summary: summaryText,
+        isSummary: true,
+        compactedCount: toArchive.length,
+        ...(compactedThroughSeq > 0 ? { compactedThroughSeq } : {}),
+        timestampMs: now,
+      } as unknown as TolerantTranscriptEntry);
+    })();
     this.lastCompactAtMs.set(params.agentId, now);
     this.bus.publish(
       'transcript',
@@ -160,11 +169,13 @@ export class AutoCompactionController {
     summaryThresholdTokens: number;
     keepRecentEntries?: number;
     useLlm?: boolean;
+    warmPrefix?: WarmCompactionPrefix;
     streamSummaryFn?: (p: {
       agentId: string;
       systemPrompt: string;
       transcriptText: string;
       signal: AbortSignal;
+      warmPrefix?: WarmCompactionPrefix;
     }) => Promise<string>;
   }): Promise<CompactionCheckResult> {
     if (!this.shouldCompact(params.agentId, params.estimatedTokens, params.summaryThresholdTokens)) {
@@ -193,6 +204,7 @@ export class AutoCompactionController {
         tokensBefore: params.estimatedTokens,
         useLlm: Boolean(params.useLlm),
         streamSummaryFn: params.streamSummaryFn,
+        ...(params.warmPrefix ? { warmPrefix: params.warmPrefix } : {}),
       });
       summaryText = res.summary;
     } else {
@@ -217,17 +229,26 @@ export class AutoCompactionController {
 
     const summaryId = `cmp-${uuid().slice(0, 10)}`;
     const now = Date.now();
-    // Only the checkpoint is written. The archived entries themselves are left untouched so
-    // they remain visible in chat history and searchable.
-    const entry = this.db.appendTranscriptEntry(params.agentId, {
-      id: summaryId,
-      kind: 'context-compaction',
-      summary: summaryText,
-      isSummary: true,
-      compactedCount: toArchive.length,
-      ...(compactedThroughSeq > 0 ? { compactedThroughSeq } : {}),
-      timestampMs: now,
-    } as unknown as TolerantTranscriptEntry);
+    // Only the checkpoint is written (plus clearing internal `runtime-context` rows below the
+    // boundary). Archived chat entries are left untouched so they remain visible and searchable.
+    const entry = this.db.db.transaction(() => {
+      if (compactedThroughSeq > 0) {
+        this.db.db
+          .prepare(
+            "UPDATE transcript_entries SET branched = 1 WHERE agent_id = ? AND branched = 0 AND kind = 'runtime-context' AND seq <= ?",
+          )
+          .run(params.agentId, compactedThroughSeq);
+      }
+      return this.db.appendTranscriptEntry(params.agentId, {
+        id: summaryId,
+        kind: 'context-compaction',
+        summary: summaryText,
+        isSummary: true,
+        compactedCount: toArchive.length,
+        ...(compactedThroughSeq > 0 ? { compactedThroughSeq } : {}),
+        timestampMs: now,
+      } as unknown as TolerantTranscriptEntry);
+    })();
     this.lastCompactAtMs.set(params.agentId, now);
     this.bus.publish(
       'transcript',

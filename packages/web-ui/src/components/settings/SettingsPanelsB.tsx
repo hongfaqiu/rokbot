@@ -1651,13 +1651,26 @@ export const ComputersSettingsPanel: React.FC = () => {
   const pushToast = useUiStore((s) => s.pushToast);
   const { runtime: pluginRuntime } = usePluginRuntime();
   const agyRemoteEnabled = isPluginEnabledInRuntime(pluginRuntime, 'agy-remote');
+  const codingWorkbenchEnabled = isPluginEnabledInRuntime(pluginRuntime, 'coding-workbench');
   const [computers, setComputers] = useState<ComputerNodeInfo[]>([]);
   const [cuaBusyId, setCuaBusyId] = useState<string | null>(null);
   const [agyMachines, setAgyMachines] = useState<AgyMachineInfo[]>([]);
+  const [wbMachines, setWbMachines] = useState<
+    Array<{
+      machineId: string;
+      label: string;
+      platform: string;
+      hubOnline: boolean;
+      runningCount: number;
+      waitingCount: number;
+      engines?: { codex?: boolean; claude?: boolean };
+      transport: 'tunnel' | 'direct' | 'local-hub';
+      isHostLocal?: boolean;
+    }>
+  >([]);
   const [agyBusyId, setAgyBusyId] = useState<string | null>(null);
   const [refreshing, setRefreshing] = useState(false);
   const [otherExpanded, setOtherExpanded] = useState(true);
-  const [codexInfo, setCodexInfo] = useState<{ available: boolean; path?: string; version?: string } | null>(null);
   const [desktopLocalPerm, setDesktopLocalPerm] = useState<LocalToolPermission | null>(null);
 
   const loadComputers = () => {
@@ -1676,6 +1689,14 @@ export const ComputersSettingsPanel: React.FC = () => {
         .catch(() => undefined);
     } else {
       setAgyMachines([]);
+    }
+    if (codingWorkbenchEnabled && typeof api.listWorkbenchProxyMachines === 'function') {
+      void api
+        .listWorkbenchProxyMachines()
+        .then((list) => setWbMachines(list))
+        .catch(() => undefined);
+    } else {
+      setWbMachines([]);
     }
   };
 
@@ -1739,12 +1760,8 @@ export const ComputersSettingsPanel: React.FC = () => {
 
   useEffect(() => {
     loadComputers();
-    const bridge = getDesktopBridge();
-    if (bridge) {
-      void bridge.codex.status().then(setCodexInfo).catch(() => undefined);
-    }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [agyRemoteEnabled]);
+  }, [agyRemoteEnabled, codingWorkbenchEnabled]);
 
   useEffect(() => {
     const bridge = getDesktopBridge();
@@ -1845,17 +1862,8 @@ export const ComputersSettingsPanel: React.FC = () => {
               <Cpu className="w-4 h-4 text-[var(--rok-text-primary)] shrink-0" />
               <div className="min-w-0">
                 <div className="text-[13.5px] font-medium text-[var(--rok-text-primary)] truncate">
-                  {codexInfo
-                    ? codexInfo.available
-                      ? bi('本机 Codex 执行环境就绪', 'Local Codex Ready', lang)
-                      : bi('未检测到本机 Codex', 'Local Codex Not Detected', lang)
-                    : bi('已连接电脑与执行节点', 'Execution Nodes & Tailnet', lang)}
+                  {bi('已连接电脑与执行节点', 'Execution Nodes & Tailnet', lang)}
                 </div>
-                {codexInfo?.available && (
-                  <div className="text-[11.5px] text-[var(--rok-text-muted)] truncate">
-                    {`${codexInfo.path ?? ''} ${codexInfo.version ?? ''}`.trim()}
-                  </div>
-                )}
               </div>
             </div>
             <button
@@ -2052,6 +2060,86 @@ export const ComputersSettingsPanel: React.FC = () => {
                     {bi('打开', 'Open', lang)}
                   </button>
                 </div>
+              </div>
+            ))
+          )}
+        </div>
+      </section>
+      )}
+
+      {/* 4. 编码工作台托管节点 (Coding Workbench plugin — admin only when plugin is enabled) */}
+      {codingWorkbenchEnabled && isStrictAdmin && (
+      <section data-testid="computers-coding-workbench-section" className="space-y-2">
+        <div className="flex items-center justify-between gap-2 text-[12px] font-medium text-[var(--rok-text-muted)]">
+          <span>{bi('编码工作台节点', 'Coding Workbench Nodes', lang)}</span>
+          <button
+            type="button"
+            onClick={() => openWorkbenchTab('coding-workbench')}
+            className="text-[11.5px] font-semibold text-[var(--rok-blue-accent)] hover:underline cursor-pointer"
+          >
+            {bi('打开工作台', 'Open Workbench', lang)}
+          </button>
+        </div>
+        <div className="rounded-[16px] bg-[var(--rok-bg-paper)] border border-[var(--rok-border-subtle)] divide-y divide-[var(--rok-border-subtle)] overflow-hidden">
+          {wbMachines.length === 0 ? (
+            <div className="p-4 flex items-center justify-between gap-3">
+              <div className="text-[12.5px] text-[var(--rok-text-muted)]">
+                {bi(
+                  '未检测到在线的编码工作台节点，启动桌面端后将自动通过安全隧道注册。',
+                  'No active Coding Workbench nodes detected. Open the desktop app to auto-register over the tunnel.',
+                  lang,
+                )}
+              </div>
+              <button
+                type="button"
+                onClick={() => openWorkbenchTab('coding-workbench')}
+                className="h-7 px-3 rounded-full border border-[var(--rok-border)] bg-[var(--rok-bg-card)] hover:bg-[var(--rok-bg-surface-2)] text-[11.5px] font-semibold cursor-pointer shrink-0"
+              >
+                {bi('打开', 'Open', lang)}
+              </button>
+            </div>
+          ) : (
+            wbMachines.map((m) => (
+              <div
+                key={m.machineId}
+                data-testid={`computers-wb-node-${m.machineId}`}
+                className="p-3.5 flex flex-wrap items-center justify-between gap-3"
+              >
+                <div className="min-w-0">
+                  <div className="flex items-center gap-2">
+                    <span
+                      className={`w-2 h-2 rounded-full shrink-0 ${
+                        m.hubOnline ? 'bg-[var(--rok-success)]' : 'bg-[var(--rok-text-muted)]/50'
+                      }`}
+                    />
+                    <span className="text-[13.5px] font-semibold text-[var(--rok-text-primary)] truncate">
+                      {m.label}
+                    </span>
+                    <span className="text-[10.5px] px-1.5 py-0.5 rounded-full bg-[var(--rok-bg-surface-2)] text-[var(--rok-text-secondary)] font-semibold">
+                      {m.transport === 'tunnel' ? bi('隧道', 'Tunnel', lang) : bi('本地', 'Local', lang)}
+                    </span>
+                    {m.engines?.codex && (
+                      <span className="text-[10.5px] px-1.5 py-0.5 rounded-full bg-[var(--rok-success)]/12 text-[var(--rok-success)] font-semibold">
+                        Codex
+                      </span>
+                    )}
+                    {m.engines?.claude && (
+                      <span className="text-[10.5px] px-1.5 py-0.5 rounded-full bg-[var(--rok-success)]/12 text-[var(--rok-success)] font-semibold">
+                        Claude
+                      </span>
+                    )}
+                  </div>
+                  <div className="text-[11.5px] text-[var(--rok-text-muted)] mt-0.5 truncate">
+                    {[m.platform, m.machineId].filter(Boolean).join(' · ')}
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => openWorkbenchTab('coding-workbench', { machineId: m.machineId })}
+                  className="h-7 px-3 rounded-full bg-[var(--rok-accent)] text-[var(--rok-accent-text)] text-[11.5px] font-semibold cursor-pointer shrink-0"
+                >
+                  {bi('打开', 'Open', lang)}
+                </button>
               </div>
             ))
           )}

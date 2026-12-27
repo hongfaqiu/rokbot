@@ -75,6 +75,7 @@ fun SettingsHomeScreen(
     onClose: () -> Unit,
     onOpenSubpage: (SettingsSubpageRoute) -> Unit,
     onOpenConnectors: () -> Unit,
+    onOpenWorkbench: ((String?) -> Unit)? = null,
     onOpenAvatarStyle: () -> Unit,
     onOpenPairing: () -> Unit,
     onOpenUsage: () -> Unit = {},
@@ -427,12 +428,6 @@ fun SettingsHomeScreen(
                         subtitle = tr("MCP、CUA 桌面操控与 OAuth 连接器", "MCP, Desktop CUA & OAuth connectors"),
                         leadingIcon = Icons.Rounded.Hub,
                         onClick = onOpenConnectors
-                    )
-                    InsetDivider()
-                    InsetNavRow(
-                        title = tr("编码工作台", "Coding Workbench"),
-                        leadingIcon = Icons.Rounded.Terminal,
-                        onClick = { NativeActivityLauncher.launchPluginWorkbench(context) }
                     )
                     InsetDivider()
                 }

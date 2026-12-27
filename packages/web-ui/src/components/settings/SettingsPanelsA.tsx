@@ -56,12 +56,16 @@ import type {
 } from '@rokbot/protocol';
 import {
   USAGE_COMPOSITION_COLORS,
+  formatCacheHitPct,
   formatClockTime,
   formatCompactCount,
   formatDeltaPct,
   formatKindLabel,
   formatLatencyMs,
   formatSpeedTps,
+  formatTokenShort,
+  resolveRequestCacheHitRate,
+  resolveRequestOutputTps,
   usageSeriesColor,
 } from '@/lib/usage-palette';
 import {
@@ -3554,38 +3558,92 @@ export const UsageSettingsPanel: React.FC = () => {
             {recentItems.map((it, idx) => {
               const st = String(it.status ?? '').toLowerCase();
               const failed = st === 'error' || st === 'failed';
+              const reqInput = Number(it.input ?? 0);
+              const reqOutput = Number(it.output ?? 0);
+              const reqCached = Number(it.cached ?? 0);
+              const reqDurationMs =
+                typeof it.durationMs === 'number' && Number.isFinite(it.durationMs) ? it.durationMs : null;
+              const reqTtftMs =
+                typeof it.ttftMs === 'number' && Number.isFinite(it.ttftMs) ? it.ttftMs : null;
+              const reqCacheHitRate = resolveRequestCacheHitRate({
+                cacheHitRate: it.cacheHitRate,
+                cached: reqCached,
+                input: reqInput,
+              });
+              const reqOutputTps = resolveRequestOutputTps({
+                outputTokensPerSec: it.outputTokensPerSec,
+                output: reqOutput,
+                generationMs: it.generationMs,
+                durationMs: reqDurationMs,
+              });
+              const rawAt = (it.at as string | undefined) ?? (it.createdAtMs as number | undefined);
               return (
                 <div
                   key={String(it.id ?? idx)}
-                  className="py-2 first:pt-0 last:pb-0 flex flex-wrap items-center justify-between gap-2 text-[11.5px]"
+                  data-testid="usage-request-row"
+                  className="py-2.5 first:pt-0 last:pb-0 space-y-1 text-[11.5px]"
                 >
-                  <div className="flex items-center gap-2 min-w-0">
-                    <span
-                      className="w-2 h-2 rounded-full shrink-0"
-                      style={{ backgroundColor: failed ? USAGE_COMPOSITION_COLORS.failed : USAGE_COMPOSITION_COLORS.cacheRead }}
-                    />
-                    <span className="font-mono truncate text-[var(--rok-text-primary)]">{String(it.model ?? '—')}</span>
-                    <span className="px-1.5 py-0.5 rounded-full bg-[var(--rok-bg-surface-2)] text-[10px] text-[var(--rok-text-secondary)] shrink-0">
-                      {formatKindLabel(String(it.kind ?? 'chat'), lang)}
-                    </span>
-                    {Boolean(it.provider) && (
-                      <span className="text-[10.5px] text-[var(--rok-text-muted)] truncate">{String(it.provider)}</span>
-                    )}
-                    {Boolean(it.agent) && (
-                      <span className="text-[10.5px] text-[var(--rok-text-muted)] truncate">· {String(it.agent)}</span>
-                    )}
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="flex items-center gap-2 min-w-0">
+                      <span
+                        className="w-2 h-2 rounded-full shrink-0"
+                        style={{ backgroundColor: failed ? USAGE_COMPOSITION_COLORS.failed : USAGE_COMPOSITION_COLORS.cacheRead }}
+                      />
+                      <span className="font-mono truncate text-[var(--rok-text-primary)]">{String(it.model ?? '—')}</span>
+                      <span className="px-1.5 py-0.5 rounded-full bg-[var(--rok-bg-surface-2)] text-[10px] text-[var(--rok-text-secondary)] shrink-0">
+                        {formatKindLabel(String(it.kind ?? 'chat'), lang)}
+                      </span>
+                      {Boolean(it.provider) && (
+                        <span className="text-[10.5px] text-[var(--rok-text-muted)] truncate">{String(it.provider)}</span>
+                      )}
+                      {Boolean(it.agent) && (
+                        <span className="text-[10.5px] text-[var(--rok-text-muted)] truncate">· {String(it.agent)}</span>
+                      )}
+                    </div>
+                    <div className="flex items-center gap-2 font-mono tabular-nums text-[var(--rok-text-muted)] shrink-0">
+                      {typeof it.cost === 'number' && (
+                        <span>{currencySym}{it.cost.toFixed(it.cost >= 1 ? 2 : 4)}</span>
+                      )}
+                      <span title={rawAt !== undefined ? String(rawAt) : undefined}>
+                        {formatClockTime(rawAt)}
+                      </span>
+                    </div>
                   </div>
-                  <div className="flex flex-wrap items-center gap-2 font-mono tabular-nums text-[var(--rok-text-muted)] shrink-0">
-                    <span>{formatLatencyMs(typeof it.durationMs === 'number' ? it.durationMs : null)}</span>
-                    {typeof it.ttftMs === 'number' && (
-                      <span className="text-[10.5px]">TTFT {formatLatencyMs(it.ttftMs)}</span>
-                    )}
-                    <span className="text-[#2A78D6]">{Number(it.input ?? 0).toLocaleString()}↑</span>
-                    <span className="text-[#EB6834]">{Number(it.output ?? 0).toLocaleString()}↓</span>
-                    {typeof it.cost === 'number' && (
-                      <span>{currencySym}{it.cost.toFixed(it.cost >= 1 ? 2 : 4)}</span>
-                    )}
-                    <span>{formatClockTime((it.at as string | undefined) ?? (it.createdAtMs as number | undefined))}</span>
+                  <div className="pl-4 flex flex-wrap items-center justify-between gap-x-3 gap-y-1 font-mono tabular-nums text-[11px] text-[var(--rok-text-muted)]">
+                    <div className="flex flex-wrap items-center gap-x-2.5 gap-y-0.5">
+                      <span
+                        data-testid="usage-request-input"
+                        title={`${reqInput.toLocaleString()} tokens`}
+                        className="text-[#2A78D6]"
+                      >
+                        {formatTokenShort(reqInput)}↑
+                      </span>
+                      <span
+                        data-testid="usage-request-output"
+                        title={`${reqOutput.toLocaleString()} tokens`}
+                        className="text-[#EB6834]"
+                      >
+                        {formatTokenShort(reqOutput)}↓
+                      </span>
+                      <span
+                        data-testid="usage-request-cache-hit"
+                        title={`${reqCached.toLocaleString()} / ${reqInput.toLocaleString()} tokens`}
+                        className={reqCacheHitRate !== null && reqCacheHitRate > 0 ? 'text-[#1BAF7A]' : undefined}
+                      >
+                        {bi('缓存', 'Cache', lang)} {formatCacheHitPct(reqCacheHitRate)}
+                      </span>
+                    </div>
+                    <div className="flex flex-wrap items-center gap-x-2.5 gap-y-0.5">
+                      <span>
+                        {bi('耗时', 'Dur', lang)} {formatLatencyMs(reqDurationMs)}
+                      </span>
+                      <span data-testid="usage-request-ttft">
+                        {bi('首字', 'TTFT', lang)} {formatLatencyMs(reqTtftMs)}
+                      </span>
+                      <span data-testid="usage-request-speed">
+                        {bi('速度', 'Speed', lang)} {formatSpeedTps(reqOutputTps)}
+                      </span>
+                    </div>
                   </div>
                 </div>
               );

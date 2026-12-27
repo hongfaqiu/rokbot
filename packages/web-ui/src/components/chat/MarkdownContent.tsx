@@ -493,7 +493,44 @@ const WORD_SEGMENTER: WordSegmenterLike | null = (() => {
   return null;
 })();
 
-const REMARK_PLUGINS = [remarkGfm, remarkMath];
+interface MdastNodeLike {
+  type: string;
+  value?: unknown;
+  children?: MdastNodeLike[];
+}
+
+const BR_ONLY_HTML_RE = /^(?:<br\s*\/?>\s*)+$/i;
+const BR_TAG_GLOBAL_RE = /<br\s*\/?>/gi;
+
+/**
+ * Converts safe bare `<br>` / `<br/>` / `<br />` HTML nodes in mdast into standard
+ * `break` nodes without enabling `rehype-raw`, keeping arbitrary raw HTML escaped
+ * and leaving code spans, fenced code blocks, and `<br>` tags with attributes untouched.
+ */
+function remarkHtmlBr() {
+  return (tree: MdastNodeLike) => {
+    const visit = (node: MdastNodeLike) => {
+      if (!Array.isArray(node.children)) return;
+      for (let i = 0; i < node.children.length; i += 1) {
+        const child = node.children[i];
+        if (child && child.type === 'html' && typeof child.value === 'string') {
+          const trimmed = child.value.trim();
+          if (BR_ONLY_HTML_RE.test(trimmed)) {
+            const count = trimmed.match(BR_TAG_GLOBAL_RE)?.length ?? 1;
+            const breaks: MdastNodeLike[] = Array.from({ length: count }, () => ({ type: 'break' }));
+            node.children.splice(i, 1, ...breaks);
+            i += breaks.length - 1;
+            continue;
+          }
+        }
+        if (child) visit(child);
+      }
+    };
+    visit(tree);
+  };
+}
+
+const REMARK_PLUGINS = [remarkGfm, remarkMath, remarkHtmlBr];
 const REHYPE_PLUGINS = [[rehypeKatex, { strict: false, throwOnError: false }]] as const;
 const EMPTY_AGENTS_MD: AgentSummary[] = [];
 

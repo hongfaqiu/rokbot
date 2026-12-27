@@ -6,6 +6,7 @@ import {
   type HostDisplayInfo,
   type HostOsDriver,
 } from './host-os-drivers.js';
+import { isTryCuaToolBlocked } from './trycua-driver-client.js';
 
 export const HOST_LOCAL_COMPUTER_ID = 'host-local';
 
@@ -89,6 +90,8 @@ export function normalizeHostCuaAction(rawAction: string): string {
     computer_act: 'cua_act',
     ax_press: 'cua_ax_press',
     cua_ax_press: 'cua_ax_press',
+    cua_driver_call: 'cua_driver_call',
+    computer_driver: 'cua_driver_call',
     emergency_stop: 'cua_emergency_stop',
     cua_emergency_stop: 'cua_emergency_stop',
     reset_emergency_stop: 'cua_reset_emergency_stop',
@@ -156,6 +159,10 @@ export class HostCuaExecutor {
 
   isEmergencyStopped(): boolean {
     return this.emergencyStopped;
+  }
+
+  hasTryCuaDriver(): boolean {
+    return Boolean(this.osDriver.hasTryCuaDriver && this.osDriver.callTryCuaDriver);
   }
 
   emergencyStop(_reason?: string): void {
@@ -996,6 +1003,46 @@ export class HostCuaExecutor {
           logicalHeight: finalShot.logicalHeight,
           scaleFactor: finalShot.scaleFactor,
           displayId: finalShot.displayId,
+        };
+      }
+
+      case 'cua_driver_call': {
+        const subTool = typeof args.tool === 'string' ? args.tool.trim() : '';
+        if (!subTool) {
+          throw new Error('cua_driver_call requires a non-empty "tool" name');
+        }
+        if (isTryCuaToolBlocked(subTool)) {
+          throw new Error(`cua-driver tool "${subTool}" is blocked by RokBot safety policy`);
+        }
+        if (!this.osDriver.callTryCuaDriver) {
+          throw new Error('cua-driver (trycua/cua) is not installed on this Host. Use computer_observe/computer_act instead.');
+        }
+        const subArgs =
+          args.args && typeof args.args === 'object' && !Array.isArray(args.args)
+            ? (args.args as Record<string, unknown>)
+            : {};
+        const timeoutMs =
+          typeof args.timeoutMs === 'number' && Number.isFinite(args.timeoutMs)
+            ? Math.min(120_000, Math.max(1_000, Math.round(args.timeoutMs)))
+            : undefined;
+        const res = await this.osDriver.callTryCuaDriver(subTool, subArgs, { timeoutMs, signal });
+        return {
+          ok: res.ok,
+          engine: 'trycua-driver',
+          tool: subTool,
+          ...(res.text !== undefined ? { text: res.text } : {}),
+          ...(res.structured ? { structured: res.structured } : {}),
+          ...(res.screenshotBase64
+            ? {
+                screenshotBase64: res.screenshotBase64,
+                mimeType: res.mimeType ?? 'image/png',
+                ...(res.width !== undefined ? { width: res.width } : {}),
+                ...(res.height !== undefined ? { height: res.height } : {}),
+                ...(res.logicalWidth !== undefined ? { logicalWidth: res.logicalWidth } : {}),
+                ...(res.logicalHeight !== undefined ? { logicalHeight: res.logicalHeight } : {}),
+              }
+            : {}),
+          ...(res.isError ? { isError: true, error: res.error ?? res.text ?? 'cua-driver error' } : {}),
         };
       }
 

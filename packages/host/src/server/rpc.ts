@@ -603,6 +603,7 @@ export class RpcRouter {
         }
         const deletedIds = this.deps.db.deleteAgents(accessible);
         for (const id of deletedIds) {
+          this.deps.kernel.invalidateSentPrefixState(id);
           this.deps.kernel.forgetOnboarding(id);
           this.deps.bus.publish('agent-deleted', { id }, { ownerUserId: auth.user.id });
         }
@@ -1054,6 +1055,7 @@ export class RpcRouter {
         const rec = this.deps.auth.assertAgentAccess(auth, id);
         this.deps.kernel.interruptAgentRun(id);
         this.deps.db.clearTranscript(id);
+        this.deps.kernel.invalidateSentPrefixState(id);
         this.deps.db.updateAgentFields(id, { awaitingUserResponse: null, hasUnread: false, unreadCount: 0 });
         this.deps.bus.publish('transcript', { type: 'snapshot', activeAgentId: id, entries: [] }, { ownerUserId: rec.ownerUserId, agentId: id });
         this.deps.bus.publish('agent-upserted', { activeAgentId: id, agent: this.deps.db.toAgentSummary(this.deps.db.getAgentRecord(id)!, slim) }, { ownerUserId: rec.ownerUserId, agentId: id });
@@ -1067,6 +1069,7 @@ export class RpcRouter {
         this.deps.kernel.interruptAgentRun(id);
         const { ok, branchedIds } = this.deps.db.markBranchedAfterReturningIds(id, toEntryId);
         if (!ok) throw notFound(`entry not found: ${toEntryId}`);
+        this.deps.kernel.invalidateSentPrefixState(id);
         this.deps.db.expirePendingApprovalsForEntries(id, branchedIds);
         this.deps.db.updateAgentFields(id, { awaitingUserResponse: null });
         const updatedRec = this.deps.db.recomputeLastActivityAt(id) ?? this.deps.db.getAgentRecord(id)!;
@@ -1115,6 +1118,7 @@ export class RpcRouter {
           editedAtMs: Date.now(),
           ...(existingOriginal === undefined ? { originalContent: prevContent } : {}),
         } as TolerantTranscriptEntry);
+        this.deps.kernel.invalidateSentPrefixState(agentId);
 
         let branchedIds: string[] = [];
         this.deps.bus.publish(
@@ -1289,6 +1293,7 @@ export class RpcRouter {
           promptText = '[Attachment]';
         }
         const branchedIds = this.deps.db.markBranchedFromSeq(agentId, cutSeq);
+        this.deps.kernel.invalidateSentPrefixState(agentId);
         this.deps.db.expirePendingApprovalsForEntries(agentId, branchedIds);
         this.deps.db.updateAgentFields(agentId, { awaitingUserResponse: null });
         if (branchedIds.length > 0) {

@@ -12,6 +12,7 @@
  */
 
 import { createHash } from 'node:crypto';
+import type { ChatMessage, ToolSpec } from '../providers/types.js';
 
 export const STRUCTURED_SUMMARY_SYSTEM_PROMPT = [
   'Summarize the conversation below into a lossless, structured 7-section handoff note so work can continue seamlessly without losing any exact details.',
@@ -60,11 +61,17 @@ export interface BackgroundSummaryCandidate {
   createdAtMs: number;
 }
 
+export interface WarmCompactionPrefix {
+  messages: ChatMessage[];
+  tools?: ToolSpec[];
+}
+
 export type StreamSummaryFn = (params: {
   agentId: string;
   systemPrompt: string;
   transcriptText: string;
   signal: AbortSignal;
+  warmPrefix?: WarmCompactionPrefix;
 }) => Promise<string>;
 
 export function computeEntriesPrefixHash(entries: SummarizableEntry[]): string {
@@ -146,6 +153,7 @@ export class SummarizationOrchestrator {
     summaryThresholdTokens: number;
     streamSummaryFn: StreamSummaryFn;
     timeoutMs?: number;
+    warmPrefix?: WarmCompactionPrefix;
   }): boolean {
     if (params.summaryThresholdTokens <= 0) return false;
     const triggerAt = Math.floor(params.summaryThresholdTokens * BACKGROUND_SUMMARY_THRESHOLD_RATIO);
@@ -182,6 +190,7 @@ export class SummarizationOrchestrator {
         systemPrompt: STRUCTURED_SUMMARY_SYSTEM_PROMPT,
         transcriptText,
         signal: controller.signal,
+        ...(params.warmPrefix ? { warmPrefix: params.warmPrefix } : {}),
       })
       .then((raw) => {
         const current = this.inFlightByAgent.get(params.agentId);
@@ -238,6 +247,7 @@ export class SummarizationOrchestrator {
     streamSummaryFn?: StreamSummaryFn;
     timeoutMs?: number;
     fallbackSummary?: string;
+    warmPrefix?: WarmCompactionPrefix;
     onPersisted?: (summary: string, source: 'background_cache' | 'llm' | 'fallback') => void;
   }): Promise<{ summary: string; source: 'background_cache' | 'llm' | 'fallback'; isSummary: true }> {
     const prefixHash = computeEntriesPrefixHash(params.entries);
@@ -257,6 +267,7 @@ export class SummarizationOrchestrator {
             systemPrompt: STRUCTURED_SUMMARY_SYSTEM_PROMPT,
             transcriptText,
             signal: timeoutSignal,
+            ...(params.warmPrefix ? { warmPrefix: params.warmPrefix } : {}),
           });
           const trimmed = raw.trim();
           if (trimmed) {

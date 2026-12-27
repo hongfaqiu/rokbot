@@ -420,7 +420,9 @@ describe('voice frontdesk architecture & dedicated voice call model routing', ()
     const mergedToolUsers = nonSys.find(
       (m) => m.role === 'user' && typeof m.content === 'string' && m.content.includes('Check disk space'),
     );
-    expect(mergedToolUsers?.content).toContain('Check disk space\n\nAnd check memory too');
+    expect(String(mergedToolUsers?.content ?? '')).toMatch(
+      /Check disk space(?:\n\n\[Local time: [^\]]+\])?\n\nAnd check memory too/,
+    );
     const finalUser = nonSys[nonSys.length - 1]!;
     expect(finalUser.role).toBe('user');
     expect(String(finalUser.content)).toContain('First call user turn\n\nSecond call user turn\n\n[Voice call');

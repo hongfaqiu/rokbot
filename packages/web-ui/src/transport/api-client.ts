@@ -2876,6 +2876,45 @@ export class RokBotApi {
     }
   }
 
+  /* ---------------- Remote Coding Workbench ---------------- */
+
+  async listWorkbenchProxyMachines(): Promise<
+    Array<{
+      machineId: string;
+      label: string;
+      platform: string;
+      hubOnline: boolean;
+      runningCount: number;
+      waitingCount: number;
+      engines?: { codex?: boolean; claude?: boolean };
+      transport: 'tunnel' | 'direct' | 'local-hub';
+      isHostLocal?: boolean;
+    }>
+  > {
+    try {
+      const r = await this.transport.request<{
+        ok: boolean;
+        machines?: Array<{
+          machineId: string;
+          label: string;
+          platform: string;
+          hubOnline: boolean;
+          runningCount: number;
+          waitingCount: number;
+          engines?: { codex?: boolean; claude?: boolean };
+          transport: 'tunnel' | 'direct' | 'local-hub';
+          isHostLocal?: boolean;
+        }>;
+      }>({
+        method: 'GET',
+        path: '/local/plugins/coding-workbench/proxy-machines',
+      });
+      return Array.isArray(r.data?.machines) ? r.data.machines : [];
+    } catch {
+      return [];
+    }
+  }
+
   async issuePluginUiTicket(
     pluginId: string,
   ): Promise<{ ok: boolean; ticket: string; expiresAtMs?: number; uiUrl?: string }> {

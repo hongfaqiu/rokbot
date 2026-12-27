@@ -26,6 +26,13 @@ export interface NormalizeVoiceSidecarMessagesParams {
  * - Ensures strict user/assistant role alternation (drops leading assistant turns, merges adjacent same-role turns with '\n\n').
  * - Only attaches live screen `visionImages` onto the final user message when the active voice model supports vision.
  */
+function sliceSteppedTail<T>(items: readonly T[], maxItems: number): T[] {
+  if (items.length <= maxItems) return items.slice();
+  const stride = Math.max(2, Math.floor(maxItems / 2));
+  const dropCount = Math.ceil((items.length - maxItems) / stride) * stride;
+  return items.slice(Math.min(dropCount, Math.max(0, items.length - 1)));
+}
+
 export function normalizeVoiceSidecarMessages(
   params: NormalizeVoiceSidecarMessagesParams,
 ): ChatMessage[] {
@@ -64,11 +71,12 @@ export function normalizeVoiceSidecarMessages(
     }
   }
 
-  const turnMsgs: Array<{ role: 'user' | 'assistant'; content: string }> = convMsgs.slice(
-    -maxHistoryTurns,
+  const turnMsgs: Array<{ role: 'user' | 'assistant'; content: string }> = sliceSteppedTail(
+    convMsgs,
+    maxHistoryTurns,
   );
   if (Array.isArray(params.priorCallTurns) && params.priorCallTurns.length > 0) {
-    for (const turn of params.priorCallTurns.slice(-maxCallTurns)) {
+    for (const turn of sliceSteppedTail(params.priorCallTurns, maxCallTurns)) {
       const text = typeof turn.text === 'string' ? turn.text.trim() : '';
       if (!text) continue;
       turnMsgs.push({

@@ -19,12 +19,49 @@ export const PROMPT_ROLES: readonly PromptRole[] = [
   'browserUse',
 ];
 
+export function formatLocalDate(tsMs: number, timeZone: string): string {
+  try {
+    return new Intl.DateTimeFormat('en-CA', {
+      timeZone,
+      year: 'numeric',
+      month: '2-digit',
+      day: '2-digit',
+    }).format(new Date(tsMs));
+  } catch {
+    return new Date(tsMs).toISOString().slice(0, 10);
+  }
+}
+
+export function formatLocalTimestamp(tsMs: number, timeZone: string): string {
+  try {
+    return new Intl.DateTimeFormat('en-CA', {
+      timeZone,
+      year: 'numeric',
+      month: '2-digit',
+      day: '2-digit',
+      hour: '2-digit',
+      minute: '2-digit',
+      second: '2-digit',
+      hour12: false,
+    }).format(new Date(tsMs));
+  } catch {
+    return new Date(tsMs).toISOString();
+  }
+}
+
 export const DESKTOP_CUA_PLAYBOOK = [
   '### Fast & accurate desktop control (CUA playbook)',
   '- **Batch actions**: Always combine predictable sequential steps (e.g. click input → type → press Enter) in ONE `computer_act(actions=[...])` (or `box_gui_action(actions=[...], captureAfter=true)`) call instead of one action per turn.',
   '- **No redundant observes**: `computer_act` already waits briefly for UI settle and returns a fresh screenshot — do NOT call `computer_observe` immediately after `computer_act` unless you need `includeUiTree: true`.',
   '- **Prefer semantic / non-pixel actions**: Prefer `computer_window(operation="launch_app" | "focus" | "local_exec")`, hotkeys, and `ax_press` / `includeUiTree: true` (using element `cx, cy` centers) over blind pixel clicks.',
   '- **Precision & speed**: Use `computer_zoom` for tiny icons or dense tables (subsequent clicks still use FULL-SCREEN coordinates), keep default JPEG format unless lossless PNG is required, and pass `direction` (`"down"|"up"|"left"|"right"`) for scrolling.',
+].join('\n');
+
+export const CUA_DRIVER_BACKGROUND_PLAYBOOK = [
+  '### Background desktop control (`computer_driver` / trycua `cua-driver`)',
+  '- **Prefer background-first automation**: When driving native desktop apps, use `computer_driver` so you do NOT steal the user mouse pointer or window focus.',
+  '- **Loop**: (1) `list_windows` or `launch_app` to get `pid` and `window_id`; (2) `get_window_state({ pid, window_id, query })` (use `since: "latest"` on re-reads) to read AX element tokens `<snapshot_id>:N`; (3) batch known actions in `run_steps({ steps: [{ tool, args }], observe: {} })` using `element_token`, `invoke_menu`, `set_value`, or `type_text` (`delivery_mode: "background"` default); (4) `verify_state` at checkpoints.',
+  '- **When to fall back**: Use `computer_observe` / `computer_act` / `computer_zoom` for full-screen pixel vision or custom canvas/WebGL/game surfaces missing from the AX tree. Use `computer_driver({ tool: "list_tools" })` or `describe_tool` if unsure about exact parameters.',
 ].join('\n');
 
 export const MODEL_SETTINGS_LOCATION =
@@ -40,9 +77,10 @@ export const LOCAL_MODEL_IDENTITY_PROMPT_LINE = [
 ].join(' ');
 
 export const VOICE_CALL_DIRECTIVE = [
-  'Voice calls are enabled. During an active voice call turn, you act as a low-latency spoken frontdesk.',
-  'Reply directly in concise plain spoken text (NO markdown formatting, NO code fences, NO raw URLs) so the Host reads it aloud.',
-  'For any action/execution request (computer/desktop control, browser automation, file edits, shell/code execution, web research, or multi-step work), call DispatchToMainThread immediately instead of pretending to run it yourself; use CheckMainThreadStatus to inspect running work, CancelMainThreadTask to stop running work, and TransferVoiceCall when another specialist bot should take over.',
+  'Voice calls are enabled. During an active voice call turn, you act as a low-latency spoken frontdesk while the caller is on the line.',
+  'Reply directly in concise plain spoken text for real-time TTS (NO markdown formatting, NO code fences, NO raw URLs).',
+  'Start with a short natural opening sentence for low-latency streaming, then give a complete helpful answer with normal sentence punctuation.',
+  'For any action/execution request (computer/desktop control, browser automation, file edits, shell/code execution, web research, generating files/cards, or multi-step work), call DispatchToMainThread immediately instead of pretending to run it yourself, then briefly confirm aloud; use CheckMainThreadStatus to inspect fresh progress/approval status, CancelMainThreadTask to stop running work, and TransferVoiceCall when another specialist bot should take over.',
   'Do not duplicate your spoken answer in SendToUser; only call SendToUser during a voice call if something must appear visually on screen (such as a link or file).',
 ].join(' ');
 
@@ -108,6 +146,7 @@ export interface ExecutionPromptEnv {
   hostFullFs?: boolean;
   hostAllowedRoots?: string[];
   oasisAvailable?: boolean;
+  tryCuaDriverAvailable?: boolean;
 }
 
 export function buildRokBotAppUiDirective(publicUrl?: string, opts?: { boxMode?: BoxMode }): string {
@@ -932,10 +971,69 @@ export interface AssemblePromptParams {
   hostFullFs?: boolean;
   hostAllowedRoots?: string[];
   oasisAvailable?: boolean;
+  tryCuaDriverAvailable?: boolean;
   publicUrl?: string;
   scenario?: ScenarioKey;
   modelSupportsVision?: boolean;
   syncedAttachments?: Array<{ name: string; hostPath: string; boxPath: string }>;
+}
+
+export const RUNTIME_CONTEXT_SECTION_KEYS = new Set([
+  'timezone',
+  'memory',
+  'automations',
+  'tasks',
+  'skills',
+  'agent_directory',
+]);
+
+export interface RuntimeContextSection {
+  key: string;
+  content: string;
+}
+
+export function hashPromptSections(sections: ReadonlyArray<{ key: string; content: string }>): string {
+  const hash = createHash('sha256');
+  for (const s of sections) {
+    hash.update(s.key);
+    hash.update('\x00');
+    hash.update(s.content);
+    hash.update('\x01');
+  }
+  return hash.digest('hex').slice(0, 24);
+}
+
+export function formatRuntimeContextDeltaReminder(
+  prevSections: ReadonlyArray<RuntimeContextSection>,
+  nextSections: ReadonlyArray<RuntimeContextSection>,
+): string | null {
+  const prevByKey = new Map(prevSections.map((s) => [s.key, s.content]));
+  const nextByKey = new Map(nextSections.map((s) => [s.key, s.content]));
+  const changed: string[] = [];
+  for (const sec of nextSections) {
+    if (prevByKey.get(sec.key) !== sec.content) {
+      changed.push(sec.content);
+    }
+  }
+  const removedKeys: string[] = [];
+  for (const sec of prevSections) {
+    if (!nextByKey.has(sec.key)) {
+      removedKeys.push(sec.key);
+    }
+  }
+  if (changed.length === 0 && removedKeys.length === 0) return null;
+  if (removedKeys.length > 0) {
+    changed.push(
+      `[Removed runtime context section(s): ${removedKeys.join(', ')}. Earlier entries for those sections no longer apply.]`,
+    );
+  }
+  return [
+    '<system-reminder>',
+    'The following runtime context has been updated and supersedes earlier versions in the system prompt or prior reminders:',
+    '',
+    changed.join('\n\n'),
+    '</system-reminder>',
+  ].join('\n');
 }
 
 export interface AssembledPrompt {
@@ -943,6 +1041,11 @@ export interface AssembledPrompt {
   promptId: string;
   prompt: string;
   sections: PromptSection[];
+  staticDigest: string;
+  runtimeContext: {
+    sections: RuntimeContextSection[];
+    digest: string;
+  };
 }
 
 export class PromptAssembler {
@@ -980,6 +1083,7 @@ export class PromptAssembler {
       hostFullFs: params.hostFullFs,
       hostAllowedRoots: params.hostAllowedRoots,
       oasisAvailable: params.oasisAvailable,
+      tryCuaDriverAvailable: params.tryCuaDriverAvailable,
     };
     let baseContent = basePrompt.content;
     if (role === 'parent') {
@@ -998,6 +1102,13 @@ export class PromptAssembler {
       !baseContent.includes('### Fast & accurate desktop control (CUA playbook)')
     ) {
       baseContent = `${baseContent}\n\n${DESKTOP_CUA_PLAYBOOK}`;
+    }
+    if (
+      (role === 'parent' || role === 'computerUse') &&
+      params.tryCuaDriverAvailable === true &&
+      !baseContent.includes('### Background desktop control (`computer_driver`')
+    ) {
+      baseContent = `${baseContent}\n\n${CUA_DRIVER_BACKGROUND_PLAYBOOK}`;
     }
     sections.push({ tier: 'cohort', key: 'base_prompt', content: baseContent });
 
@@ -1098,91 +1209,6 @@ export class PromptAssembler {
 
     const hostSettings = this.db.getHostSettings(userId);
     const tz = hostSettings.userTimeZone || 'Asia/Shanghai';
-    let formattedNow = new Date().toISOString();
-    try {
-      formattedNow = new Intl.DateTimeFormat('en-CA', {
-        timeZone: tz,
-        year: 'numeric',
-        month: '2-digit',
-        day: '2-digit',
-        hour: '2-digit',
-        minute: '2-digit',
-        second: '2-digit',
-        hour12: false,
-      }).format(new Date());
-    } catch {
-      // keep ISO fallback
-    }
-    sections.push({
-      tier: 'bot',
-      key: 'timezone',
-      content: `## Current date & time\n- Time zone: ${tz}\n- Local time: ${formattedNow}`,
-    });
-
-    const botMem = this.db.getAgentMemory(speaker.id);
-    const userMem = this.db.getUserMemory(userId);
-    const memLines: string[] = [];
-    if (botMem.content.trim()) {
-      memLines.push(`## Memory\n${botMem.content.trim().slice(0, 8000)}`);
-    }
-    if (userMem.content.trim()) {
-      memLines.push(`## Shared user memory\n${userMem.content.trim().slice(0, 8000)}`);
-    }
-    if (memLines.length > 0) {
-      sections.push({ tier: 'bot', key: 'memory', content: memLines.join('\n\n') });
-    }
-
-    const autoRows = this.db.db
-      .prepare('SELECT id, name, trigger_type, cron, enabled FROM automations WHERE agent_id = ? AND enabled = 1 ORDER BY created_at_ms ASC')
-      .all(speaker.id) as Array<{ id: string; name: string; trigger_type: string; cron: string }>;
-    if (autoRows.length > 0) {
-      const autoLines = autoRows.map(
-        (a) => `- [${a.id}] ${a.name} (${a.trigger_type}${a.cron ? `: \`${a.cron}\`` : ''})`,
-      );
-      sections.push({
-        tier: 'bot',
-        key: 'automations',
-        content: `## Active routines & automations\n${autoLines.join('\n')}`,
-      });
-    }
-
-    const openTasks = this.db
-      .listAgentTasks(speaker.id)
-      .filter((t) => t.status !== 'done' && t.status !== 'canceled')
-      .slice(0, 20);
-    if (openTasks.length > 0) {
-      const taskLines = openTasks.map(
-        (t) => `- [${t.key}] (${t.status}) ${t.title}${t.notes ? ` — ${t.notes.slice(0, 120)}` : ''}`,
-      );
-      sections.push({
-        tier: 'bot',
-        key: 'tasks',
-        content: `## Tracked tasks\n${taskLines.join('\n')}`,
-      });
-    }
-
-    const sanitizeCatalogText = (raw: string, maxLen: number): string =>
-      raw.replace(/[\x00-\x1f\x7f]/g, ' ').replace(/#{1,6}\s*/g, '').replace(/\s+/g, ' ').trim().slice(0, maxLen);
-
-    const skillRows = this.db.db
-      .prepare(
-        `SELECT id, name, description FROM skills
-         WHERE agent_id = ? OR (agent_id IS NULL AND published = 1)
-         ORDER BY updated_at_ms DESC LIMIT 40`,
-      )
-      .all(speaker.id) as Array<{ id: string; name: string; description: string }>;
-    if (skillRows.length > 0) {
-      const skillLines = skillRows.map((s) => {
-        const safeName = sanitizeCatalogText(s.name, 80);
-        const safeDesc = sanitizeCatalogText(s.description, 160);
-        return `- \`${s.id}\` **${safeName}**${safeDesc ? `: ${safeDesc}` : ''}`;
-      });
-      sections.push({
-        tier: 'bot',
-        key: 'skills',
-        content: `## Available skills (load full steps on demand with \`load_skill\`)\n${skillLines.join('\n')}`,
-      });
-    }
 
     if (params.isGroup) {
       sections.push({
@@ -1192,35 +1218,15 @@ export class PromptAssembler {
       });
     }
 
-    const userAgents = this.db
-      .listAgentRecordsForUser(speaker.ownerUserId, 'member')
-      .filter((a) => !a.isGroup && a.id !== speaker.id);
-    const dirLines: string[] = [];
-    if (userAgents.length > 0) {
-      dirLines.push(
-        'Teammate bots:',
-        ...userAgents.slice(0, 20).map((a) => `- ${a.name} (id: \`${a.id}\`)${a.title ? ` — ${a.title}` : ''}`),
-      );
-    }
-    if (params.isGroup) {
-      const memberIds = this.db.getGroupMemberIds(conversation.id);
-      const rosterNames = memberIds
-        .map((id) => this.db.getAgentRecord(id))
-        .filter((m): m is AgentRecord => m !== null)
-        .map((m) => `${m.name} (\`${m.id}\`)`);
-      if (rosterNames.length > 0) {
-        dirLines.push(`Current group chat "${conversation.name}" members: ${rosterNames.join(', ')}`);
-      }
-    }
-    if (dirLines.length > 0) {
-      sections.push({ tier: 'bot', key: 'agent_directory', content: `## Agent directory\n${dirLines.join('\n')}` });
-    }
-
     const mcpLines: string[] = [];
-    for (const [k, v] of Object.entries(hostSettings.mcpCustomInstructions ?? {})) {
+    for (const [k, v] of Object.entries(hostSettings.mcpCustomInstructions ?? {}).sort((a, b) =>
+      a[0].localeCompare(b[0]),
+    )) {
       if (typeof v === 'string' && v.trim()) mcpLines.push(`- ${k}: ${v.trim()}`);
     }
-    for (const [k, v] of Object.entries(hostSettings.mcpCustomInstructionsByServerId ?? {})) {
+    for (const [k, v] of Object.entries(hostSettings.mcpCustomInstructionsByServerId ?? {}).sort((a, b) =>
+      a[0].localeCompare(b[0]),
+    )) {
       if (typeof v === 'string' && v.trim()) mcpLines.push(`- Server ${k}: ${v.trim()}`);
     }
     if (mcpLines.length > 0) {
@@ -1247,7 +1253,9 @@ export class PromptAssembler {
       }
     }
 
-    const pluginInstr = getPluginEngine(this.db).getEnabledPromptInstructions();
+    const pluginInstr = [...getPluginEngine(this.db).getEnabledPromptInstructions()].sort((a, b) =>
+      a.pluginId.localeCompare(b.pluginId),
+    );
     if (pluginInstr.length > 0) {
       const pLines = pluginInstr.map((p) => `- **${p.name}** (\`${p.pluginId}\`): ${p.instructions}`);
       sections.push({ tier: 'bot', key: 'plugin_instructions', content: `## Plugin instructions\n${pLines.join('\n')}` });
@@ -1323,6 +1331,110 @@ export class PromptAssembler {
       sections.push({ tier: 'bot', key: 'remote_box', content: boxLines.join('\n') });
     }
 
+    /* --------------- 2b. DYNAMIC RUNTIME CONTEXT (BOT TAIL) -------------- */
+    const formattedDate = formatLocalDate(Date.now(), tz);
+    sections.push({
+      tier: 'bot',
+      key: 'timezone',
+      content: `## Current date & time zone\n- Time zone: ${tz}\n- Local date: ${formattedDate}`,
+    });
+
+    const botMem = this.db.getAgentMemory(speaker.id);
+    const userMem = this.db.getUserMemory(userId);
+    const memLines: string[] = [];
+    if (botMem.content.trim()) {
+      memLines.push(`## Memory\n${botMem.content.trim().slice(0, 8000)}`);
+    }
+    if (userMem.content.trim()) {
+      memLines.push(`## Shared user memory\n${userMem.content.trim().slice(0, 8000)}`);
+    }
+    if (memLines.length > 0) {
+      sections.push({ tier: 'bot', key: 'memory', content: memLines.join('\n\n') });
+    }
+
+    const autoRows = this.db.db
+      .prepare('SELECT id, name, trigger_type, cron, enabled FROM automations WHERE agent_id = ? AND enabled = 1 ORDER BY created_at_ms ASC')
+      .all(speaker.id) as Array<{ id: string; name: string; trigger_type: string; cron: string }>;
+    if (autoRows.length > 0) {
+      const autoLines = autoRows.map(
+        (a) => `- [${a.id}] ${a.name} (${a.trigger_type}${a.cron ? `: \`${a.cron}\`` : ''})`,
+      );
+      sections.push({
+        tier: 'bot',
+        key: 'automations',
+        content: `## Active routines & automations\n${autoLines.join('\n')}`,
+      });
+    }
+
+    const openTasks = this.db
+      .listAgentTasks(speaker.id)
+      .filter((t) => t.status !== 'done' && t.status !== 'canceled')
+      .sort(
+        (a, b) =>
+          Number(b.pinned) - Number(a.pinned) ||
+          (a.createdAtMs ?? 0) - (b.createdAtMs ?? 0) ||
+          a.id.localeCompare(b.id),
+      )
+      .slice(0, 20);
+    if (openTasks.length > 0) {
+      const taskLines = openTasks.map(
+        (t) => `- [${t.key}] (${t.status}) ${t.title}${t.notes ? ` — ${t.notes.slice(0, 120)}` : ''}`,
+      );
+      sections.push({
+        tier: 'bot',
+        key: 'tasks',
+        content: `## Tracked tasks\n${taskLines.join('\n')}`,
+      });
+    }
+
+    const sanitizeCatalogText = (raw: string, maxLen: number): string =>
+      raw.replace(/[\x00-\x1f\x7f]/g, ' ').replace(/#{1,6}\s*/g, '').replace(/\s+/g, ' ').trim().slice(0, maxLen);
+
+    const skillRows = this.db.db
+      .prepare(
+        `SELECT id, name, description FROM skills
+         WHERE agent_id = ? OR (agent_id IS NULL AND published = 1)
+         ORDER BY created_at_ms DESC, id ASC LIMIT 40`,
+      )
+      .all(speaker.id) as Array<{ id: string; name: string; description: string }>;
+    if (skillRows.length > 0) {
+      const skillLines = skillRows.map((s) => {
+        const safeName = sanitizeCatalogText(s.name, 80);
+        const safeDesc = sanitizeCatalogText(s.description, 160);
+        return `- \`${s.id}\` **${safeName}**${safeDesc ? `: ${safeDesc}` : ''}`;
+      });
+      sections.push({
+        tier: 'bot',
+        key: 'skills',
+        content: `## Available skills (load full steps on demand with \`load_skill\`)\n${skillLines.join('\n')}`,
+      });
+    }
+
+    const userAgents = this.db
+      .listAgentRecordsForUser(speaker.ownerUserId, 'member')
+      .filter((a) => !a.isGroup && a.id !== speaker.id)
+      .sort((a, b) => b.createdAtMs - a.createdAtMs || a.id.localeCompare(b.id));
+    const dirLines: string[] = [];
+    if (userAgents.length > 0) {
+      dirLines.push(
+        'Teammate bots:',
+        ...userAgents.slice(0, 20).map((a) => `- ${a.name} (id: \`${a.id}\`)${a.title ? ` — ${a.title}` : ''}`),
+      );
+    }
+    if (params.isGroup) {
+      const memberIds = this.db.getGroupMemberIds(conversation.id);
+      const rosterNames = memberIds
+        .map((id) => this.db.getAgentRecord(id))
+        .filter((m): m is AgentRecord => m !== null)
+        .map((m) => `${m.name} (\`${m.id}\`)`);
+      if (rosterNames.length > 0) {
+        dirLines.push(`Current group chat "${conversation.name}" members: ${rosterNames.join(', ')}`);
+      }
+    }
+    if (dirLines.length > 0) {
+      sections.push({ tier: 'bot', key: 'agent_directory', content: `## Agent directory\n${dirLines.join('\n')}` });
+    }
+
     /* ----------------------- 3. CONVERSATION TIER ----------------------- */
     const sessionLines = [
       `## Current session & native tools`,
@@ -1336,11 +1448,21 @@ export class PromptAssembler {
     ];
     sections.push({ tier: 'conversation', key: 'current_session', content: sessionLines.join('\n') });
 
+    const staticSections = sections.filter((s) => !RUNTIME_CONTEXT_SECTION_KEYS.has(s.key));
+    const runtimeSections: RuntimeContextSection[] = sections
+      .filter((s) => RUNTIME_CONTEXT_SECTION_KEYS.has(s.key))
+      .map((s) => ({ key: s.key, content: s.content }));
+
     return {
       role,
       promptId: basePrompt.id,
       prompt: sections.map((s) => s.content).filter(Boolean).join('\n\n'),
       sections,
+      staticDigest: hashPromptSections(staticSections),
+      runtimeContext: {
+        sections: runtimeSections,
+        digest: hashPromptSections(runtimeSections),
+      },
     };
   }
 }

@@ -124,6 +124,20 @@ export class CuaRelay {
     return this.hostCuaProvider.getComputerDescriptor();
   }
 
+  hasCapability(capability: string, userId?: string, role?: 'admin' | 'member'): boolean {
+    const clean = capability.trim();
+    if (!clean) return false;
+    const computers = this.listComputersWithHost(userId, role);
+    return computers.some(
+      (c) =>
+        c.online &&
+        c.cuaEnabled &&
+        c.cuaReady &&
+        Array.isArray(c.capabilities) &&
+        c.capabilities.includes(clean),
+    );
+  }
+
   isComputerControlEnabled(): boolean {
     const scope = this.db.getJsonScope<{ enabled?: boolean }>('computer_control', {});
     if (typeof scope?.enabled === 'boolean') {

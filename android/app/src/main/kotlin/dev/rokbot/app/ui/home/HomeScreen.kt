@@ -114,6 +114,8 @@ import dev.rokbot.app.data.local.LocalCacheDb
 import dev.rokbot.app.data.local.OutboxItemEntity
 import dev.rokbot.app.data.model.AgentSummary
 import dev.rokbot.app.data.model.SidebarSection
+import dev.rokbot.app.ui.plugins.LucideTerminalIcon
+import dev.rokbot.app.data.model.normalizedWorkbenchTabs
 import dev.rokbot.app.data.remote.StreamConnectionState
 import dev.rokbot.app.data.repo.ChatRepository
 import dev.rokbot.app.data.repo.GroupedAgents
@@ -355,6 +357,7 @@ fun HomeScreen(
     onOpenSettings: () -> Unit,
     onOpenSettingsTarget: (SettingsSearchTarget) -> Unit = { onOpenSettings() },
     onOpenConnectors: () -> Unit,
+    onOpenWorkbench: (String?) -> Unit = {},
     onOpenPairing: () -> Unit,
     onOpenNotificationSettings: () -> Unit = onOpenSettings,
     onOpenChatEntry: (agentId: String, entryId: String?) -> Unit = { id, _ -> onOpenChat(id) },
@@ -471,6 +474,14 @@ fun HomeScreen(
     }
     val hiddenAgents = remember(state.agents) {
         state.agents.filter { it.isHiddenFromSidebar }
+    }
+    val workbenchTabs = remember(state.pluginRuntime) {
+        state.pluginRuntime?.normalizedWorkbenchTabs().orEmpty()
+    }
+    LaunchedEffect(state.isPaired) {
+        if (state.isPaired && state.pluginRuntime == null) {
+            repository.refreshPluginRuntime()
+        }
     }
     LaunchedEffect(state.unreadFilter) {
         if (state.unreadFilter != "all") {
@@ -1367,7 +1378,12 @@ fun HomeScreen(
                         )
                         .zIndex(25f),
                     showConnectors = isAdminRole,
+                    showWorkbench = workbenchTabs.isNotEmpty(),
                     onConnectorsClick = onOpenConnectors,
+                    onWorkbenchClick = {
+                        rbHaptics.tick()
+                        onOpenWorkbench(null)
+                    },
                     onSearchClick = {
                         rbHaptics.tick()
                         isSearchActive = true
@@ -4010,11 +4026,14 @@ private fun OfflineErrorEmptyState(
 private fun HomeFloatingBottomBar(
     modifier: Modifier = Modifier,
     showConnectors: Boolean = true,
+    showWorkbench: Boolean = false,
     onConnectorsClick: () -> Unit,
+    onWorkbenchClick: () -> Unit = {},
     onSearchClick: () -> Unit
 ) {
     val colors = RokBotPalette
     val connectInteraction = remember { MutableInteractionSource() }
+    val workbenchInteraction = remember { MutableInteractionSource() }
     val searchInteraction = remember { MutableInteractionSource() }
     Row(
         modifier = modifier.fillMaxWidth(),
@@ -4083,7 +4102,34 @@ private fun HomeFloatingBottomBar(
                 }
             }
         }
-        Spacer(Modifier.width(12.dp))
+        Spacer(Modifier.width(10.dp))
+        }
+        if (showWorkbench) {
+            val workbenchDesc = tr("工作台", "Workbench")
+            Surface(
+                onClick = onWorkbenchClick,
+                interactionSource = workbenchInteraction,
+                shape = CircleShape,
+                color = colors.glassSurface,
+                border = BorderStroke(1.dp, colors.glassStroke),
+                shadowElevation = 0.dp,
+                tonalElevation = 0.dp,
+                modifier = Modifier
+                    .size(44.dp)
+                    .rokBotPressScale(pressedScale = 0.95f, interactionSource = workbenchInteraction)
+                    .rokBotSoftShadow(isCircle = true)
+                    .semantics { contentDescription = workbenchDesc }
+            ) {
+                Box(contentAlignment = Alignment.Center) {
+                    Icon(
+                        imageVector = LucideTerminalIcon,
+                        contentDescription = null,
+                        tint = colors.textPrimary,
+                        modifier = Modifier.size(20.dp)
+                    )
+                }
+            }
+            Spacer(Modifier.width(10.dp))
         }
         Surface(
             onClick = onSearchClick,

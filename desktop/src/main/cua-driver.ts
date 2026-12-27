@@ -17,6 +17,13 @@ import type { CredentialStore } from './credential-store.js';
 import type { HostBridge } from './host-bridge.js';
 import { executeLocalCommand } from './local-exec.js';
 import { MacOsCuaDaemonClient } from './macos-cua-daemon.js';
+import {
+  findTryCuaDriverBinary,
+  isTryCuaToolBlocked,
+  isTryCuaToolReadOnly,
+  TryCuaDriverClient,
+  type TryCuaCallResult,
+} from './trycua-driver-client.js';
 import { WindowsCuaWorkerClient } from './win-cua-worker.js';
 import {
   isHostApprovalToken,
@@ -64,6 +71,7 @@ export const CUA_TOOL_NAMES = [
   'cua_clipboard_write',
   'cua_wait',
   'cua_batch',
+  'cua_driver_call',
   'local_exec',
 ] as const;
 
@@ -148,6 +156,7 @@ export interface CuaTypeTextResult {
 export interface CuaPlatformAdapter {
   platform: DesktopPlatform;
   engine?: string;
+  capabilities?: string[];
   getDisplays(): Promise<CuaDisplayDescriptor[]> | CuaDisplayDescriptor[];
   getPermissions(): Promise<CuaPermissionsDescriptor> | CuaPermissionsDescriptor;
   openPermissionSettings(kind: 'screenRecording' | 'accessibility'): Promise<boolean>;
@@ -164,7 +173,15 @@ export interface CuaPlatformAdapter {
     title?: string;
     x?: number;
     y?: number;
+    elementToken?: string;
+    windowId?: string;
   }): Promise<{ ok: boolean; pressed?: boolean; fallbackRequired?: boolean; detail?: string; role?: string; title?: string }>;
+  callTryCuaDriver?(
+    tool: string,
+    args: Record<string, unknown>,
+    opts?: { timeoutMs?: number; signal?: AbortSignal },
+  ): Promise<TryCuaCallResult>;
+  dispose?(): void;
   cropAndScale?(
     base64: string,
     mimeType: 'image/png' | 'image/jpeg',
@@ -443,6 +460,8 @@ function normalizeActionName(raw: string): string {
     computer_act: 'cua_act',
     ax_press: 'cua_ax_press',
     cua_ax_press: 'cua_ax_press',
+    cua_driver_call: 'cua_driver_call',
+    computer_driver: 'cua_driver_call',
     emergency_stop: 'cua_emergency_stop',
     cua_emergency_stop: 'cua_emergency_stop',
     reset_emergency_stop: 'cua_reset_emergency_stop',
@@ -640,7 +659,7 @@ export class CuaDriver {
           : this.platform === 'win32'
             ? 'win32-sendinput'
             : 'x11-xdotool'),
-      capabilities: [...CUA_CAPABILITIES],
+      capabilities: [...new Set([...CUA_CAPABILITIES, ...(this.adapter.capabilities ?? [])])],
       permissions,
       displays,
       actionLogCount: this.logs.length,
@@ -680,7 +699,7 @@ export class CuaDriver {
       enabled: this.enabled,
       running: !this.emergencyStopped && this.enabled,
       hasUi: false,
-      capabilities: [...CUA_CAPABILITIES],
+      capabilities: [...new Set([...CUA_CAPABILITIES, ...(this.adapter.capabilities ?? [])])],
       tools: CUA_TOOL_NAMES.map((name) => ({
         name,
         namespacedName: `plg_cua_driver_${name}`,
@@ -717,6 +736,21 @@ export class CuaDriver {
 
     // Read-only status/permission queries are allowed even when emergencyStopped is true.
     const isReadOnlyMeta = action === 'cua_permissions' || action === 'cua_displays';
+    let isDriverCallMutating = false;
+    if (action === 'cua_driver_call') {
+      const subTool = typeof rawArgs.tool === 'string' ? rawArgs.tool.trim() : '';
+      if (!subTool) {
+        throw new Error('cua_driver_call requires a non-empty "tool" name');
+      }
+      if (isTryCuaToolBlocked(subTool)) {
+        throw new Error(`cua-driver tool "${subTool}" is blocked by RokBot safety policy`);
+      }
+      const subArgs =
+        rawArgs.args && typeof rawArgs.args === 'object' && !Array.isArray(rawArgs.args)
+          ? (rawArgs.args as Record<string, unknown>)
+          : {};
+      isDriverCallMutating = !isTryCuaToolReadOnly(subTool, subArgs);
+    }
     if (!this.enabled && !isReadOnlyMeta) {
       throw new Error('CUA driver is disabled');
     }
@@ -725,7 +759,8 @@ export class CuaDriver {
     }
 
     if (this.permissionStore && !execOpts?.skipPermissionCheck) {
-      const isMutating = MUTATING_CUA_ACTIONS.has(action);
+      const isMutating =
+        action === 'cua_driver_call' ? isDriverCallMutating : MUTATING_CUA_ACTIONS.has(action);
       const approvalId = typeof rawArgs.approvalId === 'string' ? rawArgs.approvalId : undefined;
       const mode = await this.permissionStore.getPermission();
       if (
@@ -1032,6 +1067,18 @@ export class CuaDriver {
               title: typeof args.title === 'string' ? args.title : undefined,
               x: typeof args.x === 'number' ? args.x : undefined,
               y: typeof args.y === 'number' ? args.y : undefined,
+              elementToken:
+                typeof args.elementToken === 'string'
+                  ? args.elementToken
+                  : typeof args.element_token === 'string'
+                    ? args.element_token
+                    : undefined,
+              windowId:
+                typeof args.windowId === 'string'
+                  ? args.windowId
+                  : typeof args.window_id === 'string' || typeof args.window_id === 'number'
+                    ? String(args.window_id)
+                    : undefined,
             })
           : { ok: false, fallbackRequired: true, detail: 'AXPress unavailable' };
         if (res.ok) return { ...res, method: 'ax-press' };
@@ -1041,6 +1088,46 @@ export class CuaDriver {
           return { ok: true, pressed: false, method: 'click-fallback', x: pt.x, y: pt.y, detail: res.detail };
         }
         return { ok: false, fallbackRequired: res.fallbackRequired !== false, detail: res.detail };
+      }
+
+      case 'cua_driver_call': {
+        const subTool = typeof args.tool === 'string' ? args.tool.trim() : '';
+        if (!subTool) {
+          throw new Error('cua_driver_call requires a non-empty "tool" name');
+        }
+        if (isTryCuaToolBlocked(subTool)) {
+          throw new Error(`cua-driver tool "${subTool}" is blocked by RokBot safety policy`);
+        }
+        if (!this.adapter.callTryCuaDriver) {
+          throw new Error('cua-driver (trycua/cua) is not installed on this desktop. Use computer_observe/computer_act instead.');
+        }
+        const subArgs =
+          args.args && typeof args.args === 'object' && !Array.isArray(args.args)
+            ? (args.args as Record<string, unknown>)
+            : {};
+        const timeoutMs =
+          typeof args.timeoutMs === 'number' && Number.isFinite(args.timeoutMs)
+            ? Math.min(120_000, Math.max(1_000, Math.round(args.timeoutMs)))
+            : undefined;
+        const res = await this.adapter.callTryCuaDriver(subTool, subArgs, { timeoutMs, signal });
+        return {
+          ok: res.ok,
+          engine: 'trycua-driver',
+          tool: subTool,
+          ...(res.text !== undefined ? { text: res.text } : {}),
+          ...(res.structured ? { structured: res.structured } : {}),
+          ...(res.screenshotBase64
+            ? {
+                screenshotBase64: res.screenshotBase64,
+                mimeType: res.mimeType ?? 'image/png',
+                ...(res.width !== undefined ? { width: res.width } : {}),
+                ...(res.height !== undefined ? { height: res.height } : {}),
+                ...(res.logicalWidth !== undefined ? { logicalWidth: res.logicalWidth } : {}),
+                ...(res.logicalHeight !== undefined ? { logicalHeight: res.logicalHeight } : {}),
+              }
+            : {}),
+          ...(res.isError ? { isError: true, error: res.error ?? res.text ?? 'cua-driver error' } : {}),
+        };
       }
 
       case 'cua_double_click': {
@@ -1665,6 +1752,17 @@ function summarizeAction(action: string, args: Record<string, unknown>): string 
       return `screenshot ${String(args.displayId ?? 'primary')}`;
     case 'cua_batch':
       return `batch ${String(Array.isArray(args.steps) ? args.steps.length : 0)} steps`;
+    case 'cua_driver_call': {
+      const subTool = typeof args.tool === 'string' ? args.tool.trim() : '';
+      const subArgs =
+        args.args && typeof args.args === 'object' && !Array.isArray(args.args)
+          ? (args.args as Record<string, unknown>)
+          : undefined;
+      if (subTool === 'run_steps' && Array.isArray(subArgs?.steps)) {
+        return `cua-driver: run_steps (${subArgs.steps.length} steps)`;
+      }
+      return subTool ? `cua-driver: ${subTool}` : 'cua-driver';
+    }
     default:
       return action;
   }
@@ -1752,6 +1850,21 @@ export interface ElectronCuaDeps {
   osExecRunner?: OsExecRunner;
   /** Delay before restoring the previous clipboard after a paste fallback. */
   clipboardPasteRestoreDelayMs?: number;
+  /** Explicit trycua/cua `cua-driver` binary path override. */
+  tryCuaDriverBin?: string | null;
+  /** Explicit `TryCuaDriverClient` instance (used for testing / DI). */
+  tryCuaClient?: TryCuaDriverClient | null;
+}
+
+function findBundledTryCuaDriverCandidates(): string[] {
+  const exe = process.platform === 'win32' ? 'cua-driver.exe' : 'cua-driver';
+  const resPath = typeof process.resourcesPath === 'string' ? process.resourcesPath : '';
+  return [
+    resPath ? path.join(resPath, 'app.asar.unpacked', 'assets', 'bin', exe) : '',
+    resPath ? path.join(resPath, 'assets', 'bin', exe) : '',
+    path.join(process.cwd(), 'assets', 'bin', exe),
+    path.join(process.cwd(), 'desktop', 'assets', 'bin', exe),
+  ].filter(Boolean);
 }
 
 function findBundledMacOsCuaHelper(): string | null {
@@ -1779,6 +1892,14 @@ export function createElectronPlatformAdapter(deps: ElectronCuaDeps): CuaPlatfor
   const macHelper = deps.platform === 'darwin' && !deps.osExecRunner ? findBundledMacOsCuaHelper() : null;
   const macDaemon = macHelper ? new MacOsCuaDaemonClient(macHelper) : null;
   const winWorker = deps.platform === 'win32' && !deps.osExecRunner ? new WindowsCuaWorkerClient('powershell') : null;
+  const tryCuaClient: TryCuaDriverClient | null = (() => {
+    if (deps.tryCuaClient !== undefined) return deps.tryCuaClient;
+    if (deps.tryCuaDriverBin) return new TryCuaDriverClient(deps.tryCuaDriverBin);
+    if (deps.tryCuaDriverBin === null) return null;
+    if (deps.osExecRunner) return null;
+    const bin = findTryCuaDriverBinary(findBundledTryCuaDriverCandidates());
+    return bin ? new TryCuaDriverClient(bin) : null;
+  })();
 
   const callMacDaemon = async (
     cmd: string,
@@ -1808,38 +1929,80 @@ export function createElectronPlatformAdapter(deps: ElectronCuaDeps): CuaPlatfor
     }));
   };
 
-  const getPermissions = (): CuaPermissionsDescriptor => {
-    if (deps.platform === 'darwin' && deps.systemPreferences) {
-      const srRaw = deps.systemPreferences.getMediaAccessStatus?.('screen') ?? 'not-determined';
-      const screenRecording =
-        srRaw === 'granted' || srRaw === 'denied' || srRaw === 'not-determined'
-          ? srRaw
-          : 'not-determined';
-      const ax = deps.systemPreferences.isTrustedAccessibilityClient?.(false) ? 'granted' : 'denied';
-      return {
-        accessibility: ax,
-        screenRecording,
-        canPrompt: true,
-      };
+  const getPermissions = async (): Promise<CuaPermissionsDescriptor> => {
+    const base: CuaPermissionsDescriptor =
+      deps.platform === 'darwin' && deps.systemPreferences
+        ? (() => {
+            const srRaw = deps.systemPreferences.getMediaAccessStatus?.('screen') ?? 'not-determined';
+            const screenRecording =
+              srRaw === 'granted' || srRaw === 'denied' || srRaw === 'not-determined'
+                ? srRaw
+                : 'not-determined';
+            const ax = deps.systemPreferences.isTrustedAccessibilityClient?.(false) ? 'granted' : 'denied';
+            return {
+              accessibility: ax,
+              screenRecording,
+              canPrompt: true,
+            };
+          })()
+        : {
+            accessibility: 'granted',
+            screenRecording: 'granted',
+            canPrompt: false,
+          };
+
+    if (tryCuaClient && deps.platform === 'darwin') {
+      try {
+        const res = await tryCuaClient.callTool('check_permissions', {}, { timeoutMs: 4000 });
+        if (res.ok && res.structured) {
+          const ax =
+            base.accessibility === 'granted' || res.structured.accessibility === true
+              ? 'granted'
+              : base.accessibility;
+          const sr =
+            base.screenRecording === 'granted' || res.structured.screen_recording === true
+              ? 'granted'
+              : base.screenRecording;
+          return { ...base, accessibility: ax, screenRecording: sr };
+        }
+      } catch {
+        // ignore and return Electron base status
+      }
     }
-    return {
-      accessibility: 'granted',
-      screenRecording: 'granted',
-      canPrompt: false,
-    };
+    return base;
   };
 
   return {
     platform: deps.platform,
-    engine: macHelper
-      ? 'screen-capture-kit'
-      : deps.platform === 'darwin'
-        ? 'electron-cgevent'
-        : deps.platform === 'win32'
-          ? 'win32-sendinput'
-          : 'x11-xdotool',
+    engine: tryCuaClient
+      ? 'trycua-driver'
+      : macHelper
+        ? 'screen-capture-kit'
+        : deps.platform === 'darwin'
+          ? 'electron-cgevent'
+          : deps.platform === 'win32'
+            ? 'win32-sendinput'
+            : 'x11-xdotool',
+    ...(tryCuaClient ? { capabilities: ['trycua-driver', 'background-cua'] } : {}),
     getDisplays,
     getPermissions,
+    ...(tryCuaClient
+      ? {
+          callTryCuaDriver: (tool, args, opts) => tryCuaClient.callTool(tool, args, opts),
+          dispose: () => {
+            tryCuaClient.dispose();
+            macDaemon?.dispose();
+            winWorker?.dispose();
+          },
+        }
+      : macDaemon || winWorker
+        ? {
+            dispose: () => {
+              macDaemon?.dispose();
+              winWorker?.dispose();
+            },
+          }
+        : {}),
     openPermissionSettings: async (kind) => {
       if (deps.platform === 'darwin') {
         const url =
@@ -2006,6 +2169,38 @@ export function createElectronPlatformAdapter(deps: ElectronCuaDeps): CuaPlatfor
       };
     },
     listWindows: async () => {
+      if (tryCuaClient) {
+        try {
+          const res = await tryCuaClient.callTool('list_windows', {}, { timeoutMs: 5000 });
+          const rawWins = res.ok && Array.isArray(res.structured?.windows)
+            ? (res.structured.windows as Array<Record<string, unknown>>)
+            : null;
+          if (rawWins) {
+            return rawWins.map((w, i) => {
+              const b = (w.bounds && typeof w.bounds === 'object'
+                ? (w.bounds as Record<string, unknown>)
+                : {}) as Record<string, unknown>;
+              const onScreen = w.is_on_screen !== false;
+              return {
+                id: String(w.window_id ?? w.id ?? `win-${i + 1}`),
+                appName: String(w.app_name ?? w.appName ?? ''),
+                title: String(w.title ?? ''),
+                ...(typeof w.pid === 'number' ? { pid: w.pid } : {}),
+                bounds: {
+                  x: typeof b.x === 'number' ? b.x : 0,
+                  y: typeof b.y === 'number' ? b.y : 0,
+                  width: typeof b.width === 'number' ? b.width : 1200,
+                  height: typeof b.height === 'number' ? b.height : 800,
+                },
+                isFocused: Boolean(onScreen && (w.z_index === 0 || w.focused === true)),
+                isMinimized: !onScreen,
+              };
+            });
+          }
+        } catch {
+          // fallback below
+        }
+      }
       if (deps.platform === 'darwin') {
         if (macDaemon) {
           const dResp = await callMacDaemon('list-windows', {}, 4000);
@@ -2089,6 +2284,48 @@ export function createElectronPlatformAdapter(deps: ElectronCuaDeps): CuaPlatfor
         });
     },
     focusWindow: async ({ windowId, appName, title }) => {
+      if (tryCuaClient) {
+        try {
+          let targetPid: number | undefined;
+          let targetWinId: number | undefined =
+            windowId && /^\d+$/.test(windowId) ? Number(windowId) : undefined;
+          if (!targetWinId && (appName || title || windowId)) {
+            const listRes = await tryCuaClient.callTool('list_windows', appName ? { app: appName } : {}, {
+              timeoutMs: 4000,
+            });
+            const rawWins = listRes.ok && Array.isArray(listRes.structured?.windows)
+              ? (listRes.structured.windows as Array<Record<string, unknown>>)
+              : [];
+            const needleTitle = title?.toLowerCase() ?? '';
+            const needleApp = appName?.toLowerCase() ?? '';
+            const matched = rawWins.find((w) => {
+              if (windowId && String(w.window_id ?? '') === windowId) return true;
+              const wt = String(w.title ?? '').toLowerCase();
+              const wa = String(w.app_name ?? '').toLowerCase();
+              if (needleApp && !wa.includes(needleApp)) return false;
+              if (needleTitle && !wt.includes(needleTitle)) return false;
+              return Boolean(needleApp || needleTitle);
+            });
+            if (matched) {
+              if (typeof matched.pid === 'number') targetPid = matched.pid;
+              if (typeof matched.window_id === 'number') targetWinId = matched.window_id;
+            }
+          }
+          if (targetWinId !== undefined || targetPid !== undefined) {
+            const focusRes = await tryCuaClient.callTool(
+              'bring_to_front',
+              {
+                ...(targetPid !== undefined ? { pid: targetPid } : {}),
+                ...(targetWinId !== undefined ? { window_id: targetWinId } : {}),
+              },
+              { timeoutMs: 4000 },
+            );
+            if (focusRes.ok) return true;
+          }
+        } catch {
+          // fallback below
+        }
+      }
       if (deps.platform === 'darwin') {
         if (macDaemon) {
           const dResp = await callMacDaemon(
@@ -2121,6 +2358,25 @@ export function createElectronPlatformAdapter(deps: ElectronCuaDeps): CuaPlatfor
       return Boolean(windowId || appName || title);
     },
     launchApp: async ({ appName, path: appPath, args = [] }) => {
+      if (tryCuaClient) {
+        try {
+          const target = appPath || appName || '';
+          const res = await tryCuaClient.callTool(
+            'launch_app',
+            {
+              name: target,
+              ...(args.length > 0 ? { additional_arguments: args } : {}),
+            },
+            { timeoutMs: 8000 },
+          );
+          if (res.ok) {
+            const pid = typeof res.structured?.pid === 'number' ? res.structured.pid : undefined;
+            return { launched: true, appName: target, ...(pid !== undefined ? { pid } : {}) };
+          }
+        } catch {
+          // fallback below
+        }
+      }
       if (deps.platform === 'darwin') {
         const target = appPath || appName || '';
         await runExecFile('open', ['-a', target, ...(args.length ? ['--args', ...args] : [])]);
@@ -2138,33 +2394,69 @@ export function createElectronPlatformAdapter(deps: ElectronCuaDeps): CuaPlatfor
       const target = appPath || appName || '';
       return launchLinuxApp(target, args);
     },
-    axPress: macDaemon
-      ? async ({ pid, role, title, x, y }) => {
-          try {
-            const parsed = await macDaemon.call(
-              'ax-press',
-              {
-                pid: typeof pid === 'number' ? Math.round(pid) : undefined,
-                role: typeof role === 'string' && role.trim() ? role.trim() : undefined,
-                title: typeof title === 'string' && title.trim() ? title.trim() : undefined,
-                x: typeof x === 'number' ? Math.round(x) : undefined,
-                y: typeof y === 'number' ? Math.round(y) : undefined,
-              },
-              6_000,
-            );
-            return {
-              ok: Boolean(parsed?.ok),
-              pressed: typeof parsed?.pressed === 'boolean' ? parsed.pressed : undefined,
-              fallbackRequired: typeof parsed?.fallbackRequired === 'boolean' ? parsed.fallbackRequired : undefined,
-              detail: typeof parsed?.reason === 'string' ? parsed.reason : undefined,
-              role: typeof parsed?.role === 'string' ? parsed.role : undefined,
-              title: typeof parsed?.title === 'string' ? parsed.title : undefined,
-            };
-          } catch (err) {
-            return { ok: false, fallbackRequired: true, detail: err instanceof Error ? err.message : String(err) };
+    axPress:
+      macDaemon || tryCuaClient
+        ? async ({ pid, role, title, x, y, elementToken, windowId }) => {
+            if (elementToken && tryCuaClient) {
+              try {
+                const res = await tryCuaClient.callTool(
+                  'click',
+                  {
+                    element_token: elementToken,
+                    delivery_mode: 'background',
+                    ...(typeof pid === 'number' ? { pid: Math.round(pid) } : {}),
+                    ...(windowId && /^\d+$/.test(windowId) ? { window_id: Number(windowId) } : {}),
+                  },
+                  { timeoutMs: 6_000 },
+                );
+                if (res.ok) {
+                  return {
+                    ok: true,
+                    pressed: true,
+                    detail: res.text,
+                  };
+                }
+                return {
+                  ok: false,
+                  fallbackRequired: true,
+                  detail: res.error ?? res.text ?? 'cua-driver background element click failed',
+                };
+              } catch (err) {
+                return {
+                  ok: false,
+                  fallbackRequired: true,
+                  detail: err instanceof Error ? err.message : String(err),
+                };
+              }
+            }
+            if (!macDaemon) {
+              return { ok: false, fallbackRequired: true, detail: 'AXPress unavailable without elementToken' };
+            }
+            try {
+              const parsed = await macDaemon.call(
+                'ax-press',
+                {
+                  pid: typeof pid === 'number' ? Math.round(pid) : undefined,
+                  role: typeof role === 'string' && role.trim() ? role.trim() : undefined,
+                  title: typeof title === 'string' && title.trim() ? title.trim() : undefined,
+                  x: typeof x === 'number' ? Math.round(x) : undefined,
+                  y: typeof y === 'number' ? Math.round(y) : undefined,
+                },
+                6_000,
+              );
+              return {
+                ok: Boolean(parsed?.ok),
+                pressed: typeof parsed?.pressed === 'boolean' ? parsed.pressed : undefined,
+                fallbackRequired: typeof parsed?.fallbackRequired === 'boolean' ? parsed.fallbackRequired : undefined,
+                detail: typeof parsed?.reason === 'string' ? parsed.reason : undefined,
+                role: typeof parsed?.role === 'string' ? parsed.role : undefined,
+                title: typeof parsed?.title === 'string' ? parsed.title : undefined,
+              };
+            } catch (err) {
+              return { ok: false, fallbackRequired: true, detail: err instanceof Error ? err.message : String(err) };
+            }
           }
-        }
-      : undefined,
+        : undefined,
     cropAndScale: async (base64, mimeType, crop, logicalSize, opts) => {
       try {
         const { nativeImage } = await import('electron');

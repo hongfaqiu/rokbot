@@ -37,6 +37,8 @@ import { scrubSecrets } from '../util/vault-crypto.js';
 import { generateArtisticAvatarPng, makeDemoPng } from '../util/png.js';
 import type { CuaRelay } from './cua-relay.js';
 import {
+  COMPUTER_DRIVER_TOOL_NAME,
+  COMPUTER_DRIVER_TOOL_SPEC,
   hasSafetyConfirmationRequest,
   isAnyComputerControlToolName,
   mapComputerWindowOperation,
@@ -967,6 +969,11 @@ export const KERNEL_TOOL_SPECS: ToolSpec[] = [
         subagentType: { type: 'string', enum: ['generalPurpose', 'computerUse', 'browserUse', 'automation'] },
         maxSteps: { type: 'number' },
         run_in_background: { type: 'boolean' },
+        fork: {
+          type: 'boolean',
+          description:
+            'When true, inherit the parent conversation prefix, system prompt, model route, and tool schemas to reuse the warm KV prompt cache instead of starting cold.',
+        },
       },
       required: ['prompt'],
     },
@@ -1173,6 +1180,11 @@ export const KERNEL_TOOL_SPECS: ToolSpec[] = [
         prompt: { type: 'string' },
         description: { type: 'string' },
         subagentType: { type: 'string', enum: ['generalPurpose', 'computerUse', 'browserUse', 'automation'] },
+        fork: {
+          type: 'boolean',
+          description:
+            'When true, inherit the parent conversation prefix, system prompt, model route, and tool schemas to reuse the warm KV prompt cache instead of starting cold.',
+        },
       },
       required: ['prompt'],
     },
@@ -1973,6 +1985,7 @@ export type RunSubagentFn = (params: {
   prompt: string;
   subagentType: PromptRole;
   maxSteps?: number;
+  fork?: boolean;
 }) => Promise<{ ok: boolean; result: string; error?: string; subagentId?: string }>;
 
 export type SpawnBackgroundSubagentFn = (params: {
@@ -1982,6 +1995,7 @@ export type SpawnBackgroundSubagentFn = (params: {
   prompt: string;
   subagentType: PromptRole;
   maxSteps?: number;
+  fork?: boolean;
 }) => { ok: true; subagentId: string; status: 'running' };
 
 export interface ToolRunnerHooks {
@@ -2179,6 +2193,9 @@ export class ToolRunner {
     const seen = new Set(specs.map((s) => s.name));
 
     if (this.cuaRelay && this.cuaRelay.isComputerControlEnabled()) {
+      const targetUserIdForCua = opts?.userId ?? this.db.getAgentRecord(agentId)?.ownerUserId;
+      const targetRoleForCua: 'admin' | 'member' =
+        targetUserIdForCua && this.db.getUserById(targetUserIdForCua)?.role === 'admin' ? 'admin' : 'member';
       const computerPermDenied =
         botPerms?.connectors['computer'] === 'deny' ||
         botPerms?.connectors['cua-driver'] === 'deny';
@@ -2189,6 +2206,14 @@ export class ToolRunner {
             specs.push(spec);
             seen.add(spec.name);
           }
+        }
+        if (
+          this.cuaRelay.hasCapability('trycua-driver', targetUserIdForCua, targetRoleForCua) &&
+          botPerms?.tools[COMPUTER_DRIVER_TOOL_NAME] !== 'deny' &&
+          !seen.has(COMPUTER_DRIVER_TOOL_NAME)
+        ) {
+          specs.push(COMPUTER_DRIVER_TOOL_SPEC);
+          seen.add(COMPUTER_DRIVER_TOOL_NAME);
         }
       }
     }
@@ -4489,6 +4514,7 @@ export class ToolRunner {
           prompt,
           subagentType,
           maxSteps,
+          ...(args.fork === true ? { fork: true } : {}),
         });
         return { output: { ok: bg.ok, subagentId: bg.subagentId, status: bg.status, subagentType } };
       }
@@ -4502,6 +4528,7 @@ export class ToolRunner {
         prompt,
         subagentType,
         maxSteps,
+        ...(args.fork === true ? { fork: true } : {}),
       });
       return {
         output: {
@@ -5056,6 +5083,7 @@ export class ToolRunner {
           userId,
           prompt,
           subagentType,
+          ...(args.fork === true ? { fork: true } : {}),
         });
         return { output: { ok: true, taskId: bg.subagentId, subagentId: bg.subagentId, status: 'running', subagentType } };
       }
@@ -5067,6 +5095,7 @@ export class ToolRunner {
           userId,
           prompt,
           subagentType,
+          ...(args.fork === true ? { fork: true } : {}),
         });
         return { output: { taskId, status: 'completed', ...res } };
       }
@@ -5692,6 +5721,20 @@ export class ToolRunner {
         const op = String(args.operation ?? 'list').trim().toLowerCase();
         action = mapComputerWindowOperation(op);
         dispatchArgs = { ...args };
+      } else if (rawAction === 'computer_driver') {
+        action = 'cua_driver_call';
+        dispatchArgs = {
+          tool: args.tool,
+          args:
+            args.args && typeof args.args === 'object' && !Array.isArray(args.args)
+              ? args.args
+              : {},
+          ...(typeof args.stepSummary === 'string' && args.stepSummary.trim()
+            ? { stepSummary: args.stepSummary.trim() }
+            : {}),
+          ...(args.safetyDecision ? { safetyDecision: args.safetyDecision } : {}),
+          ...(typeof args.timeoutMs === 'number' ? { timeoutMs: args.timeoutMs } : {}),
+        };
       } else if (rawAction === 'computer_displays') {
         action = 'cua_displays';
       } else if (rawAction === 'computer_permissions') {
@@ -5799,7 +5842,7 @@ export class ToolRunner {
             attachedToVision: true,
             sharedToChat: shareToChat,
           },
-          isError: !result.ok,
+          isError: !result.ok || (result as Record<string, unknown>).isError === true,
           visionAttachments: [
             {
               path: att.path,
@@ -5817,7 +5860,7 @@ export class ToolRunner {
       const { dataUrl: _dropDataUrl, ...cleanResult } = result as Record<string, unknown>;
       return {
         output: extraUiTree !== undefined ? { ...cleanResult, uiTree: extraUiTree } : cleanResult,
-        isError: !result.ok,
+        isError: !result.ok || cleanResult.isError === true,
       };
     }
 

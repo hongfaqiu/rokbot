@@ -155,14 +155,14 @@ const ADMIN_BUILTIN_PLUGIN_CATALOG = [
     id: 'coding-workbench',
     name: { zh: '编码工作台', en: 'Coding Workbench' },
     description: {
-      zh: '在本机并行驱动 Codex、Claude Code 编码会话：Git Worktree 隔离、实时流式输出、审批与 Diff 审查。需在桌面端使用。',
-      en: 'Run local Codex and Claude Code sessions in parallel with Git worktree isolation, live streaming, approvals, and diff review. Requires the desktop app.',
+      zh: '经由 RokBot 反向隧道在全端并行驱动本机 Codex、Claude Code：Git Worktree 隔离、交互审批与问答、行级 Diff 批注、检查点回滚、PTY 终端与历史会话导入。',
+      en: 'Remote T3 Code-style Coding Workbench over RokBot tunnel for Codex and Claude Code: Git worktrees, approvals & user-input, inline diff review comments, checkpoints, PTY terminal, and local session import.',
     },
-    version: '1.0.0',
+    version: '2.0.0',
     author: 'RokBot Official',
     icon: 'terminal',
     category: 'development',
-    slots: [],
+    slots: ['chat.message.actions', 'computer.node.card', 'settings.panel'],
   },
   {
     id: 'markdown-exporter',
@@ -5348,10 +5348,27 @@ export async function handleAdminApi(
       offset: 0,
       limit: 5000,
     });
-    const lines = ['id,agentId,providerId,profileId,model,input,output,cached,reasoning,durationMs,status,createdAtMs'];
+    const lines = ['id,agentId,providerId,profileId,model,input,output,cached,reasoning,durationMs,status,createdAtMs,ttftMs,generationMs,cacheHitRate,outputTokensPerSec'];
     for (const r of report.items) {
       lines.push(
-        [r.id, r.agentId, r.providerId, r.profileId, r.model, r.input, r.output, r.cached, r.reasoning, r.durationMs ?? '', r.status, r.createdAtMs]
+        [
+          r.id,
+          r.agentId,
+          r.providerId,
+          r.profileId,
+          r.model,
+          r.input,
+          r.output,
+          r.cached,
+          r.reasoning,
+          r.durationMs ?? '',
+          r.status,
+          r.createdAtMs,
+          r.ttftMs ?? '',
+          r.generationMs ?? '',
+          r.cacheHitRate ?? '',
+          r.outputTokensPerSec ?? '',
+        ]
           .map((v) => `"${String(v).replace(/"/g, '""')}"`)
           .join(','),
       );

@@ -274,6 +274,11 @@ private struct RootContentView: View {
                         .presentationDetents([.fraction(0.95)])
                         .presentationCornerRadius(RokBotRadius.sheet)
                 }
+                .fullScreenCover(isPresented: $session.isWorkbenchPresented) {
+                    PluginWorkbenchHubView(session: session)
+                        .environment(\.locale, effectiveLocale)
+                        .environment(\.layoutDirection, layoutDirection)
+                }
                 .fullScreenCover(isPresented: $session.isAvatarStylePresented) {
                     AvatarStyleView(session: session, targetAgentId: session.avatarStyleTargetAgentId)
                         .environment(\.locale, effectiveLocale)

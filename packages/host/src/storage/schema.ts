@@ -881,5 +881,18 @@ export function openSqlite(dbPath: string): Database.Database {
       updated_at_ms INTEGER NOT NULL
     );
   `);
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS prompt_baselines (
+      cache_key TEXT PRIMARY KEY,
+      agent_id TEXT NOT NULL,
+      static_digest TEXT NOT NULL,
+      pinned_system_prompt TEXT NOT NULL,
+      initial_runtime_digest TEXT NOT NULL,
+      last_runtime_sections_json TEXT NOT NULL,
+      last_runtime_digest TEXT NOT NULL,
+      updated_at_ms INTEGER NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS idx_prompt_baselines_agent ON prompt_baselines(agent_id);
+  `);
   return db;
 }

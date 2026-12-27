@@ -44,8 +44,6 @@ import {
   UpdatesAboutSettingsPanel,
 } from './SettingsPanelsB';
 import { VaultSecretsPanel } from './VaultSecretsPanel';
-import { CodingWorkbenchView } from '@/components/coding-workbench';
-import { isPluginEnabledInRuntime, usePluginRuntime } from '@/components/plugins/PluginSlotRenderer';
 
 interface NavGroupItem {
   id: SettingsAnchor;
@@ -180,19 +178,11 @@ const NAV_GROUPS: NavGroup[] = [
         icon: MousePointer,
       },
       {
-        id: 'coding-workbench',
-        zh: '编码工作台',
-        en: 'Coding Workbench',
-        subZh: '在本机并行驱动 Codex / Claude Code 会话、审批与 Git Diff',
-        subEn: 'Run local Codex / Claude Code sessions with approvals and Git diff review',
-        icon: Terminal,
-      },
-      {
         id: 'computers',
         zh: '云电脑',
         en: 'Cloud Computers',
-        subZh: '管理本机执行权限、Codex 运行环境与远程执行节点',
-        subEn: 'Manage local execution permissions, Codex runtime, and remote nodes',
+        subZh: '管理本机执行权限与远程执行节点',
+        subEn: 'Manage local execution permissions and remote nodes',
         icon: Monitor,
       },
     ],
@@ -245,13 +235,11 @@ const MEMBER_HIDDEN_WEB_ONLY = new Set<SettingsAnchor>(['connectors', 'computer-
 function getVisibleNavGroups(
   isMember: boolean,
   isDesktop: boolean,
-  codingWorkbenchEnabled: boolean,
 ): NavGroup[] {
   return NAV_GROUPS.map((g) => ({
     ...g,
     items: g.items.filter((it) => {
       if (it.id === 'desktop-quick-access' && !isDesktop) return false;
-      if (it.id === 'coding-workbench' && !codingWorkbenchEnabled) return false;
       if (!isMember) return true;
       return (
         !MEMBER_HIDDEN_ALWAYS.has(it.id) &&
@@ -275,11 +263,9 @@ export const SettingsModal: React.FC = () => {
   const activeAccount = useSessionStore((s) => s.activeAccount);
   const isDesktop = Boolean(getDesktopBridge());
   const isMember = isMemberAccount(activeAccount);
-  const { runtime: pluginRuntime } = usePluginRuntime();
-  const codingWorkbenchEnabled = isPluginEnabledInRuntime(pluginRuntime, 'coding-workbench');
   const visibleGroups = React.useMemo(
-    () => getVisibleNavGroups(isMember, isDesktop, codingWorkbenchEnabled),
-    [isMember, isDesktop, codingWorkbenchEnabled],
+    () => getVisibleNavGroups(isMember, isDesktop),
+    [isMember, isDesktop],
   );
   const isActiveVisible = React.useMemo(() => {
     const normalized: SettingsAnchor = active === 'about' ? 'updates' : active;
@@ -390,7 +376,7 @@ export const SettingsModal: React.FC = () => {
       <div
         role="dialog"
         aria-modal="true"
-        className={`rok-modal-pop w-full ${active === 'coding-workbench' ? 'sm:w-[1180px] sm:h-[780px]' : 'sm:w-[860px] sm:h-[660px]'} max-w-[96vw] h-[90vh] max-h-[90vh] bg-[var(--rok-bg-card)] border border-[var(--rok-border-subtle)] rounded-t-[24px] sm:rounded-[22px] shadow-2xl flex flex-col sm:flex-row overflow-hidden`}
+        className="rok-modal-pop w-full sm:w-[860px] sm:h-[660px] max-w-[96vw] h-[90vh] max-h-[90vh] bg-[var(--rok-bg-card)] border border-[var(--rok-border-subtle)] rounded-t-[24px] sm:rounded-[22px] shadow-2xl flex flex-col sm:flex-row overflow-hidden"
       >
         {/* Left Sidebar — 232px 4-group navigation */}
         <nav
@@ -454,17 +440,6 @@ export const SettingsModal: React.FC = () => {
               </p>
             </div>
             <div className="flex items-center gap-2 shrink-0">
-              {effectiveActive === 'coding-workbench' && (
-                <button
-                  type="button"
-                  data-testid="settings-popout-workbench-btn"
-                  onClick={() => openWorkbenchTab('coding-workbench')}
-                  className="h-8 px-3 rounded-full border border-[var(--rok-border)] bg-[var(--rok-bg-paper)] hover:bg-[var(--rok-bg-surface-2)] text-[12px] font-semibold inline-flex items-center gap-1.5 text-[var(--rok-text-primary)] cursor-pointer transition shrink-0"
-                >
-                  <Terminal className="w-3.5 h-3.5" />
-                  <span>{bi('在工作区打开', 'Open in Workspace', lang)}</span>
-                </button>
-              )}
               <button
                 type="button"
                 data-testid="settings-close-btn"
@@ -497,7 +472,6 @@ export const SettingsModal: React.FC = () => {
               )}
               {effectiveActive === 'connectors' && <ConnectorsSettingsPanel />}
               {effectiveActive === 'computer-control' && <NativeComputerControlSettingsPanel />}
-              {effectiveActive === 'coding-workbench' && <CodingWorkbenchView />}
               {effectiveActive === 'suggestions' && <SuggestionsSettingsPanel />}
               {effectiveActive === 'proactive' && <ProactiveSettingsPanel />}
               {effectiveActive === 'computers' && <ComputersSettingsPanel />}
