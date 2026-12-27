@@ -519,6 +519,47 @@ class HostApiService(
             ?: throw HostHttpException(502, "Invalid agent response for $id")
     }
 
+    suspend fun getSessionProjection(agentId: String): SessionProjection? = withContext(Dispatchers.IO) {
+        runCatching {
+            val raw = rpcRaw("getSessionProjection", buildJsonObject { put("agentId", agentId) })
+            val elem = json.parseToJsonElement(raw)
+            val env = runCatching { json.decodeFromJsonElement<SessionProjectionEnvelope>(elem) }.getOrNull()
+            if (env?.projection != null) return@runCatching env.projection
+            val obj = elem as? JsonObject ?: return@runCatching null
+            val projElem = obj["projection"] ?: obj
+            runCatching { json.decodeFromJsonElement<SessionProjection>(projElem) }.getOrNull()
+        }.getOrNull()
+    }
+
+    suspend fun resolvePlanMode(agentId: String, decision: String, feedback: String = ""): Boolean =
+        withContext(Dispatchers.IO) {
+            runCatching {
+                rpcRaw(
+                    "resolvePlanMode",
+                    buildJsonObject {
+                        put("agentId", agentId)
+                        put("decision", decision)
+                        if (feedback.isNotBlank()) put("feedback", feedback)
+                    }
+                )
+                true
+            }.getOrDefault(false)
+        }
+
+    suspend fun controlAgentGoal(agentId: String, action: String): Boolean =
+        withContext(Dispatchers.IO) {
+            runCatching {
+                rpcRaw(
+                    "controlAgentGoal",
+                    buildJsonObject {
+                        put("agentId", agentId)
+                        put("action", action)
+                    }
+                )
+                true
+            }.getOrDefault(false)
+        }
+
     suspend fun createAgent(
         name: String,
         title: String? = null,

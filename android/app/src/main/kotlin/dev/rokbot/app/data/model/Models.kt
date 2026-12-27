@@ -134,6 +134,17 @@ data class ActiveProgressLiveStep(
 )
 
 @Serializable
+data class ActiveProgressWorkerPreview(
+    val id: String = "",
+    val title: String? = null,
+    val activity: String? = null,
+    val model: String? = null,
+    val steps: Int? = null,
+    val startedAtMs: Long? = null,
+    val kind: String? = null
+)
+
+@Serializable
 data class ActiveProgress(
     val title: String? = null,
     val summary: String? = null,
@@ -157,7 +168,8 @@ data class ActiveProgress(
     val touchedFilesCount: Int? = null,
     val lastVerificationPassed: Boolean? = null,
     val liveStep: ActiveProgressLiveStep? = null,
-    val currentStep: String? = null
+    val currentStep: String? = null,
+    val workersPreview: List<ActiveProgressWorkerPreview> = emptyList()
 )
 
 @Serializable
@@ -2671,4 +2683,74 @@ data class RemoteUpdateActionResponse(
     val previousVersion: String? = null,
     val message: String? = null,
     val restarting: Boolean = false
+)
+
+@Serializable
+data class SessionProjectionStatus(
+    val isRunning: Boolean = false
+)
+
+@Serializable
+data class SessionProjectionPlan(
+    val status: String? = null,
+    val title: String? = null
+)
+
+@Serializable
+data class SessionProjectionGoal(
+    val status: String? = null,
+    val objective: String? = null,
+    val roundsCompleted: Int? = null,
+    val maxRounds: Int? = null
+)
+
+@Serializable
+data class SessionProjectionVerification(
+    val passed: Boolean = false
+)
+
+@Serializable
+data class SessionProjectionWorkingState(
+    val touchedFiles: List<JsonElement> = emptyList(),
+    val verifications: List<SessionProjectionVerification> = emptyList()
+)
+
+@Serializable
+data class SessionProjectionSubagent(
+    val id: String = "",
+    val prompt: String? = null,
+    val status: String? = null,
+    val model: String? = null,
+    val currentActivity: String? = null,
+    val stepsCompleted: Int? = null,
+    val startedAtMs: Long? = null
+)
+
+@Serializable
+data class SessionProjectionBackgroundJob(
+    val jobId: String = "",
+    val command: String? = null,
+    val status: String? = null,
+    val startedAtMs: Long? = null
+)
+
+@Serializable
+data class SessionProjection(
+    val version: Int = 1,
+    val agentId: String = "",
+    val generatedAtMs: Long? = null,
+    val status: SessionProjectionStatus = SessionProjectionStatus(),
+    val plan: SessionProjectionPlan? = null,
+    val goal: SessionProjectionGoal? = null,
+    val workingState: SessionProjectionWorkingState? = null,
+    val activeSubagents: List<SessionProjectionSubagent> = emptyList(),
+    val backgroundJobs: List<SessionProjectionBackgroundJob> = emptyList(),
+    val pendingApprovalsCount: Int = 0,
+    val fileSnapshotsCount: Int = 0
+)
+
+@Serializable
+data class SessionProjectionEnvelope(
+    val ok: Boolean = false,
+    val projection: SessionProjection? = null
 )
