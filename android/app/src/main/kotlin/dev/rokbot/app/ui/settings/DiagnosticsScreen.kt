@@ -111,13 +111,16 @@ fun DiagnosticsSubpage(
             }
             val fallbackDirect = resolveFallbackDirectUrl()
             val token = withContext(Dispatchers.IO) { Storage.getToken(context) }
+            val liveRouteDescriptor = withContext(Dispatchers.IO) {
+                runCatching { TailcatManager.get().getRouteDescriptor(context) }.getOrDefault("direct")
+            }
             val result = MobileNetworkDiagnosticsRunner.runFourCategoryDiagnostics(
                 baseClient = repository.api.okHttpClient,
                 effectiveUrl = effectiveUrl,
                 gatewayUrl = gatewayUrl,
                 fallbackDirectUrl = fallbackDirect,
                 token = token,
-                routeLabel = homeState.routeLabel ?: "direct",
+                routeLabel = if (liveRouteDescriptor != "direct") liveRouteDescriptor else (homeState.routeLabel ?: "direct"),
                 liveSseState = homeState.connectionState,
                 lastEventId = repository.eventStream.currentLastEventId(),
                 tailcat = tailcatSnap

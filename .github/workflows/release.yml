@@ -481,6 +481,7 @@ jobs:
         run: |
           set -euo pipefail
           mkdir -p out-artifacts
+          python3 ios/scripts/gen_xcodeproj.py
           if [ -n "${APPLE_API_PRIVATE_KEY:-}" ]; then
             ROKBOT_IOS_OUT_IPA="$PWD/out-artifacts/RokBot-ios-v${IOS_VER}-signed.ipa" \
             ROKBOT_IOS_OUT_DEVSIGNED_IPA="$PWD/out-artifacts/RokBot-ios-v${IOS_VER}-devsigned.ipa" \

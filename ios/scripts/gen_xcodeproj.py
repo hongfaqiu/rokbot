@@ -60,6 +60,21 @@ def generate_pbxproj() -> None:
     sound_files = sorted(p.name for p in (APP_DIR / "Resources" / "Sounds").glob("*.wav"))
     widget_swift_files = sorted(p.name for p in WIDGET_DIR.glob("*.swift")) if WIDGET_DIR.exists() else []
     has_widget_ext = len(widget_swift_files) > 0 and (WIDGET_DIR / "Info.plist").exists()
+    has_tailcat_ios_lib = (ROOT / ".runtime" / "tailcat-ios" / "libRokTailcat.a").exists()
+    tailcat_app_settings = (
+        '\t\t\t\t"LIBRARY_SEARCH_PATHS[sdk=iphoneos*]" = (\n'
+        '\t\t\t\t\t"$(inherited)",\n'
+        '\t\t\t\t\t"$(PROJECT_DIR)/.runtime/tailcat-ios",\n'
+        '\t\t\t\t);\n'
+        '\t\t\t\t"OTHER_LDFLAGS[sdk=iphoneos*]" = (\n'
+        '\t\t\t\t\t"$(inherited)",\n'
+        '\t\t\t\t\t"-lRokTailcat",\n'
+        '\t\t\t\t\t"-lresolv",\n'
+        '\t\t\t\t);\n'
+        '\t\t\t\t"SWIFT_ACTIVE_COMPILATION_CONDITIONS[sdk=iphoneos*]" = "$(inherited) ROKBOT_HAS_TAILCAT_IOS";\n'
+        if has_tailcat_ios_lib
+        else ""
+    )
 
     id_project = oid("project")
     id_main_group = oid("group:main")
@@ -621,7 +636,7 @@ def generate_pbxproj() -> None:
 \t\t\t\tGENERATE_INFOPLIST_FILE = NO;
 \t\t\t\tINFOPLIST_FILE = App/Info.plist;
 \t\t\t\tIPHONEOS_DEPLOYMENT_TARGET = 17.0;
-\t\t\t\tLD_RUNPATH_SEARCH_PATHS = (
+{tailcat_app_settings}\t\t\t\tLD_RUNPATH_SEARCH_PATHS = (
 \t\t\t\t\t"$(inherited)",
 \t\t\t\t\t"@executable_path/Frameworks",
 \t\t\t\t);
@@ -645,7 +660,7 @@ def generate_pbxproj() -> None:
 \t\t\t\tGENERATE_INFOPLIST_FILE = NO;
 \t\t\t\tINFOPLIST_FILE = App/Info.plist;
 \t\t\t\tIPHONEOS_DEPLOYMENT_TARGET = 17.0;
-\t\t\t\tLD_RUNPATH_SEARCH_PATHS = (
+{tailcat_app_settings}\t\t\t\tLD_RUNPATH_SEARCH_PATHS = (
 \t\t\t\t\t"$(inherited)",
 \t\t\t\t\t"@executable_path/Frameworks",
 \t\t\t\t);

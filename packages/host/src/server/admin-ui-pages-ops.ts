@@ -1438,7 +1438,8 @@ export const ADMIN_UI_PAGES_OPS_JS = `
   function renderDevicesPage() {
     opsEnsureState();
     var hostOrigin = (state.sessionMeta && state.sessionMeta.publicUrl) || window.location.origin;
-    var deepLink = 'rokbot-local://connect?url=' + encodeURIComponent(hostOrigin);
+    var deepLink = 'rokbot-local://connect?url=' + encodeURIComponent(hostOrigin) +
+      (state.tailcatLink ? '&tailcat=' + encodeURIComponent(state.tailcatLink) : '');
     var userById = {};
     (state.users || []).forEach(function (u) { userById[u.id] = u; });
 

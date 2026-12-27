@@ -462,6 +462,8 @@ public final class AppSessionViewModel {
     public let store: PersistenceStore
     public let home: HomeViewModel
     public let voiceCall: VoiceCallEngine
+    public let tailcat: TailcatTunnelManager
+    public var isTailcatActive: Bool = false
 
     public static let longBackgroundThresholdSeconds: TimeInterval = 30
     public static let socketResetBackgroundThresholdSeconds: TimeInterval = 5
@@ -491,7 +493,12 @@ public final class AppSessionViewModel {
     private var activeExtrasListener: (@MainActor (HostSSEEvent) -> Void)?
     private var notificationWatermark = NotificationReadWatermark()
 
-    public init(http: RokBotHTTPClient? = nil, secrets: (any SecretStore)? = nil, store: PersistenceStore? = nil) {
+    public init(
+        http: RokBotHTTPClient? = nil,
+        secrets: (any SecretStore)? = nil,
+        store: PersistenceStore? = nil,
+        tailcatRuntime: (any TailcatNativeRuntime)? = nil
+    ) {
         let resolvedHTTP = http ?? RokBotHTTPClient()
         let resolvedSecrets = secrets ?? KeychainStore()
         let resolvedStore: PersistenceStore
@@ -504,6 +511,7 @@ public final class AppSessionViewModel {
         self.http = resolvedHTTP
         self.secrets = resolvedSecrets
         self.store = resolvedStore
+        self.tailcat = TailcatTunnelManager(runtime: tailcatRuntime, secrets: resolvedSecrets)
         self.home = HomeViewModel(http: resolvedHTTP, store: resolvedStore)
         self.voiceCall = VoiceCallEngine(http: resolvedHTTP, store: resolvedStore)
 
@@ -531,23 +539,48 @@ public final class AppSessionViewModel {
                 self?.handleUnauthorized()
             }
         }
+        await http.setTailcatFailureHandler { [weak self] in
+            await MainActor.run {
+                self?.handleTailcatTransportFailure()
+            }
+        }
 
         self.savedAccounts = await store.loadSavedAccounts()
 
         if let savedHost = await store.loadHostProfile(),
            let token = try? secrets.loadSecret(forAccount: savedHost.hostId),
-           !token.isEmpty,
-           let baseURL = URL(string: savedHost.gatewayUrl) {
+           !token.isEmpty {
+            let isTcGateway = TailcatTunnelManager.looksLikeTailcatInput(savedHost.gatewayUrl)
+            let directURL = isTcGateway ? nil : URL(string: savedHost.gatewayUrl)
+            let savedTcLink = TailcatTunnelManager.normalizeLink(savedHost.tailcatLink ?? (isTcGateway ? savedHost.gatewayUrl : ""))
             self.hostProfile = savedHost
             self.isPaired = true
             self.isBootstrapping = false
-            await http.configure(baseURL: baseURL, token: token)
             voiceCall.configure(hostId: savedHost.hostId)
-            await syncCurrentAccountToStore(token: token)
-            await evaluateOnboardingStatus(for: savedHost)
-            await loadCachedHome(hostId: savedHost.hostId)
-            await startStreams(profile: savedHost, baseURL: baseURL, token: token)
-            await refreshAll()
+            if let directURL {
+                await http.configureDualPath(directBaseURL: directURL, tailcatBaseURL: nil, token: token)
+                await syncCurrentAccountToStore(token: token)
+                await evaluateOnboardingStatus(for: savedHost)
+                await loadCachedHome(hostId: savedHost.hostId)
+                await startStreams(profile: savedHost, baseURL: directURL, token: token)
+                await refreshAll()
+                if savedHost.preferTailcat, let tc = savedTcLink, await tailcat.isRuntimeAvailable() {
+                    scheduleTailcatActivation(link: tc, directURL: directURL, token: token, epoch: sessionEpoch)
+                }
+            } else if let tc = savedTcLink, await tailcat.isRuntimeAvailable() {
+                if let started = await tailcat.startAndProbe(link: tc, timeoutSeconds: 10, probe: { [http] u in
+                    await http.probeHealth(baseURL: u)
+                }) {
+                    await http.configureDualPath(directBaseURL: nil, tailcatBaseURL: started.localURL, token: token)
+                    self.isTailcatActive = true
+                    self.routeMode = await tailcat.routeLabel(hasConfiguredLink: true, preferTailcat: true)
+                    await syncCurrentAccountToStore(token: token)
+                    await evaluateOnboardingStatus(for: savedHost)
+                    await loadCachedHome(hostId: savedHost.hostId)
+                    await startStreams(profile: savedHost, baseURL: started.localURL, token: token)
+                    await refreshAll()
+                }
+            }
             startNetworkMonitor()
             startAudioRouteMonitoring()
             Task { [weak self] in
@@ -691,28 +724,16 @@ public final class AppSessionViewModel {
         return strippingTrailingSlash(reported)
     }
 
-    public func login(hostURLString: String, username: String, password: String, preferTailcat: Bool = true) async throws {
+    public func login(
+        hostURLString: String,
+        username: String,
+        password: String,
+        preferTailcat: Bool = true,
+        explicitTailcatLink: String? = nil
+    ) async throws {
         var trimmed = hostURLString.trimmingCharacters(in: .whitespacesAndNewlines)
-        let isTailcatEntry = trimmed.lowercased().hasPrefix("tailcat://connect/")
-            || (trimmed.hasPrefix("tc") && trimmed.count > 30)
-        if isTailcatEntry {
-            throw RokBotError.invalidURL(
-                L10n.t(
-                    "当前 iOS 版本暂未内置 Tailcat 运行时，请填写 HTTP/HTTPS Host 地址。",
-                    "This iOS build does not bundle the Tailcat runtime yet. Please enter an HTTP(S) Host URL."
-                )
-            )
-        }
+        let isTailcatEntry = TailcatTunnelManager.looksLikeTailcatInput(trimmed)
         UserDefaults.standard.set(preferTailcat, forKey: "rokbot.preferTailcat")
-        if !trimmed.contains("://") {
-            trimmed = "http://\(trimmed)"
-        }
-        while trimmed.hasSuffix("/") {
-            trimmed.removeLast()
-        }
-        guard let url = URL(string: trimmed), url.host != nil else {
-            throw RokBotError.invalidURL(L10n.t("请输入有效的 Host 地址", "Enter a valid Host URL"))
-        }
 
         if isPaired {
             await syncCurrentAccountToStore()
@@ -726,18 +747,113 @@ public final class AppSessionViewModel {
             username: username.isEmpty ? "admin" : username,
             password: password
         )
+
+        if isTailcatEntry {
+            guard await tailcat.isRuntimeAvailable() else {
+                throw RokBotError.invalidURL(
+                    L10n.t(
+                        "当前 iOS 版本暂未内置 Tailcat 运行时，请填写 HTTP/HTTPS Host 地址。",
+                        "This iOS build does not bundle the Tailcat runtime yet. Please enter an HTTP(S) Host URL."
+                    )
+                )
+            }
+            guard let normalizedTc = TailcatTunnelManager.normalizeLink(trimmed) else {
+                throw RokBotError.invalidURL(L10n.t("请输入有效的 Tailcat 链接", "Enter a valid Tailcat link"))
+            }
+            guard let started = await tailcat.startAndProbe(link: normalizedTc, timeoutSeconds: 12, probe: { [http] u in
+                await http.probeHealth(baseURL: u)
+            }) else {
+                throw RokBotError.network(
+                    L10n.t("无法通过 Tailcat 连接到 Host，请检查链接或稍后重试。", "Unable to reach Host over Tailcat. Check the link and try again.")
+                )
+            }
+            let resp: PairResponse
+            do {
+                resp = try await http.login(hostURL: started.localURL, request: req)
+            } catch {
+                await tailcat.stop()
+                throw error
+            }
+            let fallbackHTTP: URL? = {
+                let raw = resp.gatewayUrl.trimmingCharacters(in: .whitespacesAndNewlines)
+                guard let u = URL(string: raw),
+                      let scheme = u.scheme?.lowercased(),
+                      (scheme == "http" || scheme == "https"),
+                      let host = u.host?.lowercased(),
+                      host != "127.0.0.1", host != "localhost", host != "::1", host != "[::1]" else {
+                    return nil
+                }
+                return u
+            }()
+            let profile = HostProfile(
+                gatewayUrl: fallbackHTTP?.absoluteString ?? normalizedTc,
+                deviceId: resp.deviceId,
+                user: resp.user,
+                tailcatLink: normalizedTc,
+                preferTailcat: true
+            )
+            try secrets.saveSecret(resp.token, forAccount: profile.hostId)
+            try await store.saveHostProfile(profile)
+            self.hostProfile = profile
+            self.isPaired = true
+            self.isTailcatActive = true
+            self.routeMode = await tailcat.routeLabel(hasConfiguredLink: true, preferTailcat: true)
+            self.profileDisplayName = resp.user?.displayName ?? resp.user?.username
+            self.profileAvatarDataUrl = nil
+            await http.setTailcatFailureHandler { [weak self] in
+                await MainActor.run {
+                    self?.handleTailcatTransportFailure()
+                }
+            }
+            await http.configureDualPath(directBaseURL: fallbackHTTP, tailcatBaseURL: started.localURL, token: resp.token)
+            voiceCall.configure(hostId: profile.hostId)
+            await syncCurrentAccountToStore(token: resp.token)
+            await evaluateOnboardingStatus(for: profile)
+            notificationWatermark = await store.loadNotificationWatermark(hostId: profile.hostId)
+            await home.configure(hostId: profile.hostId)
+            await startStreams(profile: profile, baseURL: started.localURL, token: resp.token)
+            await refreshAll()
+            startNetworkMonitor()
+            startAudioRouteMonitoring()
+            return
+        }
+
+        if !trimmed.contains("://") {
+            trimmed = "http://\(trimmed)"
+        }
+        while trimmed.hasSuffix("/") {
+            trimmed.removeLast()
+        }
+        guard let url = URL(string: trimmed), url.host != nil else {
+            throw RokBotError.invalidURL(L10n.t("请输入有效的 Host 地址", "Enter a valid Host URL"))
+        }
+
         let resp = try await http.login(hostURL: url, request: req)
         let canonicalOrigin = Self.resolveCanonicalOrigin(enteredURL: url, reportedGatewayURL: resp.gatewayUrl)
-        let profile = HostProfile(gatewayUrl: canonicalOrigin.absoluteString, deviceId: resp.deviceId, user: resp.user)
+        let rawTailcat = resp.tailcatLink ?? resp.tailcat?.link ?? explicitTailcatLink ?? ""
+        let discoveredTailcat = TailcatTunnelManager.normalizeLink(rawTailcat)
+        let profile = HostProfile(
+            gatewayUrl: canonicalOrigin.absoluteString,
+            deviceId: resp.deviceId,
+            user: resp.user,
+            tailcatLink: discoveredTailcat,
+            preferTailcat: preferTailcat
+        )
 
         try secrets.saveSecret(resp.token, forAccount: profile.hostId)
         try await store.saveHostProfile(profile)
 
         self.hostProfile = profile
         self.isPaired = true
+        self.isTailcatActive = false
         self.profileDisplayName = resp.user?.displayName ?? resp.user?.username
         self.profileAvatarDataUrl = nil
-        await http.configure(baseURL: canonicalOrigin, token: resp.token)
+        await http.setTailcatFailureHandler { [weak self] in
+            await MainActor.run {
+                self?.handleTailcatTransportFailure()
+            }
+        }
+        await http.configureDualPath(directBaseURL: canonicalOrigin, tailcatBaseURL: nil, token: resp.token)
         voiceCall.configure(hostId: profile.hostId)
         await syncCurrentAccountToStore(token: resp.token)
         await evaluateOnboardingStatus(for: profile)
@@ -745,6 +861,9 @@ public final class AppSessionViewModel {
         await home.configure(hostId: profile.hostId)
         await startStreams(profile: profile, baseURL: canonicalOrigin, token: resp.token)
         await refreshAll()
+        if preferTailcat, let tc = discoveredTailcat, await tailcat.isRuntimeAvailable() {
+            scheduleTailcatActivation(link: tc, directURL: canonicalOrigin, token: resp.token, epoch: sessionEpoch)
+        }
         startNetworkMonitor()
         startAudioRouteMonitoring()
     }
@@ -762,6 +881,8 @@ public final class AppSessionViewModel {
 
         sessionEpoch += 1
         await stopStreams()
+        await tailcat.stop()
+        isTailcatActive = false
         endVoiceCall(showFeedbackIfTurns: false)
         activeChatAgentId = nil
         pendingJumpEntryId = nil
@@ -776,7 +897,16 @@ public final class AppSessionViewModel {
             displayName: account.displayName.isEmpty ? nil : account.displayName,
             role: account.role.isEmpty ? nil : account.role
         )
-        let profile = HostProfile(gatewayUrl: baseURL.absoluteString, deviceId: deviceId, user: user)
+        let profile = HostProfile(
+            gatewayUrl: baseURL.absoluteString,
+            deviceId: deviceId,
+            user: user,
+            tailcatLink: account.tailcatLink,
+            preferTailcat: account.preferTailcat
+        )
+
+        await tailcat.stop()
+        self.isTailcatActive = false
 
         home.reset()
         await home.configure(hostId: profile.hostId)
@@ -806,11 +936,14 @@ public final class AppSessionViewModel {
         self.profileDisplayName = account.displayName.isEmpty ? account.username : account.displayName
         self.profileAvatarDataUrl = account.avatarDataUrl
 
-        await http.configure(baseURL: baseURL, token: token)
+        await http.configureDualPath(directBaseURL: baseURL, tailcatBaseURL: nil, token: token)
         voiceCall.configure(hostId: profile.hostId)
         await loadCachedHome(hostId: profile.hostId)
         await startStreams(profile: profile, baseURL: baseURL, token: token)
         await refreshAll()
+        if profile.preferTailcat, let tc = profile.tailcatLink, await tailcat.isRuntimeAvailable() {
+            scheduleTailcatActivation(link: tc, directURL: baseURL, token: token, epoch: sessionEpoch)
+        }
         await syncCurrentAccountToStore(token: token)
         startNetworkMonitor()
         startAudioRouteMonitoring()
@@ -842,7 +975,9 @@ public final class AppSessionViewModel {
             role: role,
             deviceId: profile.deviceId,
             avatarDataUrl: profileAvatarDataUrl ?? existing?.avatarDataUrl,
-            updatedAtMs: Date().timeIntervalSince1970 * 1000
+            updatedAtMs: Date().timeIntervalSince1970 * 1000,
+            tailcatLink: profile.tailcatLink ?? existing?.tailcatLink,
+            preferTailcat: profile.preferTailcat
         )
         list.insert(entry, at: 0)
         self.savedAccounts = list
@@ -888,6 +1023,8 @@ public final class AppSessionViewModel {
             try? await http.revokeThisDevice()
         }
         await stopStreams()
+        await tailcat.stop()
+        isTailcatActive = false
         endVoiceCall(showFeedbackIfTurns: false)
         if let profile = hostProfile {
             if revokeOnHost {
@@ -1118,8 +1255,16 @@ public final class AppSessionViewModel {
             foregroundRetryTask = nil
             if let status {
                 self.needsModel = status.needsModel
+                await self.syncTailcatFromStatus(status)
             }
-            self.routeMode = await http.lastRouteHeader ?? self.routeMode
+            if self.isTailcatActive {
+                self.routeMode = await self.tailcat.routeLabel(
+                    hasConfiguredLink: self.hostProfile?.tailcatLink != nil,
+                    preferTailcat: self.hostProfile?.preferTailcat ?? true
+                )
+            } else {
+                self.routeMode = await http.lastRouteHeader ?? self.routeMode
+            }
             self.isSnapshotStale = false
             self.markConnectionHealthy()
             if let settings {
@@ -1378,6 +1523,16 @@ public final class AppSessionViewModel {
                     await self.notifSSE?.setExtraHeaders(["x-rokbot-foreground": "1"], reconnect: false)
                     await self.notifSSE?.resume(resetSession: finalResetSSE)
                 }()
+                await self.tailcat.resetRecoveryBackoff()
+                if let profile = self.hostProfile,
+                   profile.preferTailcat,
+                   let tc = profile.tailcatLink,
+                   !self.isTailcatActive,
+                   let directURL = URL(string: profile.gatewayUrl),
+                   let token = await self.http.currentToken(),
+                   await self.tailcat.isRuntimeAvailable() {
+                    self.scheduleTailcatActivation(link: tc, directURL: directURL, token: token, epoch: self.sessionEpoch)
+                }
                 await self.refreshAll()
                 _ = await (focusTask, mainTask, notifTask)
             }
@@ -1693,16 +1848,22 @@ public final class AppSessionViewModel {
         isAutoPairing = true
         defer { isAutoPairing = false }
         do {
-            guard let targetUrl = params.url ?? hostProfile?.gatewayUrl else { return }
+            guard let targetUrl = params.url ?? params.tailcat ?? hostProfile?.gatewayUrl else { return }
             if let password = params.password, !password.isEmpty {
                 try await login(
                     hostURLString: targetUrl,
                     username: params.username ?? "admin",
-                    password: password
+                    password: password,
+                    explicitTailcatLink: params.tailcat
                 )
             } else if let token = params.token, !token.isEmpty,
                       let baseURL = URL(string: targetUrl) {
-                let profile = HostProfile(gatewayUrl: baseURL.absoluteString, deviceId: getOrCreateInstallId(), user: nil)
+                let profile = HostProfile(
+                    gatewayUrl: baseURL.absoluteString,
+                    deviceId: getOrCreateInstallId(),
+                    user: nil,
+                    tailcatLink: TailcatTunnelManager.normalizeLink(params.tailcat ?? "")
+                )
                 try secrets.saveSecret(token, forAccount: profile.hostId)
                 try await store.saveHostProfile(profile)
                 self.hostProfile = profile
@@ -2522,6 +2683,16 @@ public final class AppSessionViewModel {
                 let interfaceChanged = prevSig.interfaces != nextSig.interfaces
                 guard transitionedOnline || interfaceChanged else { return }
                 guard self.isForegroundScene, self.isPaired else { return }
+                await self.tailcat.resetRecoveryBackoff()
+                if let profile = self.hostProfile,
+                   profile.preferTailcat,
+                   let tc = profile.tailcatLink,
+                   !self.isTailcatActive,
+                   let directURL = URL(string: profile.gatewayUrl),
+                   let token = await self.http.currentToken(),
+                   await self.tailcat.isRuntimeAvailable() {
+                    self.scheduleTailcatActivation(link: tc, directURL: directURL, token: token, epoch: self.sessionEpoch)
+                }
                 await self.mainSSE?.reconnectNow()
                 await self.notifSSE?.reconnectNow()
                 await self.processOutboxQueue()
@@ -2529,6 +2700,91 @@ public final class AppSessionViewModel {
         }
         monitor.start(queue: DispatchQueue(label: "dev.rokbot.network"))
         pathMonitor = monitor
+    }
+
+    // MARK: - Tailcat Dual-Path Sync, Failover & Recovery
+
+    public func syncTailcatFromStatus(_ status: ConnectStatus) async {
+        guard let tc = status.tailcat, var profile = hostProfile else { return }
+        let rawLink = tc.link?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        if tc.enabled, let normalized = TailcatTunnelManager.normalizeLink(rawLink) {
+            let linkChanged = profile.tailcatLink != normalized
+            if linkChanged {
+                profile.tailcatLink = normalized
+                self.hostProfile = profile
+                try? await store.saveHostProfile(profile)
+                await syncCurrentAccountToStore()
+                await tailcat.resetRecoveryBackoff()
+            }
+            guard profile.preferTailcat,
+                  await tailcat.isRuntimeAvailable(),
+                  let directURL = URL(string: profile.gatewayUrl),
+                  let token = await http.currentToken() else {
+                return
+            }
+            let shouldRecover = await tailcat.shouldAttemptRecovery(hasConfiguredLink: true, preferTailcat: true)
+            if linkChanged || shouldRecover {
+                scheduleTailcatActivation(link: normalized, directURL: directURL, token: token, epoch: sessionEpoch)
+            }
+        } else if !tc.enabled && rawLink.isEmpty {
+            let gwLower = profile.gatewayUrl.lowercased()
+            let hasHttpFallback = gwLower.hasPrefix("http://") || gwLower.hasPrefix("https://")
+            if hasHttpFallback, profile.tailcatLink != nil {
+                profile.tailcatLink = nil
+                self.hostProfile = profile
+                try? await store.saveHostProfile(profile)
+                await tailcat.stop()
+                isTailcatActive = false
+                if let directURL = URL(string: profile.gatewayUrl), let token = await http.currentToken() {
+                    await http.configureDualPath(directBaseURL: directURL, tailcatBaseURL: nil, token: token)
+                    await mainSSE?.updateCredentials(baseURL: directURL, token: token)
+                    await notifSSE?.updateCredentials(baseURL: directURL, token: token)
+                    await mainSSE?.resume(resetSession: true)
+                    await notifSSE?.resume(resetSession: true)
+                }
+                routeMode = "direct"
+            }
+        }
+    }
+
+    private func handleTailcatTransportFailure() {
+        guard isTailcatActive || (hostProfile?.tailcatLink != nil) else { return }
+        isTailcatActive = false
+        routeMode = "fallback"
+        Task { [weak self] in
+            guard let self else { return }
+            await self.tailcat.markFallbackActive(cooldownSeconds: 20)
+            if let directURL = await self.http.currentDirectBaseURL(),
+               let token = await self.http.currentToken() {
+                await self.mainSSE?.updateCredentials(baseURL: directURL, token: token)
+                await self.notifSSE?.updateCredentials(baseURL: directURL, token: token)
+                await self.mainSSE?.resume(resetSession: true)
+                await self.notifSSE?.resume(resetSession: true)
+            }
+        }
+    }
+
+    private func scheduleTailcatActivation(link: String, directURL: URL, token: String, epoch: Int) {
+        Task { [weak self] in
+            guard let self else { return }
+            guard let started = await self.tailcat.startAndProbe(link: link, timeoutSeconds: 8, probe: { [http = self.http] u in
+                await http.probeHealth(baseURL: u)
+            }) else {
+                await self.tailcat.markFallbackActive(cooldownSeconds: 20)
+                return
+            }
+            guard self.sessionEpoch == epoch, self.isPaired else {
+                await self.tailcat.stop()
+                return
+            }
+            await self.http.configureDualPath(directBaseURL: directURL, tailcatBaseURL: started.localURL, token: token)
+            await self.mainSSE?.updateCredentials(baseURL: started.localURL, token: token)
+            await self.notifSSE?.updateCredentials(baseURL: started.localURL, token: token)
+            await self.mainSSE?.resume(resetSession: true)
+            await self.notifSSE?.resume(resetSession: true)
+            self.isTailcatActive = true
+            self.routeMode = await self.tailcat.routeLabel(hasConfiguredLink: true, preferTailcat: true)
+        }
     }
 
     private func getOrCreateInstallId() -> String {

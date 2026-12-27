@@ -45,6 +45,7 @@ final class RokBotAppDelegate: NSObject, UIApplicationDelegate {
         didFinishLaunchingWithOptions launchOptions: [UIApplication.LaunchOptionsKey: Any]? = nil
     ) -> Bool {
         Self.shared = self
+        NativeTailcatBootstrap.register()
         UNUserNotificationCenter.current().delegate = LocalNotificationManager.shared
         #if canImport(BackgroundTasks)
         BGTaskScheduler.shared.register(forTaskWithIdentifier: Self.widgetRefreshTaskId, using: nil) { task in
@@ -124,6 +125,10 @@ struct RokBotApp: App {
     @Environment(\.scenePhase) private var scenePhase
 
     init() {
+        // Register the lightweight Swift runtime wrapper before AppSessionViewModel.bootstrap()
+        // runs so cold-launch Tailcat restoration never races with didFinishLaunching.
+        // No Go/CGo functions are invoked here.
+        NativeTailcatBootstrap.register()
         // Do NOT set UIWindow.appearance().backgroundColor globally — it paints
         // higher-windowLevel system windows (UITextEffectsWindow, UIRemoteKeyboardWindow)
         // opaque white after background/foreground snapshot transitions.

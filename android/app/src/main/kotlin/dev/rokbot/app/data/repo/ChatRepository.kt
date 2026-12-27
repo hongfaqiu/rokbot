@@ -905,11 +905,13 @@ class ChatRepository(
         username: String = "",
         password: String = "",
         useTailcat: Boolean = false,
-        addConnection: Boolean = false
+        addConnection: Boolean = false,
+        explicitTailcatLink: String? = null
     ): Result<Boolean> = withContext(Dispatchers.IO) {
         runCatching {
             val cleanHost = rawHost.trim()
-            val tc = useTailcat || TailcatManager.looksLikeTailcatInput(cleanHost)
+            val cleanExplicitTc = explicitTailcatLink?.trim()?.takeIf { it.isNotEmpty() }
+            val tc = useTailcat || TailcatManager.looksLikeTailcatInput(cleanHost) || cleanExplicitTc != null
             if (Storage.isPaired(context)) {
                 ConnectionHistory.recordCurrent(context)
             }
@@ -926,16 +928,27 @@ class ChatRepository(
                 username.trim(),
                 password,
                 tc,
-                pairCid
+                pairCid,
+                cleanExplicitTc
             )
-            if (res.tailcat) {
-                Storage.saveTailcatCredentials(
+            val discoveredTc = res.discoveredTailcatLink.trim()
+            val httpFallback = res.reportedGatewayUrl.trim().takeIf {
+                it.startsWith("http://", ignoreCase = true) || it.startsWith("https://", ignoreCase = true)
+            } ?: res.gatewayUrl.trim().takeIf {
+                it.startsWith("http://", ignoreCase = true) || it.startsWith("https://", ignoreCase = true)
+            }.orEmpty()
+            if (res.tailcat || discoveredTc.isNotEmpty()) {
+                if (tc && !res.tailcat && discoveredTc.isNotEmpty() && httpFallback.isNotEmpty()) {
+                    TailcatManager.get().markFallbackActive(5_000L)
+                }
+                Storage.saveDualPathCredentials(
                     context,
                     res.token,
-                    res.canonicalAddress,
+                    httpFallback,
+                    if (discoveredTc.isNotEmpty()) discoveredTc else res.canonicalAddress,
                     res.deviceId,
                     res.networkIdentity,
-                    res.reportedGatewayUrl
+                    tc
                 )
             } else {
                 Storage.saveCredentials(
@@ -957,13 +970,16 @@ class ChatRepository(
             ConnectionHistory.recordCurrent(context)
             SavedAccountStore.upsertCurrent(
                 context = context,
-                hostUrl = if (res.tailcat) res.canonicalAddress else res.gatewayUrl,
+                hostUrl = httpFallback.ifEmpty { if (res.tailcat) res.canonicalAddress else res.gatewayUrl },
                 username = res.username,
                 displayName = res.userDisplayName,
                 role = res.userRole,
                 deviceId = res.deviceId,
                 clientDeviceId = res.clientDeviceId
             )
+            if (tc && !res.tailcat && discoveredTc.isNotEmpty()) {
+                upgradeTailcatAsync(discoveredTc, res.token)
+            }
             NotificationService.sync(context, true)
             PushManager.getInstance(context).syncDeviceAsync(AppContextHolder.isForeground(), true)
             HostProfile.clear()
@@ -1166,6 +1182,13 @@ class ChatRepository(
                     s
                 }
 
+                if (status != null) {
+                    syncTailcatFromConnectStatus(status)
+                }
+                val resolvedRouteLabel = runCatching {
+                    val desc = TailcatManager.get().getRouteDescriptor(context)
+                    if (desc != "direct") desc else (route ?: _homeState.value.routeLabel)
+                }.getOrElse { route ?: _homeState.value.routeLabel }
                 _homeState.update {
                     it.copy(
                         isLoading = false,
@@ -1175,7 +1198,7 @@ class ChatRepository(
                         agents = cleanedAgents,
                         hostSettings = reconcileHostSettingsNotifications(settings, localNotificationOverride(currentHostId)),
                         streamingReplies = settings.streamingReplies,
-                        routeLabel = route ?: it.routeLabel,
+                        routeLabel = resolvedRouteLabel,
                         mainAgentId = phase1MainId
                     )
                 }
@@ -1404,6 +1427,46 @@ class ChatRepository(
         scheduleOutboxRetrySweep(100L, ignoreBackoff = true)
     }
 
+    internal fun syncTailcatFromConnectStatus(status: dev.rokbot.app.data.model.ConnectStatusResponse) {
+        val tc = status.tailcat ?: return
+        val rawLink = tc.link?.trim().orEmpty()
+        val storedLink = Storage.getTailcatLink(context).trim()
+        val directFallback = Storage.getDirectFallbackUrl(context)
+        if (tc.enabled && rawLink.isNotEmpty()) {
+            val normalized = runCatching { TailcatManager.normalizeLink(context, rawLink) }.getOrNull() ?: return
+            val linkChanged = normalized != storedLink || !Storage.isTailcatEnabled(context)
+            val tm = TailcatManager.get()
+            if (linkChanged) {
+                if (directFallback.isNotBlank()) {
+                    tm.markFallbackActive(5_000L)
+                }
+                Storage.setTailcatLink(context, normalized, true)
+                runCatching { ConnectionHistory.recordCurrent(context) }
+            }
+            val token = Storage.getToken(context).orEmpty()
+            if (Storage.isPreferTailcat(context) && dev.grokbot.local.TailcatBridge.isAvailable()) {
+                if (linkChanged || tm.shouldAttemptBackgroundRecovery(context)) {
+                    upgradeTailcatAsync(normalized, token)
+                }
+            }
+        } else if (!tc.enabled && rawLink.isEmpty() && directFallback.isNotBlank() && Storage.isTailcatEnabled(context)) {
+            TailcatManager.get().clear()
+            Storage.clearTailcatLink(context)
+            api.invalidateGatewayCache()
+            eventStream.triggerReconnect(forceRefresh = true)
+            _homeState.update { it.copy(routeLabel = "direct") }
+        }
+    }
+
+    private fun upgradeTailcatAsync(link: String, token: String) {
+        TailcatManager.get().warmUpAndVerify(context, link, token) {
+            api.invalidateGatewayCache()
+            val routeDesc = runCatching { TailcatManager.get().getRouteDescriptor(context) }.getOrDefault("tailcat-connecting")
+            _homeState.update { it.copy(routeLabel = routeDesc) }
+            eventStream.triggerReconnect(forceRefresh = true)
+        }
+    }
+
     fun onAppForeground() {
         val now = System.currentTimeMillis()
         lastResumeWasLongBackground = isLongBackgroundResume(backgroundedAtMs, now)
@@ -1413,6 +1476,14 @@ class ChatRepository(
         offlineGraceCheckJob?.cancel()
         foregroundRetryRefreshJob?.cancel()
         api.cancelInFlightInteractiveCalls()
+        TailcatManager.get().resetRecoveryBackoff()
+        if (Storage.isPaired(context) && TailcatManager.get().shouldAttemptBackgroundRecovery(context)) {
+            val link = Storage.getTailcatLink(context)
+            val token = Storage.getToken(context).orEmpty()
+            if (!link.isNullOrBlank()) {
+                upgradeTailcatAsync(link, token)
+            }
+        }
         scope.launch(Dispatchers.IO) { api.onAppForeground() }
         eventStream.setForeground(true)
         lastEventStreamWakeAtMs = now

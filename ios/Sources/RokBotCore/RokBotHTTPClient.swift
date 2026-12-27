@@ -75,6 +75,27 @@ public struct ConnectStatus: Sendable, Equatable {
     public var needsModel: Bool
     public var brand: String
     public var lastSeenAt: Double
+    public var tailcat: TailcatClientSummary?
+
+    public init(
+        deviceId: String,
+        deviceName: String,
+        platform: String,
+        connected: Bool,
+        needsModel: Bool,
+        brand: String,
+        lastSeenAt: Double,
+        tailcat: TailcatClientSummary? = nil
+    ) {
+        self.deviceId = deviceId
+        self.deviceName = deviceName
+        self.platform = platform
+        self.connected = connected
+        self.needsModel = needsModel
+        self.brand = brand
+        self.lastSeenAt = lastSeenAt
+        self.tailcat = tailcat
+    }
 }
 
 public struct TranscriptPage: Sendable {
@@ -104,21 +125,43 @@ public actor RokBotHTTPClient {
 
     private let transport: any HTTPTransport
     private var baseURL: URL?
+    private var directBaseURL: URL?
+    private var tailcatBaseURL: URL?
     private var token: String?
     private var adminPassword: String?
     private var attachmentStreamSupportByOrigin: [String: Bool] = [:]
     public private(set) var lastRouteHeader: String?
     private var onUnauthorized: (@Sendable () async -> Void)?
+    private var onTailcatFallback: (@Sendable () async -> Void)?
 
     public init(baseURL: URL? = nil, token: String? = nil, transport: any HTTPTransport = URLSessionTransport()) {
         self.baseURL = baseURL
+        self.directBaseURL = baseURL
         self.token = token
         self.transport = transport
     }
 
     public func configure(baseURL: URL?, token: String?) {
+        self.directBaseURL = baseURL
+        self.tailcatBaseURL = nil
         self.baseURL = baseURL
         self.token = token
+    }
+
+    public func configureDualPath(directBaseURL: URL?, tailcatBaseURL: URL?, token: String?) {
+        self.directBaseURL = directBaseURL
+        self.tailcatBaseURL = tailcatBaseURL
+        self.baseURL = tailcatBaseURL ?? directBaseURL
+        self.token = token
+    }
+
+    public func setTailcatBaseURL(_ url: URL?) {
+        self.tailcatBaseURL = url
+        self.baseURL = url ?? directBaseURL
+    }
+
+    public func setTailcatFailureHandler(_ handler: (@Sendable () async -> Void)?) {
+        self.onTailcatFallback = handler
     }
 
     public func setAdminPassword(_ password: String?) {
@@ -130,7 +173,24 @@ public actor RokBotHTTPClient {
     }
 
     public func currentBaseURL() -> URL? { baseURL }
+    public func currentDirectBaseURL() -> URL? { directBaseURL }
+    public func isUsingTailcat() -> Bool { tailcatBaseURL != nil && baseURL == tailcatBaseURL }
     public func currentToken() -> String? { token }
+
+    public func probeHealth(baseURL: URL, timeout: TimeInterval = 4) async -> Bool {
+        guard let req = try? buildRequest(base: baseURL, method: "GET", path: "/healthz", requiresAuth: false, timeout: timeout) else {
+            return false
+        }
+        if let (_, resp) = try? await transport.data(for: req) {
+            if (200...299).contains(resp.statusCode) { return true }
+            if resp.statusCode == 404,
+               let fallbackReq = try? buildRequest(base: baseURL, method: "GET", path: "/health", requiresAuth: false, timeout: timeout),
+               let (_, fbResp) = try? await transport.data(for: fallbackReq) {
+                return (200...299).contains(fbResp.statusCode)
+            }
+        }
+        return false
+    }
 
     /// Port-independent host cache key so Tailcat dynamic loopback ports never invalidate cached media.
     public func currentHostCacheKey() -> String {
@@ -207,6 +267,15 @@ public actor RokBotHTTPClient {
 
     public func getConnectStatus() async throws -> ConnectStatus {
         let json = try await getJSON("/connect/status", timeout: 8, retryOnceOnTransportReset: true)
+        var tailcatSummary: TailcatClientSummary?
+        if let tc = json["tailcat"], case .object = tc {
+            tailcatSummary = TailcatClientSummary(
+                enabled: tc["enabled"]?.bool ?? false,
+                link: tc["link"]?.text,
+                state: tc["state"]?.text,
+                external: tc["external"]?.bool
+            )
+        }
         return ConnectStatus(
             deviceId: json["deviceId"]?.string ?? "",
             deviceName: json["deviceName"]?.string ?? "",
@@ -214,7 +283,8 @@ public actor RokBotHTTPClient {
             connected: json["connected"]?.bool ?? true,
             needsModel: json["needsModel"]?.bool ?? false,
             brand: json["brand"]?.string ?? "RokBot",
-            lastSeenAt: json["lastSeenAt"]?.double ?? 0
+            lastSeenAt: json["lastSeenAt"]?.double ?? 0,
+            tailcat: tailcatSummary
         )
     }
 
@@ -2935,11 +3005,26 @@ public actor RokBotHTTPClient {
         return req
     }
 
+    private func rewrittenRequest(_ request: URLRequest, from oldBase: URL, to newBase: URL) -> URLRequest? {
+        guard let url = request.url else { return nil }
+        let oldPrefix = oldBase.absoluteString.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+        let full = url.absoluteString
+        guard full.hasPrefix(oldPrefix) else { return nil }
+        let suffix = String(full.dropFirst(oldPrefix.count))
+        let newPrefix = newBase.absoluteString.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+        guard let nextURL = URL(string: newPrefix + suffix) else { return nil }
+        var copy = request
+        copy.url = nextURL
+        return copy
+    }
+
     private func execute(
         _ request: URLRequest,
         suppressUnauthorizedHook: Bool = false,
         retryOnceOnTransportReset: Bool = false
     ) async throws -> (Data, HTTPURLResponse) {
+        let activeTailcat = tailcatBaseURL
+        let fallbackDirect = directBaseURL
         let data: Data
         let http: HTTPURLResponse
         do {
@@ -2947,6 +3032,28 @@ public actor RokBotHTTPClient {
         } catch is CancellationError {
             throw RokBotError.cancelled
         } catch {
+            if let tc = activeTailcat,
+               let direct = fallbackDirect,
+               direct != tc,
+               let fallbackReq = rewrittenRequest(request, from: tc, to: direct) {
+                self.tailcatBaseURL = nil
+                self.baseURL = direct
+                let handler = self.onTailcatFallback
+                Task { await handler?() }
+                let method = (request.httpMethod ?? "GET").uppercased()
+                let isIdempotent = method == "GET" || method == "HEAD"
+                let isConnectRefused = (error as? URLError)?.code == .cannotConnectToHost
+                if isIdempotent || isConnectRefused {
+                    do {
+                        let (fbData, fbHttp) = try await transport.data(for: fallbackReq)
+                        return try handleHTTPResponse(data: fbData, http: fbHttp, suppressUnauthorizedHook: suppressUnauthorizedHook)
+                    } catch is CancellationError {
+                        throw RokBotError.cancelled
+                    } catch let fbErr {
+                        throw RokBotError.network(fbErr.localizedDescription)
+                    }
+                }
+            }
             if retryOnceOnTransportReset {
                 transport.resetConnections()
                 do {

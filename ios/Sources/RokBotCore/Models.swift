@@ -552,25 +552,53 @@ public struct PairUser: Sendable, Codable, Hashable {
     public var role: String?
 }
 
+public struct TailcatClientSummary: Sendable, Codable, Equatable, Hashable {
+    public var enabled: Bool
+    public var link: String?
+    public var state: String?
+    public var external: Bool?
+
+    public init(enabled: Bool = false, link: String? = nil, state: String? = nil, external: Bool? = nil) {
+        self.enabled = enabled
+        self.link = link
+        self.state = state
+        self.external = external
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.enabled = (try c.decodeIfPresent(Bool.self, forKey: .enabled)) ?? false
+        self.link = try c.decodeIfPresent(String.self, forKey: .link)
+        self.state = try c.decodeIfPresent(String.self, forKey: .state)
+        self.external = try c.decodeIfPresent(Bool.self, forKey: .external)
+    }
+}
+
 public struct PairResponse: Sendable, Codable, Hashable {
     public var deviceId: String
     public var token: String
     public var gatewayUrl: String
     public var notificationUrl: String?
     public var user: PairUser?
+    public var tailcatLink: String?
+    public var tailcat: TailcatClientSummary?
 
     public init(
         deviceId: String,
         token: String,
         gatewayUrl: String = "",
         notificationUrl: String? = nil,
-        user: PairUser? = nil
+        user: PairUser? = nil,
+        tailcatLink: String? = nil,
+        tailcat: TailcatClientSummary? = nil
     ) {
         self.deviceId = deviceId
         self.token = token
         self.gatewayUrl = gatewayUrl
         self.notificationUrl = notificationUrl
         self.user = user
+        self.tailcatLink = tailcatLink
+        self.tailcat = tailcat
     }
 
     public init(from decoder: Decoder) throws {
@@ -580,6 +608,8 @@ public struct PairResponse: Sendable, Codable, Hashable {
         self.gatewayUrl = (try container.decodeIfPresent(String.self, forKey: .gatewayUrl)) ?? ""
         self.notificationUrl = try container.decodeIfPresent(String.self, forKey: .notificationUrl)
         self.user = try container.decodeIfPresent(PairUser.self, forKey: .user)
+        self.tailcatLink = try container.decodeIfPresent(String.self, forKey: .tailcatLink)
+        self.tailcat = try container.decodeIfPresent(TailcatClientSummary.self, forKey: .tailcat)
     }
 }
 
@@ -589,12 +619,33 @@ public struct HostProfile: Sendable, Codable, Hashable {
     public var deviceId: String
     public var user: PairUser?
     public var pairedAt: Double
+    public var tailcatLink: String?
+    public var preferTailcat: Bool
 
-    public init(gatewayUrl: String, deviceId: String, user: PairUser?, pairedAt: Double = Date().timeIntervalSince1970 * 1000) {
+    public init(
+        gatewayUrl: String,
+        deviceId: String,
+        user: PairUser?,
+        pairedAt: Double = Date().timeIntervalSince1970 * 1000,
+        tailcatLink: String? = nil,
+        preferTailcat: Bool = true
+    ) {
         self.gatewayUrl = gatewayUrl
         self.deviceId = deviceId
         self.user = user
         self.pairedAt = pairedAt
+        self.tailcatLink = tailcatLink
+        self.preferTailcat = preferTailcat
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.gatewayUrl = try c.decode(String.self, forKey: .gatewayUrl)
+        self.deviceId = try c.decode(String.self, forKey: .deviceId)
+        self.user = try c.decodeIfPresent(PairUser.self, forKey: .user)
+        self.pairedAt = (try c.decodeIfPresent(Double.self, forKey: .pairedAt)) ?? (Date().timeIntervalSince1970 * 1000)
+        self.tailcatLink = try c.decodeIfPresent(String.self, forKey: .tailcatLink)
+        self.preferTailcat = (try c.decodeIfPresent(Bool.self, forKey: .preferTailcat)) ?? true
     }
 
     /// `sha256(gatewayUrl + deviceId + ":" + userKey)[:16]` when user identity is present so
@@ -3855,6 +3906,8 @@ public struct SavedAccount: Sendable, Codable, Identifiable, Equatable {
     public var deviceId: String
     public var avatarDataUrl: String?
     public var updatedAtMs: Double
+    public var tailcatLink: String?
+    public var preferTailcat: Bool
 
     public init(
         id: String? = nil,
@@ -3865,7 +3918,9 @@ public struct SavedAccount: Sendable, Codable, Identifiable, Equatable {
         role: String = "",
         deviceId: String = "",
         avatarDataUrl: String? = nil,
-        updatedAtMs: Double = Date().timeIntervalSince1970 * 1000
+        updatedAtMs: Double = Date().timeIntervalSince1970 * 1000,
+        tailcatLink: String? = nil,
+        preferTailcat: Bool = true
     ) {
         self.id = id ?? Self.makeId(hostUrl: hostUrl, username: username)
         self.hostUrl = hostUrl
@@ -3876,6 +3931,25 @@ public struct SavedAccount: Sendable, Codable, Identifiable, Equatable {
         self.deviceId = deviceId
         self.avatarDataUrl = avatarDataUrl
         self.updatedAtMs = updatedAtMs
+        self.tailcatLink = tailcatLink
+        self.preferTailcat = preferTailcat
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        let hostUrl = try c.decode(String.self, forKey: .hostUrl)
+        let username = try c.decode(String.self, forKey: .username)
+        self.id = (try c.decodeIfPresent(String.self, forKey: .id)) ?? Self.makeId(hostUrl: hostUrl, username: username)
+        self.hostUrl = hostUrl
+        self.username = username
+        self.displayName = (try c.decodeIfPresent(String.self, forKey: .displayName)) ?? ""
+        self.customLabel = (try c.decodeIfPresent(String.self, forKey: .customLabel)) ?? ""
+        self.role = (try c.decodeIfPresent(String.self, forKey: .role)) ?? ""
+        self.deviceId = (try c.decodeIfPresent(String.self, forKey: .deviceId)) ?? ""
+        self.avatarDataUrl = try c.decodeIfPresent(String.self, forKey: .avatarDataUrl)
+        self.updatedAtMs = (try c.decodeIfPresent(Double.self, forKey: .updatedAtMs)) ?? 0
+        self.tailcatLink = try c.decodeIfPresent(String.self, forKey: .tailcatLink)
+        self.preferTailcat = (try c.decodeIfPresent(Bool.self, forKey: .preferTailcat)) ?? true
     }
 
     public static func makeId(hostUrl: String, username: String) -> String {

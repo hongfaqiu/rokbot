@@ -26,6 +26,7 @@
 		47D34D74753D66CD11D4FA35 /* LocalNotificationManager.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5FBC4F6F5DD5D39AC5F06E3A /* LocalNotificationManager.swift */; };
 		1F5D3C6A4588A90D7C9018B5 /* MarkdownRenderer.swift in Sources */ = {isa = PBXBuildFile; fileRef = B248673DD5521D922E0666E1 /* MarkdownRenderer.swift */; };
 		332E1BEB31FB6788ED6DC88A /* MessageReactionOverlay.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0AE9956FC16F63037B6412D1 /* MessageReactionOverlay.swift */; };
+		B8139C4846FAA87A2EAE0F40 /* NativeTailcatBridge.swift in Sources */ = {isa = PBXBuildFile; fileRef = 387B9DA34EDEE80CAC1679AB /* NativeTailcatBridge.swift */; };
 		8C0F3B8E0B94CBEFD9C614A2 /* OnboardingOverlay.swift in Sources */ = {isa = PBXBuildFile; fileRef = 8B39CAF9C61CE71247E1FD4A /* OnboardingOverlay.swift */; };
 		03C340B68544B2FA00405172 /* PairingView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 500D0669DFE22EFCEDDE8DDF /* PairingView.swift */; };
 		E9C7623AFF62297E6C97B433 /* PluginPlatformViews.swift in Sources */ = {isa = PBXBuildFile; fileRef = 32AF0851E3F7E241C11F1F11 /* PluginPlatformViews.swift */; };
@@ -93,6 +94,7 @@
 		5FBC4F6F5DD5D39AC5F06E3A /* LocalNotificationManager.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "LocalNotificationManager.swift"; sourceTree = "<group>"; };
 		B248673DD5521D922E0666E1 /* MarkdownRenderer.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "MarkdownRenderer.swift"; sourceTree = "<group>"; };
 		0AE9956FC16F63037B6412D1 /* MessageReactionOverlay.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "MessageReactionOverlay.swift"; sourceTree = "<group>"; };
+		387B9DA34EDEE80CAC1679AB /* NativeTailcatBridge.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "NativeTailcatBridge.swift"; sourceTree = "<group>"; };
 		8B39CAF9C61CE71247E1FD4A /* OnboardingOverlay.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "OnboardingOverlay.swift"; sourceTree = "<group>"; };
 		500D0669DFE22EFCEDDE8DDF /* PairingView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "PairingView.swift"; sourceTree = "<group>"; };
 		32AF0851E3F7E241C11F1F11 /* PluginPlatformViews.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "PluginPlatformViews.swift"; sourceTree = "<group>"; };
@@ -178,6 +180,7 @@
 				5FBC4F6F5DD5D39AC5F06E3A /* LocalNotificationManager.swift */,
 				B248673DD5521D922E0666E1 /* MarkdownRenderer.swift */,
 				0AE9956FC16F63037B6412D1 /* MessageReactionOverlay.swift */,
+				387B9DA34EDEE80CAC1679AB /* NativeTailcatBridge.swift */,
 				8B39CAF9C61CE71247E1FD4A /* OnboardingOverlay.swift */,
 				500D0669DFE22EFCEDDE8DDF /* PairingView.swift */,
 				32AF0851E3F7E241C11F1F11 /* PluginPlatformViews.swift */,
@@ -360,6 +363,7 @@
 				47D34D74753D66CD11D4FA35 /* LocalNotificationManager.swift in Sources */,
 				1F5D3C6A4588A90D7C9018B5 /* MarkdownRenderer.swift in Sources */,
 				332E1BEB31FB6788ED6DC88A /* MessageReactionOverlay.swift in Sources */,
+				B8139C4846FAA87A2EAE0F40 /* NativeTailcatBridge.swift in Sources */,
 				8C0F3B8E0B94CBEFD9C614A2 /* OnboardingOverlay.swift in Sources */,
 				03C340B68544B2FA00405172 /* PairingView.swift in Sources */,
 				E9C7623AFF62297E6C97B433 /* PluginPlatformViews.swift in Sources */,
@@ -443,6 +447,16 @@
 				GENERATE_INFOPLIST_FILE = NO;
 				INFOPLIST_FILE = App/Info.plist;
 				IPHONEOS_DEPLOYMENT_TARGET = 17.0;
+				"LIBRARY_SEARCH_PATHS[sdk=iphoneos*]" = (
+					"$(inherited)",
+					"$(PROJECT_DIR)/.runtime/tailcat-ios",
+				);
+				"OTHER_LDFLAGS[sdk=iphoneos*]" = (
+					"$(inherited)",
+					"-lRokTailcat",
+					"-lresolv",
+				);
+				"SWIFT_ACTIVE_COMPILATION_CONDITIONS[sdk=iphoneos*]" = "$(inherited) ROKBOT_HAS_TAILCAT_IOS";
 				LD_RUNPATH_SEARCH_PATHS = (
 					"$(inherited)",
 					"@executable_path/Frameworks",
@@ -467,6 +481,16 @@
 				GENERATE_INFOPLIST_FILE = NO;
 				INFOPLIST_FILE = App/Info.plist;
 				IPHONEOS_DEPLOYMENT_TARGET = 17.0;
+				"LIBRARY_SEARCH_PATHS[sdk=iphoneos*]" = (
+					"$(inherited)",
+					"$(PROJECT_DIR)/.runtime/tailcat-ios",
+				);
+				"OTHER_LDFLAGS[sdk=iphoneos*]" = (
+					"$(inherited)",
+					"-lRokTailcat",
+					"-lresolv",
+				);
+				"SWIFT_ACTIVE_COMPILATION_CONDITIONS[sdk=iphoneos*]" = "$(inherited) ROKBOT_HAS_TAILCAT_IOS";
 				LD_RUNPATH_SEARCH_PATHS = (
 					"$(inherited)",
 					"@executable_path/Frameworks",

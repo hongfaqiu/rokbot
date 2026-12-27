@@ -1199,13 +1199,10 @@ export function createHostOsDriver(options: HostOsDriverOptions = {}): HostOsDri
   const env = options.env ?? process.env;
   const runner = options.runner ?? defaultHostExecRunner;
   const commandExists = options.commandExists ?? defaultHostCommandExists;
-  const readFile = options.readFile ?? ((p: string) => fs.readFileSync(p));
+  const readFileAsync = async (p: string): Promise<Buffer> =>
+    options.readFile ? await Promise.resolve(options.readFile(p)) : await fs.promises.readFile(p);
   const rmFile = options.rmFile ?? ((p: string) => {
-    try {
-      if (fs.existsSync(p)) fs.unlinkSync(p);
-    } catch {
-      // ignore
-    }
+    void fs.promises.unlink(p).catch(() => {});
   });
   const isMocked =
     options.platform !== undefined ||
@@ -1640,7 +1637,7 @@ export function createHostOsDriver(options: HostOsDriverOptions = {}): HostOsDri
           ['-x', ...rectArg, '-t', format === 'jpeg' ? 'jpg' : 'png', tmpFile],
           { timeoutMs: 10_000, env },
         );
-        let bytes = readFile(tmpFile);
+        let bytes = await readFileAsync(tmpFile);
         const rawDims = readImageDimensions(bytes);
         const needsResize =
           !rawDims || rawDims.width !== targetW || rawDims.height !== targetH || scale < 1;
@@ -1655,7 +1652,7 @@ export function createHostOsDriver(options: HostOsDriverOptions = {}): HostOsDri
           sipsArgs.push(tmpFile);
           try {
             await runner('sips', sipsArgs, { timeoutMs: 8000, env });
-            bytes = readFile(tmpFile);
+            bytes = await readFileAsync(tmpFile);
           } catch {
             // keep raw capture bytes if sips fails
           }
@@ -1705,7 +1702,7 @@ export function createHostOsDriver(options: HostOsDriverOptions = {}): HostOsDri
           .filter(Boolean)
           .join(' ');
         await runPs(ps, 12_000, caps.powershellBin || 'powershell');
-        const bytes = readFile(tmpFile);
+        const bytes = await readFileAsync(tmpFile);
         const dims = readImageDimensions(bytes);
         return {
           bytes,
@@ -1755,7 +1752,7 @@ export function createHostOsDriver(options: HostOsDriverOptions = {}): HostOsDri
         } else {
           throw new Error('No X11 screenshot tool (import/scrot/gnome-screenshot) installed');
         }
-        const bytes = readFile(tmpFile);
+        const bytes = await readFileAsync(tmpFile);
         const dims = readImageDimensions(bytes);
         return {
           bytes,
@@ -2496,7 +2493,7 @@ export function createHostOsDriver(options: HostOsDriverOptions = {}): HostOsDri
 
     if (platform === 'darwin' && caps.hasSips) {
       try {
-        fs.writeFileSync(tmpIn, bytes);
+        await fs.promises.writeFile(tmpIn, bytes);
         const sipsArgs = [
           '--cropOffset',
           String(cy),
@@ -2515,7 +2512,7 @@ export function createHostOsDriver(options: HostOsDriverOptions = {}): HostOsDri
           tmpOut,
         ];
         await runner('sips', sipsArgs, { timeoutMs: 8000, env });
-        const outBytes = readFile(tmpOut);
+        const outBytes = await readFileAsync(tmpOut);
         const outDims = readImageDimensions(outBytes);
         return {
           bytes: outBytes,
@@ -2534,7 +2531,7 @@ export function createHostOsDriver(options: HostOsDriverOptions = {}): HostOsDri
 
     if (platform === 'win32' && caps.hasPowerShell) {
       try {
-        fs.writeFileSync(tmpIn, bytes);
+        await fs.promises.writeFile(tmpIn, bytes);
         const safeIn = tmpIn.replace(/'/g, "''");
         const safeOut = tmpOut.replace(/'/g, "''");
         const ps = [
@@ -2551,7 +2548,7 @@ export function createHostOsDriver(options: HostOsDriverOptions = {}): HostOsDri
           '$dst.Dispose();',
         ].join(' ');
         await runPs(ps, 8000, caps.powershellBin || 'powershell');
-        const outBytes = readFile(tmpOut);
+        const outBytes = await readFileAsync(tmpOut);
         const outDims = readImageDimensions(outBytes);
         return {
           bytes: outBytes,

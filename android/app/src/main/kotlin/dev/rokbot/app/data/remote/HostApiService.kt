@@ -269,9 +269,10 @@ class HostApiService(
             if (!forceRefresh && cachedResolvedGateway != null && freshNow - cachedResolvedAtMs < 15_000L) {
                 return@withLock cachedResolvedGateway
             }
-            val resolved = runCatching { HostApiClient.resolveServer(context) }.getOrNull()
+            val resolved = runCatching { dev.rokbot.nativeapp.GatewayEndpointRouter.resolveGatewayBaseUrl(context) }.getOrNull()
                 ?.trimEnd('/')
                 ?.takeIf { isHttpGatewayUrl(it) }
+                ?: Storage.getDirectFallbackUrl(context).trimEnd('/').takeIf { isHttpGatewayUrl(it) }
                 ?: Storage.getGatewayUrl(context)?.trimEnd('/')?.takeIf { isHttpGatewayUrl(it) }
             if (resolved != null) {
                 cachedResolvedGateway = resolved
@@ -325,9 +326,16 @@ class HostApiService(
             }
             runCatching { okHttpClient.connectionPool.evictAll() }
             runCatching { RokBotApp.evictImageConnections() }
-            if (gatewayUrlProvider == null && Storage.isTailcatEnabled(context) && (longBackground || forceProbe)) {
+            if (gatewayUrlProvider == null && Storage.isTailcatEnabled(context) && Storage.isPreferTailcat(context) && (longBackground || forceProbe)) {
                 runCatching {
-                    dev.rokbot.nativeapp.TailcatManager.get().ensureReadyForForeground(context, longBackground)
+                    val tm = dev.rokbot.nativeapp.TailcatManager.get()
+                    tm.resetRecoveryBackoff()
+                    if (!tm.isFallbackActive()) {
+                        val res = tm.ensureReadyForForeground(context, longBackground)
+                        if (!res.reachable && Storage.getDirectFallbackUrl(context).isNotBlank()) {
+                            tm.markFallbackActive(20_000L)
+                        }
+                    }
                 }
             }
             val resolved = resolveGatewayUrl(forceRefresh = true)?.trimEnd('/')
@@ -336,19 +344,26 @@ class HostApiService(
         }
     }
 
-    private suspend fun recoverTransportAndRefreshGateway(): String? = recoveryMutex.withLock {
+    private suspend fun recoverTransportAndRefreshGateway(failedBase: String? = null): String? = recoveryMutex.withLock {
         val now = System.currentTimeMillis()
-        if (now - lastRecoveryAtMs in 0L until 1_500L && !cachedResolvedGateway.isNullOrBlank()) {
+        if (failedBase == null && now - lastRecoveryAtMs in 0L until 1_500L && !cachedResolvedGateway.isNullOrBlank()) {
             return@withLock cachedResolvedGateway?.trimEnd('/')
         }
         invalidateGatewayCache()
         runCatching { okHttpClient.connectionPool.evictAll() }
-        if (gatewayUrlProvider == null && Storage.isTailcatEnabled(context)) {
+        val resolved = if (gatewayUrlProvider == null) {
             runCatching {
-                dev.rokbot.nativeapp.TailcatManager.get().ensureReadyForForeground(context, false)
-            }
+                dev.rokbot.nativeapp.GatewayEndpointRouter.recoverAfterTransportFailure(context, failedBase)
+            }.getOrNull()?.trimEnd('/')?.takeIf { isHttpGatewayUrl(it) }
+                ?: resolveGatewayUrl(forceRefresh = true)?.trimEnd('/')
+        } else {
+            resolveGatewayUrl(forceRefresh = true)?.trimEnd('/')
         }
-        val resolved = resolveGatewayUrl(forceRefresh = true)?.trimEnd('/')
+        if (resolved != null) {
+            cachedResolvedGateway = resolved
+            cachedResolvedAtMs = System.currentTimeMillis()
+            _liveGatewayUrl.value = resolved
+        }
         lastRecoveryAtMs = System.currentTimeMillis()
         resolved
     }
@@ -382,7 +397,7 @@ class HostApiService(
                     }
                     throw e
                 }
-                resolvedBase = recoverTransportAndRefreshGateway() ?: throw e
+                resolvedBase = recoverTransportAndRefreshGateway(resolvedBase) ?: throw e
             } finally {
                 activeInteractiveCalls.remove(call)
             }
@@ -4136,9 +4151,13 @@ class HostApiService(
                 } catch (e: IOException) {
                     if (e is HostHttpException) throw e
                     if (call.isCanceled()) throw e
-                    if (attempt == 0 && isSafeToRetryOnTransportFailure(method, path, e)) {
-                        base = recoverTransportAndRefreshGateway() ?: throw e
+                    if (attempt == 0 && (isSafeToRetryOnTransportFailure(method, path, e) || isLoopbackFailureWithDirectFallback(base, e))) {
+                        base = recoverTransportAndRefreshGateway(base) ?: throw e
                         continue
+                    }
+                    if (isLoopbackFailureWithDirectFallback(base, e)) {
+                        runCatching { dev.rokbot.nativeapp.TailcatManager.get().markFallbackActive(20_000L) }
+                        invalidateGatewayCache()
                     }
                     runCatching { dev.rokbot.nativeapp.TailcatManager.get().onRequestFailure(context) }
                     throw e
@@ -4150,6 +4169,14 @@ class HostApiService(
             }
             throw HostHttpException(0, "Request failed")
         }
+
+    private fun isLoopbackFailureWithDirectFallback(base: String, err: IOException): Boolean {
+        if (gatewayUrlProvider != null || err is HostHttpException) return false
+        val direct = Storage.getDirectFallbackUrl(context)
+        if (direct.isBlank()) return false
+        val host = runCatching { URI.create(base).host }.getOrNull().orEmpty()
+        return dev.rokbot.nativeapp.GatewayEndpointRouter.isLoopbackHost(host)
+    }
 
     fun parseErrorMessage(code: Int, rawBody: String): String {
         if (rawBody.isNotBlank()) {

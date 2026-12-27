@@ -83,6 +83,14 @@ data class AccountUserInfo(
 )
 
 @Serializable
+data class TailcatClientSummary(
+    val enabled: Boolean = false,
+    val link: String? = null,
+    val state: String? = null,
+    val external: Boolean = false
+)
+
+@Serializable
 data class ConnectStatusResponse(
     val deviceId: String = "",
     val deviceName: String = "",
@@ -92,7 +100,8 @@ data class ConnectStatusResponse(
     val brand: String = "RokBot",
     val lastSeenAt: Long = 0L,
     val hostName: String? = null,
-    val user: AccountUserInfo? = null
+    val user: AccountUserInfo? = null,
+    val tailcat: TailcatClientSummary? = null
 )
 
 @Serializable
@@ -1655,6 +1664,7 @@ data class SavedAccountRecord(
     val deviceId: String = "",
     val clientDeviceId: String = "",
     val isTailcat: Boolean = false,
+    val tailcatLink: String = "",
     val updatedAtMs: Long = 0L,
     val avatarDataUrl: String? = null
 )
