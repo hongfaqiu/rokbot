@@ -804,6 +804,11 @@ class MainActivity : ComponentActivity() {
                     navController.navigate("settings/sub/${SettingsSubpageRoute.APPEARANCE.route}")
                     return
                 }
+                "widget", "widgets", "widget-style" -> {
+                    navController.navigate("settings?anchor=widget-style")
+                    navController.navigate("settings/sub/${SettingsSubpageRoute.WIDGET_STYLE.route}")
+                    return
+                }
                 "language" -> {
                     navController.navigate("settings?anchor=$anchor")
                     navController.navigate("settings/sub/${SettingsSubpageRoute.LANGUAGE.route}")
@@ -1554,6 +1559,10 @@ private fun RokBotNavHost(
                         onBack = buttonOrSystemBack,
                         onOpenPairing = { navController.navigate("pairing?host=&username=&password=") }
                     )
+                    SettingsSubpageRoute.WIDGET_STYLE.route -> WidgetStyleSubpage(
+                        repository = repository,
+                        onBack = buttonOrSystemBack
+                    )
                 }
             }
         }
@@ -1962,6 +1971,7 @@ private fun UnderlyingRoutePreview(
                 SettingsSubpageRoute.ACCOUNT_PROFILE.route -> AccountProfileSubpage(repository = repository, onBack = {})
                 SettingsSubpageRoute.MODELS.route -> ModelSettingsSubpage(repository = repository, onBack = {})
                 SettingsSubpageRoute.DIAGNOSTICS.route -> DiagnosticsSubpage(repository = repository, onBack = {}, onOpenPairing = {})
+                SettingsSubpageRoute.WIDGET_STYLE.route -> WidgetStyleSubpage(repository = repository, onBack = {})
             }
         }
         routePattern.startsWith("agent-exchange/") -> {

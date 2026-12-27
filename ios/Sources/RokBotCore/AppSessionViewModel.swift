@@ -333,6 +333,8 @@ public enum RokBotDeepLink: Sendable, Equatable {
             return "about"
         case "avatar-style":
             return "avatar-style"
+        case "widget", "widgets", "widget-style":
+            return "widget-style"
         case "computer", "computers", "remote-desktop", "bot-computer", "local-execution", "egress", "cua", "cua-driver", "desktop-control":
             return "computers"
         case "plugins", "coding-agents":
@@ -403,6 +405,7 @@ public final class AppSessionViewModel {
         L10n.effectiveLocaleCode(for: language)
     }
     public var globalAvatarStyle: BotAvatarStyle = .orb
+    public var widgetStyle: WidgetStyleConfig = WidgetDeckSharedStore.loadStyle()
     public var botColorInChat: Bool = false
     public var streamingReplies: Bool = false
     public var hapticsEnabled: Bool = true
@@ -652,6 +655,12 @@ public final class AppSessionViewModel {
             try? await store.saveGlobalAvatarStyle(style)
             _ = try? await http.setHostSettings(["defaultBotAvatarStyle": .string(style.rawValue)])
         }
+    }
+
+    public func setWidgetStyle(_ config: WidgetStyleConfig) {
+        widgetStyle = config
+        WidgetDeckSharedStore.saveStyle(config)
+        onWidgetDeckUpdated?()
     }
 
     public func setHapticsEnabled(_ enabled: Bool) {

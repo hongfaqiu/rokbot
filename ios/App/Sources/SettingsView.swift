@@ -90,7 +90,7 @@ struct SettingsView: View {
     }
 
     enum SettingsPage: String, Hashable {
-        case account, usage, autoReview, plugins, connectors, avatarStyle, computers, timezone, migrate, models, suggestions, proactive, taskProgress, notifications, appearance, language, haptics, context, library, connection, diagnostics, updates, about
+        case account, usage, autoReview, plugins, connectors, avatarStyle, widgetStyle, computers, timezone, migrate, models, suggestions, proactive, taskProgress, notifications, appearance, language, haptics, context, library, connection, diagnostics, updates, about
     }
 
     private var accountDisplayName: String {
@@ -229,6 +229,19 @@ struct SettingsView: View {
                                 }
                                 .id("appearance")
                                 .background(highlightBg("appearance", palette: p))
+
+                                RokBotDivider()
+
+                                navRow(
+                                    title: L10n.t("桌面小卡片", "Home Screen Widgets"),
+                                    icon: "square.grid.2x2",
+                                    trailing: session.widgetStyle.summaryLabel(isChinese: session.effectiveLocaleCode.lowercased().hasPrefix("zh")),
+                                    palette: p
+                                ) {
+                                    path.append(.widgetStyle)
+                                }
+                                .id("widget-style")
+                                .background(highlightBg("widget-style", palette: p))
 
                                 RokBotDivider()
 
@@ -585,6 +598,7 @@ struct SettingsView: View {
         switch raw.lowercased() {
         case "streaming", "suggestions": return "input-suggestions"
         case "avatar-style", "language", "haptics", "theme": return "appearance"
+        case "widget", "widgets", "widget-style": return "widget-style"
         case "autoreview", "auto-review": return "auto-review"
         case "models": return "model"
         case "proactive": return "proactive-interaction"
@@ -623,6 +637,7 @@ struct SettingsView: View {
         case .plugins: PluginMarketplaceView(session: session, embeddedInNavigation: true, onOpenComputers: { path.append(.computers) })
         case .connectors: ConnectorsView(session: session, embeddedInNavigation: true, onOpenComputers: { path.append(.computers) })
         case .avatarStyle: AvatarStyleView(session: session)
+        case .widgetStyle: WidgetStyleSettingsView(session: session)
         case .computers: ComputersSettingsView(vm: vm, session: session)
         case .timezone: TimezoneSettingsView(session: session, autoTimeZone: $autoTimeZone) { await loadAllMain() }
         case .library: GlobalLibrarySettingsView(session: session)

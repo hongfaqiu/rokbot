@@ -265,4 +265,50 @@ struct WidgetDeckTests {
         #expect(ap.liveStepIndex == 5)
         #expect(ap.liveStepToolName == "box_exec")
     }
+
+    @Test("WidgetStyleConfig persists in shared store and resolves all palettes")
+    func widgetStyleConfigAndPalette() {
+        let suite = "dev.rokbot.tests.widgetstyle.\(UUID().uuidString)"
+        defer { UserDefaults(suiteName: suite)?.removePersistentDomain(forName: suite) }
+
+        #expect(WidgetDeckSharedStore.loadStyle(suiteName: suite) == .default)
+
+        let custom = WidgetStyleConfig(
+            surfaceStyle: .tinted,
+            colorMode: .dark,
+            density: .compact,
+            showVoiceButton: false,
+            showPreview: false,
+            autoRotate: false
+        )
+        WidgetDeckSharedStore.saveStyle(custom, suiteName: suite)
+        #expect(WidgetDeckSharedStore.loadStyle(suiteName: suite) == custom)
+
+        let minLight = WidgetStylePalette.resolve(style: .default, heroColorKey: "blue", isSystemDark: false)
+        #expect(minLight.isDark == false)
+        #expect(minLight.cardBgHex == "#FFFFFF")
+
+        let forcedDark = WidgetStylePalette.resolve(
+            style: WidgetStyleConfig(surfaceStyle: .monochrome, colorMode: .dark),
+            heroColorKey: "blue",
+            isSystemDark: false
+        )
+        #expect(forcedDark.isDark == true)
+        #expect(forcedDark.cardBgHex == "#0B0B0D")
+
+        let forcedLight = WidgetStylePalette.resolve(
+            style: WidgetStyleConfig(surfaceStyle: .monochrome, colorMode: .light),
+            heroColorKey: "blue",
+            isSystemDark: true
+        )
+        #expect(forcedLight.isDark == false)
+        #expect(forcedLight.cardBgHex == "#F7F6F2")
+
+        let tinted = WidgetStylePalette.resolve(
+            style: WidgetStyleConfig(surfaceStyle: .tinted),
+            heroColorKey: "purple",
+            isSystemDark: false
+        )
+        #expect(tinted.cardBgHex != "#FFFFFF")
+    }
 }

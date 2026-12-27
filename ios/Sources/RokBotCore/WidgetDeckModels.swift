@@ -523,6 +523,7 @@ public enum WidgetDeckSharedStore {
     public static let appGroupId = "group.dev.rokbot.app"
     public static let widgetKind = "RokBotSmartWidget"
     private static let snapshotKey = "rokbot.widget.deck.snapshot.v1"
+    private static let styleConfigKey = "rokbot.widget.style.config.v1"
 
     private static func resolveDefaults(suiteName: String? = appGroupId) -> UserDefaults {
         if let suiteName, let shared = UserDefaults(suiteName: suiteName) {
@@ -542,6 +543,22 @@ public enum WidgetDeckSharedStore {
         let defaults = resolveDefaults(suiteName: suiteName)
         guard let data = defaults.data(forKey: snapshotKey) else { return nil }
         return try? JSONDecoder().decode(WidgetDeckSnapshot.self, from: data)
+    }
+
+    public static func saveStyle(_ config: WidgetStyleConfig, suiteName: String? = appGroupId) {
+        let encoder = JSONEncoder()
+        guard let data = try? encoder.encode(config) else { return }
+        let defaults = resolveDefaults(suiteName: suiteName)
+        defaults.set(data, forKey: styleConfigKey)
+    }
+
+    public static func loadStyle(suiteName: String? = appGroupId) -> WidgetStyleConfig {
+        let defaults = resolveDefaults(suiteName: suiteName)
+        guard let data = defaults.data(forKey: styleConfigKey),
+              let decoded = try? JSONDecoder().decode(WidgetStyleConfig.self, from: data) else {
+            return .default
+        }
+        return decoded
     }
 
     public static func clear(suiteName: String? = appGroupId) {

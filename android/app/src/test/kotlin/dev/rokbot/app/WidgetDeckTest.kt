@@ -13,6 +13,8 @@ import dev.rokbot.app.widget.WidgetDeckItem
 import dev.rokbot.app.widget.WidgetDeckLocalBuilder
 import dev.rokbot.app.widget.WidgetDeckSnapshot
 import dev.rokbot.app.widget.WidgetDeckStore
+import dev.rokbot.app.widget.WidgetStyleConfig
+import dev.rokbot.app.widget.WidgetStylePalette
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
@@ -277,5 +279,70 @@ class WidgetDeckTest {
             progress = dev.rokbot.app.widget.WidgetDeckProgress(goalRound = 3, goalMaxRounds = 12)
         )
         assertEquals("3/12", goalItem.compactStatusLabel(isZh = true))
+    }
+
+    @Test
+    fun styleConfigStoreRoundTripAndAutoRotateLock() {
+        WidgetDeckStore.clear(context)
+        val custom = WidgetStyleConfig(
+            surfaceStyle = WidgetStyleConfig.SURFACE_TINTED,
+            colorMode = WidgetStyleConfig.COLOR_DARK,
+            density = WidgetStyleConfig.DENSITY_COMPACT,
+            showVoiceButton = false,
+            showPreview = false,
+            autoRotate = false
+        )
+        WidgetDeckStore.saveStyle(context, custom)
+        assertEquals(custom, WidgetDeckStore.loadStyle(context))
+
+        val items = listOf(
+            WidgetDeckItem(agentId = "b1", name = "One", tier = "scene"),
+            WidgetDeckItem(agentId = "b2", name = "Two", tier = "scene"),
+            WidgetDeckItem(agentId = "b3", name = "Three", tier = "frequent")
+        )
+        val base = WidgetDeckSnapshot(isPaired = true, context = "default", suggestedRefreshSec = 180, items = items)
+        WidgetDeckStore.applyAndSaveFreshDeck(context, base, nowMs = 1_000_000L, allowAdvanceRotation = false)
+        val locked = WidgetDeckStore.applyAndSaveFreshDeck(context, base, nowMs = 1_300_000L, allowAdvanceRotation = true)
+        assertEquals("b1", locked.resolvedHero?.agentId)
+
+        WidgetDeckStore.saveStyle(context, WidgetStyleConfig.DEFAULT)
+        WidgetDeckStore.clear(context)
+    }
+
+    @Test
+    fun stylePaletteResolvesAllSurfacesAndColorModes() {
+        val minimalLight = WidgetStylePalette.resolve(WidgetStyleConfig.DEFAULT, "blue", isSystemDark = false)
+        assertFalse(minimalLight.isDark)
+        assertEquals(0xFFFFFFFF.toInt(), minimalLight.cardBgArgb)
+
+        val minimalForcedDark = WidgetStylePalette.resolve(
+            WidgetStyleConfig(colorMode = WidgetStyleConfig.COLOR_DARK),
+            "blue",
+            isSystemDark = false
+        )
+        assertTrue(minimalForcedDark.isDark)
+        assertEquals(0xFF1E1E22.toInt(), minimalForcedDark.cardBgArgb)
+
+        val tintedLight = WidgetStylePalette.resolve(
+            WidgetStyleConfig(surfaceStyle = WidgetStyleConfig.SURFACE_TINTED),
+            "violet",
+            isSystemDark = false
+        )
+        assertTrue(tintedLight.cardBgArgb != 0xFFFFFFFF.toInt())
+
+        val inkDark = WidgetStylePalette.resolve(
+            WidgetStyleConfig(surfaceStyle = WidgetStyleConfig.SURFACE_MONOCHROME, colorMode = WidgetStyleConfig.COLOR_DARK),
+            "blue",
+            isSystemDark = false
+        )
+        assertEquals(0xFF0B0B0D.toInt(), inkDark.cardBgArgb)
+
+        val inkLight = WidgetStylePalette.resolve(
+            WidgetStyleConfig(surfaceStyle = WidgetStyleConfig.SURFACE_MONOCHROME, colorMode = WidgetStyleConfig.COLOR_LIGHT),
+            "blue",
+            isSystemDark = true
+        )
+        assertFalse(inkLight.isDark)
+        assertEquals(0xFFF7F6F2.toInt(), inkLight.cardBgArgb)
     }
 }

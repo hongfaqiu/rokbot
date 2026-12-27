@@ -6,6 +6,7 @@ public enum SettingsSearchDestination: String, Sendable, Hashable, Codable {
     case appearance
     case language
     case avatarStyle
+    case widgetStyle
     case haptics
     case suggestions
     case proactive
@@ -182,6 +183,19 @@ public enum SettingsSearchCatalog {
             sfSymbol: "face.smiling",
             anchor: "appearance",
             destination: .avatarStyle
+        ),
+        SettingsSearchItem(
+            id: "appearance.widgetStyle",
+            titleZh: "桌面小卡片样式",
+            titleEn: "Home Screen Widgets",
+            subtitleZh: "自定义小卡片配色、密度、实时预览并添加到主屏",
+            subtitleEn: "Customize widget style, preview layouts, and add to Home Screen",
+            sectionZh: secPrefZh,
+            sectionEn: secPrefEn,
+            keywords: ["widget", "widgets", "home screen", "xiaokapian", "xkp", "zhuomian", "kapian", "小卡片", "小组件", "桌面", "主屏", "样式", "预览"],
+            sfSymbol: "square.grid.2x2",
+            anchor: "widget-style",
+            destination: .widgetStyle
         ),
         SettingsSearchItem(
             id: "appearance.haptics",
