@@ -312,11 +312,13 @@ function validSampleRate(value: unknown): number | null {
 export function parseSampleRateHeader(
   headers: Headers | Record<string, string | string[] | undefined> | null | undefined,
 ): number | null {
-  const contentType = headerValue(headers, 'content-type');
-  const match = /;\s*rate\s*=\s*"?(\d+)"?/i.exec(contentType);
-  if (match) {
-    const rate = validSampleRate(match[1]);
-    if (rate) return rate;
+  for (const mediaHeader of ['content-type', 'x-audio-media-type']) {
+    const rawMedia = headerValue(headers, mediaHeader);
+    const match = /;\s*rate\s*=\s*"?(\d+)"?/i.exec(rawMedia);
+    if (match) {
+      const rate = validSampleRate(match[1]);
+      if (rate) return rate;
+    }
   }
   for (const name of ['x-audio-sample-rate', 'x-sample-rate', 'sample-rate']) {
     const raw = headerValue(headers, name).trim();

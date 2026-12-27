@@ -495,6 +495,63 @@ export class BackgroundWorkWatchdog {
  * `tool-call` rows, and optionally resumes interrupted turns/tasks persisted in
  * `PendingWorkLedger` after a crash or restart.
  */
+function recoverStaleVoiceSyntheses(db: HostDatabase, bus: EventBus): void {
+  const rows = db.db
+    .prepare(
+      `SELECT agent_id, payload_json
+       FROM transcript_entries
+       WHERE kind = 'send-message' AND payload_json LIKE '%"synthesizing"%'`,
+    )
+    .all() as Array<{ agent_id: string; payload_json: string }>;
+
+  for (const row of rows) {
+    let parsed: Record<string, unknown>;
+    try {
+      parsed = JSON.parse(row.payload_json) as Record<string, unknown>;
+    } catch {
+      continue;
+    }
+    const msg =
+      parsed.message && typeof parsed.message === 'object' && !Array.isArray(parsed.message)
+        ? (parsed.message as Record<string, unknown>)
+        : null;
+    if (!parsed.voice_memo && !msg?.voice_memo) continue;
+    const rawAtts = Array.isArray(msg?.attachments) ? (msg.attachments as Record<string, unknown>[]) : null;
+    if (!rawAtts || rawAtts.length === 0) continue;
+
+    let changed = false;
+    const nextAtts = rawAtts.map((att) => {
+      if (!att || typeof att !== 'object') return att;
+      const hasPath = typeof att.path === 'string' && att.path.trim().length > 0;
+      if (att.audioStatus === 'synthesizing' && !hasPath) {
+        changed = true;
+        return {
+          ...att,
+          audioStatus: 'failed',
+          audioError: 'Voice synthesis was interrupted by host restart.',
+        };
+      }
+      return att;
+    });
+    if (!changed || !msg) continue;
+
+    const nextEntry = {
+      ...parsed,
+      message: {
+        ...msg,
+        attachments: nextAtts,
+      },
+    } as unknown as TolerantTranscriptEntry;
+    const updated = db.updateTranscriptEntry(row.agent_id, nextEntry);
+    const agent = db.getAgentRecord(row.agent_id);
+    bus.publish(
+      'transcript',
+      { type: 'updated', agentId: row.agent_id, activeAgentId: row.agent_id, entry: updated },
+      { ownerUserId: agent?.ownerUserId, agentId: row.agent_id },
+    );
+  }
+}
+
 export function recoverInterruptedRuns(
   db: HostDatabase,
   bus: EventBus,
@@ -512,6 +569,7 @@ export function recoverInterruptedRuns(
     staleMs?: number;
   } = {},
 ): number {
+  recoverStaleVoiceSyntheses(db, bus);
   const agents = db.listAllAgentRecords();
   const recoveredAgentIds = new Set<string>();
   const now = Date.now();

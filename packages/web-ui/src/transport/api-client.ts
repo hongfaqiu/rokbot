@@ -3944,6 +3944,19 @@ export class RokBotApi {
     return r.data;
   }
 
+  async retryVoiceMemo(
+    agentId: string,
+    entryId: string,
+  ): Promise<{ ok: boolean; status?: 'ready' | 'synthesizing'; entry?: unknown }> {
+    const r = await this.transport.request<{ ok: boolean; status?: 'ready' | 'synthesizing'; entry?: unknown }>({
+      method: 'POST',
+      path: '/local/voice/memo/retry',
+      body: { agentId, entryId },
+      timeoutMs: 30_000,
+    });
+    return r.data;
+  }
+
   async submitVoiceFeedback(body: {
     agentId: string;
     callId: string;

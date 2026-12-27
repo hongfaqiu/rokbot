@@ -253,7 +253,11 @@ data class AttachmentRef(
     val transcript: String? = null,
     val durationMs: Long? = null,
     @SerialName("duration_ms") val durationMsSnake: Long? = null,
-    val peaks: List<Float>? = null
+    val peaks: List<Float>? = null,
+    val audioStatus: String? = null,
+    @SerialName("audio_status") val audioStatusSnake: String? = null,
+    val audioError: String? = null,
+    @SerialName("audio_error") val audioErrorSnake: String? = null
 ) {
     val resolvedPath: String?
         get() = path ?: filePath ?: filePathSnake ?: url ?: imageUrl ?: imageUrlSnake ?: dataUrl
@@ -278,6 +282,10 @@ data class AttachmentRef(
 
     val resolvedSizeBytes: Long? get() = sizeBytes ?: sizeBytesSnake
     val resolvedDurationMs: Long? get() = durationMs ?: durationMsSnake
+    val resolvedAudioStatus: String?
+        get() = (audioStatus ?: audioStatusSnake)?.trim()?.lowercase()?.takeIf { it.isNotEmpty() }
+    val resolvedAudioError: String?
+        get() = (audioError ?: audioErrorSnake)?.trim()?.takeIf { it.isNotEmpty() }
 }
 
 @Serializable
@@ -434,7 +442,11 @@ data class TranscriptEntry(
                 sizeBytes = obj["sizeBytes"]?.longVal ?: obj["size_bytes"]?.longVal,
                 transcript = obj["transcript"]?.str,
                 durationMs = obj["durationMs"]?.longVal ?: obj["duration_ms"]?.longVal,
-                peaks = (obj["peaks"] as? JsonArray)?.mapNotNull { it.floatVal }
+                peaks = (obj["peaks"] as? JsonArray)?.mapNotNull { it.floatVal },
+                audioStatus = obj["audioStatus"]?.str,
+                audioStatusSnake = obj["audio_status"]?.str,
+                audioError = obj["audioError"]?.str,
+                audioErrorSnake = obj["audio_error"]?.str
             )
         }
 

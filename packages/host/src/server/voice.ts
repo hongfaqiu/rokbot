@@ -245,13 +245,216 @@ export function isValidMp3Buffer(buf: Buffer): boolean {
   return false;
 }
 
+const MP3_BITRATES_V1_L1 = [0, 32, 64, 96, 128, 160, 192, 224, 256, 288, 320, 352, 384, 416, 448, 0];
+const MP3_BITRATES_V1_L2 = [0, 32, 48, 56, 64, 80, 96, 112, 128, 160, 192, 224, 256, 320, 384, 0];
+const MP3_BITRATES_V1_L3 = [0, 32, 40, 48, 56, 64, 80, 96, 112, 128, 160, 192, 224, 256, 320, 0];
+const MP3_BITRATES_V2_L1 = [0, 32, 48, 56, 64, 80, 96, 112, 128, 144, 160, 176, 192, 224, 256, 0];
+const MP3_BITRATES_V2_L23 = [0, 8, 16, 24, 32, 40, 48, 56, 64, 80, 96, 112, 128, 144, 160, 0];
+
+const MP3_SAMPLE_RATES: Record<number, readonly [number, number, number]> = {
+  3: [44100, 48000, 32000], // MPEG 1
+  2: [22050, 24000, 16000], // MPEG 2
+  0: [11025, 12000, 8000], // MPEG 2.5
+};
+
+interface ParsedMpegFrameHeader {
+  version: number;
+  layer: number;
+  bitrateBps: number;
+  sampleRate: number;
+  samplesPerFrame: number;
+  frameLength: number;
+  isMono: boolean;
+}
+
+function parseMpegFrameHeader(buf: Buffer, offset: number): ParsedMpegFrameHeader | null {
+  if (offset + 4 > buf.length) return null;
+  const b0 = buf[offset]!;
+  const b1 = buf[offset + 1]!;
+  const b2 = buf[offset + 2]!;
+  const b3 = buf[offset + 3]!;
+  if (b0 !== 0xff || (b1 & 0xe0) !== 0xe0) return null;
+
+  const version = (b1 >> 3) & 0x03; // 3=MPEG1, 2=MPEG2, 0=MPEG2.5, 1=reserved
+  const layer = (b1 >> 1) & 0x03; // 3=L1, 2=L2, 1=L3, 0=reserved
+  const bitrateIdx = (b2 >> 4) & 0x0f;
+  const sampleRateIdx = (b2 >> 2) & 0x03;
+  const padding = (b2 >> 1) & 0x01;
+  const isMono = ((b3 >> 6) & 0x03) === 3;
+
+  if (version === 1 || layer === 0 || bitrateIdx === 0 || bitrateIdx === 15 || sampleRateIdx === 3) {
+    return null;
+  }
+  const srTable = MP3_SAMPLE_RATES[version];
+  if (!srTable) return null;
+  const sampleRate = srTable[sampleRateIdx]!;
+
+  const bitrateTable =
+    version === 3
+      ? layer === 3
+        ? MP3_BITRATES_V1_L1
+        : layer === 2
+          ? MP3_BITRATES_V1_L2
+          : MP3_BITRATES_V1_L3
+      : layer === 3
+        ? MP3_BITRATES_V2_L1
+        : MP3_BITRATES_V2_L23;
+  const bitrateKbps = bitrateTable[bitrateIdx]!;
+  if (bitrateKbps <= 0) return null;
+  const bitrateBps = bitrateKbps * 1000;
+
+  const samplesPerFrame = layer === 3 ? 384 : layer === 2 || version === 3 ? 1152 : 576;
+  const frameLength =
+    layer === 3
+      ? (Math.floor((12 * bitrateBps) / sampleRate) + padding) * 4
+      : Math.floor(((samplesPerFrame / 8) * bitrateBps) / sampleRate) + padding;
+  if (frameLength < 4) return null;
+
+  return { version, layer, bitrateBps, sampleRate, samplesPerFrame, frameLength, isMono };
+}
+
+export function parseMp3DurationMs(buf: Buffer): number | null {
+  if (buf.length < 4) return null;
+  let audioStart = 0;
+  // Skip leading ID3v2 tag(s)
+  while (
+    audioStart + 10 <= buf.length &&
+    buf[audioStart] === 0x49 &&
+    buf[audioStart + 1] === 0x44 &&
+    buf[audioStart + 2] === 0x33
+  ) {
+    const flags = buf[audioStart + 5]!;
+    const tagSize =
+      ((buf[audioStart + 6]! & 0x7f) << 21) |
+      ((buf[audioStart + 7]! & 0x7f) << 14) |
+      ((buf[audioStart + 8]! & 0x7f) << 7) |
+      (buf[audioStart + 9]! & 0x7f);
+    audioStart += 10 + tagSize + (flags & 0x10 ? 10 : 0);
+  }
+  if (audioStart >= buf.length) return null;
+
+  let audioEnd = buf.length;
+  // Exclude trailing ID3v1 tag if present
+  if (
+    audioEnd - audioStart >= 128 &&
+    buf[audioEnd - 128] === 0x54 &&
+    buf[audioEnd - 127] === 0x41 &&
+    buf[audioEnd - 126] === 0x47
+  ) {
+    audioEnd -= 128;
+  }
+  if (audioEnd - audioStart < 4) return null;
+
+  const scanLimit = Math.min(audioEnd - 4, audioStart + 4096);
+  let firstOffset = -1;
+  let firstHeader: ParsedMpegFrameHeader | null = null;
+  for (let i = audioStart; i <= scanLimit; i++) {
+    const hdr = parseMpegFrameHeader(buf, i);
+    if (!hdr) continue;
+    // Check Xing / Info / VBRI headers on Layer III first frame
+    if (hdr.layer === 1) {
+      const sideInfoSize = hdr.version === 3 ? (hdr.isMono ? 17 : 32) : hdr.isMono ? 9 : 17;
+      const xingOffset = i + 4 + sideInfoSize;
+      if (xingOffset + 12 <= audioEnd) {
+        const tag = buf.toString('ascii', xingOffset, xingOffset + 4);
+        if (tag === 'Xing' || tag === 'Info') {
+          const flags = buf.readUInt32BE(xingOffset + 4);
+          if ((flags & 0x01) !== 0) {
+            const totalFrames = buf.readUInt32BE(xingOffset + 8);
+            if (totalFrames > 0) {
+              return Math.max(250, Math.round(((totalFrames * hdr.samplesPerFrame) / hdr.sampleRate) * 1000));
+            }
+          }
+        }
+      }
+      const vbriOffset = i + 4 + 32;
+      if (vbriOffset + 18 <= audioEnd && buf.toString('ascii', vbriOffset, vbriOffset + 4) === 'VBRI') {
+        const totalFrames = buf.readUInt32BE(vbriOffset + 14);
+        if (totalFrames > 0) {
+          return Math.max(250, Math.round(((totalFrames * hdr.samplesPerFrame) / hdr.sampleRate) * 1000));
+        }
+      }
+    }
+
+    // Confirm sync with a valid second frame (or exact single-frame payload)
+    const nextPos = i + hdr.frameLength;
+    if (nextPos === audioEnd || (nextPos + 4 <= audioEnd && parseMpegFrameHeader(buf, nextPos) !== null)) {
+      firstOffset = i;
+      firstHeader = hdr;
+      break;
+    }
+  }
+
+  if (firstOffset < 0 || !firstHeader) return null;
+
+  let pos = firstOffset;
+  let totalSec = 0;
+  let frames = 0;
+  let consistentBitrate = firstHeader.bitrateBps;
+  let isCbr = true;
+
+  while (pos + 4 <= audioEnd && frames < 50_000) {
+    const hdr = parseMpegFrameHeader(buf, pos);
+    if (!hdr) break;
+    if (pos + hdr.frameLength > audioEnd) break;
+    totalSec += hdr.samplesPerFrame / hdr.sampleRate;
+    if (hdr.bitrateBps !== consistentBitrate) isCbr = false;
+    pos += hdr.frameLength;
+    frames += 1;
+  }
+
+  const totalAudioBytes = audioEnd - firstOffset;
+  if (frames === 0 || totalAudioBytes <= 0) return null;
+  const bytesWalked = pos - firstOffset;
+  if (bytesWalked >= totalAudioBytes * 0.85) {
+    return Math.max(250, Math.round(totalSec * 1000));
+  }
+  if (frames >= 2 && isCbr && consistentBitrate > 0) {
+    return Math.max(250, Math.round(((totalAudioBytes * 8) / consistentBitrate) * 1000));
+  }
+  return null;
+}
+
 export function estimateMp3DurationMs(buf: Buffer, text: string, speed = 1.0): number {
   if (buf.length > 0) {
-    // rokbot-tts emits ~48kbps mono MP3 (~6000 bytes/sec)
+    const parsed = parseMp3DurationMs(buf);
+    if (parsed !== null) return parsed;
+    // Fallback when buffer is non-MPEG or lacks valid sync headers (~48kbps mono MP3).
     return Math.max(250, Math.round((buf.length / 6000) * 1000));
   }
   const cleanLen = Math.max(1, text.trim().length);
   return Math.max(250, Math.round((cleanLen * 90) / Math.max(0.5, speed)));
+}
+
+const SPOKEN_CJK_RE = /[\u3400-\u4dbf\u4e00-\u9fff\u3040-\u30ff\uac00-\ud7af]/;
+
+export function estimateSpokenVoiceDurationMs(text: string, speed = 1.0): number {
+  const clean = text.trim();
+  if (!clean) return 1000;
+  let cjkCount = 0;
+  let nonCjkChars = 0;
+  for (const ch of clean) {
+    if (/\s/.test(ch)) continue;
+    if (SPOKEN_CJK_RE.test(ch)) {
+      cjkCount += 1;
+    } else {
+      nonCjkChars += 1;
+    }
+  }
+  const wordCount =
+    nonCjkChars > 0
+      ? clean.split(/\s+/).filter((part) => {
+          for (const ch of part) {
+            if ((ch.codePointAt(0) ?? 0) < 0x2e80 && /[A-Za-z0-9]/.test(ch)) return true;
+          }
+          return false;
+        }).length
+      : 0;
+  const cjkMs = cjkCount * 240;
+  const wordMs = Math.max(wordCount * 380, nonCjkChars * 75);
+  const clampedSpeed = Number.isFinite(speed) ? Math.max(0.5, Math.min(2.0, speed)) : 1.0;
+  const rawMs = (cjkMs + wordMs) / clampedSpeed;
+  return Math.min(600_000, Math.max(1000, Math.round(rawMs)));
 }
 
 const CJK_DIGIT_MAP: Record<string, number> = {

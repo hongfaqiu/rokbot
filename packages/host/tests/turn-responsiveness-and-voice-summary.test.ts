@@ -157,10 +157,17 @@ describe('turn responsiveness, SendVoiceNote summary delivery, convergence guard
       }) as typeof fetch,
     });
 
-    // Direct tool call returns latencyMs > 0
+    // Direct tool call returns immediately with status='synthesizing' and records synthesisLatencyMs once complete
     const directRes = await server.kernel.tools.execute('main', userId, 'SendVoiceNote', { text: '测量延迟' });
     expect(directRes.isError).toBeFalsy();
-    expect((directRes.output as { latencyMs: number }).latencyMs).toBeGreaterThanOrEqual(10);
+    const directOut = directRes.output as { entryId: string; status: string };
+    expect(directOut.status).toBe('synthesizing');
+    await server.kernel.tools.waitForVoiceSynthesis('main', directOut.entryId);
+    const patchedDirect = server.db.getTranscriptEntry('main', directOut.entryId) as {
+      message?: { attachments?: Array<{ audioStatus?: string; synthesisLatencyMs?: number }> };
+    };
+    expect(patchedDirect.message?.attachments?.[0]?.audioStatus).toBe('ready');
+    expect(patchedDirect.message?.attachments?.[0]?.synthesisLatencyMs).toBeGreaterThanOrEqual(10);
 
     // Turn 1: SendVoiceNote followed by distinct text summary MUST deliver the summary
     step = 0;

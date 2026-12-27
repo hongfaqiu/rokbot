@@ -5808,6 +5808,7 @@ private struct TranscriptRowView: View, Equatable {
                     AttachmentBubbleList(
                         attachments: entry.attachments,
                         agentId: vm.agentId,
+                        entryId: entry.id,
                         isUser: true,
                         isVoiceMemoMessage: entry.voiceMemo,
                         http: http,
@@ -6041,6 +6042,7 @@ private struct TranscriptRowView: View, Equatable {
                         VoiceMemoPellet(
                             att: audioAtt,
                             agentId: vm.agentId,
+                            entryId: entry.id,
                             isUser: true,
                             http: http,
                             palette: p,
@@ -6153,6 +6155,7 @@ private struct TranscriptRowView: View, Equatable {
                         VoiceMemoPellet(
                             att: audioAtt,
                             agentId: vm.agentId,
+                            entryId: entry.id,
                             isUser: false,
                             http: http,
                             palette: p,
@@ -6208,6 +6211,7 @@ private struct TranscriptRowView: View, Equatable {
                         VoiceMemoPellet(
                             att: audioAtt,
                             agentId: vm.agentId,
+                            entryId: entry.id,
                             isUser: false,
                             http: http,
                             palette: p,
@@ -10236,6 +10240,7 @@ private func loadLightboxAttachmentImage(
 private struct AttachmentBubbleList: View {
     let attachments: [AttachmentRef]
     let agentId: String
+    var entryId: String? = nil
     let isUser: Bool
     var isVoiceMemoMessage: Bool = false
     let http: RokBotHTTPClient
@@ -10260,6 +10265,7 @@ private struct AttachmentBubbleList: View {
                     VoiceMemoPellet(
                         att: att,
                         agentId: agentId,
+                        entryId: entryId,
                         isUser: isUser,
                         http: http,
                         palette: p,

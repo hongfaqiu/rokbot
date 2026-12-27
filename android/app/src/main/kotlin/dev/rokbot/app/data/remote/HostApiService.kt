@@ -2696,6 +2696,17 @@ class HostApiService(
         }, timeoutSeconds = 60L)
     }
 
+    suspend fun retryVoiceMemo(agentId: String, entryId: String): Boolean {
+        val raw = requestRaw("POST", "/local/voice/memo/retry", buildJsonObject {
+            put("agentId", agentId)
+            put("entryId", entryId)
+        }.toString(), 30L)
+        return runCatching {
+            val obj = json.parseToJsonElement(raw) as? JsonObject
+            obj?.get("ok")?.jsonPrimitive?.booleanOrNull ?: true
+        }.getOrDefault(true)
+    }
+
     suspend fun getVoiceCall(
         agentId: String,
         callId: String? = null

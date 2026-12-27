@@ -7158,7 +7158,7 @@ export const ADMIN_UI_PAGES_CAPABILITIES_JS = `
         renderLinkedStrip(prov, conn) +
         renderAdvToggle(advKey, isCustomOpen) +
         '<div id="mediaAdv_stt" class="' + (isCustomOpen ? '' : 'hidden') + '" style="margin-top:8px">' +
-        '<div class="field-group"><label class="field-label">' + esc(t('STT 端点覆盖', 'STT Endpoint Override')) + '</label><input class="input mono" id="mcSttUrl" value="' + esc(conn.baseUrl || conn.endpoint || '') + '" placeholder="https://api.openai.com/v1/audio/transcriptions" /></div>' +
+        '<div class="field-group"><label class="field-label">' + esc(t('STT 端点覆盖', 'STT Endpoint Override')) + '</label><input class="input mono" id="mcSttUrl" value="' + esc(conn.endpoint || conn.baseUrl || '') + '" placeholder="https://api.openai.com/v1/audio/transcriptions" /></div>' +
         '</div>' +
         '</div>' +
         '<div class="media-test-box">' +
@@ -7333,7 +7333,7 @@ export const ADMIN_UI_PAGES_CAPABILITIES_JS = `
         '</div>' +
         renderAdvToggle(advKey, isCustomOpen) +
         '<div id="mediaAdv_tts" class="' + (isCustomOpen ? '' : 'hidden') + '" style="margin-top:8px">' +
-        '<div class="field-group"><label class="field-label">' + esc(t('TTS 端点覆盖', 'TTS Endpoint Override')) + '</label><input class="input mono" id="mcTtsUrl" value="' + esc(conn.baseUrl || conn.endpoint || '') + '" placeholder="' + esc(baseUrlPlaceholder) + '" /></div>' +
+        '<div class="field-group"><label class="field-label">' + esc(t('TTS 端点覆盖', 'TTS Endpoint Override')) + '</label><input class="input mono" id="mcTtsUrl" value="' + esc(conn.endpoint || conn.baseUrl || '') + '" placeholder="' + esc(baseUrlPlaceholder) + '" /></div>' +
         '</div>';
     } else if (secKey === 'imageGen') {
       body =

@@ -2150,6 +2150,7 @@ export class HostServer {
         if (
           pathname.startsWith('/local/audio/') ||
           pathname === '/local/voice/session' ||
+          pathname === '/local/voice/memo/retry' ||
           pathname === '/local/avatar/generate'
         ) {
           this.rateLimiter.consumeOrThrow(

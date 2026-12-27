@@ -3085,6 +3085,18 @@ public actor RokBotHTTPClient {
         return VoiceReplayResponse(json: json)
     }
 
+    public func retryVoiceMemo(agentId: String, entryId: String) async throws {
+        _ = try await sendJSON(
+            "POST",
+            path: "/local/voice/memo/retry",
+            body: .object([
+                "agentId": .string(agentId),
+                "entryId": .string(entryId),
+            ]),
+            timeout: 30
+        )
+    }
+
     public func recordVoiceCall(
         agentId: String,
         callId: String? = nil,

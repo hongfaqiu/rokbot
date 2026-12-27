@@ -1241,6 +1241,13 @@ export class AgentKernel {
           return c ? `${c.providerId}/${c.model}` : 'default';
         },
         isDemoLlmMode: () => this.isDemoLlmMode(),
+        onTranscriptAppended: (agentId, ownerUserId, entry) => {
+          this.bus.publish(
+            'transcript',
+            { type: 'appended', agentId, activeAgentId: agentId, entry },
+            { ownerUserId, agentId },
+          );
+        },
         onTranscriptUpdated: (agentId, ownerUserId, entry) => {
           this.bus.publish(
             'transcript',
@@ -1378,6 +1385,7 @@ export class AgentKernel {
   }
 
   async stopAll(): Promise<void> {
+    this.tools.abortAllVoiceSyntheses();
     this.approvalExpiry.stop();
     this.backgroundWatchdog.stop();
     this.idleCompaction.stop();
@@ -6321,6 +6329,7 @@ export class AgentKernel {
               sizeBytes: execRes.voiceAttachment.sizeBytes,
               durationMs: execRes.voiceAttachment.durationMs,
               transcript: execRes.voiceAttachment.transcript,
+              audioStatus: 'ready',
             },
           ],
         },

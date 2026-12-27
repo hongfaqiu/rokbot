@@ -3009,6 +3009,25 @@ export async function handleLocalRoute(
     return true;
   }
 
+  if (pathname === '/local/voice/memo/retry' && method === 'POST') {
+    enforceMemberMediaQuota(deps.db, auth, 'voice');
+    const body = (await readJson(req, 16 * 1024)) as Record<string, unknown>;
+    const agentId = typeof body.agentId === 'string' ? body.agentId.trim() : '';
+    const entryId = typeof body.entryId === 'string' ? body.entryId.trim() : '';
+    if (!agentId || !entryId) {
+      sendJson(res, 400, { ok: false, error: 'agentId and entryId are required' });
+      return true;
+    }
+    deps.auth.assertAgentAccess(auth, agentId);
+    const result = deps.kernel.tools.retryVoiceMemoSynthesis(agentId, entryId, auth.user.id);
+    if (!result.ok) {
+      sendJson(res, result.statusCode ?? 400, { ok: false, error: result.error ?? 'Retry failed' });
+      return true;
+    }
+    sendJson(res, 200, { ok: true, status: result.status, entry: result.entry });
+    return true;
+  }
+
   /* ------------------------- 65. Avatar Generate ------------------------- */
   if (pathname === '/local/avatar/generate' && method === 'POST') {
     enforceMemberMediaQuota(deps.db, auth, 'avatar');

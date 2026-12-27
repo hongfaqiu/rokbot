@@ -26,6 +26,7 @@ import {
   synthesizeSpeechFromConfigWithResult,
   transcribeAudioDirect,
 } from '../server/external-services.js';
+import type { TolerantTranscriptEntry } from '@rokbot/protocol';
 import { estimateMp3DurationMs, stripMarkdownForSpeech, synthesizeSpeechAudio } from '../server/voice.js';
 import { resolveLocalToolPermission, type HostDatabase } from '../storage/db.js';
 import { getDecryptedEnvForAgent } from '../server/r24-routes.js';
@@ -2322,6 +2323,7 @@ export type SpawnBackgroundSubagentFn = (params: {
 export interface ToolRunnerHooks {
   scheduler?: AutomationScheduler;
   sendToUserFn?: SendToUserFn;
+  onTranscriptAppended?: (agentId: string, ownerUserId: string, entry: unknown) => void;
   onTranscriptUpdated?: (agentId: string, ownerUserId: string, entry: unknown) => void;
   isDemoLlmMode?: () => boolean;
   transferVoiceCallFn?: (params: {
@@ -2503,6 +2505,7 @@ export function buildActionSignature(toolName: string, args: Record<string, unkn
 
 export class ToolRunner {
   private hooks: ToolRunnerHooks = {};
+  private readonly pendingVoiceSyntheses = new Map<string, { promise: Promise<void>; abort: AbortController }>();
 
   constructor(
     private readonly db: HostDatabase,
@@ -2514,6 +2517,327 @@ export class ToolRunner {
   ) {
     if (hooks) this.hooks = hooks;
     registerBuiltinToolHints();
+  }
+
+  async waitForVoiceSynthesis(agentId?: string, entryId?: string): Promise<void> {
+    if (agentId && entryId) {
+      await this.pendingVoiceSyntheses.get(`${agentId}:${entryId}`)?.promise;
+      return;
+    }
+    await Promise.allSettled([...this.pendingVoiceSyntheses.values()].map((v) => v.promise));
+  }
+
+  abortAllVoiceSyntheses(): void {
+    for (const item of this.pendingVoiceSyntheses.values()) {
+      item.abort.abort();
+    }
+    this.pendingVoiceSyntheses.clear();
+  }
+
+  private patchVoiceEntryAttachment(
+    convId: string,
+    entryId: string,
+    ownerUserId: string,
+    updater: (att: Record<string, unknown>) => Record<string, unknown>,
+  ): TolerantTranscriptEntry | null {
+    const existing = this.db.getTranscriptEntry(convId, entryId);
+    if (!existing) return null;
+    const rec = existing as Record<string, unknown>;
+    const msgObj =
+      rec.message && typeof rec.message === 'object' && !Array.isArray(rec.message)
+        ? ({ ...(rec.message as Record<string, unknown>) } as Record<string, unknown>)
+        : { type: 'voice', voice_memo: true, content: '' };
+    const rawAtts = Array.isArray(msgObj.attachments) ? (msgObj.attachments as Record<string, unknown>[]) : [];
+    const targetIdx = Math.max(
+      0,
+      rawAtts.findIndex((a) => a && typeof a === 'object' && a.kind === 'audio'),
+    );
+    const nextAtts =
+      rawAtts.length > 0
+        ? rawAtts.map((a, idx) => (idx === targetIdx ? updater({ ...a }) : a))
+        : [updater({ kind: 'audio' })];
+    msgObj.attachments = nextAtts;
+    const nextEntry = {
+      ...existing,
+      message: msgObj,
+    } as TolerantTranscriptEntry;
+    const updated = this.db.updateTranscriptEntry(convId, nextEntry);
+    this.hooks.onTranscriptUpdated?.(convId, ownerUserId, updated);
+    return updated;
+  }
+
+  private hasConfiguredTtsEndpoint(): boolean {
+    const cfg = readVoiceConfig(this.db.dataDir);
+    return (
+      cfg?.tts?.enabled !== false &&
+      Boolean(
+        cfg?.tts?.endpoint?.trim() ||
+          cfg?.ttsFallbacks?.some((fb) => fb && fb.enabled !== false && fb.endpoint?.trim()),
+      )
+    );
+  }
+
+  private startVoiceMemoSynthesis(params: {
+    convId: string;
+    userId: string;
+    ownerUserId: string;
+    entryId: string;
+    spokenText: string;
+    requestedVoice?: string;
+    speed?: number;
+    hasConfiguredTts: boolean;
+    fetchImpl?: FetchLike;
+  }): Promise<void> {
+    const key = `${params.convId}:${params.entryId}`;
+    const existing = this.pendingVoiceSyntheses.get(key);
+    if (existing) return existing.promise;
+
+    const fetchImpl = params.fetchImpl ?? this.hooks.fetchImpl;
+    const abort = new AbortController();
+
+    const task = (async () => {
+      try {
+        let audioBuf: Buffer | null = null;
+        let contentType = 'audio/mpeg';
+        let errMsg = '';
+        const ttsStartMs = Date.now();
+        let synthesisLatencyMs = 0;
+
+        try {
+          if (params.hasConfiguredTts) {
+            const res = await synthesizeSpeechFromConfigWithResult(this.db.dataDir, {
+              text: params.spokenText,
+              voice: params.requestedVoice,
+              speed: params.speed,
+              signal: abort.signal,
+              fetchImpl,
+            });
+            synthesisLatencyMs = Math.max(1, Date.now() - ttsStartMs);
+            if (!res.ok) {
+              errMsg = res.error;
+            } else {
+              audioBuf = res.buffer;
+              contentType = res.contentType;
+            }
+          } else {
+            const res = await synthesizeSpeechAudio({
+              text: params.spokenText,
+              voice: params.requestedVoice,
+              speed: params.speed,
+              signal: abort.signal,
+              fetchImpl,
+            });
+            synthesisLatencyMs = Math.max(1, Date.now() - ttsStartMs);
+            if (res.isFallback || res.buffer.length === 0) {
+              errMsg = 'TTS service (ROKBOT_TTS_URL) is unreachable.';
+            } else {
+              audioBuf = res.buffer;
+              contentType = res.contentType;
+            }
+          }
+        } catch (err) {
+          errMsg = err instanceof Error ? err.message : String(err);
+        }
+
+        if (abort.signal.aborted) return;
+
+        if (!audioBuf || errMsg) {
+          const finalErr = errMsg || 'TTS synthesis failed';
+          try {
+            this.patchVoiceEntryAttachment(params.convId, params.entryId, params.ownerUserId, (att) => ({
+              ...att,
+              audioStatus: 'failed',
+              audioError: finalErr,
+            }));
+          } catch {
+            // ignore errors if DB closed during shutdown
+          }
+          return;
+        }
+
+        // Re-check that the entry still exists before writing audio file to disk.
+        let stillExists = false;
+        try {
+          stillExists = Boolean(this.db.getTranscriptEntry(params.convId, params.entryId));
+        } catch {
+          return;
+        }
+        if (!stillExists || abort.signal.aborted) return;
+
+        const ctLower = contentType.toLowerCase();
+        const ext = ctLower.includes('wav')
+          ? 'wav'
+          : ctLower.includes('ogg')
+            ? 'ogg'
+            : ctLower.includes('mp4') || ctLower.includes('m4a')
+              ? 'm4a'
+              : 'mp3';
+
+        let durationMs = 0;
+        if (
+          ext === 'wav' &&
+          audioBuf.length >= 44 &&
+          audioBuf.toString('ascii', 0, 4) === 'RIFF' &&
+          audioBuf.toString('ascii', 8, 12) === 'WAVE'
+        ) {
+          const byteRate = audioBuf.readUInt32LE(28);
+          if (byteRate > 0) {
+            let offset = 12;
+            let dataBytes = 0;
+            while (offset + 8 <= audioBuf.length) {
+              const chunkId = audioBuf.toString('ascii', offset, offset + 4);
+              const chunkSize = audioBuf.readUInt32LE(offset + 4);
+              if (chunkId === 'data') {
+                dataBytes = Math.min(chunkSize, Math.max(0, audioBuf.length - offset - 8));
+                break;
+              }
+              offset += 8 + chunkSize + (chunkSize % 2);
+            }
+            if (dataBytes > 0) {
+              durationMs = Math.max(250, Math.round((dataBytes / byteRate) * 1000));
+            }
+          }
+        }
+        if (durationMs <= 0) {
+          durationMs = estimateMp3DurationMs(audioBuf, params.spokenText, params.speed ?? 1.0);
+        }
+
+        const attDir = path.join(this.db.agentsDir, params.convId, 'attachments');
+        fs.mkdirSync(attDir, { recursive: true });
+        const fileName = `${Date.now()}-${uuid().slice(0, 8)}-voice_note.${ext}`;
+        const absPath = path.join(attDir, fileName);
+        fs.writeFileSync(absPath, audioBuf);
+
+        this.db.db
+          .prepare(
+            `INSERT INTO attachments (id, agent_id, user_id, file_name, file_path, mime_type, size_bytes, sha256, created_at_ms)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+          )
+          .run(
+            uuid(),
+            params.convId,
+            params.userId,
+            fileName,
+            absPath,
+            contentType,
+            audioBuf.length,
+            sha256Hex(audioBuf),
+            Date.now(),
+          );
+
+        this.patchVoiceEntryAttachment(params.convId, params.entryId, params.ownerUserId, (att) => {
+          const next: Record<string, unknown> = {
+            ...att,
+            kind: 'audio',
+            path: absPath,
+            fileName,
+            mimeType: contentType,
+            sizeBytes: audioBuf.length,
+            durationMs,
+            ...(synthesisLatencyMs > 0 ? { synthesisLatencyMs } : {}),
+            transcript: params.spokenText,
+            audioStatus: 'ready',
+          };
+          delete next.audioError;
+          return next;
+        });
+      } catch (err) {
+        if (abort.signal.aborted) return;
+        const msg = err instanceof Error ? err.message : String(err);
+        try {
+          this.patchVoiceEntryAttachment(params.convId, params.entryId, params.ownerUserId, (att) => ({
+            ...att,
+            audioStatus: 'failed',
+            audioError: msg,
+          }));
+        } catch {
+          // ignore errors if DB closed during shutdown
+        }
+      } finally {
+        const cur = this.pendingVoiceSyntheses.get(key);
+        if (cur && cur.abort === abort) {
+          this.pendingVoiceSyntheses.delete(key);
+        }
+      }
+    })();
+
+    this.pendingVoiceSyntheses.set(key, { promise: task, abort });
+    return task;
+  }
+
+  retryVoiceMemoSynthesis(
+    convId: string,
+    entryId: string,
+    userId: string,
+  ): { ok: boolean; status?: 'ready' | 'synthesizing'; entry?: TolerantTranscriptEntry; error?: string; statusCode?: number } {
+    const existing = this.db.getTranscriptEntry(convId, entryId);
+    if (!existing) {
+      return { ok: false, statusCode: 404, error: 'Voice memo entry not found' };
+    }
+    const rec = existing as Record<string, unknown>;
+    const msgObj =
+      rec.message && typeof rec.message === 'object' && !Array.isArray(rec.message)
+        ? (rec.message as Record<string, unknown>)
+        : null;
+    const isVoiceMemo = Boolean(rec.voice_memo === true || msgObj?.voice_memo === true);
+    const rawAtts = Array.isArray(msgObj?.attachments) ? (msgObj.attachments as Record<string, unknown>[]) : [];
+    const audioAtt = rawAtts.find((a) => a && typeof a === 'object' && a.kind === 'audio') ?? rawAtts[0];
+    const spokenText = typeof audioAtt?.transcript === 'string' ? audioAtt.transcript.trim() : '';
+    if (!isVoiceMemo || !audioAtt || !spokenText) {
+      return { ok: false, statusCode: 404, error: 'Voice memo entry not found' };
+    }
+
+    const agentRec = this.db.getAgentRecord(convId);
+    const ownerUserId = agentRec?.ownerUserId ?? userId;
+
+    const existingPath = typeof audioAtt.path === 'string' ? audioAtt.path.trim() : '';
+    if (existingPath) {
+      this.hooks.onTranscriptUpdated?.(convId, ownerUserId, existing);
+      return { ok: true, status: 'ready', entry: existing };
+    }
+
+    const key = `${convId}:${entryId}`;
+    if (this.pendingVoiceSyntheses.has(key)) {
+      return { ok: true, status: 'synthesizing', entry: existing };
+    }
+
+    const hasConfiguredTts = this.hasConfiguredTtsEndpoint();
+    if (!hasConfiguredTts && !isTtsConfigured(this.db.dataDir)) {
+      return {
+        ok: false,
+        statusCode: 503,
+        error: 'No TTS provider is configured in Voice & Media (/admin/#/media).',
+      };
+    }
+
+    const requestedVoice =
+      (typeof agentRec?.voice?.voiceId === 'string' && agentRec.voice.voiceId.trim()) ||
+      (typeof agentRec?.voice?.id === 'string' && agentRec.voice.id.trim()) ||
+      undefined;
+    const speed =
+      typeof agentRec?.voice?.speed === 'number' && Number.isFinite(agentRec.voice.speed)
+        ? Math.round(Math.max(0.5, Math.min(2.0, agentRec.voice.speed)) * 100) / 100
+        : undefined;
+
+    const patched = this.patchVoiceEntryAttachment(convId, entryId, ownerUserId, (att) => {
+      const next: Record<string, unknown> = { ...att, audioStatus: 'synthesizing' };
+      delete next.audioError;
+      return next;
+    });
+
+    void this.startVoiceMemoSynthesis({
+      convId,
+      userId,
+      ownerUserId,
+      entryId,
+      spokenText,
+      requestedVoice,
+      speed,
+      hasConfiguredTts,
+      fetchImpl: this.hooks.fetchImpl,
+    });
+
+    return { ok: true, status: 'synthesizing', entry: patched ?? existing };
   }
 
   setHooks(hooks: ToolRunnerHooks): void {
@@ -4813,125 +5137,62 @@ export class ToolRunner {
           ? Math.round(Math.max(0.5, Math.min(2.0, args.speed)) * 100) / 100
           : botSpeed;
 
-      const cfg = readVoiceConfig(this.db.dataDir);
-      let audioBuf: Buffer;
-      let contentType: string;
-      let resolvedVoice = requestedVoice ?? '';
-      let resolvedModel = '';
-
-      const hasConfiguredTts =
-        cfg?.tts?.enabled !== false &&
-        Boolean(
-          cfg?.tts?.endpoint?.trim() ||
-            cfg?.ttsFallbacks?.some((fb) => fb && fb.enabled !== false && fb.endpoint?.trim()),
-        );
-      const ttsStartMs = Date.now();
-      let latencyMs = 0;
-      if (hasConfiguredTts) {
-        const res = await synthesizeSpeechFromConfigWithResult(this.db.dataDir, {
-          text: spokenText,
-          voice: requestedVoice,
-          speed,
-          fetchImpl: this.hooks.fetchImpl,
-        });
-        latencyMs = Math.max(1, Date.now() - ttsStartMs);
-        if (!res.ok) {
-          return { output: { ok: false, error: res.error, latencyMs }, isError: true };
-        }
-        audioBuf = res.buffer;
-        contentType = res.contentType;
-        resolvedVoice = res.voice;
-        resolvedModel = res.model;
-      } else if (isTtsConfigured(this.db.dataDir)) {
-        const res = await synthesizeSpeechAudio({
-          text: spokenText,
-          voice: requestedVoice,
-          speed,
-          fetchImpl: this.hooks.fetchImpl,
-        });
-        latencyMs = Math.max(1, Date.now() - ttsStartMs);
-        if (res.isFallback || res.buffer.length === 0) {
-          return { output: { ok: false, error: 'TTS service (ROKBOT_TTS_URL) is unreachable.', latencyMs }, isError: true };
-        }
-        audioBuf = res.buffer;
-        contentType = res.contentType;
-        resolvedModel = 'rokbot-tts';
-      } else {
+      const hasConfiguredTts = this.hasConfiguredTtsEndpoint();
+      if (!hasConfiguredTts && !isTtsConfigured(this.db.dataDir)) {
         return {
           output: { ok: false, error: 'No TTS provider is configured in Voice & Media (/admin/#/media).' },
           isError: true,
         };
       }
 
-      const ctLower = contentType.toLowerCase();
-      const ext = ctLower.includes('wav')
-        ? 'wav'
-        : ctLower.includes('ogg')
-          ? 'ogg'
-          : ctLower.includes('mp4') || ctLower.includes('m4a')
-            ? 'm4a'
-            : 'mp3';
+      const entryId = `voice-${uuid().slice(0, 12)}`;
+      const ownerUserId = this.db.getAgentRecord(convId)?.ownerUserId ?? userId;
+      const voiceEntry = this.db.appendTranscriptEntry(convId, {
+        kind: 'send-message',
+        id: entryId,
+        streaming: false,
+        ...(opts?.requestId ? { requestId: opts.requestId } : {}),
+        voice_memo: true,
+        ...(opts?.author ? { author: opts.author } : {}),
+        message: {
+          type: 'voice',
+          voice_memo: true,
+          content: '',
+          attachments: [
+            {
+              kind: 'audio',
+              fileName: `${entryId}.mp3`,
+              mimeType: 'audio/mpeg',
+              transcript: spokenText,
+              audioStatus: 'synthesizing',
+            },
+          ],
+        },
+        timestampMs: Date.now(),
+      });
+      this.hooks.onTranscriptAppended?.(convId, ownerUserId, voiceEntry);
 
-      let durationMs = 0;
-      if (ext === 'wav' && audioBuf.length >= 44 && audioBuf.toString('ascii', 0, 4) === 'RIFF' && audioBuf.toString('ascii', 8, 12) === 'WAVE') {
-        const byteRate = audioBuf.readUInt32LE(28);
-        if (byteRate > 0) {
-          let offset = 12;
-          let dataBytes = 0;
-          while (offset + 8 <= audioBuf.length) {
-            const chunkId = audioBuf.toString('ascii', offset, offset + 4);
-            const chunkSize = audioBuf.readUInt32LE(offset + 4);
-            if (chunkId === 'data') {
-              dataBytes = Math.min(chunkSize, Math.max(0, audioBuf.length - offset - 8));
-              break;
-            }
-            offset += 8 + chunkSize + (chunkSize % 2);
-          }
-          if (dataBytes > 0) {
-            durationMs = Math.max(250, Math.round((dataBytes / byteRate) * 1000));
-          }
-        }
-      }
-      if (durationMs <= 0) {
-        durationMs = estimateMp3DurationMs(audioBuf, spokenText, speed ?? 1.0);
-      }
-
-      const attDir = path.join(this.db.agentsDir, convId, 'attachments');
-      fs.mkdirSync(attDir, { recursive: true });
-      const fileName = `${Date.now()}-${uuid().slice(0, 8)}-voice_note.${ext}`;
-      const absPath = path.join(attDir, fileName);
-      fs.writeFileSync(absPath, audioBuf);
-
-      this.db.db
-        .prepare(
-          `INSERT INTO attachments (id, agent_id, user_id, file_name, file_path, mime_type, size_bytes, sha256, created_at_ms)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-        )
-        .run(uuid(), convId, userId, fileName, absPath, contentType, audioBuf.length, sha256Hex(audioBuf), Date.now());
+      void this.startVoiceMemoSynthesis({
+        convId,
+        userId,
+        ownerUserId,
+        entryId,
+        spokenText,
+        requestedVoice,
+        speed,
+        hasConfiguredTts,
+        fetchImpl: this.hooks.fetchImpl,
+      });
 
       return {
         output: {
           ok: true,
-          path: absPath,
-          fileName,
-          mimeType: contentType,
-          sizeBytes: audioBuf.length,
-          durationMs,
-          latencyMs,
-          synthesisLatencyMs: latencyMs,
-          voice: resolvedVoice,
-          model: resolvedModel,
+          entryId,
+          status: 'synthesizing',
+          voice: requestedVoice ?? '',
           transcript: spokenText,
           sentToChat: true,
-          note: 'Voice note already delivered to chat. End the turn silently without repeating the spoken text verbatim — unless the user asked for a test report, benchmark, or summary, in which case write that concise text report now.',
-        },
-        voiceAttachment: {
-          path: absPath,
-          fileName,
-          mimeType: contentType,
-          sizeBytes: audioBuf.length,
-          durationMs,
-          transcript: spokenText,
+          note: 'Voice note bubble already delivered to chat; TTS audio is synthesizing in the background and will attach automatically. End the turn silently without repeating the spoken text verbatim — unless the user asked for a test report, benchmark, or summary, in which case write that concise text report now.',
         },
       };
     }

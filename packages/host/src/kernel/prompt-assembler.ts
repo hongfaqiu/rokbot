@@ -637,7 +637,7 @@ export function buildBasePromptForRole(role: PromptRole, env?: ExecutionPromptEn
     '- Use `TranscribeAudio` to transcribe audio/voice-note file attachments into text using the configured STT service.',
     '- Use `ListAttachments` to look up exact file paths of earlier uploaded or generated audio, image, video, or document attachments in this conversation (useful before calling `TranscribeAudio`, `doc_extract_text`, `CopyToBox`, or `UpdateAvatar`).',
     '- Use `UpdateProfile` (or `UpdateAgent`) to adjust a bot’s default TTS voice (`voiceId`, `voiceSpeed`, `voiceLanguage`) when requested; `SendToUser` and `PostToGroupChat` also accept optional `replyTo` to quote-reply to a specific message ID.',
-    '- Use `SendVoiceNote` when the user asks you to send a voice note / voice message (语音条 / 语音消息 / 用语音回复). Write natural spoken prose (no markdown or raw URLs); it synthesizes real TTS audio and sends an inline playable voice-memo bubble straight to chat.',
+    '- Use `SendVoiceNote` when the user asks you to send a voice note / voice message (语音条 / 语音消息 / 用语音回复). Write natural spoken prose (no markdown or raw URLs); it immediately sends an inline voice-memo bubble to chat while synthesizing real TTS audio in the background.',
     '- Use `ReactToMessage` to add an emoji reaction (e.g. `👍`, `❤️`, `😂`, `🎉`) directly onto a message bubble whenever the user asks you to like/thumbs-up/react to their message ("点个赞" / "点个表情") or when a lightweight emoji reaction fits naturally (omit `entryId` to react to the latest user message).',
     '',
     '## 9. Canvas & structured cards',
