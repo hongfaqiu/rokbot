@@ -24,6 +24,12 @@ import {
 import { parseRokBotInAppUri, type AgentSummary } from '@rokbot/protocol';
 import { bi } from '@/lib/i18n';
 import {
+  clearLinkFaviconCacheForTesting,
+  getSafeOrigin,
+  seedOriginFavicon,
+  useVerifiedFavicon,
+} from '@/lib/link-favicon';
+import {
   appendThumbnailWidthParam,
   computeConstrainedImageBox,
   getCachedMediaDims,
@@ -1642,24 +1648,33 @@ type LinkPreviewData = {
 
 const hoverLinkPreviewCache = new Map<string, LinkPreviewData | null>();
 const hoverLinkPreviewInflight = new Map<string, Promise<LinkPreviewData | null>>();
-const originFaviconCache = new Map<string, string>();
+const originAutoPreviewAttempted = new Map<string, number>();
+const ORIGIN_AUTO_PREVIEW_TTL_MS = 10 * 60_000;
 let hoverActiveFetches = 0;
 const hoverFetchQueue: Array<() => void> = [];
 const MAX_HOVER_CONCURRENCY = 4;
 
-function getSafeOrigin(rawUrl: string): string {
-  try {
-    const u = new URL(rawUrl);
-    if (u.protocol !== 'http:' && u.protocol !== 'https:') return '';
-    return u.origin;
-  } catch {
-    return '';
-  }
+function hasAttemptedOriginAutoPreview(origin: string): boolean {
+  const expiresAt = originAutoPreviewAttempted.get(origin);
+  if (expiresAt === undefined) return false;
+  if (expiresAt > Date.now()) return true;
+  originAutoPreviewAttempted.delete(origin);
+  return false;
 }
 
-function getDirectFaviconUrl(rawUrl: string): string {
-  const origin = getSafeOrigin(rawUrl);
-  return origin ? `${origin}/favicon.ico` : '';
+function markOriginAutoPreviewAttempted(origin: string): void {
+  if (originAutoPreviewAttempted.size >= 500) {
+    const oldest = originAutoPreviewAttempted.keys().next().value;
+    if (oldest !== undefined) originAutoPreviewAttempted.delete(oldest);
+  }
+  originAutoPreviewAttempted.set(origin, Date.now() + ORIGIN_AUTO_PREVIEW_TTL_MS);
+}
+
+export function clearHoverLinkPreviewCacheForTesting(): void {
+  hoverLinkPreviewCache.clear();
+  hoverLinkPreviewInflight.clear();
+  originAutoPreviewAttempted.clear();
+  clearLinkFaviconCacheForTesting();
 }
 
 function isDirectImageUrl(rawUrl: string): boolean {
@@ -1763,7 +1778,7 @@ function fetchHoverLinkPreview(url: string): Promise<LinkPreviewData | null> {
         hoverLinkPreviewCache.set(url, useful);
         if (useful?.faviconDataUrl) {
           const origin = getSafeOrigin(url);
-          if (origin) originFaviconCache.set(origin, useful.faviconDataUrl);
+          if (origin) seedOriginFavicon(origin, useful.faviconDataUrl);
         }
         return useful;
       })
@@ -1784,16 +1799,15 @@ const WebLinkWithHoverCard: React.FC<{
   rawLabel: string;
   children: React.ReactNode;
   isHttpUrl: boolean;
+  streaming?: boolean;
   menuHandlers: ReturnType<() => Record<string, unknown>>;
-}> = ({ href, rawLabel, children, isHttpUrl, menuHandlers }) => {
+}> = ({ href, rawLabel, children, isHttpUrl, streaming = false, menuHandlers }) => {
   const anchorRef = useRef<HTMLAnchorElement>(null);
   const cardRef = useRef<HTMLAnchorElement>(null);
   const openTimerRef = useRef<number | null>(null);
   const closeTimerRef = useRef<number | null>(null);
   const [open, setOpen] = useState(false);
   const [loading, setLoading] = useState(false);
-  const [previewFaviconBroken, setPreviewFaviconBroken] = useState(false);
-  const [fallbackFaviconBroken, setFallbackFaviconBroken] = useState(false);
   const [heroBroken, setHeroBroken] = useState(false);
   const [preview, setPreview] = useState<LinkPreviewData | null>(() => hoverLinkPreviewCache.get(href) ?? null);
   const [coords, setCoords] = useState<{ left: number; top: number; above: boolean }>({
@@ -1813,11 +1827,11 @@ const WebLinkWithHoverCard: React.FC<{
   const rawHeroImage = preview?.imageDataUrl || preview?.imageUrl || directMediaImage || '';
   const heroImage = !heroBroken ? rawHeroImage : '';
   const origin = safeCanPreview ? getSafeOrigin(href) : '';
-  const cachedOriginFavicon = origin ? originFaviconCache.get(origin) ?? '' : '';
-  const directFavicon = safeCanPreview ? getDirectFaviconUrl(href) : '';
-  const previewFavicon = !previewFaviconBroken ? (preview?.faviconDataUrl || cachedOriginFavicon) : '';
-  const siteIcon = previewFavicon || (!fallbackFaviconBroken ? directFavicon : '');
-  const isUsingFallbackIcon = !previewFavicon && Boolean(siteIcon);
+  const { src: siteIcon, reportError: handleFaviconError } = useVerifiedFavicon(
+    origin,
+    preview?.faviconDataUrl,
+    { enabled: safeCanPreview, probe: safeCanPreview && !streaming },
+  );
 
   const clearTimers = () => {
     if (openTimerRef.current !== null) {
@@ -1834,15 +1848,23 @@ const WebLinkWithHoverCard: React.FC<{
 
   // Automatically fetch link preview & favicon on mount so inline favicons appear immediately without hovering.
   useEffect(() => {
-    setPreviewFaviconBroken(false);
-    setFallbackFaviconBroken(false);
     setHeroBroken(false);
-    if (!safeCanPreview) return;
+    if (!safeCanPreview) {
+      setPreview(null);
+      return;
+    }
     if (hoverLinkPreviewCache.has(href)) {
-      setPreview(hoverLinkPreviewCache.get(href) ?? null);
+      const cached = hoverLinkPreviewCache.get(href) ?? null;
+      setPreview(cached);
+      if (cached?.faviconDataUrl && origin) {
+        seedOriginFavicon(origin, cached.faviconDataUrl);
+      }
       return;
     }
     setPreview(null);
+    if (streaming) return;
+    if (origin && hasAttemptedOriginAutoPreview(origin)) return;
+    if (origin) markOriginAutoPreviewAttempted(origin);
     let cancelled = false;
     setLoading(true);
     void fetchHoverLinkPreview(href)
@@ -1855,7 +1877,7 @@ const WebLinkWithHoverCard: React.FC<{
     return () => {
       cancelled = true;
     };
-  }, [href, safeCanPreview]);
+  }, [href, safeCanPreview, origin, streaming]);
 
   const recalcPosition = useCallback(() => {
     const rect = anchorRef.current?.getBoundingClientRect();
@@ -1904,14 +1926,6 @@ const WebLinkWithHoverCard: React.FC<{
   const handleLeave = () => {
     clearTimers();
     closeTimerRef.current = window.setTimeout(() => setOpen(false), 180);
-  };
-
-  const handleFaviconError = () => {
-    if (isUsingFallbackIcon) {
-      setFallbackFaviconBroken(true);
-    } else {
-      setPreviewFaviconBroken(true);
-    }
   };
 
   const displayHost = (() => {
@@ -2240,7 +2254,8 @@ const MdImg: React.FC<React.ImgHTMLAttributes<HTMLImageElement>> = ({ src, alt }
   return <MdImgInner src={rawSrc} alt={alt || 'Image'} />;
 };
 const MdA: React.FC<React.AnchorHTMLAttributes<HTMLAnchorElement>> = ({ href, children }) => {
-  const { agents, activePluginRules, hq, buildLinkMenuHandlers } = useContext(MarkdownRenderContext);
+  const { agents, activePluginRules, hq, streaming, buildLinkMenuHandlers } =
+    useContext(MarkdownRenderContext);
   const trimmed = typeof href === 'string' ? href.trim() : '';
   if (!trimmed) {
     return (
@@ -2381,6 +2396,7 @@ const MdA: React.FC<React.AnchorHTMLAttributes<HTMLAnchorElement>> = ({ href, ch
       href={trimmed}
       rawLabel={linkLabel}
       isHttpUrl={isHttpUrl}
+      streaming={streaming}
       menuHandlers={buildLinkMenuHandlers(trimmed, linkLabel, 'web')}
     >
       {hq ? transformInlineNode(children, [], hq) : children}
