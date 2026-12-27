@@ -530,7 +530,7 @@ export class AgentKernel {
     private readonly router: ModelRouter,
     private readonly boxManager: BoxManager,
     private readonly connectors?: ConnectorsManager,
-    cuaRelay?: CuaRelay,
+    private readonly cuaRelay?: CuaRelay,
     private readonly attachments?: AttachmentReader,
     private readonly webhookFetchImpl?: FetchLike,
     private readonly push?: PushDispatcher,
@@ -2544,6 +2544,11 @@ export class AgentKernel {
 
   private resolvePromptBoxEnv(agentId: string, userId?: string) {
     const caps = this.boxManager.resolveExecutionCapabilitiesForAgent(agentId, userId);
+    const callerRole: 'admin' | 'member' | undefined = userId
+      ? this.db.getUserById(userId)?.role === 'admin'
+        ? 'admin'
+        : 'member'
+      : undefined;
     return {
       boxMode: caps.boxMode,
       boxAvailable: caps.boxAvailable,
@@ -2556,6 +2561,7 @@ export class AgentKernel {
       hostFullFs: caps.hostFullFs,
       hostAllowedRoots: caps.hostAllowedRoots,
       oasisAvailable: isOasisAvailable(),
+      tryCuaDriverAvailable: this.cuaRelay?.hasCapability('trycua-driver', userId, callerRole) ?? false,
     };
   }
 

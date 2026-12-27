@@ -37,6 +37,8 @@ import { scrubSecrets } from '../util/vault-crypto.js';
 import { generateArtisticAvatarPng, makeDemoPng } from '../util/png.js';
 import type { CuaRelay } from './cua-relay.js';
 import {
+  COMPUTER_DRIVER_TOOL_NAME,
+  COMPUTER_DRIVER_TOOL_SPEC,
   hasSafetyConfirmationRequest,
   isAnyComputerControlToolName,
   mapComputerWindowOperation,
@@ -2168,6 +2170,9 @@ export class ToolRunner {
     const seen = new Set(specs.map((s) => s.name));
 
     if (this.cuaRelay && this.cuaRelay.isComputerControlEnabled()) {
+      const targetUserIdForCua = opts?.userId ?? this.db.getAgentRecord(agentId)?.ownerUserId;
+      const targetRoleForCua: 'admin' | 'member' =
+        targetUserIdForCua && this.db.getUserById(targetUserIdForCua)?.role === 'admin' ? 'admin' : 'member';
       const computerPermDenied =
         botPerms?.connectors['computer'] === 'deny' ||
         botPerms?.connectors['cua-driver'] === 'deny';
@@ -2178,6 +2183,14 @@ export class ToolRunner {
             specs.push(spec);
             seen.add(spec.name);
           }
+        }
+        if (
+          this.cuaRelay.hasCapability('trycua-driver', targetUserIdForCua, targetRoleForCua) &&
+          botPerms?.tools[COMPUTER_DRIVER_TOOL_NAME] !== 'deny' &&
+          !seen.has(COMPUTER_DRIVER_TOOL_NAME)
+        ) {
+          specs.push(COMPUTER_DRIVER_TOOL_SPEC);
+          seen.add(COMPUTER_DRIVER_TOOL_NAME);
         }
       }
     }
@@ -5681,6 +5694,20 @@ export class ToolRunner {
         const op = String(args.operation ?? 'list').trim().toLowerCase();
         action = mapComputerWindowOperation(op);
         dispatchArgs = { ...args };
+      } else if (rawAction === 'computer_driver') {
+        action = 'cua_driver_call';
+        dispatchArgs = {
+          tool: args.tool,
+          args:
+            args.args && typeof args.args === 'object' && !Array.isArray(args.args)
+              ? args.args
+              : {},
+          ...(typeof args.stepSummary === 'string' && args.stepSummary.trim()
+            ? { stepSummary: args.stepSummary.trim() }
+            : {}),
+          ...(args.safetyDecision ? { safetyDecision: args.safetyDecision } : {}),
+          ...(typeof args.timeoutMs === 'number' ? { timeoutMs: args.timeoutMs } : {}),
+        };
       } else if (rawAction === 'computer_displays') {
         action = 'cua_displays';
       } else if (rawAction === 'computer_permissions') {
@@ -5788,7 +5815,7 @@ export class ToolRunner {
             attachedToVision: true,
             sharedToChat: shareToChat,
           },
-          isError: !result.ok,
+          isError: !result.ok || (result as Record<string, unknown>).isError === true,
           visionAttachments: [
             {
               path: att.path,
@@ -5806,7 +5833,7 @@ export class ToolRunner {
       const { dataUrl: _dropDataUrl, ...cleanResult } = result as Record<string, unknown>;
       return {
         output: extraUiTree !== undefined ? { ...cleanResult, uiTree: extraUiTree } : cleanResult,
-        isError: !result.ok,
+        isError: !result.ok || cleanResult.isError === true,
       };
     }
 

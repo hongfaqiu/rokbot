@@ -27,6 +27,13 @@ export const DESKTOP_CUA_PLAYBOOK = [
   '- **Precision & speed**: Use `computer_zoom` for tiny icons or dense tables (subsequent clicks still use FULL-SCREEN coordinates), keep default JPEG format unless lossless PNG is required, and pass `direction` (`"down"|"up"|"left"|"right"`) for scrolling.',
 ].join('\n');
 
+export const CUA_DRIVER_BACKGROUND_PLAYBOOK = [
+  '### Background desktop control (`computer_driver` / trycua `cua-driver`)',
+  '- **Prefer background-first automation**: When driving native desktop apps, use `computer_driver` so you do NOT steal the user mouse pointer or window focus.',
+  '- **Loop**: (1) `list_windows` or `launch_app` to get `pid` and `window_id`; (2) `get_window_state({ pid, window_id, query })` (use `since: "latest"` on re-reads) to read AX element tokens `<snapshot_id>:N`; (3) batch known actions in `run_steps({ steps: [{ tool, args }], observe: {} })` using `element_token`, `invoke_menu`, `set_value`, or `type_text` (`delivery_mode: "background"` default); (4) `verify_state` at checkpoints.',
+  '- **When to fall back**: Use `computer_observe` / `computer_act` / `computer_zoom` for full-screen pixel vision or custom canvas/WebGL/game surfaces missing from the AX tree. Use `computer_driver({ tool: "list_tools" })` or `describe_tool` if unsure about exact parameters.',
+].join('\n');
+
 export const MODEL_SETTINGS_LOCATION =
   'RokBot Host 管理后台 → 模型服务 → 对话模型 (RokBot Host admin → Model services → Chat model)';
 
@@ -108,6 +115,7 @@ export interface ExecutionPromptEnv {
   hostFullFs?: boolean;
   hostAllowedRoots?: string[];
   oasisAvailable?: boolean;
+  tryCuaDriverAvailable?: boolean;
 }
 
 export function buildRokBotAppUiDirective(publicUrl?: string, opts?: { boxMode?: BoxMode }): string {
@@ -932,6 +940,7 @@ export interface AssemblePromptParams {
   hostFullFs?: boolean;
   hostAllowedRoots?: string[];
   oasisAvailable?: boolean;
+  tryCuaDriverAvailable?: boolean;
   publicUrl?: string;
   scenario?: ScenarioKey;
   modelSupportsVision?: boolean;
@@ -980,6 +989,7 @@ export class PromptAssembler {
       hostFullFs: params.hostFullFs,
       hostAllowedRoots: params.hostAllowedRoots,
       oasisAvailable: params.oasisAvailable,
+      tryCuaDriverAvailable: params.tryCuaDriverAvailable,
     };
     let baseContent = basePrompt.content;
     if (role === 'parent') {
@@ -998,6 +1008,13 @@ export class PromptAssembler {
       !baseContent.includes('### Fast & accurate desktop control (CUA playbook)')
     ) {
       baseContent = `${baseContent}\n\n${DESKTOP_CUA_PLAYBOOK}`;
+    }
+    if (
+      (role === 'parent' || role === 'computerUse') &&
+      params.tryCuaDriverAvailable === true &&
+      !baseContent.includes('### Background desktop control (`computer_driver`')
+    ) {
+      baseContent = `${baseContent}\n\n${CUA_DRIVER_BACKGROUND_PLAYBOOK}`;
     }
     sections.push({ tier: 'cohort', key: 'base_prompt', content: baseContent });
 

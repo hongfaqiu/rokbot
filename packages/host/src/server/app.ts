@@ -356,7 +356,17 @@ export class HostServer {
           online: true,
           cuaEnabled: true,
           cuaReady: !hostCuaExecutor.isEmergencyStopped(),
-          capabilities: ['cua', 'cua-v2', 'screen', 'input', 'accessibility', 'host-local'],
+          capabilities: [
+            'cua',
+            'cua-v2',
+            'screen',
+            'input',
+            'accessibility',
+            'host-local',
+            ...(hostCuaExecutor.hasTryCuaDriver() || cap.hasTryCuaDriver
+              ? ['trycua-driver', 'background-cua']
+              : []),
+          ],
           displays: [],
           permissions: {
             accessibility: 'granted',

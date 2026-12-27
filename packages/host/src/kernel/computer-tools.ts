@@ -1,6 +1,9 @@
 import type { CuaCoordinateSpace, CuaDisplayInfo } from '@rokbot/protocol';
+import { isTryCuaToolReadOnly } from '../box/trycua-driver-client.js';
 import { CUA_DRIVER_TOOLS } from '../connectors/catalog.js';
 import type { ToolSpec } from './providers/types.js';
+
+export const COMPUTER_DRIVER_TOOL_NAME = 'computer_driver' as const;
 
 export const NATIVE_COMPUTER_TOOL_NAMES = [
   'computer_observe',
@@ -257,12 +260,57 @@ export const NATIVE_COMPUTER_TOOLS: ToolSpec[] = [
   },
 ];
 
+export const COMPUTER_DRIVER_TOOL_SPEC: ToolSpec = {
+  name: COMPUTER_DRIVER_TOOL_NAME,
+  description:
+    'Drive native desktop apps and browsers in the BACKGROUND (without stealing the user mouse/focus) via trycua/cua `cua-driver` (MCP). Workflow: 1) `list_windows` / `launch_app` to get `pid` and `window_id`; 2) `get_window_state({ pid, window_id, query })` (use `since: "latest"` on re-reads) to get AX element tokens `<snapshot_id>:N`; 3) batch actions in `run_steps({ steps: [{ tool, args }], observe: {} })` using `element_token`, `invoke_menu`, `set_value`, or `type_text` (`delivery_mode: "background"` default); 4) `verify_state` at checkpoints. Also supports `list_tools` / `describe_tool` to inspect all available tools and schemas. Screenshots returned by `get_window_state`, `get_desktop_state`, or `zoom` are attached to vision automatically. Blocked for safety: `install_extension`, recording, and daemon config mutation.',
+  parameters: {
+    type: 'object',
+    properties: {
+      computerId: COMPUTER_ID_PROP,
+      tool: {
+        type: 'string',
+        description:
+          'cua-driver MCP tool name (e.g. "list_tools", "describe_tool", "list_apps", "list_windows", "launch_app", "get_window_state", "get_desktop_state", "run_steps", "click", "double_click", "right_click", "type_text", "hotkey", "press_key", "scroll", "drag", "set_value", "invoke_menu", "verify_state", "zoom", "get_browser_state", "browser_click", "browser_type", "check_permissions").',
+      },
+      args: {
+        type: 'object',
+        description: 'JSON arguments passed directly to the selected cua-driver tool.',
+      },
+      shareToChat: {
+        type: 'boolean',
+        description: 'Whether to also post any returned screenshot into the chat transcript (default false).',
+      },
+      stepSummary: {
+        type: 'string',
+        description: 'Short human-readable summary shown in the live stop indicator.',
+      },
+      safetyDecision: SAFETY_DECISION_PROP,
+      timeoutMs: {
+        type: 'number',
+        description: 'Optional timeout in milliseconds (1000–120000).',
+      },
+    },
+    required: ['tool'],
+  },
+};
+
+export function isReadOnlyComputerDriverArgs(args: Record<string, unknown>): boolean {
+  const tool = typeof args.tool === 'string' ? args.tool.trim() : '';
+  const subArgs =
+    args.args && typeof args.args === 'object' && !Array.isArray(args.args)
+      ? (args.args as Record<string, unknown>)
+      : undefined;
+  return isTryCuaToolReadOnly(tool, subArgs);
+}
+
 export function isNativeComputerToolName(toolName: string): boolean {
-  return NATIVE_COMPUTER_TOOL_SET.has(toolName);
+  return NATIVE_COMPUTER_TOOL_SET.has(toolName) || toolName === COMPUTER_DRIVER_TOOL_NAME;
 }
 
 export function isAnyComputerControlToolName(toolName: string): boolean {
   if (NATIVE_COMPUTER_TOOL_SET.has(toolName)) return true;
+  if (toolName === COMPUTER_DRIVER_TOOL_NAME) return true;
   if (toolName.startsWith('plg_cua_driver_')) return true;
   if (toolName.startsWith('cua_')) return true;
   if (LEGACY_CUA_TOOL_SET.has(toolName)) return true;
