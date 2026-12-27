@@ -110,6 +110,10 @@ export const FRONTDESK_SLIM_TOOLS: ReadonlySet<string> = new Set([
   'ReactToMessage',
   'SendVoiceNote',
   'GenerateImage',
+  'GenerateVideo',
+  'render_pdf',
+  'send_file',
+  'box_send_file',
   'render_card',
   'emit_widget',
   'emit_user_form',
@@ -135,6 +139,8 @@ export const FRONTDESK_SLIM_TOOLS: ReadonlySet<string> = new Set([
 
 const WORKER_CORE_KEEP_TOOLS: ReadonlySet<string> = new Set([
   'SendToUser',
+  'send_file',
+  'box_send_file',
   'ReadSpilledOutput',
   'ToolSearch',
   'ListAttachments',
@@ -557,8 +563,8 @@ export function formatPersonaStatusReply(params: {
       const act = w.lastActivity ? ` · ${w.lastActivity}` : '';
       lines.push(
         isZh
-          ? `后台任务 \`${w.id.slice(-6)}\`：${title}${act}（已 ${sec}s）`
-          : `Worker \`${w.id.slice(-6)}\`: ${title}${act} (${sec}s)`,
+          ? `正在处理（${w.id.slice(-6)}）：${title}${act}（已 ${sec}s）`
+          : `Working (${w.id.slice(-6)}): ${title}${act} (${sec}s)`,
       );
     }
   }

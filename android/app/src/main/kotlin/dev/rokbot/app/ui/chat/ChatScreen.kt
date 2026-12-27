@@ -373,7 +373,8 @@ class BotActivityPacingStateMachine {
         val activeSubagentSpawning: Boolean,
         val activeToolName: String?,
         val activeProgressStep: String?,
-        val activeProgressPhase: String?
+        val activeProgressPhase: String?,
+        val activeBackgroundWorkers: Int = 0
     )
 
     data class Output(
@@ -432,6 +433,7 @@ class BotActivityPacingStateMachine {
             input.isComposing ||
             input.hasStreamingEntry ||
             input.activeSubagentSpawning ||
+            input.activeBackgroundWorkers > 0 ||
             !input.activeToolName.isNullOrBlank()
         if (active) {
             if (!wasActiveRun) {
@@ -460,7 +462,7 @@ class BotActivityPacingStateMachine {
                 return Output(
                     visible = true,
                     expression = LivingBotExpression.SPAWNING,
-                    semanticLabel = SemanticActivityLabel("spawning", "正在委派子任务", "Delegating task", true),
+                    semanticLabel = SemanticActivityLabel("spawning", "正在处理", "Working", true),
                     elapsedSec = elapsed,
                     elapsedMs = elapsedMs
                 )
@@ -538,6 +540,16 @@ class BotActivityPacingStateMachine {
                     visible = true,
                     expression = LivingBotExpression.TYPING,
                     semanticLabel = SemanticActivityLabel("typing", "正在回复", "Replying", false),
+                    elapsedSec = elapsed,
+                    elapsedMs = elapsedMs
+                )
+            }
+
+            if (!input.isRunning && !input.isComposing && input.activeBackgroundWorkers > 0) {
+                return Output(
+                    visible = true,
+                    expression = LivingBotExpression.WORKING,
+                    semanticLabel = SemanticActivityLabel("bg_working", "正在处理中", "Working", false),
                     elapsedSec = elapsed,
                     elapsedMs = elapsedMs
                 )
@@ -895,6 +907,7 @@ private fun ChatLivingActivityFooterSlot(
 ) {
     val pacingStateMachine = remember(agent.id) { BotActivityPacingStateMachine() }
     var pacingTickMs by remember(agent.id) { mutableLongStateOf(System.currentTimeMillis()) }
+    val activeBgWorkers = ((agent.activeProgress?.runningWorkers ?: 0) + (agent.activeProgress?.runningJobs ?: 0)).coerceAtLeast(0)
     LaunchedEffect(
         agent.id,
         isRunning,
@@ -905,10 +918,11 @@ private fun ChatLivingActivityFooterSlot(
         hasTurnErrorTail,
         activeSubagentSpawning,
         activeToolName,
+        activeBgWorkers,
         agent.activeProgress
     ) {
         pacingTickMs = System.currentTimeMillis()
-        while (isActive && (isRunning || agent.isComposingMessage || hasStreamingEntry || activeSubagentSpawning || activeToolName != null)) {
+        while (isActive && (isRunning || agent.isComposingMessage || hasStreamingEntry || activeSubagentSpawning || activeBgWorkers > 0 || activeToolName != null)) {
             delay(250L)
             pacingTickMs = System.currentTimeMillis()
         }
@@ -923,6 +937,7 @@ private fun ChatLivingActivityFooterSlot(
         hasTurnErrorTail,
         activeSubagentSpawning,
         activeToolName,
+        activeBgWorkers,
         agent.activeProgress
     ) {
         pacingStateMachine.step(
@@ -937,7 +952,8 @@ private fun ChatLivingActivityFooterSlot(
                 activeSubagentSpawning = activeSubagentSpawning,
                 activeToolName = activeToolName,
                 activeProgressStep = agent.activeProgress?.currentStep,
-                activeProgressPhase = agent.activeProgress?.phase
+                activeProgressPhase = agent.activeProgress?.phase,
+                activeBackgroundWorkers = activeBgWorkers
             )
         )
     }

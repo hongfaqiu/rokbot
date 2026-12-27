@@ -6758,6 +6758,25 @@ export class ToolRunner {
              VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
           )
           .run(uuid(), convId, userId, safeName, absPath, mime, sizeBytes, fileSha256, Date.now());
+        if (mime.startsWith('video/')) {
+          return {
+            output: {
+              ok: true,
+              path: absPath,
+              fileName: safeName,
+              mimeType: mime,
+              sizeBytes,
+              sentToChat: true,
+            },
+            videoAttachment: {
+              path: absPath,
+              fileName: safeName,
+              mimeType: mime,
+              sizeBytes,
+              ...(caption ? { caption } : {}),
+            },
+          };
+        }
         return {
           output: {
             ok: true,

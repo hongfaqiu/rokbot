@@ -405,6 +405,10 @@ private struct ChatContentView: View {
         vm.isRunning || (agent?.isRunning ?? false) || (agent?.isComposingMessage ?? false)
     }
 
+    private var hasActiveBackgroundWorkers: Bool {
+        ((resolvedActiveProgress?.runningWorkers ?? 0) + (resolvedActiveProgress?.runningJobs ?? 0)) > 0
+    }
+
     private var headerBotLivingState: BotLivingState {
         if isAgentActiveRunning {
             if vm.isStreamingAssistantText { return .streaming }
@@ -1231,6 +1235,12 @@ private struct ChatContentView: View {
             recomputeActivityPacing()
         }
         .onChange(of: vm.isStreamingAssistantText) { _, _ in
+            recomputeActivityPacing()
+        }
+        .onChange(of: resolvedActiveProgress?.runningWorkers) { _, _ in
+            recomputeActivityPacing()
+        }
+        .onChange(of: resolvedActiveProgress?.runningJobs) { _, _ in
             recomputeActivityPacing()
         }
         .onAppear {
@@ -3891,7 +3901,7 @@ private struct ChatContentView: View {
 
         let exitAnim = Animation.timingCurve(0.22, 1.0, 0.36, 1.0, duration: 0.26)
 
-        if !isAgentActiveRunning || vm.tailUserMessageFailed {
+        if (!isAgentActiveRunning && !hasActiveBackgroundWorkers) || vm.tailUserMessageFailed {
             withAnimation(exitAnim) {
                 showInTranscriptActivity = false
             }
@@ -3902,6 +3912,18 @@ private struct ChatContentView: View {
 
         if activityStartedAt == .distantPast || (!showInTranscriptActivity && activityDisplayTool == nil && !vm.isStreamingAssistantText) {
             activityStartedAt = Date()
+        }
+
+        if !isAgentActiveRunning && hasActiveBackgroundWorkers {
+            activityDisplayTool = nil
+            activityLivingState = .working
+            if !showInTranscriptActivity {
+                activityStepChangedAt = Date()
+                withAnimation(.spring(response: 0.34, dampingFraction: 0.72)) {
+                    showInTranscriptActivity = true
+                }
+            }
+            return
         }
 
         if let tool = vm.activeToolName, !tool.isEmpty {

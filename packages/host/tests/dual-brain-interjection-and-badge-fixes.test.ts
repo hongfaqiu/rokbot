@@ -591,4 +591,135 @@ describe('Dual-brain frontdesk UX, interjection replies, awaitSubagent wakeup, a
       .all(bot.id) as Array<{ title: string; status: string }>;
     expect(openRows).toHaveLength(0);
   });
+
+  it('exposes send_file/video tools on frontdesk and enforces first-person natural voice directive', async () => {
+    expect(FRONTDESK_SLIM_TOOLS.has('send_file')).toBe(true);
+    expect(FRONTDESK_SLIM_TOOLS.has('box_send_file')).toBe(true);
+    expect(FRONTDESK_SLIM_TOOLS.has('GenerateVideo')).toBe(true);
+    expect(FRONTDESK_SLIM_TOOLS.has('render_pdf')).toBe(true);
+
+    const mock = await startMockOpenAi((_body, _idx, res) => {
+      writeSseText(res, '好的，我这就去查。');
+    });
+    const { server, admin } = createServerAndAdmin();
+    server.db.setHostSettings(admin.id, 'admin', { dualBrainFrontdesk: true });
+    server.db.saveModelConfig(
+      {
+        version: 1,
+        providers: [{ id: 'p-mock', name: 'Mock', apiFormat: 'openai', baseUrl: mock.url, apiKey: 'sk-test' }],
+        profiles: [{ id: 'prof-1', name: 'Fast', providerId: 'p-mock', model: 'test-model' }],
+        defaultRoute: { profileId: 'prof-1', effort: 'default', fallbacks: [] },
+        botRoutes: {},
+        botVoiceRoutes: {},
+        scenarioRoutes: {},
+      },
+      'ok',
+      null,
+    );
+    const bot = server.db.listAllAgentRecords()[0]!;
+    server.kernel.sendPrompt({ agentId: bot.id, userId: admin.id, clientNonce: 'voice-1', prompt: '你好' });
+    await server.kernel.drainAgent(bot.id);
+    const sys = String(mock.calls[0]!.messages[0]!.content ?? '');
+    expect(sys).toContain('First-person natural voice');
+    expect(sys).toContain('我让人');
+    expect(sys).toContain('子任务');
+  });
+
+  it('publishes video send_file artifacts from non-voice workers as video entries and suppresses voice worker chat leakage', async () => {
+    const mock = await startMockOpenAi((body, idx, res) => {
+      const hasToolRes = body.messages.some((m) => m.role === 'tool');
+      if (!hasToolRes) {
+        const lastUser = [...body.messages].reverse().find((m) => m.role === 'user');
+        const txt = String(lastUser?.content ?? '');
+        const filePath = txt.match(/PATH:(\S+)/)?.[1] ?? '';
+        writeSseTextAndToolCall(res, '', {
+          id: `tc-vid-${idx}`,
+          name: 'send_file',
+          arguments: { path: filePath, caption: 'Promo Video' },
+        });
+        return;
+      }
+      writeSseText(res, '已发给你。');
+    });
+
+    const { server, admin } = createServerAndAdmin();
+    server.db.setHostSettings(admin.id, 'admin', { dualBrainFrontdesk: true });
+    server.db.saveModelConfig(
+      {
+        version: 1,
+        providers: [{ id: 'p-mock', name: 'Mock', apiFormat: 'openai', baseUrl: mock.url, apiKey: 'sk-test' }],
+        profiles: [{ id: 'prof-1', name: 'Fast', providerId: 'p-mock', model: 'test-model' }],
+        defaultRoute: { profileId: 'prof-1', effort: 'default', fallbacks: [] },
+        botRoutes: {},
+        botVoiceRoutes: {},
+        scenarioRoutes: {},
+      },
+      'ok',
+      null,
+    );
+    const bot = server.db.listAllAgentRecords()[0]!;
+    const attDir = path.join(server.db.agentsDir, bot.id, 'attachments');
+    fs.mkdirSync(attDir, { recursive: true });
+    const mp4Path = path.join(attDir, 'demo-promo.mp4');
+    fs.writeFileSync(mp4Path, Buffer.from([0x00, 0x00, 0x00, 0x18, 0x66, 0x74, 0x79, 0x70, 0x6d, 0x70, 0x34, 0x32]));
+
+    // 1. Direct send_file returns videoAttachment (not fileAttachment) for video/* MIME
+    const directRes = await server.kernel.tools.execute(bot.id, admin.id, 'send_file', {
+      path: mp4Path,
+      caption: 'Direct Video',
+    });
+    expect(directRes.isError).not.toBe(true);
+    expect(directRes.videoAttachment?.mimeType).toBe('video/mp4');
+    expect(directRes.fileAttachment).toBeUndefined();
+
+    // 2. Non-voice worker executing send_file publishes a transcript video entry and syncs activeProgress immediately
+    const upsertedEvents: Array<{ agent?: { activeProgress?: { runningWorkers?: number } | null } }> = [];
+    const origPublish = server.bus.publish.bind(server.bus);
+    vi.spyOn(server.bus, 'publish').mockImplementation((channel, payload, opts) => {
+      if (channel === 'agent-upserted') {
+        upsertedEvents.push(payload as { agent?: { activeProgress?: { runningWorkers?: number } | null } });
+      }
+      return origPublish(channel, payload, opts);
+    });
+
+    const dispatched = await server.kernel.dispatchWorkerTask({
+      parentAgentId: bot.id,
+      conversationAgentId: bot.id,
+      userId: admin.id,
+      prompt: `Send PATH:${mp4Path}`,
+      subagentType: 'generalPurpose',
+      background: true,
+    });
+    expect(dispatched.ok).toBe(true);
+    expect(upsertedEvents.some((e) => (e.agent?.activeProgress?.runningWorkers ?? 0) >= 1)).toBe(true);
+    await server.kernel.awaitSubagent(String(dispatched.subagentId), 5_000, bot.id, { suppressWakeup: true });
+    await server.kernel.drainAgent(bot.id);
+
+    const afterChatWorker = server.db.getTranscriptTail(bot.id, undefined, 20).entries;
+    const videoEntries = afterChatWorker.filter(
+      (e) =>
+        e.kind === 'send-message' &&
+        (e as { message?: { type?: string } }).message?.type === 'video',
+    );
+    expect(videoEntries).toHaveLength(1);
+
+    // 3. Voice-origin worker must NOT leak send_file entries into main chat transcript
+    const voiceWorker = server.kernel.executeSubagentLoop({
+      parentAgentId: bot.id,
+      conversationAgentId: bot.id,
+      userId: admin.id,
+      prompt: `Send PATH:${mp4Path}`,
+      subagentType: 'generalPurpose',
+      background: true,
+      origin: 'voice',
+    });
+    await voiceWorker.promise;
+    const afterVoiceWorker = server.db.getTranscriptTail(bot.id, undefined, 20).entries;
+    const videoEntriesAfterVoice = afterVoiceWorker.filter(
+      (e) =>
+        e.kind === 'send-message' &&
+        (e as { message?: { type?: string } }).message?.type === 'video',
+    );
+    expect(videoEntriesAfterVoice).toHaveLength(1);
+  });
 });

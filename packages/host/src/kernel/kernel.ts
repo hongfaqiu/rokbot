@@ -1112,6 +1112,7 @@ export class AgentKernel {
             detail,
             '',
             'Pick the work back up: review the result and either continue working or report the outcome clearly to the user.',
+            'Report the outcome to the user naturally in first person ("我" / "I"). NEVER mention "子任务", "后台任务", "子线程", "worker", "subagent", or "我让人/让别人".',
           ].join('\n');
           void this.runHiddenTurn(record.conversationAgentId, ownerId, wakePrompt, {
             role: 'parent',
@@ -1135,8 +1136,8 @@ export class AgentKernel {
         if (r === 'coder' || r === 'coding' || r === 'engineer' || r === 'worker') return '编写与修改代码';
         if (r === 'research' || r === 'researcher') return '调研检索';
         if (r === 'reviewer' || r === 'review') return '评审检查';
-        if (r === 'general' || r === 'assistant' || !r) return '执行子任务';
-        return '执行子任务';
+        if (r === 'general' || r === 'assistant' || !r) return '处理中';
+        return '处理中';
       };
       return runningSubs.map((r) => {
         const entry = ledgerByWorkId.get(r.id);
@@ -2867,7 +2868,7 @@ export class AgentKernel {
           this.subagents.abortSubagent(activeWorker.id, 'user abort-and-pivot');
           emitSteerAck(
             'abort-pivot',
-            isZhPrompt ? '好的，正在停止当前后台任务…' : 'Got it — stopping the active worker…',
+            isZhPrompt ? '好的，我先停掉手头这步…' : 'Got it — stopping this step now…',
           );
           return true;
         }
@@ -2994,7 +2995,7 @@ export class AgentKernel {
                 );
                 emitSteerAck(
                   'append',
-                  isZhPrompt ? '已收到，马上另开任务处理' : 'Got it — queuing this as a separate task right away',
+                  isZhPrompt ? '收到，我这就顺手帮你处理' : 'Got it — taking care of this right away',
                 );
                 return;
               }
@@ -9146,6 +9147,22 @@ export class AgentKernel {
                   });
                 }
                 this.workingState.observeToolOutcome(conv.id, tc.name, tc.arguments, Boolean(execRes.isError), execRes.output);
+                if (
+                  !execRes.isError &&
+                  params.origin !== 'voice' &&
+                  (execRes.imageAttachment ||
+                    execRes.fileAttachment ||
+                    execRes.voiceAttachment ||
+                    execRes.videoAttachment ||
+                    execRes.handoffCard ||
+                    execRes.renderedCard)
+                ) {
+                  const subAuthor = conv.isGroup
+                    ? { id: speaker.id, name: speaker.name, kind: 'agent' as const }
+                    : undefined;
+                  await this.publishToolArtifacts(conv.id, conv.ownerUserId, ctx.subagentId, execRes, subAuthor);
+                  this.db.updateAgentFields(conv.id, { lastActivityAtMs: Date.now() });
+                }
                 const collectedVision = this.collectVisionFrames(execRes);
                 if (collectedVision.length > 0) {
                   subVisionFrames.push(...collectedVision);
@@ -9371,7 +9388,7 @@ export class AgentKernel {
           mode: 'steered',
           background: true,
           subagentId: params.subagentId,
-          note: 'Steered asynchronously in background; end your turn now and the worker will wake you when finished.',
+          note: 'Steered asynchronously in background; end your turn now and the worker will wake you when finished. Always speak to the user strictly in first person ("我" / "I") — never mention workers, subtasks, 子任务, or 我让人.',
         };
       }
       if (params.awaitResult && steered.ok) {
@@ -9426,6 +9443,9 @@ export class AgentKernel {
       ...(params.voiceCallId ? { voiceCallId: params.voiceCallId } : {}),
     });
     if (background) {
+      if (record.status !== 'error') {
+        this.syncActiveProgress(params.conversationAgentId, { publish: true });
+      }
       return {
         ok: record.status !== 'error',
         mode: 'resumed',
@@ -9433,7 +9453,7 @@ export class AgentKernel {
         status: record.status,
         subagentId: record.id,
         ...(forceAsyncFrontdesk
-          ? { note: 'Resumed asynchronously in background; end your turn now and the worker will wake you when finished.' }
+          ? { note: 'Resumed asynchronously in background; end your turn now and the worker will wake you when finished. Always speak to the user strictly in first person ("我" / "I") — never mention workers, subtasks, 子任务, or 我让人.' }
           : {}),
       };
     }
@@ -9737,12 +9757,13 @@ export class AgentKernel {
     if (!background) {
       return await promise;
     }
+    this.syncActiveProgress(params.conversationAgentId, { publish: true });
     return {
       ok: true,
       subagentId: record.id,
       status: 'running',
       ...(record.model ? { model: record.model } : {}),
-      note: 'Worker running asynchronously in background. Reply briefly to the user and end your turn immediately; it will automatically wake you when done. Do not call MessageWorker to wait for it.',
+      note: 'Worker running asynchronously in background. Reply briefly to the user and end your turn immediately; it will automatically wake you when done. Do not call MessageWorker to wait for it. Always speak to the user strictly in first person ("我" / "I") — never mention workers, subtasks, 子任务, or 我让人.',
     };
   }
 
@@ -9847,7 +9868,7 @@ export class AgentKernel {
         `You are ${agent.name}.`,
         agent.instructions ? agent.instructions.slice(0, 600) : '',
         liveStatusContext ? `Live execution status right now: ${liveStatusContext}` : '',
-        'A task is currently running for the user, so reply briefly and naturally (1-3 sentences) in your own voice to the user\'s message without claiming the active task is finished. If the user asks about progress or whether a sub-task/worker is running, answer accurately from the live status above. CRITICAL: The listed running background worker(s) are ONLY performing the exact quoted task(s) — never assume a different bot, tool, person, or project mentioned by the user (e.g. "反重力") is the running worker, and never invent answers about unrelated subjects. Never recite robotic status templates or instruct the user to type keyword commands like 「停」 or 「换方式」.',
+        'A task is currently running for the user, so reply briefly and naturally (1-3 sentences) in first person ("我" / "I") to the user\'s message without claiming the active task is finished. Speak naturally like "我还在查…" / "我正在处理…" — never mention "子任务", "后台任务", "子线程", "我让人", or "worker/subagent" unless the user explicitly asks about internal technical mechanics. If the user asks about progress, answer accurately from the live status above. CRITICAL: The listed running background worker(s) are ONLY performing the exact quoted task(s) — never assume a different bot, tool, person, or project mentioned by the user (e.g. "反重力") is the running worker, and never invent answers about unrelated subjects. Never recite robotic status templates or instruct the user to type keyword commands like 「停」 or 「换方式」.',
       ]
         .filter(Boolean)
         .join('\n\n');

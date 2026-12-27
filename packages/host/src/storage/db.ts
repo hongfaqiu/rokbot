@@ -3125,7 +3125,7 @@ export class HostDatabase {
           : undefined;
         return {
           id: w.workId,
-          title: formatTaskShortTitle(w.title, 44) || '子代理任务',
+          title: formatTaskShortTitle(w.title, 44) || '处理中',
           ...(cleanActivity ? { activity: cleanActivity } : {}),
           ...(w.model && w.model.trim() ? { model: w.model.trim() } : {}),
           ...(Number.isFinite(w.toolCallCount) ? { steps: Math.max(0, Math.floor(w.toolCallCount)) } : {}),
