@@ -33,6 +33,7 @@ import {
   LayoutGrid,
   Loader2,
   LogOut,
+  Mic,
   Play,
   Plus,
   RefreshCw,
@@ -77,7 +78,17 @@ import {
 } from '@/components/usage/UsageCharts';
 import { isSimplifiedChinese } from '@rokbot/protocol';
 import { LanguageSelect } from '@/components/common/LanguageSelect';
-import { bi } from '@/lib/i18n';
+import { bi, type Lang } from '@/lib/i18n';
+import {
+  acquireMicStream,
+  listAudioInputDevices,
+  readMicPreferences,
+  subscribeMicPreferences,
+  writeMicPreferences,
+  type AudioInputDeviceOption,
+  type MicPreferences,
+} from '@/lib/mic-capture';
+import { SoftwareMicAgc, isMicPermissionDeniedError } from '@/lib/voice-audio';
 import { isAdminAccount, isMemberAccount } from '@/lib/permissions';
 import { playNotificationSound, SOUND_OPTIONS, triggerHaptic } from '@/lib/sounds';
 import type { AppearanceMode, LocaleMode } from '@/lib/theme';
@@ -3994,6 +4005,362 @@ export const AppearanceSettingsPanel: React.FC = () => {
   );
 };
 
+const MicrophoneSettingsSection: React.FC<{ lang: Lang }> = ({ lang }) => {
+  const pushToast = useUiStore((s) => s.pushToast);
+  const [micPref, setMicPref] = useState<MicPreferences>(() => readMicPreferences());
+  const [devices, setDevices] = useState<AudioInputDeviceOption[]>([]);
+  const [testing, setTesting] = useState(false);
+  const [activeTrackLabel, setActiveTrackLabel] = useState('');
+  const [testLevel, setTestLevel] = useState(0);
+  const [testGain, setTestGain] = useState(1.0);
+  const [testError, setTestError] = useState<string | null>(null);
+  const testCleanupRef = useRef<(() => void) | null>(null);
+  const micPrefRef = useRef<MicPreferences>(micPref);
+  const agcRef = useRef<SoftwareMicAgc | null>(null);
+
+  const refreshDevices = async () => {
+    const list = await listAudioInputDevices();
+    setDevices(list);
+  };
+
+  useEffect(() => {
+    micPrefRef.current = micPref;
+    agcRef.current?.updateConfig({
+      enabled: micPref.autoBoost,
+      manualGain: micPref.inputGain,
+    });
+  }, [micPref]);
+
+  useEffect(() => {
+    void refreshDevices();
+    const unsub = subscribeMicPreferences((next) => {
+      micPrefRef.current = next;
+      setMicPref(next);
+    });
+    const md = typeof navigator !== 'undefined' ? navigator.mediaDevices : undefined;
+    const onChange = () => {
+      void refreshDevices();
+    };
+    if (md && typeof md.addEventListener === 'function') {
+      md.addEventListener('devicechange', onChange);
+    }
+    return () => {
+      unsub();
+      if (md && typeof md.removeEventListener === 'function') {
+        md.removeEventListener('devicechange', onChange);
+      }
+      testCleanupRef.current?.();
+      testCleanupRef.current = null;
+    };
+  }, []);
+
+  const stopMicTest = () => {
+    testCleanupRef.current?.();
+    testCleanupRef.current = null;
+    agcRef.current = null;
+    setTesting(false);
+    setTestLevel(0);
+    setTestGain(1.0);
+    setActiveTrackLabel('');
+  };
+
+  const startMicTest = async () => {
+    stopMicTest();
+    setTestError(null);
+    let stream: MediaStream | null = null;
+    let audioCtx: AudioContext | null = null;
+    let rafId = 0;
+    let stopped = false;
+
+    const cleanup = () => {
+      if (stopped) return;
+      stopped = true;
+      if (rafId) cancelAnimationFrame(rafId);
+      stream?.getTracks().forEach((t) => {
+        try {
+          t.stop();
+        } catch {
+          // ignore
+        }
+      });
+      void audioCtx?.close?.().catch(() => undefined);
+    };
+
+    try {
+      const pref = micPrefRef.current;
+      stream = await acquireMicStream('dictation', pref);
+      const track = stream.getAudioTracks()[0];
+      setActiveTrackLabel(track?.label?.trim() || bi('默认麦克风', 'Default microphone', lang));
+      void refreshDevices();
+
+      const AudioCtx =
+        typeof window !== 'undefined'
+          ? window.AudioContext ||
+            (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext
+          : undefined;
+      if (AudioCtx) {
+        audioCtx = new AudioCtx();
+        if (audioCtx.state === 'suspended' && typeof audioCtx.resume === 'function') {
+          void audioCtx.resume().catch(() => undefined);
+        }
+        const source = audioCtx.createMediaStreamSource(stream);
+        const analyser = audioCtx.createAnalyser();
+        analyser.fftSize = 512;
+        source.connect(analyser);
+
+        const agc = new SoftwareMicAgc({
+          enabled: pref.autoBoost,
+          manualGain: pref.inputGain,
+          targetRms: 0.11,
+          maxGain: 6.5,
+        });
+        agcRef.current = agc;
+
+        const floatBuf =
+          typeof analyser.getFloatTimeDomainData === 'function'
+            ? new Float32Array(analyser.fftSize || 512)
+            : null;
+        const byteBuf =
+          !floatBuf && typeof analyser.getByteTimeDomainData === 'function'
+            ? new Uint8Array(analyser.fftSize || 512)
+            : null;
+
+        const tick = () => {
+          if (stopped) return;
+          let sumSq = 0;
+          let peak = 0;
+          let count = 0;
+          if (floatBuf) {
+            analyser.getFloatTimeDomainData(floatBuf);
+            count = floatBuf.length;
+            for (let i = 0; i < count; i += 1) {
+              const s = floatBuf[i] ?? 0;
+              sumSq += s * s;
+              const a = Math.abs(s);
+              if (a > peak) peak = a;
+            }
+          } else if (byteBuf) {
+            analyser.getByteTimeDomainData(byteBuf);
+            count = byteBuf.length;
+            for (let i = 0; i < count; i += 1) {
+              const s = ((byteBuf[i] ?? 128) - 128) / 128;
+              sumSq += s * s;
+              const a = Math.abs(s);
+              if (a > peak) peak = a;
+            }
+          }
+          const rawRms = count > 0 ? Math.sqrt(sumSq / count) : 0;
+          const gain = agc.computeGain(rawRms, peak);
+          const boostedRms = Math.min(1, rawRms * gain);
+          setTestGain(gain);
+          setTestLevel(Math.max(0, Math.min(1, boostedRms * 4.5)));
+          rafId = requestAnimationFrame(tick);
+        };
+        rafId = requestAnimationFrame(tick);
+      }
+
+      testCleanupRef.current = cleanup;
+      setTesting(true);
+    } catch (err) {
+      cleanup();
+      const msg = isMicPermissionDeniedError(err)
+        ? bi('麦克风权限被拒绝', 'Microphone permission denied', lang)
+        : bi('无法打开麦克风，请检查输入设备', 'Unable to open microphone, check input device', lang);
+      setTestError(msg);
+      pushToast(msg, 'danger');
+    }
+  };
+
+  return (
+    <section className="space-y-2" data-testid="settings-mic-section">
+      <div className="text-[12px] font-medium text-[var(--rok-text-muted)]">
+        {bi('麦克风与收音', 'Microphone & Voice Input', lang)}
+      </div>
+      <div className="p-4 rounded-[16px] bg-[var(--rok-bg-paper)] border border-[var(--rok-border-subtle)] space-y-3.5">
+        <div className="space-y-1.5">
+          <div className="flex items-center justify-between gap-2">
+            <div className="text-[13.5px] font-medium">{bi('输入麦克风', 'Input microphone', lang)}</div>
+            <button
+              type="button"
+              data-testid="settings-mic-refresh-btn"
+              onClick={() => void refreshDevices()}
+              className="text-xs text-[var(--rok-text-muted)] hover:text-[var(--rok-text-primary)] inline-flex items-center gap-1 cursor-pointer"
+            >
+              <RefreshCw className="w-3 h-3" />
+              {bi('刷新设备', 'Refresh', lang)}
+            </button>
+          </div>
+          <select
+            data-testid="settings-mic-device-select"
+            value={micPref.deviceId}
+            onChange={(e) => {
+              const next = writeMicPreferences({ deviceId: e.target.value });
+              setMicPref(next);
+              if (testing) {
+                void startMicTest();
+              }
+            }}
+            className="w-full h-9 px-3 rounded-[10px] border border-[var(--rok-border)] bg-[var(--rok-bg-card)] text-[13px] text-[var(--rok-text-primary)] outline-none cursor-pointer"
+          >
+            <option value="">{bi('系统默认麦克风', 'System default microphone', lang)}</option>
+            {devices.map((d) => (
+              <option key={d.deviceId} value={d.deviceId}>
+                {d.label ||
+                  (d.isDefault
+                    ? bi('默认输入设备', 'Default input device', lang)
+                    : d.isCommunications
+                      ? bi('通信输入设备', 'Communications input device', lang)
+                      : `${bi('麦克风', 'Microphone', lang)} (${d.deviceId.slice(0, 6)})`)}
+              </option>
+            ))}
+          </select>
+        </div>
+
+        <div className="pt-3 border-t border-[var(--rok-border-subtle)] flex items-center justify-between gap-3">
+          <div>
+            <div className="text-[13.5px] font-medium">{bi('自动收音增强', 'Auto pickup boost', lang)}</div>
+            <div className="text-[12px] text-[var(--rok-text-muted)]">
+              {bi(
+                '智能抬升远距离或低音量麦克风电平，避免必须贴近说话',
+                'Automatically boosts quiet or far-field microphones safely',
+                lang,
+              )}
+            </div>
+          </div>
+          <RokBotSwitch
+            testId="settings-mic-autoboost-switch"
+            checked={micPref.autoBoost}
+            onChange={(checked) => {
+              setMicPref(writeMicPreferences({ autoBoost: checked }));
+            }}
+          />
+        </div>
+
+        <div className="pt-3 border-t border-[var(--rok-border-subtle)] space-y-1.5">
+          <div className="flex items-center justify-between gap-2">
+            <span className="text-[13.5px] font-medium">{bi('手动输入增益', 'Manual input gain', lang)}</span>
+            <span className="text-[12.5px] font-mono tabular-nums font-medium">
+              {micPref.inputGain.toFixed(1)}×
+            </span>
+          </div>
+          <input
+            type="range"
+            data-testid="settings-mic-gain-slider"
+            min="1.0"
+            max="4.0"
+            step="0.25"
+            value={micPref.inputGain}
+            onChange={(e) => {
+              setMicPref(writeMicPreferences({ inputGain: Number(e.target.value) }));
+            }}
+            className="w-full accent-[var(--rok-text-primary)] cursor-pointer"
+          />
+        </div>
+
+        <div className="pt-3 border-t border-[var(--rok-border-subtle)] space-y-2">
+          <div className="text-[13.5px] font-medium">{bi('通话收音灵敏度', 'Call pickup sensitivity', lang)}</div>
+          <div className="flex flex-wrap gap-1.5">
+            {(
+              [
+                { id: 'auto', zh: '自动', en: 'Auto' },
+                { id: 'high', zh: '高灵敏（远场）', en: 'High (Far-field)' },
+                { id: 'normal', zh: '标准', en: 'Standard' },
+              ] as const
+            ).map((opt) => {
+              const active = micPref.sensitivity === opt.id;
+              return (
+                <button
+                  key={opt.id}
+                  type="button"
+                  data-testid={`settings-mic-sensitivity-${opt.id}`}
+                  aria-pressed={active}
+                  onClick={() => {
+                    setMicPref(writeMicPreferences({ sensitivity: opt.id }));
+                  }}
+                  className={`h-7 px-3 rounded-full text-xs transition cursor-pointer border ${
+                    active
+                      ? 'border-[var(--rok-text-primary)] bg-[var(--rok-bg-surface-2)] font-semibold text-[var(--rok-text-primary)]'
+                      : 'border-[var(--rok-border)] bg-[var(--rok-bg-card)] text-[var(--rok-text-secondary)] hover:bg-[var(--rok-bg-surface-2)]/60'
+                  }`}
+                >
+                  {bi(opt.zh, opt.en, lang)}
+                </button>
+              );
+            })}
+          </div>
+        </div>
+
+        <div className="pt-3 border-t border-[var(--rok-border-subtle)] flex items-center justify-between gap-3">
+          <div>
+            <div className="text-[13.5px] font-medium">
+              {bi('语音输入浏览器降噪', 'Dictation browser noise suppression', lang)}
+            </div>
+            <div className="text-[12px] text-[var(--rok-text-muted)]">
+              {bi(
+                'Windows 推荐保持关闭，避免与系统驱动降噪叠加导致正常距离人声被压低',
+                'Recommended off on Windows to avoid double noise suppression attenuating speech',
+                lang,
+              )}
+            </div>
+          </div>
+          <RokBotSwitch
+            testId="settings-mic-dictation-ns-switch"
+            checked={micPref.dictationNoiseSuppression}
+            onChange={(checked) => {
+              setMicPref(writeMicPreferences({ dictationNoiseSuppression: checked }));
+              if (testing) {
+                void startMicTest();
+              }
+            }}
+          />
+        </div>
+
+        <div className="pt-3 border-t border-[var(--rok-border-subtle)] space-y-2.5">
+          <div className="flex items-center justify-between gap-2 flex-wrap">
+            <button
+              type="button"
+              data-testid="settings-mic-test-btn"
+              onClick={() => {
+                if (testing) {
+                  stopMicTest();
+                } else {
+                  void startMicTest();
+                }
+              }}
+              className={`h-8 px-4 rounded-full text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer ${
+                testing
+                  ? 'bg-[var(--rok-danger)] text-white'
+                  : 'bg-[var(--rok-accent)] text-[var(--rok-accent-text)]'
+              }`}
+            >
+              <Mic className="w-3.5 h-3.5" />
+              {testing ? bi('停止测试', 'Stop test', lang) : bi('测试收音', 'Test mic', lang)}
+            </button>
+            {testing && (
+              <span className="text-xs text-[var(--rok-text-secondary)] truncate">
+                {activeTrackLabel} ·{' '}
+                <span className="font-mono tabular-nums font-medium">{testGain.toFixed(1)}×</span>
+              </span>
+            )}
+          </div>
+          {testing && (
+            <div
+              data-testid="settings-mic-level-bar"
+              className="h-2.5 w-full rounded-full bg-[var(--rok-bg-surface-2)] overflow-hidden"
+            >
+              <div
+                className="h-full rounded-full bg-[#10B981] transition-all duration-75"
+                style={{ width: `${Math.round(testLevel * 100)}%` }}
+              />
+            </div>
+          )}
+          {testError && <div className="text-xs text-[var(--rok-danger)]">{testError}</div>}
+        </div>
+      </div>
+    </section>
+  );
+};
+
 export const NotificationsSettingsPanel: React.FC = () => {
   const lang = useSessionStore((s) => s.lang);
   const soundId = useSessionStore((s) => s.soundId);
@@ -4441,6 +4808,8 @@ export const NotificationsSettingsPanel: React.FC = () => {
           </div>
         </div>
       </section>
+
+      <MicrophoneSettingsSection lang={lang} />
     </div>
   );
 };

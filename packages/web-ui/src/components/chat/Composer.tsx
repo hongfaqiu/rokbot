@@ -28,6 +28,12 @@ import {
 } from 'lucide-react';
 import type { AgentSummary, SuggestionsResponse } from '@rokbot/protocol';
 import { bi } from '@/lib/i18n';
+import {
+  acquireMicStream,
+  createBoostedDictationRecorderStream,
+  readMicPreferences,
+} from '@/lib/mic-capture';
+import { isMicPermissionDeniedError } from '@/lib/voice-audio';
 import { prewarmAudioContext } from '@/lib/voice-diagnostics';
 import {
   COMPOSER_FOCUS_EVENT,
@@ -437,6 +443,8 @@ export const Composer: React.FC<ComposerProps> = ({
   const imageInputRef = useRef<HTMLInputElement>(null);
   const completionAbortRef = useRef<AbortController | null>(null);
   const recorderRef = useRef<MediaRecorder | null>(null);
+  const dictationBoostCleanupRef = useRef<(() => void) | null>(null);
+  const dictationBoostPausedRef = useRef<{ current: boolean } | null>(null);
   const dictationCancelledRef = useRef(false);
   const dictationAutoSendRef = useRef(false);
   const dictationSessionIdRef = useRef(0);
@@ -1321,6 +1329,10 @@ export const Composer: React.FC<ComposerProps> = ({
     setDraftText(agent.id, dictationBaseDraftRef.current);
     if (recorderRef.current && recorderRef.current.state !== 'inactive') {
       recorderRef.current.stop();
+    } else {
+      dictationBoostCleanupRef.current?.();
+      dictationBoostCleanupRef.current = null;
+      dictationBoostPausedRef.current = null;
     }
   };
 
@@ -1330,10 +1342,12 @@ export const Composer: React.FC<ComposerProps> = ({
     if (dictationPaused) {
       rec.resume?.();
       dictationPausedRef.current = false;
+      if (dictationBoostPausedRef.current) dictationBoostPausedRef.current.current = false;
       setDictationPaused(false);
     } else {
       rec.pause?.();
       dictationPausedRef.current = true;
+      if (dictationBoostPausedRef.current) dictationBoostPausedRef.current.current = true;
       setDictationPaused(true);
     }
   };
@@ -1358,22 +1372,43 @@ export const Composer: React.FC<ComposerProps> = ({
     dictationLastPartialBytesRef.current = 0;
     dictationLastPartialTextRef.current = '';
     try {
-      const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
-      const recorder = new MediaRecorder(stream);
+      const micPref = readMicPreferences();
+      const rawStream = await acquireMicStream('dictation', micPref);
+      if (dictationCancelledRef.current || sessionId !== dictationSessionIdRef.current) {
+        rawStream.getTracks().forEach((t) => t.stop());
+        return;
+      }
+      const boosted = createBoostedDictationRecorderStream(rawStream, micPref);
+      dictationBoostCleanupRef.current = boosted.cleanup;
+      dictationBoostPausedRef.current = boosted.isPausedRef;
+
+      let recorder: MediaRecorder;
+      const canProbeMime = typeof MediaRecorder.isTypeSupported === 'function';
+      if (canProbeMime && MediaRecorder.isTypeSupported('audio/webm;codecs=opus')) {
+        try {
+          recorder = new MediaRecorder(boosted.stream, {
+            mimeType: 'audio/webm;codecs=opus',
+            audioBitsPerSecond: 64_000,
+          });
+        } catch {
+          recorder = new MediaRecorder(boosted.stream);
+        }
+      } else {
+        recorder = new MediaRecorder(boosted.stream);
+      }
       const chunks: Blob[] = [];
 
-      let audioCtx: AudioContext | null = null;
       let rafId = 0;
-      if (typeof AudioContext !== 'undefined') {
+      const analyser = boosted.analyser;
+      if (analyser) {
         try {
-          audioCtx = new AudioContext();
-          const source = audioCtx.createMediaStreamSource(stream);
-          const analyser = audioCtx.createAnalyser();
-          analyser.fftSize = 64;
-          source.connect(analyser);
-          const bins = new Uint8Array(analyser.frequencyBinCount);
+          const bins = new Uint8Array(analyser.frequencyBinCount || 32);
           const tick = () => {
-            analyser.getByteFrequencyData(bins);
+            if (typeof analyser.getByteFrequencyData === 'function') {
+              analyser.getByteFrequencyData(bins);
+            } else if (typeof analyser.getByteTimeDomainData === 'function') {
+              analyser.getByteTimeDomainData(bins);
+            }
             const bars = Array.from({ length: 16 }, (_, i) => {
               const v = bins[i % bins.length] ?? 0;
               return Math.max(0.18, Math.min(1, v / 180));
@@ -1431,8 +1466,12 @@ export const Composer: React.FC<ComposerProps> = ({
       };
       recorder.onstop = async () => {
         if (rafId) cancelAnimationFrame(rafId);
-        void audioCtx?.close().catch(() => undefined);
-        stream.getTracks().forEach((t) => t.stop());
+        boosted.cleanup();
+        if (dictationBoostCleanupRef.current === boosted.cleanup) {
+          dictationBoostCleanupRef.current = null;
+          dictationBoostPausedRef.current = null;
+        }
+        rawStream.getTracks().forEach((t) => t.stop());
         if (dictationCancelledRef.current || sessionId !== dictationSessionIdRef.current) {
           dictationCancelledRef.current = false;
           return;
@@ -1466,8 +1505,13 @@ export const Composer: React.FC<ComposerProps> = ({
         recorder.start();
       }
       setDictating(true);
-    } catch {
-      const msg = bi('无法访问麦克风', 'Microphone permission denied', lang);
+    } catch (err) {
+      dictationBoostCleanupRef.current?.();
+      dictationBoostCleanupRef.current = null;
+      dictationBoostPausedRef.current = null;
+      const msg = isMicPermissionDeniedError(err)
+        ? bi('无法访问麦克风', 'Microphone permission denied', lang)
+        : bi('麦克风不可用，请检查输入设备', 'Microphone unavailable, check input device', lang);
       setDictationError(msg);
       pushToast(msg, 'danger');
     }

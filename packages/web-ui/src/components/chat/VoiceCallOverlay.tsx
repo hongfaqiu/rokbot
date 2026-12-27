@@ -34,18 +34,30 @@ import {
 import {
   ClientSilenceVad,
   DEFAULT_VAD_SILENCE_MS,
+  SoftwareMicAgc,
   VOICE_PCM_SAMPLE_RATE,
   VOICE_VAD_PACING_OPTIONS,
-  VOICE_WORKLET_PROCESSOR_SOURCE,
   computePcmRms,
+  ensureVoiceWorkletModule,
+  mixInputChannelsToMono,
   resolveVoiceVadPacing,
   type VoiceVadPacing,
   float32ToPcm16Base64,
-  isMicPermissionDeniedError,
   pcm16Base64ToFloat32,
   playVoiceChime,
   resampleFloat32To24kHz,
 } from '@/lib/voice-audio';
+import {
+  acquireMicStream,
+  getVadThresholdsForSensitivity,
+  listAudioInputDevices,
+  readMicPreferences,
+  subscribeMicPreferences,
+  writeMicPreferences,
+  type AudioInputDeviceOption,
+  type MicPreferences,
+  type MicSensitivityPreset,
+} from '@/lib/mic-capture';
 import { generateNonce, useChatStore } from '@/stores/chat-store';
 import { useRosterStore } from '@/stores/roster-store';
 import { useSessionStore } from '@/stores/session-store';
@@ -146,11 +158,19 @@ interface StoredVoicePref {
   vadPacing?: VoiceVadPacing;
 }
 
-function turnDetectionForPacing(pacing: VoiceVadPacing): Record<string, unknown> | null {
+function turnDetectionForPacing(
+  pacing: VoiceVadPacing,
+  sensitivity: MicSensitivityPreset = 'auto',
+): Record<string, unknown> | null {
   const opt = VOICE_VAD_PACING_OPTIONS.find((o) => o.id === pacing) ?? VOICE_VAD_PACING_OPTIONS[1]!;
-  return opt.silenceMs === null
-    ? null
-    : { type: 'server_vad', silence_duration_ms: opt.silenceMs };
+  if (opt.silenceMs === null) return null;
+  const th = getVadThresholdsForSensitivity(sensitivity);
+  return {
+    type: 'server_vad',
+    silence_duration_ms: opt.silenceMs,
+    threshold: th.hostSpeechThreshold,
+    silence_threshold: th.hostSilenceThreshold,
+  };
 }
 
 function silenceMsForPacing(pacing: VoiceVadPacing): number {
@@ -478,6 +498,8 @@ export const VoiceCallOverlay: React.FC<{ hiddenByNav?: boolean }> = ({ hiddenBy
   const [selectedLanguage, setSelectedLanguage] = useState('auto');
   const [speed, setSpeed] = useState(1.0);
   const [vadPacing, setVadPacing] = useState<VoiceVadPacing>('normal');
+  const [micPref, setMicPref] = useState<MicPreferences>(() => readMicPreferences());
+  const [micDevices, setMicDevices] = useState<AudioInputDeviceOption[]>([]);
   const [prefFeedback, setPrefFeedback] = useState<'none' | 'applied' | 'saved'>('none');
   const [gearOpen, setGearOpen] = useState(false);
   const [captionsOpen, setCaptionsOpen] = useState(false);
@@ -517,6 +539,9 @@ export const VoiceCallOverlay: React.FC<{ hiddenByNav?: boolean }> = ({ hiddenBy
   const micScriptProcRef = useRef<ScriptProcessorNode | null>(null);
   const micSilentGainRef = useRef<GainNode | null>(null);
   const vadRef = useRef<ClientSilenceVad | null>(null);
+  const micAgcRef = useRef<SoftwareMicAgc | null>(null);
+  const micPrefRef = useRef<MicPreferences>(micPref);
+  const micSetupSeqRef = useRef(0);
   const vadPacingRef = useRef<VoiceVadPacing>('normal');
   const rafRef = useRef<number | null>(null);
   const activeAudioRef = useRef<HTMLAudioElement | null>(null);
@@ -562,6 +587,52 @@ export const VoiceCallOverlay: React.FC<{ hiddenByNav?: boolean }> = ({ hiddenBy
   useEffect(() => {
     activityRef.current = activity;
   }, [activity]);
+
+  useEffect(() => {
+    micPrefRef.current = micPref;
+  }, [micPref]);
+
+  const refreshMicDevices = useCallback(async () => {
+    const list = await listAudioInputDevices();
+    setMicDevices(list);
+  }, []);
+
+  useEffect(() => {
+    const unsub = subscribeMicPreferences((next) => {
+      micPrefRef.current = next;
+      setMicPref(next);
+      const th = getVadThresholdsForSensitivity(next.sensitivity);
+      micAgcRef.current?.updateConfig({
+        enabled: next.autoBoost,
+        manualGain: next.inputGain,
+        targetRms: th.agcTargetRms,
+        maxGain: th.agcMaxGain,
+      });
+      vadRef.current?.updateConfig({
+        speechThreshold: th.clientSpeechThreshold,
+        silenceThreshold: th.clientSilenceThreshold,
+      });
+    });
+    return unsub;
+  }, []);
+
+  useEffect(() => {
+    if (!agentId) return;
+    if (gearOpen || phase === 'live') {
+      void refreshMicDevices();
+    }
+    const md = typeof navigator !== 'undefined' ? navigator.mediaDevices : undefined;
+    if (!md || typeof md.addEventListener !== 'function') return;
+    const onChange = () => {
+      void refreshMicDevices();
+    };
+    md.addEventListener('devicechange', onChange);
+    return () => {
+      if (typeof md.removeEventListener === 'function') {
+        md.removeEventListener('devicechange', onChange);
+      }
+    };
+  }, [agentId, gearOpen, phase, refreshMicDevices]);
 
   const stopActiveAudio = useCallback(() => {
     playbackGenRef.current += 1;
@@ -1102,12 +1173,14 @@ export const VoiceCallOverlay: React.FC<{ hiddenByNav?: boolean }> = ({ hiddenBy
       micAnalyserRef.current = null;
       vadRef.current?.reset();
       vadRef.current = null;
+      micAgcRef.current = null;
       streamRef.current?.getTracks().forEach((t) => t.stop());
       streamRef.current = null;
     };
 
     const setupMicCapture = async () => {
       if (cancelled || userEndedRef.current) return;
+      const mySeq = ++micSetupSeqRef.current;
       prewarmAudioContext();
       if (!navigator.mediaDevices?.getUserMedia) {
         setMicStatus('unavailable');
@@ -1118,7 +1191,7 @@ export const VoiceCallOverlay: React.FC<{ hiddenByNav?: boolean }> = ({ hiddenBy
       cleanupMicNodes();
       const monitor = new MicActivityMonitor({
         onFault: (fault) => {
-          if (!cancelled && !userEndedRef.current) {
+          if (!cancelled && !userEndedRef.current && mySeq === micSetupSeqRef.current) {
             setMicFault(fault);
           }
         },
@@ -1126,21 +1199,10 @@ export const VoiceCallOverlay: React.FC<{ hiddenByNav?: boolean }> = ({ hiddenBy
       monitor.setMuted(mutedRef.current);
       micMonitorRef.current = monitor;
       try {
-        let stream: MediaStream;
-        try {
-          stream = await navigator.mediaDevices.getUserMedia({
-            audio: {
-              echoCancellation: true,
-              noiseSuppression: true,
-              autoGainControl: true,
-            },
-          });
-        } catch (constraintErr) {
-          if (isMicPermissionDeniedError(constraintErr)) throw constraintErr;
-          stream = await navigator.mediaDevices.getUserMedia({ audio: true });
-        }
+        const activeMicPref = micPrefRef.current;
+        const stream = await acquireMicStream('voice-call', activeMicPref);
 
-        if (cancelled || userEndedRef.current) {
+        if (cancelled || userEndedRef.current || mySeq !== micSetupSeqRef.current) {
           stream.getTracks().forEach((t) => t.stop());
           return;
         }
@@ -1150,6 +1212,9 @@ export const VoiceCallOverlay: React.FC<{ hiddenByNav?: boolean }> = ({ hiddenBy
         });
         setMicStatus('active');
         setMicFault(null);
+        void listAudioInputDevices().then((list) => {
+          if (!cancelled && !userEndedRef.current) setMicDevices(list);
+        });
 
         const ctx = ensureAudioContext();
         if (!ctx) return;
@@ -1163,8 +1228,19 @@ export const VoiceCallOverlay: React.FC<{ hiddenByNav?: boolean }> = ({ hiddenBy
         source.connect(micAnalyser);
         micAnalyserRef.current = micAnalyser;
 
+        const thresholds = getVadThresholdsForSensitivity(activeMicPref.sensitivity);
+        const agc = new SoftwareMicAgc({
+          enabled: activeMicPref.autoBoost,
+          manualGain: activeMicPref.inputGain,
+          targetRms: thresholds.agcTargetRms,
+          maxGain: thresholds.agcMaxGain,
+        });
+        micAgcRef.current = agc;
+
         const activePacing = vadPacingRef.current;
         const vad = new ClientSilenceVad({
+          speechThreshold: thresholds.clientSpeechThreshold,
+          silenceThreshold: thresholds.clientSilenceThreshold,
           enabled: activePacing !== 'manual',
           silenceMs: silenceMsForPacing(activePacing),
           onSpeechStart: () => {
@@ -1204,15 +1280,20 @@ export const VoiceCallOverlay: React.FC<{ hiddenByNav?: boolean }> = ({ hiddenBy
         };
 
         const handleMicChunk = (rawChunk: Float32Array, sampleRate: number) => {
-          if (cancelled || userEndedRef.current || mutedRef.current) return;
+          if (cancelled || userEndedRef.current || mutedRef.current || mySeq !== micSetupSeqRef.current) {
+            return;
+          }
           micMonitorRef.current?.recordPcm(rawChunk);
           const resampled = resampleFloat32To24kHz(rawChunk, sampleRate, VOICE_PCM_SAMPLE_RATE);
-          const rms = computePcmRms(resampled);
+          const processed = agc.process(resampled, {
+            freezeAdaptation: activityRef.current === 'agent-speaking',
+          });
+          const rms = computePcmRms(processed);
           vad.processFrame(rms, Date.now());
 
-          const merged = new Float32Array(pendingPcm.length + resampled.length);
+          const merged = new Float32Array(pendingPcm.length + processed.length);
           merged.set(pendingPcm, 0);
-          merged.set(resampled, pendingPcm.length);
+          merged.set(processed, pendingPcm.length);
           if (merged.length >= 480) {
             flushPcmFrame(merged);
             pendingPcm = new Float32Array(0);
@@ -1222,57 +1303,53 @@ export const VoiceCallOverlay: React.FC<{ hiddenByNav?: boolean }> = ({ hiddenBy
         };
 
         let workletAttached = false;
-        if (
-          ctx.audioWorklet &&
-          typeof ctx.audioWorklet.addModule === 'function' &&
-          typeof AudioWorkletNode !== 'undefined' &&
-          typeof Blob !== 'undefined' &&
-          typeof URL !== 'undefined' &&
-          typeof URL.createObjectURL === 'function'
-        ) {
-          let blobUrl: string | null = null;
+        const workletLoaded = await ensureVoiceWorkletModule(ctx);
+        if (workletLoaded && !cancelled && !userEndedRef.current && mySeq === micSetupSeqRef.current) {
           try {
-            const blob = new Blob([VOICE_WORKLET_PROCESSOR_SOURCE], {
-              type: 'application/javascript',
-            });
-            blobUrl = URL.createObjectURL(blob);
-            await ctx.audioWorklet.addModule(blobUrl);
-            if (!cancelled && !userEndedRef.current) {
-              const workletNode = new AudioWorkletNode(ctx, 'rokbot-pcm-processor');
-              workletNode.port.onmessage = (ev: MessageEvent) => {
-                if (ev.data instanceof Float32Array) {
-                  handleMicChunk(ev.data, ctx.sampleRate || VOICE_PCM_SAMPLE_RATE);
-                }
-              };
-              const silentGain = ctx.createGain();
-              silentGain.gain.value = 0;
-              source.connect(workletNode);
-              workletNode.connect(silentGain);
-              silentGain.connect(ctx.destination);
-              micWorkletRef.current = workletNode;
-              micSilentGainRef.current = silentGain;
-              workletAttached = true;
-            }
+            const workletNode = new AudioWorkletNode(ctx, 'rokbot-pcm-processor');
+            workletNode.port.onmessage = (ev: MessageEvent) => {
+              if (ev.data instanceof Float32Array) {
+                handleMicChunk(ev.data, ctx.sampleRate || VOICE_PCM_SAMPLE_RATE);
+              }
+            };
+            const silentGain = ctx.createGain();
+            silentGain.gain.value = 0;
+            source.connect(workletNode);
+            workletNode.connect(silentGain);
+            silentGain.connect(ctx.destination);
+            micWorkletRef.current = workletNode;
+            micSilentGainRef.current = silentGain;
+            workletAttached = true;
           } catch {
             workletAttached = false;
-          } finally {
-            if (blobUrl) {
-              try {
-                URL.revokeObjectURL(blobUrl);
-              } catch {
-                // ignore
-              }
-            }
           }
         }
 
-        if (!workletAttached && !cancelled && typeof ctx.createScriptProcessor === 'function') {
-          const proc = ctx.createScriptProcessor(2048, 1, 1);
+        if (
+          !workletAttached &&
+          !cancelled &&
+          !userEndedRef.current &&
+          mySeq === micSetupSeqRef.current &&
+          typeof ctx.createScriptProcessor === 'function'
+        ) {
+          const proc = ctx.createScriptProcessor(2048, 2, 1);
           const silentGain = ctx.createGain();
           silentGain.gain.value = 0;
           proc.onaudioprocess = (ev: AudioProcessingEvent) => {
-            const ch = ev.inputBuffer.getChannelData(0);
-            handleMicChunk(new Float32Array(ch), ctx.sampleRate || VOICE_PCM_SAMPLE_RATE);
+            const buf = ev.inputBuffer;
+            const numCh =
+              typeof buf.numberOfChannels === 'number' && buf.numberOfChannels > 0
+                ? buf.numberOfChannels
+                : 1;
+            if (numCh <= 1) {
+              handleMicChunk(new Float32Array(buf.getChannelData(0)), ctx.sampleRate || VOICE_PCM_SAMPLE_RATE);
+              return;
+            }
+            const channels: Float32Array[] = [];
+            for (let c = 0; c < numCh; c += 1) {
+              channels.push(buf.getChannelData(c));
+            }
+            handleMicChunk(mixInputChannelsToMono(channels), ctx.sampleRate || VOICE_PCM_SAMPLE_RATE);
           };
           source.connect(proc);
           proc.connect(silentGain);
@@ -1281,7 +1358,7 @@ export const VoiceCallOverlay: React.FC<{ hiddenByNav?: boolean }> = ({ hiddenBy
           micSilentGainRef.current = silentGain;
         }
       } catch (err) {
-        if (cancelled) return;
+        if (cancelled || mySeq !== micSetupSeqRef.current) return;
         const fault = classifyMicError(err);
         setMicFault(fault);
         if (fault === 'mic_denied') {
@@ -1381,7 +1458,12 @@ export const VoiceCallOverlay: React.FC<{ hiddenByNav?: boolean }> = ({ hiddenBy
               ws.send(
                 JSON.stringify({
                   type: 'session.update',
-                  session: { turn_detection: turnDetectionForPacing(vadPacingRef.current) },
+                  session: {
+                    turn_detection: turnDetectionForPacing(
+                      vadPacingRef.current,
+                      micPrefRef.current.sensitivity,
+                    ),
+                  },
                 }),
               );
             } catch {
@@ -1987,7 +2069,9 @@ export const VoiceCallOverlay: React.FC<{ hiddenByNav?: boolean }> = ({ hiddenBy
         ws.send(
           JSON.stringify({
             type: 'session.update',
-            session: { turn_detection: turnDetectionForPacing(resolved) },
+            session: {
+              turn_detection: turnDetectionForPacing(resolved, micPrefRef.current.sensitivity),
+            },
           }),
         );
       } catch {
@@ -2027,7 +2111,10 @@ export const VoiceCallOverlay: React.FC<{ hiddenByNav?: boolean }> = ({ hiddenBy
               ...(nextVoice ? { voice: nextVoice } : {}),
               speed: nextSpeed,
               ...(nextLanguage !== 'auto' ? { language: nextLanguage } : {}),
-              turn_detection: turnDetectionForPacing(vadPacingRef.current),
+              turn_detection: turnDetectionForPacing(
+                vadPacingRef.current,
+                micPrefRef.current.sensitivity,
+              ),
             },
           }),
         );
@@ -2349,6 +2436,167 @@ export const VoiceCallOverlay: React.FC<{ hiddenByNav?: boolean }> = ({ hiddenBy
               </button>
             );
           })}
+        </div>
+      </div>
+
+      {/* Microphone input device, sensitivity, gain & AEC */}
+      <div className="space-y-2.5 pt-2 border-t border-[var(--rok-border-subtle)]">
+        <div className="space-y-1">
+          <div className="flex items-center justify-between gap-2">
+            <span className="text-[12px] font-medium text-[var(--rok-text-secondary)]">
+              {bi('麦克风', 'Microphone', lang)}
+            </span>
+            <button
+              type="button"
+              data-testid="voice-call-mic-refresh-btn"
+              onClick={() => void refreshMicDevices()}
+              className="text-[11px] text-[var(--rok-text-muted)] hover:text-[var(--rok-text-primary)] inline-flex items-center gap-1 cursor-pointer"
+            >
+              <RefreshCw className="w-3 h-3" />
+              {bi('刷新', 'Refresh', lang)}
+            </button>
+          </div>
+          <select
+            data-testid="voice-call-mic-select"
+            value={micPref.deviceId}
+            onChange={(e) => {
+              const next = writeMicPreferences({ deviceId: e.target.value });
+              micPrefRef.current = next;
+              setMicPref(next);
+              if (phase === 'live') {
+                void startMicRef.current?.();
+              }
+            }}
+            className="w-full h-8 px-2.5 rounded-lg border border-[var(--rok-border)] bg-[var(--rok-bg-card)] text-[12px] text-[var(--rok-text-primary)] outline-none cursor-pointer"
+          >
+            <option value="">{bi('系统默认麦克风', 'System default microphone', lang)}</option>
+            {micDevices.map((d) => (
+              <option key={d.deviceId} value={d.deviceId}>
+                {d.label ||
+                  (d.isDefault
+                    ? bi('默认输入设备', 'Default input device', lang)
+                    : d.isCommunications
+                      ? bi('通信输入设备', 'Communications input device', lang)
+                      : `${bi('麦克风', 'Microphone', lang)} (${d.deviceId.slice(0, 6)})`)}
+              </option>
+            ))}
+          </select>
+        </div>
+
+        <div className="space-y-1.5">
+          <div className="text-[12px] font-medium text-[var(--rok-text-secondary)]">
+            {bi('收音灵敏度', 'Pickup Sensitivity', lang)}
+          </div>
+          <div data-testid="voice-mic-sensitivity-chips" className="flex flex-wrap gap-1.5">
+            {(
+              [
+                { id: 'auto', zh: '自动增益', en: 'Auto' },
+                { id: 'high', zh: '高灵敏（远场）', en: 'High (Far-field)' },
+                { id: 'normal', zh: '标准', en: 'Standard' },
+              ] as const
+            ).map((opt) => {
+              const active = micPref.sensitivity === opt.id;
+              return (
+                <button
+                  key={opt.id}
+                  type="button"
+                  data-testid={`voice-mic-sensitivity-${opt.id}`}
+                  aria-pressed={active}
+                  onClick={() => {
+                    const next = writeMicPreferences({ sensitivity: opt.id });
+                    micPrefRef.current = next;
+                    setMicPref(next);
+                    const th = getVadThresholdsForSensitivity(opt.id);
+                    micAgcRef.current?.updateConfig({
+                      enabled: next.autoBoost,
+                      manualGain: next.inputGain,
+                      targetRms: th.agcTargetRms,
+                      maxGain: th.agcMaxGain,
+                    });
+                    vadRef.current?.updateConfig({
+                      speechThreshold: th.clientSpeechThreshold,
+                      silenceThreshold: th.clientSilenceThreshold,
+                    });
+                    const ws = wsRef.current;
+                    if (ws && ws.readyState === WebSocket.OPEN) {
+                      try {
+                        ws.send(
+                          JSON.stringify({
+                            type: 'session.update',
+                            session: {
+                              turn_detection: turnDetectionForPacing(vadPacingRef.current, opt.id),
+                            },
+                          }),
+                        );
+                      } catch {
+                        // ignore
+                      }
+                    }
+                  }}
+                  className={`h-7 px-2.5 rounded-full text-[11.5px] transition cursor-pointer border ${
+                    active
+                      ? 'border-[var(--rok-text-primary)] bg-[var(--rok-bg-surface-2)] font-semibold text-[var(--rok-text-primary)]'
+                      : 'border-[var(--rok-border)] bg-[var(--rok-bg-card)] text-[var(--rok-text-secondary)] hover:bg-[var(--rok-bg-surface-2)]/60'
+                  }`}
+                >
+                  {bi(opt.zh, opt.en, lang)}
+                </button>
+              );
+            })}
+          </div>
+        </div>
+
+        <div className="flex items-center gap-2.5">
+          <span className="text-[12px] font-medium text-[var(--rok-text-secondary)] shrink-0">
+            {bi('麦克风增益', 'Input Gain', lang)}
+          </span>
+          <input
+            type="range"
+            data-testid="voice-mic-gain-slider"
+            min="1.0"
+            max="4.0"
+            step="0.25"
+            value={micPref.inputGain}
+            onChange={(e) => {
+              const gain = Number(e.target.value);
+              const next = writeMicPreferences({ inputGain: gain });
+              micPrefRef.current = next;
+              setMicPref(next);
+              micAgcRef.current?.updateConfig({ manualGain: next.inputGain });
+            }}
+            className="flex-1 accent-[var(--rok-text-primary)] cursor-pointer"
+          />
+          <span className="text-[12px] font-mono tabular-nums font-medium w-10 text-right shrink-0">
+            {micPref.inputGain.toFixed(1)}×
+          </span>
+        </div>
+
+        <div className="flex items-center justify-between gap-2">
+          <span className="text-[12px] font-medium text-[var(--rok-text-secondary)]">
+            {bi('通话回声消除', 'Echo Cancellation', lang)}
+          </span>
+          <button
+            type="button"
+            data-testid="voice-mic-aec-toggle"
+            aria-pressed={micPref.callEchoCancellation}
+            onClick={() => {
+              const next = writeMicPreferences({
+                callEchoCancellation: !micPref.callEchoCancellation,
+              });
+              micPrefRef.current = next;
+              setMicPref(next);
+              if (phase === 'live') {
+                void startMicRef.current?.();
+              }
+            }}
+            className={`h-7 px-2.5 rounded-full text-[11.5px] transition cursor-pointer border ${
+              micPref.callEchoCancellation
+                ? 'border-[var(--rok-text-primary)] bg-[var(--rok-bg-surface-2)] font-semibold text-[var(--rok-text-primary)]'
+                : 'border-[var(--rok-border)] bg-[var(--rok-bg-card)] text-[var(--rok-text-secondary)] hover:bg-[var(--rok-bg-surface-2)]/60'
+            }`}
+          >
+            {micPref.callEchoCancellation ? bi('已开启', 'On', lang) : bi('已关闭', 'Off', lang)}
+          </button>
         </div>
       </div>
 
