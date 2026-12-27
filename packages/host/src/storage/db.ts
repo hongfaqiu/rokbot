@@ -1453,6 +1453,16 @@ export class HostDatabase {
         const k = extensionToKind(fileName, mime);
         lastEntry = { kind: 'attachment', count: 1, kinds: [{ kind: k, count: 1 }] };
         lastMessagePreview = `[${k}] ${fileName}`;
+      } else if (newestChat.kind === 'voice-call' || newestChat.kind === 'voice-call-receipt') {
+        const vc = newestChat as { summary?: unknown; durationMs?: unknown };
+        const rawSummary = typeof vc.summary === 'string' && vc.summary.trim().length > 0 ? vc.summary.trim() : '';
+        const secs =
+          typeof vc.durationMs === 'number' && Number.isFinite(vc.durationMs)
+            ? Math.max(0, Math.round(vc.durationMs / 1000))
+            : 0;
+        const summary = rawSummary || `Voice call (${secs}s)`;
+        lastEntry = { kind: 'text', text: `[Voice call]: ${summary}`.slice(0, 200) };
+        lastMessagePreview = summary.slice(0, 200);
       }
     }
 

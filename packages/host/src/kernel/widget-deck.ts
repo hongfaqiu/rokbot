@@ -91,17 +91,33 @@ function resolveHourInTimeZone(timestampMs: number, timeZone?: string | null): n
   return d.getHours();
 }
 
+const WIDGET_PROSODY_WORDS =
+  'whisper|whispering|soft|softly|gentle|gently|happy|cheerful|excited|laugh|laughing|chuckle|chuckling|giggle|sigh|sighing|sad|angry|calm|serious|nervous|surprised|sarcastic|playful|tired|warm|warmly|pause|break|gasp|sob|yawn|hum|singing';
+
+const WIDGET_VOICE_PREFIX_RE =
+  /^\[(?:voice\s*note|voice\s*memo|voice|audio|语音|语音条|语音消息)\]\s*[:：]?\s*/i;
+
+const WIDGET_PROSODY_TAG_RE = new RegExp(
+  `\\[[\\u4e00-\\u9fff]{1,6}\\](?!\\()|\\[(?:${WIDGET_PROSODY_WORDS})\\](?!\\()|\\((?:${WIDGET_PROSODY_WORDS})\\)`,
+  'gi',
+);
+
 export function stripMarkdownForWidgetPreview(raw?: string | null): string {
   if (!raw) return '';
   let text = raw
+    .replace(/<think>[\s\S]*?(?:<\/think>|$)/gi, ' ')
+    .replace(/<br\s*\/?>/gi, ' ')
     .replace(/```[\s\S]*?```/g, ' ')
     .replace(/`([^`]+)`/g, '$1')
     .replace(/!\[[^\]]*\]\([^)]*\)/g, '')
     .replace(/\[([^\]]+)\]\([^)]*\)/g, '$1')
+    .replace(/\[([^\]]+)\]\([^)\n]*$/g, '$1')
     .replace(/^\s{0,3}#{1,6}\s+/gm, '')
     .replace(/^\s*[-*+]\s+/gm, '')
     .replace(/^\s*>\s+/gm, '')
     .replace(/[*_~]{1,3}([^*_~]+)[*_~]{1,3}/g, '$1')
+    .replace(WIDGET_VOICE_PREFIX_RE, '')
+    .replace(WIDGET_PROSODY_TAG_RE, ' ')
     .replace(/\s+/g, ' ')
     .trim();
   if (text.length > 140) {

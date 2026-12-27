@@ -368,6 +368,32 @@ public struct AgentSummary: Sendable, Hashable, Identifiable, Codable {
         ownerDisplayName = json["ownerDisplayName"]?.string
     }
 
+    /// Structured single-line rich preview separating media badge, leading TTS prosody tags,
+    /// and normalized inline-markdown body text.
+    public var parsedRichPreview: ParsedRichPreview {
+        if lastEntryAttachmentCount > 0 {
+            let kind = PreviewMediaKind.fromAttachmentKind(lastEntryAttachmentKind)
+            let rawPrev = (lastMessagePreview ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            let stripped = PreviewRichParser.stripLeadingMediaPrefix(rawPrev)
+            let (tones, rest) = PreviewRichParser.extractLeadingToneTags(
+                stripped.rest.normalizedRichPreviewMarkdown
+            )
+            return ParsedRichPreview(
+                mediaKind: kind,
+                mediaCount: lastEntryAttachmentCount > 1 ? lastEntryAttachmentCount : nil,
+                toneTags: tones,
+                body: rest
+            )
+        }
+        let rawSource: String
+        if let t = lastEntryText, !t.isEmpty {
+            rawSource = t
+        } else {
+            rawSource = lastMessagePreview ?? ""
+        }
+        return PreviewRichParser.parse(rawSource)
+    }
+
     /// Raw single-line rich-text preview preserving inline markdown (`**bold**`, `` `code` ``, etc.)
     /// with block markers & truncated trailing delimiters normalized cleanly.
     public var rawPreviewText: String {
@@ -434,12 +460,178 @@ public func formatShortClock(_ seconds: Double) -> String {
     return String(format: "%d:%02d", total / 60, total % 60)
 }
 
+public enum PreviewMediaKind: String, Sendable, Hashable, Codable {
+    case voice
+    case voiceCall
+    case image
+    case video
+    case file
+
+    public static func fromAttachmentKind(_ raw: String?) -> PreviewMediaKind {
+        switch (raw ?? "").lowercased() {
+        case "audio", "voice", "voice-memo", "voice_memo": return .voice
+        case "voice-call", "voice_call": return .voiceCall
+        case "image", "photo": return .image
+        case "video": return .video
+        default: return .file
+        }
+    }
+
+    public var label: String {
+        switch self {
+        case .voice: return L10n.t("语音", "Voice")
+        case .voiceCall: return L10n.t("通话", "Call")
+        case .image: return L10n.t("图片", "Photo")
+        case .video: return L10n.t("视频", "Video")
+        case .file: return L10n.t("文件", "File")
+        }
+    }
+
+    public var systemImage: String {
+        switch self {
+        case .voice: return "waveform"
+        case .voiceCall: return "phone.fill"
+        case .image: return "photo"
+        case .video: return "film"
+        case .file: return "paperclip"
+        }
+    }
+}
+
+public struct ParsedRichPreview: Sendable, Hashable {
+    public var mediaKind: PreviewMediaKind?
+    public var mediaCount: Int?
+    public var toneTags: [String]
+    public var body: String
+
+    public init(
+        mediaKind: PreviewMediaKind? = nil,
+        mediaCount: Int? = nil,
+        toneTags: [String] = [],
+        body: String = ""
+    ) {
+        self.mediaKind = mediaKind
+        self.mediaCount = mediaCount
+        self.toneTags = toneTags
+        self.body = body
+    }
+}
+
+public enum PreviewRichParser {
+    private static let prosodyWords =
+        "whisper|whispering|soft|softly|gentle|gently|happy|cheerful|excited|laugh|laughing|chuckle|chuckling|giggle|sigh|sighing|sad|angry|calm|serious|nervous|surprised|sarcastic|playful|tired|warm|warmly|pause|break|gasp|sob|yawn|hum|singing"
+
+    private static let voiceCallPrefixRx = try? NSRegularExpression(
+        pattern: #"^\[(?:voice\s*call(?:\s*receipt)?|语音通话)(?:\s*[:：]\s*([^\]]+))?\]\s*[:：]?\s*"#,
+        options: [.caseInsensitive]
+    )
+    private static let voicePrefixRx = try? NSRegularExpression(
+        pattern: #"^\[(?:voice\s*note|voice\s*memo|voice|audio|语音|语音条|语音消息)\](?:\s*[×x]\s*(\d+))?\s*[:：]?\s*"#,
+        options: [.caseInsensitive]
+    )
+    private static let imagePrefixRx = try? NSRegularExpression(
+        pattern: #"^\[(?:image|photo|图片)\](?:\s*[×x]\s*(\d+))?\s*[:：]?\s*"#,
+        options: [.caseInsensitive]
+    )
+    private static let videoPrefixRx = try? NSRegularExpression(
+        pattern: #"^\[(?:video|视频)\](?:\s*[×x]\s*(\d+))?\s*[:：]?\s*"#,
+        options: [.caseInsensitive]
+    )
+    private static let filePrefixRx = try? NSRegularExpression(
+        pattern: #"^\[(?:file|attachment|文件|附件)\](?:\s*[×x]\s*(\d+))?\s*[:：]?\s*"#,
+        options: [.caseInsensitive]
+    )
+    private static let leadingToneRx = try? NSRegularExpression(
+        pattern: #"^(?:\[([\u4e00-\u9fff]{1,6})\](?!\()|\[("# + prosodyWords + #")\](?!\()|\(("# + prosodyWords + #")\))\s*"#,
+        options: [.caseInsensitive]
+    )
+
+    static func stripLeadingMediaPrefix(_ raw: String) -> (kind: PreviewMediaKind?, count: Int?, rest: String) {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return (nil, nil, "") }
+        let ns = trimmed as NSString
+        let full = NSRange(location: 0, length: ns.length)
+
+        if let rx = voiceCallPrefixRx, let m = rx.firstMatch(in: trimmed, range: full) {
+            let innerRange = m.range(at: 1)
+            let inner = innerRange.location != NSNotFound ? ns.substring(with: innerRange).trimmingCharacters(in: .whitespaces) : ""
+            let trailing = ns.substring(from: m.range.upperBound).trimmingCharacters(in: .whitespaces)
+            let rest = (!inner.isEmpty && !trailing.isEmpty) ? "\(inner) \(trailing)" : (!inner.isEmpty ? inner : trailing)
+            return (.voiceCall, nil, rest)
+        }
+
+        let specs: [(NSRegularExpression?, PreviewMediaKind)] = [
+            (voicePrefixRx, .voice),
+            (imagePrefixRx, .image),
+            (videoPrefixRx, .video),
+            (filePrefixRx, .file),
+        ]
+        for (rxOpt, kind) in specs {
+            if let rx = rxOpt, let m = rx.firstMatch(in: trimmed, range: full) {
+                let countRange = m.range(at: 1)
+                let countVal = countRange.location != NSNotFound ? Int(ns.substring(with: countRange)) : nil
+                let rest = ns.substring(from: m.range.upperBound).trimmingCharacters(in: .whitespaces)
+                return (kind, (countVal ?? 0) > 1 ? countVal : nil, rest)
+            }
+        }
+        return (nil, nil, trimmed)
+    }
+
+    static func extractLeadingToneTags(_ raw: String, max: Int = 2) -> (tags: [String], rest: String) {
+        var tags: [String] = []
+        var rest = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard let rx = leadingToneRx else { return ([], rest) }
+        while tags.count < max, !rest.isEmpty {
+            let ns = rest as NSString
+            guard let m = rx.firstMatch(in: rest, range: NSRange(location: 0, length: ns.length)) else { break }
+            var found = ""
+            for g in 1...3 {
+                let r = m.range(at: g)
+                if r.location != NSNotFound {
+                    found = ns.substring(with: r).trimmingCharacters(in: .whitespaces)
+                    if !found.isEmpty { break }
+                }
+            }
+            if found.isEmpty { break }
+            tags.append(found)
+            rest = ns.substring(from: m.range.upperBound).trimmingCharacters(in: .whitespaces)
+        }
+        return (tags, rest)
+    }
+
+    public static func parse(_ raw: String) -> ParsedRichPreview {
+        let stripped = stripLeadingMediaPrefix(raw)
+        let normalizedPre = PreviewMarkdownRegexCache.apply(PreviewMarkdownRegexCache.preStripSpecs, to: stripped.rest)
+        let (tones, bodyRaw) = extractLeadingToneTags(normalizedPre)
+        return ParsedRichPreview(
+            mediaKind: stripped.kind,
+            mediaCount: stripped.count,
+            toneTags: tones,
+            body: bodyRaw.normalizedRichPreviewMarkdown
+        )
+    }
+}
+
 private enum PreviewMarkdownRegexCache {
+    static let preStripSpecs: [(NSRegularExpression, String)] = {
+        let patterns: [(String, String)] = [
+            (#"(?is)<think>.*?(?:</think>|$)"#, " "),
+            (#"(?i)<br\s*/?>"#, " "),
+        ]
+        return patterns.compactMap { p, t in
+            guard let rx = try? NSRegularExpression(pattern: p) else { return nil }
+            return (rx, t)
+        }
+    }()
+
     static let richSpecs: [(NSRegularExpression, String)] = {
         let patterns: [(String, String)] = [
+            (#"(?is)<think>.*?(?:</think>|$)"#, " "),
+            (#"(?i)<br\s*/?>"#, " "),
             (#"```[^\n]*\n?|```"#, " "),
             (#"!\[([^\]]*)\]\([^)]*\)"#, "$1"),
             (#"\[([^\]]+)\]\([^)]*\)"#, "$1"),
+            (#"\[([^\]]+)\]\([^)\n]*$"#, "$1"),
             (#"(?m)^\s{0,3}(?:#{1,6}\s+|>\s?|[-*+]\s+|\d+[.)]\s+)"#, ""),
             (#"\s+"#, " "),
         ]

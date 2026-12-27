@@ -130,7 +130,25 @@ describe('turn responsiveness, SendVoiceNote summary delivery, convergence guard
       if (step === 3) {
         return { toolCalls: [{ id: 'vc-2', name: 'SendVoiceNote', arguments: { text: '完全一样的回声测试' } }] };
       }
-      return { text: '完全一样的回声测试' };
+      if (step === 4) {
+        return { text: '完全一样的回声测试' };
+      }
+      if (step === 5) {
+        return { toolCalls: [{ id: 'vc-3', name: 'SendVoiceNote', arguments: { text: '[轻快]第二条来了' } }] };
+      }
+      if (step === 6) {
+        return { text: '[Voice note]: [轻快]第二条来了' };
+      }
+      if (step === 7) {
+        return { toolCalls: [{ id: 'vc-4', name: 'SendVoiceNote', arguments: { text: '[温柔]晚安啦' } }] };
+      }
+      if (step === 8) {
+        return { text: '[Voice note]: "晚安啦"' };
+      }
+      if (step === 9) {
+        return { toolCalls: [{ id: 'vc-5', name: 'SendVoiceNote', arguments: { text: '准备好了' } }] };
+      }
+      return { text: '[Voice note]:' };
     });
     cleanups.push(mock.close);
 
@@ -191,6 +209,42 @@ describe('turn responsiveness, SendVoiceNote summary delivery, convergence guard
         (e as { message?: { content?: string } }).message?.content === '完全一样的回声测试',
     );
     expect(echoDelivered).toBe(false);
+
+    // Turn 3: "[Voice note]: [轻快]..." echo mimicry is suppressed
+    step = 4;
+    await server.kernel.executeTurn('main', userId, '再发一条语音');
+    const entries3 = server.db.getTranscriptTail('main', undefined, 50).entries;
+    const prefixedEcho = entries3.some(
+      (e) =>
+        e.kind === 'send-message' &&
+        (e as { message?: { type?: string; content?: string } }).message?.type === 'text' &&
+        String((e as { message?: { content?: string } }).message?.content ?? '').includes('第二条来了'),
+    );
+    expect(prefixedEcho).toBe(false);
+
+    // Turn 4: Quoted wrapper + stripped prosody tag echo is suppressed
+    step = 6;
+    await server.kernel.executeTurn('main', userId, '说晚安');
+    const entries4 = server.db.getTranscriptTail('main', undefined, 50).entries;
+    const quotedEcho = entries4.some(
+      (e) =>
+        e.kind === 'send-message' &&
+        (e as { message?: { type?: string; content?: string } }).message?.type === 'text' &&
+        String((e as { message?: { content?: string } }).message?.content ?? '').includes('晚安啦'),
+    );
+    expect(quotedEcho).toBe(false);
+
+    // Turn 5: Bare "[Voice note]:" marker echo is suppressed
+    step = 8;
+    await server.kernel.executeTurn('main', userId, '发准备好了');
+    const entries5 = server.db.getTranscriptTail('main', undefined, 50).entries;
+    const barePrefixEcho = entries5.some(
+      (e) =>
+        e.kind === 'send-message' &&
+        (e as { message?: { type?: string; content?: string } }).message?.type === 'text' &&
+        String((e as { message?: { content?: string } }).message?.content ?? '').trim() === '[Voice note]:',
+    );
+    expect(barePrefixEcho).toBe(false);
   });
 
   it('replies instantly to mid-turn status checks and immediately cancels hanging box_exec on stop/redirect', async () => {

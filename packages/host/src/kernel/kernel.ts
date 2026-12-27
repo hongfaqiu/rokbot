@@ -603,8 +603,45 @@ const NON_SUBSTANTIVE_BOOKKEEPING_TOOLS = new Set([
   'proactive_schedule_hint',
 ]);
 
+const VOICE_ECHO_PREFIX_RE =
+  /^\[(?:voice\s*note|voice\s*memo|voice|audio|语音|语音条|语音消息)\]\s*[:：]?\s*/i;
+
+const ENGLISH_PROSODY_WORDS =
+  'whisper|whispering|soft|softly|gentle|gently|happy|cheerful|excited|laugh|laughing|chuckle|chuckling|giggle|sigh|sighing|sad|angry|calm|serious|nervous|surprised|sarcastic|playful|tired|warm|warmly|pause|break|gasp|sob|yawn|hum|singing';
+
+const VOICE_PROSODY_TAG_RE = new RegExp(
+  `\\[[\\u4e00-\\u9fff]{1,8}\\]|\\[(?:${ENGLISH_PROSODY_WORDS})\\]|\\((?:${ENGLISH_PROSODY_WORDS})\\)`,
+  'gi',
+);
+
 function normalizeDeliveredTextForDedupe(text: string): string {
   return text.replace(/\s+/g, ' ').trim();
+}
+
+export function stripVoiceEchoWrapper(text: string): string {
+  let out = normalizeDeliveredTextForDedupe(text);
+  let prev = '';
+  while (out && out !== prev) {
+    prev = out;
+    out = out.replace(VOICE_ECHO_PREFIX_RE, '').trim();
+  }
+  const quotePairs: ReadonlyArray<[string, string]> = [
+    ['"', '"'],
+    ["'", "'"],
+    ['\u201c', '\u201d'],
+    ['\u300c', '\u300d'],
+  ];
+  for (const [open, close] of quotePairs) {
+    if (out.length >= 2 && out.startsWith(open) && out.endsWith(close)) {
+      out = out.slice(open.length, out.length - close.length).trim();
+      break;
+    }
+  }
+  return normalizeDeliveredTextForDedupe(out);
+}
+
+export function stripVoiceProsodyTagsForDedupe(text: string): string {
+  return normalizeDeliveredTextForDedupe(text.replace(VOICE_PROSODY_TAG_RE, ' '));
 }
 
 export function isLongTaskToolName(toolName: string): boolean {
@@ -4721,7 +4758,17 @@ export class AgentKernel {
         deliveredVoiceTranscripts.length > 0 &&
         (() => {
           const norm = normalizeDeliveredTextForDedupe(textAccum);
-          return Boolean(norm) && deliveredVoiceTranscripts.some((s) => s === norm);
+          if (!norm) return false;
+          const unwrapped = stripVoiceEchoWrapper(norm);
+          if (!unwrapped) return true;
+          const stripped = stripVoiceProsodyTagsForDedupe(unwrapped);
+          return deliveredVoiceTranscripts.some((s) => {
+            if (s === norm || s === unwrapped) return true;
+            const sUnwrapped = stripVoiceEchoWrapper(s);
+            if (sUnwrapped && sUnwrapped === unwrapped) return true;
+            const sStripped = stripVoiceProsodyTagsForDedupe(sUnwrapped || s);
+            return Boolean(stripped && sStripped && sStripped === stripped);
+          });
         })();
 
       const willRetryLength =
