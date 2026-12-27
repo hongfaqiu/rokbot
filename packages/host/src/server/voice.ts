@@ -14,9 +14,31 @@ import {
   getVoiceOptions,
   readSpeechConfig,
   readVoiceConfig,
+  streamTtsResponseToChunks,
   synthesizeSpeechFromConfig,
+  synthesizeSpeechStreamFromConfig,
   transcribeAudio,
+  type VoiceTtsStreamChunk,
 } from './external-services.js';
+import {
+  PcmResampler,
+  PcmStreamCoalescer,
+  VOICE_CHUNK_DEFAULTS,
+  VoiceSentenceChunker,
+  WavStreamDecoder,
+  createVoiceSynthesisPipeline,
+  parseSampleRateHeader,
+} from './voice-stream-audio.js';
+
+export {
+  PcmResampler,
+  PcmStreamCoalescer,
+  VOICE_CHUNK_DEFAULTS,
+  VoiceSentenceChunker,
+  WavStreamDecoder,
+  createVoiceSynthesisPipeline,
+  parseSampleRateHeader,
+};
 
 const VOICE_CACHE_TTL_MS = 7 * 24 * 60 * 60 * 1000;
 const VOICE_CACHE_MAX_BYTES = 100 * 1024 * 1024;
@@ -43,79 +65,17 @@ export function stripMarkdownForSpeech(text: string): string {
 }
 
 /**
- * Split streaming LLM text into speakable chunks at natural boundaries:
- * - First chunk splits early on clause punctuation (comma/semicolon/colon >= 10 non-ws chars) for minimal TTFA.
- * - Subsequent chunks split on sentence-ending punctuation (.!?。！？ or newline >= 4 non-ws chars).
- * - Unpunctuated runs > 85 chars split cleanly at word/char boundaries.
+ * Split streaming LLM text into speakable chunks using the legacy `VoiceSentenceChunker`
+ * thresholds (shorter first segment for fast TTFA, larger follow-up segments for smooth prosody).
  */
 export function extractSpeakableSegments(
   buffer: string,
   isFirstChunk: boolean,
 ): { ready: string[]; rest: string } {
-  const ready: string[] = [];
-  let rest = buffer;
-  let first = isFirstChunk;
-
-  while (rest.length > 0) {
-    let splitIdx = -1;
-    let firstHardBoundary = -1;
-    let firstClauseBoundary = -1;
-
-    for (let i = 0; i < rest.length; i++) {
-      const ch = rest[i]!;
-      const isNewline = ch === '\n';
-      const isSentencePunct =
-        ch === '。' ||
-        ch === '！' ||
-        ch === '？' ||
-        ch === '!' ||
-        ch === '?' ||
-        (ch === '.' && !(/\d/.test(rest[i - 1] ?? '') && /\d/.test(rest[i + 1] ?? '')));
-
-      if (isNewline || isSentencePunct) {
-        let end = i + 1;
-        while (end < rest.length && /[”’"')\]）】》\s\n.!?\u3002\uff01\uff1f]/.test(rest[end]!)) {
-          end += 1;
-        }
-        const cand = rest.slice(0, end).trim();
-        const nonWs = cand.replace(/\s+/g, '').length;
-        if (nonWs >= 4) {
-          firstHardBoundary = end;
-          break;
-        }
-      }
-
-      if (first && firstClauseBoundary < 0 && (ch === '，' || ch === ',' || ch === '；' || ch === ';' || ch === '：' || ch === ':' || ch === '、')) {
-        const end = i + 1;
-        const cand = rest.slice(0, end).trim();
-        const nonWs = cand.replace(/\s+/g, '').length;
-        if (nonWs >= 10) {
-          firstClauseBoundary = end;
-          break;
-        }
-      }
-    }
-
-    if (firstHardBoundary > 0) {
-      splitIdx = firstHardBoundary;
-    } else if (first && firstClauseBoundary > 0) {
-      splitIdx = firstClauseBoundary;
-    } else if (rest.length > 85) {
-      const slice = rest.slice(0, 85);
-      const lastSpace = Math.max(slice.lastIndexOf(' '), slice.lastIndexOf('　'));
-      splitIdx = lastSpace >= 30 ? lastSpace + 1 : 80;
-    }
-
-    if (splitIdx <= 0) break;
-    const chunk = rest.slice(0, splitIdx).trim();
-    rest = rest.slice(splitIdx).replace(/^\s+/, '');
-    if (chunk.length > 0) {
-      ready.push(chunk);
-      first = false;
-    }
-  }
-
-  return { ready, rest };
+  const chunker = new VoiceSentenceChunker();
+  chunker.emittedFirst = !isFirstChunk;
+  const ready = chunker.push(buffer);
+  return { ready, rest: chunker.getRemainder() };
 }
 
 export interface VoiceVadConfig {
@@ -499,6 +459,119 @@ export async function synthesizeSpeechAudio(opts: {
 
   const { wav } = synthesizeDemoWav(inputText, { voiceId: resolvedVoice, speed: resolvedSpeed });
   return { buffer: wav, contentType: 'audio/wav', isFallback: true };
+}
+
+function hasConfiguredVoiceTts(dataDir: string | undefined): boolean {
+  if (!dataDir) return false;
+  const cfg = readVoiceConfig(dataDir);
+  if (!cfg || cfg.tts?.enabled === false) return false;
+  if (cfg.tts?.endpoint?.trim()) return true;
+  return Array.isArray(cfg.ttsFallbacks) && cfg.ttsFallbacks.some((fb) => fb && fb.enabled !== false && fb.endpoint?.trim());
+}
+
+/**
+ * Stream speech synthesis as continuous 24kHz mono PCM16 chunks (with automatic MP3 fallback
+ * when upstream relays ignore `wav`/`pcm` or return compressed audio).
+ */
+export async function* synthesizeSpeechStreamAudio(opts: {
+  text: string;
+  voice?: string;
+  speed?: number;
+  signal?: AbortSignal;
+  dataDir?: string;
+  fetchImpl?: FetchLike;
+  allowDemoFallback?: boolean;
+  onError?: (err: string) => void;
+}): AsyncGenerator<VoiceTtsStreamChunk> {
+  const inputText = opts.text.trim() || ' ';
+  const resolvedVoice = resolveTtsVoiceId(opts.voice, inputText);
+  const resolvedSpeed =
+    typeof opts.speed === 'number' && Number.isFinite(opts.speed)
+      ? Math.round(Math.max(0.5, Math.min(2.0, opts.speed)) * 100) / 100
+      : 1.0;
+
+  if (opts.signal?.aborted) return;
+
+  if (hasConfiguredVoiceTts(opts.dataDir)) {
+    try {
+      let yieldedAny = false;
+      for await (const chunk of synthesizeSpeechStreamFromConfig(opts.dataDir!, {
+        text: inputText,
+        voice: opts.voice,
+        speed: resolvedSpeed,
+        signal: opts.signal,
+        fetchImpl: opts.fetchImpl,
+        onError: opts.onError,
+      })) {
+        yieldedAny = true;
+        yield chunk;
+      }
+      if (yieldedAny) return;
+    } catch (err) {
+      if (opts.signal?.aborted) return;
+      opts.onError?.(err instanceof Error ? err.message : String(err));
+      return;
+    }
+  }
+
+  const ttsUrl = resolveTtsEndpointUrl();
+  if (ttsUrl) {
+    if (opts.signal?.aborted) return;
+    const fetchFn: FetchLike = opts.fetchImpl ?? (globalThis.fetch as unknown as FetchLike);
+    const apiKey = process.env.ROKBOT_TTS_API_KEY?.trim();
+    const timeoutSig = AbortSignal.timeout(20_000);
+    const signal = opts.signal ? AbortSignal.any([timeoutSig, opts.signal]) : timeoutSig;
+    let lastError = '';
+    for (const fmt of ['wav', 'pcm', 'mp3'] as const) {
+      try {
+        const resp = await fetchWithTransientRetry(
+          fetchFn,
+          ttsUrl,
+          {
+            method: 'POST',
+            headers: {
+              'Content-Type': 'application/json',
+              ...(apiKey ? { Authorization: `Bearer ${apiKey}` } : {}),
+            },
+            body: JSON.stringify({
+              model: 'tts-1',
+              input: inputText,
+              voice: resolvedVoice,
+              speed: resolvedSpeed,
+              response_format: fmt,
+            }),
+            signal,
+          },
+          { delaysMs: [350], signal },
+        );
+        if (!resp.ok) {
+          lastError = `TTS HTTP ${resp.status}`;
+          const canRetryFmt = fmt !== 'mp3' && [400, 415, 422].includes(resp.status) && !signal.aborted;
+          await resp.body?.cancel().catch(() => {});
+          if (canRetryFmt) continue;
+          break;
+        }
+        yield* streamTtsResponseToChunks(resp, { signal });
+        return;
+      } catch (err) {
+        if (opts.signal?.aborted) return;
+        lastError = err instanceof Error ? err.message : String(err);
+        break;
+      }
+    }
+    if (opts.allowDemoFallback) {
+      yield { kind: 'pcm', data: synthesizeDemoWav(inputText, { voiceId: resolvedVoice, speed: resolvedSpeed }).pcm };
+      return;
+    }
+    if (lastError) opts.onError?.(lastError);
+    return;
+  }
+
+  if (opts.allowDemoFallback) {
+    yield { kind: 'pcm', data: synthesizeDemoWav(inputText, { voiceId: resolvedVoice, speed: resolvedSpeed }).pcm };
+    return;
+  }
+  opts.onError?.('TTS provider is unavailable');
 }
 
 export async function fetchTtsVoices(): Promise<Array<{ id: string; name: string; language?: string }>> {
@@ -2421,14 +2494,29 @@ export class VoiceGateway {
     sendEvent('response.created', { response: { id: respId, status: 'in_progress' } });
     sendEvent('response.output_item.added', { item: { id: outItemId, role: 'assistant' } });
 
-    let pendingBuf = '';
+    const isDemoMode = this.isDemoVoiceMode(session.agentId);
+    const chunker = new VoiceSentenceChunker();
+    const pcmCoalescer = new PcmStreamCoalescer();
     let streamedReplySoFar = '';
     let turnRecorded = false;
     let chunkIndex = 0;
     let emittedAnyAudioChunk = false;
-    let emitChain: Promise<void> = Promise.resolve();
+    let ttsErrorDetail: string | undefined;
+    let ttsErrorEmitted = false;
     const mp3CacheChunks: Buffer[] = [];
     const pcmCacheChunks: Buffer[] = [];
+
+    const emitPcmBuffers = (buffers: Buffer[]) => {
+      for (const pcm of buffers) {
+        if (respState.cancelled || respState.abortController.signal.aborted || pcm.length === 0) return;
+        pcmCacheChunks.push(pcm);
+        sendEvent('response.audio.delta', {
+          response_id: respId,
+          item_id: outItemId,
+          delta: pcm.toString('base64'),
+        });
+      }
+    };
 
     const recordInterruptedTurn = () => {
       if (turnRecorded) return;
@@ -2446,86 +2534,86 @@ export class VoiceGateway {
       }
     };
 
-    const enqueueSentenceTts = (rawSentence: string) => {
-      if (respState.cancelled || respState.abortController.signal.aborted) return;
-      const speakable = stripMarkdownForSpeech(rawSentence);
-      if (!speakable) return;
-      emittedAnyAudioChunk = true;
-      const myIndex = chunkIndex++;
-      // Chain TTS HTTP synthesis (concurrency=1 per turn) so clause 1 starts as soon as streamed
-      // without triggering HTTP 429 burst limits on external relays, while pipelining with LLM & client playback.
-      emitChain = emitChain.then(async () => {
-        if (respState.cancelled || respState.abortController.signal.aborted) return;
-        let ttsErrorDetail: string | undefined;
-        const synth = await synthesizeSpeechAudio({
-          text: speakable,
+    const emitTtsUnavailableIfNeeded = () => {
+      if (
+        ttsErrorEmitted ||
+        emittedAnyAudioChunk ||
+        isDemoMode ||
+        respState.cancelled ||
+        respState.abortController.signal.aborted
+      ) {
+        return;
+      }
+      ttsErrorEmitted = true;
+      const ttsMsg = ttsErrorDetail
+        ? `Text-to-speech failed: ${ttsErrorDetail}`
+        : 'Text-to-speech synthesis failed or TTS provider is unavailable';
+      sendEvent('error', {
+        error: {
+          type: 'server_error',
+          code: 'tts_unavailable',
+          message: ttsMsg,
+        },
+        code: 'tts_unavailable',
+        message: ttsMsg,
+      });
+    };
+
+    const pipeline = createVoiceSynthesisPipeline<VoiceTtsStreamChunk>({
+      prefetch: 1,
+      signal: respState.abortController.signal,
+      synthesize: (text, sig) =>
+        synthesizeSpeechStreamAudio({
+          text,
           voice: activeCall.voice.voiceId,
           speed: activeCall.voice.speed,
-          signal: respState.abortController.signal,
+          signal: sig,
           dataDir: this.db.dataDir,
           fetchImpl: this.fetchImpl,
+          allowDemoFallback: isDemoMode,
           onError: (err) => {
             ttsErrorDetail = err;
           },
-        });
-        if (respState.cancelled || respState.abortController.signal.aborted || synth.buffer.length === 0) return;
-
-        if (!synth.isFallback && !isValidWavBuffer(synth.buffer)) {
-          if (synth.contentType.includes('mpeg')) {
-            mp3CacheChunks.push(synth.buffer);
+        }),
+      onChunk: (chunk) => {
+        if (respState.cancelled || respState.abortController.signal.aborted) return;
+        if (chunk.kind === 'pcm') {
+          if (chunk.data.length === 0) return;
+          emittedAnyAudioChunk = true;
+          emitPcmBuffers(pcmCoalescer.push(chunk.data));
+        } else if (chunk.data.length > 0) {
+          emittedAnyAudioChunk = true;
+          if (chunk.contentType.includes('mpeg')) {
+            mp3CacheChunks.push(chunk.data);
           }
           sendEvent('response.audio.mp3', {
             response_id: respId,
             item_id: outItemId,
-            chunk_index: myIndex,
+            chunk_index: chunkIndex++,
             is_chunk: true,
-            audio: synth.buffer.toString('base64'),
-            mimeType: synth.contentType,
-          });
-        } else if (!synth.isFallback || this.isDemoVoiceMode(session.agentId)) {
-          const botPcm = isValidWavBuffer(synth.buffer)
-            ? synth.buffer.subarray(44)
-            : synthesizeDemoWav(speakable, activeCall.voice).pcm;
-          pcmCacheChunks.push(botPcm);
-          const chunkBytes = 4800; // 100ms at 24kHz mono PCM16
-          for (let off = 0; off < botPcm.length; off += chunkBytes) {
-            if (respState.cancelled || respState.abortController.signal.aborted) return;
-            sendEvent('response.audio.delta', {
-              response_id: respId,
-              item_id: outItemId,
-              delta: botPcm.subarray(off, Math.min(botPcm.length, off + chunkBytes)).toString('base64'),
-            });
-          }
-        } else {
-          const ttsMsg = ttsErrorDetail
-            ? `Text-to-speech failed: ${ttsErrorDetail}`
-            : 'Text-to-speech synthesis failed or TTS provider is unavailable';
-          sendEvent('error', {
-            error: {
-              type: 'server_error',
-              code: 'tts_unavailable',
-              message: ttsMsg,
-            },
-            code: 'tts_unavailable',
-            message: ttsMsg,
+            audio: chunk.data.toString('base64'),
+            mimeType: chunk.contentType,
           });
         }
-      });
+      },
+    });
+
+    const enqueueSpeakableSegment = (rawSegment: string) => {
+      if (respState.cancelled || respState.abortController.signal.aborted) return;
+      const speakable = stripMarkdownForSpeech(rawSegment);
+      if (!speakable) return;
+      pipeline.push(speakable);
     };
 
     const feedTextDelta = (delta: string) => {
       if (!delta || respState.cancelled || respState.abortController.signal.aborted) return;
       streamedReplySoFar += delta;
       sendEvent('response.audio_transcript.delta', { response_id: respId, item_id: outItemId, delta });
-      pendingBuf += delta;
-      const { ready, rest } = extractSpeakableSegments(pendingBuf, !emittedAnyAudioChunk);
-      pendingBuf = rest;
-      for (const seg of ready) {
-        enqueueSentenceTts(seg);
+      for (const seg of chunker.push(delta)) {
+        enqueueSpeakableSegment(seg);
       }
     };
 
-    const isDemoMode = this.isDemoVoiceMode(session.agentId);
     let replyText = '';
     if (!isDemoMode && this.kernel) {
       const visionContext = echoHooks?.getVisionContext?.();
@@ -2540,13 +2628,13 @@ export class VoiceGateway {
       )) as { text: string; ok: boolean; error?: string; errorCode?: string };
 
       if (respState.cancelled || respState.abortController.signal.aborted) {
-        await emitChain.catch(() => {});
+        await pipeline.finish().catch(() => {});
         recordInterruptedTurn();
         return;
       }
 
       if (!llmRes.ok || !llmRes.text.trim()) {
-        await emitChain.catch(() => {});
+        await pipeline.finish().catch(() => {});
         const errCode = llmRes.errorCode || 'voice_llm_failed';
         const errMsg = llmRes.error || 'Voice model returned an empty reply.';
         sendEvent('error', {
@@ -2566,7 +2654,7 @@ export class VoiceGateway {
     }
 
     if (respState.cancelled || respState.abortController.signal.aborted) {
-      await emitChain.catch(() => {});
+      await pipeline.finish().catch(() => {});
       recordInterruptedTurn();
       return;
     }
@@ -2576,13 +2664,24 @@ export class VoiceGateway {
       feedTextDelta(replyText);
     }
 
-    const leftover = pendingBuf.trim();
-    pendingBuf = '';
-    if (leftover.length > 0 && !respState.cancelled && !respState.abortController.signal.aborted) {
-      enqueueSentenceTts(leftover);
+    if (!respState.cancelled && !respState.abortController.signal.aborted) {
+      for (const seg of chunker.flush()) {
+        enqueueSpeakableSegment(seg);
+      }
     }
 
-    await emitChain;
+    await pipeline.finish().catch((err) => {
+      if (!ttsErrorDetail) {
+        ttsErrorDetail = err instanceof Error ? err.message : String(err);
+      }
+    });
+
+    if (!respState.cancelled && !respState.abortController.signal.aborted) {
+      emitPcmBuffers(pcmCoalescer.flush());
+      if (ttsErrorDetail || !emittedAnyAudioChunk) {
+        emitTtsUnavailableIfNeeded();
+      }
+    }
 
     if (respState.cancelled || respState.abortController.signal.aborted) {
       recordInterruptedTurn();

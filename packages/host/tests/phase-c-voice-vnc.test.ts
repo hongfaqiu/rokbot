@@ -502,14 +502,13 @@ describe('Phase C: Voice Server-Side Silence VAD', () => {
     }
   });
 
-  it('splits first clause and subsequent sentences incrementally and emits multiple ordered response.audio.mp3 chunks before response.done', async () => {
+  it('chunks first segment smoothly and keeps follow-up short sentences batched before emitting ordered audio chunks', async () => {
     expect(stripMarkdownForSpeech('## Hello **world**! See [docs](https://example.com) https://raw.url')).toBe(
       'Hello world! See docs',
     );
     const first = extractSpeakableSegments('你好，我现在开始为你处理，请稍等。第二句来了。第三', true);
-    expect(first.ready[0]).toBe('你好，我现在开始为你处理，');
-    expect(first.ready.length).toBeGreaterThanOrEqual(2);
-    expect(first.rest).toBe('第三');
+    expect(first.ready).toEqual(['你好，我现在开始为你处理，请稍等。']);
+    expect(first.rest).toBe('第二句来了。第三');
 
     const ttsCalls: string[] = [];
     const mockTtsServer = http.createServer((req, res) => {
@@ -564,7 +563,7 @@ describe('Phase C: Voice Server-Side Silence VAD', () => {
     }
   });
 
-  it('resolves generic voice aliases to configured custom TTS voice and serializes clause TTS requests', async () => {
+  it('resolves generic voice aliases to configured custom TTS voice and caps prefetch=1 concurrency at 2', async () => {
     let inFlight = 0;
     let maxInFlight = 0;
     const seenVoices: string[] = [];
@@ -628,7 +627,8 @@ describe('Phase C: Voice Server-Side Silence VAD', () => {
 
       expect(seenVoices.length).toBeGreaterThanOrEqual(2);
       expect(seenVoices.every((v) => v === '7f92f8afb8ec43bf81429cc1c9199cb1')).toBe(true);
-      expect(maxInFlight).toBe(1);
+      expect(maxInFlight).toBeGreaterThanOrEqual(1);
+      expect(maxInFlight).toBeLessThanOrEqual(2);
     } finally {
       await new Promise<void>((r) => mockTtsServer.close(() => r()));
     }

@@ -1167,7 +1167,9 @@ private fun VoiceCallSessionContent(
     val currentResponseIdRef = remember { mutableStateOf<String?>(null) }
     val currentResponseItemIdRef = remember { mutableStateOf<String?>(null) }
     val receivedMp3RespIdRef = remember { mutableStateOf<String?>(null) }
+    val receivedAudioRespIdRef = remember { mutableStateOf<String?>(null) }
     val playedAudioBytesRef = remember { mutableLongStateOf(0L) }
+    val audioTrackWrittenFramesRef = remember { mutableLongStateOf(0L) }
     val vadRef = remember { ClientSilenceVad() }
     val latestOnDismiss by rememberUpdatedState(onDismiss)
 
@@ -1227,6 +1229,7 @@ private fun VoiceCallSessionContent(
             audioTrackRef.value?.flush()
             audioTrackRef.value?.play()
         }
+        audioTrackWrittenFramesRef.longValue = 0L
         playedAudioBytesRef.longValue = 0L
         currentResponseItemIdRef.value = null
         speakerRmsLevel = 0f
@@ -1734,7 +1737,7 @@ private fun VoiceCallSessionContent(
                         .setChannelMask(AudioFormat.CHANNEL_OUT_MONO)
                         .build()
                 )
-                .setBufferSizeInBytes(maxOf(minPlayBuf, sampleRate))
+                .setBufferSizeInBytes(maxOf(minPlayBuf * 2, sampleRate))
                 .setTransferMode(AudioTrack.MODE_STREAM)
                 .build()
                 .also {
@@ -1742,6 +1745,7 @@ private fun VoiceCallSessionContent(
                     it.play()
                 }
         }.getOrNull()
+        audioTrackWrittenFramesRef.longValue = 0L
         audioTrackRef.value = track
 
         val pcmQueueConsumerJob = scope.launch(Dispatchers.IO) {
@@ -1754,6 +1758,7 @@ private fun VoiceCallSessionContent(
                 }
                 val written = runCatching { activeTrack.write(pcm, 0, pcm.size) }.getOrDefault(0)
                 if (written > 0) {
+                    audioTrackWrittenFramesRef.longValue += (written / 2).toLong()
                     playedAudioBytesRef.longValue += written.toLong()
                     val frameRms = computePcm16Rms(pcm, written)
                     scope.launch(Dispatchers.Main) {
@@ -1763,11 +1768,27 @@ private fun VoiceCallSessionContent(
                     }
                 }
                 if (pcmChunkQueue.isEmpty && audioChunkQueue.isEmpty && responseDoneForCurrentIdRef.value) {
-                    scope.launch(Dispatchers.Main) {
-                        sendPlaybackDoneIfNeeded(wsRef.value)
-                        speakerRmsLevel = 0f
-                        if (activity == VoiceCallActivity.AGENT_SPEAKING) {
-                            activity = VoiceCallActivity.QUIET
+                    val targetFrames = audioTrackWrittenFramesRef.longValue
+                    awaitAudioTrackDrain(
+                        track = activeTrack,
+                        targetFrames = targetFrames,
+                        sampleRate = sampleRate,
+                        shouldContinue = {
+                            isActive &&
+                                audioQueueGate.shouldPlay(chunkGen) &&
+                                phase != VoiceCallPhase.ENDING &&
+                                !userEndedCall &&
+                                pcmChunkQueue.isEmpty &&
+                                audioChunkQueue.isEmpty
+                        }
+                    )
+                    if (pcmChunkQueue.isEmpty && audioChunkQueue.isEmpty && audioQueueGate.shouldPlay(chunkGen)) {
+                        scope.launch(Dispatchers.Main) {
+                            sendPlaybackDoneIfNeeded(wsRef.value)
+                            speakerRmsLevel = 0f
+                            if (activity == VoiceCallActivity.AGENT_SPEAKING) {
+                                activity = VoiceCallActivity.QUIET
+                            }
                         }
                     }
                 }
@@ -1794,6 +1815,10 @@ private fun VoiceCallSessionContent(
                         val decodedOk = withContext(Dispatchers.IO) {
                             playFileAsPcmWithRealRms(
                                 file = file,
+                                sharedTrack = audioTrackRef.value,
+                                onSharedTrackFramesWritten = { frames ->
+                                    audioTrackWrittenFramesRef.longValue += frames
+                                },
                                 shouldContinue = {
                                     isActive &&
                                         audioQueueGate.shouldPlay(chunkGen) &&
@@ -1871,11 +1896,34 @@ private fun VoiceCallSessionContent(
                 }
                 if (audioChunkQueue.isEmpty && pcmChunkQueue.isEmpty && (responseDoneForCurrentIdRef.value || !audioQueueGate.shouldPlay(chunkGen))) {
                     if (responseDoneForCurrentIdRef.value && audioQueueGate.shouldPlay(chunkGen)) {
-                        sendPlaybackDoneIfNeeded(wsRef.value)
-                    }
-                    speakerRmsLevel = 0f
-                    if (activity == VoiceCallActivity.AGENT_SPEAKING) {
-                        activity = VoiceCallActivity.QUIET
+                        val targetFrames = audioTrackWrittenFramesRef.longValue
+                        withContext(Dispatchers.IO) {
+                            awaitAudioTrackDrain(
+                                track = audioTrackRef.value,
+                                targetFrames = targetFrames,
+                                sampleRate = sampleRate,
+                                shouldContinue = {
+                                    isActive &&
+                                        audioQueueGate.shouldPlay(chunkGen) &&
+                                        phase != VoiceCallPhase.ENDING &&
+                                        !userEndedCall &&
+                                        audioChunkQueue.isEmpty &&
+                                        pcmChunkQueue.isEmpty
+                                }
+                            )
+                        }
+                        if (audioChunkQueue.isEmpty && pcmChunkQueue.isEmpty && audioQueueGate.shouldPlay(chunkGen)) {
+                            sendPlaybackDoneIfNeeded(wsRef.value)
+                            speakerRmsLevel = 0f
+                            if (activity == VoiceCallActivity.AGENT_SPEAKING) {
+                                activity = VoiceCallActivity.QUIET
+                            }
+                        }
+                    } else {
+                        speakerRmsLevel = 0f
+                        if (activity == VoiceCallActivity.AGENT_SPEAKING) {
+                            activity = VoiceCallActivity.QUIET
+                        }
                     }
                 }
             }
@@ -1988,6 +2036,7 @@ private fun VoiceCallSessionContent(
                                         val respId = obj["response"]?.jsonObject?.get("id")?.jsonPrimitive?.contentOrNull
                                         currentResponseIdRef.value = respId
                                         receivedMp3RespIdRef.value = null
+                                        receivedAudioRespIdRef.value = null
                                         responseDoneForCurrentIdRef.value = false
                                         playedAudioBytesRef.longValue = 0L
                                         currentResponseItemIdRef.value = null
@@ -2023,6 +2072,7 @@ private fun VoiceCallSessionContent(
                                         if (!b64.isNullOrBlank()) {
                                             val effectiveRespId = respId ?: currentResponseIdRef.value ?: "mp3"
                                             receivedMp3RespIdRef.value = effectiveRespId
+                                            receivedAudioRespIdRef.value = effectiveRespId
                                             val bytes = Base64.decode(b64, Base64.DEFAULT)
                                             val ext = if (mime.contains("wav", ignoreCase = true)) "wav" else "mp3"
                                             playSynthesizedAudio(bytes, ext, effectiveRespId)
@@ -2038,6 +2088,7 @@ private fun VoiceCallSessionContent(
                                         val b64 = obj["delta"]?.jsonPrimitive?.contentOrNull ?: obj["audio"]?.jsonPrimitive?.contentOrNull ?: return@launch
                                         val pcm = Base64.decode(b64, Base64.DEFAULT)
                                         if (pcm.any { it.toInt() != 0 }) {
+                                            receivedAudioRespIdRef.value = respId ?: currentResponseIdRef.value ?: "pcm"
                                             activity = VoiceCallActivity.AGENT_SPEAKING
                                             pcmChunkQueue.trySend(audioQueueGate.currentGeneration() to pcm)
                                         }
@@ -2049,6 +2100,7 @@ private fun VoiceCallSessionContent(
                                         val replyText = transcriptLine.trim()
                                         commitPendingAssistantTranscriptIfNeeded()
                                         val alreadyHadAudio = receivedMp3RespIdRef.value == respId ||
+                                            receivedAudioRespIdRef.value == respId ||
                                             playedAudioBytesRef.longValue > 0L ||
                                             !pcmChunkQueue.isEmpty ||
                                             mediaPlayerRef.value != null ||
@@ -2070,9 +2122,39 @@ private fun VoiceCallSessionContent(
                                             mediaPlayerRef.value == null &&
                                             mp3PlaybackJobRef.value?.isActive != true
                                         ) {
-                                            sendPlaybackDoneIfNeeded(webSocket)
-                                            speakerRmsLevel = 0f
-                                            activity = VoiceCallActivity.QUIET
+                                            val doneGen = audioQueueGate.currentGeneration()
+                                            val targetFrames = audioTrackWrittenFramesRef.longValue
+                                            val hadPlayed = playedAudioBytesRef.longValue > 0L
+                                            if (hadPlayed && audioTrackRef.value != null) {
+                                                scope.launch(Dispatchers.IO) {
+                                                    awaitAudioTrackDrain(
+                                                        track = audioTrackRef.value,
+                                                        targetFrames = targetFrames,
+                                                        sampleRate = sampleRate,
+                                                        shouldContinue = {
+                                                            isActive &&
+                                                                audioQueueGate.shouldPlay(doneGen) &&
+                                                                phase != VoiceCallPhase.ENDING &&
+                                                                !userEndedCall &&
+                                                                audioChunkQueue.isEmpty &&
+                                                                pcmChunkQueue.isEmpty
+                                                        }
+                                                    )
+                                                    if (audioQueueGate.shouldPlay(doneGen) && audioChunkQueue.isEmpty && pcmChunkQueue.isEmpty) {
+                                                        launch(Dispatchers.Main) {
+                                                            sendPlaybackDoneIfNeeded(webSocket)
+                                                            speakerRmsLevel = 0f
+                                                            if (activity == VoiceCallActivity.AGENT_SPEAKING) {
+                                                                activity = VoiceCallActivity.QUIET
+                                                            }
+                                                        }
+                                                    }
+                                                }
+                                            } else {
+                                                sendPlaybackDoneIfNeeded(webSocket)
+                                                speakerRmsLevel = 0f
+                                                activity = VoiceCallActivity.QUIET
+                                            }
                                         }
                                     }
                                     "response.cancelled" -> {
@@ -3917,18 +3999,130 @@ private fun playVoiceCallChime(isConnect: Boolean) {
 }
 
 /**
- * Decodes synthesized MP3/WAV via MediaExtractor + MediaCodec and plays through AudioTrack while
- * computing real PCM RMS directly from each decoded frame (returning false if codec decode isn't possible).
+ * Resamples signed 16-bit LE PCM from arbitrary sampleRate/channels into 24kHz mono PCM16LE
+ * so decoded sentence chunks can be written directly to the persistent call AudioTrack with
+ * zero per-sentence track teardown or tail clipping.
+ */
+internal fun resamplePcm16ToMono24k(
+    input: ByteArray,
+    inputLength: Int,
+    inputSampleRate: Int,
+    inputChannels: Int
+): ByteArray {
+    val safeLen = inputLength.coerceIn(0, input.size)
+    val safeCh = inputChannels.coerceAtLeast(1)
+    val safeRate = inputSampleRate.coerceAtLeast(8_000)
+    val frameBytes = safeCh * 2
+    val alignedLen = safeLen - (safeLen % frameBytes)
+    if (alignedLen <= 0) return ByteArray(0)
+
+    if (safeRate == VOICE_SAMPLE_RATE_HZ && safeCh == 1) {
+        return if (alignedLen == input.size) input else input.copyOf(alignedLen)
+    }
+
+    val inFrames = alignedLen / frameBytes
+    val mono = FloatArray(inFrames)
+    for (f in 0 until inFrames) {
+        var sum = 0f
+        val base = f * frameBytes
+        for (c in 0 until safeCh) {
+            val off = base + c * 2
+            val lo = input[off].toInt() and 0xff
+            val hi = input[off + 1].toInt()
+            val sample = ((hi shl 8) or lo).toShort()
+            sum += sample.toFloat()
+        }
+        mono[f] = sum / safeCh.toFloat()
+    }
+
+    if (safeRate == VOICE_SAMPLE_RATE_HZ) {
+        val out = ByteArray(inFrames * 2)
+        for (i in 0 until inFrames) {
+            val v = mono[i].roundToInt().coerceIn(-32768, 32767)
+            out[i * 2] = (v and 0xff).toByte()
+            out[i * 2 + 1] = ((v ushr 8) and 0xff).toByte()
+        }
+        return out
+    }
+
+    val outFrames = ((inFrames.toLong() * VOICE_SAMPLE_RATE_HZ.toLong()) + (safeRate / 2L)) / safeRate.toLong()
+    val safeOutFrames = outFrames.coerceAtLeast(1L).toInt()
+    val ratio = safeRate.toDouble() / VOICE_SAMPLE_RATE_HZ.toDouble()
+    val out = ByteArray(safeOutFrames * 2)
+    for (i in 0 until safeOutFrames) {
+        val srcPos = i * ratio
+        val idx0 = srcPos.toInt().coerceIn(0, inFrames - 1)
+        val idx1 = (idx0 + 1).coerceAtMost(inFrames - 1)
+        val frac = (srcPos - idx0).toFloat()
+        val interpolated = mono[idx0] * (1f - frac) + mono[idx1] * frac
+        val v = interpolated.roundToInt().coerceIn(-32768, 32767)
+        out[i * 2] = (v and 0xff).toByte()
+        out[i * 2 + 1] = ((v ushr 8) and 0xff).toByte()
+    }
+    return out
+}
+
+internal fun calculateAudioTrackDrainWaitMs(
+    writtenFrames: Long,
+    playbackHeadFrames: Long,
+    sampleRate: Int
+): Long {
+    val safeRate = sampleRate.coerceAtLeast(8_000).toLong()
+    val remaining = (writtenFrames - playbackHeadFrames).coerceAtLeast(0L)
+    if (remaining == 0L) return 0L
+    return ((remaining * 1000L + safeRate - 1L) / safeRate).coerceIn(0L, 1_500L)
+}
+
+private fun awaitAudioTrackDrain(
+    track: AudioTrack?,
+    targetFrames: Long,
+    sampleRate: Int,
+    shouldContinue: () -> Boolean
+) {
+    if (track == null || targetFrames <= 0L) return
+    val deadlineMs = System.currentTimeMillis() + 1_500L
+    var lastHead = -1L
+    var lastProgressMs = System.currentTimeMillis()
+    while (shouldContinue() && System.currentTimeMillis() < deadlineMs) {
+        val head = runCatching { track.playbackHeadPosition.toLong() and 0xFFFFFFFFL }.getOrDefault(targetFrames)
+        if (head >= targetFrames) break
+        val waitMs = calculateAudioTrackDrainWaitMs(targetFrames, head, sampleRate)
+        if (waitMs <= 0L) break
+        val now = System.currentTimeMillis()
+        if (head != lastHead) {
+            lastHead = head
+            lastProgressMs = now
+        } else if (now - lastProgressMs > 250L) {
+            break
+        }
+        try {
+            Thread.sleep(20L)
+        } catch (_: InterruptedException) {
+            break
+        }
+    }
+}
+
+/**
+ * Decodes synthesized MP3/WAV via MediaExtractor + MediaCodec and plays directly through the
+ * persistent call AudioTrack (resampled to 24kHz mono PCM16) so consecutive sentences never
+ * chop trailing audio via per-chunk pause()/flush(). Falls back to a drained local track only
+ * if no shared track is available, returning false if codec decode isn't possible.
  */
 private fun playFileAsPcmWithRealRms(
     file: File,
+    sharedTrack: AudioTrack? = null,
+    onSharedTrackFramesWritten: (Long) -> Unit = {},
     shouldContinue: () -> Boolean,
     onPlaybackStarted: () -> Unit,
     onPcmPlayed: (eq24kBytes: Long, rms: Float) -> Unit
 ): Boolean {
     val extractor = MediaExtractor()
     var codec: MediaCodec? = null
-    var track: AudioTrack? = null
+    var localTrack: AudioTrack? = null
+    var localWrittenFrames = 0L
+    var localSampleRate = VOICE_SAMPLE_RATE_HZ
+    var playbackStartedNotified = false
     return try {
         extractor.setDataSource(file.absolutePath)
         var audioTrackIdx = -1
@@ -3946,16 +4140,17 @@ private fun playFileAsPcmWithRealRms(
         val mime = format.getString(MediaFormat.KEY_MIME) ?: return false
         extractor.selectTrack(audioTrackIdx)
 
-        var sampleRate = if (format.containsKey(MediaFormat.KEY_SAMPLE_RATE)) format.getInteger(MediaFormat.KEY_SAMPLE_RATE) else 24_000
+        var sampleRate = if (format.containsKey(MediaFormat.KEY_SAMPLE_RATE)) format.getInteger(MediaFormat.KEY_SAMPLE_RATE) else VOICE_SAMPLE_RATE_HZ
         var channels = if (format.containsKey(MediaFormat.KEY_CHANNEL_COUNT)) format.getInteger(MediaFormat.KEY_CHANNEL_COUNT) else 1
 
         codec = MediaCodec.createDecoderByType(mime)
         codec.configure(format, null, null, 0)
         codec.start()
 
-        fun ensureTrack(sr: Int, ch: Int): AudioTrack {
-            val existing = track
+        fun ensureLocalTrack(sr: Int, ch: Int): AudioTrack {
+            val existing = localTrack
             if (existing != null) return existing
+            localSampleRate = sr.coerceAtLeast(8_000)
             val mask = if (ch >= 2) AudioFormat.CHANNEL_OUT_STEREO else AudioFormat.CHANNEL_OUT_MONO
             val minBuf = AudioTrack.getMinBufferSize(sr, mask, AudioFormat.ENCODING_PCM_16BIT).coerceAtLeast(sr)
             val created = AudioTrack.Builder()
@@ -3972,12 +4167,15 @@ private fun playFileAsPcmWithRealRms(
                         .setChannelMask(mask)
                         .build()
                 )
-                .setBufferSizeInBytes(maxOf(minBuf, 4096))
+                .setBufferSizeInBytes(maxOf(minBuf * 2, 4096))
                 .setTransferMode(AudioTrack.MODE_STREAM)
                 .build()
             created.play()
-            track = created
-            onPlaybackStarted()
+            localTrack = created
+            if (!playbackStartedNotified) {
+                playbackStartedNotified = true
+                onPlaybackStarted()
+            }
             return created
         }
 
@@ -4019,14 +4217,35 @@ private fun playFileAsPcmWithRealRms(
                         outBuf.limit(info.offset + info.size)
                         val pcm = ByteArray(info.size)
                         outBuf.get(pcm)
-                        val activeTrack = ensureTrack(sampleRate, channels)
-                        val written = activeTrack.write(pcm, 0, pcm.size)
-                        if (written > 0) {
-                            totalWritten += written.toLong()
-                            val rms = computePcm16Rms(pcm, written)
-                            val eq24kBytes = (written.toLong() * VOICE_SAMPLE_RATE_HZ) /
-                                (sampleRate.coerceAtLeast(8000).toLong() * channels.coerceAtLeast(1))
-                            onPcmPlayed(eq24kBytes, rms)
+                        if (sharedTrack != null) {
+                            val resampled = resamplePcm16ToMono24k(pcm, pcm.size, sampleRate, channels)
+                            if (resampled.isNotEmpty()) {
+                                if (sharedTrack.playState != AudioTrack.PLAYSTATE_PLAYING) {
+                                    runCatching { sharedTrack.play() }
+                                }
+                                if (!playbackStartedNotified) {
+                                    playbackStartedNotified = true
+                                    onPlaybackStarted()
+                                }
+                                val written = sharedTrack.write(resampled, 0, resampled.size)
+                                if (written > 0) {
+                                    totalWritten += written.toLong()
+                                    onSharedTrackFramesWritten((written / 2).toLong())
+                                    val rms = computePcm16Rms(resampled, written)
+                                    onPcmPlayed(written.toLong(), rms)
+                                }
+                            }
+                        } else {
+                            val activeTrack = ensureLocalTrack(sampleRate, channels)
+                            val written = activeTrack.write(pcm, 0, pcm.size)
+                            if (written > 0) {
+                                totalWritten += written.toLong()
+                                localWrittenFrames += (written / (channels.coerceAtLeast(1) * 2)).toLong()
+                                val rms = computePcm16Rms(pcm, written)
+                                val eq24kBytes = (written.toLong() * VOICE_SAMPLE_RATE_HZ) /
+                                    (sampleRate.coerceAtLeast(8000).toLong() * channels.coerceAtLeast(1))
+                                onPcmPlayed(eq24kBytes, rms)
+                            }
                         }
                     }
                     codec.releaseOutputBuffer(outIdx, false)
@@ -4040,11 +4259,17 @@ private fun playFileAsPcmWithRealRms(
     } catch (_: Throwable) {
         false
     } finally {
-        runCatching {
-            track?.pause()
-            track?.flush()
-            track?.stop()
-            track?.release()
+        localTrack?.let { lt ->
+            runCatching {
+                if (shouldContinue()) {
+                    awaitAudioTrackDrain(lt, localWrittenFrames, localSampleRate, shouldContinue)
+                } else {
+                    lt.pause()
+                    lt.flush()
+                }
+                lt.stop()
+                lt.release()
+            }
         }
         runCatching {
             codec?.stop()

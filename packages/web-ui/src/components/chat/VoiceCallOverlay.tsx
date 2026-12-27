@@ -192,6 +192,16 @@ function writeStoredVoicePref(hostId: string | null, agentId: string, pref: Stor
   }
 }
 
+function base64ToArrayBuffer(b64: string): ArrayBuffer {
+  const clean = b64.replace(/^data:[^;]+;base64,/i, '');
+  const binary = atob(clean);
+  const bytes = new Uint8Array(binary.length);
+  for (let i = 0; i < binary.length; i++) {
+    bytes[i] = binary.charCodeAt(i);
+  }
+  return bytes.buffer;
+}
+
 function base64ToAudioUrl(b64: string, mimeType: string): { url: string; revoke: boolean } {
   const clean = b64.replace(/^data:[^;]+;base64,/i, '');
   if (typeof URL !== 'undefined' && typeof URL.createObjectURL === 'function' && typeof Blob !== 'undefined') {
@@ -517,6 +527,12 @@ export const VoiceCallOverlay: React.FC<{ hiddenByNav?: boolean }> = ({ hiddenBy
   const activeOutputItemIdRef = useRef<string | null>(null);
   const activeOutputStartMsRef = useRef<number>(0);
   const receivedMp3RespRef = useRef<string | null>(null);
+  const receivedAudioRespRef = useRef<string | null>(null);
+  const responseDoneForRespIdRef = useRef<string | null>(null);
+  const playbackDoneSentForRespRef = useRef<string | null>(null);
+  const playbackGenRef = useRef(0);
+  const mp3DecodeChainRef = useRef<Promise<void>>(Promise.resolve());
+  const pendingMp3DecodesRef = useRef(0);
   const currentRespTextRef = useRef<string>('');
   const activeRespIdRef = useRef<string | null>(null);
   const lastCommittedRespRef = useRef<{ id: string; text: string } | null>(null);
@@ -548,6 +564,9 @@ export const VoiceCallOverlay: React.FC<{ hiddenByNav?: boolean }> = ({ hiddenBy
   }, [activity]);
 
   const stopActiveAudio = useCallback(() => {
+    playbackGenRef.current += 1;
+    pendingMp3DecodesRef.current = 0;
+    mp3DecodeChainRef.current = Promise.resolve();
     mp3QueueRef.current = [];
     if (activeAudioRef.current) {
       try {
@@ -665,6 +684,7 @@ export const VoiceCallOverlay: React.FC<{ hiddenByNav?: boolean }> = ({ hiddenBy
     const hasPlayingOutput =
       Boolean(activeAudioRef.current) ||
       activePcmSourcesRef.current.size > 0 ||
+      pendingMp3DecodesRef.current > 0 ||
       Boolean(activeOutputItemIdRef.current) ||
       activityRef.current === 'agent-speaking';
 
@@ -741,7 +761,68 @@ export const VoiceCallOverlay: React.FC<{ hiddenByNav?: boolean }> = ({ hiddenBy
     [],
   );
 
-  const playAudioPayload = useCallback(
+  const sendPlaybackDoneIfIdle = useCallback(() => {
+    if (
+      activePcmSourcesRef.current.size > 0 ||
+      activeAudioRef.current ||
+      pendingMp3DecodesRef.current > 0
+    ) {
+      return;
+    }
+    const doneRespId = responseDoneForRespIdRef.current;
+    if (
+      doneRespId &&
+      playbackDoneSentForRespRef.current !== doneRespId &&
+      (activeOutputItemIdRef.current || receivedAudioRespRef.current || receivedMp3RespRef.current)
+    ) {
+      playbackDoneSentForRespRef.current = doneRespId;
+      const ws = wsRef.current;
+      if (ws && ws.readyState === WebSocket.OPEN) {
+        try {
+          ws.send(
+            JSON.stringify({
+              type: 'response.playback.done',
+              ...(activeOutputItemIdRef.current ? { item_id: activeOutputItemIdRef.current } : {}),
+            }),
+          );
+        } catch {
+          // ignore send errors
+        }
+      }
+    }
+    activeOutputItemIdRef.current = null;
+    activeOutputStartMsRef.current = 0;
+    setActivity((prev) => (prev === 'agent-speaking' ? 'quiet' : prev));
+  }, []);
+
+  const scheduleDecodedAudioBuffer = useCallback(
+    (ctx: AudioContext, buffer: AudioBuffer, itemId?: string) => {
+      if (itemId && !activeOutputItemIdRef.current) {
+        activeOutputItemIdRef.current = itemId;
+      }
+      if (activeOutputStartMsRef.current === 0) {
+        activeOutputStartMsRef.current = Date.now();
+      }
+      const src = ctx.createBufferSource();
+      src.buffer = buffer;
+      const analyser = ensureSpeakerAnalyser(ctx);
+      src.connect(analyser ?? ctx.destination);
+      const now = ctx.currentTime || 0;
+      const startAt =
+        nextPcmPlayTimeRef.current > now ? nextPcmPlayTimeRef.current : now + 0.03;
+      nextPcmPlayTimeRef.current = startAt + buffer.duration;
+      activePcmSourcesRef.current.add(src);
+      setActivity('agent-speaking');
+      src.onended = () => {
+        activePcmSourcesRef.current.delete(src);
+        sendPlaybackDoneIfIdle();
+      };
+      src.start(startAt);
+    },
+    [ensureSpeakerAnalyser, sendPlaybackDoneIfIdle],
+  );
+
+  const playAudioViaHtmlElement = useCallback(
     async (b64: string, mimeType: string, itemId?: string) => {
       if (!b64 || speakerMutedRef.current || userEndedRef.current) return;
       if (activeAudioRef.current) {
@@ -790,9 +871,7 @@ export const VoiceCallOverlay: React.FC<{ hiddenByNav?: boolean }> = ({ hiddenBy
           if (next && !speakerMutedRef.current && !userEndedRef.current) {
             void startNext(next);
           } else {
-            activeOutputItemIdRef.current = null;
-            activeOutputStartMsRef.current = 0;
-            setActivity((prev) => (prev === 'agent-speaking' ? 'quiet' : prev));
+            sendPlaybackDoneIfIdle();
           }
         };
 
@@ -808,7 +887,52 @@ export const VoiceCallOverlay: React.FC<{ hiddenByNav?: boolean }> = ({ hiddenBy
 
       await startNext({ b64, mimeType, itemId });
     },
-    [ensureAudioContext, ensureSpeakerAnalyser],
+    [ensureAudioContext, ensureSpeakerAnalyser, sendPlaybackDoneIfIdle],
+  );
+
+  const playAudioPayload = useCallback(
+    async (b64: string, mimeType: string, itemId?: string) => {
+      if (!b64 || speakerMutedRef.current || userEndedRef.current) return;
+      const ctx = ensureAudioContext();
+      const canDecodeToWebAudio = Boolean(
+        ctx &&
+          typeof ctx.decodeAudioData === 'function' &&
+          typeof ctx.createBufferSource === 'function',
+      );
+      if (canDecodeToWebAudio && ctx && !activeAudioRef.current) {
+        const gen = playbackGenRef.current;
+        pendingMp3DecodesRef.current += 1;
+        setActivity('agent-speaking');
+        const nextTask = mp3DecodeChainRef.current.then(async () => {
+          try {
+            if (playbackGenRef.current !== gen || speakerMutedRef.current || userEndedRef.current) {
+              return;
+            }
+            const ab = base64ToArrayBuffer(b64);
+            const audioBuf = await ctx.decodeAudioData(ab.slice(0));
+            if (playbackGenRef.current !== gen || speakerMutedRef.current || userEndedRef.current) {
+              return;
+            }
+            scheduleDecodedAudioBuffer(ctx, audioBuf, itemId);
+          } catch {
+            if (playbackGenRef.current === gen && !speakerMutedRef.current && !userEndedRef.current) {
+              await playAudioViaHtmlElement(b64, mimeType, itemId);
+            }
+          } finally {
+            if (playbackGenRef.current === gen) {
+              pendingMp3DecodesRef.current = Math.max(0, pendingMp3DecodesRef.current - 1);
+              sendPlaybackDoneIfIdle();
+            }
+          }
+        });
+        mp3DecodeChainRef.current = nextTask;
+        await nextTask;
+        return;
+      }
+
+      await playAudioViaHtmlElement(b64, mimeType, itemId);
+    },
+    [ensureAudioContext, playAudioViaHtmlElement, scheduleDecodedAudioBuffer, sendPlaybackDoneIfIdle],
   );
 
   const playPcm16DeltaChunk = useCallback(
@@ -821,37 +945,14 @@ export const VoiceCallOverlay: React.FC<{ hiddenByNav?: boolean }> = ({ hiddenBy
       try {
         const samples = pcm16Base64ToFloat32(b64Delta);
         if (samples.length === 0) return;
-        if (itemId && !activeOutputItemIdRef.current) {
-          activeOutputItemIdRef.current = itemId;
-        }
-        if (activeOutputStartMsRef.current === 0) {
-          activeOutputStartMsRef.current = Date.now();
-        }
         const buffer = ctx.createBuffer(1, samples.length, VOICE_PCM_SAMPLE_RATE);
         buffer.copyToChannel(samples as Float32Array<ArrayBuffer>, 0);
-        const src = ctx.createBufferSource();
-        src.buffer = buffer;
-        const analyser = ensureSpeakerAnalyser(ctx);
-        src.connect(analyser ?? ctx.destination);
-        const now = ctx.currentTime || 0;
-        const startAt = Math.max(now, nextPcmPlayTimeRef.current);
-        nextPcmPlayTimeRef.current = startAt + buffer.duration;
-        activePcmSourcesRef.current.add(src);
-        setActivity('agent-speaking');
-        src.onended = () => {
-          activePcmSourcesRef.current.delete(src);
-          if (activePcmSourcesRef.current.size === 0 && !activeAudioRef.current) {
-            activeOutputItemIdRef.current = null;
-            activeOutputStartMsRef.current = 0;
-            setActivity((prev) => (prev === 'agent-speaking' ? 'quiet' : prev));
-          }
-        };
-        src.start(startAt);
+        scheduleDecodedAudioBuffer(ctx, buffer, itemId);
       } catch {
         // ignore malformed PCM delta
       }
     },
-    [ensureAudioContext, ensureSpeakerAnalyser],
+    [ensureAudioContext, scheduleDecodedAudioBuffer],
   );
 
   const agent = agents.find((a) => a.id === agentId);
@@ -1324,6 +1425,8 @@ export const VoiceCallOverlay: React.FC<{ hiddenByNav?: boolean }> = ({ hiddenBy
               } else if (msg.type === 'response.created') {
                 commitPendingBotLine();
                 receivedMp3RespRef.current = null;
+                receivedAudioRespRef.current = null;
+                responseDoneForRespIdRef.current = null;
                 activeRespIdRef.current = msg.response?.id ?? msg.response_id ?? `bot-${Date.now()}`;
                 activeOutputItemIdRef.current = null;
                 setActivity('agent-thinking');
@@ -1343,11 +1446,17 @@ export const VoiceCallOverlay: React.FC<{ hiddenByNav?: boolean }> = ({ hiddenBy
                 );
               } else if (msg.type === 'response.cancelled') {
                 commitPendingBotLine(msg.response?.id ?? msg.response_id);
-                if (!activeAudioRef.current && activePcmSourcesRef.current.size === 0) {
+                if (
+                  !activeAudioRef.current &&
+                  activePcmSourcesRef.current.size === 0 &&
+                  pendingMp3DecodesRef.current === 0
+                ) {
                   setActivity('quiet');
                 }
               } else if (msg.type === 'response.audio.mp3' && msg.audio) {
-                receivedMp3RespRef.current = msg.response_id ?? 'mp3';
+                const effRespId = msg.response_id ?? activeRespIdRef.current ?? 'mp3';
+                receivedMp3RespRef.current = effRespId;
+                receivedAudioRespRef.current = effRespId;
                 if (msg.item_id) activeOutputItemIdRef.current = msg.item_id;
                 void playAudioPayload(msg.audio, msg.mimeType || 'audio/mpeg', msg.item_id);
               } else if (msg.type === 'response.audio.delta' && msg.delta) {
@@ -1356,6 +1465,11 @@ export const VoiceCallOverlay: React.FC<{ hiddenByNav?: boolean }> = ({ hiddenBy
                 }
                 // Host emits a silent 480-byte delta alongside response.audio.mp3; skip if MP3 already active
                 if (receivedMp3RespRef.current !== msg.response_id && !activeAudioRef.current) {
+                  const effRespId = msg.response_id ?? activeRespIdRef.current ?? 'pcm';
+                  const samples = pcm16Base64ToFloat32(msg.delta);
+                  if (samples.some((s) => s !== 0)) {
+                    receivedAudioRespRef.current = effRespId;
+                  }
                   playPcm16DeltaChunk(msg.delta, msg.item_id);
                 }
               } else if (
@@ -1429,35 +1543,42 @@ export const VoiceCallOverlay: React.FC<{ hiddenByNav?: boolean }> = ({ hiddenBy
                 setVoiceError(friendlyMsg);
                 pushToast(friendlyMsg, 'danger');
               } else if (msg.type === 'response.done') {
-                const respId = msg.response?.id ?? msg.response_id;
+                const respId = msg.response?.id ?? msg.response_id ?? activeRespIdRef.current ?? 'done';
+                responseDoneForRespIdRef.current = respId;
                 const committed = commitPendingBotLine(respId);
                 const finalText =
                   committed ||
                   (respId && lastCommittedRespRef.current?.id === respId
                     ? lastCommittedRespRef.current.text
                     : '');
+                const alreadyPlayedOrPending =
+                  receivedAudioRespRef.current === respId ||
+                  receivedMp3RespRef.current === respId ||
+                  pendingMp3DecodesRef.current > 0 ||
+                  Boolean(activeAudioRef.current) ||
+                  activePcmSourcesRef.current.size > 0;
                 if (finalText) {
-                  if (
-                    receivedMp3RespRef.current !== respId &&
-                    !activeAudioRef.current &&
-                    activePcmSourcesRef.current.size === 0 &&
-                    !speakerMutedRef.current
-                  ) {
+                  if (!alreadyPlayedOrPending && !speakerMutedRef.current) {
                     void api
                       .synthesizeSpeech(finalText, agentId, selectedVoiceRef.current || undefined)
                       .then((res) => {
                         if (!cancelled && !userEndedRef.current && res?.audio) {
-                          void playAudioPayload(res.audio, res.mimeType || 'audio/mpeg', activeOutputItemIdRef.current ?? undefined);
+                          receivedAudioRespRef.current = respId;
+                          void playAudioPayload(
+                            res.audio,
+                            res.mimeType || 'audio/mpeg',
+                            activeOutputItemIdRef.current ?? undefined,
+                          );
                         }
                       })
                       .catch(() => {
                         setActivity('quiet');
                       });
-                  } else if (!activeAudioRef.current && activePcmSourcesRef.current.size === 0) {
-                    setActivity('quiet');
+                  } else {
+                    sendPlaybackDoneIfIdle();
                   }
-                } else if (!activeAudioRef.current && activePcmSourcesRef.current.size === 0) {
-                  setActivity('quiet');
+                } else {
+                  sendPlaybackDoneIfIdle();
                 }
               }
             } catch {

@@ -13,10 +13,12 @@ import dev.rokbot.app.ui.chat.VoiceCallActivity
 import dev.rokbot.app.ui.chat.VoiceCallPhase
 import dev.rokbot.app.ui.chat.VoiceCallSessionController
 import dev.rokbot.app.ui.chat.VoiceVadPacing
+import dev.rokbot.app.ui.chat.calculateAudioTrackDrainWaitMs
 import dev.rokbot.app.ui.chat.computeBargeInTruncation
 import dev.rokbot.app.ui.chat.computePcm16Rms
 import dev.rokbot.app.ui.chat.computePlayedAudioMs
 import dev.rokbot.app.ui.chat.reduceAudioFocusChange
+import dev.rokbot.app.ui.chat.resamplePcm16ToMono24k
 import dev.rokbot.app.ui.chat.resolveVoiceCallLivingState
 import dev.rokbot.app.ui.chat.shouldTriggerMicWatchdog
 import dev.rokbot.app.ui.chat.synthesizeChimePcm16
@@ -322,5 +324,51 @@ class PhaseCParityUnitTest {
         val g1 = gate.advanceGeneration()
         assertFalse(gate.shouldPlay(g0))
         assertTrue(gate.shouldPlay(g1))
+    }
+
+    @Test
+    fun resamplePcm16ToMono24k_preservesDurationAndTailWithoutClipping() {
+        // 24kHz mono passthrough
+        val mono24k = ByteArray(960) { (it % 127).toByte() }
+        val same = resamplePcm16ToMono24k(mono24k, mono24k.size, 24_000, 1)
+        assertEquals(mono24k.size, same.size)
+        assertEquals(mono24k[959], same[959])
+
+        // 48kHz stereo (4800 frames = 100ms) -> 24kHz mono (2400 frames = 4800 bytes)
+        val inFrames48k = 4800
+        val stereo48k = ByteArray(inFrames48k * 4)
+        for (i in 0 until inFrames48k) {
+            val v = (kotlin.math.sin(2.0 * Math.PI * 440.0 * i / 48_000.0) * 16_000.0).toInt().toShort()
+            for (c in 0..1) {
+                val off = i * 4 + c * 2
+                stereo48k[off] = (v.toInt() and 0xff).toByte()
+                stereo48k[off + 1] = ((v.toInt() ushr 8) and 0xff).toByte()
+            }
+        }
+        val out24k = resamplePcm16ToMono24k(stereo48k, stereo48k.size, 48_000, 2)
+        assertEquals(2400 * 2, out24k.size)
+
+        // Tail check: last 48 samples (2ms) must still contain signal
+        var tailPeak = 0
+        for (i in 2352 until 2400) {
+            val lo = out24k[i * 2].toInt() and 0xff
+            val hi = out24k[i * 2 + 1].toInt()
+            val s = kotlin.math.abs(((hi shl 8) or lo).toShort().toInt())
+            if (s > tailPeak) tailPeak = s
+        }
+        assertTrue("Expected non-silent tail, got $tailPeak", tailPeak > 1000)
+
+        // 44.1kHz mono (44100 frames = 1.0s) -> 24kHz mono (~24000 frames)
+        val mono44k = ByteArray(44_100 * 2)
+        val outFrom44k = resamplePcm16ToMono24k(mono44k, mono44k.size, 44_100, 1)
+        assertEquals(24_000 * 2, outFrom44k.size)
+    }
+
+    @Test
+    fun calculateAudioTrackDrainWaitMs_computesAccurateBoundedDrainTime() {
+        assertEquals(0L, calculateAudioTrackDrainWaitMs(writtenFrames = 2400, playbackHeadFrames = 2400, sampleRate = 24_000))
+        assertEquals(0L, calculateAudioTrackDrainWaitMs(writtenFrames = 2400, playbackHeadFrames = 3000, sampleRate = 24_000))
+        assertEquals(100L, calculateAudioTrackDrainWaitMs(writtenFrames = 4800, playbackHeadFrames = 2400, sampleRate = 24_000))
+        assertEquals(1_500L, calculateAudioTrackDrainWaitMs(writtenFrames = 200_000, playbackHeadFrames = 0, sampleRate = 24_000))
     }
 }

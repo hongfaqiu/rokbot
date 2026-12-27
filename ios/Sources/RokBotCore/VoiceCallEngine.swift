@@ -1581,10 +1581,27 @@ public final class VoiceCallEngine {
         }
     }
 
+    internal nonisolated static func decodeAudioDataToPCMBufferForTesting(
+        _ data: Data,
+        targetSampleRate: Double = 24_000
+    ) -> AVAudioPCMBuffer? {
+        decodeMP3DataToPCMBuffer(data, targetSampleRate: targetSampleRate)?.buffer
+    }
+
     private nonisolated static func decodeMP3DataToPCMBuffer(_ data: Data, targetSampleRate: Double) -> PCMBufferBox? {
         guard !data.isEmpty else { return nil }
+        let isRiffWav = data.count >= 12
+            && data[data.startIndex] == 0x52 // 'R'
+            && data[data.startIndex + 1] == 0x49 // 'I'
+            && data[data.startIndex + 2] == 0x46 // 'F'
+            && data[data.startIndex + 3] == 0x46 // 'F'
+            && data[data.startIndex + 8] == 0x57 // 'W'
+            && data[data.startIndex + 9] == 0x41 // 'A'
+            && data[data.startIndex + 10] == 0x56 // 'V'
+            && data[data.startIndex + 11] == 0x45 // 'E'
+        let ext = isRiffWav ? "wav" : "mp3"
         let tempURL = FileManager.default.temporaryDirectory
-            .appendingPathComponent("rokbot-tts-\(UUID().uuidString).mp3")
+            .appendingPathComponent("rokbot-tts-\(UUID().uuidString).\(ext)")
         do {
             try data.write(to: tempURL, options: .atomic)
         } catch {
@@ -1595,7 +1612,6 @@ public final class VoiceCallEngine {
         }
 
         guard let audioFile = try? AVAudioFile(forReading: tempURL),
-              audioFile.length > 0,
               let targetFormat = AVAudioFormat(
                   commonFormat: .pcmFormatFloat32,
                   sampleRate: targetSampleRate,
@@ -1606,47 +1622,95 @@ public final class VoiceCallEngine {
         }
 
         let sourceFormat = audioFile.processingFormat
-        let sourceFrameCount = AVAudioFrameCount(min(audioFile.length, Int64(UInt32.max)))
-        guard sourceFrameCount > 0,
-              let sourceBuffer = AVAudioPCMBuffer(pcmFormat: sourceFormat, frameCapacity: sourceFrameCount) else {
-            return nil
-        }
-        do {
-            try audioFile.read(into: sourceBuffer)
-        } catch {
-            return nil
-        }
-        guard sourceBuffer.frameLength > 0 else { return nil }
+        let chunkFrames: AVAudioFrameCount = 4096
+        var allSamples: [Float] = []
 
         if sourceFormat == targetFormat {
-            return PCMBufferBox(sourceBuffer)
-        }
-        guard let converter = AVAudioConverter(from: sourceFormat, to: targetFormat) else {
-            return nil
-        }
-        let ratio = targetFormat.sampleRate / max(1.0, sourceFormat.sampleRate)
-        let outCapacity = max(1, AVAudioFrameCount(ceil(Double(sourceBuffer.frameLength) * ratio)) + 64)
-        guard let outputBuffer = AVAudioPCMBuffer(pcmFormat: targetFormat, frameCapacity: outCapacity) else {
-            return nil
-        }
-
-        nonisolated(unsafe) var provided = false
-        var conversionError: NSError?
-        let status = converter.convert(to: outputBuffer, error: &conversionError) { _, outStatus in
-            if provided {
-                outStatus.pointee = .endOfStream
+            guard let readBuffer = AVAudioPCMBuffer(pcmFormat: sourceFormat, frameCapacity: chunkFrames) else {
                 return nil
             }
-            provided = true
-            outStatus.pointee = .haveData
-            return sourceBuffer
+            while true {
+                readBuffer.frameLength = 0
+                do {
+                    try audioFile.read(into: readBuffer)
+                } catch {
+                    break
+                }
+                let count = Int(readBuffer.frameLength)
+                if count <= 0 { break }
+                if let ch = readBuffer.floatChannelData?[0] {
+                    allSamples.append(contentsOf: UnsafeBufferPointer(start: ch, count: count))
+                }
+            }
+        } else {
+            guard let converter = AVAudioConverter(from: sourceFormat, to: targetFormat),
+                  let inputBuffer = AVAudioPCMBuffer(pcmFormat: sourceFormat, frameCapacity: chunkFrames),
+                  let outputChunk = AVAudioPCMBuffer(pcmFormat: targetFormat, frameCapacity: chunkFrames) else {
+                return nil
+            }
+
+            nonisolated(unsafe) var hitEOF = false
+            nonisolated(unsafe) let safeInputBuffer = inputBuffer
+            var conversionError: NSError?
+            var emptyStallCount = 0
+
+            while true {
+                outputChunk.frameLength = 0
+                let status = converter.convert(to: outputChunk, error: &conversionError) { _, outStatus in
+                    if hitEOF {
+                        outStatus.pointee = .endOfStream
+                        return nil
+                    }
+                    safeInputBuffer.frameLength = 0
+                    do {
+                        try audioFile.read(into: safeInputBuffer)
+                    } catch {
+                        hitEOF = true
+                        outStatus.pointee = .endOfStream
+                        return nil
+                    }
+                    if safeInputBuffer.frameLength > 0 {
+                        outStatus.pointee = .haveData
+                        return safeInputBuffer
+                    }
+                    hitEOF = true
+                    outStatus.pointee = .endOfStream
+                    return nil
+                }
+
+                let produced = Int(outputChunk.frameLength)
+                if produced > 0, let ch = outputChunk.floatChannelData?[0] {
+                    allSamples.append(contentsOf: UnsafeBufferPointer(start: ch, count: produced))
+                    emptyStallCount = 0
+                } else {
+                    emptyStallCount += 1
+                }
+
+                if conversionError != nil ||
+                    status == .error ||
+                    status == .endOfStream ||
+                    (hitEOF && produced == 0) ||
+                    emptyStallCount >= 4 {
+                    break
+                }
+            }
         }
-        guard conversionError == nil,
-              status != .error,
-              outputBuffer.frameLength > 0 else {
+
+        guard !allSamples.isEmpty,
+              let finalBuffer = AVAudioPCMBuffer(
+                  pcmFormat: targetFormat,
+                  frameCapacity: AVAudioFrameCount(allSamples.count)
+              ),
+              let dst = finalBuffer.floatChannelData?[0] else {
             return nil
         }
-        return PCMBufferBox(outputBuffer)
+        finalBuffer.frameLength = AVAudioFrameCount(allSamples.count)
+        allSamples.withUnsafeBufferPointer { src in
+            if let base = src.baseAddress {
+                dst.update(from: base, count: allSamples.count)
+            }
+        }
+        return PCMBufferBox(finalBuffer)
     }
 
     private func sendEvent(_ dict: [String: String]) {

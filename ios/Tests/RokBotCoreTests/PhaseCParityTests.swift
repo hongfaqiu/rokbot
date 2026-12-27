@@ -432,4 +432,52 @@ struct PhaseCParityTests {
         vm.appendOptimisticVoiceCallReceipt(receipt)
         #expect(vm.visibleEntries.count == 1)
     }
+
+    @Test("decodeAudioDataToPCMBufferForTesting resamples full 44.1kHz stereo WAV to 24kHz mono without tail truncation")
+    func wavResampleNoTailTruncation() {
+        let sampleRate = 44_100
+        let channels = 2
+        let frames = 44_100 // 1.0 second
+        let dataBytes = frames * channels * 2
+        var wav = Data(capacity: 44 + dataBytes)
+        func appendLE32(_ v: UInt32) {
+            var le = v.littleEndian
+            wav.append(Data(bytes: &le, count: 4))
+        }
+        func appendLE16(_ v: UInt16) {
+            var le = v.littleEndian
+            wav.append(Data(bytes: &le, count: 2))
+        }
+        wav.append(contentsOf: Array("RIFF".utf8))
+        appendLE32(UInt32(36 + dataBytes))
+        wav.append(contentsOf: Array("WAVEfmt ".utf8))
+        appendLE32(16)
+        appendLE16(1) // PCM
+        appendLE16(UInt16(channels))
+        appendLE32(UInt32(sampleRate))
+        appendLE32(UInt32(sampleRate * channels * 2))
+        appendLE16(UInt16(channels * 2))
+        appendLE16(16)
+        wav.append(contentsOf: Array("data".utf8))
+        appendLE32(UInt32(dataBytes))
+        for i in 0..<frames {
+            let sample = Int16(12_000.0 * sin(2.0 * Double.pi * 440.0 * Double(i) / Double(sampleRate)))
+            for _ in 0..<channels {
+                appendLE16(UInt16(bitPattern: sample))
+            }
+        }
+
+        let decoded = VoiceCallEngine.decodeAudioDataToPCMBufferForTesting(wav, targetSampleRate: 24_000)
+        #expect(decoded != nil)
+        let frameCount = Int(decoded?.frameLength ?? 0)
+        #expect(abs(frameCount - 24_000) <= 64)
+        // Verify tail samples near end are still non-zero (not truncated)
+        if let ch = decoded?.floatChannelData?[0], frameCount > 100 {
+            var tailPeak: Float = 0
+            for idx in (frameCount - 100)..<frameCount {
+                tailPeak = max(tailPeak, abs(ch[idx]))
+            }
+            #expect(tailPeak > 0.05)
+        }
+    }
 }
