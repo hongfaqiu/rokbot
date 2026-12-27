@@ -22,6 +22,7 @@ import {
   runWebFetch,
   runWebSearch,
   synthesizeSpeechDirect,
+  synthesizeSpeechFromConfigWithResult,
   transcribeAudioDirect,
 } from '../server/external-services.js';
 import { estimateMp3DurationMs, stripMarkdownForSpeech, synthesizeSpeechAudio } from '../server/voice.js';
@@ -3649,12 +3650,17 @@ export class ToolRunner {
       let resolvedVoice = requestedVoice ?? '';
       let resolvedModel = '';
 
-      if (cfg?.tts?.endpoint?.trim() && cfg.tts.enabled !== false) {
-        const res = await synthesizeSpeechDirect(cfg, {
+      const hasConfiguredTts =
+        cfg?.tts?.enabled !== false &&
+        Boolean(
+          cfg?.tts?.endpoint?.trim() ||
+            cfg?.ttsFallbacks?.some((fb) => fb && fb.enabled !== false && fb.endpoint?.trim()),
+        );
+      if (hasConfiguredTts) {
+        const res = await synthesizeSpeechFromConfigWithResult(this.db.dataDir, {
           text: spokenText,
           voice: requestedVoice,
           speed,
-          dataDir: this.db.dataDir,
           fetchImpl: this.hooks.fetchImpl,
         });
         if (!res.ok) {

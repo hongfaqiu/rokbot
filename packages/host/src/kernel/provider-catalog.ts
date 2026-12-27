@@ -537,8 +537,10 @@ export const COMMON_PROVIDER_CATALOG: readonly CommonProviderPreset[] = [
       { id: 'black-forest-labs/flux.2-pro', displayName: 'FLUX.2 Pro', modality: 'image' },
       { id: 'bytedance/seedance-2.6-flash', displayName: 'Seedance 2.6 Flash', modality: 'video' },
       { id: 'google/veo-3.1', displayName: 'Google Veo 3.1', modality: 'video' },
+      { id: 'fish-audio/s3-pro:free', displayName: 'Fish S3 Pro (Free)', modality: 'tts' },
       { id: 'resembleai/chatterbox-multilingual', displayName: 'Chatterbox Multilingual', modality: 'tts' },
       { id: 'mistralai/voxtral-mini-tts-2603', displayName: 'Voxtral Mini TTS', modality: 'tts' },
+      { id: 'fish-audio/transcribe-2-pro:free', displayName: 'Fish Transcribe 2 Pro (Free)', modality: 'stt' },
       { id: 'openai/whisper-large-v3', displayName: 'Whisper Large v3', modality: 'stt' },
       { id: 'mistralai/voxtral-small-transcribe-3-1', displayName: 'Voxtral Transcribe 3.1', modality: 'stt' },
     ],
@@ -673,6 +675,10 @@ export const COMMON_PROVIDER_CATALOG: readonly CommonProviderPreset[] = [
     iconKey: 'fishaudio',
     apiFormat: 'openai',
     baseUrl: 'https://api.fish.audio/v1',
+    extraEndpoints: {
+      tts: 'https://api.fish.audio/v1/tts',
+      stt: 'https://api.fish.audio/v1/asr',
+    },
     requiresKey: true,
     freeTier: true,
     models: [],
@@ -700,6 +706,10 @@ export const COMMON_PROVIDER_CATALOG: readonly CommonProviderPreset[] = [
     iconKey: 'elevenlabs',
     apiFormat: 'openai',
     baseUrl: 'https://api.elevenlabs.io/v1',
+    extraEndpoints: {
+      tts: 'https://api.elevenlabs.io/v1/text-to-speech',
+      stt: 'https://api.elevenlabs.io/v1/speech-to-text',
+    },
     requiresKey: true,
     models: [],
     mediaModels: [
@@ -721,6 +731,10 @@ export const COMMON_PROVIDER_CATALOG: readonly CommonProviderPreset[] = [
     iconKey: 'deepgram',
     apiFormat: 'openai',
     baseUrl: 'https://api.deepgram.com/v1',
+    extraEndpoints: {
+      stt: 'https://api.deepgram.com/v1/listen',
+      tts: 'https://api.deepgram.com/v1/speak',
+    },
     requiresKey: true,
     models: [],
     mediaModels: [
