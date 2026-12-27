@@ -229,12 +229,11 @@ describe('Dual-brain frontdesk UX, interjection replies, awaitSubagent wakeup, a
     expect(seenCandidates?.[0]).not.toBe('STATUS_CHECK');
   });
 
-  it('keeps messages[0] byte-identical across turns with different dual-brain lanes and places laneHint on the user message', async () => {
+  it('keeps messages[0] byte-identical across turns, skips DIRECT_CHAT noise, and persists WORKER_EXEC laneHint before the user message', async () => {
     const mock = await startMockOpenAi((_body, idx, res) => {
-      writeSseText(res, idx === 0 ? '好的，我马上答复你。' : '好，我去安排查仓库更新。');
+      writeSseText(res, idx === 0 ? '好的，我马上答复你。' : idx === 1 ? '好，我去安排查仓库更新。' : '继续跟进中。');
     });
     const { server, admin } = createServerAndAdmin();
-    server.db.setHostSettings(admin.id, 'admin', { dualBrainFrontdesk: true });
     server.db.saveModelConfig(
       {
         version: 1,
@@ -259,15 +258,33 @@ describe('Dual-brain frontdesk UX, interjection replies, awaitSubagent wakeup, a
       prompt: '查一下上个版本以来rokbot的更新内容',
     });
     await server.kernel.drainAgent(bot.id);
+    server.kernel.sendPrompt({
+      agentId: bot.id,
+      userId: admin.id,
+      clientNonce: 'lane-test-3',
+      prompt: '收到',
+    });
+    await server.kernel.drainAgent(bot.id);
 
-    expect(mock.calls).toHaveLength(2);
+    expect(mock.calls).toHaveLength(3);
     expect(mock.calls[0]!.messages[0]!.role).toBe('system');
     expect(mock.calls[1]!.messages[0]!.content).toBe(mock.calls[0]!.messages[0]!.content);
 
+    // DIRECT_CHAT leaves the user message clean with no injected lane reminder
     const turn0LastUser = [...mock.calls[0]!.messages].reverse().find((m) => m.role === 'user');
-    const turn1LastUser = [...mock.calls[1]!.messages].reverse().find((m) => m.role === 'user');
-    expect(String(turn0LastUser?.content ?? '')).toContain('Suggested lane: DIRECT_CHAT');
-    expect(String(turn1LastUser?.content ?? '')).toContain('Suggested lane: WORKER_EXEC');
+    expect(String(turn0LastUser?.content ?? '')).toContain('你好');
+    expect(String(turn0LastUser?.content ?? '')).not.toContain('Suggested lane:');
+
+    // WORKER_EXEC injects the hint immediately BEFORE the unmutated user message
+    const turn1Msgs = mock.calls[1]!.messages;
+    expect(String(turn1Msgs[turn1Msgs.length - 1]?.content ?? '')).toContain('查一下上个版本以来rokbot的更新内容');
+    expect(String(turn1Msgs[turn1Msgs.length - 1]?.content ?? '')).not.toContain('Suggested lane:');
+    expect(String(turn1Msgs[turn1Msgs.length - 2]?.content ?? '')).toContain('Suggested lane: WORKER_EXEC');
+
+    // Turn 3 replays the persisted prefix from Turn 2 byte-for-byte
+    for (let i = 0; i < turn1Msgs.length; i++) {
+      expect(JSON.stringify(mock.calls[2]!.messages[i])).toBe(JSON.stringify(turn1Msgs[i]));
+    }
   });
 
   it('suppresses duplicate background wakeup and marks activity item read when awaitSubagent consumes a worker', async () => {

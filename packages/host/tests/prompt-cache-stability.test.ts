@@ -626,6 +626,9 @@ describe('prompt cache stability', () => {
     cleanups.push(mockLlm.close);
 
     const { server, admin } = await makeHostWithMockLlm(mockLlm.url);
+    // In dual-brain mode the frontdesk uses slim tools while forked subagents run with worker tools;
+    // disable dualBrainFrontdesk here to verify single-brain forked tool-list inheritance parity.
+    server.db.setHostSettings(admin.id, 'admin', { dualBrainFrontdesk: false });
 
     // Turn 1: establishes frozen system baseline.
     server.db.appendTranscriptEntry('main', {

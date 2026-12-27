@@ -4420,7 +4420,8 @@ export class AgentKernel {
                   if (
                     cand.kind === 'runtime-context' &&
                     (cand as { anchorEntryId?: string }).anchorEntryId === anchorEntryId &&
-                    cand.id
+                    cand.id &&
+                    !cand.id.startsWith('lane-')
                   ) {
                     existingDeltaIdx = k;
                     break;
@@ -4912,23 +4913,72 @@ export class AgentKernel {
           ? `Suggested lane: CONTINUE_WORKER (resume sticky worker \`${sticky.subagentId}\` via MessageWorker).`
           : laneCls.lane === 'WORKER_EXEC'
             ? 'Suggested lane: WORKER_EXEC (emit a brief 1-sentence reply AND call DispatchWorkerTask with background=true in this single step — skip preliminary RecallMemory/UpdateTrackedTasks; parallel DispatchWorkerTask calls are allowed).'
-            : `Suggested lane: ${laneCls.lane}.`;
+            : '';
       // Static Dual-Brain Frontdesk directive lives in PromptAssembler cohort sections so messages[0] stays pinned and KV-cache warm.
-      const laneReminder = `<system-reminder>${laneHint}</system-reminder>`;
-      let attachedLaneHint = false;
-      for (let mi = messages.length - 1; mi >= 0; mi--) {
-        const m = messages[mi];
-        if (m && m.role === 'user') {
-          messages[mi] = {
-            ...m,
-            content: m.content ? `${m.content}\n\n${laneReminder}` : laneReminder,
-          };
-          attachedLaneHint = true;
-          break;
+      // Only emit lane hints for worker lanes (DIRECT_CHAT is the default), persisted as a hidden anchored runtime-context entry
+      // BEFORE the user message so Turn 2+ replays the exact byte-for-byte prefix and user message text stays unmutated.
+      if (laneHint) {
+        const laneReminder = `<system-reminder>${laneHint}</system-reminder>`;
+        const recentEntries = this.db.getActiveTranscriptAfterSeq(convId, 0, 12, { excludeTurnMarkers: true });
+        let anchorEntryId: string | undefined;
+        let existingLaneEntry: TolerantTranscriptEntry | undefined;
+        for (let k = recentEntries.length - 1; k >= 0; k--) {
+          const cand = recentEntries[k]!;
+          if (cand.kind === 'message' && (cand as { role?: string }).role === 'user' && cand.id) {
+            anchorEntryId = cand.id;
+            break;
+          }
+          if (cand.kind === 'send-message' || cand.kind === 'tool-result') break;
         }
-      }
-      if (!attachedLaneHint) {
-        messages.push({ role: 'user', content: laneReminder });
+        if (anchorEntryId) {
+          for (let k = recentEntries.length - 1; k >= 0; k--) {
+            const cand = recentEntries[k]!;
+            if (cand.kind === 'send-message' || cand.kind === 'tool-result') break;
+            if (
+              cand.kind === 'runtime-context' &&
+              (cand as { anchorEntryId?: string }).anchorEntryId === anchorEntryId &&
+              typeof cand.id === 'string' &&
+              cand.id.startsWith('lane-')
+            ) {
+              existingLaneEntry = cand;
+              break;
+            }
+          }
+          if (existingLaneEntry) {
+            this.db.updateTranscriptEntry(convId, {
+              ...existingLaneEntry,
+              digest: 'lane-hint',
+              content: laneReminder,
+              timestampMs: Date.now(),
+            } as unknown as TolerantTranscriptEntry);
+          } else {
+            this.db.appendTranscriptEntry(convId, {
+              kind: 'runtime-context',
+              id: `lane-${uuid().slice(0, 10)}`,
+              digest: 'lane-hint',
+              content: laneReminder,
+              anchorEntryId,
+              timestampMs: Date.now(),
+            } as unknown as TolerantTranscriptEntry);
+          }
+        }
+        let insertIdx = -1;
+        for (let mi = messages.length - 1; mi >= 0; mi--) {
+          if (messages[mi]?.role === 'user') {
+            insertIdx = mi;
+            break;
+          }
+        }
+        const reminderMsg: ChatMessage = { role: 'user', content: laneReminder };
+        if (insertIdx >= 0) {
+          // Avoid duplicating if the anchored runtime-context entry was already replayed into messages.
+          const prevMsg = messages[insertIdx - 1];
+          if (!(prevMsg?.role === 'user' && prevMsg.content === laneReminder)) {
+            messages.splice(insertIdx, 0, reminderMsg);
+          }
+        } else {
+          messages.push(reminderMsg);
+        }
       }
     }
 
@@ -9781,9 +9831,10 @@ export class AgentKernel {
   }
 
   isDualBrainFrontdeskEnabled(userId: string): boolean {
+    if (process.env.ROKBOT_DUAL_BRAIN_FRONTDESK === '0') return false;
     if (process.env.ROKBOT_DUAL_BRAIN_FRONTDESK === '1') return true;
     const settings = this.db.getHostSettings(userId) as unknown as Record<string, unknown>;
-    return settings.dualBrainFrontdesk === true;
+    return settings.dualBrainFrontdesk !== false;
   }
 
   getRecentStickyWorker(

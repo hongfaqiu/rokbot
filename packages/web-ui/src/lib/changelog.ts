@@ -22,14 +22,14 @@ export const BUILTIN_CHANGELOG: ChangelogRelease[] = [
     version: '0.3.0',
     date: '2026-12-28',
     highlightsZh: [
-      '双脑前台与并行加速：主线程专注即时沟通与轻量问答，重任务并发派发至独立后台线程并在派单后单轮自动收尾；支持仅作用于工作线程的自适应路由（可选 JEV 决策模型）、4 向 + NEW_TASK 插话分流，管理后台开放 dualBrainFrontdesk 开关（#427、#442、#449）。',
+      '双脑前台默认开启与并行加速：主从模式（dualBrainFrontdesk）现已默认开启，更新后直接生效（管理后台可随时关闭）；主线程专注即时沟通与轻量问答，重任务并发派发至独立后台线程并在派单后单轮自动收尾，路由提示改为持久化隐藏锚点不破坏 KV 缓存（#427、#442、#449）。',
       '跨轮 KV 缓存稳定化与 Harness v3：引入 dsh 启发式上下文增量、热压缩、规范化工具与分叉子代理策略，消除缓存悬崖并恢复语音缓存命中；升级只读并发、结果落盘、持久化恢复、ToolSearch、Plan Mode、Goal/Ralph 循环与多上下文独立压缩（#416、#419、#422、#431、#435、#440）。',
       '主动语音来电与全端语音革新：支持可选 Bot 主动来电弹窗与后台唤醒（#443）；隔离语音工作线程防止阻塞与重复播报（#434）；新增 Watch-Along 屏幕记忆与边讲边画演示教学录屏（#438）；语音备忘录支持流式占位与合成就绪自动播放（#426、#451），打断说话完整保留 ASR 开口词（#441），并统一 /model 语音媒体注册表（#407）。',
       'Memory v2、Vault 与统一 MCP / 编码工作台：支持 Memory v2 自动提取、Auto Dream 与外部记忆提供商（Mem0 / Supermemory / Honcho / Hindsight）及 Vault 密钥重复编辑（#447）；统一 MCP 桥接、跨工具交接与 ACP 编码工作台引擎（#414、#430）；接入 trycua cua-driver 后台无感 CUA（#411、#413）。',
       '小组件、灵动岛与稳定性修复：统一任务胶囊 / 小组件 / 实时活动并新增样式定制预览（#429、#444）；后台任务期间左下角动态 Bot 常驻并去除弹窗闪烁（#433、#439、#450）；修复后台视频/文件产物交付（#450）、未读角标自动对账（#446）、Favicon 抖动（#452）、图表悬停抖动（#448）与 Markdown 表格滚动条（#409、#410）。',
     ],
     highlightsEn: [
-      'Dual-Brain Frontdesk & Parallel Dispatch: Keeps the frontdesk fast and responsive while dispatching heavy work to parallel non-blocking worker threads (1-call auto-end after dispatch); adds worker-only adaptive routing (optional JEV), 4-way + NEW_TASK interjection, and the dualBrainFrontdesk Admin toggle (#427, #442, #449).',
+      'Dual-Brain Frontdesk Default-ON & Parallel Dispatch: Dual-brain orchestration (dualBrainFrontdesk) is now enabled by default and active immediately after upgrading (toggleable in Admin UI); dispatches heavy work to parallel non-blocking worker threads (1-call auto-end) with persisted anchored lane hints preserving KV cache stability (#427, #442, #449).',
       'KV Cache Stabilization & Harness v3: Ships dsh-inspired context deltas, warm compaction, canonical tool ordering, and forked subagents to eliminate cache cliffs and restore voice cache hits; upgrades read-only concurrency, spill-to-disk, durable resume, ToolSearch, Plan Mode, Goal/Ralph loops, and multi-thread context windows with scoped compaction (#416, #419, #422, #431, #435, #440).',
       'Proactive Incoming Calls & Voice Overhaul: Adds opt-in Bot-initiated voice calls with popups and background wake-up (#443), isolated voice workers (#434), Watch-Along screen memory and Teach-by-Demonstration recording (#438), streaming voice memo bubbles with auto-play on synthesis ready (#426, #451), barge-in ASR preservation (#441), and a unified /model voice & media registry (#407).',
       'Memory v2, Vault & Unified MCP / Coding Workbench: Adds Memory v2 auto-extraction, Auto Dream, external providers (Mem0/Supermemory/Honcho/Hindsight), and repeatable Vault secret editing (#447); ships unified MCP bridge, ACP workbench engine, and coding-workbench plugin (#414, #430); integrates trycua cua-driver background CUA (#411, #413).',
@@ -37,8 +37,8 @@ export const BUILTIN_CHANGELOG: ChangelogRelease[] = [
     ],
     items: [
       {
-        zh: '双脑前台支持并行非阻塞派单、可选 JEV 决策路由、4 向 + NEW_TASK 运行中插话，并在管理后台开放 dualBrainFrontdesk 开关（#427、#442、#449）。',
-        en: 'Dual-brain frontdesk adds parallel non-blocking dispatch, optional JEV routing, 4-way + NEW_TASK interjection, and an Admin UI toggle (#427, #442, #449).',
+        zh: '双脑前台（主从模式）现已默认开启（管理后台可随时关闭），支持并行非阻塞派单、可选 JEV 决策路由、4 向 + NEW_TASK 运行中插话，并持久化路由锚点保护跨轮 KV 缓存（#427、#442、#449）。',
+        en: 'Dual-brain frontdesk is now enabled by default (toggleable in Admin UI) with parallel non-blocking dispatch, optional JEV routing, 4-way + NEW_TASK interjection, and persisted lane hints preserving KV cache stability (#427, #442, #449).',
         platforms: ['all'],
       },
       {

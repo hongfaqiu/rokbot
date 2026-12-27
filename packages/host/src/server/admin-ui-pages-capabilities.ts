@@ -2638,14 +2638,14 @@ export const ADMIN_UI_PAGES_CAPABILITIES_JS = `
 
         (function () {
           var ts = state.tenantSettings || {};
-          var dbEnabled = Boolean(ts.dualBrainFrontdesk);
+          var dbEnabled = ts.dualBrainFrontdesk !== false;
           var envForced = Boolean(ts.dualBrainFrontdeskEnvForced);
           return (
             '<div class="card-flush" style="margin-bottom:16px" id="dualBrainFrontdeskCard">' +
             '<div class="row" style="padding:14px 18px;justify-content:space-between;gap:12px;flex-wrap:wrap;align-items:center">' +
             '<div style="flex:1;min-width:240px"><strong style="font-size:14px">' + esc(t('双脑前台统筹模式', 'Dual-Brain Frontdesk Orchestration')) + '</strong>' +
             (envForced ? ' <span class="badge">' + esc(t('环境变量强制开启', 'Forced by env')) + '</span>' : '') +
-            '<div style="font-size:12px;color:var(--text-muted);margin-top:2px">' + esc(t('主线程仅负责快速回复与统筹协调，将耗时工具执行（命令、改代码、桌面/浏览器操作、长调研等）自动派发给独立后台工作子线程，避免主线程阻塞与上下文污染（默认关闭，建议配合强主模型或 JEV 决策模型启用）', 'Keeps the main thread focused on fast replies and coordination while automatically delegating heavy tool tasks (shell, code edits, desktop/browser automation, deep research) to isolated background workers (opt-in; recommended with a strong main model or JEV decision model)')) + '</div></div>' +
+            '<div style="font-size:12px;color:var(--text-muted);margin-top:2px">' + esc(t('主线程仅负责快速回复与统筹协调，将耗时工具执行（命令、改代码、桌面/浏览器操作、长调研等）自动派发给独立后台工作子线程，避免主线程阻塞与上下文污染（默认开启，可在此关闭或配合 JEV 决策模型使用）', 'Keeps the main thread focused on fast replies and coordination while automatically delegating heavy tool tasks (shell, code edits, desktop/browser automation, deep research) to isolated background workers (enabled by default; can be toggled off here or paired with a JEV decision model)')) + '</div></div>' +
             '<div class="row" style="gap:10px;align-items:center">' +
             switchHtml('dualBrainFrontdeskToggle', dbEnabled || envForced) +
             '<span style="font-size:12.5px">' + esc((dbEnabled || envForced) ? t('已启用', 'Enabled') : t('已关闭', 'Disabled')) + '</span>' +
