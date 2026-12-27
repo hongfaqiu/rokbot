@@ -81,6 +81,35 @@ html.rok-transparent-shell #root {
   border-color: var(--rok-border);
 }
 
+@layer base {
+  ::selection {
+    background-color: rgba(37, 99, 235, 0.24);
+    background-color: color-mix(in srgb, var(--rok-blue-accent, #2563EB) 24%, transparent);
+  }
+
+  :is([data-theme="dark"], .dark) ::selection {
+    background-color: rgba(96, 165, 250, 0.34);
+    background-color: color-mix(in srgb, var(--rok-blue-accent, #60A5FA) 34%, transparent);
+  }
+
+  @media (prefers-color-scheme: dark) {
+    :root:not([data-theme="light"]) ::selection {
+      background-color: rgba(96, 165, 250, 0.34);
+      background-color: color-mix(in srgb, var(--rok-blue-accent, #60A5FA) 34%, transparent);
+    }
+  }
+
+  .rok-user-bubble::selection,
+  .rok-user-bubble *::selection {
+    background-color: rgba(96, 165, 250, 0.42);
+  }
+
+  [data-user-bubble="blue"] .rok-user-bubble::selection,
+  [data-user-bubble="blue"] .rok-user-bubble *::selection {
+    background-color: rgba(255, 255, 255, 0.32);
+  }
+}
+
 /* Glass surfaces & atmospheric backdrops */
 .rok-glass {
   background-color: var(--rok-bg-glass);
