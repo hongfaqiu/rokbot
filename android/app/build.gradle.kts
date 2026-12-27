@@ -14,8 +14,8 @@ android {
         applicationId = "dev.rokbot.app"
         minSdk = 28
         targetSdk = 36
-        versionCode = 70
-        versionName = "0.3.0"
+        versionCode = 71
+        versionName = "0.3.1"
         buildConfigField("String", "DEFAULT_DEV_HOST", "\"http://127.0.0.1:18990\"")
         ndk {
             // The bundled Tailcat tunnel library ships for arm64 only.
