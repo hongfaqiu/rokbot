@@ -235,6 +235,9 @@ const MEMBER_ALLOWED_METHODS = new Set([
   'rokbot.context.overview',
   'rokbot.context.inspect',
   'rokbot.context.compact',
+  'rokbot.context.slim',
+  'rokbot.context.worker.compact',
+  'rokbot.context.worker.reset',
   'rokbot.task-progress.list',
   'rokbot.task-progress.get',
   'rokbot.proactive.trigger',
@@ -2922,6 +2925,33 @@ export class RpcRouter {
         const agentId = String(payload.agentId ?? '');
         this.deps.auth.assertAgentAccess(auth, agentId);
         return this.deps.kernel.compactContext(agentId, payload.force !== false);
+      }
+      case 'rokbot.context.slim': {
+        const agentId = String(payload.agentId ?? '');
+        this.deps.auth.assertAgentAccess(auth, agentId);
+        return this.deps.kernel.slimLegacyContext(agentId, {
+          ...(typeof payload.keepRecentMessages === 'number'
+            ? { keepRecentMessages: payload.keepRecentMessages }
+            : {}),
+          ...(typeof payload.archiveToSubagentHistory === 'boolean'
+            ? { archiveToSubagentHistory: payload.archiveToSubagentHistory }
+            : {}),
+        });
+      }
+      case 'rokbot.context.worker.compact': {
+        const agentId = String(payload.agentId ?? '');
+        const subagentId = String(payload.subagentId ?? '');
+        if (!subagentId) throw badRequest('subagentId required');
+        this.deps.auth.assertAgentAccess(auth, agentId);
+        return this.deps.kernel.compactWorkerContext(agentId, subagentId);
+      }
+      case 'rokbot.context.worker.reset': {
+        const agentId = String(payload.agentId ?? '');
+        const subagentId = typeof payload.subagentId === 'string' && payload.subagentId.trim()
+          ? payload.subagentId.trim()
+          : undefined;
+        this.deps.auth.assertAgentAccess(auth, agentId);
+        return this.deps.kernel.resetWorkerContext(agentId, subagentId);
       }
       case 'rokbot.task-progress.list': {
         return {

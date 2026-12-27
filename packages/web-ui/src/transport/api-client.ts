@@ -182,6 +182,42 @@ export interface ActivityInboxItem {
   updatedAtMs: number;
 }
 
+export interface LegacyToolBloatStats {
+  toolEntries: number;
+  totalEntries: number;
+  toolTokens: number;
+  conversationTokens: number;
+  toolSharePercent: number;
+  recommendSlim: boolean;
+}
+
+export interface WorkerContextSnapshot {
+  subagentId: string;
+  subagentType: string;
+  status: string;
+  isSticky: boolean;
+  model: string;
+  usedTokens: number;
+  contextWindowTokens: number;
+  remainingTokens: number;
+  usagePercent: number;
+  health: 'ok' | 'warn' | 'critical';
+  source: 'live' | 'estimated';
+  inFlight: boolean;
+  stepsCompleted: number;
+  messageCount: number;
+  promptPreview: string;
+  promptCache: {
+    cacheReadTokens: number;
+    cacheWriteTokens: number;
+    hitRatio: number;
+  };
+  worktreeBranch?: string;
+  startedAtMs: number;
+  endedAtMs?: number;
+  updatedAtMs: number;
+}
+
 export interface ContextOverviewItem {
   agentId: string;
   usedTokens: number;
@@ -189,6 +225,9 @@ export interface ContextOverviewItem {
   remainingTokens: number;
   breakdown?: Record<string, number>;
   compaction?: Record<string, unknown>;
+  legacyToolBloat?: LegacyToolBloatStats;
+  stickyWorkerId?: string | null;
+  workers?: WorkerContextSnapshot[];
   items?: Array<{ id?: string; category?: string; label?: string; tokens: number; preview?: string }>;
 }
 
@@ -2244,6 +2283,39 @@ export class RokBotApi {
       method: 'POST',
       path: `/local/context/${encodeURIComponent(agentId)}/compact`,
       body: { force },
+    });
+    return r.data;
+  }
+
+  async slimContext(
+    agentId: string,
+    opts?: { keepRecentMessages?: number; archiveToSubagentHistory?: boolean },
+  ): Promise<Record<string, unknown>> {
+    const r = await this.transport.request<Record<string, unknown>>({
+      method: 'POST',
+      path: `/local/context/${encodeURIComponent(agentId)}/slim`,
+      body: opts ?? {},
+    });
+    return r.data;
+  }
+
+  async compactWorkerContext(agentId: string, subagentId: string): Promise<Record<string, unknown>> {
+    const r = await this.transport.request<Record<string, unknown>>({
+      method: 'POST',
+      path: `/local/context/${encodeURIComponent(agentId)}/workers/${encodeURIComponent(subagentId)}/compact`,
+      body: {},
+    });
+    return r.data;
+  }
+
+  async resetWorkerContext(agentId: string, subagentId?: string): Promise<Record<string, unknown>> {
+    const path = subagentId
+      ? `/local/context/${encodeURIComponent(agentId)}/workers/${encodeURIComponent(subagentId)}/reset`
+      : `/local/context/${encodeURIComponent(agentId)}/workers/reset`;
+    const r = await this.transport.request<Record<string, unknown>>({
+      method: 'POST',
+      path,
+      body: {},
     });
     return r.data;
   }

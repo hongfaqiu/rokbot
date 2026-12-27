@@ -311,6 +311,8 @@ export const BotDetailPanel: React.FC<{ isCompact?: boolean }> = ({ isCompact = 
   );
   const [contextLoading, setContextLoading] = useState(false);
   const [compacting, setCompacting] = useState(false);
+  const [slimming, setSlimming] = useState(false);
+  const [busyWorkerId, setBusyWorkerId] = useState<string | null>(null);
   const [usageReport, setUsageReport] = useState<UsageReportResponse | null>(() =>
     agentId && !isGroup
       ? (getBotDetailCacheValue<UsageReportResponse | null>(
@@ -984,6 +986,60 @@ export const BotDetailPanel: React.FC<{ isCompact?: boolean }> = ({ isCompact = 
       pushToast(err instanceof Error ? err.message : bi('压缩失败', 'Compact failed', lang), 'danger');
     } finally {
       setCompacting(false);
+    }
+  };
+
+  const handleSlimContext = async () => {
+    setSlimming(true);
+    try {
+      const res = await api.slimContext(agent.id);
+      const saved = Number(res?.savedTokens ?? 0);
+      const slimmed = Boolean(res?.slimmed);
+      pushToast(
+        slimmed
+          ? bi(`已瘦身旧工具上下文（节省 ${formatTokenShort(saved)} tokens）`, `Slimmed tool history (saved ${formatTokenShort(saved)} tokens)`, lang)
+          : bi('当前上下文已足够精简，无需拆分', 'Context is already slim', lang),
+        'success',
+      );
+      invalidateBotDetailCacheKey(detailCacheKeys.contextDetail(agent.id));
+      loadContext(true);
+    } catch (err) {
+      pushToast(err instanceof Error ? err.message : bi('瘦身失败', 'Slim failed', lang), 'danger');
+    } finally {
+      setSlimming(false);
+    }
+  };
+
+  const handleCompactWorker = async (subagentId: string) => {
+    setBusyWorkerId(subagentId);
+    try {
+      const res = await api.compactWorkerContext(agent.id, subagentId);
+      pushToast(
+        res?.compacted
+          ? bi('子线程上下文已压缩', 'Worker context compacted', lang)
+          : bi('子线程消息较短，无需压缩', 'Worker history is too short to compact', lang),
+        'success',
+      );
+      invalidateBotDetailCacheKey(detailCacheKeys.contextDetail(agent.id));
+      loadContext(true);
+    } catch (err) {
+      pushToast(err instanceof Error ? err.message : bi('子线程压缩失败', 'Worker compact failed', lang), 'danger');
+    } finally {
+      setBusyWorkerId(null);
+    }
+  };
+
+  const handleResetWorker = async (subagentId: string) => {
+    setBusyWorkerId(subagentId);
+    try {
+      await api.resetWorkerContext(agent.id, subagentId);
+      pushToast(bi('子线程上下文已重置', 'Worker context reset', lang), 'success');
+      invalidateBotDetailCacheKey(detailCacheKeys.contextDetail(agent.id));
+      loadContext(true);
+    } catch (err) {
+      pushToast(err instanceof Error ? err.message : bi('重置失败', 'Reset failed', lang), 'danger');
+    } finally {
+      setBusyWorkerId(null);
     }
   };
 
@@ -2272,6 +2328,128 @@ export const BotDetailPanel: React.FC<{ isCompact?: boolean }> = ({ isCompact = 
                               style={{
                                 width: `${Math.max(2, sharePct)}%`,
                                 backgroundColor: style.solid,
+                              }}
+                            />
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+                </div>
+              )}
+
+              {contextDetail?.legacyToolBloat && contextDetail.legacyToolBloat.toolEntries > 0 && (
+                <div
+                  data-testid="detail-context-slim-card"
+                  className="p-3.5 rounded-[14px] bg-[var(--rok-bg-card)] border border-[var(--rok-border-subtle)] flex items-center justify-between gap-3"
+                >
+                  <div className="min-w-0">
+                    <div className="text-[12.5px] font-semibold text-[var(--rok-text-primary)]">
+                      {bi('旧工具上下文瘦身', 'Slim Tool History', lang)}
+                    </div>
+                    <div className="text-[11px] text-[var(--rok-text-muted)] mt-0.5 tabular-nums">
+                      {bi(
+                        `历史工具记录 ${contextDetail.legacyToolBloat.toolEntries} 条（占比 ${contextDetail.legacyToolBloat.toolSharePercent}%）· 仅归档模型上下文，不删聊天展示`,
+                        `${contextDetail.legacyToolBloat.toolEntries} tool entries (${contextDetail.legacyToolBloat.toolSharePercent}% share) · keeps visual chat history intact`,
+                        lang,
+                      )}
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    data-testid="detail-context-slim-btn"
+                    disabled={slimming}
+                    onClick={() => void handleSlimContext()}
+                    className="h-7 px-3 rounded-full border border-[var(--rok-border)] bg-[var(--rok-bg-surface-2)] hover:bg-[var(--rok-ripple)] text-[11px] font-semibold cursor-pointer shrink-0 disabled:opacity-50"
+                  >
+                    {slimming ? bi('瘦身中…', 'Slimming…', lang) : bi('瘦身旧上下文', 'Slim Tool History', lang)}
+                  </button>
+                </div>
+              )}
+
+              {(contextDetail?.workers?.length ?? 0) > 0 && (
+                <div
+                  data-testid="detail-worker-contexts-card"
+                  className="p-3.5 rounded-[14px] bg-[var(--rok-bg-card)] border border-[var(--rok-border-subtle)] space-y-2.5"
+                >
+                  <div className="flex items-center justify-between gap-2">
+                    <div className="text-[12px] font-semibold text-[var(--rok-text-secondary)]">
+                      {bi('工作子线程上下文', 'Worker Contexts', lang)}
+                    </div>
+                    <span className="text-[10.5px] font-mono text-[var(--rok-text-muted)] tabular-nums">
+                      {contextDetail!.workers!.length}
+                    </span>
+                  </div>
+                  <div className="space-y-2.5">
+                    {contextDetail!.workers!.map((w) => {
+                      const isBusy = busyWorkerId === w.subagentId;
+                      const cachePct = Math.round((w.promptCache?.hitRatio ?? 0) * 100);
+                      const canCompact = w.status !== 'running' && w.status !== 'archived';
+                      return (
+                        <div
+                          key={w.subagentId}
+                          data-testid={`worker-context-row-${w.subagentId}`}
+                          className="p-2.5 rounded-[10px] bg-[var(--rok-bg-surface-2)]/60 space-y-1.5"
+                        >
+                          <div className="flex items-center justify-between gap-2">
+                            <div className="flex items-center gap-1.5 min-w-0">
+                              <span
+                                className={`w-2 h-2 rounded-full shrink-0 ${
+                                  w.status === 'running'
+                                    ? 'bg-[var(--rok-success)] animate-pulse'
+                                    : w.status === 'error'
+                                      ? 'bg-[var(--rok-danger)]'
+                                      : 'bg-[var(--rok-text-muted)]/60'
+                                }`}
+                              />
+                              <span className="text-[11.5px] font-medium truncate text-[var(--rok-text-primary)]">
+                                {w.promptPreview || w.subagentType}
+                              </span>
+                              {w.isSticky && (
+                                <span
+                                  data-testid={`worker-sticky-badge-${w.subagentId}`}
+                                  className="px-1.5 py-0.5 rounded-full bg-[var(--rok-accent)]/15 text-[var(--rok-accent)] text-[10px] font-semibold shrink-0"
+                                >
+                                  Sticky
+                                </span>
+                              )}
+                            </div>
+                            <div className="flex items-center gap-1 shrink-0">
+                              <button
+                                type="button"
+                                data-testid={`worker-compact-btn-${w.subagentId}`}
+                                disabled={!canCompact || isBusy}
+                                onClick={() => void handleCompactWorker(w.subagentId)}
+                                className="h-6 px-2 rounded-full border border-[var(--rok-border-subtle)] bg-[var(--rok-bg-card)] text-[10.5px] font-medium cursor-pointer disabled:opacity-40"
+                              >
+                                {bi('压缩', 'Compact', lang)}
+                              </button>
+                              <button
+                                type="button"
+                                data-testid={`worker-reset-btn-${w.subagentId}`}
+                                disabled={isBusy}
+                                onClick={() => void handleResetWorker(w.subagentId)}
+                                className="h-6 px-2 rounded-full border border-[var(--rok-border-subtle)] bg-[var(--rok-bg-card)] text-[10.5px] font-medium text-[var(--rok-text-secondary)] cursor-pointer disabled:opacity-40"
+                              >
+                                {bi('重置', 'Reset', lang)}
+                              </button>
+                            </div>
+                          </div>
+                          <div className="flex items-center justify-between text-[10.5px] text-[var(--rok-text-muted)] font-mono gap-2">
+                            <span className="truncate">
+                              {w.model || w.subagentType} · {bi(`${w.stepsCompleted} 步`, `${w.stepsCompleted} steps`, lang)}
+                              {cachePct > 0 ? ` · cache ${cachePct}%` : ''}
+                            </span>
+                            <span className="tabular-nums shrink-0">
+                              {formatTokenShort(w.usedTokens)} / {formatTokenShort(w.contextWindowTokens)} ({w.usagePercent}%)
+                            </span>
+                          </div>
+                          <div className="h-1 rounded-full bg-[var(--rok-bg-card)] overflow-hidden">
+                            <div
+                              className="h-full rounded-full"
+                              style={{
+                                width: `${Math.min(100, Math.max(w.usedTokens > 0 ? 2 : 0, w.usagePercent))}%`,
+                                backgroundColor: contextHealthColor(w.usagePercent),
                               }}
                             />
                           </div>

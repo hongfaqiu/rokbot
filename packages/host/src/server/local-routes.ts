@@ -1076,13 +1076,45 @@ export async function handleLocalRoute(
     return true;
   }
 
-  const ctxMatch = /^\/local\/context\/([^/]+)(\/compact)?$/.exec(pathname);
+  const ctxWorkerMatch = /^\/local\/context\/([^/]+)\/workers\/(?:([^/]+)\/)?(compact|reset)$/.exec(pathname);
+  if (ctxWorkerMatch && method === 'POST') {
+    const agentId = decodeURIComponent(ctxWorkerMatch[1]!);
+    const subagentId = ctxWorkerMatch[2] ? decodeURIComponent(ctxWorkerMatch[2]) : undefined;
+    const action = ctxWorkerMatch[3]!;
+    deps.auth.assertAgentAccess(auth, agentId);
+    if (action === 'compact') {
+      if (!subagentId) throw badRequest('subagentId required');
+      sendJson(res, 200, await deps.kernel.compactWorkerContext(agentId, subagentId));
+      return true;
+    }
+    sendJson(res, 200, deps.kernel.resetWorkerContext(agentId, subagentId));
+    return true;
+  }
+
+  const ctxMatch = /^\/local\/context\/([^/]+)(\/compact|\/slim)?$/.exec(pathname);
   if (ctxMatch) {
     const agentId = decodeURIComponent(ctxMatch[1]!);
     if (ctxMatch[2] === '/compact' && method === 'POST') {
       const body = (await readJson(req, 32 * 1024)) as Record<string, unknown>;
       deps.auth.assertAgentAccess(auth, agentId);
       sendJson(res, 200, await deps.kernel.compactContext(agentId, body.force !== false));
+      return true;
+    }
+    if (ctxMatch[2] === '/slim' && method === 'POST') {
+      const body = (await readJson(req, 32 * 1024).catch(() => ({}))) as Record<string, unknown>;
+      deps.auth.assertAgentAccess(auth, agentId);
+      sendJson(
+        res,
+        200,
+        await deps.kernel.slimLegacyContext(agentId, {
+          ...(typeof body.keepRecentMessages === 'number'
+            ? { keepRecentMessages: body.keepRecentMessages }
+            : {}),
+          ...(typeof body.archiveToSubagentHistory === 'boolean'
+            ? { archiveToSubagentHistory: body.archiveToSubagentHistory }
+            : {}),
+        }),
+      );
       return true;
     }
     if (!ctxMatch[2] && method === 'GET') {

@@ -4296,6 +4296,11 @@ export class HostDatabase {
     return rows.map((r) => this.mapSubagentSessionRow(r));
   }
 
+  deleteSubagentSession(id: string): boolean {
+    const res = this.db.prepare('DELETE FROM subagent_sessions WHERE id = ?').run(id);
+    return res.changes > 0;
+  }
+
   pruneOldSubagentSessions(parentAgentId: string, keep = 50): number {
     const rows = this.db
       .prepare(

@@ -38,8 +38,10 @@ import {
   createUnofferedToolCallsReminder,
   decideMidTurnSteerIntent,
   BackgroundJobManager,
+  analyzeLegacyToolBloat,
   buildGoalContinuationPrompt,
   buildRalphWorkerPrompt,
+  buildSlimmedHistorySummary,
   classifyRunningTurnInterjection,
   classifyTurnDispatchLane,
   classifyWorkerToolDomain,
@@ -56,13 +58,16 @@ import {
   ExplorationBudgetTracker,
   FileObservationGuard,
   filterToolsForWorkerDomain,
+  findSafeSlimSplitSeq,
   FireAndForgetCheckpointWrites,
+  formatCompactWorkerWakeupDetail,
   formatDeferredToolCatalog,
   formatGoalRuntimeSection,
   formatLiveStatusReply,
   formatPersonaStatusReply,
   formatSemanticToolStep,
   FRONTDESK_SLIM_TOOLS,
+  type LegacyToolBloatStats,
   HybridMemoryEngine,
   IdleCompactionScheduler,
   isCancelOrRedirectToolMessage,
@@ -155,6 +160,33 @@ export type PrefixCacheStatus =
   | 'compacted'
   | 'window-stepped'
   | 'history-rewritten';
+
+export interface WorkerContextSnapshot {
+  subagentId: string;
+  subagentType: string;
+  status: string;
+  isSticky: boolean;
+  model: string;
+  usedTokens: number;
+  contextWindowTokens: number;
+  remainingTokens: number;
+  usagePercent: number;
+  health: 'ok' | 'warn' | 'critical';
+  source: 'live' | 'estimated';
+  inFlight: boolean;
+  stepsCompleted: number;
+  messageCount: number;
+  promptPreview: string;
+  promptCache: {
+    cacheReadTokens: number;
+    cacheWriteTokens: number;
+    hitRatio: number;
+  };
+  worktreeBranch?: string;
+  startedAtMs: number;
+  endedAtMs?: number;
+  updatedAtMs: number;
+}
 
 export type PrefixBreakReason =
   | Exclude<PrefixCacheStatus, 'warm-append'>
@@ -661,6 +693,20 @@ export class AgentKernel {
       cacheBreakReason?: PrefixBreakReason;
     }
   >();
+  private readonly lastObservedWorkerContext = new Map<
+    string,
+    {
+      inputTokens: number;
+      cacheReadTokens: number;
+      cacheWriteTokens: number;
+      outputTokens: number;
+      contextWindowTokens: number;
+      model: string;
+      providerId: string;
+      observedAtMs: number;
+      inFlight: boolean;
+    }
+  >();
   private static readonly MAX_SENT_PREFIX_CACHE_ENTRIES = 64;
   private static readonly MAX_REQUEST_FINGERPRINT_ENTRIES = 128;
   private readonly sentPrefixStates = new Map<string, SentPrefixState>();
@@ -812,6 +858,10 @@ export class AgentKernel {
     this.subagents = new SubagentRuntime({
       onSettled: (record, outcome) => {
         this.workerResourceLock.release(record.id);
+        const wObs = this.lastObservedWorkerContext.get(record.id);
+        if (wObs) {
+          this.lastObservedWorkerContext.set(record.id, { ...wObs, inFlight: false });
+        }
         if (outcome.status === 'done' && this.db.db.open) {
           const sess = this.db.getSubagentSession(record.id);
           this.lastStickyWorkerByConv.set(record.conversationAgentId, {
@@ -866,7 +916,15 @@ export class AgentKernel {
           outcome.status !== 'aborted'
         ) {
           const verb = outcome.status === 'done' ? 'finished' : 'failed';
-          const detail = (outcome.status === 'done' ? outcome.result : outcome.error || outcome.result).slice(0, 12_000);
+          const rawReport = outcome.status === 'done' ? outcome.result : outcome.error || outcome.result;
+          const compactReport = formatCompactWorkerWakeupDetail({
+            rawText: rawReport,
+            spillStore: this.toolSpills,
+            convId: record.conversationAgentId,
+            subagentId: record.id,
+            maxInlineChars: 1_500,
+          });
+          const detail = compactReport.detail;
           const wakePrompt = [
             `[A background task just completed] Background task "${record.prompt.slice(0, 120)}" (${record.subagentType}, id: ${record.id}) ${verb}:`,
             '',
@@ -7600,6 +7658,27 @@ export class AgentKernel {
         };
         persistSession(ctx.subagentId, subStartedAtMs, 'running', messages, 0);
 
+        // Pre-step semantic compaction when resuming a heavy sticky worker (> 70% window).
+        if (
+          params.resumeMessages &&
+          params.resumeMessages.length > 0 &&
+          estimateChatMessagesSize(messages).tokens >= Math.floor(subWindowLimit * 0.7)
+        ) {
+          const preCompacted = await compactMessagesInPlaceForOverflow({
+            agentId: conv.id,
+            messages,
+            attempt: 1,
+            summarizer: this.summarizer,
+            useLlm: !this.isDemoLlmMode(),
+            streamSummaryFn: this.isDemoLlmMode() ? undefined : (p) => this.streamSummaryText(p),
+          });
+          if (preCompacted) {
+            messages.splice(0, messages.length, ...preCompacted.messages);
+            this.lastObservedWorkerContext.delete(ctx.subagentId);
+            persistSession(ctx.subagentId, subStartedAtMs, 'running', messages, 0);
+          }
+        }
+
         for (turnState.stepIndex = 0; turnState.stepIndex < turnState.maxSteps; turnState.stepIndex++) {
           lastStepExecutedToolCalls = false;
           if (ctx.signal.aborted) {
@@ -7653,18 +7732,36 @@ export class AgentKernel {
           let subWindowPruned = pruneToolMessagesForWindow(prunedHistory, {
             maxContextTokens: subWindowLimit,
           }).messages;
-          if (estimateChatMessagesSize(subWindowPruned).tokens >= Math.floor(subWindowLimit * 0.85)) {
+          if (estimateChatMessagesSize(subWindowPruned).tokens >= Math.floor(subWindowLimit * 0.78)) {
             const compacted = await compactMessagesInPlaceForOverflow({
               agentId: conv.id,
               messages: subWindowPruned,
               attempt: 1,
               summarizer: this.summarizer,
-              useLlm: false,
+              useLlm: !this.isDemoLlmMode(),
+              streamSummaryFn: this.isDemoLlmMode() ? undefined : (p) => this.streamSummaryText(p),
             });
             if (compacted) {
               messages.splice(0, messages.length, ...compacted.messages);
               subWindowPruned = compacted.messages;
+              this.lastObservedWorkerContext.delete(ctx.subagentId);
             }
+          }
+          const prevWorkerObs = this.lastObservedWorkerContext.get(ctx.subagentId);
+          if (prevWorkerObs) {
+            this.lastObservedWorkerContext.set(ctx.subagentId, { ...prevWorkerObs, inFlight: true });
+          } else {
+            this.lastObservedWorkerContext.set(ctx.subagentId, {
+              inputTokens: estimateChatMessagesSize(subWindowPruned).tokens,
+              cacheReadTokens: 0,
+              cacheWriteTokens: 0,
+              outputTokens: 0,
+              contextWindowTokens: subWindowLimit,
+              model: lastCandidateInfo.model,
+              providerId: lastCandidateInfo.providerId,
+              observedAtMs: Date.now(),
+              inFlight: true,
+            });
           }
           const subOptimizedMessages = await optimizeMessageImages(subWindowPruned, {
             signal: ctx.signal,
@@ -7726,6 +7823,17 @@ export class AgentKernel {
                 const u = event.usage;
                 totalSubTokens +=
                   u.input + u.output + (u.cacheRead ?? 0) + (u.cacheWrite ?? 0) + (u.reasoning ?? 0);
+                this.lastObservedWorkerContext.set(ctx.subagentId, {
+                  inputTokens: u.input,
+                  cacheReadTokens: u.cacheRead ?? 0,
+                  cacheWriteTokens: u.cacheWrite ?? 0,
+                  outputTokens: u.output,
+                  contextWindowTokens: subWindowLimit,
+                  model: lastCandidateInfo.model,
+                  providerId: lastCandidateInfo.providerId,
+                  observedAtMs: Date.now(),
+                  inFlight: true,
+                });
                 const costUsd = computeUsageCostUsd(
                   {
                     inputTokens: u.input,
@@ -9308,6 +9416,119 @@ export class AgentKernel {
     const providerName = obs?.providerName || primary?.providerConfig?.name || primary?.providerId || '';
     const apiFormat = obs?.apiFormat || primary?.providerConfig?.apiFormat || primary?.provider?.apiFormat || '';
 
+    const legacyToolBloat: LegacyToolBloatStats = analyzeLegacyToolBloat(activeEntries);
+    const stickyWorker = this.getRecentStickyWorker(agentId);
+    const stickyWorkerId = stickyWorker?.subagentId ?? null;
+    const workerMap = new Map<string, WorkerContextSnapshot>();
+    const liveSubs = this.subagents.listSubagents(agentId);
+    const persistedSubs = this.db.db.open
+      ? this.db.listSubagentSessionsForConversation(agentId, 16)
+      : [];
+    const resolveWorkerWindow = (modelName: string | undefined): number => {
+      if (modelName) {
+        const matched = this.router
+          .resolveCandidates(agentId, 'subagent')
+          .find((c) => c.model === modelName);
+        if (matched?.contextWindowTokens) return matched.contextWindowTokens;
+      }
+      return candidates[0]?.contextWindowTokens ?? 128_000;
+    };
+
+    for (const s of persistedSubs) {
+      let msgCount = 0;
+      let estTokens = 0;
+      if (s.messagesJson && s.messagesJson.length > 2) {
+        try {
+          const parsed = JSON.parse(s.messagesJson) as unknown;
+          if (Array.isArray(parsed)) {
+            msgCount = parsed.length;
+            estTokens = estimateChatMessagesSize(parsed as ChatMessage[]).tokens;
+          }
+        } catch {
+          msgCount = 0;
+          estTokens = 0;
+        }
+      }
+      const wObs = this.lastObservedWorkerContext.get(s.id);
+      const win = wObs?.contextWindowTokens || resolveWorkerWindow(s.model);
+      const used = wObs?.inputTokens && wObs.inputTokens > 0 ? wObs.inputTokens : estTokens;
+      const pct = win > 0 ? Math.min(100, Math.round((used / win) * 100)) : 0;
+      const cacheRead = wObs?.cacheReadTokens ?? 0;
+      const cacheWrite = wObs?.cacheWriteTokens ?? 0;
+      workerMap.set(s.id, {
+        subagentId: s.id,
+        subagentType: s.subagentType,
+        status: s.status,
+        isSticky: stickyWorkerId === s.id,
+        model: wObs?.model || s.model || '',
+        usedTokens: used,
+        contextWindowTokens: win,
+        remainingTokens: Math.max(0, win - used),
+        usagePercent: pct,
+        health: pct >= 90 ? 'critical' : pct >= 75 ? 'warn' : 'ok',
+        source: wObs && wObs.inputTokens > 0 ? 'live' : 'estimated',
+        inFlight: Boolean(wObs?.inFlight || s.status === 'running'),
+        stepsCompleted: s.stepsCompleted,
+        messageCount: msgCount,
+        promptPreview: s.prompt.replace(/\s+/g, ' ').trim().slice(0, 100),
+        promptCache: {
+          cacheReadTokens: cacheRead,
+          cacheWriteTokens: cacheWrite,
+          hitRatio: used > 0 && cacheRead > 0 ? Number((cacheRead / used).toFixed(4)) : 0,
+        },
+        ...(s.worktreeBranch ? { worktreeBranch: s.worktreeBranch } : {}),
+        startedAtMs: s.startedAtMs,
+        ...(s.endedAtMs ? { endedAtMs: s.endedAtMs } : {}),
+        updatedAtMs: s.updatedAtMs,
+      });
+    }
+
+    for (const r of liveSubs) {
+      const existing = workerMap.get(r.id);
+      const wObs = this.lastObservedWorkerContext.get(r.id);
+      const win = wObs?.contextWindowTokens || existing?.contextWindowTokens || resolveWorkerWindow(r.model);
+      const used = wObs?.inputTokens && wObs.inputTokens > 0 ? wObs.inputTokens : existing?.usedTokens ?? 0;
+      const pct = win > 0 ? Math.min(100, Math.round((used / win) * 100)) : 0;
+      const cacheRead = wObs?.cacheReadTokens ?? existing?.promptCache.cacheReadTokens ?? 0;
+      const cacheWrite = wObs?.cacheWriteTokens ?? existing?.promptCache.cacheWriteTokens ?? 0;
+      workerMap.set(r.id, {
+        subagentId: r.id,
+        subagentType: r.subagentType,
+        status: r.status,
+        isSticky: stickyWorkerId === r.id,
+        model: wObs?.model || r.model || existing?.model || '',
+        usedTokens: used,
+        contextWindowTokens: win,
+        remainingTokens: Math.max(0, win - used),
+        usagePercent: pct,
+        health: pct >= 90 ? 'critical' : pct >= 75 ? 'warn' : 'ok',
+        source: wObs && wObs.inputTokens > 0 ? 'live' : existing?.source ?? 'estimated',
+        inFlight: Boolean(r.status === 'running' || wObs?.inFlight),
+        stepsCompleted: Math.max(r.stepsCompleted, existing?.stepsCompleted ?? 0),
+        messageCount: existing?.messageCount ?? 0,
+        promptPreview: r.prompt.replace(/\s+/g, ' ').trim().slice(0, 100),
+        promptCache: {
+          cacheReadTokens: cacheRead,
+          cacheWriteTokens: cacheWrite,
+          hitRatio: used > 0 && cacheRead > 0 ? Number((cacheRead / used).toFixed(4)) : 0,
+        },
+        ...(existing?.worktreeBranch ? { worktreeBranch: existing.worktreeBranch } : {}),
+        startedAtMs: r.startedAtMs,
+        ...(r.endedAtMs ? { endedAtMs: r.endedAtMs } : {}),
+        updatedAtMs: Math.max(existing?.updatedAtMs ?? 0, r.endedAtMs ?? r.startedAtMs),
+      });
+    }
+
+    const workers = [...workerMap.values()]
+      .sort((a, b) => {
+        if (a.status === 'running' && b.status !== 'running') return -1;
+        if (b.status === 'running' && a.status !== 'running') return 1;
+        if (a.isSticky && !b.isSticky) return -1;
+        if (b.isSticky && !a.isSticky) return 1;
+        return b.updatedAtMs - a.updatedAtMs;
+      })
+      .slice(0, 12);
+
     return {
       agentId,
       usedTokens,
@@ -9334,7 +9555,264 @@ export class AgentKernel {
         entryCount: visibleEntryCount,
         thresholdTokens: summaryThresholdTokens,
       },
+      legacyToolBloat,
+      stickyWorkerId,
+      workers,
       ...(includeItems ? { items } : {}),
+    };
+  }
+
+  /**
+   * Non-destructively split & slim heavy historical tool-call / tool-result bursts
+   * out of a Bot's live main-thread context while preserving all visual chat history.
+   */
+  async slimLegacyContext(
+    agentId: string,
+    opts?: { keepRecentMessages?: number; archiveToSubagentHistory?: boolean },
+  ) {
+    const now = Date.now();
+    const recent = (this.compactTimestamps.get(agentId) ?? []).filter((t) => now - t < 10 * 60_000);
+    if (recent.length >= 6) {
+      throw new HttpError(429, 'context compaction rate limit exceeded (max 6 per 10 min)');
+    }
+
+    const agent = this.db.getAgentRecord(agentId);
+    if (!agent) throw new HttpError(404, `unknown agent: ${agentId}`);
+
+    const before = this.inspectContext(agentId, false);
+    const latestCmp = this.db.getLatestActiveCompaction(agentId);
+    const boundary = latestCmp ? (latestCmp.compactedThroughSeq ?? latestCmp.seq) : 0;
+    const activeEntries = this.db.getActiveTranscriptAfterSeq(agentId, boundary, 2000);
+    const keepRecentMessages = opts?.keepRecentMessages ?? 12;
+    const splitSeq = findSafeSlimSplitSeq(activeEntries, keepRecentMessages);
+
+    if (splitSeq <= 0) {
+      return {
+        ok: true,
+        slimmed: false,
+        reason: 'already-slim',
+        archivedEntriesCount: 0,
+        archivedToolEntries: 0,
+        tokensBefore: before.usedTokens,
+        tokensAfter: before.usedTokens,
+        savedTokens: 0,
+        snapshot: before,
+      };
+    }
+
+    recent.push(now);
+    this.compactTimestamps.set(agentId, recent);
+
+    const archived = activeEntries.filter((e) => typeof e.seq === 'number' && e.seq <= splitSeq);
+    const det = buildSlimmedHistorySummary(archived, { priorSummary: latestCmp?.summary });
+    let summary = det.summary;
+    if (!this.isDemoLlmMode() && archived.length >= 8) {
+      try {
+        const res = await this.summarizer.summarizeNow({
+          agentId,
+          entries: archived as unknown as SummarizableEntry[],
+          tokensBefore: before.usedTokens,
+          useLlm: true,
+          warmPrefix: this.buildWarmCompactionPrefix(agentId),
+          streamSummaryFn: (p) => this.streamSummaryText(p),
+          fallbackSummary: det.summary,
+        });
+        if (res.summary?.trim()) summary = res.summary.trim();
+      } catch {
+        summary = det.summary;
+      }
+    }
+
+    if (opts?.archiveToSubagentHistory !== false && det.archivedToolEntries > 0 && this.db.db.open) {
+      this.db.upsertSubagentSession({
+        id: `sub-archived-${uuid().slice(0, 8)}`,
+        parentAgentId: agentId,
+        conversationAgentId: agentId,
+        subagentType: 'generalPurpose',
+        prompt: '[Archived main-thread tool history]',
+        status: 'archived',
+        messagesJson: '[]',
+        result: summary.slice(0, 16_000),
+        stepsCompleted: det.archivedToolEntries,
+        tokensUsed: before.breakdown.toolResults,
+        background: true,
+        startedAtMs: now,
+        endedAtMs: now,
+      });
+    }
+
+    const tokensAfterEstimate = Math.max(200, Math.ceil(summary.length / 4) + 180);
+    const entry = this.db.appendTranscriptEntry(agentId, {
+      kind: 'context-compaction',
+      id: `slim-${uuid().slice(0, 12)}`,
+      summary,
+      isSummary: true,
+      compactedThroughSeq: splitSeq,
+      slimmedTools: true,
+      archivedToolEntries: det.archivedToolEntries,
+      compactedEntriesCount: archived.length,
+      tokensBefore: before.usedTokens,
+      tokensAfter: tokensAfterEstimate,
+      forced: true,
+      timestampMs: now,
+    } as unknown as TolerantTranscriptEntry);
+
+    this.lastObservedContext.delete(agentId);
+    this.invalidateSentPrefixState(agentId);
+    this.bus.publish(
+      'transcript',
+      { type: 'appended', agentId, entry },
+      { ownerUserId: agent.ownerUserId, agentId },
+    );
+
+    const after = this.inspectContext(agentId, false);
+    return {
+      ok: true,
+      slimmed: true,
+      splitSeq,
+      archivedEntriesCount: archived.length,
+      archivedToolEntries: det.archivedToolEntries,
+      tokensBefore: before.usedTokens,
+      tokensAfter: after.usedTokens,
+      savedTokens: Math.max(0, before.usedTokens - after.usedTokens),
+      snapshot: after,
+      message: summary,
+    };
+  }
+
+  /**
+   * Compact a persisted worker/sticky-subagent session independently of the main thread.
+   */
+  async compactWorkerContext(
+    agentId: string,
+    subagentId: string,
+    opts?: { useLlm?: boolean },
+  ) {
+    const live = this.subagents.getSubagent(subagentId);
+    if (live && live.status === 'running') {
+      throw new HttpError(409, `worker ${subagentId} is currently running; stop it before compacting`);
+    }
+    const session = this.db.getSubagentSession(subagentId);
+    if (!session) throw new HttpError(404, `worker session not found: ${subagentId}`);
+    if (session.conversationAgentId !== agentId && session.parentAgentId !== agentId) {
+      throw new HttpError(403, 'forbidden');
+    }
+    if (session.status === 'running') {
+      throw new HttpError(409, `worker ${subagentId} is currently running; stop it before compacting`);
+    }
+
+    let msgs: ChatMessage[] = [];
+    try {
+      const parsed = JSON.parse(session.messagesJson) as unknown;
+      if (Array.isArray(parsed)) msgs = parsed as ChatMessage[];
+    } catch {
+      msgs = [];
+    }
+    const tokensBefore = estimateChatMessagesSize(msgs).tokens;
+    if (msgs.length <= 5) {
+      return {
+        ok: true,
+        subagentId,
+        compacted: false,
+        reason: 'too-short',
+        tokensBefore,
+        tokensAfter: tokensBefore,
+        messageCountBefore: msgs.length,
+        messageCountAfter: msgs.length,
+        snapshot: this.inspectContext(agentId, false),
+      };
+    }
+
+    const useLlm = opts?.useLlm ?? !this.isDemoLlmMode();
+    const compacted = await compactMessagesInPlaceForOverflow({
+      agentId,
+      messages: msgs,
+      attempt: 1,
+      summarizer: this.summarizer,
+      useLlm,
+      streamSummaryFn: useLlm ? (p) => this.streamSummaryText(p) : undefined,
+    });
+
+    if (!compacted) {
+      return {
+        ok: true,
+        subagentId,
+        compacted: false,
+        reason: 'no-op',
+        tokensBefore,
+        tokensAfter: tokensBefore,
+        messageCountBefore: msgs.length,
+        messageCountAfter: msgs.length,
+        snapshot: this.inspectContext(agentId, false),
+      };
+    }
+
+    const tokensAfter = estimateChatMessagesSize(compacted.messages).tokens;
+    this.db.upsertSubagentSession({
+      id: session.id,
+      parentAgentId: session.parentAgentId,
+      conversationAgentId: session.conversationAgentId,
+      subagentType: session.subagentType,
+      prompt: session.prompt,
+      status: session.status,
+      ...(session.model ? { model: session.model } : {}),
+      messagesJson: JSON.stringify(compacted.messages),
+      ...(session.result !== undefined ? { result: session.result } : {}),
+      ...(session.error !== undefined ? { error: session.error } : {}),
+      stepsCompleted: session.stepsCompleted,
+      tokensUsed: tokensAfter,
+      ...(session.worktreePath ? { worktreePath: session.worktreePath } : {}),
+      ...(session.worktreeBranch ? { worktreeBranch: session.worktreeBranch } : {}),
+      ...(session.baseCommit ? { baseCommit: session.baseCommit } : {}),
+      background: session.background,
+      startedAtMs: session.startedAtMs,
+      ...(session.endedAtMs !== undefined ? { endedAtMs: session.endedAtMs } : {}),
+    });
+    this.lastObservedWorkerContext.delete(subagentId);
+
+    return {
+      ok: true,
+      subagentId,
+      compacted: true,
+      tokensBefore,
+      tokensAfter,
+      messageCountBefore: msgs.length,
+      messageCountAfter: compacted.messages.length,
+      snapshot: this.inspectContext(agentId, false),
+    };
+  }
+
+  /**
+   * Reset/retire a specific worker session (or clear the conversation's sticky worker binding).
+   */
+  resetWorkerContext(agentId: string, subagentId?: string) {
+    if (subagentId) {
+      const live = this.subagents.getSubagent(subagentId);
+      if (live && live.conversationAgentId !== agentId && live.parentAgentId !== agentId) {
+        throw new HttpError(403, 'forbidden');
+      }
+      const session = this.db.getSubagentSession(subagentId);
+      if (session && session.conversationAgentId !== agentId && session.parentAgentId !== agentId) {
+        throw new HttpError(403, 'forbidden');
+      }
+      if (live && live.status === 'running') {
+        this.subagents.abortSubagent(subagentId, 'worker context reset', agentId);
+      }
+      this.workerResourceLock.release(subagentId);
+      this.lastObservedWorkerContext.delete(subagentId);
+      this.db.deleteSubagentSession(subagentId);
+      const sticky = this.lastStickyWorkerByConv.get(agentId);
+      if (sticky?.subagentId === subagentId) {
+        this.lastStickyWorkerByConv.delete(agentId);
+      }
+    } else {
+      this.lastStickyWorkerByConv.delete(agentId);
+    }
+
+    return {
+      ok: true,
+      resetSubagentId: subagentId ?? null,
+      snapshot: this.inspectContext(agentId, false),
     };
   }
 
