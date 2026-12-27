@@ -14,6 +14,8 @@ struct ContextInspectorView: View {
     @State private var snapshot: ContextWindowSnapshot?
     @State private var isLoading = false
     @State private var isCompacting = false
+    @State private var isSlimming = false
+    @State private var busyWorkerId: String?
     @State private var errorMessage: String?
     @State private var selectedCategory = "all"
     @State private var chartMode = "treemap" // "treemap" | "grid"
@@ -67,6 +69,12 @@ struct ContextInspectorView: View {
                     } else if let snap = snapshot {
                         summaryCard(snap: snap, palette: p)
                         compactionCard(snap: snap, palette: p)
+                        if let bloat = snap.legacyToolBloat, bloat.toolEntries > 0 {
+                            legacySlimCard(bloat: bloat, palette: p)
+                        }
+                        if !snap.workers.isEmpty {
+                            workerContextsCard(workers: snap.workers, palette: p)
+                        }
                         contentExplorerCard(snap: snap, palette: p)
                     }
                 }
@@ -679,6 +687,191 @@ struct ContextInspectorView: View {
         } catch {
             RokBotHaptics.reject()
             session.showToast(L10n.t("压缩失败: \(error.localizedDescription)", "Compaction failed: \(error.localizedDescription)"))
+        }
+    }
+
+    @ViewBuilder
+    private func legacySlimCard(bloat: ContextLegacyToolBloat, palette p: RokBotPalette) -> some View {
+        HStack(alignment: .center, spacing: 12) {
+            VStack(alignment: .leading, spacing: 4) {
+                Text(L10n.t("旧工具上下文瘦身", "Slim Tool History"))
+                    .font(.system(size: 14, weight: .semibold))
+                    .foregroundStyle(p.textPrimary)
+                Text(L10n.t(
+                    "历史工具记录 \(bloat.toolEntries) 条（占比 \(Int(bloat.toolSharePercent.rounded()))%）· 仅归档模型上下文，保留聊天记录",
+                    "\(bloat.toolEntries) tool entries (\(Int(bloat.toolSharePercent.rounded()))% share) · keeps visual chat intact"
+                ))
+                .font(.system(size: 12))
+                .foregroundStyle(p.textMuted)
+            }
+            Spacer(minLength: 8)
+            Button {
+                Task { await executeSlimContext() }
+            } label: {
+                Text(isSlimming ? L10n.t("瘦身中…", "Slimming…") : L10n.t("瘦身旧上下文", "Slim"))
+                    .font(.system(size: 12.5, weight: .semibold))
+                    .foregroundStyle(p.textPrimary)
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 7)
+                    .background(p.bgSurface2)
+                    .clipShape(Capsule())
+                    .overlay(Capsule().stroke(p.border, lineWidth: 1))
+            }
+            .buttonStyle(.plain)
+            .disabled(isSlimming)
+        }
+        .padding(14)
+        .background(p.bgCard)
+        .clipShape(RoundedRectangle(cornerRadius: RokBotRadius.card, style: .continuous))
+        .overlay(RoundedRectangle(cornerRadius: RokBotRadius.card, style: .continuous).stroke(p.borderSubtle, lineWidth: 1))
+    }
+
+    @ViewBuilder
+    private func workerContextsCard(workers: [ContextWorkerSnapshot], palette p: RokBotPalette) -> some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack {
+                Text(L10n.t("工作子线程上下文", "Worker Contexts"))
+                    .font(.system(size: 14, weight: .semibold))
+                    .foregroundStyle(p.textPrimary)
+                Spacer()
+                Text("\(workers.count)")
+                    .font(.system(size: 12, weight: .semibold).monospacedDigit())
+                    .foregroundStyle(p.textMuted)
+            }
+            ForEach(workers) { w in
+                let isBusy = busyWorkerId == w.subagentId
+                let cachePct = Int((w.cacheHitRatio * 100.0).rounded())
+                let canCompact = w.status != "running" && w.status != "archived"
+                let ratio = w.contextWindowTokens > 0 ? min(1.0, max(0.0, Double(w.usedTokens) / Double(w.contextWindowTokens))) : 0
+                VStack(alignment: .leading, spacing: 6) {
+                    HStack(spacing: 6) {
+                        Circle()
+                            .fill(w.status == "running" ? p.success : (w.status == "error" ? p.danger : p.textMuted.opacity(0.6)))
+                            .frame(width: 7, height: 7)
+                        Text(w.promptPreview.isEmpty ? w.subagentType : w.promptPreview)
+                            .font(.system(size: 12.5, weight: .medium))
+                            .foregroundStyle(p.textPrimary)
+                            .lineLimit(1)
+                        if w.isSticky {
+                            badgePill("Sticky", color: p.accent)
+                        }
+                        Spacer(minLength: 4)
+                        Button {
+                            Task { await executeCompactWorker(w.subagentId) }
+                        } label: {
+                            Text(L10n.t("压缩", "Compact"))
+                                .font(.system(size: 11, weight: .semibold))
+                                .foregroundStyle(p.textPrimary)
+                                .padding(.horizontal, 8)
+                                .padding(.vertical, 4)
+                                .background(p.bgCard)
+                                .clipShape(Capsule())
+                        }
+                        .buttonStyle(.plain)
+                        .disabled(!canCompact || isBusy)
+                        .opacity(!canCompact || isBusy ? 0.45 : 1)
+
+                        Button {
+                            Task { await executeResetWorker(w.subagentId) }
+                        } label: {
+                            Text(L10n.t("重置", "Reset"))
+                                .font(.system(size: 11, weight: .medium))
+                                .foregroundStyle(p.textSecondary)
+                                .padding(.horizontal, 8)
+                                .padding(.vertical, 4)
+                                .background(p.bgCard)
+                                .clipShape(Capsule())
+                        }
+                        .buttonStyle(.plain)
+                        .disabled(isBusy)
+                        .opacity(isBusy ? 0.45 : 1)
+                    }
+                    HStack {
+                        Text("\(w.model.isEmpty ? w.subagentType : w.model) · \(L10n.t("\(w.stepsCompleted) 步", "\(w.stepsCompleted) steps"))\(cachePct > 0 ? " · cache \(cachePct)%" : "")")
+                            .lineLimit(1)
+                        Spacer()
+                        Text("\(ContextWindowFormatting.formatTokens(w.usedTokens)) / \(ContextWindowFormatting.formatTokens(w.contextWindowTokens)) (\(Int(w.usagePercent.rounded()))%)")
+                            .monospacedDigit()
+                    }
+                    .font(.system(size: 11))
+                    .foregroundStyle(p.textMuted)
+                    GeometryReader { geo in
+                        ZStack(alignment: .leading) {
+                            Capsule().fill(p.bgCard)
+                            Capsule()
+                                .fill(w.usagePercent >= 90 ? p.danger : (w.usagePercent >= 75 ? p.warning : p.success))
+                                .frame(width: max(w.usedTokens > 0 ? 4 : 0, geo.size.width * ratio))
+                        }
+                    }
+                    .frame(height: 4)
+                }
+                .padding(10)
+                .background(p.bgSurface2.opacity(0.65))
+                .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+            }
+        }
+        .padding(14)
+        .background(p.bgCard)
+        .clipShape(RoundedRectangle(cornerRadius: RokBotRadius.card, style: .continuous))
+        .overlay(RoundedRectangle(cornerRadius: RokBotRadius.card, style: .continuous).stroke(p.borderSubtle, lineWidth: 1))
+    }
+
+    private func executeSlimContext() async {
+        guard !isSlimming else { return }
+        isSlimming = true
+        defer { isSlimming = false }
+        do {
+            let res = try await session.http.slimContext(agentId: agentId)
+            let slimmed = res["slimmed"]?.bool ?? false
+            RokBotHaptics.confirm()
+            session.showToast(slimmed ? L10n.t("旧工具上下文已瘦身归档", "Tool history slimmed") : L10n.t("当前上下文已足够精简", "Context is already slim"))
+            if let snapJson = res["snapshot"], snapJson.object != nil {
+                snapshot = ContextWindowParser.parse(snapJson)
+            } else {
+                await reload()
+            }
+        } catch {
+            RokBotHaptics.reject()
+            session.showToast(L10n.t("瘦身失败: \(error.localizedDescription)", "Slim failed: \(error.localizedDescription)"))
+        }
+    }
+
+    private func executeCompactWorker(_ subagentId: String) async {
+        guard busyWorkerId == nil else { return }
+        busyWorkerId = subagentId
+        defer { busyWorkerId = nil }
+        do {
+            let res = try await session.http.compactWorkerContext(agentId: agentId, subagentId: subagentId)
+            let compacted = res["compacted"]?.bool ?? false
+            RokBotHaptics.confirm()
+            session.showToast(compacted ? L10n.t("子线程上下文已压缩", "Worker context compacted") : L10n.t("子线程消息较短，无需压缩", "Worker history too short"))
+            if let snapJson = res["snapshot"], snapJson.object != nil {
+                snapshot = ContextWindowParser.parse(snapJson)
+            } else {
+                await reload()
+            }
+        } catch {
+            RokBotHaptics.reject()
+            session.showToast(L10n.t("子线程压缩失败: \(error.localizedDescription)", "Worker compact failed: \(error.localizedDescription)"))
+        }
+    }
+
+    private func executeResetWorker(_ subagentId: String) async {
+        guard busyWorkerId == nil else { return }
+        busyWorkerId = subagentId
+        defer { busyWorkerId = nil }
+        do {
+            let res = try await session.http.resetWorkerContext(agentId: agentId, subagentId: subagentId)
+            RokBotHaptics.confirm()
+            session.showToast(L10n.t("子线程上下文已重置", "Worker context reset"))
+            if let snapJson = res["snapshot"], snapJson.object != nil {
+                snapshot = ContextWindowParser.parse(snapJson)
+            } else {
+                await reload()
+            }
+        } catch {
+            RokBotHaptics.reject()
+            session.showToast(L10n.t("重置失败: \(error.localizedDescription)", "Reset failed: \(error.localizedDescription)"))
         }
     }
 }

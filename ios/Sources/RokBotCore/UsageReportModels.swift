@@ -670,7 +670,10 @@ public enum UsageFormatting {
         case "compaction", "compact": return isZh ? "上下文压缩" : "Compaction"
         case "title": return isZh ? "标题生成" : "Title"
         case "memory": return isZh ? "记忆整理" : "Memory"
-        case "subagent": return isZh ? "子任务" : "Subagent"
+        case "subagent", "worker": return isZh ? "工作子线程" : "Worker"
+        case "decision", "classifier", "routing": return isZh ? "智能决策" : "Decision"
+        case "sidecar": return isZh ? "旁路快回复" : "Quick Sidecar"
+        case "review": return isZh ? "自动审查" : "Auto Review"
         case "image": return isZh ? "图像" : "Image"
         case UsageReportV2.noneKey: return isZh ? "未记录" : "Unrecorded"
         default: return key

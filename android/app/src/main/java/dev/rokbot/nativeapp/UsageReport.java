@@ -367,9 +367,16 @@ final class UsageReport {
         {"test", "测试", "Tests"},
         {"summary", "摘要", "Summaries"},
         {"memory", "记忆", "Memory"},
-        {"subagent", "子任务", "Subagents"},
+        {"subagent", "工作子线程", "Workers"},
+        {"worker", "工作子线程", "Workers"},
+        {"decision", "智能决策", "Decision"},
+        {"sidecar", "旁路快回复", "Quick Sidecar"},
+        {"voice", "语音", "Voice"},
+        {"proactive", "主动互动", "Proactive"},
+        {"compaction", "上下文压缩", "Compaction"},
         {"automation", "自动化", "Automations"},
-        {"classifier", "路由判断", "Routing"},
+        {"classifier", "智能决策", "Decision"},
+        {"routing", "智能决策", "Decision"},
         {"review", "自动审查", "Auto review"},
     };
 

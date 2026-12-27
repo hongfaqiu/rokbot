@@ -544,6 +544,33 @@ public class HostApiClient {
                 300000));
     }
 
+    public static JSONObject slimAgentContext(Context context, String agentId) throws Exception {
+        return requireJsonObject(authedRequest(
+                context,
+                "POST",
+                "/local/context/" + encodeQuery(agentId != null ? agentId.trim() : "") + "/slim",
+                new JSONObject(),
+                300000));
+    }
+
+    public static JSONObject compactWorkerContext(Context context, String agentId, String subagentId) throws Exception {
+        return requireJsonObject(authedRequest(
+                context,
+                "POST",
+                "/local/context/" + encodeQuery(agentId != null ? agentId.trim() : "")
+                        + "/workers/" + encodeQuery(subagentId != null ? subagentId.trim() : "") + "/compact",
+                new JSONObject(),
+                180000));
+    }
+
+    public static JSONObject resetWorkerContext(Context context, String agentId, String subagentId) throws Exception {
+        String id = encodeQuery(agentId != null ? agentId.trim() : "");
+        String path = (subagentId != null && !subagentId.trim().isEmpty())
+                ? "/local/context/" + id + "/workers/" + encodeQuery(subagentId.trim()) + "/reset"
+                : "/local/context/" + id + "/workers/reset";
+        return requireJsonObject(authedRequest(context, "POST", path, new JSONObject(), 60000));
+    }
+
     public static JSONArray listAgents(Context context) throws Exception {
         HttpResult res = authedPost(context, "/api/listAgents", new JSONObject());
         if (res.code < 200 || res.code >= 300) throw toException(res);

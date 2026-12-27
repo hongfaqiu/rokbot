@@ -467,6 +467,19 @@ export function formatKindLabel(kind: string, lang: SupportedLocale | 'zh'): str
       return bi('标题', 'Title', lang);
     case 'image':
       return bi('生图', 'Image', lang);
+    case 'subagent':
+    case 'worker':
+      return bi('工作子线程', 'Worker', lang);
+    case 'decision':
+    case 'classifier':
+    case 'routing':
+      return bi('智能决策', 'Decision', lang);
+    case 'sidecar':
+      return bi('旁路快回复', 'Quick Sidecar', lang);
+    case 'memory':
+      return bi('记忆', 'Memory', lang);
+    case 'review':
+      return bi('自动审查', 'Auto Review', lang);
     default:
       return kind || bi('其他', 'Other', lang);
   }

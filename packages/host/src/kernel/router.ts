@@ -1546,6 +1546,7 @@ export class ModelRouter {
         ok: Boolean(label),
         label,
         latencyMs: res.latencyMs,
+        ...(res.usage ? { usage: res.usage } : {}),
       });
       if (label === 'simple' || label === 'medium' || label === 'complex') {
         const tierCfg = ar.tiers[label];
@@ -1625,6 +1626,7 @@ export class ModelRouter {
         ok: Boolean(label),
         label,
         latencyMs: res.latencyMs,
+        ...(res.usage ? { usage: res.usage } : {}),
       });
       if (label === 'simple' || label === 'medium' || label === 'complex') {
         const tierCfg = ar.tiers[label];
@@ -2252,12 +2254,14 @@ export class ModelRouter {
 
   recordDecisionLog(entry: {
     agentId: string;
+    userId?: string;
     scenario: string;
     providerId: string;
     model: string;
     ok: boolean;
     label?: string | null;
     latencyMs?: number;
+    usage?: { input: number; output: number; cacheRead?: number; cacheWrite?: number };
     error?: string;
   }): void {
     this.recordLog({
@@ -2273,6 +2277,32 @@ export class ModelRouter {
       ...(entry.latencyMs !== undefined ? { latencyMs: entry.latencyMs } : {}),
       ...(entry.error ? { error: entry.error } : {}),
     });
+    if (this.db.db.open) {
+      try {
+        const resolvedUserId =
+          entry.userId ??
+          this.db.getAgentRecord(entry.agentId)?.ownerUserId ??
+          this.db.getFirstAdminUser()?.id;
+        if (resolvedUserId) {
+          this.db.recordUsage({
+            userId: resolvedUserId,
+            agentId: entry.agentId,
+            providerId: entry.providerId,
+            profileId: `${entry.providerId}/${entry.model}`,
+            model: entry.model,
+            kind: 'decision',
+            status: entry.ok ? 'ok' : 'error',
+            input: entry.usage?.input ?? 0,
+            output: entry.usage?.output ?? 0,
+            cacheRead: entry.usage?.cacheRead ?? 0,
+            cacheWrite: entry.usage?.cacheWrite ?? 0,
+            ...(entry.latencyMs !== undefined ? { latencyMs: Math.max(1, Math.round(entry.latencyMs)) } : {}),
+          });
+        }
+      } catch {
+        // Best-effort usage ledger recording: never fail decision routing on DB edge cases.
+      }
+    }
   }
 
   getRoutingLog(): RoutingLogEntry[] {

@@ -489,7 +489,7 @@ fun UsageScreen(
                                             )
                                             Spacer(Modifier.width(8.dp))
                                             Text(
-                                                text = row.label,
+                                                text = if (chartMode == "kind") formatUsageKindLabel(row.key, isZh) else row.label,
                                                 color = colors.textPrimary,
                                                 fontSize = 14.sp,
                                                 fontWeight = FontWeight.Medium,
@@ -908,6 +908,23 @@ internal fun parseUsageReportJson(
         buckets = buckets,
         agents = agents
     )
+}
+
+private fun formatUsageKindLabel(key: String, isZh: Boolean): String = when (key.lowercase(Locale.ROOT)) {
+    "chat", "message" -> if (isZh) "对话" else "Chat"
+    "voice", "voice-call", "voice_call" -> if (isZh) "语音" else "Voice"
+    "subagent", "worker" -> if (isZh) "工作子线程" else "Worker"
+    "decision", "classifier", "routing" -> if (isZh) "智能决策" else "Decision"
+    "sidecar" -> if (isZh) "旁路快回复" else "Quick Sidecar"
+    "suggestions", "suggestion" -> if (isZh) "输入建议" else "Suggestions"
+    "compaction", "compact", "summary" -> if (isZh) "上下文压缩" else "Compaction"
+    "automation", "routine", "cron" -> if (isZh) "定时任务" else "Routine"
+    "proactive" -> if (isZh) "主动互动" else "Proactive"
+    "memory" -> if (isZh) "记忆" else "Memory"
+    "title" -> if (isZh) "标题" else "Title"
+    "image" -> if (isZh) "图像" else "Image"
+    "review" -> if (isZh) "自动审查" else "Auto Review"
+    else -> key
 }
 
 private fun parseSeriesList(elem: JsonElement?, defaultLabel: String): List<UsageSeries> {

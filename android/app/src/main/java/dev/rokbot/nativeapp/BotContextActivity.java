@@ -47,6 +47,8 @@ public class BotContextActivity extends Activity {
     private LinearLayout mBody;
     private boolean mLoading = false;
     private boolean mCompacting = false;
+    private boolean mSlimming = false;
+    private String mBusyWorkerId = null;
     private volatile boolean mDestroyed = false;
     private final Handler mMain = new Handler(Looper.getMainLooper());
 
@@ -170,6 +172,18 @@ public class BotContextActivity extends Activity {
         // 2. Backend Compaction Threshold + Manual Force Compact Card
         mBody.addView(buildCompactionCard(snap, p, zh));
         addGap(mBody, 12);
+
+        // 2.5. Legacy Tool Context Slimming Card
+        if (snap.legacyToolBloat != null && snap.legacyToolBloat.toolEntries > 0) {
+            mBody.addView(buildLegacySlimCard(snap.legacyToolBloat, p, zh));
+            addGap(mBody, 12);
+        }
+
+        // 2.6. Worker Sub-Thread Contexts Card
+        if (snap.workers != null && !snap.workers.isEmpty()) {
+            mBody.addView(buildWorkerContextsCard(snap.workers, p, zh));
+            addGap(mBody, 12);
+        }
 
         // 3. Context Content Explorer ("内容")
         mBody.addView(buildContentExplorerCard(snap, p, zh));
@@ -721,6 +735,234 @@ public class BotContextActivity extends Activity {
         int bg = (color & 0x00FFFFFF) | (p.dark ? 0x2A000000 : 0x18000000);
         tv.setBackground(UiChrome.roundRect(bg, UiChrome.dp(this, 10), 0, 0));
         return tv;
+    }
+
+    private LinearLayout buildLegacySlimCard(BotContextModel.LegacyToolBloat bloat, UiChrome.Palette p, boolean zh) {
+        LinearLayout card = UiChrome.makeCard(this, p);
+        LinearLayout row = new LinearLayout(this);
+        row.setOrientation(LinearLayout.HORIZONTAL);
+        row.setGravity(Gravity.CENTER_VERTICAL);
+
+        LinearLayout info = new LinearLayout(this);
+        info.setOrientation(LinearLayout.VERTICAL);
+        info.setLayoutParams(new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+
+        TextView title = new TextView(this);
+        title.setText(Localize.t(this, "旧工具上下文瘦身", "Slim Tool History"));
+        title.setTextColor(p.textPrimary);
+        title.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f);
+        title.setTypeface(Typeface.DEFAULT_BOLD);
+        info.addView(title);
+
+        TextView sub = new TextView(this);
+        sub.setText(zh
+                ? ("历史工具记录 " + bloat.toolEntries + " 条（占比 " + Math.round(bloat.toolSharePercent) + "%）· 仅归档模型上下文，保留聊天记录")
+                : (bloat.toolEntries + " tool entries (" + Math.round(bloat.toolSharePercent) + "% share) · keeps visual chat intact"));
+        sub.setTextColor(p.textMuted);
+        sub.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f);
+        sub.setPadding(0, UiChrome.dp(this, 3), UiChrome.dp(this, 8), 0);
+        info.addView(sub);
+        row.addView(info);
+
+        TextView slimBtn = UiChrome.makePillButton(
+                this,
+                mSlimming ? Localize.t(this, "瘦身中…", "Slimming…") : Localize.t(this, "瘦身旧上下文", "Slim"),
+                false,
+                p,
+                v -> executeSlimContext());
+        slimBtn.setEnabled(!mSlimming);
+        if (mSlimming) slimBtn.setAlpha(0.55f);
+        row.addView(slimBtn);
+        card.addView(row);
+        return card;
+    }
+
+    private LinearLayout buildWorkerContextsCard(List<BotContextModel.WorkerSnapshot> workers, UiChrome.Palette p, boolean zh) {
+        LinearLayout card = UiChrome.makeCard(this, p);
+        LinearLayout header = new LinearLayout(this);
+        header.setOrientation(LinearLayout.HORIZONTAL);
+        header.setGravity(Gravity.CENTER_VERTICAL);
+        TextView title = new TextView(this);
+        title.setText(Localize.t(this, "工作子线程上下文", "Worker Contexts"));
+        title.setTextColor(p.textPrimary);
+        title.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14.5f);
+        title.setTypeface(Typeface.DEFAULT_BOLD);
+        title.setLayoutParams(new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        header.addView(title);
+
+        TextView cnt = new TextView(this);
+        cnt.setText(String.valueOf(workers.size()));
+        cnt.setTextColor(p.textMuted);
+        cnt.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f);
+        header.addView(cnt);
+        card.addView(header);
+
+        for (BotContextModel.WorkerSnapshot w : workers) {
+            addGap(card, 8);
+            LinearLayout box = new LinearLayout(this);
+            box.setOrientation(LinearLayout.VERTICAL);
+            box.setPadding(UiChrome.dp(this, 10), UiChrome.dp(this, 10), UiChrome.dp(this, 10), UiChrome.dp(this, 10));
+            box.setBackground(UiChrome.roundRect(p.bgSurface2, UiChrome.dp(this, 10), p.border, Math.max(1, UiChrome.dp(this, 0.5f))));
+
+            LinearLayout top = new LinearLayout(this);
+            top.setOrientation(LinearLayout.HORIZONTAL);
+            top.setGravity(Gravity.CENTER_VERTICAL);
+
+            View dot = new View(this);
+            int dotColor = "running".equals(w.status) ? p.success : ("error".equals(w.status) ? p.danger : p.textMuted);
+            LinearLayout.LayoutParams dlp = new LinearLayout.LayoutParams(UiChrome.dp(this, 7), UiChrome.dp(this, 7));
+            dlp.rightMargin = UiChrome.dp(this, 6);
+            GradientDrawable gd = new GradientDrawable();
+            gd.setShape(GradientDrawable.OVAL);
+            gd.setColor(dotColor);
+            dot.setBackground(gd);
+            top.addView(dot, dlp);
+
+            TextView nameTv = new TextView(this);
+            nameTv.setText(w.promptPreview.isEmpty() ? w.subagentType : w.promptPreview);
+            nameTv.setTextColor(p.textPrimary);
+            nameTv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f);
+            nameTv.setSingleLine(true);
+            nameTv.setEllipsize(TextUtils.TruncateAt.END);
+            nameTv.setLayoutParams(new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+            top.addView(nameTv);
+
+            if (w.isSticky) {
+                TextView sticky = makeBadge("Sticky", p.blueAccent, p);
+                LinearLayout.LayoutParams slp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+                slp.leftMargin = UiChrome.dp(this, 6);
+                top.addView(sticky, slp);
+            }
+            box.addView(top);
+
+            int cachePct = (int) Math.round(w.cacheHitRatio * 100.0);
+            String metaStr = (w.model.isEmpty() ? w.subagentType : w.model)
+                    + " · " + (zh ? (w.stepsCompleted + " 步") : (w.stepsCompleted + " steps"))
+                    + (cachePct > 0 ? (" · cache " + cachePct + "%") : "")
+                    + " · " + BotContextModel.formatTokens(w.usedTokens) + "/" + BotContextModel.formatTokens(w.contextWindowTokens)
+                    + " (" + Math.round(w.usagePercent) + "%)";
+            TextView metaTv = new TextView(this);
+            metaTv.setText(metaStr);
+            metaTv.setTextColor(p.textMuted);
+            metaTv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f);
+            metaTv.setPadding(0, UiChrome.dp(this, 4), 0, UiChrome.dp(this, 4));
+            box.addView(metaTv);
+
+            RokBotProgressBar bar = new RokBotProgressBar(this);
+            bar.setProgressFraction((float) Math.min(1.0, Math.max(0.0, w.usagePercent / 100.0)));
+            bar.setFillColor(w.usagePercent >= 90 ? p.danger : (w.usagePercent >= 75 ? p.warning : p.success));
+            bar.setTrackColor(p.bgCard);
+            box.addView(bar, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, UiChrome.dp(this, 4)));
+
+            LinearLayout actions = new LinearLayout(this);
+            actions.setOrientation(LinearLayout.HORIZONTAL);
+            actions.setGravity(Gravity.END);
+            actions.setPadding(0, UiChrome.dp(this, 8), 0, 0);
+
+            boolean isBusy = w.subagentId.equals(mBusyWorkerId);
+            boolean canCompact = !"running".equals(w.status) && !"archived".equals(w.status);
+            TextView cmpBtn = UiChrome.makePillButton(this, Localize.t(this, "压缩", "Compact"), false, p, v -> executeCompactWorker(w.subagentId));
+            cmpBtn.setEnabled(canCompact && !isBusy && mBusyWorkerId == null);
+            if (!cmpBtn.isEnabled()) cmpBtn.setAlpha(0.45f);
+            LinearLayout.LayoutParams clp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+            clp.rightMargin = UiChrome.dp(this, 8);
+            actions.addView(cmpBtn, clp);
+
+            TextView rstBtn = UiChrome.makePillButton(this, Localize.t(this, "重置", "Reset"), false, p, v -> executeResetWorker(w.subagentId));
+            rstBtn.setEnabled(!isBusy && mBusyWorkerId == null);
+            if (!rstBtn.isEnabled()) rstBtn.setAlpha(0.45f);
+            actions.addView(rstBtn);
+
+            box.addView(actions);
+            card.addView(box);
+        }
+        return card;
+    }
+
+    private void executeSlimContext() {
+        if (mSlimming) return;
+        mSlimming = true;
+        render();
+        new Thread(() -> {
+            try {
+                JSONObject res = HostApiClient.slimAgentContext(this, mAgentId);
+                JSONObject snapJson = res.optJSONObject("snapshot");
+                BotContextModel.ContextSnapshot next = snapJson != null ? BotContextModel.parseSnapshot(snapJson) : null;
+                boolean slimmed = res.optBoolean("slimmed", false);
+                if (mDestroyed) return;
+                mMain.post(() -> {
+                    if (mDestroyed) return;
+                    mSlimming = false;
+                    Toast.makeText(this, slimmed ? Localize.t(this, "旧工具上下文已瘦身归档", "Tool history slimmed") : Localize.t(this, "当前上下文已足够精简", "Context is already slim"), Toast.LENGTH_SHORT).show();
+                    if (next != null) { mSnapshot = next; render(); } else reload();
+                });
+            } catch (Throwable err) {
+                if (mDestroyed) return;
+                mMain.post(() -> {
+                    if (mDestroyed) return;
+                    mSlimming = false;
+                    Toast.makeText(this, Localize.t(this, "瘦身失败: ", "Slim failed: ") + err.getMessage(), Toast.LENGTH_SHORT).show();
+                    render();
+                });
+            }
+        }, "BotContextSlim").start();
+    }
+
+    private void executeCompactWorker(String subagentId) {
+        if (mBusyWorkerId != null) return;
+        mBusyWorkerId = subagentId;
+        render();
+        new Thread(() -> {
+            try {
+                JSONObject res = HostApiClient.compactWorkerContext(this, mAgentId, subagentId);
+                JSONObject snapJson = res.optJSONObject("snapshot");
+                BotContextModel.ContextSnapshot next = snapJson != null ? BotContextModel.parseSnapshot(snapJson) : null;
+                boolean compacted = res.optBoolean("compacted", false);
+                if (mDestroyed) return;
+                mMain.post(() -> {
+                    if (mDestroyed) return;
+                    mBusyWorkerId = null;
+                    Toast.makeText(this, compacted ? Localize.t(this, "子线程上下文已压缩", "Worker context compacted") : Localize.t(this, "子线程消息较短，无需压缩", "Worker history too short"), Toast.LENGTH_SHORT).show();
+                    if (next != null) { mSnapshot = next; render(); } else reload();
+                });
+            } catch (Throwable err) {
+                if (mDestroyed) return;
+                mMain.post(() -> {
+                    if (mDestroyed) return;
+                    mBusyWorkerId = null;
+                    Toast.makeText(this, Localize.t(this, "子线程压缩失败: ", "Worker compact failed: ") + err.getMessage(), Toast.LENGTH_SHORT).show();
+                    render();
+                });
+            }
+        }, "WorkerContextCompact").start();
+    }
+
+    private void executeResetWorker(String subagentId) {
+        if (mBusyWorkerId != null) return;
+        mBusyWorkerId = subagentId;
+        render();
+        new Thread(() -> {
+            try {
+                JSONObject res = HostApiClient.resetWorkerContext(this, mAgentId, subagentId);
+                JSONObject snapJson = res.optJSONObject("snapshot");
+                BotContextModel.ContextSnapshot next = snapJson != null ? BotContextModel.parseSnapshot(snapJson) : null;
+                if (mDestroyed) return;
+                mMain.post(() -> {
+                    if (mDestroyed) return;
+                    mBusyWorkerId = null;
+                    Toast.makeText(this, Localize.t(this, "子线程上下文已重置", "Worker context reset"), Toast.LENGTH_SHORT).show();
+                    if (next != null) { mSnapshot = next; render(); } else reload();
+                });
+            } catch (Throwable err) {
+                if (mDestroyed) return;
+                mMain.post(() -> {
+                    if (mDestroyed) return;
+                    mBusyWorkerId = null;
+                    Toast.makeText(this, Localize.t(this, "重置失败: ", "Reset failed: ") + err.getMessage(), Toast.LENGTH_SHORT).show();
+                    render();
+                });
+            }
+        }, "WorkerContextReset").start();
     }
 
     private static int categoryColor(String category) {

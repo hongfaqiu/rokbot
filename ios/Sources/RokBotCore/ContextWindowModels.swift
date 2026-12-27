@@ -147,6 +147,102 @@ public struct ContextWindowItem: Sendable, Equatable, Identifiable {
     }
 }
 
+public struct ContextLegacyToolBloat: Sendable, Equatable {
+    public var toolEntries: Int
+    public var totalEntries: Int
+    public var toolTokens: Int64
+    public var conversationTokens: Int64
+    public var toolSharePercent: Double
+    public var recommendSlim: Bool
+
+    public init(
+        toolEntries: Int = 0,
+        totalEntries: Int = 0,
+        toolTokens: Int64 = 0,
+        conversationTokens: Int64 = 0,
+        toolSharePercent: Double = 0,
+        recommendSlim: Bool = false
+    ) {
+        self.toolEntries = toolEntries
+        self.totalEntries = totalEntries
+        self.toolTokens = toolTokens
+        self.conversationTokens = conversationTokens
+        self.toolSharePercent = toolSharePercent
+        self.recommendSlim = recommendSlim
+    }
+}
+
+public struct ContextWorkerSnapshot: Sendable, Equatable, Identifiable {
+    public var id: String { subagentId }
+    public var subagentId: String
+    public var subagentType: String
+    public var status: String
+    public var isSticky: Bool
+    public var model: String
+    public var usedTokens: Int64
+    public var contextWindowTokens: Int64
+    public var remainingTokens: Int64
+    public var usagePercent: Double
+    public var health: String
+    public var source: String
+    public var inFlight: Bool
+    public var stepsCompleted: Int
+    public var messageCount: Int
+    public var promptPreview: String
+    public var cacheHitRatio: Double
+    public var cacheReadTokens: Int64
+    public var worktreeBranch: String?
+    public var startedAtMs: Int64
+    public var endedAtMs: Int64?
+    public var updatedAtMs: Int64
+
+    public init(
+        subagentId: String,
+        subagentType: String = "generalPurpose",
+        status: String = "done",
+        isSticky: Bool = false,
+        model: String = "",
+        usedTokens: Int64 = 0,
+        contextWindowTokens: Int64 = 0,
+        remainingTokens: Int64 = 0,
+        usagePercent: Double = 0,
+        health: String = "ok",
+        source: String = "estimated",
+        inFlight: Bool = false,
+        stepsCompleted: Int = 0,
+        messageCount: Int = 0,
+        promptPreview: String = "",
+        cacheHitRatio: Double = 0,
+        cacheReadTokens: Int64 = 0,
+        worktreeBranch: String? = nil,
+        startedAtMs: Int64 = 0,
+        endedAtMs: Int64? = nil,
+        updatedAtMs: Int64 = 0
+    ) {
+        self.subagentId = subagentId
+        self.subagentType = subagentType
+        self.status = status
+        self.isSticky = isSticky
+        self.model = model
+        self.usedTokens = usedTokens
+        self.contextWindowTokens = contextWindowTokens
+        self.remainingTokens = remainingTokens
+        self.usagePercent = usagePercent
+        self.health = health
+        self.source = source
+        self.inFlight = inFlight
+        self.stepsCompleted = stepsCompleted
+        self.messageCount = messageCount
+        self.promptPreview = promptPreview
+        self.cacheHitRatio = cacheHitRatio
+        self.cacheReadTokens = cacheReadTokens
+        self.worktreeBranch = worktreeBranch
+        self.startedAtMs = startedAtMs
+        self.endedAtMs = endedAtMs
+        self.updatedAtMs = updatedAtMs
+    }
+}
+
 public struct ContextWindowSnapshot: Sendable, Equatable {
     public var ok: Bool
     public var agentId: String
@@ -169,6 +265,9 @@ public struct ContextWindowSnapshot: Sendable, Equatable {
     public var compaction: ContextCompactionInfo
     public var breakdown: ContextBreakdownInfo
     public var items: [ContextWindowItem]
+    public var legacyToolBloat: ContextLegacyToolBloat?
+    public var stickyWorkerId: String?
+    public var workers: [ContextWorkerSnapshot]
 
     public init(
         ok: Bool = true,
@@ -191,7 +290,10 @@ public struct ContextWindowSnapshot: Sendable, Equatable {
         promptCache: ContextPromptCacheInfo = ContextPromptCacheInfo(),
         compaction: ContextCompactionInfo = ContextCompactionInfo(),
         breakdown: ContextBreakdownInfo = ContextBreakdownInfo(),
-        items: [ContextWindowItem] = []
+        items: [ContextWindowItem] = [],
+        legacyToolBloat: ContextLegacyToolBloat? = nil,
+        stickyWorkerId: String? = nil,
+        workers: [ContextWorkerSnapshot] = []
     ) {
         self.ok = ok
         self.agentId = agentId
@@ -214,6 +316,9 @@ public struct ContextWindowSnapshot: Sendable, Equatable {
         self.compaction = compaction
         self.breakdown = breakdown
         self.items = items
+        self.legacyToolBloat = legacyToolBloat
+        self.stickyWorkerId = stickyWorkerId
+        self.workers = workers
     }
 
     public var safeUsageRatio: Double {
@@ -225,11 +330,22 @@ public struct ContextWindowSnapshot: Sendable, Equatable {
 public enum ContextWindowParser {
     public static func parse(_ root: JSONValue) -> ContextWindowSnapshot {
         let pcObj = root["promptCache"]?.object
+        let pcRead = i64(pcObj?["cacheReadTokens"])
+        let pcWrite = i64(pcObj?["cacheWriteTokens"])
+        let pcHitPercent: Double = {
+            if let pct = pcObj?["hitRatePercent"]?.double, pct.isFinite {
+                return max(0, min(100, pct))
+            }
+            if let ratio = pcObj?["hitRatio"]?.double, ratio.isFinite {
+                return max(0, min(100, ratio * 100.0))
+            }
+            return 0
+        }()
         let promptCache = ContextPromptCacheInfo(
-            supported: pcObj?["supported"]?.bool ?? false,
-            hitRatePercent: max(0, min(100, pcObj?["hitRatePercent"]?.double ?? 0)),
-            cacheReadTokens: i64(pcObj?["cacheReadTokens"]),
-            cacheWriteTokens: i64(pcObj?["cacheWriteTokens"]),
+            supported: pcObj?["supported"]?.bool ?? (pcRead > 0 || pcWrite > 0 || pcHitPercent > 0),
+            hitRatePercent: pcHitPercent,
+            cacheReadTokens: pcRead,
+            cacheWriteTokens: pcWrite,
             uncachedInputTokens: i64(pcObj?["uncachedInputTokens"])
         )
 
@@ -249,7 +365,7 @@ public enum ContextWindowParser {
             idleMs: i64(cObj?["idleMs"]),
             minGrowthTokens: i64(cObj?["minGrowthTokens"]),
             compacting: cObj?["compacting"]?.bool ?? false,
-            lastCompactedAt: i64(lastObj?["at"]),
+            lastCompactedAt: i64(lastObj?["at"] ?? cObj?["lastCompactedAtMs"]),
             lastCompactedBeforeTokens: i64(lastObj?["inputTokensAtCompaction"]),
             lastCompactedSource: lastObj?["source"]?.text ?? ""
         )
@@ -268,10 +384,10 @@ public enum ContextWindowParser {
             ? i64(bObj?["remainingTokens"])
             : (root["remainingTokens"] != nil ? i64(root["remainingTokens"]) : max(0, windowTokens - usedTokens)))
 
-        var sysTok = i64(bObj?["systemTokens"])
-        var toolsTok = i64(bObj?["toolsTokens"])
-        var toolResTok = i64(bObj?["toolResultsTokens"])
-        var convTok = i64(bObj?["conversationTokens"])
+        var sysTok = i64(bObj?["systemTokens"] ?? bObj?["system"])
+        var toolsTok = i64(bObj?["toolsTokens"] ?? bObj?["tools"])
+        var toolResTok = i64(bObj?["toolResultsTokens"] ?? bObj?["toolResults"])
+        var convTok = i64(bObj?["conversationTokens"] ?? bObj?["conversation"])
         var sysCnt = bObj?["systemCount"]?.int ?? 0
         var toolsCnt = bObj?["toolsCount"]?.int ?? 0
         var toolResCnt = bObj?["toolResultsCount"]?.int ?? 0
@@ -340,6 +456,47 @@ public enum ContextWindowParser {
             return "healthy"
         }()
 
+        let legacyToolBloat: ContextLegacyToolBloat? = {
+            guard let o = root["legacyToolBloat"]?.object else { return nil }
+            return ContextLegacyToolBloat(
+                toolEntries: o["toolEntries"]?.int ?? 0,
+                totalEntries: o["totalEntries"]?.int ?? 0,
+                toolTokens: i64(o["toolTokens"]),
+                conversationTokens: i64(o["conversationTokens"]),
+                toolSharePercent: o["toolSharePercent"]?.double ?? 0,
+                recommendSlim: o["recommendSlim"]?.bool ?? false
+            )
+        }()
+
+        let stickyWorkerId = nonEmpty(root["stickyWorkerId"]?.text)
+        let workers: [ContextWorkerSnapshot] = (root["workers"]?.array ?? []).compactMap { el in
+            guard let o = el.object, let subId = nonEmpty(o["subagentId"]?.text) else { return nil }
+            let wPc = o["promptCache"]?.object
+            return ContextWorkerSnapshot(
+                subagentId: subId,
+                subagentType: nonEmpty(o["subagentType"]?.text) ?? "generalPurpose",
+                status: nonEmpty(o["status"]?.text) ?? "done",
+                isSticky: o["isSticky"]?.bool ?? (stickyWorkerId == subId),
+                model: o["model"]?.text ?? "",
+                usedTokens: i64(o["usedTokens"]),
+                contextWindowTokens: i64(o["contextWindowTokens"]),
+                remainingTokens: i64(o["remainingTokens"]),
+                usagePercent: o["usagePercent"]?.double ?? 0,
+                health: nonEmpty(o["health"]?.text) ?? "ok",
+                source: nonEmpty(o["source"]?.text) ?? "estimated",
+                inFlight: o["inFlight"]?.bool ?? false,
+                stepsCompleted: o["stepsCompleted"]?.int ?? 0,
+                messageCount: o["messageCount"]?.int ?? 0,
+                promptPreview: o["promptPreview"]?.text ?? "",
+                cacheHitRatio: wPc?["hitRatio"]?.double ?? 0,
+                cacheReadTokens: i64(wPc?["cacheReadTokens"]),
+                worktreeBranch: nonEmpty(o["worktreeBranch"]?.text),
+                startedAtMs: i64(o["startedAtMs"]),
+                endedAtMs: o["endedAtMs"] != nil ? i64(o["endedAtMs"]) : nil,
+                updatedAtMs: i64(o["updatedAtMs"])
+            )
+        }
+
         return ContextWindowSnapshot(
             ok: root["ok"]?.bool ?? true,
             agentId: root["agentId"]?.text ?? "",
@@ -361,7 +518,10 @@ public enum ContextWindowParser {
             promptCache: promptCache,
             compaction: compaction,
             breakdown: breakdown,
-            items: items
+            items: items,
+            legacyToolBloat: legacyToolBloat,
+            stickyWorkerId: stickyWorkerId,
+            workers: workers
         )
     }
 

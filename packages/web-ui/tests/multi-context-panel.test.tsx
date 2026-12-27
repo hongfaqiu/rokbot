@@ -4,6 +4,7 @@ import userEvent from '@testing-library/user-event';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { AgentSummary } from '@rokbot/protocol';
 import { BotDetailPanel } from '@/components/detail/BotDetailPanel';
+import { formatKindLabel } from '@/lib/usage-palette';
 import { api } from '@/transport/api-client';
 import { useRosterStore } from '@/stores/roster-store';
 import { useSessionStore } from '@/stores/session-store';
@@ -107,5 +108,15 @@ describe('BotDetailPanel multi-context inspector & legacy slimming', () => {
 
     await userEvent.click(screen.getByTestId('worker-reset-btn-sub-sticky-1'));
     await waitFor(() => expect(resetWorkerSpy).toHaveBeenCalledWith(bot.id, 'sub-sticky-1'));
+  });
+
+  it('formats new architecture usage scene labels in ZH and EN', () => {
+    expect(formatKindLabel('subagent', 'zh')).toBe('工作子线程');
+    expect(formatKindLabel('subagent', 'en')).toBe('Worker');
+    expect(formatKindLabel('decision', 'zh')).toBe('智能决策');
+    expect(formatKindLabel('classifier', 'en')).toBe('Decision');
+    expect(formatKindLabel('sidecar', 'zh')).toBe('旁路快回复');
+    expect(formatKindLabel('sidecar', 'en')).toBe('Quick Sidecar');
+    expect(formatKindLabel('review', 'zh')).toBe('自动审查');
   });
 });

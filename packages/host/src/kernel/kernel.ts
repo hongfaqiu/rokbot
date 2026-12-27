@@ -2036,12 +2036,14 @@ export class AgentKernel {
               if (gate && cls.source === 'decision') {
                 this.router.recordDecisionLog({
                   agentId: input.agentId,
+                  userId: input.userId,
                   scenario: 'runningInterjection',
                   providerId: gate.providerId,
                   model: gate.model,
                   ok: true,
                   label: cls.kind,
                   ...(cls.latencyMs !== undefined ? { latencyMs: cls.latencyMs } : {}),
+                  ...(cls.usage ? { usage: cls.usage } : {}),
                 });
               }
               if (cls.kind === 'STATUS_CHECK') {
@@ -8697,16 +8699,76 @@ export class AgentKernel {
         { role: 'user', content: promptText },
       ];
       let text = '';
-      for await (const { event } of this.router.streamWithFallback(agent.id, {
+      const sideStartMs = Date.now();
+      let sideFirstTokenMs: number | null = null;
+      let sideUsage: Usage | null = null;
+      let lastCandInfo = {
+        providerId: candidate.providerId,
+        profileId: candidate.profileId,
+        model: candidate.model,
+      };
+      for await (const { event, candidate: streamCand } of this.router.streamWithFallback(agent.id, {
         messages,
         tools: [],
         signal,
         metadata: { agentId: agent.id, botId: agent.id, sidecar: true },
       })) {
-        if (event.type === 'text') text += event.delta;
+        if (streamCand) {
+          lastCandInfo = {
+            providerId: streamCand.providerId,
+            profileId: streamCand.profileId,
+            model: streamCand.model,
+          };
+        }
+        if (event.type === 'text') {
+          if (sideFirstTokenMs === null && event.delta.length > 0) sideFirstTokenMs = Date.now();
+          text += event.delta;
+        } else if (event.type === 'usage') {
+          sideUsage = event.usage;
+        }
       }
       const cleaned = stripThinkTagBlocks(text).trim();
       if (!cleaned || !this.db.db.open) return false;
+      const inTok = sideUsage ? sideUsage.input : Math.max(16, estimateChatMessagesSize(messages).tokens);
+      const outTok = sideUsage ? sideUsage.output : Math.max(4, estimateTextTokens(cleaned));
+      const sideCostUsd = computeUsageCostUsd(
+        {
+          inputTokens: inTok,
+          outputTokens: outTok,
+          cachedTokens: sideUsage?.cacheRead,
+          cacheWriteTokens: sideUsage?.cacheWrite,
+        },
+        this.router.getPricingForModel(lastCandInfo.model, {
+          providerId: lastCandInfo.providerId,
+          profileId: lastCandInfo.profileId,
+        }),
+      );
+      try {
+        this.db.recordUsage({
+          userId: agent.ownerUserId ?? userId,
+          agentId: agent.id,
+          providerId: lastCandInfo.providerId,
+          profileId: lastCandInfo.profileId,
+          model: lastCandInfo.model,
+          kind: 'sidecar',
+          status: 'ok',
+          input: inTok,
+          output: outTok,
+          cacheRead: sideUsage?.cacheRead ?? 0,
+          cacheWrite: sideUsage?.cacheWrite ?? 0,
+          reasoning: sideUsage?.reasoning ?? 0,
+          latencyMs: Math.max(1, Date.now() - sideStartMs),
+          ...(sideFirstTokenMs !== null
+            ? {
+                ttftMs: Math.max(0, sideFirstTokenMs - sideStartMs),
+                generationMs: Math.max(1, Date.now() - sideFirstTokenMs),
+              }
+            : {}),
+          ...(sideCostUsd !== null ? { costUsd: sideCostUsd } : {}),
+        });
+      } catch {
+        // best-effort usage recording
+      }
       const entry = this.db.appendTranscriptEntry(agent.id, {
         kind: 'send-message',
         id: `side-${uuid().slice(0, 12)}`,
@@ -9348,21 +9410,35 @@ export class AgentKernel {
     let source: 'live' | 'estimated' = 'estimated';
     let observedAt: number | null = null;
     let promptCache: {
+      supported: boolean;
+      hitRatePercent: number;
+      uncachedInputTokens: number;
       cacheReadTokens: number;
       cacheWriteTokens: number;
       hitRatio: number;
       status?: PrefixCacheStatus;
       breakReason?: PrefixBreakReason;
-    } = { cacheReadTokens: 0, cacheWriteTokens: 0, hitRatio: 0 };
+    } = {
+      supported: false,
+      hitRatePercent: 0,
+      uncachedInputTokens: 0,
+      cacheReadTokens: 0,
+      cacheWriteTokens: 0,
+      hitRatio: 0,
+    };
 
     if (useLive && obs) {
       usedTokens = obs.inputTokens;
       source = 'live';
       observedAt = obs.observedAtMs;
+      const hitRatio = obs.inputTokens > 0 ? Number((obs.cacheReadTokens / obs.inputTokens).toFixed(4)) : 0;
       promptCache = {
+        supported: obs.cacheReadTokens > 0 || obs.cacheWriteTokens > 0 || obs.inputTokens > 0,
+        hitRatePercent: Number((hitRatio * 100).toFixed(1)),
+        uncachedInputTokens: Math.max(0, obs.inputTokens - obs.cacheReadTokens),
         cacheReadTokens: obs.cacheReadTokens,
         cacheWriteTokens: obs.cacheWriteTokens,
-        hitRatio: obs.inputTokens > 0 ? Number((obs.cacheReadTokens / obs.inputTokens).toFixed(4)) : 0,
+        hitRatio,
         ...(obs.cacheStatus !== undefined ? { status: obs.cacheStatus } : {}),
         ...(obs.cacheBreakReason !== undefined ? { breakReason: obs.cacheBreakReason } : {}),
       };

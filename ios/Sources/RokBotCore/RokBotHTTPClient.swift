@@ -2002,6 +2002,43 @@ public actor RokBotHTTPClient {
         )
     }
 
+    public func slimContext(agentId: String, keepRecentMessages: Int? = nil) async throws -> JSONValue {
+        var payload: [String: JSONValue] = [:]
+        if let keepRecentMessages {
+            payload["keepRecentMessages"] = .number(Double(keepRecentMessages))
+        }
+        return try await sendJSON(
+            "POST",
+            path: "/local/context/\(urlEscaped(agentId))/slim",
+            body: .object(payload),
+            timeout: 300
+        )
+    }
+
+    public func compactWorkerContext(agentId: String, subagentId: String) async throws -> JSONValue {
+        try await sendJSON(
+            "POST",
+            path: "/local/context/\(urlEscaped(agentId))/workers/\(urlEscaped(subagentId))/compact",
+            body: .object([:]),
+            timeout: 180
+        )
+    }
+
+    public func resetWorkerContext(agentId: String, subagentId: String? = nil) async throws -> JSONValue {
+        let path: String
+        if let subagentId, !subagentId.isEmpty {
+            path = "/local/context/\(urlEscaped(agentId))/workers/\(urlEscaped(subagentId))/reset"
+        } else {
+            path = "/local/context/\(urlEscaped(agentId))/workers/reset"
+        }
+        return try await sendJSON(
+            "POST",
+            path: path,
+            body: .object([:]),
+            timeout: 60
+        )
+    }
+
     public func getProactiveSettings() async throws -> ProactiveSettingsBundle {
         let json = try await getJSON("/local/proactive/settings", retryOnceOnTransportReset: true)
         return ProactiveModelsParser.parseSettings(json)

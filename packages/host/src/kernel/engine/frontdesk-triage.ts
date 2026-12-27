@@ -172,7 +172,12 @@ export async function classifyRunningTurnInterjection(params: {
   decisionProvider?: DecisionProvider | null;
   timeoutMs?: number;
   signal?: AbortSignal;
-}): Promise<{ kind: RunningInterjectionKind; source: 'heuristic' | 'decision' | 'fallback'; latencyMs?: number }> {
+}): Promise<{
+  kind: RunningInterjectionKind;
+  source: 'heuristic' | 'decision' | 'fallback';
+  latencyMs?: number;
+  usage?: { input: number; output: number; cacheRead?: number; cacheWrite?: number };
+}> {
   const text = String(params.incomingText ?? '').trim();
   if (!text) return { kind: 'APPEND_CONTEXT', source: 'fallback' };
 
@@ -218,7 +223,12 @@ export async function classifyRunningTurnInterjection(params: {
       label === 'APPEND_CONTEXT' ||
       label === 'UNRELATED_CHAT'
     ) {
-      return { kind: label, source: 'decision', latencyMs: res.latencyMs };
+      return {
+        kind: label,
+        source: 'decision',
+        latencyMs: res.latencyMs,
+        ...(res.usage ? { usage: res.usage } : {}),
+      };
     }
   } catch {
     // Fail-safe fallback to APPEND_CONTEXT
