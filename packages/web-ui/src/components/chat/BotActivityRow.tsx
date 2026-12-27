@@ -4,7 +4,6 @@ import {
   CheckCircle2,
   Cpu,
   FileCode2,
-  Layers,
   Loader2,
   Pause,
   Play,
@@ -932,7 +931,7 @@ export const BotActivityRow: React.FC<BotActivityRowProps> = ({
     const anchor = anchorEl.getBoundingClientRect();
     const vw = window.innerWidth || 1024;
     const vh = window.innerHeight || 768;
-    const width = popoverRef.current?.offsetWidth || Math.min(296, Math.max(220, vw - 24));
+    const width = popoverRef.current?.offsetWidth || Math.min(316, Math.max(240, vw - 24));
     const height = popoverRef.current?.offsetHeight || 120;
     const aboveTop = anchor.top - 8 - height;
     const placement: 'above' | 'below' = aboveTop >= 12 ? 'above' : 'below';
@@ -953,9 +952,15 @@ export const BotActivityRow: React.FC<BotActivityRowProps> = ({
     if (displayState === 'needs-you') return bi('等待你的确认…', 'Needs your input…', lang);
     if (displayState === 'typing') return bi('正在输入回复…', 'Typing reply…', lang);
     if (!isRunning && activeBgCount > 0) {
-      return workerSnippet
-        ? bi(`${activeBgCount} 个子代理工作中`, `${activeBgCount} worker(s) active`, lang)
-        : bi(`${activeBgCount} 个子代理工作中…`, `${activeBgCount} worker(s) active…`, lang);
+      if (workerSnippet) {
+        const raw = workerSnippet.replace(/[…\.]+$/, '').trim();
+        if (lang === 'zh') {
+          const prefixed = /^(正在|在)/.test(raw) ? raw : `正在${raw}`;
+          return `${prefixed}…`;
+        }
+        return `${raw}…`;
+      }
+      return bi('正在后台处理中…', 'Working in the background…', lang);
     }
     if (effectiveTool) {
       return resolveCommandAwareToolLabel(effectiveTool, evalResult.activeToolDetail, lang, evalResult.activeToolInput)!;
@@ -1097,32 +1102,6 @@ export const BotActivityRow: React.FC<BotActivityRowProps> = ({
             >
               {label}
             </span>
-            {!isRunning && activeBgCount > 0 && workerSnippet && (
-              <span
-                data-testid="chat-activity-workers-badge"
-                className="truncate text-[12px] text-[var(--rok-text-muted)] max-w-[200px]"
-              >
-                · {workerSnippet}
-              </span>
-            )}
-            {!isRunning && activeBgCount > 0 && (
-              <span className="px-1.5 py-0.5 rounded-full bg-[var(--rok-blue-accent)]/12 text-[var(--rok-blue-accent)] text-[10.5px] font-medium shrink-0">
-                {bi('主聊可用', 'Chat ready', lang)}
-              </span>
-            )}
-            {isRunning && activeBgCount > 0 && (
-              <span
-                data-testid="chat-activity-workers-badge"
-                className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-[var(--rok-blue-accent)]/12 text-[var(--rok-blue-accent)] text-[11px] font-medium truncate max-w-[220px] shrink-0"
-              >
-                <Layers className="w-2.5 h-2.5 shrink-0" />
-                <span className="truncate">
-                  {workerSnippet
-                    ? bi(`+${activeBgCount} 子代理 · ${workerSnippet}`, `+${activeBgCount} worker · ${workerSnippet}`, lang)
-                    : bi(`+${activeBgCount} 子代理工作中`, `+${activeBgCount} worker(s)`, lang)}
-                </span>
-              </span>
-            )}
             {effectiveTool && evalResult.activeToolDetail && (
               <span
                 data-testid="chat-activity-detail"
@@ -1194,29 +1173,24 @@ export const BotActivityRow: React.FC<BotActivityRowProps> = ({
                 } as React.CSSProperties
               }
               onClick={(e) => e.stopPropagation()}
-              className="rok-pop-spring rok-menu-opaque fixed rounded-[14px] p-3 space-y-2 text-[12px] w-[296px] max-w-[calc(100vw-24px)]"
+              className="rok-pop-glass rok-pop-spring fixed rounded-[18px] shadow-[var(--rok-shadow-popover)] p-3.5 space-y-2.5 text-[12px] w-[300px] sm:w-[316px] max-w-[calc(100vw-24px)]"
             >
-              {/* Compact status header */}
+              {/* Header row matching TaskCapsule */}
               <div className="flex items-center justify-between gap-2">
-                <span className="flex items-center gap-1.5 min-w-0 font-medium text-[var(--rok-text-primary)]">
-                  <span className="w-1.5 h-1.5 rounded-full bg-[var(--rok-blue-accent)] animate-pulse shrink-0" />
-                  <span className="truncate">
-                    {activeBgCount > 0
-                      ? bi(`${activeBgCount} 个子代理工作中`, `${activeBgCount} worker(s) active`, lang)
-                      : label}
+                <span className="text-xs font-bold flex items-center gap-1.5 min-w-0 text-[var(--rok-text-primary)]">
+                  <Loader2 className="w-3.5 h-3.5 animate-spin text-[var(--rok-blue-accent)] shrink-0" />
+                  <span className="truncate">{bi('任务进展', 'Task Progress', lang)}</span>
+                </span>
+                {elapsedSec >= 1 && (
+                  <span className="text-[11px] text-[var(--rok-text-muted)] tabular-nums shrink-0">
+                    {formatToolElapsed(elapsedSec) || `${elapsedSec}s`}
                   </span>
-                </span>
-                <span className="flex items-center gap-1.5 text-[11px] text-[var(--rok-text-muted)] tabular-nums shrink-0">
-                  {elapsedSec >= 1 && (
-                    <span>{formatToolElapsed(elapsedSec) || `${elapsedSec}s`}</span>
-                  )}
-                  {projLoading && <Loader2 className="w-3 h-3 animate-spin" />}
-                </span>
+                )}
               </div>
 
               {/* Main thread live step */}
               {isRunning && (effectiveTool || parsedAp?.liveStep) && (
-                <div className="pt-1.5 border-t border-[var(--rok-border-subtle)] space-y-0.5">
+                <div className="rounded-xl border border-[var(--rok-border-subtle)] bg-[var(--rok-bg-card)]/60 p-2.5 space-y-1">
                   <div className="flex items-center justify-between text-[10.5px] text-[var(--rok-text-muted)]">
                     <span>
                       {bi(
@@ -1249,12 +1223,12 @@ export const BotActivityRow: React.FC<BotActivityRowProps> = ({
                 </div>
               )}
 
-              {/* Subagents list */}
-              {panelSubagents.length > 0 && (
-                <div
-                  data-testid="activity-panel-workers"
-                  className="pt-1.5 border-t border-[var(--rok-border-subtle)] divide-y divide-[var(--rok-border-subtle)]"
-                >
+              {/* Background tasks (subagents + background jobs) */}
+              {(panelSubagents.length > 0 || panelJobs.length > 0) && (
+                <div data-testid="activity-panel-workers" className="space-y-1.5">
+                  <div className="text-[10.5px] font-semibold text-[var(--rok-text-muted)]">
+                    {bi('后台任务', 'Background Tasks', lang)}
+                  </div>
                   {panelSubagents.map((sub) => {
                     const isSubRunning = !sub.status || sub.status === 'running';
                     const elapsedSubSec =
@@ -1262,7 +1236,10 @@ export const BotActivityRow: React.FC<BotActivityRowProps> = ({
                         ? Math.max(0, Math.floor((nowMs - sub.startedAtMs) / 1000))
                         : null;
                     return (
-                      <div key={sub.id} className="py-1.5 first:pt-0 last:pb-0 space-y-0.5">
+                      <div
+                        key={sub.id}
+                        className="rounded-lg bg-[var(--rok-bg-card)]/60 px-2.5 py-1.5 space-y-0.5"
+                      >
                         <div className="flex items-center gap-1.5 min-w-0">
                           <span
                             className={`w-1.5 h-1.5 rounded-full shrink-0 ${
@@ -1274,7 +1251,7 @@ export const BotActivityRow: React.FC<BotActivityRowProps> = ({
                             }`}
                           />
                           <span className="truncate font-medium text-[var(--rok-text-primary)]">
-                            {sub.prompt ? sub.prompt.slice(0, 60) : bi('子代理任务', 'Subagent task', lang)}
+                            {sub.prompt ? sub.prompt.slice(0, 60) : bi('后台任务', 'Background task', lang)}
                           </span>
                         </div>
                         {sub.currentActivity && (
@@ -1282,33 +1259,29 @@ export const BotActivityRow: React.FC<BotActivityRowProps> = ({
                             {humanizeProgressText(sub.currentActivity, lang)}
                           </div>
                         )}
-                        <div className="pl-3 flex flex-wrap items-center gap-1.5 text-[10.5px] text-[var(--rok-text-muted)]">
-                          {sub.model && (
-                            <span className="inline-flex items-center gap-0.5 font-mono text-[10px]">
-                              <Cpu className="w-2.5 h-2.5" />
-                              <span className="truncate max-w-[140px]">{sub.model}</span>
-                            </span>
-                          )}
-                          {typeof sub.stepsCompleted === 'number' && sub.stepsCompleted > 0 && (
-                            <span>· {bi(`${sub.stepsCompleted} 步`, `${sub.stepsCompleted} steps`, lang)}</span>
-                          )}
-                          {isSubRunning && elapsedSubSec !== null && (
-                            <span className="tabular-nums">· {elapsedSubSec}s</span>
-                          )}
-                        </div>
+                        {(sub.model || (typeof sub.stepsCompleted === 'number' && sub.stepsCompleted > 0) || (isSubRunning && elapsedSubSec !== null)) && (
+                          <div className="pl-3 flex flex-wrap items-center gap-1.5 text-[10.5px] text-[var(--rok-text-muted)]">
+                            {sub.model && (
+                              <span className="inline-flex items-center gap-0.5 font-mono text-[10px]">
+                                <Cpu className="w-2.5 h-2.5" />
+                                <span className="truncate max-w-[140px]">{sub.model}</span>
+                              </span>
+                            )}
+                            {typeof sub.stepsCompleted === 'number' && sub.stepsCompleted > 0 && (
+                              <span>· {bi(`${sub.stepsCompleted} 步`, `${sub.stepsCompleted} steps`, lang)}</span>
+                            )}
+                            {isSubRunning && elapsedSubSec !== null && (
+                              <span className="tabular-nums">· {elapsedSubSec}s</span>
+                            )}
+                          </div>
+                        )}
                       </div>
                     );
                   })}
-                </div>
-              )}
-
-              {/* Background shell jobs */}
-              {panelJobs.length > 0 && (
-                <div className="pt-1.5 border-t border-[var(--rok-border-subtle)] divide-y divide-[var(--rok-border-subtle)]">
                   {panelJobs.map((job) => (
                     <div
                       key={job.jobId}
-                      className="py-1.5 first:pt-0 last:pb-0 flex items-center gap-1.5 text-[11px]"
+                      className="rounded-lg bg-[var(--rok-bg-card)]/60 px-2.5 py-1.5 flex items-center gap-1.5 text-[11px]"
                     >
                       <span className="w-1.5 h-1.5 rounded-full bg-[var(--rok-blue-accent)] animate-pulse shrink-0" />
                       <span className="truncate font-mono text-[10.5px] text-[var(--rok-text-primary)]">
@@ -1319,9 +1292,9 @@ export const BotActivityRow: React.FC<BotActivityRowProps> = ({
                 </div>
               )}
 
-              {/* Plan / Goal compact rows */}
+              {/* Plan / Goal compact cards */}
               {planStatus && planStatus !== 'inactive' && (
-                <div className="pt-1.5 border-t border-[var(--rok-border-subtle)] flex items-center justify-between gap-2">
+                <div className="rounded-xl border border-[var(--rok-border-subtle)] bg-[var(--rok-bg-card)]/60 p-2.5 flex items-center justify-between gap-2">
                   <span className="truncate text-[11px] font-medium text-[var(--rok-text-primary)]">
                     {planTitle || bi('执行计划', 'Plan', lang)}
                   </span>
@@ -1353,7 +1326,7 @@ export const BotActivityRow: React.FC<BotActivityRowProps> = ({
               )}
 
               {goalStatus && (goalStatus === 'active' || goalStatus === 'paused' || goalStatus === 'blocked') && (
-                <div className="pt-1.5 border-t border-[var(--rok-border-subtle)] flex items-center justify-between gap-2">
+                <div className="rounded-xl border border-[var(--rok-border-subtle)] bg-[var(--rok-bg-card)]/60 p-2.5 flex items-center justify-between gap-2">
                   <span className="flex items-center gap-1 min-w-0 text-[11px] font-medium text-[var(--rok-text-primary)]">
                     <Target className="w-3 h-3 text-[var(--rok-blue-accent)] shrink-0" />
                     <span className="truncate">{goalObjective || bi('长期目标', 'Goal', lang)}</span>
@@ -1391,33 +1364,47 @@ export const BotActivityRow: React.FC<BotActivityRowProps> = ({
                 </div>
               )}
 
+              {/* Fallback summary when no sections are active */}
+              {!(isRunning && (effectiveTool || parsedAp?.liveStep)) &&
+                panelSubagents.length === 0 &&
+                panelJobs.length === 0 &&
+                !(planStatus && planStatus !== 'inactive') &&
+                !(goalStatus && (goalStatus === 'active' || goalStatus === 'paused' || goalStatus === 'blocked')) && (
+                  <p className="text-[12px] text-[var(--rok-text-secondary)] m-0">
+                    {parsedAp?.currentStep || parsedAp?.title || label}
+                  </p>
+                )}
+
               {/* Footer metadata */}
-              {(touchedFilesCount > 0 || lastVerificationPassed !== null) && (
-                <div className="pt-1.5 border-t border-[var(--rok-border-subtle)] flex items-center gap-2.5 text-[10.5px] text-[var(--rok-text-muted)]">
-                  {touchedFilesCount > 0 && (
-                    <span className="inline-flex items-center gap-1">
-                      <FileCode2 className="w-3 h-3" />
-                      <span>{bi(`${touchedFilesCount} 个改动文件`, `${touchedFilesCount} file(s)`, lang)}</span>
-                    </span>
-                  )}
-                  {lastVerificationPassed !== null && (
-                    <span
-                      className={`inline-flex items-center gap-0.5 font-medium ${
-                        lastVerificationPassed ? 'text-[var(--rok-success)]' : 'text-[var(--rok-danger)]'
-                      }`}
-                    >
-                      {lastVerificationPassed ? (
-                        <CheckCircle2 className="w-3 h-3" />
-                      ) : (
-                        <XCircle className="w-3 h-3" />
-                      )}
-                      <span>
-                        {lastVerificationPassed
-                          ? bi('验证通过', 'Verified', lang)
-                          : bi('验证失败', 'Check failed', lang)}
+              {(touchedFilesCount > 0 || lastVerificationPassed !== null || projLoading) && (
+                <div className="pt-1 border-t border-[var(--rok-border-subtle)] flex items-center justify-between gap-2 text-[10.5px] text-[var(--rok-text-muted)]">
+                  <div className="flex items-center gap-2">
+                    {touchedFilesCount > 0 && (
+                      <span className="inline-flex items-center gap-1">
+                        <FileCode2 className="w-3 h-3" />
+                        <span>{bi(`${touchedFilesCount} 个改动文件`, `${touchedFilesCount} file(s)`, lang)}</span>
                       </span>
-                    </span>
-                  )}
+                    )}
+                    {lastVerificationPassed !== null && (
+                      <span
+                        className={`inline-flex items-center gap-0.5 font-medium ${
+                          lastVerificationPassed ? 'text-[var(--rok-success)]' : 'text-[var(--rok-danger)]'
+                        }`}
+                      >
+                        {lastVerificationPassed ? (
+                          <CheckCircle2 className="w-3 h-3" />
+                        ) : (
+                          <XCircle className="w-3 h-3" />
+                        )}
+                        <span>
+                          {lastVerificationPassed
+                            ? bi('验证通过', 'Verified', lang)
+                            : bi('验证失败', 'Check failed', lang)}
+                        </span>
+                      </span>
+                    )}
+                  </div>
+                  {projLoading && <Loader2 className="w-3 h-3 animate-spin" />}
                 </div>
               )}
             </div>

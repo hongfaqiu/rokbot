@@ -128,17 +128,21 @@ describe('BotActivityRow transparent progress detail', () => {
       />,
     );
 
-    expect(screen.getByTestId('chat-activity-label').textContent).toContain('2 个子代理工作中');
-    expect(screen.getByTestId('chat-activity-workers-badge').textContent).toContain('在远程电脑操作浏览器采集页面');
+    expect(screen.getByTestId('chat-activity-label').textContent).toBe('在远程电脑操作浏览器采集页面…');
+    expect(screen.queryByTestId('chat-activity-workers-badge')).toBeNull();
+    expect(screen.getByTestId('chat-activity-expand-toggle').textContent).not.toContain('子代理');
+    expect(screen.getByTestId('chat-activity-expand-toggle').textContent).not.toContain('主聊可用');
 
     // No chevron icon on trigger button
     const toggle = screen.getByTestId('chat-activity-expand-toggle');
     expect(toggle.querySelector('svg.lucide-chevron-down, svg.lucide-chevron-right')).toBeNull();
 
-    // Opens lightweight floating popover
+    // Opens TaskCapsule-styled floating popover
     fireEvent.click(toggle);
     await waitFor(() => expect(getProj).toHaveBeenCalledWith('b-dual'));
     await waitFor(() => expect(screen.getByTestId('chat-activity-detail-panel')).toBeInTheDocument());
+    expect(screen.getByTestId('chat-activity-detail-panel').textContent).toContain('后台任务');
+    expect(screen.getByTestId('chat-activity-detail-panel').textContent).not.toContain('子代理');
     expect(screen.getByTestId('activity-panel-workers').textContent).toContain('gemini-2.5-pro');
     expect(screen.getByTestId('activity-panel-workers').textContent).toContain('采集小红书通知并对比基线');
     expect(screen.getByTestId('chat-activity-detail-panel').textContent).toContain('1 个改动文件');
