@@ -17,6 +17,7 @@ import {
   buildVoiceOrchestrationTools,
   buildVoiceToolFallbackConfirmation,
   capVoiceReasoningEffort,
+  dedupeVoiceStepContinuation,
   isToolsRejected400Error,
   normalizeVoiceSidecarMessages,
 } from './voice-tools.js';
@@ -704,11 +705,27 @@ export class AgentKernel {
   /** Turns queued per agent that have not started. */
   private readonly waitingTurns = new Map<string, number>();
   private readonly voiceDispatchedAgents = new Map<string, { task: string; atMs: number }>();
+  private readonly lastStickyVoiceWorkerByConv = new Map<
+    string,
+    { subagentId: string; summary: string; settledAtMs: number; worktreePath?: string }
+  >();
+  private readonly recentVoiceWorkerOutcomesByAgent = new Map<
+    string,
+    Array<{
+      subagentId: string;
+      task: string;
+      status: 'done' | 'error' | 'aborted';
+      summary: string;
+      atMs: number;
+    }>
+  >();
   private onVoiceMainThreadNotice?: (notice: {
     agentId: string;
     userId: string;
-    kind: 'approval-needed' | 'task-completed';
+    kind: 'approval-needed' | 'task-completed' | 'task-failed';
     summary: string;
+    subagentId?: string;
+    origin?: 'voice' | 'main';
   }) => void;
   private autoOnboardingEnabled = false;
   private readonly onboardingInFlight = new Set<string>();
@@ -905,12 +922,17 @@ export class AgentKernel {
         }
         if (outcome.status === 'done' && this.db.db.open) {
           const sess = this.db.getSubagentSession(record.id);
-          this.lastStickyWorkerByConv.set(record.conversationAgentId, {
+          const stickyEntry = {
             subagentId: record.id,
             summary: (outcome.result || record.prompt).replace(/\s+/g, ' ').trim().slice(0, 240),
             settledAtMs: Date.now(),
             ...(sess?.worktreePath ? { worktreePath: sess.worktreePath } : {}),
-          });
+          };
+          if (record.origin === 'voice') {
+            this.lastStickyVoiceWorkerByConv.set(record.conversationAgentId, stickyEntry);
+          } else {
+            this.lastStickyWorkerByConv.set(record.conversationAgentId, stickyEntry);
+          }
         }
         const skipWake = this.backgroundWakeSkip.delete(record.id);
         this.subagentLiveActivity.delete(record.id);
@@ -944,6 +966,7 @@ export class AgentKernel {
             subagentType: record.subagentType,
             status: outcome.status,
             stepsCompleted: outcome.stepsCompleted,
+            ...(record.origin ? { origin: record.origin } : {}),
           },
         });
         this.bus.publish(
@@ -951,6 +974,43 @@ export class AgentKernel {
           { action: 'created', itemId: subAct.id, agentId: record.conversationAgentId },
           { ownerUserId: ownerId, agentId: record.conversationAgentId },
         );
+
+        // Voice-origin workers report back strictly within the voice call instead of waking main chat.
+        if (record.origin === 'voice') {
+          const rawVoiceReport = outcome.status === 'done' ? outcome.result : outcome.error || outcome.result;
+          const cleanVoiceSummary = stripThinkTagBlocks(rawVoiceReport)
+            .replace(/[`*_#>\[\]]+/g, '')
+            .replace(/\s+/g, ' ')
+            .trim()
+            .slice(0, 160);
+          const nowMs = Date.now();
+          const prevOutcomes = (this.recentVoiceWorkerOutcomesByAgent.get(record.conversationAgentId) ?? []).filter(
+            (o) => nowMs - o.atMs <= 15 * 60_000,
+          );
+          prevOutcomes.push({
+            subagentId: record.id,
+            task: record.prompt.slice(0, 120),
+            status: outcome.status,
+            summary: cleanVoiceSummary || (outcome.status === 'done' ? '弄好了。' : ''),
+            atMs: nowMs,
+          });
+          this.recentVoiceWorkerOutcomesByAgent.set(record.conversationAgentId, prevOutcomes.slice(-5));
+          if (!skipWake && !this.pendingWorkLedger.shuttingDown && outcome.status !== 'aborted') {
+            try {
+              this.onVoiceMainThreadNotice?.({
+                agentId: record.conversationAgentId,
+                userId: ownerId,
+                kind: outcome.status === 'done' ? 'task-completed' : 'task-failed',
+                summary: cleanVoiceSummary,
+                subagentId: record.id,
+                origin: 'voice',
+              });
+            } catch {
+              // non-fatal voice notice
+            }
+          }
+          return;
+        }
 
         // Auto-wake parent bot when a background subagent finishes or fails (mirrors background-recovery.mjs).
         if (
@@ -1436,8 +1496,10 @@ export class AgentKernel {
     handler: (notice: {
       agentId: string;
       userId: string;
-      kind: 'approval-needed' | 'task-completed';
+      kind: 'approval-needed' | 'task-completed' | 'task-failed';
       summary: string;
+      subagentId?: string;
+      origin?: 'voice' | 'main';
     }) => void,
   ): void {
     this.onVoiceMainThreadNotice = handler;
@@ -1536,6 +1598,212 @@ export class AgentKernel {
       pendingApprovals,
       openTasks,
       latestReplyPreview: this.getLatestVisibleNonVoiceReplyPreview(agentId),
+    };
+  }
+
+  private inferVoiceSubagentType(task: string, includeLiveScreen: boolean): PromptRole {
+    if (
+      /(?:desktop|screen|window|click|mouse|keyboard|browser|safari|chrome|wechat|weixin|app|gui|open|launch|close|switch|type|scroll|桌面|屏幕|窗口|应用|浏览器|微信|打开|点|点击|关闭|切换|输入|滚动)/i.test(
+        task,
+      )
+    ) {
+      return 'computerUse';
+    }
+    if (includeLiveScreen && /(?:open|click|launch|close|switch|type|打开|点|关闭|切|搜|输入)/i.test(task)) {
+      return 'computerUse';
+    }
+    return 'generalPurpose';
+  }
+
+  getVoiceWorkerStatus(agentId: string): {
+    runningWorkers: Array<{ subagentId: string; subagentType: string; elapsedSec: number; stepsCompleted: number; prompt: string }>;
+    recentOutcomes: Array<{ subagentId: string; task: string; status: 'done' | 'error' | 'aborted'; summary: string; atMs: number }>;
+    pendingApprovals: Array<{ id: string; approvalType: string; toolName: string; createdAtMs: number }>;
+    stickyVoiceWorkerId: string | null;
+    mainThreadBusy: boolean;
+  } {
+    const now = Date.now();
+    const runningWorkers = this.subagents
+      .listRunningSubagents(agentId)
+      .filter((r) => r.origin === 'voice')
+      .map((r) => ({
+        subagentId: r.id,
+        subagentType: r.subagentType,
+        elapsedSec: Math.max(0, Math.round((now - r.startedAtMs) / 1000)),
+        stepsCompleted: r.stepsCompleted,
+        prompt: r.prompt.slice(0, 120),
+      }));
+    const recentOutcomes = (this.recentVoiceWorkerOutcomesByAgent.get(agentId) ?? [])
+      .filter((o) => now - o.atMs <= 15 * 60_000)
+      .slice(-3);
+    const sticky = this.lastStickyVoiceWorkerByConv.get(agentId);
+    const stickyVoiceWorkerId = sticky && now - sticky.settledAtMs <= 15 * 60_000 ? sticky.subagentId : null;
+    let pendingApprovals: Array<{ id: string; approvalType: string; toolName: string; createdAtMs: number }> = [];
+    try {
+      const rows = this.db.db
+        .prepare(
+          `SELECT id, approval_type, tool_name, created_at_ms
+           FROM approvals
+           WHERE agent_id = ? AND status = 'pending'
+           ORDER BY created_at_ms DESC
+           LIMIT 3`,
+        )
+        .all(agentId) as Array<{ id: string; approval_type: string; tool_name: string; created_at_ms: number }>;
+      pendingApprovals = rows.map((r) => ({
+        id: r.id,
+        approvalType: r.approval_type,
+        toolName: r.tool_name,
+        createdAtMs: r.created_at_ms,
+      }));
+    } catch {
+      // ignore if approvals table unavailable
+    }
+    return {
+      runningWorkers,
+      recentOutcomes,
+      pendingApprovals,
+      stickyVoiceWorkerId,
+      mainThreadBusy: this.isAgentBusy(agentId),
+    };
+  }
+
+  private formatVoiceCallStatusBlock(status: ReturnType<AgentKernel['getVoiceWorkerStatus']>): string {
+    const lines: string[] = ['[Voice call live status]'];
+    if (status.pendingApprovals.length > 0) {
+      const tools = status.pendingApprovals.map((a) => a.toolName).join(', ');
+      lines.push(`- State: waiting for user approval (${tools})`);
+    } else if (status.runningWorkers.length > 0) {
+      lines.push(
+        `- Running voice tasks: ${status.runningWorkers
+          .map((w) => `${w.prompt} (${w.elapsedSec}s, ${w.stepsCompleted} steps)`)
+          .join('; ')}`,
+      );
+    } else {
+      lines.push('- State: idle');
+    }
+    if (status.recentOutcomes.length > 0) {
+      lines.push(
+        `- Recent voice results: ${status.recentOutcomes
+          .map((o) => `[${o.status}] ${o.summary}`)
+          .join('; ')}`,
+      );
+    }
+    return lines.join('\n');
+  }
+
+  cancelVoiceTasks(agentId: string, reason?: string): { cancelled: boolean; cancelledWorkers: number } {
+    const running = this.subagents
+      .listRunningSubagents(agentId)
+      .filter((r) => r.origin === 'voice');
+    let cancelledWorkers = 0;
+    for (const r of running) {
+      const stopped = this.subagents.abortSubagent(r.id, reason || 'Cancelled from voice call', agentId);
+      if (stopped) {
+        this.workerResourceLock.release(r.id);
+        cancelledWorkers += 1;
+      }
+    }
+    const sticky = this.lastStickyVoiceWorkerByConv.get(agentId);
+    if (sticky && running.some((r) => r.id === sticky.subagentId)) {
+      this.lastStickyVoiceWorkerByConv.delete(agentId);
+    }
+    return { cancelled: cancelledWorkers > 0, cancelledWorkers };
+  }
+
+  private async dispatchVoiceWorkerTask(params: {
+    agentId: string;
+    userId: string;
+    task: string;
+    includeLiveScreen: boolean;
+    interruptCurrent: boolean;
+    reuseCurrentTask: boolean;
+    visionImages: Array<{ mimeType: string; base64: string }>;
+    visionNote: string;
+  }): Promise<Record<string, unknown>> {
+    if (params.interruptCurrent) {
+      this.cancelVoiceTasks(params.agentId, 'Replaced by new voice request');
+    }
+    if (params.reuseCurrentTask) {
+      const runningVoice = this.subagents
+        .listRunningSubagents(params.agentId)
+        .find((r) => r.origin === 'voice');
+      const sticky = this.lastStickyVoiceWorkerByConv.get(params.agentId);
+      const stickyValid = sticky && Date.now() - sticky.settledAtMs <= 15 * 60_000 ? sticky.subagentId : undefined;
+      const targetId = runningVoice?.id ?? stickyValid;
+      if (targetId) {
+        return await this.messageSubagent({
+          subagentId: targetId,
+          message: params.task,
+          parentAgentId: params.agentId,
+          conversationAgentId: params.agentId,
+          userId: params.userId,
+          awaitResult: false,
+          origin: 'voice',
+        });
+      }
+    }
+
+    const subagentType = this.inferVoiceSubagentType(params.task, params.includeLiveScreen);
+    const boxEnv = this.resolvePromptBoxEnv(params.agentId, params.userId);
+    const lockKey =
+      subagentType === 'computerUse'
+        ? 'desktop-gui'
+        : boxEnv.boxWorkspaceRoot
+          ? `workspace:${boxEnv.boxWorkspaceRoot}`
+          : null;
+    if (lockKey) {
+      const holder = this.workerResourceLock.getHolder(lockKey);
+      if (holder && this.subagents.getSubagent(holder)?.status === 'running') {
+        return {
+          ok: false,
+          status: 'locked',
+          resource: lockKey,
+          holderId: holder,
+          error: `Desktop or workspace resource "${lockKey}" is currently busy with another running task.`,
+        };
+      }
+    }
+
+    const latestFrame = params.includeLiveScreen ? params.visionImages.slice(-1) : [];
+    const workerPrompt = [
+      params.task,
+      '',
+      '[Voice call execution context — your result will be spoken concisely to the caller, so keep the final summary brief and plain-text.]',
+      ...(params.includeLiveScreen && params.visionNote ? ['', `[Screen context]\n${params.visionNote}`] : []),
+    ].join('\n');
+
+    const { record } = this.executeSubagentLoop({
+      parentAgentId: params.agentId,
+      conversationAgentId: params.agentId,
+      userId: params.userId,
+      prompt: workerPrompt,
+      subagentType,
+      background: true,
+      origin: 'voice',
+      ...(latestFrame.length > 0 ? { initialImages: latestFrame } : {}),
+    });
+    if (record.status === 'error') {
+      return { ok: false, subagentId: record.id, error: record.error ?? 'Voice worker rejected' };
+    }
+    if (lockKey) {
+      const lockRes = this.workerResourceLock.acquire(lockKey, record.id);
+      if (!lockRes.acquired) {
+        this.subagents.abortSubagent(record.id, `Resource lock contention: ${lockKey}`);
+        return {
+          ok: false,
+          status: 'locked',
+          resource: lockKey,
+          holderId: lockRes.holderId,
+          error: `Desktop or workspace resource "${lockKey}" is currently busy with another running task.`,
+        };
+      }
+    }
+    return {
+      ok: true,
+      subagentId: record.id,
+      status: 'running',
+      subagentType,
+      attachedScreenFrames: latestFrame.length,
     };
   }
 
@@ -7426,6 +7694,9 @@ export class AgentKernel {
     pinnedModelOverride?: string;
     maxTokenBudget?: number;
     timeoutMs?: number;
+    origin?: 'chat' | 'voice';
+    voiceCallId?: string;
+    initialImages?: Array<{ mimeType: string; base64: string }>;
   }): {
     record: SubagentRecord;
     promise: Promise<{
@@ -7604,6 +7875,8 @@ export class AgentKernel {
         prompt: params.prompt,
         model: pinnedModel,
         background: params.background,
+        ...(params.origin ? { origin: params.origin } : {}),
+        ...(params.voiceCallId ? { voiceCallId: params.voiceCallId } : {}),
       },
       async (ctx) => {
         if (!isFork && !params.resumeSessionId && !params.pinnedModelOverride && subScenario !== 'computerUse') {
@@ -7692,9 +7965,17 @@ export class AgentKernel {
             modelSupportsVision: subVisionSupported,
             ...boxEnv,
           });
+          const initialImgs =
+            subVisionSupported && Array.isArray(params.initialImages) && params.initialImages.length > 0
+              ? params.initialImages.slice(-1)
+              : undefined;
           messages = [
             { role: 'system', content: assembled.prompt },
-            { role: 'user', content: `${params.prompt}${worktreeNotice}` },
+            {
+              role: 'user',
+              content: `${params.prompt}${worktreeNotice}`,
+              ...(initialImgs ? { images: initialImgs } : {}),
+            },
           ];
           const domainGate =
             !this.isDemoLlmMode() && this.db.getModelConfigRow().config.scenarioRoutes?.decisionGate?.profileId
@@ -8015,6 +8296,20 @@ export class AgentKernel {
                 }
                 const review = this.tools.checkAutoReview(speaker.id, params.userId, tc.name, tc.arguments);
                 if (review.blocked || review.required) {
+                  if (review.required && params.origin === 'voice') {
+                    try {
+                      this.onVoiceMainThreadNotice?.({
+                        agentId: conv.id,
+                        userId: params.userId,
+                        kind: 'approval-needed',
+                        summary: (review.reason || tc.name).slice(0, 140),
+                        subagentId: ctx.subagentId,
+                        origin: 'voice',
+                      });
+                    } catch {
+                      // non-fatal voice approval notice
+                    }
+                  }
                   return {
                     status: 'completed',
                     outcome: {
@@ -8308,6 +8603,8 @@ export class AgentKernel {
     userId: string;
     awaitResult?: boolean;
     timeoutMs?: number;
+    origin?: 'chat' | 'voice';
+    voiceCallId?: string;
   }): Promise<Record<string, unknown>> {
     const live = this.subagents.getSubagent(params.subagentId);
     if (live && live.status === 'running') {
@@ -8346,18 +8643,24 @@ export class AgentKernel {
             repoRoot: session.worktreePath,
           }
         : undefined;
-    const { promise } = this.executeSubagentLoop({
+    const background = params.origin === 'voice' && params.awaitResult === false;
+    const { record, promise } = this.executeSubagentLoop({
       parentAgentId: session.parentAgentId,
       conversationAgentId: session.conversationAgentId,
       userId: params.userId,
       prompt: params.message,
       subagentType: (session.subagentType as PromptRole) || 'generalPurpose',
-      background: false,
+      background,
       resumeSessionId: session.id,
       resumeMessages: priorMsgs,
       ...(session.model ? { pinnedModelOverride: session.model } : {}),
       ...(existingWorktree ? { existingWorktree } : {}),
+      ...(params.origin ? { origin: params.origin } : {}),
+      ...(params.voiceCallId ? { voiceCallId: params.voiceCallId } : {}),
     });
+    if (background) {
+      return { ok: record.status !== 'error', mode: 'resumed', status: record.status, subagentId: record.id };
+    }
     const res = await promise;
     return { mode: 'resumed', ...res };
   }
@@ -8907,6 +9210,8 @@ export class AgentKernel {
     error?: string;
     errorCode?: string;
     dispatchedToMainThread?: boolean;
+    dispatchedVoiceTask?: boolean;
+    voiceWorkerId?: string;
     mainThreadPrompt?: string;
   }> {
     const agent = this.db.getAgentRecord(agentId);
@@ -8936,12 +9241,13 @@ export class AgentKernel {
       pinSystemBaseline: true,
     });
 
-    const visionImages = Array.isArray(visionContext?.images)
+    const allVisionImages = Array.isArray(visionContext?.images)
       ? visionContext.images.filter(
           (img): img is { mimeType: string; base64: string } =>
             Boolean(img && typeof img.mimeType === 'string' && typeof img.base64 === 'string' && img.base64.length > 0),
         )
       : [];
+    const visionImages = allVisionImages.slice(-1);
     const visionNote =
       typeof visionContext?.note === 'string' && visionContext.note.trim()
         ? visionContext.note.trim().slice(0, 4000)
@@ -8954,21 +9260,21 @@ export class AgentKernel {
             ...(visionNote ? [visionNote] : []),
             ...(visionImages.length > 0
               ? voiceVisionSupported
-                ? [`(${visionImages.length} live screen image(s) attached)`]
+                ? [`(1 live screen image attached)`]
                 : [
-                    `(${visionImages.length} live screen snapshot(s) captured; voice model is text-only, call DispatchToMainThread with includeLiveScreen=true to pass the screenshot to the main thread)`,
+                    `(1 live screen snapshot captured; voice model is text-only, call RunVoiceTask with includeLiveScreen=true to pass the screenshot to your isolated worker)`,
                   ]
               : []),
           ].join('\n')
         : '';
 
-    const mainStatus = this.getMainThreadVoiceStatus(agentId);
-    const mainStatusBlock = this.formatMainThreadVoiceStatusBlock(mainStatus);
+    const voiceStatus = this.getVoiceWorkerStatus(agentId);
+    const voiceStatusBlock = this.formatVoiceCallStatusBlock(voiceStatus);
 
     const voiceUserTz = this.db.getHostSettings(userId).userTimeZone || 'Asia/Shanghai';
     const voicePrompt = [
-      '[Voice call — live voice frontdesk]',
-      mainStatusBlock,
+      '[Voice call — live voice]',
+      voiceStatusBlock,
       ...(visionBlock ? [visionBlock] : []),
       `Current local time: ${formatLocalTimestamp(Date.now(), voiceUserTz)} (${voiceUserTz})`,
       `Caller just said: ${userText}`,
@@ -8989,11 +9295,11 @@ export class AgentKernel {
 
     let textAccum = '';
     let sawReasoning = false;
-    let dispatchedToMainThread = false;
-    let mainThreadPrompt: string | undefined;
-    let cancelledMainThread = false;
+    let dispatchedVoiceTask = false;
+    let voiceWorkerId: string | undefined;
+    let cancelledVoiceTask = false;
+    let steeredVoiceTask = false;
     const executedToolNames: string[] = [];
-    const isChineseCaller = /[\u4e00-\u9fff]/.test(userText);
 
     try {
       for (let step = 0; step < 2; step++) {
@@ -9001,18 +9307,45 @@ export class AgentKernel {
         let stepText = '';
         let stepCalls: ToolCall[] = [];
         let retriedWithoutTools = false;
+        let step1DedupePending = step === 1 && textAccum.trim().length > 0;
+        let step1LeadBuf = '';
+        const dedupeFlushLimit = Math.max(64, Math.min(200, textAccum.trim().length + 32));
+
+        const flushStep1Dedupe = () => {
+          if (!step1DedupePending) return;
+          step1DedupePending = false;
+          const deduped = dedupeVoiceStepContinuation(textAccum, step1LeadBuf);
+          step1LeadBuf = '';
+          if (deduped) {
+            stepText += deduped;
+            try {
+              onTextDelta(deduped);
+            } catch {
+              // ignore delta listener errors
+            }
+          }
+        };
 
         while (true) {
           const attemptStartMs = Date.now();
           let attemptFirstTokenMs: number | null = null;
           stepText = '';
           stepCalls = [];
+          step1LeadBuf = '';
+          step1DedupePending = step === 1 && textAccum.trim().length > 0;
           let emittedAnyOutputThisAttempt = false;
           const voiceThinkSplitter = new ThinkTagSplitter();
           const emitVoiceText = (delta: string) => {
             if (!delta) return;
             if (attemptFirstTokenMs === null) attemptFirstTokenMs = Date.now();
             emittedAnyOutputThisAttempt = true;
+            if (step1DedupePending) {
+              step1LeadBuf += delta;
+              if (step1LeadBuf.length >= dedupeFlushLimit) {
+                flushStep1Dedupe();
+              }
+              return;
+            }
             stepText += delta;
             try {
               onTextDelta(delta);
@@ -9047,12 +9380,16 @@ export class AgentKernel {
               } else if (event.type === 'discard-prefix-as-reasoning') {
                 sawReasoning = true;
                 stepText = '';
+                step1LeadBuf = '';
+                step1DedupePending = step === 1 && textAccum.trim().length > 0;
               } else if (event.type === 'text') {
                 for (const part of voiceThinkSplitter.push(event.delta)) {
                   if (part.type === 'reasoning') sawReasoning = true;
                   else if (part.type === 'discard-prefix-as-reasoning') {
                     sawReasoning = true;
                     stepText = '';
+                    step1LeadBuf = '';
+                    step1DedupePending = step === 1 && textAccum.trim().length > 0;
                   } else if (part.type === 'text') emitVoiceText(part.delta);
                 }
               } else if (event.type === 'tool-call') {
@@ -9062,8 +9399,11 @@ export class AgentKernel {
                   else if (part.type === 'discard-prefix-as-reasoning') {
                     sawReasoning = true;
                     stepText = '';
+                    step1LeadBuf = '';
+                    step1DedupePending = step === 1 && textAccum.trim().length > 0;
                   } else if (part.type === 'text') emitVoiceText(part.delta);
                 }
+                flushStep1Dedupe();
                 stepCalls.push(event.call);
               } else if (event.type === 'usage') {
                 const voiceCostUsd = computeUsageCostUsd(
@@ -9101,8 +9441,11 @@ export class AgentKernel {
                 else if (part.type === 'discard-prefix-as-reasoning') {
                   sawReasoning = true;
                   stepText = '';
+                  step1LeadBuf = '';
+                  step1DedupePending = step === 1 && textAccum.trim().length > 0;
                 } else if (part.type === 'text') emitVoiceText(part.delta);
               }
+              flushStep1Dedupe();
             }
             break;
           } catch (attemptErr) {
@@ -9129,86 +9472,115 @@ export class AgentKernel {
         textAccum += stepText;
         if (stepCalls.length === 0 || signal?.aborted) break;
 
+        const alreadySpoke = stepText.trim().length > 0;
+        const followUpNote = alreadySpoke
+          ? 'You already spoke to the caller before this tool finished. Only add genuinely new info; do NOT repeat your earlier sentence.'
+          : 'Confirm briefly and naturally in plain spoken text (no dispatch/main-thread jargon).';
+        let needsFollowupStep = false;
+
         messages.push({ role: 'assistant', content: stepText, toolCalls: stepCalls });
         for (const tc of stepCalls) {
           const args = tc.arguments && typeof tc.arguments === 'object' ? tc.arguments : {};
-          if (tc.name === 'DispatchToMainThread') {
+          if (tc.name === 'RunVoiceTask' || tc.name === 'DispatchToMainThread') {
             const task = (typeof args.task === 'string' && args.task.trim()) || userText.trim();
-            if (args.interruptCurrent === true && this.isAgentBusy(agentId)) {
-              this.interruptAgentRun(agentId);
-            }
-            const attachmentPaths: string[] = [];
-            const attachmentNames: string[] = [];
-            if (
-              args.includeLiveScreen !== false &&
-              visionImages.length > 0 &&
-              this.attachments?.uploadSingle
-            ) {
-              const stamp = Date.now();
-              for (let i = 0; i < Math.min(2, visionImages.length); i++) {
-                const img = visionImages[i]!;
-                const ext = img.mimeType.includes('png')
-                  ? 'png'
-                  : img.mimeType.includes('webp')
-                    ? 'webp'
-                    : 'jpg';
-                const filename = `voice-screen-${stamp}-${i}.${ext}`;
-                try {
-                  const uploaded = this.attachments.uploadSingle(agentId, userId, filename, img.base64);
-                  if (uploaded?.path) {
-                    attachmentPaths.push(uploaded.path);
-                    attachmentNames.push(filename);
-                  }
-                } catch (attErr) {
-                  console.warn(
-                    `[rokbot-voice] failed to attach live screen frame for dispatch:`,
-                    attErr instanceof Error ? attErr.message : attErr,
-                  );
-                }
-              }
-            }
-            const prefix = isChineseCaller ? '[语音通话派单]' : '[From live voice call]';
-            const composedPrompt = [
-              `${prefix} ${task}`,
-              ...(visionNote ? ['', `[Screen context]\n${visionNote}`] : []),
-            ].join('\n');
-            this.sendPrompt({
+            const workerRes = await this.dispatchVoiceWorkerTask({
               agentId,
               userId,
-              prompt: composedPrompt,
-              clientNonce: `voice-dispatch-${uuid().slice(0, 12)}`,
-              ...(attachmentPaths.length > 0 ? { attachmentPaths, attachmentNames } : {}),
-              recordHabit: false,
+              task,
+              includeLiveScreen: args.includeLiveScreen !== false,
+              interruptCurrent: args.interruptCurrent === true,
+              reuseCurrentTask: args.reuseCurrentTask === true,
+              visionImages,
+              visionNote,
             });
-            this.voiceDispatchedAgents.set(agentId, { task, atMs: Date.now() });
-            dispatchedToMainThread = true;
-            mainThreadPrompt = composedPrompt;
+            const ok = workerRes.ok === true;
+            if (ok) {
+              dispatchedVoiceTask = true;
+              if (typeof workerRes.subagentId === 'string') voiceWorkerId = workerRes.subagentId;
+              executedToolNames.push(tc.name);
+            } else {
+              needsFollowupStep = true;
+            }
+            messages.push({
+              role: 'tool',
+              toolCallId: tc.id,
+              name: tc.name,
+              content: JSON.stringify({
+                ...workerRes,
+                note: ok
+                  ? followUpNote
+                  : 'Task could not start. Briefly explain why to the caller in plain spoken text.',
+              }),
+              ...(ok ? {} : { isError: true }),
+            });
+          } else if (tc.name === 'SteerVoiceTask') {
+            const instruction =
+              (typeof args.instruction === 'string' && args.instruction.trim()) || userText.trim();
+            const runningVoice = this.subagents
+              .listRunningSubagents(agentId)
+              .find((r) => r.origin === 'voice');
+            const sticky = this.lastStickyVoiceWorkerByConv.get(agentId);
+            const targetId =
+              runningVoice?.id ??
+              (sticky && Date.now() - sticky.settledAtMs <= 15 * 60_000 ? sticky.subagentId : undefined);
+            if (!targetId) {
+              needsFollowupStep = true;
+              messages.push({
+                role: 'tool',
+                toolCallId: tc.id,
+                name: tc.name,
+                content: JSON.stringify({
+                  ok: false,
+                  error: 'No active or recent voice task to adjust.',
+                  note: 'Let the caller know naturally that no voice task is currently running.',
+                }),
+                isError: true,
+              });
+            } else {
+              const res = await this.messageSubagent({
+                subagentId: targetId,
+                message: instruction,
+                parentAgentId: agentId,
+                conversationAgentId: agentId,
+                userId,
+                awaitResult: false,
+                origin: 'voice',
+              });
+              const ok = res.ok === true;
+              if (ok) {
+                steeredVoiceTask = true;
+                voiceWorkerId = targetId;
+                executedToolNames.push(tc.name);
+              } else {
+                needsFollowupStep = true;
+              }
+              messages.push({
+                role: 'tool',
+                toolCallId: tc.id,
+                name: tc.name,
+                content: JSON.stringify({ ...res, note: followUpNote }),
+                ...(ok ? {} : { isError: true }),
+              });
+            }
+          } else if (tc.name === 'CheckVoiceTaskStatus' || tc.name === 'CheckMainThreadStatus') {
+            needsFollowupStep = true;
+            const freshVoiceStatus = this.getVoiceWorkerStatus(agentId);
             executedToolNames.push(tc.name);
             messages.push({
               role: 'tool',
               toolCallId: tc.id,
               name: tc.name,
               content: JSON.stringify({
-                ok: true,
-                dispatched: true,
-                attachedScreenFrames: attachmentPaths.length,
-                note: 'Task queued on main thread. Briefly confirm to the caller in plain spoken text.',
+                ...freshVoiceStatus,
+                note: alreadySpoke
+                  ? 'You already spoke before checking. Only report the new status info without repeating yourself.'
+                  : 'Briefly share the status in natural spoken text.',
               }),
             });
-          } else if (tc.name === 'CheckMainThreadStatus') {
-            const freshStatus = this.getMainThreadVoiceStatus(agentId);
-            executedToolNames.push(tc.name);
-            messages.push({
-              role: 'tool',
-              toolCallId: tc.id,
-              name: tc.name,
-              content: JSON.stringify(freshStatus),
-            });
-          } else if (tc.name === 'CancelMainThreadTask') {
-            const wasBusy = this.isAgentBusy(agentId);
-            this.interruptAgentRun(agentId);
-            this.voiceDispatchedAgents.delete(agentId);
-            cancelledMainThread = true;
+          } else if (tc.name === 'CancelVoiceTask') {
+            const reason = typeof args.reason === 'string' && args.reason.trim() ? args.reason.trim() : undefined;
+            const res = this.cancelVoiceTasks(agentId, reason);
+            cancelledVoiceTask = true;
             executedToolNames.push(tc.name);
             messages.push({
               role: 'tool',
@@ -9216,8 +9588,32 @@ export class AgentKernel {
               name: tc.name,
               content: JSON.stringify({
                 ok: true,
-                cancelled: wasBusy,
-                ...(typeof args.reason === 'string' && args.reason.trim() ? { reason: args.reason.trim() } : {}),
+                ...res,
+                ...(reason ? { reason } : {}),
+                note: followUpNote,
+              }),
+            });
+          } else if (tc.name === 'CancelMainThreadTask') {
+            const reason = typeof args.reason === 'string' && args.reason.trim() ? args.reason.trim() : undefined;
+            const voiceRes = this.cancelVoiceTasks(agentId, reason);
+            let mainCancelled = false;
+            if (voiceRes.cancelledWorkers === 0 && this.isAgentBusy(agentId)) {
+              this.interruptAgentRun(agentId);
+              this.voiceDispatchedAgents.delete(agentId);
+              mainCancelled = true;
+            }
+            cancelledVoiceTask = true;
+            executedToolNames.push(tc.name);
+            messages.push({
+              role: 'tool',
+              toolCallId: tc.id,
+              name: tc.name,
+              content: JSON.stringify({
+                ok: true,
+                cancelled: voiceRes.cancelled || mainCancelled,
+                cancelledWorkers: voiceRes.cancelledWorkers,
+                ...(reason ? { reason } : {}),
+                note: followUpNote,
               }),
             });
           } else if (tc.name === 'TransferVoiceCall') {
@@ -9225,6 +9621,7 @@ export class AgentKernel {
               conversationAgentId: agentId,
             });
             if (!res.isError) executedToolNames.push(tc.name);
+            else needsFollowupStep = true;
             messages.push({
               role: 'tool',
               toolCallId: tc.id,
@@ -9233,15 +9630,21 @@ export class AgentKernel {
               isError: res.isError,
             });
           } else {
+            needsFollowupStep = true;
             messages.push({
               role: 'tool',
               toolCallId: tc.id,
               name: tc.name,
               content:
-                'Unsupported tool in voice frontdesk. Use DispatchToMainThread to run full tools on the main thread.',
+                'Unsupported tool in voice mode. Use RunVoiceTask to execute actions in your isolated voice worker.',
               isError: true,
             });
           }
+        }
+
+        // Avoid a redundant step-1 confirmation round-trip (and stuttering TTS) when step 0 already spoke naturally.
+        if (step === 0 && !needsFollowupStep && alreadySpoke) {
+          break;
         }
       }
 
@@ -9250,8 +9653,9 @@ export class AgentKernel {
         const confirmation = buildVoiceToolFallbackConfirmation(
           executedToolNames,
           userText,
-          dispatchedToMainThread,
-          cancelledMainThread,
+          dispatchedVoiceTask,
+          cancelledVoiceTask,
+          steeredVoiceTask,
         );
         try {
           onTextDelta(confirmation);
@@ -9261,7 +9665,7 @@ export class AgentKernel {
         return {
           text: confirmation,
           ok: true,
-          ...(dispatchedToMainThread ? { dispatchedToMainThread, mainThreadPrompt } : {}),
+          ...(dispatchedVoiceTask ? { dispatchedVoiceTask, voiceWorkerId } : {}),
         };
       }
       if (!cleaned) {
@@ -9277,7 +9681,7 @@ export class AgentKernel {
       return {
         text: cleaned,
         ok: true,
-        ...(dispatchedToMainThread ? { dispatchedToMainThread, mainThreadPrompt } : {}),
+        ...(dispatchedVoiceTask ? { dispatchedVoiceTask, voiceWorkerId } : {}),
       };
     } catch (err) {
       if (signal?.aborted) {

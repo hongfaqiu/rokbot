@@ -875,7 +875,12 @@ interface ActiveAgentCall {
   ws: WebSocket;
   voice: NormalizedVoicePreference;
   onTransferred?: (toAgentId: string) => void;
-  onMainThreadNotice?: (notice: { kind: 'approval-needed' | 'task-completed'; summary: string }) => void;
+  onMainThreadNotice?: (notice: {
+    kind: 'approval-needed' | 'task-completed' | 'task-failed';
+    summary: string;
+    subagentId?: string;
+    origin?: 'voice' | 'main';
+  }) => void;
 }
 
 export function normalizeVoicePreference(
@@ -1843,14 +1848,21 @@ export class VoiceGateway {
   notifyMainThreadEvent(notice: {
     agentId: string;
     userId: string;
-    kind: 'approval-needed' | 'task-completed';
+    kind: 'approval-needed' | 'task-completed' | 'task-failed';
     summary: string;
+    subagentId?: string;
+    origin?: 'voice' | 'main';
   }): void {
     const active = this.activeCallsByAgent.get(notice.agentId);
     if (!active || active.userId !== notice.userId || active.ws.readyState !== active.ws.OPEN) {
       return;
     }
-    active.onMainThreadNotice?.({ kind: notice.kind, summary: notice.summary });
+    active.onMainThreadNotice?.({
+      kind: notice.kind,
+      summary: notice.summary,
+      ...(notice.subagentId ? { subagentId: notice.subagentId } : {}),
+      ...(notice.origin ? { origin: notice.origin } : {}),
+    });
   }
 
   private isDemoVoiceMode(agentId: string): boolean {
@@ -2126,22 +2138,32 @@ export class VoiceGateway {
 
     activeCall.onMainThreadNotice = (notice) => {
       const cleanSummary = notice.summary.replace(/\s+/g, ' ').trim().slice(0, 140);
-      sendEvent('voice.main_thread_update', {
+      const eventPayload = {
         agentId: session.agentId,
         callId,
         kind: notice.kind,
         summary: cleanSummary,
+        ...(notice.subagentId ? { subagentId: notice.subagentId } : {}),
+        ...(notice.origin ? { origin: notice.origin } : {}),
         atMs: Date.now(),
-      });
+      };
+      if (notice.origin === 'voice') {
+        sendEvent('voice.worker_update', eventPayload);
+      }
+      sendEvent('voice.main_thread_update', eventPayload);
       const isZh = (activeCall.voice.language ?? '').toLowerCase().startsWith('zh') || /[\u4e00-\u9fff]/.test(cleanSummary);
       const spoken =
         notice.kind === 'approval-needed'
           ? isZh
-            ? `后台任务需要你确认审批：${cleanSummary || '请查看聊天窗口中的审批卡片。'}`
-            : `The background task needs your approval: ${cleanSummary || 'please check the approval card in chat.'}`
-          : isZh
-            ? `后台任务已经完成了：${cleanSummary}`
-            : `The background task is done: ${cleanSummary}`;
+            ? `需要你点一下确认：${cleanSummary || '看一下屏幕上的确认弹窗。'}`
+            : `Quick confirmation needed: ${cleanSummary || 'please check the confirmation prompt.'}`
+          : notice.kind === 'task-failed'
+            ? isZh
+              ? `刚那个没弄成，${cleanSummary || '出了点问题。'}`
+              : `That didn't go through — ${cleanSummary || 'something went wrong.'}`
+            : isZh
+              ? (cleanSummary || '已经弄好了。')
+              : (cleanSummary || 'All set.');
 
       if (inSpeech || (activeResponse && !activeResponse.completed && !activeResponse.cancelled)) {
         callTurns.push({ speaker: 'assistant', text: spoken, timestampMs: Date.now(), hasCachedAudio: false });
@@ -2437,9 +2459,22 @@ export class VoiceGateway {
           return;
         }
         let cancelled = false;
+        const cancelReason = typeof msg.reason === 'string' && msg.reason.trim() ? msg.reason.trim() : undefined;
         if (this.kernel) {
-          const res = this.kernel.interruptAgentRun(session.agentId);
-          cancelled = Boolean(res?.accepted);
+          const maybeVoiceCancel = this.kernel as {
+            cancelVoiceTasks?: (id: string, reason?: string) => { cancelled: boolean; cancelledWorkers: number };
+          };
+          if (typeof maybeVoiceCancel.cancelVoiceTasks === 'function') {
+            const voiceRes = maybeVoiceCancel.cancelVoiceTasks(session.agentId, cancelReason);
+            cancelled = Boolean(voiceRes?.cancelled);
+            if (msg.includeMainThread === true) {
+              const mainRes = this.kernel.interruptAgentRun(session.agentId);
+              cancelled = cancelled || Boolean(mainRes?.accepted);
+            }
+          } else {
+            const res = this.kernel.interruptAgentRun(session.agentId);
+            cancelled = Boolean(res?.accepted);
+          }
         }
         if (msg.cancelVoiceResponse === true) {
           cancelActiveResponse();
@@ -2447,7 +2482,7 @@ export class VoiceGateway {
         sendEvent('voice.task_cancelled', {
           agentId: session.agentId,
           cancelled,
-          ...(typeof msg.reason === 'string' && msg.reason.trim() ? { reason: msg.reason.trim() } : {}),
+          ...(cancelReason ? { reason: cancelReason } : {}),
           atMs: Date.now(),
         });
       } else if (type === 'voice.transfer' || type === 'transfer_the_call') {
