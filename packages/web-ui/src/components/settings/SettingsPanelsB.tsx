@@ -1805,7 +1805,7 @@ export const ComputersSettingsPanel: React.FC = () => {
       hubOnline: boolean;
       runningCount?: number;
       waitingCount?: number;
-      engines?: { codex?: boolean; claude?: boolean };
+      engines?: { codex?: boolean; claude?: boolean; agy?: boolean; acp?: boolean };
       transport?: string;
     }>
   >([]);
@@ -2361,6 +2361,16 @@ export const ComputersSettingsPanel: React.FC = () => {
                     {m.engines?.claude && (
                       <span className="text-[10.5px] px-1.5 py-0.5 rounded-full bg-[var(--rok-success)]/12 text-[var(--rok-success)] font-semibold">
                         Claude
+                      </span>
+                    )}
+                    {m.engines?.agy && (
+                      <span className="text-[10.5px] px-1.5 py-0.5 rounded-full bg-[var(--rok-success)]/12 text-[var(--rok-success)] font-semibold">
+                        AGY ACP
+                      </span>
+                    )}
+                    {m.engines?.acp && (
+                      <span className="text-[10.5px] px-1.5 py-0.5 rounded-full bg-[var(--rok-success)]/12 text-[var(--rok-success)] font-semibold">
+                        ACP
                       </span>
                     )}
                   </div>

@@ -931,6 +931,17 @@ export interface RokBotDesktopBridge {
     setEnabled(enabled: boolean): Promise<DesktopTailcatStatus>;
   };
 
+  mcpBridge?: {
+    detectClients(): Promise<DesktopMcpClientInfo[]>;
+    installClient(opts: {
+      toolId: string;
+      mcpUrl: string;
+      token: string;
+      mode?: 'http' | 'stdio';
+    }): Promise<{ ok: true; toolId: string; configPath: string; mode: 'http' | 'stdio'; clients: DesktopMcpClientInfo[] }>;
+    uninstallClient(toolId: string): Promise<{ ok: true; toolId: string; removed: boolean; configPath: string; clients: DesktopMcpClientInfo[] }>;
+  };
+
   canvas: {
     /** e.g. `rokbot-canvas://<agentId>/<canvasId>` */
     urlFor(agentId: string, canvasId: string): string;
@@ -944,7 +955,19 @@ declare global {
   }
 }
 
-export type WorkbenchEngineId = 'codex' | 'claude';
+export interface DesktopMcpClientInfo {
+  id: string;
+  name: string;
+  description: { zh: string; en: string };
+  detected: boolean;
+  installed: boolean;
+  configPath: string;
+  mode: 'http' | 'stdio' | null;
+  endpointUrl: string | null;
+  cliCommand?: string;
+}
+
+export type WorkbenchEngineId = 'codex' | 'claude' | 'agy' | 'acp';
 export type WorkbenchPermissionMode = 'default' | 'acceptEdits' | 'plan' | 'fullAccess';
 export type WorkbenchApprovalDecision = 'accept' | 'acceptForSession' | 'decline';
 

@@ -548,6 +548,7 @@ export interface PluginActionResult {
     machineId?: string;
     conversationId?: string;
     prompt?: string;
+    handoffId?: string;
   };
   widget?: PluginWidgetPayload;
   data?: unknown;
@@ -2961,7 +2962,7 @@ export class RokBotApi {
       hubOnline: boolean;
       runningCount: number;
       waitingCount: number;
-      engines?: { codex?: boolean; claude?: boolean };
+      engines?: { codex?: boolean; claude?: boolean; agy?: boolean; acp?: boolean };
       transport: 'tunnel' | 'direct' | 'local-hub';
       isHostLocal?: boolean;
     }>
@@ -2976,7 +2977,7 @@ export class RokBotApi {
           hubOnline: boolean;
           runningCount: number;
           waitingCount: number;
-          engines?: { codex?: boolean; claude?: boolean };
+          engines?: { codex?: boolean; claude?: boolean; agy?: boolean; acp?: boolean };
           transport: 'tunnel' | 'direct' | 'local-hub';
           isHostLocal?: boolean;
         }>;
@@ -2988,6 +2989,244 @@ export class RokBotApi {
     } catch {
       return [];
     }
+  }
+
+  /* ---------------- Unified RokBot MCP Bridge ---------------- */
+
+  async getMcpStatus(): Promise<{
+    ok: boolean;
+    endpointUrl: string;
+    capabilities: {
+      protocolVersions: string[];
+      modules: Array<{ id: string; version: string; toolCount: number }>;
+      toolCount: number;
+      resourceCount: number;
+      resourceTemplateCount: number;
+      promptCount: number;
+      availableScopes: string[];
+      defaultScopes: string[];
+    };
+    activeTokenCount: number;
+    recentHandoffCount: number;
+    tools: Array<{ name: string; title?: string; description: string; requiredScope: string }>;
+    toolDefinitions: Array<{
+      id: string;
+      name: string;
+      description: { zh: string; en: string };
+      format: 'antigravity-plugin' | 'json' | 'toml';
+      configRelative: string;
+    }>;
+    snippets: Record<string, { config: string; cliCommand?: string; format: 'json' | 'toml' }>;
+  }> {
+    const r = await this.transport.request({
+      method: 'GET',
+      path: '/local/mcp/status',
+    });
+    return r.data as ReturnType<RokBotApi['getMcpStatus']> extends Promise<infer T> ? T : never;
+  }
+
+  async listMcpTokens(): Promise<Array<{
+    id: string;
+    userId: string;
+    name: string;
+    clientKind: string;
+    tokenPrefix: string;
+    scopes: string[];
+    allowedAgentIds: string[] | null;
+    lastUsedAtMs: number | null;
+    expiresAtMs: number | null;
+    revokedAtMs: number | null;
+    createdAtMs: number;
+  }>> {
+    const r = await this.transport.request<{ ok: boolean; tokens?: Array<Record<string, unknown>> }>({
+      method: 'GET',
+      path: '/local/mcp/tokens',
+    });
+    return (Array.isArray(r.data?.tokens) ? r.data.tokens : []) as ReturnType<RokBotApi['listMcpTokens']> extends Promise<infer T> ? T : never;
+  }
+
+  async createMcpToken(input: {
+    name?: string;
+    clientKind?: string;
+    scopes?: string[];
+    allowedAgentIds?: string[] | null;
+    expiresInDays?: number | null;
+  }): Promise<{
+    ok: boolean;
+    token: string;
+    endpointUrl: string;
+    record: {
+      id: string;
+      name: string;
+      clientKind: string;
+      tokenPrefix: string;
+      scopes: string[];
+      createdAtMs: number;
+    };
+  }> {
+    const r = await this.transport.request({
+      method: 'POST',
+      path: '/local/mcp/tokens',
+      body: input,
+    });
+    return r.data as ReturnType<RokBotApi['createMcpToken']> extends Promise<infer T> ? T : never;
+  }
+
+  async revokeMcpToken(id: string): Promise<{ ok: boolean; id: string }> {
+    const r = await this.transport.request<{ ok: boolean; id: string }>({
+      method: 'DELETE',
+      path: `/local/mcp/tokens/${encodeURIComponent(id)}`,
+    });
+    return r.data;
+  }
+
+  async listMcpHandoffs(params?: {
+    status?: string;
+    agentId?: string;
+    targetTool?: string;
+    limit?: number;
+  }): Promise<Array<{
+    id: string;
+    agentId: string;
+    agentName: string;
+    targetTool: string;
+    title: string;
+    summary: string;
+    prompt: string;
+    status: 'pending' | 'claimed' | 'completed' | 'cancelled';
+    claimedBy: string | null;
+    resultSummary: string | null;
+    createdAtMs: number;
+    updatedAtMs: number;
+  }>> {
+    const qs = new URLSearchParams();
+    if (params?.status) qs.set('status', params.status);
+    if (params?.agentId) qs.set('agentId', params.agentId);
+    if (params?.targetTool) qs.set('targetTool', params.targetTool);
+    if (params?.limit) qs.set('limit', String(params.limit));
+    const suffix = qs.toString() ? `?${qs.toString()}` : '';
+    const r = await this.transport.request<{ ok: boolean; handoffs?: Array<Record<string, unknown>> }>({
+      method: 'GET',
+      path: `/local/mcp/handoffs${suffix}`,
+    });
+    return (Array.isArray(r.data?.handoffs) ? r.data.handoffs : []) as ReturnType<RokBotApi['listMcpHandoffs']> extends Promise<infer T> ? T : never;
+  }
+
+  async createMcpHandoff(input: {
+    agentId: string;
+    entryId?: string;
+    text?: string;
+    targetTool?: string;
+    title?: string;
+    recentLimit?: number;
+  }): Promise<{
+    ok: boolean;
+    handoff: {
+      id: string;
+      agentId: string;
+      agentName: string;
+      title: string;
+      summary: string;
+      prompt: string;
+      mcpPrompt: string;
+      plainPrompt: string;
+      status: string;
+      createdAtMs: number;
+    };
+  }> {
+    const r = await this.transport.request({
+      method: 'POST',
+      path: '/local/mcp/handoffs',
+      body: input,
+    });
+    return r.data as ReturnType<RokBotApi['createMcpHandoff']> extends Promise<infer T> ? T : never;
+  }
+
+  async deleteMcpHandoff(id: string): Promise<{ ok: boolean; id: string }> {
+    const r = await this.transport.request<{ ok: boolean; id: string }>({
+      method: 'DELETE',
+      path: `/local/mcp/handoffs/${encodeURIComponent(id)}`,
+    });
+    return r.data;
+  }
+
+  async detectHostMcpClients(): Promise<{
+    ok: boolean;
+    endpointUrl: string;
+    clients: Array<{
+      id: string;
+      name: string;
+      description: { zh: string; en: string };
+      detected: boolean;
+      installed: boolean;
+      configPath: string;
+      mode: 'http' | 'stdio' | null;
+      endpointUrl: string | null;
+      cliCommand?: string;
+    }>;
+  }> {
+    const r = await this.transport.request({
+      method: 'GET',
+      path: '/local/mcp/clients',
+    });
+    return r.data as ReturnType<RokBotApi['detectHostMcpClients']> extends Promise<infer T> ? T : never;
+  }
+
+  async installHostMcpClient(input: {
+    toolId: string;
+    mcpUrl?: string;
+    token?: string;
+    mode?: 'http' | 'stdio';
+  }): Promise<{
+    ok: boolean;
+    toolId: string;
+    configPath: string;
+    mode: 'http' | 'stdio';
+    endpointUrl: string;
+    tokenId?: string;
+    clients: Array<{
+      id: string;
+      name: string;
+      description: { zh: string; en: string };
+      detected: boolean;
+      installed: boolean;
+      configPath: string;
+      mode: 'http' | 'stdio' | null;
+      endpointUrl: string | null;
+      cliCommand?: string;
+    }>;
+  }> {
+    const r = await this.transport.request({
+      method: 'POST',
+      path: '/local/mcp/clients/install',
+      body: input,
+    });
+    return r.data as ReturnType<RokBotApi['installHostMcpClient']> extends Promise<infer T> ? T : never;
+  }
+
+  async uninstallHostMcpClient(toolId: string): Promise<{
+    ok: boolean;
+    toolId: string;
+    removed: boolean;
+    configPath: string;
+    clients: Array<{
+      id: string;
+      name: string;
+      description: { zh: string; en: string };
+      detected: boolean;
+      installed: boolean;
+      configPath: string;
+      mode: 'http' | 'stdio' | null;
+      endpointUrl: string | null;
+      cliCommand?: string;
+    }>;
+  }> {
+    const r = await this.transport.request({
+      method: 'POST',
+      path: '/local/mcp/clients/uninstall',
+      body: { toolId },
+    });
+    return r.data as ReturnType<RokBotApi['uninstallHostMcpClient']> extends Promise<infer T> ? T : never;
   }
 
   async issuePluginUiTicket(

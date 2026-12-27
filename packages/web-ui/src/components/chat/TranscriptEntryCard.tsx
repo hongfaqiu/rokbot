@@ -24,6 +24,7 @@ import {
   RefreshCw,
   Reply,
   RotateCcw,
+  Share2,
   Smile,
   Sparkles,
   SquareCheck,
@@ -2807,40 +2808,79 @@ const TranscriptEntryCardInner: React.FC<EntryCardProps> = ({
         : []),
     ];
     const pluginMessageActions: MessagePopoverAction[] = textContent.trim()
-      ? (pluginRuntime?.slots?.['chat.message.actions'] ?? [])
-          .filter((item) => Boolean(item.actionId))
-          .map((item, idx) => ({
-            id: `plugin-msg-${item.pluginId}-${item.slotDefId}`,
-            label: bi(item.title?.zh || item.title?.en || item.pluginId, item.title?.en || item.title?.zh || item.pluginId, lang),
-            icon: <Monitor className="w-4 h-4" />,
-            dividerBefore: idx === 0 && group1.length + group2.length > 0,
+      ? [
+          ...(pluginRuntime?.slots?.['chat.message.actions'] ?? [])
+            .filter((item) => Boolean(item.actionId))
+            .map((item, idx) => ({
+              id: `plugin-msg-${item.pluginId}-${item.slotDefId}`,
+              label: bi(item.title?.zh || item.title?.en || item.pluginId, item.title?.en || item.title?.zh || item.pluginId, lang),
+              icon: <Monitor className="w-4 h-4" />,
+              dividerBefore: idx === 0 && group1.length + group2.length > 0,
+              onSelect: () => {
+                void api
+                  .executePluginAction(item.pluginId, {
+                    actionId: item.actionId,
+                    slotId: item.slotDefId,
+                    agentId,
+                    payload: { text: textContent, ...(entry.id ? { entryId: entry.id } : {}) },
+                  })
+                  .then((res) => {
+                    if (res.openWorkbenchTab) {
+                      useUiStore.getState().openWorkbenchTab(res.openWorkbenchTab.tabId, {
+                        ...(res.openWorkbenchTab.machineId ? { machineId: res.openWorkbenchTab.machineId } : {}),
+                        ...(res.openWorkbenchTab.conversationId
+                          ? { conversationId: res.openWorkbenchTab.conversationId }
+                          : {}),
+                        ...(res.openWorkbenchTab.prompt ? { prompt: res.openWorkbenchTab.prompt } : {}),
+                        ...(res.openWorkbenchTab.handoffId ? { handoffId: res.openWorkbenchTab.handoffId } : {}),
+                      });
+                    }
+                    if (res.toast) {
+                      pushToast(bi(res.toast.zh || res.toast.en, res.toast.en || res.toast.zh, lang), 'success');
+                    }
+                  })
+                  .catch((err) => {
+                    pushToast(err instanceof Error ? err.message : bi('插件操作失败', 'Plugin action failed', lang), 'danger');
+                  });
+              },
+            })),
+          {
+            id: 'mcp-copy-handoff',
+            label: bi('复制跨工具交接 (MCP)', 'Copy MCP Handoff', lang),
+            icon: <Share2 className="w-4 h-4" />,
+            dividerBefore:
+              (pluginRuntime?.slots?.['chat.message.actions'] ?? []).filter((item) => Boolean(item.actionId)).length === 0 &&
+              group1.length + group2.length > 0,
             onSelect: () => {
               void api
-                .executePluginAction(item.pluginId, {
-                  actionId: item.actionId,
-                  slotId: item.slotDefId,
+                .createMcpHandoff({
                   agentId,
-                  payload: { text: textContent },
+                  entryId: entry.id || undefined,
+                  text: textContent,
+                  targetTool: 'external',
                 })
-                .then((res) => {
-                  if (res.openWorkbenchTab) {
-                    useUiStore.getState().openWorkbenchTab(res.openWorkbenchTab.tabId, {
-                      ...(res.openWorkbenchTab.machineId ? { machineId: res.openWorkbenchTab.machineId } : {}),
-                      ...(res.openWorkbenchTab.conversationId
-                        ? { conversationId: res.openWorkbenchTab.conversationId }
-                        : {}),
-                      ...(res.openWorkbenchTab.prompt ? { prompt: res.openWorkbenchTab.prompt } : {}),
-                    });
+                .then(async (res) => {
+                  const textToCopy = res.handoff.mcpPrompt || res.handoff.prompt;
+                  try {
+                    await navigator.clipboard.writeText(textToCopy);
+                  } catch {
+                    // ignore clipboard fallback
                   }
-                  if (res.toast) {
-                    pushToast(bi(res.toast.zh || res.toast.en, res.toast.en || res.toast.zh, lang), 'success');
-                  }
+                  pushToast(
+                    bi(
+                      `已复制交接指令 (${res.handoff.id})，可粘贴到 Antigravity / Cursor / Claude Code / Codex`,
+                      `Copied MCP handoff (${res.handoff.id}) for Antigravity / Cursor / Claude Code / Codex`,
+                      lang,
+                    ),
+                    'success',
+                  );
                 })
                 .catch((err) => {
-                  pushToast(err instanceof Error ? err.message : bi('插件操作失败', 'Plugin action failed', lang), 'danger');
+                  pushToast(err instanceof Error ? err.message : bi('生成交接单失败', 'Failed to create handoff', lang), 'danger');
                 });
             },
-          }))
+          },
+        ]
       : [];
 
     const group3 = group3Raw.map((a, idx) =>

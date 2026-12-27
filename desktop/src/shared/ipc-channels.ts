@@ -216,4 +216,8 @@ export const IPC = {
   WORKBENCH_EVENT: 'rokbot:workbench:event',
   TAILCAT_STATUS: 'rokbot:tailcat:status',
   TAILCAT_SET_ENABLED: 'rokbot:tailcat:set-enabled',
+
+  MCP_BRIDGE_DETECT: 'rokbot:mcp-bridge:detect',
+  MCP_BRIDGE_INSTALL: 'rokbot:mcp-bridge:install',
+  MCP_BRIDGE_UNINSTALL: 'rokbot:mcp-bridge:uninstall',
 } as const;

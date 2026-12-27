@@ -1000,6 +1000,61 @@ export function openSqlite(dbPath: string): Database.Database {
       created_at_ms INTEGER NOT NULL
     );
     CREATE INDEX IF NOT EXISTS idx_turn_file_snapshots_agent_req ON turn_file_snapshots(agent_id, request_id, created_at_ms);
+
+    CREATE TABLE IF NOT EXISTS mcp_tokens (
+      id TEXT PRIMARY KEY,
+      user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      name TEXT NOT NULL,
+      client_kind TEXT NOT NULL DEFAULT 'generic',
+      token_prefix TEXT NOT NULL,
+      token_hash TEXT NOT NULL UNIQUE,
+      scopes_json TEXT NOT NULL DEFAULT '["read","handoff","memory","library","notify","write","tasks"]',
+      allowed_agent_ids_json TEXT,
+      last_used_at_ms INTEGER,
+      expires_at_ms INTEGER,
+      revoked_at_ms INTEGER,
+      created_at_ms INTEGER NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS idx_mcp_tokens_user ON mcp_tokens(user_id, created_at_ms DESC);
+
+    CREATE TABLE IF NOT EXISTS mcp_handoffs (
+      id TEXT PRIMARY KEY,
+      user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      agent_id TEXT NOT NULL,
+      agent_name TEXT NOT NULL DEFAULT '',
+      entry_id TEXT,
+      target_tool TEXT NOT NULL DEFAULT 'any',
+      title TEXT NOT NULL DEFAULT '',
+      summary TEXT NOT NULL DEFAULT '',
+      prompt TEXT NOT NULL,
+      context_json TEXT NOT NULL DEFAULT '{}',
+      status TEXT NOT NULL DEFAULT 'pending' CHECK (status IN ('pending','claimed','completed','cancelled')),
+      claimed_by TEXT,
+      external_session_id TEXT,
+      result_summary TEXT,
+      result_json TEXT,
+      created_at_ms INTEGER NOT NULL,
+      updated_at_ms INTEGER NOT NULL,
+      expires_at_ms INTEGER
+    );
+    CREATE INDEX IF NOT EXISTS idx_mcp_handoffs_user ON mcp_handoffs(user_id, created_at_ms DESC);
+
+    CREATE TABLE IF NOT EXISTS mcp_user_questions (
+      id TEXT PRIMARY KEY,
+      user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      agent_id TEXT NOT NULL,
+      entry_id TEXT NOT NULL,
+      handoff_id TEXT,
+      client_name TEXT NOT NULL DEFAULT '',
+      question TEXT NOT NULL,
+      options_json TEXT NOT NULL DEFAULT '[]',
+      status TEXT NOT NULL DEFAULT 'pending' CHECK (status IN ('pending','answered','dismissed','expired')),
+      answer_json TEXT,
+      created_at_ms INTEGER NOT NULL,
+      answered_at_ms INTEGER
+    );
+    CREATE INDEX IF NOT EXISTS idx_mcp_user_questions_entry ON mcp_user_questions(entry_id);
+    CREATE INDEX IF NOT EXISTS idx_mcp_user_questions_user ON mcp_user_questions(user_id, created_at_ms DESC);
   `);
   try {
     db.exec(`

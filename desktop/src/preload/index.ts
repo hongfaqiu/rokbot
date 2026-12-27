@@ -734,6 +734,12 @@ const bridge: RokBotDesktopBridge = {
     setEnabled: (enabled) => ipcRenderer.invoke(IPC.TAILCAT_SET_ENABLED, enabled),
   },
 
+  mcpBridge: {
+    detectClients: () => ipcRenderer.invoke(IPC.MCP_BRIDGE_DETECT),
+    installClient: (opts) => ipcRenderer.invoke(IPC.MCP_BRIDGE_INSTALL, opts),
+    uninstallClient: (toolId) => ipcRenderer.invoke(IPC.MCP_BRIDGE_UNINSTALL, { toolId }),
+  },
+
   canvas: {
     urlFor: (agentId, canvasId) => `rokbot-canvas://${encodeURIComponent(agentId)}/${encodeURIComponent(canvasId)}/index.html`,
   },

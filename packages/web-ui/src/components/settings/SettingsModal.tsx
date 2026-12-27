@@ -46,6 +46,7 @@ import {
   UpdatesAboutSettingsPanel,
 } from './SettingsPanelsB';
 import { VaultSecretsPanel } from './VaultSecretsPanel';
+import { McpBridgeSettingsPanel } from './McpBridgeSettingsPanel';
 
 interface NavGroupItem {
   id: SettingsAnchor;
@@ -178,6 +179,14 @@ const NAV_GROUPS: NavGroup[] = [
         subZh: '管理外部 MCP 服务、OAuth 应用授权、Bot 工具权限与网关',
         subEn: 'Manage external MCP servers, OAuth apps, Bot tool permissions & gateways',
         icon: Plug,
+      },
+      {
+        id: 'mcp-bridge',
+        zh: 'MCP 与编程工具',
+        en: 'MCP & Coding Bridge',
+        subZh: '一键联结 Antigravity、Claude Code、Codex、Cursor 等编程工具与上下文交接',
+        subEn: 'Connect Antigravity, Claude Code, Codex, Cursor & more via unified MCP + ACP bridge',
+        icon: Terminal,
       },
       {
         id: 'computer-control',
@@ -489,6 +498,7 @@ export const SettingsModal: React.FC = () => {
               )}
               {effectiveActive === 'plugins' && <PluginsSettingsPanel />}
               {effectiveActive === 'connectors' && <ConnectorsSettingsPanel />}
+              {effectiveActive === 'mcp-bridge' && <McpBridgeSettingsPanel />}
               {effectiveActive === 'computer-control' && <NativeComputerControlSettingsPanel />}
               {effectiveActive === 'suggestions' && <SuggestionsSettingsPanel />}
               {effectiveActive === 'proactive' && <ProactiveSettingsPanel />}

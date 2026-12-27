@@ -65,6 +65,7 @@ export type SettingsAnchor =
   | 'vault'
   | 'plugins'
   | 'connectors'
+  | 'mcp-bridge'
   | 'computer-control'
   | 'coding-workbench'
   | 'suggestions'
@@ -143,6 +144,7 @@ export interface WorkbenchTabParams {
   query?: Record<string, string>;
   navNonce?: number;
   prompt?: string;
+  handoffId?: string;
   promptNonce?: number;
 }
 
@@ -459,8 +461,9 @@ export const useUiStore = create<UiState>((set, get) => ({
         ...(params?.subPath !== undefined ? { subPath: params.subPath || undefined } : {}),
         ...(params?.query !== undefined ? { query: params.query } : {}),
         ...(hasNavUpdate ? { navNonce: Date.now() } : {}),
-        ...(params?.prompt !== undefined
-          ? { prompt: params.prompt, promptNonce: Date.now() }
+        ...(params?.handoffId !== undefined ? { handoffId: params.handoffId || undefined } : {}),
+        ...(params?.prompt !== undefined || params?.handoffId !== undefined
+          ? { ...(params?.prompt !== undefined ? { prompt: params.prompt } : {}), promptNonce: Date.now() }
           : {}),
       };
       return {

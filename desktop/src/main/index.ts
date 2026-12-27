@@ -85,6 +85,11 @@ import {
   type SpotlightOpenTrigger,
 } from './desktop-settings.js';
 import { DesktopAgyRemoteService } from './agy-remote.js';
+import {
+  detectLocalMcpClients,
+  installLocalMcpClient,
+  uninstallLocalMcpClient,
+} from './mcp-installer.js';
 import { createClientDeviceId, HostBridge } from './host-bridge.js';
 import { serveAttachmentViaRpcChunks } from './legacy-media-stream.js';
 import { fetchDesktopLinkPreview } from './link-preview.js';
@@ -4465,6 +4470,15 @@ async function main(): Promise<void> {
       broadcastToAllRenderers(IPC.WORKBENCH_EVENT, event);
     },
     {
+      getMcpInjectionConfig: async () => {
+        const creds = await credentialStore.getCredentials();
+        if (!creds?.account?.gatewayUrl || !creds.token) return null;
+        return {
+          url: `${creds.account.gatewayUrl.replace(/\/+$/, '')}/mcp`,
+          token: creds.token,
+          name: 'rokbot',
+        };
+      },
       onLifecycleEvent: (ev) => {
         workbenchRemoteServiceRef?.notifyLifecycleEvent(ev);
       },
@@ -4560,6 +4574,21 @@ async function main(): Promise<void> {
       return tailcat.getStatus() ?? next;
     },
   );
+
+  secureIpc.handle(IPC.MCP_BRIDGE_DETECT, () => detectLocalMcpClients());
+  secureIpc.handleValidated(IPC.MCP_BRIDGE_INSTALL, IPC_ARG_SCHEMAS[IPC.MCP_BRIDGE_INSTALL], (_e, payload) => {
+    const res = installLocalMcpClient({
+      toolId: payload.toolId,
+      mcpUrl: payload.mcpUrl,
+      token: payload.token,
+      mode: payload.mode,
+    });
+    return { ...res, clients: detectLocalMcpClients() };
+  });
+  secureIpc.handleValidated(IPC.MCP_BRIDGE_UNINSTALL, IPC_ARG_SCHEMAS[IPC.MCP_BRIDGE_UNINSTALL], (_e, payload) => {
+    const res = uninstallLocalMcpClient(payload.toolId);
+    return { ...res, clients: detectLocalMcpClients() };
+  });
 
   tailcat.setOnReady(() => {
     hostBridge.restartStreams();

@@ -312,6 +312,7 @@ export interface PluginActionResult {
     machineId?: string;
     conversationId?: string;
     prompt?: string;
+    handoffId?: string;
   };
   widget?: PluginWidgetPayload;
   data?: unknown;

@@ -701,6 +701,9 @@ export class AgentKernel {
   >();
   private readonly pendingSidecars = new Set<Promise<void>>();
   private static readonly STICKY_WORKER_TTL_MS = 15 * 60 * 1000;
+  private onMcpQuestionResolution:
+    | ((askId: string, resolution: { status: 'answered' | 'dismissed'; values?: Record<string, unknown> }) => void)
+    | null = null;
 
   constructor(
     private readonly db: HostDatabase,
@@ -1323,6 +1326,14 @@ export class AgentKernel {
     }) => void,
   ): void {
     this.onVoiceMainThreadNotice = handler;
+  }
+
+  setMcpQuestionResolutionHook(
+    handler:
+      | ((askId: string, resolution: { status: 'answered' | 'dismissed'; values?: Record<string, unknown> }) => void)
+      | null,
+  ): void {
+    this.onMcpQuestionResolution = handler;
   }
 
   isDemoLlmMode(): boolean {
@@ -7162,6 +7173,13 @@ export class AgentKernel {
     this.bus.publish('transcript', { type: 'updated', agentId, entry: updated }, { ownerUserId: agent?.ownerUserId, agentId });
     if (agent) {
       this.bus.publish('agent-upserted', { activeAgentId: agentId, agent: this.db.toAgentSummary(agent, false) }, { ownerUserId: agent.ownerUserId, agentId });
+      const mcpAskId = (entry as { message?: { mcpAskId?: unknown } }).message?.mcpAskId;
+      if (typeof mcpAskId === 'string' && mcpAskId.trim()) {
+        if (!wasDismissed && !wasResponded) {
+          this.onMcpQuestionResolution?.(mcpAskId.trim(), { status: 'answered', values });
+        }
+        return;
+      }
       if (!wasDismissed && !wasResponded) {
         const sm = entry as { message?: { form?: Record<string, unknown>; widget?: Record<string, unknown> } };
         const card = sm.message?.form ?? sm.message?.widget ?? (sm.message as Record<string, unknown> | undefined);
@@ -7190,6 +7208,13 @@ export class AgentKernel {
     this.bus.publish('transcript', { type: 'updated', agentId, entry: updated }, { ownerUserId: agent?.ownerUserId, agentId });
     if (agent) {
       this.bus.publish('agent-upserted', { activeAgentId: agentId, agent: this.db.toAgentSummary(agent, false) }, { ownerUserId: agent.ownerUserId, agentId });
+      const mcpAskId = (entry as { message?: { mcpAskId?: unknown } }).message?.mcpAskId;
+      if (typeof mcpAskId === 'string' && mcpAskId.trim()) {
+        if (!wasDismissed && !wasResponded) {
+          this.onMcpQuestionResolution?.(mcpAskId.trim(), { status: 'dismissed' });
+        }
+        return;
+      }
       if (!wasDismissed && !wasResponded && awaitingEntryId === entryId) {
         this.resumeAfterCard(agent, entry, '[User dismissed selection card]');
       }
@@ -7242,6 +7267,13 @@ export class AgentKernel {
     this.bus.publish('transcript', { type: 'updated', agentId, entry: updated }, { ownerUserId: agent?.ownerUserId, agentId });
     if (agent) {
       this.bus.publish('agent-upserted', { activeAgentId: agentId, agent: this.db.toAgentSummary(agent, false) }, { ownerUserId: agent.ownerUserId, agentId });
+      const mcpAskId = (entry as { message?: { mcpAskId?: unknown } }).message?.mcpAskId;
+      if (typeof mcpAskId === 'string' && mcpAskId.trim()) {
+        if (!wasDismissed && !wasResponded) {
+          this.onMcpQuestionResolution?.(mcpAskId.trim(), { status: 'dismissed' });
+        }
+        return;
+      }
       if (!wasDismissed && !wasResponded && awaitingEntryId === entryId) {
         this.resumeAfterCard(agent, entry, '[User dismissed selection card]');
       }
