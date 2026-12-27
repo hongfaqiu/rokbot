@@ -86,7 +86,6 @@ export const TaskCapsule: React.FC<TaskCapsuleProps> = ({
     : null) as TaskCapsuleProgress | null;
 
   const [projection, setProjection] = useState<ProjectionPayload | null>(null);
-  const [projLoading, setProjLoading] = useState(false);
   const [actionBusy, setActionBusy] = useState<string | null>(null);
   const [nowMs, setNowMs] = useState(() => Date.now());
 
@@ -99,7 +98,6 @@ export const TaskCapsule: React.FC<TaskCapsuleProps> = ({
 
   const loadProjection = useCallback(async () => {
     if (typeof api.getSessionProjection !== 'function') return;
-    setProjLoading(true);
     try {
       const res = await api.getSessionProjection(agent.id);
       if (res?.ok && res.projection) {
@@ -107,8 +105,6 @@ export const TaskCapsule: React.FC<TaskCapsuleProps> = ({
       }
     } catch {
       // Graceful fallback to summary progress fields from agent.activeProgress
-    } finally {
-      setProjLoading(false);
     }
   }, [agent.id]);
 
@@ -522,35 +518,32 @@ export const TaskCapsule: React.FC<TaskCapsuleProps> = ({
             )}
 
           {/* Footer metadata: touched files & verification badge */}
-          {(touchedFilesCount > 0 || lastVerificationPassed !== null || projLoading) && (
-            <div className="pt-1 border-t border-[var(--rok-border-subtle)] flex items-center justify-between gap-2 text-[10.5px] text-[var(--rok-text-muted)]">
-              <div className="flex items-center gap-2">
-                {touchedFilesCount > 0 && (
-                  <span className="flex items-center gap-1">
-                    <FileCode2 className="w-3 h-3" />
-                    <span>{bi(`${touchedFilesCount} 个改动文件`, `${touchedFilesCount} file(s)`, lang)}</span>
+          {(touchedFilesCount > 0 || lastVerificationPassed !== null) && (
+            <div className="pt-1 border-t border-[var(--rok-border-subtle)] flex items-center gap-2 text-[10.5px] text-[var(--rok-text-muted)]">
+              {touchedFilesCount > 0 && (
+                <span className="flex items-center gap-1">
+                  <FileCode2 className="w-3 h-3" />
+                  <span>{bi(`${touchedFilesCount} 个改动文件`, `${touchedFilesCount} file(s)`, lang)}</span>
+                </span>
+              )}
+              {lastVerificationPassed !== null && (
+                <span
+                  className={`flex items-center gap-0.5 font-medium ${
+                    lastVerificationPassed ? 'text-[var(--rok-success)]' : 'text-[var(--rok-danger)]'
+                  }`}
+                >
+                  {lastVerificationPassed ? (
+                    <CheckCircle2 className="w-3 h-3" />
+                  ) : (
+                    <XCircle className="w-3 h-3" />
+                  )}
+                  <span>
+                    {lastVerificationPassed
+                      ? bi('验证通过', 'Verified', lang)
+                      : bi('验证失败', 'Check failed', lang)}
                   </span>
-                )}
-                {lastVerificationPassed !== null && (
-                  <span
-                    className={`flex items-center gap-0.5 font-medium ${
-                      lastVerificationPassed ? 'text-[var(--rok-success)]' : 'text-[var(--rok-danger)]'
-                    }`}
-                  >
-                    {lastVerificationPassed ? (
-                      <CheckCircle2 className="w-3 h-3" />
-                    ) : (
-                      <XCircle className="w-3 h-3" />
-                    )}
-                    <span>
-                      {lastVerificationPassed
-                        ? bi('验证通过', 'Verified', lang)
-                        : bi('验证失败', 'Check failed', lang)}
-                    </span>
-                  </span>
-                )}
-              </div>
-              {projLoading && <Loader2 className="w-3 h-3 animate-spin" />}
+                </span>
+              )}
             </div>
           )}
         </div>

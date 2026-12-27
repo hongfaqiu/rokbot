@@ -165,4 +165,25 @@ describe('BotActivityRow transparent progress detail', () => {
     fireEvent.keyDown(document, { key: 'Escape' });
     await waitFor(() => expect(screen.queryByTestId('chat-activity-detail-panel')).toBeNull());
   });
+
+  it('does not render a footer loading spinner while projection fetch is pending', async () => {
+    vi.spyOn(api, 'getSessionProjection').mockReturnValue(new Promise(() => {}));
+
+    render(
+      <BotActivityRow
+        agentId="b-pending"
+        agentName="Pending Bot"
+        entries={[]}
+        isRunning
+        lang="zh"
+        immediate
+      />,
+    );
+
+    fireEvent.click(screen.getByTestId('chat-activity-expand-toggle'));
+    const panel = await waitFor(() => screen.getByTestId('chat-activity-detail-panel'));
+    // Only the top header status spinner should exist; no bottom-right footer spinner
+    expect(panel.querySelectorAll('svg.animate-spin').length).toBe(1);
+    expect(panel.querySelector('.border-t')).toBeNull();
+  });
 });

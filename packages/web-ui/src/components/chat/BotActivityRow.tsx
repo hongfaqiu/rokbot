@@ -672,7 +672,6 @@ export const BotActivityRow: React.FC<BotActivityRowProps> = ({
   const activeBgCount = (parsedAp?.runningWorkers ?? 0) + (parsedAp?.runningJobs ?? 0);
   const [expanded, setExpanded] = useState(false);
   const [projection, setProjection] = useState<ActivityProjection | null>(null);
-  const [projLoading, setProjLoading] = useState(false);
   const [actionBusy, setActionBusy] = useState<string | null>(null);
   const triggerRef = useRef<HTMLButtonElement | null>(null);
   const popoverRef = useRef<HTMLDivElement | null>(null);
@@ -725,7 +724,6 @@ export const BotActivityRow: React.FC<BotActivityRowProps> = ({
 
   const loadProjection = useCallback(async () => {
     if (typeof api.getSessionProjection !== 'function') return;
-    setProjLoading(true);
     try {
       const res = await api.getSessionProjection(agentId);
       if (res?.ok && res.projection) {
@@ -733,8 +731,6 @@ export const BotActivityRow: React.FC<BotActivityRowProps> = ({
       }
     } catch {
       // Fall back gracefully to activeProgress.workersPreview
-    } finally {
-      setProjLoading(false);
     }
   }, [agentId]);
 
@@ -940,8 +936,12 @@ export const BotActivityRow: React.FC<BotActivityRowProps> = ({
         ? aboveTop
         : Math.min(vh - height - 12, Math.max(12, anchor.bottom + 8));
     const left = Math.max(12, Math.min(anchor.left, vw - width - 12));
-    setPopoverPos({ left, top, placement });
-  }, [expanded, projection, panelSubagents.length, panelJobs.length, projLoading]);
+    setPopoverPos((prev) =>
+      prev.left === left && prev.top === top && prev.placement === placement
+        ? prev
+        : { left, top, placement },
+    );
+  }, [expanded, projection, panelSubagents.length, panelJobs.length]);
 
   if (!mounted) return null;
 
@@ -1376,35 +1376,32 @@ export const BotActivityRow: React.FC<BotActivityRowProps> = ({
                 )}
 
               {/* Footer metadata */}
-              {(touchedFilesCount > 0 || lastVerificationPassed !== null || projLoading) && (
-                <div className="pt-1 border-t border-[var(--rok-border-subtle)] flex items-center justify-between gap-2 text-[10.5px] text-[var(--rok-text-muted)]">
-                  <div className="flex items-center gap-2">
-                    {touchedFilesCount > 0 && (
-                      <span className="inline-flex items-center gap-1">
-                        <FileCode2 className="w-3 h-3" />
-                        <span>{bi(`${touchedFilesCount} 个改动文件`, `${touchedFilesCount} file(s)`, lang)}</span>
+              {(touchedFilesCount > 0 || lastVerificationPassed !== null) && (
+                <div className="pt-1 border-t border-[var(--rok-border-subtle)] flex items-center gap-2 text-[10.5px] text-[var(--rok-text-muted)]">
+                  {touchedFilesCount > 0 && (
+                    <span className="inline-flex items-center gap-1">
+                      <FileCode2 className="w-3 h-3" />
+                      <span>{bi(`${touchedFilesCount} 个改动文件`, `${touchedFilesCount} file(s)`, lang)}</span>
+                    </span>
+                  )}
+                  {lastVerificationPassed !== null && (
+                    <span
+                      className={`inline-flex items-center gap-0.5 font-medium ${
+                        lastVerificationPassed ? 'text-[var(--rok-success)]' : 'text-[var(--rok-danger)]'
+                      }`}
+                    >
+                      {lastVerificationPassed ? (
+                        <CheckCircle2 className="w-3 h-3" />
+                      ) : (
+                        <XCircle className="w-3 h-3" />
+                      )}
+                      <span>
+                        {lastVerificationPassed
+                          ? bi('验证通过', 'Verified', lang)
+                          : bi('验证失败', 'Check failed', lang)}
                       </span>
-                    )}
-                    {lastVerificationPassed !== null && (
-                      <span
-                        className={`inline-flex items-center gap-0.5 font-medium ${
-                          lastVerificationPassed ? 'text-[var(--rok-success)]' : 'text-[var(--rok-danger)]'
-                        }`}
-                      >
-                        {lastVerificationPassed ? (
-                          <CheckCircle2 className="w-3 h-3" />
-                        ) : (
-                          <XCircle className="w-3 h-3" />
-                        )}
-                        <span>
-                          {lastVerificationPassed
-                            ? bi('验证通过', 'Verified', lang)
-                            : bi('验证失败', 'Check failed', lang)}
-                        </span>
-                      </span>
-                    )}
-                  </div>
-                  {projLoading && <Loader2 className="w-3 h-3 animate-spin" />}
+                    </span>
+                  )}
                 </div>
               )}
             </div>
