@@ -733,6 +733,27 @@ class RokBotSmartWidget : GlanceAppWidget() {
 
 class RokBotSmartWidgetReceiver : GlanceAppWidgetReceiver() {
     override val glanceAppWidget: GlanceAppWidget = RokBotSmartWidget()
+
+    override fun onEnabled(context: Context) {
+        super.onEnabled(context)
+        WidgetDeckRefreshScheduler.ensurePeriodicScheduled(context)
+        WidgetDeckRefreshScheduler.enqueueImmediateRefresh(context, "enabled")
+    }
+
+    override fun onUpdate(
+        context: Context,
+        appWidgetManager: android.appwidget.AppWidgetManager,
+        appWidgetIds: IntArray
+    ) {
+        super.onUpdate(context, appWidgetManager, appWidgetIds)
+        WidgetDeckRefreshScheduler.ensurePeriodicScheduled(context)
+        WidgetDeckRefreshScheduler.enqueueImmediateRefresh(context, "appwidget_update")
+    }
+
+    override fun onDisabled(context: Context) {
+        super.onDisabled(context)
+        WidgetDeckRefreshScheduler.cancelAll(context)
+    }
 }
 
 object RokBotSmartWidgetUpdater {

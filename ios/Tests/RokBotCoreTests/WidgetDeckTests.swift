@@ -200,4 +200,27 @@ struct WidgetDeckTests {
         WidgetDeckSharedStore.clear(suiteName: suite)
         #expect(WidgetDeckSharedStore.load(suiteName: suite) == nil)
     }
+
+    @Test("Context detector recognizes external audio ports and propagates context")
+    func detectsExternalAudioContext() {
+        #expect(WidgetDeckContextDetector.resolveContext(outputPortRawValues: ["BluetoothA2DPOutput"]) == "audio")
+        #expect(WidgetDeckContextDetector.resolveContext(outputPortRawValues: ["BluetoothHFP"]) == "audio")
+        #expect(WidgetDeckContextDetector.resolveContext(outputPortRawValues: ["BluetoothLE"]) == "audio")
+        #expect(WidgetDeckContextDetector.resolveContext(outputPortRawValues: ["Headphones"]) == "audio")
+        #expect(WidgetDeckContextDetector.resolveContext(outputPortRawValues: ["CarAudio"]) == "audio")
+        #expect(WidgetDeckContextDetector.resolveContext(outputPortRawValues: ["USBAudio"]) == "audio")
+
+        #expect(WidgetDeckContextDetector.resolveContext(outputPortRawValues: ["BuiltInSpeaker"]) == "default")
+        #expect(WidgetDeckContextDetector.resolveContext(outputPortRawValues: ["BuiltInReceiver"]) == "default")
+        #expect(WidgetDeckContextDetector.resolveContext(outputPortRawValues: ["AirPlay"]) == "default")
+        #expect(WidgetDeckContextDetector.resolveContext(outputPortRawValues: []) == "default")
+
+        let snap = WidgetDeckLocalBuilder.build(
+            agents: [AgentSummary(id: "echo", name: "Echo")],
+            pinnedIds: [],
+            isPaired: true,
+            context: "audio"
+        )
+        #expect(snap.context == "audio")
+    }
 }

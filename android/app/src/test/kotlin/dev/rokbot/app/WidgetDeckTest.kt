@@ -1,12 +1,15 @@
 package dev.rokbot.app
 
 import android.content.Context
+import android.media.AudioDeviceInfo
 import androidx.test.core.app.ApplicationProvider
 import dev.rokbot.app.data.model.ActiveProgress
 import dev.rokbot.app.data.model.AgentSummary
 import dev.rokbot.app.data.model.PendingAction
 import dev.rokbot.app.data.remote.HostEventDecoder
 import dev.rokbot.app.widget.WidgetAvatarBitmapRenderer
+import dev.rokbot.app.widget.WidgetDeckContextDetector
+import dev.rokbot.app.widget.WidgetDeckItem
 import dev.rokbot.app.widget.WidgetDeckLocalBuilder
 import dev.rokbot.app.widget.WidgetDeckSnapshot
 import dev.rokbot.app.widget.WidgetDeckStore
@@ -173,5 +176,79 @@ class WidgetDeckTest {
         )
         assertEquals(96, bmp.width)
         assertEquals(96, bmp.height)
+    }
+
+    @Test
+    fun contextDetectorClassifiesAudioAndWorkFocus() {
+        assertTrue(WidgetDeckContextDetector.isExternalAudioOutputDeviceType(AudioDeviceInfo.TYPE_WIRED_HEADSET))
+        assertTrue(WidgetDeckContextDetector.isExternalAudioOutputDeviceType(AudioDeviceInfo.TYPE_WIRED_HEADPHONES))
+        assertTrue(WidgetDeckContextDetector.isExternalAudioOutputDeviceType(AudioDeviceInfo.TYPE_BLUETOOTH_A2DP))
+        assertTrue(WidgetDeckContextDetector.isExternalAudioOutputDeviceType(AudioDeviceInfo.TYPE_BLUETOOTH_SCO))
+        assertTrue(WidgetDeckContextDetector.isExternalAudioOutputDeviceType(AudioDeviceInfo.TYPE_USB_HEADSET))
+        assertTrue(WidgetDeckContextDetector.isExternalAudioOutputDeviceType(26)) // TYPE_BLE_HEADSET
+        assertFalse(WidgetDeckContextDetector.isExternalAudioOutputDeviceType(AudioDeviceInfo.TYPE_BUILTIN_SPEAKER))
+        assertFalse(WidgetDeckContextDetector.isExternalAudioOutputDeviceType(AudioDeviceInfo.TYPE_BUILTIN_EARPIECE))
+
+        assertEquals(
+            "audio",
+            WidgetDeckContextDetector.resolveContext(hasExternalAudio = true, isDndActive = true, localHour = 10, isWeekday = true)
+        )
+        assertEquals(
+            "work_focus",
+            WidgetDeckContextDetector.resolveContext(hasExternalAudio = false, isDndActive = true, localHour = 14, isWeekday = true)
+        )
+        assertEquals(
+            "default",
+            WidgetDeckContextDetector.resolveContext(hasExternalAudio = false, isDndActive = true, localHour = 23, isWeekday = true)
+        )
+        assertEquals(
+            "default",
+            WidgetDeckContextDetector.resolveContext(hasExternalAudio = false, isDndActive = true, localHour = 14, isWeekday = false)
+        )
+    }
+
+    @Test
+    fun withRotationCyclesTopThreeWhileLockingAttentionHero() {
+        val idleItems = listOf(
+            WidgetDeckItem(agentId = "b1", name = "One", tier = "scene"),
+            WidgetDeckItem(agentId = "b2", name = "Two", tier = "scene"),
+            WidgetDeckItem(agentId = "b3", name = "Three", tier = "frequent"),
+            WidgetDeckItem(agentId = "b4", name = "Four", tier = "frequent")
+        )
+        val idleSnap = WidgetDeckSnapshot(isPaired = true, items = idleItems)
+        val rot1 = idleSnap.withRotation(1)
+        assertEquals("b2", rot1.resolvedHero?.agentId)
+        assertEquals(listOf("b3", "b1", "b4"), rot1.resolvedQuickJump.map { it.agentId })
+        assertEquals(listOf("b1", "b2", "b3", "b4"), rot1.wallItems.map { it.agentId })
+
+        val attentionItems = listOf(
+            WidgetDeckItem(agentId = "p0", name = "Urgent", tier = "attention", statusKind = "pending"),
+            WidgetDeckItem(agentId = "b2", name = "Two", tier = "running"),
+            WidgetDeckItem(agentId = "b3", name = "Three", tier = "unread")
+        )
+        val lockedSnap = WidgetDeckSnapshot(isPaired = true, items = attentionItems).withRotation(2)
+        assertEquals("p0", lockedSnap.resolvedHero?.agentId)
+        assertEquals(listOf("b2", "b3"), lockedSnap.resolvedQuickJump.map { it.agentId })
+    }
+
+    @Test
+    fun applyAndSaveFreshDeckAdvancesOnPeriodicAndResetsOnContextChange() {
+        WidgetDeckStore.clear(context)
+        val items = listOf(
+            WidgetDeckItem(agentId = "b1", name = "One", tier = "scene"),
+            WidgetDeckItem(agentId = "b2", name = "Two", tier = "scene"),
+            WidgetDeckItem(agentId = "b3", name = "Three", tier = "frequent")
+        )
+        val base = WidgetDeckSnapshot(isPaired = true, context = "default", suggestedRefreshSec = 180, items = items)
+        val first = WidgetDeckStore.applyAndSaveFreshDeck(context, base, nowMs = 1_000_000L, allowAdvanceRotation = false)
+        assertEquals("b1", first.resolvedHero?.agentId)
+
+        val second = WidgetDeckStore.applyAndSaveFreshDeck(context, base, nowMs = 1_200_000L, allowAdvanceRotation = true)
+        assertEquals("b2", second.resolvedHero?.agentId)
+
+        val audioDeck = base.copy(context = "audio")
+        val reset = WidgetDeckStore.applyAndSaveFreshDeck(context, audioDeck, nowMs = 1_210_000L, allowAdvanceRotation = true)
+        assertEquals("b1", reset.resolvedHero?.agentId)
+        WidgetDeckStore.clear(context)
     }
 }

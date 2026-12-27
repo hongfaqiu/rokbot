@@ -287,7 +287,8 @@ public enum WidgetDeckLocalBuilder {
         pinnedIds: [String],
         isPaired: Bool,
         now: Date = Date(),
-        limit: Int = 6
+        limit: Int = 6,
+        context: String = "default"
     ) -> WidgetDeckSnapshot {
         guard isPaired else { return .unpaired(now: now) }
         let visible = agents.filter { !$0.isHiddenFromSidebar }
@@ -302,6 +303,7 @@ public enum WidgetDeckLocalBuilder {
                 isPaired: true,
                 generatedAtMs: nowMs,
                 suggestedRefreshSec: 1800,
+                context: context,
                 timeBucket: bucket
             )
         }
@@ -446,7 +448,7 @@ public enum WidgetDeckLocalBuilder {
             isPaired: true,
             generatedAtMs: nowMs,
             suggestedRefreshSec: refreshSec,
-            context: "default",
+            context: context,
             timeBucket: bucket,
             desktopActive: false,
             counts: WidgetDeckCounts(

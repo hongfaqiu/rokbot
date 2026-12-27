@@ -1,6 +1,9 @@
 import Foundation
 import Network
 import SwiftUI
+#if os(iOS) && canImport(AVFoundation)
+import AVFoundation
+#endif
 
 // MARK: - Deep Link Router (API_CONTRACT §11)
 
@@ -467,6 +470,9 @@ public final class AppSessionViewModel {
     private var notifSSE: SSEStreamClient?
     private var pathMonitor: NWPathMonitor?
     private var lastNetworkSignature: NetworkPathSignature?
+    private var audioRouteObserver: NSObjectProtocol?
+    private var audioRouteRefreshTask: Task<Void, Never>?
+    private var lastObservedWidgetContext: String?
     private var scenePhaseTask: Task<Void, Never>?
     private var offlineGraceTask: Task<Void, Never>?
     private var snapshotSaveTask: Task<Void, Never>?
@@ -535,6 +541,7 @@ public final class AppSessionViewModel {
             await startStreams(profile: savedHost, baseURL: baseURL, token: token)
             await refreshAll()
             startNetworkMonitor()
+            startAudioRouteMonitoring()
             Task { [weak self] in
                 await self?.checkAppUpdates(force: false)
             }
@@ -724,6 +731,7 @@ public final class AppSessionViewModel {
         await startStreams(profile: profile, baseURL: canonicalOrigin, token: resp.token)
         await refreshAll()
         startNetworkMonitor()
+        startAudioRouteMonitoring()
     }
 
     @discardableResult
@@ -790,6 +798,7 @@ public final class AppSessionViewModel {
         await refreshAll()
         await syncCurrentAccountToStore(token: token)
         startNetworkMonitor()
+        startAudioRouteMonitoring()
         return true
     }
 
@@ -1602,6 +1611,7 @@ public final class AppSessionViewModel {
                 await startStreams(profile: profile, baseURL: baseURL, token: token)
                 await refreshAll()
                 startNetworkMonitor()
+                startAudioRouteMonitoring()
             } else {
                 return
             }
@@ -2315,26 +2325,81 @@ public final class AppSessionViewModel {
         }
     }
 
-    public func syncWidgetDeckSnapshot() async {
+    public func syncWidgetDeckSnapshot(contextOverride: String? = nil) async {
         guard isPaired else {
+            lastObservedWidgetContext = nil
             WidgetDeckSharedStore.save(.unpaired())
             onWidgetDeckUpdated?()
             return
         }
+        let ctx = contextOverride ?? WidgetDeckContextDetector.currentContext()
+        lastObservedWidgetContext = ctx
         // 1. Immediately publish local smart deck so widgets update without waiting for network.
         let localDeck = WidgetDeckLocalBuilder.build(
             agents: home.agents,
             pinnedIds: home.settings.pinnedAgentIds,
-            isPaired: true
+            isPaired: true,
+            context: ctx
         )
         WidgetDeckSharedStore.save(localDeck)
         onWidgetDeckUpdated?()
 
-        // 2. Upgrade with Host-computed smart context deck (time habits, voice affinity, routines).
-        if let remoteDeck = try? await http.fetchWidgetDeck() {
+        // 2. Upgrade with Host-computed smart context deck (time habits, voice affinity, routines, audio/focus).
+        if let remoteDeck = try? await http.fetchWidgetDeck(
+            timeZone: TimeZone.current.identifier,
+            context: ctx
+        ) {
             WidgetDeckSharedStore.save(remoteDeck)
             onWidgetDeckUpdated?()
         }
+    }
+
+    /// Lightweight refresh entry point for `BGAppRefreshTask` and silent remote pushes.
+    @discardableResult
+    public func refreshWidgetDeckInBackground() async -> Bool {
+        if !isPaired {
+            guard let savedHost = await store.loadHostProfile(),
+                  let token = try? secrets.loadSecret(forAccount: savedHost.hostId),
+                  !token.isEmpty,
+                  let baseURL = URL(string: savedHost.gatewayUrl) else {
+                return false
+            }
+            await http.configure(baseURL: baseURL, token: token)
+        }
+        let ctx = WidgetDeckContextDetector.currentContext()
+        lastObservedWidgetContext = ctx
+        guard let remoteDeck = try? await http.fetchWidgetDeck(
+            timeZone: TimeZone.current.identifier,
+            context: ctx
+        ) else {
+            return false
+        }
+        WidgetDeckSharedStore.save(remoteDeck)
+        onWidgetDeckUpdated?()
+        return true
+    }
+
+    public func startAudioRouteMonitoring() {
+        #if os(iOS) && canImport(AVFoundation)
+        guard audioRouteObserver == nil else { return }
+        audioRouteObserver = NotificationCenter.default.addObserver(
+            forName: AVAudioSession.routeChangeNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            Task { @MainActor [weak self] in
+                guard let self, self.isPaired else { return }
+                self.audioRouteRefreshTask?.cancel()
+                self.audioRouteRefreshTask = Task { @MainActor [weak self] in
+                    try? await Task.sleep(nanoseconds: 600_000_000)
+                    guard !Task.isCancelled, let self, self.isPaired else { return }
+                    let nextCtx = WidgetDeckContextDetector.currentContext()
+                    guard nextCtx != self.lastObservedWidgetContext else { return }
+                    await self.syncWidgetDeckSnapshot(contextOverride: nextCtx)
+                }
+            }
+        }
+        #endif
     }
 
     private func startNetworkMonitor() {

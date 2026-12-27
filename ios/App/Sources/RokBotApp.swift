@@ -2,18 +2,90 @@ import RokBotCore
 import SwiftUI
 import UIKit
 import UserNotifications
+#if canImport(BackgroundTasks)
+import BackgroundTasks
+#endif
 #if canImport(WidgetKit)
 import WidgetKit
 #endif
 
+private enum WidgetDeckBackgroundRefresher {
+    static func performStandaloneRefresh() async -> Bool {
+        guard let store = try? PersistenceStore(databaseURL: PersistenceStore.defaultDatabaseURL()),
+              let savedHost = await store.loadHostProfile(),
+              let token = try? KeychainStore().loadSecret(forAccount: savedHost.hostId),
+              !token.isEmpty,
+              let baseURL = URL(string: savedHost.gatewayUrl) else {
+            return false
+        }
+        let client = RokBotHTTPClient()
+        await client.configure(baseURL: baseURL, token: token)
+        let ctx = WidgetDeckContextDetector.currentContext()
+        guard let remoteDeck = try? await client.fetchWidgetDeck(
+            timeZone: TimeZone.current.identifier,
+            context: ctx
+        ) else {
+            return false
+        }
+        WidgetDeckSharedStore.save(remoteDeck)
+        #if canImport(WidgetKit)
+        WidgetCenter.shared.reloadTimelines(ofKind: WidgetDeckSharedStore.widgetKind)
+        #endif
+        return true
+    }
+}
+
 final class RokBotAppDelegate: NSObject, UIApplicationDelegate {
+    static let widgetRefreshTaskId = "dev.rokbot.app.widget-refresh"
+    static weak var shared: RokBotAppDelegate?
+    weak var boundSession: AppSessionViewModel?
+
     func application(
         _ application: UIApplication,
         didFinishLaunchingWithOptions launchOptions: [UIApplication.LaunchOptionsKey: Any]? = nil
     ) -> Bool {
+        Self.shared = self
         UNUserNotificationCenter.current().delegate = LocalNotificationManager.shared
+        #if canImport(BackgroundTasks)
+        BGTaskScheduler.shared.register(forTaskWithIdentifier: Self.widgetRefreshTaskId, using: nil) { task in
+            guard let refreshTask = task as? BGAppRefreshTask else {
+                task.setTaskCompleted(success: false)
+                return
+            }
+            self.handleWidgetAppRefresh(refreshTask)
+        }
+        #endif
         return true
     }
+
+    func scheduleNextWidgetBackgroundRefresh() {
+        #if canImport(BackgroundTasks)
+        let request = BGAppRefreshTaskRequest(identifier: Self.widgetRefreshTaskId)
+        request.earliestBeginDate = Date(timeIntervalSinceNow: 20 * 60)
+        try? BGTaskScheduler.shared.submit(request)
+        #endif
+    }
+
+    #if canImport(BackgroundTasks)
+    private func handleWidgetAppRefresh(_ task: BGAppRefreshTask) {
+        scheduleNextWidgetBackgroundRefresh()
+        let work = Task { @MainActor in
+            let updated: Bool
+            if let session = self.boundSession {
+                updated = await session.refreshWidgetDeckInBackground()
+            } else {
+                updated = await WidgetDeckBackgroundRefresher.performStandaloneRefresh()
+            }
+            #if canImport(WidgetKit)
+            WidgetCenter.shared.reloadTimelines(ofKind: WidgetDeckSharedStore.widgetKind)
+            #endif
+            task.setTaskCompleted(success: updated)
+        }
+        task.expirationHandler = {
+            work.cancel()
+        }
+    }
+    #endif
 
     func application(
         _ application: UIApplication,
@@ -21,6 +93,26 @@ final class RokBotAppDelegate: NSObject, UIApplicationDelegate {
     ) {
         Task { @MainActor in
             LocalNotificationManager.shared.handleDeviceToken(deviceToken)
+        }
+    }
+
+    func application(
+        _ application: UIApplication,
+        didReceiveRemoteNotification userInfo: [AnyHashable: Any],
+        fetchCompletionHandler completionHandler: @escaping (UIBackgroundFetchResult) -> Void
+    ) {
+        let session = boundSession
+        Task { @MainActor in
+            let updated: Bool
+            if let session {
+                updated = await session.refreshWidgetDeckInBackground()
+            } else {
+                updated = await WidgetDeckBackgroundRefresher.performStandaloneRefresh()
+            }
+            #if canImport(WidgetKit)
+            WidgetCenter.shared.reloadTimelines(ofKind: WidgetDeckSharedStore.widgetKind)
+            #endif
+            completionHandler(updated ? .newData : .noData)
         }
     }
 }
@@ -53,6 +145,9 @@ struct RokBotApp: App {
                 }
                 .onChange(of: scenePhase) { _, phase in
                     session.handleScenePhase(phase)
+                    if phase == .background && session.isPaired {
+                        appDelegate.scheduleNextWidgetBackgroundRefresh()
+                    }
                 }
         }
     }
@@ -202,6 +297,7 @@ private struct RootContentView: View {
         }
         .onAppear {
             syncWindowAppearance(scheme: scheme, appearance: session.appearance)
+            RokBotAppDelegate.shared?.boundSession = session
             LocalNotificationManager.shared.bindSession(session)
             session.backgroundTaskRunner = { work in
                 @MainActor final class BgTaskToken {

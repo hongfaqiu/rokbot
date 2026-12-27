@@ -92,6 +92,27 @@ data class WidgetDeckSnapshot(
     val wallItems: List<WidgetDeckItem>
         get() = items.take(4)
 
+    /**
+     * Rotates the hero + quickJump slots across up to the top 3 Bots while keeping `items`
+     * in canonical priority order (so the 2x2 wall stays stable). P0 `attention` heroes never rotate away.
+     */
+    fun withRotation(offset: Int): WidgetDeckSnapshot {
+        if (items.size < 2 || items.first().tier == "attention") {
+            return copy(
+                hero = items.firstOrNull(),
+                quickJump = items.drop(1).take(3)
+            )
+        }
+        val rotatableCount = min(3, items.size)
+        val effective = ((offset % rotatableCount) + rotatableCount) % rotatableCount
+        val prefix = items.take(rotatableCount)
+        val rotated = prefix.drop(effective) + prefix.take(effective) + items.drop(rotatableCount)
+        return copy(
+            hero = rotated.firstOrNull(),
+            quickJump = rotated.drop(1).take(3)
+        )
+    }
+
     companion object {
         fun unpaired(nowMs: Long = System.currentTimeMillis()): WidgetDeckSnapshot =
             WidgetDeckSnapshot(

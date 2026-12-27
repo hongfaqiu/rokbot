@@ -7,7 +7,9 @@ import androidx.compose.runtime.Immutable
 import dev.rokbot.app.RokBotApp
 import dev.rokbot.app.RokBotStatusWidgetProvider
 import dev.rokbot.app.widget.RokBotSmartWidgetUpdater
+import dev.rokbot.app.widget.WidgetDeckContextDetector
 import dev.rokbot.app.widget.WidgetDeckLocalBuilder
+import dev.rokbot.app.widget.WidgetDeckRefreshScheduler
 import dev.rokbot.app.widget.WidgetDeckSnapshot
 import dev.rokbot.app.widget.WidgetDeckStore
 import dev.rokbot.app.data.local.*
@@ -315,6 +317,7 @@ class ChatRepository(
     private var lastKnownGatewayUrl: String? = null
     private var offlineGraceCheckJob: Job? = null
     private var foregroundRetryRefreshJob: Job? = null
+    private var widgetAudioRefreshJob: Job? = null
 
     @Volatile
     private var activeAgentId: String? = null
@@ -525,6 +528,7 @@ class ChatRepository(
             refreshHostId()
             _pendingCallCrashRecovery.value = VoiceCallCrashJournal.readPending(context, currentHostId)
             eventStream.resetSession()
+            WidgetDeckRefreshScheduler.ensurePeriodicScheduled(context)
             scope.launch {
                 loadSnapshotThenRefresh(epoch)
                 scheduleOutboxRetrySweep()
@@ -533,6 +537,8 @@ class ChatRepository(
             ColdStartRosterCache.clear(context, currentHostId)
             VoiceCallCrashJournal.clear(context)
             _pendingCallCrashRecovery.value = null
+            WidgetDeckRefreshScheduler.cancelAll(context)
+            WidgetDeckStore.resetRotation(context)
             WidgetDeckStore.save(context, WidgetDeckSnapshot.unpaired())
             RokBotStatusWidgetProvider.requestRefresh(context)
             RokBotSmartWidgetUpdater.requestRefresh(context)
@@ -1421,9 +1427,15 @@ class ChatRepository(
             RokBotSmartWidgetUpdater.requestRefresh(context)
             if (st.isPaired) {
                 launch {
-                    val remoteDeck = api.getWidgetDeck()
+                    val detectedCtx = WidgetDeckContextDetector.detectContext(context, now)
+                    val remoteDeck = api.getWidgetDeck(context = detectedCtx)
                     if (remoteDeck != null && remoteDeck.items.isNotEmpty()) {
-                        WidgetDeckStore.save(context, remoteDeck.copy(isPaired = true))
+                        WidgetDeckStore.applyAndSaveFreshDeck(
+                            context = context,
+                            fresh = remoteDeck.copy(isPaired = true),
+                            nowMs = now,
+                            allowAdvanceRotation = false
+                        )
                         RokBotSmartWidgetUpdater.requestRefresh(context)
                     }
                 }
@@ -1437,6 +1449,26 @@ class ChatRepository(
                 savedAt = now
             )
             db.homeSnapshotDao().upsertSnapshot(entity)
+        }
+    }
+
+    fun refreshWidgetDeckNow(reason: String = "audio_route") {
+        widgetAudioRefreshJob?.cancel()
+        widgetAudioRefreshJob = scope.launch {
+            delay(400L)
+            if (!Storage.isPaired(context)) return@launch
+            val now = System.currentTimeMillis()
+            val detectedCtx = WidgetDeckContextDetector.detectContext(context, now)
+            val remoteDeck = api.getWidgetDeck(context = detectedCtx)
+            if (remoteDeck != null && remoteDeck.items.isNotEmpty()) {
+                WidgetDeckStore.applyAndSaveFreshDeck(
+                    context = context,
+                    fresh = remoteDeck.copy(isPaired = true),
+                    nowMs = now,
+                    allowAdvanceRotation = false
+                )
+                RokBotSmartWidgetUpdater.requestRefresh(context)
+            }
         }
     }
 
