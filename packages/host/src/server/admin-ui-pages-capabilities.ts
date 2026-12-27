@@ -2681,7 +2681,7 @@ export const ADMIN_UI_PAGES_CAPABILITIES_JS = `
           return (
             '<div class="card-flush" style="margin-bottom:16px" id="adaptiveRoutingCard">' +
             '<div class="row" style="padding:14px 18px;border-bottom:1px solid var(--border-subtle);justify-content:space-between;gap:12px;flex-wrap:wrap">' +
-            '<div><strong style="font-size:14px">' + esc(t('智能难度路由', 'Adaptive Routing')) + '</strong><div style="font-size:12px;color:var(--text-muted);margin-top:2px">' + esc(t('调用决策模型按任务难度自动分流到不同模型档位（超时或失败自动回退主路由）', 'Classify prompt difficulty via a decision model and route to tier profiles (fail-safe fallback to default route)')) + '</div></div>' +
+            '<div><strong style="font-size:14px">' + esc(t('工作子线程智能选模', 'Worker Sub-Thread Adaptive Routing')) + '</strong><div style="font-size:12px;color:var(--text-muted);margin-top:2px">' + esc(t('主对话线程保持模型固定以保护 KV 缓存与人格稳定性；仅在派发后台或委派子线程时调用可选决策模型（如 JEV）选择合适模型档位（超时或失败自动回退默认路由）', 'Keeps the main conversation thread pinned for KV cache and persona stability; selects a model tier when launching background/delegated workers via an optional decision model such as JEV (fail-safe fallback to default route)')) + '</div></div>' +
             '<div class="row" style="gap:10px;align-items:center">' +
             '<label class="row" style="gap:7px;font-size:12.5px;cursor:pointer"><input type="checkbox" id="adaptiveRoutingEnabled"' + (arEnabled ? ' checked' : '') + ' /><span>' + esc(t('启用', 'Enabled')) + '</span></label>' +
             '<button type="button" class="btn btn-secondary btn-sm" id="saveAdaptiveRoutingBtn">' + esc(t('保存', 'Save')) + '</button>' +

@@ -32,3 +32,4 @@ export * from './workflow-engine.js';
 export * from './trace-telemetry.js';
 export * from './session-projection.js';
 export * from './eval-harness.js';
+export * from './frontdesk-triage.js';

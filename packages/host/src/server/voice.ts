@@ -98,6 +98,38 @@ export function computePcm16Rms(pcm: Buffer): number {
   return Math.sqrt(sumSq / sampleCount);
 }
 
+/**
+ * Normalize quiet mono PCM16LE speech buffers before STT so normal-distance
+ * Windows WASAPI recordings are not dropped as silence, while leaving loud
+ * speech and digital silence untouched.
+ */
+export function normalizePcm16ForStt(pcm: Buffer): Buffer {
+  const sampleCount = Math.floor(pcm.length / 2);
+  if (sampleCount <= 0) return pcm;
+
+  let sumSq = 0;
+  let peak = 0;
+  for (let i = 0; i < sampleCount; i++) {
+    const sample = pcm.readInt16LE(i * 2) / 32768;
+    sumSq += sample * sample;
+    const abs = Math.abs(sample);
+    if (abs > peak) peak = abs;
+  }
+  const rms = Math.sqrt(sumSq / sampleCount);
+  if (rms < 0.001 || peak < 0.004) return pcm;
+  if (rms >= 0.09 || peak >= 0.65) return pcm;
+
+  const gain = Math.min(10.0, 0.11 / rms, 0.85 / peak);
+  if (gain <= 1.15) return pcm;
+
+  const out = Buffer.allocUnsafe(sampleCount * 2);
+  for (let i = 0; i < sampleCount; i++) {
+    const scaled = Math.round(pcm.readInt16LE(i * 2) * gain);
+    out.writeInt16LE(Math.max(-32768, Math.min(32767, scaled)), i * 2);
+  }
+  return out;
+}
+
 function normalizeVadThreshold(raw: unknown, fallback: number): number {
   if (typeof raw !== 'number' || !Number.isFinite(raw) || raw <= 0) return fallback;
   return raw > 1 ? Math.min(1, raw / 32768) : raw;
@@ -2621,7 +2653,8 @@ export class VoiceGateway {
     let sttDroppedAsEcho = false;
     let sttErrorDetail: string | undefined;
     if (userPcm && userPcm.length > 0) {
-      userWav = encodePcm16ToWav(userPcm, SAMPLE_RATE, 1);
+      const sttPcm = normalizePcm16ForStt(userPcm);
+      userWav = encodePcm16ToWav(sttPcm, SAMPLE_RATE, 1);
       if (!resolvedUserText) {
         const stt = await transcribeAudio(this.db.dataDir, {
           audio: userWav,

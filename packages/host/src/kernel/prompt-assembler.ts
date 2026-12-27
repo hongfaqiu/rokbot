@@ -1166,6 +1166,13 @@ export class PromptAssembler {
 
     if (role === 'parent' && Boolean(params.voiceCallMode)) {
       sections.push({ tier: 'cohort', key: 'voice_call', content: VOICE_CALL_DIRECTIVE });
+    } else if (role === 'parent') {
+      sections.push({
+        tier: 'cohort',
+        key: 'response_pacing',
+        content:
+          'Keep direct replies natural and crisp — skip filler openings like "好的，我先看看…" when answering quick questions directly. Match your persona tone and avoid injecting engineering jargon or progress checklists into casual conversation.',
+      });
     }
 
     const memoryMounts = process.env.ROKBOT_HOST_MEMORY_MOUNTS === '1';

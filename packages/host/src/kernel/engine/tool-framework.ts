@@ -106,6 +106,7 @@ export const READ_ONLY_CONCURRENT_TOOLS: ReadonlySet<string> = new Set([
   'HostSystemInfo',
   'ListPlugins',
   'list_subagents',
+  'CheckWorkerStatus',
   'vault_list_secrets',
   'vault_get_secret_meta',
   'canvas_read',

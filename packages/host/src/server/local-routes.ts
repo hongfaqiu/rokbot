@@ -2824,7 +2824,7 @@ export async function handleLocalRoute(
   /* ------------------------- 57-63. Audio & Voice ------------------------- */
   if (pathname === '/local/audio/transcriptions' && method === 'POST') {
     const contentType = String(req.headers['content-type'] ?? '');
-    let lang = 'en';
+    let lang = '';
     let audioBuf: Buffer | null = null;
     let mimeType = 'audio/wav';
     let filename = 'recording.wav';
@@ -2849,7 +2849,7 @@ export async function handleLocalRoute(
       }
     } else {
       const body = (await readJson(req, 26 * 1024 * 1024)) as Record<string, unknown>;
-      lang = typeof body.language === 'string' && body.language.trim() ? body.language.trim() : 'en';
+      lang = typeof body.language === 'string' && body.language.trim() ? body.language.trim() : '';
       const b64 =
         typeof body.audioBase64 === 'string'
           ? body.audioBase64
@@ -2872,17 +2872,23 @@ export async function handleLocalRoute(
         audio: audioBuf,
         mimeType,
         filename,
-        language: lang,
+        language: lang || undefined,
         fetchImpl: deps.fetchImpl,
       });
       if (stt) {
-        sendJson(res, 200, { ok: true, text: stt.text, language: stt.language ?? lang, provider: stt.provider });
+        const resolvedLang = stt.language ?? (lang || undefined);
+        sendJson(res, 200, {
+          ok: true,
+          text: stt.text,
+          ...(resolvedLang ? { language: resolvedLang } : {}),
+          provider: stt.provider,
+        });
         return true;
       }
     }
 
     if (deps.kernel?.isDemoLlmMode() || process.env.ROKBOT_ALLOW_DEMO_STT === '1') {
-      sendJson(res, 200, { text: 'Transcribed audio sample.', duration: 1.2, language: lang });
+      sendJson(res, 200, { text: 'Transcribed audio sample.', duration: 1.2, language: lang || 'en' });
       return true;
     }
     sendJson(res, 503, {

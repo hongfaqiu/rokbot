@@ -75,6 +75,7 @@ import {
   DESKTOP_MOUNT_COMPACT_SIZE,
 } from './desktop-mount-geometry.js';
 import {
+  appendChromiumFeatureSwitch,
   DesktopRuntimeSettingsStore,
   parseSpotlightHoldPickKey,
   readWindowsAutoStartRegistry,
@@ -277,6 +278,8 @@ async function main(): Promise<void> {
   app.setName('RokBot');
   if (process.platform === 'win32') {
     app.setAppUserModelId('com.cosfoc.rokbot.desktop');
+    // Prevent Chromium WebRTC APM from lowering the Windows WASAPI microphone input slider.
+    appendChromiumFeatureSwitch(app.commandLine, 'disable-features', 'WebRtcAllowInputVolumeAdjustment');
   }
 
   // Embedded frameless 60fps Electron Orbital Setup & Uninstall Wizard (`--rokbot-setup` / `--rokbot-uninstall`).

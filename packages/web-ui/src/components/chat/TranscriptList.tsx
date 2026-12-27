@@ -300,6 +300,7 @@ interface TranscriptListProps {
   onOpenToolDrawer: (call: ToolCallTranscriptEntry, result?: ToolResultTranscriptEntry) => void;
   onOpenDetailTab?: (tab: RightPanelTab) => void;
   onToolStepsChange?: (steps: Array<{ call: ToolCallTranscriptEntry; result?: ToolResultTranscriptEntry }>) => void;
+  onQuickAction?: (text: string) => void;
 }
 
 export const TranscriptList: React.FC<TranscriptListProps> = ({
@@ -322,6 +323,7 @@ export const TranscriptList: React.FC<TranscriptListProps> = ({
   onOpenToolDrawer,
   onOpenDetailTab,
   onToolStepsChange,
+  onQuickAction,
 }) => {
   const lang = useSessionStore((s) => s.lang);
   const hostSettings = useSessionStore((s) => s.hostSettings);
@@ -1832,6 +1834,7 @@ export const TranscriptList: React.FC<TranscriptListProps> = ({
                   hasFailedSend={hasFailedSend}
                   streamingRepliesEnabled={streamingRepliesEnabled}
                   lang={lang}
+                  onQuickAction={onQuickAction}
                 />
               );
             }
