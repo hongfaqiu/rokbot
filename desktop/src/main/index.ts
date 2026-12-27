@@ -4189,10 +4189,11 @@ async function main(): Promise<void> {
         const key = `${c.domain}\t${c.path}\t${c.name}`;
         if (seen.has(key)) continue;
         seen.add(key);
+        const secure = Boolean(c.secure);
         const sameSite =
           c.sameSite === 'strict'
             ? 'Strict'
-            : c.sameSite === 'no_restriction'
+            : c.sameSite === 'no_restriction' && secure
               ? 'None'
               : 'Lax';
         cookies.push({
@@ -4200,7 +4201,7 @@ async function main(): Promise<void> {
           value: c.value,
           domain: c.domain ?? domain,
           path: c.path ?? '/',
-          secure: Boolean(c.secure),
+          secure,
           httpOnly: Boolean(c.httpOnly),
           sameSite,
           ...(typeof c.expirationDate === 'number' && c.expirationDate > 0

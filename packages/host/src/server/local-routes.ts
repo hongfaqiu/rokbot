@@ -17,7 +17,14 @@ import {
 import { hashPassword, verifyPassword } from '../auth/passwords.js';
 import { ADMIN_COOKIE_NAME, type AuthContext, type AuthService } from '../auth/service.js';
 import type { BoxManager } from '../box/client.js';
+import { HostLocalBoxClient } from '../box/host-local-box.js';
 import { HOST_LOCAL_COMPUTER_ID } from '../box/host-cua-driver.js';
+import {
+  cleanAllowedHosts,
+  syncSharedBrowserInContainerBox,
+  syncSharedBrowserOnHost,
+  validateSharedBrowserPayload,
+} from './shared-browser-sync.js';
 import { detectHostGuiCapabilities } from '../box/host-os-drivers.js';
 import { CUA_DRIVER_TOOLS } from '../connectors/catalog.js';
 import type { ComposioGatewayManager } from '../connectors/composio.js';
@@ -3655,44 +3662,15 @@ export async function handleLocalRoute(
   const sharedBrowserMatch = /^\/local\/agents\/([^/]+)\/box\/shared-browser\/(export|import)$/.exec(pathname);
   if (sharedBrowserMatch && method === 'POST') {
     const agentId = decodeURIComponent(sharedBrowserMatch[1]!);
-    const action = sharedBrowserMatch[2]!;
+    const action = sharedBrowserMatch[2]! as 'export' | 'import';
     deps.auth.assertAgentAccess(auth, agentId);
     const body = (await readJson(req, action === 'import' ? 6 * 1024 * 1024 : 64 * 1024)) as Record<string, unknown>;
 
-    const rawHosts = Array.isArray(body.allowedHosts) ? body.allowedHosts : [];
-    const cleanedHosts: string[] = [];
-    const seenHosts = new Set<string>();
-    for (const item of rawHosts) {
-      let host = String(item ?? '').trim().toLowerCase();
-      if (!host) continue;
-      if (host.includes('://')) {
-        try {
-          host = new URL(host).hostname.toLowerCase();
-        } catch {
-          throw badRequest(`invalid allowedHosts entry: ${String(item).slice(0, 80)}`);
-        }
-      }
-      host = host.replace(/^\.+/, '').replace(/\.+$/, '').replace(/:\d+$/, '');
-      if (
-        !host ||
-        host.includes('*') ||
-        !/^[a-z0-9.-]+$/.test(host) ||
-        !host.includes('.') ||
-        host === 'localhost' ||
-        host === '127.0.0.1' ||
-        /^10\./.test(host) ||
-        /^192\.168\./.test(host) ||
-        /^172\.(1[6-9]|2\d|3[0-1])\./.test(host)
-      ) {
-        throw badRequest(`invalid or disallowed host: ${String(item).slice(0, 80)}`);
-      }
-      if (!seenHosts.has(host)) {
-        seenHosts.add(host);
-        cleanedHosts.push(host);
-      }
-    }
-    if (cleanedHosts.length === 0 || cleanedHosts.length > 32) {
-      throw badRequest('allowedHosts must contain 1 to 32 valid public hostnames');
+    let cleanedHosts: string[];
+    try {
+      cleanedHosts = cleanAllowedHosts(body.allowedHosts);
+    } catch (err) {
+      throw badRequest(err instanceof Error ? err.message : 'invalid allowedHosts');
     }
 
     const boxClient = deps.boxManager.getClientForAgent(agentId, auth.user.id);
@@ -3701,47 +3679,55 @@ export async function handleLocalRoute(
     }
 
     if (action === 'export') {
-      const execRes = await boxClient.exec({
-        cmd: ['/usr/local/bin/rokbot-shared-browser', 'export', '--hosts', cleanedHosts.join(',')],
-        timeoutMs: 25_000,
-      });
-      if (execRes.exitCode !== 0) {
-        throw new HttpError(502, (execRes.stderr || execRes.stdout || 'shared browser export failed').slice(0, 500));
-      }
-      let parsed: Record<string, unknown>;
       try {
-        parsed = JSON.parse(execRes.stdout || '{}') as Record<string, unknown>;
-      } catch {
-        throw new HttpError(502, 'shared browser export returned invalid JSON');
+        const result =
+          boxClient instanceof HostLocalBoxClient
+            ? await syncSharedBrowserOnHost({
+                action: 'export',
+                hostDataDir: deps.db.dataDir,
+                agentId,
+                ownerUserId: auth.user.id,
+                allowedHosts: cleanedHosts,
+                guiAvailable: boxClient.getGuiCapability().available,
+              })
+            : await syncSharedBrowserInContainerBox(boxClient, 'export', { allowedHosts: cleanedHosts });
+        sendJson(res, 200, result);
+        return true;
+      } catch (err) {
+        throw new HttpError(502, (err instanceof Error ? err.message : 'shared browser export failed').slice(0, 500));
       }
-      sendJson(res, 200, { ok: true, ...parsed });
-      return true;
     }
 
-    const cookies = Array.isArray(body.cookies) ? body.cookies : [];
-    const storage = Array.isArray(body.storage) ? body.storage : [];
-    if (cookies.length > 500) {
-      throw badRequest('too many cookies (max 500)');
-    }
-    if (storage.length > 300) {
-      throw badRequest('too many storage entries (max 300)');
-    }
-    const execRes = await boxClient.exec({
-      cmd: ['/usr/local/bin/rokbot-shared-browser', 'import'],
-      stdin: JSON.stringify({ allowedHosts: cleanedHosts, cookies, storage }),
-      timeoutMs: 30_000,
-    });
-    if (execRes.exitCode !== 0) {
-      throw new HttpError(502, (execRes.stderr || execRes.stdout || 'shared browser import failed').slice(0, 500));
-    }
-    let parsed: Record<string, unknown>;
+    let validated;
     try {
-      parsed = JSON.parse(execRes.stdout || '{}') as Record<string, unknown>;
-    } catch {
-      throw new HttpError(502, 'shared browser import returned invalid JSON');
+      validated = validateSharedBrowserPayload({
+        allowedHosts: cleanedHosts,
+        cookies: body.cookies,
+        storage: body.storage,
+      });
+    } catch (err) {
+      throw badRequest(err instanceof Error ? err.message : 'invalid shared browser payload');
     }
-    sendJson(res, 200, { ok: true, ...parsed });
-    return true;
+
+    try {
+      const result =
+        boxClient instanceof HostLocalBoxClient
+          ? await syncSharedBrowserOnHost({
+              action: 'import',
+              hostDataDir: deps.db.dataDir,
+              agentId,
+              ownerUserId: auth.user.id,
+              allowedHosts: validated.allowedHosts,
+              cookies: validated.cookies,
+              storage: validated.storage,
+              guiAvailable: boxClient.getGuiCapability().available,
+            })
+          : await syncSharedBrowserInContainerBox(boxClient, 'import', validated);
+      sendJson(res, 200, result);
+      return true;
+    } catch (err) {
+      throw new HttpError(502, (err instanceof Error ? err.message : 'shared browser import failed').slice(0, 500));
+    }
   }
 
   const agentSubMatch = /^\/local\/agents\/([^/]+)(\/model|\/memory|\/tool-permissions|\/voice-nudge|\/draft|\/proactive(?:\/test)?)?$/.exec(pathname);
