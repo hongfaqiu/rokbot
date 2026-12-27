@@ -23,4 +23,4 @@
 - `android`: Native Kotlin + Jetpack Compose app with Glance rotating home-screen widgets, Live Updates notifications, barge-in ASR voice calls, `RBDELTA1` delta OTA, fast reconnect, streaming dictation, and video pinch-to-zoom.
 - `ios`: Native SwiftUI app (TestFlight public beta open: https://testflight.apple.com/join/fkxkCeAz) with WidgetKit rotating home-screen widgets, Dynamic Island Live Activities, hardware AEC voice calls with barge-in ASR, fast reconnect, and video pinch-to-zoom.
 - Built-in Tailcat NAT traversal, zero-clone `npx rokbot` full-screen TUI, and optional Oasis L1 zero-screenshot browser.
-- Current live versions: Desktop/Web `v0.2.1`, Host `v0.2.1`, Android `v0.2.1`, iOS `v0.2.0` (0.3 rollout in progress).
+- Current live versions: Desktop/Web `v0.3.0`, Host `v0.3.0`, Android `v0.3.0`, iOS `v0.2.0` (Build 58).
