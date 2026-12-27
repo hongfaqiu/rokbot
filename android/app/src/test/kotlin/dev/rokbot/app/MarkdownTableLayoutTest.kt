@@ -1,5 +1,6 @@
 package dev.rokbot.app
 
+import androidx.compose.runtime.snapshots.Snapshot
 import androidx.compose.ui.graphics.GraphicsLayerScope
 import androidx.compose.ui.layout.AlignmentLine
 import androidx.compose.ui.layout.IntrinsicMeasureScope
@@ -411,6 +412,108 @@ class MarkdownTableLayoutTest {
         val natural = with(policy) { FakeMeasureScope().measure(cells, naturalConstraints) }
         assertEquals(64, geometry.contentHeight)
         assertEquals(64, natural.height)
+    }
+
+    @Test
+    fun `measure policy never observes snapshot reads and version only increments on geometry change`() {
+        val geometry = MarkdownTableGridGeometry()
+        val policy = MarkdownTableGridMeasurePolicy(
+            rowCount = 2,
+            colCount = 2,
+            minColWidthPx = 20,
+            maxColWidthPx = 500,
+            dividerPx = 4,
+            minTotalWidthPx = 0,
+            geometry = geometry
+        )
+        val firstCells = listOf(
+            FakeTableMeasurable(30, height = 20),
+            FakeTableMeasurable(40, height = 20),
+            FakeTableMeasurable(50, height = 20),
+            FakeTableMeasurable(60, height = 20)
+        )
+        val constraints = Constraints(
+            minWidth = 600,
+            maxWidth = 600,
+            minHeight = 0,
+            maxHeight = Constraints.Infinity
+        )
+
+        val firstReads = mutableListOf<Any>()
+        Snapshot.observe(readObserver = { firstReads += it }) {
+            with(policy) { FakeMeasureScope().measure(firstCells, constraints) }
+        }
+        assertTrue(
+            "首次测量不应产生任何 Snapshot 读观测，实际：$firstReads",
+            firstReads.isEmpty()
+        )
+        assertEquals(1, geometry.version)
+
+        val repeatReads = mutableListOf<Any>()
+        Snapshot.observe(readObserver = { repeatReads += it }) {
+            with(policy) { FakeMeasureScope().measure(firstCells, constraints) }
+        }
+        assertTrue(
+            "相同约束重复测量不应产生任何 Snapshot 读观测，实际：$repeatReads",
+            repeatReads.isEmpty()
+        )
+        assertEquals("相同约束重复测量 version 不应变化", 1, geometry.version)
+
+        val resizedCells = listOf(
+            FakeTableMeasurable(90, height = 30),
+            FakeTableMeasurable(120, height = 40),
+            FakeTableMeasurable(60, height = 25),
+            FakeTableMeasurable(150, height = 35)
+        )
+        val changedReads = mutableListOf<Any>()
+        Snapshot.observe(readObserver = { changedReads += it }) {
+            with(policy) { FakeMeasureScope().measure(resizedCells, constraints) }
+        }
+        assertTrue(
+            "尺寸变化后测量不应产生任何 Snapshot 读观测，实际：$changedReads",
+            changedReads.isEmpty()
+        )
+        assertEquals("几何变化后 version 应严格递增", 2, geometry.version)
+    }
+
+    @Test
+    fun `empty measure branch does not observe snapshot reads and keeps version stable`() {
+        val geometry = MarkdownTableGridGeometry()
+        val policy = MarkdownTableGridMeasurePolicy(
+            rowCount = 0,
+            colCount = 0,
+            minColWidthPx = 20,
+            maxColWidthPx = 500,
+            dividerPx = 4,
+            minTotalWidthPx = 0,
+            geometry = geometry
+        )
+        val constraints = Constraints(
+            minWidth = 0,
+            maxWidth = Constraints.Infinity,
+            minHeight = 0,
+            maxHeight = Constraints.Infinity
+        )
+
+        val firstReads = mutableListOf<Any>()
+        Snapshot.observe(readObserver = { firstReads += it }) {
+            with(policy) { FakeMeasureScope().measure(emptyList(), constraints) }
+        }
+        assertTrue(
+            "空单元格分支首次测量不应产生任何 Snapshot 读观测，实际：$firstReads",
+            firstReads.isEmpty()
+        )
+        assertEquals(1, geometry.version)
+
+        val repeatReads = mutableListOf<Any>()
+        Snapshot.observe(readObserver = { repeatReads += it }) {
+            with(policy) { FakeMeasureScope().measure(emptyList(), constraints) }
+        }
+        assertTrue(
+            "空单元格分支重复测量不应产生任何 Snapshot 读观测，实际：$repeatReads",
+            repeatReads.isEmpty()
+        )
+        assertEquals(1, geometry.version)
     }
 }
 

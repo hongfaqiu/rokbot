@@ -52,6 +52,7 @@ import androidx.compose.material.icons.rounded.Psychology
 import androidx.compose.material.icons.rounded.Share
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -3409,7 +3410,9 @@ internal class MarkdownTableGridGeometry {
     var rowHeights: IntArray = IntArray(0)
     var contentWidth: Int = 0
     var contentHeight: Int = 0
-    var version: Int by mutableStateOf(0)
+    private var rawVersion: Int = 0
+    var version: Int by mutableIntStateOf(0)
+        private set
 
     fun update(
         newColOffsets: IntArray,
@@ -3419,13 +3422,23 @@ internal class MarkdownTableGridGeometry {
         newContentWidth: Int,
         newContentHeight: Int
     ) {
+        val changed = rawVersion == 0 ||
+            contentWidth != newContentWidth ||
+            contentHeight != newContentHeight ||
+            !colOffsets.contentEquals(newColOffsets) ||
+            !colWidths.contentEquals(newColWidths) ||
+            !rowOffsets.contentEquals(newRowOffsets) ||
+            !rowHeights.contentEquals(newRowHeights)
         colOffsets = newColOffsets
         colWidths = newColWidths
         rowOffsets = newRowOffsets
         rowHeights = newRowHeights
         contentWidth = newContentWidth
         contentHeight = newContentHeight
-        version++
+        if (changed) {
+            rawVersion++
+            version = rawVersion
+        }
     }
 }
 
