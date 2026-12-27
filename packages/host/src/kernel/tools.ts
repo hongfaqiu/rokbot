@@ -71,6 +71,7 @@ import {
 } from './engine/tool-timeout-policy.js';
 import type { WorkflowResult, WorkflowSpec } from './engine/workflow-engine.js';
 import { isOasisAvailable, runOasisAction } from './oasis-browser.js';
+import { resolveEffectiveProactiveCallEnabled } from './proactive.js';
 import { compileVmprintPdf, type VmprintMargins, type VmprintPageSize, type VmprintPreset } from './vmprint-doc.js';
 import { registerToolHints } from './engine/tool-hints.js';
 import type { PromptRole } from './prompt-assembler.js';
@@ -932,6 +933,20 @@ export const KERNEL_TOOL_SPECS: ToolSpec[] = [
         toAgentName: { type: 'string', description: 'Target teammate bot name (used when toAgentId is omitted).' },
         reason: { type: 'string', description: 'Short handoff reason.' },
       },
+    },
+  },
+  {
+    name: 'CallUser',
+    description:
+      'Proactively ring the user with an incoming voice call popup when a brief live phone call is genuinely better than a text message (urgent blocker, time-sensitive reminder, or important milestone requiring immediate confirmation). Only available when enabled in settings.',
+    parameters: {
+      type: 'object',
+      properties: {
+        reason: { type: 'string', description: 'Short reason shown on the incoming call popup (max 240 chars).' },
+        openingLine: { type: 'string', description: 'First spoken sentence to say right after the user answers (plain natural speech, no markdown).' },
+        urgent: { type: 'boolean', description: 'Mark the incoming call as urgent.' },
+      },
+      required: ['reason'],
     },
   },
   {
@@ -2394,6 +2409,13 @@ export interface ToolRunnerHooks {
     toAgentName?: string;
     handoffGreeting?: string;
   };
+  initiateIncomingCallFn?: (params: {
+    agentId: string;
+    userId: string;
+    reason?: string;
+    openingLine?: string;
+    urgent?: boolean;
+  }) => { ok: true; call: { callId: string; agentId: string; status: string; reason?: string; expiresAtMs: number } } | { ok: false; status: number; error: string };
   runSubagentFn?: RunSubagentFn;
   spawnBackgroundSubagentFn?: SpawnBackgroundSubagentFn;
   awaitSubagentFn?: (subagentId: string, timeoutMs?: number, parentAgentId?: string) => Promise<unknown>;
@@ -2942,6 +2964,11 @@ export class ToolRunner {
     const botPerms = this.connectors?.getBotToolPermissions(agentId);
     const oasisEnabled = isOasisAvailable();
     const OASIS_TOOL_NAMES = new Set(['oasis_browse', 'oasis_act', 'oasis_print_pdf', 'oasis_render_png']);
+    const convForCallCheck = this.db.getAgentRecord(opts?.conversationAgentId ?? agentId);
+    const targetUserForCall = opts?.userId ?? this.db.getAgentRecord(agentId)?.ownerUserId;
+    const allowCallUser =
+      Boolean(convForCallCheck && !convForCallCheck.isGroup) &&
+      resolveEffectiveProactiveCallEnabled(this.db, agentId, targetUserForCall);
     const specs: ToolSpec[] = (
       excludeDemo
         ? KERNEL_TOOL_SPECS.filter((s) => !DEMO_ONLY_TOOL_NAMES.has(s.name))
@@ -2952,6 +2979,7 @@ export class ToolRunner {
       .filter((s) => !(!caps.hasGui && BOX_GUI_TOOLS.has(s.name)))
       .filter((s) => !(!caps.hasVnc && BOX_VNC_TOOLS.has(s.name)))
       .filter((s) => oasisEnabled || !OASIS_TOOL_NAMES.has(s.name))
+      .filter((s) => s.name !== 'CallUser' || allowCallUser)
       .filter((s) => botPerms?.tools[s.name] !== 'deny')
       .map((s) => adaptToolSpecForExecutionEnv(s, caps));
     const seen = new Set(specs.map((s) => s.name));
@@ -5353,6 +5381,65 @@ export class ToolRunner {
         reason: typeof args.reason === 'string' ? args.reason.trim() : undefined,
       });
       return { output: out, isError: !out.ok };
+    }
+
+    if (toolName === 'CallUser' || toolName === 'call_user') {
+      const convRec = this.db.getAgentRecord(convId);
+      if (!convRec || convRec.isGroup) {
+        return { output: { ok: false, error: 'CallUser is only supported for individual bots' }, isError: true };
+      }
+      if (!resolveEffectiveProactiveCallEnabled(this.db, agentId, userId)) {
+        return {
+          output: { ok: false, error: 'Proactive Bot calls are disabled in settings' },
+          isError: true,
+        };
+      }
+      if (!this.hooks.initiateIncomingCallFn) {
+        return { output: { ok: false, error: 'Incoming call service is unavailable' }, isError: true };
+      }
+      const reason = typeof args.reason === 'string' ? args.reason.trim().slice(0, 240) : '';
+      if (!reason) {
+        return { output: { ok: false, error: 'reason is required' }, isError: true };
+      }
+      const openingLine =
+        typeof args.openingLine === 'string' ? stripMarkdownForSpeech(args.openingLine).slice(0, 600) : undefined;
+      const urgent = args.urgent === true;
+      const result = this.hooks.initiateIncomingCallFn({
+        agentId,
+        userId,
+        reason,
+        openingLine: openingLine || undefined,
+        urgent,
+      });
+      if (!result.ok) {
+        return { output: { ok: false, error: result.error }, isError: true };
+      }
+      try {
+        const ownerId = convRec.ownerUserId ?? userId;
+        const histKey = `proactive_history:${ownerId}`;
+        const curHist = this.db.getJsonScope<Record<string, unknown>[]>(histKey, []);
+        curHist.unshift({
+          agentId,
+          botName: this.db.getAgentRecord(agentId)?.name ?? agentId,
+          trigger: 'call',
+          archetype: 'executive',
+          decision: 'sent',
+          preview: reason,
+          atMs: Date.now(),
+        });
+        this.db.setJsonScope(histKey, curHist.slice(0, 100));
+      } catch {
+        // non-fatal history log
+      }
+      return {
+        output: {
+          ok: true,
+          callId: result.call.callId,
+          status: result.call.status,
+          reason: result.call.reason ?? reason,
+          expiresAtMs: result.call.expiresAtMs,
+        },
+      };
     }
 
     if (toolName === 'ListPlugins') {

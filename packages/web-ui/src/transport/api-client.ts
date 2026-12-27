@@ -4503,11 +4503,49 @@ export class RokBotApi {
     agentId: string,
     audioProcessing: 'legacy' | 'native-aec-v1' = 'legacy',
     voice?: VoicePreference,
+    incomingCallId?: string,
   ): Promise<VoiceSessionResponse> {
     const r = await this.transport.request<VoiceSessionResponse>({
       method: 'POST',
       path: '/local/voice/session',
-      body: { agentId, audioProcessing, ...(voice ? { voice } : {}) },
+      body: {
+        agentId,
+        audioProcessing,
+        ...(voice ? { voice } : {}),
+        ...(incomingCallId ? { incomingCallId } : {}),
+      },
+    });
+    return r.data;
+  }
+
+  async getActiveIncomingCall(): Promise<{ ok?: boolean; call: Record<string, unknown> | null }> {
+    const r = await this.transport.request<{ ok?: boolean; call: Record<string, unknown> | null }>({
+      method: 'GET',
+      path: '/local/voice/incoming',
+    });
+    return r.data;
+  }
+
+  async respondIncomingCall(
+    callId: string,
+    action: 'accept' | 'decline',
+  ): Promise<{ ok?: boolean; callId?: string; status?: string }> {
+    const r = await this.transport.request<{ ok?: boolean; callId?: string; status?: string }>({
+      method: 'POST',
+      path: `/local/voice/incoming/${encodeURIComponent(callId)}/respond`,
+      body: { action },
+    });
+    return r.data;
+  }
+
+  async triggerProactiveCall(
+    agentId: string,
+    body: { reason?: string; openingLine?: string; urgent?: boolean; test?: boolean } = {},
+  ): Promise<{ ok?: boolean; call?: Record<string, unknown> }> {
+    const r = await this.transport.request<{ ok?: boolean; call?: Record<string, unknown> }>({
+      method: 'POST',
+      path: `/local/agents/${encodeURIComponent(agentId)}/proactive-call`,
+      body,
     });
     return r.data;
   }

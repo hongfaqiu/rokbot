@@ -668,6 +668,25 @@ async function main(): Promise<void> {
     return bestId;
   };
 
+  let activeIncomingCallAlert: { callId: string; notif: Notification | null } | null = null;
+  const dismissIncomingCallAlert = (callId?: string) => {
+    if (activeIncomingCallAlert && (!callId || activeIncomingCallAlert.callId === callId)) {
+      try {
+        activeIncomingCallAlert.notif?.close();
+      } catch {
+        // ignore
+      }
+      activeIncomingCallAlert = null;
+    }
+    if (mainWindow && !mainWindow.isDestroyed()) {
+      try {
+        mainWindow.flashFrame(false);
+      } catch {
+        // ignore
+      }
+    }
+  };
+
   const dispatchNativeNotification = async (decision: NotificationDecision): Promise<void> => {
     const openDecisionTarget = () => {
       const parsedLink = decision.deepLink ? parseDeepLink(decision.deepLink) : null;
@@ -956,6 +975,7 @@ async function main(): Promise<void> {
       'activity-inbox',
       'notifications-read',
       'voice-call-nudge',
+      'incoming-call',
       'app-update',
       'desktop-update-command',
       'host-updating',
@@ -1037,6 +1057,63 @@ async function main(): Promise<void> {
       } else if (stream === 'events' && event.channel === 'host-updating') {
         // Seamless Host self-update restart window (~15s); let SSE reconnect cleanly without noisy error toast.
         syncTrayStatus();
+      } else if (stream === 'events' && event.channel === 'incoming-call' && event.payload && typeof event.payload === 'object') {
+        const p = event.payload as Record<string, unknown>;
+        const action = typeof p.action === 'string' ? p.action : '';
+        const callId = typeof p.callId === 'string' ? p.callId : '';
+        const agentName = typeof p.agentName === 'string' && p.agentName.trim() ? p.agentName.trim() : 'RokBot';
+        const reason = typeof p.reason === 'string' && p.reason.trim() ? p.reason.trim() : '正在向你发起语音来电';
+        if (action === 'ringing' && callId && !isHeadlessSmoke) {
+          showAndFocusMainWindow();
+          if (!mainWindow || mainWindow.isDestroyed() || !mainWindow.isFocused()) {
+            if (process.platform === 'darwin') {
+              try {
+                app.dock?.bounce?.('critical');
+              } catch {
+                // ignore
+              }
+            } else {
+              try {
+                mainWindow?.flashFrame?.(true);
+              } catch {
+                // ignore
+              }
+            }
+          }
+          dismissIncomingCallAlert();
+          if (Notification.isSupported()) {
+            try {
+              const icon = nativeImage.createFromPath(resolveIconAsset(assetsDir, 'rokbot-icon-128.png'));
+              const notif = new Notification({
+                title: agentName,
+                body: reason,
+                urgency: 'critical',
+                icon: icon.isEmpty() ? undefined : icon,
+              });
+              activeNotifications.add(notif);
+              const release = () => {
+                activeNotifications.delete(notif);
+                if (activeIncomingCallAlert?.notif === notif) {
+                  activeIncomingCallAlert = null;
+                }
+              };
+              notif.on('close', release);
+              notif.on('failed', release);
+              notif.on('click', () => {
+                release();
+                showAndFocusMainWindow();
+              });
+              activeIncomingCallAlert = { callId, notif };
+              notif.show();
+            } catch {
+              activeIncomingCallAlert = { callId, notif: null };
+            }
+          } else {
+            activeIncomingCallAlert = { callId, notif: null };
+          }
+        } else if (action && action !== 'ringing') {
+          dismissIncomingCallAlert(callId || undefined);
+        }
       }
       if (stream === 'events' && event.channel === 'host-settings' && shouldSyncLocalToolPermissionFromSse(event.payload)) {
         const seq = ++hostSettingsPermSyncSeq;

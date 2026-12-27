@@ -866,6 +866,7 @@ interface ProactiveDefaultsShape {
   enabled: boolean;
   mode: 'off' | 'task_only' | 'full';
   personaAdapt: boolean;
+  proactiveCallEnabled: boolean;
   quietHours: { enabled: boolean; start: string; end: string };
   maxDailyPerBot: number;
   minIntervalMinutes: number;
@@ -875,7 +876,7 @@ interface ProactiveBotItem {
   agentId: string;
   name: string;
   persona?: { labelZh?: string; labelEn?: string };
-  effective?: { mode?: string; maxDaily?: number };
+  effective?: { mode?: string; proactiveCallEnabled?: boolean; maxDaily?: number };
   state?: { dailySentCount?: number; inQuietHours?: boolean; backedOff?: boolean };
 }
 
@@ -883,6 +884,7 @@ const DEFAULT_UI_PROACTIVE: ProactiveDefaultsShape = {
   enabled: false,
   mode: 'full',
   personaAdapt: true,
+  proactiveCallEnabled: false,
   quietHours: { enabled: true, start: '22:30', end: '08:00' },
   maxDailyPerBot: 3,
   minIntervalMinutes: 60,
@@ -905,6 +907,7 @@ function parseProactiveDefaults(res: Record<string, unknown> | null | undefined)
     enabled: Boolean(raw.enabled),
     mode: modeVal,
     personaAdapt: typeof raw.personaAdapt === 'boolean' ? raw.personaAdapt : true,
+    proactiveCallEnabled: raw.proactiveCallEnabled === true,
     quietHours: {
       enabled: typeof qh.enabled === 'boolean' ? qh.enabled : true,
       start: typeof qh.start === 'string' && qh.start ? qh.start : '22:30',
@@ -1045,6 +1048,27 @@ export const ProactiveSettingsPanel: React.FC = () => {
           />
         </div>
 
+        <div className="pt-3 border-t border-[var(--rok-border-subtle)] flex items-center justify-between gap-3" data-setting-item-id="proactive.call">
+          <div className="min-w-0">
+            <div className="text-sm font-semibold text-[var(--rok-text-primary)]">
+              {bi('允许 Bot 主动打电话', 'Allow Proactive Bot Calls', lang)}
+            </div>
+            <p className="text-xs text-[var(--rok-text-muted)] mt-0.5">
+              {bi(
+                '默认关闭。开启后，Bot 遇到紧急阻塞或重要确认时会发起语音来电并弹出电话弹窗。',
+                'Off by default. When enabled, Bots can ring you with an incoming call popup for urgent updates or confirmations.',
+                lang,
+              )}
+            </p>
+          </div>
+          <RokBotSwitch
+            testId="proactive-call-switch"
+            checked={defaults.proactiveCallEnabled}
+            disabled={saving}
+            onChange={(checked) => void patchDefaults({ proactiveCallEnabled: checked })}
+          />
+        </div>
+
         <div className="pt-3 border-t border-[var(--rok-border-subtle)] space-y-2">
           <div className="text-xs font-medium text-[var(--rok-text-secondary)]">
             {bi('默认主动模式', 'Default Mode', lang)}
@@ -1176,15 +1200,41 @@ export const ProactiveSettingsPanel: React.FC = () => {
                     )}
                   </div>
                 </div>
-                <button
-                  type="button"
-                  data-testid={`proactive-trigger-${bot.agentId}`}
-                  disabled={triggeringId === bot.agentId}
-                  onClick={() => void handleTrigger(bot.agentId, bot.name)}
-                  className="h-7 px-3 rounded-full border border-[var(--rok-border)] bg-[var(--rok-bg-surface-2)] hover:bg-[var(--rok-ripple)] text-[11.5px] font-medium cursor-pointer shrink-0 disabled:opacity-50"
-                >
-                  {triggeringId === bot.agentId ? bi('触发中…', 'Running…', lang) : bi('立即测试', 'Test', lang)}
-                </button>
+                <div className="flex items-center gap-1.5 shrink-0">
+                  <button
+                    type="button"
+                    data-testid={`proactive-call-test-${bot.agentId}`}
+                    onClick={() => {
+                      void api
+                        .triggerProactiveCall(bot.agentId, {
+                          test: true,
+                          reason: bi(
+                            `${bot.name} 正在向你发起测试通话`,
+                            `${bot.name} is placing a test call`,
+                            lang,
+                          ),
+                        })
+                        .then(() =>
+                          pushToast(bi(`已发起 ${bot.name} 测试来电`, `Started test call from ${bot.name}`, lang), 'success'),
+                        )
+                        .catch((err) =>
+                          pushToast(err instanceof Error ? err.message : bi('发起测试来电失败', 'Test call failed', lang), 'danger'),
+                        );
+                    }}
+                    className="h-7 px-3 rounded-full border border-[var(--rok-border)] bg-[var(--rok-bg-surface-2)] hover:bg-[var(--rok-ripple)] text-[11.5px] font-medium cursor-pointer shrink-0"
+                  >
+                    {bi('测试来电', 'Test Call', lang)}
+                  </button>
+                  <button
+                    type="button"
+                    data-testid={`proactive-trigger-${bot.agentId}`}
+                    disabled={triggeringId === bot.agentId}
+                    onClick={() => void handleTrigger(bot.agentId, bot.name)}
+                    className="h-7 px-3 rounded-full border border-[var(--rok-border)] bg-[var(--rok-bg-surface-2)] hover:bg-[var(--rok-ripple)] text-[11.5px] font-medium cursor-pointer shrink-0 disabled:opacity-50"
+                  >
+                    {triggeringId === bot.agentId ? bi('触发中…', 'Running…', lang) : bi('立即测试', 'Test', lang)}
+                  </button>
+                </div>
               </div>
             ))}
           </div>

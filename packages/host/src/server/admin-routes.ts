@@ -252,6 +252,7 @@ const ADMIN_DEFAULT_PROACTIVE_DEFAULTS = {
   enabled: true,
   mode: 'full' as 'off' | 'task_only' | 'full',
   personaAdapt: true,
+  proactiveCallEnabled: false,
   quietHours: { enabled: true, start: '22:30', end: '08:00' },
   maxDailyPerBot: 3,
   minIntervalMinutes: 60,
@@ -314,6 +315,10 @@ function readProactiveBotRow(
     enabled: Boolean(row.enabled),
     mode,
     styleOverride: typeof row.style_override === 'string' ? row.style_override : 'auto',
+    proactiveCallMode:
+      row.proactive_call_mode === 'on' || row.proactive_call_mode === 'off'
+        ? (row.proactive_call_mode as 'on' | 'off')
+        : ('inherit' as const),
     cooldownMinutes,
     ...(degradation ? { degradation } : {}),
     quietHours: {
@@ -355,6 +360,12 @@ function upsertProactiveBotRow(db: HostDatabase, agentId: string, patch: Record<
     ['auto', 'executive', 'companion', 'coach', 'researcher', 'concise'].includes(patch.styleOverride)
       ? patch.styleOverride
       : (cur?.styleOverride ?? 'auto');
+  const proactiveCallMode: 'inherit' | 'on' | 'off' =
+    patch.proactiveCallMode === 'inherit' || patch.proactiveCallMode === 'on' || patch.proactiveCallMode === 'off'
+      ? patch.proactiveCallMode
+      : typeof patch.proactiveCallEnabled === 'boolean'
+        ? (patch.proactiveCallEnabled ? 'on' : 'off')
+        : (cur?.proactiveCallMode ?? 'inherit');
   const cooldownMinutes =
     typeof patch.cooldownMinutes === 'number' && Number.isFinite(patch.cooldownMinutes)
       ? Math.max(0, Math.round(patch.cooldownMinutes))
@@ -393,13 +404,14 @@ function upsertProactiveBotRow(db: HostDatabase, agentId: string, patch: Record<
   db.db
     .prepare(
       `INSERT INTO proactive_configs (
-         agent_id, enabled, mode, style_override, cooldown_minutes, quiet_hours_mode, quiet_hours_start,
+         agent_id, enabled, mode, style_override, proactive_call_mode, cooldown_minutes, quiet_hours_mode, quiet_hours_start,
          quiet_hours_end, time_zone, custom_hint, topics_json, max_daily_messages, updated_at_ms
-       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
        ON CONFLICT(agent_id) DO UPDATE SET
          enabled = excluded.enabled,
          mode = excluded.mode,
          style_override = excluded.style_override,
+         proactive_call_mode = excluded.proactive_call_mode,
          cooldown_minutes = excluded.cooldown_minutes,
          quiet_hours_mode = excluded.quiet_hours_mode,
          quiet_hours_start = excluded.quiet_hours_start,
@@ -415,6 +427,7 @@ function upsertProactiveBotRow(db: HostDatabase, agentId: string, patch: Record<
       enabled ? 1 : 0,
       mode,
       styleOverride,
+      proactiveCallMode,
       cooldownMinutes,
       quietHoursMode,
       quietHoursStart,
@@ -2022,6 +2035,7 @@ export async function handleAdminApi(
         'enabled',
         'mode',
         'personaAdapt',
+        'proactiveCallEnabled',
         'quietHours',
         'maxDailyPerBot',
         'minIntervalMinutes',
@@ -2063,6 +2077,7 @@ export async function handleAdminApi(
               }
             : {}),
           ...(typeof dPatch.personaAdapt === 'boolean' ? { personaAdapt: dPatch.personaAdapt } : {}),
+          ...(typeof dPatch.proactiveCallEnabled === 'boolean' ? { proactiveCallEnabled: dPatch.proactiveCallEnabled } : {}),
           ...(dPatch.quietHours && typeof dPatch.quietHours === 'object'
             ? {
                 quietHours: {

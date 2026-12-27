@@ -288,6 +288,7 @@ CREATE TABLE IF NOT EXISTS proactive_configs (
   enabled INTEGER NOT NULL DEFAULT 0,
   mode TEXT NOT NULL DEFAULT 'inherit',
   style_override TEXT NOT NULL DEFAULT 'auto',
+  proactive_call_mode TEXT NOT NULL DEFAULT 'inherit',
   cooldown_minutes INTEGER NOT NULL DEFAULT 60,
   quiet_hours_mode TEXT NOT NULL DEFAULT 'inherit',
   quiet_hours_start TEXT,
@@ -802,6 +803,7 @@ export function openSqlite(dbPath: string): Database.Database {
   ensureColumn(db, 'agent_tasks', 'task_key', 'TEXT');
   ensureColumn(db, 'agent_tasks', 'notes', "TEXT NOT NULL DEFAULT ''");
   ensureColumn(db, 'proactive_configs', 'quiet_hours_mode', "TEXT NOT NULL DEFAULT 'inherit'");
+  ensureColumn(db, 'proactive_configs', 'proactive_call_mode', "TEXT NOT NULL DEFAULT 'inherit'");
   ensureColumn(db, 'proactive_configs', 'last_sent_at_ms', 'INTEGER NOT NULL DEFAULT 0');
   ensureColumn(db, 'automations', 'trigger_type', "TEXT NOT NULL DEFAULT 'cron'");
   ensureColumn(db, 'automations', 'last_status', 'TEXT');

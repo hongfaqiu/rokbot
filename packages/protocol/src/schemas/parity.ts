@@ -63,6 +63,7 @@ export const ProactiveBotConfigSchema = z
     enabled: z.boolean().default(false),
     mode: ProactiveModeSchema.default('inherit'),
     styleOverride: z.enum(['auto', 'executive', 'companion', 'coach', 'researcher', 'concise']).default('auto').optional(),
+    proactiveCallMode: z.enum(['inherit', 'on', 'off']).default('inherit').optional(),
     cooldownMinutes: z.number().int().nonnegative().default(60),
     quietHoursStart: z.string().optional(),
     quietHoursEnd: z.string().optional(),

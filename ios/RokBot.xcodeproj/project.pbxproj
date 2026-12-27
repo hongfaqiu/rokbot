@@ -21,6 +21,7 @@
 		B5BB972371A836F1A2495BE2 /* ContextInspectorView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 169E025F1E0CB7C524A76A73 /* ContextInspectorView.swift */; };
 		8F713F7310EDFE1967B81E79 /* FilePreviewSheet.swift in Sources */ = {isa = PBXBuildFile; fileRef = 6EBB5B199E81AB19E40457E9 /* FilePreviewSheet.swift */; };
 		5682A7E1070F8B640640FCC1 /* HomeView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9C666FDBDED74B7E3B21DC87 /* HomeView.swift */; };
+		94E87730784540DFC6AF8CEE /* IncomingCallOverlay.swift in Sources */ = {isa = PBXBuildFile; fileRef = 442C239A05182A2B239E4477 /* IncomingCallOverlay.swift */; };
 		CC58DAFAA5974C318A5D7A6F /* LiveActivityController.swift in Sources */ = {isa = PBXBuildFile; fileRef = 664DC2ADE601DB7BB98C70D0 /* LiveActivityController.swift */; };
 		E87FD3BA9291B63F065CD7C9 /* LivingBrandViews.swift in Sources */ = {isa = PBXBuildFile; fileRef = C337F1F52860CDFAC1F0EBA1 /* LivingBrandViews.swift */; };
 		47D34D74753D66CD11D4FA35 /* LocalNotificationManager.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5FBC4F6F5DD5D39AC5F06E3A /* LocalNotificationManager.swift */; };
@@ -90,6 +91,7 @@
 		169E025F1E0CB7C524A76A73 /* ContextInspectorView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "ContextInspectorView.swift"; sourceTree = "<group>"; };
 		6EBB5B199E81AB19E40457E9 /* FilePreviewSheet.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "FilePreviewSheet.swift"; sourceTree = "<group>"; };
 		9C666FDBDED74B7E3B21DC87 /* HomeView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "HomeView.swift"; sourceTree = "<group>"; };
+		442C239A05182A2B239E4477 /* IncomingCallOverlay.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "IncomingCallOverlay.swift"; sourceTree = "<group>"; };
 		664DC2ADE601DB7BB98C70D0 /* LiveActivityController.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "LiveActivityController.swift"; sourceTree = "<group>"; };
 		C337F1F52860CDFAC1F0EBA1 /* LivingBrandViews.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "LivingBrandViews.swift"; sourceTree = "<group>"; };
 		5FBC4F6F5DD5D39AC5F06E3A /* LocalNotificationManager.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "LocalNotificationManager.swift"; sourceTree = "<group>"; };
@@ -177,6 +179,7 @@
 				169E025F1E0CB7C524A76A73 /* ContextInspectorView.swift */,
 				6EBB5B199E81AB19E40457E9 /* FilePreviewSheet.swift */,
 				9C666FDBDED74B7E3B21DC87 /* HomeView.swift */,
+				442C239A05182A2B239E4477 /* IncomingCallOverlay.swift */,
 				664DC2ADE601DB7BB98C70D0 /* LiveActivityController.swift */,
 				C337F1F52860CDFAC1F0EBA1 /* LivingBrandViews.swift */,
 				5FBC4F6F5DD5D39AC5F06E3A /* LocalNotificationManager.swift */,
@@ -361,6 +364,7 @@
 				B5BB972371A836F1A2495BE2 /* ContextInspectorView.swift in Sources */,
 				8F713F7310EDFE1967B81E79 /* FilePreviewSheet.swift in Sources */,
 				5682A7E1070F8B640640FCC1 /* HomeView.swift in Sources */,
+				94E87730784540DFC6AF8CEE /* IncomingCallOverlay.swift in Sources */,
 				CC58DAFAA5974C318A5D7A6F /* LiveActivityController.swift in Sources */,
 				E87FD3BA9291B63F065CD7C9 /* LivingBrandViews.swift in Sources */,
 				47D34D74753D66CD11D4FA35 /* LocalNotificationManager.swift in Sources */,

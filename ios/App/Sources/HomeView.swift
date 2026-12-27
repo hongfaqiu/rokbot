@@ -2324,7 +2324,14 @@ private struct AgentListRow: View, Equatable {
             }
             return parsed
         case .running:
-            return ParsedRichPreview(body: previewText)
+            let body: String
+            if let prog = agent.progressText, !prog.isEmpty {
+                body = TranscriptNormaliser.stripMarkdownForPreview(prog)
+            } else {
+                let raw = TranscriptNormaliser.stripMarkdownForPreview(agent.previewText)
+                body = raw.isEmpty ? L10n.t("正在处理…", "Working…") : "\(raw)…"
+            }
+            return ParsedRichPreview(body: body)
         case .unread, .read:
             let parsed = agent.parsedRichPreview
             if parsed.mediaKind != nil || !parsed.toneTags.isEmpty || !parsed.body.isEmpty {

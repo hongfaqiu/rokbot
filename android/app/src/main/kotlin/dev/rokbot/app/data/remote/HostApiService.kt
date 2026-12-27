@@ -2638,13 +2638,16 @@ class HostApiService(
     suspend fun createVoiceSession(
         agentId: String,
         voiceId: String? = null,
-        speed: Float? = null
+        speed: Float? = null,
+        incomingCallId: String? = null
     ): VoiceSessionResponse {
         val cleanVoiceId = voiceId?.trim()?.takeIf { it.isNotEmpty() }
         val nonDefaultSpeed = speed?.takeIf { it in 0.5f..2.0f }
+        val cleanIncomingId = incomingCallId?.trim()?.takeIf { it.isNotEmpty() }
         return postJson("/local/voice/session", buildJsonObject {
             put("agentId", agentId)
             put("audioProcessing", "native-aec-v1")
+            if (cleanIncomingId != null) put("incomingCallId", cleanIncomingId)
             if (cleanVoiceId != null || nonDefaultSpeed != null) {
                 putJsonObject("voice") {
                     if (cleanVoiceId != null) put("id", cleanVoiceId)
@@ -2653,6 +2656,42 @@ class HostApiService(
             }
         })
     }
+
+    suspend fun getActiveIncomingCall(): IncomingVoiceCallEvent? {
+        val raw = runCatching { requestRaw("GET", "/local/voice/incoming", null, 15L) }.getOrNull() ?: return null
+        val root = runCatching { json.parseToJsonElement(raw).jsonObject }.getOrNull() ?: return null
+        val obj = root["call"] as? JsonObject ?: return null
+        val status = obj["status"]?.jsonPrimitive?.contentOrNull
+        if (status != "ringing") return null
+        val callId = obj["callId"]?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() } ?: return null
+        val agentId = obj["agentId"]?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() } ?: return null
+        val nowMs = System.currentTimeMillis()
+        return IncomingVoiceCallEvent(
+            callId = callId,
+            agentId = agentId,
+            agentName = obj["agentName"]?.jsonPrimitive?.contentOrNull,
+            agentTitle = obj["agentTitle"]?.jsonPrimitive?.contentOrNull,
+            avatarColor = obj["avatarColor"]?.jsonPrimitive?.contentOrNull,
+            avatarShape = obj["avatarShape"]?.jsonPrimitive?.contentOrNull,
+            avatarStyle = obj["avatarStyle"]?.jsonPrimitive?.contentOrNull,
+            avatarUrl = obj["avatarUrl"]?.jsonPrimitive?.contentOrNull,
+            reason = obj["reason"]?.jsonPrimitive?.contentOrNull,
+            openingLine = obj["openingLine"]?.jsonPrimitive?.contentOrNull,
+            urgent = obj["urgent"]?.jsonPrimitive?.booleanOrNull ?: false,
+            createdAtMs = obj["createdAtMs"]?.jsonPrimitive?.longOrNull ?: nowMs,
+            expiresAtMs = obj["expiresAtMs"]?.jsonPrimitive?.longOrNull ?: (nowMs + 45_000L)
+        )
+    }
+
+    suspend fun respondIncomingCall(callId: String, action: String): Boolean = runCatching {
+        requestRaw(
+            "POST",
+            "/local/voice/incoming/${java.net.URLEncoder.encode(callId, "UTF-8")}/respond",
+            buildJsonObject { put("action", action) }.toString(),
+            15L
+        )
+        true
+    }.getOrDefault(false)
 
     suspend fun getVoiceOptions(): VoiceOptionsResponse = getJson("/local/voice/options")
 

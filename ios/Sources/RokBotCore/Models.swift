@@ -6511,3 +6511,71 @@ public struct VoiceCallNudge: Sendable, Hashable, Identifiable, Codable {
         )
     }
 }
+
+public struct IncomingVoiceCall: Sendable, Hashable, Identifiable, Codable {
+    public var id: String { callId }
+    public var callId: String
+    public var agentId: String
+    public var agentName: String?
+    public var agentTitle: String?
+    public var avatarColor: String?
+    public var avatarShape: String?
+    public var avatarStyle: String?
+    public var avatarUrl: String?
+    public var reason: String?
+    public var openingLine: String?
+    public var urgent: Bool
+    public var createdAtMs: Double
+    public var expiresAtMs: Double
+
+    public init(
+        callId: String,
+        agentId: String,
+        agentName: String? = nil,
+        agentTitle: String? = nil,
+        avatarColor: String? = nil,
+        avatarShape: String? = nil,
+        avatarStyle: String? = nil,
+        avatarUrl: String? = nil,
+        reason: String? = nil,
+        openingLine: String? = nil,
+        urgent: Bool = false,
+        createdAtMs: Double = Date().timeIntervalSince1970 * 1000,
+        expiresAtMs: Double = (Date().timeIntervalSince1970 + 45) * 1000
+    ) {
+        self.callId = callId
+        self.agentId = agentId
+        self.agentName = agentName
+        self.agentTitle = agentTitle
+        self.avatarColor = avatarColor
+        self.avatarShape = avatarShape
+        self.avatarStyle = avatarStyle
+        self.avatarUrl = avatarUrl
+        self.reason = reason
+        self.openingLine = openingLine
+        self.urgent = urgent
+        self.createdAtMs = createdAtMs
+        self.expiresAtMs = expiresAtMs
+    }
+
+    public init?(json: JSONValue) {
+        guard let callId = json["callId"]?.text, !callId.isEmpty,
+              let agentId = json["agentId"]?.text, !agentId.isEmpty else { return nil }
+        let nowMs = Date().timeIntervalSince1970 * 1000
+        self.init(
+            callId: callId,
+            agentId: agentId,
+            agentName: json["agentName"]?.text,
+            agentTitle: json["agentTitle"]?.text,
+            avatarColor: json["avatarColor"]?.text,
+            avatarShape: json["avatarShape"]?.text,
+            avatarStyle: json["avatarStyle"]?.text,
+            avatarUrl: json["avatarUrl"]?.text,
+            reason: json["reason"]?.text,
+            openingLine: json["openingLine"]?.text,
+            urgent: json["urgent"]?.bool ?? false,
+            createdAtMs: json["createdAtMs"]?.double ?? nowMs,
+            expiresAtMs: json["expiresAtMs"]?.double ?? (nowMs + 45_000)
+        )
+    }
+}

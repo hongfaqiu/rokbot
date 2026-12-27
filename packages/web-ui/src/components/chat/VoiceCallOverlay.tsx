@@ -1463,8 +1463,13 @@ export const VoiceCallOverlay: React.FC<{ hiddenByNav?: boolean }> = ({ hiddenBy
 
     const startSession = () => {
       if (cancelled || userEndedRef.current) return;
-      void api
-        .createVoiceSession(agentId, 'native-aec-v1', sessionVoicePref)
+      const pendingIncomingCallId = useUiStore.getState().pendingIncomingCallId ?? undefined;
+      if (pendingIncomingCallId) {
+        useUiStore.getState().setPendingIncomingCallId(null);
+      }
+      void (pendingIncomingCallId
+        ? api.createVoiceSession(agentId, 'native-aec-v1', sessionVoicePref, pendingIncomingCallId)
+        : api.createVoiceSession(agentId, 'native-aec-v1', sessionVoicePref))
         .then(async (session) => {
           if (cancelled || userEndedRef.current) return;
           if ((session as { callId?: string }).callId) {

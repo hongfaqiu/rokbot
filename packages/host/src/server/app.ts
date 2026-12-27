@@ -440,10 +440,11 @@ export class HostServer {
       const turnReply = this.db.getLatestVisibleBotReplyAfterSeq(agentId, beforeSeq);
       return turnReply?.preview ? turnReply.preview.replace(/\s+/g, ' ').slice(0, 240) : undefined;
     });
-    this.voice = new VoiceGateway(this.db, this.bus, this.kernel, opts.fetchImpl);
+    this.voice = new VoiceGateway(this.db, this.bus, this.kernel, opts.fetchImpl, this.push);
     this.kernel.setVoiceMainThreadNoticeHandler((notice) => this.voice.notifyMainThreadEvent(notice));
     this.kernel.tools.setHooks({
       transferVoiceCallFn: (p) => this.voice.transferCallForAgent(p),
+      initiateIncomingCallFn: (p) => this.voice.initiateIncomingCall(p),
     });
     this.vnc = new VncProxy(this.boxManager, this.db);
     this.teach = new TeachRecordingService(this.db, this.bus, this.boxManager);

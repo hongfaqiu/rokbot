@@ -21,6 +21,7 @@ export const CORE_ALWAYS_ON_TOOLS: ReadonlySet<string> = new Set([
   'send_file',
   'box_send_file',
   'SendVoiceNote',
+  'CallUser',
   'GenerateImage',
   'GenerateVideo',
   'TranscribeAudio',

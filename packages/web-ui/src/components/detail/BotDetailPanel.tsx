@@ -2919,6 +2919,46 @@ export const BotDetailPanel: React.FC<{ isCompact?: boolean }> = ({ isCompact = 
                 })}
               </div>
 
+              <div className="pt-2 border-t border-[var(--rok-border-subtle)] space-y-2">
+                <div className="text-[12px] font-semibold text-[var(--rok-text-primary)]">
+                  {bi('主动语音来电', 'Proactive voice calls', lang)}
+                </div>
+                <div className="flex flex-wrap gap-1 p-1 rounded-[12px] bg-[var(--rok-bg-surface-2)]">
+                  {(
+                    [
+                      { id: 'inherit', zh: '跟随全局', en: 'Inherit' },
+                      { id: 'on', zh: '允许来电', en: 'Allow' },
+                      { id: 'off', zh: '关闭', en: 'Off' },
+                    ] as const
+                  ).map((opt) => {
+                    const curCallMode = String(proactiveCfg.proactiveCallMode ?? 'inherit');
+                    const active = curCallMode === opt.id;
+                    return (
+                      <button
+                        key={opt.id}
+                        type="button"
+                        onClick={() =>
+                          void api
+                            .updateBotProactive(agent.id, { ...proactiveCfg, proactiveCallMode: opt.id })
+                            .then((res) => {
+                              const cfg = (res as { config?: Record<string, unknown> }).config ?? res;
+                              setProactiveCfg(cfg && typeof cfg === 'object' ? cfg : { ...proactiveCfg, proactiveCallMode: opt.id });
+                            })
+                            .catch(() => setProactiveCfg({ ...proactiveCfg, proactiveCallMode: opt.id }))
+                        }
+                        className={`flex-1 h-7 px-2 rounded-[9px] text-[11px] font-semibold cursor-pointer transition ${
+                          active
+                            ? 'bg-[var(--rok-bg-card)] text-[var(--rok-text-primary)] shadow-xs'
+                            : 'text-[var(--rok-text-muted)] hover:text-[var(--rok-text-primary)]'
+                        }`}
+                      >
+                        {bi(opt.zh, opt.en, lang)}
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+
               <button
                 type="button"
                 onClick={() =>

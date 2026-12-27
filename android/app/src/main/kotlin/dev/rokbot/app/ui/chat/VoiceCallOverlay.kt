@@ -594,6 +594,8 @@ class VoiceCallSessionController {
         private set
     var activeCallId by mutableStateOf<String?>(null)
         private set
+    var pendingIncomingCallId by mutableStateOf<String?>(null)
+        private set
     var allAgents by mutableStateOf<List<AgentSummary>>(emptyList())
         private set
     var gatewayUrl by mutableStateOf<String?>(null)
@@ -635,10 +637,14 @@ class VoiceCallSessionController {
         agent: AgentSummary,
         agents: List<AgentSummary>,
         gateway: String?,
-        callId: String? = null
+        callId: String? = null,
+        incomingCallId: String? = null
     ) {
         allAgents = agents
         gatewayUrl = gateway
+        if (!incomingCallId.isNullOrBlank()) {
+            pendingIncomingCallId = incomingCallId
+        }
         val current = activeAgent
         if (current != null && current.id == agent.id && phase != VoiceCallPhase.ENDING) {
             if (activeCallId.isNullOrBlank()) {
@@ -655,6 +661,12 @@ class VoiceCallSessionController {
         isMuted = false
         sessionKey += 1
         isSheetVisible = true
+    }
+
+    fun consumePendingIncomingCallId(): String? {
+        val id = pendingIncomingCallId
+        pendingIncomingCallId = null
+        return id
     }
 
     fun minimizeSheet() {
@@ -2000,7 +2012,8 @@ private fun VoiceCallSessionContent(
                     delay(1000L * reconnectAttempt)
                 }
                 if (userEndedCall) return@launch
-                val session = repository.createVoiceSessionWithPreference(agent.id)
+                val pendingInc = controller.consumePendingIncomingCallId()
+                val session = repository.createVoiceSessionWithPreference(agent.id, incomingCallId = pendingInc)
                 val baseGateway = repository.api.resolveGatewayUrl()?.trimEnd('/').orEmpty()
                 val wsUrl = when {
                     session.websocketUrl.startsWith("ws://") || session.websocketUrl.startsWith("wss://") -> session.websocketUrl

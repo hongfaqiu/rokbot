@@ -4,6 +4,7 @@ import type { IncomingMessage } from 'node:http';
 import type { Duplex } from 'node:stream';
 import { WebSocketServer, type WebSocket } from 'ws';
 import type { EventBus } from '../events/bus.js';
+import type { PushDispatcher } from '../notifications/push.js';
 import { VoiceScreenTimeline } from '../kernel/engine/index.js';
 import type { AgentKernel } from '../kernel/kernel.js';
 import type { FetchLike } from '../kernel/providers/types.js';
@@ -916,6 +917,27 @@ export interface VoiceCallRecord {
   createdAtMs: number;
 }
 
+export interface IncomingVoiceCall {
+  callId: string;
+  agentId: string;
+  userId: string;
+  agentName?: string;
+  agentTitle?: string;
+  avatarColor?: string;
+  avatarShape?: string;
+  avatarStyle?: string;
+  avatarUrl?: string | null;
+  reason?: string;
+  openingLine?: string;
+  urgent?: boolean;
+  status: 'ringing' | 'accepted' | 'declined' | 'missed' | 'cancelled';
+  createdAtMs: number;
+  expiresAtMs: number;
+  acceptedByDeviceId?: string | null;
+}
+
+const INCOMING_CALL_RING_TIMEOUT_MS = 45_000;
+
 interface PendingVoiceSession {
   secret: string;
   callId: string;
@@ -925,6 +947,8 @@ interface PendingVoiceSession {
   audioProcessing: string;
   voice: NormalizedVoicePreference;
   expiresAtMs: number;
+  openingLine?: string;
+  callReason?: string;
 }
 
 interface ActiveAgentCall {
@@ -1098,13 +1122,249 @@ export class VoiceGateway {
   private readonly pending = new Map<string, PendingVoiceSession>();
   private readonly activeCallsByDevice = new Map<string, { callId: string; agentId: string; startedAt: number; ws: WebSocket }>();
   private readonly activeCallsByAgent = new Map<string, ActiveAgentCall>();
+  private readonly incomingCallsById = new Map<string, IncomingVoiceCall>();
+  private readonly incomingCallTimers = new Map<string, ReturnType<typeof setTimeout>>();
 
   constructor(
     private readonly db: HostDatabase,
     private readonly bus?: EventBus,
     private readonly kernel?: AgentKernel,
     private readonly fetchImpl?: FetchLike,
+    private readonly push?: PushDispatcher,
   ) {}
+
+  private clearIncomingCallTimer(callId: string): void {
+    const t = this.incomingCallTimers.get(callId);
+    if (t) {
+      clearTimeout(t);
+      this.incomingCallTimers.delete(callId);
+    }
+  }
+
+  private pruneExpiredIncomingCalls(now = Date.now()): void {
+    for (const [id, call] of this.incomingCallsById) {
+      if (call.status !== 'ringing' && now - call.expiresAtMs > 5 * 60_000) {
+        this.incomingCallsById.delete(id);
+        this.clearIncomingCallTimer(id);
+      }
+    }
+  }
+
+  hasActiveCallForUser(userId: string): boolean {
+    for (const active of this.activeCallsByAgent.values()) {
+      if (active.userId === userId) return true;
+    }
+    const now = Date.now();
+    for (const inc of this.incomingCallsById.values()) {
+      if (inc.userId === userId && inc.status === 'ringing' && inc.expiresAtMs > now) return true;
+    }
+    return false;
+  }
+
+  getActiveIncomingCallForUser(userId: string): IncomingVoiceCall | null {
+    const now = Date.now();
+    this.pruneExpiredIncomingCalls(now);
+    let latest: IncomingVoiceCall | null = null;
+    for (const inc of this.incomingCallsById.values()) {
+      if (inc.userId === userId && inc.status === 'ringing' && inc.expiresAtMs > now) {
+        if (!latest || inc.createdAtMs > latest.createdAtMs) latest = inc;
+      }
+    }
+    return latest ? { ...latest } : null;
+  }
+
+  private publishIncomingCallEvent(call: IncomingVoiceCall): void {
+    this.bus?.publish(
+      'incoming-call',
+      {
+        action: call.status,
+        callId: call.callId,
+        agentId: call.agentId,
+        agentName: call.agentName,
+        agentTitle: call.agentTitle,
+        avatarColor: call.avatarColor,
+        avatarShape: call.avatarShape,
+        avatarStyle: call.avatarStyle,
+        avatarUrl: call.avatarUrl ?? null,
+        reason: call.reason,
+        openingLine: call.openingLine,
+        urgent: Boolean(call.urgent),
+        createdAtMs: call.createdAtMs,
+        expiresAtMs: call.expiresAtMs,
+        acceptedByDeviceId: call.acceptedByDeviceId ?? null,
+      },
+      { ownerUserId: call.userId, agentId: call.agentId },
+    );
+
+    const deepLink = `rokbot-local://agent/${encodeURIComponent(call.agentId)}?incomingCallId=${encodeURIComponent(call.callId)}`;
+    this.bus?.publishNotification(call.userId, {
+      id: `inc-notif-${call.callId}-${call.status}`,
+      type: 'incoming-call',
+      action: call.status,
+      callId: call.callId,
+      agentId: call.agentId,
+      agentName: call.agentName ?? call.agentId,
+      agentTitle: call.agentTitle,
+      avatarColor: call.avatarColor,
+      avatarShape: call.avatarShape,
+      avatarStyle: call.avatarStyle,
+      avatarUrl: call.avatarUrl ?? null,
+      title: call.agentName ?? call.agentId,
+      body: call.reason || 'Incoming voice call',
+      reason: call.reason,
+      openingLine: call.openingLine,
+      urgent: Boolean(call.urgent),
+      createdAt: new Date(call.createdAtMs).toISOString(),
+      createdAtMs: call.createdAtMs,
+      expiresAtMs: call.expiresAtMs,
+      deepLink,
+    });
+  }
+
+  initiateIncomingCall(params: {
+    agentId: string;
+    userId: string;
+    reason?: string;
+    openingLine?: string;
+    urgent?: boolean;
+    ringTimeoutMs?: number;
+  }): { ok: true; call: IncomingVoiceCall } | { ok: false; status: number; error: string } {
+    const agent = this.db.getAgentRecord(params.agentId);
+    if (!agent) {
+      return { ok: false, status: 404, error: `Agent not found: ${params.agentId}` };
+    }
+    if (agent.isGroup) {
+      return { ok: false, status: 400, error: 'Proactive voice calls are only supported for individual bots' };
+    }
+    const now = Date.now();
+    this.pruneExpiredIncomingCalls(now);
+    if (this.hasActiveCallForUser(params.userId)) {
+      return { ok: false, status: 409, error: 'Another voice call is already active or ringing' };
+    }
+    const callId = `inc-${uuid().slice(0, 12)}`;
+    const ringTimeoutMs = Math.max(2_000, Math.min(120_000, params.ringTimeoutMs ?? INCOMING_CALL_RING_TIMEOUT_MS));
+    const reason = (params.reason ?? '').trim().slice(0, 240);
+    const openingLine = (params.openingLine ?? '').trim().slice(0, 600);
+    const summary = this.db.toAgentSummary(agent, false) as unknown as Record<string, unknown>;
+    const call: IncomingVoiceCall = {
+      callId,
+      agentId: agent.id,
+      userId: params.userId,
+      agentName: agent.name,
+      agentTitle: typeof agent.title === 'string' && agent.title.trim() ? agent.title.trim() : undefined,
+      avatarColor: typeof summary.avatarColor === 'string' ? summary.avatarColor : undefined,
+      avatarShape: typeof summary.avatarShape === 'string' ? summary.avatarShape : undefined,
+      avatarStyle: typeof summary.avatarStyle === 'string' ? summary.avatarStyle : undefined,
+      avatarUrl: typeof summary.avatarUrl === 'string' ? summary.avatarUrl : null,
+      ...(reason ? { reason } : {}),
+      ...(openingLine ? { openingLine } : {}),
+      urgent: Boolean(params.urgent),
+      status: 'ringing',
+      createdAtMs: now,
+      expiresAtMs: now + ringTimeoutMs,
+      acceptedByDeviceId: null,
+    };
+    this.incomingCallsById.set(callId, call);
+    this.publishIncomingCallEvent(call);
+
+    if (this.push) {
+      const deepLink = `rokbot-local://agent/${encodeURIComponent(agent.id)}?incomingCallId=${encodeURIComponent(callId)}`;
+      void this.push
+        .dispatchToUserDevices(params.userId, {
+          title: agent.name,
+          body: reason || 'Incoming voice call',
+          deepLink,
+          agentId: agent.id,
+          type: 'incoming-call',
+          priority: 'high',
+          sound: 'ping-4-chime-a',
+          playSound: true,
+        })
+        .catch(() => undefined);
+    }
+
+    const timer = setTimeout(() => {
+      const cur = this.incomingCallsById.get(callId);
+      this.incomingCallTimers.delete(callId);
+      if (!cur || cur.status !== 'ringing') return;
+      cur.status = 'missed';
+      this.publishIncomingCallEvent(cur);
+      try {
+        if (this.db.getAgentRecord(cur.agentId)) {
+          this.recordVoiceCall({
+            agentId: cur.agentId,
+            userId: cur.userId,
+            callId: cur.callId,
+            startedAtMs: cur.createdAtMs,
+            endedAtMs: Date.now(),
+            durationMs: 0,
+            turns: [],
+            summary: cur.reason ? `Missed call — ${cur.reason}` : 'Missed voice call',
+            ending: 'missed',
+          });
+        }
+      } catch {
+        // ignore if DB closed
+      }
+    }, ringTimeoutMs);
+    timer.unref?.();
+    this.incomingCallTimers.set(callId, timer);
+
+    return { ok: true, call: { ...call } };
+  }
+
+  respondToIncomingCall(params: {
+    callId: string;
+    userId: string;
+    action: 'accept' | 'decline';
+    deviceId?: string | null;
+  }): { ok: true; call: IncomingVoiceCall; alreadyResolved: boolean } | { ok: false; status: number; error: string } {
+    const call = this.incomingCallsById.get(params.callId);
+    if (!call || call.userId !== params.userId) {
+      return { ok: false, status: 404, error: `Incoming call not found: ${params.callId}` };
+    }
+    if (call.status !== 'ringing') {
+      return { ok: true, call: { ...call }, alreadyResolved: true };
+    }
+    this.clearIncomingCallTimer(call.callId);
+    if (params.action === 'accept') {
+      call.status = 'accepted';
+      call.acceptedByDeviceId = params.deviceId ?? null;
+      this.publishIncomingCallEvent(call);
+      return { ok: true, call: { ...call }, alreadyResolved: false };
+    }
+    call.status = 'declined';
+    this.publishIncomingCallEvent(call);
+    try {
+      if (this.db.getAgentRecord(call.agentId)) {
+        this.recordVoiceCall({
+          agentId: call.agentId,
+          userId: call.userId,
+          callId: call.callId,
+          startedAtMs: call.createdAtMs,
+          endedAtMs: Date.now(),
+          durationMs: 0,
+          turns: [],
+          summary: call.reason ? `Declined call — ${call.reason}` : 'Declined voice call',
+          ending: 'declined',
+        });
+      }
+    } catch {
+      // ignore if DB closed
+    }
+    return { ok: true, call: { ...call }, alreadyResolved: false };
+  }
+
+  cancelIncomingCall(callId: string, userId?: string): boolean {
+    const call = this.incomingCallsById.get(callId);
+    if (!call) return false;
+    if (userId && call.userId !== userId) return false;
+    if (call.status !== 'ringing') return false;
+    this.clearIncomingCallTimer(callId);
+    call.status = 'cancelled';
+    this.publishIncomingCallEvent(call);
+    return true;
+  }
 
   createSession(params: {
     agentId: string;
@@ -1113,6 +1373,7 @@ export class VoiceGateway {
     audioProcessing?: string;
     voice?: unknown;
     origin: string;
+    incomingCallId?: string;
   }) {
     const now = Date.now();
     for (const [k, v] of this.pending) {
@@ -1139,7 +1400,22 @@ export class VoiceGateway {
       this.db.updateAgentFields(params.agentId, { voice: { ...voice } });
     }
 
-    const callId = `vcall-${uuid().slice(0, 12)}`;
+    const matchedIncoming =
+      params.incomingCallId
+        ? (() => {
+            const inc = this.incomingCallsById.get(params.incomingCallId);
+            if (!inc || inc.userId !== params.userId || inc.agentId !== params.agentId) return null;
+            if (inc.status === 'ringing') {
+              this.clearIncomingCallTimer(inc.callId);
+              inc.status = 'accepted';
+              inc.acceptedByDeviceId = params.deviceId ?? null;
+              this.publishIncomingCallEvent(inc);
+            }
+            return inc.status === 'accepted' ? inc : null;
+          })()
+        : null;
+
+    const callId = matchedIncoming?.callId ?? `vcall-${uuid().slice(0, 12)}`;
     const clientSecret = newToken(); // 43-char base64url
     const expiresAtMs = now + 60_000;
     this.pending.set(clientSecret, {
@@ -1151,6 +1427,8 @@ export class VoiceGateway {
       audioProcessing: params.audioProcessing ?? 'native-aec-v1',
       voice,
       expiresAtMs,
+      ...(matchedIncoming?.openingLine ? { openingLine: matchedIncoming.openingLine } : {}),
+      ...(matchedIncoming?.reason ? { callReason: matchedIncoming.reason } : {}),
     });
     const wsOrigin = params.origin.replace(/^http/i, 'ws');
     const transferTargets = this.db
@@ -2269,6 +2547,40 @@ export class VoiceGateway {
     const callTurns: VoiceCallTurnRecord[] = [];
     let closedHandled = false;
     let turnQueue: Promise<void> = Promise.resolve();
+    let openingLineTimer: ReturnType<typeof setTimeout> | null = null;
+    const cancelOpeningLineTimer = () => {
+      if (openingLineTimer) {
+        clearTimeout(openingLineTimer);
+        openingLineTimer = null;
+      }
+    };
+    if (session.openingLine && session.openingLine.trim()) {
+      const openingText = session.openingLine.trim();
+      openingLineTimer = setTimeout(() => {
+        openingLineTimer = null;
+        if (closedHandled || ws.readyState !== ws.OPEN || inSpeech || callTurns.length > 0) return;
+        turnQueue = turnQueue
+          .then(() =>
+            this.speakSystemNotice(
+              session,
+              activeCall,
+              sendEvent,
+              openingText,
+              callTurns,
+              (next) => {
+                setActiveResponseState(next);
+              },
+              (spokenText) => {
+                if (spokenText.trim()) {
+                  lastAssistantEchoContext = { text: spokenText.trim(), atMs: Date.now() };
+                }
+              },
+            ),
+          )
+          .catch(() => undefined);
+      }, 450);
+      openingLineTimer.unref?.();
+    }
 
     const resetTurnAudioState = () => {
       speechChunks = 0;
@@ -2529,6 +2841,7 @@ export class VoiceGateway {
               }
               speechAccumMs += frameMs;
               if (speechAccumMs >= vadConfig.onsetMs) {
+                cancelOpeningLineTimer();
                 inSpeech = true;
                 const seedFrames =
                   bargeInCaptureActive && bargeInCaptureBuffers.length > 0 ? bargeInCaptureBuffers : preRollFrames;
@@ -2819,6 +3132,7 @@ export class VoiceGateway {
     ws.on('close', () => {
       if (closedHandled) return;
       closedHandled = true;
+      cancelOpeningLineTimer();
       screenTimeline.dispose();
       clearAllPendingPulls(null);
       if (activeResponse && !activeResponse.completed) {

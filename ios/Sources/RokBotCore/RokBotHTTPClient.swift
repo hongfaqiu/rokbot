@@ -3078,7 +3078,8 @@ public actor RokBotHTTPClient {
     public func createVoiceSession(
         agentId: String,
         voiceId: String? = nil,
-        speed: Double? = nil
+        speed: Double? = nil,
+        incomingCallId: String? = nil
     ) async throws -> JSONValue {
         var body: [String: JSONValue] = [
             "agentId": .string(agentId),
@@ -3093,7 +3094,49 @@ public actor RokBotHTTPClient {
             if let validSpeed { voiceObj["speed"] = .number(validSpeed) }
             body["voice"] = .object(voiceObj)
         }
+        if let incomingCallId, !incomingCallId.isEmpty {
+            body["incomingCallId"] = .string(incomingCallId)
+        }
         return try await sendJSON("POST", path: "/local/voice/session", body: .object(body))
+    }
+
+    public func getActiveIncomingCall() async throws -> IncomingVoiceCall? {
+        let json = try await getJSON("/local/voice/incoming")
+        guard let callObj = json["call"], callObj.object != nil else { return nil }
+        return IncomingVoiceCall(json: callObj)
+    }
+
+    @discardableResult
+    public func respondIncomingCall(callId: String, action: String) async throws -> JSONValue {
+        try await sendJSON(
+            "POST",
+            path: "/local/voice/incoming/\(urlEscaped(callId))/respond",
+            body: .object(["action": .string(action)]),
+            timeout: 15
+        )
+    }
+
+    @discardableResult
+    public func triggerProactiveCall(
+        agentId: String,
+        reason: String? = nil,
+        openingLine: String? = nil,
+        urgent: Bool = false,
+        test: Bool = false
+    ) async throws -> JSONValue {
+        var body: [String: JSONValue] = ["test": .bool(test), "urgent": .bool(urgent)]
+        if let reason, !reason.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            body["reason"] = .string(reason.trimmingCharacters(in: .whitespacesAndNewlines))
+        }
+        if let openingLine, !openingLine.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            body["openingLine"] = .string(openingLine.trimmingCharacters(in: .whitespacesAndNewlines))
+        }
+        return try await sendJSON(
+            "POST",
+            path: "/local/agents/\(urlEscaped(agentId))/proactive-call",
+            body: .object(body),
+            timeout: 20
+        )
     }
 
     public func getVoiceOptions() async throws -> JSONValue { try await getJSON("/local/voice/options") }

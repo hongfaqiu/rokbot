@@ -559,6 +559,9 @@ struct SettingsView: View {
             } message: {
                 Text(L10n.t("将退出当前设备会话并返回登录页面。", "Signs out of this device and returns to the Sign In screen."))
             }
+            .overlay {
+                IncomingCallOverlayHost(session: session)
+            }
         }
     }
 

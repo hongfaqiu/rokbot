@@ -1428,6 +1428,22 @@ data class VoiceCallNudgeEvent(
     val receivedAtMs: Long = System.currentTimeMillis()
 )
 
+data class IncomingVoiceCallEvent(
+    val callId: String,
+    val agentId: String,
+    val agentName: String? = null,
+    val agentTitle: String? = null,
+    val avatarColor: String? = null,
+    val avatarShape: String? = null,
+    val avatarStyle: String? = null,
+    val avatarUrl: String? = null,
+    val reason: String? = null,
+    val openingLine: String? = null,
+    val urgent: Boolean = false,
+    val createdAtMs: Long = System.currentTimeMillis(),
+    val expiresAtMs: Long = System.currentTimeMillis() + 45_000L
+)
+
 @Serializable
 data class ModelSummaryResponse(
     val ok: Boolean = true,

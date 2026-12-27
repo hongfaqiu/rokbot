@@ -137,7 +137,12 @@ import {
   runOrderedWave,
 } from './group-orchestrator.js';
 import { isOasisAvailable } from './oasis-browser.js';
-import { evaluateProactiveDecisionGate, inferBotProactivePersona, ProactiveEngine } from './proactive.js';
+import {
+  evaluateProactiveDecisionGate,
+  inferBotProactivePersona,
+  ProactiveEngine,
+  resolveEffectiveProactiveCallEnabled,
+} from './proactive.js';
 import { sliceEndUtf16Safe, truncateUtf16Safe } from '../util/text-safe.js';
 import {
   formatLocalTimestamp,
@@ -637,6 +642,8 @@ const NON_SUBSTANTIVE_BOOKKEEPING_TOOLS = new Set([
   'SendToUser',
   'SendVoiceNote',
   'send_voice_note',
+  'CallUser',
+  'call_user',
   'ReactToMessage',
   'react_to_message',
   'add_reaction',
@@ -4207,6 +4214,9 @@ export class AgentKernel {
       userId: effectiveUserId,
       isGroup: conversation.isGroup,
       voiceCallMode: opts?.voiceCallMode,
+      proactiveCallEnabled:
+        !conversation.isGroup &&
+        resolveEffectiveProactiveCallEnabled(this.db, speaker.id, effectiveUserId),
       scenario: opts?.scenario,
       modelSupportsVision: activeVisionCandidate?.supportsVision === true,
       ...boxEnv,
@@ -6257,6 +6267,8 @@ export class AgentKernel {
             (tc.name === 'SendToUser' ||
               tc.name === 'SendVoiceNote' ||
               tc.name === 'send_voice_note' ||
+              tc.name === 'CallUser' ||
+              tc.name === 'call_user' ||
               tc.name === 'GenerateImage' ||
               tc.name === 'GenerateVideo' ||
               tc.name === 'render_pdf' ||

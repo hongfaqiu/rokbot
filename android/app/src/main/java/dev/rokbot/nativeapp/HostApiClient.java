@@ -2260,4 +2260,21 @@ public class HostApiClient {
         return requireJsonObject(authedRequest(context, "POST",
                 "/local/proactive/" + encodeQuery(agentId) + "/trigger", body, 90000));
     }
+
+    public static JSONObject triggerProactiveCall(Context context, String agentId, String reason, boolean isTest) throws Exception {
+        JSONObject body = new JSONObject();
+        body.put("test", isTest);
+        if (reason != null && !reason.trim().isEmpty()) {
+            body.put("reason", reason.trim());
+        }
+        return requireJsonObject(authedRequest(context, "POST",
+                "/local/agents/" + encodeQuery(agentId) + "/proactive-call", body, 30000));
+    }
+
+    public static JSONObject respondIncomingCall(Context context, String callId, String action) throws Exception {
+        JSONObject body = new JSONObject();
+        body.put("action", action != null ? action : "decline");
+        return requireJsonObject(authedRequest(context, "POST",
+                "/local/voice/incoming/" + encodeQuery(callId) + "/respond", body, 15000));
+    }
 }

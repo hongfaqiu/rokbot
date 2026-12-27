@@ -514,7 +514,13 @@ public final class VoiceCallEngine {
         }
     }
 
-    public func startCall(agentId: String, voiceId: String? = nil, speed: Double? = nil, preserveTurns: Bool = false) async {
+    public func startCall(
+        agentId: String,
+        voiceId: String? = nil,
+        speed: Double? = nil,
+        preserveTurns: Bool = false,
+        incomingCallId: String? = nil
+    ) async {
         let existingTurns = preserveTurns ? recordedTurns : []
         stopCall(ending: "restarted", recordReceipt: false, playChimeSound: false)
         callGeneration += 1
@@ -561,7 +567,8 @@ public final class VoiceCallEngine {
             let sessionInfo = try await http.createVoiceSession(
                 agentId: agentId,
                 voiceId: effectiveVoiceId,
-                speed: effectiveSpeed
+                speed: effectiveSpeed,
+                incomingCallId: incomingCallId
             )
             guard generation == callGeneration else { return }
             guard let secret = sessionInfo["clientSecret"]?.text,

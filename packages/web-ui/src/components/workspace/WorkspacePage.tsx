@@ -11,6 +11,7 @@ import { useUiStore, type SettingsAnchor } from '@/stores/ui-store';
 import { api } from '@/transport';
 import { getDesktopBridge, isMacDesktopFrameless, openHostAdminUrl } from '@/transport/desktop-bridge';
 import { ChatPane } from '@/components/chat/ChatPane';
+import { IncomingCallModal } from '@/components/chat/IncomingCallModal';
 import { LightboxModal } from '@/components/chat/LightboxModal';
 import {
   HiddenCallButton,
@@ -1091,6 +1092,7 @@ export const WorkspacePage: React.FC = () => {
         </div>
       )}
       <VoiceCallFeedbackSheet />
+      <IncomingCallModal />
       {newBotOpen && <NewBotDialog />}
       {newGroupOpen && <NewGroupDialog />}
       {searchOpen && <SearchDialog />}

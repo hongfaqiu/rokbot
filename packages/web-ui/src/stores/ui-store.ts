@@ -203,6 +203,7 @@ interface UiState {
   voiceCallElapsedSec: number;
   voiceCallMinimized: boolean;
   voiceCallFeedback: VoiceCallFeedbackState | null;
+  pendingIncomingCallId: string | null;
   pendingJumpEntryId: string | null;
   pendingJumpSeq: number;
   composerSuggestionsVisible: boolean;
@@ -264,6 +265,7 @@ interface UiState {
   bumpPluginRuntimeRevision: () => void;
   setPluginDrawer: (drawer: { pluginId: string; title: string; url: string } | null) => void;
   setVoiceCallAgentId: (agentId: string | null) => void;
+  setPendingIncomingCallId: (callId: string | null) => void;
   setVoiceCallMeta: (
     patch: Partial<{
       voiceCallPhase: VoiceCallPhase;
@@ -413,6 +415,7 @@ export const useUiStore = create<UiState>((set, get) => ({
   voiceCallElapsedSec: 0,
   voiceCallMinimized: false,
   voiceCallFeedback: null,
+  pendingIncomingCallId: null,
   pendingJumpEntryId: null,
   pendingJumpSeq: 0,
   composerSuggestionsVisible: false,
@@ -586,6 +589,7 @@ export const useUiStore = create<UiState>((set, get) => ({
     })),
   setVoiceCallMeta: (patch) => set(patch),
   setVoiceCallFeedback: (voiceCallFeedback) => set({ voiceCallFeedback }),
+  setPendingIncomingCallId: (pendingIncomingCallId) => set({ pendingIncomingCallId }),
   setPendingJumpEntryId: (pendingJumpEntryId) =>
     set((s) => ({
       pendingJumpEntryId,

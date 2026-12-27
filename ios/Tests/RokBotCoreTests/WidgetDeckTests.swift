@@ -174,6 +174,12 @@ struct WidgetDeckTests {
 
         let voice = RokBotDeepLink.parse(URL(string: "rokbot-local://agent/nova?voice=1&from=widget")!)
         #expect(voice == .agentVoice(id: "nova"))
+
+        let incoming = RokBotDeepLink.parse(URL(string: "rokbot-local://agent/nova?incomingCallId=inc-1")!)
+        #expect(incoming == .incomingCall(agentId: "nova", callId: "inc-1", autoAccept: false))
+
+        let accept = RokBotDeepLink.parse(URL(string: "rokbot-local://agent/nova?voice=1&incomingCallId=inc-1&callAction=accept")!)
+        #expect(accept == .incomingCall(agentId: "nova", callId: "inc-1", autoAccept: true))
     }
 
     @Test("Shared store round-trips snapshot cleanly")
