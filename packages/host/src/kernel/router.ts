@@ -40,6 +40,7 @@ import {
 } from './model-catalog.js';
 import type { MagpiePluginHost } from './magpie-plugin-host.js';
 import { OAuthTransientError, type ModelOAuthManager } from './oauth-providers.js';
+import { mergeProviderHeaders, resolveCommonProviderDefaultHeaders } from './provider-catalog.js';
 import { isTransientNetworkError } from '../util/fetch-retry.js';
 import { createCursorChatFetch, fetchCursorModels } from './providers/cursor-adapter.js';
 import { DemoLlmProvider } from './providers/demo.js';
@@ -152,14 +153,15 @@ export function resolveActiveProviderCredentials(provCfg: ModelProvider): {
   if (isOR || isOpenRouterBaseUrl(baseUrl)) {
     baseUrl = normalizeOpenRouterBaseUrl(baseUrl);
   }
-  const mergedHeaders: Record<string, string> = {};
+  const catalogDefaults = resolveCommonProviderDefaultHeaders(baseUrl, [
+    provCfg.baseUrl,
+    provCfg.extraEndpoints?.openai,
+  ]);
   if (isOR || isOpenRouterBaseUrl(baseUrl)) {
-    mergedHeaders['HTTP-Referer'] = 'https://rokbot.dev';
-    mergedHeaders['X-Title'] = 'RokBot';
+    catalogDefaults['HTTP-Referer'] ??= 'https://rokbot.dev';
+    catalogDefaults['X-Title'] ??= 'RokBot';
   }
-  if (provCfg.headers) {
-    Object.assign(mergedHeaders, provCfg.headers);
-  }
+  const mergedHeaders = mergeProviderHeaders(catalogDefaults, provCfg.headers);
   return {
     ...(apiKey ? { apiKey } : {}),
     apiFormat,
@@ -2292,13 +2294,15 @@ export class ModelRouter {
         };
       }
     }
-    const extraOrHeaders = isOpenRouterBaseUrl(baseUrl)
-      ? { 'HTTP-Referer': 'https://rokbot.dev', 'X-Title': 'RokBot' }
-      : undefined;
-    const baseCredHeaders =
-      savedProvActiveCred?.headers || extraOrHeaders
-        ? { ...(extraOrHeaders ?? {}), ...(savedProvActiveCred?.headers ?? {}) }
-        : savedProvider?.headers;
+    const extraDefaultHeaders = resolveCommonProviderDefaultHeaders(baseUrl);
+    if (isOpenRouterBaseUrl(baseUrl)) {
+      extraDefaultHeaders['HTTP-Referer'] ??= 'https://rokbot.dev';
+      extraDefaultHeaders['X-Title'] ??= 'RokBot';
+    }
+    const baseCredHeaders = mergeProviderHeaders(
+      extraDefaultHeaders,
+      savedProvActiveCred?.headers ?? savedProvider?.headers,
+    );
     const isMagpieTest =
       isOAuth &&
       Boolean(savedProvider?.oauthProviderId?.startsWith('magpie:')) &&
@@ -3005,7 +3009,10 @@ export class ModelRouter {
         if (isCodexBackend && tok) {
           return buildCodexOAuthHeaders(tok, chatgptAccountId);
         }
-        const headers: Record<string, string> = { Accept: 'application/json' };
+        const headers: Record<string, string> = {
+          Accept: 'application/json',
+          ...mergeProviderHeaders(resolveCommonProviderDefaultHeaders(baseUrl), provider?.headers),
+        };
         if (apiFormat === 'anthropic') {
           headers['anthropic-version'] = '2023-06-01';
           if (isOAuth) {

@@ -33,7 +33,11 @@ import {
   syncModelsDevCatalog,
 } from '../kernel/model-pricing.js';
 import type { MagpiePluginHost } from '../kernel/magpie-plugin-host.js';
-import { COMMON_PROVIDER_CATALOG } from '../kernel/provider-catalog.js';
+import {
+  COMMON_PROVIDER_CATALOG,
+  mergeProviderHeaders,
+  resolveCommonProviderDefaultHeaders,
+} from '../kernel/provider-catalog.js';
 import { ProviderPluginManager } from '../kernel/provider-plugins.js';
 import { sanitizeOAuthErrorMessage, type ModelOAuthManager } from '../kernel/oauth-providers.js';
 import type { OAuthQuotaService, QuotaHistoryRange } from '../kernel/oauth-quota.js';
@@ -2641,18 +2645,20 @@ export async function handleAdminApi(
       (typeof body.apiKey === 'string' && body.apiKey.trim() ? body.apiKey.trim().replace(/^bearer\s+/i, '').trim() : '') ||
       (storedProv ? resolveActiveProviderCredentials(storedProv).apiKey : '') ||
       '';
-    const extraHeaders: Record<string, string> = {};
+    const defaultHdrs = resolveCommonProviderDefaultHeaders(cleanBase);
     if (cleanBase.toLowerCase().includes('openrouter.ai')) {
-      extraHeaders['HTTP-Referer'] = 'https://rokbot.dev';
-      extraHeaders['X-Title'] = 'RokBot';
+      defaultHdrs['HTTP-Referer'] ??= 'https://rokbot.dev';
+      defaultHdrs['X-Title'] ??= 'RokBot';
     }
+    const bodyHeaders: Record<string, string> = {};
     if (body.headers && typeof body.headers === 'object' && !Array.isArray(body.headers)) {
       for (const [hk, hv] of Object.entries(body.headers as Record<string, unknown>)) {
         const k = hk.trim();
         const v = String(hv ?? '').trim();
-        if (k && v && !/[\r\n]/.test(k) && !/[\r\n]/.test(v)) extraHeaders[k] = v;
+        if (k && v && !/[\r\n]/.test(k) && !/[\r\n]/.test(v)) bodyHeaders[k] = v;
       }
     }
+    const extraHeaders = mergeProviderHeaders(defaultHdrs, bodyHeaders);
 
     // 1. Discover models from /models if available
     let discoveredModels: string[] = [];
@@ -2768,18 +2774,20 @@ export async function handleAdminApi(
       (typeof body.apiKey === 'string' && body.apiKey.trim() ? body.apiKey.trim().replace(/^bearer\s+/i, '').trim() : '') ||
       (storedProv ? resolveActiveProviderCredentials(storedProv).apiKey : '') ||
       '';
-    const extraHeaders: Record<string, string> = {};
+    const defaultHdrs = resolveCommonProviderDefaultHeaders(cleanBase);
     if (cleanBase.toLowerCase().includes('openrouter.ai')) {
-      extraHeaders['HTTP-Referer'] = 'https://rokbot.dev';
-      extraHeaders['X-Title'] = 'RokBot';
+      defaultHdrs['HTTP-Referer'] ??= 'https://rokbot.dev';
+      defaultHdrs['X-Title'] ??= 'RokBot';
     }
+    const bodyHeaders: Record<string, string> = {};
     if (body.headers && typeof body.headers === 'object' && !Array.isArray(body.headers)) {
       for (const [hk, hv] of Object.entries(body.headers as Record<string, unknown>)) {
         const k = hk.trim();
         const v = String(hv ?? '').trim();
-        if (k && v && !/[\r\n]/.test(k) && !/[\r\n]/.test(v)) extraHeaders[k] = v;
+        if (k && v && !/[\r\n]/.test(k) && !/[\r\n]/.test(v)) bodyHeaders[k] = v;
       }
     }
+    const extraHeaders = mergeProviderHeaders(defaultHdrs, bodyHeaders);
     const mergedExtraEndpoints: Record<string, string> = { ...(storedProv?.extraEndpoints ?? {}) };
     if (body.extraEndpoints && typeof body.extraEndpoints === 'object' && !Array.isArray(body.extraEndpoints)) {
       for (const [ek, ev] of Object.entries(body.extraEndpoints as Record<string, unknown>)) {
@@ -3018,6 +3026,7 @@ export async function handleAdminApi(
         headers: {
           Authorization: `Bearer ${apiKey}`,
           Accept: 'application/json',
+          ...resolveCommonProviderDefaultHeaders(cleanBase),
           ...(cleanBase.includes('openrouter.ai') ? { 'HTTP-Referer': 'https://rokbot.dev', 'X-Title': 'RokBot' } : {}),
         },
         signal: AbortSignal.timeout(8_000),
