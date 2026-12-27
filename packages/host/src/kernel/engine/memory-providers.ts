@@ -1,5 +1,5 @@
 import type { ExternalMemoryProviderConfig, ExternalMemoryProviderKind } from '@rokbot/protocol';
-import { assertSafeFetchUrl } from '../../util/ssrf.js';
+import { assertSafeFetchUrl, type DnsLookupFn } from '../../util/ssrf.js';
 
 export const DEFAULT_EXTERNAL_MEMORY_BASE_URLS: Record<
   Exclude<ExternalMemoryProviderKind, 'none'>,
@@ -78,8 +78,9 @@ async function safeJsonRequest(params: {
   allowLocalhost: boolean;
   signal?: AbortSignal;
   fetchImpl: FetchFn;
+  lookupFn?: DnsLookupFn;
 }): Promise<{ ok: boolean; status: number; data: unknown; text: string }> {
-  await assertSafeFetchUrl(params.url, params.allowLocalhost);
+  await assertSafeFetchUrl(params.url, params.allowLocalhost, params.lookupFn);
   const res = await params.fetchImpl(params.url, {
     method: params.method,
     headers: {
@@ -133,6 +134,7 @@ class Mem0Adapter implements ExternalMemoryProviderAdapter {
     private readonly config: ExternalMemoryProviderConfig,
     private readonly apiKey: string | null,
     private readonly fetchImpl: FetchFn,
+    private readonly lookupFn?: DnsLookupFn,
   ) {
     this.baseUrl = resolveBaseUrl('mem0', config.baseUrl);
   }
@@ -155,6 +157,7 @@ class Mem0Adapter implements ExternalMemoryProviderAdapter {
         allowLocalhost: this.config.allowLocalhost,
         signal,
         fetchImpl: this.fetchImpl,
+        lookupFn: this.lookupFn,
       });
       return {
         ok: res.ok,
@@ -188,6 +191,7 @@ class Mem0Adapter implements ExternalMemoryProviderAdapter {
         allowLocalhost: this.config.allowLocalhost,
         signal: params.signal,
         fetchImpl: this.fetchImpl,
+        lookupFn: this.lookupFn,
       });
       if (!res.ok) return [];
       const arr = Array.isArray(res.data)
@@ -219,6 +223,7 @@ class Mem0Adapter implements ExternalMemoryProviderAdapter {
         allowLocalhost: this.config.allowLocalhost,
         signal: params.signal,
         fetchImpl: this.fetchImpl,
+        lookupFn: this.lookupFn,
       });
       return { ok: res.ok, written: res.ok ? params.items.length : 0 };
     } catch {
@@ -235,6 +240,7 @@ class SupermemoryAdapter implements ExternalMemoryProviderAdapter {
     private readonly config: ExternalMemoryProviderConfig,
     private readonly apiKey: string | null,
     private readonly fetchImpl: FetchFn,
+    private readonly lookupFn?: DnsLookupFn,
   ) {
     this.baseUrl = resolveBaseUrl('supermemory', config.baseUrl);
   }
@@ -257,6 +263,7 @@ class SupermemoryAdapter implements ExternalMemoryProviderAdapter {
         allowLocalhost: this.config.allowLocalhost,
         signal,
         fetchImpl: this.fetchImpl,
+        lookupFn: this.lookupFn,
       });
       return {
         ok: res.ok,
@@ -285,6 +292,7 @@ class SupermemoryAdapter implements ExternalMemoryProviderAdapter {
         allowLocalhost: this.config.allowLocalhost,
         signal: params.signal,
         fetchImpl: this.fetchImpl,
+        lookupFn: this.lookupFn,
       });
       if (!res.ok) return [];
       const arr = Array.isArray((res.data as { results?: unknown[] } | null)?.results)
@@ -315,6 +323,7 @@ class SupermemoryAdapter implements ExternalMemoryProviderAdapter {
           allowLocalhost: this.config.allowLocalhost,
           signal: params.signal,
           fetchImpl: this.fetchImpl,
+          lookupFn: this.lookupFn,
         });
         if (res.ok) written += 1;
       }
@@ -333,6 +342,7 @@ class HonchoAdapter implements ExternalMemoryProviderAdapter {
     private readonly config: ExternalMemoryProviderConfig,
     private readonly apiKey: string | null,
     private readonly fetchImpl: FetchFn,
+    private readonly lookupFn?: DnsLookupFn,
   ) {
     this.baseUrl = resolveBaseUrl('honcho', config.baseUrl);
   }
@@ -356,6 +366,7 @@ class HonchoAdapter implements ExternalMemoryProviderAdapter {
         allowLocalhost: this.config.allowLocalhost,
         signal,
         fetchImpl: this.fetchImpl,
+        lookupFn: this.lookupFn,
       });
       return {
         ok: res.ok,
@@ -385,6 +396,7 @@ class HonchoAdapter implements ExternalMemoryProviderAdapter {
         allowLocalhost: this.config.allowLocalhost,
         signal: params.signal,
         fetchImpl: this.fetchImpl,
+        lookupFn: this.lookupFn,
       });
       if (!res.ok) return [];
       const arr = Array.isArray(res.data)
@@ -419,6 +431,7 @@ class HonchoAdapter implements ExternalMemoryProviderAdapter {
         allowLocalhost: this.config.allowLocalhost,
         signal: params.signal,
         fetchImpl: this.fetchImpl,
+        lookupFn: this.lookupFn,
       });
       return { ok: res.ok, written: res.ok ? params.items.length : 0 };
     } catch {
@@ -435,6 +448,7 @@ class HindsightAdapter implements ExternalMemoryProviderAdapter {
     private readonly config: ExternalMemoryProviderConfig,
     private readonly apiKey: string | null,
     private readonly fetchImpl: FetchFn,
+    private readonly lookupFn?: DnsLookupFn,
   ) {
     this.baseUrl = resolveBaseUrl('hindsight', config.baseUrl);
   }
@@ -458,6 +472,7 @@ class HindsightAdapter implements ExternalMemoryProviderAdapter {
         allowLocalhost: this.config.allowLocalhost,
         signal,
         fetchImpl: this.fetchImpl,
+        lookupFn: this.lookupFn,
       });
       return {
         ok: res.ok,
@@ -486,6 +501,7 @@ class HindsightAdapter implements ExternalMemoryProviderAdapter {
         allowLocalhost: this.config.allowLocalhost,
         signal: params.signal,
         fetchImpl: this.fetchImpl,
+        lookupFn: this.lookupFn,
       });
       if (!res.ok) return [];
       const arr = Array.isArray(res.data)
@@ -520,6 +536,7 @@ class HindsightAdapter implements ExternalMemoryProviderAdapter {
         allowLocalhost: this.config.allowLocalhost,
         signal: params.signal,
         fetchImpl: this.fetchImpl,
+        lookupFn: this.lookupFn,
       });
       return { ok: res.ok, written: res.ok ? params.items.length : 0 };
     } catch {
@@ -532,16 +549,17 @@ export function createExternalMemoryProvider(
   config: ExternalMemoryProviderConfig,
   apiKey: string | null,
   fetchImpl: FetchFn = globalThis.fetch,
+  lookupFn?: DnsLookupFn,
 ): ExternalMemoryProviderAdapter | null {
   switch (config.provider) {
     case 'mem0':
-      return new Mem0Adapter(config, apiKey, fetchImpl);
+      return new Mem0Adapter(config, apiKey, fetchImpl, lookupFn);
     case 'supermemory':
-      return new SupermemoryAdapter(config, apiKey, fetchImpl);
+      return new SupermemoryAdapter(config, apiKey, fetchImpl, lookupFn);
     case 'honcho':
-      return new HonchoAdapter(config, apiKey, fetchImpl);
+      return new HonchoAdapter(config, apiKey, fetchImpl, lookupFn);
     case 'hindsight':
-      return new HindsightAdapter(config, apiKey, fetchImpl);
+      return new HindsightAdapter(config, apiKey, fetchImpl, lookupFn);
     case 'none':
     default:
       return null;

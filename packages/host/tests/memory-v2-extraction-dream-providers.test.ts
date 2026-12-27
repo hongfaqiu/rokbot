@@ -445,6 +445,7 @@ describe('Memory v2: schema, extraction, flush, Auto Dream, PromptAssembler, pro
       );
     }) as unknown as typeof fetch;
 
+    const mockLookup = async () => [{ address: '93.184.216.34' }];
     for (const provider of ['mem0', 'supermemory', 'honcho', 'hindsight'] as const) {
       calls.length = 0;
       const adapter = createExternalMemoryProvider(
@@ -461,6 +462,7 @@ describe('Memory v2: schema, extraction, flush, Auto Dream, PromptAssembler, pro
         },
         'ext-secret-key',
         mockFetch,
+        mockLookup,
       )!;
       const testRes = await adapter.testConnection();
       expect(testRes.ok).toBe(true);

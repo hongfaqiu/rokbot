@@ -561,19 +561,21 @@ export async function handleR24ParityRoute(
       let cipherText = String(row.cipher_text);
       let iv = String(row.iv);
       let authTag = String(row.auth_tag);
+      let keyVersion = Number(row.key_version ?? 1);
       if (typeof body.value === 'string' && body.value.length > 0) {
         const enc = encryptVaultSecret(deps.db.dataDir, body.value);
         cipherText = enc.cipherText;
         iv = enc.iv;
         authTag = enc.authTag;
+        keyVersion = enc.keyVersion;
       }
       deps.db.db
         .prepare(
           `UPDATE vault_secrets
-           SET name = ?, scope = ?, agent_id = ?, env_var_name = ?, description = ?, cipher_text = ?, iv = ?, auth_tag = ?, updated_at_ms = ?
+           SET name = ?, scope = ?, agent_id = ?, env_var_name = ?, description = ?, cipher_text = ?, iv = ?, auth_tag = ?, key_version = ?, updated_at_ms = ?
            WHERE id = ? AND user_id = ?`,
         )
-        .run(nextName, nextScope, nextAgentId, nextEnv, nextDesc, cipherText, iv, authTag, now, secretId, auth.user.id);
+        .run(nextName, nextScope, nextAgentId, nextEnv, nextDesc, cipherText, iv, authTag, keyVersion, now, secretId, auth.user.id);
       const updated = deps.db.db.prepare('SELECT * FROM vault_secrets WHERE id = ?').get(secretId) as Record<string, unknown>;
       sendJson(res, 200, { ok: true, secret: mapVaultSecretRow(updated) });
       return true;
