@@ -8,9 +8,12 @@ import {
   clampOrbPosition,
   computeAnchoredCallBarBounds,
   computeAnchoredMountBounds,
+  createHiddenCallBarState,
+  createShownCallBarState,
   DESKTOP_MOUNT_COMPACT_SIZE,
   DESKTOP_MOUNT_MARGIN_BOTTOM,
   DESKTOP_MOUNT_MARGIN_RIGHT,
+  type CallBarLifecycleState,
 } from '../src/main/desktop-mount-geometry.js';
 import {
   buildDesktopMountWindowOptions,
@@ -219,6 +222,63 @@ describe('CallBar geometry helpers', () => {
     expect(collapsed.x).toBe(bottomAnchor.x);
     expect(collapsed.y).toBe(bottomAnchor.y);
     expect(collapsed.height).toBe(CALL_BAR_COMPACT_HEIGHT);
+  });
+
+  it('resets phase and transient call fields on hide and bumps showSeq only on hidden->visible transitions', () => {
+    const initial: CallBarLifecycleState & { agentId?: string } = { visible: false };
+    const firstShown = createShownCallBarState(
+      initial,
+      {
+        agentId: 'bot-1',
+        phase: 'live',
+        activity: 'agent-speaking',
+        elapsedSec: 42,
+        caption: 'hello',
+        transcript: [{ id: '1', role: 'assistant', text: 'hello' }],
+        streamingText: 'he...',
+      },
+      false,
+    );
+    expect(firstShown.visible).toBe(true);
+    expect(firstShown.showSeq).toBe(1);
+    expect(firstShown.phase).toBe('live');
+
+    // Updating while already visible must preserve showSeq and untouched fields
+    const updatedWhileVisible = createShownCallBarState(
+      firstShown,
+      { elapsedSec: 43 },
+      true,
+    );
+    expect(updatedWhileVisible.showSeq).toBe(1);
+    expect(updatedWhileVisible.elapsedSec).toBe(43);
+    expect(updatedWhileVisible.caption).toBe('hello');
+    expect(updatedWhileVisible.transcript).toHaveLength(1);
+
+    // Hiding must clear stale phase/activity/elapsed/transcript fields
+    const hidden = createHiddenCallBarState(updatedWhileVisible);
+    expect(hidden.visible).toBe(false);
+    expect(hidden.showSeq).toBe(1);
+    expect(hidden.phase).toBe('ended');
+    expect(hidden.activity).toBe('quiet');
+    expect(hidden.elapsedSec).toBe(0);
+    expect(hidden.caption).toBeUndefined();
+    expect(hidden.transcript).toBeUndefined();
+    expect(hidden.streamingText).toBeUndefined();
+
+    // Showing again after hide must bump showSeq and clear any residual stale state
+    const secondShown = createShownCallBarState(
+      { ...hidden, phase: 'live', elapsedSec: 99, caption: 'stale' },
+      { agentId: 'bot-2' },
+      false,
+    );
+    expect(secondShown.visible).toBe(true);
+    expect(secondShown.showSeq).toBe(2);
+    expect(secondShown.phase).toBe('connecting');
+    expect(secondShown.activity).toBe('quiet');
+    expect(secondShown.elapsedSec).toBe(0);
+    expect(secondShown.caption).toBeUndefined();
+    expect(secondShown.transcript).toBeUndefined();
+    expect(secondShown.streamingText).toBeUndefined();
   });
 });
 

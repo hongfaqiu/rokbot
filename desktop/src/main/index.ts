@@ -69,6 +69,8 @@ import {
   clampOrbPosition,
   computeAnchoredCallBarBounds,
   computeAnchoredMountBounds,
+  createHiddenCallBarState,
+  createShownCallBarState,
   DESKTOP_MOUNT_COMPACT_SIZE,
 } from './desktop-mount-geometry.js';
 import {
@@ -377,6 +379,7 @@ async function main(): Promise<void> {
   };
   let currentCallBarState: {
     visible: boolean;
+    showSeq?: number;
     agentId?: string;
     agentName?: string;
     avatarColor?: string;
@@ -3666,23 +3669,42 @@ async function main(): Promise<void> {
   });
 
   // Floating voice call capsule (CallBar)
+  const getCallBarDisplayWorkArea = (anchor: { x: number; y: number } | null) => {
+    if (!anchor) return getActiveDisplayWorkArea();
+    try {
+      return screen.getDisplayNearestPoint({
+        x: Math.round(anchor.x + CALL_BAR_WIDTH / 2),
+        y: Math.round(anchor.y + CALL_BAR_COMPACT_HEIGHT / 2),
+      }).workArea;
+    } catch {
+      return getActiveDisplayWorkArea();
+    }
+  };
+  const setCallBarWindowBounds = (
+    win: BrowserWindow,
+    bounds: { x: number; y: number; width: number; height: number },
+  ) => {
+    if (process.platform === 'win32') {
+      // Avoid Electron Windows HiDPI hit-test drift when resizing a `resizable: false` HWND.
+      win.setResizable(true);
+      win.setBounds(bounds);
+      win.setResizable(false);
+    } else {
+      win.setBounds(bounds);
+    }
+  };
+
   secureIpc.handle(IPC.CALL_BAR_GET, () => ({ ...currentCallBarState }));
   secureIpc.handle(IPC.CALL_BAR_SHOW, async (_event, patch?: Record<string, unknown>) => {
     const win = await ensureCallBarWindow();
     const wasVisible = win.isVisible();
-    currentCallBarState = { ...currentCallBarState, ...(patch ?? {}), visible: true };
+    currentCallBarState = createShownCallBarState(
+      currentCallBarState,
+      patch as Partial<typeof currentCallBarState> | undefined,
+      wasVisible,
+    );
     if (!wasVisible) {
-      let area = getActiveDisplayWorkArea();
-      if (callBarAnchor) {
-        try {
-          area = screen.getDisplayNearestPoint({
-            x: Math.round(callBarAnchor.x + CALL_BAR_WIDTH / 2),
-            y: Math.round(callBarAnchor.y + CALL_BAR_COMPACT_HEIGHT / 2),
-          }).workArea;
-        } catch {
-          area = getActiveDisplayWorkArea();
-        }
-      }
+      const area = getCallBarDisplayWorkArea(callBarAnchor);
       const clamped = clampCallBarPosition(
         callBarAnchor?.x,
         callBarAnchor?.y,
@@ -3690,9 +3712,11 @@ async function main(): Promise<void> {
         CALL_BAR_WIDTH,
         CALL_BAR_COMPACT_HEIGHT,
       );
+      callBarDragSession = null;
       callBarAnchor = clamped;
       callBarVerticalAlign = 'top';
-      win.setBounds({
+      setAuxiliaryWindowFocusable(win, false);
+      setCallBarWindowBounds(win, {
         x: clamped.x,
         y: clamped.y,
         width: CALL_BAR_WIDTH,
@@ -3713,7 +3737,7 @@ async function main(): Promise<void> {
         callBarWindow.blur();
       }
       setAuxiliaryWindowFocusable(callBarWindow, false);
-      const area = getActiveDisplayWorkArea();
+      const area = getCallBarDisplayWorkArea(callBarAnchor);
       const clamped = clampCallBarPosition(
         callBarAnchor?.x,
         callBarAnchor?.y,
@@ -3723,21 +3747,16 @@ async function main(): Promise<void> {
       );
       callBarAnchor = clamped;
       callBarVerticalAlign = 'top';
-      callBarWindow.setBounds({
+      setCallBarWindowBounds(callBarWindow, {
         x: clamped.x,
         y: clamped.y,
         width: CALL_BAR_WIDTH,
         height: CALL_BAR_COMPACT_HEIGHT,
       });
+      callBarWindow.setIgnoreMouseEvents(true, { forward: true });
       callBarWindow.hide();
     }
-    currentCallBarState = {
-      ...currentCallBarState,
-      visible: false,
-      transcript: undefined,
-      streamingText: undefined,
-      caption: undefined,
-    };
+    currentCallBarState = createHiddenCallBarState(currentCallBarState);
     broadcastCallBarState();
     return { ...currentCallBarState };
   });
@@ -3754,18 +3773,10 @@ async function main(): Promise<void> {
   secureIpc.handle(
     IPC.CALL_BAR_RESIZE,
     (_event, payload?: { width?: number; height?: number; focusable?: boolean }) => {
-      if (!callBarWindow || callBarWindow.isDestroyed()) return;
+      if (!callBarWindow || callBarWindow.isDestroyed() || !currentCallBarState.visible) return;
       const bounds = callBarWindow.getBounds();
       const anchor = callBarAnchor ?? { x: bounds.x, y: bounds.y };
-      let area = getActiveDisplayWorkArea();
-      try {
-        area = screen.getDisplayNearestPoint({
-          x: Math.round(anchor.x + CALL_BAR_WIDTH / 2),
-          y: Math.round(anchor.y + CALL_BAR_COMPACT_HEIGHT / 2),
-        }).workArea;
-      } catch {
-        area = getActiveDisplayWorkArea();
-      }
+      const area = getCallBarDisplayWorkArea(anchor);
       const next = computeAnchoredCallBarBounds(
         anchor,
         {
@@ -3777,7 +3788,7 @@ async function main(): Promise<void> {
       );
       callBarAnchor = { x: next.anchorX, y: next.anchorY };
       callBarVerticalAlign = next.verticalAlign;
-      callBarWindow.setBounds({
+      setCallBarWindowBounds(callBarWindow, {
         x: next.x,
         y: next.y,
         width: next.width,

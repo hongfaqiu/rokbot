@@ -885,7 +885,18 @@ export const VoiceCallOverlay: React.FC<{ hiddenByNav?: boolean }> = ({ hiddenBy
   }, [agentId, phase, muted, activity]);
 
   useEffect(() => {
-    if (!agentId) return;
+    if (!agentId) {
+      setPhase('connecting');
+      setActivity('quiet');
+      setElapsedSec(0);
+      setTranscriptLines([]);
+      setStreamingBotLine('');
+      setLiveInput('');
+      setGearOpen(false);
+      setCaptionsOpen(false);
+      setTransferOpen(false);
+      return;
+    }
     let cancelled = false;
     userEndedRef.current = false;
     setPhase(reconnectAttempt > 0 ? 'reconnecting' : 'connecting');
@@ -897,6 +908,7 @@ export const VoiceCallOverlay: React.FC<{ hiddenByNav?: boolean }> = ({ hiddenBy
       setLiveInput('');
       setGearOpen(false);
       setCaptionsOpen(false);
+      setTransferOpen(false);
       setMicStatus('idle');
       setPrefFeedback('none');
       setVoiceError(null);
@@ -1586,10 +1598,20 @@ export const VoiceCallOverlay: React.FC<{ hiddenByNav?: boolean }> = ({ hiddenBy
 
   const sendVoiceTextRef = useRef<(text: string) => boolean>(() => false);
 
+  const activeCallAgentIdRef = useRef<string | null>(agentId);
+  activeCallAgentIdRef.current = agentId;
+  useEffect(() => {
+    return () => {
+      if (activeCallAgentIdRef.current) {
+        void getDesktopBridge()?.callBar?.hide().catch(() => undefined);
+      }
+    };
+  }, []);
+
   // Sync live call state to Desktop floating CallBar
   useEffect(() => {
     const callBar = getDesktopBridge()?.callBar;
-    if (!callBar || !agentId || !agent) return;
+    if (!callBar || !agentId || !agent || phase === 'ending' || userEndedRef.current) return;
     const mappedPhase =
       phase === 'live'
         ? 'live'

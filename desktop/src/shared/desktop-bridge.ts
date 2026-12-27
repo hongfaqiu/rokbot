@@ -435,6 +435,7 @@ export interface DesktopCallBarResizeResult {
 
 export interface DesktopCallBarState {
   visible: boolean;
+  showSeq?: number;
   agentId?: string;
   agentName?: string;
   avatarColor?: string;

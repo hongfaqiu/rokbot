@@ -680,13 +680,35 @@ export function installDemoDesktopBridge(
     callBar: {
       getState: async () => ({ ...callBarState }),
       show: async (state) => {
-        callBarState = { ...callBarState, ...state, visible: true };
+        const wasVisible = callBarState.visible;
+        const nextShowSeq = wasVisible ? (callBarState.showSeq ?? 1) : (callBarState.showSeq ?? 0) + 1;
+        const base: DesktopCallBarState = wasVisible
+          ? callBarState
+          : {
+              ...callBarState,
+              phase: 'connecting',
+              activity: 'quiet',
+              elapsedSec: 0,
+              caption: undefined,
+              transcript: undefined,
+              streamingText: undefined,
+            };
+        callBarState = { ...base, ...state, visible: true, showSeq: nextShowSeq };
         emitCallBar();
         triggerOverlayCommand('call-bar');
         return { ...callBarState };
       },
       hide: async () => {
-        callBarState = { ...callBarState, visible: false };
+        callBarState = {
+          ...callBarState,
+          visible: false,
+          phase: 'ended',
+          activity: 'quiet',
+          elapsedSec: 0,
+          caption: undefined,
+          transcript: undefined,
+          streamingText: undefined,
+        };
         emitCallBar();
         return { ...callBarState };
       },
