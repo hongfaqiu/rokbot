@@ -1068,15 +1068,11 @@ class HostApiService(
                 if (content.isNotEmpty() && key !in metaMap) metaMap[key] = content
             }
             var canonicalRaw: String? = null
-            var faviconRaw: String? = null
             for (m in Regex("""<link\b[^>]*>""", RegexOption.IGNORE_CASE).findAll(html)) {
                 val tag = m.value
                 val relTokens = attrOf(tag, "rel")?.lowercase()?.split(Regex("""\s+""")).orEmpty()
                 val href = attrOf(tag, "href")?.let { decodeEntities(it).trim() }?.takeIf { it.isNotEmpty() } ?: continue
                 if ("canonical" in relTokens && canonicalRaw == null) canonicalRaw = href
-                if (faviconRaw == null && relTokens.any { it in setOf("icon", "shortcut", "apple-touch-icon", "apple-touch-icon-precomposed") }) {
-                    faviconRaw = href
-                }
             }
             val titleTag = Regex("""<title\b[^>]*>([\s\S]*?)</title>""", RegexOption.IGNORE_CASE)
                 .find(html)?.groupValues?.getOrNull(1)?.let { decodeEntities(it) }.orEmpty()
@@ -1098,7 +1094,10 @@ class HostApiService(
             }
             val canonicalUrl = resolveRel(canonicalRaw) ?: finalUri.toString()
             val imageUrl = resolveRel(metaMap["og:image:secure_url"] ?: metaMap["og:image"] ?: metaMap["og:image:url"] ?: metaMap["twitter:image"] ?: metaMap["twitter:image:src"])
-            val faviconUrl = resolveRel(faviconRaw) ?: "${finalUri.scheme}://${finalUri.authority}/favicon.ico"
+            val faviconCandidates = buildList {
+                addAll(dev.rokbot.app.ui.chat.FaviconDecoder.extractHeadIconCandidates(html, finalUri.toString()))
+                add("${finalUri.scheme}://${finalUri.authority}/favicon.ico")
+            }.distinct()
 
             fun fetchDataUrl(assetUrl: String?, maxBytes: Int): String? {
                 if (assetUrl.isNullOrBlank()) return null
@@ -1115,7 +1114,7 @@ class HostApiService(
             }
 
             val imgData = fetchDataUrl(imageUrl, 1536 * 1024)
-            val favData = fetchDataUrl(faviconUrl, 128 * 1024)
+            val favData = faviconCandidates.take(4).firstNotNullOfOrNull { fetchDataUrl(it, 128 * 1024) }
             LinkPreviewData(
                 url = rawUrl.trim(),
                 canonicalUrl = canonicalUrl,

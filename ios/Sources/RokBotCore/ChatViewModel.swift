@@ -1715,8 +1715,7 @@ public final class ChatViewModel {
         let site = (metaContent("og:site_name") ?? finalUrl.host ?? host).trimmingCharacters(in: .whitespacesAndNewlines)
         let imgRaw = metaContent("og:image:secure_url") ?? metaContent("og:image") ?? metaContent("twitter:image")
         let imgResolved = imgRaw.flatMap { URL(string: $0, relativeTo: finalUrl)?.absoluteURL.absoluteString }
-        let favRaw = firstMatch(#"<link[^>]+rel\s*=\s*["'](?:shortcut\s+)?(?:apple-touch-)?icon["'][^>]+href\s*=\s*["']([^"']+)["']"#, in: html)
-        let favResolved = favRaw.flatMap { URL(string: $0, relativeTo: finalUrl)?.absoluteURL.absoluteString }
+        let favResolved = LinkFaviconExtractor.extractCandidates(html: html, baseUrl: finalUrl).first?.absoluteString
         return LinkPreviewData(
             url: rawUrl,
             canonicalUrl: finalUrl.absoluteString,

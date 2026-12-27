@@ -1251,6 +1251,10 @@ private struct ChatContentView: View {
                 )
             }
             .task(id: agentId) {
+                let client = session.http
+                InlineLinkFaviconStore.shared.hostFaviconFetcher = { url in
+                    try? await client.getLinkPreview(url: url, cacheOnly: false).preview?.faviconDataUrl
+                }
                 await runAgentAppearTask()
             }
             .onChange(of: composerFocused) { _, focused in
@@ -5309,6 +5313,7 @@ private struct LinkPreviewCardView: View {
         if let data = await vm.fetchLinkPreview(url: url, cacheOnly: false),
            !data.title.isEmpty || !data.description.isEmpty || !(data.imageDataUrl?.isEmpty ?? true) {
             LinkPreviewMemoryCache.shared.putSuccess(url, data: data)
+            InlineLinkFaviconStore.shared.seed(urlString: data.canonicalUrl.isEmpty ? url : data.canonicalUrl, rawFavicon: data.faviconDataUrl)
             loadState = .loaded(data)
         } else {
             LinkPreviewMemoryCache.shared.putFailure(url)
@@ -5338,7 +5343,7 @@ private struct LinkPreviewCardView: View {
 
                 VStack(alignment: .leading, spacing: 3) {
                     HStack(spacing: 6) {
-                        LinkFaviconTile(raw: data.faviconDataUrl, size: 15, cornerRadius: 4, palette: p)
+                        LinkFaviconTile(raw: data.faviconDataUrl, size: 15, cornerRadius: 4, palette: p, fallbackPageUrl: targetUrl)
                         Text(site)
                             .font(.system(size: 11.5))
                             .foregroundStyle(p.textMuted)
@@ -5374,7 +5379,7 @@ private struct LinkPreviewCardView: View {
             openTarget(targetUrl)
         } label: {
             HStack(spacing: 11) {
-                LinkFaviconTile(raw: data.faviconDataUrl, size: 44, cornerRadius: 10, palette: p)
+                LinkFaviconTile(raw: data.faviconDataUrl, size: 44, cornerRadius: 10, palette: p, fallbackPageUrl: targetUrl)
                 VStack(alignment: .leading, spacing: 2) {
                     Text(data.title.isEmpty ? site : data.title)
                         .font(.system(size: 13.5, weight: .semibold))
@@ -8720,8 +8725,13 @@ private struct LinkFaviconTile: View {
     let size: CGFloat
     let cornerRadius: CGFloat
     let palette: RokBotPalette
+    var fallbackPageUrl: String? = nil
+
+    @State private var fallbackIcon: UIImage? = nil
 
     var body: some View {
+        let store = InlineLinkFaviconStore.shared
+        let cachedFallback = fallbackIcon ?? fallbackPageUrl.flatMap { store.cachedIcon(for: $0) }
         Group {
             if let raw, !raw.isEmpty {
                 LinkRemoteAssetImage(raw: raw) { img in
@@ -8731,12 +8741,35 @@ private struct LinkFaviconTile: View {
                             .scaledToFill()
                             .frame(width: size, height: size)
                             .clipShape(RoundedRectangle(cornerRadius: cornerRadius, style: .continuous))
+                    } else if let cachedFallback {
+                        Image(uiImage: cachedFallback)
+                            .resizable()
+                            .scaledToFill()
+                            .frame(width: size, height: size)
+                            .clipShape(RoundedRectangle(cornerRadius: cornerRadius, style: .continuous))
                     } else {
                         fallbackGlyph
                     }
                 }
+            } else if let cachedFallback {
+                Image(uiImage: cachedFallback)
+                    .resizable()
+                    .scaledToFill()
+                    .frame(width: size, height: size)
+                    .clipShape(RoundedRectangle(cornerRadius: cornerRadius, style: .continuous))
             } else {
                 fallbackGlyph
+            }
+        }
+        .task(id: "\(raw ?? "")|\(fallbackPageUrl ?? "")") {
+            guard let pageStr = fallbackPageUrl,
+                  let pageUrl = URL(string: pageStr) else { return }
+            if let cached = store.cachedIcon(for: pageUrl) {
+                fallbackIcon = cached
+                return
+            }
+            if await store.prefetchAndNotify(urls: [pageUrl]) {
+                fallbackIcon = store.cachedIcon(for: pageUrl)
             }
         }
     }

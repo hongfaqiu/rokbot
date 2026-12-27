@@ -3049,11 +3049,18 @@ fun ChatScreen(
             }
         )
     }
+    val stableFaviconFallbackFetcher = remember(repository) {
+        val fn: suspend (String) -> String? = { url ->
+            runCatching { repository.api.getLinkPreview(url).preview?.faviconDataUrl }.getOrNull()
+        }
+        fn
+    }
     BotTintScope(agent = agent, enabled = homeState.botColorInChat) {
         CompositionLocalProvider(
             LocalChatFindHighlights provides findHighlights,
             LocalSuppressBubbleLongPress provides suppressBubbleLongPress,
             LocalInAppLinkHandler provides stableInAppLinkHandler,
+            LocalLinkFaviconFallbackFetcher provides stableFaviconFallbackFetcher,
             LocalLightboxActionBridge provides stableLightboxActionBridge
         ) {
             val botTint = LocalBotTint.current
