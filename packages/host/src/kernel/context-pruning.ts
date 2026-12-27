@@ -159,6 +159,8 @@ export interface PruneHistoricalToolResultsOptions {
   minKeep?: number;
   batchSize?: number;
   previewChars?: number;
+  maxContextTokens?: number;
+  phase2ActivateRatio?: number;
   onEvictOversized?: (msg: Extract<ChatMessage, { role: 'tool' }>, index: number) => string | undefined;
 }
 
@@ -204,6 +206,21 @@ export function pruneHistoricalToolResults(
       : messages;
 
   // Phase 2: General oversized tool outputs (> maxChars).
+  if (
+    typeof options.maxContextTokens === 'number' &&
+    Number.isFinite(options.maxContextTokens) &&
+    options.maxContextTokens > 0
+  ) {
+    const activateRatio =
+      typeof options.phase2ActivateRatio === 'number' &&
+      Number.isFinite(options.phase2ActivateRatio) &&
+      options.phase2ActivateRatio > 0
+        ? Math.min(1, options.phase2ActivateRatio)
+        : 0.55;
+    if (estimateMessagesTokens(afterPageState) < Math.floor(options.maxContextTokens * activateRatio)) {
+      return afterPageState;
+    }
+  }
   const maxChars = Math.max(100, options.maxChars ?? DEFAULT_MAX_CHARS);
   const minKeep = Math.max(1, options.minKeep ?? DEFAULT_KEEP_MIN);
   const batchSize = Math.max(1, options.batchSize ?? DEFAULT_PRUNE_BATCH);

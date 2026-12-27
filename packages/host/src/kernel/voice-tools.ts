@@ -125,9 +125,21 @@ export function capVoiceReasoningEffort(
   candEffort: string | undefined,
   supportedEfforts: readonly string[] | undefined,
   isExplicitVoiceEffort: boolean,
+  opts?: { preserveDefaultEffort?: boolean },
 ): string | undefined {
   if (isExplicitVoiceEffort) {
     return candEffort;
+  }
+  if (opts?.preserveDefaultEffort) {
+    if (
+      candEffort === 'high' ||
+      candEffort === 'xhigh' ||
+      candEffort === 'max' ||
+      candEffort === 'medium'
+    ) {
+      return 'low';
+    }
+    return candEffort ?? 'default';
   }
   if (Array.isArray(supportedEfforts) && supportedEfforts.length > 0) {
     for (const candidate of ['none', 'minimal', 'low'] as const) {

@@ -146,7 +146,7 @@ import {
   type PromptRole,
   type RuntimeContextSection,
 } from './prompt-assembler.js';
-import { sortToolsDeterministically } from './providers/canonical-json.js';
+import { isLoopbackBaseUrl, sortToolsDeterministically } from './providers/canonical-json.js';
 import { isInputTokenLimitError, ProviderError } from './providers/index.js';
 import { stripThinkTagBlocks, ThinkTagSplitter } from './providers/think-tag-filter.js';
 import type { ChatMessage, FetchLike, ReasoningOrigin, ThinkingBlock, ToolCall, ToolSpec, Usage } from './providers/types.js';
@@ -268,12 +268,37 @@ interface SentPrefixState {
   appends: number;
 }
 
-function stablePrefixMessageDigest(msg: ChatMessage): string {
+export function computeActiveTranscriptWindow(
+  contextWindowTokens?: number,
+  opts?: { voiceCallMode?: boolean },
+): { limit: number; windowStride: number } {
+  if (opts?.voiceCallMode) {
+    return { limit: 200, windowStride: 64 };
+  }
+  const win =
+    typeof contextWindowTokens === 'number' && Number.isFinite(contextWindowTokens) && contextWindowTokens > 0
+      ? contextWindowTokens
+      : 128_000;
+  if (win >= 256_000) return { limit: 1200, windowStride: 320 };
+  if (win >= 128_000) return { limit: 600, windowStride: 160 };
+  return { limit: 300, windowStride: 80 };
+}
+
+export function stablePrefixMessageDigest(msg: ChatMessage): string {
   if (msg.role === 'assistant') {
     return messageDigest({
       role: msg.role,
       content: msg.content,
       ...(msg.toolCalls ? { toolCalls: msg.toolCalls } : {}),
+    });
+  }
+  if (msg.role === 'tool') {
+    return messageDigest({
+      role: msg.role,
+      toolCallId: msg.toolCallId,
+      name: msg.name,
+      content: msg.content,
+      ...(msg.isError === true ? { isError: true } : {}),
     });
   }
   return messageDigest(msg);
@@ -4196,8 +4221,11 @@ export class AgentKernel {
     const latestCmp = this.db.getLatestActiveCompaction(conversationAgentId);
     const afterSeq = latestCmp ? (latestCmp.compactedThroughSeq ?? latestCmp.seq) : 0;
 
-    const slice = this.db.getActiveTranscriptAfterSeq(conversationAgentId, afterSeq, 200, {
-      windowStride: 64,
+    const transcriptWin = computeActiveTranscriptWindow(activeVisionCandidate?.contextWindowTokens, {
+      voiceCallMode: opts?.voiceCallMode,
+    });
+    const slice = this.db.getActiveTranscriptAfterSeq(conversationAgentId, afterSeq, transcriptWin.limit, {
+      windowStride: transcriptWin.windowStride,
       excludeTurnMarkers: true,
     });
     let effectiveSystemPrompt = assembled.prompt;
@@ -4394,7 +4422,7 @@ export class AgentKernel {
           toolCallId: tc.id,
           name: tc.name,
           content: capToolResultContent(res.output),
-          isError: res.isError,
+          ...(res.isError ? { isError: true } : {}),
         });
       }
     };
@@ -4970,6 +4998,8 @@ export class AgentKernel {
       });
       const freshPruned = await optimizeMessageImages(
         pruneHistoricalToolResults(messages, {
+          maxContextTokens: windowLimit,
+          phase2ActivateRatio: 0.55,
           onEvictOversized: (m) => {
             const rec = this.toolSpills.save(convId, m.name || 'tool', m.content);
             return this.toolSpills.formatPreview(m.content, rec, { headChars: 400, tailChars: 200 });
@@ -8598,6 +8628,8 @@ export class AgentKernel {
               this.tools.isReadOnlyTool(speaker.id, tc.name, tc.arguments, { userId: params.userId }),
           });
           const prunedHistory = pruneHistoricalToolResults(messages, {
+            maxContextTokens: subWindowLimit,
+            phase2ActivateRatio: 0.55,
             onEvictOversized: (m) => {
               const rec = this.toolSpills.save(conv.id, m.name || 'tool', m.content);
               return this.toolSpills.formatPreview(m.content, rec, { headChars: 400, tailChars: 200 });
@@ -9861,10 +9893,12 @@ export class AgentKernel {
         voiceRouteInfo.route.effort !== 'default' &&
         voiceRouteInfo.route.effort !== 'auto',
     );
+    const isLoopbackVoiceProvider = isLoopbackBaseUrl(activeCandidate?.providerConfig?.baseUrl ?? '');
     const voiceEffort = capVoiceReasoningEffort(
       activeCandidate?.effort,
       activeCandidate?.efforts,
       isExplicitVoiceEffort,
+      { preserveDefaultEffort: isLoopbackVoiceProvider },
     );
 
     const rawMessages = this.buildChatHistory(agentId, agent, {
@@ -10146,8 +10180,8 @@ export class AgentKernel {
     const executedToolNames: string[] = [];
 
     try {
+      let stepTools = voiceOrchestrationTools;
       for (let step = 0; step < 2; step++) {
-        let stepTools = step === 0 ? voiceOrchestrationTools : [];
         let stepText = '';
         let stepCalls: ToolCall[] = [];
         let retriedWithoutTools = false;
@@ -10314,7 +10348,7 @@ export class AgentKernel {
         }
 
         textAccum += stepText;
-        if (stepCalls.length === 0 || signal?.aborted) break;
+        if (step >= 1 || stepCalls.length === 0 || signal?.aborted) break;
 
         const alreadySpoke = stepText.trim().length > 0;
         const followUpNote = alreadySpoke
@@ -10596,7 +10630,7 @@ export class AgentKernel {
     const activeEntries = this.db.getActiveTranscriptAfterSeq(
       agentId,
       latestCmp ? (latestCmp.compactedThroughSeq ?? latestCmp.seq) : 0,
-      500,
+      Math.max(500, computeActiveTranscriptWindow(contextWindowTokens).limit),
     );
 
     let systemTokens = systemPromptTokens;

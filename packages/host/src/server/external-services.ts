@@ -1309,16 +1309,21 @@ export async function* synthesizeSpeechStreamFromConfig(
       if (yieldedAny) return;
     } catch (err) {
       lastError = err instanceof Error ? err.message : String(err);
-      if (yieldedAny || opts.signal?.aborted) {
+      if (opts.signal?.aborted) {
+        throw err;
+      }
+      if (yieldedAny) {
         opts.onError?.(lastError);
         throw err;
       }
     }
   }
-  opts.onError?.(lastError);
-  if (process.env.VITEST !== 'true') {
-    // eslint-disable-next-line no-console
-    console.error('[rokbot-voice] Streaming TTS failed:', lastError);
+  if (!opts.signal?.aborted) {
+    opts.onError?.(lastError);
+    if (process.env.VITEST !== 'true') {
+      // eslint-disable-next-line no-console
+      console.error('[rokbot-voice] Streaming TTS failed:', lastError);
+    }
   }
   throw new Error(lastError);
 }
@@ -1356,7 +1361,9 @@ export async function synthesizeSpeechFromConfigWithResult(
     return { ok: false, configured: false, error: 'TTS endpoint is not configured' };
   }
   let lastError = 'TTS failed';
+  let lastProviderLabel = '';
   for (const ttsEntry of candidates) {
+    lastProviderLabel = ttsEntry.provider || ttsEntry.endpoint || '';
     const candidateCfg: VoiceFileConfig = {
       version: cfg.version,
       enabled: cfg.enabled,
@@ -1377,10 +1384,12 @@ export async function synthesizeSpeechFromConfigWithResult(
     lastError = result.error;
     if (opts.signal?.aborted) break;
   }
-  opts.onError?.(lastError);
-  if (process.env.VITEST !== 'true') {
-    // eslint-disable-next-line no-console
-    console.error('[rokbot-voice] TTS failed:', lastError);
+  if (!opts.signal?.aborted) {
+    opts.onError?.(lastError);
+    if (process.env.VITEST !== 'true') {
+      // eslint-disable-next-line no-console
+      console.error('[rokbot-voice] TTS failed:', lastProviderLabel ? `(${lastProviderLabel}) ${lastError}` : lastError);
+    }
   }
   return { ok: false, configured: true, error: lastError };
 }

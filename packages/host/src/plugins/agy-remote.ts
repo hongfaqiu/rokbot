@@ -2008,6 +2008,7 @@ export class AgyRemoteEventBridge {
     { ts: number; projectId?: string; projectName?: string; title?: string; workspace?: string }
   >();
   private readonly warnLastAt = new Map<string, number>();
+  private readonly pollBackoffUntil = new Map<string, number>();
   private readonly recentDispatchedEvents = new Map<string, number>();
   private backoffMs = 3_000;
 
@@ -2309,10 +2310,12 @@ export class AgyRemoteEventBridge {
       }
     }
     this.tunnelSseControllers.clear();
+    this.pollBackoffUntil.clear();
   }
 
   /** Run an immediate trajectory poll cycle (awaits any in-flight poll first). */
   async pollNow(): Promise<void> {
+    this.pollBackoffUntil.clear();
     if (this.pollPromise) {
       await this.pollPromise.catch(() => undefined);
     }
@@ -2362,8 +2365,17 @@ export class AgyRemoteEventBridge {
 
   private async pollTargetTrajectories(target: AgyBridgeTarget): Promise<void> {
     if (this.stopped) return;
+    if (
+      target.kind === 'tunnel' &&
+      (!target.session.info.hubOnline || target.session.ws.readyState !== target.session.ws.OPEN)
+    ) {
+      return;
+    }
+    const backoffUntil = this.pollBackoffUntil.get(target.key) ?? 0;
+    if (backoffUntil > Date.now()) return;
     try {
       const trajMap = await getAllCascadeTrajectoriesWithRpc(this.createRpcCaller(target), 4_000);
+      this.pollBackoffUntil.delete(target.key);
       const now = Date.now();
       const targetInitialized = this.initializedTargets.has(target.key);
       for (const [id, info] of Object.entries(trajMap)) {
@@ -2412,10 +2424,21 @@ export class AgyRemoteEventBridge {
       this.initializedTargets.add(target.key);
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
-      if (target.kind === 'tunnel' && !target.session.info.hubOnline && /offline|503/i.test(msg)) {
+      if (
+        target.kind === 'tunnel' &&
+        (!target.session.info.hubOnline ||
+          target.session.ws.readyState !== target.session.ws.OPEN ||
+          /desktop hub is offline|tunnel disconnected|tunnel closed|offline|503/i.test(msg))
+      ) {
         return;
       }
-      this.warnThrottled(`poll:${target.key}`, `pollTrajectories failed (${target.key})`, err);
+      const isUnreachable = /ECONNREFUSED|ECONNRESET|ETIMEDOUT|socket hang up|fetch failed/i.test(msg);
+      if (isUnreachable) {
+        this.pollBackoffUntil.set(target.key, Date.now() + 30_000);
+        this.warnThrottled(`poll:${target.key}`, `pollTrajectories failed (${target.key})`, err, 15 * 60_000);
+        return;
+      }
+      this.warnThrottled(`poll:${target.key}`, `pollTrajectories failed (${target.key})`, err, 5 * 60_000);
     }
   }
 
@@ -2480,7 +2503,7 @@ export class AgyRemoteEventBridge {
   private ensureTunnelSse(target: Extract<AgyBridgeTarget, { kind: 'tunnel' }>): void {
     if (this.stopped || !this.runtime) return;
     if (this.tunnelSseControllers.has(target.key)) return;
-    if (target.session.ws.readyState !== target.session.ws.OPEN) return;
+    if (target.session.ws.readyState !== target.session.ws.OPEN || !target.session.info.hubOnline) return;
 
     const ctrl = new AbortController();
     this.tunnelSseControllers.set(target.key, ctrl);
@@ -2502,16 +2525,28 @@ export class AgyRemoteEventBridge {
       })
       .then(() => {
         if (streamStatus !== 200 && !ctrl.signal.aborted) {
+          if (streamStatus === 503 && !target.session.info.hubOnline) {
+            return;
+          }
           this.warnThrottled(
             `sse:${target.key}`,
             `tunnel SSE /__agy_events returned HTTP ${streamStatus} (${target.key})`,
+            undefined,
+            15 * 60_000,
           );
         }
       })
       .catch((err) => {
-        if (!ctrl.signal.aborted && !this.stopped) {
-          this.warnThrottled(`sse:${target.key}`, `tunnel SSE /__agy_events error (${target.key})`, err);
+        if (ctrl.signal.aborted || this.stopped) return;
+        const msg = err instanceof Error ? err.message : String(err);
+        if (
+          target.session.ws.readyState !== target.session.ws.OPEN ||
+          !target.session.info.hubOnline ||
+          /tunnel disconnected|tunnel closed|desktop hub is offline|aborted/i.test(msg)
+        ) {
+          return;
         }
+        this.warnThrottled(`sse:${target.key}`, `tunnel SSE /__agy_events error (${target.key})`, err, 15 * 60_000);
       })
       .finally(() => {
         if (this.tunnelSseControllers.get(target.key) === ctrl) {
