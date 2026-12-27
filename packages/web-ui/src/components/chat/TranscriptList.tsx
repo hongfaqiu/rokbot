@@ -293,6 +293,7 @@ interface TranscriptListProps {
   isRunning?: boolean;
   isComposingMessage?: boolean;
   needsUser?: boolean;
+  activeProgress?: unknown;
   isGroup: boolean;
   isActive?: boolean;
   compact?: boolean;
@@ -316,6 +317,7 @@ export const TranscriptList: React.FC<TranscriptListProps> = ({
   isRunning = false,
   isComposingMessage = false,
   needsUser = false,
+  activeProgress,
   isGroup,
   isActive = true,
   compact = false,
@@ -617,11 +619,18 @@ export const TranscriptList: React.FC<TranscriptListProps> = ({
   const hasTurnError =
     !isRunning && !inferredRunning && lastEntry?.kind === 'turn-ended' && (lastEntry as { status?: string }).status === 'error';
 
+  const apBgObj =
+    activeProgress && typeof activeProgress === 'object'
+      ? (activeProgress as { runningWorkers?: unknown; runningJobs?: unknown })
+      : null;
+  const hasActiveBackgroundWork =
+    (typeof apBgObj?.runningWorkers === 'number' && Number.isFinite(apBgObj.runningWorkers) && apBgObj.runningWorkers > 0) ||
+    (typeof apBgObj?.runningJobs === 'number' && Number.isFinite(apBgObj.runningJobs) && apBgObj.runningJobs > 0);
   const effectiveIsRunning = isRunning || hasOptimisticSending || inferredRunning;
   const includeActivityRow =
     !hasFailedSend &&
     !hasStreamingEntry &&
-    (effectiveIsRunning || isComposingMessage || needsUser || hasTurnError);
+    (effectiveIsRunning || isComposingMessage || needsUser || hasTurnError || hasActiveBackgroundWork);
 
   const wasActivityVisibleRef = useRef(includeActivityRow);
   const showActivityRow = includeActivityRow;
@@ -1831,6 +1840,8 @@ export const TranscriptList: React.FC<TranscriptListProps> = ({
                   isRunning={effectiveIsRunning}
                   isComposingMessage={isComposingMessage}
                   needsUser={needsUser}
+                  activeProgress={activeProgress}
+                  onOpenDetailTab={onOpenDetailTab}
                   hasFailedSend={hasFailedSend}
                   streamingRepliesEnabled={streamingRepliesEnabled}
                   lang={lang}

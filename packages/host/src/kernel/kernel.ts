@@ -745,6 +745,10 @@ export class AgentKernel {
     string,
     { subagentId: string; summary: string; settledAtMs: number; worktreePath?: string }
   >();
+  private readonly subagentLiveActivity = new Map<
+    string,
+    { activity: string; toolName: string; startedAtMs: number }
+  >();
   private readonly pendingSidecars = new Set<Promise<void>>();
   private static readonly STICKY_WORKER_TTL_MS = 15 * 60 * 1000;
   private onMcpQuestionResolution:
@@ -872,8 +876,11 @@ export class AgentKernel {
           });
         }
         const skipWake = this.backgroundWakeSkip.delete(record.id);
+        this.subagentLiveActivity.delete(record.id);
         if (record.background && !(this.pendingWorkLedger.shuttingDown && outcome.status !== 'done')) {
           this.pendingWorkLedger.disarmSubagent(record.conversationAgentId, record.id);
+        }
+        if (this.db.db.open && !(this.pendingWorkLedger.shuttingDown && outcome.status !== 'done')) {
           this.syncActiveProgress(record.conversationAgentId, { publish: true });
         }
         if (!this.db.db.open) return;
@@ -941,26 +948,37 @@ export class AgentKernel {
     });
     this.db.getLiveWorkersForAgent = (agentId: string) => {
       const now = Date.now();
-      const runningSubs = this.subagents
-        .listRunningSubagents(agentId)
-        .filter((r) => r.background);
+      const runningSubs = this.subagents.listRunningSubagents(agentId);
       const ledgerByWorkId = new Map(
         this.pendingWorkLedger
           .listLiveWork(agentId)
           .filter((w) => w.kind !== 'turn')
           .map((w) => [w.workId, w]),
       );
+      const formatRoleLabel = (role: string): string => {
+        const r = role.trim().toLowerCase();
+        if (r === 'explore' || r === 'explorer') return '探索分析';
+        if (r === 'coder' || r === 'coding' || r === 'engineer' || r === 'worker') return '编写与修改代码';
+        if (r === 'research' || r === 'researcher') return '调研检索';
+        if (r === 'reviewer' || r === 'review') return '评审检查';
+        if (r === 'general' || r === 'assistant' || !r) return '执行子任务';
+        return '执行子任务';
+      };
       return runningSubs.map((r) => {
         const entry = ledgerByWorkId.get(r.id);
+        const live = this.subagentLiveActivity.get(r.id);
         return {
           kind: 'subagent',
           workId: r.id,
-          title: r.prompt.slice(0, 120) || r.subagentType,
+          title: r.prompt.slice(0, 120) || formatRoleLabel(r.subagentType),
           status: 'running',
           elapsedMs: Math.max(0, now - r.startedAtMs),
           toolCallCount: entry?.toolCallCount ?? r.stepsCompleted,
-          lastActivity: entry?.lastActivity ?? r.subagentType,
+          lastActivity: live?.activity ?? entry?.lastActivity ?? formatRoleLabel(r.subagentType),
           stalled: false,
+          ...(r.model ? { model: r.model } : {}),
+          startedAtMs: r.startedAtMs,
+          background: r.background,
         };
       });
     };
@@ -973,7 +991,9 @@ export class AgentKernel {
         stepIndex: Math.max(1, snap.activeTool.stepIndex),
         toolName: snap.activeTool.toolName,
         ...(snap.activeTool.detail ? { detail: snap.activeTool.detail } : {}),
-        label: formatSemanticToolStep(snap.activeTool.toolName, snap.activeTool.detail, 'zh'),
+        label:
+          snap.activeTool.label ||
+          formatSemanticToolStep(snap.activeTool.toolName, snap.activeTool.detail, 'zh'),
         startedAtMs: snap.activeTool.startedAtMs,
       };
     };
@@ -5130,11 +5150,13 @@ export class AgentKernel {
               stepAbort.signal.addEventListener('abort', onStepAbort, { once: true });
             }
             const toolDetail = summarizeToolDetail(tc.name, tc.arguments);
+            const semanticLabel = formatSemanticToolStep(tc.name, toolDetail, 'zh', tc.arguments);
             if (steerHandle) {
               this.turnSteer.setActiveTool(convId, steerHandle, {
                 toolCallId: tc.id,
                 toolName: tc.name,
                 detail: toolDetail,
+                label: semanticLabel,
                 startedAtMs: Date.now(),
                 stepIndex: turnState.stepIndex + 1,
                 cancel: () => {
@@ -5150,7 +5172,6 @@ export class AgentKernel {
                 curForProg.activeProgress && typeof curForProg.activeProgress === 'object'
                   ? (curForProg.activeProgress as Record<string, unknown>)
                   : {};
-              const semanticLabel = formatSemanticToolStep(tc.name, toolDetail, 'zh');
               const runningWorkers = (this.db.getLiveWorkersForAgent?.(convId) ?? []).length;
               const runningJobs = (this.db.getLiveBackgroundJobsForAgent?.(convId) ?? []).filter(
                 (j) => j.status === 'running',
@@ -5170,7 +5191,7 @@ export class AgentKernel {
                 lane: hasBg ? 'hybrid' : 'main',
                 runningWorkers,
                 ...(runningJobs > 0 ? { runningJobs } : {}),
-                title: `第 ${turnState.stepIndex + 1} 步 · ${semanticLabel}`,
+                title: semanticLabel,
                 currentStep: semanticLabel,
                 summary: semanticLabel,
                 liveStep: {
@@ -7971,6 +7992,14 @@ export class AgentKernel {
                   activeWorktree && worktreePathArgs.has(tc.name) && !tc.arguments.cwd
                     ? { ...tc.arguments, cwd: activeWorktree.worktreePath }
                     : tc.arguments;
+                const subDetail = summarizeToolDetail(tc.name, effectiveArgs);
+                const subActivity = formatSemanticToolStep(tc.name, subDetail, 'zh', effectiveArgs);
+                this.subagentLiveActivity.set(ctx.subagentId, {
+                  activity: subActivity,
+                  toolName: tc.name,
+                  startedAtMs: Date.now(),
+                });
+                this.syncActiveProgress(conv.id, { publish: true });
                 const readOnly = this.tools.isReadOnlyTool(speaker.id, tc.name, effectiveArgs, {
                   userId: params.userId,
                 });
@@ -8484,7 +8513,10 @@ export class AgentKernel {
       plan: this.planMode.get(agentId),
       goal: this.db.getAgentGoal(agentId),
       workingState: this.workingState.get(agentId),
-      activeSubagents: this.listSubagents(agentId),
+      activeSubagents: this.listSubagents(agentId).map((sub) => {
+        const live = this.subagentLiveActivity.get(sub.id);
+        return live ? { ...sub, currentActivity: live.activity } : sub;
+      }),
       backgroundJobs: this.backgroundJobs.listJobs(agentId),
       pendingApprovalsCount: Number(pendingRow?.cnt ?? 0),
       fileSnapshotsCount: Number(snapRow?.cnt ?? 0),

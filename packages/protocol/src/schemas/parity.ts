@@ -144,6 +144,19 @@ export const ActiveProgressLiveStepSchema = z
   .passthrough();
 export type ActiveProgressLiveStep = z.infer<typeof ActiveProgressLiveStepSchema>;
 
+export const ActiveProgressWorkerPreviewSchema = z
+  .object({
+    id: z.string().min(1),
+    title: z.string(),
+    activity: z.string().optional(),
+    model: z.string().optional(),
+    steps: z.number().int().nonnegative().optional(),
+    startedAtMs: z.number().nonnegative().optional(),
+    kind: z.enum(['subagent', 'job']).optional(),
+  })
+  .passthrough();
+export type ActiveProgressWorkerPreview = z.infer<typeof ActiveProgressWorkerPreviewSchema>;
+
 export const ActiveProgressSummarySchema = z.object({
   title: z.string().optional(),
   summary: z.string(),
@@ -168,6 +181,7 @@ export const ActiveProgressSummarySchema = z.object({
   touchedFilesCount: z.number().int().nonnegative().optional(),
   lastVerificationPassed: z.boolean().nullable().optional(),
   liveStep: ActiveProgressLiveStepSchema.optional(),
+  workersPreview: z.array(ActiveProgressWorkerPreviewSchema).optional(),
 }).passthrough();
 export type ActiveProgressSummary = z.infer<typeof ActiveProgressSummarySchema>;
 

@@ -1405,8 +1405,14 @@ export class RokBotApi {
         prompt?: string;
         subagentType?: string;
         status?: string;
+        model?: string;
+        currentActivity?: string;
+        background?: boolean;
         startedAtMs?: number;
+        endedAtMs?: number;
         stepsCompleted?: number;
+        result?: string;
+        error?: string;
       }>;
       backgroundJobs?: Array<{
         jobId: string;
@@ -1431,6 +1437,18 @@ export class RokBotApi {
     jobId: string,
   ): Promise<{ ok: boolean; job?: { jobId: string; status: string }; error?: string }> {
     return this.transport.rpc('stopBackgroundJob', { agentId, jobId });
+  }
+
+  stopSubagent(
+    agentId: string,
+    subagentId: string,
+    reason?: string,
+  ): Promise<{ ok: boolean; stopped: boolean }> {
+    return this.transport.rpc('stopSubagent', {
+      agentId,
+      subagentId,
+      ...(reason ? { reason } : {}),
+    });
   }
 
   resolvePlanMode(

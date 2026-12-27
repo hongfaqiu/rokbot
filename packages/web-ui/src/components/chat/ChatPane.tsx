@@ -1336,6 +1336,7 @@ export const ChatPane: React.FC<{ isCompact?: boolean }> = ({ isCompact = false 
                 isRunning={Boolean(paneAgent.isRunning)}
                 isComposingMessage={Boolean(paneAgent.isComposingMessage)}
                 needsUser={Boolean(paneAgent.pendingAction || paneAgent.awaitingUserResponse)}
+                activeProgress={paneAgent.activeProgress}
                 isGroup={paneAgent.isGroup}
                 isActive={isActivePane}
                 highlightQuery={isActivePane && findOpen ? findQuery.trim() : ''}

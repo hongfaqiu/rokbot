@@ -44,7 +44,7 @@ import { getDesktopBridge, isMacDesktopFrameless } from '@/transport/desktop-bri
 import { bi, normalizeInlineRichPreview, parseInlineRichSegments } from '@/lib/i18n';
 import { isAdminAccount } from '@/lib/permissions';
 import { focusInputElement, requestComposerFocus } from '@/lib/desktop-focus';
-import { resolveToolActivityLabel } from '@/components/chat/BotActivityRow';
+import { humanizeProgressText } from '@/components/chat/BotActivityRow';
 import {
   buildOfficialBotSections,
   classifyAgentGroup,
@@ -175,18 +175,45 @@ export function formatRunningSidebarProgress(
   agent: Pick<AgentSummary, 'activeProgress' | 'isComposingMessage' | 'lastMessagePreview'>,
   lang: import('@/lib/i18n').Lang,
 ): string {
-  const progress = agent.activeProgress as { summary?: string; title?: string } | null | undefined;
-  const rawCandidate = (progress?.title || progress?.summary || '').trim();
+  const progress = agent.activeProgress as
+    | {
+        currentStep?: string;
+        summary?: string;
+        title?: string;
+        runningWorkers?: number;
+        runningJobs?: number;
+        workersPreview?: Array<{ title?: string; activity?: string }>;
+      }
+    | null
+    | undefined;
+  const bgWorkers =
+    typeof progress?.runningWorkers === 'number' && Number.isFinite(progress.runningWorkers) && progress.runningWorkers > 0
+      ? Math.floor(progress.runningWorkers)
+      : 0;
+  const bgJobs =
+    typeof progress?.runningJobs === 'number' && Number.isFinite(progress.runningJobs) && progress.runningJobs > 0
+      ? Math.floor(progress.runningJobs)
+      : 0;
+  const bgCount = bgWorkers + bgJobs;
+  const rawCandidate = (progress?.currentStep || progress?.title || progress?.summary || '').trim();
   const meaningful =
     rawCandidate &&
     !TASK_COUNTER_SUMMARY_RE.test(rawCandidate) &&
     !GENERIC_PROGRESS_SUMMARY_RE.test(rawCandidate)
-      ? rawCandidate
+      ? humanizeProgressText(rawCandidate, lang, {
+          preserveEllipsis: /^[A-Za-z][A-Za-z0-9_.:-]*$/.test(rawCandidate),
+        }) || rawCandidate
       : '';
+  if (bgCount > 0) {
+    const firstPreview = progress?.workersPreview?.[0];
+    const workerRaw = (firstPreview?.activity || firstPreview?.title || '').trim();
+    const workerText = workerRaw ? humanizeProgressText(workerRaw, lang) || workerRaw : meaningful;
+    return workerText
+      ? bi(`${bgCount} 个子代理 · ${workerText}`, `${bgCount} worker(s) · ${workerText}`, lang)
+      : bi(`${bgCount} 个子代理工作中`, `${bgCount} worker(s) active`, lang);
+  }
   if (meaningful) {
-    return /^[A-Za-z][A-Za-z0-9_.:-]*$/.test(meaningful)
-      ? resolveToolActivityLabel(meaningful, lang) || meaningful
-      : meaningful;
+    return meaningful;
   }
   if (agent.isComposingMessage) {
     return bi('正在输入回复…', 'Replying…', lang);

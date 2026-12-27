@@ -2,7 +2,9 @@ import React, { useRef, useState } from 'react';
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { computeActiveBackgroundTaskCount } from '@/components/chat/ChatPane';
+import { humanizeProgressText, resolveCommandAwareToolLabel } from '@/components/chat/BotActivityRow';
 import { TaskCapsule, type TaskCapsuleAgentLike } from '@/components/chat/TaskCapsule';
+import { formatRunningSidebarProgress } from '@/components/workspace/Sidebar';
 import { api } from '@/transport/api-client';
 
 afterEach(() => {
@@ -189,5 +191,59 @@ describe('TaskCapsule & computeActiveBackgroundTaskCount', () => {
       />,
     );
     expect(screen.getByTestId('chat-task-capsule').textContent).toContain('待你确认 · 计划评审');
+  });
+
+  it('sanitizes legacy raw tool labels and formats subagent summary in Sidebar', () => {
+    expect(humanizeProgressText('第 3 步 · computer_window · bash', 'zh')).toBe('正在远程电脑执行命令');
+    expect(humanizeProgressText('Step 2 · box_exec · bash', 'en')).toBe('Running command');
+    expect(humanizeProgressText('整理发布日志', 'zh')).toBe('整理发布日志');
+
+    expect(
+      resolveCommandAwareToolLabel('computer_window', null, 'zh', {
+        operation: 'local_exec',
+        command: 'bash',
+        args: ['-lc', 'ego-browser snapshot'],
+      }),
+    ).toBe('正在远程电脑操作浏览器…');
+
+    expect(
+      formatRunningSidebarProgress(
+        {
+          isComposingMessage: false,
+          lastMessagePreview: null,
+          activeProgress: {
+            title: '第 3 步 · computer_window · bash',
+            summary: '第 3 步 · computer_window · bash',
+            phase: 'working',
+            done: 0,
+            total: 0,
+            open: 0,
+            blocked: 0,
+            runningWorkers: 0,
+          },
+        },
+        'zh',
+      ),
+    ).toBe('正在远程电脑执行命令');
+
+    expect(
+      formatRunningSidebarProgress(
+        {
+          isComposingMessage: false,
+          lastMessagePreview: null,
+          activeProgress: {
+            summary: 'indexing',
+            phase: 'working',
+            done: 0,
+            total: 0,
+            open: 0,
+            blocked: 0,
+            runningWorkers: 2,
+            workersPreview: [{ id: 's1', title: '分析日志', activity: '检索代码与日志' }],
+          },
+        },
+        'zh',
+      ),
+    ).toBe('2 个子代理 · 检索代码与日志');
   });
 });

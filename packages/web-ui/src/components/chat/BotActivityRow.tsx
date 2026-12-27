@@ -1,7 +1,25 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import {
+  CheckCircle2,
+  ChevronDown,
+  ChevronRight,
+  Cpu,
+  FileCode2,
+  Layers,
+  Loader2,
+  Pause,
+  Play,
+  SkipForward,
+  Square,
+  Target,
+  XCircle,
+} from 'lucide-react';
 import type { TolerantTranscriptEntry, ToolCallTranscriptEntry, ToolResultTranscriptEntry } from '@rokbot/protocol';
 import { bi } from '@/lib/i18n';
 import { RokBotLivingAvatar, type BotLivingState } from '@/components/common/LivingAvatar';
+import { useChatStore } from '@/stores/chat-store';
+import type { RightPanelTab } from '@/stores/ui-store';
+import { api } from '@/transport/api-client';
 
 export type BotActivityState =
   | 'spawning'
@@ -82,39 +100,202 @@ export function resolveToolActivityLabel(
   return bi('正在处理中…', 'Working on it…', lang);
 }
 
+const BARE_SHELL_NAME_RE = /^(?:\/(?:usr\/)?bin\/)?(?:bash|sh|zsh|dash|fish|pwsh|powershell(?:\.exe)?|cmd(?:\.exe)?)$/i;
+const SHELL_FLAG_TOKEN_RE = /^-(?:[il]*c)$|^\/c$/i;
+
+function unwrapWebShellCommand(command: string, rawArgs?: unknown): string {
+  const cmd = command.trim();
+  const argList = Array.isArray(rawArgs)
+    ? rawArgs.filter((x): x is string => typeof x === 'string' && x.trim().length > 0)
+    : [];
+  if (BARE_SHELL_NAME_RE.test(cmd)) {
+    if (argList.length === 0) return '';
+    const flagIdx = argList.findIndex((a) => SHELL_FLAG_TOKEN_RE.test(a.trim()));
+    if (flagIdx >= 0 && flagIdx + 1 < argList.length) {
+      return argList.slice(flagIdx + 1).join(' ').trim();
+    }
+    const joined = argList.filter((a) => !SHELL_FLAG_TOKEN_RE.test(a.trim())).join(' ').trim();
+    return BARE_SHELL_NAME_RE.test(joined) ? '' : joined;
+  }
+  const inlineMatch = cmd.match(
+    /^(?:\/(?:usr\/)?bin\/)?(?:bash|sh|zsh|dash|pwsh|powershell(?:\.exe)?|cmd(?:\.exe)?)\s+(?:-[il]*c|\/c)\s+([\s\S]+)$/i,
+  );
+  if (inlineMatch?.[1]) {
+    const inner = inlineMatch[1].trim().replace(/^(['"])([\s\S]*)\1$/, '$2').trim();
+    return BARE_SHELL_NAME_RE.test(inner) ? '' : inner;
+  }
+  if (argList.length > 0) {
+    return `${cmd} ${argList.join(' ')}`.trim();
+  }
+  return cmd;
+}
+
+function classifyWebShellIntent(
+  rawCmd: string,
+  lang: import('@/lib/i18n').Lang,
+  remotePrefix: boolean,
+): string | null {
+  const cmd = rawCmd.toLowerCase();
+  if (!cmd) return null;
+  if (/\b(?:ego-browser|playwright|puppeteer|chromium|chrome)\b/.test(cmd)) {
+    return remotePrefix
+      ? bi('正在远程电脑操作浏览器…', 'Automating remote browser…', lang)
+      : bi('正在操作浏览器…', 'Using browser…', lang);
+  }
+  if (/\bssh\b|\bscp\b|\brsync\b/.test(cmd)) {
+    return remotePrefix
+      ? bi('正在远程电脑连接主机…', 'Connecting via remote host…', lang)
+      : bi('正在连接远程主机…', 'Connecting to remote host…', lang);
+  }
+  if (/\b(?:grep|rg|ripgrep|find)\b/.test(cmd)) {
+    return remotePrefix
+      ? bi('正在远程电脑检索日志与文件…', 'Searching files on remote host…', lang)
+      : bi('正在检索日志与文件…', 'Searching logs & files…', lang);
+  }
+  if (/\b(?:vitest|pytest|jest|go\s+test|swift\s+test|cargo\s+test|npm\s+test|pnpm\s+test)\b/.test(cmd)) {
+    return remotePrefix
+      ? bi('正在远程电脑运行测试…', 'Running tests on remote host…', lang)
+      : bi('正在运行测试…', 'Running tests…', lang);
+  }
+  if (/\b(?:pnpm\s+build|npm\s+run\s+build|tsc|xcodebuild|gradle|cargo\s+build|vite\s+build|esbuild)\b/.test(cmd)) {
+    return remotePrefix
+      ? bi('正在远程电脑编译构建…', 'Building on remote host…', lang)
+      : bi('正在编译检查…', 'Building & typechecking…', lang);
+  }
+  if (/\bgit\b/.test(cmd)) {
+    return remotePrefix
+      ? bi('正在远程电脑执行 Git 操作…', 'Running Git on remote host…', lang)
+      : bi('正在执行 Git 操作…', 'Running Git operation…', lang);
+  }
+  if (/\b(?:curl|wget)\b/.test(cmd)) {
+    return remotePrefix
+      ? bi('正在远程电脑请求接口…', 'Calling API from remote host…', lang)
+      : bi('正在请求接口…', 'Calling endpoint…', lang);
+  }
+  if (/\b(?:diff|jq|awk|sed)\b/.test(cmd)) {
+    return remotePrefix
+      ? bi('正在远程电脑比对与处理数据…', 'Processing data on remote host…', lang)
+      : bi('正在比对与处理数据…', 'Processing data…', lang);
+  }
+  if (/\b(?:python3?|node|tsx|ts-node|ruby|perl)\b/.test(cmd)) {
+    return remotePrefix
+      ? bi('正在远程电脑运行脚本…', 'Running script on remote host…', lang)
+      : bi('正在运行脚本…', 'Running script…', lang);
+  }
+  return null;
+}
+
 /**
- * Refine shell/exec labels with a concise command-aware description while keeping
- * `extractToolActivityDetail` showing the redacted command preview.
+ * Refine shell/exec and `computer_window` labels with a concise command-aware
+ * description while keeping `extractToolActivityDetail` showing the redacted preview.
  */
 export function resolveCommandAwareToolLabel(
   toolName: string | undefined,
   detail: string | null | undefined,
   lang: import('@/lib/i18n').Lang,
+  input?: Record<string, unknown> | null,
 ): string | null {
   if (!toolName) return null;
   const norm = toolName.trim().toLowerCase();
-  if (detail && /box_?exec|run_?command|^bash$|^shell$|^exec$|terminal/.test(norm)) {
-    const cmd = detail.toLowerCase();
-    if (/\bssh\b|\bscp\b|\brsync\b/.test(cmd)) {
-      return bi('正在连接远程主机…', 'Connecting to remote host…', lang);
+  const op = typeof input?.operation === 'string' ? input.operation.trim().toLowerCase() : '';
+  const hasCommandInput = typeof input?.command === 'string' && input.command.trim().length > 0;
+  const looksLikeShellDetail = Boolean(
+    detail &&
+      (BARE_SHELL_NAME_RE.test(detail.trim()) ||
+        classifyWebShellIntent(detail, lang, false) !== null),
+  );
+
+  if (norm === 'computer_window') {
+    if (op === 'local_exec' || hasCommandInput || (!op && looksLikeShellDetail)) {
+      const unwrapped = hasCommandInput
+        ? unwrapWebShellCommand(String(input!.command), input?.args)
+        : detail ?? '';
+      return (
+        classifyWebShellIntent(unwrapped, lang, true) ??
+        bi('正在远程电脑执行命令…', 'Running remote command…', lang)
+      );
     }
-    if (/\b(?:grep|rg|ripgrep|find)\b/.test(cmd)) {
-      return bi('正在检索日志与文件…', 'Searching logs & files…', lang);
-    }
-    if (/\b(?:vitest|pytest|jest|go\s+test|swift\s+test|cargo\s+test|npm\s+test|pnpm\s+test)\b/.test(cmd)) {
-      return bi('正在运行测试…', 'Running tests…', lang);
-    }
-    if (/\b(?:pnpm\s+build|npm\s+run\s+build|tsc|xcodebuild|gradle)\b/.test(cmd)) {
-      return bi('正在编译检查…', 'Building & typechecking…', lang);
-    }
-    if (/\bgit\b/.test(cmd)) {
-      return bi('正在执行 Git 操作…', 'Running Git operation…', lang);
-    }
-    if (/\b(?:curl|wget)\b/.test(cmd)) {
-      return bi('正在请求接口…', 'Calling endpoint…', lang);
+    if (op === 'launch_app') return bi('正在打开应用…', 'Launching app…', lang);
+    if (op === 'focus') return bi('正在切换窗口…', 'Focusing window…', lang);
+    if (op === 'list' || op === 'active') return bi('正在查看桌面窗口…', 'Inspecting windows…', lang);
+    if (op === 'clipboard_read' || op === 'clipboard_write') {
+      return bi('正在读写剪贴板…', 'Accessing clipboard…', lang);
     }
   }
+
+  if (/box_?exec|await_?shell|run_?command|^bash$|^zsh$|^sh$|^shell$|^exec$|terminal/.test(norm)) {
+    const unwrapped = hasCommandInput
+      ? unwrapWebShellCommand(String(input!.command), input?.args)
+      : detail ?? '';
+    const intent = classifyWebShellIntent(unwrapped, lang, false);
+    if (intent) return intent;
+  }
+
   return resolveToolActivityLabel(toolName, lang);
+}
+
+const RAW_STEP_PREFIX_RE = /^(?:第\s*\d+\s*步|step\s*#?\d+)\s*[·:\-]\s*/i;
+const RAW_TOOL_TOKEN_RE = /^[a-zA-Z][a-zA-Z0-9]*(?:_[a-zA-Z0-9]+)+$|^(?:computer|box|cua|oasis|mcp)[_a-zA-Z0-9.:-]*$/i;
+
+/**
+ * Sanitizes legacy/raw host progress strings like `第 3 步 · computer_window · bash`
+ * into friendly localized phrasing while preserving natural-language task titles.
+ */
+export function humanizeProgressText(
+  raw: string | null | undefined,
+  lang: import('@/lib/i18n').Lang,
+  opts?: { preserveEllipsis?: boolean },
+): string {
+  const original = (raw ?? '').trim();
+  if (!original) return '';
+  const maybeTrimEllipsis = (s: string) => (opts?.preserveEllipsis ? s : s.replace(/…$/, ''));
+
+  // Strip step prefix if paired with a raw tool token (`第 3 步 · computer_window · bash`)
+  const withoutStep = original.replace(RAW_STEP_PREFIX_RE, '').trim();
+  const hasStepPrefix = withoutStep !== original;
+
+  // Match `tool_name · detail` or `tool_name: detail`
+  const sepMatch = withoutStep.match(/^([A-Za-z][A-Za-z0-9_.:-]*)\s*(?:·|:)\s*([\s\S]+)$/);
+  if (sepMatch?.[1] && sepMatch[2]) {
+    const toolToken = sepMatch[1].trim();
+    const tail = sepMatch[2].trim();
+    if (
+      RAW_TOOL_TOKEN_RE.test(toolToken) ||
+      /^(?:bash|sh|zsh|shell|exec)$/i.test(toolToken) ||
+      hasStepPrefix
+    ) {
+      const cleanTail = BARE_SHELL_NAME_RE.test(tail) ? '' : tail;
+      const base = (
+        resolveCommandAwareToolLabel(toolToken, cleanTail || (BARE_SHELL_NAME_RE.test(tail) ? tail : null), lang) ??
+        bi('正在处理中…', 'Working on it…', lang)
+      ).replace(/…$/, '');
+      if (!cleanTail || BARE_SHELL_NAME_RE.test(cleanTail)) {
+        return base;
+      }
+      return `${base} · ${cleanTail}`;
+    }
+  }
+
+  // Single raw tool token (`computer_window`, `box_exec`, `dispatch_worker_task`)
+  if (RAW_TOOL_TOKEN_RE.test(withoutStep) || BARE_SHELL_NAME_RE.test(withoutStep)) {
+    const label = resolveCommandAwareToolLabel(
+      withoutStep,
+      BARE_SHELL_NAME_RE.test(withoutStep) ? withoutStep : null,
+      lang,
+    );
+    return maybeTrimEllipsis(label ?? bi('正在处理中…', 'Working on it…', lang));
+  }
+
+  // Strip trailing bare `· bash` / `· sh` / `· zsh` if somehow still attached
+  const strippedBareShell = (hasStepPrefix ? withoutStep : original).replace(
+    /\s*·\s*(?:\/(?:usr\/)?bin\/)?(?:bash|sh|zsh|dash|fish)\s*$/i,
+    '',
+  ).trim();
+
+  if (hasStepPrefix && strippedBareShell) {
+    return strippedBareShell;
+  }
+  return strippedBareShell || original;
 }
 
 export function formatElapsedCompact(seconds: number): string {
@@ -143,24 +324,41 @@ export function extractToolActivityDetail(tc: ToolCallTranscriptEntry): string |
   const input = (tc as { input?: unknown }).input;
   if (!input || typeof input !== 'object') return null;
   const rec = input as Record<string, unknown>;
-  const raw =
-    typeof rec.command === 'string'
-      ? rec.command
-      : typeof rec.path === 'string'
-        ? rec.path
-        : typeof rec.query === 'string'
-          ? rec.query
-          : typeof rec.url === 'string'
-            ? rec.url
-            : typeof rec.pattern === 'string'
-              ? rec.pattern
-              : '';
+  const toolName = String(tc.name ?? tc.toolName ?? '').trim().toLowerCase();
+
+  let raw = '';
+  if (typeof rec.stepSummary === 'string' && rec.stepSummary.trim()) {
+    raw = rec.stepSummary;
+  } else if (toolName === 'computer_window') {
+    const op = typeof rec.operation === 'string' ? rec.operation.trim().toLowerCase() : '';
+    if (op === 'local_exec' || typeof rec.command === 'string') {
+      raw = typeof rec.command === 'string' ? unwrapWebShellCommand(rec.command, rec.args) : '';
+    } else if (op === 'launch_app' || op === 'focus') {
+      raw =
+        typeof rec.appName === 'string' && rec.appName.trim()
+          ? rec.appName
+          : typeof rec.title === 'string' && rec.title.trim()
+            ? rec.title
+            : '';
+    }
+  } else if (typeof rec.command === 'string') {
+    raw = unwrapWebShellCommand(rec.command, rec.args);
+  } else if (typeof rec.path === 'string') {
+    raw = rec.path;
+  } else if (typeof rec.query === 'string') {
+    raw = rec.query;
+  } else if (typeof rec.url === 'string') {
+    raw = rec.url;
+  } else if (typeof rec.pattern === 'string') {
+    raw = rec.pattern;
+  }
+
   const cleaned = raw
     .replace(/Bearer\s+[A-Za-z0-9._~+/-]+=*/gi, 'Bearer ***')
     .replace(TOOL_DETAIL_SECRET_RE, '***')
     .replace(/\s+/g, ' ')
     .trim();
-  if (!cleaned) return null;
+  if (!cleaned || BARE_SHELL_NAME_RE.test(cleaned)) return null;
   return cleaned.length > 44 ? `${cleaned.slice(0, 43)}…` : cleaned;
 }
 
@@ -169,6 +367,7 @@ export interface ActivityEvaluation {
   state: BotActivityState;
   activeToolName: string | null;
   activeToolDetail: string | null;
+  activeToolInput?: Record<string, unknown> | null;
   activeToolStartedAtMs: number | null;
   turnToolCount: number;
   graceMs: number;
@@ -246,6 +445,69 @@ export function inferActiveTranscriptRun(
   return false;
 }
 
+interface ActiveProgressWorkerPreviewItem {
+  id: string;
+  title?: string;
+  activity?: string;
+  model?: string;
+  steps?: number;
+  startedAtMs?: number;
+  kind?: 'subagent' | 'job';
+}
+
+interface ParsedActiveProgressForActivity {
+  currentStep?: string;
+  title?: string;
+  summary?: string;
+  runningWorkers: number;
+  runningJobs: number;
+  planStatus?: string;
+  planTitle?: string;
+  goalStatus?: string;
+  goalObjective?: string;
+  goalRound?: number;
+  goalMaxRounds?: number;
+  touchedFilesCount: number;
+  lastVerificationPassed: boolean | null;
+  liveStep?: {
+    stepIndex?: number;
+    toolName?: string;
+    detail?: string;
+    startedAtMs?: number;
+  };
+  workersPreview: ActiveProgressWorkerPreviewItem[];
+}
+
+function parseActiveProgressForActivity(raw: unknown): ParsedActiveProgressForActivity | null {
+  if (!raw || typeof raw !== 'object') return null;
+  const ap = raw as Record<string, unknown>;
+  const toCount = (v: unknown) =>
+    typeof v === 'number' && Number.isFinite(v) && v > 0 ? Math.floor(v) : 0;
+  return {
+    currentStep: typeof ap.currentStep === 'string' ? ap.currentStep : undefined,
+    title: typeof ap.title === 'string' ? ap.title : undefined,
+    summary: typeof ap.summary === 'string' ? ap.summary : undefined,
+    runningWorkers: toCount(ap.runningWorkers),
+    runningJobs: toCount(ap.runningJobs),
+    planStatus: typeof ap.planStatus === 'string' ? ap.planStatus : undefined,
+    planTitle: typeof ap.planTitle === 'string' ? ap.planTitle : undefined,
+    goalStatus: typeof ap.goalStatus === 'string' ? ap.goalStatus : undefined,
+    goalObjective: typeof ap.goalObjective === 'string' ? ap.goalObjective : undefined,
+    goalRound: typeof ap.goalRound === 'number' && Number.isFinite(ap.goalRound) ? ap.goalRound : undefined,
+    goalMaxRounds: typeof ap.goalMaxRounds === 'number' && Number.isFinite(ap.goalMaxRounds) ? ap.goalMaxRounds : undefined,
+    touchedFilesCount: toCount(ap.touchedFilesCount),
+    lastVerificationPassed:
+      typeof ap.lastVerificationPassed === 'boolean' ? ap.lastVerificationPassed : null,
+    liveStep:
+      ap.liveStep && typeof ap.liveStep === 'object'
+        ? (ap.liveStep as ParsedActiveProgressForActivity['liveStep'])
+        : undefined,
+    workersPreview: Array.isArray(ap.workersPreview)
+      ? (ap.workersPreview.filter((x) => x && typeof x === 'object') as ActiveProgressWorkerPreviewItem[])
+      : [],
+  };
+}
+
 export function evaluateBotActivity(params: {
   entries: readonly TolerantTranscriptEntry[];
   isRunning: boolean;
@@ -255,6 +517,7 @@ export function evaluateBotActivity(params: {
   runStartedAtMs?: number | null;
   nowMs?: number;
   streamingRepliesEnabled?: boolean;
+  activeProgress?: unknown;
 }): ActivityEvaluation {
   const {
     entries,
@@ -265,7 +528,10 @@ export function evaluateBotActivity(params: {
     runStartedAtMs,
     nowMs = Date.now(),
     streamingRepliesEnabled = true,
+    activeProgress,
   } = params;
+  const parsedAp = parseActiveProgressForActivity(activeProgress);
+  const bgWorkerCount = (parsedAp?.runningWorkers ?? 0) + (parsedAp?.runningJobs ?? 0);
 
   // Suppressed on failed user send
   if (hasFailedSend) {
@@ -293,6 +559,9 @@ export function evaluateBotActivity(params: {
   }
 
   if (!isRunning && !isComposingMessage) {
+    if (bgWorkerCount > 0) {
+      return { active: true, state: 'working', activeToolName: null, activeToolDetail: null, activeToolStartedAtMs: null, turnToolCount: 0, graceMs: 0 };
+    }
     return { active: false, state: 'working', activeToolName: null, activeToolDetail: null, activeToolStartedAtMs: null, turnToolCount: 0, graceMs: 0 };
   }
 
@@ -311,6 +580,7 @@ export function evaluateBotActivity(params: {
   }
   let activeToolName: string | null = null;
   let activeToolDetail: string | null = null;
+  let activeToolInput: Record<string, unknown> | null = null;
   let activeToolStartedAtMs: number | null = null;
   let turnToolCount = 0;
   for (let i = entries.length - 1; i >= 0; i -= 1) {
@@ -330,13 +600,15 @@ export function evaluateBotActivity(params: {
       if (!done && !activeToolName) {
         activeToolName = tc.name ?? tc.toolName ?? null;
         activeToolDetail = extractToolActivityDetail(tc);
+        activeToolInput =
+          tc.input && typeof tc.input === 'object' ? (tc.input as Record<string, unknown>) : null;
         activeToolStartedAtMs = typeof tc.timestampMs === 'number' ? tc.timestampMs : null;
       }
     }
   }
 
   if (activeToolName) {
-    return { active: true, state: 'working', activeToolName, activeToolDetail, activeToolStartedAtMs, turnToolCount, graceMs: 0 };
+    return { active: true, state: 'working', activeToolName, activeToolDetail, activeToolInput, activeToolStartedAtMs, turnToolCount, graceMs: 0 };
   }
 
   // Recent reasoning -> thinking (immediate living motion)
@@ -373,7 +645,13 @@ export interface BotActivityRowProps {
   streamingRepliesEnabled?: boolean;
   /** Optional quick control callback rendered when a tool runs for >= 15s. */
   onQuickAction?: (text: string) => void;
+  /** Structured active progress summary (dual-brain workers, jobs, plan, goal). */
+  activeProgress?: unknown;
+  /** Optional callback to open right detail panel tab (e.g. 'context' worker inspector). */
+  onOpenDetailTab?: (tab: RightPanelTab) => void;
 }
+
+type ActivityProjection = Awaited<ReturnType<typeof api.getSessionProjection>>['projection'];
 
 export const BotActivityRow: React.FC<BotActivityRowProps> = ({
   agentId,
@@ -393,9 +671,18 @@ export const BotActivityRow: React.FC<BotActivityRowProps> = ({
   immediate = false,
   streamingRepliesEnabled = true,
   onQuickAction,
+  activeProgress,
+  onOpenDetailTab,
 }) => {
+  const parsedAp = useMemo(() => parseActiveProgressForActivity(activeProgress), [activeProgress]);
+  const activeBgCount = (parsedAp?.runningWorkers ?? 0) + (parsedAp?.runningJobs ?? 0);
+  const [expanded, setExpanded] = useState(false);
+  const [projection, setProjection] = useState<ActivityProjection | null>(null);
+  const [projLoading, setProjLoading] = useState(false);
+  const [actionBusy, setActionBusy] = useState<string | null>(null);
+
   const [runStartedAtMs, setRunStartedAtMs] = useState<number | null>(() =>
-    isRunning || isComposingMessage ? Date.now() : null,
+    isRunning || isComposingMessage || activeBgCount > 0 ? Date.now() : null,
   );
   const [nowMs, setNowMs] = useState(() => Date.now());
   const [phraseIdx, setPhraseIdx] = useState(0);
@@ -403,7 +690,15 @@ export const BotActivityRow: React.FC<BotActivityRowProps> = ({
 
   // Enforce >= 800ms min dwell across ALL step transitions (toolA -> toolB AND tool -> generic)
   const [displayedToolName, setDisplayedToolName] = useState<string | null>(
-    () => evaluateBotActivity({ entries, isRunning, isComposingMessage, needsUser, hasFailedSend }).activeToolName,
+    () =>
+      evaluateBotActivity({
+        entries,
+        isRunning,
+        isComposingMessage,
+        needsUser,
+        hasFailedSend,
+        activeProgress,
+      }).activeToolName,
   );
   const stepShownAtRef = useRef<number>(Date.now());
   const stepDwellTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -414,18 +709,52 @@ export const BotActivityRow: React.FC<BotActivityRowProps> = ({
     () =>
       !hasFailedSend &&
       !(streamingRepliesEnabled && hasVisibleStreamingMessage(entries)) &&
-      evaluateBotActivity({ entries, isRunning, isComposingMessage, needsUser, hasFailedSend, streamingRepliesEnabled }).active,
+      evaluateBotActivity({
+        entries,
+        isRunning,
+        isComposingMessage,
+        needsUser,
+        hasFailedSend,
+        streamingRepliesEnabled,
+        activeProgress,
+      }).active,
   );
   const [fadingOut, setFadingOut] = useState(false);
   const exitTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
+  const loadProjection = useCallback(async () => {
+    if (typeof api.getSessionProjection !== 'function') return;
+    setProjLoading(true);
+    try {
+      const res = await api.getSessionProjection(agentId);
+      if (res?.ok && res.projection) {
+        setProjection(res.projection);
+      }
+    } catch {
+      // Fall back gracefully to activeProgress.workersPreview
+    } finally {
+      setProjLoading(false);
+    }
+  }, [agentId]);
+
   useEffect(() => {
-    if (isRunning || isComposingMessage) {
+    if (isRunning || isComposingMessage || activeBgCount > 0) {
       setRunStartedAtMs((prev) => prev ?? Date.now());
     } else {
       setRunStartedAtMs(null);
+      setExpanded(false);
     }
-  }, [isRunning, isComposingMessage]);
+  }, [isRunning, isComposingMessage, activeBgCount]);
+
+  useEffect(() => {
+    if (!expanded) return;
+    void loadProjection();
+    if (!isRunning && activeBgCount === 0) return;
+    const t = setInterval(() => {
+      void loadProjection();
+    }, 3000);
+    return () => clearInterval(t);
+  }, [expanded, isRunning, activeBgCount, loadProjection]);
 
   const evalResult = useMemo(
     () =>
@@ -438,8 +767,9 @@ export const BotActivityRow: React.FC<BotActivityRowProps> = ({
         runStartedAtMs,
         nowMs,
         streamingRepliesEnabled,
+        activeProgress,
       }),
-    [entries, isRunning, isComposingMessage, needsUser, hasFailedSend, runStartedAtMs, nowMs, streamingRepliesEnabled],
+    [entries, isRunning, isComposingMessage, needsUser, hasFailedSend, runStartedAtMs, nowMs, streamingRepliesEnabled, activeProgress],
   );
 
   // 800ms minimum dwell across all step transitions (toolA -> toolB, tool -> generic, generic -> tool)
@@ -539,6 +869,46 @@ export const BotActivityRow: React.FC<BotActivityRowProps> = ({
     };
   }, [shouldBeVisible, mounted]);
 
+  const workerSnippet = useMemo(() => {
+    const first = parsedAp?.workersPreview?.[0];
+    const candidate = first?.activity || first?.title || parsedAp?.currentStep || '';
+    if (!candidate) return '';
+    return humanizeProgressText(candidate, lang);
+  }, [parsedAp, lang]);
+
+  const panelSubagents = useMemo(() => {
+    const fromProj = projection?.activeSubagents;
+    if (fromProj && fromProj.length > 0) {
+      return fromProj.slice(0, 8);
+    }
+    return (parsedAp?.workersPreview ?? [])
+      .filter((w) => w.kind !== 'job')
+      .map((w) => ({
+        id: w.id,
+        prompt: w.title,
+        status: 'running',
+        model: w.model,
+        currentActivity: w.activity,
+        stepsCompleted: w.steps,
+        startedAtMs: w.startedAtMs,
+      }));
+  }, [projection, parsedAp]);
+
+  const panelJobs = useMemo(() => {
+    const fromProj = projection?.backgroundJobs;
+    if (fromProj && fromProj.length > 0) {
+      return fromProj.filter((j) => j.status === 'running');
+    }
+    return (parsedAp?.workersPreview ?? [])
+      .filter((w) => w.kind === 'job')
+      .map((w) => ({
+        jobId: w.id,
+        command: w.title ?? '',
+        status: 'running',
+        startedAtMs: w.startedAtMs,
+      }));
+  }, [projection, parsedAp]);
+
   if (!mounted) return null;
 
   const displayState: BotActivityState = evalResult.state;
@@ -547,8 +917,13 @@ export const BotActivityRow: React.FC<BotActivityRowProps> = ({
     if (displayState === 'turn-failed') return bi('这一轮遇到了一点问题', 'Turn ran into an issue', lang);
     if (displayState === 'needs-you') return bi('等待你的确认…', 'Needs your input…', lang);
     if (displayState === 'typing') return bi('正在输入回复…', 'Typing reply…', lang);
+    if (!isRunning && activeBgCount > 0) {
+      return workerSnippet
+        ? bi(`${activeBgCount} 个子代理工作中`, `${activeBgCount} worker(s) active`, lang)
+        : bi(`${activeBgCount} 个子代理工作中…`, `${activeBgCount} worker(s) active…`, lang);
+    }
     if (effectiveTool) {
-      return resolveCommandAwareToolLabel(effectiveTool, evalResult.activeToolDetail, lang)!;
+      return resolveCommandAwareToolLabel(effectiveTool, evalResult.activeToolDetail, lang, evalResult.activeToolInput)!;
     }
     if (evalResult.turnToolCount >= 2) {
       return bi(
@@ -596,6 +971,37 @@ export const BotActivityRow: React.FC<BotActivityRowProps> = ({
       displayState !== 'needs-you',
   );
 
+  const canExpand =
+    displayState !== 'turn-failed' &&
+    (isRunning || activeBgCount > 0 || Boolean(parsedAp?.planStatus) || Boolean(parsedAp?.goalStatus));
+
+  const runPanelAction = async (key: string, fn: () => Promise<unknown>) => {
+    setActionBusy(key);
+    try {
+      await fn();
+      await loadProjection();
+    } catch {
+      // non-fatal
+    } finally {
+      setActionBusy(null);
+    }
+  };
+
+  const planStatus = projection?.plan?.status ?? parsedAp?.planStatus;
+  const planTitle = projection?.plan?.title || parsedAp?.planTitle;
+  const goalStatus = projection?.goal?.status ?? parsedAp?.goalStatus;
+  const goalObjective = projection?.goal?.objective || parsedAp?.goalObjective;
+  const goalRound = projection?.goal?.roundsCompleted ?? parsedAp?.goalRound;
+  const goalMaxRounds = projection?.goal?.maxRounds ?? parsedAp?.goalMaxRounds;
+  const touchedFilesCount =
+    projection?.workingState?.touchedFiles?.length ?? parsedAp?.touchedFilesCount ?? 0;
+  const lastVerif =
+    projection?.workingState?.verifications && projection.workingState.verifications.length > 0
+      ? projection.workingState.verifications[projection.workingState.verifications.length - 1]
+      : null;
+  const lastVerificationPassed =
+    lastVerif != null ? Boolean(lastVerif.passed) : (parsedAp?.lastVerificationPassed ?? null);
+
   return (
     <div
       data-testid="chat-progress-indicator"
@@ -606,90 +1012,436 @@ export const BotActivityRow: React.FC<BotActivityRowProps> = ({
         transform: fadingOut ? 'scale(0.92)' : 'scale(1)',
         transformOrigin: 'left center',
       }}
-      className="mx-auto w-full max-w-[800px] px-4 sm:px-6 py-1.5 min-h-[40px] overflow-x-clip overflow-y-hidden flex items-center gap-2.5 select-none"
+      className="mx-auto w-full max-w-[800px] px-4 sm:px-6 py-1.5 min-h-[40px] flex flex-col gap-1.5 select-none"
     >
-      <button
-        type="button"
-        data-testid="chat-activity-avatar-poke"
-        onClick={() => setPokeTick((n) => n + 1)}
-        title={bi('点一下互动', 'Tap to poke', lang)}
-        className="rok-activity-mark-pop relative shrink-0 rounded-full cursor-pointer focus:outline-none"
-      >
-        <RokBotLivingAvatar
-          id={agentId}
-          name={agentName}
-          avatarStyle={avatarStyle}
-          avatarShape={avatarShape}
-          avatarColor={avatarColor}
-          avatarUrl={avatarUrl}
-          avatarDataUrl={avatarDataUrl}
-          avatarVersion={avatarVersion}
-          size={28}
-          livingState={avatarLivingState}
-          pokeTrigger={pokeTick}
-          showPendingDot={displayState === 'needs-you'}
-        />
-      </button>
-
-      <div className="flex items-center gap-1.5 min-w-0 text-[13.5px]">
-        <span
-          data-testid="chat-activity-label"
-          className={`truncate font-medium ${
-            displayState === 'turn-failed'
-              ? 'text-[var(--rok-danger)]'
-              : 'rok-shimmer-text rok-activity-shimmer'
-          }`}
+      <div className="flex items-center gap-2.5 min-w-0">
+        <button
+          type="button"
+          data-testid="chat-activity-avatar-poke"
+          onClick={() => setPokeTick((n) => n + 1)}
+          title={bi('点一下互动', 'Tap to poke', lang)}
+          className="rok-activity-mark-pop relative shrink-0 rounded-full cursor-pointer focus:outline-none"
         >
-          {label}
-        </span>
-        {effectiveTool && evalResult.activeToolDetail && (
-          <span
-            data-testid="chat-activity-detail"
-            className="truncate text-[12px] text-[var(--rok-text-muted)] max-w-[220px] font-mono"
+          <RokBotLivingAvatar
+            id={agentId}
+            name={agentName}
+            avatarStyle={avatarStyle}
+            avatarShape={avatarShape}
+            avatarColor={avatarColor}
+            avatarUrl={avatarUrl}
+            avatarDataUrl={avatarDataUrl}
+            avatarVersion={avatarVersion}
+            size={28}
+            livingState={avatarLivingState}
+            pokeTrigger={pokeTick}
+            showPendingDot={displayState === 'needs-you'}
+          />
+        </button>
+
+        <div className="flex items-center gap-1.5 min-w-0 flex-wrap text-[13.5px]">
+          <button
+            type="button"
+            data-testid="chat-activity-expand-toggle"
+            aria-expanded={canExpand ? expanded : undefined}
+            disabled={!canExpand}
+            onClick={() => {
+              if (canExpand) setExpanded((v) => !v);
+            }}
+            className={`group flex items-center gap-1.5 min-w-0 max-w-full rounded-full py-0.5 pr-1 text-left ${
+              canExpand ? 'cursor-pointer hover:bg-[var(--rok-bg-card)]/70 transition px-1 -ml-1' : 'cursor-default'
+            }`}
           >
-            · {evalResult.activeToolDetail}
-          </span>
-        )}
-        {effectiveTool &&
-          !showTimer &&
-          evalResult.activeToolStartedAtMs !== null &&
-          nowMs - evalResult.activeToolStartedAtMs >= 10_000 && (
             <span
-              data-testid="chat-activity-tool-timer"
-              className="text-[12px] text-[var(--rok-text-muted)] tabular-nums shrink-0"
+              data-testid="chat-activity-label"
+              className={`truncate font-medium ${
+                displayState === 'turn-failed'
+                  ? 'text-[var(--rok-danger)]'
+                  : 'rok-shimmer-text rok-activity-shimmer'
+              }`}
             >
-              · {formatToolElapsed(Math.floor((nowMs - evalResult.activeToolStartedAtMs) / 1000))}
+              {label}
+            </span>
+            {!isRunning && activeBgCount > 0 && workerSnippet && (
+              <span
+                data-testid="chat-activity-workers-badge"
+                className="truncate text-[12px] text-[var(--rok-text-muted)] max-w-[200px]"
+              >
+                · {workerSnippet}
+              </span>
+            )}
+            {!isRunning && activeBgCount > 0 && (
+              <span className="px-1.5 py-0.5 rounded-full bg-[var(--rok-blue-accent)]/12 text-[var(--rok-blue-accent)] text-[10.5px] font-medium shrink-0">
+                {bi('主聊可用', 'Chat ready', lang)}
+              </span>
+            )}
+            {isRunning && activeBgCount > 0 && (
+              <span
+                data-testid="chat-activity-workers-badge"
+                className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-[var(--rok-blue-accent)]/12 text-[var(--rok-blue-accent)] text-[11px] font-medium truncate max-w-[220px] shrink-0"
+              >
+                <Layers className="w-2.5 h-2.5 shrink-0" />
+                <span className="truncate">
+                  {workerSnippet
+                    ? bi(`+${activeBgCount} 子代理 · ${workerSnippet}`, `+${activeBgCount} worker · ${workerSnippet}`, lang)
+                    : bi(`+${activeBgCount} 子代理工作中`, `+${activeBgCount} worker(s)`, lang)}
+                </span>
+              </span>
+            )}
+            {effectiveTool && evalResult.activeToolDetail && (
+              <span
+                data-testid="chat-activity-detail"
+                className="truncate text-[12px] text-[var(--rok-text-muted)] max-w-[220px] font-mono"
+              >
+                · {evalResult.activeToolDetail}
+              </span>
+            )}
+            {effectiveTool &&
+              !showTimer &&
+              evalResult.activeToolStartedAtMs !== null &&
+              nowMs - evalResult.activeToolStartedAtMs >= 10_000 && (
+                <span
+                  data-testid="chat-activity-tool-timer"
+                  className="text-[12px] text-[var(--rok-text-muted)] tabular-nums shrink-0"
+                >
+                  · {formatToolElapsed(Math.floor((nowMs - evalResult.activeToolStartedAtMs) / 1000))}
+                </span>
+              )}
+            {showTimer && (
+              <span
+                data-testid="chat-activity-timer"
+                className="text-[12px] text-[var(--rok-text-muted)] tabular-nums shrink-0"
+              >
+                · {formatElapsedCompact(elapsedSec)}
+              </span>
+            )}
+            {canExpand && (
+              expanded ? (
+                <ChevronDown className="w-3.5 h-3.5 text-[var(--rok-text-muted)] shrink-0" />
+              ) : (
+                <ChevronRight className="w-3.5 h-3.5 text-[var(--rok-text-muted)] opacity-65 group-hover:opacity-100 shrink-0" />
+              )
+            )}
+          </button>
+          {showQuickActions && onQuickAction && (
+            <span className="inline-flex items-center gap-1 ml-1 shrink-0">
+              <button
+                type="button"
+                data-testid="chat-activity-action-skip"
+                onClick={() => onQuickAction(bi('跳过这步', 'Skip this step', lang))}
+                className="h-[20px] px-2 rounded-full border border-[var(--rok-border-subtle)] bg-[var(--rok-bg-card)] text-[11px] font-medium text-[var(--rok-text-secondary)] hover:text-[var(--rok-text-primary)] hover:bg-[var(--rok-bg-surface-2)] transition cursor-pointer whitespace-nowrap"
+              >
+                {bi('跳过这步', 'Skip step', lang)}
+              </button>
+              <button
+                type="button"
+                data-testid="chat-activity-action-pivot"
+                onClick={() => onQuickAction(bi('换个方式', 'Try another way', lang))}
+                className="h-[20px] px-2 rounded-full border border-[var(--rok-border-subtle)] bg-[var(--rok-bg-card)] text-[11px] font-medium text-[var(--rok-text-secondary)] hover:text-[var(--rok-text-primary)] hover:bg-[var(--rok-bg-surface-2)] transition cursor-pointer whitespace-nowrap"
+              >
+                {bi('换个方式', 'Try another way', lang)}
+              </button>
             </span>
           )}
-        {showTimer && (
-          <span
-            data-testid="chat-activity-timer"
-            className="text-[12px] text-[var(--rok-text-muted)] tabular-nums shrink-0"
-          >
-            · {formatElapsedCompact(elapsedSec)}
-          </span>
-        )}
-        {showQuickActions && onQuickAction && (
-          <span className="inline-flex items-center gap-1 ml-1 shrink-0">
-            <button
-              type="button"
-              data-testid="chat-activity-action-skip"
-              onClick={() => onQuickAction(bi('跳过这步', 'Skip this step', lang))}
-              className="h-[20px] px-2 rounded-full border border-[var(--rok-border-subtle)] bg-[var(--rok-bg-card)] text-[11px] font-medium text-[var(--rok-text-secondary)] hover:text-[var(--rok-text-primary)] hover:bg-[var(--rok-bg-surface-2)] transition cursor-pointer whitespace-nowrap"
-            >
-              {bi('跳过这步', 'Skip step', lang)}
-            </button>
-            <button
-              type="button"
-              data-testid="chat-activity-action-pivot"
-              onClick={() => onQuickAction(bi('换个方式', 'Try another way', lang))}
-              className="h-[20px] px-2 rounded-full border border-[var(--rok-border-subtle)] bg-[var(--rok-bg-card)] text-[11px] font-medium text-[var(--rok-text-secondary)] hover:text-[var(--rok-text-primary)] hover:bg-[var(--rok-bg-surface-2)] transition cursor-pointer whitespace-nowrap"
-            >
-              {bi('换个方式', 'Try another way', lang)}
-            </button>
-          </span>
-        )}
+        </div>
       </div>
+
+      {expanded && (
+        <div
+          data-testid="chat-activity-detail-panel"
+          className="ml-[38px] max-w-[560px] rounded-[14px] border border-[var(--rok-border-subtle)] bg-[var(--rok-bg-card)]/90 backdrop-blur-sm p-3 space-y-2.5 text-[12px] shadow-xs"
+        >
+          {/* Header actions */}
+          <div className="flex items-center justify-between gap-2 flex-wrap">
+            <span className="text-[11.5px] font-semibold text-[var(--rok-text-primary)] flex items-center gap-1.5">
+              <Loader2 className="w-3 h-3 animate-spin text-[var(--rok-blue-accent)]" />
+              <span>
+                {activeBgCount > 0
+                  ? bi(`任务进展 · ${activeBgCount} 个后台任务`, `Progress · ${activeBgCount} active task(s)`, lang)
+                  : bi('任务实时进展', 'Live Task Progress', lang)}
+              </span>
+            </span>
+            <div className="flex items-center gap-1.5 shrink-0">
+              {isRunning && (effectiveTool || parsedAp?.liveStep) && (
+                <button
+                  type="button"
+                  data-testid="activity-panel-skip-step"
+                  disabled={actionBusy === 'skip'}
+                  onClick={() => void runPanelAction('skip', () => api.cancelActiveTool(agentId))}
+                  className="h-6 px-2 rounded-full bg-[var(--rok-bg-paper)] border border-[var(--rok-border-subtle)] text-[var(--rok-text-primary)] text-[10.5px] font-medium inline-flex items-center gap-1 cursor-pointer disabled:opacity-50"
+                >
+                  <SkipForward className="w-2.5 h-2.5" />
+                  <span>{bi('跳过此步', 'Skip step', lang)}</span>
+                </button>
+              )}
+              {(isRunning || activeBgCount > 0) && (
+                <button
+                  type="button"
+                  data-testid="activity-panel-stop-run"
+                  onClick={() => {
+                    setExpanded(false);
+                    void useChatStore.getState().interruptRun(agentId);
+                  }}
+                  className="h-6 px-2 rounded-full bg-[var(--rok-danger)]/12 text-[var(--rok-danger)] text-[10.5px] font-semibold inline-flex items-center gap-1 cursor-pointer"
+                >
+                  <Square className="w-2.5 h-2.5 fill-current" />
+                  <span>{bi('停止', 'Stop', lang)}</span>
+                </button>
+              )}
+              {onOpenDetailTab && (
+                <button
+                  type="button"
+                  data-testid="activity-panel-open-context"
+                  onClick={() => onOpenDetailTab('context')}
+                  className="h-6 px-2 rounded-full border border-[var(--rok-border-subtle)] text-[var(--rok-text-secondary)] hover:text-[var(--rok-text-primary)] text-[10.5px] font-medium cursor-pointer"
+                >
+                  {bi('上下文', 'Context', lang)}
+                </button>
+              )}
+            </div>
+          </div>
+
+          {/* Main thread live step */}
+          {isRunning && (effectiveTool || parsedAp?.liveStep) && (
+            <div className="rounded-lg bg-[var(--rok-bg-paper)]/70 border border-[var(--rok-border-subtle)] px-2.5 py-1.5 space-y-0.5">
+              <div className="flex items-center justify-between text-[10.5px] text-[var(--rok-text-muted)]">
+                <span>
+                  {bi(
+                    `主线程 · 第 ${parsedAp?.liveStep?.stepIndex ?? Math.max(1, evalResult.turnToolCount)} 步`,
+                    `Main · Step ${parsedAp?.liveStep?.stepIndex ?? Math.max(1, evalResult.turnToolCount)}`,
+                    lang,
+                  )}
+                </span>
+                {(parsedAp?.liveStep?.startedAtMs ?? evalResult.activeToolStartedAtMs) && (
+                  <span className="tabular-nums">
+                    {Math.max(
+                      0,
+                      Math.floor(
+                        (nowMs - (parsedAp?.liveStep?.startedAtMs ?? evalResult.activeToolStartedAtMs!)) / 1000,
+                      ),
+                    )}s
+                  </span>
+                )}
+              </div>
+              <div className="font-medium text-[var(--rok-text-primary)] truncate">
+                {parsedAp?.currentStep
+                  ? humanizeProgressText(parsedAp.currentStep, lang)
+                  : (resolveCommandAwareToolLabel(effectiveTool ?? parsedAp?.liveStep?.toolName, evalResult.activeToolDetail ?? parsedAp?.liveStep?.detail ?? null, lang, evalResult.activeToolInput) ?? bi('执行中', 'Running', lang)).replace(/…$/, '')}
+              </div>
+              {(evalResult.activeToolDetail || parsedAp?.liveStep?.detail) && (
+                <div className="text-[10.5px] text-[var(--rok-text-muted)] font-mono truncate">
+                  {evalResult.activeToolDetail || parsedAp?.liveStep?.detail}
+                </div>
+              )}
+            </div>
+          )}
+
+          {/* Subagents list */}
+          {panelSubagents.length > 0 && (
+            <div data-testid="activity-panel-workers" className="space-y-1.5">
+              <div className="text-[10.5px] font-semibold text-[var(--rok-text-muted)]">
+                {bi(`子代理 (${panelSubagents.filter((s) => !s.status || s.status === 'running').length} 运行中)`, `Subagents (${panelSubagents.filter((s) => !s.status || s.status === 'running').length} running)`, lang)}
+              </div>
+              {panelSubagents.map((sub) => {
+                const isSubRunning = !sub.status || sub.status === 'running';
+                const elapsedSubSec =
+                  sub.startedAtMs && Number.isFinite(sub.startedAtMs)
+                    ? Math.max(0, Math.floor((nowMs - sub.startedAtMs) / 1000))
+                    : null;
+                return (
+                  <div
+                    key={sub.id}
+                    className="flex items-start justify-between gap-2 rounded-lg bg-[var(--rok-bg-paper)]/70 border border-[var(--rok-border-subtle)] px-2.5 py-1.5"
+                  >
+                    <div className="min-w-0 flex-1 space-y-0.5">
+                      <div className="flex items-center gap-1.5 min-w-0">
+                        <span
+                          className={`w-1.5 h-1.5 rounded-full shrink-0 ${
+                            isSubRunning
+                              ? 'bg-[var(--rok-blue-accent)] animate-pulse'
+                              : sub.status === 'done'
+                                ? 'bg-[var(--rok-success)]'
+                                : 'bg-[var(--rok-text-muted)]'
+                          }`}
+                        />
+                        <span className="truncate font-medium text-[var(--rok-text-primary)]">
+                          {sub.prompt ? sub.prompt.slice(0, 60) : bi('子代理任务', 'Subagent task', lang)}
+                        </span>
+                      </div>
+                      <div className="flex flex-wrap items-center gap-1.5 text-[10.5px] text-[var(--rok-text-muted)]">
+                        {sub.currentActivity && (
+                          <span className="truncate max-w-[220px]">
+                            {humanizeProgressText(sub.currentActivity, lang)}
+                          </span>
+                        )}
+                        {sub.model && (
+                          <span className="inline-flex items-center gap-0.5 px-1.5 py-0.2 rounded bg-[var(--rok-bg-card)] border border-[var(--rok-border-subtle)] font-mono text-[10px]">
+                            <Cpu className="w-2.5 h-2.5" />
+                            <span className="truncate max-w-[120px]">{sub.model}</span>
+                          </span>
+                        )}
+                        {typeof sub.stepsCompleted === 'number' && sub.stepsCompleted > 0 && (
+                          <span>{bi(`${sub.stepsCompleted} 步`, `${sub.stepsCompleted} steps`, lang)}</span>
+                        )}
+                        {isSubRunning && elapsedSubSec !== null && (
+                          <span className="tabular-nums">{elapsedSubSec}s</span>
+                        )}
+                      </div>
+                    </div>
+                    {isSubRunning && (
+                      <button
+                        type="button"
+                        data-testid={`activity-stop-subagent-${sub.id}`}
+                        disabled={actionBusy === `sub-${sub.id}`}
+                        onClick={() =>
+                          void runPanelAction(`sub-${sub.id}`, () => api.stopSubagent(agentId, sub.id))
+                        }
+                        className="h-5 px-1.5 rounded bg-[var(--rok-danger)]/12 text-[var(--rok-danger)] text-[10px] font-medium shrink-0 cursor-pointer disabled:opacity-50"
+                      >
+                        {bi('停止', 'Stop', lang)}
+                      </button>
+                    )}
+                  </div>
+                );
+              })}
+            </div>
+          )}
+
+          {/* Background shell jobs */}
+          {panelJobs.length > 0 && (
+            <div className="space-y-1.5">
+              <div className="text-[10.5px] font-semibold text-[var(--rok-text-muted)]">
+                {bi('后台命令任务', 'Background Jobs', lang)}
+              </div>
+              {panelJobs.map((job) => (
+                <div
+                  key={job.jobId}
+                  className="flex items-center justify-between gap-2 rounded-lg bg-[var(--rok-bg-paper)]/70 border border-[var(--rok-border-subtle)] px-2.5 py-1.5 text-[11px]"
+                >
+                  <span className="truncate font-mono text-[10.5px] text-[var(--rok-text-primary)]">
+                    {job.command}
+                  </span>
+                  <button
+                    type="button"
+                    data-testid={`activity-stop-job-${job.jobId}`}
+                    disabled={actionBusy === `job-${job.jobId}`}
+                    onClick={() =>
+                      void runPanelAction(`job-${job.jobId}`, () => api.stopBackgroundJob(agentId, job.jobId))
+                    }
+                    className="h-5 px-1.5 rounded bg-[var(--rok-danger)]/12 text-[var(--rok-danger)] text-[10px] font-medium shrink-0 cursor-pointer disabled:opacity-50"
+                  >
+                    {bi('停止', 'Stop', lang)}
+                  </button>
+                </div>
+              ))}
+            </div>
+          )}
+
+          {/* Plan / Goal controls */}
+          {planStatus && planStatus !== 'inactive' && (
+            <div className="flex items-center justify-between gap-2 rounded-lg bg-[var(--rok-bg-paper)]/70 border border-[var(--rok-border-subtle)] px-2.5 py-1.5">
+              <span className="truncate text-[11px] font-medium text-[var(--rok-text-primary)]">
+                {planTitle || bi('执行计划', 'Plan', lang)}
+              </span>
+              {planStatus === 'awaiting_approval' && (
+                <div className="flex items-center gap-1 shrink-0">
+                  <button
+                    type="button"
+                    disabled={actionBusy === 'plan-approve'}
+                    onClick={() =>
+                      void runPanelAction('plan-approve', () => api.resolvePlanMode(agentId, 'approve'))
+                    }
+                    className="h-5 px-2 rounded bg-[var(--rok-blue-accent)] text-white text-[10px] font-medium cursor-pointer disabled:opacity-50"
+                  >
+                    {bi('批准', 'Approve', lang)}
+                  </button>
+                  <button
+                    type="button"
+                    disabled={actionBusy === 'plan-reject'}
+                    onClick={() =>
+                      void runPanelAction('plan-reject', () => api.resolvePlanMode(agentId, 'reject'))
+                    }
+                    className="h-5 px-2 rounded border border-[var(--rok-border-subtle)] text-[var(--rok-text-secondary)] text-[10px] font-medium cursor-pointer disabled:opacity-50"
+                  >
+                    {bi('驳回', 'Reject', lang)}
+                  </button>
+                </div>
+              )}
+            </div>
+          )}
+
+          {goalStatus && (goalStatus === 'active' || goalStatus === 'paused' || goalStatus === 'blocked') && (
+            <div className="flex items-center justify-between gap-2 rounded-lg bg-[var(--rok-bg-paper)]/70 border border-[var(--rok-border-subtle)] px-2.5 py-1.5">
+              <span className="flex items-center gap-1 min-w-0 text-[11px] font-medium text-[var(--rok-text-primary)]">
+                <Target className="w-3 h-3 text-[var(--rok-blue-accent)] shrink-0" />
+                <span className="truncate">{goalObjective || bi('长期目标', 'Goal', lang)}</span>
+                {typeof goalMaxRounds === 'number' && goalMaxRounds > 0 && (
+                  <span className="text-[10px] text-[var(--rok-text-muted)] shrink-0">
+                    {goalRound ?? 0}/{goalMaxRounds}
+                  </span>
+                )}
+              </span>
+              {goalStatus === 'active' ? (
+                <button
+                  type="button"
+                  disabled={actionBusy === 'goal-pause'}
+                  onClick={() =>
+                    void runPanelAction('goal-pause', () => api.controlAgentGoal(agentId, 'pause'))
+                  }
+                  className="h-5 px-2 rounded border border-[var(--rok-border-subtle)] text-[10px] font-medium inline-flex items-center gap-0.5 cursor-pointer shrink-0 disabled:opacity-50"
+                >
+                  <Pause className="w-2.5 h-2.5" />
+                  <span>{bi('暂停', 'Pause', lang)}</span>
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  disabled={actionBusy === 'goal-resume'}
+                  onClick={() =>
+                    void runPanelAction('goal-resume', () => api.controlAgentGoal(agentId, 'resume'))
+                  }
+                  className="h-5 px-2 rounded bg-[var(--rok-blue-accent)]/15 text-[var(--rok-blue-accent)] text-[10px] font-medium inline-flex items-center gap-0.5 cursor-pointer shrink-0 disabled:opacity-50"
+                >
+                  <Play className="w-2.5 h-2.5" />
+                  <span>{bi('恢复', 'Resume', lang)}</span>
+                </button>
+              )}
+            </div>
+          )}
+
+          {/* Footer metadata */}
+          {(touchedFilesCount > 0 || lastVerificationPassed !== null || projLoading) && (
+            <div className="pt-1 border-t border-[var(--rok-border-subtle)] flex items-center justify-between gap-2 text-[10.5px] text-[var(--rok-text-muted)]">
+              <div className="flex items-center gap-2.5">
+                {touchedFilesCount > 0 && (
+                  <span className="inline-flex items-center gap-1">
+                    <FileCode2 className="w-3 h-3" />
+                    <span>{bi(`${touchedFilesCount} 个改动文件`, `${touchedFilesCount} file(s)`, lang)}</span>
+                  </span>
+                )}
+                {lastVerificationPassed !== null && (
+                  <span
+                    className={`inline-flex items-center gap-0.5 font-medium ${
+                      lastVerificationPassed ? 'text-[var(--rok-success)]' : 'text-[var(--rok-danger)]'
+                    }`}
+                  >
+                    {lastVerificationPassed ? (
+                      <CheckCircle2 className="w-3 h-3" />
+                    ) : (
+                      <XCircle className="w-3 h-3" />
+                    )}
+                    <span>
+                      {lastVerificationPassed
+                        ? bi('验证通过', 'Verified', lang)
+                        : bi('验证失败', 'Check failed', lang)}
+                    </span>
+                  </span>
+                )}
+              </div>
+              {projLoading && <Loader2 className="w-3 h-3 animate-spin" />}
+            </div>
+          )}
+        </div>
+      )}
     </div>
   );
 };
