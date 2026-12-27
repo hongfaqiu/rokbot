@@ -23,8 +23,9 @@ const VOICE_CACHE_MAX_BYTES = 100 * 1024 * 1024;
 const VOICE_CALL_DEDUPE_WINDOW_MS = 10_000;
 const SAMPLE_RATE = 24_000;
 export const DEFAULT_VAD_SPEECH_THRESHOLD = 0.015;
+export const DEFAULT_VAD_SILENCE_THRESHOLD = 0.010;
 export const DEFAULT_VAD_ONSET_MS = 120;
-export const DEFAULT_VAD_SILENCE_MS = 900;
+export const DEFAULT_VAD_SILENCE_MS = 1500;
 export const VAD_FRAME_MS = 20;
 export const VAD_FRAME_BYTES = (SAMPLE_RATE * 2 * VAD_FRAME_MS) / 1000; // 960 bytes (480 PCM16 samples)
 
@@ -120,6 +121,7 @@ export function extractSpeakableSegments(
 export interface VoiceVadConfig {
   vadEnabled: boolean;
   speechThreshold: number;
+  silenceThreshold: number;
   onsetMs: number;
   silenceMs: number;
 }
@@ -146,11 +148,14 @@ export function resolveVadConfigUpdate(
   current: VoiceVadConfig = {
     vadEnabled: true,
     speechThreshold: DEFAULT_VAD_SPEECH_THRESHOLD,
+    silenceThreshold: DEFAULT_VAD_SILENCE_THRESHOLD,
     onsetMs: DEFAULT_VAD_ONSET_MS,
     silenceMs: DEFAULT_VAD_SILENCE_MS,
   },
 ): VoiceVadConfig {
   const next: VoiceVadConfig = { ...current };
+  let speechThresholdUpdated = false;
+  let silenceThresholdExplicit = false;
   if (typeof sessionObj.vadEnabled === 'boolean') {
     next.vadEnabled = sessionObj.vadEnabled;
   }
@@ -162,6 +167,11 @@ export function resolveVadConfigUpdate(
   }
   if (sessionObj.speechThreshold !== undefined) {
     next.speechThreshold = normalizeVadThreshold(sessionObj.speechThreshold, next.speechThreshold);
+    speechThresholdUpdated = true;
+  }
+  if (sessionObj.silenceThreshold !== undefined) {
+    next.silenceThreshold = normalizeVadThreshold(sessionObj.silenceThreshold, next.silenceThreshold);
+    silenceThresholdExplicit = true;
   }
   if ('turn_detection' in sessionObj) {
     const rawTd = sessionObj.turn_detection;
@@ -176,9 +186,23 @@ export function resolveVadConfigUpdate(
       }
       if (td.threshold !== undefined) {
         next.speechThreshold = normalizeVadThreshold(td.threshold, next.speechThreshold);
+        speechThresholdUpdated = true;
+      }
+      if (td.speech_threshold !== undefined) {
+        next.speechThreshold = normalizeVadThreshold(td.speech_threshold, next.speechThreshold);
+        speechThresholdUpdated = true;
       }
       if (td.speechThreshold !== undefined) {
         next.speechThreshold = normalizeVadThreshold(td.speechThreshold, next.speechThreshold);
+        speechThresholdUpdated = true;
+      }
+      if (td.silence_threshold !== undefined) {
+        next.silenceThreshold = normalizeVadThreshold(td.silence_threshold, next.silenceThreshold);
+        silenceThresholdExplicit = true;
+      }
+      if (td.silenceThreshold !== undefined) {
+        next.silenceThreshold = normalizeVadThreshold(td.silenceThreshold, next.silenceThreshold);
+        silenceThresholdExplicit = true;
       }
       if (typeof td.silence_duration_ms === 'number' && Number.isFinite(td.silence_duration_ms)) {
         next.silenceMs = Math.max(20, Math.round(td.silence_duration_ms));
@@ -193,6 +217,9 @@ export function resolveVadConfigUpdate(
         next.onsetMs = Math.max(20, Math.round(td.onsetMs));
       }
     }
+  }
+  if (speechThresholdUpdated && !silenceThresholdExplicit) {
+    next.silenceThreshold = Math.min(next.silenceThreshold, next.speechThreshold * 0.65);
   }
   return next;
 }
@@ -1530,6 +1557,7 @@ export class VoiceGateway {
     let vadConfig: VoiceVadConfig = {
       vadEnabled: true,
       speechThreshold: DEFAULT_VAD_SPEECH_THRESHOLD,
+      silenceThreshold: DEFAULT_VAD_SILENCE_THRESHOLD,
       onsetMs: DEFAULT_VAD_ONSET_MS,
       silenceMs: DEFAULT_VAD_SILENCE_MS,
     };
@@ -1539,6 +1567,7 @@ export class VoiceGateway {
         ? {
             type: 'server_vad',
             threshold: vadConfig.speechThreshold,
+            silence_threshold: vadConfig.silenceThreshold,
             onset_ms: vadConfig.onsetMs,
             silence_duration_ms: vadConfig.silenceMs,
           }
@@ -1592,7 +1621,7 @@ export class VoiceGateway {
     const PRE_ROLL_FRAMES = 18; // 360ms pre-onset ring buffer at 20ms/frame
     const POST_PLAYBACK_ECHO_COOLDOWN_MS = 350;
     const ECHO_FILTER_WINDOW_MS = 18_000;
-    const MAX_USER_PCM_BYTES = 2000 * VAD_FRAME_BYTES;
+    const MAX_USER_PCM_BYTES = 6000 * VAD_FRAME_BYTES;
     let postPlaybackCooldownUntilMs = 0;
     let lastAssistantEchoContext: { text: string; atMs: number } | null = null;
     let inSpeech = false;
@@ -1704,10 +1733,13 @@ export class VoiceGateway {
             activeCall.voice,
           );
         }
+        const previousVadConfig = vadConfig;
         vadConfig = resolveVadConfigUpdate(sObj, vadConfig);
         if (!vadConfig.vadEnabled) {
           inSpeech = false;
           speechAccumMs = 0;
+          silenceAccumMs = 0;
+        } else if (previousVadConfig.vadEnabled && previousVadConfig.silenceMs !== vadConfig.silenceMs) {
           silenceAccumMs = 0;
         }
         sendEvent('session.updated', {
@@ -1774,6 +1806,7 @@ export class VoiceGateway {
           }
 
           const rms = computePcm16Rms(frame);
+          const effectiveSilenceThreshold = Math.min(vadConfig.silenceThreshold, vadConfig.speechThreshold);
           if (rms >= vadConfig.speechThreshold) {
             pendingAutoCommitDedup = false;
             silenceAccumMs = 0;
@@ -1794,6 +1827,9 @@ export class VoiceGateway {
                 });
               }
             }
+          } else if (inSpeech && rms >= effectiveSilenceThreshold) {
+            // Hysteresis band: gentle tail syllables / breaths keep the current turn alive
+            silenceAccumMs = 0;
           } else {
             if (!inSpeech) {
               speechAccumMs = 0;

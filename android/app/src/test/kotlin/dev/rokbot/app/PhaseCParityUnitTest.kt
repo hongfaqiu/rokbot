@@ -12,6 +12,7 @@ import dev.rokbot.app.ui.chat.VoiceAudioQueueGate
 import dev.rokbot.app.ui.chat.VoiceCallActivity
 import dev.rokbot.app.ui.chat.VoiceCallPhase
 import dev.rokbot.app.ui.chat.VoiceCallSessionController
+import dev.rokbot.app.ui.chat.VoiceVadPacing
 import dev.rokbot.app.ui.chat.computeBargeInTruncation
 import dev.rokbot.app.ui.chat.computePcm16Rms
 import dev.rokbot.app.ui.chat.computePlayedAudioMs
@@ -58,7 +59,7 @@ class PhaseCParityUnitTest {
 
     @Test
     fun clientSilenceVad_transitionsSpeechOnsetSilence900msCommitAndManualDone() {
-        assertEquals(650L, VOICE_VAD_SILENCE_MS)
+        assertEquals(1500L, VOICE_VAD_SILENCE_MS)
         val vad = ClientSilenceVad(speechThreshold = 0.04f, speechOnsetMs = 120L, silenceCommitMs = 900L)
 
         // Short transient spike (100ms < 120ms onset) does not activate speech
@@ -91,6 +92,111 @@ class PhaseCParityUnitTest {
         assertTrue(vad.onManualCommit())
         assertFalse(vad.isSpeechActive)
         assertFalse(vad.hasUncommittedSpeech)
+    }
+
+    @Test
+    fun clientSilenceVad_hysteresisTailAndDefault1500msDoNotPrematurelyCommit() {
+        val vad = ClientSilenceVad()
+        assertEquals(1500L, vad.silenceCommitMs)
+        assertTrue(vad.autoCommitEnabled)
+
+        // Speech onset (>= 120ms) at default speechThreshold 0.025
+        val onset1 = vad.onAudioFrame(rms = 0.08f, frameDurationMs = 80L, isMuted = false)
+        assertFalse(onset1.speechStarted)
+        val onset2 = vad.onAudioFrame(rms = 0.08f, frameDurationMs = 60L, isMuted = false)
+        assertTrue(onset2.speechStarted)
+        assertTrue(vad.hasUncommittedSpeech)
+
+        // Soft tail (0.018 in [0.014, 0.025) hysteresis band) for 2s must NOT accumulate silence
+        var committed = false
+        repeat(20) {
+            val tail = vad.onAudioFrame(rms = 0.018f, frameDurationMs = 100L, isMuted = false)
+            if (tail.speechStoppedCommit) committed = true
+            assertEquals(0L, tail.silenceElapsedMs)
+        }
+        assertFalse(committed)
+        assertTrue(vad.isSpeechActive)
+        assertTrue(vad.hasUncommittedSpeech)
+
+        // True silence below effective silence threshold (0.014) accumulates from zero
+        val q1 = vad.onAudioFrame(rms = 0.005f, frameDurationMs = 1000L, isMuted = false)
+        assertFalse(q1.speechStoppedCommit)
+        assertEquals(1000L, q1.silenceElapsedMs)
+        val q2 = vad.onAudioFrame(rms = 0.005f, frameDurationMs = 499L, isMuted = false)
+        assertFalse(q2.speechStoppedCommit)
+        val q3 = vad.onAudioFrame(rms = 0.005f, frameDurationMs = 1L, isMuted = false)
+        assertTrue(q3.speechStoppedCommit)
+        assertFalse(vad.hasUncommittedSpeech)
+    }
+
+    @Test
+    fun clientSilenceVad_updatePacingMatchesFourPresetsAndFromIdDefaultsToNormal() {
+        assertEquals(VoiceVadPacing.FAST, VoiceVadPacing.fromId("fast"))
+        assertEquals(VoiceVadPacing.NORMAL, VoiceVadPacing.fromId("normal"))
+        assertEquals(VoiceVadPacing.LONG, VoiceVadPacing.fromId("long"))
+        assertEquals(VoiceVadPacing.MANUAL, VoiceVadPacing.fromId("manual"))
+        assertEquals(VoiceVadPacing.NORMAL, VoiceVadPacing.fromId(null))
+        assertEquals(VoiceVadPacing.NORMAL, VoiceVadPacing.fromId("bogus"))
+        assertEquals(900L, VoiceVadPacing.FAST.silenceMs)
+        assertEquals(1500L, VoiceVadPacing.NORMAL.silenceMs)
+        assertEquals(2400L, VoiceVadPacing.LONG.silenceMs)
+        assertNull(VoiceVadPacing.MANUAL.silenceMs)
+
+        val vad = ClientSilenceVad()
+        vad.updatePacing(VoiceVadPacing.FAST)
+        assertEquals(900L, vad.silenceCommitMs)
+        assertTrue(vad.autoCommitEnabled)
+        vad.updatePacing(VoiceVadPacing.LONG)
+        assertEquals(2400L, vad.silenceCommitMs)
+        assertTrue(vad.autoCommitEnabled)
+        vad.updatePacing(VoiceVadPacing.MANUAL)
+        assertFalse(vad.autoCommitEnabled)
+        vad.updatePacing(VoiceVadPacing.NORMAL)
+        assertEquals(1500L, vad.silenceCommitMs)
+        assertTrue(vad.autoCommitEnabled)
+
+        // Fast preset commits after 900ms of silence
+        vad.updatePacing(VoiceVadPacing.FAST)
+        vad.onAudioFrame(rms = 0.08f, frameDurationMs = 150L, isMuted = false)
+        val fast1 = vad.onAudioFrame(rms = 0.001f, frameDurationMs = 899L, isMuted = false)
+        assertFalse(fast1.speechStoppedCommit)
+        val fast2 = vad.onAudioFrame(rms = 0.001f, frameDurationMs = 1L, isMuted = false)
+        assertTrue(fast2.speechStoppedCommit)
+
+        // Long preset does not commit at 2000ms but commits at 2400ms
+        vad.updatePacing(VoiceVadPacing.LONG)
+        vad.onAudioFrame(rms = 0.08f, frameDurationMs = 150L, isMuted = false)
+        val long1 = vad.onAudioFrame(rms = 0.001f, frameDurationMs = 2000L, isMuted = false)
+        assertFalse(long1.speechStoppedCommit)
+        val long2 = vad.onAudioFrame(rms = 0.001f, frameDurationMs = 400L, isMuted = false)
+        assertTrue(long2.speechStoppedCommit)
+    }
+
+    @Test
+    fun clientSilenceVad_manualPacingNeverAutoCommitsDuringFiveSecondsOfSilenceAndManualCommitResets() {
+        val vad = ClientSilenceVad()
+        vad.updatePacing(VoiceVadPacing.MANUAL)
+        assertFalse(vad.autoCommitEnabled)
+
+        val onset = vad.onAudioFrame(rms = 0.08f, frameDurationMs = 150L, isMuted = false)
+        assertTrue(onset.speechStarted)
+        assertTrue(vad.isSpeechActive)
+        assertTrue(vad.hasUncommittedSpeech)
+
+        // 5 seconds of continuous silence must never auto-commit in manual mode
+        var committed = false
+        repeat(10) {
+            val step = vad.onAudioFrame(rms = 0.001f, frameDurationMs = 500L, isMuted = false)
+            if (step.speechStoppedCommit) committed = true
+        }
+        assertFalse(committed)
+        assertTrue(vad.hasUncommittedSpeech)
+
+        // Manual commit resets VAD state cleanly
+        assertTrue(vad.onManualCommit())
+        assertFalse(vad.isSpeechActive)
+        assertFalse(vad.hasUncommittedSpeech)
+        assertEquals(0L, vad.silenceAfterSpeechMs)
     }
 
     @Test

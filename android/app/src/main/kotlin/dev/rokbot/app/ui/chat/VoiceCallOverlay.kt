@@ -140,7 +140,24 @@ import kotlin.math.sqrt
 const val VOICE_SHEET_ENTER_MS = 320
 const val VOICE_SHEET_EXIT_MS = 260
 const val VOICE_SAMPLE_RATE_HZ = 24_000
-const val VOICE_VAD_SILENCE_MS = 650L
+const val VOICE_VAD_SILENCE_MS = 1500L
+
+enum class VoiceVadPacing(
+    val id: String,
+    val silenceMs: Long?,
+    val zhLabel: String,
+    val enLabel: String
+) {
+    FAST("fast", 900L, "快 0.9s", "Fast 0.9s"),
+    NORMAL("normal", 1500L, "标准 1.5s", "Standard 1.5s"),
+    LONG("long", 2400L, "长句 2.4s", "Long 2.4s"),
+    MANUAL("manual", null, "手动发送", "Manual");
+
+    companion object {
+        fun fromId(raw: String?): VoiceVadPacing =
+            values().firstOrNull { it.id == raw } ?: NORMAL
+    }
+}
 const val VOICE_MIC_WATCHDOG_MS = 3_000L
 val VOICE_ISLAND_HEIGHT_DP = 76.dp
 const val VOICE_RUBBER_BAND_STIFFNESS = 300f
@@ -254,12 +271,16 @@ data class VadStepResult(
  * - Supports explicit manual "Done / Send" commits while resetting cleanly.
  */
 class ClientSilenceVad(
-    val speechThreshold: Float = 0.035f,
+    val speechThreshold: Float = 0.025f,
     val speechOnsetMs: Long = 120L,
-    val silenceCommitMs: Long = VOICE_VAD_SILENCE_MS,
+    silenceCommitMs: Long = VOICE_VAD_SILENCE_MS,
     val bargeInThreshold: Float = 0.22f,
-    val bargeInOnsetMs: Long = 450L
+    val bargeInOnsetMs: Long = 450L,
+    val silenceThreshold: Float = 0.014f
 ) {
+    private val effectiveSilenceThreshold: Float = minOf(silenceThreshold, speechThreshold * 0.7f)
+    var silenceCommitMs: Long = silenceCommitMs
+    var autoCommitEnabled: Boolean = true
     var isSpeechActive: Boolean = false
         private set
     var hasUncommittedSpeech: Boolean = false
@@ -268,6 +289,12 @@ class ClientSilenceVad(
     private var consecutiveBargeInMs: Long = 0L
     var silenceAfterSpeechMs: Long = 0L
         private set
+
+    fun updatePacing(pacing: VoiceVadPacing) {
+        autoCommitEnabled = pacing.silenceMs != null
+        pacing.silenceMs?.let { silenceCommitMs = it }
+        silenceAfterSpeechMs = 0L
+    }
 
     fun onAudioFrame(
         rms: Float,
@@ -281,7 +308,7 @@ class ClientSilenceVad(
             consecutiveBargeInMs = 0L
             if (isSpeechActive || hasUncommittedSpeech) {
                 silenceAfterSpeechMs += safeFrameMs
-                if (silenceAfterSpeechMs >= silenceCommitMs) {
+                if (autoCommitEnabled && silenceAfterSpeechMs >= silenceCommitMs) {
                     isSpeechActive = false
                     hasUncommittedSpeech = false
                     silenceAfterSpeechMs = 0L
@@ -326,27 +353,38 @@ class ClientSilenceVad(
                 isSpeechActive = isSpeechActive,
                 silenceElapsedMs = 0L
             )
-        } else {
-            consecutiveSpeechMs = 0L
-            if (isSpeechActive || hasUncommittedSpeech) {
-                silenceAfterSpeechMs += safeFrameMs
-                if (silenceAfterSpeechMs >= silenceCommitMs) {
-                    isSpeechActive = false
-                    hasUncommittedSpeech = false
-                    silenceAfterSpeechMs = 0L
-                    return VadStepResult(
-                        speechStoppedCommit = true,
-                        isSpeechActive = false,
-                        silenceElapsedMs = 0L
-                    )
-                }
+        }
+
+        val inTurn = isSpeechActive || hasUncommittedSpeech
+        if (inTurn && rms >= effectiveSilenceThreshold) {
+            // Hysteresis band: gentle tail syllables / breaths keep the current turn alive.
+            silenceAfterSpeechMs = 0L
+            return VadStepResult(isSpeechActive = isSpeechActive, silenceElapsedMs = 0L)
+        }
+
+        consecutiveSpeechMs = 0L
+        if (inTurn) {
+            if (!autoCommitEnabled) {
+                // Manual pacing never auto-commits; keep uncommitted speech pending explicit commit.
+                return VadStepResult(isSpeechActive = isSpeechActive, silenceElapsedMs = silenceAfterSpeechMs)
+            }
+            silenceAfterSpeechMs += safeFrameMs
+            if (silenceAfterSpeechMs >= silenceCommitMs) {
+                isSpeechActive = false
+                hasUncommittedSpeech = false
+                silenceAfterSpeechMs = 0L
                 return VadStepResult(
-                    isSpeechActive = isSpeechActive,
-                    silenceElapsedMs = silenceAfterSpeechMs
+                    speechStoppedCommit = true,
+                    isSpeechActive = false,
+                    silenceElapsedMs = 0L
                 )
             }
-            return VadStepResult()
+            return VadStepResult(
+                isSpeechActive = isSpeechActive,
+                silenceElapsedMs = silenceAfterSpeechMs
+            )
         }
+        return VadStepResult()
     }
 
     fun onManualCommit(): Boolean {
@@ -1070,6 +1108,9 @@ private fun VoiceCallSessionContent(
     var selectedLanguage by remember(agent.id) {
         mutableStateOf(langPrefs.getString("lang_${agent.id}", "auto") ?: "auto")
     }
+    var selectedVadPacing by remember(agent.id) {
+        mutableStateOf(VoiceVadPacing.fromId(langPrefs.getString("vad_pacing_${agent.id}", null)))
+    }
     var selectedVoiceId by remember(agent.id) { mutableStateOf(savedPref?.resolvedId) }
     var selectedSpeed by remember(agent.id) {
         mutableFloatStateOf((savedPref?.speed ?: 1.0f).coerceIn(0.5f, 2.0f))
@@ -1252,10 +1293,47 @@ private fun VoiceCallSessionContent(
                             if (!voiceId.isNullOrBlank()) put("voice", voiceId)
                             put("speed", snappedSpeed)
                             if (language != "auto") put("language", language)
+                            val pacing = selectedVadPacing
+                            if (pacing.silenceMs != null) {
+                                putJsonObject("turn_detection") {
+                                    put("type", "server_vad")
+                                    put("silence_duration_ms", pacing.silenceMs)
+                                }
+                            } else {
+                                put("turn_detection", JsonNull)
+                            }
                         }
                     }.toString()
                 )
             }
+        }
+    }
+
+    fun applyVadPacing(pacing: VoiceVadPacing) {
+        selectedVadPacing = pacing
+        langPrefs.edit().putString("vad_pacing_${agent.id}", pacing.id).apply()
+        vadRef.updatePacing(pacing)
+        preferenceFeedback = if (isZh) {
+            "已应用断句节奏：${pacing.zhLabel}"
+        } else {
+            "Turn pacing: ${pacing.enLabel}"
+        }
+        runCatching {
+            wsRef.value?.send(
+                buildJsonObject {
+                    put("type", "session.update")
+                    putJsonObject("session") {
+                        if (pacing.silenceMs != null) {
+                            putJsonObject("turn_detection") {
+                                put("type", "server_vad")
+                                put("silence_duration_ms", pacing.silenceMs)
+                            }
+                        } else {
+                            put("turn_detection", JsonNull)
+                        }
+                    }
+                }.toString()
+            )
         }
     }
 
@@ -1837,9 +1915,14 @@ private fun VoiceCallSessionContent(
                                         if (!selectedVoiceId.isNullOrBlank()) put("voice", selectedVoiceId)
                                         put("speed", selectedSpeed)
                                         if (selectedLanguage != "auto") put("language", selectedLanguage)
-                                        putJsonObject("turn_detection") {
-                                            put("type", "server_vad")
-                                            put("silence_duration_ms", VOICE_VAD_SILENCE_MS)
+                                        val pacing = selectedVadPacing
+                                        if (pacing.silenceMs != null) {
+                                            putJsonObject("turn_detection") {
+                                                put("type", "server_vad")
+                                                put("silence_duration_ms", pacing.silenceMs)
+                                            }
+                                        } else {
+                                            put("turn_detection", JsonNull)
                                         }
                                     }
                                 }.toString()
@@ -2097,6 +2180,10 @@ private fun VoiceCallSessionContent(
         }
     }
 
+    LaunchedEffect(selectedVadPacing) {
+        vadRef.updatePacing(selectedVadPacing)
+    }
+
     // Mic capture coroutine with native AEC + AGC + NS + Client Silence VAD + 3s zero-byte stall watchdog
     LaunchedEffect(hasPermission, phase) {
         if (!hasPermission || phase != VoiceCallPhase.LIVE) return@LaunchedEffect
@@ -2248,6 +2335,7 @@ private fun VoiceCallSessionContent(
             selectedVoiceId = selectedVoiceId,
             selectedSpeed = selectedSpeed,
             selectedLanguage = selectedLanguage,
+            selectedVadPacing = selectedVadPacing,
             preferenceFeedback = preferenceFeedback,
             onSelectVoice = { vid ->
                 haptics.tick()
@@ -2263,6 +2351,10 @@ private fun VoiceCallSessionContent(
                 haptics.tick()
                 selectedLanguage = langCode
                 persistVoicePref(selectedVoiceId, selectedSpeed, langCode)
+            },
+            onSelectVadPacing = { pacing ->
+                haptics.tick()
+                applyVadPacing(pacing)
             },
             onToggleMute = {
                 haptics.switchToggle()
@@ -2569,6 +2661,7 @@ private fun VoiceSettingsPanel(
     selectedVoiceId: String?,
     selectedSpeed: Float,
     selectedLanguage: String,
+    selectedVadPacing: VoiceVadPacing,
     audioRoute: VoiceAudioRoute,
     bluetoothAvailable: Boolean,
     preferenceFeedback: String?,
@@ -2576,6 +2669,7 @@ private fun VoiceSettingsPanel(
     onSelectVoice: (String?) -> Unit,
     onSelectSpeed: (Float) -> Unit,
     onSelectLanguage: (String) -> Unit,
+    onSelectVadPacing: (VoiceVadPacing) -> Unit,
     onCycleAudioRoute: () -> Unit,
     modifier: Modifier = Modifier
 ) {
@@ -2704,6 +2798,26 @@ private fun VoiceSettingsPanel(
                     selected = isSelected,
                     accentColor = accentColor,
                     onClick = { onSelectSpeed(preset) }
+                )
+            }
+        }
+
+        Text(
+            text = tr("断句节奏", "Turn pacing"),
+            color = colors.textSecondary,
+            fontSize = 11.5.sp
+        )
+        FlowRow(
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp),
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            VoiceVadPacing.values().forEach { pacing ->
+                VoicePillChip(
+                    label = if (isZh) pacing.zhLabel else pacing.enLabel,
+                    selected = selectedVadPacing == pacing,
+                    accentColor = accentColor,
+                    onClick = { onSelectVadPacing(pacing) }
                 )
             }
         }
@@ -2964,10 +3078,12 @@ private fun VoiceCallExpandedPage(
     selectedVoiceId: String?,
     selectedSpeed: Float,
     selectedLanguage: String,
+    selectedVadPacing: VoiceVadPacing,
     preferenceFeedback: String?,
     onSelectVoice: (String?) -> Unit,
     onSelectSpeed: (Float) -> Unit,
     onSelectLanguage: (String) -> Unit,
+    onSelectVadPacing: (VoiceVadPacing) -> Unit,
     onToggleMute: () -> Unit,
     onCycleAudioRoute: () -> Unit,
     onCollapse: () -> Unit,
@@ -3286,6 +3402,7 @@ private fun VoiceCallExpandedPage(
                         selectedVoiceId = selectedVoiceId,
                         selectedSpeed = selectedSpeed,
                         selectedLanguage = selectedLanguage,
+                        selectedVadPacing = selectedVadPacing,
                         audioRoute = audioRoute,
                         bluetoothAvailable = bluetoothAvailable,
                         preferenceFeedback = preferenceFeedback,
@@ -3293,6 +3410,7 @@ private fun VoiceCallExpandedPage(
                         onSelectVoice = onSelectVoice,
                         onSelectSpeed = onSelectSpeed,
                         onSelectLanguage = onSelectLanguage,
+                        onSelectVadPacing = onSelectVadPacing,
                         onCycleAudioRoute = onCycleAudioRoute,
                         modifier = Modifier
                             .fillMaxWidth()
@@ -3439,7 +3557,9 @@ private fun VoiceCallExpandedPage(
 
             // Optional floating "Done" pill while voice turn is buffering and keyboard bar is closed
             AnimatedVisibility(
-                visible = hasUncommittedSpeech && !showKeyboardInput && phase == VoiceCallPhase.LIVE,
+                visible = phase == VoiceCallPhase.LIVE &&
+                    !showKeyboardInput &&
+                    ((selectedVadPacing == VoiceVadPacing.MANUAL && !isMuted) || hasUncommittedSpeech),
                 modifier = Modifier.align(Alignment.CenterHorizontally)
             ) {
                 Surface(

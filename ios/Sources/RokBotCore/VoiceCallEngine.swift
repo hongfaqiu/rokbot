@@ -91,7 +91,27 @@ public enum VoiceCallToneSynthesizer {
     }
 }
 
-/// Client-side silence VAD state machine: tracks speech onset, barge-in, and 900ms post-speech silence commit.
+/// Client-side silence VAD state machine: tracks speech onset, barge-in, and post-speech silence commit.
+public enum VoiceVadPacing: String, CaseIterable, Sendable, Equatable {
+    case fast
+    case normal
+    case long
+    case manual
+
+    public var silenceDurationMs: Double? {
+        switch self {
+        case .fast: return 900
+        case .normal: return 1500
+        case .long: return 2400
+        case .manual: return nil
+        }
+    }
+
+    public var isAutoCommit: Bool {
+        silenceDurationMs != nil
+    }
+}
+
 public struct ClientSilenceVADStateMachine: Sendable, Equatable {
     public enum Action: Sendable, Equatable {
         case none
@@ -102,6 +122,7 @@ public struct ClientSilenceVADStateMachine: Sendable, Equatable {
 
     public var isEnabled: Bool
     public var speechThreshold: Float
+    public var silenceThreshold: Float
     public var bargeInThreshold: Float
     public var bargeInOnsetMs: Double
     public var silenceDurationMs: Double
@@ -110,15 +131,21 @@ public struct ClientSilenceVADStateMachine: Sendable, Equatable {
     public private(set) var silenceStartMs: Double? = nil
     private var bargeInStartMs: Double? = nil
 
+    private var effectiveSilenceThreshold: Float {
+        min(silenceThreshold, speechThreshold * 0.7)
+    }
+
     public init(
         isEnabled: Bool = true,
-        speechThreshold: Float = 0.075,
+        speechThreshold: Float = 0.032,
+        silenceThreshold: Float = 0.016,
         bargeInThreshold: Float = 0.14,
-        silenceDurationMs: Double = 900,
+        silenceDurationMs: Double = 1500,
         bargeInOnsetMs: Double = 0
     ) {
         self.isEnabled = isEnabled
         self.speechThreshold = speechThreshold
+        self.silenceThreshold = silenceThreshold
         self.bargeInThreshold = bargeInThreshold
         self.bargeInOnsetMs = bargeInOnsetMs
         self.silenceDurationMs = silenceDurationMs
@@ -129,6 +156,16 @@ public struct ClientSilenceVADStateMachine: Sendable, Equatable {
         hasSpokenInTurn = false
         silenceStartMs = nil
         bargeInStartMs = nil
+    }
+
+    /// Applies a new auto-commit silence window. When the window actually changes,
+    /// the pending silence timer restarts from the next quiet frame while keeping
+    /// `hasSpokenInTurn` so the in-progress turn still commits after the new window.
+    /// Re-writing the same duration must not disturb an already running countdown.
+    public mutating func updateSilenceDurationMs(_ durationMs: Double) {
+        guard silenceDurationMs != durationMs else { return }
+        silenceDurationMs = durationMs
+        silenceStartMs = nil
     }
 
     public mutating func process(rms: Float, nowMs: Double, isMuted: Bool, isBotSpeaking: Bool) -> Action {
@@ -170,6 +207,12 @@ public struct ClientSilenceVADStateMachine: Sendable, Equatable {
             hasSpokenInTurn = true
             silenceStartMs = nil
             return wasActive ? .none : .speechStarted
+        }
+
+        if hasSpokenInTurn && rms >= effectiveSilenceThreshold {
+            // Hysteresis band: gentle tail syllables / breaths keep the current turn alive.
+            silenceStartMs = nil
+            return .none
         }
 
         isSpeechActive = false
@@ -250,6 +293,7 @@ public final class VoiceCallEngine {
     public private(set) var hasUncommittedSpeech: Bool = false
     public private(set) var selectedLanguage: String = "auto"
     public private(set) var vadEnabled: Bool = true
+    public private(set) var vadPacing: VoiceVadPacing = .normal
     public private(set) var isAudioInterrupted: Bool = false
     public private(set) var userTranscript: String = ""
     public private(set) var botTranscript: String = ""
@@ -302,9 +346,10 @@ public final class VoiceCallEngine {
     // Per-turn audio item & VAD tracking
     private var vad = ClientSilenceVADStateMachine(
         isEnabled: true,
-        speechThreshold: 0.075,
+        speechThreshold: 0.032,
+        silenceThreshold: 0.016,
         bargeInThreshold: 0.24,
-        silenceDurationMs: 900,
+        silenceDurationMs: 1500,
         bargeInOnsetMs: 360
     )
     private var currentResponseAudioItemId: String?
@@ -389,8 +434,21 @@ public final class VoiceCallEngine {
     }
 
     public func setVADEnabled(_ enabled: Bool) {
+        if enabled {
+            setVADPacing(vadPacing == .manual ? .normal : vadPacing)
+        } else {
+            setVADPacing(.manual)
+        }
+    }
+
+    public func setVADPacing(_ pacing: VoiceVadPacing) {
+        vadPacing = pacing
+        let enabled = pacing.isAutoCommit
         vadEnabled = enabled
         vad.isEnabled = enabled
+        if let ms = pacing.silenceDurationMs {
+            vad.updateSilenceDurationMs(ms)
+        }
         if !enabled {
             vad.reset()
         }

@@ -33,9 +33,13 @@ import {
 } from '@/lib/voice-diagnostics';
 import {
   ClientSilenceVad,
+  DEFAULT_VAD_SILENCE_MS,
   VOICE_PCM_SAMPLE_RATE,
+  VOICE_VAD_PACING_OPTIONS,
   VOICE_WORKLET_PROCESSOR_SOURCE,
   computePcmRms,
+  resolveVoiceVadPacing,
+  type VoiceVadPacing,
   float32ToPcm16Base64,
   isMicPermissionDeniedError,
   pcm16Base64ToFloat32,
@@ -139,6 +143,19 @@ interface StoredVoicePref {
   voiceId: string;
   speed: number;
   language?: string;
+  vadPacing?: VoiceVadPacing;
+}
+
+function turnDetectionForPacing(pacing: VoiceVadPacing): Record<string, unknown> | null {
+  const opt = VOICE_VAD_PACING_OPTIONS.find((o) => o.id === pacing) ?? VOICE_VAD_PACING_OPTIONS[1]!;
+  return opt.silenceMs === null
+    ? null
+    : { type: 'server_vad', silence_duration_ms: opt.silenceMs };
+}
+
+function silenceMsForPacing(pacing: VoiceVadPacing): number {
+  const opt = VOICE_VAD_PACING_OPTIONS.find((o) => o.id === pacing) ?? VOICE_VAD_PACING_OPTIONS[1]!;
+  return opt.silenceMs ?? DEFAULT_VAD_SILENCE_MS;
 }
 
 function clampVoiceSpeed(raw: unknown): number {
@@ -160,6 +177,7 @@ function readStoredVoicePref(hostId: string | null, agentId: string): StoredVoic
       voiceId: typeof parsed.voiceId === 'string' ? parsed.voiceId : '',
       speed: clampVoiceSpeed(parsed.speed ?? 1.0),
       language: typeof parsed.language === 'string' ? parsed.language : 'auto',
+      vadPacing: resolveVoiceVadPacing(parsed.vadPacing),
     };
   } catch {
     return null;
@@ -447,6 +465,7 @@ export const VoiceCallOverlay: React.FC<{ hiddenByNav?: boolean }> = ({ hiddenBy
   const [selectedVoice, setSelectedVoice] = useState('');
   const [selectedLanguage, setSelectedLanguage] = useState('auto');
   const [speed, setSpeed] = useState(1.0);
+  const [vadPacing, setVadPacing] = useState<VoiceVadPacing>('normal');
   const [prefFeedback, setPrefFeedback] = useState<'none' | 'applied' | 'saved'>('none');
   const [gearOpen, setGearOpen] = useState(false);
   const [captionsOpen, setCaptionsOpen] = useState(false);
@@ -486,6 +505,7 @@ export const VoiceCallOverlay: React.FC<{ hiddenByNav?: boolean }> = ({ hiddenBy
   const micScriptProcRef = useRef<ScriptProcessorNode | null>(null);
   const micSilentGainRef = useRef<GainNode | null>(null);
   const vadRef = useRef<ClientSilenceVad | null>(null);
+  const vadPacingRef = useRef<VoiceVadPacing>('normal');
   const rafRef = useRef<number | null>(null);
   const activeAudioRef = useRef<HTMLAudioElement | null>(null);
   const activeAudioUrlRef = useRef<string | null>(null);
@@ -913,9 +933,12 @@ export const VoiceCallOverlay: React.FC<{ hiddenByNav?: boolean }> = ({ hiddenBy
     const initialVoice = agentVoice?.voiceId ?? agentVoice?.id ?? stored?.voiceId ?? '';
     const initialSpeed = clampVoiceSpeed(agentVoice?.speed ?? stored?.speed ?? 1.0);
     const initialLang = agentVoice?.language ?? stored?.language ?? 'auto';
+    const initialPacing = resolveVoiceVadPacing(stored?.vadPacing);
     setSelectedVoice(initialVoice);
     setSpeed(initialSpeed);
     setSelectedLanguage(initialLang);
+    setVadPacing(initialPacing);
+    vadPacingRef.current = initialPacing;
 
     void api
       .getVoiceOptions()
@@ -1024,7 +1047,10 @@ export const VoiceCallOverlay: React.FC<{ hiddenByNav?: boolean }> = ({ hiddenBy
         source.connect(micAnalyser);
         micAnalyserRef.current = micAnalyser;
 
+        const activePacing = vadPacingRef.current;
         const vad = new ClientSilenceVad({
+          enabled: activePacing !== 'manual',
+          silenceMs: silenceMsForPacing(activePacing),
           onSpeechStart: () => {
             triggerBargeIn();
             setActivity('caller-speaking');
@@ -1234,6 +1260,16 @@ export const VoiceCallOverlay: React.FC<{ hiddenByNav?: boolean }> = ({ hiddenBy
             if (isFirstConnect) {
               callStartedAtMsRef.current = Date.now();
               playVoiceChime('connect');
+            }
+            try {
+              ws.send(
+                JSON.stringify({
+                  type: 'session.update',
+                  session: { turn_detection: turnDetectionForPacing(vadPacingRef.current) },
+                }),
+              );
+            } catch {
+              // ignore
             }
             startMeteringLoop();
             await setupMicCapture();
@@ -1756,6 +1792,36 @@ export const VoiceCallOverlay: React.FC<{ hiddenByNav?: boolean }> = ({ hiddenBy
     return null;
   }
 
+  const applyVadPacing = (nextPacing: VoiceVadPacing) => {
+    const resolved = resolveVoiceVadPacing(nextPacing);
+    setVadPacing(resolved);
+    vadPacingRef.current = resolved;
+    writeStoredVoicePref(hostId, agent.id, {
+      voiceId: selectedVoice,
+      speed,
+      language: selectedLanguage,
+      vadPacing: resolved,
+    });
+    vadRef.current?.updateConfig({
+      enabled: resolved !== 'manual',
+      silenceMs: silenceMsForPacing(resolved),
+    });
+    setPrefFeedback(phase === 'live' ? 'applied' : 'saved');
+    const ws = wsRef.current;
+    if (ws && ws.readyState === WebSocket.OPEN) {
+      try {
+        ws.send(
+          JSON.stringify({
+            type: 'session.update',
+            session: { turn_detection: turnDetectionForPacing(resolved) },
+          }),
+        );
+      } catch {
+        // ignore
+      }
+    }
+  };
+
   const applyVoicePref = (nextVoice: string, rawSpeed: number, nextLanguage = selectedLanguage) => {
     const nextSpeed = clampVoiceSpeed(rawSpeed);
     setSelectedVoice(nextVoice);
@@ -1765,6 +1831,7 @@ export const VoiceCallOverlay: React.FC<{ hiddenByNav?: boolean }> = ({ hiddenBy
       voiceId: nextVoice,
       speed: nextSpeed,
       language: nextLanguage,
+      vadPacing: vadPacingRef.current,
     });
     upsertAgent({
       ...agent,
@@ -1786,6 +1853,7 @@ export const VoiceCallOverlay: React.FC<{ hiddenByNav?: boolean }> = ({ hiddenBy
               ...(nextVoice ? { voice: nextVoice } : {}),
               speed: nextSpeed,
               ...(nextLanguage !== 'auto' ? { language: nextLanguage } : {}),
+              turn_detection: turnDetectionForPacing(vadPacingRef.current),
             },
           }),
         );
@@ -2041,6 +2109,34 @@ export const VoiceCallOverlay: React.FC<{ hiddenByNav?: boolean }> = ({ hiddenBy
         </div>
       </div>
 
+      {/* Turn pacing: 4 presets (fast / normal / long / manual commit) */}
+      <div className="space-y-1.5">
+        <div className="text-[12px] font-medium text-[var(--rok-text-secondary)]">
+          {bi('断句节奏', 'Turn pacing', lang)}
+        </div>
+        <div data-testid="voice-vad-pacing-chips" className="flex flex-wrap gap-1.5">
+          {VOICE_VAD_PACING_OPTIONS.map((opt) => {
+            const active = vadPacing === opt.id;
+            return (
+              <button
+                key={opt.id}
+                type="button"
+                data-testid={`voice-vad-pacing-${opt.id}`}
+                aria-pressed={active}
+                onClick={() => applyVadPacing(opt.id)}
+                className={`h-7 px-2.5 rounded-full text-[11.5px] transition cursor-pointer border ${
+                  active
+                    ? 'border-[var(--rok-text-primary)] bg-[var(--rok-bg-surface-2)] font-semibold text-[var(--rok-text-primary)]'
+                    : 'border-[var(--rok-border)] bg-[var(--rok-bg-card)] text-[var(--rok-text-secondary)] hover:bg-[var(--rok-bg-surface-2)]/60'
+                }`}
+              >
+                {bi(opt.zhLabel, opt.enLabel, lang)}
+              </button>
+            );
+          })}
+        </div>
+      </div>
+
       <p data-testid="voice-pref-feedback" className="text-[11.5px] text-[var(--rok-text-muted)] m-0">
         {prefFeedback === 'applied'
           ? bi('已保存 · 将从下一句回复开始生效', 'Applied from next reply', lang)
@@ -2054,6 +2150,18 @@ export const VoiceCallOverlay: React.FC<{ hiddenByNav?: boolean }> = ({ hiddenBy
       </p>
     </div>
   );
+
+  const handleManualCommit = () => {
+    const ws = wsRef.current;
+    if (!ws || ws.readyState !== WebSocket.OPEN) return;
+    try {
+      ws.send(JSON.stringify({ type: 'input_audio_buffer.commit' }));
+      vadRef.current?.reset();
+      setActivity('agent-thinking');
+    } catch {
+      // ignore
+    }
+  };
 
   const renderReplyForm = () => (
     <form onSubmit={handleSendVoiceText} className="flex items-center gap-1.5">
@@ -2578,6 +2686,18 @@ export const VoiceCallOverlay: React.FC<{ hiddenByNav?: boolean }> = ({ hiddenBy
                   </span>
                 )}
               </div>
+            )}
+
+            {vadPacing === 'manual' && phase === 'live' && !muted && (
+              <button
+                type="button"
+                data-testid="voice-manual-commit-btn"
+                onClick={handleManualCommit}
+                className="w-full h-9 rounded-full bg-[var(--rok-blue-accent)] text-white text-[12.5px] font-semibold inline-flex items-center justify-center gap-1.5 shadow-sm hover:opacity-90 transition cursor-pointer active:scale-[0.98]"
+              >
+                <Send className="w-3.5 h-3.5" />
+                <span>{bi('说完发送', 'Done speaking', lang)}</span>
+              </button>
             )}
 
             {renderReplyForm()}

@@ -187,8 +187,138 @@ struct PhaseCParityTests {
         engine.processServerEventJSON(#"{"type":"input_audio_buffer.speech_stopped"}"#) // ensure listening baseline
         _ = engine.processInputAudioLevel(0.25, nowMs: 10_000)
         _ = engine.processInputAudioLevel(0.01, nowMs: 10_100)
-        _ = engine.processInputAudioLevel(0.01, nowMs: 11_000)
+        _ = engine.processInputAudioLevel(0.01, nowMs: 11_500)
+        #expect(!sentTypes.contains("input_audio_buffer.commit"))
+        _ = engine.processInputAudioLevel(0.01, nowMs: 11_600)
         #expect(sentTypes.contains("input_audio_buffer.commit"))
+    }
+
+    @Test("Client silence VAD defaults to 1500ms with hysteresis band keeping soft tails alive")
+    func clientSilenceVADHysteresisAndDefaults() {
+        let defaults = ClientSilenceVADStateMachine()
+        #expect(defaults.speechThreshold == 0.032)
+        #expect(defaults.silenceThreshold == 0.016)
+        #expect(defaults.silenceDurationMs == 1500)
+
+        var vad = ClientSilenceVADStateMachine()
+        #expect(vad.process(rms: 0.05, nowMs: 1000, isMuted: false, isBotSpeaking: false) == .speechStarted)
+
+        // Soft tail (0.02 in [0.016, 0.032) hysteresis band) keeps the turn alive for 2s
+        #expect(vad.process(rms: 0.02, nowMs: 1100, isMuted: false, isBotSpeaking: false) == .none)
+        #expect(vad.process(rms: 0.02, nowMs: 2000, isMuted: false, isBotSpeaking: false) == .none)
+        #expect(vad.process(rms: 0.02, nowMs: 3000, isMuted: false, isBotSpeaking: false) == .none)
+        #expect(vad.hasSpokenInTurn)
+        #expect(vad.process(rms: 0.01, nowMs: 3100, isMuted: false, isBotSpeaking: false) == .none)
+        #expect(vad.process(rms: 0.01, nowMs: 4599, isMuted: false, isBotSpeaking: false) == .none)
+        #expect(vad.process(rms: 0.01, nowMs: 4600, isMuted: false, isBotSpeaking: false) == .commitSilence)
+        #expect(!vad.hasSpokenInTurn)
+    }
+
+    @Test("Switching pacing from .long to .fast restarts pending silence while keeping spoken state")
+    @MainActor
+    func vadPacingShortenRestartsSilenceWindow() {
+        var stateMachine = ClientSilenceVADStateMachine(silenceDurationMs: 2400)
+        #expect(stateMachine.process(rms: 0.25, nowMs: 1000, isMuted: false, isBotSpeaking: false) == .speechStarted)
+        #expect(stateMachine.process(rms: 0.01, nowMs: 1100, isMuted: false, isBotSpeaking: false) == .none)
+        #expect(stateMachine.process(rms: 0.01, nowMs: 2100, isMuted: false, isBotSpeaking: false) == .none)
+        // Same duration rewrite must keep the running countdown untouched
+        stateMachine.updateSilenceDurationMs(2400)
+        #expect(stateMachine.silenceStartMs == 1100)
+        #expect(stateMachine.hasSpokenInTurn)
+        // Changing duration clears the timer start but preserves hasSpokenInTurn
+        stateMachine.updateSilenceDurationMs(900)
+        #expect(stateMachine.silenceStartMs == nil)
+        #expect(stateMachine.hasSpokenInTurn)
+        #expect(stateMachine.process(rms: 0.01, nowMs: 2150, isMuted: false, isBotSpeaking: false) == .none)
+        #expect(stateMachine.silenceStartMs == 2150)
+        #expect(stateMachine.process(rms: 0.01, nowMs: 3049, isMuted: false, isBotSpeaking: false) == .none)
+        #expect(stateMachine.process(rms: 0.01, nowMs: 3050, isMuted: false, isBotSpeaking: false) == .commitSilence)
+
+        let (engine, defaults, suite) = makeTestEngine()
+        defer { defaults.removePersistentDomain(forName: suite) }
+
+        var sentTypes: [String] = []
+        engine.onOutboundEventForTesting = { payload in
+            if let t = payload["type"] as? String {
+                sentTypes.append(t)
+            }
+        }
+
+        engine.setVADPacing(.long)
+        #expect(engine.processInputAudioLevel(0.25, nowMs: 1000) == .speechStarted)
+        #expect(engine.processInputAudioLevel(0.01, nowMs: 1100) == .none)
+        #expect(engine.processInputAudioLevel(0.01, nowMs: 2100) == .none)
+        #expect(!sentTypes.contains("input_audio_buffer.commit"))
+        #expect(engine.hasUncommittedSpeech)
+
+        engine.setVADPacing(.fast)
+        #expect(engine.hasUncommittedSpeech)
+        #expect(engine.processInputAudioLevel(0.01, nowMs: 2150) == .none)
+        #expect(engine.processInputAudioLevel(0.01, nowMs: 3000) == .none)
+        // Re-applying the same pacing must not reset the countdown
+        engine.setVADPacing(.fast)
+        #expect(engine.processInputAudioLevel(0.01, nowMs: 3049) == .none)
+        #expect(!sentTypes.contains("input_audio_buffer.commit"))
+        #expect(engine.processInputAudioLevel(0.01, nowMs: 3050) == .commitSilence)
+        #expect(sentTypes.contains("input_audio_buffer.commit"))
+    }
+
+    @Test("VoiceVadPacing has 4 presets and setVADPacing sends matching session.update frames")
+    @MainActor
+    func voiceVadPacingPresetsAndSessionUpdates() {
+        #expect(VoiceVadPacing.fast.silenceDurationMs == 900)
+        #expect(VoiceVadPacing.normal.silenceDurationMs == 1500)
+        #expect(VoiceVadPacing.long.silenceDurationMs == 2400)
+        #expect(VoiceVadPacing.manual.silenceDurationMs == nil)
+        #expect(VoiceVadPacing.fast.isAutoCommit)
+        #expect(!VoiceVadPacing.manual.isAutoCommit)
+        #expect(VoiceVadPacing.allCases == [.fast, .normal, .long, .manual])
+
+        let (engine, defaults, suite) = makeTestEngine()
+        defer { defaults.removePersistentDomain(forName: suite) }
+
+        var sentEvents: [[String: Any]] = []
+        engine.onOutboundEventForTesting = { payload in
+            sentEvents.append(payload)
+        }
+        #expect(engine.vadPacing == .normal)
+
+        let pcm = Data(repeating: 0x05, count: 240).base64EncodedString()
+        engine.processServerEventJSON(#"{"type":"response.audio.delta","item_id":"item-vad","delta":"\#(pcm)"}"#)
+
+        func lastTurnDetection() -> Any? {
+            let updates = sentEvents.filter { ($0["type"] as? String) == "session.update" }
+            return (updates.last?["session"] as? [String: Any])?["turn_detection"]
+        }
+
+        engine.setVADPacing(.fast)
+        #expect(engine.vadPacing == .fast)
+        #expect(engine.vadEnabled)
+        var td = lastTurnDetection() as? [String: Any]
+        #expect(td?["type"] as? String == "server_vad")
+        #expect(td?["silence_duration_ms"] as? Int == 900)
+
+        engine.setVADPacing(.long)
+        #expect(engine.vadPacing == .long)
+        td = lastTurnDetection() as? [String: Any]
+        #expect(td?["silence_duration_ms"] as? Int == 2400)
+
+        engine.setVADPacing(.manual)
+        #expect(engine.vadPacing == .manual)
+        #expect(!engine.vadEnabled)
+        #expect(lastTurnDetection() is NSNull)
+
+        // Legacy setVADEnabled compatibility
+        engine.setVADEnabled(true)
+        #expect(engine.vadPacing == .normal)
+        #expect(engine.vadEnabled)
+        td = lastTurnDetection() as? [String: Any]
+        #expect(td?["silence_duration_ms"] as? Int == 1500)
+
+        engine.setVADPacing(.fast)
+        engine.setVADEnabled(false)
+        #expect(engine.vadPacing == .manual)
+        #expect(lastTurnDetection() is NSNull)
     }
 
     @Test("Live session.update sends voice, speed, and VAD settings during active call + WAV synthesizer")
