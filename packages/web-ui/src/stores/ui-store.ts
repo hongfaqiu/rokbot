@@ -63,6 +63,7 @@ export type SettingsAnchor =
   | 'notifications'
   | 'autoreview'
   | 'vault'
+  | 'plugins'
   | 'connectors'
   | 'computer-control'
   | 'coding-workbench'

@@ -1551,7 +1551,9 @@ export class RokBotApi {
     return this.transport.rpc('getHostSettings', {});
   }
 
-  setHostSettings(patch: Partial<HostSettings>): Promise<HostSettings> {
+  setHostSettings(
+    patch: Partial<HostSettings> & { localToolPermissionMachineId?: string },
+  ): Promise<HostSettings> {
     return this.transport.rpc('setHostSettings', patch);
   }
 

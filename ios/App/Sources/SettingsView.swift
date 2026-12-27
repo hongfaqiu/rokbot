@@ -5463,6 +5463,33 @@ private struct ComputersSettingsView: View {
     let session: AppSessionViewModel
     @State private var computerControlEnabled = true
     @State private var busyId: String?
+    @State private var permBusyId: String?
+    @State private var screenshotsById: [String: UIImage] = [:]
+    @State private var previewImage: UIImage?
+
+    private func permissionLabel(_ mode: String) -> String {
+        switch mode {
+        case "always": return L10n.t("始终允许", "Always")
+        case "never": return L10n.t("从不允许", "Never")
+        default: return L10n.t("每次询问", "Ask")
+        }
+    }
+
+    private func decodeScreenshot(from res: JSONValue) -> UIImage? {
+        let nested = res["data"]
+        let b64Raw = res["screenshotBase64"]?.string ?? nested?["screenshotBase64"]?.string
+        if let b64 = b64Raw, let data = Data(base64Encoded: b64, options: .ignoreUnknownCharacters) {
+            return UIImage(data: data)
+        }
+        let dataUrl = res["dataUrl"]?.string ?? nested?["dataUrl"]?.string
+        if let url = dataUrl, let comma = url.firstIndex(of: ",") {
+            let payload = String(url[url.index(after: comma)...])
+            if let data = Data(base64Encoded: payload, options: .ignoreUnknownCharacters) {
+                return UIImage(data: data)
+            }
+        }
+        return nil
+    }
 
     var body: some View {
         List {
@@ -5505,6 +5532,11 @@ private struct ComputersSettingsView: View {
                         let connected = comp["connected"]?.bool ?? false
                         let cuaReady = comp["cuaReady"]?.bool ?? false
                         let isBoxd = id == "boxd-primary" || id.hasPrefix("boxd")
+                        let currentPerm = vm.hostSettings.localToolPermissionByMachineId[id]
+                            ?? comp["localToolPermission"]?.text
+                            ?? vm.hostSettings.localToolPermission
+                        let isAdmin = (session.hostProfile?.user?.role ?? "").lowercased() == "admin"
+                        let canEditPerm = isAdmin || (!isBoxd && id != "local-virtual" && id != "host-local")
                         VStack(alignment: .leading, spacing: 8) {
                             HStack {
                                 Circle()
@@ -5517,20 +5549,71 @@ private struct ComputersSettingsView: View {
                                         .foregroundStyle(.secondary)
                                 }
                                 Spacer()
+                                Menu {
+                                    ForEach(["ask", "always", "never"], id: \.self) { mode in
+                                        Button {
+                                            permBusyId = id
+                                            Task {
+                                                defer { permBusyId = nil }
+                                                do {
+                                                    try await vm.setComputerLocalToolPermission(computerId: id, mode: mode)
+                                                    session.showToast(L10n.t("\(label) 执行权限已设为「\(permissionLabel(mode))」", "\(label) set to \(permissionLabel(mode))"))
+                                                } catch {
+                                                    session.showToast(error.localizedDescription)
+                                                }
+                                            }
+                                        } label: {
+                                            if mode == currentPerm {
+                                                Label(permissionLabel(mode), systemImage: "checkmark")
+                                            } else {
+                                                Text(permissionLabel(mode))
+                                            }
+                                        }
+                                    }
+                                } label: {
+                                    HStack(spacing: 4) {
+                                        Text(permissionLabel(currentPerm))
+                                        Image(systemName: "chevron.down").font(.system(size: 10, weight: .semibold))
+                                    }
+                                    .font(.caption.weight(.medium))
+                                    .padding(.horizontal, 10)
+                                    .padding(.vertical, 5)
+                                    .background(Color.secondary.opacity(0.14))
+                                    .clipShape(Capsule())
+                                }
+                                .disabled(!canEditPerm || permBusyId == id)
                             }
                             if connected && !isBoxd {
                                 HStack(spacing: 8) {
-                                    Button(L10n.t("观测屏幕", "Observe")) {
+                                    Button {
                                         busyId = id
                                         Task {
                                             defer { busyId = nil }
                                             do {
-                                                _ = try await session.http.triggerCuaAction(computerId: id, action: ["action": .string("computer_observe")])
-                                                session.showToast(L10n.t("屏幕观测成功", "Observe succeeded"))
+                                                let res = try await session.http.triggerCuaAction(
+                                                    computerId: id,
+                                                    action: [
+                                                        "action": .string("computer_observe"),
+                                                        "format": .string("jpeg"),
+                                                        "quality": .number(80),
+                                                    ]
+                                                )
+                                                if res["ok"]?.bool == false {
+                                                    session.showToast(res["error"]?.text ?? L10n.t("截屏失败", "Screenshot failed"))
+                                                    return
+                                                }
+                                                if let img = decodeScreenshot(from: res) {
+                                                    screenshotsById[id] = img
+                                                    session.showToast(L10n.t("已获取屏幕截图", "Screenshot captured"))
+                                                } else {
+                                                    session.showToast(L10n.t("未返回屏幕截图", "No screenshot returned"))
+                                                }
                                             } catch {
                                                 session.showToast(error.localizedDescription)
                                             }
                                         }
+                                    } label: {
+                                        Label(L10n.t("截屏", "Screenshot"), systemImage: "camera")
                                     }
                                     .buttonStyle(.bordered)
                                     .controlSize(.small)
@@ -5554,6 +5637,35 @@ private struct ComputersSettingsView: View {
                                     .disabled(busyId == id)
                                 }
                             }
+                            if let img = screenshotsById[id] {
+                                VStack(alignment: .trailing, spacing: 4) {
+                                    HStack {
+                                        Text(L10n.t("屏幕截图", "Screenshot"))
+                                            .font(.caption.weight(.semibold))
+                                            .foregroundStyle(.secondary)
+                                        Spacer()
+                                        Button {
+                                            screenshotsById.removeValue(forKey: id)
+                                        } label: {
+                                            Image(systemName: "xmark.circle.fill")
+                                                .foregroundStyle(.secondary)
+                                        }
+                                        .buttonStyle(.plain)
+                                    }
+                                    Button {
+                                        previewImage = img
+                                    } label: {
+                                        Image(uiImage: img)
+                                            .resizable()
+                                            .scaledToFit()
+                                            .frame(maxHeight: 200)
+                                            .frame(maxWidth: .infinity)
+                                            .clipShape(RoundedRectangle(cornerRadius: 10))
+                                    }
+                                    .buttonStyle(.plain)
+                                }
+                                .padding(.top, 2)
+                            }
                         }
                         .padding(.vertical, 4)
                     }
@@ -5563,6 +5675,26 @@ private struct ComputersSettingsView: View {
             }
         }
         .navigationTitle(L10n.t("电脑与桌面控制", "Computers & Control"))
+        .sheet(isPresented: Binding(get: { previewImage != nil }, set: { if !$0 { previewImage = nil } })) {
+            if let img = previewImage {
+                NavigationStack {
+                    ScrollView([.horizontal, .vertical]) {
+                        Image(uiImage: img)
+                            .resizable()
+                            .scaledToFit()
+                            .frame(maxWidth: .infinity)
+                            .padding()
+                    }
+                    .navigationTitle(L10n.t("屏幕截图", "Screenshot"))
+                    .navigationBarTitleDisplayMode(.inline)
+                    .toolbar {
+                        ToolbarItem(placement: .confirmationAction) {
+                            Button(L10n.t("关闭", "Close")) { previewImage = nil }
+                        }
+                    }
+                }
+            }
+        }
         .task {
             await vm.loadComputers()
             if let resp = try? await session.http.getComputers() {

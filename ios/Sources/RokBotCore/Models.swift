@@ -497,6 +497,14 @@ public struct HostSettings: Sendable, Hashable {
     public var notificationsMuted: Bool { raw.value(at: "notifications.isEnabled")?.bool == false }
     public var autoReviewEnabled: Bool { raw.value(at: "autoReviewInstructions.isEnabled")?.bool ?? false }
     public var localToolPermission: String { raw["localToolPermission"]?.string ?? "ask" }
+    public var localToolPermissionByMachineId: [String: String] {
+        guard let obj = raw["localToolPermissionByMachineId"]?.object else { return [:] }
+        var out: [String: String] = [:]
+        for (k, v) in obj {
+            if let s = v.string { out[k] = s }
+        }
+        return out
+    }
     public var highRiskCommandApprovalEnabled: Bool { raw["highRiskCommandApprovalEnabled"]?.bool ?? true }
     public var userTimeZone: String? { raw["userTimeZone"]?.string }
     public var userTimeZoneOverride: Bool { raw["userTimeZoneOverride"]?.bool ?? false }

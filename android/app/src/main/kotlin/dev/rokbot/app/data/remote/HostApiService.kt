@@ -441,6 +441,7 @@ class HostApiService(
             it == "notifications" ||
                 it == "autoReviewInstructions" ||
                 it == "localToolPermission" ||
+                it == "localToolPermissionByMachineId" ||
                 it == "highRiskCommandApprovalEnabled" ||
                 it == "pinnedAgentIds" ||
                 it == "sidebarSections" ||
@@ -3079,13 +3080,51 @@ class HostApiService(
         }.isSuccess
     }
 
-    suspend fun testComputerObserve(computerId: String): Boolean {
+    data class ComputerScreenshotResult(
+        val ok: Boolean,
+        val screenshotBase64: String? = null,
+        val mimeType: String? = null,
+        val width: Int? = null,
+        val height: Int? = null,
+        val error: String? = null
+    )
+
+    suspend fun captureComputerScreenshot(computerId: String): ComputerScreenshotResult {
         return runCatching {
-            postJsonRaw("/local/computers/${encodeSegment(computerId)}/cua", buildJsonObject {
+            val raw = postJsonRaw("/local/computers/${encodeSegment(computerId)}/cua", buildJsonObject {
                 put("action", "computer_observe")
+                put("format", "jpeg")
+                put("quality", 80)
             })
-        }.isSuccess
+            val obj = json.parseToJsonElement(raw).jsonObject
+            val nested = obj["data"] as? JsonObject
+            val ok = obj["ok"]?.jsonPrimitive?.booleanOrNull ?: true
+            val error = obj["error"]?.jsonPrimitive?.contentOrNull
+            val rawDataUrl = obj["dataUrl"]?.jsonPrimitive?.contentOrNull
+                ?: nested?.get("dataUrl")?.jsonPrimitive?.contentOrNull
+            val b64 = obj["screenshotBase64"]?.jsonPrimitive?.contentOrNull
+                ?: nested?.get("screenshotBase64")?.jsonPrimitive?.contentOrNull
+                ?: rawDataUrl?.substringAfter(',', missingDelimiterValue = "")?.takeIf { it.isNotBlank() }
+            val mime = obj["mimeType"]?.jsonPrimitive?.contentOrNull
+                ?: nested?.get("mimeType")?.jsonPrimitive?.contentOrNull
+                ?: "image/jpeg"
+            val w = obj["width"]?.jsonPrimitive?.intOrNull ?: nested?.get("width")?.jsonPrimitive?.intOrNull
+            val h = obj["height"]?.jsonPrimitive?.intOrNull ?: nested?.get("height")?.jsonPrimitive?.intOrNull
+            ComputerScreenshotResult(
+                ok = ok,
+                screenshotBase64 = b64,
+                mimeType = mime,
+                width = w,
+                height = h,
+                error = error
+            )
+        }.getOrElse { err ->
+            ComputerScreenshotResult(ok = false, error = err.message)
+        }
     }
+
+    suspend fun testComputerObserve(computerId: String): Boolean =
+        captureComputerScreenshot(computerId).ok
 
     // ---- Unified Plugin Platform ----
 

@@ -900,6 +900,7 @@ export class HostServer {
     this.modelOAuth.close();
     unregisterExternalOAuthResolver(this.db.dataDir);
     unregisterExternalAdminMediaResolver(this.db.dataDir);
+    this.workbenchRuntime.tunnelHub.closeAll();
     this.agyRuntime.tunnelHub.closeAll();
     this.agyRuntime.tailcatForwarder.closeAll();
     await this.workbenchRuntime.localProxy?.stop();

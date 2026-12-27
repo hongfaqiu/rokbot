@@ -26,7 +26,7 @@ import {
   transcribeAudioDirect,
 } from '../server/external-services.js';
 import { estimateMp3DurationMs, stripMarkdownForSpeech, synthesizeSpeechAudio } from '../server/voice.js';
-import type { HostDatabase } from '../storage/db.js';
+import { resolveLocalToolPermission, type HostDatabase } from '../storage/db.js';
 import { getDecryptedEnvForAgent } from '../server/r24-routes.js';
 import { mimeForFilename, readImageDimensions } from '../server/attachments.js';
 import { compileCanvasTsx } from '../server/canvas-compiler.js';
@@ -2690,12 +2690,19 @@ export class ToolRunner {
     ) {
       const isReadOnly =
         BOX_READ_ONLY_TOOLS.has(toolName) || BOX_POLICY_EXTRA_TOOLS.has(toolName) || isReadOnlyBoxGui;
+      const boxComputerId =
+        this.boxManager.getMode() === 'host'
+          ? HOST_LOCAL_COMPUTER_ID
+          : this.boxManager.getDefaultEndpoint()
+            ? 'boxd-primary'
+            : 'local-virtual';
       if (this.connectors) {
         const res = this.connectors.resolveToolPermission({
           agentId,
           userId,
           toolName,
           connectorId: 'box',
+          computerId: boxComputerId,
           args,
           requestId,
         });
@@ -2724,7 +2731,7 @@ export class ToolRunner {
         return { required: false, approvalType: 'local-tool-permission', actionSignature: sig };
       }
 
-      const perm = settings.localToolPermission ?? 'ask';
+      const perm = resolveLocalToolPermission(settings, boxComputerId);
       if (perm === 'never') {
         return {
           required: false,

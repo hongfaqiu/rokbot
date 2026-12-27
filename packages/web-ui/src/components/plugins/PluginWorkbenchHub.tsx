@@ -226,7 +226,7 @@ const WorkbenchIframePane: React.FC<IframeTabPaneProps> = ({
             <div className="flex items-center justify-center gap-2 pt-1">
               <button
                 type="button"
-                onClick={() => openSettings('connectors')}
+                onClick={() => openSettings('plugins')}
                 className="h-8 px-3.5 rounded-full bg-[var(--rok-accent)] text-[var(--rok-accent-text)] text-[12px] font-semibold cursor-pointer transition hover:opacity-90"
               >
                 {bi('前往插件管理', 'Open Plugins', lang)}
@@ -804,7 +804,7 @@ export const PluginWorkbenchHub: React.FC<PluginWorkbenchHubProps> = ({
                   <button
                     type="button"
                     data-testid="workbench-empty-open-marketplace-btn"
-                    onClick={() => openSettings('connectors')}
+                    onClick={() => openSettings('plugins')}
                     className="h-8 px-3.5 rounded-full bg-[var(--rok-accent)] text-[var(--rok-accent-text)] text-[12px] font-semibold cursor-pointer transition hover:opacity-90"
                   >
                     {bi('前往插件市场', 'Open Marketplace', lang)}

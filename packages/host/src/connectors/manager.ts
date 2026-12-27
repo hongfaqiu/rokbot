@@ -14,7 +14,12 @@ import {
 } from '@rokbot/protocol';
 import type { FetchLike } from '../kernel/providers/types.js';
 import type { EventBus } from '../events/bus.js';
-import { resolveLocalToolPermission, type HostDatabase } from '../storage/db.js';
+import {
+  isValidMachinePermissionKey,
+  resolveLocalToolPermission,
+  sanitizeLocalToolPermissionMap,
+  type HostDatabase,
+} from '../storage/db.js';
 import { assertSafeFetchUrl, type DnsLookupFn } from '../util/ssrf.js';
 import { HttpError } from '../util/http.js';
 import { uuid } from '../util/ids.js';
@@ -1924,7 +1929,22 @@ export class ConnectorsManager {
       }
     }
 
-    // 5. Bot defaultLevel or host default
+    // 5. Explicit per-computer permission, else Bot defaultLevel or host default
+    const cleanComputerId = typeof computerId === 'string' ? computerId.trim() : '';
+    const byMachine = sanitizeLocalToolPermissionMap(settings.localToolPermissionByMachineId);
+    const explicitMachinePerm =
+      isValidMachinePermissionKey(cleanComputerId) &&
+      Object.prototype.hasOwnProperty.call(byMachine, cleanComputerId)
+        ? byMachine[cleanComputerId]
+        : undefined;
+    if (explicitMachinePerm) {
+      const mapped: ToolPermissionLevel =
+        explicitMachinePerm === 'always' ? 'allow' : explicitMachinePerm === 'never' ? 'deny' : 'ask';
+      const reason = `Per-computer permission (${cleanComputerId}: ${mapped})`;
+      this.recordAudit({ agentId, requestId, toolName, command: cmdText, decision: mapped, reason });
+      return { decision: mapped, ruleId: null, reason };
+    }
+
     const hasBotRow = Boolean(
       this.db.db.prepare('SELECT agent_id FROM bot_tool_permissions WHERE agent_id = ?').get(agentId),
     );

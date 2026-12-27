@@ -966,6 +966,7 @@ describe('UI components', () => {
     expect(screen.getByTestId('settings-nav-models')).toBeInTheDocument();
     expect(screen.getByTestId('settings-nav-autoreview')).toBeInTheDocument();
     expect(screen.getByTestId('settings-group-models-safety').querySelector('[data-testid="settings-nav-vault"]')).toBeInTheDocument();
+    expect(screen.getByTestId('settings-nav-plugins')).toBeInTheDocument();
     expect(screen.getByTestId('settings-nav-connectors')).toBeInTheDocument();
     expect(screen.getByTestId('settings-nav-diagnostics')).toBeInTheDocument();
     expect(screen.getByTestId('settings-nav-updates')).toBeInTheDocument();
@@ -1388,6 +1389,7 @@ describe('UI components', () => {
     expect(screen.getByTestId('settings-nav-account')).toBeInTheDocument();
     expect(screen.getByTestId('settings-nav-models')).toBeInTheDocument();
     expect(screen.getByTestId('settings-nav-autoreview')).toBeInTheDocument();
+    expect(screen.getByTestId('settings-nav-plugins')).toBeInTheDocument();
     expect(screen.getByTestId('settings-nav-connectors')).toBeInTheDocument();
     expect(screen.getByTestId('settings-nav-diagnostics')).toBeInTheDocument();
     expect(screen.getByTestId('settings-nav-updates')).toBeInTheDocument();

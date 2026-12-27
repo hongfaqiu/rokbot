@@ -606,6 +606,7 @@ data class HostSettings(
     val notifications: NotificationsSettings = NotificationsSettings(),
     val autoReviewInstructions: AutoReviewInstructions = AutoReviewInstructions(),
     val localToolPermission: String = "ask",
+    val localToolPermissionByMachineId: Map<String, String> = emptyMap(),
     @Serializable(with = LenientBooleanSerializer::class)
     val highRiskCommandApprovalEnabled: Boolean = true,
     @Serializable(with = LenientBooleanSerializer::class)
@@ -1050,7 +1051,8 @@ data class ComputerNodeInfo(
     val connected: Boolean = false,
     val platform: String = "",
     val capabilities: List<String> = emptyList(),
-    val diskPressure: BoxDiskPressure? = null
+    val diskPressure: BoxDiskPressure? = null,
+    val localToolPermission: String? = null
 )
 
 @Serializable

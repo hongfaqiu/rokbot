@@ -372,7 +372,9 @@ interface SessionState {
   switchBotVoiceModelRoute: (agentId: string, body: SetBotVoiceModelRoute) => Promise<SetBotVoiceModelRouteResponse>;
   switchVoiceCallModelRoute: (body: SetVoiceCallModelRoute) => Promise<SetVoiceCallModelRouteResponse>;
   switchDefaultModelRoute: (body: SetDefaultModelRoute) => Promise<SetDefaultModelRouteResponse>;
-  updateHostSettings: (patch: Partial<HostSettings>) => Promise<void>;
+  updateHostSettings: (
+    patch: Partial<HostSettings> & { localToolPermissionMachineId?: string },
+  ) => Promise<void>;
   setAppearance: (mode: AppearanceMode) => void;
   setLocaleMode: (mode: LocaleMode) => void;
   setSoundId: (id: SoundName) => void;
@@ -1000,8 +1002,9 @@ export const useSessionStore = create<SessionState>((set, get) => {
 
     updateHostSettings: async (patch) => {
       const requestedNotifEnabled = patch.notifications?.isEnabled;
+      const isPerMachinePermPatch = Boolean(patch.localToolPermissionMachineId);
       const before = get().hostSettings;
-      if (requestedNotifEnabled !== undefined) {
+      if (requestedNotifEnabled !== undefined && !isPerMachinePermPatch) {
         writeLocalNotificationsEnabled(get().hostId, requestedNotifEnabled);
         set({
           hostSettings: {
