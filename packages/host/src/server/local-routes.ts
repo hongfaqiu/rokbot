@@ -1585,6 +1585,9 @@ export async function handleLocalRoute(
       if (entry && isEntryDeletable(entry)) allowedIds.push(id);
     }
     const deletedIds = deps.db.deleteTranscriptEntries(agentId, allowedIds);
+    if (deletedIds.length > 0) {
+      deps.kernel.invalidateSentPrefixState(agentId);
+    }
     const remainingCount = deps.db.countTranscriptEntries(agentId);
     const updatedRec = deps.db.recomputeLastActivityAt(agentId) ?? rec;
 

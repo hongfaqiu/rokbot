@@ -958,6 +958,11 @@ export const KERNEL_TOOL_SPECS: ToolSpec[] = [
         subagentType: { type: 'string', enum: ['generalPurpose', 'computerUse', 'browserUse', 'automation'] },
         maxSteps: { type: 'number' },
         run_in_background: { type: 'boolean' },
+        fork: {
+          type: 'boolean',
+          description:
+            'When true, inherit the parent conversation prefix, system prompt, model route, and tool schemas to reuse the warm KV prompt cache instead of starting cold.',
+        },
       },
       required: ['prompt'],
     },
@@ -1164,6 +1169,11 @@ export const KERNEL_TOOL_SPECS: ToolSpec[] = [
         prompt: { type: 'string' },
         description: { type: 'string' },
         subagentType: { type: 'string', enum: ['generalPurpose', 'computerUse', 'browserUse', 'automation'] },
+        fork: {
+          type: 'boolean',
+          description:
+            'When true, inherit the parent conversation prefix, system prompt, model route, and tool schemas to reuse the warm KV prompt cache instead of starting cold.',
+        },
       },
       required: ['prompt'],
     },
@@ -1964,6 +1974,7 @@ export type RunSubagentFn = (params: {
   prompt: string;
   subagentType: PromptRole;
   maxSteps?: number;
+  fork?: boolean;
 }) => Promise<{ ok: boolean; result: string; error?: string; subagentId?: string }>;
 
 export type SpawnBackgroundSubagentFn = (params: {
@@ -1973,6 +1984,7 @@ export type SpawnBackgroundSubagentFn = (params: {
   prompt: string;
   subagentType: PromptRole;
   maxSteps?: number;
+  fork?: boolean;
 }) => { ok: true; subagentId: string; status: 'running' };
 
 export interface ToolRunnerHooks {
@@ -4491,6 +4503,7 @@ export class ToolRunner {
           prompt,
           subagentType,
           maxSteps,
+          ...(args.fork === true ? { fork: true } : {}),
         });
         return { output: { ok: bg.ok, subagentId: bg.subagentId, status: bg.status, subagentType } };
       }
@@ -4504,6 +4517,7 @@ export class ToolRunner {
         prompt,
         subagentType,
         maxSteps,
+        ...(args.fork === true ? { fork: true } : {}),
       });
       return {
         output: {
@@ -5058,6 +5072,7 @@ export class ToolRunner {
           userId,
           prompt,
           subagentType,
+          ...(args.fork === true ? { fork: true } : {}),
         });
         return { output: { ok: true, taskId: bg.subagentId, subagentId: bg.subagentId, status: 'running', subagentType } };
       }
@@ -5069,6 +5084,7 @@ export class ToolRunner {
           userId,
           prompt,
           subagentType,
+          ...(args.fork === true ? { fork: true } : {}),
         });
         return { output: { taskId, status: 'completed', ...res } };
       }

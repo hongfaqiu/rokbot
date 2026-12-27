@@ -2,7 +2,7 @@ import type { TolerantTranscriptEntry } from '@rokbot/protocol';
 import type { EventBus } from '../events/bus.js';
 import type { HostDatabase } from '../storage/db.js';
 import { uuid } from '../util/ids.js';
-import type { SummarizableEntry, SummarizationOrchestrator } from './engine/summarization-orchestrator.js';
+import type { SummarizableEntry, SummarizationOrchestrator, WarmCompactionPrefix } from './engine/summarization-orchestrator.js';
 import type { ChatMessage } from './providers/types.js';
 
 /**
@@ -136,6 +136,13 @@ export class AutoCompactionController {
             .run(params.agentId, old.id);
         }
       }
+      if (compactedThroughSeq > 0) {
+        this.db.db
+          .prepare(
+            "UPDATE transcript_entries SET branched = 1 WHERE agent_id = ? AND branched = 0 AND kind = 'runtime-context' AND seq <= ?",
+          )
+          .run(params.agentId, compactedThroughSeq);
+      }
       const entry = this.db.appendTranscriptEntry(params.agentId, {
         id: summaryId,
         kind: 'context-compaction',
@@ -180,11 +187,13 @@ export class AutoCompactionController {
     summaryThresholdTokens: number;
     keepRecentEntries?: number;
     useLlm?: boolean;
+    warmPrefix?: WarmCompactionPrefix;
     streamSummaryFn?: (p: {
       agentId: string;
       systemPrompt: string;
       transcriptText: string;
       signal: AbortSignal;
+      warmPrefix?: WarmCompactionPrefix;
     }) => Promise<string>;
   }): Promise<CompactionCheckResult> {
     if (!this.shouldCompact(params.agentId, params.estimatedTokens, params.summaryThresholdTokens)) {
@@ -215,6 +224,7 @@ export class AutoCompactionController {
         tokensBefore: params.estimatedTokens,
         useLlm: Boolean(params.useLlm),
         streamSummaryFn: params.streamSummaryFn,
+        ...(params.warmPrefix ? { warmPrefix: params.warmPrefix } : {}),
       });
       summaryText = res.summary;
     } else {
@@ -261,6 +271,13 @@ export class AutoCompactionController {
             .prepare('UPDATE transcript_entries SET branched = 1 WHERE agent_id = ? AND id = ?')
             .run(params.agentId, old.id);
         }
+      }
+      if (compactedThroughSeq > 0) {
+        this.db.db
+          .prepare(
+            "UPDATE transcript_entries SET branched = 1 WHERE agent_id = ? AND branched = 0 AND kind = 'runtime-context' AND seq <= ?",
+          )
+          .run(params.agentId, compactedThroughSeq);
       }
       return this.db.appendTranscriptEntry(params.agentId, {
         id: summaryId,

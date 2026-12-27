@@ -453,6 +453,7 @@ export interface AgentTaskRow {
   done: boolean;
   read: boolean;
   pinned: boolean;
+  createdAtMs?: number;
   updatedAtMs: number;
 }
 
@@ -1783,12 +1784,12 @@ export class HostDatabase {
       beforeSeq !== undefined
         ? (this.db
             .prepare(
-              "SELECT seq, payload_json FROM transcript_entries WHERE agent_id = ? AND seq < ? AND kind NOT IN ('reasoning', 'thinking') ORDER BY seq DESC LIMIT ?",
+              "SELECT seq, payload_json FROM transcript_entries WHERE agent_id = ? AND seq < ? AND kind NOT IN ('reasoning', 'thinking', 'runtime-context') ORDER BY seq DESC LIMIT ?",
             )
             .all(agentId, beforeSeq, capped + 1) as { seq: number; payload_json: string }[])
         : (this.db
             .prepare(
-              "SELECT seq, payload_json FROM transcript_entries WHERE agent_id = ? AND kind NOT IN ('reasoning', 'thinking') ORDER BY seq DESC LIMIT ?",
+              "SELECT seq, payload_json FROM transcript_entries WHERE agent_id = ? AND kind NOT IN ('reasoning', 'thinking', 'runtime-context') ORDER BY seq DESC LIMIT ?",
             )
             .all(agentId, capped + 1) as { seq: number; payload_json: string }[]);
 
@@ -1798,6 +1799,73 @@ export class HostDatabase {
     const entries = sliced.map((r) => sanitizeTranscriptEntryForRead(JSON.parse(r.payload_json) as TolerantTranscriptEntry));
     const nextBeforeSeq = hasMore && entries.length > 0 ? entries[0]!.seq : undefined;
     return nextBeforeSeq !== undefined ? { entries, nextBeforeSeq } : { entries };
+  }
+
+  getPromptBaseline(cacheKey: string): {
+    cacheKey: string;
+    agentId: string;
+    staticDigest: string;
+    pinnedSystemPrompt: string;
+    initialRuntimeDigest: string;
+    lastRuntimeSectionsJson: string;
+    lastRuntimeDigest: string;
+    updatedAtMs: number;
+  } | null {
+    const r = this.db
+      .prepare('SELECT * FROM prompt_baselines WHERE cache_key = ?')
+      .get(cacheKey) as Record<string, unknown> | undefined;
+    if (!r) return null;
+    return {
+      cacheKey: String(r.cache_key),
+      agentId: String(r.agent_id),
+      staticDigest: String(r.static_digest),
+      pinnedSystemPrompt: String(r.pinned_system_prompt),
+      initialRuntimeDigest: String(r.initial_runtime_digest),
+      lastRuntimeSectionsJson: String(r.last_runtime_sections_json),
+      lastRuntimeDigest: String(r.last_runtime_digest),
+      updatedAtMs: Number(r.updated_at_ms ?? 0),
+    };
+  }
+
+  upsertPromptBaseline(row: {
+    cacheKey: string;
+    agentId: string;
+    staticDigest: string;
+    pinnedSystemPrompt: string;
+    initialRuntimeDigest: string;
+    lastRuntimeSectionsJson: string;
+    lastRuntimeDigest: string;
+    updatedAtMs?: number;
+  }): void {
+    this.db
+      .prepare(
+        `INSERT INTO prompt_baselines (
+           cache_key, agent_id, static_digest, pinned_system_prompt,
+           initial_runtime_digest, last_runtime_sections_json, last_runtime_digest, updated_at_ms
+         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+         ON CONFLICT(cache_key) DO UPDATE SET
+           agent_id = excluded.agent_id,
+           static_digest = excluded.static_digest,
+           pinned_system_prompt = excluded.pinned_system_prompt,
+           initial_runtime_digest = excluded.initial_runtime_digest,
+           last_runtime_sections_json = excluded.last_runtime_sections_json,
+           last_runtime_digest = excluded.last_runtime_digest,
+           updated_at_ms = excluded.updated_at_ms`,
+      )
+      .run(
+        row.cacheKey,
+        row.agentId,
+        row.staticDigest,
+        row.pinnedSystemPrompt,
+        row.initialRuntimeDigest,
+        row.lastRuntimeSectionsJson,
+        row.lastRuntimeDigest,
+        row.updatedAtMs ?? Date.now(),
+      );
+  }
+
+  clearPromptBaselines(agentId: string): void {
+    this.db.prepare('DELETE FROM prompt_baselines WHERE agent_id = ?').run(agentId);
   }
 
   getLatestActiveCompaction(
@@ -1828,13 +1896,30 @@ export class HostDatabase {
     agentId: string,
     afterSeq: number,
     limit = 200,
+    opts?: { windowStride?: number; excludeTurnMarkers?: boolean },
   ): TolerantTranscriptEntry[] {
     const capped = Math.max(1, Math.min(5000, limit));
+    const kindFilter = opts?.excludeTurnMarkers
+      ? "kind NOT IN ('reasoning', 'thinking', 'context-compaction', 'turn-started', 'turn-ended')"
+      : "kind NOT IN ('reasoning', 'thinking', 'context-compaction')";
+    let keepCount = capped;
+    const rawStride = opts?.windowStride;
+    if (typeof rawStride === 'number' && Number.isFinite(rawStride) && rawStride >= 1 && rawStride < capped) {
+      const stride = Math.max(1, Math.min(capped - 1, Math.floor(rawStride)));
+      const countRow = this.db
+        .prepare(
+          `SELECT COUNT(*) AS cnt FROM transcript_entries WHERE agent_id = ? AND branched = 0 AND seq > ? AND ${kindFilter}`,
+        )
+        .get(agentId, afterSeq) as { cnt: number } | undefined;
+      const total = countRow?.cnt ?? 0;
+      const dropCount = total > capped ? Math.ceil((total - capped) / stride) * stride : 0;
+      keepCount = Math.max(1, total - dropCount);
+    }
     const rows = this.db
       .prepare(
-        "SELECT seq, payload_json FROM transcript_entries WHERE agent_id = ? AND branched = 0 AND seq > ? AND kind NOT IN ('reasoning', 'thinking', 'context-compaction') ORDER BY seq DESC LIMIT ?",
+        `SELECT seq, payload_json FROM transcript_entries WHERE agent_id = ? AND branched = 0 AND seq > ? AND ${kindFilter} ORDER BY seq DESC LIMIT ?`,
       )
-      .all(agentId, afterSeq, capped) as { seq: number; payload_json: string }[];
+      .all(agentId, afterSeq, keepCount) as { seq: number; payload_json: string }[];
     rows.reverse();
     return rows.map((r) => JSON.parse(r.payload_json) as TolerantTranscriptEntry);
   }
@@ -1847,7 +1932,7 @@ export class HostDatabase {
     const capped = Math.max(1, Math.min(500, limit));
     const hasBefore = beforeSeq !== undefined;
     const visWhere =
-      "kind NOT IN ('reasoning', 'thinking', 'tool-call', 'tool-result', 'turn-started', 'turn-ended') OR (kind = 'turn-ended' AND payload_json LIKE '%\"status\":\"error\"%')";
+      "kind NOT IN ('reasoning', 'thinking', 'runtime-context', 'tool-call', 'tool-result', 'turn-started', 'turn-ended') OR (kind = 'turn-ended' AND payload_json LIKE '%\"status\":\"error\"%')";
 
     const visibleSeqRows = hasBefore
       ? (this.db
@@ -1873,12 +1958,12 @@ export class HostDatabase {
     const rangeRows = hasBefore
       ? (this.db
           .prepare(
-            "SELECT seq, kind, payload_json FROM transcript_entries WHERE agent_id = ? AND branched = 0 AND seq >= ? AND seq < ? AND kind NOT IN ('reasoning', 'thinking') ORDER BY seq ASC",
+            "SELECT seq, kind, payload_json FROM transcript_entries WHERE agent_id = ? AND branched = 0 AND seq >= ? AND seq < ? AND kind NOT IN ('reasoning', 'thinking', 'runtime-context') ORDER BY seq ASC",
           )
           .all(agentId, minVisibleSeq, beforeSeq) as { seq: number; kind: string; payload_json: string }[])
       : (this.db
           .prepare(
-            "SELECT seq, kind, payload_json FROM transcript_entries WHERE agent_id = ? AND branched = 0 AND seq >= ? AND kind NOT IN ('reasoning', 'thinking') ORDER BY seq ASC",
+            "SELECT seq, kind, payload_json FROM transcript_entries WHERE agent_id = ? AND branched = 0 AND seq >= ? AND kind NOT IN ('reasoning', 'thinking', 'runtime-context') ORDER BY seq ASC",
           )
           .all(agentId, minVisibleSeq) as { seq: number; kind: string; payload_json: string }[]);
 
@@ -2507,6 +2592,7 @@ export class HostDatabase {
         done: done || status === 'done',
         read: Boolean(r.read),
         pinned: Boolean(r.pinned),
+        createdAtMs: Number(r.created_at_ms ?? 0),
         updatedAtMs: Number(r.updated_at_ms),
       };
     });

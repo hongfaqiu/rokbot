@@ -82,10 +82,104 @@ import {
 } from './group-orchestrator.js';
 import { isOasisAvailable } from './oasis-browser.js';
 import { evaluateProactiveDecisionGate, ProactiveEngine } from './proactive.js';
-import { PromptAssembler, type PromptRole } from './prompt-assembler.js';
+import {
+  formatLocalTimestamp,
+  formatRuntimeContextDeltaReminder,
+  PromptAssembler,
+  type PromptRole,
+  type RuntimeContextSection,
+} from './prompt-assembler.js';
+import { sortToolsDeterministically } from './providers/canonical-json.js';
 import { isInputTokenLimitError, ProviderError } from './providers/index.js';
 import { stripThinkTagBlocks, ThinkTagSplitter } from './providers/think-tag-filter.js';
-import type { ChatMessage, FetchLike, ReasoningOrigin, ThinkingBlock, ToolCall, Usage } from './providers/types.js';
+import type { ChatMessage, FetchLike, ReasoningOrigin, ThinkingBlock, ToolCall, ToolSpec, Usage } from './providers/types.js';
+
+const LIVE_TOOL_RESULT_MAX_BYTES = 32_768;
+const CUA_MIDTURN_SWITCH_MAX_WARM_TOKENS = 20_000;
+
+export type PrefixCacheStatus =
+  | 'cold-start'
+  | 'warm-append'
+  | 'model-changed'
+  | 'effort-changed'
+  | 'tools-changed'
+  | 'system-changed'
+  | 'compacted'
+  | 'window-stepped'
+  | 'history-rewritten';
+
+export type PrefixBreakReason =
+  | Exclude<PrefixCacheStatus, 'warm-append'>
+  | 'provider-evicted-or-cold'
+  | null;
+
+interface RequestFingerprint {
+  providerId: string;
+  model: string;
+  effort: string;
+  toolsDigest: string;
+  systemDigest: string;
+  firstHistoryDigest: string;
+  compactionSeq: number;
+  messageCount: number;
+}
+
+function classifyPrefixCacheStatus(
+  prev: RequestFingerprint | undefined,
+  cur: RequestFingerprint,
+): PrefixCacheStatus {
+  if (!prev) return 'cold-start';
+  if (cur.compactionSeq !== prev.compactionSeq) return 'compacted';
+  if (cur.providerId !== prev.providerId || cur.model !== prev.model) return 'model-changed';
+  if (cur.effort !== prev.effort) return 'effort-changed';
+  if (cur.toolsDigest !== prev.toolsDigest) return 'tools-changed';
+  if (cur.systemDigest !== prev.systemDigest) return 'system-changed';
+  if (cur.firstHistoryDigest && prev.firstHistoryDigest && cur.firstHistoryDigest !== prev.firstHistoryDigest) {
+    return 'window-stepped';
+  }
+  if (cur.messageCount < prev.messageCount) return 'history-rewritten';
+  return 'warm-append';
+}
+
+function capToolResultContent(raw: unknown): string {
+  const s = typeof raw === 'string' ? raw : JSON.stringify(raw ?? '');
+  if (Buffer.byteLength(s, 'utf8') <= LIVE_TOOL_RESULT_MAX_BYTES) return s;
+  return `${s.slice(0, 24_000)}\n...[truncated at 32 KB]...\n${s.slice(-4_000)}`;
+}
+
+interface SentPrefixState {
+  sourceHashes: string[];
+  messages: ChatMessage[];
+  rebuiltTokens: number;
+  appends: number;
+}
+
+function stablePrefixMessageDigest(msg: ChatMessage): string {
+  if (msg.role === 'assistant') {
+    return messageDigest({
+      role: msg.role,
+      content: msg.content,
+      ...(msg.toolCalls ? { toolCalls: msg.toolCalls } : {}),
+    });
+  }
+  return messageDigest(msg);
+}
+
+function stripEphemeralReasoningForPrefixCache(messages: ChatMessage[]): ChatMessage[] {
+  return messages.map((msg) => {
+    if (
+      msg.role === 'assistant' &&
+      (msg.reasoning !== undefined || msg.reasoningOrigin !== undefined || msg.thinkingBlocks !== undefined)
+    ) {
+      return {
+        role: 'assistant',
+        content: msg.content,
+        ...(msg.toolCalls ? { toolCalls: msg.toolCalls } : {}),
+      };
+    }
+    return msg;
+  });
+}
 import type { ModelRouter } from './router.js';
 import { formatCardAssistantPrompt, formatFormSubmissionPrompt, formatWidgetSelectionPrompt } from './widget-selection.js';
 import { signWebhookHmac, type AutomationScheduler } from './scheduler.js';
@@ -505,8 +599,14 @@ export class AgentKernel {
       apiFormat: string;
       observedAtMs: number;
       inFlight: boolean;
+      cacheStatus?: PrefixCacheStatus;
+      cacheBreakReason?: PrefixBreakReason;
     }
   >();
+  private static readonly MAX_SENT_PREFIX_CACHE_ENTRIES = 64;
+  private static readonly MAX_REQUEST_FINGERPRINT_ENTRIES = 128;
+  private readonly sentPrefixStates = new Map<string, SentPrefixState>();
+  private readonly lastRequestFingerprints = new Map<string, RequestFingerprint>();
   private readonly onboardingSuppressed = new Set<string>();
   private readonly onboardingScheduledOnce = new Set<string>();
   readonly tools: ToolRunner;
@@ -859,6 +959,7 @@ export class AgentKernel {
           this.interruptAgentRun(targetId);
           const deletedIds = this.db.deleteAgents([targetId]);
           if (deletedIds.length === 0) return { ok: false, error: `Failed to delete agent: ${targetId}` };
+          this.invalidateSentPrefixState(targetId);
           this.forgetOnboarding(targetId);
           this.bus.publish('agent-deleted', { id: targetId }, { ownerUserId: existing.ownerUserId });
           this.bus.publishAgentsSnapshot(existing.ownerUserId);
@@ -2065,12 +2166,51 @@ export class AgentKernel {
         estimatedTokens: latestInputTokens,
         summaryThresholdTokens: summaryThreshold,
         useLlm: !this.isDemoLlmMode(),
+        warmPrefix: this.isDemoLlmMode() ? undefined : this.buildWarmCompactionPrefix(agentId),
         streamSummaryFn: (p) => this.streamSummaryText(p),
       });
       if (cmpRes.compacted) {
         this.lastObservedContext.delete(agentId);
+        this.invalidateSentPrefixState(agentId);
       }
     }
+  }
+
+  private buildWarmCompactionPrefix(
+    agentId: string,
+  ): { messages: ChatMessage[]; tools?: ToolSpec[] } | undefined {
+    const cfg = this.db.getModelConfigRow().config;
+    const compactionOverride = cfg.scenarioRoutes?.compaction?.profileId;
+    const chatCandidate = this.router.resolveCandidates(agentId)[0];
+    if (compactionOverride && chatCandidate && compactionOverride !== chatCandidate.profileId) {
+      return undefined;
+    }
+    const agent = this.db.getAgentRecord(agentId);
+    if (!agent) return undefined;
+    const cached = this.getSentPrefixState(`${agentId}:${agentId}:chat`);
+    const warmMessages =
+      cached && cached.messages.length >= 2
+        ? cached.messages
+        : this.buildChatHistory(agentId, agent, {
+            role: 'parent',
+            userId: agent.ownerUserId,
+            includeUserTimestamps: true,
+            pinSystemBaseline: true,
+          });
+    if (warmMessages.length < 2) return undefined;
+    const windowLimit = chatCandidate?.contextWindowTokens ?? 128_000;
+    if (estimateChatMessagesSize(warmMessages).tokens >= Math.floor(windowLimit * 0.92)) {
+      return undefined;
+    }
+    const tools = this.tools.getToolsForAgent(agentId, {
+      conversationAgentId: agentId,
+      userId: agent.ownerUserId,
+      modelSupportsVision: chatCandidate?.supportsVision === true,
+    });
+    return {
+      messages: stripEphemeralReasoningForPrefixCache(warmMessages),
+      tools,
+    };
   }
 
   /** The members a group turn starts with. Empty when the ones it was meant for are gone or done. */
@@ -2565,6 +2705,59 @@ export class AgentKernel {
     };
   }
 
+  private getSentPrefixState(key: string): SentPrefixState | null {
+    const existing = this.sentPrefixStates.get(key);
+    if (!existing) return null;
+    this.sentPrefixStates.delete(key);
+    this.sentPrefixStates.set(key, existing);
+    return existing;
+  }
+
+  private setSentPrefixState(key: string, state: SentPrefixState): void {
+    const persisted: SentPrefixState = {
+      sourceHashes: state.sourceHashes,
+      messages: stripEphemeralReasoningForPrefixCache(state.messages),
+      rebuiltTokens: state.rebuiltTokens,
+      appends: state.appends,
+    };
+    this.sentPrefixStates.delete(key);
+    this.sentPrefixStates.set(key, persisted);
+    while (this.sentPrefixStates.size > AgentKernel.MAX_SENT_PREFIX_CACHE_ENTRIES) {
+      const oldest = this.sentPrefixStates.keys().next().value;
+      if (oldest === undefined) break;
+      this.sentPrefixStates.delete(oldest);
+    }
+  }
+
+  invalidateSentPrefixState(agentId: string): void {
+    const prefix = `${agentId}:`;
+    for (const key of Array.from(this.sentPrefixStates.keys())) {
+      if (key.startsWith(prefix)) {
+        this.sentPrefixStates.delete(key);
+      }
+    }
+    for (const key of Array.from(this.lastRequestFingerprints.keys())) {
+      if (key.startsWith(prefix)) {
+        this.lastRequestFingerprints.delete(key);
+      }
+    }
+    try {
+      this.db.clearPromptBaselines(agentId);
+    } catch {
+      // non-fatal during shutdown/tests with closed DB
+    }
+  }
+
+  private setLastRequestFingerprint(key: string, fp: RequestFingerprint): void {
+    this.lastRequestFingerprints.delete(key);
+    this.lastRequestFingerprints.set(key, fp);
+    while (this.lastRequestFingerprints.size > AgentKernel.MAX_REQUEST_FINGERPRINT_ENTRIES) {
+      const oldest = this.lastRequestFingerprints.keys().next().value;
+      if (oldest === undefined) break;
+      this.lastRequestFingerprints.delete(oldest);
+    }
+  }
+
   private buildChatHistory(
     conversationAgentId: string,
     speaker: AgentRecord,
@@ -2575,6 +2768,8 @@ export class AgentKernel {
       scenario?: ScenarioKey;
       syncedAttachments?: Array<{ name: string; hostPath: string; boxPath: string }>;
       injectedUserPrompt?: string;
+      includeUserTimestamps?: boolean;
+      pinSystemBaseline?: boolean;
     },
   ): ChatMessage[] {
     const conversation = this.db.getAgentRecord(conversationAgentId) ?? speaker;
@@ -2594,22 +2789,128 @@ export class AgentKernel {
       syncedAttachments: opts?.syncedAttachments,
     });
 
+    const latestCmp = this.db.getLatestActiveCompaction(conversationAgentId);
+    const afterSeq = latestCmp ? (latestCmp.compactedThroughSeq ?? latestCmp.seq) : 0;
+
+    const slice = this.db.getActiveTranscriptAfterSeq(conversationAgentId, afterSeq, 200, {
+      windowStride: 64,
+      excludeTurnMarkers: true,
+    });
+    let effectiveSystemPrompt = assembled.prompt;
+    let pendingVoiceRuntimeDelta: string | null = null;
+    let pendingAnchoredRuntimeDelta: { anchorEntryId?: string; content: string } | null = null;
+    let activeBaseline: ReturnType<HostDatabase['getPromptBaseline']> = null;
+    if (opts?.pinSystemBaseline) {
+      const baselineKey = `${conversationAgentId}:${speaker.id}:${opts?.role ?? 'parent'}:${opts?.voiceCallMode ? 'voice' : 'chat'}`;
+      activeBaseline = this.db.getPromptBaseline(baselineKey);
+      if (!activeBaseline || activeBaseline.staticDigest !== assembled.staticDigest) {
+        const serializedRuntime = JSON.stringify(assembled.runtimeContext.sections);
+        this.db.upsertPromptBaseline({
+          cacheKey: baselineKey,
+          agentId: conversationAgentId,
+          staticDigest: assembled.staticDigest,
+          pinnedSystemPrompt: assembled.prompt,
+          initialRuntimeDigest: assembled.runtimeContext.digest,
+          lastRuntimeSectionsJson: serializedRuntime,
+          lastRuntimeDigest: assembled.runtimeContext.digest,
+        });
+        activeBaseline = this.db.getPromptBaseline(baselineKey);
+      } else {
+        effectiveSystemPrompt = activeBaseline.pinnedSystemPrompt;
+        if (assembled.runtimeContext.digest !== activeBaseline.lastRuntimeDigest) {
+          let prevSections: RuntimeContextSection[] = [];
+          try {
+            const parsed = JSON.parse(activeBaseline.lastRuntimeSectionsJson);
+            if (Array.isArray(parsed)) prevSections = parsed as RuntimeContextSection[];
+          } catch {
+            prevSections = [];
+          }
+          const deltaText = formatRuntimeContextDeltaReminder(
+            prevSections,
+            assembled.runtimeContext.sections,
+          );
+          if (deltaText) {
+            if (opts?.voiceCallMode) {
+              pendingVoiceRuntimeDelta = deltaText;
+            } else {
+              // Anchor the delta immediately before the latest user message (if present)
+              // so the user's prompt stays final on this turn and the sequence stays
+              // byte-identical on all future turns.
+              let anchorEntryId: string | undefined;
+              for (let k = slice.length - 1; k >= 0; k--) {
+                const cand = slice[k]!;
+                if (cand.kind === 'message' && (cand as { role?: string }).role === 'user' && cand.id) {
+                  anchorEntryId = cand.id;
+                  break;
+                }
+                if (cand.kind === 'send-message' || cand.kind === 'tool-result') break;
+              }
+              this.db.appendTranscriptEntry(conversationAgentId, {
+                kind: 'runtime-context',
+                id: `rctx-${uuid().slice(0, 10)}`,
+                digest: assembled.runtimeContext.digest,
+                content: deltaText,
+                ...(anchorEntryId ? { anchorEntryId } : {}),
+                timestampMs: Date.now(),
+              } as unknown as TolerantTranscriptEntry);
+              pendingAnchoredRuntimeDelta = { anchorEntryId, content: deltaText };
+              this.db.upsertPromptBaseline({
+                cacheKey: baselineKey,
+                agentId: conversationAgentId,
+                staticDigest: activeBaseline.staticDigest,
+                pinnedSystemPrompt: activeBaseline.pinnedSystemPrompt,
+                initialRuntimeDigest: activeBaseline.initialRuntimeDigest,
+                lastRuntimeSectionsJson: JSON.stringify(assembled.runtimeContext.sections),
+                lastRuntimeDigest: assembled.runtimeContext.digest,
+              });
+              activeBaseline = this.db.getPromptBaseline(baselineKey);
+            }
+          }
+        }
+      }
+    }
+
     const msgs: ChatMessage[] = [
       {
         role: 'system',
-        content: assembled.prompt,
+        content: effectiveSystemPrompt,
       },
     ];
 
     // Load latest unbranched compaction summary directly so it is never pushed out of a fixed tail window,
     // and retain active unbranched entries after `compactedThroughSeq` (never silently dropping retained turns).
-    const latestCmp = this.db.getLatestActiveCompaction(conversationAgentId);
     if (latestCmp?.summary) {
       msgs.push({ role: 'system', content: `Prior conversation summary:\n${latestCmp.summary}` });
     }
-    const afterSeq = latestCmp ? (latestCmp.compactedThroughSeq ?? latestCmp.seq) : 0;
-    const slice = this.db.getActiveTranscriptAfterSeq(conversationAgentId, afterSeq, 200);
     const historyStartIdx = msgs.length;
+    const anchoredDeltasByEntryId = new Map<string, string[]>();
+    const presentEntryIds = new Set<string>();
+    for (const e of slice) {
+      if (e.id) presentEntryIds.add(e.id);
+    }
+    for (const e of slice) {
+      if (e.kind === 'runtime-context') {
+        const anchor = (e as { anchorEntryId?: string }).anchorEntryId;
+        const content = String((e as { content?: string }).content ?? '');
+        if (anchor && presentEntryIds.has(anchor) && content.trim()) {
+          const list = anchoredDeltasByEntryId.get(anchor) ?? [];
+          list.push(content);
+          anchoredDeltasByEntryId.set(anchor, list);
+        }
+      }
+    }
+    if (pendingAnchoredRuntimeDelta?.anchorEntryId && presentEntryIds.has(pendingAnchoredRuntimeDelta.anchorEntryId)) {
+      const list = anchoredDeltasByEntryId.get(pendingAnchoredRuntimeDelta.anchorEntryId) ?? [];
+      list.push(pendingAnchoredRuntimeDelta.content);
+      anchoredDeltasByEntryId.set(pendingAnchoredRuntimeDelta.anchorEntryId, list);
+    }
+    const userTz = opts?.includeUserTimestamps
+      ? this.db.getHostSettings(effectiveUserId).userTimeZone || 'Asia/Shanghai'
+      : '';
+    const formatEntryTimestampSuffix = (tsMs: unknown): string => {
+      if (!opts?.includeUserTimestamps || typeof tsMs !== 'number' || tsMs <= 0) return '';
+      return `\n\n[Local time: ${formatLocalTimestamp(tsMs, userTz)} (${userTz})]`;
+    };
     const toolResultById = new Map<string, { output: unknown; isError: boolean }>();
     for (const e of slice) {
       if (e.kind === 'tool-result') {
@@ -2620,26 +2921,23 @@ export class AgentKernel {
       }
     }
 
-    const capToolContent = (raw: unknown): string => {
-      const s = typeof raw === 'string' ? raw : JSON.stringify(raw ?? '');
-      if (Buffer.byteLength(s, 'utf8') <= 8192) return s;
-      return `${s.slice(0, 8000)}\n...[truncated at 8 KB]`;
-    };
-
     let pendingRefs: RawAttachmentRef[] = [];
     let pendingAttachmentText = '';
     let pendingBatchId: string | undefined;
     let pendingClientNonce: string | undefined;
+    let pendingTimestampMs: number | undefined;
     let pendingToolCalls: ToolCall[] = [];
     const emittedToolResultIds = new Set<string>();
 
     const flushPending = () => {
       if (pendingRefs.length === 0) return;
-      msgs.push(this.buildUserChatMessage(conversationAgentId, pendingAttachmentText, pendingRefs));
+      const textWithTs = `${pendingAttachmentText}${formatEntryTimestampSuffix(pendingTimestampMs)}`;
+      msgs.push(this.buildUserChatMessage(conversationAgentId, textWithTs, pendingRefs));
       pendingRefs = [];
       pendingAttachmentText = '';
       pendingBatchId = undefined;
       pendingClientNonce = undefined;
+      pendingTimestampMs = undefined;
     };
 
     const flushToolCalls = () => {
@@ -2659,7 +2957,7 @@ export class AgentKernel {
           role: 'tool',
           toolCallId: tc.id,
           name: tc.name,
-          content: capToolContent(res.output),
+          content: capToolResultContent(res.output),
           isError: res.isError,
         });
       }
@@ -2724,6 +3022,10 @@ export class AgentKernel {
         }
         if (!pendingBatchId && att.batchId) pendingBatchId = att.batchId;
         if (!pendingClientNonce && att.clientNonce) pendingClientNonce = att.clientNonce;
+        const attTs = (e as { timestampMs?: unknown }).timestampMs;
+        if (pendingTimestampMs === undefined && typeof attTs === 'number' && attTs > 0) {
+          pendingTimestampMs = attTs;
+        }
         const attText = (typeof att.content === 'string' && att.content.trim())
           ? att.content.trim()
           : (typeof att.caption === 'string' && att.caption.trim() ? att.caption.trim() : '');
@@ -2736,6 +3038,20 @@ export class AgentKernel {
           mimeType: att.mimeType ?? att.mime_type,
           sizeBytes: att.sizeBytes,
         });
+        continue;
+      }
+
+      if (e.kind === 'runtime-context') {
+        const anchor = (e as { anchorEntryId?: string }).anchorEntryId;
+        if (anchor && presentEntryIds.has(anchor)) {
+          continue;
+        }
+        flushToolCalls();
+        flushPending();
+        const content = String((e as { content?: string }).content ?? '');
+        if (content.trim()) {
+          msgs.push({ role: 'user', content });
+        }
         continue;
       }
 
@@ -2762,14 +3078,23 @@ export class AgentKernel {
             pendingAttachmentText = '';
             pendingBatchId = undefined;
             pendingClientNonce = undefined;
+            pendingTimestampMs = undefined;
           } else {
             flushPending();
           }
+          const anchoredDeltas = e.id ? anchoredDeltasByEntryId.get(e.id) : undefined;
+          if (anchoredDeltas && anchoredDeltas.length > 0) {
+            for (const dText of anchoredDeltas) {
+              msgs.push({ role: 'user', content: dText });
+            }
+          }
           combinedRefs.push(...this.extractInlineMessageAttachments(m));
           const rawMsgText = m.content || carriedAttachmentText;
-          const msgText = m.fromAgent
+          const baseMsgText = m.fromAgent
             ? `[Message from ${m.fromAgent.name ?? m.fromAgent.id ?? 'peer agent'}]: ${rawMsgText}`
             : rawMsgText;
+          const entryTsMs = (e as { timestampMs?: unknown }).timestampMs;
+          const msgText = `${baseMsgText}${formatEntryTimestampSuffix(entryTsMs)}`;
           msgs.push(this.buildUserChatMessage(conversationAgentId, msgText, combinedRefs));
         } else if (m.role === 'assistant') {
           flushPending();
@@ -2873,8 +3198,38 @@ export class AgentKernel {
 
     flushToolCalls();
     flushPending();
+    if (pendingVoiceRuntimeDelta) {
+      msgs.push({ role: 'user', content: pendingVoiceRuntimeDelta });
+    } else if (pendingAnchoredRuntimeDelta && !pendingAnchoredRuntimeDelta.anchorEntryId) {
+      msgs.push({ role: 'user', content: pendingAnchoredRuntimeDelta.content });
+    } else if (
+      opts?.pinSystemBaseline &&
+      activeBaseline &&
+      activeBaseline.staticDigest === assembled.staticDigest &&
+      activeBaseline.lastRuntimeDigest !== activeBaseline.initialRuntimeDigest
+    ) {
+      const hasLatestRuntimeEntry =
+        pendingAnchoredRuntimeDelta !== null ||
+        slice.some(
+          (e) =>
+            e.kind === 'runtime-context' &&
+            (e as { digest?: string }).digest === assembled.runtimeContext.digest,
+        );
+      if (!hasLatestRuntimeEntry) {
+        const snapshotReminder = formatRuntimeContextDeltaReminder(
+          [],
+          assembled.runtimeContext.sections,
+        );
+        if (snapshotReminder) {
+          msgs.push({ role: 'user', content: snapshotReminder });
+        }
+      }
+    }
     if (opts?.injectedUserPrompt && opts.injectedUserPrompt.trim()) {
-      msgs.push({ role: 'user', content: opts.injectedUserPrompt });
+      const injectedContent = opts.includeUserTimestamps
+        ? `${opts.injectedUserPrompt}\n\n[Current local time: ${formatLocalTimestamp(Date.now(), userTz)} (${userTz})]`
+        : opts.injectedUserPrompt;
+      msgs.push({ role: 'user', content: injectedContent });
     }
     const firstUserIdx = msgs.findIndex((m, idx) => idx >= historyStartIdx && m.role === 'user');
     const prefixEnd = firstUserIdx >= 0 ? firstUserIdx : msgs.length;
@@ -2907,6 +3262,8 @@ export class AgentKernel {
       scenario,
       syncedAttachments,
       injectedUserPrompt: turnOpts?.hiddenPrompt,
+      includeUserTimestamps: true,
+      pinSystemBaseline: true,
     });
     if (messages.length > 0 && messages[messages.length - 1]!.role === 'assistant') {
       messages.push({
@@ -2949,13 +3306,8 @@ export class AgentKernel {
     let inlineCompactionRetries = 0;
     const MAX_INLINE_COMPACTION_RETRIES = 2;
     let skipPerStepCounterReset = false;
-    interface SentPrefixState {
-      sourceHashes: string[];
-      messages: ChatMessage[];
-      rebuiltTokens: number;
-      appends: number;
-    }
-    let sentState: SentPrefixState | null = null;
+    const prefixCacheKey = `${convId}:${speaker.id}:${scenario ?? 'chat'}`;
+    let sentState: SentPrefixState | null = this.getSentPrefixState(prefixCacheKey);
     const steerHandle: TurnSteerHandle | null = !isGroup ? this.turnSteer.registerTurn(convId) : null;
     let loopBrokeEarly = false;
     let stepBudgetWarningInjected = false;
@@ -3058,16 +3410,22 @@ export class AgentKernel {
       const thinkingBlocks: ThinkingBlock[] = [];
       const toolCalls: ToolCall[] = [];
       const cuaFastEffortEnabled = process.env.ROKBOT_CUA_FAST_EFFORT !== '0';
+      const forceMidTurnCuaFast = process.env.ROKBOT_CUA_FAST_EFFORT === 'force';
+      const estimatedWarmTokens = sentState?.rebuiltTokens ?? estimateChatMessagesSize(messages).tokens;
+      const freezeWarmEnvelope =
+        !forceMidTurnCuaFast && estimatedWarmTokens >= CUA_MIDTURN_SWITCH_MAX_WARM_TOKENS;
       const configuredCuaRoute = this.db.getModelConfigRow().config.scenarioRoutes?.computerUse;
       const stepScenario: ScenarioKey | undefined =
-        lastStepWasCuaVisual && configuredCuaRoute?.profileId ? 'computerUse' : scenario;
+        lastStepWasCuaVisual && !freezeWarmEnvelope && configuredCuaRoute?.profileId
+          ? 'computerUse'
+          : scenario;
       const stepRouteSnapshot =
         stepScenario === 'computerUse'
           ? this.router.snapshotRoute(speaker.id, 'computerUse')
           : routeSnapshot;
       const activeCandidate = this.router.resolveCandidates(speaker.id, stepScenario, stepRouteSnapshot)[0];
       const stepEffortOverride: string | undefined = (() => {
-        if (!lastStepWasCuaVisual || !cuaFastEffortEnabled) return undefined;
+        if (!lastStepWasCuaVisual || !cuaFastEffortEnabled || freezeWarmEnvelope) return undefined;
         if (stepScenario === 'computerUse' && configuredCuaRoute?.effort && configuredCuaRoute.effort !== 'default') {
           return undefined;
         }
@@ -3114,18 +3472,24 @@ export class AgentKernel {
       const freshPruned = await optimizeMessageImages(pruneHistoricalToolResults(messages), {
         signal: stepAbort.signal,
       });
-      const sourceHashes = messages.map(messageDigest);
+      const sourceHashes = messages.map(stablePrefixMessageDigest);
       const prevSent: SentPrefixState | null = sentState;
       let candidateRequestMessages = freshPruned;
       let nextSentState: SentPrefixState;
-      const strictPrefix = Boolean(
-        prevSent &&
-          prevSent.sourceHashes.length <= sourceHashes.length &&
-          prevSent.sourceHashes.every((h, idx) => h === sourceHashes[idx]),
-      );
-      if (strictPrefix && prevSent) {
-        const tail = freshPruned.slice(prevSent.sourceHashes.length);
-        const appended = [...prevSent.messages, ...tail];
+      let commonLen = 0;
+      if (prevSent) {
+        const maxCommon = Math.min(prevSent.sourceHashes.length, sourceHashes.length);
+        while (commonLen < maxCommon && prevSent.sourceHashes[commonLen] === sourceHashes[commonLen]) {
+          commonLen += 1;
+        }
+      }
+      if (prevSent && commonLen >= 2 && commonLen <= prevSent.messages.length) {
+        const reusedPrefix =
+          commonLen === prevSent.messages.length
+            ? prevSent.messages
+            : prevSent.messages.slice(0, commonLen);
+        const tail = freshPruned.slice(commonLen);
+        const appended = [...reusedPrefix, ...tail];
         const keptSize = estimateChatMessagesSize(appended);
         const freshSize = estimateChatMessagesSize(freshPruned);
         const overTokens = keptSize.tokens > windowLimit && freshSize.tokens <= windowLimit;
@@ -3156,6 +3520,23 @@ export class AgentKernel {
       const pruned = pruneToolMessagesForWindow(candidateRequestMessages, {
         maxContextTokens: windowLimit,
       });
+
+      const stepCompactionSeq = this.db.getLatestActiveCompaction(convId)?.seq ?? 0;
+      const curFingerprint: RequestFingerprint = {
+        providerId: activeCandidate?.providerId ?? lastCandidateInfo.providerId,
+        model: activeCandidate?.model ?? lastCandidateInfo.model,
+        effort: String(stepEffortOverride ?? activeCandidate?.effort ?? 'default'),
+        toolsDigest: messageDigest(sortToolsDeterministically(offeredTools)),
+        systemDigest: pruned.messages[0] ? stablePrefixMessageDigest(pruned.messages[0]) : '',
+        firstHistoryDigest: pruned.messages[1] ? stablePrefixMessageDigest(pruned.messages[1]) : '',
+        compactionSeq: stepCompactionSeq,
+        messageCount: pruned.messages.length,
+      };
+      const expectedCacheStatus = classifyPrefixCacheStatus(
+        this.lastRequestFingerprints.get(prefixCacheKey),
+        curFingerprint,
+      );
+      this.setLastRequestFingerprint(prefixCacheKey, curFingerprint);
 
       let stepCacheReadTokens: number | undefined;
       let sawUsage = false;
@@ -3412,6 +3793,19 @@ export class AgentKernel {
             agg.cacheRead = (agg.cacheRead ?? 0) + (event.usage.cacheRead ?? 0);
             agg.cacheWrite = (agg.cacheWrite ?? 0) + (event.usage.cacheWrite ?? 0);
             agg.reasoning = (agg.reasoning ?? 0) + (event.usage.reasoning ?? 0);
+            const hitRatio =
+              event.usage.input > 0 ? (event.usage.cacheRead ?? 0) / event.usage.input : 1;
+            const cacheBreakReason: PrefixBreakReason =
+              expectedCacheStatus !== 'warm-append'
+                ? expectedCacheStatus
+                : event.usage.input >= 8_192 && hitRatio < 0.5
+                  ? 'provider-evicted-or-cold'
+                  : null;
+            if (cacheBreakReason === 'provider-evicted-or-cold') {
+              console.warn(
+                `[rokbot-cache] unexpected miss agent=${convId} model=${candidate.model} in=${event.usage.input} cacheRead=${event.usage.cacheRead ?? 0} ratio=${(hitRatio * 100).toFixed(1)}%`,
+              );
+            }
             this.lastObservedContext.set(convId, {
               inputTokens: event.usage.input,
               cacheReadTokens: event.usage.cacheRead ?? 0,
@@ -3424,6 +3818,8 @@ export class AgentKernel {
               apiFormat: candidate.providerConfig?.apiFormat ?? candidate.provider?.apiFormat ?? 'unknown',
               observedAtMs: Date.now(),
               inFlight: true,
+              cacheStatus: expectedCacheStatus,
+              cacheBreakReason,
             });
 
             const stepCostUsd = computeUsageCostUsd(
@@ -3492,6 +3888,7 @@ export class AgentKernel {
             const retainedCount = Math.max(0, compacted.messages.filter((m) => m.role !== 'system').length - 1);
             messages.splice(0, messages.length, ...compacted.messages);
             sentState = null;
+            this.invalidateSentPrefixState(convId);
             const activeBeforeCmp = this.db.getActiveTranscriptAfterSeq(convId, 0, 500);
             const archiveEndIdx = Math.max(0, activeBeforeCmp.length - retainedCount);
             const compactedThroughSeq = activeBeforeCmp
@@ -3550,6 +3947,7 @@ export class AgentKernel {
       }
 
       sentState = nextSentState;
+      this.setSentPrefixState(prefixCacheKey, nextSentState);
       this.contextCacheTracker.record(
         { scope: `${lastCandidateInfo.providerId}\n${lastCandidateInfo.model}`, prefixMessages: pruned.messages },
         stepCacheReadTokens,
@@ -3688,6 +4086,7 @@ export class AgentKernel {
       }
 
       sentState = nextSentState;
+      this.setSentPrefixState(prefixCacheKey, nextSentState);
 
       if (stepLoopDetected) {
         const info = textLoopDetector.check() ?? reasoningLoopDetector.check();
@@ -4068,7 +4467,7 @@ export class AgentKernel {
               role: 'tool',
               toolCallId: tc.id,
               name: tc.name,
-              content: outcome.result.reason,
+              content: capToolResultContent({ error: outcome.result.reason }),
               isError: true,
             });
             return;
@@ -4136,11 +4535,7 @@ export class AgentKernel {
             visionFrames.push(...collectedVision);
           }
 
-          const rawToolOut = typeof execRes.output === 'string' ? execRes.output : JSON.stringify(execRes.output);
-          const cappedLiveToolOut =
-            Buffer.byteLength(rawToolOut, 'utf8') > 32_768
-              ? `${rawToolOut.slice(0, 24_000)}\n...[truncated at 32 KB]...\n${rawToolOut.slice(-4_000)}`
-              : rawToolOut;
+          const cappedLiveToolOut = capToolResultContent(execRes.output);
           messages.push({
             role: 'tool',
             toolCallId: tc.id,
@@ -4615,6 +5010,7 @@ export class AgentKernel {
             entries: bgEntries,
             estimatedTokens: pruned.estimatedTokens,
             summaryThresholdTokens: thresholdTokens,
+            warmPrefix: this.buildWarmCompactionPrefix(convId),
             streamSummaryFn: (p) => this.streamSummaryText(p),
           });
         }
@@ -5095,35 +5491,95 @@ export class AgentKernel {
     systemPrompt: string;
     transcriptText: string;
     signal: AbortSignal;
+    warmPrefix?: { messages: ChatMessage[]; tools?: ToolSpec[] };
   }): Promise<string> {
-    let llmSummary = '';
-    const thinkSplitter = new ThinkTagSplitter();
-    for await (const { event } of this.router.streamWithFallback(
-      params.agentId,
-      {
-        messages: [
-          { role: 'system', content: params.systemPrompt },
-          { role: 'user', content: params.transcriptText },
-        ],
-        signal: params.signal,
-        metadata: { agentId: params.agentId, scenario: 'compaction' },
-      },
-      'compaction',
-    )) {
-      if (event.type === 'discard-prefix-as-reasoning') {
-        llmSummary = '';
-      } else if (event.type === 'text') {
-        for (const part of thinkSplitter.push(event.delta)) {
-          if (part.type === 'discard-prefix-as-reasoning') llmSummary = '';
-          else if (part.type === 'text') llmSummary += part.delta;
+    const ownerUserId = this.db.getAgentRecord(params.agentId)?.ownerUserId ?? '';
+    const runAttempt = async (attemptParams: {
+      messages: ChatMessage[];
+      tools?: ToolSpec[];
+      scenario: ScenarioKey | undefined;
+    }): Promise<string> => {
+      let llmSummary = '';
+      const thinkSplitter = new ThinkTagSplitter();
+      for await (const { event, candidate } of this.router.streamWithFallback(
+        params.agentId,
+        {
+          messages: attemptParams.messages,
+          ...(attemptParams.tools ? { tools: attemptParams.tools } : {}),
+          signal: params.signal,
+          metadata: { agentId: params.agentId, scenario: 'compaction' },
+        },
+        attemptParams.scenario,
+      )) {
+        if (event.type === 'discard-prefix-as-reasoning') {
+          llmSummary = '';
+        } else if (event.type === 'text') {
+          for (const part of thinkSplitter.push(event.delta)) {
+            if (part.type === 'discard-prefix-as-reasoning') llmSummary = '';
+            else if (part.type === 'text') llmSummary += part.delta;
+          }
+        } else if (event.type === 'usage') {
+          const sumCostUsd = computeUsageCostUsd(
+            {
+              inputTokens: event.usage.input,
+              outputTokens: event.usage.output,
+              cachedTokens: event.usage.cacheRead,
+              cacheWriteTokens: event.usage.cacheWrite,
+            },
+            this.router.getPricingForModel(candidate.model, {
+              providerId: candidate.providerId,
+              profileId: candidate.profileId,
+            }),
+          );
+          try {
+            this.db.recordUsage({
+              userId: ownerUserId,
+              agentId: params.agentId,
+              providerId: candidate.providerId,
+              profileId: candidate.profileId,
+              model: candidate.model,
+              kind: 'summary',
+              input: event.usage.input,
+              output: event.usage.output,
+              cacheRead: event.usage.cacheRead,
+              cacheWrite: event.usage.cacheWrite,
+              reasoning: event.usage.reasoning,
+              ...(sumCostUsd !== null ? { costUsd: sumCostUsd } : {}),
+            });
+          } catch {
+            // non-fatal usage accounting
+          }
         }
       }
+      for (const part of thinkSplitter.finish()) {
+        if (part.type === 'discard-prefix-as-reasoning') llmSummary = '';
+        else if (part.type === 'text') llmSummary += part.delta;
+      }
+      return llmSummary;
+    };
+
+    if (params.warmPrefix && params.warmPrefix.messages.length >= 2) {
+      try {
+        const warmInstruction = `${params.systemPrompt}\n\nSummarize the conversation ABOVE into the structured 7-section handoff note. Output ONLY the summary text — do NOT call any tools.`;
+        const warmText = await runAttempt({
+          messages: [...params.warmPrefix.messages, { role: 'user', content: warmInstruction }],
+          tools: params.warmPrefix.tools,
+          scenario: undefined,
+        });
+        if (warmText.trim()) return warmText;
+      } catch (err) {
+        if (params.signal.aborted) throw err;
+        // Fall back to compact text-only summarization below.
+      }
     }
-    for (const part of thinkSplitter.finish()) {
-      if (part.type === 'discard-prefix-as-reasoning') llmSummary = '';
-      else if (part.type === 'text') llmSummary += part.delta;
-    }
-    return llmSummary;
+
+    return await runAttempt({
+      messages: [
+        { role: 'system', content: params.systemPrompt },
+        { role: 'user', content: params.transcriptText },
+      ],
+      scenario: 'compaction',
+    });
   }
 
   private async publishToolArtifacts(
@@ -5811,6 +6267,7 @@ export class AgentKernel {
     maxSteps?: number;
     background: boolean;
     wakeParent?: boolean;
+    fork?: boolean;
   }): { record: SubagentRecord; promise: Promise<{ ok: boolean; result: string; error?: string; subagentId: string }> } {
     const speaker = this.db.getAgentRecord(params.parentAgentId) ?? this.db.getAgentRecord(params.conversationAgentId);
     if (!speaker) {
@@ -5840,16 +6297,20 @@ export class AgentKernel {
     }
 
     const conv = this.db.getAgentRecord(params.conversationAgentId) ?? speaker;
+    const isFork = params.fork === true;
     // Pin route snapshot at subagent start (f998b54 delta: resumed/steered subagent keeps initial model).
+    // Forked subagents keep the parent route & effort so they hit the warm KV prompt cache.
     const configuredCuaRoute = this.db.getModelConfigRow().config.scenarioRoutes?.computerUse;
-    const subScenario: ScenarioKey =
-      params.subagentType === 'computerUse' && configuredCuaRoute?.profileId
+    const subScenario: ScenarioKey | undefined = isFork
+      ? undefined
+      : params.subagentType === 'computerUse' && configuredCuaRoute?.profileId
         ? 'computerUse'
         : 'subagent';
     const routeSnapshot = this.router.snapshotRoute(speaker.id, subScenario);
     const subCandidate = this.router.resolveCandidates(speaker.id, subScenario, routeSnapshot)[0];
     const pinnedModel = subCandidate?.model;
     const subFastEffortOverride: string | undefined = (() => {
+      if (isFork) return undefined;
       if (params.subagentType !== 'computerUse' || process.env.ROKBOT_CUA_FAST_EFFORT === '0') return undefined;
       if (subScenario === 'computerUse' && configuredCuaRoute?.effort && configuredCuaRoute.effort !== 'default') {
         return undefined;
@@ -5882,27 +6343,55 @@ export class AgentKernel {
       async (ctx) => {
         const boxEnv = this.resolvePromptBoxEnv(conv.id, params.userId);
         const subVisionSupported = subCandidate?.supportsVision === true;
-        const assembled = this.prompts.assemble({
-          role: params.subagentType,
-          speaker,
-          conversation: conv,
-          userId: params.userId,
-          isGroup: false,
-          scenario: subScenario,
-          modelSupportsVision: subVisionSupported,
-          ...boxEnv,
-        });
-        const messages: ChatMessage[] = [
-          { role: 'system', content: assembled.prompt },
-          { role: 'user', content: params.prompt },
-        ];
-        const tools = this.tools
-          .getToolsForAgent(speaker.id, {
+        let messages: ChatMessage[];
+        let tools: ToolSpec[];
+        if (isFork) {
+          const cachedParent = this.getSentPrefixState(`${conv.id}:${speaker.id}:chat`);
+          const parentMsgs =
+            cachedParent && cachedParent.messages.length > 0
+              ? cachedParent.messages.map((m) => ({ ...m }))
+              : this.buildChatHistory(conv.id, speaker, {
+                  role: 'parent',
+                  userId: params.userId,
+                  includeUserTimestamps: true,
+                  pinSystemBaseline: true,
+                });
+          messages = [
+            ...parentMsgs,
+            {
+              role: 'user',
+              content: `[Forked subagent task — you inherit the parent conversation above. Complete ONLY this focused subtask directly and return a concise result. Do not spawn further subagents.]\n\n${params.prompt}`,
+            },
+          ];
+          // Mask, don't remove: keep the exact parent tool schema list so KV prefix stays identical.
+          tools = this.tools.getToolsForAgent(speaker.id, {
             conversationAgentId: conv.id,
             userId: params.userId,
             modelSupportsVision: subVisionSupported,
-          })
-          .filter((t) => !excludedTools.has(t.name));
+          });
+        } else {
+          const assembled = this.prompts.assemble({
+            role: params.subagentType,
+            speaker,
+            conversation: conv,
+            userId: params.userId,
+            isGroup: false,
+            scenario: subScenario,
+            modelSupportsVision: subVisionSupported,
+            ...boxEnv,
+          });
+          messages = [
+            { role: 'system', content: assembled.prompt },
+            { role: 'user', content: params.prompt },
+          ];
+          tools = this.tools
+            .getToolsForAgent(speaker.id, {
+              conversationAgentId: conv.id,
+              userId: params.userId,
+              modelSupportsVision: subVisionSupported,
+            })
+            .filter((t) => !excludedTools.has(t.name));
+        }
         const maxSteps = Math.max(1, Math.min(32, params.maxSteps ?? 16));
         const turnState = new TurnStateHandle({ maxSteps });
         let finalText = '';
@@ -5970,6 +6459,16 @@ export class AgentKernel {
           const subVisionFrames: Array<{ mimeType: string; base64: string; observationNote?: string }> = [];
           for (const tc of toolCalls) {
             if (ctx.signal.aborted) break;
+            if (excludedTools.has(tc.name)) {
+              messages.push({
+                role: 'tool',
+                toolCallId: tc.id,
+                name: tc.name,
+                content: JSON.stringify({ error: `Tool ${tc.name} is disabled inside forked subagents` }),
+                isError: true,
+              });
+              continue;
+            }
             const review = this.tools.checkAutoReview(speaker.id, params.userId, tc.name, tc.arguments);
             if (review.blocked || review.required) {
               messages.push({
@@ -6111,6 +6610,7 @@ export class AgentKernel {
     prompt: string;
     subagentType: PromptRole;
     maxSteps?: number;
+    fork?: boolean;
   }): Promise<{ ok: boolean; result: string; error?: string; subagentId: string }> {
     const { promise } = this.executeSubagentLoop({ ...params, background: false });
     return await promise;
@@ -6124,6 +6624,7 @@ export class AgentKernel {
     subagentType: PromptRole;
     maxSteps?: number;
     wakeParent?: boolean;
+    fork?: boolean;
   }): { ok: true; subagentId: string; status: 'running' } {
     const { record } = this.executeSubagentLoop({ ...params, background: true });
     return { ok: true, subagentId: record.id, status: 'running' };
@@ -6193,6 +6694,8 @@ export class AgentKernel {
       userId,
       voiceCallMode: true,
       scenario: 'voiceCall',
+      includeUserTimestamps: true,
+      pinSystemBaseline: true,
     });
 
     const visionImages = Array.isArray(visionContext?.images)
@@ -6224,18 +6727,12 @@ export class AgentKernel {
     const mainStatus = this.getMainThreadVoiceStatus(agentId);
     const mainStatusBlock = this.formatMainThreadVoiceStatusBlock(mainStatus);
 
+    const voiceUserTz = this.db.getHostSettings(userId).userTimeZone || 'Asia/Shanghai';
     const voicePrompt = [
       '[Voice call — live voice frontdesk]',
-      "This is the user's live voice call while the caller is on the line.",
-      'Answer naturally and clearly in plain spoken text for real-time TTS (NO markdown, NO code fences, NO raw URLs).',
-      'Start with a short natural opening sentence for low-latency streaming, then give a complete helpful answer with normal sentence punctuation.',
-      'Do NOT pretend to run computer, browser, file, shell, or multi-step execution yourself.',
-      'Whenever the caller asks you to perform an action (operate the computer/MBP, browse, edit files, run commands/code, search/research, generate files/cards, or do multi-step work), call DispatchToMainThread immediately so the main thread runs it asynchronously with full tools and approval UI, then briefly confirm aloud.',
-      'Use CancelMainThreadTask if the caller asks to stop a running background task, and CheckMainThreadStatus if you need fresh progress/approval status.',
-      '',
       mainStatusBlock,
       ...(visionBlock ? [visionBlock] : []),
-      '',
+      `Current local time: ${formatLocalTimestamp(Date.now(), voiceUserTz)} (${voiceUserTz})`,
       `Caller just said: ${userText}`,
     ].join('\n');
 
@@ -6635,7 +7132,7 @@ export class AgentKernel {
 
     for (const e of activeEntries) {
       if ((e as { branched?: boolean }).branched) continue;
-      if (e.kind === 'turn-started' || e.kind === 'turn-ended') continue;
+      if (e.kind === 'turn-started' || e.kind === 'turn-ended' || e.kind === 'runtime-context') continue;
       visibleEntryCount += 1;
       const jsonStr = JSON.stringify(e);
       let tok = Math.max(1, estimateTextTokens(jsonStr));
@@ -6691,7 +7188,13 @@ export class AgentKernel {
     let usedTokens = estTotal;
     let source: 'live' | 'estimated' = 'estimated';
     let observedAt: number | null = null;
-    let promptCache = { cacheReadTokens: 0, cacheWriteTokens: 0, hitRatio: 0 };
+    let promptCache: {
+      cacheReadTokens: number;
+      cacheWriteTokens: number;
+      hitRatio: number;
+      status?: PrefixCacheStatus;
+      breakReason?: PrefixBreakReason;
+    } = { cacheReadTokens: 0, cacheWriteTokens: 0, hitRatio: 0 };
 
     if (useLive && obs) {
       usedTokens = obs.inputTokens;
@@ -6701,6 +7204,8 @@ export class AgentKernel {
         cacheReadTokens: obs.cacheReadTokens,
         cacheWriteTokens: obs.cacheWriteTokens,
         hitRatio: obs.inputTokens > 0 ? Number((obs.cacheReadTokens / obs.inputTokens).toFixed(4)) : 0,
+        ...(obs.cacheStatus !== undefined ? { status: obs.cacheStatus } : {}),
+        ...(obs.cacheBreakReason !== undefined ? { breakReason: obs.cacheBreakReason } : {}),
       };
       const buckets: Array<{ key: 'system' | 'tools' | 'conversation' | 'toolResults' | 'reasoning'; est: number }> = [
         { key: 'system', est: systemTokens },
@@ -6807,6 +7312,7 @@ export class AgentKernel {
       entries: entries as unknown as SummarizableEntry[],
       tokensBefore: before.usedTokens,
       useLlm: !this.isDemoLlmMode(),
+      warmPrefix: this.isDemoLlmMode() ? undefined : this.buildWarmCompactionPrefix(agentId),
       streamSummaryFn: (p) => this.streamSummaryText(p),
       fallbackSummary: `Compacted ${entries.length} entries (${before.usedTokens} tokens).`,
     });
@@ -6825,6 +7331,7 @@ export class AgentKernel {
       timestampMs: now,
     });
     this.lastObservedContext.delete(agentId);
+    this.invalidateSentPrefixState(agentId);
     this.bus.publish(
       'transcript',
       { type: 'appended', agentId, entry },
