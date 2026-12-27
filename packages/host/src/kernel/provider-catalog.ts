@@ -196,6 +196,9 @@ export const COMMON_PROVIDER_CATALOG: readonly CommonProviderPreset[] = [
     iconKey: 'perplexity',
     apiFormat: 'openai',
     baseUrl: 'https://api.perplexity.ai',
+    defaultHeaders: {
+      'X-Pplx-Integration': 'rokbot',
+    },
     requiresKey: true,
     models: ['sonar-pro', 'sonar'],
     badge: 'Search',
