@@ -954,6 +954,7 @@ export class HostServer {
     this.scheduler.stop();
     this.kernel.proactive.stop();
     this.kernel.backgroundWatchdog.stop();
+    this.teach.disposeAll();
     this.connectors.close();
     this.updates.stop();
     this.agyBridge.stop();

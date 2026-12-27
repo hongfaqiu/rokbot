@@ -380,6 +380,71 @@ export class ModelRouter {
     return { mode: 'bot-default', route: null, hasDedicatedRoute: false };
   }
 
+  /**
+   * Resolve the first enabled, non-demo, vision-capable candidate for read-only
+   * voice live-screen inspection when the active voice call model is text-only.
+   */
+  resolveVisionFallbackCandidate(agentId: string): ResolvedCandidate | null {
+    const scenarios: Array<ScenarioKey | undefined> = ['computerUse', 'subagent', undefined];
+    for (const sc of scenarios) {
+      const cands = this.resolveCandidates(agentId, sc);
+      for (const cand of cands) {
+        if (
+          cand.supportsVision === true &&
+          cand.providerId !== 'prov-demo' &&
+          cand.providerConfig?.enabled !== false &&
+          cand.providerConfig?.baseUrl !== 'demo://local'
+        ) {
+          return cand;
+        }
+      }
+    }
+    return null;
+  }
+
+  /**
+   * Resolve the first enabled, non-demo, vision-capable candidate for background
+   * watch-along screen observation. Prefers the voice route when multimodal.
+   */
+  resolveVisionObserverCandidate(agentId: string): ResolvedCandidate | null {
+    const scenarios: Array<ScenarioKey | undefined> = ['voiceCall', 'subagent', 'computerUse', undefined];
+    for (const sc of scenarios) {
+      const cands = this.resolveCandidates(agentId, sc);
+      for (const cand of cands) {
+        if (
+          cand.supportsVision === true &&
+          cand.providerId !== 'prov-demo' &&
+          cand.providerConfig?.enabled !== false &&
+          cand.providerConfig?.baseUrl !== 'demo://local'
+        ) {
+          return cand;
+        }
+      }
+    }
+    return null;
+  }
+
+  /**
+   * Resolve the first enabled, non-demo text candidate for compacting watch-along
+   * scene logs into chapter summaries.
+   */
+  resolveFastTextSummaryCandidate(agentId: string): ResolvedCandidate | null {
+    const scenarios: Array<ScenarioKey | undefined> = ['summarization', 'voiceCall', 'subagent', undefined];
+    for (const sc of scenarios) {
+      const cands = this.resolveCandidates(agentId, sc);
+      for (const cand of cands) {
+        if (
+          cand.providerId !== 'prov-demo' &&
+          cand.providerConfig?.enabled !== false &&
+          cand.providerConfig?.baseUrl !== 'demo://local'
+        ) {
+          return cand;
+        }
+      }
+    }
+    return null;
+  }
+
   isDemoForAgent(agentId: string, scenario?: ScenarioKey): boolean {
     if (this.isDemoForced()) return true;
     const cands = this.resolveCandidates(agentId, scenario);

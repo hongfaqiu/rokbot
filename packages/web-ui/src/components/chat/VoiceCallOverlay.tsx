@@ -484,6 +484,28 @@ export const VoiceCallOverlay: React.FC<{ hiddenByNav?: boolean }> = ({ hiddenBy
   const webScreenStreamRef = useRef<MediaStream | null>(null);
   const webScreenVideoRef = useRef<HTMLVideoElement | null>(null);
   const webScreenLastCaptureMsRef = useRef(0);
+  const webScreenLastFpRef = useRef<{ len: number; samples: string } | null>(null);
+  const pushLiveScreenFrameRef = useRef<(force?: boolean, requestId?: string) => Promise<boolean>>(
+    async () => false,
+  );
+  const cleanupWebScreenVision = useCallback(() => {
+    webScreenLastFpRef.current = null;
+    if (webScreenStreamRef.current) {
+      webScreenStreamRef.current.getTracks().forEach((t) => t.stop());
+      webScreenStreamRef.current = null;
+    }
+    const video = webScreenVideoRef.current;
+    if (video) {
+      try {
+        video.pause();
+        video.srcObject = null;
+        video.remove();
+      } catch {
+        // ignore DOM cleanup errors
+      }
+      webScreenVideoRef.current = null;
+    }
+  }, []);
   const micMonitorRef = useRef<MicActivityMonitor | null>(null);
   const activeAgentForRun = agentId ? agents.find((a) => a.id === agentId) : undefined;
   const isAgentRunning = Boolean(
@@ -1248,6 +1270,9 @@ export const VoiceCallOverlay: React.FC<{ hiddenByNav?: boolean }> = ({ hiddenBy
             setActivity('caller-speaking');
           },
           onSilenceCommit: () => {
+            if (screenVisionEnabledRef.current) {
+              void pushLiveScreenFrameRef.current(true);
+            }
             const ws = wsRef.current;
             if (ws && ws.readyState === WebSocket.OPEN) {
               try {
@@ -1463,6 +1488,8 @@ export const VoiceCallOverlay: React.FC<{ hiddenByNav?: boolean }> = ({ hiddenBy
                       vadPacingRef.current,
                       micPrefRef.current.sensitivity,
                     ),
+                    screenVisionEnabled: screenVisionEnabledRef.current,
+                    screenFramePull: true,
                   },
                 }),
               );
@@ -1491,6 +1518,9 @@ export const VoiceCallOverlay: React.FC<{ hiddenByNav?: boolean }> = ({ hiddenBy
 
               if (msg.type === 'session.created' && msg.session?.callId) {
                 callIdRef.current = msg.session.callId;
+              } else if (msg.type === 'voice.request_screen_frame') {
+                const req = msg as { requestId?: string; force?: boolean };
+                void pushLiveScreenFrameRef.current(req.force !== false, req.requestId);
               } else if (msg.type === 'voice.task_cancelled') {
                 setCancellingTask(false);
                 const ok = (msg as { cancelled?: boolean }).cancelled !== false;
@@ -1730,6 +1760,7 @@ export const VoiceCallOverlay: React.FC<{ hiddenByNav?: boolean }> = ({ hiddenBy
         // ignore
       }
       wsRef.current?.close();
+      cleanupWebScreenVision();
     };
   }, [
     agentId,
@@ -1756,9 +1787,19 @@ export const VoiceCallOverlay: React.FC<{ hiddenByNav?: boolean }> = ({ hiddenBy
   }, [agentId, phase]);
 
   // Capture & send a live screen frame over the voice WS (`input_image.update`)
-  const pushLiveScreenFrame = useCallback(async (force = false) => {
+  const pushLiveScreenFrame = useCallback(async (force = false, requestId?: string): Promise<boolean> => {
     const ws = wsRef.current;
-    if (!ws || ws.readyState !== WebSocket.OPEN) return;
+    if (!ws || ws.readyState !== WebSocket.OPEN) return false;
+    if (!screenVisionEnabledRef.current) {
+      if (requestId) {
+        try {
+          ws.send(JSON.stringify({ type: 'input_image.update', requestId, unavailable: true }));
+        } catch {
+          // ignore
+        }
+      }
+      return false;
+    }
     const desktopVoice = getDesktopBridge()?.voice;
     if (desktopVoice?.captureScreenFrame) {
       try {
@@ -1771,39 +1812,127 @@ export const VoiceCallOverlay: React.FC<{ hiddenByNav?: boolean }> = ({ hiddenBy
           ws.send(
             JSON.stringify({
               type: 'input_image.update',
+              ...(requestId ? { requestId } : {}),
               ...(res.images[0] ? { image: res.images[0] } : {}),
               ...(res.note ? { note: res.note } : {}),
+              capturedAtMs: res.capturedAtMs || Date.now(),
+            }),
+          );
+          return true;
+        }
+        if (requestId) {
+          ws.send(
+            JSON.stringify({
+              type: 'input_image.update',
+              requestId,
+              ...(res.skippedReason === 'unchanged' ? { unchanged: true } : { unavailable: true }),
             }),
           );
         }
       } catch {
-        // ignore screen capture errors
+        if (requestId) {
+          try {
+            ws.send(JSON.stringify({ type: 'input_image.update', requestId, unavailable: true }));
+          } catch {
+            // ignore
+          }
+        }
       }
-      return;
+      return false;
     }
     const stream = webScreenStreamRef.current;
     const video = webScreenVideoRef.current;
-    if (!stream || !video || video.videoWidth <= 0 || video.videoHeight <= 0) return;
+    const track = stream?.getVideoTracks?.()[0];
+    if (!stream || !track || track.readyState !== 'live') {
+      if (requestId) {
+        try {
+          ws.send(JSON.stringify({ type: 'input_image.update', requestId, unavailable: true }));
+        } catch {
+          // ignore
+        }
+      }
+      return false;
+    }
     const now = Date.now();
-    if (!force && now - webScreenLastCaptureMsRef.current < 1000) return;
+    if (!force && !requestId && now - webScreenLastCaptureMsRef.current < 1000) return false;
     webScreenLastCaptureMsRef.current = now;
+    let bitmap: ImageBitmap | null = null;
     try {
+      const ImageCaptureCtor = (
+        globalThis as unknown as {
+          ImageCapture?: new (t: MediaStreamTrack) => { grabFrame: () => Promise<ImageBitmap> };
+        }
+      ).ImageCapture;
+      if (typeof ImageCaptureCtor === 'function') {
+        try {
+          bitmap = await new ImageCaptureCtor(track).grabFrame();
+        } catch {
+          bitmap = null;
+        }
+      }
+      const srcW = bitmap ? bitmap.width : (video?.videoWidth ?? 0);
+      const srcH = bitmap ? bitmap.height : (video?.videoHeight ?? 0);
+      if (srcW <= 0 || srcH <= 0) {
+        if (requestId) {
+          ws.send(JSON.stringify({ type: 'input_image.update', requestId, unavailable: true }));
+        }
+        return false;
+      }
       const maxEdge = 1280;
-      const scale = Math.min(1, maxEdge / Math.max(video.videoWidth, video.videoHeight));
+      const scale = Math.min(1, maxEdge / Math.max(srcW, srcH));
       const canvas = document.createElement('canvas');
-      canvas.width = Math.max(1, Math.round(video.videoWidth * scale));
-      canvas.height = Math.max(1, Math.round(video.videoHeight * scale));
+      canvas.width = Math.max(1, Math.round(srcW * scale));
+      canvas.height = Math.max(1, Math.round(srcH * scale));
       const c2d = canvas.getContext('2d');
-      if (!c2d) return;
-      c2d.drawImage(video, 0, 0, canvas.width, canvas.height);
+      if (!c2d) return false;
+      if (bitmap) {
+        c2d.drawImage(bitmap, 0, 0, canvas.width, canvas.height);
+      } else if (video) {
+        c2d.drawImage(video, 0, 0, canvas.width, canvas.height);
+      }
       const dataUrl = canvas.toDataURL('image/jpeg', 0.68);
       if (dataUrl.startsWith('data:image/jpeg;base64,')) {
-        ws.send(JSON.stringify({ type: 'input_image.update', image: dataUrl }));
+        const step = Math.max(1, Math.floor(dataUrl.length / 64));
+        let samples = '';
+        for (let i = 23; i < dataUrl.length && samples.length < 64; i += step) {
+          samples += dataUrl[i];
+        }
+        const prevFp = webScreenLastFpRef.current;
+        if (!force && !requestId && prevFp) {
+          const sizeDelta = Math.abs(dataUrl.length - prevFp.len) / Math.max(1, prevFp.len);
+          if (sizeDelta <= 0.015 && samples === prevFp.samples) {
+            return false;
+          }
+        }
+        webScreenLastFpRef.current = { len: dataUrl.length, samples };
+        ws.send(
+          JSON.stringify({
+            type: 'input_image.update',
+            ...(requestId ? { requestId } : {}),
+            image: dataUrl,
+            capturedAtMs: now,
+          }),
+        );
+        return true;
       }
     } catch {
-      // ignore canvas export errors
+      if (requestId) {
+        try {
+          ws.send(JSON.stringify({ type: 'input_image.update', requestId, unavailable: true }));
+        } catch {
+          // ignore
+        }
+      }
+    } finally {
+      try {
+        bitmap?.close();
+      } catch {
+        // ignore
+      }
     }
+    return false;
   }, []);
+  pushLiveScreenFrameRef.current = pushLiveScreenFrame;
 
   // Trigger a screen-vision frame whenever user begins speaking while enabled
   useEffect(() => {
@@ -1811,21 +1940,48 @@ export const VoiceCallOverlay: React.FC<{ hiddenByNav?: boolean }> = ({ hiddenBy
     void pushLiveScreenFrame(false);
   }, [screenVisionEnabled, activity, phase, pushLiveScreenFrame]);
 
+  // Periodically refresh screen frames while live vision is enabled (diff-deduped on desktop & web)
+  useEffect(() => {
+    if (!screenVisionEnabled || phase !== 'live') return;
+    const timer = setInterval(() => {
+      void pushLiveScreenFrame(false);
+    }, 3000);
+    return () => clearInterval(timer);
+  }, [screenVisionEnabled, phase, pushLiveScreenFrame]);
+
+  const sendScreenVisionSessionState = useCallback((enabled: boolean) => {
+    const ws = wsRef.current;
+    if (!ws || ws.readyState !== WebSocket.OPEN) return;
+    try {
+      ws.send(
+        JSON.stringify({
+          type: 'session.update',
+          session: { screenVisionEnabled: enabled, screenFramePull: true },
+        }),
+      );
+      if (!enabled) {
+        ws.send(JSON.stringify({ type: 'input_image.clear' }));
+      }
+    } catch {
+      // ignore
+    }
+  }, []);
+
   const toggleScreenVision = useCallback(async () => {
     if (screenVisionEnabledRef.current) {
+      screenVisionEnabledRef.current = false;
       setScreenVisionEnabled(false);
-      if (webScreenStreamRef.current) {
-        webScreenStreamRef.current.getTracks().forEach((t) => t.stop());
-        webScreenStreamRef.current = null;
-      }
-      webScreenVideoRef.current = null;
+      cleanupWebScreenVision();
+      sendScreenVisionSessionState(false);
       void getDesktopBridge()?.voice?.resetVisionSession(callIdRef.current || undefined);
       return;
     }
     const desktopVoice = getDesktopBridge()?.voice;
     if (desktopVoice?.captureScreenFrame) {
+      screenVisionEnabledRef.current = true;
       setScreenVisionEnabled(true);
-      void desktopVoice.resetVisionSession(callIdRef.current || undefined);
+      sendScreenVisionSessionState(true);
+      await desktopVoice.resetVisionSession(callIdRef.current || undefined);
       await pushLiveScreenFrame(true);
       pushToast(bi('已开启实时看屏幕', 'Live screen vision enabled', lang), 'info');
       return;
@@ -1839,21 +1995,35 @@ export const VoiceCallOverlay: React.FC<{ hiddenByNav?: boolean }> = ({ hiddenBy
       const video = document.createElement('video');
       video.srcObject = stream;
       video.muted = true;
+      video.playsInline = true;
+      video.autoplay = true;
+      video.style.position = 'fixed';
+      video.style.width = '1px';
+      video.style.height = '1px';
+      video.style.opacity = '0.001';
+      video.style.pointerEvents = 'none';
+      video.style.left = '0';
+      video.style.top = '0';
+      video.style.zIndex = '-1';
+      document.body.appendChild(video);
       await video.play();
       stream.getVideoTracks()[0]?.addEventListener('ended', () => {
+        screenVisionEnabledRef.current = false;
         setScreenVisionEnabled(false);
-        webScreenStreamRef.current = null;
-        webScreenVideoRef.current = null;
+        cleanupWebScreenVision();
+        sendScreenVisionSessionState(false);
       });
       webScreenStreamRef.current = stream;
       webScreenVideoRef.current = video;
+      screenVisionEnabledRef.current = true;
       setScreenVisionEnabled(true);
+      sendScreenVisionSessionState(true);
       await pushLiveScreenFrame(true);
       pushToast(bi('已开启实时看屏幕', 'Live screen vision enabled', lang), 'info');
     } catch {
       pushToast(bi('已取消屏幕共享', 'Screen sharing cancelled', lang), 'info');
     }
-  }, [lang, pushLiveScreenFrame, pushToast]);
+  }, [cleanupWebScreenVision, lang, pushLiveScreenFrame, pushToast, sendScreenVisionSessionState]);
 
   const handleCancelRunningTask = useCallback(() => {
     const ws = wsRef.current;
@@ -1951,10 +2121,7 @@ export const VoiceCallOverlay: React.FC<{ hiddenByNav?: boolean }> = ({ hiddenBy
         }
         wsRef.current?.close(1000, 'User ended call from CallBar');
         streamRef.current?.getTracks().forEach((t) => t.stop());
-        if (webScreenStreamRef.current) {
-          webScreenStreamRef.current.getTracks().forEach((t) => t.stop());
-          webScreenStreamRef.current = null;
-        }
+        cleanupWebScreenVision();
         void callBar.hide().catch(() => undefined);
         setVoiceCallAgentId(null);
       }
@@ -1996,11 +2163,7 @@ export const VoiceCallOverlay: React.FC<{ hiddenByNav?: boolean }> = ({ hiddenBy
 
   const endCall = () => {
     userEndedRef.current = true;
-    if (webScreenStreamRef.current) {
-      webScreenStreamRef.current.getTracks().forEach((t) => t.stop());
-      webScreenStreamRef.current = null;
-    }
-    webScreenVideoRef.current = null;
+    cleanupWebScreenVision();
     void getDesktopBridge()?.callBar?.hide().catch(() => undefined);
     void getDesktopBridge()?.voice?.resetVisionSession(callIdRef.current || undefined);
     setPhase('ending');
@@ -2153,6 +2316,9 @@ export const VoiceCallOverlay: React.FC<{ hiddenByNav?: boolean }> = ({ hiddenBy
 
     const ws = wsRef.current;
     if (ws && ws.readyState === WebSocket.OPEN) {
+      if (screenVisionEnabledRef.current) {
+        void pushLiveScreenFrameRef.current(true);
+      }
       try {
         ws.send(
           JSON.stringify({
@@ -2617,6 +2783,9 @@ export const VoiceCallOverlay: React.FC<{ hiddenByNav?: boolean }> = ({ hiddenBy
   const handleManualCommit = () => {
     const ws = wsRef.current;
     if (!ws || ws.readyState !== WebSocket.OPEN) return;
+    if (screenVisionEnabledRef.current) {
+      void pushLiveScreenFrameRef.current(true);
+    }
     try {
       ws.send(JSON.stringify({ type: 'input_audio_buffer.commit' }));
       vadRef.current?.reset();
@@ -3280,8 +3449,8 @@ export const VoiceCallOverlay: React.FC<{ hiddenByNav?: boolean }> = ({ hiddenBy
               }
               title={
                 screenVisionEnabled
-                  ? bi('关闭实时看屏幕（开口自动推帧）', 'Disable live screen vision', lang)
-                  : bi('开启实时看屏幕（开口自动推帧）', 'Enable live screen vision (frames on speech)', lang)
+                  ? bi('关闭实时看屏幕（同时清空本通画面记忆）', 'Disable live screen vision (clears call screen memory)', lang)
+                  : bi('开启实时看屏幕（支持持续观看与回溯）', 'Enable live screen vision (continuous watch-along & recall)', lang)
               }
               className={`w-10 h-10 rounded-full flex items-center justify-center transition cursor-pointer active:scale-95 ${
                 screenVisionEnabled

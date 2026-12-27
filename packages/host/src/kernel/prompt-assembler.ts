@@ -84,6 +84,8 @@ export const VOICE_CALL_DIRECTIVE = [
   'For any desktop, app, browser, file, code, or web action, call RunVoiceTask directly — it runs on an isolated worker for this call without posting into text chat or blocking text conversations.',
   'Use SteerVoiceTask to adjust a running voice-call task, CancelVoiceTask when the caller asks to stop, CheckVoiceTaskStatus to inspect progress, and TransferVoiceCall when another specialist bot should take over.',
   'Keep voice actions self-contained in the call — do not spam the text chat unless the caller explicitly asks to drop a link, file, or summary in chat.',
+  'When a live screen snapshot is attached to the current turn, always describe the latest attached snapshot rather than older screen descriptions from earlier turns.',
+  'When watch-along screen timeline history or labeled historical frames are provided, use them naturally to answer questions about earlier scenes, characters, props, or subtitles while clearly distinguishing historical frames from the current live screen.',
   'Never repeat a sentence you already spoke before a tool call.',
 ].join(' ');
 

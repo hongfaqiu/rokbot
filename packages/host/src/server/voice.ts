@@ -4,6 +4,7 @@ import type { IncomingMessage } from 'node:http';
 import type { Duplex } from 'node:stream';
 import { WebSocketServer, type WebSocket } from 'ws';
 import type { EventBus } from '../events/bus.js';
+import { VoiceScreenTimeline } from '../kernel/engine/index.js';
 import type { AgentKernel } from '../kernel/kernel.js';
 import type { FetchLike } from '../kernel/providers/types.js';
 import type { HostDatabase } from '../storage/db.js';
@@ -1034,7 +1035,7 @@ function mergeVoiceCallTurns(
 }
 
 export class VoiceGateway {
-  private readonly wss = new WebSocketServer({ noServer: true, maxPayload: 2 * 1024 * 1024 });
+  private readonly wss = new WebSocketServer({ noServer: true, maxPayload: 4 * 1024 * 1024 });
   private readonly pending = new Map<string, PendingVoiceSession>();
   private readonly activeCallsByDevice = new Map<string, { callId: string; agentId: string; startedAt: number; ws: WebSocket }>();
   private readonly activeCallsByAgent = new Map<string, ActiveAgentCall>();
@@ -2024,24 +2025,114 @@ export class VoiceGateway {
     });
     sendEvent('conversation.created', { conversation: { id: `conv-${session.agentId}` } });
 
-    const MAX_VISION_BUFFER = 2;
+    interface LiveVisionSnapshot {
+      image?: { mimeType: string; base64: string };
+      note?: string;
+      capturedAtMs: number;
+      seq: number;
+    }
     const VISION_TTL_MS = 90_000;
+    const TURN_PREFETCH_MAX_AGE_MS = 1_500;
+    const SCREEN_QUERY_MAX_AGE_MS = 500;
+    const FRAME_PULL_TIMEOUT_MS = 1_200;
     const MAX_VISION_IMAGE_BASE64_LEN = 2_000_000; // ~1.5 MB decoded
-    const visionBuffer: Array<{ mimeType: string; base64: string; capturedAtMs: number }> = [];
-    let latestVisionNote: { text: string; capturedAtMs: number } | null = null;
 
-    const getFreshVisionContext = (): { images: Array<{ mimeType: string; base64: string }>; note?: string } | undefined => {
-      const cutoff = Date.now() - VISION_TTL_MS;
-      while (visionBuffer.length > 0 && visionBuffer[0]!.capturedAtMs < cutoff) {
-        visionBuffer.shift();
+    let screenVisionActive = false;
+    let clientSupportsFramePull = false;
+    let latestVision: LiveVisionSnapshot | null = null;
+    let visionSeq = 0;
+    const screenTimeline =
+      typeof (this.kernel as { createVoiceScreenTimeline?: unknown } | undefined)?.createVoiceScreenTimeline ===
+      'function'
+        ? this.kernel!.createVoiceScreenTimeline(session.agentId, session.userId, callId)
+        : new VoiceScreenTimeline({ callId, archiveDir: null });
+    const pendingVisionPulls = new Map<
+      string,
+      { resolve: (snap: LiveVisionSnapshot | null) => void; timer: ReturnType<typeof setTimeout> }
+    >();
+
+    const clearAllPendingPulls = (value: LiveVisionSnapshot | null) => {
+      for (const [id, entry] of pendingVisionPulls.entries()) {
+        clearTimeout(entry.timer);
+        pendingVisionPulls.delete(id);
+        entry.resolve(value);
       }
-      if (latestVisionNote && latestVisionNote.capturedAtMs < cutoff) {
-        latestVisionNote = null;
+    };
+
+    const resolvePendingPull = (requestId: string | undefined, snap: LiveVisionSnapshot | null) => {
+      if (requestId) {
+        const entry = pendingVisionPulls.get(requestId);
+        if (entry) {
+          clearTimeout(entry.timer);
+          pendingVisionPulls.delete(requestId);
+          entry.resolve(snap);
+        }
+        return;
       }
-      const images = visionBuffer.map(({ mimeType, base64 }) => ({ mimeType, base64 }));
-      const note = latestVisionNote?.text;
-      if (images.length === 0 && !note) return undefined;
-      return { images, ...(note ? { note } : {}) };
+      if (snap?.image && pendingVisionPulls.size > 0) {
+        clearAllPendingPulls(snap);
+      }
+    };
+
+    const getFreshVisionContext = ():
+      | {
+          images: Array<{ mimeType: string; base64: string }>;
+          note?: string;
+          capturedAtMs?: number;
+          seq?: number;
+          screenVisionActive?: boolean;
+        }
+      | undefined => {
+      const nowMs = Date.now();
+      if (latestVision && nowMs - latestVision.capturedAtMs > VISION_TTL_MS) {
+        latestVision = null;
+      }
+      if (!latestVision && !screenVisionActive) return undefined;
+      const images = latestVision?.image ? [latestVision.image] : [];
+      const note = latestVision?.note;
+      if (images.length === 0 && !note && !screenVisionActive) return undefined;
+      return {
+        images,
+        ...(note ? { note } : {}),
+        ...(latestVision ? { capturedAtMs: latestVision.capturedAtMs, seq: latestVision.seq } : {}),
+        screenVisionActive,
+      };
+    };
+
+    const requestFreshVisionFrame = async (opts: {
+      reason: string;
+      maxAgeMs: number;
+      timeoutMs?: number;
+      force?: boolean;
+    }) => {
+      const nowMs = Date.now();
+      if (latestVision?.image && nowMs - latestVision.capturedAtMs <= opts.maxAgeMs) {
+        return getFreshVisionContext();
+      }
+      if (!screenVisionActive || !clientSupportsFramePull || ws.readyState !== ws.OPEN) {
+        return getFreshVisionContext();
+      }
+      const requestId = `vpull-${uuid().slice(0, 10)}`;
+      const timeoutMs = Math.max(200, opts.timeoutMs ?? FRAME_PULL_TIMEOUT_MS);
+      await new Promise<LiveVisionSnapshot | null>((resolve) => {
+        const timer = setTimeout(() => {
+          pendingVisionPulls.delete(requestId);
+          resolve(latestVision);
+        }, timeoutMs);
+        pendingVisionPulls.set(requestId, { resolve, timer });
+        try {
+          sendEvent('voice.request_screen_frame', {
+            requestId,
+            reason: opts.reason,
+            force: opts.force ?? true,
+          });
+        } catch {
+          clearTimeout(timer);
+          pendingVisionPulls.delete(requestId);
+          resolve(latestVision);
+        }
+      });
+      return getFreshVisionContext();
     };
 
     let speechChunks = 0;
@@ -2122,6 +2213,14 @@ export class VoiceGateway {
                 }
               },
               getVisionContext: () => getFreshVisionContext(),
+              isScreenVisionActive: () => screenVisionActive,
+              getScreenTimeline: () => screenTimeline,
+              requestFreshVision: (opts) =>
+                requestFreshVisionFrame({
+                  reason: opts.reason,
+                  maxAgeMs: opts.maxAgeMs ?? (opts.reason === 'voice_turn_start' ? TURN_PREFETCH_MAX_AGE_MS : SCREEN_QUERY_MAX_AGE_MS),
+                  force: opts.force ?? true,
+                }),
             },
           ),
         )
@@ -2218,6 +2317,17 @@ export class VoiceGateway {
             },
             activeCall.voice,
           );
+        }
+        if (typeof sObj.screenVisionEnabled === 'boolean') {
+          screenVisionActive = sObj.screenVisionEnabled;
+          if (!screenVisionActive) {
+            latestVision = null;
+            screenTimeline.clear();
+            clearAllPendingPulls(null);
+          }
+        }
+        if (typeof sObj.screenFramePull === 'boolean') {
+          clientSupportsFramePull = sObj.screenFramePull;
         }
         const previousVadConfig = vadConfig;
         vadConfig = resolveVadConfigUpdate(sObj, vadConfig);
@@ -2407,14 +2517,28 @@ export class VoiceGateway {
         if (!cancelActiveResponse()) {
           sendEvent('response.cancelled', {});
         }
+      } else if (type === 'input_image.clear') {
+        screenVisionActive = false;
+        latestVision = null;
+        screenTimeline.clear();
+        clearAllPendingPulls(null);
+        sendEvent('input_image.cleared', { atMs: Date.now() });
       } else if (type === 'input_image.update') {
+        const requestId =
+          typeof msg.requestId === 'string' && msg.requestId.trim() ? msg.requestId.trim() : undefined;
+        if (msg.unavailable === true) {
+          resolvePendingPull(requestId, null);
+          return;
+        }
         const rawImage = typeof msg.image === 'string' ? msg.image.trim() : '';
         const rawNote = typeof msg.note === 'string' ? msg.note.trim().slice(0, 4000) : '';
         const atMs = Date.now();
         let acceptedImage = false;
+        let parsedImage: { mimeType: string; base64: string } | undefined;
         if (rawImage) {
           const match = /^data:(image\/(?:jpeg|jpg|png|webp));base64,([A-Za-z0-9+/=]+)$/i.exec(rawImage);
           if (!match) {
+            resolvePendingPull(requestId, null);
             sendEvent('error', {
               error: { type: 'invalid_request_error', code: 'invalid_image', message: 'image must be a base64 data URL (jpeg/png/webp)' },
             });
@@ -2424,24 +2548,58 @@ export class VoiceGateway {
           const mimeType = mimeRaw === 'image/jpg' ? 'image/jpeg' : mimeRaw;
           const base64 = match[2]!;
           if (base64.length > MAX_VISION_IMAGE_BASE64_LEN) {
+            resolvePendingPull(requestId, null);
             sendEvent('error', {
               error: { type: 'invalid_request_error', code: 'image_too_large', message: 'vision frame exceeds 1.5MB limit' },
             });
             return;
           }
-          visionBuffer.push({ mimeType, base64, capturedAtMs: atMs });
-          while (visionBuffer.length > MAX_VISION_BUFFER) {
-            visionBuffer.shift();
-          }
+          parsedImage = { mimeType, base64 };
           acceptedImage = true;
         }
-        if (rawNote) {
-          latestVisionNote = { text: rawNote, capturedAtMs: atMs };
+        if (acceptedImage && parsedImage) {
+          screenVisionActive = true;
+          visionSeq += 1;
+          latestVision = {
+            image: parsedImage,
+            ...(rawNote ? { note: rawNote } : {}),
+            capturedAtMs: atMs,
+            seq: visionSeq,
+          };
+          screenTimeline.ingestFrame({
+            mimeType: parsedImage.mimeType,
+            base64: parsedImage.base64,
+            ...(rawNote ? { note: rawNote } : {}),
+            capturedAtMs: atMs,
+            seq: visionSeq,
+          });
+          resolvePendingPull(requestId, latestVision);
+        } else if (rawNote) {
+          screenVisionActive = true;
+          visionSeq += 1;
+          const freshImage =
+            latestVision?.image && atMs - latestVision.capturedAtMs <= VISION_TTL_MS
+              ? latestVision.image
+              : undefined;
+          latestVision = {
+            ...(freshImage ? { image: freshImage } : {}),
+            note: rawNote,
+            capturedAtMs: atMs,
+            seq: visionSeq,
+          };
+          resolvePendingPull(requestId, latestVision);
+        } else if (msg.unchanged === true && latestVision) {
+          latestVision = { ...latestVision, capturedAtMs: atMs };
+          resolvePendingPull(requestId, latestVision);
+        } else if (requestId) {
+          resolvePendingPull(requestId, latestVision);
         }
         sendEvent('input_image.accepted', {
-          bufferedCount: visionBuffer.length,
-          hasNote: Boolean(rawNote),
+          bufferedCount: latestVision?.image ? 1 : 0,
+          hasNote: Boolean(latestVision?.note),
           acceptedImage,
+          ...(requestId ? { requestId } : {}),
+          seq: visionSeq,
           atMs,
         });
         if (msg.triggerTurn === true && (acceptedImage || rawNote)) {
@@ -2515,6 +2673,8 @@ export class VoiceGateway {
     ws.on('close', () => {
       if (closedHandled) return;
       closedHandled = true;
+      screenTimeline.dispose();
+      clearAllPendingPulls(null);
       if (activeResponse && !activeResponse.completed) {
         activeResponse.cancelled = true;
         activeResponse.abortController.abort();
@@ -2675,7 +2835,31 @@ export class VoiceGateway {
     echoHooks?: {
       getRecentAssistantEcho: () => string | null;
       onAssistantSpoken: (text: string) => void;
-      getVisionContext?: () => { images: Array<{ mimeType: string; base64: string }>; note?: string } | undefined;
+      getVisionContext?: () =>
+        | {
+            images: Array<{ mimeType: string; base64: string }>;
+            note?: string;
+            capturedAtMs?: number;
+            seq?: number;
+            screenVisionActive?: boolean;
+          }
+        | undefined;
+      isScreenVisionActive?: () => boolean;
+      getScreenTimeline?: () => VoiceScreenTimeline | undefined;
+      requestFreshVision?: (opts: {
+        reason: string;
+        maxAgeMs?: number;
+        force?: boolean;
+      }) => Promise<
+        | {
+            images: Array<{ mimeType: string; base64: string }>;
+            note?: string;
+            capturedAtMs?: number;
+            seq?: number;
+            screenVisionActive?: boolean;
+          }
+        | undefined
+      >;
     },
   ): Promise<void> {
     const now = Date.now();
@@ -2687,7 +2871,13 @@ export class VoiceGateway {
     let userWav: Buffer | null = null;
     let sttDroppedAsEcho = false;
     let sttErrorDetail: string | undefined;
+    let prefetchedVision: Promise<unknown> | undefined;
     if (userPcm && userPcm.length > 0) {
+      if (echoHooks?.isScreenVisionActive?.() && echoHooks?.requestFreshVision) {
+        prefetchedVision = echoHooks
+          .requestFreshVision({ reason: 'voice_turn_start', maxAgeMs: 1_500, force: true })
+          .catch(() => undefined);
+      }
       const sttPcm = normalizePcm16ForStt(userPcm);
       userWav = encodePcm16ToWav(sttPcm, SAMPLE_RATE, 1);
       if (!resolvedUserText) {
@@ -2887,7 +3077,30 @@ export class VoiceGateway {
 
     let replyText = '';
     if (!isDemoMode && this.kernel) {
-      const visionContext = echoHooks?.getVisionContext?.();
+      if (prefetchedVision) {
+        await prefetchedVision;
+      }
+      const rawVision = echoHooks?.getVisionContext?.();
+      const screenActive = Boolean(echoHooks?.isScreenVisionActive?.());
+      const screenTimeline = echoHooks?.getScreenTimeline?.();
+      const hasTimelineHistory = Boolean(screenTimeline?.hasHistory());
+      const visionContext =
+        rawVision || screenActive || hasTimelineHistory
+          ? {
+              images: rawVision?.images ?? [],
+              ...(rawVision?.note ? { note: rawVision.note } : {}),
+              ...(rawVision?.capturedAtMs !== undefined ? { capturedAtMs: rawVision.capturedAtMs } : {}),
+              ...(rawVision?.seq !== undefined ? { seq: rawVision.seq } : {}),
+              ...(screenActive ? { screenVisionActive: true } : {}),
+              ...(screenTimeline ? { timeline: screenTimeline } : {}),
+              ...(echoHooks?.requestFreshVision
+                ? {
+                    requestFreshFrame: (reason: string) =>
+                      echoHooks.requestFreshVision!({ reason, maxAgeMs: 500, force: true }),
+                  }
+                : {}),
+            }
+          : undefined;
       const llmRes = (await this.kernel.streamVoiceTurn(
         session.agentId,
         ownerUserId,

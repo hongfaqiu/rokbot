@@ -4344,6 +4344,141 @@ export class RokBotApi {
   }
 
   // Audio & Voice
+  async startTeachRecording(agentId: string, title?: string): Promise<Record<string, unknown>> {
+    const r = await this.transport.request<Record<string, unknown>>({
+      method: 'POST',
+      path: '/api/startTeachRecording',
+      body: { agentId, ...(title ? { title } : {}) },
+    });
+    return r.data;
+  }
+
+  async recordTeachFrame(
+    agentId: string,
+    payload: {
+      imageBase64: string;
+      mimeType?: string;
+      trigger?: 'start' | 'periodic' | 'window' | 'click' | 'annotation' | 'pick' | 'manual';
+      note?: string;
+      cursor?: {
+        x: number;
+        y: number;
+        nx?: number;
+        ny?: number;
+        displayWidth?: number;
+        displayHeight?: number;
+        appName?: string;
+        windowTitle?: string;
+        element?: { role?: string; roleDescription?: string; label?: string; value?: string; url?: string };
+      };
+      annotations?: Array<{
+        tool: 'pen' | 'arrow' | 'rect';
+        color?: string;
+        label?: string;
+        points: Array<{ x: number; y: number }>;
+      }>;
+      caption?: string;
+      capturedAtMs?: number;
+    },
+  ): Promise<{
+    ok: boolean;
+    framesCount: number;
+    annotationsCount: number;
+  }> {
+    const r = await this.transport.request<{
+      ok: boolean;
+      framesCount: number;
+      annotationsCount: number;
+    }>({
+      method: 'POST',
+      path: '/api/recordTeachFrame',
+      body: { agentId, ...payload },
+    });
+    return r.data;
+  }
+
+  async recordTeachNarration(
+    agentId: string,
+    payload: { text?: string; audioBase64?: string; mimeType?: string; language?: string; timestampMs?: number },
+  ): Promise<{ ok: boolean; text: string; segment: { seq: number; elapsedLabel: string; text: string } | null }> {
+    const r = await this.transport.request<{
+      ok: boolean;
+      text: string;
+      segment: { seq: number; elapsedLabel: string; text: string } | null;
+    }>({
+      method: 'POST',
+      path: '/api/recordTeachNarration',
+      body: { agentId, ...payload },
+      timeoutMs: 125_000,
+    });
+    return r.data;
+  }
+
+  async stopTeachRecording(
+    agentId: string,
+    opts: { saveSkill?: boolean; synthesize?: boolean } = {},
+  ): Promise<{
+    ok?: boolean;
+    synthesized?: boolean;
+    status?: string;
+    draft?: { title: string; description: string; content: string };
+    generatedSkillId?: string;
+    generatedSkillContent?: string;
+    framesUsed?: number;
+  }> {
+    const r = await this.transport.request<{
+      ok?: boolean;
+      synthesized?: boolean;
+      status?: string;
+      draft?: { title: string; description: string; content: string };
+      generatedSkillId?: string;
+      generatedSkillContent?: string;
+      framesUsed?: number;
+    }>({
+      method: 'POST',
+      path: '/api/stopTeachRecording',
+      body: { agentId, ...opts },
+      timeoutMs: 65_000,
+    });
+    return r.data;
+  }
+
+  async cancelTeachRecording(agentId: string): Promise<{ ok: boolean; status: string }> {
+    const r = await this.transport.request<{ ok: boolean; status: string }>({
+      method: 'POST',
+      path: '/api/cancelTeachRecording',
+      body: { agentId },
+    });
+    return r.data;
+  }
+
+  async confirmTeachSkillDraft(
+    agentId: string,
+    overrides: { title?: string; description?: string; content?: string },
+  ): Promise<{ ok: boolean; skillId?: string; title: string; description: string; content: string }> {
+    const r = await this.transport.request<{
+      ok: boolean;
+      skillId?: string;
+      title: string;
+      description: string;
+      content: string;
+    }>({
+      method: 'POST',
+      path: '/api/confirmTeachSkillDraft',
+      body: { agentId, ...overrides },
+    });
+    return r.data;
+  }
+
+  async discardTeachSkillDraft(agentId: string): Promise<{ ok: boolean; status: string }> {
+    const r = await this.transport.request<{ ok: boolean; status: string }>({
+      method: 'POST',
+      path: '/api/discardTeachSkillDraft',
+      body: { agentId },
+    });
+    return r.data;
+  }
+
   async transcribeAudio(audioBase64: string, mimeType = 'audio/webm', language?: string): Promise<VoiceTranscriptionResponse> {
     const r = await this.transport.request<VoiceTranscriptionResponse>({
       method: 'POST',

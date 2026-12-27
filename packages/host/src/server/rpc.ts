@@ -17,7 +17,8 @@ import type { EventBus } from '../events/bus.js';
 import type { CuaRelay } from '../kernel/cua-relay.js';
 import type { AgentKernel } from '../kernel/kernel.js';
 import type { ModelRouter } from '../kernel/router.js';
-import type { TeachRecordingService } from '../kernel/teach.js';
+import type { TeachAnnotationStroke, TeachCursorMeta, TeachFrameTrigger, TeachRecordingService } from '../kernel/teach.js';
+import { transcribeAudio } from './external-services.js';
 import { isValidCron, type AutomationScheduler } from '../kernel/scheduler.js';
 import { normalizeAvatarStyle, type AgentRecord, type HostDatabase } from '../storage/db.js';
 import {
@@ -252,6 +253,11 @@ const MEMBER_ALLOWED_METHODS = new Set([
   'stopTeachRecording',
   'getTeachRecordingStatus',
   'recordTeachEvent',
+  'recordTeachFrame',
+  'recordTeachNarration',
+  'cancelTeachRecording',
+  'confirmTeachSkillDraft',
+  'discardTeachSkillDraft',
   'getBoxRuntimeInfo',
   'listBoxWindows',
   'focusBoxWindow',
@@ -1953,13 +1959,93 @@ export class RpcRouter {
         };
       }
 
+      case 'recordTeachFrame': {
+        const id = optStr(args, 'agentId', method) ?? str(args, 'id', method, { min: 1 });
+        this.deps.auth.assertAgentAccess(auth, id);
+        if (!this.deps.teach) throw notFound('teach recording service unavailable');
+        const imageBase64 = optStr(args, 'imageBase64', method) ?? optStr(args, 'image', method);
+        if (!imageBase64) throw badRequest('imageBase64 is required');
+        return this.deps.teach.recordFrame(id, {
+          imageBase64,
+          mimeType: optStr(args, 'mimeType', method),
+          trigger: optStr(args, 'trigger', method) as TeachFrameTrigger | undefined,
+          note: optStr(args, 'note', method),
+          cursor: args.cursor && typeof args.cursor === 'object' ? (args.cursor as TeachCursorMeta) : undefined,
+          annotations: Array.isArray(args.annotations)
+            ? (args.annotations as TeachAnnotationStroke[])
+            : undefined,
+          caption: optStr(args, 'caption', method),
+          capturedAtMs: optNum(args, 'capturedAtMs', method),
+        });
+      }
+
+      case 'recordTeachNarration': {
+        const id = optStr(args, 'agentId', method) ?? str(args, 'id', method, { min: 1 });
+        this.deps.auth.assertAgentAccess(auth, id);
+        if (!this.deps.teach) throw notFound('teach recording service unavailable');
+        let text = optStr(args, 'text', method)?.trim() ?? '';
+        const audioBase64 = optStr(args, 'audioBase64', method);
+        if (!text && audioBase64) {
+          const cleanB64 = audioBase64.replace(/^data:[^;]+;base64,/i, '').trim();
+          const buf = Buffer.from(cleanB64, 'base64');
+          if (buf.length > 0) {
+            const stt = await transcribeAudio(this.deps.db.dataDir, {
+              audio: buf,
+              mimeType: optStr(args, 'mimeType', method) ?? 'audio/webm',
+              filename: 'teach-narration.webm',
+              language: optStr(args, 'language', method),
+            });
+            text = stt?.text?.trim() ?? '';
+          }
+        }
+        const segment = this.deps.teach.recordNarration(id, {
+          text,
+          timestampMs: optNum(args, 'timestampMs', method),
+        });
+        return { ok: true, text, segment };
+      }
+
+      case 'cancelTeachRecording': {
+        const id = optStr(args, 'agentId', method) ?? str(args, 'id', method, { min: 1 });
+        this.deps.auth.assertAgentAccess(auth, id);
+        if (!this.deps.teach) throw notFound('teach recording service unavailable');
+        return this.deps.teach.cancelRecording(id, auth.user.id);
+      }
+
       case 'stopTeachRecording': {
         const id = optStr(args, 'agentId', method) ?? str(args, 'id', method, { min: 1 });
         this.deps.auth.assertAgentAccess(auth, id);
         if (!this.deps.teach) throw notFound('teach recording service unavailable');
+        const shouldSynthesize = optBool(args, 'synthesize', method) === true;
+        if (shouldSynthesize) {
+          return await this.deps.teach.synthesizeMultimodalSkill(
+            id,
+            auth.user.id,
+            (input) => this.deps.kernel.synthesizeTeachSkill(id, auth.user.id, input),
+            { saveSkill: optBool(args, 'saveSkill', method) === true },
+          );
+        }
         return this.deps.teach.stopRecording(id, auth.user.id, {
           saveSkill: optBool(args, 'saveSkill', method),
         });
+      }
+
+      case 'confirmTeachSkillDraft': {
+        const id = optStr(args, 'agentId', method) ?? str(args, 'id', method, { min: 1 });
+        this.deps.auth.assertAgentAccess(auth, id);
+        if (!this.deps.teach) throw notFound('teach recording service unavailable');
+        return this.deps.teach.confirmSkillDraft(id, auth.user.id, {
+          title: optStr(args, 'title', method),
+          description: optStr(args, 'description', method),
+          content: optStr(args, 'content', method),
+        });
+      }
+
+      case 'discardTeachSkillDraft': {
+        const id = optStr(args, 'agentId', method) ?? str(args, 'id', method, { min: 1 });
+        this.deps.auth.assertAgentAccess(auth, id);
+        if (!this.deps.teach) throw notFound('teach recording service unavailable');
+        return this.deps.teach.discardSkillDraft(id, auth.user.id);
       }
 
       case 'getTeachRecordingStatus': {

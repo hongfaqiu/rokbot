@@ -43,6 +43,7 @@ import {
 } from '@/lib/desktop-focus';
 import { EMOJI_CATALOG } from '@/lib/reactions';
 import { generateNonce, useChatStore } from '@/stores/chat-store';
+import { TeachRecorderPanel } from './TeachRecorderPanel';
 import { useRosterStore } from '@/stores/roster-store';
 import { useSessionStore } from '@/stores/session-store';
 import { useUiStore } from '@/stores/ui-store';
@@ -470,6 +471,7 @@ export const Composer: React.FC<ComposerProps> = ({
   });
 
   const [attachOpen, setAttachOpen] = useState(false);
+  const [teachPanelOpen, setTeachPanelOpen] = useState(false);
 
   useEffect(() => {
     onAttachOpenChange?.(attachOpen);
@@ -2194,6 +2196,36 @@ export const Composer: React.FC<ComposerProps> = ({
         className="mb-1.5"
       />
 
+      {/* Teach-by-Demonstration recorder panel */}
+      {teachPanelOpen && (
+        <TeachRecorderPanel
+          agent={agent}
+          onClose={() => setTeachPanelOpen(false)}
+          onRunSkill={(skillTitle) => {
+            void api
+              .sendPrompt({
+                agentId: agent.id,
+                prompt: bi(
+                  `请按刚学会的技能「${skillTitle}」执行一遍。`,
+                  `Please run the newly learned skill "${skillTitle}".`,
+                  lang,
+                ),
+                clientNonce: generateNonce(),
+              })
+              .catch(() => undefined);
+          }}
+          onSendDraftToChat={(skillTitle, skillContent) => {
+            const msg = bi(
+              `帮我微调刚录屏学会的技能「${skillTitle}」：\n\n${skillContent}`,
+              `Help me refine the recorded skill "${skillTitle}":\n\n${skillContent}`,
+              lang,
+            );
+            setDraftText(agent.id, msg);
+            textareaRef.current?.focus({ preventScroll: true });
+          }}
+        />
+      )}
+
       {/* Unified Sand frosted composer glass box (inline quote + staged attachments + input row) */}
       <div className="relative flex flex-col rounded-[24px] rok-glass bg-[var(--rok-bg-card)]/95 border border-[var(--rok-glass-stroke)] shadow-[var(--rok-shadow-composer)] rok-squircle">
         {/* Compact borderless inline Quote strip inside composer */}
@@ -2420,9 +2452,7 @@ export const Composer: React.FC<ComposerProps> = ({
                 data-testid="composer-teach-task-btn"
                 onClick={() => {
                   setAttachOpen(false);
-                  const starter = bi('教它做一项任务：', 'Teach it a task: ', lang);
-                  setDraftText(agent.id, draft.text ? `${draft.text}\n${starter}` : starter);
-                  textareaRef.current?.focus({ preventScroll: true });
+                  setTeachPanelOpen(true);
                 }}
                 className="w-full px-2.5 py-2 rounded-[10px] flex items-center gap-2.5 hover:bg-[#1c1c1c0d] dark:hover:bg-white/10 text-left cursor-pointer transition"
               >

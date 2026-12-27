@@ -31,6 +31,12 @@ export type TurnDispatchLane =
   | 'WORKER_EXEC'
   | 'CONTINUE_WORKER';
 
+export type VoiceScreenIntent =
+  | 'FRESH_SCREEN_QA'
+  | 'SCREEN_HISTORY_QA'
+  | 'SCREEN_ACTION'
+  | 'NO_SCREEN';
+
 export type WorkerToolDomain =
   | 'CODE_WORKSPACE'
   | 'DESKTOP_CUA'
@@ -69,6 +75,22 @@ const FAST_READ_HINT_RE =
 
 const SIMPLE_DIRECT_CHAT_RE =
   /^(?:你好|嗨|嘿|哈喽|早|晚安|谢谢|辛苦了|好的|收到|嗯嗯|明白了|懂了|哈哈+|哇|赞|厉害|hi|hello|hey|thanks|thank you|ok|okay|got it|cool|nice|great)[！!？?。.~～\s]*$/i;
+
+const VOICE_SCREEN_ACTION_RE =
+  /(?:帮我点|点一下|点击|打开.*(?:应用|窗口|网页|Safari|Chrome)|操作.*(?:电脑|桌面|屏幕|MBP|Mac)|修一下屏幕上|帮我填|帮我关掉|切换窗口|滚动|\b(?:click|tap|press|type into|scroll|open\s+(?:the\s+|my\s+)?(?:app|window|browser|safari|chrome)|operate|control\s+(?:my|the)\s+(?:mac|pc|computer|desktop|screen))\b)/i;
+
+const VOICE_SCREEN_QA_RE =
+  /(?:屏幕|画面|页面|界面|窗口|上面写|上面是|显示.*什么|看.*屏幕|看到了吗|看见.*吗|这是什么|这页|这个报错|报错|错误信息|这里怎么|图里|图中|截图|切过来|换页面|现在.*看|what'?s on (?:my |the )?screen|what do you see|look at (?:this|my screen)|read (?:this|the screen)|on screen|current screen|this window|this error|this page|can you see)/i;
+
+const VOICE_SCREEN_HISTORY_RE =
+  /(?:刚才|刚刚|之前|前面|开头|一开始|最开始|片头|上一段|上一幕|上一个|几分钟前|\d+\s*(?:分钟|小时|秒)(?:前|之前)|半小时前|到目前为止|目前为止|整部|这部(?:电影|剧|视频)|剧情|伏笔|总结一下(?:前面|刚才|剧情)|对比|变化|演了什么|讲了什么|发生了什么|谁杀|谁是|那个(?:男|女|人|配角|反派|角色|报错|窗口|页面)|那句台词|那把|那张|第\s*\d{1,2}[:：]\d{2}|what happened (?:earlier|before|so far|at the beginning)|earlier|previously|minutes?\s*ago|hours?\s*ago|at the start|beginning of|so far|recap|summarize (?:the )?(?:movie|video|plot|story)|who was that|what did (?:he|she|they) say|previous scene|just flashed)/i;
+
+const VISUAL_DETAIL_QA_RE =
+  /(?:穿.*什么|颜色|长什么样|上面写|字写|画面里|左边|右边|背景|表情|细节|什么样子|手里拿|长啥样|什么装|什么样|\b(?:what color|wearing|written|look like|holding|background|detail)\b)/i;
+
+export function isVisualDetailQuestion(text: string): boolean {
+  return VISUAL_DETAIL_QA_RE.test(String(text ?? '').trim());
+}
 
 const DESKTOP_CUA_DOMAIN_RE =
   /(?:桌面|屏幕|截屏|截图|窗口|点击|鼠标|键盘|按键|打开应用|mac\s*应用|finder|wechat|微信|chrome\s*窗口|safari|gui|cua|screenshot|click|window|desktop|launch app|press key|hotkey)/i;
@@ -310,6 +332,98 @@ export async function classifyTurnDispatchLane(params: {
     // Fail-safe fallback
   }
   return { lane: 'DIRECT_CHAT', source: 'fallback' };
+}
+
+/**
+ * Decide whether a voice turn needs the current live frame, watch-along screen history recall,
+ * a screen action dispatch, or no screen context at all (0ms heuristics + optional fast JEV decision fallback).
+ */
+export async function classifyVoiceScreenIntent(params: {
+  userText: string;
+  screenVisionActive: boolean;
+  hasBufferedFrame: boolean;
+  hasScreenHistory?: boolean;
+  decisionProvider?: DecisionProvider | null;
+  timeoutMs?: number;
+  signal?: AbortSignal;
+}): Promise<{
+  intent: VoiceScreenIntent;
+  source: 'heuristic' | 'decision' | 'fallback';
+  latencyMs?: number;
+  usage?: { input: number; output: number; cacheRead?: number; cacheWrite?: number };
+}> {
+  const hasHistory = Boolean(params.hasScreenHistory);
+  if (!params.screenVisionActive && !params.hasBufferedFrame && !hasHistory) {
+    return { intent: 'NO_SCREEN', source: 'heuristic' };
+  }
+  const text = String(params.userText ?? '').trim();
+  if (!text) {
+    return { intent: 'NO_SCREEN', source: 'fallback' };
+  }
+  if (VOICE_SCREEN_ACTION_RE.test(text)) {
+    return { intent: 'SCREEN_ACTION', source: 'heuristic' };
+  }
+  if (VOICE_SCREEN_HISTORY_RE.test(text)) {
+    return { intent: 'SCREEN_HISTORY_QA', source: 'heuristic' };
+  }
+  if (VOICE_SCREEN_QA_RE.test(text)) {
+    return { intent: 'FRESH_SCREEN_QA', source: 'heuristic' };
+  }
+  if (SIMPLE_DIRECT_CHAT_RE.test(text) || isUnrelatedChatMessage(text)) {
+    return { intent: 'NO_SCREEN', source: 'heuristic' };
+  }
+
+  if ((params.screenVisionActive || hasHistory) && isUsableDecisionProvider(params.decisionProvider)) {
+    const candidates: VoiceScreenIntent[] = hasHistory
+      ? ['FRESH_SCREEN_QA', 'SCREEN_HISTORY_QA', 'SCREEN_ACTION', 'NO_SCREEN']
+      : ['FRESH_SCREEN_QA', 'SCREEN_ACTION', 'NO_SCREEN'];
+    try {
+      const res = await params.decisionProvider.decide({
+        instruction: [
+          'The caller is using live screen sharing / watch-along during a voice call. Classify their utterance into exactly ONE label:',
+          '- FRESH_SCREEN_QA: asking about what is RIGHT NOW on the current screen.',
+          hasHistory
+            ? '- SCREEN_HISTORY_QA: asking about earlier scenes, past screens, plot recap, characters, subtitles, or events seen earlier in this watch-along session.'
+            : '',
+          '- SCREEN_ACTION: asking the assistant to perform an action on the screen, computer, app, or browser.',
+          '- NO_SCREEN: casual chat or topic unrelated to what is or was on screen.',
+          'Reply with only the label.',
+        ]
+          .filter(Boolean)
+          .join('\n'),
+        input: text.slice(0, 600),
+        candidates,
+        timeoutMs: clampTimeoutMs(params.timeoutMs ?? 350),
+        signal: params.signal,
+      });
+      const label = res.label;
+      if (
+        label === 'FRESH_SCREEN_QA' ||
+        (label === 'SCREEN_HISTORY_QA' && hasHistory) ||
+        label === 'SCREEN_ACTION' ||
+        label === 'NO_SCREEN'
+      ) {
+        return {
+          intent: label,
+          source: 'decision',
+          latencyMs: res.latencyMs,
+          ...(res.usage ? { usage: res.usage } : {}),
+        };
+      }
+    } catch {
+      // Fail-safe fallback below
+    }
+  }
+
+  return {
+    intent:
+      params.screenVisionActive || params.hasBufferedFrame
+        ? 'FRESH_SCREEN_QA'
+        : hasHistory
+          ? 'SCREEN_HISTORY_QA'
+          : 'NO_SCREEN',
+    source: 'fallback',
+  };
 }
 
 /**
