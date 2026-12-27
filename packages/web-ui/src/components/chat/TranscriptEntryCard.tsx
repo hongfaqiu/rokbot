@@ -81,6 +81,7 @@ import {
 import {
   AudioWaveformBubble,
   VoiceMemoTranscriptModal,
+  type VoiceMemoTranscriptResult,
   type VoiceMemoTranscriptState,
 } from './AudioWaveformBubble';
 import {
@@ -2494,19 +2495,18 @@ const TranscriptEntryCardInner: React.FC<EntryCardProps> = ({
     }
   };
 
-  const loadVoiceMemoTranscript = async (att: (typeof attachments)[number]) => {
+  const fetchVoiceMemoTranscript = async (
+    att: (typeof attachments)[number],
+  ): Promise<VoiceMemoTranscriptResult> => {
     const cacheKey = att.path || att.url || att.name;
-    const preloaded = att.transcript ?? transcriptCache[cacheKey];
+    const preloaded = att.transcript?.trim() || transcriptCache[cacheKey];
     if (typeof preloaded === 'string' && preloaded.length > 0) {
-      setTranscriptModal({ open: true, state: 'ready', transcript: preloaded, att });
-      return;
+      return { state: 'ready', transcript: preloaded };
     }
 
-    setTranscriptModal({ open: true, state: 'loading', transcript: '', att });
     const streamUrl = buildAttachmentStreamUrl(agentId, att);
     if (!streamUrl && !att.path) {
-      setTranscriptModal({ open: true, state: 'gone', transcript: '', att });
-      return;
+      return { state: 'gone' };
     }
 
     try {
@@ -2518,8 +2518,7 @@ const TranscriptEntryCardInner: React.FC<EntryCardProps> = ({
           const resp = await fetch(streamUrl, { credentials: 'include' });
           if (resp.status === 404 || resp.status === 410) {
             if (!att.path) {
-              setTranscriptModal({ open: true, state: 'gone', transcript: '', att });
-              return;
+              return { state: 'gone' };
             }
           } else if (resp.ok) {
             bytes = new Uint8Array(await resp.arrayBuffer());
@@ -2558,29 +2557,52 @@ const TranscriptEntryCardInner: React.FC<EntryCardProps> = ({
       }
 
       if (!bytes || bytes.length === 0) {
-        setTranscriptModal({ open: true, state: 'gone', transcript: '', att });
-        return;
+        return { state: 'gone' };
       }
 
       const b64 = uint8ArrayToBase64(bytes);
       const res = await api.transcribeAudio(b64, resolvedMime);
-      const text = res.text ?? '';
-      setTranscriptCache((prev) => ({ ...prev, [cacheKey]: text }));
-      setTranscriptModal({ open: true, state: 'ready', transcript: text, att });
+      const text = (res.text ?? '').trim();
+      if (text) {
+        setTranscriptCache((prev) => ({ ...prev, [cacheKey]: text }));
+        return { state: 'ready', transcript: text };
+      }
+      return {
+        state: 'failed',
+        error: bi('未能识别出语音内容', 'No speech detected in audio', lang),
+      };
     } catch (err) {
       const status = (err as { status?: number })?.status;
       const msg = err instanceof Error ? err.message : '';
       if (status === 404 || status === 410 || /\b(404|410|ENOENT|not found|gone)\b/i.test(msg)) {
-        setTranscriptModal({ open: true, state: 'gone', transcript: '', att });
-      } else {
-        setTranscriptModal({
-          open: true,
-          state: 'failed',
-          transcript: '',
-          error: msg || undefined,
-          att,
-        });
+        return { state: 'gone' };
       }
+      return { state: 'failed', error: msg || undefined };
+    }
+  };
+
+  const loadVoiceMemoTranscript = async (att: (typeof attachments)[number]) => {
+    const cacheKey = att.path || att.url || att.name;
+    const preloaded = att.transcript ?? transcriptCache[cacheKey];
+    if (typeof preloaded === 'string' && preloaded.length > 0) {
+      setTranscriptModal({ open: true, state: 'ready', transcript: preloaded, att });
+      return;
+    }
+
+    setTranscriptModal({ open: true, state: 'loading', transcript: '', att });
+    const result = await fetchVoiceMemoTranscript(att);
+    if (result.state === 'ready') {
+      setTranscriptModal({ open: true, state: 'ready', transcript: result.transcript, att });
+    } else if (result.state === 'gone') {
+      setTranscriptModal({ open: true, state: 'gone', transcript: '', att });
+    } else {
+      setTranscriptModal({
+        open: true,
+        state: 'failed',
+        transcript: '',
+        error: result.error,
+        att,
+      });
     }
   };
 
@@ -3042,7 +3064,12 @@ const TranscriptEntryCardInner: React.FC<EntryCardProps> = ({
         const streamUrl = buildAttachmentStreamUrl(agentId, att);
         if (isVoiceMemo && att.kind !== 'video') {
           const cacheKey = att.path || att.url || att.name;
-          const cachedTranscript = att.transcript ?? transcriptCache[cacheKey];
+          const cachedTranscript =
+            att.transcript?.trim() ||
+            transcriptCache[cacheKey] ||
+            (!isUser ? textContent.trim() || undefined : undefined);
+          const sortOrder =
+            ((entry as { seq?: number }).seq ?? entry.timestampMs ?? 0) * 100 + idx;
           return (
             <AudioWaveformBubble
               key={idx}
@@ -3053,8 +3080,10 @@ const TranscriptEntryCardInner: React.FC<EntryCardProps> = ({
               peaks={att.peaks}
               voiceMemo
               transcript={cachedTranscript}
+              cacheKey={`${agentId}:${cacheKey}`}
+              sortOrder={sortOrder}
               lang={lang}
-              onOpenTranscript={() => void loadVoiceMemoTranscript(att)}
+              onRequestTranscript={() => fetchVoiceMemoTranscript(att)}
               onDownload={streamUrl || att.path ? () => void handleDownloadFile(att) : undefined}
             />
           );
