@@ -3562,6 +3562,9 @@ export class AgentKernel {
     });
 
     const turnStartMs = Date.now();
+    let lastUserVisibleAtMs = turnStartMs;
+    let stepsSinceLastUserVisible = 0;
+    let periodicProgressNudges = 0;
     let sentViaToolInTurn = 0;
     let sentViaExplicitMessageToolInTurn = 0;
     let workAfterLastExplicitDelivery = false;
@@ -3621,7 +3624,8 @@ export class AgentKernel {
                 : '';
             let steeredAny = false;
             for (const s of steers) {
-              if (steerGate && steerGate.provider.kind !== 'openai-moderation' && activeTurnSummary) {
+              const urgentSteer = isCancelOrRedirectToolMessage(s.text) || isStatusCheckMessage(s.text);
+              if (!urgentSteer && steerGate && steerGate.provider.kind !== 'openai-moderation' && activeTurnSummary) {
                 const intent = await decideMidTurnSteerIntent(steerGate.provider, {
                   activeTurnSummary,
                   incomingMessage: s.text,
@@ -4371,6 +4375,7 @@ export class AgentKernel {
         turnState.canRetryLengthTruncation(stepStopReason, false);
 
       // Finalize open text entry (or hold truncated draft while retrying length continuation in the same turn)
+      const rawStepTextBeforeSuppress = textAccum;
       const suppressTrailingText =
         textAccum.trim().length === 0 ||
         stepCallsSendToUser ||
@@ -4423,7 +4428,11 @@ export class AgentKernel {
           { type: 'updated', agentId: convId, entry: doneMsg },
           { ownerUserId: conversation.ownerUserId, agentId: convId },
         );
-        if (textAccum.trim().length > 0) deliveredUserVisibleInTurn = true;
+        if (textAccum.trim().length > 0) {
+          deliveredUserVisibleInTurn = true;
+          lastUserVisibleAtMs = Date.now();
+          stepsSinceLastUserVisible = 0;
+        }
       } else if (textAccum.trim().length > 0) {
         textAccum = textAccum.replace(/^(?:[ \t]*\r?\n)+/, '');
         textEntryId = `reply-${uuid().slice(0, 12)}`;
@@ -4443,6 +4452,8 @@ export class AgentKernel {
           { ownerUserId: conversation.ownerUserId, agentId: convId },
         );
         deliveredUserVisibleInTurn = true;
+        lastUserVisibleAtMs = Date.now();
+        stepsSinceLastUserVisible = 0;
       }
 
       sentState = nextSentState;
@@ -4480,9 +4491,17 @@ export class AgentKernel {
           skipPerStepCounterReset = true;
           continue;
         }
+        const canRetryAfterEmpty =
+          !deliveredUserVisibleInTurn ||
+          (workAfterLastExplicitDelivery && deliveredVoiceTranscripts.length === 0);
+        const suppressedSilentAfterSend =
+          sentViaToolInTurn > 0 && isSilentSentinelText(rawStepTextBeforeSuppress, { afterSend: true });
         if (
           !isSilenceAllowedTurn &&
-          sentViaToolInTurn === 0 &&
+          !suppressedSilentAfterSend &&
+          canRetryAfterEmpty &&
+          !(sentViaExplicitMessageToolInTurn > 0 && !workAfterLastExplicitDelivery) &&
+          !(deliveredVoiceTranscripts.length > 0 && !workAfterLastExplicitDelivery) &&
           turnState.canRetryEmptyResponse(textAccum, false, stepStopReason, signal.aborted)
         ) {
           messages.push({ role: 'user', content: EMPTY_RESPONSE_NUDGE_PROMPT });
@@ -4752,11 +4771,12 @@ export class AgentKernel {
             } else {
               stepAbort.signal.addEventListener('abort', onStepAbort, { once: true });
             }
+            const toolDetail = summarizeToolDetail(tc.name, tc.arguments);
             if (steerHandle) {
               this.turnSteer.setActiveTool(convId, steerHandle, {
                 toolCallId: tc.id,
                 toolName: tc.name,
-                detail: summarizeToolDetail(tc.name, tc.arguments),
+                detail: toolDetail,
                 startedAtMs: Date.now(),
                 stepIndex: turnState.stepIndex + 1,
                 cancel: () => {
@@ -4765,6 +4785,33 @@ export class AgentKernel {
                   return true;
                 },
               });
+            }
+            const curForProg = this.db.getAgentRecord(convId);
+            if (curForProg?.isRunning) {
+              const prevAp =
+                curForProg.activeProgress && typeof curForProg.activeProgress === 'object'
+                  ? (curForProg.activeProgress as Record<string, unknown>)
+                  : {};
+              const nextAp = {
+                ...prevAp,
+                phase: 'working',
+                title: `第 ${turnState.stepIndex + 1} 步 · ${tc.name}`,
+                summary: toolDetail ? `${tc.name}: ${toolDetail}` : tc.name,
+                liveStep: {
+                  stepIndex: turnState.stepIndex + 1,
+                  toolName: tc.name,
+                  ...(toolDetail ? { detail: toolDetail } : {}),
+                  startedAtMs: Date.now(),
+                },
+              };
+              const updatedProg = this.db.updateAgentFields(convId, { activeProgress: nextAp });
+              if (updatedProg) {
+                this.bus.publish(
+                  'agent-upserted',
+                  { agent: this.db.toAgentSummary(updatedProg, false) },
+                  { ownerUserId: conversation.ownerUserId, agentId: convId },
+                );
+              }
             }
 
             let execRes: ToolExecutionResult;
@@ -4961,6 +5008,10 @@ export class AgentKernel {
           ) {
             sentViaToolInTurn += 1;
             deliveredUserVisibleInTurn = true;
+            if (tc.name !== 'ReactToMessage' && tc.name !== 'react_to_message' && tc.name !== 'add_reaction') {
+              lastUserVisibleAtMs = Date.now();
+              stepsSinceLastUserVisible = 0;
+            }
           }
 
           const collectedVision = this.collectVisionFrames(execRes);
@@ -5453,6 +5504,8 @@ export class AgentKernel {
         }
       }
 
+      stepsSinceLastUserVisible += 1;
+
       // Gentle mid-turn progress nudge for slow or long-running tool chains with nothing user-visible yet.
       if (
         !midTurnAckNudged &&
@@ -5466,10 +5519,30 @@ export class AgentKernel {
           toolCalls.some((tc) => isLongTaskToolName(tc.name)))
       ) {
         midTurnAckNudged = true;
+        lastUserVisibleAtMs = Date.now();
+        stepsSinceLastUserVisible = 0;
         messages.push({
           role: 'user',
           content:
             '<system_reminder>You started a longer task without any user-visible reply yet. If more steps remain, immediately write one crisp, natural kickoff sentence telling the user what you are doing right now while continuing; if you already have the answer, deliver it directly.</system_reminder>',
+        });
+      } else if (
+        deliveredUserVisibleInTurn &&
+        !isSilenceAllowedTurn &&
+        !turnOpts?.isOnboarding &&
+        !turnOpts?.hiddenPrompt &&
+        turnOpts?.role !== 'automation' &&
+        !this.isDemoLlmMode() &&
+        periodicProgressNudges < 4 &&
+        (Date.now() - lastUserVisibleAtMs >= 60_000 || stepsSinceLastUserVisible >= 10)
+      ) {
+        periodicProgressNudges += 1;
+        lastUserVisibleAtMs = Date.now();
+        stepsSinceLastUserVisible = 0;
+        messages.push({
+          role: 'user',
+          content:
+            '<system_reminder>Periodic progress update: this task has been running for a while without a fresh update to the user. In your next response, include one crisp sentence summarizing what you completed and what you are doing next while continuing the work.</system_reminder>',
         });
       }
 
@@ -5479,7 +5552,7 @@ export class AgentKernel {
         turnState.maxSteps >= 6 &&
         !turnOpts?.isOnboarding &&
         remainingSteps > 0 &&
-        remainingSteps <= 1
+        remainingSteps <= 5
       ) {
         stepBudgetWarningInjected = true;
         messages.push({
@@ -5582,6 +5655,13 @@ export class AgentKernel {
       const obs = this.lastObservedContext.get(convId);
       if (obs && obs.inFlight) {
         this.lastObservedContext.set(convId, { ...obs, inFlight: false });
+      }
+      if (this.db.db.open && this.isAgentAlive(convId)) {
+        try {
+          this.db.recomputeActiveProgress(convId);
+        } catch {
+          // non-fatal during shutdown
+        }
       }
       if (steerHandle) {
         const leftover = this.turnSteer.unregisterTurn(convId, steerHandle);

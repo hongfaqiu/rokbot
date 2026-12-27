@@ -84,7 +84,7 @@ export interface HostLocalBoxConfig {
 
 const DEFAULT_MAX_OUTPUT_BYTES = 1024 * 1024;
 const MAX_OUTPUT_BYTES_LIMIT = 16 * 1024 * 1024;
-const DEFAULT_TIMEOUT_MS = 120_000;
+export const DEFAULT_TIMEOUT_MS = 45_000;
 const MAX_TIMEOUT_MS_LIMIT = 3_600_000;
 const MAX_CHUNK_BYTES = 8 * 1024 * 1024;
 

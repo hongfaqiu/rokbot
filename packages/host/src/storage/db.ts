@@ -1479,7 +1479,8 @@ export class HostDatabase {
         : storedWorkers;
       const open = Number(ap.open ?? 0);
       const blocked = Number(ap.blocked ?? 0);
-      if (open <= 0 && blocked <= 0 && liveWorkers === 0) {
+      const hasLiveStep = Boolean(rec.isRunning && ap.liveStep && typeof ap.liveStep === 'object');
+      if (open <= 0 && blocked <= 0 && liveWorkers === 0 && !hasLiveStep) {
         activeProgress = null;
       } else {
         let next: Record<string, unknown> = { ...ap };

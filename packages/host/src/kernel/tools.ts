@@ -335,7 +335,7 @@ export const KERNEL_TOOL_SPECS: ToolSpec[] = [
   {
     name: 'box_exec',
     description:
-      'Execute a shell command inside the agent cloud computer (boxd) or host workspace. Pass sessionId to persist cwd/env across calls, or background=true to run asynchronously as a managed background job.',
+      'Execute a shell command inside the agent cloud computer (boxd) or host workspace. Default timeout is 45s (pass explicit `timeoutMs` for long builds/tests — macOS has no GNU `timeout` command). Avoid bare recursive `grep -r` over large directories (prefer `box_grep`, `rg`, or scoped paths). Pass `sessionId` to persist cwd/env across calls, or `background=true` to run asynchronously as a managed background job.',
     parameters: {
       type: 'object',
       properties: {
@@ -4598,15 +4598,17 @@ export class ToolRunner {
       const prompt = String(args.prompt ?? '').trim();
       if (!prompt) return { output: { error: 'prompt is required' }, isError: true };
       const size = typeof args.size === 'string' && args.size.trim() ? args.size.trim() : undefined;
+      const genStartMs = Date.now();
       const genRes = await generateMediaImageWithResult(this.db.dataDir, {
         prompt,
         size,
         fetchImpl: this.hooks.fetchImpl,
       });
+      const latencyMs = Math.max(1, Date.now() - genStartMs);
       if (!genRes.ok) {
         const allowDemoFallback = this.hooks.isDemoLlmMode?.() === true && !genRes.configured;
         if (!allowDemoFallback) {
-          return { output: { ok: false, error: genRes.error }, isError: true };
+          return { output: { ok: false, error: genRes.error, latencyMs }, isError: true };
         }
         const buf = generateArtisticAvatarPng(prompt, 256);
         const rawName = String(args.fileName ?? `generated-${Date.now()}.png`).replace(/[^A-Za-z0-9._-]/g, '_');
@@ -4628,6 +4630,7 @@ export class ToolRunner {
             fileName: att.fileName,
             mimeType: 'image/png',
             sizeBytes: buf.length,
+            latencyMs,
             source: 'fallback-procedural',
           },
           imageAttachment: att,
@@ -4636,13 +4639,13 @@ export class ToolRunner {
       const buf = genRes.buffer;
       const mimeType = genRes.mimeType;
       const ext = mimeType === 'image/jpeg' ? 'jpg' : mimeType === 'image/webp' ? 'webp' : 'png';
-      const rawName = String(args.fileName ?? `generated-${Date.now()}.${ext}`).replace(/[^A-Za-z0-9._-]/g, '_');
-      const fileName = rawName.includes('.') ? rawName : `${rawName}.${ext}`;
+      const rawName = String(args.fileName ?? `generated-${Date.now()}.png`).replace(/[^A-Za-z0-9._-]/g, '_');
+      const finalName = rawName.includes('.') ? rawName.replace(/\.[^.]+$/, `.${ext}`) : `${rawName}.${ext}`;
       const dims = readImageDimensions(buf) ?? { width: 1024, height: 1024 };
       const att = await this.saveImageAttachment(
         convId,
         userId,
-        fileName,
+        finalName,
         buf,
         mimeType,
         dims.width,
@@ -4656,6 +4659,7 @@ export class ToolRunner {
           fileName: att.fileName,
           mimeType,
           sizeBytes: buf.length,
+          latencyMs,
           source: `media:${genRes.model}`,
         },
         imageAttachment: att,
@@ -4665,6 +4669,7 @@ export class ToolRunner {
     if (toolName === 'GenerateVideo') {
       const prompt = String(args.prompt ?? '').trim();
       if (!prompt) return { output: { error: 'prompt is required' }, isError: true };
+      const vidGenStartMs = Date.now();
       const genRes = await generateMediaVideoWithResult(this.db.dataDir, {
         prompt,
         duration: typeof args.duration === 'number' && args.duration > 0 ? Math.round(args.duration) : undefined,
@@ -4673,9 +4678,10 @@ export class ToolRunner {
         generateAudio: typeof args.generateAudio === 'boolean' ? args.generateAudio : undefined,
         fetchImpl: this.hooks.fetchImpl,
       });
+      const latencyMs = Math.max(1, Date.now() - vidGenStartMs);
       if (!genRes.ok) {
         return {
-          output: { ok: false, error: genRes.error },
+          output: { ok: false, error: genRes.error, latencyMs },
           isError: true,
         };
       }
@@ -4752,6 +4758,7 @@ export class ToolRunner {
           return {
             output: {
               ...genRes,
+              latencyMs,
               path: absPath,
               fileName,
               mimeType,

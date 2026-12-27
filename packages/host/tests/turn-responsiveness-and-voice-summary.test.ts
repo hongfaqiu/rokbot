@@ -3,6 +3,7 @@ import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
+import { DEFAULT_TIMEOUT_MS } from '../src/box/host-local-box.js';
 import { detectHostSecretScanCommand } from '../src/box/os-sandbox.js';
 import {
   ExplorationBudgetTracker,
@@ -11,6 +12,7 @@ import {
   isStatusCheckMessage,
   summarizeToolDetail,
 } from '../src/kernel/engine/index.js';
+import { KERNEL_TOOL_SPECS } from '../src/kernel/tools.js';
 import { HostServer } from '../src/server/app.js';
 import { clearExternalServiceConfigCache } from '../src/server/external-services.js';
 
@@ -288,5 +290,90 @@ describe('turn responsiveness, SendVoiceNote summary delivery, convergence guard
     expect(detectHostSecretScanCommand('sqlite3 host.db "SELECT auth_json FROM connectors"').blocked).toBe(true);
     expect(detectHostSecretScanCommand('grep -rn "apiKey" src/').blocked).toBe(false);
     expect(detectHostSecretScanCommand('git status && ls -la').blocked).toBe(false);
+  });
+
+  it('enforces 45s default box_exec timeout, preserves activeProgress.liveStep while running, returns GenerateImage latencyMs, and warns at remainingSteps <= 5', async () => {
+    expect(DEFAULT_TIMEOUT_MS).toBe(45_000);
+    const boxExecSpec = KERNEL_TOOL_SPECS.find((s) => s.name === 'box_exec');
+    expect(boxExecSpec?.description).toContain('45s');
+    expect(boxExecSpec?.description).toMatch(/grep -r/);
+    expect(boxExecSpec?.description).toMatch(/timeout/);
+
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'rokbot-fix-pacing-'));
+    const wsDir = path.join(dir, 'workspace');
+    fs.mkdirSync(wsDir, { recursive: true });
+    const server = new HostServer({
+      dataDir: dir,
+      host: '127.0.0.1',
+      port: 0,
+      forceDemoLlm: true,
+      boxMode: 'host',
+      hostBoxWorkspaceDir: wsDir,
+    });
+    await server.start();
+    cleanups.push(async () => {
+      await server.stop();
+      fs.rmSync(dir, { recursive: true, force: true });
+    });
+    const admin = server.auth.setupFirstRun({ username: 'admin', password: 'password123' });
+
+    // GenerateImage returns latencyMs
+    const imgRes = await server.kernel.tools.execute('main', admin.id, 'GenerateImage', { prompt: 'blue sky' });
+    expect(imgRes.isError).toBeFalsy();
+    expect((imgRes.output as { latencyMs?: number }).latencyMs).toBeGreaterThanOrEqual(1);
+
+    // activeProgress.liveStep is preserved while isRunning=true even with zero tracked tasks
+    const runningRec = server.db.updateAgentFields('main', {
+      isRunning: true,
+      activeProgress: {
+        phase: 'working',
+        title: '第 2 步 · box_exec',
+        summary: 'box_exec: ls -la',
+        liveStep: { stepIndex: 2, toolName: 'box_exec', detail: 'ls -la', startedAtMs: Date.now() },
+      },
+    })!;
+    expect(server.db.toAgentSummary(runningRec, false).activeProgress).toMatchObject({
+      phase: 'working',
+      liveStep: { stepIndex: 2, toolName: 'box_exec' },
+    });
+    const stoppedRec = server.db.updateAgentFields('main', { isRunning: false })!;
+    expect(server.db.toAgentSummary(stoppedRec, false).activeProgress).toBeNull();
+  });
+
+  it('triggers step budget warning at remainingSteps <= 5', async () => {
+    const prevMax = process.env.ROKBOT_MAX_STEPS;
+    process.env.ROKBOT_MAX_STEPS = '8';
+    cleanups.push(() => {
+      if (prevMax === undefined) delete process.env.ROKBOT_MAX_STEPS;
+      else process.env.ROKBOT_MAX_STEPS = prevMax;
+    });
+
+    let call = 0;
+    let sawWarning = false;
+    const mock = await createMockOpenAi((body) => {
+      call += 1;
+      const msgs = body.messages as Array<{ role: string; content?: string }>;
+      if (msgs.some((m) => String(m.content ?? '').includes('Step budget warning: only 5 tool step(s) remain'))) {
+        sawWarning = true;
+        return { text: 'wrapping up cleanly now' };
+      }
+      if (call <= 4) {
+        return { toolCalls: [{ id: `t-${call}`, name: 'box_exec', arguments: { command: `echo step-${call}` } }] };
+      }
+      return { text: 'done' };
+    });
+    cleanups.push(mock.close);
+
+    const { server, dir, userId } = await bootServer(mock.url);
+    cleanups.push(async () => {
+      await server.stop();
+      fs.rmSync(dir, { recursive: true, force: true });
+    });
+    server.db.setHostSettings(userId, 'admin', { localToolPermission: 'always' });
+    server.connectors.setBotToolPermissions('main', { connectors: { box: 'allow' }, tools: { box_exec: 'allow' } });
+
+    await server.kernel.executeTurn('main', userId, 'run steps');
+    expect(sawWarning).toBe(true);
+    expect(call).toBeLessThanOrEqual(5);
   });
 });
