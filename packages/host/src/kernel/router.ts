@@ -64,7 +64,13 @@ import {
 } from './providers/model-policy.js';
 import { joinUrl } from './providers/sse-lines.js';
 import {
-  createProviderAdaptationState,
+  computeRetryBackoffMs,
+  isRetryableRateLimitOrOverload,
+  resolveMaxRetryAfterMs,
+  resolveMaxTransientRetries,
+  resolveRetryBudget,
+} from './engine/retry-policy.js';
+import { createProviderAdaptationState,
   ProviderError,
   type FetchLike,
   type LlmProvider,
@@ -2043,25 +2049,34 @@ export class ModelRouter {
             continue attemptLoop;
           }
 
-          // Transient TLS / socket disconnect / stream reset or last-resort 5xx auto-retry before surfacing error
+          // Transient TLS / socket disconnect / stream reset or last-resort 429/5xx auto-retry before surfacing error
           if (!emittedVisibleOutput && !req.signal?.aborted) {
+            const isQuotaErrLocal = isQuotaExhaustedError({ status, code, message: errMsg });
             const isTransientNetwork = err instanceof ProviderError && err.retryable && status === null;
-            const isTransientLastResort5xx =
+            const isTransientLastResort =
               err instanceof ProviderError &&
-              err.retryable &&
-              (status === 502 || status === 503 || status === 504 || status === 529) &&
+              isRetryableRateLimitOrOverload({
+                status,
+                code,
+                retryable: err.retryable,
+                isQuotaErr: isQuotaErrLocal,
+              }) &&
               i + 1 >= candidates.length;
+            const budget = resolveRetryBudget(scenario, req.retryBudget);
             const maxTransientRetries = isTransientNetwork
               ? retryDelays.length
-              : isTransientLastResort5xx
-                ? Math.min(1, retryDelays.length)
+              : isTransientLastResort
+                ? resolveMaxTransientRetries(budget)
                 : 0;
             if (transientRetries < maxTransientRetries) {
-              const baseDelay = retryDelays[transientRetries] ?? 500;
-              const delayMs =
-                isTransientLastResort5xx && retryAfter !== undefined && Number.isFinite(retryAfter) && retryAfter > 0
-                  ? Math.min(retryAfter, 2000)
-                  : baseDelay;
+              const delayMs = isTransientLastResort
+                ? computeRetryBackoffMs({
+                    attempt: transientRetries,
+                    retryAfterMs: retryAfter,
+                    maxRetryAfterMs: resolveMaxRetryAfterMs(budget),
+                    budget,
+                  })
+                : (retryDelays[transientRetries] ?? 500);
               transientRetries += 1;
               await sleepAbortable(delayMs, req.signal);
               if (!req.signal?.aborted) {
@@ -2119,9 +2134,11 @@ export class ModelRouter {
             status === 403 ||
             status === 404;
           if (!emittedVisibleOutput && canFallback && i + 1 < candidates.length && !req.signal?.aborted) {
-            const backoffMs = Math.min(250, 30 * 2 ** i);
-            await new Promise((r) => setTimeout(r, backoffMs));
-            break attemptLoop;
+            const backoffMs = Math.min(150, 30 * 2 ** i);
+            await sleepAbortable(backoffMs, req.signal);
+            if (!req.signal?.aborted) {
+              break attemptLoop;
+            }
           }
           throw lastError;
         }

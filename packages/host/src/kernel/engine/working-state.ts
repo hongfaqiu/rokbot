@@ -111,6 +111,16 @@ export class WorkingStateProjector {
       }
       return;
     }
+    if (toolName === 'box_apply_patch' && !isError && Array.isArray(args.edits)) {
+      for (const edit of args.edits) {
+        const p =
+          edit && typeof edit === 'object' && typeof (edit as { path?: unknown }).path === 'string'
+            ? (edit as { path: string }).path.trim()
+            : '';
+        if (p) this.recordTouchedFile(agentId, p);
+      }
+      return;
+    }
     if (toolName === 'box_exec' || toolName === 'await_shell') {
       const cmd = typeof args.command === 'string' ? args.command : '';
       if (cmd && isVerificationCommand(cmd)) {
@@ -151,7 +161,25 @@ export class WorkingStateProjector {
     return createHash('sha256').update(payload).digest('hex').slice(0, 20);
   }
 
-  formatForPrompt(agentId: string): string {
+  formatForPrompt(
+    agentId: string,
+    opts?: { maxAgeMs?: number; force?: boolean; now?: number },
+  ): string {
+    const rawRow = this.db.getAgentWorkingState(agentId);
+    if (!rawRow) return '';
+    if (
+      !opts?.force &&
+      typeof opts?.maxAgeMs === 'number' &&
+      opts.maxAgeMs > 0 &&
+      Array.isArray(rawRow.verifications)
+    ) {
+      const updatedAtMs =
+        (rawRow as { updatedAtMs?: number }).updatedAtMs ??
+        rawRow.verifications.reduce((max, v) => Math.max(max, v.atMs || 0), 0);
+      if (updatedAtMs > 0 && (opts.now ?? Date.now()) - updatedAtMs > opts.maxAgeMs) {
+        return '';
+      }
+    }
     const state = this.get(agentId);
     const hasAny =
       state.touchedFiles.length > 0 ||

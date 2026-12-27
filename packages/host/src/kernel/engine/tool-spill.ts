@@ -1,6 +1,7 @@
 import { randomBytes } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
+import { sliceEndUtf16Safe, truncateUtf16Safe } from '../../util/text-safe.js';
 
 export interface SpillRecord {
   spillId: string;
@@ -96,8 +97,8 @@ export class ToolSpillStore {
     const headChars = Math.max(200, opts.headChars ?? 20_000);
     const tailChars = Math.max(100, opts.tailChars ?? 4_000);
     const kb = (record.byteLength / 1024).toFixed(1);
-    const head = rawText.slice(0, headChars);
-    const tail = rawText.length > headChars + tailChars ? rawText.slice(-tailChars) : '';
+    const head = truncateUtf16Safe(rawText, headChars);
+    const tail = rawText.length > headChars + tailChars ? sliceEndUtf16Safe(rawText, tailChars) : '';
     const notice =
       `\n...[Output spilled to disk: spillId="${record.spillId}", ${kb} KB, ${record.lineCount} lines. ` +
       `Call ReadSpilledOutput({ spillId: "${record.spillId}", offset, limit, grep }) to inspect specific sections.]...\n`;
@@ -160,7 +161,7 @@ export class ToolSpillStore {
           truncated = true;
           continue;
         }
-        const entry = `${i + 1}: ${line.length > 2000 ? `${line.slice(0, 2000)}…` : line}`;
+        const entry = `${i + 1}: ${line.length > 2000 ? `${truncateUtf16Safe(line, 2000)}…` : line}`;
         const entryBytes = Buffer.byteLength(entry, 'utf8') + 1;
         if (bytesUsed + entryBytes > SPILL_READ_MAX_BYTES) {
           truncated = true;

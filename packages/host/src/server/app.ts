@@ -861,6 +861,7 @@ export class HostServer {
       });
       this.kernel.setAutoOnboardingEnabled(true);
       this.kernel.backgroundWatchdog.start();
+      this.kernel.idleCompaction.start();
       this.scheduler.start();
       this.kernel.proactive.start();
       this.updates.start();
@@ -892,7 +893,7 @@ export class HostServer {
     this.scheduler.stop();
     this.kernel.proactive.stop();
     this.kernel.backgroundWatchdog.stop();
-    this.connectors.stopWatching();
+    this.connectors.close();
     this.updates.stop();
     this.agyBridge.stop();
     this.workbenchBridge.stop();

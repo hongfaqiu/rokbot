@@ -32,6 +32,18 @@ export class TurnVerificationTracker {
       }
       return;
     }
+    if (toolName === 'box_apply_patch' && Array.isArray(args.edits)) {
+      for (const edit of args.edits) {
+        const p =
+          edit && typeof edit === 'object' && typeof (edit as { path?: unknown }).path === 'string'
+            ? (edit as { path: string }).path.trim()
+            : '';
+        if (p && isCodeOrConfigFile(p)) {
+          this.editedFiles.add(p);
+        }
+      }
+      return;
+    }
     if (toolName === 'box_exec' || toolName === 'await_shell') {
       const cmd = typeof args.command === 'string' ? args.command : '';
       if (cmd && isVerificationCommand(cmd)) {
@@ -44,10 +56,11 @@ export class TurnVerificationTracker {
     offeredToolNames: ReadonlySet<string>;
     remainingSteps: number;
     isDemoLlmMode?: boolean;
+    skipForVoiceOrCompanion?: boolean;
   }): string | null {
     if (this.nudged) return null;
     if (process.env.ROKBOT_VERIFICATION_GATE === '0') return null;
-    if (opts.isDemoLlmMode) return null;
+    if (opts.isDemoLlmMode || opts.skipForVoiceOrCompanion) return null;
     if (this.editedFiles.size === 0 || this.ranVerification) return null;
     if (opts.remainingSteps < 2) return null;
     if (!opts.offeredToolNames.has('box_exec')) return null;

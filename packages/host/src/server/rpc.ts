@@ -1065,10 +1065,24 @@ export class RpcRouter {
       case 'rollBackConversation': {
         const id = str(args, 'id', method, { min: 1 });
         const toEntryId = str(args, 'toEntryId', method, { min: 1 });
+        const rollbackFiles = args.rollbackFiles !== false;
         const rec = this.deps.auth.assertAgentAccess(auth, id);
         this.deps.kernel.interruptAgentRun(id);
         const { ok, branchedIds } = this.deps.db.markBranchedAfterReturningIds(id, toEntryId);
         if (!ok) throw notFound(`entry not found: ${toEntryId}`);
+        let fileRollback: { restored: string[]; removed: string[]; errors: Array<{ path: string; error: string }> } | undefined;
+        if (rollbackFiles && branchedIds.length > 0) {
+          const requestIds = [
+            ...new Set(
+              branchedIds
+                .map((eid) => (this.deps.db.getTranscriptEntry(id, eid) as { requestId?: string } | null)?.requestId)
+                .filter((rid): rid is string => typeof rid === 'string' && rid.length > 0),
+            ),
+          ];
+          if (requestIds.length > 0) {
+            fileRollback = await this.deps.kernel.rollbackFilesForRequests(id, auth.user.id, requestIds);
+          }
+        }
         this.deps.kernel.invalidateSentPrefixState(id);
         this.deps.db.expirePendingApprovalsForEntries(id, branchedIds);
         this.deps.db.updateAgentFields(id, { awaitingUserResponse: null });
@@ -1080,7 +1094,7 @@ export class RpcRouter {
           { activeAgentId: id, agent: this.deps.db.toAgentSummary(updatedRec, slim) },
           { ownerUserId: updatedRec.ownerUserId, agentId: id },
         );
-        return { ok: true, id, toEntryId, branchedIds };
+        return { ok: true, id, toEntryId, branchedIds, ...(fileRollback ? { fileRollback } : {}) };
       }
 
       case 'editMessage': {

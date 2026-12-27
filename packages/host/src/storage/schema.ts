@@ -987,6 +987,19 @@ export function openSqlite(dbPath: string): Database.Database {
     );
     CREATE INDEX IF NOT EXISTS idx_memory_items_owner ON memory_items(scope, owner_id, updated_at_ms DESC);
     CREATE INDEX IF NOT EXISTS idx_memory_items_dedup ON memory_items(scope, owner_id, content_hash);
+
+    CREATE TABLE IF NOT EXISTS turn_file_snapshots (
+      id TEXT PRIMARY KEY,
+      agent_id TEXT NOT NULL REFERENCES agents(id) ON DELETE CASCADE,
+      request_id TEXT NOT NULL,
+      file_path TEXT NOT NULL,
+      existed INTEGER NOT NULL,
+      before_content_b64 TEXT,
+      before_sha256 TEXT,
+      after_sha256 TEXT,
+      created_at_ms INTEGER NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS idx_turn_file_snapshots_agent_req ON turn_file_snapshots(agent_id, request_id, created_at_ms);
   `);
   try {
     db.exec(`

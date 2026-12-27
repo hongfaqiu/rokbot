@@ -63,6 +63,8 @@ import {
 
 export interface PluginToolExecutionContext {
   conversationAgentId?: string;
+  signal?: AbortSignal;
+  timeoutMs?: number;
   readBoxFile?: (
     boxPath: string,
     maxBytes: number,
@@ -71,6 +73,11 @@ export interface PluginToolExecutionContext {
     | { ok: false; error: string; code?: string }
   >;
 }
+import {
+  createCooperativeToolSignal,
+  raceWithAbort,
+  resolveToolTimeoutMs,
+} from '../kernel/engine/tool-timeout-policy.js';
 import type { PluginTriggerEngine } from './triggers.js';
 import {
   PLUGIN_CATEGORIES,
@@ -1141,6 +1148,47 @@ export class PluginEngine {
   }
 
   async executeTool(
+    agentId: string,
+    _userId: string,
+    toolName: string,
+    args: Record<string, unknown>,
+    execCtx?: PluginToolExecutionContext,
+  ): Promise<ToolExecutionResult> {
+    const timeoutMs = resolveToolTimeoutMs(toolName, execCtx?.timeoutMs);
+    const coop = createCooperativeToolSignal(
+      execCtx?.signal,
+      timeoutMs,
+      `Plugin tool "${toolName}" timed out`,
+    );
+    try {
+      return await raceWithAbort(
+        this.executeToolInner(agentId, _userId, toolName, args, {
+          ...execCtx,
+          signal: coop.signal,
+          timeoutMs,
+        }),
+        coop.signal,
+        `Plugin tool "${toolName}"`,
+      );
+    } catch (err) {
+      if (execCtx?.signal?.aborted) {
+        throw err;
+      }
+      const timedOut = coop.timedOut() || (err instanceof Error && err.name === 'TimeoutError');
+      return {
+        output: {
+          ok: false,
+          error: err instanceof Error ? err.message : String(err),
+          ...(timedOut ? { timedOut: true } : {}),
+        },
+        isError: true,
+      };
+    } finally {
+      coop.dispose();
+    }
+  }
+
+  private async executeToolInner(
     agentId: string,
     _userId: string,
     toolName: string,

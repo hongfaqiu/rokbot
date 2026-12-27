@@ -55,6 +55,19 @@ import { HybridMemoryEngine } from './engine/memory-engine.js';
 import type { PlanModeManager } from './engine/plan-mode.js';
 import type { ToolSpillStore } from './engine/tool-spill.js';
 import type { WorkingStateProjector } from './engine/working-state.js';
+import {
+  capturePreWriteSnapshot,
+  type FileObservationGuard,
+  readCurrentFileState,
+  rollbackSnapshotsForRequests,
+  sha256Buffer,
+} from './engine/fs-guard.js';
+import {
+  createCooperativeToolSignal,
+  raceWithAbort,
+  resolveToolTimeoutMs,
+} from './engine/tool-timeout-policy.js';
+import type { WorkflowResult, WorkflowSpec } from './engine/workflow-engine.js';
 import { isOasisAvailable, runOasisAction } from './oasis-browser.js';
 import { compileVmprintPdf, type VmprintMargins, type VmprintPageSize, type VmprintPreset } from './vmprint-doc.js';
 import { registerToolHints } from './engine/tool-hints.js';
@@ -96,6 +109,12 @@ const BOX_DISABLED_TOOLS = new Set([
   'box_read_file',
   'box_write_file',
   'box_edit_file',
+  'box_apply_patch',
+  'ListTurnFileChanges',
+  'RollbackTurnFiles',
+  'ListBackgroundJobs',
+  'ReadBackgroundJob',
+  'StopBackgroundJob',
   'box_glob',
   'box_grep',
   'box_list_files',
@@ -274,7 +293,7 @@ function adaptToolSpecForExecutionEnv(spec: ToolSpec, caps: ResolvedExecutionCap
       return spec;
   }
 }
-const BOX_MUTATING_TOOLS = new Set(['box_exec', 'await_shell', 'box_write_file', 'box_edit_file', 'box_mkdir']);
+const BOX_MUTATING_TOOLS = new Set(['box_exec', 'await_shell', 'box_write_file', 'box_edit_file', 'box_apply_patch', 'box_mkdir']);
 const BOX_READ_ONLY_TOOLS = new Set([
   'box_list_files',
   'box_read_file',
@@ -1233,7 +1252,7 @@ export const KERNEL_TOOL_SPECS: ToolSpec[] = [
   {
     name: 'TeamTasks',
     description:
-      'Shared multi-agent task board for coordinating work between the parent agent and subagents (create, list, claim with CAS, complete, block).',
+      'Shared multi-agent task board for coordinating work between the parent agent and subagents (create, list, claim with CAS, complete, block). ONLY use for complex multi-agent engineering/research collaborations when explicitly requested or warranted. NEVER use for casual chat, simple questions, or quick single-turn edits.',
     parameters: {
       type: 'object',
       properties: {
@@ -1281,7 +1300,7 @@ export const KERNEL_TOOL_SPECS: ToolSpec[] = [
   {
     name: 'ManagePlan',
     description:
-      'Manage first-class Plan Mode (enter read-only exploration, update plan text, submit for review, approve, reject, exit, or inspect status).',
+      'Manage first-class Plan Mode (enter read-only exploration, update plan text, submit for review, approve, reject, exit, or inspect status). ONLY use when the user explicitly asks to plan first or for complex multi-file architectural changes. NEVER use for casual chat, simple questions, or quick single-turn edits.',
     parameters: {
       type: 'object',
       properties: {
@@ -1296,7 +1315,7 @@ export const KERNEL_TOOL_SPECS: ToolSpec[] = [
   {
     name: 'ManageGoal',
     description:
-      'Manage a durable long-horizon completion goal for this conversation (supports same-session autonomous rounds or Ralph fresh-worker iteration with CAS versioning and circuit breakers).',
+      'Manage a durable long-horizon completion goal for this conversation (supports same-session autonomous rounds or Ralph fresh-worker iteration with CAS versioning and circuit breakers). ONLY use for long-running/overnight tasks or when the user explicitly requests autonomous goal tracking. NEVER use for casual chat, simple questions, or quick single-turn edits.',
     parameters: {
       type: 'object',
       properties: {
@@ -1315,7 +1334,7 @@ export const KERNEL_TOOL_SPECS: ToolSpec[] = [
   {
     name: 'RunRalphLoop',
     description:
-      'Run a foreground sequence of fresh-context worker rounds toward one immutable objective, passing only the previous handoff and structured workspace state.',
+      'Run a foreground sequence of fresh-context worker rounds toward one immutable objective, passing only the previous handoff and structured workspace state. ONLY use for complex multi-round engineering/research objectives when explicitly requested. NEVER use for casual chat or simple single-turn tasks.',
     parameters: {
       type: 'object',
       properties: {
@@ -1356,6 +1375,70 @@ export const KERNEL_TOOL_SPECS: ToolSpec[] = [
         jobId: { type: 'string' },
       },
       required: ['jobId'],
+    },
+  },
+  {
+    name: 'RunWorkflow',
+    description:
+      'Run a declarative multi-agent DAG workflow (subagent, parallel fan-out with {{item}}, reduce with {{steps.<id>}}). ONLY use for complex multi-step fan-out/reduce workflows when explicitly requested. NEVER use for casual chat or single-turn questions.',
+    parameters: {
+      type: 'object',
+      properties: {
+        name: { type: 'string' },
+        failFast: { type: 'boolean' },
+        steps: {
+          type: 'array',
+          items: {
+            type: 'object',
+            properties: {
+              id: { type: 'string' },
+              kind: { type: 'string', enum: ['subagent', 'parallel', 'reduce'] },
+              prompt: { type: 'string' },
+              items: { type: 'array', items: { type: 'string' } },
+              subagentType: { type: 'string' },
+              maxSteps: { type: 'number' },
+              dependsOn: { type: 'array', items: { type: 'string' } },
+              maxConcurrency: { type: 'number' },
+            },
+            required: ['id', 'kind', 'prompt'],
+          },
+        },
+      },
+      required: ['steps'],
+    },
+  },
+  {
+    name: 'McpListResources',
+    description: 'List MCP resources exposed by an enabled connector.',
+    parameters: {
+      type: 'object',
+      properties: {
+        connectorId: { type: 'string' },
+      },
+      required: ['connectorId'],
+    },
+  },
+  {
+    name: 'McpReadResource',
+    description: 'Read a specific MCP resource URI from an enabled connector.',
+    parameters: {
+      type: 'object',
+      properties: {
+        connectorId: { type: 'string' },
+        uri: { type: 'string' },
+      },
+      required: ['connectorId', 'uri'],
+    },
+  },
+  {
+    name: 'McpListPrompts',
+    description: 'List reusable MCP prompt templates exposed by an enabled connector.',
+    parameters: {
+      type: 'object',
+      properties: {
+        connectorId: { type: 'string' },
+      },
+      required: ['connectorId'],
     },
   },
   {
@@ -1742,8 +1825,58 @@ export const KERNEL_TOOL_SPECS: ToolSpec[] = [
         oldString: { type: 'string', description: 'Exact existing text to replace.' },
         newString: { type: 'string', description: 'Replacement text.' },
         replaceAll: { type: 'boolean', description: 'Replace all occurrences instead of requiring a unique match.' },
+        expectedSha256: { type: 'string', description: 'Optional optimistic-lock sha256 hash of the expected current file.' },
+        force: { type: 'boolean', description: 'Skip stale-observation / read-before-edit guard.' },
       },
       required: ['path', 'oldString', 'newString'],
+    },
+  },
+  {
+    name: 'box_apply_patch',
+    description:
+      'Atomically validate and apply multiple exact-string edits or file creations across one or more files on the box, rolling back if any write fails.',
+    parameters: {
+      type: 'object',
+      properties: {
+        edits: {
+          type: 'array',
+          items: {
+            type: 'object',
+            properties: {
+              path: { type: 'string' },
+              oldString: { type: 'string' },
+              newString: { type: 'string' },
+              replaceAll: { type: 'boolean' },
+              createIfMissing: { type: 'boolean' },
+              expectedSha256: { type: 'string' },
+              force: { type: 'boolean' },
+            },
+            required: ['path', 'newString'],
+          },
+        },
+      },
+      required: ['edits'],
+    },
+  },
+  {
+    name: 'ListTurnFileChanges',
+    description: 'List file snapshots recorded for recent mutating turns in this conversation.',
+    parameters: {
+      type: 'object',
+      properties: {
+        limit: { type: 'number' },
+      },
+    },
+  },
+  {
+    name: 'RollbackTurnFiles',
+    description: 'Rollback file changes recorded for specific turn requestId(s) using saved pre-write snapshots.',
+    parameters: {
+      type: 'object',
+      properties: {
+        requestIds: { type: 'array', items: { type: 'string' } },
+      },
+      required: ['requestIds'],
     },
   },
   {
@@ -2234,6 +2367,14 @@ export interface ToolRunnerHooks {
   shellSessions?: PersistentShellTracker;
   planMode?: PlanModeManager;
   workingState?: WorkingStateProjector;
+  fsGuard?: FileObservationGuard;
+  runWorkflowFn?: (params: {
+    agentId: string;
+    conversationAgentId: string;
+    userId: string;
+    spec: WorkflowSpec;
+    signal?: AbortSignal;
+  }) => Promise<WorkflowResult>;
   activateDeferredToolsFn?: (convId: string, toolNames: string[]) => void;
   onGoalUpdated?: (agentId: string) => void;
   onTasksChanged?: (agentId: string) => void;
@@ -3383,24 +3524,47 @@ export class ToolRunner {
       requestId?: string;
       author?: { id: string; name: string; kind: 'agent' };
       hostApproved?: boolean;
+      signal?: AbortSignal;
+      timeoutMs?: number;
     },
   ): Promise<ToolExecutionResult> {
+    const timeoutMs = resolveToolTimeoutMs(toolName, opts?.timeoutMs);
+    const coop = createCooperativeToolSignal(
+      opts?.signal,
+      timeoutMs,
+      `Tool ${toolName} timed out`,
+    );
     try {
-      return await this.executeInner(agentId, userId, toolName, args, opts);
+      return await raceWithAbort(
+        this.executeInner(agentId, userId, toolName, args, {
+          ...opts,
+          signal: coop.signal,
+          timeoutMs,
+        }),
+        coop.signal,
+        `Tool ${toolName}`,
+      );
     } catch (err) {
       if (
-        (err instanceof Error && err.name === 'AbortError') ||
+        opts?.signal?.aborted ||
         err instanceof DeferredInteractionPauseError
       ) {
+        throw err;
+      }
+      const timedOut = coop.timedOut() || (err instanceof Error && err.name === 'TimeoutError');
+      if (!timedOut && err instanceof Error && err.name === 'AbortError') {
         throw err;
       }
       return {
         output: {
           ok: false,
           error: err instanceof Error ? err.message : String(err),
+          ...(timedOut ? { timedOut: true } : {}),
         },
         isError: true,
       };
+    } finally {
+      coop.dispose();
     }
   }
 
@@ -3414,6 +3578,8 @@ export class ToolRunner {
       requestId?: string;
       author?: { id: string; name: string; kind: 'agent' };
       hostApproved?: boolean;
+      signal?: AbortSignal;
+      timeoutMs?: number;
     },
   ): Promise<ToolExecutionResult> {
     const convId = opts?.conversationAgentId ?? agentId;
@@ -3682,6 +3848,76 @@ export class ToolRunner {
         ...(typeof args.maxTokenBudget === 'number' ? { maxTokenBudget: args.maxTokenBudget } : {}),
       });
       return { output: res, isError: res.ok === false };
+    }
+
+    if (toolName === 'RunWorkflow') {
+      if (!this.hooks.runWorkflowFn) {
+        return { output: { error: 'Workflow runner is not configured' }, isError: true };
+      }
+      const steps = Array.isArray(args.steps) ? (args.steps as WorkflowSpec['steps']) : [];
+      const res = await this.hooks.runWorkflowFn({
+        agentId,
+        conversationAgentId: convId,
+        userId,
+        spec: {
+          ...(typeof args.name === 'string' ? { name: args.name } : {}),
+          ...(typeof args.failFast === 'boolean' ? { failFast: args.failFast } : {}),
+          steps,
+        },
+        signal: opts?.signal,
+      });
+      return { output: res, isError: !res.ok };
+    }
+
+    if (toolName === 'McpListResources' || toolName === 'McpReadResource' || toolName === 'McpListPrompts') {
+      if (!this.connectors) {
+        return { output: { error: 'Connectors manager is not configured' }, isError: true };
+      }
+      const connectorId = String(args.connectorId ?? '').trim();
+      if (!connectorId) return { output: { error: 'connectorId is required' }, isError: true };
+      const callerRole: 'admin' | 'member' = this.db.getUserById(userId)?.role === 'admin' ? 'admin' : 'member';
+      if (toolName === 'McpListResources') {
+        return this.connectors.listResources(connectorId, { userId, role: callerRole }, opts?.signal);
+      }
+      if (toolName === 'McpListPrompts') {
+        return this.connectors.listPrompts(connectorId, { userId, role: callerRole }, opts?.signal);
+      }
+      const uri = String(args.uri ?? '').trim();
+      if (!uri) return { output: { error: 'uri is required' }, isError: true };
+      return this.connectors.readResource(connectorId, uri, { userId, role: callerRole }, opts?.signal);
+    }
+
+    if (toolName === 'ListTurnFileChanges') {
+      const limit = typeof args.limit === 'number' ? Math.max(1, Math.min(200, Math.floor(args.limit))) : 50;
+      const rows = this.db.listTurnFileSnapshots(convId, limit).map((r) => ({
+        id: r.id,
+        requestId: r.requestId,
+        filePath: r.filePath,
+        existed: r.existed,
+        beforeSha256: r.beforeSha256,
+        afterSha256: r.afterSha256,
+        createdAtMs: r.createdAtMs,
+      }));
+      return { output: { ok: true, snapshots: rows } };
+    }
+
+    if (toolName === 'RollbackTurnFiles') {
+      const requestIds = Array.isArray(args.requestIds)
+        ? args.requestIds.map((x) => String(x ?? '').trim()).filter(Boolean)
+        : [];
+      if (requestIds.length === 0) {
+        return { output: { error: 'requestIds must be a non-empty array' }, isError: true };
+      }
+      const outcome = await this.withBoxClientRetry(convId, userId, (client) =>
+        rollbackSnapshotsForRequests(this.db, client, convId, requestIds),
+      );
+      if (outcome.missing) {
+        return { output: { error: BOX_UNCONFIGURED_MSG }, isError: true };
+      }
+      return {
+        output: { ok: outcome.value.errors.length === 0, ...outcome.value },
+        isError: outcome.value.errors.length > 0,
+      };
     }
 
     if (toolName === 'ListBackgroundJobs') {
@@ -4337,7 +4573,11 @@ export class ToolRunner {
     if (toolName === 'WebFetch') {
       const rawUrl = String(args.url ?? '').trim();
       const maxChars = typeof args.maxChars === 'number' ? Math.max(500, Math.min(100_000, args.maxChars)) : 20_000;
-      const res = await runWebFetch(this.db.dataDir, rawUrl, maxChars, this.hooks.fetchImpl);
+      const res = await raceWithAbort(
+        runWebFetch(this.db.dataDir, rawUrl, maxChars, this.hooks.fetchImpl),
+        opts?.signal,
+        'WebFetch',
+      );
       return { output: res, isError: !res.ok };
     }
 
@@ -5775,12 +6015,15 @@ export class ToolRunner {
       const effectiveEnv = wrapped ? { ...wrapped.env, ...env } : env;
       try {
         const execOutcome = await this.withBoxClientRetry(convId, userId, (client) =>
-          client.exec({
-            cmd: effectiveCmd,
-            cwd: effectiveCwd,
-            timeoutMs: typeof args.timeoutMs === 'number' ? args.timeoutMs : undefined,
-            ...(Object.keys(effectiveEnv).length > 0 ? { env: effectiveEnv } : {}),
-          }),
+          client.exec(
+            {
+              cmd: effectiveCmd,
+              cwd: effectiveCwd,
+              timeoutMs: typeof args.timeoutMs === 'number' ? args.timeoutMs : undefined,
+              ...(Object.keys(effectiveEnv).length > 0 ? { env: effectiveEnv } : {}),
+            },
+            opts?.signal,
+          ),
         );
         if (execOutcome.missing) {
           return { output: { error: 'Cloud computer box is unavailable' }, isError: true };
@@ -5957,6 +6200,7 @@ export class ToolRunner {
       toolName === 'box_read_file' ||
       toolName === 'box_write_file' ||
       toolName === 'box_edit_file' ||
+      toolName === 'box_apply_patch' ||
       toolName === 'box_glob' ||
       toolName === 'box_grep' ||
       toolName === 'box_list_files' ||
@@ -6038,6 +6282,10 @@ export class ToolRunner {
               }
             }
             const content = Buffer.from(res.data, 'base64').toString('utf8');
+            this.hooks.fsGuard?.observe(convId, res.path, {
+              sha256: res.sha256,
+              size: res.size,
+            });
             return {
               output: {
                 path: res.path,
@@ -6055,13 +6303,42 @@ export class ToolRunner {
             const filePath = String(args.path ?? '');
             const content = String(args.content ?? '');
             const mkdirs = args.mkdirs !== false;
+            const force = args.force === true;
+            const expectedSha256 = typeof args.expectedSha256 === 'string' && args.expectedSha256.trim() ? args.expectedSha256.trim() : undefined;
+            const preState = await readCurrentFileState(client, filePath, 2 * 1024 * 1024);
+            if (this.hooks.fsGuard) {
+              const check = this.hooks.fsGuard.checkWriteAllowed(
+                convId,
+                filePath,
+                { existed: preState.existed, sha256: preState.sha256 },
+                { force, expectedSha256 },
+              );
+              if (!check.ok) {
+                return { output: { ok: false, code: check.code, error: check.error }, isError: true };
+              }
+            }
+            const nextBuf = Buffer.from(content, 'utf8');
+            const afterSha256 = sha256Buffer(nextBuf);
+            if (opts?.requestId) {
+              await capturePreWriteSnapshot(this.db, client, {
+                agentId: convId,
+                requestId: opts.requestId,
+                filePath,
+                afterSha256,
+                preReadState: preState,
+              });
+            }
             const res = await client.writeFileChunk({
               path: filePath,
               offset: 0,
-              data: Buffer.from(content, 'utf8').toString('base64'),
+              data: nextBuf.toString('base64'),
               truncate: true,
               mkdirs,
               final: true,
+            });
+            this.hooks.fsGuard?.observe(convId, filePath, {
+              sha256: afterSha256,
+              size: nextBuf.byteLength,
             });
             return { output: res };
           }
@@ -6071,6 +6348,8 @@ export class ToolRunner {
             const oldString = String(args.oldString ?? '');
             const newString = String(args.newString ?? '');
             const replaceAll = args.replaceAll === true;
+            const force = args.force === true;
+            const expectedSha256 = typeof args.expectedSha256 === 'string' && args.expectedSha256.trim() ? args.expectedSha256.trim() : undefined;
             if (!filePath || !oldString) {
               return { output: { error: 'path and non-empty oldString are required' }, isError: true };
             }
@@ -6081,7 +6360,20 @@ export class ToolRunner {
                 isError: true,
               };
             }
-            const original = Buffer.from(readRes.data, 'base64').toString('utf8');
+            const preBuf = Buffer.from(readRes.data, 'base64');
+            const preSha = readRes.sha256 || sha256Buffer(preBuf);
+            if (this.hooks.fsGuard) {
+              const check = this.hooks.fsGuard.checkWriteAllowed(
+                convId,
+                filePath,
+                { existed: true, sha256: preSha },
+                { force, expectedSha256 },
+              );
+              if (!check.ok) {
+                return { output: { ok: false, code: check.code, error: check.error }, isError: true };
+              }
+            }
+            const original = preBuf.toString('utf8');
             const occurrences = original.split(oldString).length - 1;
             if (occurrences === 0) {
               return { output: { error: `oldString not found in ${filePath}` }, isError: true };
@@ -6095,19 +6387,202 @@ export class ToolRunner {
             const updated = replaceAll
               ? original.split(oldString).join(newString)
               : original.replace(oldString, () => newString);
+            const nextBuf = Buffer.from(updated, 'utf8');
+            const afterSha256 = sha256Buffer(nextBuf);
+            if (opts?.requestId) {
+              await capturePreWriteSnapshot(this.db, client, {
+                agentId: convId,
+                requestId: opts.requestId,
+                filePath,
+                afterSha256,
+                preReadState: { existed: true, data: preBuf, sha256: preSha, eof: true },
+              });
+            }
             await client.writeFileChunk({
               path: filePath,
               offset: 0,
-              data: Buffer.from(updated, 'utf8').toString('base64'),
+              data: nextBuf.toString('base64'),
               truncate: true,
               mkdirs: false,
               final: true,
+            });
+            this.hooks.fsGuard?.observe(convId, filePath, {
+              sha256: afterSha256,
+              size: nextBuf.byteLength,
             });
             return {
               output: {
                 ok: true,
                 path: filePath,
                 replacements: replaceAll ? occurrences : 1,
+                sha256: afterSha256,
+              },
+            };
+          }
+
+          if (toolName === 'box_apply_patch') {
+            const rawEdits = Array.isArray(args.edits) ? (args.edits as Array<Record<string, unknown>>) : [];
+            if (rawEdits.length === 0) {
+              return { output: { ok: false, error: 'edits must be a non-empty array' }, isError: true };
+            }
+            // Phase 1: Validate all edits in memory before touching disk.
+            const staged: Array<{
+              path: string;
+              existed: boolean;
+              preBuf?: Buffer;
+              preSha?: string;
+              nextBuf: Buffer;
+              afterSha: string;
+              replacements: number;
+            }> = [];
+            for (let i = 0; i < rawEdits.length; i++) {
+              const e = rawEdits[i]!;
+              const filePath = String(e.path ?? '').trim();
+              const oldString = typeof e.oldString === 'string' ? e.oldString : '';
+              const newString = String(e.newString ?? '');
+              const replaceAll = e.replaceAll === true;
+              const createIfMissing = e.createIfMissing === true;
+              const force = e.force === true;
+              const expectedSha256 = typeof e.expectedSha256 === 'string' && e.expectedSha256.trim() ? e.expectedSha256.trim() : undefined;
+              if (!filePath) {
+                return { output: { ok: false, error: `edits[${i}].path is required` }, isError: true };
+              }
+              const preState = await readCurrentFileState(client, filePath, 4 * 1024 * 1024);
+              if (preState.existed && preState.eof === false) {
+                return { output: { ok: false, error: `File exceeds 4 MiB patch limit: ${filePath}` }, isError: true };
+              }
+              if (this.hooks.fsGuard) {
+                const check = this.hooks.fsGuard.checkWriteAllowed(
+                  convId,
+                  filePath,
+                  { existed: preState.existed, sha256: preState.sha256 },
+                  { force, expectedSha256 },
+                );
+                if (!check.ok) {
+                  return { output: { ok: false, code: check.code, error: check.error }, isError: true };
+                }
+              }
+              if (!preState.existed) {
+                if (!createIfMissing && oldString) {
+                  return { output: { ok: false, error: `File does not exist for edits[${i}]: ${filePath}` }, isError: true };
+                }
+                const nextBuf = Buffer.from(newString, 'utf8');
+                staged.push({
+                  path: filePath,
+                  existed: false,
+                  nextBuf,
+                  afterSha: sha256Buffer(nextBuf),
+                  replacements: 1,
+                });
+                continue;
+              }
+              const preBuf = preState.data ?? Buffer.alloc(0);
+              const original = preBuf.toString('utf8');
+              if (!oldString) {
+                const nextBuf = Buffer.from(newString, 'utf8');
+                staged.push({
+                  path: filePath,
+                  existed: true,
+                  preBuf,
+                  preSha: preState.sha256,
+                  nextBuf,
+                  afterSha: sha256Buffer(nextBuf),
+                  replacements: 1,
+                });
+                continue;
+              }
+              const occ = original.split(oldString).length - 1;
+              if (occ === 0) {
+                return { output: { ok: false, error: `oldString not found in ${filePath} (edits[${i}])` }, isError: true };
+              }
+              if (!replaceAll && occ > 1) {
+                return { output: { ok: false, error: `oldString matched ${occ} times in ${filePath} (edits[${i}])` }, isError: true };
+              }
+              const updated = replaceAll
+                ? original.split(oldString).join(newString)
+                : original.replace(oldString, () => newString);
+              const nextBuf = Buffer.from(updated, 'utf8');
+              staged.push({
+                path: filePath,
+                existed: true,
+                preBuf,
+                preSha: preState.sha256,
+                nextBuf,
+                afterSha: sha256Buffer(nextBuf),
+                replacements: replaceAll ? occ : 1,
+              });
+            }
+
+            // Phase 2: Capture snapshots & commit sequentially, rolling back on mid-flight error.
+            const committed: typeof staged = [];
+            try {
+              for (const item of staged) {
+                if (opts?.requestId) {
+                  await capturePreWriteSnapshot(this.db, client, {
+                    agentId: convId,
+                    requestId: opts.requestId,
+                    filePath: item.path,
+                    afterSha256: item.afterSha,
+                    preReadState: {
+                      existed: item.existed,
+                      data: item.preBuf,
+                      sha256: item.preSha,
+                      eof: true,
+                    },
+                  });
+                }
+                await client.writeFileChunk({
+                  path: item.path,
+                  offset: 0,
+                  data: item.nextBuf.toString('base64'),
+                  truncate: true,
+                  mkdirs: true,
+                  final: true,
+                });
+                committed.push(item);
+                this.hooks.fsGuard?.observe(convId, item.path, {
+                  sha256: item.afterSha,
+                  size: item.nextBuf.byteLength,
+                });
+              }
+            } catch (writeErr) {
+              // Roll back any already-committed writes from this patch atomically.
+              for (const prev of committed.reverse()) {
+                try {
+                  if (prev.existed) {
+                    await client.writeFileChunk({
+                      path: prev.path,
+                      offset: 0,
+                      data: (prev.preBuf ?? Buffer.alloc(0)).toString('base64'),
+                      truncate: true,
+                      mkdirs: true,
+                      final: true,
+                    });
+                  } else {
+                    await client.removeFile(prev.path, false);
+                  }
+                } catch {
+                  // best-effort rollback
+                }
+              }
+              return {
+                output: {
+                  ok: false,
+                  rolledBack: committed.map((c) => c.path),
+                  error: writeErr instanceof Error ? writeErr.message : String(writeErr),
+                },
+                isError: true,
+              };
+            }
+            return {
+              output: {
+                ok: true,
+                filesChanged: staged.map((s) => ({
+                  path: s.path,
+                  replacements: s.replacements,
+                  created: !s.existed,
+                  sha256: s.afterSha,
+                })),
               },
             };
           }
@@ -6787,10 +7262,13 @@ export class ToolRunner {
       const callerRole: 'admin' | 'member' = this.db.getUserById(userId)?.role === 'admin' ? 'admin' : 'member';
       const owner = this.connectors.findToolOwner(toolName, { userId, role: callerRole });
       if (owner) {
-        const execOut = await this.connectors.executeTool(owner.connector.id, owner.tool.name, args, {
-          userId,
-          role: callerRole,
-        });
+        const execOut = await this.connectors.executeTool(
+          owner.connector.id,
+          owner.tool.name,
+          args,
+          { userId, role: callerRole },
+          opts?.signal,
+        );
         if (execOut.authRequired) {
           return {
             output: execOut.output,
@@ -6816,6 +7294,8 @@ export class ToolRunner {
     if (pluginEngine.findEnabledTool(toolName)) {
       return await pluginEngine.executeTool(agentId, userId, toolName, args, {
         conversationAgentId: convId,
+        signal: opts?.signal,
+        timeoutMs: opts?.timeoutMs,
         readBoxFile: async (boxPath: string, maxBytes: number) => {
           const resolvedBox = this.boxManager.resolveBoxForAgent(convId, userId);
           if (resolvedBox.kind === 'none') {

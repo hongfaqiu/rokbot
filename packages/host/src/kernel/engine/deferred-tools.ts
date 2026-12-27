@@ -1,11 +1,19 @@
 import type { ToolSpec } from '../providers/types.js';
 
 /**
- * Deferred tool registry & keyword-based ToolSearch for keeping default tool schemas compact
- * while preserving full per-agent permission checks and KV-cache append-only stability.
+ * Dual-channel deferred tool registry & keyword-based ToolSearch.
+ *
+ * Design principles:
+ * - High-frequency everyday tools (chat, voice, images, video, notes, memory, search,
+ *   box file/shell/GUI/browser) stay ALWAYS-ON so daily turns never pay a ToolSearch round-trip.
+ * - Heavy engineering orchestration tools (`ManagePlan`, `ManageGoal`, `RunRalphLoop`,
+ *   `TeamTasks`, `RunWorkflow`, background shell jobs) are ALWAYS deferred by default
+ *   (even for small toolsets) so models do not over-engineer simple requests, and are
+ *   completely hidden on pure companion/concise chat bots with `boxMode=none`.
+ * - `ReadSpilledOutput` is only surfaced on demand after a spill actually occurs.
  */
 export const CORE_ALWAYS_ON_TOOLS: ReadonlySet<string> = new Set([
-  // Core communication & UI
+  // Core communication, voice & rich media
   'SendToUser',
   'ReactToMessage',
   'emit_widget',
@@ -14,14 +22,21 @@ export const CORE_ALWAYS_ON_TOOLS: ReadonlySet<string> = new Set([
   'box_send_file',
   'SendVoiceNote',
   'GenerateImage',
+  'GenerateVideo',
+  'TranscribeAudio',
   'render_card',
   'render_pdf',
-  // Memory & tasks
+  // Memory, notes & tracked tasks
   'RecallMemory',
   'UpdateMemory',
   'ListTrackedTasks',
   'CreateTrackedTasks',
   'UpdateTrackedTasks',
+  'ListAttachments',
+  'ListNotes',
+  'ReadNote',
+  'WriteNote',
+  'SearchNotes',
   // Web & search
   'WebSearch',
   'WebFetch',
@@ -31,6 +46,7 @@ export const CORE_ALWAYS_ON_TOOLS: ReadonlySet<string> = new Set([
   'box_read_file',
   'box_write_file',
   'box_edit_file',
+  'box_apply_patch',
   'box_list_files',
   'box_mkdir',
   'box_glob',
@@ -53,7 +69,7 @@ export const CORE_ALWAYS_ON_TOOLS: ReadonlySet<string> = new Set([
   'oasis_act',
   'oasis_print_pdf',
   'oasis_render_png',
-  // Subagents & multi-agent coordination
+  // Lightweight subagents
   'Task',
   'spawn_subagent',
   'message_subagent',
@@ -61,25 +77,45 @@ export const CORE_ALWAYS_ON_TOOLS: ReadonlySet<string> = new Set([
   'steer_subagent',
   'stop_subagent',
   'list_subagents',
-  'TeamTasks',
-  // Long-horizon autonomy & harness meta-tools
+  // Meta & skills
   'ToolSearch',
-  'ReadSpilledOutput',
-  'ManageGoal',
-  'RunRalphLoop',
-  'ManagePlan',
-  'ListBackgroundJobs',
-  'ReadBackgroundJob',
-  'StopBackgroundJob',
   'load_skill',
-  'ListAttachments',
-  'ListNotes',
-  'ReadNote',
-  'WriteNote',
-  'SearchNotes',
   // Demo compatibility
   'demo_calculator',
   'generate_demo_image',
+]);
+
+/**
+ * Heavy orchestration tools that must stay deferred by default to prevent models
+ * from turning quick 10-second requests into multi-stage bureaucratic workflows.
+ */
+export const HEAVY_ORCHESTRATION_TOOLS: ReadonlySet<string> = new Set([
+  'ManagePlan',
+  'ManageGoal',
+  'RunRalphLoop',
+  'TeamTasks',
+  'RunWorkflow',
+  'ListBackgroundJobs',
+  'ReadBackgroundJob',
+  'StopBackgroundJob',
+]);
+
+/**
+ * On-demand spill reader — surfaced automatically once a tool output spills to disk.
+ */
+export const SPILL_ON_DEMAND_TOOLS: ReadonlySet<string> = new Set([
+  'ReadSpilledOutput',
+]);
+
+/**
+ * Utility tools that stay deferred until needed via ToolSearch or explicit activation.
+ */
+export const ALWAYS_DEFERRED_UTILITY_TOOLS: ReadonlySet<string> = new Set([
+  'McpListResources',
+  'McpReadResource',
+  'McpListPrompts',
+  'ListTurnFileChanges',
+  'RollbackTurnFiles',
 ]);
 
 export interface DeferredToolCatalogEntry {
@@ -104,24 +140,46 @@ function summarizeDescription(raw: string): string {
 export function partitionDeferredTools(
   allTools: ToolSpec[],
   activatedNames: ReadonlySet<string>,
-  opts: { enabled?: boolean; threshold?: number } = {},
+  opts: { enabled?: boolean; threshold?: number; hideHeavyTools?: boolean } = {},
 ): PartitionedToolsResult {
   const threshold = opts.threshold ?? 45;
   const envEnabled = process.env.ROKBOT_DEFERRED_TOOLS !== '0';
   const enabled = opts.enabled ?? envEnabled;
-  if (!enabled || allTools.length <= threshold) {
+  const hideHeavyTools = opts.hideHeavyTools === true;
+
+  const isAlwaysDeferred = (name: string): boolean =>
+    HEAVY_ORCHESTRATION_TOOLS.has(name) ||
+    SPILL_ON_DEMAND_TOOLS.has(name) ||
+    ALWAYS_DEFERRED_UTILITY_TOOLS.has(name);
+
+  if (!enabled) {
+    const filtered = hideHeavyTools
+      ? allTools.filter((t) => !HEAVY_ORCHESTRATION_TOOLS.has(t.name) || activatedNames.has(t.name))
+      : allTools;
     return {
-      activeTools: [...allTools].sort((a, b) => a.name.localeCompare(b.name)),
+      activeTools: [...filtered].sort((a, b) => a.name.localeCompare(b.name)),
       deferredTools: [],
       deferredCatalog: [],
       deferredActive: false,
     };
   }
 
+  const aboveThreshold = allTools.length > threshold;
   const activeTools: ToolSpec[] = [];
   const deferredTools: ToolSpec[] = [];
   for (const tool of allTools) {
-    if (CORE_ALWAYS_ON_TOOLS.has(tool.name) || activatedNames.has(tool.name)) {
+    if (hideHeavyTools && HEAVY_ORCHESTRATION_TOOLS.has(tool.name) && !activatedNames.has(tool.name)) {
+      continue;
+    }
+    if (activatedNames.has(tool.name)) {
+      activeTools.push(tool);
+      continue;
+    }
+    if (isAlwaysDeferred(tool.name)) {
+      deferredTools.push(tool);
+      continue;
+    }
+    if (!aboveThreshold || CORE_ALWAYS_ON_TOOLS.has(tool.name)) {
       activeTools.push(tool);
     } else {
       deferredTools.push(tool);
@@ -145,7 +203,7 @@ export function formatDeferredToolCatalog(catalog: readonly DeferredToolCatalogE
   if (catalog.length === 0) return '';
   const lines = [
     '## Additional tools (load on demand via `ToolSearch`)',
-    'To keep context compact, the following permitted tools have deferred schemas. Call `ToolSearch({ query: "..." })` or `ToolSearch({ names: ["ToolName"] })` to inspect and activate their full parameter schemas before calling them:',
+    'To keep context compact, the following permitted tools have deferred schemas. Call `ToolSearch({ query: "..." })` or `ToolSearch({ names: ["ToolName"] })` to inspect their full parameter schemas when needed (or call directly if parameters are already known):',
   ];
   for (const entry of catalog) {
     lines.push(entry.summary ? `- \`${entry.name}\`: ${entry.summary}` : `- \`${entry.name}\``);

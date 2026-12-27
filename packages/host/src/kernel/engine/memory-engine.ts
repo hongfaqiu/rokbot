@@ -1,5 +1,6 @@
 import { createHash } from 'node:crypto';
 import type { HostDatabase, MemoryItemRow } from '../../storage/db.js';
+import { truncateUtf16Safe } from '../../util/text-safe.js';
 
 export interface HybridMemoryHit extends MemoryItemRow {
   score: number;
@@ -86,8 +87,8 @@ export class HybridMemoryEngine {
     return this.db.upsertMemoryItem({
       scope: params.scope,
       ownerId: params.ownerId,
-      title: (params.title ?? '').trim().slice(0, 160),
-      content: content.slice(0, 2000),
+      title: truncateUtf16Safe((params.title ?? '').trim(), 160),
+      content: truncateUtf16Safe(content, 2000),
       tags: params.tags ?? [],
       importance: Math.max(0.1, Math.min(2.0, params.importance ?? 1.0)),
       pinned: Boolean(params.pinned),
@@ -167,7 +168,7 @@ export class HybridMemoryEngine {
     const trimmed = String(fullMarkdown ?? '').trim();
     if (trimmed.length <= maxChars) return trimmed;
     if (items.length === 0) {
-      return `${trimmed.slice(0, maxChars - 100)}\n...\n[Memory truncated to ${maxChars} chars. Use RecallMemory({ query }) to search full history.]`;
+      return `${truncateUtf16Safe(trimmed, maxChars - 100)}\n...\n[Memory truncated to ${maxChars} chars. Use RecallMemory({ query }) to search full history.]`;
     }
     const ordered = [...items].sort(
       (a, b) => Number(b.pinned) - Number(a.pinned) || b.importance - a.importance || b.updatedAtMs - a.updatedAtMs,

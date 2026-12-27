@@ -4196,12 +4196,23 @@ export class HostDatabase {
     verifications: Array<{ command: string; passed: boolean; summary: string; atMs: number }>;
     keyDecisions: string[];
     activeConstraints: string[];
+    updatedAtMs?: number;
   } | null {
     const r = this.db
-      .prepare('SELECT state_json FROM agent_working_states WHERE agent_id = ?')
-      .get(agentId) as { state_json?: string } | undefined;
+      .prepare('SELECT state_json, updated_at_ms FROM agent_working_states WHERE agent_id = ?')
+      .get(agentId) as { state_json?: string; updated_at_ms?: number } | undefined;
     if (!r?.state_json) return null;
-    return safeJsonParse(r.state_json, null);
+    const parsed = safeJsonParse<{
+      touchedFiles: string[];
+      verifications: Array<{ command: string; passed: boolean; summary: string; atMs: number }>;
+      keyDecisions: string[];
+      activeConstraints: string[];
+    } | null>(r.state_json, null);
+    if (!parsed) return null;
+    return {
+      ...parsed,
+      ...(typeof r.updated_at_ms === 'number' ? { updatedAtMs: r.updated_at_ms } : {}),
+    };
   }
 
   upsertAgentWorkingState(
@@ -4482,4 +4493,103 @@ export class HostDatabase {
     }
     return out;
   }
+
+  /* --------------------------- Turn File Snapshots --------------------------- */
+
+  recordTurnFileSnapshot(row: TurnFileSnapshotRow): void {
+    this.db
+      .prepare(
+        `INSERT OR REPLACE INTO turn_file_snapshots
+           (id, agent_id, request_id, file_path, existed, before_content_b64, before_sha256, after_sha256, created_at_ms)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      )
+      .run(
+        row.id,
+        row.agentId,
+        row.requestId,
+        row.filePath,
+        row.existed ? 1 : 0,
+        row.beforeContentB64 ?? null,
+        row.beforeSha256 ?? null,
+        row.afterSha256 ?? null,
+        row.createdAtMs,
+      );
+  }
+
+  listTurnFileSnapshots(agentId: string, limit = 100): TurnFileSnapshotRow[] {
+    const rows = this.db
+      .prepare(
+        `SELECT id, agent_id, request_id, file_path, existed, before_content_b64, before_sha256, after_sha256, created_at_ms
+         FROM turn_file_snapshots
+         WHERE agent_id = ?
+         ORDER BY created_at_ms DESC
+         LIMIT ?`,
+      )
+      .all(agentId, Math.max(1, Math.min(500, Math.floor(limit)))) as Array<Record<string, unknown>>;
+    return rows.map((r) => ({
+      id: String(r.id),
+      agentId: String(r.agent_id),
+      requestId: String(r.request_id),
+      filePath: String(r.file_path),
+      existed: Number(r.existed ?? 0) === 1,
+      beforeContentB64: r.before_content_b64 == null ? null : String(r.before_content_b64),
+      beforeSha256: r.before_sha256 == null ? null : String(r.before_sha256),
+      afterSha256: r.after_sha256 == null ? null : String(r.after_sha256),
+      createdAtMs: Number(r.created_at_ms ?? 0),
+    }));
+  }
+
+  listTurnFileSnapshotsForRequests(
+    agentId: string,
+    requestIds: readonly string[],
+  ): TurnFileSnapshotRow[] {
+    const unique = [...new Set(requestIds.map((x) => String(x).trim()).filter(Boolean))];
+    if (unique.length === 0) return [];
+    const placeholders = unique.map(() => '?').join(', ');
+    const rows = this.db
+      .prepare(
+        `SELECT id, agent_id, request_id, file_path, existed, before_content_b64, before_sha256, after_sha256, created_at_ms
+         FROM turn_file_snapshots
+         WHERE agent_id = ? AND request_id IN (${placeholders})
+         ORDER BY created_at_ms ASC`,
+      )
+      .all(agentId, ...unique) as Array<Record<string, unknown>>;
+    return rows.map((r) => ({
+      id: String(r.id),
+      agentId: String(r.agent_id),
+      requestId: String(r.request_id),
+      filePath: String(r.file_path),
+      existed: Number(r.existed ?? 0) === 1,
+      beforeContentB64: r.before_content_b64 == null ? null : String(r.before_content_b64),
+      beforeSha256: r.before_sha256 == null ? null : String(r.before_sha256),
+      afterSha256: r.after_sha256 == null ? null : String(r.after_sha256),
+      createdAtMs: Number(r.created_at_ms ?? 0),
+    }));
+  }
+
+  deleteTurnFileSnapshots(agentId: string, ids?: readonly string[]): number {
+    if (!ids) {
+      const res = this.db.prepare('DELETE FROM turn_file_snapshots WHERE agent_id = ?').run(agentId);
+      return res.changes;
+    }
+    const unique = [...new Set(ids.filter(Boolean))];
+    if (unique.length === 0) return 0;
+    const placeholders = unique.map(() => '?').join(', ');
+    const res = this.db
+      .prepare(`DELETE FROM turn_file_snapshots WHERE agent_id = ? AND id IN (${placeholders})`)
+      .run(agentId, ...unique);
+    return res.changes;
+  }
+}
+
+export interface TurnFileSnapshotRow {
+  id: string;
+  agentId: string;
+  requestId: string;
+  filePath: string;
+  existed: boolean;
+  beforeContentB64: string | null;
+  beforeSha256: string | null;
+  afterSha256: string | null;
+  createdAtMs: number;
 }

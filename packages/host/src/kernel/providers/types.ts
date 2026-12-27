@@ -93,6 +93,8 @@ export interface StreamRequest {
   providerAdaptation?: ProviderAdaptationState;
   /** Per-chunk SSE idle timeout in milliseconds. */
   idleTimeoutMs?: number;
+  /** Retry budget channel: interactive short chats fail over fast; background jobs honor longer backoff. */
+  retryBudget?: 'interactive' | 'background';
 }
 
 export interface Usage {
