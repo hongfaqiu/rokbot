@@ -2929,12 +2929,20 @@ export class RpcRouter {
           agentId,
           Boolean(payload.includeItems),
           typeof payload.category === 'string' ? payload.category : 'all',
+          typeof payload.workerId === 'string' && payload.workerId.trim()
+            ? { workerId: payload.workerId.trim() }
+            : undefined,
         );
       }
       case 'rokbot.context.compact': {
         const agentId = String(payload.agentId ?? '');
         this.deps.auth.assertAgentAccess(auth, agentId);
-        return this.deps.kernel.compactContext(agentId, payload.force !== false);
+        const rawScope = typeof payload.scope === 'string' ? payload.scope : 'main';
+        const scope = rawScope === 'workers' || rawScope === 'all' ? rawScope : 'main';
+        return this.deps.kernel.compactScopedContext(agentId, scope, {
+          force: payload.force !== false,
+          ...(typeof payload.resetIdleWorkers === 'boolean' ? { resetIdleWorkers: payload.resetIdleWorkers } : {}),
+        });
       }
       case 'rokbot.context.slim': {
         const agentId = String(payload.agentId ?? '');

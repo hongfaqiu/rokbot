@@ -2905,6 +2905,7 @@ export const UsageSettingsPanel: React.FC = () => {
     provider?: string;
     profile?: string;
     kind?: string;
+    role?: string;
     user?: string;
     status?: string;
   }>({});
@@ -2930,7 +2931,7 @@ export const UsageSettingsPanel: React.FC = () => {
 
   useEffect(() => {
     setOffset(0);
-  }, [range, customFrom, customTo, scope, usageFilterAgentId, filters.model, filters.provider, filters.profile, filters.kind, filters.user, filters.status]);
+  }, [range, customFrom, customTo, scope, usageFilterAgentId, filters.model, filters.provider, filters.profile, filters.kind, filters.role, filters.user, filters.status]);
 
   useEffect(() => {
     let cancelled = false;
@@ -2945,6 +2946,7 @@ export const UsageSettingsPanel: React.FC = () => {
         ...(filters.provider ? { provider: filters.provider } : {}),
         ...(filters.profile ? { profile: filters.profile } : {}),
         ...(filters.kind ? { kind: filters.kind } : {}),
+        ...(filters.role ? { role: filters.role } : {}),
         ...(filters.user ? { user: filters.user } : {}),
         ...(filters.status ? { status: filters.status } : {}),
         offset,
@@ -2976,6 +2978,7 @@ export const UsageSettingsPanel: React.FC = () => {
         ...(filters.provider ? { provider: filters.provider } : {}),
         ...(filters.profile ? { profile: filters.profile } : {}),
         ...(filters.kind ? { kind: filters.kind } : {}),
+        ...(filters.role ? { role: filters.role } : {}),
         ...(filters.user ? { user: filters.user } : {}),
         ...(filters.status ? { status: filters.status } : {}),
       });
@@ -3077,12 +3080,25 @@ export const UsageSettingsPanel: React.FC = () => {
     const bName = botList.find((b) => b.id === usageFilterAgentId)?.name || usageFilterAgentId;
     activeFilterEntries.push({ key: 'agent', label: `${bi('Bot', 'Bot', lang)}: ${bName}`, onClear: () => setUsageFilterAgentId(null) });
   }
-  (['model', 'provider', 'profile', 'kind', 'user', 'status'] as const).forEach((k) => {
+  (['model', 'provider', 'profile', 'kind', 'role', 'user', 'status'] as const).forEach((k) => {
     const v = filters[k];
     if (v) {
+      const roleMap: Record<string, { zh: string; en: string }> = {
+        main: { zh: '前台主线程', en: 'Main Thread' },
+        worker: { zh: '工作子线程', en: 'Workers' },
+        decision: { zh: '决策与旁路', en: 'Decision & Sidecar' },
+        compaction: { zh: '压缩与摘要', en: 'Compaction & Memory' },
+        other: { zh: '其他', en: 'Other' },
+      };
       activeFilterEntries.push({
         key: k,
-        label: `${k}: ${k === 'kind' ? formatKindLabel(v, lang) : v}`,
+        label: `${k}: ${
+          k === 'kind'
+            ? formatKindLabel(v, lang)
+            : k === 'role'
+              ? bi(roleMap[v]?.zh ?? v, roleMap[v]?.en ?? v, lang)
+              : v
+        }`,
         onClear: () => setFilters((prev) => ({ ...prev, [k]: undefined })),
       });
     }
@@ -3412,6 +3428,59 @@ export const UsageSettingsPanel: React.FC = () => {
         </div>
       </div>
 
+      {/* Role-separated breakdown cards */}
+      {(report?.roleBreakdown?.length ?? 0) > 0 && (
+        <div data-testid="usage-role-breakdown" className="space-y-1.5">
+          <div className="px-0.5 text-[11.5px] font-medium text-[var(--rok-text-muted)]">
+            {bi('按执行角色拆分对比', 'By Execution Role', lang)}
+          </div>
+          <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
+            {report!.roleBreakdown!.map((rb) => {
+              const selected = filters.role === rb.role;
+              const hitPct = rb.cacheHitRate != null ? `${Math.round(rb.cacheHitRate * 100)}%` : '—';
+              const sharePct = `${Math.round((rb.share ?? 0) * 100)}%`;
+              return (
+                <button
+                  key={rb.role}
+                  type="button"
+                  data-testid={`usage-role-card-${rb.role}`}
+                  onClick={() =>
+                    setFilters((prev) => ({
+                      ...prev,
+                      role: prev.role === rb.role ? undefined : rb.role,
+                    }))
+                  }
+                  className={`p-3 rounded-[14px] border text-left cursor-pointer transition ${
+                    selected
+                      ? 'bg-[var(--rok-accent)]/10 border-[var(--rok-accent)]'
+                      : 'bg-[var(--rok-bg-card)] border-[var(--rok-border-subtle)] hover:bg-[var(--rok-bg-surface-2)]/50'
+                  }`}
+                >
+                  <div className="flex items-center justify-between gap-1 text-[11px] text-[var(--rok-text-muted)]">
+                    <span className="truncate font-medium">{bi(rb.labelZh, rb.labelEn, lang)}</span>
+                    <span className="font-mono tabular-nums shrink-0">{sharePct}</span>
+                  </div>
+                  <div className="text-[16px] font-bold font-mono tabular-nums mt-0.5 truncate">
+                    {formatCompactCount(rb.total, lang)}
+                  </div>
+                  <div className="text-[10.5px] text-[var(--rok-text-muted)] tabular-nums mt-0.5 flex items-center justify-between gap-1">
+                    <span className={rb.cacheHitRate != null && rb.cacheHitRate > 0 ? 'text-[#1BAF7A]' : undefined}>
+                      {bi('缓存', 'Cache', lang)} {hitPct}
+                    </span>
+                    <span className="font-mono">{formatLatencyMs(rb.avgDurationMs)}</span>
+                  </div>
+                  {rb.cost != null && (
+                    <div className="text-[10px] font-mono text-[var(--rok-text-muted)] mt-0.5">
+                      {currencySym}{rb.cost.toFixed(rb.cost >= 1 ? 2 : 4)}
+                    </div>
+                  )}
+                </button>
+              );
+            })}
+          </div>
+        </div>
+      )}
+
       {/* 4-segment Token composition */}
       <TokenCompositionBar
         input={totals.input ?? 0}
@@ -3604,6 +3673,15 @@ export const UsageSettingsPanel: React.FC = () => {
                       <span className="px-1.5 py-0.5 rounded-full bg-[var(--rok-bg-surface-2)] text-[10px] text-[var(--rok-text-secondary)] shrink-0">
                         {formatKindLabel(String(it.kind ?? 'chat'), lang)}
                       </span>
+                      {typeof it.subagentId === 'string' && it.subagentId && (
+                        <span
+                          data-testid="usage-request-subagent-tag"
+                          className="px-1.5 py-0.5 rounded-full bg-[var(--rok-accent)]/12 text-[10px] font-mono text-[var(--rok-accent)] shrink-0"
+                          title={it.subagentId}
+                        >
+                          #{it.subagentId.slice(0, 8)}
+                        </span>
+                      )}
                       {Boolean(it.provider) && (
                         <span className="text-[10.5px] text-[var(--rok-text-muted)] truncate">{String(it.provider)}</span>
                       )}

@@ -24,6 +24,90 @@ public struct ContextPromptCacheInfo: Sendable, Equatable {
     }
 }
 
+public struct ContextWorkerPolicyInfo: Sendable, Equatable {
+    public var resumeThresholdPercent: Double
+    public var stepThresholdPercent: Double
+    public var idleCompactionEnabled: Bool
+    public var overflowRetryEnabled: Bool
+
+    public init(
+        resumeThresholdPercent: Double = 70,
+        stepThresholdPercent: Double = 78,
+        idleCompactionEnabled: Bool = true,
+        overflowRetryEnabled: Bool = true
+    ) {
+        self.resumeThresholdPercent = resumeThresholdPercent
+        self.stepThresholdPercent = stepThresholdPercent
+        self.idleCompactionEnabled = idleCompactionEnabled
+        self.overflowRetryEnabled = overflowRetryEnabled
+    }
+}
+
+public struct ContextWorkerUsageTotals: Sendable, Equatable {
+    public var requests: Int64
+    public var input: Int64
+    public var output: Int64
+    public var cached: Int64
+    public var cacheWrite: Int64
+    public var total: Int64
+    public var costUsd: Double?
+
+    public init(
+        requests: Int64 = 0,
+        input: Int64 = 0,
+        output: Int64 = 0,
+        cached: Int64 = 0,
+        cacheWrite: Int64 = 0,
+        total: Int64 = 0,
+        costUsd: Double? = nil
+    ) {
+        self.requests = requests
+        self.input = input
+        self.output = output
+        self.cached = cached
+        self.cacheWrite = cacheWrite
+        self.total = total
+        self.costUsd = costUsd
+    }
+}
+
+public struct ContextAggregateInfo: Sendable, Equatable {
+    public var mainUsagePercent: Double
+    public var mainHealth: String
+    public var workerCount: Int
+    public var activeWorkerCount: Int
+    public var stickyWorkerCount: Int
+    public var maxWorkerUsagePercent: Double
+    public var maxUsagePercent: Double
+    public var totalUsedTokens: Int64
+    public var overallHealth: String
+    public var highestWorkerId: String?
+
+    public init(
+        mainUsagePercent: Double = 0,
+        mainHealth: String = "ok",
+        workerCount: Int = 0,
+        activeWorkerCount: Int = 0,
+        stickyWorkerCount: Int = 0,
+        maxWorkerUsagePercent: Double = 0,
+        maxUsagePercent: Double = 0,
+        totalUsedTokens: Int64 = 0,
+        overallHealth: String = "ok",
+        highestWorkerId: String? = nil
+    ) {
+        self.mainUsagePercent = mainUsagePercent
+        self.mainHealth = mainHealth
+        self.workerCount = workerCount
+        self.activeWorkerCount = activeWorkerCount
+        self.stickyWorkerCount = stickyWorkerCount
+        self.maxWorkerUsagePercent = maxWorkerUsagePercent
+        self.maxUsagePercent = maxUsagePercent
+        self.totalUsedTokens = totalUsedTokens
+        self.overallHealth = overallHealth
+        self.highestWorkerId = highestWorkerId
+    }
+}
+
 public struct ContextCompactionInfo: Sendable, Equatable {
     public var enabled: Bool
     public var thresholdTokens: Int64
@@ -41,6 +125,7 @@ public struct ContextCompactionInfo: Sendable, Equatable {
     public var lastCompactedAt: Int64
     public var lastCompactedBeforeTokens: Int64
     public var lastCompactedSource: String
+    public var workerPolicy: ContextWorkerPolicyInfo?
 
     public init(
         enabled: Bool = true,
@@ -58,7 +143,8 @@ public struct ContextCompactionInfo: Sendable, Equatable {
         compacting: Bool = false,
         lastCompactedAt: Int64 = 0,
         lastCompactedBeforeTokens: Int64 = 0,
-        lastCompactedSource: String = ""
+        lastCompactedSource: String = "",
+        workerPolicy: ContextWorkerPolicyInfo? = nil
     ) {
         self.enabled = enabled
         self.thresholdTokens = thresholdTokens
@@ -76,6 +162,7 @@ public struct ContextCompactionInfo: Sendable, Equatable {
         self.lastCompactedAt = lastCompactedAt
         self.lastCompactedBeforeTokens = lastCompactedBeforeTokens
         self.lastCompactedSource = lastCompactedSource
+        self.workerPolicy = workerPolicy
     }
 }
 
@@ -191,6 +278,8 @@ public struct ContextWorkerSnapshot: Sendable, Equatable, Identifiable {
     public var promptPreview: String
     public var cacheHitRatio: Double
     public var cacheReadTokens: Int64
+    public var breakdown: ContextBreakdownInfo?
+    public var usageTotals: ContextWorkerUsageTotals?
     public var worktreeBranch: String?
     public var startedAtMs: Int64
     public var endedAtMs: Int64?
@@ -214,6 +303,8 @@ public struct ContextWorkerSnapshot: Sendable, Equatable, Identifiable {
         promptPreview: String = "",
         cacheHitRatio: Double = 0,
         cacheReadTokens: Int64 = 0,
+        breakdown: ContextBreakdownInfo? = nil,
+        usageTotals: ContextWorkerUsageTotals? = nil,
         worktreeBranch: String? = nil,
         startedAtMs: Int64 = 0,
         endedAtMs: Int64? = nil,
@@ -236,6 +327,8 @@ public struct ContextWorkerSnapshot: Sendable, Equatable, Identifiable {
         self.promptPreview = promptPreview
         self.cacheHitRatio = cacheHitRatio
         self.cacheReadTokens = cacheReadTokens
+        self.breakdown = breakdown
+        self.usageTotals = usageTotals
         self.worktreeBranch = worktreeBranch
         self.startedAtMs = startedAtMs
         self.endedAtMs = endedAtMs
@@ -268,6 +361,9 @@ public struct ContextWindowSnapshot: Sendable, Equatable {
     public var legacyToolBloat: ContextLegacyToolBloat?
     public var stickyWorkerId: String?
     public var workers: [ContextWorkerSnapshot]
+    public var aggregate: ContextAggregateInfo?
+    public var selectedWorkerId: String?
+    public var workerItems: [ContextWindowItem]?
 
     public init(
         ok: Bool = true,
@@ -293,7 +389,10 @@ public struct ContextWindowSnapshot: Sendable, Equatable {
         items: [ContextWindowItem] = [],
         legacyToolBloat: ContextLegacyToolBloat? = nil,
         stickyWorkerId: String? = nil,
-        workers: [ContextWorkerSnapshot] = []
+        workers: [ContextWorkerSnapshot] = [],
+        aggregate: ContextAggregateInfo? = nil,
+        selectedWorkerId: String? = nil,
+        workerItems: [ContextWindowItem]? = nil
     ) {
         self.ok = ok
         self.agentId = agentId
@@ -319,6 +418,9 @@ public struct ContextWindowSnapshot: Sendable, Equatable {
         self.legacyToolBloat = legacyToolBloat
         self.stickyWorkerId = stickyWorkerId
         self.workers = workers
+        self.aggregate = aggregate
+        self.selectedWorkerId = selectedWorkerId
+        self.workerItems = workerItems
     }
 
     public var safeUsageRatio: Double {
@@ -351,6 +453,15 @@ public enum ContextWindowParser {
 
         let cObj = root["compaction"]?.object
         let lastObj = cObj?["lastCompacted"]?.object
+        let wpObj = cObj?["workerPolicy"]?.object
+        let workerPolicy: ContextWorkerPolicyInfo? = wpObj.map { wp in
+            ContextWorkerPolicyInfo(
+                resumeThresholdPercent: wp["resumeThresholdPercent"]?.double ?? 70,
+                stepThresholdPercent: wp["stepThresholdPercent"]?.double ?? 78,
+                idleCompactionEnabled: wp["idleCompactionEnabled"]?.bool ?? true,
+                overflowRetryEnabled: wp["overflowRetryEnabled"]?.bool ?? true
+            )
+        }
         let compaction = ContextCompactionInfo(
             enabled: cObj?["enabled"]?.bool ?? true,
             thresholdTokens: i64(cObj?["thresholdTokens"]),
@@ -367,7 +478,8 @@ public enum ContextWindowParser {
             compacting: cObj?["compacting"]?.bool ?? false,
             lastCompactedAt: i64(lastObj?["at"] ?? cObj?["lastCompactedAtMs"]),
             lastCompactedBeforeTokens: i64(lastObj?["inputTokensAtCompaction"]),
-            lastCompactedSource: lastObj?["source"]?.text ?? ""
+            lastCompactedSource: lastObj?["source"]?.text ?? "",
+            workerPolicy: workerPolicy
         )
 
         let bObj = root["breakdown"]?.object
@@ -472,15 +584,38 @@ public enum ContextWindowParser {
         let workers: [ContextWorkerSnapshot] = (root["workers"]?.array ?? []).compactMap { el in
             guard let o = el.object, let subId = nonEmpty(o["subagentId"]?.text) else { return nil }
             let wPc = o["promptCache"]?.object
+            let wWin = i64(o["contextWindowTokens"])
+            let wUsed = i64(o["usedTokens"])
+            let wRem = i64(o["remainingTokens"])
+            let wBd: ContextBreakdownInfo? = o["breakdown"]?.object.map { wb in
+                ContextBreakdownInfo(
+                    systemTokens: i64(wb["systemTokens"] ?? wb["system"]),
+                    toolsTokens: i64(wb["toolsTokens"] ?? wb["tools"]),
+                    toolResultsTokens: i64(wb["toolResultsTokens"] ?? wb["toolResults"]),
+                    conversationTokens: i64(wb["conversationTokens"] ?? wb["conversation"]),
+                    remainingTokens: wRem > 0 ? wRem : max(0, wWin - wUsed)
+                )
+            }
+            let wUt: ContextWorkerUsageTotals? = o["usageTotals"]?.object.map { ut in
+                ContextWorkerUsageTotals(
+                    requests: i64(ut["requests"]),
+                    input: i64(ut["inputTokens"] ?? ut["input"]),
+                    output: i64(ut["outputTokens"] ?? ut["output"]),
+                    cached: i64(ut["cachedTokens"] ?? ut["cached"]),
+                    cacheWrite: i64(ut["cacheWriteTokens"] ?? ut["cacheWrite"]),
+                    total: i64(ut["totalTokens"] ?? ut["total"]),
+                    costUsd: ut["costUsd"]?.double
+                )
+            }
             return ContextWorkerSnapshot(
                 subagentId: subId,
                 subagentType: nonEmpty(o["subagentType"]?.text) ?? "generalPurpose",
                 status: nonEmpty(o["status"]?.text) ?? "done",
                 isSticky: o["isSticky"]?.bool ?? (stickyWorkerId == subId),
                 model: o["model"]?.text ?? "",
-                usedTokens: i64(o["usedTokens"]),
-                contextWindowTokens: i64(o["contextWindowTokens"]),
-                remainingTokens: i64(o["remainingTokens"]),
+                usedTokens: wUsed,
+                contextWindowTokens: wWin,
+                remainingTokens: wRem,
                 usagePercent: o["usagePercent"]?.double ?? 0,
                 health: nonEmpty(o["health"]?.text) ?? "ok",
                 source: nonEmpty(o["source"]?.text) ?? "estimated",
@@ -490,11 +625,49 @@ public enum ContextWindowParser {
                 promptPreview: o["promptPreview"]?.text ?? "",
                 cacheHitRatio: wPc?["hitRatio"]?.double ?? 0,
                 cacheReadTokens: i64(wPc?["cacheReadTokens"]),
+                breakdown: wBd,
+                usageTotals: wUt,
                 worktreeBranch: nonEmpty(o["worktreeBranch"]?.text),
                 startedAtMs: i64(o["startedAtMs"]),
                 endedAtMs: o["endedAtMs"] != nil ? i64(o["endedAtMs"]) : nil,
                 updatedAtMs: i64(o["updatedAtMs"])
             )
+        }
+
+        let aggregate: ContextAggregateInfo? = root["aggregate"]?.object.map { ag in
+            ContextAggregateInfo(
+                mainUsagePercent: ag["mainUsagePercent"]?.double ?? computedPercent,
+                mainHealth: nonEmpty(ag["mainHealth"]?.text) ?? health,
+                workerCount: ag["workerCount"]?.int ?? workers.count,
+                activeWorkerCount: ag["activeWorkerCount"]?.int ?? 0,
+                stickyWorkerCount: ag["stickyWorkerCount"]?.int ?? 0,
+                maxWorkerUsagePercent: ag["maxWorkerUsagePercent"]?.double ?? 0,
+                maxUsagePercent: ag["maxUsagePercent"]?.double ?? computedPercent,
+                totalUsedTokens: i64(ag["totalUsedTokens"]),
+                overallHealth: nonEmpty(ag["overallHealth"]?.text) ?? health,
+                highestWorkerId: nonEmpty(ag["highestWorkerId"]?.text)
+            )
+        }
+
+        let selectedWorkerId = nonEmpty(root["selectedWorkerId"]?.text)
+        let workerItems: [ContextWindowItem]? = root["workerItems"]?.array.map { arr in
+            arr.enumerated().compactMap { idx, el in
+                guard let o = el.object else { return nil }
+                let cat = nonEmpty(o["category"]?.text) ?? "conversation"
+                let preview = o["preview"]?.text ?? ""
+                let content = o["content"]?.text ?? preview
+                return ContextWindowItem(
+                    id: nonEmpty(o["id"]?.text) ?? "wctx-\(idx)",
+                    category: cat,
+                    title: nonEmpty(o["title"]?.text) ?? nonEmpty(o["label"]?.text) ?? "",
+                    subtitle: o["subtitle"]?.text ?? "",
+                    tokens: max(0, i64(o["tokens"])),
+                    charCount: o["charCount"]?.int ?? content.count,
+                    truncated: o["truncated"]?.bool ?? false,
+                    preview: preview,
+                    content: content
+                )
+            }
         }
 
         return ContextWindowSnapshot(
@@ -521,7 +694,10 @@ public enum ContextWindowParser {
             items: items,
             legacyToolBloat: legacyToolBloat,
             stickyWorkerId: stickyWorkerId,
-            workers: workers
+            workers: workers,
+            aggregate: aggregate,
+            selectedWorkerId: selectedWorkerId,
+            workerItems: workerItems
         )
     }
 

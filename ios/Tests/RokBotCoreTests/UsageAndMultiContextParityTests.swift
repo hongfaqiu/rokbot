@@ -3,6 +3,10 @@ import XCTest
 
 final class UsageAndMultiContextParityTests: XCTestCase {
     func testUsageSceneLabelsIncludeWorkerDecisionAndSidecar() {
+        XCTAssertEqual(UsageFormatting.sceneLabel("chat", isZh: true), "主线程对话")
+        XCTAssertEqual(UsageFormatting.sceneLabel("chat", isZh: false), "Main Chat")
+        XCTAssertEqual(UsageFormatting.sceneLabel("summary", isZh: true), "压缩摘要")
+        XCTAssertEqual(UsageFormatting.sceneLabel("compaction", isZh: false), "Compaction")
         XCTAssertEqual(UsageFormatting.sceneLabel("subagent", isZh: true), "工作子线程")
         XCTAssertEqual(UsageFormatting.sceneLabel("subagent", isZh: false), "Worker")
         XCTAssertEqual(UsageFormatting.sceneLabel("decision", isZh: true), "智能决策")
@@ -32,7 +36,35 @@ final class UsageAndMultiContextParityTests: XCTestCase {
             ]),
             "compaction": .object([
                 "lastCompactedAtMs": .number(1700000000000),
-                "thresholdTokens": .number(96000)
+                "thresholdTokens": .number(96000),
+                "workerPolicy": .object([
+                    "resumeThresholdPercent": .number(70),
+                    "stepThresholdPercent": .number(78),
+                    "idleCompactionEnabled": .bool(true),
+                    "overflowRetryEnabled": .bool(true)
+                ])
+            ]),
+            "aggregate": .object([
+                "mainUsagePercent": .number(33),
+                "mainHealth": .string("ok"),
+                "workerCount": .number(1),
+                "activeWorkerCount": .number(0),
+                "stickyWorkerCount": .number(1),
+                "maxWorkerUsagePercent": .number(78),
+                "maxUsagePercent": .number(78),
+                "totalUsedTokens": .number(57000),
+                "overallHealth": .string("warn"),
+                "highestWorkerId": .string("sub-1")
+            ]),
+            "selectedWorkerId": .string("sub-1"),
+            "workerItems": .array([
+                .object([
+                    "id": .string("wi-1"),
+                    "category": .string("conversation"),
+                    "label": .string("user"),
+                    "tokens": .number(500),
+                    "preview": .string("Inspect auth flow")
+                ])
             ]),
             "legacyToolBloat": .object([
                 "toolEntries": .number(48),
@@ -59,6 +91,18 @@ final class UsageAndMultiContextParityTests: XCTestCase {
                     "promptCache": .object([
                         "hitRatio": .number(0.82),
                         "cacheReadTokens": .number(12300)
+                    ]),
+                    "breakdown": .object([
+                        "system": .number(1500),
+                        "conversation": .number(13500)
+                    ]),
+                    "usageTotals": .object([
+                        "requests": .number(3),
+                        "inputTokens": .number(12000),
+                        "outputTokens": .number(3000),
+                        "cachedTokens": .number(9800),
+                        "totalTokens": .number(15000),
+                        "costUsd": .number(0.025)
                     ])
                 ])
             ])
@@ -70,6 +114,11 @@ final class UsageAndMultiContextParityTests: XCTestCase {
         XCTAssertEqual(snap.breakdown.systemTokens, 4000)
         XCTAssertEqual(snap.breakdown.toolResultsTokens, 28000)
         XCTAssertEqual(snap.compaction.lastCompactedAt, 1700000000000)
+        XCTAssertEqual(snap.compaction.workerPolicy?.stepThresholdPercent, 78)
+        XCTAssertEqual(snap.aggregate?.workerCount, 1)
+        XCTAssertEqual(snap.aggregate?.overallHealth, "warn")
+        XCTAssertEqual(snap.selectedWorkerId, "sub-1")
+        XCTAssertEqual(snap.workerItems?.count, 1)
         XCTAssertEqual(snap.legacyToolBloat?.toolEntries, 48)
         XCTAssertEqual(snap.legacyToolBloat?.recommendSlim, true)
         XCTAssertEqual(snap.stickyWorkerId, "sub-1")
@@ -77,5 +126,42 @@ final class UsageAndMultiContextParityTests: XCTestCase {
         XCTAssertEqual(snap.workers[0].model, "codex/gpt-6.3-astra")
         XCTAssertTrue(snap.workers[0].isSticky)
         XCTAssertEqual(snap.workers[0].cacheHitRatio, 0.82, accuracy: 0.01)
+        XCTAssertEqual(snap.workers[0].breakdown?.systemTokens, 1500)
+        XCTAssertEqual(snap.workers[0].usageTotals?.total, 15000)
+        XCTAssertEqual(snap.workers[0].usageTotals?.costUsd ?? 0, 0.025, accuracy: 0.001)
+    }
+
+    func testUsageReportParsesRoleBreakdownAndSubagentId() {
+        let json: JSONValue = .object([
+            "version": .number(2),
+            "roleBreakdown": .array([
+                .object([
+                    "role": .string("worker"),
+                    "labelZh": .string("工作子线程"),
+                    "labelEn": .string("Workers"),
+                    "share": .number(0.6),
+                    "total": .number(3000),
+                    "cacheHitRate": .number(0.25)
+                ])
+            ]),
+            "requests": .object([
+                "total": .number(1),
+                "offset": .number(0),
+                "limit": .number(20),
+                "items": .array([
+                    .object([
+                        "id": .string("r1"),
+                        "kind": .string("subagent"),
+                        "role": .string("worker"),
+                        "subagentId": .string("sub-abc-123")
+                    ])
+                ])
+            ])
+        ])
+        let rep = UsageReportV2Parser.parse(json)
+        XCTAssertEqual(rep.roleBreakdown.count, 1)
+        XCTAssertEqual(rep.roleBreakdown[0].role, "worker")
+        XCTAssertEqual(rep.roleBreakdown[0].totals.cacheHitRate ?? 0, 0.25, accuracy: 0.001)
+        XCTAssertEqual(rep.items.first?.subagentId, "sub-abc-123")
     }
 }

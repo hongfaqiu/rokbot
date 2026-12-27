@@ -3805,6 +3805,7 @@ export class HostDatabase {
     createdAtMs?: number;
     userId: string;
     agentId: string;
+    subagentId?: string;
     providerId: string;
     profileId: string;
     model: string;
@@ -3825,16 +3826,18 @@ export class HostDatabase {
       typeof entry.createdAtMs === 'number' && Number.isFinite(entry.createdAtMs)
         ? Math.floor(entry.createdAtMs)
         : Date.now();
+    const subagentId = entry.subagentId?.trim() || null;
     this.db
       .prepare(
         `INSERT OR IGNORE INTO usage_ledger
-         (id, user_id, agent_id, provider_id, profile_id, model, kind, status, input_tokens, output_tokens, cache_read_tokens, cache_write_tokens, reasoning_tokens, ttft_ms, generation_ms, created_at_ms)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+         (id, user_id, agent_id, subagent_id, provider_id, profile_id, model, kind, status, input_tokens, output_tokens, cache_read_tokens, cache_write_tokens, reasoning_tokens, ttft_ms, generation_ms, created_at_ms)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       )
       .run(
         id,
         entry.userId,
         entry.agentId,
+        subagentId,
         entry.providerId,
         entry.profileId,
         entry.model,
@@ -3853,13 +3856,14 @@ export class HostDatabase {
     this.db
       .prepare(
         `INSERT OR IGNORE INTO token_usage_events
-         (id, user_id, agent_id, provider_id, profile_id, model, kind, status, input_tokens, output_tokens, cached_tokens, reasoning_tokens, latency_ms, ttft_ms, generation_ms, cost_usd, created_at_ms)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+         (id, user_id, agent_id, subagent_id, provider_id, profile_id, model, kind, status, input_tokens, output_tokens, cached_tokens, reasoning_tokens, latency_ms, ttft_ms, generation_ms, cost_usd, created_at_ms)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       )
       .run(
         id,
         entry.userId,
         entry.agentId,
+        subagentId,
         entry.providerId,
         entry.profileId,
         entry.model,
@@ -3875,6 +3879,67 @@ export class HostDatabase {
         entry.costUsd ?? null,
         createdAtMs,
       );
+  }
+
+  getSubagentUsageTotals(agentId: string): Map<
+    string,
+    {
+      totalTokens: number;
+      inputTokens: number;
+      outputTokens: number;
+      cachedTokens: number;
+      costUsd: number;
+      requests: number;
+    }
+  > {
+    const out = new Map<
+      string,
+      {
+        totalTokens: number;
+        inputTokens: number;
+        outputTokens: number;
+        cachedTokens: number;
+        costUsd: number;
+        requests: number;
+      }
+    >();
+    try {
+      const rows = this.db
+        .prepare(
+          `SELECT subagent_id,
+                  COUNT(*) AS reqs,
+                  SUM(input_tokens) AS inp,
+                  SUM(output_tokens) AS outp,
+                  SUM(cached_tokens) AS cached,
+                  SUM(COALESCE(cost_usd, 0)) AS cost
+           FROM token_usage_events
+           WHERE agent_id = ? AND subagent_id IS NOT NULL AND subagent_id != ''
+           GROUP BY subagent_id`,
+        )
+        .all(agentId) as Array<{
+          subagent_id: string;
+          reqs: number;
+          inp: number;
+          outp: number;
+          cached: number;
+          cost: number;
+        }>;
+      for (const r of rows) {
+        const inputTokens = Number(r.inp ?? 0);
+        const outputTokens = Number(r.outp ?? 0);
+        out.set(String(r.subagent_id), {
+          totalTokens: inputTokens + outputTokens,
+          inputTokens,
+          outputTokens,
+          cachedTokens: Number(r.cached ?? 0),
+          costUsd: Number(r.cost ?? 0),
+          requests: Number(r.reqs ?? 0),
+        });
+      }
+    } catch {
+      // Older DB without column
+    }
+    return out;
   }
 
   /* --------------------------- Activity Inbox ---------------------------- */

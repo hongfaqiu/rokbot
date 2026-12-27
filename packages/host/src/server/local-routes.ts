@@ -1083,7 +1083,10 @@ export async function handleLocalRoute(
     const action = ctxWorkerMatch[3]!;
     deps.auth.assertAgentAccess(auth, agentId);
     if (action === 'compact') {
-      if (!subagentId) throw badRequest('subagentId required');
+      if (!subagentId) {
+        sendJson(res, 200, await deps.kernel.compactAllWorkers(agentId));
+        return true;
+      }
       sendJson(res, 200, await deps.kernel.compactWorkerContext(agentId, subagentId));
       return true;
     }
@@ -1095,9 +1098,18 @@ export async function handleLocalRoute(
   if (ctxMatch) {
     const agentId = decodeURIComponent(ctxMatch[1]!);
     if (ctxMatch[2] === '/compact' && method === 'POST') {
-      const body = (await readJson(req, 32 * 1024)) as Record<string, unknown>;
+      const body = (await readJson(req, 32 * 1024).catch(() => ({}))) as Record<string, unknown>;
       deps.auth.assertAgentAccess(auth, agentId);
-      sendJson(res, 200, await deps.kernel.compactContext(agentId, body.force !== false));
+      const rawScope = typeof body.scope === 'string' ? body.scope : 'main';
+      const scope = rawScope === 'workers' || rawScope === 'all' ? rawScope : 'main';
+      sendJson(
+        res,
+        200,
+        await deps.kernel.compactScopedContext(agentId, scope, {
+          force: body.force !== false,
+          ...(typeof body.resetIdleWorkers === 'boolean' ? { resetIdleWorkers: body.resetIdleWorkers } : {}),
+        }),
+      );
       return true;
     }
     if (ctxMatch[2] === '/slim' && method === 'POST') {
@@ -1120,10 +1132,15 @@ export async function handleLocalRoute(
     if (!ctxMatch[2] && method === 'GET') {
       const includeItems = url.searchParams.get('includeItems') === '1';
       const category = url.searchParams.get('category') ?? 'all';
+      const workerId = url.searchParams.get('workerId') ?? undefined;
       sendJson(
         res,
         200,
-        deps.rpc.internalLocalApplicationRpc('rokbot.context.inspect', { agentId, includeItems, category }, auth),
+        deps.rpc.internalLocalApplicationRpc(
+          'rokbot.context.inspect',
+          { agentId, includeItems, category, ...(workerId ? { workerId } : {}) },
+          auth,
+        ),
       );
       return true;
     }
@@ -2348,7 +2365,7 @@ export async function handleLocalRoute(
     const to = url.searchParams.get('to') ?? undefined;
     const scope = url.searchParams.get('scope') ?? undefined;
     const filters: Record<string, string> = {};
-    for (const k of ['model', 'provider', 'profile', 'kind', 'agent', 'user', 'status']) {
+    for (const k of ['model', 'provider', 'profile', 'kind', 'role', 'subagentId', 'agent', 'user', 'status']) {
       const v = url.searchParams.get(k);
       if (v) filters[k] = v;
     }
@@ -2400,6 +2417,7 @@ export async function handleLocalRoute(
         'cacheHitRate',
         'outputTokensPerSec',
         'totalTokensPerSec',
+        'subagentId',
       ];
       const lines = [headers.join(',')];
       for (const r of report.requests.items) {

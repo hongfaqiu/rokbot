@@ -351,4 +351,124 @@ describe('AgentKernel multi-context, legacy slimming, worker compaction/reset & 
     expect(resetHttp.status).toBe(200);
     expect(((await resetHttp.json()) as { ok: boolean }).ok).toBe(true);
   });
+
+  it('exposes aggregate/workerPolicy/worker breakdown/usageTotals/workerItems, compacts all workers, supports compactScopedContext, and idle-compacts high-usage workers', async () => {
+    const server = new HostServer({ dataDir: makeTempDir('rokbot-multi-v2-'), host: '127.0.0.1', port: 0, forceDemo: true });
+    servers.push(server);
+    await server.start();
+    const admin = server.auth.setupFirstRun({ username: 'admin', password: 'password123' });
+    const session = server.auth.login({ username: 'admin', password: 'password123', deviceName: 'Test' });
+    const bot =
+      server.db.listAllAgentRecords()[0] ??
+      server.db.createAgent({ ownerUserId: admin.id, name: 'MultiV2 Bot' });
+
+    const heavyMsgs = [
+      { role: 'system', content: 'Worker system instructions.' },
+      ...Array.from({ length: 12 }, (_, idx) => ({
+        role: idx % 2 === 0 ? 'user' : 'assistant',
+        content: `Heavy worker turn ${idx} ` + 'K'.repeat(900),
+      })),
+    ];
+    server.db.upsertSubagentSession({
+      id: 'sub-v2-1',
+      parentAgentId: bot.id,
+      conversationAgentId: bot.id,
+      subagentType: 'generalPurpose',
+      prompt: 'Inspect database metrics',
+      status: 'done',
+      model: 'mock-gpt',
+      messagesJson: JSON.stringify(heavyMsgs),
+      stepsCompleted: 4,
+      tokensUsed: 90_000,
+      background: true,
+      startedAtMs: Date.now() - 20_000,
+      endedAtMs: Date.now() - 2_000,
+    });
+    server.db.recordUsage({
+      userId: admin.id,
+      agentId: bot.id,
+      subagentId: 'sub-v2-1',
+      providerId: 'p1',
+      profileId: 'prof1',
+      model: 'mock-gpt',
+      kind: 'subagent',
+      input: 4000,
+      output: 600,
+      cacheRead: 1000,
+      latencyMs: 900,
+    });
+
+    const headers = {
+      Authorization: `Bearer ${session.token}`,
+      'Content-Type': 'application/json',
+    };
+
+    const inspectRes = await fetch(
+      `${server.url}/local/context/${encodeURIComponent(bot.id)}?includeItems=1&workerId=sub-v2-1`,
+      { headers },
+    );
+    expect(inspectRes.status).toBe(200);
+    const snap = (await inspectRes.json()) as {
+      aggregate: { workerCount: number; maxWorkerUsagePercent: number; totalUsedTokens: number; overallHealth: string };
+      compaction: { workerPolicy: { resumeThresholdPercent: number; stepThresholdPercent: number; idleCompactionEnabled: boolean; overflowRetryEnabled: boolean } };
+      workers: Array<{ subagentId: string; breakdown?: Record<string, number>; usageTotals?: { totalTokens: number; requests: number } }>;
+      selectedWorkerId?: string;
+      workerItems?: Array<{ id: string; tokens: number }>;
+    };
+    expect(snap.aggregate.workerCount).toBe(1);
+    expect(snap.aggregate.totalUsedTokens).toBeGreaterThan(0);
+    expect(snap.compaction.workerPolicy).toEqual({
+      resumeThresholdPercent: 70,
+      stepThresholdPercent: 78,
+      idleCompactionEnabled: true,
+      overflowRetryEnabled: true,
+    });
+    expect(snap.selectedWorkerId).toBe('sub-v2-1');
+    expect((snap.workerItems ?? []).length).toBeGreaterThan(0);
+    const w = snap.workers.find((x) => x.subagentId === 'sub-v2-1');
+    expect(w?.breakdown).toBeTruthy();
+    expect(w?.usageTotals?.totalTokens).toBe(4600);
+    expect(w?.usageTotals?.requests).toBe(1);
+
+    // POST /local/context/:id/workers/compact (compact all non-running workers)
+    const cmpAllRes = await fetch(`${server.url}/local/context/${encodeURIComponent(bot.id)}/workers/compact`, {
+      method: 'POST',
+      headers,
+      body: '{}',
+    });
+    expect(cmpAllRes.status).toBe(200);
+    const cmpAllBody = (await cmpAllRes.json()) as { ok: boolean; compactedCount: number };
+    expect(cmpAllBody.ok).toBe(true);
+    expect(cmpAllBody.compactedCount).toBeGreaterThanOrEqual(1);
+
+    // compactIdleWorkersForAgent compacts high-usage finished workers
+    server.db.upsertSubagentSession({
+      id: 'sub-idle-hi',
+      parentAgentId: bot.id,
+      conversationAgentId: bot.id,
+      subagentType: 'generalPurpose',
+      prompt: 'Idle heavy worker',
+      status: 'done',
+      model: 'mock-gpt',
+      messagesJson: JSON.stringify(heavyMsgs),
+      stepsCompleted: 5,
+      tokensUsed: 100_000,
+      background: true,
+      startedAtMs: Date.now() - 40_000,
+      endedAtMs: Date.now() - 10_000,
+    });
+    const idleCount = await (server.kernel as unknown as {
+      compactIdleWorkersForAgent: (id: string, thresholdPercent?: number) => Promise<number>;
+    }).compactIdleWorkersForAgent(bot.id, 1);
+    expect(idleCount).toBeGreaterThanOrEqual(1);
+
+    // compactScopedContext('all', { resetIdleWorkers: true }) clears finished workers
+    const scopedAll = (await server.kernel.compactScopedContext(bot.id, 'all', {
+      force: true,
+      resetIdleWorkers: true,
+    })) as { ok: boolean; scope: string; resetWorkers?: number };
+    expect(scopedAll.ok).toBe(true);
+    expect(scopedAll.scope).toBe('all');
+    expect(server.db.getSubagentSession('sub-v2-1')).toBeNull();
+  });
 });

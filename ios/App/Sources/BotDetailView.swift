@@ -434,13 +434,20 @@ struct BotDetailView: View {
                             RokBotDivider()
                         }
 
-                        // Context Window with exact < 1000 token formatting
+                        // Context Window with exact < 1000 token formatting + multi-thread aggregate
                         let used = vm.contextInfo?["usedTokens"]?.int ?? 0
                         let win = vm.contextInfo?["contextWindowTokens"]?.int ?? 0
                         let hasCtx = vm.contextInfo != nil && win > 0
-                        let ctxSubtitle = hasCtx
+                        let aggObj = vm.contextInfo?["aggregate"]?.object
+                        let workerArrCount = vm.contextInfo?["workers"]?.array?.count ?? 0
+                        let workerCount = aggObj?["workerCount"]?.int ?? workerArrCount
+                        let maxWorkerPct = aggObj?["maxWorkerUsagePercent"]?.double ?? 0
+                        let baseSubtitle = hasCtx
                             ? formatContextWindowLabel(usedTokens: used, contextWindowTokens: win)
                             : L10n.t("查看上下文占用与摘要", "Inspect context usage & summary")
+                        let ctxSubtitle = workerCount > 0
+                            ? "\(baseSubtitle) · +\(workerCount) \(L10n.t("子线程", "workers")) (\(L10n.t("最高", "max")) \(Int(maxWorkerPct.rounded()))%)"
+                            : baseSubtitle
 
                         VStack(spacing: 0) {
                             detailSubtitleRow(
@@ -451,15 +458,16 @@ struct BotDetailView: View {
                                 showContextSheet = true
                             }
                             if hasCtx {
-                                let ratio = min(1.0, max(0.0, Double(used) / Double(max(1, win))))
+                                let mainRatio = min(1.0, max(0.0, Double(used) / Double(max(1, win))))
+                                let overallRatio = max(mainRatio, min(1.0, max(0.0, maxWorkerPct / 100.0)))
                                 GeometryReader { geo in
                                     ZStack(alignment: .leading) {
                                         Capsule()
                                             .fill(p.bgSurface2)
                                             .frame(height: 4)
                                         Capsule()
-                                            .fill(ratio > 0.85 ? p.warning : p.accent)
-                                            .frame(width: ratio > 0 ? max(4, geo.size.width * ratio) : 0, height: 4)
+                                            .fill(overallRatio >= 0.9 ? p.danger : (overallRatio >= 0.75 ? p.warning : p.accent))
+                                            .frame(width: mainRatio > 0 ? max(4, geo.size.width * mainRatio) : 0, height: 4)
                                     }
                                 }
                                 .frame(height: 4)

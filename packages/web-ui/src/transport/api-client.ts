@@ -191,6 +191,35 @@ export interface LegacyToolBloatStats {
   recommendSlim: boolean;
 }
 
+export interface ContextWorkerUsageTotals {
+  requests: number;
+  inputTokens: number;
+  outputTokens: number;
+  cachedTokens: number;
+  totalTokens: number;
+  costUsd: number | null;
+}
+
+export interface ContextAggregateInfo {
+  mainUsagePercent: number;
+  mainHealth: 'ok' | 'warn' | 'critical';
+  workerCount: number;
+  activeWorkerCount: number;
+  stickyWorkerCount: number;
+  maxWorkerUsagePercent: number;
+  maxUsagePercent: number;
+  totalUsedTokens: number;
+  overallHealth: 'ok' | 'warn' | 'critical';
+  highestWorkerId: string | null;
+}
+
+export interface ContextWorkerPolicyInfo {
+  resumeThresholdPercent: number;
+  stepThresholdPercent: number;
+  idleCompactionEnabled: boolean;
+  overflowRetryEnabled: boolean;
+}
+
 export interface WorkerContextSnapshot {
   subagentId: string;
   subagentType: string;
@@ -212,6 +241,8 @@ export interface WorkerContextSnapshot {
     cacheWriteTokens: number;
     hitRatio: number;
   };
+  breakdown?: Record<string, number>;
+  usageTotals?: ContextWorkerUsageTotals;
   worktreeBranch?: string;
   startedAtMs: number;
   endedAtMs?: number;
@@ -223,11 +254,21 @@ export interface ContextOverviewItem {
   usedTokens: number;
   contextWindowTokens: number;
   remainingTokens: number;
+  usagePercent?: number;
+  health?: 'ok' | 'warn' | 'critical';
   breakdown?: Record<string, number>;
-  compaction?: Record<string, unknown>;
+  compaction?: Record<string, unknown> & {
+    lastCompactedAtMs?: number | null;
+    entryCount?: number;
+    thresholdTokens?: number;
+    workerPolicy?: ContextWorkerPolicyInfo;
+  };
+  aggregate?: ContextAggregateInfo;
   legacyToolBloat?: LegacyToolBloatStats;
   stickyWorkerId?: string | null;
   workers?: WorkerContextSnapshot[];
+  selectedWorkerId?: string;
+  workerItems?: Array<{ id?: string; category?: string; label?: string; tokens: number; preview?: string }>;
   items?: Array<{ id?: string; category?: string; label?: string; tokens: number; preview?: string }>;
 }
 
@@ -2288,19 +2329,36 @@ export class RokBotApi {
   }
 
   // Context
-  async getContextDetail(agentId: string, includeItems = true): Promise<ContextOverviewItem> {
+  async getContextDetail(
+    agentId: string,
+    includeItems = true,
+    workerId?: string,
+  ): Promise<ContextOverviewItem> {
+    const qs = new URLSearchParams({
+      includeItems: includeItems ? '1' : '0',
+      category: 'all',
+    });
+    if (workerId) qs.set('workerId', workerId);
     const r = await this.transport.request<ContextOverviewItem>({
       method: 'GET',
-      path: `/local/context/${encodeURIComponent(agentId)}?includeItems=${includeItems ? '1' : '0'}&category=all`,
+      path: `/local/context/${encodeURIComponent(agentId)}?${qs.toString()}`,
     });
     return r.data;
   }
 
-  async compactContext(agentId: string, force = true): Promise<Record<string, unknown>> {
+  async compactContext(
+    agentId: string,
+    force = true,
+    scope?: 'main' | 'workers' | 'all',
+    resetIdleWorkers?: boolean,
+  ): Promise<Record<string, unknown>> {
+    const body: Record<string, unknown> = { force };
+    if (scope) body.scope = scope;
+    if (resetIdleWorkers !== undefined) body.resetIdleWorkers = resetIdleWorkers;
     const r = await this.transport.request<Record<string, unknown>>({
       method: 'POST',
       path: `/local/context/${encodeURIComponent(agentId)}/compact`,
-      body: { force },
+      body,
     });
     return r.data;
   }
@@ -2317,10 +2375,13 @@ export class RokBotApi {
     return r.data;
   }
 
-  async compactWorkerContext(agentId: string, subagentId: string): Promise<Record<string, unknown>> {
+  async compactWorkerContext(agentId: string, subagentId?: string): Promise<Record<string, unknown>> {
+    const path = subagentId
+      ? `/local/context/${encodeURIComponent(agentId)}/workers/${encodeURIComponent(subagentId)}/compact`
+      : `/local/context/${encodeURIComponent(agentId)}/workers/compact`;
     const r = await this.transport.request<Record<string, unknown>>({
       method: 'POST',
-      path: `/local/context/${encodeURIComponent(agentId)}/workers/${encodeURIComponent(subagentId)}/compact`,
+      path,
       body: {},
     });
     return r.data;
@@ -3942,6 +4003,8 @@ export class RokBotApi {
     provider?: string;
     profile?: string;
     kind?: string;
+    role?: string;
+    subagentId?: string;
     user?: string;
     status?: string;
     offset?: number;
@@ -3961,6 +4024,8 @@ export class RokBotApi {
     if (params.provider) qs.set('provider', params.provider);
     if (params.profile) qs.set('profile', params.profile);
     if (params.kind) qs.set('kind', params.kind);
+    if (params.role) qs.set('role', params.role);
+    if (params.subagentId) qs.set('subagentId', params.subagentId);
     if (params.user) qs.set('user', params.user);
     if (params.status) qs.set('status', params.status);
     if (params.offset !== undefined) qs.set('offset', String(params.offset));
@@ -4037,6 +4102,8 @@ export class RokBotApi {
     provider?: string;
     profile?: string;
     kind?: string;
+    role?: string;
+    subagentId?: string;
     user?: string;
     status?: string;
   }): Promise<{ filename: string; csv: string; count?: number }> {
@@ -4054,6 +4121,8 @@ export class RokBotApi {
     if (params.provider) qs.set('provider', params.provider);
     if (params.profile) qs.set('profile', params.profile);
     if (params.kind) qs.set('kind', params.kind);
+    if (params.role) qs.set('role', params.role);
+    if (params.subagentId) qs.set('subagentId', params.subagentId);
     if (params.user) qs.set('user', params.user);
     if (params.status) qs.set('status', params.status);
     const r = await this.transport.request<string | { filename?: string; csv?: string; count?: number }>({

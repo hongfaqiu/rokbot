@@ -5716,6 +5716,10 @@ private struct GlobalContextSettingsView: View {
             let used = max(0, item["usedTokens"]?.int ?? 0)
             let win = max(0, item["contextWindowTokens"]?.int ?? 0)
             let ratio: Double = win > 0 ? min(1.0, max(0.0, Double(used) / Double(win))) : 0
+            let aggObj = item["aggregate"]?.object
+            let wCount = aggObj?["workerCount"]?.int ?? (item["workers"]?.array?.count ?? 0)
+            let maxWPct = aggObj?["maxWorkerUsagePercent"]?.double ?? 0
+            let overallRatio = max(ratio, min(1.0, max(0.0, maxWPct / 100.0)))
             Button {
                 RokBotHaptics.lightClick()
                 inspectingAgent = (aid, name)
@@ -5730,11 +5734,16 @@ private struct GlobalContextSettingsView: View {
                             .font(.caption.monospacedDigit())
                             .foregroundStyle(.secondary)
                     }
+                    if wCount > 0 {
+                        Text(L10n.t("+\(wCount) 子线程 · 最高 \(Int(maxWPct.rounded()))%", "+\(wCount) workers · max \(Int(maxWPct.rounded()))%"))
+                            .font(.caption2.monospacedDigit())
+                            .foregroundStyle(overallRatio >= 0.9 ? Color.red : (overallRatio >= 0.75 ? Color.orange : Color.secondary))
+                    }
                     GeometryReader { geo in
                         ZStack(alignment: .leading) {
                             Capsule().fill(Color.secondary.opacity(0.18)).frame(height: 5)
                             if ratio > 0 {
-                                Capsule().fill(ratio > 0.85 ? Color.orange : Color.primary)
+                                Capsule().fill(overallRatio >= 0.9 ? Color.red : (overallRatio >= 0.75 ? Color.orange : Color.primary))
                                     .frame(width: max(4, geo.size.width * ratio), height: 5)
                             }
                         }

@@ -1988,16 +1988,36 @@ public actor RokBotHTTPClient {
         return QuickConnectResponse(json: json)
     }
 
-    public func getContextInspection(agentId: String, includeItems: Bool = false) async throws -> JSONValue {
+    public func getContextInspection(
+        agentId: String,
+        includeItems: Bool = false,
+        workerId: String? = nil
+    ) async throws -> JSONValue {
         let q = includeItems ? "1" : "0"
-        return try await getJSON("/local/context/\(urlEscaped(agentId))?includeItems=\(q)&category=all")
+        var path = "/local/context/\(urlEscaped(agentId))?includeItems=\(q)&category=all"
+        if let workerId, !workerId.isEmpty {
+            path += "&workerId=\(urlEscaped(workerId))"
+        }
+        return try await getJSON(path)
     }
 
-    public func compactContext(agentId: String, force: Bool = true) async throws -> JSONValue {
-        try await sendJSON(
+    public func compactContext(
+        agentId: String,
+        force: Bool = true,
+        scope: String? = nil,
+        resetIdleWorkers: Bool? = nil
+    ) async throws -> JSONValue {
+        var body: [String: JSONValue] = ["force": .bool(force)]
+        if let scope, !scope.isEmpty {
+            body["scope"] = .string(scope)
+        }
+        if let resetIdleWorkers {
+            body["resetIdleWorkers"] = .bool(resetIdleWorkers)
+        }
+        return try await sendJSON(
             "POST",
             path: "/local/context/\(urlEscaped(agentId))/compact",
-            body: .object(["force": .bool(force)]),
+            body: .object(body),
             timeout: 300
         )
     }
@@ -2015,10 +2035,16 @@ public actor RokBotHTTPClient {
         )
     }
 
-    public func compactWorkerContext(agentId: String, subagentId: String) async throws -> JSONValue {
-        try await sendJSON(
+    public func compactWorkerContext(agentId: String, subagentId: String? = nil) async throws -> JSONValue {
+        let path: String
+        if let subagentId, !subagentId.isEmpty {
+            path = "/local/context/\(urlEscaped(agentId))/workers/\(urlEscaped(subagentId))/compact"
+        } else {
+            path = "/local/context/\(urlEscaped(agentId))/workers/compact"
+        }
+        return try await sendJSON(
             "POST",
-            path: "/local/context/\(urlEscaped(agentId))/workers/\(urlEscaped(subagentId))/compact",
+            path: path,
             body: .object([:]),
             timeout: 180
         )

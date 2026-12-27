@@ -1928,11 +1928,17 @@ export async function handleAdminApi(
     const agentParam = url.searchParams.get('agentId') ?? url.searchParams.get('agent');
     const modelParam = url.searchParams.get('model');
     const providerParam = url.searchParams.get('providerId') ?? url.searchParams.get('provider');
+    const kindParam = url.searchParams.get('kind');
+    const roleParam = url.searchParams.get('role');
+    const subagentIdParam = url.searchParams.get('subagentId');
     const userParam = url.searchParams.get('userId') ?? url.searchParams.get('user');
     const statusParam = url.searchParams.get('status');
     if (agentParam) filters.agent = agentParam;
     if (modelParam) filters.model = modelParam;
     if (providerParam) filters.provider = providerParam;
+    if (kindParam) filters.kind = kindParam;
+    if (roleParam) filters.role = roleParam;
+    if (subagentIdParam) filters.subagentId = subagentIdParam;
     if (userParam) filters.user = userParam;
     if (statusParam) filters.status = statusParam;
 
@@ -1953,6 +1959,8 @@ export async function handleAdminApi(
         bots: report.options.agent,
         models: report.options.model,
         providers: report.options.provider,
+        kinds: report.options.kind,
+        roles: report.options.role,
         users: report.options.user,
       },
     });
@@ -5347,17 +5355,32 @@ export async function handleAdminApi(
   if (sub === '/usage/export.csv' && method === 'GET') {
     const tz = url.searchParams.get('timeZone') || 'UTC';
     const range = url.searchParams.get('range') || '30d';
+    const filters: Record<string, string> = {};
+    const agentParam = url.searchParams.get('agentId') ?? url.searchParams.get('agent');
+    const modelParam = url.searchParams.get('model');
+    const providerParam = url.searchParams.get('providerId') ?? url.searchParams.get('provider');
+    const kindParam = url.searchParams.get('kind');
+    const roleParam = url.searchParams.get('role');
+    const subagentIdParam = url.searchParams.get('subagentId');
+    const statusParam = url.searchParams.get('status');
+    if (agentParam) filters.agent = agentParam;
+    if (modelParam) filters.model = modelParam;
+    if (providerParam) filters.provider = providerParam;
+    if (kindParam) filters.kind = kindParam;
+    if (roleParam) filters.role = roleParam;
+    if (subagentIdParam) filters.subagentId = subagentIdParam;
+    if (statusParam) filters.status = statusParam;
     const report = buildUsageReport(deps.db, auth.user.id, 'admin', {
       timeZone: tz,
       range,
       from: url.searchParams.get('from') ?? undefined,
       to: url.searchParams.get('to') ?? undefined,
       scope: 'all',
-      filters: {},
+      filters,
       offset: 0,
       limit: 5000,
     });
-    const lines = ['id,agentId,providerId,profileId,model,input,output,cached,reasoning,durationMs,status,createdAtMs,ttftMs,generationMs,cacheHitRate,outputTokensPerSec'];
+    const lines = ['id,agentId,providerId,profileId,model,kind,role,subagentId,input,output,cached,reasoning,durationMs,status,createdAtMs,ttftMs,generationMs,cacheHitRate,outputTokensPerSec'];
     for (const r of report.items) {
       lines.push(
         [
@@ -5366,6 +5389,9 @@ export async function handleAdminApi(
           r.providerId,
           r.profileId,
           r.model,
+          r.kind,
+          r.role,
+          r.subagentId ?? '',
           r.input,
           r.output,
           r.cached,

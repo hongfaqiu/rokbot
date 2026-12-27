@@ -32,6 +32,71 @@ public final class BotContextModel {
         }
     }
 
+    public static final class WorkerPolicyInfo {
+        public final double resumeThresholdPercent;
+        public final double stepThresholdPercent;
+        public final boolean idleCompactionEnabled;
+        public final boolean overflowRetryEnabled;
+
+        public WorkerPolicyInfo(double resumeThresholdPercent, double stepThresholdPercent,
+                                boolean idleCompactionEnabled, boolean overflowRetryEnabled) {
+            this.resumeThresholdPercent = resumeThresholdPercent;
+            this.stepThresholdPercent = stepThresholdPercent;
+            this.idleCompactionEnabled = idleCompactionEnabled;
+            this.overflowRetryEnabled = overflowRetryEnabled;
+        }
+    }
+
+    public static final class WorkerUsageTotals {
+        public final long requests;
+        public final long input;
+        public final long output;
+        public final long cached;
+        public final long cacheWrite;
+        public final long total;
+        public final Double costUsd;
+
+        public WorkerUsageTotals(long requests, long input, long output, long cached,
+                                 long cacheWrite, long total, Double costUsd) {
+            this.requests = requests;
+            this.input = input;
+            this.output = output;
+            this.cached = cached;
+            this.cacheWrite = cacheWrite;
+            this.total = total;
+            this.costUsd = costUsd;
+        }
+    }
+
+    public static final class AggregateInfo {
+        public final double mainUsagePercent;
+        public final String mainHealth;
+        public final int workerCount;
+        public final int activeWorkerCount;
+        public final int stickyWorkerCount;
+        public final double maxWorkerUsagePercent;
+        public final double maxUsagePercent;
+        public final long totalUsedTokens;
+        public final String overallHealth;
+        public final String highestWorkerId;
+
+        public AggregateInfo(double mainUsagePercent, String mainHealth, int workerCount,
+                             int activeWorkerCount, int stickyWorkerCount,
+                             double maxWorkerUsagePercent, double maxUsagePercent,
+                             long totalUsedTokens, String overallHealth, String highestWorkerId) {
+            this.mainUsagePercent = mainUsagePercent;
+            this.mainHealth = mainHealth != null ? mainHealth : "ok";
+            this.workerCount = workerCount;
+            this.activeWorkerCount = activeWorkerCount;
+            this.stickyWorkerCount = stickyWorkerCount;
+            this.maxWorkerUsagePercent = maxWorkerUsagePercent;
+            this.maxUsagePercent = maxUsagePercent;
+            this.totalUsedTokens = totalUsedTokens;
+            this.overallHealth = overallHealth != null ? overallHealth : "ok";
+            this.highestWorkerId = highestWorkerId != null ? highestWorkerId : "";
+        }
+    }
+
     public static final class CompactionInfo {
         public final boolean enabled;
         public final long thresholdTokens;
@@ -49,6 +114,7 @@ public final class BotContextModel {
         public final long lastCompactedAt;
         public final long lastCompactedBeforeTokens;
         public final String lastCompactedSource;
+        public final WorkerPolicyInfo workerPolicy;
 
         public CompactionInfo(boolean enabled, long thresholdTokens, long rawThresholdTokens,
                               double thresholdPercentOfWindow, String thresholdSource,
@@ -56,6 +122,18 @@ public final class BotContextModel {
                               long outputReserve, long inputBudget, long idleMs,
                               long minGrowthTokens, boolean compacting, long lastCompactedAt,
                               long lastCompactedBeforeTokens, String lastCompactedSource) {
+            this(enabled, thresholdTokens, rawThresholdTokens, thresholdPercentOfWindow, thresholdSource,
+                    capTokens, capSource, capped, outputReserve, inputBudget, idleMs, minGrowthTokens,
+                    compacting, lastCompactedAt, lastCompactedBeforeTokens, lastCompactedSource, null);
+        }
+
+        public CompactionInfo(boolean enabled, long thresholdTokens, long rawThresholdTokens,
+                              double thresholdPercentOfWindow, String thresholdSource,
+                              long capTokens, String capSource, boolean capped,
+                              long outputReserve, long inputBudget, long idleMs,
+                              long minGrowthTokens, boolean compacting, long lastCompactedAt,
+                              long lastCompactedBeforeTokens, String lastCompactedSource,
+                              WorkerPolicyInfo workerPolicy) {
             this.enabled = enabled;
             this.thresholdTokens = thresholdTokens;
             this.rawThresholdTokens = rawThresholdTokens;
@@ -72,6 +150,7 @@ public final class BotContextModel {
             this.lastCompactedAt = lastCompactedAt;
             this.lastCompactedBeforeTokens = lastCompactedBeforeTokens;
             this.lastCompactedSource = lastCompactedSource != null ? lastCompactedSource : "";
+            this.workerPolicy = workerPolicy;
         }
     }
 
@@ -165,6 +244,8 @@ public final class BotContextModel {
         public final String promptPreview;
         public final double cacheHitRatio;
         public final long cacheReadTokens;
+        public final BreakdownInfo breakdown;
+        public final WorkerUsageTotals usageTotals;
         public final String worktreeBranch;
         public final long startedAtMs;
         public final long endedAtMs;
@@ -175,6 +256,19 @@ public final class BotContextModel {
                               double usagePercent, String health, String source, boolean inFlight,
                               int stepsCompleted, int messageCount, String promptPreview,
                               double cacheHitRatio, long cacheReadTokens, String worktreeBranch,
+                              long startedAtMs, long endedAtMs, long updatedAtMs) {
+            this(subagentId, subagentType, status, isSticky, model, usedTokens, contextWindowTokens,
+                    remainingTokens, usagePercent, health, source, inFlight, stepsCompleted, messageCount,
+                    promptPreview, cacheHitRatio, cacheReadTokens, null, null, worktreeBranch,
+                    startedAtMs, endedAtMs, updatedAtMs);
+        }
+
+        public WorkerSnapshot(String subagentId, String subagentType, String status, boolean isSticky,
+                              String model, long usedTokens, long contextWindowTokens, long remainingTokens,
+                              double usagePercent, String health, String source, boolean inFlight,
+                              int stepsCompleted, int messageCount, String promptPreview,
+                              double cacheHitRatio, long cacheReadTokens, BreakdownInfo breakdown,
+                              WorkerUsageTotals usageTotals, String worktreeBranch,
                               long startedAtMs, long endedAtMs, long updatedAtMs) {
             this.subagentId = subagentId != null ? subagentId : "";
             this.subagentType = subagentType != null ? subagentType : "generalPurpose";
@@ -193,6 +287,8 @@ public final class BotContextModel {
             this.promptPreview = promptPreview != null ? promptPreview : "";
             this.cacheHitRatio = cacheHitRatio;
             this.cacheReadTokens = cacheReadTokens;
+            this.breakdown = breakdown;
+            this.usageTotals = usageTotals;
             this.worktreeBranch = worktreeBranch != null ? worktreeBranch : "";
             this.startedAtMs = startedAtMs;
             this.endedAtMs = endedAtMs;
@@ -225,6 +321,9 @@ public final class BotContextModel {
         public final LegacyToolBloat legacyToolBloat;
         public final String stickyWorkerId;
         public final List<WorkerSnapshot> workers;
+        public final AggregateInfo aggregate;
+        public final String selectedWorkerId;
+        public final List<ContextItem> workerItems;
 
         public ContextSnapshot(boolean ok, String agentId, String agentName, boolean isRunning,
                                boolean inFlight, String source, long observedAt,
@@ -236,7 +335,7 @@ public final class BotContextModel {
             this(ok, agentId, agentName, isRunning, inFlight, source, observedAt, model, reportedModel,
                     providerName, apiFormat, usedTokens, contextWindowTokens, usagePercent, remainingTokens,
                     estimatedRemainingRequests, health, promptCache, compaction, breakdown, items,
-                    null, "", Collections.emptyList());
+                    null, "", Collections.emptyList(), null, "", null);
         }
 
         public ContextSnapshot(boolean ok, String agentId, String agentName, boolean isRunning,
@@ -248,6 +347,22 @@ public final class BotContextModel {
                                BreakdownInfo breakdown, List<ContextItem> items,
                                LegacyToolBloat legacyToolBloat, String stickyWorkerId,
                                List<WorkerSnapshot> workers) {
+            this(ok, agentId, agentName, isRunning, inFlight, source, observedAt, model, reportedModel,
+                    providerName, apiFormat, usedTokens, contextWindowTokens, usagePercent, remainingTokens,
+                    estimatedRemainingRequests, health, promptCache, compaction, breakdown, items,
+                    legacyToolBloat, stickyWorkerId, workers, null, "", null);
+        }
+
+        public ContextSnapshot(boolean ok, String agentId, String agentName, boolean isRunning,
+                               boolean inFlight, String source, long observedAt,
+                               String model, String reportedModel, String providerName, String apiFormat,
+                               long usedTokens, long contextWindowTokens, double usagePercent,
+                               long remainingTokens, long estimatedRemainingRequests, String health,
+                               PromptCacheInfo promptCache, CompactionInfo compaction,
+                               BreakdownInfo breakdown, List<ContextItem> items,
+                               LegacyToolBloat legacyToolBloat, String stickyWorkerId,
+                               List<WorkerSnapshot> workers, AggregateInfo aggregate,
+                               String selectedWorkerId, List<ContextItem> workerItems) {
             this.ok = ok;
             this.agentId = agentId != null ? agentId : "";
             this.agentName = agentName != null ? agentName : "";
@@ -272,6 +387,9 @@ public final class BotContextModel {
             this.legacyToolBloat = legacyToolBloat;
             this.stickyWorkerId = stickyWorkerId != null ? stickyWorkerId : "";
             this.workers = workers != null ? Collections.unmodifiableList(workers) : Collections.emptyList();
+            this.aggregate = aggregate;
+            this.selectedWorkerId = selectedWorkerId != null ? selectedWorkerId : "";
+            this.workerItems = workerItems != null ? Collections.unmodifiableList(workerItems) : null;
         }
     }
 
@@ -304,6 +422,14 @@ public final class BotContextModel {
         CompactionInfo compaction;
         if (cObj != null) {
             JSONObject last = cObj.optJSONObject("lastCompacted");
+            JSONObject wpObj = cObj.optJSONObject("workerPolicy");
+            WorkerPolicyInfo workerPolicy = wpObj != null
+                    ? new WorkerPolicyInfo(
+                            wpObj.optDouble("resumeThresholdPercent", 70.0),
+                            wpObj.optDouble("stepThresholdPercent", 78.0),
+                            wpObj.optBoolean("idleCompactionEnabled", true),
+                            wpObj.optBoolean("overflowRetryEnabled", true))
+                    : null;
             compaction = new CompactionInfo(
                     cObj.optBoolean("enabled", true),
                     cObj.optLong("thresholdTokens", 0L),
@@ -321,10 +447,11 @@ public final class BotContextModel {
                     cObj.optBoolean("compacting", false),
                     last != null ? last.optLong("at", 0L) : cObj.optLong("lastCompactedAtMs", 0L),
                     last != null ? last.optLong("inputTokensAtCompaction", 0L) : 0L,
-                    last != null ? jsonStr(last, "source") : "");
+                    last != null ? jsonStr(last, "source") : "",
+                    workerPolicy);
         } else {
             compaction = new CompactionInfo(true, 0L, 0L, 0.0, "none", 0L, "none",
-                    false, 0L, 0L, 0L, 0L, false, 0L, 0L, "");
+                    false, 0L, 0L, 0L, 0L, false, 0L, 0L, "", null);
         }
 
         JSONObject bObj = root.optJSONObject("breakdown");
@@ -384,15 +511,45 @@ public final class BotContextModel {
                 String sid = jsonStr(wo, "subagentId");
                 if (sid.isEmpty()) continue;
                 JSONObject wPc = wo.optJSONObject("promptCache");
+                long wUsed = wo.optLong("usedTokens", 0L);
+                long wWin = wo.optLong("contextWindowTokens", 0L);
+                long wRem = wo.optLong("remainingTokens", 0L);
+                JSONObject wBdObj = wo.optJSONObject("breakdown");
+                BreakdownInfo wBreakdown = wBdObj != null
+                        ? new BreakdownInfo(
+                                wBdObj.has("systemTokens") ? wBdObj.optLong("systemTokens", 0L) : wBdObj.optLong("system", 0L),
+                                wBdObj.has("toolsTokens") ? wBdObj.optLong("toolsTokens", 0L) : wBdObj.optLong("tools", 0L),
+                                wBdObj.has("toolResultsTokens") ? wBdObj.optLong("toolResultsTokens", 0L) : wBdObj.optLong("toolResults", 0L),
+                                wBdObj.has("conversationTokens") ? wBdObj.optLong("conversationTokens", 0L) : wBdObj.optLong("conversation", 0L),
+                                wRem > 0L ? wRem : Math.max(0L, wWin - wUsed),
+                                wBdObj.optInt("systemCount", 0),
+                                wBdObj.optInt("toolsCount", 0),
+                                wBdObj.optInt("toolResultsCount", 0),
+                                wBdObj.optInt("conversationCount", 0))
+                        : null;
+                JSONObject wUtObj = wo.optJSONObject("usageTotals");
+                WorkerUsageTotals wUsageTotals = null;
+                if (wUtObj != null) {
+                    Double costUsd = wUtObj.has("costUsd") && !wUtObj.isNull("costUsd")
+                            ? wUtObj.optDouble("costUsd", 0.0) : null;
+                    wUsageTotals = new WorkerUsageTotals(
+                            wUtObj.optLong("requests", 0L),
+                            wUtObj.has("inputTokens") ? wUtObj.optLong("inputTokens", 0L) : wUtObj.optLong("input", 0L),
+                            wUtObj.has("outputTokens") ? wUtObj.optLong("outputTokens", 0L) : wUtObj.optLong("output", 0L),
+                            wUtObj.has("cachedTokens") ? wUtObj.optLong("cachedTokens", 0L) : wUtObj.optLong("cached", 0L),
+                            wUtObj.has("cacheWriteTokens") ? wUtObj.optLong("cacheWriteTokens", 0L) : wUtObj.optLong("cacheWrite", 0L),
+                            wUtObj.has("totalTokens") ? wUtObj.optLong("totalTokens", 0L) : wUtObj.optLong("total", 0L),
+                            costUsd);
+                }
                 workers.add(new WorkerSnapshot(
                         sid,
                         jsonStr(wo, "subagentType"),
                         jsonStr(wo, "status"),
                         wo.optBoolean("isSticky", sid.equals(stickyWorkerId)),
                         jsonStr(wo, "model"),
-                        wo.optLong("usedTokens", 0L),
-                        wo.optLong("contextWindowTokens", 0L),
-                        wo.optLong("remainingTokens", 0L),
+                        wUsed,
+                        wWin,
+                        wRem,
                         wo.optDouble("usagePercent", 0.0),
                         jsonStr(wo, "health"),
                         jsonStr(wo, "source"),
@@ -402,10 +559,50 @@ public final class BotContextModel {
                         jsonStr(wo, "promptPreview"),
                         wPc != null ? wPc.optDouble("hitRatio", 0.0) : 0.0,
                         wPc != null ? wPc.optLong("cacheReadTokens", 0L) : 0L,
+                        wBreakdown,
+                        wUsageTotals,
                         jsonStr(wo, "worktreeBranch"),
                         wo.optLong("startedAtMs", 0L),
                         wo.optLong("endedAtMs", 0L),
                         wo.optLong("updatedAtMs", 0L)));
+            }
+        }
+
+        JSONObject aggObj = root.optJSONObject("aggregate");
+        AggregateInfo aggregate = aggObj != null
+                ? new AggregateInfo(
+                        aggObj.optDouble("mainUsagePercent", root.optDouble("usagePercent", 0.0)),
+                        jsonStr(aggObj, "mainHealth"),
+                        aggObj.optInt("workerCount", workers.size()),
+                        aggObj.optInt("activeWorkerCount", 0),
+                        aggObj.optInt("stickyWorkerCount", 0),
+                        aggObj.optDouble("maxWorkerUsagePercent", 0.0),
+                        aggObj.optDouble("maxUsagePercent", root.optDouble("usagePercent", 0.0)),
+                        aggObj.optLong("totalUsedTokens", 0L),
+                        jsonStr(aggObj, "overallHealth"),
+                        jsonStr(aggObj, "highestWorkerId"))
+                : null;
+
+        String selectedWorkerId = jsonStr(root, "selectedWorkerId");
+        List<ContextItem> workerItems = null;
+        JSONArray wiArr = root.optJSONArray("workerItems");
+        if (wiArr != null) {
+            workerItems = new ArrayList<>();
+            for (int i = 0; i < wiArr.length(); i++) {
+                JSONObject it = wiArr.optJSONObject(i);
+                if (it == null) continue;
+                String title = jsonStr(it, "title");
+                if (title.isEmpty()) title = jsonStr(it, "label");
+                workerItems.add(new ContextItem(
+                        jsonStr(it, "id"),
+                        jsonStr(it, "category"),
+                        title,
+                        jsonStr(it, "subtitle"),
+                        it.optLong("tokens", 0L),
+                        it.optInt("charCount", 0),
+                        it.optBoolean("truncated", false),
+                        jsonStr(it, "preview"),
+                        jsonStr(it, "content")));
             }
         }
 
@@ -433,7 +630,10 @@ public final class BotContextModel {
                 items,
                 legacyToolBloat,
                 stickyWorkerId,
-                workers);
+                workers,
+                aggregate,
+                selectedWorkerId,
+                workerItems);
     }
 
     public static String formatTokens(long tokens) {
@@ -543,6 +743,20 @@ public final class BotContextModel {
             } else if (snap.compaction.thresholdTokens > 0L) {
                 sb.append(" · ").append(zh ? "阈值 " : "Limit ").append(formatTokens(snap.compaction.thresholdTokens));
             }
+        }
+        int workerCount = snap.aggregate != null ? snap.aggregate.workerCount : (snap.workers != null ? snap.workers.size() : 0);
+        if (workerCount > 0) {
+            double maxWorkerPct = 0.0;
+            if (snap.aggregate != null) {
+                maxWorkerPct = snap.aggregate.maxWorkerUsagePercent;
+            } else if (snap.workers != null) {
+                for (WorkerSnapshot w : snap.workers) {
+                    if (w.usagePercent > maxWorkerPct) maxWorkerPct = w.usagePercent;
+                }
+            }
+            sb.append(" · +").append(workerCount)
+              .append(zh ? " 子线程 (最高 " : " workers (max ")
+              .append(Math.round(maxWorkerPct)).append("%)");
         }
         return sb.toString();
     }

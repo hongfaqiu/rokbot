@@ -829,8 +829,15 @@ export function openSqlite(dbPath: string): Database.Database {
   ensureColumn(db, 'canvases', 'source_tsx', 'TEXT');
   ensureColumn(db, 'token_usage_events', 'ttft_ms', 'INTEGER');
   ensureColumn(db, 'token_usage_events', 'generation_ms', 'INTEGER');
+  ensureColumn(db, 'token_usage_events', 'subagent_id', 'TEXT');
   ensureColumn(db, 'usage_ledger', 'ttft_ms', 'INTEGER');
   ensureColumn(db, 'usage_ledger', 'generation_ms', 'INTEGER');
+  ensureColumn(db, 'usage_ledger', 'subagent_id', 'TEXT');
+  try {
+    db.exec('CREATE INDEX IF NOT EXISTS idx_token_usage_events_subagent ON token_usage_events(agent_id, subagent_id)');
+  } catch {
+    // non-fatal
+  }
   ensureColumn(db, 'model_oauth_accounts', 'plan_type', 'TEXT');
   ensureColumn(db, 'model_oauth_accounts', 'chatgpt_account_id', 'TEXT');
   ensureColumn(db, 'model_oauth_accounts', 'is_active', 'INTEGER NOT NULL DEFAULT 1');
