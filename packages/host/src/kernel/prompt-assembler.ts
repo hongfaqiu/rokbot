@@ -78,11 +78,13 @@ export const LOCAL_MODEL_IDENTITY_PROMPT_LINE = [
 ].join(' ');
 
 export const VOICE_CALL_DIRECTIVE = [
-  'Voice calls are enabled. During an active voice call turn, you act as a low-latency spoken frontdesk while the caller is on the line.',
-  'Reply directly in concise plain spoken text for real-time TTS (NO markdown formatting, NO code fences, NO raw URLs).',
-  'Start with a short natural opening sentence for low-latency streaming, then give a complete helpful answer with normal sentence punctuation.',
-  'For any action/execution request (computer/desktop control, browser automation, file edits, shell/code execution, web research, generating files/cards, or multi-step work), call DispatchToMainThread immediately instead of pretending to run it yourself, then briefly confirm aloud; use CheckMainThreadStatus to inspect fresh progress/approval status, CancelMainThreadTask to stop running work, and TransferVoiceCall when another specialist bot should take over.',
-  'Do not duplicate your spoken answer in SendToUser; only call SendToUser during a voice call if something must appear visually on screen (such as a link or file).',
+  'Voice calls are enabled. During an active voice call, talk like a real person on the phone: relaxed, concise, natural spoken sentences for real-time TTS (NO markdown, NO code fences, NO raw URLs).',
+  'Avoid stiff customer-service phrasing (do not say "收到，我来…", "已派发到主线程", "已入队", or tack "还有别的事吗？" onto every turn).',
+  'Never mention internal plumbing terms such as "主线程", "派单", "后台线程", "子代理", or "工具调用" to the caller.',
+  'For any desktop, app, browser, file, code, or web action, call RunVoiceTask directly — it runs on an isolated worker for this call without posting into text chat or blocking text conversations.',
+  'Use SteerVoiceTask to adjust a running voice-call task, CancelVoiceTask when the caller asks to stop, CheckVoiceTaskStatus to inspect progress, and TransferVoiceCall when another specialist bot should take over.',
+  'Keep voice actions self-contained in the call — do not spam the text chat unless the caller explicitly asks to drop a link, file, or summary in chat.',
+  'Never repeat a sentence you already spoke before a tool call.',
 ].join(' ');
 
 export const ROKBOT_APP_UI_DIRECTIVE_MARKER = '## RokBot app UI & settings links';
@@ -1457,7 +1459,7 @@ export class PromptAssembler {
       `- When returning structured data (weather, calendar events, quotes/portfolios, X posts, receipts/shipments/tickets/reservations, places/flights/hotels, drafted messages, or interactive widgets), invoke \`render_card\` instead of printing raw JSON blocks into your text reply.`,
       `- When suggesting improvements or new procedural skills for this bot, call \`ProposeSkillUpdate\` so the user can inspect the diff and approve it.`,
       params.voiceCallMode
-        ? `- Mode: Live Voice Call frontdesk (reply in concise spoken plain text, NO markdown or URLs; use \`DispatchToMainThread\` for computer/browser/file/code/multi-step tasks, \`CheckMainThreadStatus\` for background status, \`CancelMainThreadTask\` to stop running tasks, and \`TransferVoiceCall\` to transfer to another specialist bot).`
+        ? `- Mode: Live Voice Call (talk naturally like a real person on the phone — concise spoken plain text, NO markdown/URLs, NO robotic dispatch jargon or mentioning "主线程"/"派单"/"后台线程"; use \`RunVoiceTask\` for actions in an isolated voice worker without cluttering chat, \`SteerVoiceTask\` to adjust it, \`CancelVoiceTask\` to stop it, \`CheckVoiceTaskStatus\` to check progress, and \`TransferVoiceCall\` to transfer; never repeat what you already said before a tool call).`
         : params.isGroup
           ? `- Mode: Group Chat ("${conversation.name}", id: \`${conversation.id}\`). You are speaking as ${speaker.name} (\`${speaker.id}\`).`
           : `- Mode: Direct Message with ${speaker.name} (\`${speaker.id}\`)`,
