@@ -1,6 +1,6 @@
 import React from 'react';
-import { render, screen } from '@testing-library/react';
-import { describe, expect, it } from 'vitest';
+import { fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { TolerantTranscriptEntry } from '@rokbot/protocol';
 import {
   BotActivityRow,
@@ -8,6 +8,11 @@ import {
   extractToolActivityDetail,
   formatToolElapsed,
 } from '@/components/chat/BotActivityRow';
+import { api } from '@/transport/api-client';
+
+afterEach(() => {
+  vi.restoreAllMocks();
+});
 
 describe('BotActivityRow transparent progress detail', () => {
   it('formats per-tool elapsed time and scrubs secrets from detail previews', () => {
@@ -76,5 +81,66 @@ describe('BotActivityRow transparent progress detail', () => {
     );
     const labels = screen.getAllByTestId('chat-activity-label').map((n) => n.textContent);
     expect(labels.some((t) => t?.includes('第 2 步'))).toBe(true);
+  });
+
+  it('shows active subagent count and summary when main thread is idle and expands detail panel with stopSubagent', async () => {
+    const getProj = vi.spyOn(api, 'getSessionProjection').mockResolvedValue({
+      ok: true,
+      projection: {
+        version: 1,
+        agentId: 'b-dual',
+        generatedAtMs: Date.now(),
+        status: { isRunning: false, awaitingUserResponse: null },
+        plan: null,
+        goal: null,
+        workingState: { touchedFiles: ['src/index.ts'], verifications: [{ command: 'pnpm test', passed: true }] },
+        activeSubagents: [
+          {
+            id: 'sub-42',
+            prompt: '采集小红书通知并对比基线',
+            status: 'running',
+            model: 'gemini-2.5-pro',
+            currentActivity: '在远程电脑操作浏览器采集页面',
+            stepsCompleted: 3,
+            startedAtMs: Date.now() - 12_000,
+          },
+        ],
+        backgroundJobs: [],
+        pendingApprovalsCount: 0,
+        fileSnapshotsCount: 1,
+      },
+    });
+    const stopSub = vi.spyOn(api, 'stopSubagent').mockResolvedValue({ ok: true, stopped: true });
+
+    render(
+      <BotActivityRow
+        agentId="b-dual"
+        agentName="小红书监控"
+        entries={[]}
+        isRunning={false}
+        activeProgress={{
+          runningWorkers: 2,
+          workersPreview: [
+            { id: 'sub-42', title: '采集小红书通知', activity: '在远程电脑操作浏览器采集页面', model: 'gemini-2.5-pro', steps: 3 },
+          ],
+        }}
+        lang="zh"
+        immediate
+      />,
+    );
+
+    expect(screen.getByTestId('chat-activity-label').textContent).toContain('2 个子代理工作中');
+    expect(screen.getByTestId('chat-activity-workers-badge').textContent).toContain('在远程电脑操作浏览器采集页面');
+
+    fireEvent.click(screen.getByTestId('chat-activity-expand-toggle'));
+    await waitFor(() => expect(getProj).toHaveBeenCalledWith('b-dual'));
+    await waitFor(() => expect(screen.getByTestId('chat-activity-detail-panel')).toBeInTheDocument());
+    expect(screen.getByTestId('activity-panel-workers').textContent).toContain('gemini-2.5-pro');
+    expect(screen.getByTestId('activity-panel-workers').textContent).toContain('采集小红书通知并对比基线');
+    expect(screen.getByTestId('chat-activity-detail-panel').textContent).toContain('1 个改动文件');
+    expect(screen.getByTestId('chat-activity-detail-panel').textContent).toContain('验证通过');
+
+    fireEvent.click(screen.getByTestId('activity-stop-subagent-sub-42'));
+    await waitFor(() => expect(stopSub).toHaveBeenCalledWith('b-dual', 'sub-42'));
   });
 });

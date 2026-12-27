@@ -2341,6 +2341,16 @@ export class RpcRouter {
         return { items: this.deps.kernel.listSubagents(id) };
       }
 
+      case 'stopSubagent': {
+        const agentId = optStr(args, 'agentId', method) ?? optStr(args, 'id', method);
+        const subagentId = str(args, 'subagentId', method, { min: 1 });
+        if (!agentId) throw badRequest(`${method}: args.agentId: must be non-empty string`);
+        this.deps.auth.assertAgentAccess(auth, agentId);
+        const reason = optStr(args, 'reason', method) ?? 'Stopped by user';
+        const stopped = this.deps.kernel.stopSubagent(subagentId, reason, agentId);
+        return { ok: true, stopped };
+      }
+
       case 'getAgentTasks': {
         const agentId = optStr(args, 'agentId', method) ?? str(args, 'id', method, { min: 1 });
         this.deps.auth.assertAgentAccess(auth, agentId);

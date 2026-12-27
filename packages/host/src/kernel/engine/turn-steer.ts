@@ -28,6 +28,7 @@ export interface ActiveToolInfo {
   toolCallId: string;
   toolName: string;
   detail?: string;
+  label?: string;
   startedAtMs: number;
   stepIndex: number;
   cancel: () => boolean;
@@ -40,6 +41,7 @@ export interface ActiveTurnSnapshot {
     toolCallId: string;
     toolName: string;
     detail?: string;
+    label?: string;
     startedAtMs: number;
     elapsedMs: number;
     stepIndex: number;
@@ -68,10 +70,160 @@ function scrubPreview(raw: string, maxLen = 64): string {
   return cleaned.length > maxLen ? `${cleaned.slice(0, maxLen - 1)}…` : cleaned;
 }
 
+const BARE_SHELL_RE = /^(?:\/(?:usr\/)?bin\/)?(?:bash|sh|zsh|dash|fish|pwsh|powershell(?:\.exe)?|cmd(?:\.exe)?)$/i;
+const SHELL_FLAG_RE = /^-(?:[il]*c)$|^\/c$/i;
+
+function isBareShellToken(raw: string): boolean {
+  const s = raw.trim().replace(/^['"]|['"]$/g, '');
+  if (!s) return true;
+  return BARE_SHELL_RE.test(s);
+}
+
+function unwrapShellCommand(command: string, rawArgs?: unknown): string {
+  const cmd = command.trim();
+  const argList = Array.isArray(rawArgs)
+    ? rawArgs.filter((x): x is string => typeof x === 'string' && x.trim().length > 0)
+    : [];
+
+  if (isBareShellToken(cmd)) {
+    if (argList.length === 0) return '';
+    // e.g. command: 'bash', args: ['-lc', 'ego-browser ...']
+    const flagIdx = argList.findIndex((a) => SHELL_FLAG_RE.test(a.trim()));
+    if (flagIdx >= 0 && flagIdx + 1 < argList.length) {
+      return argList.slice(flagIdx + 1).join(' ').trim();
+    }
+    const joined = argList.filter((a) => !SHELL_FLAG_RE.test(a.trim())).join(' ').trim();
+    return isBareShellToken(joined) ? '' : joined;
+  }
+
+  // Handle single string command like `bash -lc "ego-browser ..."` or `/bin/sh -c '...'`
+  const inlineMatch = cmd.match(
+    /^(?:\/(?:usr\/)?bin\/)?(?:bash|sh|zsh|dash|pwsh|powershell(?:\.exe)?|cmd(?:\.exe)?)\s+(?:-[il]*c|\/c)\s+([\s\S]+)$/i,
+  );
+  if (inlineMatch?.[1]) {
+    const inner = inlineMatch[1].trim().replace(/^(['"])([\s\S]*)\1$/, '$2').trim();
+    return isBareShellToken(inner) ? '' : inner;
+  }
+
+  if (argList.length > 0) {
+    return `${cmd} ${argList.join(' ')}`.trim();
+  }
+  return cmd;
+}
+
+function extractBasename(rawPath: string): string {
+  const trimmed = rawPath.trim().replace(/[\\/]+$/, '');
+  if (!trimmed) return '';
+  const parts = trimmed.split(/[\\/]/);
+  return parts[parts.length - 1] || trimmed;
+}
+
+function extractCleanHostname(rawUrl: string): string {
+  const trimmed = rawUrl.trim();
+  if (!trimmed) return '';
+  try {
+    return new URL(trimmed).hostname.replace(/^www\./i, '');
+  } catch {
+    const match = trimmed.match(/^(?:https?:\/\/)?([^/\s?#]+)/i);
+    return match?.[1]?.replace(/^www\./i, '') ?? '';
+  }
+}
+
+function isSimpleCommandPreview(cmd: string): boolean {
+  const trimmed = cmd.trim();
+  if (!trimmed || trimmed.length > 36) return false;
+  if (/[|;&`\n]|\$\(|<<|>>/.test(trimmed)) return false;
+  return true;
+}
+
+export function classifyShellCommandIntent(
+  cmd: string,
+  lang: 'zh' | 'en' = 'zh',
+): string | null {
+  const lower = cmd.trim().toLowerCase();
+  if (!lower) return null;
+  const isZh = lang === 'zh';
+  if (/\b(?:ego-browser|playwright|puppeteer|chromium|chrome)\b/.test(lower)) {
+    return isZh ? '操作浏览器采集页面' : 'Automating browser';
+  }
+  if (/\b(?:ssh|scp|rsync)\b/.test(lower)) {
+    return isZh ? '连接远程主机' : 'Connecting to remote host';
+  }
+  if (/\b(?:vitest|pytest|jest|go\s+test|swift\s+test|cargo\s+test|npm\s+test|pnpm\s+test)\b|gradlew.*\btest\b/.test(lower)) {
+    return isZh ? '运行测试' : 'Running tests';
+  }
+  if (/\b(?:pnpm\s+build|npm\s+run\s+build|tsc|xcodebuild|gradle|cargo\s+build|vite\s+build|esbuild)\b/.test(lower)) {
+    return isZh ? '编译构建' : 'Building project';
+  }
+  if (/\bgit\b/.test(lower)) {
+    return isZh ? '执行 Git 操作' : 'Running Git operation';
+  }
+  if (/\b(?:grep|rg|ripgrep|find)\b/.test(lower)) {
+    return isZh ? '检索代码与日志' : 'Searching files & logs';
+  }
+  if (/\b(?:curl|wget)\b/.test(lower)) {
+    return isZh ? '请求网络接口' : 'Calling web API';
+  }
+  if (/\b(?:diff|jq|awk|sed)\b/.test(lower)) {
+    return isZh ? '比对与处理数据' : 'Processing data';
+  }
+  if (/\b(?:python3?|node|tsx|ts-node|ruby|perl)\b/.test(lower)) {
+    return isZh ? '运行脚本' : 'Running script';
+  }
+  return null;
+}
+
 export function summarizeToolDetail(toolName: string, args: Record<string, unknown>): string {
+  const norm = toolName.trim().toLowerCase();
+  if (typeof args.stepSummary === 'string' && args.stepSummary.trim()) {
+    return scrubPreview(args.stepSummary, 64);
+  }
+  if (norm === 'computer_window') {
+    const op = typeof args.operation === 'string' ? args.operation.trim().toLowerCase() : '';
+    if (op === 'local_exec' || typeof args.command === 'string') {
+      const unwrapped = typeof args.command === 'string' ? unwrapShellCommand(args.command, args.args) : '';
+      return unwrapped ? scrubPreview(unwrapped, 64) : '';
+    }
+    if (op === 'launch_app' || op === 'focus') {
+      const target =
+        typeof args.appName === 'string' && args.appName.trim()
+          ? args.appName
+          : typeof args.title === 'string' && args.title.trim()
+            ? args.title
+            : typeof args.path === 'string' && args.path.trim()
+              ? extractBasename(args.path)
+              : '';
+      return target ? scrubPreview(target, 48) : '';
+    }
+    if (op === 'list' || op === 'active' || op === 'clipboard_read' || op === 'clipboard_write') {
+      return '';
+    }
+  }
+  if (/^box_exec$|^await_shell$|^run_command$|^shell$|^bash$/.test(norm)) {
+    if (typeof args.command === 'string') {
+      const unwrapped = unwrapShellCommand(args.command, args.args);
+      return unwrapped ? scrubPreview(unwrapped, 64) : '';
+    }
+  }
+  if (norm === 'box_apply_patch' && Array.isArray(args.edits) && args.edits.length > 0) {
+    const first = args.edits[0] as { path?: unknown } | null;
+    if (first && typeof first.path === 'string' && first.path.trim()) {
+      return scrubPreview(extractBasename(first.path), 48);
+    }
+  }
+  if (/^(?:manageplan|writenote|canvas_create|canvas_update)$/.test(norm)) {
+    if (typeof args.title === 'string' && args.title.trim()) {
+      return scrubPreview(args.title, 48);
+    }
+  }
+  if (/^(?:managegoal|runralphloop)$/.test(norm)) {
+    if (typeof args.objective === 'string' && args.objective.trim()) {
+      return scrubPreview(args.objective, 48);
+    }
+  }
   const candidate =
     typeof args.command === 'string'
-      ? args.command
+      ? unwrapShellCommand(args.command, args.args)
       : typeof args.path === 'string'
         ? args.path
         : typeof args.query === 'string'
@@ -89,57 +241,251 @@ export function summarizeToolDetail(toolName: string, args: Record<string, unkno
 /**
  * Formats a concise, user-facing semantic label for an active tool call
  * across task capsules, desktop widgets, and Live Activities.
+ * Never leaks raw snake_case/camelCase tool IDs or bare shell names like `bash`.
  */
 export function formatSemanticToolStep(
   toolName: string,
   detail?: string,
   lang: 'zh' | 'en' = 'zh',
+  args?: Record<string, unknown>,
 ): string {
   const n = toolName.trim();
-  const d = detail ? scrubPreview(detail, 32) : '';
-  const suffix = d ? ` · ${d}` : '';
+  const lower = n.toLowerCase();
   const isZh = lang === 'zh';
 
-  if (/^box_exec$|^run_command$|^shell$|^bash$|^await_shell$/i.test(n)) {
-    return (isZh ? '执行命令' : 'Running command') + suffix;
+  const rawDetail = detail ? scrubPreview(detail, 64) : '';
+  const cleanDetail = rawDetail && !isBareShellToken(rawDetail) ? scrubPreview(rawDetail, 32) : '';
+  const withDetail = (base: string, d = cleanDetail) => (d ? `${base} · ${d}` : base);
+
+  // Computer window: operation-aware (never leak `computer_window` or bare `bash`)
+  if (lower === 'computer_window') {
+    const op = typeof args?.operation === 'string' ? args.operation.trim().toLowerCase() : '';
+    const isLocalExec =
+      op === 'local_exec' ||
+      (typeof args?.command === 'string' && args.command.trim().length > 0) ||
+      (!op && Boolean(rawDetail) && classifyShellCommandIntent(rawDetail, lang) !== null);
+    if (isLocalExec) {
+      const unwrappedCmd =
+        typeof args?.command === 'string'
+          ? unwrapShellCommand(args.command, args.args)
+          : rawDetail;
+      const intent = classifyShellCommandIntent(unwrappedCmd, lang);
+      if (intent) {
+        return isZh ? `在远程电脑${intent}` : `Remote ${intent.toLowerCase()}`;
+      }
+      if (unwrappedCmd && !isBareShellToken(unwrappedCmd) && isSimpleCommandPreview(unwrappedCmd)) {
+        return withDetail(isZh ? '在远程电脑执行命令' : 'Running remote command', scrubPreview(unwrappedCmd, 28));
+      }
+      return isZh ? '在远程电脑执行命令' : 'Running remote command';
+    }
+    if (op === 'launch_app') {
+      const app =
+        typeof args?.appName === 'string' && args.appName.trim()
+          ? scrubPreview(args.appName, 24)
+          : cleanDetail;
+      return withDetail(isZh ? '打开应用' : 'Launching app', app);
+    }
+    if (op === 'focus') {
+      const target =
+        typeof args?.title === 'string' && args.title.trim()
+          ? scrubPreview(args.title, 24)
+          : typeof args?.appName === 'string' && args.appName.trim()
+            ? scrubPreview(args.appName, 24)
+            : cleanDetail;
+      return withDetail(isZh ? '切换窗口' : 'Focusing window', target);
+    }
+    if (op === 'list' || op === 'active') {
+      return isZh ? '查看桌面窗口' : 'Inspecting windows';
+    }
+    if (op === 'clipboard_read' || op === 'clipboard_write') {
+      return isZh ? '读写剪贴板' : 'Accessing clipboard';
+    }
+    return isZh ? '管理桌面窗口' : 'Managing windows';
   }
-  if (/^box_read_file$|^read_file$/i.test(n)) {
-    return (isZh ? '读取文件' : 'Reading file') + suffix;
+
+  // Screen & GUI computer control
+  if (/^(?:computer_observe|box_screenshot|screenshot|cua_observe|cua_screenshot)$/.test(lower)) {
+    return isZh ? '查看屏幕画面' : 'Viewing screen';
   }
-  if (/^box_write_file$|^write_file$/i.test(n)) {
-    return (isZh ? '写入文件' : 'Writing file') + suffix;
+  if (/^(?:computer_zoom|cua_zoom)$/.test(lower)) {
+    return isZh ? '放大查看屏幕细节' : 'Zooming screen detail';
   }
-  if (/^box_edit_file$|^box_apply_patch$|^edit_file$/i.test(n)) {
-    return (isZh ? '修改代码' : 'Editing file') + suffix;
+  if (/^(?:computer_displays|computer_permissions)$/.test(lower)) {
+    return isZh ? '检查电脑权限与显示器' : 'Checking display & permissions';
   }
-  if (/^box_grep$|^grep$|^search_files$/i.test(n)) {
-    return (isZh ? '检索代码' : 'Searching code') + suffix;
+  if (/^(?:computer_act|computer_driver|box_gui_action)$|^cua_/.test(lower)) {
+    const stepSummary =
+      typeof args?.stepSummary === 'string' && args.stepSummary.trim()
+        ? scrubPreview(args.stepSummary, 32)
+        : '';
+    return stepSummary || (isZh ? '操作电脑界面' : 'Operating computer');
   }
-  if (/web_?search|search_web|fetch_?url|browse/i.test(n)) {
-    return (isZh ? '检索网页' : 'Searching web') + suffix;
+
+  // Browser & Oasis document rendering
+  if (/^box_browser_|^oasis_browse$|^oasis_act$|^browser_/.test(lower)) {
+    const urlStr = typeof args?.url === 'string' ? args.url : rawDetail;
+    const host = urlStr && /^https?:\/\//i.test(urlStr) ? extractCleanHostname(urlStr) : '';
+    return withDetail(isZh ? '操作浏览器' : 'Using browser', host);
   }
-  if (/SendVoiceNote|tts|voice/i.test(n)) {
-    return (isZh ? '合成语音' : 'Synthesizing voice') + suffix;
+  if (/^(?:oasis_print_pdf|oasis_render_png|render_pdf)$/.test(lower)) {
+    return isZh ? '生成文档与截图' : 'Rendering document';
   }
-  if (/GenerateImage/i.test(n)) {
-    return (isZh ? '生成图片' : 'Generating image') + suffix;
+
+  // Web search & fetch
+  if (/^(?:websearch|web_search|search_web)$/.test(lower)) {
+    return withDetail(isZh ? '搜索网页' : 'Searching web');
   }
-  if (/GenerateVideo/i.test(n)) {
-    return (isZh ? '生成视频' : 'Generating video') + suffix;
+  if (/^(?:webfetch|web_fetch|fetch_url|read_webpage)$/.test(lower)) {
+    const urlStr = typeof args?.url === 'string' ? args.url : rawDetail;
+    const host = urlStr ? extractCleanHostname(urlStr) : '';
+    return withDetail(isZh ? '阅读网页' : 'Reading webpage', host || cleanDetail);
   }
-  if (/spawn|subagent|RunWorkflow/i.test(n)) {
-    return (isZh ? '调度子线程' : 'Running subagent') + suffix;
+
+  // Shell execution
+  if (/^(?:box_exec|await_shell|run_command|shell|bash|zsh|sh)$/.test(lower)) {
+    const unwrappedCmd =
+      typeof args?.command === 'string'
+        ? unwrapShellCommand(args.command, args.args)
+        : rawDetail && !isBareShellToken(rawDetail)
+          ? unwrapShellCommand(rawDetail)
+          : '';
+    const intent = classifyShellCommandIntent(unwrappedCmd, lang);
+    if (intent) {
+      if (unwrappedCmd && isSimpleCommandPreview(unwrappedCmd)) {
+        return `${intent} · ${scrubPreview(unwrappedCmd, 28)}`;
+      }
+      return intent;
+    }
+    if (unwrappedCmd && !isBareShellToken(unwrappedCmd) && isSimpleCommandPreview(unwrappedCmd)) {
+      return withDetail(isZh ? '执行命令' : 'Running command', scrubPreview(unwrappedCmd, 32));
+    }
+    return isZh ? '执行命令' : 'Running command';
   }
-  if (/computer_act|computer_driver|oasis_act/i.test(n)) {
-    return (isZh ? '操作电脑' : 'Controlling screen') + suffix;
+
+  // File operations (show crisp basename instead of long absolute path)
+  const fileBase = (() => {
+    if (typeof args?.path === 'string' && args.path.trim()) return extractBasename(args.path);
+    if (rawDetail && (rawDetail.includes('/') || rawDetail.includes('\\'))) return extractBasename(rawDetail);
+    return cleanDetail;
+  })();
+  if (/^(?:box_read_file|read_file|doc_extract_text)$/.test(lower)) {
+    return withDetail(isZh ? '读取文件' : 'Reading file', scrubPreview(fileBase, 28));
   }
-  if (/PlanMode/i.test(n)) {
-    return (isZh ? '更新计划' : 'Updating plan') + suffix;
+  if (/^(?:box_write_file|write_file)$/.test(lower)) {
+    return withDetail(isZh ? '写入文件' : 'Writing file', scrubPreview(fileBase, 28));
   }
-  if (/Goal/i.test(n)) {
-    return (isZh ? '推进目标' : 'Advancing goal') + suffix;
+  if (/^(?:box_edit_file|box_apply_patch|edit_file)$/.test(lower)) {
+    return withDetail(isZh ? '修改代码' : 'Editing file', scrubPreview(fileBase, 28));
   }
-  return n + suffix;
+  if (/^(?:box_grep|grep|search_files)$/.test(lower)) {
+    return withDetail(isZh ? '检索代码' : 'Searching code');
+  }
+  if (/^(?:box_glob|box_list_files|list_files)$/.test(lower)) {
+    return isZh ? '浏览目录文件' : 'Listing files';
+  }
+  if (/^(?:box_mkdir)$/.test(lower)) {
+    return isZh ? '创建目录' : 'Creating folder';
+  }
+  if (/^(?:copytobox|copyfrombox|box_send_file|send_file)$/.test(lower)) {
+    return withDetail(isZh ? '传输文件' : 'Transferring file', scrubPreview(fileBase, 28));
+  }
+  if (/^(?:rollbackturnfiles|listturnfilechanges)$/.test(lower)) {
+    return isZh ? '管理文件变更' : 'Managing file changes';
+  }
+
+  // Workers, subagents, background jobs
+  if (/^(?:dispatchworkertask|spawn_subagent|task|runworkflow|runralphloop)$/.test(lower)) {
+    return isZh ? '调度后台子线程' : 'Dispatching background worker';
+  }
+  if (/^(?:checkworkerstatus|await_subagent|list_subagents|listbackgroundjobs|readbackgroundjob)$/.test(lower)) {
+    return isZh ? '查看后台任务进度' : 'Checking background progress';
+  }
+  if (/^(?:messageworker|steer_subagent|wake_parent)$/.test(lower)) {
+    return isZh ? '向子线程发送指令' : 'Messaging worker';
+  }
+  if (/^(?:cancelworker|stop_subagent|stopbackgroundjob)$/.test(lower)) {
+    return isZh ? '停止后台任务' : 'Stopping background task';
+  }
+
+  // Media & voice
+  if (/^(?:sendvoicenote|tts|synthesize_speech)$/.test(lower)) {
+    return withDetail(isZh ? '合成语音' : 'Synthesizing voice');
+  }
+  if (/^(?:transcribeaudio|transcribe)$/.test(lower)) {
+    return isZh ? '转写语音' : 'Transcribing audio';
+  }
+  if (/^(?:generateimage|generate_demo_image)$/.test(lower)) {
+    return isZh ? '生成图片' : 'Generating image';
+  }
+  if (/^(?:generatevideo)$/.test(lower)) {
+    return isZh ? '生成视频' : 'Generating video';
+  }
+  if (/^(?:transfervoicecall)$/.test(lower)) {
+    return isZh ? '转接语音通话' : 'Transferring voice call';
+  }
+
+  // Memory, notes & skills
+  if (/^(?:recallmemory|searchnotes|search_transcripts)$/.test(lower)) {
+    return withDetail(isZh ? '检索记忆与笔记' : 'Searching memory & notes');
+  }
+  if (/^(?:updatememory)$/.test(lower)) {
+    return isZh ? '更新记忆' : 'Updating memory';
+  }
+  if (/^(?:writenote|notes_save)$/.test(lower)) {
+    return withDetail(isZh ? '保存笔记' : 'Saving note');
+  }
+  if (/^(?:readnote|listnotes|notes_list|library_list|listattachments)$/.test(lower)) {
+    return isZh ? '查阅资料与笔记' : 'Reading notes & library';
+  }
+  if (/^(?:deletenote|deleteskill)$/.test(lower)) {
+    return isZh ? '删除资料' : 'Deleting item';
+  }
+  if (/^(?:load_skill|updateskill|proposeskillupdate)$/.test(lower)) {
+    return isZh ? '加载与更新技能' : 'Managing skill';
+  }
+
+  // Plan, goal, tracked tasks & routines
+  if (/^(?:manageplan|planmode)$/.test(lower)) {
+    return withDetail(isZh ? '更新执行计划' : 'Updating plan');
+  }
+  if (/^(?:managegoal)$/.test(lower)) {
+    return withDetail(isZh ? '推进长期目标' : 'Advancing goal');
+  }
+  if (/^(?:createtrackedtasks|updatetrackedtasks|listtrackedtasks|teamtasks)$/.test(lower)) {
+    return isZh ? '更新任务清单' : 'Updating task list';
+  }
+  if (/routine|proactive_schedule_hint/.test(lower)) {
+    return isZh ? '管理例行任务' : 'Managing routine';
+  }
+
+  // Chat, groups, cards, canvas, system & MCP
+  if (/^(?:sendtouser|reacttomessage|message_agent)$/.test(lower)) {
+    return isZh ? '发送消息' : 'Sending message';
+  }
+  if (/group|listagents|createagent|updateagent|deleteagent|updateavatar|updateprofile/.test(lower)) {
+    return isZh ? '协同群聊与成员' : 'Managing bots & group';
+  }
+  if (/^(?:emit_widget|emit_user_form|render_card)$/.test(lower)) {
+    return isZh ? '准备交互卡片' : 'Preparing card';
+  }
+  if (/^canvas_/.test(lower)) {
+    return withDetail(isZh ? '更新画布' : 'Updating canvas');
+  }
+  if (/^(?:readspilledoutput)$/.test(lower)) {
+    return isZh ? '查阅完整输出' : 'Reading full output';
+  }
+  if (/^(?:toolsearch)$/.test(lower)) {
+    return isZh ? '加载所需工具' : 'Loading tools';
+  }
+  if (/^(?:hostsysteminfo|listplugins|manageplugin|vault_list_secrets|vault_get_secret_meta|request_connector_auth)$/.test(lower)) {
+    return isZh ? '读取系统与连接信息' : 'Checking system & connectors';
+  }
+  if (/^mcp/.test(lower)) {
+    return isZh ? '调用外部工具' : 'Calling external tool';
+  }
+
+  // Never leak raw tool identifiers into user-facing progress surfaces
+  return isZh ? '执行操作' : 'Running action';
 }
 
 const STATUS_CHECK_ZH_RE =
@@ -253,6 +599,7 @@ export class TurnSteerController {
           toolCallId: slot.activeTool.toolCallId,
           toolName: slot.activeTool.toolName,
           ...(slot.activeTool.detail ? { detail: slot.activeTool.detail } : {}),
+          ...(slot.activeTool.label ? { label: slot.activeTool.label } : {}),
           startedAtMs: slot.activeTool.startedAtMs,
           elapsedMs: Math.max(0, now - slot.activeTool.startedAtMs),
           stepIndex: slot.activeTool.stepIndex,

@@ -13,6 +13,7 @@ import {
   XCircle,
 } from 'lucide-react';
 import { bi, type Lang } from '@/lib/i18n';
+import { humanizeProgressText, resolveCommandAwareToolLabel } from '@/components/chat/BotActivityRow';
 import { useChatStore } from '@/stores/chat-store';
 import { api } from '@/transport/api-client';
 
@@ -175,14 +176,17 @@ export const TaskCapsule: React.FC<TaskCapsuleProps> = ({
     if (goalStatus === 'blocked') {
       return bi('目标已暂停/受阻', 'Goal blocked', lang);
     }
-    return (
+    const fallbackRaw =
       ap?.currentStep ||
       ap?.title ||
       ap?.summary ||
-      (totalBg > 0
-        ? bi(`${totalBg} 个后台任务`, `${totalBg} background task(s)`, lang)
-        : bi('正在运行中…', 'Running…', lang))
-    );
+      '';
+    if (fallbackRaw) {
+      return humanizeProgressText(fallbackRaw, lang) || fallbackRaw;
+    }
+    return totalBg > 0
+      ? bi(`${totalBg} 个后台任务`, `${totalBg} background task(s)`, lang)
+      : bi('正在运行中…', 'Running…', lang);
   })();
 
   const sublabel = (() => {
@@ -340,7 +344,17 @@ export const TaskCapsule: React.FC<TaskCapsuleProps> = ({
                 )}
               </div>
               <div className="font-medium text-[var(--rok-text-primary)] truncate">
-                {ap.currentStep || ap.liveStep.toolName || bi('执行中…', 'Running…', lang)}
+                {ap.currentStep
+                  ? humanizeProgressText(ap.currentStep, lang)
+                  : ap.liveStep.toolName
+                    ? (
+                        resolveCommandAwareToolLabel(
+                          ap.liveStep.toolName,
+                          ap.liveStep.detail ?? null,
+                          lang,
+                        ) ?? bi('正在处理中…', 'Working on it…', lang)
+                      ).replace(/…$/, '')
+                    : bi('执行中…', 'Running…', lang)}
               </div>
               {ap.liveStep.detail && (
                 <div className="text-[10.5px] text-[var(--rok-text-muted)] truncate font-mono">

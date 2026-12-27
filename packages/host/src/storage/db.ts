@@ -22,6 +22,7 @@ import { openSqlite } from './schema.js';
 import { SearchIndex } from './search.js';
 import { newToken } from '../util/ids.js';
 import { stripThinkTagBlocks } from '../kernel/providers/think-tag-filter.js';
+import { formatSemanticToolStep } from '../kernel/engine/turn-steer.js';
 import { badRequest, forbidden } from '../util/http.js';
 import { uuid } from '../util/ids.js';
 
@@ -756,6 +757,8 @@ export class HostDatabase {
     lastActivity: string;
     stalled: boolean;
     model?: string;
+    startedAtMs?: number;
+    background?: boolean;
   }>;
   getLiveBackgroundJobsForAgent?: (agentId: string) => Array<{
     jobId: string;
@@ -1453,6 +1456,16 @@ export class HostDatabase {
         const k = extensionToKind(fileName, mime);
         lastEntry = { kind: 'attachment', count: 1, kinds: [{ kind: k, count: 1 }] };
         lastMessagePreview = `[${k}] ${fileName}`;
+      } else if (newestChat.kind === 'voice-call' || newestChat.kind === 'voice-call-receipt') {
+        const vc = newestChat as { summary?: unknown; durationMs?: unknown };
+        const rawSummary = typeof vc.summary === 'string' && vc.summary.trim().length > 0 ? vc.summary.trim() : '';
+        const secs =
+          typeof vc.durationMs === 'number' && Number.isFinite(vc.durationMs)
+            ? Math.max(0, Math.round(vc.durationMs / 1000))
+            : 0;
+        const summary = rawSummary || `Voice call (${secs}s)`;
+        lastEntry = { kind: 'text', text: `[Voice call]: ${summary}`.slice(0, 200) };
+        lastMessagePreview = summary.slice(0, 200);
       }
     }
 
@@ -3030,12 +3043,7 @@ export class HostDatabase {
     const liveStepLabel =
       liveStepFromHook?.label?.trim() ||
       (liveStep
-        ? [
-            liveStep.toolName ?? '执行中',
-            liveStep.detail ? liveStep.detail : '',
-          ]
-            .filter(Boolean)
-            .join(' · ')
+        ? formatSemanticToolStep(liveStep.toolName ?? '', liveStep.detail, 'zh')
         : '');
 
     const currentStep = (() => {
@@ -3075,7 +3083,7 @@ export class HostDatabase {
             : runningJobsList.length > 0
               ? formatTaskShortTitle(runningJobsList[0]!.command, 36)
               : liveStepLabel
-                ? formatTaskShortTitle(`第 ${liveStep!.stepIndex} 步 · ${liveStepLabel}`, 36)
+                ? formatTaskShortTitle(liveStepLabel, 36)
                 : '';
 
     const summary = shortTitle
@@ -3097,6 +3105,40 @@ export class HostDatabase {
       pendingApprovals > 0 ||
       planActive ||
       goalActive;
+
+    const nowForPreview = Date.now();
+    const workersPreview = [
+      ...liveWorkers.map((w) => {
+        const rawAct = (w.lastActivity ?? '').trim();
+        const isRawToken =
+          /^[a-zA-Z][a-zA-Z0-9]*(?:_[a-zA-Z0-9]+)+$/.test(rawAct) ||
+          /^(?:computer|box|cua|oasis|mcp)[_a-zA-Z0-9.:-]*$/i.test(rawAct);
+        const cleanActivity = rawAct
+          ? isRawToken
+            ? formatSemanticToolStep(rawAct, undefined, 'zh')
+            : formatTaskShortTitle(rawAct, 40)
+          : undefined;
+        return {
+          id: w.workId,
+          title: formatTaskShortTitle(w.title, 44) || '子代理任务',
+          ...(cleanActivity ? { activity: cleanActivity } : {}),
+          ...(w.model && w.model.trim() ? { model: w.model.trim() } : {}),
+          ...(Number.isFinite(w.toolCallCount) ? { steps: Math.max(0, Math.floor(w.toolCallCount)) } : {}),
+          startedAtMs:
+            typeof w.startedAtMs === 'number' && Number.isFinite(w.startedAtMs)
+              ? w.startedAtMs
+              : Math.max(0, nowForPreview - Math.max(0, w.elapsedMs)),
+          kind: 'subagent' as const,
+        };
+      }),
+      ...runningJobsList.map((j) => ({
+        id: j.jobId,
+        title: formatTaskShortTitle(j.command, 44) || '后台命令',
+        activity: formatSemanticToolStep('box_exec', j.command, 'zh'),
+        startedAtMs: j.startedAtMs,
+        kind: 'job' as const,
+      })),
+    ].slice(0, 4);
 
     const activeProgress = shouldPersist
       ? {
@@ -3128,6 +3170,7 @@ export class HostDatabase {
           ...(touchedFilesCount > 0 ? { touchedFilesCount } : {}),
           ...(lastVerificationPassed !== null ? { lastVerificationPassed } : {}),
           ...(liveStep ? { liveStep } : {}),
+          ...(workersPreview.length > 0 ? { workersPreview } : {}),
         }
       : null;
     this.updateAgentFields(agentId, { activeProgress });

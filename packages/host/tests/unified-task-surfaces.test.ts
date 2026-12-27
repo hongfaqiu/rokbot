@@ -9,7 +9,10 @@ import {
   LiveActivitySnapshotSchema,
   WidgetDeckResponseSchema,
 } from '@rokbot/protocol';
-import { formatSemanticToolStep } from '../src/kernel/engine/turn-steer.js';
+import {
+  formatSemanticToolStep,
+  summarizeToolDetail,
+} from '../src/kernel/engine/turn-steer.js';
 import { buildWidgetDeck } from '../src/kernel/widget-deck.js';
 import { buildApnsLiveActivityPayload } from '../src/notifications/live-activity.js';
 import { createHostServer, type HostServer } from '../src/server/app.js';
@@ -66,11 +69,40 @@ async function rpc(server: HostServer, token: string, method: string, args: Reco
 }
 
 describe('Unified Task Capsule, Smart Widget, and Live Activity', () => {
-  it('formats semantic tool steps in zh/en and scrubs secrets', () => {
-    expect(formatSemanticToolStep('box_exec', 'pnpm test', 'zh')).toBe('执行命令 · pnpm test');
-    expect(formatSemanticToolStep('box_exec', 'pnpm test', 'en')).toBe('Running command · pnpm test');
-    expect(formatSemanticToolStep('box_edit_file', 'src/app.ts', 'zh')).toBe('修改代码 · src/app.ts');
+  it('formats semantic tool steps in zh/en, unwraps bash -lc, handles computer_window ops, and never leaks raw IDs', () => {
+    expect(formatSemanticToolStep('box_exec', 'pnpm test', 'zh')).toBe('运行测试 · pnpm test');
+    expect(formatSemanticToolStep('box_exec', 'pnpm test', 'en')).toBe('Running tests · pnpm test');
+    expect(formatSemanticToolStep('box_edit_file', '/workspace/src/app.ts', 'zh')).toBe('修改代码 · app.ts');
     expect(formatSemanticToolStep('SendVoiceNote', 'hello', 'zh')).toBe('合成语音 · hello');
+
+    // Unwrap computer_window local_exec with bash -lc
+    const detail = summarizeToolDetail('computer_window', {
+      operation: 'local_exec',
+      command: 'bash',
+      args: ['-lc', 'ego-browser click --ref e1'],
+    });
+    expect(detail).toContain('ego-browser');
+    const remoteBrowser = formatSemanticToolStep('computer_window', detail, 'zh', {
+      operation: 'local_exec',
+      command: 'bash',
+      args: ['-lc', 'ego-browser click --ref e1'],
+    });
+    expect(remoteBrowser).toBe('在远程电脑操作浏览器采集页面');
+    expect(remoteBrowser).not.toContain('computer_window');
+    expect(remoteBrowser).not.toContain('bash');
+
+    // Bare bash produces empty detail and never leaks `bash`
+    expect(summarizeToolDetail('computer_window', { operation: 'local_exec', command: 'bash' })).toBe('');
+    expect(formatSemanticToolStep('computer_window', 'bash', 'zh', { operation: 'local_exec', command: 'bash' })).toBe('在远程电脑执行命令');
+    expect(formatSemanticToolStep('computer_window', '', 'zh', { operation: 'launch_app', appName: 'Safari' })).toBe('打开应用 · Safari');
+    expect(formatSemanticToolStep('computer_window', '', 'zh', { operation: 'focus', title: 'Terminal' })).toBe('切换窗口 · Terminal');
+    expect(formatSemanticToolStep('computer_window', '', 'zh', { operation: 'list' })).toBe('查看桌面窗口');
+    expect(formatSemanticToolStep('computer_window', '', 'zh', { operation: 'clipboard_read' })).toBe('读写剪贴板');
+
+    // Unknown snake_case tool never leaks raw ID
+    expect(formatSemanticToolStep('some_future_internal_tool', '', 'zh')).toBe('执行操作');
+    expect(formatSemanticToolStep('some_future_internal_tool', '', 'en')).toBe('Running action');
+
     const scrubbed = formatSemanticToolStep('box_exec', 'curl -H "Bearer secret-token-123"', 'zh');
     expect(scrubbed).not.toContain('secret-token-123');
   });
@@ -142,6 +174,9 @@ describe('Unified Task Capsule, Smart Widget, and Live Activity', () => {
     expect(workerAp.kind).toBe('workers');
     expect(workerAp.lane).toBe('worker');
     expect(workerAp.workerModel).toBe('gemini-2.5-pro');
+    expect(Array.isArray(workerAp.workersPreview)).toBe(true);
+    expect((workerAp.workersPreview as Array<{ id: string; model?: string; activity?: string }>)[0]?.id).toBe('sub-1');
+    expect((workerAp.workersPreview as Array<{ id: string; model?: string }>)[0]?.model).toBe('gemini-2.5-pro');
 
     // 6. Plan awaiting approval beats workers -> kind: 'needs_you', phase: 'blocked'
     server.kernel.planMode.submit(agentId, { title: 'Refactor auth', content: 'ready' });
@@ -275,6 +310,18 @@ describe('Unified Task Capsule, Smart Widget, and Live Activity', () => {
     const stopJobRes = await rpc(server, token, 'stopBackgroundJob', { agentId, jobId: 'missing-job' });
     expect(stopJobRes.status).toBe(200);
     expect((stopJobRes.body as { ok: boolean }).ok).toBe(false);
+
+    const stopSubRes = await rpc(server, token, 'stopSubagent', { agentId, subagentId: 'missing-sub' });
+    expect(stopSubRes.status).toBe(200);
+    expect((stopSubRes.body as { ok: boolean; stopped: boolean }).ok).toBe(true);
+    expect((stopSubRes.body as { stopped: boolean }).stopped).toBe(false);
+
+    const unauthStopSub = await fetch(`${server.url}/api/stopSubagent`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ agentId, subagentId: 'missing-sub' }),
+    });
+    expect(unauthStopSub.status).toBe(401);
 
     const pauseRes = await rpc(server, token, 'controlAgentGoal', { agentId, action: 'pause' });
     expect(pauseRes.status).toBe(200);
