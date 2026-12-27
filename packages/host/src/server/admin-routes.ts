@@ -5348,10 +5348,27 @@ export async function handleAdminApi(
       offset: 0,
       limit: 5000,
     });
-    const lines = ['id,agentId,providerId,profileId,model,input,output,cached,reasoning,durationMs,status,createdAtMs'];
+    const lines = ['id,agentId,providerId,profileId,model,input,output,cached,reasoning,durationMs,status,createdAtMs,ttftMs,generationMs,cacheHitRate,outputTokensPerSec'];
     for (const r of report.items) {
       lines.push(
-        [r.id, r.agentId, r.providerId, r.profileId, r.model, r.input, r.output, r.cached, r.reasoning, r.durationMs ?? '', r.status, r.createdAtMs]
+        [
+          r.id,
+          r.agentId,
+          r.providerId,
+          r.profileId,
+          r.model,
+          r.input,
+          r.output,
+          r.cached,
+          r.reasoning,
+          r.durationMs ?? '',
+          r.status,
+          r.createdAtMs,
+          r.ttftMs ?? '',
+          r.generationMs ?? '',
+          r.cacheHitRate ?? '',
+          r.outputTokensPerSec ?? '',
+        ]
           .map((v) => `"${String(v).replace(/"/g, '""')}"`)
           .join(','),
       );

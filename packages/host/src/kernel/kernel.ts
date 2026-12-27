@@ -4765,6 +4765,7 @@ export class AgentKernel {
     });
     const thinkSplitter = new ThinkTagSplitter();
     const startedMs = Date.now();
+    let firstTokenMs: number | null = null;
     let textAccum = '';
     let textEntryId: string | null = null;
     let textSeq: number | null = null;
@@ -4788,6 +4789,7 @@ export class AgentKernel {
 
     const appendDelta = (delta: string) => {
       if (!delta) return;
+      if (firstTokenMs === null) firstTokenMs = Date.now();
       textAccum += delta;
       if (textAccum.trim().length === 0) return;
       markComposing();
@@ -4888,6 +4890,7 @@ export class AgentKernel {
           continue;
         }
         if (event.type === 'reasoning' || event.type === 'reasoning-signature' || event.type === 'tool-call') {
+          if (event.type === 'reasoning' && firstTokenMs === null) firstTokenMs = Date.now();
           continue;
         }
         if (event.type === 'text') {
@@ -4930,8 +4933,8 @@ export class AgentKernel {
             cacheWrite: event.usage.cacheWrite,
             reasoning: event.usage.reasoning,
             latencyMs: Math.max(1, Date.now() - startedMs),
-            ttftMs: undefined,
-            generationMs: undefined,
+            ttftMs: firstTokenMs !== null ? Math.max(0, firstTokenMs - startedMs) : undefined,
+            generationMs: firstTokenMs !== null ? Math.max(1, Date.now() - firstTokenMs) : undefined,
           });
         }
       }
@@ -6265,12 +6268,15 @@ export class AgentKernel {
         let retriedWithoutTools = false;
 
         while (true) {
+          const attemptStartMs = Date.now();
+          let attemptFirstTokenMs: number | null = null;
           stepText = '';
           stepCalls = [];
           let emittedAnyOutputThisAttempt = false;
           const voiceThinkSplitter = new ThinkTagSplitter();
           const emitVoiceText = (delta: string) => {
             if (!delta) return;
+            if (attemptFirstTokenMs === null) attemptFirstTokenMs = Date.now();
             emittedAnyOutputThisAttempt = true;
             stepText += delta;
             try {
@@ -6301,6 +6307,7 @@ export class AgentKernel {
             )) {
               if (signal?.aborted) break;
               if (event.type === 'reasoning' || event.type === 'reasoning-signature') {
+                if (event.type === 'reasoning' && attemptFirstTokenMs === null) attemptFirstTokenMs = Date.now();
                 sawReasoning = true;
               } else if (event.type === 'discard-prefix-as-reasoning') {
                 sawReasoning = true;
@@ -6346,6 +6353,9 @@ export class AgentKernel {
                   output: event.usage.output,
                   cacheRead: event.usage.cacheRead,
                   reasoning: event.usage.reasoning,
+                  latencyMs: Math.max(1, Date.now() - attemptStartMs),
+                  ttftMs: attemptFirstTokenMs !== null ? Math.max(0, attemptFirstTokenMs - attemptStartMs) : undefined,
+                  generationMs: attemptFirstTokenMs !== null ? Math.max(1, Date.now() - attemptFirstTokenMs) : undefined,
                   ...(voiceCostUsd !== null ? { costUsd: voiceCostUsd } : {}),
                 });
               }

@@ -2357,6 +2357,11 @@ export async function handleLocalRoute(
         'cacheWrite',
         'total',
         'durationMs',
+        'ttftMs',
+        'generationMs',
+        'cacheHitRate',
+        'outputTokensPerSec',
+        'totalTokensPerSec',
       ];
       const lines = [headers.join(',')];
       for (const r of report.requests.items) {
