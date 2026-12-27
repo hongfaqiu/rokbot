@@ -113,7 +113,7 @@ struct SharedMemorySettingsView: View {
                         }
                         .padding(.horizontal, 12)
                         .padding(.vertical, 8)
-                        .background(p.surface2)
+                        .background(p.bgSurface2)
                         .clipShape(RoundedRectangle(cornerRadius: 10))
                     }
 
@@ -150,7 +150,7 @@ struct SharedMemorySettingsView: View {
                                 .foregroundStyle(p.textPrimary)
                                 .padding(.horizontal, 8)
                                 .padding(.vertical, 3)
-                                .background(p.surface2)
+                                .background(p.bgSurface2)
                                 .clipShape(Capsule())
                         } else {
                             Text(L10n.t("内置 SQLite", "Built-in SQLite"))
@@ -158,13 +158,13 @@ struct SharedMemorySettingsView: View {
                                 .foregroundStyle(p.textMuted)
                                 .padding(.horizontal, 8)
                                 .padding(.vertical, 3)
-                                .background(p.surface2)
+                                .background(p.bgSurface2)
                                 .clipShape(Capsule())
                         }
                     }
                     .padding(.horizontal, 12)
                     .padding(.vertical, 9)
-                    .background(p.card)
+                    .background(p.bgCard)
                     .overlay(RoundedRectangle(cornerRadius: 12).stroke(p.border, lineWidth: 1))
                     .clipShape(RoundedRectangle(cornerRadius: 12))
 
@@ -196,12 +196,12 @@ struct SharedMemorySettingsView: View {
                             .scrollContentBackground(.hidden)
                             .frame(minHeight: 120)
                             .padding(8)
-                            .background(p.bg)
+                            .background(p.bgPaper)
                             .overlay(RoundedRectangle(cornerRadius: 10).stroke(p.border, lineWidth: 1))
                             .clipShape(RoundedRectangle(cornerRadius: 10))
                     }
                     .padding(12)
-                    .background(p.card)
+                    .background(p.bgCard)
                     .overlay(RoundedRectangle(cornerRadius: 14).stroke(p.border, lineWidth: 1))
                     .clipShape(RoundedRectangle(cornerRadius: 14))
 
@@ -239,7 +239,7 @@ struct SharedMemorySettingsView: View {
                                                 .foregroundStyle(active ? p.accentText : p.textSecondary)
                                                 .padding(.horizontal, 10)
                                                 .padding(.vertical, 5)
-                                                .background(active ? p.accent : p.surface2)
+                                                .background(active ? p.accent : p.bgSurface2)
                                                 .clipShape(Capsule())
                                         }
                                     }
@@ -254,7 +254,7 @@ struct SharedMemorySettingsView: View {
                             .font(.system(size: 13.5))
                             .foregroundStyle(p.textPrimary)
                             .padding(10)
-                            .background(p.bg)
+                            .background(p.bgPaper)
                             .overlay(RoundedRectangle(cornerRadius: 10).stroke(p.border, lineWidth: 1))
                             .clipShape(RoundedRectangle(cornerRadius: 10))
 
@@ -275,7 +275,7 @@ struct SharedMemorySettingsView: View {
                             }
                         }
                         .padding(12)
-                        .background(p.card)
+                        .background(p.bgCard)
                         .overlay(RoundedRectangle(cornerRadius: 14).stroke(p.border, lineWidth: 1))
                         .clipShape(RoundedRectangle(cornerRadius: 14))
                     }
@@ -311,7 +311,7 @@ struct SharedMemorySettingsView: View {
                 .padding(.bottom, 28)
             }
         }
-        .background(p.bg.ignoresSafeArea())
+        .background(p.bgPaper.ignoresSafeArea())
         .navigationBarHidden(true)
         .task {
             await load()
@@ -345,7 +345,7 @@ struct SharedMemorySettingsView: View {
                     .foregroundStyle(p.textPrimary)
                     .padding(.horizontal, 7)
                     .padding(.vertical, 2.5)
-                    .background(p.surface2)
+                    .background(p.bgSurface2)
                     .clipShape(Capsule())
 
                 Text("\(Int((item.confidence * 100).rounded()))%")
@@ -406,7 +406,7 @@ struct SharedMemorySettingsView: View {
                 .fixedSize(horizontal: false, vertical: true)
         }
         .padding(12)
-        .background(p.card)
+        .background(p.bgCard)
         .overlay(RoundedRectangle(cornerRadius: 12).stroke(p.border, lineWidth: 1))
         .clipShape(RoundedRectangle(cornerRadius: 12))
     }
