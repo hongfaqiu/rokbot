@@ -40,6 +40,9 @@ import {
   BackgroundJobManager,
   buildGoalContinuationPrompt,
   buildRalphWorkerPrompt,
+  classifyRunningTurnInterjection,
+  classifyTurnDispatchLane,
+  classifyWorkerToolDomain,
   createIsolatedWorktree,
   decideSemanticLoopProgress,
   buildSessionProjection,
@@ -52,14 +55,18 @@ import {
   executeToolBatch,
   ExplorationBudgetTracker,
   FileObservationGuard,
+  filterToolsForWorkerDomain,
   FireAndForgetCheckpointWrites,
   formatDeferredToolCatalog,
   formatGoalRuntimeSection,
   formatLiveStatusReply,
+  formatPersonaStatusReply,
+  FRONTDESK_SLIM_TOOLS,
   HybridMemoryEngine,
   IdleCompactionScheduler,
   isCancelOrRedirectToolMessage,
   isStatusCheckMessage,
+  isUnrelatedChatMessage,
   LENGTH_CONTINUATION_PROMPT,
   LENGTH_REASONING_TRUNCATION_PROMPT,
   messageDigest,
@@ -101,6 +108,7 @@ import {
   UNBACKED_PROMISE_NUDGE_PROMPT,
   withToolExecutionTimeoutSuspended,
   WorkingStateProjector,
+  WorkerResourceLock,
   type ParkedToolBatch,
   type SubagentRecord,
   type SummarizableEntry,
@@ -130,7 +138,7 @@ import { stripThinkTagBlocks, ThinkTagSplitter } from './providers/think-tag-fil
 import type { ChatMessage, FetchLike, ReasoningOrigin, ThinkingBlock, ToolCall, ToolSpec, Usage } from './providers/types.js';
 
 const LIVE_TOOL_RESULT_MAX_BYTES = 32_768;
-const CUA_MIDTURN_SWITCH_MAX_WARM_TOKENS = 20_000;
+const CUA_MIDTURN_SWITCH_MAX_WARM_TOKENS = 64_000;
 const MAX_CONCURRENT_SUBAGENTS_PER_PARENT = Math.max(
   1,
   Math.min(32, Number.parseInt(process.env.ROKBOT_MAX_CONCURRENT_SUBAGENTS ?? '8', 10) || 8),
@@ -683,8 +691,15 @@ export class AgentKernel {
   readonly idleCompaction: IdleCompactionScheduler;
   readonly modelObserver: ModelObservationRecorder;
   readonly tracer: SpanCollector;
+  readonly workerResourceLock = new WorkerResourceLock();
   private readonly activatedDeferredTools = new Map<string, Set<string>>();
   private readonly goalContinuationTimers = new Map<string, ReturnType<typeof setTimeout>>();
+  private readonly lastStickyWorkerByConv = new Map<
+    string,
+    { subagentId: string; summary: string; settledAtMs: number; worktreePath?: string }
+  >();
+  private readonly pendingSidecars = new Set<Promise<void>>();
+  private static readonly STICKY_WORKER_TTL_MS = 15 * 60 * 1000;
 
   constructor(
     private readonly db: HostDatabase,
@@ -791,6 +806,16 @@ export class AgentKernel {
     this.compactor = new AutoCompactionController(db, bus, this.summarizer);
     this.subagents = new SubagentRuntime({
       onSettled: (record, outcome) => {
+        this.workerResourceLock.release(record.id);
+        if (outcome.status === 'done' && this.db.db.open) {
+          const sess = this.db.getSubagentSession(record.id);
+          this.lastStickyWorkerByConv.set(record.conversationAgentId, {
+            subagentId: record.id,
+            summary: (outcome.result || record.prompt).replace(/\s+/g, ' ').trim().slice(0, 240),
+            settledAtMs: Date.now(),
+            ...(sess?.worktreePath ? { worktreePath: sess.worktreePath } : {}),
+          });
+        }
         const skipWake = this.backgroundWakeSkip.delete(record.id);
         if (record.background && !(this.pendingWorkLedger.shuttingDown && outcome.status !== 'done')) {
           this.pendingWorkLedger.disarmSubagent(record.conversationAgentId, record.id);
@@ -944,6 +969,10 @@ export class AgentKernel {
         stopSubagentFn: (subagentId, reason, parentAgentId) => this.stopSubagent(subagentId, reason, parentAgentId),
         listSubagentsFn: (parentAgentId) => this.listSubagents(parentAgentId),
         messageSubagentFn: (params) => this.messageSubagent(params),
+        dispatchWorkerTaskFn: (params) => this.dispatchWorkerTask(params),
+        checkWorkerStatusFn: (params) => this.checkWorkerStatus(params),
+        messageWorkerFn: (params) => this.messageWorker(params),
+        cancelWorkerFn: (params) => this.cancelWorker(params),
         runRalphLoopFn: (params) => this.runRalphLoop(params),
         toolSpills: this.toolSpills,
         backgroundJobs: this.backgroundJobs,
@@ -1787,10 +1816,37 @@ export class AgentKernel {
 
     if (this.onboardingInFlight.has(input.agentId)) {
       this.cancelOnboarding(input.agentId);
-    } else if (!agent.isGroup && paths.length === 0 && promptText.trim().length > 0 && this.turnSteer.isActive(input.agentId)) {
-      if (isStatusCheckMessage(promptText)) {
-        const snap = this.turnSteer.getTurnSnapshot(input.agentId);
-        const statusText = formatLiveStatusReply(snap, promptText);
+    } else if (
+      !agent.isGroup &&
+      paths.length === 0 &&
+      promptText.trim().length > 0 &&
+      (this.turnSteer.isActive(input.agentId) || this.subagents.hasRunningSubagents(input.agentId))
+    ) {
+      const mainActive = this.turnSteer.isActive(input.agentId);
+      const runningWorkers = this.subagents.listRunningSubagents(input.agentId);
+      const isZhPrompt = /[\u4e00-\u9fff]/.test(promptText);
+
+      const emitStatusReply = () => {
+        if (!this.db.db.open) return;
+        const snap = this.turnSteer.getTurnSnapshot(input.agentId, Date.now());
+        const persona = inferBotProactivePersona({
+          name: agent.name,
+          title: agent.title,
+          description: agent.description,
+          instructions: agent.instructions,
+          memoryProfile: this.db.getAgentMemory(agent.id).content,
+        });
+        const statusText = formatPersonaStatusReply({
+          snapshot: snap,
+          runningWorkers: this.subagents.listRunningSubagents(input.agentId).map((w) => ({
+            id: w.id,
+            title: w.prompt.slice(0, 80) || w.subagentType,
+            elapsedMs: Math.max(0, Date.now() - w.startedAtMs),
+            lastActivity: w.stepsCompleted > 0 ? `step ${w.stepsCompleted}` : w.subagentType,
+          })),
+          incomingText: promptText,
+          archetype: persona.archetype,
+        });
         const statusEntry = this.db.appendTranscriptEntry(input.agentId, {
           kind: 'send-message',
           id: `status-${uuid().slice(0, 12)}`,
@@ -1803,17 +1859,141 @@ export class AgentKernel {
           { type: 'appended', agentId: input.agentId, entry: statusEntry },
           { ownerUserId: agent.ownerUserId, agentId: input.agentId },
         );
+      };
+
+      const emitSteerAck = (kind: 'append' | 'abort-pivot', text: string) => {
+        this.bus.publish(
+          'steer-ack',
+          {
+            agentId: input.agentId,
+            ...(createdUserEntry?.id ? { entryId: createdUserEntry.id } : {}),
+            kind,
+            text,
+            timestampMs: Date.now(),
+          },
+          { ownerUserId: agent.ownerUserId, agentId: input.agentId },
+        );
+      };
+
+      const applyAbortAndPivot = () => {
+        if (mainActive) {
+          this.turnSteer.trySteer(input.agentId, { text: promptText, entryId: createdUserEntry?.id });
+          this.turnSteer.cancelActiveTool(input.agentId);
+          emitSteerAck(
+            'abort-pivot',
+            isZhPrompt ? '好的，正在中止当前步骤并切换…' : 'Got it — stopping the current step and pivoting…',
+          );
+          return true;
+        }
+        const activeWorker = runningWorkers[0];
+        if (activeWorker) {
+          this.subagents.steerSubagent(activeWorker.id, promptText);
+          this.subagents.abortSubagent(activeWorker.id, 'user abort-and-pivot');
+          emitSteerAck(
+            'abort-pivot',
+            isZhPrompt ? '好的，正在停止当前后台任务…' : 'Got it — stopping the active worker…',
+          );
+          return true;
+        }
+        return false;
+      };
+
+      // 0ms deterministic fast paths
+      if (isStatusCheckMessage(promptText)) {
+        emitStatusReply();
         return responsePayload;
       }
-      const steerRes = this.turnSteer.trySteer(input.agentId, {
-        text: promptText,
-        entryId: createdUserEntry?.id,
-      });
-      if (steerRes.steered) {
-        if (isCancelOrRedirectToolMessage(promptText)) {
-          this.turnSteer.cancelActiveTool(input.agentId);
+      if (isCancelOrRedirectToolMessage(promptText)) {
+        if (applyAbortAndPivot()) return responsePayload;
+      }
+
+      if (mainActive) {
+        const hasDecisionGate =
+          !this.isDemoLlmMode() &&
+          Boolean(this.db.getModelConfigRow().config.scenarioRoutes?.decisionGate?.profileId);
+
+        if (!hasDecisionGate) {
+          if (!this.isDemoLlmMode() && isUnrelatedChatMessage(promptText)) {
+            const sidePromise = (async () => {
+              const ok = await this.runSidecarQuickReply(agent, input.userId, promptText);
+              if (ok) return;
+              if (this.turnSteer.isActive(input.agentId)) {
+                this.turnSteer.trySteer(input.agentId, { text: promptText, entryId: createdUserEntry?.id });
+                emitSteerAck('append', isZhPrompt ? '已收到，将在下一步处理' : 'Received — applying next step');
+              }
+            })();
+            this.pendingSidecars.add(sidePromise);
+            void sidePromise.finally(() => this.pendingSidecars.delete(sidePromise));
+            return responsePayload;
+          }
+          const steerRes = this.turnSteer.trySteer(input.agentId, {
+            text: promptText,
+            entryId: createdUserEntry?.id,
+          });
+          if (steerRes.steered) {
+            emitSteerAck('append', isZhPrompt ? '已收到，将在下一步处理' : 'Received — applying next step');
+            return responsePayload;
+          }
+        } else {
+          const snap = this.turnSteer.getTurnSnapshot(input.agentId, Date.now());
+          const sidePromise = (async () => {
+            try {
+              const gate = await this.router.resolveDecisionProvider({ scenario: 'decisionGate' }).catch(() => null);
+              const cls = await classifyRunningTurnInterjection({
+                incomingText: promptText,
+                activeToolName: snap?.activeTool?.toolName,
+                decisionProvider: gate?.provider ?? null,
+                timeoutMs: 450,
+              });
+              if (gate && cls.source === 'decision') {
+                this.router.recordDecisionLog({
+                  agentId: input.agentId,
+                  scenario: 'runningInterjection',
+                  providerId: gate.providerId,
+                  model: gate.model,
+                  ok: true,
+                  label: cls.kind,
+                  ...(cls.latencyMs !== undefined ? { latencyMs: cls.latencyMs } : {}),
+                });
+              }
+              if (cls.kind === 'STATUS_CHECK') {
+                emitStatusReply();
+                return;
+              }
+              if (cls.kind === 'ABORT_AND_PIVOT') {
+                if (applyAbortAndPivot()) return;
+              }
+              if (cls.kind === 'UNRELATED_CHAT') {
+                const ok = await this.runSidecarQuickReply(agent, input.userId, promptText);
+                if (ok) return;
+              }
+              if (this.turnSteer.isActive(input.agentId)) {
+                this.turnSteer.trySteer(input.agentId, { text: promptText, entryId: createdUserEntry?.id });
+                emitSteerAck('append', isZhPrompt ? '已收到，将在下一步处理' : 'Received — applying next step');
+                return;
+              }
+              if (!this.db.db.open) return;
+              const fallbackWorkKey = this.pendingWorkLedger.beginTurn(
+                input.agentId,
+                `queued-${uuid().slice(0, 12)}`,
+                promptText,
+                Date.now(),
+                { userId: input.userId, role: 'parent', resumeAttempts: 0 },
+              );
+              this.enqueueTurn(input.agentId, () =>
+                this.executeTurn(input.agentId, input.userId, promptText, undefined, { pendingWorkKey: fallbackWorkKey }),
+              );
+            } catch {
+              if (this.turnSteer.isActive(input.agentId)) {
+                this.turnSteer.trySteer(input.agentId, { text: promptText, entryId: createdUserEntry?.id });
+                emitSteerAck('append', isZhPrompt ? '已收到，将在下一步处理' : 'Received — applying next step');
+              }
+            }
+          })();
+          this.pendingSidecars.add(sidePromise);
+          void sidePromise.finally(() => this.pendingSidecars.delete(sidePromise));
+          return responsePayload;
         }
-        return responsePayload;
       }
     }
 
@@ -2035,10 +2215,13 @@ export class AgentKernel {
     return this.queues.has(agentId) || this.activeAborts.has(agentId) || Boolean(agent?.isRunning);
   }
 
-  /** Wait until all queued turns for an agent finish (useful in tests). */
+  /** Wait until all queued turns and detached sidecars for an agent finish (useful in tests). */
   async drainAgent(agentId: string): Promise<void> {
     const q = this.queues.get(agentId);
     if (q) await q;
+    if (this.pendingSidecars.size > 0) {
+      await Promise.allSettled([...this.pendingSidecars]);
+    }
   }
 
   private async executeTurn(
@@ -3108,8 +3291,10 @@ export class AgentKernel {
             } else {
               // Anchor the delta immediately before the latest user message (if present)
               // so the user's prompt stays final on this turn and the sequence stays
-              // byte-identical on all future turns.
+              // byte-identical on all future turns. Coalesce rapid updates for the same
+              // anchorEntryId in place instead of appending stacked <system-reminder> blocks.
               let anchorEntryId: string | undefined;
+              let existingDeltaIdx = -1;
               for (let k = slice.length - 1; k >= 0; k--) {
                 const cand = slice[k]!;
                 if (cand.kind === 'message' && (cand as { role?: string }).role === 'user' && cand.id) {
@@ -3118,15 +3303,41 @@ export class AgentKernel {
                 }
                 if (cand.kind === 'send-message' || cand.kind === 'tool-result') break;
               }
-              this.db.appendTranscriptEntry(conversationAgentId, {
-                kind: 'runtime-context',
-                id: `rctx-${uuid().slice(0, 10)}`,
-                digest: assembled.runtimeContext.digest,
-                content: deltaText,
-                ...(anchorEntryId ? { anchorEntryId } : {}),
-                timestampMs: Date.now(),
-              } as unknown as TolerantTranscriptEntry);
-              pendingAnchoredRuntimeDelta = { anchorEntryId, content: deltaText };
+              if (anchorEntryId) {
+                for (let k = slice.length - 1; k >= 0; k--) {
+                  const cand = slice[k]!;
+                  if (cand.kind === 'send-message' || cand.kind === 'tool-result') break;
+                  if (
+                    cand.kind === 'runtime-context' &&
+                    (cand as { anchorEntryId?: string }).anchorEntryId === anchorEntryId &&
+                    cand.id
+                  ) {
+                    existingDeltaIdx = k;
+                    break;
+                  }
+                }
+              }
+              if (existingDeltaIdx >= 0) {
+                const existingEntry = slice[existingDeltaIdx]!;
+                const coalescedEntry = {
+                  ...existingEntry,
+                  digest: assembled.runtimeContext.digest,
+                  content: deltaText,
+                  timestampMs: Date.now(),
+                } as unknown as TolerantTranscriptEntry;
+                this.db.updateTranscriptEntry(conversationAgentId, coalescedEntry);
+                slice[existingDeltaIdx] = coalescedEntry;
+              } else {
+                this.db.appendTranscriptEntry(conversationAgentId, {
+                  kind: 'runtime-context',
+                  id: `rctx-${uuid().slice(0, 10)}`,
+                  digest: assembled.runtimeContext.digest,
+                  content: deltaText,
+                  ...(anchorEntryId ? { anchorEntryId } : {}),
+                  timestampMs: Date.now(),
+                } as unknown as TolerantTranscriptEntry);
+                pendingAnchoredRuntimeDelta = { anchorEntryId, content: deltaText };
+              }
               this.db.upsertPromptBaseline({
                 cacheKey: baselineKey,
                 agentId: conversationAgentId,
@@ -3555,7 +3766,8 @@ export class AgentKernel {
       isHiddenTurn || isGroup || Boolean(turnOpts?.isOnboarding) || turnOpts?.role === 'automation';
     const author = isGroup ? { id: speaker.id, name: speaker.name, kind: 'agent' as const } : undefined;
     const agg: Usage = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, reasoning: 0 };
-    // Snapshot the turn's effective route at turn start so mid-turn bot model switches apply on next_turn only.
+    // Pin the main conversation thread's effective route at turn start (KV cache + persona stability).
+    // Adaptive difficulty routing runs strictly when launching delegated/background worker sub-threads.
     let lastUserPromptText = turnOpts?.hiddenPrompt ?? '';
     for (let mi = messages.length - 1; mi >= 0; mi--) {
       const msg = messages[mi];
@@ -3564,10 +3776,44 @@ export class AgentKernel {
         break;
       }
     }
-    const routeSnapshot = await this.router.resolveAdaptiveRouteSnapshot(speaker.id, lastUserPromptText, {
-      scenario,
-      signal,
-    });
+    const routeSnapshot = this.router.snapshotRoute(speaker.id, scenario);
+    const dualBrainEnabled =
+      this.isDualBrainFrontdeskEnabled(userId) &&
+      !isGroup &&
+      !turnOpts?.isOnboarding &&
+      turnOpts?.role !== 'automation';
+    if (dualBrainEnabled) {
+      const sticky = this.getRecentStickyWorker(convId);
+      const laneGate =
+        !this.isDemoLlmMode() && this.db.getModelConfigRow().config.scenarioRoutes?.decisionGate?.profileId
+          ? await this.router.resolveDecisionProvider({ scenario: 'decisionGate' }).catch(() => null)
+          : null;
+      const laneCls = await classifyTurnDispatchLane({
+        promptText: lastUserPromptText,
+        hasRecentStickyWorker: Boolean(sticky),
+        recentWorkerSummary: sticky?.summary,
+        decisionProvider: laneGate?.provider ?? null,
+        timeoutMs: 450,
+        signal,
+      });
+      const laneHint =
+        laneCls.lane === 'CONTINUE_WORKER' && sticky
+          ? `Suggested lane: CONTINUE_WORKER (resume sticky worker \`${sticky.subagentId}\` via MessageWorker).`
+          : laneCls.lane === 'WORKER_EXEC'
+            ? 'Suggested lane: WORKER_EXEC (delegate execution/multi-step work to DispatchWorkerTask and keep this frontdesk responsive).'
+            : `Suggested lane: ${laneCls.lane}.`;
+      const frontdeskDirective = [
+        '## Dual-Brain Frontdesk Mode',
+        'Answer casual chat, opinions, and quick lookups directly in this fast thread.',
+        'For shell/code/file edits, tests, builds, desktop/browser automation, or multi-step work, delegate via `DispatchWorkerTask` (or `MessageWorker` to continue a sticky worker) so this conversation stays responsive.',
+        laneHint,
+      ].join('\n');
+      if (messages[0] && messages[0].role === 'system') {
+        messages[0] = { role: 'system', content: `${messages[0].content}\n\n${frontdeskDirective}` };
+      } else {
+        messages.unshift({ role: 'system', content: frontdeskDirective });
+      }
+    }
 
     const turnStartMs = Date.now();
     let lastUserVisibleAtMs = turnStartMs;
@@ -3707,7 +3953,7 @@ export class AgentKernel {
         !forceMidTurnCuaFast && estimatedWarmTokens >= CUA_MIDTURN_SWITCH_MAX_WARM_TOKENS;
       const configuredCuaRoute = this.db.getModelConfigRow().config.scenarioRoutes?.computerUse;
       const stepScenario: ScenarioKey | undefined =
-        lastStepWasCuaVisual && !freezeWarmEnvelope && configuredCuaRoute?.profileId
+        lastStepWasCuaVisual && configuredCuaRoute?.profileId
           ? 'computerUse'
           : scenario;
       const stepRouteSnapshot =
@@ -3764,8 +4010,12 @@ export class AgentKernel {
         activatedSet,
         this.getDeferredPartitionOptions(convId, speaker, false),
       );
-      const offeredTools = partitionedTools.activeTools;
-      const offeredToolNames = new Set(allPermittedTools.map((t) => t.name));
+      const offeredTools = dualBrainEnabled
+        ? allPermittedTools.filter((t) => FRONTDESK_SLIM_TOOLS.has(t.name))
+        : partitionedTools.activeTools;
+      const offeredToolNames = new Set(
+        (dualBrainEnabled ? offeredTools : allPermittedTools).map((t) => t.name),
+      );
       const toolPrefetcher = new StreamingToolPrefetcher<ToolExecutionResult>({
         maxConcurrency: 8,
         isReadOnly: (tc) => this.tools.isReadOnlyTool(speaker.id, tc.name, tc.arguments, { userId }),
@@ -7047,26 +7297,30 @@ export class AgentKernel {
       : params.subagentType === 'computerUse' && configuredCuaRoute?.profileId
         ? 'computerUse'
         : 'subagent';
-    const routeSnapshot = this.router.snapshotRoute(speaker.id, subScenario);
-    const subCandidate = this.router.resolveCandidates(speaker.id, subScenario, routeSnapshot)[0];
-    const pinnedModel = params.pinnedModelOverride ?? subCandidate?.model;
-    const subFastEffortOverride: string | undefined = (() => {
+    let routeSnapshot = this.router.snapshotRoute(speaker.id, subScenario);
+    let subCandidate = this.router.resolveCandidates(speaker.id, subScenario, routeSnapshot)[0];
+    let pinnedModel = params.pinnedModelOverride ?? subCandidate?.model;
+    const computeSubFastEffortOverride = (cand: typeof subCandidate): string | undefined => {
       if (isFork) return undefined;
       if (params.subagentType !== 'computerUse' || process.env.ROKBOT_CUA_FAST_EFFORT === '0') return undefined;
       if (subScenario === 'computerUse' && configuredCuaRoute?.effort && configuredCuaRoute.effort !== 'default') {
         return undefined;
       }
-      const curEffort = String(subCandidate?.effort ?? '').toLowerCase();
+      const curEffort = String(cand?.effort ?? '').toLowerCase();
       if (curEffort === 'none' || curEffort === 'minimal' || curEffort === 'low') return undefined;
-      if (subCandidate?.efforts?.includes('low')) return 'low';
+      if (cand?.efforts?.includes('low')) return 'low';
       return undefined;
-    })();
+    };
+    let subFastEffortOverride: string | undefined = computeSubFastEffortOverride(subCandidate);
     const excludedTools = new Set([
       'Task',
       'spawn_subagent',
       'await_subagent',
       'steer_subagent',
       'stop_subagent',
+      'DispatchWorkerTask',
+      'MessageWorker',
+      'CancelWorker',
       'emit_widget',
       'emit_user_form',
       'RunRalphLoop',
@@ -7144,6 +7398,24 @@ export class AgentKernel {
         background: params.background,
       },
       async (ctx) => {
+        if (!isFork && !params.resumeSessionId && !params.pinnedModelOverride && subScenario !== 'computerUse') {
+          try {
+            const adaptedSnapshot = await this.router.resolveWorkerAdaptiveRouteSnapshot(speaker.id, params.prompt, {
+              baseScenario: subScenario,
+              signal: ctx.signal,
+              timeoutMs: 600,
+            });
+            if (adaptedSnapshot.adaptiveTier) {
+              routeSnapshot = adaptedSnapshot;
+              subCandidate = this.router.resolveCandidates(speaker.id, subScenario, routeSnapshot)[0];
+              pinnedModel = subCandidate?.model ?? pinnedModel;
+              subFastEffortOverride = computeSubFastEffortOverride(subCandidate);
+              record.model = pinnedModel;
+            }
+          } catch {
+            // Fail-safe: keep base routeSnapshot
+          }
+        }
         const boxEnv = this.resolvePromptBoxEnv(conv.id, params.userId);
         const subVisionSupported = subCandidate?.supportsVision === true;
         const timeoutMs = params.timeoutMs ?? (params.background ? 600_000 : 300_000);
@@ -7216,7 +7488,21 @@ export class AgentKernel {
             { role: 'system', content: assembled.prompt },
             { role: 'user', content: `${params.prompt}${worktreeNotice}` },
           ];
-          tools = allPermitted.filter((t) => !excludedTools.has(t.name));
+          const domainGate =
+            !this.isDemoLlmMode() && this.db.getModelConfigRow().config.scenarioRoutes?.decisionGate?.profileId
+              ? await this.router.resolveDecisionProvider({ scenario: 'decisionGate' }).catch(() => null)
+              : null;
+          const workerDomain = await classifyWorkerToolDomain({
+            promptText: params.prompt,
+            subagentType: params.subagentType,
+            decisionProvider: domainGate?.provider ?? null,
+            timeoutMs: 450,
+            signal: ctx.signal,
+          });
+          tools = filterToolsForWorkerDomain(
+            allPermitted.filter((t) => !excludedTools.has(t.name)),
+            workerDomain,
+          );
         }
 
         const maxSteps = Math.max(1, Math.min(64, params.maxSteps ?? 24));
@@ -8017,6 +8303,235 @@ export class AgentKernel {
 
   listSubagents(parentAgentId: string): SubagentRecord[] {
     return this.subagents.listSubagents(parentAgentId);
+  }
+
+  isDualBrainFrontdeskEnabled(userId: string): boolean {
+    if (process.env.ROKBOT_DUAL_BRAIN_FRONTDESK === '1') return true;
+    const settings = this.db.getHostSettings(userId) as unknown as Record<string, unknown>;
+    return settings.dualBrainFrontdesk === true;
+  }
+
+  getRecentStickyWorker(
+    convId: string,
+  ): { subagentId: string; summary: string; settledAtMs: number; worktreePath?: string } | null {
+    const rec = this.lastStickyWorkerByConv.get(convId);
+    if (!rec) return null;
+    if (Date.now() - rec.settledAtMs > AgentKernel.STICKY_WORKER_TTL_MS) {
+      this.lastStickyWorkerByConv.delete(convId);
+      return null;
+    }
+    return rec;
+  }
+
+  async dispatchWorkerTask(params: {
+    parentAgentId: string;
+    conversationAgentId: string;
+    userId: string;
+    prompt: string;
+    subagentType: PromptRole;
+    fork?: boolean;
+    worktree?: boolean;
+    background?: boolean;
+    reuseSticky?: boolean;
+    maxSteps?: number;
+  }): Promise<Record<string, unknown>> {
+    const sticky = params.reuseSticky ? this.getRecentStickyWorker(params.conversationAgentId) : null;
+    if (sticky) {
+      return await this.messageSubagent({
+        subagentId: sticky.subagentId,
+        message: params.prompt,
+        parentAgentId: params.parentAgentId,
+        conversationAgentId: params.conversationAgentId,
+        userId: params.userId,
+        awaitResult: params.background === false,
+      });
+    }
+
+    const boxEnv = this.resolvePromptBoxEnv(params.conversationAgentId, params.userId);
+    const lockKey =
+      params.subagentType === 'computerUse'
+        ? 'desktop-gui'
+        : params.worktree !== true && boxEnv.boxWorkspaceRoot
+          ? `workspace:${boxEnv.boxWorkspaceRoot}`
+          : null;
+    if (lockKey) {
+      const holder = this.workerResourceLock.getHolder(lockKey);
+      if (holder && this.subagents.getSubagent(holder)?.status === 'running') {
+        return {
+          ok: false,
+          status: 'locked',
+          resource: lockKey,
+          holderId: holder,
+          error: `Shared resource "${lockKey}" is currently held by running worker ${holder}. Wait for it or pass worktree: true.`,
+        };
+      }
+    }
+
+    const background = params.background !== false;
+    const { record, promise } = this.executeSubagentLoop({
+      parentAgentId: params.parentAgentId,
+      conversationAgentId: params.conversationAgentId,
+      userId: params.userId,
+      prompt: params.prompt,
+      subagentType: params.subagentType,
+      background,
+      ...(params.fork === true ? { fork: true } : {}),
+      ...(params.worktree === true ? { worktree: true } : {}),
+      ...(params.maxSteps !== undefined ? { maxSteps: params.maxSteps } : {}),
+    });
+    if (record.status === 'error') {
+      return { ok: false, subagentId: record.id, error: record.error ?? 'Worker rejected' };
+    }
+    if (lockKey) {
+      const lockRes = this.workerResourceLock.acquire(lockKey, record.id);
+      if (!lockRes.acquired) {
+        this.subagents.abortSubagent(record.id, `Resource lock contention: ${lockKey}`);
+        return { ok: false, status: 'locked', resource: lockKey, holderId: lockRes.holderId };
+      }
+    }
+    if (!background) {
+      return await promise;
+    }
+    return {
+      ok: true,
+      subagentId: record.id,
+      status: 'running',
+      ...(record.model ? { model: record.model } : {}),
+    };
+  }
+
+  checkWorkerStatus(params: {
+    parentAgentId: string;
+    conversationAgentId: string;
+    subagentId?: string;
+  }): Record<string, unknown> {
+    const now = Date.now();
+    const list = this.subagents.listSubagents(params.parentAgentId);
+    const filtered = params.subagentId ? list.filter((r) => r.id === params.subagentId) : list;
+    const sticky = this.getRecentStickyWorker(params.conversationAgentId);
+    return {
+      ok: true,
+      runningCount: filtered.filter((r) => r.status === 'running').length,
+      stickyWorkerId: sticky?.subagentId ?? null,
+      workers: filtered.slice(0, 12).map((r) => ({
+        subagentId: r.id,
+        subagentType: r.subagentType,
+        status: r.status,
+        model: r.model ?? null,
+        stepsCompleted: r.stepsCompleted,
+        elapsedSec: Math.max(0, Math.round(((r.endedAtMs ?? now) - r.startedAtMs) / 1000)),
+        prompt: r.prompt.slice(0, 120),
+        ...(r.error ? { error: r.error.slice(0, 300) } : {}),
+        ...(r.result ? { resultPreview: r.result.slice(0, 300) } : {}),
+      })),
+    };
+  }
+
+  async messageWorker(params: {
+    parentAgentId: string;
+    conversationAgentId: string;
+    userId: string;
+    subagentId?: string;
+    message: string;
+    awaitResult?: boolean;
+    timeoutMs?: number;
+  }): Promise<Record<string, unknown>> {
+    const targetId =
+      params.subagentId ||
+      this.subagents.listRunningSubagents(params.parentAgentId)[0]?.id ||
+      this.getRecentStickyWorker(params.conversationAgentId)?.subagentId;
+    if (!targetId) {
+      return { ok: false, error: 'No active or recent sticky worker found for this conversation.' };
+    }
+    return await this.messageSubagent({
+      subagentId: targetId,
+      message: params.message,
+      parentAgentId: params.parentAgentId,
+      conversationAgentId: params.conversationAgentId,
+      userId: params.userId,
+      awaitResult: params.awaitResult,
+      timeoutMs: params.timeoutMs,
+    });
+  }
+
+  cancelWorker(params: {
+    parentAgentId: string;
+    conversationAgentId: string;
+    subagentId?: string;
+    reason?: string;
+  }): Record<string, unknown> {
+    const targetId = params.subagentId || this.subagents.listRunningSubagents(params.parentAgentId)[0]?.id;
+    if (!targetId) {
+      return { ok: false, status: 'not-running' };
+    }
+    const stopped = this.subagents.abortSubagent(targetId, params.reason, params.parentAgentId);
+    if (stopped) this.workerResourceLock.release(targetId);
+    return { ok: stopped, subagentId: targetId, status: stopped ? 'aborted' : 'not-running' };
+  }
+
+  async runSidecarQuickReply(
+    agent: AgentRecord,
+    userId: string,
+    promptText: string,
+    signal?: AbortSignal,
+  ): Promise<boolean> {
+    if (this.isDemoLlmMode() || !this.db.db.open) return false;
+    try {
+      const candidate = this.router.resolveCandidates(agent.id)[0];
+      if (!candidate || candidate.providerId === 'prov-demo') return false;
+      const recentEntries = this.db.getTranscriptTail(agent.id, undefined, 24).entries;
+      const visible: ChatMessage[] = [];
+      for (const e of recentEntries) {
+        if (e.kind === 'message' && (e as { role?: string }).role === 'user') {
+          const content = String((e as { content?: string }).content ?? '').trim();
+          if (content) visible.push({ role: 'user', content });
+        } else if (e.kind === 'send-message') {
+          const msg = (e as { message?: { type?: string; content?: string } }).message;
+          if (msg?.type === 'text' && msg.content?.trim()) {
+            visible.push({ role: 'assistant', content: msg.content.trim() });
+          }
+        }
+      }
+      const tail6 = visible.slice(-6);
+      const personaHeader = [
+        `You are ${agent.name}.`,
+        agent.instructions ? agent.instructions.slice(0, 600) : '',
+        'A background task is currently running for the user, so reply briefly and naturally to this quick side message without claiming the background task is finished.',
+      ]
+        .filter(Boolean)
+        .join('\n\n');
+      const messages: ChatMessage[] = [
+        { role: 'system', content: personaHeader },
+        ...tail6,
+        { role: 'user', content: promptText },
+      ];
+      let text = '';
+      for await (const { event } of this.router.streamWithFallback(agent.id, {
+        messages,
+        tools: [],
+        signal,
+        metadata: { agentId: agent.id, botId: agent.id, sidecar: true },
+      })) {
+        if (event.type === 'text') text += event.delta;
+      }
+      const cleaned = stripThinkTagBlocks(text).trim();
+      if (!cleaned || !this.db.db.open) return false;
+      const entry = this.db.appendTranscriptEntry(agent.id, {
+        kind: 'send-message',
+        id: `side-${uuid().slice(0, 12)}`,
+        streaming: false,
+        message: { type: 'text', content: cleaned },
+        timestampMs: Date.now(),
+      });
+      this.bus.publish(
+        'transcript',
+        { type: 'appended', agentId: agent.id, entry },
+        { ownerUserId: agent.ownerUserId ?? userId, agentId: agent.id },
+      );
+      return true;
+    } catch {
+      return false;
+    }
   }
 
   awaitSubagent(subagentId: string, timeoutMs?: number, parentAgentId?: string) {

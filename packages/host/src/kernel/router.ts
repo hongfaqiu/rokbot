@@ -1573,6 +1573,85 @@ export class ModelRouter {
     return base;
   }
 
+  /**
+   * Worker-only adaptive routing: keeps the main conversation thread pinned for KV cache
+   * and persona stability, while choosing a cost/capability tier when launching background
+   * or delegated worker sub-threads via an optional decision model (e.g. JEV).
+   */
+  async resolveWorkerAdaptiveRouteSnapshot(
+    agentId: string,
+    promptText: string,
+    opts?: { baseScenario?: ScenarioKey; signal?: AbortSignal; timeoutMs?: number },
+  ): Promise<TurnRouteSnapshot & { adaptiveTier?: AdaptiveTier }> {
+    const base = this.snapshotRoute(agentId, opts?.baseScenario);
+    if (this.isDemoForced() || !promptText.trim()) {
+      return base;
+    }
+    const { config } = this.db.getModelConfigRow();
+    if (opts?.baseScenario === 'computerUse' && config.scenarioRoutes?.computerUse?.profileId) {
+      return base;
+    }
+    const ar = config.adaptiveRouting;
+    if (!ar?.enabled || !ar.classifierModel?.trim() || !ar.tiers) {
+      return base;
+    }
+    const hasValidTier = (['simple', 'medium', 'complex'] as const).some((tier) => {
+      const pid = ar.tiers?.[tier]?.profileId;
+      return Boolean(pid && config.profiles.some((p) => p.id === pid));
+    });
+    if (!hasValidTier) return base;
+
+    let gate: { provider: DecisionProvider; providerId: string; model: string } | null = null;
+    try {
+      gate = await this.resolveDecisionProvider({
+        providerId: ar.classifierProviderId,
+        modelId: ar.classifierModel,
+      });
+      if (!gate) return base;
+      const res = await gate.provider.decide({
+        instruction:
+          'Classify the delegated worker task difficulty into exactly one label: simple (quick lookup, single read, trivial edit), medium (standard coding/research/writing/analysis), or complex (multi-step debugging, architecture, deep reasoning). Reply with only the label.',
+        input: promptText.slice(0, 4000),
+        candidates: ['simple', 'medium', 'complex'],
+        timeoutMs: opts?.timeoutMs ?? 600,
+        signal: opts?.signal,
+      });
+      const label = res.label;
+      this.recordDecisionLog({
+        agentId,
+        scenario: 'workerAdaptiveRouting',
+        providerId: gate.providerId,
+        model: gate.model,
+        ok: Boolean(label),
+        label,
+        latencyMs: res.latencyMs,
+      });
+      if (label === 'simple' || label === 'medium' || label === 'complex') {
+        const tierCfg = ar.tiers[label];
+        if (tierCfg?.profileId && config.profiles.some((p) => p.id === tierCfg.profileId)) {
+          const orderedItems = [
+            { profileId: tierCfg.profileId, effort: tierCfg.effort || 'default' },
+            ...base.orderedItems.filter((item) => item.profileId !== tierCfg.profileId),
+          ];
+          return { ...base, orderedItems, adaptiveTier: label };
+        }
+      }
+    } catch (err) {
+      if (gate) {
+        this.recordDecisionLog({
+          agentId,
+          scenario: 'workerAdaptiveRouting',
+          providerId: gate.providerId,
+          model: gate.model,
+          ok: false,
+          error: err instanceof Error ? err.message : String(err),
+        });
+      }
+      // Fail-safe: worker adaptive classification errors/timeouts always fall back to base route.
+    }
+    return base;
+  }
+
   resolveCandidates(agentId: string, scenario?: ScenarioKey, snapshot?: TurnRouteSnapshot): ResolvedCandidate[] {
     const { config } = this.db.getModelConfigRow();
     const ordered = snapshot ? snapshot.orderedItems : this.snapshotRoute(agentId, scenario).orderedItems;

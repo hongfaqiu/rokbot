@@ -33,6 +33,11 @@ const TOOL_ACTIVITY_LABELS: ReadonlyArray<{
   { match: (n) => /generate_?image|image_?gen|dall_?e|imagen/.test(n), zh: '正在生成图片…', en: 'Generating image…' },
   { match: (n) => /generate_?video|video_?gen|veo/.test(n), zh: '正在生成视频…', en: 'Generating video…' },
   { match: (n) => /synthesize_?speech|^tts$|audio_?gen/.test(n), zh: '正在生成语音…', en: 'Generating audio…' },
+  { match: (n) => /send_?voice_?note|sendvoicenote/.test(n), zh: '正在合成语音…', en: 'Generating voice note…' },
+  { match: (n) => /read_?spilled_?output|readspilledoutput/.test(n), zh: '正在查阅完整输出…', en: 'Reading full output…' },
+  { match: (n) => /tool_?search|toolsearch/.test(n), zh: '正在按需加载工具…', en: 'Loading tools on demand…' },
+  { match: (n) => /dispatch_?worker_?task|dispatchworkertask/.test(n), zh: '正在安排后台任务…', en: 'Dispatching background worker…' },
+  { match: (n) => /check_?worker_?status|checkworkerstatus/.test(n), zh: '正在查看任务进度…', en: 'Checking worker progress…' },
   { match: (n) => /transcribe|whisper|speech_to_text/.test(n), zh: '正在转写语音…', en: 'Transcribing audio…' },
   { match: (n) => /send_?message|sendmessagetoolcall|reply_?user/.test(n), zh: '正在发送消息…', en: 'Sending message…' },
   { match: (n) => /message_?agent|send_?agent_?message|ask_?agent/.test(n), zh: '正在联系其他 Bot…', en: 'Messaging another Bot…' },
@@ -75,6 +80,41 @@ export function resolveToolActivityLabel(
     }
   }
   return bi('正在处理中…', 'Working on it…', lang);
+}
+
+/**
+ * Refine shell/exec labels with a concise command-aware description while keeping
+ * `extractToolActivityDetail` showing the redacted command preview.
+ */
+export function resolveCommandAwareToolLabel(
+  toolName: string | undefined,
+  detail: string | null | undefined,
+  lang: import('@/lib/i18n').Lang,
+): string | null {
+  if (!toolName) return null;
+  const norm = toolName.trim().toLowerCase();
+  if (detail && /box_?exec|run_?command|^bash$|^shell$|^exec$|terminal/.test(norm)) {
+    const cmd = detail.toLowerCase();
+    if (/\bssh\b|\bscp\b|\brsync\b/.test(cmd)) {
+      return bi('正在连接远程主机…', 'Connecting to remote host…', lang);
+    }
+    if (/\b(?:grep|rg|ripgrep|find)\b/.test(cmd)) {
+      return bi('正在检索日志与文件…', 'Searching logs & files…', lang);
+    }
+    if (/\b(?:vitest|pytest|jest|go\s+test|swift\s+test|cargo\s+test|npm\s+test|pnpm\s+test)\b/.test(cmd)) {
+      return bi('正在运行测试…', 'Running tests…', lang);
+    }
+    if (/\b(?:pnpm\s+build|npm\s+run\s+build|tsc|xcodebuild|gradle)\b/.test(cmd)) {
+      return bi('正在编译检查…', 'Building & typechecking…', lang);
+    }
+    if (/\bgit\b/.test(cmd)) {
+      return bi('正在执行 Git 操作…', 'Running Git operation…', lang);
+    }
+    if (/\b(?:curl|wget)\b/.test(cmd)) {
+      return bi('正在请求接口…', 'Calling endpoint…', lang);
+    }
+  }
+  return resolveToolActivityLabel(toolName, lang);
 }
 
 export function formatElapsedCompact(seconds: number): string {
@@ -331,6 +371,8 @@ export interface BotActivityRowProps {
   immediate?: boolean;
   /** When false, keep the activity row visible while an assistant entry is still streaming. */
   streamingRepliesEnabled?: boolean;
+  /** Optional quick control callback rendered when a tool runs for >= 15s. */
+  onQuickAction?: (text: string) => void;
 }
 
 export const BotActivityRow: React.FC<BotActivityRowProps> = ({
@@ -350,6 +392,7 @@ export const BotActivityRow: React.FC<BotActivityRowProps> = ({
   lang,
   immediate = false,
   streamingRepliesEnabled = true,
+  onQuickAction,
 }) => {
   const [runStartedAtMs, setRunStartedAtMs] = useState<number | null>(() =>
     isRunning || isComposingMessage ? Date.now() : null,
@@ -504,7 +547,9 @@ export const BotActivityRow: React.FC<BotActivityRowProps> = ({
     if (displayState === 'turn-failed') return bi('这一轮遇到了一点问题', 'Turn ran into an issue', lang);
     if (displayState === 'needs-you') return bi('等待你的确认…', 'Needs your input…', lang);
     if (displayState === 'typing') return bi('正在输入回复…', 'Typing reply…', lang);
-    if (effectiveTool) return resolveToolActivityLabel(effectiveTool, lang)!;
+    if (effectiveTool) {
+      return resolveCommandAwareToolLabel(effectiveTool, evalResult.activeToolDetail, lang)!;
+    }
     if (evalResult.turnToolCount >= 2) {
       return bi(
         `正在推进第 ${evalResult.turnToolCount} 步…`,
@@ -538,6 +583,18 @@ export const BotActivityRow: React.FC<BotActivityRowProps> = ({
     elapsedSec >= 60 &&
     displayState !== 'turn-failed' &&
     displayState !== 'needs-you';
+
+  const toolElapsedSec =
+    effectiveTool && evalResult.activeToolStartedAtMs !== null
+      ? Math.floor(Math.max(0, nowMs - evalResult.activeToolStartedAtMs) / 1000)
+      : 0;
+  const showQuickActions = Boolean(
+    onQuickAction &&
+      effectiveTool &&
+      toolElapsedSec >= 15 &&
+      displayState !== 'turn-failed' &&
+      displayState !== 'needs-you',
+  );
 
   return (
     <div
@@ -610,6 +667,26 @@ export const BotActivityRow: React.FC<BotActivityRowProps> = ({
             className="text-[12px] text-[var(--rok-text-muted)] tabular-nums shrink-0"
           >
             · {formatElapsedCompact(elapsedSec)}
+          </span>
+        )}
+        {showQuickActions && onQuickAction && (
+          <span className="inline-flex items-center gap-1 ml-1 shrink-0">
+            <button
+              type="button"
+              data-testid="chat-activity-action-skip"
+              onClick={() => onQuickAction(bi('跳过这步', 'Skip this step', lang))}
+              className="h-[20px] px-2 rounded-full border border-[var(--rok-border-subtle)] bg-[var(--rok-bg-card)] text-[11px] font-medium text-[var(--rok-text-secondary)] hover:text-[var(--rok-text-primary)] hover:bg-[var(--rok-bg-surface-2)] transition cursor-pointer whitespace-nowrap"
+            >
+              {bi('跳过这步', 'Skip step', lang)}
+            </button>
+            <button
+              type="button"
+              data-testid="chat-activity-action-pivot"
+              onClick={() => onQuickAction(bi('换个方式', 'Try another way', lang))}
+              className="h-[20px] px-2 rounded-full border border-[var(--rok-border-subtle)] bg-[var(--rok-bg-card)] text-[11px] font-medium text-[var(--rok-text-secondary)] hover:text-[var(--rok-text-primary)] hover:bg-[var(--rok-bg-surface-2)] transition cursor-pointer whitespace-nowrap"
+            >
+              {bi('换个方式', 'Try another way', lang)}
+            </button>
           </span>
         )}
       </div>

@@ -103,10 +103,10 @@ export function isStatusCheckMessage(text: string): boolean {
 }
 
 const CANCEL_OR_REDIRECT_ZH_RE =
-  /^(?:停|停止|停下|停下来|暂停|先停|别扫了|别搜了|别找了|别查了|别跑了|不用查了|不用找了|不用扫了|取消|中止|终止|打断|换个方法|换方式|换个方式|换个思路|直接测|直接发|直接回复|别弄了)(?:[，,。.！!？?\s].*)?$/i;
+  /^(?:停|停止|停下|停下来|停一下|停一停|先停一下|暂停|先停|别扫了|别搜了|别找了|别查了|别跑了|不用查了|不用找了|不用扫了|取消|中止|终止|打断|换个方法|换方式|换个方式|换个思路|换个快办法|直接测|直接发|直接回复|跳过这步|跳过|别弄了)(?:[，,。.！!？?\s].*)?$/i;
 
 const CANCEL_OR_REDIRECT_EN_RE =
-  /^(?:stop|cancel|abort|halt|kill it|stop searching|stop scanning|stop that|skip that|never ?mind|try another way|switch approach|just test it)(?:[,.\s!?].*)?$/i;
+  /^(?:stop|cancel|abort|halt|kill it|stop searching|stop scanning|stop that|skip that|skip this step|never ?mind|try another way|try a faster way|switch approach|just test it)(?:[,.\s!?].*)?$/i;
 
 /**
  * Deterministic zero-LLM detector for explicit stop/cancel/redirect directives that should

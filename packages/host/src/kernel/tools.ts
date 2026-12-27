@@ -1533,6 +1533,59 @@ export const KERNEL_TOOL_SPECS: ToolSpec[] = [
       properties: {},
     },
   },
+  {
+    name: 'DispatchWorkerTask',
+    description:
+      'Delegate execution work (shell/code edits, tests, builds, desktop/browser control, or multi-step research) to a background or sticky worker sub-thread so the main conversation stays fast and responsive.',
+    parameters: {
+      type: 'object',
+      properties: {
+        prompt: { type: 'string', description: 'Concrete task brief for the worker.' },
+        subagentType: { type: 'string', enum: ['generalPurpose', 'computerUse', 'browserUse', 'automation'] },
+        fork: { type: 'boolean', description: 'Reuse parent KV prompt cache by inheriting conversation prefix.' },
+        worktree: { type: 'boolean', description: 'Run inside an isolated git worktree branch (bypasses workspace write lock).' },
+        background: { type: 'boolean', description: 'Run asynchronously in background (default true).' },
+        reuseSticky: { type: 'boolean', description: 'Resume the recent sticky worker for this conversation when available.' },
+        maxSteps: { type: 'number' },
+      },
+      required: ['prompt'],
+    },
+  },
+  {
+    name: 'CheckWorkerStatus',
+    description: 'Check live status, active activity, elapsed time, and recent steps of running or recent worker tasks.',
+    parameters: {
+      type: 'object',
+      properties: {
+        subagentId: { type: 'string', description: 'Optional specific worker/subagent ID.' },
+      },
+    },
+  },
+  {
+    name: 'MessageWorker',
+    description: 'Steer a running worker or resume the latest sticky worker for this conversation with follow-up instructions.',
+    parameters: {
+      type: 'object',
+      properties: {
+        subagentId: { type: 'string', description: 'Optional worker ID; defaults to the latest sticky worker.' },
+        message: { type: 'string', description: 'Follow-up instruction for the worker.' },
+        awaitResult: { type: 'boolean' },
+        timeoutMs: { type: 'number' },
+      },
+      required: ['message'],
+    },
+  },
+  {
+    name: 'CancelWorker',
+    description: 'Cancel a running worker (or the active worker for this conversation when subagentId is omitted).',
+    parameters: {
+      type: 'object',
+      properties: {
+        subagentId: { type: 'string' },
+        reason: { type: 'string' },
+      },
+    },
+  },
   // Bot team management tools (local-state-tools.mjs parity)
   {
     name: 'ListAgents',
@@ -2356,6 +2409,38 @@ export interface ToolRunnerHooks {
     awaitResult?: boolean;
     timeoutMs?: number;
   }) => Promise<Record<string, unknown>>;
+  dispatchWorkerTaskFn?: (params: {
+    parentAgentId: string;
+    conversationAgentId: string;
+    userId: string;
+    prompt: string;
+    subagentType: PromptRole;
+    fork?: boolean;
+    worktree?: boolean;
+    background?: boolean;
+    reuseSticky?: boolean;
+    maxSteps?: number;
+  }) => Promise<Record<string, unknown>>;
+  checkWorkerStatusFn?: (params: {
+    parentAgentId: string;
+    conversationAgentId: string;
+    subagentId?: string;
+  }) => Record<string, unknown>;
+  messageWorkerFn?: (params: {
+    parentAgentId: string;
+    conversationAgentId: string;
+    userId: string;
+    subagentId?: string;
+    message: string;
+    awaitResult?: boolean;
+    timeoutMs?: number;
+  }) => Promise<Record<string, unknown>>;
+  cancelWorkerFn?: (params: {
+    parentAgentId: string;
+    conversationAgentId: string;
+    subagentId?: string;
+    reason?: string;
+  }) => Record<string, unknown>;
   runRalphLoopFn?: (params: {
     agentId: string;
     conversationAgentId: string;
@@ -6228,6 +6313,119 @@ export class ToolRunner {
     if (toolName === 'list_subagents') {
       const items = this.hooks.listSubagentsFn ? this.hooks.listSubagentsFn(agentId) : [];
       return { output: { items } };
+    }
+
+    if (toolName === 'DispatchWorkerTask') {
+      const prompt = String(args.prompt ?? '').trim();
+      if (!prompt) return { output: { error: 'prompt required' }, isError: true };
+      const rawType = String(args.subagentType ?? 'generalPurpose');
+      const subagentType: PromptRole = (
+        ['generalPurpose', 'computerUse', 'browserUse', 'automation'].includes(rawType)
+          ? rawType
+          : 'generalPurpose'
+      ) as PromptRole;
+      if (this.hooks.dispatchWorkerTaskFn) {
+        const res = await this.hooks.dispatchWorkerTaskFn({
+          parentAgentId: agentId,
+          conversationAgentId: convId,
+          userId,
+          prompt,
+          subagentType,
+          ...(args.fork === true ? { fork: true } : {}),
+          ...(args.worktree === true ? { worktree: true } : {}),
+          ...(args.background !== undefined ? { background: args.background === true } : { background: true }),
+          ...(args.reuseSticky === true ? { reuseSticky: true } : {}),
+          ...(typeof args.maxSteps === 'number' ? { maxSteps: args.maxSteps } : {}),
+        });
+        return { output: res, isError: res.ok === false };
+      }
+      if (this.hooks.spawnBackgroundSubagentFn) {
+        const bg = this.hooks.spawnBackgroundSubagentFn({
+          parentAgentId: agentId,
+          conversationAgentId: convId,
+          userId,
+          prompt,
+          subagentType,
+          ...(args.fork === true ? { fork: true } : {}),
+          ...(args.worktree === true ? { worktree: true } : {}),
+        });
+        return {
+          output: {
+            ok: bg.ok,
+            subagentId: bg.subagentId,
+            status: bg.status ?? 'running',
+            ...(bg.error ? { error: bg.error } : {}),
+          },
+          isError: !bg.ok,
+        };
+      }
+      return { output: { error: 'Worker runtime unavailable' }, isError: true };
+    }
+
+    if (toolName === 'CheckWorkerStatus') {
+      const subagentId = typeof args.subagentId === 'string' && args.subagentId.trim() ? args.subagentId.trim() : undefined;
+      if (this.hooks.checkWorkerStatusFn) {
+        return {
+          output: this.hooks.checkWorkerStatusFn({
+            parentAgentId: agentId,
+            conversationAgentId: convId,
+            ...(subagentId ? { subagentId } : {}),
+          }),
+        };
+      }
+      const items = this.hooks.listSubagentsFn ? this.hooks.listSubagentsFn(agentId) : [];
+      return { output: { items } };
+    }
+
+    if (toolName === 'MessageWorker') {
+      const message = String(args.message ?? '').trim();
+      if (!message) return { output: { error: 'message required' }, isError: true };
+      const subagentId = typeof args.subagentId === 'string' && args.subagentId.trim() ? args.subagentId.trim() : undefined;
+      if (this.hooks.messageWorkerFn) {
+        const res = await this.hooks.messageWorkerFn({
+          parentAgentId: agentId,
+          conversationAgentId: convId,
+          userId,
+          ...(subagentId ? { subagentId } : {}),
+          message,
+          awaitResult: args.awaitResult === true,
+          ...(typeof args.timeoutMs === 'number' ? { timeoutMs: args.timeoutMs } : {}),
+        });
+        return { output: res, isError: res.ok === false };
+      }
+      if (subagentId && this.hooks.messageSubagentFn) {
+        const res = await this.hooks.messageSubagentFn({
+          subagentId,
+          message,
+          parentAgentId: agentId,
+          conversationAgentId: convId,
+          userId,
+          awaitResult: args.awaitResult === true,
+          ...(typeof args.timeoutMs === 'number' ? { timeoutMs: args.timeoutMs } : {}),
+        });
+        return { output: res, isError: res.ok === false };
+      }
+      return { output: { error: 'No worker target available' }, isError: true };
+    }
+
+    if (toolName === 'CancelWorker') {
+      const subagentId = typeof args.subagentId === 'string' && args.subagentId.trim() ? args.subagentId.trim() : undefined;
+      const reason = typeof args.reason === 'string' && args.reason.trim() ? args.reason.trim() : undefined;
+      if (this.hooks.cancelWorkerFn) {
+        return {
+          output: this.hooks.cancelWorkerFn({
+            parentAgentId: agentId,
+            conversationAgentId: convId,
+            ...(subagentId ? { subagentId } : {}),
+            ...(reason ? { reason } : {}),
+          }),
+        };
+      }
+      if (subagentId && this.hooks.stopSubagentFn) {
+        const stopped = this.hooks.stopSubagentFn(subagentId, reason, agentId);
+        return { output: { ok: stopped, subagentId, status: stopped ? 'aborted' : 'not-running' } };
+      }
+      return { output: { ok: false, status: 'not-running' } };
     }
 
     if (toolName === 'wake_parent') {

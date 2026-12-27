@@ -1379,6 +1379,13 @@ export const ChatPane: React.FC<{ isCompact?: boolean }> = ({ isCompact = false 
                 onOpenToolDrawer={handleOpenToolDrawer}
                 onToolStepsChange={isActivePane ? setToolSteps : undefined}
                 onOpenDetailTab={handleOpenDetailOrComputerTab}
+                onQuickAction={(text) => {
+                  void api.sendPrompt({
+                    agentId: paneAgent.id,
+                    clientNonce: generateNonce(),
+                    prompt: text,
+                  });
+                }}
               />
             </div>
           );
