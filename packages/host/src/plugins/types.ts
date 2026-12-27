@@ -162,6 +162,7 @@ export interface PluginToolDef {
   name: string;
   description: string;
   parameters: Record<string, unknown>;
+  readOnlyHint?: boolean;
 }
 
 export interface PluginSlashCommandDef {

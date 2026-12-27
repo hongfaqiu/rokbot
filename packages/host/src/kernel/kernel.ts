@@ -37,42 +37,60 @@ import {
   createSubagentMaxStepsFallbackText,
   createUnofferedToolCallsReminder,
   decideMidTurnSteerIntent,
+  BackgroundJobManager,
+  buildGoalContinuationPrompt,
+  buildRalphWorkerPrompt,
+  createIsolatedWorktree,
   decideSemanticLoopProgress,
   DeferredInteractionPauseError,
   drainPendingWrites,
   EMPTY_RESPONSE_NUDGE_PROMPT,
   estimateChatMessagesSize,
   estimateTextTokens,
+  evaluateCircuitBreaker,
   executeToolBatch,
   FireAndForgetCheckpointWrites,
+  formatDeferredToolCatalog,
+  formatGoalRuntimeSection,
+  HybridMemoryEngine,
   LENGTH_CONTINUATION_PROMPT,
   LENGTH_REASONING_TRUNCATION_PROMPT,
   messageDigest,
   optimizeMessageImages,
+  parseGoalStatusMarker,
   parseParkedBatch,
+  partitionDeferredTools,
   PendingToolBatchStore,
+  PersistentShellTracker,
+  PlanModeManager,
   promisesLaterReport,
   READ_ONLY_CONCURRENT_TOOLS,
   rebuildPaysOff,
   recordToolCallOrder,
+  RepeatToolReminderTracker,
   resolveMaxSteps,
   schedulesFutureWork,
   serializeParkedBatch,
   SingleMessageLoopDetector,
   StreamingToolPrefetcher,
   SubagentRuntime,
+  summarizeWorktreeDiff,
   SummarizationOrchestrator,
   TOOL_SCREENSHOT_OBSERVATION_PREFIX,
   ToolExecutionJournal,
+  ToolSpillStore,
   ToolTimeoutSuspension,
   TurnStateHandle,
   TurnSteerController,
+  TurnVerificationTracker,
   UNBACKED_PROMISE_NUDGE_PROMPT,
   withToolExecutionTimeoutSuspended,
+  WorkingStateProjector,
   type ParkedToolBatch,
   type SubagentRecord,
   type SummarizableEntry,
   type TurnSteerHandle,
+  type WorktreeInfo,
 } from './engine/index.js';
 import {
   arbitrateUnmentionedGroupSpeakers,
@@ -97,6 +115,10 @@ import type { ChatMessage, FetchLike, ReasoningOrigin, ThinkingBlock, ToolCall, 
 
 const LIVE_TOOL_RESULT_MAX_BYTES = 32_768;
 const CUA_MIDTURN_SWITCH_MAX_WARM_TOKENS = 20_000;
+const MAX_CONCURRENT_SUBAGENTS_PER_PARENT = Math.max(
+  1,
+  Math.min(32, Number.parseInt(process.env.ROKBOT_MAX_CONCURRENT_SUBAGENTS ?? '8', 10) || 8),
+);
 
 export type PrefixCacheStatus =
   | 'cold-start'
@@ -142,9 +164,20 @@ function classifyPrefixCacheStatus(
   return 'warm-append';
 }
 
-function capToolResultContent(raw: unknown): string {
+function capToolResultContent(
+  raw: unknown,
+  spillOpts?: { spillStore?: ToolSpillStore; agentId?: string; toolName?: string },
+): string {
   const s = typeof raw === 'string' ? raw : JSON.stringify(raw ?? '');
   if (Buffer.byteLength(s, 'utf8') <= LIVE_TOOL_RESULT_MAX_BYTES) return s;
+  if (spillOpts?.spillStore && spillOpts.agentId) {
+    try {
+      const rec = spillOpts.spillStore.save(spillOpts.agentId, spillOpts.toolName ?? 'tool', s);
+      return spillOpts.spillStore.formatPreview(s, rec, { headChars: 20_000, tailChars: 4_000 });
+    } catch {
+      // fall through to inline truncation
+    }
+  }
   return `${s.slice(0, 24_000)}\n...[truncated at 32 KB]...\n${s.slice(-4_000)}`;
 }
 
@@ -625,6 +658,14 @@ export class AgentKernel {
   readonly toolJournal: ToolExecutionJournal;
   readonly turnSteer: TurnSteerController;
   readonly backgroundWatchdog: BackgroundWorkWatchdog;
+  readonly toolSpills: ToolSpillStore;
+  readonly backgroundJobs: BackgroundJobManager;
+  readonly shellSessions: PersistentShellTracker;
+  readonly planMode: PlanModeManager;
+  readonly workingState: WorkingStateProjector;
+  readonly memoryEngine: HybridMemoryEngine;
+  private readonly activatedDeferredTools = new Map<string, Set<string>>();
+  private readonly goalContinuationTimers = new Map<string, ReturnType<typeof setTimeout>>();
 
   constructor(
     private readonly db: HostDatabase,
@@ -656,6 +697,32 @@ export class AgentKernel {
     this.pendingWorkLedger = new PendingWorkLedger(db);
     this.toolJournal = new ToolExecutionJournal(db);
     this.turnSteer = new TurnSteerController();
+    this.toolSpills = new ToolSpillStore(path.join(db.dataDir, 'tool-spills'));
+    this.shellSessions = new PersistentShellTracker();
+    this.planMode = new PlanModeManager(db);
+    this.workingState = new WorkingStateProjector(db);
+    this.memoryEngine = new HybridMemoryEngine(db);
+    this.backgroundJobs = new BackgroundJobManager({
+      spillStore: this.toolSpills,
+      onJobExited: (job) => {
+        if (!this.db.db.open || this.pendingWorkLedger.shuttingDown) return;
+        const conv = this.db.getAgentRecord(job.agentId);
+        if (!conv) return;
+        const act = this.db.createActivityItem({
+          userId: conv.ownerUserId,
+          agentId: job.agentId,
+          kind: job.status === 'completed' ? 'subagent-completed' : 'subagent-failed',
+          title: `Background job ${job.status}: ${job.command.slice(0, 80)}`,
+          body: `jobId=${job.jobId} exitCode=${job.exitCode ?? 'null'}${job.spillId ? ` spillId=${job.spillId}` : ''}`,
+          payload: { jobId: job.jobId, status: job.status, exitCode: job.exitCode, spillId: job.spillId },
+        });
+        this.bus.publish(
+          'activity-inbox',
+          { action: 'created', itemId: act.id, agentId: job.agentId },
+          { ownerUserId: conv.ownerUserId, agentId: job.agentId },
+        );
+      },
+    });
     this.backgroundWatchdog = new BackgroundWorkWatchdog(
       this.pendingWorkLedger,
       (entry, idleMs, elapsedMs) => {
@@ -837,6 +904,20 @@ export class AgentKernel {
         steerSubagentFn: (subagentId, message, parentAgentId) => this.steerSubagent(subagentId, message, parentAgentId),
         stopSubagentFn: (subagentId, reason, parentAgentId) => this.stopSubagent(subagentId, reason, parentAgentId),
         listSubagentsFn: (parentAgentId) => this.listSubagents(parentAgentId),
+        messageSubagentFn: (params) => this.messageSubagent(params),
+        runRalphLoopFn: (params) => this.runRalphLoop(params),
+        toolSpills: this.toolSpills,
+        backgroundJobs: this.backgroundJobs,
+        shellSessions: this.shellSessions,
+        planMode: this.planMode,
+        workingState: this.workingState,
+        activateDeferredToolsFn: (convId, names) => this.activateDeferredTools(convId, names),
+        onGoalUpdated: (agentId) => {
+          const goal = this.db.getAgentGoal(agentId);
+          if (!goal || goal.status !== 'active') {
+            this.cancelScheduledGoalRound(agentId);
+          }
+        },
         onSkillReview: (agentId, reviewId) => {
           const ag = this.db.getAgentRecord(agentId);
           const sr = this.db.db
@@ -1259,6 +1340,11 @@ export class AgentKernel {
     this.approvalExpiry.stop();
     this.backgroundWatchdog.stop();
     this.pendingWorkLedger.shuttingDown = true;
+    for (const timer of this.goalContinuationTimers.values()) {
+      clearTimeout(timer);
+    }
+    this.goalContinuationTimers.clear();
+    this.backgroundJobs.shutdownAll();
     const parentIds = new Set<string>(this.activeAborts.keys());
     for (const w of this.pendingWorkLedger.listLiveWork()) {
       parentIds.add(w.agentId);
@@ -2216,11 +2302,12 @@ export class AgentKernel {
     if (estimateChatMessagesSize(warmMessages).tokens >= Math.floor(windowLimit * 0.92)) {
       return undefined;
     }
-    const tools = this.tools.getToolsForAgent(agentId, {
+    const allTools = this.tools.getToolsForAgent(agentId, {
       conversationAgentId: agentId,
       userId: agent.ownerUserId,
       modelSupportsVision: chatCandidate?.supportsVision === true,
     });
+    const tools = partitionDeferredTools(allTools, this.activatedDeferredTools.get(agentId) ?? new Set()).activeTools;
     return {
       messages: stripEphemeralReasoningForPrefixCache(warmMessages),
       tools,
@@ -2743,6 +2830,40 @@ export class AgentKernel {
     }
   }
 
+  private activateDeferredTools(convId: string, names: string[]): void {
+    const set = this.activatedDeferredTools.get(convId) ?? new Set<string>();
+    for (const n of names) {
+      if (n) set.add(n);
+    }
+    this.activatedDeferredTools.set(convId, set);
+  }
+
+  private cancelScheduledGoalRound(agentId: string): void {
+    const existing = this.goalContinuationTimers.get(agentId);
+    if (existing) {
+      clearTimeout(existing);
+      this.goalContinuationTimers.delete(agentId);
+    }
+  }
+
+  private buildExtraRuntimeSections(
+    convId: string,
+    deferredCatalog: ReadonlyArray<{ name: string; summary: string }> = [],
+  ): Array<{ key: string; content: string }> {
+    const out: Array<{ key: string; content: string }> = [];
+    if (deferredCatalog.length > 0) {
+      const text = formatDeferredToolCatalog(deferredCatalog);
+      if (text) out.push({ key: 'deferred_tools', content: text });
+    }
+    const planText = this.planMode.formatRuntimeSection(convId);
+    if (planText) out.push({ key: 'active_plan', content: planText });
+    const goalText = formatGoalRuntimeSection(this.db.getAgentGoal(convId));
+    if (goalText) out.push({ key: 'active_goal', content: goalText });
+    const wsText = this.workingState.formatForPrompt(convId);
+    if (wsText) out.push({ key: 'working_state', content: wsText });
+    return out;
+  }
+
   invalidateSentPrefixState(agentId: string): void {
     const prefix = `${agentId}:`;
     for (const key of Array.from(this.sentPrefixStates.keys())) {
@@ -2755,6 +2876,7 @@ export class AgentKernel {
         this.lastRequestFingerprints.delete(key);
       }
     }
+    this.activatedDeferredTools.delete(agentId);
     try {
       this.db.clearPromptBaselines(agentId);
     } catch {
@@ -2790,6 +2912,16 @@ export class AgentKernel {
     const effectiveUserId = opts?.userId ?? speaker.ownerUserId;
     const boxEnv = this.resolvePromptBoxEnv(conversationAgentId, effectiveUserId);
     const activeVisionCandidate = this.router.resolveCandidates(speaker.id, opts?.scenario)[0];
+    const allPermittedForPrompt = this.tools.getToolsForAgent(speaker.id, {
+      conversationAgentId,
+      userId: effectiveUserId,
+      modelSupportsVision: activeVisionCandidate?.supportsVision === true,
+    });
+    const partitionedForPrompt = partitionDeferredTools(
+      allPermittedForPrompt,
+      this.activatedDeferredTools.get(conversationAgentId) ?? new Set<string>(),
+      { enabled: !opts?.voiceCallMode && process.env.ROKBOT_DEFERRED_TOOLS !== '0' },
+    );
     const assembled = this.prompts.assemble({
       role: opts?.role ?? 'parent',
       speaker,
@@ -2801,6 +2933,10 @@ export class AgentKernel {
       modelSupportsVision: activeVisionCandidate?.supportsVision === true,
       ...boxEnv,
       syncedAttachments: opts?.syncedAttachments,
+      extraRuntimeSections: this.buildExtraRuntimeSections(
+        conversationAgentId,
+        partitionedForPrompt.deferredCatalog,
+      ),
     });
 
     const latestCmp = this.db.getLatestActiveCompaction(conversationAgentId);
@@ -2895,6 +3031,10 @@ export class AgentKernel {
     // and retain active unbranched entries after `compactedThroughSeq` (never silently dropping retained turns).
     if (latestCmp?.summary) {
       msgs.push({ role: 'system', content: `Prior conversation summary:\n${latestCmp.summary}` });
+      const wsAfterCmp = this.workingState.formatForPrompt(conversationAgentId);
+      if (wsAfterCmp) {
+        msgs.push({ role: 'system', content: wsAfterCmp });
+      }
     }
     const historyStartIdx = msgs.length;
     const anchoredDeltasByEntryId = new Map<string, string[]>();
@@ -3316,6 +3456,8 @@ export class AgentKernel {
     let midTurnAckNudged = false;
     const streamingRepliesEnabled = this.db.getHostSettings(conversation.ownerUserId).streamingReplies === true;
     const turnState = new TurnStateHandle({ maxSteps: resolveMaxSteps() });
+    const verificationTracker = new TurnVerificationTracker();
+    const repeatTracker = new RepeatToolReminderTracker();
     const timeoutSuspension = new ToolTimeoutSuspension();
     const turnToolNamesUsed: string[] = [];
     let unbackedPromiseNudged = false;
@@ -3478,16 +3620,30 @@ export class AgentKernel {
 
       // Two-phase KV-cache-preserving batch pruning + historical image eviction/optional compression.
       const windowLimit = activeCandidate?.contextWindowTokens ?? 128_000;
-      const offeredTools = this.tools.getToolsForAgent(speaker.id, {
+      const allPermittedTools = this.tools.getToolsForAgent(speaker.id, {
         conversationAgentId: convId,
         userId,
         modelSupportsVision: activeCandidate?.supportsVision === true,
       });
-      const offeredToolNames = new Set(offeredTools.map((t) => t.name));
-      const toolPrefetcher = new StreamingToolPrefetcher<ToolExecutionResult>({ maxConcurrency: 4 });
-      const freshPruned = await optimizeMessageImages(pruneHistoricalToolResults(messages), {
-        signal: stepAbort.signal,
+      const activatedSet = this.activatedDeferredTools.get(convId) ?? new Set<string>();
+      const partitionedTools = partitionDeferredTools(allPermittedTools, activatedSet);
+      const offeredTools = partitionedTools.activeTools;
+      const offeredToolNames = new Set(allPermittedTools.map((t) => t.name));
+      const toolPrefetcher = new StreamingToolPrefetcher<ToolExecutionResult>({
+        maxConcurrency: 8,
+        isReadOnly: (tc) => this.tools.isReadOnlyTool(speaker.id, tc.name, tc.arguments, { userId }),
       });
+      const freshPruned = await optimizeMessageImages(
+        pruneHistoricalToolResults(messages, {
+          onEvictOversized: (m) => {
+            const rec = this.toolSpills.save(convId, m.name || 'tool', m.content);
+            return this.toolSpills.formatPreview(m.content, rec, { headChars: 400, tailChars: 200 });
+          },
+        }),
+        {
+          signal: stepAbort.signal,
+        },
+      );
       const sourceHashes = messages.map(stablePrefixMessageDigest);
       const prevSent: SentPrefixState | null = sentState;
       let candidateRequestMessages = freshPruned;
@@ -3783,7 +3939,10 @@ export class AgentKernel {
               }
             }
             toolCalls.push(event.call);
-            if (offeredToolNames.has(event.call.name) && READ_ONLY_CONCURRENT_TOOLS.has(event.call.name)) {
+            if (
+              offeredToolNames.has(event.call.name) &&
+              this.tools.isReadOnlyTool(speaker.id, event.call.name, event.call.arguments, { userId })
+            ) {
               const preReview = this.tools.checkAutoReview(
                 speaker.id,
                 userId,
@@ -4169,6 +4328,21 @@ export class AgentKernel {
           messages.push({ role: 'user', content: UNBACKED_PROMISE_NUDGE_PROMPT });
           continue;
         }
+        // Before exiting cleanly, gently nudge verification if code/config edits were not verified.
+        if (!isSilenceAllowedTurn) {
+          const verifyNudge = verificationTracker.shouldNudgeVerification({
+            offeredToolNames,
+            remainingSteps: turnState.maxSteps - turnState.stepIndex - 1,
+            isDemoLlmMode: this.isDemoLlmMode(),
+          });
+          if (verifyNudge) {
+            if (textAccum.trim().length > 0) {
+              messages.push({ role: 'assistant', content: textAccum });
+            }
+            messages.push({ role: 'user', content: verifyNudge });
+            continue;
+          }
+        }
         // If the user steered a follow-up message while this step was running, keep going in the same turn.
         if (steerHandle && this.turnSteer.hasPending(convId)) {
           if (textAccum.trim().length > 0) {
@@ -4248,13 +4422,16 @@ export class AgentKernel {
       let batchResult: Awaited<ReturnType<typeof executeToolBatch<ToolOutcomePayload>>>;
       try {
         batchResult = await executeToolBatch<ToolOutcomePayload>(toolCalls, {
-        maxConcurrency: 4,
+        maxConcurrency: 8,
         isConcurrentSafe: (tc) => {
-          if (!READ_ONLY_CONCURRENT_TOOLS.has(tc.name)) return false;
+          if (!this.tools.isReadOnlyTool(speaker.id, tc.name, tc.arguments, { userId })) return false;
           const pre = this.tools.checkAutoReview(speaker.id, userId, tc.name, tc.arguments, requestId);
           return !pre.required && !pre.blocked;
         },
         executeOne: async (tc) => {
+          if (offeredToolNames.has(tc.name) && !activatedSet.has(tc.name) && !offeredTools.some((t) => t.name === tc.name)) {
+            this.activateDeferredTools(convId, [tc.name]);
+          }
           const doneOrder = await awaitToolCallTurn(tc.id, signal);
           try {
             if (tc.name === 'emit_user_form' || tc.name === 'emit_widget') {
@@ -4339,7 +4516,7 @@ export class AgentKernel {
             }
 
             if (review.required) {
-              if (!READ_ONLY_CONCURRENT_TOOLS.has(tc.name)) {
+              if (!this.tools.isReadOnlyTool(speaker.id, tc.name, tc.arguments, { userId })) {
                 await this.toolJournal
                   .run({
                     conversationId: convId,
@@ -4389,7 +4566,7 @@ export class AgentKernel {
 
             let execRes: ToolExecutionResult;
             try {
-              if (!READ_ONLY_CONCURRENT_TOOLS.has(tc.name)) {
+              if (!this.tools.isReadOnlyTool(speaker.id, tc.name, tc.arguments, { userId })) {
                 const jRes = await this.toolJournal.run<ToolExecutionResult>({
                   conversationId: convId,
                   turnId: journalTurnId,
@@ -4560,7 +4737,13 @@ export class AgentKernel {
             visionFrames.push(...collectedVision);
           }
 
-          const cappedLiveToolOut = capToolResultContent(execRes.output);
+          const cappedLiveToolOut = capToolResultContent(execRes.output, {
+            spillStore: this.toolSpills,
+            agentId: convId,
+            toolName: tc.name,
+          });
+          this.workingState.observeToolOutcome(convId, tc.name, tc.arguments, Boolean(execRes.isError), execRes.output);
+          verificationTracker.recordToolCall(tc.name, tc.arguments, Boolean(execRes.isError));
           messages.push({
             role: 'tool',
             toolCallId: tc.id,
@@ -4913,6 +5096,41 @@ export class AgentKernel {
         messages.push(createUnofferedToolCallsReminder(unofferedCalls, [...offeredToolNames]));
       }
 
+      // Stepped non-blocking repeat-tool advisory reminders (3, 5) with hard break at 8.
+      let repeatHardBreak = false;
+      for (const tc of toolCalls) {
+        const rep = repeatTracker.observe(tc.name, tc.arguments);
+        if (rep.reminder) {
+          messages.push({ role: 'user', content: rep.reminder });
+        }
+        if (rep.shouldBreak) {
+          repeatHardBreak = true;
+          break;
+        }
+      }
+      if (repeatHardBreak) {
+        const stopEntry = this.db.appendTranscriptEntry(convId, {
+          kind: 'send-message',
+          id: `reply-${uuid().slice(0, 12)}`,
+          streaming: false,
+          requestId,
+          ...(author ? { author } : {}),
+          message: {
+            type: 'text',
+            content:
+              'Stopped repeating the exact same tool call 8 times without making progress. Please let me know how you would like to proceed.',
+          },
+          timestampMs: Date.now(),
+        });
+        this.bus.publish(
+          'transcript',
+          { type: 'appended', agentId: convId, entry: stopEntry },
+          { ownerUserId: conversation.ownerUserId, agentId: convId },
+        );
+        loopBrokeEarly = true;
+        break;
+      }
+
       // Multi-message tool-call loop detection (with f998b54 noProgress semantics).
       const loopCheck = checkForAgentMessageLooping({
         currentMessages: messages,
@@ -5132,6 +5350,85 @@ export class AgentKernel {
               unpersisted ? { hiddenPrompt: unpersisted } : undefined,
             ),
           );
+        }
+      }
+    }
+
+    if (!signal.aborted && !this.pendingWorkLedger.shuttingDown && this.db.db.open && this.isAgentAlive(convId)) {
+      const currentRecForPost = this.db.getAgentRecord(convId);
+      // Async best-effort memory consolidation (never blocks reply delivery)
+      if (!isHiddenTurn && lastUserPromptText.trim()) {
+        try {
+          this.memoryEngine.consolidateTurnFacts({
+            agentId: convId,
+            userId,
+            userText: lastUserPromptText,
+          });
+        } catch {
+          // non-fatal
+        }
+      }
+      // Same-session Goal Loop autonomous round driver with circuit breakers
+      const activeGoal = this.db.getAgentGoal(convId);
+      if (
+        activeGoal &&
+        activeGoal.status === 'active' &&
+        activeGoal.mode === 'same_session' &&
+        !currentRecForPost?.awaitingUserResponse
+      ) {
+        const replyPreview = this.getLatestVisibleNonVoiceReplyPreview(convId) ?? '';
+        const marker = parseGoalStatusMarker(replyPreview);
+        const progressFp = this.workingState.computeProgressFingerprint(convId);
+        const roundTokens =
+          agg.input + agg.output + (agg.cacheRead ?? 0) + (agg.cacheWrite ?? 0) + (agg.reasoning ?? 0);
+        const decision = evaluateCircuitBreaker(activeGoal, {
+          completed: marker.completed,
+          blocked: marker.blocked,
+          blockReason: marker.blockReason,
+          tokensDelta: roundTokens,
+          progressFingerprint: progressFp,
+          handoff: replyPreview.slice(0, 1200),
+        });
+        const nextGoal = this.db.upsertAgentGoal({
+          ...activeGoal,
+          status:
+            decision.action === 'complete'
+              ? 'completed'
+              : decision.action === 'block'
+                ? 'blocked'
+                : 'active',
+          roundsCompleted: decision.nextRoundsCompleted,
+          tokensUsed: decision.nextTokensUsed,
+          consecutiveNoProgress: decision.nextConsecutiveNoProgress,
+          consecutiveErrors: decision.nextConsecutiveErrors,
+          lastProgressFingerprint: progressFp,
+          lastHandoff: replyPreview.slice(0, 1200),
+          blockCode: decision.blockCode ?? null,
+          blockReason: decision.blockReason ?? null,
+          version: activeGoal.version + 1,
+          updatedAtMs: Date.now(),
+        });
+        if (decision.action === 'continue') {
+          this.scheduleGoalRound(convId, userId, nextGoal.version);
+        } else if (decision.action === 'block') {
+          this.cancelScheduledGoalRound(convId);
+          const blockEntry = this.db.appendTranscriptEntry(convId, {
+            kind: 'send-message',
+            id: `goal-blk-${uuid().slice(0, 10)}`,
+            streaming: false,
+            message: {
+              type: 'text',
+              content: `Goal paused (${decision.blockCode ?? 'BLOCKED'}): ${decision.blockReason ?? 'Stopped by circuit breaker.'}`,
+            },
+            timestampMs: Date.now(),
+          });
+          this.bus.publish(
+            'transcript',
+            { type: 'appended', agentId: convId, entry: blockEntry },
+            { ownerUserId: conversation.ownerUserId, agentId: convId },
+          );
+        } else {
+          this.cancelScheduledGoalRound(convId);
         }
       }
     }
@@ -6309,7 +6606,28 @@ export class AgentKernel {
     background: boolean;
     wakeParent?: boolean;
     fork?: boolean;
-  }): { record: SubagentRecord; promise: Promise<{ ok: boolean; result: string; error?: string; subagentId: string }> } {
+    worktree?: boolean;
+    bubbleApprovals?: boolean;
+    resumeSessionId?: string;
+    resumeMessages?: ChatMessage[];
+    existingWorktree?: WorktreeInfo;
+    pinnedModelOverride?: string;
+    maxTokenBudget?: number;
+    timeoutMs?: number;
+  }): {
+    record: SubagentRecord;
+    promise: Promise<{
+      ok: boolean;
+      result: string;
+      error?: string;
+      subagentId: string;
+      tokensUsed?: number;
+      worktreePath?: string;
+      worktreeBranch?: string;
+      changedFiles?: string[];
+      diffStat?: string;
+    }>;
+  } {
     const speaker = this.db.getAgentRecord(params.parentAgentId) ?? this.db.getAgentRecord(params.conversationAgentId);
     if (!speaker) {
       const missingId = `sub-missing-${uuid().slice(0, 8)}`;
@@ -6337,10 +6655,38 @@ export class AgentKernel {
       };
     }
 
+    if (
+      !params.resumeSessionId &&
+      this.subagents.listRunningSubagents(params.parentAgentId).length >= MAX_CONCURRENT_SUBAGENTS_PER_PARENT
+    ) {
+      const limitId = `sub-limit-${uuid().slice(0, 8)}`;
+      const limitErr = `Concurrent subagent limit reached (${MAX_CONCURRENT_SUBAGENTS_PER_PARENT} running for this agent). Wait for an active subagent to finish first.`;
+      const limitRec: SubagentRecord = {
+        id: limitId,
+        parentAgentId: params.parentAgentId,
+        conversationAgentId: params.conversationAgentId,
+        subagentType: params.subagentType,
+        prompt: params.prompt,
+        status: 'error',
+        startedAtMs: Date.now(),
+        endedAtMs: Date.now(),
+        stepsCompleted: 0,
+        error: limitErr,
+        background: params.background,
+      };
+      return {
+        record: limitRec,
+        promise: Promise.resolve({
+          ok: false,
+          result: '',
+          error: limitErr,
+          subagentId: limitId,
+        }),
+      };
+    }
+
     const conv = this.db.getAgentRecord(params.conversationAgentId) ?? speaker;
     const isFork = params.fork === true;
-    // Pin route snapshot at subagent start (f998b54 delta: resumed/steered subagent keeps initial model).
-    // Forked subagents keep the parent route & effort so they hit the warm KV prompt cache.
     const configuredCuaRoute = this.db.getModelConfigRow().config.scenarioRoutes?.computerUse;
     const subScenario: ScenarioKey | undefined = isFork
       ? undefined
@@ -6349,7 +6695,7 @@ export class AgentKernel {
         : 'subagent';
     const routeSnapshot = this.router.snapshotRoute(speaker.id, subScenario);
     const subCandidate = this.router.resolveCandidates(speaker.id, subScenario, routeSnapshot)[0];
-    const pinnedModel = subCandidate?.model;
+    const pinnedModel = params.pinnedModelOverride ?? subCandidate?.model;
     const subFastEffortOverride: string | undefined = (() => {
       if (isFork) return undefined;
       if (params.subagentType !== 'computerUse' || process.env.ROKBOT_CUA_FAST_EFFORT === '0') return undefined;
@@ -6369,11 +6715,73 @@ export class AgentKernel {
       'stop_subagent',
       'emit_widget',
       'emit_user_form',
+      'RunRalphLoop',
+    ]);
+    const worktreePathArgs = new Set([
+      'box_exec',
+      'await_shell',
+      'box_read_file',
+      'box_write_file',
+      'box_edit_file',
+      'box_list_files',
+      'box_mkdir',
+      'box_glob',
+      'box_grep',
     ]);
 
     let subToolCount = 0;
+    let totalSubTokens = 0;
+    let subStepsCompleted = 0;
+    const subStartedAtMs = Date.now();
+    let activeWorktree: WorktreeInfo | undefined = params.existingWorktree;
+    let worktreeDiff: { changedFiles: string[]; diffStat: string } | undefined;
+
+    const persistSession = (
+      subId: string,
+      startedAtMs: number,
+      status: string,
+      msgs: ChatMessage[],
+      stepsCompleted: number,
+      extra?: { result?: string; error?: string; endedAtMs?: number },
+    ) => {
+      if (!this.db.db.open) return;
+      try {
+        const persistedMsgs = msgs.length > 160 ? [msgs[0]!, ...msgs.slice(-159)] : msgs;
+        this.db.upsertSubagentSession({
+          id: subId,
+          parentAgentId: params.parentAgentId,
+          conversationAgentId: conv.id,
+          subagentType: params.subagentType,
+          prompt: params.prompt,
+          status,
+          ...(pinnedModel ? { model: pinnedModel } : {}),
+          messagesJson: JSON.stringify(persistedMsgs),
+          ...(extra?.result !== undefined ? { result: extra.result.slice(0, 64_000) } : {}),
+          ...(extra?.error !== undefined ? { error: extra.error.slice(0, 4_000) } : {}),
+          stepsCompleted,
+          tokensUsed: totalSubTokens,
+          ...(activeWorktree
+            ? {
+                worktreePath: activeWorktree.worktreePath,
+                worktreeBranch: activeWorktree.branch,
+                baseCommit: activeWorktree.baseCommit,
+              }
+            : {}),
+          background: params.background,
+          startedAtMs,
+          ...(extra?.endedAtMs !== undefined ? { endedAtMs: extra.endedAtMs } : {}),
+        });
+        if (status !== 'running') {
+          this.db.pruneOldSubagentSessions(params.parentAgentId, 50);
+        }
+      } catch {
+        // best-effort persistence
+      }
+    };
+
     const { record, promise } = this.subagents.registerAndRun(
       {
+        ...(params.resumeSessionId ? { id: params.resumeSessionId } : {}),
         parentAgentId: params.parentAgentId,
         conversationAgentId: conv.id,
         subagentType: params.subagentType,
@@ -6384,9 +6792,34 @@ export class AgentKernel {
       async (ctx) => {
         const boxEnv = this.resolvePromptBoxEnv(conv.id, params.userId);
         const subVisionSupported = subCandidate?.supportsVision === true;
+        const timeoutMs = params.timeoutMs ?? (params.background ? 600_000 : 300_000);
+        const deadlineMs = Date.now() + Math.max(5_000, timeoutMs);
+
+        if (params.worktree === true && !activeWorktree && boxEnv.boxWorkspaceRoot) {
+          try {
+            activeWorktree = await createIsolatedWorktree(boxEnv.boxWorkspaceRoot, ctx.subagentId);
+          } catch {
+            // Non-git workspace or worktree error: fall back cleanly to normal workspace
+          }
+        }
+
+        const worktreeNotice = activeWorktree
+          ? `\n\n[Isolated git worktree active: path=\`${activeWorktree.worktreePath}\`, branch=\`${activeWorktree.branch}\`. Make edits inside this worktree so you do not conflict with sibling agents.]`
+          : '';
+
         let messages: ChatMessage[];
         let tools: ToolSpec[];
-        if (isFork) {
+        const allPermitted = this.tools.getToolsForAgent(speaker.id, {
+          conversationAgentId: conv.id,
+          userId: params.userId,
+          modelSupportsVision: subVisionSupported,
+        });
+        if (params.resumeMessages && params.resumeMessages.length > 0) {
+          messages = params.resumeMessages.map((m) => ({ ...m }));
+          tools = isFork
+            ? partitionDeferredTools(allPermitted, this.activatedDeferredTools.get(conv.id) ?? new Set()).activeTools
+            : allPermitted.filter((t) => !excludedTools.has(t.name));
+        } else if (isFork) {
           const cachedParent = this.getSentPrefixState(`${conv.id}:${speaker.id}:chat`);
           const parentMsgs =
             cachedParent && cachedParent.messages.length > 0
@@ -6401,15 +6834,11 @@ export class AgentKernel {
             ...parentMsgs,
             {
               role: 'user',
-              content: `[Forked subagent task — you inherit the parent conversation above. Complete ONLY this focused subtask directly and return a concise result. Do not spawn further subagents.]\n\n${params.prompt}`,
+              content: `[Forked subagent task — you inherit the parent conversation above. Complete ONLY this focused subtask directly and return a concise result. Do not spawn further subagents.]${worktreeNotice}\n\n${params.prompt}`,
             },
           ];
-          // Mask, don't remove: keep the exact parent tool schema list so KV prefix stays identical.
-          tools = this.tools.getToolsForAgent(speaker.id, {
-            conversationAgentId: conv.id,
-            userId: params.userId,
-            modelSupportsVision: subVisionSupported,
-          });
+          // Mask, don't remove: share the exact parent active tool list so KV prefix stays identical.
+          tools = partitionDeferredTools(allPermitted, this.activatedDeferredTools.get(conv.id) ?? new Set()).activeTools;
         } else {
           const assembled = this.prompts.assemble({
             role: params.subagentType,
@@ -6423,26 +6852,47 @@ export class AgentKernel {
           });
           messages = [
             { role: 'system', content: assembled.prompt },
-            { role: 'user', content: params.prompt },
+            { role: 'user', content: `${params.prompt}${worktreeNotice}` },
           ];
-          tools = this.tools
-            .getToolsForAgent(speaker.id, {
-              conversationAgentId: conv.id,
-              userId: params.userId,
-              modelSupportsVision: subVisionSupported,
-            })
-            .filter((t) => !excludedTools.has(t.name));
+          tools = allPermitted.filter((t) => !excludedTools.has(t.name));
         }
-        const maxSteps = Math.max(1, Math.min(32, params.maxSteps ?? 16));
+
+        const maxSteps = Math.max(1, Math.min(64, params.maxSteps ?? 24));
+        const subWindowLimit = subCandidate?.contextWindowTokens ?? 128_000;
         const turnState = new TurnStateHandle({ maxSteps });
         let finalText = '';
         let loopBrokeEarly = false;
         let lastStepExecutedToolCalls = false;
+        let lastCandidateInfo = {
+          providerId: subCandidate?.providerId ?? 'prov-default',
+          profileId: subCandidate?.profileId ?? 'prof-default',
+          model: pinnedModel ?? 'unknown',
+        };
+        persistSession(ctx.subagentId, subStartedAtMs, 'running', messages, 0);
 
         for (turnState.stepIndex = 0; turnState.stepIndex < turnState.maxSteps; turnState.stepIndex++) {
           lastStepExecutedToolCalls = false;
           if (ctx.signal.aborted) {
+            persistSession(ctx.subagentId, subStartedAtMs, 'aborted', messages, subStepsCompleted, {
+              endedAtMs: Date.now(),
+            });
             return { ok: false, result: '', aborted: true };
+          }
+          if (Date.now() > deadlineMs) {
+            const msg = `Subagent exceeded wall-clock timeout (${Math.round(timeoutMs / 1000)}s).`;
+            persistSession(ctx.subagentId, subStartedAtMs, 'error', messages, subStepsCompleted, {
+              error: msg,
+              endedAtMs: Date.now(),
+            });
+            return { ok: false, result: finalText, error: msg };
+          }
+          if (params.maxTokenBudget && totalSubTokens >= params.maxTokenBudget) {
+            const msg = `Subagent exceeded token budget (${totalSubTokens} / ${params.maxTokenBudget}).`;
+            persistSession(ctx.subagentId, subStartedAtMs, 'error', messages, subStepsCompleted, {
+              error: msg,
+              endedAtMs: Date.now(),
+            });
+            return { ok: false, result: finalText, error: msg };
           }
           const steers = ctx.drainSteers();
           for (const steerText of steers) {
@@ -6453,101 +6903,312 @@ export class AgentKernel {
           }
 
           let textAccum = '';
+          let sawUsage = false;
+          const stepStartMs = Date.now();
+          let stepFirstTokenMs: number | null = null;
           const toolCalls: ToolCall[] = [];
           const subThinkSplitter = new ThinkTagSplitter();
-          const subOptimizedMessages = await optimizeMessageImages(pruneHistoricalToolResults(messages), {
+          const subPrefetcher = new StreamingToolPrefetcher<ToolExecutionResult>({
+            maxConcurrency: 8,
+            isReadOnly: (tc) =>
+              !excludedTools.has(tc.name) &&
+              this.tools.isReadOnlyTool(speaker.id, tc.name, tc.arguments, { userId: params.userId }),
+          });
+          const prunedHistory = pruneHistoricalToolResults(messages, {
+            onEvictOversized: (m) => {
+              const rec = this.toolSpills.save(conv.id, m.name || 'tool', m.content);
+              return this.toolSpills.formatPreview(m.content, rec, { headChars: 400, tailChars: 200 });
+            },
+          });
+          let subWindowPruned = pruneToolMessagesForWindow(prunedHistory, {
+            maxContextTokens: subWindowLimit,
+          }).messages;
+          if (estimateChatMessagesSize(subWindowPruned).tokens >= Math.floor(subWindowLimit * 0.85)) {
+            const compacted = await compactMessagesInPlaceForOverflow({
+              agentId: conv.id,
+              messages: subWindowPruned,
+              attempt: 1,
+              summarizer: this.summarizer,
+              useLlm: false,
+            });
+            if (compacted) {
+              messages.splice(0, messages.length, ...compacted.messages);
+              subWindowPruned = compacted.messages;
+            }
+          }
+          const subOptimizedMessages = await optimizeMessageImages(subWindowPruned, {
             signal: ctx.signal,
           });
-          for await (const { event } of this.router.streamWithFallback(
-            speaker.id,
-            {
-              messages: subOptimizedMessages,
-              tools,
-              ...(subFastEffortOverride ? { effort: subFastEffortOverride } : {}),
-              signal: ctx.signal,
-              metadata: { agentId: conv.id, botId: speaker.id, botName: speaker.name, subagentType: params.subagentType },
-            },
-            subScenario,
-            routeSnapshot,
-          )) {
-            if (event.type === 'discard-prefix-as-reasoning') {
-              textAccum = '';
-            } else if (event.type === 'text') {
-              for (const part of subThinkSplitter.push(event.delta)) {
-                if (part.type === 'discard-prefix-as-reasoning') textAccum = '';
-                else if (part.type === 'text') textAccum += part.delta;
+          try {
+            for await (const { event, candidate } of this.router.streamWithFallback(
+              speaker.id,
+              {
+                messages: subOptimizedMessages,
+                tools,
+                ...(subFastEffortOverride ? { effort: subFastEffortOverride } : {}),
+                signal: ctx.signal,
+                metadata: { agentId: conv.id, botId: speaker.id, botName: speaker.name, subagentType: params.subagentType },
+              },
+              subScenario,
+              routeSnapshot,
+            )) {
+              lastCandidateInfo = {
+                providerId: candidate.providerId,
+                profileId: candidate.profileId,
+                model: candidate.model,
+              };
+              if (event.type === 'discard-prefix-as-reasoning') {
+                textAccum = '';
+              } else if (event.type === 'text') {
+                if (stepFirstTokenMs === null && event.delta.length > 0) stepFirstTokenMs = Date.now();
+                for (const part of subThinkSplitter.push(event.delta)) {
+                  if (part.type === 'discard-prefix-as-reasoning') textAccum = '';
+                  else if (part.type === 'text') textAccum += part.delta;
+                }
+              } else if (event.type === 'tool-call') {
+                if (stepFirstTokenMs === null) stepFirstTokenMs = Date.now();
+                for (const part of subThinkSplitter.finish()) {
+                  if (part.type === 'discard-prefix-as-reasoning') textAccum = '';
+                  else if (part.type === 'text') textAccum += part.delta;
+                }
+                toolCalls.push(event.call);
+                if (!excludedTools.has(event.call.name)) {
+                  const preRev = this.tools.checkAutoReview(
+                    speaker.id,
+                    params.userId,
+                    event.call.name,
+                    event.call.arguments,
+                  );
+                  const canPf = !preRev.required && !preRev.blocked && !ctx.signal.aborted;
+                  const pfArgs = activeWorktree && worktreePathArgs.has(event.call.name) && !event.call.arguments.cwd
+                    ? { ...event.call.arguments, cwd: activeWorktree.worktreePath }
+                    : event.call.arguments;
+                  subPrefetcher.maybePrefetch(event.call, canPf, () =>
+                    this.tools.execute(speaker.id, params.userId, event.call.name, pfArgs, {
+                      conversationAgentId: conv.id,
+                      hostApproved: true,
+                    }),
+                  );
+                }
+              } else if (event.type === 'usage') {
+                sawUsage = true;
+                const u = event.usage;
+                totalSubTokens +=
+                  u.input + u.output + (u.cacheRead ?? 0) + (u.cacheWrite ?? 0) + (u.reasoning ?? 0);
+                const costUsd = computeUsageCostUsd(
+                  {
+                    inputTokens: u.input,
+                    outputTokens: u.output,
+                    cachedTokens: u.cacheRead,
+                    cacheWriteTokens: u.cacheWrite,
+                  },
+                  this.router.getPricingForModel(lastCandidateInfo.model, {
+                    providerId: lastCandidateInfo.providerId,
+                    profileId: lastCandidateInfo.profileId,
+                  }),
+                );
+                this.db.recordUsage({
+                  userId: params.userId,
+                  agentId: conv.id,
+                  providerId: lastCandidateInfo.providerId,
+                  profileId: lastCandidateInfo.profileId,
+                  model: lastCandidateInfo.model,
+                  kind: 'subagent',
+                  input: u.input,
+                  output: u.output,
+                  cacheRead: u.cacheRead,
+                  cacheWrite: u.cacheWrite,
+                  reasoning: u.reasoning,
+                  latencyMs: Math.max(1, Date.now() - stepStartMs),
+                  ttftMs: stepFirstTokenMs !== null ? Math.max(0, stepFirstTokenMs - stepStartMs) : undefined,
+                  generationMs: stepFirstTokenMs !== null ? Math.max(1, Date.now() - stepFirstTokenMs) : undefined,
+                  ...(costUsd !== null ? { costUsd } : {}),
+                });
               }
-            } else if (event.type === 'tool-call') {
-              for (const part of subThinkSplitter.finish()) {
-                if (part.type === 'discard-prefix-as-reasoning') textAccum = '';
-                else if (part.type === 'text') textAccum += part.delta;
-              }
-              toolCalls.push(event.call);
             }
+          } catch (streamErr) {
+            subPrefetcher.discardAll();
+            if (ctx.signal.aborted) {
+              persistSession(ctx.subagentId, subStartedAtMs, 'aborted', messages, subStepsCompleted, {
+                endedAtMs: Date.now(),
+              });
+              return { ok: false, result: '', aborted: true };
+            }
+            const errMsg = streamErr instanceof Error ? streamErr.message : String(streamErr);
+            persistSession(ctx.subagentId, subStartedAtMs, 'error', messages, subStepsCompleted, {
+              error: errMsg,
+              endedAtMs: Date.now(),
+            });
+            return { ok: false, result: finalText, error: errMsg };
           }
           for (const part of subThinkSplitter.finish()) {
             if (part.type === 'discard-prefix-as-reasoning') textAccum = '';
             else if (part.type === 'text') textAccum += part.delta;
           }
+          if (!sawUsage && (textAccum.length > 0 || toolCalls.length > 0)) {
+            const estIn = Math.max(16, Math.ceil(estimateChatMessagesSize(subOptimizedMessages).tokens));
+            const estOut = Math.max(8, Math.ceil(textAccum.length / 4));
+            totalSubTokens += estIn + estOut;
+            this.db.recordUsage({
+              userId: params.userId,
+              agentId: conv.id,
+              providerId: lastCandidateInfo.providerId,
+              profileId: lastCandidateInfo.profileId,
+              model: lastCandidateInfo.model,
+              kind: 'subagent',
+              input: estIn,
+              output: estOut,
+              latencyMs: Math.max(1, Date.now() - stepStartMs),
+              ttftMs: stepFirstTokenMs !== null ? Math.max(0, stepFirstTokenMs - stepStartMs) : undefined,
+              generationMs: stepFirstTokenMs !== null ? Math.max(1, Date.now() - stepFirstTokenMs) : undefined,
+            });
+          }
+
           ctx.recordStep();
+          subStepsCompleted += 1;
           if (textAccum.trim()) finalText = textAccum.trim();
           if (toolCalls.length === 0 || ctx.signal.aborted) {
+            subPrefetcher.discardAll();
             loopBrokeEarly = true;
             break;
           }
 
           messages.push({ role: 'assistant', content: textAccum, toolCalls });
           const subVisionFrames: Array<{ mimeType: string; base64: string; observationNote?: string }> = [];
-          for (const tc of toolCalls) {
-            if (ctx.signal.aborted) break;
-            if (excludedTools.has(tc.name)) {
-              messages.push({
-                role: 'tool',
-                toolCallId: tc.id,
-                name: tc.name,
-                content: JSON.stringify({ error: `Tool ${tc.name} is disabled inside forked subagents` }),
-                isError: true,
-              });
-              continue;
-            }
-            const review = this.tools.checkAutoReview(speaker.id, params.userId, tc.name, tc.arguments);
-            if (review.blocked || review.required) {
-              messages.push({
-                role: 'tool',
-                toolCallId: tc.id,
-                name: tc.name,
-                content: review.reason ?? 'Tool requires interactive approval',
-                isError: true,
-              });
-              continue;
-            }
-            const execRes = await this.tools.execute(speaker.id, params.userId, tc.name, tc.arguments, {
-              conversationAgentId: conv.id,
-              hostApproved: true,
+          const subJournalTurnId = `${ctx.subagentId}:step-${turnState.stepIndex}`;
+
+          try {
+            await executeToolBatch<{ execRes: ToolExecutionResult }>(toolCalls, {
+              maxConcurrency: 8,
+              isConcurrentSafe: (tc) => {
+                if (excludedTools.has(tc.name)) return false;
+                if (!this.tools.isReadOnlyTool(speaker.id, tc.name, tc.arguments, { userId: params.userId })) {
+                  return false;
+                }
+                const pre = this.tools.checkAutoReview(speaker.id, params.userId, tc.name, tc.arguments);
+                return !pre.required && !pre.blocked;
+              },
+              executeOne: async (tc) => {
+                if (excludedTools.has(tc.name)) {
+                  return {
+                    status: 'completed',
+                    outcome: {
+                      toolCall: tc,
+                      index: 0,
+                      result: {
+                        execRes: {
+                          output: { error: `Tool ${tc.name} is disabled inside ${isFork ? 'forked subagents' : 'subagents'}` },
+                          isError: true,
+                        },
+                      },
+                      isError: true,
+                      classification: 'permission',
+                    },
+                  };
+                }
+                const review = this.tools.checkAutoReview(speaker.id, params.userId, tc.name, tc.arguments);
+                if (review.blocked || review.required) {
+                  return {
+                    status: 'completed',
+                    outcome: {
+                      toolCall: tc,
+                      index: 0,
+                      result: {
+                        execRes: {
+                          output: {
+                            error: review.reason ?? 'Tool requires interactive approval',
+                            requiresApproval: review.required,
+                            toolName: tc.name,
+                          },
+                          isError: true,
+                        },
+                      },
+                      isError: true,
+                      classification: 'permission',
+                    },
+                  };
+                }
+                const effectiveArgs =
+                  activeWorktree && worktreePathArgs.has(tc.name) && !tc.arguments.cwd
+                    ? { ...tc.arguments, cwd: activeWorktree.worktreePath }
+                    : tc.arguments;
+                const readOnly = this.tools.isReadOnlyTool(speaker.id, tc.name, effectiveArgs, {
+                  userId: params.userId,
+                });
+                let execRes: ToolExecutionResult;
+                if (readOnly) {
+                  const prefetched = subPrefetcher.take(tc.id);
+                  execRes = prefetched
+                    ? await prefetched
+                    : await this.tools.execute(speaker.id, params.userId, tc.name, effectiveArgs, {
+                        conversationAgentId: conv.id,
+                        hostApproved: true,
+                      });
+                } else {
+                  const jRes = await this.toolJournal.run<ToolExecutionResult>({
+                    conversationId: conv.id,
+                    turnId: subJournalTurnId,
+                    toolCallId: tc.id,
+                    toolName: tc.name,
+                    args: effectiveArgs,
+                    signal: ctx.signal,
+                    execute: () =>
+                      this.tools.execute(speaker.id, params.userId, tc.name, effectiveArgs, {
+                        conversationAgentId: conv.id,
+                        hostApproved: true,
+                      }),
+                  });
+                  execRes =
+                    jRes.status === 'unknown'
+                      ? { output: { error: jRes.value.message }, isError: true }
+                      : jRes.value;
+                }
+                return {
+                  status: 'completed',
+                  outcome: {
+                    toolCall: tc,
+                    index: 0,
+                    result: { execRes },
+                    isError: Boolean(execRes.isError),
+                    classification: execRes.isError ? 'unknown' : 'none',
+                  },
+                };
+              },
+              onOutcome: async (outcome) => {
+                const { tc, execRes } = { tc: outcome.toolCall, execRes: outcome.result.execRes };
+                if (params.background) {
+                  subToolCount += 1;
+                  this.pendingWorkLedger.updateSubagentProgress(conv.id, ctx.subagentId, {
+                    toolCallCount: subToolCount,
+                    lastActivity: tc.name,
+                  });
+                }
+                this.workingState.observeToolOutcome(conv.id, tc.name, tc.arguments, Boolean(execRes.isError), execRes.output);
+                const collectedVision = this.collectVisionFrames(execRes);
+                if (collectedVision.length > 0) {
+                  subVisionFrames.push(...collectedVision);
+                }
+                messages.push({
+                  role: 'tool',
+                  toolCallId: tc.id,
+                  name: tc.name,
+                  content: capToolResultContent(execRes.output, {
+                    spillStore: this.toolSpills,
+                    agentId: conv.id,
+                    toolName: tc.name,
+                  }),
+                  isError: execRes.isError,
+                });
+              },
             });
-            if (params.background) {
-              subToolCount += 1;
-              this.pendingWorkLedger.updateSubagentProgress(conv.id, record.id, {
-                toolCallCount: subToolCount,
-                lastActivity: tc.name,
-              });
-            }
-            const collectedVision = this.collectVisionFrames(execRes);
-            if (collectedVision.length > 0) {
-              subVisionFrames.push(...collectedVision);
-            }
-            messages.push({
-              role: 'tool',
-              toolCallId: tc.id,
-              name: tc.name,
-              content: typeof execRes.output === 'string' ? execRes.output : JSON.stringify(execRes.output),
-              isError: execRes.isError,
-            });
+          } finally {
+            subPrefetcher.discardAll();
           }
           if (subVisionFrames.length > 0) {
             messages.push(this.buildVisionObservationMessage(subVisionFrames));
           }
 
+          persistSession(ctx.subagentId, subStartedAtMs, 'running', messages, subStepsCompleted);
           lastStepExecutedToolCalls = toolCalls.length > 0;
           const loopCheck = checkForAgentMessageLooping({
             currentMessages: messages,
@@ -6571,6 +7232,9 @@ export class AgentKernel {
         }
 
         if (ctx.signal.aborted) {
+          persistSession(ctx.subagentId, subStartedAtMs, 'aborted', messages, subStepsCompleted, {
+            endedAtMs: Date.now(),
+          });
           return { ok: false, result: '', aborted: true };
         }
         if (!loopBrokeEarly && lastStepExecutedToolCalls) {
@@ -6601,6 +7265,23 @@ export class AgentKernel {
                   if (part.type === 'discard-prefix-as-reasoning') wrapUpText = '';
                   else if (part.type === 'text') wrapUpText += part.delta;
                 }
+              } else if (event.type === 'usage') {
+                const u = event.usage;
+                totalSubTokens +=
+                  u.input + u.output + (u.cacheRead ?? 0) + (u.cacheWrite ?? 0) + (u.reasoning ?? 0);
+                this.db.recordUsage({
+                  userId: params.userId,
+                  agentId: conv.id,
+                  providerId: lastCandidateInfo.providerId,
+                  profileId: lastCandidateInfo.profileId,
+                  model: lastCandidateInfo.model,
+                  kind: 'subagent',
+                  input: u.input,
+                  output: u.output,
+                  cacheRead: u.cacheRead,
+                  cacheWrite: u.cacheWrite,
+                  reasoning: u.reasoning,
+                });
               }
             }
             for (const part of wrapThinkSplitter.finish()) {
@@ -6609,16 +7290,30 @@ export class AgentKernel {
             }
           } catch {
             if (ctx.signal.aborted) {
+              persistSession(ctx.subagentId, subStartedAtMs, 'aborted', messages, subStepsCompleted, {
+                endedAtMs: Date.now(),
+              });
               return { ok: false, result: '', aborted: true };
             }
           }
           if (ctx.signal.aborted) {
+            persistSession(ctx.subagentId, subStartedAtMs, 'aborted', messages, subStepsCompleted, {
+              endedAtMs: Date.now(),
+            });
             return { ok: false, result: '', aborted: true };
           }
           const trimmed = wrapUpText.trim();
           finalText = trimmed || createSubagentMaxStepsFallbackText(maxSteps);
         }
-        return { ok: true, result: finalText || 'Subagent task completed.' };
+        if (activeWorktree) {
+          worktreeDiff = await summarizeWorktreeDiff(activeWorktree.worktreePath, activeWorktree.baseCommit);
+        }
+        const finalResult = finalText || 'Subagent task completed.';
+        persistSession(ctx.subagentId, subStartedAtMs, 'done', messages, subStepsCompleted, {
+          result: finalResult,
+          endedAtMs: Date.now(),
+        });
+        return { ok: true, result: finalResult };
       },
     );
 
@@ -6640,6 +7335,14 @@ export class AgentKernel {
       result: outcome.result,
       ...(outcome.error ? { error: outcome.error } : {}),
       subagentId: record.id,
+      tokensUsed: totalSubTokens,
+      ...(activeWorktree
+        ? {
+            worktreePath: activeWorktree.worktreePath,
+            worktreeBranch: activeWorktree.branch,
+            ...(worktreeDiff ? { changedFiles: worktreeDiff.changedFiles, diffStat: worktreeDiff.diffStat } : {}),
+          }
+        : {}),
     }));
     return { record, promise: mapped };
   }
@@ -6652,7 +7355,9 @@ export class AgentKernel {
     subagentType: PromptRole;
     maxSteps?: number;
     fork?: boolean;
-  }): Promise<{ ok: boolean; result: string; error?: string; subagentId: string }> {
+    worktree?: boolean;
+    bubbleApprovals?: boolean;
+  }) {
     const { promise } = this.executeSubagentLoop({ ...params, background: false });
     return await promise;
   }
@@ -6666,9 +7371,207 @@ export class AgentKernel {
     maxSteps?: number;
     wakeParent?: boolean;
     fork?: boolean;
-  }): { ok: true; subagentId: string; status: 'running' } {
+    worktree?: boolean;
+    bubbleApprovals?: boolean;
+  }): { ok: boolean; subagentId?: string; status?: 'running'; error?: string } {
     const { record } = this.executeSubagentLoop({ ...params, background: true });
+    if (record.status === 'error') {
+      return { ok: false, subagentId: record.id, error: record.error ?? 'Subagent rejected' };
+    }
     return { ok: true, subagentId: record.id, status: 'running' };
+  }
+
+  async messageSubagent(params: {
+    subagentId: string;
+    message: string;
+    parentAgentId: string;
+    conversationAgentId: string;
+    userId: string;
+    awaitResult?: boolean;
+    timeoutMs?: number;
+  }): Promise<Record<string, unknown>> {
+    const live = this.subagents.getSubagent(params.subagentId);
+    if (live && live.status === 'running') {
+      if (live.conversationAgentId !== params.conversationAgentId && live.parentAgentId !== params.parentAgentId) {
+        return { ok: false, error: 'forbidden' };
+      }
+      const steered = this.subagents.steerSubagent(params.subagentId, params.message);
+      if (params.awaitResult && steered.ok) {
+        const outcome = await this.subagents.awaitSubagent(params.subagentId, params.timeoutMs);
+        return { ok: true, mode: 'steered', outcome };
+      }
+      return { ...steered, mode: 'steered', subagentId: params.subagentId };
+    }
+
+    const session = this.db.getSubagentSession(params.subagentId);
+    if (!session) {
+      return { ok: false, error: `Subagent session not found: ${params.subagentId}` };
+    }
+    if (session.conversationAgentId !== params.conversationAgentId && session.parentAgentId !== params.parentAgentId) {
+      return { ok: false, error: 'forbidden' };
+    }
+    let priorMsgs: ChatMessage[] = [];
+    try {
+      const parsed = JSON.parse(session.messagesJson);
+      if (Array.isArray(parsed)) priorMsgs = parsed as ChatMessage[];
+    } catch {
+      priorMsgs = [];
+    }
+    priorMsgs.push({ role: 'user', content: params.message });
+    const existingWorktree: WorktreeInfo | undefined =
+      session.worktreePath && session.worktreeBranch && session.baseCommit
+        ? {
+            worktreePath: session.worktreePath,
+            branch: session.worktreeBranch,
+            baseCommit: session.baseCommit,
+            repoRoot: session.worktreePath,
+          }
+        : undefined;
+    const { promise } = this.executeSubagentLoop({
+      parentAgentId: session.parentAgentId,
+      conversationAgentId: session.conversationAgentId,
+      userId: params.userId,
+      prompt: params.message,
+      subagentType: (session.subagentType as PromptRole) || 'generalPurpose',
+      background: false,
+      resumeSessionId: session.id,
+      resumeMessages: priorMsgs,
+      ...(session.model ? { pinnedModelOverride: session.model } : {}),
+      ...(existingWorktree ? { existingWorktree } : {}),
+    });
+    const res = await promise;
+    return { mode: 'resumed', ...res };
+  }
+
+  private scheduleGoalRound(convId: string, userId: string, expectedVersion: number): void {
+    this.cancelScheduledGoalRound(convId);
+    const timer = setTimeout(() => {
+      this.goalContinuationTimers.delete(convId);
+      if (this.pendingWorkLedger.shuttingDown || !this.db.db.open) return;
+      const goal = this.db.getAgentGoal(convId);
+      if (!goal || goal.status !== 'active' || goal.mode !== 'same_session' || goal.version !== expectedVersion) {
+        return;
+      }
+      const wsSummary = this.workingState.formatForPrompt(convId);
+      const nextPrompt = buildGoalContinuationPrompt(goal, wsSummary);
+      void this.runHiddenTurn(convId, userId, nextPrompt, { role: 'parent' });
+    }, 100);
+    timer.unref?.();
+    this.goalContinuationTimers.set(convId, timer);
+  }
+
+  async runRalphLoop(params: {
+    agentId: string;
+    conversationAgentId: string;
+    userId: string;
+    objective: string;
+    acceptanceCriteria?: string;
+    maxRounds?: number;
+    maxTokenBudget?: number;
+  }): Promise<Record<string, unknown>> {
+    const maxRounds = Math.max(1, Math.min(64, Math.floor(params.maxRounds ?? 8)));
+    const now = Date.now();
+    let goal = this.db.upsertAgentGoal({
+      agentId: params.conversationAgentId,
+      objective: params.objective,
+      acceptanceCriteria: params.acceptanceCriteria ?? '',
+      status: 'active',
+      mode: 'ralph_fresh',
+      roundsCompleted: 0,
+      maxRounds,
+      tokensUsed: 0,
+      maxTokenBudget: params.maxTokenBudget && params.maxTokenBudget > 0 ? Math.floor(params.maxTokenBudget) : null,
+      consecutiveNoProgress: 0,
+      consecutiveErrors: 0,
+      lastProgressFingerprint: this.workingState.computeProgressFingerprint(params.conversationAgentId),
+      lastHandoff: '',
+      blockCode: null,
+      blockReason: null,
+      version: (this.db.getAgentGoal(params.conversationAgentId)?.version ?? 0) + 1,
+      updatedAtMs: now,
+    });
+
+    for (let roundIdx = 1; roundIdx <= maxRounds; roundIdx++) {
+      if (this.pendingWorkLedger.shuttingDown) {
+        return { ok: false, status: 'aborted', roundsCompleted: goal.roundsCompleted, tokensUsed: goal.tokensUsed };
+      }
+      const workerPrompt = buildRalphWorkerPrompt({
+        objective: goal.objective,
+        acceptanceCriteria: goal.acceptanceCriteria,
+        roundIndex: roundIdx,
+        maxRounds,
+        prevHandoff: goal.lastHandoff,
+        workingStateSummary: this.workingState.formatForPrompt(params.conversationAgentId),
+      });
+      const workerRes = await this.executeSubagentLoop({
+        parentAgentId: params.agentId,
+        conversationAgentId: params.conversationAgentId,
+        userId: params.userId,
+        prompt: workerPrompt,
+        subagentType: 'generalPurpose',
+        background: false,
+        wakeParent: false,
+      }).promise;
+
+      const marker = parseGoalStatusMarker(workerRes.result);
+      const fp = this.workingState.computeProgressFingerprint(params.conversationAgentId);
+      const decision = evaluateCircuitBreaker(goal, {
+        completed: marker.completed,
+        blocked: marker.blocked,
+        blockReason: marker.blockReason,
+        hadError: !workerRes.ok,
+        tokensDelta: workerRes.tokensUsed ?? 0,
+        progressFingerprint: fp,
+        handoff: workerRes.result.slice(0, 4000),
+      });
+      goal = this.db.upsertAgentGoal({
+        ...goal,
+        status:
+          decision.action === 'complete'
+            ? 'completed'
+            : decision.action === 'block'
+              ? 'blocked'
+              : 'active',
+        roundsCompleted: decision.nextRoundsCompleted,
+        tokensUsed: decision.nextTokensUsed,
+        consecutiveNoProgress: decision.nextConsecutiveNoProgress,
+        consecutiveErrors: decision.nextConsecutiveErrors,
+        lastProgressFingerprint: fp,
+        lastHandoff: workerRes.result.slice(0, 4000),
+        blockCode: decision.blockCode ?? null,
+        blockReason: decision.blockReason ?? null,
+        version: goal.version + 1,
+        updatedAtMs: Date.now(),
+      });
+      if (decision.action === 'complete') {
+        return {
+          ok: true,
+          status: 'completed',
+          roundsCompleted: goal.roundsCompleted,
+          tokensUsed: goal.tokensUsed,
+          lastHandoff: goal.lastHandoff,
+        };
+      }
+      if (decision.action === 'block') {
+        return {
+          ok: false,
+          status: 'blocked',
+          roundsCompleted: goal.roundsCompleted,
+          tokensUsed: goal.tokensUsed,
+          blockCode: goal.blockCode,
+          blockReason: goal.blockReason,
+          lastHandoff: goal.lastHandoff,
+        };
+      }
+    }
+    return {
+      ok: false,
+      status: 'blocked',
+      roundsCompleted: goal.roundsCompleted,
+      tokensUsed: goal.tokensUsed,
+      blockCode: 'ROUND_LIMIT_REACHED',
+      lastHandoff: goal.lastHandoff,
+    };
   }
 
   listSubagents(parentAgentId: string): SubagentRecord[] {

@@ -158,6 +158,7 @@ export interface PruneHistoricalToolResultsOptions {
   minKeep?: number;
   batchSize?: number;
   previewChars?: number;
+  onEvictOversized?: (msg: Extract<ChatMessage, { role: 'tool' }>, index: number) => string | undefined;
 }
 
 /**
@@ -221,9 +222,16 @@ export function pruneHistoricalToolResults(
   );
   if (evictedLarge.size === 0) return afterPageState;
 
-  return afterPageState.map((m, idx) =>
-    evictedLarge.has(idx) && m.role === 'tool'
-      ? { ...m, content: formatOmittedToolResult(m.content, previewChars) }
-      : m,
-  );
+  return afterPageState.map((m, idx) => {
+    if (!evictedLarge.has(idx) || m.role !== 'tool') return m;
+    if (options.onEvictOversized && !m.content.includes('spillId="')) {
+      try {
+        const custom = options.onEvictOversized(m, idx);
+        if (custom) return { ...m, content: custom };
+      } catch {
+        // fall back to inline preview
+      }
+    }
+    return { ...m, content: formatOmittedToolResult(m.content, previewChars) };
+  });
 }

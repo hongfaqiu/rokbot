@@ -7,6 +7,7 @@ import { getPluginEngine } from '../plugins/engine.js';
 import { getConfiguredMediaCapabilities } from '../server/external-services.js';
 import type { AgentRecord, HostDatabase } from '../storage/db.js';
 import { HttpError } from '../util/http.js';
+import { HybridMemoryEngine } from './engine/memory-engine.js';
 import { modelSupportsNativeVision } from './model-catalog.js';
 
 export type PromptRole = 'parent' | 'automation' | 'generalPurpose' | 'computerUse' | 'browserUse';
@@ -976,6 +977,7 @@ export interface AssemblePromptParams {
   scenario?: ScenarioKey;
   modelSupportsVision?: boolean;
   syncedAttachments?: Array<{ name: string; hostPath: string; boxPath: string }>;
+  extraRuntimeSections?: Array<{ key: string; content: string }>;
 }
 
 export const RUNTIME_CONTEXT_SECTION_KEYS = new Set([
@@ -985,6 +987,10 @@ export const RUNTIME_CONTEXT_SECTION_KEYS = new Set([
   'tasks',
   'skills',
   'agent_directory',
+  'deferred_tools',
+  'active_plan',
+  'active_goal',
+  'working_state',
 ]);
 
 export interface RuntimeContextSection {
@@ -1341,12 +1347,15 @@ export class PromptAssembler {
 
     const botMem = this.db.getAgentMemory(speaker.id);
     const userMem = this.db.getUserMemory(userId);
+    const memEngine = new HybridMemoryEngine(this.db);
     const memLines: string[] = [];
     if (botMem.content.trim()) {
-      memLines.push(`## Memory\n${botMem.content.trim().slice(0, 8000)}`);
+      const botItems = this.db.listMemoryItemsForOwners([{ scope: 'agent', ownerId: speaker.id }], 100);
+      memLines.push(`## Memory\n${memEngine.formatBoundedPromptMemory(botMem.content.trim(), botItems, 4000)}`);
     }
     if (userMem.content.trim()) {
-      memLines.push(`## Shared user memory\n${userMem.content.trim().slice(0, 8000)}`);
+      const userItems = this.db.listMemoryItemsForOwners([{ scope: 'user', ownerId: userId }], 100);
+      memLines.push(`## Shared user memory\n${memEngine.formatBoundedPromptMemory(userMem.content.trim(), userItems, 4000)}`);
     }
     if (memLines.length > 0) {
       sections.push({ tier: 'bot', key: 'memory', content: memLines.join('\n\n') });
@@ -1447,6 +1456,13 @@ export class PromptAssembler {
           : `- Mode: Direct Message with ${speaker.name} (\`${speaker.id}\`)`,
     ];
     sections.push({ tier: 'conversation', key: 'current_session', content: sessionLines.join('\n') });
+    if (Array.isArray(params.extraRuntimeSections)) {
+      for (const extra of params.extraRuntimeSections) {
+        if (extra && extra.key && extra.content && extra.content.trim()) {
+          sections.push({ tier: 'bot', key: extra.key, content: extra.content.trim() });
+        }
+      }
+    }
 
     const staticSections = sections.filter((s) => !RUNTIME_CONTEXT_SECTION_KEYS.has(s.key));
     const runtimeSections: RuntimeContextSection[] = sections

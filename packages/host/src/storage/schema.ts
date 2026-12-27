@@ -894,5 +894,113 @@ export function openSqlite(dbPath: string): Database.Database {
     );
     CREATE INDEX IF NOT EXISTS idx_prompt_baselines_agent ON prompt_baselines(agent_id);
   `);
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS subagent_sessions (
+      id TEXT PRIMARY KEY,
+      parent_agent_id TEXT NOT NULL,
+      conversation_agent_id TEXT NOT NULL,
+      subagent_type TEXT NOT NULL,
+      prompt TEXT NOT NULL,
+      status TEXT NOT NULL,
+      model TEXT,
+      messages_json TEXT NOT NULL DEFAULT '[]',
+      result TEXT,
+      error TEXT,
+      steps_completed INTEGER NOT NULL DEFAULT 0,
+      tokens_used INTEGER NOT NULL DEFAULT 0,
+      worktree_path TEXT,
+      worktree_branch TEXT,
+      base_commit TEXT,
+      background INTEGER NOT NULL DEFAULT 0,
+      started_at_ms INTEGER NOT NULL,
+      ended_at_ms INTEGER,
+      updated_at_ms INTEGER NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS idx_subagent_sessions_parent ON subagent_sessions(parent_agent_id, started_at_ms DESC);
+    CREATE INDEX IF NOT EXISTS idx_subagent_sessions_conv ON subagent_sessions(conversation_agent_id, started_at_ms DESC);
+
+    CREATE TABLE IF NOT EXISTS team_tasks (
+      id TEXT PRIMARY KEY,
+      conversation_agent_id TEXT NOT NULL,
+      title TEXT NOT NULL,
+      description TEXT NOT NULL DEFAULT '',
+      status TEXT NOT NULL DEFAULT 'open' CHECK (status IN ('open', 'claimed', 'done', 'blocked')),
+      owner_id TEXT,
+      depends_on_json TEXT NOT NULL DEFAULT '[]',
+      result TEXT,
+      version INTEGER NOT NULL DEFAULT 1,
+      created_at_ms INTEGER NOT NULL,
+      updated_at_ms INTEGER NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS idx_team_tasks_conv ON team_tasks(conversation_agent_id, created_at_ms ASC);
+
+    CREATE TABLE IF NOT EXISTS agent_plans (
+      agent_id TEXT PRIMARY KEY REFERENCES agents(id) ON DELETE CASCADE,
+      status TEXT NOT NULL DEFAULT 'inactive' CHECK (status IN ('inactive', 'planning', 'awaiting_approval', 'approved', 'rejected')),
+      title TEXT NOT NULL DEFAULT '',
+      content TEXT NOT NULL DEFAULT '',
+      feedback TEXT NOT NULL DEFAULT '',
+      version INTEGER NOT NULL DEFAULT 1,
+      updated_at_ms INTEGER NOT NULL
+    );
+
+    CREATE TABLE IF NOT EXISTS agent_working_states (
+      agent_id TEXT PRIMARY KEY REFERENCES agents(id) ON DELETE CASCADE,
+      state_json TEXT NOT NULL DEFAULT '{}',
+      updated_at_ms INTEGER NOT NULL
+    );
+
+    CREATE TABLE IF NOT EXISTS agent_goals (
+      agent_id TEXT PRIMARY KEY REFERENCES agents(id) ON DELETE CASCADE,
+      objective TEXT NOT NULL,
+      acceptance_criteria TEXT NOT NULL DEFAULT '',
+      status TEXT NOT NULL DEFAULT 'active' CHECK (status IN ('active', 'paused', 'completed', 'blocked')),
+      mode TEXT NOT NULL DEFAULT 'same_session' CHECK (mode IN ('same_session', 'ralph_fresh')),
+      rounds_completed INTEGER NOT NULL DEFAULT 0,
+      max_rounds INTEGER NOT NULL DEFAULT 64,
+      tokens_used INTEGER NOT NULL DEFAULT 0,
+      max_token_budget INTEGER,
+      consecutive_no_progress INTEGER NOT NULL DEFAULT 0,
+      consecutive_errors INTEGER NOT NULL DEFAULT 0,
+      last_progress_fingerprint TEXT NOT NULL DEFAULT '',
+      last_handoff TEXT NOT NULL DEFAULT '',
+      block_code TEXT,
+      block_reason TEXT,
+      version INTEGER NOT NULL DEFAULT 1,
+      updated_at_ms INTEGER NOT NULL
+    );
+
+    CREATE TABLE IF NOT EXISTS memory_items (
+      id TEXT PRIMARY KEY,
+      scope TEXT NOT NULL CHECK (scope IN ('agent', 'user')),
+      owner_id TEXT NOT NULL,
+      title TEXT NOT NULL DEFAULT '',
+      content TEXT NOT NULL,
+      tags_json TEXT NOT NULL DEFAULT '[]',
+      importance REAL NOT NULL DEFAULT 1.0,
+      pinned INTEGER NOT NULL DEFAULT 0,
+      source TEXT NOT NULL DEFAULT 'manual',
+      content_hash TEXT NOT NULL,
+      created_at_ms INTEGER NOT NULL,
+      updated_at_ms INTEGER NOT NULL,
+      UNIQUE (scope, owner_id, content_hash)
+    );
+    CREATE INDEX IF NOT EXISTS idx_memory_items_owner ON memory_items(scope, owner_id, updated_at_ms DESC);
+    CREATE INDEX IF NOT EXISTS idx_memory_items_dedup ON memory_items(scope, owner_id, content_hash);
+  `);
+  try {
+    db.exec(`
+      CREATE VIRTUAL TABLE IF NOT EXISTS memory_items_fts USING fts5(
+        item_id UNINDEXED,
+        scope UNINDEXED,
+        owner_id UNINDEXED,
+        title,
+        content,
+        tags
+      );
+    `);
+  } catch {
+    // FTS5 unavailable in this SQLite build; HybridMemoryEngine falls back to bigram+substring scoring.
+  }
   return db;
 }

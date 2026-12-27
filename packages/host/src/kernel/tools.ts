@@ -47,7 +47,14 @@ import {
   translateNativeStepToLegacyCua,
 } from './computer-tools.js';
 import { runBoxBrowserAction, validateBrowserUrl, validateUploadPaths } from './box-browser.js';
-import { DeferredInteractionPauseError } from './engine/tool-framework.js';
+import { DeferredInteractionPauseError, READ_ONLY_CONCURRENT_TOOLS } from './engine/tool-framework.js';
+import type { BackgroundJobManager, PersistentShellTracker } from './engine/background-jobs.js';
+import { searchDeferredTools } from './engine/deferred-tools.js';
+import { DEFAULT_GOAL_MAX_ROUNDS, HARD_GOAL_MAX_ROUNDS, type GoalMode } from './engine/goal-driver.js';
+import { HybridMemoryEngine } from './engine/memory-engine.js';
+import type { PlanModeManager } from './engine/plan-mode.js';
+import type { ToolSpillStore } from './engine/tool-spill.js';
+import type { WorkingStateProjector } from './engine/working-state.js';
 import { isOasisAvailable, runOasisAction } from './oasis-browser.js';
 import { compileVmprintPdf, type VmprintMargins, type VmprintPageSize, type VmprintPreset } from './vmprint-doc.js';
 import { registerToolHints } from './engine/tool-hints.js';
@@ -307,13 +314,17 @@ export const KERNEL_TOOL_SPECS: ToolSpec[] = [
   },
   {
     name: 'box_exec',
-    description: 'Execute a shell command inside the agent cloud computer (boxd).',
+    description:
+      'Execute a shell command inside the agent cloud computer (boxd) or host workspace. Pass sessionId to persist cwd/env across calls, or background=true to run asynchronously as a managed background job.',
     parameters: {
       type: 'object',
       properties: {
         command: { type: 'string' },
         cwd: { type: 'string' },
         timeoutMs: { type: 'number' },
+        sessionId: { type: 'string', description: 'Optional persistent shell session ID preserving cwd and exported env vars across calls.' },
+        resetSession: { type: 'boolean', description: 'Reset the specified persistent shell session before running.' },
+        background: { type: 'boolean', description: 'Run command in background as a managed job (host/local mode) and inspect via ReadBackgroundJob.' },
       },
       required: ['command'],
     },
@@ -974,6 +985,16 @@ export const KERNEL_TOOL_SPECS: ToolSpec[] = [
           description:
             'When true, inherit the parent conversation prefix, system prompt, model route, and tool schemas to reuse the warm KV prompt cache instead of starting cold.',
         },
+        worktree: {
+          type: 'boolean',
+          description:
+            'When true in a git workspace, run the subagent inside an isolated git worktree branch and return changedFiles/diffStat.',
+        },
+        bubbleApprovals: {
+          type: 'boolean',
+          description:
+            'When true, bubble interactive approval requests to the parent conversation instead of returning an error.',
+        },
       },
       required: ['prompt'],
     },
@@ -1185,8 +1206,156 @@ export const KERNEL_TOOL_SPECS: ToolSpec[] = [
           description:
             'When true, inherit the parent conversation prefix, system prompt, model route, and tool schemas to reuse the warm KV prompt cache instead of starting cold.',
         },
+        worktree: {
+          type: 'boolean',
+          description:
+            'When true in a git workspace, run the subagent inside an isolated git worktree branch.',
+        },
       },
       required: ['prompt'],
+    },
+  },
+  {
+    name: 'message_subagent',
+    description:
+      'Send a follow-up message to a subagent (works both for running subagents via live steering and for completed durable subagent sessions via resume).',
+    parameters: {
+      type: 'object',
+      properties: {
+        subagentId: { type: 'string' },
+        message: { type: 'string' },
+        awaitResult: { type: 'boolean', description: 'Wait for resumed/running subagent completion before returning.' },
+        timeoutMs: { type: 'number' },
+      },
+      required: ['subagentId', 'message'],
+    },
+  },
+  {
+    name: 'TeamTasks',
+    description:
+      'Shared multi-agent task board for coordinating work between the parent agent and subagents (create, list, claim with CAS, complete, block).',
+    parameters: {
+      type: 'object',
+      properties: {
+        action: { type: 'string', enum: ['create', 'list', 'claim', 'complete', 'block'] },
+        taskId: { type: 'string' },
+        title: { type: 'string' },
+        description: { type: 'string' },
+        dependsOn: { type: 'array', items: { type: 'string' } },
+        result: { type: 'string' },
+        ownerId: { type: 'string' },
+        expectedVersion: { type: 'number' },
+      },
+      required: ['action'],
+    },
+  },
+  {
+    name: 'ReadSpilledOutput',
+    description:
+      'Read or grep an oversized tool output that was spilled to disk to preserve context and prompt cache.',
+    parameters: {
+      type: 'object',
+      properties: {
+        spillId: { type: 'string' },
+        offset: { type: 'number', description: '1-indexed starting line number (default 1).' },
+        limit: { type: 'number', description: 'Max lines/matches to return (default 200, max 500).' },
+        grep: { type: 'string', description: 'Optional regex or substring filter.' },
+        caseInsensitive: { type: 'boolean' },
+      },
+      required: ['spillId'],
+    },
+  },
+  {
+    name: 'ToolSearch',
+    description:
+      'Search and activate deferred tool schemas (MCP, plugin, or infrequent built-in tools) so they become available with full parameter definitions.',
+    parameters: {
+      type: 'object',
+      properties: {
+        query: { type: 'string' },
+        names: { type: 'array', items: { type: 'string' } },
+        limit: { type: 'number' },
+      },
+    },
+  },
+  {
+    name: 'ManagePlan',
+    description:
+      'Manage first-class Plan Mode (enter read-only exploration, update plan text, submit for review, approve, reject, exit, or inspect status).',
+    parameters: {
+      type: 'object',
+      properties: {
+        action: { type: 'string', enum: ['enter', 'update', 'submit', 'approve', 'reject', 'exit', 'status'] },
+        title: { type: 'string' },
+        content: { type: 'string' },
+        feedback: { type: 'string' },
+      },
+      required: ['action'],
+    },
+  },
+  {
+    name: 'ManageGoal',
+    description:
+      'Manage a durable long-horizon completion goal for this conversation (supports same-session autonomous rounds or Ralph fresh-worker iteration with CAS versioning and circuit breakers).',
+    parameters: {
+      type: 'object',
+      properties: {
+        action: { type: 'string', enum: ['create', 'update', 'pause', 'resume', 'complete', 'block', 'clear', 'status'] },
+        objective: { type: 'string' },
+        acceptanceCriteria: { type: 'string' },
+        mode: { type: 'string', enum: ['same_session', 'ralph_fresh'] },
+        maxRounds: { type: 'number' },
+        maxTokenBudget: { type: 'number' },
+        reason: { type: 'string' },
+        expectedVersion: { type: 'number' },
+      },
+      required: ['action'],
+    },
+  },
+  {
+    name: 'RunRalphLoop',
+    description:
+      'Run a foreground sequence of fresh-context worker rounds toward one immutable objective, passing only the previous handoff and structured workspace state.',
+    parameters: {
+      type: 'object',
+      properties: {
+        objective: { type: 'string' },
+        acceptanceCriteria: { type: 'string' },
+        maxRounds: { type: 'number' },
+        maxTokenBudget: { type: 'number' },
+      },
+      required: ['objective'],
+    },
+  },
+  {
+    name: 'ListBackgroundJobs',
+    description: 'List managed background shell jobs started in this conversation.',
+    parameters: { type: 'object', properties: {} },
+  },
+  {
+    name: 'ReadBackgroundJob',
+    description: 'Read buffered output (tail, line slice, or grep) of a managed background shell job.',
+    parameters: {
+      type: 'object',
+      properties: {
+        jobId: { type: 'string' },
+        tailLines: { type: 'number' },
+        offset: { type: 'number' },
+        limit: { type: 'number' },
+        grep: { type: 'string' },
+      },
+      required: ['jobId'],
+    },
+  },
+  {
+    name: 'StopBackgroundJob',
+    description: 'Terminate a running managed background shell job.',
+    parameters: {
+      type: 'object',
+      properties: {
+        jobId: { type: 'string' },
+      },
+      required: ['jobId'],
     },
   },
   {
@@ -1819,6 +1988,11 @@ export function registerBuiltinToolHints(): void {
     'CreateAgent',
     'CreateGroupChat',
     'HostSystemInfo',
+    'ReadSpilledOutput',
+    'ToolSearch',
+    'ManageGoal',
+    'ManagePlan',
+    'TeamTasks',
   ]) {
     registerToolHints(name, { pruningPolicy: 'keep' });
   }
@@ -1986,7 +2160,18 @@ export type RunSubagentFn = (params: {
   subagentType: PromptRole;
   maxSteps?: number;
   fork?: boolean;
-}) => Promise<{ ok: boolean; result: string; error?: string; subagentId?: string }>;
+  worktree?: boolean;
+  bubbleApprovals?: boolean;
+}) => Promise<{
+  ok: boolean;
+  result: string;
+  error?: string;
+  subagentId?: string;
+  worktreePath?: string;
+  worktreeBranch?: string;
+  changedFiles?: string[];
+  diffStat?: string;
+}>;
 
 export type SpawnBackgroundSubagentFn = (params: {
   parentAgentId: string;
@@ -1996,7 +2181,9 @@ export type SpawnBackgroundSubagentFn = (params: {
   subagentType: PromptRole;
   maxSteps?: number;
   fork?: boolean;
-}) => { ok: true; subagentId: string; status: 'running' };
+  worktree?: boolean;
+  bubbleApprovals?: boolean;
+}) => { ok: boolean; subagentId?: string; status?: 'running'; error?: string };
 
 export interface ToolRunnerHooks {
   scheduler?: AutomationScheduler;
@@ -2024,6 +2211,31 @@ export interface ToolRunnerHooks {
   steerSubagentFn?: (subagentId: string, message: string, parentAgentId?: string) => { ok: boolean; queued: boolean; reason?: string };
   stopSubagentFn?: (subagentId: string, reason?: string, parentAgentId?: string) => boolean;
   listSubagentsFn?: (parentAgentId: string) => unknown[];
+  messageSubagentFn?: (params: {
+    subagentId: string;
+    message: string;
+    parentAgentId: string;
+    conversationAgentId: string;
+    userId: string;
+    awaitResult?: boolean;
+    timeoutMs?: number;
+  }) => Promise<Record<string, unknown>>;
+  runRalphLoopFn?: (params: {
+    agentId: string;
+    conversationAgentId: string;
+    userId: string;
+    objective: string;
+    acceptanceCriteria?: string;
+    maxRounds?: number;
+    maxTokenBudget?: number;
+  }) => Promise<Record<string, unknown>>;
+  toolSpills?: ToolSpillStore;
+  backgroundJobs?: BackgroundJobManager;
+  shellSessions?: PersistentShellTracker;
+  planMode?: PlanModeManager;
+  workingState?: WorkingStateProjector;
+  activateDeferredToolsFn?: (convId: string, toolNames: string[]) => void;
+  onGoalUpdated?: (agentId: string) => void;
   onTasksChanged?: (agentId: string) => void;
   onSkillReview?: (agentId: string, reviewId: string) => void;
   onCanvasUpdated?: (evt: {
@@ -2281,6 +2493,42 @@ export class ToolRunner {
     return specs;
   }
 
+  isReadOnlyTool(
+    agentId: string,
+    toolName: string,
+    args?: Record<string, unknown>,
+    opts?: { userId?: string },
+  ): boolean {
+    if (READ_ONLY_CONCURRENT_TOOLS.has(toolName)) return true;
+    if (
+      toolName === 'box_gui_action' &&
+      !Array.isArray(args?.actions) &&
+      ['screen', 'windows', 'active_window', 'ui_tree'].includes(String(args?.action ?? ''))
+    ) {
+      return true;
+    }
+    if (this.connectors) {
+      const targetUserId = opts?.userId ?? this.db.getAgentRecord(agentId)?.ownerUserId;
+      const targetRole: 'admin' | 'member' =
+        targetUserId && this.db.getUserById(targetUserId)?.role === 'admin' ? 'admin' : 'member';
+      const connList = targetUserId
+        ? this.connectors.listEnabledConnectorTools({ userId: targetUserId, role: targetRole })
+        : this.connectors.listEnabledConnectorTools();
+      for (const { tool, qualifiedName } of connList) {
+        if (toolName === tool.name || toolName === qualifiedName) {
+          return tool.readOnlyHint === true;
+        }
+      }
+    }
+    const pluginEngine = getPluginEngine(this.db);
+    for (const { tool } of pluginEngine.listEnabledTools()) {
+      if (toolName === tool.name) {
+        return tool.readOnlyHint === true;
+      }
+    }
+    return false;
+  }
+
   private isCuaToolName(toolName: string): boolean {
     return isAnyComputerControlToolName(toolName);
   }
@@ -2299,6 +2547,17 @@ export class ToolRunner {
     const settings = this.db.getHostSettings(userId);
     const sig = buildActionSignature(toolName, args);
     const legacySig = `${toolName}:${JSON.stringify(args)}`;
+
+    if (this.hooks.planMode?.isToolBlockedByPlanMode(agentId, toolName, args)) {
+      return {
+        required: false,
+        blocked: true,
+        approvalType: 'auto-review-approval',
+        actionSignature: sig,
+        reason:
+          'Plan mode is active (read-only). Submit your plan with ManagePlan({ action: "submit" }) or exit plan mode before making mutating changes.',
+      };
+    }
 
     // Check 24h always-allow grant on this Bot (matches reusable signature or legacy exact signature)
     const now = Date.now();
@@ -3159,21 +3418,30 @@ export class ToolRunner {
     }
 
     if (toolName === 'RecallMemory') {
-      const scope = String(args.scope ?? 'all');
-      const query = typeof args.query === 'string' ? args.query.trim().toLowerCase() : '';
+      const scope = (args.scope === 'agent' || args.scope === 'user' ? args.scope : 'all') as
+        | 'agent'
+        | 'user'
+        | 'all';
+      const query = typeof args.query === 'string' ? args.query.trim() : '';
+      const queryLower = query.toLowerCase();
       const filterLines = (txt: string) =>
-        !query
+        !queryLower
           ? txt
           : txt
               .split('\n')
-              .filter((line) => line.toLowerCase().includes(query))
+              .filter((line) => line.toLowerCase().includes(queryLower))
               .join('\n');
       const agentMem = scope === 'user' ? '' : filterLines(this.db.getAgentMemory(agentId).content);
       const userMem = scope === 'agent' ? '' : filterLines(this.db.getUserMemory(userId).content);
+      const memEngine = new HybridMemoryEngine(this.db);
+      const items = query
+        ? memEngine.search({ scope, agentId, userId, query, limit: 12 })
+        : [];
       return {
         output: {
           ...(scope !== 'user' ? { agentMemory: agentMem } : {}),
           ...(scope !== 'agent' ? { userMemory: userMem } : {}),
+          ...(query ? { items, searchMode: 'hybrid' } : {}),
         },
       };
     }
@@ -3182,16 +3450,263 @@ export class ToolRunner {
       const scope = args.scope === 'user' ? 'user' : 'agent';
       const mode = args.mode === 'append' ? 'append' : 'replace';
       const incoming = String(args.content ?? '');
+      const memEngine = new HybridMemoryEngine(this.db);
       if (scope === 'user') {
         const cur = this.db.getUserMemory(userId).content;
         const next = mode === 'append' && cur.trim() ? `${cur.trimEnd()}\n${incoming}` : incoming;
         const saved = this.db.setUserMemory(userId, next);
+        memEngine.syncMarkdown('user', userId, incoming, 'manual');
         return { output: { ok: true, scope: 'user', updatedAtMs: saved.updatedAtMs } };
       }
       const cur = this.db.getAgentMemory(agentId).content;
       const next = mode === 'append' && cur.trim() ? `${cur.trimEnd()}\n${incoming}` : incoming;
       const saved = this.db.setAgentMemory(agentId, next);
+      memEngine.syncMarkdown('agent', agentId, incoming, 'manual');
       return { output: { ok: true, scope: 'agent', updatedAtMs: saved.updatedAtMs } };
+    }
+
+    if (toolName === 'ReadSpilledOutput') {
+      const spillId = String(args.spillId ?? '').trim();
+      if (!this.hooks.toolSpills) {
+        return { output: { error: 'ToolSpillStore is not configured' }, isError: true };
+      }
+      const res = this.hooks.toolSpills.read(convId, spillId, {
+        ...(typeof args.offset === 'number' ? { offset: args.offset } : {}),
+        ...(typeof args.limit === 'number' ? { limit: args.limit } : {}),
+        ...(typeof args.grep === 'string' ? { grep: args.grep } : {}),
+        ...(typeof args.caseInsensitive === 'boolean' ? { caseInsensitive: args.caseInsensitive } : {}),
+      });
+      return { output: res, isError: !res.ok };
+    }
+
+    if (toolName === 'ToolSearch') {
+      const allPermitted = this.getToolsForAgent(agentId, { conversationAgentId: convId, userId });
+      const matched = searchDeferredTools(allPermitted, {
+        ...(typeof args.query === 'string' ? { query: args.query } : {}),
+        ...(Array.isArray(args.names) ? { names: args.names.map(String) } : {}),
+        ...(typeof args.limit === 'number' ? { limit: args.limit } : {}),
+      });
+      const names = matched.map((t) => t.name);
+      if (names.length > 0) {
+        this.hooks.activateDeferredToolsFn?.(convId, names);
+      }
+      return {
+        output: {
+          ok: true,
+          activated: names,
+          tools: matched,
+        },
+      };
+    }
+
+    if (toolName === 'TeamTasks') {
+      const action = String(args.action ?? 'list');
+      if (action === 'list') {
+        return { output: { ok: true, tasks: this.db.listTeamTasks(convId) } };
+      }
+      if (action === 'create') {
+        const title = String(args.title ?? '').trim();
+        if (!title) return { output: { error: 'title is required' }, isError: true };
+        const task = this.db.createTeamTask({
+          conversationAgentId: convId,
+          title,
+          ...(typeof args.description === 'string' ? { description: args.description } : {}),
+          ...(Array.isArray(args.dependsOn) ? { dependsOn: args.dependsOn.map(String) } : {}),
+        });
+        return { output: { ok: true, task } };
+      }
+      const taskId = String(args.taskId ?? '').trim();
+      if (!taskId) return { output: { error: 'taskId is required' }, isError: true };
+      if (action === 'claim') {
+        const ownerId = typeof args.ownerId === 'string' && args.ownerId.trim() ? args.ownerId.trim() : agentId;
+        const expectedVersion = typeof args.expectedVersion === 'number' ? args.expectedVersion : undefined;
+        const res = this.db.claimTeamTask(convId, taskId, ownerId, expectedVersion);
+        return { output: res, isError: !res.ok };
+      }
+      if (action === 'complete') {
+        const res = this.db.completeTeamTask(convId, taskId, typeof args.result === 'string' ? args.result : undefined);
+        return { output: res, isError: !res.ok };
+      }
+      if (action === 'block') {
+        const res = this.db.blockTeamTask(convId, taskId, typeof args.result === 'string' ? args.result : undefined);
+        return { output: res, isError: !res.ok };
+      }
+      return { output: { error: `Unknown TeamTasks action: ${action}` }, isError: true };
+    }
+
+    if (toolName === 'ManagePlan') {
+      if (!this.hooks.planMode) {
+        return { output: { error: 'PlanModeManager is not configured' }, isError: true };
+      }
+      const action = String(args.action ?? 'status');
+      const title = typeof args.title === 'string' ? args.title : undefined;
+      const content = typeof args.content === 'string' ? args.content : undefined;
+      const feedback = typeof args.feedback === 'string' ? args.feedback : '';
+      let plan;
+      if (action === 'enter') plan = this.hooks.planMode.enter(convId, { title, content });
+      else if (action === 'update') plan = this.hooks.planMode.update(convId, { title, content });
+      else if (action === 'submit') plan = this.hooks.planMode.submit(convId, { title, content });
+      else if (action === 'approve') plan = this.hooks.planMode.approve(convId, feedback);
+      else if (action === 'reject') plan = this.hooks.planMode.reject(convId, feedback);
+      else if (action === 'exit') plan = this.hooks.planMode.exit(convId);
+      else plan = this.hooks.planMode.get(convId);
+      return { output: { ok: true, plan } };
+    }
+
+    if (toolName === 'ManageGoal') {
+      const action = String(args.action ?? 'status');
+      if (action === 'status') {
+        return { output: { ok: true, goal: this.db.getAgentGoal(convId) } };
+      }
+      if (action === 'clear') {
+        this.db.clearAgentGoal(convId);
+        this.hooks.onGoalUpdated?.(convId);
+        return { output: { ok: true, goal: null } };
+      }
+      const existing = this.db.getAgentGoal(convId);
+      if (
+        existing &&
+        typeof args.expectedVersion === 'number' &&
+        existing.version !== args.expectedVersion
+      ) {
+        return {
+          output: {
+            ok: false,
+            error: `Version conflict: expected ${args.expectedVersion}, current is ${existing.version}`,
+            goal: existing,
+          },
+          isError: true,
+        };
+      }
+      const now = Date.now();
+      if (action === 'create') {
+        const objective = String(args.objective ?? '').trim();
+        if (!objective) return { output: { error: 'objective is required' }, isError: true };
+        const mode: GoalMode = args.mode === 'ralph_fresh' ? 'ralph_fresh' : 'same_session';
+        const maxRounds = Math.max(
+          1,
+          Math.min(HARD_GOAL_MAX_ROUNDS, Math.floor(typeof args.maxRounds === 'number' ? args.maxRounds : DEFAULT_GOAL_MAX_ROUNDS)),
+        );
+        const maxTokenBudget =
+          typeof args.maxTokenBudget === 'number' && args.maxTokenBudget > 0
+            ? Math.floor(args.maxTokenBudget)
+            : null;
+        const goal = this.db.upsertAgentGoal({
+          agentId: convId,
+          objective,
+          acceptanceCriteria: typeof args.acceptanceCriteria === 'string' ? args.acceptanceCriteria.trim() : '',
+          status: 'active',
+          mode,
+          roundsCompleted: 0,
+          maxRounds,
+          tokensUsed: 0,
+          maxTokenBudget,
+          consecutiveNoProgress: 0,
+          consecutiveErrors: 0,
+          lastProgressFingerprint: this.hooks.workingState?.computeProgressFingerprint(convId) ?? '',
+          lastHandoff: '',
+          blockCode: null,
+          blockReason: null,
+          version: (existing?.version ?? 0) + 1,
+          updatedAtMs: now,
+        });
+        this.hooks.onGoalUpdated?.(convId);
+        return { output: { ok: true, goal } };
+      }
+      if (!existing) {
+        return { output: { ok: false, error: 'No active goal found for this conversation' }, isError: true };
+      }
+      let nextStatus = existing.status;
+      let blockCode = existing.blockCode;
+      let blockReason = existing.blockReason;
+      if (action === 'pause') nextStatus = 'paused';
+      else if (action === 'resume') {
+        nextStatus = 'active';
+        blockCode = null;
+        blockReason = null;
+      } else if (action === 'complete') {
+        nextStatus = 'completed';
+        blockCode = null;
+        blockReason = null;
+      } else if (action === 'block') {
+        nextStatus = 'blocked';
+        blockCode = 'USER_OR_AGENT_BLOCKED';
+        blockReason = typeof args.reason === 'string' ? args.reason : 'Blocked';
+      }
+      const goal = this.db.upsertAgentGoal({
+        ...existing,
+        objective: typeof args.objective === 'string' && args.objective.trim() ? args.objective.trim() : existing.objective,
+        acceptanceCriteria:
+          typeof args.acceptanceCriteria === 'string' ? args.acceptanceCriteria.trim() : existing.acceptanceCriteria,
+        mode: args.mode === 'ralph_fresh' ? 'ralph_fresh' : args.mode === 'same_session' ? 'same_session' : existing.mode,
+        maxRounds:
+          typeof args.maxRounds === 'number'
+            ? Math.max(1, Math.min(HARD_GOAL_MAX_ROUNDS, Math.floor(args.maxRounds)))
+            : existing.maxRounds,
+        maxTokenBudget:
+          typeof args.maxTokenBudget === 'number'
+            ? args.maxTokenBudget > 0
+              ? Math.floor(args.maxTokenBudget)
+              : null
+            : existing.maxTokenBudget,
+        status: nextStatus,
+        blockCode,
+        blockReason,
+        version: existing.version + 1,
+        updatedAtMs: now,
+      });
+      this.hooks.onGoalUpdated?.(convId);
+      return { output: { ok: true, goal } };
+    }
+
+    if (toolName === 'RunRalphLoop') {
+      if (!this.hooks.runRalphLoopFn) {
+        return { output: { error: 'Ralph loop runner is not configured' }, isError: true };
+      }
+      const objective = String(args.objective ?? '').trim();
+      if (!objective) return { output: { error: 'objective is required' }, isError: true };
+      const res = await this.hooks.runRalphLoopFn({
+        agentId,
+        conversationAgentId: convId,
+        userId,
+        objective,
+        ...(typeof args.acceptanceCriteria === 'string' ? { acceptanceCriteria: args.acceptanceCriteria } : {}),
+        ...(typeof args.maxRounds === 'number' ? { maxRounds: args.maxRounds } : {}),
+        ...(typeof args.maxTokenBudget === 'number' ? { maxTokenBudget: args.maxTokenBudget } : {}),
+      });
+      return { output: res, isError: res.ok === false };
+    }
+
+    if (toolName === 'ListBackgroundJobs') {
+      if (!this.hooks.backgroundJobs) {
+        return { output: { jobs: [] } };
+      }
+      return { output: { jobs: this.hooks.backgroundJobs.listJobs(convId) } };
+    }
+
+    if (toolName === 'ReadBackgroundJob') {
+      const jobId = String(args.jobId ?? '').trim();
+      if (!jobId) return { output: { error: 'jobId is required' }, isError: true };
+      if (!this.hooks.backgroundJobs) {
+        return { output: { error: 'BackgroundJobManager is not configured' }, isError: true };
+      }
+      const res = this.hooks.backgroundJobs.readJob(convId, jobId, {
+        ...(typeof args.tailLines === 'number' ? { tailLines: args.tailLines } : {}),
+        ...(typeof args.offset === 'number' ? { offset: args.offset } : {}),
+        ...(typeof args.limit === 'number' ? { limit: args.limit } : {}),
+        ...(typeof args.grep === 'string' ? { grep: args.grep } : {}),
+      });
+      return { output: res, isError: !res.ok };
+    }
+
+    if (toolName === 'StopBackgroundJob') {
+      const jobId = String(args.jobId ?? '').trim();
+      if (!jobId) return { output: { error: 'jobId is required' }, isError: true };
+      if (!this.hooks.backgroundJobs) {
+        return { output: { error: 'BackgroundJobManager is not configured' }, isError: true };
+      }
+      const res = this.hooks.backgroundJobs.stopJob(convId, jobId);
+      return { output: res, isError: !res.ok };
     }
 
     if (toolName === 'ListTrackedTasks') {
@@ -4505,7 +5020,7 @@ export class ToolRunner {
         rawType === 'computerUse' || rawType === 'browserUse' || rawType === 'automation'
           ? rawType
           : 'generalPurpose';
-      const maxSteps = typeof args.maxSteps === 'number' ? Math.max(1, Math.min(32, Math.floor(args.maxSteps))) : 16;
+      const maxSteps = typeof args.maxSteps === 'number' ? Math.max(1, Math.min(64, Math.floor(args.maxSteps))) : 24;
       if (args.run_in_background === true && this.hooks.spawnBackgroundSubagentFn) {
         const bg = this.hooks.spawnBackgroundSubagentFn({
           parentAgentId: agentId,
@@ -4515,8 +5030,13 @@ export class ToolRunner {
           subagentType,
           maxSteps,
           ...(args.fork === true ? { fork: true } : {}),
+          ...(args.worktree === true ? { worktree: true } : {}),
+          ...(args.bubbleApprovals === true ? { bubbleApprovals: true } : {}),
         });
-        return { output: { ok: bg.ok, subagentId: bg.subagentId, status: bg.status, subagentType } };
+        return {
+          output: { ok: bg.ok, subagentId: bg.subagentId, status: bg.status, subagentType, ...(bg.error ? { error: bg.error } : {}) },
+          isError: !bg.ok,
+        };
       }
       if (!this.hooks.runSubagentFn) {
         return { output: { error: 'Subagent runner not configured' }, isError: true };
@@ -4529,6 +5049,8 @@ export class ToolRunner {
         subagentType,
         maxSteps,
         ...(args.fork === true ? { fork: true } : {}),
+        ...(args.worktree === true ? { worktree: true } : {}),
+        ...(args.bubbleApprovals === true ? { bubbleApprovals: true } : {}),
       });
       return {
         output: {
@@ -4536,6 +5058,10 @@ export class ToolRunner {
           subagentType,
           ...(res.subagentId ? { subagentId: res.subagentId } : {}),
           result: res.result,
+          ...(res.worktreePath ? { worktreePath: res.worktreePath } : {}),
+          ...(res.worktreeBranch ? { worktreeBranch: res.worktreeBranch } : {}),
+          ...(res.changedFiles ? { changedFiles: res.changedFiles } : {}),
+          ...(res.diffStat ? { diffStat: res.diffStat } : {}),
           ...(res.error ? { error: res.error } : {}),
         },
         isError: !res.ok,
@@ -5084,8 +5610,19 @@ export class ToolRunner {
           prompt,
           subagentType,
           ...(args.fork === true ? { fork: true } : {}),
+          ...(args.worktree === true ? { worktree: true } : {}),
         });
-        return { output: { ok: true, taskId: bg.subagentId, subagentId: bg.subagentId, status: 'running', subagentType } };
+        return {
+          output: {
+            ok: bg.ok,
+            taskId: bg.subagentId,
+            subagentId: bg.subagentId,
+            status: bg.status ?? 'running',
+            subagentType,
+            ...(bg.error ? { error: bg.error } : {}),
+          },
+          isError: !bg.ok,
+        };
       }
       const taskId = `sub-${uuid().slice(0, 10)}`;
       if (this.hooks.runSubagentFn) {
@@ -5096,10 +5633,32 @@ export class ToolRunner {
           prompt,
           subagentType,
           ...(args.fork === true ? { fork: true } : {}),
+          ...(args.worktree === true ? { worktree: true } : {}),
         });
         return { output: { taskId, status: 'completed', ...res } };
       }
       return { output: { ok: true, taskId, status: 'queued' } };
+    }
+
+    if (toolName === 'message_subagent') {
+      const subagentId = String(args.subagentId ?? '').trim();
+      const message = String(args.message ?? '').trim();
+      if (!subagentId || !message) {
+        return { output: { error: 'subagentId and message are required' }, isError: true };
+      }
+      if (!this.hooks.messageSubagentFn) {
+        return { output: { error: 'Subagent messaging not configured' }, isError: true };
+      }
+      const res = await this.hooks.messageSubagentFn({
+        subagentId,
+        message,
+        parentAgentId: agentId,
+        conversationAgentId: convId,
+        userId,
+        awaitResult: args.awaitResult === true,
+        ...(typeof args.timeoutMs === 'number' ? { timeoutMs: args.timeoutMs } : {}),
+      });
+      return { output: res, isError: res.ok === false };
     }
 
     if (toolName === 'await_subagent') {
@@ -5184,13 +5743,36 @@ export class ToolRunner {
     if (toolName === 'box_exec' || toolName === 'await_shell') {
       const cmd = String(args.command ?? 'echo ok');
       const { env, plaintexts } = getDecryptedEnvForAgent(this.db, userId, convId);
+      const sessionId = typeof args.sessionId === 'string' && args.sessionId.trim() ? args.sessionId.trim() : undefined;
+      if (args.background === true && this.hooks.backgroundJobs && this.boxManager.getMode() === 'host') {
+        const caps = this.boxManager.resolveExecutionCapabilitiesForAgent(convId, userId);
+        const sessionState = sessionId ? this.hooks.shellSessions?.get(convId, sessionId) : undefined;
+        const job = this.hooks.backgroundJobs.startJob({
+          agentId: convId,
+          command: cmd,
+          cwd: typeof args.cwd === 'string' ? args.cwd : sessionState?.cwd ?? caps.workspaceRoot,
+          env: { ...(sessionState?.env ?? {}), ...env },
+          timeoutMs: typeof args.timeoutMs === 'number' ? args.timeoutMs : undefined,
+        });
+        return { output: { ok: true, background: true, job } };
+      }
+      if (sessionId && args.resetSession === true) {
+        this.hooks.shellSessions?.reset(convId, sessionId);
+      }
+      const wrapped =
+        sessionId && this.hooks.shellSessions
+          ? this.hooks.shellSessions.wrapCommand(convId, sessionId, cmd)
+          : null;
+      const effectiveCmd = wrapped ? wrapped.wrappedCommand : cmd;
+      const effectiveCwd = typeof args.cwd === 'string' ? args.cwd : wrapped?.cwd;
+      const effectiveEnv = wrapped ? { ...wrapped.env, ...env } : env;
       try {
         const execOutcome = await this.withBoxClientRetry(convId, userId, (client) =>
           client.exec({
-            cmd,
-            cwd: typeof args.cwd === 'string' ? args.cwd : undefined,
+            cmd: effectiveCmd,
+            cwd: effectiveCwd,
             timeoutMs: typeof args.timeoutMs === 'number' ? args.timeoutMs : undefined,
-            ...(Object.keys(env).length > 0 ? { env } : {}),
+            ...(Object.keys(effectiveEnv).length > 0 ? { env: effectiveEnv } : {}),
           }),
         );
         if (execOutcome.missing) {
@@ -5199,9 +5781,21 @@ export class ToolRunner {
         const res = execOutcome.value;
         const rawStdout = res.stdoutBase64 ? Buffer.from(res.stdout, 'base64').toString('utf8') : res.stdout;
         const rawStderr = res.stderrBase64 ? Buffer.from(res.stderr, 'base64').toString('utf8') : res.stderr;
-        const stdout = scrubSecrets(rawStdout, plaintexts);
+        let stdout = scrubSecrets(rawStdout, plaintexts);
         const stderr = scrubSecrets(rawStderr, plaintexts);
-        return { output: { ...res, stdout, stderr }, isError: res.exitCode !== 0 };
+        let sessionMeta: { sessionId: string; cwd?: string; envCount: number } | undefined;
+        if (sessionId && this.hooks.shellSessions) {
+          const consumed = this.hooks.shellSessions.consumeResult(convId, sessionId, stdout, {
+            exitCode: res.exitCode,
+            baseEnv: env,
+          });
+          stdout = consumed.cleanStdout;
+          sessionMeta = { sessionId, ...(consumed.cwd ? { cwd: consumed.cwd } : {}), envCount: consumed.envCount };
+        }
+        return {
+          output: { ...res, stdout, stderr, ...(sessionMeta ? { session: sessionMeta } : {}) },
+          isError: res.exitCode !== 0,
+        };
       } catch (err) {
         const msg = scrubSecrets(err instanceof Error ? err.message : String(err), plaintexts);
         return { output: { error: msg }, isError: true };
