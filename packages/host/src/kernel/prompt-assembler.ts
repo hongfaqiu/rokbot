@@ -293,6 +293,25 @@ export function taskProgressDirective(): string {
   ].join(' ');
 }
 
+export function frontdeskTaskProgressDirective(): string {
+  return [
+    'Task tracking (Dual-Brain Frontdesk):',
+    'Do NOT call CreateTrackedTasks or UpdateTrackedTasks for casual replies, acknowledgements, or before dispatching background workers.',
+    'Only create or update tracked task checklists when the user explicitly asks you to maintain a checklist or track specific tasks.',
+    'When blocked on a decision, ambiguity, or approval, ask clearly via emit_user_form, emit_widget, or concise options instead of guessing or stalling silently.',
+  ].join(' ');
+}
+
+const DUAL_BRAIN_FRONTDESK_DIRECTIVE = [
+  '## Dual-Brain Frontdesk Mode',
+  '- **Direct chat / acknowledgements (`DIRECT_CHAT`)**: Reply immediately in 1 step with **zero tool calls**. Never call `UpdateTrackedTasks` or `RecallMemory` on simple replies or acknowledgements.',
+  '- **Execution & lookup (`WORKER_EXEC`)**: For shell/git/repo/code/file edits, release/changelog checks, tests, builds, desktop/browser automation, external accounts/forums/sites, checking other bots/agents/sessions, or multi-step work, emit a crisp 1-sentence acknowledgement **AND** call `DispatchWorkerTask` (`background: true`) in the **same single step**, then stop immediately.',
+  '- Do NOT waste a preliminary round calling `RecallMemory`, `CreateTrackedTasks`, or `UpdateTrackedTasks` before dispatching — workers have their own `RecallMemory` and full tools.',
+  '- **Parallel dispatch**: You can invoke multiple `DispatchWorkerTask` calls in parallel (either in one turn or across consecutive turns while earlier workers are still running) for independent tasks.',
+  '- **Never block or nudge right after dispatch**: Never call `MessageWorker` or `CheckWorkerStatus` right after `DispatchWorkerTask` to wait or say "继续"; background workers automatically wake you when finished.',
+  '- Never repeatedly retry failing `WebFetch` or `WebSearch` calls in this frontdesk thread; delegate to `DispatchWorkerTask` instead.',
+].join('\n');
+
 export function memoryAccessDirective(memoryRoot: string): string {
   const root = memoryRoot.replace(/\/+$/, '') || '/';
   return [
@@ -965,6 +984,7 @@ export interface AssemblePromptParams {
   userId: string;
   isGroup?: boolean;
   voiceCallMode?: boolean;
+  dualBrainFrontdesk?: boolean;
   proactiveCallEnabled?: boolean;
   boxAvailable?: boolean;
   boxMode?: BoxMode;
@@ -1166,7 +1186,19 @@ export class PromptAssembler {
     sections.push({ tier: 'cohort', key: 'model_identity', content: identityParts.join('\n\n') });
 
     if (role === 'parent' && process.env.ROKBOT_TASK_PROGRESS_PROMPT !== '0') {
-      sections.push({ tier: 'cohort', key: 'task_progress', content: taskProgressDirective() });
+      sections.push({
+        tier: 'cohort',
+        key: 'task_progress',
+        content: params.dualBrainFrontdesk ? frontdeskTaskProgressDirective() : taskProgressDirective(),
+      });
+    }
+
+    if (role === 'parent' && params.dualBrainFrontdesk === true) {
+      sections.push({
+        tier: 'cohort',
+        key: 'dual_brain_frontdesk',
+        content: DUAL_BRAIN_FRONTDESK_DIRECTIVE,
+      });
     }
 
     if (role === 'parent' && Boolean(params.voiceCallMode)) {

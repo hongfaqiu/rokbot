@@ -3324,21 +3324,41 @@ export class HostDatabase {
     if (op === 'create') {
       const title = String(payload.title ?? '').trim();
       if (!title) throw badRequest('task title is required');
-      const id = payload.id?.trim() || `task-${uuid().slice(0, 10)}`;
-      const key = payload.key?.trim() || id;
+      const rawKey = payload.key?.trim() || '';
       const status = normalizeTaskStatus(payload.status, payload.done);
       const done = status === 'done' || payload.done === true ? 1 : 0;
       const notes = typeof payload.notes === 'string' ? payload.notes : '';
       const pinned = payload.pinned ? 1 : 0;
       const read = payload.read ? 1 : 0;
-      this.db
-        .prepare(
-          `INSERT INTO agent_tasks (id, agent_id, task_key, title, status, notes, done, read, pinned, kind, created_at_ms, updated_at_ms)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'task', ?, ?)`,
-        )
-        .run(id, agentId, key, title, done ? 'done' : status, notes, done, read, pinned, now, now);
-      if (done === 1) {
-        completedTask = { id, title, status: 'done' };
+      const existingOpen = rawKey
+        ? (this.db
+            .prepare(
+              "SELECT * FROM agent_tasks WHERE agent_id = ? AND LOWER(task_key) = LOWER(?) AND done = 0 AND status NOT IN ('done', 'canceled') ORDER BY updated_at_ms DESC LIMIT 1",
+            )
+            .get(agentId, rawKey) as Record<string, unknown> | undefined)
+        : undefined;
+      if (existingOpen) {
+        const exId = String(existingOpen.id);
+        this.db
+          .prepare(
+            `UPDATE agent_tasks SET title = ?, status = ?, notes = ?, done = ?, read = ?, pinned = ?, updated_at_ms = ? WHERE id = ? AND agent_id = ?`,
+          )
+          .run(title, done ? 'done' : status, notes || String(existingOpen.notes ?? ''), done, read, pinned, now, exId, agentId);
+        if (done === 1) {
+          completedTask = { id: exId, title, status: 'done' };
+        }
+      } else {
+        const id = payload.id?.trim() || `task-${uuid().slice(0, 10)}`;
+        const key = rawKey || id;
+        this.db
+          .prepare(
+            `INSERT INTO agent_tasks (id, agent_id, task_key, title, status, notes, done, read, pinned, kind, created_at_ms, updated_at_ms)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'task', ?, ?)`,
+          )
+          .run(id, agentId, key, title, done ? 'done' : status, notes, done, read, pinned, now, now);
+        if (done === 1) {
+          completedTask = { id, title, status: 'done' };
+        }
       }
     } else if (op === 'update') {
       const cur = findTask();
@@ -3360,6 +3380,14 @@ export class HostDatabase {
           `UPDATE agent_tasks SET title = ?, status = ?, notes = ?, done = ?, read = ?, pinned = ?, updated_at_ms = ? WHERE id = ? AND agent_id = ?`,
         )
         .run(nextTitle, nextStatus, nextNotes, nextDone ? 1 : 0, nextRead, nextPinned, now, String(cur.id), agentId);
+      const matchedByKeyOnly = !payload.id?.trim() && Boolean(payload.key?.trim());
+      if (matchedByKeyOnly && (nextDone || nextStatus === 'done' || nextStatus === 'canceled')) {
+        this.db
+          .prepare(
+            "UPDATE agent_tasks SET status = ?, done = ?, updated_at_ms = ? WHERE agent_id = ? AND LOWER(task_key) = LOWER(?) AND id != ? AND done = 0 AND status NOT IN ('done', 'canceled')",
+          )
+          .run(nextStatus, nextDone ? 1 : 0, now, agentId, payload.key!.trim(), String(cur.id));
+      }
       if (!curDone && nextDone) {
         completedTask = { id: String(cur.id), title: nextTitle, status: nextStatus };
       }
@@ -3376,6 +3404,14 @@ export class HostDatabase {
         this.db
           .prepare('UPDATE agent_tasks SET done = ?, status = ?, updated_at_ms = ? WHERE id = ? AND agent_id = ?')
           .run(done ? 1 : 0, nextStatus, now, String(cur.id), agentId);
+        const matchedByKeyOnly = !payload.id?.trim() && Boolean(payload.key?.trim());
+        if (matchedByKeyOnly && done) {
+          this.db
+            .prepare(
+              "UPDATE agent_tasks SET done = 1, status = 'done', updated_at_ms = ? WHERE agent_id = ? AND LOWER(task_key) = LOWER(?) AND id != ? AND done = 0 AND status NOT IN ('done', 'canceled')",
+            )
+            .run(now, agentId, payload.key!.trim(), String(cur.id));
+        }
         if (!Boolean(cur.done) && done) {
           completedTask = { id: String(cur.id), title: String(cur.title ?? ''), status: nextStatus };
         }

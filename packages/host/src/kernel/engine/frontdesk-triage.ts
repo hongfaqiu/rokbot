@@ -23,7 +23,8 @@ export type RunningInterjectionKind =
   | 'STATUS_CHECK'
   | 'ABORT_AND_PIVOT'
   | 'APPEND_CONTEXT'
-  | 'UNRELATED_CHAT';
+  | 'UNRELATED_CHAT'
+  | 'NEW_TASK';
 
 export type TurnDispatchLane =
   | 'DIRECT_CHAT'
@@ -68,7 +69,7 @@ const CONTINUE_WORKER_EN_RE =
   /\b(?:continue|keep going|also fix|also add|follow up|that task|the previous|same branch|same file|commit it|push it|merge it|re-?run|retry)\b/i;
 
 const WORKER_EXEC_HINT_RE =
-  /(?:写代码|改代码|重构|修复|排查|调试|运行测试|跑测试|编译|构建|部署|打包|安装|卸载|执行命令|终端|脚本|创建文件|编辑文件|修改文件|打开应用|点击|截屏|操作桌面|操作电脑|控制电脑|浏览器自动化|登录网站|填写表单|拉取|提交|推送|开\s*pr|仓库|代码库|版本|发布说明|更新内容|更新日志|提交记录|squash|merge|refactor|debug|implement|patch|edit file|write file|run tests?|build|deploy|compile|ssh|docker|curl|git\s+|changelog|release notes|commits?|tags?|click|screenshot|desktop|browser automation|multi-step|benchmark|延迟测试|测一下|测下)/i;
+  /(?:写代码|改代码|重构|修复|排查|调试|运行测试|跑测试|编译|构建|部署|打包|安装|卸载|执行命令|终端|脚本|创建文件|编辑文件|修改文件|打开应用|点击|截屏|操作桌面|操作电脑|控制电脑|浏览器自动化|登录网站|填写表单|拉取|提交|推送|开\s*pr|仓库|代码库|版本|发布说明|更新内容|更新日志|提交记录|帖子|论坛|主页|账号|反重力|\bagy\b|会话记录|在做什么任务|在跑什么|登录态|ego-browser|小红书|linux\.?do|squash|merge|refactor|debug|implement|patch|edit file|write file|run tests?|build|deploy|compile|ssh|docker|curl|git\s+|changelog|release notes|commits?|tags?|click|screenshot|desktop|browser automation|multi-step|benchmark|延迟测试|测一下|测下)/i;
 
 const FAST_READ_HINT_RE =
   /(?:查一下|搜一下|搜索|看看天气|最新新闻|查文档|读一下|总结一下网页|打开链接|回忆|记忆里|笔记里|待办|日程|任务列表|有哪些|是什么时候|多少|what is|search for|look up|check my notes|recall|list tasks|weather|latest news|read this url|summarize this link)/i;
@@ -112,6 +113,7 @@ export const FRONTDESK_SLIM_TOOLS: ReadonlySet<string> = new Set([
   'render_card',
   'emit_widget',
   'emit_user_form',
+  'ListAgents',
   'RecallMemory',
   'UpdateMemory',
   'ListTrackedTasks',
@@ -129,9 +131,6 @@ export const FRONTDESK_SLIM_TOOLS: ReadonlySet<string> = new Set([
   'CheckWorkerStatus',
   'MessageWorker',
   'CancelWorker',
-  'list_subagents',
-  'message_subagent',
-  'stop_subagent',
 ]);
 
 const WORKER_CORE_KEEP_TOOLS: ReadonlySet<string> = new Set([
@@ -220,9 +219,10 @@ export async function classifyRunningTurnInterjection(params: {
     const res = await params.decisionProvider.decide({
       instruction: [
         'A bot is currently executing a task for the user. Classify the user\'s new message into exactly ONE label:',
+        '- NEW_TASK: asking the bot to look up, inspect, check, or perform a separate/independent task or query about a different topic, bot, tool, or project (e.g., while checking linux.do the user asks "反重力现在在做什么任务" or "顺便查一下天气").',
         '- APPEND_CONTEXT: adding requirements, clarifying, or modifying instructions for the active task itself.',
-        '- UNRELATED_CHAT: casual chat, sharing external news/updates unrelated to controlling the active task (e.g. "tts已经好了", "TTS works now"), or asking a specific side question (including asking how the bot is running, e.g. "现在是开子任务做的吗") that should get a natural quick reply without interrupting the task.',
-        '- STATUS_CHECK: ONLY when directly asking for a generic progress/ETA check (e.g. "进展如何", "好了吗", "how is it going?", "done yet?"). Do NOT choose STATUS_CHECK for external updates or specific questions.',
+        '- UNRELATED_CHAT: ONLY pure casual chat, greeting, or sharing a brief update that needs NO tools and NO action (e.g. "tts已经好了", "晚安", "谢谢", "对了明天会议是几点来着" when no tool action is requested).',
+        '- STATUS_CHECK: ONLY when directly asking for progress/ETA on the currently running task itself (e.g. "进展如何", "好了吗", "how is it going?", "done yet?"). NEVER choose STATUS_CHECK when the user names a different bot, tool, or entity.',
         '- ABORT_AND_PIVOT: asking to stop, cancel, skip the current slow step, or switch approach immediately.',
         'Reply with only the label.',
       ].join('\n'),
@@ -233,12 +233,13 @@ export async function classifyRunningTurnInterjection(params: {
       ]
         .filter(Boolean)
         .join('\n'),
-      candidates: ['APPEND_CONTEXT', 'UNRELATED_CHAT', 'STATUS_CHECK', 'ABORT_AND_PIVOT'],
+      candidates: ['NEW_TASK', 'APPEND_CONTEXT', 'UNRELATED_CHAT', 'STATUS_CHECK', 'ABORT_AND_PIVOT'],
       timeoutMs: clampTimeoutMs(params.timeoutMs),
       signal: params.signal,
     });
     const label = res.label;
     if (
+      label === 'NEW_TASK' ||
       label === 'STATUS_CHECK' ||
       label === 'ABORT_AND_PIVOT' ||
       label === 'APPEND_CONTEXT' ||

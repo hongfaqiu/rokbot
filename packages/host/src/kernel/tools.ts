@@ -1551,7 +1551,7 @@ export const KERNEL_TOOL_SPECS: ToolSpec[] = [
   {
     name: 'DispatchWorkerTask',
     description:
-      'Delegate execution work (shell/code edits, tests, builds, desktop/browser control, or multi-step research) to a background or sticky worker sub-thread so the main conversation stays fast and responsive.',
+      'Delegate execution work (shell/code edits, tests, builds, desktop/browser control, external account/forum lookups, or multi-step research) to a background worker sub-thread so the main conversation stays fast and responsive. Multiple independent tasks can be dispatched concurrently in parallel. In Dual-Brain Frontdesk mode this always runs asynchronously in background — reply briefly in the same step and end your turn immediately (workers wake you automatically when done).',
     parameters: {
       type: 'object',
       properties: {
@@ -1559,7 +1559,7 @@ export const KERNEL_TOOL_SPECS: ToolSpec[] = [
         subagentType: { type: 'string', enum: ['generalPurpose', 'computerUse', 'browserUse', 'automation'] },
         fork: { type: 'boolean', description: 'Reuse parent KV prompt cache by inheriting conversation prefix.' },
         worktree: { type: 'boolean', description: 'Run inside an isolated git worktree branch (bypasses workspace write lock).' },
-        background: { type: 'boolean', description: 'Run asynchronously in background (default true).' },
+        background: { type: 'boolean', description: 'Run asynchronously in background (default true; always forced true in Dual-Brain Frontdesk mode).' },
         reuseSticky: { type: 'boolean', description: 'Resume the recent sticky worker for this conversation when available.' },
         maxSteps: { type: 'number' },
       },
@@ -1578,13 +1578,14 @@ export const KERNEL_TOOL_SPECS: ToolSpec[] = [
   },
   {
     name: 'MessageWorker',
-    description: 'Steer a running worker or resume the latest sticky worker for this conversation with follow-up instructions.',
+    description:
+      'Asynchronously steer a running worker or resume the latest sticky worker for this conversation with NEW follow-up instructions. NEVER call this right after DispatchWorkerTask to wait on it or say "继续" — workers wake the parent automatically when done.',
     parameters: {
       type: 'object',
       properties: {
         subagentId: { type: 'string', description: 'Optional worker ID; defaults to the latest sticky worker.' },
         message: { type: 'string', description: 'Follow-up instruction for the worker.' },
-        awaitResult: { type: 'boolean' },
+        awaitResult: { type: 'boolean', description: 'Ignored in Dual-Brain Frontdesk mode (always asynchronous).' },
         timeoutMs: { type: 'number' },
       },
       required: ['message'],

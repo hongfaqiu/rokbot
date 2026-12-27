@@ -78,6 +78,53 @@ function writeSseText(res: http.ServerResponse, text: string) {
   res.end();
 }
 
+function writeSseTextAndToolCall(
+  res: http.ServerResponse,
+  text: string,
+  toolCall: { id: string; name: string; arguments: Record<string, unknown> },
+) {
+  res.writeHead(200, { 'Content-Type': 'text/event-stream; charset=utf-8' });
+  res.write(
+    `data: ${JSON.stringify({
+      id: 'chatcmpl-test-tc',
+      object: 'chat.completion.chunk',
+      choices: [{ index: 0, delta: { role: 'assistant', content: text }, finish_reason: null }],
+    })}\n\n`,
+  );
+  res.write(
+    `data: ${JSON.stringify({
+      id: 'chatcmpl-test-tc',
+      object: 'chat.completion.chunk',
+      choices: [
+        {
+          index: 0,
+          delta: {
+            tool_calls: [
+              {
+                index: 0,
+                id: toolCall.id,
+                type: 'function',
+                function: { name: toolCall.name, arguments: JSON.stringify(toolCall.arguments) },
+              },
+            ],
+          },
+          finish_reason: null,
+        },
+      ],
+    })}\n\n`,
+  );
+  res.write(
+    `data: ${JSON.stringify({
+      id: 'chatcmpl-test-tc',
+      object: 'chat.completion.chunk',
+      choices: [{ index: 0, delta: {}, finish_reason: 'tool_calls' }],
+      usage: { prompt_tokens: 100, completion_tokens: 24, total_tokens: 124 },
+    })}\n\n`,
+  );
+  res.write('data: [DONE]\n\n');
+  res.end();
+}
+
 function createServerAndAdmin() {
   const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'rokbot-ux-badge-'));
   tmpDirs.push(dataDir);
@@ -92,9 +139,16 @@ function createServerAndAdmin() {
 }
 
 describe('Dual-brain frontdesk UX, interjection replies, awaitSubagent wakeup, and activity_inbox badges', () => {
-  it('excludes await_subagent from FRONTDESK_SLIM_TOOLS and routes repo/changelog queries to WORKER_EXEC', async () => {
+  it('excludes legacy blocking subagent tools from FRONTDESK_SLIM_TOOLS and routes external/agent queries to WORKER_EXEC', async () => {
     expect(FRONTDESK_SLIM_TOOLS.has('await_subagent')).toBe(false);
+    expect(FRONTDESK_SLIM_TOOLS.has('message_subagent')).toBe(false);
+    expect(FRONTDESK_SLIM_TOOLS.has('list_subagents')).toBe(false);
+    expect(FRONTDESK_SLIM_TOOLS.has('stop_subagent')).toBe(false);
     expect(FRONTDESK_SLIM_TOOLS.has('DispatchWorkerTask')).toBe(true);
+    expect(FRONTDESK_SLIM_TOOLS.has('CheckWorkerStatus')).toBe(true);
+    expect(FRONTDESK_SLIM_TOOLS.has('MessageWorker')).toBe(true);
+    expect(FRONTDESK_SLIM_TOOLS.has('CancelWorker')).toBe(true);
+    expect(FRONTDESK_SLIM_TOOLS.has('ListAgents')).toBe(true);
 
     const repoLane = await classifyTurnDispatchLane({
       promptText: '查一下上个版本以来rokbot的更新内容',
@@ -102,11 +156,45 @@ describe('Dual-brain frontdesk UX, interjection replies, awaitSubagent wakeup, a
     });
     expect(repoLane.lane).toBe('WORKER_EXEC');
 
+    const forumLane = await classifyTurnDispatchLane({
+      promptText: '看一下我的linuxdo最新的帖子',
+      hasRecentStickyWorker: false,
+    });
+    expect(forumLane.lane).toBe('WORKER_EXEC');
+    expect(forumLane.source).toBe('heuristic');
+
+    const agyLane = await classifyTurnDispatchLane({
+      promptText: '反重力现在在做什么任务',
+      hasRecentStickyWorker: false,
+    });
+    expect(agyLane.lane).toBe('WORKER_EXEC');
+    expect(agyLane.source).toBe('heuristic');
+
     const weatherLane = await classifyTurnDispatchLane({
       promptText: '帮我查一下最新天气',
       hasRecentStickyWorker: false,
     });
     expect(weatherLane.lane).toBe('FAST_READ');
+  });
+
+  it('supports NEW_TASK label in classifyRunningTurnInterjection', async () => {
+    let seenCandidates: readonly string[] | undefined;
+    const mockProvider: DecisionProvider = {
+      id: 'jev',
+      kind: 'systemone-decision',
+      model: 'jev-latest',
+      async decide(req) {
+        seenCandidates = req.candidates;
+        return { label: 'NEW_TASK', providerKind: 'systemone-decision', model: 'jev-latest', latencyMs: 11 };
+      },
+    };
+    const cls = await classifyRunningTurnInterjection({
+      incomingText: '反重力现在在做什么任务',
+      activeTaskSummary: '查看 linux.do 最新帖子',
+      decisionProvider: mockProvider,
+    });
+    expect(cls.kind).toBe('NEW_TASK');
+    expect(seenCandidates?.[0]).toBe('NEW_TASK');
   });
 
   it('removes robotic keyword command boilerplate from formatPersonaStatusReply and prioritizes non-STATUS_CHECK candidates', async () => {
@@ -328,5 +416,179 @@ describe('Dual-brain frontdesk UX, interjection replies, awaitSubagent wakeup, a
     const remainingUnread = server.db.listActivityInbox(admin.id, { status: 'unread', agentId: bot.id });
     expect(remainingUnread).toHaveLength(1);
     expect(remainingUnread[0]!.kind).toBe('approval-needed');
+  });
+
+  it('auto-ends dual-brain frontdesk turn after text + background DispatchWorkerTask in 1 LLM call and skips CreateTrackedTasks nagging', async () => {
+    const mock = await startMockOpenAi((body, idx, res) => {
+      const joined = body.messages.map((m) => String(m.content ?? '')).join('\n');
+      if (joined.includes('[A background task just completed]')) {
+        writeSseText(res, '后台查完啦。');
+        return;
+      }
+      if (idx === 0) {
+        writeSseTextAndToolCall(res, '好，我去帮你查 linux.do 最新帖子。', {
+          id: 'tc-dispatch-1',
+          name: 'DispatchWorkerTask',
+          arguments: { prompt: 'Check linux.do latest post', subagentType: 'browserUse', background: true },
+        });
+        return;
+      }
+      writeSseText(res, 'SHOULD_NOT_CALL_SECOND_FRONTDESK_STEP');
+    });
+    const { server, admin } = createServerAndAdmin();
+    server.db.setHostSettings(admin.id, 'admin', { dualBrainFrontdesk: true });
+    server.db.saveModelConfig(
+      {
+        version: 1,
+        providers: [{ id: 'p-mock', name: 'Mock', apiFormat: 'openai', baseUrl: mock.url, apiKey: 'sk-test' }],
+        profiles: [{ id: 'prof-1', name: 'Fast', providerId: 'p-mock', model: 'test-model' }],
+        defaultRoute: { profileId: 'prof-1', effort: 'default', fallbacks: [] },
+        botRoutes: {},
+        botVoiceRoutes: {},
+        scenarioRoutes: {},
+      },
+      'ok',
+      null,
+    );
+
+    const bot = server.db.listAllAgentRecords()[0]!;
+    const spySub = vi.spyOn(server.kernel, 'executeSubagentLoop').mockReturnValue({
+      record: {
+        id: 'sub-mock-1',
+        parentAgentId: bot.id,
+        conversationAgentId: bot.id,
+        subagentType: 'browserUse',
+        prompt: 'Check linux.do latest post',
+        status: 'running',
+        startedAtMs: Date.now(),
+        stepsCompleted: 0,
+        background: true,
+      },
+      promise: Promise.resolve({ id: 'sub-mock-1', status: 'done', result: 'ok', stepsCompleted: 1, durationMs: 10 }),
+    });
+
+    server.kernel.sendPrompt({
+      agentId: bot.id,
+      userId: admin.id,
+      clientNonce: 'auto-end-1',
+      prompt: '看一下我的linuxdo最新的帖子',
+    });
+    await server.kernel.drainAgent(bot.id);
+
+    expect(spySub).toHaveBeenCalledTimes(1);
+    expect(mock.calls).toHaveLength(1);
+    const sysPrompt = String(mock.calls[0]!.messages[0]!.content ?? '');
+    expect(sysPrompt).toContain('## Dual-Brain Frontdesk Mode');
+    expect(sysPrompt).not.toContain('create a brief 3-6 step plan upfront with CreateTrackedTasks');
+    expect(sysPrompt).toContain('Do NOT call CreateTrackedTasks or UpdateTrackedTasks for casual replies');
+  });
+
+  it('allows concurrent non-computerUse workers without workspace lock contention while keeping desktop-gui lock exclusive', async () => {
+    const { server, admin } = createServerAndAdmin();
+    server.db.setHostSettings(admin.id, 'admin', { dualBrainFrontdesk: true });
+    const bot = server.db.listAllAgentRecords()[0]!;
+
+    vi.spyOn(server.kernel, 'resolvePromptBoxEnv').mockReturnValue({
+      boxMode: 'host',
+      boxAvailable: true,
+      boxWorkspaceRoot: '/Volumes/ORICO/rokbot-host/workspace',
+      boxGuiAvailable: true,
+      boxVncAvailable: false,
+    });
+
+    const w1 = await server.kernel.dispatchWorkerTask({
+      parentAgentId: bot.id,
+      conversationAgentId: bot.id,
+      userId: admin.id,
+      prompt: 'Check linux.do latest post',
+      subagentType: 'browserUse',
+      background: false, // forced true in dualBrainFrontdesk mode
+    });
+    const w2 = await server.kernel.dispatchWorkerTask({
+      parentAgentId: bot.id,
+      conversationAgentId: bot.id,
+      userId: admin.id,
+      prompt: 'Check agy recent tasks',
+      subagentType: 'generalPurpose',
+      background: true,
+    });
+    expect(w1.ok).toBe(true);
+    expect(w1.status).toBe('running');
+    expect(w2.ok).toBe(true);
+    expect(w2.status).toBe('running');
+
+    // messageWorker must also return asynchronously in dualBrainFrontdesk mode even with awaitResult: true
+    const steered = await server.kernel.messageWorker({
+      parentAgentId: bot.id,
+      conversationAgentId: bot.id,
+      userId: admin.id,
+      subagentId: String(w1.subagentId),
+      message: 'Focus on pinned threads',
+      awaitResult: true,
+    });
+    expect(steered.ok).toBe(true);
+    expect(steered.background).toBe(true);
+    expect(steered.mode).toBe('steered');
+    expect(steered.outcome).toBeUndefined();
+
+    // Two computerUse workers still enforce exclusive desktop-gui lock
+    const c1 = await server.kernel.dispatchWorkerTask({
+      parentAgentId: bot.id,
+      conversationAgentId: bot.id,
+      userId: admin.id,
+      prompt: 'Click button A',
+      subagentType: 'computerUse',
+      background: true,
+    });
+    const c2 = await server.kernel.dispatchWorkerTask({
+      parentAgentId: bot.id,
+      conversationAgentId: bot.id,
+      userId: admin.id,
+      prompt: 'Click button B',
+      subagentType: 'computerUse',
+      background: true,
+    });
+    expect(c1.ok).toBe(true);
+    expect(c2.ok).toBe(false);
+    expect(c2.status).toBe('locked');
+    expect(c2.resource).toBe('desktop-gui');
+
+    server.kernel.cancelWorker({ parentAgentId: bot.id, conversationAgentId: bot.id, subagentId: String(w1.subagentId) });
+    server.kernel.cancelWorker({ parentAgentId: bot.id, conversationAgentId: bot.id, subagentId: String(w2.subagentId) });
+    server.kernel.cancelWorker({ parentAgentId: bot.id, conversationAgentId: bot.id, subagentId: String(c1.subagentId) });
+    await server.kernel.drainAgent(bot.id);
+  });
+
+  it('deduplicates open agent_tasks on create by key and closes all open duplicates on update by key', () => {
+    const { server } = createServerAndAdmin();
+    const bot = server.db.listAllAgentRecords()[0]!;
+
+    // Creating twice with the same open key updates in place instead of inserting duplicates
+    server.db.mutateAgentTask(bot.id, { op: 'create', key: 'rokbot-update', title: '查更新 v1', status: 'queued' });
+    server.db.mutateAgentTask(bot.id, { op: 'create', key: 'rokbot-update', title: '查更新 v2', status: 'in_progress' });
+    let openRows = server.db.db
+      .prepare("SELECT * FROM agent_tasks WHERE agent_id = ? AND task_key = 'rokbot-update' AND done = 0")
+      .all(bot.id) as Array<{ title: string; status: string }>;
+    expect(openRows).toHaveLength(1);
+    expect(openRows[0]!.title).toBe('查更新 v2');
+    expect(openRows[0]!.status).toBe('in_progress');
+
+    // Simulate legacy duplicate rows already in DB -> updating by key to done closes all of them
+    server.db.db
+      .prepare(
+        "INSERT INTO agent_tasks (id, agent_id, task_key, title, status, notes, done, read, pinned, kind, created_at_ms, updated_at_ms) VALUES (?, ?, 'rokbot-update', 'dup1', 'queued', '', 0, 0, 0, 'task', ?, ?)",
+      )
+      .run('legacy-dup-1', bot.id, Date.now(), Date.now());
+    server.db.db
+      .prepare(
+        "INSERT INTO agent_tasks (id, agent_id, task_key, title, status, notes, done, read, pinned, kind, created_at_ms, updated_at_ms) VALUES (?, ?, 'rokbot-update', 'dup2', 'in_progress', '', 0, 0, 0, 'task', ?, ?)",
+      )
+      .run('legacy-dup-2', bot.id, Date.now(), Date.now());
+
+    server.db.mutateAgentTask(bot.id, { op: 'update', key: 'rokbot-update', status: 'done' });
+    openRows = server.db.db
+      .prepare("SELECT * FROM agent_tasks WHERE agent_id = ? AND task_key = 'rokbot-update' AND done = 0")
+      .all(bot.id) as Array<{ title: string; status: string }>;
+    expect(openRows).toHaveLength(0);
   });
 });
