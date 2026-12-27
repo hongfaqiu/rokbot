@@ -755,7 +755,27 @@ export class HostDatabase {
     toolCallCount: number;
     lastActivity: string;
     stalled: boolean;
+    model?: string;
   }>;
+  getLiveBackgroundJobsForAgent?: (agentId: string) => Array<{
+    jobId: string;
+    agentId: string;
+    command: string;
+    status: string;
+    startedAtMs: number;
+    endedAtMs?: number;
+    exitCode?: number | null;
+    outputBytes?: number;
+    cwd?: string;
+    pid?: number;
+  }>;
+  getLiveStepForAgent?: (agentId: string) => {
+    stepIndex: number;
+    toolName?: string;
+    detail?: string;
+    label?: string;
+    startedAtMs: number;
+  } | null;
 
   constructor(dataDir: string) {
     this.dataDir = path.resolve(dataDir);
@@ -1474,28 +1494,74 @@ export class HostDatabase {
         typeof ap.runningWorkers === 'number' && Number.isFinite(ap.runningWorkers)
           ? ap.runningWorkers
           : 0;
-      const liveWorkers = this.getLiveWorkersForAgent
-        ? this.getLiveWorkersForAgent(rec.id).length
-        : storedWorkers;
+      const liveWorkersList = this.getLiveWorkersForAgent
+        ? this.getLiveWorkersForAgent(rec.id)
+        : null;
+      const liveWorkers = liveWorkersList ? liveWorkersList.length : storedWorkers;
+      const storedJobs =
+        typeof ap.runningJobs === 'number' && Number.isFinite(ap.runningJobs)
+          ? ap.runningJobs
+          : 0;
+      const liveJobs = this.getLiveBackgroundJobsForAgent
+        ? this.getLiveBackgroundJobsForAgent(rec.id).filter((j) => j.status === 'running').length
+        : storedJobs;
       const open = Number(ap.open ?? 0);
       const blocked = Number(ap.blocked ?? 0);
+      const pendingApprovals = Number(ap.pendingApprovals ?? 0);
+      const planStatus = typeof ap.planStatus === 'string' ? ap.planStatus : '';
+      const goalStatus = typeof ap.goalStatus === 'string' ? ap.goalStatus : '';
       const hasLiveStep = Boolean(rec.isRunning && ap.liveStep && typeof ap.liveStep === 'object');
-      if (open <= 0 && blocked <= 0 && liveWorkers === 0 && !hasLiveStep) {
+      const hasPlanSignal = planStatus === 'awaiting_approval' || planStatus === 'planning';
+      const hasGoalSignal = goalStatus === 'active' || goalStatus === 'blocked';
+      const hasAnySignal =
+        open > 0 ||
+        blocked > 0 ||
+        liveWorkers > 0 ||
+        liveJobs > 0 ||
+        hasLiveStep ||
+        pendingApprovals > 0 ||
+        hasPlanSignal ||
+        hasGoalSignal;
+      if (!hasAnySignal) {
         activeProgress = null;
       } else {
         let next: Record<string, unknown> = { ...ap };
-        if (!rec.isRunning && liveWorkers === 0 && (ap.phase === 'working' || storedWorkers > 0)) {
+        if (!rec.isRunning && next.liveStep !== undefined) {
+          delete next.liveStep;
+        }
+        const totalBg = liveWorkers + liveJobs;
+        const nextLane: 'main' | 'worker' | 'hybrid' | undefined =
+          totalBg > 0 && rec.isRunning ? 'hybrid' : totalBg > 0 ? 'worker' : rec.isRunning ? 'main' : undefined;
+        if (!rec.isRunning && totalBg === 0 && (ap.phase === 'working' || storedWorkers > 0 || storedJobs > 0)) {
           next = {
             ...next,
-            phase: blocked > 0 ? 'blocked' : open > 0 ? 'waiting' : 'idle',
+            phase:
+              pendingApprovals > 0 || planStatus === 'awaiting_approval' || goalStatus === 'blocked' || blocked > 0
+                ? 'blocked'
+                : open > 0 || hasGoalSignal || hasPlanSignal
+                  ? 'waiting'
+                  : 'idle',
             runningWorkers: 0,
+            runningJobs: 0,
           };
-        } else if (this.getLiveWorkersForAgent && liveWorkers !== storedWorkers) {
-          next = {
-            ...next,
-            runningWorkers: liveWorkers,
-            ...(liveWorkers > 0 && ap.phase !== 'blocked' ? { phase: 'working' } : {}),
-          };
+        } else {
+          if (this.getLiveWorkersForAgent && liveWorkers !== storedWorkers) {
+            next = {
+              ...next,
+              runningWorkers: liveWorkers,
+              ...(liveWorkers > 0 && ap.phase !== 'blocked' ? { phase: 'working' } : {}),
+            };
+          }
+          if (this.getLiveBackgroundJobsForAgent && liveJobs !== storedJobs) {
+            next = {
+              ...next,
+              runningJobs: liveJobs,
+              ...(liveJobs > 0 && ap.phase !== 'blocked' ? { phase: 'working' } : {}),
+            };
+          }
+          if (nextLane && next.lane !== nextLane) {
+            next = { ...next, lane: nextLane };
+          }
         }
         const curSummary = typeof next.summary === 'string' ? next.summary.trim() : '';
         const curTitle = typeof next.title === 'string' ? next.title.trim() : '';
@@ -2849,37 +2915,221 @@ export class HostDatabase {
     const total = done + open;
     const liveWorkers = this.getLiveWorkersForAgent?.(agentId) ?? [];
     const runningWorkers = liveWorkers.length;
+    const allJobs = this.getLiveBackgroundJobsForAgent?.(agentId) ?? [];
+    const runningJobsList = allJobs.filter((j) => j.status === 'running');
+    const runningJobs = runningJobsList.length;
+    const totalBg = runningWorkers + runningJobs;
     const hasOpenTasks = open > 0 || blocked > 0;
+
+    let pendingApprovals = 0;
+    try {
+      const pendingRow = this.db
+        .prepare("SELECT COUNT(*) AS cnt FROM approvals WHERE agent_id = ? AND status = 'pending'")
+        .get(agentId) as { cnt?: number } | undefined;
+      pendingApprovals = Math.max(0, Number(pendingRow?.cnt ?? 0));
+    } catch {
+      pendingApprovals = 0;
+    }
+
+    let plan: ReturnType<HostDatabase['getAgentPlan']> = null;
+    try {
+      plan = this.getAgentPlan(agentId);
+    } catch {
+      plan = null;
+    }
+    const planActive = Boolean(
+      plan && (plan.status === 'awaiting_approval' || plan.status === 'planning'),
+    );
+
+    let goal: ReturnType<HostDatabase['getAgentGoal']> = null;
+    try {
+      goal = this.getAgentGoal(agentId);
+    } catch {
+      goal = null;
+    }
+    const goalActive = Boolean(goal && (goal.status === 'active' || goal.status === 'blocked'));
+
+    let workingState: ReturnType<HostDatabase['getAgentWorkingState']> = null;
+    try {
+      workingState = this.getAgentWorkingState(agentId);
+    } catch {
+      workingState = null;
+    }
+    const touchedFilesCount = workingState?.touchedFiles?.length ?? 0;
+    const lastVerif =
+      workingState?.verifications && workingState.verifications.length > 0
+        ? workingState.verifications[workingState.verifications.length - 1]
+        : null;
+    const lastVerificationPassed = lastVerif ? Boolean(lastVerif.passed) : null;
+
+    const liveStepFromHook = agent.isRunning ? this.getLiveStepForAgent?.(agentId) ?? null : null;
+    const prevLiveStep =
+      agent.isRunning &&
+      agent.activeProgress &&
+      typeof agent.activeProgress === 'object' &&
+      (agent.activeProgress as Record<string, unknown>).liveStep &&
+      typeof (agent.activeProgress as Record<string, unknown>).liveStep === 'object'
+        ? ((agent.activeProgress as Record<string, unknown>).liveStep as {
+            stepIndex: number;
+            toolName?: string;
+            detail?: string;
+            startedAtMs: number;
+          })
+        : null;
+    const liveStep = liveStepFromHook
+      ? {
+          stepIndex: liveStepFromHook.stepIndex,
+          ...(liveStepFromHook.toolName ? { toolName: liveStepFromHook.toolName } : {}),
+          ...(liveStepFromHook.detail ? { detail: liveStepFromHook.detail } : {}),
+          startedAtMs: liveStepFromHook.startedAtMs,
+        }
+      : prevLiveStep;
+
+    const isNeedsYou =
+      pendingApprovals > 0 ||
+      plan?.status === 'awaiting_approval' ||
+      goal?.status === 'blocked' ||
+      agent.awaitingUserResponse != null;
+
+    const kind: 'needs_you' | 'workers' | 'goal' | 'plan' | 'live_step' | 'tasks' | 'idle' =
+      isNeedsYou
+        ? 'needs_you'
+        : totalBg > 0
+          ? 'workers'
+          : goal?.status === 'active'
+            ? 'goal'
+            : plan?.status === 'planning'
+              ? 'plan'
+              : liveStep
+                ? 'live_step'
+                : hasOpenTasks
+                  ? 'tasks'
+                  : 'idle';
+
+    const lane: 'main' | 'worker' | 'hybrid' | undefined =
+      totalBg > 0 && agent.isRunning
+        ? 'hybrid'
+        : totalBg > 0
+          ? 'worker'
+          : agent.isRunning || liveStep
+            ? 'main'
+            : undefined;
+
+    const workerModel = liveWorkers.find((w) => w.model && w.model.trim())?.model?.trim();
+
     const phase: 'idle' | 'waiting' | 'working' | 'blocked' =
-      blocked > 0 ? 'blocked' : agent.isRunning || runningWorkers > 0 ? 'working' : open > 0 ? 'waiting' : 'idle';
+      isNeedsYou || blocked > 0
+        ? 'blocked'
+        : agent.isRunning || totalBg > 0 || goal?.status === 'active'
+          ? 'working'
+          : open > 0 || plan?.status === 'planning'
+            ? 'waiting'
+            : 'idle';
+
     const leadTask = pickLeadOpenTask(tasks);
+    const liveStepLabel =
+      liveStepFromHook?.label?.trim() ||
+      (liveStep
+        ? [
+            liveStep.toolName ?? '执行中',
+            liveStep.detail ? liveStep.detail : '',
+          ]
+            .filter(Boolean)
+            .join(' · ')
+        : '');
+
+    const currentStep = (() => {
+      if (pendingApprovals > 0) return `待确认操作（${pendingApprovals}）`;
+      if (plan?.status === 'awaiting_approval') {
+        return formatTaskShortTitle(plan.title ? `计划待确认：${plan.title}` : '计划待确认', 48);
+      }
+      if (goal?.status === 'blocked') {
+        return formatTaskShortTitle(goal.blockReason || goal.objective || '目标受阻', 48);
+      }
+      if (agent.awaitingUserResponse != null) return '等待你的回复';
+      if (liveStepLabel && agent.isRunning) return formatTaskShortTitle(liveStepLabel, 48);
+      if (liveWorkers.length > 0) {
+        return formatTaskShortTitle(liveWorkers[0]!.lastActivity || liveWorkers[0]!.title, 48);
+      }
+      if (runningJobsList.length > 0) {
+        return formatTaskShortTitle(runningJobsList[0]!.command, 48);
+      }
+      if (goal?.status === 'active') {
+        return formatTaskShortTitle(goal.objective, 48);
+      }
+      if (plan?.status === 'planning') {
+        return formatTaskShortTitle(plan.title || '正在制定计划', 48);
+      }
+      if (leadTask) return formatTaskShortTitle(leadTask.title, 48);
+      return '';
+    })();
+
     const shortTitle = leadTask
       ? formatTaskShortTitle(leadTask.title, 36)
-      : liveWorkers.length > 0
-        ? formatTaskShortTitle(liveWorkers[0]!.title, 36)
-        : '';
+      : planActive && plan?.title
+        ? formatTaskShortTitle(plan.title, 36)
+        : goalActive && goal?.objective
+          ? formatTaskShortTitle(goal.objective, 36)
+          : liveWorkers.length > 0
+            ? formatTaskShortTitle(liveWorkers[0]!.title, 36)
+            : runningJobsList.length > 0
+              ? formatTaskShortTitle(runningJobsList[0]!.command, 36)
+              : liveStepLabel
+                ? formatTaskShortTitle(`第 ${liveStep!.stepIndex} 步 · ${liveStepLabel}`, 36)
+                : '';
+
     const summary = shortTitle
       ? shortTitle
-      : hasOpenTasks
-        ? `${done}/${total} tasks done${blocked > 0 ? ` (${blocked} for review)` : ''}`
-        : runningWorkers > 0
-          ? `${runningWorkers} background worker${runningWorkers > 1 ? 's' : ''} running`
-          : agent.isRunning
-            ? 'Working'
-            : 'Idle';
-    const activeProgress =
-      hasOpenTasks || runningWorkers > 0
-        ? {
-            ...(shortTitle ? { title: shortTitle } : {}),
-            summary,
-            phase,
-            done,
-            total,
-            open,
-            blocked,
-            runningWorkers,
-          }
-        : null;
+      : currentStep
+        ? currentStep
+        : hasOpenTasks
+          ? `${done}/${total} tasks done${blocked > 0 ? ` (${blocked} for review)` : ''}`
+          : totalBg > 0
+            ? `${totalBg} background task${totalBg > 1 ? 's' : ''} running`
+            : agent.isRunning
+              ? 'Working'
+              : 'Idle';
+
+    const shouldPersist =
+      hasOpenTasks ||
+      totalBg > 0 ||
+      Boolean(liveStep) ||
+      pendingApprovals > 0 ||
+      planActive ||
+      goalActive;
+
+    const activeProgress = shouldPersist
+      ? {
+          ...(shortTitle ? { title: shortTitle } : {}),
+          summary,
+          ...(currentStep ? { currentStep } : {}),
+          phase,
+          kind,
+          ...(lane ? { lane } : {}),
+          ...(workerModel ? { workerModel } : {}),
+          done,
+          total,
+          open,
+          blocked,
+          runningWorkers,
+          ...(runningJobs > 0 ? { runningJobs } : {}),
+          ...(pendingApprovals > 0 ? { pendingApprovals } : {}),
+          ...(plan && plan.status !== 'inactive'
+            ? { planStatus: plan.status, ...(plan.title ? { planTitle: plan.title } : {}) }
+            : {}),
+          ...(goal
+            ? {
+                goalStatus: goal.status,
+                ...(goal.objective ? { goalObjective: goal.objective } : {}),
+                goalRound: goal.roundsCompleted,
+                goalMaxRounds: goal.maxRounds,
+              }
+            : {}),
+          ...(touchedFilesCount > 0 ? { touchedFilesCount } : {}),
+          ...(lastVerificationPassed !== null ? { lastVerificationPassed } : {}),
+          ...(liveStep ? { liveStep } : {}),
+        }
+      : null;
     this.updateAgentFields(agentId, { activeProgress });
     return activeProgress;
   }
@@ -2890,6 +3140,43 @@ export class HostDatabase {
     const tasks = this.listAgentTasks(agentId);
     const activeProgress = this.recomputeActiveProgress(agentId);
     const workers = this.getLiveWorkersForAgent?.(agentId) ?? [];
+    const backgroundJobs = this.getLiveBackgroundJobsForAgent?.(agentId) ?? [];
+    let plan: ReturnType<HostDatabase['getAgentPlan']> = null;
+    let goal: ReturnType<HostDatabase['getAgentGoal']> = null;
+    let workingState: ReturnType<HostDatabase['getAgentWorkingState']> = null;
+    let pendingApprovalsCount = 0;
+    let fileSnapshotsCount = 0;
+    try {
+      plan = this.getAgentPlan(agentId);
+    } catch {
+      plan = null;
+    }
+    try {
+      goal = this.getAgentGoal(agentId);
+    } catch {
+      goal = null;
+    }
+    try {
+      workingState = this.getAgentWorkingState(agentId);
+    } catch {
+      workingState = null;
+    }
+    try {
+      const pRow = this.db
+        .prepare("SELECT COUNT(*) AS cnt FROM approvals WHERE agent_id = ? AND status = 'pending'")
+        .get(agentId) as { cnt?: number } | undefined;
+      pendingApprovalsCount = Math.max(0, Number(pRow?.cnt ?? 0));
+    } catch {
+      pendingApprovalsCount = 0;
+    }
+    try {
+      const sRow = this.db
+        .prepare('SELECT COUNT(*) AS cnt FROM turn_file_snapshots WHERE agent_id = ?')
+        .get(agentId) as { cnt?: number } | undefined;
+      fileSnapshotsCount = Math.max(0, Number(sRow?.cnt ?? 0));
+    } catch {
+      fileSnapshotsCount = 0;
+    }
     const activity = tasks.slice(0, 10).map((t) => ({
       kind: 'task',
       label: `${t.title} (${t.status})`,
@@ -2902,6 +3189,12 @@ export class HostDatabase {
       activeProgress,
       tasks,
       workers,
+      backgroundJobs,
+      plan,
+      goal,
+      workingState,
+      pendingApprovalsCount,
+      fileSnapshotsCount,
       activity,
     };
   }

@@ -86,6 +86,62 @@ export function summarizeToolDetail(toolName: string, args: Record<string, unkno
   return candidate ? scrubPreview(candidate, 64) : '';
 }
 
+/**
+ * Formats a concise, user-facing semantic label for an active tool call
+ * across task capsules, desktop widgets, and Live Activities.
+ */
+export function formatSemanticToolStep(
+  toolName: string,
+  detail?: string,
+  lang: 'zh' | 'en' = 'zh',
+): string {
+  const n = toolName.trim();
+  const d = detail ? scrubPreview(detail, 32) : '';
+  const suffix = d ? ` · ${d}` : '';
+  const isZh = lang === 'zh';
+
+  if (/^box_exec$|^run_command$|^shell$|^bash$|^await_shell$/i.test(n)) {
+    return (isZh ? '执行命令' : 'Running command') + suffix;
+  }
+  if (/^box_read_file$|^read_file$/i.test(n)) {
+    return (isZh ? '读取文件' : 'Reading file') + suffix;
+  }
+  if (/^box_write_file$|^write_file$/i.test(n)) {
+    return (isZh ? '写入文件' : 'Writing file') + suffix;
+  }
+  if (/^box_edit_file$|^box_apply_patch$|^edit_file$/i.test(n)) {
+    return (isZh ? '修改代码' : 'Editing file') + suffix;
+  }
+  if (/^box_grep$|^grep$|^search_files$/i.test(n)) {
+    return (isZh ? '检索代码' : 'Searching code') + suffix;
+  }
+  if (/web_?search|search_web|fetch_?url|browse/i.test(n)) {
+    return (isZh ? '检索网页' : 'Searching web') + suffix;
+  }
+  if (/SendVoiceNote|tts|voice/i.test(n)) {
+    return (isZh ? '合成语音' : 'Synthesizing voice') + suffix;
+  }
+  if (/GenerateImage/i.test(n)) {
+    return (isZh ? '生成图片' : 'Generating image') + suffix;
+  }
+  if (/GenerateVideo/i.test(n)) {
+    return (isZh ? '生成视频' : 'Generating video') + suffix;
+  }
+  if (/spawn|subagent|RunWorkflow/i.test(n)) {
+    return (isZh ? '调度子线程' : 'Running subagent') + suffix;
+  }
+  if (/computer_act|computer_driver|oasis_act/i.test(n)) {
+    return (isZh ? '操作电脑' : 'Controlling screen') + suffix;
+  }
+  if (/PlanMode/i.test(n)) {
+    return (isZh ? '更新计划' : 'Updating plan') + suffix;
+  }
+  if (/Goal/i.test(n)) {
+    return (isZh ? '推进目标' : 'Advancing goal') + suffix;
+  }
+  return n + suffix;
+}
+
 const STATUS_CHECK_ZH_RE =
   /^(?:现在|目前|请问|喂|嘿)?\s*(?:进展|进度|情况|测试|任务)?\s*(?:如何|怎么样|咋样|咋样了|怎么样了|好了吗|好了没|弄好了吗|做完了吗|搞定了吗|完成了吗|卡住了吗|卡了吗|还在跑吗|还在做吗|还在弄吗|在干嘛|在做什么|什么情况|跑到哪了|哪一步了|还要多久|多久)[？?！!。.\s]*$/i;
 

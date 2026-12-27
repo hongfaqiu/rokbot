@@ -56,6 +56,7 @@ import {
   formatDeferredToolCatalog,
   formatGoalRuntimeSection,
   formatLiveStatusReply,
+  formatSemanticToolStep,
   HybridMemoryEngine,
   IdleCompactionScheduler,
   isCancelOrRedirectToolMessage,
@@ -760,6 +761,7 @@ export class AgentKernel {
           { action: 'created', itemId: act.id, agentId: job.agentId },
           { ownerUserId: conv.ownerUserId, agentId: job.agentId },
         );
+        this.syncActiveProgress(job.agentId, { publish: true });
       },
     });
     this.backgroundWatchdog = new BackgroundWorkWatchdog(
@@ -876,6 +878,19 @@ export class AgentKernel {
         };
       });
     };
+    this.db.getLiveBackgroundJobsForAgent = (agentId: string) =>
+      this.backgroundJobs.listJobs(agentId);
+    this.db.getLiveStepForAgent = (agentId: string) => {
+      const snap = this.turnSteer.getTurnSnapshot(agentId);
+      if (!snap?.activeTool) return null;
+      return {
+        stepIndex: Math.max(1, snap.activeTool.stepIndex),
+        toolName: snap.activeTool.toolName,
+        ...(snap.activeTool.detail ? { detail: snap.activeTool.detail } : {}),
+        label: formatSemanticToolStep(snap.activeTool.toolName, snap.activeTool.detail, 'zh'),
+        startedAtMs: snap.activeTool.startedAtMs,
+      };
+    };
     this.groupOrchestrator = new GroupOrchestrator(db);
     this.proactive = new ProactiveEngine(db);
     this.proactive.setTriggerHandler(async (agentId, userId, promptHint) => {
@@ -958,6 +973,10 @@ export class AgentKernel {
           if (!goal || goal.status !== 'active') {
             this.cancelScheduledGoalRound(agentId);
           }
+          this.syncActiveProgress(agentId, { publish: true });
+        },
+        onProgressStateChanged: (agentId) => {
+          this.syncActiveProgress(agentId, { publish: true });
         },
         onSkillReview: (agentId, reviewId) => {
           const ag = this.db.getAgentRecord(agentId);
@@ -1957,7 +1976,19 @@ export class AgentKernel {
     const current = this.db.getAgentRecord(agentId);
     if (!current) return null;
     const hasLiveWorkers = (this.db.getLiveWorkersForAgent?.(agentId).length ?? 0) > 0;
-    if (current.activeProgress !== null || hasLiveWorkers || this.db.listAgentTasks(agentId).length > 0) {
+    const hasLiveJobs = (this.db.getLiveBackgroundJobsForAgent?.(agentId).filter((j) => j.status === 'running').length ?? 0) > 0;
+    const plan = this.planMode.get(agentId);
+    const hasPlan = plan.status === 'awaiting_approval' || plan.status === 'planning';
+    const goal = this.db.getAgentGoal(agentId);
+    const hasGoal = Boolean(goal && (goal.status === 'active' || goal.status === 'blocked'));
+    if (
+      current.activeProgress !== null ||
+      hasLiveWorkers ||
+      hasLiveJobs ||
+      hasPlan ||
+      hasGoal ||
+      this.db.listAgentTasks(agentId).length > 0
+    ) {
       this.db.recomputeActiveProgress(agentId);
     }
     const latest = this.db.getAgentRecord(agentId);
@@ -4800,11 +4831,29 @@ export class AgentKernel {
                 curForProg.activeProgress && typeof curForProg.activeProgress === 'object'
                   ? (curForProg.activeProgress as Record<string, unknown>)
                   : {};
+              const semanticLabel = formatSemanticToolStep(tc.name, toolDetail, 'zh');
+              const runningWorkers = (this.db.getLiveWorkersForAgent?.(convId) ?? []).length;
+              const runningJobs = (this.db.getLiveBackgroundJobsForAgent?.(convId) ?? []).filter(
+                (j) => j.status === 'running',
+              ).length;
+              const hasBg = runningWorkers + runningJobs > 0;
+              const prevKind = typeof prevAp.kind === 'string' ? prevAp.kind : undefined;
+              const nextKind =
+                prevKind === 'needs_you' || prevKind === 'workers' || prevKind === 'goal'
+                  ? prevKind
+                  : hasBg
+                    ? 'workers'
+                    : 'live_step';
               const nextAp = {
                 ...prevAp,
-                phase: 'working',
-                title: `第 ${turnState.stepIndex + 1} 步 · ${tc.name}`,
-                summary: toolDetail ? `${tc.name}: ${toolDetail}` : tc.name,
+                phase: prevKind === 'needs_you' ? 'blocked' : 'working',
+                kind: nextKind,
+                lane: hasBg ? 'hybrid' : 'main',
+                runningWorkers,
+                ...(runningJobs > 0 ? { runningJobs } : {}),
+                title: `第 ${turnState.stepIndex + 1} 步 · ${semanticLabel}`,
+                currentStep: semanticLabel,
+                summary: semanticLabel,
                 liveStep: {
                   stepIndex: turnState.stepIndex + 1,
                   toolName: tc.name,
@@ -6457,6 +6506,7 @@ export class AgentKernel {
         .prepare("UPDATE approvals SET status = ?, decision = ?, resolved_at_ms = ? WHERE agent_id = ? AND entry_id = ? AND status = 'pending'")
         .run(status, params.decision, now, params.agentId, params.entryId);
       if (claim.changes === 0) return;
+      this.syncActiveProgress(params.agentId, { publish: true });
       if (status === 'always-allowed') {
         const sig = aprRow.action_signature ?? `${String(box.toolName ?? 'box_exec')}:${String(box.command ?? '')}`;
         this.tools.recordAlwaysAllow(params.agentId, params.entryId, msgType, sig);
@@ -7744,6 +7794,7 @@ export class AgentKernel {
     if (record.status === 'error') {
       return { ok: false, subagentId: record.id, error: record.error ?? 'Subagent rejected' };
     }
+    this.syncActiveProgress(params.conversationAgentId, { publish: true });
     return { ok: true, subagentId: record.id, status: 'running' };
   }
 
@@ -8028,7 +8079,75 @@ export class AgentKernel {
   }
 
   stopSubagent(subagentId: string, reason?: string, parentAgentId?: string): boolean {
-    return this.subagents.abortSubagent(subagentId, reason, parentAgentId);
+    const ok = this.subagents.abortSubagent(subagentId, reason, parentAgentId);
+    if (parentAgentId) {
+      this.syncActiveProgress(parentAgentId, { publish: true });
+    }
+    return ok;
+  }
+
+  cancelActiveTool(agentId: string): { ok: boolean; cancelled: boolean } {
+    const cancelled = this.turnSteer.cancelActiveTool(agentId);
+    if (cancelled) {
+      this.syncActiveProgress(agentId, { publish: true });
+    }
+    return { ok: true, cancelled };
+  }
+
+  stopBackgroundJob(agentId: string, jobId: string) {
+    const res = this.backgroundJobs.stopJob(agentId, jobId);
+    this.syncActiveProgress(agentId, { publish: true });
+    return res;
+  }
+
+  async resolvePlanDecision(
+    agentId: string,
+    userId: string,
+    decision: 'approve' | 'reject' | 'exit',
+    feedback = '',
+  ) {
+    const plan =
+      decision === 'approve'
+        ? this.planMode.approve(agentId, feedback)
+        : decision === 'reject'
+          ? this.planMode.reject(agentId, feedback)
+          : this.planMode.exit(agentId);
+    this.syncActiveProgress(agentId, { publish: true });
+    if (decision === 'approve') {
+      const prompt = feedback.trim()
+        ? `计划已确认，请按计划开始执行。补充说明：${feedback.trim()}`
+        : '计划已确认，请按计划开始执行。';
+      await this.sendPrompt({ agentId, userId, prompt, clientNonce: `plan-approve-${uuid().slice(0, 12)}` });
+    }
+    return { ok: true, plan };
+  }
+
+  controlGoal(agentId: string, action: 'pause' | 'resume' | 'clear') {
+    if (action === 'clear') {
+      this.cancelScheduledGoalRound(agentId);
+      this.db.clearAgentGoal(agentId);
+      this.syncActiveProgress(agentId, { publish: true });
+      return { ok: true, goal: null };
+    }
+    const existing = this.db.getAgentGoal(agentId);
+    if (!existing) {
+      return { ok: false, error: 'No active goal found', goal: null };
+    }
+    const nextStatus = action === 'pause' ? 'paused' : 'active';
+    if (nextStatus === 'paused') {
+      this.cancelScheduledGoalRound(agentId);
+    }
+    const goal = this.db.upsertAgentGoal({
+      ...existing,
+      status: nextStatus,
+      ...(nextStatus === 'active'
+        ? { blockCode: null, blockReason: null, consecutiveNoProgress: 0, consecutiveErrors: 0 }
+        : {}),
+      version: existing.version + 1,
+      updatedAtMs: Date.now(),
+    });
+    this.syncActiveProgress(agentId, { publish: true });
+    return { ok: true, goal };
   }
 
   async runVoiceTurn(

@@ -1335,6 +1335,79 @@ export class RokBotApi {
     return this.transport.rpc('interruptAgentRun', { id });
   }
 
+  getSessionProjection(agentId: string): Promise<{
+    ok: boolean;
+    projection: {
+      version: number;
+      agentId: string;
+      generatedAtMs: number;
+      status: { isRunning: boolean; awaitingUserResponse: unknown | null };
+      plan: {
+        status: string;
+        title?: string;
+        content?: string;
+        feedback?: string;
+        version?: number;
+      } | null;
+      goal: {
+        objective?: string;
+        status: string;
+        roundsCompleted?: number;
+        maxRounds?: number;
+        blockReason?: string | null;
+      } | null;
+      workingState: {
+        touchedFiles?: string[];
+        verifications?: Array<{ command: string; passed: boolean; summary?: string; atMs?: number }>;
+      };
+      activeSubagents?: Array<{
+        id: string;
+        prompt?: string;
+        subagentType?: string;
+        status?: string;
+        startedAtMs?: number;
+        stepsCompleted?: number;
+      }>;
+      backgroundJobs?: Array<{
+        jobId: string;
+        command: string;
+        status: string;
+        startedAtMs?: number;
+        exitCode?: number | null;
+      }>;
+      pendingApprovalsCount?: number;
+      fileSnapshotsCount?: number;
+    };
+  }> {
+    return this.transport.rpc('getSessionProjection', { agentId });
+  }
+
+  cancelActiveTool(agentId: string): Promise<{ ok: boolean; cancelled: boolean }> {
+    return this.transport.rpc('cancelActiveTool', { agentId });
+  }
+
+  stopBackgroundJob(
+    agentId: string,
+    jobId: string,
+  ): Promise<{ ok: boolean; job?: { jobId: string; status: string }; error?: string }> {
+    return this.transport.rpc('stopBackgroundJob', { agentId, jobId });
+  }
+
+  resolvePlanMode(
+    agentId: string,
+    decision: 'approve' | 'reject' | 'exit',
+    feedback = '',
+  ): Promise<{ ok: boolean; plan?: { status: string; title?: string } }> {
+    return this.transport.rpc('resolvePlanMode', { agentId, decision, feedback });
+  }
+
+  controlAgentGoal(
+    agentId: string,
+    action: 'pause' | 'resume' | 'clear',
+  ): Promise<{ ok: boolean; goal?: { status: string; objective?: string } | null }> {
+    return this.transport.rpc('controlAgentGoal', { agentId, action });
+  }
+
   startFreshConversation(id: string): Promise<null> {
     return this.transport.rpc('startFreshConversation', { id });
   }

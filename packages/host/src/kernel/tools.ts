@@ -2380,6 +2380,7 @@ export interface ToolRunnerHooks {
   }) => Promise<WorkflowResult>;
   activateDeferredToolsFn?: (convId: string, toolNames: string[]) => void;
   onGoalUpdated?: (agentId: string) => void;
+  onProgressStateChanged?: (agentId: string) => void;
   onTasksChanged?: (agentId: string) => void;
   onSkillReview?: (agentId: string, reviewId: string) => void;
   onCanvasUpdated?: (evt: {
@@ -4060,6 +4061,9 @@ export class ToolRunner {
       else if (action === 'reject') plan = this.hooks.planMode.reject(convId, feedback);
       else if (action === 'exit') plan = this.hooks.planMode.exit(convId);
       else plan = this.hooks.planMode.get(convId);
+      if (action !== 'status') {
+        this.hooks.onProgressStateChanged?.(convId);
+      }
       return { output: { ok: true, plan } };
     }
 
@@ -6295,6 +6299,7 @@ export class ToolRunner {
           env: { ...(sessionState?.env ?? {}), ...env },
           timeoutMs: typeof args.timeoutMs === 'number' ? args.timeoutMs : undefined,
         });
+        this.hooks.onProgressStateChanged?.(convId);
         return { output: { ok: true, background: true, job } };
       }
       if (sessionId && args.resetSession === true) {

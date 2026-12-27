@@ -62,23 +62,67 @@ public struct AgentActiveProgress: Sendable, Hashable, Codable {
     public var summary: String?
     public var currentStep: String?
     public var phase: String?
+    public var kind: String?
+    public var lane: String?
+    public var workerModel: String?
     public var done: Int
     public var total: Int
     public var open: Int
     public var blocked: Int
+    public var runningWorkers: Int
+    public var runningJobs: Int
+    public var pendingApprovals: Int
+    public var planStatus: String?
+    public var planTitle: String?
+    public var goalStatus: String?
+    public var goalObjective: String?
+    public var goalRound: Int?
+    public var goalMaxRounds: Int?
+    public var touchedFilesCount: Int
+    public var lastVerificationPassed: Bool?
+    public var liveStepIndex: Int?
+    public var liveStepToolName: String?
+    public var liveStepDetail: String?
+    public var liveStepStartedAtMs: Double?
     public var steps: [AgentProgressStep]
 
     public init(title: String? = nil, summary: String? = nil, currentStep: String? = nil,
-                phase: String? = nil, done: Int = 0, total: Int = 0, open: Int = 0,
-                blocked: Int = 0, steps: [AgentProgressStep] = []) {
+                phase: String? = nil, kind: String? = nil, lane: String? = nil,
+                workerModel: String? = nil, done: Int = 0, total: Int = 0, open: Int = 0,
+                blocked: Int = 0, runningWorkers: Int = 0, runningJobs: Int = 0,
+                pendingApprovals: Int = 0, planStatus: String? = nil, planTitle: String? = nil,
+                goalStatus: String? = nil, goalObjective: String? = nil,
+                goalRound: Int? = nil, goalMaxRounds: Int? = nil,
+                touchedFilesCount: Int = 0, lastVerificationPassed: Bool? = nil,
+                liveStepIndex: Int? = nil, liveStepToolName: String? = nil,
+                liveStepDetail: String? = nil, liveStepStartedAtMs: Double? = nil,
+                steps: [AgentProgressStep] = []) {
         self.title = title
         self.summary = summary
         self.currentStep = currentStep
         self.phase = phase
+        self.kind = kind
+        self.lane = lane
+        self.workerModel = workerModel
         self.done = done
         self.total = total
         self.open = open
         self.blocked = blocked
+        self.runningWorkers = runningWorkers
+        self.runningJobs = runningJobs
+        self.pendingApprovals = pendingApprovals
+        self.planStatus = planStatus
+        self.planTitle = planTitle
+        self.goalStatus = goalStatus
+        self.goalObjective = goalObjective
+        self.goalRound = goalRound
+        self.goalMaxRounds = goalMaxRounds
+        self.touchedFilesCount = touchedFilesCount
+        self.lastVerificationPassed = lastVerificationPassed
+        self.liveStepIndex = liveStepIndex
+        self.liveStepToolName = liveStepToolName
+        self.liveStepDetail = liveStepDetail
+        self.liveStepStartedAtMs = liveStepStartedAtMs
         self.steps = steps
     }
 
@@ -88,13 +132,34 @@ public struct AgentActiveProgress: Sendable, Hashable, Codable {
         let summary = json["summary"]?.text ?? json["text"]?.text
         let currentStep = json["currentStep"]?.text ?? json["step"]?.text
         let phase = json["phase"]?.text
+        let kind = json["kind"]?.text
+        let lane = json["lane"]?.text
+        let workerModel = json["workerModel"]?.text
         let done = json["done"]?.int ?? json["completedCount"]?.int ?? 0
         let total = json["total"]?.int ?? json["totalCount"]?.int ?? 0
         let open = json["open"]?.int ?? 0
         let blocked = json["blocked"]?.int ?? 0
+        let runningWorkers = json["runningWorkers"]?.int ?? 0
+        let runningJobs = json["runningJobs"]?.int ?? 0
+        let pendingApprovals = json["pendingApprovals"]?.int ?? 0
+        let planStatus = json["planStatus"]?.text
+        let planTitle = json["planTitle"]?.text
+        let goalStatus = json["goalStatus"]?.text
+        let goalObjective = json["goalObjective"]?.text
+        let goalRound = json["goalRound"]?.int
+        let goalMaxRounds = json["goalMaxRounds"]?.int
+        let touchedFilesCount = json["touchedFilesCount"]?.int ?? 0
+        let lastVerificationPassed = json["lastVerificationPassed"]?.bool
+        let liveStepObj = json["liveStep"]
+        let liveStepIndex = liveStepObj?["stepIndex"]?.int
+        let liveStepToolName = liveStepObj?["toolName"]?.text
+        let liveStepDetail = liveStepObj?["detail"]?.text
+        let liveStepStartedAtMs = liveStepObj?["startedAtMs"]?.double
         let rawSteps = json["steps"]?.array ?? json["tasks"]?.array ?? json["items"]?.array ?? []
         let steps = rawSteps.enumerated().compactMap { AgentProgressStep(json: $1, index: $0) }
-        if title == nil && summary == nil && currentStep == nil && total == 0 && steps.isEmpty {
+        let hasRichSignal = runningWorkers > 0 || runningJobs > 0 || pendingApprovals > 0 ||
+            planStatus != nil || goalStatus != nil || liveStepIndex != nil
+        if title == nil && summary == nil && currentStep == nil && total == 0 && steps.isEmpty && !hasRichSignal {
             return nil
         }
         self.init(
@@ -102,10 +167,28 @@ public struct AgentActiveProgress: Sendable, Hashable, Codable {
             summary: summary,
             currentStep: currentStep,
             phase: phase,
+            kind: kind,
+            lane: lane,
+            workerModel: workerModel,
             done: done,
             total: total,
             open: open,
             blocked: blocked,
+            runningWorkers: runningWorkers,
+            runningJobs: runningJobs,
+            pendingApprovals: pendingApprovals,
+            planStatus: planStatus,
+            planTitle: planTitle,
+            goalStatus: goalStatus,
+            goalObjective: goalObjective,
+            goalRound: goalRound,
+            goalMaxRounds: goalMaxRounds,
+            touchedFilesCount: touchedFilesCount,
+            lastVerificationPassed: lastVerificationPassed,
+            liveStepIndex: liveStepIndex,
+            liveStepToolName: liveStepToolName,
+            liveStepDetail: liveStepDetail,
+            liveStepStartedAtMs: liveStepStartedAtMs,
             steps: steps
         )
     }

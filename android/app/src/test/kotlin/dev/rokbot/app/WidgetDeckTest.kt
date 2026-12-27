@@ -251,4 +251,31 @@ class WidgetDeckTest {
         assertEquals("b1", reset.resolvedHero?.agentId)
         WidgetDeckStore.clear(context)
     }
+
+    @Test
+    fun compactStatusLabelReflectsWorkerLanePlanReviewAndGoalRounds() {
+        val workerItem = WidgetDeckItem(
+            agentId = "w1",
+            name = "Worker",
+            statusKind = "running",
+            progress = dev.rokbot.app.widget.WidgetDeckProgress(lane = "worker", runningWorkers = 1)
+        )
+        assertEquals("后台 · 可聊", workerItem.compactStatusLabel(isZh = true))
+
+        val planItem = WidgetDeckItem(
+            agentId = "p1",
+            name = "Planner",
+            statusKind = "pending",
+            progress = dev.rokbot.app.widget.WidgetDeckProgress(planStatus = "awaiting_approval")
+        )
+        assertEquals("计划待审", planItem.compactStatusLabel(isZh = true))
+
+        val goalItem = WidgetDeckItem(
+            agentId = "g1",
+            name = "Goal",
+            statusKind = "running",
+            progress = dev.rokbot.app.widget.WidgetDeckProgress(goalRound = 3, goalMaxRounds = 12)
+        )
+        assertEquals("3/12", goalItem.compactStatusLabel(isZh = true))
+    }
 }

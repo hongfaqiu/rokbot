@@ -452,11 +452,35 @@ private struct ChatContentView: View {
     }
 
     private var resolvedTaskSubtitle: String {
-        if let prog = resolvedActiveProgress, prog.total > 0 {
-            return "\(prog.done)/\(prog.total) · \(isAgentActiveRunning ? L10n.t("后台运行中", "Running") : L10n.t("任务进度", "Progress"))"
+        if let prog = resolvedActiveProgress {
+            if prog.planStatus == "awaiting_approval" {
+                return L10n.t("待你确认 · 计划评审", "Needs you · Plan review")
+            }
+            if prog.pendingApprovals > 0 {
+                return L10n.t("待确认 (\(prog.pendingApprovals))", "Needs approval (\(prog.pendingApprovals))")
+            }
+            if prog.goalStatus == "blocked" {
+                return L10n.t("目标受阻", "Goal blocked")
+            }
+            let bgTotal = max(0, prog.runningWorkers) + max(0, prog.runningJobs)
+            if prog.lane == "worker" || (bgTotal > 0 && !isAgentActiveRunning) {
+                return L10n.t("后台子线程 · 主聊可用", "Background · Chat ready")
+            }
+            if bgTotal > 0 && isAgentActiveRunning {
+                return L10n.t("主聊 + 后台协同", "Main + Background")
+            }
+            if let stepIdx = prog.liveStepIndex, isAgentActiveRunning {
+                return L10n.t("第 \(stepIdx) 步", "Step \(stepIdx)")
+            }
+            if let maxR = prog.goalMaxRounds, maxR > 0, prog.goalStatus == "active" {
+                return L10n.t("目标 \(prog.goalRound ?? 0)/\(maxR)", "Goal \(prog.goalRound ?? 0)/\(maxR)")
+            }
+            if prog.total > 0 {
+                return "\(prog.done)/\(prog.total) · \(isAgentActiveRunning ? L10n.t("推进中", "Running") : L10n.t("任务进度", "Progress"))"
+            }
         }
         if isAgentActiveRunning {
-            return "• \(L10n.t("后台运行中", "Running"))"
+            return "• \(L10n.t("运行中", "Running"))"
         }
         return L10n.t("任务进度", "Task progress")
     }
@@ -2501,6 +2525,24 @@ private struct ChatContentView: View {
                             .frame(width: 30, height: 30)
                             .background(agent.notifyOnUpdatesEnabled ? p.accent : p.bgSurface2)
                             .clipShape(Circle())
+                    }
+                    .buttonStyle(.plain)
+                }
+
+                if isAgentActiveRunning, resolvedActiveProgress?.liveStepIndex != nil {
+                    Button {
+                        RokBotHaptics.tick()
+                        Task { await vm.skipActiveStep() }
+                    } label: {
+                        HStack(spacing: 4) {
+                            Image(systemName: "forward.end.fill").font(.system(size: 10))
+                            Text(L10n.t("跳过此步", "Skip")).font(.system(size: 12, weight: .semibold))
+                        }
+                        .foregroundStyle(p.textPrimary)
+                        .padding(.horizontal, 10)
+                        .frame(height: 30)
+                        .background(p.bgSurface2)
+                        .clipShape(Capsule())
                     }
                     .buttonStyle(.plain)
                 }

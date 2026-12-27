@@ -282,6 +282,16 @@ private struct RokBotSmartWidgetEntryView: View {
                                     .font(.system(size: 11.5, weight: .medium))
                                     .foregroundStyle(reasonTextColor(hero.statusKind))
                                     .lineLimit(1)
+
+                                if let p = hero.progress, (p.total > 0 || (p.runningWorkers ?? 0) + (p.runningJobs ?? 0) > 0) {
+                                    let bgTotal = (p.runningWorkers ?? 0) + (p.runningJobs ?? 0)
+                                    Text(p.total > 0 ? "\(p.done)/\(p.total)" : (isZh ? "\(bgTotal) 后台" : "\(bgTotal) bg"))
+                                        .font(.system(size: 10, weight: .semibold).monospacedDigit())
+                                        .foregroundStyle(textSecondary)
+                                        .padding(.horizontal, 5)
+                                        .padding(.vertical, 1)
+                                        .background(surfaceSecondary, in: Capsule())
+                                }
                             }
 
                             Text(hero.preview)
@@ -483,6 +493,20 @@ private struct RokBotSmartWidgetEntryView: View {
     }
 
     private func compactStatusLabel(_ item: WidgetDeckItem) -> String {
+        if item.progress?.planStatus == "awaiting_approval" {
+            return isZh ? "计划待审" : "Review plan"
+        }
+        if item.statusKind == .running {
+            if item.progress?.lane == "worker" {
+                return isZh ? "后台 · 可聊" : "Bg · Ready"
+            }
+            if let r = item.progress?.goalRound, let maxR = item.progress?.goalMaxRounds, maxR > 0 {
+                return "\(r)/\(maxR)"
+            }
+            if let p = item.progress, p.total > 0 {
+                return "\(p.done)/\(p.total)"
+            }
+        }
         switch item.statusKind {
         case .pending: return isZh ? "待确认" : "Action"
         case .running: return isZh ? "进行中" : "Active"

@@ -1043,6 +1043,59 @@ export class RpcRouter {
         return this.deps.kernel.interruptAgentRun(id);
       }
 
+      case 'getSessionProjection': {
+        const agentId = optStr(args, 'agentId', method) ?? optStr(args, 'id', method);
+        if (!agentId) throw badRequest(`${method}: args.agentId: must be non-empty string`);
+        this.deps.auth.assertAgentAccess(auth, agentId);
+        return { ok: true, projection: this.deps.kernel.getSessionProjection(agentId) };
+      }
+
+      case 'cancelActiveTool': {
+        const agentId = optStr(args, 'agentId', method) ?? optStr(args, 'id', method);
+        if (!agentId) throw badRequest(`${method}: args.agentId: must be non-empty string`);
+        this.deps.auth.assertAgentAccess(auth, agentId);
+        return this.deps.kernel.cancelActiveTool(agentId);
+      }
+
+      case 'stopBackgroundJob': {
+        const agentId = optStr(args, 'agentId', method) ?? optStr(args, 'id', method);
+        const jobId = str(args, 'jobId', method, { min: 1 });
+        if (!agentId) throw badRequest(`${method}: args.agentId: must be non-empty string`);
+        this.deps.auth.assertAgentAccess(auth, agentId);
+        return this.deps.kernel.stopBackgroundJob(agentId, jobId);
+      }
+
+      case 'resolvePlanMode': {
+        const agentId = optStr(args, 'agentId', method) ?? optStr(args, 'id', method);
+        if (!agentId) throw badRequest(`${method}: args.agentId: must be non-empty string`);
+        this.deps.auth.assertAgentAccess(auth, agentId);
+        const rawDecision = str(args, 'decision', method, { min: 1 });
+        const decision =
+          rawDecision === 'approve' || rawDecision === 'reject' || rawDecision === 'exit'
+            ? rawDecision
+            : null;
+        if (!decision) {
+          throw badRequest(`${method}: args.decision: must be approve, reject, or exit`);
+        }
+        const feedback = optStr(args, 'feedback', method) ?? '';
+        return await this.deps.kernel.resolvePlanDecision(agentId, auth.user.id, decision, feedback);
+      }
+
+      case 'controlAgentGoal': {
+        const agentId = optStr(args, 'agentId', method) ?? optStr(args, 'id', method);
+        if (!agentId) throw badRequest(`${method}: args.agentId: must be non-empty string`);
+        this.deps.auth.assertAgentAccess(auth, agentId);
+        const rawAction = str(args, 'action', method, { min: 1 });
+        const action =
+          rawAction === 'pause' || rawAction === 'resume' || rawAction === 'clear'
+            ? rawAction
+            : null;
+        if (!action) {
+          throw badRequest(`${method}: args.action: must be pause, resume, or clear`);
+        }
+        return this.deps.kernel.controlGoal(agentId, action);
+      }
+
       case 'kickstartAgent': {
         const id = optStr(args, 'id', method) ?? optStr(args, 'agentId', method);
         if (!id) throw badRequest(`${method}: args.id: must be non-empty string`);

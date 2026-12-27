@@ -223,4 +223,40 @@ struct WidgetDeckTests {
         )
         #expect(snap.context == "audio")
     }
+
+    @Test("Decodes extended AgentActiveProgress and WidgetDeckProgress fields")
+    func decodesExtendedProgressFields() throws {
+        let raw = """
+        {
+          "kind": "workers",
+          "lane": "worker",
+          "workerModel": "gemini-2.5-pro",
+          "runningWorkers": 1,
+          "runningJobs": 2,
+          "pendingApprovals": 0,
+          "planStatus": "awaiting_approval",
+          "planTitle": "Ship v2",
+          "goalStatus": "active",
+          "goalRound": 3,
+          "goalMaxRounds": 10,
+          "touchedFilesCount": 4,
+          "lastVerificationPassed": true,
+          "liveStep": { "stepIndex": 5, "toolName": "box_exec", "detail": "pnpm test", "startedAtMs": 1766700000000 }
+        }
+        """
+        let json = try JSONDecoder().decode(JSONValue.self, from: Data(raw.utf8))
+        let ap = try #require(AgentActiveProgress(json: json))
+        #expect(ap.kind == "workers")
+        #expect(ap.lane == "worker")
+        #expect(ap.workerModel == "gemini-2.5-pro")
+        #expect(ap.runningWorkers == 1)
+        #expect(ap.runningJobs == 2)
+        #expect(ap.planStatus == "awaiting_approval")
+        #expect(ap.goalRound == 3)
+        #expect(ap.goalMaxRounds == 10)
+        #expect(ap.touchedFilesCount == 4)
+        #expect(ap.lastVerificationPassed == true)
+        #expect(ap.liveStepIndex == 5)
+        #expect(ap.liveStepToolName == "box_exec")
+    }
 }

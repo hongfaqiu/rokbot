@@ -126,15 +126,37 @@ data class PendingAction(
 )
 
 @Serializable
+data class ActiveProgressLiveStep(
+    val stepIndex: Int = 0,
+    val toolName: String? = null,
+    val detail: String? = null,
+    val startedAtMs: Long = 0L
+)
+
+@Serializable
 data class ActiveProgress(
     val title: String? = null,
     val summary: String? = null,
     val status: String? = null,
     val phase: String? = null,
+    val kind: String? = null,
+    val lane: String? = null,
+    val workerModel: String? = null,
     val percent: Int? = null,
     val done: Int? = null,
     val total: Int? = null,
     val runningWorkers: Int? = null,
+    val runningJobs: Int? = null,
+    val pendingApprovals: Int? = null,
+    val planStatus: String? = null,
+    val planTitle: String? = null,
+    val goalStatus: String? = null,
+    val goalObjective: String? = null,
+    val goalRound: Int? = null,
+    val goalMaxRounds: Int? = null,
+    val touchedFilesCount: Int? = null,
+    val lastVerificationPassed: Boolean? = null,
+    val liveStep: ActiveProgressLiveStep? = null,
     val currentStep: String? = null
 )
 

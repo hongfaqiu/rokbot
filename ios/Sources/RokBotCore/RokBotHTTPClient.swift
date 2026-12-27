@@ -721,6 +721,10 @@ public actor RokBotHTTPClient {
         _ = try await rpc("interruptAgentRun", args: .object(["id": .string(id)]))
     }
 
+    public func cancelActiveTool(agentId: String) async throws {
+        _ = try await rpc("cancelActiveTool", args: .object(["agentId": .string(agentId)]))
+    }
+
     public func startFreshConversation(id: String) async throws {
         _ = try await rpc("startFreshConversation", args: .object(["id": .string(id)]))
     }

@@ -2360,6 +2360,30 @@ private struct BotTaskProgressSheet: View {
                                         .font(.system(size: 14))
                                         .foregroundStyle(p.textSecondary)
                                 }
+                                if prog.lane != nil || prog.workerModel != nil || prog.touchedFilesCount > 0 || prog.lastVerificationPassed != nil {
+                                    HStack(spacing: 8) {
+                                        if let lane = prog.lane {
+                                            Text(lane == "worker" ? L10n.t("后台子线程 · 主聊可用", "Background · Chat ready") : (lane == "hybrid" ? L10n.t("主聊 + 后台", "Main + Bg") : L10n.t("主聊", "Main")))
+                                                .font(.system(size: 11, weight: .medium))
+                                                .foregroundStyle(p.accent)
+                                        }
+                                        if let model = prog.workerModel, !model.isEmpty {
+                                            Text(model)
+                                                .font(.system(size: 11, design: .monospaced))
+                                                .foregroundStyle(p.textSecondary)
+                                        }
+                                        if prog.touchedFilesCount > 0 {
+                                            Text(L10n.t("\(prog.touchedFilesCount) 个文件", "\(prog.touchedFilesCount) files"))
+                                                .font(.system(size: 11))
+                                                .foregroundStyle(p.textSecondary)
+                                        }
+                                        if let passed = prog.lastVerificationPassed {
+                                            Text(passed ? L10n.t("验证通过", "Verified") : L10n.t("验证失败", "Check failed"))
+                                                .font(.system(size: 11, weight: .medium))
+                                                .foregroundStyle(passed ? p.success : p.danger)
+                                        }
+                                    }
+                                }
                             }
                             .padding(16)
                         }

@@ -116,6 +116,32 @@ function extractProgress(summary: AgentSummary): WidgetDeckProgress | null {
   const obj = raw as Record<string, unknown>;
   const done = Number(obj.done ?? obj.completedCount ?? 0);
   const total = Number(obj.total ?? obj.totalCount ?? 0);
+  const runningWorkers = Number(obj.runningWorkers ?? 0);
+  const runningJobs = Number(obj.runningJobs ?? 0);
+  const goalRound = typeof obj.goalRound === 'number' && Number.isFinite(obj.goalRound) ? Math.max(0, Math.floor(obj.goalRound)) : undefined;
+  const goalMaxRounds = typeof obj.goalMaxRounds === 'number' && Number.isFinite(obj.goalMaxRounds) ? Math.max(0, Math.floor(obj.goalMaxRounds)) : undefined;
+  const liveStepObj = obj.liveStep && typeof obj.liveStep === 'object' ? (obj.liveStep as Record<string, unknown>) : null;
+  const startedAtMs =
+    liveStepObj && typeof liveStepObj.startedAtMs === 'number' && Number.isFinite(liveStepObj.startedAtMs)
+      ? Math.max(0, Math.floor(liveStepObj.startedAtMs))
+      : undefined;
+  const rawKind = typeof obj.kind === 'string' ? obj.kind : undefined;
+  const kind =
+    rawKind === 'needs_you' ||
+    rawKind === 'goal' ||
+    rawKind === 'plan' ||
+    rawKind === 'workers' ||
+    rawKind === 'live_step' ||
+    rawKind === 'tasks' ||
+    rawKind === 'idle'
+      ? rawKind
+      : undefined;
+  const rawLane = typeof obj.lane === 'string' ? obj.lane : undefined;
+  const lane = rawLane === 'main' || rawLane === 'worker' || rawLane === 'hybrid' ? rawLane : undefined;
+  const workerModel =
+    typeof obj.workerModel === 'string' && obj.workerModel.trim() ? obj.workerModel.trim() : undefined;
+  const planStatus =
+    typeof obj.planStatus === 'string' && obj.planStatus.trim() ? obj.planStatus.trim() : undefined;
   const currentStep =
     typeof obj.currentStep === 'string' && obj.currentStep.trim()
       ? obj.currentStep.trim()
@@ -126,13 +152,28 @@ function extractProgress(summary: AgentSummary): WidgetDeckProgress | null {
           : typeof obj.summary === 'string' && obj.summary.trim()
             ? obj.summary.trim()
             : null;
-  if (!Number.isFinite(total) || (total <= 0 && !currentStep)) {
+  const hasRichSignal =
+    runningWorkers > 0 ||
+    runningJobs > 0 ||
+    Boolean(planStatus) ||
+    Boolean(goalMaxRounds && goalMaxRounds > 0) ||
+    Boolean(kind && kind !== 'idle');
+  if (!Number.isFinite(total) || (total <= 0 && !currentStep && !hasRichSignal)) {
     return null;
   }
   return {
     done: Number.isFinite(done) && done > 0 ? Math.floor(done) : 0,
     total: Number.isFinite(total) && total > 0 ? Math.floor(total) : 0,
     currentStep,
+    ...(kind ? { kind } : {}),
+    ...(lane ? { lane } : {}),
+    ...(Number.isFinite(runningWorkers) && runningWorkers > 0 ? { runningWorkers: Math.floor(runningWorkers) } : {}),
+    ...(Number.isFinite(runningJobs) && runningJobs > 0 ? { runningJobs: Math.floor(runningJobs) } : {}),
+    ...(workerModel ? { workerModel } : {}),
+    ...(startedAtMs !== undefined ? { startedAtMs } : {}),
+    ...(planStatus ? { planStatus } : {}),
+    ...(goalRound !== undefined ? { goalRound } : {}),
+    ...(goalMaxRounds !== undefined ? { goalMaxRounds } : {}),
   };
 }
 
@@ -355,10 +396,29 @@ export function buildWidgetDeck(db: HostDatabase, opts: BuildWidgetDeckOptions):
   let unreadCountTotal = 0;
 
   const scoredItems: WidgetDeckItem[] = summaries.map((agent) => {
-    const isPendingAction = agent.pendingAction != null;
+    const progress = extractProgress(agent);
+    const apObj =
+      agent.activeProgress && typeof agent.activeProgress === 'object'
+        ? (agent.activeProgress as Record<string, unknown>)
+        : null;
+    const planStatus = typeof apObj?.planStatus === 'string' ? apObj.planStatus : undefined;
+    const goalStatus = typeof apObj?.goalStatus === 'string' ? apObj.goalStatus : undefined;
+    const pendingApprovals = Number(apObj?.pendingApprovals ?? 0);
+    const runningWorkersCount = Math.max(0, Number(apObj?.runningWorkers ?? 0));
+    const runningJobsCount = Math.max(0, Number(apObj?.runningJobs ?? 0));
+    const activeBgCount = runningWorkersCount + runningJobsCount;
+
+    const isPlanAwaitingApproval = planStatus === 'awaiting_approval';
+    const isGoalBlocked = goalStatus === 'blocked';
+    const isPendingAction = agent.pendingAction != null || pendingApprovals > 0 || isPlanAwaitingApproval || isGoalBlocked;
     const isHandoff = agent.awaitingUserResponse != null || handoffBoxAgents.has(agent.id);
     const isPending = isPendingAction || isHandoff;
-    const isRunning = Boolean(agent.isRunning || agent.isComposingMessage);
+    const isRunning = Boolean(
+      agent.isRunning ||
+        agent.isComposingMessage ||
+        activeBgCount > 0 ||
+        goalStatus === 'active',
+    );
     const lastMessageAt = agent.lastMessageAt ?? 0;
     const botSpokeLast =
       agent.lastMessageAuthorId !== 'user' && agent.lastMessagePreviewSource !== 'user';
@@ -373,7 +433,6 @@ export function buildWidgetDeck(db: HostDatabase, opts: BuildWidgetDeckOptions):
     else if (isRunning) runningCount += 1;
     else if (isUnread) unreadCountTotal += 1;
 
-    const progress = extractProgress(agent);
     const persona = inferLightweightPersona(agent, styleOverrides.get(agent.id));
     const hasActiveBox = activeBoxAgents.has(agent.id);
     const workFocused = isWorkFocusedBot(agent, persona, hasActiveBox);
@@ -404,7 +463,15 @@ export function buildWidgetDeck(db: HostDatabase, opts: BuildWidgetDeckOptions):
     if (isPending) {
       tier = 'attention';
       statusKind = 'pending';
-      if (agent.pendingAction?.kind === 'approval') {
+      if (isPlanAwaitingApproval) {
+        reasonCode = 'pending_approval';
+        reasonLabelZh = '计划待确认';
+        reasonLabelEn = 'Review plan';
+      } else if (isGoalBlocked) {
+        reasonCode = 'pending_question';
+        reasonLabelZh = '目标受阻';
+        reasonLabelEn = 'Goal blocked';
+      } else if (agent.pendingAction?.kind === 'approval' || pendingApprovals > 0) {
         reasonCode = 'pending_approval';
         reasonLabelZh = '待确认';
         reasonLabelEn = 'Needs approval';
@@ -423,14 +490,26 @@ export function buildWidgetDeck(db: HostDatabase, opts: BuildWidgetDeckOptions):
       tier = 'running';
       statusKind = 'running';
       reasonCode = 'running';
-      if (progress && progress.total > 0) {
+      if (activeBgCount > 0 && !agent.isRunning) {
+        reasonLabelZh = `后台 ${activeBgCount} · 主聊可用`;
+        reasonLabelEn = `${activeBgCount} bg · Chat ready`;
+      } else if (activeBgCount > 0) {
+        reasonLabelZh = `协同 ${activeBgCount}`;
+        reasonLabelEn = `Working +${activeBgCount}`;
+      } else if (progress?.goalMaxRounds && progress.goalMaxRounds > 0) {
+        reasonLabelZh = `目标 ${progress.goalRound ?? 0}/${progress.goalMaxRounds}`;
+        reasonLabelEn = `Goal ${progress.goalRound ?? 0}/${progress.goalMaxRounds}`;
+      } else if (progress && progress.total > 0) {
         reasonLabelZh = `进行中 ${progress.done}/${progress.total}`;
         reasonLabelEn = `Running ${progress.done}/${progress.total}`;
+      } else if (progress?.kind === 'live_step') {
+        reasonLabelZh = '实时执行';
+        reasonLabelEn = 'Live step';
       } else {
         reasonLabelZh = '进行中';
         reasonLabelEn = 'In progress';
       }
-      const progressBonus = progress && progress.total > 0 ? 25 : 0;
+      const progressBonus = progress && (progress.total > 0 || activeBgCount > 0 || progress.goalMaxRounds) ? 25 : 0;
       score = 750 + progressBonus + recencyBonus + pinBonus;
       relevanceScore = 85;
     } else if (isUnread) {
@@ -558,7 +637,7 @@ export function buildWidgetDeck(db: HostDatabase, opts: BuildWidgetDeckOptions):
     }
 
     const rawPreview =
-      (isRunning && progress?.currentStep) ||
+      ((isRunning || isPending) && progress?.currentStep) ||
       (upcomingRoutine && !isPending && !isRunning && !isUnread ? `即将运行：${upcomingRoutine.name}` : null) ||
       stripMarkdownForWidgetPreview(agent.lastMessagePreview) ||
       (agent.title?.trim() ? agent.title.trim() : '');
