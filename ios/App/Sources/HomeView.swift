@@ -218,7 +218,7 @@ struct HomeView: View {
                     .ignoresSafeArea(edges: .bottom)
                     .allowsHitTesting(false)
 
-                    HStack(spacing: 12) {
+                    HStack(spacing: 10) {
                         let isAdminRole = (session.hostProfile?.user?.role ?? "").lowercased() == "admin"
                         if isAdminRole {
                             Button {
@@ -257,6 +257,37 @@ struct HomeView: View {
                                 }
                             }
                             .accessibilityLabel(L10n.t("连接应用与 MCP", "Connectors & Apps"))
+                        }
+
+                        if !session.normalizedWorkbenchTabs.isEmpty {
+                            Button {
+                                RokBotHaptics.lightClick()
+                                session.openWorkbench(tabId: nil)
+                            } label: {
+                                LucideTerminalIcon(lineWidth: 2.0)
+                                    .foregroundStyle(p.textPrimary)
+                                    .frame(width: 20, height: 20)
+                                    .frame(width: 48, height: 48)
+                                    .rokBotGlassPill(in: Circle(), palette: p, scheme: scheme)
+                            }
+                            .buttonStyle(RokBotTactileButtonStyle())
+                            .contextMenu {
+                                ForEach(session.normalizedWorkbenchTabs) { tab in
+                                    Button {
+                                        session.openWorkbench(tabId: tab.id)
+                                    } label: {
+                                        let sym = tab.icon == "terminal" ? "terminal" : (tab.icon == "globe" ? "globe" : "desktopcomputer")
+                                        Label(tab.title.localized, systemImage: sym)
+                                    }
+                                }
+                                Divider()
+                                Button {
+                                    session.isPluginsPresented = true
+                                } label: {
+                                    Label(L10n.t("插件市场与扩展", "Plugins Marketplace"), systemImage: "puzzlepiece.extension")
+                                }
+                            }
+                            .accessibilityLabel(L10n.t("工作台", "Workbench"))
                         }
 
                         Button {
@@ -323,6 +354,9 @@ struct HomeView: View {
         .onAppear {
             if session.home.unreadFilter != .all {
                 session.home.setUnreadFilter(.all)
+            }
+            if session.pluginRuntime == nil {
+                Task { await session.refreshPluginRuntime() }
             }
             Task { await refreshFailedOutboxCount() }
         }

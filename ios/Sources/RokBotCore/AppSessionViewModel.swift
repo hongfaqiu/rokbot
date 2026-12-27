@@ -439,7 +439,35 @@ public final class AppSessionViewModel {
     public var isAboutOnlyPresented: Bool = false
     public var isConnectorsPresented: Bool = false
     public var isPluginsPresented: Bool = false
+    public var isWorkbenchPresented: Bool = false
+    public var activeWorkbenchTabId: String? = nil
+    public var workbenchLaunchParams: WorkbenchLaunchParams? = nil
     public var pendingPluginPanel: PluginPanelLaunchTarget? = nil
+
+    public var normalizedWorkbenchTabs: [PluginRuntimeWorkbenchTab] {
+        pluginRuntime?.normalizedWorkbenchTabs ?? []
+    }
+
+    public func openWorkbench(tabId: String? = nil, params: WorkbenchLaunchParams? = nil) {
+        isSettingsPresented = false
+        isConnectorsPresented = false
+        isPluginsPresented = false
+        let tabs = normalizedWorkbenchTabs
+        if let tabId, tabs.contains(where: { $0.id == tabId }) {
+            activeWorkbenchTabId = tabId
+        } else if let paramsTab = params?.tabId, tabs.contains(where: { $0.id == paramsTab }) {
+            activeWorkbenchTabId = paramsTab
+        } else {
+            activeWorkbenchTabId = tabs.first?.id ?? tabId
+        }
+        workbenchLaunchParams = params
+        isWorkbenchPresented = true
+    }
+
+    public func closeWorkbench() {
+        isWorkbenchPresented = false
+        workbenchLaunchParams = nil
+    }
     public var isAvatarStylePresented: Bool = false
     public var isAddAccountPresented: Bool = false
     public var showOnboarding: Bool = false
@@ -889,6 +917,9 @@ public final class AppSessionViewModel {
         isSettingsPresented = false
         isConnectorsPresented = false
         isPluginsPresented = false
+        isWorkbenchPresented = false
+        activeWorkbenchTabId = nil
+        workbenchLaunchParams = nil
         isAvatarStylePresented = false
         let deviceId = account.deviceId.isEmpty ? getOrCreateInstallId() : account.deviceId
         let user = PairUser(
@@ -1043,6 +1074,9 @@ public final class AppSessionViewModel {
         isSettingsPresented = false
         isConnectorsPresented = false
         isPluginsPresented = false
+        isWorkbenchPresented = false
+        activeWorkbenchTabId = nil
+        workbenchLaunchParams = nil
         showOnboarding = false
         pluginRuntime = nil
         pluginAccentHex = nil
@@ -1091,6 +1125,9 @@ public final class AppSessionViewModel {
         isSettingsPresented = false
         isConnectorsPresented = false
         isPluginsPresented = false
+        isWorkbenchPresented = false
+        activeWorkbenchTabId = nil
+        workbenchLaunchParams = nil
         showOnboarding = true
     }
 
@@ -1785,19 +1822,38 @@ public final class AppSessionViewModel {
             isSettingsPresented = false
             isConnectorsPresented = false
             isAvatarStylePresented = false
-            pendingPluginPanel = PluginPanelLaunchTarget(
-                pluginId: pluginId,
-                conversationId: conversationId,
-                machineId: machineId,
-                tabId: tabId
-            )
+            let cid = pluginId == "coding-agents" ? "coding-workbench" : pluginId
+            let matchedTab = normalizedWorkbenchTabs.first {
+                ($0.id == tabId) || ($0.pluginId == cid) || ($0.id == cid)
+            }
+            if let matchedTab {
+                openWorkbench(
+                    tabId: matchedTab.id,
+                    params: WorkbenchLaunchParams(
+                        tabId: matchedTab.id,
+                        machineId: machineId,
+                        conversationId: conversationId
+                    )
+                )
+            } else {
+                pendingPluginPanel = PluginPanelLaunchTarget(
+                    pluginId: pluginId,
+                    conversationId: conversationId,
+                    machineId: machineId,
+                    tabId: tabId
+                )
+            }
         case .agent(let id):
             guard isPaired else { return }
             isSettingsPresented = false
             isConnectorsPresented = false
             isAvatarStylePresented = false
             if id.lowercased() == "agy-remote" {
-                pendingPluginPanel = PluginPanelLaunchTarget(pluginId: "agy-remote")
+                if normalizedWorkbenchTabs.contains(where: { $0.id == "agy-remote" || $0.pluginId == "agy-remote" }) {
+                    openWorkbench(tabId: "agy-remote")
+                } else {
+                    pendingPluginPanel = PluginPanelLaunchTarget(pluginId: "agy-remote")
+                }
             } else {
                 activeChatAgentId = id
             }

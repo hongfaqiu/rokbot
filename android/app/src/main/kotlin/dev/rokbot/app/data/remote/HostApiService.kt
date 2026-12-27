@@ -8,6 +8,7 @@ import dev.rokbot.app.data.model.*
 import dev.rokbot.nativeapp.HostApiClient
 import dev.rokbot.nativeapp.Storage
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.channels.awaitClose
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -3271,6 +3272,264 @@ class HostApiService(
             if (payload != null) put("payload", payload)
         })
     }
+
+    // ---- AGY Remote & Coding Workbench ----
+
+    suspend fun listAgyMachines(): List<AgyMachineInfo> {
+        return runCatching {
+            val raw = getRaw("/local/plugins/agy-remote/machines")
+            val obj = json.parseToJsonElement(raw).jsonObject
+            val arr = obj["machines"] as? JsonArray ?: return@runCatching emptyList()
+            arr.mapNotNull { runCatching { json.decodeFromJsonElement<AgyMachineInfo>(it) }.getOrNull() }
+        }.getOrDefault(emptyList())
+    }
+
+    suspend fun getAgyLanPorts(machineId: String? = null): List<AgyLanPortItem> {
+        return runCatching {
+            val payload = if (!machineId.isNullOrBlank()) {
+                buildJsonObject { put("machineId", machineId) }
+            } else null
+            val res = executePluginAction(
+                pluginId = "agy-remote",
+                actionId = "lan.ports",
+                payload = payload
+            )
+            val arr = (res.data as? JsonObject)?.get("ports") as? JsonArray ?: return@runCatching emptyList()
+            arr.mapNotNull { runCatching { json.decodeFromJsonElement<AgyLanPortItem>(it) }.getOrNull() }
+        }.getOrDefault(emptyList())
+    }
+
+    suspend fun toggleAgyCaffeinate(enabled: Boolean, machineId: String? = null): Boolean {
+        val payload = buildJsonObject {
+            put("enabled", enabled)
+            if (!machineId.isNullOrBlank()) put("machineId", machineId)
+        }
+        val res = executePluginAction(
+            pluginId = "agy-remote",
+            actionId = "caffeinate",
+            payload = payload
+        )
+        return (res.data as? JsonObject)?.get("enabled")?.jsonPrimitive?.booleanOrNull ?: enabled
+    }
+
+    suspend fun listWorkbenchProxyMachines(): List<WorkbenchProxyMachineInfo> {
+        return runCatching {
+            val raw = getRaw("/local/plugins/coding-workbench/proxy-machines")
+            val obj = json.parseToJsonElement(raw).jsonObject
+            val arr = obj["machines"] as? JsonArray ?: return emptyList()
+            arr.mapNotNull { runCatching { json.decodeFromJsonElement<WorkbenchProxyMachineInfo>(it) }.getOrNull() }
+        }.getOrDefault(emptyList())
+    }
+
+    suspend fun listWorkbenchMachines(): List<WorkbenchMachineInfo> {
+        val raw = getRaw("/local/plugins/coding-workbench/machines")
+        val obj = json.parseToJsonElement(raw).jsonObject
+        val arr = obj["machines"] as? JsonArray ?: return emptyList()
+        return arr.mapNotNull { runCatching { json.decodeFromJsonElement<WorkbenchMachineInfo>(it) }.getOrNull() }
+    }
+
+    suspend fun getWorkbenchSnapshot(machineId: String? = null): WorkbenchSnapshot {
+        val qs = if (!machineId.isNullOrBlank()) "?machineId=${encodeSegment(machineId)}" else ""
+        val raw = getRaw("/local/plugins/coding-workbench/snapshot$qs")
+        return json.decodeFromString(raw)
+    }
+
+    suspend fun detectWorkbenchEngines(machineId: String? = null, force: Boolean = true): List<WorkbenchEngineInfo> {
+        val raw = postJsonRaw("/local/plugins/coding-workbench/detect-engines", buildJsonObject {
+            put("force", force)
+            if (!machineId.isNullOrBlank()) put("machineId", machineId)
+        })
+        val arr = json.parseToJsonElement(raw).jsonObject["engines"] as? JsonArray ?: return emptyList()
+        return arr.mapNotNull { runCatching { json.decodeFromJsonElement<WorkbenchEngineInfo>(it) }.getOrNull() }
+    }
+
+    suspend fun browseWorkbenchDirectory(path: String? = null, machineId: String? = null): WorkbenchBrowseResult {
+        val parts = mutableListOf<String>()
+        if (!machineId.isNullOrBlank()) parts.add("machineId=${encodeSegment(machineId)}")
+        if (!path.isNullOrBlank()) parts.add("path=${encodeSegment(path)}")
+        val qs = if (parts.isEmpty()) "" else "?${parts.joinToString("&")}"
+        val raw = getRaw("/local/plugins/coding-workbench/browse$qs")
+        return json.decodeFromString(raw)
+    }
+
+    suspend fun addWorkbenchProject(dirPath: String, machineId: String? = null): WorkbenchProject? {
+        val raw = postJsonRaw("/local/plugins/coding-workbench/projects", buildJsonObject {
+            put("dirPath", dirPath)
+            if (!machineId.isNullOrBlank()) put("machineId", machineId)
+        })
+        val proj = json.parseToJsonElement(raw).jsonObject["project"] ?: return null
+        return runCatching { json.decodeFromJsonElement<WorkbenchProject>(proj) }.getOrNull()
+    }
+
+    suspend fun removeWorkbenchProject(projectId: String, machineId: String? = null) {
+        val qs = if (!machineId.isNullOrBlank()) "?machineId=${encodeSegment(machineId)}" else ""
+        requestRaw("DELETE", "/local/plugins/coding-workbench/projects/${encodeSegment(projectId)}$qs", null, 20L)
+    }
+
+    suspend fun createWorkbenchThread(
+        projectId: String,
+        title: String? = null,
+        engine: String = "codex",
+        model: String? = null,
+        effort: String? = null,
+        permissionMode: String = "acceptEdits",
+        useWorktree: Boolean = false,
+        machineId: String? = null
+    ): WorkbenchThread? {
+        val raw = postJsonRaw("/local/plugins/coding-workbench/threads", buildJsonObject {
+            put("projectId", projectId)
+            put("engine", engine)
+            put("permissionMode", permissionMode)
+            put("useWorktree", useWorktree)
+            if (!title.isNullOrBlank()) put("title", title)
+            if (!model.isNullOrBlank()) put("model", model)
+            if (!effort.isNullOrBlank()) put("effort", effort)
+            if (!machineId.isNullOrBlank()) put("machineId", machineId)
+        })
+        val thread = json.parseToJsonElement(raw).jsonObject["thread"] ?: return null
+        return runCatching { json.decodeFromJsonElement<WorkbenchThread>(thread) }.getOrNull()
+    }
+
+    suspend fun deleteWorkbenchThread(threadId: String, machineId: String? = null) {
+        val qs = if (!machineId.isNullOrBlank()) "?machineId=${encodeSegment(machineId)}" else ""
+        requestRaw("DELETE", "/local/plugins/coding-workbench/threads/${encodeSegment(threadId)}$qs", null, 20L)
+    }
+
+    suspend fun sendWorkbenchTurn(
+        threadId: String,
+        prompt: String,
+        engine: String,
+        model: String? = null,
+        effort: String? = null,
+        permissionMode: String,
+        machineId: String? = null
+    ) {
+        postJsonRaw("/local/plugins/coding-workbench/threads/${encodeSegment(threadId)}/turn", buildJsonObject {
+            put("prompt", prompt)
+            put("engine", engine)
+            put("permissionMode", permissionMode)
+            if (!model.isNullOrBlank()) put("model", model)
+            if (!effort.isNullOrBlank()) put("effort", effort)
+            if (!machineId.isNullOrBlank()) put("machineId", machineId)
+        })
+    }
+
+    suspend fun interruptWorkbenchThread(threadId: String, machineId: String? = null) {
+        postJsonRaw("/local/plugins/coding-workbench/threads/${encodeSegment(threadId)}/interrupt", buildJsonObject {
+            if (!machineId.isNullOrBlank()) put("machineId", machineId)
+        })
+    }
+
+    suspend fun resolveWorkbenchApproval(
+        approvalId: String,
+        decision: String,
+        machineId: String? = null
+    ): Boolean {
+        val raw = postJsonRaw("/local/plugins/coding-workbench/approvals/${encodeSegment(approvalId)}", buildJsonObject {
+            put("decision", decision)
+            if (!machineId.isNullOrBlank()) put("machineId", machineId)
+        })
+        return json.parseToJsonElement(raw).jsonObject["resolved"]?.jsonPrimitive?.booleanOrNull ?: false
+    }
+
+    suspend fun getWorkbenchDiff(threadId: String, machineId: String? = null): List<WorkbenchDiffFile> {
+        val qs = if (!machineId.isNullOrBlank()) "?machineId=${encodeSegment(machineId)}" else ""
+        val raw = getRaw("/local/plugins/coding-workbench/threads/${encodeSegment(threadId)}/diff$qs")
+        val arr = json.parseToJsonElement(raw).jsonObject["diffs"] as? JsonArray ?: return emptyList()
+        return arr.mapNotNull { runCatching { json.decodeFromJsonElement<WorkbenchDiffFile>(it) }.getOrNull() }
+    }
+
+    suspend fun discardWorkbenchFile(
+        threadId: String,
+        filePath: String,
+        machineId: String? = null
+    ): List<WorkbenchDiffFile> {
+        val raw = postJsonRaw("/local/plugins/coding-workbench/threads/${encodeSegment(threadId)}/discard", buildJsonObject {
+            put("filePath", filePath)
+            if (!machineId.isNullOrBlank()) put("machineId", machineId)
+        })
+        val arr = json.parseToJsonElement(raw).jsonObject["diffs"] as? JsonArray ?: return emptyList()
+        return arr.mapNotNull { runCatching { json.decodeFromJsonElement<WorkbenchDiffFile>(it) }.getOrNull() }
+    }
+
+    suspend fun commitWorkbench(threadId: String, message: String, machineId: String? = null): String {
+        val raw = postJsonRaw("/local/plugins/coding-workbench/threads/${encodeSegment(threadId)}/commit", buildJsonObject {
+            put("message", message)
+            if (!machineId.isNullOrBlank()) put("machineId", machineId)
+        })
+        return json.parseToJsonElement(raw).jsonObject["commit"]?.jsonPrimitive?.contentOrNull.orEmpty()
+    }
+
+    suspend fun runWorkbenchCommand(
+        threadId: String,
+        command: String,
+        machineId: String? = null
+    ): WorkbenchItem? {
+        val raw = postJsonRaw("/local/plugins/coding-workbench/threads/${encodeSegment(threadId)}/command", buildJsonObject {
+            put("command", command)
+            if (!machineId.isNullOrBlank()) put("machineId", machineId)
+        })
+        val itemEl = json.parseToJsonElement(raw).jsonObject["item"] ?: return null
+        return runCatching { json.decodeFromJsonElement<WorkbenchItem>(itemEl) }.getOrNull()
+    }
+
+    fun streamWorkbenchEvents(machineId: String? = null): kotlinx.coroutines.flow.Flow<WorkbenchEvent> =
+        kotlinx.coroutines.flow.callbackFlow {
+            val base = resolveGatewayUrl(forceRefresh = false)?.trimEnd('/')
+            val token = tokenProvider?.invoke() ?: Storage.getToken(context)
+            if (base.isNullOrBlank() || token.isNullOrBlank()) {
+                close()
+                return@callbackFlow
+            }
+            val qs = if (!machineId.isNullOrBlank()) "?machineId=${encodeSegment(machineId)}" else ""
+            val sseClient = okHttpClient.newBuilder().readTimeout(0, TimeUnit.SECONDS).build()
+            val req = Request.Builder()
+                .url("$base/local/plugins/coding-workbench/events$qs")
+                .header("Authorization", "Bearer $token")
+                .header("Accept", "text/event-stream")
+                .get()
+                .build()
+            val call = sseClient.newCall(req)
+            val thread = Thread {
+                try {
+                    call.execute().use { resp ->
+                        if (!resp.isSuccessful) {
+                            close()
+                            return@use
+                        }
+                        val source = resp.body?.source() ?: run {
+                            close()
+                            return@use
+                        }
+                        val parser = SseLineParser()
+                        while (!call.isCanceled()) {
+                            val line = source.readUtf8Line() ?: break
+                            val out = parser.feedLine(line)
+                            if (out is SseParserOutput.Frame) {
+                                val f = out.frame
+                                if (f.event == null || f.event == "workbench") {
+                                    runCatching {
+                                        val obj = json.parseToJsonElement(f.data).jsonObject
+                                        val evEl = obj["event"] ?: return@runCatching
+                                        val ev = json.decodeFromJsonElement<WorkbenchEvent>(evEl)
+                                        trySend(ev)
+                                    }
+                                }
+                            }
+                        }
+                    }
+                } catch (_: Throwable) {
+                    // closed or cancelled
+                } finally {
+                    close()
+                }
+            }
+            thread.isDaemon = true
+            thread.start()
+            awaitClose {
+                call.cancel()
+            }
+        }
 
     suspend fun listPluginRegistries(): List<PluginRegistryItem> {
         val raw = getRaw("/local/plugins/marketplace/registries")

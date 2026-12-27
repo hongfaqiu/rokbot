@@ -1038,24 +1038,6 @@ export const SETTINGS_SEARCH_CATALOG: readonly SettingsSearchEntry[] = [
     desktopOnly: true,
   },
 
-  // 11. Coding Workbench
-  {
-    id: 'coding-workbench',
-    section: 'coding-workbench',
-    groupZh: EXT_ZH,
-    groupEn: EXT_EN,
-    sectionZh: '编码工作台',
-    sectionEn: 'Coding Workbench',
-    titleZh: '编码工作台',
-    titleEn: 'Coding Workbench',
-    descZh: '在本机并行驱动 Codex / Claude Code 会话、审批与 Git Diff',
-    descEn: 'Run local Codex / Claude Code sessions with approvals and Git diff review',
-    keywords: ['coding workbench', 'codex', 'claude code', 'git diff', 'bianma', 'gongzuotai', 'bmgzt', 'terminal'],
-    kind: 'section',
-    hideForMemberWebOnly: true,
-    requiresPlugin: 'coding-workbench',
-  },
-
   // 12. Cloud Computers
   {
     id: 'computers',
@@ -1066,8 +1048,8 @@ export const SETTINGS_SEARCH_CATALOG: readonly SettingsSearchEntry[] = [
     sectionEn: 'Cloud Computers',
     titleZh: '云电脑',
     titleEn: 'Cloud Computers',
-    descZh: '管理本机执行权限、Codex 运行环境与远程执行节点',
-    descEn: 'Manage local execution permissions, Codex runtime, and remote nodes',
+    descZh: '管理本机执行权限与远程执行节点',
+    descEn: 'Manage local execution permissions and remote nodes',
     keywords: ['computers', 'cloud computer', 'yundiannao', 'ydn', 'sandbox', 'node', 'vnc'],
     kind: 'section',
     hideForMemberWebOnly: true,
@@ -1081,9 +1063,9 @@ export const SETTINGS_SEARCH_CATALOG: readonly SettingsSearchEntry[] = [
     sectionEn: 'Cloud Computers',
     titleZh: '你的电脑与本机执行权限',
     titleEn: 'Your Computer & Local Execution',
-    descZh: '管理当前设备的本地工具权限与 Codex 运行环境',
-    descEn: 'Manage this machine’s local tool permission and Codex runtime',
-    keywords: ['your computer', 'local', 'codex', 'bendi', 'diannao', 'zhixing'],
+    descZh: '管理当前设备的本地工具权限',
+    descEn: 'Manage this machine’s local tool permission',
+    keywords: ['your computer', 'local', 'bendi', 'diannao', 'zhixing'],
     kind: 'item',
     hideForMemberWebOnly: true,
   },

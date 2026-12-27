@@ -2319,6 +2319,247 @@ public actor RokBotHTTPClient {
         return (json["ticket"]?.text ?? "", json["url"]?.text ?? "/plugin-ui/\(urlEscaped(pluginId))/")
     }
 
+    // MARK: - AGY Remote & Coding Workbench
+
+    public func listAgyMachines() async throws -> [AgyMachineInfo] {
+        let json = try await getJSON("/local/plugins/agy-remote/machines")
+        return (json["machines"]?.array ?? []).compactMap(AgyMachineInfo.init(json:))
+    }
+
+    public func getAgyLanPorts(machineId: String? = nil) async throws -> [AgyLanPortItem] {
+        var payload: [String: JSONValue] = [:]
+        if let machineId, !machineId.isEmpty { payload["machineId"] = .string(machineId) }
+        let res = try await executePluginAction(
+            pluginId: "agy-remote",
+            actionId: "lan.ports",
+            payload: payload.isEmpty ? nil : payload
+        )
+        return (res.data?["ports"]?.array ?? []).compactMap(AgyLanPortItem.init(json:))
+    }
+
+    public func toggleAgyCaffeinate(enabled: Bool, machineId: String? = nil) async throws -> Bool {
+        var payload: [String: JSONValue] = ["enabled": .bool(enabled)]
+        if let machineId, !machineId.isEmpty { payload["machineId"] = .string(machineId) }
+        let res = try await executePluginAction(
+            pluginId: "agy-remote",
+            actionId: "caffeinate",
+            payload: payload
+        )
+        return res.data?["enabled"]?.bool ?? enabled
+    }
+
+    public func listWorkbenchProxyMachines() async throws -> [WorkbenchProxyMachineInfo] {
+        let json = try await getJSON("/local/plugins/coding-workbench/proxy-machines")
+        return (json["machines"]?.array ?? []).compactMap(WorkbenchProxyMachineInfo.init(json:))
+    }
+
+    public func listWorkbenchMachines() async throws -> [WorkbenchMachineInfo] {
+        let json = try await getJSON("/local/plugins/coding-workbench/machines")
+        return (json["machines"]?.array ?? []).compactMap(WorkbenchMachineInfo.init(json:))
+    }
+
+    public func getWorkbenchSnapshot(machineId: String? = nil) async throws -> WorkbenchSnapshot {
+        let qs = (machineId?.isEmpty == false) ? "?machineId=\(urlEscaped(machineId!))" : ""
+        let json = try await getJSON("/local/plugins/coding-workbench/snapshot\(qs)")
+        return WorkbenchSnapshot(json: json)
+    }
+
+    public func detectWorkbenchEngines(machineId: String? = nil, force: Bool = true) async throws -> [WorkbenchEngineInfo] {
+        var body: [String: JSONValue] = ["force": .bool(force)]
+        if let machineId, !machineId.isEmpty { body["machineId"] = .string(machineId) }
+        let json = try await sendJSON("POST", path: "/local/plugins/coding-workbench/detect-engines", body: .object(body))
+        return (json["engines"]?.array ?? []).compactMap(WorkbenchEngineInfo.init(json:))
+    }
+
+    public func browseWorkbenchDirectory(path: String? = nil, machineId: String? = nil) async throws -> WorkbenchBrowseResult {
+        var queryItems: [String] = []
+        if let machineId, !machineId.isEmpty { queryItems.append("machineId=\(urlEscaped(machineId))") }
+        if let path, !path.isEmpty { queryItems.append("path=\(urlEscaped(path))") }
+        let qs = queryItems.isEmpty ? "" : "?\(queryItems.joined(separator: "&"))"
+        let json = try await getJSON("/local/plugins/coding-workbench/browse\(qs)")
+        return WorkbenchBrowseResult(json: json)
+    }
+
+    public func addWorkbenchProject(dirPath: String, machineId: String? = nil) async throws -> WorkbenchProject? {
+        var body: [String: JSONValue] = ["dirPath": .string(dirPath)]
+        if let machineId, !machineId.isEmpty { body["machineId"] = .string(machineId) }
+        let json = try await sendJSON("POST", path: "/local/plugins/coding-workbench/projects", body: .object(body))
+        return json["project"].flatMap(WorkbenchProject.init(json:))
+    }
+
+    public func removeWorkbenchProject(projectId: String, machineId: String? = nil) async throws {
+        let qs = (machineId?.isEmpty == false) ? "?machineId=\(urlEscaped(machineId!))" : ""
+        _ = try await sendJSON("DELETE", path: "/local/plugins/coding-workbench/projects/\(urlEscaped(projectId))\(qs)", body: nil)
+    }
+
+    public func createWorkbenchThread(
+        projectId: String,
+        title: String? = nil,
+        engine: String = "codex",
+        model: String? = nil,
+        effort: String? = nil,
+        permissionMode: String = "acceptEdits",
+        useWorktree: Bool = false,
+        machineId: String? = nil
+    ) async throws -> WorkbenchThread? {
+        var body: [String: JSONValue] = [
+            "projectId": .string(projectId),
+            "engine": .string(engine),
+            "permissionMode": .string(permissionMode),
+            "useWorktree": .bool(useWorktree),
+        ]
+        if let title, !title.isEmpty { body["title"] = .string(title) }
+        if let model, !model.isEmpty { body["model"] = .string(model) }
+        if let effort, !effort.isEmpty { body["effort"] = .string(effort) }
+        if let machineId, !machineId.isEmpty { body["machineId"] = .string(machineId) }
+        let json = try await sendJSON("POST", path: "/local/plugins/coding-workbench/threads", body: .object(body))
+        return json["thread"].flatMap(WorkbenchThread.init(json:))
+    }
+
+    public func deleteWorkbenchThread(threadId: String, machineId: String? = nil) async throws {
+        let qs = (machineId?.isEmpty == false) ? "?machineId=\(urlEscaped(machineId!))" : ""
+        _ = try await sendJSON("DELETE", path: "/local/plugins/coding-workbench/threads/\(urlEscaped(threadId))\(qs)", body: nil)
+    }
+
+    public func sendWorkbenchTurn(
+        threadId: String,
+        prompt: String,
+        engine: String,
+        model: String? = nil,
+        effort: String? = nil,
+        permissionMode: String,
+        machineId: String? = nil
+    ) async throws {
+        var body: [String: JSONValue] = [
+            "prompt": .string(prompt),
+            "engine": .string(engine),
+            "permissionMode": .string(permissionMode),
+        ]
+        if let model, !model.isEmpty { body["model"] = .string(model) }
+        if let effort, !effort.isEmpty { body["effort"] = .string(effort) }
+        if let machineId, !machineId.isEmpty { body["machineId"] = .string(machineId) }
+        _ = try await sendJSON(
+            "POST",
+            path: "/local/plugins/coding-workbench/threads/\(urlEscaped(threadId))/turn",
+            body: .object(body)
+        )
+    }
+
+    public func interruptWorkbenchThread(threadId: String, machineId: String? = nil) async throws {
+        var body: [String: JSONValue] = [:]
+        if let machineId, !machineId.isEmpty { body["machineId"] = .string(machineId) }
+        _ = try await sendJSON(
+            "POST",
+            path: "/local/plugins/coding-workbench/threads/\(urlEscaped(threadId))/interrupt",
+            body: .object(body)
+        )
+    }
+
+    public func resolveWorkbenchApproval(
+        approvalId: String,
+        decision: String,
+        machineId: String? = nil
+    ) async throws -> Bool {
+        var body: [String: JSONValue] = ["decision": .string(decision)]
+        if let machineId, !machineId.isEmpty { body["machineId"] = .string(machineId) }
+        let json = try await sendJSON(
+            "POST",
+            path: "/local/plugins/coding-workbench/approvals/\(urlEscaped(approvalId))",
+            body: .object(body)
+        )
+        return json["resolved"]?.bool ?? false
+    }
+
+    public func getWorkbenchDiff(threadId: String, machineId: String? = nil) async throws -> [WorkbenchDiffFile] {
+        let qs = (machineId?.isEmpty == false) ? "?machineId=\(urlEscaped(machineId!))" : ""
+        let json = try await getJSON("/local/plugins/coding-workbench/threads/\(urlEscaped(threadId))/diff\(qs)")
+        return (json["diffs"]?.array ?? []).compactMap(WorkbenchDiffFile.init(json:))
+    }
+
+    public func discardWorkbenchFile(threadId: String, filePath: String, machineId: String? = nil) async throws -> [WorkbenchDiffFile] {
+        var body: [String: JSONValue] = ["filePath": .string(filePath)]
+        if let machineId, !machineId.isEmpty { body["machineId"] = .string(machineId) }
+        let json = try await sendJSON(
+            "POST",
+            path: "/local/plugins/coding-workbench/threads/\(urlEscaped(threadId))/discard",
+            body: .object(body)
+        )
+        return (json["diffs"]?.array ?? []).compactMap(WorkbenchDiffFile.init(json:))
+    }
+
+    public func commitWorkbench(threadId: String, message: String, machineId: String? = nil) async throws -> String {
+        var body: [String: JSONValue] = ["message": .string(message)]
+        if let machineId, !machineId.isEmpty { body["machineId"] = .string(machineId) }
+        let json = try await sendJSON(
+            "POST",
+            path: "/local/plugins/coding-workbench/threads/\(urlEscaped(threadId))/commit",
+            body: .object(body)
+        )
+        return json["commit"]?.text ?? ""
+    }
+
+    public func runWorkbenchCommand(threadId: String, command: String, machineId: String? = nil) async throws -> WorkbenchItem? {
+        var body: [String: JSONValue] = ["command": .string(command)]
+        if let machineId, !machineId.isEmpty { body["machineId"] = .string(machineId) }
+        let json = try await sendJSON(
+            "POST",
+            path: "/local/plugins/coding-workbench/threads/\(urlEscaped(threadId))/command",
+            body: .object(body)
+        )
+        return json["item"].flatMap(WorkbenchItem.init(json:))
+    }
+
+    public func streamWorkbenchEvents(machineId: String? = nil) -> AsyncStream<WorkbenchEvent> {
+        let base = self.baseURL
+        let tok = self.token
+        let qs = (machineId?.isEmpty == false) ? "?machineId=\(urlEscaped(machineId!))" : ""
+        let pathWithQuery = "/local/plugins/coding-workbench/events\(qs)"
+        return AsyncStream { continuation in
+            let task = Task {
+                guard let base else {
+                    continuation.finish()
+                    return
+                }
+                guard let url = URL(string: "\(base.absoluteString.trimmingCharacters(in: CharacterSet(charactersIn: "/")))\(pathWithQuery)") else {
+                    continuation.finish()
+                    return
+                }
+                var req = URLRequest(url: url)
+                req.setValue("text/event-stream", forHTTPHeaderField: "Accept")
+                if let tok, !tok.isEmpty {
+                    req.setValue("Bearer \(tok)", forHTTPHeaderField: "Authorization")
+                }
+                req.timeoutInterval = 3600
+                do {
+                    let (bytes, response) = try await URLSession.shared.bytes(for: req)
+                    guard let httpRes = response as? HTTPURLResponse, (200..<300).contains(httpRes.statusCode) else {
+                        continuation.finish()
+                        return
+                    }
+                    var parser = SSELineParser()
+                    for try await line in bytes.lines {
+                        if Task.isCancelled { break }
+                        if let frame = parser.feed(line: line) {
+                            if (frame.event == nil || frame.event == "workbench"),
+                               let data = frame.data.data(using: .utf8),
+                               let json = try? JSONValue.decode(data),
+                               let evJson = json["event"],
+                               let ev = WorkbenchEvent(json: evJson) {
+                                continuation.yield(ev)
+                            }
+                        }
+                    }
+                } catch {
+                    // stream ended or cancelled
+                }
+                continuation.finish()
+            }
+            continuation.onTermination = { _ in
+                task.cancel()
+            }
+        }
+    }
+
     // MARK: - Webhooks (Round 16)
 
     public func listWebhooks(agentId: String? = nil) async throws -> [WebhookRecord] {

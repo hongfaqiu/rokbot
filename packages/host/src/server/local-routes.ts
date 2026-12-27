@@ -36,6 +36,7 @@ import { handleConnectorRoutes } from '../connectors/routes.js';
 import { getPluginEngine } from '../plugins/engine.js';
 import { ProactiveEngine } from '../kernel/proactive.js';
 import type { AgyRuntimeContext } from '../plugins/agy-remote.js';
+import type { CodingWorkbenchRuntimeContext } from '../plugins/coding-workbench-remote.js';
 import { handlePluginRoutes } from '../plugins/routes.js';
 import type { EventBus } from '../events/bus.js';
 import type { CuaRelay } from '../kernel/cua-relay.js';
@@ -184,6 +185,7 @@ export interface LocalDeps {
   voice: VoiceGateway;
   localExec?: LocalExecBridge;
   agyRuntime?: AgyRuntimeContext;
+  workbenchRuntime?: CodingWorkbenchRuntimeContext;
   oauth?: OAuthPkceManager;
   composio?: ComposioGatewayManager;
   modelOAuth?: ModelOAuthManager;
@@ -2124,6 +2126,7 @@ export async function handleLocalRoute(
       cuaRelay: deps.cuaRelay,
       auth: deps.auth,
       agyRuntime: deps.agyRuntime,
+      workbenchRuntime: deps.workbenchRuntime,
     });
     if (handled) return true;
   }
@@ -2545,7 +2548,12 @@ export async function handleLocalRoute(
     const body = (await readJson(req, 64 * 1024)) as Record<string, unknown>;
     const action = String(body.action ?? body.command ?? 'screenshot');
     const timeoutMs = typeof body.timeoutMs === 'number' ? body.timeoutMs : 15_000;
-    const result = await deps.cuaRelay.dispatchCommand(compId, action, body, timeoutMs, {
+    const { action: _a, command: _c, timeoutMs: _t, args: rawArgs, ...rest } = body;
+    const dispatchArgs =
+      rawArgs && typeof rawArgs === 'object' && !Array.isArray(rawArgs)
+        ? { ...rest, ...(rawArgs as Record<string, unknown>) }
+        : rest;
+    const result = await deps.cuaRelay.dispatchCommand(compId, action, dispatchArgs, timeoutMs, {
       userId: auth.user.id,
       role: auth.user.role,
     });
@@ -2608,8 +2616,9 @@ export async function handleLocalRoute(
           boxCuaReady = false;
         }
       }
+      const boxComputerId = endpoint ? 'boxd-primary' : 'local-virtual';
       extraComputers.push({
-        id: endpoint ? 'boxd-primary' : 'local-virtual',
+        id: boxComputerId,
         label: endpoint ? 'BoxD Execution Computer' : 'Local Host Computer',
         connected: boxConnected,
         platform: boxPlatform,
@@ -2617,7 +2626,7 @@ export async function handleLocalRoute(
         cuaReady: boxCuaReady,
         updatedAtMs: Date.now(),
         capabilities: endpoint ? ['gui', 'exec', 'files', 'vnc'] : ['gui', 'exec'],
-        localToolPermission: settings.localToolPermission ?? 'ask',
+        localToolPermission: resolveLocalToolPermission(settings, boxComputerId),
       });
     }
 

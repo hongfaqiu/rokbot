@@ -40,6 +40,7 @@ import { handleCanvasProtocolRequest, mimeTypeForPath } from './canvas-protocol.
 import { pickAvailableBatchPath, sanitizeBatchFileName } from './batch-save.js';
 import { probeCodexCli } from './codex-bridge.js';
 import { CodingWorkbenchService } from './coding-workbench/index.js';
+import { DesktopCodingWorkbenchRemoteService } from './coding-workbench/remote-server.js';
 import { attachWebContentsContextMenu, showProgrammaticContextMenu } from './context-menu.js';
 import { CredentialStore } from './credential-store.js';
 import { AttachmentStagingManager } from './attachment-staging.js';
@@ -769,6 +770,7 @@ async function main(): Promise<void> {
   let cuaDriverRef: CuaDriver | null = null;
   let cuaRelayRef: CuaHostRelay | null = null;
   let agyRemoteServiceRef: DesktopAgyRemoteService | null = null;
+  let workbenchRemoteServiceRef: DesktopCodingWorkbenchRemoteService | null = null;
   let updaterRef: UpdaterController | null = null;
 
   let dockMenuSyncedRef: (() => void) | null = null;
@@ -1144,6 +1146,7 @@ async function main(): Promise<void> {
         updater.stopPeriodicChecks();
         cuaRelay.stop();
         void agyRemoteServiceRef?.stop();
+        void workbenchRemoteServiceRef?.stop();
         void stablePluginProxy.stop();
         hostBridge.stopAllStreams();
         hostBridge.disposeVoiceProxy();
@@ -3081,6 +3084,7 @@ async function main(): Promise<void> {
         broadcastToAllRenderers(IPC.ACCOUNTS_CHANGED, account);
         cuaRelay.reconnect();
         void agyRemoteService.start().catch(() => undefined);
+        void workbenchRemoteServiceRef?.start().catch(() => undefined);
         return { ok: true, value: account };
       } catch (err) {
         return serializeRpcFailure(err);
@@ -3118,6 +3122,7 @@ async function main(): Promise<void> {
       broadcastToAllRenderers(IPC.ACCOUNTS_CHANGED, account);
       cuaRelay.reconnect();
       agyRemoteService.reconnect();
+      workbenchRemoteServiceRef?.reconnect();
       return account;
     },
   );
@@ -3164,9 +3169,11 @@ async function main(): Promise<void> {
       if (!nextActive) {
         cuaRelay.stop();
         void agyRemoteService.stop().catch(() => undefined);
+        void workbenchRemoteServiceRef?.stop().catch(() => undefined);
       } else {
         cuaRelay.reconnect();
         agyRemoteService.reconnect();
+        workbenchRemoteServiceRef?.reconnect();
       }
     },
   );
@@ -4449,9 +4456,38 @@ async function main(): Promise<void> {
 
   secureIpc.handle(IPC.CODEX_STATUS, () => probeCodexCli());
 
-  const codingWorkbench = new CodingWorkbenchService(app.getPath('userData'), (event) => {
-    broadcastToAllRenderers(IPC.WORKBENCH_EVENT, event);
+  const codingWorkbench = new CodingWorkbenchService(
+    app.getPath('userData'),
+    (event) => {
+      broadcastToAllRenderers(IPC.WORKBENCH_EVENT, event);
+    },
+    {
+      onLifecycleEvent: (ev) => {
+        workbenchRemoteServiceRef?.notifyLifecycleEvent(ev);
+      },
+    },
+  );
+  const workbenchRemoteService = new DesktopCodingWorkbenchRemoteService({
+    machineId: clientDeviceId,
+    label: os.hostname(),
+    preferredPort: 18998,
+    service: codingWorkbench,
+    pickDirectory: async () => {
+      const res = await dialog.showOpenDialog({
+        properties: ['openDirectory'],
+        title: '选择项目文件夹',
+      });
+      if (res.canceled || !res.filePaths[0]) return null;
+      return res.filePaths[0];
+    },
+    getAccount: async () => {
+      const creds = await credentialStore.getCredentials();
+      if (!creds) return null;
+      return { id: creds.account.id, gatewayUrl: creds.account.gatewayUrl, token: creds.token };
+    },
+    getTailcatBaseUrl: () => tailcat.getLocalBaseUrl(),
   });
+  workbenchRemoteServiceRef = workbenchRemoteService;
   secureIpc.handle(IPC.WORKBENCH_SNAPSHOT, () => codingWorkbench.getSnapshot());
   secureIpc.handleValidated(IPC.WORKBENCH_DETECT_ENGINES, IPC_ARG_SCHEMAS[IPC.WORKBENCH_DETECT_ENGINES], (_e, force) =>
     codingWorkbench.detectEngines(Boolean(force)),
@@ -4499,7 +4535,10 @@ async function main(): Promise<void> {
   secureIpc.handleValidated(IPC.WORKBENCH_RUN_COMMAND, IPC_ARG_SCHEMAS[IPC.WORKBENCH_RUN_COMMAND], (_e, payload) =>
     codingWorkbench.runCommand(payload.threadId, payload.command),
   );
-  app.once('before-quit', () => codingWorkbench.dispose());
+  app.once('before-quit', () => {
+    void workbenchRemoteService.stop().catch(() => undefined);
+    codingWorkbench.dispose();
+  });
 
   secureIpc.handle(IPC.TAILCAT_STATUS, () => tailcat.getStatus());
   secureIpc.handleValidated(
@@ -4523,6 +4562,7 @@ async function main(): Promise<void> {
     hostBridge.restartStreams();
     cuaRelay.reconnect();
     agyRemoteService.reconnect();
+    workbenchRemoteServiceRef?.reconnect();
   });
   tailcat.setOnUnhealthy(() => {
     void refreshTailcatLinkFromHost({ force: true, minIntervalMs: 15_000 });
@@ -5194,6 +5234,7 @@ async function main(): Promise<void> {
         void cuaRelay.registerNow().catch(() => undefined);
         cuaRelay.start();
         void agyRemoteService.start().catch(() => undefined);
+        void workbenchRemoteServiceRef?.start().catch(() => undefined);
       }
     });
   }
@@ -5213,6 +5254,7 @@ async function main(): Promise<void> {
     cuaIndicatorVisibility.dispose();
     cuaRelay.stop();
     void agyRemoteService.stop();
+    void workbenchRemoteServiceRef?.stop().catch(() => undefined);
     void stablePluginProxy.stop();
     hostBridge.stopAllStreams();
     hostBridge.disposeVoiceProxy();
