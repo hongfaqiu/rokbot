@@ -392,6 +392,17 @@ class HostApiService(
 
     suspend fun getConnectStatus(): ConnectStatusResponse = getJson("/connect/status", fastInteractive = true)
     suspend fun getLocalStatus(): LocalStatusResponse = getJson("/local/status")
+
+    suspend fun getWidgetDeck(
+        timeZone: String = java.util.TimeZone.getDefault().id,
+        context: String = "default",
+        limit: Int = 6
+    ): dev.rokbot.app.widget.WidgetDeckSnapshot? = runCatching {
+        val qTz = encodeSegment(timeZone)
+        val qCtx = encodeSegment(context)
+        val clamped = limit.coerceIn(1, 12)
+        getJson<dev.rokbot.app.widget.WidgetDeckSnapshot>("/local/widget/deck?tz=$qTz&ctx=$qCtx&limit=$clamped")
+    }.getOrNull()
     suspend fun getHostStatus(): HostStatusResponse = rpc("getHostStatus", JsonObject(emptyMap()))
     suspend fun getHostSettings(): HostSettings = rpc("getHostSettings", JsonObject(emptyMap()), fastInteractive = true)
 

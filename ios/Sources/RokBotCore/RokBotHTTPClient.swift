@@ -1431,6 +1431,18 @@ public actor RokBotHTTPClient {
 
     public func getLocalStatus() async throws -> JSONValue { try await getJSON("/local/status") }
 
+    public func fetchWidgetDeck(
+        timeZone: String = TimeZone.current.identifier,
+        context: String = "default",
+        limit: Int = 6
+    ) async throws -> WidgetDeckSnapshot? {
+        let qTz = urlEscaped(timeZone)
+        let qCtx = urlEscaped(context)
+        let clampedLimit = max(1, min(12, limit))
+        let json = try await getJSON("/local/widget/deck?tz=\(qTz)&ctx=\(qCtx)&limit=\(clampedLimit)")
+        return WidgetDeckSnapshot(json: json)
+    }
+
     public func getModelSummary() async throws -> ModelSummaryResponse {
         do {
             let json = try await getJSON("/local/model/summary")

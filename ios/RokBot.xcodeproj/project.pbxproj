@@ -41,7 +41,35 @@
 		C851AC4B430E5FE37F0D2A4A /* ping-3-double-tick.wav in Resources */ = {isa = PBXBuildFile; fileRef = 825FEB774AA8744D47ADC15A /* ping-3-double-tick.wav */; };
 		F18B13C9FE9B06A720DB5CFC /* ping-4-chime-a.wav in Resources */ = {isa = PBXBuildFile; fileRef = A820B10E5B51F9E6213A00D7 /* ping-4-chime-a.wav */; };
 		ADF090108B4FB70B71B20119 /* ping-5-chime-b.wav in Resources */ = {isa = PBXBuildFile; fileRef = 73A64506A922ABDC89B25614 /* ping-5-chime-b.wav */; };
+		68E323F946DAC761A714F70F /* RokBotCore in Frameworks */ = {isa = PBXBuildFile; productRef = 12070355E8BFA6DBCB87DBE1 /* RokBotCore */; };
+		28018BB5441B634088D515B1 /* RokBotWidgetExtension.appex in Embed Foundation Extensions */ = {isa = PBXBuildFile; fileRef = 3B5402F0B641F5444EA77D95 /* RokBotWidgetExtension.appex */; settings = {ATTRIBUTES = (RemoveHeadersOnCopy, ); }; };
+		E9E8379D39E9723C396C9E66 /* RokBotSmartWidget.swift in Sources */ = {isa = PBXBuildFile; fileRef = 1E509C5B9154020C3417A1DE /* RokBotSmartWidget.swift */; };
+		9755DC7B92B8AEE540E4C380 /* RokBotWidgetBundle.swift in Sources */ = {isa = PBXBuildFile; fileRef = 51B479170DE51B977CD7AEC8 /* RokBotWidgetBundle.swift */; };
 /* End PBXBuildFile section */
+
+/* Begin PBXContainerItemProxy section */
+		0DD22CB6C2E8E29B0AF6C12D /* PBXContainerItemProxy */ = {
+			isa = PBXContainerItemProxy;
+			containerPortal = 98F54143AB4E86B28C3AFEE0 /* Project object */;
+			proxyType = 1;
+			remoteGlobalIDString = 2514111ACBEBE1CC25375FAF;
+			remoteInfo = RokBotWidgetExtension;
+		};
+/* End PBXContainerItemProxy section */
+
+/* Begin PBXCopyFilesBuildPhase section */
+		953DBF92D10C1342F1730E9F /* Embed Foundation Extensions */ = {
+			isa = PBXCopyFilesBuildPhase;
+			buildActionMask = 2147483647;
+			dstPath = "";
+			dstSubfolderSpec = 13;
+			files = (
+				28018BB5441B634088D515B1 /* RokBotWidgetExtension.appex in Embed Foundation Extensions */,
+			);
+			name = "Embed Foundation Extensions";
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXCopyFilesBuildPhase section */
 
 /* Begin PBXFileReference section */
 		5F193642640F2BDA85901109 /* AccountSwitcherSheet.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "AccountSwitcherSheet.swift"; sourceTree = "<group>"; };
@@ -80,6 +108,11 @@
 		0BDFC2392C4F9A401DB5348F /* PrivacyInfo.xcprivacy */ = {isa = PBXFileReference; lastKnownFileType = text.plist.xml; path = "App/PrivacyInfo.xcprivacy"; sourceTree = "<group>"; };
 		81FA5F019B08A56660F4C490 /* RokBot.entitlements */ = {isa = PBXFileReference; lastKnownFileType = text.plist.entitlements; path = "App/RokBot.entitlements"; sourceTree = "<group>"; };
 		5D73E5B53BA6E86F74BB0890 /* RokBot.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = RokBot.app; sourceTree = BUILT_PRODUCTS_DIR; };
+		1E509C5B9154020C3417A1DE /* RokBotSmartWidget.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "RokBotSmartWidget.swift"; sourceTree = "<group>"; };
+		51B479170DE51B977CD7AEC8 /* RokBotWidgetBundle.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "RokBotWidgetBundle.swift"; sourceTree = "<group>"; };
+		E9C6327D19FA61B83044E53F /* Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist.xml; path = "Info.plist"; sourceTree = "<group>"; };
+		C9E8F1056312C193BC11A7B2 /* RokBotWidgetExtension.entitlements */ = {isa = PBXFileReference; lastKnownFileType = text.plist.entitlements; path = "RokBotWidgetExtension.entitlements"; sourceTree = "<group>"; };
+		3B5402F0B641F5444EA77D95 /* RokBotWidgetExtension.appex */ = {isa = PBXFileReference; explicitFileType = "wrapper.app-extension"; includeInIndex = 0; path = RokBotWidgetExtension.appex; sourceTree = BUILT_PRODUCTS_DIR; };
 /* End PBXFileReference section */
 
 /* Begin PBXFrameworksBuildPhase section */
@@ -91,6 +124,14 @@
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
+		C86C06E737A2123D76E2FABB /* Frameworks */ = {
+			isa = PBXFrameworksBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				68E323F946DAC761A714F70F /* RokBotCore in Frameworks */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
 /* End PBXFrameworksBuildPhase section */
 
 /* Begin PBXGroup section */
@@ -98,6 +139,7 @@
 			isa = PBXGroup;
 			children = (
 				9642F1047C1002A1EE72F0DB /* Sources */,
+				D45CB4A487390B4D06F7B760 /* WidgetExtension */,
 				22D02A9EFAC9B3FBBAEBE062 /* Sounds */,
 				6C36FFE920F24CEDB7CFDBFC /* Assets.xcassets */,
 				68E77A9D7BC78A97D4F4E27B /* Info.plist */,
@@ -140,6 +182,17 @@
 			path = App/Sources;
 			sourceTree = "<group>";
 		};
+		D45CB4A487390B4D06F7B760 /* WidgetExtension */ = {
+			isa = PBXGroup;
+			children = (
+				1E509C5B9154020C3417A1DE /* RokBotSmartWidget.swift */,
+				51B479170DE51B977CD7AEC8 /* RokBotWidgetBundle.swift */,
+				E9C6327D19FA61B83044E53F /* Info.plist */,
+				C9E8F1056312C193BC11A7B2 /* RokBotWidgetExtension.entitlements */,
+			);
+			path = WidgetExtension;
+			sourceTree = "<group>";
+		};
 		22D02A9EFAC9B3FBBAEBE062 /* Sounds */ = {
 			isa = PBXGroup;
 			children = (
@@ -156,6 +209,7 @@
 			isa = PBXGroup;
 			children = (
 				5D73E5B53BA6E86F74BB0890 /* RokBot.app */,
+				3B5402F0B641F5444EA77D95 /* RokBotWidgetExtension.appex */,
 			);
 			name = Products;
 			sourceTree = "<group>";
@@ -170,10 +224,12 @@
 				1CDF2F71A52B082132B04DFF /* Sources */,
 				CF5BDB0BEAFE176F9629192A /* Frameworks */,
 				C02F1309AF4906C92F1EAD44 /* Resources */,
+				953DBF92D10C1342F1730E9F /* Embed Foundation Extensions */,
 			);
 			buildRules = (
 			);
 			dependencies = (
+				D4A9F4575995553F848634DB /* PBXTargetDependency */,
 			);
 			name = RokBot;
 			packageProductDependencies = (
@@ -182,6 +238,26 @@
 			productName = RokBot;
 			productReference = 5D73E5B53BA6E86F74BB0890 /* RokBot.app */;
 			productType = "com.apple.product-type.application";
+		};
+		2514111ACBEBE1CC25375FAF /* RokBotWidgetExtension */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = 5E733EA2C91A646BD263FFDF /* Build configuration list for PBXNativeTarget "RokBotWidgetExtension" */;
+			buildPhases = (
+				85B53C7A615CCE39E04693F3 /* Sources */,
+				C86C06E737A2123D76E2FABB /* Frameworks */,
+				A0AD9CEC41780F670929E69C /* Resources */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+			);
+			name = RokBotWidgetExtension;
+			packageProductDependencies = (
+				12070355E8BFA6DBCB87DBE1 /* RokBotCore */,
+			);
+			productName = RokBotWidgetExtension;
+			productReference = 3B5402F0B641F5444EA77D95 /* RokBotWidgetExtension.appex */;
+			productType = "com.apple.product-type.app-extension";
 		};
 /* End PBXNativeTarget section */
 
@@ -194,6 +270,9 @@
 				LastUpgradeCheck = 2600;
 				TargetAttributes = {
 					983CCA642598A33CB6640EFF = {
+						CreatedOnToolsVersion = 26.0;
+					};
+					2514111ACBEBE1CC25375FAF = {
 						CreatedOnToolsVersion = 26.0;
 					};
 				};
@@ -216,6 +295,7 @@
 			projectRoot = "";
 			targets = (
 				983CCA642598A33CB6640EFF /* RokBot */,
+				2514111ACBEBE1CC25375FAF /* RokBotWidgetExtension */,
 			);
 		};
 /* End PBXProject section */
@@ -232,6 +312,13 @@
 				C851AC4B430E5FE37F0D2A4A,
 				F18B13C9FE9B06A720DB5CFC,
 				ADF090108B4FB70B71B20119,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		A0AD9CEC41780F670929E69C /* Resources */ = {
+			isa = PBXResourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -271,7 +358,24 @@
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
+		85B53C7A615CCE39E04693F3 /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				E9E8379D39E9723C396C9E66 /* RokBotSmartWidget.swift in Sources */,
+				9755DC7B92B8AEE540E4C380 /* RokBotWidgetBundle.swift in Sources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
 /* End PBXSourcesBuildPhase section */
+
+/* Begin PBXTargetDependency section */
+		D4A9F4575995553F848634DB /* PBXTargetDependency */ = {
+			isa = PBXTargetDependency;
+			target = 2514111ACBEBE1CC25375FAF /* RokBotWidgetExtension */;
+			targetProxy = 0DD22CB6C2E8E29B0AF6C12D /* PBXContainerItemProxy */;
+		};
+/* End PBXTargetDependency section */
 
 /* Begin XCBuildConfiguration section */
 		73BFC4993D558C2844970A56 /* Debug */ = {
@@ -356,6 +460,58 @@
 			};
 			name = Release;
 		};
+		0DEC91CBDF827967DA9C7CB5 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				APPLICATION_EXTENSION_API_ONLY = YES;
+				CODE_SIGN_ENTITLEMENTS = WidgetExtension/RokBotWidgetExtension.entitlements;
+				CODE_SIGN_STYLE = Automatic;
+				CURRENT_PROJECT_VERSION = 55;
+				DEVELOPMENT_TEAM = 33R6USA42W;
+				GENERATE_INFOPLIST_FILE = NO;
+				INFOPLIST_FILE = WidgetExtension/Info.plist;
+				IPHONEOS_DEPLOYMENT_TARGET = 17.0;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+					"@executable_path/../../Frameworks",
+				);
+				MARKETING_VERSION = 0.2.0;
+				PRODUCT_BUNDLE_IDENTIFIER = dev.rokbot.app.widgets;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SKIP_INSTALL = YES;
+				SWIFT_EMIT_LOC_STRINGS = YES;
+				SWIFT_VERSION = 6.0;
+				TARGETED_DEVICE_FAMILY = "1,2";
+			};
+			name = Debug;
+		};
+		BB673DA82B092F3A520BDC9C /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				APPLICATION_EXTENSION_API_ONLY = YES;
+				CODE_SIGN_ENTITLEMENTS = WidgetExtension/RokBotWidgetExtension.entitlements;
+				CODE_SIGN_STYLE = Automatic;
+				CURRENT_PROJECT_VERSION = 55;
+				DEVELOPMENT_TEAM = 33R6USA42W;
+				GENERATE_INFOPLIST_FILE = NO;
+				INFOPLIST_FILE = WidgetExtension/Info.plist;
+				IPHONEOS_DEPLOYMENT_TARGET = 17.0;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+					"@executable_path/../../Frameworks",
+				);
+				MARKETING_VERSION = 0.2.0;
+				PRODUCT_BUNDLE_IDENTIFIER = dev.rokbot.app.widgets;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SKIP_INSTALL = YES;
+				SWIFT_EMIT_LOC_STRINGS = YES;
+				SWIFT_VERSION = 6.0;
+				TARGETED_DEVICE_FAMILY = "1,2";
+			};
+			name = Release;
+		};
 /* End XCBuildConfiguration section */
 
 /* Begin XCConfigurationList section */
@@ -377,6 +533,15 @@
 			defaultConfigurationIsVisible = 0;
 			defaultConfigurationName = Release;
 		};
+		5E733EA2C91A646BD263FFDF /* Build configuration list for PBXNativeTarget "RokBotWidgetExtension" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				0DEC91CBDF827967DA9C7CB5 /* Debug */,
+				BB673DA82B092F3A520BDC9C /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
 /* End XCConfigurationList section */
 
 /* Begin XCLocalSwiftPackageReference section */
@@ -388,6 +553,11 @@
 
 /* Begin XCSwiftPackageProductDependency section */
 		BFCCA513B162EFF4FD7FCC87 /* RokBotCore */ = {
+			isa = XCSwiftPackageProductDependency;
+			package = 4D25E8C490E8EAD3FE4DA03C /* XCLocalSwiftPackageReference "." */;
+			productName = RokBotCore;
+		};
+		12070355E8BFA6DBCB87DBE1 /* RokBotCore */ = {
 			isa = XCSwiftPackageProductDependency;
 			package = 4D25E8C490E8EAD3FE4DA03C /* XCLocalSwiftPackageReference "." */;
 			productName = RokBotCore;

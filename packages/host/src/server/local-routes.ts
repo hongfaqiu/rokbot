@@ -43,6 +43,7 @@ import { stripThinkTagBlocks } from '../kernel/providers/think-tag-filter.js';
 import type { FetchLike } from '../kernel/providers/types.js';
 import type { ModelRouter } from '../kernel/router.js';
 import { isValidCron, type AutomationScheduler } from '../kernel/scheduler.js';
+import { buildWidgetDeck } from '../kernel/widget-deck.js';
 import { normalizeAvatarStyle, resolveLocalToolPermission, type AgentRecord, type HostDatabase } from '../storage/db.js';
 import { buildUsageOverview, buildUsageReport } from '../storage/usage.js';
 import { badRequest, conflict, forbidden, HttpError, notFound, parseCookies, readBody, readJson, sendJson } from '../util/http.js';
@@ -2931,6 +2932,20 @@ export async function handleLocalRoute(
     const png = generateArtisticAvatarPng(prompt, 256);
     const imageBase64 = png.toString('base64');
     sendJson(res, 200, { ok: true, imageBase64, dataUrl: `data:image/png;base64,${imageBase64}` });
+    return true;
+  }
+
+  /* ------------------------- 65b. Mobile Widget Deck ------------------------- */
+  if (pathname === '/local/widget/deck' && method === 'GET') {
+    const rawLimit = Number(url.searchParams.get('limit'));
+    const deck = buildWidgetDeck(deps.db, {
+      userId: auth.user.id,
+      role: auth.user.role,
+      timeZone: url.searchParams.get('tz') ?? url.searchParams.get('timeZone'),
+      context: url.searchParams.get('ctx') ?? url.searchParams.get('context'),
+      limit: Number.isFinite(rawLimit) && rawLimit > 0 ? rawLimit : undefined,
+    });
+    sendJson(res, 200, deck);
     return true;
   }
 

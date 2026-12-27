@@ -227,6 +227,18 @@
                 android:resource="@xml/rokbot_status_widget_info" />
         </receiver>
 
+        <receiver
+            android:name="dev.rokbot.app.widget.RokBotSmartWidgetReceiver"
+            android:exported="true"
+            android:label="@string/widget_smart_label">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+            </intent-filter>
+            <meta-data
+                android:name="android.appwidget.provider"
+                android:resource="@xml/rokbot_smart_widget_info" />
+        </receiver>
+
         <provider
             android:name="dev.rokbot.nativeapp.ApkUpdateProvider"
             android:authorities="dev.rokbot.app.rokbot.updateprovider"

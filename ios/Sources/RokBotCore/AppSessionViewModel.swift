@@ -169,6 +169,7 @@ public struct PluginPanelLaunchTarget: Identifiable, Sendable, Equatable {
 public enum RokBotDeepLink: Sendable, Equatable {
     case connect(RokBotConnectUriParams)
     case agent(id: String)
+    case agentVoice(id: String)
     case plugin(pluginId: String, conversationId: String?, machineId: String?, tabId: String?)
     case settings(anchor: String, agentId: String?)
     case connectors
@@ -287,6 +288,10 @@ public enum RokBotDeepLink: Sendable, Equatable {
             return .settings(anchor: "plugins", agentId: nil)
         }
         if host == "agent", let id = comps.first, !id.isEmpty {
+            let voiceVal = q?.first(where: { $0.name.lowercased() == "voice" })?.value?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            if voiceVal == "1" || voiceVal == "true" || voiceVal == "yes" {
+                return .agentVoice(id: id)
+            }
             return .agent(id: id)
         }
         if host == "settings" || comps.last?.lowercased() == "settings" {
@@ -392,6 +397,8 @@ public final class AppSessionViewModel {
     public var backgroundTaskRunner: (@MainActor (@escaping @Sendable (@escaping @Sendable () -> Void) -> Void) -> Void)?
     /// Called after Host notification settings are fetched (when `sound` or `playSound` fields are present).
     public var onHostNotificationSettingsLoaded: (@MainActor @Sendable (NotificationSettings) -> Void)?
+    /// Injected by the iOS app target to trigger `WidgetCenter.shared.reloadTimelines(ofKind:)`.
+    public var onWidgetDeckUpdated: (@MainActor @Sendable () -> Void)?
     public private(set) var shouldShowOfflineUI: Bool = false
     public static let foregroundOfflineGraceSeconds: TimeInterval = 8.0
     public var activeChatAgentId: String? {
@@ -888,6 +895,8 @@ public final class AppSessionViewModel {
         deferredRefreshTask?.cancel()
         home.reset()
         notifications = []
+        WidgetDeckSharedStore.save(.unpaired())
+        onWidgetDeckUpdated?()
         unreadNotificationIds = []
         hasUnreadNotification = false
         notificationWatermark = NotificationReadWatermark()
@@ -1524,6 +1533,16 @@ public final class AppSessionViewModel {
                 pendingPluginPanel = PluginPanelLaunchTarget(pluginId: "agy-remote")
             } else {
                 activeChatAgentId = id
+            }
+        case .agentVoice(let id):
+            guard isPaired else { return }
+            isSettingsPresented = false
+            isConnectorsPresented = false
+            isAvatarStylePresented = false
+            activeChatAgentId = id
+            let target = home.agent(for: id)
+            if target?.isGroup != true {
+                startVoiceCall(agentId: id)
             }
         case .settings(let anchor, let agentId):
             if !isPaired {
@@ -2292,6 +2311,29 @@ public final class AppSessionViewModel {
                 profileAvatarUrl: self.profileAvatarDataUrl
             )
             try? await self.store.saveHomeSnapshot(snap, hostId: hostId)
+            await self.syncWidgetDeckSnapshot()
+        }
+    }
+
+    public func syncWidgetDeckSnapshot() async {
+        guard isPaired else {
+            WidgetDeckSharedStore.save(.unpaired())
+            onWidgetDeckUpdated?()
+            return
+        }
+        // 1. Immediately publish local smart deck so widgets update without waiting for network.
+        let localDeck = WidgetDeckLocalBuilder.build(
+            agents: home.agents,
+            pinnedIds: home.settings.pinnedAgentIds,
+            isPaired: true
+        )
+        WidgetDeckSharedStore.save(localDeck)
+        onWidgetDeckUpdated?()
+
+        // 2. Upgrade with Host-computed smart context deck (time habits, voice affinity, routines).
+        if let remoteDeck = try? await http.fetchWidgetDeck() {
+            WidgetDeckSharedStore.save(remoteDeck)
+            onWidgetDeckUpdated?()
         }
     }
 

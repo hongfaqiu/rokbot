@@ -6,6 +6,10 @@ import android.provider.OpenableColumns
 import androidx.compose.runtime.Immutable
 import dev.rokbot.app.RokBotApp
 import dev.rokbot.app.RokBotStatusWidgetProvider
+import dev.rokbot.app.widget.RokBotSmartWidgetUpdater
+import dev.rokbot.app.widget.WidgetDeckLocalBuilder
+import dev.rokbot.app.widget.WidgetDeckSnapshot
+import dev.rokbot.app.widget.WidgetDeckStore
 import dev.rokbot.app.data.local.*
 import dev.rokbot.app.data.model.*
 import dev.rokbot.app.data.remote.*
@@ -529,7 +533,9 @@ class ChatRepository(
             ColdStartRosterCache.clear(context, currentHostId)
             VoiceCallCrashJournal.clear(context)
             _pendingCallCrashRecovery.value = null
+            WidgetDeckStore.save(context, WidgetDeckSnapshot.unpaired())
             RokBotStatusWidgetProvider.requestRefresh(context)
+            RokBotSmartWidgetUpdater.requestRefresh(context)
             PluginThemeTokenBridge.clear()
             agentTranscriptCache.clear()
             agentNormalizedCache.clear()
@@ -1404,7 +1410,24 @@ class ChatRepository(
                     savedAt = now
                 )
             )
+            val localDeck = WidgetDeckLocalBuilder.build(
+                agents = st.agents,
+                pinnedIds = st.hostSettings.pinnedAgentIds,
+                isPaired = st.isPaired,
+                nowMs = now
+            )
+            WidgetDeckStore.save(context, localDeck)
             RokBotStatusWidgetProvider.requestRefresh(context)
+            RokBotSmartWidgetUpdater.requestRefresh(context)
+            if (st.isPaired) {
+                launch {
+                    val remoteDeck = api.getWidgetDeck()
+                    if (remoteDeck != null && remoteDeck.items.isNotEmpty()) {
+                        WidgetDeckStore.save(context, remoteDeck.copy(isPaired = true))
+                        RokBotSmartWidgetUpdater.requestRefresh(context)
+                    }
+                }
+            }
             val entity = HomeSnapshotEntity(
                 hostId = hostId,
                 agentsJson = json.encodeToString(st.agents),

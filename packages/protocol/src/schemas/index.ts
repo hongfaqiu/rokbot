@@ -11,3 +11,4 @@ export * from './connectors.js';
 export * from './cua.js';
 export * from './admin.js';
 export * from './parity.js';
+export * from './widget-deck.js';

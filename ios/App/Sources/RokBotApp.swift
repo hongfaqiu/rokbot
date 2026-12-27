@@ -2,6 +2,9 @@ import RokBotCore
 import SwiftUI
 import UIKit
 import UserNotifications
+#if canImport(WidgetKit)
+import WidgetKit
+#endif
 
 final class RokBotAppDelegate: NSObject, UIApplicationDelegate {
     func application(
@@ -220,6 +223,11 @@ private struct RootContentView: View {
             }
             session.onHostNotificationSettingsLoaded = { settings in
                 LocalNotificationManager.shared.syncFromHost(settings)
+            }
+            session.onWidgetDeckUpdated = {
+                #if canImport(WidgetKit)
+                WidgetCenter.shared.reloadTimelines(ofKind: WidgetDeckSharedStore.widgetKind)
+                #endif
             }
             session.onIncomingNotification = { notif in
                 LocalNotificationManager.shared.deliverLocal(
