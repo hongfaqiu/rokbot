@@ -117,3 +117,91 @@ export class RepeatToolReminderTracker {
     this.remindedAt.clear();
   }
 }
+
+const EXPLORATORY_TOOLS: ReadonlySet<string> = new Set([
+  'box_exec',
+  'await_shell',
+  'box_read_file',
+  'box_glob',
+  'box_grep',
+  'box_list_files',
+  'WebSearch',
+  'WebFetch',
+  'RecallMemory',
+  'search_transcripts',
+  'ListNotes',
+  'ReadNote',
+  'SearchNotes',
+]);
+
+const DELIVERABLE_PROGRESS_TOOLS: ReadonlySet<string> = new Set([
+  'SendToUser',
+  'SendVoiceNote',
+  'send_voice_note',
+  'box_write_file',
+  'box_edit_file',
+  'box_apply_patch',
+  'GenerateImage',
+  'GenerateVideo',
+  'render_pdf',
+  'render_card',
+  'send_file',
+  'box_send_file',
+  'canvas_create',
+  'canvas_update',
+  'WriteNote',
+]);
+
+/**
+ * Tracks consecutive exploratory tool steps without any concrete deliverable/mutation,
+ * nudging the agent to converge on a direct test/answer instead of endlessly spelunking.
+ */
+export class ExplorationBudgetTracker {
+  private consecutiveExploratorySteps = 0;
+  private remindedAt10 = false;
+  private remindedAt18 = false;
+
+  recordToolStep(toolNames: readonly string[]): void {
+    if (toolNames.length === 0) return;
+    if (toolNames.some((n) => DELIVERABLE_PROGRESS_TOOLS.has(n))) {
+      this.consecutiveExploratorySteps = 0;
+      this.remindedAt10 = false;
+      this.remindedAt18 = false;
+      return;
+    }
+    if (toolNames.some((n) => EXPLORATORY_TOOLS.has(n))) {
+      this.consecutiveExploratorySteps += 1;
+    }
+  }
+
+  getCount(): number {
+    return this.consecutiveExploratorySteps;
+  }
+
+  reset(): void {
+    this.consecutiveExploratorySteps = 0;
+    this.remindedAt10 = false;
+    this.remindedAt18 = false;
+  }
+
+  maybeGetConvergenceReminder(): string | null {
+    if (this.consecutiveExploratorySteps >= 18 && !this.remindedAt18) {
+      this.remindedAt18 = true;
+      return (
+        `<system-reminder>Convergence alert: you have spent ${this.consecutiveExploratorySteps} consecutive steps exploring ` +
+        `without delivering output or making a change. Stop broad searching immediately. Either run the simplest direct ` +
+        `end-to-end test using your built-in tools or reply concisely with what you found and what is blocking you.</system-reminder>`
+      );
+    }
+    if (this.consecutiveExploratorySteps >= 10 && !this.remindedAt10) {
+      this.remindedAt10 = true;
+      return (
+        `<system-reminder>Convergence notice: ${this.consecutiveExploratorySteps} consecutive exploratory steps completed ` +
+        `without delivering a result. Avoid broad workspace scans or hunting for internal host endpoints/keys. ` +
+        `Run the simplest direct check with available tools (for example, calling \`SendVoiceNote\` directly returns ` +
+        `\`latencyMs\`) or report your current findings concisely.</system-reminder>`
+      );
+    }
+    return null;
+  }
+}

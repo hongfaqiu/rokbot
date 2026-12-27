@@ -253,3 +253,33 @@ export function classifyShellCommandSafety(command: string): { readOnly: boolean
   }
   return { readOnly: true, reason: 'All segments matched read-only allowlist' };
 }
+
+const SECRET_SEARCH_CMD_RE = /\b(?:grep|egrep|fgrep|rg|ag|ack|strings|find)\b/i;
+const LIVE_SECRET_PREFIX_RE = /(?:sk-or-v1-|sk-ant-|sk-proj-|sk-live-|ghp_[A-Za-z0-9]{0,}|gho_[A-Za-z0-9]{0,}|xoxb-|xoxp-|AIzaSy)/i;
+const HOST_VAULT_ACCESS_RE =
+  /(?:vault\.key|ROKBOT_VAULT_MASTER_KEY|ROKBOT_VAULT_KEY|\b(?:auth_json|credentials_json|api_key_enc)\b)/i;
+const SHELL_INSPECT_CMD_RE = /\b(?:cat|less|more|head|tail|grep|egrep|fgrep|rg|strings|sqlite3|sed|awk|python3?|node)\b/i;
+
+/**
+ * Blocks shell commands that actively hunt for plaintext live API keys or RokBot host vault
+ * credentials, while allowing normal source-code searches (e.g. `grep -rn "apiKey" src/`).
+ */
+export function detectHostSecretScanCommand(command: string): { blocked: boolean; reason?: string } {
+  const s = String(command ?? '').trim();
+  if (!s) return { blocked: false };
+  if (SECRET_SEARCH_CMD_RE.test(s) && LIVE_SECRET_PREFIX_RE.test(s)) {
+    return {
+      blocked: true,
+      reason:
+        'Blocked credential-scanning command: searching the filesystem for live API key prefixes (e.g. sk-or-v1-, sk-ant-, ghp_) is forbidden. Use built-in tools or configured endpoints directly.',
+    };
+  }
+  if (SHELL_INSPECT_CMD_RE.test(s) && HOST_VAULT_ACCESS_RE.test(s)) {
+    return {
+      blocked: true,
+      reason:
+        'Blocked host vault access: reading RokBot vault keys or sealed credential columns via shell is forbidden. Use built-in tools directly.',
+    };
+  }
+  return { blocked: false };
+}

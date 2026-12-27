@@ -50,12 +50,16 @@ import {
   estimateTextTokens,
   evaluateCircuitBreaker,
   executeToolBatch,
+  ExplorationBudgetTracker,
   FileObservationGuard,
   FireAndForgetCheckpointWrites,
   formatDeferredToolCatalog,
   formatGoalRuntimeSection,
+  formatLiveStatusReply,
   HybridMemoryEngine,
   IdleCompactionScheduler,
+  isCancelOrRedirectToolMessage,
+  isStatusCheckMessage,
   LENGTH_CONTINUATION_PROMPT,
   LENGTH_REASONING_TRUNCATION_PROMPT,
   messageDigest,
@@ -80,6 +84,7 @@ import {
   SingleMessageLoopDetector,
   SpanCollector,
   StreamingToolPrefetcher,
+  summarizeToolDetail,
   type SessionProjection,
   type WorkflowResult,
   type WorkflowSpec,
@@ -538,8 +543,6 @@ const LONG_TASK_TOOL_NAMES = new Set([
 
 const EXPLICIT_MESSAGE_DELIVERY_TOOLS = new Set([
   'SendToUser',
-  'SendVoiceNote',
-  'send_voice_note',
 ]);
 
 const NON_SUBSTANTIVE_BOOKKEEPING_TOOLS = new Set([
@@ -1776,12 +1779,32 @@ export class AgentKernel {
 
     if (this.onboardingInFlight.has(input.agentId)) {
       this.cancelOnboarding(input.agentId);
-    } else if (!agent.isGroup && paths.length === 0 && promptText.trim().length > 0) {
+    } else if (!agent.isGroup && paths.length === 0 && promptText.trim().length > 0 && this.turnSteer.isActive(input.agentId)) {
+      if (isStatusCheckMessage(promptText)) {
+        const snap = this.turnSteer.getTurnSnapshot(input.agentId);
+        const statusText = formatLiveStatusReply(snap, promptText);
+        const statusEntry = this.db.appendTranscriptEntry(input.agentId, {
+          kind: 'send-message',
+          id: `status-${uuid().slice(0, 12)}`,
+          streaming: false,
+          message: { type: 'text', content: statusText },
+          timestampMs: Date.now(),
+        });
+        this.bus.publish(
+          'transcript',
+          { type: 'appended', agentId: input.agentId, entry: statusEntry },
+          { ownerUserId: agent.ownerUserId, agentId: input.agentId },
+        );
+        return responsePayload;
+      }
       const steerRes = this.turnSteer.trySteer(input.agentId, {
         text: promptText,
         entryId: createdUserEntry?.id,
       });
       if (steerRes.steered) {
+        if (isCancelOrRedirectToolMessage(promptText)) {
+          this.turnSteer.cancelActiveTool(input.agentId);
+        }
         return responsePayload;
       }
     }
@@ -3543,12 +3566,14 @@ export class AgentKernel {
     let sentViaExplicitMessageToolInTurn = 0;
     let workAfterLastExplicitDelivery = false;
     const deliveredViaSendToUserTexts: string[] = [];
+    const deliveredVoiceTranscripts: string[] = [];
     let endTurnAfterToolBatch = false;
     let deliveredUserVisibleInTurn = false;
     let midTurnAckNudged = false;
     const streamingRepliesEnabled = this.db.getHostSettings(conversation.ownerUserId).streamingReplies === true;
     const turnState = new TurnStateHandle({ maxSteps: resolveMaxSteps() });
     const verificationTracker = new TurnVerificationTracker();
+    const explorationTracker = new ExplorationBudgetTracker();
     const repeatTracker = new RepeatToolReminderTracker();
     const timeoutSuspension = new ToolTimeoutSuspension();
     const turnToolNamesUsed: string[] = [];
@@ -3579,6 +3604,9 @@ export class AgentKernel {
           skipPerStepCounterReset = false;
         } else {
           turnState.resetPerStepCounters();
+        }
+        if (steerHandle) {
+          this.turnSteer.setStepIndex(convId, steerHandle, turnState.stepIndex + 1);
         }
 
         if (steerHandle) {
@@ -3627,6 +3655,7 @@ export class AgentKernel {
             }
             if (steeredAny) {
               unbackedPromiseNudged = false;
+              explorationTracker.reset();
             }
           }
         }
@@ -4326,6 +4355,12 @@ export class AgentKernel {
             deliveredViaSendToUserTexts.some((s) => s === norm || s.includes(norm))
           );
         })();
+      const exactVoiceEcho =
+        deliveredVoiceTranscripts.length > 0 &&
+        (() => {
+          const norm = normalizeDeliveredTextForDedupe(textAccum);
+          return Boolean(norm) && deliveredVoiceTranscripts.some((s) => s === norm);
+        })();
 
       const willRetryLength =
         !stepLoopDetected &&
@@ -4341,6 +4376,7 @@ export class AgentKernel {
         stepCallsSendToUser ||
         postExplicitDeliveryWithoutNewWork ||
         alreadyDeliveredViaSendToUser ||
+        exactVoiceEcho ||
         (Boolean(turnOpts?.isOnboarding) && sentViaToolInTurn > 0) ||
         isSilentSentinelText(textAccum, { afterSend: sentViaToolInTurn > 0 });
       if (willRetryLength) {
@@ -4705,6 +4741,32 @@ export class AgentKernel {
               { ownerUserId: conversation.ownerUserId, agentId: convId },
             );
 
+            const toolAbort = new AbortController();
+            const onStepAbort = () => {
+              if (!toolAbort.signal.aborted) {
+                toolAbort.abort(stepAbort.signal.reason);
+              }
+            };
+            if (stepAbort.signal.aborted) {
+              onStepAbort();
+            } else {
+              stepAbort.signal.addEventListener('abort', onStepAbort, { once: true });
+            }
+            if (steerHandle) {
+              this.turnSteer.setActiveTool(convId, steerHandle, {
+                toolCallId: tc.id,
+                toolName: tc.name,
+                detail: summarizeToolDetail(tc.name, tc.arguments),
+                startedAtMs: Date.now(),
+                stepIndex: turnState.stepIndex + 1,
+                cancel: () => {
+                  if (toolAbort.signal.aborted) return false;
+                  toolAbort.abort(new Error('Interrupted by user mid-turn directive'));
+                  return true;
+                },
+              });
+            }
+
             let execRes: ToolExecutionResult;
             try {
               if (!this.tools.isReadOnlyTool(speaker.id, tc.name, tc.arguments, { userId })) {
@@ -4714,26 +4776,36 @@ export class AgentKernel {
                   toolCallId: tc.id,
                   toolName: tc.name,
                   args: tc.arguments,
-                  signal,
+                  signal: toolAbort.signal,
                   execute: () =>
                     this.tools.execute(speaker.id, userId, tc.name, tc.arguments, {
                       conversationAgentId: convId,
                       requestId,
                       author,
                       hostApproved: true,
-                      signal: stepAbort.signal,
+                      signal: toolAbort.signal,
                     }),
                 });
                 execRes =
                   jRes.status === 'unknown'
-                    ? {
-                        output: {
-                          error: jRes.value.message,
-                          executionStatus: 'unknown',
-                          automaticReplayBlocked: true,
-                        },
-                        isError: true,
-                      }
+                    ? toolAbort.signal.aborted && !signal.aborted && !stepAbort.signal.aborted
+                      ? {
+                          output: {
+                            ok: false,
+                            cancelledByUserSteer: true,
+                            error:
+                              'This tool call was interrupted immediately because the user sent a stop/redirect directive. Read the user message next and adjust your approach.',
+                          },
+                          isError: true,
+                        }
+                      : {
+                          output: {
+                            error: jRes.value.message,
+                            executionStatus: 'unknown',
+                            automaticReplayBlocked: true,
+                          },
+                          isError: true,
+                        }
                     : jRes.value;
               } else {
                 const prefetched = toolPrefetcher.take(tc.id);
@@ -4744,23 +4816,39 @@ export class AgentKernel {
                       requestId,
                       author,
                       hostApproved: true,
-                      signal: stepAbort.signal,
+                      signal: toolAbort.signal,
                     });
               }
             } catch (err) {
-              if (
+              if (toolAbort.signal.aborted && !signal.aborted && !stepAbort.signal.aborted) {
+                execRes = {
+                  output: {
+                    ok: false,
+                    cancelledByUserSteer: true,
+                    error:
+                      'This tool call was interrupted immediately because the user sent a stop/redirect directive. Read the user message next and adjust your approach.',
+                  },
+                  isError: true,
+                };
+              } else if (
                 (err instanceof Error && err.name === 'AbortError') ||
                 err instanceof DeferredInteractionPauseError
               ) {
                 throw err;
+              } else {
+                execRes = {
+                  output: {
+                    ok: false,
+                    error: err instanceof Error ? err.message : String(err),
+                  },
+                  isError: true,
+                };
               }
-              execRes = {
-                output: {
-                  ok: false,
-                  error: err instanceof Error ? err.message : String(err),
-                },
-                isError: true,
-              };
+            } finally {
+              stepAbort.signal.removeEventListener('abort', onStepAbort);
+              if (steerHandle) {
+                this.turnSteer.clearActiveTool(convId, steerHandle, tc.id);
+              }
             }
             return {
               status: 'completed',
@@ -5182,6 +5270,10 @@ export class AgentKernel {
       // Track explicit message delivery vs. subsequent substantive tool work in deterministic toolCalls order.
       for (const tc of toolCalls) {
         const ok = toolOutcomeOkById.get(tc.id) === true;
+        if (ok && (tc.name === 'SendVoiceNote' || tc.name === 'send_voice_note')) {
+          const spoken = normalizeDeliveredTextForDedupe(String(tc.arguments.text ?? ''));
+          if (spoken) deliveredVoiceTranscripts.push(spoken);
+        }
         if (ok && EXPLICIT_MESSAGE_DELIVERY_TOOLS.has(tc.name)) {
           sentViaExplicitMessageToolInTurn += 1;
           workAfterLastExplicitDelivery = false;
@@ -5197,6 +5289,14 @@ export class AgentKernel {
         } else if (!NON_SUBSTANTIVE_BOOKKEEPING_TOOLS.has(tc.name)) {
           workAfterLastExplicitDelivery = true;
           endTurnAfterToolBatch = false;
+        }
+      }
+
+      if (!this.isDemoLlmMode()) {
+        explorationTracker.recordToolStep(toolCalls.map((tc) => tc.name));
+        const convergenceReminder = explorationTracker.maybeGetConvergenceReminder();
+        if (convergenceReminder) {
+          messages.push({ role: 'user', content: convergenceReminder });
         }
       }
 

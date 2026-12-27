@@ -87,10 +87,50 @@ export function formatElapsedCompact(seconds: number): string {
   return m > 0 ? `${h}h ${m}m` : `${h}h`;
 }
 
+export function formatToolElapsed(seconds: number): string {
+  const s = Math.max(0, Math.floor(seconds));
+  if (s < 10) return '';
+  if (s < 60) return `${s}s`;
+  const m = Math.floor(s / 60);
+  const rem = s % 60;
+  return rem > 0 ? `${m}m ${rem}s` : `${m}m`;
+}
+
+const TOOL_DETAIL_SECRET_RE =
+  /\b(?:sk-[a-zA-Z0-9_-]{8,}|gh[pousr]_[a-zA-Z0-9]{12,}|xox[baprs]-[a-zA-Z0-9-]{12,}|AIza[0-9A-Za-z_-]{12,})\b/g;
+
+export function extractToolActivityDetail(tc: ToolCallTranscriptEntry): string | null {
+  const input = (tc as { input?: unknown }).input;
+  if (!input || typeof input !== 'object') return null;
+  const rec = input as Record<string, unknown>;
+  const raw =
+    typeof rec.command === 'string'
+      ? rec.command
+      : typeof rec.path === 'string'
+        ? rec.path
+        : typeof rec.query === 'string'
+          ? rec.query
+          : typeof rec.url === 'string'
+            ? rec.url
+            : typeof rec.pattern === 'string'
+              ? rec.pattern
+              : '';
+  const cleaned = raw
+    .replace(/Bearer\s+[A-Za-z0-9._~+/-]+=*/gi, 'Bearer ***')
+    .replace(TOOL_DETAIL_SECRET_RE, '***')
+    .replace(/\s+/g, ' ')
+    .trim();
+  if (!cleaned) return null;
+  return cleaned.length > 44 ? `${cleaned.slice(0, 43)}…` : cleaned;
+}
+
 export interface ActivityEvaluation {
   active: boolean;
   state: BotActivityState;
   activeToolName: string | null;
+  activeToolDetail: string | null;
+  activeToolStartedAtMs: number | null;
+  turnToolCount: number;
   graceMs: number;
 }
 
@@ -189,38 +229,38 @@ export function evaluateBotActivity(params: {
 
   // Suppressed on failed user send
   if (hasFailedSend) {
-    return { active: false, state: 'working', activeToolName: null, graceMs: 0 };
+    return { active: false, state: 'working', activeToolName: null, activeToolDetail: null, activeToolStartedAtMs: null, turnToolCount: 0, graceMs: 0 };
   }
 
   // Hidden immediately only when live streaming is enabled and a visible assistant message is actively streaming text
   if (streamingRepliesEnabled && hasVisibleStreamingMessage(entries)) {
-    return { active: false, state: 'typing', activeToolName: null, graceMs: 0 };
+    return { active: false, state: 'typing', activeToolName: null, activeToolDetail: null, activeToolStartedAtMs: null, turnToolCount: 0, graceMs: 0 };
   }
 
   // If streaming is disabled and an assistant entry is still streaming, keep composing activity row visible
   if (!streamingRepliesEnabled && hasVisibleStreamingMessage(entries)) {
-    return { active: true, state: 'typing', activeToolName: null, graceMs: 0 };
+    return { active: true, state: 'typing', activeToolName: null, activeToolDetail: null, activeToolStartedAtMs: null, turnToolCount: 0, graceMs: 0 };
   }
 
   // Check tail turn-ended error
   const lastEntry = entries[entries.length - 1];
   if (!isRunning && lastEntry?.kind === 'turn-ended' && (lastEntry as { status?: string }).status === 'error') {
-    return { active: true, state: 'turn-failed', activeToolName: null, graceMs: 0 };
+    return { active: true, state: 'turn-failed', activeToolName: null, activeToolDetail: null, activeToolStartedAtMs: null, turnToolCount: 0, graceMs: 0 };
   }
 
   if (needsUser && !isRunning) {
-    return { active: true, state: 'needs-you', activeToolName: null, graceMs: 0 };
+    return { active: true, state: 'needs-you', activeToolName: null, activeToolDetail: null, activeToolStartedAtMs: null, turnToolCount: 0, graceMs: 0 };
   }
 
   if (!isRunning && !isComposingMessage) {
-    return { active: false, state: 'working', activeToolName: null, graceMs: 0 };
+    return { active: false, state: 'working', activeToolName: null, activeToolDetail: null, activeToolStartedAtMs: null, turnToolCount: 0, graceMs: 0 };
   }
 
   if (isComposingMessage) {
-    return { active: true, state: 'typing', activeToolName: null, graceMs: 0 };
+    return { active: true, state: 'typing', activeToolName: null, activeToolDetail: null, activeToolStartedAtMs: null, turnToolCount: 0, graceMs: 0 };
   }
 
-  // Detect active pending/running tool-call at tail
+  // Detect active pending/running tool-call at tail & count tool steps in current turn
   const completedIds = new Set<string>();
   for (const e of entries) {
     if (e.kind === 'tool-result') {
@@ -230,10 +270,14 @@ export function evaluateBotActivity(params: {
     }
   }
   let activeToolName: string | null = null;
+  let activeToolDetail: string | null = null;
+  let activeToolStartedAtMs: number | null = null;
+  let turnToolCount = 0;
   for (let i = entries.length - 1; i >= 0; i -= 1) {
     const e = entries[i]!;
     if (e.kind === 'message' && (e as { role?: string }).role === 'user') break;
     if (e.kind === 'tool-call') {
+      turnToolCount += 1;
       const tc = e as ToolCallTranscriptEntry;
       const key = tc.toolCallId ?? tc.callId ?? tc.id;
       const done =
@@ -243,28 +287,29 @@ export function evaluateBotActivity(params: {
         tc.status === 'failed' ||
         tc.status === 'cancelled' ||
         (key ? completedIds.has(key) : false);
-      if (!done) {
+      if (!done && !activeToolName) {
         activeToolName = tc.name ?? tc.toolName ?? null;
-        break;
+        activeToolDetail = extractToolActivityDetail(tc);
+        activeToolStartedAtMs = typeof tc.timestampMs === 'number' ? tc.timestampMs : null;
       }
     }
   }
 
   if (activeToolName) {
-    return { active: true, state: 'working', activeToolName, graceMs: 0 };
+    return { active: true, state: 'working', activeToolName, activeToolDetail, activeToolStartedAtMs, turnToolCount, graceMs: 0 };
   }
 
   // Recent reasoning -> thinking (immediate living motion)
   if (lastEntry?.kind === 'reasoning') {
-    return { active: true, state: 'thinking', activeToolName: null, graceMs: 0 };
+    return { active: true, state: 'thinking', activeToolName: null, activeToolDetail: null, activeToolStartedAtMs: null, turnToolCount, graceMs: 0 };
   }
 
   // Show living Bot avatar motion immediately when spawning/working (matching mobile)
   const elapsed = runStartedAtMs ? nowMs - runStartedAtMs : 0;
   if (elapsed < 2500) {
-    return { active: true, state: 'spawning', activeToolName: null, graceMs: 0 };
+    return { active: true, state: 'spawning', activeToolName: null, activeToolDetail: null, activeToolStartedAtMs: null, turnToolCount, graceMs: 0 };
   }
-  return { active: true, state: 'working', activeToolName: null, graceMs: 0 };
+  return { active: true, state: 'working', activeToolName: null, activeToolDetail: null, activeToolStartedAtMs: null, turnToolCount, graceMs: 0 };
 }
 
 export interface BotActivityRowProps {
@@ -460,6 +505,13 @@ export const BotActivityRow: React.FC<BotActivityRowProps> = ({
     if (displayState === 'needs-you') return bi('等待你的确认…', 'Needs your input…', lang);
     if (displayState === 'typing') return bi('正在输入回复…', 'Typing reply…', lang);
     if (effectiveTool) return resolveToolActivityLabel(effectiveTool, lang)!;
+    if (evalResult.turnToolCount >= 2) {
+      return bi(
+        `正在推进第 ${evalResult.turnToolCount} 步…`,
+        `Working on step ${evalResult.turnToolCount}…`,
+        lang,
+      );
+    }
     if (displayState === 'thinking' || displayState === 'spawning') {
       const p = THINKING_PHRASES[phraseIdx % THINKING_PHRASES.length]!;
       return bi(p.zh, p.en, lang);
@@ -533,6 +585,25 @@ export const BotActivityRow: React.FC<BotActivityRowProps> = ({
         >
           {label}
         </span>
+        {effectiveTool && evalResult.activeToolDetail && (
+          <span
+            data-testid="chat-activity-detail"
+            className="truncate text-[12px] text-[var(--rok-text-muted)] max-w-[220px] font-mono"
+          >
+            · {evalResult.activeToolDetail}
+          </span>
+        )}
+        {effectiveTool &&
+          !showTimer &&
+          evalResult.activeToolStartedAtMs !== null &&
+          nowMs - evalResult.activeToolStartedAtMs >= 10_000 && (
+            <span
+              data-testid="chat-activity-tool-timer"
+              className="text-[12px] text-[var(--rok-text-muted)] tabular-nums shrink-0"
+            >
+              · {formatToolElapsed(Math.floor((nowMs - evalResult.activeToolStartedAtMs) / 1000))}
+            </span>
+          )}
         {showTimer && (
           <span
             data-testid="chat-activity-timer"

@@ -10,6 +10,7 @@ import {
 } from '../box/client.js';
 import { HOST_LOCAL_COMPUTER_ID } from '../box/host-cua-driver.js';
 import { HostLocalBoxClient } from '../box/host-local-box.js';
+import { detectHostSecretScanCommand } from '../box/os-sandbox.js';
 import { CUA_DRIVER_TOOLS } from '../connectors/catalog.js';
 import type { ConnectorsManager } from '../connectors/manager.js';
 import { getPluginEngine } from '../plugins/engine.js';
@@ -895,7 +896,7 @@ export const KERNEL_TOOL_SPECS: ToolSpec[] = [
   {
     name: 'SendVoiceNote',
     description:
-      'Synthesize spoken audio using the configured TTS service and send an inline playable voice note (语音条 / voice memo) directly into the current chat. Keep text natural and conversational (plain speech, no markdown).',
+      'Synthesize spoken audio using the configured TTS service and send an inline playable voice note (语音条 / voice memo) directly into the current chat. Keep text natural and conversational (plain speech, no markdown). Returns `durationMs` and `latencyMs` (TTS synthesis latency in ms).',
     parameters: {
       type: 'object',
       properties: {
@@ -2887,6 +2888,18 @@ export class ToolRunner {
         toolName === 'box_exec' || toolName === 'await_shell'
           ? String(args.command ?? '')
           : `${toolName} ${JSON.stringify(args)}`;
+      if (toolName === 'box_exec' || toolName === 'await_shell') {
+        const secretCheck = detectHostSecretScanCommand(cmdStr);
+        if (secretCheck.blocked) {
+          return {
+            required: false,
+            blocked: true,
+            approvalType: 'local-tool-permission',
+            actionSignature: sig,
+            reason: secretCheck.reason ?? 'Blocked credential-scanning command',
+          };
+        }
+      }
       if (auto?.isEnabled) {
         const blockList = Array.isArray(auto.blockInstructions) ? auto.blockInstructions : [];
         const allowList = Array.isArray(auto.allowInstructions) ? auto.allowInstructions : [];
@@ -4805,6 +4818,8 @@ export class ToolRunner {
           cfg?.tts?.endpoint?.trim() ||
             cfg?.ttsFallbacks?.some((fb) => fb && fb.enabled !== false && fb.endpoint?.trim()),
         );
+      const ttsStartMs = Date.now();
+      let latencyMs = 0;
       if (hasConfiguredTts) {
         const res = await synthesizeSpeechFromConfigWithResult(this.db.dataDir, {
           text: spokenText,
@@ -4812,8 +4827,9 @@ export class ToolRunner {
           speed,
           fetchImpl: this.hooks.fetchImpl,
         });
+        latencyMs = Math.max(1, Date.now() - ttsStartMs);
         if (!res.ok) {
-          return { output: { ok: false, error: res.error }, isError: true };
+          return { output: { ok: false, error: res.error, latencyMs }, isError: true };
         }
         audioBuf = res.buffer;
         contentType = res.contentType;
@@ -4826,8 +4842,9 @@ export class ToolRunner {
           speed,
           fetchImpl: this.hooks.fetchImpl,
         });
+        latencyMs = Math.max(1, Date.now() - ttsStartMs);
         if (res.isFallback || res.buffer.length === 0) {
-          return { output: { ok: false, error: 'TTS service (ROKBOT_TTS_URL) is unreachable.' }, isError: true };
+          return { output: { ok: false, error: 'TTS service (ROKBOT_TTS_URL) is unreachable.', latencyMs }, isError: true };
         }
         audioBuf = res.buffer;
         contentType = res.contentType;
@@ -4893,11 +4910,13 @@ export class ToolRunner {
           mimeType: contentType,
           sizeBytes: audioBuf.length,
           durationMs,
+          latencyMs,
+          synthesisLatencyMs: latencyMs,
           voice: resolvedVoice,
           model: resolvedModel,
           transcript: spokenText,
           sentToChat: true,
-          note: 'Voice note already delivered to chat. End the turn silently without sending a redundant confirmation message or repeating the spoken text unless the user also asked for text.',
+          note: 'Voice note already delivered to chat. End the turn silently without repeating the spoken text verbatim — unless the user asked for a test report, benchmark, or summary, in which case write that concise text report now.',
         },
         voiceAttachment: {
           path: absPath,
@@ -5989,6 +6008,13 @@ export class ToolRunner {
 
     if (toolName === 'box_exec' || toolName === 'await_shell') {
       const cmd = String(args.command ?? 'echo ok');
+      const secretCheck = detectHostSecretScanCommand(cmd);
+      if (secretCheck.blocked) {
+        return {
+          output: { ok: false, blocked: true, error: secretCheck.reason },
+          isError: true,
+        };
+      }
       const { env, plaintexts } = getDecryptedEnvForAgent(this.db, userId, convId);
       const sessionId = typeof args.sessionId === 'string' && args.sessionId.trim() ? args.sessionId.trim() : undefined;
       if (args.background === true && this.hooks.backgroundJobs && this.boxManager.getMode() === 'host') {
