@@ -75,6 +75,15 @@ describe('ApprovalExpirySweeper', () => {
     expect(expired).toEqual([]);
   });
 
+  it('does not arm setTimeout when delay exceeds the 32-bit signed limit (~24.85 days)', async () => {
+    const { sweeper, expired } = makeSweeper([]);
+    sweeper.schedule('bot', 'apr-far', Date.now() + 30 * 24 * 60 * 60 * SECOND);
+
+    expect(vi.getTimerCount()).toBe(0);
+    await vi.advanceTimersByTimeAsync(5 * SECOND);
+    expect(expired).toEqual([]);
+  });
+
   it('sweeping settles overdue cards, arms the others and skips cards without a deadline', async () => {
     const now = Date.now();
     const { sweeper, expired } = makeSweeper([
@@ -150,7 +159,10 @@ afterEach(async () => {
 });
 
 function startMockOpenAi(
-  handler: (callIndex: number) => { toolCalls?: Array<{ id: string; name: string; arguments: Record<string, unknown> }> },
+  handler: (
+    callIndex: number,
+    body: { messages?: Array<{ role?: string; content?: string }> },
+  ) => { toolCalls?: Array<{ id: string; name: string; arguments: Record<string, unknown> }> },
 ) {
   let count = 0;
   return new Promise<string>((resolve) => {
@@ -160,10 +172,17 @@ function startMockOpenAi(
         res.end();
         return;
       }
-      for await (const _ of req) {
-        // drain the request body
+      const chunks: Buffer[] = [];
+      for await (const chunk of req) {
+        chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk));
       }
-      const reply = handler(++count);
+      let parsedBody: { messages?: Array<{ role?: string; content?: string }> } = {};
+      try {
+        parsedBody = JSON.parse(Buffer.concat(chunks).toString('utf8')) as typeof parsedBody;
+      } catch {
+        parsedBody = {};
+      }
+      const reply = handler(++count, parsedBody);
       res.writeHead(200, { 'Content-Type': 'text/event-stream', 'Cache-Control': 'no-cache' });
       if (reply.toolCalls) {
         for (const [i, tc] of reply.toolCalls.entries()) {
@@ -354,5 +373,58 @@ describe('approval card expiry in the kernel', () => {
       } as never),
     ).rejects.toThrow(/must be allow\|allow-once\|deny\|always/);
     expect(approvalRow(server, 'apr-rpc')?.status).toBe('pending');
+  });
+
+  it('refuses premature internal decision "expire" before expiresAtMs is reached', async () => {
+    const { server, start } = bootServer('http://127.0.0.1:9/v1');
+    await start();
+    seedWaitingCard(server, 'apr-not-due', Date.now() + 24 * 60 * 60 * SECOND);
+
+    await server.kernel.resolveApproval({ agentId: 'main', entryId: 'apr-not-due', decision: 'expire' });
+
+    expect(approvalRow(server, 'apr-not-due')?.status).toBe('pending');
+    expect(cardStatus(server, 'main', 'apr-not-due')).toBe('pending');
+    expect(server.db.getAgentRecord('main')!.awaitingUserResponse).toEqual({
+      kind: 'approval',
+      entryId: 'apr-not-due',
+    });
+  });
+
+  it('appends a continuation user prompt after tool results when resuming an approved tool call', async () => {
+    const capturedBodies: Array<{ messages?: Array<{ role?: string; content?: string }> }> = [];
+    const mockUrl = await startMockOpenAi((callIndex, body) => {
+      capturedBodies.push(body);
+      if (callIndex === 1) {
+        return {
+          toolCalls: [{ id: 'tc-cont', name: 'box_exec', arguments: { command: 'rm -rf /tmp/demo-test-dir' } }],
+        };
+      }
+      return {};
+    });
+    const { server, adminId, start, client } = bootServer(mockUrl);
+    await start();
+    server.db.setHostSettings(adminId, 'admin', { localToolPermission: 'ask' });
+
+    await client().sendPrompt({ agentId: 'main', clientNonce: 'apr-cont-1', prompt: 'Delete the demo test directory' });
+    const row = await waitFor(
+      () =>
+        server.db.db
+          .prepare("SELECT entry_id FROM approvals WHERE status = 'pending'")
+          .get() as { entry_id: string } | undefined,
+      (value) => value !== undefined,
+    );
+
+    await server.kernel.resolveApproval({ agentId: 'main', entryId: row!.entry_id, decision: 'allow-once' });
+    await server.kernel.drainAgent('main');
+    await waitFor(() => capturedBodies.length, (len) => len >= 2);
+
+    expect(cardStatus(server, 'main', row!.entry_id)).toBe('approved');
+    const resumeMsgs = capturedBodies[1]!.messages ?? [];
+    const toolIdx = resumeMsgs.findIndex((m) => m.role === 'tool');
+    expect(toolIdx).toBeGreaterThanOrEqual(0);
+    const lastMsg = resumeMsgs[resumeMsgs.length - 1];
+    expect(lastMsg?.role).toBe('user');
+    expect(String(lastMsg?.content ?? '')).toContain('[System: Continue');
+    expect(resumeMsgs.length - 1).toBeGreaterThan(toolIdx);
   });
 });

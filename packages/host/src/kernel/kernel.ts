@@ -5788,6 +5788,9 @@ export class AgentKernel {
     }
     const expiresAtMs = typeof box.expiresAtMs === 'number' ? box.expiresAtMs : undefined;
     const now = Date.now();
+    if (params.decision === 'expire' && (expiresAtMs === undefined || now < expiresAtMs)) {
+      return;
+    }
 
     const expired = params.decision === 'expire' || (expiresAtMs !== undefined && now >= expiresAtMs);
     const status = expired

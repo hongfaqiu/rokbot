@@ -14,6 +14,8 @@
 export const APPROVAL_SWEEP_INTERVAL_MS = 60_000;
 /** A card's timer fires this long after its deadline, so `now >= expiresAtMs` holds when it settles. */
 const EXPIRY_GRACE_MS = 250;
+/** Node.js 32-bit signed setTimeout limit (~24.85 days); larger values overflow to 1ms. */
+const MAX_SET_TIMEOUT_MS = 2_147_483_647;
 
 export interface PendingApproval {
   agentId: string;
@@ -56,10 +58,12 @@ export class ApprovalExpirySweeper {
     if (typeof expiresAtMs !== 'number' || !Number.isFinite(expiresAtMs) || expiresAtMs <= 0) return;
     const key = keyOf(agentId, entryId);
     if (this.timers.has(key)) return;
+    const delay = Math.max(0, expiresAtMs - Date.now()) + EXPIRY_GRACE_MS;
+    if (delay > MAX_SET_TIMEOUT_MS) return;
     const timer = setTimeout(() => {
       this.timers.delete(key);
       void this.settle(agentId, entryId);
-    }, Math.max(0, expiresAtMs - Date.now()) + EXPIRY_GRACE_MS);
+    }, delay);
     timer.unref?.();
     this.timers.set(key, timer);
   }

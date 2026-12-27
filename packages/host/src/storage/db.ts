@@ -2161,6 +2161,7 @@ export class HostDatabase {
       `SELECT COALESCE(SUM(CAST(json_extract(payload_json, '$.compactedCount') AS INTEGER)), 0) AS archived
        FROM transcript_entries
        WHERE agent_id = ? AND kind = 'context-compaction'
+         AND branched = 0
          AND json_type(payload_json, '$.compactedCount') = 'integer'
          AND json_extract(payload_json, '$.compactedThroughSeq') <= ?`,
     );
@@ -2190,11 +2191,17 @@ export class HostDatabase {
         continue;
       }
 
+      const provablySupersededSeqs = new Set<number>(provablySuperseded.map((r) => r.seq));
       const restored: TolerantTranscriptEntry[] = [];
       this.db.transaction(() => {
         for (const row of hidden) {
-          if (provablySuperseded.includes(row)) continue;
-          const payload = JSON.parse(row.payload_json) as Record<string, unknown>;
+          if (provablySupersededSeqs.has(row.seq)) continue;
+          let payload: Record<string, unknown>;
+          try {
+            payload = JSON.parse(row.payload_json) as Record<string, unknown>;
+          } catch {
+            continue;
+          }
           delete payload.branched;
           unbranch.run(JSON.stringify(payload), agentId, row.id);
           restored.push({ ...payload, id: row.id, seq: row.seq } as TolerantTranscriptEntry);

@@ -388,4 +388,68 @@ describe('restoreCompactionArchivedEntries', () => {
     expect(report).toEqual({ examinedAgents: 0, restoredEntries: 0, keptSupersededEntries: 0, ambiguousAgents: [] });
     expect(visibleChatIds(db, agentId, 80)).toEqual(chatIds(25, 40));
   });
+
+  it('excludes branched compaction checkpoints when checking for unexplained hidden entries', () => {
+    const agentId = 'legacy-branched-cmp';
+    const { db } = makeTempDb(agentId);
+    appendChat(db, agentId, 1, 20);
+    // Simulate an earlier rollback that left 10 entries hidden with no marker
+    db.db
+      .prepare('UPDATE transcript_entries SET branched = 1 WHERE agent_id = ? AND seq <= 10')
+      .run(agentId);
+    // Add a superseded (branched = 1) compaction checkpoint whose compactedCount would mask the rollback
+    db.appendTranscriptEntry(agentId, {
+      id: 'cmp-old-superseded',
+      kind: 'context-compaction',
+      summary: 'Old superseded checkpoint',
+      isSummary: true,
+      compactedCount: 10,
+      compactedThroughSeq: 10,
+      timestampMs: Date.now(),
+    });
+    db.db
+      .prepare('UPDATE transcript_entries SET branched = 1 WHERE agent_id = ? AND id = ?')
+      .run(agentId, 'cmp-old-superseded');
+    // Add an active checkpoint that legitimately archived 0 entries up to seq 15
+    db.appendTranscriptEntry(agentId, {
+      id: 'cmp-active',
+      kind: 'context-compaction',
+      summary: 'Active checkpoint',
+      isSummary: true,
+      compactedCount: 0,
+      compactedThroughSeq: 15,
+      timestampMs: Date.now(),
+    });
+
+    const report = db.restoreCompactionArchivedEntries();
+    expect(report.restoredEntries).toBe(0);
+    expect(report.ambiguousAgents).toEqual([agentId]);
+  });
+
+  it('skips malformed payload_json rows without aborting restoration of valid entries or other agents', () => {
+    const { db } = makeTempDb('agent-bad');
+    const now = Date.now();
+    db.db
+      .prepare("INSERT INTO agents (id, name, owner_user_id, is_group, created_at_ms, updated_at_ms) VALUES (?, ?, 'u1', 0, ?, ?)")
+      .run('agent-good', 'agent-good', now, now);
+    appendChat(db, 'agent-bad', 1, 24);
+    legacyCompact(db, 'agent-bad', 8);
+    db.db
+      .prepare('UPDATE transcript_entries SET payload_json = ? WHERE agent_id = ? AND id = ?')
+      .run('{invalid-json', 'agent-bad', 'm-1');
+
+    appendChat(db, 'agent-good', 1, 24);
+    legacyCompact(db, 'agent-good', 8);
+
+    const report = db.restoreCompactionArchivedEntries();
+    expect(report.ambiguousAgents).toEqual([]);
+    // 15 valid entries restored for agent-bad (m-1 skipped) + 16 for agent-good
+    expect(report.restoredEntries).toBe(31);
+    expect(visibleChatIds(db, 'agent-good', 40)).toEqual(chatIds(1, 24));
+    expect(isBranched(db, 'agent-bad', 'm-2')).toBe(false);
+    const badRow = db.db
+      .prepare('SELECT branched FROM transcript_entries WHERE agent_id = ? AND id = ?')
+      .get('agent-bad', 'm-1') as { branched: number };
+    expect(badRow.branched).toBe(1);
+  });
 });
