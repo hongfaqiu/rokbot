@@ -2916,7 +2916,9 @@ export class AgentKernel {
       syncedAttachments,
       injectedUserPrompt: turnOpts?.hiddenPrompt,
     });
-    if (messages.length > 0 && messages[messages.length - 1]!.role === 'assistant') {
+    const lastMsg = messages[messages.length - 1];
+    const hasNonSystem = messages.some((m) => m.role !== 'system');
+    if (lastMsg && (lastMsg.role === 'assistant' || lastMsg.role === 'tool' || !hasNonSystem)) {
       messages.push({
         role: 'user',
         content: '[System: Continue the conversation based on the latest completed action and respond to the user if needed.]',
