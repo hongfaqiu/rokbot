@@ -10303,7 +10303,8 @@ export const ADMIN_UI_PAGES_CAPABILITIES_JS = `
     else if (ext.provider === 'hindsight') providerHint = defaultUrls.hindsight;
 
     return (
-      '<div class="page-head">' +
+      '<section data-page="memory">' +
+      '<div class="page-header">' +
         '<div>' +
           '<h1 class="page-title">' + esc(t('长期记忆与外部提供商', 'Long-Term Memory & Providers')) + '</h1>' +
           '<p class="page-sub">' + esc(t('管理自动记忆提炼、压缩前刷盘、Auto Dream 睡眠整理及可选外部记忆后端（Mem0 / Supermemory / Honcho / Hindsight）', 'Configure automatic memory extraction, pre-compaction flush, Auto Dream consolidation, and pluggable external memory providers.')) + '</p>' +
@@ -10388,7 +10389,8 @@ export const ADMIN_UI_PAGES_CAPABILITIES_JS = `
           '<label class="row" style="gap:8px;cursor:pointer"><input type="checkbox" id="memExtAllowLocal"' + (ext.allowLocalhost !== false ? ' checked' : '') + ' /><span>' + esc(t('允许访问本机 / 自托管地址（如 127.0.0.1:8888；仍屏蔽云元数据地址）', 'Allow localhost / self-hosted endpoints (cloud metadata IPs remain blocked)')) + '</span></label>' +
         '</div>' +
         testBadge +
-      '</div>'
+      '</div>' +
+      '</section>'
     );
   }
 
