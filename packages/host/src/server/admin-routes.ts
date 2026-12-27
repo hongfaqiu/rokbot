@@ -5806,6 +5806,7 @@ export async function handleAdminApi(
       providerKinds: ['local', 'remote', 'instabox'],
       boxes: regBoxes,
       bindings: deps.boxManager.listBotBindings(),
+      botWorkspaceDirs: deps.boxManager.listBotWorkspaceDirs(),
       userBoxes: deps.boxManager.listUserBoxes(),
       tenantBoxPolicy: deps.boxManager.getTenantBoxPolicy(),
       runtimeBoxes: deps.boxManager.listBoxes().map(({ token, ...rest }) => ({
@@ -6005,16 +6006,21 @@ export async function handleAdminApi(
     const botId = decodeURIComponent(botBoxMatch[1]!);
     deps.auth.assertAgentAccess(auth, botId);
     if (method === 'GET') {
+      const caps = deps.boxManager.resolveExecutionCapabilitiesForAgent(botId);
       sendJson(res, 200, {
         ok: true,
         botId,
         executionBoxId: deps.boxManager.getBotBinding(botId),
-        resolved: deps.boxManager.resolveBoxForAgent(botId),
+        workspaceDir: deps.boxManager.getBotWorkspaceDir(botId),
+        effectiveWorkspaceRoot: caps.workspaceRoot ?? null,
+        resolved: caps.resolved,
       });
       return true;
     }
     if (method === 'PUT' || method === 'POST' || method === 'PATCH') {
       const body = (await readJson(req, 16 * 1024)) as Record<string, unknown>;
+      const hasExecutionBoxId = Object.prototype.hasOwnProperty.call(body, 'executionBoxId');
+      const hasWorkspaceDir = Object.prototype.hasOwnProperty.call(body, 'workspaceDir');
       if (body.executionBoxId === 'host') {
         const ag = deps.db.getAgentRecord(botId);
         const ownerRole = ag ? deps.db.getUserById(ag.ownerUserId)?.role : undefined;
@@ -6022,22 +6028,46 @@ export async function handleAdminApi(
           throw forbidden('host execution mode is restricted to admin-owned bots');
         }
       }
-      const updated = deps.boxManager.setBotBinding(botId, body.executionBoxId);
-      deps.bus.publish('forever-box', { agentId: botId, executionBoxId: updated.executionBoxId, updatedAtMs: Date.now() });
+      if (hasWorkspaceDir && body.workspaceDir !== null && body.workspaceDir !== '') {
+        const ag = deps.db.getAgentRecord(botId);
+        const ownerRole = ag ? deps.db.getUserById(ag.ownerUserId)?.role : undefined;
+        if (ownerRole && ownerRole !== 'admin') {
+          throw forbidden('host workspaceDir override is restricted to admin-owned bots');
+        }
+      }
+      const updated = deps.boxManager.updateBotBoxConfig(botId, {
+        ...(hasExecutionBoxId ? { executionBoxId: body.executionBoxId } : {}),
+        ...(hasWorkspaceDir ? { workspaceDir: body.workspaceDir } : {}),
+      });
+      deps.bus.publish('forever-box', {
+        agentId: botId,
+        executionBoxId: updated.executionBoxId,
+        workspaceDir: updated.workspaceDir,
+        updatedAtMs: Date.now(),
+      });
+      const caps = deps.boxManager.resolveExecutionCapabilitiesForAgent(botId);
       sendJson(res, 200, {
         ok: true,
         ...updated,
-        resolved: deps.boxManager.resolveBoxForAgent(botId),
+        effectiveWorkspaceRoot: caps.workspaceRoot ?? null,
+        resolved: caps.resolved,
       });
       return true;
     }
     if (method === 'DELETE') {
       const cleared = deps.boxManager.clearBotBinding(botId);
-      deps.bus.publish('forever-box', { agentId: botId, executionBoxId: null, updatedAtMs: Date.now() });
+      deps.bus.publish('forever-box', {
+        agentId: botId,
+        executionBoxId: null,
+        workspaceDir: null,
+        updatedAtMs: Date.now(),
+      });
+      const caps = deps.boxManager.resolveExecutionCapabilitiesForAgent(botId);
       sendJson(res, 200, {
         ok: true,
         ...cleared,
-        resolved: deps.boxManager.resolveBoxForAgent(botId),
+        effectiveWorkspaceRoot: caps.workspaceRoot ?? null,
+        resolved: caps.resolved,
       });
       return true;
     }
@@ -6070,7 +6100,12 @@ export async function handleAdminApi(
       actorUserId: auth.user.id,
       targetId: next.mode,
       outcome: 'allowed',
-      detail: { mode: next.mode, hostFullFs: next.hostFullFs, hostGuiEnabled: next.hostGuiEnabled },
+      detail: {
+        mode: next.mode,
+        hostFullFs: next.hostFullFs,
+        hostGuiEnabled: next.hostGuiEnabled,
+        hostWorkspaceIsolation: next.hostWorkspaceIsolation,
+      },
     });
     sendJson(res, 200, {
       ok: true,

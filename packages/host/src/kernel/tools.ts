@@ -6610,10 +6610,30 @@ export class ToolRunner {
       if (args.background === true && this.hooks.backgroundJobs && this.boxManager.getMode() === 'host') {
         const caps = this.boxManager.resolveExecutionCapabilitiesForAgent(convId, userId);
         const sessionState = sessionId ? this.hooks.shellSessions?.get(convId, sessionId) : undefined;
+        const rawCwd = typeof args.cwd === 'string' ? args.cwd : sessionState?.cwd;
+        let resolvedCwd = caps.workspaceRoot;
+        if (rawCwd && rawCwd.trim()) {
+          const hostClient = this.boxManager.getClientForAgent(convId, userId);
+          if (hostClient instanceof HostLocalBoxClient) {
+            try {
+              resolvedCwd = hostClient.resolvePath(rawCwd);
+            } catch (err) {
+              return {
+                output: { error: err instanceof Error ? err.message : String(err) },
+                isError: true,
+              };
+            }
+          } else {
+            resolvedCwd = rawCwd;
+          }
+        }
+        if (resolvedCwd) {
+          fs.mkdirSync(resolvedCwd, { recursive: true });
+        }
         const job = this.hooks.backgroundJobs.startJob({
           agentId: convId,
           command: cmd,
-          cwd: typeof args.cwd === 'string' ? args.cwd : sessionState?.cwd ?? caps.workspaceRoot,
+          cwd: resolvedCwd,
           env: { ...(sessionState?.env ?? {}), ...env },
           timeoutMs: typeof args.timeoutMs === 'number' ? args.timeoutMs : undefined,
         });
