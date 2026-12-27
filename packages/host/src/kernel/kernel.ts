@@ -879,6 +879,11 @@ export class AgentKernel {
     this.approvalExpiry = new ApprovalExpirySweeper({
       listPending: () => {
         if (!db.db.open) return [];
+        try {
+          db.reconcileStaleApprovalActivities();
+        } catch {
+          // best-effort stale inbox reconciliation
+        }
         return db.db
           .prepare(
             'SELECT agent_id AS agentId, entry_id AS entryId, expires_at_ms AS expiresAtMs FROM approvals WHERE status = ? ORDER BY created_at_ms ASC',
@@ -1031,11 +1036,15 @@ export class AgentKernel {
             ...(record.origin ? { origin: record.origin } : {}),
           },
         });
-        this.bus.publish(
-          'activity-inbox',
-          { action: 'created', itemId: subAct.id, agentId: record.conversationAgentId },
-          { ownerUserId: ownerId, agentId: record.conversationAgentId },
-        );
+        if (skipWake) {
+          this.db.markActivityRead(ownerId, subAct.id);
+        } else {
+          this.bus.publish(
+            'activity-inbox',
+            { action: 'created', itemId: subAct.id, agentId: record.conversationAgentId },
+            { ownerUserId: ownerId, agentId: record.conversationAgentId },
+          );
+        }
 
         // Voice-origin workers report back strictly within the voice call instead of waking main chat.
         if (record.origin === 'voice') {
@@ -1219,7 +1228,8 @@ export class AgentKernel {
         },
         runSubagentFn: (params) => this.runSubagent(params),
         spawnBackgroundSubagentFn: (params) => this.spawnBackgroundSubagent(params),
-        awaitSubagentFn: (subagentId, timeoutMs, parentAgentId) => this.awaitSubagent(subagentId, timeoutMs, parentAgentId),
+        awaitSubagentFn: (subagentId, timeoutMs, parentAgentId) =>
+          this.awaitSubagent(subagentId, timeoutMs, parentAgentId, { suppressWakeup: true }),
         steerSubagentFn: (subagentId, message, parentAgentId) => this.steerSubagent(subagentId, message, parentAgentId),
         stopSubagentFn: (subagentId, reason, parentAgentId) => this.stopSubagent(subagentId, reason, parentAgentId),
         listSubagentsFn: (parentAgentId) => this.listSubagents(parentAgentId),
@@ -2902,11 +2912,57 @@ export class AgentKernel {
           }
         } else {
           const snap = this.turnSteer.getTurnSnapshot(input.agentId, Date.now());
+          const buildLiveStatusContext = (): string => {
+            const curSnap = this.turnSteer.getTurnSnapshot(input.agentId, Date.now()) ?? snap;
+            const curWorkers = this.subagents.listRunningSubagents(input.agentId);
+            const parts: string[] = [];
+            if (curSnap) {
+              const step = Math.max(1, curSnap.stepIndex);
+              const sec = Math.max(1, Math.round(curSnap.turnElapsedMs / 1000));
+              parts.push(
+                curSnap.activeTool
+                  ? `Main thread is actively running step ${step} (${sec}s elapsed, tool: ${curSnap.activeTool.toolName}).`
+                  : `Main thread is actively running step ${step} (${sec}s elapsed, waiting for model response).`,
+              );
+            } else {
+              parts.push('Main thread is idle.');
+            }
+            if (curWorkers.length > 0) {
+              parts.push(
+                `Active background worker sub-tasks (${curWorkers.length}): ${curWorkers
+                  .slice(0, 3)
+                  .map((w) => `${w.id} (${w.subagentType}, step ${w.stepsCompleted}, "${w.prompt.slice(0, 60)}")`)
+                  .join('; ')}.`,
+              );
+            } else {
+              parts.push('Active background worker sub-tasks: none.');
+            }
+            return parts.join(' ');
+          };
+          const activeTaskSummary = (() => {
+            if (runningWorkers.length > 0 && runningWorkers[0]?.prompt) {
+              return runningWorkers[0].prompt.slice(0, 300);
+            }
+            const recent = this.db.getTranscriptTail(input.agentId, undefined, 16).entries;
+            for (let ri = recent.length - 1; ri >= 0; ri--) {
+              const e = recent[ri]!;
+              if (
+                e.kind === 'message' &&
+                (e as { role?: string }).role === 'user' &&
+                e.id !== createdUserEntry?.id
+              ) {
+                const c = String((e as { content?: string }).content ?? '').trim();
+                if (c) return c.slice(0, 300);
+              }
+            }
+            return undefined;
+          })();
           const sidePromise = (async () => {
             try {
               const gate = await this.router.resolveDecisionProvider({ scenario: 'decisionGate' }).catch(() => null);
               const cls = await classifyRunningTurnInterjection({
                 incomingText: promptText,
+                ...(activeTaskSummary ? { activeTaskSummary } : {}),
                 activeToolName: snap?.activeTool?.toolName,
                 decisionProvider: gate?.provider ?? null,
                 timeoutMs: 450,
@@ -2925,14 +2981,27 @@ export class AgentKernel {
                 });
               }
               if (cls.kind === 'STATUS_CHECK') {
-                emitStatusReply();
+                const ok = await this.runSidecarQuickReply(
+                  agent,
+                  input.userId,
+                  promptText,
+                  undefined,
+                  buildLiveStatusContext(),
+                );
+                if (!ok) emitStatusReply();
                 return;
               }
               if (cls.kind === 'ABORT_AND_PIVOT') {
                 if (applyAbortAndPivot()) return;
               }
               if (cls.kind === 'UNRELATED_CHAT') {
-                const ok = await this.runSidecarQuickReply(agent, input.userId, promptText);
+                const ok = await this.runSidecarQuickReply(
+                  agent,
+                  input.userId,
+                  promptText,
+                  undefined,
+                  buildLiveStatusContext(),
+                );
                 if (ok) return;
               }
               if (this.turnSteer.isActive(input.agentId)) {
@@ -4786,18 +4855,36 @@ export class AgentKernel {
         laneCls.lane === 'CONTINUE_WORKER' && sticky
           ? `Suggested lane: CONTINUE_WORKER (resume sticky worker \`${sticky.subagentId}\` via MessageWorker).`
           : laneCls.lane === 'WORKER_EXEC'
-            ? 'Suggested lane: WORKER_EXEC (delegate execution/multi-step work to DispatchWorkerTask and keep this frontdesk responsive).'
+            ? 'Suggested lane: WORKER_EXEC (delegate execution/repo/multi-step work to DispatchWorkerTask with background=true and reply briefly to end this turn).'
             : `Suggested lane: ${laneCls.lane}.`;
-      const frontdeskDirective = [
+      // Keep messages[0] 100% static across turns so KV prefix cache stays warm; place per-turn laneHint on the final user message.
+      const frontdeskStaticDirective = [
         '## Dual-Brain Frontdesk Mode',
         'Answer casual chat, opinions, and quick lookups directly in this fast thread.',
-        'For shell/code/file edits, tests, builds, desktop/browser automation, or multi-step work, delegate via `DispatchWorkerTask` (or `MessageWorker` to continue a sticky worker) so this conversation stays responsive.',
-        laneHint,
+        'For shell/git/repo/code/file edits, release/changelog checks, tests, builds, desktop/browser automation, or multi-step work, immediately delegate via `DispatchWorkerTask` (with `background: true`, or `MessageWorker` to continue a sticky worker).',
+        'After dispatching a background worker, reply briefly to the user and END your turn immediately — never block waiting for the worker (it will automatically wake you once done).',
+        'Never repeatedly retry failing `WebFetch` or `WebSearch` calls in this frontdesk thread; delegate to `DispatchWorkerTask` instead.',
       ].join('\n');
       if (messages[0] && messages[0].role === 'system') {
-        messages[0] = { role: 'system', content: `${messages[0].content}\n\n${frontdeskDirective}` };
+        messages[0] = { role: 'system', content: `${messages[0].content}\n\n${frontdeskStaticDirective}` };
       } else {
-        messages.unshift({ role: 'system', content: frontdeskDirective });
+        messages.unshift({ role: 'system', content: frontdeskStaticDirective });
+      }
+      const laneReminder = `<system-reminder>${laneHint}</system-reminder>`;
+      let attachedLaneHint = false;
+      for (let mi = messages.length - 1; mi >= 0; mi--) {
+        const m = messages[mi];
+        if (m && m.role === 'user') {
+          messages[mi] = {
+            ...m,
+            content: m.content ? `${m.content}\n\n${laneReminder}` : laneReminder,
+          };
+          attachedLaneHint = true;
+          break;
+        }
+      }
+      if (!attachedLaneHint) {
+        messages.push({ role: 'user', content: laneReminder });
       }
     }
 
@@ -6758,6 +6845,7 @@ export class AgentKernel {
             }),
           );
         } else {
+          const stopIsZh = /[\u4e00-\u9fff]/.test(lastUserPromptText);
           const stopEntry = this.db.appendTranscriptEntry(convId, {
             kind: 'send-message',
             id: `reply-${uuid().slice(0, 12)}`,
@@ -6766,8 +6854,9 @@ export class AgentKernel {
             ...(author ? { author } : {}),
             message: {
               type: 'text',
-              content:
-                'Stopped repeating the same tool calls without making progress. Please let me know how you would like to proceed.',
+              content: stopIsZh
+                ? '刚才这步反复重试都没有新进展，我先停下来了。你可以告诉我换个方式处理，或者直接说接下来怎么做。'
+                : 'Stopped repeating the same tool calls without making progress. Please let me know how you would like to proceed.',
             },
             timestampMs: Date.now(),
           });
@@ -7766,6 +7855,22 @@ export class AgentKernel {
       { type: 'updated', agentId: params.agentId, entry: updated },
       { ownerUserId: agent?.ownerUserId, agentId: params.agentId },
     );
+    const resolvedOwnerId = agent?.ownerUserId ?? prevAgent?.ownerUserId;
+    if (resolvedOwnerId) {
+      const resolvedActCount = this.db.resolveApprovalActivityItems(
+        resolvedOwnerId,
+        params.agentId,
+        params.entryId,
+        status,
+      );
+      if (resolvedActCount > 0) {
+        this.bus.publish(
+          'activity-inbox',
+          { action: 'resolved', agentId: params.agentId, entryId: params.entryId },
+          { ownerUserId: resolvedOwnerId, agentId: params.agentId },
+        );
+      }
+    }
 
     const stored = aprRow?.tool_args_json
       ? (JSON.parse(aprRow.tool_args_json) as {
@@ -9216,7 +9321,9 @@ export class AgentKernel {
       }
       const steered = this.subagents.steerSubagent(params.subagentId, params.message);
       if (params.awaitResult && steered.ok) {
-        const outcome = await this.subagents.awaitSubagent(params.subagentId, params.timeoutMs);
+        const outcome = await this.awaitSubagent(params.subagentId, params.timeoutMs, params.parentAgentId, {
+          suppressWakeup: true,
+        });
         return { ok: true, mode: 'steered', outcome };
       }
       return { ...steered, mode: 'steered', subagentId: params.subagentId };
@@ -9650,6 +9757,7 @@ export class AgentKernel {
     userId: string,
     promptText: string,
     signal?: AbortSignal,
+    liveStatusContext?: string,
   ): Promise<boolean> {
     if (this.isDemoLlmMode() || !this.db.db.open) return false;
     try {
@@ -9662,6 +9770,7 @@ export class AgentKernel {
           const content = String((e as { content?: string }).content ?? '').trim();
           if (content) visible.push({ role: 'user', content });
         } else if (e.kind === 'send-message') {
+          if (typeof e.id === 'string' && e.id.startsWith('status-')) continue;
           const msg = (e as { message?: { type?: string; content?: string } }).message;
           if (msg?.type === 'text' && msg.content?.trim()) {
             visible.push({ role: 'assistant', content: msg.content.trim() });
@@ -9672,7 +9781,8 @@ export class AgentKernel {
       const personaHeader = [
         `You are ${agent.name}.`,
         agent.instructions ? agent.instructions.slice(0, 600) : '',
-        'A background task is currently running for the user, so reply briefly and naturally to this quick side message without claiming the background task is finished.',
+        liveStatusContext ? `Live execution status right now: ${liveStatusContext}` : '',
+        'A task is currently running for the user, so reply briefly and naturally (1-3 sentences) in your own voice to the user\'s message without claiming the active task is finished. If the user asks about progress or whether a sub-task/worker is running, answer accurately from the live status above. Never recite robotic status templates or instruct the user to type keyword commands like 「停」 or 「换方式」.',
       ]
         .filter(Boolean)
         .join('\n\n');
@@ -9770,8 +9880,21 @@ export class AgentKernel {
     }
   }
 
-  awaitSubagent(subagentId: string, timeoutMs?: number, parentAgentId?: string) {
-    return this.subagents.awaitSubagent(subagentId, timeoutMs, parentAgentId);
+  async awaitSubagent(
+    subagentId: string,
+    timeoutMs?: number,
+    parentAgentId?: string,
+    opts?: { suppressWakeup?: boolean },
+  ) {
+    if (opts?.suppressWakeup) {
+      this.backgroundWakeSkip.add(subagentId);
+    }
+    const outcome = await this.subagents.awaitSubagent(subagentId, timeoutMs, parentAgentId);
+    if (!outcome && opts?.suppressWakeup) {
+      // Timed out or not running/owned; allow later completion to still wake the parent.
+      this.backgroundWakeSkip.delete(subagentId);
+    }
+    return outcome;
   }
 
   steerSubagent(subagentId: string, message: string, parentAgentId?: string) {

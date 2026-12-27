@@ -4042,6 +4042,82 @@ export class HostDatabase {
     return true;
   }
 
+  markAgentActivityRead(userId: string, agentId: string, opts?: { includeApprovals?: boolean }): number {
+    const now = Date.now();
+    if (opts?.includeApprovals) {
+      return this.db
+        .prepare(
+          "UPDATE activity_inbox SET status = 'read', read_at_ms = COALESCE(read_at_ms, ?), updated_at_ms = ? WHERE user_id = ? AND agent_id = ? AND status = 'unread'",
+        )
+        .run(now, now, userId, agentId).changes;
+    }
+    return this.db
+      .prepare(
+        "UPDATE activity_inbox SET status = 'read', read_at_ms = COALESCE(read_at_ms, ?), updated_at_ms = ? WHERE user_id = ? AND agent_id = ? AND status = 'unread' AND kind != 'approval-needed'",
+      )
+      .run(now, now, userId, agentId).changes;
+  }
+
+  resolveApprovalActivityItems(
+    userId: string,
+    agentId: string,
+    entryId?: string,
+    resolution?: string,
+  ): number {
+    const now = Date.now();
+    const rows = this.db
+      .prepare(
+        "SELECT id, payload_json FROM activity_inbox WHERE user_id = ? AND agent_id = ? AND kind = 'approval-needed' AND status != 'resolved'",
+      )
+      .all(userId, agentId) as Array<{ id: string; payload_json: string }>;
+    let updated = 0;
+    for (const row of rows) {
+      const payload = safeJsonParse<Record<string, unknown>>(row.payload_json, {});
+      if (entryId && typeof payload.entryId === 'string' && payload.entryId !== entryId) {
+        continue;
+      }
+      if (resolution) payload.resolution = resolution;
+      const res = this.db
+        .prepare(
+          "UPDATE activity_inbox SET status = 'resolved', read_at_ms = COALESCE(read_at_ms, ?), resolved_at_ms = COALESCE(resolved_at_ms, ?), payload_json = ?, updated_at_ms = ? WHERE id = ? AND user_id = ?",
+        )
+        .run(now, now, JSON.stringify(payload), now, row.id, userId);
+      updated += res.changes;
+    }
+    return updated;
+  }
+
+  reconcileStaleApprovalActivities(): number {
+    const now = Date.now();
+    const rows = this.db
+      .prepare("SELECT id, agent_id, payload_json FROM activity_inbox WHERE kind = 'approval-needed' AND status != 'resolved'")
+      .all() as Array<{ id: string; agent_id: string | null; payload_json: string }>;
+    let resolved = 0;
+    for (const row of rows) {
+      const payload = safeJsonParse<Record<string, unknown>>(row.payload_json, {});
+      const entryId = typeof payload.entryId === 'string' ? payload.entryId : '';
+      let stillPending = false;
+      if (row.agent_id && entryId) {
+        const apr = this.db
+          .prepare('SELECT status, expires_at_ms FROM approvals WHERE agent_id = ? AND entry_id = ?')
+          .get(row.agent_id, entryId) as { status?: string; expires_at_ms?: number | null } | undefined;
+        if (apr && apr.status === 'pending' && (apr.expires_at_ms == null || Number(apr.expires_at_ms) > now)) {
+          stillPending = true;
+        }
+      }
+      if (!stillPending) {
+        payload.resolution = payload.resolution ?? 'expired';
+        const res = this.db
+          .prepare(
+            "UPDATE activity_inbox SET status = 'resolved', read_at_ms = COALESCE(read_at_ms, ?), resolved_at_ms = COALESCE(resolved_at_ms, ?), payload_json = ?, updated_at_ms = ? WHERE id = ?",
+          )
+          .run(now, now, JSON.stringify(payload), now, row.id);
+        resolved += res.changes;
+      }
+    }
+    return resolved;
+  }
+
   setActivityItemState(
     userId: string,
     itemId: string,
