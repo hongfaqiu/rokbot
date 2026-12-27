@@ -78,6 +78,8 @@ export interface HostRequest {
   body?: unknown;
   headers?: Record<string, string>;
   timeoutMs?: number;
+  /** True for intentional HTTP long-poll requests (disables short Tailcat fallback timeout). */
+  longPoll?: boolean;
   /** How main should return the body. Default 'auto' (json when content-type is JSON, else text). */
   responseType?: 'auto' | 'json' | 'text' | 'base64';
 }

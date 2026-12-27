@@ -22,6 +22,7 @@ import {
 import { computeUsageCostUsd } from './model-pricing.js';
 import { AutoCompactionController, compactMessagesInPlaceForOverflow } from './compaction.js';
 import { pruneHistoricalToolResults, pruneToolMessagesForWindow } from './context-pruning.js';
+import { isAnyComputerControlToolName } from './computer-tools.js';
 import type { CuaRelay } from './cua-relay.js';
 import {
   awaitToolCallTurn,
@@ -2953,6 +2954,7 @@ export class AgentKernel {
     let loopBrokeEarly = false;
     let stepBudgetWarningInjected = false;
     let lastStepExecutedToolCalls = false;
+    let lastStepWasCuaVisual = false;
     let pendingLengthText = '';
     let pendingLengthEntryId: string | null = null;
     let pendingLengthSeq: number | null = null;
@@ -3049,7 +3051,25 @@ export class AgentKernel {
 
       const thinkingBlocks: ThinkingBlock[] = [];
       const toolCalls: ToolCall[] = [];
-      const activeCandidate = this.router.resolveCandidates(speaker.id, scenario, routeSnapshot)[0];
+      const cuaFastEffortEnabled = process.env.ROKBOT_CUA_FAST_EFFORT !== '0';
+      const configuredCuaRoute = this.db.getModelConfigRow().config.scenarioRoutes?.computerUse;
+      const stepScenario: ScenarioKey | undefined =
+        lastStepWasCuaVisual && configuredCuaRoute?.profileId ? 'computerUse' : scenario;
+      const stepRouteSnapshot =
+        stepScenario === 'computerUse'
+          ? this.router.snapshotRoute(speaker.id, 'computerUse')
+          : routeSnapshot;
+      const activeCandidate = this.router.resolveCandidates(speaker.id, stepScenario, stepRouteSnapshot)[0];
+      const stepEffortOverride: string | undefined = (() => {
+        if (!lastStepWasCuaVisual || !cuaFastEffortEnabled) return undefined;
+        if (stepScenario === 'computerUse' && configuredCuaRoute?.effort && configuredCuaRoute.effort !== 'default') {
+          return undefined;
+        }
+        const curEffort = String(activeCandidate?.effort ?? '').toLowerCase();
+        if (curEffort === 'none' || curEffort === 'minimal' || curEffort === 'low') return undefined;
+        if (activeCandidate?.efforts?.includes('low')) return 'low';
+        return undefined;
+      })();
       const prevObs = this.lastObservedContext.get(convId);
       if (prevObs) {
         this.lastObservedContext.set(convId, { ...prevObs, inFlight: true });
@@ -3289,11 +3309,12 @@ export class AgentKernel {
           {
             messages: pruned.messages,
             tools: offeredTools,
+            ...(stepEffortOverride ? { effort: stepEffortOverride } : {}),
             signal: stepAbort.signal,
             metadata: { agentId: convId, botId: speaker.id, botName: speaker.name, isGroup },
           },
-          scenario,
-          routeSnapshot,
+          stepScenario,
+          stepRouteSnapshot,
         )) {
           lastCandidateInfo = candidate;
           lastCandidateOrigin = candidate.provider
@@ -3820,6 +3841,10 @@ export class AgentKernel {
                   appliedRules?: AutoReviewAppliedRule[];
                 }
               | undefined;
+            const isReadOnlyBoxGui =
+              tc.name === 'box_gui_action' &&
+              !Array.isArray(tc.arguments?.actions) &&
+              ['screen', 'windows', 'active_window', 'ui_tree'].includes(String(tc.arguments?.action ?? ''));
             if (
               !review.required &&
               !review.blocked &&
@@ -3827,7 +3852,7 @@ export class AgentKernel {
                 tc.name === 'await_shell' ||
                 tc.name === 'box_write_file' ||
                 tc.name === 'box_edit_file' ||
-                tc.name === 'box_gui_action')
+                (tc.name === 'box_gui_action' && !isReadOnlyBoxGui))
             ) {
               const llmReview = await withToolExecutionTimeoutSuspended(timeoutSuspension, () =>
                 classifyAutoReviewAction({
@@ -4429,6 +4454,14 @@ export class AgentKernel {
       // so OpenAI/Anthropic strict tool_use -> tool_result adjacency is preserved.
       if (visionFrames.length > 0) {
         messages.push(this.buildVisionObservationMessage(visionFrames));
+        lastStepWasCuaVisual = toolCalls.some(
+          (tc) =>
+            isAnyComputerControlToolName(tc.name) ||
+            tc.name === 'box_screenshot' ||
+            tc.name === 'box_gui_action',
+        );
+      } else {
+        lastStepWasCuaVisual = false;
       }
 
       // Recover from hallucinated/unoffered tool calls ONLY after all role:'tool' results
@@ -5799,8 +5832,24 @@ export class AgentKernel {
 
     const conv = this.db.getAgentRecord(params.conversationAgentId) ?? speaker;
     // Pin route snapshot at subagent start (f998b54 delta: resumed/steered subagent keeps initial model).
-    const routeSnapshot = this.router.snapshotRoute(speaker.id, 'subagent');
-    const pinnedModel = this.router.resolveCandidates(speaker.id, 'subagent', routeSnapshot)[0]?.model;
+    const configuredCuaRoute = this.db.getModelConfigRow().config.scenarioRoutes?.computerUse;
+    const subScenario: ScenarioKey =
+      params.subagentType === 'computerUse' && configuredCuaRoute?.profileId
+        ? 'computerUse'
+        : 'subagent';
+    const routeSnapshot = this.router.snapshotRoute(speaker.id, subScenario);
+    const subCandidate = this.router.resolveCandidates(speaker.id, subScenario, routeSnapshot)[0];
+    const pinnedModel = subCandidate?.model;
+    const subFastEffortOverride: string | undefined = (() => {
+      if (params.subagentType !== 'computerUse' || process.env.ROKBOT_CUA_FAST_EFFORT === '0') return undefined;
+      if (subScenario === 'computerUse' && configuredCuaRoute?.effort && configuredCuaRoute.effort !== 'default') {
+        return undefined;
+      }
+      const curEffort = String(subCandidate?.effort ?? '').toLowerCase();
+      if (curEffort === 'none' || curEffort === 'minimal' || curEffort === 'low') return undefined;
+      if (subCandidate?.efforts?.includes('low')) return 'low';
+      return undefined;
+    })();
     const excludedTools = new Set([
       'Task',
       'spawn_subagent',
@@ -5823,15 +5872,14 @@ export class AgentKernel {
       },
       async (ctx) => {
         const boxEnv = this.resolvePromptBoxEnv(conv.id, params.userId);
-        const subVisionSupported =
-          this.router.resolveCandidates(speaker.id, 'subagent', routeSnapshot)[0]?.supportsVision === true;
+        const subVisionSupported = subCandidate?.supportsVision === true;
         const assembled = this.prompts.assemble({
           role: params.subagentType,
           speaker,
           conversation: conv,
           userId: params.userId,
           isGroup: false,
-          scenario: 'subagent',
+          scenario: subScenario,
           modelSupportsVision: subVisionSupported,
           ...boxEnv,
         });
@@ -5876,10 +5924,11 @@ export class AgentKernel {
             {
               messages: subOptimizedMessages,
               tools,
+              ...(subFastEffortOverride ? { effort: subFastEffortOverride } : {}),
               signal: ctx.signal,
               metadata: { agentId: conv.id, botId: speaker.id, botName: speaker.name, subagentType: params.subagentType },
             },
-            'subagent',
+            subScenario,
             routeSnapshot,
           )) {
             if (event.type === 'discard-prefix-as-reasoning') {

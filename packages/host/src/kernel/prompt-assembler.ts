@@ -19,6 +19,14 @@ export const PROMPT_ROLES: readonly PromptRole[] = [
   'browserUse',
 ];
 
+export const DESKTOP_CUA_PLAYBOOK = [
+  '### Fast & accurate desktop control (CUA playbook)',
+  '- **Batch actions**: Always combine predictable sequential steps (e.g. click input → type → press Enter) in ONE `computer_act(actions=[...])` (or `box_gui_action(actions=[...], captureAfter=true)`) call instead of one action per turn.',
+  '- **No redundant observes**: `computer_act` already waits briefly for UI settle and returns a fresh screenshot — do NOT call `computer_observe` immediately after `computer_act` unless you need `includeUiTree: true`.',
+  '- **Prefer semantic / non-pixel actions**: Prefer `computer_window(operation="launch_app" | "focus" | "local_exec")`, hotkeys, and `ax_press` / `includeUiTree: true` (using element `cx, cy` centers) over blind pixel clicks.',
+  '- **Precision & speed**: Use `computer_zoom` for tiny icons or dense tables (subsequent clicks still use FULL-SCREEN coordinates), keep default JPEG format unless lossless PNG is required, and pass `direction` (`"down"|"up"|"left"|"right"`) for scrolling.',
+].join('\n');
+
 export const MODEL_SETTINGS_LOCATION =
   'RokBot Host 管理后台 → 模型服务 → 对话模型 (RokBot Host admin → Model services → Chat model)';
 
@@ -323,6 +331,7 @@ export function adaptBasePromptForExecutionEnv(
       `You are a RokBot subagent (${role}). You operate directly on the deployment Host machine (**${platformLabel}**, workspace \`${wsRoot}\`, virtual alias \`/workspace\`) — there is NO separate Docker/Linux Box container.`,
       guiBullet,
       vncBullet,
+      ...(env?.boxGuiAvailable ? ['', DESKTOP_CUA_PLAYBOOK] : []),
       '- **Safety**: Avoid destructive system-wide commands and never touch Host auth, SQLite, or vault files.',
       '',
       '## Subagent execution rules',
@@ -496,6 +505,8 @@ export function buildBasePromptForRole(role: PromptRole, env?: ExecutionPromptEn
             'You specialize in operating the cloud computer GUI, desktop windows, clipboard, and shell workflows.',
             '- Check `screenSeat` before GUI input: never fight user cursor control if handoff is active; request handback or wait when blocked.',
             '- Inspect `box_screenshot` / desktop viewport before clicking coordinates and verify UI state changes after key/mouse actions.',
+            '',
+            DESKTOP_CUA_PLAYBOOK,
           ].join('\n')
         : role === 'browserUse'
           ? [
@@ -982,6 +993,12 @@ export class PromptAssembler {
     }
     // Always adapt base prompt to live execution environment so both default and legacy/customized prompts stay accurate.
     baseContent = adaptBasePromptForExecutionEnv(baseContent, role, execEnv);
+    if (
+      (role === 'parent' || role === 'computerUse') &&
+      !baseContent.includes('### Fast & accurate desktop control (CUA playbook)')
+    ) {
+      baseContent = `${baseContent}\n\n${DESKTOP_CUA_PLAYBOOK}`;
+    }
     sections.push({ tier: 'cohort', key: 'base_prompt', content: baseContent });
 
     const modelCfg = this.db.getModelConfigRow().config;

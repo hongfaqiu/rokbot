@@ -97,9 +97,19 @@ export interface HostCuaProvider {
 export class CuaRelay {
   private readonly pendingByComputer = new Map<string, PendingCuaCommand[]>();
   private readonly inflightByRequestId = new Map<string, InFlightCommand>();
+  private readonly waitersByComputer = new Map<string, Set<() => void>>();
   private hostCuaProvider: HostCuaProvider | null = null;
 
   constructor(private readonly db: HostDatabase) {}
+
+  private wakeWaiters(computerId: string): void {
+    const waiters = this.waitersByComputer.get(computerId);
+    if (!waiters || waiters.size === 0) return;
+    this.waitersByComputer.delete(computerId);
+    for (const wake of waiters) {
+      wake();
+    }
+  }
 
   setHostCuaProvider(provider: HostCuaProvider | null): void {
     this.hostCuaProvider = provider;
@@ -185,6 +195,7 @@ export class CuaRelay {
       expiresAtMs: now + 30_000,
     };
     this.pendingByComputer.set(computerId, [stopCmd]);
+    this.wakeWaiters(computerId);
     try {
       this.db.db.prepare('UPDATE registered_computers SET cua_ready = 0 WHERE id = ?').run(computerId);
     } catch {
@@ -209,6 +220,7 @@ export class CuaRelay {
     };
     const existing = this.pendingByComputer.get(computerId) ?? [];
     this.pendingByComputer.set(computerId, [...existing, resetCmd]);
+    this.wakeWaiters(computerId);
     try {
       this.db.db
         .prepare('UPDATE registered_computers SET cua_ready = CASE WHEN cua_enabled = 1 AND connected = 1 THEN 1 ELSE 0 END WHERE id = ?')
@@ -707,6 +719,7 @@ export class CuaRelay {
       const queue = this.pendingByComputer.get(target.id) ?? [];
       queue.push(cmd);
       this.pendingByComputer.set(target.id, queue);
+      this.wakeWaiters(target.id);
     });
   }
 
@@ -717,6 +730,48 @@ export class CuaRelay {
     if (queue.length === 0) return [];
     this.pendingByComputer.set(computerId, []);
     return queue.filter((c) => c.expiresAtMs > now);
+  }
+
+  async waitForPending(
+    computerId: string,
+    waitMs: number,
+    signal?: AbortSignal,
+  ): Promise<PendingCuaCommand[]> {
+    const immediate = this.pullPending(computerId);
+    if (immediate.length > 0 || waitMs <= 0 || signal?.aborted) {
+      return immediate;
+    }
+    const boundedMs = Math.min(25_000, Math.max(0, Math.round(waitMs)));
+    await new Promise<void>((resolve) => {
+      let settled = false;
+      const done = () => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        signal?.removeEventListener('abort', done);
+        const set = this.waitersByComputer.get(computerId);
+        if (set) {
+          set.delete(done);
+          if (set.size === 0) this.waitersByComputer.delete(computerId);
+        }
+        resolve();
+      };
+      const timer = setTimeout(done, boundedMs);
+      timer.unref?.();
+      let set = this.waitersByComputer.get(computerId);
+      if (!set) {
+        set = new Set();
+        this.waitersByComputer.set(computerId, set);
+      }
+      set.add(done);
+      signal?.addEventListener('abort', done, { once: true });
+      // Guard against a command arriving between the initial pull and waiter registration.
+      if ((this.pendingByComputer.get(computerId)?.length ?? 0) > 0 || signal?.aborted) {
+        done();
+      }
+    });
+    if (signal?.aborted) return [];
+    return this.pullPending(computerId);
   }
 
   submitResult(computerId: string, requestId: string, rawResult: Record<string, unknown>): { ok: true; matched: boolean } {
@@ -747,6 +802,7 @@ export class CuaRelay {
       action: _rawAction,
       durationMs: _rawDurationMs,
       screenshotBase64: _rawScreenshotBase64,
+      dataUrl: _rawDataUrl,
       mimeType: _rawMimeType,
       width: _rawWidth,
       height: _rawHeight,
@@ -782,6 +838,7 @@ export class CuaRelay {
       const distinctEntries = Object.entries(rawMetadata as Record<string, unknown>).filter(
         ([key, value]) =>
           key !== 'screenshotBase64' &&
+          key !== 'dataUrl' &&
           !(key in payload) &&
           !(key in normalized && Object.is(normalized[key as keyof CuaActionResult], value)),
       );

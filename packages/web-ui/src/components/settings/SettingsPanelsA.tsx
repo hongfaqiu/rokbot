@@ -160,6 +160,7 @@ const SCENARIOS: Array<{ key: ScenarioKey; zh: string; en: string }> = [
   { key: 'automation', zh: '定时任务', en: 'Automations' },
   { key: 'proactive', zh: '主动互动', en: 'Proactive check-ins' },
   { key: 'voiceCall', zh: '语音通话', en: 'Voice call' },
+  { key: 'computerUse', zh: '桌面操控 (CUA)', en: 'Computer use (CUA)' },
 ];
 
 function isDecisionModelId(id: string): boolean {

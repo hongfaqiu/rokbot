@@ -52,7 +52,8 @@ export const ADMIN_UI_CORE_JS = `
     { key: 'decisionGate', zh: '快速决策门控', en: 'Decision gate' },
     { key: 'subagent', zh: '子 Agent 执行', en: 'Subagent execution' },
     { key: 'automation', zh: '定时任务', en: 'Automations' },
-    { key: 'voiceCall', zh: '语音通话', en: 'Voice call' }
+    { key: 'voiceCall', zh: '语音通话', en: 'Voice call' },
+    { key: 'computerUse', zh: '桌面操控 (CUA)', en: 'Computer use (CUA)' }
   ];
 
   var BOT_STYLES = [

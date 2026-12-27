@@ -12,10 +12,12 @@ import type {
   CuaPermissionsDescriptor,
   DesktopPlatform,
 } from '../shared/desktop-bridge.js';
-import { createOsInputDriver, type OsExecRunner } from './cua-os-drivers.js';
+import { createOsInputDriver, resolveWindowsVkCode, type OsExecRunner } from './cua-os-drivers.js';
 import type { CredentialStore } from './credential-store.js';
 import type { HostBridge } from './host-bridge.js';
 import { executeLocalCommand } from './local-exec.js';
+import { MacOsCuaDaemonClient } from './macos-cua-daemon.js';
+import { WindowsCuaWorkerClient } from './win-cua-worker.js';
 import {
   isHostApprovalToken,
   LocalToolDeniedError,
@@ -919,19 +921,18 @@ export class CuaDriver {
           displays.find((d) => d.isPrimary) ??
           displays[0] ??
           DEFAULT_DISPLAY;
-        const format = args.format === 'jpeg' ? 'jpeg' : 'png';
-        const quality = Math.min(100, Math.max(10, Math.round(Number(args.quality ?? 85))));
+        const format = args.format === 'png' ? 'png' : 'jpeg';
+        const quality = Math.min(100, Math.max(10, Math.round(Number(args.quality ?? 80))));
         const shot = await this.adapter.captureScreen({ display, format, quality });
         const activeWindow = await this.adapter.getActiveWindow().catch(() => null);
         let uiTree: unknown;
         if (args.includeUiTree === true) {
-          const maxDepth = Math.min(8, Math.max(1, Math.round(Number(args.maxDepth ?? 4))));
+          const maxDepth = Math.min(8, Math.max(1, Math.round(Number(args.maxDepth ?? 6))));
           const maxNodes = Math.min(500, Math.max(10, Math.round(Number(args.maxNodes ?? 120))));
           uiTree = await this.adapter.getUiTree({ maxDepth, maxNodes }).catch(() => ({ appName: '', windowTitle: '', nodes: [] }));
         }
         return {
           screenshotBase64: shot.base64,
-          dataUrl: `data:${shot.mimeType};base64,${shot.base64}`,
           mimeType: shot.mimeType,
           width: shot.width,
           height: shot.height,
@@ -954,8 +955,8 @@ export class CuaDriver {
           displays.find((d) => d.isPrimary) ??
           displays[0] ??
           DEFAULT_DISPLAY;
-        const format = args.format === 'jpeg' ? 'jpeg' : 'png';
-        const quality = Math.min(100, Math.max(10, Math.round(Number(args.quality ?? 90))));
+        const format = args.format === 'png' ? 'png' : 'jpeg';
+        const quality = Math.min(100, Math.max(10, Math.round(Number(args.quality ?? 85))));
         const rawX = Number(args.x);
         const rawY = Number(args.y);
         const rawW = Number(args.width);
@@ -1009,7 +1010,6 @@ export class CuaDriver {
         }
         return {
           screenshotBase64: outBase64,
-          dataUrl: `data:${outMime};base64,${outBase64}`,
           mimeType: outMime,
           width: outW,
           height: outH,
@@ -1075,8 +1075,12 @@ export class CuaDriver {
           displays[0] ??
           DEFAULT_DISPLAY;
         const captureAfter = args.captureAfter !== false;
-        const finalFormat = args.format === 'jpeg' ? 'jpeg' : 'png';
-        const finalQuality = Math.min(100, Math.max(10, Math.round(Number(args.quality ?? 85))));
+        const finalFormat = args.format === 'png' ? 'png' : 'jpeg';
+        const finalQuality = Math.min(100, Math.max(10, Math.round(Number(args.quality ?? 80))));
+        const settleMs =
+          typeof args.settleMs === 'number' && Number.isFinite(args.settleMs)
+            ? Math.min(3000, Math.max(0, Math.round(args.settleMs)))
+            : 150;
         const stepResults: Array<{
           index: number;
           action: string;
@@ -1088,6 +1092,8 @@ export class CuaDriver {
         }> = [];
         let stoppedReason: 'completed' | 'no_visible_change' | 'step_error' | 'aborted' = 'completed';
         let stoppedAtStep: number | undefined;
+        let lastStepSlept = false;
+        let lastStepAction = '';
 
         for (let i = 0; i < rawActions.length; i++) {
           if (signal.aborted) {
@@ -1097,6 +1103,8 @@ export class CuaDriver {
           }
           const step = rawActions[i]!;
           const stepAction = normalizeActionName(String(step.action ?? step.tool ?? ''));
+          lastStepAction = stepAction;
+          lastStepSlept = false;
           const intent =
             typeof step.intent === 'string' && step.intent.trim()
               ? step.intent.trim()
@@ -1140,6 +1148,7 @@ export class CuaDriver {
                 const t = setTimeout(resolve, delayMs);
                 t.unref?.();
               });
+              lastStepSlept = true;
             }
             let changed: boolean | undefined;
             if (expectChange && beforeShot) {
@@ -1178,10 +1187,31 @@ export class CuaDriver {
           }
         }
 
+        if (
+          captureAfter &&
+          stoppedReason === 'completed' &&
+          settleMs > 0 &&
+          !lastStepSlept &&
+          lastStepAction !== 'cua_wait' &&
+          !signal.aborted
+        ) {
+          await new Promise<void>((resolve) => {
+            const onAbort = () => {
+              clearTimeout(t);
+              resolve();
+            };
+            const t = setTimeout(() => {
+              signal.removeEventListener('abort', onAbort);
+              resolve();
+            }, settleMs);
+            t.unref?.();
+            signal.addEventListener('abort', onAbort, { once: true });
+          });
+        }
+
         const finalShot = captureAfter
           ? await this.adapter.captureScreen({ display, format: finalFormat, quality: finalQuality }).catch(() => null)
           : null;
-        const finalDataUrl = finalShot ? `data:${finalShot.mimeType};base64,${finalShot.base64}` : undefined;
         return {
           ok: stoppedReason === 'completed' || stoppedReason === 'no_visible_change',
           executedSteps: stepResults.length,
@@ -1192,7 +1222,6 @@ export class CuaDriver {
           ...(finalShot
             ? {
                 screenshotBase64: finalShot.base64,
-                dataUrl: finalDataUrl,
                 mimeType: finalShot.mimeType,
                 width: finalShot.width,
                 height: finalShot.height,
@@ -1364,8 +1393,19 @@ export class CuaDriver {
           args.coordinateSpace,
           typeof args.displayId === 'string' ? args.displayId : undefined,
         );
-        const deltaX = Number.isFinite(Number(args.deltaX)) ? Math.round(Number(args.deltaX)) : 0;
-        const deltaY = Number.isFinite(Number(args.deltaY)) ? Math.round(Number(args.deltaY)) : -120;
+        const dir = typeof args.direction === 'string' ? args.direction.trim().toLowerCase() : '';
+        let deltaX: number;
+        let deltaY: number;
+        if (dir === 'down' || dir === 'up' || dir === 'left' || dir === 'right') {
+          const amountRaw = Number(args.amount ?? 3);
+          const amount = Number.isFinite(amountRaw) ? Math.max(1, Math.min(30, amountRaw)) : 3;
+          const px = Math.round(amount * 120);
+          deltaX = dir === 'right' ? -px : dir === 'left' ? px : 0;
+          deltaY = dir === 'down' ? -px : dir === 'up' ? px : 0;
+        } else {
+          deltaX = Number.isFinite(Number(args.deltaX)) ? Math.round(Number(args.deltaX)) : 0;
+          deltaY = Number.isFinite(Number(args.deltaY)) ? Math.round(Number(args.deltaY)) : -240;
+        }
         await this.adapter.mouseScroll(x, y, deltaX, deltaY);
         return { x, y, deltaX, deltaY };
       }
@@ -1455,11 +1495,11 @@ export class CuaDriver {
           displays.find((d) => d.isPrimary) ??
           displays[0] ??
           DEFAULT_DISPLAY;
-        const finalFormat = args.format === 'jpeg' ? 'jpeg' : 'png';
+        const finalFormat = args.format === 'png' ? 'png' : 'jpeg';
         const finalQuality =
           typeof args.quality === 'number' && Number.isFinite(args.quality)
             ? Math.min(100, Math.max(10, Math.round(args.quality)))
-            : 90;
+            : 80;
         const batchSummary =
           typeof args.stepSummary === 'string' && args.stepSummary.trim()
             ? args.stepSummary.trim().slice(0, 120)
@@ -1595,7 +1635,6 @@ export class CuaDriver {
           ...(finalShot
             ? {
                 screenshotBase64: finalShot.base64,
-                dataUrl: finalDataUrl,
                 mimeType: finalShot.mimeType,
                 width: finalShot.width,
                 height: finalShot.height,
@@ -1738,6 +1777,22 @@ function findBundledMacOsCuaHelper(): string | null {
 export function createElectronPlatformAdapter(deps: ElectronCuaDeps): CuaPlatformAdapter {
   const osInput = createOsInputDriver(deps.platform, deps.osExecRunner);
   const macHelper = deps.platform === 'darwin' && !deps.osExecRunner ? findBundledMacOsCuaHelper() : null;
+  const macDaemon = macHelper ? new MacOsCuaDaemonClient(macHelper) : null;
+  const winWorker = deps.platform === 'win32' && !deps.osExecRunner ? new WindowsCuaWorkerClient('powershell') : null;
+
+  const callMacDaemon = async (
+    cmd: string,
+    flags: Record<string, string | number | boolean | undefined>,
+    timeoutMs = 10_000,
+  ): Promise<Record<string, unknown> | null> => {
+    if (!macDaemon) return null;
+    try {
+      const resp = await macDaemon.call(cmd, flags, timeoutMs);
+      return resp?.ok === true ? resp : null;
+    } catch {
+      return null;
+    }
+  };
 
   const getDisplays = (): CuaDisplayDescriptor[] => {
     const primaryId = deps.screen.getPrimaryDisplay().id;
@@ -1798,50 +1853,43 @@ export function createElectronPlatformAdapter(deps: ElectronCuaDeps): CuaPlatfor
     },
     captureScreen: async ({ display, format, quality, crop, targetWidth }) => {
       const targetDisplay = display ?? getDisplays()[0] ?? DEFAULT_DISPLAY;
-      // 0. On macOS, prefer bundled ScreenCaptureKit helper (supports window & crop natively).
-      if (macHelper) {
-        try {
-          const helperArgs = ['screenshot', '--format', format, '--quality', String(quality)];
-          if (targetDisplay.id) helperArgs.push('--display-id', targetDisplay.id);
-          if (crop) {
-            helperArgs.push(
-              '--crop',
-              `${Math.round(crop.x)},${Math.round(crop.y)},${Math.round(crop.width)},${Math.round(crop.height)}`,
-            );
-          }
-          if (typeof targetWidth === 'number' && targetWidth > 0) {
-            helperArgs.push('--target-width', String(Math.round(targetWidth)));
-          }
-          const { stdout } = await execFileAsync(macHelper, helperArgs, { timeout: 10_000 });
-          const parsed = JSON.parse(stdout) as {
-            ok?: boolean;
-            base64?: string;
-            mimeType?: string;
-            width?: number;
-            height?: number;
-            cropBounds?: { x: number; y: number; width: number; height: number };
+      // 0. On macOS, prefer persistent ScreenCaptureKit daemon (supports window, cursor, max-edge & crop natively).
+      if (macDaemon) {
+        const parsed = await callMacDaemon(
+          'screenshot',
+          {
+            format,
+            quality,
+            'display-id': targetDisplay.id || undefined,
+            crop: crop
+              ? `${Math.round(crop.x)},${Math.round(crop.y)},${Math.round(crop.width)},${Math.round(crop.height)}`
+              : undefined,
+            'target-width': typeof targetWidth === 'number' && targetWidth > 0 ? Math.round(targetWidth) : undefined,
+            'max-edge': !crop && !targetWidth ? 1440 : undefined,
+          },
+          10_000,
+        );
+        if (parsed && typeof parsed.base64 === 'string' && parsed.base64.length > 0) {
+          return {
+            base64: parsed.base64,
+            width: Number(parsed.width ?? targetDisplay.width),
+            height: Number(parsed.height ?? targetDisplay.height),
+            mimeType: parsed.mimeType === 'image/jpeg' ? 'image/jpeg' : 'image/png',
+            ...(parsed.cropBounds ? { cropBounds: parsed.cropBounds as { x: number; y: number; width: number; height: number } } : {}),
           };
-          if (parsed?.ok && typeof parsed.base64 === 'string' && parsed.base64.length > 0) {
-            return {
-              base64: parsed.base64,
-              width: Number(parsed.width ?? targetDisplay.width),
-              height: Number(parsed.height ?? targetDisplay.height),
-              mimeType: parsed.mimeType === 'image/jpeg' ? 'image/jpeg' : 'image/png',
-              ...(parsed.cropBounds ? { cropBounds: parsed.cropBounds } : {}),
-            };
-          }
-        } catch {
-          // fall through to Electron desktopCapturer
         }
       }
-      // 1. Try Electron desktopCapturer
+      // 1. Try Electron desktopCapturer (capped to 1440px long edge for fast encoding & vision tokens)
       if (deps.desktopCapturer) {
         try {
+          const baseW = Math.max(1, Math.round(targetDisplay.width));
+          const baseH = Math.max(1, Math.round(targetDisplay.height));
+          const cap = Math.max(baseW, baseH) > 1440 ? 1440 / Math.max(baseW, baseH) : 1;
           const sources = await deps.desktopCapturer.getSources({
             types: ['screen'],
             thumbnailSize: {
-              width: Math.round(targetDisplay.width * targetDisplay.scaleFactor),
-              height: Math.round(targetDisplay.height * targetDisplay.scaleFactor),
+              width: Math.max(1, Math.round(baseW * cap)),
+              height: Math.max(1, Math.round(baseH * cap)),
             },
           });
           const match =
@@ -1895,6 +1943,12 @@ export function createElectronPlatformAdapter(deps: ElectronCuaDeps): CuaPlatfor
     },
     getActiveWindow: async () => {
       if (deps.platform === 'darwin') {
+        if (macDaemon) {
+          const dResp = await callMacDaemon('active-window', {}, 4000);
+          if (dResp && 'window' in dResp) {
+            return (dResp.window ?? null) as CuaWindowDescriptor | null;
+          }
+        }
         const script =
           'tell application "System Events" to set p to first application process whose frontmost is true\n' +
           'set appName to name of p\n' +
@@ -1913,6 +1967,16 @@ export function createElectronPlatformAdapter(deps: ElectronCuaDeps): CuaPlatfor
         };
       }
       if (deps.platform === 'win32') {
+        if (winWorker) {
+          try {
+            const wResp = await winWorker.call({ cmd: 'activeWindow' }, 4000);
+            if (wResp.ok === true && 'window' in wResp) {
+              return (wResp.window ?? null) as CuaWindowDescriptor | null;
+            }
+          } catch {
+            // fallback below
+          }
+        }
         const ps =
           '$p = Get-Process | Where-Object {$_.MainWindowTitle -ne ""} | Select-Object -First 1 Id,ProcessName,MainWindowTitle; if ($p) { "$($p.Id)|$($p.ProcessName)|$($p.MainWindowTitle)" }';
         const { stdout } = await runExecFile('powershell', ['-NoProfile', '-Command', ps]).catch(() => ({
@@ -1943,6 +2007,12 @@ export function createElectronPlatformAdapter(deps: ElectronCuaDeps): CuaPlatfor
     },
     listWindows: async () => {
       if (deps.platform === 'darwin') {
+        if (macDaemon) {
+          const dResp = await callMacDaemon('list-windows', {}, 4000);
+          if (dResp && Array.isArray(dResp.windows)) {
+            return dResp.windows as CuaWindowDescriptor[];
+          }
+        }
         const script =
           'tell application "System Events"\n' +
           'set out to ""\n' +
@@ -1971,6 +2041,16 @@ export function createElectronPlatformAdapter(deps: ElectronCuaDeps): CuaPlatfor
           });
       }
       if (deps.platform === 'win32') {
+        if (winWorker) {
+          try {
+            const wResp = await winWorker.call({ cmd: 'listWindows' }, 5000);
+            if (wResp.ok === true && Array.isArray(wResp.windows)) {
+              return wResp.windows as CuaWindowDescriptor[];
+            }
+          } catch {
+            // fallback below
+          }
+        }
         const ps =
           'Get-Process | Where-Object {$_.MainWindowTitle -ne ""} | ForEach-Object { "$($_.Id)|$($_.ProcessName)|$($_.MainWindowTitle)" }';
         const { stdout } = await runExecFile('powershell', ['-NoProfile', '-Command', ps]).catch(() => ({
@@ -2010,6 +2090,14 @@ export function createElectronPlatformAdapter(deps: ElectronCuaDeps): CuaPlatfor
     },
     focusWindow: async ({ windowId, appName, title }) => {
       if (deps.platform === 'darwin') {
+        if (macDaemon) {
+          const dResp = await callMacDaemon(
+            'focus-window',
+            { 'window-id': windowId, 'app-name': appName, title },
+            4000,
+          );
+          if (dResp && dResp.focused === true) return true;
+        }
         const target = appName || title || '';
         if (!target) return false;
         await runExecFile('osascript', ['-e', `tell application ${JSON.stringify(target)} to activate`]);
@@ -2050,32 +2138,27 @@ export function createElectronPlatformAdapter(deps: ElectronCuaDeps): CuaPlatfor
       const target = appPath || appName || '';
       return launchLinuxApp(target, args);
     },
-    axPress: macHelper
+    axPress: macDaemon
       ? async ({ pid, role, title, x, y }) => {
           try {
-            const helperArgs = ['ax-press'];
-            if (typeof pid === 'number') helperArgs.push('--pid', String(Math.round(pid)));
-            if (typeof role === 'string' && role.trim()) helperArgs.push('--role', role.trim());
-            if (typeof title === 'string' && title.trim()) helperArgs.push('--title', title.trim());
-            if (typeof x === 'number' && typeof y === 'number') {
-              helperArgs.push('--x', String(Math.round(x)), '--y', String(Math.round(y)));
-            }
-            const { stdout } = await execFileAsync(macHelper, helperArgs, { timeout: 6_000 });
-            const parsed = JSON.parse(stdout) as {
-              ok?: boolean;
-              pressed?: boolean;
-              fallbackRequired?: boolean;
-              reason?: string;
-              role?: string;
-              title?: string;
-            };
+            const parsed = await macDaemon.call(
+              'ax-press',
+              {
+                pid: typeof pid === 'number' ? Math.round(pid) : undefined,
+                role: typeof role === 'string' && role.trim() ? role.trim() : undefined,
+                title: typeof title === 'string' && title.trim() ? title.trim() : undefined,
+                x: typeof x === 'number' ? Math.round(x) : undefined,
+                y: typeof y === 'number' ? Math.round(y) : undefined,
+              },
+              6_000,
+            );
             return {
               ok: Boolean(parsed?.ok),
-              pressed: parsed?.pressed,
-              fallbackRequired: parsed?.fallbackRequired,
-              detail: parsed?.reason,
-              role: parsed?.role,
-              title: parsed?.title,
+              pressed: typeof parsed?.pressed === 'boolean' ? parsed.pressed : undefined,
+              fallbackRequired: typeof parsed?.fallbackRequired === 'boolean' ? parsed.fallbackRequired : undefined,
+              detail: typeof parsed?.reason === 'string' ? parsed.reason : undefined,
+              role: typeof parsed?.role === 'string' ? parsed.role : undefined,
+              title: typeof parsed?.title === 'string' ? parsed.title : undefined,
             };
           } catch (err) {
             return { ok: false, fallbackRequired: true, detail: err instanceof Error ? err.message : String(err) };
@@ -2121,28 +2204,32 @@ export function createElectronPlatformAdapter(deps: ElectronCuaDeps): CuaPlatfor
       };
     },
     getUiTree: async ({ maxDepth, maxNodes }) => {
-      if (macHelper) {
-        try {
-          const { stdout } = await execFileAsync(
-            macHelper,
-            ['ui-tree', '--max-depth', String(maxDepth), '--max-nodes', String(maxNodes)],
-            { timeout: 8_000 },
-          );
-          const parsed = JSON.parse(stdout) as {
-            ok?: boolean;
-            appName?: string;
-            windowTitle?: string;
-            nodes?: CuaUiNode[];
+      if (macDaemon) {
+        const parsed = await callMacDaemon(
+          'ui-tree',
+          { 'max-depth': maxDepth, 'max-nodes': maxNodes },
+          8_000,
+        );
+        if (parsed && Array.isArray(parsed.nodes)) {
+          return {
+            appName: String(parsed.appName ?? ''),
+            windowTitle: String(parsed.windowTitle ?? ''),
+            nodes: parsed.nodes as CuaUiNode[],
           };
-          if (parsed?.ok && Array.isArray(parsed.nodes)) {
+        }
+      }
+      if (deps.platform === 'win32' && winWorker) {
+        try {
+          const wResp = await winWorker.call({ cmd: 'uiTree', maxDepth, maxNodes }, 8_000);
+          if (wResp.ok === true && Array.isArray(wResp.nodes)) {
             return {
-              appName: String(parsed.appName ?? ''),
-              windowTitle: String(parsed.windowTitle ?? ''),
-              nodes: parsed.nodes,
+              appName: String(wResp.appName ?? ''),
+              windowTitle: String(wResp.windowTitle ?? ''),
+              nodes: wResp.nodes as CuaUiNode[],
             };
           }
         } catch {
-          // fall through to osascript
+          // fall through
         }
       }
       if (deps.platform === 'darwin') {
@@ -2182,18 +2269,112 @@ export function createElectronPlatformAdapter(deps: ElectronCuaDeps): CuaPlatfor
       return { appName: '', windowTitle: '', nodes: [] };
     },
     mouseMove: async (x, y) => {
+      if (macDaemon && (await callMacDaemon('mouse-move', { x: Math.round(x), y: Math.round(y) }))) return;
+      if (winWorker) {
+        try {
+          const r = await winWorker.call({ cmd: 'mouseMove', x: Math.round(x), y: Math.round(y) });
+          if (r.ok === true) return;
+        } catch { /* fallback */ }
+      }
       await osInput.execute({ type: 'mouseMove', x, y });
     },
     mouseClick: async (x, y, button, clickCount) => {
+      if (macDaemon && (await callMacDaemon('mouse-click', { x: Math.round(x), y: Math.round(y), button, count: clickCount }))) return;
+      if (winWorker) {
+        try {
+          const r = await winWorker.call({ cmd: 'mouseClick', x: Math.round(x), y: Math.round(y), button, count: clickCount });
+          if (r.ok === true) return;
+        } catch { /* fallback */ }
+      }
       await osInput.execute({ type: 'mouseClick', x, y, button, clickCount });
     },
     mouseDrag: async (fromX, fromY, toX, toY, button, durationMs) => {
+      if (
+        macDaemon &&
+        (await callMacDaemon(
+          'mouse-drag',
+          {
+            'from-x': Math.round(fromX),
+            'from-y': Math.round(fromY),
+            'to-x': Math.round(toX),
+            'to-y': Math.round(toY),
+            button,
+            'duration-ms': Math.min(5000, Math.max(0, Math.round(durationMs))),
+          },
+          8000 + durationMs,
+        ))
+      ) {
+        return;
+      }
+      if (winWorker) {
+        try {
+          const r = await winWorker.call(
+            {
+              cmd: 'mouseDrag',
+              fromX: Math.round(fromX),
+              fromY: Math.round(fromY),
+              toX: Math.round(toX),
+              toY: Math.round(toY),
+              button,
+              durationMs: Math.min(5000, Math.max(0, Math.round(durationMs))),
+            },
+            8000 + durationMs,
+          );
+          if (r.ok === true) return;
+        } catch { /* fallback */ }
+      }
       await osInput.execute({ type: 'mouseDrag', fromX, fromY, toX, toY, button, durationMs });
     },
     mouseScroll: async (x, y, deltaX, deltaY) => {
+      if (
+        macDaemon &&
+        (await callMacDaemon('mouse-scroll', {
+          x: Math.round(x),
+          y: Math.round(y),
+          'delta-x': Math.round(deltaX),
+          'delta-y': Math.round(deltaY),
+        }))
+      ) {
+        return;
+      }
+      if (winWorker) {
+        try {
+          const r = await winWorker.call({
+            cmd: 'mouseScroll',
+            x: Math.round(x),
+            y: Math.round(y),
+            deltaX: Math.round(deltaX),
+            deltaY: Math.round(deltaY),
+          });
+          if (r.ok === true) return;
+        } catch { /* fallback */ }
+      }
       await osInput.execute({ type: 'mouseScroll', x, y, deltaX, deltaY });
     },
     typeText: async (text, delayMs) => {
+      if (macDaemon) {
+        const dResp = await callMacDaemon(
+          'type-text',
+          {
+            'text-b64': Buffer.from(text, 'utf8').toString('base64'),
+            'delay-ms': Math.min(200, Math.max(0, Math.round(delayMs))),
+          },
+          Math.max(8000, 4000 + text.length * Math.min(200, Math.max(1, delayMs))),
+        );
+        if (dResp) {
+          return dResp.method === 'clipboard-paste' ? { method: 'clipboard-paste' as const } : undefined;
+        }
+      }
+      if (winWorker) {
+        try {
+          const r = await winWorker.call({
+            cmd: 'typeText',
+            textB64: Buffer.from(text, 'utf8').toString('base64'),
+            delayMs: Math.min(200, Math.max(0, Math.round(delayMs))),
+          });
+          if (r.ok === true) return;
+        } catch { /* fallback */ }
+      }
       // xdotool type only handles characters in the current keyboard mapping
       // and fails on multi-byte text (verified on KDE Wayland: Chinese input
       // errors with "Invalid multi-byte sequence"). On Linux, route any
@@ -2252,6 +2433,14 @@ export function createElectronPlatformAdapter(deps: ElectronCuaDeps): CuaPlatfor
       return { method: 'clipboard-paste' as const };
     },
     hotkey: async (keys) => {
+      if (macDaemon && (await callMacDaemon('hotkey', { keys: keys.join(',') }))) return;
+      if (winWorker) {
+        try {
+          const vks = keys.map((k) => resolveWindowsVkCode(k));
+          const r = await winWorker.call({ cmd: 'hotkey', vks });
+          if (r.ok === true) return;
+        } catch { /* fallback */ }
+      }
       await osInput.execute({ type: 'hotkey', keys });
     },
     clipboardRead: async () => await deps.clipboard.readText(),
@@ -2268,6 +2457,8 @@ export interface CuaHostRelayOptions {
   machineId: string;
   label?: string;
   pollIntervalMs?: number;
+  /** HTTP long-poll hold duration in ms (default 25000; 0 disables long-poll). */
+  longPollMs?: number;
   permissionStore?: LocalPermissionStore;
   pluginHost?: PluginHost;
   userDataDir?: string;
@@ -2348,6 +2539,7 @@ export class CuaHostRelay {
   private readonly machineId: string;
   private readonly label: string;
   private readonly basePollMs: number;
+  private readonly longPollMs: number;
   private readonly permissionStore?: LocalPermissionStore;
   private readonly pluginHost?: PluginHost;
   private readonly userDataDir?: string;
@@ -2373,7 +2565,11 @@ export class CuaHostRelay {
     this.store = options.store;
     this.machineId = options.machineId;
     this.label = options.label ?? os.hostname() ?? 'RokBot Desktop';
-    this.basePollMs = Math.max(400, options.pollIntervalMs ?? 1200);
+    this.basePollMs = Math.max(100, options.pollIntervalMs ?? 500);
+    this.longPollMs =
+      typeof options.longPollMs === 'number' && Number.isFinite(options.longPollMs)
+        ? Math.max(0, Math.min(25_000, Math.round(options.longPollMs)))
+        : 25_000;
     this.permissionStore = options.permissionStore;
     this.pluginHost = options.pluginHost;
     this.userDataDir = options.userDataDir;
@@ -2485,6 +2681,7 @@ export class CuaHostRelay {
   }
 
   reconnect(): void {
+    this.hostBridge.abortRequest?.('cua-pending-poll');
     this.stopLegacyBridge();
     this.registeredAccountId = null;
     this.unsupportedAccountId = null;
@@ -2501,6 +2698,7 @@ export class CuaHostRelay {
 
   stop(): void {
     this.running = false;
+    this.hostBridge.abortRequest?.('cua-pending-poll');
     if (this.timer) {
       clearTimeout(this.timer);
       this.timer = null;
@@ -2609,11 +2807,15 @@ export class CuaHostRelay {
     }
     if (!this.driver.isEnabled() || this.driver.isEmergencyStopped()) {
       // Still poll when disabled/stopped so urgent Host reset/stop commands arrive.
+      const pendingPath = `/local/computers/${encodeURIComponent(this.machineId)}/cua/pending${this.longPollMs > 0 ? `?waitMs=${this.longPollMs}` : ''}`;
       const urgentRes = await this.hostBridge
         .request({
+          requestId: 'cua-pending-poll',
           method: 'GET',
-          path: `/local/computers/${encodeURIComponent(this.machineId)}/cua/pending`,
+          path: pendingPath,
           responseType: 'json',
+          longPoll: this.longPollMs > 0,
+          timeoutMs: this.longPollMs > 0 ? this.longPollMs + 7_000 : 15_000,
         })
         .catch(() => null);
       if (!urgentRes || urgentRes.status < 200 || urgentRes.status >= 300) return 0;
@@ -2643,10 +2845,14 @@ export class CuaHostRelay {
       return 0;
     }
 
+    const pendingPath = `/local/computers/${encodeURIComponent(this.machineId)}/cua/pending${this.longPollMs > 0 ? `?waitMs=${this.longPollMs}` : ''}`;
     const res = await this.hostBridge.request({
+      requestId: 'cua-pending-poll',
       method: 'GET',
-      path: `/local/computers/${encodeURIComponent(this.machineId)}/cua/pending`,
+      path: pendingPath,
       responseType: 'json',
+      longPoll: this.longPollMs > 0,
+      timeoutMs: this.longPollMs > 0 ? this.longPollMs + 7_000 : 15_000,
     });
     if (res.status === 404 || res.status === 204) {
       return 0;
@@ -2690,21 +2896,21 @@ export class CuaHostRelay {
           ...(agentId ? { agentId } : {}),
           ...(conversationAgentId ? { conversationAgentId } : {}),
         });
+        const { screenshotBase64, dataUrl: _dropDataUrl, ...cleanRest } = output;
         await this.hostBridge.request({
           method: 'POST',
           path: `/local/computers/${encodeURIComponent(this.machineId)}/cua/result`,
           body: {
             requestId: commandId,
             commandId,
-            ok: true,
+            ok: output.ok !== false,
             action: output.action,
             durationMs: output.durationMs,
-            screenshotBase64: output.screenshotBase64,
-            mimeType: output.mimeType,
-            width: output.width,
-            height: output.height,
-            metadata: output,
-            result: output,
+            ...(typeof screenshotBase64 === 'string' ? { screenshotBase64 } : {}),
+            ...(output.mimeType ? { mimeType: output.mimeType } : {}),
+            ...(typeof output.width === 'number' ? { width: output.width } : {}),
+            ...(typeof output.height === 'number' ? { height: output.height } : {}),
+            result: cleanRest,
           },
         });
       } catch (err) {
@@ -2738,10 +2944,15 @@ export class CuaHostRelay {
 
   private async tick(): Promise<void> {
     if (!this.running) return;
+    const t0 = Date.now();
     try {
-      await this.pollOnce();
+      const processed = await this.pollOnce();
+      const elapsed = Date.now() - t0;
       this.errorBackoffMs = 0;
-      this.scheduleNext(this.basePollMs);
+      // Instant re-arm after handling commands or after a real server-side long-poll hold.
+      const nextDelay =
+        processed > 0 || (this.longPollMs > 0 && elapsed >= 250) ? 10 : this.basePollMs;
+      this.scheduleNext(nextDelay);
     } catch {
       this.errorBackoffMs =
         this.errorBackoffMs === 0 ? 3000 : Math.min(15_000, this.errorBackoffMs * 2);

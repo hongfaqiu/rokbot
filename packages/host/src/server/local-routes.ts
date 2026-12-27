@@ -2479,6 +2479,21 @@ export async function handleLocalRoute(
     if (auth.user.role !== 'admin' && comp.userId && comp.userId !== auth.user.id) {
       throw forbidden('access denied to computer');
     }
+    const rawWait = Number(url.searchParams.get('waitMs') ?? 0);
+    const waitMs = Number.isFinite(rawWait) && rawWait > 0 ? Math.min(25_000, Math.round(rawWait)) : 0;
+    if (waitMs > 0) {
+      const ac = new AbortController();
+      const onClose = () => ac.abort();
+      req.once('close', onClose);
+      try {
+        const commands = await deps.cuaRelay.waitForPending(compId, waitMs, ac.signal);
+        if (res.writableEnded || req.destroyed) return true;
+        sendJson(res, 200, { ok: true, computerId: compId, commands });
+      } finally {
+        req.off('close', onClose);
+      }
+      return true;
+    }
     const commands = deps.cuaRelay.pullPending(compId);
     sendJson(res, 200, { ok: true, computerId: compId, commands });
     return true;
