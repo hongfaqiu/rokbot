@@ -83,7 +83,7 @@ describe('BotActivityRow transparent progress detail', () => {
     expect(labels.some((t) => t?.includes('第 2 步'))).toBe(true);
   });
 
-  it('shows active subagent count and summary when main thread is idle and expands detail panel with stopSubagent', async () => {
+  it('shows active subagent count and summary without chevron, opens lightweight popover without stop buttons, and dismisses on backdrop/Escape', async () => {
     const getProj = vi.spyOn(api, 'getSessionProjection').mockResolvedValue({
       ok: true,
       projection: {
@@ -110,7 +110,6 @@ describe('BotActivityRow transparent progress detail', () => {
         fileSnapshotsCount: 1,
       },
     });
-    const stopSub = vi.spyOn(api, 'stopSubagent').mockResolvedValue({ ok: true, stopped: true });
 
     render(
       <BotActivityRow
@@ -132,7 +131,12 @@ describe('BotActivityRow transparent progress detail', () => {
     expect(screen.getByTestId('chat-activity-label').textContent).toContain('2 个子代理工作中');
     expect(screen.getByTestId('chat-activity-workers-badge').textContent).toContain('在远程电脑操作浏览器采集页面');
 
-    fireEvent.click(screen.getByTestId('chat-activity-expand-toggle'));
+    // No chevron icon on trigger button
+    const toggle = screen.getByTestId('chat-activity-expand-toggle');
+    expect(toggle.querySelector('svg.lucide-chevron-down, svg.lucide-chevron-right')).toBeNull();
+
+    // Opens lightweight floating popover
+    fireEvent.click(toggle);
     await waitFor(() => expect(getProj).toHaveBeenCalledWith('b-dual'));
     await waitFor(() => expect(screen.getByTestId('chat-activity-detail-panel')).toBeInTheDocument());
     expect(screen.getByTestId('activity-panel-workers').textContent).toContain('gemini-2.5-pro');
@@ -140,7 +144,21 @@ describe('BotActivityRow transparent progress detail', () => {
     expect(screen.getByTestId('chat-activity-detail-panel').textContent).toContain('1 个改动文件');
     expect(screen.getByTestId('chat-activity-detail-panel').textContent).toContain('验证通过');
 
-    fireEvent.click(screen.getByTestId('activity-stop-subagent-sub-42'));
-    await waitFor(() => expect(stopSub).toHaveBeenCalledWith('b-dual', 'sub-42'));
+    // No stop buttons anywhere inside popover
+    expect(screen.queryByTestId('activity-panel-stop-run')).toBeNull();
+    expect(screen.queryByTestId('activity-stop-subagent-sub-42')).toBeNull();
+    expect(screen.queryByTestId('activity-panel-skip-step')).toBeNull();
+    expect(screen.queryByTestId('activity-panel-open-context')).toBeNull();
+    expect(screen.getByTestId('chat-activity-detail-panel').textContent).not.toContain('停止');
+
+    // Dismiss on backdrop click
+    fireEvent.click(screen.getByTestId('chat-activity-popover-backdrop'));
+    await waitFor(() => expect(screen.queryByTestId('chat-activity-detail-panel')).toBeNull());
+
+    // Reopen and dismiss on Escape
+    fireEvent.click(toggle);
+    await waitFor(() => expect(screen.getByTestId('chat-activity-detail-panel')).toBeInTheDocument());
+    fireEvent.keyDown(document, { key: 'Escape' });
+    await waitFor(() => expect(screen.queryByTestId('chat-activity-detail-panel')).toBeNull());
   });
 });

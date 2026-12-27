@@ -1,23 +1,19 @@
-import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
 import {
   CheckCircle2,
-  ChevronDown,
-  ChevronRight,
   Cpu,
   FileCode2,
   Layers,
   Loader2,
   Pause,
   Play,
-  SkipForward,
-  Square,
   Target,
   XCircle,
 } from 'lucide-react';
 import type { TolerantTranscriptEntry, ToolCallTranscriptEntry, ToolResultTranscriptEntry } from '@rokbot/protocol';
 import { bi } from '@/lib/i18n';
 import { RokBotLivingAvatar, type BotLivingState } from '@/components/common/LivingAvatar';
-import { useChatStore } from '@/stores/chat-store';
 import type { RightPanelTab } from '@/stores/ui-store';
 import { api } from '@/transport/api-client';
 
@@ -672,7 +668,6 @@ export const BotActivityRow: React.FC<BotActivityRowProps> = ({
   streamingRepliesEnabled = true,
   onQuickAction,
   activeProgress,
-  onOpenDetailTab,
 }) => {
   const parsedAp = useMemo(() => parseActiveProgressForActivity(activeProgress), [activeProgress]);
   const activeBgCount = (parsedAp?.runningWorkers ?? 0) + (parsedAp?.runningJobs ?? 0);
@@ -680,6 +675,13 @@ export const BotActivityRow: React.FC<BotActivityRowProps> = ({
   const [projection, setProjection] = useState<ActivityProjection | null>(null);
   const [projLoading, setProjLoading] = useState(false);
   const [actionBusy, setActionBusy] = useState<string | null>(null);
+  const triggerRef = useRef<HTMLButtonElement | null>(null);
+  const popoverRef = useRef<HTMLDivElement | null>(null);
+  const [popoverPos, setPopoverPos] = useState<{
+    left: number;
+    top: number;
+    placement: 'above' | 'below';
+  }>({ left: 12, top: 12, placement: 'above' });
 
   const [runStartedAtMs, setRunStartedAtMs] = useState<number | null>(() =>
     isRunning || isComposingMessage || activeBgCount > 0 ? Date.now() : null,
@@ -755,6 +757,20 @@ export const BotActivityRow: React.FC<BotActivityRowProps> = ({
     }, 3000);
     return () => clearInterval(t);
   }, [expanded, isRunning, activeBgCount, loadProjection]);
+
+  useEffect(() => {
+    if (!expanded) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setExpanded(false);
+    };
+    const onResize = () => setExpanded(false);
+    document.addEventListener('keydown', onKeyDown);
+    window.addEventListener('resize', onResize);
+    return () => {
+      document.removeEventListener('keydown', onKeyDown);
+      window.removeEventListener('resize', onResize);
+    };
+  }, [expanded]);
 
   const evalResult = useMemo(
     () =>
@@ -909,6 +925,25 @@ export const BotActivityRow: React.FC<BotActivityRowProps> = ({
       }));
   }, [projection, parsedAp]);
 
+  useLayoutEffect(() => {
+    if (!expanded || typeof window === 'undefined') return;
+    const anchorEl = triggerRef.current;
+    if (!anchorEl) return;
+    const anchor = anchorEl.getBoundingClientRect();
+    const vw = window.innerWidth || 1024;
+    const vh = window.innerHeight || 768;
+    const width = popoverRef.current?.offsetWidth || Math.min(296, Math.max(220, vw - 24));
+    const height = popoverRef.current?.offsetHeight || 120;
+    const aboveTop = anchor.top - 8 - height;
+    const placement: 'above' | 'below' = aboveTop >= 12 ? 'above' : 'below';
+    const top =
+      placement === 'above'
+        ? aboveTop
+        : Math.min(vh - height - 12, Math.max(12, anchor.bottom + 8));
+    const left = Math.max(12, Math.min(anchor.left, vw - width - 12));
+    setPopoverPos({ left, top, placement });
+  }, [expanded, projection, panelSubagents.length, panelJobs.length, projLoading]);
+
   if (!mounted) return null;
 
   const displayState: BotActivityState = evalResult.state;
@@ -1040,6 +1075,7 @@ export const BotActivityRow: React.FC<BotActivityRowProps> = ({
 
         <div className="flex items-center gap-1.5 min-w-0 flex-wrap text-[13.5px]">
           <button
+            ref={triggerRef}
             type="button"
             data-testid="chat-activity-expand-toggle"
             aria-expanded={canExpand ? expanded : undefined}
@@ -1047,8 +1083,8 @@ export const BotActivityRow: React.FC<BotActivityRowProps> = ({
             onClick={() => {
               if (canExpand) setExpanded((v) => !v);
             }}
-            className={`group flex items-center gap-1.5 min-w-0 max-w-full rounded-full py-0.5 pr-1 text-left ${
-              canExpand ? 'cursor-pointer hover:bg-[var(--rok-bg-card)]/70 transition px-1 -ml-1' : 'cursor-default'
+            className={`inline-flex items-center gap-1.5 min-w-0 max-w-full text-left ${
+              canExpand ? 'cursor-pointer hover:opacity-80 transition' : 'cursor-default'
             }`}
           >
             <span
@@ -1114,13 +1150,6 @@ export const BotActivityRow: React.FC<BotActivityRowProps> = ({
                 · {formatElapsedCompact(elapsedSec)}
               </span>
             )}
-            {canExpand && (
-              expanded ? (
-                <ChevronDown className="w-3.5 h-3.5 text-[var(--rok-text-muted)] shrink-0" />
-              ) : (
-                <ChevronRight className="w-3.5 h-3.5 text-[var(--rok-text-muted)] opacity-65 group-hover:opacity-100 shrink-0" />
-              )
-            )}
           </button>
           {showQuickActions && onQuickAction && (
             <span className="inline-flex items-center gap-1 ml-1 shrink-0">
@@ -1145,303 +1174,256 @@ export const BotActivityRow: React.FC<BotActivityRowProps> = ({
         </div>
       </div>
 
-      {expanded && (
-        <div
-          data-testid="chat-activity-detail-panel"
-          className="ml-[38px] max-w-[560px] rounded-[14px] border border-[var(--rok-border-subtle)] bg-[var(--rok-bg-card)]/90 backdrop-blur-sm p-3 space-y-2.5 text-[12px] shadow-xs"
-        >
-          {/* Header actions */}
-          <div className="flex items-center justify-between gap-2 flex-wrap">
-            <span className="text-[11.5px] font-semibold text-[var(--rok-text-primary)] flex items-center gap-1.5">
-              <Loader2 className="w-3 h-3 animate-spin text-[var(--rok-blue-accent)]" />
-              <span>
-                {activeBgCount > 0
-                  ? bi(`任务进展 · ${activeBgCount} 个后台任务`, `Progress · ${activeBgCount} active task(s)`, lang)
-                  : bi('任务实时进展', 'Live Task Progress', lang)}
-              </span>
-            </span>
-            <div className="flex items-center gap-1.5 shrink-0">
-              {isRunning && (effectiveTool || parsedAp?.liveStep) && (
-                <button
-                  type="button"
-                  data-testid="activity-panel-skip-step"
-                  disabled={actionBusy === 'skip'}
-                  onClick={() => void runPanelAction('skip', () => api.cancelActiveTool(agentId))}
-                  className="h-6 px-2 rounded-full bg-[var(--rok-bg-paper)] border border-[var(--rok-border-subtle)] text-[var(--rok-text-primary)] text-[10.5px] font-medium inline-flex items-center gap-1 cursor-pointer disabled:opacity-50"
-                >
-                  <SkipForward className="w-2.5 h-2.5" />
-                  <span>{bi('跳过此步', 'Skip step', lang)}</span>
-                </button>
-              )}
-              {(isRunning || activeBgCount > 0) && (
-                <button
-                  type="button"
-                  data-testid="activity-panel-stop-run"
-                  onClick={() => {
-                    setExpanded(false);
-                    void useChatStore.getState().interruptRun(agentId);
-                  }}
-                  className="h-6 px-2 rounded-full bg-[var(--rok-danger)]/12 text-[var(--rok-danger)] text-[10.5px] font-semibold inline-flex items-center gap-1 cursor-pointer"
-                >
-                  <Square className="w-2.5 h-2.5 fill-current" />
-                  <span>{bi('停止', 'Stop', lang)}</span>
-                </button>
-              )}
-              {onOpenDetailTab && (
-                <button
-                  type="button"
-                  data-testid="activity-panel-open-context"
-                  onClick={() => onOpenDetailTab('context')}
-                  className="h-6 px-2 rounded-full border border-[var(--rok-border-subtle)] text-[var(--rok-text-secondary)] hover:text-[var(--rok-text-primary)] text-[10.5px] font-medium cursor-pointer"
-                >
-                  {bi('上下文', 'Context', lang)}
-                </button>
-              )}
-            </div>
-          </div>
-
-          {/* Main thread live step */}
-          {isRunning && (effectiveTool || parsedAp?.liveStep) && (
-            <div className="rounded-lg bg-[var(--rok-bg-paper)]/70 border border-[var(--rok-border-subtle)] px-2.5 py-1.5 space-y-0.5">
-              <div className="flex items-center justify-between text-[10.5px] text-[var(--rok-text-muted)]">
-                <span>
-                  {bi(
-                    `主线程 · 第 ${parsedAp?.liveStep?.stepIndex ?? Math.max(1, evalResult.turnToolCount)} 步`,
-                    `Main · Step ${parsedAp?.liveStep?.stepIndex ?? Math.max(1, evalResult.turnToolCount)}`,
-                    lang,
-                  )}
-                </span>
-                {(parsedAp?.liveStep?.startedAtMs ?? evalResult.activeToolStartedAtMs) && (
-                  <span className="tabular-nums">
-                    {Math.max(
-                      0,
-                      Math.floor(
-                        (nowMs - (parsedAp?.liveStep?.startedAtMs ?? evalResult.activeToolStartedAtMs!)) / 1000,
-                      ),
-                    )}s
+      {expanded &&
+        typeof document !== 'undefined' &&
+        createPortal(
+          <div
+            data-testid="chat-activity-popover-backdrop"
+            className="fixed inset-0 z-[70]"
+            onClick={() => setExpanded(false)}
+          >
+            <div
+              ref={popoverRef}
+              data-testid="chat-activity-detail-panel"
+              data-placement={popoverPos.placement}
+              style={
+                {
+                  left: popoverPos.left,
+                  top: popoverPos.top,
+                  '--rok-pop-origin': popoverPos.placement === 'above' ? '16px 100%' : '16px 0%',
+                } as React.CSSProperties
+              }
+              onClick={(e) => e.stopPropagation()}
+              className="rok-pop-spring rok-menu-opaque fixed rounded-[14px] p-3 space-y-2 text-[12px] w-[296px] max-w-[calc(100vw-24px)]"
+            >
+              {/* Compact status header */}
+              <div className="flex items-center justify-between gap-2">
+                <span className="flex items-center gap-1.5 min-w-0 font-medium text-[var(--rok-text-primary)]">
+                  <span className="w-1.5 h-1.5 rounded-full bg-[var(--rok-blue-accent)] animate-pulse shrink-0" />
+                  <span className="truncate">
+                    {activeBgCount > 0
+                      ? bi(`${activeBgCount} 个子代理工作中`, `${activeBgCount} worker(s) active`, lang)
+                      : label}
                   </span>
-                )}
+                </span>
+                <span className="flex items-center gap-1.5 text-[11px] text-[var(--rok-text-muted)] tabular-nums shrink-0">
+                  {elapsedSec >= 1 && (
+                    <span>{formatToolElapsed(elapsedSec) || `${elapsedSec}s`}</span>
+                  )}
+                  {projLoading && <Loader2 className="w-3 h-3 animate-spin" />}
+                </span>
               </div>
-              <div className="font-medium text-[var(--rok-text-primary)] truncate">
-                {parsedAp?.currentStep
-                  ? humanizeProgressText(parsedAp.currentStep, lang)
-                  : (resolveCommandAwareToolLabel(effectiveTool ?? parsedAp?.liveStep?.toolName, evalResult.activeToolDetail ?? parsedAp?.liveStep?.detail ?? null, lang, evalResult.activeToolInput) ?? bi('执行中', 'Running', lang)).replace(/…$/, '')}
-              </div>
-              {(evalResult.activeToolDetail || parsedAp?.liveStep?.detail) && (
-                <div className="text-[10.5px] text-[var(--rok-text-muted)] font-mono truncate">
-                  {evalResult.activeToolDetail || parsedAp?.liveStep?.detail}
-                </div>
-              )}
-            </div>
-          )}
 
-          {/* Subagents list */}
-          {panelSubagents.length > 0 && (
-            <div data-testid="activity-panel-workers" className="space-y-1.5">
-              <div className="text-[10.5px] font-semibold text-[var(--rok-text-muted)]">
-                {bi(`子代理 (${panelSubagents.filter((s) => !s.status || s.status === 'running').length} 运行中)`, `Subagents (${panelSubagents.filter((s) => !s.status || s.status === 'running').length} running)`, lang)}
-              </div>
-              {panelSubagents.map((sub) => {
-                const isSubRunning = !sub.status || sub.status === 'running';
-                const elapsedSubSec =
-                  sub.startedAtMs && Number.isFinite(sub.startedAtMs)
-                    ? Math.max(0, Math.floor((nowMs - sub.startedAtMs) / 1000))
-                    : null;
-                return (
-                  <div
-                    key={sub.id}
-                    className="flex items-start justify-between gap-2 rounded-lg bg-[var(--rok-bg-paper)]/70 border border-[var(--rok-border-subtle)] px-2.5 py-1.5"
-                  >
-                    <div className="min-w-0 flex-1 space-y-0.5">
-                      <div className="flex items-center gap-1.5 min-w-0">
-                        <span
-                          className={`w-1.5 h-1.5 rounded-full shrink-0 ${
-                            isSubRunning
-                              ? 'bg-[var(--rok-blue-accent)] animate-pulse'
-                              : sub.status === 'done'
-                                ? 'bg-[var(--rok-success)]'
-                                : 'bg-[var(--rok-text-muted)]'
-                          }`}
-                        />
-                        <span className="truncate font-medium text-[var(--rok-text-primary)]">
-                          {sub.prompt ? sub.prompt.slice(0, 60) : bi('子代理任务', 'Subagent task', lang)}
-                        </span>
-                      </div>
-                      <div className="flex flex-wrap items-center gap-1.5 text-[10.5px] text-[var(--rok-text-muted)]">
-                        {sub.currentActivity && (
-                          <span className="truncate max-w-[220px]">
-                            {humanizeProgressText(sub.currentActivity, lang)}
-                          </span>
-                        )}
-                        {sub.model && (
-                          <span className="inline-flex items-center gap-0.5 px-1.5 py-0.2 rounded bg-[var(--rok-bg-card)] border border-[var(--rok-border-subtle)] font-mono text-[10px]">
-                            <Cpu className="w-2.5 h-2.5" />
-                            <span className="truncate max-w-[120px]">{sub.model}</span>
-                          </span>
-                        )}
-                        {typeof sub.stepsCompleted === 'number' && sub.stepsCompleted > 0 && (
-                          <span>{bi(`${sub.stepsCompleted} 步`, `${sub.stepsCompleted} steps`, lang)}</span>
-                        )}
-                        {isSubRunning && elapsedSubSec !== null && (
-                          <span className="tabular-nums">{elapsedSubSec}s</span>
-                        )}
-                      </div>
-                    </div>
-                    {isSubRunning && (
-                      <button
-                        type="button"
-                        data-testid={`activity-stop-subagent-${sub.id}`}
-                        disabled={actionBusy === `sub-${sub.id}`}
-                        onClick={() =>
-                          void runPanelAction(`sub-${sub.id}`, () => api.stopSubagent(agentId, sub.id))
-                        }
-                        className="h-5 px-1.5 rounded bg-[var(--rok-danger)]/12 text-[var(--rok-danger)] text-[10px] font-medium shrink-0 cursor-pointer disabled:opacity-50"
-                      >
-                        {bi('停止', 'Stop', lang)}
-                      </button>
+              {/* Main thread live step */}
+              {isRunning && (effectiveTool || parsedAp?.liveStep) && (
+                <div className="pt-1.5 border-t border-[var(--rok-border-subtle)] space-y-0.5">
+                  <div className="flex items-center justify-between text-[10.5px] text-[var(--rok-text-muted)]">
+                    <span>
+                      {bi(
+                        `主线程 · 第 ${parsedAp?.liveStep?.stepIndex ?? Math.max(1, evalResult.turnToolCount)} 步`,
+                        `Main · Step ${parsedAp?.liveStep?.stepIndex ?? Math.max(1, evalResult.turnToolCount)}`,
+                        lang,
+                      )}
+                    </span>
+                    {(parsedAp?.liveStep?.startedAtMs ?? evalResult.activeToolStartedAtMs) && (
+                      <span className="tabular-nums">
+                        {Math.max(
+                          0,
+                          Math.floor(
+                            (nowMs - (parsedAp?.liveStep?.startedAtMs ?? evalResult.activeToolStartedAtMs!)) / 1000,
+                          ),
+                        )}s
+                      </span>
                     )}
                   </div>
-                );
-              })}
-            </div>
-          )}
+                  <div className="font-medium text-[var(--rok-text-primary)] truncate">
+                    {parsedAp?.currentStep
+                      ? humanizeProgressText(parsedAp.currentStep, lang)
+                      : (resolveCommandAwareToolLabel(effectiveTool ?? parsedAp?.liveStep?.toolName, evalResult.activeToolDetail ?? parsedAp?.liveStep?.detail ?? null, lang, evalResult.activeToolInput) ?? bi('执行中', 'Running', lang)).replace(/…$/, '')}
+                  </div>
+                  {(evalResult.activeToolDetail || parsedAp?.liveStep?.detail) && (
+                    <div className="text-[10.5px] text-[var(--rok-text-muted)] font-mono truncate">
+                      {evalResult.activeToolDetail || parsedAp?.liveStep?.detail}
+                    </div>
+                  )}
+                </div>
+              )}
 
-          {/* Background shell jobs */}
-          {panelJobs.length > 0 && (
-            <div className="space-y-1.5">
-              <div className="text-[10.5px] font-semibold text-[var(--rok-text-muted)]">
-                {bi('后台命令任务', 'Background Jobs', lang)}
-              </div>
-              {panelJobs.map((job) => (
+              {/* Subagents list */}
+              {panelSubagents.length > 0 && (
                 <div
-                  key={job.jobId}
-                  className="flex items-center justify-between gap-2 rounded-lg bg-[var(--rok-bg-paper)]/70 border border-[var(--rok-border-subtle)] px-2.5 py-1.5 text-[11px]"
+                  data-testid="activity-panel-workers"
+                  className="pt-1.5 border-t border-[var(--rok-border-subtle)] divide-y divide-[var(--rok-border-subtle)]"
                 >
-                  <span className="truncate font-mono text-[10.5px] text-[var(--rok-text-primary)]">
-                    {job.command}
-                  </span>
-                  <button
-                    type="button"
-                    data-testid={`activity-stop-job-${job.jobId}`}
-                    disabled={actionBusy === `job-${job.jobId}`}
-                    onClick={() =>
-                      void runPanelAction(`job-${job.jobId}`, () => api.stopBackgroundJob(agentId, job.jobId))
-                    }
-                    className="h-5 px-1.5 rounded bg-[var(--rok-danger)]/12 text-[var(--rok-danger)] text-[10px] font-medium shrink-0 cursor-pointer disabled:opacity-50"
-                  >
-                    {bi('停止', 'Stop', lang)}
-                  </button>
-                </div>
-              ))}
-            </div>
-          )}
-
-          {/* Plan / Goal controls */}
-          {planStatus && planStatus !== 'inactive' && (
-            <div className="flex items-center justify-between gap-2 rounded-lg bg-[var(--rok-bg-paper)]/70 border border-[var(--rok-border-subtle)] px-2.5 py-1.5">
-              <span className="truncate text-[11px] font-medium text-[var(--rok-text-primary)]">
-                {planTitle || bi('执行计划', 'Plan', lang)}
-              </span>
-              {planStatus === 'awaiting_approval' && (
-                <div className="flex items-center gap-1 shrink-0">
-                  <button
-                    type="button"
-                    disabled={actionBusy === 'plan-approve'}
-                    onClick={() =>
-                      void runPanelAction('plan-approve', () => api.resolvePlanMode(agentId, 'approve'))
-                    }
-                    className="h-5 px-2 rounded bg-[var(--rok-blue-accent)] text-white text-[10px] font-medium cursor-pointer disabled:opacity-50"
-                  >
-                    {bi('批准', 'Approve', lang)}
-                  </button>
-                  <button
-                    type="button"
-                    disabled={actionBusy === 'plan-reject'}
-                    onClick={() =>
-                      void runPanelAction('plan-reject', () => api.resolvePlanMode(agentId, 'reject'))
-                    }
-                    className="h-5 px-2 rounded border border-[var(--rok-border-subtle)] text-[var(--rok-text-secondary)] text-[10px] font-medium cursor-pointer disabled:opacity-50"
-                  >
-                    {bi('驳回', 'Reject', lang)}
-                  </button>
+                  {panelSubagents.map((sub) => {
+                    const isSubRunning = !sub.status || sub.status === 'running';
+                    const elapsedSubSec =
+                      sub.startedAtMs && Number.isFinite(sub.startedAtMs)
+                        ? Math.max(0, Math.floor((nowMs - sub.startedAtMs) / 1000))
+                        : null;
+                    return (
+                      <div key={sub.id} className="py-1.5 first:pt-0 last:pb-0 space-y-0.5">
+                        <div className="flex items-center gap-1.5 min-w-0">
+                          <span
+                            className={`w-1.5 h-1.5 rounded-full shrink-0 ${
+                              isSubRunning
+                                ? 'bg-[var(--rok-blue-accent)] animate-pulse'
+                                : sub.status === 'done'
+                                  ? 'bg-[var(--rok-success)]'
+                                  : 'bg-[var(--rok-text-muted)]'
+                            }`}
+                          />
+                          <span className="truncate font-medium text-[var(--rok-text-primary)]">
+                            {sub.prompt ? sub.prompt.slice(0, 60) : bi('子代理任务', 'Subagent task', lang)}
+                          </span>
+                        </div>
+                        {sub.currentActivity && (
+                          <div className="pl-3 text-[11px] text-[var(--rok-text-secondary)] truncate">
+                            {humanizeProgressText(sub.currentActivity, lang)}
+                          </div>
+                        )}
+                        <div className="pl-3 flex flex-wrap items-center gap-1.5 text-[10.5px] text-[var(--rok-text-muted)]">
+                          {sub.model && (
+                            <span className="inline-flex items-center gap-0.5 font-mono text-[10px]">
+                              <Cpu className="w-2.5 h-2.5" />
+                              <span className="truncate max-w-[140px]">{sub.model}</span>
+                            </span>
+                          )}
+                          {typeof sub.stepsCompleted === 'number' && sub.stepsCompleted > 0 && (
+                            <span>· {bi(`${sub.stepsCompleted} 步`, `${sub.stepsCompleted} steps`, lang)}</span>
+                          )}
+                          {isSubRunning && elapsedSubSec !== null && (
+                            <span className="tabular-nums">· {elapsedSubSec}s</span>
+                          )}
+                        </div>
+                      </div>
+                    );
+                  })}
                 </div>
               )}
-            </div>
-          )}
 
-          {goalStatus && (goalStatus === 'active' || goalStatus === 'paused' || goalStatus === 'blocked') && (
-            <div className="flex items-center justify-between gap-2 rounded-lg bg-[var(--rok-bg-paper)]/70 border border-[var(--rok-border-subtle)] px-2.5 py-1.5">
-              <span className="flex items-center gap-1 min-w-0 text-[11px] font-medium text-[var(--rok-text-primary)]">
-                <Target className="w-3 h-3 text-[var(--rok-blue-accent)] shrink-0" />
-                <span className="truncate">{goalObjective || bi('长期目标', 'Goal', lang)}</span>
-                {typeof goalMaxRounds === 'number' && goalMaxRounds > 0 && (
-                  <span className="text-[10px] text-[var(--rok-text-muted)] shrink-0">
-                    {goalRound ?? 0}/{goalMaxRounds}
-                  </span>
-                )}
-              </span>
-              {goalStatus === 'active' ? (
-                <button
-                  type="button"
-                  disabled={actionBusy === 'goal-pause'}
-                  onClick={() =>
-                    void runPanelAction('goal-pause', () => api.controlAgentGoal(agentId, 'pause'))
-                  }
-                  className="h-5 px-2 rounded border border-[var(--rok-border-subtle)] text-[10px] font-medium inline-flex items-center gap-0.5 cursor-pointer shrink-0 disabled:opacity-50"
-                >
-                  <Pause className="w-2.5 h-2.5" />
-                  <span>{bi('暂停', 'Pause', lang)}</span>
-                </button>
-              ) : (
-                <button
-                  type="button"
-                  disabled={actionBusy === 'goal-resume'}
-                  onClick={() =>
-                    void runPanelAction('goal-resume', () => api.controlAgentGoal(agentId, 'resume'))
-                  }
-                  className="h-5 px-2 rounded bg-[var(--rok-blue-accent)]/15 text-[var(--rok-blue-accent)] text-[10px] font-medium inline-flex items-center gap-0.5 cursor-pointer shrink-0 disabled:opacity-50"
-                >
-                  <Play className="w-2.5 h-2.5" />
-                  <span>{bi('恢复', 'Resume', lang)}</span>
-                </button>
+              {/* Background shell jobs */}
+              {panelJobs.length > 0 && (
+                <div className="pt-1.5 border-t border-[var(--rok-border-subtle)] divide-y divide-[var(--rok-border-subtle)]">
+                  {panelJobs.map((job) => (
+                    <div
+                      key={job.jobId}
+                      className="py-1.5 first:pt-0 last:pb-0 flex items-center gap-1.5 text-[11px]"
+                    >
+                      <span className="w-1.5 h-1.5 rounded-full bg-[var(--rok-blue-accent)] animate-pulse shrink-0" />
+                      <span className="truncate font-mono text-[10.5px] text-[var(--rok-text-primary)]">
+                        {job.command}
+                      </span>
+                    </div>
+                  ))}
+                </div>
               )}
-            </div>
-          )}
 
-          {/* Footer metadata */}
-          {(touchedFilesCount > 0 || lastVerificationPassed !== null || projLoading) && (
-            <div className="pt-1 border-t border-[var(--rok-border-subtle)] flex items-center justify-between gap-2 text-[10.5px] text-[var(--rok-text-muted)]">
-              <div className="flex items-center gap-2.5">
-                {touchedFilesCount > 0 && (
-                  <span className="inline-flex items-center gap-1">
-                    <FileCode2 className="w-3 h-3" />
-                    <span>{bi(`${touchedFilesCount} 个改动文件`, `${touchedFilesCount} file(s)`, lang)}</span>
+              {/* Plan / Goal compact rows */}
+              {planStatus && planStatus !== 'inactive' && (
+                <div className="pt-1.5 border-t border-[var(--rok-border-subtle)] flex items-center justify-between gap-2">
+                  <span className="truncate text-[11px] font-medium text-[var(--rok-text-primary)]">
+                    {planTitle || bi('执行计划', 'Plan', lang)}
                   </span>
-                )}
-                {lastVerificationPassed !== null && (
-                  <span
-                    className={`inline-flex items-center gap-0.5 font-medium ${
-                      lastVerificationPassed ? 'text-[var(--rok-success)]' : 'text-[var(--rok-danger)]'
-                    }`}
-                  >
-                    {lastVerificationPassed ? (
-                      <CheckCircle2 className="w-3 h-3" />
-                    ) : (
-                      <XCircle className="w-3 h-3" />
+                  {planStatus === 'awaiting_approval' && (
+                    <div className="flex items-center gap-1 shrink-0">
+                      <button
+                        type="button"
+                        disabled={actionBusy === 'plan-approve'}
+                        onClick={() =>
+                          void runPanelAction('plan-approve', () => api.resolvePlanMode(agentId, 'approve'))
+                        }
+                        className="h-5 px-2 rounded bg-[var(--rok-blue-accent)] text-white text-[10px] font-medium cursor-pointer disabled:opacity-50"
+                      >
+                        {bi('批准', 'Approve', lang)}
+                      </button>
+                      <button
+                        type="button"
+                        disabled={actionBusy === 'plan-reject'}
+                        onClick={() =>
+                          void runPanelAction('plan-reject', () => api.resolvePlanMode(agentId, 'reject'))
+                        }
+                        className="h-5 px-2 rounded border border-[var(--rok-border-subtle)] text-[var(--rok-text-secondary)] text-[10px] font-medium cursor-pointer disabled:opacity-50"
+                      >
+                        {bi('驳回', 'Reject', lang)}
+                      </button>
+                    </div>
+                  )}
+                </div>
+              )}
+
+              {goalStatus && (goalStatus === 'active' || goalStatus === 'paused' || goalStatus === 'blocked') && (
+                <div className="pt-1.5 border-t border-[var(--rok-border-subtle)] flex items-center justify-between gap-2">
+                  <span className="flex items-center gap-1 min-w-0 text-[11px] font-medium text-[var(--rok-text-primary)]">
+                    <Target className="w-3 h-3 text-[var(--rok-blue-accent)] shrink-0" />
+                    <span className="truncate">{goalObjective || bi('长期目标', 'Goal', lang)}</span>
+                    {typeof goalMaxRounds === 'number' && goalMaxRounds > 0 && (
+                      <span className="text-[10px] text-[var(--rok-text-muted)] shrink-0">
+                        {goalRound ?? 0}/{goalMaxRounds}
+                      </span>
                     )}
-                    <span>
-                      {lastVerificationPassed
-                        ? bi('验证通过', 'Verified', lang)
-                        : bi('验证失败', 'Check failed', lang)}
-                    </span>
                   </span>
-                )}
-              </div>
-              {projLoading && <Loader2 className="w-3 h-3 animate-spin" />}
+                  {goalStatus === 'active' ? (
+                    <button
+                      type="button"
+                      disabled={actionBusy === 'goal-pause'}
+                      onClick={() =>
+                        void runPanelAction('goal-pause', () => api.controlAgentGoal(agentId, 'pause'))
+                      }
+                      className="h-5 px-2 rounded border border-[var(--rok-border-subtle)] text-[10px] font-medium inline-flex items-center gap-0.5 cursor-pointer shrink-0 disabled:opacity-50"
+                    >
+                      <Pause className="w-2.5 h-2.5" />
+                      <span>{bi('暂停', 'Pause', lang)}</span>
+                    </button>
+                  ) : (
+                    <button
+                      type="button"
+                      disabled={actionBusy === 'goal-resume'}
+                      onClick={() =>
+                        void runPanelAction('goal-resume', () => api.controlAgentGoal(agentId, 'resume'))
+                      }
+                      className="h-5 px-2 rounded bg-[var(--rok-blue-accent)]/15 text-[var(--rok-blue-accent)] text-[10px] font-medium inline-flex items-center gap-0.5 cursor-pointer shrink-0 disabled:opacity-50"
+                    >
+                      <Play className="w-2.5 h-2.5" />
+                      <span>{bi('恢复', 'Resume', lang)}</span>
+                    </button>
+                  )}
+                </div>
+              )}
+
+              {/* Footer metadata */}
+              {(touchedFilesCount > 0 || lastVerificationPassed !== null) && (
+                <div className="pt-1.5 border-t border-[var(--rok-border-subtle)] flex items-center gap-2.5 text-[10.5px] text-[var(--rok-text-muted)]">
+                  {touchedFilesCount > 0 && (
+                    <span className="inline-flex items-center gap-1">
+                      <FileCode2 className="w-3 h-3" />
+                      <span>{bi(`${touchedFilesCount} 个改动文件`, `${touchedFilesCount} file(s)`, lang)}</span>
+                    </span>
+                  )}
+                  {lastVerificationPassed !== null && (
+                    <span
+                      className={`inline-flex items-center gap-0.5 font-medium ${
+                        lastVerificationPassed ? 'text-[var(--rok-success)]' : 'text-[var(--rok-danger)]'
+                      }`}
+                    >
+                      {lastVerificationPassed ? (
+                        <CheckCircle2 className="w-3 h-3" />
+                      ) : (
+                        <XCircle className="w-3 h-3" />
+                      )}
+                      <span>
+                        {lastVerificationPassed
+                          ? bi('验证通过', 'Verified', lang)
+                          : bi('验证失败', 'Check failed', lang)}
+                      </span>
+                    </span>
+                  )}
+                </div>
+              )}
             </div>
-          )}
-        </div>
-      )}
+          </div>,
+          document.body,
+        )}
     </div>
   );
 };
