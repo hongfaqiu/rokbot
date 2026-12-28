@@ -3466,12 +3466,33 @@ public actor RokBotHTTPClient {
     }
 
     public func setAgentMemoryLearnEnabled(agentId: String, learnEnabled: Bool) async throws -> Bool {
+        let policy = try await updateAgentMemoryPolicy(agentId: agentId, learnEnabled: learnEnabled)
+        return policy.learnEnabled
+    }
+
+    public func updateAgentMemoryPolicy(
+        agentId: String,
+        learnEnabled: Bool? = nil,
+        sharedMemoryAccess: String? = nil,
+        externalProviderEnabled: Bool? = nil
+    ) async throws -> AgentMemoryPolicy {
+        var obj: [String: JSONValue] = [:]
+        if let learnEnabled { obj["learnEnabled"] = .bool(learnEnabled) }
+        if let sharedMemoryAccess { obj["sharedMemoryAccess"] = .string(sharedMemoryAccess) }
+        if let externalProviderEnabled { obj["externalProviderEnabled"] = .bool(externalProviderEnabled) }
         let resp = try await sendJSON(
             "PATCH",
             path: "/local/agents/\(urlEscaped(agentId))/memory/settings",
-            body: .object(["learnEnabled": .bool(learnEnabled)])
+            body: .object(obj)
         )
-        return resp["learnEnabled"]?.bool ?? learnEnabled
+        if let polJson = resp["policy"] {
+            return AgentMemoryPolicy(json: polJson)
+        }
+        return AgentMemoryPolicy(
+            learnEnabled: resp["learnEnabled"]?.bool ?? learnEnabled ?? false,
+            sharedMemoryAccess: sharedMemoryAccess ?? "read_write",
+            externalProviderEnabled: externalProviderEnabled ?? true
+        )
     }
 
     public func runMemoryDream(agentId: String? = nil) async throws -> MemoryDreamResult {

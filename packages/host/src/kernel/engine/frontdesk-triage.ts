@@ -142,6 +142,7 @@ export const FRONTDESK_SLIM_TOOLS: ReadonlySet<string> = new Set([
   // Memory, notes, documents & tracked tasks
   'RecallMemory',
   'UpdateMemory',
+  'ManageMemory',
   'ListTrackedTasks',
   'CreateTrackedTasks',
   'UpdateTrackedTasks',
@@ -218,6 +219,7 @@ const WORKER_CORE_KEEP_TOOLS: ReadonlySet<string> = new Set([
   'load_skill',
   'RecallMemory',
   'UpdateMemory',
+  'ManageMemory',
   'ListTrackedTasks',
   'CreateTrackedTasks',
   'UpdateTrackedTasks',

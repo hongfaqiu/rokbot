@@ -42,6 +42,7 @@ import { handlePluginRoutes } from '../plugins/routes.js';
 import type { EventBus } from '../events/bus.js';
 import type { CuaRelay } from '../kernel/cua-relay.js';
 import { isUserVoiceHabitCandidate, type AgentKernel } from '../kernel/kernel.js';
+import { evaluateMemoryWrite } from '../kernel/engine/memory-guard.js';
 import { sanitizeOAuthErrorMessage, type ModelOAuthManager } from '../kernel/oauth-providers.js';
 import { stripThinkTagBlocks } from '../kernel/providers/think-tag-filter.js';
 import type { FetchLike } from '../kernel/providers/types.js';
@@ -3822,6 +3823,21 @@ export async function handleLocalRoute(
   }
 
   /* ---------------------- Shared Memory & Prompt Settings ---------------------- */
+  if (pathname === '/local/memory/providers' && method === 'GET') {
+    const extCfg = deps.db.getMemoryConfigPublic().externalProvider;
+    const providers = deps.kernel.memoryManager.listAvailableProviders({
+      userId: auth.user.id,
+      role: auth.user.role,
+    });
+    sendJson(res, 200, {
+      ok: true,
+      providers,
+      activeKind: extCfg.provider,
+      activeLabel: deps.kernel.memoryManager.getActiveProviderLabel(extCfg),
+    });
+    return true;
+  }
+
   if (pathname === '/local/memory') {
     if (method === 'GET') {
       const mem = deps.db.getUserMemory(auth.user.id);
@@ -3833,6 +3849,7 @@ export async function handleLocalRoute(
       const activeCount = items.filter((i) => i.status === 'active').length;
       const archivedCount = items.filter((i) => i.status === 'archived' || i.status === 'superseded').length;
       const pubCfg = deps.db.getMemoryConfigPublic();
+      const budget = deps.kernel.memoryEngine.getScopeBudgetStatus('user', auth.user.id);
       sendJson(res, 200, {
         ok: true,
         userId: auth.user.id,
@@ -3840,11 +3857,18 @@ export async function handleLocalRoute(
         entries: items,
         activeCount,
         archivedCount,
+        budgetChars: budget.budgetChars,
+        usedChars: budget.usedChars,
+        usagePct: budget.usagePct,
+        externalProviderKind: pubCfg.externalProvider.provider,
+        externalProviderLabel: deps.kernel.memoryManager.getActiveProviderLabel(pubCfg.externalProvider),
         settings: {
           enabled: pubCfg.enabled,
           autoDreamEnabled: pubCfg.autoDreamEnabled,
+          writeGuardEnabled: pubCfg.writeGuardEnabled,
           externalProviderKind: pubCfg.externalProvider.provider,
           externalProviderMode: pubCfg.externalProvider.mode,
+          externalProviderLabel: deps.kernel.memoryManager.getActiveProviderLabel(pubCfg.externalProvider),
         },
         updatedAtMs: mem.updatedAtMs,
       });
@@ -3854,12 +3878,24 @@ export async function handleLocalRoute(
       const body = (await readJson(req, 512 * 1024)) as Record<string, unknown>;
       const content = typeof body.content === 'string' ? body.content : typeof body.memory === 'string' ? body.memory : null;
       if (content === null) throw badRequest('content must be a string');
+      if (content.trim()) {
+        const verdict = evaluateMemoryWrite({ content, source: 'manual', enforceAntiPoisoning: false });
+        if (!verdict.allowed) {
+          sendJson(res, 400, { ok: false, error: verdict.code ?? 'rejected', reason: verdict.reason, hint: verdict.hint });
+          return true;
+        }
+      }
       const saved = deps.db.setUserMemory(auth.user.id, content);
+      deps.kernel.memoryEngine.reconcileMarkdownToItems('user', auth.user.id, content, 'manual');
+      deps.db.clearPromptBaselinesForUser(auth.user.id);
+      deps.bus.publish('memory-updated', { userId: auth.user.id, scope: 'user', action: 'replace' }, { ownerUserId: auth.user.id });
       const items = deps.db.listMemoryItems({
         owners: [{ scope: 'user', ownerId: auth.user.id }],
         status: 'all',
         limit: 200,
       });
+      const budget = deps.kernel.memoryEngine.getScopeBudgetStatus('user', auth.user.id);
+      const pubCfg = deps.db.getMemoryConfigPublic();
       sendJson(res, 200, {
         ok: true,
         userId: auth.user.id,
@@ -3867,6 +3903,11 @@ export async function handleLocalRoute(
         entries: items,
         activeCount: items.filter((i) => i.status === 'active').length,
         archivedCount: items.filter((i) => i.status === 'archived' || i.status === 'superseded').length,
+        budgetChars: budget.budgetChars,
+        usedChars: budget.usedChars,
+        usagePct: budget.usagePct,
+        externalProviderKind: pubCfg.externalProvider.provider,
+        externalProviderLabel: deps.kernel.memoryManager.getActiveProviderLabel(pubCfg.externalProvider),
         updatedAtMs: saved.updatedAtMs,
       });
       return true;
@@ -3922,22 +3963,36 @@ export async function handleLocalRoute(
         if (!agentId) throw badRequest('agentId is required for agent-scoped memory item');
         deps.auth.assertAgentAccess(auth, agentId);
       }
+      const verdict = evaluateMemoryWrite({ content, source: 'manual', enforceAntiPoisoning: false });
+      if (!verdict.allowed) {
+        sendJson(res, 400, { ok: false, error: verdict.code ?? 'rejected', reason: verdict.reason, hint: verdict.hint });
+        return true;
+      }
       const validCats = new Set(['profile', 'preference', 'feedback', 'project', 'fact', 'reference']);
       const category = typeof body.category === 'string' && validCats.has(body.category)
         ? (body.category as 'profile' | 'preference' | 'feedback' | 'project' | 'fact' | 'reference')
         : scope === 'user' ? 'preference' : 'fact';
+      const ownerId = scope === 'user' ? auth.user.id : agentId;
       const item = deps.kernel.memoryEngine.upsertItem({
         scope,
-        ownerId: scope === 'user' ? auth.user.id : agentId,
+        ownerId,
         category,
         title: typeof body.title === 'string' ? body.title : '',
-        content,
+        content: verdict.sanitizedContent,
         tags: Array.isArray(body.tags) ? body.tags.filter((t): t is string => typeof t === 'string') : [],
         importance: typeof body.importance === 'number' ? body.importance : 1.0,
         confidence: 1.0,
         pinned: Boolean(body.pinned),
         source: 'manual',
       });
+      if (item) {
+        deps.kernel.memoryEngine.materializeItemsToMarkdown(scope, ownerId, { added: item.content });
+        deps.bus.publish(
+          'memory-updated',
+          { agentId: scope === 'agent' ? ownerId : undefined, userId: auth.user.id, scope, action: 'add' },
+          { ownerUserId: auth.user.id, ...(scope === 'agent' ? { agentId: ownerId } : {}) },
+        );
+      }
       sendJson(res, 201, { ok: true, item });
       return true;
     }
@@ -3955,11 +4010,19 @@ export async function handleLocalRoute(
     }
     if (method === 'PATCH' || method === 'PUT') {
       const body = (await readJson(req, 64 * 1024)) as Record<string, unknown>;
+      if (typeof body.content === 'string' && body.content.trim()) {
+        const verdict = evaluateMemoryWrite({ content: body.content, source: 'manual', enforceAntiPoisoning: false });
+        if (!verdict.allowed) {
+          sendJson(res, 400, { ok: false, error: verdict.code ?? 'rejected', reason: verdict.reason, hint: verdict.hint });
+          return true;
+        }
+      }
       const validCats = new Set(['profile', 'preference', 'feedback', 'project', 'fact', 'reference']);
       const validStatuses = new Set(['active', 'superseded', 'archived', 'rejected']);
+      const nextContent = typeof body.content === 'string' && body.content.trim() ? body.content.trim() : undefined;
       const updated = deps.db.updateMemoryItem(itemId, {
         ...(typeof body.title === 'string' ? { title: body.title } : {}),
-        ...(typeof body.content === 'string' && body.content.trim() ? { content: body.content.trim() } : {}),
+        ...(nextContent ? { content: nextContent } : {}),
         ...(typeof body.category === 'string' && validCats.has(body.category)
           ? { category: body.category as 'profile' | 'preference' | 'feedback' | 'project' | 'fact' | 'reference' }
           : {}),
@@ -3970,11 +4033,51 @@ export async function handleLocalRoute(
         ...(typeof body.importance === 'number' ? { importance: body.importance } : {}),
         ...(typeof body.pinned === 'boolean' ? { pinned: body.pinned } : {}),
       });
+      if (updated) {
+        if (updated.status === 'archived' || updated.status === 'superseded' || updated.status === 'rejected') {
+          deps.kernel.memoryEngine.materializeItemsToMarkdown(existing.scope, existing.ownerId, { removed: existing.content });
+          void deps.kernel.memoryManager.propagateForget({
+            agentId: existing.scope === 'agent' ? existing.ownerId : undefined,
+            userId: auth.user.id,
+            scope: existing.scope,
+            itemId: existing.id,
+            content: existing.content,
+          });
+        } else if (nextContent && nextContent !== existing.content) {
+          deps.kernel.memoryEngine.materializeItemsToMarkdown(existing.scope, existing.ownerId, {
+            replaced: { oldContent: existing.content, newContent: updated.content },
+          });
+        } else if (existing.status !== 'active' && updated.status === 'active') {
+          deps.kernel.memoryEngine.materializeItemsToMarkdown(existing.scope, existing.ownerId, { added: updated.content });
+        }
+        if (existing.scope === 'user') deps.db.clearPromptBaselinesForUser(existing.ownerId);
+        else deps.db.clearPromptBaselines(existing.ownerId);
+        deps.bus.publish(
+          'memory-updated',
+          { agentId: existing.scope === 'agent' ? existing.ownerId : undefined, userId: auth.user.id, scope: existing.scope, action: 'update' },
+          { ownerUserId: auth.user.id, ...(existing.scope === 'agent' ? { agentId: existing.ownerId } : {}) },
+        );
+      }
       sendJson(res, 200, { ok: true, item: updated });
       return true;
     }
     if (method === 'DELETE') {
       deps.db.deleteMemoryItem(itemId);
+      deps.kernel.memoryEngine.materializeItemsToMarkdown(existing.scope, existing.ownerId, { removed: existing.content });
+      if (existing.scope === 'user') deps.db.clearPromptBaselinesForUser(existing.ownerId);
+      else deps.db.clearPromptBaselines(existing.ownerId);
+      void deps.kernel.memoryManager.propagateForget({
+        agentId: existing.scope === 'agent' ? existing.ownerId : undefined,
+        userId: auth.user.id,
+        scope: existing.scope,
+        itemId: existing.id,
+        content: existing.content,
+      });
+      deps.bus.publish(
+        'memory-updated',
+        { agentId: existing.scope === 'agent' ? existing.ownerId : undefined, userId: auth.user.id, scope: existing.scope, action: 'delete' },
+        { ownerUserId: auth.user.id, ...(existing.scope === 'agent' ? { agentId: existing.ownerId } : {}) },
+      );
       sendJson(res, 200, { ok: true, id: itemId });
       return true;
     }
@@ -4374,6 +4477,9 @@ export async function handleLocalRoute(
         const cursor = deps.db.getMemoryExtractionCursor(agentId);
         const activeCount = items.filter((i) => i.status === 'active').length;
         const archivedCount = items.filter((i) => i.status === 'archived' || i.status === 'superseded').length;
+        const budget = deps.kernel.memoryEngine.getScopeBudgetStatus('agent', agentId);
+        const policy = deps.db.getAgentMemoryPolicy(agentId);
+        const pubCfg = deps.db.getMemoryConfigPublic();
         sendJson(res, 200, {
           ok: true,
           agentId,
@@ -4381,7 +4487,13 @@ export async function handleLocalRoute(
           entries: items,
           activeCount,
           archivedCount,
-          learnEnabled: deps.db.isAgentMemoryLearnEnabled(agentId),
+          budgetChars: budget.budgetChars,
+          usedChars: budget.usedChars,
+          usagePct: budget.usagePct,
+          learnEnabled: policy.learnEnabled,
+          policy,
+          externalProviderKind: pubCfg.externalProvider.provider,
+          externalProviderLabel: deps.kernel.memoryManager.getActiveProviderLabel(pubCfg.externalProvider),
           lastExtractedAtMs: cursor.lastExtractedAtMs || null,
           lastDreamAtMs: cursor.lastDreamAtMs || null,
           updatedAtMs: mem.updatedAtMs,
@@ -4392,13 +4504,26 @@ export async function handleLocalRoute(
         const body = (await readJson(req, 512 * 1024)) as Record<string, unknown>;
         const content = typeof body.content === 'string' ? body.content : typeof body.memory === 'string' ? body.memory : null;
         if (content === null) throw badRequest('content must be a string');
+        if (content.trim()) {
+          const verdict = evaluateMemoryWrite({ content, source: 'manual', enforceAntiPoisoning: false });
+          if (!verdict.allowed) {
+            sendJson(res, 400, { ok: false, error: verdict.code ?? 'rejected', reason: verdict.reason, hint: verdict.hint });
+            return true;
+          }
+        }
         const saved = deps.db.setAgentMemory(agentId, content);
+        deps.kernel.memoryEngine.reconcileMarkdownToItems('agent', agentId, content, 'manual');
+        deps.db.clearPromptBaselines(agentId);
+        deps.bus.publish('memory-updated', { agentId, userId: auth.user.id, scope: 'agent', action: 'replace' }, { ownerUserId: auth.user.id, agentId });
         const items = deps.db.listMemoryItems({
           owners: [{ scope: 'agent', ownerId: agentId }],
           status: 'all',
           limit: 200,
         });
         const cursor = deps.db.getMemoryExtractionCursor(agentId);
+        const budget = deps.kernel.memoryEngine.getScopeBudgetStatus('agent', agentId);
+        const policy = deps.db.getAgentMemoryPolicy(agentId);
+        const pubCfg = deps.db.getMemoryConfigPublic();
         sendJson(res, 200, {
           ok: true,
           agentId,
@@ -4406,7 +4531,13 @@ export async function handleLocalRoute(
           entries: items,
           activeCount: items.filter((i) => i.status === 'active').length,
           archivedCount: items.filter((i) => i.status === 'archived' || i.status === 'superseded').length,
-          learnEnabled: deps.db.isAgentMemoryLearnEnabled(agentId),
+          budgetChars: budget.budgetChars,
+          usedChars: budget.usedChars,
+          usagePct: budget.usagePct,
+          learnEnabled: policy.learnEnabled,
+          policy,
+          externalProviderKind: pubCfg.externalProvider.provider,
+          externalProviderLabel: deps.kernel.memoryManager.getActiveProviderLabel(pubCfg.externalProvider),
           lastExtractedAtMs: cursor.lastExtractedAtMs || null,
           lastDreamAtMs: cursor.lastDreamAtMs || null,
           updatedAtMs: saved.updatedAtMs,
@@ -4426,11 +4557,30 @@ export async function handleLocalRoute(
 
     if (sub === '/memory/settings' && (method === 'PATCH' || method === 'PUT')) {
       const body = (await readJson(req, 16 * 1024)) as Record<string, unknown>;
-      if (typeof body.learnEnabled !== 'boolean') {
-        throw badRequest('learnEnabled must be a boolean');
+      const patch: Partial<{ learnEnabled: boolean; sharedMemoryAccess: 'read_write' | 'read_only' | 'disabled'; externalProviderEnabled: boolean }> = {};
+      if (body.learnEnabled !== undefined) {
+        if (typeof body.learnEnabled !== 'boolean') throw badRequest('learnEnabled must be a boolean');
+        patch.learnEnabled = body.learnEnabled;
       }
-      deps.db.setAgentMemoryLearnEnabled(agentId, body.learnEnabled);
-      sendJson(res, 200, { ok: true, agentId, learnEnabled: deps.db.isAgentMemoryLearnEnabled(agentId) });
+      if (body.sharedMemoryAccess !== undefined) {
+        if (body.sharedMemoryAccess !== 'read_write' && body.sharedMemoryAccess !== 'read_only' && body.sharedMemoryAccess !== 'disabled') {
+          throw badRequest('sharedMemoryAccess must be read_write, read_only, or disabled');
+        }
+        patch.sharedMemoryAccess = body.sharedMemoryAccess;
+      }
+      if (body.externalProviderEnabled !== undefined) {
+        if (typeof body.externalProviderEnabled !== 'boolean') throw badRequest('externalProviderEnabled must be a boolean');
+        patch.externalProviderEnabled = body.externalProviderEnabled;
+      }
+      if (Object.keys(patch).length === 0) {
+        throw badRequest('at least one memory setting field is required');
+      }
+      const policy = deps.db.setAgentMemoryPolicy(agentId, patch);
+      if (patch.sharedMemoryAccess !== undefined) {
+        deps.db.clearPromptBaselines(agentId);
+      }
+      deps.bus.publish('memory-updated', { agentId, userId: auth.user.id, scope: 'agent', action: 'policy' }, { ownerUserId: auth.user.id, agentId });
+      sendJson(res, 200, { ok: true, agentId, learnEnabled: policy.learnEnabled, policy });
       return true;
     }
 

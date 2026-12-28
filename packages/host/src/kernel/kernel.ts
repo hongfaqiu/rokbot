@@ -6,6 +6,7 @@ import type { BoxManager } from '../box/client.js';
 import { isSubPathOrSame, resolveLongestExistingRealPath } from '../box/host-local-box.js';
 import type { ConnectorsManager } from '../connectors/manager.js';
 import type { PushDispatcher } from '../notifications/push.js';
+import { getPluginEngine } from '../plugins/engine.js';
 import { mimeForFilename } from '../server/attachments.js';
 import { getDecryptedEnvForAgent } from '../server/r24-routes.js';
 import { stripMarkdownForSpeech } from '../server/voice.js';
@@ -94,6 +95,7 @@ import {
   IdleCompactionScheduler,
   MemoryExtractionController,
   MemoryLifecycleScheduler,
+  MemoryRuntimeManager,
   isCancelOrRedirectToolMessage,
   isIndependentNewTaskHeuristic,
   isPureStopOnlyMessage,
@@ -893,6 +895,7 @@ export class AgentKernel {
   readonly planMode: PlanModeManager;
   readonly workingState: WorkingStateProjector;
   readonly memoryEngine: HybridMemoryEngine;
+  readonly memoryManager: MemoryRuntimeManager;
   readonly memoryExtractor: MemoryExtractionController;
   readonly memoryScheduler: MemoryLifecycleScheduler;
   readonly fsGuard: FileObservationGuard;
@@ -1014,10 +1017,25 @@ export class AgentKernel {
     this.planMode = new PlanModeManager(db);
     this.workingState = new WorkingStateProjector(db);
     this.memoryEngine = new HybridMemoryEngine(db);
+    this.memoryManager = new MemoryRuntimeManager({
+      db,
+      bus,
+      pluginEngine: getPluginEngine(db),
+      connectorsManager: connectors,
+      getVaultPlaintexts: (uid, aid) => {
+        try {
+          return getDecryptedEnvForAgent(this.db, uid, aid).plaintexts;
+        } catch {
+          return [];
+        }
+      },
+      fetchImpl: webhookFetchImpl ? (input, init) => webhookFetchImpl(String(input), init ?? {}) : undefined,
+    });
     this.memoryExtractor = new MemoryExtractionController({
       db,
       bus,
       memoryEngine: this.memoryEngine,
+      memoryManager: this.memoryManager,
       streamMemoryLlmFn: (p) => this.streamMemoryText(p),
       isDemoLlmMode: () => this.isDemoLlmMode(),
       getVaultPlaintexts: (uid, aid) => {
@@ -1470,7 +1488,15 @@ export class AgentKernel {
         planMode: this.planMode,
         workingState: this.workingState,
         memoryExtractor: this.memoryExtractor,
+        memoryManager: this.memoryManager,
         fsGuard: this.fsGuard,
+        onMemoryUpdated: (evt) => {
+          this.bus.publish(
+            'memory-updated',
+            { agentId: evt.agentId, userId: evt.userId, scope: evt.scope, action: evt.action },
+            { ownerUserId: evt.userId, agentId: evt.agentId },
+          );
+        },
         runWorkflowFn: (params) => this.runWorkflow(params),
         activateDeferredToolsFn: (convId, names) => this.activateDeferredTools(convId, names),
         getActivatedDeferredToolsFn: (convId) => this.getEffectiveActivatedTools(convId),
@@ -4837,7 +4863,7 @@ export class AgentKernel {
   private buildExtraRuntimeSections(
     convId: string,
     deferredCatalog: ReadonlyArray<{ name: string; summary: string }> = [],
-    opts?: { voiceCallMode?: boolean; speaker?: AgentRecord },
+    opts?: { voiceCallMode?: boolean; speaker?: AgentRecord; externalMemorySection?: string | null },
   ): Array<{ key: string; content: string }> {
     if (opts?.voiceCallMode) return [];
     const out: Array<{ key: string; content: string }> = [];
@@ -4854,6 +4880,9 @@ export class AgentKernel {
       maxAgeMs: 24 * 60 * 60_000,
     });
     if (wsText) out.push({ key: 'working_state', content: wsText });
+    if (opts?.externalMemorySection && opts.externalMemorySection.trim()) {
+      out.push({ key: 'external_memory', content: opts.externalMemorySection.trim() });
+    }
     return out;
   }
 
@@ -4900,6 +4929,7 @@ export class AgentKernel {
       includeUserTimestamps?: boolean;
       pinSystemBaseline?: boolean;
       isOnboarding?: boolean;
+      externalMemorySection?: string | null;
     },
   ): ChatMessage[] {
     const conversation = this.db.getAgentRecord(conversationAgentId) ?? speaker;
@@ -4961,7 +4991,7 @@ export class AgentKernel {
       extraRuntimeSections: this.buildExtraRuntimeSections(
         conversationAgentId,
         frontdeskForPrompt ? frontdeskForPrompt.onDemandCatalog : partitionedForPrompt.deferredCatalog,
-        { voiceCallMode: opts?.voiceCallMode, speaker },
+        { voiceCallMode: opts?.voiceCallMode, speaker, externalMemorySection: opts?.externalMemorySection },
       ),
     });
 
@@ -5644,6 +5674,24 @@ export class AgentKernel {
     const rawTail = this.db.getTranscriptTail(convId, undefined, 20).entries;
     const syncedAttachments = await this.syncTurnAttachmentsToBox(convId, rawTail);
     const scenario = turnOpts?.role === 'automation' ? ('automation' as const) : undefined;
+    let externalMemorySection: string | null = null;
+    if (!turnOpts?.hiddenPrompt && turnOpts?.role !== 'automation') {
+      const latestUser = [...rawTail].reverse().find((e) => e.kind === 'message' && (e as { role?: string }).role === 'user') as
+        | { content?: unknown }
+        | undefined;
+      const prefetchQuery = typeof latestUser?.content === 'string' ? latestUser.content.trim() : '';
+      if (prefetchQuery) {
+        const userRole = this.db.getUserById(userId)?.role ?? 'member';
+        externalMemorySection = await this.memoryManager
+          .prefetchForTurn({
+            agentId: speaker.id,
+            userId,
+            query: prefetchQuery,
+            caller: { userId, role: userRole },
+          })
+          .catch(() => null);
+      }
+    }
     const messages = this.buildChatHistory(convId, speaker, {
       userId,
       role: turnOpts?.role,
@@ -5653,6 +5701,7 @@ export class AgentKernel {
       includeUserTimestamps: true,
       pinSystemBaseline: true,
       isOnboarding: turnOpts?.isOnboarding,
+      externalMemorySection,
     });
     const lastMsg = messages[messages.length - 1];
     const hasNonSystem = messages.some((m) => m.role !== 'system');
@@ -8006,6 +8055,7 @@ export class AgentKernel {
         const snapshotPrompt = lastUserPromptText;
         const convRec = this.db.getAgentRecord(convId);
         const isCron = Boolean(turnOpts?.role === 'automation');
+        const assistantPreview = this.getLatestVisibleNonVoiceReplyPreview(convId, 2000) ?? '';
         setImmediate(() => {
           if (!this.db.db.open || this.pendingWorkLedger.shuttingDown || !this.isAgentAlive(convId)) return;
           try {
@@ -8018,6 +8068,17 @@ export class AgentKernel {
             });
           } catch {
             // non-fatal
+          }
+          if (!isCron) {
+            void this.memoryManager
+              .syncTurnExternal({
+                agentId: convId,
+                userId,
+                userText: snapshotPrompt,
+                assistantText: assistantPreview,
+                isGroup: Boolean(convRec?.isGroup),
+              })
+              .catch(() => {});
           }
         });
       }

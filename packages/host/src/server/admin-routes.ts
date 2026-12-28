@@ -43,7 +43,9 @@ import { ProviderPluginManager } from '../kernel/provider-plugins.js';
 import { sanitizeOAuthErrorMessage, type ModelOAuthManager } from '../kernel/oauth-providers.js';
 import type { OAuthQuotaService, QuotaHistoryRange } from '../kernel/oauth-quota.js';
 import type { ModelModality } from '@rokbot/protocol';
+import { getPluginEngine } from '../plugins/engine.js';
 import {
+  DEFAULT_CUSTOM_HTTP_ENDPOINTS,
   DEFAULT_EXTERNAL_MEMORY_BASE_URLS,
   createExternalMemoryProvider,
 } from '../kernel/engine/memory-providers.js';
@@ -1525,6 +1527,11 @@ export async function handleAdminApi(
         deps.db.db.prepare('DELETE FROM connectors WHERE owner_user_id = ?').run(targetId);
         deps.db.db.prepare('DELETE FROM auto_approve_rules WHERE owner_user_id = ?').run(targetId);
         deps.db.db.prepare('DELETE FROM user_memory WHERE user_id = ?').run(targetId);
+        deps.db.deleteMemoryItemsForOwner('user', targetId);
+        const ownedAgents = deps.db.listAgentRecordsForUser(targetId, 'member');
+        for (const ag of ownedAgents) {
+          if (ag.ownerUserId === targetId) deps.db.deleteMemoryItemsForOwner('agent', ag.id);
+        }
         deps.db.db.prepare('DELETE FROM user_quotas WHERE user_id = ?').run(targetId);
         deps.db.db.prepare('DELETE FROM vault_secrets WHERE user_id = ?').run(targetId);
       } catch {
@@ -6959,7 +6966,7 @@ export async function handleAdminApi(
     }
   }
 
-  /* ---------------------- Memory v2 Config & External Provider ---------------------- */
+  /* ---------------------- Memory v3 Config & External Providers ---------------------- */
   if (sub === '/memory/config') {
     if (method === 'GET') {
       const cfg = deps.db.getMemoryConfigPublic();
@@ -6969,11 +6976,33 @@ export async function handleAdminApi(
       const profile = memoryRoute
         ? modelCfg.profiles.find((p) => p.id === memoryRoute.profileId) ?? null
         : null;
+      const availablePlugins = getPluginEngine(deps.db)
+        .listEnabledMemoryProviderPlugins()
+        .map(({ plugin, def }) => ({
+          id: plugin.id,
+          name: typeof def.name === 'string' ? def.name : def.name?.zh || def.name?.en || plugin.name,
+          scopeSupport: def.scopeSupport ?? 'both',
+          defaultBaseUrl: def.defaultBaseUrl ?? '',
+        }));
+      const availableMcpConnectors = deps.connectors
+        ? deps.connectors
+            .listInstalledForUser(undefined, 'admin')
+            .filter((c) => c.enabled)
+            .map((c) => ({
+              id: c.id,
+              name: c.name,
+              tools: (c.tools ?? []).map((t) => t.name),
+            }))
+        : [];
       sendJson(res, 200, {
         ok: true,
         config: cfg,
         stats,
         defaultBaseUrls: DEFAULT_EXTERNAL_MEMORY_BASE_URLS,
+        defaultCustomEndpoints: DEFAULT_CUSTOM_HTTP_ENDPOINTS,
+        availablePlugins,
+        availableMcpConnectors,
+        activeProviderLabel: deps.kernel?.memoryManager?.getActiveProviderLabel(cfg.externalProvider) ?? '',
         scenarioRoute: memoryRoute
           ? {
               profileId: memoryRoute.profileId,
@@ -6990,7 +7019,7 @@ export async function handleAdminApi(
       const extRaw = body.externalProvider && typeof body.externalProvider === 'object'
         ? (body.externalProvider as Record<string, unknown>)
         : undefined;
-      const validProviders = new Set(['none', 'mem0', 'supermemory', 'honcho', 'hindsight']);
+      const validProviders = new Set(['none', 'mem0', 'supermemory', 'honcho', 'hindsight', 'http_custom', 'plugin', 'mcp']);
       const extProvider = extRaw?.provider !== undefined ? String(extRaw.provider) : undefined;
       if (extProvider !== undefined && !validProviders.has(extProvider)) {
         throw badRequest(`invalid external memory provider: ${extProvider}`);
@@ -7005,6 +7034,12 @@ export async function handleAdminApi(
           throw badRequest('invalid external memory provider baseUrl');
         }
       }
+      const mcpToolsRaw = extRaw?.mcpTools && typeof extRaw.mcpTools === 'object'
+        ? (extRaw.mcpTools as Record<string, unknown>)
+        : undefined;
+      const customEpRaw = extRaw?.customEndpoints && typeof extRaw.customEndpoints === 'object'
+        ? (extRaw.customEndpoints as Record<string, unknown>)
+        : undefined;
       const saved = deps.db.saveMemoryConfig({
         ...(typeof body.enabled === 'boolean' ? { enabled: body.enabled } : {}),
         ...(typeof body.fallbackToChatModel === 'boolean' ? { fallbackToChatModel: body.fallbackToChatModel } : {}),
@@ -7017,12 +7052,15 @@ export async function handleAdminApi(
         ...(typeof body.dreamIdleMinutes === 'number' ? { dreamIdleMinutes: body.dreamIdleMinutes } : {}),
         ...(typeof body.dreamIntervalHours === 'number' ? { dreamIntervalHours: body.dreamIntervalHours } : {}),
         ...(typeof body.dreamMinNewItems === 'number' ? { dreamMinNewItems: body.dreamMinNewItems } : {}),
+        ...(typeof body.writeGuardEnabled === 'boolean' ? { writeGuardEnabled: body.writeGuardEnabled } : {}),
+        ...(typeof body.agentBudgetChars === 'number' ? { agentBudgetChars: body.agentBudgetChars } : {}),
+        ...(typeof body.userBudgetChars === 'number' ? { userBudgetChars: body.userBudgetChars } : {}),
         ...(typeof body.promptBudgetChars === 'number' ? { promptBudgetChars: body.promptBudgetChars } : {}),
         ...(extRaw
           ? {
               externalProvider: {
                 ...(extProvider !== undefined
-                  ? { provider: extProvider as 'none' | 'mem0' | 'supermemory' | 'honcho' | 'hindsight' }
+                  ? { provider: extProvider as 'none' | 'mem0' | 'supermemory' | 'honcho' | 'hindsight' | 'http_custom' | 'plugin' | 'mcp' }
                   : {}),
                 ...(extRaw.mode === 'recall_and_write' || extRaw.mode === 'recall_only'
                   ? { mode: extRaw.mode }
@@ -7033,6 +7071,37 @@ export async function handleAdminApi(
                 ...(typeof extRaw.namespace === 'string' ? { namespace: extRaw.namespace } : {}),
                 ...(typeof extRaw.timeoutMs === 'number' ? { timeoutMs: extRaw.timeoutMs } : {}),
                 ...(typeof extRaw.allowLocalhost === 'boolean' ? { allowLocalhost: extRaw.allowLocalhost } : {}),
+                ...(typeof extRaw.pluginId === 'string' ? { pluginId: extRaw.pluginId } : {}),
+                ...(typeof extRaw.mcpConnectorId === 'string' ? { mcpConnectorId: extRaw.mcpConnectorId } : {}),
+                ...(mcpToolsRaw
+                  ? {
+                      mcpTools: {
+                        ...(typeof mcpToolsRaw.recall === 'string' ? { recall: mcpToolsRaw.recall } : {}),
+                        ...(typeof mcpToolsRaw.retain === 'string' ? { retain: mcpToolsRaw.retain } : {}),
+                        ...(typeof mcpToolsRaw.forget === 'string' ? { forget: mcpToolsRaw.forget } : {}),
+                        ...(typeof mcpToolsRaw.prefetch === 'string' ? { prefetch: mcpToolsRaw.prefetch } : {}),
+                      },
+                    }
+                  : {}),
+                ...(extRaw.scopePolicy === 'both' || extRaw.scopePolicy === 'agent_only' || extRaw.scopePolicy === 'user_only'
+                  ? { scopePolicy: extRaw.scopePolicy }
+                  : {}),
+                ...(typeof extRaw.prefetchEnabled === 'boolean' ? { prefetchEnabled: extRaw.prefetchEnabled } : {}),
+                ...(typeof extRaw.prefetchTimeoutMs === 'number' ? { prefetchTimeoutMs: extRaw.prefetchTimeoutMs } : {}),
+                ...(typeof extRaw.syncTurnEnabled === 'boolean' ? { syncTurnEnabled: extRaw.syncTurnEnabled } : {}),
+                ...(typeof extRaw.forgetEnabled === 'boolean' ? { forgetEnabled: extRaw.forgetEnabled } : {}),
+                ...(customEpRaw
+                  ? {
+                      customEndpoints: {
+                        ...(typeof customEpRaw.health === 'string' ? { health: customEpRaw.health } : {}),
+                        ...(typeof customEpRaw.prefetch === 'string' ? { prefetch: customEpRaw.prefetch } : {}),
+                        ...(typeof customEpRaw.recall === 'string' ? { recall: customEpRaw.recall } : {}),
+                        ...(typeof customEpRaw.retain === 'string' ? { retain: customEpRaw.retain } : {}),
+                        ...(typeof customEpRaw.forget === 'string' ? { forget: customEpRaw.forget } : {}),
+                        ...(typeof customEpRaw.syncTurn === 'string' ? { syncTurn: customEpRaw.syncTurn } : {}),
+                      },
+                    }
+                  : {}),
               },
             }
           : {}),
@@ -7045,9 +7114,9 @@ export async function handleAdminApi(
   if (sub === '/memory/provider/test' && method === 'POST') {
     const body = (await readJson(req, 32 * 1024).catch(() => ({}))) as Record<string, unknown>;
     const saved = deps.db.getMemoryConfigPublic().externalProvider;
-    const validProviders = new Set(['none', 'mem0', 'supermemory', 'honcho', 'hindsight']);
+    const validProviders = new Set(['none', 'mem0', 'supermemory', 'honcho', 'hindsight', 'http_custom', 'plugin', 'mcp']);
     const provider = typeof body.provider === 'string' && validProviders.has(body.provider)
-      ? (body.provider as 'none' | 'mem0' | 'supermemory' | 'honcho' | 'hindsight')
+      ? (body.provider as 'none' | 'mem0' | 'supermemory' | 'honcho' | 'hindsight' | 'http_custom' | 'plugin' | 'mcp')
       : saved.provider;
     if (provider === 'none') {
       sendJson(res, 200, { ok: false, latencyMs: 0, detail: 'No external memory provider selected' });
@@ -7066,6 +7135,9 @@ export async function handleAdminApi(
     })();
     const providedApiKey = typeof body.apiKey === 'string' && body.apiKey.trim() ? body.apiKey.trim() : null;
     const apiKey = providedApiKey ?? (sameOriginAsSaved ? deps.db.getExternalMemoryApiKey() : null);
+    const mcpToolsRaw = body.mcpTools && typeof body.mcpTools === 'object'
+      ? (body.mcpTools as Record<string, unknown>)
+      : undefined;
     const adapter = createExternalMemoryProvider(
       {
         provider,
@@ -7077,8 +7149,27 @@ export async function handleAdminApi(
         timeoutMs: typeof body.timeoutMs === 'number' ? body.timeoutMs : saved.timeoutMs,
         allowLocalhost: typeof body.allowLocalhost === 'boolean' ? body.allowLocalhost : saved.allowLocalhost,
         headers: sameOriginAsSaved ? saved.headers : {},
+        pluginId: typeof body.pluginId === 'string' ? body.pluginId.trim() : saved.pluginId,
+        mcpConnectorId: typeof body.mcpConnectorId === 'string' ? body.mcpConnectorId.trim() : saved.mcpConnectorId,
+        mcpTools: {
+          recall: typeof mcpToolsRaw?.recall === 'string' ? mcpToolsRaw.recall : saved.mcpTools.recall,
+          retain: typeof mcpToolsRaw?.retain === 'string' ? mcpToolsRaw.retain : saved.mcpTools.retain,
+          forget: typeof mcpToolsRaw?.forget === 'string' ? mcpToolsRaw.forget : saved.mcpTools.forget,
+          prefetch: typeof mcpToolsRaw?.prefetch === 'string' ? mcpToolsRaw.prefetch : saved.mcpTools.prefetch,
+        },
+        scopePolicy: body.scopePolicy === 'agent_only' || body.scopePolicy === 'user_only' ? body.scopePolicy : saved.scopePolicy,
+        prefetchEnabled: typeof body.prefetchEnabled === 'boolean' ? body.prefetchEnabled : saved.prefetchEnabled,
+        prefetchTimeoutMs: typeof body.prefetchTimeoutMs === 'number' ? body.prefetchTimeoutMs : saved.prefetchTimeoutMs,
+        syncTurnEnabled: typeof body.syncTurnEnabled === 'boolean' ? body.syncTurnEnabled : saved.syncTurnEnabled,
+        forgetEnabled: typeof body.forgetEnabled === 'boolean' ? body.forgetEnabled : saved.forgetEnabled,
+        ...(saved.customEndpoints ? { customEndpoints: saved.customEndpoints } : {}),
       },
       apiKey,
+      {
+        pluginEngine: getPluginEngine(deps.db),
+        connectorsManager: deps.connectors,
+        caller: { role: 'admin' },
+      },
     );
     if (!adapter) {
       sendJson(res, 200, { ok: false, latencyMs: 0, detail: 'Provider adapter unavailable' });

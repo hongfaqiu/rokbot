@@ -91,6 +91,7 @@ import {
   type MarketplacePluginItem,
   type PluginActionResult,
   type PluginManifest,
+  type PluginMemoryProviderDef,
   type PluginRuntimeDeepLink,
   type PluginRuntimePayload,
   type PluginRuntimeSlotItem,
@@ -841,6 +842,26 @@ export class PluginEngine {
       out.push({ pluginId: p.id, name: p.nameI18n[lang] || p.name, instructions });
     }
     return out;
+  }
+
+  listEnabledMemoryProviderPlugins(): Array<{ plugin: InstalledPluginRecord; def: PluginMemoryProviderDef }> {
+    const out: Array<{ plugin: InstalledPluginRecord; def: PluginMemoryProviderDef }> = [];
+    for (const p of this.listInstalled()) {
+      if (!p.enabled) continue;
+      const def = p.manifest?.memoryProvider;
+      if (!def || !def.endpoints?.recall?.path) continue;
+      out.push({ plugin: p, def });
+    }
+    return out;
+  }
+
+  getMemoryProviderPlugin(pluginId: string): { plugin: InstalledPluginRecord; def: PluginMemoryProviderDef } | null {
+    if (!pluginId) return null;
+    const p = this.getInstalled(pluginId);
+    if (!p || !p.enabled) return null;
+    const def = p.manifest?.memoryProvider;
+    if (!def || !def.endpoints?.recall?.path) return null;
+    return { plugin: p, def };
   }
 
   togglePlugin(pluginId: string, enabled: boolean): InstalledPluginRecord {

@@ -7,12 +7,17 @@ import {
   NOTIFICATION_SOUND_IDS,
   derivePendingAction,
   normalizeLocaleCode,
+  type AgentMemoryPolicy,
+  type AgentSharedMemoryAccess,
   type AgentSummary,
   type AgentExecutionMode,
   type BotAvatarStyle,
   type ExecutionMode,
+  type ExternalMemoryCustomEndpoints,
+  type ExternalMemoryMcpTools,
   type ExternalMemoryProviderKind,
   type ExternalMemoryProviderMode,
+  type ExternalMemoryScopePolicy,
   type HostSettings,
   type LastEntry,
   type LocalToolPermission,
@@ -113,6 +118,7 @@ export interface StoredEncryptedSecret {
 }
 
 export interface RawMemoryConfig {
+  configVersion?: number;
   enabled: boolean;
   fallbackToChatModel: boolean;
   extractFromCron: boolean;
@@ -124,8 +130,13 @@ export interface RawMemoryConfig {
   dreamIdleMinutes: number;
   dreamIntervalHours: number;
   dreamMinNewItems: number;
+  writeGuardEnabled: boolean;
+  agentBudgetChars: number;
+  userBudgetChars: number;
   promptBudgetChars: number;
   perBotDisabledAgentIds: string[];
+  perBotEnabledAgentIds: string[];
+  perBotPolicies: Record<string, AgentMemoryPolicy>;
   externalProvider: {
     provider: ExternalMemoryProviderKind;
     mode: ExternalMemoryProviderMode;
@@ -136,6 +147,15 @@ export interface RawMemoryConfig {
     timeoutMs: number;
     allowLocalhost: boolean;
     headers: Record<string, string>;
+    pluginId: string;
+    mcpConnectorId: string;
+    mcpTools: ExternalMemoryMcpTools;
+    scopePolicy: ExternalMemoryScopePolicy;
+    prefetchEnabled: boolean;
+    prefetchTimeoutMs: number;
+    syncTurnEnabled: boolean;
+    forgetEnabled: boolean;
+    customEndpoints?: ExternalMemoryCustomEndpoints;
   };
 }
 
@@ -885,6 +905,7 @@ export class HostDatabase {
     this.search = new SearchIndex(this.db);
     this.ensureR14SchemaAndIndexes();
     this.seedDefaults();
+    this.runMemoryV3MigrationIfNeeded();
   }
 
   private ensureR14SchemaAndIndexes(): void {
@@ -1443,6 +1464,7 @@ export class HostDatabase {
         const res = del.run(id);
         if (res.changes > 0) {
           this.search.removeAgent(id);
+          this.deleteMemoryItemsForOwner('agent', id);
           deleted.push(id);
         }
       }
@@ -2157,6 +2179,16 @@ export class HostDatabase {
     this.db.prepare('DELETE FROM prompt_baselines WHERE agent_id = ?').run(agentId);
   }
 
+  clearPromptBaselinesForUser(userId: string): void {
+    try {
+      this.db
+        .prepare('DELETE FROM prompt_baselines WHERE agent_id IN (SELECT id FROM agents WHERE owner_user_id = ?)')
+        .run(userId);
+    } catch {
+      // non-fatal
+    }
+  }
+
   getLatestActiveCompaction(
     agentId: string,
   ): { seq: number; id: string; summary: string; compactedThroughSeq?: number; timestampMs?: number } | null {
@@ -2760,6 +2792,15 @@ export class HostDatabase {
   clearTranscript(agentId: string): void {
     this.db.prepare('DELETE FROM transcript_entries WHERE agent_id = ?').run(agentId);
     this.search.removeAgent(agentId);
+    try {
+      this.db
+        .prepare(
+          'UPDATE memory_extraction_cursors SET last_extracted_seq = 0, last_extracted_at_ms = 0, items_since_dream = 0, last_error = NULL, updated_at_ms = ? WHERE agent_id = ?',
+        )
+        .run(Date.now(), agentId);
+    } catch {
+      // non-fatal
+    }
   }
 
   /* ---------------------------- Host Settings ---------------------------- */
@@ -5219,7 +5260,7 @@ export class HostDatabase {
           `UPDATE memory_items
            SET category = ?, status = ?, title = ?, content = ?, tags_json = ?,
                importance = MAX(importance, ?), confidence = MAX(confidence, ?),
-               pinned = MAX(pinned, ?), evidence_count = evidence_count + 1,
+               pinned = ?, evidence_count = evidence_count + 1,
                source_entry_ids_json = ?, invalid_at_ms = CASE WHEN ? = 'active' THEN NULL ELSE invalid_at_ms END,
                updated_at_ms = ?
            WHERE id = ?`,
@@ -5232,7 +5273,7 @@ export class HostDatabase {
           JSON.stringify(params.tags.length > 0 ? params.tags : safeJsonParse<string[]>(String(existing.tags_json ?? '[]'), [])),
           params.importance,
           confidence,
-          params.pinned ? 1 : 0,
+          params.pinned ? 1 : existing.pinned ? 1 : 0,
           JSON.stringify(mergedIds),
           nextStatus,
           now,
@@ -5413,6 +5454,107 @@ export class HostDatabase {
     return res.changes > 0;
   }
 
+  deleteMemoryItemsForOwner(scope: 'agent' | 'user', ownerId: string): number {
+    let deleted = 0;
+    try {
+      const rows = this.db
+        .prepare('SELECT id FROM memory_items WHERE scope = ? AND owner_id = ?')
+        .all(scope, ownerId) as Array<{ id: string }>;
+      if (rows.length > 0) {
+        const delFts = this.db.prepare('DELETE FROM memory_items_fts WHERE item_id = ?');
+        for (const r of rows) {
+          try {
+            delFts.run(r.id);
+          } catch {
+            // ignore if FTS unavailable
+          }
+        }
+      }
+      const res = this.db.prepare('DELETE FROM memory_items WHERE scope = ? AND owner_id = ?').run(scope, ownerId);
+      deleted = res.changes;
+      if (scope === 'agent') {
+        this.db.prepare('DELETE FROM memory_extraction_cursors WHERE agent_id = ?').run(ownerId);
+      }
+    } catch {
+      // tolerate older schemas
+    }
+    return deleted;
+  }
+
+  runMemoryV3MigrationIfNeeded(): void {
+    try {
+      const sentinel = this.getJsonScope<{ version?: number } | null>('memory_v3_migrated', null);
+      if (sentinel && Number(sentinel.version ?? 0) >= 3) return;
+
+      const now = Date.now();
+      const autoSources = new Set([
+        'auto_extract',
+        'auto-consolidation',
+        'pre_compaction',
+        'dream_consolidation',
+        'manual_extract',
+      ]);
+      const activeRows = this.db
+        .prepare("SELECT * FROM memory_items WHERE status = 'active'")
+        .all() as Record<string, unknown>[];
+
+      const normCache = new Map<string, string>();
+      const getManualNorm = (scope: 'agent' | 'user', ownerId: string): string => {
+        const key = `${scope}:${ownerId}`;
+        if (normCache.has(key)) return normCache.get(key)!;
+        const txt = scope === 'user' ? this.getUserMemory(ownerId).content : this.getAgentMemory(ownerId).content;
+        const norm = txt.toLowerCase().replace(/\s+/g, ' ').trim();
+        normCache.set(key, norm);
+        return norm;
+      };
+
+      const archiveStmt = this.db.prepare(
+        "UPDATE memory_items SET status = 'archived', invalid_at_ms = ?, updated_at_ms = ? WHERE id = ?",
+      );
+      const delFtsStmt = this.db.prepare('DELETE FROM memory_items_fts WHERE item_id = ?');
+      let archivedCount = 0;
+
+      for (const r of activeRows) {
+        const source = String(r.source ?? 'manual');
+        if (!autoSources.has(source)) continue;
+        const scope = String(r.scope) === 'user' ? 'user' : 'agent';
+        const ownerId = String(r.owner_id ?? '');
+        const contentNorm = String(r.content ?? '').toLowerCase().replace(/\s+/g, ' ').trim();
+        const manualNorm = getManualNorm(scope, ownerId);
+        if (manualNorm && contentNorm && manualNorm.includes(contentNorm)) continue;
+        const id = String(r.id);
+        archiveStmt.run(now, now, id);
+        try {
+          delFtsStmt.run(id);
+        } catch {
+          // ignore if FTS unavailable
+        }
+        archivedCount += 1;
+      }
+
+      const storedCfg = this.getJsonScope<Partial<RawMemoryConfig> | null>('memory_config', null);
+      if (storedCfg && Number(storedCfg.configVersion ?? 0) < 3) {
+        this.setJsonScope('memory_config', {
+          ...storedCfg,
+          configVersion: 3,
+          enabled: false,
+          autoDreamEnabled: false,
+          extractFromGroupChat: false,
+          preCompactionFlush: false,
+          writeGuardEnabled: storedCfg.writeGuardEnabled !== undefined ? Boolean(storedCfg.writeGuardEnabled) : true,
+        });
+      }
+
+      this.setJsonScope('memory_v3_migrated', {
+        version: 3,
+        migratedAtMs: now,
+        archivedLegacyAutoItems: archivedCount,
+      });
+    } catch {
+      // non-fatal during startup
+    }
+  }
+
   listMemoryItems(params: {
     owners: Array<{ scope: 'agent' | 'user'; ownerId: string }>;
     status?: MemoryStatus | 'all';
@@ -5543,19 +5685,25 @@ export class HostDatabase {
 
   getMemoryConfigRaw(): RawMemoryConfig {
     const defaults: RawMemoryConfig = {
-      enabled: true,
+      configVersion: 3,
+      enabled: false,
       fallbackToChatModel: true,
       extractFromCron: false,
-      extractFromGroupChat: true,
+      extractFromGroupChat: false,
       minNewTurns: 3,
       idleSeconds: 90,
-      preCompactionFlush: true,
-      autoDreamEnabled: true,
+      preCompactionFlush: false,
+      autoDreamEnabled: false,
       dreamIdleMinutes: 120,
       dreamIntervalHours: 24,
       dreamMinNewItems: 12,
-      promptBudgetChars: 4000,
+      writeGuardEnabled: true,
+      agentBudgetChars: 3000,
+      userBudgetChars: 2000,
+      promptBudgetChars: 3000,
       perBotDisabledAgentIds: [],
+      perBotEnabledAgentIds: [],
+      perBotPolicies: {},
       externalProvider: {
         provider: 'none',
         mode: 'recall_only',
@@ -5566,16 +5714,52 @@ export class HostDatabase {
         timeoutMs: 15000,
         allowLocalhost: true,
         headers: {},
+        pluginId: '',
+        mcpConnectorId: '',
+        mcpTools: { recall: '', retain: '', forget: '', prefetch: '' },
+        scopePolicy: 'both',
+        prefetchEnabled: false,
+        prefetchTimeoutMs: 1200,
+        syncTurnEnabled: false,
+        forgetEnabled: true,
       },
     };
     const stored = this.getJsonScope<Partial<RawMemoryConfig>>('memory_config', {});
     const ext = stored.externalProvider ?? ({} as Partial<RawMemoryConfig['externalProvider']>);
-    const validProviders = new Set<ExternalMemoryProviderKind>(['none', 'mem0', 'supermemory', 'honcho', 'hindsight']);
+    const validProviders = new Set<ExternalMemoryProviderKind>([
+      'none',
+      'mem0',
+      'supermemory',
+      'honcho',
+      'hindsight',
+      'http_custom',
+      'plugin',
+      'mcp',
+    ]);
     const provider = validProviders.has(ext.provider as ExternalMemoryProviderKind)
       ? (ext.provider as ExternalMemoryProviderKind)
       : 'none';
     const mode: ExternalMemoryProviderMode = ext.mode === 'recall_and_write' ? 'recall_and_write' : 'recall_only';
+    const scopePolicy: ExternalMemoryScopePolicy =
+      ext.scopePolicy === 'agent_only' || ext.scopePolicy === 'user_only' ? ext.scopePolicy : 'both';
+    const rawPolicies = stored.perBotPolicies && typeof stored.perBotPolicies === 'object' ? stored.perBotPolicies : {};
+    const perBotPolicies: Record<string, AgentMemoryPolicy> = {};
+    for (const [aid, pol] of Object.entries(rawPolicies)) {
+      if (!pol || typeof pol !== 'object') continue;
+      const access: AgentSharedMemoryAccess =
+        pol.sharedMemoryAccess === 'read_only' || pol.sharedMemoryAccess === 'disabled'
+          ? pol.sharedMemoryAccess
+          : 'read_write';
+      perBotPolicies[aid] = {
+        learnEnabled: Boolean(pol.learnEnabled),
+        sharedMemoryAccess: access,
+        externalProviderEnabled: pol.externalProviderEnabled !== false,
+      };
+    }
+    const mcpToolsRaw = (ext.mcpTools ?? {}) as Partial<ExternalMemoryMcpTools>;
+    const legacyBudget = Number(stored.promptBudgetChars ?? 0);
     return {
+      configVersion: Number(stored.configVersion ?? 3),
       enabled: stored.enabled !== undefined ? Boolean(stored.enabled) : defaults.enabled,
       fallbackToChatModel:
         stored.fallbackToChatModel !== undefined ? Boolean(stored.fallbackToChatModel) : defaults.fallbackToChatModel,
@@ -5591,10 +5775,27 @@ export class HostDatabase {
       dreamIdleMinutes: Math.max(5, Math.min(1440, Math.round(Number(stored.dreamIdleMinutes ?? defaults.dreamIdleMinutes) || defaults.dreamIdleMinutes))),
       dreamIntervalHours: Math.max(1, Math.min(168, Math.round(Number(stored.dreamIntervalHours ?? defaults.dreamIntervalHours) || defaults.dreamIntervalHours))),
       dreamMinNewItems: Math.max(2, Math.min(200, Math.round(Number(stored.dreamMinNewItems ?? defaults.dreamMinNewItems) || defaults.dreamMinNewItems))),
-      promptBudgetChars: Math.max(500, Math.min(16000, Math.round(Number(stored.promptBudgetChars ?? defaults.promptBudgetChars) || defaults.promptBudgetChars))),
+      writeGuardEnabled:
+        stored.writeGuardEnabled !== undefined ? Boolean(stored.writeGuardEnabled) : defaults.writeGuardEnabled,
+      agentBudgetChars: Math.max(
+        500,
+        Math.min(16000, Math.round(Number(stored.agentBudgetChars ?? (legacyBudget > 0 ? legacyBudget : defaults.agentBudgetChars)) || defaults.agentBudgetChars)),
+      ),
+      userBudgetChars: Math.max(
+        500,
+        Math.min(16000, Math.round(Number(stored.userBudgetChars ?? defaults.userBudgetChars) || defaults.userBudgetChars)),
+      ),
+      promptBudgetChars: Math.max(
+        500,
+        Math.min(16000, Math.round(Number(stored.promptBudgetChars ?? defaults.promptBudgetChars) || defaults.promptBudgetChars)),
+      ),
       perBotDisabledAgentIds: Array.isArray(stored.perBotDisabledAgentIds)
         ? [...new Set(stored.perBotDisabledAgentIds.filter((s): s is string => typeof s === 'string' && s.trim().length > 0))]
         : [],
+      perBotEnabledAgentIds: Array.isArray(stored.perBotEnabledAgentIds)
+        ? [...new Set(stored.perBotEnabledAgentIds.filter((s): s is string => typeof s === 'string' && s.trim().length > 0))]
+        : [],
+      perBotPolicies,
       externalProvider: {
         provider,
         mode,
@@ -5605,6 +5806,20 @@ export class HostDatabase {
         timeoutMs: Math.max(2000, Math.min(30000, Math.round(Number(ext.timeoutMs ?? 15000) || 15000))),
         allowLocalhost: ext.allowLocalhost !== undefined ? Boolean(ext.allowLocalhost) : true,
         headers: ext.headers && typeof ext.headers === 'object' ? { ...ext.headers } : {},
+        pluginId: typeof ext.pluginId === 'string' ? ext.pluginId.trim() : '',
+        mcpConnectorId: typeof ext.mcpConnectorId === 'string' ? ext.mcpConnectorId.trim() : '',
+        mcpTools: {
+          recall: typeof mcpToolsRaw.recall === 'string' ? mcpToolsRaw.recall.trim() : '',
+          retain: typeof mcpToolsRaw.retain === 'string' ? mcpToolsRaw.retain.trim() : '',
+          forget: typeof mcpToolsRaw.forget === 'string' ? mcpToolsRaw.forget.trim() : '',
+          prefetch: typeof mcpToolsRaw.prefetch === 'string' ? mcpToolsRaw.prefetch.trim() : '',
+        },
+        scopePolicy,
+        prefetchEnabled: Boolean(ext.prefetchEnabled),
+        prefetchTimeoutMs: Math.max(200, Math.min(5000, Math.round(Number(ext.prefetchTimeoutMs ?? 1200) || 1200))),
+        syncTurnEnabled: Boolean(ext.syncTurnEnabled),
+        forgetEnabled: ext.forgetEnabled !== false,
+        ...(ext.customEndpoints && typeof ext.customEndpoints === 'object' ? { customEndpoints: { ...ext.customEndpoints } } : {}),
       },
     };
   }
@@ -5623,8 +5838,13 @@ export class HostDatabase {
       dreamIdleMinutes: raw.dreamIdleMinutes,
       dreamIntervalHours: raw.dreamIntervalHours,
       dreamMinNewItems: raw.dreamMinNewItems,
+      writeGuardEnabled: raw.writeGuardEnabled,
+      agentBudgetChars: raw.agentBudgetChars,
+      userBudgetChars: raw.userBudgetChars,
       promptBudgetChars: raw.promptBudgetChars,
       perBotDisabledAgentIds: raw.perBotDisabledAgentIds,
+      perBotEnabledAgentIds: raw.perBotEnabledAgentIds,
+      perBotPolicies: raw.perBotPolicies,
       externalProvider: {
         provider: raw.externalProvider.provider,
         mode: raw.externalProvider.mode,
@@ -5635,6 +5855,15 @@ export class HostDatabase {
         timeoutMs: raw.externalProvider.timeoutMs,
         allowLocalhost: raw.externalProvider.allowLocalhost,
         headers: raw.externalProvider.headers,
+        pluginId: raw.externalProvider.pluginId,
+        mcpConnectorId: raw.externalProvider.mcpConnectorId,
+        mcpTools: raw.externalProvider.mcpTools,
+        scopePolicy: raw.externalProvider.scopePolicy,
+        prefetchEnabled: raw.externalProvider.prefetchEnabled,
+        prefetchTimeoutMs: raw.externalProvider.prefetchTimeoutMs,
+        syncTurnEnabled: raw.externalProvider.syncTurnEnabled,
+        forgetEnabled: raw.externalProvider.forgetEnabled,
+        ...(raw.externalProvider.customEndpoints ? { customEndpoints: raw.externalProvider.customEndpoints } : {}),
       },
     };
   }
@@ -5661,8 +5890,13 @@ export class HostDatabase {
     dreamIdleMinutes?: number;
     dreamIntervalHours?: number;
     dreamMinNewItems?: number;
+    writeGuardEnabled?: boolean;
+    agentBudgetChars?: number;
+    userBudgetChars?: number;
     promptBudgetChars?: number;
     perBotDisabledAgentIds?: string[];
+    perBotEnabledAgentIds?: string[];
+    perBotPolicies?: Record<string, AgentMemoryPolicy>;
     externalProvider?: {
       provider?: ExternalMemoryProviderKind;
       mode?: ExternalMemoryProviderMode;
@@ -5673,6 +5907,15 @@ export class HostDatabase {
       timeoutMs?: number;
       allowLocalhost?: boolean;
       headers?: Record<string, string>;
+      pluginId?: string;
+      mcpConnectorId?: string;
+      mcpTools?: Partial<ExternalMemoryMcpTools>;
+      scopePolicy?: ExternalMemoryScopePolicy;
+      prefetchEnabled?: boolean;
+      prefetchTimeoutMs?: number;
+      syncTurnEnabled?: boolean;
+      forgetEnabled?: boolean;
+      customEndpoints?: Partial<ExternalMemoryCustomEndpoints>;
     };
   }): MemoryExtractionSettings {
     const cur = this.getMemoryConfigRaw();
@@ -5688,6 +5931,7 @@ export class HostDatabase {
       apiKeyMasked = plain.length <= 8 ? '••••••••' : `${plain.slice(0, 3)}••••${plain.slice(-4)}`;
     }
     const next: RawMemoryConfig = {
+      configVersion: 3,
       enabled: patch.enabled ?? cur.enabled,
       fallbackToChatModel: patch.fallbackToChatModel ?? cur.fallbackToChatModel,
       extractFromCron: patch.extractFromCron ?? cur.extractFromCron,
@@ -5699,10 +5943,17 @@ export class HostDatabase {
       dreamIdleMinutes: patch.dreamIdleMinutes !== undefined ? Math.max(5, Math.min(1440, Math.round(patch.dreamIdleMinutes))) : cur.dreamIdleMinutes,
       dreamIntervalHours: patch.dreamIntervalHours !== undefined ? Math.max(1, Math.min(168, Math.round(patch.dreamIntervalHours))) : cur.dreamIntervalHours,
       dreamMinNewItems: patch.dreamMinNewItems !== undefined ? Math.max(2, Math.min(200, Math.round(patch.dreamMinNewItems))) : cur.dreamMinNewItems,
+      writeGuardEnabled: patch.writeGuardEnabled ?? cur.writeGuardEnabled,
+      agentBudgetChars: patch.agentBudgetChars !== undefined ? Math.max(500, Math.min(16000, Math.round(patch.agentBudgetChars))) : cur.agentBudgetChars,
+      userBudgetChars: patch.userBudgetChars !== undefined ? Math.max(500, Math.min(16000, Math.round(patch.userBudgetChars))) : cur.userBudgetChars,
       promptBudgetChars: patch.promptBudgetChars !== undefined ? Math.max(500, Math.min(16000, Math.round(patch.promptBudgetChars))) : cur.promptBudgetChars,
       perBotDisabledAgentIds: patch.perBotDisabledAgentIds !== undefined
         ? [...new Set(patch.perBotDisabledAgentIds.filter((s) => typeof s === 'string' && s.trim().length > 0))]
         : cur.perBotDisabledAgentIds,
+      perBotEnabledAgentIds: patch.perBotEnabledAgentIds !== undefined
+        ? [...new Set(patch.perBotEnabledAgentIds.filter((s) => typeof s === 'string' && s.trim().length > 0))]
+        : cur.perBotEnabledAgentIds,
+      perBotPolicies: patch.perBotPolicies !== undefined ? { ...patch.perBotPolicies } : cur.perBotPolicies,
       externalProvider: {
         provider: extPatch?.provider ?? cur.externalProvider.provider,
         mode: extPatch?.mode ?? cur.externalProvider.mode,
@@ -5713,24 +5964,94 @@ export class HostDatabase {
         timeoutMs: extPatch?.timeoutMs !== undefined ? Math.max(2000, Math.min(30000, Math.round(extPatch.timeoutMs))) : cur.externalProvider.timeoutMs,
         allowLocalhost: extPatch?.allowLocalhost ?? cur.externalProvider.allowLocalhost,
         headers: extPatch?.headers !== undefined ? { ...extPatch.headers } : cur.externalProvider.headers,
+        pluginId: extPatch?.pluginId !== undefined ? extPatch.pluginId.trim() : cur.externalProvider.pluginId,
+        mcpConnectorId: extPatch?.mcpConnectorId !== undefined ? extPatch.mcpConnectorId.trim() : cur.externalProvider.mcpConnectorId,
+        mcpTools: extPatch?.mcpTools !== undefined
+          ? {
+              recall: extPatch.mcpTools.recall !== undefined ? extPatch.mcpTools.recall.trim() : cur.externalProvider.mcpTools.recall,
+              retain: extPatch.mcpTools.retain !== undefined ? extPatch.mcpTools.retain.trim() : cur.externalProvider.mcpTools.retain,
+              forget: extPatch.mcpTools.forget !== undefined ? extPatch.mcpTools.forget.trim() : cur.externalProvider.mcpTools.forget,
+              prefetch: extPatch.mcpTools.prefetch !== undefined ? extPatch.mcpTools.prefetch.trim() : cur.externalProvider.mcpTools.prefetch,
+            }
+          : cur.externalProvider.mcpTools,
+        scopePolicy: extPatch?.scopePolicy ?? cur.externalProvider.scopePolicy,
+        prefetchEnabled: extPatch?.prefetchEnabled ?? cur.externalProvider.prefetchEnabled,
+        prefetchTimeoutMs: extPatch?.prefetchTimeoutMs !== undefined
+          ? Math.max(200, Math.min(5000, Math.round(extPatch.prefetchTimeoutMs)))
+          : cur.externalProvider.prefetchTimeoutMs,
+        syncTurnEnabled: extPatch?.syncTurnEnabled ?? cur.externalProvider.syncTurnEnabled,
+        forgetEnabled: extPatch?.forgetEnabled ?? cur.externalProvider.forgetEnabled,
+        ...(extPatch?.customEndpoints !== undefined
+          ? {
+              customEndpoints: {
+                health: extPatch.customEndpoints.health ?? cur.externalProvider.customEndpoints?.health ?? '/health',
+                prefetch: extPatch.customEndpoints.prefetch ?? cur.externalProvider.customEndpoints?.prefetch ?? '/prefetch',
+                recall: extPatch.customEndpoints.recall ?? cur.externalProvider.customEndpoints?.recall ?? '/recall',
+                retain: extPatch.customEndpoints.retain ?? cur.externalProvider.customEndpoints?.retain ?? '/retain',
+                forget: extPatch.customEndpoints.forget ?? cur.externalProvider.customEndpoints?.forget ?? '/forget',
+                syncTurn: extPatch.customEndpoints.syncTurn ?? cur.externalProvider.customEndpoints?.syncTurn ?? '/sync-turn',
+              },
+            }
+          : cur.externalProvider.customEndpoints
+            ? { customEndpoints: cur.externalProvider.customEndpoints }
+            : {}),
       },
     };
     this.setJsonScope('memory_config', next);
     return this.getMemoryConfigPublic();
   }
 
-  setAgentMemoryLearnEnabled(agentId: string, learnEnabled: boolean): boolean {
+  getAgentMemoryPolicy(agentId: string): AgentMemoryPolicy {
     const cur = this.getMemoryConfigRaw();
-    const set = new Set(cur.perBotDisabledAgentIds);
-    if (learnEnabled) set.delete(agentId);
-    else set.add(agentId);
-    this.saveMemoryConfig({ perBotDisabledAgentIds: [...set] });
-    return learnEnabled;
+    const stored = cur.perBotPolicies[agentId];
+    const learnEnabled = cur.perBotDisabledAgentIds.includes(agentId)
+      ? false
+      : cur.perBotEnabledAgentIds.includes(agentId)
+        ? true
+        : stored
+          ? stored.learnEnabled
+          : cur.enabled;
+    return {
+      learnEnabled,
+      sharedMemoryAccess: stored?.sharedMemoryAccess ?? 'read_write',
+      externalProviderEnabled: stored?.externalProviderEnabled !== false,
+    };
+  }
+
+  setAgentMemoryPolicy(agentId: string, patch: Partial<AgentMemoryPolicy>): AgentMemoryPolicy {
+    const cur = this.getMemoryConfigRaw();
+    const prev = this.getAgentMemoryPolicy(agentId);
+    const nextPolicy: AgentMemoryPolicy = {
+      learnEnabled: patch.learnEnabled !== undefined ? Boolean(patch.learnEnabled) : prev.learnEnabled,
+      sharedMemoryAccess: patch.sharedMemoryAccess ?? prev.sharedMemoryAccess,
+      externalProviderEnabled:
+        patch.externalProviderEnabled !== undefined ? Boolean(patch.externalProviderEnabled) : prev.externalProviderEnabled,
+    };
+    const disabledSet = new Set(cur.perBotDisabledAgentIds);
+    const enabledSet = new Set(cur.perBotEnabledAgentIds);
+    if (patch.learnEnabled !== undefined) {
+      if (nextPolicy.learnEnabled) {
+        disabledSet.delete(agentId);
+        enabledSet.add(agentId);
+      } else {
+        enabledSet.delete(agentId);
+        disabledSet.add(agentId);
+      }
+    }
+    this.saveMemoryConfig({
+      perBotDisabledAgentIds: [...disabledSet],
+      perBotEnabledAgentIds: [...enabledSet],
+      perBotPolicies: { ...cur.perBotPolicies, [agentId]: nextPolicy },
+    });
+    return nextPolicy;
+  }
+
+  setAgentMemoryLearnEnabled(agentId: string, learnEnabled: boolean): boolean {
+    return this.setAgentMemoryPolicy(agentId, { learnEnabled }).learnEnabled;
   }
 
   isAgentMemoryLearnEnabled(agentId: string): boolean {
-    const cur = this.getMemoryConfigRaw();
-    return cur.enabled && !cur.perBotDisabledAgentIds.includes(agentId);
+    return this.getAgentMemoryPolicy(agentId).learnEnabled;
   }
 
   searchMemoryItemsFts(

@@ -44,6 +44,7 @@ export const CORE_ALWAYS_ON_TOOLS: ReadonlySet<string> = new Set([
   // Memory, notes, docs & tracked tasks
   'RecallMemory',
   'UpdateMemory',
+  'ManageMemory',
   'ListTrackedTasks',
   'CreateTrackedTasks',
   'UpdateTrackedTasks',
