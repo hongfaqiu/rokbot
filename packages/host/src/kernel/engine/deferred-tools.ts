@@ -33,6 +33,7 @@ export const CORE_ALWAYS_ON_TOOLS: ReadonlySet<string> = new Set([
   'TranscribeAudio',
   'render_card',
   'render_pdf',
+  'canvas_create',
   // Bot-to-bot & group chat coordination
   'message_agent',
   'ListAgents',
@@ -55,6 +56,7 @@ export const CORE_ALWAYS_ON_TOOLS: ReadonlySet<string> = new Set([
   'WriteNote',
   'SearchNotes',
   'DeleteNote',
+  'search_transcripts',
   // Web & search
   'WebSearch',
   'WebFetch',
@@ -70,6 +72,7 @@ export const CORE_ALWAYS_ON_TOOLS: ReadonlySet<string> = new Set([
   'box_glob',
   'box_grep',
   // Lightweight subagents
+  'DispatchWorkerTask',
   'Task',
   'spawn_subagent',
   'message_subagent',
@@ -141,6 +144,9 @@ export const SPILL_ON_DEMAND_TOOLS: ReadonlySet<string> = new Set();
  * Utility tools that stay deferred until needed via ToolSearch or explicit activation.
  */
 export const ALWAYS_DEFERRED_UTILITY_TOOLS: ReadonlySet<string> = new Set([
+  'ListPlugins',
+  'ManagePlugin',
+  'HostSystemInfo',
   'McpListResources',
   'McpReadResource',
   'McpListPrompts',
@@ -279,23 +285,19 @@ export function inferBuiltinToolGroup(toolName: string): string | null {
 
 export function formatDeferredToolCatalog(catalog: readonly DeferredToolCatalogEntry[]): string {
   if (catalog.length === 0) return '';
-  if (catalog.length <= 60) {
-    const lines = [
-      '## Additional tools (load on demand via `ToolSearch`)',
-      'To keep context compact, the following permitted tools have deferred schemas. Call `ToolSearch({ query: "..." })` or `ToolSearch({ names: ["ToolName"] })` to inspect their full parameter schemas when needed (or call directly if parameters are already known):',
-    ];
-    for (const entry of catalog) {
-      lines.push(entry.summary ? `- \`${entry.name}\`: ${entry.summary}` : `- \`${entry.name}\``);
-    }
-    return lines.join('\n');
-  }
-
+  // Built-in names are already descriptive. Keep external summaries for small
+  // catalogs without duplicating several KiB of built-in prose on every turn.
+  const compactExternal = catalog.length > 60;
   const grouped = new Map<string, DeferredToolCatalogEntry[]>();
   const builtinGrouped = new Map<string, DeferredToolCatalogEntry[]>();
   const ungrouped: DeferredToolCatalogEntry[] = [];
   for (const entry of catalog) {
     const group = extractBracketedGroup(entry.summary);
     if (group) {
+      if (!compactExternal) {
+        ungrouped.push(entry);
+        continue;
+      }
       const list = grouped.get(group);
       if (list) list.push(entry);
       else grouped.set(group, [entry]);
@@ -313,7 +315,7 @@ export function formatDeferredToolCatalog(catalog: readonly DeferredToolCatalogE
 
   const lines = [
     `## Additional tools (${catalog.length} deferred — load on demand via \`ToolSearch\`)`,
-    'To keep context compact, permitted tools are grouped below. Call `ToolSearch({ query: "GroupName" })` or `ToolSearch({ names: ["ToolName"] })` to load full parameter schemas before calling:',
+    'Load schemas via `ToolSearch({ query: "GroupName" })` or `ToolSearch({ names: ["ToolName"] })`. Call directly if parameters are known.',
   ];
   const sortedGroups = [...grouped.entries()].sort((a, b) => a[0].localeCompare(b[0]));
   for (const [group, entries] of sortedGroups) {
@@ -334,7 +336,11 @@ export function formatDeferredToolCatalog(catalog: readonly DeferredToolCatalogE
     const countLabel = entries.length === 1 ? '1 tool' : `${entries.length} tools`;
     lines.push(`- **${builtinGroup}** (${countLabel}): ${names}`);
   }
-  if (ungrouped.length > 0) {
+  if (!compactExternal) {
+    for (const entry of ungrouped) {
+      lines.push(entry.summary ? `- \`${entry.name}\`: ${entry.summary}` : `- \`${entry.name}\``);
+    }
+  } else if (ungrouped.length > 0) {
     const sample = ungrouped
       .slice(0, 30)
       .map((e) => `\`${e.name}\``)

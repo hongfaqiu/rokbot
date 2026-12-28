@@ -148,18 +148,20 @@ export function adaptToolSpecForExecutionEnv(spec: ToolSpec, caps: ResolvedExecu
   // boxMode === 'host'
   const platformLabel = `${caps.platform ?? process.platform}/${caps.arch ?? process.arch}`;
   const wsRoot = caps.workspaceRoot ?? '<host-workspace>';
-  const wsHint = `on the deployment Host workspace (${wsRoot}, alias /workspace)`;
+  // The live prompt and box_exec carry the resolved root. File tools share
+  // this alias, including when the absolute workspace is scoped per bot.
+  const wsHint = 'in the Host workspace (/workspace)';
 
   switch (spec.name) {
     case 'box_exec':
       return {
         ...spec,
-        description: `Execute a shell command directly on the deployment Host machine (${platformLabel}; workspace: ${wsRoot}, alias /workspace). Not an isolated container.`,
+        description: `Run shell directly on the deployment Host machine (${platformLabel}, ${wsRoot}, alias /workspace). Default 45s, raise timeoutMs for builds.`,
       };
     case 'await_shell':
       return {
         ...spec,
-        description: `Execute or wait for completion of a shell command directly on the deployment Host machine (${platformLabel}) with extended polling budget.`,
+        description: `Run or await shell on the deployment Host machine (${platformLabel}) with extended polling.`,
       };
     case 'box_read_file':
       return { ...spec, description: `Read UTF-8 text content from a file ${wsHint}.` };
@@ -168,7 +170,7 @@ export function adaptToolSpecForExecutionEnv(spec: ToolSpec, caps: ResolvedExecu
     case 'box_edit_file':
       return {
         ...spec,
-        description: `Perform a surgical exact-string replacement inside an existing UTF-8 file ${wsHint}. Prefer this over box_write_file when editing existing files.`,
+        description: `Replace exact UTF-8 text ${wsHint}. Prefer over box_write_file for edits.`,
       };
     case 'box_glob':
       return { ...spec, description: `Find files matching a glob pattern under a directory ${wsHint} (e.g. "**/*.ts").` };
@@ -180,13 +182,13 @@ export function adaptToolSpecForExecutionEnv(spec: ToolSpec, caps: ResolvedExecu
       return { ...spec, description: `Create a directory ${wsHint}.` };
     case 'send_file':
       return cloneWithPathDesc(
-        'Deliver an image, chart, PDF, document, or file from the Host workspace (/workspace or allowed Host path) or agent storage directly into the user chat.',
-        'File path inside the Host workspace (/workspace/...) or current agent attachment storage.',
+        'Send a file from the Host workspace or agent storage to chat.',
+        '/workspace, allowed Host path or current agent attachment.',
       );
     case 'box_send_file':
       return {
         ...spec,
-        description: 'Alias of send_file: deliver a generated image or file from the Host workspace (/workspace) directly into the user chat.',
+        description: 'Alias of send_file for Host workspace files.',
       };
     case 'CopyToBox':
       return {

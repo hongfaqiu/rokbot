@@ -3620,6 +3620,8 @@ export class RokBotApi {
     args?: string[];
     env?: Record<string, string>;
     config?: Record<string, unknown>;
+    auth?: Record<string, unknown>;
+    headers?: Record<string, string>;
     enabled?: boolean;
   }): Promise<InstalledConnector> {
     const r = await this.transport.request<InstalledConnector | { connector: InstalledConnector }>({

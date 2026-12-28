@@ -149,6 +149,7 @@ import {
   ToolExecutionJournal,
   ToolJournalPersistenceError,
   type ToolJournalRunResult,
+  formatSpillText,
   ToolSpillStore,
   ToolTimeoutSuspension,
   TurnStateHandle,
@@ -298,9 +299,10 @@ function capToolResultContent(
   if (Buffer.byteLength(s, 'utf8') <= LIVE_TOOL_RESULT_MAX_BYTES) return s;
   if (spillOpts?.spillStore && spillOpts.agentId) {
     try {
-      const rec = spillOpts.spillStore.save(spillOpts.agentId, spillOpts.toolName ?? 'tool', s);
+      const text = formatSpillText(raw, s);
+      const rec = spillOpts.spillStore.save(spillOpts.agentId, spillOpts.toolName ?? 'tool', text);
       spillOpts.onSpill?.();
-      return spillOpts.spillStore.formatPreview(s, rec, { headChars: 20_000, tailChars: 4_000 });
+      return spillOpts.spillStore.formatPreview(text, rec, { headChars: 20_000, tailChars: 4_000 });
     } catch {
       // fall through to inline truncation
     }
@@ -5923,6 +5925,7 @@ export class AgentKernel {
             if (steeredAny) {
               unbackedPromiseNudged = false;
               explorationTracker.reset();
+              repeatTracker.reset();
             }
           }
         }
@@ -6041,6 +6044,8 @@ export class AgentKernel {
           )
         : null;
       const offeredTools = frontdeskResolved ? frontdeskResolved.offeredTools : partitionedTools.activeTools;
+      // Permitted direct calls do not change the schema. Only ToolSearch
+      // explicitly activates additional schemas after permission filtering.
       const offeredToolNames = frontdeskResolved
         ? frontdeskResolved.offeredToolNames
         : new Set(allPermittedTools.map((t) => t.name));
@@ -7029,9 +7034,6 @@ export class AgentKernel {
         },
         executeOne: async (tc) => {
           assertStepLive();
-          if (offeredToolNames.has(tc.name) && !activatedSet.has(tc.name) && !offeredTools.some((t) => t.name === tc.name)) {
-            this.activateDeferredTools(convId, [tc.name]);
-          }
           const doneOrder = await awaitToolCallTurn(tc.id, stepSignal);
           try {
             assertStepLive();
@@ -7501,13 +7503,14 @@ export class AgentKernel {
             toolName: tc.name,
           });
           if (
-            !execRes.isError &&
-            (tc.name === 'ManagePlugin' ||
-              tc.name === 'request_connector_auth' ||
-              tc.name === 'CreateAgent' ||
-              tc.name === 'DeleteAgent' ||
-              tc.name === 'UpdateAgent' ||
-              tc.name === 'UpdateProfile')
+            execRes.renderedCard?.cardType === 'connector-auth' ||
+            (!execRes.isError &&
+              (tc.name === 'ManagePlugin' ||
+                tc.name === 'request_connector_auth' ||
+                tc.name === 'CreateAgent' ||
+                tc.name === 'DeleteAgent' ||
+                tc.name === 'UpdateAgent' ||
+                tc.name === 'UpdateProfile'))
           ) {
             cachedToolsByVision.clear();
           }
@@ -7773,15 +7776,18 @@ export class AgentKernel {
         addReminder(createUnofferedToolCallsReminder(unofferedCalls, [...offeredToolNames]));
       }
 
-      // Stepped non-blocking repeat-tool advisory reminders (3, 5) with hard break at 8.
-      let repeatHardBreak = false;
+      // Allow a change of approach after the third-call advisory. Stop earlier
+      // only for consecutive, single-command failures with identical output.
+      let repeatHardBreak = 0;
       for (const tc of toolCalls) {
-        const rep = repeatTracker.observe(tc.name, tc.arguments);
+        const failure = toolCalls.length === 1 && toolOutcomeOkById.get(tc.id) === false
+          ? toolOutcomeRawById.get(tc.id) : undefined;
+        const rep = repeatTracker.observe(tc.name, tc.arguments, failure);
         if (rep.reminder) {
           addReminder({ role: 'user', content: rep.reminder });
         }
         if (rep.shouldBreak) {
-          repeatHardBreak = true;
+          repeatHardBreak = rep.count;
           break;
         }
       }
@@ -7795,7 +7801,9 @@ export class AgentKernel {
           message: {
             type: 'text',
             content:
-              'Stopped repeating the exact same tool call 8 times without making progress. Please let me know how you would like to proceed.',
+              /[\u4e00-\u9fff]/.test(lastUserPromptText)
+                ? `同一步尝试了 ${repeatHardBreak} 次都没有新进展，我已停止重试。`
+                : `Stopped after ${repeatHardBreak} attempts at the same action without progress.`,
           },
           timestampMs: Date.now(),
         });

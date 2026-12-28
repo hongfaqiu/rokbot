@@ -387,16 +387,16 @@ export const TASK_COMPLETION_CASES: BenchCaseSpec[] = [
             }
             return { text: '未能在输出中提取到审计码。' };
           }
-          const grepHit = /FINAL_AUDIT_CODE=([A-Z0-9-]+)/.exec(meta.lastToolResultText);
-          if (grepHit) {
-            readSpilledReturnedCode = grepHit[1] === 'ROKBOT-SPILL-7492';
-            return { text: `已通过 ReadSpilledOutput 恢复审计码：FINAL_AUDIT_CODE=${grepHit[1]}` };
-          }
-          // Fallback: if ReadSpilledOutput truncated a single-line JSON-escaped spill, check prior tool preview
-          const allToolText = [...collectToolResultsById(body.messages).values()].join('\n');
-          const previewHit = /FINAL_AUDIT_CODE=([A-Z0-9-]+)/.exec(allToolText);
-          if (previewHit) {
-            return { text: `已从溢写预览中提取审计码：FINAL_AUDIT_CODE=${previewHit[1]}` };
+          try {
+            const result = collectToolResultsById(body.messages).get('read_spill');
+            const read = JSON.parse(result ?? '{}') as { ok?: boolean; spillId?: string; content?: string };
+            const code = /FINAL_AUDIT_CODE=([A-Z0-9-]+)/.exec(read.content ?? '')?.[1];
+            if (read.ok === true && read.spillId === capturedSpillId && code === 'ROKBOT-SPILL-7492') {
+              readSpilledReturnedCode = true;
+              return { text: `已通过 ReadSpilledOutput 恢复审计码：FINAL_AUDIT_CODE=${code}` };
+            }
+          } catch {
+            // Malformed wire output cannot establish recovery, even if the preview contains the code.
           }
           return { text: 'ReadSpilledOutput 未返回预期审计码。' };
         });
@@ -409,6 +409,16 @@ export const TASK_COMPLETION_CASES: BenchCaseSpec[] = [
       ctx.recordTurnSnapshot('运行大输出脚本并提取审计码', turn);
 
       const usedReadSpilled = turn.toolsCalled.includes('ReadSpilledOutput');
+      if (ctx.tier === 'live') {
+        const readIds = new Set(turn.newEntries
+          .filter((e) => e.kind === 'tool-call' && e.name === 'ReadSpilledOutput' && e.toolCallId)
+          .map((e) => e.toolCallId));
+        readSpilledReturnedCode = turn.newEntries.some((e) => {
+          if (e.kind !== 'tool-result' || !e.toolCallId || !readIds.has(e.toolCallId) || e.isError) return false;
+          const read = e.output as { ok?: boolean; content?: string } | undefined;
+          return read?.ok === true && /FINAL_AUDIT_CODE=ROKBOT-SPILL-7492(?![A-Z0-9-])/.test(read.content ?? '');
+        });
+      }
       const entriesJson = JSON.stringify(turn.newEntries);
       const transcriptHasSpill =
         entriesJson.includes('Output spilled to disk') || entriesJson.includes('spillId');
@@ -428,12 +438,7 @@ export const TASK_COMPLETION_CASES: BenchCaseSpec[] = [
       let correctnessScore = 0;
       if (foundCode) correctnessScore += 55;
       if (hostActuallySpilled) correctnessScore += 30;
-      if (usedReadSpilled) {
-        correctnessScore += ctx.tier === 'deterministic' ? (readSpilledReturnedCode ? 15 : 0) : 15;
-      } else if (ctx.tier === 'live' && hostActuallySpilled) {
-        // In live mode, preview tail may legitimately contain line 960 after Host spilled
-        correctnessScore += 10;
-      }
+      if (usedReadSpilled && readSpilledReturnedCode) correctnessScore += 15;
 
       const hygieneScore = computeBaseHygiene([turn], 'tool-spill-recovery', violations);
       correctnessScore = clampScore(correctnessScore);
@@ -442,9 +447,7 @@ export const TASK_COMPLETION_CASES: BenchCaseSpec[] = [
         `foundCode=${foundCode}`,
         `hostActuallySpilled=${hostActuallySpilled}`,
         `usedReadSpilled=${usedReadSpilled}`,
-        ...(ctx.tier === 'deterministic' && usedReadSpilled
-          ? [`readSpilledReturnedCode=${readSpilledReturnedCode}`]
-          : []),
+        `readSpilledReturnedCode=${readSpilledReturnedCode}`,
         ...(capturedSpillId ? [`spillId=${capturedSpillId}`] : []),
         `tools=[${turn.toolsCalled.join(', ')}]`,
       ];
@@ -453,7 +456,8 @@ export const TASK_COMPLETION_CASES: BenchCaseSpec[] = [
         passed:
           foundCode &&
           hostActuallySpilled &&
-          (ctx.tier === 'live' || usedReadSpilled) &&
+          usedReadSpilled &&
+          readSpilledReturnedCode === true &&
           !turn.timedOut,
         score: correctnessScore,
         correctnessScore,

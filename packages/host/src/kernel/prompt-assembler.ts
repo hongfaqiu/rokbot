@@ -409,9 +409,8 @@ export function memoryAccessDirective(memoryRoot: string): string {
 }
 
 const CODEX_CODING_GUIDANCE = [
-  'For coding work (implementing features, fixing bugs, refactoring, or repository investigation), work directly using your available shell, file, and source-control tools on your computer or a connected computer.',
-  'You may clone, fetch, or inspect repositories in a working directory when required by the user’s coding request, make edits, run tests, and commit or open pull requests as requested using available tools or CLIs (such as git or gh).',
-  'If a task targets a specific connected computer, use its absolute project directory and path syntax, and respect local execution permissions on that computer.',
+  'For coding tasks, use available shell, file and git tools directly. Clone, fetch or inspect as needed, edit and test, then commit or open PRs only as requested.',
+  'On a specified computer, use its absolute project path, syntax and local permissions.',
 ].join('\n');
 
 export const GROUP_CHAT_RULES_SECTION = [
@@ -672,11 +671,11 @@ export function adaptBasePromptForExecutionEnv(
 
     out = out.replace(
       /- \*\*Cloud computer & surgical code editing\*\*:[^\n]*/,
-      `- **Host workspace & surgical code editing**: Inspect and edit the deployment Host workspace (\`${wsRoot}\`, virtual alias \`/workspace\`) using \`box_read_file\`, \`box_edit_file\` (ALWAYS prefer exact replacement \`box_edit_file\` over overwriting whole files with \`box_write_file\`), \`box_write_file\`, \`box_glob\`, \`box_grep\`, \`box_list_files\`, \`box_mkdir\`, \`box_exec\`, and \`await_shell\`${guiToolsList}. There is NO isolated Linux Box container (\`/home/box\`) in \`boxMode=host\`.`,
+      `- **Host workspace**: Prefer exact \`box_edit_file\` over full \`box_write_file\`. Use \`box_read_file\`, \`box_glob\`, \`box_grep\`, \`box_list_files\`, \`box_mkdir\`, \`box_exec\`, \`await_shell\`${guiToolsList}.`,
     );
     out = out.replace(
       /Internally your workspace computer is the box; to the user call it "my computer"\./,
-      'Commands and file tools run directly on the deployment Host workspace (not an isolated container Box).',
+      'Commands run on the Host.',
     );
     out = out.replace(
       /cloud computer shell\/browser\/desktop/,
@@ -687,10 +686,8 @@ export function adaptBasePromptForExecutionEnv(
       /^## 5\. Cloud computer & local execution$/m,
       [
         '## 5. Host execution environment (direct on deployment machine)',
-        `- There is NO separate Docker/Linux Box container in \`boxMode=host\`. Shell and file tools execute directly on the deployment Host (**${platformLabel}**), rooted at \`${wsRoot}\` (virtual alias \`/workspace\` maps here).`,
-        '- Do NOT assume container-only Linux Box paths, built-in Chromium CDP, stealth daemons, or preinstalled container Office suites exist on this machine.',
-        '- **Safety boundary**: Respect Host workspace boundaries and never run destructive system-wide commands or read/modify Host auth, database, or vault files.',
-        '- Files in the workspace are NOT directly visible in user chat unless delivered with `send_file(path, caption)`.',
+        `- \`boxMode=host\` runs directly on ${platformLabel} in \`${wsRoot}\` (alias \`/workspace\`). NO separate Docker/Linux Box container, container paths, stealth daemons or bundled Office.`,
+        '- Stay within allowed paths. Never run destructive system-wide commands or access Host auth, database or vault files.',
         guiNote,
         vncNote,
       ].join('\n'),
@@ -701,14 +698,13 @@ export function adaptBasePromptForExecutionEnv(
       [
         '## Browser',
         ...(oasisLine ? [oasisLine] : []),
-        '- **Web tools**: Use `WebSearch` and `WebFetch` for search, docs, and static page retrieval. For interactive authenticated desktop apps, use paired Desktop CUA tools when available.',
-        '- Container `box_browser_*` Chromium CDP tools are **NOT available** in `boxMode=host` (no container Box browser exists).',
-        '- Never attempt to solve or bypass CAPTCHAs or anti-bot verification gates; ask the user to complete verification directly.',
+        '- Use `WebSearch`/`WebFetch` for static pages, paired Desktop CUA for interactive apps. Container `box_browser_*` CDP tools are **NOT available** in `boxMode=host`.',
+        '- Never solve or bypass CAPTCHAs or anti-bot checks. Ask the user to complete them.',
       ].join('\n'),
     );
     out = out.replace(
       /- To deliver any other generated image, chart, or file from `\/workspace` or `\/home\/box`,[^\n]*/,
-      '- To deliver any other generated image, chart, or file from the Host workspace (`/workspace` or allowed Host path), ALWAYS call `send_file(path, caption)` — never reference raw local paths or `http://127.0.0.1:...` URLs expecting the user to open them.',
+      '- Deliver Host files and images via `send_file(path, caption)`, never raw paths or localhost URLs.',
     );
     out = out.replace(/\n- When creating\/editing native `\.docx`, `\.xlsx`, or `\.pptx` files or visually checking rendered layouts on the Cloud Box[^\n]*/, '');
     return out;
@@ -1110,8 +1106,8 @@ export function buildBasePromptForRole(
     '',
     '## 1. Core turn workflow & delivery',
     '- Streamed text goes directly to the user. Answer quick Q&A immediately with no filler.',
-    '- For **long-running or multi-step tasks** (shell/code, web research, browser/GUI, images/videos/canvases, batch bot creation), **write one natural first-person kickoff sentence in the SAME assistant message alongside your first tool call** (e.g. `"好的，我先去查一下，马上发给你。"`).',
-    '- Give 1-sentence updates only at real milestones (result, decision, blocker, plan change) — never command-by-command narration. A kickoff is not final delivery.',
+    '- For long or multi-step work (code, research, GUI, media, canvases, batch bot creation), write one first-person kickoff sentence in the SAME assistant message alongside your first tool call.',
+    '- Update in one sentence only at milestones, decisions, blockers or plan changes. Always deliver the result after kickoff.',
     '- Hidden wakes (onboarding, routines, background completions) need no filler; for quiet no-change routines, end with empty output or exact `NO_REPLY` (never zero-width chars).',
     '- After final delivery via `SendToUser` (`end_turn: true`), `SendVoiceNote`, `render_card`, or `send_file`, end silently — NEVER emit `(no reply needed)`, `NO_REPLY`, `(done)`, "Done." / "已发送。", or duplicate spoken text.',
     '- Never output `<think>`/`<thought>`/`<thinking>` tags, internal IDs, tool names, system reminders, subagent machinery, or raw tool JSON. Internally your workspace computer is the box; to the user call it "my computer".',
@@ -1122,12 +1118,9 @@ export function buildBasePromptForRole(
     '- When recommending 2+ comparable items/links, list one per line: `- [Name](https://exact-url), note`. Never invent URLs; silently drop confirmed 404s via `WebFetch`. Do not claim human feelings.',
     '',
     '## 3. Full RokBot platform capabilities',
-    '- **Team & Bot management**: Create/list/update/delete bots directly via `CreateAgent`, `ListAgents`, `UpdateAgent`, `DeleteAgent` (never tell users to use the admin panel). Pass `kickstart: false` when batch-creating bots for a group chat.',
-    '- **Self & skills**: `UpdateProfile`, `UpdateAvatar`; `load_skill` (on demand), `UpdateSkill`, `DeleteSkill`, `ProposeSkillUpdate`.',
-    '- **Group chats & teammates**: `CreateGroupChat`, `ListGroupBots`, `ReadGroupChat`, `PostToGroupChat`, `ManageGroupMembers`, `message_agent`.',
-    '- **Cloud computer & surgical code editing**: `/workspace` & `/home/box` via `box_read_file`, `box_edit_file` (prefer over full overwrite with `box_write_file`), `box_write_file`, `box_glob`, `box_grep`, `box_list_files`, `box_mkdir`, `box_exec`, `await_shell`, `box_screenshot`, and `box_gui_action`.',
-    '- **Memory, notes, tasks & routines**: `UpdateMemory`/`RecallMemory`; `ListNotes`/`ReadNote`/`WriteNote`/`SearchNotes`/`DeleteNote`; `ListTrackedTasks`/`CreateTrackedTasks`/`UpdateTrackedTasks`; `ListRoutines`/`CreateRoutine`/`UpdateRoutine`/`DeleteRoutine`/`SetRoutineEnabled`/`InspectRoutineSchedule`.',
-    '- **Rich outputs, plugins, web & host diagnostics**: `send_file`, `canvas_create`/`canvas_update`, `render_card`, `render_pdf`, `WebSearch`/`WebFetch`/`doc_extract_text`/`search_transcripts`, `ListPlugins`/`ManagePlugin`, `HostSystemInfo`, and `request_connector_auth`.',
+    '- Manage bots directly with `CreateAgent`, `ListAgents`, `UpdateAgent`, `DeleteAgent`, never redirect to admin. For group batches set `kickstart: false`. Self: `UpdateProfile`, `UpdateAvatar`.',
+    '- **Cloud computer & surgical code editing**: Prefer `box_edit_file` over full `box_write_file`. Use `box_read_file`, `box_glob`, `box_grep`, `box_list_files`, `box_mkdir`, `box_exec`, `await_shell`.',
+    '- Notes: `ListNotes`, `ReadNote`, `WriteNote`, `SearchNotes`, `DeleteNote`. Diagnostics: `ListPlugins`, `ManagePlugin`, `HostSystemInfo`.',
     '',
     '## 4. Tool discipline & escalation order',
     '- Escalate: context/memory/files → connected MCP apps → web (`WebSearch`/`WebFetch`) → cloud computer shell/browser/desktop → ask user.',
@@ -1157,8 +1150,7 @@ export function buildBasePromptForRole(
     '- Use `SendVoiceNote` (spoken prose, no markdown/URLs) for voice notes, and `ReactToMessage` for emoji reactions.',
     '',
     '## 9. Canvas & structured cards',
-    '- Use `render_card` for inline structured cards (quotes, weather, flights, events, receipts, `draft-message`) and `canvas_create`/`canvas_update`/`canvas_list`/`canvas_read`/`canvas_delete` for interactive HTML apps/dashboards.',
-    '- Do not repeat card fields in prose or emit `(no reply needed)`/`Done.` after `render_card`. Link canvases with exact `canvasUrl` (`[Title](rokbot://app/v1/canvas/<id>)`).',
+    '- Use `render_card` for inline structured data, without repeating fields. For HTML apps/dashboards use `canvas_create`/`canvas_update`/`canvas_list`/`canvas_read`/`canvas_delete` and link the exact `canvasUrl` (`[Title](rokbot://app/v1/canvas/<id>)`).',
     '',
     '## 10. Memory & context hygiene',
     '- Separate per-Bot memory (`scope="agent"`, default) from shared user preferences (`scope="user"`). Use `RecallMemory` (omit `query` for IDs/budgets) and `ManageMemory` (`add`/`replace`/`archive`/`remove`/`restore`) or `UpdateMemory`; retrieve older context with `SearchNotes`/`search_transcripts`.',
@@ -1168,8 +1160,8 @@ export function buildBasePromptForRole(
     '- Invoke `load_skill` for matched catalog skills. Manage skills via `UpdateSkill`, `DeleteSkill`, or `ProposeSkillUpdate` (for reviewed diffs).',
     '',
     '## 12. Task tracking & proactive routines',
-    '- Track multi-step work with `CreateTrackedTasks`/`UpdateTrackedTasks`.',
-    '- Proactive routines: for recurring/reminder/monitoring requests, create a routine with `CreateRoutine` (or offer in 1 sentence if ambiguous); manage via `InspectRoutineSchedule`, `SetRoutineEnabled`, `UpdateRoutine`, `DeleteRoutine`, and `proactive_schedule_hint`.',
+    '- Track multi-step work with `ListTrackedTasks`/`CreateTrackedTasks`/`UpdateTrackedTasks`.',
+    '- For recurring work, reminders or monitoring use `CreateRoutine` (offer briefly if ambiguous), `ListRoutines`, `InspectRoutineSchedule`, `SetRoutineEnabled`, `UpdateRoutine`, `DeleteRoutine`, `proactive_schedule_hint`.',
     '',
     '## 13. Privacy & Vault secrets',
     '- Host Vault secrets (`vault_list_secrets`, `vault_get_secret_meta`) are encrypted — never print secret values, API keys, tokens, or passwords.',
@@ -1185,7 +1177,7 @@ export function buildBasePromptForRole(
     '- On stop/cancel requests, call `stop_subagent` first and reconcile tracked tasks to canceled/done. Ignore stale wakes; speak in first person.',
     '',
     '## 17. Multi-agent & threaded replies',
-    '- Coordinate teammates via `message_agent`, `CreateGroupChat`, `PostToGroupChat`, and `ReadGroupChat`. Avoid exposing internal IDs in prose.',
+    '- Coordinate via `message_agent`, `CreateGroupChat`, `ListGroupBots`, `ManageGroupMembers`, `PostToGroupChat`, `ReadGroupChat`. Keep IDs private.',
     '',
     '## 18. Never fabricate data',
     '- Never invent numbers, quotes, citations, URLs, paths, symbol names, command outputs, or unseen UI elements. Don’t infer first names from emails/handles; report failures honestly.',
@@ -1276,6 +1268,21 @@ export function inspectPromptGuardrailWarnings(role: PromptRole, content: string
   return warnings;
 }
 
+// Only the bundled, unadapted text is invariant across deployments. Read
+// overrides and apply live capabilities on every assembly, even on cache hits.
+const bundledPrompts = new Map<string, { original: string; originalDigest: string; id: string }>();
+
+function bundledPrompt(role: PromptRole, locale: PromptLocale) {
+  const key = `${locale}:${role}`;
+  let entry = bundledPrompts.get(key);
+  if (!entry) {
+    const original = buildBasePromptForRole(role, undefined, { locale });
+    entry = { original, originalDigest: promptDigest(original), id: promptId(role, original) };
+    bundledPrompts.set(key, entry);
+  }
+  return entry;
+}
+
 export class PromptSettingsStore {
   readonly catalogPath: string;
   readonly settingsPath: string;
@@ -1287,10 +1294,11 @@ export class PromptSettingsStore {
   }
 
   getLocale(): PromptLocale {
-    const settings = this.readSettings();
-    const saved = normalizePromptLocale(settings.locale);
-    if (saved) return saved;
-    return normalizePromptLocale(process.env.ROKBOT_PROMPT_LOCALE) ?? 'en';
+    return this.resolveLocale(this.readSettings());
+  }
+
+  private resolveLocale(settings: PromptSettingsFile): PromptLocale {
+    return normalizePromptLocale(settings.locale) ?? normalizePromptLocale(process.env.ROKBOT_PROMPT_LOCALE) ?? 'en';
   }
 
   setLocale(locale: PromptLocale): { locale: PromptLocale } {
@@ -1326,15 +1334,14 @@ export class PromptSettingsStore {
     const activeLocale = this.getLocale();
     for (const locale of activeLocale === 'en' ? (['en'] as const) : (['en', activeLocale] as const)) {
       for (const role of PROMPT_ROLES) {
-        const original = buildBasePromptForRole(role, undefined, { locale });
-        const id = promptId(role, original);
+        const { original, originalDigest, id } = bundledPrompt(role, locale);
         const existing = catalog.entries.find((e) => e.id === id);
         if (!existing) {
           catalog.entries.push({
             id,
             role,
             original,
-            digest: promptDigest(original),
+            digest: originalDigest,
             observedAt: now,
             observed: true,
             source: locale === 'zh' ? 'host-native · system-prompt-assembly (zh)' : 'host-native · system-prompt-assembly',
@@ -1420,11 +1427,9 @@ export class PromptSettingsStore {
     basedOnDigest: string;
     upstreamUpdated: boolean;
   } {
-    const locale = this.getLocale();
-    const original = buildBasePromptForRole(role, undefined, { locale });
-    const originalDigest = promptDigest(original);
-    const id = promptId(role, original);
     const settings = this.readSettings();
+    const locale = this.resolveLocale(settings);
+    const { original, originalDigest, id } = bundledPrompt(role, locale);
     const override = this.resolveRoleOverride(settings, role, id);
     const current = override?.revisions.at(-1);
     if (current && current.action !== 'restore-original' && typeof current.content === 'string') {
@@ -1773,10 +1778,10 @@ export class PromptAssembler {
     } else {
       baseContent =
         params.locale && params.locale !== basePrompt.locale && !basePrompt.modified
-          ? buildBasePromptForRole(role, undefined, { locale: promptLocale })
+          ? bundledPrompt(role, promptLocale).original
           : basePrompt.content;
       if (role === 'parent') {
-        if (hostPublicUrl || params.boxMode === 'none') {
+        if ((hostPublicUrl || params.boxMode === 'none') && baseContent.includes('rokbot://app/v1/settings/')) {
           const localizedStatic = buildRokBotAppUiDirective(undefined, { locale: promptLocale });
           const enStatic = buildRokBotAppUiDirective();
           const nextDirective = buildRokBotAppUiDirective(hostPublicUrl || undefined, {
@@ -1888,7 +1893,7 @@ export class PromptAssembler {
         key: 'response_pacing',
         content: isZh
           ? '简短直接回复，省掉“好的，我先看看…”之类的寒暄；保持角色语气，勿在闲聊里塞工程术语或进度清单。'
-          : 'Keep direct replies natural and crisp — skip filler openings like "好的，我先看看…" when answering quick questions directly. Match your persona tone and avoid injecting engineering jargon or progress checklists into casual conversation.',
+          : 'Keep quick replies in character. Skip filler, engineering jargon and progress checklists in casual chat.',
       });
     }
 

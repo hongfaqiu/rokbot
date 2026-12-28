@@ -80,17 +80,17 @@ export const EXTENDED_KERNEL_TOOL_SPECS: ToolSpec[] = [
         fork: {
           type: 'boolean',
           description:
-            'When true, inherit the parent conversation prefix, system prompt, model route, and tool schemas to reuse the warm KV prompt cache instead of starting cold.',
+            'Reuse parent prefix, prompt, route and schemas.',
         },
         worktree: {
           type: 'boolean',
           description:
-            'When true in a git workspace, run the subagent inside an isolated git worktree branch.',
+            'Isolate in a git worktree.',
         },
         bubbleApprovals: {
           type: 'boolean',
           description:
-            'When true, bubble interactive approval requests to the parent conversation instead of returning an error. Defaults to true for background dispatch.',
+            'Route approvals to parent instead of failing (default true).',
         },
       },
       required: ['prompt'],
@@ -99,17 +99,17 @@ export const EXTENDED_KERNEL_TOOL_SPECS: ToolSpec[] = [
   {
     name: 'message_subagent',
     description:
-      'Send a follow-up message to a subagent (works both for running subagents via live steering and for completed durable subagent sessions via resume).',
+      'Steer a running subagent or resume a completed session.',
     parameters: {
       type: 'object',
       properties: {
         subagentId: { type: 'string' },
         message: { type: 'string' },
-        awaitResult: { type: 'boolean', description: 'Wait for resumed/running subagent completion before returning.' },
+        awaitResult: { type: 'boolean', description: 'Wait for completion.' },
         timeoutMs: { type: 'number' },
         bubbleApprovals: {
           type: 'boolean',
-          description: 'When true, bubble interactive approval requests to the parent conversation.',
+          description: 'Route approvals to parent.',
         },
       },
       required: ['subagentId', 'message'],
@@ -137,14 +137,14 @@ export const EXTENDED_KERNEL_TOOL_SPECS: ToolSpec[] = [
   {
     name: 'ReadSpilledOutput',
     description:
-      'Read or grep an oversized tool output that was spilled to disk to preserve context and prompt cache.',
+      'Read lines or search spilled tool output (32 KiB page).',
     parameters: {
       type: 'object',
       properties: {
         spillId: { type: 'string' },
-        offset: { type: 'number', description: '1-indexed starting line number (default 1).' },
-        limit: { type: 'number', description: 'Max lines/matches to return (default 200, max 500).' },
-        grep: { type: 'string', description: 'Optional regex or substring filter.' },
+        offset: { type: 'number', description: 'First line, default 1.' },
+        limit: { type: 'number', description: 'Lines/matches, default 200, max 500.' },
+        grep: { type: 'string', description: 'Regex or substring.' },
         caseInsensitive: { type: 'boolean' },
       },
       required: ['spillId'],
@@ -153,7 +153,7 @@ export const EXTENDED_KERNEL_TOOL_SPECS: ToolSpec[] = [
   {
     name: 'ToolSearch',
     description:
-      'Search and activate deferred tool schemas (MCP, plugin, or infrequent built-in tools) so they become available with full parameter definitions.',
+      'Find and activate built-in, MCP or plugin schemas by query or exact names.',
     parameters: {
       type: 'object',
       properties: {
@@ -400,20 +400,20 @@ export const EXTENDED_KERNEL_TOOL_SPECS: ToolSpec[] = [
   {
     name: 'DispatchWorkerTask',
     description:
-      'Delegate execution work (shell/code edits, tests, builds, desktop/browser control, external account/forum lookups, or multi-step research) to a background worker sub-thread so the main conversation stays fast and responsive. Multiple independent tasks can be dispatched concurrently in parallel. In Dual-Brain Frontdesk mode this always runs asynchronously in background — reply briefly in the same step and end your turn immediately (workers wake you automatically when done).',
+      'Delegate code, desktop, browser, connector or research work. Independent tasks can run in parallel. Frontdesk: reply briefly in the same step and stop. Completion wakes you.',
     parameters: {
       type: 'object',
       properties: {
-        prompt: { type: 'string', description: 'Concrete task brief for the worker.' },
+        prompt: { type: 'string' },
         subagentType: { type: 'string', enum: ['generalPurpose', 'computerUse', 'browserUse', 'automation'] },
-        fork: { type: 'boolean', description: 'Reuse parent KV prompt cache by inheriting conversation prefix.' },
-        worktree: { type: 'boolean', description: 'Run inside an isolated git worktree branch (bypasses workspace write lock).' },
-        background: { type: 'boolean', description: 'Run asynchronously in background (default true; always forced true in Dual-Brain Frontdesk mode).' },
-        reuseSticky: { type: 'boolean', description: 'Resume the recent sticky worker for this conversation when available.' },
+        fork: { type: 'boolean', description: 'Inherit parent prefix for cache reuse.' },
+        worktree: { type: 'boolean', description: 'Isolated git worktree, bypasses workspace lock.' },
+        background: { type: 'boolean', description: 'Default true, required in Frontdesk.' },
+        reuseSticky: { type: 'boolean', description: 'Resume recent worker if available.' },
         maxSteps: { type: 'number' },
         bubbleApprovals: {
           type: 'boolean',
-          description: 'When true, interactive approval requests raise a card in the conversation instead of failing the tool. Defaults to true for background workers.',
+          description: 'Show approval card instead of failing (default true in background).',
         },
       },
       required: ['prompt'],
@@ -618,8 +618,8 @@ export const EXTENDED_KERNEL_TOOL_SPECS: ToolSpec[] = [
     parameters: {
       type: 'object',
       properties: {
-        groupId: { type: 'string', description: 'Group chat ID.' },
-        limit: { type: 'number', description: 'Max recent messages to return (default 20, max 50).' },
+        groupId: { type: 'string' },
+        limit: { type: 'number', description: 'Default 20, max 50.' },
       },
       required: ['groupId'],
     },
@@ -630,10 +630,10 @@ export const EXTENDED_KERNEL_TOOL_SPECS: ToolSpec[] = [
     parameters: {
       type: 'object',
       properties: {
-        groupId: { type: 'string', description: 'Group chat ID.' },
-        message: { type: 'string', description: 'Message content to post.' },
-        replyTo: { type: 'string', description: 'Optional transcript entry ID in the group chat to quote-reply to.' },
-        triggerReplies: { type: 'boolean', description: 'Whether to wake group member bots to respond.' },
+        groupId: { type: 'string' },
+        message: { type: 'string' },
+        replyTo: { type: 'string', description: 'Group entry ID to quote.' },
+        triggerReplies: { type: 'boolean', description: 'Wake group members.' },
       },
       required: ['groupId', 'message'],
     },
@@ -644,7 +644,7 @@ export const EXTENDED_KERNEL_TOOL_SPECS: ToolSpec[] = [
     parameters: {
       type: 'object',
       properties: {
-        groupId: { type: 'string', description: 'Group chat ID.' },
+        groupId: { type: 'string' },
         action: { type: 'string', enum: ['add', 'remove', 'set'] },
         memberAgentIds: { type: 'array', items: { type: 'string' } },
       },
@@ -753,15 +753,15 @@ export const EXTENDED_KERNEL_TOOL_SPECS: ToolSpec[] = [
   {
     name: 'box_edit_file',
     description:
-      'Perform a surgical exact-string replacement inside an existing UTF-8 file on the box. Prefer this over box_write_file when editing existing files.',
+      'Replace exact UTF-8 text on the box. Prefer over box_write_file for edits.',
     parameters: {
       type: 'object',
       properties: {
-        path: { type: 'string', description: 'Absolute file path on the box.' },
-        oldString: { type: 'string', description: 'Exact existing text to replace.' },
-        newString: { type: 'string', description: 'Replacement text.' },
-        replaceAll: { type: 'boolean', description: 'Replace all occurrences instead of requiring a unique match.' },
-        expectedSha256: { type: 'string', description: 'Optional optimistic-lock sha256 hash of the expected current file.' },
+        path: { type: 'string', description: 'Absolute path.' },
+        oldString: { type: 'string' },
+        newString: { type: 'string' },
+        replaceAll: { type: 'boolean', description: 'Allow multiple matches and replace all.' },
+        expectedSha256: { type: 'string', description: 'Guard against stale file content.' },
         force: { type: 'boolean', description: 'Skip stale-observation / read-before-edit guard.' },
       },
       required: ['path', 'oldString', 'newString'],
@@ -770,7 +770,7 @@ export const EXTENDED_KERNEL_TOOL_SPECS: ToolSpec[] = [
   {
     name: 'box_apply_patch',
     description:
-      'Atomically validate and apply multiple exact-string edits or file creations across one or more files on the box, rolling back if any write fails.',
+      'Apply exact edits or create files atomically. Roll back on failure.',
     parameters: {
       type: 'object',
       properties: {
@@ -821,9 +821,9 @@ export const EXTENDED_KERNEL_TOOL_SPECS: ToolSpec[] = [
     parameters: {
       type: 'object',
       properties: {
-        pattern: { type: 'string', description: 'Glob pattern relative to path.' },
-        path: { type: 'string', description: 'Base directory (default "/workspace").' },
-        maxResults: { type: 'number', description: 'Maximum paths to return (default 100, max 500).' },
+        pattern: { type: 'string', description: 'Relative to path.' },
+        path: { type: 'string', description: 'Default /workspace.' },
+        maxResults: { type: 'number', description: 'Default 100, max 500.' },
       },
       required: ['pattern'],
     },
@@ -834,11 +834,11 @@ export const EXTENDED_KERNEL_TOOL_SPECS: ToolSpec[] = [
     parameters: {
       type: 'object',
       properties: {
-        pattern: { type: 'string', description: 'Extended regex pattern to match.' },
-        path: { type: 'string', description: 'File or directory to search (default "/workspace").' },
-        glob: { type: 'string', description: 'Optional filename filter glob (e.g. "*.ts").' },
+        pattern: { type: 'string' },
+        path: { type: 'string', description: 'File or directory, default /workspace.' },
+        glob: { type: 'string', description: 'Filename filter.' },
         caseInsensitive: { type: 'boolean' },
-        maxResults: { type: 'number', description: 'Maximum matching lines to return (default 100, max 300).' },
+        maxResults: { type: 'number', description: 'Lines, default 100, max 300.' },
       },
       required: ['pattern'],
     },
@@ -931,20 +931,20 @@ export const EXTENDED_KERNEL_TOOL_SPECS: ToolSpec[] = [
   {
     name: 'render_pdf',
     description:
-      'Compile Markdown, Canvas content, or structured VMPrint JSON into a publication-grade vector PDF directly in-process using the Apache-2.0 VMPrint engine (works even without Cloud Box, supports CJK/Chinese fonts). Automatically sends the PDF into chat.',
+      'Create a vector PDF from Markdown, Canvas or VMPrint JSON. Supports CJK without Box. Sends to chat by default.',
     parameters: {
       type: 'object',
       properties: {
-        markdown: { type: 'string', description: 'Markdown document content to typeset into PDF.' },
-        documentJson: { type: 'object', description: 'Structured VMPrint DocumentInput JSON (for multi-column layouts, custom pageTemplates, or programmatic TOC).' },
-        canvasId: { type: 'string', description: 'Optional canvas ID whose content to export as PDF.' },
-        title: { type: 'string', description: 'Document title.' },
-        fileName: { type: 'string', description: 'Output PDF file name (e.g. "report.pdf").' },
-        preset: { type: 'string', enum: ['report', 'academic', 'clean'], description: 'Typography preset (default "report").' },
-        pageSize: { type: 'string', enum: ['A4', 'LETTER', 'A5'], description: 'Paper size (default "A4").' },
-        margins: { type: 'object', description: 'Optional page margins in pt: { top, right, bottom, left }.' },
-        sendToChat: { type: 'boolean', description: 'Deliver the generated PDF directly in chat (default true).' },
-        caption: { type: 'string', description: 'Optional short caption shown with the PDF attachment.' },
+        markdown: { type: 'string' },
+        documentJson: { type: 'object', description: 'VMPrint DocumentInput for columns, pageTemplates or TOC.' },
+        canvasId: { type: 'string' },
+        title: { type: 'string' },
+        fileName: { type: 'string' },
+        preset: { type: 'string', enum: ['report', 'academic', 'clean'], description: 'Default report.' },
+        pageSize: { type: 'string', enum: ['A4', 'LETTER', 'A5'], description: 'Default A4.' },
+        margins: { type: 'object', description: 'Points: {top, right, bottom, left}.' },
+        sendToChat: { type: 'boolean' },
+        caption: { type: 'string' },
       },
     },
   },

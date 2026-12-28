@@ -1,12 +1,15 @@
 import { randomUUID } from 'node:crypto';
 import dns from 'node:dns';
 import fs from 'node:fs';
+import http from 'node:http';
+import https from 'node:https';
 import net from 'node:net';
 import path from 'node:path';
+import { Readable } from 'node:stream';
 import { buildCodexOAuthHeaders, classifyModelModality } from '../kernel/model-catalog.js';
 import type { FetchLike } from '../kernel/providers/types.js';
 import { fetchWithTransientRetry, retryTransientAsync } from '../util/fetch-retry.js';
-import { isBlockedIpv4, isBlockedIpv6 } from './link-preview.js';
+import { isBlockedIpv4, isBlockedIpv6, isBlockedWebDnsAddress } from './link-preview.js';
 import {
   deriveMediaEndpointForProvider,
   detectMediaProviderKind,
@@ -3313,7 +3316,48 @@ export async function runWebSearch(
   return lastRes;
 }
 
-async function assertSafePublicUrl(rawUrl: string, skipDns: boolean): Promise<URL> {
+// A second DNS lookup in fetch() would allow rebinding after validation. Keep the
+// original URL for Host and TLS, and use only this hop's checked answers on retries.
+function pinnedWebGet(addresses: dns.LookupAddress[]): FetchLike {
+  return async (url, init) => {
+    const transport = url.startsWith('https:') ? https : http;
+    const requestHeaders: http.OutgoingHttpHeaders = { 'Accept-Encoding': 'gzip, deflate' };
+    new Headers(init.headers).forEach((value, key) => {
+      requestHeaders[key] = value;
+    });
+    const res = await new Promise<http.IncomingMessage>((resolve, reject) => {
+      transport.get(
+        url,
+        {
+          agent: false,
+          signal: init.signal ?? undefined,
+          headers: requestHeaders,
+          lookup: (_host, options, cb) => {
+            if (options.all) cb(null, addresses);
+            else cb(null, addresses[0]!.address, addresses[0]!.family);
+          },
+        },
+        resolve,
+      ).on('error', reject);
+    });
+    const status = res.statusCode ?? 502;
+    const headers = new Headers();
+    if (res.headers.location) headers.set('location', res.headers.location);
+    if (res.headers['content-type']) headers.set('content-type', res.headers['content-type']);
+    if (status >= 300 || status === 204 || status === 205) {
+      res.destroy();
+      return new Response(null, { status, headers });
+    }
+    const encoding = res.headers['content-encoding']?.toLowerCase();
+    const body = Readable.toWeb(res) as ReadableStream<Uint8Array<ArrayBuffer>>;
+    return new Response(
+      encoding === 'gzip' || encoding === 'deflate' ? body.pipeThrough(new DecompressionStream(encoding)) : body,
+      { status, headers },
+    );
+  };
+}
+
+async function assertSafePublicUrl(rawUrl: string, fetchImpl?: FetchLike): Promise<{ url: URL; get: FetchLike }> {
   let parsed: URL;
   try {
     parsed = new URL(rawUrl);
@@ -3326,10 +3370,12 @@ async function assertSafePublicUrl(rawUrl: string, skipDns: boolean): Promise<UR
   if (parsed.username || parsed.password) {
     throw new Error('URLs with embedded credentials are not allowed');
   }
-  const host = parsed.hostname.replace(/^\[|\]$/g, '').toLowerCase();
+  const host = parsed.hostname.replace(/^\[|\]$/g, '').toLowerCase().replace(/\.$/, '');
   if (
     !host ||
+    host.endsWith('.') ||
     host === 'localhost' ||
+    host.endsWith('.localhost') ||
     host.endsWith('.local') ||
     host.endsWith('.internal') ||
     host === 'metadata' ||
@@ -3344,18 +3390,15 @@ async function assertSafePublicUrl(rawUrl: string, skipDns: boolean): Promise<UR
   if (ipVer === 6 && isBlockedIpv6(host)) {
     throw new Error(`Blocked private IPv6 address: ${host}`);
   }
-  if (ipVer === 0 && !skipDns) {
-    const addrs = await dns.promises.lookup(host, { all: true });
-    for (const a of addrs) {
-      if (a.family === 4 && isBlockedIpv4(a.address)) {
-        throw new Error(`Blocked resolved private IPv4 address for ${host}`);
-      }
-      if (a.family === 6 && isBlockedIpv6(a.address)) {
-        throw new Error(`Blocked resolved private IPv6 address for ${host}`);
-      }
-    }
+  // A custom transport owns resolution (e.g. offline fixtures). Always pin native requests.
+  if (ipVer === 0 && (!fetchImpl || fetchImpl === globalThis.fetch)) {
+    const addrs = await dns.promises.lookup(parsed.hostname, { all: true });
+    if (!addrs.length) throw new Error(`Unable to resolve host: ${host}`);
+    const blocked = addrs.find(isBlockedWebDnsAddress);
+    if (blocked) throw new Error(`Blocked resolved private IPv${blocked.family} address for ${host}`);
+    return { url: parsed, get: pinnedWebGet(addrs) };
   }
-  return parsed;
+  return { url: parsed, get: fetchImpl ?? globalThis.fetch };
 }
 
 function htmlToCleanText(html: string): { title: string; text: string } {
@@ -3386,13 +3429,14 @@ export async function runWebFetch(
   maxChars = 20_000,
   fetchImpl?: FetchLike,
 ): Promise<{ ok: boolean; url: string; title?: string; content: string; truncated?: boolean; error?: string }> {
-  let targetUrl: URL;
+  let target: { url: URL; get: FetchLike };
   try {
-    targetUrl = await assertSafePublicUrl(rawUrl, Boolean(fetchImpl));
+    target = await assertSafePublicUrl(rawUrl, fetchImpl);
   } catch (err) {
     return { ok: false, url: rawUrl, content: '', error: err instanceof Error ? err.message : String(err) };
   }
 
+  const targetUrl = target.url;
   const fetchFn: FetchLike = fetchImpl ?? (globalThis.fetch as unknown as FetchLike);
   const cfg = readWebServicesConfig(dataDir);
   const provider = resolveWebProvider(cfg, 'fetch');
@@ -3435,12 +3479,12 @@ export async function runWebFetch(
   }
 
   try {
-    let current = targetUrl;
+    let current = target;
     let resp: Response | null = null;
     for (let hops = 0; hops < 4; hops++) {
       resp = await fetchWithTransientRetry(
-        fetchFn,
-        current.toString(),
+        current.get,
+        current.url.toString(),
         {
           method: 'GET',
           headers: {
@@ -3455,13 +3499,13 @@ export async function runWebFetch(
       if (resp.status >= 300 && resp.status < 400) {
         const loc = resp.headers.get('location');
         if (!loc) break;
-        current = await assertSafePublicUrl(new URL(loc, current).toString(), Boolean(fetchImpl));
+        current = await assertSafePublicUrl(new URL(loc, current.url).toString(), fetchImpl);
         continue;
       }
       break;
     }
     if (!resp || !resp.ok) {
-      return { ok: false, url: current.toString(), content: '', error: `HTTP ${resp?.status ?? 0}` };
+      return { ok: false, url: current.url.toString(), content: '', error: `HTTP ${resp?.status ?? 0}` };
     }
     const ct = (resp.headers.get('content-type') ?? '').toLowerCase();
     const raw = (await resp.text()).slice(0, 1024 * 1024);
@@ -3469,7 +3513,7 @@ export async function runWebFetch(
     const truncated = text.length > maxChars;
     return {
       ok: true,
-      url: current.toString(),
+      url: current.url.toString(),
       ...(title ? { title } : {}),
       content: text.slice(0, maxChars),
       truncated,
