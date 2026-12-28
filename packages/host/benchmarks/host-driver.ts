@@ -1,4 +1,5 @@
 import { spawn, type ChildProcess } from 'node:child_process';
+import { randomUUID } from 'node:crypto';
 import fs from 'node:fs';
 import net from 'node:net';
 import os from 'node:os';
@@ -38,7 +39,7 @@ export interface SpawnedHostHandle {
   dataDir: string;
   workspaceDir: string;
   stderrTail: () => string;
-  restart: () => Promise<void>;
+  restart: (opts?: { crash?: boolean }) => Promise<void>;
   stop: () => Promise<void>;
 }
 
@@ -95,7 +96,7 @@ export async function spawnHostProcess(opts: {
     }
   };
 
-  const stopProcessOnly = async () => {
+  const stopProcessOnly = async (crash = false) => {
     const proc = child;
     child = null;
     if (!proc) return;
@@ -113,7 +114,7 @@ export async function spawnHostProcess(opts: {
           resolve();
         });
         try {
-          proc.kill('SIGTERM');
+          proc.kill(crash ? 'SIGKILL' : 'SIGTERM');
         } catch {
           clearTimeout(timer);
           resolve();
@@ -214,8 +215,8 @@ export async function spawnHostProcess(opts: {
     dataDir,
     workspaceDir,
     stderrTail: () => stderrLines.join('\n'),
-    restart: async () => {
-      await stopProcessOnly();
+    restart: async (opts) => {
+      await stopProcessOnly(opts?.crash);
       await startProcess();
     },
     stop,
@@ -300,7 +301,6 @@ export class HostBenchClient {
   private sseAbort: AbortController | null = null;
   private sseLoopPromise: Promise<void> | null = null;
   private readonly sseListeners = new Set<(evt: SseEventEnvelope) => void>();
-  private nonceSeq = 0;
 
   constructor(
     readonly baseUrl: string,
@@ -429,6 +429,20 @@ export class HostBenchClient {
         // aborted on close
       }
     })();
+  }
+
+  /** Authenticated raw transport for cases exercising SSE, voice and member provisioning. */
+  async fetchLocal(route: string, init: RequestInit = {}): Promise<Response> {
+    const url = new URL(route, this.baseUrl);
+    if (url.origin !== new URL(this.baseUrl).origin) throw new Error('Expected a local Host route');
+    const headers = new Headers(init.headers);
+    if (url.pathname.startsWith('/admin/api/')) {
+      headers.set('Cookie', this.adminCookie);
+      headers.set('x-rokbot-csrf', '1');
+    } else {
+      headers.set('Authorization', `Bearer ${this.token}`);
+    }
+    return fetch(url, { ...init, headers, redirect: 'error' });
   }
 
   async rpc<T = unknown>(method: string, args: Record<string, unknown> = {}): Promise<T> {
@@ -721,7 +735,7 @@ export class HostBenchClient {
     prompt: string,
     extra?: { attachmentPaths?: string[]; attachmentNames?: string[] },
   ): Promise<{ clientNonce: string; sentAtMs: number }> {
-    const clientNonce = `bench-${++this.nonceSeq}-${Date.now()}`;
+    const clientNonce = `bench-${randomUUID()}`;
     const sentAtMs = Date.now();
     await this.rpc('sendPrompt', {
       agentId,
@@ -744,6 +758,7 @@ export class HostBenchClient {
       onRunningDelayMs?: number;
       waitForWorkers?: boolean;
     } = {},
+    dispatch?: () => Promise<unknown>,
   ): Promise<SseTurnMetrics> {
     const timeoutMs = opts.timeoutMs ?? 60_000;
     const deadline = startedAtMs + timeoutMs;
@@ -813,6 +828,8 @@ export class HostBenchClient {
     this.sseListeners.add(listener);
 
     try {
+      // A fast Host can stream or even settle before the admission RPC responds.
+      if (dispatch) await dispatch();
       while (Date.now() < deadline) {
         const agent = await this.getAgent(agentId);
         const isRunning = Boolean(agent.isRunning);
@@ -969,8 +986,9 @@ export class HostBenchClient {
   ): Promise<SseTurnMetrics> {
     const before = await this.getTranscriptTail(agentId, 160);
     const sinceIds = new Set(before.map((e) => e.id).filter((id): id is string => Boolean(id)));
-    const { sentAtMs } = await this.firePromptAsync(agentId, prompt);
-    return this.waitForAgentSettle(agentId, sinceIds, sentAtMs, opts);
+    return this.waitForAgentSettle(agentId, sinceIds, Date.now(), opts, () =>
+      this.firePromptAsync(agentId, prompt),
+    );
   }
 
   async sendPromptWithAttachments(
@@ -986,11 +1004,9 @@ export class HostBenchClient {
   ): Promise<SseTurnMetrics> {
     const before = await this.getTranscriptTail(agentId, 160);
     const sinceIds = new Set(before.map((e) => e.id).filter((id): id is string => Boolean(id)));
-    const { sentAtMs } = await this.firePromptAsync(agentId, prompt, {
-      attachmentPaths,
-      attachmentNames,
-    });
-    return this.waitForAgentSettle(agentId, sinceIds, sentAtMs, opts);
+    return this.waitForAgentSettle(agentId, sinceIds, Date.now(), opts, () =>
+      this.firePromptAsync(agentId, prompt, { attachmentPaths, attachmentNames }),
+    );
   }
 
   async runVoiceCallSession(

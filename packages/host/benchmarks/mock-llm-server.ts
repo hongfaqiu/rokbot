@@ -571,7 +571,10 @@ export class PrefixContinuityTracker {
     }
 
     let breakReason: WireBreakReason = 'cold_start';
-    let matchedPrefixMessages = 0;
+    const matchedPrefixMessages = prev ? countSharedPrefix(prev.messageHashes, msgHashes) : 0;
+    const firstMismatchIndex = prev && matchedPrefixMessages < prev.messageHashes.length
+      ? matchedPrefixMessages
+      : null;
     let estimatedCachedTokens = 0;
 
     if (prev) {
@@ -582,7 +585,6 @@ export class PrefixContinuityTracker {
         // System prompt still precedes tools in many providers, count partial conservatively as 0
         estimatedCachedTokens = 0;
       } else {
-        matchedPrefixMessages = countSharedPrefix(prev.messageHashes, msgHashes);
         const exactFullMatchAnyParent =
           Boolean(forkFromParentKey) &&
           nonSidecarHistory.some(
@@ -594,8 +596,7 @@ export class PrefixContinuityTracker {
           );
         const isWarmPrefix =
           matchedPrefixMessages === prev.messageHashes.length ||
-          (matchedPrefixMessages > 0 && matchedPrefixMessages === msgHashes.length) ||
-          exactFullMatchAnyParent;
+          (msgHashes.length >= prev.messageHashes.length && exactFullMatchAnyParent);
         if (isWarmPrefix) {
           breakReason = 'warm_append';
         } else {
@@ -651,15 +652,24 @@ export class PrefixContinuityTracker {
       model: String(body.model ?? ''),
       messageCount: msgs.length,
       systemPromptChars,
+      systemUtf8Bytes: Buffer.byteLength(fullSystemText),
       systemPromptTokens,
       rawSystemPrompt,
       toolsCount: toolsMeta.count,
       toolsBytes: toolsMeta.bytes,
+      // Keep the legacy scoring input (zero for both absent tools and []).
+      toolsUtf8Bytes: body.tools?.length === 0 ? 2 : toolsMeta.bytes,
       toolsDigest: toolsMeta.digest,
       toolsCanonicalSorted: toolsMeta.canonicalSorted,
       systemDigest,
       breakReason,
+      rebuildReason: breakReason === 'cold_start' || breakReason === 'warm_append'
+        ? null
+        : breakReason === 'history_mutated' && prev && msgs.length < prev.messageHashes.length
+          ? 'history_shortened'
+          : breakReason,
       matchedPrefixMessages,
+      firstMismatchIndex,
       estimatedPromptTokens: totalPromptTokens,
       estimatedCachedTokens,
       cacheHitRatio,

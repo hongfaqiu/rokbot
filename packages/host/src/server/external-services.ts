@@ -26,19 +26,37 @@ export type ExternalOAuthResolver = (accountId: string) => Promise<{
   chatgptAccountId?: string | null;
 }>;
 
-const oauthResolvers = new Map<string, ExternalOAuthResolver>();
-
-export function registerExternalOAuthResolver(dataDir: string, resolver: ExternalOAuthResolver): void {
-  oauthResolvers.set(path.resolve(dataDir), resolver);
+// Registrations belong to live servers, independent of cached configuration files.
+// A replacement may start before its predecessor stops, in either teardown order.
+function resolverRegistry<T>() {
+  const byDir = new Map<string, Array<{ token: symbol; resolver: T }>>();
+  return {
+    register(dataDir: string, resolver: T): symbol {
+      const key = path.resolve(dataDir);
+      const entries = byDir.get(key) ?? [];
+      const token = Symbol();
+      entries.push({ token, resolver });
+      byDir.set(key, entries);
+      return token;
+    },
+    unregister(dataDir: string, token: symbol): void {
+      const key = path.resolve(dataDir);
+      const entries = byDir.get(key);
+      if (!entries) return;
+      const index = entries.findIndex((entry) => entry.token === token);
+      if (index !== -1) entries.splice(index, 1);
+      if (!entries.length) byDir.delete(key);
+    },
+    get(dataDir: string): T | undefined {
+      return byDir.get(path.resolve(dataDir))?.at(-1)?.resolver;
+    },
+  };
 }
 
-export function unregisterExternalOAuthResolver(dataDir: string): void {
-  oauthResolvers.delete(path.resolve(dataDir));
-}
-
-function getExternalOAuthResolver(dataDir: string): ExternalOAuthResolver | undefined {
-  return oauthResolvers.get(path.resolve(dataDir));
-}
+const oauthResolvers = resolverRegistry<ExternalOAuthResolver>();
+export const registerExternalOAuthResolver = oauthResolvers.register;
+export const unregisterExternalOAuthResolver = oauthResolvers.unregister;
+const getExternalOAuthResolver = oauthResolvers.get;
 
 export interface ExternalAdminMediaResolver {
   getVoiceConfig(): VoiceFileConfig | null;
@@ -47,22 +65,10 @@ export interface ExternalAdminMediaResolver {
   getWebServicesConfig(fileFallback: WebServicesFileConfig | null): WebServicesFileConfig | null;
 }
 
-const adminMediaResolvers = new Map<string, ExternalAdminMediaResolver>();
-
-export function registerExternalAdminMediaResolver(
-  dataDir: string,
-  resolver: ExternalAdminMediaResolver,
-): void {
-  adminMediaResolvers.set(path.resolve(dataDir), resolver);
-}
-
-export function unregisterExternalAdminMediaResolver(dataDir: string): void {
-  adminMediaResolvers.delete(path.resolve(dataDir));
-}
-
-function getExternalAdminMediaResolver(dataDir: string): ExternalAdminMediaResolver | undefined {
-  return adminMediaResolvers.get(path.resolve(dataDir));
-}
+const adminMediaResolvers = resolverRegistry<ExternalAdminMediaResolver>();
+export const registerExternalAdminMediaResolver = adminMediaResolvers.register;
+export const unregisterExternalAdminMediaResolver = adminMediaResolvers.unregister;
+const getExternalAdminMediaResolver = adminMediaResolvers.get;
 
 interface CachedJsonEntry<T> {
   mtimeMs: number;

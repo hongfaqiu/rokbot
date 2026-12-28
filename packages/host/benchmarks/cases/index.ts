@@ -1,4 +1,5 @@
 import type { BenchCaseSpec, BenchSuite } from '../types.js';
+import { ARCHITECTURE_STRESS_CASES } from './architecture-stress.js';
 import { INTERJECTION_DUAL_BRAIN_CASES } from './interjection-dual-brain.js';
 import { PRODUCT_POLISH_CASES } from './product-polish.js';
 import { RELIABILITY_CASES } from './reliability.js';
@@ -11,6 +12,7 @@ export const ALL_BENCH_CASES: readonly BenchCaseSpec[] = [
   ...INTERJECTION_DUAL_BRAIN_CASES,
   ...PRODUCT_POLISH_CASES,
   ...RELIABILITY_CASES,
+  ...ARCHITECTURE_STRESS_CASES,
 ];
 
 export function selectBenchCases(opts: {

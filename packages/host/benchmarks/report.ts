@@ -10,6 +10,7 @@ import type {
   AbBenchmarkReport,
   CaseExecutionResult,
   HostBenchmarkReport,
+  WireSummary,
 } from './types.js';
 
 type CaseWithTelemetry = CaseExecutionResult & {
@@ -74,19 +75,19 @@ function fmtDelta(v: number, suffix = ''): string {
 }
 
 function fmtKb(v: number | null): string {
-  return v === null ? 'n/a' : `${v.toFixed(1)} KB`;
+  return v === null ? 'n/a' : `${v.toFixed(1)} KiB`;
 }
 
 function fmtKbDelta(baseVal: number | null, headVal: number | null): string {
   if (baseVal === null || headVal === null) return 'n/a';
   const d = headVal - baseVal;
-  return `${d > 0 ? '+' : ''}${d.toFixed(1)} KB`;
+  return `${d > 0 ? '+' : ''}${d.toFixed(1)} KiB`;
 }
 
 function fmtToolsTelemetry(count: number | null, kb: number | null): string {
   if (count === null && kb === null) return 'n/a';
   const c = count === null ? 'n/a' : count.toFixed(1);
-  const k = kb === null ? 'n/a' : `${kb.toFixed(1)} KB`;
+  const k = kb === null ? 'n/a' : `${kb.toFixed(1)} KiB`;
   return `${c} / ${k}`;
 }
 
@@ -146,33 +147,75 @@ function fmtSubScores(sub: CaseSubScores | undefined): string {
   return `${Math.round(sub.correctness)}/${Math.round(sub.latency)}/${cachePart}/${Math.round(sub.efficiency)}/${Math.round(sub.hygiene)}`;
 }
 
+export function summarizeContinuity(cases: readonly CaseExecutionResult[]): WireSummary {
+  let warmAppends = 0;
+  let followUps = 0;
+  const rebuildReasons: Record<string, number> = {};
+  const firstMismatchIndices: Record<string, number> = {};
+  for (const c of cases) {
+    warmAppends += c.wireBreakReasons.warm_append ?? 0;
+    for (const [reason, n] of Object.entries(c.wireBreakReasons)) {
+      if (reason !== 'cold_start') followUps += n;
+    }
+    for (const [reason, n] of Object.entries(c.wireRebuildReasons ?? c.wireBreakReasons)) {
+      if (reason === 'cold_start' || reason === 'warm_append') continue;
+      rebuildReasons[reason] = (rebuildReasons[reason] ?? 0) + n;
+    }
+    for (const [index, n] of Object.entries(c.wireFirstMismatchIndices ?? {})) {
+      firstMismatchIndices[index] = (firstMismatchIndices[index] ?? 0) + n;
+    }
+  }
+  return {
+    warmAppends, followUps, warmAppendRatio: followUps ? warmAppends / followUps : null,
+    rebuildReasons, firstMismatchIndices,
+  };
+}
+
+function counts(histogram: Record<string, number>): string {
+  return Object.entries(histogram).map(([key, n]) => `${key}=${n}`).join(', ') || 'none';
+}
+
+function fmtContinuity(report: HostBenchmarkReport): string {
+  const wire = report.wireSummary ?? summarizeContinuity(report.cases);
+  return `warmAppendRatio=${fmtPct(wire.warmAppendRatio)} (${wire.warmAppends}/${wire.followUps}) · rebuildReason ${counts(wire.rebuildReasons)} · firstMismatchIndex ${counts(wire.firstMismatchIndices)}`;
+}
+
+function criticalGates(report: HostBenchmarkReport): string[] {
+  const { p0Violations, p1Violations } = report.scorecard;
+  const violations = [...p0Violations, ...p1Violations];
+  return [
+    `CRITICAL_GATES=${violations.length ? 'FAIL' : 'PASS'} · P0=${p0Violations.length} P1=${p1Violations.length}`,
+    ...violations.map((v) => `[${v.severity.toUpperCase()}] ${v.caseId} / ${v.code} — ${v.message.replace(/\s+/g, ' ')}`),
+  ];
+}
+
+function gateMarkdown(report: HostBenchmarkReport, label = ''): string[] {
+  const [status, ...details] = criticalGates(report);
+  return [`- **${label}${status}**`, ...details.map((line) => `  - ${line}`)];
+}
+
 function summarizeTelemetry(cases: readonly CaseWithTelemetry[]): WireTelemetrySummary {
-  const sysChars = cases
-    .map((c) => c.avgSystemPromptChars)
-    .filter((v): v is number => typeof v === 'number' && Number.isFinite(v) && v >= 0);
-  const toolCounts = cases
-    .map((c) => c.avgToolsCount)
-    .filter((v): v is number => typeof v === 'number' && Number.isFinite(v) && v >= 0);
-  const toolBytes = cases
-    .map((c) => c.avgToolsBytes)
-    .filter((v): v is number => typeof v === 'number' && Number.isFinite(v) && v >= 0);
+  // Weight wire sizes by request count. Older reports have no byte measurement
+  // for system text, so leave it unknown instead of labeling UTF-16 length as KB.
+  function perRequest(get: (c: CaseWithTelemetry) => number | undefined, unit = 1) {
+    let total = 0;
+    let n = 0;
+    for (const c of cases) {
+      const value = get(c);
+      if (value === undefined || !Number.isFinite(value)) continue;
+      total += value * c.wireRequests;
+      n += c.wireRequests;
+    }
+    return n ? Number((total / n / unit).toFixed(1)) : null;
+  }
   const silentGaps = cases
     .map((c) => c.maxSilentGapMs)
     .filter((v): v is number => typeof v === 'number' && Number.isFinite(v) && v >= 0);
 
   return {
-    avgSystemPromptKb:
-      sysChars.length > 0
-        ? Number((sysChars.reduce((s, v) => s + v, 0) / sysChars.length / 1024).toFixed(1))
-        : null,
-    avgToolsCount:
-      toolCounts.length > 0
-        ? Number((toolCounts.reduce((s, v) => s + v, 0) / toolCounts.length).toFixed(1))
-        : null,
-    avgToolsKb:
-      toolBytes.length > 0
-        ? Number((toolBytes.reduce((s, v) => s + v, 0) / toolBytes.length / 1024).toFixed(1))
-        : null,
+    avgSystemPromptKb: perRequest((c) => c.avgSystemUtf8Bytes, 1024),
+    avgToolsCount: perRequest((c) => c.avgToolsCount),
+    avgToolsKb: perRequest((c) => c.avgToolsUtf8Bytes ?? c.avgToolsBytes, 1024),
     maxSilentGapMs: silentGaps.length > 0 ? Math.round(Math.max(...silentGaps)) : null,
   };
 }
@@ -190,6 +233,7 @@ export function renderSingleMarkdown(report: HostBenchmarkReport): string {
   const lines: string[] = [
     `# RokBot Host UX Benchmark — ${report.target.label}`,
     '',
+    ...gateMarkdown(report),
     `- **Time**: ${report.createdAtIso}`,
     `- **Tier / Suite / Mode / Runs**: \`${report.tier}\` / \`${report.suite}\` / \`${report.target.mode}\` / \`${report.runs}\``,
     `- **Overall Score**: **${sc.overallScore.toFixed(2)} / 100**${weightedCount > 0 ? ` (${weightedCount} weighted priority cases)` : ''}`,
@@ -198,10 +242,10 @@ export function renderSingleMarkdown(report: HostBenchmarkReport): string {
     `- **P50 / P95 TTFT**: ${fmtMs(sc.p50TtftMs)} / ${fmtMs(sc.p95TtftMs)}`,
     `- **P50 / P95 Host Overhead**: ${fmtMs(sc.p50HostOverheadMs)} / ${fmtMs(sc.p95HostOverheadMs)}`,
     `- **Avg Latency / Steps**: ${fmtMs(sc.avgLatencyMs)} / ${sc.avgSteps}`,
-    `- **Avg KV Cache Hit**: ${fmtPct(sc.avgCacheHitRate)}`,
+    `- **Estimated Avg KV Cache Hit**: ${fmtPct(sc.avgCacheHitRate)}`,
+    `- **Classified continuity**: ${fmtContinuity(report)}`,
     `- **Host Wire Overhead**: Avg System Prompt=${fmtKb(tele.avgSystemPromptKb)}, Avg Tools=${fmtToolsTelemetry(tele.avgToolsCount, tele.avgToolsKb)}, Max Silent Gap=${fmtMs(tele.maxSilentGapMs)}`,
     `- **Total Cost**: $${sc.totalCostUsd.toFixed(4)}`,
-    `- **Violations**: P0=${sc.p0Violations.length}, P1=${sc.p1Violations.length}`,
     '',
     '## Dimension Breakdown',
     '',
@@ -226,7 +270,7 @@ export function renderSingleMarkdown(report: HostBenchmarkReport): string {
   for (const c of cases) {
     const note = [...c.violations.map((v) => `[${v.severity.toUpperCase()}:${v.code}]`), ...c.notes]
       .join('; ')
-      .replace(/\|/g, '/');
+      .replace(/\|/g, '/').replace(/\s+/g, ' ');
     lines.push(
       `| \`${c.id}\` | ${fmtCaseWeightMd(c.caseWeight)} | ${c.dimension} | ${c.passed ? 'PASS' : 'FAIL'} | ${c.objectiveScore.toFixed(1)} | ${fmtSubScores(c.subScores)} | ${fmtMs(c.ttftMs)} | ${fmtMs(c.hostOverheadMs)} | ${fmtMs(c.latencyMs)} | ${c.steps} | ${fmtPct(c.cacheHitRate)} | ${note} |`,
     );
@@ -254,6 +298,10 @@ export function renderAbMarkdown(report: AbBenchmarkReport): string {
   const lines: string[] = [
     `# RokBot Host UX A/B Benchmark Report`,
     '',
+    ...gateMarkdown(report.base, 'Base '),
+    ...gateMarkdown(report.head, 'Head '),
+    `- **Base classified continuity**: ${fmtContinuity(report.base)}`,
+    `- **Head classified continuity**: ${fmtContinuity(report.head)}`,
     `- **Verdict**: **${cmp.verdict}** (Winner: **${cmp.winner}**, Δ = **${fmtDelta(cmp.overallDelta)}**)`,
     `- **Base**: \`${report.base.target.label}\` (mode: \`${report.base.target.mode}\`) — **${b.overallScore.toFixed(2)} / 100** (${fmtDistributionInline(bDist, b.totalCases)})`,
     `- **Head**: \`${report.head.target.label}\` (mode: \`${report.head.target.mode}\`) — **${h.overallScore.toFixed(2)} / 100** (${fmtDistributionInline(hDist, h.totalCases)})`,
@@ -276,9 +324,9 @@ export function renderAbMarkdown(report: AbBenchmarkReport): string {
     `| P95 Host Overhead ms | ${fmtMs(b.p95HostOverheadMs)} | ${fmtMs(h.p95HostOverheadMs)} | ${fmtMsDelta(b.p95HostOverheadMs, h.p95HostOverheadMs)} |`,
     `| Avg Latency | ${fmtMs(b.avgLatencyMs)} | ${fmtMs(h.avgLatencyMs)} | ${cmp.metricDeltas.avgLatencyMsDelta > 0 ? '+' : ''}${cmp.metricDeltas.avgLatencyMsDelta}ms |`,
     `| Avg Steps | ${b.avgSteps} | ${h.avgSteps} | ${fmtDelta(cmp.metricDeltas.avgStepsDelta)} |`,
-    `| Avg KV Cache Hit | ${fmtPct(b.avgCacheHitRate)} | ${fmtPct(h.avgCacheHitRate)} | ${cmp.metricDeltas.avgCacheHitRateDelta === null ? 'n/a' : fmtDelta(cmp.metricDeltas.avgCacheHitRateDelta * 100, 'pp')} |`,
-    `| Avg System Prompt KB | ${fmtKb(bTele.avgSystemPromptKb)} | ${fmtKb(hTele.avgSystemPromptKb)} | ${fmtKbDelta(bTele.avgSystemPromptKb, hTele.avgSystemPromptKb)} |`,
-    `| Avg Tools Count / KB | ${fmtToolsTelemetry(bTele.avgToolsCount, bTele.avgToolsKb)} | ${fmtToolsTelemetry(hTele.avgToolsCount, hTele.avgToolsKb)} | ${fmtToolsDelta(bTele.avgToolsCount, hTele.avgToolsCount, bTele.avgToolsKb, hTele.avgToolsKb)} |`,
+    `| Estimated Avg KV Cache Hit | ${fmtPct(b.avgCacheHitRate)} | ${fmtPct(h.avgCacheHitRate)} | ${cmp.metricDeltas.avgCacheHitRateDelta === null ? 'n/a' : fmtDelta(cmp.metricDeltas.avgCacheHitRateDelta * 100, 'pp')} |`,
+    `| Avg System Prompt KB (UTF-8, KiB) | ${fmtKb(bTele.avgSystemPromptKb)} | ${fmtKb(hTele.avgSystemPromptKb)} | ${fmtKbDelta(bTele.avgSystemPromptKb, hTele.avgSystemPromptKb)} |`,
+    `| Avg Tools Count / KB (UTF-8, KiB) | ${fmtToolsTelemetry(bTele.avgToolsCount, bTele.avgToolsKb)} | ${fmtToolsTelemetry(hTele.avgToolsCount, hTele.avgToolsKb)} | ${fmtToolsDelta(bTele.avgToolsCount, hTele.avgToolsCount, bTele.avgToolsKb, hTele.avgToolsKb)} |`,
     `| Max Silent Gap ms | ${fmtMs(bTele.maxSilentGapMs)} | ${fmtMs(hTele.maxSilentGapMs)} | ${fmtMsDelta(bTele.maxSilentGapMs, hTele.maxSilentGapMs)} |`,
     `| Total Cost | $${b.totalCostUsd.toFixed(4)} | $${h.totalCostUsd.toFixed(4)} | ${fmtDelta(cmp.metricDeltas.totalCostUsdDelta, ' USD')} |`,
     `| P0 / P1 Violations | ${b.p0Violations.length} / ${b.p1Violations.length} | ${h.p0Violations.length} / ${h.p1Violations.length} | — |`,
@@ -340,8 +388,10 @@ export function printSingleSummary(report: HostBenchmarkReport): void {
   const weightedCount = cases.filter((c) => (c.caseWeight ?? 1) > 1.001).length;
   console.log('');
   console.log(`=== RokBot Host UX Benchmark: ${report.target.label} (${report.target.mode}) ===`);
+  console.log(criticalGates(report).join('\n'));
+  console.log(fmtContinuity(report));
   console.log(
-    `Overall: ${sc.overallScore.toFixed(2)}/100 | Pass: ${sc.passedCases}/${sc.totalCases} (${fmtPct(sc.passRate)}) | P50 TTFT: ${fmtMs(sc.p50TtftMs)} | Host Overhead P50/P95: ${fmtMs(sc.p50HostOverheadMs)}/${fmtMs(sc.p95HostOverheadMs)} | Cache: ${fmtPct(sc.avgCacheHitRate)} | P0=${sc.p0Violations.length} P1=${sc.p1Violations.length}`,
+    `Overall: ${sc.overallScore.toFixed(2)}/100 | Pass: ${sc.passedCases}/${sc.totalCases} (${fmtPct(sc.passRate)}) | P50 TTFT: ${fmtMs(sc.p50TtftMs)} | Host Overhead P50/P95: ${fmtMs(sc.p50HostOverheadMs)}/${fmtMs(sc.p95HostOverheadMs)} | Estimated cache hit: ${fmtPct(sc.avgCacheHitRate)} | P0=${sc.p0Violations.length} P1=${sc.p1Violations.length}`,
   );
   console.log(`Distribution: ${fmtDistributionInline(sc.distribution, sc.totalCases)}`);
   console.log(
@@ -377,6 +427,10 @@ export function printAbSummary(report: AbBenchmarkReport): void {
 
   console.log('');
   console.log('=== RokBot Host UX A/B Benchmark Summary ===');
+  for (const [side, target] of [['Base', report.base], ['Head', report.head]] as const) {
+    console.log(side, criticalGates(target).join('\n'));
+    console.log(side, fmtContinuity(target));
+  }
   console.log(`Base : ${report.base.target.label} (${report.base.target.mode}) -> ${b.overallScore.toFixed(2)}/100`);
   console.log(`Head : ${report.head.target.label} (${report.head.target.mode}) -> ${h.overallScore.toFixed(2)}/100`);
   console.log(
@@ -385,7 +439,7 @@ export function printAbSummary(report: AbBenchmarkReport): void {
   console.log(`Dist Base: ${fmtDistributionInline(b.distribution, b.totalCases)}`);
   console.log(`Dist Head: ${fmtDistributionInline(h.distribution, h.totalCases)}`);
   console.log(
-    `Pass: ${fmtPct(b.passRate)} -> ${fmtPct(h.passRate)} | P50 TTFT: ${fmtMs(b.p50TtftMs)} -> ${fmtMs(h.p50TtftMs)} | Host Overhead P50/P95: ${fmtMs(b.p50HostOverheadMs)}/${fmtMs(b.p95HostOverheadMs)} -> ${fmtMs(h.p50HostOverheadMs)}/${fmtMs(h.p95HostOverheadMs)} | Cache: ${fmtPct(b.avgCacheHitRate)} -> ${fmtPct(h.avgCacheHitRate)}`,
+    `Pass: ${fmtPct(b.passRate)} -> ${fmtPct(h.passRate)} | P50 TTFT: ${fmtMs(b.p50TtftMs)} -> ${fmtMs(h.p50TtftMs)} | Host Overhead P50/P95: ${fmtMs(b.p50HostOverheadMs)}/${fmtMs(b.p95HostOverheadMs)} -> ${fmtMs(h.p50HostOverheadMs)}/${fmtMs(h.p95HostOverheadMs)} | Estimated cache hit: ${fmtPct(b.avgCacheHitRate)} -> ${fmtPct(h.avgCacheHitRate)}`,
   );
   console.log(
     `Wire Overhead: sysPrompt ${fmtKb(bTele.avgSystemPromptKb)} -> ${fmtKb(hTele.avgSystemPromptKb)} | tools ${fmtToolsTelemetry(bTele.avgToolsCount, bTele.avgToolsKb)} -> ${fmtToolsTelemetry(hTele.avgToolsCount, hTele.avgToolsKb)} | maxSilentGap ${fmtMs(bTele.maxSilentGapMs)} -> ${fmtMs(hTele.maxSilentGapMs)}`,

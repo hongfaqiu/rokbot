@@ -54,11 +54,11 @@ export async function execWebMediaCommsTool(
       size,
       fetchImpl: hooks.fetchImpl,
     });
-    const latencyMs = Math.max(1, Date.now() - genStartMs);
+    const elapsedMs = () => Math.max(1, Date.now() - genStartMs);
     if (!genRes.ok) {
       const allowDemoFallback = hooks.isDemoLlmMode?.() === true && !genRes.configured;
       if (!allowDemoFallback) {
-        return { output: { ok: false, error: genRes.error, latencyMs }, isError: true };
+        return { output: { ok: false, error: genRes.error, latencyMs: elapsedMs() }, isError: true };
       }
       const buf = generateArtisticAvatarPng(prompt, 256);
       const rawName = String(args.fileName ?? `generated-${Date.now()}.png`).replace(/[^A-Za-z0-9._-]/g, '_');
@@ -80,7 +80,7 @@ export async function execWebMediaCommsTool(
           fileName: att.fileName,
           mimeType: 'image/png',
           sizeBytes: buf.length,
-          latencyMs,
+          latencyMs: elapsedMs(),
           source: 'fallback-procedural',
         },
         imageAttachment: att,
@@ -109,7 +109,7 @@ export async function execWebMediaCommsTool(
         fileName: att.fileName,
         mimeType,
         sizeBytes: buf.length,
-        latencyMs,
+        latencyMs: elapsedMs(),
         source: `media:${genRes.model}`,
       },
       imageAttachment: att,

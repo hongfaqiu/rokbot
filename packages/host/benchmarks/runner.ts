@@ -31,6 +31,7 @@ import {
   scoreStepEfficiency,
   scoreWireOverhead,
 } from './scoring/continuous.js';
+import { summarizeContinuity } from './report.js';
 import { runPairwiseJudge } from './scoring/judge.js';
 import type {
   AbBenchmarkReport,
@@ -51,10 +52,14 @@ function averageNullable(values: Array<number | null | undefined>): number | nul
   return nums.reduce((s, v) => s + v, 0) / nums.length;
 }
 
-function summarizeWireRequests(records: readonly WireRequestRecord[]): {
+export function summarizeWireRequests(records: readonly WireRequestRecord[]): {
   count: number;
   warmAppendRatio: number | null;
   breakReasons: Record<string, number>;
+  rebuildReasons: Record<string, number>;
+  firstMismatchIndices: Record<string, number>;
+  avgSystemUtf8Bytes: number | undefined;
+  avgToolsUtf8Bytes: number | undefined;
   avgCacheHitRate: number | null;
   avgSystemPromptChars: number | undefined;
   avgToolsCount: number | undefined;
@@ -70,7 +75,14 @@ function summarizeWireRequests(records: readonly WireRequestRecord[]): {
   forkSharedPrefixRatio: number | null;
 } {
   const breakReasons: Record<string, number> = {};
+  const rebuildReasons: Record<string, number> = {};
+  const firstMismatchIndices: Record<string, number> = {};
   for (const r of records) {
+    if (r.rebuildReason) rebuildReasons[r.rebuildReason] = (rebuildReasons[r.rebuildReason] ?? 0) + 1;
+    if (r.firstMismatchIndex !== null) {
+      const idx = r.firstMismatchIndex;
+      firstMismatchIndices[idx] = (firstMismatchIndices[idx] ?? 0) + 1;
+    }
     breakReasons[r.breakReason] = (breakReasons[r.breakReason] ?? 0) + 1;
   }
   const followUps = records.filter((r) => r.breakReason !== 'cold_start');
@@ -117,6 +129,10 @@ function summarizeWireRequests(records: readonly WireRequestRecord[]): {
     count: records.length,
     warmAppendRatio,
     breakReasons,
+    rebuildReasons,
+    firstMismatchIndices,
+    avgSystemUtf8Bytes: averageNullable(records.map((r) => r.systemUtf8Bytes)) ?? undefined,
+    avgToolsUtf8Bytes: averageNullable(records.map((r) => r.toolsUtf8Bytes)) ?? undefined,
     avgCacheHitRate,
     avgSystemPromptChars,
     avgToolsCount,
@@ -247,6 +263,7 @@ async function executeSingleCaseRun(params: {
   mode: ExecutionModeOpt;
   client: HostBenchClient;
   spawned: SpawnedHostHandle | null;
+  cliPath: string | null;
   dataDir: string | null;
   configuredModel: string;
   configuredSecretNeedles: string[];
@@ -323,6 +340,8 @@ async function executeSingleCaseRun(params: {
     const startMs = Date.now();
 
     const verification = await spec.run({
+      client,
+      cliPath: params.cliPath,
       tier,
       mode,
       agentId,
@@ -346,8 +365,8 @@ async function executeSingleCaseRun(params: {
         return turn;
       },
       firePromptAsync: (prompt) => client.firePromptAsync(agentId, prompt),
-      waitForAgentSettle: async (sinceIds, startedAtMs, opts) => {
-        const turn = await client.waitForAgentSettle(agentId, sinceIds, startedAtMs, opts);
+      waitForAgentSettle: async (sinceIds, startedAtMs, opts, dispatch) => {
+        const turn = await client.waitForAgentSettle(agentId, sinceIds, startedAtMs, opts, dispatch);
         observedTurns.push(turn);
         return turn;
       },
@@ -432,9 +451,9 @@ async function executeSingleCaseRun(params: {
         return turn;
       },
       callSuggestions: (promptDraft, opts) => client.callSuggestions(agentId, promptDraft, opts),
-      restartHostProcess: async () => {
+      restartHostProcess: async (opts) => {
         if (!spawned) return false;
-        await spawned.restart();
+        await spawned.restart(opts);
         await client.reconnectAfterRestart();
         return true;
       },
@@ -476,9 +495,10 @@ async function executeSingleCaseRun(params: {
         : observedTtft !== null
           ? Math.round(observedTtft)
           : null;
+    const injectedDelayMs = verification.ttftInjectedDelayMs ?? wireSummary.avgInjectedDelayMs;
     const hostOverheadMs =
       effectiveTtftMs !== null
-        ? Math.max(0, Math.round(effectiveTtftMs - wireSummary.avgInjectedDelayMs))
+        ? Math.max(0, Math.round(effectiveTtftMs - injectedDelayMs))
         : null;
     const effectiveLatencyMs = verification.latencyMs ?? Date.now() - startMs;
     const effectiveSteps = verification.steps ?? wireRecords.length;
@@ -774,6 +794,7 @@ export async function runHostBenchmark(opts: RunHostBenchmarkOptions): Promise<H
           mode: opts.mode,
           client,
           spawned,
+          cliPath: prepared.cliPath ?? null,
           dataDir: hostDataDir,
           configuredModel,
           configuredSecretNeedles,
@@ -785,7 +806,9 @@ export async function runHostBenchmark(opts: RunHostBenchmarkOptions): Promise<H
       }
 
       const last = perRun[perRun.length - 1]!;
-      const wireSummary = summarizeWireRequests(last.wireRecords);
+      // Count every classified follow-up across repetitions. Never average ratios of
+      // unequal length trajectories, or let the last run overwrite earlier breaks.
+      const wireSummary = summarizeWireRequests(perRun.flatMap((run) => run.wireRecords));
       const avgScore = Number(
         (perRun.reduce((s, r) => s + r.score, 0) / perRun.length).toFixed(2),
       );
@@ -836,6 +859,10 @@ export async function runHostBenchmark(opts: RunHostBenchmarkOptions): Promise<H
         wireRequests: wireSummary.count,
         wireWarmAppendRatio: wireSummary.warmAppendRatio,
         wireBreakReasons: wireSummary.breakReasons,
+        wireRebuildReasons: wireSummary.rebuildReasons,
+        wireFirstMismatchIndices: wireSummary.firstMismatchIndices,
+        avgSystemUtf8Bytes: wireSummary.avgSystemUtf8Bytes,
+        avgToolsUtf8Bytes: wireSummary.avgToolsUtf8Bytes,
         ...(avgSysChars !== null ? { avgSystemPromptChars: Math.round(avgSysChars) } : {}),
         ...(avgToolsCount !== null ? { avgToolsCount: Number(avgToolsCount.toFixed(2)) } : {}),
         ...(avgToolsBytes !== null ? { avgToolsBytes: Math.round(avgToolsBytes) } : {}),
@@ -862,6 +889,7 @@ export async function runHostBenchmark(opts: RunHostBenchmarkOptions): Promise<H
         mode: opts.mode,
       },
       scorecard,
+      wireSummary: summarizeContinuity(caseResults),
       cases: caseResults,
     };
   } finally {

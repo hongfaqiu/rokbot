@@ -2,7 +2,7 @@ import fs from 'node:fs';
 import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { DEFAULT_TIMEOUT_MS } from '../src/box/host-local-box.js';
 import { detectHostSecretScanCommand } from '../src/box/os-sandbox.js';
 import {
@@ -378,9 +378,19 @@ describe('turn responsiveness, SendVoiceNote summary delivery, convergence guard
     });
     const admin = server.auth.setupFirstRun({ username: 'admin', password: 'password123' });
 
-    // GenerateImage returns latencyMs
+    // Hold the real save long enough to detect a timer stopped before PNG persistence.
+    const tools = server.kernel.tools;
+    const save = tools.saveImageAttachment.bind(tools);
+    const persistence = vi.spyOn(tools, 'saveImageAttachment').mockImplementationOnce(async (...args) => {
+      await new Promise((resolve) => setTimeout(resolve, 30));
+      return save(...args);
+    });
     const imgRes = await server.kernel.tools.execute('main', admin.id, 'GenerateImage', { prompt: 'blue sky' });
+    expect(persistence).toHaveBeenCalledOnce();
+    persistence.mockRestore();
     expect(imgRes.isError).toBeFalsy();
+    expect(imgRes.output).toMatchObject({ source: 'fallback-procedural' });
+    expect((imgRes.output as { latencyMs: number }).latencyMs).toBeGreaterThanOrEqual(25);
     expect((imgRes.output as { latencyMs?: number }).latencyMs).toBeGreaterThanOrEqual(1);
 
     // activeProgress.liveStep is preserved while isRunning=true even with zero tracked tasks

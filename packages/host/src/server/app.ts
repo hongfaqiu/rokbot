@@ -247,6 +247,8 @@ export class HostServer {
   readonly rpc: RpcRouter;
   readonly httpServer: http.Server;
 
+  private readonly oauthResolverToken: symbol;
+  private readonly mediaResolverToken: symbol;
   private readonly host: string;
   private readonly requestedPort: number;
   private readonly webDistDir: string;
@@ -306,13 +308,6 @@ export class HostServer {
     this.router.setMagpiePlugins(this.magpiePlugins);
     this.oauthQuota = new OAuthQuotaService(this.db, this.modelOAuth, opts.fetchImpl, this.magpiePlugins);
     this.providerPlugins = new ProviderPluginManager(this.db, opts.fetchImpl);
-    registerExternalOAuthResolver(this.db.dataDir, (accountId) =>
-      this.modelOAuth.resolveAccessTokenWithMeta(accountId),
-    );
-    registerExternalAdminMediaResolver(
-      this.db.dataDir,
-      buildExternalAdminMediaResolver(this.db),
-    );
     this.boxManager = new BoxManager(this.db, {
       boxMode: opts.boxMode,
       defaultExecUrl: opts.boxExecUrl,
@@ -781,6 +776,14 @@ export class HostServer {
       socket.write('HTTP/1.1 404 Not Found\r\nConnection: close\r\n\r\n');
       socket.destroy();
     });
+
+    this.oauthResolverToken = registerExternalOAuthResolver(this.db.dataDir, (accountId) =>
+      this.modelOAuth.resolveAccessTokenWithMeta(accountId),
+    );
+    this.mediaResolverToken = registerExternalAdminMediaResolver(
+      this.db.dataDir,
+      buildExternalAdminMediaResolver(this.db),
+    );
   }
 
   get port(): number {
@@ -968,8 +971,8 @@ export class HostServer {
     this.workbenchBridge.stop();
     await this.tailcat.close().catch(() => {});
     this.modelOAuth.close();
-    unregisterExternalOAuthResolver(this.db.dataDir);
-    unregisterExternalAdminMediaResolver(this.db.dataDir);
+    unregisterExternalOAuthResolver(this.db.dataDir, this.oauthResolverToken);
+    unregisterExternalAdminMediaResolver(this.db.dataDir, this.mediaResolverToken);
     this.workbenchRuntime.tunnelHub.closeAll();
     this.agyRuntime.tunnelHub.closeAll();
     this.agyRuntime.tailcatForwarder.closeAll();

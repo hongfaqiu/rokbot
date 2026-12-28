@@ -1,8 +1,9 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
+  UX_BENCHMARK_DIMENSIONS,
   compareUxScorecards,
   computeWeightedUxScore,
   detectInternalPlumbingLeak,
@@ -12,11 +13,18 @@ import {
   type CaseScoreInput,
 } from '../src/kernel/engine/eval-harness.js';
 import { createHostServer, type HostServer } from '../src/server/app.js';
+import {
+  clearExternalServiceConfigCache, readVoiceConfig, registerExternalAdminMediaResolver,
+  registerExternalOAuthResolver, synthesizeSpeechDirect, unregisterExternalAdminMediaResolver,
+  unregisterExternalOAuthResolver,
+} from '../src/server/external-services.js';
+import { analyzeSourceTree } from '../benchmarks/arch-bench.js';
+import { summarizeWireRequests } from '../benchmarks/runner.js';
 import { selectBenchCases } from '../benchmarks/cases/index.js';
 import { materializeFixture } from '../benchmarks/fixtures.js';
 import { HostBenchClient } from '../benchmarks/host-driver.js';
 import { PrefixContinuityTracker, startMockLlmServer } from '../benchmarks/mock-llm-server.js';
-import { renderAbMarkdown, renderSingleMarkdown } from '../benchmarks/report.js';
+import { renderAbMarkdown, renderSingleMarkdown, summarizeContinuity } from '../benchmarks/report.js';
 import {
   blendContinuousCaseScore,
   scoreCacheContinuity,
@@ -34,6 +42,160 @@ afterEach(async () => {
   while (cleanups.length > 0) {
     await cleanups.pop()!();
   }
+});
+
+describe('architecture regression benchmark', () => {
+  it('registers all 50 distinct cases with valid dimensions, weights and suite membership', () => {
+    const all = selectBenchCases({ suite: 'full' });
+    expect(all).toHaveLength(50);
+    expect(new Set(all.map((c) => c.id)).size).toBe(50);
+    for (const c of all) {
+      expect(c.id).toMatch(/^[a-z0-9-]+$/);
+      expect(UX_BENCHMARK_DIMENSIONS).toContain(c.dimension);
+      expect(['core', 'full']).toContain(c.suite);
+      expect(Number.isFinite(c.caseWeight ?? 1)).toBe(true);
+      expect(c.caseWeight ?? 1).toBeGreaterThan(0);
+    }
+    const stress = [
+      ['abort-followup-race-matrix', 'core', 'reliability', 1.8],
+      ['accepted-prompt-durability', 'core', 'reliability', 1.5],
+      ['tool-journal-idempotency-retry', 'full', 'reliability', 1.5],
+      ['workspace-isolation-parity', 'core', 'reliability', 2],
+      ['voice-barge-in-and-playback-cutoff', 'full', 'product_polish', 1.5],
+      ['sustained-16turn-cache-and-overhead', 'full', 'cache_efficiency', 1.5],
+      ['spill-blind-retrieval', 'core', 'task_completion', 1.5],
+      ['deferred-tool-search-and-relay-parity', 'core', 'cache_efficiency', 1.5],
+      ['sse-reconnect-and-slow-consumer', 'full', 'reliability', 1.5],
+      ['multi-tenant-parallel-bots-isolation', 'full', 'reliability', 1.5],
+    ] as const;
+    for (const [id, suite, dimension, caseWeight] of stress) {
+      expect(all.find((c) => c.id === id)).toMatchObject({ suite, dimension, caseWeight, tiers: ['deterministic'] });
+      expect(selectBenchCases({ suite: 'core', filter: id })).toHaveLength(suite === 'core' ? 1 : 0);
+    }
+  });
+
+  it('measures untruncated UTF-8 payloads and distinguishes shortening from token reuse', () => {
+    const tracker = new PrefixContinuityTracker();
+    const system = '你好🍵'.repeat(9000);
+    const tools = [{ name: '工具', description: 'résumé' }];
+    const messages = [
+      { role: 'system', content: system }, { role: 'user', content: 'one' },
+      { role: 'assistant', content: 'ok' }, { role: 'user', content: 'two' },
+    ];
+    const record = (length: number, schema = tools) => tracker.record('/v1/chat/completions', {
+      prompt_cache_key: 'main', messages: messages.slice(0, length), tools: schema,
+    }, { statusCode: 200, latencyMs: 1 });
+    const cold = record(2);
+    expect(cold.rawSystemPrompt.length).toBeLessThan(system.length);
+    expect(cold.systemPromptChars).toBe(system.length);
+    expect(cold.systemUtf8Bytes).toBe(Buffer.byteLength(system));
+    expect(cold.toolsUtf8Bytes).toBe(Buffer.byteLength(JSON.stringify(tools)));
+    expect(summarizeWireRequests([cold]).warmAppendRatio).toBeNull();
+    expect(record(4)).toMatchObject({ breakReason: 'warm_append', firstMismatchIndex: null });
+    expect(record(2)).toMatchObject({
+      breakReason: 'history_mutated', rebuildReason: 'history_shortened',
+      firstMismatchIndex: 2, matchedPrefixMessages: 2, cacheHitRatio: 1,
+    });
+    messages[1]!.content = 'different';
+    expect(record(4)).toMatchObject({ rebuildReason: 'history_mutated', firstMismatchIndex: 1 });
+    expect(record(4, [])).toMatchObject({ rebuildReason: 'tools_changed', toolsBytes: 0, toolsUtf8Bytes: 2 });
+    expect(summarizeWireRequests(tracker.records)).toMatchObject({
+      warmAppendRatio: 0.25, warmAppendCalls: 1, followUpCalls: 4,
+      rebuildReasons: { history_shortened: 1, history_mutated: 1, tools_changed: 1 },
+      firstMismatchIndices: { 1: 1, 2: 1 },
+      avgSystemUtf8Bytes: Buffer.byteLength(system),
+    });
+  });
+
+  it('observes text and attachment SSE tokens that arrive before prompt admission returns', async () => {
+    const client = new HostBenchClient('http://bench.test', 'unused');
+    let stream!: ReadableStreamDefaultController<Uint8Array>;
+    const body = new ReadableStream<Uint8Array>({ start(controller) { stream = controller; } });
+    const fakeHost = vi.spyOn(globalThis, 'fetch').mockImplementation(async (url) => {
+      const route = new URL(String(url)).pathname;
+      if (route === '/events') return new Response(body);
+      if (route === '/api/getAgentTranscriptTail') return Response.json({ entries: [] });
+      if (route === '/api/getAgent') return Response.json({ isRunning: false });
+      if (route === '/api/sendPrompt') {
+        const entry = { kind: 'message', role: 'assistant', content: 'early', streaming: true };
+        const event = { channel: 'transcript', payload: { agentId: 'main', entry } };
+        stream.enqueue(new TextEncoder().encode(`data: ${JSON.stringify(event)}\n\n`));
+        await new Promise<void>((resolve) => setImmediate(resolve));
+        return Response.json({ accepted: true });
+      }
+      throw new Error('Unexpected route ' + route);
+    });
+    try {
+      await client.connectSse();
+      const opts = { timeoutMs: 2000, waitForWorkers: false };
+      const text = await client.sendPromptAndWait('main', 'hello', opts);
+      const attachment = await client.sendPromptWithAttachments('main', 'check', ['test'], [], opts);
+      for (const turn of [text, attachment]) {
+        expect(turn.sseEventCount).toBe(1);
+        expect(turn.firstTokenAtMs).not.toBeNull();
+        expect(turn.ttftMs).not.toBeNull();
+        expect(turn.timedOut).toBe(false);
+      }
+    } finally {
+      fakeHost.mockRestore();
+      stream.close();
+      await client.close();
+    }
+  });
+
+  it('retains only active resolver registrations across cache clears and both teardown orders', async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'bench-resolver-'));
+    cleanups.push(() => fs.rmSync(dir, { recursive: true, force: true }));
+    const register = (version: number) => {
+      const media = registerExternalAdminMediaResolver(dir, {
+        getVoiceConfig: () => ({ version }), getSpeechConfig: () => null,
+        getMediaConfig: () => null, getWebServicesConfig: () => null,
+      });
+      const oauth = registerExternalOAuthResolver(dir, async () => { throw new Error('owner-' + version); });
+      const stop = () => {
+        unregisterExternalAdminMediaResolver(path.join(dir, '.'), media);
+        unregisterExternalOAuthResolver(dir, oauth);
+      };
+      cleanups.push(stop);
+      return stop;
+    };
+    const check = async (version?: number) => {
+      clearExternalServiceConfigCache();
+      expect(readVoiceConfig(dir)).toEqual(version ? { version } : null);
+      const response = await synthesizeSpeechDirect({
+        tts: { endpoint: 'https://invalid.test/speech', oauthAccountId: 'test-account' },
+      }, { dataDir: dir, text: 'test', fetchImpl: async () => { throw new Error('Unexpected fetch'); } });
+      expect(response).toEqual({ ok: false, error: version ? 'owner-' + version : 'OAuth token resolver unavailable' });
+    };
+    const first = register(1);
+    const second = register(2);
+    await check(2);
+    first();
+    first();
+    await check(2);
+    const third = register(3);
+    await check(3);
+    third();
+    await check(2);
+    second();
+    await check();
+  });
+
+  it('counts static relative import SCCs, index re-exports and self loops without dynamic or commented edges', () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'bench-graph-'));
+    cleanups.push(() => fs.rmSync(dir, { recursive: true, force: true }));
+    fs.mkdirSync(path.join(dir, 'nested'));
+    fs.writeFileSync(path.join(dir, 'a.ts'), "export * from './nested';\nimport './leaf.js';\n");
+    fs.writeFileSync(path.join(dir, 'nested/index.tsx'), "import type { A } from '../a.js';");
+    fs.writeFileSync(path.join(dir, 'leaf.ts'), "// import './a.js';\nvoid import('./a.js');\nimport 'pkg';\n");
+    fs.writeFileSync(path.join(dir, 'self.ts'), "import './self.js';");
+    fs.writeFileSync(path.join(dir, 'ignored.js'), "import './a.js';");
+    const tree = analyzeSourceTree(dir);
+    expect(tree.totalLoc).toBe(7);
+    expect(tree.files).toBe(4);
+    expect(tree.largest[0]).toEqual({ path: 'leaf.ts', loc: 3 });
+    expect(tree.cycles).toEqual([['a.ts', 'nested/index.tsx'], ['self.ts']]);
+  });
 });
 
 describe('UX benchmark validators, scorer, A/B comparator & mock prefix tracker', () => {
@@ -1147,7 +1309,22 @@ describe('Continuous UX scoring curves, Benchmark v2 calibration & sensitivity',
       ),
     };
 
-    const singleMd = renderSingleMarkdown(headReport);
+    const combined = summarizeContinuity([
+      { ...headCases[0]!, wireBreakReasons: { cold_start: 4, warm_append: 95, history_mutated: 5 } },
+      { ...headCases[0]!, wireBreakReasons: { cold_start: 1, tools_changed: 18 } },
+    ]);
+    expect(combined.warmAppendRatio).toBeCloseTo(95 / 118);
+    expect(combined).toMatchObject({ warmAppends: 95, followUps: 118, rebuildReasons: { history_mutated: 5, tools_changed: 18 } });
+    const singleMd = renderSingleMarkdown({ ...headReport, wireSummary: combined });
+    expect(singleMd).toContain('warmAppendRatio=80.5% (95/118)');
+    expect(singleMd).toContain('CRITICAL_GATES=PASS');
+    expect(singleMd).toContain('Estimated Avg KV Cache Hit');
+    const flagged = renderSingleMarkdown({ ...headReport, scorecard: {
+      ...headReport.scorecard, p1Violations: [{ caseId: 'c1', severity: 'p1', code: 'WIRE_DRIFT', message: 'schema changed' }],
+    } });
+    expect(flagged).toContain('CRITICAL_GATES=FAIL');
+    expect(flagged).toContain('P0=0 P1=1');
+    expect(flagged).toContain('[P1] c1 / WIRE_DRIFT');
     expect(singleMd).toContain('Score Distribution');
     expect(singleMd).toContain('p25=');
     expect(singleMd).toContain('p75=');
@@ -1160,6 +1337,8 @@ describe('Continuous UX scoring curves, Benchmark v2 calibration & sensitivity',
     expect(singleMd).toContain('100/84/-/75/100');
 
     const abMd = renderAbMarkdown(abReport);
+    expect(abMd).toContain('Head CRITICAL_GATES=PASS');
+    expect(abMd).toContain('warmAppendRatio=n/a (0/0)');
     expect(abMd).toContain('Score Distribution (min / p25 / med / p75 / max / σ)');
     expect(abMd).toContain('>=95 / 100-Score Ceiling Count');
     expect(abMd).toContain('P50 Host Overhead ms');

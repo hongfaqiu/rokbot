@@ -53,6 +53,7 @@ function printUsage(): void {
       `  --suite core|full          Core ${coreCount} fast cases (default for run/compare) or all ${ALL_BENCH_CASES.length} cases`,
       '  --runs <N>                 Repeat each case N times and average (default 1)',
       '  --filter <a,b>             Filter cases by id/title/dimension substring',
+      '  --strict                   Also fail on P1 violations (head for comparisons)',
       '  --no-build                 Skip rebuilding WORKTREE target',
       '  --save-baseline            Also write packages/host/benchmarks/baseline.json',
       '',
@@ -190,7 +191,7 @@ async function main(): Promise<void> {
     );
     console.log(`Report JSON: ${saved.jsonPath}`);
     console.log(`Report MD  : ${saved.mdPath}`);
-    if (report.scorecard.hasP0Regression) {
+    if (report.scorecard.hasP0Regression || (flags.has('strict') && report.scorecard.p1Violations.length > 0)) {
       process.exitCode = 1;
     }
     return;
@@ -252,7 +253,10 @@ async function main(): Promise<void> {
     );
     console.log(`Report JSON: ${saved.jsonPath}`);
     console.log(`Report MD  : ${saved.mdPath}`);
-    if (report.comparison.verdict === 'REGRESSION') {
+    if (
+      report.comparison.verdict === 'REGRESSION' ||
+      (flags.has('strict') && (report.head.scorecard.hasP0Regression || report.head.scorecard.p1Violations.length > 0))
+    ) {
       process.exitCode = 1;
     }
     return;

@@ -1,3 +1,4 @@
+import type { HostBenchClient } from './host-driver.js';
 import type { ModelRoutingConfig } from '@rokbot/protocol';
 import type {
   AbComparisonSummary,
@@ -24,6 +25,10 @@ export type WireBreakReason =
   | 'system_changed'
   | 'tools_changed'
   | 'history_mutated';
+
+export type WireRebuildReason =
+  | Exclude<WireBreakReason, 'cold_start' | 'warm_append'>
+  | 'history_shortened';
 
 export interface RecordedChatMessage {
   role: string;
@@ -62,15 +67,20 @@ export interface WireRequestRecord {
   model: string;
   messageCount: number;
   systemPromptChars: number;
+  systemUtf8Bytes: number;
   systemPromptTokens: number;
   rawSystemPrompt: string;
   toolsCount: number;
   toolsBytes: number;
+  toolsUtf8Bytes: number;
   toolsDigest: string;
   toolsCanonicalSorted: boolean;
   systemDigest: string;
   breakReason: WireBreakReason;
   matchedPrefixMessages: number;
+  /** Zero-based message index, including system. Null for an intact prefix or no predecessor. */
+  firstMismatchIndex: number | null;
+  rebuildReason: WireRebuildReason | null;
   estimatedPromptTokens: number;
   estimatedCachedTokens: number;
   cacheHitRatio: number;
@@ -203,6 +213,9 @@ export type FixtureKind =
   | 'large-repo-worker';
 
 export interface BenchCaseContext {
+  client: HostBenchClient;
+  /** Built CLI for the target under test, absent for external hosts. */
+  cliPath: string | null;
   tier: BenchTier;
   mode: ExecutionModeOpt;
   agentId: string;
@@ -236,6 +249,7 @@ export interface BenchCaseContext {
       autoApprove?: AutoApproveOption;
       waitForWorkers?: boolean;
     },
+    dispatch?: () => Promise<unknown>,
   ) => Promise<SseTurnMetrics>;
   interruptAgentRun: () => Promise<void>;
   compactContext: (scope?: 'main' | 'workers' | 'all') => Promise<Record<string, unknown>>;
@@ -294,7 +308,7 @@ export interface BenchCaseContext {
     latencyMs: number;
     itemsCount: number;
   }>;
-  restartHostProcess: () => Promise<boolean>;
+  restartHostProcess: (opts?: { crash?: boolean }) => Promise<boolean>;
   recordTurnSnapshot: (userPrompt: string, turn: SseTurnMetrics) => void;
 }
 
@@ -328,6 +342,8 @@ export interface BenchCaseVerification {
   maxSilentGapMs?: number;
   /** Override metrics when case uses custom flow (e.g. voice call or multi-turn) */
   ttftMs?: number | null;
+  /** Mean injected delay on the measured first-token paths, excluding other calls. */
+  ttftInjectedDelayMs?: number;
   latencyMs?: number;
   steps?: number;
   cacheHitRate?: number | null;
@@ -368,6 +384,10 @@ export interface CaseExecutionResult extends CaseScoreInput {
   wireRequests: number;
   wireWarmAppendRatio: number | null;
   wireBreakReasons: Record<string, number>;
+  wireRebuildReasons?: Record<string, number>;
+  wireFirstMismatchIndices?: Record<string, number>;
+  avgSystemUtf8Bytes?: number;
+  avgToolsUtf8Bytes?: number;
   subScores?: CaseSubScores;
   avgSystemPromptChars?: number;
   avgToolsCount?: number;
@@ -388,6 +408,14 @@ export interface HostTargetSpec {
   mode: ExecutionModeOpt;
 }
 
+export interface WireSummary {
+  warmAppends: number;
+  followUps: number;
+  warmAppendRatio: number | null;
+  rebuildReasons: Record<string, number>;
+  firstMismatchIndices: Record<string, number>;
+}
+
 export interface HostBenchmarkReport {
   schemaVersion: 1;
   createdAtIso: string;
@@ -396,6 +424,7 @@ export interface HostBenchmarkReport {
   runs: number;
   target: HostTargetSpec;
   scorecard: UxScorecard;
+  wireSummary?: WireSummary;
   cases: CaseExecutionResult[];
 }
 
