@@ -1796,8 +1796,52 @@ export class HostDatabase {
     actionLabel?: string | null;
     deepLink?: string | null;
   }): string {
-    const id = `tray-${uuid().slice(0, 12)}`;
     const now = Date.now();
+    const resourceId =
+      typeof params.resourceId === 'string' && params.resourceId.trim()
+        ? params.resourceId.trim()
+        : null;
+    if (resourceId !== null) {
+      const existing = this.db
+        .prepare(
+          `SELECT id FROM trays
+           WHERE user_id = ? AND category = ? AND resource_id = ? AND COALESCE(dismissed, 0) = 0
+           ORDER BY created_at_ms DESC, rowid DESC`,
+        )
+        .all(params.userId, params.category, resourceId) as Array<{ id: string }>;
+      if (existing.length > 0) {
+        const keepId = String(existing[0]!.id);
+        this.db
+          .prepare(
+            `UPDATE trays
+             SET agent_id = ?, title = ?, body = ?, kind = ?, severity = ?, action_label = ?, deep_link = ?, created_at_ms = ?
+             WHERE id = ? AND user_id = ?`,
+          )
+          .run(
+            params.agentId ?? null,
+            params.title,
+            params.body,
+            params.category,
+            params.severity ?? 'warning',
+            params.actionLabel ?? null,
+            params.deepLink ?? null,
+            now,
+            keepId,
+            params.userId,
+          );
+        if (existing.length > 1) {
+          this.db
+            .prepare(
+              `UPDATE trays
+               SET dismissed = 1
+               WHERE user_id = ? AND category = ? AND resource_id = ? AND COALESCE(dismissed, 0) = 0 AND id <> ?`,
+            )
+            .run(params.userId, params.category, resourceId, keepId);
+        }
+        return keepId;
+      }
+    }
+    const id = `tray-${uuid().slice(0, 12)}`;
     this.db
       .prepare(
         `INSERT INTO trays (id, user_id, agent_id, title, body, kind, category, severity, resource_id, action_label, deep_link, dismissed, created_at_ms)
@@ -1812,7 +1856,7 @@ export class HostDatabase {
         params.category,
         params.category,
         params.severity ?? 'warning',
-        params.resourceId ?? null,
+        resourceId,
         params.actionLabel ?? null,
         params.deepLink ?? null,
         now,
@@ -4162,6 +4206,75 @@ export class HostDatabase {
       createdAtMs: now,
       updatedAtMs: now,
     };
+  }
+
+  upsertAutomationFailureActivity(params: {
+    userId: string;
+    agentId: string;
+    automationId: string;
+    runId: string;
+    trigger: string;
+    title: string;
+    body: string;
+  }): { id: string; action: 'created' | 'updated' } {
+    const rows = this.db
+      .prepare(
+        `SELECT id, payload_json FROM activity_inbox
+         WHERE user_id = ? AND agent_id = ? AND kind = 'automation-failed' AND status = 'unread'
+         ORDER BY created_at_ms DESC, rowid DESC`,
+      )
+      .all(params.userId, params.agentId) as Array<{ id: string; payload_json: string | null }>;
+    const matched = rows.filter(
+      (r) => safeJsonParse<Record<string, unknown>>(String(r.payload_json ?? '{}'), {}).automationId === params.automationId,
+    );
+    if (matched.length > 0) {
+      const now = Date.now();
+      const keep = matched[0]!;
+      const keepId = String(keep.id);
+      const prev = safeJsonParse<Record<string, unknown>>(String(keep.payload_json ?? '{}'), {});
+      const prevCount =
+        typeof prev.failureCount === 'number' && Number.isFinite(prev.failureCount) && prev.failureCount >= 1
+          ? Math.floor(prev.failureCount)
+          : 1;
+      const nextPayload = {
+        automationId: params.automationId,
+        runId: params.runId,
+        trigger: params.trigger,
+        failureCount: prevCount + 1,
+      };
+      this.db
+        .prepare(
+          `UPDATE activity_inbox
+           SET title = ?, body = ?, payload_json = ?, created_at_ms = ?, updated_at_ms = ?
+           WHERE id = ? AND user_id = ?`,
+        )
+        .run(params.title, params.body, JSON.stringify(nextPayload), now, now, keepId, params.userId);
+      if (matched.length > 1) {
+        const markDupRead = this.db.prepare(
+          `UPDATE activity_inbox
+           SET status = 'read', read_at_ms = COALESCE(read_at_ms, ?), updated_at_ms = ?
+           WHERE id = ? AND user_id = ?`,
+        );
+        for (const dup of matched.slice(1)) {
+          markDupRead.run(now, now, String(dup.id), params.userId);
+        }
+      }
+      return { id: keepId, action: 'updated' };
+    }
+    const created = this.createActivityItem({
+      userId: params.userId,
+      agentId: params.agentId,
+      kind: 'automation-failed',
+      title: params.title,
+      body: params.body,
+      payload: {
+        automationId: params.automationId,
+        runId: params.runId,
+        trigger: params.trigger,
+        failureCount: 1,
+      },
+    });
+    return { id: created.id, action: 'created' };
   }
 
   listActivityInbox(userId: string, opts: { status?: string; unreadOnly?: boolean; agentId?: string; limit?: number } = {}) {
