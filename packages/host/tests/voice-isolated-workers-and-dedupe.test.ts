@@ -419,7 +419,7 @@ describe('isolated voice workers, non-blocking execution, and zero stutter', () 
     for (const rel of [
       'desktop/src/main/win-cua-worker.ts',
       'packages/host/src/box/win-cua-worker.ts',
-      'desktop/src/main/cua-driver.ts',
+      'desktop/src/main/cua/electron-adapter.ts',
       'packages/host/src/box/host-os-drivers.ts',
     ]) {
       const src = fs.readFileSync(path.join(repoRoot, rel), 'utf8');
