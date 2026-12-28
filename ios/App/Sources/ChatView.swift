@@ -719,12 +719,20 @@ private final class ChatScreenController {
 
     var resolvedTaskHeadline: String {
         let prog = resolvedActiveProgress
-        if let act = prog?.workersPreview.first?.activity, !act.isEmpty { return act }
-        if let step = prog?.currentStep, !step.isEmpty { return step }
-        if let title = prog?.title, !title.isEmpty { return title }
-        if let summary = prog?.summary, !summary.isEmpty { return summary }
-        if let txt = vm.taskProgressText, !txt.isEmpty { return txt }
-        return L10n.t("正在处理…", "Working…")
+        let fallbackHint = session.lastUserTaskHints[agentId]
+        let formatted = TaskDescriptionFormatter.formatProgressHeadlineAndDetail(
+            progress: prog,
+            fallbackUserTask: fallbackHint,
+            isRunning: isAgentActiveRunning,
+            isChinese: L10n.isChinese
+        )
+        if !formatted.headline.isEmpty {
+            return formatted.headline
+        }
+        if let txt = TaskDescriptionFormatter.cleanNaturalTaskText(vm.taskProgressText, isChinese: L10n.isChinese) {
+            return txt
+        }
+        return L10n.t("正在处理你的请求", "Working on your request")
     }
 
     var resolvedTaskSubtitle: String {
@@ -736,27 +744,24 @@ private final class ChatScreenController {
                 return L10n.t("待确认 (\(prog.pendingApprovals))", "Needs approval (\(prog.pendingApprovals))")
             }
             if prog.goalStatus == "blocked" {
-                return L10n.t("目标受阻", "Goal blocked")
+                return L10n.t("任务受阻", "Goal blocked")
             }
             let bgTotal = max(0, prog.runningWorkers) + max(0, prog.runningJobs)
             if prog.lane == "worker" || (bgTotal > 0 && !isAgentActiveRunning) {
-                return L10n.t("后台子线程 · 主聊可用", "Background · Chat ready")
+                return L10n.t("后台处理中 · 主聊可用", "Background · Chat ready")
             }
             if bgTotal > 0 && isAgentActiveRunning {
-                return L10n.t("主聊 + 后台协同", "Main + Background")
-            }
-            if let stepIdx = prog.liveStepIndex, isAgentActiveRunning {
-                return L10n.t("第 \(stepIdx) 步", "Step \(stepIdx)")
+                return L10n.t("多路并行处理", "Main + Background")
             }
             if let maxR = prog.goalMaxRounds, maxR > 0, prog.goalStatus == "active" {
-                return L10n.t("目标 \(prog.goalRound ?? 0)/\(maxR)", "Goal \(prog.goalRound ?? 0)/\(maxR)")
+                return L10n.t("推进目标", "Working on goal")
             }
-            if prog.total > 0 {
-                return "\(prog.done)/\(prog.total) · \(isAgentActiveRunning ? L10n.t("推进中", "Running") : L10n.t("任务进度", "Progress"))"
+            if TaskDescriptionFormatter.hasGenuineOpenTaskRatio(done: prog.done, total: prog.total, open: TaskDescriptionFormatter.effectiveOpenCount(for: prog)) {
+                return "\(prog.done)/\(prog.total) · \(isAgentActiveRunning ? L10n.t("处理中", "Working") : L10n.t("任务进度", "Progress"))"
             }
         }
         if isAgentActiveRunning {
-            return "• \(L10n.t("运行中", "Running"))"
+            return "• \(L10n.t("处理中", "Working"))"
         }
         return L10n.t("任务进度", "Task progress")
     }

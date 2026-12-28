@@ -15,6 +15,7 @@ export interface SendPromptInput {
   replyTo?: string;
   directAddressedAcceptance?: boolean;
   recordHabit?: boolean;
+  role?: 'parent' | 'automation' | 'generalPurpose' | 'computerUse' | 'browserUse';
   /** Clear the sending client's draft on first admission only. */
   clearDraft?: boolean;
 }

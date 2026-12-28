@@ -160,7 +160,7 @@ export type SendToUserFn = (params: {
   requestId?: string;
   author?: { id: string; name: string; kind: 'agent' };
   replyTo?: string;
-}) => { ok: boolean; entryId?: string };
+}) => { ok: boolean; entryId?: string; suppressedSilent?: boolean; endTurn?: boolean };
 
 export type RunSubagentFn = (params: {
   parentAgentId: string;

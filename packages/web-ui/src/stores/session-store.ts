@@ -1073,7 +1073,7 @@ export const useSessionStore = create<SessionState>((set, get) => {
       const nextLang = resolveLanguage(localeMode);
       applyDocumentLocale(nextLang);
       set({ localeMode, lang: nextLang });
-      void getDesktopBridge()?.app?.setLanguage?.(nextLang);
+      void getDesktopBridge()?.app?.setLanguage?.(localeMode === 'auto' ? 'auto' : nextLang);
       if (get().authenticated) {
         lastSyncedHostLocaleKey = `${get().hostId ?? ''}:${nextLang}`;
         void api.setHostSettings({ osLocale: nextLang }).catch(() => undefined);

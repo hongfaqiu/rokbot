@@ -2226,11 +2226,22 @@ data class PluginMutationResponse(
 )
 
 @Serializable
+data class PluginActionOpenWorkbenchTab(
+    val tabId: String = "",
+    val pluginId: String? = null,
+    val machineId: String? = null,
+    val conversationId: String? = null,
+    val prompt: String? = null,
+    val handoffId: String? = null
+)
+
+@Serializable
 data class PluginActionResult(
     val ok: Boolean = true,
     val toast: PluginI18nText? = null,
     val insertText: String? = null,
     val openPanelUrl: String? = null,
+    val openWorkbenchTab: PluginActionOpenWorkbenchTab? = null,
     val widget: JsonObject? = null,
     val data: JsonElement? = null
 )

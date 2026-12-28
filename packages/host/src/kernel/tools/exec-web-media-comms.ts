@@ -12,6 +12,12 @@ import { raceWithAbort } from '../engine/tool-timeout-policy.js';
 import { resolveEffectiveProactiveCallEnabled } from '../proactive.js';
 import type { PromptRole } from '../prompt-assembler.js';
 import { stripThinkTagBlocks } from '../providers/think-tag-filter.js';
+import {
+  containsOnlyInvisibleNonWhitespace,
+  hasVisibleText,
+  isSilentSentinelText,
+  stripLeadingBlankOrInvisible,
+} from '../../util/silent-reply.js';
 import type { FetchLike } from '../providers/types.js';
 import { BOX_DISABLED_MSG, BOX_DISABLED_TOOLS } from './policy.js';
 import type { ToolExecutionResult, ToolExecOpts, ToolRunnerAccess } from './types.js';
@@ -605,8 +611,17 @@ export async function execWebMediaCommsTool(
   }
 
   if (toolName === 'SendToUser') {
-    const content = stripThinkTagBlocks(String(args.content ?? args.message ?? '')).trim();
-    if (!content) return { output: { error: 'content is required' }, isError: true };
+    const rawCleaned = stripThinkTagBlocks(String(args.content ?? args.message ?? ''));
+    if (!hasVisibleText(rawCleaned)) {
+      if (containsOnlyInvisibleNonWhitespace(rawCleaned)) {
+        return { output: { ok: true, suppressedSilent: true, endTurn: true }, isError: false };
+      }
+      return { output: { error: 'content is required' }, isError: true };
+    }
+    if (isSilentSentinelText(rawCleaned)) {
+      return { output: { ok: true, suppressedSilent: true, endTurn: true }, isError: false };
+    }
+    const content = stripLeadingBlankOrInvisible(rawCleaned).trim();
     if (hooks.sendToUserFn) {
       const res = hooks.sendToUserFn({
         agentId: convId,

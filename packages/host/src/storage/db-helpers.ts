@@ -1,6 +1,7 @@
 import path from 'node:path';
 import { BOT_AVATAR_STYLE_IDS, type AgentExecutionMode, type BotAvatarStyle, type ExecutionMode, type HostSettings, type LocalToolPermission, type TolerantTranscriptEntry } from '@rokbot/protocol';
 import { stripThinkTagBlocks } from '../kernel/providers/think-tag-filter.js';
+import { hasVisibleText, stripInvisibleChars } from '../util/silent-reply.js';
 import { badRequest } from '../util/http.js';
 import type { AgentRecord, SidebarSectionEntry, CanonicalTaskStatus, AgentTaskRow } from './db-types.js';
 
@@ -140,7 +141,7 @@ export function isOffChatChannel(ch: unknown): boolean {
 }
 
 export function nonEmptyTrimmedString(v: unknown): string {
-  return typeof v === 'string' && v.trim().length > 0 ? v.trim() : '';
+  return typeof v === 'string' && hasVisibleText(v) ? v.trim() : '';
 }
 
 export function extractBotReplyPreview(entry: TolerantTranscriptEntry): string | null {
@@ -162,14 +163,14 @@ export function extractBotReplyPreview(entry: TolerantTranscriptEntry): string |
         ? String(firstAtt.kind ?? extensionToKind(String(firstAtt.fileName ?? ''), String(firstAtt.mimeType ?? '')))
         : 'image';
       return (
-        stripThinkTagBlocks(nonEmptyTrimmedString(msg.content)).trim() ||
+        nonEmptyTrimmedString(stripThinkTagBlocks(nonEmptyTrimmedString(msg.content))) ||
         nonEmptyTrimmedString(msg.caption) ||
         nonEmptyTrimmedString(firstAtt?.transcript) ||
         `[${firstKind}]`
       ).slice(0, 200);
     }
     const text = stripThinkTagBlocks(String(msg.content ?? msg.text ?? msg.title ?? '')).trim();
-    return text ? text.slice(0, 200) : null;
+    return hasVisibleText(text) ? text.slice(0, 200) : null;
   }
   if (entry.kind === 'message') {
     const role = (entry as { role?: string }).role;
@@ -178,14 +179,14 @@ export function extractBotReplyPreview(entry: TolerantTranscriptEntry): string |
     if ((entry as { fromAgent?: unknown }).fromAgent != null) return null;
     if (isOffChatChannel((entry as { channel?: string }).channel)) return null;
     const text = stripThinkTagBlocks(String((entry as { content?: string }).content ?? '')).trim();
-    return text ? text.slice(0, 200) : null;
+    return hasVisibleText(text) ? text.slice(0, 200) : null;
   }
   if (entry.kind === 'agent-message') {
     const msg = (entry as { message?: Record<string, unknown> }).message;
     const text = stripThinkTagBlocks(
       String(msg?.content ?? msg?.text ?? (entry as { content?: string }).content ?? ''),
     ).trim();
-    return text ? text.slice(0, 200) : null;
+    return hasVisibleText(text) ? text.slice(0, 200) : null;
   }
   if (entry.kind === 'render-card') {
     const rec = entry as { title?: unknown; summary?: unknown; subtitle?: unknown };
@@ -222,7 +223,7 @@ export function isVisibleBotChatEntry(entry: TolerantTranscriptEntry): boolean {
     ) {
       return true;
     }
-    return stripThinkTagBlocks(String(msg.content ?? msg.text ?? msg.title ?? '')).trim().length > 0;
+    return hasVisibleText(stripThinkTagBlocks(String(msg.content ?? msg.text ?? msg.title ?? '')));
   }
   if (entry.kind === 'message') {
     const role = (entry as { role?: string }).role;
@@ -230,7 +231,7 @@ export function isVisibleBotChatEntry(entry: TolerantTranscriptEntry): boolean {
     if ((entry as { toAgent?: unknown }).toAgent != null) return false;
     if ((entry as { fromAgent?: unknown }).fromAgent != null) return false;
     if (isOffChatChannel((entry as { channel?: string }).channel)) return false;
-    return stripThinkTagBlocks(String((entry as { content?: string }).content ?? '')).trim().length > 0;
+    return hasVisibleText(stripThinkTagBlocks(String((entry as { content?: string }).content ?? '')));
   }
   return (
     entry.kind === 'agent-message' ||
@@ -378,6 +379,10 @@ export function normalizeTaskStatus(raw: unknown, doneHint?: boolean): Canonical
 
 export function sanitizeTranscriptEntryForRead(entry: TolerantTranscriptEntry): TolerantTranscriptEntry {
   if (!entry || typeof entry !== 'object') return entry;
+  const normalizeText = (val: string): string => {
+    const cleaned = val.includes('<') ? stripThinkTagBlocks(val) : val;
+    return hasVisibleText(cleaned) ? cleaned : stripInvisibleChars(cleaned).trim();
+  };
   if (entry.kind === 'send-message') {
     const rec = entry as Record<string, unknown>;
     const msg = rec.message as Record<string, unknown> | undefined;
@@ -385,8 +390,8 @@ export function sanitizeTranscriptEntryForRead(entry: TolerantTranscriptEntry): 
     let nextMsg: Record<string, unknown> | null = null;
     for (const key of ['content', 'text'] as const) {
       const val = msg[key];
-      if (typeof val === 'string' && val.includes('<')) {
-        const cleaned = stripThinkTagBlocks(val);
+      if (typeof val === 'string') {
+        const cleaned = normalizeText(val);
         if (cleaned !== val) {
           if (!nextMsg) nextMsg = { ...msg };
           nextMsg[key] = cleaned;
@@ -399,8 +404,8 @@ export function sanitizeTranscriptEntryForRead(entry: TolerantTranscriptEntry): 
     const rec = entry as Record<string, unknown>;
     if (rec.role !== 'assistant') return entry;
     const content = rec.content;
-    if (typeof content === 'string' && content.includes('<')) {
-      const cleaned = stripThinkTagBlocks(content);
+    if (typeof content === 'string') {
+      const cleaned = normalizeText(content);
       if (cleaned !== content) return { ...rec, content: cleaned } as TolerantTranscriptEntry;
     }
     return entry;
@@ -408,8 +413,8 @@ export function sanitizeTranscriptEntryForRead(entry: TolerantTranscriptEntry): 
   if (entry.kind === 'agent-message') {
     const rec = entry as Record<string, unknown>;
     let nextRec: Record<string, unknown> | null = null;
-    if (typeof rec.content === 'string' && rec.content.includes('<')) {
-      const cleaned = stripThinkTagBlocks(rec.content);
+    if (typeof rec.content === 'string') {
+      const cleaned = normalizeText(rec.content);
       if (cleaned !== rec.content) {
         nextRec = { ...rec, content: cleaned };
       }
@@ -419,8 +424,8 @@ export function sanitizeTranscriptEntryForRead(entry: TolerantTranscriptEntry): 
       let nextMsg: Record<string, unknown> | null = null;
       for (const key of ['content', 'text'] as const) {
         const val = msg[key];
-        if (typeof val === 'string' && val.includes('<')) {
-          const cleaned = stripThinkTagBlocks(val);
+        if (typeof val === 'string') {
+          const cleaned = normalizeText(val);
           if (cleaned !== val) {
             if (!nextMsg) nextMsg = { ...msg };
             nextMsg[key] = cleaned;
@@ -447,7 +452,7 @@ export function extractSearchableText(entry: TolerantTranscriptEntry): { text: s
     if (roleRaw === 'system') return null;
     const rawText = String((entry as { content?: string }).content ?? '');
     const text = roleRaw === 'assistant' ? stripThinkTagBlocks(rawText) : rawText;
-    return text.trim() ? { text, role: roleRaw === 'user' ? 'user' : 'assistant' } : null;
+    return hasVisibleText(text) ? { text, role: roleRaw === 'user' ? 'user' : 'assistant' } : null;
   }
   if (entry.kind === 'send-message') {
     const msg = (entry as { message?: Record<string, unknown> }).message;
@@ -457,13 +462,13 @@ export function extractSearchableText(entry: TolerantTranscriptEntry): { text: s
     const parts: string[] = [];
     for (const key of ['content', 'text', 'title', 'caption'] as const) {
       const val = msg[key];
-      if (typeof val === 'string' && val.trim()) {
+      if (typeof val === 'string' && hasVisibleText(val)) {
         const cleaned = key === 'content' || key === 'text' ? stripThinkTagBlocks(val).trim() : val.trim();
-        if (cleaned) parts.push(cleaned);
+        if (hasVisibleText(cleaned)) parts.push(cleaned);
       }
     }
     const combined = parts.join(' ').trim();
-    return combined ? { text: combined, role: 'assistant' } : null;
+    return hasVisibleText(combined) ? { text: combined, role: 'assistant' } : null;
   }
   if (entry.kind === 'agent-message') {
     const msg = (entry as { message?: Record<string, unknown> }).message;

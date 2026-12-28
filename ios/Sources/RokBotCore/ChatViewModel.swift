@@ -897,6 +897,9 @@ public final class ChatViewModel {
             attachments: attRefs,
             localSendStatus: .sending
         )
+        if !finalPrompt.isEmpty {
+            session.recordUserTaskHint(agentId: agentId, rawUserText: finalPrompt)
+        }
         entries.append(optimistic)
         explicitManualUnreadEntryId = nil
         lastViewedAtOnOpen = 0

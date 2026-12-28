@@ -3,6 +3,7 @@ import fs from 'node:fs';
 import { derivePendingAction, type AgentSummary, type LastEntry, type PushMessageContent, type TolerantTranscriptEntry } from '@rokbot/protocol';
 import { newToken } from '../../util/ids.js';
 import { stripThinkTagBlocks } from '../../kernel/providers/think-tag-filter.js';
+import { hasVisibleText, stripInvisibleChars } from '../../util/silent-reply.js';
 import { uuid } from '../../util/ids.js';
 import type { HostDatabase } from '../db.js';
 import type { UserRole, AgentRecord } from '../db-types.js';
@@ -278,15 +279,16 @@ export function toAgentSummary(self: HostDatabase, rec: AgentRecord, slimAvatar 
         const kinds = [...counts.entries()].map(([kind, count]) => ({ kind, count }));
         const total = kinds.reduce((acc, k) => acc + k.count, 0);
         lastEntry = { kind: 'attachment', count: total, kinds };
-        const nonEmptyStr = (v: unknown): string => (typeof v === 'string' && v.trim().length > 0 ? v.trim() : '');
+        const nonEmptyStr = (v: unknown): string => (typeof v === 'string' && hasVisibleText(v) ? v.trim() : '');
         const previewText =
-          stripThinkTagBlocks(nonEmptyStr(msg.content)) ||
+          nonEmptyStr(stripThinkTagBlocks(nonEmptyStr(msg.content))) ||
           nonEmptyStr(msg.caption) ||
           nonEmptyStr(atts[0]?.transcript) ||
           `[${kinds[0]?.kind ?? 'attachment'}]`;
         lastMessagePreview = previewText.slice(0, 200);
       } else {
-        const text = stripThinkTagBlocks(String(msg.content ?? msg.text ?? msg.title ?? ''));
+        const rawPreview = stripThinkTagBlocks(String(msg.content ?? msg.text ?? msg.title ?? ''));
+        const text = hasVisibleText(rawPreview) ? rawPreview : stripInvisibleChars(rawPreview).trim();
         lastEntry = { kind: 'text', text };
         lastMessagePreview = text.slice(0, 200);
       }

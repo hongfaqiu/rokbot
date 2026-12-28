@@ -1,4 +1,4 @@
-import { formatSemanticToolStep } from '../../kernel/engine/turn-steer.js';
+import { formatSemanticToolStep, summarizeTaskIntent } from '../../kernel/engine/turn-steer.js';
 import { badRequest } from '../../util/http.js';
 import { uuid } from '../../util/ids.js';
 import type { HostDatabase } from '../db.js';
@@ -157,6 +157,25 @@ export function recomputeActiveProgress(self: HostDatabase, agentId: string): Re
       ? formatSemanticToolStep(liveStep.toolName ?? '', liveStep.detail, 'zh')
       : '');
 
+  const workerTitle =
+    liveWorkers.length > 0
+      ? summarizeTaskIntent(liveWorkers[0]!.title, 36) ||
+        formatTaskShortTitle(liveWorkers[0]!.title, 36)
+      : '';
+  const jobLabel =
+    runningJobsList.length > 0
+      ? formatSemanticToolStep('box_exec', runningJobsList[0]!.command, 'zh')
+      : '';
+  const GENERIC_STEP_LABELS = new Set([
+    '处理中',
+    '执行操作',
+    '运行脚本',
+    'Running script',
+    'Working',
+    '执行命令',
+    '分析与处理数据',
+  ]);
+
   const currentStep = (() => {
     if (pendingApprovals > 0) return `待确认操作（${pendingApprovals}）`;
     if (plan?.status === 'awaiting_approval') {
@@ -166,15 +185,24 @@ export function recomputeActiveProgress(self: HostDatabase, agentId: string): Re
       return formatTaskShortTitle(goal.blockReason || goal.objective || '目标受阻', 48);
     }
     if (agent.awaitingUserResponse != null) return '等待你的回复';
-    if (liveStepLabel && agent.isRunning) return formatTaskShortTitle(liveStepLabel, 48);
+    if (liveStepLabel && agent.isRunning) {
+      if (GENERIC_STEP_LABELS.has(liveStepLabel.trim()) && liveStepFromHook?.taskSummary) {
+        return formatTaskShortTitle(liveStepFromHook.taskSummary, 48);
+      }
+      return formatTaskShortTitle(liveStepLabel, 48);
+    }
     if (liveWorkers.length > 0) {
-      return formatTaskShortTitle(liveWorkers[0]!.lastActivity || liveWorkers[0]!.title, 48);
+      const rawAct = (liveWorkers[0]!.lastActivity ?? '').trim();
+      if (!rawAct || GENERIC_STEP_LABELS.has(rawAct)) {
+        return workerTitle || formatTaskShortTitle(liveWorkers[0]!.title, 48);
+      }
+      return formatTaskShortTitle(rawAct, 48);
     }
     if (runningJobsList.length > 0) {
-      return formatTaskShortTitle(runningJobsList[0]!.command, 48);
+      return formatTaskShortTitle(jobLabel || '后台处理中', 48);
     }
     if (goal?.status === 'active') {
-      return formatTaskShortTitle(goal.objective, 48);
+      return formatTaskShortTitle(summarizeTaskIntent(goal.objective, 48) || goal.objective, 48);
     }
     if (plan?.status === 'planning') {
       return formatTaskShortTitle(plan.title || '正在制定计划', 48);
@@ -183,19 +211,20 @@ export function recomputeActiveProgress(self: HostDatabase, agentId: string): Re
     return '';
   })();
 
-  const shortTitle = leadTask
-    ? formatTaskShortTitle(leadTask.title, 36)
-    : planActive && plan?.title
-      ? formatTaskShortTitle(plan.title, 36)
-      : goalActive && goal?.objective
-        ? formatTaskShortTitle(goal.objective, 36)
-        : liveWorkers.length > 0
-          ? formatTaskShortTitle(liveWorkers[0]!.title, 36)
-          : runningJobsList.length > 0
-            ? formatTaskShortTitle(runningJobsList[0]!.command, 36)
-            : liveStepLabel
-              ? formatTaskShortTitle(liveStepLabel, 36)
-              : '';
+  const shortTitle =
+    goalActive && goal?.objective
+      ? summarizeTaskIntent(goal.objective, 36) || formatTaskShortTitle(goal.objective, 36)
+      : planActive && plan?.title
+        ? formatTaskShortTitle(plan.title, 36)
+        : leadTask
+          ? formatTaskShortTitle(leadTask.title, 36)
+          : workerTitle
+            ? workerTitle
+            : jobLabel
+              ? formatTaskShortTitle(jobLabel, 36)
+              : liveStepLabel
+                ? formatTaskShortTitle(liveStepLabel, 36)
+                : '';
 
   const summary = shortTitle
     ? shortTitle

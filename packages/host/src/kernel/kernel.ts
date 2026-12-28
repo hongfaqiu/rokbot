@@ -133,6 +133,7 @@ import {
   SingleMessageLoopDetector,
   SpanCollector,
   StreamingToolPrefetcher,
+  summarizeTaskIntent,
   summarizeToolDetail,
   type SessionProjection,
   type SceneDigestResult,
@@ -349,6 +350,16 @@ import {
   type ToolExecutionResult,
 } from './tools.js';
 import { BackgroundWorkWatchdog, describeInterruptedWork, PendingWorkLedger, recoverInterruptedRuns, type PendingWorkEntry } from './turn-continuity.js';
+import {
+  containsOnlyInvisibleNonWhitespace,
+  shouldBufferSilentPrefix,
+  hasVisibleText,
+  isExplicitSilentReply,
+  isSilentSentinelText,
+  stripLeadingBlankOrInvisible,
+} from '../util/silent-reply.js';
+
+export { isSilentSentinelText };
 
 function journalFailure(err: ToolJournalPersistenceError) {
   return {
@@ -654,38 +665,6 @@ function normalizeCardSteps(raw: unknown): Record<string, unknown>[] | undefined
   return out.length > 0 ? out : undefined;
 }
 
-const SILENT_SENTINEL_PHRASES = new Set([
-  'no reply needed',
-  'no response needed',
-  'no reply',
-  'no response',
-  'no action needed',
-  'nothing to report',
-  'no change',
-  'silent',
-  'no_reply',
-  'no_response',
-  'heartbeat_ok',
-  'none',
-  '无需回复',
-  '不用回复',
-  '无变化',
-]);
-
-const POST_SEND_ACK_PHRASES = new Set([
-  'done',
-  'sent',
-  'ok',
-  'okay',
-  'completed',
-  '完成',
-  '已完成',
-  '已发送',
-  '发好了',
-  '好的',
-  '收到',
-]);
-
 const LONG_TASK_TOOL_NAMES = new Set([
   'box_exec',
   'await_shell',
@@ -784,23 +763,6 @@ export function isLongTaskToolName(toolName: string): boolean {
     toolName.startsWith('plg_cua_driver_') ||
     toolName.startsWith('cua_')
   );
-}
-
-export function isSilentSentinelText(text: string, opts?: { afterSend?: boolean }): boolean {
-  const trimmed = String(text ?? '').trim();
-  if (!trimmed) return true;
-  let normalized = trimmed
-    .replace(/^[\s([（【*`_]+/, '')
-    .replace(/[\s)\]）】*`_]+$/, '')
-    .replace(/[.。!！]+$/, '')
-    .trim()
-    .toLowerCase();
-  if (SILENT_SENTINEL_PHRASES.has(normalized)) return true;
-  if (opts?.afterSend && trimmed.length <= 24) {
-    normalized = normalized.replace(/^[.,;:!?，。；：！？\s]+|[.,;:!?，。；：！？\s]+$/g, '');
-    if (POST_SEND_ACK_PHRASES.has(normalized)) return true;
-  }
-  return false;
 }
 
 export const LOCAL_ONBOARDING_KICKSTART_PROMPT = [
@@ -1167,7 +1129,7 @@ export class AgentKernel {
             `Command: ${job.command.slice(0, 300)}`,
             job.spillId ? `Full output archived: spillId=${job.spillId}` : '',
             tail ? `Output tail:\n${tail}` : 'Output tail: (empty)',
-            'Report the result concisely to the user in first person ("我" / "I") without mentioning internal terms like "后台任务", "worker", or "background job". If you already reported this exact completed result to the user, reply silently with [no reply].',
+            'Report the result concisely to the user in first person ("我" / "I") without mentioning internal terms like "后台任务", "worker", or "background job". If you already reported this exact completed result to the user, stay completely silent (output empty text or exact NO_REPLY).',
           ]
             .filter(Boolean)
             .join('\n');
@@ -1408,7 +1370,7 @@ export class AgentKernel {
         return {
           kind: 'subagent',
           workId: r.id,
-          title: r.prompt.slice(0, 120) || formatRoleLabel(r.subagentType),
+          title: summarizeTaskIntent(r.prompt, 44) || r.prompt.slice(0, 120) || formatRoleLabel(r.subagentType),
           status: 'running',
           elapsedMs: Math.max(0, now - r.startedAtMs),
           toolCallCount: entry?.toolCallCount ?? r.stepsCompleted,
@@ -1432,6 +1394,7 @@ export class AgentKernel {
         label:
           snap.activeTool.label ||
           formatSemanticToolStep(snap.activeTool.toolName, undefined, 'zh'),
+        ...(snap.taskSummary ? { taskSummary: snap.taskSummary } : {}),
         startedAtMs: snap.activeTool.startedAtMs,
       };
     };
@@ -1466,10 +1429,17 @@ export class AgentKernel {
       {
         fetchImpl: webhookFetchImpl ? (input, init) => webhookFetchImpl(String(input), init ?? {}) : undefined,
         sendToUserFn: ({ agentId, userId, content, requestId, author, replyTo }) => {
-          const cleaned = stripThinkTagBlocks(content).trim();
-          if (!cleaned) {
+          const rawCleaned = stripThinkTagBlocks(content);
+          if (!hasVisibleText(rawCleaned)) {
+            if (containsOnlyInvisibleNonWhitespace(rawCleaned)) {
+              return { ok: true, suppressedSilent: true, endTurn: true };
+            }
             return { ok: false, error: 'content is empty after removing thinking blocks' };
           }
+          if (isSilentSentinelText(rawCleaned)) {
+            return { ok: true, suppressedSilent: true, endTurn: true };
+          }
+          const cleaned = stripLeadingBlankOrInvisible(rawCleaned).trim();
           const ag = this.db.getAgentRecord(agentId);
           const ownerId = ag?.ownerUserId ?? userId;
           const entry = this.db.appendTranscriptEntry(agentId, {
@@ -3134,7 +3104,10 @@ export class AgentKernel {
       // A sidecar may finish classifying after a stop, fresh start or rollback.
       // Prompts admitted *after* the seal always belong to the next generation.
       if (admittedWhileActive && generation.steeringDiscarded) return finishAdmitted();
-      void this.executeTurn(input.agentId, input.userId, promptText, regeneratedFromEntryId, { pendingWorkKey });
+      void this.executeTurn(input.agentId, input.userId, promptText, regeneratedFromEntryId, {
+        pendingWorkKey,
+        ...(input.role ? { role: input.role } : {}),
+      });
     };
     const steerAdmitted = () => this.turnSteer.trySteer(input.agentId, {
       text: promptText, entryId: createdUserEntry?.id, pendingWorkKey,
@@ -4158,7 +4131,7 @@ export class AgentKernel {
             addressedBy.length > 0
               ? {
                   ...turnOpts,
-                  hiddenPrompt: `[Group relay] ${addressedBy.join(', ')} addressed you in this group. Take your step from the latest messages above. If nothing is left for you to do, end with (no reply needed).`,
+                  hiddenPrompt: `[Group relay] ${addressedBy.join(', ')} addressed you in this group. Take your step from the latest messages above. If nothing is left for you to do, stay silent with empty text or exact NO_REPLY.`,
                 }
               : turnOpts,
           ),
@@ -4332,6 +4305,7 @@ export class AgentKernel {
         '',
         'Pick the work back up: review the result and either continue working or report the outcome clearly to the user.',
         'Report the outcome to the user naturally in first person ("我" / "I"). NEVER mention "子任务", "后台任务", "子线程", "worker", "subagent", or "我让人/让别人".',
+        'If nothing new needs to be reported, stay completely silent (output empty text or exact NO_REPLY).',
       ].join('\n');
     }
     const sections = items.map((item, idx) => {
@@ -4349,6 +4323,7 @@ export class AgentKernel {
       '',
       'Pick the work back up: review the results and either continue working or report the combined outcome clearly to the user.',
       'Report the outcome to the user naturally in first person ("我" / "I"). NEVER mention "子任务", "后台任务", "子线程", "worker", "subagent", or "我让人/让别人".',
+      'If nothing new needs to be reported, stay completely silent (output empty text or exact NO_REPLY).',
     ].join('\n');
   }
 
@@ -5427,8 +5402,18 @@ export class AgentKernel {
           }
           combinedRefs.push(...this.extractInlineMessageAttachments(m));
           const rawMsgText = m.content || carriedAttachmentText;
+          const peerSenderLabel = m.fromAgent?.name ?? m.fromAgent?.id ?? 'peer agent';
+          const peerTargetArg = m.fromAgent?.name
+            ? `toAgentName="${m.fromAgent.name}"`
+            : m.fromAgent?.id
+              ? `toAgentId="${m.fromAgent.id}"`
+              : '';
+          const peerReplyHint =
+            conversation.isGroup || !peerTargetArg
+              ? ''
+              : `\n(Peer-bot message: your chat replies are not delivered to ${peerSenderLabel}. If a reply is needed, call message_agent with ${peerTargetArg} and put your final reply in message; skip replying if no further response is needed, to avoid ping-pong loops.)`;
           const baseMsgText = m.fromAgent
-            ? `[Message from ${m.fromAgent.name ?? m.fromAgent.id ?? 'peer agent'}]: ${rawMsgText}`
+            ? `[Message from ${peerSenderLabel}]: ${rawMsgText}${peerReplyHint}`
             : rawMsgText;
           const entryTsMs = (e as { timestampMs?: unknown }).timestampMs;
           const msgText = `${baseMsgText}${formatEntryTimestampSuffix(entryTsMs)}`;
@@ -5837,7 +5822,10 @@ export class AgentKernel {
     const cachedToolsByVision = new Map<boolean, ToolSpec[]>();
     const addReminder = (message: ChatMessage) => messages.push(contextReminder(message));
     turn.assertLive();
-    const steerHandle: TurnSteerHandle | null = !isGroup ? this.turnSteer.registerTurn(convId) : null;
+    const turnTaskIntent = !isHiddenTurn ? summarizeTaskIntent(lastUserPromptText, 44) : '';
+    const steerHandle: TurnSteerHandle | null = !isGroup
+      ? this.turnSteer.registerTurn(convId, turnTaskIntent || undefined)
+      : null;
     const sealSteering = (discard = false) => {
       if (!steerHandle) return;
       const leftover = this.turnSteer.unregisterTurn(convId, steerHandle);
@@ -6236,13 +6224,17 @@ export class AgentKernel {
           return;
         }
 
+        const currentSilentOpts = {
+          afterSend: sentViaToolInTurn > 0,
+          silenceAllowed: isSilenceAllowedTurn,
+        };
         if (
           !streamingRepliesEnabled ||
           (turnOpts?.isOnboarding && sentViaToolInTurn > 0) ||
           suppressLiveStreamingForPostDelivery
         ) {
           textAccum += part.delta;
-          if (textAccum.trim().length > 0) {
+          if (hasVisibleText(textAccum) && !shouldBufferSilentPrefix(textAccum, currentSilentOpts)) {
             if (!suppressLiveStreamingForPostDelivery) {
               if (!emittedVisibleInStep) {
                 emittedVisibleInStep = true;
@@ -6266,13 +6258,10 @@ export class AgentKernel {
           }
         } else if (!textEntryId) {
           textAccum += part.delta;
-          if (textAccum.trim().length === 0) {
-            // Buffer whitespace-only chunks so models like DeepSeek never create blank bubbles.
-          } else if (
-            sentViaToolInTurn > 0 &&
-            (textAccum.trim().length < 32 || isSilentSentinelText(textAccum, { afterSend: true }))
-          ) {
-            // Buffer short post-send prose so silent sentinels or bare confirmations never flash in chat.
+          if (!hasVisibleText(textAccum)) {
+            // Buffer whitespace-only and invisible-only chunks so models never create blank bubbles.
+          } else if (shouldBufferSilentPrefix(textAccum, currentSilentOpts)) {
+            // Buffer potential silent sentinels or short post-send/quiet-turn prose so they never flash in chat.
           } else {
             if (!emittedVisibleInStep) {
               emittedVisibleInStep = true;
@@ -6280,7 +6269,7 @@ export class AgentKernel {
             }
             if (stepFirstTokenMs === null) stepFirstTokenMs = Date.now();
             if (textTs === null) textTs = Date.now();
-            textAccum = textAccum.replace(/^(?:[ \t]*\r?\n)+/, '');
+            textAccum = stripLeadingBlankOrInvisible(textAccum);
             textEntryId = `reply-${uuid().slice(0, 12)}`;
             const created = this.db.appendTranscriptEntry(convId, {
               kind: 'send-message',
@@ -6547,7 +6536,7 @@ export class AgentKernel {
         if (
           !stepLoopDetected &&
           !signal.aborted &&
-          textAccum.trim().length === 0 &&
+          !hasVisibleText(textAccum) &&
           toolCalls.length === 0 &&
           autoCompactionThreshold(lastCandidateInfo) > 0 &&
           inlineCompactionRetries < MAX_INLINE_COMPACTION_RETRIES &&
@@ -6605,7 +6594,7 @@ export class AgentKernel {
         if (
           !stepLoopDetected &&
           !signal.aborted &&
-          textAccum.trim().length === 0 &&
+          !hasVisibleText(textAccum) &&
           toolCalls.length === 0 &&
           turnState.canRetryProviderDecode(err)
         ) {
@@ -6616,7 +6605,7 @@ export class AgentKernel {
         }
         if (stepLoopDetected) {
           // Handled cleanly below without aborting parent turn.
-        } else if (!signal.aborted && textAccum.trim().length === 0 && toolCalls.length === 0) {
+        } else if (!signal.aborted && !hasVisibleText(textAccum) && toolCalls.length === 0) {
           turnState.recordAbandonedStep(errMsg);
           throw err;
         } else {
@@ -6733,15 +6722,19 @@ export class AgentKernel {
       const rawStepTextBeforeSuppress = textAccum;
       const verificationEcho = verificationReply !== undefined && verificationReply === textAccum.trim();
       if (!willRetryLength) verificationReply = undefined;
+      const silentSentinelOpts = {
+        afterSend: sentViaToolInTurn > 0,
+        silenceAllowed: isSilenceAllowedTurn,
+      };
       const suppressTrailingText =
         verificationEcho ||
-        textAccum.trim().length === 0 ||
+        !hasVisibleText(textAccum) ||
         stepCallsSendToUser ||
         postExplicitDeliveryWithoutNewWork ||
         alreadyDeliveredViaSendToUser ||
         exactVoiceEcho ||
         (Boolean(turnOpts?.isOnboarding) && sentViaToolInTurn > 0) ||
-        isSilentSentinelText(textAccum, { afterSend: sentViaToolInTurn > 0 });
+        isSilentSentinelText(textAccum, silentSentinelOpts);
       if (willRetryLength) {
         if (!suppressTrailingText) {
           pendingLengthText = textAccum;
@@ -6770,6 +6763,7 @@ export class AgentKernel {
         textAccum = '';
         textEntryId = null;
       } else if (textEntryId) {
+        textAccum = stripLeadingBlankOrInvisible(textAccum);
         const doneMsg = this.db.updateTranscriptEntry(convId, {
           kind: 'send-message',
           id: textEntryId,
@@ -6786,13 +6780,13 @@ export class AgentKernel {
           { type: 'updated', agentId: convId, entry: doneMsg },
           { ownerUserId: conversation.ownerUserId, agentId: convId },
         );
-        if (textAccum.trim().length > 0) {
+        if (hasVisibleText(textAccum)) {
           deliveredUserVisibleInTurn = true;
           lastUserVisibleAtMs = Date.now();
           stepsSinceLastUserVisible = 0;
         }
-      } else if (textAccum.trim().length > 0) {
-        textAccum = textAccum.replace(/^(?:[ \t]*\r?\n)+/, '');
+      } else if (hasVisibleText(textAccum)) {
+        textAccum = stripLeadingBlankOrInvisible(textAccum);
         textEntryId = `reply-${uuid().slice(0, 12)}`;
         const doneMsg = this.db.appendTranscriptEntry(convId, {
           kind: 'send-message',
@@ -6836,7 +6830,7 @@ export class AgentKernel {
           break;
         }
         if (willRetryLength) {
-          if (textAccum.trim().length > 0) {
+          if (hasVisibleText(textAccum)) {
             messages.push({ role: 'assistant', content: textAccum });
             addReminder({ role: 'user', content: LENGTH_CONTINUATION_PROMPT });
           } else {
@@ -6849,12 +6843,11 @@ export class AgentKernel {
         const canRetryAfterEmpty =
           !deliveredUserVisibleInTurn ||
           (workAfterLastExplicitDelivery && deliveredVoiceTranscripts.length === 0);
-        const suppressedSilentAfterSend =
-          sentViaToolInTurn > 0 && isSilentSentinelText(rawStepTextBeforeSuppress, { afterSend: true });
+        const intentionalSilentReply = isExplicitSilentReply(rawStepTextBeforeSuppress, silentSentinelOpts);
         if (
           !isSilenceAllowedTurn &&
           !verificationEcho &&
-          !suppressedSilentAfterSend &&
+          !intentionalSilentReply &&
           canRetryAfterEmpty &&
           !(sentViaExplicitMessageToolInTurn > 0 && !workAfterLastExplicitDelivery) &&
           !(deliveredVoiceTranscripts.length > 0 && !workAfterLastExplicitDelivery) &&
@@ -6876,7 +6869,7 @@ export class AgentKernel {
           phantomDispatchRetries === 0 &&
           turnToolNamesUsed.length === 0 &&
           sentViaExplicitMessageToolInTurn === 0 &&
-          textAccum.trim().length > 0 &&
+          hasVisibleText(textAccum) &&
           detectPhantomDispatchText(textAccum) &&
           !this.listSubagents(convId).some((s) => s.status === 'running') &&
           !this.backgroundJobs.listJobs(convId).some((j) => j.status === 'running')
@@ -6904,7 +6897,7 @@ export class AgentKernel {
           !isSilenceAllowedTurn &&
           !this.isDemoLlmMode() &&
           !unbackedPromiseNudged &&
-          textAccum.trim().length > 0 &&
+          hasVisibleText(textAccum) &&
           promisesLaterReport(textAccum) &&
           !schedulesFutureWork(turnToolNamesUsed) &&
           !this.listSubagents(convId).some((s) => s.status === 'running') &&
@@ -6930,7 +6923,7 @@ export class AgentKernel {
             skipForVoiceOrCompanion: this.isCompanionOrConciseBot(speaker),
           });
           if (verifyNudge) {
-            if (textAccum.trim().length > 0) {
+            if (hasVisibleText(textAccum)) {
               verificationReply = textAccum.trim();
               messages.push({ role: 'assistant', content: textAccum });
             }
@@ -6940,7 +6933,7 @@ export class AgentKernel {
         }
         // If the user steered a follow-up message while this step was running, keep going in the same turn.
         if (steerHandle && this.turnSteer.hasPending(convId)) {
-          if (textAccum.trim().length > 0) {
+          if (hasVisibleText(textAccum)) {
             messages.push({ role: 'assistant', content: textAccum });
           }
           continue;
@@ -7245,6 +7238,29 @@ export class AgentKernel {
                   : hasBg
                     ? 'workers'
                     : 'live_step';
+              const GENERIC_TITLES = new Set([
+                'Working',
+                '处理中',
+                '执行操作',
+                '执行命令',
+                '运行脚本',
+                '分析与处理数据',
+              ]);
+              const prevTitle = typeof prevAp.title === 'string' ? prevAp.title.trim() : '';
+              const resolvedTitle =
+                (prevAp.goalStatus === 'active' &&
+                typeof prevAp.goalObjective === 'string' &&
+                prevAp.goalObjective.trim()
+                  ? summarizeTaskIntent(prevAp.goalObjective, 44) || prevAp.goalObjective.trim()
+                  : '') ||
+                ((prevAp.planStatus === 'planning' || prevAp.planStatus === 'awaiting_approval') &&
+                typeof prevAp.planTitle === 'string' &&
+                prevAp.planTitle.trim()
+                  ? prevAp.planTitle.trim()
+                  : '') ||
+                turnTaskIntent ||
+                (prevTitle && !GENERIC_TITLES.has(prevTitle) ? prevTitle : '') ||
+                semanticLabel;
               const nextAp = {
                 ...prevAp,
                 phase: prevKind === 'needs_you' ? 'blocked' : 'working',
@@ -7252,9 +7268,9 @@ export class AgentKernel {
                 lane: hasBg ? 'hybrid' : 'main',
                 runningWorkers,
                 ...(runningJobs > 0 ? { runningJobs } : {}),
-                title: semanticLabel,
+                title: resolvedTitle,
                 currentStep: semanticLabel,
-                summary: semanticLabel,
+                summary: resolvedTitle || semanticLabel,
                 liveStep: {
                   stepIndex: turnState.stepIndex + 1,
                   toolName: tc.name,
@@ -7434,8 +7450,17 @@ export class AgentKernel {
 
           await this.publishToolArtifacts(convId, conversation.ownerUserId, requestId, execRes, author, stepSignal);
           assertStepLive();
+          const suppressedSendToUser =
+            tc.name === 'SendToUser' &&
+            Boolean(
+              execRes.output &&
+                typeof execRes.output === 'object' &&
+                !Array.isArray(execRes.output) &&
+                (execRes.output as Record<string, unknown>).suppressedSilent === true,
+            );
           if (
             !execRes.isError &&
+            !suppressedSendToUser &&
             (tc.name === 'SendToUser' ||
               tc.name === 'SendVoiceNote' ||
               tc.name === 'send_voice_note' ||
@@ -7651,12 +7676,17 @@ export class AgentKernel {
           sentViaExplicitMessageToolInTurn += 1;
           workAfterLastExplicitDelivery = false;
           if (tc.name === 'SendToUser') {
-            const norm = normalizeDeliveredTextForDedupe(
-              stripThinkTagBlocks(String(tc.arguments.content ?? tc.arguments.message ?? '')),
-            );
-            if (norm) deliveredViaSendToUserTexts.push(norm);
-            if (tc.arguments.end_turn === true) {
+            const outRec = toolOutcomeRawById.get(tc.id);
+            if (outRec?.suppressedSilent === true) {
               endTurnAfterToolBatch = true;
+            } else {
+              const norm = normalizeDeliveredTextForDedupe(
+                stripThinkTagBlocks(String(tc.arguments.content ?? tc.arguments.message ?? '')),
+              );
+              if (norm) deliveredViaSendToUserTexts.push(norm);
+              if (tc.arguments.end_turn === true) {
+                endTurnAfterToolBatch = true;
+              }
             }
           }
         } else if (!NON_SUBSTANTIVE_BOOKKEEPING_TOOLS.has(tc.name)) {
@@ -7945,6 +7975,7 @@ export class AgentKernel {
       this.isAgentAlive(convId)
     ) {
       let wrapUpText = '';
+      let wrapUpSuppressedSilent = false;
       try {
         const wrapUp = await this.runMaxStepsWrapUp({
           speaker,
@@ -7960,6 +7991,7 @@ export class AgentKernel {
           regeneratedFromEntryId,
           maxSteps: turnState.maxSteps,
           prefixCacheKey,
+          isSilenceAllowedTurn,
         });
         agg.input += wrapUp.usage.input;
         agg.output += wrapUp.usage.output;
@@ -7967,6 +7999,7 @@ export class AgentKernel {
         agg.cacheWrite = (agg.cacheWrite ?? 0) + (wrapUp.usage.cacheWrite ?? 0);
         agg.reasoning = (agg.reasoning ?? 0) + (wrapUp.usage.reasoning ?? 0);
         wrapUpText = wrapUp.text;
+        wrapUpSuppressedSilent = wrapUp.suppressedSilent === true;
       } catch (wrapErr) {
         const aborted = wrapErr instanceof Error && wrapErr.name === 'AbortError';
         if (!aborted && !signal.aborted) {
@@ -7976,7 +8009,7 @@ export class AgentKernel {
           );
         }
       }
-      if (!wrapUpText && !signal.aborted && this.isAgentAlive(convId)) {
+      if (!wrapUpText && !(isSilenceAllowedTurn && wrapUpSuppressedSilent) && !signal.aborted && this.isAgentAlive(convId)) {
         try {
           const fallbackEntry = this.db.appendTranscriptEntry(convId, {
             kind: 'send-message',
@@ -8158,7 +8191,8 @@ export class AgentKernel {
     author?: { id: string; name: string; kind: 'agent' };
     regeneratedFromEntryId?: string;
     maxSteps: number;
-  }): Promise<{ usage: Usage; text: string }> {
+    isSilenceAllowedTurn?: boolean;
+  }): Promise<{ usage: Usage; text: string; suppressedSilent?: boolean }> {
     const { speaker, conversation, userId, requestId, messages, signal, streamingRepliesEnabled, author } = params;
     const convId = conversation.id;
     const usage: Usage = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, reasoning: 0 };
@@ -8266,14 +8300,15 @@ export class AgentKernel {
 
     const appendDelta = (delta: string) => {
       if (!delta) return;
-      if (firstTokenMs === null) firstTokenMs = Date.now();
       textAccum += delta;
-      if (textAccum.trim().length === 0) return;
+      if (!hasVisibleText(textAccum)) return;
+      if (shouldBufferSilentPrefix(textAccum, { silenceAllowed: params.isSilenceAllowedTurn })) return;
+      if (firstTokenMs === null) firstTokenMs = Date.now();
       markComposing();
       if (textTs === null) textTs = Date.now();
       if (!streamingRepliesEnabled) return;
       if (!textEntryId) {
-        textAccum = textAccum.replace(/^(?:[ \t]*\r?\n)+/, '');
+        textAccum = stripLeadingBlankOrInvisible(textAccum);
         textEntryId = `reply-${uuid().slice(0, 12)}`;
         const created = this.db.appendTranscriptEntry(convId, {
           kind: 'send-message',
@@ -8416,8 +8451,20 @@ export class AgentKernel {
         if (part.type === 'text') appendDelta(part.delta);
       }
 
-      const content = textAccum.trim();
-      if (content.length > 0 && this.isAgentAlive(convId)) {
+      const silentOpts = { silenceAllowed: params.isSilenceAllowedTurn };
+      const shouldSuppressWrapUp = !hasVisibleText(textAccum) || isSilentSentinelText(textAccum, silentOpts);
+      const explicitSilentWrapUp = isExplicitSilentReply(textAccum, silentOpts);
+      const content = shouldSuppressWrapUp ? '' : stripLeadingBlankOrInvisible(textAccum).trim();
+      if (shouldSuppressWrapUp && textEntryId && this.isAgentAlive(convId)) {
+        this.db.deleteTranscriptEntries(convId, [textEntryId]);
+        this.bus.publish(
+          'transcript',
+          { type: 'removed', agentId: convId, entryIds: [textEntryId] },
+          { ownerUserId: conversation.ownerUserId, agentId: convId },
+        );
+        textEntryId = null;
+        finalized = true;
+      } else if (content.length > 0 && this.isAgentAlive(convId)) {
         if (textEntryId) {
           const doneMsg = this.db.updateTranscriptEntry(convId, {
             kind: 'send-message',
@@ -8454,7 +8501,7 @@ export class AgentKernel {
         }
         finalized = true;
       }
-      return { usage, text: content };
+      return { usage, text: content, ...(explicitSilentWrapUp ? { suppressedSilent: true } : {}) };
     } finally {
       cancelStreamingTimer();
       if (!finalized && textEntryId && signal.aborted && this.isAgentAlive(convId)) {
@@ -8463,21 +8510,30 @@ export class AgentKernel {
           { ownerUserId: conversation.ownerUserId, agentId: convId });
       } else if (!finalized && textEntryId && this.isAgentAlive(convId)) {
         try {
-          const doneMsg = this.db.updateTranscriptEntry(convId, {
-            kind: 'send-message',
-            id: textEntryId,
-            seq: textSeq ?? undefined,
-            streaming: false,
-            requestId,
-            ...(author ? { author } : {}),
-            message: { type: 'text', content: textAccum.trim() },
-            timestampMs: textTs ?? Date.now(),
-          });
-          this.bus.publish(
-            'transcript',
-            { type: 'updated', agentId: convId, entry: doneMsg },
-            { ownerUserId: conversation.ownerUserId, agentId: convId },
-          );
+          if (!hasVisibleText(textAccum) || isSilentSentinelText(textAccum, { silenceAllowed: params.isSilenceAllowedTurn })) {
+            this.db.deleteTranscriptEntries(convId, [textEntryId]);
+            this.bus.publish(
+              'transcript',
+              { type: 'removed', agentId: convId, entryIds: [textEntryId] },
+              { ownerUserId: conversation.ownerUserId, agentId: convId },
+            );
+          } else {
+            const doneMsg = this.db.updateTranscriptEntry(convId, {
+              kind: 'send-message',
+              id: textEntryId,
+              seq: textSeq ?? undefined,
+              streaming: false,
+              requestId,
+              ...(author ? { author } : {}),
+              message: { type: 'text', content: stripLeadingBlankOrInvisible(textAccum).trim() },
+              timestampMs: textTs ?? Date.now(),
+            });
+            this.bus.publish(
+              'transcript',
+              { type: 'updated', agentId: convId, entry: doneMsg },
+              { ownerUserId: conversation.ownerUserId, agentId: convId },
+            );
+          }
         } catch {
           // Agent was deleted mid-wrap-up; nothing to finalize.
         }
@@ -11866,7 +11922,7 @@ export class AgentKernel {
         }
       }
       const cleaned = stripThinkTagBlocks(text).trim();
-      if (!cleaned || signal?.aborted || !this.db.db.open) return false;
+      if (!hasVisibleText(cleaned) || isSilentSentinelText(cleaned) || signal?.aborted || !this.db.db.open) return false;
       const inTok = sideUsage ? sideUsage.input : Math.max(16, estimateChatMessagesSize(messages).tokens);
       const outTok = sideUsage ? sideUsage.output : Math.max(4, estimateTextTokens(cleaned));
       const sideCostUsd = computeUsageCostUsd(
