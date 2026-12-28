@@ -9,7 +9,7 @@ pnpm bench:host run --tier deterministic --suite full --no-build
 pnpm bench:arch --json packages/host/benchmarks/results/arch.json
 ```
 
-The full deterministic suite runs 50 cases. The default `core` suite includes five of the ten architecture cases. To repeat only those ten, use the full suite and filter by ID.
+The full deterministic suite runs 52 cases. The default `core` suite includes five of the ten architecture stress cases. To repeat only those ten, use the full suite and filter by ID.
 
 ```sh
 pnpm bench:host run --suite full --tier deterministic --runs 3 --no-build \
@@ -17,6 +17,8 @@ pnpm bench:host run --suite full --tier deterministic --runs 3 --no-build \
 ```
 
 Use a disposable local Host for these probes. They use a loopback model and TTS server, synthetic files, two temporary admin accounts for local workspace access, a hard restart, and SQLite write failures. The journal case opens a separate database with the target build's journal and storage modules. The prompt admission probe targets the current transcript table and pending-work ledger. Review those probes when changing storage schemas.
+
+Run the two CUA cases with `pnpm bench:host run --suite full --tier deterministic --filter cua- --no-build --strict`. They load the local target's compiled executor with a simulated display and input driver. Three clicks must produce exactly four captures, followed by one observation with the same SHA-256 fingerprint and an unchanged-screen hint. The second case checks that screenshot, window and UI tree requests overlap. A temporary SQLite trigger counts heartbeat writes across 64 matched relay commands and the case checks each response for duplicate image data in metadata.
 
 ## Reading a run
 

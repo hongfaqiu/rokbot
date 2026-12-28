@@ -5,11 +5,14 @@ import type { ServerResponse } from 'node:http';
 import path from 'node:path';
 import { setImmediate } from 'node:timers/promises';
 import ts from 'typescript';
+import { computeHostScreenBufferDiffRatio } from '../src/box/host-cua-driver.js';
 import { EventBus } from '../src/events/bus.js';
+import { CuaRelay } from '../src/kernel/cua-relay.js';
 import { ContextCacheTracker } from '../src/kernel/engine/context-cache-tracker.js';
 import { ToolSpillStore } from '../src/kernel/engine/tool-spill.js';
 import { MAX_COMPLETED_CALLS } from '../src/storage/repos/tool-journal.js';
 import type { HostServer } from '../src/server/app.js';
+import { relayBurst } from './cases/cua-efficiency.js';
 
 type Graph = Map<string, Set<string>>;
 
@@ -171,6 +174,28 @@ async function journalWrites({ kernel, db }: HostServer) {
   return timingStats('ToolExecutionJournal.run (intent + completion at retention limit)', samples);
 }
 
+async function cuaHotPaths({ db }: HostServer, userId: string) {
+  const previous = Buffer.alloc(512 * 1024, 32);
+  const next = Buffer.from(previous);
+  next.fill(192, next.length * 3 / 4);
+  const diff = measure('CUA buffer diff (512 KiB, 1,024 samples)', 500,
+    () => computeHostScreenBufferDiffRatio(previous, next), (ratio) => assert.equal(ratio, 0.25));
+
+  const relay = new CuaRelay(db);
+  const { id } = relay.registerComputer({ id: 'bench-relay', tools: [] }, userId);
+  const samples: number[] = [];
+  const pairs = 64;
+  for (let i = 0; i < warmups + 100; i++) {
+    const start = performance.now();
+    const { delivered, duplicates } = await relayBurst(relay, id, pairs);
+    const elapsed = performance.now() - start;
+    assert.equal(delivered, pairs);
+    assert.equal(duplicates, 0);
+    if (i >= warmups) samples.push(elapsed);
+  }
+  return [diff, timingStats(`CUA relay burst (${pairs} dispatch + pull + submit)`, samples)];
+}
+
 async function hotPaths(server: HostServer, userId: string) {
   const { db, kernel } = server;
   const agent = db.getAgentRecord('main')!;
@@ -242,7 +267,8 @@ async function hotPaths(server: HostServer, userId: string) {
     const record = store.save(agent.id, 'box_exec_' + i, payload);
     return store.read(agent.id, record.spillId, { grep: 'CHECKPOINT' });
   }, (out) => assert.ok(out.ok && out.matchCount === 1 && out.content?.includes('CHECKPOINT-4321')));
-  return [prompt, cold, warm, transcript, list, usage, search, cache, spill, fanout(server, userId), await journalWrites(server)];
+  return [prompt, cold, warm, transcript, list, usage, search, cache, spill,
+    fanout(server, userId), await journalWrites(server), ...await cuaHotPaths(server, userId)];
 }
 
 function snapshot(server: HostServer) {

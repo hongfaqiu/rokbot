@@ -606,6 +606,13 @@ interface RawAttachmentRef {
   sizeBytes?: number;
 }
 
+interface VisionFrame {
+  mimeType: string;
+  base64: string;
+  observationNote?: string;
+  screenUnchanged?: boolean;
+}
+
 const MAX_PROMPT_IMAGE_BYTES = 20 * 1024 * 1024;
 const MAX_PROMPT_IMAGES_PER_TURN = MAX_CONTEXT_IMAGES;
 const MAX_PROMPT_TEXT_EXCERPT_BYTES = 32 * 1024;
@@ -6977,7 +6984,7 @@ export class AgentKernel {
         ...(thinkingBlocks.length > 0 ? { thinkingBlocks } : {}),
       });
 
-      const visionFrames: Array<{ mimeType: string; base64: string; observationNote?: string }> = [];
+      const visionFrames: VisionFrame[] = [];
       const pendingApprovalMetaById = new Map<
         string,
         {
@@ -7743,7 +7750,8 @@ export class AgentKernel {
       // Append screenshot visual observation ONLY after ALL role:'tool' messages of this batch
       // so OpenAI/Anthropic strict tool_use -> tool_result adjacency is preserved.
       if (visionFrames.length > 0) {
-        messages.push(this.buildVisionObservationMessage(visionFrames));
+        const observation = this.buildVisionObservationMessage(visionFrames, plan.messages);
+        if (observation) messages.push(observation);
         lastStepWasCuaVisual = toolCalls.some(
           (tc) =>
             isAnyComputerControlToolName(tc.name) ||
@@ -8560,10 +8568,9 @@ export class AgentKernel {
     }
   }
 
-  private collectVisionFrames(
-    execRes: ToolExecutionResult,
-  ): Array<{ mimeType: string; base64: string; observationNote?: string }> {
-    const out: Array<{ mimeType: string; base64: string; observationNote?: string }> = [];
+  private collectVisionFrames(execRes: ToolExecutionResult): VisionFrame[] {
+    const out: VisionFrame[] = [];
+    const screenUnchanged = (execRes.output as { screenUnchanged?: boolean } | null)?.screenUnchanged === true;
     const seenPaths = new Set<string>();
     const candidates: Array<{
       path: string;
@@ -8586,6 +8593,7 @@ export class AgentKernel {
       if (frame) {
         out.push({
           ...frame,
+          ...(screenUnchanged ? { screenUnchanged } : {}),
           ...(ref.observationNote ? { observationNote: ref.observationNote } : {}),
         });
       }
@@ -8594,8 +8602,21 @@ export class AgentKernel {
   }
 
   private buildVisionObservationMessage(
-    frames: Array<{ mimeType: string; base64: string; observationNote?: string }>,
-  ): ChatMessage {
+    frames: VisionFrame[],
+    sent: ChatMessage[],
+  ): ChatMessage | undefined {
+    // A cached file can outlive the model's context. Only omit a repeat if
+    // identical image bytes are still in the sent prompt or this tool batch.
+    if (frames.some((f) => f.screenUnchanged)) {
+      const last = sent.findLast((m) => m.role === 'user' && m.content.startsWith(TOOL_SCREENSHOT_OBSERVATION_PREFIX));
+      const previous = last?.role === 'user' ? last.images : undefined;
+      frames = frames.filter((f, i) => {
+        if (!f.screenUnchanged) return true;
+        const same = (img: VisionFrame) => img.mimeType === f.mimeType && img.base64 === f.base64;
+        return !previous?.some(same) && !frames.some((img, j) => j < i && same(img));
+      });
+      if (!frames.length) return undefined;
+    }
     const notes = [...new Set(frames.map((f) => f.observationNote?.trim()).filter((n): n is string => Boolean(n)))];
     const content =
       notes.length > 0
@@ -10699,7 +10720,7 @@ export class AgentKernel {
           }
 
           messages.push({ role: 'assistant', content: textAccum, toolCalls });
-          const subVisionFrames: Array<{ mimeType: string; base64: string; observationNote?: string }> = [];
+          const subVisionFrames: VisionFrame[] = [];
           const subJournalTurnId = `${ctx.subagentId}:step-${turnState.stepIndex}`;
 
           try {
@@ -11160,7 +11181,8 @@ export class AgentKernel {
             subPrefetcher.discardAll();
           }
           if (subVisionFrames.length > 0) {
-            messages.push(this.buildVisionObservationMessage(subVisionFrames));
+            const observation = this.buildVisionObservationMessage(subVisionFrames, workerPlan.messages);
+            if (observation) messages.push(observation);
           }
 
           persistSession(ctx.subagentId, subStartedAtMs, 'running', messages, subStepsCompleted);

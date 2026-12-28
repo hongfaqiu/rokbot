@@ -1,8 +1,59 @@
-import path from 'node:path';
+import { stat } from 'node:fs/promises';
 import { BoxdClient, type BoxClientLike } from '../../box/client.js';
 import { HostLocalBoxClient } from '../../box/host-local-box.js';
+import { sha256Hex } from '../../util/ids.js';
 import { resolveNormalizedCoordinates } from '../computer-tools.js';
 import type { ToolExecutionResult, ToolRunnerAccess } from './types.js';
+
+type ScreenAttachment = NonNullable<ToolExecutionResult['imageAttachment']>;
+type ScreenFrame = { bytes: Buffer; contentType: string; width: number; height: number };
+const MAX_SCREEN_SCOPES = 128;
+// A runner owns one Host's attachment store. Keep only the most recent
+// digest and attachment per scope, never the image or its base64 payload.
+const lastScreens = new WeakMap<ToolRunnerAccess, Map<string, { digest: string; att: ScreenAttachment }>>();
+
+export async function saveScreenAttachment(
+  runner: ToolRunnerAccess,
+  convId: string,
+  userId: string,
+  scope: string[],
+  fileName: string,
+  shot: ScreenFrame,
+  caption?: string,
+) {
+  let cache = lastScreens.get(runner);
+  if (!cache) {
+    cache = new Map();
+    lastScreens.set(runner, cache);
+  }
+  const key = JSON.stringify([userId, convId, ...scope]);
+  const digest = sha256Hex(shot.bytes);
+  const screenHash = digest.slice(0, 16);
+  const previous = cache.get(key);
+  if (
+    previous?.digest === digest &&
+    previous.att.mimeType === shot.contentType &&
+    previous.att.width === shot.width &&
+    previous.att.height === shot.height &&
+    (await stat(previous.att.path).catch(() => null))?.size === shot.bytes.length
+  ) {
+    return { att: { ...previous.att, fileName, caption }, screenHash, screenUnchanged: true };
+  }
+  const att = await runner.saveImageAttachment(
+    convId, userId, fileName, shot.bytes, shot.contentType, shot.width, shot.height, caption,
+  );
+  cache.delete(key);
+  cache.set(key, { digest, att });
+  if (cache.size > MAX_SCREEN_SCOPES) cache.delete(cache.keys().next().value!);
+  return { att, screenHash };
+}
+
+function boxSettleMs(value: unknown, action: string): number {
+  if (typeof value === 'number' && Number.isFinite(value)) {
+    return Math.min(3000, Math.max(0, Math.round(value)));
+  }
+  return action === 'move' || action === 'wait' ? 0 : 120;
+}
 
 export async function executeBoxGuiAction(runner: ToolRunnerAccess, client: BoxClientLike, args: Record<string, unknown>, convId?: string, userId?: string): Promise<ToolExecutionResult> {
   if (convId && runner.boxManager.getScreenSeat(convId) === 'user') {
@@ -16,29 +67,15 @@ export async function executeBoxGuiAction(runner: ToolRunnerAccess, client: BoxC
 
   const buildBoxVisionResult = async (
     outputObj: Record<string, unknown>,
-    shotData: {
-      bytes: Buffer;
-      contentType: string;
-      width: number;
-      height: number;
-      logicalWidth?: number;
-      logicalHeight?: number;
-    },
+    shotData: ScreenFrame & { logicalWidth?: number; logicalHeight?: number },
     isError = false,
   ): Promise<ToolExecutionResult> => {
     if (!convId || !userId) {
       return { output: outputObj, isError };
     }
     const ext = shotData.contentType.includes('jpeg') ? 'jpg' : 'png';
-    const att = await runner.saveImageAttachment(
-      convId,
-      userId,
-      `box-gui-action.${ext}`,
-      shotData.bytes,
-      shotData.contentType,
-      shotData.width,
-      shotData.height,
-      undefined,
+    const { att, ...fingerprint } = await saveScreenAttachment(
+      runner, convId, userId, ['box'], `box-gui-action.${ext}`, shotData,
     );
     const hasLogical =
       typeof shotData.logicalWidth === 'number' &&
@@ -52,6 +89,7 @@ export async function executeBoxGuiAction(runner: ToolRunnerAccess, client: BoxC
     return {
       output: {
         ...outputObj,
+        ...fingerprint,
         attachmentPath: att.path,
         width: shotData.width,
         height: shotData.height,
@@ -116,10 +154,6 @@ export async function executeBoxGuiAction(runner: ToolRunnerAccess, client: BoxC
       typeof args.quality === 'number' && Number.isFinite(args.quality)
         ? Math.min(100, Math.max(10, Math.round(args.quality)))
         : 80;
-    const settleMs =
-      typeof args.settleMs === 'number' && Number.isFinite(args.settleMs)
-        ? Math.min(3000, Math.max(0, Math.round(args.settleMs)))
-        : 120;
     const defaultSpace = args.coordinateSpace === 'normalized' ? 'normalized' : 'logical';
     const isBoxd = client instanceof BoxdClient;
     let screenSize: { width: number; height: number } | null = null;
@@ -176,6 +210,7 @@ export async function executeBoxGuiAction(runner: ToolRunnerAccess, client: BoxC
       return next;
     });
 
+    const settleMs = boxSettleMs(args.settleMs, String(normalizedSteps.at(-1)!.action));
     if (isBoxd) {
       try {
         const batchRes = await client.windowAction('/v1/gui/batch', {
@@ -187,7 +222,7 @@ export async function executeBoxGuiAction(runner: ToolRunnerAccess, client: BoxC
           scale: 1,
         });
         const rawB64 = typeof batchRes.screenshotBase64 === 'string' ? batchRes.screenshotBase64 : undefined;
-        const { screenshotBase64: _drop, ...cleanBatch } = batchRes;
+        const { screenshotBase64: _drop, dataUrl: _dropUrl, ...cleanBatch } = batchRes;
         if (rawB64) {
           const shotBytes = Buffer.from(rawB64, 'base64');
           return await buildBoxVisionResult(
@@ -211,11 +246,9 @@ export async function executeBoxGuiAction(runner: ToolRunnerAccess, client: BoxC
 
     const stepResults: Array<{ index: number; action: string; ok: boolean; error?: string }> = [];
     let allOk = true;
-    let lastAction = '';
     for (let i = 0; i < normalizedSteps.length; i++) {
       const st = normalizedSteps[i]!;
       const act = String(st.action ?? '');
-      lastAction = act;
       try {
         if (act === 'wait') {
           const dur = Math.min(10_000, Math.max(0, Math.round(Number(st.durationMs ?? 250))));
@@ -244,7 +277,7 @@ export async function executeBoxGuiAction(runner: ToolRunnerAccess, client: BoxC
         break;
       }
     }
-    if (allOk && captureAfter && settleMs > 0 && lastAction !== 'wait') {
+    if (allOk && captureAfter && settleMs > 0) {
       await new Promise<void>((r) => {
         const t = setTimeout(r, settleMs);
         t.unref?.();
@@ -277,11 +310,8 @@ export async function executeBoxGuiAction(runner: ToolRunnerAccess, client: BoxC
       typeof args.quality === 'number' && Number.isFinite(args.quality)
         ? Math.min(100, Math.max(10, Math.round(args.quality)))
         : 80;
-    const settleMs =
-      typeof args.settleMs === 'number' && Number.isFinite(args.settleMs)
-        ? Math.min(3000, Math.max(0, Math.round(args.settleMs)))
-        : 120;
-    if (settleMs > 0 && action !== 'wait') {
+    const settleMs = boxSettleMs(args.settleMs, action);
+    if (settleMs > 0) {
       await new Promise<void>((r) => {
         const t = setTimeout(r, settleMs);
         t.unref?.();

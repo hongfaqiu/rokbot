@@ -45,10 +45,10 @@ afterEach(async () => {
 });
 
 describe('architecture regression benchmark', () => {
-  it('registers all 50 distinct cases with valid dimensions, weights and suite membership', () => {
+  it('registers all 52 distinct cases with valid dimensions, weights and suite membership', () => {
     const all = selectBenchCases({ suite: 'full' });
-    expect(all).toHaveLength(50);
-    expect(new Set(all.map((c) => c.id)).size).toBe(50);
+    expect(all).toHaveLength(52);
+    expect(new Set(all.map((c) => c.id)).size).toBe(52);
     for (const c of all) {
       expect(c.id).toMatch(/^[a-z0-9-]+$/);
       expect(UX_BENCHMARK_DIMENSIONS).toContain(c.dimension);
@@ -67,6 +67,8 @@ describe('architecture regression benchmark', () => {
       ['deferred-tool-search-and-relay-parity', 'core', 'cache_efficiency', 1.5],
       ['sse-reconnect-and-slow-consumer', 'full', 'reliability', 1.5],
       ['multi-tenant-parallel-bots-isolation', 'full', 'reliability', 1.5],
+      ['cua-batch-and-screenshot-cache', 'full', 'cache_efficiency', 1],
+      ['cua-observe-parallel-and-relay-efficiency', 'full', 'responsiveness', 1],
     ] as const;
     for (const [id, suite, dimension, caseWeight] of stress) {
       expect(all.find((c) => c.id === id)).toMatchObject({ suite, dimension, caseWeight, tiers: ['deterministic'] });

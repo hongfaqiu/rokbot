@@ -10,6 +10,7 @@ import { uuid } from '../../util/ids.js';
 import { scrubSecrets } from '../../util/vault-crypto.js';
 import { mapComputerWindowOperation, resolveNormalizedCoordinates, translateNativeStepToLegacyCua } from '../computer-tools.js';
 import { capturePreWriteSnapshot, readCurrentFileState, sha256Buffer } from '../engine/fs-guard.js';
+import { saveScreenAttachment } from './box-gui.js';
 import { BOX_UNCONFIGURED_MSG, BOX_DISABLED_MSG } from './policy.js';
 import type { ToolExecutionResult, ToolExecOpts, ToolRunnerAccess } from './types.js';
 
@@ -791,14 +792,10 @@ export async function execBoxCuaTool(
           const scale = typeof args.scale === 'number' && args.scale > 0 && args.scale <= 1 ? args.scale : 1;
           const shareToChat = args.shareToChat === true;
           const shot = await client.screenshot(format, quality, scale);
-          const att = await runner.saveImageAttachment(
-            convId,
-            userId,
+          const { att, ...fingerprint } = await saveScreenAttachment(
+            runner, convId, userId, ['box'],
             `box-screenshot.${format === 'jpeg' ? 'jpg' : 'png'}`,
-            shot.bytes,
-            shot.contentType,
-            shot.width,
-            shot.height,
+            shot,
             shareToChat ? 'Cloud computer screenshot' : undefined,
           );
           const hasLogical =
@@ -812,6 +809,7 @@ export async function execBoxCuaTool(
               : `Desktop screenshot (${shot.width}x${shot.height}px) — inspect directly with vision; coordinates map to this image.`;
           return {
             output: {
+              ...fingerprint,
               path: att.path,
               fileName: att.fileName,
               mimeType: att.mimeType,
@@ -995,17 +993,17 @@ export async function execBoxCuaTool(
       const ext = mime.includes('jpeg') ? 'jpg' : 'png';
       const shotWidth = result.width ?? 1280;
       const shotHeight = result.height ?? 800;
-      const att = await runner.saveImageAttachment(
-        convId,
-        userId,
+      const { screenshotBase64: _omit, dataUrl: _omitDataUrl, screenUnchanged: _driverHint, ...rest } =
+        result as Record<string, unknown>;
+      // A driver's previous observation may belong to a different viewer.
+      // Recompute the fingerprint from the actual bytes in this agent's scope.
+      const { att, ...fingerprint } = await saveScreenAttachment(
+        runner, convId, userId,
+        ['cua', agentId, resolvedTarget?.id ?? computerId, String(rest.displayId ?? args.displayId ?? ''), action === 'cua_zoom' ? 'zoom' : 'full'],
         `${action === 'cua_zoom' ? 'computer-zoom' : 'computer-screenshot'}.${ext}`,
-        buf,
-        mime,
-        shotWidth,
-        shotHeight,
+        { bytes: buf, contentType: mime, width: shotWidth, height: shotHeight },
         `Computer control ${action} capture`,
       );
-      const { screenshotBase64: _omit, dataUrl: _omitDataUrl, ...rest } = result as Record<string, unknown>;
       const isExplicitShot =
         action === 'screenshot' ||
         action === 'cua_screenshot' ||
@@ -1030,6 +1028,7 @@ export async function execBoxCuaTool(
       return {
         output: {
           ...rest,
+          ...fingerprint,
           ...(extraUiTree !== undefined ? { uiTree: extraUiTree } : {}),
           attachmentPath: att.path,
           attachedToVision: true,
