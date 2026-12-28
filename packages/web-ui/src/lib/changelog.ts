@@ -19,6 +19,39 @@ export interface ChangelogRelease {
 
 export const BUILTIN_CHANGELOG: ChangelogRelease[] = [
   {
+    version: '0.3.3',
+    date: '2026-12-29',
+    highlightsZh: [
+      '自适应懒双脑（Harness v4）与两档执行模式（#493、#494、#495）：默认 `adaptive` 常规回合零额外开销，并发子代理字节一致前缀分叉首步 KV 缓存命中达 ~99.6%，长命令自动转后台并在结束时唤醒，冷窗零 LLM 微压缩回收上下文；下线旧全局 `frontdesk` 并自动无感迁移至 `adaptive`，`BotDetailPanel` 与管理后台精简为跟随全局 / 自适应 / 单脑。',
+      '全端语音通话优雅挂断（`EndVoiceCall`）（#496）：Bot 结束对话后可主动调用 `EndVoiceCall`，经 `voice.ended` 协议在告别语音播放完毕后优雅挂断，不截断尾音也不触发重连循环。',
+      '移动 Web 60fps 滚动优化与交互修复（#479、#480、#487、#488、#497、#502、#508、#510）：新增 Shiki HTML LRU 缓存、`Intl.DateTimeFormat` 复用、触摸端关闭悬停探针与毛玻璃/卫星动画、离屏 pane `content-visibility: hidden`；修复底部输入框拖拽遮罩卡住、窄屏侧边栏拖拽、弹窗留白、分区菜单翻转与编码工作台代理跳转，并支持官方 Grok Bot 头像风格。',
+      'Host 稳定性、权限隔离与通知去噪（#465、#472、#478、#481、#483、#490、#491、#492、#499、#502）：支持 `CreateAgent`/`UpdateAgent` 配置受限 `workspaceDir`；自动化调度器增加并发防重入与超时；静默启动期孤儿告警并合并重复失败通知；隐藏被拒绝的 box 策略工具、修复管理后台用量报表崩溃与上下文窗口 `0` 误压缩、修复多端点 `testProfile()` 误路由。',
+    ],
+    highlightsEn: [
+      'Adaptive Lazy Dual-Brain (Harness v4) & Two-Mode Execution (#493, #494, #495): Defaults to `adaptive` with zero overhead on normal turns, byte-exact prefix-sharing forks (~99.6% step-0 KV cache hit on parallel subagents), auto-background `box_exec` promotion with completion wakeup, and zero-LLM cold-window micro-compaction; retires global `frontdesk` with transparent migration to `adaptive` and trims `BotDetailPanel` / Admin UI selectors to Inherit / Adaptive / Single.',
+      'Graceful Bot-Initiated Voice Call Hangup (`EndVoiceCall`) (#496): Bots can end active voice calls cleanly via the `voice.ended` audio-drain protocol without cutting off farewell TTS audio or triggering reconnect loops.',
+      'Mobile Web 60fps Scroll Performance & UX Fixes (#479, #480, #487, #488, #497, #502, #508, #510): Adds Shiki HTML LRU caching, `Intl.DateTimeFormat` reuse, touch-device trim of hover probes/backdrop-filter/idle-orb animations, and `content-visibility: hidden` for inactive panes; fixes stuck composer file-drop overlay, narrow sidebar resizing, modal padding, menu auto-flip placement, Coding Workbench proxy redirects, and adds the official Grok Bot avatar style.',
+      'Host Reliability, Containment & Notification Cleanup (#465, #472, #478, #481, #483, #490, #491, #492, #499, #502): Supports admin-only symlink-safe `workspaceDir` on `CreateAgent`/`UpdateAgent`; adds in-flight guards & timeouts to `AutomationScheduler`; silences startup routine orphan alerts and coalesces repeated failure notifications; hides denied box-policy tools, fixes Admin Console usage report crash, treats `0` context window as auto, and fixes multi-endpoint `router.testProfile()` misrouting.',
+    ],
+    items: [
+      {
+        zh: '自适应懒双脑（Harness v4）两档模式（`adaptive` / `single`）与字节一致前缀分叉（~99.6% 缓存命中）（#493、#494、#495）。',
+        en: 'Adaptive Lazy Dual-Brain (Harness v4) two-mode execution (`adaptive` / `single`) with byte-exact prefix-sharing forks (~99.6% cache hit) (#493, #494, #495).',
+        platforms: ['all'],
+      },
+      {
+        zh: '`EndVoiceCall` 语音优雅挂断协议与官方 Grok Bot 头像风格（#496、#497）。',
+        en: 'Graceful `EndVoiceCall` voice hangup protocol and official Grok Bot avatar style (#496, #497).',
+        platforms: ['all'],
+      },
+      {
+        zh: '移动 Web 60fps 滚动优化、拖拽遮罩卡住修复、窄屏侧边栏拖拽与弹窗/菜单布局修复（#479、#480、#487、#488、#502、#510）。',
+        en: 'Mobile Web 60fps scroll optimizations, stuck file-drop overlay fix, narrow sidebar resizing, and modal/menu layout fixes (#479, #480, #487, #488, #502, #510).',
+        platforms: ['desktop', 'web'],
+      },
+    ],
+  },
+  {
     version: '0.3.2',
     date: '2026-12-28',
     highlightsZh: [
