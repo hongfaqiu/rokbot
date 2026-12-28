@@ -13,6 +13,7 @@ import { HostLocalBoxClient, sanitizeHostChildEnv } from '../box/host-local-box.
 import { detectHostSecretScanCommand, resolveHostSandboxMode, wrapCommandWithOsSandbox } from '../box/os-sandbox.js';
 import { CUA_DRIVER_TOOLS } from '../connectors/catalog.js';
 import type { ConnectorsManager } from '../connectors/manager.js';
+import type { ToolPermissionLevel } from '@rokbot/protocol';
 import { getPluginEngine } from '../plugins/engine.js';
 import {
   generateMediaImageWithResult,
@@ -322,6 +323,20 @@ const BOX_POLICY_EXTRA_TOOLS = new Set([
   'oasis_print_pdf',
   'oasis_render_png',
 ]);
+
+/**
+ * Kernel tools whose permission is evaluated against the `box` policy in
+ * checkAutoReview (`resolveToolPermission(..., { connectorId: 'box' })`).
+ * Only these may be hidden by `defaultLevel` in getToolsForAgent (issue #489).
+ */
+export function isBoxPolicyKernelTool(toolName: string): boolean {
+  return (
+    BOX_MUTATING_TOOLS.has(toolName) ||
+    BOX_READ_ONLY_TOOLS.has(toolName) ||
+    BOX_POLICY_EXTRA_TOOLS.has(toolName) ||
+    toolName === 'box_gui_action'
+  );
+}
 
 export const KERNEL_TOOL_SPECS: ToolSpec[] = [
   {
@@ -2979,6 +2994,48 @@ export class ToolRunner {
     this.hooks = { ...this.hooks, ...hooks };
   }
 
+  /**
+   * Effective permission for a box-policy kernel tool, mirroring
+   * resolveToolPermission() precedence without writing audit rows:
+   * explicit per-tool override -> connectors['box'] -> per-computer override ->
+   * bot defaultLevel (only when the bot has a bot_tool_permissions row, or the
+   * host localToolPermission is 'never').
+   */
+  private boxPolicyListingPermission(agentId: string, userId: string | undefined, toolName: string): ToolPermissionLevel | null {
+    const botPerms = this.connectors?.getBotToolPermissions(agentId);
+    if (!botPerms) return null;
+    const explicit =
+      botPerms.tools[toolName] ??
+      botPerms.tools[`box__${toolName}`] ??
+      botPerms.tools[`conn_box__${toolName}`];
+    if (explicit) return explicit;
+    const connectorPerm = botPerms.connectors['box'] ?? botPerms.connectors['conn_box'];
+    if (connectorPerm) return connectorPerm;
+
+    const boxComputerId =
+      this.boxManager.getMode() === 'host'
+        ? HOST_LOCAL_COMPUTER_ID
+        : this.boxManager.getDefaultEndpoint()
+          ? 'boxd-primary'
+          : 'local-virtual';
+    const ownerUserId = userId ?? this.db.getAgentRecord(agentId)?.ownerUserId;
+    const settings = ownerUserId ? this.db.getHostSettings(ownerUserId) : undefined;
+    const byMachine = (settings as { localToolPermissionByMachineId?: Record<string, string> } | undefined)
+      ?.localToolPermissionByMachineId;
+    const machinePerm = byMachine && typeof byMachine === 'object' ? byMachine[boxComputerId] : undefined;
+    if (machinePerm === 'always') return 'allow';
+    if (machinePerm === 'never') return 'deny';
+    if (machinePerm === 'ask') return 'ask';
+
+    const hasBotRow = Boolean(
+      this.db.db.prepare('SELECT agent_id FROM bot_tool_permissions WHERE agent_id = ?').get(agentId),
+    );
+    if (hasBotRow) return botPerms.defaultLevel;
+    const hostPerm = settings?.localToolPermission;
+    if (hostPerm === 'never') return 'deny';
+    return null;
+  }
+
   getToolsForAgent(
     agentId: string,
     opts?: { conversationAgentId?: string; userId?: string; modelSupportsVision?: boolean },
@@ -3008,6 +3065,13 @@ export class ToolRunner {
       .filter((s) => oasisEnabled || !OASIS_TOOL_NAMES.has(s.name))
       .filter((s) => s.name !== 'CallUser' || allowCallUser)
       .filter((s) => botPerms?.tools[s.name] !== 'deny')
+      .filter((s) => {
+        // Box-policy kernel tools follow the full box permission chain, so a bot
+        // with defaultLevel: deny does not see tools its calls would be blocked on.
+        if (!isBoxPolicyKernelTool(s.name)) return true;
+        const resolved = this.boxPolicyListingPermission(agentId, opts?.userId, s.name);
+        return resolved !== 'deny';
+      })
       .map((s) => adaptToolSpecForExecutionEnv(s, caps));
     const seen = new Set(specs.map((s) => s.name));
 
