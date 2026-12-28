@@ -1471,6 +1471,7 @@ export class AgentKernel {
         fsGuard: this.fsGuard,
         runWorkflowFn: (params) => this.runWorkflow(params),
         activateDeferredToolsFn: (convId, names) => this.activateDeferredTools(convId, names),
+        getActivatedDeferredToolsFn: (convId) => this.getEffectiveActivatedTools(convId),
         onGoalUpdated: (agentId) => {
           const goal = this.db.getAgentGoal(agentId);
           if (!goal || goal.status !== 'active') {
@@ -2857,6 +2858,7 @@ export class AgentKernel {
     toAgentId?: string;
     toAgentName?: string;
     message: string;
+    fallbackContent?: string;
     dispatchTurn?: boolean;
     /** Where the sender is working; a group when it takes its turn there. */
     conversationAgentId?: string;
@@ -2888,8 +2890,47 @@ export class AgentKernel {
       return { ok: false, error: 'Cannot send message to self' };
     }
 
-    const text = params.message.trim();
+    let text = params.message.trim();
     if (!text) return { ok: false, error: 'message is required' };
+
+    const now = Date.now();
+    const recentEntries = this.db.getTranscriptTail(sender.id, undefined, 24).entries;
+    let checkedIncoming = false;
+    let checkedOutbound = false;
+    for (let i = recentEntries.length - 1; i >= 0 && (!checkedIncoming || !checkedOutbound); i--) {
+      const entry = recentEntries[i];
+      if (!entry || entry.kind !== 'message') continue;
+      const entryTs = typeof entry.timestampMs === 'number' ? entry.timestampMs : 0;
+      const entryContent =
+        typeof (entry as { content?: unknown }).content === 'string'
+          ? (entry as { content: string }).content.trim()
+          : '';
+      const fromId = (entry as { fromAgent?: { id?: string } }).fromAgent?.id;
+      const toId = (entry as { toAgent?: { id?: string } }).toAgent?.id;
+      if (!checkedIncoming && fromId === target.id) {
+        checkedIncoming = true;
+        if (entryTs > 0 && now - entryTs < 10 * 60_000 && text === entryContent) {
+          const fallback = params.fallbackContent?.trim();
+          if (fallback && fallback !== entryContent) {
+            text = fallback;
+          } else {
+            return {
+              ok: false,
+              error: 'Refused to echo back the exact incoming message verbatim to its sender. Send your actual response or result instead.',
+            };
+          }
+        }
+      }
+      if (!checkedOutbound && toId === target.id) {
+        checkedOutbound = true;
+        if (entryTs > 0 && now - entryTs < 10_000 && text === entryContent) {
+          return {
+            ok: false,
+            error: 'Duplicate message to the same agent suppressed within 10s window.',
+          };
+        }
+      }
+    }
 
     // Work between members of a group happens in the group, where the user can follow it: from a group
     // turn, a message to another member is posted there as an @mention instead of to its 1:1 chat.
@@ -2908,7 +2949,6 @@ export class AgentKernel {
       }
     }
 
-    const now = Date.now();
     const fromAgent = { id: sender.id, name: sender.name, kind: 'agent' as const };
     const toAgent = { id: target.id, name: target.name, kind: 'agent' as const };
 
@@ -10100,15 +10140,23 @@ export class AgentKernel {
           userId: params.userId,
           modelSupportsVision: subVisionSupported,
         });
+        const buildWorkerCandidateTools = (useDomainFilter: boolean): ToolSpec[] => {
+          const base = allPermitted.filter((t) => !excludedTools.has(t.name));
+          if (!useDomainFilter) return base;
+          const filtered = filterToolsForWorkerDomain(base, preclassifiedDomain);
+          const toolSearchSpec = base.find((t) => t.name === 'ToolSearch');
+          if (toolSearchSpec && !filtered.some((t) => t.name === 'ToolSearch')) {
+            return [...filtered, toolSearchSpec];
+          }
+          return filtered;
+        };
         if (params.resumeMessages && params.resumeMessages.length > 0) {
           messages = params.resumeMessages.map((m) => ({ ...m }));
-          tools = isFork
-            ? partitionDeferredTools(
-                allPermitted,
-                this.getEffectiveActivatedTools(conv.id),
-                this.getDeferredPartitionOptions(conv.id, speaker),
-              ).activeTools
-            : allPermitted.filter((t) => !excludedTools.has(t.name));
+          tools = partitionDeferredTools(
+            isFork ? allPermitted : buildWorkerCandidateTools(false),
+            this.getEffectiveActivatedTools(conv.id),
+            this.getDeferredPartitionOptions(conv.id, speaker),
+          ).activeTools;
         } else if (isFork) {
           const parentDualBrain = this.isDualBrainFrontdeskEnabled(params.userId, conv.id) && !conv.isGroup;
           const cachedParent = this.getSentPrefixState(`${conv.id}:${speaker.id}:chat`);
@@ -10207,6 +10255,11 @@ export class AgentKernel {
             }
           }
         } else {
+          const workerPartitioned = partitionDeferredTools(
+            buildWorkerCandidateTools(true),
+            this.getEffectiveActivatedTools(conv.id),
+            this.getDeferredPartitionOptions(conv.id, speaker),
+          );
           const assembled = this.prompts.assemble({
             role: params.subagentType,
             speaker,
@@ -10216,6 +10269,9 @@ export class AgentKernel {
             scenario: subScenario,
             modelSupportsVision: subVisionSupported,
             ...boxEnv,
+            extraRuntimeSections: this.buildExtraRuntimeSections(conv.id, workerPartitioned.deferredCatalog, {
+              speaker,
+            }),
           });
           const initialImgs =
             subVisionSupported && Array.isArray(params.initialImages) && params.initialImages.length > 0
@@ -10229,10 +10285,7 @@ export class AgentKernel {
               ...(initialImgs ? { images: initialImgs } : {}),
             },
           ];
-          tools = filterToolsForWorkerDomain(
-            allPermitted.filter((t) => !excludedTools.has(t.name)),
-            preclassifiedDomain,
-          );
+          tools = workerPartitioned.activeTools;
         }
 
         const maxSteps = Math.max(1, Math.min(64, params.maxSteps ?? 24));
@@ -11062,6 +11115,26 @@ export class AgentKernel {
               },
               onOutcome: async (outcome) => {
                 const { tc, execRes } = { tc: outcome.toolCall, execRes: outcome.result.execRes };
+                if (tc.name === 'ToolSearch' && !execRes.isError) {
+                  const out = execRes.output as { activated?: unknown } | undefined;
+                  const activatedNames = Array.isArray(out?.activated) ? out.activated.map(String) : [];
+                  if (activatedNames.length > 0) {
+                    const currentNames = new Set(tools.map((t) => t.name));
+                    let added = false;
+                    for (const activatedName of activatedNames) {
+                      if (currentNames.has(activatedName) || excludedTools.has(activatedName)) continue;
+                      const spec = allPermitted.find((t) => t.name === activatedName);
+                      if (spec) {
+                        tools.push(spec);
+                        currentNames.add(spec.name);
+                        added = true;
+                      }
+                    }
+                    if (added) {
+                      tools.sort((a, b) => a.name.localeCompare(b.name));
+                    }
+                  }
+                }
                 if (params.background) {
                   subToolCount += 1;
                   this.pendingWorkLedger.updateSubagentProgress(conv.id, ctx.subagentId, {
@@ -12848,7 +12921,21 @@ export class AgentKernel {
     const allEntries = this.db.getTranscriptTail(agentId, undefined, 500).entries;
     const agent = this.db.getAgentRecord(agentId);
 
-    // 1) Measure real assembled system prompt tokens + offered tool schema tokens
+    const allPermittedTools = this.tools.getToolsForAgent(agentId, {
+      conversationAgentId: agentId,
+      userId: agent?.ownerUserId,
+    });
+    const partitionedTools = partitionDeferredTools(
+      allPermittedTools,
+      this.getEffectiveActivatedTools(agentId),
+      agent
+        ? this.getDeferredPartitionOptions(agentId, agent, false)
+        : { enabled: process.env.ROKBOT_DEFERRED_TOOLS !== '0', hideHeavyTools: false },
+    );
+    const offeredTools = partitionedTools.activeTools;
+    const deferredCount = partitionedTools.deferredTools.length;
+
+    // 1) Measure real assembled system prompt tokens + active offered tool schema tokens
     let systemPromptTokens = 0;
     if (agent) {
       const boxEnv = this.resolvePromptBoxEnv(agentId, agent.ownerUserId);
@@ -12859,14 +12946,13 @@ export class AgentKernel {
         userId: agent.ownerUserId,
         isGroup: agent.isGroup,
         ...boxEnv,
+        extraRuntimeSections: this.buildExtraRuntimeSections(agentId, partitionedTools.deferredCatalog, {
+          speaker: agent,
+        }),
       });
       systemPromptTokens = estimateTextTokens(assembled.prompt);
     }
 
-    const offeredTools = this.tools.getToolsForAgent(agentId, {
-      conversationAgentId: agentId,
-      userId: agent?.ownerUserId,
-    });
     const toolSchemaTokens = offeredTools.length > 0 ? estimateTextTokens(JSON.stringify(offeredTools)) : 0;
 
     const latestCmp = this.db.getLatestActiveCompaction(agentId);
@@ -12899,7 +12985,10 @@ export class AgentKernel {
         kind: 'tool-schemas',
         category: 'tools',
         tokens: toolSchemaTokens,
-        preview: `工具定义 (${offeredTools.length}): ${offeredTools.slice(0, 12).map((t) => t.name).join(', ')}${offeredTools.length > 12 ? ', ...' : ''}`,
+        preview:
+          deferredCount > 0
+            ? `工具定义 (${offeredTools.length} active / ${allPermittedTools.length} total, ${deferredCount} deferred): ${offeredTools.slice(0, 12).map((t) => t.name).join(', ')}${offeredTools.length > 12 ? ', ...' : ''}`
+            : `工具定义 (${offeredTools.length}): ${offeredTools.slice(0, 12).map((t) => t.name).join(', ')}${offeredTools.length > 12 ? ', ...' : ''}`,
       });
     }
 

@@ -211,23 +211,72 @@ export function partitionDeferredTools(
   };
 }
 
+function extractBracketedGroup(text: string | undefined): string | null {
+  const match = /^\[([^\]]+)\]/.exec(String(text ?? '').trim());
+  const label = match?.[1]?.trim();
+  return label ? label : null;
+}
+
 export function formatDeferredToolCatalog(catalog: readonly DeferredToolCatalogEntry[]): string {
   if (catalog.length === 0) return '';
-  const lines = [
-    '## Additional tools (load on demand via `ToolSearch`)',
-    'To keep context compact, the following permitted tools have deferred schemas. Call `ToolSearch({ query: "..." })` or `ToolSearch({ names: ["ToolName"] })` to inspect their full parameter schemas when needed (or call directly if parameters are already known):',
-  ];
+  if (catalog.length <= 60) {
+    const lines = [
+      '## Additional tools (load on demand via `ToolSearch`)',
+      'To keep context compact, the following permitted tools have deferred schemas. Call `ToolSearch({ query: "..." })` or `ToolSearch({ names: ["ToolName"] })` to inspect their full parameter schemas when needed (or call directly if parameters are already known):',
+    ];
+    for (const entry of catalog) {
+      lines.push(entry.summary ? `- \`${entry.name}\`: ${entry.summary}` : `- \`${entry.name}\``);
+    }
+    return lines.join('\n');
+  }
+
+  const grouped = new Map<string, DeferredToolCatalogEntry[]>();
+  const ungrouped: DeferredToolCatalogEntry[] = [];
   for (const entry of catalog) {
-    lines.push(entry.summary ? `- \`${entry.name}\`: ${entry.summary}` : `- \`${entry.name}\``);
+    const group = extractBracketedGroup(entry.summary);
+    if (group) {
+      const list = grouped.get(group);
+      if (list) list.push(entry);
+      else grouped.set(group, [entry]);
+    } else {
+      ungrouped.push(entry);
+    }
+  }
+
+  const lines = [
+    `## Additional tools (${catalog.length} deferred — load on demand via \`ToolSearch\`)`,
+    'To keep context compact, permitted tools are grouped below. Call `ToolSearch({ query: "GroupName" })` or `ToolSearch({ names: ["ToolName"] })` to load full parameter schemas before calling:',
+  ];
+  const sortedGroups = [...grouped.entries()].sort((a, b) => a[0].localeCompare(b[0]));
+  for (const [group, entries] of sortedGroups) {
+    const sample = entries
+      .slice(0, 6)
+      .map((e) => `\`${e.name}\``)
+      .join(', ');
+    const suffix = entries.length > 6 ? ', …' : '';
+    const countLabel = entries.length === 1 ? '1 tool' : `${entries.length} tools`;
+    lines.push(
+      `- **[${group}]** (${countLabel}) — e.g. ${sample}${suffix} (call \`ToolSearch({ query: "${group}" })\` to load schemas)`,
+    );
+  }
+  if (ungrouped.length > 0) {
+    const sample = ungrouped
+      .slice(0, 30)
+      .map((e) => `\`${e.name}\``)
+      .join(', ');
+    const suffix = ungrouped.length > 30 ? ', …' : '';
+    const countLabel = ungrouped.length === 1 ? '1 tool' : `${ungrouped.length} tools`;
+    lines.push(`- **Other** (${countLabel}): ${sample}${suffix}`);
   }
   return lines.join('\n');
 }
 
 export function searchDeferredTools(
   allTools: readonly ToolSpec[],
-  params: { query?: string; names?: string[]; limit?: number },
+  params: { query?: string; names?: string[]; limit?: number; activeNames?: ReadonlySet<string> },
 ): ToolSpec[] {
-  const limit = Math.max(1, Math.min(25, Math.floor(params.limit ?? 10)));
+  const defaultLimit = Array.isArray(params.names) && params.names.length > 5 ? Math.min(12, params.names.length) : 5;
+  const limit = Math.max(1, Math.min(12, Math.floor(params.limit ?? defaultLimit)));
   const byName = new Map(allTools.map((t) => [t.name, t]));
   const picked: ToolSpec[] = [];
   const seen = new Set<string>();
@@ -259,19 +308,28 @@ export function searchDeferredTools(
   const scored: Array<{ tool: ToolSpec; score: number }> = [];
   for (const tool of allTools) {
     if (seen.has(tool.name)) continue;
+    if (tool.name === 'ToolSearch' && query !== 'toolsearch') continue;
     const nameLower = tool.name.toLowerCase();
     const descLower = (tool.description ?? '').toLowerCase();
+    const groupLower = extractBracketedGroup(tool.description)?.toLowerCase() ?? '';
     const props = (tool.parameters as { properties?: Record<string, unknown> } | undefined)?.properties;
     const propKeys = props && typeof props === 'object' ? Object.keys(props).join(' ').toLowerCase() : '';
 
     let score = 0;
     if (nameLower === query) score += 100;
     else if (nameLower.includes(query)) score += 40;
+    if (groupLower.length >= 2 && (groupLower === query || groupLower.includes(query) || query.includes(groupLower))) {
+      score += 55;
+    }
     if (descLower.includes(query)) score += 20;
     for (const tok of tokens) {
       if (nameLower.includes(tok)) score += 12;
+      if (groupLower && groupLower.includes(tok)) score += 22;
       if (descLower.includes(tok)) score += 5;
       if (propKeys.includes(tok)) score += 3;
+    }
+    if (score > 0 && params.activeNames && !params.activeNames.has(tool.name)) {
+      score += 15;
     }
     if (score > 0) scored.push({ tool, score });
   }

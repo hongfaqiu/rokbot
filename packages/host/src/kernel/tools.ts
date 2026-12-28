@@ -52,7 +52,7 @@ import {
 import { runBoxBrowserAction, validateBrowserUrl, validateUploadPaths } from './box-browser.js';
 import { DeferredInteractionPauseError, READ_ONLY_CONCURRENT_TOOLS } from './engine/tool-framework.js';
 import type { BackgroundJobManager, PersistentShellTracker } from './engine/background-jobs.js';
-import { searchDeferredTools } from './engine/deferred-tools.js';
+import { CORE_ALWAYS_ON_TOOLS, searchDeferredTools } from './engine/deferred-tools.js';
 import { FRONTDESK_ON_DEMAND_TOOLS, FRONTDESK_SLIM_TOOLS } from './engine/frontdesk-triage.js';
 import { DEFAULT_GOAL_MAX_ROUNDS, HARD_GOAL_MAX_ROUNDS, type GoalMode } from './engine/goal-driver.js';
 import { HybridMemoryEngine } from './engine/memory-engine.js';
@@ -734,15 +734,14 @@ export const KERNEL_TOOL_SPECS: ToolSpec[] = [
   {
     name: 'message_agent',
     description:
-      'Send a message to another Bot/agent (recording toAgent on sender and fromAgent on recipient) and optionally trigger a turn on the recipient. During a group turn, a message to another member is posted in the group as an @mention.',
+      "Send a message to another Bot/agent (recording toAgent on sender and fromAgent on recipient) and optionally trigger a turn on the recipient. Put your new message or final reply in message; never echo back the sender's prompt verbatim. During a group turn, a message to another member is posted in the group as an @mention.",
     parameters: {
       type: 'object',
       properties: {
         toAgentId: { type: 'string', description: 'Target agent ID.' },
         targetAgentId: { type: 'string', description: 'Alias for toAgentId.' },
         toAgentName: { type: 'string', description: 'Target agent name if ID is unknown.' },
-        message: { type: 'string', description: 'Message content to deliver to the target agent.' },
-        content: { type: 'string', description: 'Alias for message.' },
+        message: { type: 'string', description: 'New message content or final reply to deliver to the target agent.' },
         dispatchTurn: { type: 'boolean', description: 'Whether to run a response turn on the recipient agent (default true).' },
       },
       required: ['message'],
@@ -2413,6 +2412,7 @@ export type AgentMessageDispatchFn = (params: {
   toAgentId?: string;
   toAgentName?: string;
   message: string;
+  fallbackContent?: string;
   dispatchTurn?: boolean;
   conversationAgentId?: string;
 }) => {
@@ -2583,6 +2583,7 @@ export interface ToolRunnerHooks {
     signal?: AbortSignal;
   }) => Promise<WorkflowResult>;
   activateDeferredToolsFn?: (convId: string, toolNames: string[]) => void;
+  getActivatedDeferredToolsFn?: (conversationAgentId: string) => ReadonlySet<string>;
   onGoalUpdated?: (agentId: string) => void;
   onProgressStateChanged?: (agentId: string) => void;
   onTasksChanged?: (agentId: string) => void;
@@ -4321,20 +4322,49 @@ export class ToolRunner {
             (t) => FRONTDESK_SLIM_TOOLS.has(t.name) || FRONTDESK_ON_DEMAND_TOOLS.has(t.name),
           )
         : allPermitted;
+      const activeNames = new Set<string>(CORE_ALWAYS_ON_TOOLS);
+      const activated = this.hooks.getActivatedDeferredToolsFn?.(convId);
+      if (activated) {
+        for (const name of activated) activeNames.add(name);
+      }
       const matched = searchDeferredTools(searchable, {
         ...(typeof args.query === 'string' ? { query: args.query } : {}),
         ...(Array.isArray(args.names) ? { names: args.names.map(String) } : {}),
         ...(typeof args.limit === 'number' ? { limit: args.limit } : {}),
+        activeNames,
       });
       const names = matched.map((t) => t.name);
       if (names.length > 0) {
         this.hooks.activateDeferredToolsFn?.(convId, names);
+        return {
+          output: {
+            ok: true,
+            found: true,
+            activated: names,
+            tools: matched,
+          },
+        };
       }
+      const groupSet = new Set<string>();
+      for (const tool of searchable) {
+        if (activeNames.has(tool.name)) continue;
+        const m = /^\[([^\]]+)\]/.exec(String(tool.description ?? '').trim());
+        const label = m?.[1]?.trim();
+        if (label) groupSet.add(label);
+      }
+      const availableGroups = [...groupSet].sort((a, b) => a.localeCompare(b)).slice(0, 20);
+      const message =
+        availableGroups.length > 0
+          ? `No deferred tools matched that query. Available deferred groups: ${availableGroups.join(', ')}. Retry ToolSearch with a group name or broader keyword.`
+          : 'No deferred tools matched that query. Retry ToolSearch with a broader keyword or exact tool name.';
       return {
         output: {
           ok: true,
-          activated: names,
-          tools: matched,
+          found: false,
+          activated: [],
+          tools: [],
+          availableGroups,
+          message,
         },
       };
     }
@@ -6042,7 +6072,11 @@ export class ToolRunner {
       if (!this.agentMessageFn) {
         return { output: { error: 'Inter-agent messaging is not configured' }, isError: true };
       }
-      const message = String(args.message ?? args.content ?? args.text ?? '').trim();
+      const rawMessage = typeof args.message === 'string' ? args.message.trim() : '';
+      const rawContent = typeof args.content === 'string' ? args.content.trim() : '';
+      const rawText = typeof args.text === 'string' ? args.text.trim() : '';
+      const message = rawMessage || rawContent || rawText;
+      const fallbackContent = rawMessage && rawContent && rawMessage !== rawContent ? rawContent : undefined;
       if (!message) {
         return { output: { error: 'message is required' }, isError: true };
       }
@@ -6067,6 +6101,7 @@ export class ToolRunner {
         toAgentId,
         toAgentName,
         message,
+        ...(fallbackContent ? { fallbackContent } : {}),
         dispatchTurn,
         conversationAgentId: convId,
       });
