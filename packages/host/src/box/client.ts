@@ -1424,6 +1424,17 @@ export class BoxManager {
     return { botId: safeBotId, executionBoxId: nextBoxId };
   }
 
+  /**
+   * Validate a per-bot `workspaceDir` override without persisting it.
+   * Used by callers that must fail before creating an agent record (atomicity):
+   * `CreateAgent` / `UpdateAgent` accept an optional `workspaceDir`.
+   */
+  validateBotWorkspaceDirForBot(botId: string, workspaceDir: unknown): string | null {
+    const safeBotId = validateBotId(botId);
+    const state = this.readRegistryState();
+    return this.validateBotWorkspaceDir(safeBotId, workspaceDir, state);
+  }
+
   setBotWorkspaceDir(botId: string, workspaceDir: unknown): { botId: string; workspaceDir: string | null } {
     const updated = this.updateBotBoxConfig(botId, { workspaceDir });
     return { botId: updated.botId, workspaceDir: updated.workspaceDir };
