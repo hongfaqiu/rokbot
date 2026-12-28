@@ -158,7 +158,7 @@ describe('issue #507: deferred ToolSearch ranking, compact catalog, context usag
       tools: makeLargeConnectorTools('mega_b', 'MegaB', 90),
     });
 
-    const est = server.kernel.inspectContext('main', { includeItems: true, category: 'all' });
+    const est = server.kernel.inspectContext('main', true, 'all');
     const toolItem = est.items?.find((it) => it.id === 'tool-schemas');
     expect(toolItem).toBeTruthy();
     expect(toolItem!.preview).toMatch(/active \/ \d+ total, \d+ deferred/);
@@ -183,7 +183,7 @@ describe('issue #507: deferred ToolSearch ranking, compact catalog, context usag
       observedAtMs: Date.now(),
       inFlight: false,
     });
-    const live = server.kernel.inspectContext('main', { includeItems: false });
+    const live = server.kernel.inspectContext('main', false);
     expect(live.source).toBe('live');
     expect(live.usedTokens).toBe(observedInput);
   });

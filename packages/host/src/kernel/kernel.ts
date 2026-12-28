@@ -72,6 +72,8 @@ import {
   EMPTY_RESPONSE_NUDGE_PROMPT,
   estimateChatMessagesSize,
   estimateTextTokens,
+  BROWSER_USE_SPECIALIST_TOOLS,
+  COMPUTER_USE_SPECIALIST_TOOLS,
   evaluateCircuitBreaker,
   executeToolBatch,
   ExplorationBudgetTracker,
@@ -4690,6 +4692,7 @@ export class AgentKernel {
       hostFullFs: caps.hostFullFs,
       hostAllowedRoots: caps.hostAllowedRoots,
       oasisAvailable: isOasisAvailable(),
+      cuaAvailable: this.cuaRelay?.isComputerControlEnabled() ?? false,
       tryCuaDriverAvailable: this.cuaRelay?.hasCapability('trycua-driver', userId, callerRole) ?? false,
     };
   }
@@ -5575,7 +5578,13 @@ export class AgentKernel {
     if (pendingVoiceRuntimeDelta) {
       msgs.push({ role: 'user', content: pendingVoiceRuntimeDelta });
     } else if (pendingAnchoredRuntimeDelta && !pendingAnchoredRuntimeDelta.anchorEntryId) {
-      msgs.push({ role: 'user', content: pendingAnchoredRuntimeDelta.content });
+      // Keep an attachment-only or trailing user turn final by placing the runtime reminder just before it.
+      const lastMsg = msgs[msgs.length - 1];
+      if (lastMsg && lastMsg.role === 'user' && msgs.length > historyStartIdx) {
+        msgs.splice(msgs.length - 1, 0, { role: 'user', content: pendingAnchoredRuntimeDelta.content });
+      } else {
+        msgs.push({ role: 'user', content: pendingAnchoredRuntimeDelta.content });
+      }
     } else if (
       opts?.pinSystemBaseline &&
       activeBaseline &&
@@ -10150,11 +10159,20 @@ export class AgentKernel {
           }
           return filtered;
         };
+        const getWorkerActivatedTools = (): Set<string> => {
+          const activated = this.getEffectiveActivatedTools(conv.id);
+          if (params.subagentType === 'computerUse') {
+            for (const name of COMPUTER_USE_SPECIALIST_TOOLS) activated.add(name);
+          } else if (params.subagentType === 'browserUse') {
+            for (const name of BROWSER_USE_SPECIALIST_TOOLS) activated.add(name);
+          }
+          return activated;
+        };
         if (params.resumeMessages && params.resumeMessages.length > 0) {
           messages = params.resumeMessages.map((m) => ({ ...m }));
           tools = partitionDeferredTools(
             isFork ? allPermitted : buildWorkerCandidateTools(false),
-            this.getEffectiveActivatedTools(conv.id),
+            isFork ? this.getEffectiveActivatedTools(conv.id) : getWorkerActivatedTools(),
             this.getDeferredPartitionOptions(conv.id, speaker),
           ).activeTools;
         } else if (isFork) {
@@ -10257,7 +10275,7 @@ export class AgentKernel {
         } else {
           const workerPartitioned = partitionDeferredTools(
             buildWorkerCandidateTools(true),
-            this.getEffectiveActivatedTools(conv.id),
+            getWorkerActivatedTools(),
             this.getDeferredPartitionOptions(conv.id, speaker),
           );
           const assembled = this.prompts.assemble({
