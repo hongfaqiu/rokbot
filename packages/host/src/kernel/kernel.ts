@@ -876,15 +876,16 @@ export class AgentKernel {
     string,
     { activity: string; toolName: string; startedAtMs: number }
   >();
-  private readonly pendingWorkerApprovals = new Map<
+  private readonly pendingSidecars = new Set<Promise<void>>();
+  private readonly pendingSubagentApprovals = new Map<
     string,
     {
       subagentId: string;
-      agentId: string;
-      resolve: (decision: 'allow' | 'allow-once' | 'deny' | 'always' | 'expire') => void;
+      approvalTargetId: string;
+      entryId: string;
+      resolve: (decision: 'allow' | 'allow-once' | 'always' | 'deny' | 'expire' | 'abort') => void;
     }
   >();
-  private readonly pendingSidecars = new Set<Promise<void>>();
   private readonly autoReviewCache = new Map<string, AutoReviewCacheEntry>();
   private readonly workerChangedFiles = new Map<string, string[]>();
   private readonly boxAttachmentSyncMeta = new Map<
@@ -1937,6 +1938,7 @@ export class AgentKernel {
           userId: params.userId,
           awaitResult: false,
           origin: 'voice',
+          bubbleApprovals: false,
         });
       }
     }
@@ -1972,6 +1974,7 @@ export class AgentKernel {
       subagentType,
       background: true,
       origin: 'voice',
+      bubbleApprovals: false,
       ...(latestFrame.length > 0 ? { initialImages: latestFrame } : {}),
     });
     if (record.status === 'error') {
@@ -3198,10 +3201,13 @@ export class AgentKernel {
     promptText: string,
     opts: { regeneratedFromEntryId?: string; preserveUnread?: boolean; groupSpeakerIds?: string[] } = {},
   ): void {
+    const pendingApprovalEntryId = this.latestPendingApprovalEntryId(agentId);
     const updated = this.db.updateAgentFields(agentId, {
       isRunning: true,
       ...(opts.preserveUnread ? {} : { hasUnread: false, unreadCount: 0 }),
-      awaitingUserResponse: null,
+      awaitingUserResponse: pendingApprovalEntryId
+        ? { kind: 'approval', entryId: pendingApprovalEntryId }
+        : null,
     });
     if (updated) {
       this.bus.publish(
@@ -7029,52 +7035,6 @@ export class AgentKernel {
           );
         } else if (batchResult.kind === 'approval' && pendingApprovalMetaById.has(batchResult.pausedToolCall.id)) {
           const meta = pendingApprovalMetaById.get(batchResult.pausedToolCall.id)!;
-          const containerKey =
-            meta.approvalType === 'local-tool-permission' || meta.approvalType === 'connector-grant'
-              ? 'ask'
-              : 'approval';
-          // In group chats, route approval cards to the member's 1:1 DM (never let group approve risky actions)
-          const routeToMemberDm = isGroup && speaker.id !== convId;
-          const approvalTargetId = routeToMemberDm ? speaker.id : convId;
-          const approvalTargetRec = routeToMemberDm
-            ? (this.db.getAgentRecord(speaker.id) ?? conversation)
-            : conversation;
-          const rawSubtitle = String(meta.tc.arguments.subtitle ?? 'Requires approval');
-          const scopedSubtitle = routeToMemberDm ? `[群聊「${conversation.name}」] ${rawSubtitle}` : rawSubtitle;
-
-          const cardEntry = this.db.appendTranscriptEntry(approvalTargetId, {
-            kind: 'send-message',
-            id: meta.cardId,
-            streaming: false,
-            requestId,
-            ...(regeneratedFromEntryId && !routeToMemberDm ? { regeneratedFromEntryId } : {}),
-            ...(author && !routeToMemberDm ? { author } : {}),
-            message: {
-              type: meta.approvalType,
-              title: String(meta.tc.arguments.title ?? `Approve ${meta.tc.name}`),
-              [containerKey]: {
-                requestId: meta.tc.id,
-                toolName: String(meta.tc.arguments.toolName ?? meta.tc.name),
-                title: String(meta.tc.arguments.title ?? `Approve ${meta.tc.name}`),
-                subtitle: scopedSubtitle,
-                command: String(meta.tc.arguments.command ?? JSON.stringify(meta.tc.arguments)),
-                reason: meta.reason,
-                status: 'pending',
-                expiresAtMs: meta.expiresAtMs,
-                ...(routeToMemberDm ? { groupRoomId: convId, groupRoomName: conversation.name } : {}),
-                ...(meta.blockedEffect ? { blockedEffect: meta.blockedEffect } : {}),
-                ...(meta.actionDescription ? { actionDescription: meta.actionDescription } : {}),
-                ...(meta.proposedAllowRule ? { proposedAllowRule: meta.proposedAllowRule } : {}),
-                ...(meta.proposedAllowRuleReplaces
-                  ? { proposedAllowRuleReplaces: meta.proposedAllowRuleReplaces }
-                  : {}),
-                ...(meta.appliedRules && meta.appliedRules.length > 0
-                  ? { appliedRules: meta.appliedRules }
-                  : {}),
-              },
-            },
-            timestampMs: meta.now,
-          });
           const parkedBatch =
             batchResult.remainingToolCalls.length > 0
               ? buildPendingToolBatch({
@@ -7086,146 +7046,34 @@ export class AgentKernel {
                   startIndex: batchResult.pausedIndex + 1,
                 })
               : null;
-          if (parkedBatch) {
-            this.pendingBatches.park(approvalTargetId, meta.cardId, parkedBatch);
-          }
-          this.db.db
-            .prepare(
-              `INSERT INTO approvals (id, agent_id, entry_id, approval_type, tool_name, action_signature, tool_args_json, status, expires_at_ms, created_at_ms)
-               VALUES (?, ?, ?, ?, ?, ?, ?, 'pending', ?, ?)`,
-            )
-            .run(
-              uuid(),
-              approvalTargetId,
-              meta.cardId,
-              meta.approvalType,
-              meta.tc.name,
-              meta.actionSignature,
-              JSON.stringify({
-                toolCallId: meta.tc.id,
-                toolName: meta.tc.name,
-                arguments: meta.tc.arguments,
-                requestId,
-                journalTurnId,
-                userId,
-                speakerId: speaker.id,
-                ...(routeToMemberDm ? { groupRoomId: convId, groupRoomName: conversation.name } : {}),
-                ...(parkedBatch ? { parkedBatch: serializeParkedBatch(parkedBatch) } : {}),
-              }),
-              meta.expiresAtMs,
-              meta.now,
-            );
-          this.db.updateAgentFields(approvalTargetId, {
-            awaitingUserResponse: { kind: 'approval', entryId: meta.cardId },
-          });
-          this.approvalExpiry.schedule(approvalTargetId, meta.cardId, meta.expiresAtMs);
-          this.bus.publish(
-            'transcript',
-            { type: 'appended', agentId: approvalTargetId, entry: cardEntry },
-            { ownerUserId: approvalTargetRec.ownerUserId, agentId: approvalTargetId },
-          );
-          if (routeToMemberDm) {
-            const noticeEntry = this.db.appendTranscriptEntry(convId, {
-              kind: 'send-message',
-              id: `apr-notice-${uuid().slice(0, 10)}`,
-              streaming: false,
-              requestId,
-              ...(author ? { author } : {}),
-              message: {
-                type: 'text',
-                content: '需要先获得你的批准才能继续（审批卡片已发送到我的 1:1 私聊窗口，批准后我会自动回到本群继续）。',
-              },
-              timestampMs: Date.now(),
-            });
-            this.bus.publish(
-              'transcript',
-              { type: 'appended', agentId: convId, entry: noticeEntry },
-              { ownerUserId: conversation.ownerUserId, agentId: convId },
-            );
-          }
-          this.emitWebhookEvent(approvalTargetId, 'approval.requested', {
-            agentId: approvalTargetId,
-            entryId: meta.cardId,
+          this.emitApprovalRequest({
+            conv: conversation,
+            speaker,
+            userId,
             requestId,
-            approvalType: meta.approvalType,
-            toolName: meta.tc.name,
-            reason: meta.reason,
+            journalTurnId,
+            tc: meta.tc,
+            review: {
+              approvalType: meta.approvalType,
+              actionSignature: meta.actionSignature,
+              reason: meta.reason,
+              ...(meta.blockedEffect ? { blockedEffect: meta.blockedEffect } : {}),
+              ...(meta.actionDescription ? { actionDescription: meta.actionDescription } : {}),
+              ...(meta.proposedAllowRule ? { proposedAllowRule: meta.proposedAllowRule } : {}),
+              ...(meta.proposedAllowRuleReplaces
+                ? { proposedAllowRuleReplaces: meta.proposedAllowRuleReplaces }
+                : {}),
+              ...(meta.appliedRules && meta.appliedRules.length > 0
+                ? { appliedRules: meta.appliedRules }
+                : {}),
+            },
+            cardId: meta.cardId,
+            now: meta.now,
             expiresAtMs: meta.expiresAtMs,
-            timestampMs: meta.now,
-            ...(routeToMemberDm ? { groupRoomId: convId, groupRoomName: conversation.name } : {}),
+            ...(author ? { author } : {}),
+            ...(regeneratedFromEntryId ? { regeneratedFromEntryId } : {}),
+            parkedBatch,
           });
-          const aprAct = this.db.createActivityItem({
-            userId: approvalTargetRec.ownerUserId,
-            agentId: approvalTargetId,
-            kind: 'approval-needed',
-            title: String(meta.tc.arguments.title ?? `Approval needed: ${meta.tc.name}`),
-            body: meta.reason || meta.tc.name,
-            payload: { entryId: meta.cardId, requestId, approvalType: meta.approvalType, toolName: meta.tc.name, ...(routeToMemberDm ? { groupRoomId: convId } : {}) },
-          });
-          this.bus.publish(
-            'activity-inbox',
-            { action: 'created', itemId: aprAct.id, agentId: approvalTargetId },
-            { ownerUserId: approvalTargetRec.ownerUserId, agentId: approvalTargetId },
-          );
-          const aprNotifId = uuid();
-          const aprCreatedAt = new Date(meta.now).toISOString();
-          const aprTitle = String(meta.tc.arguments.title ?? `${approvalTargetRec.name}: Approval needed`);
-          const aprBody = meta.reason || meta.tc.name;
-          const aprDeepLink = `rokbot-local://agent/${approvalTargetId}`;
-          const hostNotifSettingsAppr = this.db.getHostSettings(approvalTargetRec.ownerUserId) as {
-            notifications?: { isEnabled?: boolean };
-          };
-          if (hostNotifSettingsAppr?.notifications?.isEnabled !== false && approvalTargetRec.notifyOnUpdatesEnabled) {
-            this.db.db
-              .prepare(
-                `INSERT INTO notifications (id, user_id, agent_id, type, title, body, deep_link, created_at_iso, created_at_ms)
-                 VALUES (?, ?, ?, 'attention', ?, ?, ?, ?, ?)`,
-              )
-              .run(
-                aprNotifId,
-                approvalTargetRec.ownerUserId,
-                approvalTargetId,
-                aprTitle,
-                aprBody,
-                aprDeepLink,
-                aprCreatedAt,
-                meta.now,
-              );
-            this.bus.publishNotification(approvalTargetRec.ownerUserId, {
-              id: aprNotifId,
-              type: 'attention',
-              agentId: approvalTargetId,
-              title: aprTitle,
-              body: aprBody,
-              createdAt: aprCreatedAt,
-              deepLink: aprDeepLink,
-            });
-            void this.push
-              ?.dispatchToUserDevices(approvalTargetRec.ownerUserId, {
-                title: aprTitle,
-                body: aprBody,
-                agentId: approvalTargetId,
-                deepLink: aprDeepLink,
-                notificationId: aprNotifId,
-                type: 'attention',
-                priority: 'high',
-              })
-              .catch(() => {});
-          }
-          const voiceDispatchEntry =
-            this.voiceDispatchedAgents.get(approvalTargetId) ?? this.voiceDispatchedAgents.get(convId);
-          if (voiceDispatchEntry && Date.now() - voiceDispatchEntry.atMs <= 15 * 60_000) {
-            try {
-              this.onVoiceMainThreadNotice?.({
-                agentId: approvalTargetId,
-                userId: approvalTargetRec.ownerUserId,
-                kind: 'approval-needed',
-                summary: (rawSubtitle || meta.tc.name).slice(0, 160),
-              });
-            } catch {
-              // non-fatal voice notice
-            }
-          }
         }
         loopBrokeEarly = true;
         break;
@@ -8466,6 +8314,375 @@ export class AgentKernel {
 
   /* --------------------------- Card Resolutions -------------------------- */
 
+  private latestPendingApprovalEntryId(agentId: string): string | null {
+    if (!this.db.db.open) return null;
+    const row = this.db.db
+      .prepare(
+        "SELECT entry_id FROM approvals WHERE agent_id = ? AND status = 'pending' ORDER BY created_at_ms DESC LIMIT 1",
+      )
+      .get(agentId) as { entry_id?: string } | undefined;
+    return typeof row?.entry_id === 'string' && row.entry_id ? row.entry_id : null;
+  }
+
+  /**
+   * Point `awaitingUserResponse` at the newest remaining pending approval card, or clear it when
+   * the last approval card settled. Other card kinds (form/widget) are left untouched.
+   */
+  private reconcileAwaitingApprovalFlag(agentId: string): AgentRecord | null {
+    const agent = this.db.getAgentRecord(agentId);
+    if (!agent) return null;
+    const pendingEntryId = this.latestPendingApprovalEntryId(agentId);
+    const current = (agent.awaitingUserResponse ?? null) as { kind?: string; entryId?: string } | null;
+    if (pendingEntryId) {
+      if (current?.kind === 'approval' && current.entryId === pendingEntryId) return agent;
+      return this.db.updateAgentFields(agentId, {
+        awaitingUserResponse: { kind: 'approval', entryId: pendingEntryId },
+      });
+    }
+    if (current?.kind === 'approval') {
+      return this.db.updateAgentFields(agentId, { awaitingUserResponse: null });
+    }
+    return agent;
+  }
+
+  /**
+   * Shared approval-card writer for the main loop pause branch and background subagents.
+   * Subagent callers must not pass `parkedBatch`; they only reuse card, DB row, notifications,
+   * expiry timer and progress refresh.
+   */
+  private emitApprovalRequest(params: {
+    conv: AgentRecord;
+    speaker: AgentRecord;
+    userId: string;
+    requestId: string;
+    journalTurnId: string;
+    tc: ToolCall;
+    review: {
+      approvalType: string;
+      actionSignature: string;
+      reason?: string;
+      blockedEffect?: string;
+      actionDescription?: string;
+      proposedAllowRule?: string;
+      proposedAllowRuleReplaces?: string;
+      appliedRules?: AutoReviewAppliedRule[];
+    };
+    cardId?: string;
+    now?: number;
+    expiresAtMs?: number;
+    author?: { id: string; name: string; kind: 'agent' };
+    regeneratedFromEntryId?: string;
+    parkedBatch?: ParkedToolBatch | null;
+    subagentApproval?: { subagentId: string; subagentType: PromptRole; background: boolean };
+    suppressVoiceNotice?: boolean;
+  }): { cardId: string; approvalTargetId: string; expiresAtMs: number } {
+    const { conv, speaker, tc, review } = params;
+    const containerKey =
+      review.approvalType === 'local-tool-permission' || review.approvalType === 'connector-grant'
+        ? 'ask'
+        : 'approval';
+    // In group chats, route approval cards to the member's 1:1 DM (never let group approve risky actions)
+    const routeToMemberDm = Boolean(conv.isGroup && speaker.id !== conv.id);
+    const approvalTargetId = routeToMemberDm ? speaker.id : conv.id;
+    const approvalTargetRec = routeToMemberDm
+      ? (this.db.getAgentRecord(speaker.id) ?? conv)
+      : conv;
+    const now = params.now ?? Date.now();
+    const cardId = params.cardId ?? `apr-${uuid().slice(0, 12)}`;
+    const expiresAtMs = params.expiresAtMs ?? now + APPROVAL_CARD_TTL_MS;
+    const reason = review.reason ?? String(tc.arguments.reason ?? '');
+    const rawSubtitle = String(tc.arguments.subtitle ?? 'Requires approval');
+    const scopedSubtitle = routeToMemberDm ? `[群聊「${conv.name}」] ${rawSubtitle}` : rawSubtitle;
+
+    const cardEntry = this.db.appendTranscriptEntry(approvalTargetId, {
+      kind: 'send-message',
+      id: cardId,
+      streaming: false,
+      requestId: params.requestId,
+      ...(params.regeneratedFromEntryId && !routeToMemberDm
+        ? { regeneratedFromEntryId: params.regeneratedFromEntryId }
+        : {}),
+      ...(params.author && !routeToMemberDm ? { author: params.author } : {}),
+      message: {
+        type: review.approvalType,
+        title: String(tc.arguments.title ?? `Approve ${tc.name}`),
+        [containerKey]: {
+          requestId: tc.id,
+          toolName: String(tc.arguments.toolName ?? tc.name),
+          title: String(tc.arguments.title ?? `Approve ${tc.name}`),
+          subtitle: scopedSubtitle,
+          command: String(tc.arguments.command ?? JSON.stringify(tc.arguments)),
+          reason,
+          status: 'pending',
+          expiresAtMs,
+          ...(routeToMemberDm ? { groupRoomId: conv.id, groupRoomName: conv.name } : {}),
+          ...(review.blockedEffect ? { blockedEffect: review.blockedEffect } : {}),
+          ...(review.actionDescription ? { actionDescription: review.actionDescription } : {}),
+          ...(review.proposedAllowRule ? { proposedAllowRule: review.proposedAllowRule } : {}),
+          ...(review.proposedAllowRuleReplaces
+            ? { proposedAllowRuleReplaces: review.proposedAllowRuleReplaces }
+            : {}),
+          ...(review.appliedRules && review.appliedRules.length > 0
+            ? { appliedRules: review.appliedRules }
+            : {}),
+        },
+      },
+      timestampMs: now,
+    });
+    const parkedBatch = params.parkedBatch ?? null;
+    if (parkedBatch) {
+      this.pendingBatches.park(approvalTargetId, cardId, parkedBatch);
+    }
+    this.db.db
+      .prepare(
+        `INSERT INTO approvals (id, agent_id, entry_id, approval_type, tool_name, action_signature, tool_args_json, status, expires_at_ms, created_at_ms)
+         VALUES (?, ?, ?, ?, ?, ?, ?, 'pending', ?, ?)`,
+      )
+      .run(
+        uuid(),
+        approvalTargetId,
+        cardId,
+        review.approvalType,
+        tc.name,
+        review.actionSignature,
+        JSON.stringify({
+          toolCallId: tc.id,
+          toolName: tc.name,
+          arguments: tc.arguments,
+          requestId: params.requestId,
+          journalTurnId: params.journalTurnId,
+          userId: params.userId,
+          speakerId: speaker.id,
+          ...(routeToMemberDm ? { groupRoomId: conv.id, groupRoomName: conv.name } : {}),
+          ...(parkedBatch ? { parkedBatch: serializeParkedBatch(parkedBatch) } : {}),
+          ...(params.subagentApproval ? { subagentApproval: params.subagentApproval } : {}),
+        }),
+        expiresAtMs,
+        now,
+      );
+    // Keep an existing pointer when another approval card of this target is still pending.
+    const targetBeforeFlag = this.db.getAgentRecord(approvalTargetId);
+    const waitingOn = (targetBeforeFlag?.awaitingUserResponse ?? null) as
+      | { kind?: string; entryId?: string }
+      | null;
+    // A new approval card intentionally takes over awaitingUserResponse even when the parent is
+    // waiting on a widget/user-form; only keep the pointer when it targets another pending approval card.
+    const pointsToOtherPendingCard =
+      waitingOn?.kind === 'approval' &&
+      typeof waitingOn.entryId === 'string' &&
+      waitingOn.entryId !== cardId &&
+      Boolean(
+        this.db.db
+          .prepare("SELECT 1 AS one FROM approvals WHERE agent_id = ? AND entry_id = ? AND status = 'pending'")
+          .get(approvalTargetId, waitingOn.entryId),
+      );
+    if (!pointsToOtherPendingCard) {
+      this.db.updateAgentFields(approvalTargetId, {
+        awaitingUserResponse: { kind: 'approval', entryId: cardId },
+      });
+    }
+    this.approvalExpiry.schedule(approvalTargetId, cardId, expiresAtMs);
+    this.bus.publish(
+      'transcript',
+      { type: 'appended', agentId: approvalTargetId, entry: cardEntry },
+      { ownerUserId: approvalTargetRec.ownerUserId, agentId: approvalTargetId },
+    );
+    if (routeToMemberDm) {
+      const noticeEntry = this.db.appendTranscriptEntry(conv.id, {
+        kind: 'send-message',
+        id: `apr-notice-${uuid().slice(0, 10)}`,
+        streaming: false,
+        requestId: params.requestId,
+        ...(params.author ? { author: params.author } : {}),
+        message: {
+          type: 'text',
+          content: '需要先获得你的批准才能继续（审批卡片已发送到我的 1:1 私聊窗口，批准后我会自动回到本群继续）。',
+        },
+        timestampMs: Date.now(),
+      });
+      this.bus.publish(
+        'transcript',
+        { type: 'appended', agentId: conv.id, entry: noticeEntry },
+        { ownerUserId: conv.ownerUserId, agentId: conv.id },
+      );
+    }
+    this.syncActiveProgress(approvalTargetId, { publish: true });
+    this.emitWebhookEvent(approvalTargetId, 'approval.requested', {
+      agentId: approvalTargetId,
+      entryId: cardId,
+      requestId: params.requestId,
+      approvalType: review.approvalType,
+      toolName: tc.name,
+      reason,
+      expiresAtMs,
+      timestampMs: now,
+      ...(routeToMemberDm ? { groupRoomId: conv.id, groupRoomName: conv.name } : {}),
+    });
+    const aprAct = this.db.createActivityItem({
+      userId: approvalTargetRec.ownerUserId,
+      agentId: approvalTargetId,
+      kind: 'approval-needed',
+      title: String(tc.arguments.title ?? `Approval needed: ${tc.name}`),
+      body: reason || tc.name,
+      payload: {
+        entryId: cardId,
+        requestId: params.requestId,
+        approvalType: review.approvalType,
+        toolName: tc.name,
+        ...(routeToMemberDm ? { groupRoomId: conv.id } : {}),
+      },
+    });
+    this.bus.publish(
+      'activity-inbox',
+      { action: 'created', itemId: aprAct.id, agentId: approvalTargetId },
+      { ownerUserId: approvalTargetRec.ownerUserId, agentId: approvalTargetId },
+    );
+    const aprNotifId = uuid();
+    const aprCreatedAt = new Date(now).toISOString();
+    const aprTitle = String(tc.arguments.title ?? `${approvalTargetRec.name}: Approval needed`);
+    const aprBody = reason || tc.name;
+    const aprDeepLink = `rokbot-local://agent/${approvalTargetId}`;
+    const hostNotifSettingsAppr = this.db.getHostSettings(approvalTargetRec.ownerUserId) as {
+      notifications?: { isEnabled?: boolean };
+    };
+    if (hostNotifSettingsAppr?.notifications?.isEnabled !== false && approvalTargetRec.notifyOnUpdatesEnabled) {
+      this.db.db
+        .prepare(
+          `INSERT INTO notifications (id, user_id, agent_id, type, title, body, deep_link, created_at_iso, created_at_ms)
+           VALUES (?, ?, ?, 'attention', ?, ?, ?, ?, ?)`,
+        )
+        .run(
+          aprNotifId,
+          approvalTargetRec.ownerUserId,
+          approvalTargetId,
+          aprTitle,
+          aprBody,
+          aprDeepLink,
+          aprCreatedAt,
+          now,
+        );
+      this.bus.publishNotification(approvalTargetRec.ownerUserId, {
+        id: aprNotifId,
+        type: 'attention',
+        agentId: approvalTargetId,
+        title: aprTitle,
+        body: aprBody,
+        createdAt: aprCreatedAt,
+        deepLink: aprDeepLink,
+      });
+      void this.push
+        ?.dispatchToUserDevices(approvalTargetRec.ownerUserId, {
+          title: aprTitle,
+          body: aprBody,
+          agentId: approvalTargetId,
+          deepLink: aprDeepLink,
+          notificationId: aprNotifId,
+          type: 'attention',
+          priority: 'high',
+        })
+        .catch(() => {});
+    }
+    if (!params.suppressVoiceNotice) {
+      const voiceDispatchEntry =
+        this.voiceDispatchedAgents.get(approvalTargetId) ?? this.voiceDispatchedAgents.get(conv.id);
+      if (voiceDispatchEntry && Date.now() - voiceDispatchEntry.atMs <= 15 * 60_000) {
+        try {
+          this.onVoiceMainThreadNotice?.({
+            agentId: approvalTargetId,
+            userId: approvalTargetRec.ownerUserId,
+            kind: 'approval-needed',
+            summary: (rawSubtitle || tc.name).slice(0, 160),
+          });
+        } catch {
+          // non-fatal voice notice
+        }
+      }
+    }
+    return { cardId, approvalTargetId, expiresAtMs };
+  }
+
+  private subagentApprovalWaiterKey(agentId: string, entryId: string): string {
+    return `${agentId}\u0000${entryId}`;
+  }
+
+  /**
+   * Cancel a pending subagent approval card on abort. Claims the card atomically first so a
+   * concurrent click/sweeper always wins cleanly; never routes through `resolveApproval('deny')`.
+   */
+  private cancelPendingSubagentApproval(approvalTargetId: string, entryId: string, reason: string): void {
+    const key = this.subagentApprovalWaiterKey(approvalTargetId, entryId);
+    // `resolveApproval` claims the row and releases the waiter synchronously with no await in
+    // between, so any waiter still present here has not been settled and must be released even if
+    // the DB is closed or the row was already claimed externally (otherwise the worker hangs).
+    const releaseWaiter = () => {
+      const waiter = this.pendingSubagentApprovals.get(key);
+      if (waiter) {
+        this.pendingSubagentApprovals.delete(key);
+        waiter.resolve('abort');
+      }
+    };
+    if (!this.db.db.open) {
+      releaseWaiter();
+      return;
+    }
+    const now = Date.now();
+    const claim = this.db.db
+      .prepare(
+        "UPDATE approvals SET status = 'expired', decision = 'expire', resolved_at_ms = ? WHERE agent_id = ? AND entry_id = ? AND status = 'pending'",
+      )
+      .run(now, approvalTargetId, entryId);
+    if (claim.changes === 0) {
+      releaseWaiter();
+      return;
+    }
+    releaseWaiter();
+    this.approvalExpiry.forget(approvalTargetId, entryId);
+    const entry = this.db.getTranscriptEntry(approvalTargetId, entryId);
+    if (entry && entry.kind === 'send-message') {
+      const msg = ((entry as { message?: Record<string, unknown> }).message ?? {}) as Record<string, unknown>;
+      const msgType = String(msg.type ?? 'auto-review-approval');
+      const containerKey =
+        msgType === 'local-tool-permission' || msgType === 'connector-grant'
+          ? 'ask'
+          : msgType === 'x-money-challenge'
+            ? 'challenge'
+            : msgType === 'credential-request'
+              ? 'credentialRequest'
+              : 'approval';
+      const box = ((msg[containerKey] as Record<string, unknown> | undefined) ?? {}) as Record<string, unknown>;
+      const existingReason = String(box.reason ?? '').trim();
+      const nextMsg = {
+        ...msg,
+        [containerKey]: {
+          ...box,
+          status: 'expired',
+          decisionAtMs: now,
+          reason: existingReason ? `${existingReason} — ${reason}` : reason,
+        },
+      };
+      const updated = this.db.updateTranscriptEntry(approvalTargetId, { ...entry, message: nextMsg });
+      const agent = this.db.getAgentRecord(approvalTargetId);
+      this.bus.publish(
+        'transcript',
+        { type: 'updated', agentId: approvalTargetId, entry: updated },
+        { ownerUserId: agent?.ownerUserId, agentId: approvalTargetId },
+      );
+    }
+    const reconciled = this.reconcileAwaitingApprovalFlag(approvalTargetId);
+    const ownerId = reconciled?.ownerUserId ?? this.db.getAgentRecord(approvalTargetId)?.ownerUserId;
+    if (ownerId) {
+      const resolvedCount = this.db.resolveApprovalActivityItems(ownerId, approvalTargetId, entryId, 'expired');
+      if (resolvedCount > 0) {
+        this.bus.publish(
+          'activity-inbox',
+          { action: 'resolved', agentId: approvalTargetId, entryId },
+          { ownerUserId: ownerId, agentId: approvalTargetId },
+        );
+      }
+    }
+    this.syncActiveProgress(approvalTargetId, { publish: true });
+  }
+
   async resolveApproval(params: {
     agentId: string;
     entryId: string;
@@ -8517,17 +8734,60 @@ export class AgentKernel {
       return;
     }
 
+    let stored: {
+      toolCallId?: string;
+      toolName?: string;
+      arguments?: Record<string, unknown>;
+      requestId?: string;
+      journalTurnId?: string;
+      userId?: string;
+      speakerId?: string;
+      groupRoomId?: string;
+      groupRoomName?: string;
+      parkedBatch?: unknown;
+      subagentApproval?: { subagentId?: string; subagentType?: string; background?: boolean } | true;
+    } | null = null;
+    if (aprRow?.tool_args_json) {
+      try {
+        stored = JSON.parse(aprRow.tool_args_json) as {
+          toolCallId?: string;
+          toolName?: string;
+          arguments?: Record<string, unknown>;
+          requestId?: string;
+          journalTurnId?: string;
+          userId?: string;
+          speakerId?: string;
+          groupRoomId?: string;
+          groupRoomName?: string;
+          parkedBatch?: unknown;
+          subagentApproval?: { subagentId?: string; subagentType?: string; background?: boolean } | true;
+        };
+      } catch {
+        stored = null;
+      }
+    }
+    // Subagent approval cards are settled by waking the suspended worker (if this Host still has it),
+    // or by safely closing the card when the worker is gone (e.g. after a Host restart). Neither path
+    // executes the tool inside resolveApproval nor wakes a follow-up parent turn, so resolve the
+    // final status before any DB/transcript/activity-inbox write happens exactly once.
+    const waiterKey = this.subagentApprovalWaiterKey(params.agentId, params.entryId);
+    const subWaiter = this.pendingSubagentApprovals.get(waiterKey);
+    const isSubagentApproval = Boolean(stored?.subagentApproval);
+    const isOrphanSubagentAllow = isSubagentApproval && !subWaiter && !expired && params.decision !== 'deny';
+    const effectiveStatus = isOrphanSubagentAllow ? 'expired' : status;
+    const effectiveDecision = isOrphanSubagentAllow ? 'expire' : params.decision;
+    const orphanReason = 'Subagent session ended before approval was resolved';
+
     if (aprRow) {
       const claim = this.db.db
         .prepare("UPDATE approvals SET status = ?, decision = ?, resolved_at_ms = ? WHERE agent_id = ? AND entry_id = ? AND status = 'pending'")
-        .run(status, params.decision, now, params.agentId, params.entryId);
+        .run(effectiveStatus, effectiveDecision, now, params.agentId, params.entryId);
       if (claim.changes === 0) return;
-      this.syncActiveProgress(params.agentId, { publish: true });
-      if (status === 'always-allowed') {
+      if (effectiveStatus === 'always-allowed') {
         const sig = aprRow.action_signature ?? `${String(box.toolName ?? 'box_exec')}:${String(box.command ?? '')}`;
         this.tools.recordAlwaysAllow(params.agentId, params.entryId, msgType, sig);
       }
-    } else if (status === 'always-allowed') {
+    } else if (effectiveStatus === 'always-allowed') {
       const sig = `${String(box.toolName ?? 'box_exec')}:${String(box.command ?? '')}`;
       this.tools.recordAlwaysAllow(params.agentId, params.entryId, msgType, sig);
     }
@@ -8536,8 +8796,13 @@ export class AgentKernel {
       ...msg,
       [containerKey]: {
         ...box,
-        status,
+        status: effectiveStatus,
         decisionAtMs: now,
+        ...(isOrphanSubagentAllow
+          ? {
+              reason: `${String(box.reason ?? '').trim() ? `${String(box.reason)} — ` : ''}${orphanReason}`,
+            }
+          : {}),
       },
     };
     const updated = this.db.updateTranscriptEntry(params.agentId, {
@@ -8547,16 +8812,8 @@ export class AgentKernel {
     this.approvalExpiry.forget(params.agentId, params.entryId);
 
     const prevAgent = this.db.getAgentRecord(params.agentId);
-    // The agent stops waiting only when it was waiting for this card. Settling one card must not
-    // clear the flag while a different approval card of the same agent is still open.
-    const waitingOn = (prevAgent?.awaitingUserResponse ?? null) as { kind?: string; entryId?: string } | null;
-    const waitsOnAnotherCard =
-      waitingOn?.kind === 'approval' &&
-      typeof waitingOn.entryId === 'string' &&
-      waitingOn.entryId !== params.entryId;
-    const agent = waitsOnAnotherCard
-      ? prevAgent
-      : this.db.updateAgentFields(params.agentId, { awaitingUserResponse: null });
+    // Backfill the flag to another still-pending approval card, or clear it after the last one.
+    const agent = this.reconcileAwaitingApprovalFlag(params.agentId) ?? prevAgent;
     this.bus.publish(
       'transcript',
       { type: 'updated', agentId: params.agentId, entry: updated },
@@ -8568,7 +8825,7 @@ export class AgentKernel {
         resolvedOwnerId,
         params.agentId,
         params.entryId,
-        status,
+        effectiveStatus,
       );
       if (resolvedActCount > 0) {
         this.bus.publish(
@@ -8579,39 +8836,16 @@ export class AgentKernel {
       }
     }
 
-    const stored = aprRow?.tool_args_json
-      ? (JSON.parse(aprRow.tool_args_json) as {
-          workerApproval?: boolean;
-          subagentId?: string;
-          toolCallId?: string;
-          toolName?: string;
-          arguments?: Record<string, unknown>;
-          requestId?: string;
-          journalTurnId?: string;
-          userId?: string;
-          speakerId?: string;
-          groupRoomId?: string;
-          groupRoomName?: string;
-          parkedBatch?: unknown;
-        })
-      : null;
-
-    // If a live worker subagent is suspended waiting on this approval card, wake it directly
-    // instead of executing the tool twice inside resolveApproval.
-    const workerWaiter = this.pendingWorkerApprovals.get(params.entryId);
-    if (workerWaiter) {
-      this.pendingWorkerApprovals.delete(params.entryId);
-      const latestAfterResolve = this.db.getAgentRecord(params.agentId);
-      if (latestAfterResolve) {
-        this.bus.publish(
-          'agent-upserted',
-          { activeAgentId: params.agentId, agent: this.db.toAgentSummary(latestAfterResolve, false) },
-          { ownerUserId: latestAfterResolve.ownerUserId, agentId: params.agentId },
-        );
+    if (subWaiter || isSubagentApproval) {
+      if (subWaiter) {
+        this.pendingSubagentApprovals.delete(waiterKey);
+        subWaiter.resolve(expired ? 'expire' : params.decision);
       }
-      workerWaiter.resolve(expired ? 'expire' : params.decision);
+      this.syncActiveProgress(params.agentId, { publish: true });
       return;
     }
+    this.syncActiveProgress(params.agentId, { publish: true });
+
     const realToolName = stored?.toolName ?? aprRow?.tool_name ?? (typeof box.toolName === 'string' ? box.toolName : undefined);
     const tcId = stored?.toolCallId ?? `tc-${uuid().slice(0, 8)}`;
     const tcArgs = stored?.arguments ?? {};
@@ -8959,7 +9193,12 @@ export class AgentKernel {
       formResolution: { status: 'submitted', values, submittedAtMs: Date.now() },
     });
     this.pendingBatches.consume(agentId, entryId);
-    const agent = this.db.updateAgentFields(agentId, { awaitingUserResponse: null });
+    const pendingApprovalEntryId = this.latestPendingApprovalEntryId(agentId);
+    const agent = this.db.updateAgentFields(agentId, {
+      awaitingUserResponse: pendingApprovalEntryId
+        ? { kind: 'approval', entryId: pendingApprovalEntryId }
+        : null,
+    });
     this.bus.publish('transcript', { type: 'updated', agentId, entry: updated }, { ownerUserId: agent?.ownerUserId, agentId });
     if (agent) {
       this.bus.publish('agent-upserted', { activeAgentId: agentId, agent: this.db.toAgentSummary(agent, false) }, { ownerUserId: agent.ownerUserId, agentId });
@@ -8994,7 +9233,12 @@ export class AgentKernel {
       formResolution: { status: 'dismissed', dismissedAtMs: Date.now() },
     });
     this.pendingBatches.consume(agentId, entryId);
-    const agent = this.db.updateAgentFields(agentId, { awaitingUserResponse: null });
+    const pendingApprovalEntryId = this.latestPendingApprovalEntryId(agentId);
+    const agent = this.db.updateAgentFields(agentId, {
+      awaitingUserResponse: pendingApprovalEntryId
+        ? { kind: 'approval', entryId: pendingApprovalEntryId }
+        : null,
+    });
     this.bus.publish('transcript', { type: 'updated', agentId, entry: updated }, { ownerUserId: agent?.ownerUserId, agentId });
     if (agent) {
       this.bus.publish('agent-upserted', { activeAgentId: agentId, agent: this.db.toAgentSummary(agent, false) }, { ownerUserId: agent.ownerUserId, agentId });
@@ -9022,7 +9266,12 @@ export class AgentKernel {
       respondedValue: value,
     });
     this.pendingBatches.consume(agentId, entryId);
-    const agent = this.db.updateAgentFields(agentId, { awaitingUserResponse: null });
+    const pendingApprovalEntryId = this.latestPendingApprovalEntryId(agentId);
+    const agent = this.db.updateAgentFields(agentId, {
+      awaitingUserResponse: pendingApprovalEntryId
+        ? { kind: 'approval', entryId: pendingApprovalEntryId }
+        : null,
+    });
     this.bus.publish('transcript', { type: 'updated', agentId, entry: updated }, { ownerUserId: agent?.ownerUserId, agentId });
     if (agent) {
       this.bus.publish('agent-upserted', { activeAgentId: agentId, agent: this.db.toAgentSummary(agent, false) }, { ownerUserId: agent.ownerUserId, agentId });
@@ -9053,7 +9302,12 @@ export class AgentKernel {
       widgetDismissed: true,
     });
     this.pendingBatches.consume(agentId, entryId);
-    const agent = this.db.updateAgentFields(agentId, { awaitingUserResponse: null });
+    const pendingApprovalEntryId = this.latestPendingApprovalEntryId(agentId);
+    const agent = this.db.updateAgentFields(agentId, {
+      awaitingUserResponse: pendingApprovalEntryId
+        ? { kind: 'approval', entryId: pendingApprovalEntryId }
+        : null,
+    });
     this.bus.publish('transcript', { type: 'updated', agentId, entry: updated }, { ownerUserId: agent?.ownerUserId, agentId });
     if (agent) {
       this.bus.publish('agent-upserted', { activeAgentId: agentId, agent: this.db.toAgentSummary(agent, false) }, { ownerUserId: agent.ownerUserId, agentId });
@@ -9326,6 +9580,7 @@ export class AgentKernel {
         const boxEnv = this.resolvePromptBoxEnv(conv.id, params.userId);
         const subVisionSupported = subCandidate?.supportsVision === true;
         const timeoutMs = params.timeoutMs ?? (params.background ? 600_000 : 300_000);
+        const shouldBubbleApprovals = params.bubbleApprovals === true;
         let deadlineMs = Date.now() + Math.max(5_000, timeoutMs);
 
         if (params.worktree === true && !activeWorktree && boxEnv.boxWorkspaceRoot) {
@@ -9893,6 +10148,23 @@ export class AgentKernel {
                 return !pre.required && !pre.blocked;
               },
               executeOne: async (tc) => {
+                if (ctx.signal.aborted) {
+                  return {
+                    status: 'completed',
+                    outcome: {
+                      toolCall: tc,
+                      index: 0,
+                      result: {
+                        execRes: {
+                          output: { error: 'Subagent aborted', aborted: true, toolName: tc.name },
+                          isError: true,
+                        },
+                      },
+                      isError: true,
+                      classification: 'aborted',
+                    },
+                  };
+                }
                 if (excludedTools.has(tc.name)) {
                   return {
                     status: 'completed',
@@ -9998,76 +10270,21 @@ export class AgentKernel {
                   };
                 }
                 if (review.required) {
-                  if (params.origin === 'voice') {
-                    try {
-                      this.onVoiceMainThreadNotice?.({
-                        agentId: conv.id,
-                        userId: params.userId,
-                        kind: 'approval-needed',
-                        summary: (review.reason || tc.name).slice(0, 140),
-                        subagentId: ctx.subagentId,
-                        origin: 'voice',
-                      });
-                    } catch {
-                      // non-fatal voice approval notice
-                    }
-                  }
-                  const shouldBubble = params.bubbleApprovals !== false;
-                  if (!shouldBubble) {
-                    return {
-                      status: 'completed',
-                      outcome: {
-                        toolCall: tc,
-                        index: 0,
-                        result: {
-                          execRes: {
-                            output: {
-                              error: review.reason ?? 'Tool requires interactive approval',
-                              requiresApproval: true,
-                              toolName: tc.name,
-                            },
-                            isError: true,
-                          },
-                        },
-                        isError: true,
-                        classification: 'permission',
-                      },
-                    };
-                  }
-
-                  const nowApr = Date.now();
-                  const cardId = `apr-${uuid().slice(0, 12)}`;
-                  const expiresAtMs = nowApr + APPROVAL_CARD_TTL_MS;
-                  const containerKey =
-                    review.approvalType === 'local-tool-permission' || review.approvalType === 'connector-grant'
-                      ? 'ask'
-                      : 'approval';
-                  const routeToMemberDm = conv.isGroup && speaker.id !== conv.id;
-                  const approvalTargetId = routeToMemberDm ? speaker.id : conv.id;
-                  const approvalTargetRec = routeToMemberDm
-                    ? (this.db.getAgentRecord(speaker.id) ?? conv)
-                    : conv;
-                  const rawSubtitle = String(effectiveArgs.subtitle ?? 'Requires approval');
-                  const scopedSubtitle = routeToMemberDm ? `[群聊「${conv.name}」] ${rawSubtitle}` : rawSubtitle;
-                  const aprReason = review.reason ?? String(effectiveArgs.reason ?? '');
-                  const cardEntry = this.db.appendTranscriptEntry(approvalTargetId, {
-                    kind: 'send-message',
-                    id: cardId,
-                    streaming: false,
-                    requestId: ctx.subagentId,
-                    message: {
-                      type: review.approvalType,
-                      title: String(effectiveArgs.title ?? `Approve ${tc.name}`),
-                      [containerKey]: {
-                        requestId: tc.id,
-                        toolName: String(effectiveArgs.toolName ?? tc.name),
-                        title: String(effectiveArgs.title ?? `Approve ${tc.name}`),
-                        subtitle: scopedSubtitle,
-                        command: String(effectiveArgs.command ?? JSON.stringify(effectiveArgs)),
-                        reason: aprReason,
-                        status: 'pending',
-                        expiresAtMs,
-                        ...(routeToMemberDm ? { groupRoomId: conv.id, groupRoomName: conv.name } : {}),
+                  if (shouldBubbleApprovals) {
+                    // Drop unconsumed read-only prefetches; already-running read-only calls stay tied to ctx.signal.
+                    subPrefetcher.discardAll();
+                    const approvalTc = effectiveArgs === tc.arguments ? tc : { ...tc, arguments: effectiveArgs };
+                    const { cardId, approvalTargetId } = this.emitApprovalRequest({
+                      conv,
+                      speaker,
+                      userId: params.userId,
+                      requestId: ctx.subagentId,
+                      journalTurnId: subJournalTurnId,
+                      tc: approvalTc,
+                      review: {
+                        approvalType: review.approvalType,
+                        actionSignature: review.actionSignature,
+                        reason: review.reason ?? String(effectiveArgs.reason ?? ''),
                         ...(reviewMeta?.blockedEffect ? { blockedEffect: reviewMeta.blockedEffect } : {}),
                         ...(reviewMeta?.actionDescription ? { actionDescription: reviewMeta.actionDescription } : {}),
                         ...(reviewMeta?.proposedAllowRule ? { proposedAllowRule: reviewMeta.proposedAllowRule } : {}),
@@ -10078,217 +10295,166 @@ export class AgentKernel {
                           ? { appliedRules: reviewMeta.appliedRules }
                           : {}),
                       },
-                    },
-                    timestampMs: nowApr,
-                  });
-                  this.db.db
-                    .prepare(
-                      `INSERT INTO approvals (id, agent_id, entry_id, approval_type, tool_name, action_signature, tool_args_json, status, expires_at_ms, created_at_ms)
-                       VALUES (?, ?, ?, ?, ?, ?, ?, 'pending', ?, ?)`,
-                    )
-                    .run(
-                      uuid(),
-                      approvalTargetId,
-                      cardId,
-                      review.approvalType,
-                      tc.name,
-                      review.actionSignature,
-                      JSON.stringify({
-                        workerApproval: true,
+                      subagentApproval: {
                         subagentId: ctx.subagentId,
-                        toolCallId: tc.id,
-                        toolName: tc.name,
-                        arguments: effectiveArgs,
-                        requestId: ctx.subagentId,
-                        userId: params.userId,
-                        speakerId: speaker.id,
-                        ...(routeToMemberDm ? { groupRoomId: conv.id, groupRoomName: conv.name } : {}),
-                      }),
-                      expiresAtMs,
-                      nowApr,
-                    );
-                  this.db.updateAgentFields(approvalTargetId, {
-                    awaitingUserResponse: { kind: 'approval', entryId: cardId },
-                  });
-                  this.approvalExpiry.schedule(approvalTargetId, cardId, expiresAtMs);
-                  this.bus.publish(
-                    'transcript',
-                    { type: 'appended', agentId: approvalTargetId, entry: cardEntry },
-                    { ownerUserId: approvalTargetRec.ownerUserId, agentId: approvalTargetId },
-                  );
-                  const latestTargetForApr = this.db.getAgentRecord(approvalTargetId);
-                  if (latestTargetForApr) {
-                    this.bus.publish(
-                      'agent-upserted',
-                      { activeAgentId: approvalTargetId, agent: this.db.toAgentSummary(latestTargetForApr, false) },
-                      { ownerUserId: approvalTargetRec.ownerUserId, agentId: approvalTargetId },
-                    );
-                  }
-                  this.emitWebhookEvent(approvalTargetId, 'approval.requested', {
-                    agentId: approvalTargetId,
-                    entryId: cardId,
-                    requestId: ctx.subagentId,
-                    approvalType: review.approvalType,
-                    toolName: tc.name,
-                    reason: aprReason,
-                    expiresAtMs,
-                    timestampMs: nowApr,
-                    ...(routeToMemberDm ? { groupRoomId: conv.id, groupRoomName: conv.name } : {}),
-                  });
-                  const aprAct = this.db.createActivityItem({
-                    userId: approvalTargetRec.ownerUserId,
-                    agentId: approvalTargetId,
-                    kind: 'approval-needed',
-                    title: String(effectiveArgs.title ?? `Approval needed: ${tc.name}`),
-                    body: aprReason || tc.name,
-                    payload: {
-                      entryId: cardId,
-                      requestId: ctx.subagentId,
-                      approvalType: review.approvalType,
-                      toolName: tc.name,
-                      subagentId: ctx.subagentId,
-                      ...(routeToMemberDm ? { groupRoomId: conv.id } : {}),
-                    },
-                  });
-                  this.bus.publish(
-                    'activity-inbox',
-                    { action: 'created', itemId: aprAct.id, agentId: approvalTargetId },
-                    { ownerUserId: approvalTargetRec.ownerUserId, agentId: approvalTargetId },
-                  );
-                  const hostNotifSettingsApr = this.db.getHostSettings(approvalTargetRec.ownerUserId) as {
-                    notifications?: { isEnabled?: boolean };
-                  };
-                  if (
-                    hostNotifSettingsApr?.notifications?.isEnabled !== false &&
-                    approvalTargetRec.notifyOnUpdatesEnabled
-                  ) {
-                    const aprNotifId = uuid();
-                    const aprCreatedAt = new Date(nowApr).toISOString();
-                    const aprTitle = String(effectiveArgs.title ?? `${approvalTargetRec.name}: Approval needed`);
-                    const aprBody = aprReason || tc.name;
-                    const aprDeepLink = `rokbot-local://agent/${approvalTargetId}`;
-                    this.db.db
-                      .prepare(
-                        `INSERT INTO notifications (id, user_id, agent_id, type, title, body, deep_link, created_at_iso, created_at_ms)
-                         VALUES (?, ?, ?, 'attention', ?, ?, ?, ?, ?)`,
-                      )
-                      .run(
-                        aprNotifId,
-                        approvalTargetRec.ownerUserId,
-                        approvalTargetId,
-                        aprTitle,
-                        aprBody,
-                        aprDeepLink,
-                        aprCreatedAt,
-                        nowApr,
-                      );
-                    this.bus.publishNotification(approvalTargetRec.ownerUserId, {
-                      id: aprNotifId,
-                      type: 'attention',
-                      agentId: approvalTargetId,
-                      title: aprTitle,
-                      body: aprBody,
-                      createdAt: aprCreatedAt,
-                      deepLink: aprDeepLink,
+                        subagentType: params.subagentType,
+                        background: params.background,
+                      },
+                      suppressVoiceNotice: params.origin === 'voice',
                     });
-                    void this.push
-                      ?.dispatchToUserDevices(approvalTargetRec.ownerUserId, {
-                        title: aprTitle,
-                        body: aprBody,
-                        agentId: approvalTargetId,
-                        deepLink: aprDeepLink,
-                        notificationId: aprNotifId,
-                        type: 'attention',
-                        priority: 'high',
-                      })
-                      .catch(() => {});
-                  }
-
-                  this.subagentLiveActivity.set(ctx.subagentId, {
-                    activity: '等待用户审批…',
-                    toolName: tc.name,
-                    startedAtMs: Date.now(),
-                  });
-                  this.syncActiveProgress(conv.id, { publish: true });
-
-                  const waitStartMs = Date.now();
-                  const decision = await new Promise<'allow' | 'allow-once' | 'deny' | 'always' | 'expire'>((resolve) => {
-                    const onAbort = () => {
-                      if (!this.pendingWorkerApprovals.delete(cardId)) return;
-                      try {
-                        this.approvalExpiry.forget(approvalTargetId, cardId);
-                        if (this.db.db.open) {
-                          const abortNow = Date.now();
-                          this.db.db
-                            .prepare(
-                              "UPDATE approvals SET status = 'denied', decision = 'deny', resolved_at_ms = ? WHERE agent_id = ? AND entry_id = ? AND status = 'pending'",
-                            )
-                            .run(abortNow, approvalTargetId, cardId);
-                          const resolvedActCount = this.db.resolveApprovalActivityItems(
-                            approvalTargetRec.ownerUserId,
+                    const waitStartMs = Date.now();
+                    const waitDetail = summarizeToolDetail(tc.name, effectiveArgs);
+                    const waitActivity = formatSemanticToolStep(tc.name, waitDetail, 'zh', effectiveArgs);
+                    this.subagentLiveActivity.set(ctx.subagentId, {
+                      activity: `等待审批：${waitActivity}`,
+                      toolName: tc.name,
+                      startedAtMs: waitStartMs,
+                    });
+                    this.syncActiveProgress(approvalTargetId, { publish: true });
+                    if (params.background) {
+                      this.pendingWorkLedger.updateSubagentProgress(conv.id, ctx.subagentId, {
+                        awaitingApproval: true,
+                        lastActivity: `等待审批：${tc.name}`,
+                      });
+                    }
+                    const waiterKey = this.subagentApprovalWaiterKey(approvalTargetId, cardId);
+                    let abortListener: (() => void) | null = null;
+                    type SubagentApprovalDecision = 'allow' | 'allow-once' | 'always' | 'deny' | 'expire' | 'abort';
+                    let decision: SubagentApprovalDecision;
+                    try {
+                      decision = await new Promise<SubagentApprovalDecision>((resolveDecision) => {
+                        let settled = false;
+                        const resolveOnce = (d: SubagentApprovalDecision) => {
+                          if (settled) return;
+                          settled = true;
+                          resolveDecision(d);
+                        };
+                        this.pendingSubagentApprovals.set(waiterKey, {
+                          subagentId: ctx.subagentId,
+                          approvalTargetId,
+                          entryId: cardId,
+                          resolve: resolveOnce,
+                        });
+                        abortListener = () => {
+                          this.cancelPendingSubagentApproval(
                             approvalTargetId,
                             cardId,
-                            'denied',
+                            'Subagent aborted while waiting for approval',
                           );
-                          if (resolvedActCount > 0) {
-                            this.bus.publish(
-                              'activity-inbox',
-                              { action: 'resolved', agentId: approvalTargetId, entryId: cardId },
-                              { ownerUserId: approvalTargetRec.ownerUserId, agentId: approvalTargetId },
-                            );
-                          }
-                          const existingCard = this.db.getTranscriptEntry(approvalTargetId, cardId);
-                          if (existingCard && existingCard.kind === 'send-message') {
-                            const existingMsg = ((existingCard as { message?: Record<string, unknown> }).message ?? {}) as Record<string, unknown>;
-                            const existingBox = ((existingMsg[containerKey] as Record<string, unknown> | undefined) ?? {}) as Record<string, unknown>;
-                            const updatedCard = this.db.updateTranscriptEntry(approvalTargetId, {
-                              ...existingCard,
-                              message: {
-                                ...existingMsg,
-                                [containerKey]: { ...existingBox, status: 'denied', decisionAtMs: abortNow },
-                              },
-                            });
-                            this.bus.publish(
-                              'transcript',
-                              { type: 'updated', agentId: approvalTargetId, entry: updatedCard },
-                              { ownerUserId: approvalTargetRec.ownerUserId, agentId: approvalTargetId },
-                            );
-                          }
-                          const waitingRec = this.db.getAgentRecord(approvalTargetId);
-                          const waitingOn = (waitingRec?.awaitingUserResponse ?? null) as { kind?: string; entryId?: string } | null;
-                          if (waitingOn?.kind === 'approval' && waitingOn.entryId === cardId) {
-                            const clearedRec = this.db.updateAgentFields(approvalTargetId, { awaitingUserResponse: null });
-                            if (clearedRec) {
-                              this.bus.publish(
-                                'agent-upserted',
-                                { activeAgentId: approvalTargetId, agent: this.db.toAgentSummary(clearedRec, false) },
-                                { ownerUserId: approvalTargetRec.ownerUserId, agentId: approvalTargetId },
-                              );
-                            }
-                          }
+                        };
+                        ctx.signal.addEventListener('abort', abortListener, { once: true });
+                        if (ctx.signal.aborted) abortListener();
+                      });
+                    } finally {
+                      if (abortListener) ctx.signal.removeEventListener('abort', abortListener);
+                      this.pendingSubagentApprovals.delete(waiterKey);
+                      this.subagentLiveActivity.delete(ctx.subagentId);
+                      if (this.db.db.open) {
+                        this.syncActiveProgress(conv.id, { publish: true });
+                        if (approvalTargetId !== conv.id) {
+                          this.syncActiveProgress(approvalTargetId, { publish: true });
                         }
-                      } catch {
-                        // best-effort cleanup on worker abort
                       }
-                      resolve('deny');
-                    };
-                    this.pendingWorkerApprovals.set(cardId, {
-                      subagentId: ctx.subagentId,
-                      agentId: approvalTargetId,
-                      resolve: (dec) => {
-                        ctx.signal.removeEventListener('abort', onAbort);
-                        resolve(dec);
-                      },
-                    });
-                    if (ctx.signal.aborted) {
-                      onAbort();
-                    } else {
-                      ctx.signal.addEventListener('abort', onAbort, { once: true });
+                      deadlineMs += Math.max(0, Date.now() - waitStartMs);
+                      if (params.background) {
+                        this.pendingWorkLedger.updateSubagentProgress(conv.id, ctx.subagentId, {
+                          awaitingApproval: false,
+                          lastActivity: tc.name,
+                        });
+                      }
                     }
-                  });
-                  deadlineMs += Math.max(0, Date.now() - waitStartMs);
-
-                  if (decision === 'deny' || decision === 'expire') {
+                    if (decision === 'deny') {
+                      return {
+                        status: 'completed',
+                        outcome: {
+                          toolCall: tc,
+                          index: 0,
+                          result: {
+                            execRes: {
+                              output: { error: 'User denied approval', denied: true, decision: 'deny', toolName: tc.name },
+                              isError: true,
+                            },
+                          },
+                          isError: true,
+                          classification: 'permission',
+                        },
+                      };
+                    }
+                    if (decision === 'expire') {
+                      return {
+                        status: 'completed',
+                        outcome: {
+                          toolCall: tc,
+                          index: 0,
+                          result: {
+                            execRes: {
+                              output: { error: 'Approval request expired', expired: true, toolName: tc.name },
+                              isError: true,
+                            },
+                          },
+                          isError: true,
+                          classification: 'permission',
+                        },
+                      };
+                    }
+                    if (decision === 'abort') {
+                      return {
+                        status: 'completed',
+                        outcome: {
+                          toolCall: tc,
+                          index: 0,
+                          result: {
+                            execRes: {
+                              output: {
+                                error: 'Subagent aborted while waiting for approval',
+                                aborted: true,
+                                toolName: tc.name,
+                              },
+                              isError: true,
+                            },
+                          },
+                          isError: true,
+                          classification: 'aborted',
+                        },
+                      };
+                    }
+                    if (tc.name === 'request_approval') {
+                      return {
+                        status: 'completed',
+                        outcome: {
+                          toolCall: tc,
+                          index: 0,
+                          result: {
+                            execRes: {
+                              output: {
+                                approved: true,
+                                decision,
+                                command: effectiveArgs.command ?? null,
+                              },
+                              isError: false,
+                            },
+                          },
+                          isError: false,
+                          classification: 'none',
+                        },
+                      };
+                    }
+                    // allow / allow-once / always fall through to execute the tool exactly once below.
+                  } else {
+                    if (params.origin === 'voice') {
+                      try {
+                        this.onVoiceMainThreadNotice?.({
+                          agentId: conv.id,
+                          userId: params.userId,
+                          kind: 'approval-needed',
+                          summary: (review.reason || tc.name).slice(0, 140),
+                          subagentId: ctx.subagentId,
+                          origin: 'voice',
+                        });
+                      } catch {
+                        // non-fatal voice approval notice
+                      }
+                    }
                     return {
                       status: 'completed',
                       outcome: {
@@ -10297,9 +10463,8 @@ export class AgentKernel {
                         result: {
                           execRes: {
                             output: {
-                              error: decision === 'expire' ? 'Approval request expired' : 'User denied approval',
-                              denied: true,
-                              decision,
+                              error: review.reason ?? 'Tool requires interactive approval',
+                              requiresApproval: true,
                               toolName: tc.name,
                             },
                             isError: true,
@@ -10602,6 +10767,7 @@ export class AgentKernel {
     timeoutMs?: number;
     origin?: 'chat' | 'voice';
     voiceCallId?: string;
+    bubbleApprovals?: boolean;
   }): Promise<Record<string, unknown>> {
     const forceAsyncFrontdesk = !params.origin && this.isDualBrainFrontdeskEnabled(params.userId);
     const live = this.subagents.getSubagent(params.subagentId);
@@ -10663,6 +10829,7 @@ export class AgentKernel {
       prompt: params.message,
       subagentType: (session.subagentType as PromptRole) || 'generalPurpose',
       background,
+      bubbleApprovals: params.bubbleApprovals ?? (params.origin !== 'voice' && background === true),
       resumeSessionId: session.id,
       resumeMessages: priorMsgs,
       ...(session.model ? { pinnedModelOverride: session.model } : {}),
@@ -10757,6 +10924,7 @@ export class AgentKernel {
         subagentType: 'generalPurpose',
         background: false,
         wakeParent: false,
+        bubbleApprovals: false,
       }).promise;
 
       const marker = parseGoalStatusMarker(workerRes.result);
@@ -10838,6 +11006,7 @@ export class AgentKernel {
           subagentType: (subagentType === 'research' || subagentType === 'coding' ? subagentType : 'subagent') as PromptRole,
           maxSteps: maxSteps ?? 12,
           fork: false,
+          bubbleApprovals: false,
         });
         return {
           ok: res.ok,
@@ -10932,6 +11101,7 @@ export class AgentKernel {
     background?: boolean;
     reuseSticky?: boolean;
     maxSteps?: number;
+    bubbleApprovals?: boolean;
   }): Promise<Record<string, unknown>> {
     const forceAsyncFrontdesk = this.isDualBrainFrontdeskEnabled(params.userId);
     const sticky = params.reuseSticky ? this.getRecentStickyWorker(params.conversationAgentId) : null;
@@ -10944,6 +11114,7 @@ export class AgentKernel {
         userId: params.userId,
         awaitResult: forceAsyncFrontdesk ? false : params.background === false,
         ...(forceAsyncFrontdesk ? { background: true } : {}),
+        ...(params.bubbleApprovals !== undefined ? { bubbleApprovals: params.bubbleApprovals } : {}),
       });
     }
 
@@ -10972,6 +11143,7 @@ export class AgentKernel {
       prompt: params.prompt,
       subagentType: params.subagentType,
       background,
+      bubbleApprovals: params.bubbleApprovals ?? background === true,
       ...(params.fork === true ? { fork: true } : {}),
       ...(params.worktree === true ? { worktree: true } : {}),
       ...(params.maxSteps !== undefined ? { maxSteps: params.maxSteps } : {}),
@@ -11035,6 +11207,7 @@ export class AgentKernel {
     message: string;
     awaitResult?: boolean;
     timeoutMs?: number;
+    bubbleApprovals?: boolean;
   }): Promise<Record<string, unknown>> {
     const targetId =
       params.subagentId ||
@@ -11053,6 +11226,7 @@ export class AgentKernel {
       awaitResult: forceAsyncFrontdesk ? false : params.awaitResult,
       ...(forceAsyncFrontdesk ? { background: true } : {}),
       timeoutMs: params.timeoutMs,
+      ...(params.bubbleApprovals !== undefined ? { bubbleApprovals: params.bubbleApprovals } : {}),
     });
   }
 
