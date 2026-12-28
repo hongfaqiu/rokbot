@@ -4254,6 +4254,44 @@ export async function handleAdminApi(
     }
   }
 
+  if (sub === '/prompts' && method === 'GET') {
+    if (!deps.kernel) throw new HttpError(503, 'kernel unavailable');
+    const store = deps.kernel.prompts.settingsStore;
+    sendJson(res, 200, { ok: true, locale: store.getLocale(), prompts: store.list() });
+    return true;
+  }
+
+  if (sub === '/prompts/locale' && method === 'PUT') {
+    if (!deps.kernel) throw new HttpError(503, 'kernel unavailable');
+    const body = (await readJson(req, 16 * 1024)) as Record<string, unknown>;
+    const raw = typeof body.locale === 'string' ? body.locale.trim().toLowerCase() : '';
+    if (raw !== 'en' && raw !== 'zh') {
+      throw badRequest('locale must be en or zh');
+    }
+    const store = deps.kernel.prompts.settingsStore;
+    const saved = store.setLocale(raw);
+    sendJson(res, 200, { ok: true, locale: saved.locale, prompts: store.list() });
+    return true;
+  }
+
+  const adminPromptItemMatch = /^\/prompts\/([^/]+)$/.exec(sub);
+  if (adminPromptItemMatch) {
+    if (!deps.kernel) throw new HttpError(503, 'kernel unavailable');
+    const idOrRole = decodeURIComponent(adminPromptItemMatch[1]!);
+    const store = deps.kernel.prompts.settingsStore;
+    if (method === 'GET') {
+      const includePresets = url.searchParams.get('includePresets') === '1';
+      sendJson(res, 200, { ok: true, ...store.get(idOrRole, { includePresets }) });
+      return true;
+    }
+    if (method === 'PUT') {
+      const body = (await readJson(req, 256 * 1024)) as Record<string, unknown>;
+      const saved = store.save(idOrRole, body);
+      sendJson(res, 200, { ok: true, ...saved });
+      return true;
+    }
+  }
+
   if (sub === '/auto-approve' && (method === 'GET' || method === 'PUT')) {
     if (method === 'GET') {
       const settings = deps.db.getHostSettings(auth.user.id);

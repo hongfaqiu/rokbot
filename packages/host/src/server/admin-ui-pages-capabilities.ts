@@ -635,7 +635,8 @@ export const ADMIN_UI_PAGES_CAPABILITIES_JS = `
       api('/model/oauth/quotas').catch(function () { return { cards: [] }; }),
       api('/media-config').catch(function () { return { config: {} }; }),
       api('/model/providers/catalog').catch(function () { return { subscriptions: [], commonProviders: [], installedPlugins: [], pluginMarketplace: [] }; }),
-      api('/tenant-settings').catch(function () { return {}; })
+      api('/tenant-settings').catch(function () { return {}; }),
+      api('/prompts').catch(function () { return { locale: 'en', prompts: [] }; })
     ];
     if (!state.bots || state.bots.length === 0) {
       tasks.push(api('/agents').catch(function () { return { agents: [] }; }));
@@ -659,8 +660,11 @@ export const ADMIN_UI_PAGES_CAPABILITIES_JS = `
       state.magpieMarketplace = results[5].magpieMarketplace || [];
     }
     state.tenantSettings = results[6] || state.tenantSettings || {};
-    if (results[7] && Array.isArray(results[7].agents)) {
-      state.bots = results[7].agents;
+    if (results[7]) {
+      state.promptsResp = results[7];
+    }
+    if (results[8] && Array.isArray(results[8].agents)) {
+      state.bots = results[8].agents;
     }
     if (state.routingLogOpen) {
       var logRes = await api('/model/routing-log').catch(function () { return { entries: [] }; });
@@ -2712,6 +2716,81 @@ export const ADMIN_UI_PAGES_CAPABILITIES_JS = `
         })() +
 
         (function () {
+          var pr = state.promptsResp || { locale: 'en', prompts: [] };
+          var pLocale = pr.locale === 'zh' ? 'zh' : 'en';
+          var pList = Array.isArray(pr.prompts) ? pr.prompts : [];
+          var parentMeta = null;
+          for (var pi = 0; pi < pList.length; pi++) {
+            if (pList[pi] && pList[pi].role === 'parent') { parentMeta = pList[pi]; break; }
+          }
+          var editorOpen = Boolean(state.promptEditorOpen);
+          var activeRole = state.promptEditorRole || 'parent';
+          var detail = state.promptEditorDetail;
+          var badges = '';
+          if (parentMeta) {
+            badges += ' <span class="badge">' + esc(Math.round((parentMeta.charCount || 0) / 100) / 10 + 'K ' + t('字符', 'chars') + ' · ~' + Math.round((parentMeta.estimatedTokens || 0) / 100) / 10 + 'K tok') + '</span>';
+            if (parentMeta.modified) badges += ' <span class="badge">' + esc(t('已自定义', 'Customized')) + '</span>';
+            if (parentMeta.upstreamUpdated) badges += ' <span class="badge" style="color:var(--warning,#d97706)">' + esc(t('官方模板已更新', 'Upstream updated')) + '</span>';
+          }
+          var editorHtml = '';
+          if (editorOpen) {
+            var roleOpts = [
+              { id: 'parent', zh: '主对话 (parent)', en: 'Main Chat (parent)' },
+              { id: 'automation', zh: '定时任务 (automation)', en: 'Automation (automation)' },
+              { id: 'generalPurpose', zh: '通用子代理 (generalPurpose)', en: 'General Worker (generalPurpose)' },
+              { id: 'computerUse', zh: '桌面子代理 (computerUse)', en: 'Desktop Worker (computerUse)' },
+              { id: 'browserUse', zh: '浏览器子代理 (browserUse)', en: 'Browser Worker (browserUse)' }
+            ].map(function (r) {
+              return '<option value="' + esc(r.id) + '"' + (activeRole === r.id ? ' selected' : '') + '>' + esc(t(r.zh, r.en)) + '</option>';
+            }).join('');
+            var warnings = (detail && Array.isArray(detail.warnings)) ? detail.warnings : [];
+            var warnHtml = warnings.length > 0
+              ? '<div style="margin:8px 0;padding:8px 12px;border-radius:8px;background:rgba(217,119,6,0.1);border:1px solid rgba(217,119,6,0.3);font-size:12px">' +
+                '<strong>' + esc(t('护栏提醒（不阻断保存）', 'Guardrail warnings (advisory)')) + '</strong>: ' +
+                esc(warnings.join(' | ')) + '</div>'
+              : '';
+            var contentVal = state.promptEditorDraft !== undefined ? state.promptEditorDraft : ((detail && detail.content) || '');
+            var revInfo = detail
+              ? esc(t('版本', 'Rev') + ' #' + (detail.revision || 0) + ' · ' + (detail.charCount || contentVal.length) + ' ' + t('字符', 'chars') + ' · ~' + (detail.estimatedTokens || 0) + ' tok')
+              : esc(t('加载中…', 'Loading…'));
+            editorHtml =
+              '<div style="border-top:1px solid var(--border);padding:14px 18px">' +
+              '<div class="row" style="gap:10px;flex-wrap:wrap;justify-content:space-between;align-items:center;margin-bottom:10px">' +
+              '<select id="promptRoleSelect" class="input" style="min-width:220px;height:32px;font-size:12.5px">' + roleOpts + '</select>' +
+              '<span style="font-size:12px;color:var(--text-muted)">' + revInfo + '</span>' +
+              '</div>' +
+              warnHtml +
+              '<textarea id="promptEditorTextarea" class="input" rows="16" style="width:100%;font-family:var(--mono,ui-monospace,monospace);font-size:12px;line-height:1.45;resize:vertical;min-height:240px">' + esc(contentVal) + '</textarea>' +
+              '<div class="row" style="gap:8px;flex-wrap:wrap;justify-content:space-between;margin-top:10px">' +
+              '<div class="row" style="gap:8px;flex-wrap:wrap">' +
+              '<button type="button" class="btn btn-secondary btn-sm" id="applyZhPresetBtn">' + esc(t('填入中文预设', 'Load Chinese Preset')) + '</button>' +
+              '<button type="button" class="btn btn-secondary btn-sm" id="applyEnPresetBtn">' + esc(t('填入英文预设', 'Load English Preset')) + '</button>' +
+              '<button type="button" class="btn btn-secondary btn-sm" id="restorePrevPromptBtn"' + (detail && detail.previous ? '' : ' disabled') + '>' + esc(t('回滚上一版', 'Restore Previous')) + '</button>' +
+              '<button type="button" class="btn btn-secondary btn-sm" id="restoreOrigPromptBtn"' + (detail && detail.modified ? '' : ' disabled') + '>' + esc(t('恢复默认', 'Restore Default')) + '</button>' +
+              '</div>' +
+              '<button type="button" class="btn btn-primary btn-sm" id="savePromptOverrideBtn">' + esc(t('保存覆盖', 'Save Override')) + '</button>' +
+              '</div>' +
+              '</div>';
+          }
+          return (
+            '<div class="card-flush" style="margin-bottom:16px" id="systemPromptsCard">' +
+            '<div class="row" style="padding:14px 18px;justify-content:space-between;gap:12px;flex-wrap:wrap;align-items:center">' +
+            '<div style="flex:1;min-width:240px"><strong style="font-size:14px">' + esc(t('系统基础提示词', 'Base System Prompts')) + '</strong>' + badges +
+            '<div style="font-size:12px;color:var(--text-muted);margin-top:2px">' + esc(t('支持切换官方精简中/英文预设或自定义覆盖，覆盖按角色稳定保存，版本升级不丢失。', 'Switch between compact English and Simplified Chinese official presets or customize per role; overrides survive upgrades.')) + '</div></div>' +
+            '<div class="row" style="gap:10px;align-items:center">' +
+            '<select id="promptLocaleSelect" class="input" style="min-width:210px;height:34px;font-size:12.5px">' +
+            '<option value="en"' + (pLocale === 'en' ? ' selected' : '') + '>' + esc(t('英文（默认精简版）', 'English (Compact Default)')) + '</option>' +
+            '<option value="zh"' + (pLocale === 'zh' ? ' selected' : '') + '>' + esc(t('简体中文（官方精简版）', 'Simplified Chinese (Compact)')) + '</option>' +
+            '</select>' +
+            '<button type="button" class="btn btn-secondary btn-sm" id="togglePromptEditorBtn">' + esc(editorOpen ? t('收起编辑', 'Hide Editor') : t('编辑提示词', 'Edit Prompts')) + '</button>' +
+            '</div>' +
+            '</div>' +
+            editorHtml +
+            '</div>'
+          );
+        })() +
+
+        (function () {
           var ar = cfg.adaptiveRouting || {};
           var arEnabled = Boolean(ar.enabled);
           var arModel = ar.classifierModel || '';
@@ -4464,6 +4543,127 @@ export const ADMIN_UI_PAGES_CAPABILITIES_JS = `
           body: JSON.stringify({ executionMode: mode })
         });
         toast(t('已更新默认执行模式：', 'Updated default execution mode: ') + mode, 'success');
+        render();
+      } catch (e) {
+        toast(e.message, 'danger');
+      }
+    };
+
+    var loadPromptDetail = async function (role) {
+      try {
+        state.promptEditorRole = role;
+        state.promptEditorDetail = await api('/prompts/' + encodeURIComponent(role) + '?includePresets=1');
+        state.promptEditorDraft = state.promptEditorDetail.content || '';
+        render();
+      } catch (e) {
+        toast(e.message, 'danger');
+      }
+    };
+    var promptLocaleSelect = document.getElementById('promptLocaleSelect');
+    if (promptLocaleSelect) promptLocaleSelect.onchange = async function () {
+      var nextLocale = this.value === 'zh' ? 'zh' : 'en';
+      try {
+        state.promptsResp = await api('/prompts/locale', {
+          method: 'PUT',
+          body: JSON.stringify({ locale: nextLocale })
+        });
+        toast(t('已切换系统基础提示词预设：', 'Updated base system prompt locale: ') + nextLocale, 'success');
+        if (state.promptEditorOpen) {
+          await loadPromptDetail(state.promptEditorRole || 'parent');
+        } else {
+          render();
+        }
+      } catch (e) {
+        toast(e.message, 'danger');
+      }
+    };
+    var togglePromptBtn = document.getElementById('togglePromptEditorBtn');
+    if (togglePromptBtn) togglePromptBtn.onclick = async function () {
+      state.promptEditorOpen = !state.promptEditorOpen;
+      if (state.promptEditorOpen && !state.promptEditorDetail) {
+        await loadPromptDetail(state.promptEditorRole || 'parent');
+      } else {
+        render();
+      }
+    };
+    var promptRoleSelect = document.getElementById('promptRoleSelect');
+    if (promptRoleSelect) promptRoleSelect.onchange = async function () {
+      await loadPromptDetail(this.value || 'parent');
+    };
+    var promptTextarea = document.getElementById('promptEditorTextarea');
+    if (promptTextarea) promptTextarea.oninput = function () {
+      state.promptEditorDraft = this.value;
+    };
+    var applyPreset = function (presetKey) {
+      var detail = state.promptEditorDetail;
+      if (!detail || !detail.presets || !detail.presets[presetKey]) return;
+      state.promptEditorDraft = detail.presets[presetKey];
+      render();
+    };
+    var applyZhBtn = document.getElementById('applyZhPresetBtn');
+    if (applyZhBtn) applyZhBtn.onclick = function () { applyPreset('zh'); };
+    var applyEnBtn = document.getElementById('applyEnPresetBtn');
+    if (applyEnBtn) applyEnBtn.onclick = function () { applyPreset('en'); };
+    var savePromptBtn = document.getElementById('savePromptOverrideBtn');
+    if (savePromptBtn) savePromptBtn.onclick = async function () {
+      var role = state.promptEditorRole || 'parent';
+      var detail = state.promptEditorDetail || {};
+      var ta = document.getElementById('promptEditorTextarea');
+      var content = ta ? ta.value : (state.promptEditorDraft || '');
+      try {
+        var saved = await api('/prompts/' + encodeURIComponent(role), {
+          method: 'PUT',
+          body: JSON.stringify({
+            expectedRevision: detail.revision || 0,
+            content: content
+          })
+        });
+        state.promptEditorDetail = Object.assign({}, detail, saved);
+        state.promptEditorDraft = saved.content || content;
+        state.promptsResp = await api('/prompts');
+        toast(t('已保存系统提示词覆盖', 'Saved system prompt override'), 'success');
+        render();
+      } catch (e) {
+        toast(e.message, 'danger');
+      }
+    };
+    var restorePrevBtn = document.getElementById('restorePrevPromptBtn');
+    if (restorePrevBtn) restorePrevBtn.onclick = async function () {
+      var role = state.promptEditorRole || 'parent';
+      var detail = state.promptEditorDetail || {};
+      try {
+        var saved = await api('/prompts/' + encodeURIComponent(role), {
+          method: 'PUT',
+          body: JSON.stringify({
+            expectedRevision: detail.revision || 0,
+            restore: 'previous'
+          })
+        });
+        state.promptEditorDetail = Object.assign({}, detail, saved);
+        state.promptEditorDraft = saved.content || '';
+        state.promptsResp = await api('/prompts');
+        toast(t('已回滚至上一版本', 'Restored previous revision'), 'success');
+        render();
+      } catch (e) {
+        toast(e.message, 'danger');
+      }
+    };
+    var restoreOrigBtn = document.getElementById('restoreOrigPromptBtn');
+    if (restoreOrigBtn) restoreOrigBtn.onclick = async function () {
+      var role = state.promptEditorRole || 'parent';
+      var detail = state.promptEditorDetail || {};
+      try {
+        var saved = await api('/prompts/' + encodeURIComponent(role), {
+          method: 'PUT',
+          body: JSON.stringify({
+            expectedRevision: detail.revision || 0,
+            restore: 'original'
+          })
+        });
+        state.promptEditorDetail = Object.assign({}, detail, saved);
+        state.promptEditorDraft = saved.content || '';
+        state.promptsResp = await api('/prompts');
+        toast(t('已恢复官方默认提示词', 'Restored default system prompt'), 'success');
         render();
       } catch (e) {
         toast(e.message, 'danger');

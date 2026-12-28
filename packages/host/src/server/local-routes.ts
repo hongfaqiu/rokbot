@@ -3981,7 +3981,23 @@ export async function handleLocalRoute(
   }
 
   if (pathname === '/local/prompts' && method === 'GET') {
-    sendJson(res, 200, { ok: true, prompts: deps.kernel.prompts.settingsStore.list() });
+    const store = deps.kernel.prompts.settingsStore;
+    sendJson(res, 200, { ok: true, locale: store.getLocale(), prompts: store.list() });
+    return true;
+  }
+
+  if (pathname === '/local/prompts/locale' && method === 'PUT') {
+    if (auth.user.role !== 'admin' && !auth.hasAdminStepUp) {
+      throw forbidden('admin authorization required');
+    }
+    const body = (await readJson(req, 16 * 1024)) as Record<string, unknown>;
+    const raw = typeof body.locale === 'string' ? body.locale.trim().toLowerCase() : '';
+    if (raw !== 'en' && raw !== 'zh') {
+      throw badRequest('locale must be en or zh');
+    }
+    const store = deps.kernel.prompts.settingsStore;
+    const saved = store.setLocale(raw);
+    sendJson(res, 200, { ok: true, locale: saved.locale, prompts: store.list() });
     return true;
   }
 
@@ -3989,7 +4005,8 @@ export async function handleLocalRoute(
   if (promptItemMatch) {
     const id = decodeURIComponent(promptItemMatch[1]!);
     if (method === 'GET') {
-      sendJson(res, 200, { ok: true, ...deps.kernel.prompts.settingsStore.get(id) });
+      const includePresets = url.searchParams.get('includePresets') === '1';
+      sendJson(res, 200, { ok: true, ...deps.kernel.prompts.settingsStore.get(id, { includePresets }) });
       return true;
     }
     if (method === 'PUT') {
