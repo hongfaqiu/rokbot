@@ -98,8 +98,12 @@ enum InlineBotMentionHelper {
 @MainActor
 enum MarkdownInlineAttributedBuilder {
     private final class AttributedBox: NSObject {
+        let source: String
         let value: AttributedString
-        init(_ value: AttributedString) { self.value = value }
+        init(source: String, value: AttributedString) {
+            self.source = source
+            self.value = value
+        }
     }
 
     private static let cache: NSCache<NSString, AttributedBox> = {
@@ -144,8 +148,8 @@ enum MarkdownInlineAttributedBuilder {
         let (sortedBotsList, currentBotsRev) = markdown.contains("@") ? sortedBots(for: knownBots) : ([], 0)
         let cacheKey: NSString?
         if cacheable && markdown.count <= 12000 && !isActiveFindEntry {
-            cacheKey = "\(p.isDark ? 1 : 0)|\(Int(fontSize * 10))|\(currentBotsRev)|\(q)|\(markdown)" as NSString
-            if let hit = cache.object(forKey: cacheKey!) {
+            cacheKey = "\(p.isDark ? 1 : 0)|\(Int(fontSize * 10))|\(currentBotsRev)|\(q)|\(markdown.count):\(MarkdownBlockParser.fastHash64(markdown))" as NSString
+            if let hit = cache.object(forKey: cacheKey!), hit.source == markdown {
                 return hit.value
             }
         } else {
@@ -203,7 +207,7 @@ enum MarkdownInlineAttributedBuilder {
             )
         }
         if let cacheKey {
-            cache.setObject(AttributedBox(combined), forKey: cacheKey)
+            cache.setObject(AttributedBox(source: markdown, value: combined), forKey: cacheKey)
         }
         return combined
     }
@@ -911,6 +915,8 @@ private struct InlineLinkRichText: View {
 
         combined
             .task(id: "\(urls.map(\.absoluteString).joined(separator: "|"))#\(cachedCountAtRender)") {
+                await ChatScrollActivityMonitor.shared.waitUntilScrollSettles(settleNs: 180_000_000)
+                guard !Task.isCancelled else { return }
                 let fetched = await store.prefetchAndNotify(urls: urls)
                 let cachedCountAfter = urls.reduce(0) { $0 + (store.cachedIcon(for: $1) != nil ? 1 : 0) }
                 if fetched || cachedCountAfter != cachedCountAtRender {
@@ -1377,12 +1383,22 @@ struct StandaloneMarkdownTableCard: View {
             .background(
                 GeometryReader { geo in
                     Color.clear
-                        .onAppear { viewportWidth = geo.size.width }
-                        .onChange(of: geo.size.width) { _, w in viewportWidth = w }
+                        .onAppear {
+                            if abs(geo.size.width - viewportWidth) > 1 {
+                                viewportWidth = geo.size.width
+                            }
+                        }
+                        .onChange(of: geo.size.width) { _, w in
+                            if abs(w - viewportWidth) > 1 {
+                                viewportWidth = w
+                            }
+                        }
                 }
             )
             .onPreferenceChange(TableScrollMetricsKey.self) { metrics in
-                contentMetrics = metrics
+                if abs(metrics.minX - contentMetrics.minX) > 2 || abs(metrics.width - contentMetrics.width) > 1 {
+                    contentMetrics = metrics
+                }
             }
 
             // 26 x 4pt live bottom scroll track cue

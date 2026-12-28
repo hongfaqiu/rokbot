@@ -6,6 +6,7 @@ import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
+import android.util.LruCache
 import android.webkit.WebResourceRequest
 import android.webkit.WebResourceResponse
 import android.webkit.WebSettings
@@ -54,6 +55,7 @@ import androidx.compose.material.icons.rounded.Share
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.snapshots.Snapshot
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -80,6 +82,7 @@ import androidx.compose.ui.layout.MeasurePolicy
 import androidx.compose.ui.layout.MeasureResult
 import androidx.compose.ui.layout.MeasureScope
 import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalView
@@ -133,6 +136,7 @@ import dev.rokbot.design.tokens.RokBotRadius
 import dev.rokbot.design.tokens.RokBotSize
 import kotlinx.coroutines.async
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withTimeoutOrNull
@@ -328,6 +332,29 @@ data class ResolvedPluginDeepLink(
 
 /** Active plugin deep-link rules from Host `/local/plugins/runtime` (hot-pluggable, zero hardcoded plugin IDs). */
 val LocalActivePluginDeepLinks = compositionLocalOf<List<ActivePluginDeepLinkRule>> { emptyList() }
+
+/** Hoisted mention lookup provided once per chat screen to avoid rebuilding per paragraph/cell. */
+val LocalAgentMentionLookup = staticCompositionLocalOf<AgentMentionLookup?> { null }
+
+/**
+ * Defers expensive WebView inflation while the chat LazyColumn is actively scrolling.
+ * Returns `true` immediately when the list is idle, or waits until scroll settles + [settleMs].
+ */
+@Composable
+fun rememberScrollSettledWebViewReady(key: Any, settleMs: Long = 140L): Boolean {
+    val scrollingState = LocalChatListScrollingState.current
+    var ready by remember(key) {
+        mutableStateOf(!Snapshot.withoutReadObservation { scrollingState.value })
+    }
+    LaunchedEffect(key) {
+        if (!ready) {
+            snapshotFlow { scrollingState.value }.first { !it }
+            delay(settleMs)
+            ready = true
+        }
+    }
+    return ready
+}
 
 /** Optional parent handler for link long-press action sheets. */
 val LocalLinkLongPressHandler = staticCompositionLocalOf<((MarkdownLinkTarget) -> Unit)?> { null }
@@ -922,7 +949,28 @@ fun extractDeepAndWebUrls(raw: String): List<String> {
 }
 
 object RokBotMarkdownParser {
+    private const val MAX_CACHE_BLOCKS_LEN = 16_000
+    private const val MAX_CACHE_PROSE_LEN = 8_000
+    private class CachedEntry<T>(val source: String, val value: T)
+    private val blocksCache = object : LruCache<String, CachedEntry<List<MarkdownBlock>>>(256) {}
+    private val proseElementsCache = object : LruCache<String, CachedEntry<List<ProseElement>>>(512) {}
+
     fun parseBlocks(raw: String): List<MarkdownBlock> {
+        val cacheKey = if (raw.length <= MAX_CACHE_BLOCKS_LEN) "${raw.length}:${raw.hashCode()}" else null
+        if (cacheKey != null) {
+            val hit = synchronized(blocksCache) { blocksCache.get(cacheKey) }
+            if (hit != null && hit.source == raw) {
+                return hit.value
+            }
+        }
+        val parsed = parseBlocksUncached(raw)
+        if (cacheKey != null) {
+            synchronized(blocksCache) { blocksCache.put(cacheKey, CachedEntry(raw, parsed)) }
+        }
+        return parsed
+    }
+
+    private fun parseBlocksUncached(raw: String): List<MarkdownBlock> {
         val sanitized = TranscriptNormalizer.stripThinkingTags(raw)
         if (sanitized.isBlank()) return emptyList()
         val lines = sanitized.replace("\r\n", "\n").split('\n')
@@ -1124,6 +1172,22 @@ object RokBotMarkdownParser {
 
     /** Splits prose markdown into headings, bullet/ordered lists, and paragraphs so rich inline overlays never collapse structure. */
     fun parseProseElements(markdown: String): List<ProseElement> {
+        if (markdown.isBlank()) return emptyList()
+        val cacheKey = if (markdown.length <= MAX_CACHE_PROSE_LEN) "${markdown.length}:${markdown.hashCode()}" else null
+        if (cacheKey != null) {
+            val hit = synchronized(proseElementsCache) { proseElementsCache.get(cacheKey) }
+            if (hit != null && hit.source == markdown) {
+                return hit.value
+            }
+        }
+        val parsed = parseProseElementsUncached(markdown)
+        if (cacheKey != null) {
+            synchronized(proseElementsCache) { proseElementsCache.put(cacheKey, CachedEntry(markdown, parsed)) }
+        }
+        return parsed
+    }
+
+    private fun parseProseElementsUncached(markdown: String): List<ProseElement> {
         if (markdown.isBlank()) return emptyList()
         val lines = markdown.replace("\r\n", "\n").split('\n')
         val out = mutableListOf<ProseElement>()
@@ -1508,7 +1572,9 @@ internal data class SkillChipIconTarget(
     val target: SkillLinkTarget
 )
 
-private fun Char.isAsciiAlnum(): Boolean =
+private val plainInlineAnnotatedCache = object : LruCache<String, Pair<String, AnnotatedString>>(1024) {}
+
+internal fun Char.isAsciiAlnum(): Boolean =
     (this in 'a'..'z') || (this in 'A'..'Z') || (this in '0'..'9')
 
 /**
@@ -1550,11 +1616,14 @@ fun SandRichInlineText(
 
     val linkColor = textColor
     val inlineCodeSize = (style.fontSize.value * 0.93f).sp
+    val hoistedMentionLookup = LocalAgentMentionLookup.current
     val needsMentionOrLinkLookup = remember(raw) {
         raw.indexOf('@') >= 0 || raw.contains("://") || raw.contains("sand-")
     }
-    val mentionLookup = remember(if (needsMentionOrLinkLookup) allAgents else emptyList()) {
-        if (needsMentionOrLinkLookup) AgentMentionLookup.fromAgents(allAgents) else AgentMentionLookup.EMPTY
+    val mentionLookup = if (needsMentionOrLinkLookup) {
+        hoistedMentionLookup ?: remember(allAgents) { AgentMentionLookup.fromAgents(allAgents) }
+    } else {
+        AgentMentionLookup.EMPTY
     }
 
     val openExternalOrInApp: (String) -> Unit = { url ->
@@ -1577,11 +1646,53 @@ fun SandRichInlineText(
     }
 
     val isZh = LocalIsChinese.current
+    val canUsePlainInlineCache = remember(raw, findQuery, needsMentionOrLinkLookup, activePluginDeepLinks) {
+        findQuery.isEmpty()
+            && raw.length <= 4000
+            && !needsMentionOrLinkLookup
+            && !raw.contains('[')
+            && !raw.contains("http")
+            && !raw.contains("/plugins/")
+            && !raw.contains("/plugin-ui/")
+            && !raw.contains("/local/plugins/")
+    }
     val built = remember(
         raw, textColor, linkColor, inlineCodeSize, mentionLookup, colors.isDark,
         findQuery, isActiveFindEntry, activeOccurrenceIndex, isUserBubble, includeFavicons,
         activePluginDeepLinks, isZh
     ) {
+        if (canUsePlainInlineCache) {
+            val plainKey = "${if (colors.isDark) 1 else 0}|${if (isUserBubble) 1 else 0}|${textColor.value}|${inlineCodeSize.value}|${raw.length}:${raw.hashCode()}"
+            val cached = synchronized(plainInlineAnnotatedCache) { plainInlineAnnotatedCache.get(plainKey) }
+            if (cached != null && cached.first == raw) {
+                return@remember arrayOf(cached.second, emptyMap<String, MentionTarget>(), emptyMap<String, LinkFaviconTarget>(), emptyMap<String, SkillChipIconTarget>())
+            }
+            val localMentions = LinkedHashMap<String, MentionTarget>()
+            val localFavicons = LinkedHashMap<String, LinkFaviconTarget>()
+            val localSkillIcons = LinkedHashMap<String, SkillChipIconTarget>()
+            val base = buildInlineAnnotatedString(
+                raw = raw,
+                textColor = textColor,
+                linkColor = linkColor,
+                inlineCodeSize = inlineCodeSize,
+                mentionLookup = mentionLookup,
+                isDark = colors.isDark,
+                isUserBubble = isUserBubble,
+                includeFavicons = false,
+                activePluginDeepLinks = activePluginDeepLinks,
+                isZh = isZh,
+                outTargets = localMentions,
+                outFavicons = localFavicons,
+                outSkillIcons = localSkillIcons,
+                onOpenUrl = openExternalOrInApp,
+                onClickBotChip = {}
+            )
+            if (localMentions.isEmpty() && localFavicons.isEmpty() && localSkillIcons.isEmpty()) {
+                synchronized(plainInlineAnnotatedCache) { plainInlineAnnotatedCache.put(plainKey, raw to base) }
+                return@remember arrayOf(base, emptyMap<String, MentionTarget>(), emptyMap<String, LinkFaviconTarget>(), emptyMap<String, SkillChipIconTarget>())
+            }
+            return@remember arrayOf(base, localMentions, localFavicons, localSkillIcons)
+        }
         val localMentions = LinkedHashMap<String, MentionTarget>()
         val localFavicons = LinkedHashMap<String, LinkFaviconTarget>()
         val localSkillIcons = LinkedHashMap<String, SkillChipIconTarget>()
@@ -1625,6 +1736,9 @@ fun SandRichInlineText(
     val skillIconTargets = built[3] as Map<String, SkillChipIconTarget>
 
     val inlineContent = remember(mentionTargets, faviconTargets, skillIconTargets, allAgents, gatewayUrl, colors.isDark, isUserBubble, textColor) {
+        if (mentionTargets.isEmpty() && faviconTargets.isEmpty() && skillIconTargets.isEmpty()) {
+            return@remember emptyMap<String, InlineTextContent>()
+        }
         val map = LinkedHashMap<String, InlineTextContent>()
         val avatarSideSp = with(density) { 15.dp.toSp() }
         mentionTargets.forEach { (key, target) ->
@@ -3408,23 +3522,36 @@ private fun MermaidDiagramCard(code: String) {
             }
     ) {
         Box(modifier = Modifier.fillMaxWidth()) {
-            AndroidView(
-                factory = { ctx ->
-                    createSandboxedSvgWebView(ctx).apply {
-                        loadDataWithBaseURL("about:blank", htmlDoc, "text/html", "UTF-8", null)
-                    }
-                },
-                update = { wv ->
-                    val key = "${colors.isDark}:${code.hashCode()}"
-                    if (wv.tag != key) {
-                        wv.tag = key
-                        wv.loadDataWithBaseURL("about:blank", htmlDoc, "text/html", "UTF-8", null)
-                    }
-                },
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .heightIn(min = 140.dp, max = 260.dp)
-            )
+            val webViewReady = rememberScrollSettledWebViewReady(htmlDoc, settleMs = 140L)
+            if (webViewReady) {
+                AndroidView(
+                    factory = { ctx ->
+                        createSandboxedSvgWebView(ctx).apply {
+                            loadDataWithBaseURL("about:blank", htmlDoc, "text/html", "UTF-8", null)
+                        }
+                    },
+                    update = { wv ->
+                        val key = "${colors.isDark}:${code.hashCode()}"
+                        if (wv.tag != key) {
+                            wv.tag = key
+                            wv.loadDataWithBaseURL("about:blank", htmlDoc, "text/html", "UTF-8", null)
+                        }
+                    },
+                    onRelease = { wv ->
+                        wv.stopLoading()
+                        wv.destroy()
+                    },
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = 140.dp, max = 260.dp)
+                )
+            } else {
+                Spacer(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(160.dp)
+                )
+            }
             Surface(
                 onClick = {
                     haptics.tick()
@@ -4000,7 +4127,9 @@ fun StandaloneTableCard(
     val haptics = rememberRokBotHaptics()
     val scrollState = rememberScrollState()
     var showFullscreenReader by remember { mutableStateOf(false) }
-    var tableViewportWidthPx by remember { mutableIntStateOf(0) }
+    val density = LocalDensity.current
+    val initialTableWidthPx = with(density) { (LocalConfiguration.current.screenWidthDp.dp - 28.dp).roundToPx().coerceAtLeast(1) }
+    var tableViewportWidthPx by remember(initialTableWidthPx) { mutableIntStateOf(initialTableWidthPx) }
     val horizontalLock = LocalTableHorizontalDragLock.current
     val colCount = maxOf(table.headers.size, table.rows.maxOfOrNull { it.size } ?: 0).coerceAtLeast(1)
     val resolvedAlignments = remember(table) {
@@ -4495,26 +4624,41 @@ private fun DisplayMathCard(
                 .padding(horizontal = 14.dp, vertical = 10.dp),
             contentAlignment = Alignment.Center
         ) {
-            AndroidView(
-                factory = { ctx ->
-                    createSandboxedSvgWebView(ctx).apply {
-                        isHorizontalScrollBarEnabled = false
-                        isVerticalScrollBarEnabled = false
-                        loadDataWithBaseURL("about:blank", mathHtml, "text/html", "UTF-8", null)
-                    }
-                },
-                update = { wv ->
-                    val key = "${colors.isDark}:${expression.hashCode()}"
-                    if (wv.tag != key) {
-                        wv.tag = key
-                        wv.loadDataWithBaseURL("about:blank", mathHtml, "text/html", "UTF-8", null)
-                    }
-                },
-                modifier = Modifier
-                    .widthIn(min = 120.dp)
-                    .wrapContentWidth()
-                    .heightIn(min = 38.dp, max = 140.dp)
-            )
+            val mathWebReady = rememberScrollSettledWebViewReady(mathHtml, settleMs = 140L)
+            if (mathWebReady) {
+                AndroidView(
+                    factory = { ctx ->
+                        createSandboxedSvgWebView(ctx).apply {
+                            isHorizontalScrollBarEnabled = false
+                            isVerticalScrollBarEnabled = false
+                            loadDataWithBaseURL("about:blank", mathHtml, "text/html", "UTF-8", null)
+                        }
+                    },
+                    update = { wv ->
+                        val key = "${colors.isDark}:${expression.hashCode()}"
+                        if (wv.tag != key) {
+                            wv.tag = key
+                            wv.loadDataWithBaseURL("about:blank", mathHtml, "text/html", "UTF-8", null)
+                        }
+                    },
+                    onRelease = { wv ->
+                        wv.stopLoading()
+                        wv.destroy()
+                    },
+                    modifier = Modifier
+                        .widthIn(min = 120.dp)
+                        .wrapContentWidth()
+                        .heightIn(min = 38.dp, max = 140.dp)
+                )
+            } else {
+                Text(
+                    text = remember(expression) { prettifyMathExpression(expression) },
+                    color = textColor,
+                    fontSize = 15.5.sp,
+                    fontStyle = FontStyle.Italic,
+                    modifier = Modifier.heightIn(min = 38.dp)
+                )
+            }
         }
         val fadeRampPx = with(LocalDensity.current) { 16.dp.toPx() }.coerceAtLeast(1f)
         val leadingBrush = remember(sand.quaternaryFill) {
@@ -4574,9 +4718,11 @@ private val MATH_REPLACEMENTS = listOf(
     "\\mathbb{R}" to "ℝ", "\\mathbb{N}" to "ℕ", "\\mathbb{Z}" to "ℤ", "\\mathbb{C}" to "ℂ", "\\mathbb{Q}" to "ℚ"
 )
 
+private val LATEX_FRAC_REGEX = Regex("""\\(?:d|t)?frac\{([^{}]+)\}\{([^{}]+)\}""")
+
 internal fun prettifyMathExpression(raw: String): String {
     var out = raw.trim()
-    out = out.replace(Regex("""\\(?:d|t)?frac\{([^{}]+)\}\{([^{}]+)\}""")) { m ->
+    out = out.replace(LATEX_FRAC_REGEX) { m ->
         "(${m.groupValues[1]})/(${m.groupValues[2]})"
     }
     for ((latex, unicode) in MATH_REPLACEMENTS) {

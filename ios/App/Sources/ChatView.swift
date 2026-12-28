@@ -78,11 +78,53 @@ private final class ChatScrollHUDState {
     var showJumpToBottom: Bool = false
 }
 
+private struct RowBotVisualIdentity: Equatable {
+    let id: String
+    let name: String
+    let avatarUrl: String?
+    let avatarVersion: String?
+    let avatarColor: String?
+    let avatarShape: String?
+    let avatarDataUrlCount: Int
+    let explicitAvatarStyle: BotAvatarStyle?
+
+    init(from agent: AgentSummary) {
+        self.id = agent.id
+        self.name = agent.name
+        self.avatarUrl = agent.avatarUrl
+        self.avatarVersion = agent.avatarVersion
+        self.avatarColor = agent.avatarColor
+        self.avatarShape = agent.avatarShape
+        self.avatarDataUrlCount = agent.avatarDataUrl?.count ?? 0
+        self.explicitAvatarStyle = agent.explicitAvatarStyle
+    }
+}
+
+private struct PreparedRenderRow<Item> {
+    let item: Item
+    let prevEntry: TranscriptEntry?
+    let nextEntry: TranscriptEntry?
+    let showTs: Bool
+    let timestampLabel: String?
+    let firstInRun: Bool
+    let lastInRun: Bool
+    let showGroupAuthor: Bool
+}
+
 private final class RenderItemsCacheBox<Item> {
     var signature: Int = 0
+    var entriesRevision: Int = -1
     var hasValue: Bool = false
-    var items: [Item] = []
+    var items: [PreparedRenderRow<Item>] = []
     var pendingApprovals: [TranscriptEntry] = []
+}
+
+private final class FindMatchesCacheBox {
+    var showFindBar: Bool = false
+    var query: String = ""
+    var entriesRevision: Int = -1
+    var searchHitsCount: Int = -1
+    var matches: [ChatFindMatch] = []
 }
 
 private struct ChatBottomScrollAnchorModifier: ViewModifier {
@@ -408,6 +450,7 @@ private final class ChatUIState {
     @ObservationIgnored let scrollMetricsBox = ScrollMetricsBox()
     @ObservationIgnored let scrollHUD = ChatScrollHUDState()
     @ObservationIgnored let renderItemsCache = RenderItemsCacheBox<TranscriptRenderItem>()
+    @ObservationIgnored let findMatchesCache = FindMatchesCacheBox()
     @ObservationIgnored let rowFrameRegistry = RowFrameRegistry()
     @ObservationIgnored let settledTracker = SettledEntryTracker()
     @ObservationIgnored let gestureCoordinator = ChatGestureCoordinator()
@@ -827,6 +870,13 @@ private final class ChatScreenController {
     var findMatches: [ChatFindMatch] {
         let q = ui.findQuery.trimmingCharacters(in: .whitespacesAndNewlines)
         guard ui.showFindBar, !q.isEmpty else { return [] }
+        let cache = ui.findMatchesCache
+        if cache.showFindBar == ui.showFindBar
+            && cache.query == q
+            && cache.entriesRevision == vm.entriesRevision
+            && cache.searchHitsCount == vm.searchHits.count {
+            return cache.matches
+        }
         var localMatches: [ChatFindMatch] = []
         var localIds = Set<String>()
         for entry in vm.visibleEntries {
@@ -848,6 +898,11 @@ private final class ChatScreenController {
             guard let eid = hit.entryId, !eid.isEmpty, !localIds.contains(eid), seenRemote.insert(eid).inserted else { continue }
             out.append(ChatFindMatch(entryId: eid, occurrenceInEntry: 0, isRemoteOlder: true))
         }
+        cache.showFindBar = ui.showFindBar
+        cache.query = q
+        cache.entriesRevision = vm.entriesRevision
+        cache.searchHitsCount = vm.searchHits.count
+        cache.matches = out
         return out
     }
 
@@ -911,28 +966,47 @@ private final class ChatScreenController {
         return found
     }
 
-    func cachedRenderItems(from entries: [TranscriptEntry]) -> (items: [TranscriptRenderItem], pendingApprovals: [TranscriptEntry]) {
-        var hasher = Hasher()
-        hasher.combine(entries.count)
-        for e in entries {
-            hasher.combine(e.id)
-            hasher.combine(e.kind)
-            hasher.combine(e.approval?.status.rawValue ?? "")
-            hasher.combine(e.attachments.count)
-        }
-        let sig = hasher.finalize()
-        if ui.renderItemsCache.hasValue && ui.renderItemsCache.signature == sig {
+    func cachedRenderItems(from entries: [TranscriptEntry]) -> (items: [PreparedRenderRow<TranscriptRenderItem>], pendingApprovals: [TranscriptEntry]) {
+        let rev = vm.entriesRevision
+        if ui.renderItemsCache.hasValue && ui.renderItemsCache.entriesRevision == rev {
             rowActions.updatePendingApprovals(ui.renderItemsCache.pendingApprovals)
             return (ui.renderItemsCache.items, ui.renderItemsCache.pendingApprovals)
         }
-        let items = buildRenderItems(from: entries)
+        let rawItems = buildRenderItems(from: entries)
+        let cal = Calendar.current
+        var prepared: [PreparedRenderRow<TranscriptRenderItem>] = []
+        prepared.reserveCapacity(rawItems.count)
+        for index in rawItems.indices {
+            let item = rawItems[index]
+            let rep = item.representativeEntry
+            let prev = index > 0 ? rawItems[index - 1].representativeEntry : nil
+            let next = index + 1 < rawItems.count ? rawItems[index + 1].representativeEntry : nil
+            let showTs = shouldShowTimestamp(entry: rep, previous: prev, calendar: cal)
+            let tsLabel = showTs ? RokBotDateFormatter.chatSeparator(rep.timestampMs) : nil
+            let firstInRun = showTs || !isSameSenderRun(rep, prev)
+            let lastInRun = (next.map { shouldShowTimestamp(entry: $0, previous: rep, calendar: cal) } ?? true) || !isSameSenderRun(rep, next)
+            let showGroupAuthor = shouldShowGroupAuthor(entry: rep, previous: prev)
+            prepared.append(
+                PreparedRenderRow(
+                    item: item,
+                    prevEntry: prev,
+                    nextEntry: next,
+                    showTs: showTs,
+                    timestampLabel: tsLabel,
+                    firstInRun: firstInRun,
+                    lastInRun: lastInRun,
+                    showGroupAuthor: showGroupAuthor
+                )
+            )
+        }
         let pending = entries.filter { $0.kind == "approval" && $0.approval?.status == .pending }
-        ui.renderItemsCache.signature = sig
-        ui.renderItemsCache.items = items
+        ui.renderItemsCache.entriesRevision = rev
+        ui.renderItemsCache.signature = rev
+        ui.renderItemsCache.items = prepared
         ui.renderItemsCache.pendingApprovals = pending
         ui.renderItemsCache.hasValue = true
         rowActions.updatePendingApprovals(pending)
-        return (items, pending)
+        return (prepared, pending)
     }
 
     func buildRenderItems(from entries: [TranscriptEntry]) -> [TranscriptRenderItem] {
@@ -983,12 +1057,11 @@ private final class ChatScreenController {
         return entry.content ?? ""
     }
 
-    func shouldShowTimestamp(entry: TranscriptEntry, previous: TranscriptEntry?) -> Bool {
+    func shouldShowTimestamp(entry: TranscriptEntry, previous: TranscriptEntry?, calendar: Calendar = Calendar.current) -> Bool {
         guard let previous else { return true }
-        let cal = Calendar.current
         let d1 = Date(timeIntervalSince1970: previous.timestampMs / 1000)
         let d2 = Date(timeIntervalSince1970: entry.timestampMs / 1000)
-        if !cal.isDate(d1, inSameDayAs: d2) { return true }
+        if !calendar.isDate(d1, inSameDayAs: d2) { return true }
         return (entry.timestampMs - previous.timestampMs) > 5 * 60 * 1000
     }
 
@@ -2066,16 +2139,85 @@ private struct ChatDialogsHostView: View {
 
 // MARK: - Transcript Scroll & Render Item Subviews
 
+private struct ChatTranscriptActivitySlotView: View {
+    let controller: ChatScreenController
+    let palette: RokBotPalette
+    @Environment(\.scenePhase) private var scenePhase
+
+    var body: some View {
+        let vm = controller.vm
+        let ui = controller.ui
+        let presentations = controller.presentations
+        if !vm.isMultiSelectMode && ui.showInTranscriptActivity && !vm.isStreamingAssistantText && !vm.tailUserMessageFailed {
+            let isActivityOccluded = scenePhase != .active
+                || ui.overlayEntryId != nil
+                || presentations.lightboxSession != nil
+                || presentations.showTaskProgressCard
+                || presentations.showActivityProgressPopover
+                || presentations.showContextSheet
+                || presentations.fullScreenReaderEntry != nil
+                || presentations.exchangePeerAgentId != nil
+                || presentations.activeApprovalDetail != nil
+                || presentations.activeVoiceReceipt != nil
+            ActiveThinkingStatusRow(
+                agent: controller.agent,
+                agentId: controller.agentId,
+                members: controller.agent.map { controller.session.home.memberAvatars(for: $0) } ?? [],
+                globalStyle: controller.session.globalAvatarStyle,
+                http: controller.session.http,
+                livingState: ui.activityLivingState,
+                isRunning: controller.isAgentActiveRunning,
+                toolName: ui.activityDisplayTool,
+                activeProgress: controller.resolvedActiveProgress,
+                startedAt: ui.activityStartedAt,
+                isOccluded: isActivityOccluded,
+                palette: palette,
+                onTap: {
+                    withAnimation(.spring(response: 0.25, dampingFraction: 0.85)) {
+                        presentations.showTaskProgressCard = false
+                        presentations.showActivityProgressPopover.toggle()
+                    }
+                }
+            )
+            .padding(.top, 10)
+            .transition(
+                .asymmetric(
+                    insertion: .scale(scale: 0.72, anchor: .leading)
+                        .combined(with: .opacity)
+                        .animation(.spring(response: 0.34, dampingFraction: 0.72)),
+                    removal: .opacity.animation(.timingCurve(0.22, 1.0, 0.36, 1.0, duration: 0.26))
+                )
+            )
+            .id("in-transcript-activity")
+        }
+    }
+}
+
+private struct ChatTranscriptTailSpacerView: View {
+    let controller: ChatScreenController
+
+    var body: some View {
+        Color.clear
+            .frame(
+                height: ChatTranscriptLayoutRules.computeTranscriptTailHeight(
+                    measuredDockHeight: controller.ui.measuredBottomDockHeight,
+                    isMultiSelect: controller.vm.isMultiSelectMode,
+                    hasFloatingOverlay: controller.hasFloatingComposerOverlay,
+                    showActivityIndicator: controller.ui.showInTranscriptActivity
+                )
+            )
+            .id("transcript-tail")
+    }
+}
+
 private struct ChatTranscriptScrollView: View {
     let controller: ChatScreenController
     @Environment(\.colorScheme) private var scheme
-    @Environment(\.scenePhase) private var scenePhase
 
     var body: some View {
         let p = RokBotPalette.forScheme(scheme)
         let vm = controller.vm
         let ui = controller.ui
-        let presentations = controller.presentations
         ScrollViewReader { proxy in
             ScrollView {
                 LazyVStack(spacing: 0) {
@@ -2109,20 +2251,19 @@ private struct ChatTranscriptScrollView: View {
                             .padding(.top, 60)
                     }
 
+                    let _ = controller.session.home.visibleBotsAppearanceVersion
                     let cachedRender = controller.cachedRenderItems(from: vm.visibleEntries)
                     let renderItems = cachedRender.items
-                    let knownBots = controller.session.home.agents.filter { !$0.isHiddenFromSidebar }
-                    let knownBotsRev = ChatScreenController.computeKnownBotsHash(knownBots)
+                    let knownBots = controller.session.home.cachedVisibleBotsSnapshot()
+                    let knownBotsRev = controller.session.home.visibleBotsAppearanceVersion
                     let pendingApprovals = cachedRender.pendingApprovals
                     let queuedDividerId = vm.queuedDividerEntryId
 
-                    ForEach(Array(renderItems.enumerated()), id: \.element.id) { index, renderItem in
+                    ForEach(renderItems, id: \.item.id) { prepared in
                         ChatRenderItemRowView(
                             controller: controller,
                             input: ChatRenderRowInput(
-                                renderItem: renderItem,
-                                prevEntry: index > 0 ? renderItems[index - 1].representativeEntry : nil,
-                                nextEntry: index + 1 < renderItems.count ? renderItems[index + 1].representativeEntry : nil,
+                                prepared: prepared,
                                 knownBots: knownBots,
                                 knownBotsHash: knownBotsRev,
                                 pendingApprovalsCount: pendingApprovals.count,
@@ -2131,59 +2272,8 @@ private struct ChatTranscriptScrollView: View {
                         )
                     }
 
-                    if !vm.isMultiSelectMode && ui.showInTranscriptActivity && !vm.isStreamingAssistantText && !vm.tailUserMessageFailed {
-                        let isActivityOccluded = scenePhase != .active
-                            || ui.overlayEntryId != nil
-                            || presentations.lightboxSession != nil
-                            || presentations.showTaskProgressCard
-                            || presentations.showActivityProgressPopover
-                            || presentations.showContextSheet
-                            || presentations.fullScreenReaderEntry != nil
-                            || presentations.exchangePeerAgentId != nil
-                            || presentations.activeApprovalDetail != nil
-                            || presentations.activeVoiceReceipt != nil
-                        ActiveThinkingStatusRow(
-                            agent: controller.agent,
-                            agentId: controller.agentId,
-                            members: controller.agent.map { controller.session.home.memberAvatars(for: $0) } ?? [],
-                            globalStyle: controller.session.globalAvatarStyle,
-                            http: controller.session.http,
-                            livingState: ui.activityLivingState,
-                            isRunning: controller.isAgentActiveRunning,
-                            toolName: ui.activityDisplayTool,
-                            activeProgress: controller.resolvedActiveProgress,
-                            startedAt: ui.activityStartedAt,
-                            isOccluded: isActivityOccluded,
-                            palette: p,
-                            onTap: {
-                                withAnimation(.spring(response: 0.25, dampingFraction: 0.85)) {
-                                    presentations.showTaskProgressCard = false
-                                    presentations.showActivityProgressPopover.toggle()
-                                }
-                            }
-                        )
-                        .padding(.top, 10)
-                        .transition(
-                            .asymmetric(
-                                insertion: .scale(scale: 0.72, anchor: .leading)
-                                    .combined(with: .opacity)
-                                    .animation(.spring(response: 0.34, dampingFraction: 0.72)),
-                                removal: .opacity.animation(.timingCurve(0.22, 1.0, 0.36, 1.0, duration: 0.26))
-                            )
-                        )
-                        .id("in-transcript-activity")
-                    }
-
-                    Color.clear
-                        .frame(
-                            height: ChatTranscriptLayoutRules.computeTranscriptTailHeight(
-                                measuredDockHeight: ui.measuredBottomDockHeight,
-                                isMultiSelect: vm.isMultiSelectMode,
-                                hasFloatingOverlay: controller.hasFloatingComposerOverlay,
-                                showActivityIndicator: ui.showInTranscriptActivity
-                            )
-                        )
-                        .id("transcript-tail")
+                    ChatTranscriptActivitySlotView(controller: controller, palette: p)
+                    ChatTranscriptTailSpacerView(controller: controller)
                 }
                 .padding(.horizontal, 14)
                 .padding(.top, 10)
@@ -2360,6 +2450,11 @@ private final class ChatRenderRowInput {
     let renderItem: TranscriptRenderItem
     let prevEntry: TranscriptEntry?
     let nextEntry: TranscriptEntry?
+    let showTs: Bool
+    let timestampLabel: String?
+    let firstInRun: Bool
+    let lastInRun: Bool
+    let showGroupAuthor: Bool
     let knownBots: [AgentSummary]
     let knownBotsHash: Int
     let pendingApprovalsCount: Int
@@ -2370,26 +2465,29 @@ private final class ChatRenderRowInput {
     let itemId: String
 
     init(
-        renderItem: TranscriptRenderItem,
-        prevEntry: TranscriptEntry?,
-        nextEntry: TranscriptEntry?,
+        prepared: PreparedRenderRow<TranscriptRenderItem>,
         knownBots: [AgentSummary],
         knownBotsHash: Int,
         pendingApprovalsCount: Int,
         queuedDividerId: String?
     ) {
-        self.renderItem = renderItem
-        self.prevEntry = prevEntry
-        self.nextEntry = nextEntry
+        self.renderItem = prepared.item
+        self.prevEntry = prepared.prevEntry
+        self.nextEntry = prepared.nextEntry
+        self.showTs = prepared.showTs
+        self.timestampLabel = prepared.timestampLabel
+        self.firstInRun = prepared.firstInRun
+        self.lastInRun = prepared.lastInRun
+        self.showGroupAuthor = prepared.showGroupAuthor
         self.knownBots = knownBots
         self.knownBotsHash = knownBotsHash
         self.pendingApprovalsCount = pendingApprovalsCount
         self.queuedDividerId = queuedDividerId
-        let rep = renderItem.representativeEntry
+        let rep = prepared.item.representativeEntry
         self.entryId = rep.id
         self.timestampMs = rep.timestampMs
-        self.hasPrevEntry = (prevEntry != nil)
-        self.itemId = renderItem.id
+        self.hasPrevEntry = (prepared.prevEntry != nil)
+        self.itemId = prepared.item.id
     }
 }
 
@@ -2398,30 +2496,20 @@ private struct ChatRenderItemRowView: View {
     let input: ChatRenderRowInput
     @Environment(\.colorScheme) private var scheme
 
-    @inline(never)
-    private func computeRunFlags() -> (showTs: Bool, firstInRun: Bool, lastInRun: Bool) {
-        let entry = input.renderItem.representativeEntry
-        let showTs = controller.shouldShowTimestamp(entry: entry, previous: input.prevEntry)
-        let firstInRun = showTs || !controller.isSameSenderRun(entry, input.prevEntry)
-        let lastInRun = (input.nextEntry.map { controller.shouldShowTimestamp(entry: $0, previous: entry) } ?? true) || !controller.isSameSenderRun(entry, input.nextEntry)
-        return (showTs, firstInRun, lastInRun)
-    }
-
     var body: some View {
         let p = RokBotPalette.forScheme(scheme)
         let vm = controller.vm
         let ui = controller.ui
-        let flags = computeRunFlags()
 
         Group {
-            if flags.showTs {
-                Text(RokBotDateFormatter.chatSeparator(input.timestampMs))
+            if input.showTs, let label = input.timestampLabel {
+                Text(label)
                     .font(.system(size: 13.5))
                     .foregroundStyle(p.textMuted)
                     .padding(.top, input.hasPrevEntry ? 22 : 8)
                     .padding(.bottom, 16)
             } else {
-                Spacer().frame(height: flags.firstInRun ? 20 : 12)
+                Spacer().frame(height: input.firstInRun ? 20 : 12)
             }
 
             if vm.firstNewEntryId == input.entryId {
@@ -2443,8 +2531,8 @@ private struct ChatRenderItemRowView: View {
             ChatRenderItemSwitchView(
                 controller: controller,
                 input: input,
-                firstInRun: flags.firstInRun,
-                lastInRun: flags.lastInRun
+                firstInRun: input.firstInRun,
+                lastInRun: input.lastInRun
             )
         }
     }
@@ -2570,7 +2658,7 @@ private struct ChatSingleTranscriptRowView: View {
             isGroup: isGroup,
             isFirstInRun: firstInRun,
             isLastInRun: lastInRun,
-            showGroupAuthor: controller.shouldShowGroupAuthor(entry: entry, previous: input.prevEntry),
+            showGroupAuthor: input.showGroupAuthor,
             toolResult: entry.toolCallId.flatMap { vm.toolResultsByCallId[$0] },
             pendingApprovalsCount: input.pendingApprovalsCount,
             isResolvingApproval: vm.resolvingApprovalIds.contains(entry.id),
@@ -2667,6 +2755,30 @@ private struct ChatMultiSelectHeaderView: View {
     }
 }
 
+private struct ChatJumpToUnreadHostView: View {
+    let controller: ChatScreenController
+    let palette: RokBotPalette
+
+    var body: some View {
+        let ui = controller.ui
+        let vm = controller.vm
+        ChatJumpToUnreadPill(
+            scrollHUD: ui.scrollHUD,
+            isPinnedToBottom: ui.isPinnedToBottom,
+            anchorVisible: controller.canShowJumpToUnreadAnchor && vm.firstNewEntryId != nil,
+            palette: palette
+        ) {
+            if let targetId = vm.firstNewEntryId {
+                ui.seenUnreadAnchorKey = "\(controller.agentId)::\(targetId)"
+                ui.isPinnedToBottom = false
+                vm.isReaderPinnedToBottom = false
+                ui.jumpTargetId = "unread-divider"
+                ui.autoJumpedUnreadId = targetId
+            }
+        }
+    }
+}
+
 private struct ChatTopBarHostView: View {
     let controller: ChatScreenController
     @Environment(\.colorScheme) private var scheme
@@ -2719,20 +2831,7 @@ private struct ChatTopBarHostView: View {
                     )
                 }
 
-                ChatJumpToUnreadPill(
-                    scrollHUD: ui.scrollHUD,
-                    isPinnedToBottom: ui.isPinnedToBottom,
-                    anchorVisible: controller.canShowJumpToUnreadAnchor && vm.firstNewEntryId != nil,
-                    palette: p
-                ) {
-                    if let targetId = vm.firstNewEntryId {
-                        ui.seenUnreadAnchorKey = "\(controller.agentId)::\(targetId)"
-                        ui.isPinnedToBottom = false
-                        vm.isReaderPinnedToBottom = false
-                        ui.jumpTargetId = "unread-divider"
-                        ui.autoJumpedUnreadId = targetId
-                    }
-                }
+                ChatJumpToUnreadHostView(controller: controller, palette: p)
             }
             .zIndex(15)
         }
@@ -2978,7 +3077,7 @@ private struct ChatVoiceCallNudgeBannerView: View {
         }
         .padding(.horizontal, 12)
         .padding(.vertical, 8)
-        .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+        .background(p.isDark ? Color(rokHex: "#1F1F1F").opacity(0.94) : Color.white.opacity(0.95), in: RoundedRectangle(cornerRadius: 16, style: .continuous))
         .overlay(
             RoundedRectangle(cornerRadius: 16, style: .continuous)
                 .stroke(p.blueAccent.opacity(0.32), lineWidth: 1)
@@ -4382,7 +4481,7 @@ private struct ChatMultiSelectPillView: View {
         }
         .padding(.horizontal, 8)
         .padding(.vertical, 5)
-        .background(.ultraThinMaterial, in: Capsule())
+        .background(scheme == .dark ? Color(rokHex: "#1F1F1F").opacity(0.94) : Color.white.opacity(0.95), in: Capsule())
         .overlay(Capsule().stroke(p.glassStroke, lineWidth: 0.75))
         .shadow(color: Color.black.opacity(scheme == .dark ? 0.20 : 0.10), radius: 14, y: 4)
     }
@@ -6225,16 +6324,40 @@ private enum LinkHeroDataURLCache {
     @MainActor private static let cache: NSCache<NSString, UIImage> = {
         let c = NSCache<NSString, UIImage>()
         c.countLimit = 64
+        c.totalCostLimit = 24 * 1024 * 1024
         return c
     }()
 
-    @MainActor static func decode(_ raw: String) -> UIImage? {
-        let key = raw as NSString
-        if let hit = cache.object(forKey: key) {
+    @MainActor static func cached(_ raw: String) -> UIImage? {
+        cache.object(forKey: "\(raw.count):\(MarkdownBlockParser.fastHash64(raw))" as NSString)
+    }
+
+    @MainActor static func store(_ img: UIImage, for raw: String) {
+        let cost = max(1, Int(img.size.width * img.size.height * img.scale * img.scale * 4))
+        cache.setObject(img, forKey: "\(raw.count):\(MarkdownBlockParser.fastHash64(raw))" as NSString, cost: cost)
+    }
+
+    static func decodeDownsampledAsync(_ raw: String, maxPixelSize: CGFloat = 720) async -> UIImage? {
+        if let hit = await MainActor.run(body: { cached(raw) }) {
             return hit
         }
-        guard let img = DataURLImageDecoder.decode(raw) else { return nil }
-        cache.setObject(img, forKey: key)
+        let decoded = await Task.detached(priority: .utility) {
+            DataURLImageDecoder.decodeDownsampled(raw, maxPixelSize: maxPixelSize)
+        }.value
+        if let decoded {
+            await MainActor.run {
+                store(decoded, for: raw)
+            }
+        }
+        return decoded
+    }
+
+    @MainActor static func decode(_ raw: String) -> UIImage? {
+        if let hit = cached(raw) {
+            return hit
+        }
+        guard let img = DataURLImageDecoder.decodeDownsampled(raw, maxPixelSize: 720) else { return nil }
+        store(img, for: raw)
         return img
     }
 }
@@ -6311,15 +6434,17 @@ private struct LinkPreviewCardView: View {
                 }
                 return
             }
+            await ChatScrollActivityMonitor.shared.waitUntilScrollSettles(settleNs: 150_000_000)
+            guard !Task.isCancelled else { return }
             await fetch(force: false)
         }
     }
 
     @ViewBuilder
     private func richOrCompactFace(data: LinkPreviewData, heroRef: String, targetUrl: String, palette p: RokBotPalette) -> some View {
-        if let hero = LinkHeroDataURLCache.decode(heroRef) {
+        if let hero = LinkHeroDataURLCache.cached(heroRef) {
             richFace(data: data, hero: hero, targetUrl: targetUrl, palette: p)
-        } else if heroRef.hasPrefix("https://") || heroRef.hasPrefix("http://") {
+        } else if heroRef.hasPrefix("data:") || heroRef.hasPrefix("https://") || heroRef.hasPrefix("http://") {
             LinkRemoteAssetImage(raw: heroRef) { img in
                 if let img {
                     richFace(data: data, hero: img, targetUrl: targetUrl, palette: p)
@@ -6480,7 +6605,9 @@ private struct LinkCardPressStyle: ButtonStyle {
 private final class TranscriptRowPayload: @unchecked Sendable {
     let entry: TranscriptEntry
     let agent: AgentSummary?
+    let agentIdentity: RowBotVisualIdentity?
     let authorAgent: AgentSummary?
+    let authorIdentity: RowBotVisualIdentity?
     let quotedEntry: TranscriptEntry?
     let knownBots: [AgentSummary]
     let knownBotsHash: Int
@@ -6541,7 +6668,9 @@ private final class TranscriptRowPayload: @unchecked Sendable {
     ) {
         self.entry = entry
         self.agent = agent
+        self.agentIdentity = agent.map { RowBotVisualIdentity(from: $0) }
         self.authorAgent = authorAgent
+        self.authorIdentity = authorAgent.map { RowBotVisualIdentity(from: $0) }
         self.quotedEntry = quotedEntry
         self.knownBots = knownBots
         self.knownBotsHash = knownBotsHash
@@ -6572,9 +6701,59 @@ private final class TranscriptRowPayload: @unchecked Sendable {
 }
 
 private struct TranscriptRowView: View, Equatable {
-    @inline(never) nonisolated private static func entryEquals(_ a: TranscriptRowPayload, _ b: TranscriptRowPayload) -> Bool { a.entry == b.entry }
-    @inline(never) nonisolated private static func agentsEqual(_ a: TranscriptRowPayload, _ b: TranscriptRowPayload) -> Bool { a.agent == b.agent && a.authorAgent == b.authorAgent }
-    @inline(never) nonisolated private static func optEntriesEqual(_ a: TranscriptRowPayload, _ b: TranscriptRowPayload) -> Bool { a.quotedEntry == b.quotedEntry && a.toolResult == b.toolResult }
+    @inline(never) nonisolated private static func entryEquals(_ a: TranscriptEntry, _ b: TranscriptEntry) -> Bool {
+        if a.id != b.id
+            || a.kind != b.kind
+            || a.role != b.role
+            || a.seq != b.seq
+            || a.timestampMs != b.timestampMs
+            || a.content != b.content
+            || a.isStreaming != b.isStreaming
+            || a.editedAtMs != b.editedAtMs
+            || a.localSendStatus != b.localSendStatus
+            || a.voiceMemo != b.voiceMemo
+            || a.replyTo != b.replyTo
+            || a.senderName != b.senderName
+            || a.author != b.author
+            || a.fromAgent != b.fromAgent
+            || a.toAgent != b.toAgent
+            || a.turnStatus != b.turnStatus
+            || a.turnError != b.turnError
+            || a.handoffReason != b.handoffReason
+            || a.handoffPreviewDataUrl != b.handoffPreviewDataUrl
+            || a.attachments != b.attachments
+            || a.reactions != b.reactions
+            || a.approval != b.approval
+            || a.form != b.form
+            || a.routineSuggestion != b.routineSuggestion
+            || a.voiceCallReceipt != b.voiceCallReceipt {
+            return false
+        }
+        if a.kind == "form" || a.kind == "render-card" || a.kind == "approval" {
+            return a.raw == b.raw
+        }
+        return true
+    }
+    @inline(never) nonisolated private static func agentsEqual(_ a: TranscriptRowPayload, _ b: TranscriptRowPayload) -> Bool {
+        a.agentIdentity == b.agentIdentity && a.authorIdentity == b.authorIdentity
+    }
+    @inline(never) nonisolated private static func optEntriesEqual(_ a: TranscriptRowPayload, _ b: TranscriptRowPayload) -> Bool {
+        let qEq: Bool = {
+            switch (a.quotedEntry, b.quotedEntry) {
+            case (nil, nil): return true
+            case let (qa?, qb?): return entryEquals(qa, qb)
+            default: return false
+            }
+        }()
+        let tEq: Bool = {
+            switch (a.toolResult, b.toolResult) {
+            case (nil, nil): return true
+            case let (ta?, tb?): return entryEquals(ta, tb)
+            default: return false
+            }
+        }()
+        return qEq && tEq
+    }
 
     nonisolated static func == (lhs: TranscriptRowView, rhs: TranscriptRowView) -> Bool {
         if lhs.data === rhs.data { return true }
@@ -6597,7 +6776,7 @@ private struct TranscriptRowView: View, Equatable {
             && lhs.data.animateEntrance == rhs.data.animateEntrance
             && lhs.data.myReactorId == rhs.data.myReactorId
             && lhs.data.isHighlighted == rhs.data.isHighlighted
-            && entryEquals(lhs.data, rhs.data)
+            && entryEquals(lhs.data.entry, rhs.data.entry)
             && agentsEqual(lhs.data, rhs.data)
             && optEntriesEqual(lhs.data, rhs.data)
     }
@@ -6739,8 +6918,12 @@ private struct TranscriptRowContentView: View {
     @MainActor static let linkDetector = try? NSDataDetector(types: NSTextCheckingResult.CheckingType.link.rawValue)
 
     private final class UserBubbleAttrBox: NSObject {
+        let source: String
         let value: AttributedString
-        init(_ value: AttributedString) { self.value = value }
+        init(source: String, value: AttributedString) {
+            self.source = source
+            self.value = value
+        }
     }
 
     @MainActor private static let userBubbleAttrCache: NSCache<NSString, UserBubbleAttrBox> = {
@@ -6974,11 +7157,11 @@ private struct TranscriptRowContentView: View {
     private func userBubbleTextView(_ raw: String, userInk: Color) -> some View {
         let baseAttr: AttributedString = {
             let q = findQuery.trimmingCharacters(in: .whitespacesAndNewlines)
-            let botsKey = knownBots.count
+            let botsKey = data.knownBotsHash
             let cacheKey: NSString? = (!isActiveFindEntry && raw.count <= 2000)
-                ? "\(p.isDark ? 1 : 0)|\(botsKey)|\(q)|\(raw)" as NSString
+                ? "\(p.isDark ? 1 : 0)|\(botsKey)|\(q)|\(raw.count):\(MarkdownBlockParser.fastHash64(raw))" as NSString
                 : nil
-            if let cacheKey, let hit = Self.userBubbleAttrCache.object(forKey: cacheKey) {
+            if let cacheKey, let hit = Self.userBubbleAttrCache.object(forKey: cacheKey), hit.source == raw {
                 return hit.value
             }
             var a = AttributedString(raw)
@@ -7007,7 +7190,7 @@ private struct TranscriptRowContentView: View {
                 )
             }
             if let cacheKey {
-                Self.userBubbleAttrCache.setObject(UserBubbleAttrBox(a), forKey: cacheKey)
+                Self.userBubbleAttrCache.setObject(UserBubbleAttrBox(source: raw, value: a), forKey: cacheKey)
             }
             return a
         }()
@@ -7222,8 +7405,10 @@ private struct TranscriptRowContentView: View {
                                 AgentAvatarView(
                                     agent: authorAgent,
                                     size: 20,
+                                    showRunningDot: false,
                                     globalStyle: globalStyle,
-                                    http: http
+                                    http: http,
+                                    livingState: .idle
                                 )
                             } else if let author = entry.author {
                                 RokBotLivingAvatar(
@@ -7433,8 +7618,10 @@ private struct AgentCommEventRow: View {
                                 AgentAvatarView(
                                     agent: bot,
                                     size: 18,
+                                    showRunningDot: false,
                                     globalStyle: globalStyle,
-                                    http: http
+                                    http: http,
+                                    livingState: .idle
                                 )
                                 .overlay(Circle().stroke(palette.bgPaper, lineWidth: 1.5))
                             }
@@ -9584,10 +9771,13 @@ private struct BoxHandoffCard: View {
     private var p: RokBotPalette { palette }
     let onTap: () -> Void
 
+    @State private var previewImage: UIImage? = nil
+
     var body: some View {
+        let displayImg = previewImage ?? previewDataUrl.flatMap { LinkHeroDataURLCache.cached($0) }
         VStack(alignment: .leading, spacing: 10) {
-            if let previewDataUrl, let img = DataURLImageDecoder.decode(previewDataUrl) {
-                Image(uiImage: img)
+            if let displayImg {
+                Image(uiImage: displayImg)
                     .resizable()
                     .scaledToFill()
                     .frame(maxWidth: .infinity)
@@ -9597,6 +9787,11 @@ private struct BoxHandoffCard: View {
                         RoundedRectangle(cornerRadius: 12, style: .continuous)
                             .stroke(p.borderSubtle, lineWidth: 0.75)
                     )
+            } else if previewDataUrl != nil {
+                RoundedRectangle(cornerRadius: 12, style: .continuous)
+                    .fill(p.bgSurface2)
+                    .frame(maxWidth: .infinity)
+                    .frame(height: 140)
             }
 
             HStack(spacing: 12) {
@@ -9623,6 +9818,15 @@ private struct BoxHandoffCard: View {
         .background(p.bgCard)
         .clipShape(RoundedRectangle(cornerRadius: RokBotRadius.card, style: .continuous))
         .overlay(RoundedRectangle(cornerRadius: RokBotRadius.card, style: .continuous).stroke(p.border, lineWidth: 1))
+        .task(id: previewDataUrl) {
+            guard let url = previewDataUrl, !url.isEmpty else { return }
+            if LinkHeroDataURLCache.cached(url) != nil { return }
+            await ChatScrollActivityMonitor.shared.waitUntilScrollSettles(settleNs: 120_000_000)
+            guard !Task.isCancelled else { return }
+            if let img = await LinkHeroDataURLCache.decodeDownsampledAsync(url, maxPixelSize: 720) {
+                previewImage = img
+            }
+        }
     }
 }
 
@@ -9799,6 +10003,7 @@ private enum LinkRemoteAssetCache {
     static let shared: NSCache<NSString, UIImage> = {
         let c = NSCache<NSString, UIImage>()
         c.countLimit = 80
+        c.totalCostLimit = 24 * 1024 * 1024
         return c
     }()
 }
@@ -9811,18 +10016,28 @@ private struct LinkRemoteAssetImage<Content: View>: View {
     @State private var settled = false
 
     var body: some View {
-        content(image)
+        let display = image ?? LinkHeroDataURLCache.cached(raw) ?? LinkRemoteAssetCache.shared.object(forKey: raw as NSString)
+        content(display)
             .task(id: raw) {
-                if let decoded = DataURLImageDecoder.decode(raw) {
-                    image = decoded
+                if raw.hasPrefix("data:") {
+                    if LinkHeroDataURLCache.cached(raw) != nil {
+                        settled = true
+                        return
+                    }
+                    await ChatScrollActivityMonitor.shared.waitUntilScrollSettles(settleNs: 120_000_000)
+                    guard !Task.isCancelled else { return }
+                    if let decoded = await LinkHeroDataURLCache.decodeDownsampledAsync(raw, maxPixelSize: 720) {
+                        image = decoded
+                    }
                     settled = true
                     return
                 }
-                if let cached = LinkRemoteAssetCache.shared.object(forKey: raw as NSString) {
-                    image = cached
+                if LinkRemoteAssetCache.shared.object(forKey: raw as NSString) != nil {
                     settled = true
                     return
                 }
+                await ChatScrollActivityMonitor.shared.waitUntilScrollSettles(settleNs: 120_000_000)
+                guard !Task.isCancelled else { return }
                 guard let url = URL(string: raw),
                       let scheme = url.scheme?.lowercased(),
                       scheme == "https" || scheme == "http" else {
@@ -9834,9 +10049,26 @@ private struct LinkRemoteAssetImage<Content: View>: View {
                 if let (data, resp) = try? await URLSession.shared.data(for: req),
                    let http = resp as? HTTPURLResponse,
                    (200...299).contains(http.statusCode),
-                   let loaded = UIImage(data: data) {
-                    LinkRemoteAssetCache.shared.setObject(loaded, forKey: raw as NSString)
-                    image = loaded
+                   !Task.isCancelled {
+                    let loaded = await Task.detached(priority: .utility) { () -> UIImage? in
+                        let sourceOpts: [CFString: Any] = [kCGImageSourceShouldCache: false]
+                        let thumbOpts: [CFString: Any] = [
+                            kCGImageSourceCreateThumbnailFromImageAlways: true,
+                            kCGImageSourceShouldCacheImmediately: true,
+                            kCGImageSourceCreateThumbnailWithTransform: true,
+                            kCGImageSourceThumbnailMaxPixelSize: 720,
+                        ]
+                        if let src = CGImageSourceCreateWithData(data as CFData, sourceOpts as CFDictionary),
+                           let cg = CGImageSourceCreateThumbnailAtIndex(src, 0, thumbOpts as CFDictionary) {
+                            return UIImage(cgImage: cg)
+                        }
+                        return UIImage(data: data)
+                    }.value
+                    if let loaded {
+                        let cost = max(1, Int(loaded.size.width * loaded.size.height * loaded.scale * loaded.scale * 4))
+                        LinkRemoteAssetCache.shared.setObject(loaded, forKey: raw as NSString, cost: cost)
+                        image = loaded
+                    }
                 }
                 settled = true
             }
@@ -11818,25 +12050,33 @@ private struct VideoAttachmentBubbleView: View {
             }
         }
         .task(id: cacheKey) {
-            if let cached = VideoThumbnailCache.shared.memoryImage(for: cacheKey) {
-                thumbnail = cached
-            } else if let diskCached = await VideoThumbnailCache.shared.loadImage(for: cacheKey) {
-                thumbnail = diskCached
+            let memThumb = VideoThumbnailCache.shared.memoryImage(for: cacheKey)
+            let knownDuration = durationSeconds ?? att.durationMs.map { $0 / 1000.0 }
+            if memThumb != nil && knownDuration != nil {
+                return
             }
-            if thumbnail == nil && isListScrolling {
-                try? await Task.sleep(nanoseconds: 120_000_000)
+            if memThumb == nil {
+                await ChatScrollActivityMonitor.shared.waitUntilScrollSettles(settleNs: 140_000_000)
                 if Task.isCancelled { return }
+                if let diskCached = await VideoThumbnailCache.shared.loadImage(for: cacheKey) {
+                    thumbnail = diskCached
+                }
             }
+            if (thumbnail ?? memThumb) != nil && knownDuration != nil {
+                return
+            }
+            await ChatScrollActivityMonitor.shared.waitUntilScrollSettles(settleNs: 140_000_000)
+            if Task.isCancelled { return }
             let spec = await resolveAttachmentStreamRequest(att: att, agentId: agentId, http: http)
             streamSpec = spec
-            if thumbnail == nil || durationSeconds == nil {
+            if (thumbnail ?? memThumb) == nil || durationSeconds == nil {
                 guard let asset = await makeCachedStreamingAVAsset(
                     att: att,
                     agentId: agentId,
                     http: http,
                     streamSpec: spec
                 ) else { return }
-                if thumbnail == nil, let generated = await generateVideoPosterThumbnail(asset: asset) {
+                if (thumbnail ?? memThumb) == nil, let generated = await generateVideoPosterThumbnail(asset: asset) {
                     VideoThumbnailCache.shared.setImage(generated, for: cacheKey)
                     thumbnail = generated
                 }
@@ -12799,11 +13039,12 @@ private struct RemoteAttachmentImage: View {
             loadFailed = false
             let key = cacheKey
             if retryNonce == 0 {
-                if let cached = ChatAttachmentImageCache.shared.memoryImage(forKey: key)
-                    ?? ChatAttachmentImageCache.shared.memoryBestImage(agentId: agentId, attachment: att) {
-                    image = cached
+                if (ChatAttachmentImageCache.shared.memoryImage(forKey: key)
+                    ?? ChatAttachmentImageCache.shared.memoryBestImage(agentId: agentId, attachment: att)) != nil {
                     return
                 }
+                await ChatScrollActivityMonitor.shared.waitUntilScrollSettles(settleNs: 120_000_000)
+                if Task.isCancelled { return }
                 if let diskCached = await ChatAttachmentImageCache.shared.loadImage(forKey: key) {
                     image = diskCached
                     return
@@ -12812,14 +13053,6 @@ private struct RemoteAttachmentImage: View {
                     image = diskBest
                     return
                 }
-            }
-            if retryNonce == 0 {
-                if isListScrolling {
-                    try? await Task.sleep(nanoseconds: 120_000_000)
-                } else if #unavailable(iOS 18.0) {
-                    try? await Task.sleep(nanoseconds: 70_000_000)
-                }
-                if Task.isCancelled { return }
             }
             if let urlStr = att.dataUrl {
                 let decoded = await Task.detached(priority: .userInitiated) {
@@ -12837,15 +13070,11 @@ private struct RemoteAttachmentImage: View {
                     url: spec.url,
                     headers: spec.headers,
                     maxPixelSize: 960,
-                    onProgressiveUpdate: { partial in
-                        if image == nil {
-                            image = partial
-                        }
-                    }
+                    onProgressiveUpdate: nil
                 )
                 if let loaded {
                     ChatAttachmentImageCache.shared.store(loaded.image, forKey: key, rawData: loaded.rawData)
-                    ChatAttachmentImageCache.shared.storeBest(loaded.image, agentId: agentId, attachment: att, rawData: loaded.rawData)
+                    ChatAttachmentImageCache.shared.storeBest(loaded.image, agentId: agentId, attachment: att)
                     image = loaded.image
                     return
                 }

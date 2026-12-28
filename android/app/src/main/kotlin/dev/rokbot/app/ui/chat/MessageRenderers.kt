@@ -71,6 +71,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.scale
+import androidx.compose.runtime.snapshots.Snapshot
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
@@ -225,6 +226,7 @@ fun computeBubbleShape(
     }
 }
 
+@Immutable
 data class AgentCommPeer(
     val isFrom: Boolean,
     val peerId: String,
@@ -397,7 +399,9 @@ fun MessageBubbleView(
                                 agent = speakerBot,
                                 allAgents = allAgents,
                                 gatewayUrl = gatewayUrl,
-                                size = 20.dp
+                                size = 20.dp,
+                                showRunningDot = false,
+                                livingState = dev.rokbot.app.ui.components.BotLivingState.IDLE
                             )
                         } else {
                             RokBotLivingAvatar(
@@ -899,7 +903,8 @@ fun AgentCommEventRow(
                         allAgents = allAgents,
                         gatewayUrl = gatewayUrl,
                         size = 18.dp,
-                        showRunningDot = false
+                        showRunningDot = false,
+                        livingState = dev.rokbot.app.ui.components.BotLivingState.IDLE
                     )
                 } else {
                     RokBotLivingAvatar(id = p.peerId, size = 18.dp)
@@ -924,7 +929,8 @@ fun AgentCommEventRow(
                                     allAgents = allAgents,
                                     gatewayUrl = gatewayUrl,
                                     size = 18.dp,
-                                    showRunningDot = false
+                                    showRunningDot = false,
+                                    livingState = dev.rokbot.app.ui.components.BotLivingState.IDLE
                                 )
                             } else {
                                 RokBotLivingAvatar(id = p.peerId, size = 18.dp)
@@ -1015,44 +1021,49 @@ fun CanvasPreviewCard(
                         val safeHtml = remember(frameHtml) {
                             wrapCanvasSandboxedHtml(frameHtml.orEmpty())
                         }
-                        AndroidView(
-                            factory = { ctx ->
-                                val tagKey = "${ref.canvasId}:${colors.isDark}"
-                                WebView(ctx).apply {
-                                    tag = tagKey
-                                    setBackgroundColor(android.graphics.Color.TRANSPARENT)
-                                    settings.javaScriptEnabled = true
-                                    settings.allowFileAccess = false
-                                    settings.allowContentAccess = false
-                                    settings.domStorageEnabled = false
-                                    settings.mixedContentMode = WebSettings.MIXED_CONTENT_NEVER_ALLOW
-                                    settings.useWideViewPort = true
-                                    settings.loadWithOverviewMode = true
-                                    setInitialScale(50)
-                                    webViewClient = object : WebViewClient() {
-                                        override fun shouldOverrideUrlLoading(view: WebView?, request: WebResourceRequest?): Boolean = true
-                                        override fun shouldInterceptRequest(view: WebView?, request: WebResourceRequest?): WebResourceResponse? {
-                                            val u = request?.url?.toString().orEmpty()
-                                            if (u.startsWith("about:") || u.startsWith("data:")) return null
-                                            return WebResourceResponse("text/plain", "UTF-8", ByteArrayInputStream(ByteArray(0)))
+                        val webViewReady = rememberScrollSettledWebViewReady(ref.canvasId, settleMs = 140L)
+                        if (webViewReady) {
+                            AndroidView(
+                                factory = { ctx ->
+                                    val tagKey = "${ref.canvasId}:${colors.isDark}"
+                                    WebView(ctx).apply {
+                                        tag = tagKey
+                                        setBackgroundColor(android.graphics.Color.TRANSPARENT)
+                                        settings.javaScriptEnabled = true
+                                        settings.allowFileAccess = false
+                                        settings.allowContentAccess = false
+                                        settings.domStorageEnabled = false
+                                        settings.mixedContentMode = WebSettings.MIXED_CONTENT_NEVER_ALLOW
+                                        settings.useWideViewPort = true
+                                        settings.loadWithOverviewMode = true
+                                        setInitialScale(50)
+                                        webViewClient = object : WebViewClient() {
+                                            override fun shouldOverrideUrlLoading(view: WebView?, request: WebResourceRequest?): Boolean = true
+                                            override fun shouldInterceptRequest(view: WebView?, request: WebResourceRequest?): WebResourceResponse? {
+                                                val u = request?.url?.toString().orEmpty()
+                                                if (u.startsWith("about:") || u.startsWith("data:")) return null
+                                                return WebResourceResponse("text/plain", "UTF-8", ByteArrayInputStream(ByteArray(0)))
+                                            }
                                         }
+                                        loadDataWithBaseURL("about:blank", safeHtml, "text/html", "UTF-8", null)
                                     }
-                                    loadDataWithBaseURL("about:blank", safeHtml, "text/html", "UTF-8", null)
-                                }
-                            },
-                            update = { wv ->
-                                val tagKey = "${ref.canvasId}:${colors.isDark}"
-                                if (wv.tag != tagKey) {
-                                    wv.tag = tagKey
-                                    wv.loadDataWithBaseURL("about:blank", safeHtml, "text/html", "UTF-8", null)
-                                }
-                            },
-                            onRelease = { wv ->
-                                wv.stopLoading()
-                                wv.destroy()
-                            },
-                            modifier = Modifier.fillMaxSize()
-                        )
+                                },
+                                update = { wv ->
+                                    val tagKey = "${ref.canvasId}:${colors.isDark}"
+                                    if (wv.tag != tagKey) {
+                                        wv.tag = tagKey
+                                        wv.loadDataWithBaseURL("about:blank", safeHtml, "text/html", "UTF-8", null)
+                                    }
+                                },
+                                onRelease = { wv ->
+                                    wv.stopLoading()
+                                    wv.destroy()
+                                },
+                                modifier = Modifier.fillMaxSize()
+                            )
+                        } else {
+                            Box(modifier = Modifier.fillMaxSize().background(colors.bgSurface2))
+                        }
                     }
                     else -> {
                         Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
@@ -1190,20 +1201,26 @@ fun MessageReactionBar(
         reactions.forEach { (emoji, users) ->
             if (users.isEmpty()) return@forEach
             val mine = currentUserId.isNotBlank() && currentUserId in users
-            val popAnim = remember(emoji) { Animatable(0.55f) }
-            val flightY = remember(emoji) { Animatable(-with(density) { 8.dp.toPx() }) }
+            val popAnim = remember(emoji) { Animatable(1f) }
+            val flightY = remember(emoji) { Animatable(0f) }
+            var hasInitialized by remember(emoji) { mutableStateOf(false) }
             LaunchedEffect(emoji, users.size, mine) {
+                if (!hasInitialized) {
+                    hasInitialized = true
+                    return@LaunchedEffect
+                }
                 launch {
+                    flightY.snapTo(-with(density) { 8.dp.toPx() })
                     flightY.animateTo(0f, spring(dampingRatio = 0.72f, stiffness = 420f))
                 }
-                if (popAnim.value >= 1f) popAnim.snapTo(0.84f)
+                popAnim.snapTo(0.84f)
                 popAnim.animateTo(1.16f, tween(durationMillis = 120, easing = FastOutSlowInEasing))
                 popAnim.animateTo(1f, spring(dampingRatio = 0.65f, stiffness = 480f))
             }
-            val pop = popAnim.value
             Box(
                 modifier = Modifier
                     .graphicsLayer {
+                        val pop = popAnim.value
                         scaleX = pop
                         scaleY = pop
                         translationY = flightY.value
@@ -2203,6 +2220,22 @@ private fun findCachedDiskImageUri(context: Context, cacheKey: String): String? 
     return null
 }
 
+internal fun peekResolvedAttachmentImageSourceMemoryOnly(
+    ref: AttachmentRef,
+    agentId: String
+): Pair<String, Map<String, String>>? {
+    ref.dataUrl?.takeIf { it.isNotBlank() }?.let { return it to emptyMap() }
+    val p = ref.resolvedPath?.takeIf { it.isNotBlank() } ?: return null
+    val cacheKey = "$agentId|$p"
+    resolvedImageSourceCache.get(cacheKey)?.let { hit ->
+        if (isDirectlyLoadableMediaSource(hit.first)) {
+            return hit
+        }
+        resolvedImageSourceCache.remove(cacheKey)
+    }
+    return null
+}
+
 internal fun peekResolvedAttachmentImageSource(
     ref: AttachmentRef,
     agentId: String,
@@ -2469,7 +2502,7 @@ private fun AttachmentImageCard(
         } ?: rawPathKey
     }
     val preResolved = remember(rawPathKey, hostStorageKey) {
-        peekResolvedAttachmentImageSource(ref, agentId, context, hostStorageKey, "w720")
+        peekResolvedAttachmentImageSourceMemoryOnly(ref, agentId)
     }
     var resolvedSource by remember(rawPathKey) { mutableStateOf(preResolved?.first) }
     var streamHeaders by remember(rawPathKey) { mutableStateOf(preResolved?.second ?: emptyMap()) }
@@ -2481,6 +2514,18 @@ private fun AttachmentImageCard(
     LaunchedEffect(rawPathKey, triedRpcFallback, retryNonce) {
         imageDecodeError = false
         if (resolvedSource == null || retryNonce > 0) {
+            if (retryNonce == 0 && !triedRpcFallback) {
+                val diskHit = withContext(Dispatchers.IO) {
+                    peekResolvedAttachmentImageSource(ref, agentId, context, hostStorageKey, "w720")
+                }
+                if (diskHit != null) {
+                    resolvedSource = diskHit.first
+                    streamHeaders = diskHit.second
+                    resolveDone = true
+                    onResolved(diskHit.first, diskHit.second)
+                    return@LaunchedEffect
+                }
+            }
             if (retryNonce == 0 && shouldDeferMediaNetworkFetch(hasLocalHit = false, isScrolling = scrollingState.value)) {
                 kotlinx.coroutines.delay(FAST_SCROLL_NETWORK_SETTLE_MS)
             }
@@ -2505,7 +2550,8 @@ private fun AttachmentImageCard(
 
     val isRemoteHttpSource = resolvedSource?.startsWith("http", true) == true
     var networkGateOpen by remember(rawPathKey, resolvedSource) {
-        mutableStateOf(!isRemoteHttpSource || !scrollingState.value)
+        val scrollingNow = Snapshot.withoutReadObservation { scrollingState.value }
+        mutableStateOf(!isRemoteHttpSource || !scrollingNow)
     }
     LaunchedEffect(rawPathKey, resolvedSource) {
         if (!networkGateOpen) {
@@ -2699,7 +2745,7 @@ private fun formatAttachmentBytes(bytes: Long): String {
     return String.format("%.1f MB", mb)
 }
 
-private val videoPosterMemoryCache = object : LruCache<String, Bitmap>(24) {}
+private val videoPosterMemoryCache = object : LruCache<String, Bitmap>(64) {}
 
 private suspend fun loadVideoPosterThumbnail(
     context: Context,
@@ -3011,16 +3057,7 @@ private fun StreamingVideoAttachmentCard(
     }
     var posterBitmap by remember(stablePosterKey) {
         val mem = if (stablePosterKey.isNotEmpty()) videoPosterMemoryCache.get(stablePosterKey)?.asImageBitmap() else null
-        val disk = if (mem == null && stablePosterKey.isNotEmpty()) {
-            MediaDiskCache.peekPosterFile(context, stablePosterKey)?.let { file ->
-                runCatching { decodeSampledBitmapFile(file.absolutePath, 720) }.getOrNull()?.also { bmp ->
-                    videoPosterMemoryCache.put(stablePosterKey, bmp)
-                }?.asImageBitmap()
-            }
-        } else {
-            mem
-        }
-        mutableStateOf(disk)
+        mutableStateOf(mem)
     }
     var durationMs by remember(ref.resolvedPath, ref.resolvedDurationMs) {
         mutableLongStateOf(ref.resolvedDurationMs ?: 0L)
@@ -3603,41 +3640,50 @@ fun HandoffBannerView(
                                 )
                             }
                             val viewOnlyUrl = resolvedPreviewUrl
-                            AndroidView(
-                                factory = { ctx ->
-                                    WebView(ctx).apply {
-                                        settings.javaScriptEnabled = true
-                                        settings.useWideViewPort = true
-                                        settings.loadWithOverviewMode = true
-                                        settings.domStorageEnabled = true
-                                        settings.allowFileAccess = false
-                                        settings.allowContentAccess = false
-                                        settings.mixedContentMode = WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE
-                                        isClickable = false
-                                        isFocusable = false
-                                        webViewClient = object : WebViewClient() {
-                                            override fun onPageStarted(view: WebView?, url: String?, favicon: android.graphics.Bitmap?) {
-                                                super.onPageStarted(view, url, favicon)
-                                                view?.evaluateJavascript("try{delete window.VideoDecoder;}catch(_e){}", null)
+                            val handoffWebReady = rememberScrollSettledWebViewReady(viewOnlyUrl, settleMs = 140L)
+                            if (handoffWebReady) {
+                                AndroidView(
+                                    factory = { ctx ->
+                                        WebView(ctx).apply {
+                                            settings.javaScriptEnabled = true
+                                            settings.useWideViewPort = true
+                                            settings.loadWithOverviewMode = true
+                                            settings.domStorageEnabled = true
+                                            settings.allowFileAccess = false
+                                            settings.allowContentAccess = false
+                                            settings.mixedContentMode = WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE
+                                            isClickable = false
+                                            isFocusable = false
+                                            webViewClient = object : WebViewClient() {
+                                                override fun onPageStarted(view: WebView?, url: String?, favicon: android.graphics.Bitmap?) {
+                                                    super.onPageStarted(view, url, favicon)
+                                                    view?.evaluateJavascript("try{delete window.VideoDecoder;}catch(_e){}", null)
+                                                }
+                                                override fun onPageFinished(view: WebView?, url: String?) {
+                                                    super.onPageFinished(view, url)
+                                                    view?.evaluateJavascript(
+                                                        "(function(){if(document.getElementById('rok-preview-css'))return;var s=document.createElement('style');s.id='rok-preview-css';s.textContent='#noVNC_control_bar_anchor,#noVNC_hint_anchor,#noVNC_control_bar_hint,#noVNC_status,#noVNC_transition,#noVNC_connect_dlg{display:none!important;}html,body{background:#000!important;margin:0!important;overflow:hidden!important;}';document.head&&document.head.appendChild(s);})();",
+                                                        null
+                                                    )
+                                                }
                                             }
-                                            override fun onPageFinished(view: WebView?, url: String?) {
-                                                super.onPageFinished(view, url)
-                                                view?.evaluateJavascript(
-                                                    "(function(){if(document.getElementById('rok-preview-css'))return;var s=document.createElement('style');s.id='rok-preview-css';s.textContent='#noVNC_control_bar_anchor,#noVNC_hint_anchor,#noVNC_control_bar_hint,#noVNC_status,#noVNC_transition,#noVNC_connect_dlg{display:none!important;}html,body{background:#000!important;margin:0!important;overflow:hidden!important;}';document.head&&document.head.appendChild(s);})();",
-                                                    null
-                                                )
-                                            }
+                                            loadUrl(viewOnlyUrl)
                                         }
-                                        loadUrl(viewOnlyUrl)
-                                    }
-                                },
-                                update = { wv ->
-                                    if (wv.url != viewOnlyUrl) {
-                                        wv.loadUrl(viewOnlyUrl)
-                                    }
-                                },
-                                modifier = Modifier.fillMaxSize()
-                            )
+                                    },
+                                    update = { wv ->
+                                        if (wv.url != viewOnlyUrl) {
+                                            wv.loadUrl(viewOnlyUrl)
+                                        }
+                                    },
+                                    onRelease = { wv ->
+                                        wv.stopLoading()
+                                        wv.destroy()
+                                    },
+                                    modifier = Modifier.fillMaxSize()
+                                )
+                            } else {
+                                ShimmerBox(modifier = Modifier.fillMaxSize())
+                            }
                             // Intercept touch over WebView so tapping anywhere takes over
                             Box(
                                 modifier = Modifier
@@ -4400,7 +4446,9 @@ internal fun CollapsibleUserMessage(
         if (!collapsible || expanded || findQuery.isNotBlank()) displayContent
         else collapseUserMessagePreview(displayContent)
     }
-    Column(modifier = Modifier.animateContentSize(animationSpec = tween(220))) {
+    Column(
+        modifier = if (collapsible) Modifier.animateContentSize(animationSpec = tween(220)) else Modifier
+    ) {
         SandRichInlineText(
             raw = renderedText,
             style = SandChatType.body(textColor),

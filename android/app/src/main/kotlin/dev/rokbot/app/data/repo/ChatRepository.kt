@@ -3271,28 +3271,38 @@ class ChatRepository(
 
         _chatState.update { it.copy(isLoadingOlder = true) }
         try {
-            val res = runCatching { api.getAgentTranscriptWindow(current.agentId, beforeSeq = beforeSeq, limit = 80) }
-                .getOrElse { api.getAgentTranscriptTail(current.agentId, beforeSeq = beforeSeq, limit = 80) }
-            if (activeAgentId != current.agentId) return
-            synchronized(pendingEntriesLock) {
-                val combined = (res.entries + pendingTranscriptMap.values)
-                    .distinctBy { it.id }
-                    .sortedBy { it.seq }
-                pendingTranscriptMap.clear()
-                combined.forEach { pendingTranscriptMap[it.id] = it }
-                val list = pendingTranscriptMap.values.toList()
-                val nextCounts = _chatState.value.threadCounts + res.threadCounts
-                val lastViewed = _chatState.value.initialLastViewedAt
-                val reachesBoundary = TranscriptNormalizer.windowReachesBoundary(list, res.nextBeforeSeq, lastViewed)
-                _chatState.update {
-                    it.copy(
-                        entries = list,
-                        normalizedItems = TranscriptNormalizer.normalizeTranscript(list, threadCounts = nextCounts),
-                        nextBeforeSeq = res.nextBeforeSeq,
-                        threadCounts = nextCounts,
-                        windowReachesBoundary = reachesBoundary,
-                        isLoadingOlder = false
-                    )
+            withContext(Dispatchers.IO) {
+                val res = runCatching { api.getAgentTranscriptWindow(current.agentId, beforeSeq = beforeSeq, limit = 80) }
+                    .getOrElse { api.getAgentTranscriptTail(current.agentId, beforeSeq = beforeSeq, limit = 80) }
+                if (activeAgentId != current.agentId) return@withContext
+                synchronized(pendingEntriesLock) {
+                    val combined = (res.entries + pendingTranscriptMap.values)
+                        .distinctBy { it.id }
+                        .sortedBy { it.seq }
+                    pendingTranscriptMap.clear()
+                    combined.forEach { pendingTranscriptMap[it.id] = it }
+                    val list = pendingTranscriptMap.values.toList()
+                    val nextCounts = _chatState.value.threadCounts + res.threadCounts
+                    val lastViewed = _chatState.value.initialLastViewedAt
+                    val reachesBoundary = TranscriptNormalizer.windowReachesBoundary(list, res.nextBeforeSeq, lastViewed)
+                    val normalized = TranscriptNormalizer.normalizeTranscript(list, threadCounts = nextCounts)
+                    // Pre-warm Markdown block cache off the main thread for newly loaded assistant bubbles
+                    res.entries.take(60).forEach { entry ->
+                        val text = entry.content
+                        if (!text.isNullOrBlank() && entry.role != "user") {
+                            dev.rokbot.app.ui.chat.RokBotMarkdownParser.parseBlocks(text)
+                        }
+                    }
+                    _chatState.update {
+                        it.copy(
+                            entries = list,
+                            normalizedItems = normalized,
+                            nextBeforeSeq = res.nextBeforeSeq,
+                            threadCounts = nextCounts,
+                            windowReachesBoundary = reachesBoundary,
+                            isLoadingOlder = false
+                        )
+                    }
                 }
             }
         } catch (_: Throwable) {

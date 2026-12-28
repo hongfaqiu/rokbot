@@ -1,5 +1,6 @@
 package dev.rokbot.app.data.model
 
+import androidx.compose.runtime.Immutable
 import kotlinx.serialization.KSerializer
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
@@ -174,6 +175,7 @@ data class ActiveProgress(
     val workersPreview: List<ActiveProgressWorkerPreview> = emptyList()
 )
 
+@Immutable
 @Serializable
 data class AgentSummary(
     val id: String = "",
@@ -265,6 +267,7 @@ data class EntryAgentRef(
     val name: String? = null
 )
 
+@Immutable
 @Serializable
 data class AttachmentRef(
     val kind: String? = null,

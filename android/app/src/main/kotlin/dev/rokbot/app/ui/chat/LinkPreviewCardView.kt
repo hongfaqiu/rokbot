@@ -3,6 +3,7 @@ package dev.rokbot.app.ui.chat
 import android.content.Intent
 import android.net.Uri
 import android.util.Base64
+import android.util.LruCache
 import android.widget.Toast
 import androidx.compose.animation.animateContentSize
 import androidx.compose.animation.core.Spring
@@ -35,6 +36,7 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import coil3.compose.AsyncImage
+import coil3.request.ImageRequest
 import dev.rokbot.app.data.model.LinkPreviewData
 import dev.rokbot.app.data.repo.ChatRepository
 import dev.rokbot.app.ui.components.ShimmerBox
@@ -45,7 +47,10 @@ import dev.rokbot.app.ui.theme.LocalIsChinese
 import dev.rokbot.app.ui.theme.RokBotPalette
 import dev.rokbot.app.ui.theme.tr
 import dev.rokbot.design.tokens.RokBotSize
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 /**
  * In-memory LRU cache (64 entries, 24h TTL) for Host-proxied link previews so scrolling never
@@ -192,8 +197,7 @@ fun MessageLinkPreviewsColumn(
 
     Column(
         modifier = modifier
-            .fillMaxWidth()
-            .animateContentSize(spring(stiffness = Spring.StiffnessMediumLow)),
+            .fillMaxWidth(),
         verticalArrangement = Arrangement.spacedBy(6.dp)
     ) {
         urls.forEach { url ->
@@ -245,8 +249,12 @@ fun LinkPreviewCardView(
         }
     }
 
+    val scrollingState = LocalChatListScrollingState.current
     LaunchedEffect(url) {
         if (loadState is LinkPreviewLoadState.Idle) {
+            if (shouldDeferMediaNetworkFetch(hasLocalHit = false, isScrolling = scrollingState.value)) {
+                delay(FAST_SCROLL_NETWORK_SETTLE_MS + 20L)
+            }
             fetchPreview(force = false)
         }
     }
@@ -358,8 +366,16 @@ private fun RichLinkCardFace(
     ) {
         Column(modifier = Modifier.fillMaxWidth()) {
             if (heroModel != null) {
+                val ctx = LocalContext.current
+                val heroRequest = remember(heroModel, pageUrl, data.imageDataUrl?.length, ctx) {
+                    ImageRequest.Builder(ctx)
+                        .data(heroModel)
+                        .size(720, 420)
+                        .memoryCacheKey("lp_hero:${pageUrl.hashCode()}_${data.imageDataUrl?.length ?: 0}")
+                        .build()
+                }
                 AsyncImage(
-                    model = heroModel,
+                    model = heroRequest,
                     contentDescription = data.title,
                     contentScale = ContentScale.Crop,
                     modifier = Modifier
@@ -598,6 +614,9 @@ private fun LinkCompactUrlFallbackFace(
     }
 }
 
+private val linkFaviconBitmapCache = object : LruCache<String, androidx.compose.ui.graphics.ImageBitmap>(64) {}
+private val linkHeroDataByteCache = object : LruCache<String, ByteArray>(32) {}
+
 @Composable
 private fun LinkCardFavicon(
     faviconDataUrl: String?,
@@ -607,8 +626,23 @@ private fun LinkCardFavicon(
     fallbackTint: Color,
     fallbackIconSize: Dp
 ) {
-    val decodedBitmap = remember(faviconDataUrl) {
-        FaviconDecoder.decodeDataUrlToBitmap(faviconDataUrl)?.asImageBitmap()
+    val favKey = remember(faviconDataUrl) {
+        if (faviconDataUrl.isNullOrBlank() || !faviconDataUrl.startsWith("data:")) null
+        else "${faviconDataUrl.length}:${faviconDataUrl.hashCode()}"
+    }
+    var decodedBitmap by remember(favKey) {
+        mutableStateOf(favKey?.let { synchronized(linkFaviconBitmapCache) { linkFaviconBitmapCache.get(it) } })
+    }
+    LaunchedEffect(favKey, faviconDataUrl) {
+        if (decodedBitmap == null && favKey != null && !faviconDataUrl.isNullOrBlank()) {
+            val bmp = withContext(Dispatchers.Default) {
+                FaviconDecoder.decodeDataUrlToBitmap(faviconDataUrl)?.asImageBitmap()
+            }
+            if (bmp != null) {
+                synchronized(linkFaviconBitmapCache) { linkFaviconBitmapCache.put(favKey, bmp) }
+                decodedBitmap = bmp
+            }
+        }
     }
     val isRemoteUrl = remember(faviconDataUrl) {
         val raw = faviconDataUrl?.trim().orEmpty()
@@ -632,10 +666,11 @@ private fun LinkCardFavicon(
     }
 
     val shape = RoundedCornerShape(cornerRadius)
+    val localDecoded = decodedBitmap
     when {
-        decodedBitmap != null -> {
+        localDecoded != null -> {
             Image(
-                bitmap = decodedBitmap,
+                bitmap = localDecoded,
                 contentDescription = null,
                 contentScale = ContentScale.Crop,
                 modifier = Modifier
@@ -677,14 +712,32 @@ private fun LinkCardFavicon(
 
 @Composable
 private fun rememberDataUrlCoilModel(source: String?): Any? {
-    return remember(source) {
-        if (source.isNullOrBlank()) {
-            null
-        } else if (source.startsWith("data:") && source.contains(";base64,")) {
-            val b64 = source.substringAfter(";base64,")
-            runCatching { Base64.decode(b64, Base64.DEFAULT) }.getOrNull() ?: source
-        } else {
-            source
+    val isBase64Data = !source.isNullOrBlank() && source.startsWith("data:") && source.contains(";base64,")
+    val cacheKey = remember(source, isBase64Data) {
+        if (isBase64Data && source != null) "${source.length}:${source.hashCode()}" else null
+    }
+    var decoded by remember(source) {
+        mutableStateOf<Any?>(
+            when {
+                source.isNullOrBlank() -> null
+                isBase64Data && cacheKey != null -> synchronized(linkHeroDataByteCache) { linkHeroDataByteCache.get(cacheKey) }
+                else -> source
+            }
+        )
+    }
+    LaunchedEffect(source, isBase64Data, cacheKey) {
+        if (isBase64Data && decoded == null && source != null && cacheKey != null) {
+            val bytes = withContext(Dispatchers.Default) {
+                val b64 = source.substringAfter(";base64,")
+                runCatching { Base64.decode(b64, Base64.DEFAULT) }.getOrNull()
+            }
+            if (bytes != null) {
+                synchronized(linkHeroDataByteCache) { linkHeroDataByteCache.put(cacheKey, bytes) }
+                decoded = bytes
+            } else {
+                decoded = source
+            }
         }
     }
+    return decoded
 }
