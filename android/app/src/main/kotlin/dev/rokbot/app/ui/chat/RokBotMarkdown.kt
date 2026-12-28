@@ -1230,6 +1230,7 @@ fun RokBotMarkdown(
     gatewayUrl: String? = null,
     isGroupChat: Boolean = false,
     onClickBotChip: ((AgentSummary) -> Unit)? = null,
+    compact: Boolean = false,
     modifier: Modifier = Modifier
 ) {
     val blocks = remember(content) { RokBotMarkdownParser.parseBlocks(content) }
@@ -1242,12 +1243,27 @@ fun RokBotMarkdown(
         gatewayUrl = gatewayUrl,
         isGroupChat = isGroupChat,
         onClickBotChip = onClickBotChip,
+        compact = compact,
         modifier = modifier
     )
 }
 
-internal fun computeProseElementTopSpacingDp(prev: ProseElement?, current: ProseElement): Int {
+internal fun computeProseElementTopSpacingDp(
+    prev: ProseElement?,
+    current: ProseElement,
+    compact: Boolean = false
+): Int {
     if (prev == null) return 0
+    if (compact) {
+        return when {
+            current is ProseElement.Heading -> if (current.level <= 3) 10 else 8
+            prev is ProseElement.Heading -> 4
+            (prev is ProseElement.BulletItem && current is ProseElement.BulletItem) ||
+                (prev is ProseElement.OrderedItem && current is ProseElement.OrderedItem) -> 3
+            prev is ProseElement.Paragraph || current is ProseElement.Paragraph -> 8
+            else -> 6
+        }
+    }
     return when {
         current is ProseElement.Heading -> if (current.level <= 3) 12 else 10
         prev is ProseElement.Heading -> 6
@@ -1269,6 +1285,7 @@ fun RokBotMarkdownBlocks(
     isGroupChat: Boolean = false,
     onClickBotChip: ((AgentSummary) -> Unit)? = null,
     wrapContentWidth: Boolean = false,
+    compact: Boolean = false,
     modifier: Modifier = Modifier
 ) {
     val colors = RokBotPalette
@@ -1277,10 +1294,15 @@ fun RokBotMarkdownBlocks(
     val findQuery = findHighlights.query.trim()
     val isActiveFindEntry = entryId.isNotBlank() && findHighlights.activeEntryId == entryId
     val widthMod: Modifier = if (wrapContentWidth) Modifier else Modifier.fillMaxWidth()
+    val bodyStyle = if (compact) {
+        SandChatType.body(textColor).copy(fontSize = 13.5.sp, lineHeight = 20.sp)
+    } else {
+        SandChatType.body(textColor)
+    }
 
     Column(
         modifier = if (wrapContentWidth) modifier else modifier.fillMaxWidth(),
-        verticalArrangement = Arrangement.spacedBy(10.dp)
+        verticalArrangement = Arrangement.spacedBy(if (compact) 8.dp else 10.dp)
     ) {
         blocks.forEachIndexed { idx, block ->
             val isLast = idx == blocks.lastIndex
@@ -1291,13 +1313,21 @@ fun RokBotMarkdownBlocks(
                     Column(modifier = widthMod) {
                         elements.forEachIndexed { elIdx, el ->
                             val prevEl = if (elIdx > 0) elements[elIdx - 1] else null
-                            val topGap = computeProseElementTopSpacingDp(prevEl, el).dp
+                            val topGap = computeProseElementTopSpacingDp(prevEl, el, compact = compact).dp
                             when (el) {
                                 is ProseElement.Heading -> {
-                                    val hStyle = when {
-                                        el.level <= 3 -> SandChatType.h1ToH3(textColor)
-                                        el.level == 4 -> SandChatType.h4(textColor)
-                                        else -> SandChatType.h5ToH6(textColor)
+                                    val hStyle = if (compact) {
+                                        when {
+                                            el.level <= 3 -> SandChatType.h1ToH3(textColor).copy(fontSize = 15.5.sp, lineHeight = 21.sp)
+                                            el.level == 4 -> SandChatType.h4(textColor).copy(fontSize = 14.5.sp, lineHeight = 20.sp)
+                                            else -> SandChatType.h5ToH6(textColor).copy(fontSize = 13.5.sp, lineHeight = 19.sp)
+                                        }
+                                    } else {
+                                        when {
+                                            el.level <= 3 -> SandChatType.h1ToH3(textColor)
+                                            el.level == 4 -> SandChatType.h4(textColor)
+                                            else -> SandChatType.h5ToH6(textColor)
+                                        }
                                     }
                                     SandRichInlineText(
                                         raw = el.text,
@@ -1320,14 +1350,14 @@ fun RokBotMarkdownBlocks(
                                     ) {
                                         Box(
                                             modifier = Modifier
-                                                .padding(top = 8.dp, end = 9.dp)
+                                                .padding(top = if (compact) 7.dp else 8.dp, end = 9.dp)
                                                 .size(5.dp)
                                                 .clip(CircleShape)
                                                 .background(sand.textTertiary)
                                         )
                                         SandRichInlineText(
                                             raw = el.text,
-                                            style = SandChatType.body(textColor),
+                                            style = bodyStyle,
                                             textColor = textColor,
                                             allAgents = allAgents,
                                             gatewayUrl = gatewayUrl,
@@ -1347,15 +1377,16 @@ fun RokBotMarkdownBlocks(
                                     ) {
                                         Text(
                                             text = el.marker,
-                                            style = SandChatType.body(sand.textTertiary).copy(
-                                                fontSize = 15.sp,
+                                            style = bodyStyle.copy(
+                                                color = sand.textTertiary,
+                                                fontSize = if (compact) 13.5.sp else 15.sp,
                                                 fontFeatureSettings = "tnum"
                                             ),
                                             modifier = Modifier.padding(end = 8.dp)
                                         )
                                         SandRichInlineText(
                                             raw = el.text,
-                                            style = SandChatType.body(textColor),
+                                            style = bodyStyle,
                                             textColor = textColor,
                                             allAgents = allAgents,
                                             gatewayUrl = gatewayUrl,
@@ -1370,7 +1401,7 @@ fun RokBotMarkdownBlocks(
                                 is ProseElement.Paragraph -> {
                                     SandRichInlineText(
                                         raw = el.text,
-                                        style = SandChatType.body(textColor),
+                                        style = bodyStyle,
                                         textColor = textColor,
                                         allAgents = allAgents,
                                         gatewayUrl = gatewayUrl,
