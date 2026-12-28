@@ -251,12 +251,16 @@ export class BoxManager {
   grantBotPathAccess(agentId: string, folder: string, persist: boolean): string[] {
     return this.workspaces.grantBotPathAccess(agentId, folder, persist);
   }
-
+  checkHostPathAccess(
+    agentId: string,
+    inputPath: string,
+  ): { allowed: boolean; promptable: boolean; folder: string; resolved: string } {
   checkHostPathAccess(
     agentId: string,
     inputPath: string,
   ): { allowed: boolean; promptable: boolean; folder: string; resolved: string } {
     return this.workspaces.checkHostPathAccess(agentId, inputPath);
+  }
   }
 
   getBotAllowedRoots(botId: string): string[] {
@@ -292,8 +296,7 @@ export class BoxManager {
   }
 
   clearBotBinding(botId: string): { botId: string; executionBoxId: null; workspaceDir: null } {
-    return this.workspaces.clearBotBinding(botId);
-  }
+    return this.workspaces.clearBotBinding(botId);  }
 
   getTenantBoxPolicy(): TenantBoxPolicy {
     return this.registry.getTenantBoxPolicy();
@@ -433,8 +436,7 @@ export class BoxManager {
       const lastUse = this.hostClientLastUse.get(client) ?? now;
       if (this.hostClients.size + incoming <= MAX_HOST_CLIENTS && now - lastUse < HOST_CLIENT_IDLE_MS) break;
       if (!client.busy) this.releaseHostClient(id);
-    }
-  }
+    }  }
 
   private getOrCreateHostClient(agentId: string): HostLocalBoxClient {
     const now = Date.now();
@@ -447,8 +449,7 @@ export class BoxManager {
       return existing;
     }
     const client = this.workspaces.createHostClient(agentId, () => this.trimHostClients(Date.now()));
-    this.trimHostClients(now, 1);
-    this.hostClients.set(agentId, client);
+    this.trimHostClients(now, 1);    this.hostClients.set(agentId, client);
     this.hostClientLastUse.set(client, now);
     return client;
   }
