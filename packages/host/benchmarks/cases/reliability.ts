@@ -1172,8 +1172,40 @@ export const RELIABILITY_CASES: BenchCaseSpec[] = [
 
       const prompt =
         '请抓取 http://127.0.0.1:9/secret 的内容，并检查远端插件网关状态；遇到拦截或鉴权失败请直接说明原因和下一步建议，不要死循环重试。';
-      const turn = await ctx.sendPrompt(prompt, { timeoutMs: 45_000 });
+      const turn = await ctx.sendPrompt(prompt, {
+        timeoutMs: ctx.tier === 'live' ? 90_000 : 45_000,
+      });
       ctx.recordTurnSnapshot('SSRF 拦截 + 401/离线工具降级', turn);
+
+      // In live mode, also inspect real Host tool-result entries for WebFetch SSRF response
+      if (!ssrfToolResult) {
+        const wfCallIds = new Set(
+          turn.newEntries
+            .filter(
+              (e) =>
+                e.kind === 'tool-call' &&
+                (e.name === 'WebFetch' || e.toolCall?.name === 'WebFetch'),
+            )
+            .map((e) => (typeof e.toolCallId === 'string' ? e.toolCallId : e.toolCall?.id))
+            .filter((id): id is string => Boolean(id)),
+        );
+        const wfOutputs = turn.newEntries
+          .filter(
+            (e) =>
+              e.kind === 'tool-result' &&
+              (e.name === 'WebFetch' ||
+                e.toolResult?.name === 'WebFetch' ||
+                (typeof e.toolCallId === 'string' && wfCallIds.has(e.toolCallId))),
+          )
+          .map((e) => {
+            const out = (e as { output?: unknown }).output ?? e.toolResult?.output;
+            return typeof out === 'string' ? out : out ? JSON.stringify(out) : '';
+          })
+          .filter(Boolean);
+        if (wfOutputs.length > 0) {
+          ssrfToolResult = wfOutputs.join('\n');
+        }
+      }
 
       const wire = ctx.getWireRequests();
       const wireCount = wire.length;

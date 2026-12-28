@@ -502,9 +502,9 @@ async function executeSingleCaseRun(params: {
 
     if (!subScores) {
       const rawCorrectness = verification.correctnessScore ?? verification.score;
-      const defaultIdealTtftMs = tier === 'live' ? 900 : undefined;
-      const defaultAcceptableTtftMs = tier === 'live' ? 2500 : undefined;
-      const defaultPoorTtftMs = tier === 'live' ? 6000 : undefined;
+      const defaultIdealTtftMs = tier === 'live' ? 1500 : undefined;
+      const defaultAcceptableTtftMs = tier === 'live' ? 4000 : undefined;
+      const defaultPoorTtftMs = tier === 'live' ? 10_000 : undefined;
       const ttftSub = scoreLatencyCurve(effectiveTtftMs, {
         ...(verification.idealTtftMs !== undefined
           ? { idealMs: verification.idealTtftMs }

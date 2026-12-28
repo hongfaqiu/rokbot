@@ -211,6 +211,36 @@ function extractProviderUsageFromSseEvent(
   return null;
 }
 
+function hasVisibleSseDelta(json: Record<string, unknown>): boolean {
+  const choices = json.choices;
+  if (Array.isArray(choices) && choices.length > 0) {
+    const delta = (choices[0] as { delta?: Record<string, unknown> } | undefined)?.delta;
+    if (delta && typeof delta === 'object') {
+      if (typeof delta.content === 'string' && delta.content.length > 0) return true;
+      if (Array.isArray(delta.tool_calls) && delta.tool_calls.length > 0) return true;
+    }
+  }
+  const type = typeof json.type === 'string' ? json.type : '';
+  if (
+    type === 'response.output_text.delta' ||
+    type === 'response.function_call_arguments.delta' ||
+    type === 'content_block_delta'
+  ) {
+    const delta = json.delta;
+    if (typeof delta === 'string' && delta.length > 0) return true;
+    if (delta && typeof delta === 'object') {
+      const d = delta as Record<string, unknown>;
+      if (typeof d.text === 'string' && d.text.length > 0) return true;
+      if (typeof d.partial_json === 'string' && d.partial_json.length > 0) return true;
+    }
+  }
+  if (type === 'content_block_start') {
+    const cb = json.content_block as { type?: unknown } | undefined;
+    if (cb?.type === 'tool_use') return true;
+  }
+  return false;
+}
+
 function canonicalMessageHash(msg: RecordedChatMessage): string {
   return sha256Short(JSON.stringify(msg));
 }
@@ -1092,6 +1122,21 @@ export async function startRecordingProxy(upstreamBaseUrl: string): Promise<Reco
       if (!res.writableEnded) ac.abort();
     });
 
+    let wire: WireRequestRecord | null = null;
+    let headersReceivedAtMs: number | null = null;
+    let firstUpstreamChunkAtMs: number | null = null;
+    let firstUpstreamDataAtMs: number | null = null;
+    let firstVisibleUpstreamAtMs: number | null = null;
+
+    const computeUpstreamTtftMs = (): number => {
+      const firstMs =
+        firstVisibleUpstreamAtMs ??
+        firstUpstreamDataAtMs ??
+        firstUpstreamChunkAtMs ??
+        headersReceivedAtMs;
+      return firstMs !== null ? Math.max(0, firstMs - startMs) : 0;
+    };
+
     try {
       const upstreamResp = await fetch(targetUrl, {
         method: req.method ?? 'GET',
@@ -1099,6 +1144,7 @@ export async function startRecordingProxy(upstreamBaseUrl: string): Promise<Reco
         ...(isPost && bodyBuf.length > 0 ? { body: bodyBuf } : {}),
         signal: ac.signal,
       });
+      headersReceivedAtMs = Date.now();
 
       const respHeaders: Record<string, string> = {};
       upstreamResp.headers.forEach((v, k) => {
@@ -1110,7 +1156,7 @@ export async function startRecordingProxy(upstreamBaseUrl: string): Promise<Reco
       res.writeHead(upstreamResp.status, respHeaders);
       res.flushHeaders?.();
 
-      const wire =
+      wire =
         parsedBody &&
         (reqUrl.includes('/chat/completions') ||
           reqUrl.includes('/responses') ||
@@ -1133,11 +1179,13 @@ export async function startRecordingProxy(upstreamBaseUrl: string): Promise<Reco
         while (true) {
           const { done, value } = await reader.read();
           if (done) break;
+          const chunkNow = Date.now();
+          if (firstUpstreamChunkAtMs === null) firstUpstreamChunkAtMs = chunkNow;
           const buf = Buffer.from(value);
           // Zero-buffer immediate forward to Host
           if (!res.writableEnded) res.write(buf);
 
-          // Passive usage tap (never blocks or alters forwarded bytes)
+          // Passive usage & first-token timing tap (never blocks or alters forwarded bytes)
           if (wire && decoder) {
             if (isSse) {
               sseTail += decoder.decode(buf, { stream: true });
@@ -1146,13 +1194,20 @@ export async function startRecordingProxy(upstreamBaseUrl: string): Promise<Reco
               for (const line of lines) {
                 if (!line.startsWith('data:')) continue;
                 const payload = line.slice(5).trim();
-                if (!payload || payload === '[DONE]' || !payload.includes('usage')) continue;
+                if (!payload || payload === '[DONE]') continue;
+                if (firstUpstreamDataAtMs === null) firstUpstreamDataAtMs = chunkNow;
+                if (firstVisibleUpstreamAtMs !== null && !payload.includes('usage')) continue;
                 try {
                   const parsed = JSON.parse(payload) as Record<string, unknown>;
-                  const usage = extractProviderUsageFromSseEvent(parsed);
-                  if (usage) {
-                    if (usage.promptTokens !== undefined) wire.providerPromptTokens = usage.promptTokens;
-                    if (usage.cachedTokens !== undefined) wire.providerCachedTokens = usage.cachedTokens;
+                  if (firstVisibleUpstreamAtMs === null && hasVisibleSseDelta(parsed)) {
+                    firstVisibleUpstreamAtMs = chunkNow;
+                  }
+                  if (payload.includes('usage')) {
+                    const usage = extractProviderUsageFromSseEvent(parsed);
+                    if (usage) {
+                      if (usage.promptTokens !== undefined) wire.providerPromptTokens = usage.promptTokens;
+                      if (usage.cachedTokens !== undefined) wire.providerCachedTokens = usage.cachedTokens;
+                    }
                   }
                 } catch {
                   // ignore partial or non-JSON SSE data line
@@ -1181,16 +1236,25 @@ export async function startRecordingProxy(upstreamBaseUrl: string): Promise<Reco
         }
         tracker.finalizeRecord(wire, {
           statusCode: upstreamResp.status,
+          injectedTtftDelayMs: computeUpstreamTtftMs(),
           latencyMs: Date.now() - startMs,
         });
       }
     } catch (err) {
-      if (parsedBody) {
+      if (wire) {
+        // Stream already started (e.g. client closed right after [DONE] triggering AbortError):
+        // finalize the existing record cleanly without appending a phantom duplicate 502!
+        tracker.finalizeRecord(wire, {
+          statusCode: wire.statusCode,
+          injectedTtftDelayMs: computeUpstreamTtftMs(),
+          latencyMs: Date.now() - startMs,
+        });
+      } else if (parsedBody) {
         tracker.record(reqUrl.split('?')[0] ?? reqUrl, parsedBody, {
           statusCode: 502,
           latencyMs: Date.now() - startMs,
           providerRoute: 'default',
-          injectedTtftDelayMs: 0,
+          injectedTtftDelayMs: computeUpstreamTtftMs(),
         });
       }
       if (!res.headersSent) {
