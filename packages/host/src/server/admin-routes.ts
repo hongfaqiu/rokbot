@@ -6031,7 +6031,7 @@ export async function handleAdminApi(
       if (hasWorkspaceDir && body.workspaceDir !== null && body.workspaceDir !== '') {
         const ag = deps.db.getAgentRecord(botId);
         const ownerRole = ag ? deps.db.getUserById(ag.ownerUserId)?.role : undefined;
-        if (ownerRole && ownerRole !== 'admin') {
+        if (ownerRole !== 'admin') {
           throw forbidden('host workspaceDir override is restricted to admin-owned bots');
         }
       }

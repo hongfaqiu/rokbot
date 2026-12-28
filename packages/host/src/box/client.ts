@@ -1838,8 +1838,15 @@ export class BoxManager {
     const cfg = this.getConfig();
     const sharedRoot = path.resolve(cfg.hostWorkspaceDir);
     const agentHomeDir = path.join(this.db.agentsDir, safeAgentId, 'host-home');
-    const explicitOverride = this.getBotWorkspaceDir(safeAgentId);
+    const rawOverride = this.getBotWorkspaceDir(safeAgentId);
     const isolationMode = cfg.hostWorkspaceIsolation;
+    const realSharedRoot = resolveLongestExistingRealPath(sharedRoot);
+    const explicitOverride =
+      rawOverride &&
+      isolationMode === 'isolated' &&
+      resolveLongestExistingRealPath(path.resolve(rawOverride)) === realSharedRoot
+        ? null
+        : rawOverride;
     const scoped = isolationMode === 'isolated' || Boolean(explicitOverride);
     const workspaceRoot = explicitOverride
       ? path.resolve(explicitOverride)

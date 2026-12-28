@@ -6607,38 +6607,37 @@ export class ToolRunner {
       }
       const { env, plaintexts } = getDecryptedEnvForAgent(this.db, userId, convId);
       const sessionId = typeof args.sessionId === 'string' && args.sessionId.trim() ? args.sessionId.trim() : undefined;
-      if (args.background === true && this.hooks.backgroundJobs && this.boxManager.getMode() === 'host') {
-        const caps = this.boxManager.resolveExecutionCapabilitiesForAgent(convId, userId);
-        const sessionState = sessionId ? this.hooks.shellSessions?.get(convId, sessionId) : undefined;
-        const rawCwd = typeof args.cwd === 'string' ? args.cwd : sessionState?.cwd;
-        let resolvedCwd = caps.workspaceRoot;
-        if (rawCwd && rawCwd.trim()) {
-          const hostClient = this.boxManager.getClientForAgent(convId, userId);
-          if (hostClient instanceof HostLocalBoxClient) {
+      if (args.background === true && this.hooks.backgroundJobs) {
+        const hostClient = this.boxManager.getClientForAgent(convId, userId);
+        if (hostClient instanceof HostLocalBoxClient) {
+          const caps = this.boxManager.resolveExecutionCapabilitiesForAgent(convId, userId);
+          const sessionState = sessionId ? this.hooks.shellSessions?.get(convId, sessionId) : undefined;
+          const rawCwd = typeof args.cwd === 'string' ? args.cwd : sessionState?.cwd;
+          let resolvedCwd = caps.workspaceRoot;
+          const hasExplicitCwd = Boolean(rawCwd && rawCwd.trim());
+          if (hasExplicitCwd) {
             try {
-              resolvedCwd = hostClient.resolvePath(rawCwd);
+              resolvedCwd = hostClient.resolvePath(rawCwd!);
             } catch (err) {
               return {
                 output: { error: err instanceof Error ? err.message : String(err) },
                 isError: true,
               };
             }
-          } else {
-            resolvedCwd = rawCwd;
           }
+          if (resolvedCwd && (!hasExplicitCwd || resolvedCwd === caps.workspaceRoot)) {
+            fs.mkdirSync(resolvedCwd, { recursive: true });
+          }
+          const job = this.hooks.backgroundJobs.startJob({
+            agentId: convId,
+            command: cmd,
+            cwd: resolvedCwd,
+            env: { ...(sessionState?.env ?? {}), ...env },
+            timeoutMs: typeof args.timeoutMs === 'number' ? args.timeoutMs : undefined,
+          });
+          this.hooks.onProgressStateChanged?.(convId);
+          return { output: { ok: true, background: true, job } };
         }
-        if (resolvedCwd) {
-          fs.mkdirSync(resolvedCwd, { recursive: true });
-        }
-        const job = this.hooks.backgroundJobs.startJob({
-          agentId: convId,
-          command: cmd,
-          cwd: resolvedCwd,
-          env: { ...(sessionState?.env ?? {}), ...env },
-          timeoutMs: typeof args.timeoutMs === 'number' ? args.timeoutMs : undefined,
-        });
-        this.hooks.onProgressStateChanged?.(convId);
-        return { output: { ok: true, background: true, job } };
       }
       if (sessionId && args.resetSession === true) {
         this.hooks.shellSessions?.reset(convId, sessionId);

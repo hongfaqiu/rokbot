@@ -1,7 +1,7 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { createHostServer, type HostServer } from '../src/server/app.js';
 
 describe('Per-bot host workspace isolation (#455)', () => {
@@ -467,5 +467,130 @@ describe('Per-bot host workspace isolation (#455)', () => {
     expect(resetBoxOnly.json.executionBoxId).toBeNull();
     expect(resetBoxOnly.json.workspaceDir).toBe(path.resolve(scopedA));
     expect(resetBoxOnly.json.effectiveWorkspaceRoot).toBe(path.resolve(scopedA));
+  });
+
+  it('prevents background box_exec from bypassing executionBoxId=none or creating arbitrary nonexistent cwd directories', async () => {
+    const ctx = await setupHost({ hostBoxWorkspaceIsolation: 'isolated' });
+    const botNone = ctx.createBot('bot-none', 'Bot None');
+    const botHost = ctx.createBot('bot-host', 'Bot Host');
+
+    const bindNone = await ctx.adminJson('PUT', `/bots/${botNone.id}/box`, { executionBoxId: 'none' });
+    expect(bindNone.status).toBe(200);
+
+    const forbiddenNoneDir = path.join(ctx.outsideDir, 'should-not-exist-none');
+    const noneBgRes = await ctx.server.kernel.tools.execute(botNone.id, ctx.admin.id, 'box_exec', {
+      command: 'echo should-not-run',
+      cwd: forbiddenNoneDir,
+      background: true,
+    });
+    expect(noneBgRes.isError).toBe(true);
+    expect(fs.existsSync(forbiddenNoneDir)).toBe(false);
+
+    const hostRoot = path.join(path.resolve(ctx.wsDir), botHost.id);
+    const missingSubdir = path.join(hostRoot, 'does-not-exist-yet');
+    const hostBgRes = await ctx.server.kernel.tools.execute(botHost.id, ctx.admin.id, 'box_exec', {
+      command: 'pwd',
+      cwd: missingSubdir,
+      background: true,
+    });
+    expect(hostBgRes.isError).toBeFalsy();
+    expect(fs.existsSync(missingSubdir)).toBe(false);
+    const jobId = String((hostBgRes.output as { job?: { jobId?: string } }).job?.jobId ?? '');
+    expect(jobId).toBeTruthy();
+    // Wait briefly for spawn error finalization so cleanup doesn't race the failing spawn
+    await new Promise((r) => setTimeout(r, 150));
+    const finished = ctx.server.kernel.backgroundJobs.listJobs(botHost.id).find((j) => j.jobId === jobId);
+    expect(finished?.status).toBe('failed');
+  });
+
+  it('defensively falls back to <sharedRoot>/<agentId> in isolated mode if legacy storage holds workspaceDir=sharedRoot', async () => {
+    const ctx = await setupHost({ hostBoxWorkspaceIsolation: 'shared' });
+    const botA = ctx.createBot('bot-a', 'Bot A');
+    const botB = ctx.createBot('bot-b', 'Bot B');
+
+    const rootB = path.join(path.resolve(ctx.wsDir), botB.id);
+    fs.mkdirSync(rootB, { recursive: true });
+    fs.writeFileSync(path.join(rootB, 'b-secret.txt'), 'secret-b', 'utf8');
+
+    // Simulate legacy box_registry entry pointing bot-a at shared hostWorkspaceDir
+    const reg = ctx.server.db.getJsonScope<Record<string, unknown>>('box_registry', {}) ?? {};
+    ctx.server.db.setJsonScope('box_registry', {
+      ...reg,
+      botWorkspaceDirs: {
+        ...((reg.botWorkspaceDirs as Record<string, string> | undefined) ?? {}),
+        [botA.id]: path.resolve(ctx.wsDir),
+      },
+    });
+
+    const sw = await ctx.adminJson('PUT', '/box/config', { hostWorkspaceIsolation: 'isolated' });
+    expect(sw.status).toBe(200);
+
+    const expectedRootA = path.join(path.resolve(ctx.wsDir), botA.id);
+    const resolvedWs = ctx.server.boxManager.resolveHostWorkspaceForAgent(botA.id);
+    expect(resolvedWs.workspaceRoot).toBe(expectedRootA);
+    expect(resolvedWs.explicitOverride).toBeNull();
+
+    const clientA = ctx.server.boxManager.getClientForAgent(botA.id, ctx.admin.id)!;
+    await expect(clientA.readFileChunk(path.join(rootB, 'b-secret.txt'))).rejects.toMatchObject({ status: 403 });
+  });
+
+  it('enforces fail-closed admin-owner authorization for workspaceDir overrides', async () => {
+    const ctx = await setupHost({ hostBoxWorkspaceIsolation: 'isolated' });
+    const member = ctx.server.auth.createUser({
+      username: 'member1',
+      password: 'member-password-123',
+      role: 'member',
+    });
+    const base = ctx.server.db.getAgentRecord('main')!;
+    const now = Date.now();
+    const memberBot = {
+      ...base,
+      id: 'member-bot',
+      name: 'Member Bot',
+      title: 'Member Bot',
+      ownerUserId: member.id,
+      visibility: 'private' as const,
+      createdAtMs: now,
+      updatedAtMs: now,
+    };
+    ctx.server.db.insertAgent(memberBot);
+
+    const orphanBot = {
+      ...base,
+      id: 'orphan-bot',
+      name: 'Orphan Bot',
+      title: 'Orphan Bot',
+      ownerUserId: 'missing-user-id',
+      visibility: 'private' as const,
+      createdAtMs: now,
+      updatedAtMs: now,
+    };
+    ctx.server.db.db.pragma('foreign_keys = OFF');
+    try {
+      ctx.server.db.insertAgent(orphanBot);
+    } finally {
+      ctx.server.db.db.pragma('foreign_keys = ON');
+    }
+
+    // Bypass assertAgentAccess ownership filter so we directly test the handler's ownerRole fail-closed guard
+    const origAccess = ctx.server.db.canUserAccessAgent.bind(ctx.server.db);
+    const accessSpy = vi.spyOn(ctx.server.db, 'canUserAccessAgent').mockImplementation((uid, role, agentId) => {
+      if (agentId === 'member-bot') return memberBot;
+      if (agentId === 'orphan-bot') return orphanBot;
+      return origAccess(uid, role, agentId);
+    });
+    try {
+      const memberDir = path.join(ctx.wsDir, 'custom-member');
+      const memberRes = await ctx.adminJson('PUT', '/bots/member-bot/box', { workspaceDir: memberDir });
+      expect(memberRes.status).toBe(403);
+      expect(ctx.server.boxManager.getBotWorkspaceDir('member-bot')).toBeNull();
+
+      const orphanDir = path.join(ctx.wsDir, 'custom-orphan');
+      const orphanRes = await ctx.adminJson('PUT', '/bots/orphan-bot/box', { workspaceDir: orphanDir });
+      expect(orphanRes.status).toBe(403);
+      expect(ctx.server.boxManager.getBotWorkspaceDir('orphan-bot')).toBeNull();
+    } finally {
+      accessSpy.mockRestore();
+    }
   });
 });
