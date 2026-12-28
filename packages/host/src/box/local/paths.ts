@@ -122,6 +122,9 @@ export function initializeHostPaths(cfg: HostLocalBoxConfig) {
     ...(g.alsoAllowSubtree
       ? { alsoAllowSubtree: resolveLongestExistingRealPath(path.resolve(g.alsoAllowSubtree)) }
       : {}),
+    ...(Array.isArray(g.alsoAllowSubtrees) && g.alsoAllowSubtrees.length > 0
+      ? { alsoAllowSubtrees: g.alsoAllowSubtrees.map((p) => resolveLongestExistingRealPath(path.resolve(p))) }
+      : {}),
   }));
   return { workspaceRealRoot, allowedRoots, blockedPaths, isolatedParentGuards };
 }
@@ -175,6 +178,31 @@ export function createWorkspaceParents(target: string, checkPath: CheckPath): ((
   };
 }
 
+export function resolveCandidateHostPath(
+  cfg: HostLocalBoxConfig,
+  allowedRoots: readonly string[],
+  trimmed: string,
+): string {
+  const normPosix = trimmed.replace(/\\/g, '/');
+
+  if (normPosix === '/workspace' || normPosix.startsWith('/workspace/')) {
+    if (path.resolve(cfg.workspaceRoot) === '/workspace' || (fs.existsSync(trimmed) && allowedRoots.some((r) => isSubPathOrSame(trimmed, r)))) {
+      return path.resolve(trimmed);
+    }
+    const rel = normPosix === '/workspace' ? '' : normPosix.slice('/workspace/'.length);
+    return path.resolve(cfg.workspaceRoot, rel);
+  }
+  if (normPosix === '/home/box' || normPosix.startsWith('/home/box/')) {
+    if (path.resolve(cfg.agentHomeDir) === '/home/box' || (fs.existsSync(trimmed) && allowedRoots.some((r) => isSubPathOrSame(trimmed, r)))) {
+      return path.resolve(trimmed);
+    }
+    const rel = normPosix === '/home/box' ? '' : normPosix.slice('/home/box/'.length);
+    return path.resolve(cfg.agentHomeDir, rel);
+  }
+  if (path.isAbsolute(trimmed)) return path.resolve(trimmed);
+  return path.resolve(cfg.workspaceRoot, trimmed);
+}
+
 export function resolvePath(
   cfg: HostLocalBoxConfig,
   allowedRoots: readonly string[],
@@ -189,30 +217,73 @@ export function resolvePath(
     throw new BoxdError(400, 'bad_request', 'Empty path');
   }
 
-  let candidate: string;
-  const normPosix = trimmed.replace(/\\/g, '/');
-
-  if (normPosix === '/workspace' || normPosix.startsWith('/workspace/')) {
-    if (path.resolve(cfg.workspaceRoot) === '/workspace' || (fs.existsSync(trimmed) && allowedRoots.some((r) => isSubPathOrSame(trimmed, r)))) {
-      candidate = path.resolve(trimmed);
-    } else {
-      const rel = normPosix === '/workspace' ? '' : normPosix.slice('/workspace/'.length);
-      candidate = path.resolve(cfg.workspaceRoot, rel);
-    }
-  } else if (normPosix === '/home/box' || normPosix.startsWith('/home/box/')) {
-    if (path.resolve(cfg.agentHomeDir) === '/home/box' || (fs.existsSync(trimmed) && allowedRoots.some((r) => isSubPathOrSame(trimmed, r)))) {
-      candidate = path.resolve(trimmed);
-    } else {
-      const rel = normPosix === '/home/box' ? '' : normPosix.slice('/home/box/'.length);
-      candidate = path.resolve(cfg.agentHomeDir, rel);
-    }
-  } else if (path.isAbsolute(trimmed)) {
-    candidate = path.resolve(trimmed);
-  } else {
-    candidate = path.resolve(cfg.workspaceRoot, trimmed);
-  }
-
+  const candidate = resolveCandidateHostPath(cfg, allowedRoots, trimmed);
   return checkPath(candidate, trimmed);
+}
+
+/**
+ * Non-throwing companion to resolvePath() for path-access approval prompts.
+ * Returns whether the path is already permitted, whether an approval card can
+ * be offered for it (never for protected paths, /, or paths outside the
+ * grantable base roots), and which folder would be granted.
+ */
+export function probeHostPathAccess(
+  cfg: HostLocalBoxConfig,
+  allowedRoots: readonly string[],
+  blockedPaths: readonly string[],
+  isolatedParentGuards: readonly HostIsolatedParentGuard[],
+  inputPath: string,
+): { allowed: boolean; promptable: boolean; folder: string; resolved: string } {
+  const trimmed = String(inputPath ?? '').trim();
+  if (!trimmed || trimmed.includes('\0')) {
+    return { allowed: false, promptable: false, folder: '', resolved: '' };
+  }
+  let candidate: string;
+  try {
+    candidate = resolveCandidateHostPath(cfg, allowedRoots, trimmed);
+  } catch {
+    return { allowed: false, promptable: false, folder: '', resolved: '' };
+  }
+  const real = resolveLongestExistingRealPath(candidate);
+  try {
+    assertNotProtectedHostPath(candidate, blockedPaths);
+    assertNotProtectedHostPath(real, blockedPaths);
+  } catch {
+    return { allowed: false, promptable: false, folder: '', resolved: real };
+  }
+  if (cfg.fullFs) {
+    return { allowed: true, promptable: false, folder: '', resolved: real };
+  }
+  let prohibited = false;
+  for (const guard of isolatedParentGuards) {
+    const allowedBySubtree =
+      (guard.alsoAllowSubtree && isSubPathOrSame(real, guard.alsoAllowSubtree)) ||
+      (guard.alsoAllowSubtrees && guard.alsoAllowSubtrees.some((p) => isSubPathOrSame(real, p)));
+    if (
+      isSubPathOrSame(real, guard.parentRoot) &&
+      !isSubPathOrSame(real, guard.exceptSubtree) &&
+      !allowedBySubtree
+    ) {
+      prohibited = true;
+      break;
+    }
+  }
+  if (!prohibited && allowedRoots.some((root) => isSubPathOrSame(real, root))) {
+    return { allowed: true, promptable: false, folder: '', resolved: real };
+  }
+  const isDir = fs.existsSync(candidate) && fs.statSync(candidate).isDirectory();
+  const folder = path.resolve(isDir ? candidate : path.dirname(candidate));
+  // Never propose a filesystem root (e.g. a non-existent top-level path falls back to '/')
+  // and never propose anything outside the base roots the user could ever allow.
+  if (path.dirname(folder) === folder) {
+    return { allowed: false, promptable: false, folder, resolved: real };
+  }
+  const grantableRoots = (cfg.grantableRoots ?? []).map((r) => resolveLongestExistingRealPath(path.resolve(r)));
+  const realFolder = resolveLongestExistingRealPath(folder);
+  if (!grantableRoots.some((root) => isSubPathOrSame(realFolder, root))) {
+    return { allowed: false, promptable: false, folder, resolved: real };
+  }
+  return { allowed: false, promptable: true, folder, resolved: real };
 }
 
 export function assertWithinAllowedRoots(
@@ -222,10 +293,13 @@ export function assertWithinAllowedRoots(
   allowedRoots: readonly string[],
 ): void {
   for (const guard of isolatedParentGuards) {
+    const allowedBySubtree =
+      (guard.alsoAllowSubtree && isSubPathOrSame(real, guard.alsoAllowSubtree)) ||
+      Boolean(guard.alsoAllowSubtrees && guard.alsoAllowSubtrees.some((p) => isSubPathOrSame(real, p)));
     if (
       isSubPathOrSame(real, guard.parentRoot) &&
       !isSubPathOrSame(real, guard.exceptSubtree) &&
-      (!guard.alsoAllowSubtree || !isSubPathOrSame(real, guard.alsoAllowSubtree))
+      !allowedBySubtree
     ) {
       throw new BoxdError(
         403,

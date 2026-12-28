@@ -1,4 +1,5 @@
 import type { TolerantTranscriptEntry } from '@rokbot/protocol';
+import type { BoxManager } from '../box/client.js';
 import type { EventBus } from '../events/bus.js';
 import type { PushDispatcher } from '../notifications/push.js';
 import type { AgentRecord, HostDatabase } from '../storage/db.js';
@@ -49,6 +50,7 @@ function approvalContainerKey(msgType: string) {
 }
 
 interface ApprovalCoordinatorDeps {
+  boxManager: BoxManager;
   db: HostDatabase;
   bus: EventBus;
   push: PushDispatcher | undefined;
@@ -549,6 +551,24 @@ export class ApprovalCoordinator {
       if (effectiveStatus === 'always-allowed') {
         const sig = aprRow.action_signature ?? `${String(box.toolName ?? 'box_exec')}:${String(box.command ?? '')}`;
         this.deps.tools.recordAlwaysAllow(params.agentId, params.entryId, msgType, sig);
+      }
+      if (
+        aprRow.action_signature?.startsWith('path-access:') &&
+        (effectiveDecision === 'allow' || effectiveDecision === 'allow-once' || effectiveDecision === 'always')
+      ) {
+        const folder = aprRow.action_signature.slice('path-access:'.length);
+        // In group rooms the approval target is the room id; grant to the actual speaker bot.
+        const pathSpeakerId = stored?.speakerId ?? params.agentId;
+        // Only grant to an admin-owned bot (same rule as pathAccessApprovalReview / admin-routes).
+        // Never let a rejected grant wedge the card: the re-executed tool returns its normal 403.
+        try {
+          const speakerOwnerId = this.deps.db.getAgentRecord(pathSpeakerId)?.ownerUserId;
+          if (speakerOwnerId && this.deps.db.getUserById(speakerOwnerId)?.role === 'admin') {
+            this.deps.boxManager.grantBotPathAccess(pathSpeakerId, folder, effectiveDecision === 'always');
+          }
+        } catch (err) {
+          console.warn('[path-access] refused to grant', folder, err instanceof Error ? err.message : err);
+        }
       }
     } else if (effectiveStatus === 'always-allowed') {
       const sig = `${String(box.toolName ?? 'box_exec')}:${String(box.command ?? '')}`;

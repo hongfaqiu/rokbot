@@ -372,7 +372,7 @@ export class AgentKernel {
       db, router,
     });
     this.approvals = new ApprovalCoordinator({
-      db, bus, push, voiceActivity: this.voiceActivity, turns: this.turns, tools: this.tools,
+      boxManager, db, bus, push, voiceActivity: this.voiceActivity, turns: this.turns, tools: this.tools,
       pendingBatches: this.pendingBatches, pendingWorkLedger: this.pendingWorkLedger,
       toolJournal: this.toolJournal, approvalExpiry: this.approvalExpiry,
       syncActiveProgress: (...args) => this.syncActiveProgress(...args),
@@ -382,7 +382,7 @@ export class AgentKernel {
       webhooks: this.webhooks, results: this.results,
     });
     this.toolBatchDeps = {
-      db, bus, connectors, router,
+      boxManager, db, bus, connectors, router,
       autoReviewCache: this.autoReviewCache, toolJournal: this.toolJournal, turnSteer: this.turnSteer,
       history: this.history, pendingWorkLedger: this.pendingWorkLedger, results: this.results,
       toolSpills: this.toolSpills, workingState: this.workingState,

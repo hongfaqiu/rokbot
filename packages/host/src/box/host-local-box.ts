@@ -4,3 +4,4 @@ export { DEFAULT_TIMEOUT_MS } from './local/exec.js';
 export { sanitizeHostChildEnv } from './local/launch.js';
 export { assertNotProtectedHostPath, isSubPathOrSame, resolveLongestExistingRealPath } from './local/paths.js';
 export type { BoxClientLike, HostIsolatedParentGuard, HostLocalBoxConfig } from './local/types.js';
+export { probeHostPathAccess, resolveCandidateHostPath } from './local/paths.js';

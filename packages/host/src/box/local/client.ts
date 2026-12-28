@@ -20,6 +20,7 @@ import {
   assertWithinAllowedRoots,
   createWorkspaceParents,
   initializeHostPaths,
+  probeHostPathAccess,
   resolveLongestExistingRealPath,
   resolvePath,
   resolveWorkspaceFile,
@@ -140,6 +141,16 @@ export class HostLocalBoxClient implements BoxClientLike {
 
   resolvePath(inputPath: string): string {
     return resolvePath(this.cfg, this.allowedRoots, (p, name) => this.checkPath(p, name), inputPath);
+  }
+
+  /**
+   * Non-throwing companion to resolvePath() for path-access approval prompts.
+   * Returns whether the path is already permitted, whether an approval card can
+   * be offered for it (never for protected paths, /, or paths outside the
+   * grantable base roots), and which folder would be granted.
+   */
+  probePathAccess(inputPath: string): { allowed: boolean; promptable: boolean; folder: string; resolved: string } {
+    return probeHostPathAccess(this.cfg, this.allowedRoots, this.blockedPaths, this.isolatedParentGuards, inputPath);
   }
 
   private checkPath(candidate: string, trimmed: string): string {
