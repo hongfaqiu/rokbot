@@ -34,6 +34,7 @@ import { openSqlite } from './schema.js';
 import { SearchIndex } from './search.js';
 import { newToken } from '../util/ids.js';
 import { stripThinkTagBlocks } from '../kernel/providers/think-tag-filter.js';
+import { hasVisibleText, stripInvisibleChars } from '../util/silent-reply.js';
 import { formatSemanticToolStep } from '../kernel/engine/turn-steer.js';
 import { badRequest, forbidden } from '../util/http.js';
 import { uuid } from '../util/ids.js';
@@ -357,7 +358,7 @@ function isOffChatChannel(ch: unknown): boolean {
 }
 
 function nonEmptyTrimmedString(v: unknown): string {
-  return typeof v === 'string' && v.trim().length > 0 ? v.trim() : '';
+  return typeof v === 'string' && hasVisibleText(v) ? v.trim() : '';
 }
 
 function extractBotReplyPreview(entry: TolerantTranscriptEntry): string | null {
@@ -379,14 +380,14 @@ function extractBotReplyPreview(entry: TolerantTranscriptEntry): string | null {
         ? String(firstAtt.kind ?? extensionToKind(String(firstAtt.fileName ?? ''), String(firstAtt.mimeType ?? '')))
         : 'image';
       return (
-        stripThinkTagBlocks(nonEmptyTrimmedString(msg.content)).trim() ||
+        nonEmptyTrimmedString(stripThinkTagBlocks(nonEmptyTrimmedString(msg.content))) ||
         nonEmptyTrimmedString(msg.caption) ||
         nonEmptyTrimmedString(firstAtt?.transcript) ||
         `[${firstKind}]`
       ).slice(0, 200);
     }
     const text = stripThinkTagBlocks(String(msg.content ?? msg.text ?? msg.title ?? '')).trim();
-    return text ? text.slice(0, 200) : null;
+    return hasVisibleText(text) ? text.slice(0, 200) : null;
   }
   if (entry.kind === 'message') {
     const role = (entry as { role?: string }).role;
@@ -395,14 +396,14 @@ function extractBotReplyPreview(entry: TolerantTranscriptEntry): string | null {
     if ((entry as { fromAgent?: unknown }).fromAgent != null) return null;
     if (isOffChatChannel((entry as { channel?: string }).channel)) return null;
     const text = stripThinkTagBlocks(String((entry as { content?: string }).content ?? '')).trim();
-    return text ? text.slice(0, 200) : null;
+    return hasVisibleText(text) ? text.slice(0, 200) : null;
   }
   if (entry.kind === 'agent-message') {
     const msg = (entry as { message?: Record<string, unknown> }).message;
     const text = stripThinkTagBlocks(
       String(msg?.content ?? msg?.text ?? (entry as { content?: string }).content ?? ''),
     ).trim();
-    return text ? text.slice(0, 200) : null;
+    return hasVisibleText(text) ? text.slice(0, 200) : null;
   }
   if (entry.kind === 'render-card') {
     const rec = entry as { title?: unknown; summary?: unknown; subtitle?: unknown };
@@ -439,7 +440,7 @@ function isVisibleBotChatEntry(entry: TolerantTranscriptEntry): boolean {
     ) {
       return true;
     }
-    return stripThinkTagBlocks(String(msg.content ?? msg.text ?? msg.title ?? '')).trim().length > 0;
+    return hasVisibleText(stripThinkTagBlocks(String(msg.content ?? msg.text ?? msg.title ?? '')));
   }
   if (entry.kind === 'message') {
     const role = (entry as { role?: string }).role;
@@ -447,7 +448,7 @@ function isVisibleBotChatEntry(entry: TolerantTranscriptEntry): boolean {
     if ((entry as { toAgent?: unknown }).toAgent != null) return false;
     if ((entry as { fromAgent?: unknown }).fromAgent != null) return false;
     if (isOffChatChannel((entry as { channel?: string }).channel)) return false;
-    return stripThinkTagBlocks(String((entry as { content?: string }).content ?? '')).trim().length > 0;
+    return hasVisibleText(stripThinkTagBlocks(String((entry as { content?: string }).content ?? '')));
   }
   return (
     entry.kind === 'agent-message' ||
@@ -670,6 +671,10 @@ export interface LibraryDocRow {
 
 function sanitizeTranscriptEntryForRead(entry: TolerantTranscriptEntry): TolerantTranscriptEntry {
   if (!entry || typeof entry !== 'object') return entry;
+  const normalizeText = (val: string): string => {
+    const cleaned = val.includes('<') ? stripThinkTagBlocks(val) : val;
+    return hasVisibleText(cleaned) ? cleaned : '';
+  };
   if (entry.kind === 'send-message') {
     const rec = entry as Record<string, unknown>;
     const msg = rec.message as Record<string, unknown> | undefined;
@@ -677,8 +682,8 @@ function sanitizeTranscriptEntryForRead(entry: TolerantTranscriptEntry): Toleran
     let nextMsg: Record<string, unknown> | null = null;
     for (const key of ['content', 'text'] as const) {
       const val = msg[key];
-      if (typeof val === 'string' && val.includes('<')) {
-        const cleaned = stripThinkTagBlocks(val);
+      if (typeof val === 'string') {
+        const cleaned = normalizeText(val);
         if (cleaned !== val) {
           if (!nextMsg) nextMsg = { ...msg };
           nextMsg[key] = cleaned;
@@ -691,8 +696,8 @@ function sanitizeTranscriptEntryForRead(entry: TolerantTranscriptEntry): Toleran
     const rec = entry as Record<string, unknown>;
     if (rec.role !== 'assistant') return entry;
     const content = rec.content;
-    if (typeof content === 'string' && content.includes('<')) {
-      const cleaned = stripThinkTagBlocks(content);
+    if (typeof content === 'string') {
+      const cleaned = normalizeText(content);
       if (cleaned !== content) return { ...rec, content: cleaned } as TolerantTranscriptEntry;
     }
     return entry;
@@ -700,8 +705,8 @@ function sanitizeTranscriptEntryForRead(entry: TolerantTranscriptEntry): Toleran
   if (entry.kind === 'agent-message') {
     const rec = entry as Record<string, unknown>;
     let nextRec: Record<string, unknown> | null = null;
-    if (typeof rec.content === 'string' && rec.content.includes('<')) {
-      const cleaned = stripThinkTagBlocks(rec.content);
+    if (typeof rec.content === 'string') {
+      const cleaned = normalizeText(rec.content);
       if (cleaned !== rec.content) {
         nextRec = { ...rec, content: cleaned };
       }
@@ -711,8 +716,8 @@ function sanitizeTranscriptEntryForRead(entry: TolerantTranscriptEntry): Toleran
       let nextMsg: Record<string, unknown> | null = null;
       for (const key of ['content', 'text'] as const) {
         const val = msg[key];
-        if (typeof val === 'string' && val.includes('<')) {
-          const cleaned = stripThinkTagBlocks(val);
+        if (typeof val === 'string') {
+          const cleaned = normalizeText(val);
           if (cleaned !== val) {
             if (!nextMsg) nextMsg = { ...msg };
             nextMsg[key] = cleaned;
@@ -739,7 +744,7 @@ function extractSearchableText(entry: TolerantTranscriptEntry): { text: string; 
     if (roleRaw === 'system') return null;
     const rawText = String((entry as { content?: string }).content ?? '');
     const text = roleRaw === 'assistant' ? stripThinkTagBlocks(rawText) : rawText;
-    return text.trim() ? { text, role: roleRaw === 'user' ? 'user' : 'assistant' } : null;
+    return hasVisibleText(text) ? { text, role: roleRaw === 'user' ? 'user' : 'assistant' } : null;
   }
   if (entry.kind === 'send-message') {
     const msg = (entry as { message?: Record<string, unknown> }).message;
@@ -749,13 +754,13 @@ function extractSearchableText(entry: TolerantTranscriptEntry): { text: string; 
     const parts: string[] = [];
     for (const key of ['content', 'text', 'title', 'caption'] as const) {
       const val = msg[key];
-      if (typeof val === 'string' && val.trim()) {
+      if (typeof val === 'string' && hasVisibleText(val)) {
         const cleaned = key === 'content' || key === 'text' ? stripThinkTagBlocks(val).trim() : val.trim();
-        if (cleaned) parts.push(cleaned);
+        if (hasVisibleText(cleaned)) parts.push(cleaned);
       }
     }
     const combined = parts.join(' ').trim();
-    return combined ? { text: combined, role: 'assistant' } : null;
+    return hasVisibleText(combined) ? { text: combined, role: 'assistant' } : null;
   }
   if (entry.kind === 'agent-message') {
     const msg = (entry as { message?: Record<string, unknown> }).message;
@@ -768,11 +773,11 @@ function extractSearchableText(entry: TolerantTranscriptEntry): { text: string; 
             ? msg.text
             : '';
     const cleaned = stripThinkTagBlocks(raw);
-    return cleaned.trim() ? { text: cleaned, role: 'assistant' } : null;
+    return hasVisibleText(cleaned) ? { text: cleaned, role: 'assistant' } : null;
   }
   if (entry.kind === 'user-attachment') {
     const fn = String((entry as { file_name?: string }).file_name ?? '').trim();
-    return fn ? { text: fn, role: 'user' } : null;
+    return hasVisibleText(fn) ? { text: fn, role: 'user' } : null;
   }
   return null;
 }
@@ -1551,15 +1556,16 @@ export class HostDatabase {
           const kinds = [...counts.entries()].map(([kind, count]) => ({ kind, count }));
           const total = kinds.reduce((acc, k) => acc + k.count, 0);
           lastEntry = { kind: 'attachment', count: total, kinds };
-          const nonEmptyStr = (v: unknown): string => (typeof v === 'string' && v.trim().length > 0 ? v.trim() : '');
+          const nonEmptyStr = (v: unknown): string => (typeof v === 'string' && hasVisibleText(v) ? v.trim() : '');
           const previewText =
-            stripThinkTagBlocks(nonEmptyStr(msg.content)) ||
+            nonEmptyStr(stripThinkTagBlocks(nonEmptyStr(msg.content))) ||
             nonEmptyStr(msg.caption) ||
             nonEmptyStr(atts[0]?.transcript) ||
             `[${kinds[0]?.kind ?? 'attachment'}]`;
           lastMessagePreview = previewText.slice(0, 200);
         } else {
-          const text = stripThinkTagBlocks(String(msg.content ?? msg.text ?? msg.title ?? ''));
+          const rawPreview = stripThinkTagBlocks(String(msg.content ?? msg.text ?? msg.title ?? ''));
+          const text = hasVisibleText(rawPreview) ? rawPreview : stripInvisibleChars(rawPreview).trim();
           lastEntry = { kind: 'text', text };
           lastMessagePreview = text.slice(0, 200);
         }

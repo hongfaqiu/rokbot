@@ -87,6 +87,12 @@ import {
   type PromptRole,
 } from './prompt-assembler.js';
 import { stripThinkTagBlocks } from './providers/think-tag-filter.js';
+import {
+  containsOnlyInvisibleNonWhitespace,
+  hasVisibleText,
+  isSilentSentinelText,
+  stripLeadingBlankOrInvisible,
+} from '../util/silent-reply.js';
 import type { FetchLike, ToolSpec } from './providers/types.js';
 import { isValidCron, type AutomationScheduler } from './scheduler.js';
 
@@ -2466,7 +2472,7 @@ export type SendToUserFn = (params: {
   requestId?: string;
   author?: { id: string; name: string; kind: 'agent' };
   replyTo?: string;
-}) => { ok: boolean; entryId?: string };
+}) => { ok: boolean; entryId?: string; suppressedSilent?: boolean; endTurn?: boolean };
 
 export type RunSubagentFn = (params: {
   parentAgentId: string;
@@ -6162,8 +6168,17 @@ export class ToolRunner {
     }
 
     if (toolName === 'SendToUser') {
-      const content = stripThinkTagBlocks(String(args.content ?? args.message ?? '')).trim();
-      if (!content) return { output: { error: 'content is required' }, isError: true };
+      const rawCleaned = stripThinkTagBlocks(String(args.content ?? args.message ?? ''));
+      if (!hasVisibleText(rawCleaned)) {
+        if (containsOnlyInvisibleNonWhitespace(rawCleaned)) {
+          return { output: { ok: true, suppressedSilent: true, endTurn: true }, isError: false };
+        }
+        return { output: { error: 'content is required' }, isError: true };
+      }
+      if (isSilentSentinelText(rawCleaned)) {
+        return { output: { ok: true, suppressedSilent: true, endTurn: true }, isError: false };
+      }
+      const content = stripLeadingBlankOrInvisible(rawCleaned).trim();
       if (this.hooks.sendToUserFn) {
         const res = this.hooks.sendToUserFn({
           agentId: convId,

@@ -431,6 +431,7 @@ export class HostServer {
           clientNonce: uuid(),
           prompt,
           recordHabit: false,
+          role: 'automation',
         });
       } else if (ag.isGroup) {
         const name = this.scheduler.getAutomation(agentId, automationId)?.name;
