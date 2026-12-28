@@ -67,391 +67,44 @@ import { api } from '@/transport';
 import { RokBotLivingAvatar } from '@/components/common/LivingAvatar';
 
 /** Provided as `true` by `WorkspacePage` so `ChatPane` avoids mounting a duplicate overlay. */
-export const VoiceCallHostContext = createContext(false);
+import {
+  VoiceCallHostContext,
+  appendVoiceTranscriptLine,
+  CURATED_TTS_VOICES,
+  formatCallDuration,
+  turnDetectionForPacing,
+  silenceMsForPacing,
+  clampVoiceSpeed,
+  readStoredVoicePref,
+  writeStoredVoicePref,
+  base64ToArrayBuffer,
+  base64ToAudioUrl,
+  measureAnalyserLevel,
+  type VoiceCallActivity,
+  type VoiceTranscriptLine,
+  type VoiceOptionPill,
+} from './voice-call/helpers';
+import {
+  HiddenCallButton,
+  VoiceCallFeedbackSheet,
+} from './voice-call/VoiceCallVisuals';
+import { VoiceCallSettingsPanel } from './voice-call/VoiceCallSettingsPanel';
+import { VoiceCallMinimizedPill } from './voice-call/VoiceCallMinimizedPill';
+import {
+  MicPermissionBanner,
+  VoiceCallReplyForm,
+  VoiceCallTranscriptBody,
+  VoiceCallModalView,
+} from './voice-call/VoiceCallModalView';
 
-type VoiceCallActivity = 'quiet' | 'caller-speaking' | 'agent-thinking' | 'agent-speaking';
-
-export interface VoiceTranscriptLine {
-  id: string;
-  role: 'user' | 'assistant';
-  text: string;
-  timestampMs?: number;
-}
-
-/**
- * Appends a finalized voice turn while preserving alternating history across barge-in
- * and deduplicating repeated events (`audio_transcript.done` + `response.done`) for the same turn.
- */
-export function appendVoiceTranscriptLine(
-  prev: readonly VoiceTranscriptLine[],
-  next: VoiceTranscriptLine,
-): VoiceTranscriptLine[] {
-  const cleanText = next.text.trim();
-  if (!cleanText) return [...prev];
-  const existingIdx = prev.findIndex((item) => item.id === next.id && item.role === next.role);
-  if (existingIdx >= 0) {
-    const existing = prev[existingIdx]!;
-    if (existing.text === cleanText) return [...prev];
-    const updated = [...prev];
-    updated[existingIdx] = {
-      ...existing,
-      text: cleanText.length >= existing.text.length ? cleanText : existing.text,
-    };
-    return updated;
-  }
-  const last = prev[prev.length - 1];
-  if (last && last.role === next.role && last.text === cleanText) {
-    return [...prev];
-  }
-  return [...prev.slice(-29), { ...next, text: cleanText }];
-}
-
-interface VoiceOptionPill {
-  id: string;
-  label: string;
-  language?: string;
-}
-
-const SPEED_PRESETS = [0.5, 0.75, 1.0, 1.25, 1.5, 2.0] as const;
-
-const VOICE_LANGUAGES = [
-  { code: 'auto', zh: '自动', en: 'Auto' },
-  { code: 'zh-CN', zh: '中文', en: 'Chinese' },
-  { code: 'en-US', zh: 'English', en: 'English' },
-  { code: 'ja-JP', zh: '日本語', en: 'Japanese' },
-  { code: 'ko-KR', zh: '한국어', en: 'Korean' },
-  { code: 'es-ES', zh: 'Español', en: 'Spanish' },
-  { code: 'fr-FR', zh: 'Français', en: 'French' },
-  { code: 'de-DE', zh: 'Deutsch', en: 'German' },
-] as const;
-
-const CURATED_TTS_VOICES: Array<{ id: string; name: string; language: string }> = [
-  { id: 'zh-CN-XiaoxiaoNeural', name: '晓晓 · 女声', language: 'zh-CN' },
-  { id: 'zh-CN-YunxiNeural', name: '云希 · 男声', language: 'zh-CN' },
-  { id: 'zh-CN-YunjianNeural', name: '云健 · 沉稳', language: 'zh-CN' },
-  { id: 'zh-CN-XiaoyiNeural', name: '晓伊 · 清新', language: 'zh-CN' },
-  { id: 'alloy', name: 'Alloy', language: 'en' },
-  { id: 'nova', name: 'Nova', language: 'en' },
-  { id: 'shimmer', name: 'Shimmer', language: 'en' },
-  { id: 'echo', name: 'Echo', language: 'en' },
-  { id: 'fable', name: 'Fable', language: 'en' },
-  { id: 'onyx', name: 'Onyx', language: 'en' },
-];
-
-export function formatCallDuration(seconds: number): string {
-  const safe = Math.max(0, Math.floor(seconds));
-  const m = Math.floor(safe / 60);
-  const s = safe % 60;
-  return `${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}`;
-}
-
-function formatSpeedChip(spd: number): string {
-  if (spd === 1) return '1×';
-  if (spd === 2) return '2×';
-  return `${spd}×`;
-}
-
-interface StoredVoicePref {
-  voiceId: string;
-  speed: number;
-  language?: string;
-  vadPacing?: VoiceVadPacing;
-}
-
-function turnDetectionForPacing(
-  pacing: VoiceVadPacing,
-  sensitivity: MicSensitivityPreset = 'auto',
-): Record<string, unknown> | null {
-  const opt = VOICE_VAD_PACING_OPTIONS.find((o) => o.id === pacing) ?? VOICE_VAD_PACING_OPTIONS[1]!;
-  if (opt.silenceMs === null) return null;
-  const th = getVadThresholdsForSensitivity(sensitivity);
-  return {
-    type: 'server_vad',
-    silence_duration_ms: opt.silenceMs,
-    threshold: th.hostSpeechThreshold,
-    silence_threshold: th.hostSilenceThreshold,
-  };
-}
-
-function silenceMsForPacing(pacing: VoiceVadPacing): number {
-  const opt = VOICE_VAD_PACING_OPTIONS.find((o) => o.id === pacing) ?? VOICE_VAD_PACING_OPTIONS[1]!;
-  return opt.silenceMs ?? DEFAULT_VAD_SILENCE_MS;
-}
-
-function clampVoiceSpeed(raw: unknown): number {
-  const n = typeof raw === 'number' ? raw : Number(raw);
-  if (!Number.isFinite(n)) return 1.0;
-  return Math.round(Math.min(2.0, Math.max(0.5, n)) * 100) / 100;
-}
-
-function voicePrefStorageKey(hostId: string | null, agentId: string): string {
-  return `rb:${hostId ?? 'default'}:voicePref:${agentId}`;
-}
-
-function readStoredVoicePref(hostId: string | null, agentId: string): StoredVoicePref | null {
-  try {
-    const raw = localStorage.getItem(voicePrefStorageKey(hostId, agentId));
-    if (!raw) return null;
-    const parsed = JSON.parse(raw) as Partial<StoredVoicePref>;
-    return {
-      voiceId: typeof parsed.voiceId === 'string' ? parsed.voiceId : '',
-      speed: clampVoiceSpeed(parsed.speed ?? 1.0),
-      language: typeof parsed.language === 'string' ? parsed.language : 'auto',
-      vadPacing: resolveVoiceVadPacing(parsed.vadPacing),
-    };
-  } catch {
-    return null;
-  }
-}
-
-function writeStoredVoicePref(hostId: string | null, agentId: string, pref: StoredVoicePref): void {
-  try {
-    localStorage.setItem(voicePrefStorageKey(hostId, agentId), JSON.stringify(pref));
-  } catch {
-    // ignore storage errors
-  }
-}
-
-function base64ToArrayBuffer(b64: string): ArrayBuffer {
-  const clean = b64.replace(/^data:[^;]+;base64,/i, '');
-  const binary = atob(clean);
-  const bytes = new Uint8Array(binary.length);
-  for (let i = 0; i < binary.length; i++) {
-    bytes[i] = binary.charCodeAt(i);
-  }
-  return bytes.buffer;
-}
-
-function base64ToAudioUrl(b64: string, mimeType: string): { url: string; revoke: boolean } {
-  const clean = b64.replace(/^data:[^;]+;base64,/i, '');
-  if (typeof URL !== 'undefined' && typeof URL.createObjectURL === 'function' && typeof Blob !== 'undefined') {
-    try {
-      const bin = atob(clean);
-      const bytes = new Uint8Array(bin.length);
-      for (let i = 0; i < bin.length; i += 1) bytes[i] = bin.charCodeAt(i);
-      const blob = new Blob([bytes], { type: mimeType || 'audio/mpeg' });
-      return { url: URL.createObjectURL(blob), revoke: true };
-    } catch {
-      // fall back to data URI
-    }
-  }
-  return { url: `data:${mimeType || 'audio/mpeg'};base64,${clean}`, revoke: false };
-}
-
-function measureAnalyserLevel(analyser: AnalyserNode | null, buf: Uint8Array | null): number | null {
-  if (!analyser || !buf) return null;
-  try {
-    if (typeof analyser.getByteTimeDomainData === 'function') {
-      analyser.getByteTimeDomainData(buf as Uint8Array<ArrayBuffer>);
-      let sumSq = 0;
-      for (let i = 0; i < buf.length; i += 1) {
-        const centered = ((buf[i] ?? 128) - 128) / 128;
-        sumSq += centered * centered;
-      }
-      const rms = Math.sqrt(sumSq / Math.max(1, buf.length));
-      return Math.max(0.06, Math.min(1, rms * 3.5));
-    }
-    if (typeof analyser.getByteFrequencyData === 'function') {
-      analyser.getByteFrequencyData(buf as Uint8Array<ArrayBuffer>);
-      let sum = 0;
-      for (let i = 0; i < buf.length; i += 1) sum += buf[i] ?? 0;
-      const avg = sum / Math.max(1, buf.length) / 255;
-      return Math.max(0.06, Math.min(1, avg * 2.2));
-    }
-  } catch {
-    // ignore analyser errors
-  }
-  return null;
-}
-
-const ThinActivityTrack: React.FC<{
-  phase: VoiceCallPhase;
-  activity: VoiceCallActivity;
-  level: number;
-  muted: boolean;
-}> = ({ phase, activity, level, muted }) => {
-  const activeRatio =
-    phase === 'failed' || (muted && activity !== 'agent-speaking')
-      ? 0.12
-      : activity === 'agent-speaking'
-        ? Math.min(0.96, Math.max(0.24, 0.24 + level * 0.72))
-        : activity === 'caller-speaking'
-          ? Math.min(0.92, Math.max(0.22, level))
-          : activity === 'agent-thinking'
-            ? 0.42
-            : phase === 'live'
-              ? Math.min(0.45, Math.max(0.22, level))
-              : 0.24;
-
-  const barColor =
-    phase === 'failed'
-      ? 'bg-[var(--rok-danger)]'
-      : phase === 'reconnecting'
-        ? 'bg-amber-500'
-        : muted && activity !== 'agent-speaking'
-          ? 'bg-[var(--rok-text-muted)]/45'
-          : activity === 'caller-speaking'
-            ? 'bg-[#10B981]'
-            : 'bg-[#14B8A6]';
-
-  const offsetPct =
-    activity === 'agent-thinking' || phase === 'connecting' || phase === 'reconnecting'
-      ? '28%'
-      : '16%';
-
-  return (
-    <div
-      data-testid="voice-call-level-bar"
-      data-activity={activity}
-      data-muted={muted ? 'true' : 'false'}
-      aria-label="Voice activity waveform"
-      className="relative h-[3px] w-full rounded-full bg-[var(--rok-border-subtle)]/80 overflow-hidden"
-    >
-      <div
-        className={`absolute top-0 bottom-0 rounded-full transition-all duration-100 ${barColor} ${
-          activity === 'agent-thinking' || phase === 'connecting' ? 'animate-pulse' : ''
-        }`}
-        style={{
-          left: offsetPct,
-          width: `${Math.round(activeRatio * 68)}%`,
-        }}
-      />
-    </div>
-  );
+export {
+  VoiceCallHostContext,
+  appendVoiceTranscriptLine,
+  formatCallDuration,
+  HiddenCallButton,
+  VoiceCallFeedbackSheet,
 };
-
-const DottedWaveform: React.FC<{
-  phase: VoiceCallPhase;
-  activity: VoiceCallActivity;
-  level: number;
-  muted: boolean;
-  dotCount?: number;
-}> = ({ phase, activity, level, muted, dotCount = 14 }) => {
-  const dotColor =
-    phase === 'failed'
-      ? 'bg-[var(--rok-danger)]'
-      : phase === 'reconnecting'
-        ? 'bg-amber-500'
-        : muted && activity !== 'agent-speaking'
-          ? 'bg-[var(--rok-text-muted)]/45'
-          : activity === 'agent-speaking'
-            ? 'bg-[var(--rok-blue-accent)]'
-            : activity === 'caller-speaking'
-              ? 'bg-[var(--rok-success)]'
-              : activity === 'agent-thinking'
-                ? 'bg-[var(--rok-blue-accent)]/75'
-                : phase === 'live'
-                  ? 'bg-[var(--rok-blue-accent)]/55'
-                  : 'bg-[var(--rok-text-muted)]/50';
-
-  const center = (dotCount - 1) / 2;
-
-  return (
-    <div
-      data-testid="voice-call-level-bar"
-      data-activity={activity}
-      data-muted={muted ? 'true' : 'false'}
-      className="flex items-center gap-[3.5px] h-3.5"
-      aria-label="Voice activity waveform"
-    >
-      {Array.from({ length: dotCount }).map((_, idx) => {
-        const dist = Math.abs(idx - center) / Math.max(1, center);
-        const envelope = Math.max(0.28, 1 - dist * 0.65);
-        let heightPx = 3.5;
-        if (phase === 'failed' || (muted && activity !== 'agent-speaking')) {
-          heightPx = 3.5;
-        } else if (activity === 'agent-speaking') {
-          heightPx = 3.5 + 8.5 * Math.max(0.18, level) * envelope;
-        } else if (activity === 'caller-speaking') {
-          heightPx = 3.5 + 8.0 * Math.max(0.2, level) * envelope;
-        } else if (activity === 'agent-thinking') {
-          heightPx = 3.5 + 4.0 * envelope;
-        } else if (phase === 'connecting' || phase === 'reconnecting') {
-          heightPx = 3.2 + 2.4 * envelope;
-        } else {
-          heightPx = 3.2 + 2.2 * Math.min(1, level * 1.4) * envelope;
-        }
-        return (
-          <span
-            key={idx}
-            className={`w-[3.5px] rounded-full transition-[height] duration-75 ${dotColor} ${
-              activity === 'agent-thinking' || phase === 'connecting' ? 'animate-pulse' : ''
-            }`}
-            style={{
-              height: `${heightPx.toFixed(1)}px`,
-              ...(activity === 'agent-thinking' ? { animationDelay: `${(idx % 5) * 90}ms` } : {}),
-            }}
-          />
-        );
-      })}
-    </div>
-  );
-};
-
-/**
- * Green pulsing duration pill (`mm:ss`) shown when an active voice call continues
- * while the user navigates to another bot or back to the mobile list view.
- */
-export const HiddenCallButton: React.FC<{ className?: string }> = ({ className = '' }) => {
-  const voiceCallAgentId = useUiStore((s) => s.voiceCallAgentId);
-  const voiceCallElapsedSec = useUiStore((s) => s.voiceCallElapsedSec);
-  const voiceCallPhase = useUiStore((s) => s.voiceCallPhase);
-  const setVoiceCallMeta = useUiStore((s) => s.setVoiceCallMeta);
-  const setMobileView = useUiStore((s) => s.setMobileView);
-  const agents = useRosterStore((s) => s.agents);
-  const selectAgent = useRosterStore((s) => s.selectAgent);
-  const lang = useSessionStore((s) => s.lang);
-
-  if (!voiceCallAgentId) return null;
-  const callAgent = agents.find((a) => a.id === voiceCallAgentId);
-  const label = callAgent?.name ?? bi('语音通话', 'Voice call', lang);
-  const callAgentStyle = (callAgent as { avatarStyle?: string } | undefined)?.avatarStyle;
-
-  return (
-    <button
-      type="button"
-      data-testid="hidden-call-button"
-      onClick={() => {
-        selectAgent(voiceCallAgentId);
-        setMobileView('chat');
-        setVoiceCallMeta({ voiceCallMinimized: false });
-        window.dispatchEvent(
-          new CustomEvent('rokbot:voice-call-expand', { detail: { agentId: voiceCallAgentId } }),
-        );
-      }}
-      title={bi(`返回与 ${label} 的语音通话`, `Return to voice call with ${label}`, lang)}
-      style={{ WebkitAppRegion: 'no-drag' } as React.CSSProperties}
-      className={`rok-titlebar-no-drag pointer-events-auto h-8 pl-2 pr-3 rounded-full bg-[#10B981] hover:bg-[#059669] text-white shadow-[0_6px_18px_rgba(16,185,129,0.35)] inline-flex items-center gap-1.5 text-[12px] font-semibold transition cursor-pointer shrink-0 ${className}`}
-    >
-      <span
-        data-testid="hidden-call-pulse-dot"
-        className={`w-2 h-2 rounded-full bg-white ${
-          voiceCallPhase === 'failed' ? 'opacity-60' : 'animate-pulse'
-        }`}
-      />
-      <RokBotLivingAvatar
-        id={callAgent?.id ?? voiceCallAgentId}
-        name={label}
-        avatarShape={callAgent?.avatarShape}
-        avatarColor={callAgent?.avatarColor}
-        avatarStyle={callAgentStyle}
-        avatarUrl={callAgent?.avatarUrl ?? undefined}
-        avatarDataUrl={callAgent?.avatarDataUrl ?? undefined}
-        avatarVersion={(callAgent as { avatarVersion?: string | number | null } | undefined)?.avatarVersion}
-        size={18}
-      />
-      <span className="truncate max-w-[96px]">{label}</span>
-      <span data-testid="hidden-call-duration" className="font-mono tabular-nums">
-        {formatCallDuration(voiceCallElapsedSec)}
-      </span>
-    </button>
-  );
-};
-
-/**
- * Post-call feedback sheet allowing quick thumbs rating and optional comment submission.
- */
-export const VoiceCallFeedbackSheet: React.FC = () => null;
+export type { VoiceTranscriptLine };
 
 export const VoiceCallOverlay: React.FC<{ hiddenByNav?: boolean }> = ({ hiddenByNav = false }) => {
   const agentId = useUiStore((s) => s.voiceCallAgentId);
@@ -2615,408 +2268,46 @@ export const VoiceCallOverlay: React.FC<{ hiddenByNav?: boolean }> = ({ hiddenBy
                     ? bi('已静音', 'Muted', lang)
                     : bi('通话中', 'Live', lang);
 
-  const renderMicPermissionBanner = () =>
-    micStatus === 'denied' ? (
-      <div
-        data-testid="voice-mic-permission-banner"
-        className="mx-4 mb-2 px-3 py-2 rounded-[14px] bg-amber-500/12 border border-amber-500/35 flex items-center justify-between gap-2 text-[12px]"
-      >
-        <div className="flex items-center gap-2 min-w-0 text-amber-700 dark:text-amber-300">
-          <AlertTriangle className="w-3.5 h-3.5 shrink-0" />
-          <span className="truncate">
-            {bi('麦克风权限被拒绝，请允许访问后重试', 'Microphone permission denied. Allow access and retry.', lang)}
-          </span>
-        </div>
-        <button
-          type="button"
-          data-testid="voice-mic-retry-btn"
-          onClick={() => {
-            setMicStatus('idle');
-            setMicFault(null);
-            void startMicRef.current?.();
-          }}
-          className="h-6 px-2.5 rounded-full bg-amber-500 text-white text-[11px] font-semibold inline-flex items-center gap-1 shrink-0 cursor-pointer hover:opacity-90"
-        >
-          <RefreshCw className="w-3 h-3" />
-          <span>{bi('重试', 'Retry', lang)}</span>
-        </button>
-      </div>
-    ) : null;
+  const renderMicPermissionBanner = () => (
+    <MicPermissionBanner
+      lang={lang}
+      micStatus={micStatus}
+      setMicFault={setMicFault}
+      setMicStatus={setMicStatus}
+      startMicRef={startMicRef}
+    />
+  );
 
   const renderSettingsBody = (includeSpeakerToggle = false) => (
-    <div data-testid="voice-call-settings-panel" className="space-y-3">
-      <div className="flex items-center justify-between gap-2">
-        <div className="text-[13.5px] font-semibold text-[var(--rok-text-primary)]">
-          {bi('通话设置', 'Call Settings', lang)}
-        </div>
-        {includeSpeakerToggle && (
-          <button
-            type="button"
-            data-testid="voice-call-speaker-btn"
-            aria-pressed={speakerMuted}
-            onClick={() => setSpeakerMuted((s) => !s)}
-            className={`h-7 px-2.5 rounded-full border text-[11.5px] inline-flex items-center gap-1.5 cursor-pointer transition ${
-              speakerMuted
-                ? 'border-[var(--rok-danger)]/50 bg-[var(--rok-danger)]/10 text-[var(--rok-danger)]'
-                : 'border-[var(--rok-border)] bg-[var(--rok-bg-surface-2)] text-[var(--rok-text-primary)]'
-            }`}
-          >
-            {speakerMuted ? <VolumeX className="w-3.5 h-3.5" /> : <Volume2 className="w-3.5 h-3.5" />}
-            {speakerMuted ? bi('扬声器已关', 'Speaker Off', lang) : bi('扬声器已开', 'Speaker On', lang)}
-          </button>
-        )}
-      </div>
-
-      {/* Language selector */}
-      {agentId && modelSummary?.profiles && modelSummary.profiles.length > 0 && (() => {
-        const currentVoiceProfileId = modelSummary.botVoiceRoutes?.[agentId]?.profileId ?? '';
-        const globalVoiceProfileId = modelSummary.voiceCallRoute?.profileId ?? '';
-        return (
-          <div className="space-y-1.5">
-            <div className="text-[12px] font-medium text-[var(--rok-text-secondary)]">
-              {bi('通话模型', 'Voice Model', lang)}
-            </div>
-            <select
-              data-testid="voice-call-model-select"
-              value={currentVoiceProfileId}
-              onChange={(e) => {
-                const next = e.target.value;
-                void switchBotVoiceModelRoute(agentId, { profileId: next || null })
-                  .then(() => {
-                    pushToast(
-                      bi('已更新语音通话模型，下一句生效', 'Voice call model updated for next turn', lang),
-                      'success',
-                    );
-                  })
-                  .catch((err) => {
-                    pushToast(err instanceof Error ? err.message : bi('切换失败', 'Switch failed', lang), 'danger');
-                  });
-              }}
-              className="w-full h-8 px-2.5 rounded-lg border border-[var(--rok-border)] bg-[var(--rok-bg-card)] text-[12px] text-[var(--rok-text-primary)] outline-none cursor-pointer"
-            >
-              <option value="">
-                {globalVoiceProfileId
-                  ? bi('跟随全局通话模型', 'Follow global voice model', lang)
-                  : bi('跟随 Bot 模型', 'Follow Bot model', lang)}
-              </option>
-              {modelSummary.profiles.map((p) => (
-                <option key={p.id} value={p.id}>
-                  {p.name || p.model} · {p.model}
-                </option>
-              ))}
-            </select>
-          </div>
-        );
-      })()}
-
-      <div className="space-y-1.5">
-        <div className="text-[12px] font-medium text-[var(--rok-text-secondary)]">
-          {bi('语言', 'Language', lang)}
-        </div>
-        <div data-testid="voice-call-language-chips" className="flex flex-wrap gap-1.5">
-          {VOICE_LANGUAGES.map((item) => {
-            const active = selectedLanguage === item.code;
-            return (
-              <button
-                key={item.code}
-                type="button"
-                aria-pressed={active}
-                onClick={() => applyVoicePref(selectedVoice, speed, item.code)}
-                className={`h-7 px-2.5 rounded-full text-[12px] shrink-0 transition cursor-pointer border ${
-                  active
-                    ? 'border-[var(--rok-text-primary)] bg-[var(--rok-bg-surface-2)] font-semibold text-[var(--rok-text-primary)]'
-                    : 'border-[var(--rok-border)] bg-[var(--rok-bg-card)] text-[var(--rok-text-secondary)] hover:bg-[var(--rok-bg-surface-2)]/60'
-                }`}
-              >
-                {bi(item.zh, item.en, lang)}
-              </button>
-            );
-          })}
-        </div>
-      </div>
-
-      {/* Voice selector */}
-      <div className="space-y-1.5">
-        <div className="text-[12px] font-medium text-[var(--rok-text-secondary)]">
-          {bi('音色', 'Voice', lang)}
-        </div>
-        <div className="flex flex-wrap gap-1.5 max-h-28 overflow-y-auto">
-          {voicePills.map((vp) => {
-            const active = selectedVoice === vp.id;
-            return (
-              <button
-                key={vp.id || 'auto'}
-                type="button"
-                data-testid={`voice-pill-${vp.id || 'auto'}`}
-                aria-pressed={active}
-                onClick={() => applyVoicePref(vp.id, speed, selectedLanguage)}
-                className={`h-7 px-3 rounded-full text-[12px] transition cursor-pointer border ${
-                  active
-                    ? 'border-[var(--rok-text-primary)] bg-[var(--rok-bg-surface-2)] font-semibold text-[var(--rok-text-primary)]'
-                    : 'border-[var(--rok-border)] bg-[var(--rok-bg-card)] text-[var(--rok-text-secondary)] hover:bg-[var(--rok-bg-surface-2)]/60'
-                }`}
-              >
-                {vp.label}
-              </button>
-            );
-          })}
-        </div>
-      </div>
-
-      {/* Speed slider + preset chips (0.5x, 0.75x, 1x, 1.25x, 1.5x, 2x) */}
-      <div className="space-y-2">
-        <div className="flex items-center gap-2.5">
-          <span className="text-[12px] font-medium text-[var(--rok-text-secondary)] shrink-0">
-            {bi('语速', 'Speed', lang)}
-          </span>
-          <input
-            type="range"
-            data-testid="voice-speed-slider"
-            min="0.5"
-            max="2.0"
-            step="0.1"
-            value={speed}
-            onChange={(e) => applyVoicePref(selectedVoice, Number(e.target.value), selectedLanguage)}
-            className="flex-1 accent-[var(--rok-text-primary)] cursor-pointer"
-          />
-          <span
-            data-testid="voice-speed-value"
-            className="text-[12.5px] font-mono tabular-nums font-medium w-10 text-right shrink-0"
-          >
-            {speed.toFixed(1)}×
-          </span>
-          <button
-            type="button"
-            data-testid="voice-speed-reset-btn"
-            onClick={() => applyVoicePref(selectedVoice, 1.0, selectedLanguage)}
-            className="h-7 px-2.5 rounded-full border border-[var(--rok-border)] bg-[var(--rok-bg-card)] hover:bg-[var(--rok-bg-surface-2)] text-[11.5px] text-[var(--rok-text-secondary)] cursor-pointer shrink-0"
-          >
-            {bi('默认', 'Default', lang)}
-          </button>
-        </div>
-        <div className="flex flex-wrap gap-1.5">
-          {SPEED_PRESETS.map((preset) => {
-            const active = Math.abs(speed - preset) < 0.04;
-            return (
-              <button
-                key={preset}
-                type="button"
-                aria-pressed={active}
-                onClick={() => applyVoicePref(selectedVoice, preset, selectedLanguage)}
-                className={`h-7 px-2.5 rounded-full text-[11.5px] font-mono transition cursor-pointer border ${
-                  active
-                    ? 'border-[var(--rok-text-primary)] bg-[var(--rok-bg-surface-2)] font-semibold text-[var(--rok-text-primary)]'
-                    : 'border-[var(--rok-border)] bg-[var(--rok-bg-card)] text-[var(--rok-text-secondary)] hover:bg-[var(--rok-bg-surface-2)]/60'
-                }`}
-              >
-                {formatSpeedChip(preset)}
-              </button>
-            );
-          })}
-        </div>
-      </div>
-
-      {/* Turn pacing: 4 presets (fast / normal / long / manual commit) */}
-      <div className="space-y-1.5">
-        <div className="text-[12px] font-medium text-[var(--rok-text-secondary)]">
-          {bi('断句节奏', 'Turn pacing', lang)}
-        </div>
-        <div data-testid="voice-vad-pacing-chips" className="flex flex-wrap gap-1.5">
-          {VOICE_VAD_PACING_OPTIONS.map((opt) => {
-            const active = vadPacing === opt.id;
-            return (
-              <button
-                key={opt.id}
-                type="button"
-                data-testid={`voice-vad-pacing-${opt.id}`}
-                aria-pressed={active}
-                onClick={() => applyVadPacing(opt.id)}
-                className={`h-7 px-2.5 rounded-full text-[11.5px] transition cursor-pointer border ${
-                  active
-                    ? 'border-[var(--rok-text-primary)] bg-[var(--rok-bg-surface-2)] font-semibold text-[var(--rok-text-primary)]'
-                    : 'border-[var(--rok-border)] bg-[var(--rok-bg-card)] text-[var(--rok-text-secondary)] hover:bg-[var(--rok-bg-surface-2)]/60'
-                }`}
-              >
-                {bi(opt.zhLabel, opt.enLabel, lang)}
-              </button>
-            );
-          })}
-        </div>
-      </div>
-
-      {/* Microphone input device, sensitivity, gain & AEC */}
-      <div className="space-y-2.5 pt-2 border-t border-[var(--rok-border-subtle)]">
-        <div className="space-y-1">
-          <div className="flex items-center justify-between gap-2">
-            <span className="text-[12px] font-medium text-[var(--rok-text-secondary)]">
-              {bi('麦克风', 'Microphone', lang)}
-            </span>
-            <button
-              type="button"
-              data-testid="voice-call-mic-refresh-btn"
-              onClick={() => void refreshMicDevices()}
-              className="text-[11px] text-[var(--rok-text-muted)] hover:text-[var(--rok-text-primary)] inline-flex items-center gap-1 cursor-pointer"
-            >
-              <RefreshCw className="w-3 h-3" />
-              {bi('刷新', 'Refresh', lang)}
-            </button>
-          </div>
-          <select
-            data-testid="voice-call-mic-select"
-            value={micPref.deviceId}
-            onChange={(e) => {
-              const next = writeMicPreferences({ deviceId: e.target.value });
-              micPrefRef.current = next;
-              setMicPref(next);
-              if (phase === 'live') {
-                void startMicRef.current?.();
-              }
-            }}
-            className="w-full h-8 px-2.5 rounded-lg border border-[var(--rok-border)] bg-[var(--rok-bg-card)] text-[12px] text-[var(--rok-text-primary)] outline-none cursor-pointer"
-          >
-            <option value="">{bi('系统默认麦克风', 'System default microphone', lang)}</option>
-            {micDevices.map((d) => (
-              <option key={d.deviceId} value={d.deviceId}>
-                {d.label ||
-                  (d.isDefault
-                    ? bi('默认输入设备', 'Default input device', lang)
-                    : d.isCommunications
-                      ? bi('通信输入设备', 'Communications input device', lang)
-                      : `${bi('麦克风', 'Microphone', lang)} (${d.deviceId.slice(0, 6)})`)}
-              </option>
-            ))}
-          </select>
-        </div>
-
-        <div className="space-y-1.5">
-          <div className="text-[12px] font-medium text-[var(--rok-text-secondary)]">
-            {bi('收音灵敏度', 'Pickup Sensitivity', lang)}
-          </div>
-          <div data-testid="voice-mic-sensitivity-chips" className="flex flex-wrap gap-1.5">
-            {(
-              [
-                { id: 'auto', zh: '自动增益', en: 'Auto' },
-                { id: 'high', zh: '高灵敏（远场）', en: 'High (Far-field)' },
-                { id: 'normal', zh: '标准', en: 'Standard' },
-              ] as const
-            ).map((opt) => {
-              const active = micPref.sensitivity === opt.id;
-              return (
-                <button
-                  key={opt.id}
-                  type="button"
-                  data-testid={`voice-mic-sensitivity-${opt.id}`}
-                  aria-pressed={active}
-                  onClick={() => {
-                    const next = writeMicPreferences({ sensitivity: opt.id });
-                    micPrefRef.current = next;
-                    setMicPref(next);
-                    const th = getVadThresholdsForSensitivity(opt.id);
-                    micAgcRef.current?.updateConfig({
-                      enabled: next.autoBoost,
-                      manualGain: next.inputGain,
-                      targetRms: th.agcTargetRms,
-                      maxGain: th.agcMaxGain,
-                    });
-                    vadRef.current?.updateConfig({
-                      speechThreshold: th.clientSpeechThreshold,
-                      silenceThreshold: th.clientSilenceThreshold,
-                    });
-                    const ws = wsRef.current;
-                    if (ws && ws.readyState === WebSocket.OPEN) {
-                      try {
-                        ws.send(
-                          JSON.stringify({
-                            type: 'session.update',
-                            session: {
-                              turn_detection: turnDetectionForPacing(vadPacingRef.current, opt.id),
-                            },
-                          }),
-                        );
-                      } catch {
-                        // ignore
-                      }
-                    }
-                  }}
-                  className={`h-7 px-2.5 rounded-full text-[11.5px] transition cursor-pointer border ${
-                    active
-                      ? 'border-[var(--rok-text-primary)] bg-[var(--rok-bg-surface-2)] font-semibold text-[var(--rok-text-primary)]'
-                      : 'border-[var(--rok-border)] bg-[var(--rok-bg-card)] text-[var(--rok-text-secondary)] hover:bg-[var(--rok-bg-surface-2)]/60'
-                  }`}
-                >
-                  {bi(opt.zh, opt.en, lang)}
-                </button>
-              );
-            })}
-          </div>
-        </div>
-
-        <div className="flex items-center gap-2.5">
-          <span className="text-[12px] font-medium text-[var(--rok-text-secondary)] shrink-0">
-            {bi('麦克风增益', 'Input Gain', lang)}
-          </span>
-          <input
-            type="range"
-            data-testid="voice-mic-gain-slider"
-            min="1.0"
-            max="4.0"
-            step="0.25"
-            value={micPref.inputGain}
-            onChange={(e) => {
-              const gain = Number(e.target.value);
-              const next = writeMicPreferences({ inputGain: gain });
-              micPrefRef.current = next;
-              setMicPref(next);
-              micAgcRef.current?.updateConfig({ manualGain: next.inputGain });
-            }}
-            className="flex-1 accent-[var(--rok-text-primary)] cursor-pointer"
-          />
-          <span className="text-[12px] font-mono tabular-nums font-medium w-10 text-right shrink-0">
-            {micPref.inputGain.toFixed(1)}×
-          </span>
-        </div>
-
-        <div className="flex items-center justify-between gap-2">
-          <span className="text-[12px] font-medium text-[var(--rok-text-secondary)]">
-            {bi('通话回声消除', 'Echo Cancellation', lang)}
-          </span>
-          <button
-            type="button"
-            data-testid="voice-mic-aec-toggle"
-            aria-pressed={micPref.callEchoCancellation}
-            onClick={() => {
-              const next = writeMicPreferences({
-                callEchoCancellation: !micPref.callEchoCancellation,
-              });
-              micPrefRef.current = next;
-              setMicPref(next);
-              if (phase === 'live') {
-                void startMicRef.current?.();
-              }
-            }}
-            className={`h-7 px-2.5 rounded-full text-[11.5px] transition cursor-pointer border ${
-              micPref.callEchoCancellation
-                ? 'border-[var(--rok-text-primary)] bg-[var(--rok-bg-surface-2)] font-semibold text-[var(--rok-text-primary)]'
-                : 'border-[var(--rok-border)] bg-[var(--rok-bg-card)] text-[var(--rok-text-secondary)] hover:bg-[var(--rok-bg-surface-2)]/60'
-            }`}
-          >
-            {micPref.callEchoCancellation ? bi('已开启', 'On', lang) : bi('已关闭', 'Off', lang)}
-          </button>
-        </div>
-      </div>
-
-      <p data-testid="voice-pref-feedback" className="text-[11.5px] text-[var(--rok-text-muted)] m-0">
-        {prefFeedback === 'applied'
-          ? bi('已保存 · 将从下一句回复开始生效', 'Applied from next reply', lang)
-          : prefFeedback === 'saved'
-            ? bi('已保存 · 将在下次通话生效', 'Saved for next call', lang)
-            : bi(
-                '设置按 Bot 保存，通话中更改从下一句回复开始生效。',
-                'Saved per Bot. Changes apply starting from the next reply.',
-                lang,
-              )}
-      </p>
-    </div>
+    <VoiceCallSettingsPanel
+      includeSpeakerToggle={includeSpeakerToggle}
+      agentId={agentId}
+      applyVadPacing={applyVadPacing}
+      applyVoicePref={applyVoicePref}
+      lang={lang}
+      micAgcRef={micAgcRef}
+      micDevices={micDevices}
+      micPref={micPref}
+      micPrefRef={micPrefRef}
+      modelSummary={modelSummary}
+      phase={phase}
+      prefFeedback={prefFeedback}
+      pushToast={pushToast}
+      refreshMicDevices={refreshMicDevices}
+      selectedLanguage={selectedLanguage}
+      selectedVoice={selectedVoice}
+      setMicPref={setMicPref}
+      setSpeakerMuted={setSpeakerMuted}
+      speakerMuted={speakerMuted}
+      speed={speed}
+      startMicRef={startMicRef}
+      switchBotVoiceModelRoute={switchBotVoiceModelRoute}
+      vadPacing={vadPacing}
+      vadPacingRef={vadPacingRef}
+      vadRef={vadRef}
+      voicePills={voicePills}
+      wsRef={wsRef}
+    />
   );
 
   const handleManualCommit = () => {
@@ -3035,66 +2326,24 @@ export const VoiceCallOverlay: React.FC<{ hiddenByNav?: boolean }> = ({ hiddenBy
   };
 
   const renderReplyForm = () => (
-    <form onSubmit={handleSendVoiceText} className="flex items-center gap-1.5">
-      <input
-        type="text"
-        data-testid="voice-call-send-input"
-        value={liveInput}
-        onChange={(e) => setLiveInput(e.target.value)}
-        placeholder={bi('输入并发送至当前语音通话…', 'Type to speak in live call…', lang)}
-        className="flex-1 h-8 px-3 rounded-full bg-[var(--rok-bg-surface-2)] text-[12.5px] outline-none focus:ring-1 focus:ring-[var(--rok-blue-accent)]"
-      />
-      <button
-        type="submit"
-        data-testid="voice-call-send-btn"
-        disabled={!liveInput.trim()}
-        aria-label={bi('发送', 'Send', lang)}
-        className="w-8 h-8 rounded-full bg-[var(--rok-accent)] text-[var(--rok-accent-text)] flex items-center justify-center disabled:opacity-40 cursor-pointer shrink-0 transition active:scale-95"
-      >
-        <Send className="w-3.5 h-3.5" />
-      </button>
-    </form>
+    <VoiceCallReplyForm
+      handleSendVoiceText={handleSendVoiceText}
+      lang={lang}
+      liveInput={liveInput}
+      setLiveInput={setLiveInput}
+    />
   );
 
   const renderTranscriptBody = (includeReplyForm = true) => (
-    <div data-testid="voice-call-transcript-panel" className="space-y-2.5">
-      <div ref={transcriptScrollRef} className="max-h-36 overflow-y-auto space-y-1.5 text-[12.5px]">
-        {transcriptLines.length === 0 && !streamingBotLine ? (
-          <div className="text-[var(--rok-text-muted)] py-3 text-center">
-            {bi('尚未转录到任何语音', 'No speech transcribed yet', lang)}
-          </div>
-        ) : (
-          <>
-            {transcriptLines.map((line) => (
-              <div key={line.id} className={`flex gap-1.5 ${line.role === 'user' ? 'justify-end' : 'justify-start'}`}>
-                <div
-                  className={`px-2.5 py-1.5 rounded-[12px] max-w-[88%] whitespace-pre-wrap break-words ${
-                    line.role === 'user'
-                      ? 'bg-[var(--rok-user-bubble)] text-[var(--rok-user-bubble-text)]'
-                      : 'bg-[var(--rok-bg-surface-2)] text-[var(--rok-text-primary)]'
-                  }`}
-                >
-                  <span className="font-semibold mr-1">
-                    {line.role === 'user' ? bi('你', 'You', lang) : agent.name}:
-                  </span>
-                  {line.text}
-                </div>
-              </div>
-            ))}
-            {streamingBotLine && (
-              <div className="flex gap-1.5 justify-start">
-                <div className="px-2.5 py-1.5 rounded-[12px] max-w-[88%] whitespace-pre-wrap break-words bg-[var(--rok-bg-surface-2)] text-[var(--rok-text-primary)]">
-                  <span className="font-semibold mr-1">{agent.name}:</span>
-                  {streamingBotLine}
-                </div>
-              </div>
-            )}
-          </>
-        )}
-      </div>
-
-      {includeReplyForm && renderReplyForm()}
-    </div>
+    <VoiceCallTranscriptBody
+      includeReplyForm={includeReplyForm}
+      agent={agent}
+      lang={lang}
+      renderReplyForm={renderReplyForm}
+      streamingBotLine={streamingBotLine}
+      transcriptLines={transcriptLines}
+      transcriptScrollRef={transcriptScrollRef}
+    />
   );
 
   const toggleMicMute = () => {
@@ -3118,621 +2367,86 @@ export const VoiceCallOverlay: React.FC<{ hiddenByNav?: boolean }> = ({ hiddenBy
 
   if (minimized) {
     return (
-      <div
-        data-testid="voice-call-overlay"
-        className="pointer-events-none absolute top-[10px] left-0 right-0 z-30 flex justify-center px-3 sm:px-5"
-      >
-        <div
-          data-testid="voice-call-island"
-          style={{ WebkitAppRegion: 'no-drag' } as React.CSSProperties}
-          className="rok-titlebar-no-drag pointer-events-auto rok-spring-sheet rok-pop-glass w-full sm:w-auto sm:min-w-[360px] max-w-[460px] rounded-[28px] shadow-[0_14px_38px_rgba(0,0,0,0.14),0_2px_8px_rgba(0,0,0,0.06)] text-[var(--rok-text-primary)] overflow-hidden"
-        >
-          <div data-testid="voice-call-card" className="px-3.5 py-2 flex items-center gap-3">
-            <RokBotLivingAvatar
-              id={agent.id}
-              name={agent.name}
-              avatarStyle={(agent as { avatarStyle?: string }).avatarStyle}
-              avatarShape={(agent as { avatarShape?: string }).avatarShape}
-              avatarColor={(agent as { avatarColor?: string }).avatarColor}
-              avatarUrl={agent.avatarUrl}
-              avatarDataUrl={agent.avatarDataUrl}
-              avatarVersion={(agent as { avatarVersion?: string | number | null }).avatarVersion}
-              size={34}
-              thinking={phase === 'live'}
-            />
-
-            <div className="flex-1 min-w-0 space-y-1">
-              <ThinActivityTrack phase={phase} activity={activity} level={audioLevel} muted={muted} />
-              <div className="flex items-center gap-1.5 text-[11px] text-[var(--rok-text-secondary)]">
-                <span data-testid="voice-call-timer" className="font-mono tabular-nums font-medium">
-                  {formatCallDuration(elapsedSec)}
-                </span>
-                <span className="text-[var(--rok-text-muted)]">·</span>
-                <span className="truncate">{statusText}</span>
-              </div>
-            </div>
-
-            <div className="flex items-center gap-1.5 shrink-0">
-              {agents.filter((a) => !a.isGroup && a.id !== agent.id).length > 0 && (
-                <button
-                  type="button"
-                  data-testid="voice-transfer-btn"
-                  aria-pressed={transferOpen}
-                  onClick={() => {
-                    setTransferOpen((v) => !v);
-                    setGearOpen(false);
-                    setCaptionsOpen(false);
-                  }}
-                  aria-label={bi('转接通话', 'Transfer call', lang)}
-                  title={bi('转接通话 (transfer_the_call)', 'Transfer call', lang)}
-                  className={`w-8 h-8 rounded-full flex items-center justify-center transition cursor-pointer ${
-                    transferOpen
-                      ? 'bg-[var(--rok-text-primary)] text-[var(--rok-bg-card)]'
-                      : 'bg-[var(--rok-bg-surface-2)]/90 border border-[var(--rok-border-subtle)]/70 text-[var(--rok-text-secondary)] hover:text-[var(--rok-text-primary)]'
-                  }`}
-                >
-                  <ArrowLeftRight className="w-3.5 h-3.5" />
-                </button>
-              )}
-              <button
-                type="button"
-                data-testid="voice-call-settings-btn"
-                aria-pressed={gearOpen}
-                onClick={() => {
-                  setGearOpen((g) => !g);
-                  setCaptionsOpen(false);
-                }}
-                aria-label={bi('通话设置', 'Call settings', lang)}
-                title={bi('通话设置', 'Call settings', lang)}
-                className={`w-8 h-8 rounded-full flex items-center justify-center transition cursor-pointer ${
-                  gearOpen
-                    ? 'bg-[var(--rok-text-primary)] text-[var(--rok-bg-card)]'
-                    : 'bg-[var(--rok-bg-surface-2)]/90 border border-[var(--rok-border-subtle)]/70 text-[var(--rok-text-secondary)] hover:text-[var(--rok-text-primary)]'
-                }`}
-              >
-                <Settings className="w-3.5 h-3.5" />
-              </button>
-
-              <button
-                type="button"
-                data-testid="voice-call-transcript-btn"
-                aria-pressed={captionsOpen}
-                onClick={() => {
-                  setCaptionsOpen((c) => !c);
-                  setGearOpen(false);
-                }}
-                aria-label={bi('实时字幕与消息', 'Live transcript & messages', lang)}
-                title={bi('实时字幕与消息', 'Live transcript & messages', lang)}
-                className={`w-8 h-8 rounded-full flex items-center justify-center transition cursor-pointer ${
-                  captionsOpen
-                    ? 'bg-[var(--rok-text-primary)] text-[var(--rok-bg-card)]'
-                    : 'bg-[var(--rok-bg-surface-2)]/90 border border-[var(--rok-border-subtle)]/70 text-[var(--rok-text-secondary)] hover:text-[var(--rok-text-primary)]'
-                }`}
-              >
-                <MessageSquareText className="w-3.5 h-3.5" />
-              </button>
-
-              <button
-                type="button"
-                data-testid="voice-call-mute-btn"
-                aria-pressed={muted}
-                onClick={toggleMicMute}
-                aria-label={muted ? bi('取消静音', 'Unmute', lang) : bi('静音', 'Mute', lang)}
-                title={muted ? bi('取消静音', 'Unmute', lang) : bi('静音', 'Mute', lang)}
-                className={`w-8 h-8 rounded-full flex items-center justify-center transition cursor-pointer ${
-                  muted
-                    ? 'bg-[var(--rok-danger)]/15 border border-[var(--rok-danger)]/30 text-[var(--rok-danger)]'
-                    : 'bg-[var(--rok-bg-surface-2)]/90 border border-[var(--rok-border-subtle)]/70 text-[var(--rok-text-secondary)] hover:text-[var(--rok-text-primary)]'
-                }`}
-              >
-                {muted ? <MicOff className="w-3.5 h-3.5" /> : <Mic className="w-3.5 h-3.5" />}
-              </button>
-
-              <button
-                type="button"
-                data-testid="voice-call-expand-btn"
-                onClick={() => setMinimized(false)}
-                aria-label={bi('展开通话弹窗', 'Expand call modal', lang)}
-                title={bi('展开通话弹窗', 'Expand call modal', lang)}
-                className="w-8 h-8 rounded-full bg-[var(--rok-bg-surface-2)]/90 border border-[var(--rok-border-subtle)]/70 text-[var(--rok-text-secondary)] hover:text-[var(--rok-text-primary)] flex items-center justify-center transition cursor-pointer"
-              >
-                <Maximize2 className="w-3.5 h-3.5" />
-              </button>
-
-              <button
-                type="button"
-                data-testid="voice-call-end-btn"
-                onClick={endCall}
-                aria-label={bi('挂断', 'End call', lang)}
-                title={bi('挂断', 'End call', lang)}
-                className="w-8 h-8 rounded-full bg-[#EF4444] text-white flex items-center justify-center shadow-sm hover:opacity-90 transition cursor-pointer"
-              >
-                <PhoneOff className="w-3.5 h-3.5" />
-              </button>
-            </div>
-          </div>
-
-          {renderMicPermissionBanner()}
-
-          {transferOpen && (
-            <div
-              data-testid="voice-transfer-popover"
-              className="rok-pop-spring mx-3 mb-2.5 p-2.5 rounded-[14px] border border-[var(--rok-border)] bg-[var(--rok-bg-card)] space-y-1.5"
-            >
-              <div className="text-[11.5px] font-semibold text-[var(--rok-text-muted)]">
-                {bi('转接语音通话至另一位 Bot', 'Transfer call to another Bot', lang)}
-              </div>
-              <div className="flex flex-wrap gap-1.5">
-                {agents
-                  .filter((a) => !a.isGroup && a.id !== agent.id)
-                  .map((target) => (
-                    <button
-                      key={target.id}
-                      type="button"
-                      data-testid={`voice-transfer-target-${target.id}`}
-                      disabled={transferring}
-                      onClick={() => void handleTransferCall(target.id)}
-                      className="h-7 px-2.5 rounded-full bg-[var(--rok-bg-surface-2)] hover:bg-[var(--rok-border)] text-[11.5px] font-medium cursor-pointer"
-                    >
-                      {target.name}
-                    </button>
-                  ))}
-              </div>
-            </div>
-          )}
-
-          {(phase === 'failed' || voiceError) && (
-            <div className="px-4 py-2 border-t border-[var(--rok-border-subtle)] flex items-center justify-between gap-2 text-[12px]">
-              <span className="text-[var(--rok-danger)] font-medium truncate">
-                {voiceError || bi('语音连接已断开', 'Voice call disconnected', lang)}
-              </span>
-              {phase === 'failed' && (
-                <button
-                  type="button"
-                  onClick={() => {
-                    setVoiceError(null);
-                    setPhase('connecting');
-                    setReconnectAttempt((n) => n + 1);
-                  }}
-                  className="h-7 px-2.5 rounded-full bg-[var(--rok-blue-accent)] text-white inline-flex items-center gap-1 text-[11.5px] font-medium cursor-pointer shrink-0"
-                >
-                  <RefreshCw className="w-3 h-3" />
-                  {bi('重连', 'Reconnect', lang)}
-                </button>
-              )}
-            </div>
-          )}
-
-          {gearOpen && (
-            <div className="px-4 pt-3 pb-3.5 border-t border-[var(--rok-border-subtle)]">
-              {renderSettingsBody(true)}
-            </div>
-          )}
-
-          {captionsOpen && (
-            <div className="px-4 pt-2.5 pb-3 border-t border-[var(--rok-border-subtle)]">
-              {renderTranscriptBody(true)}
-            </div>
-          )}
-        </div>
-      </div>
+      <VoiceCallMinimizedPill
+        activity={activity}
+        agent={agent}
+        agents={agents}
+        audioLevel={audioLevel}
+        captionsOpen={captionsOpen}
+        elapsedSec={elapsedSec}
+        endCall={endCall}
+        gearOpen={gearOpen}
+        handleTransferCall={handleTransferCall}
+        lang={lang}
+        minimized={minimized}
+        muted={muted}
+        phase={phase}
+        renderMicPermissionBanner={renderMicPermissionBanner}
+        renderSettingsBody={renderSettingsBody}
+        renderTranscriptBody={renderTranscriptBody}
+        setCaptionsOpen={setCaptionsOpen}
+        setGearOpen={setGearOpen}
+        setMinimized={setMinimized}
+        setPhase={setPhase}
+        setReconnectAttempt={setReconnectAttempt}
+        setTransferOpen={setTransferOpen}
+        setVoiceError={setVoiceError}
+        statusText={statusText}
+        toggleMicMute={toggleMicMute}
+        transferOpen={transferOpen}
+        transferring={transferring}
+        voiceError={voiceError}
+      />
     );
   }
 
   return (
-    <div
-      data-testid="voice-call-overlay"
-      className="pointer-events-none absolute top-[52px] left-0 right-0 z-[60] flex justify-center px-3 sm:px-5"
-    >
-      <div
-        data-testid="voice-call-popup-modal"
-        role="dialog"
-        aria-label={bi(`${agent.name} 语音通话`, `Voice call with ${agent.name}`, lang)}
-        style={{ WebkitAppRegion: 'no-drag' } as React.CSSProperties}
-        className="rok-titlebar-no-drag pointer-events-auto rok-spring-sheet rok-pop-glass w-full max-w-[392px] max-h-[min(580px,calc(100vh-88px))] flex flex-col rounded-[30px] shadow-[0_22px_60px_rgba(0,0,0,0.22),0_4px_14px_rgba(0,0,0,0.08)] text-[var(--rok-text-primary)] overflow-hidden"
-      >
-        <div data-testid="voice-call-card" className="flex flex-col min-h-0 flex-1">
-          {/* Phone Modal Top Bar: [⌄ 收起] ... [⇄ 转接] [● MM:SS · Status] */}
-          <div className="px-4 pt-3 pb-1 flex items-center justify-between gap-2 shrink-0">
-            <button
-              type="button"
-              data-testid="voice-call-minimize-btn"
-              onClick={() => setMinimized(true)}
-              aria-label={bi('收起为悬浮条', 'Minimize to floating island', lang)}
-              style={{ WebkitAppRegion: 'no-drag' } as React.CSSProperties}
-              className="rok-titlebar-no-drag h-8 pl-2.5 pr-3 rounded-full bg-[var(--rok-bg-surface-2)]/95 border border-[var(--rok-border-subtle)] text-[12px] font-medium text-[var(--rok-text-secondary)] hover:text-[var(--rok-text-primary)] inline-flex items-center gap-1 transition cursor-pointer shrink-0"
-            >
-              <ChevronDown className="w-3.5 h-3.5" />
-              <span>{bi('收起', 'Minimize', lang)}</span>
-            </button>
-
-            <div className="flex items-center gap-1.5">
-              {agents.filter((a) => !a.isGroup && a.id !== agent.id).length > 0 && (
-                <button
-                  type="button"
-                  data-testid="voice-transfer-expanded-btn"
-                  aria-pressed={transferOpen}
-                  onClick={() => {
-                    setTransferOpen((v) => !v);
-                    setGearOpen(false);
-                  }}
-                  aria-label={bi('转接通话', 'Transfer call', lang)}
-                  title={bi('转接通话', 'Transfer call', lang)}
-                  className={`h-7 px-2.5 rounded-full inline-flex items-center gap-1 text-[11.5px] font-medium transition cursor-pointer ${
-                    transferOpen
-                      ? 'bg-[var(--rok-blue-accent)] text-white'
-                      : 'bg-[var(--rok-bg-surface-2)]/85 border border-[var(--rok-border-subtle)] text-[var(--rok-text-secondary)] hover:text-[var(--rok-text-primary)]'
-                  }`}
-                >
-                  <ArrowLeftRight className="w-3 h-3" />
-                  <span>{bi('转接', 'Transfer', lang)}</span>
-                </button>
-              )}
-              <div className="h-7 px-2.5 rounded-full bg-[var(--rok-bg-surface-2)]/85 border border-[var(--rok-border-subtle)] text-[11.5px] flex items-center gap-1.5">
-                <span
-                  className={`w-2 h-2 rounded-full shrink-0 ${
-                    phase === 'live'
-                      ? 'bg-[var(--rok-success)] animate-pulse'
-                      : phase === 'failed'
-                        ? 'bg-[var(--rok-danger)]'
-                        : 'bg-amber-500 animate-pulse'
-                  }`}
-                />
-                <span data-testid="voice-call-timer" className="font-mono tabular-nums font-semibold">
-                  {formatCallDuration(elapsedSec)}
-                </span>
-                <span className="text-[var(--rok-text-muted)]">·</span>
-                <span className="text-[var(--rok-text-secondary)] truncate max-w-[96px]">{statusText}</span>
-              </div>
-            </div>
-          </div>
-
-          {/* Adaptive Hero: expands when idle, collapses into a slim header strip when conversation appears or settings open */}
-          <div
-            data-testid="voice-call-hero"
-            data-compact={isCompactHero ? 'true' : 'false'}
-            className={`shrink-0 transition-all duration-300 ease-out ${
-              isCompactHero
-                ? 'px-4 py-1.5 flex items-center gap-2.5 border-b border-[var(--rok-border-subtle)]/70'
-                : 'px-5 pt-2.5 pb-2 flex flex-col items-center text-center'
-            }`}
-          >
-            <div
-              className={`relative flex items-center justify-center shrink-0 transition-all duration-300 ease-out ${
-                isCompactHero ? 'w-10 h-10' : 'w-24 h-24'
-              }`}
-            >
-              <span
-                aria-hidden="true"
-                className={`absolute inset-0 rounded-full border border-[var(--rok-blue-accent)]/25 transition-transform duration-300 ${
-                  isOrbActive ? 'rok-acoustic-ring' : 'opacity-45'
-                }`}
-                style={{ transform: `scale(${ringScale})` }}
-              />
-              {!isCompactHero && (
-                <span
-                  aria-hidden="true"
-                  className={`absolute inset-2 rounded-full border border-[var(--rok-blue-accent)]/35 transition-transform duration-300 ${
-                    isOrbActive ? 'rok-acoustic-ring' : 'opacity-60'
-                  }`}
-                  style={isOrbActive ? { animationDelay: '0.7s' } : undefined}
-                />
-              )}
-              <span
-                aria-hidden="true"
-                className={`absolute rounded-full bg-[var(--rok-blue-accent)]/10 blur-md pointer-events-none ${
-                  isCompactHero ? 'inset-1' : 'inset-4'
-                }`}
-              />
-              <RokBotLivingAvatar
-                id={agent.id}
-                name={agent.name}
-                avatarStyle={(agent as { avatarStyle?: string }).avatarStyle}
-                avatarShape={(agent as { avatarShape?: string }).avatarShape}
-                avatarColor={(agent as { avatarColor?: string }).avatarColor}
-                avatarUrl={agent.avatarUrl}
-                avatarDataUrl={agent.avatarDataUrl}
-                avatarVersion={(agent as { avatarVersion?: string | number | null }).avatarVersion}
-                size={isCompactHero ? 34 : 64}
-                thinking={phase === 'live'}
-              />
-            </div>
-
-            {isCompactHero ? (
-              <>
-                <div className="flex-1 min-w-0 flex flex-col items-start gap-0.5">
-                  <div className="text-[14px] font-semibold leading-tight tracking-tight truncate max-w-full">
-                    {agent.name}
-                  </div>
-                  <DottedWaveform phase={phase} activity={activity} level={audioLevel} muted={muted} dotCount={12} />
-                </div>
-                {isAgentRunning && phase === 'live' && (
-                  <button
-                    type="button"
-                    data-testid="voice-cancel-task-btn"
-                    disabled={cancellingTask}
-                    onClick={handleCancelRunningTask}
-                    className="h-6 px-2.5 rounded-full bg-[var(--rok-danger)]/15 text-[var(--rok-danger)] border border-[var(--rok-danger)]/25 inline-flex items-center gap-1 text-[10.5px] font-medium shrink-0 cursor-pointer disabled:opacity-50"
-                  >
-                    <Square className="w-2.5 h-2.5 fill-current" />
-                    {bi('取消任务', 'Cancel task', lang)}
-                  </button>
-                )}
-              </>
-            ) : (
-              <>
-                <div className="mt-1 text-[16.5px] font-bold tracking-tight truncate max-w-full">
-                  {agent.name}
-                </div>
-                <div className="mt-1 flex items-center justify-center">
-                  <DottedWaveform phase={phase} activity={activity} level={audioLevel} muted={muted} dotCount={16} />
-                </div>
-              </>
-            )}
-          </div>
-
-          {renderMicPermissionBanner()}
-
-          {transferOpen && (
-            <div
-              data-testid="voice-transfer-popover"
-              className="rok-pop-spring mx-3 mt-2 mb-1 p-2.5 rounded-[14px] border border-[var(--rok-border)] bg-[var(--rok-bg-card)] space-y-1.5 shrink-0"
-            >
-              <div className="text-[11.5px] font-semibold text-[var(--rok-text-muted)]">
-                {bi('转接语音通话至另一位 Bot', 'Transfer call to another Bot', lang)}
-              </div>
-              <div className="flex flex-wrap gap-1.5">
-                {agents
-                  .filter((a) => !a.isGroup && a.id !== agent.id)
-                  .map((target) => (
-                    <button
-                      key={target.id}
-                      type="button"
-                      data-testid={`voice-transfer-target-${target.id}`}
-                      disabled={transferring}
-                      onClick={() => void handleTransferCall(target.id)}
-                      className="h-7 px-2.5 rounded-full bg-[var(--rok-bg-surface-2)] hover:bg-[var(--rok-border)] text-[11.5px] font-medium cursor-pointer"
-                    >
-                      {target.name}
-                    </button>
-                  ))}
-              </div>
-            </div>
-          )}
-
-          {micFault && micStatus !== 'denied' && (
-            <div
-              data-testid="voice-mic-fault-banner"
-              className="mx-3.5 mt-1.5 mb-1 px-3 py-2 rounded-[12px] bg-amber-500/10 border border-amber-500/25 flex items-center justify-between gap-2 text-[11.5px] shrink-0"
-            >
-              <div className="min-w-0">
-                <div className="font-medium text-amber-600 dark:text-amber-400 truncate">
-                  {describeMicFault(micFault, lang).title}
-                </div>
-                <div className="text-[10.5px] text-[var(--rok-text-muted)] line-clamp-2">
-                  {describeMicFault(micFault, lang).hint}
-                </div>
-              </div>
-              <button
-                type="button"
-                data-testid="voice-mic-retry-btn"
-                onClick={() => {
-                  setMicFault(null);
-                  void startMicRef.current?.();
-                }}
-                className="h-6 px-2.5 rounded-full bg-amber-500 text-white text-[10.5px] font-medium shrink-0 cursor-pointer"
-              >
-                {bi('重试', 'Retry', lang)}
-              </button>
-            </div>
-          )}
-
-          {isAgentRunning && phase === 'live' && !isCompactHero && (
-            <div className="mx-3.5 mb-1.5 px-3 py-1.5 rounded-[12px] bg-[var(--rok-bg-surface-2)]/85 border border-[var(--rok-border-subtle)] flex items-center justify-between gap-2 text-[11.5px] shrink-0">
-              <span className="text-[var(--rok-text-secondary)] truncate">
-                {bi('Bot 正在执行后台任务…', 'Bot has an active task…', lang)}
-              </span>
-              <button
-                type="button"
-                data-testid="voice-cancel-task-btn"
-                disabled={cancellingTask}
-                onClick={handleCancelRunningTask}
-                className="h-6 px-2.5 rounded-full bg-[var(--rok-danger)]/15 text-[var(--rok-danger)] border border-[var(--rok-danger)]/25 inline-flex items-center gap-1 text-[10.5px] font-medium shrink-0 cursor-pointer disabled:opacity-50"
-              >
-                <Square className="w-2.5 h-2.5 fill-current" />
-                {bi('取消任务', 'Cancel task', lang)}
-              </button>
-            </div>
-          )}
-
-          {(phase === 'failed' || voiceError) && (
-            <div
-              data-testid="voice-call-error-banner"
-              className="mx-3.5 mb-1.5 px-3.5 py-2 rounded-[14px] bg-[var(--rok-danger)]/10 border border-[var(--rok-danger)]/25 flex items-center justify-between gap-2 text-[12px] shrink-0"
-            >
-              <span className="text-[var(--rok-danger)] font-medium line-clamp-2">
-                {voiceError || bi('语音连接已断开', 'Voice call disconnected', lang)}
-              </span>
-              {phase === 'failed' && (
-                <button
-                  type="button"
-                  onClick={() => {
-                    setVoiceError(null);
-                    setPhase('connecting');
-                    setReconnectAttempt((n) => n + 1);
-                  }}
-                  className="h-7 px-2.5 rounded-full bg-[var(--rok-blue-accent)] text-white inline-flex items-center gap-1 text-[11.5px] font-medium cursor-pointer shrink-0"
-                >
-                  <RefreshCw className="w-3 h-3" />
-                  {bi('重连', 'Reconnect', lang)}
-                </button>
-              )}
-            </div>
-          )}
-
-          {/* Direct Inline Live Conversation Area (no separate transcript drawer toggle needed) */}
-          {hasConversation && !gearOpen ? (
-            <div
-              data-testid="voice-call-transcript-panel"
-              className="flex-1 min-h-0 flex flex-col"
-            >
-              <div
-                ref={transcriptScrollRef}
-                data-testid="voice-call-rolling-caption"
-                className="flex-1 min-h-[168px] max-h-[280px] overflow-y-auto px-3.5 py-2 space-y-2"
-              >
-                {transcriptLines.map((line) => (
-                  <div
-                    key={line.id}
-                    className={`flex ${line.role === 'user' ? 'justify-end' : 'justify-start'}`}
-                  >
-                    <div
-                      className={`px-3 py-1.5 text-[13px] leading-[1.45] whitespace-pre-wrap break-words ${
-                        line.role === 'user'
-                          ? 'max-w-[85%] rounded-[16px] rounded-br-[5px] bg-[var(--rok-user-bubble)] text-[var(--rok-user-bubble-text)]'
-                          : 'max-w-[88%] rounded-[16px] rounded-bl-[5px] bg-[var(--rok-bg-surface-2)]/90 text-[var(--rok-text-primary)]'
-                      }`}
-                    >
-                      {line.text}
-                    </div>
-                  </div>
-                ))}
-                {streamingBotLine && (
-                  <div className="flex justify-start">
-                    <div className="max-w-[88%] rounded-[16px] rounded-bl-[5px] bg-[var(--rok-bg-surface-2)]/90 text-[var(--rok-text-primary)] px-3 py-1.5 text-[13px] leading-[1.45] whitespace-pre-wrap break-words">
-                      {streamingBotLine}
-                      <span
-                        aria-hidden="true"
-                        className="inline-block w-1.5 h-1.5 ml-1.5 rounded-full bg-[var(--rok-blue-accent)] animate-pulse align-middle"
-                      />
-                    </div>
-                  </div>
-                )}
-              </div>
-            </div>
-          ) : !gearOpen ? (
-            <div
-              data-testid="voice-call-rolling-caption"
-              className="px-4 py-1.5 text-[12px] text-[var(--rok-text-muted)] text-center shrink-0"
-            >
-              {bi('实时语音字幕将显示在这里', 'Live voice captions appear here', lang)}
-            </div>
-          ) : null}
-
-          {gearOpen && (
-            <div className="px-4 py-3 border-b border-[var(--rok-border-subtle)] max-h-[230px] overflow-y-auto bg-[var(--rok-bg-card)]/60 shrink-0">
-              {renderSettingsBody(false)}
-            </div>
-          )}
-
-          {/* Reply Input + Manual Commit */}
-          <div className="px-3.5 pt-1 pb-2.5 space-y-2 shrink-0">
-            {vadPacing === 'manual' && phase === 'live' && !muted && (
-              <button
-                type="button"
-                data-testid="voice-manual-commit-btn"
-                onClick={handleManualCommit}
-                className="w-full h-9 rounded-full bg-[var(--rok-blue-accent)] text-white text-[12.5px] font-semibold inline-flex items-center justify-center gap-1.5 shadow-sm hover:opacity-90 transition cursor-pointer active:scale-[0.98]"
-              >
-                <Send className="w-3.5 h-3.5" />
-                <span>{bi('说完发送', 'Done speaking', lang)}</span>
-              </button>
-            )}
-
-            {renderReplyForm()}
-          </div>
-
-          {/* Bottom 5-Control Phone Call Dock: [🎤] [🔊] [👁️] [⚙️] [🔴 📞 挂断] */}
-          <div className="px-3.5 py-2.5 border-t border-[var(--rok-border-subtle)] bg-[var(--rok-bg-card)]/55 flex items-center justify-between gap-2 shrink-0">
-            <button
-              type="button"
-              data-testid="voice-call-mute-btn"
-              aria-pressed={muted}
-              onClick={toggleMicMute}
-              aria-label={muted ? bi('取消静音', 'Unmute', lang) : bi('静音', 'Mute', lang)}
-              title={muted ? bi('取消静音', 'Unmute', lang) : bi('静音', 'Mute', lang)}
-              className={`w-10 h-10 rounded-full flex items-center justify-center transition cursor-pointer active:scale-95 ${
-                muted
-                  ? 'bg-[var(--rok-danger)]/15 border border-[var(--rok-danger)]/35 text-[var(--rok-danger)]'
-                  : 'bg-[var(--rok-bg-surface-2)] border border-[var(--rok-border-subtle)] text-[var(--rok-text-primary)] hover:bg-[var(--rok-border)]/60'
-              }`}
-            >
-              {muted ? <MicOff className="w-4 h-4" /> : <Mic className="w-4 h-4" />}
-            </button>
-
-            <button
-              type="button"
-              data-testid="voice-call-speaker-btn"
-              aria-pressed={speakerMuted}
-              onClick={() => setSpeakerMuted((s) => !s)}
-              aria-label={speakerMuted ? bi('开启扬声器', 'Unmute speaker', lang) : bi('扬声器', 'Speaker', lang)}
-              title={speakerMuted ? bi('开启扬声器', 'Unmute speaker', lang) : bi('扬声器', 'Speaker', lang)}
-              className={`w-10 h-10 rounded-full flex items-center justify-center transition cursor-pointer active:scale-95 ${
-                speakerMuted
-                  ? 'bg-[var(--rok-danger)]/15 border border-[var(--rok-danger)]/35 text-[var(--rok-danger)]'
-                  : 'bg-[var(--rok-bg-surface-2)] border border-[var(--rok-border-subtle)] text-[var(--rok-text-primary)] hover:bg-[var(--rok-border)]/60'
-              }`}
-            >
-              {speakerMuted ? <VolumeX className="w-4 h-4" /> : <Volume2 className="w-4 h-4" />}
-            </button>
-
-            <button
-              type="button"
-              data-testid="voice-call-vision-btn"
-              aria-pressed={screenVisionEnabled}
-              onClick={() => void toggleScreenVision()}
-              aria-label={
-                screenVisionEnabled
-                  ? bi('关闭实时看屏幕', 'Disable live screen vision', lang)
-                  : bi('实时看屏幕', 'Live screen vision', lang)
-              }
-              title={
-                screenVisionEnabled
-                  ? bi('关闭实时看屏幕（同时清空本通画面记忆）', 'Disable live screen vision (clears call screen memory)', lang)
-                  : bi('开启实时看屏幕（支持持续观看与回溯）', 'Enable live screen vision (continuous watch-along & recall)', lang)
-              }
-              className={`w-10 h-10 rounded-full flex items-center justify-center transition cursor-pointer active:scale-95 ${
-                screenVisionEnabled
-                  ? 'bg-[var(--rok-blue-accent)] text-white'
-                  : 'bg-[var(--rok-bg-surface-2)] border border-[var(--rok-border-subtle)] text-[var(--rok-text-primary)] hover:bg-[var(--rok-border)]/60'
-              }`}
-            >
-              {screenVisionEnabled ? <Eye className="w-4 h-4" /> : <EyeOff className="w-4 h-4" />}
-            </button>
-
-            <button
-              type="button"
-              data-testid="voice-call-settings-btn"
-              aria-pressed={gearOpen}
-              onClick={() => {
-                setGearOpen((g) => !g);
-                setTransferOpen(false);
-              }}
-              aria-label={bi('通话设置', 'Call settings', lang)}
-              title={bi('通话设置', 'Call settings', lang)}
-              className={`w-10 h-10 rounded-full flex items-center justify-center transition cursor-pointer active:scale-95 ${
-                gearOpen
-                  ? 'bg-[var(--rok-text-primary)] text-[var(--rok-bg-card)]'
-                  : 'bg-[var(--rok-bg-surface-2)] border border-[var(--rok-border-subtle)] text-[var(--rok-text-primary)] hover:bg-[var(--rok-border)]/60'
-              }`}
-            >
-              <Settings className="w-4 h-4" />
-            </button>
-
-            <button
-              type="button"
-              data-testid="voice-call-end-btn"
-              onClick={endCall}
-              aria-label={bi('挂断', 'End call', lang)}
-              title={bi('挂断', 'End call', lang)}
-              className="h-10 px-4 rounded-full bg-[#EF4444] text-white inline-flex items-center justify-center gap-1.5 text-[13px] font-semibold shadow-sm hover:opacity-90 transition cursor-pointer active:scale-95"
-            >
-              <PhoneOff className="w-4 h-4" />
-              <span>{bi('挂断', 'End', lang)}</span>
-            </button>
-          </div>
-        </div>
-      </div>
-    </div>
+    <VoiceCallModalView
+        activity={activity}
+        agent={agent}
+        agents={agents}
+        audioLevel={audioLevel}
+        cancellingTask={cancellingTask}
+        elapsedSec={elapsedSec}
+        endCall={endCall}
+        gearOpen={gearOpen}
+        handleCancelRunningTask={handleCancelRunningTask}
+        handleManualCommit={handleManualCommit}
+        handleTransferCall={handleTransferCall}
+        hasConversation={hasConversation}
+        isAgentRunning={isAgentRunning}
+        isCompactHero={isCompactHero}
+        isOrbActive={isOrbActive}
+        lang={lang}
+        micFault={micFault}
+        micStatus={micStatus}
+        muted={muted}
+        phase={phase}
+        renderMicPermissionBanner={renderMicPermissionBanner}
+        renderReplyForm={renderReplyForm}
+        renderSettingsBody={renderSettingsBody}
+        ringScale={ringScale}
+        screenVisionEnabled={screenVisionEnabled}
+        setGearOpen={setGearOpen}
+        setMicFault={setMicFault}
+        setMinimized={setMinimized}
+        setPhase={setPhase}
+        setReconnectAttempt={setReconnectAttempt}
+        setSpeakerMuted={setSpeakerMuted}
+        setTransferOpen={setTransferOpen}
+        setVoiceError={setVoiceError}
+        speakerMuted={speakerMuted}
+        startMicRef={startMicRef}
+        statusText={statusText}
+        streamingBotLine={streamingBotLine}
+        toggleMicMute={toggleMicMute}
+        toggleScreenVision={toggleScreenVision}
+        transcriptLines={transcriptLines}
+        transcriptScrollRef={transcriptScrollRef}
+        transferOpen={transferOpen}
+        transferring={transferring}
+        vadPacing={vadPacing}
+        voiceError={voiceError}
+      />
   );
 };
