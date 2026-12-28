@@ -5450,8 +5450,18 @@ export class AgentKernel {
           }
           combinedRefs.push(...this.extractInlineMessageAttachments(m));
           const rawMsgText = m.content || carriedAttachmentText;
+          const peerSenderLabel = m.fromAgent?.name ?? m.fromAgent?.id ?? 'peer agent';
+          const peerTargetArg = m.fromAgent?.name
+            ? `toAgentName="${m.fromAgent.name}"`
+            : m.fromAgent?.id
+              ? `toAgentId="${m.fromAgent.id}"`
+              : '';
+          const peerReplyHint =
+            conversation.isGroup || !peerTargetArg
+              ? ''
+              : `\n(Peer-bot message: your chat replies are not delivered to ${peerSenderLabel}. If a reply is needed, call message_agent with ${peerTargetArg} and put your final reply in message; skip replying if no further response is needed, to avoid ping-pong loops.)`;
           const baseMsgText = m.fromAgent
-            ? `[Message from ${m.fromAgent.name ?? m.fromAgent.id ?? 'peer agent'}]: ${rawMsgText}`
+            ? `[Message from ${peerSenderLabel}]: ${rawMsgText}${peerReplyHint}`
             : rawMsgText;
           const entryTsMs = (e as { timestampMs?: unknown }).timestampMs;
           const msgText = `${baseMsgText}${formatEntryTimestampSuffix(entryTsMs)}`;
