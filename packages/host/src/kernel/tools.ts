@@ -77,7 +77,13 @@ import { isOasisAvailable, runOasisAction } from './oasis-browser.js';
 import { resolveEffectiveProactiveCallEnabled } from './proactive.js';
 import { compileVmprintPdf, type VmprintMargins, type VmprintPageSize, type VmprintPreset } from './vmprint-doc.js';
 import { registerToolHints } from './engine/tool-hints.js';
-import type { PromptRole } from './prompt-assembler.js';
+import {
+  buildRokBotAppUiDirective,
+  isBuiltinRokBotAppUiSkillRef,
+  ROKBOT_APP_UI_SKILL_ID,
+  type PromptLocale,
+  type PromptRole,
+} from './prompt-assembler.js';
 import { stripThinkTagBlocks } from './providers/think-tag-filter.js';
 import type { FetchLike, ToolSpec } from './providers/types.js';
 import { isValidCron, type AutomationScheduler } from './scheduler.js';
@@ -1135,7 +1141,8 @@ export const KERNEL_TOOL_SPECS: ToolSpec[] = [
   },
   {
     name: 'load_skill',
-    description: 'Load full Markdown instructions for a cataloged skill on demand by skillId or name.',
+    description:
+      'Load full Markdown instructions for a cataloged or built-in skill on demand by skillId or name (e.g. "rokbot-app-ui" for live RokBot UI & settings links).',
     parameters: {
       type: 'object',
       properties: {
@@ -2271,6 +2278,7 @@ export function registerBuiltinToolHints(): void {
     'HostSystemInfo',
     'ReadSpilledOutput',
     'ToolSearch',
+    'load_skill',
     'ManageGoal',
     'ManagePlan',
     'TeamTasks',
@@ -2661,6 +2669,7 @@ export interface ToolRunnerHooks {
   }) => { ok: boolean; entryId?: string; error?: string };
   onSkillsChanged?: (agentId: string, ownerUserId: string) => void;
   getModelSummaryLabel?: (agentId: string) => string;
+  getPromptLocale?: () => PromptLocale;
   fetchImpl?: FetchLike;
 }
 
@@ -4926,6 +4935,9 @@ export class ToolRunner {
       const description = typeof args.description === 'string' ? args.description.trim() : '';
       const content = String(args.content ?? args.body ?? '');
       if (!name) return { output: { error: 'name is required' }, isError: true };
+      if ((skillId && isBuiltinRokBotAppUiSkillRef(skillId)) || isBuiltinRokBotAppUiSkillRef(name)) {
+        return { output: { error: `Built-in read-only skill cannot be modified: ${ROKBOT_APP_UI_SKILL_ID}` }, isError: true };
+      }
       const now = Date.now();
       const existing = skillId
         ? (this.db.db
@@ -4954,6 +4966,9 @@ export class ToolRunner {
     if (toolName === 'DeleteSkill') {
       const skillId = String(args.id ?? args.skillId ?? '').trim();
       if (!skillId) return { output: { error: 'id is required' }, isError: true };
+      if (isBuiltinRokBotAppUiSkillRef(skillId)) {
+        return { output: { error: `Built-in read-only skill cannot be deleted: ${ROKBOT_APP_UI_SKILL_ID}` }, isError: true };
+      }
       const info = this.db.db
         .prepare('DELETE FROM skills WHERE id = ? AND agent_id = ?')
         .run(skillId, agentId);
@@ -6155,6 +6170,9 @@ export class ToolRunner {
       const callerUser = this.db.getUserById(userId);
       const isAdmin = callerUser?.role === 'admin';
       const explicitSkillId = typeof args.skillId === 'string' && args.skillId.trim() ? args.skillId.trim() : null;
+      if ((explicitSkillId && isBuiltinRokBotAppUiSkillRef(explicitSkillId)) || isBuiltinRokBotAppUiSkillRef(skillName)) {
+        return { output: { error: `Built-in read-only skill cannot be modified: ${ROKBOT_APP_UI_SKILL_ID}` }, isError: true };
+      }
       const existing = explicitSkillId
         ? (this.db.db
             .prepare(
@@ -6288,6 +6306,33 @@ export class ToolRunner {
       const skillId = typeof (args.skillId ?? args.id) === 'string' ? String(args.skillId ?? args.id).trim() : '';
       const name = typeof args.name === 'string' ? args.name.trim() : '';
       if (!skillId && !name) return { output: { error: 'skillId or name is required' }, isError: true };
+      if (isBuiltinRokBotAppUiSkillRef(skillId) || isBuiltinRokBotAppUiSkillRef(name)) {
+        const hostSettingsForUrl = this.db.getHostSettings(userId) as { publicUrl?: string };
+        const livePublicUrl =
+          String(hostSettingsForUrl?.publicUrl || process.env.ROKBOT_PUBLIC_URL || '')
+            .trim()
+            .replace(/\/+$/, '') || undefined;
+        const resolvedBox = this.boxManager.resolveBoxForAgent(convId, userId);
+        const locale: PromptLocale = this.hooks.getPromptLocale?.() ?? 'en';
+        const guide = buildRokBotAppUiDirective(livePublicUrl, { boxMode: resolvedBox.mode, locale });
+        const agentHint =
+          locale === 'zh'
+            ? `\n\n> 当前会话 \`agentId\` 为 \`${agentId}\`（链接中出现 \`<agentId>\` 时请直接替换为 \`${agentId}\`）。`
+            : `\n\n> Current session \`agentId\`: \`${agentId}\` (replace \`<agentId>\` with \`${agentId}\` where applicable).`;
+        return {
+          output: {
+            ok: true,
+            id: ROKBOT_APP_UI_SKILL_ID,
+            name: 'RokBot App UI & Settings Links',
+            description: 'Live verified RokBot Desktop/Web settings, drawer, connector, action, and Admin Console links.',
+            readOnly: true,
+            builtin: true,
+            locale,
+            boxMode: resolvedBox.mode,
+            content: `${guide}${agentHint}`,
+          },
+        };
+      }
       type SkillRow = { id: string; name: string; description: string; content: string };
       let row: SkillRow | undefined;
       if (skillId) {

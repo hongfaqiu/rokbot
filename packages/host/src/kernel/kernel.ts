@@ -1889,6 +1889,7 @@ export class AgentKernel {
           const c = this.router.resolveCandidates(agentId)[0];
           return c ? `${c.providerId}/${c.model}` : 'default';
         },
+        getPromptLocale: () => this.prompts.settingsStore.getLocale(),
         isDemoLlmMode: () => this.isDemoLlmMode(),
         onTranscriptAppended: (agentId, ownerUserId, entry) => {
           this.bus.publish(

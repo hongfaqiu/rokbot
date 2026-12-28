@@ -39,36 +39,17 @@ async function startHost() {
 }
 
 describe('issue #507 Bug 7: compact Chinese base prompt, upgrade-resilient overrides & Admin UI', () => {
-  it('provides compact Chinese base prompt retaining all deep links, core tools, and security guardrails', () => {
+  it('provides compact Chinese base prompt with on-demand rokbot-app-ui stub retaining core tools and security guardrails', async () => {
     const zhParent = buildBasePromptForRole('parent', undefined, { locale: 'zh' });
     const zhTok = estimateTextTokens(zhParent);
-    expect(zhParent.length).toBeLessThan(7_500);
-    expect(zhTok).toBeLessThan(5_800);
+    expect(zhParent.length).toBeLessThan(5_800);
+    expect(zhTok).toBeLessThan(4_600);
+    expect(zhParent).toContain('load_skill({ skillId: "rokbot-app-ui" })');
+    expect(zhParent).not.toContain('rokbot://app/v1/settings/models');
+    expect(zhParent).not.toContain('rokbot://app/v1/settings/appearance');
 
-    for (const section of [
-      'models',
-      'usage',
-      'appearance',
-      'suggestions',
-      'proactive',
-      'computers',
-      'connectors',
-      'autoreview',
-      'diagnostics',
-      'updates',
-      'about',
-      'account',
-    ]) {
-      expect(zhParent, `missing settings/${section}`).toContain(`rokbot://app/v1/settings/${section}`);
-    }
     for (const marker of [
-      'sand-skill:list',
-      'rokbot://app/v1/connectors?tab=catalog',
-      'rokbot://app/v1/connectors?tab=cua',
-      'rokbot://app/v1/connectors?tab=accounts',
-      'rokbot://app/v1/connectors?tab=permissions',
-      '/admin/#/models',
-      '/admin/#/media',
+      'rokbot-app-ui',
       'request_connector_auth',
       'SendToUser',
       'render_card',
@@ -95,6 +76,35 @@ describe('issue #507 Bug 7: compact Chinese base prompt, upgrade-resilient overr
       expect(zhParent, `missing marker ${marker}`).toContain(marker);
     }
 
+    const zhUiDirective = buildRokBotAppUiDirective(undefined, { locale: 'zh' });
+    for (const section of [
+      'models',
+      'usage',
+      'appearance',
+      'suggestions',
+      'proactive',
+      'computers',
+      'connectors',
+      'autoreview',
+      'diagnostics',
+      'updates',
+      'about',
+      'account',
+    ]) {
+      expect(zhUiDirective, `missing settings/${section}`).toContain(`rokbot://app/v1/settings/${section}`);
+    }
+    for (const link of [
+      'sand-skill:list',
+      'rokbot://app/v1/connectors?tab=catalog',
+      'rokbot://app/v1/connectors?tab=cua',
+      'rokbot://app/v1/connectors?tab=accounts',
+      'rokbot://app/v1/connectors?tab=permissions',
+      '/admin/#/models',
+      '/admin/#/media',
+    ]) {
+      expect(zhUiDirective, `missing link ${link}`).toContain(link);
+    }
+
     const zhUiWithUrl = buildRokBotAppUiDirective('https://bot.example.com', { locale: 'zh' });
     expect(zhUiWithUrl).toContain('https://bot.example.com/admin/#/models');
     expect(zhUiWithUrl).toContain('https://bot.example.com/admin/#/media');
@@ -102,6 +112,53 @@ describe('issue #507 Bug 7: compact Chinese base prompt, upgrade-resilient overr
     const zhUiNoBox = buildRokBotAppUiDirective(undefined, { boxMode: 'none', locale: 'zh' });
     expect(zhUiNoBox).not.toContain('rokbot://app/v1/computer/<agentId>');
     expect(zhUiNoBox).toContain('rokbot://app/v1/voice/<agentId>');
+
+    // Live built-in read-only skill honors locale, publicUrl, boxMode, alias lookup, and rejects writes/deletes/reviews
+    const { server, userId } = await startHost();
+    server.kernel.prompts.settingsStore.setLocale('zh');
+    server.db.setHostSettings(userId, 'admin', { publicUrl: 'https://live.example.com' });
+    const prevBoxMode = process.env.ROKBOT_BOX_MODE;
+    process.env.ROKBOT_BOX_MODE = 'none';
+    try {
+      const res = await server.kernel.tools.execute('main', userId, 'load_skill', { skillId: 'rokbot-app-ui' });
+      expect(res.isError).toBeFalsy();
+      const out = res.output as { ok: boolean; readOnly: boolean; builtin: boolean; locale: string; boxMode: string; content: string };
+      expect(out.ok).toBe(true);
+      expect(out.readOnly).toBe(true);
+      expect(out.builtin).toBe(true);
+      expect(out.locale).toBe('zh');
+      expect(out.content).toContain('https://live.example.com/admin/#/models');
+      expect(out.content).toContain('https://live.example.com/admin/#/media');
+      expect(out.content).not.toContain('rokbot://app/v1/computer/<agentId>');
+      expect(out.content).toContain('rokbot://app/v1/voice/<agentId>');
+      expect(out.content).toContain('`main`');
+
+      const aliasRes = await server.kernel.tools.execute('main', userId, 'load_skill', { name: 'app-ui' });
+      expect(aliasRes.isError).toBeFalsy();
+      expect((aliasRes.output as { id?: string }).id).toBe('rokbot-app-ui');
+
+      const updRes = await server.kernel.tools.execute('main', userId, 'UpdateSkill', {
+        id: 'rokbot-app-ui',
+        name: 'rokbot-app-ui',
+        content: 'tampered',
+      });
+      expect(updRes.isError).toBe(true);
+
+      const delRes = await server.kernel.tools.execute('main', userId, 'DeleteSkill', {
+        skillId: 'rokbot-app-ui',
+      });
+      expect(delRes.isError).toBe(true);
+
+      const propRes = await server.kernel.tools.execute('main', userId, 'ProposeSkillUpdate', {
+        skillId: 'rokbot-app-ui',
+        skillName: 'rokbot-app-ui',
+        content: 'tampered',
+      });
+      expect(propRes.isError).toBe(true);
+    } finally {
+      if (prevBoxMode === undefined) delete process.env.ROKBOT_BOX_MODE;
+      else process.env.ROKBOT_BOX_MODE = prevBoxMode;
+    }
   });
 
   it('adapts Chinese base prompts accurately across host and none modes and uses Chinese cohort directives', async () => {
@@ -231,7 +288,7 @@ describe('issue #507 Bug 7: compact Chinese base prompt, upgrade-resilient overr
     const setZhJson = (await setZh.json()) as { locale: string; prompts: Array<{ role: string; charCount: number }> };
     expect(setZhJson.locale).toBe('zh');
     const zhParentMeta = setZhJson.prompts.find((p) => p.role === 'parent')!;
-    expect(zhParentMeta.charCount).toBeLessThan(7_500);
+    expect(zhParentMeta.charCount).toBeLessThan(5_800);
 
     const getDetail = await fetch(`${server.url}/admin/api/prompts/parent?includePresets=1`, {
       headers: { Cookie: cookie, 'x-rokbot-csrf': '1' },
