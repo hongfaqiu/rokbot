@@ -7010,21 +7010,30 @@ export async function handleAdminApi(
       sendJson(res, 200, { ok: false, latencyMs: 0, detail: 'No external memory provider selected' });
       return true;
     }
-    const apiKey =
-      typeof body.apiKey === 'string' && body.apiKey.trim()
-        ? body.apiKey.trim()
-        : deps.db.getExternalMemoryApiKey();
+    const requestedBaseUrl = typeof body.baseUrl === 'string' ? body.baseUrl.trim() : saved.baseUrl;
+    const sameOriginAsSaved = (() => {
+      try {
+        if (!saved.baseUrl?.trim()) return false;
+        const a = new URL(requestedBaseUrl || saved.baseUrl);
+        const b = new URL(saved.baseUrl);
+        return a.origin === b.origin && provider === saved.provider;
+      } catch {
+        return false;
+      }
+    })();
+    const providedApiKey = typeof body.apiKey === 'string' && body.apiKey.trim() ? body.apiKey.trim() : null;
+    const apiKey = providedApiKey ?? (sameOriginAsSaved ? deps.db.getExternalMemoryApiKey() : null);
     const adapter = createExternalMemoryProvider(
       {
         provider,
         mode: body.mode === 'recall_and_write' ? 'recall_and_write' : saved.mode,
-        baseUrl: typeof body.baseUrl === 'string' ? body.baseUrl : saved.baseUrl,
+        baseUrl: requestedBaseUrl,
         hasApiKey: Boolean(apiKey),
         apiKeyMasked: '',
         namespace: typeof body.namespace === 'string' ? body.namespace : saved.namespace,
         timeoutMs: typeof body.timeoutMs === 'number' ? body.timeoutMs : saved.timeoutMs,
         allowLocalhost: typeof body.allowLocalhost === 'boolean' ? body.allowLocalhost : saved.allowLocalhost,
-        headers: saved.headers,
+        headers: sameOriginAsSaved ? saved.headers : {},
       },
       apiKey,
     );

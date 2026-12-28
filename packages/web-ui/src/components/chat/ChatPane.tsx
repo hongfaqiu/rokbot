@@ -876,6 +876,7 @@ export const ChatPane: React.FC<{ isCompact?: boolean }> = ({ isCompact = false 
             {/* Unified Task Progress Capsule & Control Center */}
             {activeBackgroundTasks > 0 && (
               <TaskCapsule
+                key={agent.id}
                 agent={agent}
                 lang={lang}
                 capsuleOpen={capsuleOpen}

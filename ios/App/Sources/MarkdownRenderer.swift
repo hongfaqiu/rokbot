@@ -209,7 +209,7 @@ enum MarkdownInlineAttributedBuilder {
     }
 
     private static let pluginPathRegex: NSRegularExpression? = try? NSRegularExpression(
-        pattern: #"`(/(?:plugins|plugin-ui)/[A-Za-z0-9._-]+(?:/[^\s`]+)?|/local/plugins/[A-Za-z0-9._-]+/ui(?:/[^\s`]+)?)`|(?<![A-Za-z0-9_/\(\[`])(/(?:plugins|plugin-ui)/[A-Za-z0-9._-]+(?:/[A-Za-z0-9._~:/?#\[\]@!$&'()*+,;=-]*[A-Za-z0-9/_~-])?|/local/plugins/[A-Za-z0-9._-]+/ui(?:/[A-Za-z0-9._~:/?#\[\]@!$&'()*+,;=-]*[A-Za-z0-9/_~-])?)"#
+        pattern: #"`(/(?:plugins|plugin-ui)/[A-Za-z0-9._-]+(?:/[^\s`]+)?|/local/plugins/[A-Za-z0-9._-]+/ui(?:/[^\s`]+)?)`|(?<![A-Za-z0-9_/\(\[`=])(/(?:plugins|plugin-ui)/[A-Za-z0-9._-]+(?:/[A-Za-z0-9._~:/?#\[\]@!$&'()*+,;=%-]*[A-Za-z0-9/_~%-])?|/local/plugins/[A-Za-z0-9._-]+/ui(?:/[A-Za-z0-9._~:/?#\[\]@!$&'()*+,;=%-]*[A-Za-z0-9/_~%-])?)"#
     )
 
     private static let pluginConvRegex: NSRegularExpression? = try? NSRegularExpression(

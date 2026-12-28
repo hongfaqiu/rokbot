@@ -2114,9 +2114,10 @@ public final class ChatViewModel {
 
         case "task-progress":
             guard event.payload["agentId"]?.text == agentId else { return }
-            let snap = event.payload["snapshot"] ?? event.payload["activeProgress"]
-            activeProgress = snap.flatMap(AgentActiveProgress.init(json:))
-            taskProgressText = snap?["summary"]?.text ?? snap?["title"]?.text ?? snap?["currentStep"]?.text ?? activeProgress?.headline
+            let rawSnap = event.payload["snapshot"]
+            let progressJSON = rawSnap?["activeProgress"] ?? rawSnap ?? event.payload["activeProgress"]
+            activeProgress = progressJSON.flatMap { $0.isNull ? nil : AgentActiveProgress(json: $0) }
+            taskProgressText = progressJSON?["summary"]?.text ?? progressJSON?["title"]?.text ?? progressJSON?["currentStep"]?.text ?? activeProgress?.headline
             recomputeBackgroundTasks()
 
         default:

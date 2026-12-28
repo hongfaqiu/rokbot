@@ -208,6 +208,12 @@ const MEMBER_ALLOWED_METHODS = new Set([
   'createAgentWorkflow',
   'getAgentTodos',
   'getSubagents',
+  'stopSubagent',
+  'getSessionProjection',
+  'cancelActiveTool',
+  'stopBackgroundJob',
+  'resolvePlanMode',
+  'controlAgentGoal',
   'getAgentTasks',
   'createAgentTask',
   'updateAgentTask',
@@ -954,6 +960,14 @@ export class RpcRouter {
             unreadCount: 0,
           });
           if (updated) {
+            const readAct = this.deps.db.markAgentActivityRead(auth.user.id, id);
+            if (readAct > 0) {
+              this.deps.bus.publish(
+                'activity-inbox',
+                { action: 'updated', agentId: id },
+                { ownerUserId: auth.user.id, agentId: id },
+              );
+            }
             this.deps.bus.publish(
               'agent-upserted',
               { activeAgentId: id, agent: this.deps.db.toAgentSummary(updated, slim) },
@@ -993,6 +1007,14 @@ export class RpcRouter {
             unreadCount: 0,
           });
           if (updated) {
+            const readAct = this.deps.db.markAgentActivityRead(auth.user.id, id);
+            if (readAct > 0) {
+              this.deps.bus.publish(
+                'activity-inbox',
+                { action: 'updated', agentId: id },
+                { ownerUserId: auth.user.id, agentId: id },
+              );
+            }
             this.deps.bus.publish(
               'agent-upserted',
               { activeAgentId: id, agent: this.deps.db.toAgentSummary(updated, slim) },
@@ -1161,6 +1183,14 @@ export class RpcRouter {
         this.deps.db.clearTranscript(id);
         this.deps.kernel.invalidateSentPrefixState(id);
         this.deps.db.updateAgentFields(id, { awaitingUserResponse: null, hasUnread: false, unreadCount: 0 });
+        const readAct = this.deps.db.markAgentActivityRead(auth.user.id, id, { includeApprovals: true });
+        if (readAct > 0) {
+          this.deps.bus.publish(
+            'activity-inbox',
+            { action: 'updated', agentId: id },
+            { ownerUserId: auth.user.id, agentId: id },
+          );
+        }
         this.deps.bus.publish('transcript', { type: 'snapshot', activeAgentId: id, entries: [] }, { ownerUserId: rec.ownerUserId, agentId: id });
         this.deps.bus.publish('agent-upserted', { activeAgentId: id, agent: this.deps.db.toAgentSummary(this.deps.db.getAgentRecord(id)!, slim) }, { ownerUserId: rec.ownerUserId, agentId: id });
         return null;
@@ -1190,6 +1220,14 @@ export class RpcRouter {
         this.deps.kernel.invalidateSentPrefixState(id);
         this.deps.db.expirePendingApprovalsForEntries(id, branchedIds);
         this.deps.db.updateAgentFields(id, { awaitingUserResponse: null });
+        const readAct = this.deps.db.markAgentActivityRead(auth.user.id, id);
+        if (readAct > 0) {
+          this.deps.bus.publish(
+            'activity-inbox',
+            { action: 'updated', agentId: id },
+            { ownerUserId: auth.user.id, agentId: id },
+          );
+        }
         const updatedRec = this.deps.db.recomputeLastActivityAt(id) ?? this.deps.db.getAgentRecord(id)!;
         const entries = this.deps.db.getTranscriptTail(id, undefined, 500).entries;
         this.deps.bus.publish('transcript', { type: 'snapshot', activeAgentId: id, entries }, { ownerUserId: rec.ownerUserId, agentId: id });

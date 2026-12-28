@@ -2201,14 +2201,18 @@ export function linkifyBarePluginPaths(
       return line;
     }
     if (inFence) return line;
-    // Split by inline code spans so we don't mutate code blocks (MdCode handles backtick plugin paths directly)
-    const parts = line.split(/(`[^`]*`)/g);
+    // Skip markdown reference link definitions `[label]: /plugins/...`
+    if (/^\s*\[[^\]]+\]:\s/.test(line)) return line;
+    // Split by inline code spans (supporting multi-backtick spans) and markdown links so labels/code are untouched
+    const parts = line.split(/((`+)[^`]*\2|\[[^\]]*\]\([^)]*\))/g);
     return parts
       .map((part, idx) => {
-        if (idx % 2 === 1) return part; // inline code
+        if (!part || idx % 3 !== 0) return part; // inline code span, backtick capture, or markdown link
         return part.replace(BARE_PLUGIN_PATH_RE, (full, prefix: string, rawPath: string, offset: number) => {
-          // Skip markdown link destination `](`
+          // Skip markdown link destination `](`, query param `=/plugins/...`, or URL inside `://`
           if (prefix === '(' && offset > 0 && part[offset - 1] === ']') return full;
+          if (prefix === '=' || prefix.endsWith('=')) return full;
+          if (offset > 0 && part[offset - 1] === '=') return full;
           const clean = rawPath.replace(/[.,;:)。，；：）]+$/, '');
           const trailing = rawPath.slice(clean.length);
           const matched = matchActivePluginDeepLink(clean, rules);

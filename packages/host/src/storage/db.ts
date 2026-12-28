@@ -1,4 +1,4 @@
-import { createHmac } from 'node:crypto';
+import { createHash, createHmac } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import type Database from 'better-sqlite3';
@@ -2716,9 +2716,10 @@ export class HostDatabase {
           .prepare('SELECT id FROM registered_computers WHERE user_id = ?')
           .all(userId) as Array<{ id: string }>;
         const ownedIds = new Set(ownedRows.map((r) => r.id));
+        const syntheticBoxIds = new Set(['boxd-primary', 'local-virtual', 'host-local']);
         const scoped: Record<string, LocalToolPermission> = {};
         for (const [mid, mode] of Object.entries(sanitized)) {
-          if (ownedIds.has(mid)) {
+          if (ownedIds.has(mid) || syntheticBoxIds.has(mid)) {
             scoped[mid] = mode;
           }
         }
@@ -4978,6 +4979,7 @@ export class HostDatabase {
   private syncMemoryItemFtsRow(row: MemoryItemRow): void {
     try {
       this.db.prepare('DELETE FROM memory_items_fts WHERE item_id = ?').run(row.id);
+      if (row.status !== 'active') return;
       this.db
         .prepare(
           'INSERT INTO memory_items_fts (item_id, scope, owner_id, title, content, tags) VALUES (?, ?, ?, ?, ?, ?)',
@@ -5108,7 +5110,7 @@ export class HostDatabase {
     const nextHash =
       patch.contentHash ??
       (patch.content !== undefined
-        ? createHmac('sha256', 'rokbot-mem').update(nextContent.toLowerCase().replace(/\s+/g, ' ').trim()).digest('hex').slice(0, 24)
+        ? createHash('sha256').update(nextContent.toLowerCase().replace(/\s+/g, ' ').trim()).digest('hex').slice(0, 24)
         : existing.contentHash);
     const nextStatus = patch.status ?? existing.status;
     const nextInvalid =
@@ -5183,7 +5185,15 @@ export class HostDatabase {
          WHERE id = ? AND status = 'active'`,
       )
       .run(newId, nowMs, nowMs, oldId);
-    return res.changes > 0;
+    if (res.changes > 0) {
+      try {
+        this.db.prepare('DELETE FROM memory_items_fts WHERE item_id = ?').run(oldId);
+      } catch {
+        // ignore if FTS unavailable
+      }
+      return true;
+    }
+    return false;
   }
 
   reinforceMemoryItem(id: string, nowMs = Date.now(), addEntryIds: string[] = []): MemoryItemRow | null {

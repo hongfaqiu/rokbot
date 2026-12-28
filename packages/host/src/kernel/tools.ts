@@ -9,8 +9,8 @@ import {
   type ResolvedExecutionCapabilities,
 } from '../box/client.js';
 import { HOST_LOCAL_COMPUTER_ID } from '../box/host-cua-driver.js';
-import { HostLocalBoxClient } from '../box/host-local-box.js';
-import { detectHostSecretScanCommand } from '../box/os-sandbox.js';
+import { HostLocalBoxClient, sanitizeHostChildEnv } from '../box/host-local-box.js';
+import { detectHostSecretScanCommand, resolveHostSandboxMode, wrapCommandWithOsSandbox } from '../box/os-sandbox.js';
 import { CUA_DRIVER_TOOLS } from '../connectors/catalog.js';
 import type { ConnectorsManager } from '../connectors/manager.js';
 import { getPluginEngine } from '../plugins/engine.js';
@@ -3132,12 +3132,13 @@ export class ToolRunner {
     toolName: string,
     args: Record<string, unknown>,
     requestId?: string,
+    conversationAgentId?: string,
   ): ApprovalCheck {
     const settings = this.db.getHostSettings(userId);
     const sig = buildActionSignature(toolName, args);
     const legacySig = `${toolName}:${JSON.stringify(args)}`;
 
-    if (this.hooks.planMode?.isToolBlockedByPlanMode(agentId, toolName, args)) {
+    if (this.hooks.planMode?.isToolBlockedByPlanMode(conversationAgentId ?? agentId, toolName, args)) {
       return {
         required: false,
         blocked: true,
@@ -6638,11 +6639,20 @@ export class ToolRunner {
           if (resolvedCwd && (!hasExplicitCwd || resolvedCwd === caps.workspaceRoot)) {
             fs.mkdirSync(resolvedCwd, { recursive: true });
           }
+          const sanitizedBaseEnv = sanitizeHostChildEnv(process.env);
+          const wrappedBg = wrapCommandWithOsSandbox('/bin/sh', ['-c', cmd], {
+            mode: resolveHostSandboxMode(),
+            workspaceRoot: caps.workspaceRoot,
+          });
           const job = this.hooks.backgroundJobs.startJob({
             agentId: convId,
             command: cmd,
             cwd: resolvedCwd,
+            baseEnv: sanitizedBaseEnv,
             env: { ...(sessionState?.env ?? {}), ...env },
+            secretsToScrub: plaintexts,
+            spawnCommand: wrappedBg.cmd,
+            spawnArgs: wrappedBg.args,
             timeoutMs: typeof args.timeoutMs === 'number' ? args.timeoutMs : undefined,
           });
           this.hooks.onProgressStateChanged?.(convId);

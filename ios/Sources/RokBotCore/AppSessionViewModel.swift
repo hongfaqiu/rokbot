@@ -2515,8 +2515,9 @@ public final class AppSessionViewModel {
 
         case "task-progress":
             if let agentId = event.payload["agentId"]?.text, !agentId.isEmpty {
-                let snap = event.payload["snapshot"] ?? event.payload["activeProgress"]
-                let parsed = snap.flatMap(AgentActiveProgress.init(json:))
+                let rawSnap = event.payload["snapshot"]
+                let progressJSON = rawSnap?["activeProgress"] ?? rawSnap ?? event.payload["activeProgress"]
+                let parsed = progressJSON.flatMap { $0.isNull ? nil : AgentActiveProgress(json: $0) }
                 home.updateAgentActiveProgress(agentId: agentId, progress: parsed)
             }
             activeTranscriptListener?(event)

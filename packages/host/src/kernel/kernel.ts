@@ -1068,58 +1068,61 @@ export class AgentKernel {
           } else {
             this.lastStickyWorkerByConv.set(record.conversationAgentId, stickyEntry);
           }
-          // Ensure high-usage idle sticky workers are evaluated by idle auto-compaction
+          // Ensure high-usage idle sticky workers are evaluated by idle auto-compaction without fabricating usage
           const estWorker = this.lastObservedWorkerContext.get(record.id)?.inputTokens ?? 0;
           const estMain = this.lastObservedContext.get(record.conversationAgentId)?.inputTokens ?? 0;
-          const win = this.router.resolveCandidates(record.conversationAgentId)[0]?.contextWindowTokens ?? 128_000;
           const highEst = Math.max(estMain, estWorker);
           if (highEst > 0) {
-            this.idleCompaction.markActivity(record.conversationAgentId, Math.max(highEst, Math.floor(win * 0.56)));
+            this.idleCompaction.markActivity(record.conversationAgentId, highEst);
           }
         }
         const skipWake = this.backgroundWakeSkip.delete(record.id);
         this.subagentLiveActivity.delete(record.id);
-        if (record.background && !(this.pendingWorkLedger.shuttingDown && outcome.status !== 'done')) {
-          this.pendingWorkLedger.disarmSubagent(record.conversationAgentId, record.id);
-        }
-        if (this.db.db.open && !(this.pendingWorkLedger.shuttingDown && outcome.status !== 'done')) {
-          this.syncActiveProgress(record.conversationAgentId, { publish: true });
+        if (record.origin !== 'voice') {
+          if (record.background && !(this.pendingWorkLedger.shuttingDown && outcome.status !== 'done')) {
+            this.pendingWorkLedger.disarmSubagent(record.conversationAgentId, record.id);
+          }
+          if (this.db.db.open && !(this.pendingWorkLedger.shuttingDown && outcome.status !== 'done')) {
+            this.syncActiveProgress(record.conversationAgentId, { publish: true });
+          }
         }
         if (!this.db.db.open) return;
         const conv = this.db.getAgentRecord(record.conversationAgentId);
         const ownerId = conv?.ownerUserId;
         if (!ownerId) return;
-        const kind = outcome.status === 'done' ? 'subagent-completed' : 'subagent-failed';
-        const title =
-          outcome.status === 'done'
-            ? `Subagent completed (${record.subagentType})`
-            : outcome.status === 'aborted'
-              ? `Subagent stopped (${record.subagentType})`
-              : `Subagent failed (${record.subagentType})`;
-        const body = (outcome.status === 'done' ? outcome.result : outcome.error || outcome.result).slice(0, 300);
-        const subAct = this.db.createActivityItem({
-          userId: ownerId,
-          agentId: record.conversationAgentId,
-          kind,
-          title,
-          body,
-          payload: {
-            parentAgentId: record.parentAgentId,
-            subagentId: record.id,
-            subagentType: record.subagentType,
-            status: outcome.status,
-            stepsCompleted: outcome.stepsCompleted,
-            ...(record.origin ? { origin: record.origin } : {}),
-          },
-        });
-        if (skipWake) {
-          this.db.markActivityRead(ownerId, subAct.id);
-        } else {
-          this.bus.publish(
-            'activity-inbox',
-            { action: 'created', itemId: subAct.id, agentId: record.conversationAgentId },
-            { ownerUserId: ownerId, agentId: record.conversationAgentId },
-          );
+        if (record.origin !== 'voice') {
+          const kind = outcome.status === 'done' ? 'subagent-completed' : 'subagent-failed';
+          const title =
+            outcome.status === 'done'
+              ? `Subagent completed (${record.subagentType})`
+              : outcome.status === 'aborted'
+                ? `Subagent stopped (${record.subagentType})`
+                : `Subagent failed (${record.subagentType})`;
+          const body = (outcome.status === 'done' ? outcome.result : outcome.error || outcome.result).slice(0, 300);
+          const subAct = this.db.createActivityItem({
+            userId: ownerId,
+            agentId: record.conversationAgentId,
+            kind,
+            title,
+            body,
+            payload: {
+              parentAgentId: record.parentAgentId,
+              subagentId: record.id,
+              subagentType: record.subagentType,
+              status: outcome.status,
+              stepsCompleted: outcome.stepsCompleted,
+              ...(record.origin ? { origin: record.origin } : {}),
+            },
+          });
+          if (skipWake) {
+            this.db.markActivityRead(ownerId, subAct.id);
+          } else {
+            this.bus.publish(
+              'activity-inbox',
+              { action: 'created', itemId: subAct.id, agentId: record.conversationAgentId },
+              { ownerUserId: ownerId, agentId: record.conversationAgentId },
+            );
+          }
         }
 
         // Voice-origin workers report back strictly within the voice call instead of waking main chat.
@@ -1227,7 +1230,7 @@ export class AgentKernel {
     });
     this.db.getLiveWorkersForAgent = (agentId: string) => {
       const now = Date.now();
-      const runningSubs = this.subagents.listRunningSubagents(agentId);
+      const runningSubs = this.subagents.listRunningForConversation(agentId, { excludeOrigin: 'voice' });
       const ledgerByWorkId = new Map(
         this.pendingWorkLedger
           .listLiveWork(agentId)
@@ -1705,7 +1708,7 @@ export class AgentKernel {
     return this.router.isDemoForAgent(agentId, 'voiceCall');
   }
 
-  private getLatestVisibleNonVoiceReplyPreview(agentId: string): string | null {
+  private getLatestVisibleNonVoiceReplyPreview(agentId: string, maxChars = 160): string | null {
     try {
       const tail = this.db.getTranscriptTail(agentId, undefined, 24).entries;
       for (let i = tail.length - 1; i >= 0; i--) {
@@ -1716,12 +1719,12 @@ export class AgentKernel {
           if (msg?.channel === 'voice' || e.voiceCallId) continue;
           const raw = typeof msg?.content === 'string' ? msg.content : typeof msg?.text === 'string' ? msg.text : '';
           const cleaned = stripThinkTagBlocks(raw).replace(/\s+/g, ' ').trim();
-          if (cleaned) return cleaned.slice(0, 160);
+          if (cleaned) return cleaned.slice(0, maxChars);
         } else if (e.kind === 'message' && e.role === 'assistant') {
           if (e.channel === 'voice' || e.voiceCallId) continue;
           const raw = typeof e.content === 'string' ? e.content : '';
           const cleaned = stripThinkTagBlocks(raw).replace(/\s+/g, ' ').trim();
-          if (cleaned) return cleaned.slice(0, 160);
+          if (cleaned) return cleaned.slice(0, maxChars);
         }
       }
     } catch {
@@ -1942,16 +1945,16 @@ export class AgentKernel {
     }
 
     const subagentType = this.inferVoiceSubagentType(params.task, params.includeLiveScreen);
-    const lockKey = subagentType === 'computerUse' ? 'desktop-gui' : null;
+    const lockKey = subagentType === 'computerUse' ? `${params.userId}:desktop-gui` : null;
     if (lockKey) {
       const holder = this.workerResourceLock.getHolder(lockKey);
       if (holder && this.subagents.getSubagent(holder)?.status === 'running') {
         return {
           ok: false,
           status: 'locked',
-          resource: lockKey,
+          resource: 'desktop-gui',
           holderId: holder,
-          error: `Desktop or workspace resource "${lockKey}" is currently busy with another running task.`,
+          error: `Desktop or workspace resource "desktop-gui" is currently busy with another running task.`,
         };
       }
     }
@@ -1984,9 +1987,9 @@ export class AgentKernel {
         return {
           ok: false,
           status: 'locked',
-          resource: lockKey,
+          resource: 'desktop-gui',
           holderId: lockRes.holderId,
-          error: `Desktop or workspace resource "${lockKey}" is currently busy with another running task.`,
+          error: `Desktop or workspace resource "desktop-gui" is currently busy with another running task.`,
         };
       }
     }
@@ -2512,17 +2515,20 @@ export class AgentKernel {
     }
     this.pendingWorkerWakeups.clear();
     this.backgroundJobs.shutdownAll();
-    const parentIds = new Set<string>(this.activeAborts.keys());
-    for (const w of this.pendingWorkLedger.listLiveWork()) {
-      parentIds.add(w.agentId);
-    }
-    for (const parentId of parentIds) {
-      this.subagents.abortAllForParent(parentId, 'Host shutting down');
-    }
+    this.subagents.abortAll('Host shutting down');
     for (const ac of this.activeAborts.values()) {
       ac.abort();
     }
     this.activeAborts.clear();
+    if (this.pendingSidecars.size > 0) {
+      await Promise.race([
+        Promise.allSettled([...this.pendingSidecars]),
+        new Promise<void>((resolve) => {
+          const t = setTimeout(resolve, 2000);
+          t.unref?.();
+        }),
+      ]);
+    }
     if (this.queues.size > 0) {
       await Promise.race([
         Promise.allSettled([...this.queues.values()]),
@@ -2964,7 +2970,7 @@ export class AgentKernel {
       };
 
       const applyAbortAndPivot = () => {
-        if (mainActive) {
+        if (this.turnSteer.isActive(input.agentId)) {
           this.turnSteer.trySteer(input.agentId, { text: promptText, entryId: createdUserEntry?.id });
           this.turnSteer.cancelActiveTool(input.agentId);
           emitSteerAck(
@@ -2973,16 +2979,18 @@ export class AgentKernel {
           );
           return true;
         }
-        const activeWorker = runningWorkers[0];
-        if (activeWorker) {
-          this.subagents.abortSubagent(activeWorker.id, 'user abort-and-pivot');
+        const liveNonVoiceWorkers = this.subagents.listRunningForConversation(input.agentId, { excludeOrigin: 'voice' });
+        if (liveNonVoiceWorkers.length > 0) {
+          for (const w of liveNonVoiceWorkers) {
+            this.subagents.abortSubagent(w.id, 'user abort-and-pivot');
+          }
           emitSteerAck(
             'abort-pivot',
             isZhPrompt ? '好的，我先停掉手头这步…' : 'Got it — stopping this step now…',
           );
           if (isPureStopOnlyMessage(promptText)) {
             this.syncActiveProgress(input.agentId, { publish: true });
-            if (!this.subagents.hasRunningSubagents(input.agentId)) {
+            if (!this.subagents.hasRunningForConversation(input.agentId, { excludeOrigin: 'voice' })) {
               const settledRec = this.db.updateAgentFields(input.agentId, { isRunning: false });
               if (settledRec) {
                 this.bus.publish(
@@ -3017,11 +3025,20 @@ export class AgentKernel {
         if (!hasDecisionGate) {
           if (!this.isDemoLlmMode() && isUnrelatedChatMessage(promptText)) {
             const sidePromise = (async () => {
-              const ok = await this.runSidecarQuickReply(agent, input.userId, promptText);
+              let ok = false;
+              try {
+                ok = await this.runSidecarQuickReply(agent, input.userId, promptText);
+              } catch {
+                ok = false;
+              }
               if (ok) return;
               if (this.turnSteer.isActive(input.agentId)) {
                 this.turnSteer.trySteer(input.agentId, { text: promptText, entryId: createdUserEntry?.id });
                 emitSteerAck('append', isZhPrompt ? '已收到，将在下一步处理' : 'Received — applying next step');
+              } else {
+                this.enqueueTurn(input.agentId, () =>
+                  this.executeTurn(input.agentId, input.userId, promptText, createdUserEntry?.id),
+                );
               }
             })();
             this.pendingSidecars.add(sidePromise);
@@ -3347,12 +3364,13 @@ export class AgentKernel {
   interruptAgentRun(agentId: string): { accepted: true } {
     this.agentEpochs.set(agentId, (this.agentEpochs.get(agentId) ?? 0) + 1);
     this.onboardingInFlight.delete(agentId);
+    this.cancelScheduledGoalRound(agentId);
     const ac = this.activeAborts.get(agentId);
     if (ac) {
       ac.abort();
       this.activeAborts.delete(agentId);
     }
-    this.subagents.abortAllForParent(agentId, 'Parent run interrupted');
+    this.subagents.abortAllForConversation(agentId, 'Parent run interrupted');
     this.summarizer.abortForAgent(agentId);
     void drainPendingWrites(this.checkpointWrites);
     const updated = this.db.updateAgentFields(agentId, {
@@ -7655,7 +7673,7 @@ export class AgentKernel {
         activeGoal.mode === 'same_session' &&
         !currentRecForPost?.awaitingUserResponse
       ) {
-        const replyPreview = this.getLatestVisibleNonVoiceReplyPreview(convId) ?? '';
+        const replyPreview = this.getLatestVisibleNonVoiceReplyPreview(convId, 4000) ?? '';
         const marker = parseGoalStatusMarker(replyPreview);
         const progressFp = this.workingState.computeProgressFingerprint(convId);
         const roundTokens =
@@ -8747,7 +8765,14 @@ export class AgentKernel {
       shouldResumeTurn = true;
     }
 
-    if (agent && shouldResumeTurn && parkedBatch && parkedBatch.remainingCalls.length > 0) {
+    if (
+      agent &&
+      shouldResumeTurn &&
+      !expired &&
+      params.decision !== 'deny' &&
+      parkedBatch &&
+      parkedBatch.remainingCalls.length > 0
+    ) {
       // Execute any remaining sibling tool calls from the paused assistant turn in strict order.
       for (let idx = 0; idx < parkedBatch.remainingCalls.length; idx++) {
         const sibling = parkedBatch.remainingCalls[idx]!;
@@ -8873,17 +8898,25 @@ export class AgentKernel {
           timestampMs: Date.now(),
         });
         this.bus.publish('transcript', { type: 'appended', agentId: params.agentId, entry: tcEntry }, { ownerUserId: agent.ownerUserId, agentId: params.agentId });
-        const execRes = await this.tools.execute(
-          parkedBatch.speakerId,
-          parkedBatch.userId,
-          sibling.outerToolName,
-          sibling.arguments,
-          {
-            conversationAgentId: params.agentId,
-            requestId: parkedBatch.requestId,
-            hostApproved: true,
-          },
-        );
+        let execRes: ToolExecutionResult;
+        try {
+          execRes = await this.tools.execute(
+            parkedBatch.speakerId,
+            parkedBatch.userId,
+            sibling.outerToolName,
+            sibling.arguments,
+            {
+              conversationAgentId: params.agentId,
+              requestId: parkedBatch.requestId,
+              hostApproved: true,
+            },
+          );
+        } catch (err) {
+          execRes = {
+            output: { error: err instanceof Error ? err.message : String(err) },
+            isError: true,
+          };
+        }
         const tcDone = this.db.updateTranscriptEntry(params.agentId, {
           ...tcEntry,
           status: execRes.isError ? 'error' : 'done',
@@ -8920,7 +8953,7 @@ export class AgentKernel {
           const outClause = approvedToolSummary ? `\n\nTool output summary:\n${approvedToolSummary}` : '';
           const resumeHint = `[Group room resume after 1:1 approval] Your pending action (${realToolName ?? 'tool'}) was ${decisionLabel} by the user in your 1:1 DM.${outClause}\n\nContinue and post the outcome directly in this group chat "${originGroup.name}".`;
           void this.runHiddenTurn(originGroup.id, userId, resumeHint, { role: 'parent', groupSpeakerIds: [speakerId] });
-        } else if (!this.activeAborts.has(params.agentId) && !this.queues.has(params.agentId)) {
+        } else {
           this.runFollowUpTurn(params.agentId, userId, '');
         }
       }
@@ -10947,16 +10980,16 @@ export class AgentKernel {
       });
     }
 
-    const lockKey = params.subagentType === 'computerUse' ? 'desktop-gui' : null;
+    const lockKey = params.subagentType === 'computerUse' ? `${params.userId}:desktop-gui` : null;
     if (lockKey) {
       const holder = this.workerResourceLock.getHolder(lockKey);
       if (holder && this.subagents.getSubagent(holder)?.status === 'running') {
         return {
           ok: false,
           status: 'locked',
-          resource: lockKey,
+          resource: 'desktop-gui',
           holderId: holder,
-          error: `Shared resource "${lockKey}" is currently held by running worker ${holder}. Wait for it or pass worktree: true.`,
+          error: `Shared resource "desktop-gui" is currently held by running worker ${holder}. Wait for it or pass worktree: true.`,
         };
       }
     }
@@ -10984,7 +11017,7 @@ export class AgentKernel {
       const lockRes = this.workerResourceLock.acquire(lockKey, record.id);
       if (!lockRes.acquired) {
         this.subagents.abortSubagent(record.id, `Resource lock contention: ${lockKey}`);
-        return { ok: false, status: 'locked', resource: lockKey, holderId: lockRes.holderId };
+        return { ok: false, status: 'locked', resource: 'desktop-gui', holderId: lockRes.holderId };
       }
     }
     if (!background) {
@@ -11295,6 +11328,12 @@ export class AgentKernel {
       updatedAtMs: Date.now(),
     });
     this.syncActiveProgress(agentId, { publish: true });
+    if (nextStatus === 'active') {
+      const ownerId = this.db.getAgentRecord(agentId)?.ownerUserId ?? '';
+      if (ownerId) {
+        this.scheduleGoalRound(agentId, ownerId, goal.version);
+      }
+    }
     return { ok: true, goal };
   }
 
@@ -12279,7 +12318,13 @@ export class AgentKernel {
     const stickyWorker = this.getRecentStickyWorker(agentId);
     const stickyWorkerId = stickyWorker?.subagentId ?? null;
     const workerMap = new Map<string, WorkerContextSnapshot>();
-    const liveSubs = this.subagents.listSubagents(agentId);
+    const liveSubs = this.subagents
+      .listSubagents(agentId)
+      .concat(
+        this.subagents
+          .listRunningForConversation(agentId, { excludeOrigin: 'voice' })
+          .filter((r) => r.parentAgentId !== agentId),
+      );
     const persistedSubs = this.db.db.open
       ? this.db.listSubagentSessionsForConversation(agentId, 16)
       : [];
@@ -12473,6 +12518,8 @@ export class AgentKernel {
           cacheWriteTokens: cacheWrite,
           hitRatio: used > 0 && cacheRead > 0 ? Number((cacheRead / used).toFixed(4)) : 0,
         },
+        ...(existing?.breakdown ? { breakdown: existing.breakdown } : {}),
+        ...(existing?.usageTotals ? { usageTotals: existing.usageTotals } : {}),
         ...(existing?.worktreeBranch ? { worktreeBranch: existing.worktreeBranch } : {}),
         startedAtMs: r.startedAtMs,
         ...(r.endedAtMs ? { endedAtMs: r.endedAtMs } : {}),

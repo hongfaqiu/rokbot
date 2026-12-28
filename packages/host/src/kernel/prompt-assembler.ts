@@ -1381,16 +1381,6 @@ export class PromptAssembler {
         );
       }
       sections.push({ tier: 'bot', key: 'remote_box', content: boxLines.join('\n') });
-      if (!memoryMounts && params.syncedAttachments && params.syncedAttachments.length > 0) {
-        sections.push({
-          tier: 'bot',
-          key: 'synced_attachments',
-          content: [
-            '## Turn attachments synced to Box',
-            ...params.syncedAttachments.map((a) => `- "${a.name}": \`${a.boxPath}\``),
-          ].join('\n'),
-        });
-      }
     }
 
     /* --------------- 2b. DYNAMIC RUNTIME CONTEXT (BOT TAIL) -------------- */
@@ -1400,6 +1390,21 @@ export class PromptAssembler {
       key: 'timezone',
       content: `## Current date & time zone\n- Time zone: ${tz}\n- Local date: ${formattedDate}`,
     });
+    if (
+      params.boxMode !== 'host' &&
+      !memoryMounts &&
+      params.syncedAttachments &&
+      params.syncedAttachments.length > 0
+    ) {
+      sections.push({
+        tier: 'bot',
+        key: 'synced_attachments',
+        content: [
+          '## Turn attachments synced to Box',
+          ...params.syncedAttachments.map((a) => `- "${a.name}": \`${a.boxPath}\``),
+        ].join('\n'),
+      });
+    }
 
     const botMem = this.db.getAgentMemory(speaker.id);
     const userMem = this.db.getUserMemory(userId);
