@@ -177,8 +177,13 @@ export const AgentSummarySchema = z.object({
   isMain: z.preprocess((v) => (typeof v === 'boolean' ? v : undefined), z.boolean().optional()),
   isGroup: tolerantBool(false).default(false),
   executionMode: z.preprocess(
-    (v) => (v === 'inherit' || v === 'adaptive' || v === 'single' || v === 'frontdesk' ? v : undefined),
-    z.enum(['inherit', 'adaptive', 'single', 'frontdesk']).optional(),
+    (v) =>
+      v === 'inherit' || v === 'adaptive' || v === 'single'
+        ? v
+        : v === 'frontdesk'
+          ? 'adaptive'
+          : undefined,
+    z.enum(['inherit', 'adaptive', 'single']).optional(),
   ),
   memberIds: z.preprocess(
     (v) => (Array.isArray(v) ? v.filter((x): x is string => typeof x === 'string') : []),
@@ -234,12 +239,11 @@ export function parseTolerantAgentSummary(raw: unknown): AgentSummary | null {
     ...(typeof rec.notificationsEnabled === 'boolean' ? { notificationsEnabled: rec.notificationsEnabled } : {}),
     ...(typeof rec.notifyOnUpdatesEnabled === 'boolean' ? { notifyOnUpdatesEnabled: rec.notifyOnUpdatesEnabled } : {}),
     ...(typeof rec.isGroup === 'boolean' ? { isGroup: rec.isGroup } : {}),
-    ...(rec.executionMode === 'inherit' ||
-    rec.executionMode === 'adaptive' ||
-    rec.executionMode === 'single' ||
-    rec.executionMode === 'frontdesk'
+    ...(rec.executionMode === 'inherit' || rec.executionMode === 'adaptive' || rec.executionMode === 'single'
       ? { executionMode: rec.executionMode }
-      : {}),
+      : rec.executionMode === 'frontdesk'
+        ? { executionMode: 'adaptive' }
+        : {}),
     ...(typeof rec.isMain === 'boolean' ? { isMain: rec.isMain } : {}),
     ...(typeof rec.ownerUserId === 'string' ? { ownerUserId: rec.ownerUserId } : {}),
     ...(typeof rec.ownerUsername === 'string' ? { ownerUsername: rec.ownerUsername } : {}),
@@ -250,10 +254,10 @@ export function parseTolerantAgentSummary(raw: unknown): AgentSummary | null {
   return recovered.success ? recovered.data : null;
 }
 
-export const ExecutionModeSchema = z.enum(['adaptive', 'single', 'frontdesk']);
+export const ExecutionModeSchema = z.enum(['adaptive', 'single']);
 export type ExecutionMode = z.infer<typeof ExecutionModeSchema>;
 
-export const AgentExecutionModeSchema = z.enum(['inherit', 'adaptive', 'single', 'frontdesk']);
+export const AgentExecutionModeSchema = z.enum(['inherit', 'adaptive', 'single']);
 export type AgentExecutionMode = z.infer<typeof AgentExecutionModeSchema>;
 
 export const AutoReviewInstructionsSchema = z.object({

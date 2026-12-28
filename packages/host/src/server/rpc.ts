@@ -549,9 +549,9 @@ export class RpcRouter {
           if (profile.executionMode !== undefined) {
             const em = str(profile, 'executionMode', `${method}.profile`);
             if (em !== 'inherit' && em !== 'adaptive' && em !== 'single' && em !== 'frontdesk') {
-              throw badRequest(`${method}.profile.executionMode: must be inherit, adaptive, single, or frontdesk`);
+              throw badRequest(`${method}.profile.executionMode: must be inherit, adaptive, or single`);
             }
-            patch.executionMode = em;
+            patch.executionMode = em === 'frontdesk' ? 'adaptive' : em;
           }
         } else if (args.avatarStyle === undefined && args.executionMode === undefined) {
           throw badRequest(`${method}: args.profile: must be object`);
@@ -562,9 +562,9 @@ export class RpcRouter {
         if (args.executionMode !== undefined) {
           const em = str(args, 'executionMode', method);
           if (em !== 'inherit' && em !== 'adaptive' && em !== 'single' && em !== 'frontdesk') {
-            throw badRequest(`${method}: args.executionMode: must be inherit, adaptive, single, or frontdesk`);
+            throw badRequest(`${method}: args.executionMode: must be inherit, adaptive, or single`);
           }
-          patch.executionMode = em;
+          patch.executionMode = em === 'frontdesk' ? 'adaptive' : em;
         }
         const updated = this.deps.db.updateAgentFields(id, patch)!;
         const summary = this.deps.db.toAgentSummary(updated, slim);

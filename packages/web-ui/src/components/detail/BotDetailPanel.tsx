@@ -1945,8 +1945,8 @@ export const BotDetailPanel: React.FC<{ isCompact?: boolean }> = ({ isCompact = 
                 </div>
                 <div className="text-[11.5px] text-[var(--rok-text-muted)] mt-0.5 leading-relaxed">
                   {bi(
-                    '懒双脑（默认）在常规回合零额外开销，仅在长命令或并发任务时自动分叉并后台推进。',
-                    'Adaptive (default) keeps zero overhead on normal turns and auto-forks or promotes background work when busy.',
+                    '自适应（默认）在常规回合零额外开销，仅在长命令或并发任务时自动分叉并后台推进；单脑为严格串行单循环。',
+                    'Adaptive (default) keeps zero overhead on normal turns and auto-forks or promotes background work when busy; Single runs strictly serially.',
                     lang,
                   )}
                 </div>
@@ -1955,12 +1955,12 @@ export const BotDetailPanel: React.FC<{ isCompact?: boolean }> = ({ isCompact = 
                 {(
                   [
                     { id: 'inherit', zh: '跟随全局', en: 'Inherit' },
-                    { id: 'adaptive', zh: '懒双脑', en: 'Adaptive' },
+                    { id: 'adaptive', zh: '自适应', en: 'Adaptive' },
                     { id: 'single', zh: '单脑', en: 'Single' },
-                    { id: 'frontdesk', zh: '双脑前台', en: 'Frontdesk' },
                   ] as const
                 ).map((opt) => {
-                  const curExecMode = agent.executionMode ?? 'inherit';
+                  const rawExecMode = (agent.executionMode as string | undefined) ?? 'inherit';
+                  const curExecMode = rawExecMode === 'frontdesk' ? 'adaptive' : rawExecMode;
                   const active = curExecMode === opt.id;
                   return (
                     <button

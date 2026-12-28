@@ -998,7 +998,7 @@ export class RokBotApi {
       avatarStyle?: BotAvatarStyleId;
       voiceId?: string;
       voiceSpeed?: number;
-      executionMode?: 'inherit' | 'adaptive' | 'single' | 'frontdesk';
+      executionMode?: 'inherit' | 'adaptive' | 'single';
     },
   ): Promise<AgentSummary> {
     return this.transport.rpc('updateAgent', { id, profile });

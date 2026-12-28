@@ -11604,8 +11604,8 @@ export class AgentKernel {
     return resolveEffectiveExecutionMode(settings, agentRec);
   }
 
-  isDualBrainFrontdeskEnabled(userId: string, agentId?: string): boolean {
-    return this.resolveAgentExecutionMode(userId, agentId) === 'frontdesk';
+  isDualBrainFrontdeskEnabled(_userId: string, _agentId?: string): boolean {
+    return false;
   }
 
   getRecentStickyWorker(
@@ -11634,7 +11634,7 @@ export class AgentKernel {
     bubbleApprovals?: boolean;
   }): Promise<Record<string, unknown>> {
     const executionMode = this.resolveAgentExecutionMode(params.userId, params.conversationAgentId);
-    const forceAsyncFrontdesk = executionMode === 'frontdesk';
+    const forceAsyncFrontdesk = false;
     const effectiveFork =
       typeof params.fork === 'boolean'
         ? params.fork

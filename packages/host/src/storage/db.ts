@@ -248,12 +248,15 @@ export const USER_SCOPED_SETTING_KEYS = new Set<string>([
 const FORBIDDEN_RECORD_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
 
 export function normalizeExecutionMode(raw: unknown): ExecutionMode | undefined {
-  if (raw === 'adaptive' || raw === 'single' || raw === 'frontdesk') return raw;
+  if (raw === 'single') return 'single';
+  if (raw === 'adaptive' || raw === 'frontdesk') return 'adaptive';
   return undefined;
 }
 
 export function normalizeAgentExecutionMode(raw: unknown): AgentExecutionMode {
-  if (raw === 'adaptive' || raw === 'single' || raw === 'frontdesk' || raw === 'inherit') return raw;
+  if (raw === 'inherit') return 'inherit';
+  if (raw === 'single') return 'single';
+  if (raw === 'adaptive' || raw === 'frontdesk') return 'adaptive';
   return 'inherit';
 }
 
@@ -261,13 +264,11 @@ export function resolveEffectiveExecutionMode(
   hostSettings: Pick<HostSettings, 'executionMode' | 'dualBrainFrontdesk'>,
   agent?: Pick<AgentRecord, 'executionMode'> | null,
 ): ExecutionMode {
-  if (process.env.ROKBOT_DUAL_BRAIN_FRONTDESK === '1') return 'frontdesk';
   if (process.env.ROKBOT_DUAL_BRAIN_FRONTDESK === '0') return 'single';
+  if (process.env.ROKBOT_DUAL_BRAIN_FRONTDESK === '1') return 'adaptive';
   const agentMode = normalizeAgentExecutionMode(agent?.executionMode);
   if (agentMode !== 'inherit') return agentMode;
-  const globalMode = normalizeExecutionMode(hostSettings.executionMode);
-  if (globalMode) return globalMode;
-  return hostSettings.dualBrainFrontdesk === true ? 'frontdesk' : 'adaptive';
+  return normalizeExecutionMode(hostSettings.executionMode) ?? 'adaptive';
 }
 
 export function isLocalToolPermission(value: unknown): value is LocalToolPermission {
@@ -2741,8 +2742,8 @@ export class HostDatabase {
     };
     merged.highRiskCommandApprovalEnabled = globalSettings.highRiskCommandApprovalEnabled !== false;
     const resolvedGlobalExecMode = normalizeExecutionMode(globalSettings.executionMode);
-    merged.executionMode = resolvedGlobalExecMode ?? (globalSettings.dualBrainFrontdesk === true ? 'frontdesk' : 'adaptive');
-    merged.dualBrainFrontdesk = merged.executionMode === 'frontdesk';
+    merged.executionMode = resolvedGlobalExecMode ?? 'adaptive';
+    merged.dualBrainFrontdesk = false;
     if (!Array.isArray(merged.pinnedAgentIds)) {
       merged.pinnedAgentIds = [];
     }
@@ -2844,10 +2845,10 @@ export class HostDatabase {
         if (k === 'executionMode') {
           const nm = normalizeExecutionMode(v);
           if (!nm) {
-            throw badRequest('executionMode must be one of: adaptive, single, frontdesk');
+            throw badRequest('executionMode must be one of: adaptive, single');
           }
           globalSettings.executionMode = nm;
-          globalSettings.dualBrainFrontdesk = nm === 'frontdesk';
+          globalSettings.dualBrainFrontdesk = false;
           globalDirty = true;
           fields.push('executionMode', 'dualBrainFrontdesk');
           continue;
@@ -2856,9 +2857,9 @@ export class HostDatabase {
           if (typeof v !== 'boolean') {
             throw badRequest('dualBrainFrontdesk must be a boolean');
           }
-          globalSettings.dualBrainFrontdesk = v;
+          globalSettings.dualBrainFrontdesk = false;
           if (!('executionMode' in patch)) {
-            globalSettings.executionMode = v ? 'frontdesk' : 'adaptive';
+            globalSettings.executionMode = 'adaptive';
             fields.push('executionMode');
           }
           globalDirty = true;

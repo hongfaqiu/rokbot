@@ -178,23 +178,23 @@ function writeSseToolCall(
 }
 
 describe('RokBot Harness v4: Adaptive Lazy Dual-Brain', () => {
-  describe('1. Three-tier execution mode resolution, per-bot override & backward compat', () => {
-    it('defaults to adaptive, honors legacy dualBrainFrontdesk, per-bot overrides, and env flags', () => {
+  describe('1. Two-mode execution resolution (adaptive | single), per-bot override & legacy migration', () => {
+    it('keeps only adaptive and single, silently migrates legacy frontdesk/dualBrainFrontdesk to adaptive, and honors env flags', () => {
       expect(resolveEffectiveExecutionMode({})).toBe('adaptive');
-      expect(resolveEffectiveExecutionMode({ dualBrainFrontdesk: true })).toBe('frontdesk');
+      expect(resolveEffectiveExecutionMode({ dualBrainFrontdesk: true })).toBe('adaptive');
       expect(resolveEffectiveExecutionMode({ executionMode: 'single', dualBrainFrontdesk: true })).toBe('single');
       expect(resolveEffectiveExecutionMode({ executionMode: 'adaptive' }, { executionMode: 'inherit' })).toBe('adaptive');
-      expect(resolveEffectiveExecutionMode({ executionMode: 'adaptive' }, { executionMode: 'frontdesk' })).toBe('frontdesk');
-      expect(resolveEffectiveExecutionMode({ executionMode: 'frontdesk' }, { executionMode: 'single' })).toBe('single');
+      expect(resolveEffectiveExecutionMode({ executionMode: 'adaptive' }, { executionMode: 'frontdesk' as never })).toBe('adaptive');
+      expect(resolveEffectiveExecutionMode({ executionMode: 'frontdesk' as never }, { executionMode: 'single' })).toBe('single');
 
       process.env.ROKBOT_DUAL_BRAIN_FRONTDESK = '1';
-      expect(resolveEffectiveExecutionMode({ executionMode: 'single' }, { executionMode: 'single' })).toBe('frontdesk');
+      expect(resolveEffectiveExecutionMode({ executionMode: 'single' }, { executionMode: 'single' })).toBe('adaptive');
 
       process.env.ROKBOT_DUAL_BRAIN_FRONTDESK = '0';
-      expect(resolveEffectiveExecutionMode({ executionMode: 'frontdesk' }, { executionMode: 'frontdesk' })).toBe('single');
+      expect(resolveEffectiveExecutionMode({ executionMode: 'adaptive' }, { executionMode: 'adaptive' })).toBe('single');
     });
 
-    it('persists executionMode per agent and exposes it in inspectContext()', () => {
+    it('persists executionMode per agent, retires isDualBrainFrontdeskEnabled, and exposes mode in inspectContext()', () => {
       const { server, admin } = createServerAndAdmin();
       const bot = server.db.listAllAgentRecords()[0]!;
 
@@ -202,11 +202,12 @@ describe('RokBot Harness v4: Adaptive Lazy Dual-Brain', () => {
       expect(server.kernel.isDualBrainFrontdeskEnabled(admin.id, bot.id)).toBe(false);
       expect(server.kernel.inspectContext(bot.id, false).executionMode).toBe('adaptive');
 
-      server.db.updateAgentFields(bot.id, { executionMode: 'frontdesk' });
-      expect(server.db.getAgentRecord(bot.id)?.executionMode).toBe('frontdesk');
-      expect(server.kernel.resolveAgentExecutionMode(admin.id, bot.id)).toBe('frontdesk');
-      expect(server.kernel.isDualBrainFrontdeskEnabled(admin.id, bot.id)).toBe(true);
-      expect(server.kernel.inspectContext(bot.id, false).executionMode).toBe('frontdesk');
+      // Legacy 'frontdesk' silently normalizes to 'adaptive'
+      server.db.updateAgentFields(bot.id, { executionMode: 'frontdesk' as never });
+      expect(server.db.getAgentRecord(bot.id)?.executionMode).toBe('adaptive');
+      expect(server.kernel.resolveAgentExecutionMode(admin.id, bot.id)).toBe('adaptive');
+      expect(server.kernel.isDualBrainFrontdeskEnabled(admin.id, bot.id)).toBe(false);
+      expect(server.kernel.inspectContext(bot.id, false).executionMode).toBe('adaptive');
 
       server.db.updateAgentFields(bot.id, { executionMode: 'single' });
       expect(server.kernel.resolveAgentExecutionMode(admin.id, bot.id)).toBe('single');
@@ -214,7 +215,8 @@ describe('RokBot Harness v4: Adaptive Lazy Dual-Brain', () => {
 
       server.db.updateAgentFields(bot.id, { executionMode: 'inherit' });
       server.db.setHostSettings(admin.id, 'admin', { dualBrainFrontdesk: true });
-      expect(server.kernel.resolveAgentExecutionMode(admin.id, bot.id)).toBe('frontdesk');
+      expect(server.kernel.resolveAgentExecutionMode(admin.id, bot.id)).toBe('adaptive');
+      expect(server.kernel.isDualBrainFrontdeskEnabled(admin.id, bot.id)).toBe(false);
     });
   });
 

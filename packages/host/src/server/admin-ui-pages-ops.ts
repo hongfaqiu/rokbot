@@ -3024,7 +3024,10 @@ export const ADMIN_UI_PAGES_OPS_JS = `
         '<div class="row">' + switchHtml('tsNotifEnabled', tsNotif.isEnabled !== false) + '<span style="font-size:13px">' + t('默认开启桌面/主机通知', 'Enable notifications by default') + '</span></div>' +
         '<div class="row">' + switchHtml('tsSuggEnabled', tsSugg.enabled !== false) + '<span style="font-size:13px">' + t('默认开启输入建议与补全', 'Enable input suggestions & completion') + '</span></div>' +
         '<div class="row">' + switchHtml('tsHighRiskApproval', ts.highRiskCommandApprovalEnabled !== false) + '<span style="font-size:13px">' + t('高危命令二次审批（仅管理员可关闭）', 'High-risk command approval (admin-only override)') + '</span></div>' +
-        '<div class="row">' + switchHtml('tsDualBrainFrontdesk', Boolean(ts.dualBrainFrontdesk)) + '<span style="font-size:13px">' + t('强双脑前台统筹模式（关闭时默认走自适应懒双脑）', 'Force Dual-Brain Frontdesk mode (uses Adaptive Lazy Dual-Brain when off)') + '</span></div>' +
+        '<div class="field-group"><label class="field-label">' + t('默认执行模式', 'Default Execution Mode') + '</label><select id="tsExecutionMode" class="input">' +
+        '<option value="adaptive"' + (ts.executionMode !== 'single' ? ' selected' : '') + '>' + t('自适应模式（推荐）', 'Adaptive (Recommended)') + '</option>' +
+        '<option value="single"' + (ts.executionMode === 'single' ? ' selected' : '') + '>' + t('单脑模式（串行单循环）', 'Single-Brain (Serial)') + '</option>' +
+        '</select></div>' +
         '</div>' +
         '</div>' +
         '</div>' +
@@ -3281,7 +3284,7 @@ export const ADMIN_UI_PAGES_OPS_JS = `
         timeZone: tzVal,
         localToolPermission: document.getElementById('tsLocalToolPerm').value,
         highRiskCommandApprovalEnabled: Boolean(document.getElementById('tsHighRiskApproval').checked),
-        dualBrainFrontdesk: Boolean(document.getElementById('tsDualBrainFrontdesk').checked),
+        executionMode: document.getElementById('tsExecutionMode').value === 'single' ? 'single' : 'adaptive',
         notifications: {
           isEnabled: Boolean(document.getElementById('tsNotifEnabled').checked),
           frequency: document.getElementById('tsNotifFreq').value
