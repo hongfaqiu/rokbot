@@ -4,8 +4,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { sha256Hex, uuid } from '../util/ids.js';
-import type { BoxdExecRequest, BoxdExecResult, BoxdFork } from './client.js';
-import { BoxdError } from './client.js';
+import { BoxdError, type BoxdExecRequest, type BoxdExecResult, type BoxdFork } from './boxd-types.js';
 import { classifyShellCommandSafety, resolveHostSandboxMode, sandboxRuntimePath, wrapCommandWithOsSandbox } from './os-sandbox.js';
 import {
   clearHostGuiCapabilityCache,
@@ -247,12 +246,17 @@ export class HostLocalBoxClient implements BoxClientLike {
   private readonly allowedRoots: string[];
   private readonly blockedPaths: string[];
   private readonly isolatedParentGuards: HostIsolatedParentGuard[];
-  private readonly osDriver: HostOsDriver;
+  private driver?: HostOsDriver;
+  private pendingOperations = 0;
+  private retired = false;
   private timezone: string = Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC';
   private readonly startedAtMs = Date.now();
 
-  constructor(private readonly cfg: HostLocalBoxConfig) {
-    this.osDriver = cfg.osDriver ?? createHostOsDriver();
+  constructor(
+    private readonly cfg: HostLocalBoxConfig,
+    private onIdle?: () => void,
+  ) {
+    this.driver = cfg.osDriver;
     fs.mkdirSync(this.cfg.workspaceRoot, { recursive: true });
     fs.mkdirSync(this.cfg.agentHomeDir, { recursive: true });
     const rawRoots = [
@@ -289,6 +293,63 @@ export class HostLocalBoxClient implements BoxClientLike {
         ? { alsoAllowSubtree: resolveLongestExistingRealPath(path.resolve(g.alsoAllowSubtree)) }
         : {}),
     }));
+  }
+
+  // Capability probes and filesystem-only clients need no OS helper processes.
+  private get osDriver(): HostOsDriver {
+    this.assertAvailable();
+    return this.driver ??= createHostOsDriver();
+  }
+
+  private assertAvailable(): void {
+    if (this.retired && !this.pendingOperations) {
+      throw new BoxdError(503, 'unavailable', 'Host client has been released');
+    }
+  }
+
+  get released(): boolean { return this.retired; }
+
+  get busy(): boolean {
+    return this.runningExecs.size > 0 || this.pendingOperations > 0;
+  }
+
+  /** Explicit invalidation removes the cache entry immediately. Keep the
+   * underlying driver alive until outstanding calls and execs have drained. */
+  disposeWhenIdle(): void {
+    this.retired = true;
+    this.onIdle = undefined;
+    this.notifyIdle();
+  }
+
+  private notifyIdle(): void {
+    if (this.busy) return;
+    if (this.retired) {
+      const driver = this.driver;
+      this.driver = undefined;
+      try {
+        driver?.dispose?.();
+      } catch {
+        // A helper that already exited must not prevent an exec from settling.
+      }
+    } else {
+      this.onIdle?.();
+    }
+  }
+
+  /** A multi-step tool can await a settle delay between two driver calls. */
+  async withOperation<T>(run: () => Promise<T>): Promise<T> {
+    this.assertAvailable();
+    this.pendingOperations++;
+    try {
+      return await run();
+    } finally {
+      this.pendingOperations--;
+      this.notifyIdle();
+    }
+  }
+
+  private withDriver<T>(run: (driver: HostOsDriver) => Promise<T>): Promise<T> {
+    return this.withOperation(() => run(this.osDriver));
   }
 
   getWorkspaceRoot(): string {
@@ -563,6 +624,7 @@ export class HostLocalBoxClient implements BoxClientLike {
         if (killTimer) clearTimeout(killTimer);
         if (signal) signal.removeEventListener('abort', onExternalAbort);
         this.runningExecs.delete(id);
+        this.notifyIdle();
         cancelled = Boolean((child as ChildProcess & { __rokbotCancelled?: boolean }).__rokbotCancelled);
         if (errText && stderrBytes === 0) {
           stderrChunks.push(Buffer.from(errText, 'utf8'));
@@ -699,6 +761,7 @@ export class HostLocalBoxClient implements BoxClientLike {
       clearTimeout(timer);
       signal?.removeEventListener('abort', onAbort);
       this.runningExecs.delete(id);
+      this.notifyIdle();
       done = true;
       push({ type: 'error', error: { code: 'internal', message: err.message } });
     });
@@ -706,6 +769,7 @@ export class HostLocalBoxClient implements BoxClientLike {
       clearTimeout(timer);
       signal?.removeEventListener('abort', onAbort);
       this.runningExecs.delete(id);
+      this.notifyIdle();
       const cancelled = Boolean((child as ChildProcess & { __rokbotCancelled?: boolean }).__rokbotCancelled);
       done = true;
       push({
@@ -933,7 +997,7 @@ export class HostLocalBoxClient implements BoxClientLike {
       throw new BoxdError(501, 'unsupported', 'Host GUI is unavailable on this machine (headless/disabled)');
     }
     try {
-      const displays = await this.osDriver.getDisplays();
+      const displays = await this.withDriver((driver) => driver.getDisplays());
       const primary = displays.find((d) => d.isPrimary) ?? displays[0];
       if (primary) {
         return {
@@ -966,7 +1030,7 @@ export class HostLocalBoxClient implements BoxClientLike {
       throw new BoxdError(501, 'unsupported', 'Host screenshot is unavailable on this machine (headless/disabled)');
     }
     try {
-      const shot = await this.osDriver.screenshot({ format, quality, scale });
+      const shot = await this.withDriver((driver) => driver.screenshot({ format, quality, scale }));
       return {
         bytes: shot.bytes,
         contentType: shot.contentType,
@@ -988,7 +1052,7 @@ export class HostLocalBoxClient implements BoxClientLike {
       return { windows: [] };
     }
     try {
-      const windows = await this.osDriver.listWindows();
+      const windows = await this.withDriver((driver) => driver.listWindows());
       return { windows: windows as unknown as Record<string, unknown>[] };
     } catch {
       return { windows: [] };
@@ -1000,7 +1064,7 @@ export class HostLocalBoxClient implements BoxClientLike {
     if (!gui.available) {
       throw new BoxdError(501, 'unsupported', 'Host GUI is unavailable');
     }
-    const ok = await this.osDriver.focusWindow({ windowId: id, appName: id, title: id });
+    const ok = await this.withDriver((driver) => driver.focusWindow({ windowId: id, appName: id, title: id }));
     return { ok };
   }
 
@@ -1010,6 +1074,10 @@ export class HostLocalBoxClient implements BoxClientLike {
     method?: 'GET' | 'POST',
   ): Promise<Record<string, unknown>> {
     void method;
+    return this.withDriver(() => this.performWindowAction(route, body));
+  }
+
+  private async performWindowAction(route: string, body: Record<string, unknown>): Promise<Record<string, unknown>> {
     const gui = this.getGuiCapability();
     if (route === '/v1/screen') {
       return await this.screenInfo();
@@ -1141,12 +1209,12 @@ export class HostLocalBoxClient implements BoxClientLike {
   }
 
   async clipboardGet(): Promise<{ text: string }> {
-    return await this.osDriver.clipboardGet();
+    return await this.withDriver((driver) => driver.clipboardGet());
   }
 
   async clipboardSet(text: string): Promise<{ ok: boolean }> {
     try {
-      return await this.osDriver.clipboardSet(text);
+      return await this.withDriver((driver) => driver.clipboardSet(text));
     } catch (err) {
       throw new BoxdError(503, 'unavailable', err instanceof Error ? err.message : 'Clipboard write failed');
     }

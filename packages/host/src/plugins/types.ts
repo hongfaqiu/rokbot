@@ -373,6 +373,18 @@ export interface PluginRuntimePayload {
   plugins: InstalledPluginRecord[];
 }
 
+export interface UiTicketEntry {
+  pluginId: string;
+  userId: string;
+  expiresAtMs: number;
+}
+
+/** Read-only host capabilities used by the remote plugin proxies and watchers. */
+export interface RemotePluginHost {
+  getInstalled(pluginId: string): InstalledPluginRecord | null;
+  verifyUiTicketDetails(pluginId: string, ticket: string | null | undefined): UiTicketEntry | null;
+}
+
 export interface InstalledPluginRecord {
   id: string;
   name: string;

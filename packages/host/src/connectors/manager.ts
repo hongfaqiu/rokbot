@@ -32,7 +32,7 @@ import {
   executeNativeConnectorTool,
   testFeishuCredentials,
 } from './native-executors.js';
-import type { OAuthPkceManager } from './oauth.js';
+import type { AccountTokenRefresher } from './account-token.js';
 import { ConnectorPluginRegistry } from './plugin-registry.js';
 import { StdioMcpPool, type StdioMcpServerConfig } from './stdio-pool.js';
 
@@ -129,7 +129,7 @@ export class ConnectorsManager {
   readonly stdioPool: StdioMcpPool;
   readonly pluginRegistry: ConnectorPluginRegistry;
   private bus?: EventBus;
-  private oauth?: OAuthPkceManager;
+  private oauth?: AccountTokenRefresher;
   private composio?: ComposioGatewayManager;
 
   constructor(
@@ -163,7 +163,7 @@ export class ConnectorsManager {
 
   setRuntimeDeps(deps: {
     bus?: EventBus;
-    oauth?: OAuthPkceManager;
+    oauth?: AccountTokenRefresher;
     composio?: ComposioGatewayManager;
   }): void {
     if (deps.bus) this.bus = deps.bus;

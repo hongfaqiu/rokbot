@@ -299,9 +299,15 @@ export async function defaultHostExecRunner(
 }
 
 const cachedHostGuiCaps = new Map<string, HostGuiCapability>();
+let guiCapabilityRevision = 0;
+
+export function getHostGuiCapabilityRevision(): number {
+  return guiCapabilityRevision;
+}
 
 export function clearHostGuiCapabilityCache(): void {
   cachedHostGuiCaps.clear();
+  guiCapabilityRevision++;
 }
 
 export function detectHostGuiCapabilities(

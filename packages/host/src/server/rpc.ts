@@ -35,9 +35,9 @@ import {
   type Args,
 } from '../util/http.js';
 import { AGENT_ID_RE, uuid } from '../util/ids.js';
-import type { HotReloadResult, HotReloadScope } from './app.js';
+import type { HotReloadResult, HotReloadScope } from './hot-reload.js';
 import type { AttachmentService } from './attachments.js';
-import { stripTemplateSecrets, upsertVaultSecret } from './r24-routes.js';
+import { stripTemplateSecrets, upsertVaultSecret } from '../storage/vault.js';
 import type { VoiceGateway } from './voice.js';
 
 const ORGANIC_SHAPES = ['blob', 'cloud', 'hex', 'heart', 'star', 'tile'] as const;
@@ -636,8 +636,7 @@ export class RpcRouter {
         }
         const deletedIds = this.deps.db.deleteAgents(accessible);
         for (const id of deletedIds) {
-          this.deps.kernel.invalidateSentPrefixState(id);
-          this.deps.kernel.forgetOnboarding(id);
+          this.deps.kernel.resetAgentRuntime(id, { deleted: true });
           this.deps.bus.publish('agent-deleted', { id }, { ownerUserId: auth.user.id });
         }
         this.deps.bus.publishAgentsSnapshot(auth.user.role === 'admin' ? undefined : auth.user.id);
@@ -1179,7 +1178,7 @@ export class RpcRouter {
         const rec = this.deps.auth.assertAgentAccess(auth, id);
         this.deps.kernel.interruptAgentRun(id, { discardSteers: true });
         this.deps.db.clearTranscript(id);
-        this.deps.kernel.invalidateSentPrefixState(id);
+        this.deps.kernel.resetAgentRuntime(id);
         this.deps.db.updateAgentFields(id, { awaitingUserResponse: null, hasUnread: false, unreadCount: 0 });
         const readAct = this.deps.db.markAgentActivityRead(auth.user.id, id, { includeApprovals: true });
         if (readAct > 0) {
@@ -2151,7 +2150,9 @@ export class RpcRouter {
       case 'listBoxWindows': {
         const id = optStr(args, 'agentId', method) ?? str(args, 'id', method, { min: 1 });
         this.deps.auth.assertAgentAccess(auth, id);
-        const client = await this.deps.boxManager.ensureClientForAgent(id, auth.user.id);
+        const client = this.deps.boxManager.currentClientForOperation(
+          await this.deps.boxManager.ensureClientForAgent(id, auth.user.id), id, auth.user.id,
+        );
         if (client) {
           try {
             const winRes = await client.listWindows();
@@ -2170,7 +2171,9 @@ export class RpcRouter {
         const id = optStr(args, 'agentId', method) ?? str(args, 'id', method, { min: 1 });
         this.deps.auth.assertAgentAccess(auth, id);
         const windowId = optStr(args, 'windowId', method) ?? String(optNum(args, 'windowIndex', method) ?? 1);
-        const client = await this.deps.boxManager.ensureClientForAgent(id, auth.user.id);
+        const client = this.deps.boxManager.currentClientForOperation(
+          await this.deps.boxManager.ensureClientForAgent(id, auth.user.id), id, auth.user.id,
+        );
         let focused = false;
         if (client) {
           try {
@@ -2188,7 +2191,9 @@ export class RpcRouter {
         this.deps.auth.assertAgentAccess(auth, id);
         const width = Math.max(320, Math.min(3840, optNum(args, 'width', method) ?? 1280));
         const height = Math.max(240, Math.min(2160, optNum(args, 'height', method) ?? 800));
-        const client = await this.deps.boxManager.ensureClientForAgent(id, auth.user.id);
+        const client = this.deps.boxManager.currentClientForOperation(
+          await this.deps.boxManager.ensureClientForAgent(id, auth.user.id), id, auth.user.id,
+        );
         let applied = false;
         if (client) {
           try {

@@ -132,6 +132,7 @@ export const OBSERVED_PERSIST_TTL_MS = 30 * 24 * 60 * 60 * 1000;
 export const MAX_OBSERVED_CEILINGS = 256;
 export const MAX_ROUTE_COOLDOWN_MS = 5 * 60 * 1000;
 const MAX_ADAPTATIONS = 256;
+const MAX_ROUTE_PINS = 256;
 const OBSERVED_CEILINGS_SCOPE = 'model_observed_ceilings';
 
 function sleepAbortable(ms: number, signal?: AbortSignal): Promise<void> {
@@ -299,6 +300,7 @@ export class ModelRouter {
   private readonly adaptationStates = new Map<string, ProviderAdaptationState>();
   private readonly observedCeilings = new Map<string, ObservedCeilingEntry>();
   private readonly pinnedCandidate = new Map<string, { profileId: string; primaryProfileId: string; expiresAtMs: number }>();
+  private readonly routePinUsers = new Map<string, { active: number }>();
   private readonly activeUserRequests = new Map<string, number>();
   private readonly activeProviderRequests = new Map<string, number>();
   private oauthManager?: ModelOAuthManager;
@@ -1171,6 +1173,7 @@ export class ModelRouter {
     this.routeCooldownUntil.clear();
     this.adaptationStates.clear();
     this.pinnedCandidate.clear();
+    this.routePinUsers.clear();
     this.refreshExportedUsagePrices();
     return this.getPublicResponse(true);
   }
@@ -1259,6 +1262,7 @@ export class ModelRouter {
     this.providerCooldownUntil.clear();
     this.routeCooldownUntil.clear();
     this.pinnedCandidate.clear();
+    this.routePinUsers.clear();
     this.refreshExportedUsagePrices();
 
     const response = this.getPublicResponse(true);
@@ -1266,19 +1270,33 @@ export class ModelRouter {
     return { profile: enriched, response };
   }
 
+  clearAgentPins(agentId: string): void {
+    const prefix = `${agentId}:`;
+    for (const cache of [this.pinnedCandidate, this.routePinUsers]) {
+      for (const key of cache.keys()) {
+        if (key.startsWith(prefix)) cache.delete(key);
+      }
+    }
+  }
+
+  private trimRoutePins(): void {
+    // Ordered by last success. Temporary overflow is limited to active streams.
+    const now = Date.now();
+    for (const [key, pin] of this.pinnedCandidate) {
+      if (this.pinnedCandidate.size <= MAX_ROUTE_PINS && pin.expiresAtMs > now) break;
+      if (!this.routePinUsers.has(key)) this.pinnedCandidate.delete(key);
+    }
+  }
+
   reloadFromDb(opts?: { agentId?: string }): ReturnType<ModelRouter['getPublicResponse']> {
     if (opts?.agentId) {
-      const prefix = `${opts.agentId}:`;
-      for (const key of this.pinnedCandidate.keys()) {
-        if (key.startsWith(prefix)) {
-          this.pinnedCandidate.delete(key);
-        }
-      }
+      this.clearAgentPins(opts.agentId);
     } else {
       this.providerCooldownUntil.clear();
       this.routeCooldownUntil.clear();
       this.adaptationStates.clear();
       this.pinnedCandidate.clear();
+      this.routePinUsers.clear();
     }
     const row = this.db.getModelConfigRow();
     if (!opts?.agentId) {
@@ -1926,6 +1944,7 @@ export class ModelRouter {
     const out = healthy.length > 0 ? [...healthy, ...cooled] : cooled.length > 0 ? cooled : disabledCands;
     const pinKey = `${agentId}:${scenario ?? 'chat'}`;
     const pinned = this.pinnedCandidate.get(pinKey);
+    if (pinned && pinned.expiresAtMs <= now && !this.routePinUsers.has(pinKey)) this.pinnedCandidate.delete(pinKey);
     const primaryProfileId = ordered[0]?.profileId ?? '';
     if (pinned && pinned.expiresAtMs > now && pinned.primaryProfileId === primaryProfileId) {
       const idx = out.findIndex((c) => c.profileId === pinned.profileId);
@@ -2127,6 +2146,11 @@ export class ModelRouter {
     }
 
     const pinKey = `${agentId}:${scenario ?? 'chat'}`;
+    // Removing this identity on reset also fences a late completion for a
+    // deleted agent, even if a new stream has since reused the same key.
+    const users = this.routePinUsers.get(pinKey) ?? { active: 0 };
+    users.active++;
+    this.routePinUsers.set(pinKey, users);
     let lastError: unknown;
 
     try {
@@ -2248,11 +2272,14 @@ export class ModelRouter {
           }
           this.providerCooldownUntil.delete(cand.providerId);
           this.routeCooldownUntil.delete(cand.profileId);
-          this.pinnedCandidate.set(pinKey, {
-            profileId: cand.profileId,
-            primaryProfileId: candidates[0]?.profileId ?? cand.profileId,
-            expiresAtMs: Date.now() + 5 * 60_000,
-          });
+          if (this.routePinUsers.get(pinKey) === users) {
+            this.pinnedCandidate.delete(pinKey);
+            this.pinnedCandidate.set(pinKey, {
+              profileId: cand.profileId,
+              primaryProfileId: candidates[0]?.profileId ?? cand.profileId,
+              expiresAtMs: Date.now() + 5 * 60_000,
+            });
+          }
           this.recordLog({
             atMs: Date.now(),
             agentId,
@@ -2416,6 +2443,8 @@ export class ModelRouter {
 
     if (lastError) throw lastError;
     } finally {
+      if (--users.active === 0 && this.routePinUsers.get(pinKey) === users) this.routePinUsers.delete(pinKey);
+      this.trimRoutePins();
       if (acquiredProviderId) {
         const nextProv = (this.activeProviderRequests.get(acquiredProviderId) ?? 1) - 1;
         if (nextProv <= 0) this.activeProviderRequests.delete(acquiredProviderId);

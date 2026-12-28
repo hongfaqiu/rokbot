@@ -5,7 +5,7 @@ import { HOST_LOCAL_COMPUTER_ID } from '../../box/host-cua-driver.js';
 import type { HostScreenshotOutput } from '../../box/host-os-drivers.js';
 import { HostLocalBoxClient } from '../../box/host-local-box.js';
 import { detectHostSecretScanCommand } from '../../box/os-sandbox.js';
-import { getDecryptedEnvForAgent } from '../../server/r24-routes.js';
+import { getDecryptedEnvForAgent } from '../../storage/vault.js';
 import { mimeForFilename, readImageDimensions } from '../../server/attachments.js';
 import { uuid } from '../../util/ids.js';
 import { scrubSecrets } from '../../util/vault-crypto.js';

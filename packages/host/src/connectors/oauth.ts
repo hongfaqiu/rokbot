@@ -7,6 +7,7 @@ import { assertSafeEndpointUrlSync, assertSafeFetchUrl, type DnsLookupFn } from 
 import { decryptVaultSecret, encryptVaultSecret, type EncryptedSecretBlob } from '../util/vault-crypto.js';
 import type { ComposioGatewayManager } from './composio.js';
 import type { ConnectorsManager } from './manager.js';
+import type { AccountTokenRefresher, AccountTokenRequest } from './account-token.js';
 
 /**
  * Cleanroom OAuth 2.1 PKCE (`S256`) + MCP Discovery / DCR (RFC 9728 / RFC 8414 / RFC 7591)
@@ -143,7 +144,7 @@ function parseResourceMetadataHeader(wwwAuth: string | null): string | null {
   return url || null;
 }
 
-export class OAuthPkceManager {
+export class OAuthPkceManager implements AccountTokenRefresher {
   private readonly states = new Map<string, PendingOAuthState>();
   private readonly completedStates = new Map<string, CompletedOAuthState>();
   private readonly inflightRefreshes = new Map<string, Promise<{ ok: true; expiresAtMs: number }>>();
@@ -947,11 +948,7 @@ export class OAuthPkceManager {
     return { ok: true, connectorId: entry.connectorId, accountId: account.id, returnTo: entry.returnTo };
   }
 
-  async ensureFreshAccountToken(params: {
-    userId: string;
-    connectorId: string;
-    accountId: string;
-  }): Promise<void> {
+  async ensureFreshAccountToken(params: AccountTokenRequest): Promise<void> {
     const acct = this.connectors.listAccounts(params.connectorId).find((a) => a.id === params.accountId);
     if (!acct || !acct.expiresAtMs) return;
     if (acct.expiresAtMs - Date.now() > 60_000) return;
@@ -960,11 +957,7 @@ export class OAuthPkceManager {
     await this.refreshAccountToken(params);
   }
 
-  async refreshAccountToken(params: {
-    userId: string;
-    connectorId: string;
-    accountId: string;
-  }): Promise<{ ok: true; expiresAtMs: number }> {
+  async refreshAccountToken(params: AccountTokenRequest): Promise<{ ok: true; expiresAtMs: number }> {
     const existing = this.inflightRefreshes.get(params.accountId);
     if (existing) return existing;
 

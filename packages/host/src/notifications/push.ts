@@ -1,7 +1,7 @@
 import { createSign } from 'node:crypto';
 import type { FetchLike } from '../kernel/providers/types.js';
 import type { DeviceRow, HostDatabase } from '../storage/db.js';
-import { validateWebhookTargetUrl } from '../kernel/kernel.js';
+import { validateWebhookTargetUrl } from '../kernel/webhooks.js';
 import { assertSafeFetchUrl, type DnsLookupFn } from '../util/ssrf.js';
 import {
   buildApnsLiveActivityPayload,

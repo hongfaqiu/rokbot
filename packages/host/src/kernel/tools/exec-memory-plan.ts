@@ -1,5 +1,5 @@
 import path from 'node:path';
-import { getDecryptedEnvForAgent } from '../../server/r24-routes.js';
+import { getDecryptedEnvForAgent } from '../../storage/vault.js';
 import type { BackgroundJobManager } from '../engine/background-jobs.js';
 import { CORE_ALWAYS_ON_TOOLS, searchDeferredTools } from '../engine/deferred-tools.js';
 import { FRONTDESK_ON_DEMAND_TOOLS, FRONTDESK_SLIM_TOOLS } from '../engine/frontdesk-triage.js';

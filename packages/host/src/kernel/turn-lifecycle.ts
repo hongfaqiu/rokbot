@@ -93,6 +93,10 @@ export class TurnLifecycle {
   private readonly waiting = new Map<string, Set<TurnGeneration>>();
   private readonly active = new Map<string, TurnGeneration>();
 
+  constructor(private readonly onIdle?: () => void) {}
+
+  busyIds() { return this.tails.keys(); }
+
   sizes() {
     return { queues: this.tails.size, waitingTurns: this.waiting.size, activeTurns: this.active.size };
   }
@@ -124,7 +128,10 @@ export class TurnLifecycle {
     const next = work.catch((err) => {
       console.error(`[rokbot-host] queued turn failed for agent ${id}:`, err instanceof Error ? err.message : err);
     }).finally(() => {
-      if (this.tails.get(id) === next) this.tails.delete(id);
+      if (this.tails.get(id) === next) {
+        this.tails.delete(id);
+        this.onIdle?.();
+      }
     });
     this.tails.set(id, next);
     return work;

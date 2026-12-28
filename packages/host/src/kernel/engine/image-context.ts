@@ -401,6 +401,9 @@ const DEFAULT_CUA_JPEG_QUALITY = 90;
 const DEFAULT_CUA_MIN_COMPRESS_BYTES = 512 * 1024;
 const DEFAULT_CUA_MAX_IMAGE_BYTES = 512 * 1024;
 const MAX_CACHE_ENTRIES = 256;
+// A current-turn result may be several MiB, even after compression. Bound
+// resident base64 payloads separately from the count of metadata/negative hits.
+const MAX_CACHE_BASE64_BYTES = 32 * 1024 * 1024;
 
 export interface CompressedImageResult {
   bytes: Buffer | Uint8Array;
@@ -466,6 +469,7 @@ interface OptionalCanvasModule {
 
 const requireOptional = createRequire(import.meta.url);
 const imageCache = new Map<string, CachedImageEntry | null>();
+let cachedBase64Bytes = 0;
 let cachedCanvasModule: OptionalCanvasModule | null | undefined;
 
 function envValue(suffix: string): string | undefined {
@@ -510,18 +514,25 @@ function cacheGet(key: string): CachedImageEntry | null | undefined {
 }
 
 function cacheSet(key: string, value: CachedImageEntry | null): void {
-  if (imageCache.has(key)) {
-    imageCache.delete(key);
-  } else if (imageCache.size >= MAX_CACHE_ENTRIES) {
+  const bytes = value?.base64.length ?? 0;
+  if (bytes > MAX_CACHE_BASE64_BYTES) return;
+  // A concurrent encode of the same source may have populated this key.
+  cachedBase64Bytes -= imageCache.get(key)?.base64.length ?? 0;
+  imageCache.delete(key);
+  while (imageCache.size >= MAX_CACHE_ENTRIES || cachedBase64Bytes + bytes > MAX_CACHE_BASE64_BYTES) {
     const oldest = imageCache.keys().next().value;
-    if (oldest !== undefined) imageCache.delete(oldest);
+    if (oldest === undefined) break;
+    cachedBase64Bytes -= imageCache.get(oldest)?.base64.length ?? 0;
+    imageCache.delete(oldest);
   }
   imageCache.set(key, value);
+  cachedBase64Bytes += bytes;
 }
 
 /** Clear the SHA-256 LRU image compression cache (useful in tests and memory pressure handling). */
 export function resetImageCache(): void {
   imageCache.clear();
+  cachedBase64Bytes = 0;
 }
 
 async function encodeJpegWithOptionalCanvas(

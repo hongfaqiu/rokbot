@@ -15,7 +15,7 @@ import {
   type BoxClientLike,
   type HostIsolatedParentGuard,
 } from './host-local-box.js';
-import type { HostSandboxMode } from './os-sandbox.js';
+import { BoxdError, type BoxdExecRequest, type BoxdExecResult, type BoxdFork } from './boxd-types.js';
 import { createCooperativeToolSignal } from '../kernel/engine/tool-timeout-policy.js';
 import {
   BOX_QUOTA_PRESETS,
@@ -42,7 +42,8 @@ import {
   type UserBoxConfig,
 } from './registry.js';
 
-export type { BoxMode, BoxClientLike };
+export type { BoxMode, BoxClientLike, BoxdExecRequest, BoxdExecResult, BoxdFork };
+export { BoxdError };
 export type {
   PublicRegisteredBoxRecord,
   RegisteredBoxKind,
@@ -145,44 +146,6 @@ export interface BoxdEndpoint {
   edgeCookie?: string;
 }
 
-export interface BoxdExecRequest {
-  cmd: string | string[];
-  cwd?: string;
-  env?: Record<string, string>;
-  stdin?: string;
-  timeoutMs?: number;
-  maxOutputBytes?: number;
-  id?: string;
-  interactive?: boolean;
-  /** Optional OS-level confinement mode for host-local execution. */
-  sandbox?: HostSandboxMode;
-}
-
-export interface BoxdExecResult {
-  id: string;
-  stdout: string;
-  stderr: string;
-  stdoutBase64: boolean;
-  stderrBase64: boolean;
-  exitCode: number;
-  signal: string | null;
-  timedOut: boolean;
-  cancelled: boolean;
-  truncated: boolean;
-  durationMs: number;
-}
-
-export interface BoxdFork {
-  id: number;
-  name?: string;
-  port: number;
-  display: string | null;
-  vncToken: string | null;
-  cwd: string;
-  gui: boolean;
-  createdAtMs: number;
-}
-
 export interface ForeverBoxStatus {
   agentId: string;
   state: 'running' | 'starting' | 'stopped' | 'error' | 'disabled';
@@ -227,17 +190,6 @@ export interface VncTargetResult {
   reason?: string;
   vncUsername?: string;
   vncPassword?: string;
-}
-
-export class BoxdError extends Error {
-  constructor(
-    public readonly status: number,
-    public readonly code: string,
-    message: string,
-  ) {
-    super(message);
-    this.name = 'BoxdError';
-  }
 }
 
 export class BoxdClient implements BoxClientLike {
@@ -531,6 +483,8 @@ export class BoxdClient implements BoxClientLike {
   }
 }
 
+const MAX_HOST_CLIENTS = 16;
+const HOST_CLIENT_IDLE_MS = 10 * 60_000;
 const VNC_TICKET_TTL_MS = 30 * 60 * 1000; // Fixed 30m absolute expiry (no infinite sliding extension)
 
 interface VncTicketEntry {
@@ -582,6 +536,7 @@ export class BoxManager {
   private readonly screenSeats = new Map<string, ScreenSeatMode>();
   private readonly bootstrappedForks = new Set<number>();
   private readonly hostClients = new Map<string, HostLocalBoxClient>();
+  private readonly hostClientLastUse = new WeakMap<HostLocalBoxClient, number>();
   private readonly ensuringBoxes = new Map<string, Promise<ForeverBoxStatus>>();
   private readonly verifiedForks = new Map<string, { execUrl: string; verifiedAtMs: number }>();
 
@@ -827,7 +782,7 @@ export class BoxManager {
     };
 
     this.db.setJsonScope('box_config', next);
-    this.hostClients.clear();
+    this.releaseAllHostClients();
     this.verifiedForks.clear();
     try {
       this.db.db.prepare('DELETE FROM boxes').run();
@@ -1419,7 +1374,7 @@ export class BoxManager {
     const state = this.readRegistryState();
     const nextBoxId = this.applyExecutionBoxIdBinding(state, safeBotId, executionBoxId);
     this.writeRegistryState(state);
-    this.hostClients.delete(safeBotId);
+    this.releaseHostClient(safeBotId);
     this.invalidateAgentBoxRow(safeBotId);
     return { botId: safeBotId, executionBoxId: nextBoxId };
   }
@@ -1458,7 +1413,7 @@ export class BoxManager {
       }
     }
     this.writeRegistryState(state);
-    this.hostClients.delete(safeBotId);
+    this.releaseHostClient(safeBotId);
     this.invalidateAgentBoxRow(safeBotId);
     return {
       botId: safeBotId,
@@ -1473,7 +1428,7 @@ export class BoxManager {
     delete state.botBindings[safeBotId];
     delete state.botWorkspaceDirs[safeBotId];
     this.writeRegistryState(state);
-    this.hostClients.delete(safeBotId);
+    this.releaseHostClient(safeBotId);
     this.invalidateAgentBoxRow(safeBotId);
     return { botId: safeBotId, executionBoxId: null, workspaceDir: null };
   }
@@ -1876,9 +1831,38 @@ export class BoxManager {
     };
   }
 
+  releaseHostClient(agentId: string): void {
+    const client = this.hostClients.get(agentId);
+    if (!client) return;
+    this.hostClients.delete(agentId);
+    this.hostClientLastUse.delete(client);
+    client.disposeWhenIdle();
+  }
+
+  releaseAllHostClients(): void {
+    for (const id of this.hostClients.keys()) this.releaseHostClient(id);
+  }
+
+  /** A running exec must remain reachable for cancelExec. If every candidate
+   * is busy, allow temporary overflow and retry when an operation finishes. */
+  private trimHostClients(now: number, incoming = 0): void {
+    for (const [id, client] of this.hostClients) {
+      const lastUse = this.hostClientLastUse.get(client) ?? now;
+      if (this.hostClients.size + incoming <= MAX_HOST_CLIENTS && now - lastUse < HOST_CLIENT_IDLE_MS) break;
+      if (!client.busy) this.releaseHostClient(id);
+    }
+  }
+
   private getOrCreateHostClient(agentId: string): HostLocalBoxClient {
+    const now = Date.now();
+    this.trimHostClients(now);
     const existing = this.hostClients.get(agentId);
-    if (existing) return existing;
+    if (existing) {
+      this.hostClients.delete(agentId);
+      this.hostClients.set(agentId, existing);
+      this.hostClientLastUse.set(existing, now);
+      return existing;
+    }
     const cfg = this.getConfig();
     const resolvedWs = this.resolveHostWorkspaceForAgent(agentId);
     const safeAgentId = BoxManager.assertSafeAgentSegment(agentId);
@@ -1926,8 +1910,10 @@ export class BoxManager {
       blockedPaths: [],
       hostDataDir: this.db.dataDir,
       isolatedParentGuards,
-    });
+    }, () => this.trimHostClients(Date.now()));
+    this.trimHostClients(now, 1);
     this.hostClients.set(agentId, client);
+    this.hostClientLastUse.set(client, now);
     return client;
   }
 
@@ -2245,6 +2231,18 @@ export class BoxManager {
       hostUpdateAvailable: false,
       handoff: row?.handoff_json ? (JSON.parse(String(row.handoff_json)) as Record<string, unknown>) : null,
     };
+  }
+
+  /** The LRU can turn over between resolving ensureClientForAgent and its
+   * caller resuming. Reacquire synchronously before starting any operation.
+   * Never recreate a deleted agent or move an operation to a different box. */
+  currentClientForOperation(
+    client: BoxClientLike | null, agentId: string, userId?: string,
+  ): BoxClientLike | null {
+    if (!(client instanceof HostLocalBoxClient) || !client.released) return client;
+    if (!this.db.getAgentRecord(agentId)) return null;
+    const current = this.getClientForAgent(agentId, userId);
+    return current instanceof HostLocalBoxClient ? current : null;
   }
 
   async ensureClientForAgent(agentId: string, userId?: string): Promise<BoxClientLike | null> {
