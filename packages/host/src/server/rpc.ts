@@ -1086,7 +1086,7 @@ export class RpcRouter {
         const attachmentNames = args.attachmentNames !== undefined ? strArray(args, 'attachmentNames', method) : undefined;
         const replyTo = optStr(args, 'replyTo', method);
         const directAddressedAcceptance = optBool(args, 'directAddressedAcceptance', method);
-        const res = this.deps.kernel.sendPrompt({
+        return this.deps.kernel.sendPrompt({
           agentId,
           userId: auth.user.id,
           clientNonce,
@@ -1095,35 +1095,15 @@ export class RpcRouter {
           attachmentNames,
           replyTo,
           directAddressedAcceptance,
+          clearDraft: true,
         });
-        if (prompt.trim().length > 0 || (attachmentPaths?.length ?? 0) > 0) {
-          this.deps.db.setJsonScope(`draft:${auth.user.id}:${agentId}`, {
-            agentId,
-            text: '',
-            replyTo: null,
-            updatedAtMs: Date.now(),
-          });
-        }
-        return res;
       }
 
       case 'promptAcceptanceStatus': {
         const agentId = optStr(args, 'agentId', method);
         if (agentId) this.deps.auth.assertAgentAccess(auth, agentId);
         const clientNonce = str(args, 'clientNonce', method, { min: 1 });
-        const nonceRow = this.deps.db.db
-          .prepare('SELECT agent_id, user_id FROM send_nonces WHERE client_nonce = ?')
-          .get(clientNonce) as { agent_id?: string; user_id?: string } | undefined;
-        if (!nonceRow || nonceRow.user_id !== auth.user.id) {
-          throw notFound(`unknown clientNonce: ${clientNonce}`);
-        }
-        if (agentId && nonceRow.agent_id !== agentId) {
-          throw notFound(`unknown clientNonce: ${clientNonce}`);
-        }
-        if (nonceRow.agent_id) {
-          this.deps.auth.assertAgentAccess(auth, nonceRow.agent_id);
-        }
-        const st = this.deps.kernel.getPromptAcceptanceStatus(clientNonce);
+        const st = this.deps.kernel.getPromptAcceptanceStatus(clientNonce, auth.user.id, agentId);
         if (!st) throw notFound(`unknown clientNonce: ${clientNonce}`);
         return st;
       }

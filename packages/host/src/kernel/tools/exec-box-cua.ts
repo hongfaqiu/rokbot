@@ -2,8 +2,8 @@ import { createHash } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { HOST_LOCAL_COMPUTER_ID } from '../../box/host-cua-driver.js';
-import { HostLocalBoxClient, sanitizeHostChildEnv } from '../../box/host-local-box.js';
-import { detectHostSecretScanCommand, resolveHostSandboxMode, wrapCommandWithOsSandbox } from '../../box/os-sandbox.js';
+import { HostLocalBoxClient } from '../../box/host-local-box.js';
+import { detectHostSecretScanCommand } from '../../box/os-sandbox.js';
 import { getDecryptedEnvForAgent } from '../../server/r24-routes.js';
 import { mimeForFilename, readImageDimensions } from '../../server/attachments.js';
 import { uuid } from '../../util/ids.js';
@@ -34,99 +34,45 @@ export async function execBoxCuaTool(
     }
     const { env, plaintexts } = getDecryptedEnvForAgent(runner.db, userId, convId);
     const sessionId = typeof args.sessionId === 'string' && args.sessionId.trim() ? args.sessionId.trim() : undefined;
-    if (args.background === true && hooks.backgroundJobs) {
-      const hostClient = runner.boxManager.getClientForAgent(convId, userId);
-      if (hostClient instanceof HostLocalBoxClient) {
-        const caps = runner.boxManager.resolveExecutionCapabilitiesForAgent(convId, userId);
-        const sessionState = sessionId ? hooks.shellSessions?.get(convId, sessionId) : undefined;
-        const rawCwd = typeof args.cwd === 'string' ? args.cwd : sessionState?.cwd;
-        let resolvedCwd = caps.workspaceRoot;
-        const hasExplicitCwd = Boolean(rawCwd && rawCwd.trim());
-        if (hasExplicitCwd) {
-          try {
-            resolvedCwd = hostClient.resolvePath(rawCwd!);
-          } catch (err) {
-            return {
-              output: { error: err instanceof Error ? err.message : String(err) },
-              isError: true,
-            };
-          }
-        }
-        if (resolvedCwd && (!hasExplicitCwd || resolvedCwd === caps.workspaceRoot)) {
-          fs.mkdirSync(resolvedCwd, { recursive: true });
-        }
-        const sanitizedBaseEnv = sanitizeHostChildEnv(process.env);
-        const bgShellCmd = process.platform === 'win32' ? (process.env.ComSpec || 'cmd.exe') : '/bin/sh';
-        const bgShellArgs = process.platform === 'win32' ? ['/c', cmd] : ['-c', cmd];
-        const wrappedBg = wrapCommandWithOsSandbox(bgShellCmd, bgShellArgs, {
-          mode: resolveHostSandboxMode(),
-          workspaceRoot: caps.workspaceRoot,
-          allowedRoots: hostClient.getAllowedRoots(),
-        });
-        const job = hooks.backgroundJobs.startJob({
-          agentId: convId,
-          command: cmd,
-          cwd: resolvedCwd,
-          baseEnv: sanitizedBaseEnv,
-          env: { ...(sessionState?.env ?? {}), ...env },
-          secretsToScrub: plaintexts,
-          spawnCommand: wrappedBg.cmd,
-          spawnArgs: wrappedBg.args,
-          timeoutMs: typeof args.timeoutMs === 'number' ? args.timeoutMs : undefined,
-        });
-        hooks.onProgressStateChanged?.(convId);
-        return { output: { ok: true, background: true, job } };
-      }
-    }
     const autoPromoteMs = Number(process.env.ROKBOT_AUTO_BG_PROMOTE_MS ?? 15_000);
-    if (
-      hooks.backgroundJobs &&
-      args.background !== true &&
-      args.background !== false &&
-      args.waitForCompletion !== true &&
-      !sessionId &&
-      Number.isFinite(autoPromoteMs) &&
-      autoPromoteMs > 0 &&
+    const canPromote = args.background === undefined && args.waitForCompletion !== true &&
+      !sessionId && Number.isFinite(autoPromoteMs) && autoPromoteMs > 0 &&
       (typeof args.timeoutMs !== 'number' || args.timeoutMs > autoPromoteMs) &&
-      hooks.getExecutionMode?.(convId, userId) === 'adaptive'
-    ) {
+      hooks.getExecutionMode?.(convId, userId) === 'adaptive';
+    if (hooks.backgroundJobs && (args.background === true || canPromote)) {
       const hostClient = runner.boxManager.getClientForAgent(convId, userId);
       if (hostClient instanceof HostLocalBoxClient) {
-        const caps = runner.boxManager.resolveExecutionCapabilitiesForAgent(convId, userId);
-        const rawCwd = typeof args.cwd === 'string' ? args.cwd : undefined;
-        let resolvedCwd = caps.workspaceRoot;
-        const hasExplicitCwd = Boolean(rawCwd && rawCwd.trim());
-        if (hasExplicitCwd) {
-          try {
-            resolvedCwd = hostClient.resolvePath(rawCwd!);
-          } catch (err) {
-            return {
-              output: { error: err instanceof Error ? err.message : String(err) },
-              isError: true,
-            };
-          }
+        const sessionState = sessionId ? hooks.shellSessions?.get(convId, sessionId) : undefined;
+        let prepared;
+        try {
+          prepared = hostClient.prepareExec({
+            cmd,
+            cwd: typeof args.cwd === 'string' ? args.cwd : sessionState?.cwd,
+            env: { ...sessionState?.env, ...env },
+          }, { managed: true });
+        } catch (err) {
+          return {
+            output: { error: scrubSecrets(err instanceof Error ? err.message : String(err), plaintexts) },
+            isError: true,
+          };
         }
-        if (resolvedCwd && (!hasExplicitCwd || resolvedCwd === caps.workspaceRoot)) {
-          fs.mkdirSync(resolvedCwd, { recursive: true });
-        }
-        const sanitizedBaseEnv = sanitizeHostChildEnv(process.env);
-        const bgShellCmd = process.platform === 'win32' ? (process.env.ComSpec || 'cmd.exe') : '/bin/sh';
-        const bgShellArgs = process.platform === 'win32' ? ['/c', cmd] : ['-c', cmd];
-        const wrappedBg = wrapCommandWithOsSandbox(bgShellCmd, bgShellArgs, {
-          mode: resolveHostSandboxMode(),
-          workspaceRoot: caps.workspaceRoot,
-          allowedRoots: hostClient.getAllowedRoots(),
-        });
-        const autoRes = await hooks.backgroundJobs.runWithAutoPromote({
+        const jobOptions = {
           agentId: convId,
           command: cmd,
-          cwd: resolvedCwd,
-          baseEnv: sanitizedBaseEnv,
-          env,
+          cwd: prepared.cwd,
+          baseEnv: prepared.env,
           secretsToScrub: plaintexts,
-          spawnCommand: wrappedBg.cmd,
-          spawnArgs: wrappedBg.args,
+          spawnCommand: prepared.cmd,
+          spawnArgs: prepared.args,
           timeoutMs: typeof args.timeoutMs === 'number' ? args.timeoutMs : undefined,
+        };
+        if (args.background === true) {
+          const job = hooks.backgroundJobs.startJob(jobOptions);
+          hooks.onProgressStateChanged?.(convId);
+          return { output: { ok: true, background: true, job } };
+        }
+        const autoRes = await hooks.backgroundJobs.runWithAutoPromote({
+          ...jobOptions,
           promoteAfterMs: autoPromoteMs,
           signal: opts?.signal,
         });

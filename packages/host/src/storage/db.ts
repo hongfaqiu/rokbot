@@ -665,8 +665,8 @@ export class HostDatabase {
     return settingsLocale.setUserMemory(this, userId, content);
   }
 
-  setJsonScope(scope: string, val: unknown): void {
-    settingsLocale.setJsonScope(this, scope, val);
+  setJsonScope(scope: string, val: unknown, opts?: { requireWrite?: boolean }): void {
+    settingsLocale.setJsonScope(this, scope, val, opts);
   }
 
   getModelConfigRow(): {

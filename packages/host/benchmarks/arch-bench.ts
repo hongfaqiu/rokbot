@@ -8,6 +8,7 @@ import ts from 'typescript';
 import { EventBus } from '../src/events/bus.js';
 import { ContextCacheTracker } from '../src/kernel/engine/context-cache-tracker.js';
 import { ToolSpillStore } from '../src/kernel/engine/tool-spill.js';
+import { MAX_COMPLETED_CALLS } from '../src/storage/repos/tool-journal.js';
 import type { HostServer } from '../src/server/app.js';
 
 type Graph = Map<string, Set<string>>;
@@ -92,7 +93,7 @@ export function analyzeSourceTree(root: string, checkCycles = true) {
 const round = (n: number) => Number(n.toFixed(4));
 const warmups = 10;
 
-// All hot paths below are synchronous. Exclude setup, assertions and warm-up samples.
+// Time synchronous operations directly, without introducing promise overhead.
 function measure<T>(name: string, iterations: number, run: (i: number) => T, verify?: (value: T) => void) {
   const samples: number[] = [];
   for (let i = 0; i < warmups + iterations; i++) {
@@ -102,6 +103,11 @@ function measure<T>(name: string, iterations: number, run: (i: number) => T, ver
     verify?.(result);
     if (i >= warmups) samples.push(elapsed);
   }
+  return timingStats(name, samples);
+}
+
+function timingStats(name: string, samples: number[]) {
+  const iterations = samples.length;
   samples.sort((a, b) => a - b);
   const percentile = (q: number) => round(samples[Math.ceil(samples.length * q) - 1]!);
   return {
@@ -143,7 +149,29 @@ function fanout(server: HostServer, userId: string) {
   }
 }
 
-function hotPaths(server: HostServer, userId: string) {
+// Measure the complete write-ahead intent + completion at steady-state retention.
+async function journalWrites({ kernel, db }: HostServer) {
+  const samples: number[] = [];
+  const iterations = 200;
+  const startAt = MAX_COMPLETED_CALLS + warmups;
+  for (let i = 0; i < startAt + iterations; i++) {
+    const call = {
+      conversationId: 'main', turnId: 'bench:step-1', toolCallId: 'call-' + i,
+      toolName: 'box_exec', args: { command: 'echo benchmark' },
+      execute: async () => ({ output: { exitCode: 0, stdout: 'benchmark' } }),
+    };
+    const start = performance.now();
+    const result = await kernel.toolJournal.run(call);
+    const elapsed = performance.now() - start;
+    assert.equal(result.status, 'executed');
+    if (i >= startAt) samples.push(elapsed);
+  }
+  assert.equal(db.db.prepare("SELECT count(*) FROM tool_execution_journal WHERE status = 'completed'")
+    .pluck().get(), MAX_COMPLETED_CALLS);
+  return timingStats('ToolExecutionJournal.run (intent + completion at retention limit)', samples);
+}
+
+async function hotPaths(server: HostServer, userId: string) {
   const { db, kernel } = server;
   const agent = db.getAgentRecord('main')!;
   const history = Array.from({ length: 200 }, (_, i) => ({
@@ -214,7 +242,7 @@ function hotPaths(server: HostServer, userId: string) {
     const record = store.save(agent.id, 'box_exec_' + i, payload);
     return store.read(agent.id, record.spillId, { grep: 'CHECKPOINT' });
   }, (out) => assert.ok(out.ok && out.matchCount === 1 && out.content?.includes('CHECKPOINT-4321')));
-  return [prompt, cold, warm, transcript, list, usage, search, cache, spill, fanout(server, userId)];
+  return [prompt, cold, warm, transcript, list, usage, search, cache, spill, fanout(server, userId), await journalWrites(server)];
 }
 
 function snapshot(server: HostServer) {

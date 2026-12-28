@@ -1883,6 +1883,20 @@ export class BoxManager {
     const resolvedWs = this.resolveHostWorkspaceForAgent(agentId);
     const safeAgentId = BoxManager.assertSafeAgentSegment(agentId);
     const isolatedParentGuards: HostIsolatedParentGuard[] = [];
+    if (!cfg.hostFullFs) {
+      // Pin the bot's grants before creating any directories. A default bot
+      // directory must not itself be a link to a sibling or a different home.
+      const agentsDir = resolveLongestExistingRealPath(this.db.agentsDir);
+      if (resolveLongestExistingRealPath(resolvedWs.agentHomeDir) !== path.join(agentsDir, safeAgentId, 'host-home')) {
+        throw new HttpError(403, 'Access denied to redirected bot home');
+      }
+      if (resolvedWs.explicitOverride) {
+        this.validateBotWorkspaceDir(safeAgentId, resolvedWs.workspaceRoot, this.readRegistryState());
+      } else if (resolvedWs.scoped && resolveLongestExistingRealPath(resolvedWs.workspaceRoot) !==
+          path.join(resolveLongestExistingRealPath(resolvedWs.sharedRoot), safeAgentId)) {
+        throw new HttpError(403, 'Access denied to redirected bot workspace');
+      }
+    }
     if (resolvedWs.scoped) {
       isolatedParentGuards.push({
         parentRoot: resolvedWs.sharedRoot,
@@ -1893,16 +1907,12 @@ export class BoxManager {
         parentRoot: this.db.agentsDir,
         exceptSubtree: path.join(this.db.agentsDir, safeAgentId),
       });
-      const realTmp = resolveLongestExistingRealPath(os.tmpdir());
       for (const r of cfg.hostAllowedRoots) {
-        const absR = path.resolve(r);
-        if (resolveLongestExistingRealPath(absR) !== realTmp) {
-          isolatedParentGuards.push({
-            parentRoot: absR,
-            exceptSubtree: resolvedWs.workspaceRoot,
-            alsoAllowSubtree: resolvedWs.agentHomeDir,
-          });
-        }
+        isolatedParentGuards.push({
+          parentRoot: path.resolve(r),
+          exceptSubtree: resolvedWs.workspaceRoot,
+          alsoAllowSubtree: resolvedWs.agentHomeDir,
+        });
       }
     }
     const client = new HostLocalBoxClient({

@@ -17,6 +17,7 @@ import type { DecisionProvider } from '../providers/decision.js';
 export interface SteerMessage {
   text: string;
   entryId?: string;
+  pendingWorkKey?: string;
   atMs: number;
 }
 
@@ -651,13 +652,14 @@ export class TurnSteerController {
   /** Enqueue a steer onto an active turn and preempt any idle model sample if possible. */
   trySteer(
     agentId: string,
-    msg: { text: string; entryId?: string },
+    msg: Omit<SteerMessage, 'atMs'>,
   ): { steered: boolean; preemptedIdleSample: boolean } {
     const slot = this.slots.get(agentId);
     if (!slot) return { steered: false, preemptedIdleSample: false };
     slot.queue.push({
       text: msg.text,
       ...(msg.entryId ? { entryId: msg.entryId } : {}),
+      ...(msg.pendingWorkKey ? { pendingWorkKey: msg.pendingWorkKey } : {}),
       atMs: Date.now(),
     });
     let preemptedIdleSample = false;

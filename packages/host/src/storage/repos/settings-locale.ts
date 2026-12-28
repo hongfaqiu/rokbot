@@ -418,12 +418,13 @@ export function setUserMemory(self: HostDatabase, userId: string, content: strin
   return { userId, content, updatedAtMs: now };
 }
 
-export function setJsonScope(self: HostDatabase, scope: string, val: unknown): void {
-  self.db
+export function setJsonScope(self: HostDatabase, scope: string, val: unknown, opts?: { requireWrite?: boolean }): void {
+  const write = self.db
     .prepare(
       'INSERT INTO host_settings (scope, settings_json, updated_at_ms) VALUES (?, ?, ?) ON CONFLICT(scope) DO UPDATE SET settings_json = excluded.settings_json, updated_at_ms = excluded.updated_at_ms',
     )
     .run(scope, JSON.stringify(val), Date.now());
+  if (opts?.requireWrite && write.changes !== 1) throw new Error('Required settings row was not written');
 }
 
 export function getModelConfigRow(self: HostDatabase): {

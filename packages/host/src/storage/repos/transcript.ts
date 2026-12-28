@@ -75,7 +75,7 @@ export function appendTranscriptEntry(self: HostDatabase, agentId: string, entry
     const ts = typeof entry.timestampMs === 'number' ? entry.timestampMs : Date.now();
     const id = typeof entry.id === 'string' && entry.id.length > 0 ? entry.id : uuid();
     const full = { ...entry, id, seq, timestampMs: ts } as TolerantTranscriptEntry;
-    self.db
+    const insert = self.db
       .prepare(
         `INSERT INTO transcript_entries
          (id, agent_id, seq, kind, timestamp_ms, branched, client_nonce, batch_id, request_id, reply_to, payload_json)
@@ -94,6 +94,11 @@ export function appendTranscriptEntry(self: HostDatabase, agentId: string, entry
         (full as { replyTo?: string }).replyTo ?? null,
         JSON.stringify(full),
       );
+    // A BEFORE trigger may silently ignore the row. Never index or
+    // acknowledge an admitted message or attachment without its transcript.
+    if (insert.changes !== 1 && (full as { clientNonce?: string }).clientNonce != null) {
+      throw new Error('Prompt transcript row was not written');
+    }
     if (!(full as { streaming?: boolean }).streaming) {
       self.search.indexTranscriptEntry(agentId, full);
     }

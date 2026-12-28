@@ -897,14 +897,18 @@ export class HostServer {
           const recoveredAtMs = Date.now();
           const trigger = () => {
             if (!this.db.db.open || this.kernel.pendingWorkLedger.shuttingDown) return;
-            if (this.recoveryResumeDelayMs > 0) {
-              if (this.kernel.isAgentBusy(agentId)) return;
+            // A pending user admission is a durable obligation. Queue it even if
+            // another turn arrived while the recovery timer was outstanding.
+            if (this.recoveryResumeDelayMs > 0 && !interruptedEntries.some((e) => e.admitted)) {
               const newerUser = this.db.db
                 .prepare(
                   "SELECT 1 FROM transcript_entries WHERE agent_id = ? AND branched = 0 AND kind = 'message' AND timestamp_ms > ? AND payload_json LIKE '%\"role\":\"user\"%' LIMIT 1",
                 )
                 .get(agentId, recoveredAtMs);
-              if (newerUser) return;
+              if (newerUser || this.kernel.isAgentBusy(agentId)) {
+                this.kernel.pendingWorkLedger.finishRecovery(interruptedEntries);
+                return;
+              }
             }
             console.log(
               `[rokbot-host] Resuming interrupted work for agent ${agentId} (attempt ${resumeAttempts}/${DEFAULT_MAX_RESUME_ATTEMPTS})`,
@@ -912,8 +916,9 @@ export class HostServer {
             void this.kernel.runHiddenTurn(agentId, userId, prompt, {
               role,
               resumeAttempts,
+              recoveredEntries: interruptedEntries,
               ...(groupSpeakerIds.length > 0 ? { groupSpeakerIds } : {}),
-            });
+            }).catch((err) => console.warn(`[rokbot-host] Failed to resume ${agentId}:`, err));
           };
           if (this.recoveryResumeDelayMs <= 0) {
             trigger();
