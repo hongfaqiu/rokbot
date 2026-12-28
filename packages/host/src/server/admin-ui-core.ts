@@ -199,7 +199,7 @@ export const ADMIN_UI_CORE_JS = `
     chartGranularity: 'hour',
     overview: null,
     usageReport: null,
-    usageFilters: { range: '7d', agentId: '', model: '', providerId: '', status: '' },
+    usageFilters: { agentId: '', model: '', providerId: '', kind: '', role: '', status: '' },
     tasksOverview: null,
     proactiveSettings: null,
     proactiveHistory: [],
@@ -1096,7 +1096,8 @@ export const ADMIN_UI_CORE_JS = `
 
       var showLabel = buckets.length <= 12 || idx % Math.ceil(buckets.length / 10) === 0;
       if (showLabel) {
-        var lbl = b.label || String(b.start || '').slice(11, 16) || String(b.start || '').slice(5, 10) || String(idx);
+        var startStr = String(b.start || '');
+        var lbl = b.label || (startStr.length === 7 ? startStr : (startStr.slice(11, 16) || startStr.slice(5, 10))) || String(idx);
         barsSvg += '<text x="' + (cx + barW / 2).toFixed(1) + '" y="' + (h - 8) + '" text-anchor="middle" font-size="10.5" fill="var(--text-muted)">' + esc(lbl) + '</text>';
       }
     });
