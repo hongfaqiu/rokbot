@@ -243,6 +243,7 @@ export const USER_SCOPED_SETTING_KEYS = new Set<string>([
   'osLocale',
   'notifications',
   'mainAgentId',
+  'defaultBotAvatarStyle',
 ]);
 
 const FORBIDDEN_RECORD_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
@@ -562,8 +563,9 @@ export function normalizeCollapsedSectionIds(raw: unknown): string[] {
 }
 
 export function normalizeAvatarStyle(raw: string | null | undefined): BotAvatarStyle {
-  if (raw && (BOT_AVATAR_STYLE_IDS as readonly string[]).includes(raw)) {
-    return raw as BotAvatarStyle;
+  const normalized = typeof raw === 'string' ? raw.trim().toLowerCase() : '';
+  if (normalized && (BOT_AVATAR_STYLE_IDS as readonly string[]).includes(normalized)) {
+    return normalized as BotAvatarStyle;
   }
   return 'orb';
 }
@@ -2833,6 +2835,9 @@ export class HostDatabase {
             throw badRequest('osLocale must be a non-empty locale string (<= 32 chars)');
           }
           userSettings[k] = normalizeLocaleCode(v);
+        } else if (k === 'defaultBotAvatarStyle') {
+          if (typeof v !== 'string') throw badRequest('defaultBotAvatarStyle must be a string');
+          userSettings[k] = normalizeAvatarStyle(v);
         } else {
           userSettings[k] = v;
         }

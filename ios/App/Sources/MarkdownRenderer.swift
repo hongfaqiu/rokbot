@@ -301,8 +301,10 @@ enum MarkdownInlineAttributedBuilder {
                       let localRange = Range(m.range, in: slice) else { continue }
                 let startOff = runOffset + slice.distance(from: slice.startIndex, to: localRange.lowerBound)
                 let endOff = runOffset + slice.distance(from: slice.startIndex, to: localRange.upperBound)
-                let globalStart = plain.index(plain.startIndex, offsetBy: startOff)
-                let globalEnd = plain.index(plain.startIndex, offsetBy: endOff)
+                guard startOff >= 0, endOff > startOff,
+                      let globalStart = plain.index(plain.startIndex, offsetBy: startOff, limitedBy: plain.endIndex),
+                      let globalEnd = plain.index(plain.startIndex, offsetBy: endOff, limitedBy: plain.endIndex),
+                      globalStart < globalEnd else { continue }
                 updates.append((globalStart..<globalEnd, url))
             }
         }

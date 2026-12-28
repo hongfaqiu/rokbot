@@ -1,7 +1,7 @@
 import { z } from 'zod';
 import { NotificationSoundSchema } from './common.js';
 
-export const BOT_AVATAR_STYLE_IDS = ['orb', 'chassis', 'antenna', 'visor', 'pixel'] as const;
+export const BOT_AVATAR_STYLE_IDS = ['orb', 'chassis', 'antenna', 'visor', 'pixel', 'official'] as const;
 const BotAvatarStyleEnum = z.enum(BOT_AVATAR_STYLE_IDS);
 export const BotAvatarStyleSchema = BotAvatarStyleEnum.default('orb');
 export type BotAvatarStyle = z.infer<typeof BotAvatarStyleEnum>;

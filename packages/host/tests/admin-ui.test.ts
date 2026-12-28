@@ -132,8 +132,8 @@ describe('Admin UI (/admin/) cleanroom console', () => {
     expect(ADMIN_HTML).not.toContain('<input type="checkbox" id="lmIncludeCreds"');
   });
 
-  it('renders RokBot Living Logo, all 5 bot avatar styles with orb #1 default, and cleanroom QR SVG', () => {
-    expect(BOT_AVATAR_STYLE_ORDER).toEqual(['orb', 'chassis', 'antenna', 'visor', 'pixel']);
+  it('renders RokBot Living Logo, all 6 bot avatar styles with orb #1 default, and cleanroom QR SVG', () => {
+    expect(BOT_AVATAR_STYLE_ORDER).toEqual(['orb', 'chassis', 'antenna', 'visor', 'pixel', 'official']);
     const serverLogo = renderLivingLogoSvg(48, 'srv', true);
     expect(serverLogo).toContain('<svg');
     expect(serverLogo).toContain('rok-living-logo');
@@ -149,8 +149,10 @@ describe('Admin UI (/admin/) cleanroom console', () => {
       qrSvg: (text: string, size?: number) => string;
     };
 
-    expect(svgApi.styleOrder).toEqual(['orb', 'chassis', 'antenna', 'visor', 'pixel']);
+    expect(svgApi.styleOrder).toEqual(['orb', 'chassis', 'antenna', 'visor', 'pixel', 'official']);
     expect(svgApi.botAvatar()).toContain('data-avatar-style="orb"');
+    expect(svgApi.botAvatar('official', '#1084FE', 54)).toContain('data-avatar-style="official"');
+    expect(svgApi.botAvatar('official', '#1084FE', 54)).not.toContain('rok-orb-orbit');
     expect(svgApi.botAvatar('orb', 'blue', 54)).toContain('#06B6D4');
     expect(svgApi.botAvatar('orb', 'blue', 54)).not.toContain('stop-color="blue"');
     expect(svgApi.botAvatar('orb', 'blue', 54)).toContain('rok-orb-orbit');

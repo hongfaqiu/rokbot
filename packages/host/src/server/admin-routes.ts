@@ -5531,9 +5531,12 @@ export async function handleAdminApi(
     }
 
     if (Array.isArray(sections.agents)) {
-      const parseAvatarStyle = (v: unknown): 'orb' | 'chassis' | 'antenna' | 'visor' | 'pixel' | undefined => {
-        if (v === 'orb' || v === 'chassis' || v === 'antenna' || v === 'visor' || v === 'pixel') return v;
-        if (v === 'official') return 'orb';
+      const parseAvatarStyle = (
+        v: unknown,
+      ): 'orb' | 'chassis' | 'antenna' | 'visor' | 'pixel' | 'official' | undefined => {
+        if (v === 'orb' || v === 'chassis' || v === 'antenna' || v === 'visor' || v === 'pixel' || v === 'official') {
+          return v;
+        }
         return undefined;
       };
       for (const item of sections.agents as Record<string, unknown>[]) {

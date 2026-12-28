@@ -61,7 +61,8 @@ export const ADMIN_UI_CORE_JS = `
     { id: 'chassis', zh: '机甲灵偶', en: 'Mecha Chassis', accent: '#2563EB' },
     { id: 'antenna', zh: '双天线波波', en: 'Twin Antenna', accent: '#7C3AED' },
     { id: 'visor', zh: '赛博护目镜', en: 'Cyber Visor', accent: '#F97316' },
-    { id: 'pixel', zh: '像素精灵', en: 'Pixel Sprite', accent: '#10B981' }
+    { id: 'pixel', zh: '像素精灵', en: 'Pixel Sprite', accent: '#10B981' },
+    { id: 'official', zh: 'Grok Bot 样式', en: 'Grok Bot Style', accent: '#1084FE' }
   ];
 
   var CATEGORY_LABELS = [

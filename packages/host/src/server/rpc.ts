@@ -377,7 +377,11 @@ export class RpcRouter {
         const instructions = optStr(args, 'instructions', method) ?? '';
         const avatarShape = optStr(args, 'avatarShape', method) ?? organicShapeFor(name);
         const avatarColor = optStr(args, 'avatarColor', method) ?? organicColorFor(name);
-        const avatarStyle = normalizeAvatarStyle(optStr(args, 'avatarStyle', method));
+        const explicitAvatarStyle = optStr(args, 'avatarStyle', method);
+        const defaultStyleRaw = this.deps.db.getHostSettings(auth.user.id).defaultBotAvatarStyle;
+        const avatarStyle = normalizeAvatarStyle(
+          explicitAvatarStyle ?? (typeof defaultStyleRaw === 'string' ? defaultStyleRaw : undefined),
+        );
         const isIntroductionSuppressed = optBool(args, 'isIntroductionSuppressed', method);
         const isKickstartRequested = optBool(args, 'isKickstartRequested', method);
         const now = Date.now();
