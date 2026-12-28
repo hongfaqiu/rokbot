@@ -1423,7 +1423,13 @@ export class ModelRouter {
     if (scenario === 'voiceCall') {
       scRoute = this.resolveVoiceCallRoute(agentId).route ?? undefined;
     } else if (scenario) {
-      const candidateSc = config.scenarioRoutes?.[scenario];
+      const primarySc = config.scenarioRoutes?.[scenario];
+      const candidateSc =
+        primarySc?.profileId && validProfileIds.has(primarySc.profileId)
+          ? primarySc
+          : scenario === 'suggestionsEnhanced'
+            ? config.scenarioRoutes?.suggestions
+            : undefined;
       if (candidateSc?.profileId && validProfileIds.has(candidateSc.profileId)) {
         scRoute = candidateSc;
       }
@@ -1466,7 +1472,7 @@ export class ModelRouter {
     let supportedGenerationMethods: string[] | undefined;
 
     if (opts?.scenario) {
-      const scRoute = config.scenarioRoutes?.[opts.scenario];
+      const scRoute = config.scenarioRoutes?.[opts.scenario] ?? (opts.scenario === 'suggestionsEnhanced' ? config.scenarioRoutes?.suggestions : undefined);
       if (!scRoute?.profileId) return null;
       const profile = config.profiles.find((p) => p.id === scRoute.profileId);
       if (!profile) return null;

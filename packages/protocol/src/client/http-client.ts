@@ -119,6 +119,7 @@ import {
   WorkflowSummarySchema,
   type WorkflowSummary,
 } from '../schemas/features.js';
+import type { AdvisorResultView } from '../schemas/advisor.js';
 import {
   type CreateSecretRequest,
   ListSecretsResponseSchema,
@@ -1081,6 +1082,30 @@ export class HostHttpClient {
       body,
       schema: SuggestionsResponseSchema,
     });
+  }
+
+  advisePrompt(
+    body: {
+      agentId: string;
+      strategyId?: string;
+      strategy?: string;
+      template?: 'rewrite' | 'options' | 'explain';
+      draft?: string;
+      draftHash?: string;
+    },
+    options?: RequestOptions,
+  ): Promise<AdvisorResultView> {
+    return this.request('POST', '/local/suggestions/advise', {
+      ...options,
+      body,
+    });
+  }
+
+  getEnhancedSuggestions(
+    body: { agentId: string; strategy: string; draft?: string },
+    options?: RequestOptions,
+  ): Promise<AdvisorResultView> {
+    return this.advisePrompt(body, options);
   }
 
   getInlineCompletion(

@@ -61,6 +61,7 @@ export interface OutboxItem {
   attachmentPaths: string[];
   attachmentNames: string[];
   replyTo?: string;
+  clearDraft?: boolean;
   attempts: number;
   nextAttemptAt: number;
   lastError?: string;
