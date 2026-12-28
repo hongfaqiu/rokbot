@@ -10,9 +10,14 @@ import {
   verifyForkPrefixParity,
 } from '../src/kernel/engine/fork-prefix.js';
 import {
+  classifyRunningTurnInterjection,
   detectPhantomDispatchText,
   isIndependentNewTaskHeuristic,
 } from '../src/kernel/engine/frontdesk-triage.js';
+import {
+  computeCodexSessionId,
+  computeSessionPromptCacheKey,
+} from '../src/kernel/providers/canonical-json.js';
 import { BackgroundJobManager } from '../src/kernel/engine/background-jobs.js';
 import { IdleCompactionScheduler } from '../src/kernel/engine/idle-compaction.js';
 import {
@@ -607,6 +612,172 @@ describe('RokBot Harness v4: Adaptive Lazy Dual-Brain', () => {
       // Cold window (65m >= 60m) -> triggers micro-compaction
       expect(sched.shouldCompactAgent(bot.id, { now: 1_000 + 65 * 60_000 })).toBe(true);
       expect(admin.id).toBeTruthy();
+    });
+  });
+
+  describe('7. Real-token hardening — onJobExited wakeup & running-job promise guard', () => {
+    it('wakes parent via runHiddenTurn when background job finishes naturally, never on killed', async () => {
+      const { server } = createServerAndAdmin();
+      const bot = server.db.listAllAgentRecords()[0]!;
+      const wakeupSpy = vi.spyOn(server.kernel, 'runHiddenTurn').mockResolvedValue(undefined as never);
+
+      const jobOk = server.kernel.backgroundJobs.startJob({
+        agentId: bot.id,
+        command: 'echo JOB_WAKE_OK',
+      });
+      await new Promise((r) => setTimeout(r, 300));
+      expect(wakeupSpy).toHaveBeenCalledTimes(1);
+      expect(String(wakeupSpy.mock.calls[0]?.[2] ?? '')).toContain('JOB_WAKE_OK');
+      expect(String(wakeupSpy.mock.calls[0]?.[2] ?? '')).toContain(jobOk.jobId);
+
+      wakeupSpy.mockClear();
+      const jobKill = server.kernel.backgroundJobs.startJob({
+        agentId: bot.id,
+        command: 'sleep 10',
+      });
+      server.kernel.backgroundJobs.stopJob(bot.id, jobKill.jobId);
+      await new Promise((r) => setTimeout(r, 150));
+      expect(wakeupSpy).not.toHaveBeenCalled();
+    });
+
+    it('suppresses false unbackedPromiseNudged when a background job is already running', async () => {
+      const mock = await startMockOpenAi((_body, _idx, res) => {
+        writeSseText(res, '正在处理中，完成后会马上告诉你结果。');
+      });
+      const { server, admin } = createServerAndAdmin();
+      server.db.saveModelConfig(
+        {
+          version: 1,
+          providers: [{ id: 'p-mock', name: 'Mock', apiFormat: 'openai', baseUrl: mock.url, apiKey: 'sk-test' }],
+          profiles: [{ id: 'prof-1', name: 'Main', providerId: 'p-mock', model: 'test-model' }],
+          defaultRoute: { profileId: 'prof-1', effort: 'default', fallbacks: [] },
+          botRoutes: {},
+          botVoiceRoutes: {},
+          scenarioRoutes: {},
+        },
+        'ok',
+        null,
+      );
+      const bot = server.db.listAllAgentRecords()[0]!;
+      server.db.updateAgentFields(bot.id, { executionMode: 'adaptive' });
+      vi.spyOn(server.kernel, 'runHiddenTurn').mockResolvedValue(undefined as never);
+
+      const runningJob = server.kernel.backgroundJobs.startJob({
+        agentId: bot.id,
+        command: 'sleep 5',
+      });
+      try {
+        server.kernel.sendPrompt({
+          agentId: bot.id,
+          userId: admin.id,
+          clientNonce: 'bg-promise-1',
+          prompt: '进展怎么样',
+        });
+        await server.kernel.drainAgent(bot.id);
+        expect(mock.calls).toHaveLength(1);
+      } finally {
+        server.kernel.backgroundJobs.stopJob(bot.id, runningJob.jobId);
+      }
+    });
+  });
+
+  describe('8. Real-token bug regressions — fork cache key, 0ms NEW_TASK & multi-endpoint testProfile', () => {
+    it('shares parent prompt_cache_key and codex sessionId when forkShareParentCache=true', () => {
+      const parentMeta = { agentId: 'bot-1', botId: 'bot-1' };
+      const forkMeta = { agentId: 'bot-1', botId: 'bot-1', subagentId: 'sub-xyz', forkShareParentCache: true };
+      const isolatedMeta = { agentId: 'bot-1', botId: 'bot-1', subagentId: 'sub-xyz' };
+
+      expect(computeSessionPromptCacheKey('codex/gpt-6.3-astra', 'sys', 'hi', forkMeta)).toBe(
+        computeSessionPromptCacheKey('codex/gpt-6.3-astra', 'sys', 'hi', parentMeta),
+      );
+      expect(computeCodexSessionId('codex/gpt-6.3-astra', 'sys', 'hi', forkMeta)).toBe(
+        computeCodexSessionId('codex/gpt-6.3-astra', 'sys', 'hi', parentMeta),
+      );
+      expect(computeSessionPromptCacheKey('codex/gpt-6.3-astra', 'sys', 'hi', isolatedMeta)).not.toBe(
+        computeSessionPromptCacheKey('codex/gpt-6.3-astra', 'sys', 'hi', parentMeta),
+      );
+    });
+
+    it('returns NEW_TASK in 0ms heuristic even when a slow decisionProvider is configured', async () => {
+      const decideSpy = vi.fn(async () => {
+        await new Promise((r) => setTimeout(r, 200));
+        return { label: 'APPEND_CONTEXT', providerKind: 'systemone-decision' as const, model: 'jev', latencyMs: 200 };
+      });
+      const res = await classifyRunningTurnInterjection({
+        incomingText: '另外帮我用 box_exec 列出目录',
+        activeTaskSummary: 'Running sleep 12',
+        decisionProvider: { id: 'p', model: 'jev', kind: 'systemone-decision', decide: decideSpy },
+        timeoutMs: 1200,
+      });
+      expect(res.kind).toBe('NEW_TASK');
+      expect(res.source).toBe('heuristic');
+      expect(decideSpy).not.toHaveBeenCalled();
+    });
+
+    it('routes chat models to /chat/completions and decision models to /decisions on providers with extraEndpoints.decision', async () => {
+      const seenPaths: string[] = [];
+      const srv = http.createServer((req, res) => {
+        seenPaths.push(`${req.method} ${req.url}`);
+        if (req.url === '/v1/chat/completions') {
+          res.writeHead(200, { 'Content-Type': 'text/event-stream; charset=utf-8' });
+          res.write(
+            `data: ${JSON.stringify({
+              id: 't1',
+              object: 'chat.completion.chunk',
+              choices: [{ index: 0, delta: { role: 'assistant', content: 'ok' }, finish_reason: 'stop' }],
+            })}\n\n`,
+          );
+          res.write('data: [DONE]\n\n');
+          res.end();
+          return;
+        }
+        if (req.url === '/v1/systemone') {
+          res.writeHead(200, { 'Content-Type': 'application/json' });
+          res.end(JSON.stringify({ decision: 'YES', label: 'YES', choice: 'YES' }));
+          return;
+        }
+        res.writeHead(404).end();
+      });
+      await new Promise<void>((r) => srv.listen(0, '127.0.0.1', () => r()));
+      const port = (srv.address() as { port: number }).port;
+      mockServers.push({ close: () => new Promise<void>((r) => srv.close(() => r())) });
+
+      const { server } = createServerAndAdmin();
+      server.db.saveModelConfig(
+        {
+          version: 1,
+          providers: [
+            {
+              id: 'p-multi',
+              name: 'Multi',
+              apiFormat: 'openai',
+              baseUrl: `http://127.0.0.1:${port}/v1`,
+              apiKey: 'sk-test',
+              extraEndpoints: { decision: `http://127.0.0.1:${port}/v1/systemone` },
+            },
+          ],
+          profiles: [
+            { id: 'prof-chat', name: 'Chat', providerId: 'p-multi', model: 'codex/gpt-6.3-astra' },
+            { id: 'prof-jev', name: 'JEV', providerId: 'p-multi', model: 'jev-latest' },
+          ],
+          defaultRoute: { profileId: 'prof-chat', effort: 'default', fallbacks: [] },
+          botRoutes: {},
+          botVoiceRoutes: {},
+          scenarioRoutes: {},
+        },
+        'ok',
+        null,
+      );
+
+      const chatRes = await server.router.testProfile({ profileId: 'prof-chat' });
+      expect(chatRes.ok).toBe(true);
+      expect(seenPaths.some((p) => p.includes('/v1/chat/completions'))).toBe(true);
+      expect(seenPaths.some((p) => p.includes('/v1/systemone'))).toBe(false);
+
+      seenPaths.length = 0;
+      const jevRes = await server.router.testProfile({ profileId: 'prof-jev' });
+      expect(seenPaths.some((p) => p.includes('/v1/systemone'))).toBe(true);
+      expect(jevRes.statusCode === 200 || jevRes.ok === true).toBe(true);
     });
   });
 });

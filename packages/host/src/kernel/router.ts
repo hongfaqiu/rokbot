@@ -2643,7 +2643,19 @@ export class ModelRouter {
           );
     };
 
-    const decisionKind = !useDemo
+    const modelDecisionKind = !useDemo
+      ? detectDecisionProviderKind(
+          {
+            apiFormat,
+            baseUrl: magpieRuntime?.baseUrl || baseUrl,
+            oauthProviderId: savedProvider?.oauthProviderId,
+          },
+          model,
+        )
+      : 'chat-classifier';
+    const isDecisionTest =
+      !useDemo && (classifyModelModality(model) === 'decision' || modelDecisionKind !== 'chat-classifier');
+    const decisionKind = isDecisionTest
       ? detectDecisionProviderKind(
           {
             apiFormat,
@@ -2654,8 +2666,6 @@ export class ModelRouter {
           model,
         )
       : 'chat-classifier';
-    const isDecisionTest =
-      !useDemo && (classifyModelModality(model) === 'decision' || decisionKind !== 'chat-classifier');
 
     try {
       if (isDecisionTest) {

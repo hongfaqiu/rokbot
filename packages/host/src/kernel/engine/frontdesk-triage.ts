@@ -51,7 +51,7 @@ export interface TriageClassification<T extends string> {
   value: T;
 }
 
-const DEFAULT_TRIAGE_TIMEOUT_MS = 450;
+const DEFAULT_TRIAGE_TIMEOUT_MS = 1200;
 
 const UNRELATED_CHAT_ZH_RE =
   /^(?:晚安|早安|午安|早上好|晚上好|下午好|在吗|在不在|睡了吗|吃饭了吗|吃了没|今晚吃啥|晚上吃啥|今天吃啥|明天吃啥|中午吃啥|今天天气|明天天气|周末天气|周末去哪|无聊|抱抱|亲亲|谢谢|辛苦了|哈哈+|呵呵+|嘿嘿+|好的谢谢|好呀谢谢|你觉得呢|聊聊天|陪我聊聊|讲个笑话)[？?！!。.~～\s]*$/i;
@@ -317,6 +317,9 @@ export async function classifyRunningTurnInterjection(params: {
   }
   if (isUnrelatedChatMessage(text)) {
     return { kind: 'UNRELATED_CHAT', source: 'heuristic' };
+  }
+  if (isIndependentNewTaskHeuristic(text)) {
+    return { kind: 'NEW_TASK', source: 'heuristic' };
   }
 
   if (!isUsableDecisionProvider(params.decisionProvider)) {

@@ -1009,52 +1009,65 @@ export class AgentKernel {
     this.fsGuard = new FileObservationGuard();
     this.modelObserver = new ModelObservationRecorder(db.dataDir);
     this.tracer = new SpanCollector();
-    this.idleCompaction = new IdleCompactionScheduler({
-      isRunning: (agentId) => this.activeAborts.has(agentId) || this.queues.has(agentId),
-      getContextWindowTokens: (agentId) =>
-        this.router.resolveCandidates(agentId)[0]?.contextWindowTokens ?? 128_000,
-      getMinIdleMs: (agentId) => {
-        const cand = this.router.resolveCandidates(agentId)[0];
-        const apiFormat = cand?.provider?.apiFormat ?? cand?.providerConfig?.apiFormat ?? '';
-        const retentionMs = this.resolvePromptCacheRetentionMs(apiFormat, cand?.model ?? '');
-        if (retentionMs >= 60 * 60_000) return retentionMs + 5 * 60_000;
-        if (retentionMs >= 50 * 60_000) return 65 * 60_000;
-        return 5 * 60_000;
-      },
-      hasMicroCompactableBloat: (agentId) => hasMicroCompactableBloat(this.db, agentId),
-      compactAgent: async (agentId, estimatedTokens) => {
-        const rec = this.db.getAgentRecord(agentId);
-        if (!rec || !this.db.db.open) return false;
-        const micro = microCompactTranscript({
-          db: this.db,
-          spillStore: this.toolSpills,
-          agentId,
-        });
-        if (micro.compacted) {
-          this.invalidateSentPrefixState(agentId);
-          this.lastMicroCompactionByAgent.set(agentId, {
-            atMs: Date.now(),
-            compactedEntries: micro.compactedEntries,
-            savedChars: micro.savedChars,
-            estimatedSavedTokens: micro.estimatedSavedTokens,
+    const idleTtlEnvRaw = Number(process.env.ROKBOT_IDLE_COMPACTION_TTL_MS ?? '');
+    const idleTtlOverrideMs =
+      Number.isFinite(idleTtlEnvRaw) && idleTtlEnvRaw > 0 ? Math.max(1_000, Math.floor(idleTtlEnvRaw)) : null;
+    const idlePollEnvRaw = Number(process.env.ROKBOT_IDLE_COMPACTION_POLL_MS ?? '');
+    const idlePollOverrideMs =
+      Number.isFinite(idlePollEnvRaw) && idlePollEnvRaw > 0 ? Math.max(250, Math.floor(idlePollEnvRaw)) : null;
+    this.idleCompaction = new IdleCompactionScheduler(
+      {
+        isRunning: (agentId) => this.activeAborts.has(agentId) || this.queues.has(agentId),
+        getContextWindowTokens: (agentId) =>
+          this.router.resolveCandidates(agentId)[0]?.contextWindowTokens ?? 128_000,
+        getMinIdleMs: (agentId) => {
+          if (idleTtlOverrideMs !== null) return idleTtlOverrideMs;
+          const cand = this.router.resolveCandidates(agentId)[0];
+          const apiFormat = cand?.provider?.apiFormat ?? cand?.providerConfig?.apiFormat ?? '';
+          const retentionMs = this.resolvePromptCacheRetentionMs(apiFormat, cand?.model ?? '');
+          if (retentionMs >= 60 * 60_000) return retentionMs + 5 * 60_000;
+          if (retentionMs >= 50 * 60_000) return 65 * 60_000;
+          return 5 * 60_000;
+        },
+        hasMicroCompactableBloat: (agentId) => hasMicroCompactableBloat(this.db, agentId),
+        compactAgent: async (agentId, estimatedTokens) => {
+          const rec = this.db.getAgentRecord(agentId);
+          if (!rec || !this.db.db.open) return false;
+          const micro = microCompactTranscript({
+            db: this.db,
+            spillStore: this.toolSpills,
+            agentId,
           });
-        }
-        const remainingEstimated = Math.max(0, estimatedTokens - micro.estimatedSavedTokens);
-        await this.memoryExtractor.flushBeforeCompaction(agentId);
-        const win = this.router.resolveCandidates(agentId)[0]?.contextWindowTokens ?? 128_000;
-        const res =
-          remainingEstimated >= Math.floor(win * 0.5)
-            ? this.compactor.compactIfNeeded({
-                agentId,
-                ownerUserId: rec.ownerUserId,
-                estimatedTokens: remainingEstimated,
-                summaryThresholdTokens: Math.floor(win * 0.5),
-              })
-            : { compacted: false };
-        const compactedWorkers = await this.compactIdleWorkersForAgent(agentId, 65).catch(() => 0);
-        return micro.compacted || res.compacted || compactedWorkers > 0;
+          if (micro.compacted) {
+            this.invalidateSentPrefixState(agentId);
+            this.lastMicroCompactionByAgent.set(agentId, {
+              atMs: Date.now(),
+              compactedEntries: micro.compactedEntries,
+              savedChars: micro.savedChars,
+              estimatedSavedTokens: micro.estimatedSavedTokens,
+            });
+          }
+          const remainingEstimated = Math.max(0, estimatedTokens - micro.estimatedSavedTokens);
+          await this.memoryExtractor.flushBeforeCompaction(agentId);
+          const win = this.router.resolveCandidates(agentId)[0]?.contextWindowTokens ?? 128_000;
+          const res =
+            remainingEstimated >= Math.floor(win * 0.5)
+              ? this.compactor.compactIfNeeded({
+                  agentId,
+                  ownerUserId: rec.ownerUserId,
+                  estimatedTokens: remainingEstimated,
+                  summaryThresholdTokens: Math.floor(win * 0.5),
+                })
+              : { compacted: false };
+          const compactedWorkers = await this.compactIdleWorkersForAgent(agentId, 65).catch(() => 0);
+          return micro.compacted || res.compacted || compactedWorkers > 0;
+        },
       },
-    });
+      {
+        ...(idleTtlOverrideMs !== null ? { idleMs: Math.min(5 * 60_000, idleTtlOverrideMs) } : {}),
+        ...(idlePollOverrideMs !== null ? { pollIntervalMs: idlePollOverrideMs } : {}),
+      },
+    );
     this.backgroundJobs = new BackgroundJobManager({
       spillStore: this.toolSpills,
       onJobExited: (job) => {
@@ -1075,6 +1088,23 @@ export class AgentKernel {
           { ownerUserId: conv.ownerUserId, agentId: job.agentId },
         );
         this.syncActiveProgress(job.agentId, { publish: true });
+        if (job.status === 'completed' || job.status === 'failed' || job.status === 'timed_out') {
+          const tailRes = this.backgroundJobs.readJob(job.agentId, job.jobId, { tailLines: 30 });
+          const rawTail = String(tailRes.output ?? '').trim();
+          const tail = rawTail.length > 1_800 ? rawTail.slice(-1_800) : rawTail;
+          const wakeupNotice = [
+            `[Background command finished — status=${job.status}, exitCode=${job.exitCode ?? 'null'}, jobId=${job.jobId}]`,
+            `Command: ${job.command.slice(0, 300)}`,
+            job.spillId ? `Full output archived: spillId=${job.spillId}` : '',
+            tail ? `Output tail:\n${tail}` : 'Output tail: (empty)',
+            'Report the result concisely to the user in first person ("我" / "I") without mentioning internal terms like "后台任务", "worker", or "background job". If you already reported this exact completed result to the user, reply silently with [no reply].',
+          ]
+            .filter(Boolean)
+            .join('\n');
+          void this.runHiddenTurn(job.agentId, conv.ownerUserId, wakeupNotice, {
+            role: 'parent',
+          }).catch(() => undefined);
+        }
       },
     });
     this.backgroundWatchdog = new BackgroundWorkWatchdog(
@@ -3206,7 +3236,7 @@ export class AgentKernel {
                 ...(activeTaskSummary ? { activeTaskSummary } : {}),
                 activeToolName: snap?.activeTool?.toolName,
                 decisionProvider: gate?.provider ?? null,
-                timeoutMs: 450,
+                timeoutMs: 1200,
               });
               if (gate && cls.source === 'decision') {
                 this.router.recordDecisionLog({
@@ -6689,7 +6719,8 @@ export class AgentKernel {
           textAccum.trim().length > 0 &&
           promisesLaterReport(textAccum) &&
           !schedulesFutureWork(turnToolNamesUsed) &&
-          !this.listSubagents(convId).some((s) => s.status === 'running')
+          !this.listSubagents(convId).some((s) => s.status === 'running') &&
+          !this.backgroundJobs.listJobs(convId).some((j) => j.status === 'running')
         ) {
           unbackedPromiseNudged = true;
           messages.push({ role: 'assistant', content: textAccum });
@@ -9915,6 +9946,7 @@ export class AgentKernel {
         let messages: ChatMessage[];
         let tools: ToolSpec[];
         let initialForkSentState: SentPrefixState | null = null;
+        let shareParentCacheKey = false;
         const allPermitted = this.tools.getToolsForAgent(speaker.id, {
           conversationAgentId: conv.id,
           userId: params.userId,
@@ -10013,6 +10045,7 @@ export class AgentKernel {
               atMs: Date.now(),
               subagentId: ctx.subagentId,
             });
+            shareParentCacheKey = true;
             if (cachedParent && cachedParent.messages.length > 0) {
               initialForkSentState = {
                 sourceHashes: cachedParent.messages.map(stablePrefixMessageDigest),
@@ -10301,6 +10334,7 @@ export class AgentKernel {
                   botName: speaker.name,
                   subagentType: params.subagentType,
                   subagentId: ctx.subagentId,
+                  ...(shareParentCacheKey ? { forkShareParentCache: true } : {}),
                 },
               },
               subScenario,
