@@ -13,7 +13,11 @@ import { assertSafeEndpointUrlSync, assertSafeFetchUrl, type DnsLookupFn } from 
 import { HttpError } from '../util/http.js';
 import { uuid } from '../util/ids.js';
 import { ApprovalExpirySweeper } from './approval-expiry.js';
-import { classifyAutoReviewAction, type AutoReviewAppliedRule } from './auto-review.js';
+import {
+  classifyAutoReviewAction,
+  type AutoReviewAppliedRule,
+  type AutoReviewCacheEntry,
+} from './auto-review.js';
 import {
   buildVoiceOrchestrationTools,
   buildVoiceToolFallbackConfirmation,
@@ -95,6 +99,8 @@ import {
   PlanModeManager,
   promisesLaterReport,
   READ_ONLY_CONCURRENT_TOOLS,
+  REBUILD_MAX_STALE_IMAGES,
+  REBUILD_MIN_SAVED_TOKENS,
   rebuildPaysOff,
   recordToolCallOrder,
   RepeatToolReminderTracker,
@@ -107,6 +113,7 @@ import {
   SpanCollector,
   StreamingToolPrefetcher,
   summarizeToolDetail,
+  UNCACHED_REBUILD_MIN_SAVED_TOKENS,
   type SessionProjection,
   type SceneDigestResult,
   type SceneLogEntry,
@@ -878,6 +885,29 @@ export class AgentKernel {
     }
   >();
   private readonly pendingSidecars = new Set<Promise<void>>();
+  private readonly autoReviewCache = new Map<string, AutoReviewCacheEntry>();
+  private readonly workerChangedFiles = new Map<string, string[]>();
+  private readonly boxAttachmentSyncMeta = new Map<
+    string,
+    Map<string, { boxPath: string; size: number; mtimeMs: number }>
+  >();
+  private readonly pendingWorkerWakeups = new Map<
+    string,
+    {
+      ownerId: string;
+      groupSpeakerIds?: string[];
+      items: Array<{
+        subagentId: string;
+        subagentType: string;
+        prompt: string;
+        verb: string;
+        detail: string;
+        stepsCompleted: number;
+        changedFiles?: string[];
+      }>;
+      timer: ReturnType<typeof setTimeout>;
+    }
+  >();
   private static readonly STICKY_WORKER_TTL_MS = 15 * 60 * 1000;
   private onMcpQuestionResolution:
     | ((askId: string, resolution: { status: 'answered' | 'dismissed'; values?: Record<string, unknown> }) => void)
@@ -946,6 +976,14 @@ export class AgentKernel {
       isRunning: (agentId) => this.activeAborts.has(agentId) || this.queues.has(agentId),
       getContextWindowTokens: (agentId) =>
         this.router.resolveCandidates(agentId)[0]?.contextWindowTokens ?? 128_000,
+      getMinIdleMs: (agentId) => {
+        const cand = this.router.resolveCandidates(agentId)[0];
+        const apiFormat = cand?.provider?.apiFormat ?? cand?.providerConfig?.apiFormat ?? '';
+        const retentionMs = this.resolvePromptCacheRetentionMs(apiFormat, cand?.model ?? '');
+        if (retentionMs >= 60 * 60_000) return retentionMs + 5 * 60_000;
+        if (retentionMs >= 50 * 60_000) return 65 * 60_000;
+        return 5 * 60_000;
+      },
       compactAgent: async (agentId, estimatedTokens) => {
         const rec = this.db.getAgentRecord(agentId);
         if (!rec || !this.db.db.open) return false;
@@ -1122,6 +1160,7 @@ export class AgentKernel {
         }
 
         // Auto-wake parent bot when a background subagent finishes or fails (mirrors background-recovery.mjs).
+        // Coalesce concurrent sibling completions into a single parent wakeup turn when siblings are still running.
         if (
           record.background &&
           !skipWake &&
@@ -1135,21 +1174,54 @@ export class AgentKernel {
             spillStore: this.toolSpills,
             convId: record.conversationAgentId,
             subagentId: record.id,
-            maxInlineChars: 1_500,
+            maxInlineChars: 2_400,
           });
-          const detail = compactReport.detail;
-          const wakePrompt = [
-            `[A background task just completed] Background task "${record.prompt.slice(0, 120)}" (${record.subagentType}, id: ${record.id}) ${verb}:`,
-            '',
-            detail,
-            '',
-            'Pick the work back up: review the result and either continue working or report the outcome clearly to the user.',
-            'Report the outcome to the user naturally in first person ("我" / "I"). NEVER mention "子任务", "后台任务", "子线程", "worker", "subagent", or "我让人/让别人".',
-          ].join('\n');
-          void this.runHiddenTurn(record.conversationAgentId, ownerId, wakePrompt, {
-            role: 'parent',
-            ...(conv.isGroup && record.parentAgentId !== conv.id ? { groupSpeakerIds: [record.parentAgentId] } : {}),
-          });
+          const changedFiles = this.workerChangedFiles.get(record.id);
+          this.workerChangedFiles.delete(record.id);
+          const item = {
+            subagentId: record.id,
+            subagentType: record.subagentType,
+            prompt: record.prompt.slice(0, 120),
+            verb,
+            detail: compactReport.detail,
+            stepsCompleted: outcome.stepsCompleted ?? record.stepsCompleted ?? 0,
+            ...(changedFiles && changedFiles.length > 0
+              ? { changedFiles: changedFiles.slice(0, 12) }
+              : {}),
+          };
+          const convId = record.conversationAgentId;
+          const groupSpeakerIds =
+            conv.isGroup && record.parentAgentId !== conv.id ? [record.parentAgentId] : undefined;
+          const otherRunning = this.subagents
+            .listRunningSubagents(record.parentAgentId)
+            .some((w) => w.id !== record.id && w.conversationAgentId === convId && w.background);
+          const existingBuf = this.pendingWorkerWakeups.get(convId);
+          const coalesceMs = Math.max(0, Number(process.env.ROKBOT_WORKER_WAKEUP_COALESCE_MS ?? 600));
+          if (!existingBuf && (!otherRunning || coalesceMs === 0)) {
+            const wakePrompt = this.formatCoalescedWorkerWakePrompt([item]);
+            void this.runHiddenTurn(convId, ownerId, wakePrompt, {
+              role: 'parent',
+              ...(groupSpeakerIds ? { groupSpeakerIds } : {}),
+            });
+          } else if (existingBuf) {
+            existingBuf.items.push(item);
+            if (!otherRunning) {
+              this.flushPendingWorkerWakeups(convId);
+            } else {
+              clearTimeout(existingBuf.timer);
+              existingBuf.timer = setTimeout(() => this.flushPendingWorkerWakeups(convId), coalesceMs);
+              existingBuf.timer.unref?.();
+            }
+          } else {
+            const timer = setTimeout(() => this.flushPendingWorkerWakeups(convId), coalesceMs);
+            timer.unref?.();
+            this.pendingWorkerWakeups.set(convId, {
+              ownerId,
+              ...(groupSpeakerIds ? { groupSpeakerIds } : {}),
+              items: [item],
+              timer,
+            });
+          }
         }
       },
     });
@@ -2435,6 +2507,10 @@ export class AgentKernel {
       clearTimeout(timer);
     }
     this.goalContinuationTimers.clear();
+    for (const pending of this.pendingWorkerWakeups.values()) {
+      clearTimeout(pending.timer);
+    }
+    this.pendingWorkerWakeups.clear();
     this.backgroundJobs.shutdownAll();
     const parentIds = new Set<string>(this.activeAborts.keys());
     for (const w of this.pendingWorkLedger.listLiveWork()) {
@@ -3950,9 +4026,91 @@ export class AgentKernel {
     return refs;
   }
 
+  private resolvePromptCacheRetentionMs(apiFormat: string, _model: string): number {
+    const fmt = String(apiFormat || '').toLowerCase();
+    if (fmt === 'demo' || !fmt || fmt === 'unknown') return 0;
+    if (fmt === 'anthropic') {
+      const ttl = String(
+        process.env.ROKBOT_ANTHROPIC_CACHE_TTL ?? process.env.ROKBOT_CACHE_TTL ?? '',
+      )
+        .trim()
+        .toLowerCase();
+      return ttl === '1h' ? 55 * 60_000 : 4.5 * 60_000;
+    }
+    if (fmt === 'openai-responses') {
+      const ret = String(process.env.ROKBOT_OPENAI_CACHE_RETENTION ?? '24h')
+        .trim()
+        .toLowerCase();
+      return ret === 'in_memory' ? 5 * 60_000 : 23 * 60 * 60_000;
+    }
+    if (fmt === 'openai') {
+      return 5 * 60_000;
+    }
+    return 0;
+  }
+
+  private formatCoalescedWorkerWakePrompt(
+    items: Array<{
+      subagentId: string;
+      subagentType: string;
+      prompt: string;
+      verb: string;
+      detail: string;
+      stepsCompleted: number;
+      changedFiles?: string[];
+    }>,
+  ): string {
+    if (items.length === 1) {
+      const item = items[0]!;
+      const metaParts = [`${item.subagentType}`, `id: ${item.subagentId}`, `steps: ${item.stepsCompleted}`];
+      const filesLine =
+        item.changedFiles && item.changedFiles.length > 0
+          ? `Changed files: ${item.changedFiles.join(', ')}\n`
+          : '';
+      return [
+        `[A background task just completed] Background task "${item.prompt}" (${metaParts.join(', ')}) ${item.verb}:`,
+        '',
+        `${filesLine}${item.detail}`,
+        '',
+        'Pick the work back up: review the result and either continue working or report the outcome clearly to the user.',
+        'Report the outcome to the user naturally in first person ("我" / "I"). NEVER mention "子任务", "后台任务", "子线程", "worker", "subagent", or "我让人/让别人".',
+      ].join('\n');
+    }
+    const sections = items.map((item, idx) => {
+      const metaParts = [`${item.subagentType}`, `id: ${item.subagentId}`, `steps: ${item.stepsCompleted}`];
+      const filesLine =
+        item.changedFiles && item.changedFiles.length > 0
+          ? `Changed files: ${item.changedFiles.join(', ')}\n`
+          : '';
+      return `### Task ${idx + 1}: "${item.prompt}" (${metaParts.join(', ')}) — ${item.verb}\n${filesLine}${item.detail}`;
+    });
+    return [
+      `[${items.length} background tasks just completed] Review all results below and reply once concisely:`,
+      '',
+      ...sections,
+      '',
+      'Pick the work back up: review the results and either continue working or report the combined outcome clearly to the user.',
+      'Report the outcome to the user naturally in first person ("我" / "I"). NEVER mention "子任务", "后台任务", "子线程", "worker", "subagent", or "我让人/让别人".',
+    ].join('\n');
+  }
+
+  private flushPendingWorkerWakeups(convId: string): void {
+    const pending = this.pendingWorkerWakeups.get(convId);
+    if (!pending) return;
+    this.pendingWorkerWakeups.delete(convId);
+    clearTimeout(pending.timer);
+    if (this.pendingWorkLedger.shuttingDown || !this.db.db.open || pending.items.length === 0) return;
+    const wakePrompt = this.formatCoalescedWorkerWakePrompt(pending.items);
+    void this.runHiddenTurn(convId, pending.ownerId, wakePrompt, {
+      role: 'parent',
+      ...(pending.groupSpeakerIds ? { groupSpeakerIds: pending.groupSpeakerIds } : {}),
+    });
+  }
+
   private resolveUserAttachments(
     conversationAgentId: string,
     refs: RawAttachmentRef[],
+    opts?: { skipImageLoad?: boolean },
   ): {
     notes: string[];
     images: { mimeType: string; base64: string }[];
@@ -3996,6 +4154,12 @@ export class AgentKernel {
         images.length < MAX_PROMPT_IMAGES_PER_TURN;
 
       if (isSupportedImage && this.attachments) {
+        if (opts?.skipImageLoad) {
+          notes.push(
+            `[Earlier image omitted from context to reduce request size: "${resolvedName}" (path: "${promptPath}"); ask or re-read the file if needed.]`,
+          );
+          continue;
+        }
         try {
           const { dataUrl } = this.attachments.readImageDataUrl(resolvedAbsPath, false);
           const match = /^data:([^;]+);base64,(.+)$/.exec(dataUrl);
@@ -4052,11 +4216,12 @@ export class AgentKernel {
     conversationAgentId: string,
     text: string,
     refs: RawAttachmentRef[],
+    opts?: { skipImageLoad?: boolean },
   ): ChatMessage {
     if (refs.length === 0) {
       return { role: 'user', content: text };
     }
-    const { notes, images } = this.resolveUserAttachments(conversationAgentId, refs);
+    const { notes, images } = this.resolveUserAttachments(conversationAgentId, refs, opts);
     const noteText = notes.join('\n\n');
     const content = text && noteText ? `${text}\n\n${noteText}` : text || noteText;
     return images.length > 0 ? { role: 'user', content, images } : { role: 'user', content };
@@ -4105,6 +4270,12 @@ export class AgentKernel {
       map = new Map<string, string>();
       this.boxAttachmentMap.set(conversationAgentId, map);
     }
+    let syncMeta = this.boxAttachmentSyncMeta.get(conversationAgentId);
+    if (!syncMeta) {
+      syncMeta = new Map<string, { boxPath: string; size: number; mtimeMs: number }>();
+      this.boxAttachmentSyncMeta.set(conversationAgentId, syncMeta);
+    }
+    const boxScopeKey = `${this.boxManager.getMode()}:${this.boxManager.getDefaultEndpoint() ?? 'local'}`;
 
     const synced: Array<{ name: string; hostPath: string; boxPath: string }> = [];
     const seen = new Set<string>();
@@ -4122,6 +4293,19 @@ export class AgentKernel {
         const agentSeg = conversationAgentId.replace(/[^A-Za-z0-9._-]/g, '_');
         const boxPath = `/workspace/u_${ownerSeg}/a_${agentSeg}/attachments/${safeBase}`;
         const totalSize = meta.size;
+        let mtimeMs = 0;
+        try {
+          mtimeMs = fs.statSync(meta.absPath).mtimeMs;
+        } catch {
+          mtimeMs = 0;
+        }
+        const metaKey = `${boxScopeKey}:${meta.absPath}`;
+        const cachedSync = syncMeta.get(metaKey);
+        if (cachedSync && cachedSync.boxPath === boxPath && cachedSync.size === totalSize && cachedSync.mtimeMs === mtimeMs) {
+          map.set(meta.absPath, cachedSync.boxPath);
+          synced.push({ name: displayName, hostPath: meta.absPath, boxPath: cachedSync.boxPath });
+          continue;
+        }
         if (totalSize <= 0) {
           await client.writeFileChunk({
             path: boxPath,
@@ -4156,6 +4340,7 @@ export class AgentKernel {
             fs.closeSync(fd);
           }
         }
+        syncMeta.set(metaKey, { boxPath, size: totalSize, mtimeMs });
         map.set(meta.absPath, boxPath);
         synced.push({ name: displayName, hostPath: meta.absPath, boxPath });
       } catch {
@@ -4338,7 +4523,7 @@ export class AgentKernel {
     const goalText = formatGoalRuntimeSection(this.db.getAgentGoal(convId));
     if (goalText) out.push({ key: 'active_goal', content: goalText });
     const wsText = this.workingState.formatForPrompt(convId, {
-      force: this.hasActiveEngineeringState(convId),
+      force: this.hasActiveEngineeringState(convId) || Boolean(this.db.getLatestActiveCompaction(convId)),
       maxAgeMs: 24 * 60 * 60_000,
     });
     if (wsText) out.push({ key: 'working_state', content: wsText });
@@ -4564,10 +4749,6 @@ export class AgentKernel {
     // and retain active unbranched entries after `compactedThroughSeq` (never silently dropping retained turns).
     if (latestCmp?.summary) {
       msgs.push({ role: 'system', content: `Prior conversation summary:\n${latestCmp.summary}` });
-      const wsAfterCmp = this.workingState.formatForPrompt(conversationAgentId);
-      if (wsAfterCmp) {
-        msgs.push({ role: 'system', content: wsAfterCmp });
-      }
     }
     const historyStartIdx = msgs.length;
     const anchoredDeltasByEntryId = new Map<string, string[]>();
@@ -4608,23 +4789,54 @@ export class AgentKernel {
       }
     }
 
+    const skipAgedImages = process.env.ROKBOT_IMAGE_OPTIMIZE !== '0';
+    const recentUserIndices = new Set<number>();
+    const recentAttUserIndices = new Set<number>();
+    if (skipAgedImages) {
+      for (let idx = slice.length - 1; idx >= 0; idx--) {
+        const cand = slice[idx] as Record<string, unknown>;
+        if (cand.branched) continue;
+        if (cand.kind === 'message' && (cand.role === 'user' || cand.fromAgent)) {
+          if (recentUserIndices.size < 4) recentUserIndices.add(idx);
+          const hasAtt =
+            (Array.isArray(cand.attachments) && cand.attachments.length > 0) ||
+            (Array.isArray(cand.attachmentPaths) && cand.attachmentPaths.length > 0);
+          if (hasAtt && recentAttUserIndices.size < 4) recentAttUserIndices.add(idx);
+        } else if (cand.kind === 'user-attachment') {
+          if (recentAttUserIndices.size < 4) recentAttUserIndices.add(idx);
+        }
+        if (recentUserIndices.size >= 4 && recentAttUserIndices.size >= 4) break;
+      }
+    }
+    const shouldSkipImageAt = (idx: number): boolean =>
+      skipAgedImages && !recentUserIndices.has(idx) && !recentAttUserIndices.has(idx);
+
     let pendingRefs: RawAttachmentRef[] = [];
     let pendingAttachmentText = '';
     let pendingBatchId: string | undefined;
     let pendingClientNonce: string | undefined;
     let pendingTimestampMs: number | undefined;
+    let pendingSkipImageLoad = false;
     let pendingToolCalls: ToolCall[] = [];
     const emittedToolResultIds = new Set<string>();
 
     const flushPending = () => {
       if (pendingRefs.length === 0) return;
       const textWithTs = `${pendingAttachmentText}${formatEntryTimestampSuffix(pendingTimestampMs)}`;
-      msgs.push(this.buildUserChatMessage(conversationAgentId, textWithTs, pendingRefs));
+      msgs.push(
+        this.buildUserChatMessage(
+          conversationAgentId,
+          textWithTs,
+          pendingRefs,
+          pendingSkipImageLoad ? { skipImageLoad: true } : undefined,
+        ),
+      );
       pendingRefs = [];
       pendingAttachmentText = '';
       pendingBatchId = undefined;
       pendingClientNonce = undefined;
       pendingTimestampMs = undefined;
+      pendingSkipImageLoad = false;
     };
 
     const flushToolCalls = () => {
@@ -4725,6 +4937,7 @@ export class AgentKernel {
           mimeType: att.mimeType ?? att.mime_type,
           sizeBytes: att.sizeBytes,
         });
+        pendingSkipImageLoad = pendingRefs.length === 1 ? shouldSkipImageAt(i) : pendingSkipImageLoad && shouldSkipImageAt(i);
         continue;
       }
 
@@ -4782,7 +4995,18 @@ export class AgentKernel {
             : rawMsgText;
           const entryTsMs = (e as { timestampMs?: unknown }).timestampMs;
           const msgText = `${baseMsgText}${formatEntryTimestampSuffix(entryTsMs)}`;
-          msgs.push(this.buildUserChatMessage(conversationAgentId, msgText, combinedRefs));
+          const skipImgLoad =
+            sameBatch && !recentUserIndices.has(i) && !recentAttUserIndices.has(i)
+              ? pendingSkipImageLoad
+              : shouldSkipImageAt(i);
+          msgs.push(
+            this.buildUserChatMessage(
+              conversationAgentId,
+              msgText,
+              combinedRefs,
+              skipImgLoad ? { skipImageLoad: true } : undefined,
+            ),
+          );
         } else if (m.role === 'assistant') {
           flushPending();
           const cleanedContent = stripThinkTagBlocks(m.content);
@@ -5095,6 +5319,8 @@ export class AgentKernel {
     let skipPerStepCounterReset = false;
     const prefixCacheKey = `${convId}:${speaker.id}:${scenario ?? 'chat'}`;
     let sentState: SentPrefixState | null = this.getSentPrefixState(prefixCacheKey);
+    const cachedToolsByVision = new Map<boolean, ToolSpec[]>();
+    const cachedSourceHashes: string[] = [];
     const steerHandle: TurnSteerHandle | null = !isGroup ? this.turnSteer.registerTurn(convId) : null;
     let loopBrokeEarly = false;
     let stepBudgetWarningInjected = false;
@@ -5258,11 +5484,16 @@ export class AgentKernel {
 
       // Two-phase KV-cache-preserving batch pruning + historical image eviction/optional compression.
       const windowLimit = activeCandidate?.contextWindowTokens ?? 128_000;
-      const allPermittedTools = this.tools.getToolsForAgent(speaker.id, {
-        conversationAgentId: convId,
-        userId,
-        modelSupportsVision: activeCandidate?.supportsVision === true,
-      });
+      const visionKey = activeCandidate?.supportsVision === true;
+      let allPermittedTools = cachedToolsByVision.get(visionKey);
+      if (!allPermittedTools) {
+        allPermittedTools = this.tools.getToolsForAgent(speaker.id, {
+          conversationAgentId: convId,
+          userId,
+          modelSupportsVision: visionKey,
+        });
+        cachedToolsByVision.set(visionKey, allPermittedTools);
+      }
       const activatedSet = this.getEffectiveActivatedTools(convId);
       const partitionedTools = partitionDeferredTools(
         allPermittedTools,
@@ -5284,23 +5515,14 @@ export class AgentKernel {
         maxConcurrency: 8,
         isReadOnly: (tc) => this.tools.isReadOnlyTool(speaker.id, tc.name, tc.arguments, { userId }),
       });
-      const freshPruned = await optimizeMessageImages(
-        pruneHistoricalToolResults(messages, {
-          maxContextTokens: windowLimit,
-          phase2ActivateRatio: 0.55,
-          onEvictOversized: (m) => {
-            const rec = this.toolSpills.save(convId, m.name || 'tool', m.content);
-            return this.toolSpills.formatPreview(m.content, rec, { headChars: 400, tailChars: 200 });
-          },
-        }),
-        {
-          signal: stepAbort.signal,
-        },
-      );
-      const sourceHashes = messages.map(stablePrefixMessageDigest);
+      if (cachedSourceHashes.length > messages.length) {
+        cachedSourceHashes.length = 0;
+      }
+      for (let hi = cachedSourceHashes.length; hi < messages.length; hi++) {
+        cachedSourceHashes.push(stablePrefixMessageDigest(messages[hi]!));
+      }
+      const sourceHashes = cachedSourceHashes.slice();
       const prevSent: SentPrefixState | null = sentState;
-      let candidateRequestMessages = freshPruned;
-      let nextSentState: SentPrefixState;
       let commonLen = 0;
       if (prevSent) {
         const maxCommon = Math.min(prevSent.sourceHashes.length, sourceHashes.length);
@@ -5308,17 +5530,62 @@ export class AgentKernel {
           commonLen += 1;
         }
       }
+      const activeApiFormat = activeCandidate?.provider?.apiFormat ?? activeCandidate?.providerConfig?.apiFormat ?? '';
+      const activeScope = `${activeCandidate?.providerId ?? lastCandidateInfo.providerId}\n${activeCandidate?.model ?? lastCandidateInfo.model}`;
+      const cacheRetentionMs = this.resolvePromptCacheRetentionMs(
+        activeApiFormat,
+        activeCandidate?.model ?? lastCandidateInfo.model,
+      );
+      let candidateRequestMessages: ChatMessage[];
+      let nextSentState: SentPrefixState;
+      const computeFreshPruned = (): Promise<ChatMessage[]> =>
+        optimizeMessageImages(
+          pruneHistoricalToolResults(messages, {
+            maxContextTokens: windowLimit,
+            phase2ActivateRatio: 0.55,
+            onEvictOversized: (m) => {
+              const rec = this.toolSpills.save(convId, m.name || 'tool', m.content);
+              return this.toolSpills.formatPreview(m.content, rec, { headChars: 400, tailChars: 200 });
+            },
+          }),
+          { signal: stepAbort.signal },
+        );
       if (prevSent && commonLen >= 2 && commonLen <= prevSent.messages.length) {
         const reusedPrefix =
           commonLen === prevSent.messages.length
             ? prevSent.messages
             : prevSent.messages.slice(0, commonLen);
-        const tail = freshPruned.slice(commonLen);
-        const appended = [...reusedPrefix, ...tail];
+        const appended = await optimizeMessageImages(
+          [...reusedPrefix, ...messages.slice(commonLen)],
+          { startIndex: commonLen, prune: false, signal: stepAbort.signal },
+        );
         const keptSize = estimateChatMessagesSize(appended);
-        const freshSize = estimateChatMessagesSize(freshPruned);
-        const overTokens = keptSize.tokens > windowLimit && freshSize.tokens <= windowLimit;
-        if (!overTokens && !rebuildPaysOff(keptSize, freshSize, prevSent.rebuiltTokens, prevSent.appends)) {
+        const cachePrediction =
+          cacheRetentionMs > 0
+            ? this.contextCacheTracker.predict({
+                scope: activeScope,
+                prefixMessages: reusedPrefix,
+                retentionMs: cacheRetentionMs,
+              })
+            : 'likely-cold';
+        const cacheLikelyCold = cachePrediction === 'likely-cold';
+        let totalToolChars = 0;
+        for (let ti = 0; ti < appended.length; ti++) {
+          const tm = appended[ti]!;
+          if (tm.role === 'tool' && typeof tm.content === 'string') {
+            totalToolChars += tm.content.length;
+          }
+        }
+        const maxToolTokens = totalToolChars * 3;
+        const minSavedForRebuild = cacheLikelyCold
+          ? UNCACHED_REBUILD_MIN_SAVED_TOKENS
+          : REBUILD_MIN_SAVED_TOKENS;
+        const mayNeedRebuild =
+          (keptSize.tokens > windowLimit && (totalToolChars > 0 || keptSize.images > 0)) ||
+          keptSize.images >= REBUILD_MAX_STALE_IMAGES ||
+          (keptSize.images > 0 && cacheLikelyCold) ||
+          maxToolTokens >= minSavedForRebuild;
+        if (!mayNeedRebuild) {
           candidateRequestMessages = appended;
           nextSentState = {
             sourceHashes,
@@ -5327,14 +5594,30 @@ export class AgentKernel {
             appends: prevSent.appends + 1,
           };
         } else {
-          nextSentState = {
-            sourceHashes,
-            messages: freshPruned,
-            rebuiltTokens: freshSize.tokens,
-            appends: 0,
-          };
+          const freshPruned = await computeFreshPruned();
+          const freshSize = estimateChatMessagesSize(freshPruned);
+          const overTokens = keptSize.tokens > windowLimit && freshSize.tokens <= windowLimit;
+          if (!overTokens && !rebuildPaysOff(keptSize, freshSize, prevSent.rebuiltTokens, prevSent.appends, cacheLikelyCold)) {
+            candidateRequestMessages = appended;
+            nextSentState = {
+              sourceHashes,
+              messages: appended,
+              rebuiltTokens: prevSent.rebuiltTokens,
+              appends: prevSent.appends + 1,
+            };
+          } else {
+            candidateRequestMessages = freshPruned;
+            nextSentState = {
+              sourceHashes,
+              messages: freshPruned,
+              rebuiltTokens: freshSize.tokens,
+              appends: 0,
+            };
+          }
         }
       } else {
+        const freshPruned = await computeFreshPruned();
+        candidateRequestMessages = freshPruned;
         nextSentState = {
           sourceHashes,
           messages: freshPruned,
@@ -6259,6 +6542,7 @@ export class AgentKernel {
                   userId,
                   toolName: tc.name,
                   args: tc.arguments,
+                  cache: this.autoReviewCache,
                 }),
               );
               if (llmReview.decision === 'block') {
@@ -6642,8 +6926,18 @@ export class AgentKernel {
             spillStore: this.toolSpills,
             agentId: convId,
             toolName: tc.name,
-            onSpill: () => this.activateDeferredTools(convId, ['ReadSpilledOutput']),
           });
+          if (
+            !execRes.isError &&
+            (tc.name === 'ManagePlugin' ||
+              tc.name === 'request_connector_auth' ||
+              tc.name === 'CreateAgent' ||
+              tc.name === 'DeleteAgent' ||
+              tc.name === 'UpdateAgent' ||
+              tc.name === 'UpdateProfile')
+          ) {
+            cachedToolsByVision.clear();
+          }
           this.workingState.observeToolOutcome(convId, tc.name, tc.arguments, Boolean(execRes.isError), execRes.output);
           verificationTracker.recordToolCall(tc.name, tc.arguments, Boolean(execRes.isError));
           messages.push({
@@ -8990,23 +9284,44 @@ export class AgentKernel {
         ...(params.voiceCallId ? { voiceCallId: params.voiceCallId } : {}),
       },
       async (ctx) => {
-        if (!isFork && !params.resumeSessionId && !params.pinnedModelOverride && subScenario !== 'computerUse') {
-          try {
-            const adaptedSnapshot = await this.router.resolveWorkerAdaptiveRouteSnapshot(speaker.id, params.prompt, {
-              baseScenario: subScenario,
-              signal: ctx.signal,
-              timeoutMs: 600,
-            });
-            if (adaptedSnapshot.adaptiveTier) {
-              routeSnapshot = adaptedSnapshot;
-              subCandidate = this.router.resolveCandidates(speaker.id, subScenario, routeSnapshot)[0];
-              pinnedModel = subCandidate?.model ?? pinnedModel;
-              subFastEffortOverride = computeSubFastEffortOverride(subCandidate);
-              record.model = pinnedModel;
-            }
-          } catch {
-            // Fail-safe: keep base routeSnapshot
-          }
+        const shouldAdaptRoute =
+          !isFork && !params.resumeSessionId && !params.pinnedModelOverride && subScenario !== 'computerUse';
+        const shouldPreclassifyDomain =
+          !(params.resumeMessages && params.resumeMessages.length > 0) &&
+          (!isFork || (this.isDualBrainFrontdeskEnabled(params.userId) && !conv.isGroup));
+        const [adaptedSnapshotRes, preclassifiedDomain] = await Promise.all([
+          shouldAdaptRoute
+            ? this.router
+                .resolveWorkerAdaptiveRouteSnapshot(speaker.id, params.prompt, {
+                  baseScenario: subScenario,
+                  signal: ctx.signal,
+                  timeoutMs: 600,
+                })
+                .catch(() => null)
+            : Promise.resolve(null),
+          shouldPreclassifyDomain
+            ? (async () => {
+                const domainGate =
+                  !this.isDemoLlmMode() &&
+                  this.db.getModelConfigRow().config.scenarioRoutes?.decisionGate?.profileId
+                    ? await this.router.resolveDecisionProvider({ scenario: 'decisionGate' }).catch(() => null)
+                    : null;
+                return await classifyWorkerToolDomain({
+                  promptText: params.prompt,
+                  subagentType: params.subagentType,
+                  decisionProvider: domainGate?.provider ?? null,
+                  timeoutMs: 450,
+                  signal: ctx.signal,
+                });
+              })()
+            : Promise.resolve('GENERAL' as const),
+        ]);
+        if (adaptedSnapshotRes?.adaptiveTier) {
+          routeSnapshot = adaptedSnapshotRes;
+          subCandidate = this.router.resolveCandidates(speaker.id, subScenario, routeSnapshot)[0];
+          pinnedModel = subCandidate?.model ?? pinnedModel;
+          subFastEffortOverride = computeSubFastEffortOverride(subCandidate);
+          record.model = pinnedModel;
         }
         const boxEnv = this.resolvePromptBoxEnv(conv.id, params.userId);
         const subVisionSupported = subCandidate?.supportsVision === true;
@@ -9089,20 +9404,9 @@ export class AgentKernel {
                 ...(initialImgs ? { images: initialImgs } : {}),
               },
             ];
-            const domainGate =
-              !this.isDemoLlmMode() && this.db.getModelConfigRow().config.scenarioRoutes?.decisionGate?.profileId
-                ? await this.router.resolveDecisionProvider({ scenario: 'decisionGate' }).catch(() => null)
-                : null;
-            const workerDomain = await classifyWorkerToolDomain({
-              promptText: params.prompt,
-              subagentType: params.subagentType,
-              decisionProvider: domainGate?.provider ?? null,
-              timeoutMs: 450,
-              signal: ctx.signal,
-            });
             tools = filterToolsForWorkerDomain(
               allPermitted.filter((t) => !excludedTools.has(t.name)),
-              workerDomain,
+              preclassifiedDomain,
             );
           } else {
             messages = [
@@ -9142,20 +9446,9 @@ export class AgentKernel {
               ...(initialImgs ? { images: initialImgs } : {}),
             },
           ];
-          const domainGate =
-            !this.isDemoLlmMode() && this.db.getModelConfigRow().config.scenarioRoutes?.decisionGate?.profileId
-              ? await this.router.resolveDecisionProvider({ scenario: 'decisionGate' }).catch(() => null)
-              : null;
-          const workerDomain = await classifyWorkerToolDomain({
-            promptText: params.prompt,
-            subagentType: params.subagentType,
-            decisionProvider: domainGate?.provider ?? null,
-            timeoutMs: 450,
-            signal: ctx.signal,
-          });
           tools = filterToolsForWorkerDomain(
             allPermitted.filter((t) => !excludedTools.has(t.name)),
-            workerDomain,
+            preclassifiedDomain,
           );
         }
 
@@ -9195,6 +9488,8 @@ export class AgentKernel {
 
         let workerOverflowRetries = 0;
         const MAX_WORKER_OVERFLOW_RETRIES = 2;
+        let workerSentState: SentPrefixState | null = null;
+        const workerSourceHashes: string[] = [];
         for (turnState.stepIndex = 0; turnState.stepIndex < turnState.maxSteps; turnState.stepIndex++) {
           lastStepExecutedToolCalls = false;
           if (ctx.signal.aborted) {
@@ -9239,15 +9534,115 @@ export class AgentKernel {
               !excludedTools.has(tc.name) &&
               this.tools.isReadOnlyTool(speaker.id, tc.name, tc.arguments, { userId: params.userId }),
           });
-          const prunedHistory = pruneHistoricalToolResults(messages, {
-            maxContextTokens: subWindowLimit,
-            phase2ActivateRatio: 0.55,
-            onEvictOversized: (m) => {
-              const rec = this.toolSpills.save(conv.id, m.name || 'tool', m.content);
-              return this.toolSpills.formatPreview(m.content, rec, { headChars: 400, tailChars: 200 });
-            },
-          });
-          let subWindowPruned = pruneToolMessagesForWindow(prunedHistory, {
+          if (workerSourceHashes.length > messages.length) {
+            workerSourceHashes.length = 0;
+          }
+          for (let hi = workerSourceHashes.length; hi < messages.length; hi++) {
+            workerSourceHashes.push(stablePrefixMessageDigest(messages[hi]!));
+          }
+          const subSrcHashes = workerSourceHashes.slice();
+          let subCommonLen = 0;
+          if (workerSentState) {
+            const maxCommon = Math.min(workerSentState.sourceHashes.length, subSrcHashes.length);
+            while (
+              subCommonLen < maxCommon &&
+              workerSentState.sourceHashes[subCommonLen] === subSrcHashes[subCommonLen]
+            ) {
+              subCommonLen += 1;
+            }
+          }
+          const subApiFormat = subCandidate?.provider?.apiFormat ?? subCandidate?.providerConfig?.apiFormat ?? '';
+          const subScope = `${lastCandidateInfo.providerId}\n${lastCandidateInfo.model}`;
+          const subRetentionMs = this.resolvePromptCacheRetentionMs(subApiFormat, lastCandidateInfo.model);
+          const computeSubFresh = (): Promise<ChatMessage[]> => {
+            const prunedHistory = pruneHistoricalToolResults(messages, {
+              maxContextTokens: subWindowLimit,
+              phase2ActivateRatio: 0.55,
+              onEvictOversized: (m) => {
+                const rec = this.toolSpills.save(conv.id, m.name || 'tool', m.content);
+                return this.toolSpills.formatPreview(m.content, rec, { headChars: 400, tailChars: 200 });
+              },
+            });
+            return optimizeMessageImages(prunedHistory, { signal: ctx.signal });
+          };
+          let subCandidateMessages: ChatMessage[];
+          let nextWorkerSentState: SentPrefixState;
+          if (workerSentState && subCommonLen >= 2 && subCommonLen <= workerSentState.messages.length) {
+            const reused =
+              subCommonLen === workerSentState.messages.length
+                ? workerSentState.messages
+                : workerSentState.messages.slice(0, subCommonLen);
+            const appended = await optimizeMessageImages(
+              [...reused, ...messages.slice(subCommonLen)],
+              { startIndex: subCommonLen, prune: false, signal: ctx.signal },
+            );
+            const keptSize = estimateChatMessagesSize(appended);
+            const subPred =
+              subRetentionMs > 0
+                ? this.contextCacheTracker.predict({
+                    scope: subScope,
+                    prefixMessages: reused,
+                    retentionMs: subRetentionMs,
+                  })
+                : 'likely-cold';
+            const subCacheCold = subPred === 'likely-cold';
+            let totalSubToolChars = 0;
+            for (let ti = 0; ti < appended.length; ti++) {
+              const tm = appended[ti]!;
+              if (tm.role === 'tool' && typeof tm.content === 'string') {
+                totalSubToolChars += tm.content.length;
+              }
+            }
+            const maxSubToolTokens = totalSubToolChars * 3;
+            const minSubSavedForRebuild = subCacheCold
+              ? UNCACHED_REBUILD_MIN_SAVED_TOKENS
+              : REBUILD_MIN_SAVED_TOKENS;
+            const mayRebuildSub =
+              (keptSize.tokens > subWindowLimit && (totalSubToolChars > 0 || keptSize.images > 0)) ||
+              keptSize.images >= REBUILD_MAX_STALE_IMAGES ||
+              (keptSize.images > 0 && subCacheCold) ||
+              maxSubToolTokens >= minSubSavedForRebuild;
+            if (!mayRebuildSub) {
+              subCandidateMessages = appended;
+              nextWorkerSentState = {
+                sourceHashes: subSrcHashes,
+                messages: appended,
+                rebuiltTokens: workerSentState.rebuiltTokens,
+                appends: workerSentState.appends + 1,
+              };
+            } else {
+              const fresh = await computeSubFresh();
+              const freshSize = estimateChatMessagesSize(fresh);
+              const overTokens = keptSize.tokens > subWindowLimit && freshSize.tokens <= subWindowLimit;
+              if (!overTokens && !rebuildPaysOff(keptSize, freshSize, workerSentState.rebuiltTokens, workerSentState.appends, subCacheCold)) {
+                subCandidateMessages = appended;
+                nextWorkerSentState = {
+                  sourceHashes: subSrcHashes,
+                  messages: appended,
+                  rebuiltTokens: workerSentState.rebuiltTokens,
+                  appends: workerSentState.appends + 1,
+                };
+              } else {
+                subCandidateMessages = fresh;
+                nextWorkerSentState = {
+                  sourceHashes: subSrcHashes,
+                  messages: fresh,
+                  rebuiltTokens: freshSize.tokens,
+                  appends: 0,
+                };
+              }
+            }
+          } else {
+            const fresh = await computeSubFresh();
+            subCandidateMessages = fresh;
+            nextWorkerSentState = {
+              sourceHashes: subSrcHashes,
+              messages: fresh,
+              rebuiltTokens: estimateChatMessagesSize(fresh).tokens,
+              appends: 0,
+            };
+          }
+          let subWindowPruned = pruneToolMessagesForWindow(subCandidateMessages, {
             maxContextTokens: subWindowLimit,
           }).messages;
           if (estimateChatMessagesSize(subWindowPruned).tokens >= Math.floor(subWindowLimit * 0.78)) {
@@ -9262,6 +9657,14 @@ export class AgentKernel {
             if (compacted) {
               messages.splice(0, messages.length, ...compacted.messages);
               subWindowPruned = compacted.messages;
+              workerSentState = null;
+              workerSourceHashes.length = 0;
+              nextWorkerSentState = {
+                sourceHashes: compacted.messages.map(stablePrefixMessageDigest),
+                messages: compacted.messages,
+                rebuiltTokens: estimateChatMessagesSize(compacted.messages).tokens,
+                appends: 0,
+              };
               this.lastObservedWorkerContext.delete(ctx.subagentId);
             }
           }
@@ -9281,9 +9684,7 @@ export class AgentKernel {
               inFlight: true,
             });
           }
-          const subOptimizedMessages = await optimizeMessageImages(subWindowPruned, {
-            signal: ctx.signal,
-          });
+          const subOptimizedMessages = subWindowPruned;
           try {
             for await (const { event, candidate } of this.router.streamWithFallback(
               speaker.id,
@@ -9424,6 +9825,8 @@ export class AgentKernel {
               });
               if (compacted) {
                 messages.splice(0, messages.length, ...compacted.messages);
+                workerSentState = null;
+                workerSourceHashes.length = 0;
                 this.lastObservedWorkerContext.delete(ctx.subagentId);
                 persistSession(ctx.subagentId, subStartedAtMs, 'running', messages, subStepsCompleted);
                 turnState.stepIndex = Math.max(-1, turnState.stepIndex - 1);
@@ -9460,6 +9863,11 @@ export class AgentKernel {
             });
           }
 
+          workerSentState = nextWorkerSentState;
+          this.contextCacheTracker.record(
+            { scope: `${lastCandidateInfo.providerId}\n${lastCandidateInfo.model}`, prefixMessages: subOptimizedMessages },
+            this.lastObservedWorkerContext.get(ctx.subagentId)?.cacheReadTokens,
+          );
           ctx.recordStep();
           subStepsCompleted += 1;
           if (textAccum.trim()) finalText = textAccum.trim();
@@ -9538,6 +9946,7 @@ export class AgentKernel {
                     userId: params.userId,
                     toolName: tc.name,
                     args: effectiveArgs,
+                    cache: this.autoReviewCache,
                   });
                   if (llmReview.decision === 'block') {
                     review = {
@@ -9992,7 +10401,6 @@ export class AgentKernel {
                     spillStore: this.toolSpills,
                     agentId: conv.id,
                     toolName: tc.name,
-                    onSpill: () => this.activateDeferredTools(conv.id, ['ReadSpilledOutput']),
                   }),
                   isError: execRes.isError,
                 });
@@ -10105,6 +10513,9 @@ export class AgentKernel {
         }
         if (activeWorktree) {
           worktreeDiff = await summarizeWorktreeDiff(activeWorktree.worktreePath, activeWorktree.baseCommit);
+          if (worktreeDiff?.changedFiles && worktreeDiff.changedFiles.length > 0) {
+            this.workerChangedFiles.set(ctx.subagentId, worktreeDiff.changedFiles.slice(0, 12));
+          }
         }
         const finalResult = finalText || 'Subagent task completed.';
         persistSession(ctx.subagentId, subStartedAtMs, 'done', messages, subStepsCompleted, {

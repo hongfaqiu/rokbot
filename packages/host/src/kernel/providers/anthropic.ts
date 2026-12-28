@@ -102,7 +102,11 @@ function isEligibleCacheBlock(block: Record<string, unknown>): boolean {
 }
 
 function isInjectedSystemBlock(block: Record<string, unknown>): boolean {
-  return block.type === 'text' && typeof block.text === 'string' && /^\s*<system-message>/i.test(block.text);
+  return (
+    block.type === 'text' &&
+    typeof block.text === 'string' &&
+    /^\s*<(?:system-reminder|system-message)>/i.test(block.text)
+  );
 }
 
 function placeMessageBreakpoints(

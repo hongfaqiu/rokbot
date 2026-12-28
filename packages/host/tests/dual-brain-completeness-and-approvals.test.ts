@@ -213,38 +213,24 @@ describe('Dual-brain frontdesk completeness, defaults, domain filtering, approva
       'ListGroupBots',
       'ReadGroupChat',
       'PostToGroupChat',
-      'ManageGroupMembers',
       'CallUser',
       'TransferVoiceCall',
       'TranscribeAudio',
       'doc_extract_text',
       'search_transcripts',
       'load_skill',
-      'UpdateSkill',
-      'DeleteSkill',
-      'ProposeSkillUpdate',
       'ListRoutines',
       'CreateRoutine',
       'UpdateRoutine',
-      'DeleteRoutine',
       'SetRoutineEnabled',
-      'InspectRoutineSchedule',
       'proactive_schedule_hint',
-      'CreateAgent',
-      'UpdateAgent',
-      'DeleteAgent',
       'UpdateProfile',
       'UpdateAvatar',
       'DeleteNote',
       'canvas_create',
       'canvas_update',
       'canvas_read',
-      'canvas_list',
-      'canvas_delete',
-      'ListPlugins',
-      'ManagePlugin',
-      'HostSystemInfo',
-      'request_connector_auth',
+      'ReadSpilledOutput',
       'ToolSearch',
     ]) {
       expect(FRONTDESK_SLIM_TOOLS.has(name), `${name} missing from FRONTDESK_SLIM_TOOLS`).toBe(true);
@@ -252,8 +238,30 @@ describe('Dual-brain frontdesk completeness, defaults, domain filtering, approva
     for (const heavy of ['box_exec', 'box_write_file', 'computer_act', 'oasis_act', 'Task', 'spawn_subagent']) {
       expect(FRONTDESK_SLIM_TOOLS.has(heavy), `${heavy} should NOT be on frontdesk`).toBe(false);
     }
-    for (const onDemand of ['ManagePlan', 'ManageGoal', 'RunRalphLoop', 'TeamTasks', 'RunWorkflow']) {
-      expect(FRONTDESK_ON_DEMAND_TOOLS.has(onDemand)).toBe(true);
+    for (const onDemand of [
+      'ManagePlan',
+      'ManageGoal',
+      'RunRalphLoop',
+      'TeamTasks',
+      'RunWorkflow',
+      'CreateAgent',
+      'UpdateAgent',
+      'DeleteAgent',
+      'ManageGroupMembers',
+      'UpdateSkill',
+      'DeleteSkill',
+      'ProposeSkillUpdate',
+      'DeleteRoutine',
+      'InspectRoutineSchedule',
+      'canvas_list',
+      'canvas_delete',
+      'ListPlugins',
+      'ManagePlugin',
+      'HostSystemInfo',
+      'request_connector_auth',
+    ]) {
+      expect(FRONTDESK_ON_DEMAND_TOOLS.has(onDemand), `${onDemand} missing from FRONTDESK_ON_DEMAND_TOOLS`).toBe(true);
+      expect(FRONTDESK_SLIM_TOOLS.has(onDemand), `${onDemand} should be on-demand, not always-on`).toBe(false);
     }
     for (const alwaysOn of ['message_agent', 'ListAgents', 'CreateGroupChat', 'ListGroupBots', 'ReadGroupChat', 'PostToGroupChat', 'ManageGroupMembers', 'doc_extract_text', 'DeleteNote']) {
       expect(CORE_ALWAYS_ON_TOOLS.has(alwaysOn), `${alwaysOn} missing from CORE_ALWAYS_ON_TOOLS`).toBe(true);

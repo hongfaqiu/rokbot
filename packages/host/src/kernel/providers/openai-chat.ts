@@ -8,6 +8,7 @@
  */
 
 import { randomUUID } from 'node:crypto';
+import { isOpenRouterBaseUrl } from '../model-catalog.js';
 import {
   canonicalJsonStringify,
   computeSessionPromptCacheKey,
@@ -47,6 +48,7 @@ const OPTIONAL_PARAMS = [
   'thinking',
   'max_completion_tokens',
   'prompt_cache_key',
+  'cache_control',
 ] as const;
 
 interface PendingToolCall {
@@ -535,6 +537,34 @@ export function createOpenAiChatProvider(
           providerId: cfg.id,
           replayReasoning: !adaptation.stripReasoning,
         });
+        if (
+          req.promptCache &&
+          isOpenRouterBaseUrl(cfg.baseUrl) &&
+          /(?:claude|anthropic|gemini)/i.test(req.model) &&
+          !adaptation.dropped.has('cache_control')
+        ) {
+          // Attach up to 2 explicit ephemeral cache breakpoints (system + last non-reminder user/tool block).
+          let marked = 0;
+          const sysMsg = mappedMessages.find((m) => m.role === 'system' && typeof m.content === 'string' && m.content.length > 0);
+          if (sysMsg) {
+            sysMsg.content = [
+              { type: 'text', text: sysMsg.content, cache_control: { type: 'ephemeral' } },
+            ];
+            marked += 1;
+          }
+          if (marked < 2) {
+            for (let i = mappedMessages.length - 1; i >= 0; i--) {
+              const m = mappedMessages[i]!;
+              if (m.role !== 'user' && m.role !== 'tool') continue;
+              if (typeof m.content !== 'string' || !m.content.trim()) continue;
+              if (/^\s*<(?:system-reminder|system-message)>/i.test(m.content)) continue;
+              m.content = [
+                { type: 'text', text: m.content, cache_control: { type: 'ephemeral' } },
+              ];
+              break;
+            }
+          }
+        }
         const payload: Record<string, unknown> = {
           model: req.model,
           messages: mappedMessages,
@@ -663,6 +693,22 @@ export function createOpenAiChatProvider(
           },
           apply: () => {
             adaptation.stripReasoning = true;
+          },
+        },
+        {
+          name: 'retry without OpenRouter cache_control markers',
+          applies: (err: ProviderError, body: Record<string, unknown>) => {
+            if (err.status !== 400 || adaptation.dropped.has('cache_control')) return false;
+            const msgs = Array.isArray(body.messages) ? (body.messages as Record<string, unknown>[]) : [];
+            const hasCc = msgs.some(
+              (m) =>
+                Array.isArray(m.content) &&
+                (m.content as Record<string, unknown>[]).some((b) => b && typeof b === 'object' && 'cache_control' in b),
+            );
+            return hasCc && /cache_control/i.test(`${err.param ?? ''} ${err.message}`);
+          },
+          apply: () => {
+            adaptation.dropped.add('cache_control');
           },
         },
       ];

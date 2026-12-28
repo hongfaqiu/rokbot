@@ -128,25 +128,16 @@ export const FRONTDESK_SLIM_TOOLS: ReadonlySet<string> = new Set([
   'ListGroupBots',
   'ReadGroupChat',
   'PostToGroupChat',
-  'ManageGroupMembers',
-  // Bot self & teammate management
-  'CreateAgent',
-  'UpdateAgent',
-  'DeleteAgent',
+  // Bot self profile
   'UpdateProfile',
   'UpdateAvatar',
-  // Skills
+  // Skills (load always-on; editing/deleting on demand)
   'load_skill',
-  'UpdateSkill',
-  'DeleteSkill',
-  'ProposeSkillUpdate',
-  // Routines & proactive scheduling
+  // Everyday routines & proactive scheduling
   'ListRoutines',
   'CreateRoutine',
   'UpdateRoutine',
-  'DeleteRoutine',
   'SetRoutineEnabled',
-  'InspectRoutineSchedule',
   'proactive_schedule_hint',
   // Memory, notes, documents & tracked tasks
   'RecallMemory',
@@ -163,17 +154,11 @@ export const FRONTDESK_SLIM_TOOLS: ReadonlySet<string> = new Set([
   'doc_extract_text',
   'search_transcripts',
   'ReadSpilledOutput',
-  // Canvas
+  // Canvas (primary read/write always-on; list/delete on demand)
   'canvas_create',
   'canvas_update',
   'canvas_read',
-  'canvas_list',
-  'canvas_delete',
-  // Plugin/host metadata, auth & on-demand loader
-  'ListPlugins',
-  'ManagePlugin',
-  'HostSystemInfo',
-  'request_connector_auth',
+  // On-demand schema loader
   'ToolSearch',
   // Quick web lookup
   'WebSearch',
@@ -186,10 +171,11 @@ export const FRONTDESK_SLIM_TOOLS: ReadonlySet<string> = new Set([
 ]);
 
 /**
- * Heavy orchestration tools that stay deferred by default on Dual-Brain Frontdesk,
- * but can be discovered via ToolSearch or surfaced automatically when active (Plan/Goal).
+ * Heavy orchestration and low-frequency admin tools that stay deferred by default on
+ * Dual-Brain Frontdesk, discoverable via ToolSearch or surfaced automatically when active.
  */
 export const FRONTDESK_ON_DEMAND_TOOLS: ReadonlySet<string> = new Set([
+  // Heavy orchestration
   'ManagePlan',
   'ManageGoal',
   'RunRalphLoop',
@@ -198,6 +184,22 @@ export const FRONTDESK_ON_DEMAND_TOOLS: ReadonlySet<string> = new Set([
   'ListBackgroundJobs',
   'ReadBackgroundJob',
   'StopBackgroundJob',
+  // Low-frequency admin / destructive tools (keeps casual frontdesk schema lean)
+  'CreateAgent',
+  'UpdateAgent',
+  'DeleteAgent',
+  'ManageGroupMembers',
+  'UpdateSkill',
+  'DeleteSkill',
+  'ProposeSkillUpdate',
+  'DeleteRoutine',
+  'InspectRoutineSchedule',
+  'canvas_list',
+  'canvas_delete',
+  'ListPlugins',
+  'ManagePlugin',
+  'HostSystemInfo',
+  'request_connector_auth',
 ]);
 
 const WORKER_CORE_KEEP_TOOLS: ReadonlySet<string> = new Set([
