@@ -91,6 +91,8 @@ export interface ResolvedHostWorkspace {
   scoped: boolean;
   workspaceRoot: string;
   allowedRoots: string[];
+  /** Extra folders explicitly allowed for this bot (host mode, even with workspaceDir override). */
+  botAllowedRoots: string[];
   agentHomeDir: string;
   explicitOverride: string | null;
   sharedRoot: string;
@@ -1313,6 +1315,30 @@ export class BoxManager {
     return this.readRegistryState().botWorkspaceDirs[botId] ?? null;
   }
 
+  listBotAllowedRoots(): Record<string, string[]> {
+    return { ...this.readRegistryState().botAllowedRoots };
+  }
+
+  getBotAllowedRoots(botId: string): string[] {
+    return [...(this.readRegistryState().botAllowedRoots[botId] ?? [])];
+  }
+
+  /**
+   * Validate a per-bot extra allowed-roots list (folders outside the bot's
+   * workspaceDir that the bot may still read/write in host mode).
+   */
+  private validateBotAllowedRoots(safeBotId: string, raw: unknown, state: BoxRegistryState): string[] {
+    if (raw === null || raw === undefined) return [];
+    const items = Array.isArray(raw) ? raw : typeof raw === 'string' ? raw.split(/\r?\n|,/) : null;
+    if (!items) throw new HttpError(400, 'allowedRoots must be an array of absolute paths');
+    const out: string[] = [];
+    for (const item of items) {
+      const normalized = this.validateBotWorkspaceDir(safeBotId, item, state);
+      if (normalized) out.push(normalized);
+    }
+    return [...new Set(out)];
+  }
+
   private collectKnownOtherBotIds(excludeBotId: string, state: BoxRegistryState): Set<string> {
     const ids = new Set<string>();
     try {
@@ -1442,8 +1468,8 @@ export class BoxManager {
 
   updateBotBoxConfig(
     botId: string,
-    patch: { executionBoxId?: unknown; workspaceDir?: unknown },
-  ): { botId: string; executionBoxId: string | null; workspaceDir: string | null } {
+    patch: { executionBoxId?: unknown; workspaceDir?: unknown; allowedRoots?: unknown },
+  ): { botId: string; executionBoxId: string | null; workspaceDir: string | null; allowedRoots: string[] } {
     const safeBotId = validateBotId(botId);
     const state = this.readRegistryState();
     if (Object.prototype.hasOwnProperty.call(patch, 'executionBoxId')) {
@@ -1457,6 +1483,14 @@ export class BoxManager {
         state.botWorkspaceDirs[safeBotId] = nextWs;
       }
     }
+    if (Object.prototype.hasOwnProperty.call(patch, 'allowedRoots')) {
+      const nextRoots = this.validateBotAllowedRoots(safeBotId, patch.allowedRoots, state);
+      if (nextRoots.length === 0) {
+        delete state.botAllowedRoots[safeBotId];
+      } else {
+        state.botAllowedRoots[safeBotId] = nextRoots;
+      }
+    }
     this.writeRegistryState(state);
     this.hostClients.delete(safeBotId);
     this.invalidateAgentBoxRow(safeBotId);
@@ -1464,7 +1498,13 @@ export class BoxManager {
       botId: safeBotId,
       executionBoxId: state.botBindings[safeBotId] ?? null,
       workspaceDir: state.botWorkspaceDirs[safeBotId] ?? null,
+      allowedRoots: state.botAllowedRoots[safeBotId] ?? [],
     };
+  }
+
+  setBotAllowedRoots(botId: string, roots: unknown): { botId: string; allowedRoots: string[] } {
+    const updated = this.updateBotBoxConfig(botId, { allowedRoots: roots });
+    return { botId: updated.botId, allowedRoots: updated.allowedRoots };
   }
 
   clearBotBinding(botId: string): { botId: string; executionBoxId: null; workspaceDir: null } {
@@ -1472,6 +1512,7 @@ export class BoxManager {
     const state = this.readRegistryState();
     delete state.botBindings[safeBotId];
     delete state.botWorkspaceDirs[safeBotId];
+    delete state.botAllowedRoots[safeBotId];
     this.writeRegistryState(state);
     this.hostClients.delete(safeBotId);
     this.invalidateAgentBoxRow(safeBotId);
@@ -1864,12 +1905,16 @@ export class BoxManager {
       : isolationMode === 'isolated'
         ? path.join(sharedRoot, safeAgentId)
         : sharedRoot;
-    const allowedRoots = scoped ? [] : cfg.hostAllowedRoots;
+    const botAllowedRoots = (this.readRegistryState().botAllowedRoots[safeAgentId] ?? [])
+      .filter((p) => typeof p === 'string' && p.trim())
+      .map((p) => path.resolve(p));
+    const allowedRoots = scoped ? [...botAllowedRoots] : [...cfg.hostAllowedRoots, ...botAllowedRoots];
     return {
       isolationMode,
       scoped,
       workspaceRoot,
       allowedRoots,
+      botAllowedRoots,
       agentHomeDir,
       explicitOverride,
       sharedRoot,
@@ -1888,10 +1933,12 @@ export class BoxManager {
         parentRoot: resolvedWs.sharedRoot,
         exceptSubtree: resolvedWs.workspaceRoot,
         alsoAllowSubtree: resolvedWs.agentHomeDir,
+        alsoAllowSubtrees: resolvedWs.botAllowedRoots,
       });
       isolatedParentGuards.push({
         parentRoot: this.db.agentsDir,
         exceptSubtree: path.join(this.db.agentsDir, safeAgentId),
+        alsoAllowSubtrees: resolvedWs.botAllowedRoots,
       });
       const realTmp = resolveLongestExistingRealPath(os.tmpdir());
       for (const r of cfg.hostAllowedRoots) {
@@ -1901,6 +1948,7 @@ export class BoxManager {
             parentRoot: absR,
             exceptSubtree: resolvedWs.workspaceRoot,
             alsoAllowSubtree: resolvedWs.agentHomeDir,
+            alsoAllowSubtrees: resolvedWs.botAllowedRoots,
           });
         }
       }

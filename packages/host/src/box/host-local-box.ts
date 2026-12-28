@@ -73,6 +73,7 @@ export interface HostIsolatedParentGuard {
   parentRoot: string;
   exceptSubtree: string;
   alsoAllowSubtree?: string;
+  alsoAllowSubtrees?: string[];
 }
 
 export interface HostLocalBoxConfig {
@@ -286,6 +287,9 @@ export class HostLocalBoxClient implements BoxClientLike {
       ...(g.alsoAllowSubtree
         ? { alsoAllowSubtree: resolveLongestExistingRealPath(path.resolve(g.alsoAllowSubtree)) }
         : {}),
+      ...(Array.isArray(g.alsoAllowSubtrees) && g.alsoAllowSubtrees.length > 0
+        ? { alsoAllowSubtrees: g.alsoAllowSubtrees.map((p) => resolveLongestExistingRealPath(path.resolve(p))) }
+        : {}),
     }));
   }
 
@@ -347,10 +351,13 @@ export class HostLocalBoxClient implements BoxClientLike {
 
     if (!this.cfg.fullFs) {
       for (const guard of this.isolatedParentGuards) {
+        const allowedBySubtree =
+          (guard.alsoAllowSubtree && isSubPathOrSame(real, guard.alsoAllowSubtree)) ||
+          (guard.alsoAllowSubtrees && guard.alsoAllowSubtrees.some((p) => isSubPathOrSame(real, p)));
         if (
           isSubPathOrSame(real, guard.parentRoot) &&
           !isSubPathOrSame(real, guard.exceptSubtree) &&
-          (!guard.alsoAllowSubtree || !isSubPathOrSame(real, guard.alsoAllowSubtree))
+          !allowedBySubtree
         ) {
           throw new BoxdError(
             403,

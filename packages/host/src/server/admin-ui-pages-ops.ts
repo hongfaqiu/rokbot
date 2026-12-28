@@ -244,11 +244,12 @@ export const ADMIN_UI_PAGES_OPS_JS = `
     });
   }
 
-  function opsOpenBotWorkspaceModal(agent, currentWorkspaceDir, boxConfig, onDone) {
+  function opsOpenBotWorkspaceModal(agent, currentWorkspaceDir, boxConfig, onDone, currentAllowedRoots) {
     var bc = (boxConfig && boxConfig.config) || {};
     var wsBase = bc.hostWorkspaceDir || '';
     var isoMode = bc.hostWorkspaceIsolation === 'isolated' ? 'isolated' : 'shared';
     var extraRoots = Array.isArray(bc.hostAllowedRoots) ? bc.hostAllowedRoots : [];
+    var botRoots = Array.isArray(currentAllowedRoots) ? currentAllowedRoots : [];
     var placeholder = (wsBase || '/path/to/host-workspace') + '/' + (agent.id || 'bot');
     var infoHtml =
       '<div style="font-size:12px;color:var(--text-secondary);line-height:1.5;margin-bottom:12px;padding:10px 12px;border-radius:10px;background:var(--bg-surface-2);border:1px solid var(--border-subtle)">' +
@@ -261,8 +262,10 @@ export const ADMIN_UI_PAGES_OPS_JS = `
       infoHtml +
       '<div class="field-group"><label class="field-label">' + t('显式工作目录覆盖（绝对路径）', 'Explicit Workspace Override (absolute path)') + '</label>' +
       '<input class="input mono" id="bwWorkspaceDir" value="' + esc(currentWorkspaceDir || '') + '" placeholder="' + esc(placeholder) + '" /></div>' +
+      '<div class="field-group"><label class="field-label">' + t('额外允许目录（每行一个绝对路径，可留空）', 'Extra allowed folders (one absolute path per line, optional)') + '</label>' +
+      '<textarea class="input mono" id="bwAllowedRoots" rows="4" placeholder="/home/sfx/work/code/shared-libs">' + esc(botRoots.join('\n')) + '</textarea></div>' +
       '<p style="margin:-4px 0 16px;font-size:11.5px;color:var(--text-muted);line-height:1.5">' +
-      t('必须是位于宿主工作目录或允许的额外根目录内的绝对路径，禁止包含 <code>..</code>，不能指向其他 Bot 的默认隔离目录或共享根目录本身。设置显式覆盖后，即使全局处于 <code>shared</code> 模式，该 Bot 的允许根目录也会收敛到该目录。', 'Must be an absolute path inside hostWorkspaceDir or hostAllowedRoots, without <code>..</code>, and cannot point to another Bot default isolated directory or the shared root itself. Setting an override narrows this Bot allowed roots even when global mode is <code>shared</code>.') +
+      t('这些目录会额外加入该 Bot 的允许根目录（即使设置了 workspaceDir 覆盖也生效）。同样必须是绝对路径、不含 <code>..</code>、不在其他 Bot 的隔离目录内。', 'These folders are added to this Bot allowed roots (they still work when a workspaceDir override is set). Same rules: absolute paths, no <code>..</code>, not inside another Bot isolated dir.') +
       '</p>' +
       '<p style="margin:-10px 0 16px;font-size:11.5px;color:var(--text-muted);line-height:1.5">' +
       t('注意：workspaceDir 只限制文件工具与 shell 默认 cwd。Shell 隔离需要设置环境变量 <code>ROKBOT_HOST_SANDBOX=workspace-write</code>（bwrap / Seatbelt）；未设置时 <code>box_exec</code> 仍可读写工作目录之外的文件。即使开启沙箱，读取共享目录仍然可行（--ro-bind / /），<code>os.tmpdir()</code> 保持可写；前台与后台的 <code>box_exec</code>（包括 background: true）都会被包进操作系统沙箱。', 'Note: workspaceDir only confines the file tools and the default shell cwd. Shell confinement requires <code>ROKBOT_HOST_SANDBOX=workspace-write</code> (bwrap / Seatbelt); without it <code>box_exec</code> can still read and write outside the workspace dir. Even with the sandbox, reads of shared directories remain possible (--ro-bind / /) and <code>os.tmpdir()</code> stays writable; both foreground and background <code>box_exec</code> (background: true) are wrapped in the OS sandbox.') +
@@ -288,10 +291,12 @@ export const ADMIN_UI_PAGES_OPS_JS = `
       document.getElementById('botWsModalForm').onsubmit = async function (ev) {
         ev.preventDefault();
         var val = document.getElementById('bwWorkspaceDir').value.trim();
+        var rootsVal = document.getElementById('bwAllowedRoots').value;
+        var roots = rootsVal.split(/\r?\n|,/).map(function (s) { return s.trim(); }).filter(Boolean);
         try {
           await api('/bots/' + encodeURIComponent(agent.id) + '/box', {
             method: 'PUT',
-            body: JSON.stringify({ workspaceDir: val || null })
+            body: JSON.stringify({ workspaceDir: val || null, allowedRoots: roots })
           });
           close();
           toast(val ? t('Bot 工作目录覆盖已保存', 'Bot workspace override saved') : t('已清除 Bot 工作目录覆盖', 'Cleared Bot workspace override'), 'success');
@@ -732,6 +737,7 @@ export const ADMIN_UI_PAGES_OPS_JS = `
     var regBoxes = reg.boxes || [];
     var botBindings = reg.bindings || {};
     var botWorkspaceDirs = reg.botWorkspaceDirs || {};
+    var botAllowedRootsMap = reg.botAllowedRoots || {};
     var savedIsolation = bc.hostWorkspaceIsolation === 'isolated' ? 'isolated' : 'shared';
     var savedHostWs = bc.hostWorkspaceDir || '';
     var defaultBoxId = reg.defaultBoxId || (regBoxes[0] && regBoxes[0].id) || null;
@@ -915,6 +921,7 @@ export const ADMIN_UI_PAGES_OPS_JS = `
     var botRowsHtml = (state.agents || []).map(function (ag) {
       var boundVal = botBindings[ag.id] || 'default';
       var wsOverride = botWorkspaceDirs[ag.id] || '';
+      var botRoots = (botAllowedRootsMap[ag.id] || []);
       var usesHost = boundVal === 'host' || (boundVal === 'default' && savedMode === 'host');
       var effHint = boundVal === 'none'
         ? t('不使用 Box（禁止执行命令/文件/桌面）', 'No Box (tools disabled)')
@@ -928,6 +935,9 @@ export const ADMIN_UI_PAGES_OPS_JS = `
         : ((usesHost && savedIsolation === 'isolated')
           ? '<div class="mono" style="font-size:11px;color:var(--text-muted);margin-top:2px" data-private>' + t('隔离工作目录: ', 'Isolated workspace: ') + esc((savedHostWs || '<host-workspace>') + '/' + ag.id) + '</div>'
           : '');
+      if (botRoots.length > 0) {
+        wsHintHtml += '<div class="mono" style="font-size:11px;color:var(--text-muted);margin-top:2px" data-private>' + t('额外允许目录: ', 'Extra allowed: ') + esc(botRoots.join(' : ')) + '</div>';
+      }
       return (
         '<div class="box-bind-row">' +
         '<div class="row" style="gap:10px;min-width:0;flex:1">' +
@@ -1457,11 +1467,12 @@ export const ADMIN_UI_PAGES_OPS_JS = `
         var botId = this.getAttribute('data-edit-bot-ws');
         var agent = (state.agents || []).find(function (a) { return a.id === botId; });
         var wsMap = (state.boxRegistry && state.boxRegistry.botWorkspaceDirs) || {};
+        var rootsMap = (state.boxRegistry && state.boxRegistry.botAllowedRoots) || {};
         if (agent) {
           opsOpenBotWorkspaceModal(agent, wsMap[botId] || '', state.boxConfig, async function () {
             await loadExecution();
             renderPartial();
-          });
+          }, rootsMap[botId] || []);
         }
       };
     }

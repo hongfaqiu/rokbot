@@ -5860,6 +5860,7 @@ export async function handleAdminApi(
       boxes: regBoxes,
       bindings: deps.boxManager.listBotBindings(),
       botWorkspaceDirs: deps.boxManager.listBotWorkspaceDirs(),
+      botAllowedRoots: deps.boxManager.listBotAllowedRoots(),
       userBoxes: deps.boxManager.listUserBoxes(),
       tenantBoxPolicy: deps.boxManager.getTenantBoxPolicy(),
       runtimeBoxes: deps.boxManager.listBoxes().map(({ token, ...rest }) => ({
@@ -6065,6 +6066,7 @@ export async function handleAdminApi(
         botId,
         executionBoxId: deps.boxManager.getBotBinding(botId),
         workspaceDir: deps.boxManager.getBotWorkspaceDir(botId),
+        allowedRoots: deps.boxManager.getBotAllowedRoots(botId),
         effectiveWorkspaceRoot: caps.workspaceRoot ?? null,
         resolved: caps.resolved,
       });
@@ -6074,6 +6076,14 @@ export async function handleAdminApi(
       const body = (await readJson(req, 16 * 1024)) as Record<string, unknown>;
       const hasExecutionBoxId = Object.prototype.hasOwnProperty.call(body, 'executionBoxId');
       const hasWorkspaceDir = Object.prototype.hasOwnProperty.call(body, 'workspaceDir');
+      const hasAllowedRoots = Object.prototype.hasOwnProperty.call(body, 'allowedRoots');
+      if (hasAllowedRoots) {
+        const ag = deps.db.getAgentRecord(botId);
+        const ownerRole = ag ? deps.db.getUserById(ag.ownerUserId)?.role : undefined;
+        if (ownerRole !== 'admin') {
+          throw forbidden('host allowedRoots override is restricted to admin-owned bots');
+        }
+      }
       if (body.executionBoxId === 'host') {
         const ag = deps.db.getAgentRecord(botId);
         const ownerRole = ag ? deps.db.getUserById(ag.ownerUserId)?.role : undefined;
@@ -6091,11 +6101,13 @@ export async function handleAdminApi(
       const updated = deps.boxManager.updateBotBoxConfig(botId, {
         ...(hasExecutionBoxId ? { executionBoxId: body.executionBoxId } : {}),
         ...(hasWorkspaceDir ? { workspaceDir: body.workspaceDir } : {}),
+        ...(hasAllowedRoots ? { allowedRoots: body.allowedRoots } : {}),
       });
       deps.bus.publish('forever-box', {
         agentId: botId,
         executionBoxId: updated.executionBoxId,
         workspaceDir: updated.workspaceDir,
+        allowedRoots: updated.allowedRoots,
         updatedAtMs: Date.now(),
       });
       const caps = deps.boxManager.resolveExecutionCapabilitiesForAgent(botId);
