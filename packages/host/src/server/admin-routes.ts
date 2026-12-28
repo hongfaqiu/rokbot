@@ -8,7 +8,8 @@ import { isBlockedIpv4, isBlockedIpv6, isForbiddenHostname } from './link-previe
 import { hashPassword } from '../auth/passwords.js';
 import { ADMIN_COOKIE_NAME, type AuthService } from '../auth/service.js';
 import os from 'node:os';
-import { SUPPORTED_LOCALES, normalizeLocaleCode, isSupportedLocale, parseAcceptLanguageHeader } from '@rokbot/protocol';
+import { SUPPORTED_LOCALES, normalizeLocaleCode, isSupportedLocale, parseAcceptLanguageHeader, type EffortLevel } from '@rokbot/protocol';
+import { resolveModelCapabilities } from '../kernel/providers/model-policy.js';
 import type { BoxManager } from '../box/client.js';
 import {
   InstaboxClient,
@@ -3122,14 +3123,18 @@ export async function handleAdminApi(
         let prof = cfg.profiles.find((pr) => pr.providerId === providerId && pr.model === model);
         if (!prof) {
           const ctx = meta?.contextWindowTokens ?? 128_000;
+          const inferredEfforts =
+            meta?.efforts && meta.efforts.length > 0
+              ? meta.efforts
+              : resolveModelCapabilities(model).efforts;
           prof = {
             id: `prof-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`,
             name: `${provider.name} · ${meta?.displayName || displayName}`,
             providerId,
             model,
-            efforts: (meta?.efforts && meta.efforts.length > 0
-              ? ['default', ...meta.efforts.filter((e) => e !== 'default')]
-              : ['default', 'low', 'medium', 'high']) as Array<'default' | 'low' | 'medium' | 'high'>,
+            efforts: (inferredEfforts.length > 0
+              ? ['default', ...inferredEfforts.filter((e) => e !== 'default')]
+              : ['default', 'low', 'medium', 'high']) as EffortLevel[],
             contextWindowTokens: ctx,
             summaryThresholdTokens: Math.round(ctx * 0.75),
           };

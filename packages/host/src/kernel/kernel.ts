@@ -5222,6 +5222,10 @@ export class AgentKernel {
           return undefined;
         }
         const curEffort = String(activeCandidate?.effort ?? '').toLowerCase();
+        // Respect explicit user-selected effort (e.g. medium/high/xhigh/max/ultra/persistent) unless force-overridden.
+        if (!forceMidTurnCuaFast && curEffort !== '' && curEffort !== 'default' && curEffort !== 'auto') {
+          return undefined;
+        }
         if (curEffort === 'none' || curEffort === 'minimal' || curEffort === 'low') return undefined;
         if (activeCandidate?.efforts?.includes('low')) return 'low';
         return undefined;
@@ -5376,10 +5380,79 @@ export class AgentKernel {
       const thinkSplitter = new ThinkTagSplitter();
       const suppressLiveStreamingForPostDelivery =
         sentViaExplicitMessageToolInTurn > 0 && !workAfterLastExplicitDelivery;
+      const STREAM_SSE_THROTTLE_MS = 50;
+      const STREAM_DB_PERSIST_INTERVAL_MS = 500;
+      let lastStreamSseAtMs = 0;
+      let lastStreamDbAtMs = 0;
+      let streamFlushTimer: ReturnType<typeof setTimeout> | null = null;
+      let streamSseDirty = false;
+      const cancelStreamingTimer = () => {
+        if (streamFlushTimer) {
+          clearTimeout(streamFlushTimer);
+          streamFlushTimer = null;
+        }
+        streamSseDirty = false;
+      };
+      const emitStreamingUpdate = (forceDb = false) => {
+        if (!textEntryId || textAccum.length === 0) return;
+        const nowMs = Date.now();
+        const entry = {
+          kind: 'send-message' as const,
+          id: textEntryId,
+          seq: textSeq ?? undefined,
+          streaming: true,
+          requestId,
+          ...(regeneratedFromEntryId ? { regeneratedFromEntryId } : {}),
+          ...(author ? { author } : {}),
+          message: { type: 'text' as const, content: textAccum },
+          timestampMs: textTs ?? nowMs,
+        };
+        const shouldPersistDb = forceDb || nowMs - lastStreamDbAtMs >= STREAM_DB_PERSIST_INTERVAL_MS;
+        const outEntry = shouldPersistDb
+          ? this.db.updateTranscriptEntry(convId, entry, {
+              skipSearchIndex: true,
+              knownSeq: textSeq ?? undefined,
+              knownTimestampMs: textTs ?? nowMs,
+            })
+          : entry;
+        if (shouldPersistDb) lastStreamDbAtMs = nowMs;
+        lastStreamSseAtMs = nowMs;
+        streamSseDirty = false;
+        this.bus.publish(
+          'transcript',
+          { type: 'updated', agentId: convId, entry: outEntry },
+          { ownerUserId: conversation.ownerUserId, agentId: convId },
+        );
+      };
+      const scheduleStreamingUpdate = () => {
+        if (!textEntryId) return;
+        const nowMs = Date.now();
+        const elapsed = nowMs - lastStreamSseAtMs;
+        if (elapsed >= STREAM_SSE_THROTTLE_MS) {
+          if (streamFlushTimer) {
+            clearTimeout(streamFlushTimer);
+            streamFlushTimer = null;
+          }
+          emitStreamingUpdate(false);
+          return;
+        }
+        streamSseDirty = true;
+        if (!streamFlushTimer) {
+          streamFlushTimer = setTimeout(() => {
+            streamFlushTimer = null;
+            if (streamSseDirty && textEntryId && !stepAbort.signal.aborted) {
+              emitStreamingUpdate(false);
+            }
+          }, Math.max(10, STREAM_SSE_THROTTLE_MS - elapsed));
+          streamFlushTimer.unref?.();
+        }
+      };
+
       const handleStreamTextOrReasoning = (
         part: { type: 'reasoning' | 'text'; delta: string } | { type: 'discard-prefix-as-reasoning' },
       ) => {
         if (part.type === 'discard-prefix-as-reasoning') {
+          cancelStreamingTimer();
           if (textAccum.length > 0) {
             reasoningAccum += textAccum;
             if (reasoningLoopDetector.push(textAccum)) {
@@ -5483,6 +5556,8 @@ export class AgentKernel {
               timestampMs: textTs,
             });
             textSeq = created.seq ?? null;
+            lastStreamSseAtMs = Date.now();
+            lastStreamDbAtMs = lastStreamSseAtMs;
             this.db.updateAgentFields(convId, { isComposingMessage: true });
             this.bus.publish(
               'transcript',
@@ -5493,22 +5568,7 @@ export class AgentKernel {
         } else {
           if (stepFirstTokenMs === null) stepFirstTokenMs = Date.now();
           textAccum += part.delta;
-          const updated = this.db.updateTranscriptEntry(convId, {
-            kind: 'send-message',
-            id: textEntryId,
-            seq: textSeq ?? undefined,
-            streaming: true,
-            requestId,
-            ...(regeneratedFromEntryId ? { regeneratedFromEntryId } : {}),
-            ...(author ? { author } : {}),
-            message: { type: 'text', content: textAccum },
-            timestampMs: textTs ?? Date.now(),
-          });
-          this.bus.publish(
-            'transcript',
-            { type: 'updated', agentId: convId, entry: updated },
-            { ownerUserId: conversation.ownerUserId, agentId: convId },
-          );
+          scheduleStreamingUpdate();
         }
       };
       const stepSpan = this.tracer.startSpan('llm.step', {
@@ -5812,6 +5872,7 @@ export class AgentKernel {
           throw err;
         }
       } finally {
+        cancelStreamingTimer();
         if (stepLoopDetected || signal.aborted || stepPreemptedForSteer) {
           toolPrefetcher.discardAll();
         }
@@ -7430,6 +7491,74 @@ export class AgentKernel {
       }
     };
 
+    const STREAM_SSE_THROTTLE_MS = 50;
+    const STREAM_DB_PERSIST_INTERVAL_MS = 500;
+    let lastStreamSseAtMs = 0;
+    let lastStreamDbAtMs = 0;
+    let streamFlushTimer: ReturnType<typeof setTimeout> | null = null;
+    let streamSseDirty = false;
+    const cancelStreamingTimer = () => {
+      if (streamFlushTimer) {
+        clearTimeout(streamFlushTimer);
+        streamFlushTimer = null;
+      }
+      streamSseDirty = false;
+    };
+    const emitWrapUpStreamingUpdate = () => {
+      if (!textEntryId || textAccum.length === 0) return;
+      const nowMs = Date.now();
+      const entry = {
+        kind: 'send-message' as const,
+        id: textEntryId,
+        seq: textSeq ?? undefined,
+        streaming: true,
+        requestId,
+        ...(params.regeneratedFromEntryId ? { regeneratedFromEntryId: params.regeneratedFromEntryId } : {}),
+        ...(author ? { author } : {}),
+        message: { type: 'text' as const, content: textAccum },
+        timestampMs: textTs ?? nowMs,
+      };
+      const shouldPersistDb = nowMs - lastStreamDbAtMs >= STREAM_DB_PERSIST_INTERVAL_MS;
+      const outEntry = shouldPersistDb
+        ? this.db.updateTranscriptEntry(convId, entry, {
+            skipSearchIndex: true,
+            knownSeq: textSeq ?? undefined,
+            knownTimestampMs: textTs ?? nowMs,
+          })
+        : entry;
+      if (shouldPersistDb) lastStreamDbAtMs = nowMs;
+      lastStreamSseAtMs = nowMs;
+      streamSseDirty = false;
+      this.bus.publish(
+        'transcript',
+        { type: 'updated', agentId: convId, entry: outEntry },
+        { ownerUserId: conversation.ownerUserId, agentId: convId },
+      );
+    };
+    const scheduleWrapUpStreamingUpdate = () => {
+      if (!textEntryId) return;
+      const nowMs = Date.now();
+      const elapsed = nowMs - lastStreamSseAtMs;
+      if (elapsed >= STREAM_SSE_THROTTLE_MS) {
+        if (streamFlushTimer) {
+          clearTimeout(streamFlushTimer);
+          streamFlushTimer = null;
+        }
+        emitWrapUpStreamingUpdate();
+        return;
+      }
+      streamSseDirty = true;
+      if (!streamFlushTimer) {
+        streamFlushTimer = setTimeout(() => {
+          streamFlushTimer = null;
+          if (streamSseDirty && textEntryId && !signal.aborted) {
+            emitWrapUpStreamingUpdate();
+          }
+        }, Math.max(10, STREAM_SSE_THROTTLE_MS - elapsed));
+        streamFlushTimer.unref?.();
+      }
+    };
+
     const appendDelta = (delta: string) => {
       if (!delta) return;
       if (firstTokenMs === null) firstTokenMs = Date.now();
@@ -7452,28 +7581,15 @@ export class AgentKernel {
           timestampMs: textTs,
         });
         textSeq = created.seq ?? null;
+        lastStreamSseAtMs = Date.now();
+        lastStreamDbAtMs = lastStreamSseAtMs;
         this.bus.publish(
           'transcript',
           { type: 'appended', agentId: convId, entry: created },
           { ownerUserId: conversation.ownerUserId, agentId: convId },
         );
       } else {
-        const updated = this.db.updateTranscriptEntry(convId, {
-          kind: 'send-message',
-          id: textEntryId,
-          seq: textSeq ?? undefined,
-          streaming: true,
-          requestId,
-          ...(params.regeneratedFromEntryId ? { regeneratedFromEntryId: params.regeneratedFromEntryId } : {}),
-          ...(author ? { author } : {}),
-          message: { type: 'text', content: textAccum },
-          timestampMs: textTs ?? Date.now(),
-        });
-        this.bus.publish(
-          'transcript',
-          { type: 'updated', agentId: convId, entry: updated },
-          { ownerUserId: conversation.ownerUserId, agentId: convId },
-        );
+        scheduleWrapUpStreamingUpdate();
       }
     };
 
@@ -7625,6 +7741,7 @@ export class AgentKernel {
       }
       return { usage, text: content };
     } finally {
+      cancelStreamingTimer();
       if (!finalized && textEntryId && this.isAgentAlive(convId)) {
         try {
           const doneMsg = this.db.updateTranscriptEntry(convId, {
@@ -8771,6 +8888,15 @@ export class AgentKernel {
         return undefined;
       }
       const curEffort = String(cand?.effort ?? '').toLowerCase();
+      // Respect explicit user-selected effort (e.g. medium/high/xhigh/max/ultra/persistent) unless force-overridden.
+      if (
+        process.env.ROKBOT_CUA_FAST_EFFORT !== 'force' &&
+        curEffort !== '' &&
+        curEffort !== 'default' &&
+        curEffort !== 'auto'
+      ) {
+        return undefined;
+      }
       if (curEffort === 'none' || curEffort === 'minimal' || curEffort === 'low') return undefined;
       if (cand?.efforts?.includes('low')) return 'low';
       return undefined;
@@ -9166,7 +9292,13 @@ export class AgentKernel {
                 tools,
                 ...(subFastEffortOverride ? { effort: subFastEffortOverride } : {}),
                 signal: ctx.signal,
-                metadata: { agentId: conv.id, botId: speaker.id, botName: speaker.name, subagentType: params.subagentType },
+                metadata: {
+                  agentId: conv.id,
+                  botId: speaker.id,
+                  botName: speaker.name,
+                  subagentType: params.subagentType,
+                  subagentId: ctx.subagentId,
+                },
               },
               subScenario,
               routeSnapshot,

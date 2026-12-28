@@ -53,6 +53,8 @@ const THINKING_BUDGETS: Record<string, number> = {
   high: 16384,
   xhigh: 24576,
   max: 32000,
+  ultra: 32000,
+  persistent: 32000,
 };
 
 const OPTIONAL_PARAMS = ['fallbacks', 'thinking.display', 'output_config'] as const;

@@ -344,7 +344,7 @@ public final class ChatViewModel {
     private var suggestionRequestSeq: Int = 0
     private var inFlightSuggestionKey: String?
     private var dismissedSuggestionKey: String?
-    private var streamFlushPacer = StreamFlushPacer(minIntervalMs: 50, maxIntervalMs: 500, maxDutyCycle: 0.5, relaxWeight: 0.25)
+    private var streamFlushPacer = StreamFlushPacer(minIntervalMs: 66, maxIntervalMs: 500, maxDutyCycle: 0.5, relaxWeight: 0.25)
     private var pendingReasoningDeltas: [String: String] = [:]
     private var pendingReasoningOrder: [String] = []
     private var pendingStreamingEntries: [String: TranscriptEntry] = [:]
@@ -2255,6 +2255,14 @@ public final class ChatViewModel {
 
     private func upsertTranscriptEntry(_ entry: TranscriptEntry) {
         if entry.kind == "reasoning" || entry.kind == "thinking" {
+            return
+        }
+        // Fast path for consecutive streaming deltas of an existing assistant message:
+        // avoid full outbox/call scans and recomputeBackgroundTasks on every token flush.
+        if entry.isStreaming && entry.role != "user",
+           let idx = entries.firstIndex(where: { $0.id == entry.id }),
+           entries[idx].isStreaming {
+            entries[idx] = entry
             return
         }
         if entry.kind == "tool-result", let callId = entry.toolCallId {

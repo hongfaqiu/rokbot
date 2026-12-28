@@ -1272,6 +1272,22 @@ public final class AppSessionViewModel {
                   !entry.id.hasPrefix("local-") else {
                 return
             }
+            if entry.isStreaming {
+                // Fast path for live streaming deltas: update in-place without O(n log n) sorting or disk SQLite writes.
+                if var list = transcriptTailCache[agentId],
+                   let idx = list.firstIndex(where: { $0.id == entry.id }) {
+                    list[idx] = entry
+                    transcriptTailCache[agentId] = list
+                    return
+                }
+                var list = transcriptTailCache[agentId] ?? []
+                list.append(entry)
+                if list.count > maxEntries {
+                    list = Array(list.suffix(maxEntries))
+                }
+                transcriptTailCache[agentId] = list
+                return
+            }
             var list = (transcriptTailCache[agentId] ?? []).filter { !$0.id.hasPrefix("local-") }
             if let idx = list.firstIndex(where: { $0.id == entry.id }) {
                 list[idx] = entry
@@ -2407,6 +2423,10 @@ public final class AppSessionViewModel {
 
     func setPairedForTesting(_ paired: Bool) {
         isPaired = paired
+    }
+
+    func setHostProfileForTesting(_ profile: HostProfile?) {
+        hostProfile = profile
     }
 
     func handleMainSSE(_ event: HostSSEEvent) async {

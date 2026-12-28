@@ -32,6 +32,7 @@ import { CUA_DRIVER_TOOLS } from '../connectors/catalog.js';
 import type { ComposioGatewayManager } from '../connectors/composio.js';
 import type { ConnectorsManager } from '../connectors/manager.js';
 import type { OAuthPkceManager } from '../connectors/oauth.js';
+import { resolveModelCapabilities } from '../kernel/providers/model-policy.js';
 import { handleConnectorRoutes } from '../connectors/routes.js';
 import { getPluginEngine } from '../plugins/engine.js';
 import { ProactiveEngine, resolveEffectiveProactiveCallEnabled } from '../kernel/proactive.js';
@@ -811,7 +812,16 @@ export async function handleLocalRoute(
         ...(isAdminViewer && typeof prov?.oauthExpiresAtMs === 'number'
           ? { oauthExpiresAtMs: prov.oauthExpiresAtMs }
           : {}),
-        ...(pr.efforts ? { efforts: pr.efforts } : { efforts: ['default', 'low', 'medium', 'high'] as EffortLevel[] }),
+        ...(pr.efforts && pr.efforts.length > 0
+          ? { efforts: pr.efforts }
+          : (() => {
+              const inferred = resolveModelCapabilities(pr.model).efforts;
+              return {
+                efforts: (inferred.length > 0
+                  ? ['default', ...inferred]
+                  : ['default', 'low', 'medium', 'high']) as EffortLevel[],
+              };
+            })()),
         ...(pr.contextWindowTokens !== undefined ? { contextWindowTokens: pr.contextWindowTokens } : {}),
         ...(pr.summaryThresholdTokens !== undefined ? { summaryThresholdTokens: pr.summaryThresholdTokens } : {}),
       };

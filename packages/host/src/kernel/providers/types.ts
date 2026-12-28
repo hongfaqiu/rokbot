@@ -130,6 +130,7 @@ export interface ProviderConfig {
   baseUrl: string;
   apiKey?: string;
   authMode?: 'api-key' | 'oauth';
+  oauthProviderId?: string;
   /** Extra headers (optional). */
   headers?: Record<string, string>;
 }

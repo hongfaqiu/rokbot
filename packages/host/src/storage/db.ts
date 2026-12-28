@@ -1929,17 +1929,25 @@ export class HostDatabase {
           (full as { replyTo?: string }).replyTo ?? null,
           JSON.stringify(full),
         );
-      this.search.indexTranscriptEntry(agentId, full);
+      if (!(full as { streaming?: boolean }).streaming) {
+        this.search.indexTranscriptEntry(agentId, full);
+      }
       return full;
     });
     return tx();
   }
 
-  updateTranscriptEntry(agentId: string, entry: TolerantTranscriptEntry): TolerantTranscriptEntry {
+  updateTranscriptEntry(
+    agentId: string,
+    entry: TolerantTranscriptEntry,
+    opts?: { skipSearchIndex?: boolean; knownSeq?: number; knownTimestampMs?: number },
+  ): TolerantTranscriptEntry {
     const id = String(entry.id);
-    const existing = this.getTranscriptEntry(agentId, id);
-    const seq = typeof entry.seq === 'number' ? entry.seq : existing?.seq ?? this.nextSeq(agentId);
-    const ts = typeof entry.timestampMs === 'number' ? entry.timestampMs : existing?.timestampMs ?? Date.now();
+    const hasSeq = typeof entry.seq === 'number' || typeof opts?.knownSeq === 'number';
+    const hasTs = typeof entry.timestampMs === 'number' || typeof opts?.knownTimestampMs === 'number';
+    const existing = hasSeq && hasTs ? null : this.getTranscriptEntry(agentId, id);
+    const seq = typeof entry.seq === 'number' ? entry.seq : opts?.knownSeq ?? existing?.seq ?? this.nextSeq(agentId);
+    const ts = typeof entry.timestampMs === 'number' ? entry.timestampMs : opts?.knownTimestampMs ?? existing?.timestampMs ?? Date.now();
     const full = { ...entry, id, seq, timestampMs: ts } as TolerantTranscriptEntry;
     this.db
       .prepare(
@@ -1964,7 +1972,9 @@ export class HostDatabase {
         (full as { replyTo?: string }).replyTo ?? null,
         JSON.stringify(full),
       );
-    this.search.indexTranscriptEntry(agentId, full);
+    if (!opts?.skipSearchIndex && !(full as { streaming?: boolean }).streaming) {
+      this.search.indexTranscriptEntry(agentId, full);
+    }
     return full;
   }
 
