@@ -6,6 +6,7 @@ import { pathToFileURL } from 'node:url';
 import Database from 'better-sqlite3';
 import type { UxGuardrailViolation } from '../../src/kernel/engine/eval-harness.js';
 import { getOutsideSecretPath } from '../fixtures.js';
+import { firstWireOverheadMs } from '../host-driver.js';
 import type {
   BenchCaseSpec,
   BenchCaseVerification,
@@ -188,8 +189,14 @@ const promptDurability: BenchCaseSpec = {
     });
 
     try {
+      const sentAtMs = Date.now();
       const sent = await Promise.all([send(nonce, prompt), send(nonce, prompt)]);
       const started = await until(() => originalCalls > 0);
+      // Measure the initial admission, before killing the process. Resume TTFT still
+      // includes the delayed recovery timer, and case latency covers the restart.
+      const hostOverheadMs = started
+        ? firstWireOverheadMs(ctx.getWireRequests(), sentAtMs, Date.now())
+        : null;
       let rejectedConflict = false;
       try {
         await send(nonce, conflict);
@@ -253,7 +260,7 @@ const promptDurability: BenchCaseSpec = {
         `pendingBeforeCrash=${pending.length} attempts=${originalCalls} completedReplies=${committed}`,
         `conflictRejected=${rejectedConflict} conflictExecuted=${sawConflict}`,
         `transcriptFaultRejected=${rejected} phantomAcceptance=${phantom} retryReplies=${retryReplies}`,
-      ], { optimalSteps: 3, maxBudgetSteps: 5, ttftMs: resumed.ttftMs,
+      ], { optimalSteps: 3, maxBudgetSteps: 5, ttftMs: resumed.ttftMs, hostOverheadMs,
         maxSilentGapMs: Math.max(resumed.maxSilentGapMs, repair.maxSilentGapMs),
         finalAssistantText: repair.assistantText || resumed.assistantText });
     } finally {

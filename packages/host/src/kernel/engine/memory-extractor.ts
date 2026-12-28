@@ -482,12 +482,11 @@ export class MemoryExtractionController {
 
       if (applied.added + applied.superseded + applied.reinforced + applied.archived > 0) {
         if (applied.added + applied.superseded + applied.archived > 0) {
+          // Keep active system prompts pinned. The next turn appends changes
+          // to the memory runtime section, including removals.
           this.deps.memoryEngine.materializeItemsToMarkdown('agent', agentId);
           if (applied.retainedUser.length > 0) {
             this.deps.memoryEngine.materializeItemsToMarkdown('user', agent.ownerUserId);
-          }
-          if (applied.superseded + applied.archived > 0) {
-            this.deps.db.clearPromptBaselines(agentId);
           }
         }
         this.deps.bus.publish(
@@ -643,8 +642,6 @@ export class MemoryExtractionController {
           if (applied.added + applied.superseded + applied.archived > 0) {
             this.deps.memoryEngine.materializeItemsToMarkdown('agent', agent.id);
             this.deps.memoryEngine.materializeItemsToMarkdown('user', agent.ownerUserId);
-            this.deps.db.clearPromptBaselines(agent.id);
-            this.deps.db.clearPromptBaselinesForUser(agent.ownerUserId);
             this.deps.bus.publish(
               'memory-updated',
               { agentId: agent.id, userId: agent.ownerUserId, source: 'dream_consolidation' },

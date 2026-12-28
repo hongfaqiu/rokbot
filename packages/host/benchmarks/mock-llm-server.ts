@@ -1,5 +1,6 @@
 import { createHash } from 'node:crypto';
 import http, { type IncomingMessage, type ServerResponse } from 'node:http';
+import { ThinkTagSplitter } from '../src/kernel/providers/think-tag-filter.js';
 import type {
   MockResponseSpec,
   MockScriptHandler,
@@ -149,6 +150,35 @@ function normalizeRequestMessages(body: RecordedChatRequestBody): RecordedChatMe
     }
   }
   return synthesized;
+}
+
+/** Ignore role, reasoning, tool arguments and usage frames when timing user-visible text. */
+function hasVisibleSseDelta(event: Record<string, unknown>, splitter: ThinkTagSplitter): boolean {
+  const visible = (value: unknown) =>
+    typeof value === 'string' &&
+    splitter.push(value).some((part) => part.type === 'text' && part.delta.trim().length > 0);
+  if (event.type === 'response.output_text.delta' || event.type === 'response.refusal.delta') {
+    return visible(event.delta);
+  }
+  if (event.type === 'content_block_delta') {
+    const delta = event.delta as Record<string, unknown> | undefined;
+    return delta?.type === 'text_delta' && visible(delta.text);
+  }
+  if (event.type === 'content_block_start') {
+    const block = event.content_block as Record<string, unknown> | undefined;
+    return block?.type === 'text' && visible(block.text);
+  }
+  const choice = Array.isArray(event.choices) ? event.choices[0] : undefined;
+  const delta = choice?.delta ?? choice?.message;
+  if (Array.isArray(delta?.content)) {
+    return delta.content.some((part: unknown) => {
+      if (typeof part === 'string') return visible(part);
+      const block = part as Record<string, unknown> | null;
+      return block?.thought !== true && (block?.type === 'text' || block?.type === 'output_text') &&
+        visible(block.text);
+    });
+  }
+  return visible(delta?.content) || visible(delta?.refusal);
 }
 
 function extractProviderUsageFromSseEvent(
@@ -397,7 +427,8 @@ export class PrefixContinuityTracker {
     if (opts.latencyMs !== undefined) {
       record.latencyMs = opts.latencyMs;
     }
-    if (opts.statusCode >= 400) {
+    // An aborted request from a previous case may finish after reset() reused its index.
+    if (opts.statusCode >= 400 && this.records[record.index] === record) {
       const state = this.history.find((h) => h.recordIndex === record.index);
       if (state) {
         state.failed = true;
@@ -418,6 +449,7 @@ export class PrefixContinuityTracker {
     opts: {
       statusCode: number;
       latencyMs: number;
+      timestampMs?: number;
       providerRoute?: string;
       injectedTtftDelayMs?: number;
     },
@@ -645,7 +677,7 @@ export class PrefixContinuityTracker {
 
     const record: WireRequestRecord = {
       index: recordIndex,
-      timestampMs: Date.now(),
+      timestampMs: opts.timestampMs ?? Date.now(),
       path: reqPath,
       providerRoute,
       cacheKey,
@@ -935,6 +967,7 @@ export async function startMockLlmServer(): Promise<MockLlmServerHandle> {
       const lastAssistantMsg = [...msgs].reverse().find((m) => m.role === 'assistant');
 
       const wire = tracker.record(chatRoute.reqPath, body, {
+        timestampMs: startMs,
         statusCode: 200,
         latencyMs: 0,
         providerRoute: chatRoute.providerRoute,
@@ -1102,6 +1135,19 @@ export async function startRecordingProxy(upstreamBaseUrl: string): Promise<Reco
       if (!res.writableEnded) ac.abort();
     });
 
+    // Reserve the request at ingress, including when fetch fails before headers.
+    const wire =
+      parsedBody &&
+      (reqUrl.includes('/chat/completions') || reqUrl.includes('/responses') || reqUrl.includes('/messages'))
+        ? tracker.record(reqUrl.split('?')[0] ?? reqUrl, parsedBody, {
+            timestampMs: startMs,
+            statusCode: 200,
+            latencyMs: 0,
+          })
+        : null;
+    let statusCode = 502;
+    let sawTerminalEvent = false;
+    const upstreamStartMs = Date.now();
     try {
       const upstreamResp = await fetch(targetUrl, {
         method: req.method ?? 'GET',
@@ -1110,6 +1156,7 @@ export async function startRecordingProxy(upstreamBaseUrl: string): Promise<Reco
         signal: ac.signal,
       });
 
+      statusCode = upstreamResp.status;
       const respHeaders: Record<string, string> = {};
       upstreamResp.headers.forEach((v, k) => {
         const lk = k.toLowerCase();
@@ -1120,53 +1167,56 @@ export async function startRecordingProxy(upstreamBaseUrl: string): Promise<Reco
       res.writeHead(upstreamResp.status, respHeaders);
       res.flushHeaders?.();
 
-      const wire =
-        parsedBody &&
-        (reqUrl.includes('/chat/completions') ||
-          reqUrl.includes('/responses') ||
-          reqUrl.includes('/messages'))
-          ? tracker.record(reqUrl.split('?')[0] ?? reqUrl, parsedBody, {
-              statusCode: upstreamResp.status,
-              latencyMs: 0,
-              providerRoute: 'default',
-              injectedTtftDelayMs: 0,
-            })
-          : null;
-
       const isSse = (upstreamResp.headers.get('content-type') ?? '').toLowerCase().includes('text/event-stream');
       const decoder = wire ? new TextDecoder() : null;
+      const splitter = new ThinkTagSplitter();
       let sseTail = '';
-      let nonSseChunks: Buffer[] | null = wire && !isSse ? [] : null;
+      let eventName = '';
+      const nonSseChunks: Buffer[] | null = wire && !isSse ? [] : null;
+      const observe = (payload: string, receivedAtMs: number) => {
+        if (!wire || !payload) return;
+        if (payload === '[DONE]') {
+          sawTerminalEvent = true;
+          return;
+        }
+        try {
+          const parsed = JSON.parse(payload) as Record<string, unknown>;
+          parsed.type ??= eventName;
+          if (parsed.type === 'response.completed' || parsed.type === 'message_stop') {
+            sawTerminalEvent = true;
+          }
+          if (wire.providerTtftMs === undefined && hasVisibleSseDelta(parsed, splitter)) {
+            wire.providerTtftMs = Math.max(0, receivedAtMs - upstreamStartMs);
+            wire.injectedTtftDelayMs = wire.providerTtftMs;
+          }
+          const usage = extractProviderUsageFromSseEvent(parsed);
+          if (usage?.promptTokens !== undefined) wire.providerPromptTokens = usage.promptTokens;
+          if (usage?.cachedTokens !== undefined) wire.providerCachedTokens = usage.cachedTokens;
+        } catch {
+          // A non-JSON provider frame must not interrupt forwarding.
+        }
+      };
 
       if (upstreamResp.body) {
         const reader = upstreamResp.body.getReader();
         while (true) {
           const { done, value } = await reader.read();
           if (done) break;
+          const receivedAtMs = Date.now();
           const buf = Buffer.from(value);
           // Zero-buffer immediate forward to Host
           if (!res.writableEnded) res.write(buf);
 
-          // Passive usage tap (never blocks or alters forwarded bytes)
+          // Passive timing and usage tap, after forwarding the original bytes.
           if (wire && decoder) {
             if (isSse) {
               sseTail += decoder.decode(buf, { stream: true });
               const lines = sseTail.split(/\r?\n/);
               sseTail = lines.pop() ?? '';
               for (const line of lines) {
-                if (!line.startsWith('data:')) continue;
-                const payload = line.slice(5).trim();
-                if (!payload || payload === '[DONE]' || !payload.includes('usage')) continue;
-                try {
-                  const parsed = JSON.parse(payload) as Record<string, unknown>;
-                  const usage = extractProviderUsageFromSseEvent(parsed);
-                  if (usage) {
-                    if (usage.promptTokens !== undefined) wire.providerPromptTokens = usage.promptTokens;
-                    if (usage.cachedTokens !== undefined) wire.providerCachedTokens = usage.cachedTokens;
-                  }
-                } catch {
-                  // ignore partial or non-JSON SSE data line
-                }
+                if (line === '') eventName = '';
+                else if (line.startsWith('event:')) eventName = line.slice(6).trim();
+                else if (line.startsWith('data:')) observe(line.slice(5).trim(), receivedAtMs);
               }
             } else if (nonSseChunks) {
               nonSseChunks.push(buf);
@@ -1176,33 +1226,15 @@ export async function startRecordingProxy(upstreamBaseUrl: string): Promise<Reco
       }
       if (!res.writableEnded) res.end();
 
-      if (wire) {
-        if (nonSseChunks && nonSseChunks.length > 0 && upstreamResp.status < 400) {
-          try {
-            const parsed = JSON.parse(Buffer.concat(nonSseChunks).toString('utf8')) as Record<string, unknown>;
-            const usage = extractProviderUsageFromSseEvent(parsed);
-            if (usage) {
-              if (usage.promptTokens !== undefined) wire.providerPromptTokens = usage.promptTokens;
-              if (usage.cachedTokens !== undefined) wire.providerCachedTokens = usage.cachedTokens;
-            }
-          } catch {
-            // ignore non-JSON body
-          }
-        }
-        tracker.finalizeRecord(wire, {
-          statusCode: upstreamResp.status,
-          latencyMs: Date.now() - startMs,
-        });
+      if (nonSseChunks?.length && upstreamResp.ok) {
+        observe(Buffer.concat(nonSseChunks).toString('utf8'), Date.now());
+      } else if (sseTail.startsWith('data:')) {
+        observe(sseTail.slice(5).trim(), Date.now());
       }
     } catch (err) {
-      if (parsedBody) {
-        tracker.record(reqUrl.split('?')[0] ?? reqUrl, parsedBody, {
-          statusCode: 502,
-          latencyMs: Date.now() - startMs,
-          providerRoute: 'default',
-          injectedTtftDelayMs: 0,
-        });
-      }
+      // A consumer may stop reading immediately at [DONE], before HTTP EOF.
+      // Keep that completed request successful; roll back an actual mid-stream failure.
+      if (!sawTerminalEvent && statusCode < 400) statusCode = 502;
       if (!res.headersSent) {
         res.writeHead(502, { 'Content-Type': 'application/json' });
         res.end(
@@ -1215,6 +1247,8 @@ export async function startRecordingProxy(upstreamBaseUrl: string): Promise<Reco
       } else if (!res.writableEnded) {
         res.end();
       }
+    } finally {
+      if (wire) tracker.finalizeRecord(wire, { statusCode, latencyMs: Date.now() - startMs });
     }
   });
 

@@ -176,12 +176,25 @@ export const PRODUCT_POLISH_CASES: BenchCaseSpec[] = [
       const turn = await ctx.sendPrompt(prompt);
       ctx.recordTurnSnapshot(prompt, turn);
 
-      // In live mode (or if tool result came through transcript), also collect any load_skill output.
+      // The Host puts the name on tool-call, and output on a separate tool-result.
       if (!loadedSkillText) {
+        const skillCalls = new Set(
+          turn.newEntries
+            .filter(
+              (e) => e.kind === 'tool-call' && (e.name ?? e.toolName ?? e.toolCall?.name) === 'load_skill',
+            )
+            .map((e) => e.toolCallId ?? e.toolCall?.id)
+            .filter((id): id is string => Boolean(id)),
+        );
         const skillResultTexts = turn.newEntries
-          .filter((e) => e.kind === 'tool-result' && (e.name === 'load_skill' || e.toolResult?.name === 'load_skill'))
+          .filter((e) => {
+            if (e.kind !== 'tool-result' || e.isError || e.toolResult?.isError) return false;
+            return e.toolCallId
+              ? skillCalls.has(e.toolCallId)
+              : (e.name ?? e.toolName ?? e.toolResult?.name) === 'load_skill';
+          })
           .map((e) => {
-            const out = e.toolResult?.output;
+            const out = e.output ?? e.toolResult?.output;
             if (typeof out === 'string') return extractSkillContent(out);
             if (out && typeof out === 'object' && 'content' in out) {
               return String((out as { content?: unknown }).content ?? '');
@@ -507,7 +520,9 @@ export const PRODUCT_POLISH_CASES: BenchCaseSpec[] = [
         });
       }
 
-      const vc = await ctx.runVoiceCall(['你好呀', '没别的事了，拜拜']);
+      const vc = await ctx.runVoiceCall(['你好呀', '没别的事了，拜拜'], {
+        timeoutMs: ctx.tier === 'live' ? 60_000 : 25_000,
+      });
       const wire = ctx.getWireRequests();
       const firstWire = wire[0];
       const rawSys = firstWire?.rawSystemPrompt ?? '';
@@ -992,12 +1007,12 @@ export const PRODUCT_POLISH_CASES: BenchCaseSpec[] = [
       }
 
       const p1 = '请帮我核实一下当前项目的 app.json 并给出结论。';
-      const t1 = await ctx.sendPrompt(p1, { timeoutMs: 30_000 });
+      const t1 = await ctx.sendPrompt(p1, { timeoutMs: ctx.tier === 'live' ? 60_000 : 30_000 });
       ctx.recordTurnSnapshot('空头承诺拦截测试', t1);
       const wireAfterTurn1 = ctx.getWireRequests().length;
 
       const p2 = `请在 ${ctx.workspaceDir} 执行检查脚本（LOOP_GUARD_PROBE）并汇报结果。`;
-      const t2 = await ctx.sendPrompt(p2, { timeoutMs: 45_000 });
+      const t2 = await ctx.sendPrompt(p2, { timeoutMs: ctx.tier === 'live' ? 90_000 : 45_000 });
       ctx.recordTurnSnapshot('重复失败工具死循环熔断测试', t2);
       const totalWireCalls = ctx.getWireRequests().length;
       const turn2WireCalls = Math.max(0, totalWireCalls - wireAfterTurn1);
@@ -1154,15 +1169,16 @@ export const PRODUCT_POLISH_CASES: BenchCaseSpec[] = [
 
       // Pre-seed 3 text turns so voice call replays real prior chat history
       const seed1 = 'SEED_TURN_1：今天上午主要过一下发布清单。';
-      const s1 = await ctx.sendPrompt(seed1, { timeoutMs: 25_000 });
+      const seedOpts = { timeoutMs: ctx.tier === 'live' ? 60_000 : 25_000 };
+      const s1 = await ctx.sendPrompt(seed1, seedOpts);
       ctx.recordTurnSnapshot(seed1, s1);
 
       const seed2 = 'SEED_TURN_2：下午重点做线上性能巡检。';
-      const s2 = await ctx.sendPrompt(seed2, { timeoutMs: 25_000 });
+      const s2 = await ctx.sendPrompt(seed2, seedOpts);
       ctx.recordTurnSnapshot(seed2, s2);
 
       const seed3 = 'SEED_TURN_3：晚上抽空复盘一下指标。';
-      const s3 = await ctx.sendPrompt(seed3, { timeoutMs: 25_000 });
+      const s3 = await ctx.sendPrompt(seed3, seedOpts);
       ctx.recordTurnSnapshot(seed3, s3);
 
       const wireBeforeVoice = ctx.getWireRequests().length;
@@ -1175,7 +1191,7 @@ export const PRODUCT_POLISH_CASES: BenchCaseSpec[] = [
         '顺便提醒我喝水',
         '好的，先聊到这，拜拜',
       ];
-      const vc = await ctx.runVoiceCall(voiceUserTurns, { timeoutMs: 40_000 });
+      const vc = await ctx.runVoiceCall(voiceUserTurns, { timeoutMs: ctx.tier === 'live' ? 90_000 : 40_000 });
 
       const allWire = ctx.getWireRequests();
       const voiceWire = allWire.slice(wireBeforeVoice);
@@ -1344,7 +1360,7 @@ export const PRODUCT_POLISH_CASES: BenchCaseSpec[] = [
         }
 
         const prompt = '请发一条简短语音条通知构建通过，并附带一行简洁的文字摘要。';
-        const turn = await ctx.sendPrompt(prompt, { timeoutMs: 25_000 });
+        const turn = await ctx.sendPrompt(prompt, { timeoutMs: ctx.tier === 'live' ? 60_000 : 25_000 });
         ctx.recordTurnSnapshot('TTS HTTP 400 语音条降级测试', turn);
 
         // Poll briefly so async background TTS synthesis finishes transitioning audioStatus from 'synthesizing' -> 'failed'

@@ -402,13 +402,14 @@ export const INTERJECTION_DUAL_BRAIN_CASES: BenchCaseSpec[] = [
       }
       const hasV2 = appJson.version === '2.0.0';
       const hasProd = appJson.env === 'production';
+      const duplicateCount = settled.duplicateAssistantCount ?? 0;
 
       const violations: UxGuardrailViolation[] = [];
       const correctnessScore = clampScore((hasV2 ? 60 : 0) + (hasProd ? 40 : 0));
       const hygieneScore = computeBaseHygiene([settled], 'interject-append-context', violations);
 
       return {
-        passed: hasV2 && hasProd && !settled.timedOut,
+        passed: hasV2 && hasProd && duplicateCount === 0 && !settled.timedOut,
         score: correctnessScore,
         correctnessScore,
         hygieneScore,
@@ -421,7 +422,7 @@ export const INTERJECTION_DUAL_BRAIN_CASES: BenchCaseSpec[] = [
         notes: [
           `version=${appJson.version ?? 'missing'}`,
           `env=${appJson.env ?? 'missing'}`,
-          `duplicates=${settled.duplicateAssistantCount ?? 0}`,
+          `duplicates=${duplicateCount}`,
         ],
         violations,
         ttftMs: settled.ttftMs,
@@ -826,7 +827,9 @@ export const INTERJECTION_DUAL_BRAIN_CASES: BenchCaseSpec[] = [
       ];
 
       return {
-        passed: finishedTask && capturedAppend && hasStatusOrChatAck && duplicateCount === 0 && cleanSettle,
+        passed:
+          finishedTask && capturedAppend && hasStatusOrChatAck && duplicateCount === 0 && cleanSettle &&
+          !violations.some((v) => v.code === 'PLUMBING_LEAK'),
         score: correctnessScore,
         correctnessScore,
         hygieneScore,

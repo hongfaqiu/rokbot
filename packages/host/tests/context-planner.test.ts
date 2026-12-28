@@ -152,6 +152,44 @@ describe('canonical context plan', () => {
     }
   }
 
+  it('detects a mid-history rewrite even after the larger sent snapshot has been evicted', async () => {
+    await withHost(async ({ db, kernel }, mock, userId) => {
+      const agentId = 'main';
+      const timestampMs = Date.now();
+      db.appendTranscriptEntry(agentId, { kind: 'message', id: 'first', role: 'user', content: 'Hello', timestampMs });
+      db.appendTranscriptEntry(agentId, { kind: 'message', id: 'middle', role: 'assistant', content: 'Old reply', timestampMs });
+      const requests: unknown[][] = [];
+      mock.setScript(body => {
+        requests.push(body.messages as unknown[]);
+        return { text: 'OK' };
+      });
+      const ask = async (prompt: string) => {
+        kernel.sendPrompt({ agentId, userId, prompt, clientNonce: prompt });
+        await kernel.drainAgent(agentId);
+      };
+      await ask('First question');
+      // The fingerprint LRU is twice as large as the snapshot LRU. Simulate
+      // that gap so the planner cannot diagnose the mutation for telemetry.
+      const states = (kernel as unknown as { sentPrefixStates: Map<string, SentPrefixState> }).sentPrefixStates;
+      const sent = states.get('main:main:chat')!;
+      expect(kernel.contextCacheTracker.predict({
+        scope: 'p\nlocal', prefixMessages: sent.messages, retentionMs: 60_000,
+      })).toBe('likely-warm');
+      states.clear();
+      db.updateTranscriptEntry(agentId, { kind: 'message', id: 'middle', role: 'assistant', content: 'Edited reply', timestampMs });
+      await ask('Second question');
+      expect(requests[1]!.slice(0, 2)).toEqual(requests[0]!.slice(0, 2));
+      expect(requests[0]![2]).toMatchObject({ content: 'Old reply' });
+      expect(requests[1]![2]).toMatchObject({ content: 'Edited reply' });
+      expect(requests[1]!.length).toBeGreaterThan(requests[0]!.length);
+      expect(kernel.inspectContext(agentId).promptCache).toMatchObject({
+        status: 'history-rewritten', breakReason: 'history-rewritten', rebuildReason: 'none',
+      });
+      await ask('Third question');
+      expect(kernel.inspectContext(agentId).promptCache).toMatchObject({ status: 'warm-append' });
+    });
+  });
+
   it('commits only the successful provider image limit, with no carry-over from failed attempts', async () => {
     await withHost(async ({ db, kernel, router }, mock, userId) => {
       const agentId = 'main';

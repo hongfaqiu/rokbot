@@ -165,15 +165,16 @@ export class ContextCacheTracker {
   }
 
   record(
-    opts: { scope?: string; prefixMessages?: readonly unknown[]; at?: number } = {},
+    opts: { scope?: string; at?: number } & (
+      | { prefixMessages?: readonly unknown[]; prefixDigests?: never }
+      | { prefixDigests: readonly string[]; prefixMessages?: never }
+    ) = {},
     observedCacheReadTokens?: number | null,
   ): { observedReuse: boolean | null } {
     const scope = opts.scope ?? '';
-    const prefixMessages = opts.prefixMessages ?? [];
+    const digests = opts.prefixDigests ?? (opts.prefixMessages ?? []).map(messageDigest);
     const hash = createHash('sha256').update(`${scope}\n`);
-    for (let i = 0; i < prefixMessages.length; i++) {
-      hash.update(`${messageDigest(prefixMessages[i])}\n`);
-    }
+    for (const digest of digests) hash.update(`${digest}\n`);
     const key = hash.digest('hex');
     const timestamp = typeof opts.at === 'number' && Number.isFinite(opts.at) ? opts.at : this.now();
     const previous = this.entries.get(key);

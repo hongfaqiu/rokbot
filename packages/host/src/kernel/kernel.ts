@@ -36,6 +36,8 @@ import {
   dedupeVoiceStepContinuation,
   isToolsRejected400Error,
   normalizeVoiceSidecarMessages,
+  type VoiceCallTurnInput,
+  type VoiceSidecarState,
 } from './voice-tools.js';
 import type { TeachSynthesisInput, TeachSynthesisOutput } from './teach.js';
 import { computeUsageCostUsd } from './model-pricing.js';
@@ -265,10 +267,9 @@ interface RequestFingerprint {
   model: string;
   effort: string;
   toolsDigest: string;
-  systemDigest: string;
-  firstHistoryDigest: string;
+  /** Full provider-selected messages, distinct from the planner's normalized source keys. */
+  messageDigests: readonly string[];
   compactionSeq: number;
-  messageCount: number;
 }
 
 function classifyPrefixCacheStatus(
@@ -280,11 +281,11 @@ function classifyPrefixCacheStatus(
   if (cur.providerId !== prev.providerId || cur.model !== prev.model) return 'model-changed';
   if (cur.effort !== prev.effort) return 'effort-changed';
   if (cur.toolsDigest !== prev.toolsDigest) return 'tools-changed';
-  if (cur.systemDigest !== prev.systemDigest) return 'system-changed';
-  if (cur.firstHistoryDigest && prev.firstHistoryDigest && cur.firstHistoryDigest !== prev.firstHistoryDigest) {
-    return 'window-stepped';
-  }
-  if (cur.messageCount < prev.messageCount) return 'history-rewritten';
+  const before = prev.messageDigests;
+  const after = cur.messageDigests;
+  if (after[0] !== before[0]) return 'system-changed';
+  if (before[1] && after[1] && before[1] !== after[1]) return 'window-stepped';
+  if (before.some((digest, i) => digest !== after[i])) return 'history-rewritten';
   return 'warm-append';
 }
 
@@ -4858,6 +4859,8 @@ export class AgentKernel {
       role?: PromptRole;
       userId?: string;
       voiceCallMode?: boolean;
+      onVoiceRuntime?: (delta: string | null) => void;
+      voiceSession?: VoiceSidecarState;
       scenario?: ScenarioKey;
       syncedAttachments?: Array<{ name: string; hostPath: string; boxPath: string }>;
       injectedUserPrompt?: string;
@@ -4942,13 +4945,21 @@ export class AgentKernel {
       excludeTurnMarkers: true,
     });
     let effectiveSystemPrompt = assembled.prompt;
-    let pendingVoiceRuntimeDelta: string | null = null;
     let pendingAnchoredRuntimeDelta: { anchorEntryId?: string; content: string } | null = null;
     let activeBaseline: ReturnType<HostDatabase['getPromptBaseline']> = null;
     if (opts?.pinSystemBaseline) {
       const baselineKey = `${conversationAgentId}:${speaker.id}:${opts?.role ?? 'parent'}:${opts?.voiceCallMode ? 'voice' : 'chat'}`;
       activeBaseline = this.db.getPromptBaseline(baselineKey);
-      if (!activeBaseline || activeBaseline.staticDigest !== assembled.staticDigest) {
+      const session = opts.voiceSession;
+      // A new socket has no prior private reminders. Pin the current runtime once
+      // at this cold boundary, including sections removed since the last call.
+      const coldVoice = session && !session.chat;
+      if (!activeBaseline || activeBaseline.staticDigest !== assembled.staticDigest ||
+          (coldVoice && activeBaseline.initialRuntimeDigest !== assembled.runtimeContext.digest)) {
+        if (session) {
+          session.chat = undefined;
+          session.initialSections = assembled.runtimeContext.sections;
+        }
         const serializedRuntime = JSON.stringify(assembled.runtimeContext.sections);
         this.db.upsertPromptBaseline({
           cacheKey: baselineKey,
@@ -4962,6 +4973,11 @@ export class AgentKernel {
         activeBaseline = this.db.getPromptBaseline(baselineKey);
       } else {
         effectiveSystemPrompt = activeBaseline.pinnedSystemPrompt;
+        if (session && coldVoice) session.initialSections = assembled.runtimeContext.sections;
+        const restoreVoice = session && session.lastRuntimeDigest !== activeBaseline.lastRuntimeDigest;
+        if (restoreVoice) {
+          opts.onVoiceRuntime?.(formatRuntimeContextDeltaReminder(session.initialSections ?? [], assembled.runtimeContext.sections));
+        }
         if (assembled.runtimeContext.digest !== activeBaseline.lastRuntimeDigest) {
           let prevSections: RuntimeContextSection[] = [];
           try {
@@ -4975,8 +4991,10 @@ export class AgentKernel {
             assembled.runtimeContext.sections,
           );
           if (deltaText) {
-            if (opts?.voiceCallMode) {
-              pendingVoiceRuntimeDelta = deltaText;
+            if (opts.voiceCallMode) {
+              if (!restoreVoice) {
+                opts.onVoiceRuntime?.(deltaText);
+              }
             } else {
               // Anchor the delta immediately before the latest user message (if present)
               // so the user's prompt stays final on this turn and the sequence stays
@@ -5028,17 +5046,17 @@ export class AgentKernel {
                 } as unknown as TolerantTranscriptEntry);
                 pendingAnchoredRuntimeDelta = { anchorEntryId, content: deltaText };
               }
-              this.db.upsertPromptBaseline({
-                cacheKey: baselineKey,
-                agentId: conversationAgentId,
-                staticDigest: activeBaseline.staticDigest,
-                pinnedSystemPrompt: activeBaseline.pinnedSystemPrompt,
-                initialRuntimeDigest: activeBaseline.initialRuntimeDigest,
-                lastRuntimeSectionsJson: JSON.stringify(assembled.runtimeContext.sections),
-                lastRuntimeDigest: assembled.runtimeContext.digest,
-              });
-              activeBaseline = this.db.getPromptBaseline(baselineKey);
             }
+            this.db.upsertPromptBaseline({
+              cacheKey: baselineKey,
+              agentId: conversationAgentId,
+              staticDigest: activeBaseline.staticDigest,
+              pinnedSystemPrompt: activeBaseline.pinnedSystemPrompt,
+              initialRuntimeDigest: activeBaseline.initialRuntimeDigest,
+              lastRuntimeSectionsJson: JSON.stringify(assembled.runtimeContext.sections),
+              lastRuntimeDigest: assembled.runtimeContext.digest,
+            });
+            activeBaseline = this.db.getPromptBaseline(baselineKey);
           }
         }
       }
@@ -5055,6 +5073,12 @@ export class AgentKernel {
     // and retain active unbranched entries after `compactedThroughSeq` (never silently dropping retained turns).
     if (latestCmp?.summary) {
       msgs.push({ role: 'system', content: `Prior conversation summary:\n${latestCmp.summary}` });
+    }
+    if (opts?.voiceSession) {
+      opts.voiceSession.lastRuntimeDigest = assembled.runtimeContext.digest;
+      // The socket already owns a sanitized snapshot of pre-call chat. Avoid
+      // rebuilding its tools and reading attachments on every spoken turn.
+      if (opts.voiceSession.chat) return msgs;
     }
     const historyStartIdx = msgs.length;
     const anchoredDeltasByEntryId = new Map<string, string[]>();
@@ -5525,14 +5549,16 @@ export class AgentKernel {
         flushPending();
         const vc = e as {
           summary?: string;
-          turns?: Array<{ speaker?: string; text?: string }>;
+          turns?: Array<{ speaker?: string; text?: string; modelFacingText?: string }>;
           durationMs?: number;
         };
         const turnLines = Array.isArray(vc.turns)
           ? vc.turns
-              .filter((t) => typeof t?.text === 'string' && t.text.trim())
+              .filter((t) => typeof t?.text === 'string' && t.text.trim() && t.modelFacingText !== '')
               .slice(-12)
-              .map((t) => `${t.speaker === 'user' ? 'User' : speaker.name}: ${t.text!.trim()}`)
+              .map((t) => t.speaker === 'user'
+                ? `User: ${t.text!.trim()}`
+                : `${speaker.name}: ${(t.modelFacingText ?? t.text!).trim()}`)
           : [];
         const summaryLine = vc.summary || `Voice call (${Math.round((vc.durationMs ?? 0) / 1000)}s)`;
         const content =
@@ -5559,9 +5585,7 @@ export class AgentKernel {
 
     flushToolCalls();
     flushPending();
-    if (pendingVoiceRuntimeDelta) {
-      msgs.push({ role: 'user', content: pendingVoiceRuntimeDelta });
-    } else if (pendingAnchoredRuntimeDelta && !pendingAnchoredRuntimeDelta.anchorEntryId) {
+    if (pendingAnchoredRuntimeDelta && !pendingAnchoredRuntimeDelta.anchorEntryId) {
       // Keep an attachment-only or trailing user turn final by placing the runtime reminder just before it.
       const lastMsg = msgs[msgs.length - 1];
       if (lastMsg && lastMsg.role === 'user' && msgs.length > historyStartIdx) {
@@ -5571,6 +5595,7 @@ export class AgentKernel {
       }
     } else if (
       opts?.pinSystemBaseline &&
+      !opts.voiceCallMode &&
       activeBaseline &&
       activeBaseline.staticDigest === assembled.staticDigest &&
       activeBaseline.lastRuntimeDigest !== activeBaseline.initialRuntimeDigest
@@ -5996,6 +6021,7 @@ export class AgentKernel {
         providerId: 'prov-demo',
         profileId: 'prof-demo',
         model: 'rokbot-demo-1',
+        effort: activeCandidate?.effort ?? 'default',
         contextWindowTokens: 128_000,
         summaryThresholdTokens: autoCompactionThreshold(activeCandidate),
       };
@@ -6055,16 +6081,22 @@ export class AgentKernel {
         continue;
       }
       const toolsDigest = messageDigest(sortToolsDeterministically(offeredTools));
-      const requestFingerprint = (): RequestFingerprint => ({
-        providerId: lastCandidateInfo.providerId,
-        model: lastCandidateInfo.model,
-        effort: String(stepEffortOverride ?? activeCandidate?.effort ?? 'default'),
-        toolsDigest,
-        systemDigest: plan.messages[0] ? stablePrefixMessageDigest(plan.messages[0]) : '',
-        firstHistoryDigest: plan.messages[1] ? stablePrefixMessageDigest(plan.messages[1]) : '',
-        compactionSeq: stepCompactionSeq,
-        messageCount: plan.messages.length,
-      });
+      // A fallback can select a different image budget. Hash the final snapshot
+      // lazily, once for both usage telemetry and the provider cache tracker.
+      let digested: { messages: ChatMessage[]; digests: string[] } | undefined;
+      const requestFingerprint = (): RequestFingerprint => {
+        if (digested?.messages !== plan.messages) {
+          digested = { messages: plan.messages, digests: plan.messages.map(messageDigest) };
+        }
+        return {
+          providerId: lastCandidateInfo.providerId,
+          model: lastCandidateInfo.model,
+          effort: stepEffortOverride ?? lastCandidateInfo.effort,
+          toolsDigest,
+          messageDigests: digested.digests,
+          compactionSeq: stepCompactionSeq,
+        };
+      };
 
       let stepCacheReadTokens: number | undefined;
       let sawUsage = false;
@@ -6616,9 +6648,10 @@ export class AgentKernel {
         providerId: lastCandidateInfo.providerId,
       };
       this.setSentPrefixState(prefixCacheKey, sentState);
-      this.setLastRequestFingerprint(prefixCacheKey, requestFingerprint());
+      const sentFingerprint = requestFingerprint();
+      this.setLastRequestFingerprint(prefixCacheKey, sentFingerprint);
       this.contextCacheTracker.record(
-        { scope: `${lastCandidateInfo.providerId}\n${lastCandidateInfo.model}`, prefixMessages: plan.messages },
+        { scope: `${lastCandidateInfo.providerId}\n${lastCandidateInfo.model}`, prefixDigests: sentFingerprint.messageDigests },
         stepCacheReadTokens,
       );
 
@@ -12006,7 +12039,7 @@ export class AgentKernel {
     userText: string,
     onTextDelta: (delta: string) => void,
     signal?: AbortSignal,
-    priorCallTurns?: Array<{ speaker: 'user' | 'assistant'; text: string }>,
+    priorCallTurns?: VoiceCallTurnInput[],
     visionContext?: {
       images?: Array<{ mimeType: string; base64: string }>;
       note?: string;
@@ -12024,6 +12057,7 @@ export class AgentKernel {
         | undefined
       >;
     },
+    live?: { responseId: string; session: VoiceSidecarState; caller: VoiceCallTurnInput },
   ): Promise<{
     text: string;
     ok: boolean;
@@ -12055,15 +12089,6 @@ export class AgentKernel {
       isExplicitVoiceEffort,
       { preserveDefaultEffort: isLoopbackVoiceProvider },
     );
-
-    const rawMessages = this.buildChatHistory(agentId, agent, {
-      role: 'parent',
-      userId,
-      voiceCallMode: true,
-      scenario: 'voiceCall',
-      includeUserTimestamps: true,
-      pinSystemBaseline: true,
-    });
 
     const filterValidImages = (
       raw?: Array<{ mimeType: string; base64: string }>,
@@ -12301,11 +12326,25 @@ export class AgentKernel {
           : '';
     }
 
+    if (signal?.aborted) return { text: '', ok: false, errorCode: 'aborted' };
+    live?.session.prepare(priorCallTurns ?? []);
+    let pendingVoiceRuntimeDelta: string | null = null;
+    const rawMessages = this.buildChatHistory(agentId, agent, {
+      role: 'parent',
+      userId,
+      voiceCallMode: true,
+      scenario: 'voiceCall',
+      includeUserTimestamps: true,
+      pinSystemBaseline: true,
+      voiceSession: live?.session,
+      onVoiceRuntime: (delta) => { pendingVoiceRuntimeDelta = delta; },
+    });
     const voiceStatus = this.getVoiceWorkerStatus(agentId);
     const voiceStatusBlock = this.formatVoiceCallStatusBlock(voiceStatus);
 
     const voiceUserTz = this.db.getHostSettings(userId).userTimeZone || 'Asia/Shanghai';
     const voicePrompt = [
+      ...(pendingVoiceRuntimeDelta ? [pendingVoiceRuntimeDelta] : []),
       '[Voice call — live voice]',
       voiceStatusBlock,
       ...(visionBlock ? [visionBlock] : []),
@@ -12313,9 +12352,11 @@ export class AgentKernel {
       `Caller just said: ${userText}`,
     ].join('\n');
 
+    if (live) live.session.remember(live.caller, voicePrompt, voiceVisionSupported ? visionImages : undefined);
     const messages = normalizeVoiceSidecarMessages({
       rawMessages,
       priorCallTurns,
+      session: live?.session,
       voicePrompt,
       visionImages,
       modelSupportsVision: voiceVisionSupported,
@@ -12339,6 +12380,7 @@ export class AgentKernel {
     try {
       let stepTools = voiceOrchestrationTools;
       for (let step = 0; step < 2; step++) {
+        if (signal?.aborted) break;
         let stepText = '';
         let stepCalls: ToolCall[] = [];
         let retriedWithoutTools = false;
@@ -12403,6 +12445,7 @@ export class AgentKernel {
                   botName: agent.name,
                   voiceCall: true,
                   voiceSidecar: true,
+                  responseId: live?.responseId,
                   voiceRouteMode: voiceRouteInfo.mode,
                 },
               },
@@ -12515,6 +12558,7 @@ export class AgentKernel {
 
         messages.push({ role: 'assistant', content: stepText, toolCalls: stepCalls });
         for (const tc of stepCalls) {
+          if (signal?.aborted) break;
           const args = tc.arguments && typeof tc.arguments === 'object' ? tc.arguments : {};
           if (tc.name === 'RunVoiceTask' || tc.name === 'DispatchToMainThread') {
             const task = (typeof args.task === 'string' && args.task.trim()) || userText.trim();
@@ -12542,6 +12586,7 @@ export class AgentKernel {
                 }
               }
             }
+            if (signal?.aborted) break;
             const workerRes = await this.dispatchVoiceWorkerTask({
               agentId,
               userId,

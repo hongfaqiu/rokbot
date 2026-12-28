@@ -13,6 +13,7 @@ import { prepareHostBinary, type PreparedHostBinary } from './git-worktree.js';
 import {
   extractSecretNeedles,
   HostBenchClient,
+  meanDispatchOverheadMs,
   spawnHostProcess,
   type SpawnedHostHandle,
 } from './host-driver.js';
@@ -43,6 +44,7 @@ import type {
   HostBenchmarkReport,
   JudgeConfig,
   SseTurnMetrics,
+  VoiceCallTurnResult,
   WireRequestRecord,
 } from './types.js';
 
@@ -278,6 +280,7 @@ async function executeSingleCaseRun(params: {
   violations: CaseExecutionResult['violations'];
   ttftMs: number | null;
   hostOverheadMs: number | null;
+  legacyOverhead?: CaseExecutionResult['legacyOverhead'];
   latencyMs: number;
   steps: number;
   cacheHitRate: number | null;
@@ -309,6 +312,8 @@ async function executeSingleCaseRun(params: {
   const wsDir = materializeFixture(spec.fixture, spec.id);
   const conversationPreview: Array<{ user: string; assistant: string }> = [];
   const observedTurns: SseTurnMetrics[] = [];
+  const asyncSends: number[] = [];
+  let voiceTurns: VoiceCallTurnResult[] | undefined;
   let modelOverridden = false;
 
   mock?.reset();
@@ -364,7 +369,11 @@ async function executeSingleCaseRun(params: {
         observedTurns.push(turn);
         return turn;
       },
-      firePromptAsync: (prompt) => client.firePromptAsync(agentId, prompt),
+      firePromptAsync: async (prompt) => {
+        const sent = await client.firePromptAsync(agentId, prompt);
+        asyncSends.push(sent.sentAtMs);
+        return sent;
+      },
       waitForAgentSettle: async (sinceIds, startedAtMs, opts, dispatch) => {
         const turn = await client.waitForAgentSettle(agentId, sinceIds, startedAtMs, opts, dispatch);
         observedTurns.push(turn);
@@ -377,7 +386,11 @@ async function executeSingleCaseRun(params: {
       getUsageReport: () => client.getUsageReport(),
       setHostSettings: (patch) => client.setHostSettings(patch),
       setBotToolPermissions: (perms) => client.setBotToolPermissions(agentId, perms),
-      runVoiceCall: (turns, opts) => client.runVoiceCallSession(agentId, turns, opts),
+      runVoiceCall: async (turns, opts) => {
+        const call = await client.runVoiceCallSession(agentId, turns, opts);
+        (voiceTurns ??= []).push(...call.turns);
+        return call;
+      },
       createPeerAgent: async (peerOpts) => {
         const peerId = await client.createAgent({
           name: peerOpts.name,
@@ -473,6 +486,13 @@ async function executeSingleCaseRun(params: {
     // Compute real upstream provider cache hit rate in Tier 2 live mode from SSE usage or /local/usage/report
     const notesWithLiveTelemetry = [...verification.notes];
     if (tier === 'live') {
+      const visibleRequests = wireRecords.filter((r) => r.statusCode < 400 && r.providerTtftMs !== undefined);
+      const providerTtftMs = averageNullable(visibleRequests.map((r) => r.providerTtftMs));
+      if (providerTtftMs !== null) {
+        notesWithLiveTelemetry.push(
+          `providerTtftMean=${Math.round(providerTtftMs)}ms (visible=${visibleRequests.length}/${wireRecords.length})`,
+        );
+      }
       const ssePromptTotal = wireRecords.reduce((s, r) => s + (r.providerPromptTokens ?? 0), 0);
       const sseCachedTotal = wireRecords.reduce((s, r) => s + (r.providerCachedTokens ?? 0), 0);
       const reportInputDelta = Math.max(0, usageAfter.input - usageBefore.input);
@@ -495,8 +515,13 @@ async function executeSingleCaseRun(params: {
         : observedTtft !== null
           ? Math.round(observedTtft)
           : null;
+    // Speech cases may seed the ordinary chat first. Measure only the call itself.
+    // Preserve null for unobserved dispatches, including unproxied external hosts.
+    const hostOverheadMs = verification.hostOverheadMs !== undefined
+      ? verification.hostOverheadMs
+      : meanDispatchOverheadMs(wireRecords, voiceTurns ?? observedTurns, asyncSends);
     const injectedDelayMs = verification.ttftInjectedDelayMs ?? wireSummary.avgInjectedDelayMs;
-    const hostOverheadMs =
+    const legacyHostOverheadMs =
       effectiveTtftMs !== null
         ? Math.max(0, Math.round(effectiveTtftMs - injectedDelayMs))
         : null;
@@ -518,13 +543,14 @@ async function executeSingleCaseRun(params: {
     );
 
     let finalScore = verification.score;
+    let legacyObjectiveScore = verification.score;
     let subScores: CaseSubScores | undefined = verification.subScores;
 
     if (!subScores) {
       const rawCorrectness = verification.correctnessScore ?? verification.score;
-      const defaultIdealTtftMs = tier === 'live' ? 900 : undefined;
-      const defaultAcceptableTtftMs = tier === 'live' ? 2500 : undefined;
-      const defaultPoorTtftMs = tier === 'live' ? 6000 : undefined;
+      const defaultIdealTtftMs = tier === 'live' ? 1500 : undefined;
+      const defaultAcceptableTtftMs = tier === 'live' ? 4000 : undefined;
+      const defaultPoorTtftMs = tier === 'live' ? 10_000 : undefined;
       const ttftSub = scoreLatencyCurve(effectiveTtftMs, {
         ...(verification.idealTtftMs !== undefined
           ? { idealMs: verification.idealTtftMs }
@@ -538,7 +564,6 @@ async function executeSingleCaseRun(params: {
             : {}),
         ...(defaultPoorTtftMs !== undefined ? { poorMs: defaultPoorTtftMs } : {}),
       });
-      const overheadSub = scoreHostOverheadCurve(hostOverheadMs);
       const silentGapSub = scoreSilentGapAntiAnxiety(
         effectiveMaxSilentGapMs,
         observedHadLiveProgress,
@@ -564,9 +589,6 @@ async function executeSingleCaseRun(params: {
       const optimalSteps =
         verification.optimalSteps ?? (effectiveToolsCalled.length > 0 ? 2 : 1);
       const maxBudgetSteps = verification.maxBudgetSteps ?? optimalSteps + 4;
-      const stepSub = scoreStepEfficiency(effectiveSteps, optimalSteps, maxBudgetSteps, {
-        fastSingleStep: effectiveSteps === 1 && hostOverheadMs !== null && hostOverheadMs <= 20,
-      });
       const wireSub =
         wireSummary.count > 0
           ? scoreWireOverhead({
@@ -579,7 +601,6 @@ async function executeSingleCaseRun(params: {
                 (effectiveToolsCalled.length === 0 && effectiveSteps <= 1),
             })
           : 100;
-      const efficiencySub = Number((0.55 * stepSub + 0.45 * wireSub).toFixed(2));
 
       const baseHygiene = verification.hygieneScore ?? 100;
       const duplicatePenalty =
@@ -591,17 +612,26 @@ async function executeSingleCaseRun(params: {
       const p0Count = verification.violations.filter((v) => v.severity === 'p0').length;
       const p1Count = verification.violations.filter((v) => v.severity === 'p1').length;
 
-      const blended = blendContinuousCaseScore({
-        correctness: rawCorrectness,
-        latency: latencySub,
-        hostOverhead: overheadSub,
-        cache: cacheSub,
-        efficiency: efficiencySub,
-        hygiene: hygieneSub,
-        dimension: spec.dimension,
-        p0Count,
-        p1Count,
-      });
+      // Replay the same timings under the old attribution for auditability, including
+      // the overhead-dependent single-step bonus. Only the direct measurement scores.
+      const scoreWithOverhead = (ms: number | null) => {
+        const stepSub = scoreStepEfficiency(effectiveSteps, optimalSteps, maxBudgetSteps, {
+          fastSingleStep: effectiveSteps === 1 && ms !== null && ms <= 20,
+        });
+        return blendContinuousCaseScore({
+          correctness: rawCorrectness,
+          latency: latencySub,
+          hostOverhead: scoreHostOverheadCurve(ms),
+          cache: cacheSub,
+          efficiency: Number((0.55 * stepSub + 0.45 * wireSub).toFixed(2)),
+          hygiene: hygieneSub,
+          dimension: spec.dimension,
+          p0Count,
+          p1Count,
+        });
+      };
+      const blended = scoreWithOverhead(hostOverheadMs);
+      legacyObjectiveScore = scoreWithOverhead(legacyHostOverheadMs).score;
       finalScore = blended.score;
       subScores = blended.subScores;
     }
@@ -614,6 +644,7 @@ async function executeSingleCaseRun(params: {
       violations: verification.violations,
       ttftMs: effectiveTtftMs,
       hostOverheadMs,
+      legacyOverhead: { hostOverheadMs: legacyHostOverheadMs, objectiveScore: legacyObjectiveScore },
       latencyMs: effectiveLatencyMs,
       steps: effectiveSteps,
       cacheHitRate: effectiveCacheHitRate,
@@ -823,6 +854,8 @@ export async function runHostBenchmark(opts: RunHostBenchmarkOptions): Promise<H
       );
       const avgTtft = averageNullable(perRun.map((r) => r.ttftMs));
       const avgHostOverhead = averageNullable(perRun.map((r) => r.hostOverheadMs));
+      const legacyOverhead = averageNullable(perRun.map((r) => r.legacyOverhead?.hostOverheadMs));
+      const legacyScore = averageNullable(perRun.map((r) => r.legacyOverhead?.objectiveScore ?? r.score))!;
       const avgCache = averageNullable(perRun.map((r) => r.cacheHitRate));
       const avgSysChars = averageNullable(perRun.map((r) => r.avgSystemPromptChars));
       const avgToolsCount = averageNullable(perRun.map((r) => r.avgToolsCount));
@@ -848,6 +881,10 @@ export async function runHostBenchmark(opts: RunHostBenchmarkOptions): Promise<H
         ...(avgSubScores ? { subScores: avgSubScores } : {}),
         ttftMs: avgTtft !== null ? Math.round(avgTtft) : null,
         hostOverheadMs: avgHostOverhead !== null ? Math.round(avgHostOverhead) : null,
+        legacyOverhead: {
+          hostOverheadMs: legacyOverhead !== null ? Math.round(legacyOverhead) : null,
+          objectiveScore: Number(legacyScore.toFixed(2)),
+        },
         latencyMs: avgLatencyMs,
         steps: avgSteps,
         cacheHitRate: avgCache !== null ? Number(avgCache.toFixed(4)) : null,

@@ -89,6 +89,8 @@ export interface WireRequestRecord {
   injectedTtftDelayMs: number;
   imageCountInMessages: number;
   totalImageBytesInMessages: number;
+  /** Live upstream fetch to first visible token. Absent for tool-only or empty streams. */
+  providerTtftMs?: number;
   providerPromptTokens?: number;
   providerCachedTokens?: number;
   statusCode: number;
@@ -187,6 +189,7 @@ export interface SseTurnMetrics {
 export interface VoiceCallTurnResult {
   userText: string;
   assistantText: string;
+  promptSentAtMs: number;
   ttftMs: number | null;
   latencyMs: number;
   events: string[];
@@ -344,6 +347,8 @@ export interface BenchCaseVerification {
   ttftMs?: number | null;
   /** Mean injected delay on the measured first-token paths, excluding other calls. */
   ttftInjectedDelayMs?: number;
+  /** Explicit prompt-to-first-wire time for custom dispatch flows. Null means unobservable. */
+  hostOverheadMs?: number | null;
   latencyMs?: number;
   steps?: number;
   cacheHitRate?: number | null;
@@ -379,6 +384,8 @@ export interface CaseExecutionResult extends CaseScoreInput {
   runs: number;
   caseWeight?: number;
   hostOverheadMs: number | null;
+  /** Same-sample comparison only. Never used by the active scorecard or guards. */
+  legacyOverhead?: { hostOverheadMs: number | null; objectiveScore: number };
   notes: string[];
   toolsCalled: string[];
   wireRequests: number;

@@ -209,11 +209,8 @@ export async function execMemoryPlanTool(
       return { output: res, isError: true };
     }
 
-    if (actionRaw === 'archive' || actionRaw === 'remove' || actionRaw === 'replace') {
-      if (scope === 'user') runner.db.clearPromptBaselinesForUser(userId);
-      else runner.db.clearPromptBaselines(agentId);
-    }
-
+    // In-turn edits flow through the next memory runtime delta. Only explicit
+    // settings edits or a context reset should unpin active system prompts.
     hooks.onMemoryUpdated?.({ agentId, userId, scope, action: actionRaw });
 
     if (hooks.memoryManager) {
@@ -333,8 +330,6 @@ export async function execMemoryPlanTool(
       scope === 'user' ? runner.db.setUserMemory(userId, next) : runner.db.setAgentMemory(agentId, next);
     if (mode === 'replace') {
       memEngine.reconcileMarkdownToItems(scope, ownerId, next, 'tool');
-      if (scope === 'user') runner.db.clearPromptBaselinesForUser(userId);
-      else runner.db.clearPromptBaselines(agentId);
     } else {
       const validCats = new Set(['profile', 'preference', 'feedback', 'project', 'fact', 'reference']);
       const category = typeof args.category === 'string' && validCats.has(args.category)

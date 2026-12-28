@@ -15,7 +15,44 @@ import type {
   TranscriptEntryLike,
   VoiceCallResult,
   VoiceCallTurnResult,
+  WireRequestRecord,
 } from './types.js';
+
+/** Both clocks belong to the benchmark process. A 429 is still a successful dispatch. */
+export function firstWireOverheadMs(
+  records: readonly Pick<WireRequestRecord, 'timestampMs'>[],
+  promptSentAtMs: number,
+  throughMs: number,
+): number | null {
+  let first = Infinity;
+  for (const { timestampMs } of records) {
+    if (timestampMs >= promptSentAtMs && timestampMs <= throughMs) first = Math.min(first, timestampMs);
+  }
+  return Number.isFinite(first) ? first - promptSentAtMs : null;
+}
+
+/** Sequential prompts only. Concurrent cases must identify each stream themselves. */
+export function meanDispatchOverheadMs(
+  records: readonly Pick<WireRequestRecord, 'timestampMs'>[],
+  turns: readonly Pick<SseTurnMetrics, 'promptSentAtMs' | 'ttftMs' | 'latencyMs'>[],
+  asyncSends: readonly number[] = [],
+): number | null {
+  if (!turns.length) return null;
+  let total = 0;
+  let previousEnd = -Infinity;
+  for (const { promptSentAtMs, ttftMs, latencyMs } of turns) {
+    if (promptSentAtMs <= previousEnd) return null;
+    const end = promptSentAtMs + (ttftMs ?? latencyMs);
+    // Interjection cases start the settle clock before reading the transcript.
+    // The original dispatch is measured once, regardless of subsequent interjections.
+    const sent = asyncSends.find((t) => t >= promptSentAtMs && t <= end) ?? promptSentAtMs;
+    const elapsed = firstWireOverheadMs(records, sent, end);
+    if (elapsed === null) return null;
+    total += elapsed;
+    previousEnd = end;
+  }
+  return Math.round(total / turns.length);
+}
 
 export function getFreePort(): Promise<number> {
   return new Promise((resolve, reject) => {
@@ -1128,6 +1165,7 @@ export class HostBenchClient {
           turnResults.push({
             userText,
             assistantText: curText.trim(),
+            promptSentAtMs: curStartMs,
             ttftMs: curTtftMs,
             latencyMs: Date.now() - curStartMs,
             events: [...curEvents],

@@ -125,6 +125,15 @@ async function bootServer(baseUrl: string) {
   return { server, dir, wsDir, userId: admin.id, sessionToken, agentId: agent.id, apiBase };
 }
 
+function seedPromptBaseline({ server, agentId }: Awaited<ReturnType<typeof bootServer>>) {
+  const cacheKey = `${agentId}:${agentId}:parent:chat`;
+  server.db.upsertPromptBaseline({
+    cacheKey, agentId, staticDigest: 's1', pinnedSystemPrompt: 'original prompt',
+    initialRuntimeDigest: 'r1', lastRuntimeSectionsJson: '[]', lastRuntimeDigest: 'r1',
+  });
+  return server.db.getPromptBaseline(cacheKey)!;
+}
+
 const cleanups: Array<() => Promise<void> | void> = [];
 afterEach(async () => {
   while (cleanups.length > 0) {
@@ -200,6 +209,7 @@ describe('Memory v2: schema, extraction, flush, Auto Dream, PromptAssembler, pro
 
   it('extracts incrementally via scenarioRoutes.memory, scrubs Vault secrets, records usage kind=memory, and isolates errors', async () => {
     let failNext = false;
+    let staleId = '';
     const mock = await createMockOpenAiServer((body) => {
       if (failNext) return { status: 500, text: 'upstream boom' };
       const joined = JSON.stringify(body.messages ?? []);
@@ -208,6 +218,7 @@ describe('Memory v2: schema, extraction, flush, Auto Dream, PromptAssembler, pro
       return {
         text: JSON.stringify({
           operations: [
+            { op: 'ARCHIVE', targetId: staleId },
             {
               op: 'ADD',
               scope: 'user',
@@ -249,6 +260,10 @@ describe('Memory v2: schema, extraction, flush, Auto Dream, PromptAssembler, pro
     });
     expect(secRes.status).toBe(201);
 
+    const baseline = seedPromptBaseline(ctx);
+    staleId = ctx.server.kernel.memoryEngine.upsertItem({
+      scope: 'agent', ownerId: ctx.agentId, category: 'fact', content: 'Older language preference', source: 'auto_extract',
+    })!.id;
     // Append transcript entries containing secret + durable preference
     ctx.server.db.appendTranscriptEntry(ctx.agentId, {
       kind: 'message',
@@ -272,6 +287,8 @@ describe('Memory v2: schema, extraction, flush, Auto Dream, PromptAssembler, pro
     const okRes = await ctx.server.kernel.memoryExtractor.extractIncrementalForAgent(ctx.agentId, { force: true });
     expect(okRes.ok).toBe(true);
     expect(okRes.added).toBe(1);
+    expect(okRes.archived).toBe(1);
+    expect(ctx.server.db.getPromptBaseline(baseline.cacheKey)).toEqual(baseline);
     expect(mock.bodies.at(-1)?.model).toBe('mock-memory');
     expect(ctx.server.db.getMemoryExtractionCursor(ctx.agentId).lastExtractedSeq).toBeGreaterThan(0);
 
@@ -363,6 +380,7 @@ describe('Memory v2: schema, extraction, flush, Auto Dream, PromptAssembler, pro
       fs.rmSync(ctx.dir, { recursive: true, force: true });
     });
 
+    const beforeManualEdit = seedPromptBaseline(ctx);
     const manualProfile = '# Manual Profile\nDo NOT overwrite me.';
     const putProfRes = await fetch(`${ctx.apiBase}/local/agents/${ctx.agentId}/memory`, {
       method: 'PUT',
@@ -373,16 +391,19 @@ describe('Memory v2: schema, extraction, flush, Auto Dream, PromptAssembler, pro
       body: JSON.stringify({ content: manualProfile }),
     });
     expect(putProfRes.status).toBe(200);
+    expect(ctx.server.db.getPromptBaseline(beforeManualEdit.cacheKey)).toBeNull();
 
     const engine = new HybridMemoryEngine(ctx.server.db);
     dupId = engine.upsertItem({ scope: 'agent', ownerId: ctx.agentId, category: 'project', content: 'Uses SQLite database', source: 'auto_extract' })!.id;
     staleId = engine.upsertItem({ scope: 'agent', ownerId: ctx.agentId, category: 'fact', content: 'Temporary debug note from yesterday', source: 'auto_extract' })!.id;
     pinnedId = engine.upsertItem({ scope: 'agent', ownerId: ctx.agentId, category: 'feedback', content: 'Never force push main', pinned: true, source: 'manual' })!.id;
 
+    const beforeDream = seedPromptBaseline(ctx);
     const dreamRes = await ctx.server.kernel.memoryExtractor.runDreamConsolidation({ agentId: ctx.agentId, force: true });
     expect(dreamRes.ok).toBe(true);
     expect(dreamRes.superseded).toBe(1);
     expect(dreamRes.archived).toBe(1);
+    expect(ctx.server.db.getPromptBaseline(beforeDream.cacheKey)).toEqual(beforeDream);
 
     const getProfRes = await fetch(`${ctx.apiBase}/local/agents/${ctx.agentId}/memory`, {
       headers: { authorization: `Bearer ${ctx.sessionToken}` },
@@ -666,7 +687,7 @@ describe('Memory v2: schema, extraction, flush, Auto Dream, PromptAssembler, pro
     expect(calls.every((c) => c.url.includes('search'))).toBe(true);
   });
 
-  it('Memory v3: transparent defaults, WriteGuard anti-poisoning, ManageMemory CRUD, budget overflow, single-source reconciliation, baseline invalidation, isolation & pluggable providers', async () => {
+  it('Memory v3: transparent defaults, WriteGuard anti-poisoning, ManageMemory CRUD, budget overflow, single-source reconciliation, baseline preservation, isolation & pluggable providers', async () => {
     const mock = await createMockOpenAiServer(() => ({ text: '{"operations":[]}' }));
     cleanups.push(() => mock.close());
     const ctx = await bootServer(mock.url);
@@ -739,16 +760,8 @@ describe('Memory v2: schema, extraction, flush, Auto Dream, PromptAssembler, pro
     expect((hugeRes.output as { error: string }).error).toBe('memory_budget_exceeded');
     ctx.server.db.saveMemoryConfig({ agentBudgetChars: 3000 });
 
-    // 5. ManageMemory replace / archive / remove sync back to Markdown & invalidate prompt_baselines
-    ctx.server.db.upsertPromptBaseline({
-      cacheKey: `${ctx.agentId}:${ctx.agentId}:parent:chat`,
-      agentId: ctx.agentId,
-      staticDigest: 's1',
-      pinnedSystemPrompt: 'old prompt with stale memory',
-      initialRuntimeDigest: 'r1',
-      lastRuntimeSectionsJson: '[]',
-      lastRuntimeDigest: 'r1',
-    });
+    // 5. Tool edits update Markdown while preserving active baselines for runtime deltas.
+    const baseline = seedPromptBaseline(ctx);
     const repRes = await ctx.server.kernel.tools.execute(ctx.agentId, ctx.userId, 'ManageMemory', {
       action: 'replace',
       scope: 'agent',
@@ -759,7 +772,7 @@ describe('Memory v2: schema, extraction, flush, Auto Dream, PromptAssembler, pro
     const replacedId = (repRes.output as { item: { id: string } }).item.id;
     expect(ctx.server.db.getMemoryItemById(addedId)?.status).toBe('superseded');
     expect(ctx.server.db.getAgentMemory(ctx.agentId).content).toContain('SQLite WAL');
-    expect(ctx.server.db.getPromptBaseline(`${ctx.agentId}:${ctx.agentId}:parent:chat`)).toBeNull();
+    expect(ctx.server.db.getPromptBaseline(baseline.cacheKey)).toEqual(baseline);
 
     const archRes = await ctx.server.kernel.tools.execute(ctx.agentId, ctx.userId, 'ManageMemory', {
       action: 'archive',
@@ -786,6 +799,7 @@ describe('Memory v2: schema, extraction, flush, Auto Dream, PromptAssembler, pro
       status: 'active',
     });
     expect(activeAfterReplace.map((i) => i.content)).toEqual(['Alpha fact']);
+    expect(ctx.server.db.getPromptBaseline(baseline.cacheKey)).toEqual(baseline);
 
     // 7. Strict agent vs user isolation via per-Bot sharedMemoryAccess policy
     ctx.server.db.setAgentMemoryPolicy(ctx.agentId, { sharedMemoryAccess: 'read_only' });

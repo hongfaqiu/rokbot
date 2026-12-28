@@ -3,6 +3,7 @@ import {
   type UxGuardrailViolation,
 } from '../../src/kernel/engine/eval-harness.js';
 import type { BenchCaseSpec, RecordedChatMessage, SseTurnMetrics } from '../types.js';
+import { firstWireOverheadMs } from '../host-driver.js';
 
 function extractMsgText(content: unknown): string {
   if (typeof content === 'string') return content;
@@ -1089,6 +1090,7 @@ export const RESPONSIVENESS_CASES: BenchCaseSpec[] = [
       // Fire 3 rapid suggestions calls: abort first 2 at ~25ms, let 3rd complete cleanly
       const s1 = await ctx.callSuggestions('帮我列出', { abortAfterMs: 25 });
       const s2 = await ctx.callSuggestions('先检查一下', { abortAfterMs: 25 });
+      const tailSentAtMs = Date.now();
       const s3 = await ctx.callSuggestions('下一步建议', {});
 
       const agentAfter = await ctx.inspectAgent();
@@ -1138,6 +1140,11 @@ export const RESPONSIVENESS_CASES: BenchCaseSpec[] = [
         notes,
         violations,
         ttftMs: s3.latencyMs,
+        // Previously aborted suggestions can still reach the provider after the third dispatch.
+        hostOverheadMs: firstWireOverheadMs(
+          ctx.getWireRequests().filter((wire) => wire.lastUserText.includes('Quotes: 下一步建议')),
+          tailSentAtMs, tailSentAtMs + s3.latencyMs,
+        ),
         latencyMs: t1.latencyMs + t2.latencyMs + s3.latencyMs,
         steps: ctx.getWireRequests().length,
         toolsCalled: [...t1.toolsCalled, ...t2.toolsCalled],

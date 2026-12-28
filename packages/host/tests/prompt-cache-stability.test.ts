@@ -645,6 +645,10 @@ describe('prompt cache stability', () => {
 
     // Mutate memory + add task + add skill between turns.
     server.db.setAgentMemory('main', 'Remember codename: PhoenixCache');
+    const edit = await server.kernel.tools.execute('main', admin.id, 'UpdateMemory', {
+      scope: 'user', mode: 'replace', content: '- Prefer concise review summaries.',
+    });
+    expect(edit.isError).toBeFalsy();
     server.db.db
       .prepare(
         'INSERT INTO agent_tasks (id, agent_id, title, status, notes, done, read, pinned, created_at_ms, updated_at_ms) VALUES (?, ?, ?, ?, ?, 0, 0, 0, ?, ?)',
@@ -674,6 +678,7 @@ describe('prompt cache stability', () => {
     );
     expect(deltaMsg).toBeDefined();
     expect(String(deltaMsg!.content)).toContain('PhoenixCache');
+    expect(String(deltaMsg!.content)).toContain('Prefer concise review summaries.');
     expect(String(deltaMsg!.content)).toContain('Ship cache v2');
     expect(String(deltaMsg!.content)).toContain('CacheAudit');
 
@@ -733,6 +738,7 @@ describe('prompt cache stability', () => {
     await server.kernel.drainAgent('main');
     const afterCmpReq = mockLlm.bodies.at(-1)!;
     expect(String(afterCmpReq.messages[0]!.content)).toContain('PhoenixCache');
+    expect(String(afterCmpReq.messages[0]!.content)).toContain('Prefer concise review summaries.');
   });
 
   it('sends Codex OAuth session-id / session_id / x-client-request-id / sticky x-codex-turn-state and isolates across credentials', async () => {

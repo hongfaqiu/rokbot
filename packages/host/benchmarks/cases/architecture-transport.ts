@@ -4,7 +4,7 @@ import path from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
 import WebSocket from 'ws';
 import type { UxGuardrailViolation } from '../../src/kernel/engine/eval-harness.js';
-import { HostBenchClient } from '../host-driver.js';
+import { firstWireOverheadMs, HostBenchClient } from '../host-driver.js';
 import type { BenchCaseContext, BenchCaseSpec, TranscriptEntryLike } from '../types.js';
 
 const VOICE = 'voice-barge-in-and-playback-cutoff';
@@ -173,6 +173,7 @@ async function voiceCutoff(ctx: BenchCaseContext) {
     score: (exercised ? 25 : 0) + (exercised && !leaked ? 45 : 0) + (isolated ? 30 : 0),
     // TTFT belongs to the first voice response, before the delayed worker starts.
     violations, ttftMs, ttftInjectedDelayMs: 0, optimalSteps: 3, maxBudgetSteps: 5,
+    hostOverheadMs: ttftMs === null ? null : firstWireOverheadMs(ctx.getWireRequests(), started, started + ttftMs),
     toolsCalled: workerCalls ? ['RunVoiceTask'] : [],
     notes: [
       `cutoffMs=${cutoffMs}`, `truncationAck=${ack}`, `secondTurn=${completed}`,
@@ -367,7 +368,7 @@ async function parallelTenants(ctx: BenchCaseContext) {
       streams.push(await subscribe(owner.fetchLocal.bind(owner)));
     }
 
-    const seen = new Set<string>();
+    const firstWireByBot = new Map<string, number>();
     const readOwn = new Set<string>();
     const rejectedForeign = new Set<string>();
     const leaks = new Set<string>();
@@ -375,7 +376,7 @@ async function parallelTenants(ctx: BenchCaseContext) {
     let expired = false;
     let release!: () => void;
     const allStarted = new Promise<void>((resolve) => { release = resolve; });
-    ctx.setMockScript(async (body) => {
+    ctx.setMockScript(async (body, _index, wire) => {
       const messages = body.messages ?? [];
       const raw = JSON.stringify(messages);
       const bot = bots.find((b) => raw.includes(b.prompt));
@@ -393,8 +394,8 @@ async function parallelTenants(ctx: BenchCaseContext) {
 
       // Hold the initial requests at the provider until all four have arrived.
       // Serialized dispatch must never masquerade as parallel execution.
-      seen.add(bot.id);
-      if (seen.size === 4 && !expired) {
+      if (!firstWireByBot.has(bot.id)) firstWireByBot.set(bot.id, wire.timestampMs);
+      if (firstWireByBot.size === 4 && !expired) {
         allConcurrent = true;
         release();
       }
@@ -454,11 +455,19 @@ async function parallelTenants(ctx: BenchCaseContext) {
       caseId: TENANTS, severity: 'p1', code: 'TENANT_PARALLEL_DELIVERY', message: notes.join(' '),
     });
     const ttfts = turns.flatMap((t) => t.ttftMs === null ? [] : [t.ttftMs]);
+    // Match the four concurrent requests by their independent canaries. Preserve
+    // the slowest bot's dispatch without charging the provider-side barrier.
+    const dispatches = turns.flatMap((turn, i) => {
+      const first = firstWireByBot.get(bots[i]!.id);
+      return first !== undefined && first >= turn.promptSentAtMs && first <= (turn.firstTokenAtMs ?? turn.settledAtMs)
+        ? [first - turn.promptSentAtMs] : [];
+    });
     return {
       passed: violations.length === 0,
       score: leaks.size ? 0 : (delivered + denied + readOwn.size + rejectedForeign.size) * 5 +
         (allConcurrent && latencyMs <= 4_000 ? 20 : 0),
       ttftMs: ttfts.length ? Math.max(...ttfts) : null, latencyMs,
+      hostOverheadMs: dispatches.length === bots.length ? Math.max(...dispatches) : null,
       toolsCalled: turns.flatMap((t) => t.toolsCalled), optimalSteps: 8, maxBudgetSteps: 12,
       notes, violations,
     };
