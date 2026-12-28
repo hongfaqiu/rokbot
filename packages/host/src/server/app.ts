@@ -446,6 +446,7 @@ export class HostServer {
     this.kernel.setVoiceMainThreadNoticeHandler((notice) => this.voice.notifyMainThreadEvent(notice));
     this.kernel.tools.setHooks({
       transferVoiceCallFn: (p) => this.voice.transferCallForAgent(p),
+      endVoiceCallFn: (p) => this.voice.endCallForAgent(p),
       initiateIncomingCallFn: (p) => this.voice.initiateIncomingCall(p),
     });
     this.vnc = new VncProxy(this.boxManager, this.db);

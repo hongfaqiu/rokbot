@@ -200,6 +200,7 @@ export const FRONTDESK_ON_DEMAND_TOOLS: ReadonlySet<string> = new Set([
   'ManagePlugin',
   'HostSystemInfo',
   'request_connector_auth',
+  'EndVoiceCall',
 ]);
 
 const WORKER_CORE_KEEP_TOOLS: ReadonlySet<string> = new Set([

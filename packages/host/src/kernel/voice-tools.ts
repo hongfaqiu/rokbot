@@ -246,6 +246,26 @@ export function buildVoiceOrchestrationTools(opts: { includeTransfer: boolean })
     });
   }
 
+  tools.push({
+    name: 'EndVoiceCall',
+    description:
+      'Gracefully hang up the active live voice call after saying a brief natural goodbye when the caller says bye, asks to hang up, or the conversation is clearly wrapped up. Never hang up abruptly mid-conversation.',
+    parameters: {
+      type: 'object',
+      properties: {
+        reason: {
+          type: 'string',
+          description: 'Short reason for ending the call (max 240 chars).',
+        },
+        farewell: {
+          type: 'string',
+          description:
+            'Optional brief spoken goodbye (plain natural speech, no markdown, max 600 chars) if you did not already speak a farewell in this turn.',
+        },
+      },
+    },
+  });
+
   return tools;
 }
 
@@ -383,6 +403,9 @@ export function buildVoiceToolFallbackConfirmation(
     return isChinese
       ? '我刚看了下进度。'
       : 'I just checked on the progress.';
+  }
+  if (toolNames.includes('EndVoiceCall')) {
+    return isChinese ? '好的，那先挂啦，拜拜。' : 'Alright, talk to you later — bye!';
   }
   return isChinese ? '好了。' : 'Done.';
 }

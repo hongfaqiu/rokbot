@@ -222,6 +222,7 @@ describe('voice frontdesk architecture & dedicated voice call model routing', ()
     expect(toolNames).toContain('SteerVoiceTask');
     expect(toolNames).toContain('CheckVoiceTaskStatus');
     expect(toolNames).toContain('CancelVoiceTask');
+    expect(toolNames).toContain('EndVoiceCall');
     expect(toolNames).not.toContain('HostSystemInfo');
     expect(toolNames).not.toContain('box_exec');
     // Tool history must be stripped in voice frontdesk mode

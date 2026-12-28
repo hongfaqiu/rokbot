@@ -962,6 +962,7 @@ interface ActiveAgentCall {
   ws: WebSocket;
   voice: NormalizedVoicePreference;
   onTransferred?: (toAgentId: string) => void;
+  onEndRequested?: (params: { reason?: string; farewell?: string }) => void;
   onMainThreadNotice?: (notice: {
     kind: 'approval-needed' | 'task-completed' | 'task-failed';
     summary: string;
@@ -2235,9 +2236,9 @@ export class VoiceGateway {
       } | null,
     ) => void,
     onAssistantSpoken?: (text: string) => void,
-  ): Promise<void> {
+  ): Promise<{ outItemId: string; emittedAudio: boolean; estimatedAudioMs: number } | null> {
     const text = spokenText.trim();
-    if (!text) return;
+    if (!text) return null;
     const respId = `resp-notice-${uuid().slice(0, 8)}`;
     const outItemId = `out-${respId}`;
     const respState = {
@@ -2248,13 +2249,15 @@ export class VoiceGateway {
       abortController: new AbortController(),
     };
     setActiveResponse?.(respState);
-    if (respState.cancelled || respState.abortController.signal.aborted) return;
+    if (respState.cancelled || respState.abortController.signal.aborted) return null;
 
     sendEvent('response.created', { response: { id: respId, status: 'in_progress' } });
     sendEvent('response.output_item.added', { item: { id: outItemId, role: 'assistant' } });
     sendEvent('response.audio_transcript.delta', { response_id: respId, item_id: outItemId, delta: text });
 
     const speakable = stripMarkdownForSpeech(text);
+    let emittedAudio = false;
+    let estimatedAudioMs = 0;
     if (speakable && !respState.cancelled && !respState.abortController.signal.aborted) {
       const synth = await synthesizeSpeechAudio({
         text: speakable,
@@ -2266,6 +2269,8 @@ export class VoiceGateway {
       });
       if (!respState.cancelled && !respState.abortController.signal.aborted && synth.buffer.length > 0) {
         if (!synth.isFallback && !isValidWavBuffer(synth.buffer)) {
+          emittedAudio = true;
+          estimatedAudioMs = estimateMp3DurationMs(synth.buffer, speakable, activeCall.voice.speed);
           sendEvent('response.audio.mp3', {
             response_id: respId,
             item_id: outItemId,
@@ -2292,6 +2297,10 @@ export class VoiceGateway {
           const botPcm = isValidWavBuffer(synth.buffer)
             ? extractWavData(synth.buffer)
             : synthesizeDemoWav(speakable, activeCall.voice).pcm;
+          if (botPcm.length > 0) {
+            emittedAudio = true;
+            estimatedAudioMs = Math.max(250, Math.round((botPcm.length / (SAMPLE_RATE * 2)) * 1000));
+          }
           const chunkBytes = 4800;
           for (let off = 0; off < botPcm.length; off += chunkBytes) {
             if (respState.cancelled || respState.abortController.signal.aborted) break;
@@ -2307,7 +2316,11 @@ export class VoiceGateway {
 
     if (respState.cancelled || respState.abortController.signal.aborted) {
       setActiveResponse?.(null);
-      return;
+      return null;
+    }
+
+    if (estimatedAudioMs === 0) {
+      estimatedAudioMs = estimateSpokenVoiceDurationMs(text, activeCall.voice.speed);
     }
 
     respState.completed = true;
@@ -2318,6 +2331,7 @@ export class VoiceGateway {
     sendEvent('response.playback.done', { response_id: respId, item_id: outItemId });
     sendEvent('response.done', { response: { id: respId, status: 'completed' } });
     setActiveResponse?.(null);
+    return { outItemId, emittedAudio, estimatedAudioMs };
   }
 
   private onConnected(ws: WebSocket, session: PendingVoiceSession, deviceKey: string, _proto: string): void {
@@ -2377,6 +2391,7 @@ export class VoiceGateway {
         capabilities: {
           offerTransfer: true,
           offerCancelTask: true,
+          offerEndCall: true,
           liveScreenVision: true,
         },
       },
@@ -2570,6 +2585,65 @@ export class VoiceGateway {
 
     const callTurns: VoiceCallTurnRecord[] = [];
     let closedHandled = false;
+    let callEnding: string | undefined;
+    let pendingHangup: {
+      reason?: string;
+      afterItemId?: string;
+      timer: ReturnType<typeof setTimeout> | null;
+      closing: boolean;
+    } | null = null;
+    const clearPendingHangupTimer = () => {
+      if (pendingHangup?.timer) {
+        clearTimeout(pendingHangup.timer);
+        pendingHangup.timer = null;
+      }
+    };
+    const closeCallCleanly = (closeReason = 'Ended by assistant') => {
+      clearPendingHangupTimer();
+      if (closedHandled) return;
+      if (ws.readyState === ws.OPEN) {
+        try {
+          ws.close(1000, closeReason.slice(0, 120));
+        } catch {
+          // ignore close errors
+        }
+      }
+    };
+    const scheduleGracefulHangup = (opts: {
+      reason?: string;
+      afterItemId?: string;
+      waitForPlayback: boolean;
+      estimatedAudioMs?: number;
+    }) => {
+      if (closedHandled) return;
+      const reason = opts.reason?.trim() ? opts.reason.trim().slice(0, 240) : undefined;
+      callEnding = 'agent-ended';
+      if (pendingHangup) {
+        if (reason) pendingHangup.reason = reason;
+        return;
+      }
+      const fallbackMs = opts.waitForPlayback
+        ? Math.min(20_000, Math.max(800, Math.round((opts.estimatedAudioMs ?? 0) + 1_200)))
+        : 150;
+      const timer = setTimeout(() => {
+        closeCallCleanly(reason ? `Ended by assistant: ${reason}` : 'Ended by assistant');
+      }, fallbackMs);
+      timer.unref?.();
+      pendingHangup = {
+        ...(reason ? { reason } : {}),
+        ...(opts.afterItemId ? { afterItemId: opts.afterItemId } : {}),
+        timer,
+        closing: false,
+      };
+      sendEvent('voice.ended', {
+        callId,
+        agentId: session.agentId,
+        endedBy: 'agent',
+        ...(reason ? { reason } : {}),
+        waitForPlayback: opts.waitForPlayback,
+        ...(opts.afterItemId ? { item_id: opts.afterItemId } : {}),
+      });
+    };
     let turnQueue: Promise<void> = Promise.resolve();
     let openingLineTimer: ReturnType<typeof setTimeout> | null = null;
     const cancelOpeningLineTimer = () => {
@@ -2578,14 +2652,57 @@ export class VoiceGateway {
         openingLineTimer = null;
       }
     };
+    activeCall.onEndRequested = ({ reason, farewell }) => {
+      if (closedHandled || pendingHangup) return;
+      cancelOpeningLineTimer();
+      const spokenFarewell = farewell?.trim() ? stripMarkdownForSpeech(farewell).trim().slice(0, 600) : '';
+      if (spokenFarewell) {
+        turnQueue = turnQueue
+          .then(async () => {
+            if (closedHandled || pendingHangup) return;
+            const spoken = await this.speakSystemNotice(
+              session,
+              activeCall,
+              sendEvent,
+              spokenFarewell,
+              callTurns,
+              (next) => {
+                setActiveResponseState(next);
+              },
+              (spokenText) => {
+                if (spokenText.trim()) {
+                  lastAssistantEchoContext = { text: spokenText.trim(), atMs: Date.now() };
+                }
+              },
+            );
+            scheduleGracefulHangup({
+              reason,
+              afterItemId: spoken?.outItemId,
+              waitForPlayback: Boolean(spoken?.emittedAudio),
+              estimatedAudioMs: spoken?.estimatedAudioMs,
+            });
+          })
+          .catch(() => {
+            scheduleGracefulHangup({ reason, waitForPlayback: false });
+          });
+        return;
+      }
+      turnQueue = turnQueue
+        .then(() => {
+          scheduleGracefulHangup({ reason, waitForPlayback: false });
+        })
+        .catch(() => {
+          scheduleGracefulHangup({ reason, waitForPlayback: false });
+        });
+    };
     if (session.openingLine && session.openingLine.trim()) {
       const openingText = session.openingLine.trim();
       openingLineTimer = setTimeout(() => {
         openingLineTimer = null;
-        if (closedHandled || ws.readyState !== ws.OPEN || inSpeech || callTurns.length > 0) return;
+        if (closedHandled || pendingHangup || ws.readyState !== ws.OPEN || inSpeech || callTurns.length > 0) return;
         turnQueue = turnQueue
-          .then(() =>
-            this.speakSystemNotice(
+          .then(async () => {
+            await this.speakSystemNotice(
               session,
               activeCall,
               sendEvent,
@@ -2599,8 +2716,8 @@ export class VoiceGateway {
                   lastAssistantEchoContext = { text: spokenText.trim(), atMs: Date.now() };
                 }
               },
-            ),
-          )
+            );
+          })
           .catch(() => undefined);
       }, 450);
       openingLineTimer.unref?.();
@@ -2666,6 +2783,7 @@ export class VoiceGateway {
                   maxAgeMs: opts.maxAgeMs ?? (opts.reason === 'voice_turn_start' ? TURN_PREFETCH_MAX_AGE_MS : SCREEN_QUERY_MAX_AGE_MS),
                   force: opts.force ?? true,
                 }),
+              onEndCallRequested: (opts) => scheduleGracefulHangup(opts),
             },
           ),
         )
@@ -2681,6 +2799,7 @@ export class VoiceGateway {
     };
 
     activeCall.onMainThreadNotice = (notice) => {
+      if (pendingHangup) return;
       const cleanSummary = notice.summary.replace(/\s+/g, ' ').trim().slice(0, 140);
       const eventPayload = {
         agentId: session.agentId,
@@ -2714,8 +2833,8 @@ export class VoiceGateway {
         return;
       }
       turnQueue = turnQueue
-        .then(() =>
-          this.speakSystemNotice(
+        .then(async () => {
+          await this.speakSystemNotice(
             session,
             activeCall,
             sendEvent,
@@ -2729,8 +2848,8 @@ export class VoiceGateway {
                 lastAssistantEchoContext = { text: spokenText.trim(), atMs: Date.now() };
               }
             },
-          ),
-        )
+          );
+        })
         .catch(() => {
           // ignore notice TTS failure
         });
@@ -2795,6 +2914,7 @@ export class VoiceGateway {
           },
         });
       } else if (type === 'input_audio_buffer.append') {
+        if (pendingHangup) return;
         let chunk: Buffer | null = null;
         if (typeof msg.audio === 'string' && msg.audio.length > 0) {
           try {
@@ -2916,6 +3036,7 @@ export class VoiceGateway {
           }
         }
       } else if (type === 'input_audio_buffer.commit') {
+        if (pendingHangup) return;
         const reqItemId = typeof msg.item_id === 'string' && msg.item_id.trim() ? msg.item_id.trim() : '';
         const hasCapturedAudio =
           inSpeech ||
@@ -2953,6 +3074,7 @@ export class VoiceGateway {
         pendingAutoCommitDedup = false;
         sendEvent('input_audio_buffer.cleared', {});
       } else if (type === 'conversation.item.create') {
+        if (pendingHangup) return;
         const item = msg.item && typeof msg.item === 'object' ? (msg.item as Record<string, unknown>) : null;
         const role = typeof item?.role === 'string' ? item.role : 'user';
         if (role !== 'user') return;
@@ -2990,6 +3112,22 @@ export class VoiceGateway {
         });
       } else if (type === 'response.playback.done') {
         const doneItemId = typeof msg.item_id === 'string' ? msg.item_id.trim() : '';
+        if (
+          pendingHangup &&
+          !pendingHangup.closing &&
+          (!pendingHangup.afterItemId || !doneItemId || doneItemId === pendingHangup.afterItemId)
+        ) {
+          clearPendingHangupTimer();
+          pendingHangup.closing = true;
+          const closeReason = pendingHangup.reason
+            ? `Ended by assistant: ${pendingHangup.reason}`
+            : 'Ended by assistant';
+          pendingHangup.timer = setTimeout(() => {
+            closeCallCleanly(closeReason);
+          }, 250);
+          pendingHangup.timer.unref?.();
+          return;
+        }
         if (
           suppressPlaybackDoneUntilNextResponse ||
           bargeInCaptureActive ||
@@ -3163,6 +3301,7 @@ export class VoiceGateway {
       if (closedHandled) return;
       closedHandled = true;
       cancelOpeningLineTimer();
+      clearPendingHangupTimer();
       screenTimeline.dispose();
       clearAllPendingPulls(null);
       if (activeResponse && !activeResponse.completed) {
@@ -3187,6 +3326,7 @@ export class VoiceGateway {
               endedAtMs,
               durationMs,
               turns: callTurns,
+              ...(callEnding ? { ending: callEnding } : {}),
             });
           }
         } catch {
@@ -3248,6 +3388,93 @@ export class VoiceGateway {
       toAgentName: target.name,
       handoffGreeting: out.handoffGreeting,
     };
+  }
+
+  endCallForAgent(params: {
+    agentId: string;
+    userId: string;
+    reason?: string;
+    farewell?: string;
+  }): {
+    ok: boolean;
+    error?: string;
+    callId?: string;
+    agentId?: string;
+    ending?: string;
+    reason?: string;
+  } {
+    const reason =
+      typeof params.reason === 'string' && params.reason.trim()
+        ? params.reason.trim().slice(0, 240)
+        : undefined;
+    const farewell =
+      typeof params.farewell === 'string' && params.farewell.trim()
+        ? stripMarkdownForSpeech(params.farewell).trim().slice(0, 600)
+        : undefined;
+    const caller = this.db.getUserById(params.userId);
+    const isAdmin = caller?.role === 'admin';
+
+    const active = this.activeCallsByAgent.get(params.agentId);
+    if (active) {
+      if (!isAdmin && active.userId !== params.userId) {
+        return { ok: false, error: 'Access denied to active voice call' };
+      }
+      if (active.onEndRequested) {
+        active.onEndRequested({ reason, farewell });
+      } else {
+        if (active.ws.readyState === active.ws.OPEN) {
+          try {
+            active.ws.send(
+              JSON.stringify({
+                event_id: uuid(),
+                type: 'voice.ended',
+                callId: active.callId,
+                agentId: params.agentId,
+                endedBy: 'agent',
+                ...(reason ? { reason } : {}),
+                waitForPlayback: false,
+              }),
+            );
+          } catch {
+            // ignore closed socket
+          }
+          try {
+            active.ws.close?.(1000, reason ? `Ended by assistant: ${reason}`.slice(0, 120) : 'Ended by assistant');
+          } catch {
+            // ignore close error
+          }
+        }
+      }
+      return {
+        ok: true,
+        callId: active.callId,
+        agentId: params.agentId,
+        ending: 'agent-ended',
+        ...(reason ? { reason } : {}),
+      };
+    }
+
+    const now = Date.now();
+    this.pruneExpiredIncomingCalls(now);
+    for (const inc of this.incomingCallsById.values()) {
+      if (
+        inc.agentId === params.agentId &&
+        inc.status === 'ringing' &&
+        inc.expiresAtMs > now &&
+        (isAdmin || inc.userId === params.userId)
+      ) {
+        this.cancelIncomingCall(inc.callId, inc.userId);
+        return {
+          ok: true,
+          callId: inc.callId,
+          agentId: params.agentId,
+          ending: 'cancelled',
+          ...(reason ? { reason } : {}),
+        };
+      }
+    }
+
+    return { ok: false, error: 'No active voice call for this bot' };
   }
 
   private extractVoiceText(msg: Record<string, unknown>): string {
@@ -3350,6 +3577,12 @@ export class VoiceGateway {
           }
         | undefined
       >;
+      onEndCallRequested?: (opts: {
+        reason?: string;
+        afterItemId?: string;
+        waitForPlayback: boolean;
+        estimatedAudioMs?: number;
+      }) => void;
     },
   ): Promise<void> {
     const now = Date.now();
@@ -3568,6 +3801,8 @@ export class VoiceGateway {
     };
 
     let replyText = '';
+    let endVoiceCallRequested = false;
+    let endVoiceCallReason: string | undefined;
     if (!isDemoMode && this.kernel) {
       if (prefetchedVision) {
         await prefetchedVision;
@@ -3601,7 +3836,14 @@ export class VoiceGateway {
         respState.abortController.signal,
         callTurns,
         visionContext,
-      )) as { text: string; ok: boolean; error?: string; errorCode?: string };
+      )) as {
+        text: string;
+        ok: boolean;
+        error?: string;
+        errorCode?: string;
+        endVoiceCall?: boolean;
+        endVoiceCallReason?: string;
+      };
 
       if (respState.cancelled || respState.abortController.signal.aborted) {
         await pipeline.finish().catch(() => {});
@@ -3627,6 +3869,10 @@ export class VoiceGateway {
         return;
       }
       replyText = llmRes.text;
+      if (llmRes.endVoiceCall) {
+        endVoiceCallRequested = true;
+        endVoiceCallReason = llmRes.endVoiceCallReason;
+      }
     }
 
     if (respState.cancelled || respState.abortController.signal.aborted) {
@@ -3671,10 +3917,12 @@ export class VoiceGateway {
       hasCachedAudio: false,
     };
 
+    let estimatedAudioMs = 0;
     if (mp3CacheChunks.length > 0 && pcmCacheChunks.length === 0) {
       const normalizedMp3 = Buffer.concat(
         mp3CacheChunks.map((chunk, idx) => (idx === 0 ? chunk : stripId3v2Header(chunk))),
       );
+      estimatedAudioMs = estimateMp3DurationMs(normalizedMp3, replyText, activeCall.voice.speed);
       botTurnRecord.hasCachedAudio = this.cacheTurnAudio(
         session.agentId,
         'assistant',
@@ -3683,8 +3931,12 @@ export class VoiceGateway {
         'audio/mpeg',
       );
     } else if (pcmCacheChunks.length > 0) {
-      const combinedWav = encodePcm16ToWav(Buffer.concat(pcmCacheChunks), SAMPLE_RATE, 1);
+      const combinedPcm = Buffer.concat(pcmCacheChunks);
+      estimatedAudioMs = Math.max(250, Math.round((combinedPcm.length / (SAMPLE_RATE * 2)) * 1000));
+      const combinedWav = encodePcm16ToWav(combinedPcm, SAMPLE_RATE, 1);
       botTurnRecord.hasCachedAudio = this.cacheTurnWav(session.agentId, 'assistant', replyText, combinedWav);
+    } else if (replyText.trim()) {
+      estimatedAudioMs = estimateSpokenVoiceDurationMs(replyText, activeCall.voice.speed);
     }
 
     if (!turnRecorded) {
@@ -3719,6 +3971,14 @@ export class VoiceGateway {
     sendEvent('response.playback.done', { response_id: respId, item_id: outItemId });
     sendEvent('response.done', { response: { id: respId, status: 'completed' } });
     setActiveResponse?.(null);
+    if (endVoiceCallRequested) {
+      echoHooks?.onEndCallRequested?.({
+        reason: endVoiceCallReason,
+        afterItemId: outItemId,
+        waitForPlayback: emittedAnyAudioChunk || Boolean(replyText.trim()),
+        estimatedAudioMs,
+      });
+    }
   }
 
   closeAll(): void {

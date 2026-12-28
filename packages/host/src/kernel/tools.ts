@@ -974,6 +974,21 @@ export const KERNEL_TOOL_SPECS: ToolSpec[] = [
     },
   },
   {
+    name: 'EndVoiceCall',
+    description:
+      'Gracefully end (hang up) the active live voice call for this bot — or cancel a ringing outgoing call — once the caller says goodbye or the call is complete.',
+    parameters: {
+      type: 'object',
+      properties: {
+        reason: { type: 'string', description: 'Short reason for ending the call (max 240 chars).' },
+        farewell: {
+          type: 'string',
+          description: 'Optional brief spoken farewell to say before hanging up (plain natural speech, no markdown, max 600 chars).',
+        },
+      },
+    },
+  },
+  {
     name: 'CallUser',
     description:
       'Proactively ring the user with an incoming voice call popup when a brief live phone call is genuinely better than a text message (urgent blocker, time-sensitive reminder, or important milestone requiring immediate confirmation). Only available when enabled in settings.',
@@ -2472,6 +2487,19 @@ export interface ToolRunnerHooks {
     toAgentId?: string;
     toAgentName?: string;
     handoffGreeting?: string;
+  };
+  endVoiceCallFn?: (params: {
+    agentId: string;
+    userId: string;
+    reason?: string;
+    farewell?: string;
+  }) => {
+    ok: boolean;
+    error?: string;
+    callId?: string;
+    agentId?: string;
+    ending?: string;
+    reason?: string;
   };
   initiateIncomingCallFn?: (params: {
     agentId: string;
@@ -5581,6 +5609,31 @@ export class ToolRunner {
         toAgentId: typeof args.toAgentId === 'string' ? args.toAgentId.trim() : undefined,
         toAgentName: typeof args.toAgentName === 'string' ? args.toAgentName.trim() : undefined,
         reason: typeof args.reason === 'string' ? args.reason.trim() : undefined,
+      });
+      return { output: out, isError: !out.ok };
+    }
+
+    if (
+      toolName === 'EndVoiceCall' ||
+      toolName === 'end_voice_call' ||
+      toolName === 'hang_up_voice_call' ||
+      toolName === 'hangup_voice_call' ||
+      toolName === 'hang_up'
+    ) {
+      if (!this.hooks.endVoiceCallFn) {
+        return { output: { ok: false, error: 'Voice call hangup is unavailable' }, isError: true };
+      }
+      const reason =
+        typeof args.reason === 'string' && args.reason.trim() ? args.reason.trim().slice(0, 240) : undefined;
+      const farewell =
+        typeof args.farewell === 'string' && args.farewell.trim()
+          ? stripMarkdownForSpeech(args.farewell).trim().slice(0, 600)
+          : undefined;
+      const out = this.hooks.endVoiceCallFn({
+        agentId,
+        userId,
+        ...(reason ? { reason } : {}),
+        ...(farewell ? { farewell } : {}),
       });
       return { output: out, isError: !out.ok };
     }

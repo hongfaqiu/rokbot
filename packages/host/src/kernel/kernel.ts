@@ -8,6 +8,7 @@ import type { ConnectorsManager } from '../connectors/manager.js';
 import type { PushDispatcher } from '../notifications/push.js';
 import { mimeForFilename } from '../server/attachments.js';
 import { getDecryptedEnvForAgent } from '../server/r24-routes.js';
+import { stripMarkdownForSpeech } from '../server/voice.js';
 import {
   normalizeAvatarStyle,
   resolveEffectiveExecutionMode,
@@ -691,6 +692,8 @@ const NON_SUBSTANTIVE_BOOKKEEPING_TOOLS = new Set([
   'send_voice_note',
   'CallUser',
   'call_user',
+  'EndVoiceCall',
+  'end_voice_call',
   'ReactToMessage',
   'react_to_message',
   'add_reaction',
@@ -7373,6 +7376,8 @@ export class AgentKernel {
               tc.name === 'send_voice_note' ||
               tc.name === 'CallUser' ||
               tc.name === 'call_user' ||
+              tc.name === 'EndVoiceCall' ||
+              tc.name === 'end_voice_call' ||
               tc.name === 'GenerateImage' ||
               tc.name === 'GenerateVideo' ||
               tc.name === 'render_pdf' ||
@@ -12065,6 +12070,8 @@ export class AgentKernel {
     dispatchedVoiceTask?: boolean;
     voiceWorkerId?: string;
     mainThreadPrompt?: string;
+    endVoiceCall?: boolean;
+    endVoiceCallReason?: string;
   }> {
     const agent = this.db.getAgentRecord(agentId);
     if (!agent) return { text: '', ok: false, errorCode: 'agent_not_found', error: 'Agent not found' };
@@ -12362,6 +12369,8 @@ export class AgentKernel {
     let voiceWorkerId: string | undefined;
     let cancelledVoiceTask = false;
     let steeredVoiceTask = false;
+    let endVoiceCallRequested = false;
+    let endVoiceCallReason: string | undefined;
     const executedToolNames: string[] = [];
 
     try {
@@ -12716,6 +12725,46 @@ export class AgentKernel {
               content: typeof res.output === 'string' ? res.output : JSON.stringify(res.output),
               isError: res.isError,
             });
+          } else if (
+            tc.name === 'EndVoiceCall' ||
+            tc.name === 'end_voice_call' ||
+            tc.name === 'hang_up_voice_call' ||
+            tc.name === 'hangup_voice_call' ||
+            tc.name === 'hang_up'
+          ) {
+            const reason =
+              typeof args.reason === 'string' && args.reason.trim()
+                ? args.reason.trim().slice(0, 240)
+                : undefined;
+            const rawFarewell =
+              typeof args.farewell === 'string' && args.farewell.trim()
+                ? stripMarkdownForSpeech(args.farewell).trim().slice(0, 600)
+                : '';
+            endVoiceCallRequested = true;
+            if (reason) endVoiceCallReason = reason;
+            executedToolNames.push('EndVoiceCall');
+            if (!alreadySpoke && rawFarewell) {
+              textAccum += rawFarewell;
+              try {
+                onTextDelta(rawFarewell);
+              } catch {
+                // ignore delta listener errors
+              }
+            }
+            messages.push({
+              role: 'tool',
+              toolCallId: tc.id,
+              name: tc.name,
+              content: JSON.stringify({
+                ok: true,
+                ending: 'agent-ended',
+                ...(reason ? { reason } : {}),
+                note:
+                  alreadySpoke || rawFarewell
+                    ? 'The call will hang up cleanly right after your goodbye finishes playing.'
+                    : 'Say one very brief natural goodbye in plain spoken text; the call will hang up right after it finishes playing.',
+              }),
+            });
           } else {
             needsFollowupStep = true;
             messages.push({
@@ -12730,8 +12779,12 @@ export class AgentKernel {
         }
 
         // Avoid a redundant step-1 confirmation round-trip (and stuttering TTS) when step 0 already spoke naturally.
-        if (step === 0 && !needsFollowupStep && alreadySpoke) {
+        const spokeByEndOfStep = alreadySpoke || textAccum.trim().length > 0;
+        if (step === 0 && !needsFollowupStep && spokeByEndOfStep) {
           break;
+        }
+        if (endVoiceCallRequested) {
+          stepTools = [];
         }
       }
 
@@ -12753,6 +12806,9 @@ export class AgentKernel {
           text: confirmation,
           ok: true,
           ...(dispatchedVoiceTask ? { dispatchedVoiceTask, voiceWorkerId } : {}),
+          ...(endVoiceCallRequested
+            ? { endVoiceCall: true, ...(endVoiceCallReason ? { endVoiceCallReason } : {}) }
+            : {}),
         };
       }
       if (!cleaned) {
@@ -12769,6 +12825,9 @@ export class AgentKernel {
         text: cleaned,
         ok: true,
         ...(dispatchedVoiceTask ? { dispatchedVoiceTask, voiceWorkerId } : {}),
+        ...(endVoiceCallRequested
+          ? { endVoiceCall: true, ...(endVoiceCallReason ? { endVoiceCallReason } : {}) }
+          : {}),
       };
     } catch (err) {
       if (signal?.aborted) {
