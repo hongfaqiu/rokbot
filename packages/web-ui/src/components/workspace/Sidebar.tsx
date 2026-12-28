@@ -908,6 +908,7 @@ export const Sidebar: React.FC<{ isCompact?: boolean }> = ({ isCompact = false }
     const targetIdx = nextSections.findIndex((s) => s.id === targetId);
     if (targetIdx === -1 || !moved) return;
     nextSections.splice(pos === 'before' ? targetIdx : targetIdx + 1, 0, moved);
+    if (nextSections.every((s, i) => s.id === sidebarSections[i]?.id)) return;
     try {
       await updateHostSettings({ sidebarSections: nextSections });
       pushToast(bi('分组顺序已更新', 'Section order updated', lang), 'success');
@@ -1015,6 +1016,7 @@ export const Sidebar: React.FC<{ isCompact?: boolean }> = ({ isCompact = false }
         tabIndex={0}
         draggable
         onDragStart={(e) => {
+          e.stopPropagation();
           e.dataTransfer?.setData('text/plain', agent.id);
         }}
         onPointerEnter={() => scheduleHoverPrefetch(agent.id)}
@@ -1146,6 +1148,7 @@ export const Sidebar: React.FC<{ isCompact?: boolean }> = ({ isCompact = false }
         tabIndex={0}
         draggable
         onDragStart={(e) => {
+          e.stopPropagation();
           e.dataTransfer?.setData('text/plain', agent.id);
         }}
         onPointerEnter={() => scheduleHoverPrefetch(agent.id)}
@@ -1926,25 +1929,14 @@ export const Sidebar: React.FC<{ isCompact?: boolean }> = ({ isCompact = false }
                 <section
                   key={section.id}
                   data-testid={`sidebar-section-${section.id}`}
-                  draggable={!isEditing}
-                  onDragStart={(e) => {
-                    if (isEditing) return;
-                    e.dataTransfer?.setData('application/x-rok-section', section.id);
-                    if (e.dataTransfer) e.dataTransfer.effectAllowed = 'move';
-                    setDraggingSectionId(section.id);
-                    setSectionMenuId(null);
-                  }}
-                  onDragEnd={() => {
-                    setDraggingSectionId(null);
-                    setSectionDropHint(null);
-                  }}
                   onDragOver={(e) => {
                     if (!draggingSectionId || draggingSectionId === section.id) return;
-                    if (!e.dataTransfer?.types?.includes('application/x-rok-section')) return;
+                    const types = e.dataTransfer?.types ? Array.from(e.dataTransfer.types) : [];
+                    if (!types.includes('application/x-rok-section')) return;
                     e.preventDefault();
-                    e.dataTransfer.dropEffect = 'move';
+                    if (e.dataTransfer) e.dataTransfer.dropEffect = 'move';
                     const rect = e.currentTarget.getBoundingClientRect();
-                    const pos: 'before' | 'after' = e.clientY < rect.top + Math.min(28, rect.height / 2) ? 'before' : 'after';
+                    const pos: 'before' | 'after' = e.clientY < rect.top + rect.height / 2 ? 'before' : 'after';
                     setSectionDropHint((cur) => (cur && cur.id === section.id && cur.pos === pos ? cur : { id: section.id, pos }));
                   }}
                   onDragLeave={(e) => {
@@ -1955,7 +1947,9 @@ export const Sidebar: React.FC<{ isCompact?: boolean }> = ({ isCompact = false }
                     const draggedId = e.dataTransfer?.getData('application/x-rok-section');
                     if (!draggedId) return;
                     e.preventDefault();
-                    const pos = sectionDropHint && sectionDropHint.id === section.id ? sectionDropHint.pos : 'after';
+                    const rect = e.currentTarget.getBoundingClientRect();
+                    const fallbackPos: 'before' | 'after' = e.clientY < rect.top + rect.height / 2 ? 'before' : 'after';
+                    const pos = sectionDropHint && sectionDropHint.id === section.id ? sectionDropHint.pos : fallbackPos;
                     void handleDropSection(draggedId, section.id, pos);
                   }}
                   className={`mb-1 relative transition-colors rounded-[10px] ${
@@ -1968,7 +1962,22 @@ export const Sidebar: React.FC<{ isCompact?: boolean }> = ({ isCompact = false }
                       : ''
                   }`}
                 >
-                  <div className="group/sec relative flex items-center justify-between gap-1 px-2.5 pt-2 pb-1 min-w-0">
+                  <div
+                    data-testid={`sidebar-section-header-${section.id}`}
+                    draggable={!isEditing}
+                    onDragStart={(e) => {
+                      if (isEditing) return;
+                      e.dataTransfer?.setData('application/x-rok-section', section.id);
+                      if (e.dataTransfer) e.dataTransfer.effectAllowed = 'move';
+                      setDraggingSectionId(section.id);
+                      setSectionMenuId(null);
+                    }}
+                    onDragEnd={() => {
+                      setDraggingSectionId(null);
+                      setSectionDropHint(null);
+                    }}
+                    className="group/sec relative flex items-center justify-between gap-1 px-2.5 pt-2 pb-1 min-w-0"
+                  >
                     {isEditing ? (
                       <form
                         className="flex-1 flex items-center gap-1 min-w-0"
