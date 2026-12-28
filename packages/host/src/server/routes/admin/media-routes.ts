@@ -561,7 +561,7 @@ export async function handleAdminMediaRoutes(ctx: AdminRouteContext): Promise<bo
       model: modelName,
       prompt,
       size,
-      timeoutMs: 60_000,
+      timeoutMs: 90_000,
       fetchImpl: deps.fetchImpl,
       resolveOAuthToken: deps.modelOAuth
         ? (acctId) => deps.modelOAuth!.resolveAccessTokenWithMeta(acctId)

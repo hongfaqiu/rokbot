@@ -1927,7 +1927,7 @@ export const ADMIN_UI_CORE_JS = `
 
     var modality = opts.modality || triggerEl.getAttribute('data-media-model-picker') || 'tts';
     var cfg = (state.modelResp && state.modelResp.config) || {};
-    var providers = (cfg.providers || []).slice();
+    var providers = (cfg.providers || []).filter(function (p) { return p && p.baseUrl !== 'demo://local'; });
     var selectedProvId = opts.providerId != null ? opts.providerId : (triggerEl.getAttribute('data-mmp-prov') || '');
     var selectedModelId = opts.model != null ? opts.model : (triggerEl.getAttribute('data-mmp-model') || '');
     var builtinLabel = opts.builtinLabel || triggerEl.getAttribute('data-mmp-builtin') || t('内置默认', 'Built-in Default');

@@ -778,8 +778,8 @@ export class HostServer {
       socket.destroy();
     });
 
-    this.oauthResolverToken = registerExternalOAuthResolver(this.db.dataDir, (accountId) =>
-      this.modelOAuth.resolveAccessTokenWithMeta(accountId),
+    this.oauthResolverToken = registerExternalOAuthResolver(this.db.dataDir, (accountId, opts) =>
+      this.modelOAuth.resolveAccessTokenWithMeta(accountId, opts),
     );
     this.mediaResolverToken = registerExternalAdminMediaResolver(
       this.db.dataDir,

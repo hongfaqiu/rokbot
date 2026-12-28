@@ -5,6 +5,7 @@ import { sanitizeOAuthErrorMessage } from '../../../kernel/oauth-providers.js';
 import { QuotaHistoryRange } from '../../../kernel/oauth-quota.js';
 import { badRequest, HttpError, notFound, readJson, sendJson } from '../../../util/http.js';
 import type { AdminRouteContext } from './context.js';
+import { syncBoundMediaFromModelConfig } from './media-helpers.js';
 
 export async function handleAdminModelsOAuthPluginsRoutes(ctx: AdminRouteContext): Promise<boolean> {
   const { req, res, url, method, sub, auth, deps } = ctx;
@@ -77,6 +78,7 @@ export async function handleAdminModelsOAuthPluginsRoutes(ctx: AdminRouteContext
       models: Array.isArray(body.models) ? body.models.map(String) : undefined,
     });
     const syncedCatalog = deps.router.getSyncedCatalogV2()[result.providerId];
+    syncBoundMediaFromModelConfig(deps.db);
     const reloaded = deps.hotReloadConfig?.('models');
     sendJson(res, 200, {
       ...result,
@@ -125,6 +127,7 @@ export async function handleAdminModelsOAuthPluginsRoutes(ctx: AdminRouteContext
     if (deps.oauthQuota) {
       void deps.oauthQuota.fetchAndRecordQuota(imported.account.id, { force: true }).catch(() => {});
     }
+    syncBoundMediaFromModelConfig(deps.db);
     const reloaded = deps.hotReloadConfig?.('models');
     sendJson(res, 200, {
       ok: true,
@@ -153,6 +156,7 @@ export async function handleAdminModelsOAuthPluginsRoutes(ctx: AdminRouteContext
     if (!deps.modelOAuth) throw notFound('model OAuth manager unavailable');
     const accountId = decodeURIComponent(oauthActivateMatch[1]!);
     const account = deps.modelOAuth.activateAccount(accountId);
+    syncBoundMediaFromModelConfig(deps.db);
     const reloaded = deps.hotReloadConfig?.('models');
     sendJson(res, 200, {
       ok: true,

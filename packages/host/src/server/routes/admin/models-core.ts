@@ -736,7 +736,28 @@ export async function handleAdminModelsCoreRoutes(ctx: AdminRouteContext): Promi
     const cleanBase = provider.baseUrl.replace(/\/+$/, '');
     const providerKind = detectMediaProviderKind(cleanBase, provider.oauthProviderId, provider.id);
     const provKey = provider.authType === 'oauth' ? '' : (resolveActiveProviderCredentials(provider).apiKey ?? '');
-    const oauthAcctId = provider.authType === 'oauth' ? (provider.oauthAccountId ?? '') : '';
+    const oauthAcctId =
+      provider.authType === 'oauth'
+        ? (provider.oauthAccountId?.trim() ||
+          deps.modelOAuth
+            ?.listAccounts()
+            .find((a) => a.providerId === provider.id && (a.status === 'connected' || a.status === 'expiring') && a.isActive !== false)?.id ||
+          '')
+        : '';
+
+    if (Array.isArray(provider.enabledMediaModels?.[target]) && !provider.enabledMediaModels![target]!.includes(model)) {
+      deps.db.mutateModelConfig((cfg) => {
+        const p = cfg.providers.find((x) => x.id === providerId);
+        const list = p?.enabledMediaModels?.[target];
+        if (p && Array.isArray(list) && !list.includes(model)) {
+          p.enabledMediaModels = {
+            ...(p.enabledMediaModels ?? {}),
+            [target]: [...list, model],
+          };
+        }
+        return { config: cfg };
+      });
+    }
 
     if (target === 'image') {
       const derived = deriveMediaEndpointForProvider('imageGen', providerKind, cleanBase);

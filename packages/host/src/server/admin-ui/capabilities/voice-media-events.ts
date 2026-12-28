@@ -275,6 +275,7 @@ export const ADMIN_UI_CAP_VOICE_MEDIA_EVENTS_JS = `
           var provs = (state.modelResp && state.modelResp.config && state.modelResp.config.providers) || [];
           var pObj = nextPid ? (provs.find(function (p) { return p.id === nextPid; }) || null) : null;
           applyUnifiedProviderToConn(activeKey, conn, pObj);
+          if (act.index === 0 && pObj) act.sec.enabled = true;
           mirrorUiPrimaryToSection(act.sec);
           state.mediaAdvOpen = state.mediaAdvOpen || {};
           state.mediaAdvOpen[activeKey + ':' + conn.id] = false;

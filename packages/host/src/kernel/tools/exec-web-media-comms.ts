@@ -58,6 +58,7 @@ export async function execWebMediaCommsTool(
     const genRes = await generateMediaImageWithResult(runner.db.dataDir, {
       prompt,
       size,
+      signal: opts?.signal,
       fetchImpl: hooks.fetchImpl,
     });
     const elapsedMs = () => Math.max(1, Date.now() - genStartMs);

@@ -826,11 +826,13 @@ export const ADMIN_UI_CAP_MODELS_EVENTS_PROVIDERS_JS = `
                 state.syncedCatalogs = state.syncedCatalogs || {};
                 state.syncedCatalogs[pidCM] = resCM.syncedCatalog;
               }
+              if (resCM.config && state.modelResp) state.modelResp.config = resCM.config;
               if (applyNow) {
                 var aRes = await api('/model/providers/' + encodeURIComponent(pidCM) + '/apply-default', {
                   method: 'POST',
                   body: JSON.stringify({ target: modCM, model: midCM, displayName: dnmCM || midCM })
                 });
+                if (aRes.config && state.modelResp) state.modelResp.config = aRes.config;
                 if (aRes.mediaConfig) state.mediaConfig = aRes.mediaConfig;
               }
               close();
