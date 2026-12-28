@@ -19,6 +19,39 @@ export interface ChangelogRelease {
 
 export const BUILTIN_CHANGELOG: ChangelogRelease[] = [
   {
+    version: '0.3.5',
+    date: '2026-12-29',
+    highlightsZh: [
+      'Host 架构全面加固与 52 项基准 100% 通过（#533、#535、#536）：默认启用 OS 级读写隔离、原子事务 Prompt 入站与 SQLite 工具执行日志（~69× 加速）；重构回合中止状态机杜绝吞后续消息；统一上下文规划器与不可变语音历史（`audio_end_ms` 精确截断）；修复单行 JSON/长日志溢出检索（−53%/−72.5% 延迟）；精简系统提示词与工具 Schema（−22.0% 线缆体积）并消除意外工具变更；新增单调游标 + `retiredAnchors` 修复 SSE 断线重连丢末尾消息，52/52 基准严格门禁 `P0=0 P1=0`（缓存命中率 `96.7%`）。',
+      'CUA 桌面操控效率 Wave 1（#536）：直接 Buffer 字节比对（0.0015 ms p50）、`expectChange` 批量截图复用（截图数 −42.9%）、并行屏幕观察（`screenshot`/`activeWindow`/`uiTree`）、5 秒显示器拓扑缓存、自适应 settle 预算、SHA-256 重复帧去重与 CUA Relay SQLite 心跳节流（写入 −99.2%）。',
+      'Web / Desktop / Admin UI 体验与修复（#529、#531、#534、#535）：首次启动自动跟随系统语言（回退英文）；管理后台与模型选择器适配移动端视口；修复 OAuth 生图配置持久化与超时并补充 GPT Image 2 目录；修复 `WebFetch` Clash/Surge Fake-IP 拦截及自定义 `mcp-http` 鉴权头丢失与 HTTP 401 状态标记。',
+      'Android & iOS 体验升级（#530、#532）：Android 消除富文本聊天冷启动向上滚动掉帧并去重通知渠道；双端上线自然语言任务进度文案与桌面小组件交互式轮换。',
+    ],
+    highlightsEn: [
+      'Host Architecture Hardening & 52/52 Strict Benchmark Pass (#533, #535, #536): Defaults scoped execution to OS confinement, adds atomic prompt admission & SQLite tool execution journal (~69× faster), fences turn aborts cleanly, unifies context planning & immutable voice history with `audio_end_ms` cutoff, adds match-centered spill retrieval (−53%/−72.5% latency), compacts wire budget (−22.0%) with zero unexpected tool promotions, and fixes SSE reconnect replay via monotonic cursors + `retiredAnchors` (`52/52 PASS`, `P0=0 P1=0`, `96.7%` warm append).',
+      'CUA Efficiency Wave 1 (#536): Direct Buffer frame diffing (0.0015 ms p50), `expectChange` screenshot reuse (−42.9% captures), parallel screen observation, 5s display cache, adaptive settle budgeting, SHA-256 unchanged-frame attachment reuse, and throttled CUA Relay SQLite heartbeats (−99.2% writes).',
+      'Web, Desktop & Admin UI Improvements (#529, #531, #534, #535): First-run system locale detection with English fallback; mobile viewport adaptation for Admin UI & model pickers; OAuth imageGen persistence/timeout fixes with GPT Image 2 in Codex catalog; `WebFetch` Clash/Surge Fake-IP domain exemption; custom `mcp-http` auth/header preservation and HTTP 401 `auth-required` status.',
+      'Android & iOS Upgrades (#530, #532): Eliminates Android cold upward scroll jank on rich chat messages, dedupes Android notification channels, and ships natural-language task progress plus interactive widget rotation on both mobile platforms.',
+    ],
+    items: [
+      {
+        zh: 'Host 架构加固（OS 隔离、SQLite 工具日志、中止状态机、SSE 单调游标重放），52/52 基准通过 `P0=0 P1=0`（#533、#535、#536）。',
+        en: 'Host hardening (OS confinement, SQLite tool journal, abort fencing, SSE cursor replay), 52/52 strict benchmark pass `P0=0 P1=0` (#533, #535, #536).',
+        platforms: ['all'],
+      },
+      {
+        zh: 'CUA 效率 Wave 1：Buffer 差分、截图复用（−42.9%）、并行观察与心跳节流（−99.2%）（#536）。',
+        en: 'CUA Efficiency Wave 1: Buffer diffing, screenshot reuse (−42.9%), parallel observe, and heartbeat throttling (−99.2%) (#536).',
+        platforms: ['all'],
+      },
+      {
+        zh: '首次启动跟随系统语言、移动端管理后台适配、`mcp-http` 鉴权头保留与 HTTP 401 状态修复（#529、#534、#535）。',
+        en: 'First-run system locale, mobile Admin UI adaptation, `mcp-http` header preservation, and HTTP 401 state handling (#529, #534, #535).',
+        platforms: ['desktop', 'web'],
+      },
+    ],
+  },
+  {
     version: '0.3.4',
     date: '2026-12-29',
     highlightsZh: [
