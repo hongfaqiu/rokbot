@@ -323,8 +323,8 @@ export const ADMIN_UI_PAGES_OPS_JS = `
       '<div id="tbpPanelPerUser" style="' + (p.mode === 'per-user' ? '' : 'display:none') + '">' +
       '<div class="grid-2">' +
       '<div class="field-group"><label class="field-label">' + t('默认规格预设', 'Default Preset') + '</label><select class="select" id="tbpPerUserPreset">' +
-      '<option value="standard"' + ((p.perUser && p.perUser.defaultPreset) === 'standard' ? ' selected' : '') + '>2核 4G (standard)</option>' +
-      '<option value="high"' + ((p.perUser && p.perUser.defaultPreset) === 'high' ? ' selected' : '') + '>4核 8G (high)</option>' +
+      '<option value="standard"' + ((p.perUser && p.perUser.defaultPreset) === 'standard' ? ' selected' : '') + '>' + t('2核 4G (standard)', '2 vCPU / 4G (standard)') + '</option>' +
+      '<option value="high"' + ((p.perUser && p.perUser.defaultPreset) === 'high' ? ' selected' : '') + '>' + t('4核 8G (high)', '4 vCPU / 8G (high)') + '</option>' +
       '</select></div>' +
       '<div class="field-group"><label class="field-label">' + t('同时运行上限', 'Max Running') + '</label><input class="input" id="tbpPerUserMax" type="number" min="1" max="256" value="' + esc(String((p.perUser && p.perUser.maxRunning) || 8)) + '" /></div>' +
       '</div></div>' +
@@ -338,8 +338,8 @@ export const ADMIN_UI_PAGES_OPS_JS = `
       '</div>' +
       '<div class="field-group"><label class="field-label">' + t('外部管理服务 URL (externalUrl)', 'External URL') + '</label><input class="input mono" id="tbpAdvUrl" value="' + esc((p.advanced && p.advanced.externalUrl) || '') + '" placeholder="https://box-manager.internal:9100" /></div>' +
       '<div class="field-group"><label class="field-label">' + t('默认池规格预设', 'Pool Default Preset') + '</label><select class="select" id="tbpAdvPreset">' +
-      '<option value="standard"' + ((p.advanced && p.advanced.pool && p.advanced.pool.defaultPreset) === 'standard' ? ' selected' : '') + '>2核 4G (standard)</option>' +
-      '<option value="high"' + ((p.advanced && p.advanced.pool && p.advanced.pool.defaultPreset) === 'high' ? ' selected' : '') + '>4核 8G (high)</option>' +
+      '<option value="standard"' + ((p.advanced && p.advanced.pool && p.advanced.pool.defaultPreset) === 'standard' ? ' selected' : '') + '>' + t('2核 4G (standard)', '2 vCPU / 4G (standard)') + '</option>' +
+      '<option value="high"' + ((p.advanced && p.advanced.pool && p.advanced.pool.defaultPreset) === 'high' ? ' selected' : '') + '>' + t('4核 8G (high)', '4 vCPU / 8G (high)') + '</option>' +
       '</select></div>' +
       '</div>' +
       '<div class="row" style="justify-content:flex-end;margin-top:14px"><button type="submit" class="btn btn-sm">' + t('保存分配策略', 'Save Policy') + '</button></div>' +
@@ -949,7 +949,7 @@ export const ADMIN_UI_PAGES_OPS_JS = `
     var userBoxRowsHtml = (state.users || []).map(function (u) {
       var uCfg = (u.boxConfig) || (reg.userBoxes && reg.userBoxes[u.id]) || null;
       var curBoxVal = (uCfg && uCfg.enabled === false) ? 'none' : ((uCfg && uCfg.executionBoxId) || 'default');
-      var presetLabel = (uCfg && uCfg.preset === 'high') ? '4核 8G' : '2核 4G';
+      var presetLabel = (uCfg && uCfg.preset === 'high') ? t('4核 8G', '4 vCPU / 8G') : t('2核 4G', '2 vCPU / 4G');
       return (
         '<div class="box-bind-row">' +
         '<div style="min-width:0;flex:1">' +
@@ -2341,7 +2341,7 @@ export const ADMIN_UI_PAGES_OPS_JS = `
         var foundBox = regBoxes.find(function (b) { return b.id === uCfg.executionBoxId; });
         boxSummary = (foundBox && foundBox.name) || uCfg.executionBoxId;
       }
-      var presetLabel = (uCfg && uCfg.preset === 'high') ? '4核8G' : '2核4G';
+      var presetLabel = (uCfg && uCfg.preset === 'high') ? t('4核8G', '4 vCPU / 8G') : t('2核4G', '2 vCPU / 4G');
       return (
         '<tr>' +
         '<td data-private><strong>' + esc(u.username) + '</strong></td>' +
@@ -2408,7 +2408,7 @@ export const ADMIN_UI_PAGES_OPS_JS = `
       '<input class="input" id="newUserPassword" type="password" style="width:160px" placeholder="' + t('初始密码', 'Password') + '" required />' +
       '<select class="select" id="newUserRole" style="width:110px"><option value="member">member</option><option value="admin">admin</option></select>' +
       '<select class="select" id="newUserBoxId" style="width:170px">' + opsBuildBoxSelectOptions(regBoxes, 'default', { includeDefault: true, defaultLabel: t('默认 Box', 'Default Box') }) + '</select>' +
-      '<select class="select" id="newUserBoxPreset" style="width:110px"><option value="standard">2核 4G</option><option value="high">4核 8G</option></select>' +
+      '<select class="select" id="newUserBoxPreset" style="width:110px"><option value="standard">' + t('2核 4G', '2 vCPU / 4G') + '</option><option value="high">' + t('4核 8G', '4 vCPU / 8G') + '</option></select>' +
       '<button type="submit" class="btn btn-sm">' + t('创建', 'Create') + '</button>' +
       '</form>' +
       '</div>' +
