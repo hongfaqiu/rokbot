@@ -1,11 +1,13 @@
 package dev.rokbot.app
 
+import dev.rokbot.app.data.model.PluginActionResult
 import dev.rokbot.app.data.model.SessionProjectionEnvelope
 import dev.rokbot.app.ui.chat.ActivePluginDeepLinkRule
 import dev.rokbot.app.ui.chat.formatFriendlyPluginLinkLabel
 import dev.rokbot.app.ui.chat.resolveActivePluginDeepLink
 import dev.rokbot.app.ui.plugins.WebViewDownloadHelper
 import dev.rokbot.app.ui.plugins.buildWorkbenchTabUrl
+import dev.rokbot.app.ui.plugins.buildWorkbenchTargetKey
 import kotlinx.serialization.json.Json
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -140,7 +142,7 @@ class WorkbenchAndPluginLinksTest {
             langParam = "zh"
         )
         assertEquals(
-            "https://hub.rokbot.dev/plugins/coding-workbench/?theme=dark&lang=zh&machine=host-local&ticket=t1",
+            "https://hub.rokbot.dev/plugins/coding-workbench/?theme=dark&hostTheme=dark&lang=zh&machine=host-local&ticket=t1",
             url
         )
     }
@@ -160,7 +162,7 @@ class WorkbenchAndPluginLinksTest {
             langParam = "en"
         )
         assertEquals(
-            "http://127.0.0.1:18990/plugins/coding-workbench/c/thr%20123?theme=light&lang=en&machine=desk-mac-1&prompt=fix%20bug&ticket=t2",
+            "http://127.0.0.1:18990/plugins/coding-workbench/c/thr%20123?theme=light&hostTheme=light&lang=en&machine=desk-mac-1&prompt=fix%20bug&ticket=t2",
             url
         )
     }
@@ -173,15 +175,47 @@ class WorkbenchAndPluginLinksTest {
             tabBasePath = "/plugins/agy-remote/",
             ticketUrl = "/plugins/agy-remote/?ticket=t3",
             ticket = "t3",
-            overridePath = "/plugins/agy-remote/__lan/127.0.0.1:3000/?foo=bar",
+            overridePath = "/plugins/agy-remote/__lan/127.0.0.1:3000/?foo=bar&hostTheme=stale",
             conversationId = "ignored-conv",
             machineId = "mac-1",
             themeParam = "dark",
             langParam = "zh"
         )
         assertEquals(
-            "https://hub.rokbot.dev/plugins/agy-remote/__lan/127.0.0.1:3000/?foo=bar&theme=dark&lang=zh&machine=mac-1&ticket=t3",
+            "https://hub.rokbot.dev/plugins/agy-remote/__lan/127.0.0.1:3000/?foo=bar&theme=dark&hostTheme=dark&lang=zh&machine=mac-1&ticket=t3",
             url
         )
+    }
+
+    @Test
+    fun `buildWorkbenchTargetKey ignores ephemeral ticket and normalizes trailing slash`() {
+        val k1 = buildWorkbenchTargetKey("http://127.0.0.1:18991/", "agy-remote", null, null)
+        val k2 = buildWorkbenchTargetKey("http://127.0.0.1:18991", "agy-remote", "", "")
+        val k3 = buildWorkbenchTargetKey("http://127.0.0.1:18991", "agy-remote", "mac-1", null)
+        assertEquals(k1, k2)
+        assertTrue(k1 != k3)
+    }
+
+    @Test
+    fun `PluginActionResult deserializes openWorkbenchTab payload`() {
+        val payload = """
+            {
+              "ok": true,
+              "openPanelUrl": "/plugins/agy-remote/?ticket=abc",
+              "openWorkbenchTab": {
+                "tabId": "agy-remote",
+                "pluginId": "agy-remote",
+                "machineId": "host-local",
+                "conversationId": "conv-1",
+                "prompt": "check perf"
+              }
+            }
+        """.trimIndent()
+        val parsed = lenientJson.decodeFromString(PluginActionResult.serializer(), payload)
+        assertNotNull(parsed.openWorkbenchTab)
+        assertEquals("agy-remote", parsed.openWorkbenchTab?.tabId)
+        assertEquals("host-local", parsed.openWorkbenchTab?.machineId)
+        assertEquals("conv-1", parsed.openWorkbenchTab?.conversationId)
+        assertEquals("check perf", parsed.openWorkbenchTab?.prompt)
     }
 }

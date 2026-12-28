@@ -490,17 +490,21 @@ private fun BotAvatarLeaf(
     Box(
         modifier = Modifier
             .fillMaxSize()
-            .graphicsLayer {
-                val wigglePhase = wigglePhaseState?.value ?: 0f
+            .then(
                 if (shouldWiggle) {
-                    val s = kotlin.math.sin(wigglePhase.toDouble()).toFloat()
-                    val s2 = kotlin.math.sin((wigglePhase * 2f).toDouble()).toFloat()
-                    rotationZ = s * 6.5f
-                    translationY = -kotlin.math.abs(s) * (this.size.minDimension * 0.045f)
-                    scaleX = 1f + s2 * 0.035f
-                    scaleY = 1f - s2 * 0.035f
+                    Modifier.graphicsLayer {
+                        val wigglePhase = wigglePhaseState?.value ?: 0f
+                        val s = kotlin.math.sin(wigglePhase.toDouble()).toFloat()
+                        val s2 = kotlin.math.sin((wigglePhase * 2f).toDouble()).toFloat()
+                        rotationZ = s * 6.5f
+                        translationY = -kotlin.math.abs(s) * (this.size.minDimension * 0.045f)
+                        scaleX = 1f + s2 * 0.035f
+                        scaleY = 1f - s2 * 0.035f
+                    }
+                } else {
+                    Modifier
                 }
-            }
+            )
     ) {
         if (!hasRemoteAvatar || !remoteLoaded) {
             RokBotLivingAvatar(

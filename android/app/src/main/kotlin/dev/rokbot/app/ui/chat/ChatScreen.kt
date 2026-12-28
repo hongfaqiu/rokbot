@@ -4111,8 +4111,11 @@ fun ChatScreen(
                                         }
                                         h
                                     }
+                                    val stableAgents = remember(agentsAppearanceDigest) {
+                                        homeState.agents
+                                    }
                                     val hoistedMentionLookup = remember(agentsAppearanceDigest) {
-                                        AgentMentionLookup.fromAgents(homeState.agents)
+                                        AgentMentionLookup.fromAgents(stableAgents)
                                     }
                                     CompositionLocalProvider(
                                         LocalChatListScrollingState provides isListScrollingState,
@@ -4123,7 +4126,13 @@ fun ChatScreen(
                                         reverseLayout = true,
                                         modifier = Modifier
                                             .fillMaxSize()
-                                            .graphicsLayer { alpha = effectiveTranscriptAlpha }
+                                            .then(
+                                                if (effectiveTranscriptAlpha < 1f) {
+                                                    Modifier.graphicsLayer { alpha = effectiveTranscriptAlpha }
+                                                } else {
+                                                    Modifier
+                                                }
+                                            )
                                             .nestedScroll(scrollPinNestedConnection),
                                         contentPadding = PaddingValues(
                                             start = 14.dp,
@@ -4358,7 +4367,7 @@ fun ChatScreen(
                                                             item = row.item,
                                                             showGroupAuthor = row.showGroupAuthor,
                                                             isGroupChat = agent.isGroup,
-                                                            allAgents = homeState.agents,
+                                                            allAgents = stableAgents,
                                                             agentId = agentId,
                                                             gatewayUrl = gatewayUrl,
                                                             repository = repository,
@@ -7938,7 +7947,7 @@ private fun TranscriptEntryRowWrapper(
     val tableDragLock = LocalTableHorizontalDragLock.current
     val suppressBubbleLongPress = LocalSuppressBubbleLongPress.current
     var localQuoteDragPx by remember { mutableFloatStateOf(0f) }
-    val localQuoteSettleAnim = remember { Animatable(0f) }
+    val localQuoteSettleAnim = if (swipeController == null) remember { Animatable(0f) } else null
     var localQuoteSettleJob by remember { mutableStateOf<Job?>(null) }
     val quoteCuePx = with(density) { 6.dp.toPx() }
     val quoteThresholdPx = with(density) { 34.dp.toPx() }
@@ -7986,9 +7995,11 @@ private fun TranscriptEntryRowWrapper(
         }
     }
 
-    val bubblePressAnim = remember { Animatable(0f) }
-    LaunchedEffect(pressed) {
-        if (pressed || bubblePressAnim.value > 0f) {
+    var everPressed by remember { mutableStateOf(false) }
+    if (pressed && !everPressed) everPressed = true
+    val bubblePressAnim = if (everPressed) remember { Animatable(0f) } else null
+    if (bubblePressAnim != null) {
+        LaunchedEffect(pressed) {
             bubblePressAnim.animateTo(
                 targetValue = if (pressed) 1f else 0f,
                 animationSpec = tween(durationMillis = 90)
@@ -7997,15 +8008,19 @@ private fun TranscriptEntryRowWrapper(
     }
     val bubbleModifier = Modifier
         .onPlaced { coordsHolder.bubble = it }
-        .graphicsLayer {
-            val press = bubblePressAnim.value
-            val pulse = pulseScaleAnim?.value ?: 1f
-            val combinedScale = (1f - 0.03f * press) * pulse
-            scaleX = combinedScale
-            scaleY = combinedScale
-            transformOrigin = TransformOrigin(if (isUserDirection) 1f else 0f, 0.5f)
-            alpha = 1f - 0.15f * press
-        }
+        .then(
+            if (bubblePressAnim != null || pulseScaleAnim != null) {
+                Modifier.graphicsLayer {
+                    val press = bubblePressAnim?.value ?: 0f
+                    val pulse = pulseScaleAnim?.value ?: 1f
+                    val combinedScale = (1f - 0.03f * press) * pulse
+                    scaleX = combinedScale
+                    scaleY = combinedScale
+                    transformOrigin = TransformOrigin(if (isUserDirection) 1f else 0f, 0.5f)
+                    alpha = 1f - 0.15f * press
+                }
+            } else Modifier
+        )
     val highlightColor = if (isHighlighted) {
         animateColorAsState(
             targetValue = colors.blueAccent.copy(alpha = if (colors.isDark) 0.22f else 0.12f),
@@ -8031,9 +8046,9 @@ private fun TranscriptEntryRowWrapper(
                     Modifier
                 }
             )
-            .graphicsLayer {
-                alpha = if (isLifted) 0f else 1f
-            }
+            .then(
+                if (isLifted) Modifier.graphicsLayer { alpha = 0f } else Modifier
+            )
     ) {
         if (showPeekClock) {
             val clockText = remember(item.timestampMs, timeZone) {
@@ -8085,9 +8100,9 @@ private fun TranscriptEntryRowWrapper(
 
         Row(
             modifier = Modifier
-                .graphicsLayer { translationX = readPeekOffsetPx() + readQuoteOffsetPx() }
+                .offset { IntOffset((readPeekOffsetPx() + readQuoteOffsetPx()).roundToInt(), 0) }
                 .fillMaxWidth()
-                .alpha(if (isMultiSelect && !rowSelectable) 0.4f else 1f)
+                .then(if (isMultiSelect && !rowSelectable) Modifier.alpha(0.4f) else Modifier)
                 .then(
                     if (isMultiSelect) {
                         Modifier.clickable(enabled = rowSelectable, onClick = onToggleSelect)
@@ -8122,8 +8137,9 @@ private fun TranscriptEntryRowWrapper(
                                     } else {
                                         localQuoteSettleJob?.cancel()
                                         localQuoteSettleJob = scope.launch {
-                                            localQuoteSettleAnim.snapTo(start)
-                                            localQuoteSettleAnim.animateTo(0f, TranscriptSwipeSettleSpring) {
+                                            val anim = localQuoteSettleAnim ?: return@launch
+                                            anim.snapTo(start)
+                                            anim.animateTo(0f, TranscriptSwipeSettleSpring) {
                                                 localQuoteDragPx = value
                                             }
                                         }

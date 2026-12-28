@@ -5,9 +5,6 @@ import android.net.Uri
 import android.util.Base64
 import android.util.LruCache
 import android.widget.Toast
-import androidx.compose.animation.animateContentSize
-import androidx.compose.animation.core.Spring
-import androidx.compose.animation.core.spring
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.LocalIndication
@@ -22,6 +19,7 @@ import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
 import androidx.compose.material.icons.rounded.Public
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.runtime.snapshots.Snapshot
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
@@ -49,6 +47,7 @@ import dev.rokbot.app.ui.theme.tr
 import dev.rokbot.design.tokens.RokBotSize
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
@@ -193,11 +192,25 @@ fun MessageLinkPreviewsColumn(
     val urls = remember(content, isStreaming) {
         if (isStreaming) emptyList() else extractExternalUrls(content, maxCount = 3)
     }
+    MessageLinkPreviewsColumn(
+        urls = urls,
+        repository = repository,
+        modifier = modifier,
+        fallbackToCompactUrl = fallbackToCompactUrl
+    )
+}
+
+@Composable
+fun MessageLinkPreviewsColumn(
+    urls: List<String>,
+    repository: ChatRepository,
+    modifier: Modifier = Modifier,
+    fallbackToCompactUrl: Boolean = false
+) {
     if (urls.isEmpty()) return
 
     Column(
-        modifier = modifier
-            .fillMaxWidth(),
+        modifier = modifier.fillMaxWidth(),
         verticalArrangement = Arrangement.spacedBy(6.dp)
     ) {
         urls.forEach { url ->
@@ -250,12 +263,18 @@ fun LinkPreviewCardView(
     }
 
     val scrollingState = LocalChatListScrollingState.current
-    LaunchedEffect(url) {
-        if (loadState is LinkPreviewLoadState.Idle) {
-            if (shouldDeferMediaNetworkFetch(hasLocalHit = false, isScrolling = scrollingState.value)) {
-                delay(FAST_SCROLL_NETWORK_SETTLE_MS + 20L)
+    if (loadState is LinkPreviewLoadState.Idle) {
+        LaunchedEffect(url) {
+            if (Snapshot.withoutReadObservation { scrollingState.value }) {
+                snapshotFlow { scrollingState.value }.first { !it }
+                delay(180L)
             }
-            fetchPreview(force = false)
+            if (LinkPreviewCache.hasEntry(url)) {
+                val (ok, cached) = LinkPreviewCache.get(url)
+                loadState = if (ok && cached != null) LinkPreviewLoadState.Loaded(cached) else LinkPreviewLoadState.Failed
+            } else {
+                fetchPreview(force = false)
+            }
         }
     }
 
@@ -280,9 +299,7 @@ fun LinkPreviewCardView(
     }
 
     Box(
-        modifier = modifier
-            .fillMaxWidth()
-            .animateContentSize(spring(stiffness = Spring.StiffnessMediumLow))
+        modifier = modifier.fillMaxWidth()
     ) {
         when (val st = loadState) {
             is LinkPreviewLoadState.Loaded -> {
@@ -334,9 +351,8 @@ private fun RichLinkCardFace(
     val pageUrl = data.canonicalUrl.ifBlank { data.url.ifBlank { fallbackHost } }
     val siteLabel = data.siteName.ifBlank { data.hostname.ifBlank { fallbackHost } }
     val interactionSource = remember { MutableInteractionSource() }
-    val pressed by interactionSource.collectIsPressedAsState()
 
-    val cardShape = SquircleShape(24.dp)
+    val cardShape = RoundedCornerShape(20.dp)
     Surface(
         shape = cardShape,
         color = colors.bgCard,
@@ -345,14 +361,6 @@ private fun RichLinkCardFace(
         tonalElevation = 0.dp,
         modifier = Modifier
             .fillMaxWidth()
-            .then(
-                if (!colors.isDark) {
-                    Modifier.rokBotSoftShadow(shapeRadiusDp = 24.dp, blurRadius = 22.dp, offsetY = 4.dp, alpha = 0.035f)
-                } else {
-                    Modifier
-                }
-            )
-            .alpha(if (pressed) 0.60f else 1f)
             .clip(cardShape)
             .combinedClickable(
                 interactionSource = interactionSource,
@@ -365,24 +373,30 @@ private fun RichLinkCardFace(
             )
     ) {
         Column(modifier = Modifier.fillMaxWidth()) {
-            if (heroModel != null) {
-                val ctx = LocalContext.current
-                val heroRequest = remember(heroModel, pageUrl, data.imageDataUrl?.length, ctx) {
-                    ImageRequest.Builder(ctx)
-                        .data(heroModel)
-                        .size(720, 420)
-                        .memoryCacheKey("lp_hero:${pageUrl.hashCode()}_${data.imageDataUrl?.length ?: 0}")
-                        .build()
-                }
-                AsyncImage(
-                    model = heroRequest,
-                    contentDescription = data.title,
-                    contentScale = ContentScale.Crop,
+            if (!data.imageDataUrl.isNullOrBlank()) {
+                Box(
                     modifier = Modifier
                         .fillMaxWidth()
                         .aspectRatio(708f / 372f)
                         .background(colors.bgSurface2)
-                )
+                ) {
+                    if (heroModel != null) {
+                        val ctx = LocalContext.current
+                        val heroRequest = remember(heroModel, pageUrl, data.imageDataUrl?.length, ctx) {
+                            ImageRequest.Builder(ctx)
+                                .data(heroModel)
+                                .size(720, 420)
+                                .memoryCacheKey("lp_hero:${pageUrl.hashCode()}_${data.imageDataUrl?.length ?: 0}")
+                                .build()
+                        }
+                        AsyncImage(
+                            model = heroRequest,
+                            contentDescription = data.title,
+                            contentScale = ContentScale.Crop,
+                            modifier = Modifier.fillMaxSize()
+                        )
+                    }
+                }
             }
             Column(
                 modifier = Modifier
@@ -440,9 +454,8 @@ private fun LinkCardFace(
     val pageUrl = data.canonicalUrl.ifBlank { data.url.ifBlank { fallbackHost } }
     val siteLabel = data.siteName.ifBlank { data.hostname.ifBlank { fallbackHost } }
     val interactionSource = remember { MutableInteractionSource() }
-    val pressed by interactionSource.collectIsPressedAsState()
 
-    val cardShape = SquircleShape(24.dp)
+    val cardShape = RoundedCornerShape(20.dp)
     Surface(
         shape = cardShape,
         color = colors.bgCard,
@@ -451,14 +464,6 @@ private fun LinkCardFace(
         tonalElevation = 0.dp,
         modifier = Modifier
             .fillMaxWidth()
-            .then(
-                if (!colors.isDark) {
-                    Modifier.rokBotSoftShadow(shapeRadiusDp = 24.dp, blurRadius = 22.dp, offsetY = 4.dp, alpha = 0.035f)
-                } else {
-                    Modifier
-                }
-            )
-            .alpha(if (pressed) 0.60f else 1f)
             .clip(cardShape)
             .combinedClickable(
                 interactionSource = interactionSource,
@@ -518,7 +523,7 @@ private fun LinkCardFace(
 @Composable
 private fun LinkCompactLoadingFace(hostname: String) {
     val colors = RokBotPalette
-    val cardShape = SquircleShape(18.dp)
+    val cardShape = RoundedCornerShape(18.dp)
     Surface(
         shape = cardShape,
         color = colors.bgCard,
@@ -560,8 +565,7 @@ private fun LinkCompactUrlFallbackFace(
     val colors = RokBotPalette
     val haptics = rememberRokBotHaptics()
     val interactionSource = remember { MutableInteractionSource() }
-    val pressed by interactionSource.collectIsPressedAsState()
-    val cardShape = SquircleShape(18.dp)
+    val cardShape = RoundedCornerShape(18.dp)
     Surface(
         shape = cardShape,
         color = colors.bgCard,
@@ -570,7 +574,6 @@ private fun LinkCompactUrlFallbackFace(
         tonalElevation = 0.dp,
         modifier = Modifier
             .fillMaxWidth()
-            .alpha(if (pressed) 0.65f else 1f)
             .clip(cardShape)
             .combinedClickable(
                 interactionSource = interactionSource,
@@ -615,7 +618,9 @@ private fun LinkCompactUrlFallbackFace(
 }
 
 private val linkFaviconBitmapCache = object : LruCache<String, androidx.compose.ui.graphics.ImageBitmap>(64) {}
-private val linkHeroDataByteCache = object : LruCache<String, ByteArray>(32) {}
+private val linkHeroDataByteCache = object : LruCache<String, ByteArray>(16 * 1024 * 1024) {
+    override fun sizeOf(key: String, value: ByteArray): Int = value.size
+}
 
 @Composable
 private fun LinkCardFavicon(
@@ -633,8 +638,8 @@ private fun LinkCardFavicon(
     var decodedBitmap by remember(favKey) {
         mutableStateOf(favKey?.let { synchronized(linkFaviconBitmapCache) { linkFaviconBitmapCache.get(it) } })
     }
-    LaunchedEffect(favKey, faviconDataUrl) {
-        if (decodedBitmap == null && favKey != null && !faviconDataUrl.isNullOrBlank()) {
+    if (decodedBitmap == null && favKey != null && !faviconDataUrl.isNullOrBlank()) {
+        LaunchedEffect(favKey, faviconDataUrl) {
             val bmp = withContext(Dispatchers.Default) {
                 FaviconDecoder.decodeDataUrlToBitmap(faviconDataUrl)?.asImageBitmap()
             }
@@ -658,10 +663,15 @@ private fun LinkCardFavicon(
         }.getOrDefault("")
     }
     var cachedFallback by remember(origin) { mutableStateOf(InlineFaviconCache.peek(origin)) }
+    val scrollingState = LocalChatListScrollingState.current
     val needFallback = decodedBitmap == null && (!isRemoteUrl || remoteFailed)
-    LaunchedEffect(needFallback, origin, pageUrl) {
-        if (needFallback && origin.isNotBlank() && cachedFallback == null) {
-            cachedFallback = InlineFaviconCache.fetch(origin, pageUrl, null)
+    if (needFallback && origin.isNotBlank() && cachedFallback == null) {
+        LaunchedEffect(origin, pageUrl) {
+            if (Snapshot.withoutReadObservation { scrollingState.value }) {
+                snapshotFlow { scrollingState.value }.first { !it }
+                delay(180L)
+            }
+            cachedFallback = InlineFaviconCache.peek(origin) ?: InlineFaviconCache.fetch(origin, pageUrl, null)
         }
     }
 
@@ -725,8 +735,8 @@ private fun rememberDataUrlCoilModel(source: String?): Any? {
             }
         )
     }
-    LaunchedEffect(source, isBase64Data, cacheKey) {
-        if (isBase64Data && decoded == null && source != null && cacheKey != null) {
+    if (isBase64Data && decoded == null && source != null && cacheKey != null) {
+        LaunchedEffect(source, cacheKey) {
             val bytes = withContext(Dispatchers.Default) {
                 val b64 = source.substringAfter(";base64,")
                 runCatching { Base64.decode(b64, Base64.DEFAULT) }.getOrNull()

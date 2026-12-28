@@ -493,7 +493,7 @@ fun MessageBubbleView(
                             Box(
                                 modifier = (if (!hasTextBubble && nonImageAttachments.isEmpty() && imageAttachments.isEmpty()) bubbleModifier else Modifier)
                                     .widthIn(max = bubbleMaxWidth)
-                                    .alpha(sendingAlpha)
+                                    .then(if (sendingAlpha < 1f) Modifier.alpha(sendingAlpha) else Modifier)
                             ) {
                                 VoiceMemoPellet(
                                     ref = textOnlyRef,
@@ -517,7 +517,7 @@ fun MessageBubbleView(
                             Box(
                                 modifier = (if (!hasTextBubble && imageAttachments.isEmpty()) bubbleModifier else Modifier)
                                     .widthIn(max = bubbleMaxWidth)
-                                    .alpha(sendingAlpha)
+                                    .then(if (sendingAlpha < 1f) Modifier.alpha(sendingAlpha) else Modifier)
                             ) {
                                 AttachmentListSection(
                                     attachments = nonImageAttachments,
@@ -540,12 +540,11 @@ fun MessageBubbleView(
 
                         if (hasTextBubble) {
                             if (item.isUser) {
-                                Surface(
-                                    shape = bubbleShape,
-                                    color = bubbleColor,
+                                Box(
                                     modifier = bubbleModifier
                                         .widthIn(max = bubbleMaxWidth)
-                                        .alpha(sendingAlpha)
+                                        .then(if (sendingAlpha < 1f) Modifier.alpha(sendingAlpha) else Modifier)
+                                        .background(bubbleColor, bubbleShape)
                                 ) {
                                     Column(modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp)) {
                                         if (displayContent.isNotBlank()) {
@@ -583,12 +582,11 @@ fun MessageBubbleView(
 
                                 if (segments.isEmpty()) {
                                     if (hasEditedBadge) {
-                                        Surface(
-                                            shape = bubbleShape,
-                                            color = bubbleColor,
+                                        Box(
                                             modifier = bubbleModifier
                                                 .widthIn(max = bubbleMaxWidth)
-                                                .alpha(sendingAlpha)
+                                                .then(if (sendingAlpha < 1f) Modifier.alpha(sendingAlpha) else Modifier)
+                                                .background(bubbleColor, bubbleShape)
                                         ) {
                                             Column(modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp)) {
                                                 Text(
@@ -608,12 +606,11 @@ fun MessageBubbleView(
                                             val isLastSeg = segIdx == segments.lastIndex
                                             when (seg) {
                                                 is RichSegment.BubbleBlocks -> {
-                                                    Surface(
-                                                        shape = bubbleShape,
-                                                        color = bubbleColor,
+                                                    Box(
                                                         modifier = (if (segIdx == 0) bubbleModifier else Modifier)
                                                             .widthIn(max = bubbleMaxWidth)
-                                                            .alpha(sendingAlpha)
+                                                            .then(if (sendingAlpha < 1f) Modifier.alpha(sendingAlpha) else Modifier)
+                                                            .background(bubbleColor, bubbleShape)
                                                     ) {
                                                         Column(modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp)) {
                                                             RokBotMarkdownBlocks(
@@ -667,7 +664,7 @@ fun MessageBubbleView(
                             Box(
                                 modifier = (if (!hasTextBubble) bubbleModifier else Modifier)
                                     .widthIn(max = bubbleMaxWidth)
-                                    .alpha(sendingAlpha)
+                                    .then(if (sendingAlpha < 1f) Modifier.alpha(sendingAlpha) else Modifier)
                             ) {
                                 AttachmentListSection(
                                     attachments = imageAttachments,
@@ -705,8 +702,7 @@ fun MessageBubbleView(
                         }
                         if (showLinkPreviews && !item.isStreaming && externalPreviewUrls.isNotEmpty()) {
                             MessageLinkPreviewsColumn(
-                                content = externalPreviewUrls.joinToString("\n"),
-                                isStreaming = false,
+                                urls = externalPreviewUrls,
                                 repository = repository,
                                 fallbackToCompactUrl = linkLift.omitEmptyBubble,
                                 modifier = Modifier
@@ -987,7 +983,7 @@ fun CanvasPreviewCard(
     }
 
     val displayTitle = title ?: tr("交互式画布", "Interactive Canvas")
-    val cardShape = SquircleShape(24.dp)
+    val cardShape = RoundedCornerShape(20.dp)
     Surface(
         onClick = {
             haptics.tick()
@@ -998,15 +994,7 @@ fun CanvasPreviewCard(
         border = BorderStroke(RokBotSize.border, colors.borderSubtle),
         shadowElevation = 0.dp,
         tonalElevation = 0.dp,
-        modifier = modifier
-            .fillMaxWidth()
-            .then(
-                if (!colors.isDark) {
-                    Modifier.rokBotSoftShadow(shapeRadiusDp = 24.dp, blurRadius = 22.dp, offsetY = 4.dp, alpha = 0.035f)
-                } else {
-                    Modifier
-                }
-            )
+        modifier = modifier.fillMaxWidth()
     ) {
         Column(modifier = Modifier.fillMaxWidth()) {
             Box(
@@ -2126,7 +2114,7 @@ fun FileAttachmentCardView(
     val sizeLabel = ref.resolvedSizeBytes?.takeIf { it > 0L }?.let(::formatAttachmentBytes)
     val metaLine = listOfNotNull(extLabel, sizeLabel).joinToString(" · ")
 
-    val fileCardShape = SquircleShape(24.dp)
+    val fileCardShape = RoundedCornerShape(20.dp)
     Surface(
         shape = fileCardShape,
         color = colors.bgCard,
@@ -2135,13 +2123,6 @@ fun FileAttachmentCardView(
         tonalElevation = 0.dp,
         modifier = modifier
             .fillMaxWidth()
-            .then(
-                if (!colors.isDark) {
-                    Modifier.rokBotSoftShadow(shapeRadiusDp = 24.dp, blurRadius = 22.dp, offsetY = 4.dp, alpha = 0.035f)
-                } else {
-                    Modifier
-                }
-            )
             .alpha(if (pressed) 0.70f else 1f)
             .clip(fileCardShape)
             .combinedClickable(
@@ -3362,12 +3343,14 @@ fun ReasoningCardView(item: NormalizedChatItem.ReasoningCard) {
         else item.text.trim().lineSequence().filter { it.isNotBlank() }.lastOrNull()?.take(80)
     }
 
+    var userToggled by remember(item.entryId) { mutableStateOf(false) }
     Column(
-        modifier = Modifier.animateContentSize(animationSpec = tween(220))
+        modifier = if (userToggled) Modifier.animateContentSize(animationSpec = tween(220)) else Modifier
     ) {
         Surface(
             onClick = {
                 haptics.tick()
+                userToggled = true
                 expanded = !expanded
             },
             interactionSource = interactionSource,
@@ -4442,12 +4425,13 @@ internal fun CollapsibleUserMessage(
     val haptics = rememberRokBotHaptics()
     val collapsible = remember(displayContent) { shouldCollapseUserMessage(displayContent) }
     var expanded by remember(entryId) { mutableStateOf(false) }
+    var userToggled by remember(entryId) { mutableStateOf(false) }
     val renderedText = remember(displayContent, collapsible, expanded, findQuery) {
         if (!collapsible || expanded || findQuery.isNotBlank()) displayContent
         else collapseUserMessagePreview(displayContent)
     }
     Column(
-        modifier = if (collapsible) Modifier.animateContentSize(animationSpec = tween(220)) else Modifier
+        modifier = if (collapsible && userToggled) Modifier.animateContentSize(animationSpec = tween(220)) else Modifier
     ) {
         SandRichInlineText(
             raw = renderedText,
@@ -4471,6 +4455,7 @@ internal fun CollapsibleUserMessage(
                 modifier = Modifier
                     .clickable {
                         haptics.detent()
+                        userToggled = true
                         expanded = !expanded
                     }
                     .padding(vertical = 2.dp)

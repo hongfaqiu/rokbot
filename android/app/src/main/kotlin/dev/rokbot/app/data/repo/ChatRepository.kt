@@ -3286,11 +3286,13 @@ class ChatRepository(
                     val lastViewed = _chatState.value.initialLastViewedAt
                     val reachesBoundary = TranscriptNormalizer.windowReachesBoundary(list, res.nextBeforeSeq, lastViewed)
                     val normalized = TranscriptNormalizer.normalizeTranscript(list, threadCounts = nextCounts)
-                    // Pre-warm Markdown block cache off the main thread for newly loaded assistant bubbles
+                    // Pre-warm Markdown block + rich inline caches off the main thread for newly loaded assistant bubbles
+                    val isDarkTheme = _homeState.value.appearance == "dark"
                     res.entries.take(60).forEach { entry ->
                         val text = entry.content
                         if (!text.isNullOrBlank() && entry.role != "user") {
                             dev.rokbot.app.ui.chat.RokBotMarkdownParser.parseBlocks(text)
+                            dev.rokbot.app.ui.chat.prewarmRichInlineParagraphs(text, isDark = isDarkTheme)
                         }
                     }
                     _chatState.update {
