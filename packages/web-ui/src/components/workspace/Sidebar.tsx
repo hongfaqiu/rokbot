@@ -1924,6 +1924,9 @@ export const Sidebar: React.FC<{ isCompact?: boolean }> = ({ isCompact = false }
               const isMenuOpen = sectionMenuId === section.id;
               const isFirst = secIndex === 0;
               const isLast = secIndex === officialSections.custom.length - 1;
+              const secHasUnread = items.some(
+                (a) => classifyAgentGroup(a) === 'unread' || a.hasUnread || (a.unreadCount ?? 0) > 0,
+              );
 
               return (
                 <section
@@ -2043,6 +2046,13 @@ export const Sidebar: React.FC<{ isCompact?: boolean }> = ({ isCompact = false }
                           >
                             {items.length}
                           </span>
+                          {secCollapsed && secHasUnread && (
+                            <span
+                              data-testid={`sidebar-section-unread-dot-${section.id}`}
+                              title={bi('有未读消息', 'Unread messages', lang)}
+                              className="rok-running-pulse w-1.5 h-1.5 rounded-full bg-[#1084FE] shrink-0"
+                            />
+                          )}
                         </button>
                         <div className="flex items-center gap-0.5 opacity-70 sm:opacity-0 sm:group-hover/sec:opacity-100 focus-within:opacity-100 transition-opacity shrink-0">
                           <button
@@ -2172,6 +2182,9 @@ export const Sidebar: React.FC<{ isCompact?: boolean }> = ({ isCompact = false }
             {/* Other / Ungrouped Bots section */}
             {officialSections.others.length > 0 && (() => {
               const othersCollapsed = Boolean(collapsedSections.custom?.['__others__']);
+              const othersHasUnread = officialSections.others.some(
+                (a) => classifyAgentGroup(a) === 'unread' || a.hasUnread || (a.unreadCount ?? 0) > 0,
+              );
               const hasTopSections =
                 pinnedAgents.length > 0 || officialSections.custom.length > 0;
               const othersLabel = hasTopSections
@@ -2194,6 +2207,13 @@ export const Sidebar: React.FC<{ isCompact?: boolean }> = ({ isCompact = false }
                       <span className="text-[11px] font-mono px-1.5 py-0 rounded-full bg-[var(--rok-bg-surface-2)] text-[var(--rok-text-muted)] shrink-0 whitespace-nowrap">
                         {officialSections.others.length}
                       </span>
+                      {othersCollapsed && othersHasUnread && (
+                        <span
+                          data-testid="sidebar-section-unread-dot-others"
+                          title={bi('有未读消息', 'Unread messages', lang)}
+                          className="rok-running-pulse w-1.5 h-1.5 rounded-full bg-[#1084FE] shrink-0"
+                        />
+                      )}
                     </span>
                     <ChevronDown
                       className={`w-3.5 h-3.5 shrink-0 transition-transform duration-200 ${
