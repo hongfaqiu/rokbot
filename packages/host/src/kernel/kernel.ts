@@ -21,6 +21,7 @@ import { assertSafeEndpointUrlSync, assertSafeFetchUrl, type DnsLookupFn } from 
 import { HttpError } from '../util/http.js';
 import { uuid } from '../util/ids.js';
 import { TurnLifecycle, type TurnGeneration } from './turn-lifecycle.js';
+import { deferContextImages, MAX_CONTEXT_IMAGES, planContextImages, type ContextImageReference } from './engine/image-context.js';
 import { admitPrompt, promptAcceptanceStatus, type SendPromptInput } from './prompt-admission.js';
 import { ApprovalExpirySweeper } from './approval-expiry.js';
 import {
@@ -38,8 +39,11 @@ import {
 } from './voice-tools.js';
 import type { TeachSynthesisInput, TeachSynthesisOutput } from './teach.js';
 import { computeUsageCostUsd } from './model-pricing.js';
-import { AutoCompactionController, compactMessagesInPlaceForOverflow } from './compaction.js';
-import { pruneHistoricalToolResults, pruneToolMessagesForWindow } from './context-pruning.js';
+import { AutoCompactionController, autoCompactionThreshold, compactMessagesInPlaceForOverflow } from './compaction.js';
+import {
+  contextReminder, planContext, stablePrefixMessageDigest, type ContextRebuildReason, type SentPrefixState,
+} from './context-planner.js';
+export { stablePrefixMessageDigest } from './context-planner.js';
 import { isAnyComputerControlToolName } from './computer-tools.js';
 import type { CuaRelay } from './cua-relay.js';
 import {
@@ -109,7 +113,6 @@ import {
   LENGTH_REASONING_TRUNCATION_PROMPT,
   messageDigest,
   ModelObservationRecorder,
-  optimizeMessageImages,
   parseGoalStatusMarker,
   parseParkedBatch,
   partitionDeferredTools,
@@ -118,9 +121,6 @@ import {
   PlanModeManager,
   promisesLaterReport,
   READ_ONLY_CONCURRENT_TOOLS,
-  REBUILD_MAX_STALE_IMAGES,
-  REBUILD_MIN_SAVED_TOKENS,
-  rebuildPaysOff,
   recordToolCallOrder,
   RepeatToolReminderTracker,
   resolveMaxSteps,
@@ -132,7 +132,6 @@ import {
   SpanCollector,
   StreamingToolPrefetcher,
   summarizeToolDetail,
-  UNCACHED_REBUILD_MIN_SAVED_TOKENS,
   type SessionProjection,
   type SceneDigestResult,
   type SceneLogEntry,
@@ -307,16 +306,6 @@ function capToolResultContent(
   return `${truncateUtf16Safe(s, 24_000)}\n...[truncated at 32 KB]...\n${sliceEndUtf16Safe(s, 4_000)}`;
 }
 
-interface SentPrefixState {
-  sourceHashes: string[];
-  messages: ChatMessage[];
-  rebuiltTokens: number;
-  appends: number;
-  tools?: ToolSpec[];
-  model?: string;
-  providerId?: string;
-}
-
 export function computeActiveTranscriptWindow(
   contextWindowTokens?: number,
   opts?: { voiceCallMode?: boolean },
@@ -331,26 +320,6 @@ export function computeActiveTranscriptWindow(
   if (win >= 256_000) return { limit: 1200, windowStride: 320 };
   if (win >= 128_000) return { limit: 600, windowStride: 160 };
   return { limit: 300, windowStride: 80 };
-}
-
-export function stablePrefixMessageDigest(msg: ChatMessage): string {
-  if (msg.role === 'assistant') {
-    return messageDigest({
-      role: msg.role,
-      content: msg.content,
-      ...(msg.toolCalls ? { toolCalls: msg.toolCalls } : {}),
-    });
-  }
-  if (msg.role === 'tool') {
-    return messageDigest({
-      role: msg.role,
-      toolCallId: msg.toolCallId,
-      name: msg.name,
-      content: msg.content,
-      ...(msg.isError === true ? { isError: true } : {}),
-    });
-  }
-  return messageDigest(msg);
 }
 
 function stripEphemeralReasoningForPrefixCache(messages: ChatMessage[]): ChatMessage[] {
@@ -580,6 +549,8 @@ interface StoredApproval {
 
 interface TurnOptions {
   hiddenPrompt?: string;
+  /** Host completion/recovery notices have no separate user transcript entry. */
+  contextNotice?: boolean;
   role?: PromptRole;
   isOnboarding?: boolean;
   pendingWorkKey?: string;
@@ -606,6 +577,8 @@ export interface AttachmentReader {
   resolveAttachmentFile(agentId: string, rawPath: string): {
     absPath: string;
     size: number;
+    mtimeMs?: number;
+    ctimeMs?: number;
     contentType: string;
     name: string;
   };
@@ -620,7 +593,7 @@ interface RawAttachmentRef {
 }
 
 const MAX_PROMPT_IMAGE_BYTES = 20 * 1024 * 1024;
-const MAX_PROMPT_IMAGES_PER_TURN = 8;
+const MAX_PROMPT_IMAGES_PER_TURN = MAX_CONTEXT_IMAGES;
 const MAX_PROMPT_TEXT_EXCERPT_BYTES = 32 * 1024;
 const ESTIMATED_IMAGE_TOKENS = 1000;
 
@@ -891,6 +864,7 @@ export class AgentKernel {
       cacheWriteTokens: number;
       outputTokens: number;
       contextWindowTokens: number;
+      summaryThresholdTokens?: number;
       model: string;
       providerId: string;
       providerName: string;
@@ -899,6 +873,7 @@ export class AgentKernel {
       inFlight: boolean;
       cacheStatus?: PrefixCacheStatus;
       cacheBreakReason?: PrefixBreakReason;
+      rebuildReason?: ContextRebuildReason;
     }
   >();
   private readonly lastObservedWorkerContext = new Map<
@@ -1107,8 +1082,10 @@ export class AgentKernel {
     this.idleCompaction = new IdleCompactionScheduler(
       {
         isRunning: (agentId) => this.turns.busy(agentId),
-        getContextWindowTokens: (agentId) =>
-          this.router.resolveCandidates(agentId)[0]?.contextWindowTokens ?? 128_000,
+        getContextWindowTokens: (agentId) => {
+          const candidate = this.router.resolveCandidates(agentId)[0];
+          return autoCompactionThreshold(candidate) === 0 ? null : candidate?.contextWindowTokens ?? 128_000;
+        },
         getMinIdleMs: (agentId) => {
           if (idleTtlOverrideMs !== null) return idleTtlOverrideMs;
           const cand = this.router.resolveCandidates(agentId)[0];
@@ -1121,7 +1098,7 @@ export class AgentKernel {
         hasMicroCompactableBloat: (agentId) => hasMicroCompactableBloat(this.db, agentId),
         compactAgent: async (agentId, estimatedTokens) => {
           const rec = this.db.getAgentRecord(agentId);
-          if (!rec || !this.db.db.open) return false;
+          if (!rec || !this.db.db.open || autoCompactionThreshold(this.router.resolveCandidates(agentId)[0]) === 0) return false;
           const micro = microCompactTranscript({
             db: this.db,
             spillStore: this.toolSpills,
@@ -1138,7 +1115,9 @@ export class AgentKernel {
           }
           const remainingEstimated = Math.max(0, estimatedTokens - micro.estimatedSavedTokens);
           await this.memoryExtractor.flushBeforeCompaction(agentId);
-          const win = this.router.resolveCandidates(agentId)[0]?.contextWindowTokens ?? 128_000;
+          const candidate = this.router.resolveCandidates(agentId)[0];
+          if (autoCompactionThreshold(candidate) === 0) return micro.compacted;
+          const win = candidate?.contextWindowTokens ?? 128_000;
           const res =
             remainingEstimated >= Math.floor(win * 0.5)
               ? this.compactor.compactIfNeeded({
@@ -1148,6 +1127,7 @@ export class AgentKernel {
                   summaryThresholdTokens: Math.floor(win * 0.5),
                 })
               : { compacted: false };
+          if (res.compacted) this.invalidateSentPrefixState(agentId);
           const compactedWorkers = await this.compactIdleWorkersForAgent(agentId, 65).catch(() => 0);
           return micro.compacted || res.compacted || compactedWorkers > 0;
         },
@@ -1191,7 +1171,7 @@ export class AgentKernel {
             .filter(Boolean)
             .join('\n');
           void this.runHiddenTurn(job.agentId, conv.ownerUserId, wakeupNotice, {
-            role: 'parent',
+            role: 'parent', contextNotice: true,
           }).catch(() => undefined);
         }
       },
@@ -1378,7 +1358,7 @@ export class AgentKernel {
           if (!existingBuf && (!otherRunning || coalesceMs === 0)) {
             const wakePrompt = this.formatCoalescedWorkerWakePrompt([item]);
             void this.runHiddenTurn(convId, ownerId, wakePrompt, {
-              role: 'parent',
+              role: 'parent', contextNotice: true,
               ...(groupSpeakerIds ? { groupSpeakerIds } : {}),
             });
           } else if (existingBuf) {
@@ -3549,7 +3529,10 @@ export class AgentKernel {
     agentId: string,
     userId: string,
     promptText: string,
-    opts: { role?: PromptRole; isOnboarding?: boolean; resumeAttempts?: number; groupSpeakerIds?: string[]; recoveredEntries?: PendingWorkEntry[] } = {},
+    opts: {
+      role?: PromptRole; isOnboarding?: boolean; resumeAttempts?: number; groupSpeakerIds?: string[];
+      recoveredEntries?: PendingWorkEntry[]; contextNotice?: boolean;
+    } = {},
   ): Promise<void> {
     if (!this.db.db.open || this.pendingWorkLedger.shuttingDown) {
       if (opts.isOnboarding) this.onboardingInFlight.delete(agentId);
@@ -3584,6 +3567,7 @@ export class AgentKernel {
         );
     void this.executeTurn(agentId, userId, promptText, undefined, {
       hiddenPrompt: promptText,
+      contextNotice: opts.contextNotice || Boolean(opts.recoveredEntries?.length),
       role: opts.role,
       isOnboarding: opts.isOnboarding,
       pendingWorkKey: queuedWorkKey,
@@ -3974,13 +3958,13 @@ export class AgentKernel {
     }
 
     if (status === 'completed' && totalUsage.input > 0) {
-      const cands = this.router.resolveCandidates(agentId);
-      const summaryThreshold = cands[0]?.summaryThresholdTokens ?? 96_000;
-      const latestInputTokens =
-        this.lastObservedContext.get(agentId)?.inputTokens || this.inspectContext(agentId).usedTokens;
-      if (latestInputTokens >= summaryThreshold) {
-        await this.memoryExtractor.flushBeforeCompaction(agentId);
-      }
+      const summaryThreshold = autoCompactionThreshold(this.router.resolveCandidates(agentId)[0]);
+      const observed = this.lastObservedContext.get(agentId);
+      // A scenario route or actual fallback can have stricter policy than the default chat route.
+      if (summaryThreshold <= 0 || observed?.summaryThresholdTokens === 0) return;
+      const latestInputTokens = observed?.inputTokens || this.inspectContext(agentId).usedTokens;
+      if (!this.compactor.shouldCompact(agentId, latestInputTokens, summaryThreshold)) return;
+      await this.memoryExtractor.flushBeforeCompaction(agentId);
       const cmpRes = await this.compactor.compactIfNeededAsync({
         agentId,
         ownerUserId: agent.ownerUserId,
@@ -4012,12 +3996,13 @@ export class AgentKernel {
     const warmMessages =
       cached && cached.messages.length >= 2
         ? cached.messages
-        : this.buildChatHistory(agentId, agent, {
+        : planContextImages(this.buildChatHistory(agentId, agent, {
             role: 'parent',
             userId: agent.ownerUserId,
             includeUserTimestamps: true,
             pinSystemBaseline: true,
-          });
+            deferImageReads: true,
+          }));
     if (warmMessages.length < 2) return undefined;
     const windowLimit = chatCandidate?.contextWindowTokens ?? 128_000;
     if (estimateChatMessagesSize(warmMessages).tokens >= Math.floor(windowLimit * 0.92)) {
@@ -4374,7 +4359,7 @@ export class AgentKernel {
     if (this.pendingWorkLedger.shuttingDown || !this.db.db.open || pending.items.length === 0) return;
     const wakePrompt = this.formatCoalescedWorkerWakePrompt(pending.items);
     void this.runHiddenTurn(convId, pending.ownerId, wakePrompt, {
-      role: 'parent',
+      role: 'parent', contextNotice: true,
       ...(pending.groupSpeakerIds ? { groupSpeakerIds: pending.groupSpeakerIds } : {}),
     });
   }
@@ -4382,7 +4367,7 @@ export class AgentKernel {
   private resolveUserAttachments(
     conversationAgentId: string,
     refs: RawAttachmentRef[],
-    opts?: { skipImageLoad?: boolean },
+    opts?: { skipImageLoad?: boolean; imageRefs?: ContextImageReference[] },
   ): {
     notes: string[];
     images: { mimeType: string; base64: string }[];
@@ -4397,6 +4382,9 @@ export class AgentKernel {
       seenPaths.add(rawPath);
 
       let resolvedAbsPath = rawPath;
+      let resolvedMtimeMs: number | undefined;
+      let resolvedCtimeMs: number | undefined;
+      let attachmentResolved = false;
       let resolvedSize = typeof ref.sizeBytes === 'number' ? ref.sizeBytes : 0;
       let resolvedName = (ref.name && ref.name.trim()) || path.basename(rawPath) || 'attachment';
       let resolvedMime = (ref.mimeType && ref.mimeType.trim().toLowerCase()) || mimeForFilename(resolvedName);
@@ -4406,6 +4394,9 @@ export class AgentKernel {
         try {
           const meta = this.attachments.resolveAttachmentFile(conversationAgentId, rawPath);
           resolvedAbsPath = meta.absPath;
+          resolvedMtimeMs = meta.mtimeMs;
+          resolvedCtimeMs = meta.ctimeMs;
+          attachmentResolved = true;
           resolvedSize = meta.size;
           if (!ref.name) resolvedName = meta.name;
           if (!ref.mimeType || resolvedMime === 'application/octet-stream') {
@@ -4423,9 +4414,17 @@ export class AgentKernel {
       const isSupportedImage =
         MULTIMODAL_IMAGE_MIMES.has(resolvedMime) &&
         resolvedSize <= MAX_PROMPT_IMAGE_BYTES &&
-        images.length < MAX_PROMPT_IMAGES_PER_TURN;
+        (opts?.imageRefs?.length ?? images.length) < MAX_PROMPT_IMAGES_PER_TURN;
 
-      if (isSupportedImage && this.attachments) {
+      if (isSupportedImage && this.attachments && (!opts?.imageRefs || attachmentResolved)) {
+        if (opts?.imageRefs) {
+          opts.imageRefs.push({
+            path: resolvedAbsPath, mimeType: resolvedMime, sizeBytes: resolvedSize,
+            mtimeMs: resolvedMtimeMs, ctimeMs: resolvedCtimeMs,
+          });
+          notes.push(`[Attached image: "${resolvedName}" (${resolvedMime}, path: "${promptPath}")]`);
+          continue;
+        }
         if (opts?.skipImageLoad) {
           notes.push(
             `[Earlier image omitted from context to reduce request size: "${resolvedName}" (path: "${promptPath}"); ask or re-read the file if needed.]`,
@@ -4488,14 +4487,18 @@ export class AgentKernel {
     conversationAgentId: string,
     text: string,
     refs: RawAttachmentRef[],
-    opts?: { skipImageLoad?: boolean },
+    opts?: { skipImageLoad?: boolean; deferImageReads?: boolean },
   ): ChatMessage {
     if (refs.length === 0) {
       return { role: 'user', content: text };
     }
-    const { notes, images } = this.resolveUserAttachments(conversationAgentId, refs, opts);
+    const imageRefs = opts?.deferImageReads ? [] as ContextImageReference[] : undefined;
+    const { notes, images } = this.resolveUserAttachments(conversationAgentId, refs, { ...opts, imageRefs });
     const noteText = notes.join('\n\n');
     const content = text && noteText ? `${text}\n\n${noteText}` : text || noteText;
+    if (imageRefs?.length) {
+      return deferContextImages(content, imageRefs, (ref) => this.readImageForVisionFeedback(ref));
+    }
     return images.length > 0 ? { role: 'user', content, images } : { role: 'user', content };
   }
 
@@ -4655,22 +4658,31 @@ export class AgentKernel {
   }
 
   private setSentPrefixState(key: string, state: SentPrefixState): void {
-    const persisted: SentPrefixState = {
-      sourceHashes: state.sourceHashes,
-      messages: stripEphemeralReasoningForPrefixCache(state.messages),
-      rebuiltTokens: state.rebuiltTokens,
-      appends: state.appends,
-      ...(state.tools ? { tools: state.tools } : {}),
-      ...(state.model ? { model: state.model } : {}),
-      ...(state.providerId ? { providerId: state.providerId } : {}),
-    };
+    // Keep the exact normalized request, including post-pruning previews. The
+    // transcript and warm-summary projection remain separate from this snapshot.
     this.sentPrefixStates.delete(key);
-    this.sentPrefixStates.set(key, persisted);
+    this.sentPrefixStates.set(key, state);
     while (this.sentPrefixStates.size > AgentKernel.MAX_SENT_PREFIX_CACHE_ENTRIES) {
       const oldest = this.sentPrefixStates.keys().next().value;
       if (oldest === undefined) break;
       this.sentPrefixStates.delete(oldest);
     }
+  }
+
+  private planRequestContext(
+    agentId: string, messages: ChatMessage[], previous: SentPrefixState | null,
+    maxContextTokens: number, signal: AbortSignal, scope: string, retentionMs: number,
+    compactionSeq = 0,
+  ) {
+    return planContext(messages, {
+      previous, maxContextTokens, signal, compactionSeq,
+      isCold: (prefixMessages) => retentionMs <= 0 ||
+        this.contextCacheTracker.predict({ scope, prefixMessages, retentionMs }) === 'likely-cold',
+      onEvictOversized: (message) => {
+        const record = this.toolSpills.save(agentId, message.name || 'tool', message.content);
+        return this.toolSpills.formatPreview(message.content, record, { headChars: 400, tailChars: 200 });
+      },
+    });
   }
 
   private activateDeferredTools(convId: string, names: string[]): void {
@@ -4851,6 +4863,7 @@ export class AgentKernel {
       injectedUserPrompt?: string;
       includeUserTimestamps?: boolean;
       pinSystemBaseline?: boolean;
+      deferImageReads?: boolean;
       isOnboarding?: boolean;
       externalMemorySection?: string | null;
     },
@@ -5082,7 +5095,9 @@ export class AgentKernel {
       }
     }
 
-    const skipAgedImages = process.env.ROKBOT_IMAGE_OPTIMIZE !== '0';
+    // Only legacy, unplanned views (including voice) need early image loading.
+    // Planned chat retains every eligible reference until the final wire pass.
+    const skipAgedImages = !opts?.deferImageReads && process.env.ROKBOT_IMAGE_OPTIMIZE !== '0';
     const recentUserIndices = new Set<number>();
     const recentAttUserIndices = new Set<number>();
     if (skipAgedImages) {
@@ -5111,6 +5126,8 @@ export class AgentKernel {
     let pendingTimestampMs: number | undefined;
     let pendingSkipImageLoad = false;
     let pendingToolCalls: ToolCall[] = [];
+    let pendingToolBatch: string | undefined;
+    const pendingToolOrder = new Map<string, number>();
     const emittedToolResultIds = new Set<string>();
     const degradedAssistantMsgs = new WeakSet<ChatMessage>();
     const assistantContentSegments = new WeakMap<
@@ -5176,7 +5193,7 @@ export class AgentKernel {
           conversationAgentId,
           textWithTs,
           pendingRefs,
-          pendingSkipImageLoad ? { skipImageLoad: true } : undefined,
+          { skipImageLoad: pendingSkipImageLoad, deferImageReads: opts?.deferImageReads },
         ),
       );
       pendingRefs = [];
@@ -5191,6 +5208,11 @@ export class AgentKernel {
     const flushToolCalls = () => {
       if (pendingToolCalls.length === 0) return;
       const calls = pendingToolCalls;
+      if (pendingToolBatch) {
+        calls.sort((a, b) => (pendingToolOrder.get(a.id) ?? 0) - (pendingToolOrder.get(b.id) ?? 0));
+        pendingToolOrder.clear();
+        pendingToolBatch = undefined;
+      }
       pendingToolCalls = [];
       const keptCalls: ToolCall[] = [];
       const degradedCalls: ToolCall[] = [];
@@ -5248,8 +5270,17 @@ export class AgentKernel {
 
       if (e.kind === 'tool-call') {
         flushPending();
-        const tc = e as { toolCallId?: string; name?: string; input?: Record<string, unknown> };
+        const tc = e as {
+          toolCallId?: string; name?: string; input?: Record<string, unknown>;
+          toolBatchId?: string; toolBatchIndex?: number;
+        };
+        // Sequential execution can interleave result rows with later calls from
+        // the same assistant message. Keep that original group and model order.
+        const batch = opts?.voiceCallMode ? undefined : tc.toolBatchId;
+        if (pendingToolBatch !== batch) flushToolCalls();
         if (tc.toolCallId && tc.name && toolResultById.has(tc.toolCallId)) {
+          pendingToolBatch = batch;
+          if (batch) pendingToolOrder.set(tc.toolCallId, tc.toolBatchIndex ?? 0);
           pendingToolCalls.push({
             id: tc.toolCallId,
             name: tc.name,
@@ -5264,8 +5295,8 @@ export class AgentKernel {
         if (tr.toolCallId && emittedToolResultIds.has(tr.toolCallId)) {
           continue;
         }
-        // If tool-call was accumulated just before this, flush it now
-        if (pendingToolCalls.some((c) => c.id === tr.toolCallId)) {
+        // Old rows have no step identity. Preserve their legacy grouping.
+        if (!pendingToolBatch && pendingToolCalls.some((c) => c.id === tr.toolCallId)) {
           flushToolCalls();
           continue;
         }
@@ -5386,7 +5417,7 @@ export class AgentKernel {
               conversationAgentId,
               msgText,
               combinedRefs,
-              skipImgLoad ? { skipImageLoad: true } : undefined,
+              { skipImageLoad: skipImgLoad, deferImageReads: opts?.deferImageReads },
             ),
           );
           lastAssistantHasDegradedToolNote = false;
@@ -5625,18 +5656,22 @@ export class AgentKernel {
       scenario,
       syncedAttachments,
       injectedUserPrompt: turnOpts?.hiddenPrompt,
+      deferImageReads: true,
       includeUserTimestamps: true,
       pinSystemBaseline: true,
       isOnboarding: turnOpts?.isOnboarding,
       externalMemorySection,
     });
     const lastMsg = messages[messages.length - 1];
+    if (turnOpts?.contextNotice && turnOpts.hiddenPrompt?.trim() && lastMsg?.role === 'user') {
+      contextReminder(lastMsg);
+    }
     const hasNonSystem = messages.some((m) => m.role !== 'system');
     if (lastMsg && (lastMsg.role === 'assistant' || lastMsg.role === 'tool' || !hasNonSystem)) {
-      messages.push({
+      messages.push(contextReminder({
         role: 'user',
         content: '[System: Continue the conversation based on the latest completed action and respond to the user if needed.]',
-      });
+      }));
     }
     const isHiddenTurn = Boolean(turnOpts?.hiddenPrompt);
     const isSilenceAllowedTurn =
@@ -5775,7 +5810,7 @@ export class AgentKernel {
     const prefixCacheKey = `${convId}:${speaker.id}:${scenario ?? 'chat'}`;
     let sentState: SentPrefixState | null = this.getSentPrefixState(prefixCacheKey);
     const cachedToolsByVision = new Map<boolean, ToolSpec[]>();
-    const cachedSourceHashes: string[] = [];
+    const addReminder = (message: ChatMessage) => messages.push(contextReminder(message));
     turn.assertLive();
     const steerHandle: TurnSteerHandle | null = !isGroup ? this.turnSteer.registerTurn(convId) : null;
     const sealSteering = (discard = false) => {
@@ -5962,6 +5997,7 @@ export class AgentKernel {
         profileId: 'prof-demo',
         model: 'rokbot-demo-1',
         contextWindowTokens: 128_000,
+        summaryThresholdTokens: autoCompactionThreshold(activeCandidate),
       };
       let lastCandidateOrigin: ReasoningOrigin | undefined;
 
@@ -5998,142 +6034,38 @@ export class AgentKernel {
         maxConcurrency: 8,
         isReadOnly: (tc) => this.tools.isReadOnlyTool(speaker.id, tc.name, tc.arguments, { userId }),
       });
-      if (cachedSourceHashes.length > messages.length) {
-        cachedSourceHashes.length = 0;
-      }
-      for (let hi = cachedSourceHashes.length; hi < messages.length; hi++) {
-        cachedSourceHashes.push(stablePrefixMessageDigest(messages[hi]!));
-      }
-      const sourceHashes = cachedSourceHashes.slice();
-      const prevSent: SentPrefixState | null = sentState;
-      let commonLen = 0;
-      if (prevSent) {
-        const maxCommon = Math.min(prevSent.sourceHashes.length, sourceHashes.length);
-        while (commonLen < maxCommon && prevSent.sourceHashes[commonLen] === sourceHashes[commonLen]) {
-          commonLen += 1;
-        }
-      }
       const activeApiFormat = activeCandidate?.provider?.apiFormat ?? activeCandidate?.providerConfig?.apiFormat ?? '';
       const activeScope = `${activeCandidate?.providerId ?? lastCandidateInfo.providerId}\n${activeCandidate?.model ?? lastCandidateInfo.model}`;
       const cacheRetentionMs = this.resolvePromptCacheRetentionMs(
         activeApiFormat,
         activeCandidate?.model ?? lastCandidateInfo.model,
       );
-      let candidateRequestMessages: ChatMessage[];
-      let nextSentState: SentPrefixState;
-      const computeFreshPruned = (): Promise<ChatMessage[]> =>
-        optimizeMessageImages(
-          pruneHistoricalToolResults(messages, {
-            maxContextTokens: windowLimit,
-            phase2ActivateRatio: 0.55,
-            onEvictOversized: (m) => {
-              const rec = this.toolSpills.save(convId, m.name || 'tool', m.content);
-              return this.toolSpills.formatPreview(m.content, rec, { headChars: 400, tailChars: 200 });
-            },
-          }),
-          { signal: stepSignal },
-        );
-      if (prevSent && commonLen >= 2 && commonLen <= prevSent.messages.length) {
-        const reusedPrefix =
-          commonLen === prevSent.messages.length
-            ? prevSent.messages
-            : prevSent.messages.slice(0, commonLen);
-        const appended = await optimizeMessageImages(
-          [...reusedPrefix, ...messages.slice(commonLen)],
-          { startIndex: commonLen, prune: false, signal: stepSignal },
-        );
-        const keptSize = estimateChatMessagesSize(appended);
-        const cachePrediction =
-          cacheRetentionMs > 0
-            ? this.contextCacheTracker.predict({
-                scope: activeScope,
-                prefixMessages: reusedPrefix,
-                retentionMs: cacheRetentionMs,
-              })
-            : 'likely-cold';
-        const cacheLikelyCold = cachePrediction === 'likely-cold';
-        let totalToolChars = 0;
-        for (let ti = 0; ti < appended.length; ti++) {
-          const tm = appended[ti]!;
-          if (tm.role === 'tool' && typeof tm.content === 'string') {
-            totalToolChars += tm.content.length;
-          }
-        }
-        const maxToolTokens = totalToolChars * 3;
-        const minSavedForRebuild = cacheLikelyCold
-          ? UNCACHED_REBUILD_MIN_SAVED_TOKENS
-          : REBUILD_MIN_SAVED_TOKENS;
-        const mayNeedRebuild =
-          (keptSize.tokens > windowLimit && (totalToolChars > 0 || keptSize.images > 0)) ||
-          keptSize.images >= REBUILD_MAX_STALE_IMAGES ||
-          (keptSize.images > 0 && cacheLikelyCold) ||
-          maxToolTokens >= minSavedForRebuild;
-        if (!mayNeedRebuild) {
-          candidateRequestMessages = appended;
-          nextSentState = {
-            sourceHashes,
-            messages: appended,
-            rebuiltTokens: prevSent.rebuiltTokens,
-            appends: prevSent.appends + 1,
-          };
-        } else {
-          const freshPruned = await computeFreshPruned();
-          const freshSize = estimateChatMessagesSize(freshPruned);
-          const overTokens = keptSize.tokens > windowLimit && freshSize.tokens <= windowLimit;
-          if (!overTokens && !rebuildPaysOff(keptSize, freshSize, prevSent.rebuiltTokens, prevSent.appends, cacheLikelyCold)) {
-            candidateRequestMessages = appended;
-            nextSentState = {
-              sourceHashes,
-              messages: appended,
-              rebuiltTokens: prevSent.rebuiltTokens,
-              appends: prevSent.appends + 1,
-            };
-          } else {
-            candidateRequestMessages = freshPruned;
-            nextSentState = {
-              sourceHashes,
-              messages: freshPruned,
-              rebuiltTokens: freshSize.tokens,
-              appends: 0,
-            };
-          }
-        }
-      } else {
-        const freshPruned = await computeFreshPruned();
-        candidateRequestMessages = freshPruned;
-        nextSentState = {
-          sourceHashes,
-          messages: freshPruned,
-          rebuiltTokens: estimateChatMessagesSize(freshPruned).tokens,
-          appends: 0,
-        };
-      }
-      const pruned = pruneToolMessagesForWindow(candidateRequestMessages, {
-        maxContextTokens: windowLimit,
-      });
-
       const stepCompactionSeq = this.db.getLatestActiveCompaction(convId)?.seq ?? 0;
-      const curFingerprint: RequestFingerprint = {
-        providerId: activeCandidate?.providerId ?? lastCandidateInfo.providerId,
-        model: activeCandidate?.model ?? lastCandidateInfo.model,
-        effort: String(stepEffortOverride ?? activeCandidate?.effort ?? 'default'),
-        toolsDigest: messageDigest(sortToolsDeterministically(offeredTools)),
-        systemDigest: pruned.messages[0] ? stablePrefixMessageDigest(pruned.messages[0]) : '',
-        firstHistoryDigest: pruned.messages[1] ? stablePrefixMessageDigest(pruned.messages[1]) : '',
-        compactionSeq: stepCompactionSeq,
-        messageCount: pruned.messages.length,
-      };
-      const expectedCacheStatus = classifyPrefixCacheStatus(
-        this.lastRequestFingerprints.get(prefixCacheKey),
-        curFingerprint,
-      );
-      this.setLastRequestFingerprint(prefixCacheKey, curFingerprint);
-
+      const plan = await this.planRequestContext(
+        convId, messages, sentState, windowLimit, stepSignal, activeScope, cacheRetentionMs, stepCompactionSeq,
+      ).catch((error) => {
+        // A pivot can arrive while an image is being compressed, before the
+        // provider stream's error handler has been installed.
+        if (pivoted && !signal.aborted) return null;
+        throw error;
+      });
       turn.assertLive();
-      if (pivoted) {
+      if (!plan || pivoted) {
         turnState.stepIndex--;
         continue;
       }
+      const toolsDigest = messageDigest(sortToolsDeterministically(offeredTools));
+      const requestFingerprint = (): RequestFingerprint => ({
+        providerId: lastCandidateInfo.providerId,
+        model: lastCandidateInfo.model,
+        effort: String(stepEffortOverride ?? activeCandidate?.effort ?? 'default'),
+        toolsDigest,
+        systemDigest: plan.messages[0] ? stablePrefixMessageDigest(plan.messages[0]) : '',
+        firstHistoryDigest: plan.messages[1] ? stablePrefixMessageDigest(plan.messages[1]) : '',
+        compactionSeq: stepCompactionSeq,
+        messageCount: plan.messages.length,
+      });
+
       let stepCacheReadTokens: number | undefined;
       let sawUsage = false;
       let emittedVisibleInStep = false;
@@ -6355,7 +6287,7 @@ export class AgentKernel {
         for await (const { event, candidate } of this.router.streamWithFallback(
           speaker.id,
           {
-            messages: pruned.messages,
+            messages: plan.messages,
             tools: offeredTools,
             ...(stepEffortOverride ? { effort: stepEffortOverride } : {}),
             signal: stepSignal,
@@ -6364,6 +6296,7 @@ export class AgentKernel {
           },
           stepScenario,
           stepRouteSnapshot,
+          plan.selectMessagesForProvider,
         )) {
           stepSignal.throwIfAborted();
           lastCandidateInfo = candidate;
@@ -6463,6 +6396,12 @@ export class AgentKernel {
             agg.reasoning = (agg.reasoning ?? 0) + (event.usage.reasoning ?? 0);
             const hitRatio =
               event.usage.input > 0 ? (event.usage.cacheRead ?? 0) / event.usage.input : 1;
+            const envelopeStatus = classifyPrefixCacheStatus(
+              this.lastRequestFingerprints.get(prefixCacheKey), requestFingerprint(),
+            );
+            const expectedCacheStatus = plan.rebuildReason === 'compacted' ? 'compacted'
+              : envelopeStatus === 'warm-append' && plan.rebuildReason !== 'none' ? 'history-rewritten'
+              : envelopeStatus;
             const cacheBreakReason: PrefixBreakReason =
               expectedCacheStatus !== 'warm-append'
                 ? expectedCacheStatus
@@ -6480,6 +6419,7 @@ export class AgentKernel {
               cacheWriteTokens: event.usage.cacheWrite ?? 0,
               outputTokens: event.usage.output,
               contextWindowTokens: candidate.contextWindowTokens ?? lastCandidateInfo.contextWindowTokens,
+              summaryThresholdTokens: autoCompactionThreshold(candidate),
               model: candidate.model,
               providerId: candidate.providerId,
               providerName: candidate.providerConfig?.name ?? candidate.providerId,
@@ -6487,6 +6427,7 @@ export class AgentKernel {
               observedAtMs: Date.now(),
               inFlight: true,
               cacheStatus: expectedCacheStatus,
+              rebuildReason: plan.rebuildReason,
               cacheBreakReason,
             });
 
@@ -6539,7 +6480,7 @@ export class AgentKernel {
             providerId: lastCandidateInfo?.providerId,
             model: lastCandidateInfo?.model,
             scenario: stepScenario,
-            request: { messages: pruned.messages, tools: offeredTools.map((t) => t.name) },
+            request: { messages: plan.messages, tools: offeredTools.map((t) => t.name) },
             response: {
               textLength: textAccum.length,
               toolCalls: toolCalls.map((t) => t.name),
@@ -6566,7 +6507,7 @@ export class AgentKernel {
             providerId: lastCandidateInfo?.providerId,
             model: lastCandidateInfo?.model,
             scenario: stepScenario,
-            request: { messages: pruned.messages, tools: offeredTools.map((t) => t.name) },
+            request: { messages: plan.messages, tools: offeredTools.map((t) => t.name) },
             error: errMsg,
             durationMs: Math.max(1, Date.now() - stepSpanStartMs),
           });
@@ -6576,6 +6517,7 @@ export class AgentKernel {
           !signal.aborted &&
           textAccum.trim().length === 0 &&
           toolCalls.length === 0 &&
+          autoCompactionThreshold(lastCandidateInfo) > 0 &&
           inlineCompactionRetries < MAX_INLINE_COMPACTION_RETRIES &&
           isInputTokenLimitError({ status: errStatus, code: errCode, message: errMsg })
         ) {
@@ -6668,14 +6610,15 @@ export class AgentKernel {
       }
 
       sentState = {
-        ...nextSentState,
+        ...plan.nextSentState,
         tools: offeredTools,
         model: lastCandidateInfo.model,
         providerId: lastCandidateInfo.providerId,
       };
       this.setSentPrefixState(prefixCacheKey, sentState);
+      this.setLastRequestFingerprint(prefixCacheKey, requestFingerprint());
       this.contextCacheTracker.record(
-        { scope: `${lastCandidateInfo.providerId}\n${lastCandidateInfo.model}`, prefixMessages: pruned.messages },
+        { scope: `${lastCandidateInfo.providerId}\n${lastCandidateInfo.model}`, prefixMessages: plan.messages },
         stepCacheReadTokens,
       );
 
@@ -6683,7 +6626,7 @@ export class AgentKernel {
         const estInput = Math.max(
           16,
           Math.ceil(
-            messages.reduce((s, m) => {
+            plan.messages.reduce((s, m) => {
               const imgTokens = m.role === 'user' && m.images ? m.images.length * ESTIMATED_IMAGE_TOKENS : 0;
               return s + m.content.length / 4 + imgTokens;
             }, 0),
@@ -6838,19 +6781,11 @@ export class AgentKernel {
         stepsSinceLastUserVisible = 0;
       }
 
-      sentState = {
-        ...nextSentState,
-        tools: offeredTools,
-        model: lastCandidateInfo.model,
-        providerId: lastCandidateInfo.providerId,
-      };
-      this.setSentPrefixState(prefixCacheKey, sentState);
-
       if (stepLoopDetected) {
         const info = textLoopDetector.check() ?? reasoningLoopDetector.check();
         const decision = turnState.onMultiMessageLoopDetected();
         if (decision === 'nudge' && !signal.aborted && toolCalls.length === 0 && textAccum.trim().length === 0) {
-          messages.push(
+          addReminder(
             createLoopReminderMessage({
               kind: info?.loopKind ?? 'single_message_multi_line',
               evidenceFingerprint: info?.evidenceFingerprint,
@@ -6870,9 +6805,9 @@ export class AgentKernel {
         if (willRetryLength) {
           if (textAccum.trim().length > 0) {
             messages.push({ role: 'assistant', content: textAccum });
-            messages.push({ role: 'user', content: LENGTH_CONTINUATION_PROMPT });
+            addReminder({ role: 'user', content: LENGTH_CONTINUATION_PROMPT });
           } else {
-            messages.push({ role: 'user', content: LENGTH_REASONING_TRUNCATION_PROMPT });
+            addReminder({ role: 'user', content: LENGTH_REASONING_TRUNCATION_PROMPT });
           }
           turnState.recordLengthContinuation();
           skipPerStepCounterReset = true;
@@ -6892,7 +6827,7 @@ export class AgentKernel {
           !(deliveredVoiceTranscripts.length > 0 && !workAfterLastExplicitDelivery) &&
           turnState.canRetryEmptyResponse(textAccum, false, stepStopReason, signal.aborted)
         ) {
-          messages.push({
+          addReminder({
             role: 'user',
             content: dualBrainEnabled
               ? createFrontdeskEmptyResponseNudgePrompt([...offeredToolNames])
@@ -6924,7 +6859,7 @@ export class AgentKernel {
             textEntryId = null;
             deliveredUserVisibleInTurn = false;
           }
-          messages.push({
+          addReminder({
             role: 'user',
             content:
               'Reminder: No tool call or background worker has been started yet. Do NOT reply with a promise to check later — actually invoke the needed tool(s) right now (or answer directly if no tool is needed).',
@@ -6944,7 +6879,7 @@ export class AgentKernel {
         ) {
           unbackedPromiseNudged = true;
           messages.push({ role: 'assistant', content: textAccum });
-          messages.push({
+          addReminder({
             role: 'user',
             content: createUnbackedPromiseNudgePrompt({
               dualBrainFrontdesk: dualBrainEnabled,
@@ -6966,7 +6901,7 @@ export class AgentKernel {
               verificationReply = textAccum.trim();
               messages.push({ role: 'assistant', content: textAccum });
             }
-            messages.push({ role: 'user', content: verifyNudge });
+            addReminder({ role: 'user', content: verifyNudge });
             continue;
           }
         }
@@ -7043,6 +6978,9 @@ export class AgentKernel {
           };
 
       const journalTurnId = `${requestId}:step-${turnState.stepIndex}`;
+      const batchPosition = (tc: ToolCall) => toolCalls.length > 1
+        ? { toolBatchId: journalTurnId, toolBatchIndex: toolCalls.indexOf(tc) }
+        : {};
       const releaseOrder = recordToolCallOrder(
         toolCalls.map((tc) => ({ toolCallId: tc.id, toolName: tc.name })),
       );
@@ -7213,6 +7151,7 @@ export class AgentKernel {
               kind: 'tool-call',
               id: `tc-${uuid().slice(0, 12)}`,
               toolCallId: tc.id,
+              ...batchPosition(tc),
               name: tc.name,
               input: tc.arguments,
               status: 'running',
@@ -7387,6 +7326,7 @@ export class AgentKernel {
               kind: 'tool-call',
               id: `tc-${uuid().slice(0, 12)}`,
               toolCallId: tc.id,
+              ...batchPosition(tc),
               name: tc.name,
               input: tc.arguments,
               status: 'error',
@@ -7696,7 +7636,7 @@ export class AgentKernel {
         explorationTracker.recordToolStep(toolCalls.map((tc) => tc.name));
         const convergenceReminder = explorationTracker.maybeGetConvergenceReminder();
         if (convergenceReminder) {
-          messages.push({ role: 'user', content: convergenceReminder });
+          addReminder({ role: 'user', content: convergenceReminder });
         }
       }
 
@@ -7767,7 +7707,7 @@ export class AgentKernel {
       }
       if (unofferedCalls.length > 0 && turnState.canRetryUnofferedTools()) {
         turnState.recordUnofferedToolRetry();
-        messages.push(createUnofferedToolCallsReminder(unofferedCalls, [...offeredToolNames]));
+        addReminder(createUnofferedToolCallsReminder(unofferedCalls, [...offeredToolNames]));
       }
 
       // Stepped non-blocking repeat-tool advisory reminders (3, 5) with hard break at 8.
@@ -7775,7 +7715,7 @@ export class AgentKernel {
       for (const tc of toolCalls) {
         const rep = repeatTracker.observe(tc.name, tc.arguments);
         if (rep.reminder) {
-          messages.push({ role: 'user', content: rep.reminder });
+          addReminder({ role: 'user', content: rep.reminder });
         }
         if (rep.shouldBreak) {
           repeatHardBreak = true;
@@ -7849,7 +7789,7 @@ export class AgentKernel {
       if (loopCheck.loopDetected || semanticLoopTriggered) {
         const action = turnState.onMultiMessageLoopDetected();
         if (action === 'nudge') {
-          messages.push(
+          addReminder(
             createLoopReminderMessage({
               kind: loopCheck.loopDetected ? loopCheck.loopKind : 'multi_message',
               evidenceFingerprint: loopCheck.loopDetected ? loopCheck.evidenceFingerprint : undefined,
@@ -7893,12 +7833,14 @@ export class AgentKernel {
         !this.isDemoLlmMode() &&
         (Date.now() - turnStartMs >= 1500 ||
           turnState.stepIndex >= 1 ||
-          toolCalls.some((tc) => isLongTaskToolName(tc.name)))
+          // A fast foreground shell command has already completed. Keep the
+          // user's question last unless time or another step warrants a nudge.
+          toolCalls.some((tc) => tc.name !== 'box_exec' && isLongTaskToolName(tc.name)))
       ) {
         midTurnAckNudged = true;
         lastUserVisibleAtMs = Date.now();
         stepsSinceLastUserVisible = 0;
-        messages.push({
+        addReminder({
           role: 'user',
           content:
             '<system_reminder>You started a longer task without any user-visible reply yet. If more steps remain, immediately write one crisp, natural kickoff sentence telling the user what you are doing right now while continuing; if you already have the answer, deliver it directly.</system_reminder>',
@@ -7916,7 +7858,7 @@ export class AgentKernel {
         periodicProgressNudges += 1;
         lastUserVisibleAtMs = Date.now();
         stepsSinceLastUserVisible = 0;
-        messages.push({
+        addReminder({
           role: 'user',
           content:
             '<system_reminder>Periodic progress update: this task has been running for a while without a fresh update to the user. In your next response, include one crisp sentence summarizing what you completed and what you are doing next while continuing the work.</system_reminder>',
@@ -7932,18 +7874,16 @@ export class AgentKernel {
         remainingSteps <= 5
       ) {
         stepBudgetWarningInjected = true;
-        messages.push({
+        addReminder({
           role: 'user',
           content: createStepBudgetWarningReminder(remainingSteps, turnState.maxSteps),
         });
       }
 
       // Best-effort speculative background summarization once context crosses 85% threshold.
-      if (!this.isDemoLlmMode()) {
-        const thresholdTokens =
-          (activeCandidate as { summaryThresholdTokens?: number } | undefined)?.summaryThresholdTokens ??
-          Math.floor((activeCandidate?.contextWindowTokens ?? 128_000) * 0.75);
-        if (pruned.estimatedTokens >= Math.floor(thresholdTokens * 0.85)) {
+      const thresholdTokens = autoCompactionThreshold(lastCandidateInfo);
+      if (!this.isDemoLlmMode() && thresholdTokens > 0) {
+        if (plan.estimatedTokens >= Math.floor(thresholdTokens * 0.85)) {
           const activeAll = this.db.getTranscriptTail(convId, undefined, 2000).entries.filter(
             (e) => !(e as { branched?: boolean }).branched,
           );
@@ -7952,7 +7892,7 @@ export class AgentKernel {
           this.summarizer.maybeStartBackgroundSummarization({
             agentId: convId,
             entries: bgEntries,
-            estimatedTokens: pruned.estimatedTokens,
+            estimatedTokens: plan.estimatedTokens,
             summaryThresholdTokens: thresholdTokens,
             warmPrefix: this.buildWarmCompactionPrefix(convId),
             streamSummaryFn: (p) => this.streamSummaryText(p),
@@ -7986,6 +7926,7 @@ export class AgentKernel {
           author,
           regeneratedFromEntryId,
           maxSteps: turnState.maxSteps,
+          prefixCacheKey,
         });
         agg.input += wrapUp.usage.input;
         agg.output += wrapUp.usage.output;
@@ -8046,7 +7987,7 @@ export class AgentKernel {
     if (!signal.aborted && !this.pendingWorkLedger.shuttingDown && this.db.db.open && this.isAgentAlive(convId)) {
       const currentRecForPost = this.db.getAgentRecord(convId);
       // Track idle compaction activity & run memory consolidation asynchronously after reply delivery
-      const estAfterTurn = estimateChatMessagesSize(messages).tokens;
+      const estAfterTurn = estimateChatMessagesSize(sentState?.messages ?? messages).tokens;
       this.idleCompaction.markActivity(convId, estAfterTurn);
       if (!isHiddenTurn && lastUserPromptText.trim()) {
         const snapshotPrompt = lastUserPromptText;
@@ -8171,6 +8112,7 @@ export class AgentKernel {
   }
 
   private async runMaxStepsWrapUp(params: {
+    prefixCacheKey: string;
     speaker: AgentRecord;
     conversation: AgentRecord;
     userId: string;
@@ -8189,10 +8131,14 @@ export class AgentKernel {
     const usage: Usage = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, reasoning: 0 };
     const activeCandidate = this.router.resolveCandidates(speaker.id, params.scenario, params.routeSnapshot)[0];
     const windowLimit = activeCandidate?.contextWindowTokens ?? 128_000;
-    messages.push({ role: 'user', content: createMaxStepsWrapUpPrompt(params.maxSteps) });
-    const pruned = pruneToolMessagesForWindow(pruneHistoricalToolResults(messages), {
-      maxContextTokens: windowLimit,
-    });
+    messages.push(contextReminder({ role: 'user', content: createMaxStepsWrapUpPrompt(params.maxSteps) }));
+    const plan = await this.planRequestContext(
+      convId, messages, this.getSentPrefixState(params.prefixCacheKey), windowLimit, signal,
+      `${activeCandidate?.providerId}\n${activeCandidate?.model}`,
+      this.resolvePromptCacheRetentionMs(activeCandidate?.provider?.apiFormat ?? '', activeCandidate?.model ?? ''),
+      this.db.getLatestActiveCompaction(convId)?.seq ?? 0,
+    );
+    let finalCandidate = activeCandidate;
     const thinkSplitter = new ThinkTagSplitter();
     const startedMs = Date.now();
     let firstTokenMs: number | null = null;
@@ -8323,7 +8269,7 @@ export class AgentKernel {
       for await (const { event, candidate } of this.router.streamWithFallback(
         speaker.id,
         {
-          messages: pruned.messages,
+          messages: plan.messages,
           tools: [],
           signal,
           metadata: {
@@ -8335,8 +8281,10 @@ export class AgentKernel {
         },
         params.scenario,
         params.routeSnapshot,
+        plan.selectMessagesForProvider,
       )) {
         signal.throwIfAborted();
+        finalCandidate = candidate;
         if (event.type === 'done') {
           for (const part of thinkSplitter.finish()) {
             if (part.type === 'discard-prefix-as-reasoning') {
@@ -8425,6 +8373,12 @@ export class AgentKernel {
         }
       }
       signal.throwIfAborted();
+      this.setSentPrefixState(params.prefixCacheKey, {
+        ...plan.nextSentState, tools: [], providerId: finalCandidate?.providerId, model: finalCandidate?.model,
+      });
+      this.contextCacheTracker.record({
+        scope: `${finalCandidate?.providerId}\n${finalCandidate?.model}`, prefixMessages: plan.messages,
+      }, usage.cacheRead);
       for (const part of thinkSplitter.finish()) {
         if (part.type === 'text') appendDelta(part.delta);
       }
@@ -10203,12 +10157,13 @@ export class AgentKernel {
           const parentMsgs =
             cachedParent && cachedParent.messages.length > 0
               ? cachedParent.messages.map((m) => ({ ...m }))
-              : this.buildChatHistory(conv.id, speaker, {
+              : planContextImages(this.buildChatHistory(conv.id, speaker, {
                   role: 'parent',
                   userId: params.userId,
                   includeUserTimestamps: true,
                   pinSystemBaseline: true,
-                });
+                  deferImageReads: true,
+                }));
           if (parentDualBrain) {
             // In Dual-Brain mode the parent prompt carries DUAL_BRAIN_FRONTDESK_DIRECTIVE and a slimmed toolset;
             // assemble a proper worker prompt with a concise recent text tail instead of inheriting mismatched schemas.
@@ -10330,6 +10285,7 @@ export class AgentKernel {
 
         const maxSteps = Math.max(1, Math.min(64, params.maxSteps ?? 24));
         const subWindowLimit = subCandidate?.contextWindowTokens ?? 128_000;
+        const autoCompactWorker = autoCompactionThreshold(subCandidate) > 0;
         const turnState = new TurnStateHandle({ maxSteps });
         let finalText = '';
         let loopBrokeEarly = false;
@@ -10343,6 +10299,7 @@ export class AgentKernel {
 
         // Pre-step semantic compaction when resuming a heavy sticky worker (> 70% window).
         if (
+          autoCompactWorker &&
           params.resumeMessages &&
           params.resumeMessages.length > 0 &&
           estimateChatMessagesSize(messages).tokens >= Math.floor(subWindowLimit * 0.7)
@@ -10365,7 +10322,13 @@ export class AgentKernel {
         let workerOverflowRetries = 0;
         const MAX_WORKER_OVERFLOW_RETRIES = 2;
         let workerSentState: SentPrefixState | null = initialForkSentState;
-        const workerSourceHashes: string[] = [];
+        let workerCompactionSeq = 0;
+        const subApiFormat = subCandidate?.provider?.apiFormat ?? subCandidate?.providerConfig?.apiFormat ?? '';
+        const planWorker = () => this.planRequestContext(
+          conv.id, messages, workerSentState, subWindowLimit, ctx.signal,
+          `${lastCandidateInfo.providerId}\n${lastCandidateInfo.model}`,
+          this.resolvePromptCacheRetentionMs(subApiFormat, lastCandidateInfo.model), workerCompactionSeq,
+        );
         for (turnState.stepIndex = 0; turnState.stepIndex < turnState.maxSteps; turnState.stepIndex++) {
           lastStepExecutedToolCalls = false;
           if (ctx.signal.aborted) {
@@ -10410,121 +10373,11 @@ export class AgentKernel {
               !excludedTools.has(tc.name) &&
               this.tools.isReadOnlyTool(speaker.id, tc.name, tc.arguments, { userId: params.userId }),
           });
-          if (workerSourceHashes.length > messages.length) {
-            workerSourceHashes.length = 0;
-          }
-          for (let hi = workerSourceHashes.length; hi < messages.length; hi++) {
-            workerSourceHashes.push(stablePrefixMessageDigest(messages[hi]!));
-          }
-          const subSrcHashes = workerSourceHashes.slice();
-          let subCommonLen = 0;
-          if (workerSentState) {
-            const maxCommon = Math.min(workerSentState.sourceHashes.length, subSrcHashes.length);
-            while (
-              subCommonLen < maxCommon &&
-              workerSentState.sourceHashes[subCommonLen] === subSrcHashes[subCommonLen]
-            ) {
-              subCommonLen += 1;
-            }
-          }
-          const subApiFormat = subCandidate?.provider?.apiFormat ?? subCandidate?.providerConfig?.apiFormat ?? '';
-          const subScope = `${lastCandidateInfo.providerId}\n${lastCandidateInfo.model}`;
-          const subRetentionMs = this.resolvePromptCacheRetentionMs(subApiFormat, lastCandidateInfo.model);
-          const computeSubFresh = (): Promise<ChatMessage[]> => {
-            const prunedHistory = pruneHistoricalToolResults(messages, {
-              maxContextTokens: subWindowLimit,
-              phase2ActivateRatio: 0.55,
-              onEvictOversized: (m) => {
-                const rec = this.toolSpills.save(conv.id, m.name || 'tool', m.content);
-                return this.toolSpills.formatPreview(m.content, rec, { headChars: 400, tailChars: 200 });
-              },
-            });
-            return optimizeMessageImages(prunedHistory, { signal: ctx.signal });
-          };
-          let subCandidateMessages: ChatMessage[];
-          let nextWorkerSentState: SentPrefixState;
-          if (workerSentState && subCommonLen >= 2 && subCommonLen <= workerSentState.messages.length) {
-            const reused =
-              subCommonLen === workerSentState.messages.length
-                ? workerSentState.messages
-                : workerSentState.messages.slice(0, subCommonLen);
-            const appended = await optimizeMessageImages(
-              [...reused, ...messages.slice(subCommonLen)],
-              { startIndex: subCommonLen, prune: false, signal: ctx.signal },
-            );
-            const keptSize = estimateChatMessagesSize(appended);
-            const subPred =
-              subRetentionMs > 0
-                ? this.contextCacheTracker.predict({
-                    scope: subScope,
-                    prefixMessages: reused,
-                    retentionMs: subRetentionMs,
-                  })
-                : 'likely-cold';
-            const subCacheCold = subPred === 'likely-cold';
-            let totalSubToolChars = 0;
-            for (let ti = 0; ti < appended.length; ti++) {
-              const tm = appended[ti]!;
-              if (tm.role === 'tool' && typeof tm.content === 'string') {
-                totalSubToolChars += tm.content.length;
-              }
-            }
-            const maxSubToolTokens = totalSubToolChars * 3;
-            const minSubSavedForRebuild = subCacheCold
-              ? UNCACHED_REBUILD_MIN_SAVED_TOKENS
-              : REBUILD_MIN_SAVED_TOKENS;
-            const mayRebuildSub =
-              (keptSize.tokens > subWindowLimit && (totalSubToolChars > 0 || keptSize.images > 0)) ||
-              keptSize.images >= REBUILD_MAX_STALE_IMAGES ||
-              (keptSize.images > 0 && subCacheCold) ||
-              maxSubToolTokens >= minSubSavedForRebuild;
-            if (!mayRebuildSub) {
-              subCandidateMessages = appended;
-              nextWorkerSentState = {
-                sourceHashes: subSrcHashes,
-                messages: appended,
-                rebuiltTokens: workerSentState.rebuiltTokens,
-                appends: workerSentState.appends + 1,
-              };
-            } else {
-              const fresh = await computeSubFresh();
-              const freshSize = estimateChatMessagesSize(fresh);
-              const overTokens = keptSize.tokens > subWindowLimit && freshSize.tokens <= subWindowLimit;
-              if (!overTokens && !rebuildPaysOff(keptSize, freshSize, workerSentState.rebuiltTokens, workerSentState.appends, subCacheCold)) {
-                subCandidateMessages = appended;
-                nextWorkerSentState = {
-                  sourceHashes: subSrcHashes,
-                  messages: appended,
-                  rebuiltTokens: workerSentState.rebuiltTokens,
-                  appends: workerSentState.appends + 1,
-                };
-              } else {
-                subCandidateMessages = fresh;
-                nextWorkerSentState = {
-                  sourceHashes: subSrcHashes,
-                  messages: fresh,
-                  rebuiltTokens: freshSize.tokens,
-                  appends: 0,
-                };
-              }
-            }
-          } else {
-            const fresh = await computeSubFresh();
-            subCandidateMessages = fresh;
-            nextWorkerSentState = {
-              sourceHashes: subSrcHashes,
-              messages: fresh,
-              rebuiltTokens: estimateChatMessagesSize(fresh).tokens,
-              appends: 0,
-            };
-          }
-          let subWindowPruned = pruneToolMessagesForWindow(subCandidateMessages, {
-            maxContextTokens: subWindowLimit,
-          }).messages;
-          if (estimateChatMessagesSize(subWindowPruned).tokens >= Math.floor(subWindowLimit * 0.78)) {
+          let workerPlan = await planWorker();
+          if (autoCompactWorker && estimateChatMessagesSize(workerPlan.messages).tokens >= Math.floor(subWindowLimit * 0.78)) {
             const compacted = await compactMessagesInPlaceForOverflow({
               agentId: conv.id,
-              messages: subWindowPruned,
+              messages: workerPlan.messages,
               attempt: 1,
               summarizer: this.summarizer,
               useLlm: !this.isDemoLlmMode(),
@@ -10532,15 +10385,8 @@ export class AgentKernel {
             });
             if (compacted) {
               messages.splice(0, messages.length, ...compacted.messages);
-              subWindowPruned = compacted.messages;
-              workerSentState = null;
-              workerSourceHashes.length = 0;
-              nextWorkerSentState = {
-                sourceHashes: compacted.messages.map(stablePrefixMessageDigest),
-                messages: compacted.messages,
-                rebuiltTokens: estimateChatMessagesSize(compacted.messages).tokens,
-                appends: 0,
-              };
+              workerCompactionSeq++;
+              workerPlan = await planWorker();
               this.lastObservedWorkerContext.delete(ctx.subagentId);
             }
           }
@@ -10549,7 +10395,7 @@ export class AgentKernel {
             this.lastObservedWorkerContext.set(ctx.subagentId, { ...prevWorkerObs, inFlight: true });
           } else {
             this.lastObservedWorkerContext.set(ctx.subagentId, {
-              inputTokens: estimateChatMessagesSize(subWindowPruned).tokens,
+              inputTokens: estimateChatMessagesSize(workerPlan.messages).tokens,
               cacheReadTokens: 0,
               cacheWriteTokens: 0,
               outputTokens: 0,
@@ -10560,12 +10406,11 @@ export class AgentKernel {
               inFlight: true,
             });
           }
-          const subOptimizedMessages = subWindowPruned;
           try {
             for await (const { event, candidate } of this.router.streamWithFallback(
               speaker.id,
               {
-                messages: subOptimizedMessages,
+                messages: workerPlan.messages,
                 tools,
                 ...(subFastEffortOverride ? { effort: subFastEffortOverride } : {}),
                 signal: ctx.signal,
@@ -10580,6 +10425,7 @@ export class AgentKernel {
               },
               subScenario,
               routeSnapshot,
+              workerPlan.selectMessagesForProvider,
             )) {
               lastCandidateInfo = {
                 providerId: candidate.providerId,
@@ -10688,6 +10534,7 @@ export class AgentKernel {
             if (
               textAccum.trim().length === 0 &&
               toolCalls.length === 0 &&
+              autoCompactWorker &&
               workerOverflowRetries < MAX_WORKER_OVERFLOW_RETRIES &&
               isInputTokenLimitError({ status: errStatus, code: errCode, message: errMsg })
             ) {
@@ -10703,7 +10550,7 @@ export class AgentKernel {
               if (compacted) {
                 messages.splice(0, messages.length, ...compacted.messages);
                 workerSentState = null;
-                workerSourceHashes.length = 0;
+                workerCompactionSeq++;
                 this.lastObservedWorkerContext.delete(ctx.subagentId);
                 persistSession(ctx.subagentId, subStartedAtMs, 'running', messages, subStepsCompleted);
                 turnState.stepIndex = Math.max(-1, turnState.stepIndex - 1);
@@ -10721,7 +10568,7 @@ export class AgentKernel {
             else if (part.type === 'text') textAccum += part.delta;
           }
           if (!sawUsage && (textAccum.length > 0 || toolCalls.length > 0)) {
-            const estIn = Math.max(16, Math.ceil(estimateChatMessagesSize(subOptimizedMessages).tokens));
+            const estIn = Math.max(16, Math.ceil(estimateChatMessagesSize(workerPlan.messages).tokens));
             const estOut = Math.max(8, Math.ceil(textAccum.length / 4));
             totalSubTokens += estIn + estOut;
             this.db.recordUsage({
@@ -10740,9 +10587,9 @@ export class AgentKernel {
             });
           }
 
-          workerSentState = nextWorkerSentState;
+          workerSentState = workerPlan.nextSentState;
           this.contextCacheTracker.record(
-            { scope: `${lastCandidateInfo.providerId}\n${lastCandidateInfo.model}`, prefixMessages: subOptimizedMessages },
+            { scope: `${lastCandidateInfo.providerId}\n${lastCandidateInfo.model}`, prefixMessages: workerPlan.messages },
             this.lastObservedWorkerContext.get(ctx.subagentId)?.cacheReadTokens,
           );
           ctx.recordStep();
@@ -11253,10 +11100,11 @@ export class AgentKernel {
           let wrapUpText = '';
           const wrapThinkSplitter = new ThinkTagSplitter();
           try {
+            const wrapPlan = await planWorker();
             for await (const { event } of this.router.streamWithFallback(
               speaker.id,
               {
-                messages,
+                messages: wrapPlan.messages,
                 tools: [],
                 signal: ctx.signal,
                 metadata: {
@@ -11268,6 +11116,7 @@ export class AgentKernel {
               },
               'subagent',
               routeSnapshot,
+              wrapPlan.selectMessagesForProvider,
             )) {
               if (event.type === 'discard-prefix-as-reasoning') {
                 wrapUpText = '';
@@ -11296,6 +11145,11 @@ export class AgentKernel {
                 });
               }
             }
+            ctx.signal.throwIfAborted();
+            workerSentState = wrapPlan.nextSentState;
+            this.contextCacheTracker.record({
+              scope: `${lastCandidateInfo.providerId}\n${lastCandidateInfo.model}`, prefixMessages: wrapPlan.messages,
+            });
             for (const part of wrapThinkSplitter.finish()) {
               if (part.type === 'discard-prefix-as-reasoning') wrapUpText = '';
               else if (part.type === 'text') wrapUpText += part.delta;
@@ -12953,7 +12807,7 @@ export class AgentKernel {
   inspectContext(agentId: string, includeItems = false, category = 'all', opts?: { workerId?: string }) {
     const candidates = this.router.resolveCandidates(agentId);
     const contextWindowTokens = candidates[0]?.contextWindowTokens ?? 128_000;
-    const summaryThresholdTokens = candidates[0]?.summaryThresholdTokens ?? Math.round(contextWindowTokens * 0.75);
+    const summaryThresholdTokens = autoCompactionThreshold(candidates[0]);
     const allEntries = this.db.getTranscriptTail(agentId, undefined, 500).entries;
     const agent = this.db.getAgentRecord(agentId);
 
@@ -13110,6 +12964,7 @@ export class AgentKernel {
       hitRatio: number;
       status?: PrefixCacheStatus;
       breakReason?: PrefixBreakReason;
+      rebuildReason?: ContextRebuildReason;
     } = {
       supported: false,
       hitRatePercent: 0,
@@ -13133,6 +12988,7 @@ export class AgentKernel {
         hitRatio,
         ...(obs.cacheStatus !== undefined ? { status: obs.cacheStatus } : {}),
         ...(obs.cacheBreakReason !== undefined ? { breakReason: obs.cacheBreakReason } : {}),
+        ...(obs.rebuildReason ? { rebuildReason: obs.rebuildReason } : {}),
       };
       const buckets: Array<{ key: 'system' | 'tools' | 'conversation' | 'toolResults' | 'reasoning'; est: number }> = [
         { key: 'system', est: systemTokens },
@@ -13198,11 +13054,11 @@ export class AgentKernel {
     const persistedSubs = this.db.db.open
       ? this.db.listSubagentSessionsForConversation(agentId, 16)
       : [];
+    const workerCandidates = this.router.resolveCandidates(agentId, 'subagent');
+    const autoCompactWorker = autoCompactionThreshold(workerCandidates[0]) > 0;
     const resolveWorkerWindow = (modelName: string | undefined): number => {
       if (modelName) {
-        const matched = this.router
-          .resolveCandidates(agentId, 'subagent')
-          .find((c) => c.model === modelName);
+        const matched = workerCandidates.find((c) => c.model === modelName);
         if (matched?.contextWindowTokens) return matched.contextWindowTokens;
       }
       return candidates[0]?.contextWindowTokens ?? 128_000;
@@ -13457,8 +13313,8 @@ export class AgentKernel {
         workerPolicy: {
           resumeThresholdPercent: 70,
           stepThresholdPercent: 78,
-          idleCompactionEnabled: true,
-          overflowRetryEnabled: true,
+          idleCompactionEnabled: summaryThresholdTokens > 0 && autoCompactWorker,
+          overflowRetryEnabled: autoCompactWorker,
         },
       },
       aggregate,
@@ -13713,10 +13569,10 @@ export class AgentKernel {
         continue;
       }
       if (msgs.length <= 5) continue;
-      const win =
-        this.router.resolveCandidates(agentId, 'subagent').find((c) => c.model === s.model)?.contextWindowTokens ??
-        this.router.resolveCandidates(agentId)[0]?.contextWindowTokens ??
-        128_000;
+      const workerCandidates = this.router.resolveCandidates(agentId, 'subagent');
+      const candidate = workerCandidates.find((c) => c.model === s.model) ?? workerCandidates[0];
+      if (autoCompactionThreshold(candidate) === 0) continue;
+      const win = candidate?.contextWindowTokens ?? 128_000;
       const est = estimateChatMessagesSize(msgs).tokens;
       const pct = win > 0 ? (est / win) * 100 : 0;
       if (pct < thresholdPercent) continue;
