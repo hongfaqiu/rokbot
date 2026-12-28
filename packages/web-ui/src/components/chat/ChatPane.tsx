@@ -209,6 +209,7 @@ export const ChatPane: React.FC<{ isCompact?: boolean }> = ({ isCompact = false 
   );
   const lruOrderRef = useRef<string[]>(selectedAgentId ? [selectedAgentId] : []);
 
+  const maxKeepAlive = isCompact ? 2 : MAX_KEEP_ALIVE_CHATS;
   // Stable insertion-ordered keep-alive list so DOM nodes never move (moving resets scrollTop).
   useEffect(() => {
     if (!agent) return;
@@ -222,7 +223,7 @@ export const ChatPane: React.FC<{ isCompact?: boolean }> = ({ isCompact = false 
       if (!next.includes(agent.id)) {
         next.push(agent.id);
       }
-      while (next.length > MAX_KEEP_ALIVE_CHATS) {
+      while (next.length > maxKeepAlive) {
         let evictIdx = -1;
         let oldestRank = -1;
         for (let i = 0; i < next.length; i += 1) {
@@ -243,7 +244,7 @@ export const ChatPane: React.FC<{ isCompact?: boolean }> = ({ isCompact = false 
       }
       return next;
     });
-  }, [agent, agents]);
+  }, [agent, agents, maxKeepAlive]);
 
   const mountedChatIds = useMemo(() => {
     const validSet = new Set(agents.map((a) => a.id));
@@ -599,15 +600,32 @@ export const ChatPane: React.FC<{ isCompact?: boolean }> = ({ isCompact = false 
     [],
   );
 
+  const quickActionHandlersRef = useRef<Map<string, (text: string) => void>>(new Map());
+  const getQuickActionHandler = useCallback((targetAgentId: string) => {
+    let fn = quickActionHandlersRef.current.get(targetAgentId);
+    if (!fn) {
+      fn = (text: string) => {
+        void api.sendPrompt({
+          agentId: targetAgentId,
+          clientNonce: generateNonce(),
+          prompt: text,
+        });
+      };
+      quickActionHandlersRef.current.set(targetAgentId, fn);
+    }
+    return fn;
+  }, []);
+
   const handleOpenDetailOrComputerTab = useCallback(
     (tab: RightPanelTab) => {
-      if (tab === 'computer' && agent) {
-        openComputerModal(agent.id, { initialInteractive: true });
+      const currentId = useRosterStore.getState().selectedAgentId;
+      if (tab === 'computer' && currentId) {
+        openComputerModal(currentId, { initialInteractive: true });
       } else {
         openDetailTab(tab);
       }
     },
-    [agent, openComputerModal, openDetailTab],
+    [openComputerModal, openDetailTab],
   );
 
   const activeBackgroundTasks = agent ? computeActiveBackgroundTaskCount(agent) : 0;
@@ -929,6 +947,7 @@ export const ChatPane: React.FC<{ isCompact?: boolean }> = ({ isCompact = false 
                 memberAgents={members}
                 showRunningDot={isRunning}
                 thinking={isRunning}
+                idleAnimated={false}
                 size={24}
               />
               <span className="text-[14px] font-semibold truncate text-[var(--rok-text-primary)]">
@@ -1394,6 +1413,7 @@ export const ChatPane: React.FC<{ isCompact?: boolean }> = ({ isCompact = false 
               aria-hidden={!isActivePane}
               data-keepalive-agent={chatId}
               data-keepalive-active={isActivePane ? 'true' : 'false'}
+              style={isActivePane ? undefined : { contentVisibility: 'hidden' }}
               className={`absolute inset-0 flex flex-col min-h-0 ${
                 isActivePane
                   ? 'visible pointer-events-auto z-[1]'
@@ -1416,17 +1436,12 @@ export const ChatPane: React.FC<{ isCompact?: boolean }> = ({ isCompact = false 
                 activeProgress={paneAgent.activeProgress}
                 isGroup={paneAgent.isGroup}
                 isActive={isActivePane}
+                isMobileViewport={isCompact}
                 highlightQuery={isActivePane && findOpen ? findQuery.trim() : ''}
                 onOpenToolDrawer={handleOpenToolDrawer}
                 onToolStepsChange={isActivePane ? setToolSteps : undefined}
                 onOpenDetailTab={handleOpenDetailOrComputerTab}
-                onQuickAction={(text) => {
-                  void api.sendPrompt({
-                    agentId: paneAgent.id,
-                    clientNonce: generateNonce(),
-                    prompt: text,
-                  });
-                }}
+                onQuickAction={getQuickActionHandler(paneAgent.id)}
               />
             </div>
           );

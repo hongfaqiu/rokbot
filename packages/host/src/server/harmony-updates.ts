@@ -48,7 +48,18 @@ function signingKey(db: HostDatabase) {
   const filename = path.join(dir, 'signing-p256.pem');
   if (!fs.existsSync(filename)) {
     const { privateKey } = generateKeyPairSync('ec', { namedCurve: 'prime256v1' });
-    fs.writeFileSync(filename, privateKey.export({ type: 'pkcs8', format: 'pem' }), { flag: 'wx', mode: 0o600 });
+    const temp = path.join(dir, 'signing-' + randomUUID() + '.tmp');
+    try {
+      fs.writeFileSync(temp, privateKey.export({ type: 'pkcs8', format: 'pem' }), { flag: 'wx', mode: 0o600 });
+      // Publish the complete key without replacing a key created by another process.
+      try {
+        fs.linkSync(temp, filename);
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error;
+      }
+    } finally {
+      fs.rmSync(temp, { force: true });
+    }
   }
   return createPrivateKey(fs.readFileSync(filename));
 }

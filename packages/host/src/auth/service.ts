@@ -2,7 +2,6 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { randomInt, timingSafeEqual } from 'node:crypto';
 import type { IncomingMessage } from 'node:http';
-import { HarmonyPairing } from './harmony-pairing.js';
 import { HostDatabase, type DeviceRow, type UserRole, type UserRow } from '../storage/db.js';
 import { hashPassword, verifyPassword } from './passwords.js';
 import {
@@ -73,7 +72,6 @@ export interface PairResult {
 }
 
 export class AuthService {
-  readonly harmonyPairing = new HarmonyPairing();
   private readonly pairFailures = new Map<string, { count: number; resetAt: number }>();
 
   constructor(
@@ -341,9 +339,7 @@ export class AuthService {
     }
 
     const hasPairingKey = typeof req.pairingKey === 'string' && req.pairingKey.trim().length > 0;
-    const rawPlatform = typeof req.platform === 'string' ? req.platform.toLowerCase() : 'desktop';
-    const clientKind = typeof req.clientKind === 'string' ? req.clientKind.toLowerCase() : rawPlatform;
-    if (hasPairingKey && clientKind !== 'harmonyos') {
+    if (hasPairingKey) {
       throw new HttpError(410, 'pairing-code authentication has been removed; sign in with username and password');
     }
 
@@ -353,7 +349,7 @@ export class AuthService {
     }
 
     const password = typeof req.password === 'string' ? req.password : '';
-    if (!password && !hasPairingKey) {
+    if (!password) {
       throw new HttpError(400, 'username and password are required');
     }
     if (password.length > 128) {
@@ -361,22 +357,22 @@ export class AuthService {
     }
 
     const usernameTrimmed = typeof req.username === 'string' ? req.username.trim() : '';
-    const user = hasPairingKey
-      ? this.db.getUserById(this.harmonyPairing.redeem(req.pairingKey!.trim().toUpperCase()))
-      : usernameTrimmed.length > 0
-        ? this.db.getUserByUsername(usernameTrimmed)
-        : this.db.getFirstAdminUser();
+    const user = usernameTrimmed.length > 0
+      ? this.db.getUserByUsername(usernameTrimmed)
+      : this.db.getFirstAdminUser();
 
-    if (!user || (!hasPairingKey && !verifyPassword(password, user.passwordHash))) {
+    if (!user || !verifyPassword(password, user.passwordHash)) {
       this.recordPairFailure(remoteIp);
       throw new HttpError(401, 'invalid credentials');
     }
 
+    const rawPlatform = typeof req.platform === 'string' ? req.platform.toLowerCase() : 'desktop';
+    const clientKind = typeof req.clientKind === 'string' ? req.clientKind.toLowerCase() : rawPlatform;
     // Per API_CONTRACT §1.2: Android client sends platform="desktop" with clientKind="android"
     const resolvedPlatform =
       clientKind === 'android' || clientKind === 'harmonyos'
         ? clientKind
-        : ['desktop', 'android', 'ios', 'web'].includes(rawPlatform)
+        : ['desktop', 'android', 'ios', 'web', 'harmonyos'].includes(rawPlatform)
           ? rawPlatform
           : 'desktop';
 
@@ -421,7 +417,7 @@ export class AuthService {
       bundleId: typeof req.bundleId === 'string' ? req.bundleId : '',
       appVersion: typeof req.appVersion === 'string' ? req.appVersion : '',
       tokenHash,
-      adminTrusted: user.role === 'admin' && !hasPairingKey,
+      adminTrusted: user.role === 'admin',
       pushCapable: existingDevice?.pushCapable ?? false,
       pushConfig: existingDevice?.pushConfig ?? { provider: 'none' },
       revokedAtMs: null,
@@ -497,6 +493,10 @@ export class AuthService {
       if (!user) {
         throw new HttpError(401, 'user not found');
       }
+      if (user.role === 'admin' && !device.adminTrusted &&
+          (device.platform === 'harmonyos' || device.clientKind === 'harmonyos')) {
+        throw new HttpError(401, 'HarmonyOS device must sign in with username and password');
+      }
       this.db.touchDevice(device.id);
       return { user, device, via: 'bearer', hasAdminStepUp: stepUp || user.role === 'admin' };
     }
@@ -519,6 +519,10 @@ export class AuthService {
       const user = this.db.getUserById(device.userId);
       if (!user) {
         throw new HttpError(401, 'user not found');
+      }
+      if (user.role === 'admin' && !device.adminTrusted &&
+          (device.platform === 'harmonyos' || device.clientKind === 'harmonyos')) {
+        throw new HttpError(401, 'HarmonyOS device must sign in with username and password');
       }
       this.db.touchDevice(device.id);
       return { user, device, via: 'web-cookie', hasAdminStepUp: stepUp || user.role === 'admin' };

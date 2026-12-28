@@ -14,9 +14,9 @@ pnpm --filter @rokbot/host test
 
 ## HarmonyOS NEXT
 
-In **Devices & Sessions**, generate a HarmonyOS pairing code or QR. You can also
-sign in to the client with a Host username and password. The same admin page accepts a
-Huawei AGC service account for offline device notifications. In **Updates &
+Sign in to the HarmonyOS client with a Host username and password. The address
+QR code in the admin console can fill in the Host address. In **Devices &
+Sessions**, configure a Huawei AGC service account for offline notifications. In **Updates &
 Releases**, upload a signed `.hap` or `.app` to serve it through the Host's
 authenticated HarmonyOS update feed.
 

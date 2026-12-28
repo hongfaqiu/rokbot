@@ -7,7 +7,7 @@ import { createHostServer } from '../src/server/app.js';
 import { recentHarmonyRuns } from '../src/storage/harmony-runs.js';
 
 describe('HarmonyOS NEXT on the TypeScript Host', () => {
-  it('pairs once, preserves native identity, and serves authenticated, signed update ranges', async () => {
+  it('requires a password, preserves native identity, and serves authenticated, signed update ranges', async () => {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'rokbot-harmony-'));
     const delivered: Array<Record<string, unknown>> = [];
     const host = createHostServer({
@@ -27,21 +27,33 @@ describe('HarmonyOS NEXT on the TypeScript Host', () => {
         body: JSON.stringify({ username: 'admin', password: 'harmony-test-password' }) });
       expect(session.status).toBe(200);
       const admin = { ...csrf, Cookie: session.headers.get('set-cookie')!.split(';')[0]! };
-      expect((await call('/admin/api/harmony/pairing', { method: 'POST' })).status).toBe(401);
-      const pairing = await call('/admin/api/harmony/pairing', { method: 'POST', headers: admin });
-      expect(pairing.status).toBe(201);
-      const pair = await pairing.json() as { pairingKey: string; pairUri: string };
-      expect(pair.pairingKey).toMatch(/^\d{6}$/);
-      const qrKey = new URL(pair.pairUri).searchParams.get('key')!;
-      const login = (key: string, clientKind = 'harmonyos') => call('/connect/pair', {
+      expect((await call('/admin/api/harmony/pairing', { method: 'POST', headers: admin })).status).toBe(404);
+      const install = { platform: 'desktop', clientKind: 'harmonyos', deviceName: 'Harmony', clientDeviceId: 'harmony-test' };
+      const login = (credentials: Record<string, string>) => call('/connect/pair', {
         method: 'POST', headers: csrf,
-        body: JSON.stringify({ pairingKey: key, platform: 'desktop', clientKind, deviceName: 'Harmony', clientDeviceId: 'harmony-test' }),
+        body: JSON.stringify({ ...install, ...credentials }),
       });
-      expect((await login(qrKey, 'android')).status).toBe(410);
-      const paired = await login(qrKey);
+      expect((await login({ pairingKey: '123456' })).status).toBe(410);
+      expect((await login({ password: 'invalid-password' })).status).toBe(401);
+
+      const [bot] = host.db.listOwnedAgentRecords(user.id);
+      const id = bot!.id;
+      host.db.updateAgentFields(id, { isRunning: true });
+      host.db.updateAgentFields(id, { isRunning: false });
+      expect(recentHarmonyRuns(host.db, id)).toEqual([]);
+
+      const credentials = { username: 'admin', password: 'harmony-test-password' };
+      const first = await login(credentials);
+      expect(first.status).toBe(201);
+      const legacy = await first.json() as { token: string; deviceId: string };
+      host.db.db.prepare("UPDATE devices SET platform = 'desktop', admin_trusted = 0 WHERE id = ?").run(legacy.deviceId);
+      expect((await call('/connect/status', { headers: { Authorization: 'Bearer ' + legacy.token } })).status).toBe(401);
+
+      const paired = await login(credentials);
       expect(paired.status).toBe(201);
       const { token, deviceId } = await paired.json() as { token: string; deviceId: string };
-      expect((await login(pair.pairingKey)).status).toBe(401);
+      expect(deviceId).toBe(legacy.deviceId);
+      expect(host.db.getDeviceById(deviceId)).toMatchObject({ adminTrusted: true, platform: 'harmonyos' });
       const device = { Authorization: 'Bearer ' + token, 'Content-Type': 'application/json' };
       expect(await (await call('/connect/status', { headers: device })).json()).toMatchObject({ platform: 'harmonyos', connected: true });
       expect(host.boxManager.isHarmonyVncDevice(deviceId, user.id)).toBe(true);
@@ -49,7 +61,6 @@ describe('HarmonyOS NEXT on the TypeScript Host', () => {
 
       const agents = await call('/api/listAgents', { method: 'POST', headers: device, body: '{}' });
       expect(agents.status).toBe(200);
-      const [{ id }] = await agents.json() as Array<{ id: string }>;
       expect((await call('/local/boxes', { headers: device })).status).toBe(200);
       expect((await call('/local/bots/' + id + '/box', { headers: device })).status).toBe(200);
       host.db.updateAgentFields(id, { isRunning: true });
@@ -64,10 +75,21 @@ describe('HarmonyOS NEXT on the TypeScript Host', () => {
       await host.kernel.drainAgent(id);
       expect(host.db.getTranscriptTail(id).entries.some((entry) => entry.kind === 'send-message')).toBe(true);
       const secret = { name: 'HARMONY_TEST', value: 'test-only-value' };
-      expect((await call('/local/vault', { method: 'PUT', headers: device, body: JSON.stringify(secret) })).status).toBe(200);
-      const list = await (await call('/local/vault', { headers: device })).text();
+      expect((await call('/local/secrets', { method: 'POST', headers: device, body: JSON.stringify({ ...secret, scope: 'global' }) })).status).toBe(201);
+      const list = await (await call('/local/secrets?scope=global', { headers: device })).text();
       expect(list).toContain(secret.name);
       expect(list).not.toContain(secret.value);
+
+      const permissions = '/local/agents/' + id + '/tool-permissions';
+      const rules = { tools: { conn_example__lookup: 'ask' } };
+      expect(await (await call(permissions, { method: 'PUT', headers: device, body: JSON.stringify(rules) })).json())
+        .toMatchObject(rules);
+      expect((await call('/local/harmony/connector-permissions', { method: 'PUT', headers: device, body: '{}' })).status)
+        .toBe(404);
+      const externalPath = path.join(dir, 'private.txt');
+      fs.writeFileSync(externalPath, 'outside agent attachments');
+      expect((await call('/api/readAttachmentChunk', { method: 'POST', headers: device,
+        body: JSON.stringify({ agentId: id, path: externalPath, sourcePath: externalPath }) })).status).toBe(403);
 
       const accountKey = generateKeyPairSync('rsa', { modulusLength: 2048 }).privateKey.export({ type: 'pkcs8', format: 'pem' });
       const push = await call('/admin/api/harmony/push', { method: 'PUT', headers: admin, body: JSON.stringify({

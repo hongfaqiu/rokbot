@@ -45,6 +45,7 @@ import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.layout.LazyLayoutCacheWindow
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
@@ -92,6 +93,7 @@ import androidx.compose.ui.layout.LayoutCoordinates
 import androidx.compose.ui.layout.SubcomposeLayout
 import androidx.compose.ui.layout.boundsInWindow
 import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.onPlaced
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.layout.positionInWindow
 import androidx.compose.ui.zIndex
@@ -424,7 +426,7 @@ internal fun resolveTaskCapsulePresentation(
         isRunning ->
             if (isZh) "• 进行中" else "• Live"
         goalStatus == "active" && goalMaxRounds > 0 ->
-            if (isZh) "• 目标 $goalRound/$goalMaxRounds" else "• Goal $goalRound/$goalMaxRounds"
+            if (isZh) "• 推进目标" else "• Working on goal"
         hasGenuineOpenTaskRatio ->
             "• ${prog!!.done}/${prog.total}"
         else ->
@@ -861,16 +863,22 @@ internal object ChatTranscriptLayoutRules {
     ): Float = measuredDockHeightDp + if (hasFloatingOverlay) 44f else 12f
 }
 
+@Immutable
 internal sealed interface ChatRowModel {
     val key: String
 
+    @Immutable
     data class TimestampHeader(override val key: String, val label: String) : ChatRowModel
+    @Immutable
     data class NewUnreadDivider(override val key: String = "new_divider") : ChatRowModel
+    @Immutable
     data class QueuedDivider(override val key: String = "queued_divider") : ChatRowModel
+    @Immutable
     data class ApprovalStackRow(
         override val key: String,
         val items: List<NormalizedChatItem.ApprovalCard>
     ) : ChatRowModel
+    @Immutable
     data class AgentCommRow(
         override val key: String,
         val peers: List<AgentCommPeer>,
@@ -879,6 +887,7 @@ internal sealed interface ChatRowModel {
         val primaryPeerName: String,
         val timestampMs: Long
     ) : ChatRowModel
+    @Immutable
     data class EntryRow(
         val item: NormalizedChatItem,
         val showGroupAuthor: Boolean,
@@ -1054,9 +1063,20 @@ internal class TranscriptSwipeController {
     }
 }
 
+internal fun resolveLazyEntryIndex(rowIndex: Int): Int = rowIndex + 1
+
+internal fun buildUnreadRestoreSignature(
+    unreadAnchorEntryId: String?,
+    initialLastViewedAt: Long,
+    lazyDividerIdx: Int
+): String? = if (lazyDividerIdx > 0) {
+    "$unreadAnchorEntryId:$initialLastViewedAt"
+} else null
+
 @Composable
 private fun ImePinToBottomEffect(
-    scrollMode: ChatScrollMode,
+    scrollModeState: State<ChatScrollMode>,
+    initialScrollSettled: Boolean,
     isRowPointerActive: () -> Boolean,
     hasRows: Boolean,
     composerDockHeightPx: Int = 0,
@@ -1064,14 +1084,80 @@ private fun ImePinToBottomEffect(
 ) {
     val density = LocalDensity.current
     val imeBottomPx = WindowInsets.ime.getBottom(density)
-    LaunchedEffect(imeBottomPx, composerDockHeightPx, scrollMode) {
-        if (scrollMode == ChatScrollMode.PINNED_BOTTOM &&
+    LaunchedEffect(imeBottomPx, composerDockHeightPx, initialScrollSettled) {
+        if (initialScrollSettled &&
+            scrollModeState.value == ChatScrollMode.PINNED_BOTTOM &&
             !isRowPointerActive() &&
             !listState.isScrollInProgress &&
             hasRows &&
             (listState.firstVisibleItemIndex != 0 || listState.firstVisibleItemScrollOffset != 0)
         ) {
             listState.scrollToItem(0, 0)
+        }
+    }
+}
+
+@Composable
+private fun ChatJumpToUnreadPillSlot(
+    lazyDividerIdx: Int,
+    listState: androidx.compose.foundation.lazy.LazyListState,
+    isMultiSelect: Boolean,
+    showFindBar: Boolean,
+    hasSeenUnreadDivider: Boolean,
+    initialScrollSettled: Boolean,
+    onJumpToUnread: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val colors = RokBotPalette
+    val isUnreadDividerAbove by remember(
+        lazyDividerIdx, listState, isMultiSelect, showFindBar,
+        hasSeenUnreadDivider, initialScrollSettled
+    ) {
+        derivedStateOf {
+            shouldShowJumpToUnreadPill(
+                lazyDividerIdx = lazyDividerIdx,
+                lastVisibleIndex = listState.layoutInfo.visibleItemsInfo.lastOrNull()?.index,
+                isMultiSelect = isMultiSelect,
+                showFindBar = showFindBar,
+                hasSeenUnreadDivider = hasSeenUnreadDivider,
+                initialScrollSettled = initialScrollSettled
+            )
+        }
+    }
+    androidx.compose.animation.AnimatedVisibility(
+        visible = isUnreadDividerAbove,
+        enter = fadeIn(tween(180)) + scaleIn(
+            initialScale = 0.94f,
+            animationSpec = RokBotMotion.dampedSpring()
+        ),
+        exit = fadeOut(tween(140)) + scaleOut(targetScale = 0.94f),
+        modifier = modifier
+    ) {
+        Surface(
+            onClick = onJumpToUnread,
+            shape = RoundedCornerShape(RokBotRadius.pill),
+            color = colors.bgCard.copy(alpha = 0.94f),
+            border = BorderStroke(RokBotSize.border, colors.blueAccent.copy(alpha = 0.40f)),
+            shadowElevation = 4.dp
+        ) {
+            Row(
+                modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(5.dp)
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.ArrowUpward,
+                    contentDescription = null,
+                    tint = colors.blueAccent,
+                    modifier = Modifier.size(15.dp)
+                )
+                Text(
+                    text = tr("跳到未读消息", "Jump to unread"),
+                    color = colors.blueAccent,
+                    fontSize = 12.5.sp,
+                    fontWeight = FontWeight.SemiBold
+                )
+            }
         }
     }
 }
@@ -1300,6 +1386,41 @@ internal fun computeJumpFabScrollDownState(
         deltaPx < -hysteresisPx -> true
         else -> wasShowingOnScrollDown
     }
+}
+
+@Composable
+private fun ChatJumpToBottomFabSlot(
+    listState: androidx.compose.foundation.lazy.LazyListState,
+    jumpThresholdPx: Float,
+    arrivalCount: Int,
+    unreadCount: Int,
+    isMultiSelect: Boolean,
+    isZh: Boolean,
+    measuredDockHeightDp: Float,
+    hasFloatingOverlay: Boolean,
+    onJumpToFirstArrival: () -> Unit,
+    onJumpToBottom: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val jumpFabBottomPad by animateDpAsState(
+        targetValue = ChatTranscriptLayoutRules.computeJumpFabBottomPaddingDp(
+            measuredDockHeightDp = measuredDockHeightDp,
+            hasFloatingOverlay = hasFloatingOverlay
+        ).dp,
+        animationSpec = tween(170),
+        label = "jump_fab_bottom_pad"
+    )
+    ChatJumpToBottomFab(
+        listState = listState,
+        jumpThresholdPx = jumpThresholdPx,
+        arrivalCount = arrivalCount,
+        unreadCount = unreadCount,
+        isMultiSelect = isMultiSelect,
+        isZh = isZh,
+        onJumpToFirstArrival = onJumpToFirstArrival,
+        onJumpToBottom = onJumpToBottom,
+        modifier = modifier.padding(bottom = jumpFabBottomPad)
+    )
 }
 
 @Composable
@@ -1658,8 +1779,9 @@ fun ChatScreen(
             initialJumpEntryId = initialJumpEntryId
         )
     }
-    val listState = rememberLazyListState()
-    var scrollMode by remember(agentId) {
+    val chatCacheWindow = remember { LazyLayoutCacheWindow(ahead = 650.dp, behind = 400.dp) }
+    val listState = rememberLazyListState(cacheWindow = chatCacheWindow)
+    val scrollModeState = remember(agentId) {
         mutableStateOf(if (expectsUnreadAnchorOnEntry) ChatScrollMode.FREE else ChatScrollMode.PINNED_BOTTOM)
     }
     var initialScrollSettled by remember(agentId) { mutableStateOf(!expectsUnreadAnchorOnEntry) }
@@ -1993,6 +2115,8 @@ fun ChatScreen(
             }
         }
         var idx = 0
+        val cal = Calendar.getInstance()
+        val cachedNowDate = TimeFormatter.currentDate(timeZone)
 
         while (idx < items.size) {
             val item = items[idx]
@@ -2005,13 +2129,13 @@ fun ChatScreen(
             val ts = item.timestampMs
             var separatedByHeader = false
             if (ts > 0L) {
-                val cal = Calendar.getInstance().apply { timeInMillis = ts }
+                cal.timeInMillis = ts
                 val dayKey = cal.get(Calendar.YEAR) * 1000L + cal.get(Calendar.DAY_OF_YEAR)
                 if (dayKey != lastDayKey || (lastTs > 0L && ts - lastTs > MESSAGE_GROUP_WINDOW_MS)) {
                     chronological.add(
                         ChatRowModel.TimestampHeader(
                             key = "ts_${ChatTranscriptLayoutRules.stableTranscriptRowKey(item)}",
-                            label = TimeFormatter.formatSeparatorTimestamp(ts, isZh, timeZone)
+                            label = TimeFormatter.formatSeparatorTimestamp(ts, isZh, timeZone, nowDateOverride = cachedNowDate)
                         )
                     )
                     lastDayKey = dayKey
@@ -2190,19 +2314,20 @@ fun ChatScreen(
                     (row is ChatRowModel.ApprovalStackRow && row.items.any { it.entryId == entryId })
             }
             if (idx >= 0) {
+                val lazyIdx = resolveLazyEntryIndex(idx)
                 val layoutInfo = listState.layoutInfo
                 val viewportH = layoutInfo.viewportSize.height
-                val existingItemSize = layoutInfo.visibleItemsInfo.firstOrNull { it.index == idx }?.size
+                val existingItemSize = layoutInfo.visibleItemsInfo.firstOrNull { it.index == lazyIdx }?.size
                     ?: layoutInfo.visibleItemsInfo.takeIf { it.isNotEmpty() }?.map { it.size }?.average()?.toInt()
                     ?: 0
                 val centerOffset = computeCenteredJumpScrollOffset(viewportH, existingItemSize)
-                listState.animateScrollToItem(idx, centerOffset)
-                // Re-center once exact measured height of item idx is known if off by >24px
-                val measuredItem = listState.layoutInfo.visibleItemsInfo.firstOrNull { it.index == idx }
+                listState.animateScrollToItem(lazyIdx, centerOffset)
+                // Re-center once exact measured height of item lazyIdx is known if off by >24px
+                val measuredItem = listState.layoutInfo.visibleItemsInfo.firstOrNull { it.index == lazyIdx }
                 if (measuredItem != null && viewportH > 0) {
                     val exactOffset = computeCenteredJumpScrollOffset(viewportH, measuredItem.size)
                     if (kotlin.math.abs(exactOffset - centerOffset) > 24) {
-                        listState.animateScrollToItem(idx, exactOffset)
+                        listState.animateScrollToItem(lazyIdx, exactOffset)
                     }
                 }
                 RokBotHaptics.tick(hostView)
@@ -2624,7 +2749,7 @@ fun ChatScreen(
             recentSentMap[trimmed] = System.currentTimeMillis()
         }
         // Force PINNED_BOTTOM immediately on user send and show bottom-left living bot at 0ms
-        scrollMode = ChatScrollMode.PINNED_BOTTOM
+        scrollModeState.value = ChatScrollMode.PINNED_BOTTOM
         unviewedArrivalIds.clear()
         if (!isVoiceSheetOpenHere) {
             optimisticBaselineCount = chatState.normalizedItems.size
@@ -2929,18 +3054,28 @@ fun ChatScreen(
         localShowVoiceCall = false
     }
 
-    // Trigger older page load when approaching top (end of reversed LazyColumn)
-    val shouldLoadMore by remember {
-        derivedStateOf {
-            val lastVisible = listState.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: 0
-            val total = listState.layoutInfo.totalItemsCount
-            total > 0 && lastVisible >= total - 5
+    // Trigger older page load early when approaching top (end of reversed LazyColumn) without recomposing ChatScreen.
+    // Do NOT key on isLoadingOlder (mutating it cancels the in-flight load!).
+    val latestNextBeforeSeq by rememberUpdatedState(chatState.nextBeforeSeq)
+    val latestIsLoadingOlder by rememberUpdatedState(chatState.isLoadingOlder)
+    LaunchedEffect(agentId, listState) {
+        var lastAttemptedBeforeSeq: Long? = null
+        snapshotFlow {
+            val info = listState.layoutInfo
+            val total = info.totalItemsCount
+            val lastVisible = info.visibleItemsInfo.lastOrNull()?.index ?: 0
+            val nearTop = total > 0 && lastVisible >= (total - 15).coerceAtLeast(0)
+            Triple(nearTop, latestNextBeforeSeq, latestIsLoadingOlder)
         }
-    }
-    LaunchedEffect(shouldLoadMore, chatState.nextBeforeSeq) {
-        if (shouldLoadMore && chatState.nextBeforeSeq != null && !chatState.isLoadingOlder) {
-            repository.loadOlderMessages()
-        }
+            .distinctUntilChanged()
+            .collect { (nearTop, beforeSeq, loading) ->
+                if (!nearTop) {
+                    lastAttemptedBeforeSeq = null
+                } else if (beforeSeq != null && !loading && beforeSeq != lastAttemptedBeforeSeq) {
+                    lastAttemptedBeforeSeq = beforeSeq
+                    repository.loadOlderMessages()
+                }
+            }
     }
 
     val hasStreamingEntry = remember(chatState.normalizedItems) {
@@ -3122,9 +3257,11 @@ fun ChatScreen(
         if (isBackSwipePreview || chatState.agentId != agentId) {
             return@LaunchedEffect
         }
-        val unreadSignature = if (lazyDividerIdx > 0) {
-            "${chatState.unreadAnchorEntryId}:${chatState.initialLastViewedAt}:$lazyDividerIdx"
-        } else null
+        val unreadSignature = buildUnreadRestoreSignature(
+            unreadAnchorEntryId = chatState.unreadAnchorEntryId,
+            initialLastViewedAt = chatState.initialLastViewedAt,
+            lazyDividerIdx = lazyDividerIdx
+        )
         val canJumpToNewUnreadDivider = !userScrolledBeforeSettle &&
             initialJumpEntryId.isNullOrBlank() &&
             unreadSignature != null &&
@@ -3147,7 +3284,7 @@ fun ChatScreen(
                     topInsetPx = listState.layoutInfo.afterContentPadding,
                     bottomInsetPx = listState.layoutInfo.beforeContentPadding
                 )
-                scrollMode = ChatScrollMode.FREE
+                scrollModeState.value = ChatScrollMode.FREE
                 listState.scrollToItem(lazyDividerIdx, dividerOffset)
                 withFrameNanos { }
                 val measuredH = listState.layoutInfo.viewportSize.height
@@ -3181,7 +3318,7 @@ fun ChatScreen(
         }
         restoredScrollPosition = true
         if (expectsUnreadAnchorOnEntry && !userScrolledBeforeSettle) {
-            scrollMode = ChatScrollMode.PINNED_BOTTOM
+            scrollModeState.value = ChatScrollMode.PINNED_BOTTOM
             if (listState.firstVisibleItemIndex != 0 || listState.firstVisibleItemScrollOffset != 0) {
                 listState.scrollToItem(0, 0)
             }
@@ -3215,11 +3352,13 @@ fun ChatScreen(
     LaunchedEffect(agentId, chatState.agentId, openChatFinished, chatState.hasLoadedServerWindow, chatState.isLoadingOlder, displayRowsReversed) {
         if (chatState.agentId != agentId) return@LaunchedEffect
         val visibleIds = extractTrackableVisibleArrivalIds(displayRowsReversed)
-        val visibleIdSet = visibleIds.toSet()
-        unviewedArrivalIds.removeAll { it !in visibleIdSet }
+        if (unviewedArrivalIds.isNotEmpty()) {
+            val visibleIdSet = visibleIds.toSet()
+            unviewedArrivalIds.removeAll { it !in visibleIdSet }
+        }
 
-        val itemsById = chatState.normalizedItems.associateBy { it.entryId }
         if (!openChatFinished || !chatState.hasLoadedServerWindow || !seededKnownEntries) {
+            val itemsById = chatState.normalizedItems.associateBy { it.entryId }
             visibleIds.forEach { id ->
                 knownEntryIds.add(id)
                 val item = itemsById[id]
@@ -3245,6 +3384,7 @@ fun ChatScreen(
             lastKnownTailVisibleId = visibleIds.last()
         }
         if (tailNewIds.isNotEmpty()) {
+            val itemsById = chatState.normalizedItems.associateBy { it.entryId }
             val newlyArrived = tailNewIds.mapNotNull { itemsById[it] }
             newlyArrived.forEach { arrival ->
                 val nonce = (arrival as? NormalizedChatItem.MessageBubble)?.clientNonce
@@ -3267,7 +3407,7 @@ fun ChatScreen(
             if (hasAssistantOrPeerArrival && !isBackSwipePreview) {
                 RokBotHaptics.arrival(hostView, homeState.hapticsEnabled)
             }
-            if (scrollMode == ChatScrollMode.FREE) {
+            if (scrollModeState.value == ChatScrollMode.FREE) {
                 tailNewIds.forEach { id ->
                     val arrival = itemsById[id]
                     val isUserEcho = arrival is NormalizedChatItem.MessageBubble &&
@@ -3295,11 +3435,10 @@ fun ChatScreen(
         displayRowsReversed.firstOrNull()?.key,
         bottomStreamingLength,
         effectiveIsRunning,
-        scrollMode,
         initialScrollSettled
     ) {
         if (initialScrollSettled &&
-            scrollMode == ChatScrollMode.PINNED_BOTTOM &&
+            scrollModeState.value == ChatScrollMode.PINNED_BOTTOM &&
             !rowPointerActiveRef.get() &&
             !listState.isScrollInProgress &&
             (displayRowsReversed.isNotEmpty() || effectiveIsRunning) &&
@@ -3308,33 +3447,35 @@ fun ChatScreen(
             listState.scrollToItem(0, 0)
         }
     }
-    LaunchedEffect(listState, initialScrollSettled) {
+    LaunchedEffect(agentId, listState, initialScrollSettled) {
         if (!initialScrollSettled) return@LaunchedEffect
         snapshotFlow { !listState.canScrollBackward && !listState.isScrollInProgress }
             .distinctUntilChanged()
             .collect { atBottomIdle ->
-                if (atBottomIdle && scrollMode == ChatScrollMode.FREE) {
-                    scrollMode = ChatScrollMode.PINNED_BOTTOM
+                if (atBottomIdle && scrollModeState.value == ChatScrollMode.FREE) {
+                    scrollModeState.value = ChatScrollMode.PINNED_BOTTOM
                     unviewedArrivalIds.clear()
                 }
             }
     }
-    val scrollPinNestedConnection = remember {
+    val scrollPinNestedConnection = remember(agentId, listState) {
         object : NestedScrollConnection {
             override fun onPreScroll(available: Offset, source: NestedScrollSource): Offset {
-                if (source == NestedScrollSource.UserInput && kotlin.math.abs(available.y) > 0.5f && !initialScrollSettled) {
+                if (source == NestedScrollSource.UserInput && kotlin.math.abs(available.y) > 0.5f) {
                     userScrolledBeforeSettle = true
-                    initialScrollSettled = true
+                    if (!initialScrollSettled) {
+                        initialScrollSettled = true
+                    }
                 }
                 if (source == NestedScrollSource.UserInput && available.y > 0.5f && listState.canScrollForward) {
-                    scrollMode = ChatScrollMode.FREE
+                    scrollModeState.value = ChatScrollMode.FREE
                 }
                 return Offset.Zero
             }
 
             override fun onPostScroll(consumed: Offset, available: Offset, source: NestedScrollSource): Offset {
                 if (source == NestedScrollSource.UserInput && !listState.canScrollBackward) {
-                    scrollMode = ChatScrollMode.PINNED_BOTTOM
+                    scrollModeState.value = ChatScrollMode.PINNED_BOTTOM
                     unviewedArrivalIds.clear()
                 }
                 return Offset.Zero
@@ -3940,11 +4081,7 @@ fun ChatScreen(
                             composerDockHeightPx = measuredDockHeightPx
                         }
                         val measuredDockHeightDp = with(density) { measuredDockHeightPx.toDp() }
-                        val extraBottomClearanceDp = ChatTranscriptLayoutRules.computeExtraBottomClearanceDp(
-                            hasFloatingOverlay = composerFloatingOverlayState.hasVisibleOverlay,
-                            isSendingOrReceiving = isSendingOrReceiving,
-                            hasActivityIndicator = hasBottomActivityIndicator
-                        ).dp
+                        val extraBottomClearanceDp = ChatTranscriptLayoutRules.FLOATING_BOTTOM_CLEARANCE_DP.dp
 
                         val transcriptPlaceables = subcompose("transcript") {
                             Box(
@@ -4058,13 +4195,41 @@ fun ChatScreen(
                                     val isListScrollingState = remember(listState) {
                                         derivedStateOf { listState.isScrollInProgress }
                                     }
-                                    CompositionLocalProvider(LocalChatListScrollingState provides isListScrollingState) {
+                                    val agentsAppearanceKey = remember(homeState.agents) {
+                                        homeState.agents.map {
+                                            AgentAppearanceSnapshot(
+                                                id = it.id,
+                                                name = it.name,
+                                                avatarUrl = it.avatarUrl,
+                                                avatarVersion = it.avatarVersion,
+                                                avatarColor = it.avatarColor,
+                                                avatarShape = it.avatarShape,
+                                                avatarDataUrl = it.avatarDataUrl
+                                            )
+                                        }
+                                    }
+                                    val stableAgents = remember(agentsAppearanceKey) {
+                                        homeState.agents
+                                    }
+                                    val hoistedMentionLookup = remember(agentsAppearanceKey) {
+                                        AgentMentionLookup.fromAgents(stableAgents)
+                                    }
+                                    CompositionLocalProvider(
+                                        LocalChatListScrollingState provides isListScrollingState,
+                                        LocalAgentMentionLookup provides hoistedMentionLookup
+                                    ) {
                                     LazyColumn(
                                         state = listState,
                                         reverseLayout = true,
                                         modifier = Modifier
                                             .fillMaxSize()
-                                            .graphicsLayer { alpha = effectiveTranscriptAlpha }
+                                            .then(
+                                                if (effectiveTranscriptAlpha < 1f) {
+                                                    Modifier.graphicsLayer { alpha = effectiveTranscriptAlpha }
+                                                } else {
+                                                    Modifier
+                                                }
+                                            )
                                             .nestedScroll(scrollPinNestedConnection),
                                         contentPadding = PaddingValues(
                                             start = 14.dp,
@@ -4119,7 +4284,12 @@ fun ChatScreen(
                                                     is ChatRowModel.ApprovalStackRow -> "approval_stack"
                                                     is ChatRowModel.AgentCommRow -> "agent_comm"
                                                     is ChatRowModel.EntryRow -> when (val entry = row.item) {
-                                                        is NormalizedChatItem.MessageBubble -> if (entry.isUser) "msg_user" else "msg_assistant"
+                                                        is NormalizedChatItem.MessageBubble -> when {
+                                                            entry.isUser -> "msg_user"
+                                                            entry.attachments.isNotEmpty() -> "msg_assistant_media"
+                                                            entry.content.contains("```") || entry.content.contains('|') || entry.content.contains("$$") || entry.content.contains("http") -> "msg_assistant_rich"
+                                                            else -> "msg_assistant_text"
+                                                        }
                                                         is NormalizedChatItem.UserAttachmentTile -> "user_attachment"
                                                         is NormalizedChatItem.ReasoningCard -> "reasoning"
                                                         is NormalizedChatItem.ToolGroup -> "tool_group"
@@ -4294,7 +4464,7 @@ fun ChatScreen(
                                                             item = row.item,
                                                             showGroupAuthor = row.showGroupAuthor,
                                                             isGroupChat = agent.isGroup,
-                                                            allAgents = homeState.agents,
+                                                            allAgents = stableAgents,
                                                             agentId = agentId,
                                                             gatewayUrl = gatewayUrl,
                                                             repository = repository,
@@ -4456,7 +4626,8 @@ fun ChatScreen(
                         val overlayPlaceables = subcompose("overlays") {
                             Box(modifier = Modifier.fillMaxSize()) {
                                 ImePinToBottomEffect(
-                                    scrollMode = if (initialScrollSettled) scrollMode else ChatScrollMode.FREE,
+                                    scrollModeState = scrollModeState,
+                                    initialScrollSettled = initialScrollSettled,
                                     isRowPointerActive = { rowPointerActiveRef.get() },
                                     hasRows = displayRowsReversed.isNotEmpty() || effectiveIsRunning,
                                     composerDockHeightPx = measuredDockHeightPx,
@@ -4678,92 +4849,45 @@ fun ChatScreen(
                                             }
                                         }
                                 }
-                                val isUnreadDividerAbove by remember(
-                                    lazyDividerIdx, listState, isMultiSelect, showFindBar,
-                                    hasSeenUnreadDivider, initialScrollSettled
-                                ) {
-                                    derivedStateOf {
-                                        shouldShowJumpToUnreadPill(
-                                            lazyDividerIdx = lazyDividerIdx,
-                                            lastVisibleIndex = listState.layoutInfo.visibleItemsInfo.lastOrNull()?.index,
-                                            isMultiSelect = isMultiSelect,
-                                            showFindBar = showFindBar,
-                                            hasSeenUnreadDivider = hasSeenUnreadDivider,
-                                            initialScrollSettled = initialScrollSettled
-                                        )
-                                    }
-                                }
-                                androidx.compose.animation.AnimatedVisibility(
-                                    visible = isUnreadDividerAbove,
-                                    enter = fadeIn(tween(180)) + scaleIn(
-                                        initialScale = 0.94f,
-                                        animationSpec = RokBotMotion.dampedSpring()
-                                    ),
-                                    exit = fadeOut(tween(140)) + scaleOut(targetScale = 0.94f),
+                                ChatJumpToUnreadPillSlot(
+                                    lazyDividerIdx = lazyDividerIdx,
+                                    listState = listState,
+                                    isMultiSelect = isMultiSelect,
+                                    showFindBar = showFindBar,
+                                    hasSeenUnreadDivider = hasSeenUnreadDivider,
+                                    initialScrollSettled = initialScrollSettled,
+                                    onJumpToUnread = {
+                                        if (homeState.hapticsEnabled) RokBotHaptics.lightClick(hostView)
+                                        hasSeenUnreadDivider = true
+                                        if (lazyDividerIdx >= 0) {
+                                            val dividerOffset = computeUnreadDividerScrollOffset(
+                                                viewportHeightPx = listState.layoutInfo.viewportSize.height,
+                                                fallbackViewportHeightPx = fallbackChatViewportPx,
+                                                topInsetPx = listState.layoutInfo.afterContentPadding,
+                                                bottomInsetPx = listState.layoutInfo.beforeContentPadding
+                                            )
+                                            scrollModeState.value = resolveScrollModeAfterJumpToUnread()
+                                            scope.launch { listState.animateScrollToItem(lazyDividerIdx, dividerOffset) }
+                                        }
+                                    },
                                     modifier = Modifier
                                         .align(Alignment.TopCenter)
                                         .padding(top = floatingTopInset + 8.dp)
                                         .zIndex(3f)
-                                ) {
-                                    Surface(
-                                        onClick = {
-                                            if (homeState.hapticsEnabled) RokBotHaptics.lightClick(hostView)
-                                            hasSeenUnreadDivider = true
-                                            if (lazyDividerIdx >= 0) {
-                                                val dividerOffset = computeUnreadDividerScrollOffset(
-                                                    viewportHeightPx = listState.layoutInfo.viewportSize.height,
-                                                    fallbackViewportHeightPx = fallbackChatViewportPx,
-                                                    topInsetPx = listState.layoutInfo.afterContentPadding,
-                                                    bottomInsetPx = listState.layoutInfo.beforeContentPadding
-                                                )
-                                                scrollMode = resolveScrollModeAfterJumpToUnread()
-                                                scope.launch { listState.animateScrollToItem(lazyDividerIdx, dividerOffset) }
-                                            }
-                                        },
-                                        shape = RoundedCornerShape(RokBotRadius.pill),
-                                        color = colors.bgCard.copy(alpha = 0.94f),
-                                        border = BorderStroke(RokBotSize.border, colors.blueAccent.copy(alpha = 0.40f)),
-                                        shadowElevation = 4.dp
-                                    ) {
-                                        Row(
-                                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
-                                            verticalAlignment = Alignment.CenterVertically,
-                                            horizontalArrangement = Arrangement.spacedBy(5.dp)
-                                        ) {
-                                            Icon(
-                                                imageVector = Icons.Rounded.ArrowUpward,
-                                                contentDescription = null,
-                                                tint = colors.blueAccent,
-                                                modifier = Modifier.size(15.dp)
-                                            )
-                                            Text(
-                                                text = tr("跳到未读消息", "Jump to unread"),
-                                                color = colors.blueAccent,
-                                                fontSize = 12.5.sp,
-                                                fontWeight = FontWeight.SemiBold
-                                            )
-                                        }
-                                    }
-                                }
+                                )
 
                                 // Floating jump-to-bottom FAB kept outside bottom_dock so showing/hiding
                                 // never changes LazyColumn contentPadding or triggers scroll jank; lifts
                                 // smoothly above the floating suggestions strip when visible.
-                                val jumpFabBottomPad by animateDpAsState(
-                                    targetValue = ChatTranscriptLayoutRules.computeJumpFabBottomPaddingDp(
-                                        measuredDockHeightDp = measuredDockHeightDp.value,
-                                        hasFloatingOverlay = composerFloatingOverlayState.hasVisibleOverlay
-                                    ).dp,
-                                    animationSpec = tween(170),
-                                    label = "jump_fab_bottom_pad"
-                                )
-                                ChatJumpToBottomFab(
+                                ChatJumpToBottomFabSlot(
                                     listState = listState,
                                     jumpThresholdPx = jumpThresholdPx,
                                     arrivalCount = unviewedArrivalIds.size,
                                     unreadCount = 0,
                                     isMultiSelect = isMultiSelect,
                                     isZh = isZh,
+                                    measuredDockHeightDp = measuredDockHeightDp.value,
+                                    hasFloatingOverlay = composerFloatingOverlayState.hasVisibleOverlay,
                                     onJumpToFirstArrival = {
                                         val visibleIdSet = extractTrackableVisibleArrivalIds(rowsState.value).toSet()
                                         val targetId = unviewedArrivalIds.firstOrNull { it in visibleIdSet }
@@ -4771,19 +4895,18 @@ fun ChatScreen(
                                         scope.launch {
                                             val jumped = targetId != null && jumpToEntry(targetId, pulseHighlight = true, allowLoadOlder = false)
                                             if (!jumped) {
-                                                scrollMode = ChatScrollMode.PINNED_BOTTOM
+                                                scrollModeState.value = ChatScrollMode.PINNED_BOTTOM
                                                 listState.animateScrollToItem(0)
                                             }
                                         }
                                     },
                                     onJumpToBottom = {
-                                        scrollMode = ChatScrollMode.PINNED_BOTTOM
+                                        scrollModeState.value = ChatScrollMode.PINNED_BOTTOM
                                         unviewedArrivalIds.clear()
                                         scope.launch { listState.animateScrollToItem(0) }
                                     },
                                     modifier = Modifier
                                         .align(Alignment.BottomCenter)
-                                        .padding(bottom = jumpFabBottomPad)
                                         .zIndex(2f)
                                 )
                             }
@@ -7126,6 +7249,9 @@ internal fun humanizeTaskStep(raw: String?, isZh: Boolean): String? {
     if (lower == "shell" || lower == "bash" || lower == "run_shell" || lower.startsWith("background command")) {
         return if (isZh) "正在执行终端命令" else "Running command"
     }
+    if (lower == "运行脚本" || lower == "在远程电脑运行脚本" || lower == "running script" || lower.startsWith("目标轮次") || lower.startsWith("goal round")) {
+        return null
+    }
     if (lower == "thinking" || lower == "reasoning") {
         return if (isZh) "正在分析与思考" else "Thinking"
     }
@@ -7881,20 +8007,23 @@ private fun TranscriptEntryRowWrapper(
     val tableDragLock = LocalTableHorizontalDragLock.current
     val suppressBubbleLongPress = LocalSuppressBubbleLongPress.current
     var localQuoteDragPx by remember { mutableFloatStateOf(0f) }
-    val localQuoteSettleAnim = remember { Animatable(0f) }
+    val localQuoteSettleAnim = if (swipeController == null) remember { Animatable(0f) } else null
     var localQuoteSettleJob by remember { mutableStateOf<Job?>(null) }
     val quoteCuePx = with(density) { 6.dp.toPx() }
     val quoteThresholdPx = with(density) { 34.dp.toPx() }
     val quoteMaxLimitPx = with(density) { 54.dp.toPx() }
+    val latestItemKey by rememberUpdatedState(item.key)
+    val latestIsDeletable by rememberUpdatedState(item.isDeletable)
+    val latestTimestampMs by rememberUpdatedState(item.timestampMs)
     val readPeekOffsetPx: () -> Float = { swipeController?.peekOffsetPx ?: peekOffsetPx }
-    val readQuoteOffsetPx: () -> Float = { swipeController?.quoteOffsetFor(item.key) ?: localQuoteDragPx }
-    val showPeekClock by remember(item.key, item.timestampMs, swipeController) {
-        derivedStateOf { item.timestampMs > 0L && readPeekOffsetPx() < -4f }
+    val readQuoteOffsetPx: () -> Float = { swipeController?.quoteOffsetFor(latestItemKey) ?: localQuoteDragPx }
+    val showPeekClock by remember(swipeController) {
+        derivedStateOf { latestTimestampMs > 0L && readPeekOffsetPx() < -4f }
     }
-    val showQuoteBadge by remember(item.key, swipeController, quoteCuePx) {
+    val showQuoteBadge by remember(swipeController, quoteCuePx) {
         derivedStateOf { readQuoteOffsetPx() > quoteCuePx }
     }
-    val quotePastThreshold by remember(item.key, swipeController, quoteThresholdPx) {
+    val quotePastThreshold by remember(swipeController, quoteThresholdPx) {
         derivedStateOf { readQuoteOffsetPx() >= quoteThresholdPx }
     }
     var pressed by remember { mutableStateOf(false) }
@@ -7926,26 +8055,31 @@ private fun TranscriptEntryRowWrapper(
         }
     }
 
-    val bubblePressScaleState = animateFloatAsState(
-        targetValue = if (pressed) 0.97f else 1f,
-        animationSpec = androidx.compose.animation.core.tween(durationMillis = 90),
-        label = "bubble_press_scale"
-    )
-    val bubblePressAlphaState = animateFloatAsState(
-        targetValue = if (pressed) 0.85f else 1f,
-        animationSpec = androidx.compose.animation.core.tween(durationMillis = 90),
-        label = "bubble_press_alpha"
-    )
-    val bubbleModifier = Modifier
-        .onGloballyPositioned { coordsHolder.bubble = it }
-        .graphicsLayer {
-            val pulse = pulseScaleAnim?.value ?: 1f
-            val combinedScale = bubblePressScaleState.value * pulse
-            scaleX = combinedScale
-            scaleY = combinedScale
-            transformOrigin = TransformOrigin(if (isUserDirection) 1f else 0f, 0.5f)
-            alpha = bubblePressAlphaState.value
+    var everPressed by remember { mutableStateOf(false) }
+    val bubblePressAnim = if (everPressed) remember { Animatable(0f) } else null
+    if (bubblePressAnim != null) {
+        LaunchedEffect(pressed) {
+            bubblePressAnim.animateTo(
+                targetValue = if (pressed) 1f else 0f,
+                animationSpec = tween(durationMillis = 90)
+            )
         }
+    }
+    val bubbleModifier = Modifier
+        .onPlaced { coordsHolder.bubble = it }
+        .then(
+            if (bubblePressAnim != null || pulseScaleAnim != null) {
+                Modifier.graphicsLayer {
+                    val press = bubblePressAnim?.value ?: 0f
+                    val pulse = pulseScaleAnim?.value ?: 1f
+                    val combinedScale = (1f - 0.03f * press) * pulse
+                    scaleX = combinedScale
+                    scaleY = combinedScale
+                    transformOrigin = TransformOrigin(if (isUserDirection) 1f else 0f, 0.5f)
+                    alpha = 1f - 0.15f * press
+                }
+            } else Modifier
+        )
     val highlightColor = if (isHighlighted) {
         animateColorAsState(
             targetValue = colors.blueAccent.copy(alpha = if (colors.isDark) 0.22f else 0.12f),
@@ -7961,12 +8095,19 @@ private fun TranscriptEntryRowWrapper(
     Box(
         modifier = Modifier
             .fillMaxWidth()
-            .onGloballyPositioned { coordsHolder.row = it }
-            .clip(RoundedCornerShape(14.dp))
-            .background(highlightColor)
-            .graphicsLayer {
-                alpha = if (isLifted) 0f else 1f
-            }
+            .onPlaced { coordsHolder.row = it }
+            .then(
+                if (isHighlighted || highlightColor != Color.Transparent) {
+                    Modifier
+                        .clip(RoundedCornerShape(14.dp))
+                        .background(highlightColor)
+                } else {
+                    Modifier
+                }
+            )
+            .then(
+                if (isLifted) Modifier.graphicsLayer { alpha = 0f } else Modifier
+            )
     ) {
         if (showPeekClock) {
             val clockText = remember(item.timestampMs, timeZone) {
@@ -8018,28 +8159,28 @@ private fun TranscriptEntryRowWrapper(
 
         Row(
             modifier = Modifier
-                .graphicsLayer { translationX = readPeekOffsetPx() + readQuoteOffsetPx() }
+                .offset { IntOffset((readPeekOffsetPx() + readQuoteOffsetPx()).roundToInt(), 0) }
                 .fillMaxWidth()
-                .alpha(if (isMultiSelect && !rowSelectable) 0.4f else 1f)
+                .then(if (isMultiSelect && !rowSelectable) Modifier.alpha(0.4f) else Modifier)
                 .then(
                     if (isMultiSelect) {
                         Modifier.clickable(enabled = rowSelectable, onClick = onToggleSelect)
                     } else {
                         Modifier
-                            .pointerInput(item.key, item.isDeletable, edgeExclusionPx, hapticsEnabled, swipeController) {
-                                if (!item.isDeletable) return@pointerInput
+                            .pointerInput(edgeExclusionPx, hapticsEnabled, swipeController) {
                                 val activationPx = with(density) { 14.dp.toPx() }
                                 val verticalFailPx = with(density) { 10.dp.toPx() }
                                 fun setQuoteOffset(px: Float) {
                                     if (swipeController != null) {
-                                        swipeController.activeQuoteRowKey = item.key
+                                        swipeController.activeQuoteRowKey = latestItemKey
                                         swipeController.quoteDragPx = px
                                     } else {
                                         localQuoteDragPx = px
                                     }
                                 }
                                 fun settleQuoteOffset() {
-                                    val start = if (swipeController != null) swipeController.quoteOffsetFor(item.key) else localQuoteDragPx
+                                    val activeKey = latestItemKey
+                                    val start = if (swipeController != null) swipeController.quoteOffsetFor(activeKey) else localQuoteDragPx
                                     if (swipeController != null) {
                                         swipeController.resetActiveMode()
                                         swipeController.quoteSettleJob?.cancel()
@@ -8048,15 +8189,16 @@ private fun TranscriptEntryRowWrapper(
                                             swipeController.quoteSettleAnim.animateTo(0f, TranscriptSwipeSettleSpring) {
                                                 swipeController.quoteDragPx = value
                                             }
-                                            if (swipeController.activeQuoteRowKey == item.key) {
+                                            if (swipeController.activeQuoteRowKey == activeKey) {
                                                 swipeController.activeQuoteRowKey = null
                                             }
                                         }
                                     } else {
                                         localQuoteSettleJob?.cancel()
                                         localQuoteSettleJob = scope.launch {
-                                            localQuoteSettleAnim.snapTo(start)
-                                            localQuoteSettleAnim.animateTo(0f, TranscriptSwipeSettleSpring) {
+                                            val anim = localQuoteSettleAnim ?: return@launch
+                                            anim.snapTo(start)
+                                            anim.animateTo(0f, TranscriptSwipeSettleSpring) {
                                                 localQuoteDragPx = value
                                             }
                                         }
@@ -8064,7 +8206,8 @@ private fun TranscriptEntryRowWrapper(
                                 }
                                 awaitEachGesture {
                                     val down = awaitFirstDown(requireUnconsumed = false)
-                                    if (down.position.x <= edgeExclusionPx ||
+                                    if (!latestIsDeletable ||
+                                        down.position.x <= edgeExclusionPx ||
                                         down.position.x >= size.width - edgeExclusionPx ||
                                         (tableDragLock?.value == true)
                                     ) {
@@ -8128,7 +8271,7 @@ private fun TranscriptEntryRowWrapper(
                                         }
                                     }
                                     if (draggingRight) {
-                                        val currentOffset = if (swipeController != null) swipeController.quoteOffsetFor(item.key) else localQuoteDragPx
+                                        val currentOffset = if (swipeController != null) swipeController.quoteOffsetFor(latestItemKey) else localQuoteDragPx
                                         if (currentOffset >= quoteThresholdPx) {
                                             latestOnSwipeQuote()
                                         }
@@ -8136,7 +8279,7 @@ private fun TranscriptEntryRowWrapper(
                                     }
                                 }
                             }
-                            .pointerInput(item.key) {
+                            .pointerInput(Unit) {
                                 val moveSlopPx = maxOf(viewConfiguration.touchSlop, with(density) { 10.dp.toPx() })
                                 val doubleTapSlopPx = with(density) { 40.dp.toPx() }
                                 awaitEachGesture {
@@ -8172,6 +8315,7 @@ private fun TranscriptEntryRowWrapper(
                                                 movedOrCancelled = true
                                                 return@launch
                                             }
+                                            everPressed = true
                                             pressed = true
                                             delay(MESSAGE_ACTIONS_LONG_PRESS_MS - MESSAGE_PRESS_HIGHLIGHT_DELAY_MS)
                                             val swipeActiveBeforeFire = swipeController != null &&
@@ -8325,7 +8469,7 @@ private fun TranscriptEntryRowWrapper(
             Box(
                 modifier = Modifier
                     .weight(1f)
-                    .onGloballyPositioned { coordsHolder.content = it }
+                    .onPlaced { coordsHolder.content = it }
             ) {
                 TranscriptItemBody(
                     item = item,
@@ -8964,3 +9108,14 @@ private fun resolveReplyExcerpt(item: NormalizedChatItem, isZh: Boolean): String
 }
 
 private fun trZh(isZh: Boolean, zh: String, en: String): String = if (isZh) zh else en
+
+@Immutable
+private data class AgentAppearanceSnapshot(
+    val id: String,
+    val name: String,
+    val avatarUrl: String?,
+    val avatarVersion: String?,
+    val avatarColor: String,
+    val avatarShape: String,
+    val avatarDataUrl: String?
+)

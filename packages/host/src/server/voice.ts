@@ -5,8 +5,10 @@ import type { Duplex } from 'node:stream';
 import { WebSocketServer, type WebSocket } from 'ws';
 import type { EventBus } from '../events/bus.js';
 import type { PushDispatcher } from '../notifications/push.js';
-import { VoiceScreenTimeline } from '../kernel/engine/index.js';
+import { raceWithAbort, VoiceScreenTimeline } from '../kernel/engine/index.js';
 import type { AgentKernel } from '../kernel/kernel.js';
+import { type VoiceCallTurnInput, VoiceSidecarState } from '../kernel/voice-tools.js';
+import { VoiceResponse } from './voice-playback.js';
 import type { FetchLike } from '../kernel/providers/types.js';
 import type { HostDatabase } from '../storage/db.js';
 import { HttpError, notFound, resolveAllowedCorsOrigin } from '../util/http.js';
@@ -899,11 +901,20 @@ export async function fetchTtsVoices(): Promise<Array<{ id: string; name: string
   }
 }
 
-export interface VoiceCallTurnRecord {
-  speaker: 'user' | 'assistant';
-  text: string;
+export interface VoiceCallTurnRecord extends VoiceCallTurnInput {
   timestampMs: number;
   hasCachedAudio: boolean;
+}
+
+// Persist only the display transcript and any assistant playback correction.
+// Caller envelopes can contain private runtime instructions and live screen data.
+function receiptTurn(turn: VoiceCallTurnRecord): VoiceCallTurnRecord {
+  const { speaker, text, timestampMs, hasCachedAudio } = turn;
+  return {
+    speaker, text, timestampMs, hasCachedAudio,
+    ...(speaker === 'assistant' && turn.modelFacingText !== undefined
+      ? { modelFacingText: turn.modelFacingText } : {}),
+  };
 }
 
 export interface VoiceCallRecord {
@@ -961,6 +972,7 @@ interface ActiveAgentCall {
   startedAt: number;
   ws: WebSocket;
   voice: NormalizedVoicePreference;
+  sidecar?: VoiceSidecarState;
   onTransferred?: (toAgentId: string) => void;
   onEndRequested?: (params: { reason?: string; farewell?: string }) => void;
   onMainThreadNotice?: (notice: {
@@ -1097,15 +1109,19 @@ function mergeVoiceCallTurns(
   if (incoming.length === 0) return existing.map((t) => ({ ...t }));
   if (existing.length === 0) return incoming.map((t) => ({ ...t }));
   const merged = existing.map((t) => ({ ...t }));
+  // Mobile receipts may arrive on either side of WS close without the Host's marker.
+  const matchText = (turn: VoiceCallTurnRecord) => normalizeCacheText(
+    turn.speaker === 'assistant' ? turn.text.replace(/\s+\[interrupted\]$/, '') : turn.text,
+  );
   const matchedIdx = new Set<number>();
   for (const inc of incoming) {
-    const incNorm = normalizeCacheText(inc.text);
+    const incNorm = matchText(inc);
     if (!incNorm) continue;
     let match = -1;
     for (let i = 0; i < merged.length; i++) {
       if (matchedIdx.has(i)) continue;
       const ex = merged[i]!;
-      if (ex.speaker === inc.speaker && normalizeCacheText(ex.text) === incNorm) {
+      if (ex.speaker === inc.speaker && matchText(ex) === incNorm) {
         match = i;
         break;
       }
@@ -1114,6 +1130,7 @@ function mergeVoiceCallTurns(
       matchedIdx.add(match);
       const ex = merged[match]!;
       ex.hasCachedAudio = Boolean(ex.hasCachedAudio || inc.hasCachedAudio);
+      if (inc.modelFacingText !== undefined) ex.modelFacingText = inc.modelFacingText;
     } else {
       merged.push({ ...inc });
     }
@@ -1908,7 +1925,7 @@ export class VoiceGateway {
         ? Math.max(0, Math.round(params.durationMs))
         : undefined;
     const incomingTurns: VoiceCallTurnRecord[] = Array.isArray(params.turns)
-      ? params.turns.map((t) => ({ ...t }))
+      ? params.turns.map(receiptTurn)
       : [];
     const incomingSummary = params.summary?.trim() || undefined;
     const incomingEnding = params.ending?.trim() || undefined;
@@ -2226,33 +2243,18 @@ export class VoiceGateway {
     sendEvent: (type: string, payload?: Record<string, unknown>) => void,
     spokenText: string,
     callTurns: VoiceCallTurnRecord[],
-    setActiveResponse?: (
-      resp: {
-        respId: string;
-        outItemId: string;
-        cancelled: boolean;
-        completed: boolean;
-        abortController: AbortController;
-      } | null,
-    ) => void,
+    setActiveResponse?: (resp: VoiceResponse | null) => void,
     onAssistantSpoken?: (text: string) => void,
   ): Promise<{ outItemId: string; emittedAudio: boolean; estimatedAudioMs: number } | null> {
     const text = spokenText.trim();
     if (!text) return null;
-    const respId = `resp-notice-${uuid().slice(0, 8)}`;
-    const outItemId = `out-${respId}`;
-    const respState = {
-      respId,
-      outItemId,
-      cancelled: false,
-      completed: false,
-      abortController: new AbortController(),
-    };
+    const respState = new VoiceResponse(true);
+    const { respId, outItemId } = respState;
     setActiveResponse?.(respState);
     if (respState.cancelled || respState.abortController.signal.aborted) return null;
 
     sendEvent('response.created', { response: { id: respId, status: 'in_progress' } });
-    sendEvent('response.output_item.added', { item: { id: outItemId, role: 'assistant' } });
+    sendEvent('response.output_item.added', { response_id: respId, item: { id: outItemId, role: 'assistant' } });
     sendEvent('response.audio_transcript.delta', { response_id: respId, item_id: outItemId, delta: text });
 
     const speakable = stripMarkdownForSpeech(text);
@@ -2324,7 +2326,15 @@ export class VoiceGateway {
     }
 
     respState.completed = true;
-    callTurns.push({ speaker: 'assistant', text, timestampMs: Date.now(), hasCachedAudio: false });
+    if (emittedAudio) {
+      respState.beginSegment(speakable, estimatedAudioMs);
+      respState.addSegmentAudio(estimatedAudioMs);
+      respState.endSegment();
+      respState.sent(estimatedAudioMs);
+    }
+    const noticeTurn: VoiceCallTurnRecord = { speaker: 'assistant', text, timestampMs: Date.now(), hasCachedAudio: false };
+    respState.attachReceipt(noticeTurn);
+    callTurns.push(noticeTurn);
     onAssistantSpoken?.(text);
     sendEvent('response.audio_transcript.done', { response_id: respId, item_id: outItemId, transcript: text });
     sendEvent('response.audio.done', { response_id: respId });
@@ -2345,6 +2355,7 @@ export class VoiceGateway {
       ws,
       voice: session.voice,
       onTransferred: (nextId) => {
+        activeCall.sidecar = undefined;
         session.agentId = nextId;
       },
     };
@@ -2534,13 +2545,10 @@ export class VoiceGateway {
     let currentTurnItemId = `item-${callId}-${turnCounter}`;
     let pendingAutoCommitDedup = false;
     let lastAutoCommittedItemId: string | null = null;
-    let activeResponse: {
-      respId: string;
-      outItemId: string;
-      cancelled: boolean;
-      completed: boolean;
-      abortController: AbortController;
-    } | null = null;
+    let activeResponse: VoiceResponse | null = null;
+    let latestOutput: VoiceResponse | null = null;
+    let queuedResponse: VoiceResponse | null = null;
+    const outputs = new Map<string, VoiceResponse>();
 
     const recordCancelledOutputItemId = (id: string | undefined) => {
       const clean = id?.trim();
@@ -2568,16 +2576,15 @@ export class VoiceGateway {
       }
     };
 
-    const setActiveResponseState = (
-      next: {
-        respId: string;
-        outItemId: string;
-        cancelled: boolean;
-        completed: boolean;
-        abortController: AbortController;
-      } | null,
-    ) => {
+    const setActiveResponseState = (next: VoiceResponse | null) => {
       if (next) {
+        if (closedHandled) {
+          next.interrupt();
+          return;
+        }
+        latestOutput = next;
+        outputs.set(next.outItemId, next);
+        if (outputs.size > 32) outputs.delete(outputs.keys().next().value!);
         suppressPlaybackDoneUntilNextResponse = false;
       }
       activeResponse = next;
@@ -2738,22 +2745,24 @@ export class VoiceGateway {
       totalBufferMs = 0;
     };
 
-    const cancelActiveResponse = () => {
-      if (activeResponse && !activeResponse.cancelled && !activeResponse.completed) {
-        activeResponse.cancelled = true;
-        activeResponse.abortController.abort();
-        recordCancelledOutputItemId(activeResponse.outItemId);
-        suppressPlaybackDoneUntilNextResponse = true;
-        sendEvent('response.cancelled', { response_id: activeResponse.respId });
-        return true;
-      }
-      return false;
+    const cancelActiveResponse = (includePlayback = false, audioEndMs?: number) => {
+      const target = activeResponse ?? queuedResponse ?? (includePlayback ? latestOutput : null);
+      if (!target || target.cancelled || (target.completed && target.drained)) return false;
+      target.interrupt(audioEndMs);
+      recordCancelledOutputItemId(target.outItemId);
+      suppressPlaybackDoneUntilNextResponse = true;
+      sendEvent('response.cancelled', { response_id: target.respId });
+      return true;
     };
 
     const enqueueTurn = (itemId: string, userText: string, userPcm: Buffer | null) => {
+      const generation = new VoiceResponse();
+      queuedResponse = generation;
       turnQueue = turnQueue
-        .then(() =>
-          this.processVoiceTurn(
+        .then(async () => {
+          if (queuedResponse === generation) queuedResponse = null;
+          if (generation.cancelled || closedHandled) return;
+          const work = this.processVoiceTurn(
             session,
             activeCall,
             sendEvent,
@@ -2762,7 +2771,7 @@ export class VoiceGateway {
             userPcm,
             callTurns,
             (next) => {
-              setActiveResponseState(next);
+              if (next === generation || activeResponse === generation) setActiveResponseState(next);
             },
             {
               getRecentAssistantEcho: () =>
@@ -2785,9 +2794,18 @@ export class VoiceGateway {
                 }),
               onEndCallRequested: (opts) => scheduleGracefulHangup(opts),
             },
-          ),
-        )
+            generation,
+          );
+          // A provider may ignore cancellation until its next read. The receipt
+          // is already sealed synchronously, so release the queue immediately.
+          await raceWithAbort(work, generation.abortController.signal, 'Voice turn');
+        })
+        .finally(() => {
+          generation.onInterrupt = undefined;
+          if (activeResponse === generation) activeResponse = null;
+        })
         .catch((err) => {
+          if (generation.cancelled || closedHandled) return;
           sendEvent('error', {
             error: {
               type: 'server_error',
@@ -2829,7 +2847,8 @@ export class VoiceGateway {
               : (cleanSummary || 'All set.');
 
       if (inSpeech || (activeResponse && !activeResponse.completed && !activeResponse.cancelled)) {
-        callTurns.push({ speaker: 'assistant', text: spoken, timestampMs: Date.now(), hasCachedAudio: false });
+        // Keep the UI notice, but never present unplayed speech as something the caller heard.
+        callTurns.push({ speaker: 'assistant', text: spoken, modelFacingText: '', timestampMs: Date.now(), hasCachedAudio: false });
         return;
       }
       turnQueue = turnQueue
@@ -2887,6 +2906,7 @@ export class VoiceGateway {
           if (!screenVisionActive) {
             latestVision = null;
             screenTimeline.clear();
+            activeCall.sidecar?.clearFrames();
             clearAllPendingPulls(null);
           }
         }
@@ -3001,7 +3021,7 @@ export class VoiceGateway {
                 bargeInCaptureActive = false;
                 bargeInCaptureBuffers = [];
                 bargeInCaptureBytes = 0;
-                cancelActiveResponse();
+                cancelActiveResponse(Boolean(latestOutput?.playbackPending));
                 sendEvent('input_audio_buffer.speech_started', {
                   item_id: currentTurnItemId,
                   audio_start_ms: Math.round(candidateStartMs),
@@ -3051,7 +3071,7 @@ export class VoiceGateway {
           return;
         }
         postPlaybackCooldownUntilMs = 0;
-        cancelActiveResponse();
+        cancelActiveResponse(Boolean(latestOutput?.playbackPending));
         const itemId = reqItemId || `item-${uuid().slice(0, 8)}`;
         const audioEndMs = totalBufferMs > 0 ? Math.round(totalBufferMs) : speechChunks * 20;
         sendEvent('input_audio_buffer.speech_stopped', { item_id: itemId, audio_end_ms: audioEndMs });
@@ -3095,18 +3115,16 @@ export class VoiceGateway {
           typeof msg.audio_end_ms === 'number' && Number.isFinite(msg.audio_end_ms)
             ? Math.max(0, Math.round(msg.audio_end_ms))
             : 0;
-        beginBargeInAudioCapture(itemId);
-        if (
-          activeResponse &&
-          !activeResponse.cancelled &&
-          !activeResponse.completed &&
-          (!itemId || activeResponse.outItemId === itemId)
-        ) {
-          activeResponse.cancelled = true;
-          activeResponse.abortController.abort();
+        const target = itemId ? outputs.get(itemId) : latestOutput;
+        if (target && contentIndex === 0) {
+          // A late client playhead can correct an older receipt, but must never
+          // cancel a newer response or clear its microphone buffer.
+          if (target === latestOutput && !queuedResponse) beginBargeInAudioCapture(target.outItemId);
+          target.interrupt(audioEndMs);
+          recordCancelledOutputItemId(target.outItemId);
         }
         sendEvent('conversation.item.truncated', {
-          item_id: itemId || activeResponse?.outItemId || '',
+          item_id: itemId || target?.outItemId || '',
           content_index: contentIndex,
           audio_end_ms: audioEndMs,
         });
@@ -3135,19 +3153,28 @@ export class VoiceGateway {
         ) {
           return;
         }
+        if (activeResponse || queuedResponse) return;
+        if (doneItemId && doneItemId !== latestOutput?.outItemId && doneItemId.startsWith('out-resp-')) return;
+        if (latestOutput?.completed) latestOutput.drained = true;
         // Client confirmed speaker buffer drained: drop any speaker echo captured during playback
         // and apply a brief room-echo tail cooldown before resuming VAD capture.
         resetTurnAudioState();
         postPlaybackCooldownUntilMs = Date.now() + POST_PLAYBACK_ECHO_COOLDOWN_MS;
       } else if (type === 'response.cancel') {
-        beginBargeInAudioCapture();
-        if (!cancelActiveResponse()) {
-          sendEvent('response.cancelled', {});
+        const responseId = typeof msg.response_id === 'string' ? msg.response_id : undefined;
+        const target = activeResponse ?? queuedResponse ?? latestOutput;
+        if (responseId && target?.respId !== responseId) return;
+        beginBargeInAudioCapture(target?.outItemId);
+        const cutoff = typeof msg.audio_end_ms === 'number' && Number.isFinite(msg.audio_end_ms)
+          ? Math.max(0, Math.round(msg.audio_end_ms)) : undefined;
+        if (!cancelActiveResponse(true, cutoff)) {
+          sendEvent('response.cancelled', { response_id: target?.respId });
         }
       } else if (type === 'input_image.clear') {
         screenVisionActive = false;
         latestVision = null;
         screenTimeline.clear();
+        activeCall.sidecar?.clearFrames();
         clearAllPendingPulls(null);
         sendEvent('input_image.cleared', { atMs: Date.now() });
       } else if (type === 'input_image.update') {
@@ -3288,7 +3315,7 @@ export class VoiceGateway {
           fromAgentId: session.agentId,
           toAgentId,
           reason: typeof msg.reason === 'string' ? msg.reason : undefined,
-          turns: callTurns,
+          turns: callTurns.map(receiptTurn),
         });
         session.agentId = toAgentId;
         void transferred;
@@ -3304,10 +3331,8 @@ export class VoiceGateway {
       clearPendingHangupTimer();
       screenTimeline.dispose();
       clearAllPendingPulls(null);
-      if (activeResponse && !activeResponse.completed) {
-        activeResponse.cancelled = true;
-        activeResponse.abortController.abort();
-      }
+      queuedResponse?.interrupt();
+      if (activeResponse && !activeResponse.completed) activeResponse.interrupt();
       const cur = this.activeCallsByDevice.get(deviceKey);
       if (cur?.callId === callId) this.activeCallsByDevice.delete(deviceKey);
       const ag = this.activeCallsByAgent.get(session.agentId);
@@ -3540,15 +3565,7 @@ export class VoiceGateway {
     userText: string,
     userPcm: Buffer | null,
     callTurns: VoiceCallTurnRecord[],
-    setActiveResponse?: (
-      resp: {
-        respId: string;
-        outItemId: string;
-        cancelled: boolean;
-        completed: boolean;
-        abortController: AbortController;
-      } | null,
-    ) => void,
+    setActiveResponse?: (resp: VoiceResponse | null) => void,
     echoHooks?: {
       getRecentAssistantEcho: () => string | null;
       onAssistantSpoken: (text: string) => void;
@@ -3584,7 +3601,11 @@ export class VoiceGateway {
         estimatedAudioMs?: number;
       }) => void;
     },
+    respState = new VoiceResponse(),
   ): Promise<void> {
+    const { respId, outItemId } = respState;
+    setActiveResponse?.(respState);
+    if (respState.cancelled) return;
     const now = Date.now();
     const agent = this.db.getAgentRecord(session.agentId);
     const botName = agent?.name ?? 'RokBot';
@@ -3608,12 +3629,14 @@ export class VoiceGateway {
           audio: userWav,
           mimeType: 'audio/wav',
           filename: 'voice-turn.wav',
+          signal: respState.abortController.signal,
           language: activeCall.voice.language,
           fetchImpl: this.fetchImpl,
           onError: (err) => {
             sttErrorDetail = err;
           },
         });
+        if (respState.abortController.signal.aborted) return;
         if (stt?.text) {
           const recentBotText = echoHooks?.getRecentAssistantEcho() ?? null;
           if (recentBotText) {
@@ -3658,26 +3681,14 @@ export class VoiceGateway {
       userCached = this.cacheTurnWav(session.agentId, 'user', resolvedUserText, userWav);
     }
 
-    const respId = `resp-${uuid().slice(0, 8)}`;
-    const outItemId = `out-${respId}`;
-    const respState = {
-      respId,
-      outItemId,
-      cancelled: false,
-      completed: false,
-      abortController: new AbortController(),
+    const caller: VoiceCallTurnRecord = {
+      speaker: 'user', text: resolvedUserText, timestampMs: now, hasCachedAudio: userCached,
     };
-    setActiveResponse?.(respState);
-
-    if (respState.cancelled || respState.abortController.signal.aborted) {
-      setActiveResponse?.(null);
-      return;
-    }
 
     // Emit user STT completion + response header immediately so client subtitles stream live from token #1
-    sendEvent('conversation.item.input_audio_transcription.completed', { item_id: itemId, transcript: resolvedUserText });
+    sendEvent('conversation.item.input_audio_transcription.completed', { response_id: respId, item_id: itemId, transcript: resolvedUserText });
     sendEvent('response.created', { response: { id: respId, status: 'in_progress' } });
-    sendEvent('response.output_item.added', { item: { id: outItemId, role: 'assistant' } });
+    sendEvent('response.output_item.added', { response_id: respId, item: { id: outItemId, role: 'assistant' } });
 
     const isDemoMode = this.isDemoVoiceMode(session.agentId);
     const chunker = new VoiceSentenceChunker();
@@ -3695,6 +3706,7 @@ export class VoiceGateway {
       for (const pcm of buffers) {
         if (respState.cancelled || respState.abortController.signal.aborted || pcm.length === 0) return;
         pcmCacheChunks.push(pcm);
+        respState.sent(pcm.length / (SAMPLE_RATE * 2 / 1000));
         sendEvent('response.audio.delta', {
           response_id: respId,
           item_id: outItemId,
@@ -3707,18 +3719,23 @@ export class VoiceGateway {
       if (turnRecorded) return;
       turnRecorded = true;
       setActiveResponse?.(null);
-      callTurns.push({ speaker: 'user', text: resolvedUserText, timestampMs: now, hasCachedAudio: userCached });
-      const partial = streamedReplySoFar.trim();
-      if (partial) {
-        echoHooks?.onAssistantSpoken(partial);
-        callTurns.push({
-          speaker: 'assistant',
-          text: `${partial} [interrupted]`,
-          timestampMs: now + 5,
-          hasCachedAudio: false,
-        });
-      }
+      callTurns.push(caller);
+      // Also separate two callers when cancelled before the first token. Otherwise
+      // strict role alternation would merge the new prompt into the previous one.
+      const interrupted: VoiceCallTurnRecord = {
+        speaker: 'assistant',
+        text: `${streamedReplySoFar.trim()} [interrupted]`.trim(),
+        timestampMs: now + 5,
+        hasCachedAudio: false,
+      };
+      respState.attachReceipt(interrupted);
+      echoHooks?.onAssistantSpoken(interrupted.modelFacingText ?? '');
+      callTurns.push(interrupted);
     };
+
+    // Persist synchronously on cancellation. A socket close may save the receipt
+    // before an aborted provider settles its promise.
+    respState.onInterrupt = recordInterruptedTurn;
 
     const emitTtsUnavailableIfNeeded = () => {
       if (
@@ -3761,14 +3778,20 @@ export class VoiceGateway {
             ttsErrorDetail = err;
           },
         }),
-      onChunk: (chunk) => {
+      onSegmentStart: (text) => respState.beginSegment(text, estimateSpokenVoiceDurationMs(text, activeCall.voice.speed)),
+      onSegmentEnd: () => respState.endSegment(),
+      onChunk: (chunk, text) => {
         if (respState.cancelled || respState.abortController.signal.aborted) return;
         if (chunk.kind === 'pcm') {
           if (chunk.data.length === 0) return;
           emittedAnyAudioChunk = true;
+          respState.addSegmentAudio(chunk.data.length / (SAMPLE_RATE * 2 / 1000));
           emitPcmBuffers(pcmCoalescer.push(chunk.data));
         } else if (chunk.data.length > 0) {
           emittedAnyAudioChunk = true;
+          const ms = parseMp3DurationMs(chunk.data) ?? estimateSpokenVoiceDurationMs(text, activeCall.voice.speed);
+          respState.addSegmentAudio(ms);
+          respState.sent(ms);
           if (chunk.contentType.includes('mpeg')) {
             mp3CacheChunks.push(chunk.data);
           }
@@ -3807,6 +3830,10 @@ export class VoiceGateway {
       if (prefetchedVision) {
         await prefetchedVision;
       }
+      if (respState.abortController.signal.aborted) {
+        recordInterruptedTurn();
+        return;
+      }
       const rawVision = echoHooks?.getVisionContext?.();
       const screenActive = Boolean(echoHooks?.isScreenVisionActive?.());
       const screenTimeline = echoHooks?.getScreenTimeline?.();
@@ -3828,7 +3855,8 @@ export class VoiceGateway {
                 : {}),
             }
           : undefined;
-      const llmRes = (await this.kernel.streamVoiceTurn(
+      const sidecar = activeCall.sidecar ??= new VoiceSidecarState();
+      const llmRes = await this.kernel.streamVoiceTurn(
         session.agentId,
         ownerUserId,
         resolvedUserText,
@@ -3836,14 +3864,8 @@ export class VoiceGateway {
         respState.abortController.signal,
         callTurns,
         visionContext,
-      )) as {
-        text: string;
-        ok: boolean;
-        error?: string;
-        errorCode?: string;
-        endVoiceCall?: boolean;
-        endVoiceCallReason?: string;
-      };
+        { responseId: respId, session: sidecar, caller },
+      );
 
       if (respState.cancelled || respState.abortController.signal.aborted) {
         await pipeline.finish().catch(() => {});
@@ -3853,6 +3875,10 @@ export class VoiceGateway {
 
       if (!llmRes.ok || !llmRes.text.trim()) {
         await pipeline.finish().catch(() => {});
+        if (respState.abortController.signal.aborted) {
+          recordInterruptedTurn();
+          return;
+        }
         const errCode = llmRes.errorCode || 'voice_llm_failed';
         const errMsg = llmRes.error || 'Voice model returned an empty reply.';
         sendEvent('error', {
@@ -3941,10 +3967,8 @@ export class VoiceGateway {
 
     if (!turnRecorded) {
       turnRecorded = true;
-      callTurns.push(
-        { speaker: 'user', text: resolvedUserText, timestampMs: now, hasCachedAudio: userCached },
-        botTurnRecord,
-      );
+      respState.attachReceipt(botTurnRecord);
+      callTurns.push(caller, botTurnRecord);
     }
 
     const updated = this.db.updateAgentFields(session.agentId, {
@@ -3959,10 +3983,7 @@ export class VoiceGateway {
       );
     }
 
-    if (respState.cancelled || respState.abortController.signal.aborted) {
-      setActiveResponse?.(null);
-      return;
-    }
+    if (respState.cancelled || respState.abortController.signal.aborted) return;
 
     respState.completed = true;
     echoHooks?.onAssistantSpoken(replyText);

@@ -1,7 +1,6 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import type { IncomingMessage } from 'node:http';
-import { harmonyWorkspaceChunk } from './harmony-attachments.js';
 import {
   EffortLevelSchema,
   RouteFallbackSchema,
@@ -202,7 +201,6 @@ const MEMBER_ALLOWED_METHODS = new Set([
   'deleteAgentAutomation',
   'setAgentAutomationEnabled',
   'runAgentAutomationNow',
-  'rerunAutomationFromCard',
   'runAutomationWebhook',
   'getAutomationWebhookCredential',
   'rotateAutomationWebhookSecret',
@@ -634,7 +632,7 @@ export class RpcRouter {
           if (rec) accessible.push(id);
         }
         for (const id of accessible) {
-          this.deps.kernel.interruptAgentRun(id);
+          this.deps.kernel.interruptAgentRun(id, { discardSteers: true });
         }
         const deletedIds = this.deps.db.deleteAgents(accessible);
         for (const id of deletedIds) {
@@ -1088,7 +1086,7 @@ export class RpcRouter {
         const attachmentNames = args.attachmentNames !== undefined ? strArray(args, 'attachmentNames', method) : undefined;
         const replyTo = optStr(args, 'replyTo', method);
         const directAddressedAcceptance = optBool(args, 'directAddressedAcceptance', method);
-        const res = this.deps.kernel.sendPrompt({
+        return this.deps.kernel.sendPrompt({
           agentId,
           userId: auth.user.id,
           clientNonce,
@@ -1097,35 +1095,15 @@ export class RpcRouter {
           attachmentNames,
           replyTo,
           directAddressedAcceptance,
+          clearDraft: true,
         });
-        if (prompt.trim().length > 0 || (attachmentPaths?.length ?? 0) > 0) {
-          this.deps.db.setJsonScope(`draft:${auth.user.id}:${agentId}`, {
-            agentId,
-            text: '',
-            replyTo: null,
-            updatedAtMs: Date.now(),
-          });
-        }
-        return res;
       }
 
       case 'promptAcceptanceStatus': {
         const agentId = optStr(args, 'agentId', method);
         if (agentId) this.deps.auth.assertAgentAccess(auth, agentId);
         const clientNonce = str(args, 'clientNonce', method, { min: 1 });
-        const nonceRow = this.deps.db.db
-          .prepare('SELECT agent_id, user_id FROM send_nonces WHERE client_nonce = ?')
-          .get(clientNonce) as { agent_id?: string; user_id?: string } | undefined;
-        if (!nonceRow || nonceRow.user_id !== auth.user.id) {
-          throw notFound(`unknown clientNonce: ${clientNonce}`);
-        }
-        if (agentId && nonceRow.agent_id !== agentId) {
-          throw notFound(`unknown clientNonce: ${clientNonce}`);
-        }
-        if (nonceRow.agent_id) {
-          this.deps.auth.assertAgentAccess(auth, nonceRow.agent_id);
-        }
-        const st = this.deps.kernel.getPromptAcceptanceStatus(clientNonce);
+        const st = this.deps.kernel.getPromptAcceptanceStatus(clientNonce, auth.user.id, agentId);
         if (!st) throw notFound(`unknown clientNonce: ${clientNonce}`);
         return st;
       }
@@ -1199,7 +1177,7 @@ export class RpcRouter {
       case 'startFreshConversation': {
         const id = str(args, 'id', method, { min: 1 });
         const rec = this.deps.auth.assertAgentAccess(auth, id);
-        this.deps.kernel.interruptAgentRun(id);
+        this.deps.kernel.interruptAgentRun(id, { discardSteers: true });
         this.deps.db.clearTranscript(id);
         this.deps.kernel.invalidateSentPrefixState(id);
         this.deps.db.updateAgentFields(id, { awaitingUserResponse: null, hasUnread: false, unreadCount: 0 });
@@ -1221,7 +1199,7 @@ export class RpcRouter {
         const toEntryId = str(args, 'toEntryId', method, { min: 1 });
         const rollbackFiles = args.rollbackFiles !== false;
         const rec = this.deps.auth.assertAgentAccess(auth, id);
-        this.deps.kernel.interruptAgentRun(id);
+        this.deps.kernel.interruptAgentRun(id, { discardSteers: true });
         const { ok, branchedIds } = this.deps.db.markBranchedAfterReturningIds(id, toEntryId);
         if (!ok) throw notFound(`entry not found: ${toEntryId}`);
         let fileRollback: { restored: string[]; removed: string[]; errors: Array<{ path: string; error: string }> } | undefined;
@@ -1280,7 +1258,7 @@ export class RpcRouter {
         if ((entry as { branched?: boolean }).branched) {
           throw badRequest(`${method}: cannot edit a branched message`);
         }
-        this.deps.kernel.interruptAgentRun(agentId);
+        this.deps.kernel.interruptAgentRun(agentId, { discardSteers: true });
         const prevContent = String(
           (entry as { content?: string; caption?: string }).content ??
             (entry as { caption?: string }).caption ??
@@ -1349,7 +1327,7 @@ export class RpcRouter {
         const agentId = optStr(args, 'agentId', method) ?? str(args, 'id', method, { min: 1 });
         const entryId = optStr(args, 'entryId', method);
         const rec = this.deps.auth.assertAgentAccess(auth, agentId);
-        this.deps.kernel.interruptAgentRun(agentId);
+        this.deps.kernel.interruptAgentRun(agentId, { discardSteers: true });
 
         const all = this.deps.db.getTranscriptTail(agentId, undefined, 2000).entries.filter(
           (e) => !(e as { branched?: boolean }).branched,
@@ -1875,17 +1853,11 @@ export class RpcRouter {
 
       case 'readAttachmentChunk': {
         const agentId = str(args, 'agentId', method, { min: 1 });
-        const agent = this.deps.auth.assertAgentAccess(auth, agentId);
+        this.deps.auth.assertAgentAccess(auth, agentId);
         const filePath = str(args, 'path', method, { min: 1 });
         const offset = optNum(args, 'offset', method) ?? 0;
         const length = optNum(args, 'length', method) ?? 65536;
-        try {
-          return this.deps.attachments.readChunk(agentId, filePath, offset, length);
-        } catch (error) {
-          if (auth.device?.platform !== 'harmonyos' && auth.device?.clientKind !== 'harmonyos') throw error;
-          const source = optStr(args, 'sourcePath', method) ?? filePath;
-          return harmonyWorkspaceChunk(error, this.deps.db, this.deps.boxManager, agentId, agent.ownerUserId, source, offset, length);
-        }
+        return this.deps.attachments.readChunk(agentId, filePath, offset, length);
       }
 
       case 'readAttachmentImage': {
@@ -1920,20 +1892,10 @@ export class RpcRouter {
 
       case 'readAttachmentText': {
         const agentId = str(args, 'agentId', method, { min: 1 });
-        const agent = this.deps.auth.assertAgentAccess(auth, agentId);
+        this.deps.auth.assertAgentAccess(auth, agentId);
         const filePath = str(args, 'path', method, { min: 1 });
         const maxBytes = optNum(args, 'maxBytes', method) ?? 256 * 1024;
-        try {
-          return this.deps.attachments.readText(agentId, filePath, maxBytes);
-        } catch (error) {
-          if (auth.device?.platform !== 'harmonyos' && auth.device?.clientKind !== 'harmonyos') throw error;
-          const source = optStr(args, 'sourcePath', method) ?? filePath;
-          const chunk = await harmonyWorkspaceChunk(error, this.deps.db, this.deps.boxManager, agentId, agent.ownerUserId, source, 0, maxBytes);
-          const bytes = Buffer.from(chunk.bytesBase64, 'base64');
-          const binary = bytes.includes(0);
-          return { kind: binary ? 'binary' : 'text', text: binary ? '' : bytes.toString('utf8'),
-            truncated: bytes.length < chunk.totalSize, bytes: chunk.totalSize };
-        }
+        return this.deps.attachments.readText(agentId, filePath, maxBytes);
       }
 
       /* ---------------------- Host Settings & Status ---------------------- */
@@ -2379,7 +2341,6 @@ export class RpcRouter {
       }
 
       case 'runAgentAutomationNow':
-      case 'rerunAutomationFromCard':
       case 'runAutomationWebhook': {
         const id = str(args, 'id', method, { min: 1 });
         this.deps.auth.assertAgentAccess(auth, id);
@@ -2387,7 +2348,7 @@ export class RpcRouter {
         const triggerLabel = optStr(args, 'triggerLabel', method);
         const ok = await this.deps.scheduler.triggerNow(id, automationId, undefined, triggerLabel);
         if (!ok) throw notFound(`automation not found: ${automationId}`);
-        return method === 'rerunAutomationFromCard' ? { ok: true } : null;
+        return null;
       }
 
       case 'getAutomationWebhookCredential': {
@@ -2542,12 +2503,7 @@ export class RpcRouter {
       case 'getSubagents': {
         const id = str(args, 'id', method, { min: 1 });
         this.deps.auth.assertAgentAccess(auth, id);
-        const items = this.deps.kernel.listSubagents(id);
-        if (auth.device?.platform !== 'harmonyos' && auth.device?.clientKind !== 'harmonyos') return { items };
-        const jobs = this.deps.kernel.backgroundJobs.listJobs(id).filter((job) => job.status === 'running').map((job) => ({
-          id: job.jobId, status: job.status, kind: 'task', title: job.command, startedAtMs: job.startedAtMs,
-        }));
-        return { items: [...items, ...jobs] };
+        return { items: this.deps.kernel.listSubagents(id) };
       }
 
       case 'stopSubagent': {

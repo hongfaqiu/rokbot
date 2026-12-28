@@ -412,6 +412,13 @@ public class Storage {
         ed.commit();
     }
 
+    public static void setStringPrefAsync(Context context, String key, String value) {
+        SharedPreferences.Editor ed = prefs(context).edit();
+        if (value == null) ed.remove(key);
+        else ed.putString(key, value);
+        ed.apply();
+    }
+
     public static long getLongPref(Context context, String key, long defaultValue) {
         try {
             return prefs(context).getLong(key, defaultValue);

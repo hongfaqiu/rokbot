@@ -3,7 +3,7 @@ import type { HostDatabase } from './db.js';
 
 type Task = ReturnType<HostDatabase['listAgentTasks']>[number];
 type Step = { title: string; status: 'pending' | 'in_progress' | 'completed' };
-type Outcome = 'completed' | 'incomplete' | 'interrupted' | 'failed';
+export type HarmonyRunOutcome = 'completed' | 'incomplete' | 'interrupted' | 'failed';
 export interface HarmonyRun {
   runId: string;
   source: 'user' | 'other';
@@ -11,11 +11,20 @@ export interface HarmonyRun {
   startedAtMs: number;
   endedAtMs?: number;
   state: 'running' | 'ended';
-  outcome?: Outcome;
+  outcome?: HarmonyRunOutcome;
   plan: { steps: Step[] };
 }
 
 export const harmonyRunScope = (agentId: string) => `harmony:runs:${agentId}`;
+
+export function hasHarmonyDevice(db: HostDatabase, ownerId: string): boolean {
+  return Boolean(db.db.prepare(
+    "SELECT 1 FROM devices JOIN users ON users.id = devices.user_id " +
+    "WHERE devices.user_id = ? AND revoked_at_ms IS NULL " +
+    "AND (platform = 'harmonyos' OR client_kind = 'harmonyos') " +
+    "AND (admin_trusted = 1 OR users.role = 'member') LIMIT 1",
+  ).get(ownerId));
+}
 
 export function recentHarmonyRuns(db: HostDatabase, agentId: string) {
   return db.getJsonScope<HarmonyRun[]>(harmonyRunScope(agentId), []);
@@ -33,12 +42,17 @@ function runSteps(tasks: Task[]): Step[] {
   }));
 }
 
-export function recordHarmonyRunState(db: HostDatabase, agentId: string, running: boolean, outcome?: Outcome) {
+export function recordHarmonyRunState(
+  db: HostDatabase, ownerId: string, agentId: string, running: boolean, outcome?: HarmonyRunOutcome,
+) {
+  if (!hasHarmonyDevice(db, ownerId)) return;
   const runs = recentHarmonyRuns(db, agentId);
   const latest = runs[0];
   const now = Date.now();
   if (running) {
-    if (latest?.state === 'running') return;
+    if (latest?.state === 'running') {
+      runs[0] = { ...latest, state: 'ended', endedAtMs: now, outcome: 'interrupted' };
+    }
     const userMessage = db.getTranscriptTail(agentId, undefined, 8).entries.findLast((entry) =>
       entry.kind === 'message' && entry.role === 'user' && (entry.timestampMs ?? 0) >= now - 2000);
     const title = userMessage?.kind === 'message' && typeof userMessage.content === 'string'
@@ -55,9 +69,10 @@ export function recordHarmonyRunState(db: HostDatabase, agentId: string, running
   }
 }
 
-export function harmonyRunSnapshot(db: HostDatabase, agentId: string, tasks: Task[]) {
+export function harmonyRunSnapshot(db: HostDatabase, ownerId: string, agentId: string, tasks: Task[]) {
+  if (!hasHarmonyDevice(db, ownerId)) return {};
   const latest = recentHarmonyRuns(db, agentId)[0];
-  if (!latest) return { run: null, runTasks: [] };
+  if (!latest) return {};
   const currentTasks = runTasks(tasks, latest);
   const run = latest.state === 'running' ? { ...latest, plan: { steps: runSteps(currentTasks) } } : latest;
   return { run, runTasks: currentTasks };
