@@ -167,4 +167,93 @@ describe('CreateAgent/UpdateAgent workspaceDir param (#455)', () => {
     await server.kernel.tools.execute(bot.id, admin.id, 'UpdateProfile', { workspaceDir: dir });
     expect(server.boxManager.getBotWorkspaceDir(bot.id)).toBeNull();
   });
+
+  it('confined caller cannot clear its nested teammate workspaceDir (widening via null)', async () => {
+    const { server, admin, wsDir } = await setupHost();
+    const root = path.join(wsDir, 'confined');
+    const inside = path.join(root, 'inside');
+    fs.mkdirSync(inside, { recursive: true });
+
+    const confined = (await server.kernel.tools.execute('main', admin.id, 'CreateAgent', {
+      name: 'Confined', workspaceDir: root,
+    })).output as { id: string; ok: boolean };
+    expect(confined.ok).toBe(true);
+
+    const teammate = (await server.kernel.tools.execute(confined.id, admin.id, 'CreateAgent', {
+      name: 'Teammate', workspaceDir: inside,
+    })).output as { id: string; ok: boolean };
+    expect(teammate.ok).toBe(true);
+    expect(server.boxManager.getBotWorkspaceDir(teammate.id)).toBe(inside);
+
+    // Clearing the teammate's override would widen it to the shared host workspace.
+    const clear = await server.kernel.tools.execute(confined.id, admin.id, 'UpdateAgent', {
+      agentId: teammate.id, workspaceDir: null,
+    });
+    expect(clear.isError).toBe(true);
+    expect(server.boxManager.getBotWorkspaceDir(teammate.id)).toBe(inside);
+  });
+
+  it('confined caller cannot escape its root through a symlink', async () => {
+    const { server, admin, wsDir } = await setupHost();
+    const root = path.join(wsDir, 'confined');
+    const outside = path.join(wsDir, 'sibling');
+    fs.mkdirSync(root, { recursive: true });
+    fs.mkdirSync(outside, { recursive: true });
+    const link = path.join(root, 'escape');
+    fs.symlinkSync(outside, link);
+
+    const confined = (await server.kernel.tools.execute('main', admin.id, 'CreateAgent', {
+      name: 'Confined', workspaceDir: root,
+    })).output as { id: string; ok: boolean };
+    expect(confined.ok).toBe(true);
+
+    const res = await server.kernel.tools.execute(confined.id, admin.id, 'CreateAgent', {
+      name: 'Escaped', workspaceDir: link,
+    });
+    expect(res.isError).toBe(true);
+    expect(String((res.output as { error?: string }).error)).toContain('workspace root');
+  });
+
+  it('confined caller in a group chat (conversationAgentId !== agentId) is still contained', async () => {
+    const { server, admin, wsDir } = await setupHost();
+    const root = path.join(wsDir, 'confined');
+    const outside = path.join(wsDir, 'outside-group');
+    fs.mkdirSync(root, { recursive: true });
+    fs.mkdirSync(outside, { recursive: true });
+
+    const confined = (await server.kernel.tools.execute('main', admin.id, 'CreateAgent', {
+      name: 'Confined', workspaceDir: root,
+    })).output as { id: string; ok: boolean };
+    expect(confined.ok).toBe(true);
+
+    // A group agent record that is NOT workspace-confined (as in a real group chat).
+    const group = await server.kernel.tools.execute('main', admin.id, 'CreateGroupChat', {
+      name: 'Room', memberAgentIds: [confined.id],
+    });
+    const groupId = String(((group.output as { id?: string; group?: { id?: string } }).id ??
+      (group.output as { group?: { id?: string } }).group?.id) ?? '');
+    expect(groupId).toBeTruthy();
+
+    const res = await server.kernel.tools.execute(confined.id, admin.id, 'CreateAgent', {
+      name: 'EscapedInGroup', workspaceDir: outside,
+    }, { conversationAgentId: groupId });
+    expect(res.isError).toBe(true);
+    expect(String((res.output as { error?: string }).error)).toContain('workspace root');
+  });
+
+  it('explicit per-tool deny blocks checkAutoReview even with workspaceDir, and non-string workspaceDir is rejected', async () => {
+    const { server, admin, wsDir } = await setupHost();
+    server.connectors.setBotToolPermissions('main', { tools: { CreateAgent: 'deny' } });
+
+    const check = server.kernel.tools.checkAutoReview('main', admin.id, 'CreateAgent', {
+      name: 'Denied', workspaceDir: path.join(wsDir, 'x'),
+    });
+    expect(check.blocked).toBe(true);
+
+    const badArg = await server.kernel.tools.execute('main', admin.id, 'UpdateAgent', {
+      agentId: 'main', workspaceDir: 123 as unknown as string,
+    });
+    expect(badArg.isError).toBe(true);
+    expect(String((badArg.output as { error?: string }).error)).toContain('workspaceDir must be a string or null');
+  });
 });

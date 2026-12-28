@@ -338,9 +338,19 @@ export function isBoxPolicyKernelTool(toolName: string): boolean {
   );
 }
 
+/**
+ * Validate an optional `workspaceDir` tool argument.
+ * Returns an error message for malformed input (non-string / non-null), else null.
+ * Without this a value like 123 or {} would normalise to null and silently clear
+ * an existing workspaceDir on UpdateAgent.
+ */
+export function validateWorkspaceDirArg(raw: unknown): string | null {
+  if (raw === null || typeof raw === 'string') return null;
+  return 'workspaceDir must be a string or null';
+}
+
 /** Normalise an optional `workspaceDir` tool argument: empty string -> null (clear). */
 export function normalizeWorkspaceDirArg(raw: unknown): string | null {
-  if (raw === null || raw === undefined) return null;
   if (typeof raw !== 'string') return null;
   const trimmed = raw.trim();
   return trimmed ? trimmed : null;
@@ -3255,6 +3265,34 @@ export class ToolRunner {
       };
     }
 
+    // Assigning/clearing a bot workspace folder via CreateAgent/UpdateAgent must
+    // be confirmed by a human every time, so a prompt-injected bot cannot silently
+    // re-bind workspaces (issue #455). Placed ABOVE the 24h always-allow short-circuit
+    // so an earlier "Always Allow" can never cover a later workspaceDir change, and
+    // an explicit per-tool deny still blocks the call.
+    if (
+      (toolName === 'CreateAgent' || toolName === 'UpdateAgent') &&
+      Object.prototype.hasOwnProperty.call(args, 'workspaceDir') &&
+      args.workspaceDir !== undefined
+    ) {
+      const wsPerms = this.connectors?.getBotToolPermissions(agentId);
+      if (wsPerms?.tools[toolName] === 'deny') {
+        return {
+          required: false,
+          blocked: true,
+          approvalType: 'auto-review-approval',
+          actionSignature: sig,
+          reason: `Tool "${toolName}" is denied for agent "${agentId}"`,
+        };
+      }
+      return {
+        required: true,
+        approvalType: 'local-tool-permission',
+        actionSignature: sig,
+        reason: 'Changing a bot workspace folder (workspaceDir) requires human approval',
+      };
+    }
+
     // Check 24h always-allow grant on this Bot (matches reusable signature or legacy exact signature)
     const now = Date.now();
     const grant = this.db.db
@@ -3274,22 +3312,6 @@ export class ToolRunner {
         reason: '24h always-allow grant',
       });
       return { required: false, approvalType: 'auto-review-approval', actionSignature: sig };
-    }
-
-    // Assigning/clearing a bot workspace folder via CreateAgent/UpdateAgent must
-    // be confirmed by a human, so a prompt-injected bot cannot silently re-bind
-    // workspaces (issue #455 / PR follow-up).
-    if (
-      (toolName === 'CreateAgent' || toolName === 'UpdateAgent') &&
-      Object.prototype.hasOwnProperty.call(args, 'workspaceDir') &&
-      args.workspaceDir !== undefined
-    ) {
-      return {
-        required: true,
-        approvalType: 'local-tool-permission',
-        actionSignature: sig,
-        reason: 'Changing a bot workspace folder (workspaceDir) requires human approval',
-      };
     }
 
     if (toolName === 'request_approval') {
@@ -4699,9 +4721,11 @@ export class ToolRunner {
         return { output: { error: 'Agent creation is not available on this host' }, isError: true };
       }
       const hasWorkspaceArg = Object.prototype.hasOwnProperty.call(args, 'workspaceDir') && args.workspaceDir !== undefined;
+      const wsArgError = hasWorkspaceArg ? validateWorkspaceDirArg(args.workspaceDir) : null;
+      if (wsArgError) return { output: { ok: false, error: wsArgError }, isError: true };
       const created = this.hooks.createAgentFn({
         userId,
-        callerAgentId: opts?.conversationAgentId ?? agentId,
+        callerAgentId: agentId,
         ...(hasWorkspaceArg ? { workspaceDir: normalizeWorkspaceDirArg(args.workspaceDir) } : {}),
         name: name.slice(0, 120),
         ...(typeof args.title === 'string' ? { title: args.title.trim() } : {}),
@@ -4733,9 +4757,11 @@ export class ToolRunner {
         return { output: { error: 'Agent updates are not available on this host' }, isError: true };
       }
       const hasWorkspaceArgU = Object.prototype.hasOwnProperty.call(args, 'workspaceDir') && args.workspaceDir !== undefined;
+      const wsArgErrorU = hasWorkspaceArgU ? validateWorkspaceDirArg(args.workspaceDir) : null;
+      if (wsArgErrorU) return { output: { ok: false, error: wsArgErrorU }, isError: true };
       const res = this.hooks.updateAgentFn({
         userId,
-        callerAgentId: opts?.conversationAgentId ?? agentId,
+        callerAgentId: agentId,
         ...(hasWorkspaceArgU ? { workspaceDir: normalizeWorkspaceDirArg(args.workspaceDir) } : {}),
         agentId: targetId,
         ...(typeof args.name === 'string' ? { name: args.name.trim() } : {}),

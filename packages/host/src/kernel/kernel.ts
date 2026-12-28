@@ -3,7 +3,7 @@ import path from 'node:path';
 import type { ExecutionMode, ScenarioKey, TolerantTranscriptEntry } from '@rokbot/protocol';
 import type { EventBus } from '../events/bus.js';
 import type { BoxManager } from '../box/client.js';
-import { isSubPathOrSame } from '../box/host-local-box.js';
+import { isSubPathOrSame, resolveLongestExistingRealPath } from '../box/host-local-box.js';
 import type { ConnectorsManager } from '../connectors/manager.js';
 import type { PushDispatcher } from '../notifications/push.js';
 import { mimeForFilename } from '../server/attachments.js';
@@ -961,9 +961,11 @@ export class AgentKernel {
     try {
       const ws = this.boxManager.resolveHostWorkspaceForAgent(callerAgentId);
       if (!ws.scoped) return { scoped: false, root: null };
-      return { scoped: true, root: path.resolve(ws.workspaceRoot) };
+      // Resolve symlinks so containment compares real paths.
+      return { scoped: true, root: resolveLongestExistingRealPath(path.resolve(ws.workspaceRoot)) };
     } catch {
-      return { scoped: false, root: null };
+      // Fail closed: an unexpected lookup error must never bypass confinement.
+      return { scoped: true, root: null };
     }
   }
 
@@ -1515,7 +1517,10 @@ export class AgentKernel {
                   error: 'A workspace-restricted bot must assign a workspaceDir inside its own workspace root when creating a teammate bot',
                 };
               }
-              if (!scope.root || !isSubPathOrSame(path.resolve(wantsDir), scope.root)) {
+              if (
+                !scope.root ||
+                !isSubPathOrSame(resolveLongestExistingRealPath(path.resolve(wantsDir)), resolveLongestExistingRealPath(scope.root))
+              ) {
                 return {
                   ok: false,
                   error: `workspaceDir must stay inside the caller bot's workspace root (${scope.root ?? 'unknown'})`,
@@ -1562,25 +1567,28 @@ export class AgentKernel {
             updatedAtMs: now,
           };
           this.db.insertAgent(rec);
-          const summary = this.db.toAgentSummary(rec, false);
-          this.bus.publish('agent-upserted', { activeAgentId: id, agent: summary }, { ownerUserId: userId, agentId: id });
-          this.bus.publishAgentsSnapshot(userId);
           if (nextWorkspaceDir) {
             try {
               const ws = this.boxManager.setBotWorkspaceDir(id, nextWorkspaceDir);
               nextWorkspaceDir = ws.workspaceDir;
-              this.bus.publish('forever-box', {
-                agentId: id,
-                executionBoxId: this.boxManager.getBotBinding(id),
-                workspaceDir: ws.workspaceDir,
-                updatedAtMs: Date.now(),
-              });
             } catch (err) {
-              // Validation already passed, so this is unexpected: roll the agent back.
+              // Validation already passed, so this is unexpected: roll the agent back
+              // before anything was published to clients.
               this.db.deleteAgents([id]);
               return { ok: false, error: err instanceof Error ? err.message : String(err) };
             }
           }
+          const summary = this.db.toAgentSummary(this.db.getAgentRecord(id) ?? rec, false);
+          if (nextWorkspaceDir) {
+            this.bus.publish('forever-box', {
+              agentId: id,
+              executionBoxId: this.boxManager.getBotBinding(id),
+              workspaceDir: nextWorkspaceDir,
+              updatedAtMs: Date.now(),
+            });
+          }
+          this.bus.publish('agent-upserted', { activeAgentId: id, agent: summary }, { ownerUserId: userId, agentId: id });
+          this.bus.publishAgentsSnapshot(userId);
           if (kickstart === true) {
             this.scheduleOnboarding(id, userId, { force: true });
           }
@@ -1604,17 +1612,31 @@ export class AgentKernel {
               if (isSelf) {
                 return { ok: false, error: 'A workspace-restricted bot cannot change its own workspaceDir' };
               }
-              const currentTargetDir = this.boxManager.getBotWorkspaceDir(targetId);
               if (wantsDir) {
-                if (!callerScope.root || !isSubPathOrSame(path.resolve(wantsDir), callerScope.root)) {
+                if (
+                  !callerScope.root ||
+                  !isSubPathOrSame(
+                    resolveLongestExistingRealPath(path.resolve(wantsDir)),
+                    resolveLongestExistingRealPath(callerScope.root),
+                  )
+                ) {
                   return {
                     ok: false,
                     error: `workspaceDir must stay inside the caller bot's workspace root (${callerScope.root ?? 'unknown'})`,
                   };
                 }
               } else {
-                // Clearing an override may widen the teammate beyond the caller's root.
-                const widened = !currentTargetDir || !callerScope.root || !isSubPathOrSame(path.resolve(currentTargetDir), callerScope.root);
+                // Clearing an override widens the teammate to the effective root it
+                // falls back to: shared -> hostWorkspaceDir, isolated -> its own dir.
+                // Compare THAT root (not the old override) with the caller's root.
+                const wsCfg = this.boxManager.getConfig();
+                const postClearRoot =
+                  wsCfg.hostWorkspaceIsolation === 'isolated'
+                    ? path.join(wsCfg.hostWorkspaceDir, targetId)
+                    : wsCfg.hostWorkspaceDir;
+                const realPostClear = resolveLongestExistingRealPath(path.resolve(postClearRoot));
+                const realCaller = callerScope.root ? resolveLongestExistingRealPath(callerScope.root) : null;
+                const widened = !realCaller || !isSubPathOrSame(realPostClear, realCaller);
                 if (widened) {
                   return { ok: false, error: "Clearing this bot's workspaceDir would widen it outside the caller bot's workspace root" };
                 }
