@@ -790,7 +790,7 @@ export const ADMIN_UI_PAGES_OPS_JS = `
         '</div>' +
         '</div>' +
         '<div style="font-size:14.5px;font-weight:700;color:var(--text-primary)">' + m.title + '</div>' +
-        '<div style="font-size:12.5px;line-height:1.45;color:var(--text-secondary)">' + esc(m.desc) + '</div>' +
+        '<div style="font-size:12.5px;line-height:1.45;color:var(--text-secondary);overflow-wrap:anywhere">' + esc(m.desc) + '</div>' +
         '</button>'
       );
     }).join('');
@@ -1012,7 +1012,7 @@ export const ADMIN_UI_PAGES_OPS_JS = `
       '</div>' +
       '</div>' +
 
-      '<div class="mode-cards-grid" style="display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:14px;margin-bottom:16px">' + modeCardsHtml + '</div>' +
+      '<div class="mode-cards-grid" style="margin-bottom:16px">' + modeCardsHtml + '</div>' +
 
       '<div class="grid-2" style="margin-bottom:18px;align-items:stretch">' +
       configFormHtml +
@@ -2405,7 +2405,7 @@ export const ADMIN_UI_PAGES_OPS_JS = `
 
       '<div class="card" style="margin-bottom:16px">' +
       '<div style="font-weight:600;margin-bottom:10px">' + t('创建新成员', 'Create User') + '</div>' +
-      '<form id="newUserForm" class="row">' +
+      '<form id="newUserForm" class="row ops-inline-form">' +
       '<input class="input" id="newUserUsername" style="width:140px" placeholder="' + t('用户名', 'Username') + '" required />' +
       '<input class="input" id="newUserDisplay" style="width:140px" placeholder="' + t('显示名称', 'Display name') + '" />' +
       '<input class="input" id="newUserPassword" type="password" style="width:160px" placeholder="' + t('初始密码', 'Password') + '" required />' +
@@ -2421,7 +2421,7 @@ export const ADMIN_UI_PAGES_OPS_JS = `
       '<div class="card" style="margin-bottom:18px" id="invitesCard">' +
       '<div style="font-size:15px;font-weight:600;margin-bottom:4px">' + t('邀请链接管理', 'Invite Links') + '</div>' +
       '<div style="font-size:12.5px;color:var(--text-secondary);margin-bottom:12px">' + t('生成带有效期与使用次数上限的注册邀请链接，成员打开后即可自行设定密码加入。', 'Create time-limited invite links with max-use caps for self-service onboarding.') + '</div>' +
-      '<form id="newInviteForm" class="row" style="margin-bottom:14px">' +
+      '<form id="newInviteForm" class="row ops-inline-form" style="margin-bottom:14px">' +
       '<input class="input" id="invLabel" style="flex:1;min-width:160px" placeholder="' + t('备注名称（例如：设计团队）', 'Label (e.g. Design Team)') + '" />' +
       '<select class="select" id="invRole" style="width:116px"><option value="member">member</option><option value="admin">admin</option></select>' +
       '<input class="input" id="invTtlHours" type="number" min="1" max="720" value="72" style="width:110px" title="' + t('有效小时数', 'TTL Hours') + '" placeholder="72h" />' +
@@ -2771,7 +2771,7 @@ export const ADMIN_UI_PAGES_OPS_JS = `
         '<div style="font-weight:600;margin-bottom:8px">' + t('一键安全规则模板', 'Quick Safe Rule Templates') + '</div>' +
         '<div class="row" style="gap:8px;margin-bottom:14px">' + tplPills + '</div>' +
         '<div style="font-weight:600;margin-bottom:10px;padding-top:12px;border-top:1px solid var(--border-subtle)">' + t('新增自动审批规则', 'Add Auto-Approve Rule') + '</div>' +
-        '<form id="newRuleForm" class="row">' +
+        '<form id="newRuleForm" class="row ops-inline-form">' +
         '<input class="input" id="ruleName" style="width:160px" placeholder="' + t('规则名称', 'Rule name') + '" required />' +
         '<select class="select" id="ruleAction" style="width:128px"><option value="allow">' + t('允许 (Allow)', 'Allow') + '</option><option value="block">' + t('拦截 (Block)', 'Block') + '</option></select>' +
         '<input class="input" id="ruleInstruction" style="flex:1;min-width:220px" placeholder="' + t('例如：允许只读 git status 与 ls 命令', 'e.g. Allow read-only git status & ls commands') + '" required />' +

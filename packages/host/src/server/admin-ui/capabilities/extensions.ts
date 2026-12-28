@@ -576,7 +576,7 @@ export const ADMIN_UI_CAP_EXTENSIONS_JS = `
         var body =
           scopeWarn +
           '<div style="margin-bottom:8px;font-size:12px;color:var(--text-secondary)">' + esc(t('提案原因：', 'Reason: ')) + esc(rev.reason || '-') + '</div>' +
-          '<div style="display:grid;grid-template-columns:1fr 1fr;gap:10px">' +
+          '<div class="skill-diff-grid" style="display:grid;grid-template-columns:1fr 1fr;gap:10px">' +
           '<div><div class="field-label">' + esc(t('当前内容', 'Previous Content')) + '</div><pre class="mono" style="white-space:pre-wrap;word-break:break-word;font-size:11.5px;padding:10px;border-radius:8px;border:1px solid var(--border-subtle);max-height:300px;overflow:auto">' + esc(rev.previousContent || '') + '</pre></div>' +
           '<div><div class="field-label">' + esc(t('提案内容', 'Proposed Content')) + '</div><pre class="mono" style="white-space:pre-wrap;word-break:break-word;font-size:11.5px;padding:10px;border-radius:8px;border:1px solid var(--border-subtle);max-height:300px;overflow:auto">' + esc(rev.proposedContent || '') + '</pre></div>' +
           '</div>' +

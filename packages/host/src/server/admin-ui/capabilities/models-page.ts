@@ -14,12 +14,12 @@ export const ADMIN_UI_CAP_MODELS_PAGE_JS = `
       try { siteHost = new URL(siteUrl).hostname.replace(/^www\\./, ''); } catch (e) {}
     }
     var titleHtml =
-      '<div class="row" style="gap:9px;align-items:center;flex:1">' +
+      '<div class="row" style="gap:9px;align-items:center;flex:1;min-width:0;flex-wrap:nowrap">' +
       renderProviderIcon(p.iconKey || bKey, 20, p.iconDataUrl || customSvg) +
-      '<strong style="font-size:15.5px">' + esc(p.name) + '</strong>' +
+      '<strong style="font-size:15.5px;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">' + esc(p.name) + '</strong>' +
       '<span class="spacer"></span>' +
-      (siteUrl ? '<a class="mq-ext-link" href="' + esc(siteUrl) + '" target="_blank" rel="noopener">' + esc(siteHost || t('官网', 'Site')) + ' &#8599;</a>' : '') +
-      '<label class="switch" title="' + esc(t('启用/停用该服务商', 'Enable/disable provider')) + '"><input type="checkbox" id="pdmEnabledSwitch"' + (p.enabled !== false ? ' checked' : '') + ' /><span class="switch-track"></span></label>' +
+      (siteUrl ? '<a class="mq-ext-link" href="' + esc(siteUrl) + '" target="_blank" rel="noopener" style="flex-shrink:0">' + esc(siteHost || t('官网', 'Site')) + ' &#8599;</a>' : '') +
+      switchHtml('pdmEnabledSwitch', p.enabled !== false, 'title="' + esc(t('启用/停用该服务商', 'Enable/disable provider')) + '"') +
       '</div>';
 
     var body =
@@ -411,18 +411,18 @@ export const ADMIN_UI_CAP_MODELS_PAGE_JS = `
           ? '<div style="display:flex;flex-direction:column;gap:8px">' +
             '<div class="mq-ctx-pills">' + ctxPresetHtml + refHintHtml + '</div>' +
             '<div class="row" style="gap:8px;flex-wrap:wrap;align-items:flex-end">' +
-            '<div class="field-group" style="margin:0;width:160px"><label class="field-label">' + esc(t('上下文窗口', 'Context Window')) + '</label><input class="input mono" id="heroCtxInput" style="height:32px;font-size:12.5px" placeholder="1m / 200k / 128000" value="' + esc(curCtxShort) + '" /></div>' +
-            '<div class="field-group" style="margin:0;width:160px"><label class="field-label">' + esc(t('自动压缩阈值', 'Compaction Threshold')) + '</label><input class="input mono" id="heroSumInput" style="height:32px;font-size:12.5px" placeholder="400k / 75%" value="' + esc(curSumShort) + '" /></div>' +
+            '<div class="field-group hero-quick-field" style="margin:0;width:160px"><label class="field-label">' + esc(t('上下文窗口', 'Context Window')) + '</label><input class="input mono" id="heroCtxInput" style="height:32px;font-size:12.5px" placeholder="1m / 200k / 128000" value="' + esc(curCtxShort) + '" /></div>' +
+            '<div class="field-group hero-quick-field" style="margin:0;width:160px"><label class="field-label">' + esc(t('自动压缩阈值', 'Compaction Threshold')) + '</label><input class="input mono" id="heroSumInput" style="height:32px;font-size:12.5px" placeholder="400k / 75%" value="' + esc(curSumShort) + '" /></div>' +
             '<button type="button" class="btn btn-sm" id="heroSaveCtxBtn" style="height:32px">' + esc(t('保存生效', 'Save & Apply')) + '</button>' +
             '</div>' +
             '<div style="font-size:11px;color:var(--text-muted)">' + esc(t('支持简写（如 128k、200k、1m）或精确 token 数；仅修改当前主模型，不会被备用模型压低。', 'Supports shorthand (128k, 200k, 1m) or exact tokens; updates only this model without being clamped by fallbacks.')) + '</div>' +
             '</div>'
           : '<div style="display:flex;flex-direction:column;gap:8px">' +
             '<div class="row" style="gap:8px;flex-wrap:wrap;align-items:flex-end">' +
-            '<div class="field-group" style="margin:0;width:118px"><label class="field-label">' + esc(t('输入 $/1M', 'Input $/1M')) + '</label><input class="input mono" id="heroPriceIn" type="number" step="any" min="0" style="height:32px;font-size:12.5px" value="' + esc(String(pCur.input != null ? pCur.input : '')) + '" /></div>' +
-            '<div class="field-group" style="margin:0;width:118px"><label class="field-label">' + esc(t('输出 $/1M', 'Output $/1M')) + '</label><input class="input mono" id="heroPriceOut" type="number" step="any" min="0" style="height:32px;font-size:12.5px" value="' + esc(String(pCur.output != null ? pCur.output : '')) + '" /></div>' +
-            '<div class="field-group" style="margin:0;width:118px"><label class="field-label">' + esc(t('缓存读 $/1M', 'Cache R $/1M')) + '</label><input class="input mono" id="heroPriceCR" type="number" step="any" min="0" style="height:32px;font-size:12.5px" value="' + esc(pCur.cacheRead != null ? String(pCur.cacheRead) : '') + '" /></div>' +
-            '<div class="field-group" style="margin:0;width:118px"><label class="field-label">' + esc(t('缓存写 $/1M', 'Cache W $/1M')) + '</label><input class="input mono" id="heroPriceCW" type="number" step="any" min="0" style="height:32px;font-size:12.5px" value="' + esc(pCur.cacheWrite != null ? String(pCur.cacheWrite) : '') + '" /></div>' +
+            '<div class="field-group hero-quick-field" style="margin:0;width:118px"><label class="field-label">' + esc(t('输入 $/1M', 'Input $/1M')) + '</label><input class="input mono" id="heroPriceIn" type="number" step="any" min="0" style="height:32px;font-size:12.5px" value="' + esc(String(pCur.input != null ? pCur.input : '')) + '" /></div>' +
+            '<div class="field-group hero-quick-field" style="margin:0;width:118px"><label class="field-label">' + esc(t('输出 $/1M', 'Output $/1M')) + '</label><input class="input mono" id="heroPriceOut" type="number" step="any" min="0" style="height:32px;font-size:12.5px" value="' + esc(String(pCur.output != null ? pCur.output : '')) + '" /></div>' +
+            '<div class="field-group hero-quick-field" style="margin:0;width:118px"><label class="field-label">' + esc(t('缓存读 $/1M', 'Cache R $/1M')) + '</label><input class="input mono" id="heroPriceCR" type="number" step="any" min="0" style="height:32px;font-size:12.5px" value="' + esc(pCur.cacheRead != null ? String(pCur.cacheRead) : '') + '" /></div>' +
+            '<div class="field-group hero-quick-field" style="margin:0;width:118px"><label class="field-label">' + esc(t('缓存写 $/1M', 'Cache W $/1M')) + '</label><input class="input mono" id="heroPriceCW" type="number" step="any" min="0" style="height:32px;font-size:12.5px" value="' + esc(pCur.cacheWrite != null ? String(pCur.cacheWrite) : '') + '" /></div>' +
             '<button type="button" class="btn btn-sm" id="heroSavePriceBtn" style="height:32px">' + esc(t('保存价格', 'Save Price')) + '</button>' +
             '<button type="button" class="btn btn-secondary btn-sm" id="heroResetPriceBtn" style="height:32px">' + esc(t('恢复参考价', 'Reset Ref')) + '</button>' +
             '</div>' +
@@ -433,8 +433,8 @@ export const ADMIN_UI_CAP_MODELS_PAGE_JS = `
 
     var heroHtml =
       '<div class="model-hero">' +
-      '<div class="row" style="justify-content:space-between;align-items:center;gap:14px">' +
-      '<div class="row" style="gap:12px;min-width:0;flex:1">' +
+      '<div class="row model-hero-main" style="justify-content:space-between;align-items:center;gap:14px">' +
+      '<div class="row model-hero-identity" style="gap:12px;min-width:0;flex:1">' +
       renderBrandLogoTile(heroBrandKey, defProvider ? defProvider.name : (defProfile ? defProfile.name : 'AI'), 'lg') +
       '<div style="min-width:0;flex:1">' +
       '<div class="row" style="gap:6px"><span style="font-size:12px;color:var(--text-muted);font-weight:600">' + esc(t('当前默认主模型', 'Active Primary Model')) + '</span>' +
@@ -453,7 +453,7 @@ export const ADMIN_UI_CAP_MODELS_PAGE_JS = `
       heroMetaPillsHtml +
       '</div>' +
       '</div>' +
-      '<div class="row" style="gap:8px;flex-wrap:wrap;justify-content:flex-end">' +
+      '<div class="row model-hero-actions" style="gap:8px;flex-wrap:wrap;justify-content:flex-end">' +
       '<div class="effort-pills" style="flex-wrap:wrap;max-width:100%" title="' + esc(t('推理强度', 'Reasoning effort')) + '">' + effortPillsHtml + '</div>' +
       (defProfile ? '<button type="button" class="btn btn-secondary btn-sm" id="testDefaultModelBtn">' + esc(t('测试', 'Test')) + '</button>' : '') +
       '</div>' +

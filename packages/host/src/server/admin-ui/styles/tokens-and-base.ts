@@ -102,6 +102,7 @@ html, body {
   margin: 0;
   padding: 0;
   min-height: 100%;
+  overflow-x: clip;
   background-color: var(--bg-paper);
   color: var(--text-primary);
   font: 14px/1.5 -apple-system, BlinkMacSystemFont, "SF Pro Text", "Segoe UI", Roboto, "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", sans-serif;
@@ -116,6 +117,11 @@ a {
 button, input, select, textarea {
   font: inherit;
   color: inherit;
+}
+
+button, a, [role="button"], .rok-switch, .rok-check {
+  -webkit-tap-highlight-color: transparent;
+  touch-action: manipulation;
 }
 
 .hidden {
