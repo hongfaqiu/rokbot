@@ -230,6 +230,7 @@ describe('R47 desktop chat parity, images, sidebar drag-collapse, and token abbr
     fireEvent.mouseMove(window, { clientX: 290 });
     fireEvent.mouseUp(window);
     expect(screen.getByTestId('sidebar')).toBeInTheDocument();
+    expect(screen.getByTestId('workspace-chat-column').className).toContain('min-w-[424px]');
   });
 
   it('keeps sidebar resize handle usable at 900px (< 1024px) for resize, drag-collapse, and double-click toggle (#475)', () => {
@@ -288,5 +289,7 @@ describe('R47 desktop chat parity, images, sidebar drag-collapse, and token abbr
     expect(screen.getByTestId('sidebar-resize-handle')).toBeInTheDocument();
     expect(pane.style.width).toBe('220px');
     expect(useUiStore.getState().sidebarWidth).toBe(280);
+    expect(screen.getByTestId('workspace-chat-column').className).toContain('min-w-0');
+    expect(screen.getByTestId('workspace-chat-column').className).not.toContain('min-w-[424px]');
   });
 });

@@ -374,7 +374,10 @@ export const ADMIN_UI_PAGES_CAPABILITIES_JS = `
     var d = new Date(Number(ts));
     var hh = String(d.getHours()).padStart(2, '0');
     var mm = String(d.getMinutes()).padStart(2, '0');
-    return (d.getMonth() + 1) + '月' + d.getDate() + '日 ' + hh + ':' + mm;
+    return t(
+      (d.getMonth() + 1) + '月' + d.getDate() + '日 ' + hh + ':' + mm,
+      (d.getMonth() + 1) + '/' + d.getDate() + ' ' + hh + ':' + mm,
+    );
   }
 
   function resolveProviderWebsite(p) {
@@ -6692,7 +6695,7 @@ export const ADMIN_UI_PAGES_CAPABILITIES_JS = `
     state.ttsFetchQuery = state.ttsFetchQuery || '';
     state.ttsFetchedPreview = state.ttsFetchedPreview || null;
     state.ttsFetchSelectedIds = state.ttsFetchSelectedIds || {};
-    state.ttsTestText = state.ttsTestText || '你好，欢迎使用 RokBot 语音合成，当前正在试听音色效果。';
+    state.ttsTestText = state.ttsTestText || t('你好，欢迎使用 RokBot 语音合成，当前正在试听音色效果。', 'Hello, welcome to RokBot text-to-speech. This is a voice preview.');
     state.ttsAudioPreview = state.ttsAudioPreview || null;
     state.ttsPlayingVoiceId = state.ttsPlayingVoiceId || '';
     state.ttsLoadingVoiceId = state.ttsLoadingVoiceId || '';
@@ -6703,11 +6706,11 @@ export const ADMIN_UI_PAGES_CAPABILITIES_JS = `
     state.sttTestResult = state.sttTestResult || null;
     state.sttRecording = Boolean(state.sttRecording);
     state.sttRecSeconds = state.sttRecSeconds || 0;
-    state.imgTestPrompt = state.imgTestPrompt || '一只戴着墨镜在海边喝冰美式的柴犬，胶片摄影风格，阳光明媚，高清细节';
+    state.imgTestPrompt = state.imgTestPrompt || t('一只戴着墨镜在海边喝冰美式的柴犬，胶片摄影风格，阳光明媚，高清细节', 'A Shiba Inu wearing sunglasses drinking iced coffee on a sunny beach, film photography, crisp detail');
     state.imgTestResult = state.imgTestResult || null;
-    state.vidTestPrompt = state.vidTestPrompt || '阳光洒在海面上的缓慢航拍镜头，海浪轻拍金色沙滩，电影感画质';
+    state.vidTestPrompt = state.vidTestPrompt || t('阳光洒在海面上的缓慢航拍镜头，海浪轻拍金色沙滩，电影感画质', 'Slow aerial drone shot over a sunlit ocean with gentle waves hitting a golden beach, cinematic quality');
     state.vidTestResult = state.vidTestResult || null;
-    state.wsTestQuery = state.wsTestQuery || '今日 AI 科技新闻';
+    state.wsTestQuery = state.wsTestQuery || t('今日 AI 科技新闻', 'today AI technology news');
     state.wsTestResult = state.wsTestResult || null;
   }
 
@@ -8398,7 +8401,7 @@ export const ADMIN_UI_PAGES_CAPABILITIES_JS = `
         syncActiveMediaEditorToState();
         var act = getActiveMediaConn('videoGen');
         var vPayload = buildSingleConnPayload('videoGen', act.conn);
-        var prompt = (document.getElementById('vidTestPrompt') && document.getElementById('vidTestPrompt').value.trim()) || state.vidTestPrompt || '阳光洒在海面上的缓慢航拍镜头';
+        var prompt = (document.getElementById('vidTestPrompt') && document.getElementById('vidTestPrompt').value.trim()) || state.vidTestPrompt || t('阳光洒在海面上的缓慢航拍镜头', 'Slow aerial drone shot over a sunlit ocean');
         state.vidTestPrompt = prompt;
         vidGenBtn.disabled = true;
         vidGenBtn.textContent = t('生成中...', 'Generating...');
@@ -8437,7 +8440,7 @@ export const ADMIN_UI_PAGES_CAPABILITIES_JS = `
 
     var playVoicePreview = async function (voiceId, voiceName, directPreviewUrl) {
       var tc = getTtsConnNow();
-      var txt = (document.getElementById('ttsTestText') && document.getElementById('ttsTestText').value.trim()) || state.ttsTestText || '你好，欢迎使用 RokBot 语音合成，当前正在试听音色效果。';
+      var txt = (document.getElementById('ttsTestText') && document.getElementById('ttsTestText').value.trim()) || state.ttsTestText || t('你好，欢迎使用 RokBot 语音合成，当前正在试听音色效果。', 'Hello, welcome to RokBot text-to-speech. This is a voice preview.');
       state.ttsTestText = txt;
       if (voiceId && state.ttsPlayingVoiceId === voiceId && !state.ttsLoadingVoiceId) {
         stopActiveTtsAudio();
@@ -8937,7 +8940,7 @@ export const ADMIN_UI_PAGES_CAPABILITIES_JS = `
             method: 'POST',
             body: JSON.stringify({
               connectionId: act.conn.id,
-              autoSampleText: '你好，这是一段语音识别测试。',
+              autoSampleText: t('你好，这是一段语音识别测试。', 'Hello, this is a speech recognition test.'),
               config: sttPayload
             })
           });
@@ -8958,7 +8961,7 @@ export const ADMIN_UI_PAGES_CAPABILITIES_JS = `
         syncActiveMediaEditorToState();
         var act = getActiveMediaConn('imageGen');
         var imgPayload = buildSingleConnPayload('imageGen', act.conn);
-        var prompt = (document.getElementById('imgTestPrompt') && document.getElementById('imgTestPrompt').value.trim()) || state.imgTestPrompt || '一只戴着墨镜在海边喝冰美式的柴犬，胶片摄影风格，阳光明媚，高清细节';
+        var prompt = (document.getElementById('imgTestPrompt') && document.getElementById('imgTestPrompt').value.trim()) || state.imgTestPrompt || t('一只戴着墨镜在海边喝冰美式的柴犬，胶片摄影风格，阳光明媚，高清细节', 'A Shiba Inu wearing sunglasses drinking iced coffee on a sunny beach, film photography, crisp detail');
         state.imgTestPrompt = prompt;
         var elapsed = 0;
         imgGenBtn.disabled = true;
@@ -9000,7 +9003,7 @@ export const ADMIN_UI_PAGES_CAPABILITIES_JS = `
         syncActiveMediaEditorToState();
         var act = getActiveMediaConn('webSearch');
         var wsPayload = buildSingleConnPayload('webSearch', act.conn);
-        var q = (document.getElementById('wsTestQuery') && document.getElementById('wsTestQuery').value.trim()) || state.wsTestQuery || '今日 AI 科技新闻';
+        var q = (document.getElementById('wsTestQuery') && document.getElementById('wsTestQuery').value.trim()) || state.wsTestQuery || t('今日 AI 科技新闻', 'today AI technology news');
         state.wsTestQuery = q;
         wsRunBtn.disabled = true;
         wsRunBtn.textContent = t('搜索中...', 'Searching...');

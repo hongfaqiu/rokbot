@@ -3015,25 +3015,26 @@ export class ToolRunner {
       const targetUserIdForCua = opts?.userId ?? this.db.getAgentRecord(agentId)?.ownerUserId;
       const targetRoleForCua: 'admin' | 'member' =
         targetUserIdForCua && this.db.getUserById(targetUserIdForCua)?.role === 'admin' ? 'admin' : 'member';
-      const computerPermDenied =
-        botPerms?.connectors['computer'] === 'deny' ||
-        botPerms?.connectors['cua-driver'] === 'deny';
-      if (!computerPermDenied) {
-        for (const spec of NATIVE_COMPUTER_TOOLS) {
-          if (botPerms?.tools[spec.name] === 'deny') continue;
-          if (!seen.has(spec.name)) {
-            specs.push({ ...spec, source: 'computer' });
-            seen.add(spec.name);
-          }
+      const computerConnectorPerm =
+        botPerms?.connectors['computer'] ?? botPerms?.connectors['cua-driver'];
+      const isCuaToolDenied = (toolName: string): boolean => {
+        const effective = botPerms?.tools[toolName] ?? computerConnectorPerm ?? botPerms?.defaultLevel;
+        return effective === 'deny';
+      };
+      for (const spec of NATIVE_COMPUTER_TOOLS) {
+        if (isCuaToolDenied(spec.name)) continue;
+        if (!seen.has(spec.name)) {
+          specs.push({ ...spec, source: 'computer' });
+          seen.add(spec.name);
         }
-        if (
-          this.cuaRelay.hasCapability('trycua-driver', targetUserIdForCua, targetRoleForCua) &&
-          botPerms?.tools[COMPUTER_DRIVER_TOOL_NAME] !== 'deny' &&
-          !seen.has(COMPUTER_DRIVER_TOOL_NAME)
-        ) {
-          specs.push({ ...COMPUTER_DRIVER_TOOL_SPEC, source: 'computer' });
-          seen.add(COMPUTER_DRIVER_TOOL_NAME);
-        }
+      }
+      if (
+        this.cuaRelay.hasCapability('trycua-driver', targetUserIdForCua, targetRoleForCua) &&
+        !isCuaToolDenied(COMPUTER_DRIVER_TOOL_NAME) &&
+        !seen.has(COMPUTER_DRIVER_TOOL_NAME)
+      ) {
+        specs.push({ ...COMPUTER_DRIVER_TOOL_SPEC, source: 'computer' });
+        seen.add(COMPUTER_DRIVER_TOOL_NAME);
       }
     }
 
@@ -3060,7 +3061,7 @@ export class ToolRunner {
           botPerms?.tools[`${connector.id}__${tool.name}`] ??
           botPerms?.tools[`conn_${connector.id}__${tool.name}`] ??
           botPerms?.tools[tool.name];
-        const effectivePerm = explicitToolPerm ?? botPerms?.connectors[connector.id];
+        const effectivePerm = explicitToolPerm ?? botPerms?.connectors[connector.id] ?? botPerms?.defaultLevel;
         if (effectivePerm === 'deny') {
           continue;
         }
@@ -6667,9 +6668,12 @@ export class ToolRunner {
             fs.mkdirSync(resolvedCwd, { recursive: true });
           }
           const sanitizedBaseEnv = sanitizeHostChildEnv(process.env);
-          const wrappedBg = wrapCommandWithOsSandbox('/bin/sh', ['-c', cmd], {
+          const bgShellCmd = process.platform === 'win32' ? (process.env.ComSpec || 'cmd.exe') : '/bin/sh';
+          const bgShellArgs = process.platform === 'win32' ? ['/c', cmd] : ['-c', cmd];
+          const wrappedBg = wrapCommandWithOsSandbox(bgShellCmd, bgShellArgs, {
             mode: resolveHostSandboxMode(),
             workspaceRoot: caps.workspaceRoot,
+            allowedRoots: hostClient.getAllowedRoots(),
           });
           const job = this.hooks.backgroundJobs.startJob({
             agentId: convId,

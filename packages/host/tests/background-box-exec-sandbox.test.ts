@@ -56,10 +56,12 @@ describe('background box_exec vs OS sandbox', () => {
       botWorkspaceDirs: { ...(reg.botWorkspaceDirs ?? {}), 'bot-bg': scoped },
     });
 
+    const botHome = path.join(dataDir, 'agents', 'bot-bg', 'host-home');
     const leak = path.join(wsDir, 'bg-leak.txt');
     const own = path.join(scoped, 'bg-own.txt');
+    const homeFile = path.join(botHome, 'bg-home.txt');
     await server.kernel.tools.execute('bot-bg', admin.id, 'box_exec', {
-      command: `echo x > ${leak} && echo LEAKED || echo BLOCKED; echo x > ${own} && echo OWN_OK`,
+      command: `echo x > "${leak}" && echo LEAKED || echo BLOCKED; echo x > "${homeFile}" && echo HOME_OK; echo x > "${own}" && echo OWN_OK`,
       background: true,
     });
 
@@ -71,6 +73,7 @@ describe('background box_exec vs OS sandbox', () => {
     await new Promise((r) => setTimeout(r, 300));
 
     expect(fs.existsSync(leak)).toBe(false);
+    expect(fs.existsSync(homeFile)).toBe(true);
     expect(fs.existsSync(own)).toBe(true);
   });
 });

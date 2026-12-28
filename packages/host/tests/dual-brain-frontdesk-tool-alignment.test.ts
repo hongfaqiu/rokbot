@@ -1051,6 +1051,76 @@ describe('Historical non-offered tool replay degradation', () => {
     expect(body.messages.some((m) => m.role === 'tool')).toBe(false);
     expect(JSON.stringify(body.messages)).not.toContain('call-leading-box');
   });
+
+  it('preserves chronological order for prose -> degraded historical tool -> follow-up prose', async () => {
+    const mock = await startMockOpenAi((_body, _idx, res) => {
+      writeSseText(res, 'OK');
+    });
+    const { server, admin } = createServerAndAdmin();
+    server.db.setHostSettings(admin.id, 'admin', { dualBrainFrontdesk: true });
+    configureMockModel(server, mock.url);
+    const bot = server.db.listAllAgentRecords()[0]!;
+    const baseTs = Date.now() - 40_000;
+
+    server.db.appendTranscriptEntry(bot.id, {
+      kind: 'message',
+      id: 'u-order-1',
+      role: 'user',
+      content: '检查一下主机',
+      timestampMs: baseTs,
+    });
+    server.db.appendTranscriptEntry(bot.id, {
+      kind: 'send-message',
+      id: 'sm-order-before',
+      message: { type: 'text', content: 'PROSE-BEFORE-TOOL' },
+      timestampMs: baseTs + 1,
+    });
+    server.db.appendTranscriptEntry(bot.id, {
+      kind: 'tool-call',
+      id: 'tc-order-box',
+      toolCallId: 'call-order-box',
+      name: 'box_exec',
+      input: { command: 'whoami' },
+      status: 'done',
+      timestampMs: baseTs + 2,
+    });
+    server.db.appendTranscriptEntry(bot.id, {
+      kind: 'tool-result',
+      id: 'tr-order-box',
+      toolCallId: 'call-order-box',
+      output: { stdout: 'rokbot', stderr: '' },
+      isError: false,
+      timestampMs: baseTs + 3,
+    });
+    server.db.appendTranscriptEntry(bot.id, {
+      kind: 'send-message',
+      id: 'sm-order-after',
+      message: { type: 'text', content: 'PROSE-AFTER-TOOL' },
+      timestampMs: baseTs + 4,
+    });
+    server.db.appendTranscriptEntry(bot.id, {
+      kind: 'message',
+      id: 'u-order-2',
+      role: 'user',
+      content: '收到',
+      timestampMs: baseTs + 5,
+    });
+
+    server.kernel.sendPrompt({ agentId: bot.id, userId: admin.id, clientNonce: 'order-check-1', prompt: '继续' });
+    await server.kernel.drainAgent(bot.id);
+    const body = mock.calls[0]!;
+    const merged = body.messages.find(
+      (m) => m.role === 'assistant' && String(m.content ?? '').includes('PROSE-BEFORE-TOOL'),
+    );
+    expect(merged).toBeDefined();
+    const text = String(merged!.content ?? '');
+    const beforeIdx = text.indexOf('PROSE-BEFORE-TOOL');
+    const toolIdx = text.indexOf('Historical tool execution');
+    const afterIdx = text.indexOf('PROSE-AFTER-TOOL');
+    expect(beforeIdx).toBeGreaterThanOrEqual(0);
+    expect(toolIdx).toBeGreaterThan(beforeIdx);
+    expect(afterIdx).toBeGreaterThan(toolIdx);
+  });
 });
 
 describe('Dual-brain empty response retry and unbacked promise nudges', () => {

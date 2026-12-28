@@ -1047,7 +1047,10 @@ export const WorkspacePage: React.FC = () => {
               className="w-1.5 -ml-[1px] cursor-col-resize hover:bg-[var(--rok-blue-accent)]/35 active:bg-[var(--rok-blue-accent)]/55 transition-colors shrink-0 z-20"
             />
 
-            <div className="flex-1 min-w-[424px] h-full flex relative">
+            <div
+              data-testid="workspace-chat-column"
+              className={`flex-1 ${isExpanded ? 'min-w-[424px]' : 'min-w-0'} h-full flex relative`}
+            >
               <div className={`flex-1 min-w-0 h-full flex ${workspaceMode === 'workbench' ? 'hidden' : 'flex'}`}>
                 <ChatPane />
               </div>

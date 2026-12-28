@@ -178,7 +178,7 @@ describe('Auto Review: high-risk command approval', () => {
     expect(res.source).toBe('heuristic');
   });
 
-  it('a block rule cannot override the high-risk heuristic (heuristic runs first)', async () => {
+  it('an allow rule cannot override the high-risk heuristic (heuristic runs first)', async () => {
     const { server, admin } = await setupHost();
     setInstructions(server, admin.id, 'admin', {
       isEnabled: true, allowInstructions: ['sudo'], blockInstructions: [],

@@ -293,6 +293,10 @@ export class HostLocalBoxClient implements BoxClientLike {
     return this.cfg.workspaceRoot;
   }
 
+  getAllowedRoots(): readonly string[] {
+    return this.allowedRoots;
+  }
+
   getOsDriver(): HostOsDriver {
     return this.osDriver;
   }

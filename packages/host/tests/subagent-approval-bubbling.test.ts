@@ -1261,4 +1261,63 @@ describe('Subagent approval bubbling', () => {
     expect(resolve).toHaveBeenCalledWith('abort');
     expect((closedServer.kernel as any).pendingSubagentApprovals.size).toBe(0);
   });
+
+  it('15. legacy workerApproval: true orphan card safely expires on allow without executing the tool', async () => {
+    const { server, client, userId } = await bootHost(() => ({ text: 'OK' }));
+    const bot = await createBot(client);
+    const entryId = 'apr-legacy-worker';
+    const now = Date.now();
+    server.db.appendTranscriptEntry(bot.id, {
+      kind: 'send-message',
+      id: entryId,
+      streaming: false,
+      requestId: 'req-legacy-worker',
+      message: {
+        type: 'auto-review-approval',
+        title: 'Approve legacy worker WriteNote',
+        approval: {
+          requestId: 'tc-legacy-worker',
+          toolName: 'WriteNote',
+          title: 'Approve legacy worker WriteNote',
+          subtitle: 'legacy test',
+          command: 'WriteNote',
+          reason: 'legacy card',
+          status: 'pending',
+          expiresAtMs: now + 600_000,
+        },
+      },
+      timestampMs: now,
+    } as never);
+    server.db.db
+      .prepare(
+        `INSERT INTO approvals (id, agent_id, entry_id, approval_type, tool_name, action_signature, tool_args_json, status, expires_at_ms, created_at_ms)
+         VALUES (?, ?, ?, ?, ?, ?, ?, 'pending', ?, ?)`,
+      )
+      .run(
+        'apr-row-legacy-worker',
+        bot.id,
+        entryId,
+        'auto-review-approval',
+        'WriteNote',
+        'WriteNote',
+        JSON.stringify({
+          toolCallId: 'tc-legacy-worker',
+          toolName: 'WriteNote',
+          arguments: { title: 'LegacyNote', content: 'must not run' },
+          requestId: 'req-legacy-worker',
+          userId,
+          speakerId: bot.id,
+          workerApproval: true,
+        }),
+        now + 600_000,
+        now,
+      );
+    const { calls: writeNoteCalls } = spyToolExecutions(server, 'WriteNote');
+    await server.kernel.resolveApproval({ agentId: bot.id, entryId, decision: 'always' });
+    expect(writeNoteCalls).toHaveLength(0);
+    const row = approvalRow(server, bot.id, entryId);
+    expect(row?.status).toBe('expired');
+    expect(row?.decision).toBe('expire');
+    expect(row?.always_allow_until_ms ?? null).toBeNull();
+  });
 });

@@ -529,9 +529,8 @@ export const Sidebar: React.FC<{ isCompact?: boolean }> = ({ isCompact = false }
     const menuEl = sectionMenuRef.current;
     const containerEl = sidebarListRef.current;
     if (!menuEl || !containerEl) return;
-    const sectionEl = menuEl.parentElement;
-    if (!sectionEl) return;
-    const anchorEl = (sectionEl.firstElementChild as HTMLElement | null) ?? sectionEl;
+    const anchorEl = menuEl.parentElement;
+    if (!anchorEl) return;
     const a = anchorEl.getBoundingClientRect();
     const c = containerEl.getBoundingClientRect();
     const placement = resolvePopoverPlacement({
@@ -1906,7 +1905,7 @@ export const Sidebar: React.FC<{ isCompact?: boolean }> = ({ isCompact = false }
                   data-testid={`sidebar-section-${section.id}`}
                   className="mb-1 relative"
                 >
-                  <div className="group/sec flex items-center justify-between gap-1 px-2.5 pt-2 pb-1 min-w-0">
+                  <div className="group/sec relative flex items-center justify-between gap-1 px-2.5 pt-2 pb-1 min-w-0">
                     {isEditing ? (
                       <form
                         className="flex-1 flex items-center gap-1 min-w-0"
@@ -2013,15 +2012,13 @@ export const Sidebar: React.FC<{ isCompact?: boolean }> = ({ isCompact = false }
                         </div>
                       </>
                     )}
-                  </div>
-
                   {isMenuOpen && (
                     <div
                       ref={sectionMenuRef}
                       data-testid={`sidebar-section-menu-${section.id}`}
                       onMouseLeave={() => setSectionMenuId(null)}
                       className={`rok-popover-spring absolute right-2 z-30 w-44 bg-[var(--rok-bg-card)] border border-[var(--rok-border)] rounded-[12px] shadow-xl py-1 text-[12.5px] ${
-                        sectionMenuPlacement[section.id] === 'up' ? 'bottom-8' : 'top-8'
+                        sectionMenuPlacement[section.id] === 'up' ? 'bottom-full mb-1' : 'top-full mt-1'
                       }`}
                     >
                       <button
@@ -2076,6 +2073,7 @@ export const Sidebar: React.FC<{ isCompact?: boolean }> = ({ isCompact = false }
                       </button>
                     </div>
                   )}
+                  </div>
 
                   <SidebarCollapsible open={!secCollapsed}>
                     <div className="space-y-0.5">
@@ -3142,7 +3140,7 @@ export const Sidebar: React.FC<{ isCompact?: boolean }> = ({ isCompact = false }
         title={bi('已隐藏的 Bot', 'Hidden Bots', lang)}
         maxWidthClass="max-w-md"
       >
-        <div data-testid="hidden-bots-drawer" className="space-y-2.5">
+        <div data-testid="hidden-bots-drawer" className="p-4 space-y-2.5">
           {hiddenAgents.length === 0 ? (
             <p className="text-[13px] text-[var(--rok-text-muted)] text-center py-6">
               {bi('当前没有被隐藏的 Bot', 'No hidden bots right now', lang)}

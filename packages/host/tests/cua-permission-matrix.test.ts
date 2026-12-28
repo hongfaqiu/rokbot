@@ -16,11 +16,9 @@ import { createHostServer, type HostServer } from '../src/server/app.js';
  *   global block rules -> per-tool override -> connector override
  *   -> auto-approve rules -> defaultLevel
  *
- * `getToolsForAgent` hides a CUA tool when `tools[name] === 'deny'` OR
- * `connectors['computer'] === 'deny'`, while `checkAutoReview` (which decides
- * "run / ask / block") delegates to `resolveToolPermission`, where the
- * per-tool override wins over the connector level. These tests pin both
- * layers and the edge cases where they diverge.
+ * Both `getToolsForAgent` (tool visibility) and `checkAutoReview` /
+ * `resolveToolPermission` (execution policy) now follow the same precedence:
+ *   per-tool override -> connector override -> defaultLevel
  */
 
 const cleanups: Array<() => Promise<void>> = [];
@@ -79,15 +77,11 @@ function decide(server: HostServer, agentId: string, adminId: string, tool = 'co
 }
 
 describe('CUA permission matrix: defaultLevel only (no connector, no tool overrides)', () => {
-  it('default=deny: CUA tools are still advertised to the model, but auto-review blocks the call', async () => {
+  it('default=deny: CUA tools are hidden from the tool list and auto-review blocks the call', async () => {
     const { server, admin, agentId } = await setupHost();
     server.connectors.setBotToolPermissions(agentId, { defaultLevel: 'deny' });
 
-    // NOTE: `getToolsForAgent` only hides a CUA tool on an explicit
-    // `tools[name] === 'deny'` or `connectors['computer'] === 'deny'`; the bot
-    // defaultLevel is not consulted, so the tool stays in the prompt list and
-    // is rejected later at auto-review time.
-    expect(exposed(server, agentId).includes('computer_observe')).toBe(true);
+    expect(exposed(server, agentId).includes('computer_observe')).toBe(false);
     const d = decide(server, agentId, admin.id);
     expect(d.decision).toBe('deny');
     expect(d.review.blocked).toBe(true);
@@ -199,7 +193,7 @@ describe('CUA permission matrix: per-tool override beats connector and defaultLe
     expect(d.review.required).toBe(false);
   });
 
-  it('connector=deny + tool=allow: layers disagree (resolve says allow, tool list hides it)', async () => {
+  it('connector=deny + tool=allow: both layers agree (per-tool allow keeps tool exposed and allowed)', async () => {
     const { server, admin, agentId } = await setupHost();
     server.connectors.setBotToolPermissions(agentId, { defaultLevel: 'deny' });
     server.connectors.setBotToolPermissions(agentId, { connectors: { computer: 'allow' } });
@@ -208,10 +202,10 @@ describe('CUA permission matrix: per-tool override beats connector and defaultLe
     server.connectors.setBotToolPermissions(agentId, { connectors: { computer: 'deny' } });
 
     const d = decide(server, agentId, admin.id, 'computer_observe');
-    // resolveToolPermission: per-tool override wins -> 'allow'
+    // Both resolveToolPermission and getToolsForAgent follow per-tool > connector > defaultLevel.
     expect(d.decision).toBe('allow');
-    // getToolsForAgent: connector deny hides it -> not exposed
-    expect(exposed(server, agentId).includes('computer_observe')).toBe(false);
+    expect(exposed(server, agentId).includes('computer_observe')).toBe(true);
+    expect(exposed(server, agentId).includes('computer_act')).toBe(false);
   });
 });
 

@@ -117,7 +117,7 @@ export const TemplatesModal: React.FC = () => {
       title={bi('Bot 模板库 (导入 / 导出)', 'Bot Templates (Export / Import)', lang)}
       maxWidthClass="max-w-xl"
     >
-      <div data-testid="templates-modal" className="space-y-4">
+      <div data-testid="templates-modal" className="p-4 space-y-4">
         <form
           onSubmit={handleExport}
           className="p-3.5 rounded-[14px] border border-[var(--rok-border-subtle)] bg-[var(--rok-bg-surface-2)]/50 space-y-2.5"

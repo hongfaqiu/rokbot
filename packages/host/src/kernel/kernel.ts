@@ -4866,36 +4866,54 @@ export class AgentKernel {
     let pendingToolCalls: ToolCall[] = [];
     const emittedToolResultIds = new Set<string>();
     const degradedAssistantMsgs = new WeakSet<ChatMessage>();
-    const assistantContentSegments = new WeakMap<ChatMessage, { prose: string; degraded: string }>();
-    const getAssistantContentSegments = (msg: ChatMessage): { prose: string; degraded: string } => {
+    const assistantContentSegments = new WeakMap<
+      ChatMessage,
+      Array<{ kind: 'prose' | 'degraded'; text: string }>
+    >();
+    const getAssistantContentSegments = (
+      msg: ChatMessage,
+    ): Array<{ kind: 'prose' | 'degraded'; text: string }> => {
       let segments = assistantContentSegments.get(msg);
       if (!segments) {
-        segments = { prose: msg.content ?? '', degraded: '' };
+        segments = msg.content ? [{ kind: 'prose', text: msg.content }] : [];
         assistantContentSegments.set(msg, segments);
       }
       return segments;
     };
-    const composeAssistantContent = (msg: ChatMessage, segments: { prose: string; degraded: string }) => {
-      msg.content =
-        segments.prose && segments.degraded
-          ? `${segments.prose}\n\n${segments.degraded}`
-          : segments.prose || segments.degraded;
+    const composeAssistantContent = (
+      msg: ChatMessage,
+      segments: Array<{ kind: 'prose' | 'degraded'; text: string }>,
+    ) => {
+      msg.content = segments
+        .filter((s) => Boolean(s.text))
+        .map((s) => s.text)
+        .join('\n\n');
     };
     const appendAssistantProse = (msg: ChatMessage, text: string) => {
       const segments = getAssistantContentSegments(msg);
-      segments.prose = segments.prose ? `${segments.prose}\n\n${text}` : text;
+      const last = segments[segments.length - 1];
+      if (last && last.kind === 'prose') {
+        last.text = last.text ? `${last.text}\n\n${text}` : text;
+      } else {
+        segments.push({ kind: 'prose', text });
+      }
       composeAssistantContent(msg, segments);
-      if (segments.prose) degradedAssistantMsgs.delete(msg);
+      if (segments.some((s) => s.kind === 'prose' && s.text)) {
+        degradedAssistantMsgs.delete(msg);
+      }
     };
     const appendAssistantDegradedSummary = (msg: ChatMessage, degradedText: string) => {
       const segments = getAssistantContentSegments(msg);
-      segments.degraded = segments.degraded
-        ? appendDegradedToolSummary(segments.degraded, degradedText)
-        : degradedText;
+      const last = segments[segments.length - 1];
+      if (last && last.kind === 'degraded') {
+        last.text = appendDegradedToolSummary(last.text, degradedText);
+      } else {
+        segments.push({ kind: 'degraded', text: degradedText });
+      }
       composeAssistantContent(msg, segments);
       // Only pure degraded summaries count as disposable orphan tool turns; once normal prose is
       // present the message contains user-visible content and must never be dropped as a tool turn.
-      if (segments.prose) {
+      if (segments.some((s) => s.kind === 'prose' && s.text)) {
         degradedAssistantMsgs.delete(msg);
       } else {
         degradedAssistantMsgs.add(msg);
@@ -4948,7 +4966,7 @@ export class AgentKernel {
             appendAssistantDegradedSummary(prev, degradedText);
           } else {
             const msg: ChatMessage = { role: 'assistant', content: degradedText };
-            assistantContentSegments.set(msg, { prose: '', degraded: degradedText });
+            assistantContentSegments.set(msg, [{ kind: 'degraded', text: degradedText }]);
             msgs.push(msg);
             degradedAssistantMsgs.add(msg);
           }
@@ -8910,6 +8928,7 @@ export class AgentKernel {
       groupRoomName?: string;
       parkedBatch?: unknown;
       subagentApproval?: { subagentId?: string; subagentType?: string; background?: boolean } | true;
+      workerApproval?: boolean;
     } | null = null;
     if (aprRow?.tool_args_json) {
       try {
@@ -8925,6 +8944,7 @@ export class AgentKernel {
           groupRoomName?: string;
           parkedBatch?: unknown;
           subagentApproval?: { subagentId?: string; subagentType?: string; background?: boolean } | true;
+          workerApproval?: boolean;
         };
       } catch {
         stored = null;
@@ -8936,7 +8956,7 @@ export class AgentKernel {
     // final status before any DB/transcript/activity-inbox write happens exactly once.
     const waiterKey = this.subagentApprovalWaiterKey(params.agentId, params.entryId);
     const subWaiter = this.pendingSubagentApprovals.get(waiterKey);
-    const isSubagentApproval = Boolean(stored?.subagentApproval);
+    const isSubagentApproval = Boolean(stored?.subagentApproval || stored?.workerApproval);
     const isOrphanSubagentAllow = isSubagentApproval && !subWaiter && !expired && params.decision !== 'deny';
     const effectiveStatus = isOrphanSubagentAllow ? 'expired' : status;
     const effectiveDecision = isOrphanSubagentAllow ? 'expire' : params.decision;
@@ -10490,6 +10510,9 @@ export class AgentKernel {
                       startedAtMs: waitStartMs,
                     });
                     this.syncActiveProgress(approvalTargetId, { publish: true });
+                    if (approvalTargetId !== conv.id) {
+                      this.syncActiveProgress(conv.id, { publish: true });
+                    }
                     if (params.background) {
                       this.pendingWorkLedger.updateSubagentProgress(conv.id, ctx.subagentId, {
                         awaitingApproval: true,
