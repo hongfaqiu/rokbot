@@ -369,9 +369,12 @@ export const ADMIN_UI_PAGES_PRIMARY_JS = `
   async function loadUsage() {
     ensureUsageState();
     var f = state.usageFilters;
+    var tz = '';
+    try { tz = Intl.DateTimeFormat().resolvedOptions().timeZone || ''; } catch (e) {}
     var qs = 'range=' + encodeURIComponent(state.usageRange) +
       '&offset=' + encodeURIComponent(String(state.usageOffset || 0)) +
       '&limit=' + encodeURIComponent(String(state.usageLimit || 25));
+    if (tz) qs += '&timeZone=' + encodeURIComponent(tz);
     if (f.agentId) qs += '&agentId=' + encodeURIComponent(f.agentId);
     if (f.model) qs += '&model=' + encodeURIComponent(f.model);
     if (f.providerId) qs += '&providerId=' + encodeURIComponent(f.providerId);
@@ -379,11 +382,15 @@ export const ADMIN_UI_PAGES_PRIMARY_JS = `
     if (f.role) qs += '&role=' + encodeURIComponent(f.role);
     if (f.status) qs += '&status=' + encodeURIComponent(f.status);
 
+    state._usageReqSeq = (state._usageReqSeq || 0) + 1;
+    var reqSeq = state._usageReqSeq;
+
     var res = await Promise.all([
       api('/usage/report?' + qs).catch(function () { return null; }),
       (state.bots && state.bots.length > 0) ? Promise.resolve(null) : api('/agents').catch(function () { return { agents: [] }; }),
       state.modelResp ? Promise.resolve(null) : api('/model').catch(function () { return null; })
     ]);
+    if (reqSeq !== state._usageReqSeq) return;
     state.usageReport = res[0] || { items: [], total: 0, summary: {}, buckets: [], byModel: [], facets: {} };
     if (res[1] && res[1].agents) state.bots = res[1].agents;
     if (res[2]) state.modelResp = res[2];
@@ -419,69 +426,6 @@ export const ADMIN_UI_PAGES_PRIMARY_JS = `
     var costSub = costRecorded > 0
       ? (reqCount > 0 ? (Math.round((costRecorded / reqCount) * 100) + '% ' + t('已计价', 'priced')) : t('参考价估算', 'est.'))
       : t('未匹配价格', 'unpriced');
-
-    var facets = rep.facets || rep.filterOptions || rep.options || {};
-    var botOpts = (state.bots || []).map(function (b) { return { id: b.id, label: b.name || b.id }; });
-    var modelSet = {};
-    (facets.models || facets.model || []).forEach(function (m) { var v = typeof m === 'string' ? m : (m && (m.id || m.value || m.label)); if (v) modelSet[v] = true; });
-    ((state.modelResp && state.modelResp.config && state.modelResp.config.profiles) || []).forEach(function (p) { if (p && p.model) modelSet[p.model] = true; });
-    items.forEach(function (it) { if (it && it.model) modelSet[it.model] = true; });
-    var provSet = {};
-    (facets.providers || facets.provider || []).forEach(function (p) { var v = typeof p === 'string' ? p : (p && (p.id || p.value)); if (v) provSet[v] = (typeof p === 'object' && p && p.label) ? p.label : v; });
-    ((state.modelResp && state.modelResp.config && state.modelResp.config.providers) || []).forEach(function (p) { if (p && p.id) provSet[p.id] = p.name || p.id; });
-    items.forEach(function (it) { if (it && it.providerId && !provSet[it.providerId]) provSet[it.providerId] = it.providerId; });
-
-    var f = state.usageFilters;
-    var rangePills = [
-      { id: 'today', zh: '今天', en: 'Today' },
-      { id: '7d', zh: '近 7 天', en: '7 Days' },
-      { id: '30d', zh: '近 30 天', en: '30 Days' },
-      { id: 'all', zh: '全部', en: 'All' }
-    ].map(function (rp) {
-      return '<button type="button" class="pill-btn' + (state.usageRange === rp.id ? ' active' : '') + '" data-usage-range="' + rp.id + '">' + esc(t(rp.zh, rp.en)) + '</button>';
-    }).join('');
-
-    var chartObj = {
-      tokenUsage: {
-        hourlyBuckets: rep.hourlyBuckets || rep.buckets || [],
-        dailyBuckets: rep.dailyBuckets || rep.buckets || []
-      },
-      buckets: rep.buckets || []
-    };
-    var byModel = rep.byModel || rep.models || [];
-    var csvUrl = '/admin/api/usage/export.csv?range=' + encodeURIComponent(state.usageRange);
-    if (f.agentId) csvUrl += '&agentId=' + encodeURIComponent(f.agentId);
-    if (f.model) csvUrl += '&model=' + encodeURIComponent(f.model);
-    if (f.providerId) csvUrl += '&providerId=' + encodeURIComponent(f.providerId);
-    if (f.kind) csvUrl += '&kind=' + encodeURIComponent(f.kind);
-    if (f.role) csvUrl += '&role=' + encodeURIComponent(f.role);
-    if (f.status) csvUrl += '&status=' + encodeURIComponent(f.status);
-    var kindSet = { chat: true, subagent: true, decision: true, sidecar: true, compaction: true, summary: true, voice: true, review: true };
-    (facets.kinds || facets.kind || []).forEach(function (k) { var v = typeof k === 'string' ? k : (k && (k.key || k.id || k.value)); if (v) kindSet[v] = true; });
-    var roleBreakdown = Array.isArray(rep.roleBreakdown) ? rep.roleBreakdown : [];
-    var roleCardsHtml = roleBreakdown.length > 0
-      ? '<div class="grid-4" style="display:grid;grid-template-columns:repeat(auto-fit,minmax(180px,1fr));gap:10px;margin-bottom:14px">' +
-        roleBreakdown.map(function (rb) {
-          var isActive = f.role === rb.role;
-          var rTok = Number(rb.total || 0);
-          var rShare = Math.round(Number(rb.share || 0) * 100);
-          var rIn = Number(rb.input || 0);
-          var rCached = Number(rb.cached || 0);
-          var rCacheTxt = rb.cacheHitRate != null
-            ? (Math.round(Number(rb.cacheHitRate) * 100) + '%')
-            : (rIn > 0 ? (Math.round((rCached / rIn) * 100) + '%') : '—');
-          var rLatTxt = rb.avgDurationMs != null ? (Math.round(Number(rb.avgDurationMs)) + 'ms') : '—';
-          return '<button type="button" class="kpi-card" data-usage-role="' + esc(rb.role) + '" style="text-align:left;cursor:pointer;' + (isActive ? 'border-color:var(--accent);box-shadow:0 0 0 1px var(--accent);' : '') + '">' +
-            '<div class="row" style="justify-content:space-between;align-items:center">' +
-              '<span class="kpi-label">' + esc(t(rb.labelZh || rb.role, rb.labelEn || rb.role)) + '</span>' +
-              '<span class="badge">' + rShare + '%</span>' +
-            '</div>' +
-            '<div class="kpi-value" style="font-size:18px;margin-top:4px">' + esc(fmtTokenShort(rTok)) + ' <span style="font-size:11px;font-weight:500;color:var(--text-muted)">' + esc(fmtCostUsd(rb.cost)) + '</span></div>' +
-            '<div style="font-size:11px;color:var(--text-muted);margin-top:4px">' + esc(t('缓存 ', 'Cache ')) + esc(rCacheTxt) + ' · ' + esc(t('耗时 ', 'Lat ')) + esc(rLatTxt) + ' · ' + esc(String(rb.requests || 0)) + ' req</div>' +
-          '</button>';
-        }).join('') +
-        '</div>'
-      : '';
 
     var fmtTokenShort = function (n) {
       var v = Number(n || 0);
@@ -535,6 +479,89 @@ export const ADMIN_UI_PAGES_PRIMARY_JS = `
       if (tps == null || !isFinite(tps) || tps <= 0) return '—';
       return (tps >= 100 ? Math.round(tps) : tps.toFixed(1)) + ' tok/s';
     };
+
+    var facets = rep.facets || rep.filterOptions || rep.options || {};
+    var botOpts = (state.bots || []).map(function (b) { return { id: b.id, label: b.name || b.id }; });
+    var botSeen = {};
+    botOpts.forEach(function (b) { botSeen[b.id] = true; });
+    (facets.bots || facets.agent || []).forEach(function (b) {
+      var id = typeof b === 'string' ? b : (b && (b.key || b.id || b.value));
+      if (!id || id === '(none)' || botSeen[id]) return;
+      botSeen[id] = true;
+      botOpts.push({ id: id, label: (typeof b === 'object' && b && b.label) ? b.label : id });
+    });
+    var modelSet = {};
+    (facets.models || facets.model || []).forEach(function (m) {
+      var v = typeof m === 'string' ? m : (m && (m.key || m.id || m.value || m.label));
+      if (v && v !== '(none)') modelSet[v] = true;
+    });
+    ((state.modelResp && state.modelResp.config && state.modelResp.config.profiles) || []).forEach(function (p) { if (p && p.model) modelSet[p.model] = true; });
+    items.forEach(function (it) { if (it && it.model) modelSet[it.model] = true; });
+    var provSet = {};
+    (facets.providers || facets.provider || []).forEach(function (p) {
+      var v = typeof p === 'string' ? p : (p && (p.key || p.id || p.value));
+      if (v && v !== '(none)') provSet[v] = (typeof p === 'object' && p && p.label) ? p.label : v;
+    });
+    ((state.modelResp && state.modelResp.config && state.modelResp.config.providers) || []).forEach(function (p) { if (p && p.id) provSet[p.id] = p.name || p.id; });
+    items.forEach(function (it) { if (it && it.providerId && !provSet[it.providerId]) provSet[it.providerId] = it.providerId; });
+
+    var f = state.usageFilters;
+    var rangePills = [
+      { id: 'today', zh: '今天', en: 'Today' },
+      { id: '7d', zh: '近 7 天', en: '7 Days' },
+      { id: '30d', zh: '近 30 天', en: '30 Days' },
+      { id: 'all', zh: '全部', en: 'All' }
+    ].map(function (rp) {
+      return '<button type="button" class="pill-btn' + (state.usageRange === rp.id ? ' active' : '') + '" data-usage-range="' + rp.id + '">' + esc(t(rp.zh, rp.en)) + '</button>';
+    }).join('');
+
+    var chartObj = {
+      tokenUsage: {
+        hourlyBuckets: rep.hourlyBuckets || rep.buckets || [],
+        dailyBuckets: rep.dailyBuckets || rep.buckets || []
+      },
+      buckets: rep.buckets || []
+    };
+    var byModel = rep.byModel || rep.models || (rep.dimensions && rep.dimensions.model) || [];
+    var csvTz = '';
+    try { csvTz = Intl.DateTimeFormat().resolvedOptions().timeZone || ''; } catch (e) {}
+    var csvUrl = '/admin/api/usage/export.csv?range=' + encodeURIComponent(state.usageRange);
+    if (csvTz) csvUrl += '&timeZone=' + encodeURIComponent(csvTz);
+    if (f.agentId) csvUrl += '&agentId=' + encodeURIComponent(f.agentId);
+    if (f.model) csvUrl += '&model=' + encodeURIComponent(f.model);
+    if (f.providerId) csvUrl += '&providerId=' + encodeURIComponent(f.providerId);
+    if (f.kind) csvUrl += '&kind=' + encodeURIComponent(f.kind);
+    if (f.role) csvUrl += '&role=' + encodeURIComponent(f.role);
+    if (f.status) csvUrl += '&status=' + encodeURIComponent(f.status);
+    var kindSet = { chat: true, subagent: true, decision: true, sidecar: true, compaction: true, summary: true, voice: true, review: true };
+    (facets.kinds || facets.kind || []).forEach(function (k) {
+      var v = typeof k === 'string' ? k : (k && (k.key || k.id || k.value));
+      if (v && v !== '(none)') kindSet[v] = true;
+    });
+    var roleBreakdown = Array.isArray(rep.roleBreakdown) ? rep.roleBreakdown : [];
+    var roleCardsHtml = roleBreakdown.length > 0
+      ? '<div class="grid-4" style="display:grid;grid-template-columns:repeat(auto-fit,minmax(180px,1fr));gap:10px;margin-bottom:14px">' +
+        roleBreakdown.map(function (rb) {
+          var isActive = f.role === rb.role;
+          var rTok = Number(rb.total || 0);
+          var rShare = Math.round(Number(rb.share || 0) * 100);
+          var rIn = Number(rb.input || 0);
+          var rCached = Number(rb.cached || 0);
+          var rCacheTxt = rb.cacheHitRate != null
+            ? (Math.round(Number(rb.cacheHitRate) * 100) + '%')
+            : (rIn > 0 ? (Math.round((rCached / rIn) * 100) + '%') : '—');
+          var rLatTxt = rb.avgDurationMs != null && Number(rb.avgDurationMs) > 0 ? fmtDurationMs(rb.avgDurationMs) : '—';
+          return '<button type="button" class="kpi-card" data-usage-role="' + esc(rb.role) + '" style="text-align:left;cursor:pointer;' + (isActive ? 'border-color:var(--accent);box-shadow:0 0 0 1px var(--accent);' : '') + '">' +
+            '<div class="row" style="justify-content:space-between;align-items:center">' +
+              '<span class="kpi-label">' + esc(t(rb.labelZh || rb.role, rb.labelEn || rb.role)) + '</span>' +
+              '<span class="badge">' + rShare + '%</span>' +
+            '</div>' +
+            '<div class="kpi-value" style="font-size:18px;margin-top:4px">' + esc(fmtTokenShort(rTok)) + ' <span style="font-size:11px;font-weight:500;color:var(--text-muted)">' + esc(fmtCostUsd(rb.cost)) + '</span></div>' +
+            '<div style="font-size:11px;color:var(--text-muted);margin-top:4px">' + esc(t('缓存 ', 'Cache ')) + esc(rCacheTxt) + ' · ' + esc(t('耗时 ', 'Lat ')) + esc(rLatTxt) + ' · ' + esc(String(rb.requests || 0)) + ' req</div>' +
+          '</button>';
+        }).join('') +
+        '</div>'
+      : '';
     var rowsHtml = items.map(function (r) {
       var st = String(r.status || 'ok').toLowerCase();
       var okBadge = (st === 'ok' || st === 'success' || st === 'completed')
@@ -646,6 +673,7 @@ export const ADMIN_UI_PAGES_PRIMARY_JS = `
       rBtns[i].onclick = function () {
         state.usageRange = this.getAttribute('data-usage-range') || '7d';
         state.usageOffset = 0;
+        if (typeof render === 'function') render();
         if (typeof loadPageData === 'function') loadPageData('usage');
       };
     }
@@ -669,6 +697,7 @@ export const ADMIN_UI_PAGES_PRIMARY_JS = `
         var rKey = this.getAttribute('data-usage-role') || '';
         state.usageFilters.role = state.usageFilters.role === rKey ? '' : rKey;
         state.usageOffset = 0;
+        if (typeof render === 'function') render();
         if (typeof loadPageData === 'function') loadPageData('usage');
       };
     }
@@ -677,6 +706,7 @@ export const ADMIN_UI_PAGES_PRIMARY_JS = `
     if (resetBtn) resetBtn.onclick = function () {
       state.usageFilters = { agentId: '', model: '', providerId: '', kind: '', role: '', status: '' };
       state.usageOffset = 0;
+      if (typeof render === 'function') render();
       if (typeof loadPageData === 'function') loadPageData('usage');
     };
     var refBtn = document.getElementById('usageRefreshBtn');

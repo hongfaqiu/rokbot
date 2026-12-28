@@ -156,6 +156,8 @@ data class ActiveProgress(
     val percent: Int? = null,
     val done: Int? = null,
     val total: Int? = null,
+    val open: Int? = null,
+    val blocked: Int? = null,
     val runningWorkers: Int? = null,
     val runningJobs: Int? = null,
     val pendingApprovals: Int? = null,

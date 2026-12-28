@@ -35,6 +35,7 @@ import { bi } from '@/lib/i18n';
 import { requestComposerFocus } from '@/lib/desktop-focus';
 import { extractEntryAttachments } from '@/lib/entry-attachments';
 import { applyChatFindHighlights, clearChatFindHighlights } from '@/lib/css-highlight';
+import { extractDroppedFiles, hasDraggedFiles, isFileDropHandled } from '@/lib/file-drop';
 import { useTtsStore } from '@/lib/tts-player';
 import { generateNonce, useChatStore } from '@/stores/chat-store';
 import { useOutboxStore } from '@/stores/outbox-store';
@@ -171,6 +172,10 @@ export const ChatPane: React.FC<{ isCompact?: boolean }> = ({ isCompact = false 
   const capsuleContainerRef = useRef<HTMLDivElement>(null);
   const [dragDropActive, setDragDropActive] = useState(false);
   const dragDepthRef = useRef(0);
+  const resetDragDrop = useCallback(() => {
+    dragDepthRef.current = 0;
+    setDragDropActive(false);
+  }, []);
   const [confirmDeleteOpen, setConfirmDeleteOpen] = useState(false);
   const [confirmFreshOpen, setConfirmFreshOpen] = useState(false);
   const [forwardModalOpen, setForwardModalOpen] = useState(false);
@@ -618,6 +623,48 @@ export const ChatPane: React.FC<{ isCompact?: boolean }> = ({ isCompact = false 
     }
   }, [activeBackgroundTasks, capsuleOpen]);
 
+  useEffect(() => {
+    resetDragDrop();
+  }, [agent?.id, multiSelectMode, resetDragDrop]);
+
+  useEffect(() => {
+    if (!dragDropActive) return;
+    const onWindowDrop = () => resetDragDrop();
+    const onWindowDragEnd = () => resetDragDrop();
+    const onWindowBlur = () => resetDragDrop();
+    const onWindowKeyDown = (ev: KeyboardEvent) => {
+      if (ev.key === 'Escape') resetDragDrop();
+    };
+    const onVisibilityChange = () => {
+      if (document.hidden) resetDragDrop();
+    };
+    const onDocumentDragLeave = (ev: DragEvent) => {
+      if (ev.relatedTarget !== null) return;
+      if (
+        ev.clientX <= 0 ||
+        ev.clientY <= 0 ||
+        ev.clientX >= window.innerWidth ||
+        ev.clientY >= window.innerHeight
+      ) {
+        resetDragDrop();
+      }
+    };
+    window.addEventListener('drop', onWindowDrop, true);
+    window.addEventListener('dragend', onWindowDragEnd, true);
+    window.addEventListener('blur', onWindowBlur);
+    window.addEventListener('keydown', onWindowKeyDown);
+    document.addEventListener('visibilitychange', onVisibilityChange);
+    document.addEventListener('dragleave', onDocumentDragLeave);
+    return () => {
+      window.removeEventListener('drop', onWindowDrop, true);
+      window.removeEventListener('dragend', onWindowDragEnd, true);
+      window.removeEventListener('blur', onWindowBlur);
+      window.removeEventListener('keydown', onWindowKeyDown);
+      document.removeEventListener('visibilitychange', onVisibilityChange);
+      document.removeEventListener('dragleave', onDocumentDragLeave);
+    };
+  }, [dragDropActive, resetDragDrop]);
+
   if (!agent) {
     return (
       <div
@@ -649,29 +696,52 @@ export const ChatPane: React.FC<{ isCompact?: boolean }> = ({ isCompact = false 
       ref={chatPaneRootRef}
       data-testid="chat-pane"
       onDragEnter={(e) => {
-        if (e.dataTransfer?.types?.includes('Files')) {
+        if (!multiSelectMode && hasDraggedFiles(e.dataTransfer)) {
           e.preventDefault();
           dragDepthRef.current += 1;
           setDragDropActive(true);
         }
       }}
       onDragOver={(e) => {
-        if (e.dataTransfer?.types?.includes('Files')) {
+        if (!multiSelectMode && hasDraggedFiles(e.dataTransfer)) {
           e.preventDefault();
+          if (e.dataTransfer) e.dataTransfer.dropEffect = 'copy';
+          if (!dragDropActive) setDragDropActive(true);
         }
       }}
-      onDragLeave={() => {
+      onDragLeave={(e) => {
+        if (!dragDropActive && dragDepthRef.current === 0) return;
+        const related = e.relatedTarget as Node | null;
+        if (related && !e.currentTarget.contains(related)) {
+          resetDragDrop();
+          return;
+        }
+        if (related === null) {
+          const rect = e.currentTarget.getBoundingClientRect();
+          if (
+            rect.width > 0 &&
+            rect.height > 0 &&
+            (e.clientX <= rect.left ||
+              e.clientX >= rect.right ||
+              e.clientY <= rect.top ||
+              e.clientY >= rect.bottom)
+          ) {
+            resetDragDrop();
+            return;
+          }
+        }
         dragDepthRef.current = Math.max(0, dragDepthRef.current - 1);
         if (dragDepthRef.current === 0) setDragDropActive(false);
       }}
       onDrop={(e) => {
-        dragDepthRef.current = 0;
-        setDragDropActive(false);
-        if (e.dataTransfer?.files && e.dataTransfer.files.length > 0) {
+        resetDragDrop();
+        if (multiSelectMode || isFileDropHandled(e.nativeEvent)) return;
+        const files = extractDroppedFiles(e.dataTransfer);
+        if (files.length > 0) {
           e.preventDefault();
           window.dispatchEvent(
             new CustomEvent('rokbot:composer-drop-files', {
-              detail: { agentId: agent.id, files: e.dataTransfer.files },
+              detail: { agentId: agent.id, files },
             }),
           );
         }

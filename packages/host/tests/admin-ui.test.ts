@@ -4,8 +4,12 @@ import path from 'node:path';
 import vm from 'node:vm';
 import { describe, expect, it } from 'vitest';
 import { ADMIN_HTML, PRE_PAINT_THEME_SCRIPT } from '../src/server/admin-ui.js';
+import { ADMIN_UI_CORE_JS } from '../src/server/admin-ui-core.js';
+import { ADMIN_UI_PAGES_PRIMARY_JS } from '../src/server/admin-ui-pages-primary.js';
 import { ADMIN_SVG_JS, BOT_AVATAR_STYLE_ORDER, renderLivingLogoSvg } from '../src/server/admin-ui-svg.js';
 import { createHostServer } from '../src/server/app.js';
+import { HostDatabase } from '../src/storage/db.js';
+import { buildUsageReport } from '../src/storage/usage.js';
 
 function extractInlineScripts(html: string): string[] {
   const scripts: string[] = [];
@@ -233,6 +237,182 @@ describe('Admin UI (/admin/) cleanroom console', () => {
       expect(body).not.toMatch(/https?:\/\/cdn\./i);
     } finally {
       await server.stop();
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+  });
+
+  it('renders /admin/#/usage with real buildUsageReport payload, wires range pills, and ignores stale responses', async () => {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'rokbot-admin-usage-vm-'));
+    const db = new HostDatabase(tmpDir);
+    try {
+      const now = Date.now();
+      const userId = 'u1';
+      db.db
+        .prepare(
+          `INSERT INTO token_usage_events
+           (id, user_id, agent_id, provider_id, profile_id, model, kind, status, input_tokens, output_tokens,
+            cached_tokens, reasoning_tokens, latency_ms, ttft_ms, generation_ms, cost_usd, created_at_ms)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        )
+        .run('ev-chat', userId, 'agent-1', 'prov-openai', 'prof-1', 'gpt-5-mini', 'chat', 'ok', 1200, 300, 400, 0, 850, 120, 730, 0.012, now);
+      db.db
+        .prepare(
+          `INSERT INTO token_usage_events
+           (id, user_id, agent_id, provider_id, profile_id, model, kind, status, input_tokens, output_tokens,
+            cached_tokens, reasoning_tokens, latency_ms, ttft_ms, generation_ms, cost_usd, created_at_ms)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        )
+        .run('ev-sub', userId, 'agent-1', 'prov-anthropic', 'prof-2', 'claude-sonnet', 'subagent', 'ok', 2000, 500, 500, 0, 1400, 200, 1200, 0.035, now - 1000);
+
+      const report = buildUsageReport(db, userId, 'admin', {
+        timeZone: 'UTC',
+        range: '7d',
+        scope: 'all',
+        filters: {},
+        offset: 0,
+        limit: 25,
+      });
+      const payload = {
+        ...report,
+        filterOptions: {
+          bots: report.options.agent,
+          models: report.options.model,
+          providers: report.options.provider,
+          kinds: report.options.kind,
+          roles: report.options.role,
+          users: report.options.user,
+        },
+      };
+
+      const rangeButtons = ['today', '7d', '30d', 'all'].map((range) => ({
+        getAttribute: (k: string) => (k === 'data-usage-range' ? range : null),
+        onclick: undefined as undefined | (() => void),
+      }));
+      const roleButtons = ['main', 'worker'].map((role) => ({
+        getAttribute: (k: string) => (k === 'data-usage-role' ? role : null),
+        onclick: undefined as undefined | (() => void),
+      }));
+      const elements = new Map<string, { onclick?: () => void; onchange?: () => void; value?: string }>([
+        ['usageResetFiltersBtn', {}],
+        ['usageRefreshBtn', {}],
+        ['usagePrevBtn', {}],
+        ['usageNextBtn', {}],
+      ]);
+
+      const context = vm.createContext({
+        window: { location: { hash: '' }, history: { replaceState() {} }, addEventListener() {}, scrollTo() {} },
+        document: {
+          getElementById: (id: string) => elements.get(id) ?? null,
+          querySelectorAll: (sel: string) => {
+            if (sel === '[data-usage-range]') return rangeButtons;
+            if (sel === '[data-usage-role]') return roleButtons;
+            return [];
+          },
+          documentElement: { setAttribute() {}, style: {} },
+        },
+        localStorage: { getItem: () => null, setItem() {} },
+        Intl,
+        Date,
+        Promise,
+        Math,
+        Number,
+        String,
+        Boolean,
+        Array,
+        Object,
+        encodeURIComponent,
+        isFinite,
+      });
+
+      vm.runInContext(ADMIN_UI_CORE_JS, context);
+      vm.runInContext(ADMIN_UI_PAGES_PRIMARY_JS, context);
+
+      context.state.lang = 'zh-CN';
+      context.state.usageRange = '7d';
+      context.state.usageReport = payload;
+      context.state.bots = [];
+      context.state.modelResp = null;
+
+      // 1. renderUsagePage must not throw (regression for fmtTokenShort used before declaration)
+      const html = String(context.renderUsagePage());
+      expect(html).toContain('4,000'); // totalTokens = (1200+300) + (2000+500) = 4000
+      expect(html).toContain('1.5K'); // main role card via fmtTokenShort
+      expect(html).toContain('2.5K'); // worker role card via fmtTokenShort
+      expect(html).toContain('<svg viewBox="0 0 780 210"'); // trend chart rendered
+      expect(html).toContain('gpt-5-mini'); // model share bar from dimensions.model
+      expect(html).toContain('claude-sonnet');
+      expect(html).toContain('<option value="prov-openai">prov-openai</option>'); // provider facet from .key
+      expect(html).toContain('<option value="prov-anthropic">prov-anthropic</option>');
+      expect(html).toContain('<td style="font-size:12px">prov-openai</td>'); // detail table row
+      expect(html).toContain('<td style="font-size:12px">prov-anthropic</td>');
+      expect(html).toContain('主线程对话');
+      expect(html).toContain('工作子线程');
+      expect(html).toContain('timeZone='); // csvUrl includes timeZone
+
+      // 2. Monthly bucket label stays YYYY-MM in renderStackedBarChart
+      const monthlyChart = String(
+        context.renderStackedBarChart({
+          buckets: [{ start: '2026-12', total: 4000, models: [{ model: 'gpt-5-mini', total: 4000 }] }],
+        }),
+      );
+      expect(monthlyChart).toContain('>2026-12</text>');
+
+      // 3. bindUsageEvents wires all 4 range pills with immediate render + loadPageData('usage')
+      const calls: string[] = [];
+      context.render = () => {
+        calls.push(`render:${context.state.usageRange}:${context.state.usageOffset}`);
+      };
+      context.loadPageData = (page: string) => {
+        calls.push(`load:${page}:${context.state.usageRange}`);
+      };
+      context.bindUsageEvents();
+
+      for (const btn of rangeButtons) {
+        context.state.usageOffset = 50;
+        const r = btn.getAttribute('data-usage-range')!;
+        btn.onclick?.();
+        expect(context.state.usageRange).toBe(r);
+        expect(context.state.usageOffset).toBe(0);
+        expect(calls).toContain(`render:${r}:0`);
+        expect(calls).toContain(`load:usage:${r}`);
+      }
+
+      // 4. loadUsage passes range + timeZone and drops stale out-of-order responses
+      const requestedUrls: string[] = [];
+      let resolveFirst: (v: unknown) => void = () => {};
+      let resolveSecond: (v: unknown) => void = () => {};
+      let callIdx = 0;
+      context.api = (url: string) => {
+        if (url.startsWith('/usage/report?')) {
+          requestedUrls.push(url);
+          callIdx += 1;
+          return new Promise((resolve) => {
+            if (callIdx === 1) resolveFirst = resolve;
+            else resolveSecond = resolve;
+          });
+        }
+        if (url === '/agents') return Promise.resolve({ agents: [] });
+        if (url === '/model') return Promise.resolve({});
+        return Promise.resolve({});
+      };
+
+      context.state.usageRange = 'today';
+      const p1 = context.loadUsage();
+      context.state.usageRange = '30d';
+      const p2 = context.loadUsage();
+
+      expect(requestedUrls[0]).toContain('range=today');
+      expect(requestedUrls[0]).toContain('timeZone=');
+      expect(requestedUrls[1]).toContain('range=30d');
+
+      // Second (newer) resolves first, then first (stale) resolves later and must be ignored
+      resolveSecond({ total: 222, items: [], totals: { total: 222 }, roleBreakdown: [] });
+      await p2;
+      resolveFirst({ total: 111, items: [], totals: { total: 111 }, roleBreakdown: [] });
+      await p1;
+      expect(context.state.usageReport.total).toBe(222);
+    } finally {
+      db.close();
       fs.rmSync(tmpDir, { recursive: true, force: true });
     }
   });

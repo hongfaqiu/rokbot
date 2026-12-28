@@ -86,6 +86,7 @@ fun PushSettingsScreen(
     var testStatusPill by remember { mutableStateOf<Pair<Boolean, String>?>(null) }
 
     fun loadInitial() {
+        taskCapsuleEnabled = Storage.isTaskCapsuleEnabled(context)
         scope.launch {
             loading = true
             runCatching {
@@ -361,6 +362,7 @@ fun PushSettingsScreen(
                             onCheckedChange = {
                                 haptics.tick()
                                 taskCapsuleEnabled = it
+                                Storage.setTaskCapsuleEnabled(context, it)
                             }
                         )
                     }
