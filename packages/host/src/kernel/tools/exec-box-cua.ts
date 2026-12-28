@@ -2,6 +2,7 @@ import { createHash } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { HOST_LOCAL_COMPUTER_ID } from '../../box/host-cua-driver.js';
+import type { HostScreenshotOutput } from '../../box/host-os-drivers.js';
 import { HostLocalBoxClient } from '../../box/host-local-box.js';
 import { detectHostSecretScanCommand } from '../../box/os-sandbox.js';
 import { getDecryptedEnvForAgent } from '../../server/r24-routes.js';
@@ -985,24 +986,31 @@ export async function execBoxCuaTool(
       dispatchArgs = { ...args, x: pt.x, y: pt.y, coordinateSpace: 'logical' };
     }
 
-    const result = await runner.cuaRelay.dispatchCommand(computerId, action, dispatchArgs, timeoutMs, callerMeta);
+    // Only the local provider receives this out-of-band sink. Keep the buffer
+    // until the scoped cache checks the attachment, including deletion races.
+    let hostFrame: (HostScreenshotOutput & { digest: string }) | undefined;
+    const result = await runner.cuaRelay.dispatchCommand(computerId, action, dispatchArgs, timeoutMs, {
+      ...callerMeta,
+      hostOptions: { signal: opts?.signal, onFrame: (frame) => { hostFrame = frame; } },
+    });
 
-    if (result.screenshotBase64) {
-      const buf = Buffer.from(result.screenshotBase64, 'base64');
+    if (hostFrame || result.screenshotBase64) {
+      const buf = hostFrame?.bytes ?? Buffer.from(result.screenshotBase64!, 'base64');
       const mime = result.mimeType ?? 'image/png';
       const ext = mime.includes('jpeg') ? 'jpg' : 'png';
       const shotWidth = result.width ?? 1280;
       const shotHeight = result.height ?? 800;
       const { screenshotBase64: _omit, dataUrl: _omitDataUrl, screenUnchanged: _driverHint, ...rest } =
         result as Record<string, unknown>;
-      // A driver's previous observation may belong to a different viewer.
-      // Recompute the fingerprint from the actual bytes in this agent's scope.
+      // Never trust hashes/hints from a paired driver or another viewer.
+      const targetId = hostFrame ? HOST_LOCAL_COMPUTER_ID : resolvedTarget?.id ?? computerId;
       const { att, ...fingerprint } = await saveScreenAttachment(
         runner, convId, userId,
-        ['cua', agentId, resolvedTarget?.id ?? computerId, String(rest.displayId ?? args.displayId ?? ''), action === 'cua_zoom' ? 'zoom' : 'full'],
+        ['cua', agentId, targetId, String(rest.displayId ?? args.displayId ?? ''), action === 'cua_zoom' ? 'zoom' : 'full'],
         `${action === 'cua_zoom' ? 'computer-zoom' : 'computer-screenshot'}.${ext}`,
         { bytes: buf, contentType: mime, width: shotWidth, height: shotHeight },
         `Computer control ${action} capture`,
+        hostFrame?.digest,
       );
       const isExplicitShot =
         action === 'screenshot' ||

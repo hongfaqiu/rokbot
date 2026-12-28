@@ -396,7 +396,7 @@ export class HostServer {
           lastSeenAtMs: Date.now(),
         };
       },
-      execute: (action, args, timeoutMs) => hostCuaExecutor.execute(action, args, timeoutMs),
+      execute: (action, args, timeoutMs, options) => hostCuaExecutor.execute(action, args, timeoutMs, options),
       emergencyStop: (reason) => hostCuaExecutor.emergencyStop(reason),
       resetEmergencyStop: () => hostCuaExecutor.resetEmergencyStop(),
     });

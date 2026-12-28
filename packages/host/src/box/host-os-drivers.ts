@@ -13,6 +13,8 @@ import {
 } from './trycua-driver-client.js';
 import { WindowsCuaWorkerClient } from './win-cua-worker.js';
 
+export { compactUiTree } from './compact-ui-tree.js';
+
 const execFileAsync = promisify(execFile);
 
 export type HostPlatform = 'darwin' | 'win32' | 'linux';
@@ -71,11 +73,16 @@ export interface HostWindowInfo {
   focused: boolean;
 }
 
-export interface HostUiNode {
+export interface HostUiNode extends Record<string, unknown> {
+  id?: number | string;
   role: string;
+  label?: string;
   title?: string;
   description?: string;
   value?: string;
+  actions?: string[];
+  cx?: number;
+  cy?: number;
   x?: number;
   y?: number;
   width?: number;
