@@ -2689,7 +2689,9 @@ export class PluginEngine {
     const url =
       cleanId === AGY_REMOTE_PLUGIN_ID
         ? `${AGY_REMOTE_MOUNT_PREFIX}/?ticket=${ticket}`
-        : `/plugin-ui/${encodeURIComponent(cleanId)}/?ticket=${ticket}`;
+        : cleanId === CODING_WORKBENCH_PLUGIN_ID
+          ? `${CODING_WORKBENCH_MOUNT_PREFIX}/?ticket=${ticket}`
+          : `/plugin-ui/${encodeURIComponent(cleanId)}/?ticket=${ticket}`;
     return {
       ticket,
       url,

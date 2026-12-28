@@ -5,6 +5,7 @@ import dev.rokbot.app.ui.chat.ActivePluginDeepLinkRule
 import dev.rokbot.app.ui.chat.formatFriendlyPluginLinkLabel
 import dev.rokbot.app.ui.chat.resolveActivePluginDeepLink
 import dev.rokbot.app.ui.plugins.WebViewDownloadHelper
+import dev.rokbot.app.ui.plugins.buildWorkbenchTabUrl
 import kotlinx.serialization.json.Json
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -124,5 +125,63 @@ class WorkbenchAndPluginLinksTest {
         assertEquals(true, p.workingState?.verifications?.lastOrNull()?.passed)
         assertEquals(1, p.activeSubagents.size)
         assertEquals("job-1", p.backgroundJobs.first().jobId)
+    }
+
+    @Test
+    fun `buildWorkbenchTabUrl rewrites legacy plugin-ui ticket path to plugins mount`() {
+        val url = buildWorkbenchTabUrl(
+            baseGatewayUrl = "https://hub.rokbot.dev/",
+            pluginId = "coding-workbench",
+            tabBasePath = "/plugins/coding-workbench/",
+            ticketUrl = "/plugin-ui/coding-workbench/?ticket=t1",
+            ticket = "t1",
+            machineId = "host-local",
+            themeParam = "dark",
+            langParam = "zh"
+        )
+        assertEquals(
+            "https://hub.rokbot.dev/plugins/coding-workbench/?theme=dark&lang=zh&machine=host-local&ticket=t1",
+            url
+        )
+    }
+
+    @Test
+    fun `buildWorkbenchTabUrl appends conversationId on plugins mount without hitting plugin-ui`() {
+        val url = buildWorkbenchTabUrl(
+            baseGatewayUrl = "http://127.0.0.1:18990",
+            pluginId = "coding-workbench",
+            tabBasePath = "/plugins/coding-workbench/",
+            ticketUrl = "/plugin-ui/coding-workbench/?ticket=t2",
+            ticket = "t2",
+            conversationId = "thr 123",
+            machineId = "desk-mac-1",
+            prompt = "fix bug",
+            themeParam = "light",
+            langParam = "en"
+        )
+        assertEquals(
+            "http://127.0.0.1:18990/plugins/coding-workbench/c/thr%20123?theme=light&lang=en&machine=desk-mac-1&prompt=fix%20bug&ticket=t2",
+            url
+        )
+    }
+
+    @Test
+    fun `buildWorkbenchTabUrl preserves overridePath and attaches query params`() {
+        val url = buildWorkbenchTabUrl(
+            baseGatewayUrl = "https://hub.rokbot.dev",
+            pluginId = "agy-remote",
+            tabBasePath = "/plugins/agy-remote/",
+            ticketUrl = "/plugins/agy-remote/?ticket=t3",
+            ticket = "t3",
+            overridePath = "/plugins/agy-remote/__lan/127.0.0.1:3000/?foo=bar",
+            conversationId = "ignored-conv",
+            machineId = "mac-1",
+            themeParam = "dark",
+            langParam = "zh"
+        )
+        assertEquals(
+            "https://hub.rokbot.dev/plugins/agy-remote/__lan/127.0.0.1:3000/?foo=bar&theme=dark&lang=zh&machine=mac-1&ticket=t3",
+            url
+        )
     }
 }
