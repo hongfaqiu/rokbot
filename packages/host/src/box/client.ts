@@ -88,6 +88,7 @@ export type HostWorkspaceIsolationMode = 'shared' | 'isolated';
 
 export interface ResolvedHostWorkspace {
   isolationMode: HostWorkspaceIsolationMode;
+  scoped: boolean;
   workspaceRoot: string;
   allowedRoots: string[];
   agentHomeDir: string;
@@ -1368,8 +1369,8 @@ export class BoxManager {
     if (!permittedBaseRoots.some((root) => isSubPathOrSame(realTarget, root))) {
       throw new HttpError(400, 'workspaceDir must be inside hostWorkspaceDir or hostAllowedRoots');
     }
-    if (cfg.hostWorkspaceIsolation === 'isolated' && realTarget === realSharedRoot) {
-      throw new HttpError(400, 'workspaceDir cannot be the shared hostWorkspaceDir root in isolated mode');
+    if (realTarget === realSharedRoot) {
+      throw new HttpError(400, 'workspaceDir cannot be the shared hostWorkspaceDir root itself (clear workspaceDir instead)');
     }
 
     const realAgentsDir = resolveLongestExistingRealPath(this.db.agentsDir);
@@ -1839,14 +1840,16 @@ export class BoxManager {
     const agentHomeDir = path.join(this.db.agentsDir, safeAgentId, 'host-home');
     const explicitOverride = this.getBotWorkspaceDir(safeAgentId);
     const isolationMode = cfg.hostWorkspaceIsolation;
+    const scoped = isolationMode === 'isolated' || Boolean(explicitOverride);
     const workspaceRoot = explicitOverride
       ? path.resolve(explicitOverride)
       : isolationMode === 'isolated'
         ? path.join(sharedRoot, safeAgentId)
         : sharedRoot;
-    const allowedRoots = isolationMode === 'isolated' ? [] : cfg.hostAllowedRoots;
+    const allowedRoots = scoped ? [] : cfg.hostAllowedRoots;
     return {
       isolationMode,
+      scoped,
       workspaceRoot,
       allowedRoots,
       agentHomeDir,
@@ -1862,7 +1865,7 @@ export class BoxManager {
     const resolvedWs = this.resolveHostWorkspaceForAgent(agentId);
     const safeAgentId = BoxManager.assertSafeAgentSegment(agentId);
     const isolatedParentGuards: HostIsolatedParentGuard[] = [];
-    if (resolvedWs.isolationMode === 'isolated') {
+    if (resolvedWs.scoped) {
       isolatedParentGuards.push({
         parentRoot: resolvedWs.sharedRoot,
         exceptSubtree: resolvedWs.workspaceRoot,

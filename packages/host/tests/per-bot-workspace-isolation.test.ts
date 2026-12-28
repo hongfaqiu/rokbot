@@ -408,4 +408,64 @@ describe('Per-bot host workspace isolation (#455)', () => {
     expect(getAfter.json.executionBoxId).toBe('host');
     expect(getAfter.json.workspaceDir).toBe(path.resolve(validCustom));
   });
+
+  it('scopes explicit per-bot workspaceDir overrides even when global mode is shared, while preserving un-overridden bots', async () => {
+    const ctx = await setupHost({ hostBoxWorkspaceIsolation: 'shared' });
+    const botA = ctx.createBot('bot-a', 'Bot A');
+    const botB = ctx.createBot('bot-b', 'Bot B');
+
+    const scopedA = path.join(ctx.extraRoot, 'scoped-a');
+    fs.mkdirSync(scopedA, { recursive: true });
+    fs.writeFileSync(path.join(ctx.extraRoot, 'shared-extra.txt'), 'extra-shared', 'utf8');
+    fs.writeFileSync(path.join(ctx.wsDir, 'shared-root.txt'), 'root-shared', 'utf8');
+    fs.writeFileSync(path.join(scopedA, 'mine.txt'), 'scoped-ok', 'utf8');
+
+    // Setting shared hostWorkspaceDir itself as explicit override is rejected with 400 in shared mode too
+    const badSharedRoot = await ctx.adminJson('PUT', `/bots/${botA.id}/box`, { workspaceDir: ctx.wsDir });
+    expect(badSharedRoot.status).toBe(400);
+
+    // Override bot-a into extraRoot/scoped-a and bind executionBoxId='host'
+    const putA = await ctx.adminJson('PUT', `/bots/${botA.id}/box`, {
+      executionBoxId: 'host',
+      workspaceDir: scopedA,
+    });
+    expect(putA.status).toBe(200);
+    expect(putA.json.workspaceDir).toBe(path.resolve(scopedA));
+    expect(putA.json.effectiveWorkspaceRoot).toBe(path.resolve(scopedA));
+
+    // bot-a is now scoped even though global isolation mode is shared
+    const capsA = ctx.server.boxManager.resolveExecutionCapabilitiesForAgent(botA.id, ctx.admin.id);
+    expect(capsA.workspaceRoot).toBe(path.resolve(scopedA));
+    expect(capsA.hostAllowedRoots).toEqual([]);
+
+    const clientA = ctx.server.boxManager.getClientForAgent(botA.id, ctx.admin.id)!;
+    const readMine = await clientA.readFileChunk('/workspace/mine.txt');
+    expect(Buffer.from(readMine.data, 'base64').toString('utf8')).toBe('scoped-ok');
+    await expect(clientA.readFileChunk(path.join(ctx.extraRoot, 'shared-extra.txt'))).rejects.toMatchObject({ status: 403 });
+    await expect(clientA.readFileChunk(path.join(ctx.wsDir, 'shared-root.txt'))).rejects.toMatchObject({ status: 403 });
+
+    // main and bot-b (no override) retain full shared workspace and hostAllowedRoots access
+    const capsB = ctx.server.boxManager.resolveExecutionCapabilitiesForAgent(botB.id, ctx.admin.id);
+    expect(capsB.workspaceRoot).toBe(path.resolve(ctx.wsDir));
+    expect(capsB.hostAllowedRoots).toEqual([ctx.extraRoot]);
+
+    const readBExtra = await ctx.server.kernel.tools.execute(botB.id, ctx.admin.id, 'box_read_file', {
+      path: path.join(ctx.extraRoot, 'shared-extra.txt'),
+    });
+    expect(readBExtra.isError).toBeFalsy();
+    expect((readBExtra.output as { content: string }).content).toBe('extra-shared');
+
+    const readMainRoot = await ctx.server.kernel.tools.execute('main', ctx.admin.id, 'box_read_file', {
+      path: path.join(ctx.wsDir, 'shared-root.txt'),
+    });
+    expect(readMainRoot.isError).toBeFalsy();
+    expect((readMainRoot.output as { content: string }).content).toBe('root-shared');
+
+    // Resetting executionBoxId to 'default' via PUT preserves bot-a's workspaceDir override
+    const resetBoxOnly = await ctx.adminJson('PUT', `/bots/${botA.id}/box`, { executionBoxId: 'default' });
+    expect(resetBoxOnly.status).toBe(200);
+    expect(resetBoxOnly.json.executionBoxId).toBeNull();
+    expect(resetBoxOnly.json.workspaceDir).toBe(path.resolve(scopedA));
+    expect(resetBoxOnly.json.effectiveWorkspaceRoot).toBe(path.resolve(scopedA));
+  });
 });
