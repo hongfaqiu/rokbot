@@ -874,7 +874,14 @@ export class ConnectorsManager {
     endpointUrl: string,
     method: string,
     params: Record<string, unknown> = {},
-    opts?: { accountId?: string; userId?: string; overrideToken?: string; retriedAuth?: boolean; signal?: AbortSignal },
+    opts?: {
+      accountId?: string;
+      userId?: string;
+      overrideToken?: string;
+      retriedAuth?: boolean;
+      retriedSession?: boolean;
+      signal?: AbortSignal;
+    },
   ): Promise<unknown> {
     const connRow = this.db.db
       .prepare('SELECT owner_user_id FROM connectors WHERE id = ?')
@@ -900,6 +907,28 @@ export class ConnectorsManager {
         }
       } catch {
         // proceed with current token; 401 retry handles hard expiry
+      }
+    }
+
+    // Streamable-HTTP MCP servers (MCP session spec) issue an Mcp-Session-Id on
+    // `initialize` and reject any later request without it (HTTP 400 "no valid
+    // session ID provided"). The in-memory map is empty after a Host restart,
+    // so establish a session lazily before the first non-initialize call.
+    if (method !== 'initialize' && !this.mcpSessions.get(connectorId)) {
+      try {
+        await this.mcpJsonRpc(
+          connectorId,
+          endpointUrl,
+          'initialize',
+          {
+            protocolVersion: '2025-06-18',
+            capabilities: {},
+            clientInfo: { name: 'rokbot-host', version: '0.1.0' },
+          },
+          { ...opts, retriedSession: true },
+        );
+      } catch {
+        // Server may be stateless: continue with the original request.
       }
     }
 
@@ -945,6 +974,23 @@ export class ConnectorsManager {
 
     const text = await resp.text();
     if (!resp.ok) {
+      // Stale/expired session: re-initialize once and retry the call.
+      if (
+        resp.status === 400 &&
+        !opts?.retriedSession &&
+        method !== 'initialize' &&
+        /no valid session|session.*(not found|invalid|expired)/i.test(text)
+      ) {
+        this.mcpSessions.delete(connectorId);
+        await this.mcpJsonRpc(
+          connectorId,
+          endpointUrl,
+          'initialize',
+          { protocolVersion: '2025-06-18', capabilities: {}, clientInfo: { name: 'rokbot-host', version: '0.1.0' } },
+          { ...opts, retriedSession: true },
+        ).catch(() => undefined);
+        return await this.mcpJsonRpc(connectorId, endpointUrl, method, params, { ...opts, retriedSession: true });
+      }
       const err = new Error(`HTTP ${resp.status}: ${text.slice(0, 200)}`);
       if (resp.status === 401) (err as Error & { code?: string }).code = 'AUTH_REQUIRED';
       throw err;
