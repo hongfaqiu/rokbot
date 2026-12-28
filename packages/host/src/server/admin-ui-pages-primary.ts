@@ -264,7 +264,7 @@ export const ADMIN_UI_PAGES_PRIMARY_JS = `
     return (
       '<section data-page="overview">' +
       '<div class="card hero-banner ov-hero" style="margin-bottom:14px;padding:22px 24px">' +
-      '<div style="flex:1;min-width:250px">' +
+      '<div style="flex:1;min-width:0">' +
       '<div style="margin-bottom:10px">' + heroBadgeHtml + '</div>' +
       '<h1 class="hero-headline ov-hero-headline" style="font-size:30px;line-height:1.2">' + esc(heroHeadline) + '</h1>' +
       '<p class="hero-sub" style="margin:8px 0 16px;max-width:560px">' + esc(heroSub) + '</p>' +
@@ -278,7 +278,7 @@ export const ADMIN_UI_PAGES_PRIMARY_JS = `
 
       checklistCardHtml +
 
-      '<div class="kpi-grid-4" style="display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:12px;margin-bottom:14px">' +
+      '<div class="kpi-grid-4" style="margin-bottom:14px">' +
       '<div class="kpi-card"><div class="kpi-label">' + esc(t('Host 状态', 'Host Status')) + '</div><div class="kpi-value" style="color:var(--success)">' + esc(t('运行中', 'Running')) + '</div><div class="kpi-sub">' + esc(uptimeStr) + '</div></div>' +
       '<div class="kpi-card"><div class="kpi-label">' + esc(t('今日 Token', 'Today Tokens')) + '</div><div class="kpi-value">' + esc(fmtTokens(kToday.totalTokens)) + '</div><div class="kpi-sub">' + esc((kToday.requests || 0) + t(' 次请求', ' requests')) + '</div></div>' +
       '<div class="kpi-card"><div class="kpi-label">' + esc(t('活跃设备', 'Active Devices')) + '</div><div class="kpi-value">' + esc(String(ov.recentDevicesCount != null ? ov.recentDevicesCount : devicesCount)) + '</div><div class="kpi-sub">' + esc(ov.onlineDevicesCount != null ? (t('在线 ', 'Online ') + ov.onlineDevicesCount + ' · ' + t('历史 ', 'Total ') + devicesCount) : (connectedDesktopsCount + t(' 个桌面节点', ' desktop node(s)'))) + '</div></div>' +
@@ -606,9 +606,9 @@ export const ADMIN_UI_PAGES_PRIMARY_JS = `
       '</div>' +
 
       '<div class="card" style="margin-bottom:14px">' +
-      '<div class="row" style="gap:10px;justify-content:space-between">' +
+      '<div class="row usage-filter-bar" style="gap:10px;justify-content:space-between">' +
       '<div class="row" style="gap:6px">' + rangePills + '</div>' +
-      '<div class="row" style="gap:8px;flex:1;justify-content:flex-end">' +
+      '<div class="row usage-filter-controls" style="gap:8px;flex:1;justify-content:flex-end">' +
       '<select class="select" id="usageFilterBot" style="max-width:160px"><option value="">' + esc(t('全部 Bot', 'All Bots')) + '</option>' +
       botOpts.map(function (b) { return '<option value="' + esc(b.id) + '"' + (f.agentId === b.id ? ' selected' : '') + '>' + esc(b.label) + '</option>'; }).join('') +
       '</select>' +
@@ -836,7 +836,7 @@ export const ADMIN_UI_PAGES_PRIMARY_JS = `
       }).join('');
 
       bodyHtml =
-        '<div class="kpi-grid-4" style="display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:12px;margin-bottom:14px">' +
+        '<div class="kpi-grid-4" style="margin-bottom:14px">' +
         '<div class="kpi-card"><div class="kpi-label">' + esc(t('运行中 Bot', 'Running Bots')) + '</div><div class="kpi-value">' + esc(String(sum.runningCount != null ? sum.runningCount : running.length)) + '</div></div>' +
         '<div class="kpi-card"><div class="kpi-label">' + esc(t('今日运行次数', 'Runs Today')) + '</div><div class="kpi-value">' + esc(String(sum.todayRuns != null ? sum.todayRuns : recent.length)) + '</div></div>' +
         '<div class="kpi-card"><div class="kpi-label">' + esc(t('成功率', 'Success Rate')) + '</div><div class="kpi-value">' + esc(sum.successRate != null ? (Math.round(Number(sum.successRate) * (Number(sum.successRate) <= 1 ? 100 : 1)) + '%') : '-') + '</div></div>' +
@@ -1067,7 +1067,7 @@ export const ADMIN_UI_PAGES_PRIMARY_JS = `
         '<div><strong style="font-size:15px">' + esc(selected.name || selected.id) + ' · ' + esc(t('任务 Webhooks', 'Per-Bot Task Webhooks')) + '</strong>' +
         '<div style="font-size:12px;color:var(--text-secondary)">' + esc(t('仅绑定当前 Bot 的入站/出站任务触发器', 'Scoped inbound & outbound task triggers for this Bot only')) + '</div></div>' +
         '</div>' +
-        '<form id="newBotWebhookForm" data-bot-webhook-agent="' + esc(selected.id) + '" class="row" style="margin-bottom:12px">' +
+        '<form id="newBotWebhookForm" data-bot-webhook-agent="' + esc(selected.id) + '" class="row ops-inline-form" style="margin-bottom:12px">' +
         '<input class="input" id="botWhName" style="width:180px" placeholder="' + esc(t('Webhook 名称', 'Webhook name')) + '" required />' +
         '<input class="input" id="botWhUrl" style="flex:1;min-width:220px" placeholder="https://example.com/hooks/rokbot (' + esc(t('可选，留空为入站触发', 'optional for inbound-only')) + ')" />' +
         '<button type="submit" class="btn btn-sm">' + esc(t('添加 Webhook', 'Add')) + '</button>' +

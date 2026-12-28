@@ -656,7 +656,7 @@ export const ADMIN_UI_CAP_VOICE_MEDIA_RENDER_JS = `
 
     var unifiedProvRowHtml =
       '<div class="field-group"><label class="field-label">' + esc(t('统一供应商（复用「模型接入」中的地址、密钥与 Headers）', 'Unified Provider (reuses Model Access URL, API Key & Headers)')) + '</label>' +
-      '<div class="row" style="gap:6px;flex-wrap:nowrap;align-items:center">' +
+      '<div class="row media-editor-row" style="gap:6px;flex-wrap:nowrap;align-items:center">' +
       '<select class="select" id="mcUnifiedProvSelect" style="flex:1;min-width:0">' +
       '<option value="">' + esc(isLegacyStandalone ? t('历史独立连接（兼容模式）', 'Legacy Standalone Connection') : t(capDef.builtinLabelZh, capDef.builtinLabelEn)) + '</option>' +
       providers.filter(function (p) { return p && p.baseUrl !== 'demo://local'; }).map(function (p) {
@@ -829,7 +829,7 @@ export const ADMIN_UI_CAP_VOICE_MEDIA_RENDER_JS = `
         '</div>' +
         (fetchedVoices.length > 4 ? '<input class="input" id="ttsVoiceSearchInput" style="width:140px;height:24px;font-size:11px;border-radius:7px;padding:0 8px" value="' + esc(state.ttsVoiceQuery || '') + '" placeholder="' + esc(t('筛选已保存...', 'Filter saved...')) + '" />' : '') +
         '</div>' +
-        '<div class="row" style="gap:6px;flex-wrap:nowrap;margin-top:6px">' +
+        '<div class="row media-voice-add-row" style="gap:6px;flex-wrap:nowrap;margin-top:6px">' +
         '<input class="input mono" id="ttsManualVoiceId" style="flex:1;min-width:0;height:28px;font-size:11.5px" value="' + esc(state.ttsManualVoiceId || '') + '" placeholder="' + esc(t('手动输入任意 Voice ID / Reference ID...', 'Manual Voice ID / Reference ID...')) + '" />' +
         '<input class="input" id="ttsManualVoiceName" style="width:120px;height:28px;font-size:11.5px;flex-shrink:0" value="' + esc(state.ttsManualVoiceName || '') + '" placeholder="' + esc(t('显示名称（可选）', 'Name (optional)')) + '" />' +
         '<button type="button" class="btn btn-secondary btn-xs" id="ttsAddManualVoiceBtn" style="height:28px;flex-shrink:0">' + esc(t('添加音色', 'Add Voice')) + '</button>' +
@@ -876,7 +876,7 @@ export const ADMIN_UI_CAP_VOICE_MEDIA_RENDER_JS = `
         '<div class="field-group"><label class="field-label">' + esc(voiceLabelText) + '<span id="ttsSelectedVoiceBadge" class="media-voice-active-pill' + (curVoiceObj ? '' : ' hidden') + '">' + esc(curVoiceObj ? curVoiceObj.name : '') + '</span></label>' +
         '<input class="input mono" id="mcTtsVoice" style="width:100%;height:34px" value="' + esc(curVoiceVal || voiceDefaultFallback) + '" placeholder="' + esc(voicePhText) + '" />' +
         (ttsMeta.supportsVoiceFetch !== false
-          ? '<div class="row" style="gap:6px;flex-wrap:nowrap;margin-top:8px">' +
+          ? '<div class="row media-voice-fetch-row" style="gap:6px;flex-wrap:nowrap;margin-top:8px">' +
             '<select class="select" id="ttsFetchLangSelect" style="width:108px;height:32px;flex-shrink:0" title="' + esc(t('获取音色语言', 'Voice language')) + '">' +
             [['zh', t('中文', 'Chinese')], ['en', t('英文', 'English')], ['ja', t('日语', 'Japanese')], ['ko', t('韩语', 'Korean')], ['', t('全部语言', 'All')]].map(function (opt) {
               return '<option value="' + opt[0] + '"' + (String(state.ttsFetchLang) === opt[0] ? ' selected' : '') + '>' + esc(opt[1]) + '</option>';

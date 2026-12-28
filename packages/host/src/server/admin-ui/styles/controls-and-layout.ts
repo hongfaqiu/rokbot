@@ -758,6 +758,11 @@ export const ADMIN_STYLES_CONTROLS_LAYOUT = `
 .table-wrap {
   width: 100%;
   overflow-x: auto;
+  -webkit-overflow-scrolling: touch;
+}
+
+.table-wrap th {
+  white-space: nowrap;
 }
 
 table {

@@ -507,7 +507,7 @@ export const ADMIN_UI_CAP_MODELS_PROVIDER_VIEWS_JS = `
       '<div style="display:flex;flex-direction:column;gap:5px">' +
       '<div class="row" style="gap:8px;align-items:center"><span style="font-size:12px;color:var(--text-secondary);min-width:96px">' + esc(t('上下文窗口', 'Context Window')) + '</span>' +
       '<input class="input mono" id="pdmCtxInput" style="flex:1;height:30px;font-size:12px" placeholder="' + esc(t('如 128k，或 gpt-6=1m，逗号分隔', 'e.g. 128k, or gpt-6=1m')) + '" value="' + esc(ctxSpec) + '" /></div>' +
-      '<div class="mq-ctx-pills" style="margin-left:104px">' +
+      '<div class="mq-ctx-pills mq-ctx-pills-indented" style="margin-left:104px">' +
       [128000, 200000, 256000, 400000, 512000, 1000000].map(function (cVal) {
         return '<button type="button" class="mq-ctx-pill' + (activeCtx === cVal ? ' active' : '') + '" data-apply-ctx="' + esc(p.id) + '" data-ctx-val="' + cVal + '">' + fmtShortCtx(cVal) + '</button>';
       }).join('') +
@@ -516,7 +516,7 @@ export const ADMIN_UI_CAP_MODELS_PROVIDER_VIEWS_JS = `
       '<div style="display:flex;flex-direction:column;gap:5px">' +
       '<div class="row" style="gap:8px;align-items:center"><span style="font-size:12px;color:var(--text-secondary);min-width:96px">' + esc(t('最大输出', 'Max Output')) + '</span>' +
       '<input class="input mono" id="pdmMaxOutInput" style="flex:1;height:30px;font-size:12px" placeholder="' + esc(t('如 32k，或 gpt-6=128k，逗号分隔', 'e.g. 32k, or gpt-6=128k')) + '" value="' + esc(maxOutSpec) + '" /></div>' +
-      '<div class="mq-ctx-pills" style="margin-left:104px">' +
+      '<div class="mq-ctx-pills mq-ctx-pills-indented" style="margin-left:104px">' +
       [8192, 16384, 32768, 65536, 131072].map(function (mVal) {
         var lbl = mVal >= 1024 ? (Math.round(mVal / 1024) + 'K') : String(mVal);
         return '<button type="button" class="mq-ctx-pill' + (p.defaultMaxOutputTokens === mVal ? ' active' : '') + '" data-pdm-maxout-pill="' + mVal + '">' + lbl + '</button>';
@@ -528,7 +528,7 @@ export const ADMIN_UI_CAP_MODELS_PROVIDER_VIEWS_JS = `
       '<div style="display:flex;flex-direction:column;gap:5px">' +
       '<div class="row" style="gap:8px;align-items:center"><span style="font-size:12px;color:var(--text-secondary);min-width:96px">' + esc(t('压缩阈值', 'Compaction')) + '</span>' +
       '<input class="input mono" id="pdmSummaryThreshInput" style="flex:1;height:30px;font-size:12px" placeholder="' + esc(t('如 500k，或 deepseek-v4-flash=272k，逗号分隔', 'e.g. 500k, or model=272k')) + '" value="' + esc(sumThreshSpec) + '" /></div>' +
-      '<div class="mq-ctx-pills" style="margin-left:104px">' +
+      '<div class="mq-ctx-pills mq-ctx-pills-indented" style="margin-left:104px">' +
       [128000, 200000, 272000, 500000, 1000000].map(function (sVal) {
         return '<button type="button" class="mq-ctx-pill' + (p.defaultSummaryThresholdTokens === sVal ? ' active' : '') + '" data-pdm-sum-pill="' + sVal + '">' + fmtShortCtx(sVal) + '</button>';
       }).join('') +
@@ -566,7 +566,7 @@ export const ADMIN_UI_CAP_MODELS_PROVIDER_VIEWS_JS = `
       '<button type="button" class="btn btn-secondary btn-xs" data-sync-pricing-catalog="1">' + esc(t('拉取 models.dev 价格表', 'Sync models.dev Prices')) + '</button>' +
       '</div>' +
       (provProfiles.length > 0
-        ? '<div style="border:1px solid var(--border-subtle);border-radius:10px;overflow:hidden;background:var(--bg-card)">' +
+        ? '<div class="table-wrap" style="border:1px solid var(--border-subtle);border-radius:10px;background:var(--bg-card)">' +
           '<table class="mq-billing-table"><thead><tr>' +
           '<th>' + esc(t('模型', 'Model')) + '</th>' +
           '<th>' + esc(t('上下文', 'Ctx')) + '</th>' +
