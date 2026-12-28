@@ -62,6 +62,7 @@ import {
   detailCacheKeys,
   fetchWithSwr,
   getBotDetailCacheValue,
+  invalidateBotDetailCacheKey,
   setBotDetailCache,
   type LibraryCachePayload,
 } from '@/lib/bot-detail-cache';
@@ -515,7 +516,11 @@ export const RoutinesSubTab: React.FC<{ agentId: string }> = ({ agentId }) => {
       await api.deleteAgentAutomation(agentId, selectedRoutine.id);
       setDeleteConfirmOpen(false);
       setSelectedId(null);
-      load();
+      // Drop the row right away and bypass the SWR cache: without `force` the
+      // 20s detail cache keeps serving the deleted routine (stale card in UI).
+      setRoutines((prev) => prev.filter((r) => r.id !== selectedRoutine.id));
+      invalidateBotDetailCacheKey(detailCacheKeys.routines(agentId));
+      load(true);
       pushToast(bi('已删除例行任务', 'Routine deleted', lang), 'info');
     } catch (err) {
       pushToast(err instanceof Error ? err.message : bi('删除失败', 'Delete failed', lang), 'danger');
