@@ -2931,6 +2931,25 @@ export class ModelRouter {
     this.db.setJsonScope('model_catalog_synced', existingLegacy);
 
     let profileCreated: ModelProfile | undefined;
+    if (modality !== 'chat' && modality !== 'decision' && modality !== 'embedding') {
+      const enabledKey =
+        modality === 'image' || modality === 'video' || modality === 'stt' || modality === 'tts' || modality === 'realtime'
+          ? modality
+          : null;
+      if (enabledKey && Array.isArray(provider.enabledMediaModels?.[enabledKey])) {
+        this.db.mutateModelConfig((cfg) => {
+          const p = cfg.providers.find((x) => x.id === providerId);
+          const list = p?.enabledMediaModels?.[enabledKey];
+          if (p && Array.isArray(list) && !list.includes(modelId)) {
+            p.enabledMediaModels = {
+              ...(p.enabledMediaModels ?? {}),
+              [enabledKey]: [...list, modelId],
+            };
+          }
+          return { config: cfg };
+        });
+      }
+    }
     if (input.enableProfile && (modality === 'chat' || modality === 'decision')) {
       this.db.mutateModelConfig((cfg) => {
         const exists = cfg.profiles.find((pr) => pr.providerId === providerId && pr.model === modelId);

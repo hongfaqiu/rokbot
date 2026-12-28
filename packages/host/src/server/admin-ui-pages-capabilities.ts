@@ -3894,11 +3894,13 @@ export const ADMIN_UI_PAGES_CAPABILITIES_JS = `
                 state.syncedCatalogs = state.syncedCatalogs || {};
                 state.syncedCatalogs[pidCM] = resCM.syncedCatalog;
               }
+              if (resCM.config && state.modelResp) state.modelResp.config = resCM.config;
               if (applyNow) {
                 var aRes = await api('/model/providers/' + encodeURIComponent(pidCM) + '/apply-default', {
                   method: 'POST',
                   body: JSON.stringify({ target: modCM, model: midCM, displayName: dnmCM || midCM })
                 });
+                if (aRes.config && state.modelResp) state.modelResp.config = aRes.config;
                 if (aRes.mediaConfig) state.mediaConfig = aRes.mediaConfig;
               }
               close();
@@ -7208,41 +7210,54 @@ export const ADMIN_UI_PAGES_CAPABILITIES_JS = `
     state.mediaPendingApiKeys = state.mediaPendingApiKeys || {};
     var keyStoreId = secKey + ':' + conn.id;
 
+    var hasUnifiedSel = hasEl('mcUnifiedProvSelect');
     if (hasEl('mcActiveConnLabel')) conn.label = val('mcActiveConnLabel');
-    if (hasEl('mcUnifiedProvSelect')) {
+    if (hasUnifiedSel) {
       var upVal = val('mcUnifiedProvSelect');
       conn.providerId = upVal === '__custom__' ? '' : upVal;
     }
 
     if (secKey === 'realtimeVoice') {
       if (hasEl('mcRvEnabled')) active.sec.enabled = chk('mcRvEnabled');
-      if (hasEl('mcRvProviderId')) conn.providerId = val('mcRvProviderId') === '__custom__' ? '' : (val('mcRvProviderId') || conn.providerId || '');
+      if (!hasUnifiedSel && hasEl('mcRvProviderId')) conn.providerId = val('mcRvProviderId') === '__custom__' ? '' : (val('mcRvProviderId') || conn.providerId || '');
       if (hasEl('mcRvUrl')) { conn.baseUrl = val('mcRvUrl'); conn.url = val('mcRvUrl'); conn.endpoint = val('mcRvUrl'); }
       if (hasEl('mcRvModel')) conn.model = val('mcRvModel');
       if (hasEl('mcRvVoice')) conn.voice = val('mcRvVoice');
     } else if (secKey === 'stt') {
       if (hasEl('mcSttEnabled')) active.sec.enabled = chk('mcSttEnabled');
-      if (hasEl('mcSttProviderId')) conn.providerId = val('mcSttProviderId') === '__custom__' ? '' : (val('mcSttProviderId') || conn.providerId || '');
+      if (!hasUnifiedSel && hasEl('mcSttProviderId')) conn.providerId = val('mcSttProviderId') === '__custom__' ? '' : (val('mcSttProviderId') || conn.providerId || '');
       if (hasEl('mcSttUrl')) { conn.baseUrl = val('mcSttUrl'); conn.endpoint = val('mcSttUrl'); }
       if (hasEl('mcSttModel')) conn.model = val('mcSttModel');
       if (hasEl('mcSttLang')) conn.language = val('mcSttLang');
     } else if (secKey === 'tts') {
       if (hasEl('mcTtsEnabled')) active.sec.enabled = chk('mcTtsEnabled');
-      if (hasEl('mcTtsProviderId')) conn.providerId = val('mcTtsProviderId') === '__custom__' ? '' : (val('mcTtsProviderId') || conn.providerId || '');
+      if (!hasUnifiedSel && hasEl('mcTtsProviderId')) conn.providerId = val('mcTtsProviderId') === '__custom__' ? '' : (val('mcTtsProviderId') || conn.providerId || '');
       if (hasEl('mcTtsUrl')) { conn.baseUrl = val('mcTtsUrl'); conn.endpoint = val('mcTtsUrl'); }
       if (hasEl('mcTtsModel')) conn.model = val('mcTtsModel');
       if (hasEl('mcTtsVoice')) { conn.voice = val('mcTtsVoice'); conn.referenceId = val('mcTtsVoice'); }
       if (hasEl('mcTtsSpeed')) conn.speed = Number(val('mcTtsSpeed') || 1.0);
     } else if (secKey === 'imageGen') {
       if (hasEl('mcImgEnabled')) active.sec.enabled = chk('mcImgEnabled');
-      if (hasEl('mcImgProviderId')) conn.providerId = val('mcImgProviderId') === '__custom__' ? '' : (val('mcImgProviderId') || conn.providerId || '');
-      if (hasEl('mcImgUrl')) conn.baseUrl = val('mcImgUrl');
+      if (!hasUnifiedSel && hasEl('mcImgProviderId')) conn.providerId = val('mcImgProviderId') === '__custom__' ? '' : (val('mcImgProviderId') || conn.providerId || '');
+      if (hasEl('mcImgUrl')) {
+        var nextImgUrl = val('mcImgUrl');
+        if (nextImgUrl !== String(conn.baseUrl || '').trim()) {
+          conn.baseUrl = nextImgUrl;
+          conn.endpoint = nextImgUrl;
+        }
+      }
       if (hasEl('mcImgModel')) conn.model = val('mcImgModel');
       if (hasEl('mcImgSize')) conn.size = val('mcImgSize');
     } else if (secKey === 'videoGen') {
       if (hasEl('mcVidEnabled')) active.sec.enabled = chk('mcVidEnabled');
-      if (hasEl('mcVidProviderId')) conn.providerId = val('mcVidProviderId') === '__custom__' ? '' : (val('mcVidProviderId') || conn.providerId || '');
-      if (hasEl('mcVidUrl')) conn.baseUrl = val('mcVidUrl');
+      if (!hasUnifiedSel && hasEl('mcVidProviderId')) conn.providerId = val('mcVidProviderId') === '__custom__' ? '' : (val('mcVidProviderId') || conn.providerId || '');
+      if (hasEl('mcVidUrl')) {
+        var nextVidUrl = val('mcVidUrl');
+        if (nextVidUrl !== String(conn.baseUrl || '').trim()) {
+          conn.baseUrl = nextVidUrl;
+          conn.endpoint = nextVidUrl;
+        }
+      }
       if (hasEl('mcVidModel')) conn.model = val('mcVidModel');
       if (hasEl('mcVidResolution')) conn.resolution = val('mcVidResolution') || '720p';
       if (hasEl('mcVidAspect')) conn.aspectRatio = val('mcVidAspect') || '16:9';
@@ -7338,6 +7353,7 @@ export const ADMIN_UI_PAGES_CAPABILITIES_JS = `
     var derived = secKey === 'webSearch'
       ? { baseUrl: pObj.baseUrl || '', endpoint: pObj.baseUrl || '', url: pObj.baseUrl || '' }
       : deriveUiMediaEndpoint(secKey, pKind, pObj.baseUrl || '');
+    var prevProvId = conn.providerId || '';
     var epOverride = pObj.extraEndpoints && pObj.extraEndpoints[MEDIA_SECTION_EP_KEY[secKey]];
     conn.enabled = true;
     conn.providerId = pObj.id;
@@ -7348,7 +7364,22 @@ export const ADMIN_UI_PAGES_CAPABILITIES_JS = `
     conn.url = (secKey === 'realtimeVoice' && epOverride) ? epOverride : (derived.url || '');
     conn.oauthAccountId = (pObj.authType === 'oauth' && pObj.oauthAccountId) ? pObj.oauthAccountId : '';
     conn.hasApiKey = Boolean(pObj.hasApiKey);
-    if (nextModelId) conn.model = nextModelId;
+    if (nextModelId) {
+      conn.model = nextModelId;
+    } else if (secKey !== 'webSearch' && prevProvId !== pObj.id) {
+      var capDefMod = getMediaCapDef(secKey).modality;
+      var provModels = collectMediaModelsForProvider(pObj, capDefMod);
+      if (provModels.length > 0) {
+        var curMod = String(conn.model || '').trim();
+        var hasCur = curMod && provModels.some(function (m) { return m.id === curMod; });
+        if (!hasCur) {
+          var pDesc = getUiMediaProvDesc(pKind);
+          var defM = pDesc && pDesc.defaultModels && pDesc.defaultModels[secKey];
+          var defHit = defM && provModels.find(function (m) { return m.id === defM; });
+          conn.model = defHit ? defHit.id : provModels[0].id;
+        }
+      }
+    }
   }
 
   function renderMediaCapEditorHtml(secKey, sec, conn, connIdx, providers) {
@@ -7389,7 +7420,7 @@ export const ADMIN_UI_PAGES_CAPABILITIES_JS = `
       '<div class="row" style="gap:6px;flex-wrap:nowrap;align-items:center">' +
       '<select class="select" id="mcUnifiedProvSelect" style="flex:1;min-width:0">' +
       '<option value="">' + esc(isLegacyStandalone ? t('历史独立连接（兼容模式）', 'Legacy Standalone Connection') : t(capDef.builtinLabelZh, capDef.builtinLabelEn)) + '</option>' +
-      providers.map(function (p) {
+      providers.filter(function (p) { return p && p.baseUrl !== 'demo://local'; }).map(function (p) {
         var authLbl = p.authType === 'oauth' ? 'OAuth' : (p.hasApiKey ? 'Key' : t('无Key', 'No Key'));
         return '<option value="' + esc(p.id) + '"' + (conn.providerId === p.id ? ' selected' : '') + '>' + esc((p.name || p.id) + ' (' + authLbl + ')') + '</option>';
       }).join('') +
@@ -8291,6 +8322,7 @@ export const ADMIN_UI_PAGES_CAPABILITIES_JS = `
           var provs = (state.modelResp && state.modelResp.config && state.modelResp.config.providers) || [];
           var pObj = nextPid ? (provs.find(function (p) { return p.id === nextPid; }) || null) : null;
           applyUnifiedProviderToConn(activeKey, conn, pObj);
+          if (act.index === 0 && pObj) act.sec.enabled = true;
           mirrorUiPrimaryToSection(act.sec);
           state.mediaAdvOpen = state.mediaAdvOpen || {};
           state.mediaAdvOpen[activeKey + ':' + conn.id] = false;

@@ -706,7 +706,7 @@ function syncMediaFilesFromAdminConfig(dataDir: string, next: Record<string, unk
       const resolvedImg = resolveImageProviderEntry(c);
       const oauthAcctId = typeof c.oauthAccountId === 'string' ? c.oauthAccountId.trim() : '';
       const apiKey = typeof c.apiKey === 'string' ? c.apiKey.trim() : '';
-      if (!modelName || (!resolvedImg.baseUrl && !oauthAcctId)) continue;
+      if (resolvedImg.providerKind === 'demo' || !modelName || (!resolvedImg.baseUrl && !oauthAcctId)) continue;
       const baseProvId = resolvedImg.providerId;
       const connKey = typeof c.id === 'string' && c.id.trim() ? c.id.trim() : `img-${i + 1}`;
       const mediaProvId = i === 0 && imgConns.length === 1 ? baseProvId : `${baseProvId}:${connKey}`;
@@ -735,17 +735,50 @@ function syncMediaFilesFromAdminConfig(dataDir: string, next: Record<string, unk
         name: modelName,
       });
     }
+    const isStaleAdminDefaultProv = (p: Record<string, unknown> | undefined): boolean =>
+      Boolean(
+        p &&
+          p.id === 'admin-image-default' &&
+          String(p.baseUrl || '').replace(/\/+$/, '').toLowerCase() === 'https://api.openai.com/v1' &&
+          !String(p.apiKey || '').trim() &&
+          !String(p.oauthAccountId || '').trim(),
+      );
     if (imgModelEntries.length > 0) {
       const provIds = new Set(imgProvEntries.map((p) => String(p.id)));
       const modelIds = new Set(imgModelEntries.map((m) => String(m.id)));
       syncJsonFile('media.json', (obj) => {
         obj.version = 1;
         const prevProvs = Array.isArray(obj.providers) ? (obj.providers as Array<Record<string, unknown>>) : [];
-        obj.providers = [...prevProvs.filter((p) => !provIds.has(String(p?.id || ''))), ...imgProvEntries];
+        obj.providers = [
+          ...prevProvs.filter((p) => !provIds.has(String(p?.id || '')) && !isStaleAdminDefaultProv(p)),
+          ...imgProvEntries,
+        ];
         const prevModels = Array.isArray(obj.models) ? (obj.models as Array<Record<string, unknown>>) : [];
-        obj.models = [...imgModelEntries, ...prevModels.filter((m) => !modelIds.has(String(m?.id || '')))];
+        obj.models = [
+          ...imgModelEntries,
+          ...prevModels.filter((m) => {
+            const id = String(m?.id || '');
+            return !modelIds.has(id) && !id.startsWith('admin-img:');
+          }),
+        ];
         const prevDefaults = obj.defaults && typeof obj.defaults === 'object' ? (obj.defaults as Record<string, unknown>) : {};
         obj.defaults = { ...prevDefaults, image: imgModelEntries[0]!.id };
+      });
+    } else if (fs.existsSync(path.join(dataDir, 'media.json'))) {
+      syncJsonFile('media.json', (obj) => {
+        const prevProvs = Array.isArray(obj.providers) ? (obj.providers as Array<Record<string, unknown>>) : [];
+        const prevModels = Array.isArray(obj.models) ? (obj.models as Array<Record<string, unknown>>) : [];
+        const nextProvs = prevProvs.filter((p) => !isStaleAdminDefaultProv(p));
+        const nextModels = prevModels.filter((m) => !String(m?.id || '').startsWith('admin-img:'));
+        obj.providers = nextProvs;
+        obj.models = nextModels;
+        if (obj.defaults && typeof obj.defaults === 'object') {
+          const defs = { ...(obj.defaults as Record<string, unknown>) };
+          if (typeof defs.image === 'string' && defs.image.startsWith('admin-img:')) {
+            delete defs.image;
+          }
+          obj.defaults = defs;
+        }
       });
     }
   }
@@ -3225,7 +3258,28 @@ export async function handleAdminApi(
     const cleanBase = provider.baseUrl.replace(/\/+$/, '');
     const providerKind = detectMediaProviderKind(cleanBase, provider.oauthProviderId, provider.id);
     const provKey = provider.authType === 'oauth' ? '' : (resolveActiveProviderCredentials(provider).apiKey ?? '');
-    const oauthAcctId = provider.authType === 'oauth' ? (provider.oauthAccountId ?? '') : '';
+    const oauthAcctId =
+      provider.authType === 'oauth'
+        ? (provider.oauthAccountId?.trim() ||
+          deps.modelOAuth
+            ?.listAccounts()
+            .find((a) => a.providerId === provider.id && (a.status === 'connected' || a.status === 'expiring') && a.isActive !== false)?.id ||
+          '')
+        : '';
+
+    if (Array.isArray(provider.enabledMediaModels?.[target]) && !provider.enabledMediaModels![target]!.includes(model)) {
+      deps.db.mutateModelConfig((cfg) => {
+        const p = cfg.providers.find((x) => x.id === providerId);
+        const list = p?.enabledMediaModels?.[target];
+        if (p && Array.isArray(list) && !list.includes(model)) {
+          p.enabledMediaModels = {
+            ...(p.enabledMediaModels ?? {}),
+            [target]: [...list, model],
+          };
+        }
+        return { config: cfg };
+      });
+    }
 
     if (target === 'image') {
       const derived = deriveMediaEndpointForProvider('imageGen', providerKind, cleanBase);
@@ -3461,6 +3515,7 @@ export async function handleAdminApi(
       models: Array.isArray(body.models) ? body.models.map(String) : undefined,
     });
     const syncedCatalog = deps.router.getSyncedCatalogV2()[result.providerId];
+    syncBoundMediaFromModelConfig(deps.db);
     const reloaded = deps.hotReloadConfig?.('models');
     sendJson(res, 200, {
       ...result,
@@ -3509,6 +3564,7 @@ export async function handleAdminApi(
     if (deps.oauthQuota) {
       void deps.oauthQuota.fetchAndRecordQuota(imported.account.id, { force: true }).catch(() => {});
     }
+    syncBoundMediaFromModelConfig(deps.db);
     const reloaded = deps.hotReloadConfig?.('models');
     sendJson(res, 200, {
       ok: true,
@@ -3537,6 +3593,7 @@ export async function handleAdminApi(
     if (!deps.modelOAuth) throw notFound('model OAuth manager unavailable');
     const accountId = decodeURIComponent(oauthActivateMatch[1]!);
     const account = deps.modelOAuth.activateAccount(accountId);
+    syncBoundMediaFromModelConfig(deps.db);
     const reloaded = deps.hotReloadConfig?.('models');
     sendJson(res, 200, {
       ok: true,
@@ -4931,7 +4988,7 @@ export async function handleAdminApi(
       model: modelName,
       prompt,
       size,
-      timeoutMs: 60_000,
+      timeoutMs: 90_000,
       fetchImpl: deps.fetchImpl,
       resolveOAuthToken: deps.modelOAuth
         ? (acctId) => deps.modelOAuth!.resolveAccessTokenWithMeta(acctId)

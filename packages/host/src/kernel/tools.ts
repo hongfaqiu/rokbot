@@ -5615,6 +5615,7 @@ export class ToolRunner {
       const genRes = await generateMediaImageWithResult(this.db.dataDir, {
         prompt,
         size,
+        signal: opts?.signal,
         fetchImpl: this.hooks.fetchImpl,
       });
       const latencyMs = Math.max(1, Date.now() - genStartMs);

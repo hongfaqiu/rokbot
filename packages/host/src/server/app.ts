@@ -306,8 +306,8 @@ export class HostServer {
     this.router.setMagpiePlugins(this.magpiePlugins);
     this.oauthQuota = new OAuthQuotaService(this.db, this.modelOAuth, opts.fetchImpl, this.magpiePlugins);
     this.providerPlugins = new ProviderPluginManager(this.db, opts.fetchImpl);
-    registerExternalOAuthResolver(this.db.dataDir, (accountId) =>
-      this.modelOAuth.resolveAccessTokenWithMeta(accountId),
+    registerExternalOAuthResolver(this.db.dataDir, (accountId, opts) =>
+      this.modelOAuth.resolveAccessTokenWithMeta(accountId, opts),
     );
     registerExternalAdminMediaResolver(
       this.db.dataDir,
