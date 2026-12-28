@@ -72,6 +72,7 @@ export class HostDatabase {
     toolName?: string;
     detail?: string;
     label?: string;
+    taskSummary?: string;
     startedAtMs: number;
   } | null;
 

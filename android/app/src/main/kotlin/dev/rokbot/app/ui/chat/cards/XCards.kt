@@ -1,5 +1,6 @@
 package dev.rokbot.app.ui.chat.cards
 
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -12,17 +13,30 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshots.Snapshot
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import coil3.SingletonImageLoader
 import coil3.compose.AsyncImage
+import coil3.memory.MemoryCache
+import coil3.request.ImageRequest
+import coil3.size.Precision
 import dev.rokbot.app.data.repo.NormalizedChatItem
+import dev.rokbot.app.ui.chat.LocalChatListScrollingState
+import dev.rokbot.app.ui.chat.awaitChatScrollSettled
 import dev.rokbot.app.ui.theme.RokBotPalette
 import dev.rokbot.app.ui.theme.tr
 
@@ -72,17 +86,53 @@ fun XCards(
             }
         }.distinct().take(4)
         if (mediaUrls.isNotEmpty()) {
+            val context = LocalContext.current
+            val scrollingState = LocalChatListScrollingState.current
             Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                 mediaUrls.forEach { imgUrl ->
-                    AsyncImage(
-                        model = imgUrl,
-                        contentDescription = null,
-                        contentScale = ContentScale.Crop,
-                        modifier = Modifier
-                            .weight(1f)
-                            .height(110.dp)
-                            .clip(RoundedCornerShape(10.dp))
-                    )
+                    val memKey = remember(imgUrl) { "x_media:$imgUrl" }
+                    val hasHit = remember(memKey, context) {
+                        SingletonImageLoader.get(context).memoryCache
+                            ?.get(MemoryCache.Key(memKey)) != null
+                    }
+                    var gateOpen by remember(memKey, hasHit) {
+                        mutableStateOf(hasHit || !Snapshot.withoutReadObservation { scrollingState.value })
+                    }
+                    LaunchedEffect(memKey, hasHit) {
+                        if (!gateOpen) {
+                            awaitChatScrollSettled(scrollingState, settleMs = 80L)
+                            gateOpen = true
+                        }
+                    }
+                    val req = remember(imgUrl, memKey, context, gateOpen) {
+                        if (!gateOpen) null
+                        else ImageRequest.Builder(context)
+                            .data(imgUrl)
+                            .size(420, 330)
+                            .precision(Precision.INEXACT)
+                            .memoryCacheKey(memKey)
+                            .build()
+                    }
+                    if (req != null) {
+                        AsyncImage(
+                            model = req,
+                            contentDescription = null,
+                            contentScale = ContentScale.Crop,
+                            modifier = Modifier
+                                .weight(1f)
+                                .height(110.dp)
+                                .clip(RoundedCornerShape(10.dp))
+                                .background(colors.bgSurface2)
+                        )
+                    } else {
+                        Box(
+                            modifier = Modifier
+                                .weight(1f)
+                                .height(110.dp)
+                                .clip(RoundedCornerShape(10.dp))
+                                .background(colors.bgSurface2)
+                        )
+                    }
                 }
             }
         }

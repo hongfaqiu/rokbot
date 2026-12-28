@@ -219,13 +219,17 @@ object TimeFormatter {
         }
     }
 
-    fun formatSeparatorTimestamp(epochMs: Long, isZh: Boolean, timeZoneId: String? = null): String {
+    fun formatSeparatorTimestamp(
+        epochMs: Long,
+        isZh: Boolean,
+        timeZoneId: String? = null,
+        nowDateOverride: LocalDate? = null
+    ): String {
         if (epochMs <= 0L) return ""
         val zone = resolveZoneId(timeZoneId)
         val zdtMsg = Instant.ofEpochMilli(epochMs).atZone(zone)
-        val zdtNow = Instant.now().atZone(zone)
         val msgDate: LocalDate = zdtMsg.toLocalDate()
-        val nowDate: LocalDate = zdtNow.toLocalDate()
+        val nowDate: LocalDate = nowDateOverride ?: Instant.now().atZone(zone).toLocalDate()
         val hm = FMT_HH_MM.format(zdtMsg)
 
         if (msgDate == nowDate) {
@@ -240,6 +244,9 @@ object TimeFormatter {
             (if (isZh) FMT_ZH_YYYY_M_D_HH_MM else FMT_YYYY_M_D_HH_MM).format(zdtMsg)
         }
     }
+
+    internal fun currentDate(timeZoneId: String? = null): LocalDate =
+        Instant.now().atZone(resolveZoneId(timeZoneId)).toLocalDate()
 
     fun formatClock(epochMs: Long, timeZoneId: String? = null): String {
         if (epochMs <= 0L) return ""

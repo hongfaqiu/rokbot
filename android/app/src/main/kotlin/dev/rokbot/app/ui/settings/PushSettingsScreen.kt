@@ -357,7 +357,7 @@ fun PushSettingsScreen(
                         InsetDivider()
                         InsetToggleRow(
                             title = tr("任务进度通知条", "Task progress capsule"),
-                            subtitle = tr("Bot 运行长任务时在状态栏显示进度", "Show live progress notification during long runs"),
+                            subtitle = tr("Bot 运行任务时在对话顶部显示进度胶囊", "Show live task progress capsule in chat header"),
                             checked = taskCapsuleEnabled,
                             onCheckedChange = {
                                 haptics.tick()

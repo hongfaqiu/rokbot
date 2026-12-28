@@ -37,6 +37,7 @@ export interface ActiveToolInfo {
 export interface ActiveTurnSnapshot {
   stepIndex: number;
   turnElapsedMs: number;
+  taskSummary?: string;
   activeTool: {
     toolCallId: string;
     toolName: string;
@@ -54,6 +55,7 @@ interface ActiveTurnSlot {
   preemptIdleSample?: () => boolean;
   stepIndex: number;
   startedAtMs: number;
+  taskSummary?: string;
   activeTool?: ActiveToolInfo;
 }
 
@@ -136,6 +138,80 @@ function isSimpleCommandPreview(cmd: string): boolean {
   return true;
 }
 
+const INTERNAL_PROMPT_PREFIX_RE =
+  /^\s*(?:\[(?:background command finished|system|message from|voice call|automation|reminder|heartbeat|tool|subagent)\b|<system\b)/i;
+const FORKED_HEADER_RE = /^\[Forked subagent task[^\]]*\]\s*/i;
+const ROUND_OR_STEP_HEADER_RE = /^(?:round\s+\d+(?:\s*\/\s*\d+)?|第\s*\d+\s*[轮步]|step\s*#?\d+)\s*(?:[·•:：—\-]\s*|\s+)/i;
+const POLITE_LEAD_IN_ZH_RE = /^(?:麻烦你?|请)?(?:能不能|可以|能否)?(?:再)?(?:帮我|给我|为我|请你|帮忙|我想让你)\s*/;
+const POLITE_LEAD_IN_EN_RE = /^(?:please\s+)?(?:could\s+you\s+|can\s+you\s+)?(?:help\s+me\s+|please\s+)/i;
+const CHITCHAT_ONLY_RE =
+  /^(?:你好|您好|在吗|在不在|好的?|嗯+|哦+|啊+|谢谢|多谢|辛苦了?|收到|行|可以|ok|okay|hi|hello|hey|thanks?|thx|got it|sure|yes|no|好的谢谢|没问题|知道了|明白)[。！!？?,.，\s]*$/i;
+const BARE_SCRIPT_INVOCATION_RE =
+  /^(?:\/(?:usr\/)?bin\/)?(?:bash|sh|zsh|dash|fish|python3?|node|tsx|ts-node|ruby|perl)\s+(?:-[a-zA-Z]*[ce]|\/c)\b/i;
+const RAW_TOOL_ID_RE = /^[a-zA-Z][a-zA-Z0-9]*(?:_[a-zA-Z0-9]+)+$/;
+
+/**
+ * Extracts a concise, user-facing natural-language task intent from a user prompt
+ * or worker prompt. Returns '' for internal system framing, status checks, bare
+ * shell invocations, raw tool IDs, or short greetings/acknowledgments.
+ */
+export function summarizeTaskIntent(raw: string, maxLen = 44): string {
+  const input = String(raw ?? '').trim();
+  if (!input) return '';
+  if (INTERNAL_PROMPT_PREFIX_RE.test(input)) return '';
+  if (isStatusCheckMessage(input)) return '';
+
+  let text = input
+    .replace(FORKED_HEADER_RE, '')
+    .replace(/<think>[\s\S]*?(?:<\/think>|$)/gi, ' ')
+    .replace(/```[\s\S]*?```/g, ' ')
+    .replace(/!\[[^\]]*\]\([^)]*\)/g, '')
+    .replace(/\[([^\]]+)\]\([^)]*\)/g, '$1')
+    .replace(/https?:\/\/\S+/gi, ' ')
+    .replace(/`([^`]+)`/g, '$1')
+    .replace(/[*_~]+/g, '')
+    .replace(/^\s{0,3}(?:#{1,6}|>|[-*+])\s+/gm, '')
+    .trim();
+
+  // Take first non-empty line
+  const firstLine = text
+    .split(/\r?\n/)
+    .map((line) => line.trim())
+    .find((line) => line.length > 0 && !INTERNAL_PROMPT_PREFIX_RE.test(line));
+  if (!firstLine) return '';
+
+  text = firstLine.replace(/\s+/g, ' ').trim();
+  // Strip repeated round/step prefixes
+  for (let i = 0; i < 2; i++) {
+    const next = text.replace(ROUND_OR_STEP_HEADER_RE, '').trim();
+    if (next === text) break;
+    text = next;
+  }
+  // Take first meaningful sentence before sentence-ending punctuation
+  const sentenceMatch = text.match(/^([^。！？!?；;\n]{2,})/);
+  if (sentenceMatch?.[1]) {
+    text = sentenceMatch[1].trim();
+  }
+  // Strip polite lead-in wrappers
+  text = text
+    .replace(POLITE_LEAD_IN_ZH_RE, '')
+    .replace(POLITE_LEAD_IN_EN_RE, '')
+    .replace(/[。！!？?，,;；:：\s]+$/g, '')
+    .trim();
+
+  if (!text) return '';
+  if (CHITCHAT_ONLY_RE.test(text)) return '';
+  if (isStatusCheckMessage(text)) return '';
+  if (isBareShellToken(text) || BARE_SCRIPT_INVOCATION_RE.test(text)) return '';
+  if (RAW_TOOL_ID_RE.test(text)) return '';
+
+  const cjkCount = (text.match(/[\u4e00-\u9fff]/g) ?? []).length;
+  if (cjkCount > 0 && text.replace(/\s+/g, '').length <= 2) return '';
+  if (cjkCount === 0 && text.length < 4) return '';
+
+  return scrubPreview(text, maxLen);
+}
+
 export function classifyShellCommandIntent(
   cmd: string,
   lang: 'zh' | 'en' = 'zh',
@@ -156,7 +232,16 @@ export function classifyShellCommandIntent(
     return isZh ? '编译构建' : 'Building project';
   }
   if (/\bgit\b/.test(lower)) {
+    if (/\bgit\s+(?:log|diff|show)\b/.test(lower)) {
+      return isZh ? '查阅代码变更' : 'Reviewing code changes';
+    }
+    if (/\bgit\s+(?:status|branch)\b/.test(lower)) {
+      return isZh ? '检查仓库状态' : 'Checking repo status';
+    }
     return isZh ? '执行 Git 操作' : 'Running Git operation';
+  }
+  if (/\b(?:sqlite3|psql|mysql)\b/.test(lower)) {
+    return isZh ? '查询数据' : 'Querying database';
   }
   if (/\b(?:grep|rg|ripgrep|find)\b/.test(lower)) {
     return isZh ? '检索代码与日志' : 'Searching files & logs';
@@ -164,11 +249,26 @@ export function classifyShellCommandIntent(
   if (/\b(?:curl|wget)\b/.test(lower)) {
     return isZh ? '请求网络接口' : 'Calling web API';
   }
+  if (/\b(?:ffmpeg|sips|pdftoppm|pdfinfo|canvas)\b/.test(lower)) {
+    return isZh ? '处理媒体与文档' : 'Processing media & docs';
+  }
+  if (/\b(?:cat|head|tail|wc|ls|du|df)\b/.test(lower)) {
+    return isZh ? '查看文件与日志' : 'Inspecting files & logs';
+  }
   if (/\b(?:diff|jq|awk|sed)\b/.test(lower)) {
     return isZh ? '比对与处理数据' : 'Processing data';
   }
   if (/\b(?:python3?|node|tsx|ts-node|ruby|perl)\b/.test(lower)) {
-    return isZh ? '运行脚本' : 'Running script';
+    if (/\b(?:test|spec|check|verify|assert)\b/.test(lower)) {
+      return isZh ? '运行测试' : 'Running tests';
+    }
+    if (/\b(?:build|release|publish|bundle|compile)\b/.test(lower)) {
+      return isZh ? '编译构建' : 'Building project';
+    }
+    if (/\b(?:fetch|http|requests|crawl|scrape|api|urllib)\b/.test(lower)) {
+      return isZh ? '获取网络数据' : 'Fetching web data';
+    }
+    return isZh ? '分析与处理数据' : 'Processing data';
   }
   return null;
 }
@@ -564,13 +664,15 @@ export function formatLiveStatusReply(
 export class TurnSteerController {
   private readonly slots = new Map<string, ActiveTurnSlot>();
 
-  registerTurn(agentId: string): TurnSteerHandle {
+  registerTurn(agentId: string, taskSummary?: string): TurnSteerHandle {
     const handle: TurnSteerHandle = { id: Symbol(`steer:${agentId}`) };
+    const cleanSummary = taskSummary?.trim() || undefined;
     this.slots.set(agentId, {
       handle,
       queue: [],
       stepIndex: 0,
       startedAtMs: Date.now(),
+      ...(cleanSummary ? { taskSummary: cleanSummary } : {}),
     });
     return handle;
   }
@@ -624,6 +726,7 @@ export class TurnSteerController {
     return {
       stepIndex: slot.stepIndex,
       turnElapsedMs: Math.max(0, now - slot.startedAtMs),
+      ...(slot.taskSummary ? { taskSummary: slot.taskSummary } : {}),
       activeTool,
     };
   }

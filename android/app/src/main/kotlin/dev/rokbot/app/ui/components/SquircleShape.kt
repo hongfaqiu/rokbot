@@ -100,6 +100,17 @@ fun squircleGenericShape(radius: Dp, curvature: Float = SquircleShape.DEFAULT_CU
         )
     }
 
+private const val SQUIRCLE_STEPS: Int = 12
+private val DEFAULT_SQUIRCLE_EXP: Double = 2.0 / SquircleShape.DEFAULT_CURVATURE.toDouble()
+private val DEFAULT_SIN_POW: FloatArray = FloatArray(SQUIRCLE_STEPS) { idx ->
+    val t = ((idx + 1).toDouble() / SQUIRCLE_STEPS) * (PI / 2.0)
+    sin(t).pow(DEFAULT_SQUIRCLE_EXP).toFloat()
+}
+private val DEFAULT_COS_POW: FloatArray = FloatArray(SQUIRCLE_STEPS) { idx ->
+    val t = ((idx + 1).toDouble() / SQUIRCLE_STEPS) * (PI / 2.0)
+    cos(t).pow(DEFAULT_SQUIRCLE_EXP).toFloat()
+}
+
 internal fun buildSquirclePath(
     width: Float,
     height: Float,
@@ -114,9 +125,21 @@ internal fun buildSquirclePath(
     val tr = topRight.coerceIn(0f, maxR)
     val br = bottomRight.coerceIn(0f, maxR)
     val bl = bottomLeft.coerceIn(0f, maxR)
-    val exp = (2.0 / curvature.coerceIn(2.0f, 6.0f).toDouble())
-    val steps = 12
-    val halfPi = PI / 2.0
+    val sinTable: FloatArray
+    val cosTable: FloatArray
+    if (curvature == SquircleShape.DEFAULT_CURVATURE) {
+        sinTable = DEFAULT_SIN_POW
+        cosTable = DEFAULT_COS_POW
+    } else {
+        val exp = 2.0 / curvature.coerceIn(2.0f, 6.0f).toDouble()
+        val halfPi = PI / 2.0
+        sinTable = FloatArray(SQUIRCLE_STEPS) { idx ->
+            sin(((idx + 1).toDouble() / SQUIRCLE_STEPS) * halfPi).pow(exp).toFloat()
+        }
+        cosTable = FloatArray(SQUIRCLE_STEPS) { idx ->
+            cos(((idx + 1).toDouble() / SQUIRCLE_STEPS) * halfPi).pow(exp).toFloat()
+        }
+    }
 
     val path = Path()
     path.moveTo(tl, 0f)
@@ -126,11 +149,8 @@ internal fun buildSquirclePath(
     if (tr > 0.5f) {
         val cx = width - tr
         val cy = tr
-        for (i in 1..steps) {
-            val t = (i.toDouble() / steps) * halfPi
-            val x = cx + tr * sin(t).pow(exp).toFloat()
-            val y = cy - tr * cos(t).pow(exp).toFloat()
-            path.lineTo(x, y)
+        for (i in 0 until SQUIRCLE_STEPS) {
+            path.lineTo(cx + tr * sinTable[i], cy - tr * cosTable[i])
         }
     }
 
@@ -139,11 +159,8 @@ internal fun buildSquirclePath(
     if (br > 0.5f) {
         val cx = width - br
         val cy = height - br
-        for (i in 1..steps) {
-            val t = (i.toDouble() / steps) * halfPi
-            val x = cx + br * cos(t).pow(exp).toFloat()
-            val y = cy + br * sin(t).pow(exp).toFloat()
-            path.lineTo(x, y)
+        for (i in 0 until SQUIRCLE_STEPS) {
+            path.lineTo(cx + br * cosTable[i], cy + br * sinTable[i])
         }
     }
 
@@ -152,11 +169,8 @@ internal fun buildSquirclePath(
     if (bl > 0.5f) {
         val cx = bl
         val cy = height - bl
-        for (i in 1..steps) {
-            val t = (i.toDouble() / steps) * halfPi
-            val x = cx - bl * sin(t).pow(exp).toFloat()
-            val y = cy + bl * cos(t).pow(exp).toFloat()
-            path.lineTo(x, y)
+        for (i in 0 until SQUIRCLE_STEPS) {
+            path.lineTo(cx - bl * sinTable[i], cy + bl * cosTable[i])
         }
     }
 
@@ -165,11 +179,8 @@ internal fun buildSquirclePath(
     if (tl > 0.5f) {
         val cx = tl
         val cy = tl
-        for (i in 1..steps) {
-            val t = (i.toDouble() / steps) * halfPi
-            val x = cx - tl * cos(t).pow(exp).toFloat()
-            val y = cy - tl * sin(t).pow(exp).toFloat()
-            path.lineTo(x, y)
+        for (i in 0 until SQUIRCLE_STEPS) {
+            path.lineTo(cx - tl * cosTable[i], cy - tl * sinTable[i])
         }
     }
 
