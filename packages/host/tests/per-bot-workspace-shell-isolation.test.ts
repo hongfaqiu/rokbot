@@ -17,8 +17,10 @@ import { detectOsSandboxBackend, resetOsSandboxBackendCache } from '../src/box/o
  *   so a future fix flips the expectation);
  * - with `workspace-write` only writes are confined (`--ro-bind / /`): reads of
  *   shared files still work, and `os.tmpdir()` stays writable;
- * - background `box_exec` (`background: true`) is not wrapped in the OS sandbox
- *   at all (it spawns `/bin/sh -c` directly in BackgroundJobManager).
+ * - background `box_exec` (`background: true`) is wrapped in `wrapCommandWithOsSandbox`
+ *   as well (packages/host/src/kernel/tools.ts), so both foreground and background
+ *   `box_exec` honor `ROKBOT_HOST_SANDBOX=workspace-write`; see
+ *   `background-box-exec-sandbox.test.ts` for the background coverage.
  *
  * NOTE: the test root must NOT live under `os.tmpdir()`: bwrap always binds
  * tmpdir writable, which would mask the write boundary being tested.
