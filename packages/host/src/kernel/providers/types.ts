@@ -66,6 +66,8 @@ export interface ToolSpec {
   description: string;
   /** JSON Schema object for the arguments. */
   parameters: Record<string, unknown>;
+  /** Internal origin tag used for worker domain filtering (stripped before LLM wire serialization). */
+  source?: 'builtin' | 'computer' | 'connector' | 'plugin';
 }
 
 export interface StreamRequest {

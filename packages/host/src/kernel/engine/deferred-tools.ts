@@ -27,17 +27,27 @@ export const CORE_ALWAYS_ON_TOOLS: ReadonlySet<string> = new Set([
   'TranscribeAudio',
   'render_card',
   'render_pdf',
-  // Memory, notes & tracked tasks
+  // Bot-to-bot & group chat coordination
+  'message_agent',
+  'ListAgents',
+  'CreateGroupChat',
+  'ListGroupBots',
+  'ReadGroupChat',
+  'PostToGroupChat',
+  'ManageGroupMembers',
+  // Memory, notes, docs & tracked tasks
   'RecallMemory',
   'UpdateMemory',
   'ListTrackedTasks',
   'CreateTrackedTasks',
   'UpdateTrackedTasks',
   'ListAttachments',
+  'doc_extract_text',
   'ListNotes',
   'ReadNote',
   'WriteNote',
   'SearchNotes',
+  'DeleteNote',
   // Web & search
   'WebSearch',
   'WebFetch',

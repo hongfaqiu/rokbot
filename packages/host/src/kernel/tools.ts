@@ -52,6 +52,7 @@ import { runBoxBrowserAction, validateBrowserUrl, validateUploadPaths } from './
 import { DeferredInteractionPauseError, READ_ONLY_CONCURRENT_TOOLS } from './engine/tool-framework.js';
 import type { BackgroundJobManager, PersistentShellTracker } from './engine/background-jobs.js';
 import { searchDeferredTools } from './engine/deferred-tools.js';
+import { FRONTDESK_ON_DEMAND_TOOLS, FRONTDESK_SLIM_TOOLS } from './engine/frontdesk-triage.js';
 import { DEFAULT_GOAL_MAX_ROUNDS, HARD_GOAL_MAX_ROUNDS, type GoalMode } from './engine/goal-driver.js';
 import { HybridMemoryEngine } from './engine/memory-engine.js';
 import type { MemoryExtractionController } from './engine/memory-extractor.js';
@@ -3001,7 +3002,7 @@ export class ToolRunner {
         for (const spec of NATIVE_COMPUTER_TOOLS) {
           if (botPerms?.tools[spec.name] === 'deny') continue;
           if (!seen.has(spec.name)) {
-            specs.push(spec);
+            specs.push({ ...spec, source: 'computer' });
             seen.add(spec.name);
           }
         }
@@ -3010,7 +3011,7 @@ export class ToolRunner {
           botPerms?.tools[COMPUTER_DRIVER_TOOL_NAME] !== 'deny' &&
           !seen.has(COMPUTER_DRIVER_TOOL_NAME)
         ) {
-          specs.push(COMPUTER_DRIVER_TOOL_SPEC);
+          specs.push({ ...COMPUTER_DRIVER_TOOL_SPEC, source: 'computer' });
           seen.add(COMPUTER_DRIVER_TOOL_NAME);
         }
       }
@@ -3049,6 +3050,7 @@ export class ToolRunner {
             name: exposedName,
             description: `[${connector.name}] ${tool.description}`,
             parameters: tool.inputSchema ?? { type: 'object', properties: {} },
+            source: 'connector',
           });
           seen.add(exposedName);
         }
@@ -3071,6 +3073,7 @@ export class ToolRunner {
           name: tool.name,
           description: `[plugin:${pluginId}] ${tool.description}`,
           parameters: tool.parameters ?? { type: 'object', properties: {} },
+          source: 'plugin',
         });
         seen.add(tool.name);
       }
@@ -3981,6 +3984,7 @@ export class ToolRunner {
       requestId?: string;
       author?: { id: string; name: string; kind: 'agent' };
       hostApproved?: boolean;
+      frontdeskOnly?: boolean;
       signal?: AbortSignal;
       timeoutMs?: number;
     },
@@ -4035,6 +4039,7 @@ export class ToolRunner {
       requestId?: string;
       author?: { id: string; name: string; kind: 'agent' };
       hostApproved?: boolean;
+      frontdeskOnly?: boolean;
       signal?: AbortSignal;
       timeoutMs?: number;
     },
@@ -4138,7 +4143,12 @@ export class ToolRunner {
 
     if (toolName === 'ToolSearch') {
       const allPermitted = this.getToolsForAgent(agentId, { conversationAgentId: convId, userId });
-      const matched = searchDeferredTools(allPermitted, {
+      const searchable = opts?.frontdeskOnly
+        ? allPermitted.filter(
+            (t) => FRONTDESK_SLIM_TOOLS.has(t.name) || FRONTDESK_ON_DEMAND_TOOLS.has(t.name),
+          )
+        : allPermitted;
+      const matched = searchDeferredTools(searchable, {
         ...(typeof args.query === 'string' ? { query: args.query } : {}),
         ...(Array.isArray(args.names) ? { names: args.names.map(String) } : {}),
         ...(typeof args.limit === 'number' ? { limit: args.limit } : {}),

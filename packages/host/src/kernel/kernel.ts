@@ -70,6 +70,7 @@ import {
   formatLiveStatusReply,
   formatPersonaStatusReply,
   formatSemanticToolStep,
+  FRONTDESK_ON_DEMAND_TOOLS,
   FRONTDESK_SLIM_TOOLS,
   type LegacyToolBloatStats,
   HybridMemoryEngine,
@@ -77,6 +78,7 @@ import {
   MemoryExtractionController,
   MemoryLifecycleScheduler,
   isCancelOrRedirectToolMessage,
+  isPureStopOnlyMessage,
   isStatusCheckMessage,
   isUnrelatedChatMessage,
   isVisualDetailQuestion,
@@ -866,6 +868,14 @@ export class AgentKernel {
   private readonly subagentLiveActivity = new Map<
     string,
     { activity: string; toolName: string; startedAtMs: number }
+  >();
+  private readonly pendingWorkerApprovals = new Map<
+    string,
+    {
+      subagentId: string;
+      agentId: string;
+      resolve: (decision: 'allow' | 'allow-once' | 'deny' | 'always' | 'expire') => void;
+    }
   >();
   private readonly pendingSidecars = new Set<Promise<void>>();
   private static readonly STICKY_WORKER_TTL_MS = 15 * 60 * 1000;
@@ -2889,13 +2899,27 @@ export class AgentKernel {
         }
         const activeWorker = runningWorkers[0];
         if (activeWorker) {
-          this.subagents.steerSubagent(activeWorker.id, promptText);
           this.subagents.abortSubagent(activeWorker.id, 'user abort-and-pivot');
           emitSteerAck(
             'abort-pivot',
             isZhPrompt ? '好的，我先停掉手头这步…' : 'Got it — stopping this step now…',
           );
-          return true;
+          if (isPureStopOnlyMessage(promptText)) {
+            this.syncActiveProgress(input.agentId, { publish: true });
+            if (!this.subagents.hasRunningSubagents(input.agentId)) {
+              const settledRec = this.db.updateAgentFields(input.agentId, { isRunning: false });
+              if (settledRec) {
+                this.bus.publish(
+                  'agent-upserted',
+                  { activeAgentId: input.agentId, agent: this.db.toAgentSummary(settledRec, false) },
+                  { ownerUserId: settledRec.ownerUserId, agentId: input.agentId },
+                );
+              }
+            }
+            return true;
+          }
+          // User included a pivot/new instruction (e.g. "停一下，改成查 B") — fall through to enqueue a new turn.
+          return false;
         }
         return false;
       };
@@ -3656,11 +3680,16 @@ export class AgentKernel {
       userId: agent.ownerUserId,
       modelSupportsVision: chatCandidate?.supportsVision === true,
     });
-    const tools = partitionDeferredTools(
+    const activatedSet = this.getEffectiveActivatedTools(agentId);
+    const partitioned = partitionDeferredTools(
       allTools,
-      this.getEffectiveActivatedTools(agentId),
+      activatedSet,
       this.getDeferredPartitionOptions(agentId, agent),
-    ).activeTools;
+    );
+    const dualBrainEnabled = this.isDualBrainFrontdeskEnabled(agent.ownerUserId) && !agent.isGroup;
+    const tools = dualBrainEnabled
+      ? this.resolveDualBrainFrontdeskTools(allTools, activatedSet, partitioned.deferredCatalog).offeredTools
+      : partitioned.activeTools;
     return {
       messages: stripEphemeralReasoningForPrefixCache(warmMessages),
       tools,
@@ -4217,6 +4246,57 @@ export class AgentKernel {
     return false;
   }
 
+  private resolveDualBrainFrontdeskTools(
+    allPermittedTools: ToolSpec[],
+    activatedSet: ReadonlySet<string>,
+    deferredCatalog: ReadonlyArray<{ name: string; summary: string }>,
+  ): {
+    offeredTools: ToolSpec[];
+    offeredToolNames: Set<string>;
+    onDemandCatalog: Array<{ name: string; summary: string }>;
+  } {
+    const offeredTools = allPermittedTools.filter(
+      (t) =>
+        FRONTDESK_SLIM_TOOLS.has(t.name) ||
+        (FRONTDESK_ON_DEMAND_TOOLS.has(t.name) && activatedSet.has(t.name)),
+    );
+    const offeredToolNames = new Set(
+      allPermittedTools
+        .filter((t) => FRONTDESK_SLIM_TOOLS.has(t.name) || FRONTDESK_ON_DEMAND_TOOLS.has(t.name))
+        .map((t) => t.name),
+    );
+    const onDemandCatalog = deferredCatalog.filter(
+      (e) => FRONTDESK_ON_DEMAND_TOOLS.has(e.name) && !activatedSet.has(e.name),
+    );
+    return { offeredTools, offeredToolNames, onDemandCatalog };
+  }
+
+  private collectRecentTurnImages(
+    conversationAgentId: string,
+  ): Array<{ mimeType: string; base64: string }> {
+    const tail = this.db.getTranscriptTail(conversationAgentId, undefined, 12).entries;
+    const refs: RawAttachmentRef[] = [];
+    for (let i = tail.length - 1; i >= 0; i--) {
+      const e = tail[i] as Record<string, unknown>;
+      if (e.kind === 'send-message') break;
+      if (e.kind === 'user-attachment') {
+        const p = typeof e.file_path === 'string' ? e.file_path : '';
+        if (p) {
+          refs.unshift({
+            path: p,
+            name: typeof e.file_name === 'string' ? e.file_name : undefined,
+          });
+        }
+      } else if (e.kind === 'message' && e.role === 'user') {
+        const inline = this.extractInlineMessageAttachments(e);
+        if (inline.length > 0) refs.unshift(...inline);
+      }
+    }
+    if (refs.length === 0) return [];
+    const { images } = this.resolveUserAttachments(conversationAgentId, refs);
+    return images.slice(-2);
+  }
+
   private getEffectiveActivatedTools(convId: string): Set<string> {
     const base = new Set(this.activatedDeferredTools.get(convId) ?? []);
     const plan = this.planMode.get(convId);
@@ -4325,11 +4405,19 @@ export class AgentKernel {
       userId: effectiveUserId,
       modelSupportsVision: activeVisionCandidate?.supportsVision === true,
     });
+    const activatedForPrompt = this.getEffectiveActivatedTools(conversationAgentId);
     const partitionedForPrompt = partitionDeferredTools(
       allPermittedForPrompt,
-      this.getEffectiveActivatedTools(conversationAgentId),
+      activatedForPrompt,
       this.getDeferredPartitionOptions(conversationAgentId, speaker, opts?.voiceCallMode),
     );
+    const frontdeskForPrompt = dualBrainFrontdesk
+      ? this.resolveDualBrainFrontdeskTools(
+          allPermittedForPrompt,
+          activatedForPrompt,
+          partitionedForPrompt.deferredCatalog,
+        )
+      : null;
     const assembled = this.prompts.assemble({
       role: opts?.role ?? 'parent',
       speaker,
@@ -4347,7 +4435,7 @@ export class AgentKernel {
       syncedAttachments: opts?.syncedAttachments,
       extraRuntimeSections: this.buildExtraRuntimeSections(
         conversationAgentId,
-        dualBrainFrontdesk ? [] : partitionedForPrompt.deferredCatalog,
+        frontdeskForPrompt ? frontdeskForPrompt.onDemandCatalog : partitionedForPrompt.deferredCatalog,
         { voiceCallMode: opts?.voiceCallMode, speaker },
       ),
     });
@@ -4894,7 +4982,7 @@ export class AgentKernel {
       !isGroup &&
       !turnOpts?.isOnboarding &&
       turnOpts?.role !== 'automation';
-    if (dualBrainEnabled) {
+    if (dualBrainEnabled && !isHiddenTurn) {
       const sticky = this.getRecentStickyWorker(convId);
       const laneGate =
         !this.isDemoLlmMode() && this.db.getModelConfigRow().config.scenarioRoutes?.decisionGate?.profileId
@@ -5177,12 +5265,17 @@ export class AgentKernel {
         activatedSet,
         this.getDeferredPartitionOptions(convId, speaker, false),
       );
-      const offeredTools = dualBrainEnabled
-        ? allPermittedTools.filter((t) => FRONTDESK_SLIM_TOOLS.has(t.name))
-        : partitionedTools.activeTools;
-      const offeredToolNames = new Set(
-        (dualBrainEnabled ? offeredTools : allPermittedTools).map((t) => t.name),
-      );
+      const frontdeskResolved = dualBrainEnabled
+        ? this.resolveDualBrainFrontdeskTools(
+            allPermittedTools,
+            activatedSet,
+            partitionedTools.deferredCatalog,
+          )
+        : null;
+      const offeredTools = frontdeskResolved ? frontdeskResolved.offeredTools : partitionedTools.activeTools;
+      const offeredToolNames = frontdeskResolved
+        ? frontdeskResolved.offeredToolNames
+        : new Set(allPermittedTools.map((t) => t.name));
       const toolPrefetcher = new StreamingToolPrefetcher<ToolExecutionResult>({
         maxConcurrency: 8,
         isReadOnly: (tc) => this.tools.isReadOnlyTool(speaker.id, tc.name, tc.arguments, { userId }),
@@ -5521,6 +5614,7 @@ export class AgentKernel {
                   requestId,
                   author,
                   hostApproved: true,
+                  frontdeskOnly: dualBrainEnabled,
                   signal: stepAbort.signal,
                 }),
               );
@@ -6287,6 +6381,7 @@ export class AgentKernel {
                       requestId,
                       author,
                       hostApproved: true,
+                      frontdeskOnly: dualBrainEnabled,
                       signal: toolAbort.signal,
                     }),
                 });
@@ -6320,6 +6415,7 @@ export class AgentKernel {
                       requestId,
                       author,
                       hostApproved: true,
+                      frontdeskOnly: dualBrainEnabled,
                       signal: toolAbort.signal,
                     });
               }
@@ -8074,6 +8170,8 @@ export class AgentKernel {
 
     const stored = aprRow?.tool_args_json
       ? (JSON.parse(aprRow.tool_args_json) as {
+          workerApproval?: boolean;
+          subagentId?: string;
           toolCallId?: string;
           toolName?: string;
           arguments?: Record<string, unknown>;
@@ -8086,6 +8184,23 @@ export class AgentKernel {
           parkedBatch?: unknown;
         })
       : null;
+
+    // If a live worker subagent is suspended waiting on this approval card, wake it directly
+    // instead of executing the tool twice inside resolveApproval.
+    const workerWaiter = this.pendingWorkerApprovals.get(params.entryId);
+    if (workerWaiter) {
+      this.pendingWorkerApprovals.delete(params.entryId);
+      const latestAfterResolve = this.db.getAgentRecord(params.agentId);
+      if (latestAfterResolve) {
+        this.bus.publish(
+          'agent-upserted',
+          { activeAgentId: params.agentId, agent: this.db.toAgentSummary(latestAfterResolve, false) },
+          { ownerUserId: latestAfterResolve.ownerUserId, agentId: params.agentId },
+        );
+      }
+      workerWaiter.resolve(expired ? 'expire' : params.decision);
+      return;
+    }
     const realToolName = stored?.toolName ?? aprRow?.tool_name ?? (typeof box.toolName === 'string' ? box.toolName : undefined);
     const tcId = stored?.toolCallId ?? `tc-${uuid().slice(0, 8)}`;
     const tcArgs = stored?.arguments ?? {};
@@ -8770,7 +8885,7 @@ export class AgentKernel {
         const boxEnv = this.resolvePromptBoxEnv(conv.id, params.userId);
         const subVisionSupported = subCandidate?.supportsVision === true;
         const timeoutMs = params.timeoutMs ?? (params.background ? 600_000 : 300_000);
-        const deadlineMs = Date.now() + Math.max(5_000, timeoutMs);
+        let deadlineMs = Date.now() + Math.max(5_000, timeoutMs);
 
         if (params.worktree === true && !activeWorktree && boxEnv.boxWorkspaceRoot) {
           try {
@@ -8801,6 +8916,7 @@ export class AgentKernel {
               ).activeTools
             : allPermitted.filter((t) => !excludedTools.has(t.name));
         } else if (isFork) {
+          const parentDualBrain = this.isDualBrainFrontdeskEnabled(params.userId) && !conv.isGroup;
           const cachedParent = this.getSentPrefixState(`${conv.id}:${speaker.id}:chat`);
           const parentMsgs =
             cachedParent && cachedParent.messages.length > 0
@@ -8811,19 +8927,72 @@ export class AgentKernel {
                   includeUserTimestamps: true,
                   pinSystemBaseline: true,
                 });
-          messages = [
-            ...parentMsgs,
-            {
-              role: 'user',
-              content: `[Forked subagent task — you inherit the parent conversation above. Complete ONLY this focused subtask directly and return a concise result. Do not spawn further subagents.]${worktreeNotice}\n\n${params.prompt}`,
-            },
-          ];
-          // Mask, don't remove: share the exact parent active tool list so KV prefix stays identical.
-          tools = partitionDeferredTools(
-            allPermitted,
-            this.getEffectiveActivatedTools(conv.id),
-            this.getDeferredPartitionOptions(conv.id, speaker),
-          ).activeTools;
+          if (parentDualBrain) {
+            // In Dual-Brain mode the parent prompt carries DUAL_BRAIN_FRONTDESK_DIRECTIVE and a slimmed toolset;
+            // assemble a proper worker prompt with a concise recent text tail instead of inheriting mismatched schemas.
+            const assembled = this.prompts.assemble({
+              role: params.subagentType,
+              speaker,
+              conversation: conv,
+              userId: params.userId,
+              isGroup: false,
+              scenario: subScenario,
+              modelSupportsVision: subVisionSupported,
+              ...boxEnv,
+            });
+            const recentTail = parentMsgs
+              .filter(
+                (m) =>
+                  (m.role === 'user' || m.role === 'assistant') &&
+                  typeof m.content === 'string' &&
+                  m.content.trim().length > 0 &&
+                  !(m.role === 'assistant' && Array.isArray(m.toolCalls) && m.toolCalls.length > 0),
+              )
+              .slice(-8)
+              .map((m) => ({ role: m.role, content: m.content } as ChatMessage));
+            const initialImgs =
+              subVisionSupported && Array.isArray(params.initialImages) && params.initialImages.length > 0
+                ? params.initialImages.slice(-2)
+                : undefined;
+            messages = [
+              { role: 'system', content: assembled.prompt },
+              ...recentTail,
+              {
+                role: 'user',
+                content: `[Forked worker task — complete ONLY this focused subtask directly and return a concise result. Do not spawn further subagents.]${worktreeNotice}\n\n${params.prompt}`,
+                ...(initialImgs ? { images: initialImgs } : {}),
+              },
+            ];
+            const domainGate =
+              !this.isDemoLlmMode() && this.db.getModelConfigRow().config.scenarioRoutes?.decisionGate?.profileId
+                ? await this.router.resolveDecisionProvider({ scenario: 'decisionGate' }).catch(() => null)
+                : null;
+            const workerDomain = await classifyWorkerToolDomain({
+              promptText: params.prompt,
+              subagentType: params.subagentType,
+              decisionProvider: domainGate?.provider ?? null,
+              timeoutMs: 450,
+              signal: ctx.signal,
+            });
+            tools = filterToolsForWorkerDomain(
+              allPermitted.filter((t) => !excludedTools.has(t.name)),
+              workerDomain,
+            );
+          } else {
+            messages = [
+              ...parentMsgs,
+              {
+                role: 'user',
+                content: `[Forked subagent task — you inherit the parent conversation above. Complete ONLY this focused subtask directly and return a concise result. Do not spawn further subagents.]${worktreeNotice}\n\n${params.prompt}`,
+              },
+            ];
+            // Mask, don't remove: share the exact parent active tool list so KV prefix stays identical.
+            tools = partitionDeferredTools(
+              allPermitted,
+              this.getEffectiveActivatedTools(conv.id),
+              this.getDeferredPartitionOptions(conv.id, speaker),
+            ).activeTools;
+          }
         } else {
           const assembled = this.prompts.assemble({
             role: params.subagentType,
@@ -8837,7 +9006,7 @@ export class AgentKernel {
           });
           const initialImgs =
             subVisionSupported && Array.isArray(params.initialImages) && params.initialImages.length > 0
-              ? params.initialImages.slice(-1)
+              ? params.initialImages.slice(-2)
               : undefined;
           messages = [
             { role: 'system', content: assembled.prompt },
@@ -9201,9 +9370,94 @@ export class AgentKernel {
                     },
                   };
                 }
-                const review = this.tools.checkAutoReview(speaker.id, params.userId, tc.name, tc.arguments);
-                if (review.blocked || review.required) {
-                  if (review.required && params.origin === 'voice') {
+                const effectiveArgs =
+                  activeWorktree && worktreePathArgs.has(tc.name) && !tc.arguments.cwd
+                    ? { ...tc.arguments, cwd: activeWorktree.worktreePath }
+                    : tc.arguments;
+                let review = this.tools.checkAutoReview(speaker.id, params.userId, tc.name, effectiveArgs);
+                let reviewMeta:
+                  | {
+                      blockedEffect?: string;
+                      actionDescription?: string;
+                      proposedAllowRule?: string;
+                      proposedAllowRuleReplaces?: string;
+                      appliedRules?: AutoReviewAppliedRule[];
+                    }
+                  | undefined;
+                const isReadOnlyBoxGuiSub =
+                  tc.name === 'box_gui_action' &&
+                  !Array.isArray(effectiveArgs?.actions) &&
+                  ['screen', 'windows', 'active_window', 'ui_tree'].includes(String(effectiveArgs?.action ?? ''));
+                if (
+                  !review.required &&
+                  !review.blocked &&
+                  (tc.name === 'box_exec' ||
+                    tc.name === 'await_shell' ||
+                    tc.name === 'box_write_file' ||
+                    tc.name === 'box_edit_file' ||
+                    tc.name === 'box_apply_patch' ||
+                    (tc.name === 'box_gui_action' && !isReadOnlyBoxGuiSub))
+                ) {
+                  const llmReview = await classifyAutoReviewAction({
+                    db: this.db,
+                    connectors: this.connectors,
+                    router: this.router,
+                    agentId: speaker.id,
+                    userId: params.userId,
+                    toolName: tc.name,
+                    args: effectiveArgs,
+                  });
+                  if (llmReview.decision === 'block') {
+                    review = {
+                      required: false,
+                      blocked: true,
+                      approvalType: 'auto-review-approval',
+                      actionSignature: '',
+                      reason: llmReview.reason,
+                    };
+                  } else if (llmReview.source === 'heuristic' || llmReview.source === 'llm') {
+                    review = {
+                      required: llmReview.decision === 'ask',
+                      blocked: false,
+                      approvalType: 'auto-review-approval',
+                      actionSignature: buildActionSignature(tc.name, effectiveArgs),
+                      reason: llmReview.reason,
+                    };
+                    reviewMeta = {
+                      ...(llmReview.blockedEffect ? { blockedEffect: llmReview.blockedEffect } : {}),
+                      ...(llmReview.actionDescription ? { actionDescription: llmReview.actionDescription } : {}),
+                      ...(llmReview.proposedAllowRule ? { proposedAllowRule: llmReview.proposedAllowRule } : {}),
+                      ...(llmReview.proposedAllowRuleReplaces
+                        ? { proposedAllowRuleReplaces: llmReview.proposedAllowRuleReplaces }
+                        : {}),
+                      ...(llmReview.appliedRules && llmReview.appliedRules.length > 0
+                        ? { appliedRules: llmReview.appliedRules }
+                        : {}),
+                    };
+                  }
+                }
+                if (review.blocked) {
+                  return {
+                    status: 'completed',
+                    outcome: {
+                      toolCall: tc,
+                      index: 0,
+                      result: {
+                        execRes: {
+                          output: {
+                            error: review.reason ?? 'Blocked',
+                            toolName: tc.name,
+                          },
+                          isError: true,
+                        },
+                      },
+                      isError: true,
+                      classification: 'permission',
+                    },
+                  };
+                }
+                if (review.required) {
+                  if (params.origin === 'voice') {
                     try {
                       this.onVoiceMainThreadNotice?.({
                         agentId: conv.id,
@@ -9217,30 +9471,305 @@ export class AgentKernel {
                       // non-fatal voice approval notice
                     }
                   }
-                  return {
-                    status: 'completed',
-                    outcome: {
-                      toolCall: tc,
-                      index: 0,
-                      result: {
-                        execRes: {
-                          output: {
-                            error: review.reason ?? 'Tool requires interactive approval',
-                            requiresApproval: review.required,
-                            toolName: tc.name,
+                  const shouldBubble = params.bubbleApprovals !== false;
+                  if (!shouldBubble) {
+                    return {
+                      status: 'completed',
+                      outcome: {
+                        toolCall: tc,
+                        index: 0,
+                        result: {
+                          execRes: {
+                            output: {
+                              error: review.reason ?? 'Tool requires interactive approval',
+                              requiresApproval: true,
+                              toolName: tc.name,
+                            },
+                            isError: true,
                           },
-                          isError: true,
                         },
+                        isError: true,
+                        classification: 'permission',
                       },
-                      isError: true,
-                      classification: 'permission',
+                    };
+                  }
+
+                  const nowApr = Date.now();
+                  const cardId = `apr-${uuid().slice(0, 12)}`;
+                  const expiresAtMs = nowApr + APPROVAL_CARD_TTL_MS;
+                  const containerKey =
+                    review.approvalType === 'local-tool-permission' || review.approvalType === 'connector-grant'
+                      ? 'ask'
+                      : 'approval';
+                  const routeToMemberDm = conv.isGroup && speaker.id !== conv.id;
+                  const approvalTargetId = routeToMemberDm ? speaker.id : conv.id;
+                  const approvalTargetRec = routeToMemberDm
+                    ? (this.db.getAgentRecord(speaker.id) ?? conv)
+                    : conv;
+                  const rawSubtitle = String(effectiveArgs.subtitle ?? 'Requires approval');
+                  const scopedSubtitle = routeToMemberDm ? `[群聊「${conv.name}」] ${rawSubtitle}` : rawSubtitle;
+                  const aprReason = review.reason ?? String(effectiveArgs.reason ?? '');
+                  const cardEntry = this.db.appendTranscriptEntry(approvalTargetId, {
+                    kind: 'send-message',
+                    id: cardId,
+                    streaming: false,
+                    requestId: ctx.subagentId,
+                    message: {
+                      type: review.approvalType,
+                      title: String(effectiveArgs.title ?? `Approve ${tc.name}`),
+                      [containerKey]: {
+                        requestId: tc.id,
+                        toolName: String(effectiveArgs.toolName ?? tc.name),
+                        title: String(effectiveArgs.title ?? `Approve ${tc.name}`),
+                        subtitle: scopedSubtitle,
+                        command: String(effectiveArgs.command ?? JSON.stringify(effectiveArgs)),
+                        reason: aprReason,
+                        status: 'pending',
+                        expiresAtMs,
+                        ...(routeToMemberDm ? { groupRoomId: conv.id, groupRoomName: conv.name } : {}),
+                        ...(reviewMeta?.blockedEffect ? { blockedEffect: reviewMeta.blockedEffect } : {}),
+                        ...(reviewMeta?.actionDescription ? { actionDescription: reviewMeta.actionDescription } : {}),
+                        ...(reviewMeta?.proposedAllowRule ? { proposedAllowRule: reviewMeta.proposedAllowRule } : {}),
+                        ...(reviewMeta?.proposedAllowRuleReplaces
+                          ? { proposedAllowRuleReplaces: reviewMeta.proposedAllowRuleReplaces }
+                          : {}),
+                        ...(reviewMeta?.appliedRules && reviewMeta.appliedRules.length > 0
+                          ? { appliedRules: reviewMeta.appliedRules }
+                          : {}),
+                      },
                     },
+                    timestampMs: nowApr,
+                  });
+                  this.db.db
+                    .prepare(
+                      `INSERT INTO approvals (id, agent_id, entry_id, approval_type, tool_name, action_signature, tool_args_json, status, expires_at_ms, created_at_ms)
+                       VALUES (?, ?, ?, ?, ?, ?, ?, 'pending', ?, ?)`,
+                    )
+                    .run(
+                      uuid(),
+                      approvalTargetId,
+                      cardId,
+                      review.approvalType,
+                      tc.name,
+                      review.actionSignature,
+                      JSON.stringify({
+                        workerApproval: true,
+                        subagentId: ctx.subagentId,
+                        toolCallId: tc.id,
+                        toolName: tc.name,
+                        arguments: effectiveArgs,
+                        requestId: ctx.subagentId,
+                        userId: params.userId,
+                        speakerId: speaker.id,
+                        ...(routeToMemberDm ? { groupRoomId: conv.id, groupRoomName: conv.name } : {}),
+                      }),
+                      expiresAtMs,
+                      nowApr,
+                    );
+                  this.db.updateAgentFields(approvalTargetId, {
+                    awaitingUserResponse: { kind: 'approval', entryId: cardId },
+                  });
+                  this.approvalExpiry.schedule(approvalTargetId, cardId, expiresAtMs);
+                  this.bus.publish(
+                    'transcript',
+                    { type: 'appended', agentId: approvalTargetId, entry: cardEntry },
+                    { ownerUserId: approvalTargetRec.ownerUserId, agentId: approvalTargetId },
+                  );
+                  const latestTargetForApr = this.db.getAgentRecord(approvalTargetId);
+                  if (latestTargetForApr) {
+                    this.bus.publish(
+                      'agent-upserted',
+                      { activeAgentId: approvalTargetId, agent: this.db.toAgentSummary(latestTargetForApr, false) },
+                      { ownerUserId: approvalTargetRec.ownerUserId, agentId: approvalTargetId },
+                    );
+                  }
+                  this.emitWebhookEvent(approvalTargetId, 'approval.requested', {
+                    agentId: approvalTargetId,
+                    entryId: cardId,
+                    requestId: ctx.subagentId,
+                    approvalType: review.approvalType,
+                    toolName: tc.name,
+                    reason: aprReason,
+                    expiresAtMs,
+                    timestampMs: nowApr,
+                    ...(routeToMemberDm ? { groupRoomId: conv.id, groupRoomName: conv.name } : {}),
+                  });
+                  const aprAct = this.db.createActivityItem({
+                    userId: approvalTargetRec.ownerUserId,
+                    agentId: approvalTargetId,
+                    kind: 'approval-needed',
+                    title: String(effectiveArgs.title ?? `Approval needed: ${tc.name}`),
+                    body: aprReason || tc.name,
+                    payload: {
+                      entryId: cardId,
+                      requestId: ctx.subagentId,
+                      approvalType: review.approvalType,
+                      toolName: tc.name,
+                      subagentId: ctx.subagentId,
+                      ...(routeToMemberDm ? { groupRoomId: conv.id } : {}),
+                    },
+                  });
+                  this.bus.publish(
+                    'activity-inbox',
+                    { action: 'created', itemId: aprAct.id, agentId: approvalTargetId },
+                    { ownerUserId: approvalTargetRec.ownerUserId, agentId: approvalTargetId },
+                  );
+                  const hostNotifSettingsApr = this.db.getHostSettings(approvalTargetRec.ownerUserId) as {
+                    notifications?: { isEnabled?: boolean };
                   };
+                  if (
+                    hostNotifSettingsApr?.notifications?.isEnabled !== false &&
+                    approvalTargetRec.notifyOnUpdatesEnabled
+                  ) {
+                    const aprNotifId = uuid();
+                    const aprCreatedAt = new Date(nowApr).toISOString();
+                    const aprTitle = String(effectiveArgs.title ?? `${approvalTargetRec.name}: Approval needed`);
+                    const aprBody = aprReason || tc.name;
+                    const aprDeepLink = `rokbot-local://agent/${approvalTargetId}`;
+                    this.db.db
+                      .prepare(
+                        `INSERT INTO notifications (id, user_id, agent_id, type, title, body, deep_link, created_at_iso, created_at_ms)
+                         VALUES (?, ?, ?, 'attention', ?, ?, ?, ?, ?)`,
+                      )
+                      .run(
+                        aprNotifId,
+                        approvalTargetRec.ownerUserId,
+                        approvalTargetId,
+                        aprTitle,
+                        aprBody,
+                        aprDeepLink,
+                        aprCreatedAt,
+                        nowApr,
+                      );
+                    this.bus.publishNotification(approvalTargetRec.ownerUserId, {
+                      id: aprNotifId,
+                      type: 'attention',
+                      agentId: approvalTargetId,
+                      title: aprTitle,
+                      body: aprBody,
+                      createdAt: aprCreatedAt,
+                      deepLink: aprDeepLink,
+                    });
+                    void this.push
+                      ?.dispatchToUserDevices(approvalTargetRec.ownerUserId, {
+                        title: aprTitle,
+                        body: aprBody,
+                        agentId: approvalTargetId,
+                        deepLink: aprDeepLink,
+                        notificationId: aprNotifId,
+                        type: 'attention',
+                        priority: 'high',
+                      })
+                      .catch(() => {});
+                  }
+
+                  this.subagentLiveActivity.set(ctx.subagentId, {
+                    activity: '等待用户审批…',
+                    toolName: tc.name,
+                    startedAtMs: Date.now(),
+                  });
+                  this.syncActiveProgress(conv.id, { publish: true });
+
+                  const waitStartMs = Date.now();
+                  const decision = await new Promise<'allow' | 'allow-once' | 'deny' | 'always' | 'expire'>((resolve) => {
+                    const onAbort = () => {
+                      if (!this.pendingWorkerApprovals.delete(cardId)) return;
+                      try {
+                        this.approvalExpiry.forget(approvalTargetId, cardId);
+                        if (this.db.db.open) {
+                          const abortNow = Date.now();
+                          this.db.db
+                            .prepare(
+                              "UPDATE approvals SET status = 'denied', decision = 'deny', resolved_at_ms = ? WHERE agent_id = ? AND entry_id = ? AND status = 'pending'",
+                            )
+                            .run(abortNow, approvalTargetId, cardId);
+                          const resolvedActCount = this.db.resolveApprovalActivityItems(
+                            approvalTargetRec.ownerUserId,
+                            approvalTargetId,
+                            cardId,
+                            'denied',
+                          );
+                          if (resolvedActCount > 0) {
+                            this.bus.publish(
+                              'activity-inbox',
+                              { action: 'resolved', agentId: approvalTargetId, entryId: cardId },
+                              { ownerUserId: approvalTargetRec.ownerUserId, agentId: approvalTargetId },
+                            );
+                          }
+                          const existingCard = this.db.getTranscriptEntry(approvalTargetId, cardId);
+                          if (existingCard && existingCard.kind === 'send-message') {
+                            const existingMsg = ((existingCard as { message?: Record<string, unknown> }).message ?? {}) as Record<string, unknown>;
+                            const existingBox = ((existingMsg[containerKey] as Record<string, unknown> | undefined) ?? {}) as Record<string, unknown>;
+                            const updatedCard = this.db.updateTranscriptEntry(approvalTargetId, {
+                              ...existingCard,
+                              message: {
+                                ...existingMsg,
+                                [containerKey]: { ...existingBox, status: 'denied', decisionAtMs: abortNow },
+                              },
+                            });
+                            this.bus.publish(
+                              'transcript',
+                              { type: 'updated', agentId: approvalTargetId, entry: updatedCard },
+                              { ownerUserId: approvalTargetRec.ownerUserId, agentId: approvalTargetId },
+                            );
+                          }
+                          const waitingRec = this.db.getAgentRecord(approvalTargetId);
+                          const waitingOn = (waitingRec?.awaitingUserResponse ?? null) as { kind?: string; entryId?: string } | null;
+                          if (waitingOn?.kind === 'approval' && waitingOn.entryId === cardId) {
+                            const clearedRec = this.db.updateAgentFields(approvalTargetId, { awaitingUserResponse: null });
+                            if (clearedRec) {
+                              this.bus.publish(
+                                'agent-upserted',
+                                { activeAgentId: approvalTargetId, agent: this.db.toAgentSummary(clearedRec, false) },
+                                { ownerUserId: approvalTargetRec.ownerUserId, agentId: approvalTargetId },
+                              );
+                            }
+                          }
+                        }
+                      } catch {
+                        // best-effort cleanup on worker abort
+                      }
+                      resolve('deny');
+                    };
+                    this.pendingWorkerApprovals.set(cardId, {
+                      subagentId: ctx.subagentId,
+                      agentId: approvalTargetId,
+                      resolve: (dec) => {
+                        ctx.signal.removeEventListener('abort', onAbort);
+                        resolve(dec);
+                      },
+                    });
+                    if (ctx.signal.aborted) {
+                      onAbort();
+                    } else {
+                      ctx.signal.addEventListener('abort', onAbort, { once: true });
+                    }
+                  });
+                  deadlineMs += Math.max(0, Date.now() - waitStartMs);
+
+                  if (decision === 'deny' || decision === 'expire') {
+                    return {
+                      status: 'completed',
+                      outcome: {
+                        toolCall: tc,
+                        index: 0,
+                        result: {
+                          execRes: {
+                            output: {
+                              error: decision === 'expire' ? 'Approval request expired' : 'User denied approval',
+                              denied: true,
+                              decision,
+                              toolName: tc.name,
+                            },
+                            isError: true,
+                          },
+                        },
+                        isError: true,
+                        classification: 'permission',
+                      },
+                    };
+                  }
                 }
-                const effectiveArgs =
-                  activeWorktree && worktreePathArgs.has(tc.name) && !tc.arguments.cwd
-                    ? { ...tc.arguments, cwd: activeWorktree.worktreePath }
-                    : tc.arguments;
                 const subDetail = summarizeToolDetail(tc.name, effectiveArgs);
                 const subActivity = formatSemanticToolStep(tc.name, subDetail, 'zh', effectiveArgs);
                 this.subagentLiveActivity.set(ctx.subagentId, {
@@ -9834,7 +10363,7 @@ export class AgentKernel {
     if (process.env.ROKBOT_DUAL_BRAIN_FRONTDESK === '0') return false;
     if (process.env.ROKBOT_DUAL_BRAIN_FRONTDESK === '1') return true;
     const settings = this.db.getHostSettings(userId) as unknown as Record<string, unknown>;
-    return settings.dualBrainFrontdesk !== false;
+    return settings.dualBrainFrontdesk === true;
   }
 
   getRecentStickyWorker(
@@ -9890,6 +10419,9 @@ export class AgentKernel {
     }
 
     const background = forceAsyncFrontdesk ? true : params.background !== false;
+    const initialImages = !params.fork
+      ? this.collectRecentTurnImages(params.conversationAgentId)
+      : [];
     const { record, promise } = this.executeSubagentLoop({
       parentAgentId: params.parentAgentId,
       conversationAgentId: params.conversationAgentId,
@@ -9900,6 +10432,7 @@ export class AgentKernel {
       ...(params.fork === true ? { fork: true } : {}),
       ...(params.worktree === true ? { worktree: true } : {}),
       ...(params.maxSteps !== undefined ? { maxSteps: params.maxSteps } : {}),
+      ...(initialImages.length > 0 ? { initialImages } : {}),
     });
     if (record.status === 'error') {
       return { ok: false, subagentId: record.id, error: record.error ?? 'Worker rejected' };

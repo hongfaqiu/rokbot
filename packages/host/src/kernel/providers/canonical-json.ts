@@ -21,7 +21,8 @@ export function canonicalJsonStringify(value: unknown): string {
 export function sortToolsDeterministically(tools: readonly ToolSpec[]): ToolSpec[] {
   return tools
     .map((t) => ({
-      ...t,
+      name: t.name,
+      description: t.description,
       parameters: canonicalizeJson(t.parameters) as Record<string, unknown>,
     }))
     .sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0));
