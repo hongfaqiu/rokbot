@@ -260,6 +260,31 @@ public enum RokBotDeepLink: Sendable, Equatable {
         if let connect = parseConnectUri(url) {
             return .connect(connect)
         }
+        // Support relative plugin UI routes (e.g. /plugins/agy-remote/c/<id>, /plugin-ui/<id>, /local/plugins/<id>/ui)
+        if url.scheme == nil {
+            let path = url.path
+            let rawSegs = path.split(separator: "/").map(String.init)
+            var pluginId: String? = nil
+            var subSegs: [String] = []
+            if rawSegs.count >= 2 && (rawSegs[0] == "plugins" || rawSegs[0] == "plugin-ui") {
+                pluginId = rawSegs[1]
+                subSegs = Array(rawSegs.dropFirst(2))
+            } else if rawSegs.count >= 4 && rawSegs[0] == "local" && rawSegs[1] == "plugins" && rawSegs[3] == "ui" {
+                pluginId = rawSegs[2]
+                subSegs = Array(rawSegs.dropFirst(4))
+            }
+            if let pid = pluginId?.trimmingCharacters(in: .whitespacesAndNewlines), !pid.isEmpty {
+                let q = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems
+                var convId = q?.first(where: { $0.name == "c" || $0.name == "conversationId" })?.value
+                if convId == nil, let cIdx = subSegs.firstIndex(of: "c"), cIdx + 1 < subSegs.count {
+                    convId = subSegs[cIdx + 1]
+                }
+                let machineId = q?.first(where: { $0.name == "machine" })?.value
+                let tabId = q?.first(where: { $0.name == "tab" })?.value
+                return .plugin(pluginId: pid, conversationId: convId, machineId: machineId, tabId: tabId)
+            }
+            return nil
+        }
         guard let scheme = url.scheme?.lowercased(),
               scheme == "rokbot-local" || scheme == "rokbot" else {
             return nil
@@ -2465,7 +2490,15 @@ public final class AppSessionViewModel {
             mergeTranscriptEventIntoCache(event)
             activeTranscriptListener?(event)
 
-        case "reasoning", "task-progress":
+        case "reasoning":
+            activeTranscriptListener?(event)
+
+        case "task-progress":
+            if let agentId = event.payload["agentId"]?.text, !agentId.isEmpty {
+                let snap = event.payload["snapshot"] ?? event.payload["activeProgress"]
+                let parsed = snap.flatMap(AgentActiveProgress.init(json:))
+                home.updateAgentActiveProgress(agentId: agentId, progress: parsed)
+            }
             activeTranscriptListener?(event)
 
         case "notifications-read":

@@ -19,6 +19,41 @@ export interface ChangelogRelease {
 
 export const BUILTIN_CHANGELOG: ChangelogRelease[] = [
   {
+    version: '0.3.1',
+    date: '2026-12-28',
+    highlightsZh: [
+      '插件富文本链接修复：Web / Android / iOS 现已支持将反引号包裹或裸写的 `/plugins/...`、`/plugin-ui/...`、`/local/plugins/.../ui` 路径自动识别为可点击的友好链接芯片（如 `反重力远程 · 94e2d042`），插件停用时平滑降级为纯文本（#459）。',
+      '移动端任务胶囊与列表分组优化：前台空闲但后台 Worker 运行中的 Bot 正确归入「进行中」并常驻顶部任务胶囊，当 `done == total` 时显示不确定进度转圈而非卡住的 100% 圆环（#459）。',
+      '桌面端对齐的左下角动态 Bot 气泡：Android 与 iOS 接入 `getSessionProjection`（3 秒静默轮询、零加载闪烁、无停止/催促按钮），支持内联计划批准/驳回与长期目标暂停/恢复（#459）。',
+      'Android 编码工作台全面重构与下载支持：消除黑屏闪现与首屏卡顿，支持系统返回键与页内后退、全非端口页在浏览器打开（同步修复 iOS）、文件上传选择器以及 `blob:` / `data:` / 同源鉴权 HTTP 下载保存到系统下载目录（#459）。',
+      '修复 Android 未读消息雪崩提示：修复历史消息向前加载时被误判为数百条新消息的问题（`↓ 635 条新消息` / `未在已加载的记录中找到该消息`）（#459）。',
+    ],
+    highlightsEn: [
+      'Plugin Rich Link Fix: Web, Android, and iOS now turn both backtick-wrapped and bare `/plugins/...`, `/plugin-ui/...`, and `/local/plugins/.../ui` paths into clickable friendly chips (e.g. `Antigravity Remote · 94e2d042`), degrading cleanly when disabled (#459).',
+      'Mobile Task Capsule & Grouping: Bots with idle frontdesk and active background workers now classify into Running and keep the top Task Capsule visible, showing an indeterminate spinner instead of a stuck 100% ring when `done == total` (#459).',
+      'Desktop-Parity Bottom-Left Activity Popover: Android and iOS now poll `getSessionProjection` every 3s without loading spinner flicker or stop/nudge clutter, adding inline Plan Approve/Reject and Goal Pause/Resume (#459).',
+      'Android Coding Workbench Overhaul & Downloads: Eliminates black flash and startup freeze, adds in-page browser Back navigation, enables Open-in-Browser for all non-ports-grid tabs (also fixed on iOS), adds file upload chooser, and saves `blob:`, `data:`, and same-origin authenticated HTTP downloads to MediaStore Downloads (#459).',
+      'Android Unread Arrival Avalanche Fix: Prevents prepended older history and hidden tool rows from triggering false unread arrival counts or jump-to-message errors (#459).',
+    ],
+    items: [
+      {
+        zh: '支持反引号包裹及裸写的 `/plugins/...`、`/plugin-ui/...`、`/local/plugins/.../ui` 路径自动转为可点击友好链接芯片（如 `反重力远程 · 94e2d042`）（#459）。',
+        en: 'Linkifies both backtick-wrapped and bare `/plugins/...`, `/plugin-ui/...`, and `/local/plugins/.../ui` paths into clickable friendly chips (e.g. `Antigravity Remote · 94e2d042`) (#459).',
+        platforms: ['all'],
+      },
+      {
+        zh: '移动端「进行中」分组、顶部任务胶囊、桌面端对齐的左下角动态 Bot 气泡与 `getSessionProjection` 静默轮询（#459）。',
+        en: 'Mobile Running grouping, top Task Capsule visibility, and Desktop-parity bottom-left activity popover backed by silent `getSessionProjection` polling (#459).',
+        platforms: ['all'],
+      },
+      {
+        zh: 'Web 端工作台与插件链接行为对齐（#459）。',
+        en: 'Web UI plugin link rendering parity for backtick and bare routes (#459).',
+        platforms: ['web'],
+      },
+    ],
+  },
+  {
     version: '0.3.0',
     date: '2026-12-28',
     highlightsZh: [

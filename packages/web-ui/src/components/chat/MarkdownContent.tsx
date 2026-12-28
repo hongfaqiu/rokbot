@@ -2140,12 +2140,94 @@ const MdInput: React.FC<React.InputHTMLAttributes<HTMLInputElement>> = ({
 const MdTable: React.FC<{ children?: React.ReactNode }> = ({ children }) => (
   <MarkdownTableCard>{children}</MarkdownTableCard>
 );
+export function formatFriendlyPluginLinkLabel(
+  rule: ActivePluginDeepLinkRule,
+  rawUrl: string,
+  lang: string,
+): string {
+  const isZh = lang === 'zh' || lang.startsWith('zh');
+  const titleObj = rule.title;
+  const fromRule = titleObj
+    ? (isZh ? titleObj.zh || titleObj.en : titleObj.en || titleObj.zh)
+    : '';
+  const base =
+    fromRule?.trim() ||
+    (rule.pluginId === 'agy-remote'
+      ? isZh ? '反重力远程' : 'Antigravity Remote'
+      : rule.pluginId === 'coding-workbench'
+        ? isZh ? '编码工作台' : 'Coding Workbench'
+        : rule.pluginId);
+  const convMatch = /\/c\/([A-Za-z0-9_-]{6,})/.exec(rawUrl);
+  return convMatch?.[1] ? `${base} · ${convMatch[1].slice(0, 8)}` : base;
+}
+
+const BARE_PLUGIN_PATH_RE =
+  /(^|[\s(:;，。；：、（）「」『』【】"'])(\/(?:plugins|plugin-ui)\/[A-Za-z0-9._-]+(?:\/[A-Za-z0-9._~:/?#[\]@!$&'()*+,;=-]*[A-Za-z0-9/_~-])?|\/local\/plugins\/[A-Za-z0-9._-]+\/ui(?:\/[A-Za-z0-9._~:/?#[\]@!$&'()*+,;=-]*[A-Za-z0-9/_~-])?)/g;
+
+/**
+ * Rewrites bare relative plugin routes (outside fenced code blocks, inline code, and markdown links)
+ * into friendly markdown links when matched against currently active plugin rules.
+ */
+export function linkifyBarePluginPaths(
+  markdown: string,
+  rules: ActivePluginDeepLinkRule[],
+  lang: string,
+): string {
+  if (!markdown || rules.length === 0) return markdown;
+  if (
+    !markdown.includes('/plugins/') &&
+    !markdown.includes('/plugin-ui/') &&
+    !markdown.includes('/local/plugins/')
+  ) {
+    return markdown;
+  }
+  const lines = markdown.split('\n');
+  let inFence = false;
+  let fenceMarker = '';
+  const out = lines.map((line) => {
+    const trimmed = line.trimStart();
+    const fenceMatch = /^(`{3,}|~{3,})/.exec(trimmed);
+    if (fenceMatch) {
+      const marker = fenceMatch[1]![0]!;
+      if (!inFence) {
+        inFence = true;
+        fenceMarker = marker;
+      } else if (marker === fenceMarker) {
+        inFence = false;
+        fenceMarker = '';
+      }
+      return line;
+    }
+    if (inFence) return line;
+    // Split by inline code spans so we don't mutate code blocks (MdCode handles backtick plugin paths directly)
+    const parts = line.split(/(`[^`]*`)/g);
+    return parts
+      .map((part, idx) => {
+        if (idx % 2 === 1) return part; // inline code
+        return part.replace(BARE_PLUGIN_PATH_RE, (full, prefix: string, rawPath: string, offset: number) => {
+          // Skip markdown link destination `](`
+          if (prefix === '(' && offset > 0 && part[offset - 1] === ']') return full;
+          const clean = rawPath.replace(/[.,;:)。，；：）]+$/, '');
+          const trailing = rawPath.slice(clean.length);
+          const matched = matchActivePluginDeepLink(clean, rules);
+          if (!matched) return full;
+          const label = formatFriendlyPluginLinkLabel(matched.rule, clean, lang);
+          return `${prefix}[${label}](${clean})${trailing}`;
+        });
+      })
+      .join('');
+  });
+  return out.join('\n');
+}
+
 const MdCode: React.FC<React.HTMLAttributes<HTMLElement>> = ({
   className,
   children,
   ...props
 }) => {
-  const { streaming, onReplyCode } = useContext(MarkdownRenderContext);
+  const { streaming, onReplyCode, activePluginRules, buildLinkMenuHandlers } =
+    useContext(MarkdownRenderContext);
+  const lang = useSessionStore((s) => s.lang);
   const match = /language-([\w+#.:-]+)/.exec(className || '');
   const text = String(children).replace(/\n$/, '');
   const rawLang = match?.[1] ?? '';
@@ -2162,6 +2244,28 @@ const MdCode: React.FC<React.HTMLAttributes<HTMLElement>> = ({
         onReplyCode={onReplyCode}
       />
     );
+  }
+  const trimmedCode = text.trim();
+  if (isPluginScopedLink(trimmedCode) && activePluginRules.length > 0) {
+    const matchedPlugin = matchActivePluginDeepLink(trimmedCode, activePluginRules);
+    if (matchedPlugin) {
+      const label = formatFriendlyPluginLinkLabel(matchedPlugin.rule, trimmedCode, lang);
+      return (
+        <a
+          href={trimmedCode}
+          data-testid="inapp-deep-link"
+          data-plugin-id={matchedPlugin.rule.pluginId}
+          onClick={(e) => {
+            e.preventDefault();
+            openPluginDeepLink(matchedPlugin.parsed, matchedPlugin.rule);
+          }}
+          {...buildLinkMenuHandlers(trimmedCode, label, 'inapp')}
+          className="underline decoration-current/45 underline-offset-[3px] hover:decoration-current active:opacity-60 cursor-pointer"
+        >
+          {label}
+        </a>
+      );
+    }
   }
   return (
     <code className={className} {...props}>
@@ -2567,10 +2671,13 @@ const MarkdownContentInner: React.FC<{
     () => extractThinkingBlocks(content, streaming),
     [content, streaming],
   );
-  const normalized = useMemo(
-    () => escapeNonUrlLinkReferenceDefinitions(normalizeStreamingMarkdown(body, streaming)),
-    [body, streaming],
-  );
+  const lang = useSessionStore((s) => s.lang);
+  const normalized = useMemo(() => {
+    const base = escapeNonUrlLinkReferenceDefinitions(normalizeStreamingMarkdown(body, streaming));
+    return hasPluginScopedLink && activePluginRules.length > 0
+      ? linkifyBarePluginPaths(base, activePluginRules, lang)
+      : base;
+  }, [body, streaming, hasPluginScopedLink, activePluginRules, lang]);
   const splitBlocks = useMemo(
     () => (streaming && normalized ? splitStreamingMarkdownBlocks(normalized) : null),
     [streaming, normalized],

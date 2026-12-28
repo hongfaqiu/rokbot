@@ -321,6 +321,45 @@ public actor RokBotHTTPClient {
         return AgentSummary(json: json)
     }
 
+    public func getSessionProjection(agentId: String) async -> SessionProjection? {
+        do {
+            let json = try await rpc("getSessionProjection", args: .object(["agentId": .string(agentId)]), timeout: 10)
+            return SessionProjection(json: json)
+        } catch {
+            return nil
+        }
+    }
+
+    @discardableResult
+    public func resolvePlanMode(agentId: String, decision: String, feedback: String = "") async -> Bool {
+        var args: [String: JSONValue] = [
+            "agentId": .string(agentId),
+            "decision": .string(decision),
+        ]
+        if !feedback.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            args["feedback"] = .string(feedback)
+        }
+        do {
+            _ = try await rpc("resolvePlanMode", args: .object(args), timeout: 12)
+            return true
+        } catch {
+            return false
+        }
+    }
+
+    @discardableResult
+    public func controlAgentGoal(agentId: String, action: String) async -> Bool {
+        do {
+            _ = try await rpc("controlAgentGoal", args: .object([
+                "agentId": .string(agentId),
+                "action": .string(action),
+            ]), timeout: 12)
+            return true
+        } catch {
+            return false
+        }
+    }
+
     public func createAgent(name: String, title: String? = nil, description: String? = nil,
                             instructions: String? = nil,
                             avatarShape: String? = nil, avatarColor: String? = nil,
