@@ -19,6 +19,39 @@ export interface ChangelogRelease {
 
 export const BUILTIN_CHANGELOG: ChangelogRelease[] = [
   {
+    version: '0.3.4',
+    date: '2026-12-29',
+    highlightsZh: [
+      '统一静默回复契约并修复 `[无回复]` 与零宽空气泡（#526）：后台任务唤醒、定时任务、入站 Webhook 与主动检查统一采用空输出或精确 `NO_REPLY` 静默协议，不再出现多余的 `[无回复]` 或零宽空灰气泡，历史零宽消息读取时自动归一化隐藏。',
+      'Memory v3 透明有界记忆（#517）：支持单 Bot / 全局共享作用域隔离、防投毒 `WriteGuard`、可插拔记忆 Provider、`ManageMemory` 工具以及全端记忆管理界面与实时 SSE 同步。',
+      '精简提示词与工具延迟加载（#514、#516、#520、#521）：新增精简中文基础提示词预设与管理后台编辑器，CUA/GUI/浏览器重型工具按需加载，App UI 与设置链接拆入只读内置技能，并优化 `ToolSearch` 排序与上下文对齐。',
+      '桌面/Web 与移动端体验升级（#509、#515、#518、#519、#522、#523）：支持侧边栏分组拖拽排序与折叠未读呼吸圆点；删除例行任务卡片立即生效；修复 Streamable-HTTP MCP 会话延迟初始化；Android 消除富链接滚动卡顿并新增 Antigravity 工作台持久化缓存；发版流水线升级为混合并行 CI 与动态 `/latest` CDN 路由。',
+    ],
+    highlightsEn: [
+      'Unified Silent Reply Contract & Zero-Width Bubble Fix (#526): Standardizes background wakeups, scheduled routines, inbound webhooks, and proactive check-ins on empty output or exact `NO_REPLY`, eliminating spurious `[无回复]` and zero-width empty bubbles and normalizing legacy invisible-only entries cleanly on read.',
+      'Memory v3 Transparent Bounded Memory (#517): Adds per-Bot/global scope isolation, anti-poisoning `WriteGuard`, pluggable memory providers, `ManageMemory` tooling, and live-synced memory UI across Host, Web, Android, and iOS.',
+      'Prompt Compaction & Deferred Tools (#514, #516, #520, #521): Adds a compact Chinese base prompt preset with Admin UI editor, defers heavy CUA/GUI/browser schemas behind `ToolSearch`, moves App UI/settings links into an on-demand read-only skill, and improves `ToolSearch` ranking and context accounting.',
+      'Web, Desktop & Mobile Polish (#509, #515, #518, #519, #522, #523): Adds drag-and-drop sidebar section reordering and pulsing unread dots on collapsed sections; drops deleted routine cards immediately; adds lazy Streamable-HTTP MCP session init; eliminates Android rich-link scroll jank and adds persistent Antigravity workbench caching; upgrades release CI to hybrid non-Apple builds with dynamic `/latest` CDN routing.',
+    ],
+    items: [
+      {
+        zh: '统一静默回复契约（`NO_REPLY` / 空输出），修复后台唤醒 `[无回复]` 与零宽空气泡（#526）。',
+        en: 'Unified silent reply contract (`NO_REPLY` / empty output), fixing spurious `[无回复]` and zero-width bubbles (#526).',
+        platforms: ['all'],
+      },
+      {
+        zh: 'Memory v3 透明有界记忆、WriteGuard 防投毒与跨端实时同步（#517）。',
+        en: 'Memory v3 transparent bounded memory, WriteGuard, and cross-client live sync (#517).',
+        platforms: ['all'],
+      },
+      {
+        zh: '侧边栏分组拖拽排序、折叠未读呼吸圆点与删除例行任务卡片立即生效（#515、#519、#523）。',
+        en: 'Drag-and-drop sidebar section reordering, pulsing unread dot on collapsed sections, and instant routine deletion (#515, #519, #523).',
+        platforms: ['desktop', 'web'],
+      },
+    ],
+  },
+  {
     version: '0.3.3',
     date: '2026-12-29',
     highlightsZh: [
