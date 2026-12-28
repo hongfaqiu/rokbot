@@ -53,6 +53,7 @@ import {
   type VisualCronFrequency,
   type VisualCronState,
 } from '@rokbot/protocol';
+import { copyTextToClipboard } from '@/lib/clipboard';
 import { bi, formatBytes, formatListTime } from '@/lib/i18n';
 import { useRosterStore } from '@/stores/roster-store';
 import { useSessionStore } from '@/stores/session-store';
@@ -535,7 +536,7 @@ export const RoutinesSubTab: React.FC<{ agentId: string }> = ({ agentId }) => {
 
   const copyText = async (key: string, value: string, labelZh: string, labelEn: string) => {
     try {
-      await navigator.clipboard?.writeText(value);
+      await copyTextToClipboard(value);
       setCopiedKey(key);
       if (copyTimerRef.current) clearTimeout(copyTimerRef.current);
       copyTimerRef.current = setTimeout(() => setCopiedKey(null), 1500);
@@ -3060,7 +3061,7 @@ export const CanvasSubTab: React.FC<{ agentId: string }> = ({ agentId }) => {
     if (!c.publicUrl) return;
     const fullUrl = resolvePublicCanvasUrl(c.publicUrl);
     try {
-      await navigator.clipboard?.writeText(fullUrl);
+      await copyTextToClipboard(fullUrl);
       setCopiedCanvasId(c.id);
       setTimeout(() => setCopiedCanvasId((cur) => (cur === c.id ? null : cur)), 1500);
       pushToast(bi('已复制公开链接', 'Public URL copied', lang), 'success');

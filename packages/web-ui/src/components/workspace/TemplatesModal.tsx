@@ -2,6 +2,7 @@ import React, { useEffect, useState } from 'react';
 import { RokBotSelect } from '@/components/common/RokBotSelect';
 import { Copy, Download, Loader2, Share2, Sparkles, Upload } from 'lucide-react';
 import type { BotTemplate } from '@rokbot/protocol';
+import { copyTextToClipboard } from '@/lib/clipboard';
 import { bi } from '@/lib/i18n';
 import { useRosterStore } from '@/stores/roster-store';
 import { useSessionStore } from '@/stores/session-store';
@@ -104,10 +105,9 @@ export const TemplatesModal: React.FC = () => {
   const copyShareLink = (tmpl: BotTemplate) => {
     const sharePayload = JSON.stringify(tmpl);
     const shareUrl = `rokbot://template/import?data=${encodeURIComponent(sharePayload)}`;
-    if (typeof navigator !== 'undefined' && navigator.clipboard) {
-      void navigator.clipboard.writeText(shareUrl);
-    }
-    pushToast(bi('已复制分享链接', 'Copied share link', lang), 'success');
+    void copyTextToClipboard(shareUrl)
+      .then(() => pushToast(bi('已复制分享链接', 'Copied share link', lang), 'success'))
+      .catch(() => pushToast(bi('复制失败', 'Copy failed', lang), 'danger'));
   };
 
   return (
