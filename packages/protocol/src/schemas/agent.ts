@@ -138,6 +138,7 @@ export const AgentSummarySchema = z.object({
   updatedAtMs: tolerantTimestampDefault(0),
   isActive: tolerantBool(false).default(false),
   isRunning: tolerantBool(false).default(false),
+  hasRunningBackgroundWork: tolerantBool(false).optional(),
   isComposingMessage: tolerantBool(false).default(false),
   lastEntry: z.preprocess((v) => {
     if (v === null || v === undefined) return null;

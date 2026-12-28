@@ -2,6 +2,7 @@ import { createHash, createHmac } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import type Database from 'better-sqlite3';
+import { harmonyRunScope, harmonyRunSnapshot, recordHarmonyRunState } from './harmony-runs.js';
 import {
   BOT_AVATAR_STYLE_IDS,
   NOTIFICATION_SOUND_IDS,
@@ -1150,12 +1151,13 @@ export class HostDatabase {
       this.db
         .prepare(
           `UPDATE devices
-           SET device_name = ?, client_kind = ?, client_device_id = ?, bundle_id = ?, app_version = ?, token_hash = ?,
+           SET device_name = ?, platform = ?, client_kind = ?, client_device_id = ?, bundle_id = ?, app_version = ?, token_hash = ?,
                admin_trusted = ?, push_capable = ?, push_config_json = ?, revoked_at_ms = NULL, last_seen_at_ms = ?
            WHERE id = ?`,
         )
         .run(
           dev.deviceName,
+          dev.platform,
           dev.clientKind,
           dev.clientDeviceId,
           dev.bundleId,
@@ -1372,7 +1374,7 @@ export class HostDatabase {
     tx();
   }
 
-  updateAgentFields(id: string, patch: Partial<AgentRecord>): AgentRecord | null {
+  updateAgentFields(id: string, patch: Partial<AgentRecord>, runOutcome?: 'completed' | 'interrupted' | 'failed'): AgentRecord | null {
     const cur = this.getAgentRecord(id);
     if (!cur) return null;
     const next: AgentRecord = {
@@ -1420,6 +1422,7 @@ export class HostDatabase {
         next.updatedAtMs,
         id,
       );
+    if (cur.isRunning !== next.isRunning) recordHarmonyRunState(this, id, next.isRunning, runOutcome);
     return this.getAgentRecord(id);
   }
 
@@ -1439,9 +1442,11 @@ export class HostDatabase {
     const deleted: string[] = [];
     const tx = this.db.transaction(() => {
       const del = this.db.prepare('DELETE FROM agents WHERE id = ?');
+      const delSettings = this.db.prepare('DELETE FROM host_settings WHERE scope = ?');
       for (const id of ids) {
         const res = del.run(id);
         if (res.changes > 0) {
+          delSettings.run(harmonyRunScope(id));
           this.search.removeAgent(id);
           deleted.push(id);
         }
@@ -1710,6 +1715,7 @@ export class HostDatabase {
       updatedAtMs: rec.updatedAtMs,
       isActive: rec.isActive,
       isRunning: rec.isRunning,
+      hasRunningBackgroundWork: (this.getLiveBackgroundJobsForAgent?.(rec.id) ?? []).some((job) => job.status === 'running'),
       isComposingMessage: rec.isComposingMessage,
       lastEntry,
       lastMessageId,
@@ -3428,6 +3434,7 @@ export class HostDatabase {
       tasks,
       workers,
       backgroundJobs,
+      ...harmonyRunSnapshot(this, agentId, tasks),
       plan,
       goal,
       workingState,
@@ -3463,6 +3470,7 @@ export class HostDatabase {
           openTaskCount,
           blockedTaskCount,
           runningWorkerCount,
+          run: harmonyRunSnapshot(this, ag.id, tasks).run,
           activeProgress: activeProgress ?? null,
         });
       }

@@ -161,6 +161,9 @@ import { HOST_VERSION, type RpcRouter } from './rpc.js';
 import type { HostUpdatesService } from './updates.js';
 import * as voiceModule from './voice.js';
 import { handleR24ParityRoute } from './r24-routes.js';
+import { handleHarmonyLocal } from './harmony-local.js';
+import { handleHarmonyUpdate } from './harmony-updates.js';
+import { recentHarmonyRuns } from '../storage/harmony-runs.js';
 import { normalizeVoicePreference, synthesizeDemoWav, type VoiceGateway } from './voice.js';
 
 type SynthesizeSpeechAudioFn = (opts: {
@@ -721,7 +724,8 @@ export async function handleLocalRoute(
     return true;
   }
 
-  if (await handleR24ParityRoute(req, res, url, pathname, method, origin, auth, deps)) {
+  if (handleHarmonyUpdate(req, res, url, origin, deps.db) || await handleHarmonyLocal(req, res, url, auth, deps) ||
+      await handleR24ParityRoute(req, res, url, pathname, method, origin, auth, deps)) {
     return true;
   }
 
@@ -2747,8 +2751,12 @@ export async function handleLocalRoute(
     const body = (await readJson(req, 64 * 1024)) as Record<string, unknown>;
     const push = (body.push as Record<string, unknown> | undefined) ?? auth.device.pushConfig;
     const provider = String(push.provider ?? 'none');
+    const harmony = auth.device.platform === 'harmonyos' || auth.device.clientKind === 'harmonyos';
+    if (provider === 'huawei' && (!harmony || typeof push.huaweiToken !== 'string' || !push.huaweiToken ||
+        push.huaweiToken.length > 4096)) throw badRequest('invalid Huawei device registration');
+    if (harmony && typeof body.foreground === 'boolean') deps.bus.setDeviceForeground(auth.device.id, body.foreground);
     if (provider !== 'none') {
-      const hasTarget = Boolean(push.barkUrl || push.fcmToken || push.ntfyUrl || push.endpoint || push.webhookUrl || push.deviceToken);
+      const hasTarget = Boolean(push.barkUrl || push.fcmToken || push.ntfyUrl || push.endpoint || push.webhookUrl || push.deviceToken || provider === 'huawei');
       if (!hasTarget) throw badRequest(`push provider ${provider} requires a token or URL`);
     }
     if (typeof body.locale === 'string' && body.locale.trim().length > 0 && body.locale.trim().length <= 32) {
@@ -2760,7 +2768,7 @@ export async function handleLocalRoute(
       )
       .run(
         typeof body.name === 'string' ? body.name : auth.device.deviceName,
-        typeof body.kind === 'string' ? body.kind : auth.device.clientKind,
+        harmony ? 'harmonyos' : typeof body.kind === 'string' ? body.kind : auth.device.clientKind,
         typeof body.bundleId === 'string' ? body.bundleId : auth.device.bundleId,
         typeof body.appVersion === 'string' ? body.appVersion : auth.device.appVersion,
         body.pushCapable !== undefined ? (body.pushCapable ? 1 : 0) : auth.device.pushCapable ? 1 : 0,
@@ -3209,7 +3217,10 @@ export async function handleLocalRoute(
     const agentId = decodeURIComponent(tasksMatch[1]!);
     const rec = deps.auth.assertAgentAccess(auth, agentId);
     if (!tasksMatch[2] && method === 'GET') {
-      sendJson(res, 200, { ok: true, snapshot: deps.db.getAgentProgressSnapshot(agentId) });
+      const snapshot = deps.db.getAgentProgressSnapshot(agentId);
+      const history = url.searchParams.get('history') === '1';
+      const recentRuns = history ? recentHarmonyRuns(deps.db, agentId).filter((run) => run.state === 'ended').slice(0, 20) : undefined;
+      sendJson(res, 200, { ok: true, snapshot: snapshot && history ? { ...snapshot, recentRuns } : snapshot });
       return true;
     }
     if (tasksMatch[2] === '/mutate' && method === 'POST') {

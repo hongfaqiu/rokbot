@@ -2,6 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { randomInt, timingSafeEqual } from 'node:crypto';
 import type { IncomingMessage } from 'node:http';
+import { HarmonyPairing } from './harmony-pairing.js';
 import { HostDatabase, type DeviceRow, type UserRole, type UserRow } from '../storage/db.js';
 import { hashPassword, verifyPassword } from './passwords.js';
 import {
@@ -72,6 +73,7 @@ export interface PairResult {
 }
 
 export class AuthService {
+  readonly harmonyPairing = new HarmonyPairing();
   private readonly pairFailures = new Map<string, { count: number; resetAt: number }>();
 
   constructor(
@@ -339,7 +341,9 @@ export class AuthService {
     }
 
     const hasPairingKey = typeof req.pairingKey === 'string' && req.pairingKey.trim().length > 0;
-    if (hasPairingKey) {
+    const rawPlatform = typeof req.platform === 'string' ? req.platform.toLowerCase() : 'desktop';
+    const clientKind = typeof req.clientKind === 'string' ? req.clientKind.toLowerCase() : rawPlatform;
+    if (hasPairingKey && clientKind !== 'harmonyos') {
       throw new HttpError(410, 'pairing-code authentication has been removed; sign in with username and password');
     }
 
@@ -349,7 +353,7 @@ export class AuthService {
     }
 
     const password = typeof req.password === 'string' ? req.password : '';
-    if (!password) {
+    if (!password && !hasPairingKey) {
       throw new HttpError(400, 'username and password are required');
     }
     if (password.length > 128) {
@@ -357,21 +361,21 @@ export class AuthService {
     }
 
     const usernameTrimmed = typeof req.username === 'string' ? req.username.trim() : '';
-    const user = usernameTrimmed.length > 0
-      ? this.db.getUserByUsername(usernameTrimmed)
-      : this.db.getFirstAdminUser();
+    const user = hasPairingKey
+      ? this.db.getUserById(this.harmonyPairing.redeem(req.pairingKey!.trim().toUpperCase()))
+      : usernameTrimmed.length > 0
+        ? this.db.getUserByUsername(usernameTrimmed)
+        : this.db.getFirstAdminUser();
 
-    if (!user || !verifyPassword(password, user.passwordHash)) {
+    if (!user || (!hasPairingKey && !verifyPassword(password, user.passwordHash))) {
       this.recordPairFailure(remoteIp);
       throw new HttpError(401, 'invalid credentials');
     }
 
-    const rawPlatform = typeof req.platform === 'string' ? req.platform.toLowerCase() : 'desktop';
-    const clientKind = typeof req.clientKind === 'string' ? req.clientKind.toLowerCase() : rawPlatform;
     // Per API_CONTRACT §1.2: Android client sends platform="desktop" with clientKind="android"
     const resolvedPlatform =
-      clientKind === 'android'
-        ? 'android'
+      clientKind === 'android' || clientKind === 'harmonyos'
+        ? clientKind
         : ['desktop', 'android', 'ios', 'web'].includes(rawPlatform)
           ? rawPlatform
           : 'desktop';
@@ -382,6 +386,10 @@ export class AuthService {
         : uuid();
 
     let existingDevice = this.db.findDeviceByInstall(resolvedPlatform, clientDeviceId, user.id);
+    if (!existingDevice && resolvedPlatform === 'harmonyos') {
+      const legacy = this.db.findDeviceByInstall('desktop', clientDeviceId, user.id);
+      if (legacy?.clientKind === 'harmonyos') existingDevice = legacy;
+    }
     if (!existingDevice && typeof req.reuseDeviceId === 'string' && req.reuseDeviceId.trim()) {
       const candidate = this.db.getDeviceById(req.reuseDeviceId.trim());
       if (candidate && candidate.userId === user.id && candidate.platform === resolvedPlatform) {
@@ -413,7 +421,7 @@ export class AuthService {
       bundleId: typeof req.bundleId === 'string' ? req.bundleId : '',
       appVersion: typeof req.appVersion === 'string' ? req.appVersion : '',
       tokenHash,
-      adminTrusted: user.role === 'admin',
+      adminTrusted: user.role === 'admin' && !hasPairingKey,
       pushCapable: existingDevice?.pushCapable ?? false,
       pushConfig: existingDevice?.pushConfig ?? { provider: 'none' },
       revokedAtMs: null,

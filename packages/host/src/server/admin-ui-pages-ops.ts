@@ -1673,9 +1673,17 @@ export const ADMIN_UI_PAGES_OPS_JS = `
       '<div style="display:flex;flex-direction:column;align-items:center;justify-content:center;gap:8px">' +
       '<div class="qr-box">' + opsRenderQrSafe(deepLink, hostOrigin, 148) + '</div>' +
       '<span style="font-size:12px;color:var(--text-secondary)">' + t('扫码一键填入 Host 地址', 'Scan to fill Host URL') + '</span>' +
+      '<button type="button" class="btn btn-secondary btn-xs" id="harmonyPairBtn">' + t('配对鸿蒙设备', 'Pair HarmonyOS device') + '</button>' +
+      '<div id="harmonyPairResult" data-private aria-live="polite"></div>' +
       '</div>' +
       '</div>' +
       '</div>' +
+      '<form class="card" id="harmonyPushForm">' +
+      '<label class="field-label" for="harmonyPushFile">Huawei Push Kit · AGC JSON</label>' +
+      '<div class="row"><input type="file" accept=".json,application/json" id="harmonyPushFile" />' +
+      '<button class="btn btn-secondary btn-xs" type="submit">' + t('保存', 'Save') + '</button>' +
+      '<button class="btn btn-secondary btn-xs" type="button" id="harmonyPushClear">' + t('移除配置', 'Remove configuration') + '</button>' +
+      '<span id="harmonyPushStatus" aria-live="polite"></span></div></form>' +
 
       (function () {
         var tc = state.tailcatNet;
@@ -1829,6 +1837,51 @@ export const ADMIN_UI_PAGES_OPS_JS = `
   }
 
   function bindDevicesEvents() {
+    var pairBtn = document.getElementById('harmonyPairBtn');
+    var pairResult = document.getElementById('harmonyPairResult');
+    if (pairBtn && pairResult) pairBtn.onclick = async function () {
+      pairBtn.disabled = true;
+      try {
+        var pair = await api('/harmony/pairing', { method: 'POST' });
+        pairResult.innerHTML = '<div class="qr-box">' + opsRenderQrSafe(pair.pairUri, '', 168) +
+          '</div><div class="mono" style="text-align:center">' + esc(pair.pairingKey) + '</div>';
+        setTimeout(function () {
+          pairResult.textContent = '';
+          pairBtn.disabled = false;
+        }, Math.max(0, pair.expiresAtMs - Date.now()));
+      } catch (e) {
+        pairResult.textContent = e.message;
+        pairBtn.disabled = false;
+      }
+    };
+    var pushForm = document.getElementById('harmonyPushForm');
+    var pushStatus = document.getElementById('harmonyPushStatus');
+    if (pushForm && pushStatus) {
+      var showPushStatus = function (data) {
+        pushStatus.textContent = data.configured ? t('已配置', 'Configured') : t('未配置', 'Unconfigured');
+      };
+      api('/harmony/push').then(showPushStatus).catch(function (e) { pushStatus.textContent = e.message; });
+      var savePush = async function (account) {
+        var buttons = pushForm.querySelectorAll('button');
+        buttons.forEach(function (btn) { btn.disabled = true; });
+        try {
+          showPushStatus(await api('/harmony/push', { method: 'PUT', body: JSON.stringify({ serviceAccount: account }) }));
+          pushForm.reset();
+        } catch (e) { pushStatus.textContent = e.message; }
+        finally { buttons.forEach(function (btn) { btn.disabled = false; }); }
+      };
+      pushForm.onsubmit = async function (e) {
+        e.preventDefault();
+        var file = document.getElementById('harmonyPushFile').files[0];
+        if (!file || file.size > 32768) {
+          pushStatus.textContent = t('请选择 AGC 服务账号 JSON', 'Select an AGC service account JSON file');
+          return;
+        }
+        try { await savePush(JSON.parse(await file.text())); }
+        catch (err) { pushStatus.textContent = t('无法读取 AGC JSON', 'Unable to read AGC JSON'); }
+      };
+      document.getElementById('harmonyPushClear').onclick = function () { void savePush(null); };
+    }
     var cpHost = document.getElementById('copyHostUrlBtn');
     if (cpHost) cpHost.onclick = function () {
       var inp = document.getElementById('clientHostUrlInput');
@@ -2225,6 +2278,18 @@ export const ADMIN_UI_PAGES_OPS_JS = `
 
       '<div class="section-head"><span class="section-title">' + t('平台版本清单', 'Platform Versions') + '</span></div>' +
       '<div class="card-flush" style="margin-bottom:16px">' + rowsHtml + '</div>' +
+      '<form class="card" id="harmonyReleaseForm">' +
+      '<h2>HarmonyOS NEXT</h2><div class="grid-3">' +
+      '<label>' + t('安装包', 'Package') + '<input class="input" type="file" name="file" accept=".hap,.app" required /></label>' +
+      '<label>Version name<input class="input" name="versionName" maxlength="64" required /></label>' +
+      '<label>Version code<input class="input" type="number" min="1" name="versionCode" required /></label>' +
+      '<label>Bundle name<input class="input" name="bundleName" value="dev.rokbot.local" required /></label>' +
+      '<label>' + t('发布通道', 'Release track') + '<select class="select" name="track"><option>stable</option><option>nightly</option><option>dogfood</option></select></label>' +
+      '<label>AppGallery URL<input class="input" name="appGalleryUrl" /></label>' +
+      '<label>' + t('企业安装链接', 'Enterprise install URL') + '<input class="input" name="enterpriseInstallUrl" /></label>' +
+      '<label>' + t('发布说明', 'Release notes') + '<textarea class="input" name="releaseNotes" maxlength="2048"></textarea></label></div>' +
+      '<div class="row"><button type="submit" class="btn btn-secondary btn-sm">' + t('上传并发布', 'Upload and publish') +
+      '</button><span id="harmonyReleaseStatus" aria-live="polite"></span></div></form>' +
 
       '<div class="card">' +
       '<div class="row" style="justify-content:space-between;align-items:center">' +
@@ -2246,6 +2311,32 @@ export const ADMIN_UI_PAGES_OPS_JS = `
   }
 
   function bindUpdatesEvents() {
+    var harmonyForm = document.getElementById('harmonyReleaseForm');
+    if (harmonyForm) {
+      var harmonyStatus = document.getElementById('harmonyReleaseStatus');
+      var harmonySubmit = harmonyForm.querySelector('button');
+      api('/harmony/releases').then(function (result) {
+        harmonyStatus.textContent = Object.keys(result.releases).map(function (track) {
+          return track + ': ' + result.releases[track].versionName;
+        }).join(' · ');
+      }).catch(function (e) { harmonyStatus.textContent = e.message; });
+      harmonyForm.onsubmit = async function (e) {
+        e.preventDefault();
+        var data = new FormData(harmonyForm);
+        var file = data.get('file');
+        if (!(file instanceof File) || !file.size) return;
+        data.delete('file');
+        var params = new URLSearchParams(data);
+        params.set('filename', file.name);
+        harmonySubmit.disabled = true;
+        try {
+          var result = await api('/harmony/releases?' + params, { method: 'POST', body: file,
+            headers: { 'Content-Type': 'application/octet-stream' } });
+          harmonyStatus.textContent = params.get('track') + ': ' + result.release.versionName;
+        } catch (err) { harmonyStatus.textContent = err.message; }
+        finally { harmonySubmit.disabled = false; }
+      };
+    }
     var hostModalBtn = document.getElementById('updPageHostModalBtn');
     if (hostModalBtn) hostModalBtn.onclick = function () { void openSystemUpdateModal(false); };
     var boxModalBtn = document.getElementById('updPageBoxModalBtn');

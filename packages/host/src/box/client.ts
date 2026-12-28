@@ -2035,6 +2035,12 @@ export class BoxManager {
     };
   }
 
+  isHarmonyVncDevice(deviceId?: string, userId?: string): boolean {
+    const device = deviceId ? this.db.getDeviceById(deviceId) : null;
+    return Boolean(device && device.userId === userId && device.revokedAtMs === null &&
+      (device.platform === 'harmonyos' || device.clientKind === 'harmonyos'));
+  }
+
   revokeTicketsForDevice(deviceId: string): number {
     let removed = 0;
     for (const [k, v] of this.vncTickets) {

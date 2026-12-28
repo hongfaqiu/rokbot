@@ -1,4 +1,7 @@
 import { createHash } from 'node:crypto';
+import { hasHuaweiAccount, setHuaweiAccount } from '../notifications/harmony-push.js';
+import { harmonyRunScope } from '../storage/harmony-runs.js';
+import { listHarmonyReleases, publishHarmonyUpdate } from './harmony-updates.js';
 import dns from 'node:dns';
 import fs from 'node:fs';
 import net from 'node:net';
@@ -1284,6 +1287,30 @@ export async function handleAdminApi(
   /* ---------------------- Authenticated Admin Routes ---------------------- */
   const auth = deps.auth.authenticateAdminSession(req, true);
 
+  if (sub === '/harmony/pairing' && method === 'POST') {
+    const remoteIp = req.socket.remoteAddress ?? '127.0.0.1';
+    adminRateLimiter.consumeOrThrow(`harmony-pair:${auth.user.id}:${remoteIp}`, 3, 60_000, 'too many pairing requests');
+    const pair = deps.auth.harmonyPairing.issue(auth.user.id, deps.origin ?? url.origin);
+    sendJson(res, 201, pair, { 'Cache-Control': 'no-store' });
+    return true;
+  }
+
+  if (sub === '/harmony/push' && (method === 'GET' || method === 'PUT')) {
+    if (method === 'PUT') {
+      const body = await readJson(req, 64 * 1024) as { serviceAccount?: unknown };
+      setHuaweiAccount(deps.db, body.serviceAccount);
+    }
+    sendJson(res, 200, { ok: true, configured: hasHuaweiAccount(deps.db) });
+    return true;
+  }
+  if (sub === '/harmony/releases' && (method === 'GET' || method === 'POST')) {
+    const result = method === 'POST'
+      ? { release: await publishHarmonyUpdate(req, url, deps.db) }
+      : { releases: listHarmonyReleases(deps.db) };
+    sendJson(res, 200, { ok: true, ...result });
+    return true;
+  }
+
   if (sub === '/pairing-keys' || /^\/pairing-keys\/[^/]+$/.test(sub)) {
     throw new HttpError(410, 'pairing-code authentication has been removed; sign in with username and password');
   }
@@ -1532,8 +1559,11 @@ export async function handleAdminApi(
       }
       try {
         deps.db.db
-          .prepare('DELETE FROM host_settings WHERE scope IN (?, ?, ?) OR scope LIKE ?')
-          .run(`user:${targetId}`, `migrate_tokens:${targetId}`, `migrate_packages:${targetId}`, `draft:${targetId}:%`);
+          .prepare('DELETE FROM host_settings WHERE scope IN (?, ?, ?, ?) OR scope LIKE ?')
+          .run(`user:${targetId}`, `migrate_tokens:${targetId}`, `migrate_packages:${targetId}`,
+            `harmony:connector-permissions:${targetId}`, `draft:${targetId}:%`);
+        const deleteScope = deps.db.db.prepare('DELETE FROM host_settings WHERE scope = ?');
+        for (const agent of ownedAgents) deleteScope.run(harmonyRunScope(agent.id));
       } catch {
         // ignore
       }

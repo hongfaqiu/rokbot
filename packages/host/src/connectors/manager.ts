@@ -2041,6 +2041,18 @@ export class ConnectorsManager {
       }
     }
 
+    if (connectorId) {
+      const prefs = this.db.getJsonScope<Record<string, Record<string, ToolPermissionLevel>>>(
+        `harmony:connector-permissions:${userId}`, {},
+      );
+      const decision = prefs[connectorId]?.[toolName] ?? prefs[connectorId]?.[rawTool];
+      if (decision === 'allow' || decision === 'ask' || decision === 'deny') {
+        const reason = 'User connector tool preference';
+        this.recordAudit({ agentId, requestId, toolName, command: cmdText, decision, reason });
+        return { decision, ruleId: null, reason };
+      }
+    }
+
     // 4. Scoped auto-approve rules (user-owned rules, plus global allow/ask rules for admin only)
     for (const rule of rules) {
       if (ruleMatches(rule)) {

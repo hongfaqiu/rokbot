@@ -2797,7 +2797,8 @@ code{background:#0f1217;padding:2px 6px;border-radius:6px}</style></head>
     }
 
     const cookies = parseCookies(req.headers.cookie);
-    const ticket = url.searchParams.get('ticket') ?? cookies[`rokbot_vnc_${parsed.slot}`];
+    const queryTicket = url.searchParams.get('ticket');
+    const ticket = queryTicket ?? cookies[`rokbot_vnc_${parsed.slot}`];
     const valid = this.boxManager.validateVncTicket(ticket);
     if (!valid && this.boxManager.isBoxDisabled()) {
       socket.write('HTTP/1.1 503 Service Unavailable\r\nConnection: close\r\n\r\n');
@@ -2820,7 +2821,9 @@ code{background:#0f1217;padding:2px 6px;border-radius:6px}</style></head>
         return [];
       }
     })();
-    if (originHeader && !resolveAllowedCorsOrigin(req, extraCors)) {
+    const harmonyOrigin = originHeader === 'null' && Boolean(queryTicket) &&
+      this.boxManager.isHarmonyVncDevice(valid.deviceId, valid.userId);
+    if (originHeader && !harmonyOrigin && !resolveAllowedCorsOrigin(req, extraCors)) {
       socket.write('HTTP/1.1 403 Forbidden\r\nConnection: close\r\n\r\n');
       socket.destroy();
       return;
