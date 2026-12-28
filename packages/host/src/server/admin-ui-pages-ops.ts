@@ -264,6 +264,9 @@ export const ADMIN_UI_PAGES_OPS_JS = `
       '<p style="margin:-4px 0 16px;font-size:11.5px;color:var(--text-muted);line-height:1.5">' +
       t('必须是位于宿主工作目录或允许的额外根目录内的绝对路径，禁止包含 <code>..</code>，不能指向其他 Bot 的默认隔离目录或共享根目录本身。设置显式覆盖后，即使全局处于 <code>shared</code> 模式，该 Bot 的允许根目录也会收敛到该目录。', 'Must be an absolute path inside hostWorkspaceDir or hostAllowedRoots, without <code>..</code>, and cannot point to another Bot default isolated directory or the shared root itself. Setting an override narrows this Bot allowed roots even when global mode is <code>shared</code>.') +
       '</p>' +
+      '<p style="margin:-10px 0 16px;font-size:11.5px;color:var(--text-muted);line-height:1.5">' +
+      t('注意：workspaceDir 只限制文件工具与 shell 默认 cwd。Shell 隔离需要设置环境变量 <code>ROKBOT_HOST_SANDBOX=workspace-write</code>（bwrap / Seatbelt）；未设置时 <code>box_exec</code> 仍可读写工作目录之外的文件。即使开启沙箱，读取共享目录仍然可行（--ro-bind / /），<code>os.tmpdir()</code> 保持可写；后台 <code>box_exec</code>（background: true）目前不会被包进操作系统沙箱。', 'Note: workspaceDir only confines the file tools and the default shell cwd. Shell confinement requires <code>ROKBOT_HOST_SANDBOX=workspace-write</code> (bwrap / Seatbelt); without it <code>box_exec</code> can still read and write outside the workspace dir. Even with the sandbox, reads of shared directories remain possible (--ro-bind / /) and <code>os.tmpdir()</code> stays writable; background <code>box_exec</code> (background: true) is not wrapped in the OS sandbox.') +
+      '</p>' +
       '<div class="row" style="justify-content:space-between">' +
       '<button type="button" class="btn btn-secondary btn-sm" id="bwClearBtn">' + t('清除覆盖', 'Clear Override') + '</button>' +
       '<button type="submit" class="btn btn-sm">' + t('保存工作目录', 'Save Workspace Dir') + '</button>' +
