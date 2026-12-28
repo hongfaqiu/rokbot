@@ -26,7 +26,7 @@ import {
   synthesizeSpeechFromConfigWithResult,
   transcribeAudioDirect,
 } from '../server/external-services.js';
-import type { TolerantTranscriptEntry } from '@rokbot/protocol';
+import type { ExecutionMode, TolerantTranscriptEntry } from '@rokbot/protocol';
 import { estimateMp3DurationMs, stripMarkdownForSpeech, synthesizeSpeechAudio } from '../server/voice.js';
 import { resolveLocalToolPermission, type HostDatabase } from '../storage/db.js';
 import { getDecryptedEnvForAgent } from '../server/r24-routes.js';
@@ -2500,6 +2500,7 @@ export interface ToolRunnerHooks {
   }) => Promise<Record<string, unknown>>;
   toolSpills?: ToolSpillStore;
   backgroundJobs?: BackgroundJobManager;
+  getExecutionMode?: (agentId: string, userId: string) => ExecutionMode;
   shellSessions?: PersistentShellTracker;
   planMode?: PlanModeManager;
   workingState?: WorkingStateProjector;
@@ -5796,6 +5797,11 @@ export class ToolRunner {
           ? rawType
           : 'generalPurpose';
       const maxSteps = typeof args.maxSteps === 'number' ? Math.max(1, Math.min(64, Math.floor(args.maxSteps))) : 24;
+      const mode = this.hooks.getExecutionMode?.(convId, userId);
+      const effectiveFork =
+        typeof args.fork === 'boolean'
+          ? args.fork
+          : mode === 'adaptive' && rawType !== 'explore' && subagentType !== 'computerUse';
       if (args.run_in_background === true && this.hooks.spawnBackgroundSubagentFn) {
         const bg = this.hooks.spawnBackgroundSubagentFn({
           parentAgentId: agentId,
@@ -5804,7 +5810,7 @@ export class ToolRunner {
           prompt,
           subagentType,
           maxSteps,
-          ...(args.fork === true ? { fork: true } : {}),
+          ...(effectiveFork ? { fork: true } : {}),
           ...(args.worktree === true ? { worktree: true } : {}),
           bubbleApprovals: typeof args.bubbleApprovals === 'boolean' ? args.bubbleApprovals : true,
         });
@@ -5823,7 +5829,7 @@ export class ToolRunner {
         prompt,
         subagentType,
         maxSteps,
-        ...(args.fork === true ? { fork: true } : {}),
+        ...(effectiveFork ? { fork: true } : {}),
         ...(args.worktree === true ? { worktree: true } : {}),
         ...(args.bubbleApprovals === true ? { bubbleApprovals: true } : {}),
       });
@@ -6377,6 +6383,11 @@ export class ToolRunner {
           ? rawType
           : 'generalPurpose'
       ) as PromptRole;
+      const mode = this.hooks.getExecutionMode?.(convId, userId);
+      const effectiveFork =
+        typeof args.fork === 'boolean'
+          ? args.fork
+          : mode === 'adaptive' && rawType !== 'explore' && subagentType !== 'computerUse';
       if (this.hooks.spawnBackgroundSubagentFn) {
         const bg = this.hooks.spawnBackgroundSubagentFn({
           parentAgentId: agentId,
@@ -6384,7 +6395,7 @@ export class ToolRunner {
           userId,
           prompt,
           subagentType,
-          ...(args.fork === true ? { fork: true } : {}),
+          ...(effectiveFork ? { fork: true } : {}),
           ...(args.worktree === true ? { worktree: true } : {}),
           bubbleApprovals: typeof args.bubbleApprovals === 'boolean' ? args.bubbleApprovals : true,
         });
@@ -6408,7 +6419,7 @@ export class ToolRunner {
           userId,
           prompt,
           subagentType,
-          ...(args.fork === true ? { fork: true } : {}),
+          ...(effectiveFork ? { fork: true } : {}),
           ...(args.worktree === true ? { worktree: true } : {}),
           ...(args.bubbleApprovals === true ? { bubbleApprovals: true } : {}),
         });
@@ -6688,6 +6699,83 @@ export class ToolRunner {
           });
           this.hooks.onProgressStateChanged?.(convId);
           return { output: { ok: true, background: true, job } };
+        }
+      }
+      const autoPromoteMs = Number(process.env.ROKBOT_AUTO_BG_PROMOTE_MS ?? 15_000);
+      if (
+        this.hooks.backgroundJobs &&
+        args.background !== true &&
+        args.background !== false &&
+        args.waitForCompletion !== true &&
+        !sessionId &&
+        Number.isFinite(autoPromoteMs) &&
+        autoPromoteMs > 0 &&
+        (typeof args.timeoutMs !== 'number' || args.timeoutMs > autoPromoteMs) &&
+        this.hooks.getExecutionMode?.(convId, userId) === 'adaptive'
+      ) {
+        const hostClient = this.boxManager.getClientForAgent(convId, userId);
+        if (hostClient instanceof HostLocalBoxClient) {
+          const caps = this.boxManager.resolveExecutionCapabilitiesForAgent(convId, userId);
+          const rawCwd = typeof args.cwd === 'string' ? args.cwd : undefined;
+          let resolvedCwd = caps.workspaceRoot;
+          const hasExplicitCwd = Boolean(rawCwd && rawCwd.trim());
+          if (hasExplicitCwd) {
+            try {
+              resolvedCwd = hostClient.resolvePath(rawCwd!);
+            } catch (err) {
+              return {
+                output: { error: err instanceof Error ? err.message : String(err) },
+                isError: true,
+              };
+            }
+          }
+          if (resolvedCwd && (!hasExplicitCwd || resolvedCwd === caps.workspaceRoot)) {
+            fs.mkdirSync(resolvedCwd, { recursive: true });
+          }
+          const sanitizedBaseEnv = sanitizeHostChildEnv(process.env);
+          const bgShellCmd = process.platform === 'win32' ? (process.env.ComSpec || 'cmd.exe') : '/bin/sh';
+          const bgShellArgs = process.platform === 'win32' ? ['/c', cmd] : ['-c', cmd];
+          const wrappedBg = wrapCommandWithOsSandbox(bgShellCmd, bgShellArgs, {
+            mode: resolveHostSandboxMode(),
+            workspaceRoot: caps.workspaceRoot,
+            allowedRoots: hostClient.getAllowedRoots(),
+          });
+          const autoRes = await this.hooks.backgroundJobs.runWithAutoPromote({
+            agentId: convId,
+            command: cmd,
+            cwd: resolvedCwd,
+            baseEnv: sanitizedBaseEnv,
+            env,
+            secretsToScrub: plaintexts,
+            spawnCommand: wrappedBg.cmd,
+            spawnArgs: wrappedBg.args,
+            timeoutMs: typeof args.timeoutMs === 'number' ? args.timeoutMs : undefined,
+            promoteAfterMs: autoPromoteMs,
+            signal: opts?.signal,
+          });
+          if (!autoRes.promoted) {
+            return {
+              output: {
+                exitCode: autoRes.exitCode,
+                stdout: autoRes.stdout,
+                stderr: autoRes.stderr,
+                durationMs: autoRes.durationMs,
+                ...(autoRes.killed ? { killed: true } : {}),
+              },
+              isError: autoRes.exitCode !== 0,
+            };
+          }
+          this.hooks.onProgressStateChanged?.(convId);
+          return {
+            output: {
+              ok: true,
+              background: true,
+              promotedToBackground: true,
+              job: autoRes.job,
+              partialOutput: autoRes.partialOutput,
+              note: `Command exceeded ${Math.round(autoPromoteMs / 1000)}s and was promoted to background job ${autoRes.job.jobId}. Continue other work or call read_background_job / list_background_jobs; you will be notified automatically when it exits.`,
+            },
+          };
         }
       }
       if (sessionId && args.resetSession === true) {

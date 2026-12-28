@@ -747,3 +747,43 @@ export class WorkerResourceLock {
     return this.holders.get(resourceKey);
   }
 }
+
+const NEW_TASK_ZH_RE =
+  /^(?:另外|顺便|顺带|同时|与此同时|对了|顺手|别忘了)[，,、\s]*(?:帮我|请|去|再|查|看|搜|统计|写|跑|检查|问|测|查一下|看一下|搜一下|找一下|拉一下|查查|看看|算一下)/;
+const NEW_TASK_EN_RE =
+  /^(?:also|by the way|btw|meanwhile|separately|in parallel)[,\s]+(?:can you |could you |please )?(?:check|look up|search|inspect|find|run|count|fetch|summarize|investigate|test|query|list)\b/i;
+const MODIFY_ACTIVE_TASK_RE =
+  /(?:改成|换成|修改成|改一下刚才|不对|不是这个|漏了|少了个|加上这个|别用|不要用|取消刚才|先停|停一下|\b(?:instead|change that|modify that|wrong one|not that|add this to it)\b)/i;
+
+/**
+ * Conservative 0ms heuristic for obvious independent new tasks sent while the main turn
+ * is busy, used when no `decisionGate` model is configured.
+ */
+export function isIndependentNewTaskHeuristic(incomingText: string): boolean {
+  const s = String(incomingText ?? '').trim();
+  if (s.length < 6 || s.length > 500) return false;
+  if (isStatusCheckMessage(s) || isCancelOrRedirectToolMessage(s) || isUnrelatedChatMessage(s)) {
+    return false;
+  }
+  if (MODIFY_ACTIVE_TASK_RE.test(s)) return false;
+  return NEW_TASK_ZH_RE.test(s) || NEW_TASK_EN_RE.test(s);
+}
+
+const PHANTOM_DISPATCH_ZH_RE =
+  /(?:我先去|我现在去|我去|这就去|马上去|马上帮你|我来帮你|正在帮你|已派出|已经派出|已转交|重新派一次|先去统计|先去查|先去排查|先去看看).{0,80}(?:再告诉你|稍后|完成后|结果发给你|回复你|查一下|统计|看看|处理|(?<!安)排查|汇报|告诉你|同步给你)/;
+const PHANTOM_DISPATCH_EN_RE =
+  /\b(?:i(?:'ll| will) (?:go |start )?(?:check|investigate|run|count|look into|dispatch|inspect)|dispatched|re-?dispatched|starting that now)\b.{0,80}\b(?:get back to you|let you know|shortly|once done|when it finishes|report back|in a moment)\b/i;
+
+/**
+ * Detect short replies that promise background/deferred execution without delivering a
+ * concrete result, so the kernel guardrail can prevent phantom dispatches when zero tools
+ * and zero background workers were actually started.
+ */
+export function detectPhantomDispatchText(text: string): boolean {
+  const s = String(text ?? '').trim();
+  if (!s || s.length > 260) return false;
+  if (s.includes('```') || /\n\s*[-*]\s+/.test(s) || /\|\s*[^|]+\s*\|/.test(s)) return false;
+  // Exclude questions asking the user for clarification/confirmation
+  if (/[？?]\s*$/.test(s)) return false;
+  return PHANTOM_DISPATCH_ZH_RE.test(s) || PHANTOM_DISPATCH_EN_RE.test(s);
+}

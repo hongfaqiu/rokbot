@@ -120,10 +120,10 @@ describe('Admin /admin/api/tenant-settings persistence across global defaults & 
     expect(globalRaw.timeZone).toBeUndefined();
     expect(globalRaw.suggestions).toBeUndefined();
 
-    // 7. Admin UI HTML exposes both dualBrainFrontdesk and adaptiveRouting switches
+    // 7. Admin UI HTML exposes both executionMode selector (dualBrainFrontdeskCard) and adaptiveRouting switch
     const adminHtml = await (await fetch(`${server.url}/admin/`)).text();
     expect(adminHtml).toContain('dualBrainFrontdeskCard');
-    expect(adminHtml).toContain('dualBrainFrontdeskToggle');
+    expect(adminHtml).toContain('executionModeSelect');
     expect(adminHtml).toContain('tsDualBrainFrontdesk');
     expect(adminHtml).toContain('adaptiveRoutingCard');
   });

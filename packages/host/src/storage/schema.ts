@@ -76,6 +76,7 @@ CREATE TABLE IF NOT EXISTS agents (
   is_hidden_from_sidebar INTEGER NOT NULL DEFAULT 0,
   origin TEXT NOT NULL DEFAULT 'user',
   is_group INTEGER NOT NULL DEFAULT 0,
+  execution_mode TEXT NOT NULL DEFAULT 'inherit',
   voice_json TEXT NOT NULL DEFAULT '{}',
   created_at_ms INTEGER NOT NULL,
   updated_at_ms INTEGER NOT NULL
@@ -788,6 +789,7 @@ export function openSqlite(dbPath: string): Database.Database {
   db.exec(SCHEMA_SQL);
   ensureColumn(db, 'agents', 'avatar_style', "TEXT NOT NULL DEFAULT 'orb'");
   ensureColumn(db, 'agents', 'instructions', "TEXT NOT NULL DEFAULT ''");
+  ensureColumn(db, 'agents', 'execution_mode', "TEXT NOT NULL DEFAULT 'inherit'");
   ensureColumn(db, 'connectors', 'catalog_id', 'TEXT');
   ensureColumn(db, 'connectors', 'category', "TEXT NOT NULL DEFAULT 'custom'");
   ensureColumn(db, 'connectors', 'tools_json', "TEXT NOT NULL DEFAULT '[]'");

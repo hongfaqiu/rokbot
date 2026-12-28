@@ -8,7 +8,9 @@ import {
   derivePendingAction,
   normalizeLocaleCode,
   type AgentSummary,
+  type AgentExecutionMode,
   type BotAvatarStyle,
+  type ExecutionMode,
   type ExternalMemoryProviderKind,
   type ExternalMemoryProviderMode,
   type HostSettings,
@@ -193,6 +195,7 @@ export interface AgentRecord {
   isHiddenFromSidebar: boolean;
   origin: string;
   isGroup: boolean;
+  executionMode?: AgentExecutionMode;
   voice: Record<string, unknown>;
   createdAtMs: number;
   updatedAtMs: number;
@@ -208,6 +211,7 @@ export const DEFAULT_HOST_SETTINGS: HostSettings = {
   autoReviewInstructions: { isEnabled: false, allowInstructions: [], blockInstructions: [] },
   localToolPermission: 'ask',
   highRiskCommandApprovalEnabled: true,
+  executionMode: 'adaptive',
   dualBrainFrontdesk: false,
   webauthnProxyEnabled: true,
   pinnedAgentIds: [],
@@ -242,6 +246,29 @@ export const USER_SCOPED_SETTING_KEYS = new Set<string>([
 ]);
 
 const FORBIDDEN_RECORD_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
+
+export function normalizeExecutionMode(raw: unknown): ExecutionMode | undefined {
+  if (raw === 'adaptive' || raw === 'single' || raw === 'frontdesk') return raw;
+  return undefined;
+}
+
+export function normalizeAgentExecutionMode(raw: unknown): AgentExecutionMode {
+  if (raw === 'adaptive' || raw === 'single' || raw === 'frontdesk' || raw === 'inherit') return raw;
+  return 'inherit';
+}
+
+export function resolveEffectiveExecutionMode(
+  hostSettings: Pick<HostSettings, 'executionMode' | 'dualBrainFrontdesk'>,
+  agent?: Pick<AgentRecord, 'executionMode'> | null,
+): ExecutionMode {
+  if (process.env.ROKBOT_DUAL_BRAIN_FRONTDESK === '1') return 'frontdesk';
+  if (process.env.ROKBOT_DUAL_BRAIN_FRONTDESK === '0') return 'single';
+  const agentMode = normalizeAgentExecutionMode(agent?.executionMode);
+  if (agentMode !== 'inherit') return agentMode;
+  const globalMode = normalizeExecutionMode(hostSettings.executionMode);
+  if (globalMode) return globalMode;
+  return hostSettings.dualBrainFrontdesk === true ? 'frontdesk' : 'adaptive';
+}
 
 export function isLocalToolPermission(value: unknown): value is LocalToolPermission {
   return value === 'always' || value === 'ask' || value === 'never';
@@ -1299,8 +1326,8 @@ export class HostDatabase {
              is_active, is_running, is_composing_message, has_unread, unread_count,
              last_viewed_at_ms, last_activity_at_ms, awaiting_user_response_json, active_progress_json,
              notifications_enabled, notify_on_updates_enabled, is_hidden_from_sidebar, origin, is_group,
-             voice_json, created_at_ms, updated_at_ms
-           ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+             execution_mode, voice_json, created_at_ms, updated_at_ms
+           ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
         )
         .run(
           rec.id,
@@ -1329,6 +1356,7 @@ export class HostDatabase {
           rec.isHiddenFromSidebar ? 1 : 0,
           rec.origin,
           rec.isGroup ? 1 : 0,
+          normalizeAgentExecutionMode(rec.executionMode),
           JSON.stringify(rec.voice),
           rec.createdAtMs,
           rec.updatedAtMs,
@@ -1358,7 +1386,7 @@ export class HostDatabase {
            has_unread = ?, unread_count = ?, last_viewed_at_ms = ?, last_activity_at_ms = ?,
            awaiting_user_response_json = ?, active_progress_json = ?,
            notifications_enabled = ?, notify_on_updates_enabled = ?,
-           is_hidden_from_sidebar = ?, voice_json = ?, updated_at_ms = ?
+           is_hidden_from_sidebar = ?, execution_mode = ?, voice_json = ?, updated_at_ms = ?
          WHERE id = ?`,
       )
       .run(
@@ -1384,6 +1412,7 @@ export class HostDatabase {
         next.notificationsEnabled ? 1 : 0,
         next.notifyOnUpdatesEnabled ? 1 : 0,
         next.isHiddenFromSidebar ? 1 : 0,
+        normalizeAgentExecutionMode(next.executionMode),
         JSON.stringify(next.voice),
         next.updatedAtMs,
         id,
@@ -1703,6 +1732,7 @@ export class HostDatabase {
       origin: rec.origin,
       isMain: this.getMainAgentId(rec.ownerUserId) === rec.id,
       isGroup: rec.isGroup,
+      executionMode: normalizeAgentExecutionMode(rec.executionMode),
       memberIds,
     };
   }
@@ -1827,6 +1857,7 @@ export class HostDatabase {
       isHiddenFromSidebar: Boolean(r.is_hidden_from_sidebar),
       origin: String(r.origin ?? 'user'),
       isGroup: Boolean(r.is_group),
+      executionMode: normalizeAgentExecutionMode(r.execution_mode),
       voice: safeJsonParse(String(r.voice_json ?? '{}'), {}),
       createdAtMs: Number(r.created_at_ms),
       updatedAtMs: Number(r.updated_at_ms),
@@ -2709,7 +2740,9 @@ export class HostDatabase {
       blockInstructions: Array.isArray(rawAuto?.blockInstructions) ? rawAuto.blockInstructions.map(String) : [],
     };
     merged.highRiskCommandApprovalEnabled = globalSettings.highRiskCommandApprovalEnabled !== false;
-    merged.dualBrainFrontdesk = globalSettings.dualBrainFrontdesk === true;
+    const resolvedGlobalExecMode = normalizeExecutionMode(globalSettings.executionMode);
+    merged.executionMode = resolvedGlobalExecMode ?? (globalSettings.dualBrainFrontdesk === true ? 'frontdesk' : 'adaptive');
+    merged.dualBrainFrontdesk = merged.executionMode === 'frontdesk';
     if (!Array.isArray(merged.pinnedAgentIds)) {
       merged.pinnedAgentIds = [];
     }
@@ -2808,8 +2841,29 @@ export class HostDatabase {
         if (k === 'highRiskCommandApprovalEnabled' && typeof v !== 'boolean') {
           throw badRequest('highRiskCommandApprovalEnabled must be a boolean');
         }
-        if (k === 'dualBrainFrontdesk' && typeof v !== 'boolean') {
-          throw badRequest('dualBrainFrontdesk must be a boolean');
+        if (k === 'executionMode') {
+          const nm = normalizeExecutionMode(v);
+          if (!nm) {
+            throw badRequest('executionMode must be one of: adaptive, single, frontdesk');
+          }
+          globalSettings.executionMode = nm;
+          globalSettings.dualBrainFrontdesk = nm === 'frontdesk';
+          globalDirty = true;
+          fields.push('executionMode', 'dualBrainFrontdesk');
+          continue;
+        }
+        if (k === 'dualBrainFrontdesk') {
+          if (typeof v !== 'boolean') {
+            throw badRequest('dualBrainFrontdesk must be a boolean');
+          }
+          globalSettings.dualBrainFrontdesk = v;
+          if (!('executionMode' in patch)) {
+            globalSettings.executionMode = v ? 'frontdesk' : 'adaptive';
+            fields.push('executionMode');
+          }
+          globalDirty = true;
+          fields.push('dualBrainFrontdesk');
+          continue;
         }
         if (k === 'localToolPermission') {
           if (!isLocalToolPermission(v)) {

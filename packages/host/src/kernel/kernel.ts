@@ -1,13 +1,18 @@
 import fs from 'node:fs';
 import path from 'node:path';
-import type { ScenarioKey, TolerantTranscriptEntry } from '@rokbot/protocol';
+import type { ExecutionMode, ScenarioKey, TolerantTranscriptEntry } from '@rokbot/protocol';
 import type { EventBus } from '../events/bus.js';
 import type { BoxManager } from '../box/client.js';
 import type { ConnectorsManager } from '../connectors/manager.js';
 import type { PushDispatcher } from '../notifications/push.js';
 import { mimeForFilename } from '../server/attachments.js';
 import { getDecryptedEnvForAgent } from '../server/r24-routes.js';
-import { normalizeAvatarStyle, type AgentRecord, type HostDatabase } from '../storage/db.js';
+import {
+  normalizeAvatarStyle,
+  resolveEffectiveExecutionMode,
+  type AgentRecord,
+  type HostDatabase,
+} from '../storage/db.js';
 import { isRichDocumentExtension } from '../util/doc-extract.js';
 import { assertSafeEndpointUrlSync, assertSafeFetchUrl, type DnsLookupFn } from '../util/ssrf.js';
 import { HttpError } from '../util/http.js';
@@ -86,10 +91,12 @@ import {
   MemoryExtractionController,
   MemoryLifecycleScheduler,
   isCancelOrRedirectToolMessage,
+  isIndependentNewTaskHeuristic,
   isPureStopOnlyMessage,
   isStatusCheckMessage,
   isUnrelatedChatMessage,
   isVisualDetailQuestion,
+  detectPhantomDispatchText,
   LENGTH_CONTINUATION_PROMPT,
   LENGTH_REASONING_TRUNCATION_PROMPT,
   messageDigest,
@@ -144,6 +151,15 @@ import {
   type TurnSteerHandle,
   type WorktreeInfo,
 } from './engine/index.js';
+import {
+  buildByteExactForkMessages,
+  verifyForkPrefixParity,
+  type ForkPrefixParityResult,
+} from './engine/fork-prefix.js';
+import {
+  hasMicroCompactableBloat,
+  microCompactTranscript,
+} from './engine/micro-compaction.js';
 import {
   arbitrateUnmentionedGroupSpeakers,
   GroupOrchestrator,
@@ -286,6 +302,9 @@ interface SentPrefixState {
   messages: ChatMessage[];
   rebuiltTokens: number;
   appends: number;
+  tools?: ToolSpec[];
+  model?: string;
+  providerId?: string;
 }
 
 export function computeActiveTranscriptWindow(
@@ -881,6 +900,14 @@ export class AgentKernel {
     string,
     { subagentId: string; summary: string; settledAtMs: number; worktreePath?: string }
   >();
+  private readonly lastForkParityByAgent = new Map<
+    string,
+    ForkPrefixParityResult & { atMs: number; subagentId: string }
+  >();
+  private readonly lastMicroCompactionByAgent = new Map<
+    string,
+    { atMs: number; compactedEntries: number; savedChars: number; estimatedSavedTokens: number }
+  >();
   private readonly subagentLiveActivity = new Map<
     string,
     { activity: string; toolName: string; startedAtMs: number }
@@ -994,19 +1021,38 @@ export class AgentKernel {
         if (retentionMs >= 50 * 60_000) return 65 * 60_000;
         return 5 * 60_000;
       },
+      hasMicroCompactableBloat: (agentId) => hasMicroCompactableBloat(this.db, agentId),
       compactAgent: async (agentId, estimatedTokens) => {
         const rec = this.db.getAgentRecord(agentId);
         if (!rec || !this.db.db.open) return false;
+        const micro = microCompactTranscript({
+          db: this.db,
+          spillStore: this.toolSpills,
+          agentId,
+        });
+        if (micro.compacted) {
+          this.invalidateSentPrefixState(agentId);
+          this.lastMicroCompactionByAgent.set(agentId, {
+            atMs: Date.now(),
+            compactedEntries: micro.compactedEntries,
+            savedChars: micro.savedChars,
+            estimatedSavedTokens: micro.estimatedSavedTokens,
+          });
+        }
+        const remainingEstimated = Math.max(0, estimatedTokens - micro.estimatedSavedTokens);
         await this.memoryExtractor.flushBeforeCompaction(agentId);
         const win = this.router.resolveCandidates(agentId)[0]?.contextWindowTokens ?? 128_000;
-        const res = this.compactor.compactIfNeeded({
-          agentId,
-          ownerUserId: rec.ownerUserId,
-          estimatedTokens,
-          summaryThresholdTokens: Math.floor(win * 0.5),
-        });
+        const res =
+          remainingEstimated >= Math.floor(win * 0.5)
+            ? this.compactor.compactIfNeeded({
+                agentId,
+                ownerUserId: rec.ownerUserId,
+                estimatedTokens: remainingEstimated,
+                summaryThresholdTokens: Math.floor(win * 0.5),
+              })
+            : { compacted: false };
         const compactedWorkers = await this.compactIdleWorkersForAgent(agentId, 65).catch(() => 0);
-        return res.compacted || compactedWorkers > 0;
+        return micro.compacted || res.compacted || compactedWorkers > 0;
       },
     });
     this.backgroundJobs = new BackgroundJobManager({
@@ -1365,6 +1411,7 @@ export class AgentKernel {
         runRalphLoopFn: (params) => this.runRalphLoop(params),
         toolSpills: this.toolSpills,
         backgroundJobs: this.backgroundJobs,
+        getExecutionMode: (agentId, userId) => this.resolveAgentExecutionMode(userId, agentId),
         shellSessions: this.shellSessions,
         planMode: this.planMode,
         workingState: this.workingState,
@@ -3030,11 +3077,50 @@ export class AgentKernel {
       }
 
       if (mainActive) {
+        const activeMode = this.resolveAgentExecutionMode(input.userId, input.agentId);
+        const spawnParallelNewTask = () => {
+          if (!this.db.db.open) return;
+          if (activeMode === 'single') {
+            const queuedWorkKey = this.pendingWorkLedger.beginTurn(
+              input.agentId,
+              `queued-${uuid().slice(0, 12)}`,
+              promptText,
+              Date.now(),
+              { userId: input.userId, role: 'parent', resumeAttempts: 0 },
+            );
+            this.enqueueTurn(input.agentId, () =>
+              this.executeTurn(input.agentId, input.userId, promptText, undefined, { pendingWorkKey: queuedWorkKey }),
+            );
+            emitSteerAck(
+              'append',
+              isZhPrompt ? '收到，我这就顺手帮你处理' : 'Got it — taking care of this right away',
+            );
+            return;
+          }
+          void this.dispatchWorkerTask({
+            parentAgentId: input.agentId,
+            conversationAgentId: input.agentId,
+            userId: input.userId,
+            prompt: promptText,
+            subagentType: 'generalPurpose',
+            fork: activeMode === 'adaptive',
+            background: true,
+          }).catch(() => undefined);
+          emitSteerAck(
+            'append',
+            isZhPrompt ? '已并行开始处理，完成后自动汇报' : 'Started in parallel — I will report back once finished',
+          );
+        };
+
         const hasDecisionGate =
           !this.isDemoLlmMode() &&
           Boolean(this.db.getModelConfigRow().config.scenarioRoutes?.decisionGate?.profileId);
 
         if (!hasDecisionGate) {
+          if (activeMode !== 'single' && isIndependentNewTaskHeuristic(promptText)) {
+            spawnParallelNewTask();
+            return responsePayload;
+          }
           if (!this.isDemoLlmMode() && isUnrelatedChatMessage(promptText)) {
             const sidePromise = (async () => {
               let ok = false;
@@ -3136,21 +3222,7 @@ export class AgentKernel {
                 });
               }
               if (cls.kind === 'NEW_TASK') {
-                if (!this.db.db.open) return;
-                const queuedWorkKey = this.pendingWorkLedger.beginTurn(
-                  input.agentId,
-                  `queued-${uuid().slice(0, 12)}`,
-                  promptText,
-                  Date.now(),
-                  { userId: input.userId, role: 'parent', resumeAttempts: 0 },
-                );
-                this.enqueueTurn(input.agentId, () =>
-                  this.executeTurn(input.agentId, input.userId, promptText, undefined, { pendingWorkKey: queuedWorkKey }),
-                );
-                emitSteerAck(
-                  'append',
-                  isZhPrompt ? '收到，我这就顺手帮你处理' : 'Got it — taking care of this right away',
-                );
+                spawnParallelNewTask();
                 return;
               }
               if (cls.kind === 'STATUS_CHECK') {
@@ -3795,7 +3867,7 @@ export class AgentKernel {
       activatedSet,
       this.getDeferredPartitionOptions(agentId, agent),
     );
-    const dualBrainEnabled = this.isDualBrainFrontdeskEnabled(agent.ownerUserId) && !agent.isGroup;
+    const dualBrainEnabled = this.isDualBrainFrontdeskEnabled(agent.ownerUserId, agentId) && !agent.isGroup;
     const tools = dualBrainEnabled
       ? this.resolveDualBrainFrontdeskTools(allTools, activatedSet, partitioned.deferredCatalog).offeredTools
       : partitioned.activeTools;
@@ -4420,6 +4492,9 @@ export class AgentKernel {
       messages: stripEphemeralReasoningForPrefixCache(state.messages),
       rebuiltTokens: state.rebuiltTokens,
       appends: state.appends,
+      ...(state.tools ? { tools: state.tools } : {}),
+      ...(state.model ? { model: state.model } : {}),
+      ...(state.providerId ? { providerId: state.providerId } : {}),
     };
     this.sentPrefixStates.delete(key);
     this.sentPrefixStates.set(key, persisted);
@@ -4611,7 +4686,7 @@ export class AgentKernel {
     const conversation = this.db.getAgentRecord(conversationAgentId) ?? speaker;
     const effectiveUserId = opts?.userId ?? speaker.ownerUserId;
     const dualBrainFrontdesk =
-      this.isDualBrainFrontdeskEnabled(effectiveUserId) &&
+      this.isDualBrainFrontdeskEnabled(effectiveUserId, conversationAgentId) &&
       !conversation.isGroup &&
       !opts?.voiceCallMode &&
       !opts?.isOnboarding &&
@@ -5379,7 +5454,7 @@ export class AgentKernel {
     }
     const routeSnapshot = this.router.snapshotRoute(speaker.id, scenario);
     const dualBrainEnabled =
-      this.isDualBrainFrontdeskEnabled(userId) &&
+      this.isDualBrainFrontdeskEnabled(userId, convId) &&
       !isGroup &&
       !turnOpts?.isOnboarding &&
       turnOpts?.role !== 'automation';
@@ -5491,6 +5566,7 @@ export class AgentKernel {
     const timeoutSuspension = new ToolTimeoutSuspension();
     const turnToolNamesUsed: string[] = [];
     let unbackedPromiseNudged = false;
+    let phantomDispatchRetries = 0;
     let inlineCompactionRetries = 0;
     const MAX_INLINE_COMPACTION_RETRIES = 2;
     let skipPerStepCounterReset = false;
@@ -6345,8 +6421,13 @@ export class AgentKernel {
         continue;
       }
 
-      sentState = nextSentState;
-      this.setSentPrefixState(prefixCacheKey, nextSentState);
+      sentState = {
+        ...nextSentState,
+        tools: offeredTools,
+        model: lastCandidateInfo.model,
+        providerId: lastCandidateInfo.providerId,
+      };
+      this.setSentPrefixState(prefixCacheKey, sentState);
       this.contextCacheTracker.record(
         { scope: `${lastCandidateInfo.providerId}\n${lastCandidateInfo.model}`, prefixMessages: pruned.messages },
         stepCacheReadTokens,
@@ -6508,8 +6589,13 @@ export class AgentKernel {
         stepsSinceLastUserVisible = 0;
       }
 
-      sentState = nextSentState;
-      this.setSentPrefixState(prefixCacheKey, nextSentState);
+      sentState = {
+        ...nextSentState,
+        tools: offeredTools,
+        model: lastCandidateInfo.model,
+        providerId: lastCandidateInfo.providerId,
+      };
+      this.setSentPrefixState(prefixCacheKey, sentState);
 
       if (stepLoopDetected) {
         const info = textLoopDetector.check() ?? reasoningLoopDetector.check();
@@ -6563,6 +6649,36 @@ export class AgentKernel {
               : EMPTY_RESPONSE_NUDGE_PROMPT,
           });
           turnState.recordEmptyResponseRetry();
+          continue;
+        }
+        // No Phantom Dispatch guardrail: never let the model promise deferred work when zero tools/workers were started.
+        if (
+          !isSilenceAllowedTurn &&
+          !this.isDemoLlmMode() &&
+          phantomDispatchRetries === 0 &&
+          turnToolNamesUsed.length === 0 &&
+          sentViaExplicitMessageToolInTurn === 0 &&
+          textAccum.trim().length > 0 &&
+          detectPhantomDispatchText(textAccum) &&
+          !this.listSubagents(convId).some((s) => s.status === 'running') &&
+          !this.backgroundJobs.listJobs(convId).some((j) => j.status === 'running')
+        ) {
+          phantomDispatchRetries += 1;
+          if (textEntryId) {
+            this.db.deleteTranscriptEntries(convId, [textEntryId]);
+            this.bus.publish(
+              'transcript',
+              { type: 'removed', agentId: convId, entryIds: [textEntryId] },
+              { ownerUserId: conversation.ownerUserId, agentId: convId },
+            );
+            textEntryId = null;
+            deliveredUserVisibleInTurn = false;
+          }
+          messages.push({
+            role: 'user',
+            content:
+              'Reminder: No tool call or background worker has been started yet. Do NOT reply with a promise to check later — actually invoke the needed tool(s) right now (or answer directly if no tool is needed).',
+          });
           continue;
         }
         // Catch unbacked "I'll get back to you / 稍后告诉你" promises when no background work is running.
@@ -9627,7 +9743,9 @@ export class AgentKernel {
         : 'subagent';
     let routeSnapshot = this.router.snapshotRoute(speaker.id, subScenario);
     let subCandidate = this.router.resolveCandidates(speaker.id, subScenario, routeSnapshot)[0];
-    let pinnedModel = params.pinnedModelOverride ?? subCandidate?.model;
+    const cachedForkParent = isFork ? this.getSentPrefixState(`${conv.id}:${speaker.id}:chat`) : null;
+    let pinnedModel =
+      params.pinnedModelOverride ?? (isFork && cachedForkParent?.model ? cachedForkParent.model : subCandidate?.model);
     const computeSubFastEffortOverride = (cand: typeof subCandidate): string | undefined => {
       if (isFork) return undefined;
       if (params.subagentType !== 'computerUse' || process.env.ROKBOT_CUA_FAST_EFFORT === '0') return undefined;
@@ -9741,7 +9859,7 @@ export class AgentKernel {
           !isFork && !params.resumeSessionId && !params.pinnedModelOverride && subScenario !== 'computerUse';
         const shouldPreclassifyDomain =
           !(params.resumeMessages && params.resumeMessages.length > 0) &&
-          (!isFork || (this.isDualBrainFrontdeskEnabled(params.userId) && !conv.isGroup));
+          (!isFork || (this.isDualBrainFrontdeskEnabled(params.userId, conv.id) && !conv.isGroup));
         const [adaptedSnapshotRes, preclassifiedDomain] = await Promise.all([
           shouldAdaptRoute
             ? this.router
@@ -9796,6 +9914,7 @@ export class AgentKernel {
 
         let messages: ChatMessage[];
         let tools: ToolSpec[];
+        let initialForkSentState: SentPrefixState | null = null;
         const allPermitted = this.tools.getToolsForAgent(speaker.id, {
           conversationAgentId: conv.id,
           userId: params.userId,
@@ -9811,7 +9930,7 @@ export class AgentKernel {
               ).activeTools
             : allPermitted.filter((t) => !excludedTools.has(t.name));
         } else if (isFork) {
-          const parentDualBrain = this.isDualBrainFrontdeskEnabled(params.userId) && !conv.isGroup;
+          const parentDualBrain = this.isDualBrainFrontdeskEnabled(params.userId, conv.id) && !conv.isGroup;
           const cachedParent = this.getSentPrefixState(`${conv.id}:${speaker.id}:chat`);
           const parentMsgs =
             cachedParent && cachedParent.messages.length > 0
@@ -9863,19 +9982,48 @@ export class AgentKernel {
               preclassifiedDomain,
             );
           } else {
-            messages = [
-              ...parentMsgs,
-              {
-                role: 'user',
-                content: `[Forked subagent task — you inherit the parent conversation above. Complete ONLY this focused subtask directly and return a concise result. Do not spawn further subagents.]${worktreeNotice}\n\n${params.prompt}`,
-              },
-            ];
+            const initialImgs =
+              subVisionSupported && Array.isArray(params.initialImages) && params.initialImages.length > 0
+                ? params.initialImages.slice(-2)
+                : undefined;
+            messages = buildByteExactForkMessages({
+              parentMessages: parentMsgs,
+              taskPrompt: params.prompt,
+              worktreeNotice,
+              ...(initialImgs ? { initialImages: initialImgs } : {}),
+            });
             // Mask, don't remove: share the exact parent active tool list so KV prefix stays identical.
-            tools = partitionDeferredTools(
+            const fallbackParentTools = partitionDeferredTools(
               allPermitted,
               this.getEffectiveActivatedTools(conv.id),
               this.getDeferredPartitionOptions(conv.id, speaker),
             ).activeTools;
+            tools =
+              cachedParent?.tools && cachedParent.tools.length > 0
+                ? [...cachedParent.tools]
+                : fallbackParentTools;
+            const parity = verifyForkPrefixParity({
+              parentMessages: parentMsgs,
+              forkMessages: messages,
+              parentTools: cachedParent?.tools && cachedParent.tools.length > 0 ? cachedParent.tools : fallbackParentTools,
+              forkTools: tools,
+            });
+            this.lastForkParityByAgent.set(conv.id, {
+              ...parity,
+              atMs: Date.now(),
+              subagentId: ctx.subagentId,
+            });
+            if (cachedParent && cachedParent.messages.length > 0) {
+              initialForkSentState = {
+                sourceHashes: cachedParent.messages.map(stablePrefixMessageDigest),
+                messages: cachedParent.messages.map((m) => ({ ...m })),
+                rebuiltTokens: cachedParent.rebuiltTokens,
+                appends: cachedParent.appends,
+                ...(cachedParent.tools ? { tools: cachedParent.tools } : {}),
+                ...(cachedParent.model ? { model: cachedParent.model } : {}),
+                ...(cachedParent.providerId ? { providerId: cachedParent.providerId } : {}),
+              };
+            }
           }
         } else {
           const assembled = this.prompts.assemble({
@@ -9942,7 +10090,7 @@ export class AgentKernel {
 
         let workerOverflowRetries = 0;
         const MAX_WORKER_OVERFLOW_RETRIES = 2;
-        let workerSentState: SentPrefixState | null = null;
+        let workerSentState: SentPrefixState | null = initialForkSentState;
         const workerSourceHashes: string[] = [];
         for (turnState.stepIndex = 0; turnState.stepIndex < turnState.maxSteps; turnState.stepIndex++) {
           lastStepExecutedToolCalls = false;
@@ -10971,7 +11119,7 @@ export class AgentKernel {
     voiceCallId?: string;
     bubbleApprovals?: boolean;
   }): Promise<Record<string, unknown>> {
-    const forceAsyncFrontdesk = !params.origin && this.isDualBrainFrontdeskEnabled(params.userId);
+    const forceAsyncFrontdesk = !params.origin && this.isDualBrainFrontdeskEnabled(params.userId, params.conversationAgentId);
     const live = this.subagents.getSubagent(params.subagentId);
     if (live && live.status === 'running') {
       if (live.conversationAgentId !== params.conversationAgentId && live.parentAgentId !== params.parentAgentId) {
@@ -11273,11 +11421,14 @@ export class AgentKernel {
     return this.subagents.listSubagents(parentAgentId);
   }
 
-  isDualBrainFrontdeskEnabled(userId: string): boolean {
-    if (process.env.ROKBOT_DUAL_BRAIN_FRONTDESK === '0') return false;
-    if (process.env.ROKBOT_DUAL_BRAIN_FRONTDESK === '1') return true;
-    const settings = this.db.getHostSettings(userId) as unknown as Record<string, unknown>;
-    return settings.dualBrainFrontdesk === true;
+  resolveAgentExecutionMode(userId: string, agentId?: string): ExecutionMode {
+    const settings = this.db.getHostSettings(userId);
+    const agentRec = agentId ? this.db.getAgentRecord(agentId) : undefined;
+    return resolveEffectiveExecutionMode(settings, agentRec);
+  }
+
+  isDualBrainFrontdeskEnabled(userId: string, agentId?: string): boolean {
+    return this.resolveAgentExecutionMode(userId, agentId) === 'frontdesk';
   }
 
   getRecentStickyWorker(
@@ -11305,7 +11456,12 @@ export class AgentKernel {
     maxSteps?: number;
     bubbleApprovals?: boolean;
   }): Promise<Record<string, unknown>> {
-    const forceAsyncFrontdesk = this.isDualBrainFrontdeskEnabled(params.userId);
+    const executionMode = this.resolveAgentExecutionMode(params.userId, params.conversationAgentId);
+    const forceAsyncFrontdesk = executionMode === 'frontdesk';
+    const effectiveFork =
+      typeof params.fork === 'boolean'
+        ? params.fork
+        : executionMode === 'adaptive' && params.subagentType !== 'computerUse' && !params.reuseSticky;
     const sticky = params.reuseSticky ? this.getRecentStickyWorker(params.conversationAgentId) : null;
     if (sticky) {
       return await this.messageSubagent({
@@ -11346,7 +11502,7 @@ export class AgentKernel {
       subagentType: params.subagentType,
       background,
       bubbleApprovals: params.bubbleApprovals ?? background === true,
-      ...(params.fork === true ? { fork: true } : {}),
+      ...(effectiveFork ? { fork: true } : {}),
       ...(params.worktree === true ? { worktree: true } : {}),
       ...(params.maxSteps !== undefined ? { maxSteps: params.maxSteps } : {}),
       ...(initialImages.length > 0 ? { initialImages } : {}),
@@ -11418,7 +11574,7 @@ export class AgentKernel {
     if (!targetId) {
       return { ok: false, error: 'No active or recent sticky worker found for this conversation.' };
     }
-    const forceAsyncFrontdesk = this.isDualBrainFrontdeskEnabled(params.userId);
+    const forceAsyncFrontdesk = this.isDualBrainFrontdeskEnabled(params.userId, params.conversationAgentId);
     return await this.messageSubagent({
       subagentId: targetId,
       message: params.message,
@@ -11456,7 +11612,13 @@ export class AgentKernel {
   ): Promise<boolean> {
     if (this.isDemoLlmMode() || !this.db.db.open) return false;
     try {
-      const candidate = this.router.resolveCandidates(agent.id)[0];
+      const hasSummRoute = Boolean(
+        this.db.getModelConfigRow().config.scenarioRoutes?.summarization?.profileId,
+      );
+      const summCand = hasSummRoute ? this.router.resolveCandidates(agent.id, 'summarization')[0] : undefined;
+      const useSidecarScenario: ScenarioKey | undefined =
+        summCand && summCand.providerId !== 'prov-demo' ? 'summarization' : undefined;
+      const candidate = useSidecarScenario ? summCand! : this.router.resolveCandidates(agent.id)[0];
       if (!candidate || candidate.providerId === 'prov-demo') return false;
       const recentEntries = this.db.getTranscriptTail(agent.id, undefined, 24).entries;
       const visible: ChatMessage[] = [];
@@ -11500,13 +11662,17 @@ export class AgentKernel {
         : candidate.efforts?.includes('low')
           ? 'low'
           : undefined;
-      for await (const { event, candidate: streamCand } of this.router.streamWithFallback(agent.id, {
-        messages,
-        tools: [],
-        ...(sidecarEffort ? { effort: sidecarEffort } : {}),
-        signal,
-        metadata: { agentId: agent.id, botId: agent.id, sidecar: true },
-      })) {
+      for await (const { event, candidate: streamCand } of this.router.streamWithFallback(
+        agent.id,
+        {
+          messages,
+          tools: [],
+          ...(sidecarEffort ? { effort: sidecarEffort } : {}),
+          signal,
+          metadata: { agentId: agent.id, botId: agent.id, sidecar: true },
+        },
+        useSidecarScenario,
+      )) {
         if (streamCand) {
           lastCandInfo = {
             providerId: streamCand.providerId,
@@ -12938,6 +13104,9 @@ export class AgentKernel {
       legacyToolBloat,
       stickyWorkerId,
       workers,
+      executionMode: agent ? this.resolveAgentExecutionMode(agent.ownerUserId, agentId) : 'adaptive',
+      lastForkParity: this.lastForkParityByAgent.get(agentId) ?? null,
+      microCompaction: this.lastMicroCompactionByAgent.get(agentId) ?? null,
       ...(opts?.workerId ? { selectedWorkerId: opts.workerId } : {}),
       ...(selectedWorkerItems ? { workerItems: selectedWorkerItems } : {}),
       ...(includeItems ? { items } : {}),

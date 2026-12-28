@@ -2692,17 +2692,20 @@ export const ADMIN_UI_PAGES_CAPABILITIES_JS = `
 
         (function () {
           var ts = state.tenantSettings || {};
-          var dbEnabled = Boolean(ts.dualBrainFrontdesk);
+          var execMode = ts.executionMode || (ts.dualBrainFrontdesk ? 'frontdesk' : 'adaptive');
           var envForced = Boolean(ts.dualBrainFrontdeskEnvForced);
           return (
             '<div class="card-flush" style="margin-bottom:16px" id="dualBrainFrontdeskCard">' +
             '<div class="row" style="padding:14px 18px;justify-content:space-between;gap:12px;flex-wrap:wrap;align-items:center">' +
-            '<div style="flex:1;min-width:240px"><strong style="font-size:14px">' + esc(t('双脑前台统筹模式', 'Dual-Brain Frontdesk Orchestration')) + '</strong>' +
-            (envForced ? ' <span class="badge">' + esc(t('环境变量强制开启', 'Forced by env')) + '</span>' : '') +
-            '<div style="font-size:12px;color:var(--text-muted);margin-top:2px">' + esc(t('主线程仅负责快速回复与统筹协调，将耗时工具执行（命令、改代码、桌面/浏览器操作、长调研等）自动派发给独立后台工作子线程，避免主线程阻塞与上下文污染（默认关闭，可在此开启或配合 JEV 决策模型使用）', 'Keeps the main thread focused on fast replies and coordination while automatically delegating heavy tool tasks (shell, code edits, desktop/browser automation, deep research) to isolated background workers (disabled by default; opt in here or pair with a JEV decision model)')) + '</div></div>' +
+            '<div style="flex:1;min-width:240px"><strong style="font-size:14px">' + esc(t('默认执行模式（自适应懒双脑）', 'Default Execution Mode (Adaptive Lazy Dual-Brain)')) + '</strong>' +
+            (envForced ? ' <span class="badge">' + esc(t('环境变量强制覆盖', 'Forced by env')) + '</span>' : '') +
+            '<div style="font-size:12px;color:var(--text-muted);margin-top:2px">' + esc(t('自适应懒双脑（推荐）：日常短任务零额外开销直出，重活期间支持 5 路插话/真并行 Fork 与长命令自动后台升格，冷窗期零费用微压缩。也可按单个 Bot 在详情页单独覆盖。', 'Adaptive Lazy Dual-Brain (recommended): zero extra token tax on everyday short tasks, 5-way interjection with true parallel Fork and auto-background shell promotion when busy, and zero-LLM cold-window micro-compaction. Individual bots can override this in Bot Detail.')) + '</div></div>' +
             '<div class="row" style="gap:10px;align-items:center">' +
-            switchHtml('dualBrainFrontdeskToggle', dbEnabled || envForced) +
-            '<span style="font-size:12.5px">' + esc((dbEnabled || envForced) ? t('已启用', 'Enabled') : t('已关闭', 'Disabled')) + '</span>' +
+            '<select id="executionModeSelect" class="input" style="min-width:210px;height:34px;font-size:12.5px"' + (envForced ? ' disabled' : '') + '>' +
+            '<option value="adaptive"' + (execMode === 'adaptive' ? ' selected' : '') + '>' + esc(t('自适应懒双脑（推荐）', 'Adaptive Lazy Dual-Brain (Recommended)')) + '</option>' +
+            '<option value="single"' + (execMode === 'single' ? ' selected' : '') + '>' + esc(t('纯单脑（串行稳妥）', 'Single-Loop (Strict)')) + '</option>' +
+            '<option value="frontdesk"' + (execMode === 'frontdesk' ? ' selected' : '') + '>' + esc(t('双脑前台统筹（强拆分）', 'Dual-Brain Frontdesk')) + '</option>' +
+            '</select>' +
             '</div>' +
             '</div>' +
             '</div>'
@@ -4453,18 +4456,17 @@ export const ADMIN_UI_PAGES_CAPABILITIES_JS = `
     var saveAdaptiveRoutingBtn = document.getElementById('saveAdaptiveRoutingBtn');
     if (saveAdaptiveRoutingBtn) saveAdaptiveRoutingBtn.onclick = saveRoutingHandler;
 
-    var dualBrainToggle = document.getElementById('dualBrainFrontdeskToggle');
-    if (dualBrainToggle) dualBrainToggle.onchange = async function () {
-      var enabled = Boolean(this.checked);
+    var execModeSelect = document.getElementById('executionModeSelect');
+    if (execModeSelect) execModeSelect.onchange = async function () {
+      var mode = String(this.value || 'adaptive');
       try {
         state.tenantSettings = await api('/tenant-settings', {
           method: 'PUT',
-          body: JSON.stringify({ dualBrainFrontdesk: enabled })
+          body: JSON.stringify({ executionMode: mode, dualBrainFrontdesk: mode === 'frontdesk' })
         });
-        toast(enabled ? t('已启用双脑前台统筹模式', 'Dual-brain frontdesk enabled') : t('已关闭双脑前台统筹模式', 'Dual-brain frontdesk disabled'), 'success');
+        toast(t('已更新默认执行模式：', 'Updated default execution mode: ') + mode, 'success');
         render();
       } catch (e) {
-        this.checked = !enabled;
         toast(e.message, 'danger');
       }
     };

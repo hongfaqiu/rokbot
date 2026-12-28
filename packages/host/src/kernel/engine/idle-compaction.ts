@@ -37,6 +37,7 @@ export class IdleCompactionScheduler {
       isRunning: (agentId: string) => boolean;
       getContextWindowTokens: (agentId: string) => number;
       getMinIdleMs?: (agentId: string) => number;
+      hasMicroCompactableBloat?: (agentId: string) => boolean;
       compactAgent: (agentId: string, estimatedTokens: number) => Promise<boolean>;
     },
     config: Partial<IdleCompactionConfig> = {},
@@ -82,6 +83,10 @@ export class IdleCompactionScheduler {
     const grewEnough = st.estimatedTokens - st.lastCompactedTokens >= this.cfg.minGrowthTokens;
     if (pct >= this.cfg.capPercent) return true;
     if (grewEnough && pct >= 55) {
+      const ttlIdleMs = Math.max(this.cfg.idleMs, this.handlers.getMinIdleMs?.(agentId) ?? 0);
+      return now - st.lastActivityAtMs >= ttlIdleMs;
+    }
+    if (this.handlers.hasMicroCompactableBloat?.(agentId)) {
       const ttlIdleMs = Math.max(this.cfg.idleMs, this.handlers.getMinIdleMs?.(agentId) ?? 0);
       return now - st.lastActivityAtMs >= ttlIdleMs;
     }

@@ -6313,8 +6313,15 @@ export async function handleAdminApi(
       });
       return {
         ...merged,
+        executionMode:
+          merged.executionMode === 'single' || merged.executionMode === 'frontdesk' || merged.executionMode === 'adaptive'
+            ? merged.executionMode
+            : merged.dualBrainFrontdesk === true
+              ? 'frontdesk'
+              : 'adaptive',
         dualBrainFrontdesk: merged.dualBrainFrontdesk === true,
-        dualBrainFrontdeskEnvForced: process.env.ROKBOT_DUAL_BRAIN_FRONTDESK === '1',
+        dualBrainFrontdeskEnvForced:
+          process.env.ROKBOT_DUAL_BRAIN_FRONTDESK === '1' || process.env.ROKBOT_DUAL_BRAIN_FRONTDESK === '0',
         userTimeZone: resolvedTz,
         timeZone: resolvedTz,
         notifications: globalNotifs,

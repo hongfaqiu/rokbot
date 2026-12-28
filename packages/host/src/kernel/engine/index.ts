@@ -38,3 +38,5 @@ export * from './frontdesk-triage.js';
 export * from './context-slimming.js';
 export * from './voice-screen-timeline.js';
 export * from './historical-tool-replay.js';
+export * from './fork-prefix.js';
+export * from './micro-compaction.js';

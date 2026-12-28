@@ -296,6 +296,286 @@ export class BackgroundJobManager {
     return { ...snapshot };
   }
 
+  /**
+   * Run a command synchronously up to `promoteAfterMs` (or until `promoteSignal` fires).
+   * If it completes in time, returns `{ promoted: false, exitCode, stdout, stderr, durationMs }`
+   * without cluttering the background job registry.
+   * If still running at the threshold, smoothly promotes the live child process into `this.jobs`
+   * and returns `{ promoted: true, job, partialOutput }`.
+   */
+  async runWithAutoPromote(params: {
+    agentId: string;
+    command: string;
+    cwd?: string;
+    env?: Record<string, string>;
+    baseEnv?: NodeJS.ProcessEnv;
+    secretsToScrub?: string[];
+    spawnCommand?: string;
+    spawnArgs?: string[];
+    timeoutMs?: number;
+    promoteAfterMs?: number;
+    promoteSignal?: AbortSignal;
+    signal?: AbortSignal;
+  }): Promise<
+    | { promoted: false; exitCode: number; stdout: string; stderr: string; durationMs: number; killed?: boolean }
+    | { promoted: true; job: BackgroundJobSnapshot; partialOutput: string }
+  > {
+    const jobId = `job-${Date.now().toString(36)}-${randomBytes(3).toString('hex')}`;
+    const timeoutMs = Math.max(1_000, Math.min(2 * 60 * 60_000, params.timeoutMs ?? DEFAULT_JOB_TIMEOUT_MS));
+    const promoteAfterMs = Math.max(50, params.promoteAfterMs ?? 15_000);
+    const startedAtMs = Date.now();
+    const spawnCmd = params.spawnCommand || '/bin/sh';
+    const spawnArgs = params.spawnArgs ?? ['-c', params.command];
+    const childEnv: NodeJS.ProcessEnv = params.baseEnv
+      ? { ...params.baseEnv, ...(params.env ?? {}) }
+      : { ...process.env, ...(params.env ?? {}) };
+    delete childEnv.ROKBOT_VAULT_KEY;
+    delete childEnv.ROKBOT_ADMIN_PASSWORD;
+    delete childEnv.ROKBOT_BOOTSTRAP_TOKEN;
+
+    const proc = spawn(spawnCmd, spawnArgs, {
+      cwd: params.cwd || process.cwd(),
+      env: childEnv,
+      stdio: ['ignore', 'pipe', 'pipe'],
+    });
+
+    const secretsToScrub = params.secretsToScrub ? [...params.secretsToScrub] : [];
+    const scrub = (s: string) => (secretsToScrub.length > 0 ? scrubSecrets(s, secretsToScrub) : s);
+
+    let stdoutBuf = '';
+    let stderrBuf = '';
+    let promoted = false;
+    let settled = false;
+
+    const snapshot: BackgroundJobSnapshot = {
+      jobId,
+      agentId: params.agentId,
+      command: params.command.slice(0, 500),
+      ...(params.cwd ? { cwd: params.cwd } : {}),
+      status: 'running',
+      ...(proc.pid ? { pid: proc.pid } : {}),
+      exitCode: null,
+      startedAtMs,
+      outputBytes: 0,
+    };
+
+    const internal: InternalJob = {
+      snapshot,
+      proc,
+      outputChunks: [],
+      bufferedChars: 0,
+      allOutputForSpill: '',
+      spilled: false,
+      secretsToScrub,
+    };
+
+    const appendToJob = (text: string) => {
+      internal.snapshot.outputBytes += Buffer.byteLength(text, 'utf8');
+      internal.outputChunks.push(text);
+      internal.bufferedChars += text.length;
+      if (this.spillStore && internal.allOutputForSpill.length < 4 * 1024 * 1024) {
+        internal.allOutputForSpill += text;
+      }
+      while (internal.bufferedChars > MAX_BUFFERED_CHARS && internal.outputChunks.length > 1) {
+        const dropped = internal.outputChunks.shift()!;
+        internal.bufferedChars -= dropped.length;
+        internal.spilled = true;
+      }
+    };
+
+    proc.stdout?.on('data', (d: Buffer) => {
+      const piece = scrub(d.toString('utf8'));
+      if (promoted) appendToJob(piece);
+      else if (stdoutBuf.length < MAX_BUFFERED_CHARS) stdoutBuf += piece;
+    });
+    proc.stderr?.on('data', (d: Buffer) => {
+      const piece = scrub(d.toString('utf8'));
+      if (promoted) appendToJob(piece);
+      else if (stderrBuf.length < MAX_BUFFERED_CHARS) stderrBuf += piece;
+    });
+
+    const finalizePromoted = (status: BackgroundJobStatus, code: number | null) => {
+      if (internal.snapshot.status !== 'running') return;
+      if (internal.timer) {
+        clearTimeout(internal.timer);
+        internal.timer = undefined;
+      }
+      internal.snapshot.status = status;
+      internal.snapshot.exitCode = code;
+      internal.snapshot.endedAtMs = Date.now();
+      if (this.spillStore && (internal.spilled || internal.allOutputForSpill.length > 32_768)) {
+        try {
+          const rec = this.spillStore.save(
+            internal.snapshot.agentId,
+            `bg:${internal.snapshot.jobId}`,
+            internal.allOutputForSpill || internal.outputChunks.join(''),
+          );
+          internal.snapshot.spillId = rec.spillId;
+        } catch {
+          // best effort
+        }
+      }
+      this.pruneFinished();
+      try {
+        this.onJobExited?.({ ...internal.snapshot });
+      } catch {
+        // non-fatal
+      }
+    };
+
+    return await new Promise((resolve) => {
+      let promoteTimer: ReturnType<typeof setTimeout> | undefined;
+      let prePromoteTimeoutTimer: ReturnType<typeof setTimeout> | undefined;
+      let prePromoteTimedOut = false;
+      let onOuterAbort: (() => void) | undefined;
+      let onPromoteSignal: (() => void) | undefined;
+
+      const cleanupListeners = () => {
+        if (promoteTimer) {
+          clearTimeout(promoteTimer);
+          promoteTimer = undefined;
+        }
+        if (prePromoteTimeoutTimer) {
+          clearTimeout(prePromoteTimeoutTimer);
+          prePromoteTimeoutTimer = undefined;
+        }
+        if (onOuterAbort) params.signal?.removeEventListener('abort', onOuterAbort);
+        if (onPromoteSignal) params.promoteSignal?.removeEventListener('abort', onPromoteSignal);
+      };
+
+      const doPromote = () => {
+        if (settled || promoted) return;
+        promoted = true;
+        cleanupListeners();
+        const partial = `${stdoutBuf}${stderrBuf ? (stdoutBuf ? '\n' : '') + stderrBuf : ''}`;
+        if (partial) appendToJob(partial);
+        internal.timer = setTimeout(() => {
+          if (internal.snapshot.status !== 'running') return;
+          try {
+            proc.kill('SIGTERM');
+          } catch {
+            // ignore
+          }
+          const killTimer = setTimeout(() => {
+            try {
+              if (proc.exitCode === null && proc.signalCode === null) proc.kill('SIGKILL');
+            } catch {
+              // ignore
+            }
+          }, 2_000);
+          killTimer.unref?.();
+          finalizePromoted('timed_out', -1);
+        }, Math.max(1_000, timeoutMs - (Date.now() - startedAtMs)));
+        internal.timer.unref?.();
+        this.jobs.set(jobId, internal);
+        resolve({
+          promoted: true,
+          job: { ...snapshot },
+          partialOutput: partial.slice(0, 2_048),
+        });
+      };
+
+      onOuterAbort = () => {
+        if (promoted || settled) return;
+        try {
+          proc.kill('SIGTERM');
+        } catch {
+          // ignore
+        }
+        setTimeout(() => {
+          try {
+            if (proc.exitCode === null && proc.signalCode === null) proc.kill('SIGKILL');
+          } catch {
+            // ignore
+          }
+        }, 1_000).unref?.();
+      };
+
+      onPromoteSignal = () => {
+        doPromote();
+      };
+
+      if (params.signal) {
+        if (params.signal.aborted) onOuterAbort();
+        else params.signal.addEventListener('abort', onOuterAbort, { once: true });
+      }
+      if (params.promoteSignal) {
+        if (params.promoteSignal.aborted) doPromote();
+        else params.promoteSignal.addEventListener('abort', onPromoteSignal, { once: true });
+      }
+
+      if (timeoutMs < promoteAfterMs) {
+        prePromoteTimeoutTimer = setTimeout(() => {
+          if (promoted || settled) return;
+          prePromoteTimedOut = true;
+          settled = true;
+          cleanupListeners();
+          try {
+            proc.kill('SIGTERM');
+          } catch {
+            // ignore
+          }
+          const killTimer = setTimeout(() => {
+            try {
+              if (proc.exitCode === null && proc.signalCode === null) proc.kill('SIGKILL');
+            } catch {
+              // ignore
+            }
+          }, 1_000);
+          killTimer.unref?.();
+          resolve({
+            promoted: false,
+            exitCode: -1,
+            stdout: stdoutBuf,
+            stderr: stderrBuf,
+            durationMs: Math.max(1, Date.now() - startedAtMs),
+            killed: true,
+          });
+        }, timeoutMs);
+        prePromoteTimeoutTimer.unref?.();
+      } else {
+        promoteTimer = setTimeout(doPromote, promoteAfterMs);
+        promoteTimer.unref?.();
+      }
+
+      proc.once('error', (err) => {
+        if (promoted) {
+          appendToJob(`\n[spawn error] ${err.message}\n`);
+          finalizePromoted('failed', -1);
+          return;
+        }
+        if (settled) return;
+        settled = true;
+        cleanupListeners();
+        resolve({
+          promoted: false,
+          exitCode: -1,
+          stdout: stdoutBuf,
+          stderr: `${stderrBuf}\n[spawn error] ${err.message}`.trim(),
+          durationMs: Math.max(1, Date.now() - startedAtMs),
+        });
+      });
+
+      proc.once('close', (code) => {
+        if (promoted) {
+          finalizePromoted(code === 0 ? 'completed' : 'failed', code ?? -1);
+          return;
+        }
+        if (settled) return;
+        settled = true;
+        cleanupListeners();
+        resolve({
+          promoted: false,
+          exitCode: code ?? -1,
+          stdout: stdoutBuf,
+          stderr: stderrBuf,
+          durationMs: Math.max(1, Date.now() - startedAtMs),
+          ...(params.signal?.aborted || prePromoteTimedOut ? { killed: true } : {}),
+        });
+      });
+    });
+  }
+
   listJobs(agentId?: string): BackgroundJobSnapshot[] {
     const out: BackgroundJobSnapshot[] = [];
     for (const job of this.jobs.values()) {
