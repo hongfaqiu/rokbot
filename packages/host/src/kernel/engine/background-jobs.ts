@@ -320,6 +320,9 @@ export class BackgroundJobManager {
     | { promoted: false; exitCode: number; stdout: string; stderr: string; durationMs: number; killed?: boolean }
     | { promoted: true; job: BackgroundJobSnapshot; partialOutput: string }
   > {
+    if (params.signal?.aborted) {
+      return { promoted: false, killed: true, exitCode: -1, stdout: '', stderr: '', durationMs: 0 };
+    }
     const jobId = `job-${Date.now().toString(36)}-${randomBytes(3).toString('hex')}`;
     const timeoutMs = Math.max(1_000, Math.min(2 * 60 * 60_000, params.timeoutMs ?? DEFAULT_JOB_TIMEOUT_MS));
     const promoteAfterMs = Math.max(50, params.promoteAfterMs ?? 15_000);
@@ -337,6 +340,9 @@ export class BackgroundJobManager {
       cwd: params.cwd || process.cwd(),
       env: childEnv,
       stdio: ['ignore', 'pipe', 'pipe'],
+      // Own a process group while the job is inline. A shell may exit before
+      // a grandchild closes its pipes or finishes an external write.
+      detached: process.platform !== 'win32',
     });
 
     const secretsToScrub = params.secretsToScrub ? [...params.secretsToScrub] : [];
@@ -426,9 +432,6 @@ export class BackgroundJobManager {
     return await new Promise((resolve) => {
       let promoteTimer: ReturnType<typeof setTimeout> | undefined;
       let prePromoteTimeoutTimer: ReturnType<typeof setTimeout> | undefined;
-      let prePromoteTimedOut = false;
-      let onOuterAbort: (() => void) | undefined;
-      let onPromoteSignal: (() => void) | undefined;
 
       const cleanupListeners = () => {
         if (promoteTimer) {
@@ -439,12 +442,12 @@ export class BackgroundJobManager {
           clearTimeout(prePromoteTimeoutTimer);
           prePromoteTimeoutTimer = undefined;
         }
-        if (onOuterAbort) params.signal?.removeEventListener('abort', onOuterAbort);
-        if (onPromoteSignal) params.promoteSignal?.removeEventListener('abort', onPromoteSignal);
+        params.signal?.removeEventListener('abort', onOuterAbort);
+        params.promoteSignal?.removeEventListener('abort', doPromote);
       };
 
       const doPromote = () => {
-        if (settled || promoted) return;
+        if (settled || promoted || params.signal?.aborted) return;
         promoted = true;
         cleanupListeners();
         const partial = `${stdoutBuf}${stderrBuf ? (stdoutBuf ? '\n' : '') + stderrBuf : ''}`;
@@ -475,68 +478,43 @@ export class BackgroundJobManager {
         });
       };
 
-      onOuterAbort = () => {
+      const cancelInline = (timedOut: boolean) => {
         if (promoted || settled) return;
-        try {
-          proc.kill('SIGTERM');
-        } catch {
-          // ignore
-        }
-        setTimeout(() => {
+        // Seal promotion before signaling the child. Its close event can lag
+        // behind a timer or an explicit promote request from another listener.
+        settled = true;
+        cleanupListeners();
+        const stop = (signal: 'SIGTERM' | 'SIGKILL') => {
+          if (!proc.pid) return;
           try {
-            if (proc.exitCode === null && proc.signalCode === null) proc.kill('SIGKILL');
+            if (process.platform !== 'win32') process.kill(-proc.pid, signal);
+            else proc.kill(signal);
           } catch {
-            // ignore
+            // Spawn failed or the process group has already exited.
           }
-        }, 1_000).unref?.();
-      };
-
-      onPromoteSignal = () => {
-        doPromote();
-      };
-
-      if (params.signal) {
-        if (params.signal.aborted) onOuterAbort();
-        else params.signal.addEventListener('abort', onOuterAbort, { once: true });
-      }
-      if (params.promoteSignal) {
-        if (params.promoteSignal.aborted) doPromote();
-        else params.promoteSignal.addEventListener('abort', onPromoteSignal, { once: true });
-      }
-
-      if (timeoutMs < promoteAfterMs) {
-        prePromoteTimeoutTimer = setTimeout(() => {
-          if (promoted || settled) return;
-          prePromoteTimedOut = true;
-          settled = true;
-          cleanupListeners();
-          try {
-            proc.kill('SIGTERM');
-          } catch {
-            // ignore
-          }
-          const killTimer = setTimeout(() => {
-            try {
-              if (proc.exitCode === null && proc.signalCode === null) proc.kill('SIGKILL');
-            } catch {
-              // ignore
-            }
-          }, 1_000);
-          killTimer.unref?.();
+        };
+        const finish = () => {
+          clearTimeout(grace);
+          proc.removeListener('close', finish);
+          // A descendant can ignore TERM and close its inherited pipes, so
+          // the shell's close event alone does not prove the group is gone.
+          stop('SIGKILL');
           resolve({
             promoted: false,
-            exitCode: -1,
-            stdout: stdoutBuf,
-            stderr: stderrBuf,
-            durationMs: Math.max(1, Date.now() - startedAtMs),
             killed: true,
+            exitCode: -1,
+            stdout: timedOut ? stdoutBuf : '',
+            stderr: timedOut ? stderrBuf : '',
+            durationMs: Math.max(1, Date.now() - startedAtMs),
           });
-        }, timeoutMs);
-        prePromoteTimeoutTimer.unref?.();
-      } else {
-        promoteTimer = setTimeout(doPromote, promoteAfterMs);
-        promoteTimer.unref?.();
-      }
+        };
+        // Bound cancellation even when a descendant ignores TERM or holds
+        // stdout open after the shell exits. Never publish an aborted buffer.
+        const grace = setTimeout(finish, 150);
+        proc.once('close', finish);
+        stop('SIGTERM');
+      };
+      const onOuterAbort = () => cancelInline(false);
 
       proc.once('error', (err) => {
         if (promoted) {
@@ -570,9 +548,20 @@ export class BackgroundJobManager {
           stdout: stdoutBuf,
           stderr: stderrBuf,
           durationMs: Math.max(1, Date.now() - startedAtMs),
-          ...(params.signal?.aborted || prePromoteTimedOut ? { killed: true } : {}),
         });
       });
+
+      if (params.signal?.aborted) return onOuterAbort();
+      if (params.promoteSignal?.aborted) return doPromote();
+      params.signal?.addEventListener('abort', onOuterAbort, { once: true });
+      params.promoteSignal?.addEventListener('abort', doPromote, { once: true });
+      if (timeoutMs < promoteAfterMs) {
+        prePromoteTimeoutTimer = setTimeout(() => cancelInline(true), timeoutMs);
+        prePromoteTimeoutTimer.unref?.();
+      } else {
+        promoteTimer = setTimeout(doPromote, promoteAfterMs);
+        promoteTimer.unref?.();
+      }
     });
   }
 

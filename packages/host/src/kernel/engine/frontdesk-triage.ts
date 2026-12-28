@@ -14,6 +14,7 @@ import type { ProactiveArchetype } from '../proactive.js';
 import type { DecisionProvider } from '../providers/decision.js';
 import type { ToolSpec } from '../providers/types.js';
 import {
+  formatLiveStatusReply,
   isCancelOrRedirectToolMessage,
   isStatusCheckMessage,
   type ActiveTurnSnapshot,
@@ -617,9 +618,10 @@ export function filterToolsForWorkerDomain(tools: ToolSpec[], domain: WorkerTool
 }
 
 export interface RunningWorkerStatusSummary {
-  id: string;
-  title: string;
   elapsedMs: number;
+  // Older callers may supply diagnostics. The public formatter ignores them.
+  id?: string;
+  title?: string;
   lastActivity?: string;
 }
 
@@ -649,41 +651,21 @@ export function formatPersonaStatusReply(params: {
   }
 
   const lines: string[] = [];
-  if (snap) {
-    const step = Math.max(1, snap.stepIndex);
-    const turnSec = Math.max(1, Math.round(snap.turnElapsedMs / 1000));
-    if (snap.activeTool) {
-      const toolSec = Math.max(1, Math.round(snap.activeTool.elapsedMs / 1000));
-      const detail = snap.activeTool.detail ? `（\`${snap.activeTool.detail}\`）` : '';
-      const detailEn = snap.activeTool.detail ? ` (\`${snap.activeTool.detail}\`)` : '';
-      lines.push(
-        isZh
-          ? `主线第 ${step} 步：正在运行 \`${snap.activeTool.toolName}\`${detail}，已耗时 ${toolSec}s（本轮 ${turnSec}s）。`
-          : `Main step ${step}: running \`${snap.activeTool.toolName}\`${detailEn} (${toolSec}s on step, ${turnSec}s total).`,
-      );
-    } else {
-      lines.push(
-        isZh
-          ? `主线第 ${step} 步（已 ${turnSec}s）：正在等模型生成下一步。`
-          : `Main step ${step} (${turnSec}s elapsed): waiting for the next model response.`,
-      );
-    }
-  }
-
+  if (snap) lines.push(formatLiveStatusReply(snap, params.incomingText));
   if (workers.length > 0) {
-    for (const w of workers.slice(0, 3)) {
-      const sec = Math.max(1, Math.round(w.elapsedMs / 1000));
-      const title = w.title.replace(/\s+/g, ' ').trim().slice(0, 48);
-      const act = w.lastActivity ? ` · ${w.lastActivity}` : '';
-      lines.push(
-        isZh
-          ? `正在处理（${w.id.slice(-6)}）：${title}${act}（已 ${sec}s）`
-          : `Working (${w.id.slice(-6)}): ${title}${act} (${sec}s)`,
-      );
-    }
+    // Titles and last activities can include full prompts, commands or private IDs.
+    const longest = workers.reduce((ms, worker) => Math.max(ms, worker.elapsedMs), 0);
+    const sec = Math.max(1, Math.round(longest / 1000));
+    const count = workers.length;
+    lines.push(
+      isZh
+        ? `正在后台处理 ${count} 项任务，${count > 1 ? '最长' : ''}已用 ${sec} 秒。`
+        : count === 1
+          ? `One task is running in the background (${sec}s elapsed).`
+          : `${count} tasks are running in the background (longest running ${sec}s).`,
+    );
   }
-
-  const detail = lines.join(isZh ? '\n' : '\n');
+  const detail = lines.join('\n');
   if (isZh) {
     switch (archetype) {
       case 'companion':

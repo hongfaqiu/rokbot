@@ -20,6 +20,7 @@ import { isRichDocumentExtension } from '../util/doc-extract.js';
 import { assertSafeEndpointUrlSync, assertSafeFetchUrl, type DnsLookupFn } from '../util/ssrf.js';
 import { HttpError } from '../util/http.js';
 import { uuid } from '../util/ids.js';
+import { TurnLifecycle, type TurnGeneration } from './turn-lifecycle.js';
 import { admitPrompt, promptAcceptanceStatus, type SendPromptInput } from './prompt-admission.js';
 import { ApprovalExpirySweeper } from './approval-expiry.js';
 import {
@@ -555,6 +556,28 @@ interface GroupRelay {
   afterSeq: number;
 }
 
+function interruptedToolReceipt(pivoted = false) {
+  return {
+    ok: false, interrupted: true, ...(pivoted ? { cancelledByUserSteer: true } : {}),
+    error: 'Interrupted. Verify external state before repeating this action.',
+  };
+}
+
+interface StoredApproval {
+  toolCallId?: string;
+  toolName?: string;
+  arguments?: Record<string, unknown>;
+  requestId?: string;
+  journalTurnId?: string;
+  userId?: string;
+  speakerId?: string;
+  groupRoomId?: string;
+  groupRoomName?: string;
+  parkedBatch?: unknown;
+  subagentApproval?: { subagentId?: string; subagentType?: string; background?: boolean } | true;
+  workerApproval?: boolean;
+}
+
 interface TurnOptions {
   hiddenPrompt?: string;
   role?: PromptRole;
@@ -829,16 +852,12 @@ function kernelNameHash(name: string): number {
 }
 
 export class AgentKernel {
-  private readonly queues = new Map<string, Promise<void>>();
-  private readonly agentEpochs = new Map<string, number>();
-  private readonly activeAborts = new Map<string, AbortController>();
+  private readonly turns = new TurnLifecycle();
   private readonly compactTimestamps = new Map<string, number[]>();
   private readonly pendingWebhooks = new Set<Promise<void>>();
   private readonly boxAttachmentMap = new Map<string, Map<string, string>>();
   private readonly boxHostDataAccessible = new Map<string, boolean>();
   private readonly backgroundWakeSkip = new Set<string>();
-  /** Turns queued per agent that have not started. */
-  private readonly waitingTurns = new Map<string, number>();
   private readonly voiceDispatchedAgents = new Map<string, { task: string; atMs: number }>();
   private readonly lastStickyVoiceWorkerByConv = new Map<
     string,
@@ -1087,7 +1106,7 @@ export class AgentKernel {
       Number.isFinite(idlePollEnvRaw) && idlePollEnvRaw > 0 ? Math.max(250, Math.floor(idlePollEnvRaw)) : null;
     this.idleCompaction = new IdleCompactionScheduler(
       {
-        isRunning: (agentId) => this.activeAborts.has(agentId) || this.queues.has(agentId),
+        isRunning: (agentId) => this.turns.busy(agentId),
         getContextWindowTokens: (agentId) =>
           this.router.resolveCandidates(agentId)[0]?.contextWindowTokens ?? 128_000,
         getMinIdleMs: (agentId) => {
@@ -1431,7 +1450,7 @@ export class AgentKernel {
         ...(snap.activeTool.detail ? { detail: snap.activeTool.detail } : {}),
         label:
           snap.activeTool.label ||
-          formatSemanticToolStep(snap.activeTool.toolName, snap.activeTool.detail, 'zh'),
+          formatSemanticToolStep(snap.activeTool.toolName, undefined, 'zh'),
         startedAtMs: snap.activeTool.startedAtMs,
       };
     };
@@ -1794,7 +1813,7 @@ export class AgentKernel {
           if (targetId === 'main') return { ok: false, error: 'Cannot delete the primary main bot' };
           const existing = this.db.canUserAccessAgent(userId, 'member', targetId);
           if (!existing) return { ok: false, error: `Agent not found or inaccessible: ${targetId}` };
-          this.interruptAgentRun(targetId);
+          this.interruptAgentRun(targetId, { discardSteers: true });
           const deletedIds = this.db.deleteAgents([targetId]);
           if (deletedIds.length === 0) return { ok: false, error: `Failed to delete agent: ${targetId}` };
           this.invalidateSentPrefixState(targetId);
@@ -1921,7 +1940,7 @@ export class AgentKernel {
           const sender = this.db.getAgentRecord(fromAgentId);
           const entry = this.appendGroupPost(groupRec, { id: fromAgentId, name: sender?.name ?? fromAgentId }, message, replyTo);
           // During its own turn in this group, the members a post mentions are woken by that turn.
-          const inOwnTurn = conversationAgentId === groupId && this.activeAborts.has(groupId);
+          const inOwnTurn = conversationAgentId === groupId && !!this.turns.current(groupId);
           if (triggerReplies && !inOwnTurn) {
             void this.runHiddenTurn(groupId, userId, `[Message from ${sender?.name ?? fromAgentId}]: ${message}`, {
               groupSpeakerIds: this.groupOrchestrator.selectRepliers(groupRec, fromAgentId, message).map((m) => m.id),
@@ -2084,7 +2103,7 @@ export class AgentKernel {
     }
     return {
       busy: this.isAgentBusy(agentId),
-      queuedTurns: this.waitingTurns.get(agentId) ?? 0,
+      queuedTurns: this.turns.queued(agentId),
       awaitingUserResponse: agent?.awaitingUserResponse ?? null,
       pendingApprovals,
       openTasks,
@@ -2809,10 +2828,7 @@ export class AgentKernel {
     this.pendingWorkerWakeups.clear();
     this.backgroundJobs.shutdownAll();
     this.subagents.abortAll('Host shutting down');
-    for (const ac of this.activeAborts.values()) {
-      ac.abort();
-    }
-    this.activeAborts.clear();
+    const stopping = this.turns.shutdown();
     if (this.pendingSidecars.size > 0) {
       await Promise.race([
         Promise.allSettled([...this.pendingSidecars]),
@@ -2822,15 +2838,10 @@ export class AgentKernel {
         }),
       ]);
     }
-    if (this.queues.size > 0) {
-      await Promise.race([
-        Promise.allSettled([...this.queues.values()]),
-        new Promise<void>((resolve) => {
-          const t = setTimeout(resolve, 5000);
-          t.unref?.();
-        }),
-      ]);
-    }
+    await Promise.race([
+      stopping,
+      new Promise<void>((resolve) => setTimeout(resolve, 5000).unref?.()),
+    ]);
     await this.drainWebhooks();
   }
 
@@ -2846,10 +2857,7 @@ export class AgentKernel {
   cancelOnboarding(agentId: string): boolean {
     if (!this.onboardingInFlight.has(agentId)) return false;
     this.onboardingInFlight.delete(agentId);
-    const ac = this.activeAborts.get(agentId);
-    if (ac) {
-      ac.abort(new DOMException('Onboarding superseded', 'AbortError'));
-    }
+    this.turns.current(agentId)?.cancel();
     return true;
   }
 
@@ -2997,7 +3005,7 @@ export class AgentKernel {
       if (memberIds.includes(sender.id) && memberIds.includes(target.id)) {
         const entry = this.appendGroupPost(room, sender, `@${target.name} ${text}`);
         // The running group turn hands over to the members its posts mention. Without one, start it.
-        if (!this.activeAborts.has(room.id)) {
+        if (!this.turns.current(room.id)) {
           void this.runHiddenTurn(room.id, params.userId, `[Message from ${sender.name}]: ${text}`, {
             groupSpeakerIds: [target.id],
           });
@@ -3137,12 +3145,16 @@ export class AgentKernel {
     const { response: responsePayload, dispatch } = admitPrompt(this.db, this.pendingWorkLedger, input);
     if (!dispatch) return responsePayload;
     const { agent, promptText, appended, createdUserEntry, updated, now, pending: { key: pendingWorkKey } } = dispatch;
-    const enqueueAdmitted = (regeneratedFromEntryId?: string) =>
-      this.enqueueTurn(input.agentId, () =>
-        this.executeTurn(input.agentId, input.userId, promptText, regeneratedFromEntryId, { pendingWorkKey }),
-      );
-
     const finishAdmitted = () => this.pendingWorkLedger.endTurn(pendingWorkKey);
+    const generation = this.turns.current(input.agentId);
+    const admittedWhileActive = generation && !generation.signal.aborted;
+    const enqueueAdmitted = (regeneratedFromEntryId?: string) => {
+      if (!this.db.db.open || this.pendingWorkLedger.shuttingDown) return;
+      // A sidecar may finish classifying after a stop, fresh start or rollback.
+      // Prompts admitted *after* the seal always belong to the next generation.
+      if (admittedWhileActive && generation.steeringDiscarded) return finishAdmitted();
+      void this.executeTurn(input.agentId, input.userId, promptText, regeneratedFromEntryId, { pendingWorkKey });
+    };
     const steerAdmitted = () => this.turnSteer.trySteer(input.agentId, {
       text: promptText, entryId: createdUserEntry?.id, pendingWorkKey,
     });
@@ -3195,9 +3207,12 @@ export class AgentKernel {
       !agent.isGroup &&
       !input.attachmentPaths?.length &&
       promptText.trim().length > 0 &&
+      this.turns.current(input.agentId)?.state !== 'CANCELLING' &&
       (this.turnSteer.isActive(input.agentId) || this.subagents.hasRunningSubagents(input.agentId))
     ) {
       const mainActive = this.turnSteer.isActive(input.agentId);
+      const stillOwnsSlot = () => this.turns.current(input.agentId) === generation &&
+        !generation?.signal.aborted && this.turnSteer.isActive(input.agentId);
       const runningWorkers = this.subagents.listRunningSubagents(input.agentId);
       const isZhPrompt = /[\u4e00-\u9fff]/.test(promptText);
 
@@ -3214,10 +3229,7 @@ export class AgentKernel {
         const statusText = formatPersonaStatusReply({
           snapshot: snap,
           runningWorkers: this.subagents.listRunningSubagents(input.agentId).map((w) => ({
-            id: w.id,
-            title: w.prompt.slice(0, 80) || w.subagentType,
             elapsedMs: Math.max(0, Date.now() - w.startedAtMs),
-            lastActivity: w.stepsCompleted > 0 ? `step ${w.stepsCompleted}` : w.subagentType,
           })),
           incomingText: promptText,
           archetype: persona.archetype,
@@ -3225,6 +3237,7 @@ export class AgentKernel {
         const statusEntry = this.db.appendTranscriptEntry(input.agentId, {
           kind: 'send-message',
           id: `status-${uuid().slice(0, 12)}`,
+          replyTo: createdUserEntry?.id,
           streaming: false,
           message: { type: 'text', content: statusText },
           timestampMs: Date.now(),
@@ -3252,9 +3265,15 @@ export class AgentKernel {
       };
 
       const applyAbortAndPivot = () => {
-        if (this.turnSteer.isActive(input.agentId)) {
+        if (stillOwnsSlot()) {
+          if (isPureStopOnlyMessage(promptText)) {
+            finishAdmitted();
+            this.interruptAgentRun(input.agentId, { discardSteers: true });
+            emitSteerAck('abort-pivot', isZhPrompt ? '已停止。' : 'Stopped.');
+            return true;
+          }
           steerAdmitted();
-          this.turnSteer.cancelActiveTool(input.agentId);
+          this.turnSteer.pivot(input.agentId);
           emitSteerAck(
             'abort-pivot',
             isZhPrompt ? '好的，正在中止当前步骤并切换…' : 'Got it — stopping the current step and pivoting…',
@@ -3345,12 +3364,12 @@ export class AgentKernel {
             const sidePromise = (async () => {
               let ok = false;
               try {
-                ok = await this.runSidecarQuickReply(agent, input.userId, promptText);
+                ok = await this.runSidecarQuickReply(agent, input.userId, promptText, generation?.signal);
               } catch {
                 ok = false;
               }
               if (ok) return finishAdmitted();
-              if (this.turnSteer.isActive(input.agentId)) {
+              if (stillOwnsSlot()) {
                 steerAdmitted();
                 emitSteerAck('append', isZhPrompt ? '已收到，将在下一步处理' : 'Received — applying next step');
               } else {
@@ -3368,33 +3387,6 @@ export class AgentKernel {
           }
         } else {
           const snap = this.turnSteer.getTurnSnapshot(input.agentId, Date.now());
-          const buildLiveStatusContext = (): string => {
-            const curSnap = this.turnSteer.getTurnSnapshot(input.agentId, Date.now()) ?? snap;
-            const curWorkers = this.subagents.listRunningSubagents(input.agentId);
-            const parts: string[] = [];
-            if (curSnap) {
-              const step = Math.max(1, curSnap.stepIndex);
-              const sec = Math.max(1, Math.round(curSnap.turnElapsedMs / 1000));
-              parts.push(
-                curSnap.activeTool
-                  ? `Main thread is actively running step ${step} (${sec}s elapsed, tool: ${curSnap.activeTool.toolName}).`
-                  : `Main thread is actively running step ${step} (${sec}s elapsed, waiting for model response).`,
-              );
-            } else {
-              parts.push('Main thread is idle.');
-            }
-            if (curWorkers.length > 0) {
-              parts.push(
-                `Active background worker sub-tasks (${curWorkers.length}): ${curWorkers
-                  .slice(0, 3)
-                  .map((w) => `${w.id} (${w.subagentType}, step ${w.stepsCompleted}, "${w.prompt.slice(0, 60)}")`)
-                  .join('; ')}.`,
-              );
-            } else {
-              parts.push('Active background worker sub-tasks: none.');
-            }
-            return parts.join(' ');
-          };
           const activeTaskSummary = (() => {
             if (runningWorkers.length > 0 && runningWorkers[0]?.prompt) {
               return runningWorkers[0].prompt.slice(0, 300);
@@ -3422,7 +3414,13 @@ export class AgentKernel {
                 activeToolName: snap?.activeTool?.toolName,
                 decisionProvider: gate?.provider ?? null,
                 timeoutMs: 1200,
+                signal: generation?.signal,
               });
+              if (!this.db.db.open || this.pendingWorkLedger.shuttingDown) return;
+              if (!stillOwnsSlot()) {
+                enqueueAdmitted();
+                return;
+              }
               if (gate && cls.source === 'decision') {
                 this.router.recordDecisionLog({
                   agentId: input.agentId,
@@ -3441,15 +3439,7 @@ export class AgentKernel {
                 return;
               }
               if (cls.kind === 'STATUS_CHECK') {
-                const ok = await this.runSidecarQuickReply(
-                  agent,
-                  input.userId,
-                  promptText,
-                  undefined,
-                  buildLiveStatusContext(),
-                );
-                if (ok) finishAdmitted();
-                else emitStatusReply();
+                emitStatusReply();
                 return;
               }
               if (cls.kind === 'ABORT_AND_PIVOT') {
@@ -3460,12 +3450,11 @@ export class AgentKernel {
                   agent,
                   input.userId,
                   promptText,
-                  undefined,
-                  buildLiveStatusContext(),
+                  generation?.signal,
                 );
                 if (ok) return finishAdmitted();
               }
-              if (this.turnSteer.isActive(input.agentId)) {
+              if (stillOwnsSlot()) {
                 steerAdmitted();
                 emitSteerAck('append', isZhPrompt ? '已收到，将在下一步处理' : 'Received — applying next step');
                 return;
@@ -3473,10 +3462,10 @@ export class AgentKernel {
               if (!this.db.db.open) return;
               enqueueAdmitted();
             } catch {
-              if (this.turnSteer.isActive(input.agentId)) {
-                steerAdmitted();
+              if (!this.db.db.open || this.pendingWorkLedger.shuttingDown) return;
+              if (stillOwnsSlot() && steerAdmitted().steered) {
                 emitSteerAck('append', isZhPrompt ? '已收到，将在下一步处理' : 'Received — applying next step');
-              }
+              } else enqueueAdmitted();
             }
           })();
           this.pendingSidecars.add(sidePromise);
@@ -3519,12 +3508,10 @@ export class AgentKernel {
       Date.now(),
       { userId, role: 'parent', resumeAttempts: 0 },
     );
-    this.enqueueTurn(agentId, () =>
-      this.executeTurn(agentId, userId, promptText, opts.regeneratedFromEntryId, {
-        pendingWorkKey: queuedWorkKey,
-        groupSpeakerIds: opts.groupSpeakerIds,
-      }),
-    );
+    void this.executeTurn(agentId, userId, promptText, opts.regeneratedFromEntryId, {
+      pendingWorkKey: queuedWorkKey,
+      groupSpeakerIds: opts.groupSpeakerIds,
+    });
   }
 
   /**
@@ -3554,9 +3541,7 @@ export class AgentKernel {
       Date.now(),
       { userId, role: 'automation' },
     );
-    this.enqueueTurn(groupId, () =>
-      this.executeTurn(groupId, userId, promptText, undefined, { role: 'automation', pendingWorkKey }),
-    );
+    void this.executeTurn(groupId, userId, promptText, undefined, { role: 'automation', pendingWorkKey });
   }
 
   /** Enqueues a hidden system-initiated turn (automation/proactive/onboarding) without adding a visible user message. */
@@ -3597,16 +3582,14 @@ export class AgentKernel {
             recoveredEntries: opts.recoveredEntries,
           },
         );
-    this.enqueueTurn(agentId, () =>
-      this.executeTurn(agentId, userId, promptText, undefined, {
-        hiddenPrompt: promptText,
-        role: opts.role,
-        isOnboarding: opts.isOnboarding,
-        pendingWorkKey: queuedWorkKey,
-        resumeAttempts: opts.resumeAttempts,
-        groupSpeakerIds: opts.groupSpeakerIds,
-      }),
-    );
+    void this.executeTurn(agentId, userId, promptText, undefined, {
+      hiddenPrompt: promptText,
+      role: opts.role,
+      isOnboarding: opts.isOnboarding,
+      pendingWorkKey: queuedWorkKey,
+      resumeAttempts: opts.resumeAttempts,
+      groupSpeakerIds: opts.groupSpeakerIds,
+    });
   }
 
   getPromptAcceptanceStatus(clientNonce: string, userId: string, agentId?: string): { accepted: boolean } | null {
@@ -3644,20 +3627,20 @@ export class AgentKernel {
     return latest;
   }
 
-  interruptAgentRun(agentId: string): { accepted: true } {
-    this.agentEpochs.set(agentId, (this.agentEpochs.get(agentId) ?? 0) + 1);
+  interruptAgentRun(agentId: string, opts: { discardSteers?: boolean } = {}): { accepted: true } {
+    this.turns.interrupt(agentId, opts.discardSteers);
     this.onboardingInFlight.delete(agentId);
     this.cancelScheduledGoalRound(agentId);
-    const ac = this.activeAborts.get(agentId);
-    if (ac) {
-      ac.abort();
-      this.activeAborts.delete(agentId);
-    }
     this.subagents.abortAllForConversation(agentId, 'Parent run interrupted');
     this.summarizer.abortForAgent(agentId);
     void drainPendingWrites(this.checkpointWrites);
+    // Expire the interrupted conversation's cards without running the denial follow-up.
+    const pending = this.db.db.prepare(
+      "SELECT entry_id FROM approvals WHERE agent_id = ? AND status = 'pending'",
+    ).all(agentId) as Array<{ entry_id: string }>;
+    for (const card of pending) this.cancelPendingSubagentApproval(agentId, card.entry_id, 'Run interrupted');
     const updated = this.db.updateAgentFields(agentId, {
-      isRunning: false,
+      isRunning: this.turns.queued(agentId) > 0,
       isComposingMessage: false,
     });
     const synced = this.syncActiveProgress(agentId) ?? updated;
@@ -3671,54 +3654,43 @@ export class AgentKernel {
     return { accepted: true };
   }
 
-  /** Ordered per-agent FIFO send queue (cancels stale queued turns on interruptAgentRun). */
-  private enqueueTurn(agentId: string, fn: () => Promise<void>): void {
-    const enqueuedEpoch = this.agentEpochs.get(agentId) ?? 0;
-    const prev = this.queues.get(agentId) ?? Promise.resolve();
-    this.waitingTurns.set(agentId, (this.waitingTurns.get(agentId) ?? 0) + 1);
-    const runIfCurrent = async () => {
-      const waiting = (this.waitingTurns.get(agentId) ?? 1) - 1;
-      if (waiting > 0) this.waitingTurns.set(agentId, waiting);
-      else this.waitingTurns.delete(agentId);
-      if ((this.agentEpochs.get(agentId) ?? 0) !== enqueuedEpoch) return;
-      await fn();
-    };
-    const next = prev
-      .then(runIfCurrent, runIfCurrent)
-      .finally(() => {
-        if (this.queues.get(agentId) === next) {
-          this.queues.delete(agentId);
-        }
-      })
-      .catch((err) => {
-        console.error(
-          `[rokbot-host] queued turn failed for agent ${agentId}:`,
-          err instanceof Error ? err.message : err,
-        );
-      });
-    this.queues.set(agentId, next);
-  }
-
   private isAgentAlive(agentId: string): boolean {
     return this.db.db.open && Boolean(this.db.getAgentRecord(agentId));
   }
 
+  /** Preserve visibility of per-conversation maps after moving the FIFO into TurnLifecycle. */
+  getTurnLifecycleSizes() { return this.turns.sizes(); }
+
   /** Returns true if this specific agent currently has an active/queued turn. */
   isAgentBusy(agentId: string): boolean {
     const agent = this.db.getAgentRecord(agentId);
-    return this.queues.has(agentId) || this.activeAborts.has(agentId) || Boolean(agent?.isRunning);
+    return this.turns.busy(agentId) || Boolean(agent?.isRunning);
   }
 
   /** Wait until all queued turns and detached sidecars for an agent finish (useful in tests). */
   async drainAgent(agentId: string): Promise<void> {
-    const q = this.queues.get(agentId);
-    if (q) await q;
+    await this.turns.drain(agentId);
     if (this.pendingSidecars.size > 0) {
       await Promise.allSettled([...this.pendingSidecars]);
+      await this.turns.drain(agentId);
     }
   }
 
-  private async executeTurn(
+  private executeTurn(
+    agentId: string,
+    userId: string,
+    promptText: string,
+    regeneratedFromEntryId?: string,
+    turnOpts?: TurnOptions,
+  ): Promise<void> {
+    return this.turns.enqueue(agentId, (turn) =>
+      this.runTurn(turn, agentId, userId, promptText, regeneratedFromEntryId, turnOpts), () => {
+        if (turnOpts?.pendingWorkKey) this.pendingWorkLedger.endTurn(turnOpts.pendingWorkKey);
+      });
+  }
+
+  private async runTurn(
+    turn: TurnGeneration,
     agentId: string,
     userId: string,
     promptText: string,
@@ -3751,9 +3723,7 @@ export class AgentKernel {
       return;
     }
 
-    const ac = new AbortController();
-    this.activeAborts.set(agentId, ac);
-    const turnId = `turn-${uuid().slice(0, 12)}`;
+    const turnId = turn.id;
     const requestId = (turnOpts?.pendingWorkKey && this.pendingWorkLedger.requestIdFor(turnOpts.pendingWorkKey))
       || `req-${uuid().slice(0, 12)}`;
     const turnStart = Date.now();
@@ -3801,13 +3771,13 @@ export class AgentKernel {
 
     try {
       if (agent.isGroup) {
-        totalUsage = await this.runGroupSpeakers(agent, userId, promptText, requestId, ac.signal, regeneratedFromEntryId, effectiveTurnOpts);
+        totalUsage = await this.runGroupSpeakers(agent, userId, promptText, requestId, turn, regeneratedFromEntryId, effectiveTurnOpts);
       } else {
-        totalUsage = await this.runBotLoop(agent, agent, userId, requestId, ac.signal, false, regeneratedFromEntryId, effectiveTurnOpts);
+        totalUsage = await this.runBotLoop(agent, agent, userId, requestId, turn, false, regeneratedFromEntryId, effectiveTurnOpts);
       }
-      if (ac.signal.aborted) status = 'interrupted';
+      if (turn.signal.aborted) status = 'interrupted';
     } catch (err) {
-      if (ac.signal.aborted) {
+      if (turn.signal.aborted) {
         status = 'interrupted';
       } else {
         status = 'error';
@@ -3853,12 +3823,12 @@ export class AgentKernel {
           interrupted: this.pendingWorkLedger.shuttingDown,
         });
       }
-      if (this.activeAborts.get(agentId) === ac) {
-        this.activeAborts.delete(agentId);
-      }
+      turn.finish();
     }
 
     if (!this.isAgentAlive(agentId)) return;
+    // A fresh conversation or rollback can have removed the entire interrupted turn.
+    if (turn.signal.aborted && !this.hasActiveEntry(agentId, `ts-${turnId}`)) return;
 
     const endMs = Date.now();
     let endedEntry: TolerantTranscriptEntry;
@@ -3913,7 +3883,7 @@ export class AgentKernel {
       latest && !shouldUnread && !latest.hasUnread && latest.unreadCount === 0,
     );
     const finalRec = this.db.updateAgentFields(agentId, {
-      isRunning: false,
+      isRunning: this.turns.queued(agentId) > 0,
       isComposingMessage: false,
       ...(effectiveOutputTs > 0
         ? { lastActivityAtMs: endMs }
@@ -4140,10 +4110,12 @@ export class AgentKernel {
     userId: string,
     promptText: string,
     requestId: string,
-    signal: AbortSignal,
+    turn: TurnGeneration,
     regeneratedFromEntryId?: string,
     turnOpts?: TurnOptions,
   ): Promise<Usage> {
+    const { signal } = turn;
+    turn.assertLive();
     const first = await this.resolveFirstGroupWave(group, promptText, signal, turnOpts);
     let currentWave = first.wave;
     const agg: Usage = { input: 0, output: 0, cacheRead: 0, reasoning: 0 };
@@ -4152,7 +4124,7 @@ export class AgentKernel {
     }
     if (currentWave.length === 0) {
       if (turnOpts?.groupRelay || turnOpts?.groupSpeakerIds) return agg;
-      return this.runBotLoop(group, group, userId, requestId, signal, true, regeneratedFromEntryId, turnOpts);
+      return this.runBotLoop(group, group, userId, requestId, turn, true, regeneratedFromEntryId, turnOpts);
     }
 
     let totalPosts = turnOpts?.groupRelay?.posts ?? 0;
@@ -4162,7 +4134,7 @@ export class AgentKernel {
       if (signal.aborted) break;
       // A relay can run for hours. Between two steps a waiting turn (a user message, usually) goes first
       // and the relay continues behind it. Every turn runs a wave before it yields, so two cannot stall.
-      if (ranWave && this.waitingTurns.has(group.id)) {
+      if (ranWave && this.turns.queued(group.id) > 0) {
         this.continueGroupRelay(group.id, userId, promptText, turnOpts?.role, {
           wave: currentWave.map(({ speaker, hop, addressedBy }) => ({ speakerId: speaker.id, hop, addressedBy })),
           posts: totalPosts,
@@ -4193,7 +4165,7 @@ export class AgentKernel {
             speaker,
             userId,
             requestId,
-            signal,
+            turn,
             true,
             regeneratedFromEntryId,
             // The turn's own hidden prompt was for the members it started with.
@@ -4271,9 +4243,7 @@ export class AgentKernel {
         speakerIds: groupRelay.wave.map((item) => item.speakerId),
       },
     );
-    this.enqueueTurn(groupId, () =>
-      this.executeTurn(groupId, userId, promptText, undefined, { role, pendingWorkKey, groupRelay }),
-    );
+    void this.executeTurn(groupId, userId, promptText, undefined, { role, pendingWorkKey, groupRelay });
   }
 
   private extractInlineMessageAttachments(entry: Record<string, unknown>): RawAttachmentRef[] {
@@ -5618,14 +5588,17 @@ export class AgentKernel {
     speaker: AgentRecord,
     userId: string,
     requestId: string,
-    signal: AbortSignal,
+    turn: TurnGeneration,
     isGroup: boolean,
     regeneratedFromEntryId?: string,
     turnOpts?: TurnOptions,
   ): Promise<Usage> {
+    const { signal } = turn;
+    turn.assertLive();
     const convId = conversation.id;
     const rawTail = this.db.getTranscriptTail(convId, undefined, 20).entries;
     const syncedAttachments = await this.syncTurnAttachmentsToBox(convId, rawTail);
+    turn.assertLive();
     const scenario = turnOpts?.role === 'automation' ? ('automation' as const) : undefined;
     let externalMemorySection: string | null = null;
     if (!turnOpts?.hiddenPrompt && turnOpts?.role !== 'automation') {
@@ -5645,6 +5618,7 @@ export class AgentKernel {
           .catch(() => null);
       }
     }
+    turn.assertLive();
     const messages = this.buildChatHistory(convId, speaker, {
       userId,
       role: turnOpts?.role,
@@ -5699,6 +5673,7 @@ export class AgentKernel {
         timeoutMs: 450,
         signal,
       });
+      turn.assertLive();
       const laneHint =
         laneCls.lane === 'CONTINUE_WORKER' && sticky
           ? `Suggested lane: CONTINUE_WORKER (resume sticky worker \`${sticky.subagentId}\` via MessageWorker).`
@@ -5801,7 +5776,27 @@ export class AgentKernel {
     let sentState: SentPrefixState | null = this.getSentPrefixState(prefixCacheKey);
     const cachedToolsByVision = new Map<boolean, ToolSpec[]>();
     const cachedSourceHashes: string[] = [];
+    turn.assertLive();
     const steerHandle: TurnSteerHandle | null = !isGroup ? this.turnSteer.registerTurn(convId) : null;
+    const sealSteering = (discard = false) => {
+      if (!steerHandle) return;
+      const leftover = this.turnSteer.unregisterTurn(convId, steerHandle);
+      if (!leftover.length || this.pendingWorkLedger.shuttingDown || !this.db.db.open) return;
+      if (discard) {
+        for (const s of leftover) if (s.pendingWorkKey) this.pendingWorkLedger.endTurn(s.pendingWorkKey);
+        return;
+      }
+      // The user entries already exist. Hand the batch to one successor without
+      // admitting them again, injecting only messages absent from the transcript.
+      const hidden = leftover.filter((s) => !s.entryId).map((s) => s.text).join('\n\n');
+      const [pendingWorkKey, ...merged] = leftover.flatMap((s) => s.pendingWorkKey ? [s.pendingWorkKey] : []);
+      for (const key of merged) this.pendingWorkLedger.endTurn(key);
+      void this.executeTurn(convId, userId, leftover.map((s) => s.text).join('\n\n'), undefined, {
+        pendingWorkKey, hiddenPrompt: hidden || undefined,
+      });
+    };
+    if (steerHandle) turn.setSteeringSeal(sealSteering);
+    let verificationReply: string | undefined;
     let loopBrokeEarly = false;
     let stepBudgetWarningInjected = false;
     let lastStepExecutedToolCalls = false;
@@ -5828,11 +5823,12 @@ export class AgentKernel {
         }
 
         if (steerHandle) {
-          const steers = this.turnSteer.drain(convId, steerHandle);
+          const steers = this.turnSteer.pending(convId, steerHandle);
           if (steers.length > 0) {
             const steerGate = !this.isDemoLlmMode()
               ? await this.router.resolveDecisionProvider({ scenario: 'decisionGate' }).catch(() => null)
               : null;
+            turn.assertLive();
             const activeTurnSummary =
               steerGate && steerGate.provider.kind !== 'openai-moderation'
                 ? ([...messages].reverse().find((m) => m.role === 'user')?.content ?? '')
@@ -5855,7 +5851,9 @@ export class AgentKernel {
                   label: intent.decision,
                   ...(intent.latencyMs !== undefined ? { latencyMs: intent.latencyMs } : {}),
                 });
+                turn.assertLive();
                 if (intent.decision === 'QUEUE_NEXT_TURN') {
+                  if (!this.turnSteer.consume(convId, steerHandle, s)) continue;
                   const queuedWorkKey = s.pendingWorkKey ?? this.pendingWorkLedger.beginTurn(
                     convId,
                     `queued-${uuid().slice(0, 12)}`,
@@ -5863,12 +5861,12 @@ export class AgentKernel {
                     Date.now(),
                     { userId, role: 'parent', resumeAttempts: 0 },
                   );
-                  this.enqueueTurn(convId, () =>
-                    this.executeTurn(convId, userId, s.text, undefined, { pendingWorkKey: queuedWorkKey }),
-                  );
+                  void this.executeTurn(convId, userId, s.text, undefined, { pendingWorkKey: queuedWorkKey });
                   continue;
                 }
               }
+              if (!this.turnSteer.consume(convId, steerHandle, s)) continue;
+              verificationReply = undefined;
               messages.push({ role: 'user', content: s.text });
               // The active turn now owns this input and its transcript context.
               if (s.pendingWorkKey) this.pendingWorkLedger.endTurn(s.pendingWorkKey);
@@ -5900,12 +5898,15 @@ export class AgentKernel {
       const textLoopDetector = new SingleMessageLoopDetector({ channel: 'response' });
       const reasoningLoopDetector = new SingleMessageLoopDetector({ channel: 'reasoning' });
       const stepAbort = new AbortController();
-      const onParentAbort = () => stepAbort.abort(signal.reason);
-      if (signal.aborted) {
-        loopBrokeEarly = true;
-        break;
-      }
-      signal.addEventListener('abort', onParentAbort, { once: true });
+      // Composition outlives model streaming and remains attached through every
+      // prefetched read, tool, approval decision and result in this step.
+      const stepSignal = AbortSignal.any([signal, stepAbort.signal]);
+      turn.assertLive();
+      let pivoted = false;
+      if (steerHandle) this.turnSteer.setStepPivot(convId, steerHandle, () => {
+        pivoted = true;
+        stepAbort.abort(new DOMException('User redirected this step', 'AbortError'));
+      });
 
       const thinkingBlocks: ThinkingBlock[] = [];
       const toolCalls: ToolCall[] = [];
@@ -6030,7 +6031,7 @@ export class AgentKernel {
               return this.toolSpills.formatPreview(m.content, rec, { headChars: 400, tailChars: 200 });
             },
           }),
-          { signal: stepAbort.signal },
+          { signal: stepSignal },
         );
       if (prevSent && commonLen >= 2 && commonLen <= prevSent.messages.length) {
         const reusedPrefix =
@@ -6039,7 +6040,7 @@ export class AgentKernel {
             : prevSent.messages.slice(0, commonLen);
         const appended = await optimizeMessageImages(
           [...reusedPrefix, ...messages.slice(commonLen)],
-          { startIndex: commonLen, prune: false, signal: stepAbort.signal },
+          { startIndex: commonLen, prune: false, signal: stepSignal },
         );
         const keptSize = estimateChatMessagesSize(appended);
         const cachePrediction =
@@ -6128,13 +6129,18 @@ export class AgentKernel {
       );
       this.setLastRequestFingerprint(prefixCacheKey, curFingerprint);
 
+      turn.assertLive();
+      if (pivoted) {
+        turnState.stepIndex--;
+        continue;
+      }
       let stepCacheReadTokens: number | undefined;
       let sawUsage = false;
       let emittedVisibleInStep = false;
       let stepPreemptedForSteer = false;
       if (steerHandle) {
         this.turnSteer.setIdleSamplePreempter(convId, steerHandle, () => {
-          if (!emittedVisibleInStep && !stepAbort.signal.aborted) {
+          if (!emittedVisibleInStep && !stepSignal.aborted) {
             stepPreemptedForSteer = true;
             stepAbort.abort(new DOMException('Steer preempted idle sample', 'AbortError'));
             return true;
@@ -6143,8 +6149,10 @@ export class AgentKernel {
         });
       }
       const thinkSplitter = new ThinkTagSplitter();
-      const suppressLiveStreamingForPostDelivery =
-        sentViaExplicitMessageToolInTurn > 0 && !workAfterLastExplicitDelivery;
+      // A verification nudge may elicit an exact replay of the completion just
+      // delivered. Buffer this retry so the duplicate never flashes over SSE.
+      const suppressLiveStreamingForPostDelivery = verificationReply !== undefined ||
+        (sentViaExplicitMessageToolInTurn > 0 && !workAfterLastExplicitDelivery);
       const STREAM_SSE_THROTTLE_MS = 50;
       const STREAM_DB_PERSIST_INTERVAL_MS = 500;
       let lastStreamSseAtMs = 0;
@@ -6159,7 +6167,7 @@ export class AgentKernel {
         streamSseDirty = false;
       };
       const emitStreamingUpdate = (forceDb = false) => {
-        if (!textEntryId || textAccum.length === 0) return;
+        if (stepSignal.aborted || !textEntryId || textAccum.length === 0) return;
         const nowMs = Date.now();
         const entry = {
           kind: 'send-message' as const,
@@ -6205,7 +6213,7 @@ export class AgentKernel {
         if (!streamFlushTimer) {
           streamFlushTimer = setTimeout(() => {
             streamFlushTimer = null;
-            if (streamSseDirty && textEntryId && !stepAbort.signal.aborted) {
+            if (streamSseDirty && textEntryId && !stepSignal.aborted) {
               emitStreamingUpdate(false);
             }
           }, Math.max(10, STREAM_SSE_THROTTLE_MS - elapsed));
@@ -6350,13 +6358,14 @@ export class AgentKernel {
             messages: pruned.messages,
             tools: offeredTools,
             ...(stepEffortOverride ? { effort: stepEffortOverride } : {}),
-            signal: stepAbort.signal,
+            signal: stepSignal,
             retryBudget: isHiddenTurn ? 'background' : 'interactive',
             metadata: { agentId: convId, botId: speaker.id, botName: speaker.name, isGroup },
           },
           stepScenario,
           stepRouteSnapshot,
         )) {
+          stepSignal.throwIfAborted();
           lastCandidateInfo = candidate;
           lastCandidateOrigin = candidate.provider
             ? {
@@ -6432,7 +6441,7 @@ export class AgentKernel {
                 event.call.arguments,
                 requestId,
               );
-              const canPrefetch = !preReview.required && !preReview.blocked && !stepAbort.signal.aborted;
+              const canPrefetch = !preReview.required && !preReview.blocked && !stepSignal.aborted;
               toolPrefetcher.maybePrefetch(event.call, canPrefetch, () =>
                 this.tools.execute(speaker.id, userId, event.call.name, event.call.arguments, {
                   conversationAgentId: convId,
@@ -6440,7 +6449,7 @@ export class AgentKernel {
                   author,
                   hostApproved: true,
                   frontdeskOnly: dualBrainEnabled,
-                  signal: stepAbort.signal,
+                  signal: stepSignal,
                 }),
               );
             }
@@ -6512,6 +6521,7 @@ export class AgentKernel {
           }
         }
         if (!stepLoopDetected) {
+          stepSignal.throwIfAborted();
           for (const part of thinkSplitter.finish()) {
             handleStreamTextOrReasoning(part);
             if (stepLoopDetected) break;
@@ -6540,7 +6550,7 @@ export class AgentKernel {
         }
       } catch (err) {
         toolPrefetcher.discardAll();
-        if (stepPreemptedForSteer && !signal.aborted) {
+        if ((pivoted || stepPreemptedForSteer) && !signal.aborted) {
           this.tracer.endSpan(stepSpan, 'ok', { preemptedForSteer: true });
           turnState.stepIndex = Math.max(-1, turnState.stepIndex - 1);
           continue;
@@ -6578,6 +6588,8 @@ export class AgentKernel {
             useLlm: !this.isDemoLlmMode(),
             streamSummaryFn: (p) => this.streamSummaryText(p),
           });
+          turn.assertLive();
+          if (pivoted) continue;
           if (compacted) {
             const retainedCount = Math.max(0, compacted.messages.filter((m) => m.role !== 'system').length - 1);
             messages.splice(0, messages.length, ...compacted.messages);
@@ -6638,14 +6650,19 @@ export class AgentKernel {
         }
       } finally {
         cancelStreamingTimer();
-        if (stepLoopDetected || signal.aborted || stepPreemptedForSteer) {
+        if (stepLoopDetected || stepSignal.aborted || stepPreemptedForSteer) {
           toolPrefetcher.discardAll();
         }
         if (steerHandle) this.turnSteer.setIdleSamplePreempter(convId, steerHandle, undefined);
-        signal.removeEventListener('abort', onParentAbort);
+        if ((signal.aborted || pivoted) && textEntryId && this.hasActiveEntry(convId, textEntryId)) {
+          this.db.deleteTranscriptEntries(convId, [textEntryId]);
+          this.bus.publish('transcript', { type: 'removed', agentId: convId, entryIds: [textEntryId] },
+            { ownerUserId: conversation.ownerUserId, agentId: convId });
+        }
       }
 
-      if (stepPreemptedForSteer && !signal.aborted) {
+      turn.assertLive();
+      if (pivoted || stepPreemptedForSteer) {
         turnState.stepIndex = Math.max(-1, turnState.stepIndex - 1);
         continue;
       }
@@ -6738,7 +6755,10 @@ export class AgentKernel {
 
       // Finalize open text entry (or hold truncated draft while retrying length continuation in the same turn)
       const rawStepTextBeforeSuppress = textAccum;
+      const verificationEcho = verificationReply !== undefined && verificationReply === textAccum.trim();
+      if (!willRetryLength) verificationReply = undefined;
       const suppressTrailingText =
+        verificationEcho ||
         textAccum.trim().length === 0 ||
         stepCallsSendToUser ||
         postExplicitDeliveryWithoutNewWork ||
@@ -6865,6 +6885,7 @@ export class AgentKernel {
           sentViaToolInTurn > 0 && isSilentSentinelText(rawStepTextBeforeSuppress, { afterSend: true });
         if (
           !isSilenceAllowedTurn &&
+          !verificationEcho &&
           !suppressedSilentAfterSend &&
           canRetryAfterEmpty &&
           !(sentViaExplicitMessageToolInTurn > 0 && !workAfterLastExplicitDelivery) &&
@@ -6942,6 +6963,7 @@ export class AgentKernel {
           });
           if (verifyNudge) {
             if (textAccum.trim().length > 0) {
+              verificationReply = textAccum.trim();
               messages.push({ role: 'assistant', content: textAccum });
             }
             messages.push({ role: 'user', content: verifyNudge });
@@ -7026,9 +7048,15 @@ export class AgentKernel {
       );
       const toolOutcomeOkById = new Map<string, boolean>();
       const toolOutcomeRawById = new Map<string, Record<string, unknown>>();
+      const toolMessageStart = messages.length;
+      const openCalls = new Map<string, TolerantTranscriptEntry>();
+      const assertStepLive = () => {
+        turn.assertLive();
+        stepSignal.throwIfAborted();
+      };
       let batchResult: Awaited<ReturnType<typeof executeToolBatch<ToolOutcomePayload>>>;
       try {
-        batchResult = await executeToolBatch<ToolOutcomePayload>(toolCalls, {
+        batchResult = await turn.waitForTools(stepSignal, () => executeToolBatch<ToolOutcomePayload>(toolCalls, {
         maxConcurrency: 8,
         isConcurrentSafe: (tc) => {
           if (!this.tools.isReadOnlyTool(speaker.id, tc.name, tc.arguments, { userId })) return false;
@@ -7036,11 +7064,13 @@ export class AgentKernel {
           return !pre.required && !pre.blocked;
         },
         executeOne: async (tc) => {
+          assertStepLive();
           if (offeredToolNames.has(tc.name) && !activatedSet.has(tc.name) && !offeredTools.some((t) => t.name === tc.name)) {
             this.activateDeferredTools(convId, [tc.name]);
           }
-          const doneOrder = await awaitToolCallTurn(tc.id, signal);
+          const doneOrder = await awaitToolCallTurn(tc.id, stepSignal);
           try {
+            assertStepLive();
             if (tc.name === 'emit_user_form' || tc.name === 'emit_widget') {
               return { status: 'paused', kind: tc.name === 'emit_widget' ? 'widget' : 'user-form' };
             }
@@ -7080,6 +7110,7 @@ export class AgentKernel {
                   cache: this.autoReviewCache,
                 }),
               );
+              assertStepLive();
               if (llmReview.decision === 'block') {
                 review = {
                   required: false,
@@ -7163,6 +7194,7 @@ export class AgentKernel {
                   if (!(err instanceof DeferredInteractionPauseError)) throw err;
                 }
               }
+              assertStepLive();
               const now = Date.now();
               pendingApprovalMetaById.set(tc.id, {
                 cardId: `apr-${uuid().slice(0, 12)}`,
@@ -7187,25 +7219,27 @@ export class AgentKernel {
               requestId,
               timestampMs: Date.now(),
             });
+            openCalls.set(tc.id, tcEntry);
             this.bus.publish(
               'transcript',
               { type: 'appended', agentId: convId, entry: tcEntry },
               { ownerUserId: conversation.ownerUserId, agentId: convId },
             );
+            assertStepLive();
 
             const toolAbort = new AbortController();
             const onStepAbort = () => {
               if (!toolAbort.signal.aborted) {
-                toolAbort.abort(stepAbort.signal.reason);
+                toolAbort.abort(stepSignal.reason);
               }
             };
-            if (stepAbort.signal.aborted) {
+            if (stepSignal.aborted) {
               onStepAbort();
             } else {
-              stepAbort.signal.addEventListener('abort', onStepAbort, { once: true });
+              stepSignal.addEventListener('abort', onStepAbort, { once: true });
             }
             const toolDetail = summarizeToolDetail(tc.name, tc.arguments);
-            const semanticLabel = formatSemanticToolStep(tc.name, toolDetail, 'zh', tc.arguments);
+            const semanticLabel = formatSemanticToolStep(tc.name, undefined, 'zh');
             if (steerHandle) {
               this.turnSteer.setActiveTool(convId, steerHandle, {
                 toolCallId: tc.id,
@@ -7268,6 +7302,7 @@ export class AgentKernel {
 
             let execRes: ToolExecutionResult;
             try {
+              assertStepLive();
               if (!this.tools.isReadOnlyTool(speaker.id, tc.name, tc.arguments, { userId })) {
                 execRes = await journaledToolResult(this.toolJournal.run<ToolExecutionResult>({
                   conversationId: convId,
@@ -7285,7 +7320,7 @@ export class AgentKernel {
                       frontdeskOnly: dualBrainEnabled,
                       signal: toolAbort.signal,
                     }),
-                }), () => toolAbort.signal.aborted && !signal.aborted && !stepAbort.signal.aborted);
+                }), () => toolAbort.signal.aborted && !signal.aborted && !stepSignal.aborted);
               } else {
                 const prefetched = toolPrefetcher.take(tc.id);
                 execRes = prefetched
@@ -7300,7 +7335,7 @@ export class AgentKernel {
                     });
               }
             } catch (err) {
-              if (toolAbort.signal.aborted && !signal.aborted && !stepAbort.signal.aborted) {
+              if (toolAbort.signal.aborted && !signal.aborted && !stepSignal.aborted) {
                 execRes = {
                   output: {
                     ok: false,
@@ -7325,7 +7360,7 @@ export class AgentKernel {
                 };
               }
             } finally {
-              stepAbort.signal.removeEventListener('abort', onStepAbort);
+              stepSignal.removeEventListener('abort', onStepAbort);
               if (steerHandle) {
                 this.turnSteer.clearActiveTool(convId, steerHandle, tc.id);
               }
@@ -7345,6 +7380,7 @@ export class AgentKernel {
           }
         },
         onOutcome: async (outcome) => {
+          assertStepLive();
           const tc = outcome.toolCall;
           if (outcome.result.kind === 'blocked') {
             const tcEntry = this.db.appendTranscriptEntry(convId, {
@@ -7395,12 +7431,6 @@ export class AgentKernel {
             ...tcEntry,
             status: execRes.isError ? 'error' : 'done',
           });
-          this.bus.publish(
-            'transcript',
-            { type: 'updated', agentId: convId, entry: tcDone },
-            { ownerUserId: conversation.ownerUserId, agentId: convId },
-          );
-
           const trEntry = this.db.appendTranscriptEntry(convId, {
             kind: 'tool-result',
             id: `tr-${uuid().slice(0, 12)}`,
@@ -7410,11 +7440,18 @@ export class AgentKernel {
             requestId,
             timestampMs: Date.now(),
           });
+          openCalls.delete(tc.id);
+          this.bus.publish(
+            'transcript',
+            { type: 'updated', agentId: convId, entry: tcDone },
+            { ownerUserId: conversation.ownerUserId, agentId: convId },
+          );
           this.bus.publish(
             'transcript',
             { type: 'appended', agentId: convId, entry: trEntry },
             { ownerUserId: conversation.ownerUserId, agentId: convId },
           );
+          assertStepLive();
           if (turnOpts?.pendingWorkKey) {
             this.pendingWorkLedger.updateTurnProgress(turnOpts.pendingWorkKey, {
               lastActivity: tc.name,
@@ -7422,7 +7459,8 @@ export class AgentKernel {
             });
           }
 
-          await this.publishToolArtifacts(convId, conversation.ownerUserId, requestId, execRes, author);
+          await this.publishToolArtifacts(convId, conversation.ownerUserId, requestId, execRes, author, stepSignal);
+          assertStepLive();
           if (
             !execRes.isError &&
             (tc.name === 'SendToUser' ||
@@ -7485,7 +7523,26 @@ export class AgentKernel {
             isError: execRes.isError,
           });
         },
-        });
+        }));
+        assertStepLive();
+      } catch (err) {
+        if (!stepSignal.aborted) throw err;
+        // Close already published calls without ever observing their late result.
+        // A pivot continues this conversation, so give the model a well-formed
+        // tool response for every remaining sibling, including unstarted calls.
+        const receipt = interruptedToolReceipt(pivoted);
+        for (const [toolCallId, entry] of openCalls) {
+          if (steerHandle) this.turnSteer.clearActiveTool(convId, steerHandle, toolCallId);
+          this.closeInterruptedCall(convId, conversation.ownerUserId, requestId, toolCallId, entry, receipt);
+        }
+        if (signal.aborted || !pivoted) throw err;
+        const answered = new Set(messages.slice(toolMessageStart).flatMap((m) => m.role === 'tool' ? [m.toolCallId] : []));
+        for (const tc of toolCalls) {
+          if (!answered.has(tc.id)) {
+            messages.push({ role: 'tool', toolCallId: tc.id, name: tc.name, content: JSON.stringify(receipt), isError: true });
+          }
+        }
+        continue;
       } finally {
         toolPrefetcher.discardAll();
         for (const tc of toolCalls) releaseOrder(tc.id);
@@ -7787,6 +7844,8 @@ export class AgentKernel {
           semanticLoopTriggered = sem.decision === 'STUCK_LOOP';
         }
       }
+      turn.assertLive();
+      if (pivoted) continue;
       if (loopCheck.loopDetected || semanticLoopTriggered) {
         const action = turnState.onMultiMessageLoopDetected();
         if (action === 'nudge') {
@@ -7981,32 +8040,7 @@ export class AgentKernel {
           // non-fatal during shutdown
         }
       }
-      if (steerHandle) {
-        const leftover = this.turnSteer.unregisterTurn(convId, steerHandle);
-        if (leftover.length > 0 && !signal.aborted && !this.pendingWorkLedger.shuttingDown && this.db.db.open) {
-          const unpersisted = leftover
-            .filter((s) => !s.entryId)
-            .map((s) => s.text)
-            .join('\n\n');
-          const combined = leftover.map((s) => s.text).join('\n\n');
-          const [pendingWorkKey, ...merged] = leftover.flatMap((s) => s.pendingWorkKey ? [s.pendingWorkKey] : []);
-          for (const key of merged) this.pendingWorkLedger.endTurn(key);
-          this.enqueueTurn(convId, () =>
-            this.executeTurn(
-              convId,
-              userId,
-              combined,
-              undefined,
-              { pendingWorkKey, hiddenPrompt: unpersisted || undefined },
-            ),
-          );
-        } else if (signal.aborted && !this.pendingWorkLedger.shuttingDown) {
-          // Explicit cancellation must not replay discarded steers on the next boot.
-          for (const steer of leftover) {
-            if (steer.pendingWorkKey) this.pendingWorkLedger.endTurn(steer.pendingWorkKey);
-          }
-        }
-      }
+      sealSteering();
     }
 
     if (!signal.aborted && !this.pendingWorkLedger.shuttingDown && this.db.db.open && this.isAgentAlive(convId)) {
@@ -8302,6 +8336,7 @@ export class AgentKernel {
         params.scenario,
         params.routeSnapshot,
       )) {
+        signal.throwIfAborted();
         if (event.type === 'done') {
           for (const part of thinkSplitter.finish()) {
             if (part.type === 'discard-prefix-as-reasoning') {
@@ -8389,6 +8424,7 @@ export class AgentKernel {
           });
         }
       }
+      signal.throwIfAborted();
       for (const part of thinkSplitter.finish()) {
         if (part.type === 'text') appendDelta(part.delta);
       }
@@ -8434,7 +8470,11 @@ export class AgentKernel {
       return { usage, text: content };
     } finally {
       cancelStreamingTimer();
-      if (!finalized && textEntryId && this.isAgentAlive(convId)) {
+      if (!finalized && textEntryId && signal.aborted && this.isAgentAlive(convId)) {
+        this.db.deleteTranscriptEntries(convId, [textEntryId]);
+        this.bus.publish('transcript', { type: 'removed', agentId: convId, entryIds: [textEntryId] },
+          { ownerUserId: conversation.ownerUserId, agentId: convId });
+      } else if (!finalized && textEntryId && this.isAgentAlive(convId)) {
         try {
           const doneMsg = this.db.updateTranscriptEntry(convId, {
             kind: 'send-message',
@@ -8712,13 +8752,37 @@ export class AgentKernel {
     });
   }
 
+  /** Rollback keeps the old branch on disk. Cleanup must never upsert it back into view. */
+  private hasActiveEntry(agentId: string, entryId: string): boolean {
+    if (!this.db.db.open) return false;
+    const row = this.db.getTranscriptEntry(agentId, entryId);
+    return Boolean(row && !(row as { branched?: boolean }).branched);
+  }
+
+  private closeInterruptedCall(
+    agentId: string, ownerUserId: string, requestId: string, toolCallId: string,
+    entry: TolerantTranscriptEntry, receipt = interruptedToolReceipt(),
+  ): void {
+    if (!entry.id || !this.hasActiveEntry(agentId, entry.id)) return;
+    const stopped = this.db.updateTranscriptEntry(agentId, { ...entry, status: 'error' });
+    const result = this.db.appendTranscriptEntry(agentId, {
+      kind: 'tool-result', id: `tr-${uuid().slice(0, 12)}`, toolCallId,
+      output: receipt, isError: true, requestId, timestampMs: Date.now(),
+    });
+    const scope = { ownerUserId, agentId };
+    this.bus.publish('transcript', { type: 'updated', agentId, entry: stopped }, scope);
+    this.bus.publish('transcript', { type: 'appended', agentId, entry: result }, scope);
+  }
+
   private async publishToolArtifacts(
     agentId: string,
     ownerUserId: string,
     requestId: string,
     execRes: ToolExecutionResult,
     author?: { id: string; name: string; kind: 'agent' },
+    signal?: AbortSignal,
   ): Promise<void> {
+    if (signal?.aborted) return;
     if (execRes.imageAttachment) {
       const imgEntry = this.db.appendTranscriptEntry(agentId, {
         kind: 'send-message',
@@ -8842,6 +8906,7 @@ export class AgentKernel {
       });
       this.bus.publish('transcript', { type: 'appended', agentId, entry: handoffEntry }, { ownerUserId, agentId });
       const boxStatus = await this.boxManager.getStatus(agentId);
+      if (signal?.aborted) return;
       this.bus.publish('forever-box', boxStatus, { ownerUserId, agentId });
     }
 
@@ -9156,7 +9221,7 @@ export class AgentKernel {
   }
 
   /**
-   * Cancel a pending subagent approval card on abort. Claims the card atomically first so a
+   * Cancel a pending approval card on abort. Claims the card atomically first so a
    * concurrent click/sweeper always wins cleanly; never routes through `resolveApproval('deny')`.
    */
   private cancelPendingSubagentApproval(approvalTargetId: string, entryId: string, reason: string): void {
@@ -9187,6 +9252,7 @@ export class AgentKernel {
     }
     releaseWaiter();
     this.approvalExpiry.forget(approvalTargetId, entryId);
+    this.pendingBatches.consume(approvalTargetId, entryId);
     const entry = this.db.getTranscriptEntry(approvalTargetId, entryId);
     if (entry && entry.kind === 'send-message') {
       const msg = ((entry as { message?: Record<string, unknown> }).message ?? {}) as Record<string, unknown>;
@@ -9284,36 +9350,10 @@ export class AgentKernel {
       return;
     }
 
-    let stored: {
-      toolCallId?: string;
-      toolName?: string;
-      arguments?: Record<string, unknown>;
-      requestId?: string;
-      journalTurnId?: string;
-      userId?: string;
-      speakerId?: string;
-      groupRoomId?: string;
-      groupRoomName?: string;
-      parkedBatch?: unknown;
-      subagentApproval?: { subagentId?: string; subagentType?: string; background?: boolean } | true;
-      workerApproval?: boolean;
-    } | null = null;
+    let stored: StoredApproval | null = null;
     if (aprRow?.tool_args_json) {
       try {
-        stored = JSON.parse(aprRow.tool_args_json) as {
-          toolCallId?: string;
-          toolName?: string;
-          arguments?: Record<string, unknown>;
-          requestId?: string;
-          journalTurnId?: string;
-          userId?: string;
-          speakerId?: string;
-          groupRoomId?: string;
-          groupRoomName?: string;
-          parkedBatch?: unknown;
-          subagentApproval?: { subagentId?: string; subagentType?: string; background?: boolean } | true;
-          workerApproval?: boolean;
-        };
+        stored = JSON.parse(aprRow.tool_args_json) as StoredApproval;
       } catch {
         stored = null;
       }
@@ -9398,54 +9438,80 @@ export class AgentKernel {
     }
     this.syncActiveProgress(params.agentId, { publish: true });
 
-    const realToolName = stored?.toolName ?? aprRow?.tool_name ?? (typeof box.toolName === 'string' ? box.toolName : undefined);
+    const discardBatch = () => { this.pendingBatches.consume(params.agentId, params.entryId); };
+    if (expired || !agent) return discardBatch();
+
+    // The original turn ended when the card was parked. Its continuation needs a
+    // fresh cancellation fence, while the journal retains the original action ID.
+    const toolName = stored?.toolName ?? aprRow?.tool_name ?? (typeof box.toolName === 'string' ? box.toolName : undefined);
+    return this.turns.enqueue(stored?.groupRoomId ?? params.agentId, (turn) =>
+      this.resumeApproval(turn, params, stored, box, toolName), discardBatch);
+  }
+
+  private async resumeApproval(
+    turn: TurnGeneration, params: { agentId: string; entryId: string; decision: string },
+    stored: StoredApproval | null, box: Record<string, unknown>, realToolName?: string,
+  ): Promise<void> {
+    const agent = this.db.getAgentRecord(params.agentId);
     const tcId = stored?.toolCallId ?? `tc-${uuid().slice(0, 8)}`;
     const tcArgs = stored?.arguments ?? {};
     const reqId = stored?.requestId ?? `req-${uuid().slice(0, 12)}`;
     const journalTurnId = stored?.journalTurnId ?? reqId;
-    const userId = stored?.userId ?? agent?.ownerUserId ?? prevAgent?.ownerUserId ?? '';
+    const userId = stored?.userId ?? agent?.ownerUserId ?? '';
     const speakerId = stored?.speakerId ?? params.agentId;
     const parkedBatch: ParkedToolBatch | null =
       this.pendingBatches.consume(params.agentId, params.entryId) ?? parseParkedBatch(stored?.parkedBatch);
 
+    if (!agent || this.pendingWorkLedger.shuttingDown) return;
+    const { agentId } = params;
+    const { signal } = turn;
+    const scope = { ownerUserId: agent.ownerUserId, agentId };
+    const executeApproved = async (
+      actor: string, user: string, requestId: string, toolCallId: string,
+      toolName: string, args: Record<string, unknown>, readOnly = false,
+    ): Promise<ToolExecutionResult | undefined> => {
+      const entry = this.db.appendTranscriptEntry(agentId, {
+        kind: 'tool-call', id: `tc-${uuid().slice(0, 12)}`, toolCallId, name: toolName,
+        input: args, status: 'running', requestId, timestampMs: Date.now(),
+      });
+      this.bus.publish('transcript', { type: 'appended', agentId, entry }, scope);
+      const execute = () => this.tools.execute(actor, user, toolName, args, {
+        conversationAgentId: agentId, requestId, hostApproved: true, signal,
+      });
+      let result: ToolExecutionResult;
+      try {
+        result = await turn.waitForTools(signal, () => readOnly ? execute() : journaledToolResult(
+          this.toolJournal.run({
+            conversationId: stored?.groupRoomId ?? agentId, turnId: journalTurnId,
+            toolCallId, toolName, args, signal, execute,
+          }),
+        ));
+      } catch (err) {
+        result = { output: { error: err instanceof Error ? err.message : String(err) }, isError: true };
+      }
+      if (signal.aborted) {
+        this.closeInterruptedCall(agentId, agent.ownerUserId, requestId, toolCallId, entry);
+        return;
+      }
+      const done = this.db.updateTranscriptEntry(agentId, { ...entry, status: result.isError ? 'error' : 'done' });
+      const receipt = this.db.appendTranscriptEntry(agentId, {
+        kind: 'tool-result', id: `tr-${uuid().slice(0, 12)}`, toolCallId,
+        output: result.output as Record<string, unknown>, isError: Boolean(result.isError),
+        requestId, timestampMs: Date.now(),
+      });
+      this.bus.publish('transcript', { type: 'updated', agentId, entry: done }, scope);
+      this.bus.publish('transcript', { type: 'appended', agentId, entry: receipt }, scope);
+      await this.publishToolArtifacts(agentId, agent.ownerUserId, requestId, result, undefined, signal);
+      return result;
+    };
+
     let shouldResumeTurn = false;
     let approvedToolSummary = '';
 
-    if (!expired && (params.decision === 'allow' || params.decision === 'allow-once' || params.decision === 'always') && agent) {
+    if (params.decision === 'allow' || params.decision === 'allow-once' || params.decision === 'always') {
       if (realToolName && realToolName !== 'request_approval') {
-        const tcEntry = this.db.appendTranscriptEntry(params.agentId, {
-          kind: 'tool-call',
-          id: `tc-${uuid().slice(0, 12)}`,
-          toolCallId: tcId,
-          name: realToolName,
-          input: tcArgs,
-          status: 'running',
-          requestId: reqId,
-          timestampMs: Date.now(),
-        });
-        this.bus.publish('transcript', { type: 'appended', agentId: params.agentId, entry: tcEntry }, { ownerUserId: agent.ownerUserId, agentId: params.agentId });
-
-        let execRes: ToolExecutionResult;
-        try {
-          execRes = await journaledToolResult(this.toolJournal.run<ToolExecutionResult>({
-            conversationId: stored?.groupRoomId ?? params.agentId,
-            turnId: journalTurnId,
-            toolCallId: tcId,
-            toolName: realToolName,
-            args: tcArgs,
-            execute: () =>
-              this.tools.execute(speakerId, userId, realToolName, tcArgs, {
-                conversationAgentId: params.agentId,
-                requestId: reqId,
-                hostApproved: true,
-              }),
-          }));
-        } catch (err) {
-          execRes = {
-            output: { error: err instanceof Error ? err.message : String(err) },
-            isError: true,
-          };
-        }
+        const execRes = await executeApproved(speakerId, userId, reqId, tcId, realToolName, tcArgs);
+        if (!execRes || signal.aborted) return;
         try {
           const rawOut = typeof execRes.output === 'string' ? execRes.output : JSON.stringify(execRes.output ?? {});
           approvedToolSummary = rawOut.length > 1500 ? `${rawOut.slice(0, 1500)}...[truncated]` : rawOut;
@@ -9453,24 +9519,6 @@ export class AgentKernel {
           approvedToolSummary = '';
         }
 
-        const tcDone = this.db.updateTranscriptEntry(params.agentId, {
-          ...tcEntry,
-          status: execRes.isError ? 'error' : 'done',
-        });
-        this.bus.publish('transcript', { type: 'updated', agentId: params.agentId, entry: tcDone }, { ownerUserId: agent.ownerUserId, agentId: params.agentId });
-
-        const trEntry = this.db.appendTranscriptEntry(params.agentId, {
-          kind: 'tool-result',
-          id: `tr-${uuid().slice(0, 12)}`,
-          toolCallId: tcId,
-          output: execRes.output as Record<string, unknown>,
-          isError: Boolean(execRes.isError),
-          requestId: reqId,
-          timestampMs: Date.now(),
-        });
-        this.bus.publish('transcript', { type: 'appended', agentId: params.agentId, entry: trEntry }, { ownerUserId: agent.ownerUserId, agentId: params.agentId });
-
-        await this.publishToolArtifacts(params.agentId, agent.ownerUserId, reqId, execRes);
       } else {
         const actionName = String(box.toolName ?? 'box_exec');
         const tcEntry = this.db.appendTranscriptEntry(params.agentId, {
@@ -9496,7 +9544,7 @@ export class AgentKernel {
         this.bus.publish('transcript', { type: 'appended', agentId: params.agentId, entry: trEntry }, { ownerUserId: agent.ownerUserId, agentId: params.agentId });
       }
       shouldResumeTurn = true;
-    } else if (!expired && params.decision === 'deny' && agent) {
+    } else if (params.decision === 'deny') {
       const deniedToolName = realToolName || String(box.toolName ?? 'tool');
       const tcEntry = this.db.appendTranscriptEntry(params.agentId, {
         kind: 'tool-call',
@@ -9523,15 +9571,14 @@ export class AgentKernel {
     }
 
     if (
-      agent &&
       shouldResumeTurn &&
-      !expired &&
       params.decision !== 'deny' &&
       parkedBatch &&
       parkedBatch.remainingCalls.length > 0
     ) {
       // Execute any remaining sibling tool calls from the paused assistant turn in strict order.
       for (let idx = 0; idx < parkedBatch.remainingCalls.length; idx++) {
+        if (signal.aborted) return;
         const sibling = parkedBatch.remainingCalls[idx]!;
         const siblingReview = this.tools.checkAutoReview(
           parkedBatch.speakerId,
@@ -9645,73 +9692,24 @@ export class AgentKernel {
           break;
         }
 
-        const tcEntry = this.db.appendTranscriptEntry(params.agentId, {
-          kind: 'tool-call',
-          id: `tc-${uuid().slice(0, 12)}`,
-          toolCallId: sibling.toolCallId,
-          name: sibling.outerToolName,
-          input: sibling.arguments,
-          status: 'running',
-          requestId: parkedBatch.requestId,
-          timestampMs: Date.now(),
+        const readOnly = this.tools.isReadOnlyTool(parkedBatch.speakerId, sibling.outerToolName, sibling.arguments, {
+          userId: parkedBatch.userId,
         });
-        this.bus.publish('transcript', { type: 'appended', agentId: params.agentId, entry: tcEntry }, { ownerUserId: agent.ownerUserId, agentId: params.agentId });
-        let execRes: ToolExecutionResult;
-        try {
-          const execute = () => this.tools.execute(
-            parkedBatch.speakerId,
-            parkedBatch.userId,
-            sibling.outerToolName,
-            sibling.arguments,
-            {
-              conversationAgentId: params.agentId,
-              requestId: parkedBatch.requestId,
-              hostApproved: true,
-            },
-          );
-          execRes = this.tools.isReadOnlyTool(parkedBatch.speakerId, sibling.outerToolName, sibling.arguments, {
-            userId: parkedBatch.userId,
-          }) ? await execute() : await journaledToolResult(this.toolJournal.run({
-            conversationId: stored?.groupRoomId ?? params.agentId,
-            turnId: journalTurnId,
-            toolCallId: sibling.toolCallId,
-            toolName: sibling.outerToolName,
-            args: sibling.arguments,
-            execute,
-          }));
-        } catch (err) {
-          execRes = {
-            output: { error: err instanceof Error ? err.message : String(err) },
-            isError: true,
-          };
-        }
-        const tcDone = this.db.updateTranscriptEntry(params.agentId, {
-          ...tcEntry,
-          status: execRes.isError ? 'error' : 'done',
-        });
-        this.bus.publish('transcript', { type: 'updated', agentId: params.agentId, entry: tcDone }, { ownerUserId: agent.ownerUserId, agentId: params.agentId });
-        const trEntry = this.db.appendTranscriptEntry(params.agentId, {
-          kind: 'tool-result',
-          id: `tr-${uuid().slice(0, 12)}`,
-          toolCallId: sibling.toolCallId,
-          output: execRes.output as Record<string, unknown>,
-          isError: Boolean(execRes.isError),
-          requestId: parkedBatch.requestId,
-          timestampMs: Date.now(),
-        });
-        this.bus.publish('transcript', { type: 'appended', agentId: params.agentId, entry: trEntry }, { ownerUserId: agent.ownerUserId, agentId: params.agentId });
-        await this.publishToolArtifacts(params.agentId, agent.ownerUserId, parkedBatch.requestId, execRes);
+        await executeApproved(
+          parkedBatch.speakerId, parkedBatch.userId, parkedBatch.requestId,
+          sibling.toolCallId, sibling.outerToolName, sibling.arguments, readOnly,
+        );
       }
     }
 
-    if (agent) {
+    if (!signal.aborted) {
       const latestAgent = this.db.getAgentRecord(params.agentId) ?? agent;
       this.bus.publish(
         'agent-upserted',
         { activeAgentId: params.agentId, agent: this.db.toAgentSummary(latestAgent, false) },
         { ownerUserId: latestAgent.ownerUserId, agentId: params.agentId },
       );
-      if (shouldResumeTurn) {
+      if (shouldResumeTurn && !signal.aborted) {
         const originGroupId = stored?.groupRoomId;
         const originGroup = originGroupId ? this.db.getAgentRecord(originGroupId) : null;
         const memberRec = this.db.getAgentRecord(speakerId);
@@ -9742,7 +9740,7 @@ export class AgentKernel {
     }
     if (agent.isGroup && authorId) {
       this.runFollowUpTurn(agent.id, agent.ownerUserId, promptText, { groupSpeakerIds: [authorId] });
-    } else if (!this.activeAborts.has(agent.id) && !this.queues.has(agent.id)) {
+    } else if (!this.turns.busy(agent.id)) {
       this.runFollowUpTurn(agent.id, agent.ownerUserId, promptText);
     }
   }
@@ -11694,7 +11692,7 @@ export class AgentKernel {
       .get(agentId) as { cnt?: number } | undefined;
     return buildSessionProjection({
       agentId,
-      isRunning: this.activeAborts.has(agentId) || Boolean(ag?.isRunning),
+      isRunning: Boolean(ag?.isRunning) || this.turns.current(agentId)?.state === 'WAITING_TOOL',
       awaitingUserResponse: ag?.awaitingUserResponse ?? null,
       plan: this.planMode.get(agentId),
       goal: this.db.getAgentGoal(agentId),
@@ -11981,7 +11979,7 @@ export class AgentKernel {
         }
       }
       const cleaned = stripThinkTagBlocks(text).trim();
-      if (!cleaned || !this.db.db.open) return false;
+      if (!cleaned || signal?.aborted || !this.db.db.open) return false;
       const inTok = sideUsage ? sideUsage.input : Math.max(16, estimateChatMessagesSize(messages).tokens);
       const outTok = sideUsage ? sideUsage.output : Math.max(4, estimateTextTokens(cleaned));
       const sideCostUsd = computeUsageCostUsd(

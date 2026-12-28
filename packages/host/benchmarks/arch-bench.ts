@@ -254,6 +254,7 @@ function snapshot(server: HostServer) {
       if (value instanceof Map) maps[scope + '.' + name] = value.size;
     }
   }
+  for (const [name, count] of Object.entries(server.kernel.getTurnLifecycleSizes())) maps['kernel.' + name] = count;
   maps['kernel.contextCacheTracker'] = server.kernel.contextCacheTracker.size;
   global.gc?.();
   return { heapUsedMiB: round(process.memoryUsage().heapUsed / 2 ** 20), maps };
@@ -344,7 +345,7 @@ function markdown({ host, web, timings, memory, node, platform, arch }: Awaited<
     `One agent per turn. Forced GC ${memory.forcedGc ? 'enabled' : 'unavailable'}. Heap ${memory.before.heapUsedMiB} → ${memory.after.heapUsedMiB} MiB (Δ ${memory.heapDeltaMiB} MiB).`,
     '', '| Map | Before | After |', '|---|---:|---:|');
   for (const [key, count] of Object.entries(memory.after.maps)) {
-    if (count || memory.before.maps[key] || /^kernel\.(activeAborts|queues|waitingTurns)$/.test(key)) {
+    if (count || memory.before.maps[key] || /^kernel\.(activeTurns|queues|waitingTurns)$/.test(key)) {
       lines.push(`| ${key} | ${memory.before.maps[key] ?? 0} | ${count} |`);
     }
   }

@@ -246,6 +246,7 @@ export class ToolRunner implements ToolRunnerAccess {
       timeoutMs?: number;
     },
   ): Promise<ToolExecutionResult> {
+    opts?.signal?.throwIfAborted();
     const timeoutMs = resolveToolTimeoutMs(toolName, opts?.timeoutMs);
     const coop = createCooperativeToolSignal(
       opts?.signal,
@@ -295,6 +296,7 @@ export class ToolRunner implements ToolRunnerAccess {
   ): Promise<ToolExecutionResult> {
     const convId = opts?.conversationAgentId ?? agentId;
     for (const run of TOOL_EXECUTORS) {
+      opts?.signal?.throwIfAborted();
       const res = await run(this, agentId, userId, convId, toolName, args, opts);
       if (res !== null) return res;
     }
