@@ -117,6 +117,7 @@ describe('Batch 1: Voice live screen vision & task cancellation', () => {
       expect(sessionCreated?.session?.capabilities).toEqual({
         offerTransfer: true,
         offerCancelTask: true,
+        offerEndCall: true,
         liveScreenVision: true,
       });
 
