@@ -136,6 +136,8 @@ import dev.rokbot.app.ui.theme.LocalIsChinese
 import dev.rokbot.app.ui.theme.RokBotPalette
 import dev.rokbot.app.ui.theme.RokBotSandTokens
 import dev.rokbot.app.ui.theme.SandChatType
+import dev.rokbot.app.ui.theme.SandDarkColors
+import dev.rokbot.app.ui.theme.SandLightColors
 import dev.rokbot.app.ui.theme.tr
 import dev.rokbot.design.tokens.RokBotMotion
 import dev.rokbot.design.tokens.RokBotRadius
@@ -179,7 +181,8 @@ data class AgentMentionEntry(
 data class AgentMentionLookup(
     val sortedByNameLen: List<AgentMentionEntry> = emptyList(),
     val byId: Map<String, AgentMentionEntry> = emptyMap(),
-    val byNameLower: Map<String, AgentMentionEntry> = emptyMap()
+    val byNameLower: Map<String, AgentMentionEntry> = emptyMap(),
+    val mentionDigest: Int = 0
 ) {
     fun findById(id: String): AgentMentionEntry? = byId[id]
     fun findByIdOrName(handle: String): AgentMentionEntry? {
@@ -219,10 +222,17 @@ data class AgentMentionLookup(
                     nameMap[lowerName] = entry
                 }
             }
+            var digest = sorted.size
+            for (entry in sorted) {
+                digest = 31 * digest + entry.id.hashCode()
+                digest = 31 * digest + entry.name.hashCode()
+                digest = 31 * digest + entry.avatarColor.hashCode()
+            }
             return AgentMentionLookup(
                 sortedByNameLen = sorted,
                 byId = idMap,
-                byNameLower = nameMap
+                byNameLower = nameMap,
+                mentionDigest = digest
             )
         }
     }
@@ -1656,18 +1666,26 @@ internal data class CachedRichInline(
 )
 
 private const val MAX_RICH_INLINE_CACHE_LEN = 8000
+private val NOOP_TEXT_LAYOUT_CALLBACK: (TextLayoutResult) -> Unit = {}
 internal val richInlineAnnotatedCache = object : LruCache<String, CachedRichInline>(1024) {}
 
 internal fun computeMentionLookupDigest(lookup: AgentMentionLookup): Int {
+    if (lookup.mentionDigest != 0) return lookup.mentionDigest
     if (lookup.sortedByNameLen.isEmpty()) return 0
     var h = lookup.sortedByNameLen.size
     for (entry in lookup.sortedByNameLen) {
         h = 31 * h + entry.id.hashCode()
         h = 31 * h + entry.name.hashCode()
-        h = 31 * h + (entry.avatarColor.hashCode())
+        h = 31 * h + entry.avatarColor.hashCode()
     }
     return h
 }
+
+internal fun needsInlineMentionOrLinkLookup(raw: String): Boolean =
+    raw.indexOf('@') >= 0 || raw.contains("://") || raw.contains("sand-")
+
+internal fun needsInlinePluginRules(raw: String): Boolean =
+    raw.contains("/plugins/") || raw.contains("/plugin-ui/") || raw.contains("/local/plugins/") || raw.contains("rokbot://")
 
 internal fun computePluginRulesDigest(rules: List<ActivePluginDeepLinkRule>): Int {
     if (rules.isEmpty()) return 0
@@ -1779,42 +1797,93 @@ internal fun getOrBuildCachedRichInline(
 internal fun prewarmRichInlineParagraphs(
     rawMarkdown: String,
     isDark: Boolean = false,
-    isZh: Boolean = true
+    isZh: Boolean = true,
+    isUserBubble: Boolean = false,
+    mentionLookup: AgentMentionLookup = AgentMentionLookup.EMPTY,
+    activePluginDeepLinks: List<ActivePluginDeepLinkRule> = emptyList()
 ) {
     if (rawMarkdown.isBlank() || rawMarkdown.length > MAX_RICH_INLINE_CACHE_LEN) return
-    val blocks = RokBotMarkdownParser.parseBlocks(rawMarkdown)
-    val textColor = if (isDark) Color(0xFFF5F5F7) else Color(0xFF1A1A1A)
-    val inlineCodeSize = (15f * 0.93f).sp
-    for (block in blocks) {
-        if (block !is MarkdownBlock.Prose) continue
-        val elements = RokBotMarkdownParser.parseProseElements(block.markdown)
-        for (el in elements) {
-            val raw = when (el) {
-                is ProseElement.Paragraph -> el.text
-                is ProseElement.BulletItem -> el.text
-                is ProseElement.OrderedItem -> el.text
-                is ProseElement.Heading -> continue
+
+    fun warmSpan(
+        raw: String,
+        textColor: Color,
+        inlineCodeSize: androidx.compose.ui.unit.TextUnit,
+        userBubble: Boolean
+    ) {
+        if (raw.isBlank() || raw.length > MAX_RICH_INLINE_CACHE_LEN) return
+        val needsLookup = needsInlineMentionOrLinkLookup(raw)
+        val needsPlugin = needsInlinePluginRules(raw)
+        getOrBuildCachedRichInline(
+            raw = raw,
+            textColor = textColor,
+            linkColor = textColor,
+            inlineCodeSize = inlineCodeSize,
+            mentionLookup = if (needsLookup) mentionLookup else AgentMentionLookup.EMPTY,
+            isDark = isDark,
+            isUserBubble = userBubble,
+            includeFavicons = true,
+            activePluginDeepLinks = if (needsPlugin) activePluginDeepLinks else emptyList(),
+            isZh = isZh,
+            needsMentionLookup = needsLookup,
+            needsPluginRules = needsPlugin
+        )
+    }
+
+    if (isUserBubble) {
+        val userTextColor = if (isDark) SandDarkColors.userBubbleText else SandLightColors.userBubbleText
+        val rendered = if (shouldCollapseUserMessage(rawMarkdown)) {
+            collapseUserMessagePreview(rawMarkdown)
+        } else {
+            rawMarkdown
+        }
+        val bodyCodeSize = (SandChatType.body(userTextColor).fontSize.value * 0.93f).sp
+        warmSpan(rendered, userTextColor, bodyCodeSize, userBubble = true)
+        return
+    }
+
+    val textColor = if (isDark) SandDarkColors.textPrimary else SandLightColors.textPrimary
+    val bodyCodeSize = (SandChatType.body(textColor).fontSize.value * 0.93f).sp
+    val tableCodeSize = (14f * 0.93f).sp
+    val quoteTextColor = textColor.copy(alpha = 0.86f)
+    val quoteCodeSize = bodyCodeSize
+
+    fun warmBlocks(blocks: List<MarkdownBlock>, ink: Color, defaultCodeSize: androidx.compose.ui.unit.TextUnit) {
+        for (block in blocks) {
+            when (block) {
+                is MarkdownBlock.Prose -> {
+                    val elements = RokBotMarkdownParser.parseProseElements(block.markdown)
+                    for (el in elements) {
+                        when (el) {
+                            is ProseElement.Paragraph -> warmSpan(el.text, ink, defaultCodeSize, userBubble = false)
+                            is ProseElement.BulletItem -> warmSpan(el.text, ink, defaultCodeSize, userBubble = false)
+                            is ProseElement.OrderedItem -> warmSpan(el.text, ink, defaultCodeSize, userBubble = false)
+                            is ProseElement.Heading -> {
+                                val hSize = when {
+                                    el.level <= 3 -> SandChatType.h1ToH3(ink).fontSize.value
+                                    el.level == 4 -> SandChatType.h4(ink).fontSize.value
+                                    else -> SandChatType.h5ToH6(ink).fontSize.value
+                                }
+                                warmSpan(el.text, ink, (hSize * 0.93f).sp, userBubble = false)
+                            }
+                        }
+                    }
+                }
+                is MarkdownBlock.Table -> {
+                    for (cell in block.headers) warmSpan(cell, ink, tableCodeSize, userBubble = false)
+                    for (row in block.rows) {
+                        for (cell in row) warmSpan(cell, ink, tableCodeSize, userBubble = false)
+                    }
+                }
+                is MarkdownBlock.Blockquote -> {
+                    val joined = block.lines.joinToString("\n")
+                    warmBlocks(RokBotMarkdownParser.parseBlocks(joined), quoteTextColor, quoteCodeSize)
+                }
+                else -> Unit
             }
-            if (raw.isBlank() || raw.length > MAX_RICH_INLINE_CACHE_LEN) continue
-            if (raw.indexOf('@') >= 0 || raw.contains("/plugins/") || raw.contains("/plugin-ui/") || raw.contains("/local/plugins/")) {
-                continue
-            }
-            getOrBuildCachedRichInline(
-                raw = raw,
-                textColor = textColor,
-                linkColor = textColor,
-                inlineCodeSize = inlineCodeSize,
-                mentionLookup = AgentMentionLookup.EMPTY,
-                isDark = isDark,
-                isUserBubble = false,
-                includeFavicons = true,
-                activePluginDeepLinks = emptyList(),
-                isZh = isZh,
-                needsMentionLookup = false,
-                needsPluginRules = false
-            )
         }
     }
+
+    warmBlocks(RokBotMarkdownParser.parseBlocks(rawMarkdown), textColor, bodyCodeSize)
 }
 
 internal fun Char.isAsciiAlnum(): Boolean =
@@ -1860,12 +1929,8 @@ fun SandRichInlineText(
     val linkColor = textColor
     val inlineCodeSize = (style.fontSize.value * 0.93f).sp
     val hoistedMentionLookup = LocalAgentMentionLookup.current
-    val needsMentionOrLinkLookup = remember(raw) {
-        raw.indexOf('@') >= 0 || raw.contains("://") || raw.contains("sand-")
-    }
-    val needsPluginRules = remember(raw) {
-        raw.contains("/plugins/") || raw.contains("/plugin-ui/") || raw.contains("/local/plugins/") || raw.contains("rokbot://")
-    }
+    val needsMentionOrLinkLookup = remember(raw) { needsInlineMentionOrLinkLookup(raw) }
+    val needsPluginRules = remember(raw) { needsInlinePluginRules(raw) }
     val mentionLookup = if (needsMentionOrLinkLookup) {
         hoistedMentionLookup ?: remember(allAgents) { AgentMentionLookup.fromAgents(allAgents) }
     } else {
@@ -1977,7 +2042,7 @@ fun SandRichInlineText(
         }
     }
 
-    val inlineContent = remember(mentionTargets, faviconTargets, skillIconTargets, mentionLookupDigest, gatewayUrl, colors.isDark, isUserBubble, textColor) {
+    val inlineContent = remember(mentionTargets, faviconTargets, skillIconTargets, mentionLookupDigest, gatewayUrl, colors.isDark, isUserBubble, textColor, density.density, density.fontScale) {
         if (mentionTargets.isEmpty() && faviconTargets.isEmpty() && skillIconTargets.isEmpty()) {
             return@remember emptyMap<String, InlineTextContent>()
         }
@@ -2160,7 +2225,11 @@ fun SandRichInlineText(
         text = annotated,
         style = style,
         inlineContent = inlineContent,
-        onTextLayout = { textLayoutHolder[0] = it },
+        onTextLayout = if (built.hasTapLinks || built.hasLinkMeta) {
+            { res -> textLayoutHolder[0] = res }
+        } else {
+            NOOP_TEXT_LAYOUT_CALLBACK
+        },
         modifier = modifier.then(linkGestureModifier)
     )
 
@@ -2312,22 +2381,57 @@ private fun InlineMiniBotAvatar(
     val avatarUrl = remember(agent.id, agent.avatarUrl, agent.avatarDataUrl, agent.avatarVersion, gatewayUrl) {
         resolveAvatarUrl(agent, gatewayUrl)
     }
+    val baseColor = remember(agent.id, agent.avatarColor) {
+        AvatarHelpers.parseColor(agent.avatarColor) ?: AvatarHelpers.colorFor(agent.id)
+    }
+    val eyeColor = remember(baseColor) {
+        if (baseColor.luminance() > 0.62f) Color(0xFF141414) else Color(0xFFFCFCFC)
+    }
     if (!avatarUrl.isNullOrBlank()) {
-        AsyncImage(
-            model = avatarUrl,
-            contentDescription = null,
-            contentScale = ContentScale.Crop,
-            modifier = Modifier
-                .size(size)
-                .clip(CircleShape)
-        )
+        val ctx = LocalContext.current
+        val scrollingState = LocalChatListScrollingState.current
+        val memKey = remember(agent.id, avatarUrl) { "mini_bot_av:${agent.id}:${avatarUrl.length}:${avatarUrl.hashCode()}" }
+        val hasCoilHit = remember(memKey, ctx) {
+            coil3.SingletonImageLoader.get(ctx).memoryCache
+                ?.get(coil3.memory.MemoryCache.Key(memKey)) != null
+        }
+        var decodeGateOpen by remember(memKey, hasCoilHit) {
+            mutableStateOf(hasCoilHit || !Snapshot.withoutReadObservation { scrollingState.value })
+        }
+        LaunchedEffect(memKey, hasCoilHit) {
+            if (!decodeGateOpen) {
+                awaitChatScrollSettled(scrollingState, settleMs = 100L)
+                decodeGateOpen = true
+            }
+        }
+        if (decodeGateOpen) {
+            val req = remember(avatarUrl, memKey, ctx) {
+                coil3.request.ImageRequest.Builder(ctx)
+                    .data(avatarUrl)
+                    .size(64, 64)
+                    .precision(coil3.size.Precision.INEXACT)
+                    .memoryCacheKey(memKey)
+                    .build()
+            }
+            AsyncImage(
+                model = req,
+                contentDescription = null,
+                contentScale = ContentScale.Crop,
+                modifier = Modifier
+                    .size(size)
+                    .clip(CircleShape)
+            )
+        } else {
+            Spacer(
+                modifier = Modifier
+                    .size(size)
+                    .drawBehind {
+                        val r = this.size.minDimension / 2f
+                        drawCircle(color = baseColor, radius = r, center = Offset(r, r))
+                    }
+            )
+        }
     } else {
-        val baseColor = remember(agent.id, agent.avatarColor) {
-            AvatarHelpers.parseColor(agent.avatarColor) ?: AvatarHelpers.colorFor(agent.id)
-        }
-        val eyeColor = remember(baseColor) {
-            if (baseColor.luminance() > 0.62f) Color(0xFF141414) else Color(0xFFFCFCFC)
-        }
         Spacer(
             modifier = Modifier
                 .size(size)
@@ -2456,6 +2560,8 @@ internal object InlineFaviconCache {
     }
 
     fun peek(origin: String): ImageBitmap? = readFresh(origin).second
+
+    fun hasFreshEntry(origin: String): Boolean = readFresh(origin).first
 
     fun seedFromDataUrl(url: String, faviconDataUrl: String?) {
         if (faviconDataUrl.isNullOrBlank()) return
@@ -2674,12 +2780,16 @@ private fun InlineLinkFaviconView(
                 var faviconBitmap by remember(origin) { mutableStateOf(InlineFaviconCache.peek(origin)) }
                 if (origin.isNotBlank() && faviconBitmap == null) {
                     LaunchedEffect(origin, target.cleanUrl, hostFallback) {
-                        if (Snapshot.withoutReadObservation { scrollingState.value }) {
-                            snapshotFlow { scrollingState.value }.first { !it }
-                            delay(180L)
+                        val freshPeek = InlineFaviconCache.peek(origin)
+                        if (freshPeek != null) {
+                            faviconBitmap = freshPeek
+                            return@LaunchedEffect
                         }
-                        val cached = InlineFaviconCache.peek(origin)
-                        faviconBitmap = cached ?: InlineFaviconCache.fetch(origin, target.cleanUrl, hostFallback)
+                        if (!InlineFaviconCache.hasFreshEntry(origin)) {
+                            awaitChatScrollSettled(scrollingState, settleMs = 120L)
+                            faviconBitmap = InlineFaviconCache.peek(origin)
+                                ?: InlineFaviconCache.fetch(origin, target.cleanUrl, hostFallback)
+                        }
                     }
                 }
                 val bmp = faviconBitmap

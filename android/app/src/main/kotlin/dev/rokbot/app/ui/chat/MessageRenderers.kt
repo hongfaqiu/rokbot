@@ -150,6 +150,8 @@ import dev.rokbot.nativeapp.ImageViewerMath
 import dev.rokbot.nativeapp.ZoomImageView
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.JsonObject
@@ -170,6 +172,20 @@ data class LinkLiftResult(
     val omitEmptyBubble: Boolean
 )
 
+private val linkLiftCache = object : LruCache<String, LinkLiftResult>(512) {}
+private val canvasLinkRefsCache = object : LruCache<String, List<CanvasLinkRef>>(512) {}
+private val imageAspectRatioCache = object : LruCache<String, Float>(512) {}
+private val videoAspectRatioCache = object : LruCache<String, Float>(256) {}
+private val canvasPreviewCache = object : LruCache<String, Pair<String?, String>>(32) {}
+
+internal fun peekCachedImageAspectRatio(key: String): Float? =
+    synchronized(imageAspectRatioCache) { imageAspectRatioCache.get(key) }
+
+internal fun putCachedImageAspectRatio(key: String, ratio: Float) {
+    if (!ratio.isFinite() || ratio <= 0f) return
+    synchronized(imageAspectRatioCache) { imageAspectRatioCache.put(key, ratio) }
+}
+
 /**
  * Strips a trailing external URL from [raw] when link preview cards will render below,
  * and signals [omitEmptyBubble] when the message is a lone link.
@@ -178,9 +194,19 @@ fun applyLinkLift(raw: String, isStreaming: Boolean): LinkLiftResult {
     if (isStreaming || raw.isBlank() || (!raw.contains("http://") && !raw.contains("https://"))) {
         return LinkLiftResult(displayContent = raw, urls = emptyList(), omitEmptyBubble = false)
     }
+    val cacheKey = if (raw.length <= 8000) "${raw.length}:${raw.hashCode()}" else null
+    if (cacheKey != null) {
+        val hit = synchronized(linkLiftCache) { linkLiftCache.get(cacheKey) }
+        if (hit != null && (hit.displayContent == raw || hit.urls.isNotEmpty())) {
+            val expectedMatches = hit.displayContent.length <= raw.length && raw.startsWith(hit.displayContent)
+            if (expectedMatches) return hit
+        }
+    }
     val urls = extractExternalUrls(raw, maxCount = 3)
     if (urls.isEmpty()) {
-        return LinkLiftResult(displayContent = raw, urls = emptyList(), omitEmptyBubble = false)
+        val res = LinkLiftResult(displayContent = raw, urls = emptyList(), omitEmptyBubble = false)
+        if (cacheKey != null) synchronized(linkLiftCache) { linkLiftCache.put(cacheKey, res) }
+        return res
     }
     var trimmed = raw.trimEnd()
     val lastUrl = urls.last()
@@ -191,11 +217,13 @@ fun applyLinkLift(raw: String, isStreaming: Boolean): LinkLiftResult {
         trimmed.endsWith(lastUrl) -> trimmed.removeSuffix(lastUrl).trimEnd()
         else -> trimmed
     }
-    return LinkLiftResult(
+    val res = LinkLiftResult(
         displayContent = stripped,
         urls = urls,
         omitEmptyBubble = stripped.isBlank()
     )
+    if (cacheKey != null) synchronized(linkLiftCache) { linkLiftCache.put(cacheKey, res) }
+    return res
 }
 
 /**
@@ -249,23 +277,34 @@ private val CANVAS_HTTP_LINK_REGEX = Regex(
 )
 
 fun extractCanvasLinkRefs(raw: String, maxCount: Int = 2): List<CanvasLinkRef> {
-    if (raw.isBlank()) return emptyList()
+    if (raw.isBlank() || (!raw.contains("canvas", ignoreCase = true))) return emptyList()
+    val cacheKey = if (raw.length <= 8000) "$maxCount|${raw.length}:${raw.hashCode()}" else null
+    if (cacheKey != null) {
+        synchronized(canvasLinkRefsCache) { canvasLinkRefsCache.get(cacheKey) }?.let { return it }
+    }
     val seen = LinkedHashSet<String>()
     val out = mutableListOf<CanvasLinkRef>()
     for (m in CANVAS_DEEP_LINK_REGEX.findAll(raw)) {
         val id = m.groupValues[1].lowercase()
         if (seen.add(id)) {
             out.add(CanvasLinkRef(id, m.value))
-            if (out.size >= maxCount) return out
+            if (out.size >= maxCount) {
+                if (cacheKey != null) synchronized(canvasLinkRefsCache) { canvasLinkRefsCache.put(cacheKey, out) }
+                return out
+            }
         }
     }
     for (m in CANVAS_HTTP_LINK_REGEX.findAll(raw)) {
         val id = m.groupValues[1].lowercase()
         if (seen.add(id)) {
             out.add(CanvasLinkRef(id, m.value))
-            if (out.size >= maxCount) return out
+            if (out.size >= maxCount) {
+                if (cacheKey != null) synchronized(canvasLinkRefsCache) { canvasLinkRefsCache.put(cacheKey, out) }
+                return out
+            }
         }
     }
+    if (cacheKey != null) synchronized(canvasLinkRefsCache) { canvasLinkRefsCache.put(cacheKey, out) }
     return out
 }
 
@@ -962,12 +1001,19 @@ fun CanvasPreviewCard(
     val sand = RokBotSandTokens
     val context = LocalContext.current
     val haptics = rememberRokBotHaptics()
-    var title by remember(ref.canvasId) { mutableStateOf<String?>(null) }
-    var frameHtml by remember(ref.canvasId, colors.isDark) { mutableStateOf<String?>(null) }
-    var loading by remember(ref.canvasId) { mutableStateOf(true) }
+    val scrollingState = LocalChatListScrollingState.current
+    val canvasCacheKey = "${ref.canvasId}:${colors.isDark}"
+    val cachedCanvas = remember(canvasCacheKey) {
+        synchronized(canvasPreviewCache) { canvasPreviewCache.get(canvasCacheKey) }
+    }
+    var title by remember(canvasCacheKey) { mutableStateOf(cachedCanvas?.first) }
+    var frameHtml by remember(canvasCacheKey) { mutableStateOf(cachedCanvas?.second) }
+    var loading by remember(canvasCacheKey) { mutableStateOf(cachedCanvas == null) }
 
-    LaunchedEffect(ref.canvasId, colors.isDark) {
+    LaunchedEffect(canvasCacheKey) {
+        if (cachedCanvas != null) return@LaunchedEffect
         loading = true
+        awaitChatScrollSettled(scrollingState, settleMs = 120L)
         val res = withContext(Dispatchers.IO) {
             val metaTitle = runCatching {
                 HostApiClient.getCanvas(context, ref.canvasId).optString("title").takeIf { it.isNotBlank() }
@@ -979,6 +1025,9 @@ fun CanvasPreviewCard(
         }
         title = res.first
         frameHtml = res.second
+        if (res.second != null) {
+            synchronized(canvasPreviewCache) { canvasPreviewCache.put(canvasCacheKey, res.first to res.second!!) }
+        }
         loading = false
     }
 
@@ -1189,29 +1238,31 @@ fun MessageReactionBar(
         reactions.forEach { (emoji, users) ->
             if (users.isEmpty()) return@forEach
             val mine = currentUserId.isNotBlank() && currentUserId in users
-            val popAnim = remember(emoji) { Animatable(1f) }
-            val flightY = remember(emoji) { Animatable(0f) }
-            var hasInitialized by remember(emoji) { mutableStateOf(false) }
-            LaunchedEffect(emoji, users.size, mine) {
-                if (!hasInitialized) {
-                    hasInitialized = true
-                    return@LaunchedEffect
+            val initialSig = remember(emoji) { users.size to mine }
+            var everMutated by remember(emoji) { mutableStateOf(false) }
+            val currentSig = users.size to mine
+            val needsAnim = everMutated || currentSig != initialSig
+            val popAnim = if (needsAnim) remember(emoji) { Animatable(1f) } else null
+            val flightY = if (needsAnim) remember(emoji) { Animatable(0f) } else null
+            if (needsAnim && popAnim != null && flightY != null) {
+                LaunchedEffect(emoji, currentSig) {
+                    everMutated = true
+                    launch {
+                        flightY.snapTo(-with(density) { 8.dp.toPx() })
+                        flightY.animateTo(0f, spring(dampingRatio = 0.72f, stiffness = 420f))
+                    }
+                    popAnim.snapTo(0.84f)
+                    popAnim.animateTo(1.16f, tween(durationMillis = 120, easing = FastOutSlowInEasing))
+                    popAnim.animateTo(1f, spring(dampingRatio = 0.65f, stiffness = 480f))
                 }
-                launch {
-                    flightY.snapTo(-with(density) { 8.dp.toPx() })
-                    flightY.animateTo(0f, spring(dampingRatio = 0.72f, stiffness = 420f))
-                }
-                popAnim.snapTo(0.84f)
-                popAnim.animateTo(1.16f, tween(durationMillis = 120, easing = FastOutSlowInEasing))
-                popAnim.animateTo(1f, spring(dampingRatio = 0.65f, stiffness = 480f))
             }
             Box(
                 modifier = Modifier
                     .graphicsLayer {
-                        val pop = popAnim.value
-                        scaleX = pop
-                        scaleY = pop
-                        translationY = flightY.value
+                        val s = popAnim?.value ?: 1f
+                        scaleX = s
+                        scaleY = s
+                        translationY = flightY?.value ?: 0f
                     }
                     .clip(RoundedCornerShape(RokBotRadius.pill))
                     .border(2.dp, colors.bgPaper, RoundedCornerShape(RokBotRadius.pill))
@@ -1542,20 +1593,44 @@ private fun AttachmentListSection(
             when (imageRefs.size) {
                 1 -> {
                     val img = imageRefs.first()
+                    val hostStorageKey = remember(repository) { repository.api.currentHostStorageKey() }
+                    val aspectKey = remember(hostStorageKey, agentId, img.resolvedPath, img.dataUrl) {
+                        img.resolvedPath?.takeIf { it.isNotBlank() }?.let { "$hostStorageKey|$agentId|$it" }
+                            ?: img.dataUrl?.let { "data:${it.length}:${it.hashCode()}" }
+                    }
                     val explicitRatio = if (img.width != null && img.height != null && img.width > 0 && img.height > 0) {
                         img.width.toFloat() / img.height.toFloat()
                     } else null
-                    var naturalRatio by remember(img.resolvedPath, img.dataUrl) { mutableStateOf<Float?>(null) }
+                    val scrollingState = LocalChatListScrollingState.current
+                    var naturalRatio by remember(aspectKey) {
+                        mutableStateOf(if (explicitRatio == null && aspectKey != null) peekCachedImageAspectRatio(aspectKey) else null)
+                    }
+                    var pendingRatio by remember(aspectKey) { mutableStateOf<Float?>(null) }
+                    LaunchedEffect(pendingRatio, aspectKey) {
+                        val next = pendingRatio ?: return@LaunchedEffect
+                        awaitChatScrollSettled(scrollingState, settleMs = 100L)
+                        naturalRatio = next
+                        pendingRatio = null
+                    }
                     val (wDp, hDp) = computeSingleImageSizeDp(explicitRatio ?: naturalRatio)
+                    val targetMaxPx = ((maxOf(wDp, hDp) * 2.2f).toInt()).coerceIn(240, 560)
                     val singleMod = Modifier.size(width = wDp.dp, height = hDp.dp)
                     AttachmentImageCard(
                         ref = img,
                         agentId = agentId,
                         repository = repository,
+                        targetMaxPx = targetMaxPx,
                         onResolved = { src, headers -> resolvedMap[0] = src to headers },
                         onIntrinsicAspectRatio = { r ->
                             if (explicitRatio == null && r.isFinite() && r > 0f) {
-                                naturalRatio = r
+                                if (aspectKey != null) putCachedImageAspectRatio(aspectKey, r)
+                                if (naturalRatio == null || kotlin.math.abs(naturalRatio!! - r) > 0.02f) {
+                                    if (!Snapshot.withoutReadObservation { scrollingState.value }) {
+                                        naturalRatio = r
+                                    } else {
+                                        pendingRatio = r
+                                    }
+                                }
                             }
                         },
                         onOpenImage = { resolvedSrc ->
@@ -1823,6 +1898,7 @@ private fun ImagePairPile(
                 ref = img,
                 agentId = agentId,
                 repository = repository,
+                targetMaxPx = 360,
                 onResolved = { src, headers -> resolvedMap[idx] = src to headers },
                 onOpenImage = { resolvedSrc -> onOpenAt(idx, resolvedSrc) },
                 modifier = Modifier
@@ -1951,6 +2027,7 @@ private fun ImageFanPile(
                 ref = ref,
                 agentId = agentId,
                 repository = repository,
+                targetMaxPx = 480,
                 onResolved = { src, headers -> resolvedMap[itemIdx] = src to headers },
                 onOpenImage = { resolvedSrc -> onOpenAt(itemIdx, resolvedSrc) },
                 modifier = Modifier
@@ -2065,6 +2142,7 @@ private fun ImageStackGridScreen(
                             ref = ref,
                             agentId = agentId,
                             repository = repository,
+                            targetMaxPx = 320,
                             onResolved = { src, headers -> resolvedMap[idx] = src to headers },
                             onOpenImage = {
                                 haptics.tick()
@@ -2177,8 +2255,9 @@ internal fun markImageStreamUnsupported(repository: ChatRepository) {
     }
 }
 
-internal fun evictResolvedAttachmentImageSource(agentId: String, ref: AttachmentRef) {
+internal fun evictResolvedAttachmentImageSource(agentId: String, ref: AttachmentRef, hostKey: String = "default") {
     val p = ref.resolvedPath?.takeIf { it.isNotBlank() } ?: return
+    resolvedImageSourceCache.remove("$hostKey|$agentId|$p")
     resolvedImageSourceCache.remove("$agentId|$p")
 }
 
@@ -2203,11 +2282,12 @@ private fun findCachedDiskImageUri(context: Context, cacheKey: String): String? 
 
 internal fun peekResolvedAttachmentImageSourceMemoryOnly(
     ref: AttachmentRef,
-    agentId: String
+    agentId: String,
+    hostKey: String = "default"
 ): Pair<String, Map<String, String>>? {
     ref.dataUrl?.takeIf { it.isNotBlank() }?.let { return it to emptyMap() }
     val p = ref.resolvedPath?.takeIf { it.isNotBlank() } ?: return null
-    val cacheKey = "$agentId|$p"
+    val cacheKey = "$hostKey|$agentId|$p"
     resolvedImageSourceCache.get(cacheKey)?.let { hit ->
         if (isDirectlyLoadableMediaSource(hit.first)) {
             return hit
@@ -2226,7 +2306,7 @@ internal fun peekResolvedAttachmentImageSource(
 ): Pair<String, Map<String, String>>? {
     ref.dataUrl?.takeIf { it.isNotBlank() }?.let { return it to emptyMap() }
     val p = ref.resolvedPath?.takeIf { it.isNotBlank() } ?: return null
-    val cacheKey = "$agentId|$p"
+    val cacheKey = "$hostKey|$agentId|$p"
     resolvedImageSourceCache.get(cacheKey)?.let { hit ->
         if (isDirectlyLoadableMediaSource(hit.first)) {
             return hit
@@ -2345,16 +2425,19 @@ internal suspend fun resolveAttachmentImageSource(
     repository: ChatRepository,
     forceRpcFallback: Boolean = false,
     context: Context? = null,
-    maxWidth: Int? = null
+    maxWidth: Int? = null,
+    skipPeek: Boolean = false
 ): Pair<String, Map<String, String>>? {
     ref.dataUrl?.takeIf { it.isNotBlank() }?.let { return it to emptyMap() }
     val p = ref.resolvedPath?.takeIf { it.isNotBlank() } ?: return null
-    val cacheKey = "$agentId|$p"
     val hostKey = repository.api.currentHostStorageKey()
+    val cacheKey = "$hostKey|$agentId|$p"
     val variant = if (maxWidth != null && maxWidth >= 128) "w$maxWidth" else "full"
     val stableDiskKey = MediaDiskCache.stableMediaCacheKey(hostKey, agentId, p, variant)
-    if (!forceRpcFallback) {
-        peekResolvedAttachmentImageSource(ref, agentId, context, hostKey, variant)?.let { return it }
+    if (!forceRpcFallback && !skipPeek) {
+        withContext(Dispatchers.IO) {
+            peekResolvedAttachmentImageSource(ref, agentId, context, hostKey, variant)
+        }?.let { return it }
     }
 
     if (p.startsWith("data:", true) || p.startsWith("content:", true)) {
@@ -2458,13 +2541,112 @@ internal const val FAST_SCROLL_NETWORK_SETTLE_MS = 120L
 internal fun shouldDeferMediaNetworkFetch(hasLocalHit: Boolean, isScrolling: Boolean): Boolean =
     !hasLocalHit && isScrolling
 
+internal suspend fun awaitChatScrollSettled(
+    scrollingState: State<Boolean>,
+    settleMs: Long = FAST_SCROLL_NETWORK_SETTLE_MS
+) {
+    while (true) {
+        if (Snapshot.withoutReadObservation { scrollingState.value }) {
+            snapshotFlow { scrollingState.value }.first { !it }
+        }
+        delay(settleMs)
+        if (!Snapshot.withoutReadObservation { scrollingState.value }) return
+    }
+}
+
 val LocalChatListScrollingState = compositionLocalOf<State<Boolean>> { mutableStateOf(false) }
+
+/**
+ * Warms resolved disk paths, intrinsic aspect ratios (bounds-only, zero pixel decode), and
+ * Coil MemoryCache entries for already-cached chat images so the first upward scroll hits
+ * memory immediately without disk/decode/upload spikes.
+ */
+internal suspend fun prewarmAttachmentImages(
+    context: Context,
+    agentId: String,
+    hostKey: String,
+    items: List<NormalizedChatItem>,
+    maxImages: Int = 16,
+    targetPx: Int = 540
+) = withContext(Dispatchers.IO) {
+    val imageLoader = coil3.SingletonImageLoader.get(context)
+    val memCache = imageLoader.memoryCache
+    val enqueued = ArrayList<coil3.request.Disposable>()
+    var warmed = 0
+    try {
+        for (i in items.indices.reversed()) {
+            ensureActive()
+            if (warmed >= maxImages) break
+            val item = items[i]
+            val refs = when (item) {
+                is NormalizedChatItem.MessageBubble -> item.attachments
+                is NormalizedChatItem.UserAttachmentTile -> item.attachments.ifEmpty {
+                    listOf(
+                        AttachmentRef(
+                            path = item.filePath,
+                            fileName = item.fileName,
+                            mimeType = item.mimeType,
+                            width = item.width,
+                            height = item.height
+                        )
+                    )
+                }
+                else -> emptyList()
+            }
+            for (ref in refs) {
+                ensureActive()
+                if (warmed >= maxImages) break
+                if (!isImageAttachment(ref)) continue
+                val hit = peekResolvedAttachmentImageSource(ref, agentId, context, hostKey, "w720") ?: continue
+                val rawPathKey = ref.dataUrl?.let { "data:${it.length}:${it.hashCode()}" }
+                    ?: "$hostKey|$agentId|${ref.resolvedPath.orEmpty()}"
+                val stableThumbKey = ref.resolvedPath?.takeIf { it.isNotBlank() }?.let {
+                    MediaDiskCache.stableMediaCacheKey(hostKey, agentId, it, "w720")
+                } ?: rawPathKey
+                val aspectKey = ref.resolvedPath?.takeIf { it.isNotBlank() }?.let { "$hostKey|$agentId|$it" }
+                    ?: ref.dataUrl?.let { "data:${it.length}:${it.hashCode()}" }
+                if (aspectKey != null && peekCachedImageAspectRatio(aspectKey) == null) {
+                    val src = hit.first
+                    if (src.startsWith("file:", ignoreCase = true) || src.startsWith("/")) {
+                        val filePath = stripFileSchemePath(src)
+                        val opts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+                        runCatching { BitmapFactory.decodeFile(filePath, opts) }
+                        if (opts.outWidth > 0 && opts.outHeight > 0) {
+                            putCachedImageAspectRatio(aspectKey, opts.outWidth.toFloat() / opts.outHeight.toFloat())
+                        }
+                    }
+                }
+                val coilMemKey = "att_img:$stableThumbKey"
+                val src = hit.first
+                val isLocalCached = src.startsWith("file:", ignoreCase = true) ||
+                    src.startsWith("content:", ignoreCase = true) ||
+                    src.startsWith("data:", ignoreCase = true) ||
+                    src.startsWith("/")
+                if (isLocalCached && memCache?.get(coil3.memory.MemoryCache.Key(coilMemKey)) == null) {
+                    val req = ImageRequest.Builder(context)
+                        .data(src)
+                        .size(targetPx, targetPx)
+                        .precision(coil3.size.Precision.INEXACT)
+                        .memoryCacheKey(coilMemKey)
+                        .diskCacheKey(coilMemKey)
+                        .build()
+                    runCatching { imageLoader.enqueue(req) }.getOrNull()?.let { enqueued.add(it) }
+                }
+                warmed++
+            }
+        }
+    } catch (ce: kotlinx.coroutines.CancellationException) {
+        enqueued.forEach { runCatching { it.dispose() } }
+        throw ce
+    }
+}
 
 @Composable
 private fun AttachmentImageCard(
     ref: AttachmentRef,
     agentId: String,
     repository: ChatRepository,
+    targetMaxPx: Int = 540,
     onResolved: (String, Map<String, String>) -> Unit = { _, _ -> },
     onIntrinsicAspectRatio: ((Float) -> Unit)? = null,
     onOpenImage: (String) -> Unit,
@@ -2474,8 +2656,8 @@ private fun AttachmentImageCard(
     val haptics = rememberRokBotHaptics()
     val scrollingState = LocalChatListScrollingState.current
     val hostStorageKey = remember(repository) { repository.api.currentHostStorageKey() }
-    val rawPathKey = remember(agentId, ref.resolvedPath, ref.dataUrl) {
-        ref.dataUrl?.let { "data:${it.hashCode()}" } ?: "$agentId|${ref.resolvedPath.orEmpty()}"
+    val rawPathKey = remember(hostStorageKey, agentId, ref.resolvedPath, ref.dataUrl) {
+        ref.dataUrl?.let { "data:${it.length}:${it.hashCode()}" } ?: "$hostStorageKey|$agentId|${ref.resolvedPath.orEmpty()}"
     }
     val stableThumbKey = remember(hostStorageKey, agentId, ref.resolvedPath, ref.dataUrl) {
         ref.resolvedPath?.takeIf { it.isNotBlank() }?.let {
@@ -2483,7 +2665,7 @@ private fun AttachmentImageCard(
         } ?: rawPathKey
     }
     val preResolved = remember(rawPathKey, hostStorageKey) {
-        peekResolvedAttachmentImageSourceMemoryOnly(ref, agentId)
+        peekResolvedAttachmentImageSourceMemoryOnly(ref, agentId, hostStorageKey)
     }
     var resolvedSource by remember(rawPathKey) { mutableStateOf(preResolved?.first) }
     var streamHeaders by remember(rawPathKey) { mutableStateOf(preResolved?.second ?: emptyMap()) }
@@ -2507,11 +2689,11 @@ private fun AttachmentImageCard(
                     return@LaunchedEffect
                 }
             }
-            if (retryNonce == 0 && shouldDeferMediaNetworkFetch(hasLocalHit = false, isScrolling = scrollingState.value)) {
-                kotlinx.coroutines.delay(FAST_SCROLL_NETWORK_SETTLE_MS)
+            if (retryNonce == 0 && Snapshot.withoutReadObservation { scrollingState.value }) {
+                awaitChatScrollSettled(scrollingState, settleMs = FAST_SCROLL_NETWORK_SETTLE_MS)
             }
             if (retryNonce > 0) {
-                ref.resolvedPath?.let { resolvedImageSourceCache.remove("$agentId|$it") }
+                ref.resolvedPath?.let { resolvedImageSourceCache.remove("$hostStorageKey|$agentId|$it") }
             }
             resolveDone = false
             val res = resolveAttachmentImageSource(
@@ -2520,7 +2702,8 @@ private fun AttachmentImageCard(
                 repository = repository,
                 forceRpcFallback = triedRpcFallback,
                 context = context,
-                maxWidth = 720
+                maxWidth = 720,
+                skipPeek = (retryNonce == 0 && !triedRpcFallback)
             )
             resolvedSource = res?.first
             streamHeaders = res?.second ?: emptyMap()
@@ -2529,27 +2712,32 @@ private fun AttachmentImageCard(
         resolvedSource?.let { onResolved(it, streamHeaders) }
     }
 
-    val isRemoteHttpSource = resolvedSource?.startsWith("http", true) == true
-    var networkGateOpen by remember(rawPathKey, resolvedSource) {
-        val scrollingNow = Snapshot.withoutReadObservation { scrollingState.value }
-        mutableStateOf(!isRemoteHttpSource || !scrollingNow)
+    val cacheSuffix = if (triedRpcFallback) ":rpc" else ""
+    val coilMemKey = "att_img:$stableThumbKey$cacheSuffix"
+    val hasCoilMemoryHit = remember(coilMemKey, context) {
+        coil3.SingletonImageLoader.get(context).memoryCache
+            ?.get(coil3.memory.MemoryCache.Key(coilMemKey)) != null
     }
-    LaunchedEffect(rawPathKey, resolvedSource) {
-        if (!networkGateOpen) {
-            kotlinx.coroutines.delay(FAST_SCROLL_NETWORK_SETTLE_MS)
-            networkGateOpen = true
+    var decodeGateOpen by remember(rawPathKey, resolvedSource, hasCoilMemoryHit) {
+        val scrollingNow = Snapshot.withoutReadObservation { scrollingState.value }
+        mutableStateOf(hasCoilMemoryHit || !scrollingNow)
+    }
+    LaunchedEffect(rawPathKey, resolvedSource, hasCoilMemoryHit) {
+        if (!decodeGateOpen) {
+            awaitChatScrollSettled(scrollingState, settleMs = FAST_SCROLL_NETWORK_SETTLE_MS)
+            decodeGateOpen = true
         }
     }
 
-    val model = remember(resolvedSource, streamHeaders, stableThumbKey, triedRpcFallback, networkGateOpen) {
-        if (!networkGateOpen) return@remember null
+    val model = remember(resolvedSource, streamHeaders, coilMemKey, targetMaxPx, decodeGateOpen) {
+        if (!decodeGateOpen) return@remember null
         val src = resolvedSource ?: return@remember null
-        val cacheSuffix = if (triedRpcFallback) ":rpc" else ""
         val builder = ImageRequest.Builder(context)
             .data(src)
-            .size(720, 720)
-            .memoryCacheKey("att_img:$stableThumbKey$cacheSuffix")
-            .diskCacheKey("att_img:$stableThumbKey$cacheSuffix")
+            .size(targetMaxPx, targetMaxPx)
+            .precision(coil3.size.Precision.INEXACT)
+            .memoryCacheKey(coilMemKey)
+            .diskCacheKey(coilMemKey)
         if (streamHeaders.isNotEmpty() && src.startsWith("http", true)) {
             val nh = NetworkHeaders.Builder().apply {
                 streamHeaders.forEach { (k, v) -> set(k, v) }
@@ -2629,7 +2817,7 @@ private fun AttachmentImageCard(
                             if (hostKey.isNotEmpty()) {
                                 imageStreamUnsupportedHosts.add(hostKey)
                             }
-                            ref.resolvedPath?.let { resolvedImageSourceCache.remove("$agentId|$it") }
+                            ref.resolvedPath?.let { resolvedImageSourceCache.remove("$hostStorageKey|$agentId|$it") }
                             resolvedSource = null
                             streamHeaders = emptyMap()
                             resolveDone = false
@@ -3085,8 +3273,8 @@ private fun StreamingVideoAttachmentCard(
     }
 
     LaunchedEffect(ref.resolvedPath, agentId) {
-        if (shouldDeferMediaNetworkFetch(hasLocalHit = posterBitmap != null, isScrolling = scrollingState.value)) {
-            kotlinx.coroutines.delay(FAST_SCROLL_NETWORK_SETTLE_MS)
+        if (posterBitmap == null && Snapshot.withoutReadObservation { scrollingState.value }) {
+            awaitChatScrollSettled(scrollingState, settleMs = FAST_SCROLL_NETWORK_SETTLE_MS)
         }
         if (posterBitmap == null) {
             posterBitmap = loadVideoPosterThumbnail(context, ref, agentId, repository)
@@ -3118,13 +3306,34 @@ private fun StreamingVideoAttachmentCard(
         }
     }
 
-    val aspectRatio = remember(posterBitmap, ref.width, ref.height) {
-        val w = ref.width ?: posterBitmap?.width
-        val h = ref.height ?: posterBitmap?.height
+    val videoAspectKey = remember(hostStorageKey, agentId, ref.resolvedPath) {
+        ref.resolvedPath?.takeIf { it.isNotBlank() }?.let { "$hostStorageKey|$agentId|$it" }
+    }
+    var cachedVideoRatio by remember(videoAspectKey) {
+        mutableStateOf(videoAspectKey?.let { synchronized(videoAspectRatioCache) { videoAspectRatioCache.get(it) } })
+    }
+    LaunchedEffect(posterBitmap, videoAspectKey) {
+        val poster = posterBitmap ?: return@LaunchedEffect
+        if (ref.width == null || ref.height == null || ref.width <= 0 || ref.height <= 0) {
+            if (poster.width > 0 && poster.height > 0) {
+                val r = (poster.width.toFloat() / poster.height.toFloat()).coerceIn(0.55f, 2.4f)
+                if (videoAspectKey != null) synchronized(videoAspectRatioCache) { videoAspectRatioCache.put(videoAspectKey, r) }
+                if (cachedVideoRatio == null || kotlin.math.abs(cachedVideoRatio!! - r) > 0.02f) {
+                    if (Snapshot.withoutReadObservation { scrollingState.value }) {
+                        awaitChatScrollSettled(scrollingState, settleMs = 100L)
+                    }
+                    cachedVideoRatio = r
+                }
+            }
+        }
+    }
+    val aspectRatio = remember(cachedVideoRatio, ref.width, ref.height) {
+        val w = ref.width
+        val h = ref.height
         if (w != null && h != null && w > 0 && h > 0) {
             (w.toFloat() / h.toFloat()).coerceIn(0.55f, 2.4f)
         } else {
-            1.4f // 280x200 fallback aspect
+            cachedVideoRatio ?: 1.4f // 280x200 fallback aspect
         }
     }
     val interactionSource = remember { MutableInteractionSource() }
@@ -3544,6 +3753,9 @@ fun HandoffBannerView(
         }
     }
 
+    val scrollingState = LocalChatListScrollingState.current
+    val initialResolved = remember(item.entryId) { item.resolved }
+    val animateHandoff = item.resolved != initialResolved
     var decodedSnapshotBitmap by remember(snapshotDataUrl) { mutableStateOf<ImageBitmap?>(null) }
     LaunchedEffect(snapshotDataUrl) {
         val raw = snapshotDataUrl
@@ -3556,6 +3768,7 @@ fun HandoffBannerView(
             decodedSnapshotBitmap = null
             return@LaunchedEffect
         }
+        awaitChatScrollSettled(scrollingState, settleMs = 100L)
         decodedSnapshotBitmap = withContext(Dispatchers.IO) {
             runCatching {
                 val bytes = Base64.decode(raw.substring(commaIdx + 1), Base64.DEFAULT)
@@ -3573,7 +3786,7 @@ fun HandoffBannerView(
         ),
         modifier = Modifier
             .fillMaxWidth()
-            .animateContentSize(tween(260, easing = FastOutSlowInEasing))
+            .then(if (animateHandoff) Modifier.animateContentSize(tween(260, easing = FastOutSlowInEasing)) else Modifier)
     ) {
         Column(modifier = Modifier.fillMaxWidth()) {
             if (!item.resolved) {
@@ -3599,12 +3812,38 @@ fun HandoffBannerView(
                             )
                         }
                         !snapshotDataUrl.isNullOrBlank() -> {
-                            AsyncImage(
-                                model = snapshotDataUrl,
-                                contentDescription = null,
-                                contentScale = ContentScale.Crop,
-                                modifier = Modifier.fillMaxSize()
-                            )
+                            val rawSnapUrl = snapshotDataUrl!!
+                            val ctx = LocalContext.current
+                            val memKey = remember(rawSnapUrl) { "handoff:${rawSnapUrl.length}:${rawSnapUrl.hashCode()}" }
+                            val hasHit = remember(memKey, ctx) {
+                                coil3.SingletonImageLoader.get(ctx).memoryCache
+                                    ?.get(coil3.memory.MemoryCache.Key(memKey)) != null
+                            }
+                            var gateOpen by remember(memKey, hasHit) {
+                                mutableStateOf(hasHit || !Snapshot.withoutReadObservation { scrollingState.value })
+                            }
+                            LaunchedEffect(memKey, hasHit) {
+                                if (!gateOpen) {
+                                    awaitChatScrollSettled(scrollingState, settleMs = 100L)
+                                    gateOpen = true
+                                }
+                            }
+                            if (gateOpen) {
+                                val req = remember(rawSnapUrl, memKey, ctx) {
+                                    ImageRequest.Builder(ctx)
+                                        .data(rawSnapUrl)
+                                        .size(720, 400)
+                                        .precision(coil3.size.Precision.INEXACT)
+                                        .memoryCacheKey(memKey)
+                                        .build()
+                                }
+                                AsyncImage(
+                                    model = req,
+                                    contentDescription = null,
+                                    contentScale = ContentScale.Crop,
+                                    modifier = Modifier.fillMaxSize()
+                                )
+                            }
                         }
                         !liveVncUrl.isNullOrBlank() -> {
                             val resolvedPreviewUrl = remember(liveVncUrl, repository) {
@@ -3845,6 +4084,8 @@ fun RoutineSuggestionCardView(
             }
         )
     }
+    val initialRoutineState = remember(item.entryId) { localState }
+    val routineStateMutated = localState != initialRoutineState
     var submitting by remember { mutableStateOf(false) }
     var errorMsg by remember { mutableStateOf<String?>(null) }
 
@@ -3854,7 +4095,7 @@ fun RoutineSuggestionCardView(
         border = BorderStroke(RokBotSize.border, colors.border),
         modifier = Modifier
             .fillMaxWidth()
-            .animateContentSize(tween(260, easing = FastOutSlowInEasing))
+            .then(if (routineStateMutated) Modifier.animateContentSize(tween(260, easing = FastOutSlowInEasing)) else Modifier)
     ) {
         AnimatedContent(
             targetState = localState,
