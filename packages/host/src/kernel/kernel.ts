@@ -129,6 +129,7 @@ import {
   SingleMessageLoopDetector,
   SpanCollector,
   StreamingToolPrefetcher,
+  summarizeTaskIntent,
   summarizeToolDetail,
   UNCACHED_REBUILD_MIN_SAVED_TOKENS,
   type SessionProjection,
@@ -1342,7 +1343,7 @@ export class AgentKernel {
         return {
           kind: 'subagent',
           workId: r.id,
-          title: r.prompt.slice(0, 120) || formatRoleLabel(r.subagentType),
+          title: summarizeTaskIntent(r.prompt, 44) || r.prompt.slice(0, 120) || formatRoleLabel(r.subagentType),
           status: 'running',
           elapsedMs: Math.max(0, now - r.startedAtMs),
           toolCallCount: entry?.toolCallCount ?? r.stepsCompleted,
@@ -1366,6 +1367,7 @@ export class AgentKernel {
         label:
           snap.activeTool.label ||
           formatSemanticToolStep(snap.activeTool.toolName, snap.activeTool.detail, 'zh'),
+        ...(snap.taskSummary ? { taskSummary: snap.taskSummary } : {}),
         startedAtMs: snap.activeTool.startedAtMs,
       };
     };
@@ -5829,7 +5831,10 @@ export class AgentKernel {
     let sentState: SentPrefixState | null = this.getSentPrefixState(prefixCacheKey);
     const cachedToolsByVision = new Map<boolean, ToolSpec[]>();
     const cachedSourceHashes: string[] = [];
-    const steerHandle: TurnSteerHandle | null = !isGroup ? this.turnSteer.registerTurn(convId) : null;
+    const turnTaskIntent = !isHiddenTurn ? summarizeTaskIntent(lastUserPromptText, 44) : '';
+    const steerHandle: TurnSteerHandle | null = !isGroup
+      ? this.turnSteer.registerTurn(convId, turnTaskIntent || undefined)
+      : null;
     let loopBrokeEarly = false;
     let stepBudgetWarningInjected = false;
     let lastStepExecutedToolCalls = false;
@@ -7248,6 +7253,29 @@ export class AgentKernel {
                   : hasBg
                     ? 'workers'
                     : 'live_step';
+              const GENERIC_TITLES = new Set([
+                'Working',
+                '处理中',
+                '执行操作',
+                '执行命令',
+                '运行脚本',
+                '分析与处理数据',
+              ]);
+              const prevTitle = typeof prevAp.title === 'string' ? prevAp.title.trim() : '';
+              const resolvedTitle =
+                (prevAp.goalStatus === 'active' &&
+                typeof prevAp.goalObjective === 'string' &&
+                prevAp.goalObjective.trim()
+                  ? summarizeTaskIntent(prevAp.goalObjective, 44) || prevAp.goalObjective.trim()
+                  : '') ||
+                ((prevAp.planStatus === 'planning' || prevAp.planStatus === 'awaiting_approval') &&
+                typeof prevAp.planTitle === 'string' &&
+                prevAp.planTitle.trim()
+                  ? prevAp.planTitle.trim()
+                  : '') ||
+                turnTaskIntent ||
+                (prevTitle && !GENERIC_TITLES.has(prevTitle) ? prevTitle : '') ||
+                semanticLabel;
               const nextAp = {
                 ...prevAp,
                 phase: prevKind === 'needs_you' ? 'blocked' : 'working',
@@ -7255,9 +7283,9 @@ export class AgentKernel {
                 lane: hasBg ? 'hybrid' : 'main',
                 runningWorkers,
                 ...(runningJobs > 0 ? { runningJobs } : {}),
-                title: semanticLabel,
+                title: resolvedTitle,
                 currentStep: semanticLabel,
-                summary: semanticLabel,
+                summary: resolvedTitle || semanticLabel,
                 liveStep: {
                   stepIndex: turnState.stepIndex + 1,
                   toolName: tc.name,

@@ -425,7 +425,7 @@ internal fun resolveTaskCapsulePresentation(
         isRunning ->
             if (isZh) "• 进行中" else "• Live"
         goalStatus == "active" && goalMaxRounds > 0 ->
-            if (isZh) "• 目标 $goalRound/$goalMaxRounds" else "• Goal $goalRound/$goalMaxRounds"
+            if (isZh) "• 推进目标" else "• Working on goal"
         hasGenuineOpenTaskRatio ->
             "• ${prog!!.done}/${prog.total}"
         else ->
@@ -7191,6 +7191,9 @@ internal fun humanizeTaskStep(raw: String?, isZh: Boolean): String? {
     val lower = cleaned.lowercase(Locale.US)
     if (lower == "shell" || lower == "bash" || lower == "run_shell" || lower.startsWith("background command")) {
         return if (isZh) "正在执行终端命令" else "Running command"
+    }
+    if (lower == "运行脚本" || lower == "在远程电脑运行脚本" || lower == "running script" || lower.startsWith("目标轮次") || lower.startsWith("goal round")) {
+        return null
     }
     if (lower == "thinking" || lower == "reasoning") {
         return if (isZh) "正在分析与思考" else "Thinking"

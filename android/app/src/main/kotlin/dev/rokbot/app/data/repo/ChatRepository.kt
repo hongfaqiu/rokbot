@@ -335,6 +335,7 @@ class ChatRepository(
     private val explicitlyUnreadAgents = ConcurrentHashMap.newKeySet<String>()
     private val localReadWatermarks = ConcurrentHashMap<String, Long>()
     private val lastMarkReadSentAt = ConcurrentHashMap<String, Long>()
+    private val lastUserTaskHints = ConcurrentHashMap<String, String>()
     private val pendingDraftSyncJobs = ConcurrentHashMap<String, Job>()
     private val unsupportedTranscriptMethodsByHost = ConcurrentHashMap<String, MutableSet<String>>()
 
@@ -1580,7 +1581,8 @@ class ChatRepository(
                 agents = st.agents,
                 pinnedIds = st.hostSettings.pinnedAgentIds,
                 isPaired = st.isPaired,
-                nowMs = now
+                nowMs = now,
+                userTaskHints = lastUserTaskHints
             )
             val existingDeck = WidgetDeckStore.load(context)
             val skipLocalOverwrite =
@@ -3501,6 +3503,10 @@ class ChatRepository(
         val nonce = UUID.randomUUID().toString()
         val outboxId = UUID.randomUUID().toString()
         val now = System.currentTimeMillis()
+        dev.rokbot.app.live.TaskDescriptionFormatter.summarizeUserPromptForTask(promptText, 44)?.let { hint ->
+            lastUserTaskHints[agentId] = hint
+        }
+        runCatching { dev.rokbot.app.live.LiveActivityManager.onUserTaskHint(agentId, promptText) }
         val committedPaths = attachments.mapNotNull { it.committedPath }.toMutableList()
         val names = attachments.map { it.name }.toMutableList()
         val pendingItems = attachments.filter { it.committedPath == null }.map {
@@ -4888,6 +4894,13 @@ class ChatRepository(
                         _deletedAgentEvents.tryEmit(ev.id)
                     }
                     is HostEvent.TranscriptAppended -> {
+                        if (ev.entry.role == "user" && !ev.entry.content.isNullOrBlank()) {
+                            val userText = ev.entry.content
+                            dev.rokbot.app.live.TaskDescriptionFormatter.summarizeUserPromptForTask(userText, 44)?.let { hint ->
+                                lastUserTaskHints[ev.agentId] = hint
+                            }
+                            runCatching { dev.rokbot.app.live.LiveActivityManager.onUserTaskHint(ev.agentId, userText) }
+                        }
                         if (activeAgentId == ev.agentId) {
                             applyEntryToActiveTranscript(ev.entry, coalesce = false)
                             if (!ev.entry.id.startsWith("local-") && ev.entry.role != "user") {
@@ -5027,6 +5040,7 @@ class ChatRepository(
                             )
                         }
                         runCatching { dev.rokbot.app.live.LiveActivityManager.onTaskProgress(context, ev.agentId, ev.progress) }
+                        scheduleHomeSnapshotSave()
                     }
                     is HostEvent.ModelConfigChanged -> {
                         scope.launch { refreshModelSummary() }
