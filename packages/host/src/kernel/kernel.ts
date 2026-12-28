@@ -37,12 +37,16 @@ import {
   buildPendingToolBatch,
   checkForAgentMessageLooping,
   ContextCacheTracker,
+  appendDegradedToolSummary,
+  createFrontdeskEmptyResponseNudgePrompt,
   createLoopReminderMessage,
   createMaxStepsFallbackNotice,
   createMaxStepsWrapUpPrompt,
   createStepBudgetWarningReminder,
   createSubagentMaxStepsFallbackText,
+  createUnbackedPromiseNudgePrompt,
   createUnofferedToolCallsReminder,
+  formatDegradedHistoricalToolCall,
   decideMidTurnSteerIntent,
   BackgroundJobManager,
   analyzeLegacyToolBloat,
@@ -131,7 +135,6 @@ import {
   TurnStateHandle,
   TurnSteerController,
   TurnVerificationTracker,
-  UNBACKED_PROMISE_NUDGE_PROMPT,
   withToolExecutionTimeoutSuspended,
   WorkingStateProjector,
   WorkerResourceLock,
@@ -339,7 +342,13 @@ function stripEphemeralReasoningForPrefixCache(messages: ChatMessage[]): ChatMes
 import type { ModelRouter } from './router.js';
 import { formatCardAssistantPrompt, formatFormSubmissionPrompt, formatWidgetSelectionPrompt } from './widget-selection.js';
 import { signWebhookHmac, type AutomationScheduler } from './scheduler.js';
-import { APPROVAL_CARD_TTL_MS, buildActionSignature, ToolRunner, type ToolExecutionResult } from './tools.js';
+import {
+  APPROVAL_CARD_TTL_MS,
+  buildActionSignature,
+  DEMO_ONLY_TOOL_NAMES,
+  ToolRunner,
+  type ToolExecutionResult,
+} from './tools.js';
 import { BackgroundWorkWatchdog, describeInterruptedWork, PendingWorkLedger, recoverInterruptedRuns } from './turn-continuity.js';
 
 export function isAgentGoneForeignKeyError(err: unknown): boolean {
@@ -4603,6 +4612,19 @@ export class AgentKernel {
           partitionedForPrompt.deferredCatalog,
         )
       : null;
+    // Static replay allowlist (independent of ToolSearch's per-turn deferred expansion) so the
+    // historical prefix never rewrites mid-conversation and KV Cache prefixes stay stable.
+    // Dual-brain frontdesk reuses the static offeredToolNames (SLIM ∪ ON_DEMAND ∩ permitted).
+    const allowedHistoricalToolNames = new Set(
+      dualBrainFrontdesk
+        ? [...frontdeskForPrompt!.offeredToolNames]
+        : [
+            ...allPermittedForPrompt.map((t) => t.name),
+            // Demo-only built-ins are hidden from real-provider tool specs but stay replayable in
+            // single-brain/demo test flows.
+            ...DEMO_ONLY_TOOL_NAMES,
+          ],
+    );
     const assembled = this.prompts.assemble({
       role: opts?.role ?? 'parent',
       speaker,
@@ -4819,6 +4841,43 @@ export class AgentKernel {
     let pendingSkipImageLoad = false;
     let pendingToolCalls: ToolCall[] = [];
     const emittedToolResultIds = new Set<string>();
+    const degradedAssistantMsgs = new WeakSet<ChatMessage>();
+    const assistantContentSegments = new WeakMap<ChatMessage, { prose: string; degraded: string }>();
+    const getAssistantContentSegments = (msg: ChatMessage): { prose: string; degraded: string } => {
+      let segments = assistantContentSegments.get(msg);
+      if (!segments) {
+        segments = { prose: msg.content ?? '', degraded: '' };
+        assistantContentSegments.set(msg, segments);
+      }
+      return segments;
+    };
+    const composeAssistantContent = (msg: ChatMessage, segments: { prose: string; degraded: string }) => {
+      msg.content =
+        segments.prose && segments.degraded
+          ? `${segments.prose}\n\n${segments.degraded}`
+          : segments.prose || segments.degraded;
+    };
+    const appendAssistantProse = (msg: ChatMessage, text: string) => {
+      const segments = getAssistantContentSegments(msg);
+      segments.prose = segments.prose ? `${segments.prose}\n\n${text}` : text;
+      composeAssistantContent(msg, segments);
+      if (segments.prose) degradedAssistantMsgs.delete(msg);
+    };
+    const appendAssistantDegradedSummary = (msg: ChatMessage, degradedText: string) => {
+      const segments = getAssistantContentSegments(msg);
+      segments.degraded = segments.degraded
+        ? appendDegradedToolSummary(segments.degraded, degradedText)
+        : degradedText;
+      composeAssistantContent(msg, segments);
+      // Only pure degraded summaries count as disposable orphan tool turns; once normal prose is
+      // present the message contains user-visible content and must never be dropped as a tool turn.
+      if (segments.prose) {
+        degradedAssistantMsgs.delete(msg);
+      } else {
+        degradedAssistantMsgs.add(msg);
+      }
+    };
+    let lastAssistantHasDegradedToolNote = false;
 
     const flushPending = () => {
       if (pendingRefs.length === 0) return;
@@ -4837,28 +4896,60 @@ export class AgentKernel {
       pendingClientNonce = undefined;
       pendingTimestampMs = undefined;
       pendingSkipImageLoad = false;
+      lastAssistantHasDegradedToolNote = false;
     };
 
     const flushToolCalls = () => {
       if (pendingToolCalls.length === 0) return;
       const calls = pendingToolCalls;
       pendingToolCalls = [];
-      const prev = msgs[msgs.length - 1];
-      if (prev && prev.role === 'assistant' && (!prev.toolCalls || prev.toolCalls.length === 0)) {
-        prev.toolCalls = calls;
-      } else {
-        msgs.push({ role: 'assistant', content: '', toolCalls: calls });
-      }
+      const keptCalls: ToolCall[] = [];
+      const degradedCalls: ToolCall[] = [];
       for (const tc of calls) {
-        const res = toolResultById.get(tc.id)!;
-        emittedToolResultIds.add(tc.id);
-        msgs.push({
-          role: 'tool',
-          toolCallId: tc.id,
-          name: tc.name,
-          content: capToolResultContent(res.output),
-          ...(res.isError ? { isError: true } : {}),
-        });
+        if (allowedHistoricalToolNames.has(tc.name)) keptCalls.push(tc);
+        else degradedCalls.push(tc);
+      }
+      if (degradedCalls.length > 0) {
+        let degradedText = '';
+        for (const tc of degradedCalls) {
+          emittedToolResultIds.add(tc.id);
+          const res = toolResultById.get(tc.id);
+          if (!res) continue;
+          const line = formatDegradedHistoricalToolCall(tc, res);
+          degradedText = appendDegradedToolSummary(degradedText, line);
+        }
+        if (degradedText) {
+          const prev = msgs[msgs.length - 1];
+          if (prev && prev.role === 'assistant' && (!prev.toolCalls || prev.toolCalls.length === 0)) {
+            appendAssistantDegradedSummary(prev, degradedText);
+          } else {
+            const msg: ChatMessage = { role: 'assistant', content: degradedText };
+            assistantContentSegments.set(msg, { prose: '', degraded: degradedText });
+            msgs.push(msg);
+            degradedAssistantMsgs.add(msg);
+          }
+          lastAssistantHasDegradedToolNote = true;
+        }
+      }
+      if (keptCalls.length > 0) {
+        const prev = msgs[msgs.length - 1];
+        if (prev && prev.role === 'assistant' && (!prev.toolCalls || prev.toolCalls.length === 0)) {
+          prev.toolCalls = keptCalls;
+        } else {
+          msgs.push({ role: 'assistant', content: '', toolCalls: keptCalls });
+        }
+        for (const tc of keptCalls) {
+          const res = toolResultById.get(tc.id)!;
+          emittedToolResultIds.add(tc.id);
+          msgs.push({
+            role: 'tool',
+            toolCallId: tc.id,
+            name: tc.name,
+            content: capToolResultContent(res.output),
+            ...(res.isError ? { isError: true } : {}),
+          });
+        }
+        lastAssistantHasDegradedToolNote = false;
       }
     };
 
@@ -4951,6 +5042,7 @@ export class AgentKernel {
         const content = String((e as { content?: string }).content ?? '');
         if (content.trim()) {
           msgs.push({ role: 'user', content });
+          lastAssistantHasDegradedToolNote = false;
         }
         continue;
       }
@@ -4986,6 +5078,7 @@ export class AgentKernel {
           if (anchoredDeltas && anchoredDeltas.length > 0) {
             for (const dText of anchoredDeltas) {
               msgs.push({ role: 'user', content: dText });
+              lastAssistantHasDegradedToolNote = false;
             }
           }
           combinedRefs.push(...this.extractInlineMessageAttachments(m));
@@ -5007,13 +5100,25 @@ export class AgentKernel {
               skipImgLoad ? { skipImageLoad: true } : undefined,
             ),
           );
+          lastAssistantHasDegradedToolNote = false;
         } else if (m.role === 'assistant') {
           flushPending();
           const cleanedContent = stripThinkTagBlocks(m.content);
           if (!cleanedContent.trim()) continue;
           const authorName = m.author?.name?.trim();
           const content = authorName && conversation.isGroup ? `[${authorName}]: ${cleanedContent}` : cleanedContent;
-          msgs.push({ role: m.role, content });
+          const prevAssistant = msgs[msgs.length - 1];
+          if (
+            lastAssistantHasDegradedToolNote &&
+            prevAssistant &&
+            prevAssistant.role === 'assistant' &&
+            (!prevAssistant.toolCalls || prevAssistant.toolCalls.length === 0)
+          ) {
+            appendAssistantProse(prevAssistant, content);
+            lastAssistantHasDegradedToolNote = false;
+          } else {
+            msgs.push({ role: m.role, content });
+          }
         }
         continue;
       }
@@ -5044,12 +5149,13 @@ export class AgentKernel {
           const assistantCardText = formatCardAssistantPrompt(card);
           const prevMsg = msgs[msgs.length - 1];
           if (prevMsg && prevMsg.role === 'assistant' && (!prevMsg.toolCalls || prevMsg.toolCalls.length === 0)) {
-            prevMsg.content = prevMsg.content ? `${prevMsg.content}\n\n${assistantCardText}` : assistantCardText;
+            appendAssistantProse(prevMsg, assistantCardText);
           } else {
             msgs.push({ role: 'assistant', content: assistantCardText });
           }
           if (!sm.widgetDismissed && sm.respondedValue !== null && sm.respondedValue !== undefined) {
             msgs.push({ role: 'user', content: formatWidgetSelectionPrompt(card, sm.respondedValue) });
+            lastAssistantHasDegradedToolNote = false;
           } else if (sm.formResolution && sm.formResolution.status === 'submitted') {
             const rawVals = sm.formResolution.values ?? sm.formResolution;
             const vals =
@@ -5057,8 +5163,10 @@ export class AgentKernel {
                 ? (rawVals as Record<string, unknown>)
                 : { value: rawVals };
             msgs.push({ role: 'user', content: formatFormSubmissionPrompt(card, vals) });
+            lastAssistantHasDegradedToolNote = false;
           } else if (sm.widgetDismissed || sm.formResolution?.status === 'dismissed') {
             msgs.push({ role: 'user', content: '[User dismissed selection card]' });
+            lastAssistantHasDegradedToolNote = false;
           }
           continue;
         }
@@ -5077,7 +5185,18 @@ export class AgentKernel {
         if (cleanedTxt.trim()) {
           const authorName = sm.author?.name?.trim();
           const formatted = authorName && conversation.isGroup ? `[${authorName}]: ${cleanedTxt}` : cleanedTxt;
-          msgs.push({ role: 'assistant', content: formatted });
+          const prevAssistant = msgs[msgs.length - 1];
+          if (
+            lastAssistantHasDegradedToolNote &&
+            prevAssistant &&
+            prevAssistant.role === 'assistant' &&
+            (!prevAssistant.toolCalls || prevAssistant.toolCalls.length === 0)
+          ) {
+            appendAssistantProse(prevAssistant, formatted);
+            lastAssistantHasDegradedToolNote = false;
+          } else {
+            msgs.push({ role: 'assistant', content: formatted });
+          }
         }
         continue;
       }
@@ -5100,7 +5219,18 @@ export class AgentKernel {
           turnLines.length > 0
             ? `[Voice call receipt: ${summaryLine}]\n${turnLines.join('\n')}`
             : `[Voice call receipt: ${summaryLine}]`;
-        msgs.push({ role: 'assistant', content });
+        const prevAssistant = msgs[msgs.length - 1];
+        if (
+          lastAssistantHasDegradedToolNote &&
+          prevAssistant &&
+          prevAssistant.role === 'assistant' &&
+          (!prevAssistant.toolCalls || prevAssistant.toolCalls.length === 0)
+        ) {
+          appendAssistantProse(prevAssistant, content);
+        } else {
+          msgs.push({ role: 'assistant', content });
+        }
+        lastAssistantHasDegradedToolNote = false;
         continue;
       }
 
@@ -5146,7 +5276,12 @@ export class AgentKernel {
     const prefixEnd = firstUserIdx >= 0 ? firstUserIdx : msgs.length;
     const hasLeadingOrphanToolTurn = msgs
       .slice(historyStartIdx, prefixEnd)
-      .some((m) => m.role === 'tool' || (m.role === 'assistant' && Array.isArray(m.toolCalls) && m.toolCalls.length > 0));
+      .some(
+        (m) =>
+          m.role === 'tool' ||
+          (m.role === 'assistant' &&
+            ((Array.isArray(m.toolCalls) && m.toolCalls.length > 0) || degradedAssistantMsgs.has(m))),
+      );
     if (hasLeadingOrphanToolTurn) {
       msgs.splice(historyStartIdx, prefixEnd - historyStartIdx);
     }
@@ -6379,7 +6514,12 @@ export class AgentKernel {
           !(deliveredVoiceTranscripts.length > 0 && !workAfterLastExplicitDelivery) &&
           turnState.canRetryEmptyResponse(textAccum, false, stepStopReason, signal.aborted)
         ) {
-          messages.push({ role: 'user', content: EMPTY_RESPONSE_NUDGE_PROMPT });
+          messages.push({
+            role: 'user',
+            content: dualBrainEnabled
+              ? createFrontdeskEmptyResponseNudgePrompt([...offeredToolNames])
+              : EMPTY_RESPONSE_NUDGE_PROMPT,
+          });
           turnState.recordEmptyResponseRetry();
           continue;
         }
@@ -6395,7 +6535,13 @@ export class AgentKernel {
         ) {
           unbackedPromiseNudged = true;
           messages.push({ role: 'assistant', content: textAccum });
-          messages.push({ role: 'user', content: UNBACKED_PROMISE_NUDGE_PROMPT });
+          messages.push({
+            role: 'user',
+            content: createUnbackedPromiseNudgePrompt({
+              dualBrainFrontdesk: dualBrainEnabled,
+              offeredToolNames: [...offeredToolNames],
+            }),
+          });
           continue;
         }
         // Before exiting cleanly, gently nudge verification if code/config edits were not verified.

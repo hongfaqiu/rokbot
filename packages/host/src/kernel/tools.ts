@@ -2569,7 +2569,7 @@ export interface ToolRunnerHooks {
   fetchImpl?: FetchLike;
 }
 
-const DEMO_ONLY_TOOL_NAMES = new Set(['demo_calculator', 'generate_demo_image']);
+export const DEMO_ONLY_TOOL_NAMES = new Set(['demo_calculator', 'generate_demo_image']);
 
 export function extractCommandBinary(command: string): string {
   const tokens = command.trim().split(/\s+/).filter(Boolean);

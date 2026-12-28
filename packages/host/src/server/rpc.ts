@@ -1245,7 +1245,8 @@ export class RpcRouter {
           { ownerUserId: rec.ownerUserId, agentId },
         );
         if (rerun) {
-          let seq = typeof updatedEntry.seq === 'number' ? updatedEntry.seq : 0;
+          const editedSeq = typeof updatedEntry.seq === 'number' ? updatedEntry.seq : 0;
+          let seq = editedSeq;
           const batchId = (updatedEntry as { batchId?: string }).batchId;
           const clientNonce = (updatedEntry as { clientNonce?: string }).clientNonce;
           if (batchId || clientNonce) {
@@ -1271,7 +1272,7 @@ export class RpcRouter {
               seq = typeof active[j]!.seq === 'number' ? active[j]!.seq! : seq;
             }
           }
-          branchedIds = this.deps.db.markBranchedFromSeq(agentId, seq + 1);
+          branchedIds = this.deps.db.markBranchedFromSeq(agentId, seq + 1, editedSeq);
           this.deps.db.expirePendingApprovalsForEntries(agentId, branchedIds);
           this.deps.db.updateAgentFields(agentId, { awaitingUserResponse: null });
           if (branchedIds.length > 0) {

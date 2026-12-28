@@ -2311,10 +2311,13 @@ export class HostDatabase {
     return { ok: true, branchedIds };
   }
 
-  markBranchedFromSeq(agentId: string, minSeq: number): string[] {
+  markBranchedFromSeq(agentId: string, minSeq: number, compactionBoundarySeq?: number): string[] {
+    const compactionBoundary = compactionBoundarySeq ?? minSeq;
     const rows = this.db
-      .prepare('SELECT id, payload_json FROM transcript_entries WHERE agent_id = ? AND seq >= ? AND branched = 0 ORDER BY seq ASC')
-      .all(agentId, minSeq) as { id: string; payload_json: string }[];
+      .prepare(
+        'SELECT id, kind, payload_json FROM transcript_entries WHERE agent_id = ? AND seq >= ? AND branched = 0 ORDER BY seq ASC',
+      )
+      .all(agentId, minSeq) as { id: string; kind: string; payload_json: string }[];
     const ids: string[] = [];
     const tx = this.db.transaction(() => {
       const upd = this.db.prepare(
@@ -2322,6 +2325,20 @@ export class HostDatabase {
       );
       for (const r of rows) {
         const obj = JSON.parse(r.payload_json) as Record<string, unknown>;
+        if (r.kind === 'context-compaction') {
+          const compactedThroughSeq = obj.compactedThroughSeq;
+          // A compaction checkpoint whose compacted range lies strictly before the compaction
+          // boundary contains no discarded history and must stay active instead of being voided.
+          // The boundary defaults to minSeq; editMessage passes the edited message's own seq so a
+          // checkpoint that compacted that (now-modified) message is still branched.
+          if (
+            typeof compactedThroughSeq === 'number' &&
+            Number.isFinite(compactedThroughSeq) &&
+            compactedThroughSeq < compactionBoundary
+          ) {
+            continue;
+          }
+        }
         obj.branched = true;
         upd.run(JSON.stringify(obj), agentId, r.id);
         ids.push(r.id);
