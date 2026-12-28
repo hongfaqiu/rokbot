@@ -800,6 +800,11 @@ describe('prompt cache stability', () => {
     expect(captured[0]!.headers['x-client-request-id']).toBeTruthy();
     expect(captured[0]!.headers['accept']).toBe('text/event-stream');
     expect(captured[0]!.headers['x-codex-turn-state']).toBeUndefined();
+    expect(captured[0]!.body.instructions).toBe('');
+    expect(captured[0]!.body.input).toEqual([
+      { type: 'message', role: 'developer', content: 'Codex system prompt' },
+      { type: 'message', role: 'user', content: 'Turn 1' },
+    ]);
 
     // Call 1: fresh provider instance with SAME credentials -> must replay sticky x-codex-turn-state.
     const provA2 = createOpenAiResponsesProvider(
@@ -886,5 +891,68 @@ describe('prompt cache stability', () => {
     await collectEvents(relayProv.stream(reqBase));
     expect(relayCaptured[0]!['session-id']).toBeTruthy();
     expect(relayCaptured[0]!['session_id']).toBeUndefined();
+  });
+
+  it('uses default developer message for Codex OAuth without system prompt and leaves API-key routes on top-level instructions', async () => {
+    const captured: Array<Record<string, unknown>> = [];
+    const fakeFetch = (async (_url: string | URL, init?: RequestInit) => {
+      captured.push(JSON.parse(String(init?.body ?? '{}')) as Record<string, unknown>);
+      return new Response(
+        'event: response.completed\ndata: {"type":"response.completed","response":{"output":[],"usage":{"input_tokens":10,"output_tokens":2}}}\n\n',
+        { status: 200, headers: { 'content-type': 'text/event-stream' } },
+      );
+    }) as typeof fetch;
+
+    const codexProv = createOpenAiResponsesProvider(
+      {
+        id: 'prov-codex-empty-sys',
+        name: 'ChatGPT OAuth',
+        apiFormat: 'openai-responses',
+        baseUrl: 'https://chatgpt.com/backend-api/codex',
+        apiKey: 'tok-acct-empty',
+        authMode: 'oauth',
+        headers: { 'chatgpt-account-id': 'acct-empty' },
+      },
+      fakeFetch,
+    );
+    await collectEvents(
+      codexProv.stream({
+        model: 'gpt-6.3-astra',
+        promptCache: true,
+        metadata: { agentId: 'conv-codex-empty', botId: 'bot-1' },
+        messages: [{ role: 'user', content: 'Hello without system prompt' }],
+      }),
+    );
+    expect(captured[0]!.instructions).toBe('');
+    expect(captured[0]!.input).toEqual([
+      { type: 'message', role: 'developer', content: 'You are a helpful AI assistant.' },
+      { type: 'message', role: 'user', content: 'Hello without system prompt' },
+    ]);
+
+    const apiKeyProv = createOpenAiResponsesProvider(
+      {
+        id: 'prov-openai-apikey',
+        name: 'OpenAI API Key',
+        apiFormat: 'openai-responses',
+        baseUrl: 'https://api.openai.com/v1',
+        apiKey: 'sk-standard',
+      },
+      fakeFetch,
+    );
+    await collectEvents(
+      apiKeyProv.stream({
+        model: 'gpt-4.1',
+        promptCache: true,
+        metadata: { agentId: 'conv-std-1', botId: 'bot-1' },
+        messages: [
+          { role: 'system', content: 'Standard system prompt' },
+          { role: 'user', content: 'Hello standard' },
+        ],
+      }),
+    );
+    expect(captured[1]!.instructions).toBe('Standard system prompt');
+    expect(captured[1]!.input).toEqual([
+      { type: 'message', role: 'user', content: 'Hello standard' },
+    ]);
   });
 });
