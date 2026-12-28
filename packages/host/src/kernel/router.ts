@@ -150,6 +150,25 @@ function sleepAbortable(ms: number, signal?: AbortSignal): Promise<void> {
   });
 }
 
+/**
+ * Context limits a profile actually sets. The legacy Host stored "auto" as 0, so a non-positive window counts as unset;
+ * a 0 threshold (no automatic summary) is only honored next to an explicit window that is not in auto mode.
+ */
+function configuredContextLimits(profile: {
+  contextWindowTokens?: number;
+  summaryThresholdTokens?: number;
+  contextMode?: 'auto' | 'manual';
+}): { contextWindowTokens?: number; summaryThresholdTokens?: number } {
+  const { contextWindowTokens: window, summaryThresholdTokens: threshold } = profile;
+  const hasWindow = window !== undefined && window > 0;
+  const hasThreshold =
+    threshold !== undefined && (threshold > 0 || (hasWindow && profile.contextMode !== 'auto'));
+  return {
+    ...(hasWindow ? { contextWindowTokens: window } : {}),
+    ...(hasThreshold ? { summaryThresholdTokens: threshold } : {}),
+  };
+}
+
 export function normalizeApiKeyInput(raw: unknown): string | undefined {
   if (typeof raw !== 'string') return undefined;
   let cleaned = raw.trim();
@@ -1831,14 +1850,15 @@ export class ModelRouter {
             this.opts.fetchImpl,
           );
 
+      const configuredLimits = configuredContextLimits(profile);
       const baseCtx =
         provCfg.modelContextWindows?.[profile.model] ??
-        profile.contextWindowTokens ??
+        configuredLimits.contextWindowTokens ??
         provCfg.defaultContextWindowTokens ??
         128_000;
       const baseSummary =
         provCfg.modelSummaryThresholds?.[profile.model] ??
-        profile.summaryThresholdTokens ??
+        configuredLimits.summaryThresholdTokens ??
         provCfg.defaultSummaryThresholdTokens ??
         Math.round(baseCtx * 0.75);
       const observed = this.getObservedContextCeiling(activeCred.apiFormat, activeCred.baseUrl, profile.model, now);
@@ -3533,8 +3553,9 @@ export class ModelRouter {
       id: p.model,
       efforts: resolveEffectiveProfileEfforts(p, syncedCatalogs[p.providerId]?.models),
       source: 'provider' as const,
-      contextWindowTokens: p.contextWindowTokens ?? 128_000,
-      summaryThresholdTokens: p.summaryThresholdTokens ?? 96_000,
+      contextWindowTokens: 128_000,
+      summaryThresholdTokens: 96_000,
+      ...configuredContextLimits(p),
     }));
     const syncedMap = this.db.getJsonScope<Record<string, string[]>>('model_catalog_synced', {});
     for (const ids of Object.values(syncedMap)) {
