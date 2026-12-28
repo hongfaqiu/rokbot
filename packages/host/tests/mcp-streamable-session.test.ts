@@ -1,6 +1,5 @@
 import http from 'node:http';
 import fs from 'node:fs';
-import os from 'node:os';
 import path from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import { createHostServer, type HostServer } from '../src/server/app.js';
@@ -18,7 +17,12 @@ afterEach(async () => {
   while (cleanups.length > 0) await cleanups.pop()!();
 });
 
-async function makeStatefulMcp(): Promise<{ url: string; requests: string[]; sessionsIssued: number }> {
+async function makeStatefulMcp(): Promise<{
+  url: string;
+  requests: string[];
+  sessionsIssued: number;
+  invalidateSessions: () => void;
+}> {
   const requests: string[] = [];
   let sessionsIssued = 0;
   const valid = new Set<string>();
@@ -110,5 +114,40 @@ describe('stateful streamable-HTTP MCP: tools/call without a session (#gateway)'
     const second = await server.connectors.executeTool('gateway-admin', 'echo', {});
     expect(second.isError).toBeFalsy();
     expect(JSON.stringify(second.output)).toContain('pong');
+  });
+
+  it('calls initialize only once on a stateless server (no Mcp-Session-Id returned)', async () => {
+    const methods: string[] = [];
+    const srv = http.createServer(async (req, res) => {
+      const chunks: Buffer[] = [];
+      for await (const c of req) chunks.push(Buffer.from(c));
+      const body = JSON.parse(Buffer.concat(chunks).toString('utf8')) as { id: string; method: string };
+      methods.push(body.method);
+      res.writeHead(200, { 'Content-Type': 'text/event-stream' });
+      if (body.method === 'initialize') {
+        res.end(`data: ${JSON.stringify({ jsonrpc: '2.0', id: body.id, result: { protocolVersion: '2025-06-18', capabilities: { tools: {} } } })}\n\n`);
+        return;
+      }
+      if (body.method === 'tools/list') {
+        res.end(`data: ${JSON.stringify({ jsonrpc: '2.0', id: body.id, result: { tools: [{ name: 'echo', description: 'Echo', inputSchema: { type: 'object', properties: {} } }] } })}\n\n`);
+        return;
+      }
+      res.end(`data: ${JSON.stringify({ jsonrpc: '2.0', id: body.id, result: { content: [{ type: 'text', text: 'pong' }] } })}\n\n`);
+    });
+    await new Promise<void>((resolve) => srv.listen(0, '127.0.0.1', () => resolve()));
+    const port = (srv.address() as { port: number }).port;
+    cleanups.push(() => new Promise<void>((resolve) => srv.close(() => resolve())));
+
+    const server = await setupHost();
+    server.connectors.installConnector({
+      id: 'stateless-mcp', name: 'Stateless', kind: 'mcp-http', url: `http://127.0.0.1:${port}/mcp`,
+      tools: [{ name: 'echo', description: 'Echo', inputSchema: { type: 'object', properties: {} }, enabled: true }],
+    });
+
+    for (let i = 0; i < 3; i++) {
+      const res = await server.connectors.executeTool('stateless-mcp', 'echo', {});
+      expect(res.isError).toBeFalsy();
+    }
+    expect(methods.filter((m) => m === 'initialize')).toHaveLength(1);
   });
 });
