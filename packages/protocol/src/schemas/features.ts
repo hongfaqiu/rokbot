@@ -780,11 +780,6 @@ export const SuggestionsSettingsSchema = z.object({
   learningEnabled: z.boolean(),
   localCompletionEnabled: z.boolean(),
   quickPhrases: z.array(QuickPhraseSchema),
-  advisorEnhancedEnabled: z.boolean().optional(),
-  advisorStrategyStyle: z.enum(['poteto', 'engineering']).optional(),
-  advisorConfig: z.record(z.string(), z.unknown()).optional(),
-  shortcutClickMode: z.enum(['insert', 'send']).optional(),
-  agentOverrides: z.record(z.string(), z.unknown()).optional(),
   updatedAt: z.string().nullable(),
 });
 export type SuggestionsSettings = z.infer<typeof SuggestionsSettingsSchema>;

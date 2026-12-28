@@ -46,7 +46,6 @@ export const ADMIN_UI_CORE_JS = `
 
   var SCENARIOS = [
     { key: 'suggestions', zh: '输入框建议', en: 'Input suggestions' },
-    { key: 'suggestionsEnhanced', zh: '提示词参谋（增强）', en: 'Prompt advisor (enhanced)' },
     { key: 'compaction', zh: '上下文压缩', en: 'Context compaction' },
     { key: 'memory', zh: '记忆提取', en: 'Memory extraction' },
     { key: 'autoReview', zh: '自动审核', en: 'Auto review' },

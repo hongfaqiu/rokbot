@@ -956,10 +956,7 @@ interface ChatState {
   flushDraftSave: (agentId: string) => void;
 
   // Send & control
-  sendMessage: (
-    agentId: string,
-    options?: { overrideText?: string; clearDraft?: boolean },
-  ) => Promise<void>;
+  sendMessage: (agentId: string) => Promise<void>;
   cancelQueuedSend: (agentId: string, clientNonce: string) => void;
   interruptRun: (agentId: string) => Promise<void>;
   startFresh: (agentId: string) => Promise<void>;
@@ -1635,27 +1632,20 @@ export const useChatStore = create<ChatState>((set, get) => ({
     }
   },
 
-  sendMessage: async (agentId, options) => {
+  sendMessage: async (agentId) => {
     const draft = get().draftByAgent[agentId] ?? EMPTY_DRAFT;
-    const isOverride = options?.overrideText !== undefined;
-    const shouldClearDraft = options?.clearDraft !== false;
-    const rawText = isOverride ? options!.overrideText! : draft.text;
-    const trimmed = rawText.trim();
-    const readyAttachments = isOverride
-      ? []
-      : draft.attachments.filter((a) => a.status === 'ready' && a.committedPath);
+    const trimmed = draft.text.trim();
+    const readyAttachments = draft.attachments.filter((a) => a.status === 'ready' && a.committedPath);
     if (!trimmed && readyAttachments.length === 0) return;
-    if (!isOverride && draft.attachments.some((a) => a.status === 'uploading')) return;
+    if (draft.attachments.some((a) => a.status === 'uploading')) return;
 
-    const quotePrefix =
-      !isOverride && draft.quote
-        ? `> ${draft.quote.excerpt.replace(/\n/g, '\n> ')}\n\n`
-        : '';
-    const prompt = `${quotePrefix}${rawText}`;
+    const quotePrefix = draft.quote
+      ? `> ${draft.quote.excerpt.replace(/\n/g, '\n> ')}\n\n`
+      : '';
+    const prompt = `${quotePrefix}${draft.text}`;
     const clientNonce = generateNonce();
     const attachmentPaths = readyAttachments.map((a) => a.committedPath!);
     const attachmentNames = readyAttachments.map((a) => a.name);
-    const replyTo = isOverride ? undefined : draft.quote?.entryId;
 
     const activeAgent = useRosterStore.getState().agents.find((a) => a.id === agentId);
     const isAgentRunning = Boolean(activeAgent?.isRunning || activeAgent?.isComposingMessage);
@@ -1665,22 +1655,15 @@ export const useChatStore = create<ChatState>((set, get) => ({
       agentId,
       prompt,
       attachmentNames,
-      replyTo,
+      replyTo: draft.quote?.entryId,
       timestampMs: Date.now(),
       status: 'sending',
       ...(isAgentRunning ? { queued: true } : {}),
     };
 
-    // Clear draft when requested & show optimistic bubble (60% opacity)
+    // Clear draft immediately & show optimistic bubble (60% opacity)
     set((s) => ({
-      ...(shouldClearDraft
-        ? {
-            draftByAgent: {
-              ...s.draftByAgent,
-              [agentId]: { text: '', attachments: [], updatedAt: Date.now() },
-            },
-          }
-        : {}),
+      draftByAgent: { ...s.draftByAgent, [agentId]: { text: '', attachments: [], updatedAt: Date.now() } },
       optimisticByAgent: {
         ...s.optimisticByAgent,
         [agentId]: [...(s.optimisticByAgent[agentId] ?? []), optMsg],
@@ -1721,14 +1704,12 @@ export const useChatStore = create<ChatState>((set, get) => ({
         lastViewedAt: Math.max(now, activeAgent.lastViewedAt ?? 0),
       });
     }
-    if (shouldClearDraft) {
-      if (remoteDraftTimers[agentId]) {
-        clearTimeout(remoteDraftTimers[agentId]);
-        delete remoteDraftTimers[agentId];
-      }
-      useSessionStore.getState().cache?.writeDraft(agentId, null);
-      useRosterStore.getState().refreshDraftPreviews();
+    if (remoteDraftTimers[agentId]) {
+      clearTimeout(remoteDraftTimers[agentId]);
+      delete remoteDraftTimers[agentId];
     }
+    useSessionStore.getState().cache?.writeDraft(agentId, null);
+    useRosterStore.getState().refreshDraftPreviews();
 
     try {
       await api.sendPrompt({
@@ -1736,10 +1717,9 @@ export const useChatStore = create<ChatState>((set, get) => ({
         clientNonce,
         prompt,
         ...(attachmentPaths.length > 0 ? { attachmentPaths, attachmentNames } : {}),
-        ...(replyTo ? { replyTo } : {}),
-        ...(!shouldClearDraft ? { clearDraft: false } : {}),
+        ...(draft.quote?.entryId ? { replyTo: draft.quote.entryId } : {}),
       });
-      if (shouldClearDraft && typeof api.clearAgentDraft === 'function') {
+      if (typeof api.clearAgentDraft === 'function') {
         void api.clearAgentDraft(agentId).catch(() => undefined);
       }
     } catch (err) {
@@ -1779,8 +1759,7 @@ export const useChatStore = create<ChatState>((set, get) => ({
         prompt,
         attachmentPaths,
         attachmentNames,
-        replyTo,
-        ...(!shouldClearDraft ? { clearDraft: false } : {}),
+        replyTo: draft.quote?.entryId,
         lastError: errMsg,
         permanentError: permanent,
       });

@@ -59,7 +59,6 @@ import { RokBotLivingLogo } from '@/components/common/LivingLogo';
 import { Modal } from '@/components/common/Modal';
 import { RokBotSwitch } from '@/components/common/RokBotSwitch';
 import { PluginMarketplacePanel } from '@/components/plugins/PluginMarketplacePanel';
-import { AdvisorSettingsSection } from './AdvisorSettingsSection';
 import { ConnectorsCenterContent } from '@/components/workspace/ConnectorsModal';
 import { ChangelogList } from './ChangelogModal';
 
@@ -464,18 +463,8 @@ export const SuggestionsSettingsPanel: React.FC = () => {
   const [clearingHabits, setClearingHabits] = useState(false);
   const [clearHabitsConfirmOpen, setClearHabitsConfirmOpen] = useState(false);
 
-  const applyUpdatedAdvisorSettings = (updated: SuggestionsSettings) => {
-    setSettings(updated);
-    window.dispatchEvent(new CustomEvent('rokbot:advisor-settings-updated', { detail: updated }));
-  };
-
   const load = () => {
-    void api
-      .getSuggestionsSettings()
-      .then((res) => {
-        applyUpdatedAdvisorSettings(res);
-      })
-      .catch(() => setSettings(null));
+    void api.getSuggestionsSettings().then(setSettings).catch(() => setSettings(null));
   };
   useEffect(load, []);
 
@@ -494,7 +483,11 @@ export const SuggestionsSettingsPanel: React.FC = () => {
         body: { text: trimmed },
       });
       setEditingPhraseId(null);
-      load();
+      if (res.data?.quickPhrases && settings) {
+        setSettings({ ...settings, quickPhrases: res.data.quickPhrases });
+      } else {
+        load();
+      }
       pushToast(bi('常用语已更新', 'Quick phrase updated', lang), 'success');
     } catch (err) {
       pushToast(err instanceof Error ? err.message : bi('更新失败', 'Update failed', lang), 'danger');
@@ -511,8 +504,10 @@ export const SuggestionsSettingsPanel: React.FC = () => {
       setSettings({ ...settings, quickPhrases: next });
     }
     try {
-      await api.reorderQuickPhrases(next.map((p) => p.id));
-      load();
+      const res = await api.reorderQuickPhrases(next.map((p) => p.id));
+      if (res?.quickPhrases && settings) {
+        setSettings({ ...settings, quickPhrases: res.quickPhrases });
+      }
     } catch (err) {
       load();
       pushToast(err instanceof Error ? err.message : bi('排序失败', 'Reorder failed', lang), 'danger');
@@ -541,12 +536,6 @@ export const SuggestionsSettingsPanel: React.FC = () => {
 
   return (
     <div data-testid="settings-panel-suggestions" className="space-y-4">
-      <AdvisorSettingsSection
-        settings={settings}
-        lang={lang}
-        onSettingsUpdated={applyUpdatedAdvisorSettings}
-        onToast={pushToast}
-      />
       <div
         data-testid="settings-streaming-replies-card"
         data-setting-item-id="suggestions.streaming"

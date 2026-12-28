@@ -3,7 +3,6 @@ import { ApiFormatSchema, EffortLevelSchema } from './common.js';
 
 export const ScenarioKeySchema = z.enum([
   'suggestions',
-  'suggestionsEnhanced',
   'summarization',
   'compaction',
   'memoryExtraction',

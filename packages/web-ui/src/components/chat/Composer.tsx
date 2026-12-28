@@ -54,22 +54,11 @@ import { RokBotLivingAvatar } from '@/components/common/LivingAvatar';
 import { Modal } from '@/components/common/Modal';
 import { PluginSlotRenderer, usePluginRuntime } from '@/components/plugins/PluginSlotRenderer';
 import {
-  DEFAULT_ADVISOR_BUTTONS,
-  DEFAULT_ADVISOR_STRATEGIES,
-  advisorDefaults,
-  hashAdvisorDraft,
-  type AdvisorButton,
-  type AdvisorResultView,
-  type AdvisorStrategy,
-} from '@rokbot/protocol';
-import {
   DocumentPreviewModal,
   FileKindIcon,
   VideoDurationPill,
   detectDocumentPreviewKind,
 } from './AttachmentPreview';
-import { PromptAdvisorToolbar, applyShortcutTextToDraft } from './PromptAdvisorToolbar';
-import { PromptAdvisorPopup, type AdvisorRequestBinding } from './PromptAdvisorPopup';
 
 const CHUNK_SIZE = 512 * 1024; // 512 KiB per API_CONTRACT §2.3
 const MAX_MEDIA_ATTACHMENTS = 6;
@@ -543,24 +532,6 @@ export const Composer: React.FC<ComposerProps> = ({
   const [suggestionsShimmerVisible, setSuggestionsShimmerVisible] = useState(false);
   const [suggestionsDismissed, setSuggestionsDismissed] = useState(false);
   const [suggestionsSuppressed, setSuggestionsSuppressed] = useState(false);
-  const [advisorEnabled, setAdvisorEnabled] = useState(false);
-  const [advisorLoading, setAdvisorLoading] = useState(false);
-  const [advisorActiveStrategyId, setAdvisorActiveStrategyId] = useState<string | null>(null);
-  const [advisorResult, setAdvisorResult] = useState<AdvisorResultView | null>(null);
-  const [advisorError, setAdvisorError] = useState<string | null>(null);
-  const [advisorBinding, setAdvisorBinding] = useState<
-    (AdvisorRequestBinding & { button: AdvisorButton; strategy: AdvisorStrategy }) | null
-  >(null);
-  const [advisorUndoSnapshot, setAdvisorUndoSnapshot] = useState<{
-    agentId: string;
-    previousDraft: string;
-    replacedDraft: string;
-  } | null>(null);
-  const advisorAbortRef = useRef<AbortController | null>(null);
-  const advisorReqSeqRef = useRef(0);
-  const [advisorButtons, setAdvisorButtons] = useState<AdvisorButton[]>(DEFAULT_ADVISOR_BUTTONS);
-  const [advisorStrategies, setAdvisorStrategies] = useState<AdvisorStrategy[]>(DEFAULT_ADVISOR_STRATEGIES);
-  const [shortcutClickMode, setShortcutClickMode] = useState<'insert' | 'send'>('insert');
   const [runningChipsDismissed, setRunningChipsDismissed] = useState(false);
   const [steerAckText, setSteerAckText] = useState<string | null>(null);
   const steerAckTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -571,313 +542,17 @@ export const Composer: React.FC<ComposerProps> = ({
     Array<{ cmd: string; desc: string; pluginId?: string; actionId?: string; insertText?: string }>
   >([]);
 
-  const closeAdvisorPopup = useCallback(() => {
-    advisorReqSeqRef.current += 1;
-    advisorAbortRef.current?.abort();
-    advisorAbortRef.current = null;
-    setAdvisorLoading(false);
-    setAdvisorActiveStrategyId(null);
-    setAdvisorError(null);
-    setAdvisorResult(null);
-    setAdvisorBinding(null);
-  }, []);
-
-  const applyAdvisorSettingsPayload = useCallback(
-    (settings: {
-      advisorEnhancedEnabled?: boolean;
-      advisorStrategyStyle?: 'poteto' | 'engineering';
-      advisorConfig?: Record<string, unknown>;
-      shortcutClickMode?: 'insert' | 'send';
-    }) => {
-      try {
-        const normalized = advisorDefaults({
-          advisorEnhancedEnabled: settings.advisorEnhancedEnabled === true,
-          advisorStrategyStyle: settings.advisorStrategyStyle === 'engineering' ? 'engineering' : 'poteto',
-          shortcutClickMode: settings.shortcutClickMode === 'send' ? 'send' : 'insert',
-          advisorConfig: settings.advisorConfig as never,
-        });
-        setAdvisorEnabled(normalized.advisorEnhancedEnabled);
-        setShortcutClickMode(normalized.shortcutClickMode);
-        setAdvisorButtons(normalized.advisorConfig.buttons);
-        setAdvisorStrategies(normalized.advisorConfig.strategies);
-        if (!normalized.advisorEnhancedEnabled) {
-          closeAdvisorPopup();
-          setAdvisorUndoSnapshot(null);
-        }
-      } catch {
-        const nextEnabled = settings.advisorEnhancedEnabled === true;
-        setAdvisorEnabled(nextEnabled);
-        setShortcutClickMode(settings.shortcutClickMode === 'send' ? 'send' : 'insert');
-        setAdvisorButtons(DEFAULT_ADVISOR_BUTTONS);
-        setAdvisorStrategies(DEFAULT_ADVISOR_STRATEGIES);
-        if (!nextEnabled) {
-          closeAdvisorPopup();
-          setAdvisorUndoSnapshot(null);
-        }
-      }
-    },
-    [closeAdvisorPopup],
-  );
-
-  useEffect(() => {
-    let cancelled = false;
-    void api
-      .getSuggestionsSettings()
-      .then((settings) => {
-        if (!cancelled) applyAdvisorSettingsPayload(settings);
-      })
-      .catch(() => {
-        if (!cancelled) {
-          setAdvisorEnabled(false);
-          setAdvisorButtons(DEFAULT_ADVISOR_BUTTONS);
-          setAdvisorStrategies(DEFAULT_ADVISOR_STRATEGIES);
-        }
-      });
-    const onSettingsUpdated = (ev: Event) => {
-      const detail = (ev as CustomEvent).detail;
-      if (detail && typeof detail === 'object') {
-        applyAdvisorSettingsPayload(detail as Record<string, unknown>);
-      }
-    };
-    window.addEventListener('rokbot:advisor-settings-updated', onSettingsUpdated);
-    return () => {
-      cancelled = true;
-      window.removeEventListener('rokbot:advisor-settings-updated', onSettingsUpdated);
-    };
-  }, [agent.id, applyAdvisorSettingsPayload]);
-
-  useEffect(() => {
-    return () => {
-      advisorAbortRef.current?.abort();
-    };
-  }, []);
-
-  // Automatically invalidate undo snapshot on ANY non-undo draft edit or agent switch
-  useEffect(() => {
-    if (!advisorUndoSnapshot) return;
-    if (advisorUndoSnapshot.agentId !== agent.id || draft.text !== advisorUndoSnapshot.replacedDraft) {
-      setAdvisorUndoSnapshot(null);
-    }
-  }, [agent.id, draft.text, advisorUndoSnapshot]);
-
-  // Close popup (aborting in-flight request) and clear undo snapshot if enhanced mode is disabled
-  useEffect(() => {
-    if (!advisorEnabled) {
-      closeAdvisorPopup();
-      setAdvisorUndoSnapshot(null);
-    }
-  }, [advisorEnabled, closeAdvisorPopup]);
-
-  const stopAdvisor = useCallback(() => {
-    closeAdvisorPopup();
-  }, [closeAdvisorPopup]);
-
-  const runAdvisor = useCallback(
-    (button: AdvisorButton, strategy: AdvisorStrategy) => {
-      if (!advisorEnabled) return;
-      advisorAbortRef.current?.abort();
-      const seq = ++advisorReqSeqRef.current;
-      const ac = new AbortController();
-      advisorAbortRef.current = ac;
-
-      const latestDraft = useChatStore.getState().draftByAgent[agent.id]?.text ?? draft.text;
-      const binding = {
-        agentId: agent.id,
-        buttonId: button.id,
-        icon: button.icon,
-        strategyId: strategy.id,
-        strategyLabel: button.label,
-        template: strategy.resultView,
-        originalDraft: latestDraft,
-        originalDraftHash: hashAdvisorDraft(latestDraft),
-        button,
-        strategy,
-      };
-      setAdvisorBinding(binding);
-      setAdvisorResult(null);
-      setAdvisorError(null);
-      setAdvisorLoading(true);
-      setAdvisorActiveStrategyId(strategy.id);
-
-      void api
-        .advisePrompt(
-          {
-            agentId: agent.id,
-            strategyId: strategy.id,
-            strategy: strategy.prompt,
-            template: strategy.resultView,
-            draft: latestDraft,
-          },
-          ac.signal,
-        )
-        .then((result) => {
-          if (advisorReqSeqRef.current !== seq || ac.signal.aborted) return;
-          setAdvisorResult(result);
-        })
-        .catch((err) => {
-          if (advisorReqSeqRef.current !== seq || ac.signal.aborted) return;
-          const msg =
-            err instanceof Error && err.message.trim()
-              ? err.message.trim()
-              : '参谋生成失败或超时，请重试';
-          setAdvisorError(msg);
-        })
-        .finally(() => {
-          if (advisorReqSeqRef.current !== seq) return;
-          setAdvisorLoading(false);
-          setAdvisorActiveStrategyId(null);
-        });
-    },
-    [advisorEnabled, agent.id, draft.text],
-  );
-
-  const retryAdvisor = useCallback(() => {
-    if (!advisorBinding) return;
-    runAdvisor(advisorBinding.button, advisorBinding.strategy);
-  }, [advisorBinding, runAdvisor]);
-
   const isRunning = agent.isRunning || agent.isComposingMessage;
   const hasUploading = draft.attachments.some((a) => a.status === 'uploading');
   const canSend =
     !hasUploading &&
     (draft.text.trim().length > 0 || draft.attachments.some((a) => a.status === 'ready'));
-  const canDirectSend = !hasUploading && !dictating && !dictationTranscribing;
-
-  const syncMirrorScrollTop = useCallback(() => {
-    const el = textareaRef.current;
-    const overlay = mirrorOverlayRef.current;
-    const ghostEl = ghostOverlayRef.current;
-    if (el && overlay) {
-      overlay.scrollTop = el.scrollTop;
-    }
-    if (el && ghostEl) {
-      ghostEl.scrollTop = el.scrollTop;
-    }
-  }, []);
-
-  const prevTextMetricsRef = useRef<{ len: number; newlines: number }>({ len: 0, newlines: 0 });
-
-  const recomputeTextareaHeight = useCallback(
-    (nextText: string) => {
-      const el = textareaRef.current;
-      if (!el) return;
-      el.style.height = 'auto';
-      const nextHeight =
-        nextText.length === 0 ? Math.min(el.scrollHeight || 24, 240) : Math.min(el.scrollHeight, 240);
-      el.style.height = `${nextHeight}px`;
-      lastTextareaHeightRef.current = nextHeight;
-      let newlines = 0;
-      for (let i = 0; i < nextText.length; i += 1) {
-        if (nextText.charCodeAt(i) === 10) newlines += 1;
-      }
-      prevTextMetricsRef.current = { len: nextText.length, newlines };
-      const nextExpand = nextText.length > 0 && (newlines + 1 >= 4 || el.scrollHeight >= 96);
-      setShowExpandToggle((prev) => (prev === nextExpand ? prev : nextExpand));
-      syncMirrorScrollTop();
-    },
-    [syncMirrorScrollTop],
-  );
-
-  const writeProgrammaticDraft = useCallback(
-    (nextDraft: string) => {
-      completionAbortRef.current?.abort();
-      setGhostCompletion('');
-      setDismissedGhostForText(nextDraft);
-      setDraftText(agent.id, nextDraft);
-      requestAnimationFrame(() => {
-        recomputeTextareaHeight(nextDraft);
-        const el = textareaRef.current;
-        if (el) {
-          el.focus({ preventScroll: true });
-          el.setSelectionRange(nextDraft.length, nextDraft.length);
-        }
-      });
-    },
-    [agent.id, recomputeTextareaHeight, setDraftText],
-  );
-
-  const applyAdvisorDraft = useCallback(
-    (nextDraft: string, mode: 'replace' | 'fill' | 'append') => {
-      if (!advisorBinding || advisorBinding.agentId !== agent.id) {
-        pushToast('已切换对话 Bot，为防止误填已阻止回填', 'warning');
-        return;
-      }
-      const currentDraft = useChatStore.getState().draftByAgent[agent.id]?.text ?? draft.text;
-      if (mode === 'replace') {
-        setAdvisorUndoSnapshot({
-          agentId: agent.id,
-          previousDraft: currentDraft,
-          replacedDraft: nextDraft,
-        });
-      } else {
-        setAdvisorUndoSnapshot(null);
-      }
-      closeAdvisorPopup();
-      writeProgrammaticDraft(nextDraft);
-    },
-    [advisorBinding, agent.id, closeAdvisorPopup, draft.text, pushToast, writeProgrammaticDraft],
-  );
-
-  const sendDirectOverride = useCallback(
-    (text: string, opts: { clearMainDraft: boolean }) => {
-      const trimmed = text.trim();
-      if (!trimmed || !canDirectSend) return false;
-      completionAbortRef.current?.abort();
-      recordRecentSent(agent.id, trimmed);
-      setGhostCompletion('');
-      setDismissedGhostForText(null);
-      setAdvisorUndoSnapshot(null);
-      if (opts.clearMainDraft) {
-        setDraftText(agent.id, '');
-        requestAnimationFrame(() => recomputeTextareaHeight(''));
-      }
-      onBeforeSend?.();
-      void sendMessage(agent.id, { overrideText: trimmed, clearDraft: opts.clearMainDraft });
-      onSent?.();
-      return true;
-    },
-    [
-      agent.id,
-      canDirectSend,
-      onBeforeSend,
-      onSent,
-      recomputeTextareaHeight,
-      sendMessage,
-      setDraftText,
-    ],
-  );
-
-  const handleAdvisorDirectSend = useCallback(
-    (text: string, opts: { clearMainDraft: boolean }) => {
-      if (!advisorBinding || advisorBinding.agentId !== agent.id) {
-        pushToast('已切换对话 Bot，为防止误发已阻止直接发送', 'warning');
-        return;
-      }
-      if (!text.trim() || !canDirectSend) return;
-      closeAdvisorPopup();
-      sendDirectOverride(text, opts);
-    },
-    [advisorBinding, agent.id, canDirectSend, closeAdvisorPopup, pushToast, sendDirectOverride],
-  );
-
-  const copyAdvisorText = useCallback(
-    (text: string) => {
-      if (!text) return;
-      if (typeof navigator !== 'undefined' && navigator.clipboard?.writeText) {
-        void navigator.clipboard.writeText(text).catch(() => undefined);
-      }
-      pushToast('已复制到剪贴板', 'success');
-    },
-    [pushToast],
-  );
 
   const handleSend = useCallback(() => {
     if (!canSend) return;
-    completionAbortRef.current?.abort();
     recordRecentSent(agent.id, draft.text);
     setGhostCompletion('');
     setDismissedGhostForText(null);
-    setAdvisorUndoSnapshot(null);
     if (isRunning && draft.text.trim().length > 0) {
       setSteerAckText(bi('已收到，将在下一步处理', 'Received — applying next step', lang));
       if (steerAckTimerRef.current) clearTimeout(steerAckTimerRef.current);
@@ -920,6 +595,18 @@ export const Composer: React.FC<ComposerProps> = ({
     const atEnd = pos === el.value.length && el.selectionEnd === el.value.length;
     setCaretAtEnd((prev) => (prev === atEnd ? prev : atEnd));
     if (!atEnd) setGhostCompletion((prev) => (prev === '' ? prev : ''));
+  }, []);
+
+  const syncMirrorScrollTop = useCallback(() => {
+    const el = textareaRef.current;
+    const overlay = mirrorOverlayRef.current;
+    const ghostEl = ghostOverlayRef.current;
+    if (el && overlay) {
+      overlay.scrollTop = el.scrollTop;
+    }
+    if (el && ghostEl) {
+      ghostEl.scrollTop = el.scrollTop;
+    }
   }, []);
 
   useEffect(() => {
@@ -991,6 +678,7 @@ export const Composer: React.FC<ComposerProps> = ({
     }
   }, [fullscreenEditorOpen]);
 
+  const prevTextMetricsRef = useRef<{ len: number; newlines: number }>({ len: 0, newlines: 0 });
   // Auto-grow textarea up to 240px without forcing synchronous reflow on every single-line keystroke
   useLayoutEffect(() => {
     const el = textareaRef.current;
@@ -1004,7 +692,6 @@ export const Composer: React.FC<ComposerProps> = ({
     const prevMetrics = prevTextMetricsRef.current;
     prevTextMetricsRef.current = { len, newlines };
     const shrank = len < prevMetrics.len || newlines < prevMetrics.newlines;
-    const bulkChanged = Math.abs(len - prevMetrics.len) > 1 || newlines !== prevMetrics.newlines;
     const prevHeight = lastTextareaHeightRef.current;
 
     if (len === 0) {
@@ -1019,7 +706,7 @@ export const Composer: React.FC<ComposerProps> = ({
       return;
     }
 
-    if (shrank || bulkChanged || prevHeight === null || el.scrollHeight > el.clientHeight) {
+    if (shrank || prevHeight === null || el.scrollHeight > el.clientHeight) {
       const prevInline = el.style.height;
       el.style.height = 'auto';
       const nextHeight = Math.min(el.scrollHeight, 240);
@@ -1894,8 +1581,8 @@ export const Composer: React.FC<ComposerProps> = ({
         localMatchedSuggestions.length > 0));
 
   useEffect(() => {
-    setComposerSuggestionsVisible(showSuggestionsBar || advisorEnabled);
-  }, [showSuggestionsBar, advisorEnabled, setComposerSuggestionsVisible]);
+    setComposerSuggestionsVisible(showSuggestionsBar);
+  }, [showSuggestionsBar, setComposerSuggestionsVisible]);
 
   const updateSuggestionsOverflow = useCallback(() => {
     const el = suggestionsScrollRef.current;
@@ -2039,7 +1726,7 @@ export const Composer: React.FC<ComposerProps> = ({
       }`}
     >
       {/* Zero-jitter floating overlays anchored above composer (position: absolute; bottom: 100%) */}
-      {(steerAckText || showSuggestionsBar || advisorEnabled || mentionCandidates.length > 0 || slashCandidates.length > 0 || emojiCandidates.length > 0) && (
+      {(steerAckText || showSuggestionsBar || mentionCandidates.length > 0 || slashCandidates.length > 0 || emojiCandidates.length > 0) && (
         <div
           style={{ position: 'absolute', bottom: '100%' }}
           className="left-4 right-4 sm:left-6 sm:right-6 pb-2 z-30 flex flex-col gap-2 pointer-events-none"
@@ -2052,49 +1739,8 @@ export const Composer: React.FC<ComposerProps> = ({
               {steerAckText}
             </div>
           )}
-
-          {advisorEnabled && advisorBinding && (
-            <PromptAdvisorPopup
-              currentAgentId={agent.id}
-              currentDraft={draft.text}
-              binding={advisorBinding}
-              loading={advisorLoading}
-              error={advisorError}
-              result={advisorResult}
-              canDirectSend={canDirectSend}
-              onStop={stopAdvisor}
-              onRetry={retryAdvisor}
-              onClose={closeAdvisorPopup}
-              onApplyDraft={applyAdvisorDraft}
-              onDirectSend={handleAdvisorDirectSend}
-              onCopyText={copyAdvisorText}
-            />
-          )}
-
-          {/* Enhanced Prompt Advisor single-line toolbar OR basic suggestions bar */}
-          {advisorEnabled ? (
-            <PromptAdvisorToolbar
-              buttons={advisorButtons}
-              strategies={advisorStrategies}
-              draftText={draft.text}
-              loading={advisorLoading}
-              compact={compact}
-              activeStrategyId={advisorActiveStrategyId}
-              onRunAdvisor={runAdvisor}
-              onTriggerShortcut={(button) => {
-                const text = button.text || button.prompt || '';
-                const trimmed = text.trim();
-                if (!trimmed) return;
-                if (shortcutClickMode === 'send') {
-                  sendDirectOverride(trimmed, { clearMainDraft: false });
-                  return;
-                }
-                const latestDraft = useChatStore.getState().draftByAgent[agent.id]?.text ?? draft.text;
-                const nextText = applyShortcutTextToDraft(latestDraft, text);
-                writeProgrammaticDraft(nextText);
-              }}
-            />
-          ) : showSuggestionsBar && (
+          {/* Suggestions bar (desktop wheel/drag/chevron horizontal scroll + monochrome pills) */}
+          {showSuggestionsBar && (
             <div
               data-testid="suggestions-bar"
               className="rok-composer-overlay pointer-events-auto relative flex items-center gap-1.5 min-h-[28px] bg-gradient-to-t from-[var(--rok-bg-paper)] from-65% via-[var(--rok-bg-paper)]/95 to-transparent pt-2.5 pb-2 -mb-2 -mx-2 px-2"
@@ -2580,41 +2226,8 @@ export const Composer: React.FC<ComposerProps> = ({
         />
       )}
 
-      {/* Unified Sand frosted composer glass box (inline undo + quote + staged attachments + input row) */}
+      {/* Unified Sand frosted composer glass box (inline quote + staged attachments + input row) */}
       <div className="relative flex flex-col rounded-[24px] rok-glass bg-[var(--rok-bg-card)]/95 border border-[var(--rok-glass-stroke)] shadow-[var(--rok-shadow-composer)] rok-squircle">
-        {/* Normal-flow compact Undo strip at top of composer (never covers chat messages) */}
-        {advisorEnabled && advisorUndoSnapshot && advisorUndoSnapshot.agentId === agent.id && !advisorBinding && (
-          <div
-            data-testid="advisor-undo-banner"
-            className="mx-2.5 mt-2 mb-0.5 px-2.5 py-1 rounded-[10px] bg-[var(--rok-bg-surface-2)]/85 border border-[var(--rok-border-subtle)] flex items-center justify-between gap-2 text-[12px] text-[var(--rok-text-secondary)]"
-          >
-            <div className="flex items-center gap-2 min-w-0">
-              <span>已替换草稿</span>
-              <button
-                type="button"
-                data-testid="advisor-undo-btn"
-                onClick={() => {
-                  const prev = advisorUndoSnapshot.previousDraft;
-                  setAdvisorUndoSnapshot(null);
-                  writeProgrammaticDraft(prev);
-                }}
-                className="font-semibold text-[var(--rok-text-primary)] underline underline-offset-2 hover:opacity-80 cursor-pointer"
-              >
-                撤销回原稿
-              </button>
-            </div>
-            <button
-              type="button"
-              data-testid="advisor-undo-dismiss"
-              aria-label="忽略撤销提示"
-              onClick={() => setAdvisorUndoSnapshot(null)}
-              className="text-[var(--rok-text-muted)] hover:text-[var(--rok-text-primary)] cursor-pointer shrink-0"
-            >
-              <X className="w-3.5 h-3.5" />
-            </button>
-          </div>
-        )}
-
         {/* Compact borderless inline Quote strip inside composer */}
         {draft.quote && (
           <div

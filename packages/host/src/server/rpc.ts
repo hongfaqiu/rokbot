@@ -1046,7 +1046,6 @@ export class RpcRouter {
         const attachmentNames = args.attachmentNames !== undefined ? strArray(args, 'attachmentNames', method) : undefined;
         const replyTo = optStr(args, 'replyTo', method);
         const directAddressedAcceptance = optBool(args, 'directAddressedAcceptance', method);
-        const clearDraft = optBool(args, 'clearDraft', method) !== false;
         const res = this.deps.kernel.sendPrompt({
           agentId,
           userId: auth.user.id,
@@ -1057,7 +1056,7 @@ export class RpcRouter {
           replyTo,
           directAddressedAcceptance,
         });
-        if (clearDraft && (prompt.trim().length > 0 || (attachmentPaths?.length ?? 0) > 0)) {
+        if (prompt.trim().length > 0 || (attachmentPaths?.length ?? 0) > 0) {
           this.deps.db.setJsonScope(`draft:${auth.user.id}:${agentId}`, {
             agentId,
             text: '',

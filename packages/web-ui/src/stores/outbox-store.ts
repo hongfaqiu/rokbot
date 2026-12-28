@@ -109,7 +109,6 @@ export const useOutboxStore = create<OutboxState>((set, get) => ({
               }
             : {}),
           ...(target.replyTo ? { replyTo: target.replyTo } : {}),
-          ...(target.clearDraft === false ? { clearDraft: false } : {}),
         });
       }
 
