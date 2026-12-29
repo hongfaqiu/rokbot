@@ -1444,16 +1444,28 @@ export const useChatStore = create<ChatState>((set, get) => ({
             .getAgentDraft(agentId)
             .then((remote) => {
               const remoteText = typeof remote?.text === 'string' ? remote.text : '';
-              const currentLocal = get().draftByAgent[agentId]?.text?.trim() ?? '';
-              if (remoteText.trim() && !currentLocal) {
+              const remoteReplyTo = typeof remote?.replyTo === 'string' && remote.replyTo.trim()
+                ? remote.replyTo.trim()
+                : undefined;
+              const currentDraft = get().draftByAgent[agentId];
+              const currentLocal = currentDraft?.text?.trim() ?? '';
+              if ((remoteText.trim() || remoteReplyTo) && !currentLocal && !currentDraft?.quote) {
+                const targetEntry = remoteReplyTo
+                  ? (get().entriesByAgent[agentId] ?? []).find((e) => e.id === remoteReplyTo)
+                  : undefined;
+                const resolvedExcerpt = targetEntry
+                  ? String(
+                      (targetEntry as { content?: string }).content ??
+                        (targetEntry as { message?: { content?: string } }).message?.content ??
+                        '',
+                    ).slice(0, 140)
+                  : '';
                 const hydrated: AgentDraft = {
                   text: remoteText,
-                  attachments: get().draftByAgent[agentId]?.attachments ?? [],
-                  ...(remote.replyTo
-                    ? { quote: { entryId: remote.replyTo, excerpt: '' } }
-                    : get().draftByAgent[agentId]?.quote
-                      ? { quote: get().draftByAgent[agentId]!.quote }
-                      : {}),
+                  attachments: currentDraft?.attachments ?? [],
+                  ...(remoteReplyTo
+                    ? { quote: { entryId: remoteReplyTo, excerpt: resolvedExcerpt } }
+                    : {}),
                   updatedAt: remote.updatedAtMs ?? Date.now(),
                 };
                 set((s) => ({
@@ -1744,8 +1756,9 @@ export const useChatStore = create<ChatState>((set, get) => ({
     if (!trimmed && readyAttachments.length === 0) return false;
     if (draft.attachments.some((a) => a.status === 'uploading')) return false;
 
-    const quotePrefix = draft.quote
-      ? `> ${draft.quote.excerpt.replace(/\n/g, '\n> ')}\n\n`
+    const quoteExcerpt = draft.quote?.excerpt?.trim() ?? '';
+    const quotePrefix = quoteExcerpt
+      ? `> ${quoteExcerpt.replace(/\n/g, '\n> ')}\n\n`
       : '';
     const prompt = `${quotePrefix}${draft.text}`;
     const clientNonce = draft.clientNonce ?? generateNonce();

@@ -1083,7 +1083,7 @@ export class RpcRouter {
         const prompt = optStr(args, 'prompt', method) ?? '';
         const attachmentPaths = args.attachmentPaths !== undefined ? strArray(args, 'attachmentPaths', method) : undefined;
         const attachmentNames = args.attachmentNames !== undefined ? strArray(args, 'attachmentNames', method) : undefined;
-        const replyTo = optStr(args, 'replyTo', method);
+        const replyTo = optStr(args, 'replyTo', method) ?? optStr(args, 'replyToId', method);
         const directAddressedAcceptance = optBool(args, 'directAddressedAcceptance', method);
         return this.deps.kernel.sendPrompt({
           agentId,
