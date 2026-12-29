@@ -111,6 +111,7 @@ export interface Usage {
   cacheRead?: number;
   cacheWrite?: number;
   reasoning?: number;
+  costUsd?: number;
 }
 
 export type StreamEvent =

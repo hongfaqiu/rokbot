@@ -6,6 +6,7 @@ import path from 'node:path';
 import { SseStreamClient } from '@rokbot/protocol';
 import { containsSensitiveCredential } from '../../src/kernel/engine/memory-guard.js';
 import { buildAnthropicMessagesUrl } from '../../src/kernel/providers/anthropic.js';
+import { extractReportedUsageCostUsd } from '../../src/kernel/providers/openai-chat.js';
 import { parseSse, safeJson } from '../../src/kernel/providers/sse-lines.js';
 import { ThinkTagSplitter } from '../../src/kernel/providers/think-tag-filter.js';
 import type { HostServer } from '../../src/server/app.js';
@@ -22,7 +23,7 @@ interface HostEvent {
 
 type Wire = Pick<WireRequestRecord, 'systemUtf8Bytes' | 'toolsUtf8Bytes' | 'toolsCount'> &
   Partial<Pick<WireRequestRecord, 'model' | 'path' | 'statusCode' | 'providerPromptTokens' | 'providerCachedTokens'>> &
-  { providerWriteTokens?: number; providerOutputTokens?: number; providerReasoningTokens?: number };
+  { providerWriteTokens?: number; providerOutputTokens?: number; providerReasoningTokens?: number; providerCostUsd?: number };
 
 type ProviderTimings = Partial<Pick<PhaseTimings,
   'connectStartMs' | 'headersReceivedMs' | 'firstEventMs' | 'firstVisibleTextMs'>>;
@@ -114,6 +115,7 @@ export async function observeProvider(
     }
     wire.providerOutputTokens = count(usage.completion_tokens ?? usage.output_tokens) ?? wire.providerOutputTokens;
     wire.providerReasoningTokens = reasoningCount(usage) ?? wire.providerReasoningTokens;
+    wire.providerCostUsd = extractReportedUsageCostUsd(usage) ?? wire.providerCostUsd;
     if (event.type === 'message_stop') return;
   }
 }
@@ -178,7 +180,7 @@ export function parseRokbotTurn({
     : firstEventMs != null || (headersReceivedMs != null && successful.length) ? 'UPSTREAM_SLOW_TTFT'
     : connectStartMs != null ? 'AUTH_OR_RELAY_STALL' : 'TIMEOUT';
   const sum = (field: 'providerCachedTokens' | 'providerWriteTokens' | 'providerPromptTokens' |
-    'providerOutputTokens' | 'providerReasoningTokens') =>
+    'providerOutputTokens' | 'providerReasoningTokens' | 'providerCostUsd') =>
     successful.length && successful.every(r => r[field] != null)
       ? successful.reduce((total, r) => total + r[field]!, 0) : null;
   const reasoningTokens = successful.some(r => r.providerReasoningTokens != null)
@@ -199,6 +201,7 @@ export function parseRokbotTurn({
     reasoningTokens,
     cachedTokens: sum('providerCachedTokens') ?? count(usage?.cached) ?? (scripted && measured ? 0 : null),
     cacheWriteTokens: sum('providerWriteTokens'),
+    costUsd: sum('providerCostUsd'),
     systemBytes: first?.systemUtf8Bytes ?? null,
     toolBytes: first?.toolsUtf8Bytes ?? null, toolCount: first?.toolsCount ?? null,
   };
@@ -526,7 +529,7 @@ export async function createRokbotRunner(
       agentId, startedAtMs, endedAtMs, events, apiFormat: tracker ? apiFormat : undefined,
       timedOut, wire, scripted: !!mock, provider: activeTurn,
     });
-    if (input.turn > 0 && tracker && wire) result.toolDeltas = requestToolDeltas(tracker.records.slice(0, offset), wire);
+    if (tracker && wire) result.toolDeltas = requestToolDeltas(tracker.records.slice(0, offset), wire);
     activeTurn = undefined;
     result.model ??= model;
     if (caller?.aborted) {

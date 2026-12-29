@@ -179,6 +179,23 @@ function mapFinishReason(raw: unknown, hasToolCalls: boolean): DoneReason {
   }
 }
 
+function finiteNonNegative(value: unknown): number | undefined {
+  return typeof value === 'number' && Number.isFinite(value) && value >= 0 ? value : undefined;
+}
+
+/** Extract provider/relay-reported USD cost from an OpenAI-compatible usage payload. */
+export function extractReportedUsageCostUsd(raw: Record<string, unknown>): number | undefined {
+  const costDetails =
+    raw.cost_details && typeof raw.cost_details === 'object'
+      ? (raw.cost_details as Record<string, unknown>)
+      : undefined;
+  const upstreamCost = finiteNonNegative(costDetails?.upstream_inference_cost);
+  if (costDetails?.is_byok === true && upstreamCost !== undefined) {
+    return upstreamCost;
+  }
+  return finiteNonNegative(raw.cost) ?? finiteNonNegative(raw.total_cost) ?? upstreamCost;
+}
+
 function parseUsage(raw: Record<string, unknown>): Usage {
   const rawInput = typeof raw.prompt_tokens === 'number' && Number.isFinite(raw.prompt_tokens) ? raw.prompt_tokens : 0;
   const output =
@@ -212,6 +229,10 @@ function parseUsage(raw: Record<string, unknown>): Usage {
   if (cacheWrite !== undefined) usage.cacheWrite = cacheWrite;
   if (typeof completionDetails?.reasoning_tokens === 'number') {
     usage.reasoning = completionDetails.reasoning_tokens;
+  }
+  const costUsd = extractReportedUsageCostUsd(raw);
+  if (costUsd !== undefined) {
+    usage.costUsd = costUsd;
   }
   return usage;
 }
