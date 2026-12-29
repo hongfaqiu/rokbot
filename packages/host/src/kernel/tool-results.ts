@@ -12,7 +12,7 @@ import {
 } from './engine/index.js';
 import { sliceEndUtf16Safe, truncateUtf16Safe } from '../util/text-safe.js';
 import type { ToolExecutionResult } from './tools.js';
-import { workspaceFileView, workspaceRows, workspaceSpill, WORKSPACE_PREVIEW_BYTES } from './workspace-tool-output.js';
+import { workspaceFileView, workspaceReadSpill, workspaceRows, workspaceSpill, WORKSPACE_PREVIEW_BYTES } from './workspace-tool-output.js';
 
 const LIVE_TOOL_RESULT_MAX_BYTES = 32_768;
 
@@ -27,7 +27,7 @@ export function capToolResultContent(
   if (bytes <= (rows ? WORKSPACE_PREVIEW_BYTES : LIVE_TOOL_RESULT_MAX_BYTES)) return s;
   if (spillOpts?.spillStore && spillOpts.agentId) {
     try {
-      const workspace = rows && workspaceSpill(rows);
+      const workspace = rows ? workspaceSpill(rows) : workspaceReadSpill(spillOpts.toolName, raw);
       const text = workspace?.text ?? formatSpillText(raw, s);
       const { spillStore, agentId, toolName = 'tool', replay } = spillOpts;
       const rec = replay ? spillStore.findExisting(agentId, toolName, text) : spillStore.save(agentId, toolName, text);

@@ -1,5 +1,15 @@
 import { createHash } from 'node:crypto';
-import type { RuntimeContextSection } from './types.js';
+import type { ChatMessage } from '../providers/types.js';
+import type { AssembledPrompt, RuntimeContextSection } from './types.js';
+
+/** The bot profile is the first private section after the shared catalog.
+ * Find the actual section in the pinned text: a runtime catalog delta can
+ * change its offset in the fresh assembly without replacing the baseline. */
+export function systemPromptMessage(assembled: AssembledPrompt, content = assembled.prompt): ChatMessage {
+  const profile = assembled.sections.find(s => s.key === 'profile');
+  const end = profile ? content.indexOf('\n\n' + profile.content) : -1;
+  return { role: 'system', content, ...(end > 0 ? { cachePrefixLength: end } : {}) };
+}
 
 export const RUNTIME_CONTEXT_SECTION_KEYS = new Set([
   'timezone',

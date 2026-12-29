@@ -20,6 +20,7 @@ import {
   type ProviderAdaptationState,
   type ProviderErrorDetails,
   type StreamEvent,
+  type Usage,
 } from './types.js';
 
 export const MAX_SSE_EVENT_CHARS = 16 * 1024 * 1024;
@@ -265,6 +266,8 @@ export interface StreamDecoder {
   push(ev: SseEvent): StreamEvent[];
   /** True once the decoder saw the format's terminal event; the driver stops reading. */
   readonly finished: boolean;
+  /** Latest cumulative usage, if the adapter defers emitting it until finish. */
+  readonly pendingUsage?: Usage;
   /** Trailing events (e.g. pending tool calls) and the final stop reason. */
   finish(): { events: StreamEvent[]; stopReason: DoneReason };
 }
@@ -437,6 +440,7 @@ export async function* driveSseStream(opts: DriveOptions, decoder: StreamDecoder
   const idleTimeoutMs = opts.idleTimeoutMs ?? 90_000;
 
   let res: Response | undefined;
+  let completed: ReturnType<StreamDecoder['finish']>;
   let activeAttemptController: AbortController | null = null;
   let activeIdleTimer: ReturnType<typeof setTimeout> | null = null;
   let activeOnCallerAbort: (() => void) | null = null;
@@ -613,7 +617,15 @@ export async function* driveSseStream(opts: DriveOptions, decoder: StreamDecoder
         for (const out of decoder.push(ev)) yield out;
         if (decoder.finished) break;
       }
+      if (signal?.aborted) {
+        yield cancelled;
+        return;
+      }
+      streamController.signal.throwIfAborted();
+      completed = decoder.finish();
     } catch (e) {
+      // Keep measured usage after a late failure without flushing partial tools.
+      if (decoder.pendingUsage && !signal?.aborted) yield { type: 'usage', usage: decoder.pendingUsage };
       if (e instanceof ProviderError) throw e;
       if (idleTimedOut && !signal?.aborted) {
         throw new ProviderError(`Stream idle timeout after ${idleTimeoutMs}ms`, 504, true, providerId);
@@ -624,19 +636,11 @@ export async function* driveSseStream(opts: DriveOptions, decoder: StreamDecoder
       }
       throw new ProviderError(`Stream error: ${describe(e)}`, null, true, providerId);
     }
-
-    if (idleTimedOut && !signal?.aborted) {
-      throw new ProviderError(`Stream idle timeout after ${idleTimeoutMs}ms`, 504, true, providerId);
-    }
-    if (signal?.aborted) {
-      yield cancelled;
-      return;
-    }
   } finally {
     clearAttemptGuards();
     activeAttemptController = null;
   }
-  const { events, stopReason } = decoder.finish();
+  const { events, stopReason } = completed;
   for (const ev of events) yield ev;
   yield { type: 'done', stopReason };
 }

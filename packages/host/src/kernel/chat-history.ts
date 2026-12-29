@@ -32,6 +32,7 @@ import {
   type RuntimeContextSection,
   type ExecutionPromptEnv,
 } from './prompt-assembler.js';
+import { systemPromptMessage } from './prompt/sections.js';
 import { stripThinkTagBlocks } from './providers/think-tag-filter.js';
 import { formatReplyToContext } from './reply-context.js';
 import type { ChatMessage, ToolCall, ToolSpec } from './providers/types.js';
@@ -549,12 +550,7 @@ export class ChatHistory {
       }
     }
 
-    const msgs: ChatMessage[] = [
-      {
-        role: 'system',
-        content: effectiveSystemPrompt,
-      },
-    ];
+    const msgs: ChatMessage[] = [systemPromptMessage(assembled, effectiveSystemPrompt)];
 
     // Load latest unbranched compaction summary directly so it is never pushed out of a fixed tail window,
     // and retain active unbranched entries after `compactedThroughSeq` (never silently dropping retained turns).

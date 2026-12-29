@@ -114,6 +114,19 @@ export async function planContext(raw: ChatMessage[], opts: ContextPlanOptions):
   let reason: ContextRebuildReason = compacted ? 'compacted'
     : prev && wire !== prev.messages.length ? 'window_stepped' : 'none';
 
+  // Chat Completions and DeepSeek Messages only replay unsigned reasoning
+  // within the current turn. Don't budget or fingerprint expired thoughts.
+  // Signed/redacted blocks have their own provider-specific replay rules.
+  const turnStart = input.findLastIndex(m => m.role === 'user' && !m.turnContinuation);
+  for (let i = 0; i < turnStart; i++) {
+    const msg = input[i]!;
+    if (msg.role !== 'assistant' || msg.thinkingBlocks?.length) continue;
+    const format = msg.reasoningOrigin?.apiFormat;
+    if (format !== 'openai' && format !== 'anthropic') continue;
+    const { reasoning, reasoningOrigin, ...visible } = msg;
+    input[i] = visible;
+  }
+
   // An edit or stepped transcript window may move a retained result to a
   // different offset. Its key includes call ID, tool name, error flag and payload.
   const prunedTools = new Map<string, ToolMessage>();
@@ -146,7 +159,7 @@ export async function planContext(raw: ChatMessage[], opts: ContextPlanOptions):
     const kept = estimateChatMessagesSize(prepared);
     const fresh = estimateChatMessagesSize(batch);
     if (kept.tokens < opts.maxContextTokens &&
-        !rebuildPaysOff(kept, fresh, prev.rebuiltTokens, prev.appends, opts.isCold?.(prefix) ?? false)) {
+        !rebuildPaysOff(kept, fresh, prev.rebuiltTokens, prev.appends, opts.isCold?.(input.slice(0, wire)) ?? false)) {
       batch = prepared;
     }
   }

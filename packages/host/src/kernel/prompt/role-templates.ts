@@ -1,6 +1,6 @@
 import { buildRokBotAppUiStub } from './app-ui.js';
 import { DESKTOP_CUA_PLAYBOOK, DESKTOP_CUA_PLAYBOOK_ZH, SPOTLIGHT_GUARD } from './directives.js';
-import { adaptBasePromptForExecutionEnv, CODING_GUIDANCE } from './execution-env.js';
+import { adaptBasePromptForExecutionEnv, CODING_GUIDANCE, hostWorkspaceLabel } from './execution-env.js';
 import type { ExecutionPromptEnv, PromptLocale, PromptRole } from './types.js';
 
 // The editable preset is also used without a tool catalog. When live
@@ -25,9 +25,9 @@ export function buildDualBrainFrontdeskBasePrompt(
       '- Server-side Cloud Computer (Box) is disabled on this Host (`boxMode=none`); background workers handle delegated tasks without relying on a server-side Cloud Computer environment.',
     );
   } else if (boxMode === 'host') {
-    const wsRoot = env?.boxWorkspaceRoot || '<host-workspace>';
+    const workspace = hostWorkspaceLabel(env?.boxWorkspaceRoot);
     envLines.push(
-      `- Execution environment: Host local mode (\`boxMode=host\`), workspace root \`${wsRoot}\` (virtual alias \`/workspace\`); background workers execute directly on the deployment Host.`,
+      `- Execution environment: Host local mode (\`boxMode=host\`), ${workspace}. Background workers execute directly on the deployment Host.`,
     );
   } else if (boxMode === 'remote') {
     envLines.push(

@@ -6,6 +6,7 @@ import {
   filterToolsForWorkerDomain, partitionDeferredTools, planContextImages, verifyForkPrefixParity,
   type SubagentExecutionContext, type WorkerToolDomain,
 } from '../engine/index.js';
+import { systemPromptMessage } from '../prompt/sections.js';
 import type { ChatMessage, ToolSpec } from '../providers/types.js';
 import type { WorkerSession } from './lifecycle.js';
 
@@ -156,7 +157,7 @@ export async function prepareWorkerContext(
         .slice(-8)
         .map((m) => ({ role: m.role, content: m.content } as ChatMessage));
       messages = [
-        { role: 'system', content: assembled.prompt },
+        systemPromptMessage(assembled),
         ...recentTail,
         {
           role: 'user',
@@ -229,7 +230,7 @@ export async function prepareWorkerContext(
       }),
     });
     messages = [
-      { role: 'system', content: assembled.prompt },
+      systemPromptMessage(assembled),
       {
         role: 'user',
         content: `${params.prompt}${worktreeNotice}`,

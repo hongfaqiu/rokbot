@@ -25,23 +25,25 @@ function adaptHostCodingGuidance(base: string, tools: ExecutionPromptEnv['permit
   // A connector can expose a name omitted by Host policy.
   const allows = (name: string) => tools?.some(t => t.name === name && (!t.source || t.source === 'builtin')) ?? true;
   const hints: string[] = [];
-  if (allows('box_read_files')) hints.push(zh ? '路径已知时直接用工作区相对路径，一次 `box_read_files` 读源码和相关测试。'
-    : 'Read known paths directly. Batch source and relevant tests in `box_read_files` with workspace-relative paths.');
+  if (allows('box_read_files')) hints.push(zh ? '用 `box_read_files` 按相对路径一次读取源码和测试。'
+    : 'Read known paths directly. Batch source and relevant tests in `box_read_files` (relative paths).');
+  if (allows('box_grep')) hints.push(zh ? '日志、大文件即使路径已知也先用 `box_grep`。'
+    : 'Use `box_grep` first for logs or large files, even at known paths.');
   const searches = ['box_grep', 'box_glob'].filter(allows);
   if (searches.length) {
     const names = searches.map(name => `\`${name}\``).join('/');
-    hints.push(zh ? `路径未知时，独立的 ${names} 限定范围并行搜索，沿引用查找。`
-      : `For unknown paths, run scoped ${names} searches in parallel and follow imports.`);
+    hints.push(zh ? `${names} 限定范围并行搜索，沿引用追踪。`
+      : `Run scoped ${names} in parallel. Follow imports.`);
   }
-  if (allows('box_apply_edits')) hints.push(zh ? '同一文件多处或跨文件改动合并为一次 `box_apply_edits`。'
-    : 'Use one `box_apply_edits` for related changes, even within one file.');
-  if (allows('box_edit_file')) hints.push(zh ? '单处用 `box_edit_file`。' : 'Use `box_edit_file` for a single change.');
+  if (allows('box_apply_edits')) hints.push(zh ? '同一文件多处或跨文件用一次 `box_apply_edits`。'
+    : 'Group edits in one `box_apply_edits`, even within one file.');
+  if (allows('box_edit_file')) hints.push(zh ? '单处用 `box_edit_file`。' : 'Use `box_edit_file` for one edit.');
   const heading = zh ? '## 7. 代码修改' : '## 7. Code changes';
   if (allows('box_exec')) {
-    hints.push(zh ? '命令用 `box_exec`。' : 'Run commands with `box_exec`.');
+    hints.push(zh ? '命令用 `box_exec`。' : 'Run via `box_exec`.');
   } else if (!allows('await_shell')) {
-    hints.push(zh ? '宿主机 shell 已禁用，勿查找或委派命令。对照测试静态核验，说明未运行的测试。'
-      : 'Host shell disabled, including for workers. Skip command lookup and delegation. Check against tests by inspection. Disclose unrun tests.');
+    hints.push(zh ? '宿主机 shell 已禁用，勿查找或委派命令。静态核验，除非限定精确输出，需说明未运行的测试。'
+      : 'Host shell disabled for all. No shell lookup or delegation. Inspect tests. Disclose unrun tests unless exact output is required.');
     // Replace only the bundled paragraph suggesting cloning and running tests.
     const stock = CODING_GUIDANCE[zh ? 'zh' : 'en'];
     const rule = zh ? '遵守权限，用户要求时才提交或开 PR。' : 'Respect permissions. Commit or open PRs only on request.';
@@ -49,6 +51,13 @@ function adaptHostCodingGuidance(base: string, tools: ExecutionPromptEnv['permit
   }
   if (!hints.length) return base;
   return base.replace(zh ? /^## 7\. 代码修改$/m : /^## 7\. Code changes$/m, `${heading}\n- ${hints.join(zh ? '' : ' ')}`);
+}
+
+export function hostWorkspaceLabel(root?: string, zh = false): string {
+  if (!root) return zh ? '工作区别名 `/workspace`' : 'workspace alias `/workspace`';
+  return zh
+    ? `工作区 \`${root}\`（别名 \`/workspace\`）`
+    : `workspace root \`${root}\` (virtual alias \`/workspace\`)`;
 }
 
 export function adaptBasePromptForExecutionEnv(
@@ -71,7 +80,7 @@ export function adaptBasePromptForExecutionEnv(
       : '- **L1 — Oasis zero-screenshot browser**: Use `oasis_browse` / `oasis_act` for fast forms, portals, and structured extraction using revision-locked `@eN` SDL handles (0 vision tokens). Use `oasis_print_pdf` / `oasis_render_png` to render HTML, Canvas, or web pages to vector PDFs or PNG cards.'
     : '';
   const platformLabel = `${env?.boxPlatform || process.platform}/${env?.boxArch || process.arch}`;
-  const wsRoot = env?.boxWorkspaceRoot || '<host-workspace>';
+  const workspace = hostWorkspaceLabel(env?.boxWorkspaceRoot, isZh);
   // A Host may allow Box GUI actions but deny the separate native computer
   // relay. In that case only describe tools the caller can actually use.
   const boxOnly = env.permittedTools && env.boxGuiAvailable && env.cuaAvailable === false;
@@ -99,7 +108,7 @@ export function adaptBasePromptForExecutionEnv(
         ? '- 需人工登录/CAPTCHA/2FA 时调用 `box_request_takeover`。'
         : '- 未配置 VNC 接管流（`box_request_takeover` 不可用）。';
       return [
-        `你是 RokBot 子代理（${role}），直接运行在宿主机 **${platformLabel}**（工作区 \`${wsRoot}\`，虚拟别名 \`/workspace\`），**无**独立 Docker/Linux 容器。`,
+        `你是 RokBot 子代理（${role}），直接运行在宿主机 **${platformLabel}**，${workspace}，**无**独立 Docker/Linux 容器。`,
         guiBulletZh,
         vncBulletZh,
         ...(env.boxGuiAvailable && !boxOnly ? ['', DESKTOP_CUA_PLAYBOOK_ZH] : []),
@@ -143,7 +152,7 @@ export function adaptBasePromptForExecutionEnv(
         /^## 5\.\s*云电脑与本地执行$/m,
         [
           '## 5. 宿主机直接执行环境（`boxMode=host`）',
-          `- 无独立 Docker/Linux 容器，直接运行于 **${platformLabel}** 工作区 \`${wsRoot}\`（别名 \`/workspace\`）。`,
+          `- 无独立 Docker/Linux 容器，直接运行于 **${platformLabel}**，${workspace}。`,
           '- 禁止假定容器路径、容器 Chromium CDP 或容器 Office 套件存在；避免破坏性系统命令，严禁碰 Host 认证/数据库/Vault。',
           '- 交付工作区文件必须调用 `send_file(path, caption)`。',
           boxGuiHint || guiNoteZh,
@@ -226,7 +235,7 @@ export function adaptBasePromptForExecutionEnv(
       ? '- Host VNC takeover (`box_request_takeover`) is configured when interactive login/CAPTCHA/2FA is needed.'
       : '- No VNC takeover stream is configured on this Host (`box_request_takeover` is unavailable).';
     return [
-      `You are a RokBot subagent (${role}). You operate directly on the deployment Host machine (**${platformLabel}**, workspace \`${wsRoot}\`, virtual alias \`/workspace\`) — there is NO separate Docker/Linux Box container.`,
+      `You are a RokBot subagent (${role}). You operate directly on the deployment Host machine (**${platformLabel}**, ${workspace}) — there is NO separate Docker/Linux Box container.`,
       guiBullet,
       vncBullet,
       ...(env.boxGuiAvailable && !boxOnly ? ['', DESKTOP_CUA_PLAYBOOK] : []),

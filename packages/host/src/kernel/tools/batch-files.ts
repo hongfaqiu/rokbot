@@ -54,7 +54,8 @@ async function readState(client: HostLocalBoxClient, target: string, limit: numb
   try {
     const chunk = await client.readFileChunk(target, 0, limit, true);
     if (!chunk.eof || chunk.size > limit) {
-      throw new BatchError(`File exceeds ${limit / READ_BYTES} MiB batch limit. Use box_read_file with offsets.`);
+      const hint = limit === READ_BYTES ? ' Search with box_grep or use box_read_file with byte offsets.' : '';
+      throw new BatchError(`File exceeds ${limit / READ_BYTES} MiB batch limit.${hint}`);
     }
     const data = Buffer.from(chunk.data, 'base64');
     if (chunk.path !== target || data.length !== chunk.size || chunk.sha256 !== sha256Buffer(data)) {

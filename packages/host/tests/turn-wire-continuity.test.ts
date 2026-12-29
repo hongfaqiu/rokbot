@@ -7,11 +7,13 @@ interface Request {
   messages: { role: string; content: string; reasoning_content?: string }[];
   tools: { function: { name: string } }[];
   prompt_cache_key?: string;
+  thinking?: { type: string };
+  reasoning_effort?: string;
 }
 
 function wireSession(response: (index: number) => { content: string } | {
   tool_calls: unknown[]; reasoning_content?: string;
-}) {
+}, route?: { model: string; effort?: 'none' }) {
   const dataDir = fs.mkdtempSync(path.join(process.cwd(), '.tmp-wire-'));
   const workspace = path.join(dataDir, 'workspace');
   fs.mkdirSync(workspace);
@@ -43,8 +45,8 @@ function wireSession(response: (index: number) => { content: string } | {
   server.db.saveMemoryConfig({ enabled: false });
   server.router.updateConfig({
     version: 1, providers: [{ id: 'p', apiFormat: 'openai', baseUrl: endpoint, apiKey: 'placeholder' }],
-    profiles: [{ id: 'task', providerId: 'p', model: 'deepseek-test' }],
-    defaultRoute: { profileId: 'task' }, botRoutes: {}, botVoiceRoutes: {}, scenarioRoutes: {},
+    profiles: [{ id: 'task', providerId: 'p', model: route?.model ?? 'deepseek-test' }],
+    defaultRoute: { profileId: 'task', effort: route?.effort }, botRoutes: {}, botVoiceRoutes: {}, scenarioRoutes: {},
   });
   server.db.updateAgentFields('main', { executionMode: 'single' });
   server.connectors.setBotToolPermissions('main', { defaultLevel: 'deny', tools: {
@@ -55,8 +57,36 @@ function wireSession(response: (index: number) => { content: string } | {
     server.kernel.sendPrompt({ agentId: 'main', userId, prompt, clientNonce: prompt });
     await server.kernel.drainAgent('main');
   };
-  return { ask, requests, sessionIds, workspace };
+  return { ask, requests, sessionIds, workspace, cache: () => server.kernel.inspectContext('main').promptCache };
 }
+
+it('drops only completed-turn reasoning on turn three and reports the actual wire change', async () => {
+  const { ask, requests, cache } = wireSession(index => index === 1 ? {
+    reasoning_content: 'private',
+    tool_calls: [{ id: 'read', type: 'function', index: 0, function: { name: 'box_read_file', arguments: '{"path":"a"}' } }],
+  } : { content: 'OK' }, { model: 'auto/deepseek-v4.1-flash' });
+  await ask('Remember BLUE.');
+  await ask('Read a.');
+  await ask('What was the label?');
+  expect(cache()?.status).toBe('history-rewritten');
+  await ask('Confirm it.');
+  expect(cache()?.status).toBe('warm-append');
+  expect(requests).toHaveLength(5);
+  const loop = requests[2]!;
+  const follow = requests[3]!;
+  expect(loop.messages.some(m => m.reasoning_content === 'private')).toBe(true);
+  expect(follow.messages.slice(0, loop.messages.length)).toEqual(loop.messages.map(({ reasoning_content, ...m }) => m));
+  expect(requests[4]!.messages.slice(0, follow.messages.length)).toEqual(follow.messages);
+  expect(follow.prompt_cache_key).toBe(loop.prompt_cache_key);
+  expect(follow.tools).toEqual(loop.tools);
+  expect(requests.every(r => !r.thinking && !r.reasoning_effort)).toBe(true);
+});
+
+it('sends the DeepSeek thinking switch for explicit none', async () => {
+  const { ask, requests } = wireSession(() => ({ content: 'OK' }), { model: 'auto/deepseek-v4.1-flash', effort: 'none' });
+  await ask('Hello');
+  expect(requests[0]).toMatchObject({ reasoning_effort: 'none', thinking: { type: 'disabled' } });
+});
 
 it('retains the exact tool-loop prefix across a Host nudge and respects the next real user boundary', async () => {
   const { ask, requests } = wireSession(index => {

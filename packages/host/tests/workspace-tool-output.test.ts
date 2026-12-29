@@ -40,6 +40,31 @@ describe('workspace tool results on the model wire', () => {
     expect(capToolResultContent(image, opts)).toBe(JSON.stringify(image));
   });
 
+  it('spills oversized reads as physical lines and bounds the preview without hiding range limits', () => {
+    const spillStore = new ToolSpillStore(temporaryDirectory());
+    const options = { agentId: 'bot', toolName: 'box_read_file', spillStore };
+    const noise = '📦\t\u0001"'.repeat(4000);
+    const content = `start${noise}\nneedle "x"\n${noise}end`;
+    const length = Buffer.byteLength(content);
+    const sha256 = sha256Buffer(Buffer.from(content));
+    const full = { path: 'app.log', content, size: length, offset: 0, length, eof: true, sha256 };
+    for (const offset of [0, 128]) {
+      const read = offset ? { ...full, offset, size: length + offset, sha256Scope: 'chunk' } : full;
+      const wire = capToolResultContent(read, options);
+      expect(Buffer.byteLength(wire)).toBeLessThanOrEqual(4096);
+      const receipt = JSON.parse(wire);
+      expect(receipt).toMatchObject({ truncated: true, read: 'ReadSpilledOutput', size: read.size, sha256 });
+      expect(receipt.preview).toMatch(/^start.*…\[clipped\]….*end$/u);
+      expect(receipt.preview).toBe(Buffer.from(receipt.preview).toString());
+      if (offset) expect(receipt).toMatchObject({ offset, length, eof: true, sha256Scope: 'chunk', hint: expect.stringContaining('box_grep') });
+      else expect(receipt.sha256Scope).toBeUndefined();
+      expect(spillStore.read('bot', receipt.spillId, { grep: '^needle' }))
+        .toMatchObject({ totalLines: 3, totalBytes: length, matchCount: 1, content: '2: needle "x"' });
+      expect(spillStore.read('bot', receipt.spillId, { offset: 2, limit: 1 }).content).toBe('2: needle "x"');
+      expect(capToolResultContent(read, { ...options, replay: true })).toBe(wire);
+    }
+  });
+
   it('preserves file order, exact bytes and error evidence while trimming successful edit receipts', () => {
     const files = [{ path: 'a.ts', content: 'x' }, { path: 'b.ts', content: '猫' }]
       .map(f => ({ ...f, ok: true, bytes: Buffer.byteLength(f.content) }));
@@ -130,6 +155,17 @@ describe('workspace tool results on the model wire', () => {
     expect(JSON.parse(wire)).toEqual({ ...raw, matchesRelativeToPath: true, matches: paths });
     const windows = { ...raw, path: 'C:\\repo', matches: ['C:\\repo\\a.txt'] };
     expect(JSON.parse(capToolResultContent(windows, { toolName: 'box_glob' })).matches).toEqual(['a.txt']);
+  });
+
+  it('normalizes only exact absolute single-file grep prefixes and keeps the numbered source intact', () => {
+    const path = root + '/events:42';
+    const numbered = `17:${path}:19:original`;
+    const raw = { ok: true, path, matches: [`${path}:${numbered}`, numbered, `${path}:other`, `${path}2:17:sibling`] };
+    const opts = { toolName: 'box_grep' };
+    expect(JSON.parse(capToolResultContent(raw, opts)).matches).toEqual([numbered, ...raw.matches.slice(1)]);
+    expect(raw.matches[0]).toBe(`${path}:${numbered}`);
+    const ambiguous = { ok: true, path: '17', matches: ['17:19:source'] };
+    expect(JSON.parse(capToolResultContent(ambiguous, opts))).toEqual(ambiguous);
   });
 
   it('retains every stat column, unfamiliar listing fields and ordered batch read receipts', () => {

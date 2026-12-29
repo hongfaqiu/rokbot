@@ -30,6 +30,25 @@ afterEach(async () => {
 });
 
 describe('capability-aware system prompt', () => {
+  it('keeps isolated Host paths in the bot environment after the common tool catalog', () => {
+    const { assemble } = fixture();
+    const catalog = '## Additional tools\nReadNote';
+    for (const mode of [
+      { locale: 'zh' }, { dualBrainFrontdesk: true },
+      { role: 'computerUse', locale: 'en' }, { role: 'computerUse', locale: 'zh' },
+    ] as const) {
+      const scoped = (boxWorkspaceRoot: string) => assemble({
+        ...mode, boxWorkspaceRoot, extraRuntimeSections: [{ key: 'deferred_tools', content: catalog }],
+      });
+      const a = scoped('/projects/alpha');
+      const b = scoped('/projects/beta');
+      expect(a.prompt.split(catalog)[0]).toBe(b.prompt.split(catalog)[0]);
+      expect(a.prompt.split(catalog)[1]).toContain('/projects/alpha');
+      expect(b.prompt.split(catalog)[1]).toContain('/projects/beta');
+      expect(a.staticDigest).not.toBe(b.staticDigest);
+    }
+  });
+
   it('keeps the permitted catalog in the shared prefix while tracking it as runtime context', () => {
     const { assemble, speaker } = fixture();
     const catalog = '## Additional tools\nReadNote';
@@ -61,12 +80,18 @@ describe('capability-aware system prompt', () => {
     expect(prompt).toMatch(/Batch source and relevant tests.*box_read_files/);
     expect(prompt).toMatch(/one `box_apply_edits`.*within one file/);
     expect(prompt).toContain('Disclose unrun tests');
+    expect(prompt).toContain('unless exact output is required');
+    expect(prompt).not.toContain('Use `box_grep` first');
     expect(prompt).toContain('Commit or open PRs only on request');
     expect(prompt).not.toContain('Clone/fetch');
     const zh = assemble({ locale: 'zh', permittedTools }).prompt;
     expect(zh).toContain('同一文件多处');
     expect(zh).toContain('说明未运行的测试');
+    expect(zh).toContain('除非限定精确输出');
     expect(zh).not.toContain('按需克隆');
+    const searchable = [...permittedTools, { name: 'box_grep' }];
+    expect(assemble({ permittedTools: searchable }).prompt).toContain('Use `box_grep` first for logs or large files, even at known paths');
+    expect(assemble({ locale: 'zh', permittedTools: searchable }).prompt).toContain('日志、大文件即使路径已知也先用 `box_grep`');
     expect(assemble({ permittedTools: [{ name: 'box_exec' }] }).prompt).toContain('Clone/fetch');
     server.kernel.prompts.settingsStore.save('parent', { content: '## 7. Code changes\nPreserve local conventions.' });
     expect(assemble({ permittedTools }).prompt).toContain('Preserve local conventions.');

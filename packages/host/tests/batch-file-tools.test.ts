@@ -82,6 +82,18 @@ describe('batch workspace tools', () => {
     expect(server.kernel.toolSpills.read('other', files[1]!.spillId).ok).toBe(false);
   });
 
+  it('directs oversized batch reads to whole-file search or byte ranges while preserving other files', async () => {
+    const { file, read, apply } = setup();
+    fs.writeFileSync(file('large'), 'x'.repeat(2 * 1024 * 1024 + 1));
+    fs.writeFileSync(file('small'), 'ok');
+    expect((await read(['large', 'small'])).output).toMatchObject({ files: [
+      { ok: false, error: expect.stringMatching(/box_grep.*box_read_file.*byte offsets/) },
+      { ok: true, content: 'ok' },
+    ] });
+    expect((await apply([{ path: 'large', content: 'replace' }])).output)
+      .toMatchObject({ ok: false, error: 'File exceeds 2 MiB batch limit.' });
+  });
+
   it('commits ordered writes and exact replacements, journals once and persists one undo record per file', async () => {
     const { file, read, apply, server, runner, userId } = setup();
     fs.writeFileSync(file('a.ts'), 'alpha');

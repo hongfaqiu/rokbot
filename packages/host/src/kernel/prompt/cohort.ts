@@ -80,9 +80,12 @@ export function buildCohortSections(
     .replace(/\/+$/, '');
   const isDualBrainFrontdesk = role === 'parent' && params.dualBrainFrontdesk === true;
   const memPolicy = db.getAgentMemoryPolicy(speaker.id);
+  // The bot environment supplies the absolute path and access scope. Keep
+  // only the common virtual alias in the reusable Host instructions.
+  const env = params.boxMode === 'host' ? { ...params, boxWorkspaceRoot: undefined } : params;
   let baseContent: string;
   if (isDualBrainFrontdesk && basePrompt.revision === 0) {
-    baseContent = buildDualBrainFrontdeskBasePrompt(params, { publicUrl: hostPublicUrl || undefined, locale: promptLocale });
+    baseContent = buildDualBrainFrontdeskBasePrompt(env, { publicUrl: hostPublicUrl || undefined, locale: promptLocale });
   } else {
     baseContent =
       params.locale && params.locale !== basePrompt.locale && !basePrompt.modified
@@ -106,7 +109,7 @@ export function buildCohortSections(
     // Always adapt base prompt to live execution environment so both default and legacy/customized prompts stay accurate.
     // Customized dual-brain base prompts skip adaptation to avoid re-introducing non-frontdesk tool names.
     if (!isDualBrainFrontdesk) {
-      baseContent = adaptBasePromptForExecutionEnv(baseContent, role, params, { locale: promptLocale });
+      baseContent = adaptBasePromptForExecutionEnv(baseContent, role, env, { locale: promptLocale });
     }
   }
   if (role === 'parent' && !basePrompt.modified && params.extraRuntimeSections?.some(s => s?.key === 'deferred_tools' && s.content?.trim())) {
