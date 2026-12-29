@@ -395,6 +395,11 @@ function hasConfiguredVoiceTts(dataDir: string | undefined): boolean {
   return Array.isArray(cfg.ttsFallbacks) && cfg.ttsFallbacks.some((fb) => fb && fb.enabled !== false && fb.endpoint?.trim());
 }
 
+/** True when either Admin voice TTS config or env/default TTS endpoint is configured. */
+export function hasAnyVoiceTtsConfigured(dataDir?: string): boolean {
+  return hasConfiguredVoiceTts(dataDir) || Boolean(resolveTtsEndpointUrl());
+}
+
 /**
  * Stream speech synthesis as continuous 24kHz mono PCM16 chunks (with automatic MP3 fallback
  * when upstream relays ignore `wav`/`pcm` or return compressed audio).

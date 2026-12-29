@@ -694,7 +694,11 @@ export const CORE_KERNEL_TOOL_SPECS: ToolSpec[] = [
       type: 'object',
       properties: {
         reason: { type: 'string', description: 'Short reason shown on the incoming call popup (max 240 chars).' },
-        openingLine: { type: 'string', description: 'First spoken sentence to say right after the user answers (plain natural speech, no markdown).' },
+        openingLine: {
+          type: 'string',
+          description:
+            'First spoken sentence to say right after the user answers (plain natural speech, no markdown; pre-synthesized into audio while ringing so the user hears you right on pickup).',
+        },
         urgent: { type: 'boolean', description: 'Mark the incoming call as urgent.' },
       },
     },

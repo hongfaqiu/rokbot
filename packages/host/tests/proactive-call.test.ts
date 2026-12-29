@@ -6,7 +6,10 @@ import { HostSseEnvelopeSchema } from '@rokbot/protocol';
 import { afterEach, describe, expect, it } from 'vitest';
 import WebSocket from 'ws';
 import { resolveEffectiveProactiveCallEnabled, resolveEffectiveSessionCallEnabled } from '../src/kernel/proactive.js';
+import type { FetchLike } from '../src/kernel/providers/types.js';
 import { createHostServer, type HostServer } from '../src/server/app.js';
+import { clearExternalServiceConfigCache } from '../src/server/external-services.js';
+import { buildDefaultIncomingOpeningLine } from '../src/server/voice/incoming-calls.js';
 
 const cleanups: Array<{ server?: HostServer; dir?: string }> = [];
 
@@ -18,12 +21,13 @@ afterEach(async () => {
   }
 });
 
-async function setupHost() {
+async function setupHost(opts?: { fetchImpl?: FetchLike; forceDemoLlm?: boolean }) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'rokbot-proactive-call-'));
   const server = createHostServer({
     dataDir: dir,
     port: 0,
-    forceDemoLlm: true,
+    forceDemoLlm: opts?.forceDemoLlm ?? true,
+    fetchImpl: opts?.fetchImpl,
   });
   await server.start(false);
   cleanups.push({ server, dir });
@@ -640,5 +644,220 @@ describe('Proactive & In-Session Bot Calls', () => {
       ac.abort();
       await pump;
     }
+  });
+
+  it('pre-generates opening audio asynchronously while ringing, reuses it on pickup, and aborts on decline/cancel/miss', async () => {
+    const fakeMp3 = Buffer.concat([Buffer.from([0x49, 0x44, 0x33, 0x03]), Buffer.alloc(1024, 0x33)]);
+    let ttsCalls = 0;
+    let abortedSignals = 0;
+    const mockFetch: FetchLike = async (_url, init) => {
+      ttsCalls += 1;
+      const sig = init?.signal as AbortSignal | undefined;
+      await new Promise<void>((resolve, reject) => {
+        const timer = setTimeout(resolve, 260);
+        if (sig) {
+          sig.addEventListener(
+            'abort',
+            () => {
+              abortedSignals += 1;
+              clearTimeout(timer);
+              reject(new DOMException('aborted', 'AbortError'));
+            },
+            { once: true },
+          );
+        }
+      });
+      return new Response(fakeMp3, { status: 200, headers: { 'Content-Type': 'audio/mpeg' } });
+    };
+
+    const { server, user, token, bot } = await setupHost({ fetchImpl: mockFetch, forceDemoLlm: false });
+    fs.writeFileSync(
+      path.join(server.db.dataDir, 'voice.json'),
+      JSON.stringify({
+        enabled: true,
+        tts: {
+          enabled: true,
+          provider: 'openai',
+          endpoint: 'https://tts.example.test/v1/audio/speech',
+          apiKey: 'sk-test',
+        },
+      }),
+    );
+    clearExternalServiceConfigCache();
+
+    // 1. Default opening line builder
+    expect(buildDefaultIncomingOpeningLine('小美', '服务器告警')).toBe('喂，我是小美，服务器告警');
+    expect(buildDefaultIncomingOpeningLine('Nova', 'build failed')).toBe('Hi, this is Nova — build failed');
+    expect(buildDefaultIncomingOpeningLine('小美')).toBe('喂，我是小美，找你聊一下。');
+    expect(buildDefaultIncomingOpeningLine('Nova')).toBe('Hi, this is Nova calling — do you have a moment?');
+
+    // 2. Non-blocking initiateIncomingCall returns well before 260ms TTS completes;
+    //    accepting after TTS completes reuses cached audio (ttsCalls stays 1).
+    const t0 = Date.now();
+    const ring1 = server.voice.initiateIncomingCall({
+      agentId: bot.id,
+      userId: user.id,
+      reason: '部署已完成',
+    });
+    const elapsed1 = Date.now() - t0;
+    expect(ring1.ok).toBe(true);
+    expect(elapsed1).toBeLessThan(150);
+    if (!ring1.ok) return;
+    expect(ring1.call.openingLine).toBe('喂，我是Nova，部署已完成');
+    await new Promise((r) => setTimeout(r, 20));
+    expect(ttsCalls).toBe(1);
+
+    await new Promise((r) => setTimeout(r, 320));
+    const sess1Res = await fetch(`${server.url}/local/voice/session`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ agentId: bot.id, incomingCallId: ring1.call.callId }),
+    });
+    expect(sess1Res.status).toBe(200);
+    const sess1 = (await sess1Res.json()) as { clientSecret: string; websocketUrl: string };
+
+    const mp3Events1 = await new Promise<number>((resolve, reject) => {
+      let mp3Count = 0;
+      const ws = new WebSocket(sess1.websocketUrl, [`xai-client-secret.${sess1.clientSecret}`]);
+      const timeout = setTimeout(() => {
+        ws.close();
+        reject(new Error('Timed out waiting for pregen opening audio'));
+      }, 4_000);
+      ws.on('message', (data) => {
+        const ev = JSON.parse(data.toString()) as { type?: string };
+        if (ev.type === 'response.audio.mp3') mp3Count += 1;
+        if (ev.type === 'response.done') {
+          clearTimeout(timeout);
+          ws.close(1000, 'done');
+          resolve(mp3Count);
+        }
+      });
+      ws.on('error', (err) => {
+        clearTimeout(timeout);
+        reject(err);
+      });
+    });
+    expect(mp3Events1).toBe(1);
+    expect(ttsCalls).toBe(1);
+    for (let i = 0; i < 40 && server.voice.hasActiveCallForUser(user.id); i++) {
+      await new Promise((r) => setTimeout(r, 25));
+    }
+
+    // 3. Slow TTS still in-flight on immediate pickup reuses the same promise (no double TTS call)
+    const ring2 = server.voice.initiateIncomingCall({
+      agentId: bot.id,
+      userId: user.id,
+      reason: 'Quick sync',
+      openingLine: 'Hey, got a minute?',
+    });
+    expect(ring2.ok).toBe(true);
+    if (!ring2.ok) return;
+    await new Promise((r) => setTimeout(r, 20));
+    expect(ttsCalls).toBe(2);
+
+    const sess2Res = await fetch(`${server.url}/local/voice/session`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ agentId: bot.id, incomingCallId: ring2.call.callId }),
+    });
+    expect(sess2Res.status).toBe(200);
+    const sess2 = (await sess2Res.json()) as { clientSecret: string; websocketUrl: string };
+    const mp3Events2 = await new Promise<number>((resolve, reject) => {
+      let mp3Count = 0;
+      const ws = new WebSocket(sess2.websocketUrl, [`xai-client-secret.${sess2.clientSecret}`]);
+      const timeout = setTimeout(() => {
+        ws.close();
+        reject(new Error('Timed out waiting for in-flight pregen opening audio'));
+      }, 4_000);
+      ws.on('message', (data) => {
+        const ev = JSON.parse(data.toString()) as { type?: string };
+        if (ev.type === 'response.audio.mp3') mp3Count += 1;
+        if (ev.type === 'response.done') {
+          clearTimeout(timeout);
+          ws.close(1000, 'done');
+          resolve(mp3Count);
+        }
+      });
+      ws.on('error', (err) => {
+        clearTimeout(timeout);
+        reject(err);
+      });
+    });
+    expect(mp3Events2).toBe(1);
+    expect(ttsCalls).toBe(2);
+    for (let i = 0; i < 40 && server.voice.hasActiveCallForUser(user.id); i++) {
+      await new Promise((r) => setTimeout(r, 25));
+    }
+
+    // 4. Decline aborts in-flight pregen
+    const beforeDeclineAborts = abortedSignals;
+    const ring3 = server.voice.initiateIncomingCall({
+      agentId: bot.id,
+      userId: user.id,
+      reason: 'Abort check decline',
+    });
+    expect(ring3.ok).toBe(true);
+    if (!ring3.ok) return;
+    await new Promise((r) => setTimeout(r, 20));
+    server.voice.respondToIncomingCall({ callId: ring3.call.callId, userId: user.id, action: 'decline' });
+    await new Promise((r) => setTimeout(r, 40));
+    expect(abortedSignals).toBeGreaterThan(beforeDeclineAborts);
+
+    // 5. Cancel aborts in-flight pregen
+    const beforeCancelAborts = abortedSignals;
+    const ring4 = server.voice.initiateIncomingCall({
+      agentId: bot.id,
+      userId: user.id,
+      reason: 'Abort check cancel',
+    });
+    expect(ring4.ok).toBe(true);
+    if (!ring4.ok) return;
+    await new Promise((r) => setTimeout(r, 20));
+    expect(server.voice.cancelIncomingCall(ring4.call.callId, user.id)).toBe(true);
+    await new Promise((r) => setTimeout(r, 40));
+    expect(abortedSignals).toBeGreaterThan(beforeCancelAborts);
+  });
+
+  it('still rings and delivers opening text transcript cleanly when TTS is unconfigured in non-demo mode', async () => {
+    const { server, user, token, bot } = await setupHost({ forceDemoLlm: false });
+    clearExternalServiceConfigCache();
+
+    const ring = server.voice.initiateIncomingCall({
+      agentId: bot.id,
+      userId: user.id,
+      reason: '请确认一下发布时间',
+    });
+    expect(ring.ok).toBe(true);
+    if (!ring.ok) return;
+    expect(ring.call.openingLine).toBe('喂，我是Nova，请确认一下发布时间');
+
+    const sessRes = await fetch(`${server.url}/local/voice/session`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ agentId: bot.id, incomingCallId: ring.call.callId }),
+    });
+    expect(sessRes.status).toBe(200);
+    const sess = (await sessRes.json()) as { clientSecret: string; websocketUrl: string };
+
+    const transcript = await new Promise<string>((resolve, reject) => {
+      const ws = new WebSocket(sess.websocketUrl, [`xai-client-secret.${sess.clientSecret}`]);
+      const timeout = setTimeout(() => {
+        ws.close();
+        reject(new Error('Timed out waiting for text-only opening transcript'));
+      }, 4_000);
+      ws.on('message', (data) => {
+        const ev = JSON.parse(data.toString()) as { type?: string; transcript?: string };
+        if (ev.type === 'response.audio_transcript.done' && ev.transcript) {
+          clearTimeout(timeout);
+          ws.close(1000, 'done');
+          resolve(ev.transcript);
+        }
+      });
+      ws.on('error', (err) => {
+        clearTimeout(timeout);
+        reject(err);
+      });
+    });
+    expect(transcript).toBe('喂，我是Nova，请确认一下发布时间');
   });
 });
