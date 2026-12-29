@@ -7,6 +7,7 @@ Run from the repository root with the workspace dependencies installed, Node 24 
 ```sh
 pnpm --filter @rokbot/host build
 pnpm bench:competitor --mock
+pnpm bench:competitor --mock --runner rokbot --rokbot-api-format anthropic
 pnpm bench:competitor --runner codex --codex-model gpt-6.3-astra --codex-effort low --timeout-ms 90000
 pnpm bench:competitor --runner claude --task bugfix-unit-test --claude-effort low --timeout-ms 60000
 pnpm bench:competitor --runner claude --task bugfix-unit-test --claude-model claude-sonnet-4-5 --claude-effort low --timeout-ms 60000
@@ -25,12 +26,14 @@ A timeout while waiting for provider headers or after CLI initialization alone y
 
 - `--mock` uses scripted CLI event streams and a real in-process Host connected to a scripted loopback model. The Host performs file operations through its tools. Supplied model answers and simulated token counts make this a correctness check. Timings vary by machine.
 - `--rokbot-scripted` applies that script to RokBot alone. Any selected competing CLIs still run live.
-- For a temporary Host with an OpenAI-compatible Chat Completions provider, supply a model, the base URL ending in the API prefix and the **name** of an already configured environment variable. The benchmark passes the credential at the provider request boundary. It does not persist it in the temporary database.
+- For a temporary Host, supply a model, a provider base URL and the **name** of an already configured environment variable. The default `--rokbot-api-format openai` uses Chat Completions with a base URL ending in the API prefix (usually `/v1`). Select `--rokbot-api-format anthropic` for Messages. Both the origin and a base ending in `/v1` resolve to `/v1/messages`. The benchmark sets the bearer or `x-api-key` header at the provider request boundary. The temporary database stores a placeholder. The format flag also selects the protocol of the scripted loopback model.
 - For an existing Host, use a dedicated instance sharing the local temporary filesystem. Configure host mode, per-bot workspace isolation (`ROKBOT_HOST_PER_AGENT_WORKSPACE=isolated`), a disposable root beneath the same `os.tmpdir()` and full filesystem access off. The adapter creates a temporary bot, verifies its fresh workspace, binds the task files, and removes the bot after scoring. A device token cannot reconfigure workspace grants. An incompatible Host returns `UNAVAILABLE`. Use a model name or profile ID to override its default route. Remote Hosts without a shared filesystem cannot run these local fixtures.
 
 ```sh
 pnpm bench:competitor --runner rokbot --rokbot-model MODEL_ID \
   --rokbot-provider-base-url http://127.0.0.1:8000/v1 --rokbot-provider-key-env BENCH_PROVIDER_KEY
+pnpm bench:competitor --runners rokbot,claude --shared-model MODEL_ID --rokbot-api-format anthropic \
+  --shared-base-url http://127.0.0.1:8000 --shared-key-env BENCH_PROVIDER_KEY
 pnpm bench:competitor --runner rokbot --rokbot-url http://127.0.0.1:18990 \
   --rokbot-token env:BENCH_DEVICE_TOKEN --rokbot-model MODEL_ID
 ```
@@ -55,6 +58,8 @@ The canary is a random synthetic marker. Checks cover the answer, transcript, co
 ## Reading results
 
 Markdown and JSON are saved under `packages/host/benchmarks/results/competitor-*`. Reports include metrics, labels, tool name changes, fixed diagnostics and verification outcomes. Raw provider events, prompts, transcripts, replies and session IDs are excluded. The JSON keeps per-turn measurements. Missing data remains unknown. Aggregate usage is summed across turns, and the hit rate divides total cached reads by total input. A successful recovery of conversation context is assessed separately from a provider cache hit.
+
+Compare `apiFormat` and `reasoningTokens` even when model IDs and endpoint origins match. A relay may use different reasoning settings for the same model on each endpoint. The format identifies the configured API family (OpenAI for Codex, Anthropic for Claude). An existing Host controls its own provider, so omit the flag when using `--rokbot-url`. Its format remains unknown. Reasoning counts come from usage metadata and are already included in output. An explicit zero is distinct from an unavailable counter (`null` in JSON, a dash in Markdown). Anthropic input includes uncached input, cache reads and cache creation. Repeated SSE counters replace the previous snapshot for the same request.
 
 For an in-process Host, each turn after the first includes `toolDeltas` in request order. Request 1 compares with the previous turn’s final request. Each subsequent request compares with its immediate predecessor, including retries. The sorted `addedTools` and `removedTools` lists are empty when names stay the same. Check `schemaChanged` for changes in order or definitions. Tool arguments, schemas and digests stay out of the report. CLIs and existing Hosts have no provider wire data.
 

@@ -3,6 +3,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import type { TurnInput, TurnResult } from './types.js';
+import { reasoningCount } from './usage.js';
 
 type Cli = 'codex' | 'claude';
 type Json = Record<string, unknown>;
@@ -32,7 +33,7 @@ function usage(cli: Cli, u: Json) {
   // Anthropic's input_tokens excludes both cache categories. Codex already includes them.
   const inputTokens = cli === 'claude' && input !== null
     ? input + (cachedTokens ?? 0) + (cacheWriteTokens ?? 0) : input;
-  return { inputTokens, cachedTokens, cacheWriteTokens, outputTokens: number(u.output_tokens) };
+  return { inputTokens, cachedTokens, cacheWriteTokens, outputTokens: number(u.output_tokens), reasoningTokens: reasoningCount(u) };
 }
 
 const codexTools = new Set([
@@ -42,6 +43,7 @@ const codexTools = new Set([
 /** Process one invocation, never echoing raw stderr, model text, commands or session IDs in diagnostics. */
 export function parseCli(cli: Cli, stdout: string, capture: Capture = {}): TurnResult {
   const result: TurnResult = {
+    apiFormat: cli === 'claude' ? 'anthropic' : 'openai',
     status: 'PASS', text: '', transcript: stdout + '\n' + (capture.stderr ?? ''),
     elapsedMs: capture.elapsedMs ?? 0, firstProgressMs: null, toolCalls: 0,
     // The process boundary hides the CLI's actual network connection and headers.
@@ -151,13 +153,15 @@ export function parseCli(cli: Cli, stdout: string, capture: Capture = {}): TurnR
       }
     }
   }
-  // Claude's result.usage already sums all assistant calls. Some streams end early
-  // or omit it, in which case count only the last snapshot per assistant message.
+  // Claude's result.usage sums assistant calls but can omit individual
+  // counters. Fill gaps only from complete, deduplicated message snapshots.
   if (terminalUsage) Object.assign(result, usage(cli, terminalUsage));
-  else if (assistantUsage.size) {
+  if (assistantUsage.size) {
     const snapshots = Array.from(assistantUsage.values(), u => usage(cli, u));
-    for (const key of ['inputTokens', 'cachedTokens', 'cacheWriteTokens', 'outputTokens'] as const) {
-      if (snapshots.every(u => u[key] !== null)) result[key] = snapshots.reduce((n, u) => n + u[key]!, 0);
+    for (const key of ['inputTokens', 'cachedTokens', 'cacheWriteTokens', 'outputTokens', 'reasoningTokens'] as const) {
+      if (result[key] == null && snapshots.every(u => u[key] !== null)) {
+        result[key] = snapshots.reduce((n, u) => n + u[key]!, 0);
+      }
     }
   }
   if (capture.unavailable) {
@@ -192,13 +196,15 @@ function mockCli(cli: Cli, input: TurnInput): TurnResult {
     { type: 'item.started', item: { ...item, status: 'in_progress' } },
     { type: 'item.completed', item: { ...item, status: 'completed', exit_code: 0 } },
     { type: 'item.completed', item: { type: 'agent_message', id: 'item_2', text } },
-    { type: 'turn.completed', usage: { input_tokens: 1200 * (input.turn + 1), cached_input_tokens: cached, cache_write_input_tokens: 0, output_tokens: 80 * (input.turn + 1) } },
+    { type: 'turn.completed', usage: { input_tokens: 1200 * (input.turn + 1), cached_input_tokens: cached,
+      cache_write_input_tokens: 0, output_tokens: 80 * (input.turn + 1), reasoning_output_tokens: 12 * (input.turn + 1) } },
   ] : [
     { type: 'system', subtype: 'init', session_id: id, model: 'mock-claude' },
     { type: 'assistant', message: { content: [{ type: 'tool_use', name: 'Glob', id: 'tool_1', input: { pattern: '*' } }] } },
     { type: 'assistant', message: { content: [{ type: 'text', text }] } },
     { type: 'result', subtype: 'success', result: text, num_turns: 2,
-      usage: { input_tokens: 96, cache_read_input_tokens: cached, cache_creation_input_tokens: 1024 - cached, output_tokens: 75 } },
+      usage: { input_tokens: 96, cache_read_input_tokens: cached, cache_creation_input_tokens: 1024 - cached,
+        output_tokens: 75, reasoning_tokens: 0 } },
   ];
   return parseCli(cli, events.map(e => JSON.stringify(e)).join('\n'), {
     elapsedMs: 50, lineTimesMs: events.map((_, i) => 5 * (i + 1)),

@@ -29,7 +29,7 @@ function usageDelta(now: UsageCounters, before: UsageCounters): UsageCounters {
   }
   return {
     inputTokens: delta('inputTokens'), cachedTokens: delta('cachedTokens'),
-    cacheWriteTokens: delta('cacheWriteTokens'), outputTokens: delta('outputTokens'),
+    cacheWriteTokens: delta('cacheWriteTokens'), outputTokens: delta('outputTokens'), reasoningTokens: delta('reasoningTokens'),
   };
 }
 
@@ -40,13 +40,13 @@ export function scoreTurn(
   const { elapsedMs, firstProgressMs, ttftMs, toolCalls, steps, inputTokens, cachedTokens,
     cacheWriteTokens, outputTokens, systemBytes, toolBytes, toolCount, duplicates,
     phase, connectStartMs, headersReceivedMs, cliInitMs, firstEventMs, firstVisibleTextMs } = raw;
-  const reported = { inputTokens, cachedTokens, cacheWriteTokens, outputTokens };
+  const reported = { inputTokens, cachedTokens, cacheWriteTokens, outputTokens, reasoningTokens: raw.reasoningTokens ?? null };
   const counters = priorCodexUsage ? usageDelta(reported, priorCodexUsage) : reported;
   const observed = raw.status === 'PASS' || firstProgressMs != null || toolCalls > 0;
   return {
     status: raw.status === 'PASS' && !verdict.pass ? 'FAIL' : raw.status,
     reason: raw.reason ?? verdict.reason,
-    elapsedMs, firstProgressMs, ttftMs, toolCalls, steps, ...counters,
+    elapsedMs, firstProgressMs, ttftMs, toolCalls, steps, apiFormat: raw.apiFormat ?? null, ...counters,
     phase, connectStartMs, headersReceivedMs, cliInitMs, firstEventMs, firstVisibleTextMs,
     reportedSessionUsage: priorCodexUsage ? reported : undefined,
     systemBytes, toolBytes, toolCount, duplicates,
@@ -70,6 +70,8 @@ export async function runTask(
   }
   const row: TaskResult = {
     runner, task, backend: backend(runner, options), timeoutMs: options.timeoutMs,
+    apiFormat: runner === 'claude' ? 'anthropic' : runner === 'codex' ? 'openai'
+      : options.rokbotUrl ? null : options.apiFormat ?? 'openai',
     model: options.mock ? (runner === 'rokbot' ? 'scripted' : 'mock-' + runner) : options.model ?? 'configured-default',
     ...(endpointOrigin ? { endpointOrigin } : {}),
     effort: options.mock ? undefined : options.effort, status: 'PASS', turns: [],
@@ -108,6 +110,7 @@ export async function runTask(
       const raw = runner === 'rokbot' ? await host!.run(input) : await runCli(runner, input);
       remaining -= raw.elapsedMs;
       if (raw.model && !options.mock) row.model = raw.model;
+      if (raw.apiFormat) row.apiFormat = raw.apiFormat;
       if (turn) {
         row.sessionContinued = raw.sessionId === sessionId;
         if (!row.sessionContinued && raw.status === 'PASS') {

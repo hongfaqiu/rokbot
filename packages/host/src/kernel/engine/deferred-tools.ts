@@ -1,12 +1,12 @@
+import type { ExecutionMode } from '@rokbot/protocol';
 import type { ToolSpec } from '../providers/types.js';
 
 /**
  * Dual-channel deferred tool registry & keyword-based ToolSearch.
  *
  * Design principles:
- * - High-frequency everyday tools (chat, voice, images, video, notes, memory, search,
- *   box file/shell/surgical editing, subagents) stay ALWAYS-ON so daily turns never pay a
- *   ToolSearch round-trip.
+ * - The core set is the default for large catalogs. Stable conversation settings
+ *   can defer more schemas without changing permissions or direct calls.
  * - In large catalogs, forms, document rendering, advanced patch/shell
  *   options and worker controls load on demand. Frontdesk has a separate allowlist
  *   (including DispatchWorkerTask). Direct permitted calls never activate schemas.
@@ -43,15 +43,10 @@ export const CORE_ALWAYS_ON_TOOLS: ReadonlySet<string> = new Set([
   'RecallMemory',
   'UpdateMemory',
   'ManageMemory',
-  'ListTrackedTasks',
   'CreateTrackedTasks',
   'UpdateTrackedTasks',
-  'ListAttachments',
   'doc_extract_text',
-  'ListNotes',
-  'ReadNote',
   'WriteNote',
-  'SearchNotes',
   'DeleteNote',
   'search_transcripts',
   // Web & search
@@ -71,8 +66,6 @@ export const CORE_ALWAYS_ON_TOOLS: ReadonlySet<string> = new Set([
   'DispatchWorkerTask',
   'Task',
   'spawn_subagent',
-  'await_subagent',
-  'stop_subagent',
   // Meta & skills
   'ToolSearch',
   'ReadSpilledOutput',
@@ -80,6 +73,13 @@ export const CORE_ALWAYS_ON_TOOLS: ReadonlySet<string> = new Set([
   // Demo compatibility
   'demo_calculator',
   'generate_demo_image',
+]);
+
+const GROUP_TOOLS = /^(?:CreateGroupChat|ListGroupBots|ReadGroupChat|PostToGroupChat|ManageGroupMembers)$/;
+const MEMORY_TOOLS = /^(?:Recall|Update|Manage)Memory$/;
+const DIRECT_CHAT_ON_DEMAND = new Set([
+  'CreateTrackedTasks', 'UpdateTrackedTasks',
+  'GenerateVideo', 'TranscribeAudio', 'doc_extract_text', 'DeleteNote',
 ]);
 
 /**
@@ -182,10 +182,20 @@ export function sessionToolOrder(
   return base;
 }
 
+export interface DeferredPartitionOptions {
+  enabled?: boolean;
+  threshold?: number;
+  hideHeavyTools?: boolean;
+  managedShell?: boolean;
+  executionMode?: ExecutionMode;
+  memoryEnabled?: boolean;
+  isGroup?: boolean;
+}
+
 export function partitionDeferredTools(
   allTools: ToolSpec[],
   activatedNames: ReadonlySet<string>,
-  opts: { enabled?: boolean; threshold?: number; hideHeavyTools?: boolean; managedShell?: boolean } = {},
+  opts: DeferredPartitionOptions = {},
 ): PartitionedToolsResult {
   const threshold = opts.threshold ?? 45;
   const envEnabled = process.env.ROKBOT_DEFERRED_TOOLS !== '0';
@@ -210,6 +220,10 @@ export function partitionDeferredTools(
   }
 
   const aboveThreshold = allTools.length > threshold;
+  // Keep Task for foreground work and one background entry point per mode.
+  // Adaptive dispatch supports sticky workers. Single mode uses ordinary subagents.
+  const deferredLauncher = opts.executionMode === 'single' ? 'DispatchWorkerTask'
+    : opts.executionMode === 'adaptive' ? 'spawn_subagent' : undefined;
   // Host shells can auto-promote a long-running command. Offer its read-only
   // result consumer alongside the producer, just as we do for spilled output.
   const builtin = (t: ToolSpec) => !t.source || t.source === 'builtin';
@@ -221,8 +235,14 @@ export function partitionDeferredTools(
     if (hideHeavyTools && HEAVY_ORCHESTRATION_TOOLS.has(tool.name) && !activatedNames.has(tool.name)) {
       continue;
     }
+    const onDemand = builtin(tool) && (
+      (opts.memoryEnabled === false && MEMORY_TOOLS.test(tool.name)) ||
+      tool.name === deferredLauncher ||
+      (aboveThreshold && opts.isGroup === false &&
+        (GROUP_TOOLS.test(tool.name) || DIRECT_CHAT_ON_DEMAND.has(tool.name)))
+    );
     if ((offerJobReader && tool.name === 'ReadBackgroundJob' && builtin(tool)) ||
-        (!isAlwaysDeferred(tool.name) && (!aboveThreshold || CORE_ALWAYS_ON_TOOLS.has(tool.name)))) {
+        (!onDemand && !isAlwaysDeferred(tool.name) && (!aboveThreshold || CORE_ALWAYS_ON_TOOLS.has(tool.name)))) {
       activeTools.push(tool);
     } else if (activatedNames.has(tool.name)) {
       additions.set(tool.name, tool);
@@ -256,6 +276,11 @@ const BUILTIN_GROUP_PATTERNS: ReadonlyArray<{ group: string; pattern: RegExp }> 
   { group: 'Oasis Browser', pattern: /^oasis_/ },
   { group: 'Canvas', pattern: /^canvas_/ },
   { group: 'Forms & Rendering', pattern: /^(?:emit_(?:widget|user_form)|render_(?:card|pdf)|ReactToMessage)$/ },
+  { group: 'Media & Documents', pattern: /^(?:GenerateVideo|TranscribeAudio|ListAttachments|doc_extract_text)$/ },
+  { group: 'Group chat', pattern: GROUP_TOOLS },
+  { group: 'Notes', pattern: /^(?:ListNotes|ReadNote|SearchNotes|DeleteNote)$/ },
+  { group: 'Memory', pattern: MEMORY_TOOLS },
+  { group: 'Tasks', pattern: /^(?:List|Create|Update)TrackedTasks$/ },
   { group: 'Files & Shell', pattern: /^(?:box_(?:send_file|apply_patch|mkdir)|await_shell|ListTurnFileChanges|RollbackTurnFiles)$/ },
   {
     group: 'Routines & Scheduling',
@@ -267,7 +292,7 @@ const BUILTIN_GROUP_PATTERNS: ReadonlyArray<{ group: string; pattern: RegExp }> 
   },
   {
     group: 'Orchestration & Jobs',
-    pattern: /^(?:ManagePlan|ManageGoal|RunRalphLoop|TeamTasks|RunWorkflow|(?:List|Read|Stop)BackgroundJobs?|DispatchWorkerTask|CheckWorkerStatus|MessageWorker|CancelWorker|(?:message|steer)_subagent|list_subagents|wake_parent|group_broadcast_note)$/,
+    pattern: /^(?:ManagePlan|ManageGoal|RunRalphLoop|TeamTasks|RunWorkflow|(?:List|Read|Stop)BackgroundJobs?|DispatchWorkerTask|CheckWorkerStatus|MessageWorker|CancelWorker|(?:spawn|await|stop|message|steer)_subagent|list_subagents|wake_parent|group_broadcast_note)$/,
   },
   {
     group: 'Vault & Utilities',
@@ -328,25 +353,20 @@ export function formatDeferredToolCatalog(catalog: readonly DeferredToolCatalogE
 
   const lines = [
     `## Additional tools (${catalog.length} on demand)`,
-    'Call directly if known, or load via `ToolSearch({query:"group"})` or `ToolSearch({names:["tool"]})`.',
+    'Call directly or use ToolSearch by name or group.',
   ];
   const sortedGroups = [...grouped.entries()].sort((a, b) => a[0].localeCompare(b[0]));
   for (const [group, entries] of sortedGroups) {
-    const sample = entries
-      .slice(0, 6)
-      .map((e) => `\`${e.name}\``)
-      .join(', ');
-    const suffix = entries.length > 6 ? ', …' : '';
-    const countLabel = entries.length === 1 ? '1 tool' : `${entries.length} tools`;
-    lines.push(
-      `- **[${group}]** (${countLabel}) — e.g. ${sample}${suffix} (call \`ToolSearch({ query: "${group}" })\` to load schemas)`,
-    );
+    const sample = entries.slice(0, 6).map(e => `\`${e.name}\``).join(' ');
+    lines.push(entries.length <= 6
+      ? `**[${group}]** ${sample}`
+      : `**[${group}]** (${entries.length} tools) ${sample} … \`ToolSearch({ query: "${group}" })\``);
   }
   for (const builtinGroup of BUILTIN_GROUP_ORDER) {
     const entries = builtinGrouped.get(builtinGroup);
     if (!entries || entries.length === 0) continue;
-    const names = entries.map((e) => `\`${e.name}\``).join(' ');
-    lines.push(`- **${builtinGroup}** ${names}`);
+    const names = entries.map(e => `\`${e.name}\``).join(' ');
+    lines.push(`**${builtinGroup}** ${names}`);
   }
   if (!compactExternal) {
     for (const entry of ungrouped) {

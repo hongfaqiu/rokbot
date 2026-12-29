@@ -22,6 +22,7 @@ import type { TeachSynthesisInput } from './teach.js';
 import { AutoCompactionController, autoCompactionThreshold } from './compaction.js';
 import { contextReminder, planContext, type SentPrefixState } from './context-planner.js';
 import type { CuaRelay } from './cua-relay.js';
+import { COMPUTER_DRIVER_TOOL_NAME } from './computer-tools.js';
 import {
   ContextCacheTracker,
   BackgroundJobManager,
@@ -66,11 +67,10 @@ import { GroupOrchestrator } from './group-orchestrator.js';
 import { AgentMessages } from './agent-messages.js';
 import { GroupTurns } from './group-turns.js';
 import type { TurnOptions } from './turn-options.js';
-import { isOasisAvailable } from './oasis-browser.js';
 import { evaluateProactiveDecisionGate, inferBotProactivePersona, ProactiveEngine } from './proactive.js';
 import { PromptAssembler, type PromptRole } from './prompt-assembler.js';
 import { stripThinkTagBlocks } from './providers/think-tag-filter.js';
-import type { ChatMessage, FetchLike, Usage } from './providers/types.js';
+import type { ChatMessage, FetchLike, ToolSpec, Usage } from './providers/types.js';
 import type { ModelRouter } from './router.js';
 import type { AutomationScheduler } from './scheduler.js';
 import { ToolRunner, type ToolExecutionResult } from './tools.js';
@@ -701,6 +701,7 @@ export class AgentKernel {
       db, router, boxManager, prompts: this.prompts, tools: this.tools, planMode: this.planMode,
       workingState: this.workingState,
       isDualBrainFrontdeskEnabled: (...args) => this.isDualBrainFrontdeskEnabled(...args),
+      resolveAgentExecutionMode: (...args) => this.resolveAgentExecutionMode(...args),
       getSentPrefixState: (...args) => this.getSentPrefixState(...args),
       resolvePromptBoxEnv: (...args) => this.resolvePromptBoxEnv(...args),
       turnAttachments: this.turnAttachments,
@@ -1778,27 +1779,32 @@ export class AgentKernel {
     }
   }
 
-  private resolvePromptBoxEnv(agentId: string, userId?: string) {
+  private resolvePromptBoxEnv(agentId: string, userId: string, permittedTools: readonly ToolSpec[]) {
     const caps = this.boxManager.resolveExecutionCapabilitiesForAgent(agentId, userId);
-    const callerRole: 'admin' | 'member' | undefined = userId
-      ? this.db.getUserById(userId)?.role === 'admin'
-        ? 'admin'
-        : 'member'
-      : undefined;
+    // Use the full, caller-scoped listing (including deferred tools). Connectors
+    // can reuse denied built-in names, so require the native source as well.
+    const hasBuiltin = (name: string) =>
+      permittedTools.some(t => t.name === name && (!t.source || t.source === 'builtin'));
+    const cuaAvailable = this.cuaRelay?.isComputerControlEnabled() === true &&
+      permittedTools.some(t => t.source === 'computer' && t.name.startsWith('computer_'));
+    const tryCuaDriverAvailable = cuaAvailable &&
+      permittedTools.some(t => t.source === 'computer' && t.name === COMPUTER_DRIVER_TOOL_NAME) &&
+      this.cuaRelay.hasCapability('trycua-driver', userId, this.db.getUserById(userId)?.role === 'admin' ? 'admin' : 'member');
     return {
+      permittedTools,
       boxMode: caps.boxMode,
       boxAvailable: caps.boxAvailable,
       boxWorkspaceRoot: caps.workspaceRoot,
-      boxGuiAvailable: caps.hasGui,
-      boxVncAvailable: caps.hasVnc,
+      boxGuiAvailable: caps.hasGui && (hasBuiltin('box_screenshot') || hasBuiltin('box_gui_action')),
+      boxVncAvailable: caps.hasVnc && hasBuiltin('box_request_takeover'),
       boxHostname: caps.hostname,
       boxPlatform: caps.platform,
       boxArch: caps.arch,
       hostFullFs: caps.hostFullFs,
       hostAllowedRoots: caps.hostAllowedRoots,
-      oasisAvailable: isOasisAvailable(),
-      cuaAvailable: this.cuaRelay?.isComputerControlEnabled() ?? false,
-      tryCuaDriverAvailable: this.cuaRelay?.hasCapability('trycua-driver', userId, callerRole) ?? false,
+      oasisAvailable: hasBuiltin('oasis_browse'),
+      cuaAvailable,
+      tryCuaDriverAvailable,
     };
   }
 

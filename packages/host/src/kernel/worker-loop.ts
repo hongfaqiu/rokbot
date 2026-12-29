@@ -37,7 +37,7 @@ import {
   type WorktreeInfo,
 } from './engine/index.js';
 import { buildByteExactForkMessages, computeToolsSchemaDigest, verifyForkPrefixParity } from './engine/fork-prefix.js';
-import type { PromptAssembler, PromptRole, ExecutionPromptEnv } from './prompt-assembler.js';
+import type { PromptAssembler, PromptRole } from './prompt-assembler.js';
 import { isInputTokenLimitError } from './providers/index.js';
 import { ThinkTagSplitter } from './providers/think-tag-filter.js';
 import type { ChatMessage, ToolCall, ToolSpec } from './providers/types.js';
@@ -48,7 +48,7 @@ import type { ContextObservations } from './context-observations.js';
 import type { WorkerActivity, VoiceActivity } from './worker-activity.js';
 import { capToolResultContent, journaledToolResult, type ToolResultPublisher } from './tool-results.js';
 import type { TurnAttachments, VisionFrame } from './turn-attachments.js';
-import type { ChatHistory } from './chat-history.js';
+import type { ChatHistory, ResolvePromptBoxEnv } from './chat-history.js';
 import type { SummaryStreams } from './summary-streams.js';
 import type { ApprovalCoordinator, SubagentApprovalDecision } from './approval-coordinator.js';
 import { resolvePromptCacheRetentionMs } from './prompt-retention.js';
@@ -90,7 +90,7 @@ interface WorkerLoopDeps {
   isDemoLlmMode: () => boolean;
   isDualBrainFrontdeskEnabled: (userId: string, agentId?: string) => boolean;
   getSentPrefixState: (key: string) => SentPrefixState | null;
-  resolvePromptBoxEnv: (agentId: string, userId?: string) => ExecutionPromptEnv;
+  resolvePromptBoxEnv: ResolvePromptBoxEnv;
   syncActiveProgress: (agentId: string, opts?: { publish?: boolean }) => void;
   planRequestContext: (agentId: string, messages: ChatMessage[], previous: SentPrefixState | null,
     maxContextTokens: number, signal: AbortSignal, scope: string, retentionMs: number, compactionSeq?: number) => Promise<ContextPlan>;
@@ -371,8 +371,14 @@ export class WorkerLoop {
           subFastEffortOverride = computeSubFastEffortOverride(subCandidate);
           record.model = pinnedModel;
         }
-        const boxEnv = this.deps.resolvePromptBoxEnv(conv.id, params.userId);
         const subVisionSupported = subCandidate?.supportsVision === true;
+        const readPermitted = () => this.deps.tools.getToolsForAgent(speaker.id, {
+          conversationAgentId: conv.id,
+          userId: params.userId,
+          modelSupportsVision: subVisionSupported,
+        });
+        let allPermitted = readPermitted();
+        const boxEnv = this.deps.resolvePromptBoxEnv(conv.id, params.userId, allPermitted);
         const timeoutMs = params.timeoutMs ?? (params.background ? 600_000 : 300_000);
         const shouldBubbleApprovals = params.bubbleApprovals === true;
         let deadlineMs = Date.now() + Math.max(5_000, timeoutMs);
@@ -393,12 +399,7 @@ export class WorkerLoop {
         let tools: ToolSpec[];
         let initialForkSentState: SentPrefixState | null = null;
         let shareParentCacheKey = false;
-        const readPermitted = () => this.deps.tools.getToolsForAgent(speaker.id, {
-          conversationAgentId: conv.id,
-          userId: params.userId,
-          modelSupportsVision: subVisionSupported,
-        });
-        let allPermitted = readPermitted();
+        const partitionOptions = this.deps.history.getDeferredPartitionOptions(conv.id, speaker, false, params.userId);
         const buildWorkerCandidateTools = (useDomainFilter: boolean): ToolSpec[] => {
           const base = allPermitted.filter((t) => !excludedTools.has(t.name));
           if (!useDomainFilter) return base;
@@ -437,7 +438,7 @@ export class WorkerLoop {
           tools = partitionDeferredTools(
             isFork ? allPermitted : buildWorkerCandidateTools(false),
             activated,
-            this.deps.history.getDeferredPartitionOptions(conv.id, speaker),
+            partitionOptions,
           ).activeTools;
         } else if (isFork) {
           const parentDualBrain = this.deps.isDualBrainFrontdeskEnabled(params.userId, conv.id) && !conv.isGroup;
@@ -464,7 +465,6 @@ export class WorkerLoop {
               scenario: subScenario,
               modelSupportsVision: subVisionSupported,
               ...boxEnv,
-              permittedTools: allPermitted,
             });
             const recentTail = parentMsgs
               .filter(
@@ -508,7 +508,7 @@ export class WorkerLoop {
             const fallbackParentTools = partitionDeferredTools(
               allPermitted,
               this.deps.history.getEffectiveActivatedTools(conv.id),
-              this.deps.history.getDeferredPartitionOptions(conv.id, speaker),
+              partitionOptions,
             ).activeTools;
             tools =
               cachedParent?.tools && cachedParent.tools.length > 0
@@ -542,7 +542,7 @@ export class WorkerLoop {
           const workerPartitioned = partitionDeferredTools(
             buildWorkerCandidateTools(true),
             getWorkerActivatedTools(),
-            this.deps.history.getDeferredPartitionOptions(conv.id, speaker),
+            partitionOptions,
           );
           const assembled = this.deps.prompts.assemble({
             role: params.subagentType,
@@ -553,7 +553,6 @@ export class WorkerLoop {
             scenario: subScenario,
             modelSupportsVision: subVisionSupported,
             ...boxEnv,
-            permittedTools: allPermitted,
             extraRuntimeSections: this.deps.history.buildExtraRuntimeSections(conv.id, workerPartitioned.deferredCatalog, {
               speaker,
             }),

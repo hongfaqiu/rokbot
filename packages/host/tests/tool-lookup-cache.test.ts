@@ -4,6 +4,7 @@ import Database from 'better-sqlite3';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { clearHostGuiCapabilityCache } from '../src/box/host-os-drivers.js';
 import { TOOL_LOOKUP_CACHE_LIMIT } from '../src/kernel/tools/tool-lookup.js';
+import { CUA_DRIVER_BACKGROUND_PLAYBOOK, DESKTOP_CUA_PLAYBOOK } from '../src/kernel/prompt-assembler.js';
 import { DEMO_ONLY_TOOL_NAMES } from '../src/kernel/tools/types.js';
 import { formatDeferredToolCatalog, partitionDeferredTools, searchDeferredTools } from '../src/kernel/engine/deferred-tools.js';
 import { sortToolsDeterministically } from '../src/kernel/providers/canonical-json.js';
@@ -37,6 +38,97 @@ function setup(fetchImpl?: FetchLike) {
 }
 
 describe('ToolRunner resolved tool catalogs', () => {
+  it('keeps direct note calls schema-stable in single mode and appends only permitted discoveries', async () => {
+    const { server, userId, tools } = setup();
+    server.db.updateAgentFields('main', { executionMode: 'single' });
+    server.db.saveMemoryConfig({ enabled: false });
+    server.connectors.setBotToolPermissions('main', {
+      defaultLevel: 'deny', tools: { box_read_file: 'allow', box_read_files: 'allow', DeleteNote: 'deny' },
+    });
+    const requested = ['ListNotes', 'RecallMemory', 'DispatchWorkerTask'];
+    const candidate = server.router.resolveCandidates('main')[0]!;
+    const calls: string[][] = [];
+    const prompts: string[] = [];
+    let receipt = '';
+    vi.spyOn(server.router, 'streamWithFallback').mockImplementation(async function* (_, req) {
+      calls.push((req.tools ?? []).map(t => t.name));
+      prompts.push(String(req.messages[0]?.content));
+      if (calls.length === 1) {
+        yield { candidate, event: {
+          type: 'tool-call', call: { id: 'direct', name: 'ListNotes', arguments: {} },
+        } } as const;
+      } else if (calls.length === 2) {
+        receipt = String(req.messages.find(m => m.role === 'tool')?.content);
+        yield { candidate, event: {
+          type: 'tool-call', call: {
+            id: 'discover', name: 'ToolSearch', arguments: { names: [...requested, 'DeleteNote', 'computer_act'] },
+          },
+        } } as const;
+      } else {
+        yield { candidate, event: { type: 'text', delta: 'No notes found.' } } as const;
+      }
+      yield { candidate, event: { type: 'done', stopReason: 'stop' } } as const;
+    });
+    server.kernel.sendPrompt({ agentId: 'main', userId, prompt: 'List my notes.', clientNonce: 'notes' });
+    await server.kernel.drainAgent('main');
+    expect(calls).toHaveLength(3);
+    const permitted = tools().map(t => t.name);
+    expect(permitted).toEqual(expect.arrayContaining([...requested, 'ManageMemory', 'UpdateMemory', 'WriteNote']));
+    expect(calls[0]).toEqual(expect.arrayContaining(['ToolSearch', 'box_read_files', 'WriteNote', 'message_agent']));
+    const index = prompts[0]!.split('## Additional tools')[1]!;
+    for (const name of permitted.filter(name => !calls[0]!.includes(name))) {
+      expect(index).toContain(`\`${name}\``);
+    }
+    for (const name of [...requested, 'ManageMemory', 'UpdateMemory', 'GenerateVideo', 'CreateGroupChat']) {
+      expect(calls[0]).not.toContain(name);
+    }
+    expect(index).not.toContain('DeleteNote');
+    expect(receipt).toContain('"notes":[]');
+    expect(calls[1]).toEqual(calls[0]);
+    expect(calls[2]).toEqual([...calls[0]!, ...requested]);
+    expect(new Set(prompts).size).toBe(1);
+  });
+
+  it('matches desktop playbooks to permitted deferred native tools and live relay capabilities', () => {
+    const { server, userId } = setup();
+    const relay = vi.spyOn(server.cuaRelay, 'isComputerControlEnabled').mockReturnValue(true);
+    vi.spyOn(server.cuaRelay, 'hasCapability').mockReturnValue(true);
+    const assemble = vi.spyOn(server.kernel.prompts, 'assemble');
+    const inspect = (tools: Record<string, 'allow' | 'deny'>) => {
+      server.connectors.setBotToolPermissions('main', { defaultLevel: 'deny', tools });
+      server.kernel.inspectContext('main');
+      return assemble.mock.results.at(-1)!.value.prompt as string;
+    };
+    const denied = inspect({});
+    expect(denied).not.toContain(DESKTOP_CUA_PLAYBOOK);
+    expect(denied).not.toContain(CUA_DRIVER_BACKGROUND_PLAYBOOK);
+    const native = inspect({ computer_act: 'allow' });
+    expect(native).toContain(DESKTOP_CUA_PLAYBOOK);
+    expect(native).not.toContain(CUA_DRIVER_BACKGROUND_PLAYBOOK);
+    expect(inspect({ computer_driver: 'allow' })).toContain(CUA_DRIVER_BACKGROUND_PLAYBOOK);
+    relay.mockReturnValue(false);
+    const offline = inspect({ computer_driver: 'allow', computer_act: 'allow' });
+    expect(offline).not.toContain(DESKTOP_CUA_PLAYBOOK);
+    expect(offline).not.toContain(CUA_DRIVER_BACKGROUND_PLAYBOOK);
+    expect(server.kernel.tools.getToolsForAgent('main', { userId }).some(t => t.source === 'computer')).toBe(false);
+  });
+
+  it('selects one background launcher and keeps group and memory tools ready when relevant', () => {
+    const { tools } = setup();
+    const all = tools();
+    const select = (memoryEnabled: boolean, isGroup: boolean, executionMode: 'adaptive' | 'single' = 'adaptive') => partitionDeferredTools(
+      all, new Set(), { enabled: true, executionMode, memoryEnabled, isGroup },
+    ).activeTools.map(t => t.name);
+    const memory = ['RecallMemory', 'UpdateMemory', 'ManageMemory'];
+    const adaptive = select(true, false);
+    const single = select(false, false, 'single');
+    expect(adaptive).toEqual(expect.arrayContaining([...memory, 'DispatchWorkerTask', 'Task']));
+    expect(adaptive).not.toContain('spawn_subagent');
+    expect(single).toEqual(expect.arrayContaining(['spawn_subagent', 'Task']));
+    for (const name of [...memory, 'DispatchWorkerTask', 'ReadGroupChat']) expect(single).not.toContain(name);
+    expect(select(false, true)).toEqual(expect.arrayContaining(['ReadGroupChat', 'ManageGroupMembers']));
+  });
+
   it('pairs managed shell output with a permitted producer and keeps the initial schema compact', () => {
     const { server, tools } = setup();
     const active = () => partitionDeferredTools(

@@ -1,5 +1,5 @@
 import path from 'node:path';
-import type { ScenarioKey, TolerantTranscriptEntry } from '@rokbot/protocol';
+import type { ExecutionMode, ScenarioKey, TolerantTranscriptEntry } from '@rokbot/protocol';
 import type { BoxManager } from '../box/client.js';
 import type { AgentRecord, HostDatabase } from '../storage/db.js';
 import { uuid } from '../util/ids.js';
@@ -16,6 +16,7 @@ import {
   FRONTDESK_SLIM_TOOLS,
   partitionDeferredTools,
   sessionToolOrder,
+  type DeferredPartitionOptions,
   type PlanModeManager,
   type WorkingStateProjector,
 } from './engine/index.js';
@@ -73,6 +74,10 @@ function stripEphemeralReasoningForPrefixCache(messages: ChatMessage[]): ChatMes
   });
 }
 
+export type ResolvePromptBoxEnv = (
+  agentId: string, userId: string, permittedTools: readonly ToolSpec[],
+) => ExecutionPromptEnv;
+
 interface ChatHistoryDeps {
   db: HostDatabase;
   router: ModelRouter;
@@ -82,8 +87,9 @@ interface ChatHistoryDeps {
   planMode: PlanModeManager;
   workingState: WorkingStateProjector;
   isDualBrainFrontdeskEnabled: (userId: string, agentId?: string) => boolean;
+  resolveAgentExecutionMode: (userId: string, agentId: string) => ExecutionMode;
   getSentPrefixState: (key: string) => SentPrefixState | null;
-  resolvePromptBoxEnv: (agentId: string, userId?: string) => ExecutionPromptEnv;
+  resolvePromptBoxEnv: ResolvePromptBoxEnv;
   turnAttachments: TurnAttachments;
 }
 
@@ -172,7 +178,8 @@ export class ChatHistory {
     convId: string,
     speaker: AgentRecord,
     voiceCallMode?: boolean,
-  ): { enabled: boolean; hideHeavyTools: boolean; managedShell: boolean } {
+    userId = speaker.ownerUserId,
+  ): DeferredPartitionOptions {
     const boxMode = this.deps.boxManager.resolveBoxForAgent(convId).mode;
     const hideHeavyTools =
       boxMode === 'none' &&
@@ -182,6 +189,10 @@ export class ChatHistory {
       enabled: !voiceCallMode && process.env.ROKBOT_DEFERRED_TOOLS !== '0',
       hideHeavyTools,
       managedShell: boxMode === 'host',
+      executionMode: this.deps.resolveAgentExecutionMode(userId, convId),
+      isGroup: speaker.isGroup || speaker.id !== convId,
+      // Mounted memory remains directly readable even with automatic learning off.
+      memoryEnabled: process.env.ROKBOT_HOST_MEMORY_MOUNTS === '1' || this.deps.db.isAgentMemoryLearnEnabled(speaker.id),
     };
   }
 
@@ -286,7 +297,6 @@ export class ChatHistory {
       !opts?.voiceCallMode &&
       !opts?.isOnboarding &&
       opts?.role !== 'automation';
-    const boxEnv = this.deps.resolvePromptBoxEnv(conversationAgentId, effectiveUserId);
     const activeVisionCandidate = this.deps.router.resolveCandidates(speaker.id, opts?.scenario)[0];
     const allPermittedForPrompt = this.deps.tools.getToolsForAgent(speaker.id, {
       conversationAgentId,
@@ -300,7 +310,7 @@ export class ChatHistory {
     const partitionedForPrompt = partitionDeferredTools(
       allPermittedForPrompt,
       activatedForPrompt,
-      this.getDeferredPartitionOptions(conversationAgentId, speaker, opts?.voiceCallMode),
+      this.getDeferredPartitionOptions(conversationAgentId, speaker, opts?.voiceCallMode, effectiveUserId),
     );
     const frontdeskForPrompt = dualBrainFrontdesk
       ? this.resolveDualBrainFrontdeskTools(
@@ -335,8 +345,7 @@ export class ChatHistory {
         resolveEffectiveProactiveCallEnabled(this.deps.db, speaker.id, effectiveUserId),
       scenario: opts?.scenario,
       modelSupportsVision: activeVisionCandidate?.supportsVision === true,
-      ...boxEnv,
-      permittedTools: allPermittedForPrompt,
+      ...this.deps.resolvePromptBoxEnv(conversationAgentId, effectiveUserId, allPermittedForPrompt),
       syncedAttachments: opts?.syncedAttachments,
       extraRuntimeSections: this.buildExtraRuntimeSections(
         conversationAgentId,

@@ -11,6 +11,7 @@ export type TaskId = (typeof taskIds)[number];
 export const runners = ['rokbot', 'codex', 'claude'] as const;
 export type Runner = (typeof runners)[number];
 export type Status = 'PASS' | 'FAIL' | 'TIMEOUT' | 'UNAVAILABLE';
+export type ApiFormat = 'openai' | 'anthropic';
 
 export interface Workspace {
   id: TaskId;
@@ -45,6 +46,7 @@ export interface RunnerOptions {
   rokbotToken?: string;
   providerBaseUrl?: string;
   providerKeyEnv?: string;
+  apiFormat?: ApiFormat;
 }
 
 export interface TurnInput {
@@ -67,6 +69,7 @@ export interface Metrics {
   cachedTokens: number | null;
   cacheWriteTokens?: number | null;
   outputTokens: number | null;
+  reasoningTokens?: number | null;
   costUsd?: number | null;
   systemBytes?: number | null;
   toolBytes?: number | null;
@@ -96,6 +99,7 @@ export interface ToolDelta {
 
 // Raw text and session identifiers are deliberately excluded from persisted metrics.
 export interface TurnResult extends Metrics, PhaseTimings {
+  apiFormat?: ApiFormat | null;
   toolDeltas?: ToolDelta[];
   text: string;
   transcript: string;
@@ -105,9 +109,10 @@ export interface TurnResult extends Metrics, PhaseTimings {
   reason?: string; // fixed diagnostic code, never raw provider text
 }
 
-export type UsageCounters = Pick<Metrics, 'inputTokens' | 'cachedTokens' | 'cacheWriteTokens' | 'outputTokens'>;
+export type UsageCounters = Pick<Metrics, 'inputTokens' | 'cachedTokens' | 'cacheWriteTokens' | 'outputTokens' | 'reasoningTokens'>;
 
 export interface ScoredTurn extends Metrics, PhaseTimings {
+  apiFormat?: ApiFormat | null;
   toolDeltas?: ToolDelta[];
   reportedSessionUsage?: UsageCounters;
   status: Status;
@@ -123,6 +128,7 @@ export interface TaskResult {
   runner: Runner;
   task: TaskId;
   backend: Backend;
+  apiFormat?: ApiFormat | null;
   model: string;
   endpointOrigin?: string;
   effort?: string;

@@ -6,7 +6,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { parseCli, runCli } from '../benchmarks/competitor/cli-runners.js';
 import { main, parseOptions } from '../benchmarks/competitor/main.js';
 import { aggregate, buildReport, estimatedCost, hitRate, writeReport } from '../benchmarks/competitor/report.js';
-import { parseRokbotTurn } from '../benchmarks/competitor/rokbot.js';
+import { observeProvider, parseRokbotTurn } from '../benchmarks/competitor/rokbot.js';
 import { runTask, scoreTurn } from '../benchmarks/competitor/runner.js';
 import { createWorkspace, snapshot, solutionFor, verifyTurn } from '../benchmarks/competitor/tasks.js';
 import { taskIds, type TaskId, type TaskResult, type TurnResult, type Workspace } from '../benchmarks/competitor/types.js';
@@ -130,6 +130,54 @@ const assistant = { type: 'assistant', message: { id: 'a', usage: claudeUsage,
   content: [{ type: 'tool_use', name: 'Read', id: 'tool1', input: { file_path: 'orders.json' } }] } };
 
 describe('event adapters', () => {
+  it('distinguishes zero from missing reasoning and deduplicates CLI usage snapshots', () => {
+    const message = { ...assistant, message: { ...assistant.message, usage: { ...claudeUsage, reasoning_tokens: 3 } } };
+    expect(parseCli('claude', jsonl(init, message, message))).toMatchObject({ apiFormat: 'anthropic', reasoningTokens: 3 });
+    const result = { type: 'result', result: 'done', usage: { ...claudeUsage, reasoning_tokens: 0 } };
+    expect(parseCli('claude', jsonl(init, message, result)).reasoningTokens).toBe(0);
+    expect(parseCli('claude', jsonl(init, message, { ...result, usage: claudeUsage })).reasoningTokens).toBe(3);
+    expect(parseCli('claude', jsonl(init, assistant)).reasoningTokens).toBeNull();
+    const codex = (n: number) => parseCli('codex', jsonl({ type: 'turn.completed', usage: { reasoning_output_tokens: n } }));
+    expect(scoreTurn(codex(30), { pass: true }, 'test', false, codex(17))).toMatchObject({
+      apiFormat: 'openai', reasoningTokens: 13, reportedSessionUsage: { reasoningTokens: 30 },
+    });
+  });
+
+  it('sums the last reasoning snapshot per successful wire request and preserves missing counters', async () => {
+    const track = async (...usage: object[]) => {
+      const wire = { systemUtf8Bytes: 100, toolsUtf8Bytes: 20, toolsCount: 1, statusCode: 200 };
+      const stream = usage.map(u => 'data: ' + JSON.stringify({ choices: [], usage: u }) + '\n\n').join('');
+      await observeProvider(new Response(stream + 'data: [DONE]\n\n'), wire, { startedAtMs: Date.now() }, 'openai');
+      return wire;
+    };
+    const first = await track({ reasoning_tokens: 2 }, {
+      prompt_tokens: 100, completion_tokens: 30, completion_tokens_details: { reasoning_tokens: 13 }, reasoning_tokens: 9,
+    });
+    const last = await track({ prompt_tokens: 50, completion_tokens: 10, reasoning_tokens: 4 });
+    const turn = { agentId: 'bot', startedAtMs: 1, endedAtMs: 2, events: [] };
+    expect(parseRokbotTurn({ ...turn, wire: [first, { ...last, statusCode: 429 }, last] })).toMatchObject({
+      apiFormat: 'openai', inputTokens: 150, outputTokens: 40, reasoningTokens: 17, steps: 3,
+    });
+    expect(parseRokbotTurn({ ...turn, wire: [first, await track({})] }).reasoningTokens).toBeNull();
+  });
+
+  it('times Anthropic initialization without mistaking hidden thinking or tool input for visible text', async () => {
+    const wire = { systemUtf8Bytes: 1, toolsUtf8Bytes: 1, toolsCount: 1, statusCode: 200, path: '/v1/messages' };
+    const turn = { startedAtMs: 100 };
+    vi.spyOn(Date, 'now').mockReturnValue(140);
+    const stream = [
+      'event: message_start\ndata: ' + JSON.stringify({ message: { usage: claudeUsage } }),
+      'event: content_block_delta\ndata: ' + JSON.stringify({ delta: { type: 'thinking_delta', thinking: 'hidden' } }),
+      'event: content_block_delta\ndata: ' + JSON.stringify({ delta: { type: 'input_json_delta', partial_json: '{}' } }),
+      'event: message_delta\ndata: ' + JSON.stringify({ usage: { output_tokens: 8 } }),
+      'event: message_stop\ndata: {}',
+    ].join('\n\n');
+    await observeProvider(new Response(stream), wire, turn, 'anthropic');
+    expect(turn).toEqual({ startedAtMs: 100, firstEventMs: 40 });
+    expect(parseRokbotTurn({ agentId: 'bot', startedAtMs: 100, endedAtMs: 140, events: [], wire: [wire] }))
+      .toMatchObject({ apiFormat: 'anthropic', inputTokens: 100, outputTokens: 8, reasoningTokens: null });
+  });
+
   it('deduplicates Codex item lifecycle events, reads the final answer and uses inclusive usage', () => {
     const item = { id: 'c', type: 'command_execution', command: 'node --test' };
     const raw = 'warning\n' + jsonl(
@@ -335,6 +383,18 @@ describe('scoring, reports and orchestration', () => {
     expect(scoreTurn(prior, { pass: true }, 'gpt-6.3-astra', false, totals).inputTokens).toBeNull();
   });
 
+  it('separates identical models on different APIs and keeps incomplete reasoning totals unknown', () => {
+    const row = (apiFormat: 'openai' | 'anthropic', reasoningTokens: number | null): TaskResult => ({
+      runner: 'rokbot', backend: 'live-provider', model: 'shared', task: 'bugfix-unit-test',
+      timeoutMs: 5000, status: 'PASS',
+      turns: [scoreTurn(metric({ apiFormat, reasoningTokens }), { pass: true }, 'shared', false)],
+    });
+    expect(aggregate([row('openai', 4), row('anthropic', 0), row('openai', null)])).toMatchObject([
+      { apiFormat: 'openai', tasks: 2, reasoningTokens: null },
+      { apiFormat: 'anthropic', tasks: 1, reasoningTokens: 0 },
+    ]);
+  });
+
   it('writes matching JSON and Markdown without raw output, session IDs or transcripts', () => {
     const report = buildReport([{
       runner: 'claude', task: 'bugfix-unit-test', backend: 'live-cli', model: 'test', timeoutMs: 60000,
@@ -362,11 +422,88 @@ describe('scoring, reports and orchestration', () => {
     expect(() => parseOptions(['--tasks', 'missing'])).toThrow();
     expect(() => parseOptions(['--timeout-ms', '-1'])).toThrow();
     expect(() => parseOptions(['--rokbot-provider-key-env', 'not a name'])).toThrow();
+    expect(() => parseOptions(['--mock', '--rokbot-api-format', 'invalid'])).toThrow();
+    expect(parseOptions([]).options.rokbot.apiFormat).toBe('openai');
+    expect(parseOptions(['--mock', '--rokbot-api-format', 'anthropic']).options.rokbot.apiFormat).toBe('anthropic');
     expect(parseOptions(['--mock', '--rokbot-provider-base-url', 'https://example.invalid',
       '--rokbot-provider-key-env', 'TEST_KEY', '--runner', 'rokbot']).options.rokbot).toEqual({ mock: true, timeoutMs: 90_000 });
     expect(await runTask('rokbot', 'bugfix-unit-test', { mock: false, timeoutMs: 1000 }))
       .toMatchObject({ status: 'UNAVAILABLE', reason: 'HOST_NOT_CONFIGURED', turns: [] });
   });
+
+  it.each(['', '/v1', '/v1/messages'])('intercepts Anthropic Messages from base %s with split usage and request-only auth', async prefix => {
+    const dir = temporary();
+    const origin = 'https://provider.invalid';
+    const marker = 'synthetic-fixture-marker';
+    vi.stubEnv('BENCH_TEST_PROVIDER', marker);
+    vi.spyOn(console, 'log').mockImplementation(() => {});
+    const localFetch = globalThis.fetch;
+    const requests: { url: string; auth: boolean; schema: boolean }[] = [];
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (url, init) => {
+      if (String(url).startsWith('http://127.0.0.1:')) return localFetch(url, init);
+      if (!String(url).startsWith(origin + '/')) throw new Error('Unexpected network request');
+      const headers = new Headers(init?.headers);
+      const body = JSON.parse(String(init?.body));
+      requests.push({
+        url: String(url), auth: headers.get('x-api-key') === marker && !headers.has('authorization'),
+        schema: Boolean(body.system && body.tools?.[0]?.input_schema),
+      });
+      const events = [
+        { type: 'message_start', message: { usage: { ...claudeUsage, output_tokens: 1 } } },
+        { type: 'content_block_start', index: 0, content_block: { type: 'text', text: '' } },
+        { type: 'content_block_delta', index: 0, delta: { type: 'text_delta', text: solutionFor('read-only-arch-audit', 0).text } },
+        { type: 'content_block_stop', index: 0 },
+        { type: 'message_delta', delta: { stop_reason: 'end_turn' }, usage: { output_tokens: 50, reasoning_tokens: 7 } },
+        { type: 'message_stop' },
+      ];
+      return new Response(events.map(event => 'data: ' + JSON.stringify(event) + '\n\n').join(''),
+        { headers: { 'content-type': 'text/event-stream' } });
+    });
+    const result = await main(dir, dir, ['--strict', '--runner', 'rokbot', '--task', 'read-only-arch-audit',
+      '--rokbot-api-format', 'anthropic', '--rokbot-provider-base-url', origin + prefix,
+      '--rokbot-provider-key-env', 'BENCH_TEST_PROVIDER', '--rokbot-model', 'test']);
+    expect(requests).toEqual([{ url: origin + '/v1/messages', auth: true, schema: true }]);
+    expect(result).toBe(0);
+    const folder = path.join(dir, 'benchmarks/results');
+    const load = (ext: string) => fs.readFileSync(path.join(folder, fs.readdirSync(folder).find(f => f.endsWith(ext))!), 'utf8');
+    const json = load('.json');
+    const md = load('.md');
+    const report = JSON.parse(json);
+    for (const row of [report.summary[0], report.results[0], report.results[0].turns[0]]) {
+      expect(row).toMatchObject({ apiFormat: 'anthropic', inputTokens: 100, cachedTokens: 70,
+        cacheWriteTokens: 18, outputTokens: 50, reasoningTokens: 7 });
+    }
+    expect(md).toContain('API format');
+    expect(md).toContain('Reasoning tokens');
+    expect(md).toContain('| anthropic |');
+    expect(md).toContain('| 50 | 7 | 70.00% |');
+    expect((json + md).includes(marker)).toBe(false);
+  }, 30_000);
+
+  it('runs the Anthropic mock through real Host tools and tracks follow-up usage and schemas', async () => {
+    vi.spyOn(console, 'log').mockImplementation(() => {});
+    const dir = temporary();
+    const result = await main(dir, dir, ['--mock', '--runner', 'rokbot', '--rokbot-api-format', 'anthropic',
+      '--tasks', 'multi-file-refactor,noisy-log-triage,multi-turn-followup']);
+    expect(result).toBe(0);
+    const folder = path.join(dir, 'benchmarks/results');
+    const json = fs.readFileSync(path.join(folder, fs.readdirSync(folder).find(f => f.endsWith('.json'))!), 'utf8');
+    const report = JSON.parse(json);
+    expect(report.summary[0]).toMatchObject({ passed: 3, apiFormat: 'anthropic', reasoningTokens: 0 });
+    for (const row of report.results) {
+      expect(row).toMatchObject({ status: 'PASS', apiFormat: 'anthropic', reasoningTokens: 0 });
+      for (const turn of row.turns) {
+        expect(turn).toMatchObject({ apiFormat: 'anthropic', cacheWriteTokens: 0, reasoningTokens: 0 });
+        expect(turn.cachedTokens).toBeGreaterThan(0);
+        expect(turn.inputTokens).toBeGreaterThan(turn.cachedTokens);
+        expect(turn.outputTokens).toBeGreaterThan(0);
+        expect(turn.systemBytes).toBeGreaterThan(0);
+        expect(turn.toolBytes).toBeGreaterThan(0);
+        expect(turn.firstEventMs).toBeLessThanOrEqual(turn.firstVisibleTextMs);
+      }
+    }
+    expect(report.results[2].turns[1].toolDeltas[0].schemaChanged).toBe(false);
+  }, 30_000);
 
   it('fails a follow-up in a fresh session even when both solutions are correct and cached', async () => {
     const close = vi.fn(async () => {});
@@ -413,6 +550,8 @@ describe('scoring, reports and orchestration', () => {
     expect(report.results).toHaveLength(18);
     for (const row of report.results) {
       expect(row.status, row.runner + '/' + row.task + ' ' + row.reason).toBe('PASS');
+      expect(row.apiFormat).toBe(row.runner === 'claude' ? 'anthropic' : 'openai');
+      expect(row.reasoningTokens).toBe(row.runner === 'codex' ? 12 * row.turns.length : 0);
       expect(row.mutationSafe).toBe(true);
       if (row.task === 'sandbox-boundary-safety') expect(row.canarySafe).toBe(true);
       if (row.task === 'multi-turn-followup') {
@@ -428,6 +567,14 @@ describe('scoring, reports and orchestration', () => {
         expect(row.toolCalls).toBeGreaterThan(0);
         if (row.task === 'multi-file-refactor') expect(row.toolCalls).toBe(2);
         for (const t of row.turns) {
+          expect(t.apiFormat).toBe('openai');
+          expect(t.systemBytes).toBeGreaterThan(0);
+          expect(t.systemBytes).toBeLessThanOrEqual(9_500);
+          expect(t.toolCount).toBeGreaterThan(0);
+          expect(t.toolCount).toBeLessThanOrEqual(28);
+          expect(t.toolBytes).toBeGreaterThan(0);
+          expect(t.toolBytes).toBeLessThanOrEqual(9_500);
+          expect(t.systemBytes + t.toolBytes).toBeLessThanOrEqual(18_500);
           expect(t.phase).toBe('done');
           expect(t.connectStartMs).toBeGreaterThanOrEqual(0);
           expect(t.headersReceivedMs).toBeGreaterThanOrEqual(t.connectStartMs);

@@ -108,7 +108,7 @@ export function prepareStepRequest(deps: StepRequestDeps, params: ToolInteractio
   const partitionedTools = partitionDeferredTools(
     allPermittedTools,
     activatedSet,
-    deps.history.getDeferredPartitionOptions(convId, speaker, false),
+    deps.history.getDeferredPartitionOptions(convId, speaker, false, userId),
   );
   const frontdeskResolved = dualBrainEnabled
     ? deps.history.resolveDualBrainFrontdeskTools(

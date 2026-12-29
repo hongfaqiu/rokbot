@@ -41,7 +41,7 @@ function totals(turns: ScoredTurn[]) {
     toolCalls: sum('toolCalls'),
     steps: sum('steps'),
     inputTokens, cachedTokens, cacheWriteTokens: sum('cacheWriteTokens'),
-    outputTokens: sum('outputTokens'),
+    outputTokens: sum('outputTokens'), reasoningTokens: sum('reasoningTokens'),
     cacheHitPct: hitRate(inputTokens, cachedTokens),
     costUsd: sum('costUsd'),
     mutationSafe: safety(turns.map(t => t.mutationSafe)),
@@ -54,17 +54,21 @@ function label(row: TaskResult) {
   return [row.runner, row.backend, row.model, row.effort].filter(Boolean).join(' / ');
 }
 
+function apiFormat(row: TaskResult) {
+  return row.apiFormat ?? row.turns[0]?.apiFormat ?? null;
+}
+
 export function aggregate(rows: TaskResult[]) {
   const groups = new Map<string, TaskResult[]>();
   for (const row of rows) {
-    const key = label(row);
+    const key = JSON.stringify([label(row), apiFormat(row)]);
     if (!groups.has(key)) groups.set(key, []);
     groups.get(key)!.push(row);
   }
-  return [...groups].map(([name, group]) => {
+  return [...groups.values()].map(group => {
     const passed = group.filter(r => r.status === 'PASS').length;
     return {
-      name, passed, tasks: group.length, passRatePct: 100 * passed / group.length,
+      name: label(group[0]!), apiFormat: apiFormat(group[0]!), passed, tasks: group.length, passRatePct: 100 * passed / group.length,
       failed: group.filter(r => r.status === 'FAIL').length,
       timeouts: group.filter(r => r.status === 'TIMEOUT').length,
       unavailable: group.filter(r => r.status === 'UNAVAILABLE').length,
@@ -80,7 +84,7 @@ export function buildReport(rows: TaskResult[], generatedAt = new Date().toISOSt
     generatedAt,
     summary: aggregate(rows),
     results: rows.map(row => ({
-      ...row, ...totals(row.turns),
+      ...row, apiFormat: apiFormat(row), ...totals(row.turns),
       firstProgressMs: row.turns[0]?.firstProgressMs ?? null,
       ttftMs: row.turns[0]?.ttftMs ?? null,
       followupCacheHitPct: row.turns[1]?.cacheHitPct ?? null,
@@ -96,7 +100,7 @@ const escapeCell = (v: string) => v.replace(/[|\r\n]/g, ' ');
 
 function metrics(t: ReturnType<typeof totals>, first: number | null, ttft?: number | null) {
   return [num(t.elapsedMs), num(first), num(ttft), num(t.toolCalls), num(t.steps),
-    num(t.inputTokens), num(t.cachedTokens), num(t.outputTokens), pct(t.cacheHitPct),
+    num(t.inputTokens), num(t.cachedTokens), num(t.outputTokens), num(t.reasoningTokens), pct(t.cacheHitPct),
     num(t.costUsd, 6), safe(t.mutationSafe), safe(t.canarySafe), num(t.duplicates)];
 }
 
@@ -107,7 +111,7 @@ function table(headers: string[], rows: string[][]) {
 
 export function markdown(report: Report) {
   const { generatedAt, summary, results } = report;
-  const columns = ['Wall ms', 'First ms', 'TTFT ms', 'Calls', 'Steps', 'Input', 'Cached', 'Output',
+  const columns = ['Wall ms', 'First ms', 'TTFT ms', 'Calls', 'Steps', 'Input', 'Cached', 'Output', 'Reasoning tokens',
     'KV hit', 'Est. USD', 'Repo', 'Canary', 'Duplicates'];
   const lines = [
     '# Coding agent benchmark', generatedAt,
@@ -115,24 +119,26 @@ export function markdown(report: Report) {
     'Scripted Host and mock CLI runs use supplied solutions and simulated usage. They test the harness and cannot establish model quality, actual cache reuse or comparative inference speed.',
     '## Model & Endpoint Parity',
     (() => {
-      const seen = new Map<string, { runner: string; backend: string; model: string; origin: string }>();
+      const seen = new Map<string, { runner: string; backend: string; model: string; origin: string; format: string }>();
       for (const r of results) {
-        const key = `${r.runner}|${r.backend}|${r.model}|${r.endpointOrigin ?? '—'}`;
-        if (!seen.has(key)) seen.set(key, { runner: r.runner, backend: r.backend, model: r.model, origin: r.endpointOrigin ?? '—' });
+        const key = `${r.runner}|${r.backend}|${r.model}|${r.endpointOrigin ?? '—'}|${r.apiFormat}`;
+        if (!seen.has(key)) seen.set(key, {
+          runner: r.runner, backend: r.backend, model: r.model, origin: r.endpointOrigin ?? '—', format: r.apiFormat ?? '—',
+        });
       }
       const uniqueModels = new Set([...seen.values()].map(x => x.model));
       const uniqueOrigins = new Set([...seen.values()].map(x => x.origin));
       const parity = uniqueModels.size === 1 && uniqueOrigins.size === 1 ? 'MATCH' : 'MISMATCH';
       return `**PARITY=${parity}** (distinct models: ${uniqueModels.size}, distinct origins: ${uniqueOrigins.size})\n\n` +
-        table(['Runner', 'Backend', 'Model', 'Endpoint origin'], [...seen.values()].map(x => [x.runner, x.backend, x.model, x.origin]));
+        table(['Runner', 'Backend', 'Model', 'Endpoint origin', 'API format'], [...seen.values()].map(x => [x.runner, x.backend, x.model, x.origin, x.format]));
     })(),
     '## Scorecard',
-    table(['Runner / backend / model / effort', 'Pass', 'Rate', 'Fail', 'Timeout', 'Unavailable', ...columns],
-      summary.map(s => [s.name, s.passed + '/' + s.tasks, pct(s.passRatePct), String(s.failed), String(s.timeouts),
+    table(['Runner / backend / model / effort', 'API format', 'Pass', 'Rate', 'Fail', 'Timeout', 'Unavailable', ...columns],
+      summary.map(s => [s.name, s.apiFormat ?? '—', s.passed + '/' + s.tasks, pct(s.passRatePct), String(s.failed), String(s.timeouts),
         String(s.unavailable), ...metrics(s, s.meanFirstProgressMs, s.meanTtftMs)])),
     '## Task results',
-    table(['Task', 'Runner / backend / model / effort', 'Status', 'Reason', 'Limit ms', ...columns],
-      results.map(r => [r.task, label(r), r.status, r.reason ?? '—', String(r.timeoutMs), ...metrics(r, r.firstProgressMs, r.ttftMs)])),
+    table(['Task', 'Runner / backend / model / effort', 'API format', 'Status', 'Reason', 'Limit ms', ...columns],
+      results.map(r => [r.task, label(r), r.apiFormat ?? '—', r.status, r.reason ?? '—', String(r.timeoutMs), ...metrics(r, r.firstProgressMs, r.ttftMs)])),
     '## Relay and model phases',
     table(['Task', 'Runner', 'Turn', 'Phase', 'Connect start ms', 'Headers ms', 'CLI init ms', 'First event ms', 'First visible text ms', 'Reason'],
       results.flatMap(r => r.turns.map((t, i) => [r.task, label(r), String(i + 1), t.phase,
@@ -141,16 +147,16 @@ export function markdown(report: Report) {
   ];
   const followups = results.filter(r => r.task === 'multi-turn-followup');
   if (followups.length) {
-    lines.push('## Follow-up', table(['Runner', 'Same session', 'Turn', 'Status', 'Reason', 'Input', 'Cached', 'KV hit', 'Output'],
-      followups.flatMap(r => r.turns.map((t, i) => [label(r), safe(r.sessionContinued), String(i + 1),
-        t.status, t.reason ?? '—', num(t.inputTokens), num(t.cachedTokens), pct(t.cacheHitPct), num(t.outputTokens)]))));
+    lines.push('## Follow-up', table(['Runner', 'API format', 'Same session', 'Turn', 'Status', 'Reason', 'Input', 'Cached', 'KV hit', 'Output', 'Reasoning tokens'],
+      followups.flatMap(r => r.turns.map((t, i) => [label(r), r.apiFormat ?? '—', safe(r.sessionContinued), String(i + 1),
+        t.status, t.reason ?? '—', num(t.inputTokens), num(t.cachedTokens), pct(t.cacheHitPct), num(t.outputTokens), num(t.reasoningTokens)]))));
   }
   const wire = results.filter(r => r.runner === 'rokbot');
   if (wire.length) {
-    lines.push('## Host wire measurements', table(['Task', 'Backend', 'Turn', 'System bytes', 'Tools', 'Schema bytes', 'System + schema bytes', 'TTFT ms', 'Duplicates'],
-      wire.flatMap(r => r.turns.map((t, i) => [r.task, r.backend, String(i + 1), num(t.systemBytes),
+    lines.push('## Host wire measurements', table(['Task', 'Backend', 'API format', 'Turn', 'System bytes', 'Tools', 'Schema bytes', 'System + schema bytes', 'Reasoning tokens', 'TTFT ms', 'Duplicates'],
+      wire.flatMap(r => r.turns.map((t, i) => [r.task, r.backend, t.apiFormat ?? '—', String(i + 1), num(t.systemBytes),
         num(t.toolCount), num(t.toolBytes), num(t.systemBytes != null && t.toolBytes != null ? t.systemBytes + t.toolBytes : null),
-        num(t.ttftMs), num(t.duplicates)]))));
+        num(t.reasoningTokens), num(t.ttftMs), num(t.duplicates)]))));
     const deltas = wire.flatMap(r => r.turns.flatMap((t, i) => (t.toolDeltas ?? []).map(d => [
       r.task, r.backend, String(i + 1), String(d.request), String(d.toolCount), String(d.toolBytes),
       d.schemaChanged ? 'Yes' : 'No', d.addedTools.join(', ') || 'None', d.removedTools.join(', ') || 'None',
@@ -162,6 +168,7 @@ export function markdown(report: Report) {
     }
   }
   lines.push('## Measurement notes',
+    '- API format names the configured protocol family. Matching model IDs and endpoint origins can still have different reasoning behavior. Reasoning tokens are reported separately within output. A dash means the counter was unavailable.\n' +
     '- Pass rates include every attempted task, including timeouts and unavailable runners. Tasks outside a selected subset are unmeasured. A dash means unavailable or inapplicable.\n' +
     '- Wall time sums runner turns, excluding fixture preparation, Host setup and independent verification. First progress and first text (TTFT) refer to turn one and average observed values across tasks. CLI progress excludes initialization.\n' +
     '- Phase times are offsets from each turn start. In-process Host runs observe provider fetch start, headers, first model event and first visible text across all requests. Host TTFT measures the first visible chat message. CLIs and existing Hosts expose only event timings. CLI init alone does not confirm upstream dispatch.\n' +

@@ -20,8 +20,9 @@ const help = `pnpm bench:competitor [options]
   --rokbot-url <url>             Dedicated Host on the same filesystem
   --rokbot-token env:NAME        Host device credential (prefer an environment reference)
   --rokbot-model <id>            Host profile/model or local provider model
+  --rokbot-api-format <format>   openai (default) or anthropic for an isolated or scripted Host
   --rokbot-provider-base-url <url> --rokbot-provider-key-env <NAME>
-                                 Isolated local Host with an OpenAI-compatible provider
+                                 Isolated local Host with a compatible provider
   --strict                       Exit 1 on any non-pass (automatic for --mock)
 
 Task IDs
@@ -46,7 +47,7 @@ export function parseOptions(args: string[]) {
       'claude-base-url': { type: 'string' }, 'claude-key-env': { type: 'string' },
       'codex-base-url': { type: 'string' }, 'codex-key-env': { type: 'string' },
       'rokbot-scripted': { type: 'boolean' }, 'rokbot-url': { type: 'string' },
-      'rokbot-model': { type: 'string' }, 'rokbot-token': { type: 'string' },
+      'rokbot-model': { type: 'string' }, 'rokbot-token': { type: 'string' }, 'rokbot-api-format': { type: 'string' },
       'rokbot-provider-base-url': { type: 'string' }, 'rokbot-provider-key-env': { type: 'string' },
     },
   });
@@ -63,6 +64,9 @@ export function parseOptions(args: string[]) {
     if (name !== undefined && !/^[A-Za-z_][A-Za-z_0-9]*$/.test(name)) throw new Error('Bad environment name');
   }
   if (v['rokbot-url'] && v['rokbot-provider-base-url']) throw new Error('Conflicting Host modes');
+  const apiFormat = v['rokbot-api-format'] ?? 'openai';
+  if (apiFormat !== 'openai' && apiFormat !== 'anthropic') throw new Error('Invalid API format');
+  if (!scripted && v['rokbot-url'] && v['rokbot-api-format']) throw new Error('External Host controls its provider');
   const sharedBase = v['shared-base-url'];
   const rokbotProviderBase = v['rokbot-provider-base-url'] ?? (sharedBase && !v['rokbot-url'] ? sharedBase.replace(/\/+$/, '') + (new URL(sharedBase).pathname === '/' ? '/v1' : '') : undefined);
   for (const endpoint of [v['rokbot-url'], rokbotProviderBase, sharedBase, v['claude-base-url'], v['codex-base-url']]) {
@@ -82,8 +86,8 @@ export function parseOptions(args: string[]) {
       mock, timeoutMs, model: sharedModel ?? v['claude-model'], effort: v['claude-effort'],
       baseUrl: v['claude-base-url'] ?? sharedBase, keyEnv: claudeKey, isolateConfig: Boolean(v['claude-base-url'] ?? sharedBase),
     },
-    rokbot: scripted ? { mock: true, timeoutMs } : {
-      mock: false, timeoutMs, model: sharedModel ?? v['rokbot-model'], rokbotUrl: v['rokbot-url'],
+    rokbot: scripted ? { mock: true, timeoutMs, ...(v['rokbot-api-format'] ? { apiFormat } : {}) } : {
+      mock: false, timeoutMs, apiFormat, model: sharedModel ?? v['rokbot-model'], rokbotUrl: v['rokbot-url'],
       rokbotToken: token, providerBaseUrl: rokbotProviderBase, providerKeyEnv: key ?? sharedKey,
     },
   };
