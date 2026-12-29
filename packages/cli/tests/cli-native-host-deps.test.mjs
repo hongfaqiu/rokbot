@@ -77,7 +77,7 @@ function writeFakeNpm(dir, { createDep = true } = {}) {
     helper,
     `import fs from 'node:fs';
 import path from 'node:path';
-fs.appendFileSync(${JSON.stringify(path.join(dir, 'npm-calls.log'))}, JSON.stringify({ argv: process.argv.slice(2), cwd: process.cwd() }) + '\\n');
+fs.appendFileSync(${JSON.stringify(path.join(dir, 'npm-calls.log'))}, JSON.stringify({ argv: process.argv.slice(2), cwd: process.cwd(), pathEnv: process.env.PATH || '' }) + '\\n');
 ${createDep ? "fs.mkdirSync(path.join(process.cwd(), 'node_modules', 'better-sqlite3'), { recursive: true });\nfs.writeFileSync(path.join(process.cwd(), 'node_modules', 'better-sqlite3', 'package.json'), '{}');\n" : ''}
 `,
     'utf8',
@@ -91,6 +91,30 @@ ${createDep ? "fs.mkdirSync(path.join(process.cwd(), 'node_modules', 'better-sql
   fs.writeFileSync(sh, `#!/bin/sh\nexec "${process.execPath}" "${helper}" "$@"\n`, { mode: 0o755 });
   fs.chmodSync(sh, 0o755);
   return sh;
+}
+
+/** 建一个假的 node 安装目录：`node` 指向当前测试进程的 node（便于 spawn），同目录放 fake npm。 */
+function makeFakeNodeDir(dir) {
+  fs.mkdirSync(dir, { recursive: true });
+  const nodePath = path.join(dir, process.platform === 'win32' ? 'node.exe' : 'node');
+  try {
+    fs.symlinkSync(process.execPath, nodePath);
+  } catch {
+    return null;
+  }
+  writeFakeNpm(dir);
+  return nodePath;
+}
+
+/** 临时把 process.execPath 指到假的 node 目录（测试 npm 选择逻辑），返回还原函数。 */
+function withExecPath(nodePath) {
+  const prev = process.execPath;
+  const desc = Object.getOwnPropertyDescriptor(process, 'execPath');
+  Object.defineProperty(process, 'execPath', { value: nodePath, configurable: true, writable: true, enumerable: true });
+  return () => {
+    if (desc) Object.defineProperty(process, 'execPath', desc);
+    else process.execPath = prev;
+  };
 }
 
 function readNpmCalls(dir) {
@@ -134,6 +158,7 @@ test('nativeHostRootDir / nativeHostDepsMissing detect the tarball layout', () =
 test('ensureNativeHostDeps runs npm install --omit=dev once when node_modules is missing', () => {
   const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'rokbot-cli-deps-ensure-'));
   const prevPath = process.env.PATH;
+  let restoreExec = null;
   try {
     const hostRoot = path.join(tmpRoot, 'inst', 'host');
     const entry = path.join(hostRoot, 'dist', 'cli.standalone.mjs');
@@ -141,23 +166,59 @@ test('ensureNativeHostDeps runs npm install --omit=dev once when node_modules is
     fs.writeFileSync(entry, '// stub\n');
     fs.writeFileSync(path.join(hostRoot, 'package.json'), JSON.stringify({ name: '@rokbot/host', dependencies: { 'better-sqlite3': '^13.2.0' } }));
 
-    const fakeBin = path.join(tmpRoot, 'fake-bin');
-    writeFakeNpm(fakeBin);
-    process.env.PATH = `${fakeBin}${path.delimiter}${prevPath || ''}`;
+    // 用 fake node 目录（同目录带 fake npm），避免命中本机真实 npm。
+    const fakeNodeDir = path.join(tmpRoot, 'fake-node');
+    const fakeNode = makeFakeNodeDir(fakeNodeDir);
+    if (!fakeNode) return;
+    restoreExec = withExecPath(fakeNode);
+    process.env.PATH = `${path.join(tmpRoot, 'empty-path')}${path.delimiter}${prevPath || ''}`;
 
     const progress = [];
     assert.equal(ensureNativeHostDeps(entry, { onProgress: (m) => progress.push(m) }), true);
     assert.equal(nativeHostDepsMissing(entry), false);
     assert.equal(progress.length, 1);
-    const calls = readNpmCalls(fakeBin);
+    const calls = readNpmCalls(fakeNodeDir);
     assert.equal(calls.length, 1);
     assert.deepEqual(calls[0].argv, ['install', '--omit=dev', '--no-audit', '--no-fund']);
     assert.equal(fs.realpathSync(calls[0].cwd), fs.realpathSync(hostRoot));
 
     // Second call is a no-op once deps are present.
     assert.equal(ensureNativeHostDeps(entry), false);
-    assert.equal(readNpmCalls(fakeBin).length, 1);
+    assert.equal(readNpmCalls(fakeNodeDir).length, 1);
   } finally {
+    if (restoreExec) restoreExec();
+    process.env.PATH = prevPath;
+    fs.rmSync(tmpRoot, { recursive: true, force: true });
+  }
+});
+
+test('ensureNativeHostDeps prefers the npm sibling of process.execPath and puts it first on PATH', () => {
+  const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'rokbot-cli-deps-sibling-'));
+  const prevPath = process.env.PATH;
+  let restoreExec = null;
+  try {
+    const hostRoot = path.join(tmpRoot, 'inst', 'host');
+    const entry = path.join(hostRoot, 'dist', 'cli.standalone.mjs');
+    fs.mkdirSync(path.dirname(entry), { recursive: true });
+    fs.writeFileSync(entry, '// stub\n');
+    fs.writeFileSync(path.join(hostRoot, 'package.json'), JSON.stringify({ name: '@rokbot/host', dependencies: { 'better-sqlite3': '^13.2.0' } }));
+
+    // PATH 里放另一个（更靠前、但不是 execPath 同目录的）fake npm，应被忽略。
+    const pathBin = path.join(tmpRoot, 'path-bin');
+    writeFakeNpm(pathBin);
+    const fakeNodeDir = path.join(tmpRoot, 'node-24', 'bin');
+    const fakeNode = makeFakeNodeDir(fakeNodeDir);
+    if (!fakeNode) return; // 平台不允许 symlink 时跳过
+    process.env.PATH = `${pathBin}${path.delimiter}${prevPath || ''}`;
+    restoreExec = withExecPath(fakeNode);
+
+    assert.equal(ensureNativeHostDeps(entry), true);
+    assert.equal(readNpmCalls(pathBin).length, 0, 'must not use the npm from PATH when a sibling exists');
+    const calls = readNpmCalls(fakeNodeDir);
+    assert.equal(calls.length, 1);
+    assert.equal(calls[0].pathEnv.split(path.delimiter)[0], fakeNodeDir);
+  } finally {
+    if (restoreExec) restoreExec();
     process.env.PATH = prevPath;
     fs.rmSync(tmpRoot, { recursive: true, force: true });
   }
@@ -166,16 +227,28 @@ test('ensureNativeHostDeps runs npm install --omit=dev once when node_modules is
 test('ensureNativeHostDeps fails with an actionable error when npm is unavailable', () => {
   const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'rokbot-cli-deps-nonpm-'));
   const prevPath = process.env.PATH;
+  let restoreExec = null;
   try {
     const hostRoot = path.join(tmpRoot, 'inst', 'host');
     const entry = path.join(hostRoot, 'dist', 'cli.standalone.mjs');
     fs.mkdirSync(path.dirname(entry), { recursive: true });
     fs.writeFileSync(entry, '// stub\n');
     fs.writeFileSync(path.join(hostRoot, 'package.json'), JSON.stringify({ name: '@rokbot/host', dependencies: {} }));
+    // execPath 同目录没有 npm，PATH 里也没有。
+    const loneNodeDir = path.join(tmpRoot, 'lone-node');
+    fs.mkdirSync(loneNodeDir, { recursive: true });
+    const loneNode = path.join(loneNodeDir, process.platform === 'win32' ? 'node.exe' : 'node');
+    try {
+      fs.symlinkSync(process.execPath, loneNode);
+      restoreExec = withExecPath(loneNode);
+    } catch {
+      // symlink 不可用时退回 PATH-only 场景
+    }
     process.env.PATH = path.join(tmpRoot, 'empty-path');
     fs.mkdirSync(process.env.PATH, { recursive: true });
     assert.throws(() => ensureNativeHostDeps(entry), /找不到 npm/);
   } finally {
+    if (restoreExec) restoreExec();
     process.env.PATH = prevPath;
     fs.rmSync(tmpRoot, { recursive: true, force: true });
   }
@@ -241,6 +314,7 @@ test('downloadHostBundle keeps node_modules across reinstall when dependencies a
 test('startNativeHost bootstraps missing host dependencies before spawning (fresh native init)', async () => {
   const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'rokbot-cli-start-bootstrap-'));
   const prevPath = process.env.PATH;
+  let restoreExec = null;
   let srv = null;
   try {
     const home = path.join(tmpRoot, 'inst');
@@ -257,9 +331,11 @@ test('startNativeHost bootstraps missing host dependencies before spawning (fres
       `HOST=127.0.0.1\nPORT=${port}\nROKBOT_LISTEN_ADDRESS=127.0.0.1\nROKBOT_PUBLIC_PORT=${port}\nROKBOT_PUBLIC_URL=http://127.0.0.1:${port}\nROKBOT_DATA_DIR=./data\nROKBOT_BOX_MODE=host\n`,
     );
 
-    const fakeBin = path.join(tmpRoot, 'fake-bin');
-    writeFakeNpm(fakeBin);
-    process.env.PATH = `${fakeBin}${path.delimiter}${prevPath || ''}`;
+    const fakeNodeDir = path.join(tmpRoot, 'fake-node');
+    const fakeNode = makeFakeNodeDir(fakeNodeDir);
+    if (!fakeNode) return; // 平台不允许 symlink 时跳过
+    restoreExec = withExecPath(fakeNode);
+    process.env.PATH = `${path.join(tmpRoot, 'empty-path')}${path.delimiter}${prevPath || ''}`;
 
     const progress = [];
     const r = await startNativeHost(home, { mode: 'native', port }, { onProgress: (m) => progress.push(m) });
@@ -267,12 +343,13 @@ test('startNativeHost bootstraps missing host dependencies before spawning (fres
     assert.equal(r.health?.ok, true);
     assert.equal(nativeHostDepsMissing(entry), false);
     assert.ok(progress.some((m) => /npm install/.test(m)));
-    assert.equal(readNpmCalls(fakeBin).length, 1);
-    assert.equal(fs.realpathSync(readNpmCalls(fakeBin)[0].cwd), fs.realpathSync(hostRoot));
+    assert.equal(readNpmCalls(fakeNodeDir).length, 1);
+    assert.equal(fs.realpathSync(readNpmCalls(fakeNodeDir)[0].cwd), fs.realpathSync(hostRoot));
 
     const stopped = await stopNativeHost(home);
     assert.equal(stopped.stopped, true);
   } finally {
+    if (restoreExec) restoreExec();
     process.env.PATH = prevPath;
     if (srv) await new Promise((r) => srv.close(r));
     fs.rmSync(tmpRoot, { recursive: true, force: true });

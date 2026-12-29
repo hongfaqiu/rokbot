@@ -196,22 +196,31 @@ export function nativeHostDepsMissing(entry) {
  * 云端 Host 独立包（tarball）里不含 node_modules，依赖需要单独安装。
  * `host/start.sh` 会在首次启动时执行 `npm install --omit=dev`，但 CLI 直接 spawn
  * `dist/cli.standalone.mjs`，从不经过 start.sh，所以这里补上同样的引导逻辑。
+ *
+ * npm 优先取与 `process.execPath` 同目录的那一个，并把该目录前置到 PATH：npm 的
+ * shebang 是 `#!/usr/bin/env node`，多版本 Node 或非登录 shell 下若沿用了 PATH 里
+ * 另一个版本的 node，better-sqlite3 等原生扩展会按错的 ABI 安装/编译（ERR_DLOPEN_FAILED）。
  */
 export function ensureNativeHostDeps(entry, { onProgress } = {}) {
   const root = nativeHostRootDir(entry);
   if (!fs.existsSync(path.join(root, 'package.json'))) return false;
   if (!nativeHostDepsMissing(entry)) return false;
-  const npmBin = process.platform === 'win32' ? 'npm.cmd' : 'npm';
-  if (!commandExists(npmBin)) {
+  const execDir = path.dirname(process.execPath);
+  const npmName = process.platform === 'win32' ? 'npm.cmd' : 'npm';
+  const siblingNpm = path.join(execDir, npmName);
+  const npmBin = fs.existsSync(siblingNpm) ? siblingNpm : commandExists(npmName) ? npmName : null;
+  if (!npmBin) {
     fail(
       `Host 运行时依赖尚未安装（缺少 ${path.join(root, 'node_modules')}），且找不到 npm。` +
         `请先安装 Node.js（含 npm），或在 ${root} 手动执行 \`npm install --omit=dev\` 后重试。`,
     );
   }
   onProgress?.('安装 Host 运行时依赖（npm install --omit=dev）...');
+  const env = { ...process.env, PATH: `${execDir}${path.delimiter}${process.env.PATH || ''}` };
   const res = capture(npmBin, ['install', '--omit=dev', '--no-audit', '--no-fund'], {
     cwd: root,
     timeout: 10 * 60_000,
+    env,
   });
   if (res.status !== 0) {
     const tail = (res.stderr || res.stdout || '').trim().split(/\r?\n/).slice(-5).join('\n');
