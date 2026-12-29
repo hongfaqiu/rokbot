@@ -89,7 +89,7 @@ export const ADMIN_UI_CAP_MODELS_MODALS_ONBOARDING_JS = `
           '</div>' +
           '</form>';
 
-        enhanceCustomSelects(content);
+        enhanceCustomControls(content);
         var tabBtns = content.querySelectorAll('[data-mp-method-idx]');
         for (var i = 0; i < tabBtns.length; i++) {
           tabBtns[i].onclick = function () {
@@ -274,7 +274,7 @@ export const ADMIN_UI_CAP_MODELS_MODALS_ONBOARDING_JS = `
           var formEl = document.getElementById('oauthStartForm');
           if (formEl) formEl.classList.toggle('hidden', !advExpanded);
           advBtn.innerHTML = renderOAuthAdvToggleInner(advExpanded);
-          if (advExpanded) enhanceCustomSelects(formEl);
+          if (advExpanded) enhanceCustomControls(formEl);
         };
       }
 
@@ -451,7 +451,7 @@ export const ADMIN_UI_CAP_MODELS_MODALS_ONBOARDING_JS = `
             var formEl = document.getElementById('oauthStartForm');
             if (formEl) {
               formEl.classList.remove('hidden');
-              enhanceCustomSelects(formEl);
+              enhanceCustomControls(formEl);
             }
             if (advBtn) advBtn.innerHTML = renderOAuthAdvToggleInner(true);
             if (pbox) {

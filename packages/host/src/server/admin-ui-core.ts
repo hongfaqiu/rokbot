@@ -348,6 +348,33 @@ export const ADMIN_UI_CORE_JS = `
     );
   }
 
+  function switchRowHtml(id, checked, labelHtml, dataAttr, opts) {
+    var o = opts || {};
+    var disabledAttr = o.disabled ? ' disabled' : '';
+    var cls = o.inline ? 'rok-switch-inline' : 'rok-switch-row';
+    if (o.disabled) cls += ' is-disabled';
+    if (o.inline) {
+      return (
+        '<label class="' + cls + '">' +
+        '<span class="rok-switch">' +
+        '<input type="checkbox" ' + (id ? 'id="' + esc(id) + '" ' : '') + (dataAttr || '') + (checked ? ' checked' : '') + disabledAttr + ' />' +
+        '<span class="rok-switch-track"><span class="rok-switch-thumb"></span></span>' +
+        '</span>' +
+        '<span>' + labelHtml + '</span>' +
+        '</label>'
+      );
+    }
+    return (
+      '<label class="' + cls + '">' +
+      '<span class="rok-switch-row-text">' + labelHtml + '</span>' +
+      '<span class="rok-switch">' +
+      '<input type="checkbox" ' + (id ? 'id="' + esc(id) + '" ' : '') + (dataAttr || '') + (checked ? ' checked' : '') + disabledAttr + ' />' +
+      '<span class="rok-switch-track"><span class="rok-switch-thumb"></span></span>' +
+      '</span>' +
+      '</label>'
+    );
+  }
+
   function fmtTokens(n) {
     n = Number(n || 0);
     if (String(state.lang || '').toLowerCase().indexOf('zh') === 0) {
@@ -924,14 +951,400 @@ export const ADMIN_UI_CORE_JS = `
     }
   }
 
-  function checkboxHtml(id, checked, label, dataAttr) {
+  function checkboxHtml(id, checked, label, dataAttr, opts) {
+    var o = opts || {};
+    var isDis = Boolean(o.disabled) || (dataAttr && /\\bdisabled\\b/i.test(dataAttr));
+    var cls = 'rok-check' + (o.card ? ' rok-check-card' : '') + (isDis ? ' is-disabled' : '');
+    var disAttr = (o.disabled && (!dataAttr || !/\\bdisabled\\b/i.test(dataAttr))) ? ' disabled' : '';
     return (
-      '<label class="rok-check">' +
-      '<input type="checkbox" ' + (id ? 'id="' + esc(id) + '" ' : '') + (dataAttr || '') + (checked ? ' checked' : '') + ' />' +
+      '<label class="' + cls + '">' +
+      '<input type="checkbox" ' + (id ? 'id="' + esc(id) + '" ' : '') + (dataAttr || '') + (checked ? ' checked' : '') + disAttr + ' />' +
       '<span class="rok-check-box">' + CHECK_SVG + '</span>' +
       '<span>' + label + '</span>' +
       '</label>'
     );
+  }
+
+  var MINUS_SVG = '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><line x1="3.5" y1="8" x2="12.5" y2="8"/></svg>';
+  var PLUS_SVG = '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><line x1="8" y1="3.5" x2="8" y2="12.5"/><line x1="3.5" y1="8" x2="12.5" y2="8"/></svg>';
+  var AUDIO_PLAY_SVG = '<svg viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"><path d="M4.5 3.2a.6.6 0 0 1 .9-.52l7.5 4.8a.6.6 0 0 1 0 1.04l-7.5 4.8a.6.6 0 0 1-.9-.52V3.2z"/></svg>';
+  var AUDIO_PAUSE_SVG = '<svg viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"><rect x="4" y="3" width="2.8" height="10" rx="1"/><rect x="9.2" y="3" width="2.8" height="10" rx="1"/></svg>';
+
+  function enhanceCustomNumberInputs(container) {
+    var scope = container || document;
+    if (!scope || !scope.querySelectorAll) return;
+    var inputs = scope.querySelectorAll('input[type="number"]');
+    for (var i = 0; i < inputs.length; i++) {
+      (function (inp) {
+        if (inp.getAttribute('data-rok-enhanced') || inp.getAttribute('data-no-enhance') || (inp.classList && inp.classList.contains('hidden'))) return;
+        inp.setAttribute('data-rok-enhanced', '1');
+        inp.setAttribute('inputmode', 'decimal');
+
+        var hPx = inp.style && inp.style.height ? parseInt(inp.style.height, 10) : 0;
+        var sizeCls = (hPx > 0 && hPx <= 28) ? ' rok-number-xs' : ((hPx > 0 && hPx <= 34) || inp.getAttribute('data-number-compact') === '1' ? ' rok-number-compact' : '');
+        var wrap = document.createElement('div');
+        wrap.className = 'rok-number' + sizeCls + (inp.disabled ? ' is-disabled' : '');
+
+        var layoutProps = ['flex', 'minWidth', 'maxWidth', 'marginTop', 'marginBottom', 'flexShrink'];
+        for (var p = 0; p < layoutProps.length; p++) {
+          var prop = layoutProps[p];
+          if (inp.style && inp.style[prop]) {
+            wrap.style[prop] = inp.style[prop];
+            inp.style[prop] = '';
+          }
+        }
+        if (inp.style && inp.style.width) {
+          var wStr = String(inp.style.width);
+          if (/^\\d+px$/.test(wStr)) {
+            wrap.style.width = Math.max(parseInt(wStr, 10) + 34, 118) + 'px';
+          } else {
+            wrap.style.width = wStr;
+          }
+          inp.style.width = '';
+        }
+        if (inp.style) {
+          inp.style.height = '';
+          inp.style.padding = '';
+        }
+
+        if (inp.parentNode) inp.parentNode.insertBefore(wrap, inp);
+        inp.classList.add('rok-number-input');
+
+        var decBtn = document.createElement('button');
+        decBtn.type = 'button';
+        decBtn.className = 'rok-number-btn';
+        decBtn.setAttribute('aria-label', t('减少', 'Decrease'));
+        decBtn.innerHTML = MINUS_SVG;
+
+        var incBtn = document.createElement('button');
+        incBtn.type = 'button';
+        incBtn.className = 'rok-number-btn';
+        incBtn.setAttribute('aria-label', t('增加', 'Increase'));
+        incBtn.innerHTML = PLUS_SVG;
+
+        wrap.appendChild(decBtn);
+        wrap.appendChild(inp);
+        wrap.appendChild(incBtn);
+
+        var parseBound = function (attr) {
+          var raw = inp.getAttribute(attr);
+          if (raw === null || raw === '') return null;
+          var n = Number(raw);
+          return isFinite(n) ? n : null;
+        };
+        var getStepVal = function () {
+          var raw = inp.getAttribute('step');
+          if (!raw) return 1;
+          if (raw === 'any') return 0.1;
+          var n = Number(raw);
+          return isFinite(n) && n > 0 ? n : 1;
+        };
+        var syncBtns = function () {
+          var dis = Boolean(inp.disabled || inp.readOnly);
+          wrap.classList.toggle('is-disabled', Boolean(inp.disabled));
+          var minV = parseBound('min');
+          var maxV = parseBound('max');
+          var cur = inp.value === '' ? null : Number(inp.value);
+          decBtn.disabled = dis || (minV !== null && cur !== null && isFinite(cur) && cur <= minV);
+          incBtn.disabled = dis || (maxV !== null && cur !== null && isFinite(cur) && cur >= maxV);
+        };
+        var stepBy = function (dir) {
+          if (inp.disabled || inp.readOnly) return;
+          var step = getStepVal();
+          var minV = parseBound('min');
+          var maxV = parseBound('max');
+          var cur = Number(inp.value);
+          if (!isFinite(cur) || inp.value === '') {
+            cur = minV !== null ? minV : 0;
+            if (dir < 0 && minV !== null) cur = minV;
+          } else {
+            cur = cur + dir * step;
+          }
+          if (minV !== null && cur < minV) cur = minV;
+          if (maxV !== null && cur > maxV) cur = maxV;
+          var stepStr = String(step);
+          var dot = stepStr.indexOf('.');
+          var dec = dot === -1 ? 0 : Math.min(6, stepStr.length - dot - 1);
+          var factor = Math.pow(10, dec);
+          cur = Math.round(cur * factor) / factor;
+          inp.value = String(cur);
+          syncBtns();
+          inp.dispatchEvent(new Event('input', { bubbles: true }));
+          inp.dispatchEvent(new Event('change', { bubbles: true }));
+        };
+
+        decBtn.onclick = function () { stepBy(-1); };
+        incBtn.onclick = function () { stepBy(1); };
+        inp.addEventListener('input', syncBtns);
+        inp.addEventListener('change', syncBtns);
+        syncBtns();
+      })(inputs[i]);
+    }
+  }
+
+  function enhanceCustomComboboxes(container) {
+    var scope = container || document;
+    if (!scope || !scope.querySelectorAll) return;
+    var inputs = scope.querySelectorAll('input[data-rok-combo]');
+    for (var i = 0; i < inputs.length; i++) {
+      (function (inp) {
+        if (inp.getAttribute('data-rok-enhanced')) return;
+        inp.setAttribute('data-rok-enhanced', '1');
+        var rawOpts = inp.getAttribute('data-rok-combo-options') || '[]';
+        var optsList = [];
+        try { optsList = JSON.parse(rawOpts); } catch (e) { optsList = []; }
+        if (!Array.isArray(optsList)) optsList = [];
+
+        var wrap = document.createElement('div');
+        wrap.className = 'rok-combo';
+        var layoutProps = ['flex', 'minWidth', 'maxWidth', 'width'];
+        for (var p = 0; p < layoutProps.length; p++) {
+          var prop = layoutProps[p];
+          if (inp.style && inp.style[prop]) {
+            wrap.style[prop] = inp.style[prop];
+            inp.style[prop] = '';
+          }
+        }
+        if (inp.parentNode) inp.parentNode.insertBefore(wrap, inp);
+        wrap.appendChild(inp);
+
+        var btn = document.createElement('button');
+        btn.type = 'button';
+        btn.className = 'rok-combo-btn';
+        btn.setAttribute('aria-haspopup', 'listbox');
+        btn.setAttribute('aria-expanded', 'false');
+        btn.setAttribute('aria-label', t('选择候选模型', 'Choose suggested model'));
+        btn.innerHTML = CHEV_SVG;
+        if (inp.disabled) btn.disabled = true;
+        wrap.appendChild(btn);
+
+        var openComboMenu = function () {
+          if (inp.disabled) return;
+          var already = btn.getAttribute('aria-expanded') === 'true';
+          closeAllCustomSelects();
+          if (already) return;
+          var isMobile = (typeof window !== 'undefined' ? (window.innerWidth || 1024) : 1024) <= 640;
+          var rect = wrap.getBoundingClientRect();
+          var menu = document.createElement('div');
+          menu.className = 'rok-select-menu' + (isMobile ? ' is-mobile-sheet' : '');
+          menu.setAttribute('role', 'listbox');
+          if (!isMobile) {
+            menu.style.minWidth = Math.max(200, Math.round(rect.width)) + 'px';
+            menu.style.maxWidth = Math.min(440, window.innerWidth - 16) + 'px';
+          } else {
+            var sheetHandle = document.createElement('div');
+            sheetHandle.className = 'mp-sheet-handle';
+            menu.appendChild(sheetHandle);
+          }
+
+          var searchIn = document.createElement('input');
+          searchIn.type = 'text';
+          searchIn.className = 'rok-select-search';
+          searchIn.placeholder = t('筛选或直接输入...', 'Filter or type custom...');
+          menu.appendChild(searchIn);
+
+          var listEl = document.createElement('div');
+          listEl.className = 'rok-select-list';
+          menu.appendChild(listEl);
+
+          var renderComboOpts = function (qText) {
+            var q = String(qText || '').trim().toLowerCase();
+            listEl.innerHTML = '';
+            var curVal = inp.value;
+            var count = 0;
+            for (var k = 0; k < optsList.length; k++) {
+              (function (entry) {
+                var val = String((entry && entry.value) || '');
+                var label = String((entry && entry.label) || val);
+                if (q && label.toLowerCase().indexOf(q) === -1 && val.toLowerCase().indexOf(q) === -1) return;
+                count++;
+                var isSel = val === curVal;
+                var optBtn = document.createElement('button');
+                optBtn.type = 'button';
+                optBtn.className = 'rok-select-option' + (isSel ? ' is-selected' : '');
+                optBtn.setAttribute('role', 'option');
+                optBtn.setAttribute('aria-selected', isSel ? 'true' : 'false');
+                var lbl = document.createElement('span');
+                lbl.className = 'rok-select-option-label';
+                lbl.textContent = label;
+                optBtn.appendChild(lbl);
+                if (isSel) {
+                  var chk = document.createElement('span');
+                  chk.className = 'rok-select-check';
+                  chk.innerHTML = CHECK_SVG;
+                  optBtn.appendChild(chk);
+                }
+                optBtn.onclick = function (ev) {
+                  ev.stopPropagation();
+                  inp.value = val;
+                  closeAllCustomSelects();
+                  inp.dispatchEvent(new Event('input', { bubbles: true }));
+                  inp.dispatchEvent(new Event('change', { bubbles: true }));
+                  inp.focus();
+                };
+                listEl.appendChild(optBtn);
+              })(optsList[k]);
+            }
+            if (count === 0) {
+              var empty = document.createElement('div');
+              empty.className = 'rok-select-empty';
+              empty.textContent = t('无匹配项', 'No matches');
+              listEl.appendChild(empty);
+            }
+          };
+
+          renderComboOpts('');
+          var selectBackdrop = null;
+          if (isMobile) {
+            selectBackdrop = document.createElement('div');
+            selectBackdrop.className = 'rok-select-backdrop';
+            selectBackdrop.appendChild(menu);
+            document.body.appendChild(selectBackdrop);
+            acquireBodyScrollLock();
+            var downOnComboBd = false;
+            selectBackdrop.onmousedown = function (ev) {
+              downOnComboBd = Boolean(ev && ev.target === selectBackdrop);
+            };
+            selectBackdrop.ontouchstart = function (ev) {
+              downOnComboBd = Boolean(ev && ev.target === selectBackdrop);
+            };
+            selectBackdrop.onclick = function (ev) {
+              if (ev && ev.target === selectBackdrop && (downOnComboBd || ev.detail === 0)) {
+                closeAllCustomSelects();
+              }
+              downOnComboBd = false;
+            };
+          } else {
+            document.body.appendChild(menu);
+            var left = rect.left;
+            var menuW = Math.max(200, Math.round(rect.width));
+            if (left + menuW > window.innerWidth - 8) left = Math.max(8, rect.right - menuW);
+            menu.style.left = Math.round(left) + 'px';
+            menu.style.top = Math.round(rect.bottom + 6) + 'px';
+          }
+          btn.setAttribute('aria-expanded', 'true');
+          searchIn.oninput = function () { renderComboOpts(searchIn.value); };
+          if (!isMobile) searchIn.focus();
+
+          var onDocClick = function (ev) {
+            if (!menu.contains(ev.target) && !wrap.contains(ev.target)) closeAllCustomSelects();
+          };
+          var onKey = function (ev) {
+            if (ev.key === 'Escape') { ev.preventDefault(); closeAllCustomSelects(); btn.focus(); }
+          };
+          setTimeout(function () {
+            document.addEventListener('mousedown', onDocClick, true);
+            document.addEventListener('touchstart', onDocClick, true);
+          }, 0);
+          document.addEventListener('keydown', onKey, true);
+          activeCustomSelectCleanup = function () {
+            btn.setAttribute('aria-expanded', 'false');
+            document.removeEventListener('mousedown', onDocClick, true);
+            document.removeEventListener('touchstart', onDocClick, true);
+            document.removeEventListener('keydown', onKey, true);
+            if (selectBackdrop) {
+              releaseBodyScrollLock();
+              if (selectBackdrop.parentNode) selectBackdrop.parentNode.removeChild(selectBackdrop);
+            } else if (menu.parentNode) {
+              menu.parentNode.removeChild(menu);
+            }
+          };
+        };
+
+        btn.onclick = function (ev) { ev.stopPropagation(); openComboMenu(); };
+      })(inputs[i]);
+    }
+  }
+
+  function enhanceCustomAudioPlayers(container) {
+    var scope = container || document;
+    if (!scope || !scope.querySelectorAll) return;
+    var players = scope.querySelectorAll('.rok-audio');
+    for (var i = 0; i < players.length; i++) {
+      (function (root) {
+        if (root.getAttribute('data-rok-enhanced')) return;
+        root.setAttribute('data-rok-enhanced', '1');
+        var audio = root.querySelector('audio');
+        var playBtn = root.querySelector('.rok-audio-play');
+        var track = root.querySelector('.rok-audio-track');
+        var fill = root.querySelector('.rok-audio-fill');
+        var timeEl = root.querySelector('.rok-audio-time');
+        if (!audio || !playBtn) return;
+
+        var fmtClock = function (sec) {
+          if (!isFinite(sec) || sec < 0) return '0:00';
+          var s = Math.floor(sec);
+          var m = Math.floor(s / 60);
+          var r = s % 60;
+          return m + ':' + (r < 10 ? '0' + r : String(r));
+        };
+        var syncUi = function () {
+          var dur = isFinite(audio.duration) && audio.duration > 0 ? audio.duration : 0;
+          var cur = isFinite(audio.currentTime) ? audio.currentTime : 0;
+          var pct = dur > 0 ? Math.min(100, Math.max(0, (cur / dur) * 100)) : 0;
+          if (fill) fill.style.width = pct.toFixed(1) + '%';
+          if (timeEl) timeEl.textContent = fmtClock(cur) + ' / ' + fmtClock(dur);
+          playBtn.innerHTML = audio.paused ? AUDIO_PLAY_SVG : AUDIO_PAUSE_SVG;
+          playBtn.setAttribute('aria-label', audio.paused ? t('播放', 'Play') : t('暂停', 'Pause'));
+        };
+
+        playBtn.onclick = function () {
+          if (audio.paused) {
+            var p = audio.play();
+            if (p && typeof p.catch === 'function') p.catch(function () {});
+          } else {
+            audio.pause();
+          }
+        };
+        if (track) {
+          track.onclick = function (ev) {
+            var dur = isFinite(audio.duration) && audio.duration > 0 ? audio.duration : 0;
+            if (!dur) return;
+            var rect = track.getBoundingClientRect();
+            if (!rect.width) return;
+            var ratio = Math.min(1, Math.max(0, (ev.clientX - rect.left) / rect.width));
+            audio.currentTime = ratio * dur;
+            syncUi();
+          };
+        }
+        audio.addEventListener('play', syncUi);
+        audio.addEventListener('pause', syncUi);
+        audio.addEventListener('ended', syncUi);
+        audio.addEventListener('timeupdate', syncUi);
+        audio.addEventListener('loadedmetadata', syncUi);
+        syncUi();
+      })(players[i]);
+    }
+  }
+
+  function bindCollapsibleToggles(container) {
+    var scope = container || document;
+    if (!scope || !scope.querySelectorAll) return;
+    var btns = scope.querySelectorAll('[data-rok-collapse-toggle]');
+    for (var i = 0; i < btns.length; i++) {
+      (function (btn) {
+        if (btn.getAttribute('data-rok-enhanced')) return;
+        btn.setAttribute('data-rok-enhanced', '1');
+        btn.onclick = function (ev) {
+          if (ev && ev.target && ev.target.closest && ev.target.closest('[data-nav-go]')) return;
+          var targetId = btn.getAttribute('data-rok-collapse-toggle');
+          var bodyEl = targetId ? document.getElementById(targetId) : null;
+          var expanded = btn.getAttribute('aria-expanded') === 'true';
+          var next = !expanded;
+          btn.setAttribute('aria-expanded', next ? 'true' : 'false');
+          if (bodyEl) bodyEl.classList.toggle('hidden', !next);
+        };
+      })(btns[i]);
+    }
+  }
+
+  function enhanceCustomControls(container) {
+    enhanceCustomSelects(container);
+    enhanceCustomFileInputs(container);
+    enhanceCustomNumberInputs(container);
+    enhanceCustomComboboxes(container);
+    enhanceCustomAudioPlayers(container);
+    bindCollapsibleToggles(container);
   }
 
   /* ==================== PARTIAL RENDER & MODALS ==================== */
@@ -944,8 +1357,7 @@ export const ADMIN_UI_CORE_JS = `
     if (!node) return false;
     closeAllCustomSelects();
     node.innerHTML = html;
-    enhanceCustomSelects(node);
-    enhanceCustomFileInputs(node);
+    enhanceCustomControls(node);
     if (typeof bindFn === 'function') bindFn(node);
     return true;
   }
@@ -1013,8 +1425,7 @@ export const ADMIN_UI_CORE_JS = `
       '</div>';
     root.classList.remove('hidden');
     acquireBodyScrollLock();
-    enhanceCustomSelects(root);
-    enhanceCustomFileInputs(root);
+    enhanceCustomControls(root);
 
     var modalClosed = false;
     var close = function () {
