@@ -209,9 +209,9 @@ describe('canonical context plan', () => {
       states.clear();
       db.updateTranscriptEntry(agentId, { kind: 'message', id: 'middle', role: 'assistant', content: 'Edited reply', timestampMs });
       await ask('Second question');
-      expect(requests[1]!.slice(0, 2)).toEqual(requests[0]!.slice(0, 2));
-      expect(requests[0]![2]).toMatchObject({ content: 'Old reply' });
-      expect(requests[1]![2]).toMatchObject({ content: 'Edited reply' });
+      expect(requests[1]!.slice(0, 3)).toEqual(requests[0]!.slice(0, 3));
+      expect(requests[0]![3]).toMatchObject({ content: 'Old reply' });
+      expect(requests[1]![3]).toMatchObject({ content: 'Edited reply' });
       expect(requests[1]!.length).toBeGreaterThan(requests[0]!.length);
       expect(kernel.inspectContext(agentId).promptCache).toMatchObject({
         status: 'history-rewritten', breakReason: 'history-rewritten', rebuildReason: 'none',
@@ -291,7 +291,7 @@ describe('canonical context plan', () => {
       await kernel.drainAgent(agentId);
 
       expect(bodies).toHaveLength(4);
-      expect(bodies[1]!.slice(2, 5)).toMatchObject([
+      expect(bodies[1]!.slice(3, 6)).toMatchObject([
         { role: 'assistant', tool_calls: [{ id: 'first' }, { id: 'second' }] },
         { role: 'tool', tool_call_id: 'first' },
         { role: 'tool', tool_call_id: 'second' },
