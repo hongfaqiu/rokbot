@@ -168,13 +168,13 @@ export const ADMIN_UI_PRIMARY_OVERVIEW_JS = `
       renderCheckItem(checkStep4Done, 'pending', t('4. 连接客户端设备', '4. Connect client device'), devicesCount > 0 ? (devicesCount + t(' 台活跃设备已接入', ' active device(s) connected')) : t('使用配对码或扫码绑定桌面端 / 移动端', 'Pair desktop or mobile clients via OTP / QR'), devicesCount > 0 ? t('已连接', 'Connected') : t('去连接', 'Connect'), 'devices');
 
     var checklistCardHtml = allDone
-      ? '<details class="card ov-checklist-collapsed" style="margin-bottom:14px">' +
-        '<summary class="row" style="cursor:pointer;justify-content:space-between;list-style:none">' +
+      ? '<div class="card ov-checklist-collapsed" style="margin-bottom:14px">' +
+        '<button type="button" class="rok-collapse-btn" data-rok-collapse-toggle="ovChecklistCollapsedBody" aria-expanded="false">' +
         '<div class="row" style="gap:8px"><span class="ov-step-dot is-done" aria-hidden="true">&#10003;</span><strong style="font-size:13.5px">' + esc(t('新手引导 · 全部 4 项已完成', 'Onboarding · All 4 steps complete')) + '</strong></div>' +
-        '<div class="row" style="gap:8px"><button type="button" class="btn btn-secondary btn-xs" data-nav-go="diagnostics" data-nav-tab="migrate">' + esc(t('从旧版 Host 迁移', 'Migrate Legacy Host')) + '</button><span class="badge badge-success">4 / 4</span></div>' +
-        '</summary>' +
-        '<div class="ov-checklist-body" style="margin-top:10px">' + checklistRowsHtml + '</div>' +
-        '</details>'
+        '<div class="row" style="gap:8px"><span class="btn btn-secondary btn-xs" role="link" tabindex="0" data-nav-go="diagnostics" data-nav-tab="migrate">' + esc(t('从旧版 Host 迁移', 'Migrate Legacy Host')) + '</span><span class="badge badge-success">4 / 4</span><span class="rok-collapse-chev">' + CHEV_SVG + '</span></div>' +
+        '</button>' +
+        '<div class="ov-checklist-body hidden" id="ovChecklistCollapsedBody" style="margin-top:10px">' + checklistRowsHtml + '</div>' +
+        '</div>'
       : '<div class="card ov-checklist-card" style="margin-bottom:14px">' +
         '<div class="row" style="justify-content:space-between;margin-bottom:10px;gap:10px">' +
         '<div class="row" style="gap:8px"><strong style="font-size:14.5px">' + esc(t('新手引导 · 快速完成部署', 'Onboarding · Quick Setup')) + '</strong><span class="badge badge-info">' + doneCount + ' / 4</span></div>' +

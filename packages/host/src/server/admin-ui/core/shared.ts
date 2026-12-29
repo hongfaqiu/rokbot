@@ -20,6 +20,33 @@ export const ADMIN_UI_CORE_SHARED_JS = `
     );
   }
 
+  function switchRowHtml(id, checked, labelHtml, dataAttr, opts) {
+    var o = opts || {};
+    var disabledAttr = o.disabled ? ' disabled' : '';
+    var cls = o.inline ? 'rok-switch-inline' : 'rok-switch-row';
+    if (o.disabled) cls += ' is-disabled';
+    if (o.inline) {
+      return (
+        '<label class="' + cls + '">' +
+        '<span class="rok-switch">' +
+        '<input type="checkbox" ' + (id ? 'id="' + esc(id) + '" ' : '') + (dataAttr || '') + (checked ? ' checked' : '') + disabledAttr + ' />' +
+        '<span class="rok-switch-track"><span class="rok-switch-thumb"></span></span>' +
+        '</span>' +
+        '<span>' + labelHtml + '</span>' +
+        '</label>'
+      );
+    }
+    return (
+      '<label class="' + cls + '">' +
+      '<span class="rok-switch-row-text">' + labelHtml + '</span>' +
+      '<span class="rok-switch">' +
+      '<input type="checkbox" ' + (id ? 'id="' + esc(id) + '" ' : '') + (dataAttr || '') + (checked ? ' checked' : '') + disabledAttr + ' />' +
+      '<span class="rok-switch-track"><span class="rok-switch-thumb"></span></span>' +
+      '</span>' +
+      '</label>'
+    );
+  }
+
   function fmtTokens(n) {
     n = Number(n || 0);
     if (String(state.lang || '').toLowerCase().indexOf('zh') === 0) {

@@ -394,9 +394,9 @@ export const ADMIN_UI_PRIMARY_BOTS_JS = `
           var r = await api('/webhooks/' + encodeURIComponent(wid) + '/logs');
           var logs = r.logs || r.deliveries || [];
           var html = logs.length
-            ? '<table><thead><tr><th>Time</th><th>Status</th><th>Latency</th></tr></thead><tbody>' + logs.map(function (l) {
+            ? '<div class="table-wrap"><table><thead><tr><th>Time</th><th>Status</th><th>Latency</th></tr></thead><tbody>' + logs.map(function (l) {
                 return '<tr><td>' + esc(fmtTime(l.receivedAtMs || l.createdAtMs)) + '</td><td>' + esc(String(l.statusCode || l.status || '-')) + '</td><td>' + esc(String(l.latencyMs || 0)) + 'ms</td></tr>';
-              }).join('') + '</tbody></table>'
+              }).join('') + '</tbody></table></div>'
             : '<div style="color:var(--text-muted)">' + esc(t('暂无投递日志', 'No delivery logs yet')) + '</div>';
           openModal(t('Webhook 投递日志', 'Webhook Delivery Logs'), html);
         } catch (e) { toast(e.message, 'danger'); }

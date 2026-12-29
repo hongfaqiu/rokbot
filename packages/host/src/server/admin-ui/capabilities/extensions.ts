@@ -526,7 +526,7 @@ export const ADMIN_UI_CAP_EXTENSIONS_JS = `
           '<div class="field-group"><label class="field-label">' + esc(t('技能名称', 'Skill Name')) + '</label><input class="input" id="eskName" required /></div>' +
           '<div class="field-group"><label class="field-label">' + esc(t('描述', 'Description')) + '</label><input class="input" id="eskDesc" /></div>' +
           '<div class="field-group"><label class="field-label">' + esc(t('指令内容 (Markdown)', 'Instructions (Markdown)')) + '</label><textarea class="textarea" id="eskBody" style="min-height:180px" required></textarea></div>' +
-          '<div class="field-group"><label class="row" style="gap:8px;font-size:12.5px"><input type="checkbox" id="eskPub" ' + (isPub ? 'checked' : '') + ' /><span>' + esc(t('已发布 / 启用', 'Published / Enabled')) + '</span></label></div>' +
+          '<div class="field-group">' + switchRowHtml('eskPub', isPub, esc(t('已发布 / 启用', 'Published / Enabled')), '', { inline: true }) + '</div>' +
           '<div class="row" style="justify-content:flex-end;margin-top:12px"><button type="submit" class="btn">' + esc(t('保存修改', 'Save Changes')) + '</button></div>' +
           '</form>';
         openModal(t('编辑技能', 'Edit Skill') + ': ' + (sk.name || sk.id), body, function (close) {

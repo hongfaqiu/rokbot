@@ -9,8 +9,7 @@ export const ADMIN_UI_CORE_MODALS_JS = `
     if (!node) return false;
     closeAllCustomSelects();
     node.innerHTML = html;
-    enhanceCustomSelects(node);
-    enhanceCustomFileInputs(node);
+    enhanceCustomControls(node);
     if (typeof bindFn === 'function') bindFn(node);
     return true;
   }
@@ -78,8 +77,7 @@ export const ADMIN_UI_CORE_MODALS_JS = `
       '</div>';
     root.classList.remove('hidden');
     acquireBodyScrollLock();
-    enhanceCustomSelects(root);
-    enhanceCustomFileInputs(root);
+    enhanceCustomControls(root);
 
     var modalClosed = false;
     var close = function () {
