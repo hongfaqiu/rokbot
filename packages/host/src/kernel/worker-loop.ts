@@ -14,6 +14,7 @@ import {
   createMaxStepsWrapUpPrompt,
   createSubagentMaxStepsFallbackText,
   classifyWorkerToolDomain,
+  compareToolNames,
   createIsolatedWorktree,
   estimateChatMessagesSize,
   BROWSER_USE_SPECIALIST_TOOLS,
@@ -419,9 +420,23 @@ export class WorkerLoop {
         };
         if (params.resumeMessages && params.resumeMessages.length > 0) {
           messages = params.resumeMessages.map((m) => ({ ...m }));
+          // Restore discoveries from the worker's own retained tool results.
+          // Rebind names to current permissions, never replay stored schemas.
+          const activated = isFork ? this.deps.history.getEffectiveActivatedTools(conv.id) : getWorkerActivatedTools();
+          for (const message of messages) {
+            if (message.role !== 'tool' || message.name !== 'ToolSearch' || message.isError) continue;
+            try {
+              const result = JSON.parse(message.content);
+              if (result?.ok && Array.isArray(result.activated)) {
+                for (const name of result.activated) {
+                  if (typeof name === 'string' && !excludedTools.has(name)) activated.add(name);
+                }
+              }
+            } catch { /* A truncated or spilled result can be looked up again. */ }
+          }
           tools = partitionDeferredTools(
             isFork ? allPermitted : buildWorkerCandidateTools(false),
-            isFork ? this.deps.history.getEffectiveActivatedTools(conv.id) : getWorkerActivatedTools(),
+            activated,
             this.deps.history.getDeferredPartitionOptions(conv.id, speaker),
           ).activeTools;
         } else if (isFork) {
@@ -449,6 +464,7 @@ export class WorkerLoop {
               scenario: subScenario,
               modelSupportsVision: subVisionSupported,
               ...boxEnv,
+              permittedTools: allPermitted,
             });
             const recentTail = parentMsgs
               .filter(
@@ -476,7 +492,7 @@ export class WorkerLoop {
             tools = filterToolsForWorkerDomain(
               allPermitted.filter((t) => !excludedTools.has(t.name)),
               preclassifiedDomain,
-            );
+            ).sort(compareToolNames);
           } else {
             const initialImgs =
               subVisionSupported && Array.isArray(params.initialImages) && params.initialImages.length > 0
@@ -537,6 +553,7 @@ export class WorkerLoop {
             scenario: subScenario,
             modelSupportsVision: subVisionSupported,
             ...boxEnv,
+            permittedTools: allPermitted,
             extraRuntimeSections: this.deps.history.buildExtraRuntimeSections(conv.id, workerPartitioned.deferredCatalog, {
               speaker,
             }),
@@ -696,6 +713,7 @@ export class WorkerLoop {
               {
                 messages: workerPlan.messages,
                 tools,
+                toolOrder: 'session',
                 ...(subFastEffortOverride ? { effort: subFastEffortOverride } : {}),
                 signal: ctx.signal,
                 metadata: {
@@ -743,6 +761,7 @@ export class WorkerLoop {
                   subPrefetcher.maybePrefetch(event.call, canPf, () =>
                     this.deps.tools.execute(speaker.id, params.userId, event.call.name, pfArgs, {
                       conversationAgentId: conv.id,
+                      sessionTools: tools,
                       hostApproved: true,
                       signal: ctx.signal,
                     }),
@@ -1221,6 +1240,7 @@ export class WorkerLoop {
                     ? await prefetched
                     : await this.deps.tools.execute(speaker.id, params.userId, tc.name, effectiveArgs, {
                         conversationAgentId: conv.id,
+                        sessionTools: tools,
                         hostApproved: true,
                         signal: ctx.signal,
                       });
@@ -1235,6 +1255,7 @@ export class WorkerLoop {
                     execute: () =>
                       this.deps.tools.execute(speaker.id, params.userId, tc.name, effectiveArgs, {
                         conversationAgentId: conv.id,
+                        sessionTools: tools,
                         hostApproved: true,
                         signal: ctx.signal,
                       }),
@@ -1259,19 +1280,14 @@ export class WorkerLoop {
                   if (activatedNames.length > 0) {
                     const available = readPermitted();
                     const currentNames = new Set(tools.map((t) => t.name));
-                    let added = false;
                     for (const activatedName of activatedNames) {
                       if (currentNames.has(activatedName) || excludedTools.has(activatedName)) continue;
                       const spec = available.find((t) => t.name === activatedName);
                       if (spec) {
                         tools.push(spec);
                         currentNames.add(spec.name);
-                        added = true;
+                        shareParentCacheKey = false;
                       }
-                    }
-                    if (added) {
-                      shareParentCacheKey = false;
-                      tools.sort((a, b) => a.name.localeCompare(b.name));
                     }
                   }
                 }

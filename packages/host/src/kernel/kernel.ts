@@ -158,6 +158,7 @@ import { SummaryStreams } from './summary-streams.js';
 import { ApprovalCoordinator } from './approval-coordinator.js';
 import { resolvePromptCacheRetentionMs } from './prompt-retention.js';
 import { WorkerCompletion } from './worker-completion.js';
+import { backgroundCompletionNotice, BackgroundJobReports, publishBackgroundActivity } from './background-completion.js';
 import { WorkerLoop } from './worker-loop.js';
 import { WorkerDelegation } from './worker-delegation.js';
 import { ScreenIntelligence } from './screen-intelligence.js';
@@ -195,6 +196,7 @@ interface TurnOptions {
   hiddenPrompt?: string;
   /** Host completion/recovery notices have no separate user transcript entry. */
   contextNotice?: boolean;
+  backgroundJobId?: string;
   role?: PromptRole;
   isOnboarding?: boolean;
   pendingWorkKey?: string;
@@ -597,35 +599,12 @@ export class AgentKernel {
         if (!this.db.db.open || this.pendingWorkLedger.shuttingDown) return;
         const conv = this.db.getAgentRecord(job.agentId);
         if (!conv) return;
-        const act = this.db.createActivityItem({
-          userId: conv.ownerUserId,
-          agentId: job.agentId,
-          kind: job.status === 'completed' ? 'subagent-completed' : 'subagent-failed',
-          title: `Background job ${job.status}: ${job.command.slice(0, 80)}`,
-          body: `jobId=${job.jobId} exitCode=${job.exitCode ?? 'null'}${job.spillId ? ` spillId=${job.spillId}` : ''}`,
-          payload: { jobId: job.jobId, status: job.status, exitCode: job.exitCode, spillId: job.spillId },
-        });
-        this.bus.publish(
-          'activity-inbox',
-          { action: 'created', itemId: act.id, agentId: job.agentId },
-          { ownerUserId: conv.ownerUserId, agentId: job.agentId },
-        );
+        publishBackgroundActivity(this.db, this.bus, conv.ownerUserId, job);
         this.syncActiveProgress(job.agentId, { publish: true });
         if (job.status === 'completed' || job.status === 'failed' || job.status === 'timed_out') {
-          const tailRes = this.backgroundJobs.readJob(job.agentId, job.jobId, { tailLines: 30 });
-          const rawTail = String(tailRes.output ?? '').trim();
-          const tail = rawTail.length > 1_800 ? rawTail.slice(-1_800) : rawTail;
-          const wakeupNotice = [
-            `[Background command finished — status=${job.status}, exitCode=${job.exitCode ?? 'null'}, jobId=${job.jobId}]`,
-            `Command: ${job.command.slice(0, 300)}`,
-            job.spillId ? `Full output archived: spillId=${job.spillId}` : '',
-            tail ? `Output tail:\n${tail}` : 'Output tail: (empty)',
-            'Report the result concisely to the user in first person ("我" / "I") without mentioning internal terms like "后台任务", "worker", or "background job". If you already reported this exact completed result to the user, stay completely silent (output empty text or exact NO_REPLY).',
-          ]
-            .filter(Boolean)
-            .join('\n');
+          const wakeupNotice = backgroundCompletionNotice(this.backgroundJobs, job);
           void this.runHiddenTurn(job.agentId, conv.ownerUserId, wakeupNotice, {
-            role: 'parent', contextNotice: true,
+            role: 'parent', contextNotice: true, backgroundJobId: job.jobId,
           }).catch(() => undefined);
         }
       },
@@ -1391,7 +1370,7 @@ export class AgentKernel {
       stopping,
       new Promise<void>((resolve) => setTimeout(resolve, 5000).unref?.()),
     ]);
-    await this.drainWebhooks();
+    await Promise.all([this.drainWebhooks(), this.pendingWorkLedger.drainMirror()]);
   }
 
   setAutoOnboardingEnabled(enabled: boolean): void {
@@ -2029,7 +2008,7 @@ export class AgentKernel {
     promptText: string,
     opts: {
       role?: PromptRole; isOnboarding?: boolean; resumeAttempts?: number; groupSpeakerIds?: string[];
-      recoveredEntries?: PendingWorkEntry[]; contextNotice?: boolean;
+      recoveredEntries?: PendingWorkEntry[]; contextNotice?: boolean; backgroundJobId?: string;
     } = {},
   ): Promise<void> {
     if (!this.db.db.open || this.pendingWorkLedger.shuttingDown) {
@@ -2066,6 +2045,7 @@ export class AgentKernel {
     void this.executeTurn(agentId, userId, promptText, undefined, {
       hiddenPrompt: promptText,
       contextNotice: opts.contextNotice || Boolean(opts.recoveredEntries?.length),
+      backgroundJobId: opts.backgroundJobId,
       role: opts.role,
       isOnboarding: opts.isOnboarding,
       pendingWorkKey: queuedWorkKey,
@@ -2168,7 +2148,7 @@ export class AgentKernel {
     return this.turns.enqueue(agentId, (turn) =>
       this.runTurn(turn, agentId, userId, promptText, regeneratedFromEntryId, turnOpts), () => {
         if (turnOpts?.pendingWorkKey) this.pendingWorkLedger.endTurn(turnOpts.pendingWorkKey);
-      });
+      }, turnOpts?.backgroundJobId);
   }
 
   private async runTurn(
@@ -2993,6 +2973,7 @@ export class AgentKernel {
     const streamingRepliesEnabled = this.db.getHostSettings(conversation.ownerUserId).streamingReplies === true;
     const turnState = new TurnStateHandle({ maxSteps: resolveMaxSteps() });
     const verificationTracker = new TurnVerificationTracker();
+    let jobReports: BackgroundJobReports | undefined;
     const explorationTracker = new ExplorationBudgetTracker();
     const repeatTracker = new RepeatToolReminderTracker();
     const timeoutSuspension = new ToolTimeoutSuspension();
@@ -3105,6 +3086,7 @@ export class AgentKernel {
               steeredAny = true;
             }
             if (steeredAny) {
+              jobReports = undefined;
               unbackedPromiseNudged = false;
               explorationTracker.reset();
               repeatTracker.reset();
@@ -3251,7 +3233,7 @@ export class AgentKernel {
         turnState.stepIndex--;
         continue;
       }
-      const toolsDigest = messageDigest(sortToolsDeterministically(offeredTools));
+      const toolsDigest = messageDigest(sortToolsDeterministically(offeredTools, 'session'));
       // A fallback can select a different image budget. Hash the final snapshot
       // lazily, once for both usage telemetry and the provider cache tracker.
       let digested: { messages: ChatMessage[]; digests: string[] } | undefined;
@@ -3493,6 +3475,7 @@ export class AgentKernel {
           {
             messages: plan.messages,
             tools: offeredTools,
+            toolOrder: 'session',
             ...(stepEffortOverride ? { effort: stepEffortOverride } : {}),
             signal: stepSignal,
             retryBudget: isHiddenTurn ? 'background' : 'interactive',
@@ -3586,6 +3569,7 @@ export class AgentKernel {
                   author,
                   hostApproved: true,
                   frontdeskOnly: dualBrainEnabled,
+                  sessionTools: offeredTools,
                   signal: stepSignal,
                 }),
               );
@@ -4121,6 +4105,7 @@ export class AgentKernel {
           }
           continue;
         }
+        if (jobReports && textEntryId && hasVisibleText(textAccum)) jobReports.delivered(turnState.stepIndex);
         loopBrokeEarly = true;
         break;
       }
@@ -4486,6 +4471,7 @@ export class AgentKernel {
                       author,
                       hostApproved: true,
                       frontdeskOnly: dualBrainEnabled,
+                      sessionTools: offeredTools,
                       signal: toolAbort.signal,
                     }),
                 }), () => toolAbort.signal.aborted && !signal.aborted && !stepSignal.aborted);
@@ -4499,6 +4485,7 @@ export class AgentKernel {
                       author,
                       hostApproved: true,
                       frontdeskOnly: dualBrainEnabled,
+                      sessionTools: offeredTools,
                       signal: toolAbort.signal,
                     });
               }
@@ -4609,6 +4596,10 @@ export class AgentKernel {
             requestId,
             timestampMs: Date.now(),
           });
+          if (tc.name === 'ToolSearch' && !execRes.isError) {
+            const names = toolOutcomeRawById.get(tc.id)?.activated;
+            if (Array.isArray(names)) this.history.activateDeferredTools(convId, names);
+          }
           openCalls.delete(tc.id);
           this.bus.publish(
             'transcript',
@@ -4837,6 +4828,10 @@ export class AgentKernel {
       // Track explicit message delivery vs. subsequent substantive tool work in deterministic toolCalls order.
       for (const tc of toolCalls) {
         const ok = toolOutcomeOkById.get(tc.id) === true;
+        if (ok && tc.name === 'ReadBackgroundJob' && !isSilenceAllowedTurn) {
+          jobReports ??= new BackgroundJobReports(this.turns, convId);
+          jobReports.observeRead(toolOutcomeRawById.get(tc.id), turnState.stepIndex);
+        }
         if (ok && (tc.name === 'SendVoiceNote' || tc.name === 'send_voice_note')) {
           const spoken = normalizeDeliveredTextForDedupe(String(tc.arguments.text ?? ''));
           if (spoken) deliveredVoiceTranscripts.push(spoken);
@@ -4852,7 +4847,10 @@ export class AgentKernel {
               const norm = normalizeDeliveredTextForDedupe(
                 stripThinkTagBlocks(String(tc.arguments.content ?? tc.arguments.message ?? '')),
               );
-              if (norm) deliveredViaSendToUserTexts.push(norm);
+              if (norm) {
+                deliveredViaSendToUserTexts.push(norm);
+                jobReports?.delivered(turnState.stepIndex);
+              }
               if (tc.arguments.end_turn === true) {
                 endTurnAfterToolBatch = true;
               }

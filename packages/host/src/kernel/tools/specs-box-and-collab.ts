@@ -70,7 +70,7 @@ export const EXTENDED_KERNEL_TOOL_SPECS: ToolSpec[] = [
   },
   {
     name: 'spawn_subagent',
-    description: 'Start background task, return taskId. Fork inherits context/route. Worktree isolates files. Approvals bubble by default.',
+    description: 'Background Task. Returns taskId. Approvals bubble by default.',
     parameters: {
       type: 'object',
       properties: {
@@ -106,7 +106,7 @@ export const EXTENDED_KERNEL_TOOL_SPECS: ToolSpec[] = [
   {
     name: 'TeamTasks',
     description:
-      'Shared multi-agent task board for coordinating work between the parent agent and subagents (create, list, claim with CAS, complete, block). ONLY use for complex multi-agent engineering/research collaborations when explicitly requested or warranted. NEVER use for casual chat, simple questions, or quick single-turn edits.',
+      'Shared task board for complex multi-agent work only. Claim with expectedVersion. NEVER use for casual chat, simple questions or quick edits.',
     parameters: {
       type: 'object',
       properties: {
@@ -207,7 +207,7 @@ export const EXTENDED_KERNEL_TOOL_SPECS: ToolSpec[] = [
   },
   {
     name: 'ReadBackgroundJob',
-    description: 'Read buffered output (tail, line slice, or grep) of a managed background shell job.',
+    description: 'Read job status and buffered output.',
     parameters: {
       type: 'object',
       properties: {
@@ -388,7 +388,7 @@ export const EXTENDED_KERNEL_TOOL_SPECS: ToolSpec[] = [
   {
     name: 'DispatchWorkerTask',
     description:
-      'Delegate independent work in parallel. Background by default (required for Frontdesk, reply briefly now and stop). Completion wakes you. Fork reuses context. Worktree isolates and bypasses workspace lock. Background approvals bubble by default.',
+      'Delegate in parallel. Background by default (required on Frontdesk, reply briefly then stop). Completion wakes you. Fork shares context. Worktree isolates files. Approvals bubble by default.',
     parameters: {
       type: 'object',
       properties: {

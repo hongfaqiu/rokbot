@@ -7,6 +7,7 @@
 
 import { createHash } from 'node:crypto';
 import { createRequire } from 'node:module';
+import { MAX_PNG_REFILTER_BYTES, refilterSmallPng } from '../../util/png.js';
 import type { ChatMessage } from '../providers/types.js';
 import { getToolHints } from './tool-hints.js';
 
@@ -637,23 +638,33 @@ async function compressCached(
   bytes: Buffer,
   mimeType: string,
   tier: TierCompressOptions,
+  isToolScreenshot: boolean,
 ): Promise<CachedImageEntry | null> {
   const dims = readImageDimensions(bytes);
   const needsResize = dims !== null && Math.max(dims.width, dims.height) > tier.maxDimension;
-  if (bytes.length <= tier.minCompressBytes && !needsResize) return null;
+  // Never resize or transcode an in-budget upload. PNG row filtering can
+  // still shrink its wire payload on every future turn. Keep tool screenshot
+  // bytes intact for exact comparison with subsequent screenUnchanged frames.
+  const filterOnly = bytes.length <= tier.minCompressBytes && !needsResize;
+  if (filterOnly && (isToolScreenshot || mimeType !== 'image/png' || !dims ||
+      bytes.length < 2048 || bytes.length > MAX_PNG_REFILTER_BYTES ||
+      tier.compressImage !== encodeJpegWithOptionalCanvas)) return null;
   const digest = createHash('sha256').update(bytes).digest('hex');
-  const key = `${digest}:${mimeType}:${tier.maxDimension}:${tier.jpegQuality}:${tier.maxImageBytes}:${tier.preferLosslessPng ? 'png' : 'auto'}`;
+  const key = filterOnly ? `${digest}:png-filter`
+    : `${digest}:${mimeType}:${tier.maxDimension}:${tier.jpegQuality}:${tier.maxImageBytes}:${tier.preferLosslessPng ? 'png' : 'auto'}`;
   const cached = cacheGet(key);
   if (cached !== undefined) return cached;
 
   try {
-    const result = await tier.compressImage(bytes, {
-      mimeType,
-      maxDimension: tier.maxDimension,
-      jpegQuality: tier.jpegQuality,
-      maxImageBytes: tier.maxImageBytes,
-      ...(tier.preferLosslessPng !== undefined ? { preferLosslessPng: tier.preferLosslessPng } : {}),
-    });
+    const result: CompressedImageResult | null = filterOnly
+      ? { bytes: refilterSmallPng(bytes) ?? bytes, mimeType }
+      : await tier.compressImage(bytes, {
+          mimeType,
+          maxDimension: tier.maxDimension,
+          jpegQuality: tier.jpegQuality,
+          maxImageBytes: tier.maxImageBytes,
+          ...(tier.preferLosslessPng !== undefined ? { preferLosslessPng: tier.preferLosslessPng } : {}),
+        });
     const outBytes = result?.bytes
       ? Buffer.isBuffer(result.bytes)
         ? result.bytes
@@ -845,7 +856,7 @@ export async function optimizeMessageImages(
       const mimeType = (img.mimeType || 'image/png').toLowerCase() === 'image/jpg'
         ? 'image/jpeg'
         : (img.mimeType || 'image/png').toLowerCase();
-      const compressed = await compressCached(rawBytes, mimeType, activeTier);
+      const compressed = await compressCached(rawBytes, mimeType, activeTier, isToolScreenshot);
       if (compressed) {
         nextImages[j] = { mimeType: compressed.mimeType, base64: compressed.base64 };
         imagesChanged = true;

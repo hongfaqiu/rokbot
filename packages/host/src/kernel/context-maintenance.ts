@@ -75,13 +75,14 @@ export class ContextMaintenance {
       conversationAgentId: agentId,
       userId: agent?.ownerUserId,
     });
-    const partitionedTools = partitionDeferredTools(
-      allPermittedTools,
-      this.deps.history.getEffectiveActivatedTools(agentId),
-      agent
-        ? this.deps.history.getDeferredPartitionOptions(agentId, agent, false)
-        : { enabled: process.env.ROKBOT_DEFERRED_TOOLS !== '0', hideHeavyTools: false },
-    );
+    const activated = this.deps.history.getEffectiveActivatedTools(agentId);
+    const options = agent
+      ? this.deps.history.getDeferredPartitionOptions(agentId, agent, false)
+      : { enabled: process.env.ROKBOT_DEFERRED_TOOLS !== '0', hideHeavyTools: false };
+    const partitionedTools = partitionDeferredTools(allPermittedTools, activated, options);
+    const catalog = activated.size
+      ? partitionDeferredTools(allPermittedTools, new Set(), options).deferredCatalog
+      : partitionedTools.deferredCatalog;
     const offeredTools = partitionedTools.activeTools;
     const deferredCount = partitionedTools.deferredTools.length;
 
@@ -96,7 +97,8 @@ export class ContextMaintenance {
         userId: agent.ownerUserId,
         isGroup: agent.isGroup,
         ...boxEnv,
-        extraRuntimeSections: this.deps.history.buildExtraRuntimeSections(agentId, partitionedTools.deferredCatalog, {
+        permittedTools: allPermittedTools,
+        extraRuntimeSections: this.deps.history.buildExtraRuntimeSections(agentId, catalog, {
           speaker: agent,
         }),
       });

@@ -99,7 +99,7 @@ export async function execBoxCuaTool(
             promotedToBackground: true,
             job: autoRes.job,
             partialOutput: autoRes.partialOutput,
-            note: `Command exceeded ${Math.round(autoPromoteMs / 1000)}s and was promoted to background job ${autoRes.job.jobId}. Continue other work or call read_background_job / list_background_jobs; you will be notified automatically when it exits.`,
+            note: `Command exceeded ${Math.round(autoPromoteMs / 1000)}s. Continue other work or use ReadBackgroundJob with jobId ${autoRes.job.jobId}. Completion is reported automatically.`,
           },
         };
       }

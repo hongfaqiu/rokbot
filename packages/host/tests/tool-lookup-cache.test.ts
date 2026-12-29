@@ -5,7 +5,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { clearHostGuiCapabilityCache } from '../src/box/host-os-drivers.js';
 import { TOOL_LOOKUP_CACHE_LIMIT } from '../src/kernel/tools/tool-lookup.js';
 import { DEMO_ONLY_TOOL_NAMES } from '../src/kernel/tools/types.js';
-import { formatDeferredToolCatalog, partitionDeferredTools } from '../src/kernel/engine/deferred-tools.js';
+import { formatDeferredToolCatalog, partitionDeferredTools, searchDeferredTools } from '../src/kernel/engine/deferred-tools.js';
 import { sortToolsDeterministically } from '../src/kernel/providers/canonical-json.js';
 import type { FetchLike } from '../src/kernel/providers/types.js';
 import { getPluginEngine } from '../src/plugins/engine.js';
@@ -37,8 +37,72 @@ function setup(fetchImpl?: FetchLike) {
 }
 
 describe('ToolRunner resolved tool catalogs', () => {
+  it('pairs managed shell output with a permitted producer and keeps the initial schema compact', () => {
+    const { server, tools } = setup();
+    const active = () => partitionDeferredTools(
+      tools().filter(t => !DEMO_ONLY_TOOL_NAMES.has(t.name)), new Set(), { managedShell: true },
+    ).activeTools;
+    const initial = active();
+    expect(initial.map(t => t.name)).toContain('ReadBackgroundJob');
+    const wire = sortToolsDeterministically(initial, 'session').map(spec => ({ type: 'function', function: spec }));
+    expect(Buffer.byteLength(JSON.stringify(wire))).toBeLessThanOrEqual(16_000);
+    server.connectors.setBotToolPermissions('main', { tools: { ReadBackgroundJob: 'deny' } });
+    expect(active().map(t => t.name)).not.toContain('ReadBackgroundJob');
+    server.connectors.setBotToolPermissions('main', {
+      tools: { ReadBackgroundJob: 'allow', box_exec: 'deny', await_shell: 'deny' },
+    });
+    expect(tools().map(t => t.name)).toContain('ReadBackgroundJob');
+    expect(active().map(t => t.name)).not.toContain('ReadBackgroundJob');
+  });
+
+  it('keeps named tools and plural keywords discoverable in phrases', () => {
+    const { tools } = setup();
+    const matches = (query: string) => searchDeferredTools(tools(), { query }).map(t => t.name);
+    expect(matches('find ListPlugins')).toContain('ListPlugins');
+    expect(matches('install plugins')).toContain('ManagePlugin');
+    expect(matches('list plugin')).toContain('ListPlugins');
+    expect(matches('ListPlugins')).toEqual(['ListPlugins']);
+  });
+
+  it('preserves a plan schema position across discoveries and removes only implicit activations on exit', async () => {
+    const { server, runner, userId } = setup();
+    const active = () => [...runner.getHooks().getActivatedDeferredToolsFn!('main')];
+    server.kernel.planMode.enter('main');
+    expect(active()).toEqual(['ManagePlan']);
+    await runner.execute('main', userId, 'ToolSearch', { names: ['ListPlugins'] });
+    expect(active()).toEqual(['ManagePlan', 'ListPlugins']);
+    server.kernel.planMode.exit('main');
+    expect(active()).toEqual(['ListPlugins']);
+    server.kernel.planMode.enter('main');
+    await runner.execute('main', userId, 'ToolSearch', { names: ['ManagePlan'] });
+    server.kernel.planMode.exit('main');
+    expect(active()).toEqual(['ListPlugins', 'ManagePlan']);
+  });
+
+  it('keeps speculative and worker searches local, and ignores weak matches for unavailable commands', async () => {
+    const { server, runner, tools, userId } = setup();
+    // A file-only workspace has no alternate shell or desktop execution surface.
+    server.connectors.setBotToolPermissions('main', {
+      defaultLevel: 'deny',
+      tools: {
+        box_grep: 'allow', box_glob: 'allow', box_list_files: 'allow', box_read_files: 'allow',
+        box_apply_edits: 'allow', box_read_file: 'allow', box_write_file: 'allow', box_apply_patch: 'allow',
+        box_edit_file: 'allow', box_mkdir: 'allow', box_exec: 'deny', await_shell: 'deny',
+      },
+    });
+    const active = () => runner.getHooks().getActivatedDeferredToolsFn!('main');
+    const sessionTools = partitionDeferredTools(tools(), active()).activeTools;
+    const staged = await runner.execute('main', userId, 'ToolSearch', { query: 'TeamTasks' }, { sessionTools });
+    expect(staged.output).toMatchObject({ activated: ['TeamTasks'] });
+    for (const query of ['run shell command', 'box_exec', 'box_exec shell run command', '']) {
+      const result = await runner.execute('main', userId, 'ToolSearch', { query });
+      expect(result.output, query).toMatchObject({ found: false, activated: [] });
+    }
+    expect([...active()]).toEqual([]);
+  });
+
   it('keeps the initial Host wire under budget and only activates requested schemas', async () => {
-    const { runner, tools, userId } = setup();
+    const { server, runner, tools, userId } = setup();
     const partition = () => partitionDeferredTools(
       tools().filter(t => !DEMO_ONLY_TOOL_NAMES.has(t.name)),
       runner.getHooks().getActivatedDeferredToolsFn!('main'), { enabled: true },
@@ -61,6 +125,13 @@ describe('ToolRunner resolved tool catalogs', () => {
     const warm = partition().activeTools;
     expect(warm.filter(t => !offered.includes(t.name))).toEqual([cold.deferredTools.find(t => t.name === 'emit_user_form')]);
     expect(warm.filter(t => t.name !== 'emit_user_form')).toEqual(cold.activeTools);
+    const names = warm.map(t => t.name);
+    expect(names).toEqual([...offered, 'emit_user_form']);
+    expect(sortToolsDeterministically(warm, 'session').map(t => t.name)).toEqual(names);
+    expect(sortToolsDeterministically(warm).map(t => t.name)).toEqual([...names].sort());
+    expect(sortToolsDeterministically(warm, 'session').map(t => t.name)).toEqual(names);
+    server.connectors.setBotToolPermissions('main', { tools: { emit_user_form: 'deny' } });
+    expect(partition().activeTools.map(t => t.name)).not.toContain('emit_user_form');
   });
 
   it('refreshes batch listings on constituent permission and workspace changes', () => {
@@ -227,6 +298,39 @@ describe('ToolRunner resolved tool catalogs', () => {
     server.db.db.prepare('UPDATE model_config SET revision = revision + 1').run();
     names();
     expect(resolve).toHaveBeenCalledTimes(4);
+  });
+
+  it('restores worker discoveries in order on resume without promoting them to the parent or retaining revoked tools', async () => {
+    const { server, userId, runner } = setup();
+    const candidate = server.router.resolveCandidates('main')[0]!;
+    const calls: string[][] = [];
+    vi.spyOn(server.router, 'streamWithFallback').mockImplementation(async function* (_, req) {
+      calls.push((req.tools ?? []).map(t => t.name));
+      if (calls.length === 1) {
+        yield { candidate, event: {
+          type: 'tool-call', call: { id: 'discover', name: 'ToolSearch', arguments: { names: ['TeamTasks', 'ListPlugins'] } },
+        } } as const;
+      } else {
+        yield { candidate, event: { type: 'text', delta: 'Done.' } } as const;
+      }
+      yield { candidate, event: { type: 'done', stopReason: 'stop' } } as const;
+    });
+    const scope = { parentAgentId: 'main', conversationAgentId: 'main', userId };
+    const result = await server.kernel.runSubagent({
+      ...scope, prompt: 'Check available tools', subagentType: 'generalPurpose', maxSteps: 3,
+    });
+    expect(result.ok).toBe(true);
+    expect(calls[1]).toEqual([...calls[0]!, 'TeamTasks', 'ListPlugins']);
+    const resume = () => server.kernel.messageSubagent({
+      ...scope, subagentId: result.subagentId, message: 'Continue.', origin: 'chat', awaitResult: true,
+    });
+    expect(await resume()).toMatchObject({ ok: true, mode: 'resumed' });
+    expect(calls[2]!.slice(-2)).toEqual(['TeamTasks', 'ListPlugins']);
+    server.connectors.setBotToolPermissions('main', { tools: { ListPlugins: 'deny' } });
+    expect(await resume()).toMatchObject({ ok: true, mode: 'resumed' });
+    expect(calls[3]).toContain('TeamTasks');
+    expect(calls[3]).not.toContain('ListPlugins');
+    expect([...runner.getHooks().getActivatedDeferredToolsFn!('main')]).toEqual([]);
   });
 
   it.each([false, true])('rechecks permissions between fork steps (revoked before fork: %s)', async (revokeBeforeFork) => {

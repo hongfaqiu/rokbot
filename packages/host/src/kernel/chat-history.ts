@@ -15,6 +15,7 @@ import {
   FRONTDESK_ON_DEMAND_TOOLS,
   FRONTDESK_SLIM_TOOLS,
   partitionDeferredTools,
+  sessionToolOrder,
   type PlanModeManager,
   type WorkingStateProjector,
 } from './engine/index.js';
@@ -87,7 +88,9 @@ interface ChatHistoryDeps {
 
 /** Project transcript entries and runtime sections into a prompt. The context planner alone chooses the sent prefix. */
 export class ChatHistory {
-  private readonly activatedDeferredTools = new Map<string, Set<string>>();
+  // A plan/goal can expose a schema before ToolSearch. Record its position
+  // until that mode ends, unless an explicit lookup pins it for the session.
+  private readonly activatedDeferredTools = new Map<string, Map<string, 'explicit' | 'automatic'>>();
 
   constructor(private readonly deps: ChatHistoryDeps) {}
 
@@ -96,11 +99,11 @@ export class ChatHistory {
   }
 
   activateDeferredTools(convId: string, names: string[]): void {
-    const set = this.activatedDeferredTools.get(convId) ?? new Set<string>();
-    for (const n of names) {
-      if (n) set.add(n);
+    const active = this.activatedDeferredTools.get(convId) ?? new Map<string, 'explicit' | 'automatic'>();
+    for (const name of names) {
+      if (name) active.set(name, 'explicit');
     }
-    this.activatedDeferredTools.set(convId, set);
+    this.activatedDeferredTools.set(convId, active);
   }
 
   isCompanionOrConciseBot(speaker: AgentRecord): boolean {
@@ -130,16 +133,14 @@ export class ChatHistory {
     offeredToolNames: Set<string>;
     onDemandCatalog: Array<{ name: string; summary: string }>;
   } {
-    const offeredTools = allPermittedTools.filter(
-      (t) =>
-        FRONTDESK_SLIM_TOOLS.has(t.name) ||
-        (FRONTDESK_ON_DEMAND_TOOLS.has(t.name) && activatedSet.has(t.name)),
-    );
-    const offeredToolNames = new Set(
-      allPermittedTools
-        .filter((t) => FRONTDESK_SLIM_TOOLS.has(t.name) || FRONTDESK_ON_DEMAND_TOOLS.has(t.name))
-        .map((t) => t.name),
-    );
+    const base: ToolSpec[] = [];
+    const onDemand = new Map<string, ToolSpec>();
+    for (const tool of allPermittedTools) {
+      if (FRONTDESK_SLIM_TOOLS.has(tool.name)) base.push(tool);
+      else if (FRONTDESK_ON_DEMAND_TOOLS.has(tool.name)) onDemand.set(tool.name, tool);
+    }
+    const offeredToolNames = new Set([...base.map(t => t.name), ...onDemand.keys()]);
+    const offeredTools = sessionToolOrder(base, activatedSet, onDemand);
     const onDemandCatalog = deferredCatalog.filter(
       (e) => FRONTDESK_ON_DEMAND_TOOLS.has(e.name) && !activatedSet.has(e.name),
     );
@@ -147,20 +148,31 @@ export class ChatHistory {
   }
 
   getEffectiveActivatedTools(convId: string): Set<string> {
-    const base = new Set(this.activatedDeferredTools.get(convId) ?? []);
-    const plan = this.deps.planMode.get(convId);
-    if (plan.status !== 'inactive') base.add('ManagePlan');
+    const planActive = this.deps.planMode.get(convId).status !== 'inactive';
     const goal = this.deps.db.getAgentGoal(convId);
-    if (goal && (goal.status === 'active' || goal.status === 'paused')) base.add('ManageGoal');
-    return base;
+    const goalActive = goal?.status === 'active' || goal?.status === 'paused';
+    let active = this.activatedDeferredTools.get(convId);
+    if (!active) {
+      if (!planActive && !goalActive) return new Set();
+      active = new Map();
+      this.activatedDeferredTools.set(convId, active);
+    }
+    const sync = (name: string, enabled: boolean) => {
+      if (active.get(name) === 'explicit') return;
+      if (enabled) active.set(name, 'automatic');
+      else active.delete(name);
+    };
+    sync('ManagePlan', planActive);
+    sync('ManageGoal', goalActive);
+    return new Set(active.keys());
   }
 
   getDeferredPartitionOptions(
     convId: string,
     speaker: AgentRecord,
     voiceCallMode?: boolean,
-  ): { enabled: boolean; hideHeavyTools: boolean } {
-    const boxMode = this.deps.boxManager.getMode();
+  ): { enabled: boolean; hideHeavyTools: boolean; managedShell: boolean } {
+    const boxMode = this.deps.boxManager.resolveBoxForAgent(convId).mode;
     const hideHeavyTools =
       boxMode === 'none' &&
       this.isCompanionOrConciseBot(speaker) &&
@@ -168,6 +180,7 @@ export class ChatHistory {
     return {
       enabled: !voiceCallMode && process.env.ROKBOT_DEFERRED_TOOLS !== '0',
       hideHeavyTools,
+      managedShell: boxMode === 'host',
     };
   }
 
@@ -279,7 +292,10 @@ export class ChatHistory {
       userId: effectiveUserId,
       modelSupportsVision: activeVisionCandidate?.supportsVision === true,
     });
-    const activatedForPrompt = this.getEffectiveActivatedTools(conversationAgentId);
+    // Describe the permitted on-demand catalog, not the shrinking set of
+    // unloaded tools. ToolSearch already sends the selected schemas. Loading
+    // one must not replay the entire catalog as a new runtime reminder.
+    const activatedForPrompt = new Set<string>();
     const partitionedForPrompt = partitionDeferredTools(
       allPermittedForPrompt,
       activatedForPrompt,
@@ -319,6 +335,7 @@ export class ChatHistory {
       scenario: opts?.scenario,
       modelSupportsVision: activeVisionCandidate?.supportsVision === true,
       ...boxEnv,
+      permittedTools: allPermittedForPrompt,
       syncedAttachments: opts?.syncedAttachments,
       extraRuntimeSections: this.buildExtraRuntimeSections(
         conversationAgentId,

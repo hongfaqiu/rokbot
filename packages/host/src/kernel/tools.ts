@@ -249,15 +249,7 @@ export class ToolRunner implements ToolRunnerAccess {
     userId: string,
     toolName: string,
     args: Record<string, unknown>,
-    opts?: {
-      conversationAgentId?: string;
-      requestId?: string;
-      author?: { id: string; name: string; kind: 'agent' };
-      hostApproved?: boolean;
-      frontdeskOnly?: boolean;
-      signal?: AbortSignal;
-      timeoutMs?: number;
-    },
+    opts?: ToolExecOpts,
   ): Promise<ToolExecutionResult> {
     opts?.signal?.throwIfAborted();
     const timeoutMs = resolveToolTimeoutMs(toolName, opts?.timeoutMs);

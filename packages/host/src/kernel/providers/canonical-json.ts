@@ -18,7 +18,7 @@ export function canonicalJsonStringify(value: unknown): string {
 }
 
 interface ToolCatalog {
-  lastSelection?: { input: ToolSpec[]; wire: ToolSpec[] };
+  lastSelection?: { input: ToolSpec[]; wire: ToolSpec[]; order?: 'session' };
 }
 
 // Keep one canonical selection per immutable catalog. The kernel partitions
@@ -64,23 +64,24 @@ function wireParameters(tool: ToolSpec): ToolSpec['parameters'] {
   return canonical;
 }
 
-/** Return a shallow copy of tools sorted deterministically by name with canonicalized parameter schemas. */
-export function sortToolsDeterministically(tools: readonly ToolSpec[]): ToolSpec[] {
+/** Standalone callers get name order. Host selections already have a canonical
+ * base followed by explicitly activated tools in session order. */
+export function sortToolsDeterministically(tools: readonly ToolSpec[], order?: 'session'): ToolSpec[] {
   const catalog = tools.length ? catalogs.get(tools[0]!) : undefined;
   const previous = catalog?.lastSelection;
-  if (previous && previous.input.length === tools.length && tools.every((t, i) => t === previous.input[i])) {
+  if (previous && previous.order === order && previous.input.length === tools.length &&
+      tools.every((t, i) => t === previous.input[i])) {
     return previous.wire.slice();
   }
-  const wire = tools
-    .map((t) => ({
-      name: t.name,
-      description: t.description,
-      parameters: wireParameters(t),
-    }))
-    .sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0));
+  const wire = tools.map(t => ({
+    name: t.name,
+    description: t.description,
+    parameters: wireParameters(t),
+  }));
+  if (!order) wire.sort((a, b) => a.name < b.name ? -1 : a.name > b.name ? 1 : 0);
   // Arbitrary caller-supplied schemas may mutate between serializations.
   if (catalog && tools.every((t) => catalogs.get(t) === catalog)) {
-    catalog.lastSelection = { input: tools.slice(), wire: freezeTree(wire) };
+    catalog.lastSelection = { input: tools.slice(), wire: freezeTree(wire), order };
     return wire.slice();
   }
   return wire;

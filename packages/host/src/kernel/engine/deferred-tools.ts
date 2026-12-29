@@ -15,7 +15,7 @@ import type { ToolSpec } from '../providers/types.js';
  *   (and pre-activated for `computerUse` / `browserUse` specialist workers) to keep per-turn
  *   active schemas lean.
  * - Heavy engineering orchestration tools (`ManagePlan`, `ManageGoal`, `RunRalphLoop`,
- *   `TeamTasks`, `RunWorkflow`, background shell jobs) are ALWAYS deferred by default
+ *   `TeamTasks`, `RunWorkflow`, background job administration) are deferred by default
  *   (even for small toolsets) so models do not over-engineer simple requests, and are
  *   completely hidden on pure companion/concise chat bots with `boxMode=none`.
  * - `ReadSpilledOutput` stays ALWAYS-ON so spilling a large tool output never mutates the
@@ -166,10 +166,26 @@ function summarizeDescription(raw: string): string {
   return firstSentence.length > 96 ? `${firstSentence.slice(0, 95)}…` : firstSentence;
 }
 
+export function compareToolNames(a: ToolSpec, b: ToolSpec): number {
+  return a.name < b.name ? -1 : a.name > b.name ? 1 : 0;
+}
+
+/** Sort only the base. The activation set records discovery order, even across catalog refreshes. */
+export function sessionToolOrder(
+  base: ToolSpec[], activated: ReadonlySet<string>, additions: ReadonlyMap<string, ToolSpec>,
+): ToolSpec[] {
+  base.sort(compareToolNames);
+  for (const name of activated) {
+    const tool = additions.get(name);
+    if (tool) base.push(tool);
+  }
+  return base;
+}
+
 export function partitionDeferredTools(
   allTools: ToolSpec[],
   activatedNames: ReadonlySet<string>,
-  opts: { enabled?: boolean; threshold?: number; hideHeavyTools?: boolean } = {},
+  opts: { enabled?: boolean; threshold?: number; hideHeavyTools?: boolean; managedShell?: boolean } = {},
 ): PartitionedToolsResult {
   const threshold = opts.threshold ?? 45;
   const envEnabled = process.env.ROKBOT_DEFERRED_TOOLS !== '0';
@@ -186,7 +202,7 @@ export function partitionDeferredTools(
       ? allTools.filter((t) => !HEAVY_ORCHESTRATION_TOOLS.has(t.name) || activatedNames.has(t.name))
       : allTools;
     return {
-      activeTools: [...filtered].sort((a, b) => a.name.localeCompare(b.name)),
+      activeTools: [...filtered].sort(compareToolNames),
       deferredTools: [],
       deferredCatalog: [],
       deferredActive: false,
@@ -194,27 +210,27 @@ export function partitionDeferredTools(
   }
 
   const aboveThreshold = allTools.length > threshold;
+  // Host shells can auto-promote a long-running command. Offer its read-only
+  // result consumer alongside the producer, just as we do for spilled output.
+  const builtin = (t: ToolSpec) => !t.source || t.source === 'builtin';
+  const offerJobReader = opts.managedShell && allTools.some(t => t.name === 'box_exec' && builtin(t));
   const activeTools: ToolSpec[] = [];
+  const additions = new Map<string, ToolSpec>();
   const deferredTools: ToolSpec[] = [];
   for (const tool of allTools) {
     if (hideHeavyTools && HEAVY_ORCHESTRATION_TOOLS.has(tool.name) && !activatedNames.has(tool.name)) {
       continue;
     }
-    if (activatedNames.has(tool.name)) {
+    if ((offerJobReader && tool.name === 'ReadBackgroundJob' && builtin(tool)) ||
+        (!isAlwaysDeferred(tool.name) && (!aboveThreshold || CORE_ALWAYS_ON_TOOLS.has(tool.name)))) {
       activeTools.push(tool);
-      continue;
-    }
-    if (isAlwaysDeferred(tool.name)) {
-      deferredTools.push(tool);
-      continue;
-    }
-    if (!aboveThreshold || CORE_ALWAYS_ON_TOOLS.has(tool.name)) {
-      activeTools.push(tool);
+    } else if (activatedNames.has(tool.name)) {
+      additions.set(tool.name, tool);
     } else {
       deferredTools.push(tool);
     }
   }
-  activeTools.sort((a, b) => a.name.localeCompare(b.name));
+  sessionToolOrder(activeTools, activatedNames, additions);
   deferredTools.sort((a, b) => a.name.localeCompare(b.name));
   const deferredCatalog = deferredTools.map((t) => ({
     name: t.name,
@@ -311,7 +327,7 @@ export function formatDeferredToolCatalog(catalog: readonly DeferredToolCatalogE
   }
 
   const lines = [
-    `## Additional tools (${catalog.length} deferred)`,
+    `## Additional tools (${catalog.length} on demand)`,
     'Call directly if known, or load via `ToolSearch({query:"group"})` or `ToolSearch({names:["tool"]})`.',
   ];
   const sortedGroups = [...grouped.entries()].sort((a, b) => a[0].localeCompare(b[0]));
@@ -375,13 +391,15 @@ export function searchDeferredTools(
   }
 
   const query = String(params.query ?? '').trim().toLowerCase();
-  if (!query) {
-    return picked.length > 0
-      ? picked.slice(0, limit)
-      : [...allTools].sort((a, b) => a.name.localeCompare(b.name)).slice(0, limit);
-  }
+  if (!query) return picked.slice(0, limit);
+  // A known identifier is a lookup, not a request for four similarly named tools.
+  const exact = allTools.find(t => t.name.toLowerCase() === query);
+  if (exact) return seen.has(exact.name) ? picked : [...picked, exact].slice(0, limit);
 
-  const tokens = query.split(/[\s,._:/-]+/).filter((t) => t.length > 0);
+  const tokens = [...new Set(query.split(/[\s,._:/-]+/).filter(Boolean))];
+  const identifiers = new Set(query.split(/[^\p{L}\p{N}_-]+/u).filter(Boolean));
+  const singular = (term: string) => term.replace(/^([a-z]{3,})s$/, '$1');
+  const keywords = [...new Set(tokens.map(singular))];
   const boostedBuiltinGroups = new Set<string>();
   for (const tok of tokens) {
     for (const entry of BUILTIN_KEYWORD_GROUP_BOOSTS) {
@@ -401,10 +419,21 @@ export function searchDeferredTools(
     const builtinGroup = bracketedGroup ? null : inferBuiltinToolGroup(tool.name);
     const builtinGroupLower = builtinGroup?.toLowerCase() ?? '';
     const props = (tool.parameters as { properties?: Record<string, unknown> } | undefined)?.properties;
-    const propKeys = props && typeof props === 'object' ? Object.keys(props).join(' ').toLowerCase() : '';
+    const keys = props && typeof props === 'object' ? Object.keys(props).join(' ') : '';
+    const propKeys = keys.toLowerCase();
+
+    // A group boost or a lone substring (e.g. "run" in "running") is too
+    // weak to load schemas for a phrase. Keep single keywords, named groups,
+    // connector names and literal matches discoverable.
+    if (keywords.length > 1 && !identifiers.has(nameLower) && !nameLower.includes(query) && !descLower.includes(query) &&
+        !(groupLower && query.includes(groupLower)) && builtinGroupLower !== query) {
+      const terms = new Set(`${tool.name} ${tool.description} ${keys}`
+        .replace(/([a-z])([A-Z])/g, '$1 $2').toLowerCase().split(/[^\p{L}\p{N}]+/u).map(singular));
+      if (keywords.filter(token => terms.has(token)).length < 2) continue;
+    }
 
     let score = 0;
-    if (nameLower === query) score += 100;
+    if (identifiers.has(nameLower)) score += 100;
     else if (nameLower.includes(query)) score += 40;
     if (groupLower.length >= 2 && (groupLower === query || groupLower.includes(query) || query.includes(groupLower))) {
       score += 55;

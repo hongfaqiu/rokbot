@@ -394,6 +394,8 @@ export function buildActionSignature(toolName: string, args: Record<string, unkn
 
 export interface ToolExecOpts {
   conversationAgentId?: string;
+  /** Streamed ToolSearch is speculative. The owning loop activates results in replay order. */
+  sessionTools?: readonly ToolSpec[];
   requestId?: string;
   author?: { id: string; name: string; kind: 'agent' };
   hostApproved?: boolean;

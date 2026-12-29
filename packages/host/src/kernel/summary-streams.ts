@@ -107,7 +107,7 @@ export class SummaryStreams {
         params.agentId,
         {
           messages: attemptParams.messages,
-          ...(attemptParams.tools ? { tools: attemptParams.tools } : {}),
+          ...(attemptParams.tools ? { tools: attemptParams.tools, toolOrder: 'session' as const } : {}),
           signal: params.signal,
           metadata: { agentId: params.agentId, scenario: 'compaction' },
         },

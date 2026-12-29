@@ -417,7 +417,6 @@ export const CORE_KERNEL_TOOL_SPECS: ToolSpec[] = [
       type: 'object',
       properties: {
         toAgentId: { type: 'string' },
-        targetAgentId: { type: 'string', description: 'Alias of toAgentId.' },
         toAgentName: { type: 'string' },
         message: { type: 'string' },
         dispatchTurn: { type: 'boolean' },
@@ -486,6 +485,8 @@ export const CORE_KERNEL_TOOL_SPECS: ToolSpec[] = [
     },
   },
   {
+    // Advertise one batch form, including for a single task. Execution still
+    // accepts the legacy flat arguments from older clients and replays.
     name: 'CreateTrackedTasks',
     description: 'Add checklist tasks.',
     parameters: {
@@ -505,16 +506,13 @@ export const CORE_KERNEL_TOOL_SPECS: ToolSpec[] = [
             required: ['title'],
           },
         },
-        title: { type: 'string' },
-        key: { type: 'string' },
-        status: { type: 'string' },
-        notes: { type: 'string' },
       },
+      required: ['tasks'],
     },
   },
   {
     name: 'UpdateTrackedTasks',
-    description: 'Update checklist tasks.',
+    description: 'Update checklist by id or key.',
     parameters: {
       type: 'object',
       properties: {
@@ -533,12 +531,8 @@ export const CORE_KERNEL_TOOL_SPECS: ToolSpec[] = [
             },
           },
         },
-        id: { type: 'string' },
-        key: { type: 'string' },
-        status: { type: 'string' },
-        notes: { type: 'string' },
-        done: { type: 'boolean' },
       },
+      required: ['updates'],
     },
   },
   {
@@ -709,7 +703,6 @@ export const CORE_KERNEL_TOOL_SPECS: ToolSpec[] = [
       type: 'object',
       properties: {
         content: { type: 'string' },
-        message: { type: 'string' },
         replyTo: { type: 'string', description: 'Entry ID to quote.' },
         end_turn: { type: 'boolean' },
       },
