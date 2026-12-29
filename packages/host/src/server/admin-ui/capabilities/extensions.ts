@@ -906,9 +906,13 @@ export const ADMIN_UI_CAP_EXTENSIONS_JS = `
   }
 
   async function runHostRestartFromPlugins() {
+    var btn = document.getElementById('hostRestartBtn');
+    if (btn && btn.disabled) return;
+    if (btn) btn.disabled = true;
     try {
       var prevBoot = (state.status && state.status.bootId) || '';
-      await api('/host/restart', { method: 'POST', body: JSON.stringify({}) });
+      var rr = await api('/host/restart', { method: 'POST', body: JSON.stringify({}) });
+      if (rr && rr.bootId) prevBoot = String(rr.bootId);
       toast(t('Host 正在重启…', 'Host is restarting…'), 'success');
       var sawDrop = false;
       var deadline = Date.now() + 60000;
@@ -920,7 +924,8 @@ export const ADMIN_UI_CAP_EXTENSIONS_JS = `
           var hj = await hr.json().catch(function () { return {}; });
           var nb = hj && hj.bootId ? String(hj.bootId) : '';
           if (prevBoot) {
-            if (sawDrop && nb && nb !== prevBoot) { window.location.reload(); return; }
+            // Boot id changed -> the new process is already serving; no need to wait for a failed poll.
+            if (nb && nb !== prevBoot) { window.location.reload(); return; }
           } else if (sawDrop) {
             window.location.reload();
             return;
@@ -928,8 +933,10 @@ export const ADMIN_UI_CAP_EXTENSIONS_JS = `
         } catch (pollErr) { sawDrop = true; }
       }
       toast(t('Host 仍在重启，请稍后手动刷新页面。', 'Host still restarting — refresh the page in a moment.'), 'danger');
+      if (btn) btn.disabled = false;
     } catch (err) {
       toast((err && err.message) || String(err), 'danger');
+      if (btn) btn.disabled = false;
     }
   }
 

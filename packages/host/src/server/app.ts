@@ -134,6 +134,10 @@ export class HostServer {
   readonly updates: HostUpdatesService;
   private readonly onHostRestartRequest?: () => void;
 
+  canRestartHost(): boolean {
+    return Boolean(this.onHostRestartRequest);
+  }
+
   /** Request a graceful Host restart (admin UI button). Re-execs the same entry point. */
   requestHostRestart(): boolean {
     if (!this.onHostRestartRequest) return false;

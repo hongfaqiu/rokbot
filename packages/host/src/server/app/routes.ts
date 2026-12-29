@@ -117,6 +117,7 @@ export async function handleRequest(http: HttpContext, req: IncomingMessage, res
         cuaRelay: services.cuaRelay,
         updates: services.updates,
         requestHostRestart: () => services.requestHostRestart(),
+        canRestartHost: () => services.canRestartHost(),
         boxUpdater: services.boxUpdater,
         tailcat: services.tailcat,
         bootId: HOST_BOOT_ID,

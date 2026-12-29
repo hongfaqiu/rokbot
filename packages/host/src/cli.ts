@@ -372,6 +372,9 @@ async function main() {
   const scheduleHostRestart = (nextScriptPath?: string): boolean => {
     if (restartScheduled) return false;
     restartScheduled = true;
+    // Give the HTTP response (and audit write) ~350ms to flush before tearing down,
+    // mirroring the delay used by applyHostBundle for the self-update restart.
+    const timer = setTimeout(() => {
     void (async () => {
       await stopServerBounded();
       const supervised = Boolean(process.env.INVOCATION_ID || process.env.ROKBOT_SUPERVISED === '1' || process.pid === 1);
@@ -394,6 +397,8 @@ async function main() {
       }
       process.exit(0);
     })();
+    }, 350);
+    timer.unref?.();
     return true;
   };
 

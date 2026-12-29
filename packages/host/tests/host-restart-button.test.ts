@@ -55,7 +55,22 @@ describe('Admin UI "Restart Host" button (plugins page) + /admin/api/host/restar
     const json = (await res.json()) as { ok: boolean; restarting: boolean };
     expect(json.ok).toBe(true);
     expect(json.restarting).toBe(true);
-    expect(onRestart).toHaveBeenCalledTimes(1);
+    // The restart is deferred until after the response has been written.
+    await vi.waitFor(() => expect(onRestart).toHaveBeenCalledTimes(1));
+  });
+
+  it('records the audit event before the restart hook fires', async () => {
+    const seen: string[] = [];
+    onRestart.mockImplementation(() => {
+      const row = server.db.db
+        .prepare("SELECT COUNT(*) AS c FROM security_audit_logs WHERE event_type = 'host_restart_requested'")
+        .get() as { c: number };
+      seen.push(`audit=${row.c}`);
+    });
+    const res = await req('POST', '/admin/api/host/restart', {});
+    expect(res.status).toBe(200);
+    await vi.waitFor(() => expect(seen.length).toBe(1));
+    expect(seen[0]).toBe('audit=1');
   });
 
   it('requires an admin session and CSRF header', async () => {
