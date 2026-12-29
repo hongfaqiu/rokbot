@@ -169,6 +169,84 @@ describe('Connector ID sanitization, account field whitelisting, MCP SSRF & Comp
     expect(ownJson.connector.ownerUserId).toBe(aliceUser.id);
   });
 
+  it('normalizes connector IDs before /authorize ownership checks so whitespace-padded or aliased catalog IDs cannot bypass private connectors', async () => {
+    const { server, adminToken, aliceUser, bobUser, aliceToken } = await bootServer();
+
+    // Admin installs a private (non-shared) catalog OAuth connector
+    server.connectors.installConnector({
+      catalogId: 'notion',
+      id: 'notion',
+      ownerUserId: null,
+      sharedWithMembers: false,
+    });
+
+    // Install a plugin connector to verify case-insensitive plugin lookup normalization too
+    const installPlugin = await fetch(`${server.url}/local/connectors/plugins/install`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${adminToken}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        manifest: {
+          id: 'priv-pack',
+          name: 'Private Pack',
+          version: '1.0.0',
+          connectors: [
+            {
+              id: 'priv-crm',
+              name: 'Private CRM',
+              category: 'sales',
+              authType: 'oauth',
+            },
+          ],
+        },
+      }),
+    });
+    expect(installPlugin.status).toBe(201);
+
+    // Bob owns the installed priv-crm connector privately
+    server.connectors.installConnector({
+      catalogId: 'priv-crm',
+      id: 'priv-crm',
+      ownerUserId: bobUser.id,
+      sharedWithMembers: false,
+    });
+
+    // Member attempting to bypass ownership check with whitespace-padded or uppercase catalog IDs
+    for (const encodedId of ['%20notion%20', '%20priv-crm%20', 'PRIV-CRM', '%20PRIV-CRM%20']) {
+      const res = await fetch(`${server.url}/local/connectors/${encodedId}/authorize`, {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${aliceToken}`, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ mode: 'demo', label: 'Sneaky Demo' }),
+      });
+      expect(res.status).toBe(403);
+    }
+
+    expect(server.connectors.listAccountsForUser('notion', aliceUser.id, 'member')).toHaveLength(0);
+    expect(server.connectors.listAccounts('notion')).toHaveLength(0);
+    expect(server.connectors.listAccountsForUser('priv-crm', aliceUser.id, 'member')).toHaveLength(0);
+    expect(server.connectors.listAccounts('priv-crm')).toHaveLength(0);
+    expect(server.connectors.getConnectorOwnershipMeta('priv-crm').ownerUserId).toBe(bobUser.id);
+    expect(server.connectors.getConnectorOwnershipMeta('notion').sharedWithMembers).toBe(false);
+
+    // Also confirm padded IDs on POST /:id/accounts cannot bypass ownership or auto-install
+    const paddedAccountsRes = await fetch(`${server.url}/local/connectors/%20notion%20/accounts`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${aliceToken}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ label: 'Sneaky Account', token: 'ntn_sneaky' }),
+    });
+    expect(paddedAccountsRes.status).toBe(403);
+    expect(server.connectors.listAccounts('notion')).toHaveLength(0);
+
+    // Direct ConnectorsManager whitespace/slash catalog ID checks
+    expect(() =>
+      server.connectors.installConnector({
+        catalogId: '  notion  ',
+        ownerUserId: aliceUser.id,
+      }),
+    ).toThrow(/already owned/i);
+    expect(server.connectors.findCatalogEntry('  notion  ')?.id).toBe('notion');
+    expect(server.connectors.findCatalogEntry('  mcp/fetch  ')?.id).toBe('mcp-fetch');
+  });
+
   it('rejects untrusted extraCredentials / Composio spoofing in POST /:id/accounts and blocks SSRF on per-account & shared MCP URLs', async () => {
     const fetchCalls: string[] = [];
     const mockFetch: FetchLike = async (input) => {
@@ -211,6 +289,7 @@ describe('Connector ID sanitization, account field whitelisting, MCP SSRF & Comp
       }),
     });
     expect(memberBenignExtra.status).toBe(403);
+    expect(server.connectors.getConnector('notion')).toBeNull();
     expect(server.connectors.listAccountsForUser('notion', aliceUser.id, 'member')).toHaveLength(0);
 
     // 1b. Admin extraCredentials: non-forbidden keys ARE persisted; forbidden keys still return 400
@@ -228,6 +307,16 @@ describe('Connector ID sanitization, account field whitelisting, MCP SSRF & Comp
       });
       expect(adminForbiddenExtra.status).toBe(400);
     }
+    expect(server.connectors.getConnector('notion')).toBeNull();
+
+    // Missing credentials on first-time account creation also must not auto-install a connector
+    const missingCredsRes = await fetch(`${server.url}/local/connectors/telegram/accounts`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${aliceToken}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ label: 'Empty Telegram' }),
+    });
+    expect(missingCredsRes.status).toBe(400);
+    expect(server.connectors.getConnector('telegram')).toBeNull();
 
     const adminValidExtra = await fetch(`${server.url}/local/connectors/notion/accounts`, {
       method: 'POST',
@@ -266,6 +355,7 @@ describe('Connector ID sanitization, account field whitelisting, MCP SSRF & Comp
       }),
     });
     expect(spoofComposioWithToken.status).toBe(403);
+    expect(server.connectors.getConnector('google-calendar')).toBeNull();
     expect(server.connectors.listAccountsForUser('google-calendar', aliceUser.id, 'member')).toHaveLength(0);
 
     // 3. Control: member can add a legitimate personal token account

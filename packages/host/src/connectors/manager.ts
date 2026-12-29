@@ -145,7 +145,8 @@ export class ConnectorsManager {
   /* -------------------------------- Catalog -------------------------------- */
 
   findCatalogEntry(id: string): CatalogEntry | undefined {
-    const clean = id.trim();
+    const clean = normalizeConnectorId(id);
+    if (!clean) return undefined;
     return this.pluginRegistry.getEntry(clean) ?? findCatalogItem(clean);
   }
 
@@ -359,10 +360,21 @@ export class ConnectorsManager {
     sharedWithMembers?: boolean;
     account?: { label?: string; email?: string; accessToken?: string; apiKey?: string; demo?: boolean };
   }): ExtendedInstalledConnector {
-    const catItem = input.catalogId ? this.findCatalogEntry(input.catalogId) : input.id ? this.findCatalogEntry(input.id) : undefined;
-    const id = normalizeConnectorId(input.id?.trim() || catItem?.id || `conn-${uuid().slice(0, 10)}`);
+    const rawCatalogId = input.catalogId?.trim() || undefined;
+    const rawId = input.id?.trim() || undefined;
+    const normalizedCatalogId = rawCatalogId ? normalizeConnectorId(rawCatalogId) : undefined;
+    const normalizedId = rawId ? normalizeConnectorId(rawId) : undefined;
+    const catItem = normalizedCatalogId
+      ? this.findCatalogEntry(normalizedCatalogId)
+      : normalizedId
+        ? this.findCatalogEntry(normalizedId)
+        : undefined;
+    const id =
+      catItem && normalizedId?.toLowerCase() === catItem.id.toLowerCase()
+        ? catItem.id
+        : normalizedId || catItem?.id || normalizeConnectorId(`conn-${uuid().slice(0, 10)}`);
     const ownerUserId = input.ownerUserId ?? null;
-    const catalogId = catItem?.id ?? input.catalogId ?? null;
+    const catalogId = catItem?.id ?? normalizedCatalogId ?? null;
     const kind = input.kind?.trim() || catItem?.kind || (input.url ? 'mcp-http' : 'custom');
     const category = input.category?.trim() || catItem?.category || 'custom';
     const hostOnly = isHostOnlyConnectorMeta({ id, catalogId, kind, category });
@@ -373,6 +385,12 @@ export class ConnectorsManager {
     if (existing.exists) {
       if (ownerUserId !== null && existing.ownerUserId !== ownerUserId) {
         throw new HttpError(403, 'connector ID is already owned by another user or host');
+      }
+      if (
+        ownerUserId !== null &&
+        isHostOnlyConnectorMeta({ id, catalogId: existing.catalogId, kind: existing.kind })
+      ) {
+        throw new HttpError(403, 'admin permission required to install local/host MCP connectors');
       }
       return this.updateConnector(id, {
         name: input.name,

@@ -50,6 +50,53 @@ const MANAGED_CREDENTIAL_KEYS = new Set([
 const MEMBER_AUTH_PROVIDERS = new Set(['token', 'app-secret', 'demo']);
 const ADMIN_AUTH_PROVIDERS = new Set([...MEMBER_AUTH_PROVIDERS, 'oauth', 'mcp-oauth', 'composio']);
 
+function extractAccountCredentials(input: AddAccountInput) {
+  const effectiveAccessToken =
+    (typeof input.accessToken === 'string' && input.accessToken.trim()) ||
+    (typeof input.token === 'string' && input.token.trim()) ||
+    '';
+  const effectiveApiKey = typeof input.apiKey === 'string' ? input.apiKey.trim() : '';
+  const effectiveAppId = typeof input.appId === 'string' ? input.appId.trim() : '';
+  const effectiveAppSecret = typeof input.appSecret === 'string' ? input.appSecret.trim() : '';
+  const effectiveAppKey = typeof input.appKey === 'string' ? input.appKey.trim() : '';
+  const effectiveCorpId = typeof input.corpId === 'string' ? input.corpId.trim() : '';
+  const effectiveCorpSecret = typeof input.corpSecret === 'string' ? input.corpSecret.trim() : '';
+  const effectiveWebhook = typeof input.webhookUrl === 'string' ? input.webhookUrl.trim() : '';
+  const effectiveConnStr = typeof input.connectionString === 'string' ? input.connectionString.trim() : '';
+  const effectiveExtId = typeof input.externalAccountId === 'string' ? input.externalAccountId.trim() : '';
+
+  const hasRealCred = Boolean(
+    effectiveAccessToken ||
+      effectiveApiKey ||
+      (effectiveAppId && effectiveAppSecret) ||
+      (effectiveAppKey && effectiveAppSecret) ||
+      (effectiveCorpId && effectiveCorpSecret) ||
+      effectiveWebhook ||
+      effectiveConnStr ||
+      effectiveExtId,
+  );
+
+  return {
+    effectiveAccessToken,
+    effectiveApiKey,
+    effectiveAppId,
+    effectiveAppSecret,
+    effectiveAppKey,
+    effectiveCorpId,
+    effectiveCorpSecret,
+    effectiveWebhook,
+    effectiveConnStr,
+    effectiveExtId,
+    hasRealCred,
+  };
+}
+
+export function assertValidAddAccountCredentials(input: AddAccountInput): void {
+  if (!extractAccountCredentials(input).hasRealCred && input.demo !== true) {
+    throw new HttpError(400, 'accessToken, token, apiKey, or appId/appSecret is required');
+  }
+}
+
 /** Only trusted OAuth flows can supply managed credentials on behalf of a member. */
 export function buildSanitizedAddAccountInput(
   body: Record<string, unknown>,
@@ -149,30 +196,19 @@ export class ConnectorAccounts {
     const conn = this.getConnector(connectorId);
     if (!conn) throw new HttpError(404, `connector not found: ${connectorId}`);
 
-    const effectiveAccessToken =
-      (typeof input.accessToken === 'string' && input.accessToken.trim()) ||
-      (typeof input.token === 'string' && input.token.trim()) ||
-      '';
-    const effectiveApiKey = typeof input.apiKey === 'string' ? input.apiKey.trim() : '';
-    const effectiveAppId = typeof input.appId === 'string' ? input.appId.trim() : '';
-    const effectiveAppSecret = typeof input.appSecret === 'string' ? input.appSecret.trim() : '';
-    const effectiveAppKey = typeof input.appKey === 'string' ? input.appKey.trim() : '';
-    const effectiveCorpId = typeof input.corpId === 'string' ? input.corpId.trim() : '';
-    const effectiveCorpSecret = typeof input.corpSecret === 'string' ? input.corpSecret.trim() : '';
-    const effectiveWebhook = typeof input.webhookUrl === 'string' ? input.webhookUrl.trim() : '';
-    const effectiveConnStr = typeof input.connectionString === 'string' ? input.connectionString.trim() : '';
-    const effectiveExtId = typeof input.externalAccountId === 'string' ? input.externalAccountId.trim() : '';
-
-    const hasRealCred = Boolean(
-      effectiveAccessToken ||
-        effectiveApiKey ||
-        (effectiveAppId && effectiveAppSecret) ||
-        (effectiveAppKey && effectiveAppSecret) ||
-        (effectiveCorpId && effectiveCorpSecret) ||
-        effectiveWebhook ||
-        effectiveConnStr ||
-        effectiveExtId,
-    );
+    const {
+      effectiveAccessToken,
+      effectiveApiKey,
+      effectiveAppId,
+      effectiveAppSecret,
+      effectiveAppKey,
+      effectiveCorpId,
+      effectiveCorpSecret,
+      effectiveWebhook,
+      effectiveConnStr,
+      effectiveExtId,
+      hasRealCred,
+    } = extractAccountCredentials(input);
 
     if (!hasRealCred && input.demo !== true) {
       throw new HttpError(400, 'accessToken, token, apiKey, or appId/appSecret is required');

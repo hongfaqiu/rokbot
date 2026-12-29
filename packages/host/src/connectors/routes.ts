@@ -4,7 +4,7 @@ import type { CuaRelay } from '../kernel/cua-relay.js';
 import { badRequest, forbidden, notFound, readJson, sendJson } from '../util/http.js';
 import type { ComposioGatewayManager } from './composio.js';
 import type { ConnectorsManager } from './manager.js';
-import { buildSanitizedAddAccountInput } from './manager/accounts.js';
+import { assertValidAddAccountCredentials, buildSanitizedAddAccountInput } from './manager/accounts.js';
 import { isHostOnlyConnectorMeta, normalizeConnectorId } from './manager/records.js';
 import type { OAuthPkceManager, TokenEndpointAuthMethod } from './oauth.js';
 
@@ -353,14 +353,21 @@ export async function handleConnectorRoutes(
   /* ---------------------- /:id/authorize (Smart OAuth / DCR / Composio / Setup) ---------------------- */
   const authorizeMatch = /^\/([^/]+)\/authorize$/.exec(subPath);
   if (authorizeMatch && method === 'POST') {
-    const connId = decodeURIComponent(authorizeMatch[1]!);
+    const rawConnId = decodeURIComponent(authorizeMatch[1]!);
+    const connId = normalizeConnectorId(rawConnId);
     const body = (await readJson(req, 32 * 1024)) as Record<string, unknown>;
+    if (!connId) {
+      throw notFound(`connector not found: ${rawConnId}`);
+    }
     if (role !== 'admin' && isHostOnlyConnectorMeta({ id: connId })) {
       throw forbidden('admin permission required for host-local connector');
     }
 
-    let connector = connectors.getConnector(connId);
     const cat = connectors.findCatalogEntry(connId);
+    const canonicalConnId = cat?.id ?? connId;
+    let connector =
+      connectors.getConnector(connId) ??
+      (canonicalConnId !== connId ? connectors.getConnector(canonicalConnId) : null);
     if (!connector && !cat) {
       throw notFound(`connector not found: ${connId}`);
     }
@@ -379,10 +386,20 @@ export async function handleConnectorRoutes(
 
     const ensureInstalled = (overrideUrl?: string) => {
       if (connector) return connector;
+      const targetId = cat?.id ?? connId;
+      const existing = getConnectorOwnerRow(connectors, targetId);
+      if (existing.exists && role !== 'admin') {
+        if (isHostOnlyConnectorMeta({ id: targetId, catalogId: existing.catalogId, kind: existing.kind })) {
+          throw forbidden('admin permission required for host-local connector');
+        }
+        if (existing.ownerUserId !== userId && !(existing.ownerUserId === null && existing.sharedWithMembers)) {
+          throw forbidden('access denied to connector');
+        }
+      }
       const isSharedOAuth = cat?.kind === 'oauth' && !isHostOnlyConnectorMeta(cat);
       connector = connectors.installConnector({
-        catalogId: cat?.id ?? connId,
-        id: cat?.id ?? connId,
+        catalogId: targetId,
+        id: targetId,
         ...(overrideUrl ? { url: overrideUrl } : {}),
         ownerUserId: role === 'admin' || isSharedOAuth ? null : (userId ?? null),
         sharedWithMembers: role === 'admin' || isSharedOAuth,
@@ -733,25 +750,47 @@ export async function handleConnectorRoutes(
     }
     if (method === 'POST') {
       const body = (await readJson(req, 64 * 1024)) as Record<string, unknown>;
-      if (role !== 'admin' && isHostOnlyConnectorMeta({ id: connId })) {
+      const normalizedConnId = normalizeConnectorId(connId);
+      if (!normalizedConnId) throw notFound(`connector not found: ${connId}`);
+      if (role !== 'admin' && isHostOnlyConnectorMeta({ id: normalizedConnId })) {
         throw forbidden('admin permission required for host-local connector');
       }
-      let resolvedConnId = connId;
+      const cat = connectors.findCatalogEntry(normalizedConnId);
+      let resolvedConnId = normalizedConnId;
       let meta = getConnectorOwnerRow(connectors, resolvedConnId);
+      if (!meta.exists && cat && cat.id !== resolvedConnId) {
+        const catMeta = getConnectorOwnerRow(connectors, cat.id);
+        if (catMeta.exists) {
+          resolvedConnId = cat.id;
+          meta = catMeta;
+        }
+      }
       if (!meta.exists) {
-        const cat = connectors.findCatalogEntry(connId);
-        if (!cat) throw notFound(`connector not found: ${connId}`);
+        if (!cat) throw notFound(`connector not found: ${normalizedConnId}`);
         if (role !== 'admin' && isHostOnlyConnectorMeta(cat)) {
           throw forbidden('admin permission required for host-local connector');
         }
-        const isSharedOAuth = cat.kind === 'oauth' && !isHostOnlyConnectorMeta(cat);
+        resolvedConnId = cat.id;
+      } else if (role !== 'admin') {
+        if (isHostOnlyConnectorMeta({ id: resolvedConnId, catalogId: meta.catalogId, kind: meta.kind })) {
+          throw forbidden('admin permission required for host-local connector');
+        }
+        if (meta.ownerUserId !== userId && !(meta.ownerUserId === null && meta.sharedWithMembers)) {
+          throw forbidden('access denied to connector');
+        }
+      }
+      // Validate/sanitize account input before auto-installing a shared connector
+      // so rejected requests leave no connector side effects behind.
+      const accountInput = buildSanitizedAddAccountInput(body, role, userId);
+      assertValidAddAccountCredentials(accountInput);
+      if (!meta.exists) {
+        const isSharedOAuth = cat!.kind === 'oauth' && !isHostOnlyConnectorMeta(cat!);
         connectors.installConnector({
-          catalogId: cat.id,
-          id: cat.id,
+          catalogId: cat!.id,
+          id: cat!.id,
           ownerUserId: role === 'admin' || isSharedOAuth ? null : (userId ?? null),
           sharedWithMembers: role === 'admin' || isSharedOAuth,
         });
-        resolvedConnId = cat.id;
         meta = getConnectorOwnerRow(connectors, resolvedConnId);
       }
       if (role !== 'admin') {
@@ -762,7 +801,6 @@ export async function handleConnectorRoutes(
           throw forbidden('access denied to connector');
         }
       }
-      const accountInput = buildSanitizedAddAccountInput(body, role, userId);
       const account = connectors.addAccount(resolvedConnId, accountInput);
       let health: unknown;
       if (body.verify === true) {
