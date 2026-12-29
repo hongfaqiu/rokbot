@@ -26,7 +26,7 @@ import { ConnectorPluginRegistry } from './plugin-registry.js';
 import { StdioMcpPool } from './stdio-pool.js';
 import { ConnectorAccounts, type AccountCredentialsPatch, type AddAccountInput } from './manager/accounts.js';
 import { checkConnectorHealth } from './manager/health.js';
-import { isAuthRequired, McpTransport } from './manager/mcp-transport.js';
+import { isAuthRequired, McpTransport, resolveMcpEndpoint } from './manager/mcp-transport.js';
 import { exportConnectorPackage, importConnectorPackage } from './manager/packages.js';
 import {
   ConnectorPermissions,
@@ -36,7 +36,10 @@ import {
   type ToolPermissionRequest,
 } from './manager/permissions.js';
 import {
+  isHostOnlyConnectorMeta,
+  isHostOnlyConnectorRow,
   isHttpMcp,
+  normalizeConnectorId,
   prepareHttpMcpAuth,
   safeJson,
   sealSecretObject,
@@ -44,31 +47,12 @@ import {
   type ExtendedInstalledConnector,
 } from './manager/records.js';
 
-export type { ExtendedInstalledConnector } from './manager/records.js';
-
-export const HOST_ONLY_CONNECTOR_IDS = new Set([
-  'mcp-filesystem',
-  'mcp-git',
-  'mcp-sqlite',
-  'mcp-fetch',
-  'cua-driver',
-]);
-
-export function isHostOnlyConnectorMeta(meta: {
-  id?: string | null;
-  catalogId?: string | null;
-  kind?: string | null;
-  category?: string | null;
-}): boolean {
-  const id = typeof meta.id === 'string' ? meta.id.trim().toLowerCase() : '';
-  const catalogId = typeof meta.catalogId === 'string' ? meta.catalogId.trim().toLowerCase() : '';
-  const kind = typeof meta.kind === 'string' ? meta.kind.trim().toLowerCase() : '';
-  const category = typeof meta.category === 'string' ? meta.category.trim().toLowerCase() : '';
-  if (HOST_ONLY_CONNECTOR_IDS.has(id) || HOST_ONLY_CONNECTOR_IDS.has(catalogId)) return true;
-  if (kind === 'stdio' || kind === 'local-mcp' || kind === 'cua') return true;
-  if (category === 'local') return true;
-  return false;
-}
+export {
+  HOST_ONLY_CONNECTOR_IDS,
+  isHostOnlyConnectorMeta,
+  normalizeConnectorId,
+  type ExtendedInstalledConnector,
+} from './manager/records.js';
 
 export class ConnectorsManager {
   private readonly defaultWorkspaceDir: string;
@@ -278,14 +262,7 @@ export class ConnectorsManager {
             )
             .all(userId ?? '') as Record<string, unknown>[]);
     return rows
-      .filter((r) => {
-        if (role === 'admin') return true;
-        return !isHostOnlyConnectorMeta({
-          id: String(r.id ?? ''),
-          catalogId: r.catalog_id ? String(r.catalog_id) : null,
-          kind: String(r.kind ?? ''),
-        });
-      })
+      .filter((r) => role === 'admin' || !isHostOnlyConnectorRow(r))
       .map((r) => this.mapConnector(r, { viewerUserId: userId, viewerRole: role }));
   }
 
@@ -303,7 +280,10 @@ export class ConnectorsManager {
     if (!r) return null;
     const owner = r.owner_user_id ? String(r.owner_user_id) : null;
     const shared = Boolean(r.shared_with_members);
-    if (role !== 'admin' && owner !== userId && !(owner === null && shared)) return null;
+    if (role !== 'admin') {
+      if (isHostOnlyConnectorRow(r)) return null;
+      if (owner !== userId && !(owner === null && shared)) return null;
+    }
     if (role === 'admin' && owner && userId && owner !== userId) return null;
     return this.mapConnector(r, { viewerUserId: userId, viewerRole: role });
   }
@@ -380,9 +360,20 @@ export class ConnectorsManager {
     account?: { label?: string; email?: string; accessToken?: string; apiKey?: string; demo?: boolean };
   }): ExtendedInstalledConnector {
     const catItem = input.catalogId ? this.findCatalogEntry(input.catalogId) : input.id ? this.findCatalogEntry(input.id) : undefined;
-    const id = (input.id?.trim() || catItem?.id || `conn-${uuid().slice(0, 10)}`).replace(/[^A-Za-z0-9._-]/g, '-');
-    const existing = this.getConnector(id);
-    if (existing) {
+    const id = normalizeConnectorId(input.id?.trim() || catItem?.id || `conn-${uuid().slice(0, 10)}`);
+    const ownerUserId = input.ownerUserId ?? null;
+    const catalogId = catItem?.id ?? input.catalogId ?? null;
+    const kind = input.kind?.trim() || catItem?.kind || (input.url ? 'mcp-http' : 'custom');
+    const category = input.category?.trim() || catItem?.category || 'custom';
+    const hostOnly = isHostOnlyConnectorMeta({ id, catalogId, kind, category });
+    if (ownerUserId !== null && hostOnly) {
+      throw new HttpError(403, 'admin permission required to install local/host MCP connectors');
+    }
+    const existing = this.getConnectorOwnershipMeta(id);
+    if (existing.exists) {
+      if (ownerUserId !== null && existing.ownerUserId !== ownerUserId) {
+        throw new HttpError(403, 'connector ID is already owned by another user or host');
+      }
       return this.updateConnector(id, {
         name: input.name,
         enabled: input.enabled,
@@ -396,10 +387,7 @@ export class ConnectorsManager {
     }
 
     const now = Date.now();
-    const catalogId = catItem?.id ?? input.catalogId ?? null;
     const name = input.name?.trim() || catItem?.name || id;
-    const kind = input.kind?.trim() || catItem?.kind || (input.url ? 'mcp-http' : 'custom');
-    const category = input.category?.trim() || catItem?.category || 'custom';
     const url = input.url?.trim() || catItem?.endpointUrl || '';
     const enabled = input.enabled !== false;
     const config: Record<string, unknown> = {
@@ -423,13 +411,7 @@ export class ConnectorsManager {
           : 'auth-required'
         : 'unknown';
 
-    const ownerUserId = input.ownerUserId ?? null;
-    const sharedWithMembers =
-      ownerUserId === null &&
-      input.sharedWithMembers === true &&
-      !isHostOnlyConnectorMeta({ id, catalogId, kind })
-        ? 1
-        : 0;
+    const sharedWithMembers = ownerUserId === null && input.sharedWithMembers === true && !hostOnly ? 1 : 0;
 
     this.db.db
       .prepare(
@@ -511,6 +493,7 @@ export class ConnectorsManager {
         id,
         catalogId: cur.catalog_id ? String(cur.catalog_id) : null,
         kind: nextKind,
+        category: patch.category ?? cur.category,
       })
         ? 1
         : 0;
@@ -745,11 +728,9 @@ export class ConnectorsManager {
 
     const presetId = conn.catalogId ?? conn.id;
     const catEntry = this.findCatalogEntry(presetId);
-    const effectiveMcpUrl =
-      (typeof creds.mcpEndpointUrl === 'string' && creds.mcpEndpointUrl) ||
-      conn.url ||
-      catEntry?.mcpEndpointUrl ||
-      '';
+    const { effectiveMcpUrl, isPerAccountEndpoint } = resolveMcpEndpoint(
+      creds.mcpEndpointUrl, conn.url, catEntry?.mcpEndpointUrl,
+    );
     if (!effectiveMcpUrl) {
       return { output: { error: `MCP connector "${conn.id}" has no endpoint URL` }, isError: true };
     }
@@ -762,6 +743,7 @@ export class ConnectorsManager {
           userId: caller?.userId,
           overrideToken: token || undefined,
           suppressConnectorAuth,
+          isPerAccountEndpoint,
           disableUnscopedAccountFallback: Boolean(caller?.userId),
           signal,
         }),
@@ -898,11 +880,9 @@ export class ConnectorsManager {
     }
 
     // 4. Remote OAuth MCP (Streamable HTTP / SSE) execution with token refresh
-    const effectiveMcpUrl =
-      (typeof creds.mcpEndpointUrl === 'string' && creds.mcpEndpointUrl) ||
-      conn.url ||
-      catEntry?.mcpEndpointUrl ||
-      '';
+    const { effectiveMcpUrl, isPerAccountEndpoint } = resolveMcpEndpoint(
+      creds.mcpEndpointUrl, conn.url, catEntry?.mcpEndpointUrl,
+    );
     if (!isDemo && token && effectiveMcpUrl && (creds.authProvider === 'mcp-oauth' || Boolean(catEntry?.mcpEndpointUrl))) {
       // Fall through to native REST executor if user provided a direct PAT/token for a native-supported tool
       const isNativePat = creds.authProvider !== 'mcp-oauth' && ['github', 'slack', 'notion'].includes(presetId);
@@ -919,6 +899,7 @@ export class ConnectorsManager {
               userId: caller?.userId,
               overrideToken: token,
               suppressConnectorAuth,
+              isPerAccountEndpoint,
               disableUnscopedAccountFallback: Boolean(caller?.userId),
               signal,
             },

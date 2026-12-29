@@ -17,6 +17,15 @@ export function ignoreUnsupportedInitialize(err: unknown): void {
   if (isAuthRequired(err)) throw err;
 }
 
+/** Keep the endpoint's origin with the URL so account overrides never inherit host network access. */
+export function resolveMcpEndpoint(accountUrl: unknown, connectorUrl?: string | null, catalogUrl?: string | null) {
+  const override = typeof accountUrl === 'string' ? accountUrl.trim() : '';
+  return {
+    effectiveMcpUrl: override || connectorUrl || catalogUrl || '',
+    isPerAccountEndpoint: Boolean(override),
+  };
+}
+
 interface McpTransportDeps {
   db: HostDatabase;
   fetchImpl: FetchLike;
@@ -125,14 +134,16 @@ export class McpTransport {
       retriedAuth?: boolean;
       retriedSession?: boolean;
       signal?: AbortSignal;
+      isPerAccountEndpoint?: boolean;
     },
   ): Promise<unknown> {
     const connRow = this.deps.db.db
-      .prepare('SELECT owner_user_id, kind FROM connectors WHERE id = ?')
-      .get(connectorId) as { owner_user_id?: string | null; kind: string } | undefined;
-    const isAdminGlobalConnector = Boolean(connRow && connRow.owner_user_id == null);
+      .prepare('SELECT owner_user_id, shared_with_members, kind FROM connectors WHERE id = ?')
+      .get(connectorId) as { owner_user_id: string | null; shared_with_members: number; kind: string } | undefined;
+    const allowPrivateAndLocal =
+      connRow?.owner_user_id === null && !connRow.shared_with_members && !opts?.isPerAccountEndpoint;
     try {
-      await assertSafeFetchUrl(endpointUrl, isAdminGlobalConnector, this.deps.lookupFn, isAdminGlobalConnector);
+      await assertSafeFetchUrl(endpointUrl, allowPrivateAndLocal, this.deps.lookupFn, allowPrivateAndLocal);
     } catch (err) {
       throw new HttpError(403, err instanceof Error ? err.message : 'MCP endpoint blocked by SSRF guard');
     }

@@ -42,6 +42,42 @@ export function isHttpMcp(kind: string): boolean {
   return kind === 'mcp-http' || kind === 'mcp-sse' || kind === 'mcp' || kind === 'custom';
 }
 
+export const HOST_ONLY_CONNECTOR_IDS: ReadonlySet<string> = new Set([
+  'mcp-filesystem',
+  'mcp-git',
+  'mcp-sqlite',
+  'mcp-fetch',
+  'cua-driver',
+]);
+
+/** Authorization and persistence must use the same connector ID. */
+export function normalizeConnectorId(raw: string): string {
+  return raw.trim().replace(/[^A-Za-z0-9._-]/g, '-');
+}
+
+function isHostOnlyId(value: unknown): boolean {
+  if (typeof value !== 'string') return false;
+  // Normalize before case folding, which can expand a single Unicode character.
+  return HOST_ONLY_CONNECTOR_IDS.has(value.trim().toLowerCase()) ||
+    HOST_ONLY_CONNECTOR_IDS.has(normalizeConnectorId(value).toLowerCase());
+}
+
+export function isHostOnlyConnectorMeta(meta: {
+  id?: unknown;
+  catalogId?: unknown;
+  kind?: unknown;
+  category?: unknown;
+}): boolean {
+  const kind = typeof meta.kind === 'string' ? meta.kind.trim().toLowerCase() : '';
+  const category = typeof meta.category === 'string' ? meta.category.trim().toLowerCase() : '';
+  return isHostOnlyId(meta.id) || isHostOnlyId(meta.catalogId) ||
+    kind === 'stdio' || kind === 'local-mcp' || kind === 'cua' || category === 'local';
+}
+
+export function isHostOnlyConnectorRow(row: Record<string, unknown>): boolean {
+  return isHostOnlyConnectorMeta({ id: row.id, catalogId: row.catalog_id, kind: row.kind, category: row.category });
+}
+
 // Custom headers can contain API keys. Accept legacy config.headers, but only
 // persist them alongside the encrypted token, never in listed/exported config.
 export function prepareHttpMcpAuth(

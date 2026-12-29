@@ -1,6 +1,6 @@
 import type { ConnectorAccount } from '@rokbot/protocol';
 import type { HostDatabase } from '../../storage/db.js';
-import { HttpError } from '../../util/http.js';
+import { badRequest, forbidden, HttpError } from '../../util/http.js';
 import { uuid } from '../../util/ids.js';
 import { safeJson, sealSecretObject, unsealSecretObject, type ExtendedInstalledConnector } from './records.js';
 
@@ -38,6 +38,66 @@ export type AccountCredentialsPatch = {
   status?: string;
   extraCredentials?: Record<string, unknown>;
 };
+
+const HTTP_ACCOUNT_STRING_FIELDS = [
+  'label', 'email', 'subject', 'accessToken', 'token', 'refreshToken', 'apiKey',
+  'appId', 'appSecret', 'appKey', 'corpId', 'agentId', 'corpSecret', 'webhookUrl', 'region', 'connectionString',
+] as const;
+const MANAGED_CREDENTIAL_KEYS = new Set([
+  'mcpendpointurl', 'tokenurl', 'clientid', 'clientsecret', 'tokenendpointauthmethod',
+  'resource', 'authprovider', 'externalaccountid', 'toolkitslug', 'demo',
+]);
+const MEMBER_AUTH_PROVIDERS = new Set(['token', 'app-secret', 'demo']);
+const ADMIN_AUTH_PROVIDERS = new Set([...MEMBER_AUTH_PROVIDERS, 'oauth', 'mcp-oauth', 'composio']);
+
+/** Only trusted OAuth flows can supply managed credentials on behalf of a member. */
+export function buildSanitizedAddAccountInput(
+  body: Record<string, unknown>,
+  role: 'admin' | 'member',
+  userId: string | undefined,
+): AddAccountInput {
+  if (role !== 'admin' && !userId) throw forbidden('authentication required');
+  const input: AddAccountInput = { ownerUserId: role === 'admin' ? null : userId };
+  if (body.extraCredentials != null) {
+    if (typeof body.extraCredentials !== 'object' || Array.isArray(body.extraCredentials)) {
+      throw badRequest('extraCredentials must be a plain object');
+    }
+    const keys = Object.keys(body.extraCredentials);
+    if (keys.some((key) => MANAGED_CREDENTIAL_KEYS.has(key.trim().toLowerCase()))) {
+      throw role === 'admin'
+        ? badRequest('extraCredentials cannot override managed OAuth/MCP fields')
+        : forbidden('extraCredentials contains restricted fields');
+    }
+    if (keys.length > 0) {
+      if (role !== 'admin') throw forbidden('extraCredentials is not allowed on direct account creation');
+      input.extraCredentials = { ...body.extraCredentials };
+    }
+  }
+  if (role !== 'admin' && body.externalAccountId !== undefined) {
+    throw forbidden('cannot set externalAccountId directly; use the OAuth/Composio connect flow');
+  }
+  if (typeof body.externalAccountId === 'string' && body.externalAccountId.trim()) {
+    input.externalAccountId = body.externalAccountId.trim();
+  }
+  const provider = typeof body.authProvider === 'string' ? body.authProvider.trim() : '';
+  if (provider) {
+    const allowed = role === 'admin' ? ADMIN_AUTH_PROVIDERS : MEMBER_AUTH_PROVIDERS;
+    if (!allowed.has(provider)) {
+      throw forbidden('cannot set managed authProvider directly; use the OAuth/Composio connect flow');
+    }
+    input.authProvider = provider as AddAccountInput['authProvider'];
+  }
+  for (const key of HTTP_ACCOUNT_STRING_FIELDS) {
+    if (typeof body[key] === 'string') input[key] = body[key];
+  }
+  if (typeof body.demo === 'boolean') input.demo = body.demo;
+  if (typeof body.setDefault === 'boolean') input.setDefault = body.setDefault;
+  if (Array.isArray(body.scopes)) input.scopes = body.scopes.filter((s): s is string => typeof s === 'string');
+  if (body.expiresAtMs === null || (typeof body.expiresAtMs === 'number' && Number.isFinite(body.expiresAtMs))) {
+    input.expiresAtMs = body.expiresAtMs;
+  }
+  return input;
+}
 
 /** Owns account persistence, per-owner defaults and credential selection. */
 export class ConnectorAccounts {
