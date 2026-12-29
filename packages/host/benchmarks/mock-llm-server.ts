@@ -461,7 +461,7 @@ export class PrefixContinuityTracker {
     const hasExplicitCacheKey =
       typeof body.prompt_cache_key === 'string' && body.prompt_cache_key.trim().length > 0;
     const rawCacheKey = hasExplicitCacheKey ? body.prompt_cache_key!.trim() : 'default';
-    const leadingSystemMsgs: RecordedMessage[] = [];
+    const leadingSystemMsgs: RecordedChatMessage[] = [];
     for (const msg of msgs) {
       if (msg.role === 'system' || msg.role === 'developer') leadingSystemMsgs.push(msg);
       else break;
