@@ -83,7 +83,7 @@ const DIRECT_CHAT_ON_DEMAND = new Set([
   'GenerateVideo', 'TranscribeAudio', 'doc_extract_text', 'DeleteNote',
 ]);
 const WORKSPACE_ON_DEMAND = new Set([
-  'Task', 'spawn_subagent', 'GenerateImage', 'SendVoiceNote', 'canvas_create', 'WebSearch', 'WebFetch',
+  'Task', 'spawn_subagent', 'GenerateImage', 'SendVoiceNote', 'CallUser', 'canvas_create', 'WebSearch', 'WebFetch',
 ]);
 
 const builtin = (t: ToolSpec) => !t.source || t.source === 'builtin';
@@ -318,7 +318,7 @@ const BUILTIN_GROUP_PATTERNS: ReadonlyArray<{ group: string; pattern: RegExp }> 
   },
   {
     group: 'Vault & Utilities',
-    pattern: /^(?:vault_|Mcp(?:List|Read)|library_list$|notes_(?:list|save)$|search_transcripts$|TransferVoiceCall$|EndVoiceCall$|StartTeachRecording$|StopTeachRecording$)/,
+    pattern: /^(?:vault_|Mcp(?:List|Read)|library_list$|notes_(?:list|save)$|search_transcripts$|CallUser$|TransferVoiceCall$|EndVoiceCall$|StartTeachRecording$|StopTeachRecording$)/,
   },
 ];
 
@@ -333,7 +333,7 @@ const BUILTIN_KEYWORD_GROUP_BOOSTS: ReadonlyArray<{ groups: readonly string[]; p
   { groups: ['Routines & Scheduling'], pattern: /^(?:routine|routines|cron|schedule|reminder)$/ },
   { groups: ['Agents, Skills & Plugins'], pattern: /^(?:plugin|plugins|skill|skills|agent|agents|profile|avatar)$/ },
   { groups: ['Orchestration & Jobs'], pattern: /^(?:plan|goal|workflow|ralph|job|jobs|worker|background)$/ },
-  { groups: ['Vault & Utilities'], pattern: /^(?:vault|secret|secrets|mcp|transcript|transcripts|voice|teach)$/ },
+  { groups: ['Vault & Utilities'], pattern: /^(?:vault|secret|secrets|mcp|transcript|transcripts|voice|call|phone|dial|teach)$/ },
 ];
 
 export function inferBuiltinToolGroup(toolName: string): string | null {

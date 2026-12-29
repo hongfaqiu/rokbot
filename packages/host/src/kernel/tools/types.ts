@@ -422,6 +422,8 @@ export interface ToolExecOpts {
   sessionTools?: readonly ToolSpec[];
   /** Discovery follows the same external vision filter as the live catalog. */
   modelSupportsVision?: boolean;
+  /** Marks unsolicited background/proactive turns that enforce opt-in CallUser settings. */
+  proactiveTurn?: boolean;
   /** Tools disabled by the calling worker are also unavailable for discovery. */
   excludedTools?: ReadonlySet<string>;
   requestId?: string;
@@ -440,7 +442,7 @@ export interface ToolRunnerAccess {
   readonly agentMessageFn?: AgentMessageDispatchFn;
   getHooks(): ToolRunnerHooks;
   readonly pendingVoiceSyntheses: Map<string, { promise: Promise<void>; abort: AbortController }>;
-  getToolsForAgent(agentId: string, opts?: { conversationAgentId?: string; userId?: string; modelSupportsVision?: boolean }): ToolSpec[];
+  getToolsForAgent(agentId: string, opts?: { conversationAgentId?: string; userId?: string; modelSupportsVision?: boolean; proactiveTurn?: boolean }): ToolSpec[];
   isCuaToolName(toolName: string): boolean;
   normalizeCuaAction(toolName: string): string;
   hasConfiguredTtsEndpoint(): boolean;

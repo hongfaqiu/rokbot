@@ -76,8 +76,10 @@ export function buildBotSections(db: HostDatabase, params: AssemblePromptParams,
     const mediaCaps = getConfiguredMediaCapabilities(db.dataDir);
     const capLines: string[] = [];
     if (mediaCaps.tts) capLines.push('- **TTS Voice Notes (`SendVoiceNote`)**: configured and ready — call directly when asked for a voice note / 语音条 / 语音消息.');
-    if (params.proactiveCallEnabled) {
-      capLines.push('- **Proactive Voice Calls (`CallUser`)**: enabled for this Bot — call `CallUser({ reason, openingLine?, urgent? })` when a brief live phone call is genuinely better than text (urgent blocker, time-sensitive reminder, or important confirmation). Avoid spamming; if declined or missed, follow up briefly in text.');
+    if (params.proactiveCallEnabled && permitsBuiltin(params, 'CallUser')) {
+      capLines.push('- **Voice Calls (`CallUser`)**: enabled for this Bot — call `CallUser({ reason?, openingLine?, urgent? })` when the user asks you to call them in chat or when a brief live phone call is genuinely better than text (urgent blocker, time-sensitive reminder, or important confirmation). Avoid spamming; if declined or missed, follow up briefly in text.');
+    } else if (params.sessionCallEnabled && permitsBuiltin(params, 'CallUser')) {
+      capLines.push('- **Voice Calls (`CallUser`)**: ready in this chat — call `CallUser({ reason?, openingLine?, urgent? })` when the user asks you to call them or a live call fits best.');
     }
     if (mediaCaps.stt) capLines.push('- **STT Transcription (`TranscribeAudio`)**: configured and ready — call directly to transcribe audio file attachments.');
     if (mediaCaps.image) capLines.push('- **Image Generation (`GenerateImage`)**: configured and ready.');

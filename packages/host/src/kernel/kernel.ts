@@ -639,7 +639,7 @@ export class AgentKernel {
     userId: string,
     promptText: string,
     opts: {
-      role?: PromptRole; isOnboarding?: boolean; resumeAttempts?: number; groupSpeakerIds?: string[];
+      role?: PromptRole; isOnboarding?: boolean; proactiveTurn?: boolean; resumeAttempts?: number; groupSpeakerIds?: string[];
       recoveredEntries?: PendingWorkEntry[]; contextNotice?: boolean; backgroundJobId?: string;
     } = {},
   ): Promise<void> {

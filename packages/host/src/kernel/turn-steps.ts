@@ -45,6 +45,7 @@ interface TurnSteps extends ToolInteraction {
   messages: ChatMessage[];
   scenario?: ScenarioKey;
   prefixCacheScenario?: ScenarioKey;
+  shareParentPrefixForAutomation?: boolean;
   ephemeralTailHash?: string;
   routeSnapshot: TurnRouteSnapshot;
   dualBrainEnabled: boolean;

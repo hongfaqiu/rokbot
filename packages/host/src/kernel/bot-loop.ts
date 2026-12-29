@@ -44,6 +44,9 @@ export async function runBotLoop(
       userId,
       isOnboarding: turnOpts?.isOnboarding,
     });
+  const proactiveTurn = Boolean(
+    turnOpts?.proactiveTurn || turnOpts?.role === 'automation' || turnOpts?.isOnboarding,
+  );
   let externalMemorySection: string | null = null;
   if (!turnOpts?.hiddenPrompt && turnOpts?.role !== 'automation') {
     const latestUser = [...rawTail].reverse().find((e) => e.kind === 'message' && (e as { role?: string }).role === 'user') as
@@ -78,6 +81,7 @@ export async function runBotLoop(
     includeUserTimestamps: true,
     pinSystemBaseline: true,
     isOnboarding: turnOpts?.isOnboarding,
+    proactiveTurn,
     externalMemorySection,
   });
   const lastMsg = messages[messages.length - 1];
@@ -145,6 +149,7 @@ export async function runBotLoop(
   const { loopBrokeEarly, sentState, agg } = await runTurnSteps(deps, {
     conversation, speaker, userId, requestId, isGroup, author, regeneratedFromEntryId, turn, turnOpts,
     messages, scenario, prefixCacheScenario: shareParentPrefixForAutomation ? undefined : scenario,
+    shareParentPrefixForAutomation,
     ephemeralTailHash,
     routeSnapshot, dualBrainEnabled, lastUserPromptText, isHiddenTurn, isSilenceAllowedTurn,
   });

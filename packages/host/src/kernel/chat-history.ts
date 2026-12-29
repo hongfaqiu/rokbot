@@ -24,7 +24,7 @@ import {
   type PlanModeManager,
   type WorkingStateProjector,
 } from './engine/index.js';
-import { inferBotProactivePersona, resolveEffectiveProactiveCallEnabled } from './proactive.js';
+import { inferBotProactivePersona, resolveEffectiveProactiveCallEnabled, resolveEffectiveSessionCallEnabled } from './proactive.js';
 import {
   buildAutomationTailReminder,
   formatLocalDate,
@@ -432,6 +432,7 @@ export class ChatHistory {
       pinSystemBaseline?: boolean;
       deferImageReads?: boolean;
       isOnboarding?: boolean;
+      proactiveTurn?: boolean;
       externalMemorySection?: string | null;
     },
   ): ChatMessage[] {
@@ -445,10 +446,23 @@ export class ChatHistory {
         voiceCallMode: opts?.voiceCallMode,
         isOnboarding: opts?.isOnboarding,
       });
+    const isProactiveTurn = Boolean(
+      opts?.proactiveTurn || opts?.role === 'automation' || opts?.isOnboarding,
+    );
+    const toolListingProactiveTurn = isProactiveTurn && !shareParentPrefixForAutomation;
+    const effectiveProactiveCallEnabled =
+      !conversation.isGroup &&
+      resolveEffectiveProactiveCallEnabled(this.deps.db, speaker.id, effectiveUserId);
+    const effectiveSessionCallEnabled =
+      !conversation.isGroup &&
+      !toolListingProactiveTurn &&
+      resolveEffectiveSessionCallEnabled(this.deps.db, speaker.id, effectiveUserId);
     const effectiveRole: PromptRole = shareParentPrefixForAutomation ? 'parent' : (opts?.role ?? 'parent');
     const effectiveScenario: ScenarioKey | undefined = shareParentPrefixForAutomation ? undefined : opts?.scenario;
     const automationTailReminder = shareParentPrefixForAutomation
-      ? buildAutomationTailReminder(this.deps.prompts.settingsStore.getActiveBasePrompt('automation'))
+      ? buildAutomationTailReminder(this.deps.prompts.settingsStore.getActiveBasePrompt('automation'), {
+          disableCallUser: !effectiveProactiveCallEnabled,
+        })
       : null;
     const dualBrainFrontdesk =
       this.deps.isDualBrainFrontdeskEnabled(effectiveUserId, conversationAgentId) &&
@@ -461,6 +475,7 @@ export class ChatHistory {
       conversationAgentId,
       userId: effectiveUserId,
       modelSupportsVision: activeVisionCandidate?.supportsVision === true,
+      proactiveTurn: toolListingProactiveTurn,
     });
     // Describe the permitted on-demand catalog, not the shrinking set of
     // unloaded tools. ToolSearch already sends the selected schemas. Loading
@@ -504,9 +519,8 @@ export class ChatHistory {
       isGroup: conversation.isGroup,
       voiceCallMode: opts?.voiceCallMode,
       dualBrainFrontdesk,
-      proactiveCallEnabled:
-        !conversation.isGroup &&
-        resolveEffectiveProactiveCallEnabled(this.deps.db, speaker.id, effectiveUserId),
+      proactiveCallEnabled: effectiveProactiveCallEnabled,
+      sessionCallEnabled: effectiveSessionCallEnabled,
       scenario: effectiveScenario,
       modelSupportsVision: activeVisionCandidate?.supportsVision === true,
       ...promptBoxEnv,

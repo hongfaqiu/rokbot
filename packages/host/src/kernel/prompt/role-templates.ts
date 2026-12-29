@@ -16,8 +16,14 @@ export const PARENT_TOOL_REFERENCE = [
 
 /** The editable presets also render standalone, without a live catalog. */
 export function parentToolReferences(text: string, env?: ExecutionPromptEnv): string {
-  const out = permitsBuiltin(env, 'HostSystemInfo') ? text : text.replace('/HostSystemInfo', '').replace('、`HostSystemInfo`', '');
-  return permitsBuiltin(env, 'ToolSearch') ? out : out.replace('用 `ToolSearch` 按需加载其他工具', '按需加载其他工具');
+  let out = permitsBuiltin(env, 'HostSystemInfo') ? text : text.replace('/HostSystemInfo', '').replace('、`HostSystemInfo`', '');
+  out = permitsBuiltin(env, 'ToolSearch') ? out : out.replace('用 `ToolSearch` 按需加载其他工具', '按需加载其他工具');
+  if (!permitsBuiltin(env, 'CallUser')) {
+    out = out
+      .replace('；发起语音来电用 `CallUser`', '')
+      .replace(' CallUser rings the user for a live voice call.', '');
+  }
+  return out;
 }
 
 export function buildDualBrainFrontdeskBasePrompt(
@@ -264,7 +270,7 @@ export function buildBasePromptForRole(
       '- 矢量 PDF 优先 `render_pdf`（VMPrint，无 Box 可用）。其他文件/图片须调 `send_file(path, caption)`，勿贴本地路径或 `127.0.0.1` URL，严禁编造路径。',
       '- 文档提取用 `doc_extract_text`，生图/视频用 `GenerateImage`/`GenerateVideo`，转写用 `TranscribeAudio`，查历史附件用 `ListAttachments`，调音色用 `UpdateProfile`/`UpdateAgent`（`SendToUser`/`PostToGroupChat` 支持 `replyTo`）。',
       '- 原生 Office 文档（`.docx`/`.xlsx`/`.pptx`）在云电脑上用 `rokbot-office convert|preview|info|check`、LibreOffice、`pdftoppm`/`pdftotext` 及 Python 库（`python-docx`/`openpyxl`/`python-pptx`/`pypdf`/`pdfplumber`/`Pillow`）。',
-      '- 语音条用 `SendVoiceNote`（口语纯文本，无 Markdown/URL）；表情回应 `ReactToMessage`。',
+      '- 语音条用 `SendVoiceNote`（口语纯文本，无 Markdown/URL）；发起语音来电用 `CallUser`；表情回应 `ReactToMessage`。',
       '',
       '## 9. 画布与结构化卡片',
       '- 行内卡片用 `render_card`（行情/天气/航班/日程/收据/`draft-message`），交互页面/仪表盘用 `canvas_create`/`canvas_update`/`canvas_list`/`canvas_read`/`canvas_delete`。',
@@ -395,7 +401,7 @@ export function buildBasePromptForRole(
     '- To deliver any other generated image, chart, or file from `/workspace` or `/home/box`, call `send_file(path, caption)` — never give raw local paths or `127.0.0.1` URLs. Never invent paths/URLs.',
     '- Office/PDF: doc_extract_text. Media: GenerateImage/GenerateVideo. STT: TranscribeAudio. Past files: ListAttachments. TTS settings: UpdateProfile/UpdateAgent. SendToUser/PostToGroupChat support `replyTo`.',
     '- When creating/editing native `.docx`, `.xlsx`, or `.pptx` files or visually checking rendered layouts on the Cloud Box, use `rokbot-office convert|preview|info|check`, LibreOffice (`soffice`), `pdftoppm`/`pdftotext`/`pdfinfo`, CJK/metric fonts, and Python (`python-docx`, `openpyxl`, `python-pptx`, `pypdf`, `pdfplumber`, `Pillow`).',
-    '- SendVoiceNote uses spoken text without Markdown/URLs. ReactToMessage adds emoji.',
+    '- SendVoiceNote uses spoken text without Markdown/URLs. CallUser rings the user for a live voice call. ReactToMessage adds emoji.',
     '',
     '## 9. Cards & apps',
     '- Inline data: render_card, no repeated fields. HTML apps: canvas_create. Link exact `canvasUrl` as [Title](rokbot://app/v1/canvas/<id>).',
@@ -445,19 +451,27 @@ export function buildBasePromptForRole(
   return adaptBasePromptForExecutionEnv(parentToolReferences(rawPrompt, env), role, env);
 }
 
-export function buildAutomationTailReminder(autoBase: {
-  content: string;
-  locale: PromptLocale;
-  modified: boolean;
-}): string {
+export function buildAutomationTailReminder(
+  autoBase: {
+    content: string;
+    locale: PromptLocale;
+    modified: boolean;
+  },
+  opts?: { disableCallUser?: boolean },
+): string {
   if (autoBase.modified) {
-    return autoBase.content.trim();
+    const base = autoBase.content.trim();
+    if (!opts?.disableCallUser) return base;
+    return autoBase.locale === 'zh'
+      ? `${base}\n- 本轮为自动触发任务，主动来电已关闭，请勿调用 \`CallUser\`。`
+      : `${base}\n- Proactive voice calls are disabled for this automated turn; do NOT call \`CallUser\`.`;
   }
   if (autoBase.locale === 'zh') {
     return [
       '## 定时/自动化执行约定（本轮为自动触发任务）',
       '- 自主完成目标，不等待交互追问；先检查前置条件，妥善处理瞬时错误并验证结果。',
       '- 有新结果、告警或报错时输出简明准确的摘要（可直接用 `render_pdf`、`SendVoiceNote`、`send_file`、`render_card` 交付）；若任务要求无变化/无需汇报时保持静默，直接不输出文字或仅回复 `NO_REPLY` 即可完全静默结束（系统自动隐藏，零气泡零通知，切勿发送“无变化”、`[无回复]`、零宽字符或表情反应）。',
+      ...(opts?.disableCallUser ? ['- 本轮为自动触发任务，主动来电已关闭，请勿调用 `CallUser`。'] : []),
     ].join('\n');
   }
   return [
@@ -466,5 +480,6 @@ export function buildAutomationTailReminder(autoBase: {
     '- Check preconditions, handle transient errors gracefully, and verify concrete outputs before finishing.',
     '- Deliver a concise, accurate summary when there are meaningful results, alerts, or failures. If the routine asks to stay silent when nothing changed or nothing needs attention, end with empty output or exact `NO_REPLY` (fully suppressed with zero chat bubble and zero notification — never send "no change", "[no reply]", zero-width characters, or reactions).',
     '- Routines can directly send polished PDFs with `render_pdf` (VMPrint), voice notes with `SendVoiceNote`, and files/cards with `send_file` / `render_card`.',
+    ...(opts?.disableCallUser ? ['- Proactive voice calls are disabled for this automated turn; do NOT call `CallUser`.'] : []),
   ].join('\n');
 }

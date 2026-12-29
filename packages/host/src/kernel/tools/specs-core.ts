@@ -689,7 +689,7 @@ export const CORE_KERNEL_TOOL_SPECS: ToolSpec[] = [
   {
     name: 'CallUser',
     description:
-      'Proactively ring the user with an incoming voice call popup when a brief live phone call is genuinely better than a text message (urgent blocker, time-sensitive reminder, or important milestone requiring immediate confirmation). Only available when enabled in settings.',
+      'Ring the user with an incoming live voice call popup. Call directly whenever the user asks you to call them in chat ("给我打个电话" / "call me"), or when switching to a live voice call is clearly better than text. Do not spam unsolicited calls.',
     parameters: {
       type: 'object',
       properties: {
@@ -697,7 +697,6 @@ export const CORE_KERNEL_TOOL_SPECS: ToolSpec[] = [
         openingLine: { type: 'string', description: 'First spoken sentence to say right after the user answers (plain natural speech, no markdown).' },
         urgent: { type: 'boolean', description: 'Mark the incoming call as urgent.' },
       },
-      required: ['reason'],
     },
   },
   {
