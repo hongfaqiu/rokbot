@@ -50,8 +50,8 @@ export function recomputeActiveProgress(self: TaskStore, agentId: string): Recor
   const RECENT_DONE_WINDOW_MS = 24 * 60 * 60 * 1000;
   const doneCutoffMs = Date.now() - RECENT_DONE_WINDOW_MS;
   const done = tasks.filter((t) => {
-    const isDoneOrCanceled = t.status === 'done' || t.done || t.status === 'canceled';
-    if (!isDoneOrCanceled) return false;
+    const isDone = t.status === 'done' || t.done;
+    if (!isDone) return false;
     return Number(t.updatedAtMs ?? 0) >= doneCutoffMs;
   }).length;
   const blocked = tasks.filter((t) => t.status === 'for_review').length;

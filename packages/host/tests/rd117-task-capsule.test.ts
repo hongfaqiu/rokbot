@@ -87,6 +87,18 @@ describe('RD-117 task capsule: only recent done tasks count in the denominator',
     }
   });
 
+  it('canceled tasks are excluded from done and total', async () => {
+    const server = await startServer();
+    const now = Date.now();
+    seedOldDone(server, 10, now);
+    insertTask(server, 'canceled-1', 'canceled', now - 1000);
+    insertTask(server, 'open-c', 'queued', now);
+    const ap = server.db.recomputeActiveProgress('main') as Record<string, number>;
+    expect(ap.done).toBe(0);
+    expect(ap.total).toBe(1);
+    expect(ap.doneTotal).toBe(10);
+  });
+
   it('all done and all older than 24h -> activeProgress is not persisted (null)', async () => {
     const server = await startServer();
     const now = Date.now();

@@ -59,4 +59,14 @@ describe('RD-117 D — idle compaction threshold: configured first, half-window 
     );
     expect(compactIfNeeded).not.toHaveBeenCalled();
   });
+
+  it('unstubbed tick() triggers at 45k on a 1M window when threshold is configured at 40k', async () => {
+    const { compactIfNeeded, scheduler } = makeDeps(
+      { contextMode: 'auto', summaryThresholdTokens: 40_000, contextWindowTokens: 1_000_000 },
+    );
+    scheduler.markActivity('a1', 45_000, Date.now() - 10 * 60_000);
+    await scheduler.tick(Date.now());
+    expect(compactIfNeeded).toHaveBeenCalledTimes(1);
+    expect(compactIfNeeded.mock.calls[0]![0].summaryThresholdTokens).toBe(40_000);
+  });
 });

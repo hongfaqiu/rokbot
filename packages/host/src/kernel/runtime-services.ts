@@ -59,6 +59,12 @@ export function createIdleCompaction(deps: {
         const candidate = deps.router.resolveCandidates(agentId)[0];
         return autoCompactionThreshold(candidate) === 0 ? null : candidate?.contextWindowTokens ?? 128_000;
       },
+      getSummaryThresholdTokens: (agentId) => {
+        const candidate = deps.router.resolveCandidates(agentId)[0];
+        if (candidate?.contextMode === 'manual') return null;
+        const raw = Number(candidate?.summaryThresholdTokens ?? 0);
+        return Number.isFinite(raw) && raw > 0 ? raw : null;
+      },
       getMinIdleMs: (agentId) => {
         if (idleTtlOverrideMs !== null) return idleTtlOverrideMs;
         const cand = deps.router.resolveCandidates(agentId)[0];
