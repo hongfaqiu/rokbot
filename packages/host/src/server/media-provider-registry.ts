@@ -1,3 +1,4 @@
+import { AGENT_PLAN_BASE, AGENT_PLAN_MODELS, AGENT_PLAN_TTS, VOLCENGINE_AGENT_PLAN } from '../kernel/provider-catalog.js';
 import type { FetchLike } from '../kernel/providers/types.js';
 
 export const MEDIA_SECTION_KEYS = [
@@ -25,7 +26,7 @@ export interface MediaProbeConfig {
   require2xx?: boolean;
 }
 
-export type TtsProtocol = 'openai-speech' | 'fish-tts' | 'elevenlabs-tts';
+export type TtsProtocol = 'openai-speech' | 'fish-tts' | 'elevenlabs-tts' | 'volcengine-tts';
 export type SttProtocol =
   | 'openai-multipart'
   | 'fish-asr'
@@ -83,13 +84,13 @@ export interface MediaProviderDescriptor {
     extraHeaders?: Record<string, string>;
   };
   imageGen?: {
-    adapter: 'openai-images' | 'openrouter-images' | 'chatgpt-codex-images';
+    adapter: 'openai-images' | 'openrouter-images' | 'chatgpt-codex-images' | 'seedream';
     stripBaseSuffixPattern?: string;
     defaultProviderId?: string;
     extraHeaders?: Record<string, string>;
   };
   videoGen?: {
-    adapter: 'openai-videos' | 'openrouter-videos';
+    adapter: 'openai-videos' | 'openrouter-videos' | 'seedance';
     defaultProviderId?: string;
     extraHeaders?: Record<string, string>;
   };
@@ -107,6 +108,8 @@ export interface WebSearchProviderDescriptor {
   supportsFetch?: boolean;
   probe?: MediaProbeConfig;
 }
+
+const AGENT_PLAN_VOICE = 'zh_female_vv_uranus_bigtts';
 
 const OPENAI_STATIC_VOICES: StaticVoiceItem[] = [
   'alloy',
@@ -157,6 +160,36 @@ export const MEDIA_PROVIDER_REGISTRY: readonly MediaProviderDescriptor[] = [
     builtin: true,
     defaultModels: { imageGen: 'gpt-image-1' },
     imageGen: { adapter: 'openai-images' },
+  },
+  {
+    id: VOLCENGINE_AGENT_PLAN.id,
+    label: VOLCENGINE_AGENT_PLAN.name,
+    labelZh: VOLCENGINE_AGENT_PLAN.nameZh,
+    sections: ['tts', 'imageGen', 'videoGen'],
+    matchHosts: [AGENT_PLAN_BASE, AGENT_PLAN_TTS],
+    matchIds: [VOLCENGINE_AGENT_PLAN.id],
+    defaultModels: AGENT_PLAN_MODELS,
+    placeholderBaseUrl: { tts: AGENT_PLAN_TTS, imageGen: AGENT_PLAN_BASE, videoGen: AGENT_PLAN_BASE },
+    endpointTemplates: {
+      tts: { mode: 'fixed', fixedUrl: AGENT_PLAN_TTS },
+      imageGen: { mode: 'append-path', path: '/images/generations', alreadyTerminalPattern: '/images/generations$' },
+      videoGen: { mode: 'append-path', path: '/contents/generations/tasks', alreadyTerminalPattern: '/contents/generations/tasks$' },
+    },
+    tts: {
+      protocol: 'volcengine-tts',
+      defaultVoice: AGENT_PLAN_VOICE,
+      supportsManualVoiceInput: true,
+      supportsVoiceFetch: true,
+      voiceFetchAdapter: 'static',
+      staticVoices: [
+        { id: AGENT_PLAN_VOICE, name: 'Vivi', languages: ['zh'] },
+        { id: 'zh_female_gaolengyujie_uranus_bigtts', name: '高冷御姐', languages: ['zh'] },
+      ],
+      voiceInputPlaceholder: AGENT_PLAN_VOICE,
+      voiceInputPlaceholderZh: AGENT_PLAN_VOICE,
+    },
+    imageGen: { adapter: 'seedream' },
+    videoGen: { adapter: 'seedance' },
   },
   {
     id: 'openrouter',
@@ -697,6 +730,20 @@ export function deriveMediaEndpointForProvider(
   return { baseUrl: cleanBase, endpoint: `${cleanBase}${tpl.path || ''}` };
 }
 
+// Persist only generation options, never the connection credentials, in media model parameters.
+export function generationDefaults(adapter: string, conn: Record<string, unknown>): { parameters?: Record<string, unknown> } {
+  if (adapter === 'seedream' && typeof conn.size === 'string') return { parameters: { size: conn.size } };
+  if (adapter !== 'seedance') return {};
+  return {
+    parameters: {
+      ...(typeof conn.duration === 'number' ? { duration: conn.duration } : {}),
+      ...(typeof conn.resolution === 'string' ? { resolution: conn.resolution } : {}),
+      ...(typeof conn.aspectRatio === 'string' ? { aspectRatio: conn.aspectRatio } : {}),
+      ...(typeof conn.generateAudio === 'boolean' ? { generateAudio: conn.generateAudio } : {}),
+    },
+  };
+}
+
 export function resolveImageProviderEntry(conn: Record<string, unknown>): {
   providerId: string;
   providerKind: string;
@@ -778,7 +825,8 @@ export function resolveVideoProviderEntry(conn: Record<string, unknown>): {
   );
   const desc = getMediaProviderDescriptor(providerKind) ?? getMediaProviderDescriptor('openai')!;
   const vidSpec = desc.videoGen ?? { adapter: 'openai-videos', defaultProviderId: 'admin-video-default' };
-  const cleanedRaw = (rawBase || rawEndpoint).replace(/\/videos\/?$/i, '').replace(/\/+$/, '');
+  const suffix = vidSpec.adapter === 'seedance' ? /\/contents\/generations\/tasks$/i : /\/videos$/i;
+  const cleanedRaw = (rawBase || rawEndpoint).replace(/\/+$/, '').replace(suffix, '');
   const baseUrl = cleanedRaw || desc.placeholderBaseUrl?.videoGen || '';
   return {
     providerId:
@@ -1231,6 +1279,25 @@ export const MEDIA_SHORTCUT_PRESETS: readonly MediaShortcutPreset[] = [
     ],
     quickActions: [
       { id: 'fetch-voices', label: 'Fetch Voice Library', labelZh: '一键拉取音色库', section: 'tts', autoRunOnSetup: true },
+    ],
+  },
+  {
+    id: VOLCENGINE_AGENT_PLAN.id,
+    catalogPresetId: VOLCENGINE_AGENT_PLAN.id,
+    providerKind: VOLCENGINE_AGENT_PLAN.id,
+    name: VOLCENGINE_AGENT_PLAN.name,
+    nameZh: VOLCENGINE_AGENT_PLAN.nameZh,
+    iconKey: VOLCENGINE_AGENT_PLAN.iconKey,
+    description: VOLCENGINE_AGENT_PLAN.description,
+    descriptionZh: VOLCENGINE_AGENT_PLAN.descriptionZh,
+    requiresKey: true,
+    baseUrl: AGENT_PLAN_BASE,
+    extraEndpoints: VOLCENGINE_AGENT_PLAN.extraEndpoints,
+    docsUrl: VOLCENGINE_AGENT_PLAN.docsUrl,
+    bindings: [
+      { section: 'tts', model: AGENT_PLAN_MODELS.tts, voice: AGENT_PLAN_VOICE },
+      { section: 'imageGen', model: AGENT_PLAN_MODELS.imageGen, size: '2K' },
+      { section: 'videoGen', model: AGENT_PLAN_MODELS.videoGen, resolution: '720p', aspectRatio: '16:9', duration: 5 },
     ],
   },
   {

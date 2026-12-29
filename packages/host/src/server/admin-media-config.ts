@@ -16,6 +16,7 @@ import type {
 import {
   deriveMediaEndpointForProvider,
   detectMediaProviderKind,
+  generationDefaults,
   getMediaProviderDescriptor,
   getOriginOrCleanBase,
   getWebSearchProviderDescriptor,
@@ -466,6 +467,10 @@ function resolveSingleConnectionFromModelProvider(
     }
     if (kind === 'tts' && provDesc?.tts?.clearRedundantVoice && typeof merged.voice === 'string' && merged.voice.trim()) {
       merged.referenceId = merged.voice.trim();
+    }
+    if (kind === 'tts' && providerChanged && provDesc?.tts?.protocol === 'volcengine-tts') {
+      merged.voice = incomingSec.voice || provDesc.tts.defaultVoice;
+      delete merged.referenceId;
     }
     if (kind === 'tts' && providerChanged && provDesc?.tts?.defaultVoice === '') {
       const incVoice = typeof incomingSec.voice === 'string' ? incomingSec.voice.trim().toLowerCase() : '';
@@ -1060,6 +1065,7 @@ export function buildExternalAdminMediaResolver(db: HostDatabase): ExternalAdmin
             providerId: mediaProvId,
             model: imgModel,
             kind: 'image',
+            ...generationDefaults(resolvedImg.adapter, img),
             enabled: sectionEnabled,
             name: imgModel,
           };
@@ -1117,6 +1123,7 @@ export function buildExternalAdminMediaResolver(db: HostDatabase): ExternalAdmin
             providerId: vidProvKey,
             model: vidModel,
             kind: 'video',
+            ...generationDefaults(resolvedVid.adapter, vid),
             enabled: sectionEnabled,
             name: vidModel,
           };

@@ -587,21 +587,23 @@ export const ADMIN_UI_CAP_MODELS_PAGE_JS = `
       }).join('');
 
       var catalogTilesHtml = filteredCatalog.map(function (item) {
-        var matchedProv = providers.find(function (p) {
-          if (p.id === ('prov-' + item.id) || p.id === item.id) return true;
-          if (item.baseUrl && p.baseUrl && p.baseUrl.replace(/\\/+$/, '').toLowerCase() === item.baseUrl.replace(/\\/+$/, '').toLowerCase()) return true;
-          return false;
-        });
+        if (item.variantOf && filteredCatalog.some(function (other) { return other.id === item.variantOf; })) return '';
+        var variants = providerPresetVariants(item);
+        var matchedProv = variants.some(function (variant) { return connectedPresetProvider(variant, providers); });
         var label = t(item.nameZh || item.name, item.name);
+        var tileTitle = variants.length > 1
+          ? variants.map(function (v) { return t(v.nameZh || v.name, v.name); }).join(' / ')
+          : item.baseUrl || label;
         var tagHtml = matchedProv
           ? '<span class="mq-dot-on"></span>'
           : (!item.requiresKey
               ? '<span class="mq-free-tag">' + esc(t('免 Key', 'No Key')) + '</span>'
               : (item.freeTier ? '<span class="mq-free-tag">' + esc(t('免费', 'Free')) + '</span>' : ''));
         return (
-          '<button type="button" class="mq-sub-tile" data-quick-provider="' + esc(item.id) + '" title="' + esc(item.baseUrl || label) + '">' +
+          '<button type="button" class="mq-sub-tile" data-quick-provider="' + esc(item.id) + '" title="' + esc(tileTitle) + '">' +
           renderProviderIcon(item.iconKey || item.id, 17, item.iconSvg || '') +
           '<span class="mq-sub-tile-name">' + esc(label) + '</span>' +
+          (variants.length > 1 ? '<span class="badge">' + variants.length + '</span>' : '') +
           tagHtml +
           '</button>'
         );

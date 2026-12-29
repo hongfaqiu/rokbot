@@ -603,6 +603,10 @@ export const ADMIN_UI_CAP_VOICE_MEDIA_RENDER_JS = `
     conn.url = (secKey === 'realtimeVoice' && epOverride) ? epOverride : (derived.url || '');
     conn.oauthAccountId = (pObj.authType === 'oauth' && pObj.oauthAccountId) ? pObj.oauthAccountId : '';
     conn.hasApiKey = Boolean(pObj.hasApiKey);
+    if (prevProvId !== pObj.id && secKey === 'tts' && pKind === 'volcengine-agent-plan') {
+      conn.voice = getUiMediaProvDesc(pKind).tts.defaultVoice;
+      delete conn.referenceId;
+    }
     if (nextModelId) {
       conn.model = nextModelId;
     } else if (secKey !== 'webSearch' && prevProvId !== pObj.id) {
@@ -920,7 +924,7 @@ export const ADMIN_UI_CAP_VOICE_MEDIA_RENDER_JS = `
           wrapStyle: 'flex:1;min-width:0'
         }) +
         '<select class="select" id="mcImgSize" style="width:118px;height:34px;flex-shrink:0">' +
-        ['1024x1024', '1536x1024', '1024x1536', 'auto'].map(function (sz) { return '<option value="' + sz + '"' + ((conn.size || '1024x1024') === sz ? ' selected' : '') + '>' + sz + '</option>'; }).join('') +
+        (conn.provider === 'volcengine-agent-plan' ? ['2K', '1.5K', '1K', '2048x2048', '2496x1664', '1664x2496'] : ['1024x1024', '1536x1024', '1024x1536', 'auto']).map(function (sz) { return '<option value="' + sz + '"' + ((conn.size || '1024x1024') === sz ? ' selected' : '') + '>' + sz + '</option>'; }).join('') +
         '</select>' +
         '</div></div>' +
         renderLinkedStrip(prov, conn) +
@@ -939,7 +943,7 @@ export const ADMIN_UI_CAP_VOICE_MEDIA_RENDER_JS = `
     } else if (secKey === 'videoGen') {
       body =
         unifiedProvRowHtml +
-        '<div class="field-group"><label class="field-label">' + esc(t('模型（支持 OpenRouter Veo / Seedance / Sora / Kling 等）', 'Model (OpenRouter Veo / Seedance / Sora / Kling)')) + '</label>' +
+        '<div class="field-group"><label class="field-label">' + esc(t('模型（Seedance / Veo / Sora / Kling 等）', 'Model (Seedance / Veo / Sora / Kling)')) + '</label>' +
         renderMediaModelPickerTriggerHtml({
           modality: 'video',
           providerId: conn.providerId || '',
