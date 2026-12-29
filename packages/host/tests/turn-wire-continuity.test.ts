@@ -97,8 +97,13 @@ it.each([
   expect(requests.at(-3)!.messages.at(-1)!.content).toContain('BLUE');
   const retry = requests.at(-2)!;
   expect(retry.messages[0]).toEqual(requests[0]!.messages[0]);
-  expect(retry.messages[1]).toEqual(requests[0]!.messages[1]);
-  expect(retry.messages[2]).toMatchObject({ role: 'user', content: expect.stringContaining('BLUE') });
+  const reminderPrefix = /^<system-reminder>[\s\S]*?<\/system-reminder>\n\n/.exec(
+    String(requests[0]!.messages[1]!.content),
+  )?.[0];
+  expect(reminderPrefix).toBeTruthy();
+  expect(retry.messages[1]!.role).toBe('user');
+  expect(String(retry.messages[1]!.content).startsWith(reminderPrefix!)).toBe(true);
+  expect(String(retry.messages[1]!.content)).toContain('BLUE');
   expect(retry.messages.filter(m => m.role === 'tool').map(m => JSON.parse(m.content).content)).toEqual(batches.at(-1));
   expect(requests.at(-1)!.messages.slice(0, retry.messages.length)).toEqual(retry.messages);
 });
@@ -242,9 +247,10 @@ it('retains the exact tool-loop prefix across a Host nudge and respects the next
   const [first, second, third] = requests as [Request, Request, Request];
   expect(first.prompt_cache_key).toBeTruthy();
   expect(first.messages[0]!.role).toBe('system');
-  expect(first.messages[1]!.role).toBe('system');
-  expect(first.messages[2]!.content).toContain('[Local time:');
-  expect(second.messages[3]?.reasoning_content).toBe('private step 1');
+  expect(first.messages[1]!.role).toBe('user');
+  expect(first.messages[1]!.content).toContain('<system-reminder>');
+  expect(first.messages[1]!.content).toContain('[Local time:');
+  expect(second.messages[2]?.reasoning_content).toBe('private step 1');
   expect(third.messages.slice(0, second.messages.length)).toEqual(second.messages);
   expect(third.messages.some(m => m.role === 'user' && m.content.includes('kickoff sentence'))).toBe(true);
   expect(JSON.stringify(third)).not.toContain('turnContinuation');
@@ -263,7 +269,7 @@ it('retains the exact tool-loop prefix across a Host nudge and respects the next
   expect(follow.messages.at(-1)?.content).toContain(followUp);
   expect(follow.messages.slice(0, first.messages.length)).toEqual(first.messages);
   expect(follow.messages.some(m => m.reasoning_content)).toBe(false);
-  expect(follow.messages[2]?.content).toContain('BLUE');
+  expect(follow.messages[1]?.content).toContain('BLUE');
   expect(requests[5]!.messages.slice(follow.messages.length).some(m => m.role === 'user')).toBe(false);
   for (const req of requests) {
     expect(req.tools).toEqual(first.tools);
@@ -306,9 +312,11 @@ it('appends four turns byte-for-byte when the provider restarts call IDs each st
   const third = requests[6]!.messages;
   expect(third.at(-2)?.content).toMatch(/^<system-reminder>[\s\S]*Touched files \(1\): b/);
   const final = requests[7]!.messages;
-  expect(final.filter(m => m.role === 'user' && m.content.startsWith('<system-reminder>'))).toHaveLength(1);
+  expect(final[1]!.role).toBe('user');
+  expect(final[1]!.content).toMatch(/^<system-reminder>[\s\S]*<\/system-reminder>\n\nRead a and b\./);
+  expect(final.slice(2).filter(m => m.role === 'user' && m.content.startsWith('<system-reminder>'))).toHaveLength(1);
   expect(final.filter(m => m.role === 'user' && m.content.includes('[Local time:'))
-    .map(m => m.content.split('\n\n[Local time:')[0])).toEqual(prompts);
+    .map(m => m.content.replace(/^<system-reminder>[\s\S]*?<\/system-reminder>\n\n/, '').split('\n\n[Local time:')[0])).toEqual(prompts);
   const receipts = final.filter(m => m.role === 'tool').map(m => JSON.parse(m.content));
   expect(receipts).toMatchObject([
     { content: 'a' }, { content: 'b' }, { files: [{ content: 'a' }, { content: 'b' }] }, { ok: true },

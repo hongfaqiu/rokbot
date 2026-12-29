@@ -11,7 +11,10 @@ import { randomUUID } from 'node:crypto';
 import { isOpenRouterBaseUrl } from '../model-catalog.js';
 import {
   canonicalJsonStringify,
+  computeCohortPromptCacheKey,
   computeSessionPromptCacheKey,
+  extractStaticSystemPrompt,
+  isCompactionSummarySystemContent,
   isLoopbackBaseUrl,
   sortToolsDeterministically,
 } from './canonical-json.js';
@@ -76,7 +79,13 @@ function shouldReplayChatReasoning(
 
 function mapMessages(
   messages: ChatMessage[],
-  opts: { model: string; providerId: string; replayReasoning: boolean; mergeLeadingSystem?: boolean },
+  opts: {
+    model: string;
+    providerId: string;
+    replayReasoning: boolean;
+    mergeLeadingSystem?: boolean;
+    emitVolatileTailInUser?: boolean;
+  },
 ): Record<string, unknown>[] {
   let lastUserIndex = -1;
   for (let i = messages.length - 1; i >= 0; i--) {
@@ -91,12 +100,26 @@ function mapMessages(
 
   const skippedToolCalls = new Set<string>();
   const emittedToolCalls = new Set<string>();
+  const pendingVolatile: string[] = [];
   const out: Record<string, unknown>[] = [];
+  const takeVolatileWrapper = (): string | null => {
+    if (pendingVolatile.length === 0) return null;
+    const wrapped = `<system-reminder>\n${pendingVolatile.join('\n\n')}\n</system-reminder>`;
+    pendingVolatile.length = 0;
+    return wrapped;
+  };
 
   for (let msgIndex = 0; msgIndex < messages.length; msgIndex++) {
     const m = messages[msgIndex]!;
     switch (m.role) {
       case 'system':
+        if (
+          opts.emitVolatileTailInUser &&
+          (m.volatileTail === true || isCompactionSummarySystemContent(m.content))
+        ) {
+          if (m.content) pendingVolatile.push(m.content);
+          break;
+        }
         if (opts.mergeLeadingSystem && out.length > 0 && out.every((prev) => prev.role === 'system')) {
           const prev = out[out.length - 1]!;
           if (typeof prev.content === 'string') {
@@ -108,13 +131,20 @@ function mapMessages(
         out.push({ role: 'system', content: m.content });
         break;
       case 'user': {
+        const wrapped = takeVolatileWrapper();
         if (!m.images || m.images.length === 0) {
-          out.push({ role: 'user', content: m.content });
+          out.push({
+            role: 'user',
+            content: wrapped ? (m.content ? `${wrapped}\n\n${m.content}` : wrapped) : m.content,
+          });
           break;
         }
+        const textParts: string[] = [];
+        if (wrapped) textParts.push(wrapped);
+        if (m.content !== '') textParts.push(m.content);
         const parts: Record<string, unknown>[] = [];
-        if (m.content !== '') {
-          parts.push({ type: 'text', text: m.content });
+        if (textParts.length > 0) {
+          parts.push({ type: 'text', text: textParts.join('\n\n') });
         }
         for (const img of m.images) {
           parts.push({
@@ -126,6 +156,10 @@ function mapMessages(
         break;
       }
       case 'assistant': {
+        const wrapped = takeVolatileWrapper();
+        if (wrapped) {
+          out.push({ role: 'user', content: wrapped });
+        }
         const validCalls = (m.toolCalls ?? []).filter((tc) => {
           if (isValidFunctionName(tc.name)) return true;
           if (tc.id) skippedToolCalls.add(tc.id);
@@ -159,7 +193,11 @@ function mapMessages(
         out.push(rec);
         break;
       }
-      case 'tool':
+      case 'tool': {
+        const wrapped = takeVolatileWrapper();
+        if (wrapped) {
+          out.push({ role: 'user', content: wrapped });
+        }
         if (skippedToolCalls.has(m.toolCallId) || !emittedToolCalls.has(m.toolCallId)) break;
         out.push({
           role: 'tool',
@@ -167,7 +205,12 @@ function mapMessages(
           content: m.content,
         });
         break;
+      }
     }
+  }
+  const trailingWrapped = takeVolatileWrapper();
+  if (trailingWrapped) {
+    out.push({ role: 'user', content: trailingWrapped });
   }
   return out;
 }
@@ -510,18 +553,40 @@ export function createOpenAiChatProvider(
       const isDeepSeek = /deepseek/i.test(req.model);
       const isClaudeModel = /claude/i.test(req.model);
 
-      const sysJoined = req.messages
-        .filter((m): m is Extract<ChatMessage, { role: 'system' }> => m.role === 'system' && Boolean(m.content))
-        .map((m) => m.content)
-        .join('\n\n');
+      const staticSys = extractStaticSystemPrompt(req.messages);
       const firstUser = req.messages.find((m): m is Extract<ChatMessage, { role: 'user' }> => m.role === 'user');
+      const tenantKey =
+        typeof req.metadata?.tenantKey === 'string' && req.metadata.tenantKey.trim()
+          ? req.metadata.tenantKey.trim()
+          : typeof req.metadata?.userId === 'string' && req.metadata.userId.trim()
+            ? req.metadata.userId.trim()
+            : '';
       const hasAgentId =
         typeof req.metadata?.agentId === 'string' && req.metadata.agentId.trim().length > 0;
-      const sessionKey =
-        hasAgentId || (isCursor && req.promptCache)
+      const reqScenario = typeof req.metadata?.scenario === 'string' ? req.metadata.scenario : '';
+      const isCohortEligibleScenario = !reqScenario || reqScenario === 'chat' || reqScenario === 'voiceCall';
+      const isIsolatedWorker =
+        typeof req.metadata?.subagentId === 'string' &&
+        req.metadata.subagentId.trim().length > 0 &&
+        req.metadata?.forkShareParentCache !== true;
+      const useCohortKey =
+        Boolean(req.promptCache) &&
+        process.env.ROKBOT_COHORT_CACHE_KEY !== '0' &&
+        tenantKey.length > 0 &&
+        req.metadata?.sidecar !== true &&
+        !isIsolatedWorker &&
+        isCohortEligibleScenario &&
+        !isLoopback &&
+        !isGeminiOpenAi &&
+        !isCursor &&
+        !isGitHubCopilot &&
+        staticSys.length >= 512;
+      const sessionKey = useCohortKey
+        ? computeCohortPromptCacheKey(req.model, staticSys, req.metadata)
+        : hasAgentId || (isCursor && req.promptCache)
           ? computeSessionPromptCacheKey(
               req.model,
-              sysJoined || undefined,
+              staticSys || undefined,
               firstUser?.content ?? undefined,
               req.metadata,
             )
@@ -600,6 +665,7 @@ export function createOpenAiChatProvider(
           providerId: cfg.id,
           replayReasoning: !adaptation.stripReasoning,
           mergeLeadingSystem,
+          emitVolatileTailInUser: Boolean(req.promptCache),
         });
         if (
           req.promptCache &&
@@ -621,7 +687,7 @@ export function createOpenAiChatProvider(
               const m = mappedMessages[i]!;
               if (m.role !== 'user' && m.role !== 'tool') continue;
               if (typeof m.content !== 'string' || !m.content.trim()) continue;
-              if (/^\s*<(?:system-reminder|system-message)>/i.test(m.content)) continue;
+              if (/^\s*<(?:system-reminder|system-message)>[\s\S]*<\/(?:system-reminder|system-message)>\s*$/i.test(m.content)) continue;
               m.content = [
                 { type: 'text', text: m.content, cache_control: { type: 'ephemeral' } },
               ];

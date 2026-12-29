@@ -637,10 +637,11 @@ export class ChatHistory {
 
     const msgs: ChatMessage[] = [systemPromptMessage(assembled, effectiveSystemPrompt)];
     if (pinnedVolatileReminder) {
-      // Keep the volatile tail as a second leading system message so messages[0]
-      // stays pure for cross-task KV-cache sharing while overflow compaction
-      // (which preserves all leading system messages) retains session/workspace context.
-      msgs.push({ role: 'system', content: pinnedVolatileReminder });
+      // Mark the volatile tail so providers can emit it as a leading `<system-reminder>`
+      // inside the first user message (avoiding DeepSeek tools-cache invalidation from a
+      // second system message) while overflow compaction and worker truncation still
+      // preserve it with all leading system messages.
+      msgs.push({ role: 'system', content: pinnedVolatileReminder, volatileTail: true });
     }
 
     const userTz = opts?.includeUserTimestamps

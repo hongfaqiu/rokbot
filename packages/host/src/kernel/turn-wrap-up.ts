@@ -192,6 +192,7 @@ export async function runMaxStepsWrapUp(deps: WrapUpDeps, params: {
           botId: speaker.id,
           botName: speaker.name,
           isGroup: conversation.isGroup,
+          ...(params.userId ? { tenantKey: params.userId } : {}),
         },
       },
       params.scenario,
