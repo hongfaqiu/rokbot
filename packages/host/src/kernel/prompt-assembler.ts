@@ -110,6 +110,22 @@ export function isCrossTaskVolatileSection(
   return false;
 }
 
+const VOLATILE_BOX_HEADINGS_RE =
+  /^## (?:Local Box computer & storage|Remote computer & storage|Workspace on |宿主机 |Computer & execution environment)/m;
+
+/** True when a persisted `pinnedSystemPrompt` already embeds a section that
+ * `splitCrossTaskPrompt()` would otherwise move into the volatile tail message. */
+export function hasEmbeddedVolatileSection(
+  systemPrompt: string,
+  opts: { boxMode?: string; isGroup?: boolean; voiceCallMode?: boolean },
+): boolean {
+  if (/^## Current date & time zone\s*$/m.test(systemPrompt)) return true;
+  if (/^## Agent directory\s*$/m.test(systemPrompt)) return true;
+  if (opts.boxMode !== 'none' && VOLATILE_BOX_HEADINGS_RE.test(systemPrompt)) return true;
+  if (!opts.isGroup && !opts.voiceCallMode && /^## Current session\s*$/m.test(systemPrompt)) return true;
+  return false;
+}
+
 export function splitCrossTaskPrompt(
   assembled: AssembledPrompt,
   opts: { boxMode?: string; isGroup?: boolean; voiceCallMode?: boolean },

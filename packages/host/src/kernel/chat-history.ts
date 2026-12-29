@@ -29,6 +29,7 @@ import {
   formatLocalDate,
   formatLocalTimestamp,
   formatRuntimeContextDeltaReminder,
+  hasEmbeddedVolatileSection,
   splitCrossTaskPrompt,
   type PromptAssembler,
   type PromptRole,
@@ -532,8 +533,11 @@ export class ChatHistory {
             pinnedVolatileReminder = this.pinnedRuntimeTails.get(baselineKey) ?? null;
           } else if (
             // Legacy baseline created before volatile sections moved to the tail reminder.
-            activeBaseline.pinnedSystemPrompt.includes('## Current date & time zone') ||
-            activeBaseline.pinnedSystemPrompt.includes('## Current session')
+            hasEmbeddedVolatileSection(activeBaseline.pinnedSystemPrompt, {
+              boxMode: promptBoxEnv.boxMode,
+              isGroup: conversation.isGroup,
+              voiceCallMode: opts?.voiceCallMode,
+            })
           ) {
             pinnedVolatileReminder = null;
             this.pinnedRuntimeTails.set(baselineKey, null);

@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import fs from 'node:fs';
 import http from 'node:http';
 import os from 'node:os';
@@ -10,6 +11,7 @@ import { createOpenAiChatProvider } from '../src/kernel/providers/openai-chat.js
 import { createOpenAiResponsesProvider } from '../src/kernel/providers/openai-responses.js';
 import type { StreamEvent } from '../src/kernel/providers/types.js';
 import { normalizeVoiceSidecarMessages } from '../src/kernel/voice-tools.js';
+import { truncateWorkerMessagesForPersistence } from '../src/kernel/worker/lifecycle.js';
 import { createHostServer, type HostServer } from '../src/server/app.js';
 
 interface RecordedChatBody {
@@ -1327,5 +1329,110 @@ describe('prompt cache stability', () => {
     expect(grpMsgs[0]!.content).not.toContain(wsA);
     expect(grpMsgs[0]!.content).not.toContain('Local date:');
     expect(grpMsgs[1]!.content).toContain(path.resolve(wsA));
+    expect(grpMsgs[1]!.content).toContain('Local date:');
+    expect(grpMsgs[1]!.content).toContain('Current group chat "BenchRoom" members:');
+
+    // Simulate process restart (empty in-memory pinnedRuntimeTails) with unchanged runtime digest.
+    serverA.kernel.history.clearActivatedTools('grp-1');
+    const grpAfterRestart = serverA.kernel.history.buildChatHistory('grp-1', serverA.db.getAgentRecord('bot-task-aaa')!, {
+      role: 'parent', userId: adminA.id, includeUserTimestamps: true, pinSystemBaseline: true,
+    });
+    expect(grpAfterRestart[0]).toEqual(grpMsgs[0]);
+    expect(grpAfterRestart[1]).toEqual(grpMsgs[1]);
+    expect(grpAfterRestart[1]!.content).toContain(path.resolve(wsA));
+    expect(grpAfterRestart[1]!.content).toContain('Local date:');
+    expect(grpAfterRestart[1]!.content).toContain('Current group chat "BenchRoom" members:');
+
+    // Truly legacy combined group baselines (already containing volatile sections) must not duplicate messages[1].
+    const legacyKey = 'grp-1:bot-task-aaa:parent:chat';
+    const existingBaseline = serverA.db.getPromptBaseline(legacyKey)!;
+    serverA.db.upsertPromptBaseline({
+      ...existingBaseline,
+      pinnedSystemPrompt: `${existingBaseline.pinnedSystemPrompt}\n\n## Current date & time zone\n- Time zone: UTC\n- Local date: 2026-01-01`,
+    });
+    serverA.kernel.history.clearActivatedTools('grp-1');
+    const legacyGrpMsgs = serverA.kernel.history.buildChatHistory('grp-1', serverA.db.getAgentRecord('bot-task-aaa')!, {
+      role: 'parent', userId: adminA.id, includeUserTimestamps: true, pinSystemBaseline: true,
+    });
+    expect(legacyGrpMsgs.filter((m) => m.role === 'system')).toHaveLength(1);
+    expect(legacyGrpMsgs[0]!.content).toContain('## Current date & time zone');
+  });
+
+  it('preserves all leading system messages when truncating long worker transcripts', () => {
+    const dualSys = [
+      { role: 'system' as const, content: 'static-sys' },
+      { role: 'system' as const, content: 'volatile-sys' },
+      ...Array.from({ length: 159 }, (_, i) => ({ role: 'user' as const, content: `turn-${i}` })),
+    ];
+    expect(dualSys).toHaveLength(161);
+    const truncatedDual = truncateWorkerMessagesForPersistence(dualSys);
+    expect(truncatedDual).toHaveLength(160);
+    expect(truncatedDual[0]).toEqual(dualSys[0]);
+    expect(truncatedDual[1]).toEqual(dualSys[1]);
+    expect(truncatedDual[2]!.content).toBe('turn-1');
+    expect(truncatedDual.at(-1)!.content).toBe('turn-158');
+
+    const singleSys = [
+      { role: 'system' as const, content: 'only-sys' },
+      ...Array.from({ length: 160 }, (_, i) => ({ role: 'user' as const, content: `turn-${i}` })),
+    ];
+    const truncatedSingle = truncateWorkerMessagesForPersistence(singleSys);
+    expect(truncatedSingle).toHaveLength(160);
+    expect(truncatedSingle[0]).toEqual(singleSys[0]);
+    expect(truncatedSingle[1]!.content).toBe('turn-1');
+
+    const exactLimit = dualSys.slice(0, 160);
+    expect(truncateWorkerMessagesForPersistence(exactLimit)).toBe(exactLimit);
+  });
+
+  it('hashes all leading system messages in PrefixContinuityTracker and flags tail mutations as system_changed', () => {
+    const tracker = new PrefixContinuityTracker();
+    const sysStatic = { role: 'system', content: 'static base' };
+    const expectedSingleDigest = createHash('sha256').update(JSON.stringify(sysStatic)).digest('hex').slice(0, 16);
+
+    const single = tracker.record('/v1/chat/completions', {
+      prompt_cache_key: 'single-key',
+      messages: [sysStatic, { role: 'user', content: 'hi' }],
+    }, { statusCode: 200, latencyMs: 5 });
+    expect(single.systemDigest).toBe(expectedSingleDigest);
+
+    const dualBase = tracker.record('/v1/chat/completions', {
+      prompt_cache_key: 'dual-key',
+      messages: [
+        sysStatic,
+        { role: 'system', content: 'workspace: /a' },
+        { role: 'user', content: 'hi' },
+      ],
+    }, { statusCode: 200, latencyMs: 5 });
+    expect(dualBase.breakReason).toBe('cold_start');
+    expect(dualBase.systemDigest).not.toBe(expectedSingleDigest);
+
+    const dualWarm = tracker.record('/v1/chat/completions', {
+      prompt_cache_key: 'dual-key',
+      messages: [
+        sysStatic,
+        { role: 'system', content: 'workspace: /a' },
+        { role: 'user', content: 'hi' },
+        { role: 'assistant', content: 'ok' },
+        { role: 'user', content: 'next' },
+      ],
+    }, { statusCode: 200, latencyMs: 5 });
+    expect(dualWarm.breakReason).toBe('warm_append');
+    expect(dualWarm.systemDigest).toBe(dualBase.systemDigest);
+
+    const dualTailMutated = tracker.record('/v1/chat/completions', {
+      prompt_cache_key: 'dual-key',
+      messages: [
+        sysStatic,
+        { role: 'system', content: 'workspace: /b' },
+        { role: 'user', content: 'hi' },
+        { role: 'assistant', content: 'ok' },
+        { role: 'user', content: 'next' },
+      ],
+    }, { statusCode: 200, latencyMs: 5 });
+    expect(dualTailMutated.breakReason).toBe('system_changed');
+    expect(dualTailMutated.systemDigest).not.toBe(dualBase.systemDigest);
+    expect(dualTailMutated.firstMismatchIndex).toBe(1);
+    expect(dualTailMutated.estimatedCachedTokens).toBe(0);
   });
 });

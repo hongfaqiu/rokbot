@@ -466,12 +466,16 @@ export class PrefixContinuityTracker {
       if (msg.role === 'system' || msg.role === 'developer') leadingSystemMsgs.push(msg);
       else break;
     }
-    const systemMsg = leadingSystemMsgs[0];
     const fullSystemText = leadingSystemMsgs.map((m) => extractTextContent(m.content)).filter(Boolean).join('\n\n');
     const systemPromptChars = fullSystemText.length;
     const systemPromptTokens = fullSystemText ? approxTokens(fullSystemText) : 0;
     const rawSystemPrompt = fullSystemText.slice(0, RAW_SYSTEM_PROMPT_LIMIT);
-    const systemDigest = systemMsg ? canonicalMessageHash(systemMsg) : 'none';
+    const systemDigest =
+      leadingSystemMsgs.length === 0
+        ? 'none'
+        : leadingSystemMsgs.length === 1
+          ? canonicalMessageHash(leadingSystemMsgs[0]!)
+          : sha256Short(JSON.stringify(leadingSystemMsgs));
     const toolsMeta = canonicalToolsDigest(body.tools);
     const imageMeta = countImagesInMessages(msgs);
     const msgHashes = msgs.map(canonicalMessageHash);
@@ -525,6 +529,8 @@ export class PrefixContinuityTracker {
             } else if (
               msgs.length <= 2 &&
               defaultPrev.messageHashes.length >= 2 &&
+              msgs[1]?.role !== 'system' &&
+              msgs[1]?.role !== 'developer' &&
               msgHashes[1] !== defaultPrev.messageHashes[1]
             ) {
               cacheKey = `${routePrefix}peer:${systemDigest}`;
