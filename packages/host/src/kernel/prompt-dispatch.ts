@@ -36,6 +36,7 @@ interface PromptDispatchDeps {
   dispatchWorkerTask: WorkerDelegation['dispatchWorkerTask'];
   appendReplyToPrompt: (agentId: string, text: string, replyTo?: string) => string;
   isDemoLlmMode: () => boolean;
+  onUserTurnAdmitted?: (agentId: string) => void;
   runSidecarQuickReply: (agent: AgentRecord, userId: string, prompt: string, signal?: AbortSignal,
     liveStatusContext?: string, replyTo?: string) => Promise<boolean>;
 }
@@ -45,6 +46,9 @@ export function dispatchPrompt(deps: PromptDispatchDeps, input: SendPromptInput)
   const { response: responsePayload, dispatch } = admitPrompt(deps.db, deps.pendingWorkLedger, input);
   if (!dispatch) return responsePayload;
   const { agent, promptText, appended, createdUserEntry, updated, now, pending: { key: pendingWorkKey } } = dispatch;
+  if (!isPureStopOnlyMessage(promptText)) {
+    deps.onUserTurnAdmitted?.(input.agentId);
+  }
   const finishAdmitted = () => deps.pendingWorkLedger.endTurn(pendingWorkKey);
   const generation = deps.turns.current(input.agentId);
   const admittedWhileActive = generation && !generation.signal.aborted;

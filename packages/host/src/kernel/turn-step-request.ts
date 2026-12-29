@@ -135,7 +135,9 @@ export function prepareStepRequest(deps: StepRequestDeps, params: ToolInteractio
     ? frontdeskResolved.offeredToolNames
     : new Set(allPermittedTools.map((t) => t.name));
   const stepTools = createStepTools(deps.tools, {
-    speaker, userId, convId, requestId, author, dualBrainEnabled, offeredTools, offeredToolNames, stepSignal,
+    speaker, userId, convId, requestId, author, dualBrainEnabled,
+    isHiddenTurn: Boolean(params.turnOpts?.hiddenPrompt),
+    offeredTools, offeredToolNames, stepSignal,
     modelSupportsVision: visionKey,
     proactiveTurn: isProactiveTurn,
   });

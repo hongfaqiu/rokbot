@@ -1,7 +1,15 @@
 import type { TolerantTranscriptEntry } from '@rokbot/protocol';
 import { uuid } from '../../util/ids.js';
 import type { AgentRecord, SearchHitRow, CompactionArchiveRestoreReport } from '../db-types.js';
-import { isChatEntry, extractBotReplyPreview, isVisibleBotChatEntry, safeJsonParse, sanitizeTranscriptEntryForRead } from '../db-helpers.js';
+import {
+  isChatEntry,
+  extractBotReplyPreview,
+  extractVisibleBotReplyText,
+  isOffChatChannel,
+  isVisibleBotChatEntry,
+  safeJsonParse,
+  sanitizeTranscriptEntryForRead,
+} from '../db-helpers.js';
 import type { BoundOperation, SqliteStore, AgentRecords } from './context.js';
 import type { SearchIndex } from '../search.js';
 
@@ -62,6 +70,42 @@ export function getLatestVisibleBotReplyAfterSeq(self: TranscriptStore, agentId:
     }
   }
   return null;
+}
+
+/** Recent finalized bot reply texts since `sinceMs`, stopping at any real user chat entry. */
+export function getRecentVisibleBotReplyTexts(
+  self: TranscriptStore,
+  agentId: string,
+  sinceMs: number,
+  limit = 80,
+): Array<{ text: string; timestampMs: number }> {
+  const rows = self.db
+    .prepare(
+      `SELECT payload_json, timestamp_ms FROM transcript_entries
+       WHERE agent_id = ? AND timestamp_ms >= ? AND branched = 0
+       ORDER BY seq DESC LIMIT ?`,
+    )
+    .all(agentId, sinceMs, Math.max(1, Math.min(200, limit))) as Array<{ payload_json: string; timestamp_ms: number }>;
+  const out: Array<{ text: string; timestampMs: number }> = [];
+  for (const row of rows) {
+    const parsed = safeJsonParse<TolerantTranscriptEntry | null>(row.payload_json, null);
+    if (!parsed) continue;
+    if (
+      parsed.kind === 'message' &&
+      (parsed as { role?: string }).role === 'user' &&
+      !isOffChatChannel((parsed as { channel?: string }).channel)
+    ) {
+      break;
+    }
+    const text = extractVisibleBotReplyText(parsed);
+    if (!text) continue;
+    const timestampMs =
+      typeof parsed.timestampMs === 'number' && Number.isFinite(parsed.timestampMs)
+        ? parsed.timestampMs
+        : Number(row.timestamp_ms ?? 0);
+    out.push({ text, timestampMs });
+  }
+  return out;
 }
 
 export function listBotPostsAfterSeq(self: TranscriptStore, agentId: string, afterSeq: number): Array<{ authorId: string | null; text: string }> {

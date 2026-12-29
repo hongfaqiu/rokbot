@@ -58,12 +58,15 @@ export function createTurnRetries(deps: TurnRetryDeps, params: {
   turnState: TurnStateHandle;
   delivery: TurnDelivery;
   verificationTracker: TurnVerificationTracker;
+  isHiddenTurn?: boolean;
   isSilenceAllowedTurn: boolean;
   dualBrainEnabled: boolean;
+  isDuplicateHiddenReply?: (text: string) => boolean;
 }) {
   const {
     conversation, speaker, turnOpts, signal, messages, turnToolNamesUsed, addReminder, steerHandle,
-    turnState, delivery, verificationTracker, isSilenceAllowedTurn, dualBrainEnabled,
+    turnState, delivery, verificationTracker, isHiddenTurn, isSilenceAllowedTurn, dualBrainEnabled,
+    isDuplicateHiddenReply,
   } = params;
   const convId = conversation.id;
   let verificationReply: string | undefined;
@@ -211,6 +214,7 @@ export function createTurnRetries(deps: TurnRetryDeps, params: {
       verificationEcho ||
       postExplicitDeliveryWithoutNewWork ||
       delivery.alreadyDelivered(raw) ||
+      (Boolean(isHiddenTurn) && Boolean(isDuplicateHiddenReply?.(raw))) ||
       isSilentSentinelText(raw, { afterSend: delivery.toolDeliveries > 0, silenceAllowed: isSilenceAllowedTurn });
     if (hasVisibleText(raw) && !suppressPartial) {
       // Keep already-generated partial text readable and ensure streaming=false is persisted.
@@ -259,12 +263,18 @@ export function createTurnRetries(deps: TurnRetryDeps, params: {
       afterSend: delivery.toolDeliveries > 0,
       silenceAllowed: isSilenceAllowedTurn,
     };
+    const duplicateHiddenReply =
+      Boolean(isHiddenTurn) &&
+      hasVisibleText(raw) &&
+      !stepCallsSendToUser &&
+      Boolean(isDuplicateHiddenReply?.(raw));
     const suppressTrailingText =
       verificationEcho ||
       !hasVisibleText(raw) ||
       stepCallsSendToUser ||
       postExplicitDeliveryWithoutNewWork ||
       alreadyDelivered ||
+      duplicateHiddenReply ||
       (Boolean(turnOpts?.isOnboarding) && delivery.toolDeliveries > 0) ||
       isSilentSentinelText(raw, silentSentinelOpts);
     if (willRetryLength) {

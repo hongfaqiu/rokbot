@@ -278,6 +278,10 @@ export async function execWebMediaCommsTool(
       };
     }
 
+    if (opts?.isHiddenTurn && hooks.isDuplicateHiddenReply?.(convId, spokenText)) {
+      return { output: { ok: true, suppressedSilent: true, endTurn: true }, isError: false };
+    }
+
     const entryId = `voice-${uuid().slice(0, 12)}`;
     const ownerUserId = runner.db.getAgentRecord(convId)?.ownerUserId ?? userId;
     const voiceEntry = runner.db.appendTranscriptEntry(convId, {
@@ -652,6 +656,7 @@ export async function execWebMediaCommsTool(
         content,
         requestId: opts?.requestId,
         author: opts?.author,
+        isHiddenTurn: opts?.isHiddenTurn,
         ...(typeof args.replyTo === 'string' && args.replyTo.trim() ? { replyTo: args.replyTo.trim() } : {}),
       });
       return {

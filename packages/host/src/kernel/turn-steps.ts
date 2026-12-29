@@ -15,7 +15,7 @@ import {
 import type { ChatMessage, Usage } from './providers/types.js';
 import type { TurnRouteSnapshot } from './router.js';
 import type { TurnAttachments } from './turn-attachments.js';
-import { TurnDelivery } from './turn-delivery.js';
+import { TurnDelivery, HIDDEN_REPLY_DEDUPE_WINDOW_MS, isDuplicateOfRecentBotReply } from './turn-delivery.js';
 import type { TurnGeneration, TurnLifecycle } from './turn-lifecycle.js';
 import type { TurnOptions } from './turn-options.js';
 import { createTurnRetries, type TurnRetryDeps } from './turn-retry.js';
@@ -37,6 +37,8 @@ interface TurnStepsDeps extends TurnToolBatchDeps, StepRequestDeps, StepUsageDep
   appendReplyToPrompt: (agentId: string, text: string, replyTo?: string) => string;
   executeTurn: (agentId: string, userId: string, prompt: string, regeneratedFromEntryId?: string,
     options?: TurnOptions) => Promise<void>;
+  getLastUserTurnAtMs?: (agentId: string) => number;
+  onBackgroundJobReported?: (agentId: string, jobId: string) => void;
 }
 
 interface TurnSteps extends ToolInteraction {
@@ -64,7 +66,22 @@ export async function runTurnSteps(deps: TurnStepsDeps, params: TurnSteps) {
   const convId = conversation.id;
   const { signal } = turn;
   const agg: Usage = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, reasoning: 0 };
-  const delivery = new TurnDelivery(deps.turns, convId, isSilenceAllowedTurn);
+  const delivery = new TurnDelivery(
+    deps.turns,
+    convId,
+    isSilenceAllowedTurn,
+    deps.onBackgroundJobReported ? (jobId) => deps.onBackgroundJobReported?.(convId, jobId) : undefined,
+  );
+  const lastUserTurnAtMs = deps.getLastUserTurnAtMs?.(convId) ?? 0;
+  const isDuplicateHiddenReply = isHiddenTurn
+    ? (text: string) => isDuplicateOfRecentBotReply(deps.db, convId, text, lastUserTurnAtMs)
+    : undefined;
+  const hasRecentVisibleReply = isHiddenTurn
+    ? () => {
+        const sinceMs = Math.max(Date.now() - HIDDEN_REPLY_DEDUPE_WINDOW_MS, lastUserTurnAtMs);
+        return deps.db.getRecentVisibleBotReplyTexts(convId, sinceMs).length > 0;
+      }
+    : undefined;
   const streamingRepliesEnabled = deps.db.getHostSettings(conversation.ownerUserId).streamingReplies === true;
   const turnState = new TurnStateHandle({ maxSteps: resolveMaxSteps() });
   const verificationTracker = new TurnVerificationTracker();
@@ -123,7 +140,8 @@ export async function runTurnSteps(deps: TurnStepsDeps, params: TurnSteps) {
   if (steerHandle) turn.setSteeringSeal(sealSteering);
   const retries = createTurnRetries(deps, {
     conversation, speaker, turnOpts, signal, messages, turnToolNamesUsed, addReminder, steerHandle,
-    turnState, delivery, verificationTracker, isSilenceAllowedTurn, dualBrainEnabled,
+    turnState, delivery, verificationTracker, isHiddenTurn, isSilenceAllowedTurn, dualBrainEnabled,
+    isDuplicateHiddenReply,
   });
   let loopBrokeEarly = false;
   let lastStepExecutedToolCalls = false;
@@ -234,7 +252,8 @@ export async function runTurnSteps(deps: TurnStepsDeps, params: TurnSteps) {
       const stream = createStepStream(deps, {
         ...params, stepSignal, stepAbort, stepTools, steerHandle, delivery, streamingRepliesEnabled,
         pendingDraft, dedupeContinuationPrefix: pendingDraft?.text,
-        isOnboarding: turnOpts?.isOnboarding, verifyingReply: retries.verifyingReply,
+        isOnboarding: turnOpts?.isOnboarding, isHiddenTurn, verifyingReply: retries.verifyingReply,
+        hasRecentVisibleReply, isDuplicateHiddenReply,
       });
       const usage = createStepUsage(deps, {
         convId, userId, requestId, botId: speaker.id, stepIndex: turnState.stepIndex, stepStartMs,
@@ -478,7 +497,7 @@ export async function runTurnSteps(deps: TurnStepsDeps, params: TurnSteps) {
         const wrapUp = await runMaxStepsWrapUp(deps, {
           speaker, conversation, userId, requestId, messages, signal, streamingRepliesEnabled,
           scenario, routeSnapshot, author, regeneratedFromEntryId, maxSteps: turnState.maxSteps,
-          prefixCacheKey, isSilenceAllowedTurn,
+          prefixCacheKey, isSilenceAllowedTurn, isHiddenTurn, isDuplicateHiddenReply,
         });
         addUsage(agg, wrapUp.usage);
         wrapUpText = wrapUp.text;

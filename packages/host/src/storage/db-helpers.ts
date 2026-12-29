@@ -204,6 +204,47 @@ export function extractBotReplyPreview(entry: TolerantTranscriptEntry): string |
   return null;
 }
 
+/** Full-length visible text of a finalized bot reply for recent duplicate suppression. */
+export function extractVisibleBotReplyText(entry: TolerantTranscriptEntry): string | null {
+  if (!entry || typeof entry !== 'object') return null;
+  if ((entry as { branched?: boolean }).branched === true) return null;
+  if (entry.kind === 'send-message') {
+    if ((entry as { streaming?: boolean }).streaming === true) return null;
+    const msg = (entry as { message?: Record<string, unknown> }).message ?? {};
+    const msgType = typeof msg.type === 'string' ? msg.type : '';
+    if (
+      APPROVAL_SEND_MESSAGE_TYPES.has(msgType) ||
+      msgType === 'voice-call-receipt' ||
+      msgType === 'widget' ||
+      msgType === 'form'
+    ) {
+      return null;
+    }
+    const ch = (typeof msg.channel === 'string' ? msg.channel : undefined) ?? (entry as { channel?: string }).channel;
+    if (isOffChatChannel(ch)) return null;
+    const atts = Array.isArray(msg.attachments) ? (msg.attachments as Record<string, unknown>[]) : [];
+    const rawContent = stripThinkTagBlocks(String(msg.content ?? msg.text ?? msg.title ?? '')).trim();
+    if (hasVisibleText(rawContent)) return rawContent;
+    const caption = nonEmptyTrimmedString(msg.caption);
+    if (caption) return caption;
+    for (const att of atts) {
+      const tr = nonEmptyTrimmedString(att?.transcript);
+      if (tr) return tr;
+    }
+    return null;
+  }
+  if (entry.kind === 'message') {
+    const role = (entry as { role?: string }).role;
+    if (role !== 'assistant') return null;
+    if ((entry as { toAgent?: unknown }).toAgent != null) return null;
+    if ((entry as { fromAgent?: unknown }).fromAgent != null) return null;
+    if (isOffChatChannel((entry as { channel?: string }).channel)) return null;
+    const text = stripThinkTagBlocks(String((entry as { content?: string }).content ?? '')).trim();
+    return hasVisibleText(text) ? text : null;
+  }
+  return null;
+}
+
 export function isVisibleBotChatEntry(entry: TolerantTranscriptEntry): boolean {
   if (!entry || typeof entry !== 'object') return false;
   if ((entry as { branched?: boolean }).branched === true) return false;

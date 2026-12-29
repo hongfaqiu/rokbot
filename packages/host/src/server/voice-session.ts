@@ -1,4 +1,5 @@
 import { raceWithAbort } from '../kernel/engine/index.js';
+import { HIDDEN_REPLY_DEDUPE_WINDOW_MS, normalizeReplyTextForRecentDedupe } from '../kernel/turn-delivery.js';
 import { uuid } from '../util/ids.js';
 import type {
   ActiveAgentCall,
@@ -367,7 +368,12 @@ export function startVoiceSession(
     return true;
   };
 
+  let recentNoticeNorm = '';
+  let recentNoticeAtMs = 0;
+
   const enqueueTurn = (itemId: string, userText: string, userPcm: Buffer | null) => {
+    recentNoticeNorm = '';
+    recentNoticeAtMs = 0;
     const generation = new VoiceResponse();
     queuedResponse = generation;
     turnQueue = turnQueue
@@ -411,19 +417,6 @@ export function startVoiceSession(
   activeCall.onMainThreadNotice = (notice) => {
     if (pendingHangup) return;
     const cleanSummary = notice.summary.replace(/\s+/g, ' ').trim().slice(0, 140);
-    const eventPayload = {
-      agentId: session.agentId,
-      callId,
-      kind: notice.kind,
-      summary: cleanSummary,
-      ...(notice.subagentId ? { subagentId: notice.subagentId } : {}),
-      ...(notice.origin ? { origin: notice.origin } : {}),
-      atMs: Date.now(),
-    };
-    if (notice.origin === 'voice') {
-      sendEvent('voice.worker_update', eventPayload);
-    }
-    sendEvent('voice.main_thread_update', eventPayload);
     const isZh = (activeCall.voice.language ?? '').toLowerCase().startsWith('zh') || /[\u4e00-\u9fff]/.test(cleanSummary);
     const spoken =
       notice.kind === 'approval-needed'
@@ -437,6 +430,35 @@ export function startVoiceSession(
           : isZh
             ? (cleanSummary || '已经弄好了。')
             : (cleanSummary || 'All set.');
+
+    const spokenNorm = normalizeReplyTextForRecentDedupe(spoken);
+    const nowNoticeMs = Date.now();
+    if (
+      notice.kind !== 'approval-needed' &&
+      spokenNorm &&
+      recentNoticeNorm === spokenNorm &&
+      nowNoticeMs - recentNoticeAtMs < HIDDEN_REPLY_DEDUPE_WINDOW_MS
+    ) {
+      return;
+    }
+    if (notice.kind !== 'approval-needed' && spokenNorm) {
+      recentNoticeNorm = spokenNorm;
+      recentNoticeAtMs = nowNoticeMs;
+    }
+
+    const eventPayload = {
+      agentId: session.agentId,
+      callId,
+      kind: notice.kind,
+      summary: cleanSummary,
+      ...(notice.subagentId ? { subagentId: notice.subagentId } : {}),
+      ...(notice.origin ? { origin: notice.origin } : {}),
+      atMs: nowNoticeMs,
+    };
+    if (notice.origin === 'voice') {
+      sendEvent('voice.worker_update', eventPayload);
+    }
+    sendEvent('voice.main_thread_update', eventPayload);
 
     if (inSpeech || (activeResponse && !activeResponse.completed && !activeResponse.cancelled)) {
       // Keep the UI notice, but never present unplayed speech as something the caller heard.

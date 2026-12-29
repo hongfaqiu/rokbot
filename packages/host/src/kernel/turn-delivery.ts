@@ -2,6 +2,8 @@ import { BackgroundJobReports } from './background-completion.js';
 import { createStepBudgetWarningReminder, type TurnStateHandle } from './engine/index.js';
 import { stripThinkTagBlocks } from './providers/think-tag-filter.js';
 import type { ChatMessage, ToolCall } from './providers/types.js';
+import type { HostDatabase } from '../storage/db.js';
+import { stripInvisibleChars } from '../util/silent-reply.js';
 import type { ToolExecutionResult } from './tools.js';
 import type { TurnLifecycle } from './turn-lifecycle.js';
 import type { TurnOptions } from './turn-options.js';
@@ -106,6 +108,36 @@ export function stripVoiceProsodyTagsForDedupe(text: string): string {
   return normalizeDeliveredTextForDedupe(text.replace(VOICE_PROSODY_TAG_RE, ' '));
 }
 
+export const HIDDEN_REPLY_DEDUPE_WINDOW_MS = 60_000;
+
+/** Normalize a bot reply for short-window hidden-turn duplicate suppression. */
+export function normalizeReplyTextForRecentDedupe(text: string): string {
+  const stripped = stripVoiceProsodyTagsForDedupe(
+    stripVoiceEchoWrapper(stripInvisibleChars(stripThinkTagBlocks(String(text ?? '')))),
+  )
+    .replace(/\.{2,}|…+/g, '…')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .toLowerCase();
+  if (!stripped) return '';
+  const withoutTrailingPunct = stripped.replace(/[.。!！…~～\s]+$/, '').trim();
+  return withoutTrailingPunct || stripped;
+}
+
+export function isDuplicateOfRecentBotReply(
+  db: HostDatabase,
+  agentId: string,
+  text: string,
+  minTimestampMs = 0,
+  windowMs = HIDDEN_REPLY_DEDUPE_WINDOW_MS,
+): boolean {
+  const candidate = normalizeReplyTextForRecentDedupe(text);
+  if (!candidate) return false;
+  const sinceMs = Math.max(Date.now() - Math.max(1_000, windowMs), minTimestampMs);
+  const recent = db.getRecentVisibleBotReplyTexts(agentId, sinceMs);
+  return recent.some((entry) => normalizeReplyTextForRecentDedupe(entry.text) === candidate);
+}
+
 export function isLongTaskToolName(toolName: string): boolean {
   return (
     LONG_TASK_TOOL_NAMES.has(toolName) ||
@@ -141,6 +173,7 @@ export class TurnDelivery {
     private readonly turns: TurnLifecycle,
     private readonly convId: string,
     private readonly isSilenceAllowedTurn: boolean,
+    private readonly onJobReported?: (jobId: string) => void,
   ) {}
 
   get hasVoiceReply(): boolean { return this.voiceTranscripts.length > 0; }
@@ -156,17 +189,17 @@ export class TurnDelivery {
   }
 
   recordToolResult(tc: ToolCall, execRes: ToolExecutionResult): void {
-    const suppressedSendToUser =
-      tc.name === 'SendToUser' &&
-      Boolean(
-        execRes.output &&
-          typeof execRes.output === 'object' &&
-          !Array.isArray(execRes.output) &&
-          (execRes.output as Record<string, unknown>).suppressedSilent === true,
-      );
+    const outRec =
+      execRes.output && typeof execRes.output === 'object' && !Array.isArray(execRes.output)
+        ? (execRes.output as Record<string, unknown>)
+        : undefined;
+    const suppressedSendToUser = tc.name === 'SendToUser' && outRec?.suppressedSilent === true;
+    const suppressedSendVoiceNote =
+      (tc.name === 'SendVoiceNote' || tc.name === 'send_voice_note') && outRec?.suppressedSilent === true;
     if (
       !execRes.isError &&
       !suppressedSendToUser &&
+      !suppressedSendVoiceNote &&
       (tc.name === 'SendToUser' ||
         tc.name === 'SendVoiceNote' ||
         tc.name === 'send_voice_note' ||
@@ -202,12 +235,17 @@ export class TurnDelivery {
     for (const tc of toolCalls) {
       const ok = toolOutcomeOkById.get(tc.id) === true;
       if (ok && tc.name === 'ReadBackgroundJob' && !this.isSilenceAllowedTurn) {
-        this.jobReports ??= new BackgroundJobReports(this.turns, this.convId);
+        this.jobReports ??= new BackgroundJobReports(this.turns, this.convId, this.onJobReported);
         this.jobReports.observeRead(toolOutcomeRawById.get(tc.id), step);
       }
       if (ok && (tc.name === 'SendVoiceNote' || tc.name === 'send_voice_note')) {
-        const spoken = normalizeDeliveredTextForDedupe(String(tc.arguments.text ?? ''));
-        if (spoken) this.voiceTranscripts.push(spoken);
+        const outRec = toolOutcomeRawById.get(tc.id);
+        if (outRec?.suppressedSilent === true) {
+          this.endAfterBatch = true;
+        } else {
+          const spoken = normalizeDeliveredTextForDedupe(String(tc.arguments.text ?? ''));
+          if (spoken) this.voiceTranscripts.push(spoken);
+        }
       }
       if (ok && EXPLICIT_MESSAGE_DELIVERY_TOOLS.has(tc.name)) {
         this.explicitDeliveries += 1;

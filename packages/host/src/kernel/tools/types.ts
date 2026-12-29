@@ -126,6 +126,7 @@ export type SendToUserFn = (params: {
   requestId?: string;
   author?: { id: string; name: string; kind: 'agent' };
   replyTo?: string;
+  isHiddenTurn?: boolean;
 }) => { ok: boolean; entryId?: string; suppressedSilent?: boolean; endTurn?: boolean };
 
 export type RunSubagentFn = (params: {
@@ -164,6 +165,7 @@ export type SpawnBackgroundSubagentFn = (params: {
 export interface ToolRunnerHooks {
   scheduler?: AutomationScheduler;
   sendToUserFn?: SendToUserFn;
+  isDuplicateHiddenReply?: (agentId: string, text: string) => boolean;
   onTranscriptAppended?: (agentId: string, ownerUserId: string, entry: unknown) => void;
   onTranscriptUpdated?: (agentId: string, ownerUserId: string, entry: unknown) => void;
   isDemoLlmMode?: () => boolean;
@@ -428,6 +430,7 @@ export interface ToolExecOpts {
   excludedTools?: ReadonlySet<string>;
   requestId?: string;
   author?: { id: string; name: string; kind: 'agent' };
+  isHiddenTurn?: boolean;
   hostApproved?: boolean;
   frontdeskOnly?: boolean;
   signal?: AbortSignal;

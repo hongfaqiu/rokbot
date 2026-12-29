@@ -16,6 +16,10 @@ export const transcriptMethods = {
     return transcript.getLatestVisibleBotReplyAfterSeq(this, agentId, afterSeq);
   },
 
+  getRecentVisibleBotReplyTexts(agentId: string, sinceMs: number, limit = 80): Array<{ text: string; timestampMs: number }> {
+    return transcript.getRecentVisibleBotReplyTexts(this, agentId, sinceMs, limit);
+  },
+
   listBotPostsAfterSeq(agentId: string, afterSeq: number): Array<{ authorId: string | null; text: string }> {
     return transcript.listBotPostsAfterSeq(this, agentId, afterSeq);
   },

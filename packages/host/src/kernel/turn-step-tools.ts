@@ -7,6 +7,7 @@ import type { ToolInteraction } from './turn-tool-pause.js';
 interface StepToolContext extends Pick<ToolInteraction, 'speaker' | 'userId' | 'requestId' | 'author'> {
   convId: string;
   dualBrainEnabled: boolean;
+  isHiddenTurn?: boolean;
   offeredTools: ToolSpec[];
   modelSupportsVision: boolean;
   proactiveTurn?: boolean;
@@ -17,7 +18,7 @@ interface StepToolContext extends Pick<ToolInteraction, 'speaker' | 'userId' | '
 /** Use one execution context for streamed reads, normal reads and journaled writes.
  * Permission checks are repeated at execution time, even for prefetched reads. */
 export function createStepTools(tools: ToolRunner, context: StepToolContext) {
-  const { speaker, userId, convId, requestId, author, dualBrainEnabled, offeredTools, offeredToolNames, stepSignal } = context;
+  const { speaker, userId, convId, requestId, author, dualBrainEnabled, isHiddenTurn, offeredTools, offeredToolNames, stepSignal } = context;
   const isReadOnly = (tc: ToolCall) => tools.isReadOnlyTool(speaker.id, tc.name, tc.arguments, { userId });
   const checkAutoReview = (tc: ToolCall) => tools.checkAutoReview(speaker.id, userId, tc.name, tc.arguments, requestId);
   const prefetcher = new StreamingToolPrefetcher<ToolExecutionResult>({ maxConcurrency: 8, isReadOnly });
@@ -27,6 +28,7 @@ export function createStepTools(tools: ToolRunner, context: StepToolContext) {
       conversationAgentId: convId,
       requestId,
       author,
+      isHiddenTurn,
       hostApproved: true,
       frontdeskOnly: dualBrainEnabled,
       sessionTools: offeredTools,

@@ -95,6 +95,8 @@ import { runSidecarQuickReply } from './sidecar-reply.js';
 import { createToolEventHooks } from './tool-event-hooks.js';
 import { attachLiveProgress, getSessionProjection, syncActiveProgress } from './live-progress.js';
 import { createApprovalExpiry, createBackgroundServices, createIdleCompaction, createProactiveEngine } from './runtime-services.js';
+import type { BackgroundJobWakeups } from './background-completion.js';
+import { isDuplicateOfRecentBotReply } from './turn-delivery.js';
 import { queueFollowUpTurn, queueGroupRoutine, queueHiddenTurn } from './turn-queue.js';
 import { runTurn } from './turn-execution.js';
 import { runBotLoop } from './bot-loop.js';
@@ -187,6 +189,7 @@ export class AgentKernel {
   readonly backgroundWatchdog: BackgroundWorkWatchdog;
   readonly toolSpills: ToolSpillStore;
   readonly backgroundJobs: BackgroundJobManager;
+  readonly backgroundWakeups: BackgroundJobWakeups;
   readonly shellSessions: PersistentShellTracker;
   readonly planMode: PlanModeManager;
   readonly workingState: WorkingStateProjector;
@@ -259,13 +262,14 @@ export class AgentKernel {
       invalidateSentPrefixState: (id) => this.invalidateSentPrefixState(id),
       compactIdleWorkersForAgent: (...args) => this.compactIdleWorkersForAgent(...args),
     });
-    const { backgroundJobs, backgroundWatchdog } = createBackgroundServices({
-      db, bus, toolSpills: this.toolSpills, pendingWorkLedger: this.pendingWorkLedger,
+    const { backgroundJobs, backgroundWatchdog, backgroundWakeups } = createBackgroundServices({
+      db, bus, turns: this.turns, toolSpills: this.toolSpills, pendingWorkLedger: this.pendingWorkLedger,
       syncActiveProgress: (...args) => this.syncActiveProgress(...args),
       runHiddenTurn: (...args) => this.runHiddenTurn(...args),
     });
     this.backgroundJobs = backgroundJobs;
     this.backgroundWatchdog = backgroundWatchdog;
+    this.backgroundWakeups = backgroundWakeups;
     this.compactor = new AutoCompactionController(db, bus, this.summarizer);
     this.subagents = new SubagentRuntime({
       onSettled: (record, outcome) => this.workerCompletion.settle(record, outcome),
@@ -300,7 +304,7 @@ export class AgentKernel {
       workerActivity: this.workerActivity,
       backgroundJobs: this.backgroundJobs,
       drainAgent: (id) => this.drainAgent(id),
-      hasPendingWakeup: (id) => this.workerCompletion.hasPendingWakeup(id),
+      hasPendingWakeup: (id) => this.workerCompletion.hasPendingWakeup(id) || this.backgroundWakeups.hasPending(id),
       isAgentBusy: (id) => this.isAgentBusy(id),
     });
     this.groupTurns = new GroupTurns({
@@ -327,6 +331,8 @@ export class AgentKernel {
           cancelScheduledGoalRound: (id) => this.cancelScheduledGoalRound(id),
           syncActiveProgress: (...args) => this.syncActiveProgress(...args),
           runHiddenTurn: (...args) => this.runHiddenTurn(...args),
+          isDuplicateHiddenReply: (agentId, text) =>
+            isDuplicateOfRecentBotReply(db, agentId, text, this.backgroundWakeups.getLastUserTurnAtMs(agentId)),
         }),
         runSubagentFn: (params) => this.runSubagent(params),
         spawnBackgroundSubagentFn: (params) => this.spawnBackgroundSubagent(params),
@@ -500,6 +506,7 @@ export class AgentKernel {
     }
     this.goalContinuationTimers.clear();
     this.workerCompletion.stop();
+    this.backgroundWakeups.stop();
     this.agentMessages.stop();
     this.backgroundJobs.shutdownAll();
     this.subagents.abortAll('Host shutting down');
@@ -605,6 +612,7 @@ export class AgentKernel {
       dispatchWorkerTask: (params) => this.dispatchWorkerTask(params),
       appendReplyToPrompt: (...args) => this.appendReplyToPrompt(...args),
       isDemoLlmMode: () => this.isDemoLlmMode(),
+      onUserTurnAdmitted: (id) => this.backgroundWakeups.noteUserTurn(id),
       runSidecarQuickReply: (...args) => this.runSidecarQuickReply(...args),
     }, input);
   }
@@ -707,9 +715,17 @@ export class AgentKernel {
 
   /** Wait until all queued turns and detached sidecars for an agent finish (useful in tests). */
   async drainAgent(agentId: string): Promise<void> {
+    if (this.backgroundWakeups.hasPending(agentId)) {
+      const hasRunningJobs = this.backgroundJobs.listJobs(agentId).some((j) => j.status === 'running');
+      if (!hasRunningJobs) this.backgroundWakeups.flushPending(agentId);
+    }
     await this.turns.drain(agentId);
     if (this.pendingSidecars.size > 0) {
       await Promise.allSettled([...this.pendingSidecars]);
+      if (this.backgroundWakeups.hasPending(agentId)) {
+        const hasRunningJobs = this.backgroundJobs.listJobs(agentId).some((j) => j.status === 'running');
+        if (!hasRunningJobs) this.backgroundWakeups.flushPending(agentId);
+      }
       await this.turns.drain(agentId);
     }
   }
@@ -721,6 +737,9 @@ export class AgentKernel {
     regeneratedFromEntryId?: string,
     turnOpts?: TurnOptions,
   ): Promise<void> {
+    if (!turnOpts?.hiddenPrompt) {
+      this.backgroundWakeups.noteUserTurn(agentId);
+    }
     return this.turns.enqueue(agentId, (turn) =>
       this.runTurn(turn, agentId, userId, promptText, regeneratedFromEntryId, turnOpts), () => {
         if (turnOpts?.pendingWorkKey) this.pendingWorkLedger.endTurn(turnOpts.pendingWorkKey);
@@ -790,6 +809,7 @@ export class AgentKernel {
     this.invalidateSentPrefixState(agentId);
     this.compactTimestamps.delete(agentId);
     this.workerCompletion.cancelWakeup(agentId);
+    this.backgroundWakeups.cancelAgent(agentId);
     this.agentMessages.invalidateAgent(agentId);
     this.idleCompaction.forgetAgent(agentId);
     this.lastObservedContext.delete(agentId);
@@ -843,6 +863,8 @@ export class AgentKernel {
       buildVisionObservationMessage: (...args) => this.buildVisionObservationMessage(...args),
       appendReplyToPrompt: (...args) => this.appendReplyToPrompt(...args),
       executeTurn: (...args) => this.executeTurn(...args),
+      getLastUserTurnAtMs: (id) => this.backgroundWakeups.getLastUserTurnAtMs(id),
+      onBackgroundJobReported: (id, jobId) => this.backgroundWakeups.markJobReported(id, jobId),
       listSubagents: (id) => this.listSubagents(id),
       idleCompaction: this.idleCompaction, memoryExtractor: this.memoryExtractor, memoryManager: this.memoryManager,
       voice: this.voice, voiceActivity: this.voiceActivity,
