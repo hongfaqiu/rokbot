@@ -94,7 +94,8 @@ it.each([
   expect(requests.at(-3)!.messages.at(-1)!.content).toContain('BLUE');
   const retry = requests.at(-2)!;
   expect(retry.messages[0]).toEqual(requests[0]!.messages[0]);
-  expect(retry.messages[1]).toMatchObject({ role: 'user', content: expect.stringContaining('BLUE') });
+  expect(retry.messages[1]).toEqual(requests[0]!.messages[1]);
+  expect(retry.messages[2]).toMatchObject({ role: 'user', content: expect.stringContaining('BLUE') });
   expect(retry.messages.filter(m => m.role === 'tool').map(m => JSON.parse(m.content).content)).toEqual(batches.at(-1));
   expect(requests.at(-1)!.messages.slice(0, retry.messages.length)).toEqual(retry.messages);
 });
@@ -237,8 +238,10 @@ it('retains the exact tool-loop prefix across a Host nudge and respects the next
   expect(requests).toHaveLength(3);
   const [first, second, third] = requests as [Request, Request, Request];
   expect(first.prompt_cache_key).toBeTruthy();
-  expect(first.messages[1]!.content).toContain('[Local time:');
-  expect(second.messages[2]?.reasoning_content).toBe('private step 1');
+  expect(first.messages[0]!.role).toBe('system');
+  expect(first.messages[1]!.role).toBe('system');
+  expect(first.messages[2]!.content).toContain('[Local time:');
+  expect(second.messages[3]?.reasoning_content).toBe('private step 1');
   expect(third.messages.slice(0, second.messages.length)).toEqual(second.messages);
   expect(third.messages.some(m => m.role === 'user' && m.content.includes('kickoff sentence'))).toBe(true);
   expect(JSON.stringify(third)).not.toContain('turnContinuation');
@@ -255,9 +258,9 @@ it('retains the exact tool-loop prefix across a Host nudge and respects the next
   expect(requests).toHaveLength(6);
   const follow = requests[3]!;
   expect(follow.messages.at(-1)?.content).toContain(followUp);
-  expect(follow.messages.slice(0, 2)).toEqual(first.messages);
+  expect(follow.messages.slice(0, first.messages.length)).toEqual(first.messages);
   expect(follow.messages.some(m => m.reasoning_content)).toBe(false);
-  expect(follow.messages[1]?.content).toContain('BLUE');
+  expect(follow.messages[2]?.content).toContain('BLUE');
   expect(requests[5]!.messages.slice(follow.messages.length).some(m => m.role === 'user')).toBe(false);
   for (const req of requests) {
     expect(req.tools).toEqual(first.tools);

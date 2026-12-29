@@ -439,8 +439,14 @@ describe('prompt cache stability', () => {
     for (let i = 0; i < turn1Step2.messages.length; i++) {
       expect(JSON.stringify(turn2.messages[i])).toBe(JSON.stringify(turn1Step2.messages[i]));
     }
-    expect(String(turn2.messages[3]!.content)).toContain(bigPayload);
-    expect(String(turn2.messages[1]!.content)).toContain('[Local time:');
+    const firstUserIdx = turn2.messages.findIndex((m) => m.role === 'user');
+    expect(firstUserIdx).toBeGreaterThanOrEqual(1);
+    expect(String(turn2.messages[firstUserIdx]!.content)).toContain('[Local time:');
+    expect(String(turn2.messages[firstUserIdx + 2]!.content)).toContain(bigPayload);
+    // Volatile per-task sections live in messages[1] (role: 'system'), keeping messages[0] cross-task pure.
+    expect(turn2.messages[1]!.role).toBe('system');
+    expect(String(turn2.messages[0]!.content)).not.toContain('Local date:');
+    expect(String(turn2.messages[0]!.content)).not.toContain('Mode: Direct Message');
 
     // Hidden automation turns separated by > 1s keep identical system prompt & automation prompt prefix.
     const autoPrompt = 'Check monitored feed and report changes only.';
@@ -1244,5 +1250,82 @@ describe('prompt cache stability', () => {
     expect(captured[nonOAuthIdx]!.body.input).toEqual([
       { type: 'message', role: 'user', content: 'Hi relay' },
     ]);
+  });
+
+  it('keeps messages[0] byte-identical across tasks with distinct agentId, wsRoot, hostname, and roster while retaining volatile context in messages[1]', async () => {
+    const tmpA = fs.mkdtempSync(path.join(os.tmpdir(), 'rokbot-xtask-a-'));
+    const tmpB = fs.mkdtempSync(path.join(os.tmpdir(), 'rokbot-xtask-b-'));
+    const wsA = fs.mkdtempSync(path.join(os.tmpdir(), 'rokbot-ws-a-'));
+    const wsB = fs.mkdtempSync(path.join(os.tmpdir(), 'rokbot-ws-b-'));
+    const serverA = createHostServer({
+      dataDir: tmpA, port: 0, forceDemoLlm: true, boxMode: 'host', hostBoxGuiEnabled: false,
+      hostBoxWorkspaceDir: wsA, hostBoxWorkspaceIsolation: 'per-bot', hostBoxFullFs: false,
+    });
+    const serverB = createHostServer({
+      dataDir: tmpB, port: 0, forceDemoLlm: true, boxMode: 'host', hostBoxGuiEnabled: false,
+      hostBoxWorkspaceDir: wsB, hostBoxWorkspaceIsolation: 'per-bot', hostBoxFullFs: false,
+    });
+    cleanups.push(async () => {
+      await serverA.stop();
+      await serverB.stop();
+      fs.rmSync(tmpA, { recursive: true, force: true });
+      fs.rmSync(tmpB, { recursive: true, force: true });
+      fs.rmSync(wsA, { recursive: true, force: true });
+      fs.rmSync(wsB, { recursive: true, force: true });
+    });
+    const adminA = serverA.auth.setupFirstRun({ username: 'admin', password: 'password123' });
+    const adminB = serverB.auth.setupFirstRun({ username: 'admin', password: 'password123' });
+    serverA.db.saveMemoryConfig({ enabled: false });
+    serverB.db.saveMemoryConfig({ enabled: false });
+    const mainA = serverA.db.getAgentRecord('main')!;
+    const mainB = serverB.db.getAgentRecord('main')!;
+    serverA.db.insertAgent({ ...mainA, id: 'bot-task-aaa', name: 'Benchmark', isActive: false });
+    serverB.db.insertAgent({ ...mainB, id: 'bot-task-bbb', name: 'Benchmark', isActive: false });
+    serverB.db.insertAgent({ ...mainB, id: 'extra-peer-bbb', name: 'ExtraPeer', isActive: false });
+    for (const [srv, id] of [[serverA, 'bot-task-aaa'], [serverB, 'bot-task-bbb']] as const) {
+      srv.db.updateAgentFields(id, { executionMode: 'single' });
+      srv.connectors.setBotToolPermissions(id, {
+        defaultLevel: 'deny',
+        tools: {
+          box_grep: 'allow', box_glob: 'allow', box_list_files: 'allow',
+          box_read_files: 'allow', box_apply_edits: 'allow',
+          box_read_file: 'allow', box_write_file: 'allow', box_apply_patch: 'allow',
+          box_edit_file: 'allow', box_mkdir: 'allow', box_exec: 'deny', await_shell: 'deny',
+        },
+      });
+    }
+    const msgsA = serverA.kernel.history.buildChatHistory('bot-task-aaa', serverA.db.getAgentRecord('bot-task-aaa')!, {
+      role: 'parent', userId: adminA.id, includeUserTimestamps: true, pinSystemBaseline: true,
+    });
+    const msgsB = serverB.kernel.history.buildChatHistory('bot-task-bbb', serverB.db.getAgentRecord('bot-task-bbb')!, {
+      role: 'parent', userId: adminB.id, includeUserTimestamps: true, pinSystemBaseline: true,
+    });
+    expect(msgsA[0]!.role).toBe('system');
+    expect(msgsB[0]!.role).toBe('system');
+    expect(msgsA[0]!.content).toBe(msgsB[0]!.content);
+    expect(msgsA[0]!.content).not.toContain(wsA);
+    expect(msgsA[0]!.content).not.toContain('bot-task-aaa');
+    expect(msgsA[0]!.content).not.toContain('Local date:');
+    expect(msgsA[1]!.role).toBe('system');
+    expect(msgsB[1]!.role).toBe('system');
+    expect(msgsA[1]!.content).toContain(path.resolve(wsA));
+    expect(msgsA[1]!.content).toContain('bot-task-aaa');
+    expect(msgsA[1]!.content).toContain('Local date:');
+    expect(msgsB[1]!.content).toContain(path.resolve(wsB));
+    expect(msgsB[1]!.content).toContain('bot-task-bbb');
+    expect(msgsB[1]!.content).toContain('ExtraPeer');
+
+    // Group chats keep Mode: Group Chat in messages[0] for speaker/eval routing.
+    serverA.db.insertAgent(
+      { ...mainA, id: 'grp-1', name: 'BenchRoom', isActive: false, isGroup: true },
+      ['main', 'bot-task-aaa'],
+    );
+    const grpMsgs = serverA.kernel.history.buildChatHistory('grp-1', serverA.db.getAgentRecord('bot-task-aaa')!, {
+      role: 'parent', userId: adminA.id, includeUserTimestamps: true, pinSystemBaseline: true,
+    });
+    expect(grpMsgs[0]!.content).toContain('Mode: Group Chat ("BenchRoom", id: `grp-1`)');
+    expect(grpMsgs[0]!.content).not.toContain(wsA);
+    expect(grpMsgs[0]!.content).not.toContain('Local date:');
+    expect(grpMsgs[1]!.content).toContain(path.resolve(wsA));
   });
 });
