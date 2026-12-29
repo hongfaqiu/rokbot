@@ -662,7 +662,8 @@ export async function execWebMediaCommsTool(
   }
 
   if (BOX_DISABLED_TOOLS.has(toolName)) {
-    const resolvedBox = runner.boxManager.resolveBoxForAgent(convId, userId);
+    const boxAgentId = convId !== agentId && Boolean(runner.db.getAgentRecord(convId)?.isGroup) ? agentId : convId;
+    const resolvedBox = runner.boxManager.resolveBoxForAgent(boxAgentId, userId);
     if (resolvedBox.kind === 'none') {
       return {
         output: {
