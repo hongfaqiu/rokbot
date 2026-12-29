@@ -471,17 +471,17 @@ describe('Composer inline ghost completion, suggestions strip & LRU cache', () =
       await waitFor(() => expect(screen.getByTestId('suggestion-chip-0')).toBeInTheDocument());
       expect(screen.getByTestId('suggestion-chip-1')).toBeInTheDocument();
 
-      // Single click fills draft without auto-sending, highlights chip, and reveals Undo
-      fireEvent.click(screen.getByTestId('suggestion-chip-0'));
+      // AI suggestion: single click fills draft without auto-sending, highlights chip, and reveals Undo
+      fireEvent.click(screen.getByTestId('suggestion-chip-1'));
       expect(sendPromptSpy).not.toHaveBeenCalled();
-      expect(input.value).toBe('Summarize our status');
-      expect(screen.getByTestId('suggestion-chip-0')).toHaveAttribute('data-suggestion-filled', 'true');
+      expect(input.value).toBe('List top priorities');
+      expect(screen.getByTestId('suggestion-chip-1')).toHaveAttribute('data-suggestion-filled', 'true');
       expect(screen.getByTestId('suggestions-undo-btn')).toBeInTheDocument();
       expect(feedbackSpy).toHaveBeenCalledWith(
         expect.objectContaining({
           agentId: 'bot-direct-chip',
           action: 'tap',
-          text: 'Summarize our status',
+          text: 'List top priorities',
         }),
       );
 
@@ -490,7 +490,21 @@ describe('Composer inline ghost completion, suggestions strip & LRU cache', () =
       expect(input.value).toBe('');
       expect(screen.queryByTestId('suggestions-undo-btn')).not.toBeInTheDocument();
 
-      // Double-click sends directly
+      // Quick phrase: single click sends directly immediately
+      fireEvent.click(screen.getByTestId('suggestion-chip-0'));
+      await waitFor(() =>
+        expect(sendPromptSpy).toHaveBeenCalledWith(
+          expect.objectContaining({
+            agentId: 'bot-direct-chip',
+            prompt: 'Summarize our status',
+          }),
+        ),
+      );
+      expect(input.value).toBe('');
+
+      // Re-focus and verify AI suggestion double-click sends directly
+      fireEvent.focus(input);
+      await waitFor(() => expect(screen.getByTestId('suggestion-chip-1')).toBeInTheDocument());
       fireEvent.doubleClick(screen.getByTestId('suggestion-chip-1'));
       await waitFor(() =>
         expect(sendPromptSpy).toHaveBeenCalledWith(

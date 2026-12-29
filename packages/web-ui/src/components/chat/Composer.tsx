@@ -1771,7 +1771,7 @@ export const Composer: React.FC<ComposerProps> = ({
             shown: shownTexts,
           })
           .catch(() => undefined);
-        setSuggestions((prev) => prev.filter((s) => s.text !== chip.text));
+        setSuggestions((prev) => prev.filter((s) => s.kind === 'phrase' || s.text !== chip.text));
         setSuggestionsSuppressed(true);
       }
       suppressNextFocusRestoreRef.current = true;
@@ -1783,6 +1783,17 @@ export const Composer: React.FC<ComposerProps> = ({
       });
     },
     [agent.id, activeSuggestions, fillSuggestionIntoDraft, hasUploading, setDraftText, showRunningChipsBar, submitDraft],
+  );
+
+  const handleSuggestionTap = useCallback(
+    (chip: SuggestionChipItem) => {
+      if (chip.kind === 'phrase') {
+        sendSuggestionDirectly(chip);
+      } else {
+        fillSuggestionIntoDraft(chip);
+      }
+    },
+    [fillSuggestionIntoDraft, sendSuggestionDirectly],
   );
 
   const removeSingleSuggestion = useCallback(
@@ -2073,7 +2084,7 @@ export const Composer: React.FC<ComposerProps> = ({
                                 e.preventDefault();
                                 return;
                               }
-                              fillSuggestionIntoDraft(chip);
+                              handleSuggestionTap(chip);
                             }}
                             className={`rok-chip-in h-[26px] max-w-[260px] px-2.5 rounded-full whitespace-nowrap items-center shrink-0 border text-[12px] font-medium inline-flex gap-1.5 transition cursor-pointer ${
                               isFilled
@@ -2282,7 +2293,7 @@ export const Composer: React.FC<ComposerProps> = ({
                               return;
                             }
                             setActiveSuggestionIndex(-1);
-                            fillSuggestionIntoDraft(chip);
+                            handleSuggestionTap(chip);
                           }}
                           className={`group/opt w-full px-2 py-1.5 rounded-[9px] flex items-start gap-2 text-left cursor-pointer transition-colors ${
                             isFilled
@@ -2315,20 +2326,22 @@ export const Composer: React.FC<ComposerProps> = ({
                                 : 'opacity-55 sm:opacity-0 sm:group-hover/opt:opacity-100 sm:group-focus-within/opt:opacity-100'
                             }`}
                           >
-                            <button
-                              type="button"
-                              data-testid={`suggestion-send-${idx}`}
-                              aria-label={bi('直接发送', 'Send directly', lang)}
-                              title={bi('直接发送', 'Send directly', lang)}
-                              onClick={(e) => {
-                                e.stopPropagation();
-                                sendSuggestionDirectly(chip);
-                              }}
-                              onDoubleClick={(e) => e.stopPropagation()}
-                              className="w-5 h-5 rounded-[6px] flex items-center justify-center text-[var(--rok-text-muted)] hover:text-[var(--rok-text-primary)] hover:bg-[#1c1c1c12] dark:hover:bg-white/15 cursor-pointer transition-colors"
-                            >
-                              <ArrowUp className="w-3 h-3" />
-                            </button>
+                            {!isPhrase && (
+                              <button
+                                type="button"
+                                data-testid={`suggestion-send-${idx}`}
+                                aria-label={bi('直接发送', 'Send directly', lang)}
+                                title={bi('直接发送', 'Send directly', lang)}
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  sendSuggestionDirectly(chip);
+                                }}
+                                onDoubleClick={(e) => e.stopPropagation()}
+                                className="w-5 h-5 rounded-[6px] flex items-center justify-center text-[var(--rok-text-muted)] hover:text-[var(--rok-text-primary)] hover:bg-[#1c1c1c12] dark:hover:bg-white/15 cursor-pointer transition-colors"
+                              >
+                                <ArrowUp className="w-3 h-3" />
+                              </button>
+                            )}
                             <button
                               type="button"
                               data-testid={`suggestion-remove-${idx}`}
@@ -3175,7 +3188,7 @@ export const Composer: React.FC<ComposerProps> = ({
                   e.preventDefault();
                   const picked = displayedSuggestions[activeSuggestionIndex];
                   setActiveSuggestionIndex(-1);
-                  if (picked) fillSuggestionIntoDraft(picked);
+                  if (picked) handleSuggestionTap(picked);
                   return;
                 }
                 if (e.key === 'Escape') {

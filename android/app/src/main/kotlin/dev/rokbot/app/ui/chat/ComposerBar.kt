@@ -1934,10 +1934,6 @@ fun ComposerBar(
                             onTapSuggestionFill(chip.text, chip.kind == SuggestionChipKind.PHRASE, allShownTexts)
                         }
                     }
-                    val suggestionOnTap: (SuggestionChipItem) -> Unit = { chip ->
-                        haptics.tick()
-                        fillChipIntoInput(chip)
-                    }
                     val suggestionOnDirectSend: (SuggestionChipItem) -> Unit = { chip ->
                         haptics.confirm()
                         undoSuggestionSnapshot = null
@@ -1947,6 +1943,14 @@ fun ComposerBar(
                             chip.kind == SuggestionChipKind.PHRASE,
                             allShownTexts
                         )
+                    }
+                    val suggestionOnTap: (SuggestionChipItem) -> Unit = { chip ->
+                        if (chip.kind == SuggestionChipKind.PHRASE) {
+                            suggestionOnDirectSend(chip)
+                        } else {
+                            haptics.tick()
+                            fillChipIntoInput(chip)
+                        }
                     }
                     val suggestionOnRemove: (SuggestionChipItem) -> Unit = { chip ->
                         haptics.tick()
@@ -4449,20 +4453,22 @@ private fun SuggestionsSelectPopup(
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(1.dp)
                             ) {
-                                Box(
-                                    modifier = Modifier
-                                        .size(26.dp)
-                                        .clip(RoundedCornerShape(6.dp))
-                                        .clickable(enabled = interactive) { onDirectSend(chip) }
-                                        .semantics { contentDescription = sendCd },
-                                    contentAlignment = Alignment.Center
-                                ) {
-                                    Icon(
-                                        imageVector = Icons.Rounded.ArrowUpward,
-                                        contentDescription = null,
-                                        tint = colors.textMuted.copy(alpha = 0.72f),
-                                        modifier = Modifier.size(14.dp)
-                                    )
+                                if (chip.kind != SuggestionChipKind.PHRASE) {
+                                    Box(
+                                        modifier = Modifier
+                                            .size(26.dp)
+                                            .clip(RoundedCornerShape(6.dp))
+                                            .clickable(enabled = interactive) { onDirectSend(chip) }
+                                            .semantics { contentDescription = sendCd },
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Rounded.ArrowUpward,
+                                            contentDescription = null,
+                                            tint = colors.textMuted.copy(alpha = 0.72f),
+                                            modifier = Modifier.size(14.dp)
+                                        )
+                                    }
                                 }
                                 Box(
                                     modifier = Modifier

@@ -1914,8 +1914,8 @@ fun InputSuggestionsSubpage(
                 InsetToggleRow(
                     title = tr("输入建议", "Input Suggestions"),
                     subtitle = tr(
-                        "输入框聚焦时显示常用语与快捷建议，点击填入输入框后再发送",
-                        "Show quick phrases and smart replies on focus; tap to fill input before sending"
+                        "输入框聚焦时显示常用语与智能建议（自定义常用语点击直接发送，AI 建议点击填入编辑）",
+                        "Show quick phrases and smart replies on focus (quick phrases send on tap; AI suggestions fill input)"
                     ),
                     checked = settings.enabled,
                     enabled = writesEnabled,

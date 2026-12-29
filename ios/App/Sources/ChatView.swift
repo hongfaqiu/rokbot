@@ -873,6 +873,16 @@ private final class ChatScreenController {
         return vm.composerText != ui.dismissedMatchDraft && !localMatchChips.isEmpty
     }
 
+    func handleSuggestionChipTap(_ chip: ComposerSuggestionChip) {
+        if chip.kind == .phrase {
+            RokBotHaptics.lightClick()
+            sendSuggestionChipDirectly(chip)
+        } else {
+            RokBotHaptics.tick()
+            fillSuggestionChip(chip)
+        }
+    }
+
     func fillSuggestionChip(_ chip: ComposerSuggestionChip) {
         let cur = vm.composerText
         let undoBase = (ui.undoSuggestionSnapshot?.filled == cur) ? (ui.undoSuggestionSnapshot?.previous ?? cur) : cur
@@ -4308,8 +4318,7 @@ private struct ChatSuggestionsStripView: View {
                                 ForEach(chips) { chip in
                                     let isFilled = ui.undoSuggestionSnapshot?.filled == chip.text && vm.composerText == chip.text
                                     Button {
-                                        RokBotHaptics.tick()
-                                        controller.fillSuggestionChip(chip)
+                                        controller.handleSuggestionChipTap(chip)
                                     } label: {
                                         HStack(spacing: 4) {
                                             if isFilled {
@@ -4587,8 +4596,7 @@ private struct ChatSuggestionSelectRowView: View {
 
         HStack(alignment: .top, spacing: 8) {
             Button {
-                RokBotHaptics.tick()
-                controller.fillSuggestionChip(chip)
+                controller.handleSuggestionChipTap(chip)
             } label: {
                 HStack(alignment: .top, spacing: 7) {
                     if let iconName {
@@ -4610,18 +4618,20 @@ private struct ChatSuggestionSelectRowView: View {
             .buttonStyle(.plain)
 
             HStack(spacing: 2) {
-                Button {
-                    RokBotHaptics.lightClick()
-                    controller.sendSuggestionChipDirectly(chip)
-                } label: {
-                    Image(systemName: "arrow.up")
-                        .font(.system(size: 11, weight: .semibold))
-                        .foregroundStyle(p.textMuted.opacity(0.75))
-                        .frame(width: 24, height: 24)
-                        .contentShape(Rectangle())
+                if chip.kind != .phrase {
+                    Button {
+                        RokBotHaptics.lightClick()
+                        controller.sendSuggestionChipDirectly(chip)
+                    } label: {
+                        Image(systemName: "arrow.up")
+                            .font(.system(size: 11, weight: .semibold))
+                            .foregroundStyle(p.textMuted.opacity(0.75))
+                            .frame(width: 24, height: 24)
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel(L10n.t("直接发送", "Send directly"))
                 }
-                .buttonStyle(.plain)
-                .accessibilityLabel(L10n.t("直接发送", "Send directly"))
 
                 Button {
                     RokBotHaptics.tick()

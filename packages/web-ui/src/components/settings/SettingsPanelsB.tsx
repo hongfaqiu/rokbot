@@ -604,8 +604,8 @@ export const SuggestionsSettingsPanel: React.FC = () => {
                   key: 'enabled' as const,
                   zh: '输入建议',
                   en: 'Input suggestions',
-                  descZh: '输入框聚焦时显示常用语与快捷建议，点击填入输入框后再发送',
-                  descEn: 'Show quick phrases and smart replies on focus; click to fill input before sending',
+                  descZh: '输入框聚焦时显示常用语与智能建议（自定义常用语点击直接发送，AI 建议点击填入编辑）',
+                  descEn: 'Show quick phrases and smart replies on focus (quick phrases send on tap; AI suggestions fill input)',
                 },
                 {
                   key: 'aiEnabled' as const,

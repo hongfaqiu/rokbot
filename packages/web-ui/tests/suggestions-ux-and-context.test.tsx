@@ -233,26 +233,42 @@ describe('Smart Input Suggestions UX, context invalidation, gestures & preview',
     expect(longOption.innerHTML).toContain('whitespace-normal');
     expect(longOption.innerHTML).not.toContain('truncate');
 
-    // 2. Keyboard navigation: ArrowDown highlights option 0, Enter fills without sending, second Enter sends
+    // 2. Keyboard navigation: ArrowDown twice highlights AI option 1, Enter fills without sending
     fireEvent.keyDown(input, { key: 'ArrowDown' });
     expect(screen.getByTestId('suggestion-chip-0')).toHaveAttribute('data-suggestion-highlighted', 'true');
+    fireEvent.keyDown(input, { key: 'ArrowDown' });
+    expect(screen.getByTestId('suggestion-chip-1')).toHaveAttribute('data-suggestion-highlighted', 'true');
     fireEvent.keyDown(input, { key: 'Enter' });
     expect(sendSpy).not.toHaveBeenCalled();
-    expect(input.value).toBe('总结一下');
-    expect(screen.getByTestId('suggestion-chip-0')).toHaveAttribute('data-suggestion-filled', 'true');
+    expect(input.value).toBe(longText);
+    expect(screen.getByTestId('suggestion-chip-1')).toHaveAttribute('data-suggestion-filled', 'true');
 
     // Undo restores empty draft
     fireEvent.click(screen.getByTestId('suggestions-undo-btn'));
     expect(input.value).toBe('');
 
-    // Clicking option fills without sending; second Enter sends filled text
+    // Clicking AI option fills without sending; Undo restores empty draft
     fireEvent.click(screen.getByTestId('suggestion-chip-1'));
     expect(sendSpy).not.toHaveBeenCalled();
     expect(input.value).toBe(longText);
     fireEvent.click(screen.getByTestId('suggestions-undo-btn'));
     expect(input.value).toBe('');
 
-    // 3. Inline direct-send button sends that option immediately
+    // Single-clicking quick phrase sends directly (and does not show redundant inline send icon)
+    expect(screen.queryByTestId('suggestion-send-0')).not.toBeInTheDocument();
+    fireEvent.click(screen.getByTestId('suggestion-chip-0'));
+    await waitFor(() =>
+      expect(sendSpy).toHaveBeenCalledWith(
+        expect.objectContaining({ agentId: 'bot-ux', prompt: '总结一下' }),
+      ),
+    );
+    expect(input.value).toBe('');
+
+    // Re-focus so suggestions reappear for inline AI direct-send / remove / swipe / refresh / dismiss checks
+    fireEvent.focus(input);
+    await waitFor(() => expect(screen.getByTestId('suggestions-bar')).toBeInTheDocument());
+
+    // 3. Inline direct-send button on AI option sends that option immediately
     fireEvent.click(screen.getByTestId('suggestion-send-2'));
     await waitFor(() =>
       expect(sendSpy).toHaveBeenCalledWith(
