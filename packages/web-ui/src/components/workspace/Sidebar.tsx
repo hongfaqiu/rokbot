@@ -428,23 +428,44 @@ export const Sidebar: React.FC<{ isCompact?: boolean }> = ({ isCompact = false }
       railGazeRafRef.current = null;
       const pt = railGazePendingRef.current;
       if (!pt) return;
+      // Only the avatar closest to the pointer reacts; every other bot stays neutral.
+      let nearestId: string | null = null;
+      let nearestDist = Number.POSITIVE_INFINITY;
+      let nearestDx = 0;
+      let nearestDy = 0;
+      for (const [id, el] of Object.entries(railAvatarElsRef.current)) {
+        if (!el) continue;
+        const r = el.getBoundingClientRect();
+        const dx = pt.x - (r.left + r.width / 2);
+        const dy = pt.y - (r.top + r.height / 2);
+        const dist = Math.hypot(dx, dy);
+        if (dist < nearestDist) {
+          nearestDist = dist;
+          nearestId = id;
+          nearestDx = dx;
+          nearestDy = dy;
+        }
+      }
       setRailGaze((prev) => {
         const next: Record<string, { x: number; y: number }> = {};
-        let changed = false;
-        for (const [id, el] of Object.entries(railAvatarElsRef.current)) {
-          if (!el) continue;
-          const r = el.getBoundingClientRect();
-          const dx = pt.x - (r.left + r.width / 2);
-          const dy = pt.y - (r.top + r.height / 2);
-          const dist = Math.hypot(dx, dy) || 1;
-          const reach = Math.min(1, dist / 140);
-          const nx = Math.round((dx / dist) * reach * 100) / 100;
-          const ny = Math.round((dy / dist) * reach * 100) / 100;
-          next[id] = { x: nx, y: ny };
-          const old = prev[id];
-          if (!old || Math.abs(old.x - nx) > 0.01 || Math.abs(old.y - ny) > 0.01) changed = true;
+        // Proximity: far-away pointer (outside the rail column) -> nobody reacts.
+        if (nearestId && nearestDist <= 90) {
+          const d = nearestDist || 1;
+          const reach = Math.min(1, nearestDist / 60);
+          next[nearestId] = {
+            x: Math.round((nearestDx / d) * reach * 100) / 100,
+            y: Math.round((nearestDy / d) * reach * 100) / 100,
+          };
         }
-        if (!changed && Object.keys(prev).length === Object.keys(next).length) return prev;
+        const prevKeys = Object.keys(prev);
+        const nextKeys = Object.keys(next);
+        if (prevKeys.length === nextKeys.length) {
+          if (nextKeys.length === 0) return prev;
+          const k = nextKeys[0]!;
+          const a = prev[k];
+          const b = next[k]!;
+          if (a && Math.abs(a.x - b.x) <= 0.01 && Math.abs(a.y - b.y) <= 0.01) return prev;
+        }
         return next;
       });
     });
