@@ -9639,6 +9639,157 @@ private struct InteractiveFormCard: View {
 
 // MARK: - Agent Exchange Sheet (Inter-Bot Attribution Drill-Down)
 
+private struct ExchangeScrollBottomObserver: UIViewRepresentable {
+    let onScrolledPastChanged: (Bool) -> Void
+
+    func makeCoordinator() -> Coordinator {
+        Coordinator(onScrolledPastChanged: onScrolledPastChanged)
+    }
+
+    func makeUIView(context: Context) -> HostView {
+        let view = HostView()
+        view.isUserInteractionEnabled = false
+        view.backgroundColor = .clear
+        view.coordinator = context.coordinator
+        return view
+    }
+
+    func updateUIView(_ uiView: HostView, context: Context) {
+        context.coordinator.onScrolledPastChanged = onScrolledPastChanged
+        uiView.coordinator = context.coordinator
+        uiView.attachIfNeeded()
+    }
+
+    static func dismantleUIView(_ uiView: HostView, coordinator: Coordinator) {
+        coordinator.detach()
+    }
+
+    @MainActor
+    final class Coordinator: NSObject {
+        var onScrolledPastChanged: (Bool) -> Void
+        private weak var attachedScrollView: UIScrollView?
+        private var kvoTokens: [NSKeyValueObservation] = []
+        private var lastScrolledPast: Bool?
+
+        var isAttached: Bool {
+            attachedScrollView != nil
+        }
+
+        init(onScrolledPastChanged: @escaping (Bool) -> Void) {
+            self.onScrolledPastChanged = onScrolledPastChanged
+        }
+
+        func attach(to scrollView: UIScrollView) {
+            guard attachedScrollView !== scrollView else { return }
+            detach()
+            attachedScrollView = scrollView
+
+            let dispatchMetrics: @Sendable (UIScrollView) -> Void = { [weak self] sv in
+                if Thread.isMainThread {
+                    MainActor.assumeIsolated {
+                        self?.emitIfNeeded(for: sv)
+                    }
+                } else {
+                    DispatchQueue.main.async { [weak self, weak sv] in
+                        guard let self, let sv else { return }
+                        self.emitIfNeeded(for: sv)
+                    }
+                }
+            }
+            kvoTokens = [
+                scrollView.observe(\.contentOffset, options: [.new]) { sv, _ in
+                    dispatchMetrics(sv)
+                },
+                scrollView.observe(\.contentSize, options: [.new]) { sv, _ in
+                    dispatchMetrics(sv)
+                },
+                scrollView.observe(\.bounds, options: [.new]) { sv, _ in
+                    dispatchMetrics(sv)
+                }
+            ]
+            emitIfNeeded(for: scrollView)
+        }
+
+        private func emitIfNeeded(for sv: UIScrollView) {
+            let isScrolledPast = ChatTranscriptLayoutRules.shouldShowJumpToBottom(
+                contentHeight: sv.contentSize.height,
+                viewportHeight: sv.bounds.height,
+                contentOffsetY: sv.contentOffset.y,
+                bottomInset: sv.adjustedContentInset.bottom
+            )
+            if isScrolledPast == lastScrolledPast {
+                return
+            }
+            lastScrolledPast = isScrolledPast
+            onScrolledPastChanged(isScrolledPast)
+        }
+
+        func detach() {
+            kvoTokens.forEach { $0.invalidate() }
+            kvoTokens.removeAll()
+            attachedScrollView = nil
+            lastScrolledPast = nil
+        }
+    }
+
+    final class HostView: UIView {
+        weak var coordinator: Coordinator?
+
+        override func didMoveToWindow() {
+            super.didMoveToWindow()
+            if window == nil {
+                coordinator?.detach()
+            } else {
+                attachIfNeeded()
+                if coordinator?.isAttached != true {
+                    DispatchQueue.main.async { [weak self] in
+                        guard let self, self.window != nil, self.coordinator?.isAttached != true else { return }
+                        self.attachIfNeeded()
+                    }
+                }
+            }
+        }
+
+        override func didMoveToSuperview() {
+            super.didMoveToSuperview()
+            if superview == nil {
+                coordinator?.detach()
+            } else {
+                attachIfNeeded()
+            }
+        }
+
+        func attachIfNeeded() {
+            guard window != nil else { return }
+            if coordinator?.isAttached == true { return }
+            var cursor = superview
+            while let node = cursor {
+                if let sv = node as? UIScrollView {
+                    coordinator?.attach(to: sv)
+                    return
+                }
+                cursor = node.superview
+            }
+            if let parent = superview {
+                for sibling in parent.subviews {
+                    if let sv = Self.findScrollView(in: sibling) {
+                        coordinator?.attach(to: sv)
+                        return
+                    }
+                }
+            }
+        }
+
+        private static func findScrollView(in view: UIView) -> UIScrollView? {
+            if let sv = view as? UIScrollView { return sv }
+            for child in view.subviews {
+                if let found = findScrollView(in: child) { return found }
+            }
+            return nil
+        }
+    }
+}
+
 private struct AgentExchangeSheet: View {
     let agentId: String
     let peerAgentId: String
@@ -9652,6 +9803,8 @@ private struct AgentExchangeSheet: View {
     @State private var isLoading = true
     @State private var showDelayedSpinner = false
     @State private var errorMessage: String? = nil
+    @State private var showJumpToBottom = false
+    @State private var didInitialScroll = false
 
     private var peerAgent: AgentSummary? { session.home.agent(for: peerAgentId) }
     private var currentAgent: AgentSummary? { session.home.agent(for: agentId) }
@@ -9688,27 +9841,77 @@ private struct AgentExchangeSheet: View {
                             systemImage: "bubble.left.and.bubble.right"
                         )
                     } else {
-                        ScrollView {
-                            LazyVStack(alignment: .leading, spacing: 10) {
-                                ForEach(entries) { item in
-                                    let isFromPeer = item.fromAgent == peerAgentId || item.author?.id == peerAgentId
-                                    let senderName = isFromPeer ? (peerAgent?.name ?? peerAgentId) : (currentAgent?.name ?? agentId)
-                                    VStack(alignment: isFromPeer ? .leading : .trailing, spacing: 3) {
-                                        Text(senderName)
-                                            .font(.system(size: 11.5, weight: .semibold))
-                                            .foregroundStyle(p.textSecondary)
-                                        Text(item.content ?? "")
-                                            .font(.system(size: 15))
-                                            .foregroundStyle(p.textPrimary)
-                                            .padding(.horizontal, 12)
-                                            .padding(.vertical, 8)
-                                            .background(isFromPeer ? p.assistantBubble : p.bgSurface2)
-                                            .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
+                        ScrollViewReader { proxy in
+                            ZStack(alignment: .bottom) {
+                                ScrollView {
+                                    LazyVStack(alignment: .leading, spacing: 10) {
+                                        ForEach(entries) { item in
+                                            let isFromPeer = item.fromAgent == peerAgentId || item.author?.id == peerAgentId
+                                            let senderName = isFromPeer ? (peerAgent?.name ?? peerAgentId) : (currentAgent?.name ?? agentId)
+                                            VStack(alignment: isFromPeer ? .leading : .trailing, spacing: 3) {
+                                                Text(senderName)
+                                                    .font(.system(size: 11.5, weight: .semibold))
+                                                    .foregroundStyle(p.textSecondary)
+                                                Text(item.content ?? "")
+                                                    .font(.system(size: 15))
+                                                    .foregroundStyle(p.textPrimary)
+                                                    .padding(.horizontal, 12)
+                                                    .padding(.vertical, 8)
+                                                    .background(isFromPeer ? p.assistantBubble : p.bgSurface2)
+                                                    .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
+                                            }
+                                            .frame(maxWidth: .infinity, alignment: isFromPeer ? .leading : .trailing)
+                                        }
+                                        Color.clear
+                                            .frame(height: 1)
+                                            .id("exchange-tail")
                                     }
-                                    .frame(maxWidth: .infinity, alignment: isFromPeer ? .leading : .trailing)
+                                    .padding(16)
+                                    .background(
+                                        ExchangeScrollBottomObserver { isScrolledPast in
+                                            if showJumpToBottom != isScrolledPast {
+                                                withAnimation(.easeOut(duration: 0.16)) {
+                                                    showJumpToBottom = isScrolledPast
+                                                }
+                                            }
+                                        }
+                                    )
+                                }
+                                .modifier(ChatBottomScrollAnchorModifier())
+                                .onAppear {
+                                    if !didInitialScroll && !entries.isEmpty {
+                                        didInitialScroll = true
+                                        proxy.scrollTo("exchange-tail", anchor: .bottom)
+                                    }
+                                }
+                                .onChange(of: entries.last?.id) { _, _ in
+                                    if !didInitialScroll && !entries.isEmpty {
+                                        didInitialScroll = true
+                                        proxy.scrollTo("exchange-tail", anchor: .bottom)
+                                    }
+                                }
+
+                                if showJumpToBottom {
+                                    Button {
+                                        RokBotHaptics.lightClick()
+                                        withAnimation(.easeOut(duration: 0.2)) {
+                                            proxy.scrollTo("exchange-tail", anchor: .bottom)
+                                        }
+                                    } label: {
+                                        Image(systemName: "arrow.down")
+                                            .font(.system(size: 17, weight: .semibold))
+                                            .foregroundStyle(p.textPrimary)
+                                            .frame(width: 36, height: 36)
+                                            .rokBotGlassPill(in: Circle(), palette: p, scheme: scheme)
+                                            .frame(width: 42, height: 42)
+                                            .contentShape(Circle())
+                                    }
+                                    .buttonStyle(RokBotTactileButtonStyle())
+                                    .accessibilityLabel(L10n.t("回到底部", "Jump to bottom"))
+                                    .padding(.bottom, 10)
+                                    .transition(.scale(scale: 0.9).combined(with: .opacity))
                                 }
                             }
-                            .padding(16)
                         }
                     }
                 }
@@ -9763,6 +9966,10 @@ private struct AgentExchangeSheet: View {
         do {
             let raw = try await session.http.getAgentExchange(id: agentId, peerAgentId: peerAgentId, limit: 60)
             entries = raw.compactMap { TranscriptNormaliser.normalise($0) }
+            if entries.isEmpty {
+                showJumpToBottom = false
+                didInitialScroll = false
+            }
         } catch {
             errorMessage = error.localizedDescription
         }

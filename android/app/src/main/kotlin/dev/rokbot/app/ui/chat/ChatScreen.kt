@@ -861,6 +861,25 @@ internal object ChatTranscriptLayoutRules {
         measuredDockHeightDp: Float,
         hasFloatingOverlay: Boolean
     ): Float = measuredDockHeightDp + if (hasFloatingOverlay) 44f else 12f
+
+    fun isForwardListScrolledPastBottomThreshold(
+        canScrollForward: Boolean,
+        totalItemsCount: Int,
+        lastVisibleIndex: Int,
+        lastVisibleBottomOffset: Int,
+        viewportEndContentOffset: Int,
+        averageVisibleItemSizePx: Float,
+        thresholdPx: Float,
+        hasTailAnchor: Boolean = true
+    ): Boolean {
+        if (!canScrollForward || totalItemsCount <= 0 || lastVisibleIndex < 0) return false
+        val lastContentIndex = (totalItemsCount - 1 - if (hasTailAnchor) 1 else 0).coerceAtLeast(0)
+        val contentItemsBelow = (lastContentIndex - lastVisibleIndex).coerceAtLeast(0)
+        if (contentItemsBelow >= 3) return true
+        val hiddenTailPx = (lastVisibleBottomOffset - viewportEndContentOffset).coerceAtLeast(0)
+        val estimatedDistPx = (contentItemsBelow * averageVisibleItemSizePx.coerceAtLeast(0f)) + hiddenTailPx
+        return estimatedDistPx >= thresholdPx
+    }
 }
 
 @Immutable
@@ -5623,7 +5642,7 @@ fun ChatScreen(
 }
 
 @Composable
-private fun BackUnreadButton(
+internal fun BackUnreadButton(
     visible: Boolean,
     arrivalCount: Int,
     unreadCount: Int,
@@ -7556,6 +7575,40 @@ private fun AgentExchangeSheet(
     var errorMsg by remember { mutableStateOf<String?>(null) }
     var items by remember { mutableStateOf<List<AgentExchangeItem>>(emptyList()) }
     var reloadNonce by remember { mutableIntStateOf(0) }
+    val listState = rememberLazyListState()
+    val scope = rememberCoroutineScope()
+    val density = LocalDensity.current
+    val jumpThresholdPx = remember(density) { with(density) { 320.dp.toPx() } }
+    var didInitialScroll by remember(agentId, peerAgentId) { mutableStateOf(false) }
+
+    LaunchedEffect(items.size) {
+        if (!didInitialScroll && items.isNotEmpty()) {
+            listState.scrollToItem(items.size)
+            didInitialScroll = true
+        }
+    }
+
+    val showJumpToBottom by remember(listState, jumpThresholdPx) {
+        derivedStateOf {
+            val layout = listState.layoutInfo
+            val lastVisible = layout.visibleItemsInfo.lastOrNull()
+            val avgSize = if (layout.visibleItemsInfo.isNotEmpty()) {
+                layout.visibleItemsInfo.sumOf { it.size }.toFloat() / layout.visibleItemsInfo.size
+            } else {
+                0f
+            }
+            ChatTranscriptLayoutRules.isForwardListScrolledPastBottomThreshold(
+                canScrollForward = listState.canScrollForward,
+                totalItemsCount = layout.totalItemsCount,
+                lastVisibleIndex = lastVisible?.index ?: -1,
+                lastVisibleBottomOffset = if (lastVisible != null) lastVisible.offset + lastVisible.size else 0,
+                viewportEndContentOffset = layout.viewportEndOffset - layout.afterContentPadding,
+                averageVisibleItemSizePx = avgSize,
+                thresholdPx = jumpThresholdPx,
+                hasTailAnchor = true
+            )
+        }
+    }
 
     LaunchedEffect(loading) {
         if (loading) {
@@ -7715,68 +7768,95 @@ private fun AgentExchangeSheet(
                     }
                 }
                 else -> {
-                    LazyColumn(
-                        modifier = Modifier.weight(1f).fillMaxWidth(),
-                        contentPadding = PaddingValues(vertical = 12.dp),
-                        verticalArrangement = Arrangement.spacedBy(10.dp)
-                    ) {
-                        itemsIndexed(items, key = { _, item -> item.id }) { _, ex ->
-                            val senderAgent = if (ex.isFromPeer) {
-                                peerAgent ?: AgentSummary(id = peerAgentId, name = peerName)
-                            } else {
-                                selfAgent ?: AgentSummary(id = agentId, name = selfName)
-                            }
-                            Surface(
-                                shape = RoundedCornerShape(14.dp),
-                                color = if (ex.isFromPeer) RokBotSandTokens.bgCard else colors.bgSurface2,
-                                border = BorderStroke(RokBotSize.border, colors.borderSubtle),
-                                modifier = Modifier.fillMaxWidth()
-                            ) {
-                                Column(modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp)) {
-                                    Row(
-                                        modifier = Modifier.fillMaxWidth(),
-                                        verticalAlignment = Alignment.CenterVertically
-                                    ) {
-                                        AgentAvatar(
-                                            agent = senderAgent,
+                    Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
+                        LazyColumn(
+                            state = listState,
+                            modifier = Modifier.fillMaxSize(),
+                            contentPadding = PaddingValues(vertical = 12.dp),
+                            verticalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            itemsIndexed(items, key = { _, item -> item.id }) { _, ex ->
+                                val senderAgent = if (ex.isFromPeer) {
+                                    peerAgent ?: AgentSummary(id = peerAgentId, name = peerName)
+                                } else {
+                                    selfAgent ?: AgentSummary(id = agentId, name = selfName)
+                                }
+                                Surface(
+                                    shape = RoundedCornerShape(14.dp),
+                                    color = if (ex.isFromPeer) RokBotSandTokens.bgCard else colors.bgSurface2,
+                                    border = BorderStroke(RokBotSize.border, colors.borderSubtle),
+                                    modifier = Modifier.fillMaxWidth()
+                                ) {
+                                    Column(modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp)) {
+                                        Row(
+                                            modifier = Modifier.fillMaxWidth(),
+                                            verticalAlignment = Alignment.CenterVertically
+                                        ) {
+                                            AgentAvatar(
+                                                agent = senderAgent,
+                                                allAgents = allAgents,
+                                                gatewayUrl = gatewayUrl,
+                                                size = 18.dp,
+                                                showRunningDot = false
+                                            )
+                                            Spacer(Modifier.width(6.dp))
+                                            Text(
+                                                text = ex.senderName,
+                                                color = colors.textSecondary,
+                                                fontSize = 12.sp,
+                                                fontWeight = FontWeight.SemiBold,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis,
+                                                modifier = Modifier.weight(1f)
+                                            )
+                                            if (ex.timestampLabel.isNotBlank()) {
+                                                Text(
+                                                    text = ex.timestampLabel,
+                                                    color = colors.textMuted,
+                                                    fontSize = 11.sp,
+                                                    style = TextStyle(fontFeatureSettings = "tnum")
+                                                )
+                                            }
+                                        }
+                                        Spacer(Modifier.height(6.dp))
+                                        RokBotMarkdown(
+                                            content = ex.content,
+                                            textColor = colors.textPrimary,
                                             allAgents = allAgents,
                                             gatewayUrl = gatewayUrl,
-                                            size = 18.dp,
-                                            showRunningDot = false
+                                            onClickBotChip = { targetBot ->
+                                                onDismiss()
+                                                onOpenBotChat(targetBot.id)
+                                            }
                                         )
-                                        Spacer(Modifier.width(6.dp))
-                                        Text(
-                                            text = ex.senderName,
-                                            color = colors.textSecondary,
-                                            fontSize = 12.sp,
-                                            fontWeight = FontWeight.SemiBold,
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis,
-                                            modifier = Modifier.weight(1f)
-                                        )
-                                        if (ex.timestampLabel.isNotBlank()) {
-                                            Text(
-                                                text = ex.timestampLabel,
-                                                color = colors.textMuted,
-                                                fontSize = 11.sp,
-                                                style = TextStyle(fontFeatureSettings = "tnum")
-                                            )
-                                        }
                                     }
-                                    Spacer(Modifier.height(6.dp))
-                                    RokBotMarkdown(
-                                        content = ex.content,
-                                        textColor = colors.textPrimary,
-                                        allAgents = allAgents,
-                                        gatewayUrl = gatewayUrl,
-                                        onClickBotChip = { targetBot ->
-                                            onDismiss()
-                                            onOpenBotChat(targetBot.id)
-                                        }
-                                    )
                                 }
                             }
+                            item(key = "exchange_sheet_tail") {
+                                Spacer(Modifier.height(1.dp))
+                            }
                         }
+
+                        BackUnreadButton(
+                            visible = showJumpToBottom,
+                            arrivalCount = 0,
+                            unreadCount = 0,
+                            isZh = isZh,
+                            onJumpToFirstArrival = {},
+                            onJumpToBottom = {
+                                scope.launch {
+                                    val tailIndex = (listState.layoutInfo.totalItemsCount - 1).coerceAtLeast(0)
+                                    val lastVis = listState.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: 0
+                                    if (tailIndex - lastVis > 25) {
+                                        listState.scrollToItem((tailIndex - 12).coerceAtLeast(0))
+                                    }
+                                    listState.animateScrollToItem(tailIndex)
+                                }
+                            },
+                            modifier = Modifier
+                                .align(Alignment.BottomCenter)
+                                .padding(bottom = 12.dp)
+                        )
                     }
                 }
             }

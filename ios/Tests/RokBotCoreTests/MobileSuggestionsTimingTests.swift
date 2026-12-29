@@ -196,6 +196,59 @@ struct MobileSuggestionsTimingTests {
             ) == dockHeight + ChatTranscriptLayoutRules.floatingBottomClearancePt
         )
     }
+
+    @Test("ChatTranscriptLayoutRules.shouldShowJumpToBottom enforces overflow, threshold, and bottomInset")
+    func shouldShowJumpToBottomRules() {
+        // Content fits within viewport (+ min overflow guard)
+        #expect(
+            !ChatTranscriptLayoutRules.shouldShowJumpToBottom(
+                contentHeight: 640,
+                viewportHeight: 600,
+                contentOffsetY: 0
+            )
+        )
+        // At bottom
+        #expect(
+            !ChatTranscriptLayoutRules.shouldShowJumpToBottom(
+                contentHeight: 1600,
+                viewportHeight: 600,
+                contentOffsetY: 1000
+            )
+        )
+        // Scrolled up exactly threshold (220pt) -> still hidden
+        #expect(
+            !ChatTranscriptLayoutRules.shouldShowJumpToBottom(
+                contentHeight: 1600,
+                viewportHeight: 600,
+                contentOffsetY: 780
+            )
+        )
+        // Scrolled up past threshold (> 220pt) -> shown
+        #expect(
+            ChatTranscriptLayoutRules.shouldShowJumpToBottom(
+                contentHeight: 1600,
+                viewportHeight: 600,
+                contentOffsetY: 779
+            )
+        )
+        // bottomInset increases effective bottom distance
+        #expect(
+            ChatTranscriptLayoutRules.shouldShowJumpToBottom(
+                contentHeight: 1600,
+                viewportHeight: 600,
+                contentOffsetY: 810,
+                bottomInset: 40 // dist = 1600 + 40 - 600 - 810 = 230 > 220
+            )
+        )
+        #expect(
+            !ChatTranscriptLayoutRules.shouldShowJumpToBottom(
+                contentHeight: 1600,
+                viewportHeight: 600,
+                contentOffsetY: 810,
+                bottomInset: 0 // dist = 190 <= 220
+            )
+        )
+    }
 }
 
 private final class LockedCounter: @unchecked Sendable {
