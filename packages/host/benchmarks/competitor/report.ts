@@ -26,12 +26,17 @@ const deepseekFlashRef = { model: 'auto/deepseek-v4.1-flash', input: 0.30, cache
 function priceWithTable(
   rates: { input: number; cached: number; write: number; output: number },
   usage: Metrics,
+  runner?: string,
 ): number | null {
   if (usage.outputTokens == null) return null;
   const input = inputBreakdown(usage);
   if (!input) return null;
+  // OpenCode reports reasoningTokens separately from outputTokens, whereas
+  // omp/RokBot/Claude/Codex include reasoning inside outputTokens.
+  const billableOutput =
+    usage.outputTokens + (runner === 'opencode' ? (usage.reasoningTokens ?? 0) : 0);
   return (input.uncached * rates.input + input.cached * rates.cached +
-    input.writes * rates.write + usage.outputTokens * rates.output) / 1e6;
+    input.writes * rates.write + billableOutput * rates.output) / 1e6;
 }
 
 export function estimatedCost(model: string, usage: Metrics): number | null {
@@ -41,9 +46,9 @@ export function estimatedCost(model: string, usage: Metrics): number | null {
 }
 
 /** Shared reference-rate cost (ignores per-CLI reported cost tables for apples-to-apples comparisons). */
-export function referenceCost(model: string, usage: Metrics): number | null {
+export function referenceCost(model: string, usage: Metrics, runner?: string): number | null {
   if (model !== deepseekFlashRef.model) return null;
-  return priceWithTable(deepseekFlashRef, usage);
+  return priceWithTable(deepseekFlashRef, usage, runner);
 }
 
 function mean(values: (number | null | undefined)[]) {
@@ -101,7 +106,7 @@ export function aggregate(rows: TaskResult[]) {
     const passed = group.filter(r => r.status === 'PASS').length;
     const { runner, backend, model } = group[0]!;
     const usage = totals(group.flatMap(r => r.turns));
-    const refCostUsd = sumKnown(group.flatMap(r => r.turns.map(t => referenceCost(t.model ?? r.model, t))));
+    const refCostUsd = sumKnown(group.flatMap(r => r.turns.map(t => referenceCost(t.model ?? r.model, t, r.runner))));
     return {
       runner, backend, model,
       name: label(group[0]!), apiFormat: apiFormat(group[0]!), endpointOrigin: group[0]!.endpointOrigin,
@@ -132,7 +137,7 @@ function modelParity(rows: TaskResult[]) {
 export function buildReport(rows: TaskResult[], generatedAt = new Date().toISOString()) {
   const results = rows.map(row => ({
     ...row, apiFormat: apiFormat(row), ...totals(row.turns),
-    refCostUsd: sumKnown(row.turns.map(t => referenceCost(t.model ?? row.model, t))),
+    refCostUsd: sumKnown(row.turns.map(t => referenceCost(t.model ?? row.model, t, row.runner))),
     firstProgressMs: row.turns[0]?.firstProgressMs ?? null,
     ttftMs: row.turns[0]?.ttftMs ?? null,
     followupCacheHitPct: row.turns[1]?.cacheHitPct ?? null,
@@ -243,7 +248,7 @@ export function markdown(report: Report) {
     `($${astraStandard.input} input, $${num(astraStandard.cached, 2)} cached, $${astraStandard.write} write, $${astraStandard.output} output per million tokens). ` +
     'Actual relay or subscription charges may differ. Other models, including auto/deepseek-v4.1-flash, require reported costs for Est. USD / Cost/Pass USD.\n' +
     `- Ref. USD and Ref. Cost/Pass apply one shared illustrative rate card uniformly across all runners (ignoring per-CLI cost tables) for apples-to-apples comparison on ${deepseekFlashRef.model}: ` +
-    `$${num(deepseekFlashRef.input, 2)} uncached input, $${num(deepseekFlashRef.cached, 3)} cached read, $${num(deepseekFlashRef.write, 2)} cache write (assumed zero when omitted), $${num(deepseekFlashRef.output, 2)} output per million tokens.`);
+    `$${num(deepseekFlashRef.input, 2)} uncached input, $${num(deepseekFlashRef.cached, 3)} cached read, $${num(deepseekFlashRef.write, 2)} cache write (assumed zero when omitted), $${num(deepseekFlashRef.output, 2)} billable output per million tokens (adding \`reasoningTokens\` to \`outputTokens\` for OpenCode, which reports reasoning separately).`);
   return lines.join('\n\n') + '\n';
 }
 

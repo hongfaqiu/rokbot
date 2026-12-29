@@ -2,6 +2,9 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { expect, it, onTestFinished } from 'vitest';
 import { createHostServer } from '../src/server/app.js';
+import { createOpenAiChatProvider } from '../src/kernel/providers/openai-chat.js';
+import { createProviderAdaptationState } from '../src/kernel/providers/types.js';
+import { WorkerLoop } from '../src/kernel/worker-loop.js';
 
 interface Request {
   messages: { role: string; content: string; reasoning_content?: string }[];
@@ -464,4 +467,130 @@ it('excludes synthetic time anchors from overflow retention counts, same-turn mi
   expect(replayed[1]!.content).toContain('[Conversation summary of earlier turns]');
   expect(replayed.slice(2).some(m => m.content.includes('FIRST_OLD_PROMPT'))).toBe(false);
   expect(replayed.some(m => m.content.includes('Latest question'))).toBe(true);
+});
+
+it('merges consecutive leading system messages when promptCache is false or after a strict 400 rejection', async () => {
+  const bodies: Array<{ messages: Array<{ role: string; content: string }> }> = [];
+  const adaptation = createProviderAdaptationState();
+  const provider = createOpenAiChatProvider(
+    { id: 'strict', name: 'Strict', apiFormat: 'openai', baseUrl: 'https://strict.invalid/v1', apiKey: 'k' },
+    async (_url, init) => {
+      const body = JSON.parse(String(init.body));
+      bodies.push(body);
+      const leadingSys = body.messages.slice(0, 2).every((m: { role: string }) => m.role === 'system');
+      if (bodies.length === 2 && leadingSys) {
+        return Response.json({ error: { message: 'Only one system message is allowed' } }, { status: 400 });
+      }
+      const sse = [
+        'data: ' + JSON.stringify({ choices: [{ delta: { content: 'ok' }, finish_reason: 'stop' }] }),
+        'data: [DONE]',
+      ].join('\n\n') + '\n\n';
+      return new Response(sse, { headers: { 'Content-Type': 'text/event-stream' } });
+    },
+  );
+  const messages = [
+    { role: 'system' as const, content: 'Static system' },
+    { role: 'system' as const, content: 'Volatile system' },
+    { role: 'user' as const, content: 'Hi' },
+    { role: 'system' as const, content: 'Trailing system' },
+  ];
+  const drain = async (promptCache: boolean, state = adaptation) => {
+    for await (const _ev of provider.stream({ model: 'mistral-nemo', messages, promptCache, providerAdaptation: state })) {
+      // consume stream
+    }
+  };
+  await drain(false, createProviderAdaptationState());
+  expect(bodies[0]!.messages.map((m) => m.role)).toEqual(['system', 'user', 'system']);
+  expect(bodies[0]!.messages[0]!.content).toBe('Static system\n\nVolatile system');
+
+  await drain(true);
+  expect(bodies[1]!.messages.map((m) => m.role)).toEqual(['system', 'system', 'user', 'system']);
+  expect(bodies[2]!.messages.map((m) => m.role)).toEqual(['system', 'user', 'system']);
+  expect(bodies[2]!.messages[0]!.content).toBe('Static system\n\nVolatile system');
+  expect(adaptation.dropped.has('multiple_system_messages')).toBe(true);
+
+  await drain(true);
+  expect(bodies[3]!.messages.map((m) => m.role)).toEqual(['system', 'user', 'system']);
+});
+
+it('coalesces cumulative OpenAI chat streaming usage snapshots into a single usage event', async () => {
+  const mkProvider = (includeError: boolean) =>
+    createOpenAiChatProvider(
+      { id: 'relay', name: 'Relay', apiFormat: 'openai', baseUrl: 'https://relay.invalid/v1', apiKey: 'k' },
+      async () => {
+        const frames = [
+          { choices: [{ delta: { content: 'he' }, finish_reason: null }], usage: { prompt_tokens: 100, completion_tokens: 10, prompt_tokens_details: { cached_tokens: 80 }, cost: 0.01 } },
+          { choices: [{ delta: { content: 'llo' }, finish_reason: includeError ? null : 'stop' }], usage: { prompt_tokens: 100, completion_tokens: 30, is_byok: true, cost: 0, cost_details: { upstream_inference_cost: 0.03 } } },
+          ...(includeError ? [{ error: { message: 'boom' } }] : []),
+        ];
+        const sse = frames.map((f) => 'data: ' + JSON.stringify(f) + '\n\n').join('') + 'data: [DONE]\n\n';
+        return new Response(sse, { headers: { 'Content-Type': 'text/event-stream' } });
+      },
+    );
+
+  const usages: Array<{ input: number; output: number; cacheRead?: number; costUsd?: number }> = [];
+  for await (const ev of mkProvider(false).stream({ model: 'm', messages: [{ role: 'user', content: 'hi' }] })) {
+    if (ev.type === 'usage') usages.push(ev.usage);
+  }
+  expect(usages).toEqual([{ input: 100, output: 30, cacheRead: 80, costUsd: 0.03 }]);
+
+  const errUsages: Array<{ input: number; output: number; cacheRead?: number; costUsd?: number }> = [];
+  await expect(async () => {
+    for await (const ev of mkProvider(true).stream({ model: 'm', messages: [{ role: 'user', content: 'hi' }] })) {
+      if (ev.type === 'usage') errUsages.push(ev.usage);
+    }
+  }).rejects.toThrow('boom');
+  expect(errUsages).toEqual([{ input: 100, output: 30, cacheRead: 80, costUsd: 0.03 }]);
+});
+
+it('prefers relay-reported usage.costUsd on worker steps and max-steps wrap-up', async () => {
+  const dataDir = fs.mkdtempSync(path.join(process.cwd(), '.tmp-worker-cost-'));
+  const server = createHostServer({ dataDir, port: 0, forceDemoLlm: true });
+  onTestFinished(async () => {
+    await server.stop();
+    fs.rmSync(dataDir, { recursive: true, force: true });
+  });
+  const { id: userId } = server.auth.setupFirstRun({ password: 'test-password' });
+  const recorded: Array<{ costUsd?: number; kind?: string; input?: number; output?: number }> = [];
+  const origRecordUsage = server.db.recordUsage.bind(server.db);
+  server.db.recordUsage = (entry) => {
+    recorded.push(entry);
+    origRecordUsage(entry);
+  };
+  let call = 0;
+  server.router.getPricingForModel = () => ({ inputPerM: 100, outputPerM: 200 });
+  server.router.streamWithFallback = async function* () {
+    const idx = call++;
+    if (idx === 0) {
+      yield {
+        event: { type: 'tool-call' as const, call: { id: 'tc1', name: 'ReadNote', arguments: { path: 'missing.md' } } },
+        candidate: { providerId: 'p', profileId: 'prof', model: 'relay-model', effort: 'default', contextWindowTokens: 128_000, summaryThresholdTokens: 96_000 },
+      };
+      yield {
+        event: { type: 'usage' as const, usage: { input: 100, output: 20, costUsd: 0.0125 } },
+        candidate: { providerId: 'p', profileId: 'prof', model: 'relay-model', effort: 'default', contextWindowTokens: 128_000, summaryThresholdTokens: 96_000 },
+      };
+    } else {
+      yield {
+        event: { type: 'text' as const, delta: 'wrapped up' },
+        candidate: { providerId: 'p', profileId: 'prof', model: 'relay-model', effort: 'default', contextWindowTokens: 128_000, summaryThresholdTokens: 96_000 },
+      };
+      yield {
+        event: { type: 'usage' as const, usage: { input: 50, output: 10, costUsd: 0.005 } },
+        candidate: { providerId: 'p', profileId: 'prof', model: 'relay-model', effort: 'default', contextWindowTokens: 128_000, summaryThresholdTokens: 96_000 },
+      };
+    }
+  } as never;
+
+  const loop = new WorkerLoop((server.kernel as unknown as { workerLoop: { deps: ConstructorParameters<typeof WorkerLoop>[0] } }).workerLoop.deps);
+  const res = await loop.executeSubagentLoop({
+    parentAgentId: 'main',
+    conversationAgentId: 'main',
+    userId,
+    prompt: 'test cost',
+    subagentType: 'generalPurpose',
+    maxSteps: 1,
+  }).promise;
+  expect(res.ok).toBe(true);
+  expect(recorded.filter((r) => r.kind === 'subagent').map((r) => r.costUsd)).toEqual([0.0125, 0.005]);
 });

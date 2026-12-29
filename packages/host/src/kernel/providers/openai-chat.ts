@@ -76,7 +76,7 @@ function shouldReplayChatReasoning(
 
 function mapMessages(
   messages: ChatMessage[],
-  opts: { model: string; providerId: string; replayReasoning: boolean },
+  opts: { model: string; providerId: string; replayReasoning: boolean; mergeLeadingSystem?: boolean },
 ): Record<string, unknown>[] {
   let lastUserIndex = -1;
   for (let i = messages.length - 1; i >= 0; i--) {
@@ -97,6 +97,14 @@ function mapMessages(
     const m = messages[msgIndex]!;
     switch (m.role) {
       case 'system':
+        if (opts.mergeLeadingSystem && out.length > 0 && out.every((prev) => prev.role === 'system')) {
+          const prev = out[out.length - 1]!;
+          if (typeof prev.content === 'string') {
+            prev.content =
+              prev.content && m.content ? `${prev.content}\n\n${m.content}` : prev.content || m.content;
+            break;
+          }
+        }
         out.push({ role: 'system', content: m.content });
         break;
       case 'user': {
@@ -190,7 +198,7 @@ export function extractReportedUsageCostUsd(raw: Record<string, unknown>): numbe
       ? (raw.cost_details as Record<string, unknown>)
       : undefined;
   const upstreamCost = finiteNonNegative(costDetails?.upstream_inference_cost);
-  if (costDetails?.is_byok === true && upstreamCost !== undefined) {
+  if ((raw.is_byok === true || costDetails?.is_byok === true) && upstreamCost !== undefined) {
     return upstreamCost;
   }
   return finiteNonNegative(raw.cost) ?? finiteNonNegative(raw.total_cost) ?? upstreamCost;
@@ -275,11 +283,31 @@ function extractReasoningDelta(container: Record<string, unknown>): string {
 
 class OpenAiChatDecoder implements StreamDecoder {
   finished = false;
+  pendingUsage?: Usage;
   private readonly pendingCalls = new Map<number, PendingToolCall>();
   private readonly thinkSplitter = new ThinkTagSplitter();
   private finishReason: unknown;
 
   constructor(private readonly providerId: string) {}
+
+  private mergePendingUsage(next: Usage): void {
+    if (!this.pendingUsage) {
+      this.pendingUsage = next;
+      return;
+    }
+    const cacheRead = next.cacheRead ?? this.pendingUsage.cacheRead;
+    const cacheWrite = next.cacheWrite ?? this.pendingUsage.cacheWrite;
+    const reasoning = next.reasoning ?? this.pendingUsage.reasoning;
+    const costUsd = next.costUsd ?? this.pendingUsage.costUsd;
+    this.pendingUsage = {
+      input: next.input || this.pendingUsage.input,
+      output: next.output || this.pendingUsage.output,
+      ...(cacheRead !== undefined ? { cacheRead } : {}),
+      ...(cacheWrite !== undefined ? { cacheWrite } : {}),
+      ...(reasoning !== undefined ? { reasoning } : {}),
+      ...(costUsd !== undefined ? { costUsd } : {}),
+    };
+  }
 
   push(ev: SseEvent): StreamEvent[] {
     const trimmed = ev.data.trim();
@@ -406,7 +434,9 @@ class OpenAiChatDecoder implements StreamDecoder {
     }
 
     if (chunk.usage && typeof chunk.usage === 'object') {
-      out.push({ type: 'usage', usage: parseUsage(chunk.usage as Record<string, unknown>) });
+      // Streaming usage chunks are cumulative within one request; defer emitting
+      // until finish (or late error via sse-lines.ts) so Host never double-counts.
+      this.mergePendingUsage(parseUsage(chunk.usage as Record<string, unknown>));
     }
 
     return out;
@@ -431,9 +461,13 @@ class OpenAiChatDecoder implements StreamDecoder {
         },
       });
     }
+    const hasToolCalls = events.some((ev) => ev.type === 'tool-call');
+    if (this.pendingUsage) {
+      events.push({ type: 'usage', usage: this.pendingUsage });
+    }
     return {
       events,
-      stopReason: mapFinishReason(this.finishReason, events.length > 0),
+      stopReason: mapFinishReason(this.finishReason, hasToolCalls),
     };
   }
 }
@@ -559,10 +593,13 @@ export function createOpenAiChatProvider(
       };
 
       const buildPayload = (): Record<string, unknown> => {
+        const mergeLeadingSystem =
+          !req.promptCache || adaptation.dropped.has('multiple_system_messages');
         const mappedMessages = mapMessages(req.messages, {
           model: req.model,
           providerId: cfg.id,
           replayReasoning: !adaptation.stripReasoning,
+          mergeLeadingSystem,
         });
         if (
           req.promptCache &&
@@ -676,6 +713,25 @@ export function createOpenAiChatProvider(
       };
 
       const fallbacks = [
+        {
+          name: 'merge consecutive leading system messages',
+          applies: (err: ProviderError, body: Record<string, unknown>) => {
+            if (err.status !== 400 || adaptation.dropped.has('multiple_system_messages')) return false;
+            const msgs = Array.isArray(body.messages) ? (body.messages as Record<string, unknown>[]) : [];
+            let leadingSystemCount = 0;
+            for (const m of msgs) {
+              if (m.role === 'system') leadingSystemCount += 1;
+              else break;
+            }
+            if (leadingSystemCount < 2) return false;
+            return /only.*one.*system|multiple.*system|consecutive.*system|system.*must.*be.*first/i.test(
+              `${err.param ?? ''} ${err.message}`,
+            );
+          },
+          apply: () => {
+            adaptation.dropped.add('multiple_system_messages');
+          },
+        },
         {
           name: 'drop copilot_cache_control',
           applies: (err: ProviderError, body: Record<string, unknown>) => {

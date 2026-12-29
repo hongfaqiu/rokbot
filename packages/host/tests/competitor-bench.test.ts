@@ -291,6 +291,8 @@ describe('event adapters', () => {
     expect(extractReportedUsageCostUsd({ cost: 0 })).toBe(0);
     expect(extractReportedUsageCostUsd({ cost: -1, total_cost: Number.NaN })).toBeUndefined();
     expect(extractReportedUsageCostUsd({ cost: 0.001, cost_details: { is_byok: true, upstream_inference_cost: 0.04 } })).toBe(0.04);
+    expect(extractReportedUsageCostUsd({ is_byok: true, cost: 0, cost_details: { upstream_inference_cost: 0.04 } })).toBe(0.04);
+    expect(extractReportedUsageCostUsd({ is_byok: true, cost: 0 })).toBe(0);
     expect(extractReportedUsageCostUsd({ cost_details: { upstream_inference_cost: 0.03 } })).toBe(0.03);
     expect(extractReportedUsageCostUsd({ cost: 0.02, cost_details: { is_byok: false, upstream_inference_cost: 0.05 } })).toBe(0.02);
 
@@ -668,20 +670,28 @@ describe('scoring, reports and orchestration', () => {
     expect(referenceCost(model, { ...base, costUsd: 9.99 })).toBeCloseTo(0.001248, 9);
     expect(referenceCost('gpt-6.3-astra', base)).toBeNull();
     expect(referenceCost(model, { ...base, outputTokens: null })).toBeNull();
+    // OpenCode reports reasoning separately from outputTokens: billable output = 500 + 250 = 750.
+    // = (2000 * 0.30 + 8000 * 0.006 + 750 * 1.20) / 1e6 = 0.001548
+    const withReasoning = { ...base, reasoningTokens: 250 };
+    expect(referenceCost(model, withReasoning, 'opencode')).toBeCloseTo(0.001548, 9);
+    expect(referenceCost(model, withReasoning, 'omp')).toBeCloseTo(0.001248, 9);
     const rows: TaskResult[] = runners.map((runner, idx) => ({
       runner, model, backend: runner === 'rokbot' ? 'live-provider' : 'live-cli',
       task: 'bugfix-unit-test', status: 'PASS', timeoutMs: 5000,
-      turns: [scoreTurn({ ...base, costUsd: idx === 0 ? null : idx * 0.1 }, { pass: true }, model, false, undefined, runner)],
+      turns: [scoreTurn({ ...withReasoning, costUsd: idx === 0 ? null : idx * 0.1 }, { pass: true }, model, false, undefined, runner)],
     }));
     const report = buildReport(rows);
     for (const s of report.summary) {
-      expect(s.refCostUsd).toBeCloseTo(0.001248, 9);
-      expect(s.refCostPerPassUsd).toBeCloseTo(0.001248, 9);
+      const expected = s.runner === 'opencode' ? 0.001548 : 0.001248;
+      expect(s.refCostUsd).toBeCloseTo(expected, 9);
+      expect(s.refCostPerPassUsd).toBeCloseTo(expected, 9);
     }
     const md = markdown(report);
     expect(md).toContain('| Cost/Pass USD | Ref. USD | Ref. Cost/Pass |');
     expect(md).toContain('0.001248');
+    expect(md).toContain('0.001548');
     expect(md).toContain('$0.30 uncached input, $0.006 cached read');
+    expect(md).toContain('adding `reasoningTokens` to `outputTokens` for OpenCode');
   });
 
   it('prefers provider costUsd in turn-usage and warns on cold unexpected miss starting at 4,096 input tokens', () => {
