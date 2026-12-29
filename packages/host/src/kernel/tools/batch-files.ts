@@ -162,6 +162,15 @@ async function stageEdits({ runner, client, agent, secrets, opts }: Context, edi
       const index = original.indexOf(edit.oldString);
       if (index < 0) throw new BatchError(`edits[${i}]: oldString not found. Match exact text after prior edits.`);
       if (edit.replaceAll === true) {
+        let count = 0;
+        let searchFrom = index;
+        while ((searchFrom = original.indexOf(edit.oldString, searchFrom)) >= 0) {
+          count += 1;
+          searchFrom += edit.oldString.length;
+        }
+        const projectedBytes =
+          Buffer.byteLength(original) + count * (Buffer.byteLength(edit.newString) - Buffer.byteLength(edit.oldString));
+        if (projectedBytes > EDIT_BYTES) throw new BatchError('Edit exceeds 2 MiB limit');
         text = original.split(edit.oldString).join(edit.newString);
       } else {
         if (index !== original.lastIndexOf(edit.oldString)) {

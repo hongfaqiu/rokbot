@@ -735,15 +735,20 @@ export function createOpenAiChatProvider(
           stream_options: { include_usage: true },
         };
 
-        if (mappedTools) {
-          payload.tools = mappedTools;
-        }
-
         const useCopilotClaudeCache =
           isGitHubCopilot &&
           Boolean(req.promptCache) &&
           isClaudeModel &&
           !adaptation.dropped.has('copilot_cache_control');
+
+        if (mappedTools) {
+          payload.tools =
+            useCopilotClaudeCache && mappedTools.length > 0
+              ? mappedTools.map((tool, idx) =>
+                  idx === mappedTools.length - 1 ? { ...tool, copilot_cache_control: { type: 'ephemeral' } } : tool,
+                )
+              : mappedTools;
+        }
 
         if (useCopilotClaudeCache) {
           let firstSysIdx = -1;
@@ -760,11 +765,6 @@ export function createOpenAiChatProvider(
           }
           if (lastNonSysIdx >= 0) {
             mappedMessages[lastNonSysIdx]!.copilot_cache_control = { type: 'ephemeral' };
-          }
-          if (mappedTools && mappedTools.length > 0) {
-            (mappedTools[mappedTools.length - 1] as Record<string, unknown>).copilot_cache_control = {
-              type: 'ephemeral',
-            };
           }
         }
 

@@ -177,8 +177,16 @@ export async function execBoxCuaTool(
     try {
       const agentStorageRoot = path.resolve(runner.db.agentsDir, convId);
       const realAgentStorageRoot = fs.existsSync(agentStorageRoot) ? fs.realpathSync(agentStorageRoot) : agentStorageRoot;
+      const agentsRoot = path.resolve(runner.db.agentsDir);
+      const realAgentsRoot = fs.existsSync(agentsRoot) ? fs.realpathSync(agentsRoot) : agentsRoot;
       const resolvedLocal = path.resolve(rawPath);
-      if (resolvedLocal.startsWith(agentStorageRoot + path.sep) && fs.existsSync(resolvedLocal)) {
+      const inCurrentAgentStorage =
+        resolvedLocal.startsWith(agentStorageRoot + path.sep) ||
+        resolvedLocal.startsWith(realAgentStorageRoot + path.sep);
+      const inAnyAgentStorage =
+        resolvedLocal.startsWith(agentsRoot + path.sep) ||
+        resolvedLocal.startsWith(realAgentsRoot + path.sep);
+      if (inCurrentAgentStorage && fs.existsSync(resolvedLocal)) {
         const lst = fs.lstatSync(resolvedLocal);
         if (lst.isSymbolicLink() || !lst.isFile()) {
           return { output: { error: 'symlinks and non-regular files are forbidden in send_file' }, isError: true };
@@ -203,7 +211,7 @@ export async function execBoxCuaTool(
           fs.closeSync(fd);
         }
         fileSha256 = hash.digest('hex');
-      } else if (resolvedLocal.startsWith(path.resolve(runner.db.agentsDir) + path.sep)) {
+      } else if (inAnyAgentStorage) {
         return { output: { error: 'access denied to other agent storage' }, isError: true };
       } else {
         const resolvedForSend = runner.boxManager.resolveBoxForAgent(boxAgentId, userId);

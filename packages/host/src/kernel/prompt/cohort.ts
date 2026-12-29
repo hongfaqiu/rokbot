@@ -143,7 +143,7 @@ export function buildCohortSections(
     );
     const conditionalSections: Array<[RegExp, boolean]> = [
       [/^## 3\. (?:Full RokBot platform capabilities|平台核心能力)$/m, !fileOnlyRestricted || (!permitsAny('ToolSearch') && baseContent.includes('ListNotes'))],
-      [/^## (?:Browser|浏览器)$/m, permitsAny('box_browser_navigate', 'box_browser_snapshot', 'box_browser_act', 'oasis_browse')],
+      [/^## (?:Browser|浏览器)$/m, params.cuaAvailable === true || permitsAny('box_browser_navigate', 'box_browser_snapshot', 'box_browser_act', 'oasis_browse', 'computer_act', 'computer_observe', 'computer_driver')],
       [/^## 6\. (?:Debugging your computer|故障排查)$/m, !fileOnlyRestricted || permitsAny('HostSystemInfo', 'ReadBackgroundJob')],
       [/^## 8\. (?:Files & media|文件、文档与多模态)$/m, permitsAny('GenerateImage', 'GenerateVideo', 'SendVoiceNote', 'CallUser', 'render_pdf', 'send_file', 'box_send_file', 'doc_extract_text', 'TranscribeAudio')],
       [/^## 9\. (?:Cards & apps|画布与结构化卡片)$/m, permitsAny('render_card', 'canvas_create')],
@@ -153,7 +153,7 @@ export function buildCohortSections(
       [/^## 14\. Decisions$/m, permitsAny('emit_widget', 'emit_user_form')],
       [/^## 16\. Delegation$/m, permitsAny('DispatchWorkerTask', 'spawn_subagent', 'Task')],
       [/^## 17\. Teams$/m, permitsAny('message_agent', 'CreateGroupChat', 'PostToGroupChat')],
-      [/^## 19\. Never send email or messages unasked$/m, permitsAny('message_agent', 'PostToGroupChat') || hasConnectorTools],
+      [/^## 19\. Never send email or messages unasked$/m, !fileOnlyRestricted || hasConnectorTools],
       [/^## RokBot app UI & settings links$/m, !fileOnlyRestricted && permitsAny('load_skill', 'request_connector_auth')],
     ];
     for (const [heading, keep] of conditionalSections) {

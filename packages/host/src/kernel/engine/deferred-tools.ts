@@ -82,7 +82,7 @@ const DIRECT_CHAT_ON_DEMAND = new Set([
   'CreateTrackedTasks', 'UpdateTrackedTasks',
   'GenerateVideo', 'TranscribeAudio', 'doc_extract_text', 'DeleteNote',
 ]);
-const WORKSPACE_ON_DEMAND = new Set([
+export const WORKSPACE_ON_DEMAND = new Set([
   'Task', 'spawn_subagent', 'DispatchWorkerTask', 'GenerateImage', 'SendVoiceNote', 'CallUser',
   'canvas_create', 'WebSearch', 'WebFetch', 'WriteNote', 'ListAgents', 'message_agent', 'search_transcripts',
 ]);
@@ -247,7 +247,8 @@ export function partitionDeferredTools(
   const offerJobReader = opts.managedShell && allTools.some(t => t.name === 'box_exec' && builtin(t));
   // Base this on stable Host capabilities, never the wording of the latest
   // prompt. Keep direct calls and explicit discovery available in both modes.
-  const restrictedWorkspace = aboveThreshold && opts.managedShell &&
+  const hasToolSearch = allTools.some(t => t.name === 'ToolSearch' && builtin(t));
+  const restrictedWorkspace = aboveThreshold && hasToolSearch && opts.managedShell &&
     (opts.executionMode === 'single' || opts.executionMode === 'adaptive') &&
     opts.isGroup === false && hasFileOnlyWorkspace(allTools);
   const activeTools: ToolSpec[] = [];

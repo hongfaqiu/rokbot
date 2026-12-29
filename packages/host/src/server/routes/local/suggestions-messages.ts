@@ -126,11 +126,15 @@ export async function handleLocalSuggestionsMessagesRoutes(ctx: LocalRouteContex
 
     const getOrStartSharedGeneration = (isPrefetch: boolean) => {
       const existing = inFlightSuggestionPromises.get(cacheKey);
-      if (existing) {
-        const meta = sharedSuggestionMeta.get(existing);
-        if (meta && !isPrefetch) {
-          meta.listeners += 1;
-          sharedEntry = meta;
+      const existingMeta = existing ? sharedSuggestionMeta.get(existing) : undefined;
+      if (existing && (!existingMeta || !existingMeta.ac.signal.aborted)) {
+        if (existingMeta) {
+          if (isPrefetch) {
+            existingMeta.prefetch = true;
+          } else {
+            existingMeta.listeners += 1;
+            sharedEntry = existingMeta;
+          }
         }
         return existing;
       }

@@ -19,6 +19,7 @@ import {
   pairToolResults,
   partitionDeferredTools,
   sessionToolOrder,
+  WORKSPACE_ON_DEMAND,
   type DeferredPartitionOptions,
   type HistoricalToolResult,
   type PlanModeManager,
@@ -158,7 +159,7 @@ export class ChatHistory {
       const seen = new Map<string, { firstIdx: number; lastIdx: number }>();
       const record = (rawName: string, idx: number) => {
         const name = rawName.trim();
-        if (!name || CORE_ALWAYS_ON_TOOLS.has(name)) return;
+        if (!name || (CORE_ALWAYS_ON_TOOLS.has(name) && !WORKSPACE_ON_DEMAND.has(name))) return;
         const prev = seen.get(name);
         if (prev) {
           prev.lastIdx = idx;
