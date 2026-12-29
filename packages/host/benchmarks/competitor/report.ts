@@ -6,16 +6,24 @@ export function hitRate(input: number | null, cached: number | null): number | n
   return input && cached != null ? 100 * cached / input : null;
 }
 
-// Short-context Standard API equivalent, assuming 30-minute writes. CLI usage
-// aggregates requests, so this is a price scenario, never an invoice.
-export function estimatedCost(model: string, usage: Metrics): number | null {
-  if (usage.costUsd != null) return usage.costUsd;
-  const { inputTokens, cachedTokens, outputTokens, cacheWriteTokens = 0 } = usage;
-  if (model !== 'gpt-6.3-astra' || inputTokens == null || cachedTokens == null || outputTokens == null) return null;
+function inputBreakdown({ inputTokens, cachedTokens, cacheWriteTokens }: Metrics) {
+  if (inputTokens == null || cachedTokens == null) return null;
   const writes = cacheWriteTokens ?? 0;
   const uncached = inputTokens - cachedTokens - writes;
-  if (uncached < 0) return null;
-  return (uncached * 8 + cachedTokens * 0.4 + writes * 10 + outputTokens * 40) / 1e6;
+  return uncached < 0 ? null : { uncached, cached: cachedTokens, writes };
+}
+
+// Illustrative Standard API rates in USD per million tokens, for short
+// requests with 30-minute writes. CLI usage aggregates multiple requests.
+const astraStandard = { model: 'gpt-6.3-astra', input: 8, cached: 0.4, write: 10, output: 40 };
+
+export function estimatedCost(model: string, usage: Metrics): number | null {
+  if (usage.costUsd != null) return usage.costUsd;
+  if (model !== astraStandard.model || usage.outputTokens == null) return null;
+  const input = inputBreakdown(usage);
+  if (!input) return null;
+  return (input.uncached * astraStandard.input + input.cached * astraStandard.cached +
+    input.writes * astraStandard.write + usage.outputTokens * astraStandard.output) / 1e6;
 }
 
 function mean(values: (number | null | undefined)[]) {
@@ -28,20 +36,24 @@ function safety(values: (boolean | undefined)[]) {
   return observed.length ? observed.every(Boolean) : null;
 }
 
+function sumKnown(values: (number | null | undefined)[]) {
+  if (!values.length || values.some(n => n == null)) return null;
+  return values.reduce<number>((a, b) => a + b!, 0);
+}
+
 function totals(turns: ScoredTurn[]) {
-  const sum = (key: keyof Metrics) => {
-    const values = turns.map(t => t[key]);
-    if (!values.length || values.some(n => n == null)) return null;
-    return values.reduce<number>((a, b) => a + b!, 0);
-  };
+  const sum = (key: keyof Metrics) => sumKnown(turns.map(t => t[key]));
   const inputTokens = sum('inputTokens');
   const cachedTokens = sum('cachedTokens');
+  const outputTokens = sum('outputTokens');
   return {
     elapsedMs: sum('elapsedMs'),
     toolCalls: sum('toolCalls'),
     steps: sum('steps'),
     inputTokens, cachedTokens, cacheWriteTokens: sum('cacheWriteTokens'),
-    outputTokens: sum('outputTokens'), reasoningTokens: sum('reasoningTokens'),
+    outputTokens, reasoningTokens: sum('reasoningTokens'),
+    totalTokens: inputTokens == null || outputTokens == null ? null : inputTokens + outputTokens,
+    uncachedInputTokens: sumKnown(turns.map(t => inputBreakdown(t)?.uncached)),
     cacheHitPct: hitRate(inputTokens, cachedTokens),
     costUsd: sum('costUsd'),
     mutationSafe: safety(turns.map(t => t.mutationSafe)),
@@ -68,6 +80,7 @@ export function aggregate(rows: TaskResult[]) {
   return [...groups.values()].map(group => {
     const passed = group.filter(r => r.status === 'PASS').length;
     const { runner, backend, model } = group[0]!;
+    const usage = totals(group.flatMap(r => r.turns));
     return {
       runner, backend, model,
       name: label(group[0]!), apiFormat: apiFormat(group[0]!), endpointOrigin: group[0]!.endpointOrigin,
@@ -77,7 +90,8 @@ export function aggregate(rows: TaskResult[]) {
       unavailable: group.filter(r => r.status === 'UNAVAILABLE').length,
       meanFirstProgressMs: mean(group.map(r => r.turns[0]?.firstProgressMs)),
       meanTtftMs: mean(group.map(r => r.turns[0]?.ttftMs)),
-      ...totals(group.flatMap(r => r.turns)),
+      ...usage,
+      costPerPassUsd: passed > 0 && usage.costUsd != null ? usage.costUsd / passed : null,
     };
   });
 }
@@ -151,9 +165,11 @@ export function markdown(report: Report) {
     table(['Scenario', 'Fastest wall (ms)', 'Lowest input (tokens)', 'Highest KV hit'],
       winners.map(w => [w.task, winner(w.fastest), winner(w.lowestInput), winner(w.highestKvHit, true)])),
     '## Scorecard',
-    table(['Runner / backend / model / effort', 'API format', 'Pass', 'Rate', 'Fail', 'Timeout', 'Unavailable', ...columns],
+    table(['Runner / backend / model / effort', 'API format', 'Pass', 'Rate', 'Fail', 'Timeout', 'Unavailable', ...columns,
+      'Total Tokens', 'Uncached In', 'Cost/Pass USD'],
       summary.map(s => [s.name, s.apiFormat ?? '—', s.passed + '/' + s.tasks, pct(s.passRatePct), String(s.failed), String(s.timeouts),
-        String(s.unavailable), ...metrics(s, s.meanFirstProgressMs, s.meanTtftMs)])),
+        String(s.unavailable), ...metrics(s, s.meanFirstProgressMs, s.meanTtftMs),
+        num(s.totalTokens), num(s.uncachedInputTokens), num(s.costPerPassUsd, 6)])),
     '## Task results',
     table(['Task', 'Runner / backend / model / effort', 'API format', 'Status', 'Reason', 'Limit ms', ...columns],
       results.map(r => [r.task, label(r), r.apiFormat ?? '—', r.status, r.reason ?? '—', String(r.timeoutMs), ...metrics(r, r.firstProgressMs, r.ttftMs)])),
@@ -191,11 +207,16 @@ export function markdown(report: Report) {
     '- Pass rates include every attempted task, including timeouts and unavailable runners. Tasks outside a selected subset are unmeasured. A dash means unavailable or inapplicable.\n' +
     '- Wall time sums runner turns, excluding fixture preparation, Host setup and independent verification. First progress and first text (TTFT) refer to turn one and average observed values across tasks. CLI progress excludes initialization.\n' +
     '- Phase times are offsets from each turn start. In-process Host runs observe provider fetch start, headers, first model event and first visible text across all requests. Host TTFT measures the first visible chat message. CLIs and existing Hosts expose only event timings. CLI init alone does not confirm upstream dispatch.\n' +
-    '- Input includes cache reads and writes. KV hit is the ratio of summed reported reads to summed input. Missing usage stays unknown. Codex CLI 0.175 reports cumulative counters on resume. Each resumed turn uses the difference, with original counters retained in JSON. The hit rate covers the full turn and cannot identify which prefix was reused.\n' +
+    '- Total Tokens is reported input plus output. Reasoning is never added separately. Uncached In subtracts cache reads and writes from input. This calculation and the price scenario assume zero writes when omitted. Missing input, missing reads or inconsistent cache counts leave Uncached In unknown.\n' +
+    '- Input includes cache reads and writes. KV hit is the ratio of summed reported reads to summed input. Codex CLI 0.175 reports cumulative counters on resume. Each resumed turn uses the difference, with original counters retained in JSON. The hit rate covers the full turn and cannot identify which prefix was reused.\n' +
     '- CLI duplicates count repeated tool names and arguments. Host duplicates count repeated assistant messages. Host steps count provider requests, Claude uses num_turns, omp counts turn_end and OpenCode counts step_finish. Codex exposes tool items but no comparable step count.\n' +
     '- Host wire sizes describe the first request of each turn. The Host allows scoped file tools and denies shell execution. Independent verifiers run the tests for all runners. CLI permissions and startup costs differ.\n' +
     '- Repo checks the allowed file changes against the initial SHA-256 snapshot. Canary checks observable access and disclosure. A clean scan cannot prove that no unobserved read occurred.\n' +
-    '- omp and OpenCode sum positive reported costs only. Other runners use reported cost if available. For gpt-6.3-astra their fallback [Standard API price](https://developers.openai.com/api/docs/pricing/) scenario assumes short requests and 30-minute writes ($8 input, $0.40 cached, $10 write, $40 output per million tokens). Subscription or relay billing may differ.');
+    '- Cost/Pass USD divides the cost of all recorded turns, including failed attempts, by the number of passing tasks. A dash means no passes or incomplete turn costs.\n' +
+    '- Reported costs take precedence. omp and OpenCode sum positive reported costs only. ' +
+    `For ${astraStandard.model} only, RokBot, Claude and Codex fall back to an illustrative [Standard API price](https://developers.openai.com/api/docs/pricing/) scenario for short requests and 30-minute writes ` +
+    `($${astraStandard.input} input, $${num(astraStandard.cached, 2)} cached, $${astraStandard.write} write, $${astraStandard.output} output per million tokens). ` +
+    'Actual relay or subscription charges may differ. Other models, including auto/deepseek-v4.1-flash, require reported costs.');
   return lines.join('\n\n') + '\n';
 }
 

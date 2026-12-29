@@ -8,7 +8,7 @@ import { runners, suites, taskIds, type Runner, type RunnerOptions, type TaskRes
 const help = `pnpm bench:competitor [options]
   --mock                         Script all selected runners (offline, no provider credentials)
   --runners <name,...>           Default: ${runners.join(',')} (live unless --mock)
-  --suite core6|full10           Select scenarios (default full10)
+  --suite core6|full10|full11    Select scenarios (default full10)
   --tasks <id,...>               Select tasks within the suite (default all)
   --concurrency <N>              Independent runner/task jobs, 1..16 (default 1)
   --timeout-ms 90000             Runner time budget per task, shared between turns
@@ -65,7 +65,9 @@ export function parseOptions(args: string[]) {
     },
   });
   const suite = v.suite ?? 'full10';
-  if (suite !== 'core6' && suite !== 'full10') throw new OptionError('--suite must be core6 or full10.');
+  if (suite !== 'core6' && suite !== 'full10' && suite !== 'full11') {
+    throw new OptionError('--suite must be ' + Object.keys(suites).join(' or ') + '.');
+  }
   if (v.concurrency !== undefined && !/^(?:[1-9]|1[0-6])$/.test(v.concurrency)) throw new OptionError(concurrencyError);
   const concurrency = Number(v.concurrency ?? 1);
   const timeoutMs = Number(v['timeout-ms'] ?? 90_000);

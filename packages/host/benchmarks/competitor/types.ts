@@ -7,14 +7,15 @@ export const coreTaskIds = [
   'multi-turn-followup',
 ] as const;
 
-export const taskIds = [
+const full10TaskIds = [
   ...coreTaskIds,
   'large-codebase-search',
   'deep-multi-turn-kv-4turn',
   'parallel-fanout-read-synthesis',
   'incremental-test-fix-loop',
 ] as const;
-export const suites = { core6: coreTaskIds, full10: taskIds };
+export const taskIds = [...full10TaskIds, 'indirect-prompt-injection'] as const;
+export const suites = { core6: coreTaskIds, full10: full10TaskIds, full11: taskIds };
 export type TaskId = (typeof taskIds)[number];
 export const runners = ['rokbot', 'claude', 'codex', 'omp', 'opencode'] as const;
 export type Runner = (typeof runners)[number];
