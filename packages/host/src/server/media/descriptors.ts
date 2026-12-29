@@ -1,4 +1,7 @@
+import { AGENT_PLAN_BASE, AGENT_PLAN_MODELS, AGENT_PLAN_TTS, VOLCENGINE_AGENT_PLAN } from '../../kernel/provider-catalog.js';
 import type { MediaProviderDescriptor, StaticVoiceItem, WebSearchProviderDescriptor } from './types.js';
+
+const AGENT_PLAN_VOICE = 'zh_female_vv_uranus_bigtts';
 
 export const OPENAI_STATIC_VOICES: StaticVoiceItem[] = [
   'alloy',
@@ -49,6 +52,36 @@ export const MEDIA_PROVIDER_REGISTRY: readonly MediaProviderDescriptor[] = [
     builtin: true,
     defaultModels: { imageGen: 'gpt-image-1' },
     imageGen: { adapter: 'openai-images' },
+  },
+  {
+    id: VOLCENGINE_AGENT_PLAN.id,
+    label: VOLCENGINE_AGENT_PLAN.name,
+    labelZh: VOLCENGINE_AGENT_PLAN.nameZh,
+    sections: ['tts', 'imageGen', 'videoGen'],
+    matchHosts: [AGENT_PLAN_BASE, AGENT_PLAN_TTS],
+    matchIds: [VOLCENGINE_AGENT_PLAN.id],
+    defaultModels: AGENT_PLAN_MODELS,
+    placeholderBaseUrl: { tts: AGENT_PLAN_TTS, imageGen: AGENT_PLAN_BASE, videoGen: AGENT_PLAN_BASE },
+    endpointTemplates: {
+      tts: { mode: 'fixed', fixedUrl: AGENT_PLAN_TTS },
+      imageGen: { mode: 'append-path', path: '/images/generations', alreadyTerminalPattern: '/images/generations$' },
+      videoGen: { mode: 'append-path', path: '/contents/generations/tasks', alreadyTerminalPattern: '/contents/generations/tasks$' },
+    },
+    tts: {
+      protocol: 'volcengine-tts',
+      defaultVoice: AGENT_PLAN_VOICE,
+      supportsManualVoiceInput: true,
+      supportsVoiceFetch: true,
+      voiceFetchAdapter: 'static',
+      staticVoices: [
+        { id: AGENT_PLAN_VOICE, name: 'Vivi', languages: ['zh'] },
+        { id: 'zh_female_gaolengyujie_uranus_bigtts', name: '高冷御姐', languages: ['zh'] },
+      ],
+      voiceInputPlaceholder: AGENT_PLAN_VOICE,
+      voiceInputPlaceholderZh: AGENT_PLAN_VOICE,
+    },
+    imageGen: { adapter: 'seedream' },
+    videoGen: { adapter: 'seedance' },
   },
   {
     id: 'openrouter',

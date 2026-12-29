@@ -18,6 +18,7 @@ export {
   resolveMediaProviderId,
 } from './media/endpoints.js';
 export {
+  generationDefaults,
   getSupportedImageAdapters,
   resolveImageProviderEntry,
   resolveVideoProviderEntry,

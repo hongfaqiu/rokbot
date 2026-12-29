@@ -1,5 +1,23 @@
 export const ADMIN_UI_CORE_MEDIA_MODEL_PICKER_JS = `
   /* ==================== MAGPIE-STYLE SEARCHABLE MEDIA MODEL PICKER ==================== */
+  function matchProviderPreset(prov, catalog) {
+    var base = String(prov.baseUrl || '').replace(/\\/+$/, '').toLowerCase();
+    var exact = catalog.find(function (item) {
+      if (!item || !item.baseUrl) return false;
+      var root = item.baseUrl.replace(/\\/+$/, '').toLowerCase();
+      return base === root || base.indexOf(root + '/') === 0;
+    });
+    if (exact) return exact;
+    var byId = catalog.find(function (item) { return item && (prov.id === ('prov-' + item.id) || prov.id === item.id); });
+    if (byId) return byId;
+    var host = '';
+    try { host = new URL(base).hostname; } catch (e) {}
+    if (!host || host === 'your-relay.example.com' || host === 'your_resource.openai.azure.com') return;
+    return catalog.find(function (item) {
+      try { return item && item.baseUrl && new URL(item.baseUrl).hostname === host; } catch (e) { return false; }
+    });
+  }
+
   function collectMediaModelsForProvider(prov, modality) {
     if (!prov) return [];
     var syncedMap = state.syncedCatalogs || (state.modelResp && state.modelResp.syncedCatalogs) || {};
@@ -20,21 +38,7 @@ export const ADMIN_UI_CORE_MEDIA_MODEL_PICKER_JS = `
       });
     };
 
-    var provBaseLow = String(prov.baseUrl || '').replace(/\\/+$/, '').toLowerCase();
-    var provHost = '';
-    try { provHost = new URL(prov.baseUrl || '').hostname.toLowerCase(); } catch (e) {}
-    var matchedPreset = catalogList.find(function (item) {
-      if (!item) return false;
-      if (prov.id === ('prov-' + item.id) || prov.id === item.id) return true;
-      if (item.baseUrl && provBaseLow && item.baseUrl.replace(/\\/+$/, '').toLowerCase() === provBaseLow) return true;
-      if (provHost && item.baseUrl) {
-        try {
-          var ih = new URL(item.baseUrl).hostname.toLowerCase();
-          if (ih && ih !== 'your-relay.example.com' && ih !== 'your_resource.openai.azure.com' && ih === provHost) return true;
-        } catch (e2) {}
-      }
-      return false;
-    });
+    var matchedPreset = matchProviderPreset(prov, catalogList);
     if (matchedPreset && Array.isArray(matchedPreset.mediaModels)) {
       matchedPreset.mediaModels.forEach(function (mm) {
         if (mm && mm.modality === modality) pushUnique(mm);

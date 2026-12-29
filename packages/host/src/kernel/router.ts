@@ -434,6 +434,7 @@ export class ModelRouter {
     snapshot?: TurnRouteSnapshot,
     selectMessagesForProvider?: (maxImages?: number) => StreamRequest['messages'],
   ): AsyncGenerator<{ event: StreamEvent; candidate: ResolvedCandidate }, void, void> {
+    const routeSnapshot = snapshot ?? this.snapshotRoute(agentId, scenario);
     const candidates = this.resolveCandidates(agentId, scenario, snapshot);
     yield* streamWithFallback({
       db: this.db,
@@ -451,7 +452,7 @@ export class ModelRouter {
       recordObservedContextCeiling: (...args) => this.recordObservedContextCeiling(...args),
       recordLog: (entry) => this.recordLog(entry),
       trimRoutePins: () => this.trimRoutePins(),
-    }, candidates, agentId, req, scenario, selectMessagesForProvider);
+    }, candidates, agentId, req, scenario, selectMessagesForProvider, routeSnapshot);
   }
 
   private recordLog(entry: RoutingLogEntry): void {

@@ -32,7 +32,7 @@ export interface MediaProbeConfig {
   require2xx?: boolean;
 }
 
-export type TtsProtocol = 'openai-speech' | 'fish-tts' | 'elevenlabs-tts';
+export type TtsProtocol = 'openai-speech' | 'fish-tts' | 'elevenlabs-tts' | 'volcengine-tts';
 export type SttProtocol =
   | 'openai-multipart'
   | 'fish-asr'
@@ -90,13 +90,13 @@ export interface MediaProviderDescriptor {
     extraHeaders?: Record<string, string>;
   };
   imageGen?: {
-    adapter: 'openai-images' | 'openrouter-images' | 'chatgpt-codex-images';
+    adapter: 'openai-images' | 'openrouter-images' | 'chatgpt-codex-images' | 'seedream';
     stripBaseSuffixPattern?: string;
     defaultProviderId?: string;
     extraHeaders?: Record<string, string>;
   };
   videoGen?: {
-    adapter: 'openai-videos' | 'openrouter-videos';
+    adapter: 'openai-videos' | 'openrouter-videos' | 'seedance';
     defaultProviderId?: string;
     extraHeaders?: Record<string, string>;
   };

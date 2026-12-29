@@ -1,7 +1,7 @@
 import type { HostDatabase } from '../../storage/db.js';
 import type { MediaFileConfig, MediaModelConfig, MediaProviderConfig } from '../external-services.js';
 import { resolveMediaSectionFromModelProvider } from './section-resolution.js';
-import { resolveImageProviderEntry, resolveVideoProviderEntry } from '../media-provider-registry.js';
+import { generationDefaults, resolveImageProviderEntry, resolveVideoProviderEntry } from '../media-provider-registry.js';
 import { getResolvedConnections, normalizeCustomHeaders, normalizeMediaConfig } from './sections.js';
 
 function isStaleUnkeyedAdminDefaultProvider(p: MediaProviderConfig | undefined): boolean {
@@ -114,6 +114,7 @@ export function resolveGenerationConfig(
         providerId: mediaProvId,
         model: imgModel,
         kind: 'image',
+        ...generationDefaults(resolvedImg.adapter, img),
         enabled: sectionEnabled,
         name: imgModel,
       };
@@ -171,6 +172,7 @@ export function resolveGenerationConfig(
         providerId: vidProvKey,
         model: vidModel,
         kind: 'video',
+        ...generationDefaults(resolvedVid.adapter, vid),
         enabled: sectionEnabled,
         name: vidModel,
       };

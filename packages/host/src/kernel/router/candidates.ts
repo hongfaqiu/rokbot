@@ -1,6 +1,6 @@
 import type { ScenarioKey, SyncedModelEntry } from '@rokbot/protocol';
 import type { HostDatabase } from '../../storage/db.js';
-import { modelSupportsNativeVision } from '../model-catalog.js';
+import { inferModelVisionCapability, type ModelVisionCapability } from '../model-catalog.js';
 import { resolveModelReference } from '../model-pricing.js';
 import { DemoLlmProvider } from '../providers/demo.js';
 import { createProvider } from '../providers/index.js';
@@ -43,6 +43,7 @@ export function resolveCandidates(
         contextWindowTokens: 128_000,
         summaryThresholdTokens: 96_000,
         supportsVision: false,
+        visionCapability: 'unsupported',
         provider: ctx.demoProvider,
       },
     ];
@@ -128,10 +129,11 @@ export function resolveCandidates(
             provider: provCfg,
             syncedCatalogs,
           }).inputModalities;
-    const supportsVision =
+    const visionCapability: ModelVisionCapability =
       useDemo || provCfg.baseUrl === 'demo://local'
-        ? false
-        : modelSupportsNativeVision(profile.model, { inputModalities: refInputModalities });
+        ? 'unsupported'
+        : inferModelVisionCapability(profile.model, { inputModalities: refInputModalities });
+    const supportsVision = visionCapability === 'supported';
 
     const cand: ResolvedCandidate = {
       providerId: provCfg.id,
@@ -143,6 +145,7 @@ export function resolveCandidates(
       summaryThresholdTokens: effectiveSummary,
       contextMode: !primary && routeSummaryDisabled ? 'manual' : profile.contextMode,
       supportsVision,
+      visionCapability,
       ...(refInputModalities && refInputModalities.length > 0 ? { inputModalities: refInputModalities } : {}),
       provider,
       providerConfig: provCfg,
@@ -188,6 +191,7 @@ export function resolveCandidates(
       contextWindowTokens: 128_000,
       summaryThresholdTokens: 96_000,
       supportsVision: false,
+      visionCapability: 'unsupported',
       provider: ctx.demoProvider,
     });
   }

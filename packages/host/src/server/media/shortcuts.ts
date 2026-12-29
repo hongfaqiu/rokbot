@@ -1,4 +1,7 @@
+import { AGENT_PLAN_BASE, AGENT_PLAN_MODELS, VOLCENGINE_AGENT_PLAN } from '../../kernel/provider-catalog.js';
 import type { MediaSectionKey } from './types.js';
+
+const AGENT_PLAN_VOICE = 'zh_female_vv_uranus_bigtts';
 
 export interface MediaShortcutBinding {
   section: MediaSectionKey;
@@ -64,6 +67,25 @@ export const MEDIA_SHORTCUT_PRESETS: readonly MediaShortcutPreset[] = [
     ],
     quickActions: [
       { id: 'fetch-voices', label: 'Fetch Voice Library', labelZh: '一键拉取音色库', section: 'tts', autoRunOnSetup: true },
+    ],
+  },
+  {
+    id: VOLCENGINE_AGENT_PLAN.id,
+    catalogPresetId: VOLCENGINE_AGENT_PLAN.id,
+    providerKind: VOLCENGINE_AGENT_PLAN.id,
+    name: VOLCENGINE_AGENT_PLAN.name,
+    nameZh: VOLCENGINE_AGENT_PLAN.nameZh,
+    iconKey: VOLCENGINE_AGENT_PLAN.iconKey,
+    description: VOLCENGINE_AGENT_PLAN.description,
+    descriptionZh: VOLCENGINE_AGENT_PLAN.descriptionZh,
+    requiresKey: true,
+    baseUrl: AGENT_PLAN_BASE,
+    extraEndpoints: VOLCENGINE_AGENT_PLAN.extraEndpoints,
+    docsUrl: VOLCENGINE_AGENT_PLAN.docsUrl,
+    bindings: [
+      { section: 'tts', model: AGENT_PLAN_MODELS.tts, voice: AGENT_PLAN_VOICE },
+      { section: 'imageGen', model: AGENT_PLAN_MODELS.imageGen, size: '2K' },
+      { section: 'videoGen', model: AGENT_PLAN_MODELS.videoGen, resolution: '720p', aspectRatio: '16:9', duration: 5 },
     ],
   },
   {

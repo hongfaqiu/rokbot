@@ -148,6 +148,10 @@ export function resolveSingleConnectionFromModelProvider(
     if (kind === 'tts' && provDesc?.tts?.clearRedundantVoice && typeof merged.voice === 'string' && merged.voice.trim()) {
       merged.referenceId = merged.voice.trim();
     }
+    if (kind === 'tts' && providerChanged && provDesc?.tts?.protocol === 'volcengine-tts') {
+      merged.voice = incomingSec.voice || provDesc.tts.defaultVoice;
+      delete merged.referenceId;
+    }
     if (kind === 'tts' && providerChanged && provDesc?.tts?.defaultVoice === '') {
       const incVoice = typeof incomingSec.voice === 'string' ? incomingSec.voice.trim().toLowerCase() : '';
       const incRef = typeof incomingSec.referenceId === 'string' ? incomingSec.referenceId.trim().toLowerCase() : '';

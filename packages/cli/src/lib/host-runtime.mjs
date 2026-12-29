@@ -5,7 +5,7 @@ import fsp from 'node:fs/promises';
 import path from 'node:path';
 import zlib from 'node:zlib';
 import { DEFAULT_NATIVE_PORT, DEFAULT_UPDATES_URL, localOriginFromEnv, readInstanceEnv } from './state.mjs';
-import { capture, ensurePrivateDir, fail, writePrivateFile } from './util.mjs';
+import { capture, ensurePrivateDir, expandHome, fail, writePrivateFile } from './util.mjs';
 
 export function pidFile(home) {
   return path.join(home, 'host.pid');
@@ -223,7 +223,20 @@ export async function stopNativeHost(home, { timeoutMs = 10_000 } = {}) {
 export function runNativeHostSubcommand(home, state = {}, subArgs = [], { input, timeout = 60_000 } = {}) {
   const found = findNativeHostEntry(home, state);
   if (!found) fail('找不到原生 Host 入口，请设置 ROKBOT_HOST_BIN 或先运行 `rokbot init --download-host`。');
-  return capture(process.execPath, [found.entry, ...subArgs], { input, timeout });
+  const instEnv = readInstanceEnv(home);
+  const dataDir = instEnv.ROKBOT_DATA_DIR
+    ? path.resolve(home, expandHome(instEnv.ROKBOT_DATA_DIR))
+    : path.join(home, 'data');
+  return capture(process.execPath, [found.entry, ...subArgs], {
+    input,
+    timeout,
+    ...(fs.existsSync(home) ? { cwd: home } : {}),
+    env: {
+      ...process.env,
+      ...instEnv,
+      ROKBOT_DATA_DIR: dataDir,
+    },
+  });
 }
 
 export async function tailFile(filePath, { tail = 100, follow = false, signal } = {}) {
@@ -275,10 +288,12 @@ export async function tailFile(filePath, { tail = 100, follow = false, signal } 
 
 export function dockerComposeUp(home, { build = false } = {}) {
   const args = ['compose', 'up', '-d', ...(build ? ['--build'] : [])];
-  return capture('docker', args, { cwd: home, timeout: 10 * 60_000 });
+  const dockerBin = process.env.ROKBOT_DOCKER_BIN?.trim() || 'docker';
+  return capture(dockerBin, args, { cwd: home, timeout: 10 * 60_000 });
 }
 
 export function dockerComposeDown(home, { remove = false } = {}) {
   const args = remove ? ['compose', 'down'] : ['compose', 'stop'];
-  return capture('docker', args, { cwd: home, timeout: 120_000 });
+  const dockerBin = process.env.ROKBOT_DOCKER_BIN?.trim() || 'docker';
+  return capture(dockerBin, args, { cwd: home, timeout: 120_000 });
 }

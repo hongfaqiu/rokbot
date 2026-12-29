@@ -9,6 +9,20 @@ export function getSupportedImageAdapters(): Set<string> {
   return set;
 }
 
+// Persist only generation options, never the connection credentials, in media model parameters.
+export function generationDefaults(adapter: string, conn: Record<string, unknown>): { parameters?: Record<string, unknown> } {
+  if (adapter === 'seedream' && typeof conn.size === 'string') return { parameters: { size: conn.size } };
+  if (adapter !== 'seedance') return {};
+  return {
+    parameters: {
+      ...(typeof conn.duration === 'number' ? { duration: conn.duration } : {}),
+      ...(typeof conn.resolution === 'string' ? { resolution: conn.resolution } : {}),
+      ...(typeof conn.aspectRatio === 'string' ? { aspectRatio: conn.aspectRatio } : {}),
+      ...(typeof conn.generateAudio === 'boolean' ? { generateAudio: conn.generateAudio } : {}),
+    },
+  };
+}
+
 export function resolveImageProviderEntry(conn: Record<string, unknown>): {
   providerId: string;
   providerKind: string;
@@ -90,7 +104,8 @@ export function resolveVideoProviderEntry(conn: Record<string, unknown>): {
   );
   const desc = getMediaProviderDescriptor(providerKind) ?? getMediaProviderDescriptor('openai')!;
   const vidSpec = desc.videoGen ?? { adapter: 'openai-videos', defaultProviderId: 'admin-video-default' };
-  const cleanedRaw = (rawBase || rawEndpoint).replace(/\/videos\/?$/i, '').replace(/\/+$/, '');
+  const suffix = vidSpec.adapter === 'seedance' ? /\/contents\/generations\/tasks$/i : /\/videos$/i;
+  const cleanedRaw = (rawBase || rawEndpoint).replace(/\/+$/, '').replace(suffix, '');
   const baseUrl = cleanedRaw || desc.placeholderBaseUrl?.videoGen || '';
   return {
     providerId:

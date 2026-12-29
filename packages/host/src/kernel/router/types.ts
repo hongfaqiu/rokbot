@@ -1,4 +1,5 @@
 import type { ModelProvider, ScenarioKey } from '@rokbot/protocol';
+import type { ModelVisionCapability } from '../model-catalog.js';
 import type { LlmProvider } from '../providers/types.js';
 
 export interface ResolvedCandidate {
@@ -11,6 +12,7 @@ export interface ResolvedCandidate {
   summaryThresholdTokens: number;
   contextMode?: 'auto' | 'manual';
   supportsVision?: boolean;
+  visionCapability?: ModelVisionCapability;
   inputModalities?: string[];
   provider: LlmProvider;
   providerConfig?: ModelProvider;

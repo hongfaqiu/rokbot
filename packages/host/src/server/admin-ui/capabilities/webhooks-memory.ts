@@ -432,10 +432,14 @@ export const ADMIN_UI_CAP_WEBHOOKS_MEMORY_JS = `
     var saveBtn = document.getElementById('memSaveBtn');
     if (saveBtn) {
       saveBtn.onclick = async function () {
+        // Read the form BEFORE touching state / re-rendering: render() rebuilds the page
+        // from the stored state.memoryData, which would wipe the user's unsaved edits and
+        // make the PUT send the old values back (saved settings kept reverting to defaults).
+        var payload = readMemoryFormPayload();
         state.memorySaving = true;
-        render();
+        saveBtn.disabled = true;
+        saveBtn.textContent = t('保存中…', 'Saving…');
         try {
-          var payload = readMemoryFormPayload();
           var r = await api('/memory/config', { method: 'PUT', body: JSON.stringify(payload) });
           state.memoryData = Object.assign({}, state.memoryData || {}, { config: r.config, stats: r.stats });
           toast(t('长期记忆配置已保存', 'Memory settings saved'), 'success');

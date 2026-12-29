@@ -17,7 +17,7 @@ import {
 } from '../providers/types.js';
 import { resolveActiveProviderCredentials, type ProviderRuntime } from '../router-credentials.js';
 import { acquireProviderSlot, applyUserQuota, releaseSlot } from './quota.js';
-import type { ResolvedCandidate, RouteState, RoutingLogEntry } from './types.js';
+import type { ResolvedCandidate, RouteState, RoutingLogEntry, TurnRouteSnapshot } from './types.js';
 
 export const MAX_ROUTE_COOLDOWN_MS = 5 * 60 * 1000;
 
@@ -62,6 +62,7 @@ export async function* streamWithFallback(
   req: Omit<StreamRequest, 'model' | 'effort'> & { effort?: string },
   scenario?: ScenarioKey,
   selectMessagesForProvider?: (maxImages?: number) => StreamRequest['messages'],
+  routeSnapshot?: TurnRouteSnapshot,
 ): AsyncGenerator<{ event: StreamEvent; candidate: ResolvedCandidate }, void, void> {
   const userQuota = applyUserQuota(ctx.db, ctx.activeUserRequests, agentId, resolved);
   const { ownerUserId, acquiredUserSlot } = userQuota;
@@ -111,12 +112,29 @@ export async function* streamWithFallback(
           const maxImagesLimit =
             cand.providerConfig?.modelMaxImagesPerRequest?.[cand.model] ??
             cand.providerConfig?.defaultMaxImagesPerRequest;
+          const stripImagesForTextOnly = cand.visionCapability === 'unsupported';
           const effectiveMessages = (() => {
             // Planned requests own the final image selection, including on failover.
-            if (selectMessagesForProvider) return selectMessagesForProvider(maxImagesLimit);
-            if (!maxImagesLimit || maxImagesLimit <= 0) return req.messages;
+            const baseMessages = selectMessagesForProvider
+              ? selectMessagesForProvider(stripImagesForTextOnly ? undefined : maxImagesLimit)
+              : req.messages;
+            if (stripImagesForTextOnly) {
+              const droppedNote = '[Image omitted: model does not support vision]';
+              let changed = false;
+              const stripped = baseMessages.map((m) => {
+                if (m.role !== 'user' || !m.images || m.images.length === 0) return m;
+                changed = true;
+                const { images: _images, ...rest } = m;
+                return {
+                  ...rest,
+                  content: m.content ? `${m.content}\n${droppedNote}` : droppedNote,
+                };
+              });
+              return changed ? stripped : baseMessages;
+            }
+            if (selectMessagesForProvider || !maxImagesLimit || maxImagesLimit <= 0) return baseMessages;
             let remaining = maxImagesLimit;
-            const out = req.messages.slice();
+            const out = baseMessages.slice();
             for (let mi = out.length - 1; mi >= 0; mi--) {
               const m = out[mi]!;
               if (m.role !== 'user' || !m.images || m.images.length === 0) continue;
@@ -188,7 +206,8 @@ export async function* streamWithFallback(
             ctx.pinnedCandidate.delete(pinKey);
             ctx.pinnedCandidate.set(pinKey, {
               profileId: cand.profileId,
-              primaryProfileId: candidates[0]?.profileId ?? cand.profileId,
+              primaryProfileId:
+                routeSnapshot?.orderedItems[0]?.profileId ?? candidates[0]?.profileId ?? cand.profileId,
               expiresAtMs: Date.now() + 5 * 60_000,
             });
           }
