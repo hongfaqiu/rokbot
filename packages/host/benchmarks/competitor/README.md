@@ -31,7 +31,7 @@ Install the four CLIs on `PATH` and supply the key through an existing environme
 ```sh
 pnpm bench:competitor --runners rokbot,claude,codex,omp,opencode \
   --suite full10 --concurrency 4 --timeout-ms 240000 --strict \
-  --shared-model auto/deepseek-v4.1-flash --shared-base-url https://code.cosfoc.com \
+  --shared-model auto/deepseek-v4.1-flash --shared-base-url https://api.example.com \
   --shared-key-env BENCH_PROVIDER_KEY --rokbot-api-format openai
 ```
 
