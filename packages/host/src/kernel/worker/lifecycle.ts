@@ -32,8 +32,9 @@ function rejectedWorker(params: WorkerParams, reason: 'missing' | 'limit', error
 }
 
 export function admitWorker(deps: WorkerLoopDeps, params: WorkerParams) {
-  const speaker = deps.db.getAgentRecord(params.parentAgentId) ?? deps.db.getAgentRecord(params.conversationAgentId);
-  if (!speaker) return rejectedWorker(params, 'missing', `unknown agent: ${params.parentAgentId}`);
+  const speakerId = params.peerDelegation?.targetAgentId ?? params.parentAgentId;
+  const speaker = deps.db.getAgentRecord(speakerId) ?? deps.db.getAgentRecord(params.conversationAgentId);
+  if (!speaker) return rejectedWorker(params, 'missing', `unknown agent: ${speakerId}`);
   if (
     !params.resumeSessionId &&
     deps.subagents.listRunningSubagents(params.parentAgentId).length >= MAX_CONCURRENT_SUBAGENTS_PER_PARENT
@@ -76,12 +77,13 @@ export class WorkerSession {
         ...(params.resumeSessionId ? { id: params.resumeSessionId } : {}),
         parentAgentId: params.parentAgentId,
         conversationAgentId: conv.id,
-        subagentType: params.subagentType,
+        subagentType: params.peerDelegation ? 'peer-internal' : params.subagentType,
         prompt: params.prompt,
         model: this.model,
         background: params.background,
         ...(params.origin ? { origin: params.origin } : {}),
         ...(params.voiceCallId ? { voiceCallId: params.voiceCallId } : {}),
+        ...(params.peerDelegation ? { peerDelegation: params.peerDelegation } : {}),
       },
       execute,
     );
@@ -90,11 +92,18 @@ export class WorkerSession {
       if (params.wakeParent === false) {
         this.deps.workerActivity.backgroundWakeSkip.add(record.id);
       }
+      const groupSpeakerIds = conv.isGroup
+        ? params.peerDelegation
+          ? [params.peerDelegation.callerAgentId]
+          : params.parentAgentId !== conv.id
+            ? [params.parentAgentId]
+            : undefined
+        : undefined;
       this.deps.pendingWorkLedger.armSubagent(conv.id, record.id, {
         title: params.prompt.slice(0, 120),
         prompt: params.prompt,
         subagentType: params.subagentType,
-        ...(conv.isGroup && params.parentAgentId !== conv.id ? { speakerIds: [params.parentAgentId] } : {}),
+        ...(groupSpeakerIds ? { speakerIds: groupSpeakerIds } : {}),
       });
       this.deps.syncActiveProgress(conv.id, { publish: true });
     }
@@ -156,7 +165,7 @@ export class WorkerSession {
         id: ctx.subagentId,
         parentAgentId: params.parentAgentId,
         conversationAgentId: conv.id,
-        subagentType: params.subagentType,
+        subagentType: params.peerDelegation ? 'peer-internal' : params.subagentType,
         prompt: params.prompt,
         status,
         ...(model ? { model } : {}),
