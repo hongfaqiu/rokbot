@@ -226,7 +226,8 @@ const LivingStyleSvg: React.FC<{
   livingState: BotLivingState;
   blinking: boolean;
   idleAnimated?: boolean;
-}> = ({ styleId, baseColor, shapeId, shapePath, size, livingState, blinking, idleAnimated = false }) => {
+  lookAt?: { x: number; y: number } | null;
+}> = ({ styleId, baseColor, shapeId, shapePath, size, livingState, blinking, idleAnimated = false, lookAt = null }) => {
   const uid = useId().replace(/:/g, '');
   const topColor = mixHex(baseColor, '#FFFBF5', 0.06);
   const botColor = mixHex(baseColor, '#1D1815', 0.10);
@@ -239,6 +240,11 @@ const LivingStyleSvg: React.FC<{
   const eyeRx = EYE_RX;
   const eyeScaleY = blinking ? 0.1 : livingState === 'blocked' ? 1.08 : 1;
   const eyeScale = livingState === 'listening' ? cal.scale * 1.06 : cal.scale;
+  // Gaze: only the eyes move toward the pointer (body stays still).
+  const gazeX = lookAt ? Math.max(-1, Math.min(1, lookAt.x)) : 0;
+  const gazeY = lookAt ? Math.max(-1, Math.min(1, lookAt.y)) : 0;
+  const eyeShiftX = gazeX * 3.4;
+  const eyeShiftY = gazeY * 2.4;
 
   const isThinkingAnim = livingState === 'thinking' || livingState === 'working' || livingState === 'spawning' || livingState === 'searching' || livingState === 'waiting';
   const isIdle = livingState === 'idle';
@@ -357,6 +363,13 @@ const LivingStyleSvg: React.FC<{
 
     // Upright (0°) symmetric vertical pill eyes (1:2.19) calibrated per shape
     return (
+      <g
+        data-gaze={lookAt ? '1' : undefined}
+        style={{
+          transform: `translate(${eyeShiftX.toFixed(2)}px, ${eyeShiftY.toFixed(2)}px)`,
+          transition: 'transform 180ms cubic-bezier(0.22, 1, 0.36, 1)',
+        }}
+      >
       <g transform={`translate(${cal.cx} ${cal.cy}) scale(${eyeScale})`}>
         <rect
           className="rok-living-blink"
@@ -380,6 +393,7 @@ const LivingStyleSvg: React.FC<{
           fill="#FFFDF9"
           style={{ transform: `scaleY(${eyeScaleY})` }}
         />
+      </g>
       </g>
     );
   };
@@ -458,9 +472,17 @@ const LivingStyleSvg: React.FC<{
               className="rok-living-beacon"
             />
           ) : (
+            <g
+              data-gaze={lookAt ? '1' : undefined}
+              style={{
+                transform: `translate(${eyeShiftX.toFixed(2)}px, ${eyeShiftY.toFixed(2)}px)`,
+                transition: 'transform 180ms cubic-bezier(0.22, 1, 0.36, 1)',
+              }}
+            >
             <g className="rok-living-blink" style={{ transform: `scaleY(${blinking ? 0.1 : 1})` }}>
               <rect x="36" y="46.8" width="7" height="10.4" rx="2.6" fill={highlight} />
               <rect x="57" y="46.8" width="7" height="10.4" rx="2.6" fill={highlight} />
+            </g>
             </g>
           )}
         </g>
@@ -489,11 +511,19 @@ const LivingStyleSvg: React.FC<{
           {/* Dark LED display */}
           <rect x="29.5" y="39" width="41" height="32" rx="6" fill="#0B101B" />
           {/* Dot-matrix pixel eyes */}
+          <g
+            data-gaze={lookAt ? '1' : undefined}
+            style={{
+              transform: `translate(${eyeShiftX.toFixed(2)}px, ${eyeShiftY.toFixed(2)}px)`,
+              transition: 'transform 180ms cubic-bezier(0.22, 1, 0.36, 1)',
+            }}
+          >
           <g className="rok-living-blink" style={{ transform: `scaleY(${blinking ? 0.1 : 1})` }}>
             <rect x="39" y="48.5" width="3.6" height="3.6" rx="0.8" fill="#F8FAFC" />
             <rect x="39" y="53.5" width="3.6" height="3.6" rx="0.8" fill="#F8FAFC" />
             <rect x="53.4" y="48.5" width="3.6" height="3.6" rx="0.8" fill="#F8FAFC" />
             <rect x="53.4" y="53.5" width="3.6" height="3.6" rx="0.8" fill="#F8FAFC" />
+          </g>
           </g>
         </g>
       </svg>
@@ -802,6 +832,7 @@ const RokBotLivingAvatarInner: React.FC<LivingAvatarProps> = ({
             size={size - 4}
             livingState={effectiveLivingState}
             blinking={blinking}
+            lookAt={lookAt}
           />
         )}
         {showRunningDot && (
@@ -828,7 +859,7 @@ const RokBotLivingAvatarInner: React.FC<LivingAvatarProps> = ({
         dimmed ? 'opacity-60' : ''
       } ${className}`}
       data-look={lookAt ? `${lookX.toFixed(2)},${lookY.toFixed(2)}` : undefined}
-      style={{ width: size, height: size, contain: 'layout', ...lookStyle }}
+      style={{ width: size, height: size, contain: 'layout' }}
       aria-label={name}
     >
       <LivingStyleSvg
