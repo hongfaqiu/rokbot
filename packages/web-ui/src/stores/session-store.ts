@@ -342,6 +342,7 @@ interface SessionState {
   canConfigureModel: boolean;
   hostVersion: string | null;
   connectionState: HostConnectionState['state'];
+  isInitialConnecting: boolean;
   boxDiskPressure: DiskPressureState | null;
   trays: TrayAlert[];
 
@@ -399,7 +400,10 @@ interface SessionState {
   setSoundId: (id: SoundName) => void;
   setPlayNotificationSound: (enabled: boolean) => void;
   setHapticsEnabled: (enabled: boolean) => void;
-  setConnectionState: (state: HostConnectionState['state']) => void;
+  setConnectionState: (
+    state: HostConnectionState['state'],
+    opts?: { isInitialConnecting?: boolean },
+  ) => void;
   setBoxDiskPressure: (p: DiskPressureState | null) => void;
   setHostSettingsLocal: (s: HostSettings) => void;
   pushNotification: (n: NotificationItem) => void;
@@ -478,6 +482,7 @@ export function resetWorkspaceForAccountSwitch(opts?: {
     trays: [],
     boxDiskPressure: null,
     connectionState: 'closed',
+    isInitialConnecting: false,
     modelSummary: null,
   });
 
@@ -542,6 +547,7 @@ export const useSessionStore = create<SessionState>((set, get) => {
     canConfigureModel: false,
     hostVersion: null,
     connectionState: 'closed',
+    isInitialConnecting: false,
     boxDiskPressure: null,
     trays: [],
 
@@ -1103,7 +1109,12 @@ export const useSessionStore = create<SessionState>((set, get) => {
       set({ hapticsEnabled });
     },
 
-    setConnectionState: (connectionState) => set({ connectionState }),
+    setConnectionState: (connectionState, opts) =>
+      set({
+        connectionState,
+        isInitialConnecting:
+          connectionState === 'connecting' ? Boolean(opts?.isInitialConnecting) : false,
+      }),
     setBoxDiskPressure: (boxDiskPressure) => set({ boxDiskPressure: sanitizeDiskPressure(boxDiskPressure) }),
     setHostSettingsLocal: (hostSettings) => set({ hostSettings }),
     pushNotification: (n) =>
