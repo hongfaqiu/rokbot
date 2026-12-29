@@ -269,6 +269,7 @@ export const ADMIN_UI_CORE_CONTROLS_JS = `
             var focusInside = Boolean(activeEl && (wrap.contains(activeEl) || menu.contains(activeEl)));
             if (ev.key === 'Escape') {
               ev.preventDefault();
+              ev.stopPropagation();
               closeAllCustomSelects();
               if (focusInside) btn.focus();
             } else if (ev.key === 'Tab') {
@@ -698,6 +699,7 @@ export const ADMIN_UI_CORE_CONTROLS_JS = `
             var focusInside = Boolean(activeEl && (wrap.contains(activeEl) || menu.contains(activeEl)));
             if (ev.key === 'Escape') {
               ev.preventDefault();
+              ev.stopPropagation();
               closeAllCustomSelects();
               if (focusInside) btn.focus();
             } else if (ev.key === 'Tab') {

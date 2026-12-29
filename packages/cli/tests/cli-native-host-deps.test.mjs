@@ -441,3 +441,113 @@ test('broken better-sqlite3 native binding triggers install and rebuild repair i
     fs.rmSync(tmpRoot, { recursive: true, force: true });
   }
 });
+
+test('symlinked <home>/host or host-dist-active pointing to an unmanaged checkout is never modified', () => {
+  const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'rokbot-cli-symlink-host-'));
+  const prevPath = process.env.PATH;
+  try {
+    const home = path.join(tmpRoot, 'inst');
+    const checkoutRoot = path.join(tmpRoot, 'user-checkout', 'packages', 'host');
+    const checkoutEntry = path.join(checkoutRoot, 'dist', 'cli.standalone.mjs');
+    const realModulesTarget = path.join(tmpRoot, 'workspace-modules');
+    fs.mkdirSync(path.dirname(checkoutEntry), { recursive: true });
+    fs.mkdirSync(realModulesTarget, { recursive: true });
+    fs.writeFileSync(checkoutEntry, '// checkout stub\n');
+    fs.writeFileSync(path.join(checkoutRoot, 'package.json'), JSON.stringify({ name: '@rokbot/host', dependencies: { 'better-sqlite3': '^13.2.0', ws: '^8.23.2' } }));
+    // Symlinked node_modules inside the checkout (no deps installed) must NOT be unlinked.
+    const checkoutModulesLink = path.join(checkoutRoot, 'node_modules');
+    fs.symlinkSync(realModulesTarget, checkoutModulesLink, 'dir');
+
+    // Symlink <home>/host -> user checkout.
+    const hostLink = path.join(home, 'host');
+    fs.mkdirSync(home, { recursive: true });
+    fs.symlinkSync(checkoutRoot, hostLink, 'dir');
+
+    // Symlink <home>/data/host-dist-active -> user checkout.
+    const activeLink = path.join(home, 'data', 'host-dist-active');
+    fs.mkdirSync(path.dirname(activeLink), { recursive: true });
+    fs.symlinkSync(checkoutRoot, activeLink, 'dir');
+
+    const hostLinkEntry = path.join(hostLink, 'dist', 'cli.standalone.mjs');
+    const activeLinkEntry = path.join(activeLink, 'dist', 'cli.standalone.mjs');
+    assert.equal(isManagedNativeHostEntry(home, { entry: hostLinkEntry, source: 'instance' }), false);
+    assert.equal(isManagedNativeHostEntry(home, { entry: activeLinkEntry, source: 'self-updated' }), false);
+    assert.equal(isManagedNativeHostEntry(home, { entry: checkoutEntry, source: 'state' }), false);
+
+    // Also reject when <home>/data itself is a symlink escaping home.
+    const outsideData = path.join(tmpRoot, 'outside-data');
+    const outsideActive = path.join(outsideData, 'host-dist-active');
+    fs.mkdirSync(outsideActive, { recursive: true });
+    const home2 = path.join(tmpRoot, 'inst2');
+    fs.mkdirSync(home2, { recursive: true });
+    fs.symlinkSync(outsideData, path.join(home2, 'data'), 'dir');
+    assert.equal(
+      isManagedNativeHostEntry(home2, {
+        entry: path.join(home2, 'data', 'host-dist-active', 'dist', 'cli.standalone.mjs'),
+        source: 'self-updated',
+      }),
+      false,
+    );
+
+    const fakeBin = path.join(tmpRoot, 'fake-bin');
+    writeFakeNpm(fakeBin);
+    process.env.PATH = `${fakeBin}${path.delimiter}${prevPath || ''}`;
+
+    assert.throws(
+      () => ensureNativeHostDeps(hostLinkEntry, { home, source: 'instance' }),
+      /不会在.*自动执行 npm install/,
+    );
+    assert.throws(
+      () => ensureNativeHostDeps(activeLinkEntry, { home, source: 'self-updated' }),
+      /不会在.*自动执行 npm install/,
+    );
+    assert.equal(fs.lstatSync(checkoutModulesLink).isSymbolicLink(), true);
+    assert.equal(readNpmCalls(fakeBin).length, 0);
+  } finally {
+    process.env.PATH = prevPath;
+    fs.rmSync(tmpRoot, { recursive: true, force: true });
+  }
+});
+
+test('ws missing ESM wrapper.mjs is detected by probeNativeHostDeps and repaired in managed bundle dir', () => {
+  const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'rokbot-cli-ws-esm-'));
+  const prevPath = process.env.PATH;
+  try {
+    const home = path.join(tmpRoot, 'inst');
+    const hostRoot = path.join(home, 'host');
+    const entry = path.join(hostRoot, 'dist', 'cli.standalone.mjs');
+    fs.mkdirSync(path.dirname(entry), { recursive: true });
+    fs.writeFileSync(entry, '// stub\n');
+    fs.writeFileSync(path.join(hostRoot, 'package.json'), JSON.stringify({ name: '@rokbot/host', dependencies: { 'better-sqlite3': '^13.2.0', ws: '^8.23.2' } }));
+
+    // CJS require('ws') succeeds via index.js, but ESM import('ws') fails due to missing wrapper.mjs.
+    writeWorkingDepStubs(hostRoot);
+    fs.writeFileSync(
+      path.join(hostRoot, 'node_modules', 'ws', 'package.json'),
+      JSON.stringify({
+        name: 'ws',
+        main: 'index.js',
+        exports: { '.': { import: './wrapper.mjs', require: './index.js' } },
+      }),
+    );
+
+    const probe = probeNativeHostDeps(entry);
+    assert.equal(probe.ok, false);
+    assert.equal(probe.dep, 'ws');
+    assert.match(probe.reason, /wrapper\.mjs/);
+
+    const fakeBin = path.join(tmpRoot, 'fake-bin');
+    writeFakeNpm(fakeBin);
+    process.env.PATH = `${fakeBin}${path.delimiter}${prevPath || ''}`;
+
+    assert.equal(ensureNativeHostDeps(entry, { home, source: 'instance' }), true);
+    assert.equal(probeNativeHostDeps(entry).ok, true);
+    const calls = readNpmCalls(fakeBin);
+    assert.equal(calls.length, 1);
+    assert.deepEqual(calls[0].argv, ['install', '--omit=dev', '--no-audit', '--no-fund']);
+    assert.equal(fs.realpathSync(calls[0].cwd), fs.realpathSync(hostRoot));
+  } finally {
+    process.env.PATH = prevPath;
+    fs.rmSync(tmpRoot, { recursive: true, force: true });
+  }
+});

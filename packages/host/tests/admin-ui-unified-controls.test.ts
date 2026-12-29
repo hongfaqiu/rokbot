@@ -533,6 +533,66 @@ describe('Admin UI unified custom controls & mobile adaptation', () => {
     expect(sel.value).toBe('single');
     expect(selChanges).toBe(1);
 
+    // 3d. Escape on open custom select/combobox calls preventDefault + stopPropagation so enclosing modal stays open
+    let modalEscCalls = 0;
+    const modalEscHandler = (ev?: unknown) => {
+      const e = ev as { key?: string };
+      if (e?.key === 'Escape' && !context.activeCustomSelectCleanup) {
+        modalEscCalls++;
+      }
+    };
+    const origDispatch = (type: string, ev: Record<string, unknown>) => {
+      let stopped = false;
+      const wrapped = {
+        ...ev,
+        stopPropagation() {
+          stopped = true;
+          if (typeof ev.stopPropagation === 'function') (ev.stopPropagation as () => void)();
+        },
+      };
+      for (const fn of [...(docListeners[type] ?? [])]) {
+        if (fn === modalEscHandler && stopped) continue;
+        fn(wrapped);
+      }
+    };
+    mockDocument.addEventListener('keydown', modalEscHandler);
+
+    // Custom select Escape
+    let selEscPrevented = false;
+    let selEscStopped = false;
+    selBtn.focus();
+    selBtn.onclick?.({ stopPropagation() {} });
+    expect(body.querySelector('.rok-select-menu')).not.toBeNull();
+    origDispatch('keydown', {
+      key: 'Escape',
+      preventDefault() { selEscPrevented = true; },
+      stopPropagation() { selEscStopped = true; },
+    });
+    expect(body.querySelector('.rok-select-menu')).toBeNull();
+    expect(selEscPrevented).toBe(true);
+    expect(selEscStopped).toBe(true);
+    expect(modalEscCalls).toBe(0);
+    expect(mockDocRef.activeElement).toBe(selBtn);
+
+    // Custom combobox Escape
+    let comboEscPrevented = false;
+    let comboEscStopped = false;
+    comboBtn!.focus();
+    comboBtn!.onclick?.({ stopPropagation() {} });
+    expect(body.querySelector('.rok-select-menu')).not.toBeNull();
+    origDispatch('keydown', {
+      key: 'Escape',
+      preventDefault() { comboEscPrevented = true; },
+      stopPropagation() { comboEscStopped = true; },
+    });
+    expect(body.querySelector('.rok-select-menu')).toBeNull();
+    expect(comboEscPrevented).toBe(true);
+    expect(comboEscStopped).toBe(true);
+    expect(modalEscCalls).toBe(0);
+    expect(mockDocRef.activeElement).toBe(comboBtn);
+
+    mockDocument.removeEventListener('keydown', modalEscHandler);
+
     // 4. bindCollapsibleToggles toggles aria-expanded and .hidden
     const colBtn = new MockElement('button');
     colBtn.setAttribute('data-rok-collapse-toggle', 'colBody1');

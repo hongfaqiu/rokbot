@@ -735,10 +735,18 @@ export const Sidebar: React.FC<{ isCompact?: boolean }> = ({ isCompact = false }
 
   const handleBatchDelete = async () => {
     if (selectedBatchIds.length === 0 || batchBusy) return;
+    const visibleSelectedIds = getVisibleBatchAgentIds();
+    if (visibleSelectedIds.length === 0) {
+      setSelectedBatchIds([]);
+      return;
+    }
+    if (visibleSelectedIds.length !== selectedBatchIds.length) {
+      setSelectedBatchIds(visibleSelectedIds);
+    }
     setBatchBusy(true);
     try {
-      await deleteAgents(selectedBatchIds);
-      pushToast(bi(`已删除 ${selectedBatchIds.length} 个 Bot`, `Deleted ${selectedBatchIds.length} bots`, lang), 'success');
+      await deleteAgents(visibleSelectedIds);
+      pushToast(bi(`已删除 ${visibleSelectedIds.length} 个 Bot`, `Deleted ${visibleSelectedIds.length} bots`, lang), 'success');
       setMultiSelectMode(false);
       setSelectedBatchIds([]);
     } finally {
@@ -777,7 +785,9 @@ export const Sidebar: React.FC<{ isCompact?: boolean }> = ({ isCompact = false }
       menuCloseTimerRef.current = null;
     }
     const trigger = contextMenuTriggerRef.current;
-    if (restoreFocus && trigger && trigger.isConnected) {
+    if (trigger && !trigger.isConnected) {
+      contextMenuTriggerRef.current = null;
+    } else if (restoreFocus && trigger && trigger.isConnected) {
       trigger.focus();
     }
     if (immediate) {
@@ -845,11 +855,27 @@ export const Sidebar: React.FC<{ isCompact?: boolean }> = ({ isCompact = false }
     };
   }, [outboxOpen]);
 
+  const prevSidebarLayoutRef = useRef({ sidebarCollapsed, isCompact });
+  useEffect(() => {
+    const prev = prevSidebarLayoutRef.current;
+    prevSidebarLayoutRef.current = { sidebarCollapsed, isCompact };
+    if (prev.sidebarCollapsed === sidebarCollapsed && prev.isCompact === isCompact) return;
+    if (contextMenuTriggerRef.current && !contextMenuTriggerRef.current.isConnected) {
+      contextMenuTriggerRef.current = null;
+    }
+    if (confirmDeleteTriggerRef.current && !confirmDeleteTriggerRef.current.isConnected) {
+      confirmDeleteTriggerRef.current = null;
+    }
+  }, [sidebarCollapsed, isCompact]);
+
   // Focus management, Escape close (with focus restore), Tab trap, and Arrow nav for row context menu
   useEffect(() => {
     if (!menuAgent || menuClosing) return;
-    const menuEl = contextMenuRef.current;
-    const getItems = () =>
+    const getLiveMenu = () => {
+      const el = contextMenuRef.current;
+      return el && el.isConnected ? el : null;
+    };
+    const getItems = (menuEl: HTMLDivElement | null) =>
       menuEl
         ? Array.from(
             menuEl.querySelectorAll<HTMLElement>(
@@ -857,8 +883,9 @@ export const Sidebar: React.FC<{ isCompact?: boolean }> = ({ isCompact = false }
             ),
           )
         : [];
-    if (menuEl && !menuEl.contains(document.activeElement)) {
-      getItems()[0]?.focus();
+    const initialMenu = getLiveMenu();
+    if (initialMenu && !initialMenu.contains(document.activeElement)) {
+      getItems(initialMenu)[0]?.focus();
     }
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
@@ -867,8 +894,9 @@ export const Sidebar: React.FC<{ isCompact?: boolean }> = ({ isCompact = false }
         closeContextMenu(false, true);
         return;
       }
+      const menuEl = getLiveMenu();
       if (!menuEl) return;
-      const items = getItems();
+      const items = getItems(menuEl);
       if (items.length === 0) return;
       const activeIdx = items.indexOf(document.activeElement as HTMLElement);
       if (e.key === 'Tab') {
@@ -893,7 +921,7 @@ export const Sidebar: React.FC<{ isCompact?: boolean }> = ({ isCompact = false }
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [menuAgent, menuClosing, closeContextMenu]);
+  }, [menuAgent, menuClosing, closeContextMenu, sidebarCollapsed, isCompact]);
 
   // Focus management, Escape cancel, Tab trap, and focus restore for delete confirmation dialog
   useEffect(() => {
@@ -904,8 +932,14 @@ export const Sidebar: React.FC<{ isCompact?: boolean }> = ({ isCompact = false }
         }
         wasConfirmDeleteOpenRef.current = true;
       }
-      const dialogEl = confirmDeleteDialogRef.current;
-      const cancelBtn = confirmDeleteCancelBtnRef.current;
+      const dialogEl =
+        confirmDeleteDialogRef.current && confirmDeleteDialogRef.current.isConnected
+          ? confirmDeleteDialogRef.current
+          : null;
+      const cancelBtn =
+        confirmDeleteCancelBtnRef.current && confirmDeleteCancelBtnRef.current.isConnected
+          ? confirmDeleteCancelBtnRef.current
+          : null;
       if (cancelBtn) {
         cancelBtn.focus();
       } else if (dialogEl) {
@@ -918,21 +952,22 @@ export const Sidebar: React.FC<{ isCompact?: boolean }> = ({ isCompact = false }
           setConfirmDeleteAgent(null);
           return;
         }
-        if (e.key === 'Tab' && dialogEl) {
+        const liveDialog = confirmDeleteDialogRef.current;
+        if (e.key === 'Tab' && liveDialog && liveDialog.isConnected) {
           const focusables = Array.from(
-            dialogEl.querySelectorAll<HTMLElement>(
+            liveDialog.querySelectorAll<HTMLElement>(
               'button:not([disabled]), [href], input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])',
             ),
           );
           if (focusables.length === 0) {
             e.preventDefault();
-            dialogEl.focus();
+            liveDialog.focus();
             return;
           }
           const first = focusables[0]!;
           const last = focusables[focusables.length - 1]!;
           const active = document.activeElement;
-          if (!dialogEl.contains(active)) {
+          if (!liveDialog.contains(active)) {
             e.preventDefault();
             (e.shiftKey ? last : first).focus();
           } else if (e.shiftKey && active === first) {
@@ -956,7 +991,7 @@ export const Sidebar: React.FC<{ isCompact?: boolean }> = ({ isCompact = false }
       }
     }
     return undefined;
-  }, [confirmDeleteAgent]);
+  }, [confirmDeleteAgent, sidebarCollapsed, isCompact]);
 
   useEffect(() => {
     if (!bellMenu) return;
@@ -986,7 +1021,7 @@ export const Sidebar: React.FC<{ isCompact?: boolean }> = ({ isCompact = false }
       left: Math.max(8, Math.min(menuAgent.x, vw - menuW - 8)),
       top: Math.max(8, Math.min(menuAgent.y, vh - menuH - 8)),
     });
-  }, [menuAgent, moveGroupOpen, sidebarSections.length]);
+  }, [menuAgent, moveGroupOpen, sidebarSections.length, sidebarCollapsed, isCompact]);
 
   const agentMap = useMemo(() => {
     const m = new Map<string, AgentSummary>();
@@ -1024,6 +1059,94 @@ export const Sidebar: React.FC<{ isCompact?: boolean }> = ({ isCompact = false }
     : pinnedAgents.length +
       officialSections.custom.reduce((sum, s) => sum + s.items.length, 0) +
       officialSections.others.length;
+
+  const expandSectionsForAgentIds = useCallback(
+    (targetIds: string[]) => {
+      if (targetIds.length === 0) return;
+      const idSet = new Set(targetIds);
+      const unpinnedTargets = agents.filter(
+        (a) => idSet.has(a.id) && !a.isHiddenFromSidebar && !pinnedIds.includes(a.id),
+      );
+      if (unpinnedTargets.length === 0) return;
+      if (isGrouped) {
+        const groupsToExpand = new Set<RosterGroupKey>();
+        for (const agent of unpinnedTargets) {
+          const gKey = classifyAgentGroup(agent);
+          if (collapsedSections[gKey]) groupsToExpand.add(gKey);
+        }
+        for (const gKey of groupsToExpand) {
+          toggleSection(gKey);
+        }
+        return;
+      }
+      const unpinnedIdSet = new Set(unpinnedTargets.map((a) => a.id));
+      const inCustom = new Set<string>();
+      for (const section of sidebarSections) {
+        const memberIds = section.agentIds ?? [];
+        const matches = memberIds.some((id) => unpinnedIdSet.has(id));
+        if (!matches) continue;
+        for (const id of memberIds) {
+          if (unpinnedIdSet.has(id)) inCustom.add(id);
+        }
+        const hostCollapsed =
+          Boolean(section.collapsed) ||
+          Boolean(hostSettings.collapsedSectionIds?.includes(section.id));
+        const secCollapsed = collapsedSections.custom?.[section.id] ?? hostCollapsed;
+        if (secCollapsed) {
+          toggleCustomSection(section.id, true);
+        }
+      }
+      const hasOthers = unpinnedTargets.some((a) => !inCustom.has(a.id));
+      if (hasOthers && collapsedSections.custom?.['__others__']) {
+        toggleCustomSection('__others__', true);
+      }
+    },
+    [
+      agents,
+      collapsedSections,
+      hostSettings.collapsedSectionIds,
+      isGrouped,
+      pinnedIds,
+      sidebarSections,
+      toggleCustomSection,
+      toggleSection,
+    ],
+  );
+
+  const getVisibleBatchAgentIds = useCallback(() => {
+    const visibleIds = new Set<string>();
+    for (const a of pinnedAgents) visibleIds.add(a.id);
+    if (isGrouped) {
+      for (const gKey of ['pending', 'running', 'unread', 'read'] as RosterGroupKey[]) {
+        if (collapsedSections[gKey]) continue;
+        for (const a of grouped[gKey]) {
+          if (!pinnedIdSet.has(a.id)) visibleIds.add(a.id);
+        }
+      }
+    } else {
+      for (const { section, items } of officialSections.custom) {
+        const hostCollapsed =
+          Boolean(section.collapsed) ||
+          Boolean(hostSettings.collapsedSectionIds?.includes(section.id));
+        const secCollapsed = collapsedSections.custom?.[section.id] ?? hostCollapsed;
+        if (secCollapsed) continue;
+        for (const a of items) visibleIds.add(a.id);
+      }
+      if (!collapsedSections.custom?.['__others__']) {
+        for (const a of officialSections.others) visibleIds.add(a.id);
+      }
+    }
+    return selectedBatchIds.filter((id) => visibleIds.has(id));
+  }, [
+    collapsedSections,
+    grouped,
+    hostSettings.collapsedSectionIds,
+    isGrouped,
+    officialSections,
+    pinnedAgents,
+    pinnedIdSet,
+    selectedBatchIds,
+  ]);
 
   const openNewSectionModal = (initialAgentIds: string[] = []) => {
     setNewSectionName('');
@@ -1768,6 +1891,7 @@ export const Sidebar: React.FC<{ isCompact?: boolean }> = ({ isCompact = false }
               setFilterOpen(false);
               toggleSidebarCollapsed();
             }
+            expandSectionsForAgentIds([targetId]);
             setMultiSelectMode(true);
             setSelectedBatchIds([targetId]);
             closeContextMenu();

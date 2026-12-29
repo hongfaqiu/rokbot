@@ -185,12 +185,22 @@ export function nativeHostRootDir(entry) {
   return path.basename(dir) === 'dist' ? path.dirname(dir) : dir;
 }
 
+function isSymlinkPath(p) {
+  try {
+    return fs.lstatSync(p).isSymbolicLink();
+  } catch {
+    return false;
+  }
+}
+
 function normalizePathForCompare(p) {
   const resolved = path.resolve(p);
   try {
     return fs.realpathSync(resolved);
   } catch {
-    return resolved;
+    const parent = path.dirname(resolved);
+    if (parent === resolved) return resolved;
+    return path.join(normalizePathForCompare(parent), path.basename(resolved));
   }
 }
 
@@ -199,39 +209,60 @@ export function isManagedNativeHostEntry(home, foundOrEntry) {
   const source = typeof foundOrEntry === 'string' ? undefined : foundOrEntry?.source;
   if (!home || !entry) return false;
   if (source === 'env:ROKBOT_HOST_BIN' || source === 'cwd') return false;
-  const root = normalizePathForCompare(nativeHostRootDir(entry));
-  const managedRoots = [
+  const rawRoot = nativeHostRootDir(entry);
+  if (isSymlinkPath(rawRoot)) return false;
+  const resolvedHome = normalizePathForCompare(home);
+  const rawRootResolved = path.resolve(rawRoot);
+  const rawRootReal = normalizePathForCompare(rawRoot);
+  const candidateManagedRoots = [
     path.join(home, 'host'),
     path.join(home, 'data', 'host-dist-active'),
-  ].map(normalizePathForCompare);
-  return managedRoots.includes(root);
+  ];
+  for (const candidate of candidateManagedRoots) {
+    if (isSymlinkPath(candidate)) continue;
+    const candidateResolved = path.resolve(candidate);
+    const candidateReal = normalizePathForCompare(candidate);
+    const relToHome = path.relative(resolvedHome, candidateReal);
+    if (relToHome.startsWith('..') || path.isAbsolute(relToHome)) continue;
+    if (rawRootResolved === candidateResolved || rawRootReal === candidateReal) {
+      return true;
+    }
+  }
+  return false;
 }
 
 /**
  * Probe resolvability and actual loadability of critical external Host runtime deps
- * (`better-sqlite3` native binding and `ws`) in a short-lived child process so the
- * CLI process never caches stale modules or locks native `.node` files.
+ * (`better-sqlite3` native binding and `ws`, both CJS and ESM) in a short-lived child
+ * process so the CLI process never caches stale modules or locks native `.node` files.
  */
 export function probeNativeHostDeps(entry) {
   const target = path.resolve(entry);
+  const targetDir = path.dirname(target);
   const script = [
     "const { createRequire } = require('node:module');",
     'const req = createRequire(process.argv[1]);',
-    "let dep = 'better-sqlite3';",
-    'try {',
-    "  const Database = req('better-sqlite3');",
-    "  if (typeof Database !== 'function') throw new Error('better-sqlite3 export is not a constructor');",
-    "  const db = new Database(':memory:');",
-    "  if (db && typeof db.close === 'function') db.close();",
-    "  dep = 'ws';",
-    "  req('ws');",
-    '} catch (err) {',
-    "  const msg = err && err.message ? err.message : String(err);",
-    "  process.stderr.write(dep + ': ' + msg + '\\n');",
-    '  process.exit(1);',
-    '}',
+    '(async () => {',
+    "  let dep = 'better-sqlite3';",
+    '  try {',
+    "    const Database = req('better-sqlite3');",
+    "    if (typeof Database !== 'function') throw new Error('better-sqlite3 export is not a constructor');",
+    "    const db = new Database(':memory:');",
+    "    if (db && typeof db.close === 'function') db.close();",
+    "    dep = 'ws';",
+    "    req('ws');",
+    "    await import('ws');",
+    '  } catch (err) {',
+    "    const msg = err && err.message ? err.message : String(err);",
+    "    process.stderr.write(dep + ': ' + msg + '\\n');",
+    '    process.exit(1);',
+    '  }',
+    '})();',
   ].join('\n');
-  const res = capture(process.execPath, ['-e', script, target], { timeout: 15_000 });
+  const res = capture(process.execPath, ['-e', script, target], {
+    timeout: 15_000,
+    ...(fs.existsSync(targetDir) ? { cwd: targetDir } : {}),
+  });
   if (res.status === 0) return { ok: true, dep: null, reason: '' };
   const lines = (res.stderr || res.stdout || '').trim().split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
   const first = lines[0] || (res.error ? res.error.message : `exit ${res.status}`);
@@ -271,6 +302,11 @@ export function ensureNativeHostDeps(entry, { onProgress, home, source } = {}) {
     fail(
       `Host 运行时依赖缺失或损坏（${root}），且找不到 npm。` +
         `请先安装 Node.js（含 npm），或在 ${root} 手动执行 \`npm install --omit=dev\` 后重试。`,
+    );
+  }
+  if (!isManagedNativeHostEntry(home, { entry, source })) {
+    fail(
+      `Host 目录已被符号链接或不再受管，为避免修改非受管目录，CLI 不会在 ${root} 自动执行 npm install。`,
     );
   }
   const modulesDir = path.join(root, 'node_modules');
