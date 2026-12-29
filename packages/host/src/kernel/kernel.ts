@@ -1,15 +1,12 @@
-import fs from 'node:fs';
 import path from 'node:path';
 import type { ExecutionMode, ScenarioKey, TolerantTranscriptEntry } from '@rokbot/protocol';
 import type { EventBus } from '../events/bus.js';
 import type { BoxManager } from '../box/client.js';
-import { isSubPathOrSame, resolveLongestExistingRealPath } from '../box/host-local-box.js';
 import type { ConnectorsManager } from '../connectors/manager.js';
 import type { PushDispatcher } from '../notifications/push.js';
 import { getPluginEngine } from '../plugins/engine.js';
 import { getDecryptedEnvForAgent } from '../storage/vault.js';
 import {
-  normalizeAvatarStyle,
   resolveEffectiveExecutionMode,
   type AgentRecord,
   type HostDatabase,
@@ -20,25 +17,19 @@ import { TurnLifecycle, type TurnGeneration } from './turn-lifecycle.js';
 import { admitPrompt, promptAcceptanceStatus, type SendPromptInput } from './prompt-admission.js';
 import { formatReplyToContext } from './reply-context.js';
 import { ApprovalExpirySweeper } from './approval-expiry.js';
-import { classifyAutoReviewAction, type AutoReviewAppliedRule, type AutoReviewCacheEntry } from './auto-review.js';
+import type { AutoReviewCacheEntry } from './auto-review.js';
 import type { TeachSynthesisInput } from './teach.js';
 import { computeUsageCostUsd } from './model-pricing.js';
 import { AutoCompactionController, autoCompactionThreshold, compactMessagesInPlaceForOverflow } from './compaction.js';
 import { contextReminder, planContext, type SentPrefixState } from './context-planner.js';
-import { isAnyComputerControlToolName } from './computer-tools.js';
 import type { CuaRelay } from './cua-relay.js';
 import {
-  awaitToolCallTurn,
-  buildPendingToolBatch,
   checkForAgentMessageLooping,
   ContextCacheTracker,
   createFrontdeskEmptyResponseNudgePrompt,
   createLoopReminderMessage,
   createMaxStepsFallbackNotice,
-  createMaxStepsWrapUpPrompt,
-  createStepBudgetWarningReminder,
   createUnbackedPromiseNudgePrompt,
-  createUnofferedToolCallsReminder,
   decideMidTurnSteerIntent,
   BackgroundJobManager,
   buildGoalContinuationPrompt,
@@ -46,13 +37,9 @@ import {
   classifyTurnDispatchLane,
   decideSemanticLoopProgress,
   buildSessionProjection,
-  DeferredInteractionPauseError,
   drainPendingWrites,
   EMPTY_RESPONSE_NUDGE_PROMPT,
   estimateChatMessagesSize,
-  estimateTextTokens,
-  evaluateCircuitBreaker,
-  executeToolBatch,
   ExplorationBudgetTracker,
   FileObservationGuard,
   FireAndForgetCheckpointWrites,
@@ -73,32 +60,26 @@ import {
   LENGTH_REASONING_TRUNCATION_PROMPT,
   messageDigest,
   ModelObservationRecorder,
-  parseGoalStatusMarker,
   partitionDeferredTools,
   PendingToolBatchStore,
   PersistentShellTracker,
   PlanModeManager,
   promisesLaterReport,
-  recordToolCallOrder,
   RepeatToolReminderTracker,
   resolveMaxSteps,
   rollbackSnapshotsForRequests,
   schedulesFutureWork,
   SingleMessageLoopDetector,
   SpanCollector,
-  StreamingToolPrefetcher,
   summarizeTaskIntent,
-  summarizeToolDetail,
   SubagentRuntime,
   SummarizationOrchestrator,
   ToolExecutionJournal,
-  ToolJournalPersistenceError,
   ToolSpillStore,
   ToolTimeoutSuspension,
   TurnStateHandle,
   TurnSteerController,
   TurnVerificationTracker,
-  withToolExecutionTimeoutSuspended,
   WorkingStateProjector,
   WorkerResourceLock,
   type SessionProjection,
@@ -107,13 +88,10 @@ import {
   type TurnSteerHandle,
 } from './engine/index.js';
 import { hasMicroCompactableBloat, microCompactTranscript } from './engine/micro-compaction.js';
-import {
-  arbitrateUnmentionedGroupSpeakers,
-  GroupOrchestrator,
-  isSilentGroupReply,
-  planWaveBatches,
-  runOrderedWave,
-} from './group-orchestrator.js';
+import { GroupOrchestrator } from './group-orchestrator.js';
+import { AgentMessages } from './agent-messages.js';
+import { GroupTurns } from './group-turns.js';
+import type { TurnOptions } from './turn-options.js';
 import { isOasisAvailable } from './oasis-browser.js';
 import { evaluateProactiveDecisionGate, inferBotProactivePersona, ProactiveEngine } from './proactive.js';
 import { PromptAssembler, type PromptRole } from './prompt-assembler.js';
@@ -123,7 +101,7 @@ import { stripThinkTagBlocks, ThinkTagSplitter } from './providers/think-tag-fil
 import type { ChatMessage, FetchLike, ReasoningOrigin, ThinkingBlock, ToolCall, Usage } from './providers/types.js';
 import type { ModelRouter } from './router.js';
 import type { AutomationScheduler } from './scheduler.js';
-import { APPROVAL_CARD_TTL_MS, buildActionSignature, ToolRunner, type ToolExecutionResult } from './tools.js';
+import { ToolRunner, type ToolExecutionResult } from './tools.js';
 import {
   BackgroundWorkWatchdog,
   describeInterruptedWork,
@@ -146,25 +124,28 @@ import {
 } from './context-observations.js';
 import { WorkerActivity, VoiceActivity } from './worker-activity.js';
 import { WebhookDispatcher, type WebhookEventName } from './webhooks.js';
-import {
-  ToolResultPublisher,
-  capToolResultContent,
-  journalFailure,
-  journaledToolResult,
-  interruptedToolReceipt,
-} from './tool-results.js';
+import { ToolResultPublisher } from './tool-results.js';
 import { TurnAttachments, type VisionFrame, type AttachmentReader } from './turn-attachments.js';
 import { ChatHistory } from './chat-history.js';
 import { SummaryStreams } from './summary-streams.js';
 import { ApprovalCoordinator } from './approval-coordinator.js';
 import { resolvePromptCacheRetentionMs } from './prompt-retention.js';
 import { WorkerCompletion } from './worker-completion.js';
-import { backgroundCompletionNotice, BackgroundJobReports, publishBackgroundActivity } from './background-completion.js';
+import { backgroundCompletionNotice, publishBackgroundActivity } from './background-completion.js';
 import { WorkerLoop } from './worker-loop.js';
 import { WorkerDelegation } from './worker-delegation.js';
 import { ScreenIntelligence } from './screen-intelligence.js';
 import { VoiceBridge } from './voice-bridge.js';
 import { ContextMaintenance } from './context-maintenance.js';
+import { createAgentToolHooks } from './agent-tool-hooks.js';
+import { runSidecarQuickReply } from './sidecar-reply.js';
+import { finishBotTurn } from './turn-completion.js';
+import { TurnDelivery, isUserVoiceHabitCandidate } from './turn-delivery.js';
+import { applyDispatchHint } from './turn-dispatch-hint.js';
+import { appendToolFeedback, recentToolSteps } from './turn-tool-feedback.js';
+import { createStepTools } from './turn-step-tools.js';
+import { createTurnToolBatch, type TurnToolBatchDeps, type TurnToolResult } from './turn-tool-batch.js';
+import { runMaxStepsWrapUp } from './turn-wrap-up.js';
 
 export type { PrefixCacheStatus, PrefixBreakReason, WorkerContextSnapshot } from './context-observations.js';
 export type { AttachmentReader } from './turn-attachments.js';
@@ -185,167 +166,9 @@ export function isAgentGoneForeignKeyError(err: unknown): boolean {
   return code === 'SQLITE_CONSTRAINT_FOREIGNKEY' || message.includes('SQLITE_CONSTRAINT_FOREIGNKEY');
 }
 
-/** A group relay that made way for a newer turn: who is still addressed, and what it has spent. */
-interface GroupRelay {
-  wave: Array<{ speakerId: string; hop: number; addressedBy: string[] }>;
-  posts: number;
-  /** Members that posted after this entry have seen the message that addressed them. */
-  afterSeq: number;
-}
-
-interface TurnOptions {
-  hiddenPrompt?: string;
-  /** Host completion/recovery notices have no separate user transcript entry. */
-  contextNotice?: boolean;
-  backgroundJobId?: string;
-  role?: PromptRole;
-  isOnboarding?: boolean;
-  pendingWorkKey?: string;
-  resumeAttempts?: number;
-  /** In a group: the members this turn is for, instead of those its prompt mentions. */
-  groupSpeakerIds?: string[];
-  groupRelay?: GroupRelay;
-}
-
 export type { SendPromptInput } from './prompt-admission.js';
 
-const ASSISTANT_OFFER_RE = /^(would you like me to|do you want me to|shall i|let me know if you|要不要我|需要我帮你|我可以帮你)/i;
-
-export function isUserVoiceHabitCandidate(text: string): boolean {
-  const t = text.replace(/\s+/g, ' ').trim();
-  if (t.length < 2 || t.length > 200) return false;
-  if (ASSISTANT_OFFER_RE.test(t)) return false;
-  return true;
-}
-
-function normalizeCardOptions(raw: unknown): Record<string, unknown>[] {
-  if (!Array.isArray(raw)) return [];
-  return raw
-    .filter((o): o is Record<string, unknown> => Boolean(o && typeof o === 'object' && !Array.isArray(o)))
-    .map((o) => ({
-      ...o,
-      ...(o.id !== undefined ? { id: String(o.id) } : {}),
-      label: String(o.label ?? o.value ?? ''),
-      ...(o.value !== undefined ? { value: o.value } : {}),
-      ...(o.description !== undefined ? { description: String(o.description) } : {}),
-    }));
-}
-
-function normalizeCardSteps(raw: unknown): Record<string, unknown>[] | undefined {
-  if (!Array.isArray(raw) || raw.length === 0) return undefined;
-  const out = raw
-    .filter((s): s is Record<string, unknown> => Boolean(s && typeof s === 'object' && !Array.isArray(s)))
-    .map((s) => ({
-      ...s,
-      ...(s.id !== undefined ? { id: String(s.id) } : {}),
-      prompt: String(s.prompt ?? ''),
-      ...(typeof s.helpText === 'string' && s.helpText ? { helpText: s.helpText } : {}),
-      ...(typeof s.multiSelect === 'boolean' ? { multiSelect: s.multiSelect } : {}),
-      ...(typeof s.allowCustom === 'boolean' ? { allowCustom: s.allowCustom } : {}),
-      options: normalizeCardOptions(s.options),
-    }));
-  return out.length > 0 ? out : undefined;
-}
-
-const LONG_TASK_TOOL_NAMES = new Set([
-  'box_exec',
-  'await_shell',
-  'box_gui_action',
-  'box_screenshot',
-  'box_browser_navigate',
-  'box_browser_snapshot',
-  'box_browser_act',
-  'box_browser_eval',
-  'WebSearch',
-  'WebFetch',
-  'GenerateImage',
-  'GenerateVideo',
-  'canvas_create',
-  'canvas_update',
-  'CreateAgent',
-  'CreateGroupChat',
-]);
-
-const EXPLICIT_MESSAGE_DELIVERY_TOOLS = new Set([
-  'SendToUser',
-]);
-
-const FRONTDESK_ASYNC_DISPATCH_TOOLS = new Set([
-  'DispatchWorkerTask',
-  'MessageWorker',
-  'CancelWorker',
-]);
-
-const NON_SUBSTANTIVE_BOOKKEEPING_TOOLS = new Set([
-  'SendToUser',
-  'SendVoiceNote',
-  'send_voice_note',
-  'CallUser',
-  'call_user',
-  'EndVoiceCall',
-  'end_voice_call',
-  'ReactToMessage',
-  'react_to_message',
-  'add_reaction',
-  'UpdateTrackedTasks',
-  'CreateTrackedTasks',
-  'ListTrackedTasks',
-  'update_state',
-  'TodoWrite',
-  'todo_write',
-  'SetStatus',
-  'proactive_schedule_hint',
-]);
-
-const VOICE_ECHO_PREFIX_RE =
-  /^\[(?:voice\s*note|voice\s*memo|voice|audio|语音|语音条|语音消息)\]\s*[:：]?\s*/i;
-
-const ENGLISH_PROSODY_WORDS =
-  'whisper|whispering|soft|softly|gentle|gently|happy|cheerful|excited|laugh|laughing|chuckle|chuckling|giggle|sigh|sighing|sad|angry|calm|serious|nervous|surprised|sarcastic|playful|tired|warm|warmly|pause|break|gasp|sob|yawn|hum|singing';
-
-const VOICE_PROSODY_TAG_RE = new RegExp(
-  `\\[[\\u4e00-\\u9fff]{1,8}\\]|\\[(?:${ENGLISH_PROSODY_WORDS})\\]|\\((?:${ENGLISH_PROSODY_WORDS})\\)`,
-  'gi',
-);
-
-function normalizeDeliveredTextForDedupe(text: string): string {
-  return text.replace(/\s+/g, ' ').trim();
-}
-
-export function stripVoiceEchoWrapper(text: string): string {
-  let out = normalizeDeliveredTextForDedupe(text);
-  let prev = '';
-  while (out && out !== prev) {
-    prev = out;
-    out = out.replace(VOICE_ECHO_PREFIX_RE, '').trim();
-  }
-  const quotePairs: ReadonlyArray<[string, string]> = [
-    ['"', '"'],
-    ["'", "'"],
-    ['\u201c', '\u201d'],
-    ['\u300c', '\u300d'],
-  ];
-  for (const [open, close] of quotePairs) {
-    if (out.length >= 2 && out.startsWith(open) && out.endsWith(close)) {
-      out = out.slice(open.length, out.length - close.length).trim();
-      break;
-    }
-  }
-  return normalizeDeliveredTextForDedupe(out);
-}
-
-export function stripVoiceProsodyTagsForDedupe(text: string): string {
-  return normalizeDeliveredTextForDedupe(text.replace(VOICE_PROSODY_TAG_RE, ' '));
-}
-
-export function isLongTaskToolName(toolName: string): boolean {
-  return (
-    LONG_TASK_TOOL_NAMES.has(toolName) ||
-    toolName.startsWith('computer_') ||
-    toolName.startsWith('plg_cua_driver_') ||
-    toolName.startsWith('cua_')
-  );
-}
+export { isUserVoiceHabitCandidate, stripVoiceEchoWrapper, stripVoiceProsodyTagsForDedupe, isLongTaskToolName } from './turn-delivery.js';
 
 export const LOCAL_ONBOARDING_KICKSTART_PROMPT = [
   '[首次启动] 这是你的第一轮对话。用户刚刚创建了你，还没有发送消息；这条提示只是让你主动开场，不要在回复中提及或复述它。',
@@ -356,18 +179,6 @@ export const LOCAL_ONBOARDING_KICKSTART_PROMPT = [
   '直接回复简短自然的问候；如果需要提供选项，可以调用 emit_widget（问题放在 prompt）。不要提及这条首次启动提示或你收到了引导指令。',
   '发送问候后请直接结束本轮，不要在工具返回后再额外输出纯文本回复。',
 ].join('\n');
-
-const KERNEL_ORGANIC_SHAPES = ['blob', 'cloud', 'hex', 'heart', 'star', 'tile'] as const;
-const KERNEL_ORGANIC_COLORS = ['#3B82F6', '#8B5CF6', '#EC4899', '#F59E0B', '#10B981', '#06B6D4', '#EF4444'] as const;
-
-function kernelNameHash(name: string): number {
-  let h = 2166136261;
-  for (let i = 0; i < name.length; i++) {
-    h ^= name.charCodeAt(i);
-    h = Math.imul(h, 16777619);
-  }
-  return h >>> 0;
-}
 
 export class AgentKernel {
   private readonly observations = new ContextObservations();
@@ -385,6 +196,9 @@ export class AgentKernel {
   private readonly screens: ScreenIntelligence;
   private readonly voice: VoiceBridge;
   private readonly maintenance: ContextMaintenance;
+  private readonly agentMessages: AgentMessages;
+  private readonly groupTurns: GroupTurns;
+  private readonly toolBatchDeps: TurnToolBatchDeps;
 
   // Preserve the existing diagnostics and test hooks without shadow copies.
   private get lastObservedContext() { return this.observations.lastObservedContext; }
@@ -437,24 +251,6 @@ export class AgentKernel {
   private readonly goalContinuationTimers = new Map<string, ReturnType<typeof setTimeout>>();
   private readonly pendingSidecars = new Set<Promise<void>>();
   private readonly autoReviewCache = new Map<string, AutoReviewCacheEntry>();
-
-  /**
-   * Effective workspace confinement of the *calling* bot (issue #455 guardrails):
-   * returns whether its workspace is narrowed and the resolved workspaceRoot it
-   * may hand down to teammate bots.
-   */
-  private resolveCallerWorkspaceScope(callerAgentId: string | undefined): { scoped: boolean; root: string | null } {
-    if (!callerAgentId) return { scoped: false, root: null };
-    try {
-      const ws = this.boxManager.resolveHostWorkspaceForAgent(callerAgentId);
-      if (!ws.scoped) return { scoped: false, root: null };
-      // Resolve symlinks so containment compares real paths.
-      return { scoped: true, root: resolveLongestExistingRealPath(path.resolve(ws.workspaceRoot)) };
-    } catch {
-      // Fail closed: an unexpected lookup error must never bypass confinement.
-      return { scoped: true, root: null };
-    }
-  }
 
   constructor(
     private readonly db: HostDatabase,
@@ -701,6 +497,18 @@ export class AgentKernel {
       };
     };
     this.groupOrchestrator = new GroupOrchestrator(db);
+    this.agentMessages = new AgentMessages({
+      db, bus, turns: this.turns,
+      runHiddenTurn: (...args) => this.runHiddenTurn(...args),
+      runFollowUpTurn: (...args) => this.runFollowUpTurn(...args),
+    });
+    this.groupTurns = new GroupTurns({
+      db, router, groupOrchestrator: this.groupOrchestrator, turns: this.turns,
+      pendingWorkLedger: this.pendingWorkLedger,
+      isDemoLlmMode: () => this.isDemoLlmMode(),
+      runBotLoop: (...args) => this.runBotLoop(...args),
+      executeTurn: (...args) => this.executeTurn(...args),
+    });
     this.proactive = new ProactiveEngine(db);
     this.proactive.setTriggerHandler(async (agentId, userId, promptHint) => {
       await this.runHiddenTurn(agentId, userId, promptHint, { role: 'parent' });
@@ -860,338 +668,19 @@ export class AgentKernel {
             { ownerUserId, agentId },
           );
         },
-        createAgentFn: ({ userId, callerAgentId, workspaceDir, name, title, description, instructions, avatarShape, avatarColor, avatarStyle, kickstart }) => {
-          const cleanName = name.trim() || 'Assistant';
-          const now = Date.now();
-          const id = `bot-${uuid().slice(0, 12)}`;
-          // Optional per-bot workspaceDir: admin-only, validated BEFORE the agent
-          // is inserted so an invalid path never leaves an orphan agent record.
-          let nextWorkspaceDir: string | null = null;
-          if (workspaceDir !== undefined) {
-            const callerRole = this.db.getUserById(userId)?.role ?? 'member';
-            if (callerRole !== 'admin') return { ok: false, error: 'workspaceDir requires an admin caller' };
-            const scope = this.resolveCallerWorkspaceScope(callerAgentId);
-            const wantsDir = typeof workspaceDir === 'string' && workspaceDir.trim() ? workspaceDir.trim() : null;
-            if (scope.scoped) {
-              if (!wantsDir) {
-                return {
-                  ok: false,
-                  error: 'A workspace-restricted bot must assign a workspaceDir inside its own workspace root when creating a teammate bot',
-                };
-              }
-              if (
-                !scope.root ||
-                !isSubPathOrSame(resolveLongestExistingRealPath(path.resolve(wantsDir)), resolveLongestExistingRealPath(scope.root))
-              ) {
-                return {
-                  ok: false,
-                  error: `workspaceDir must stay inside the caller bot's workspace root (${scope.root ?? 'unknown'})`,
-                };
-              }
-            }
-            if (wantsDir) {
-              try {
-                nextWorkspaceDir = this.boxManager.validateBotWorkspaceDirForBot(id, wantsDir);
-              } catch (err) {
-                return { ok: false, error: err instanceof Error ? err.message : String(err) };
-              }
-            }
-          }
-          const rec: AgentRecord = {
-            id,
-            ownerUserId: userId,
-            name: cleanName,
-            title: title ?? '',
-            description: description ?? '',
-            instructions: instructions ?? '',
-            role: 'assistant',
-            avatarPath: null,
-            avatarVersion: 1,
-            avatarShape: avatarShape || KERNEL_ORGANIC_SHAPES[kernelNameHash(cleanName) % KERNEL_ORGANIC_SHAPES.length]!,
-            avatarColor: avatarColor || KERNEL_ORGANIC_COLORS[(kernelNameHash(`color:${cleanName}`) >>> 3) % KERNEL_ORGANIC_COLORS.length]!,
-            avatarStyle: normalizeAvatarStyle(avatarStyle),
-            isActive: false,
-            isRunning: false,
-            isComposingMessage: false,
-            hasUnread: false,
-            unreadCount: 0,
-            lastViewedAtMs: now,
-            lastActivityAtMs: now,
-            awaitingUserResponse: null,
-            activeProgress: null,
-            notificationsEnabled: true,
-            notifyOnUpdatesEnabled: true,
-            isHiddenFromSidebar: false,
-            origin: 'agent',
-            isGroup: false,
-            voice: {},
-            createdAtMs: now,
-            updatedAtMs: now,
-          };
-          this.db.insertAgent(rec);
-          if (nextWorkspaceDir) {
-            try {
-              const ws = this.boxManager.setBotWorkspaceDir(id, nextWorkspaceDir);
-              nextWorkspaceDir = ws.workspaceDir;
-            } catch (err) {
-              // Validation already passed, so this is unexpected: roll the agent back
-              // before anything was published to clients.
-              this.db.deleteAgents([id]);
-              this.resetAgentRuntime(id, { deleted: true });
-              return { ok: false, error: err instanceof Error ? err.message : String(err) };
-            }
-          }
-          const summary = this.db.toAgentSummary(this.db.getAgentRecord(id) ?? rec, false);
-          if (nextWorkspaceDir) {
-            this.bus.publish('forever-box', {
-              agentId: id,
-              executionBoxId: this.boxManager.getBotBinding(id),
-              workspaceDir: nextWorkspaceDir,
-              updatedAtMs: Date.now(),
-            });
-          }
-          this.bus.publish('agent-upserted', { activeAgentId: id, agent: summary }, { ownerUserId: userId, agentId: id });
-          this.bus.publishAgentsSnapshot(userId);
-          if (kickstart === true) {
-            this.scheduleOnboarding(id, userId, { force: true });
-          }
-          return { ok: true, agent: summary as unknown as Record<string, unknown>, workspaceDir: nextWorkspaceDir };
-        },
-        updateAgentFn: ({ userId, callerAgentId, workspaceDir, agentId: targetId, name, title, description, instructions, avatarShape, avatarColor, avatarStyle, notifyOnUpdatesEnabled, isHiddenFromSidebar, voiceId, voiceSpeed, voiceLanguage }) => {
-          const userRole = this.db.getUserById(userId)?.role ?? 'member';
-          const existing = this.db.canUserAccessAgent(userId, userRole, targetId);
-          if (!existing) return { ok: false, error: `Agent not found or inaccessible: ${targetId}` };
-          // Optional per-bot workspaceDir override (issue #455): validate first, persist after.
-          let nextWorkspaceDir: string | null | undefined;
-          if (workspaceDir !== undefined) {
-            const targetOwnerRole = this.db.getUserById(existing.ownerUserId)?.role ?? 'member';
-            if (userRole !== 'admin' || targetOwnerRole !== 'admin') {
-              return { ok: false, error: 'workspaceDir requires an admin caller and an admin-owned target bot' };
-            }
-            const wantsDir = typeof workspaceDir === 'string' && workspaceDir.trim() ? workspaceDir.trim() : null;
-            const callerScope = this.resolveCallerWorkspaceScope(callerAgentId);
-            if (callerScope.scoped) {
-              const isSelf = Boolean(callerAgentId) && callerAgentId === targetId;
-              if (isSelf) {
-                return { ok: false, error: 'A workspace-restricted bot cannot change its own workspaceDir' };
-              }
-              if (wantsDir) {
-                if (
-                  !callerScope.root ||
-                  !isSubPathOrSame(
-                    resolveLongestExistingRealPath(path.resolve(wantsDir)),
-                    resolveLongestExistingRealPath(callerScope.root),
-                  )
-                ) {
-                  return {
-                    ok: false,
-                    error: `workspaceDir must stay inside the caller bot's workspace root (${callerScope.root ?? 'unknown'})`,
-                  };
-                }
-              } else {
-                // Clearing an override widens the teammate to the effective root it
-                // falls back to: shared -> hostWorkspaceDir, isolated -> its own dir.
-                // Compare THAT root (not the old override) with the caller's root.
-                const wsCfg = this.boxManager.getConfig();
-                const postClearRoot =
-                  wsCfg.hostWorkspaceIsolation === 'isolated'
-                    ? path.join(wsCfg.hostWorkspaceDir, targetId)
-                    : wsCfg.hostWorkspaceDir;
-                const realPostClear = resolveLongestExistingRealPath(path.resolve(postClearRoot));
-                const realCaller = callerScope.root ? resolveLongestExistingRealPath(callerScope.root) : null;
-                const widened = !realCaller || !isSubPathOrSame(realPostClear, realCaller);
-                if (widened) {
-                  return { ok: false, error: "Clearing this bot's workspaceDir would widen it outside the caller bot's workspace root" };
-                }
-              }
-            }
-            if (wantsDir) {
-              try {
-                nextWorkspaceDir = this.boxManager.validateBotWorkspaceDirForBot(targetId, wantsDir);
-              } catch (err) {
-                return { ok: false, error: err instanceof Error ? err.message : String(err) };
-              }
-            } else {
-              nextWorkspaceDir = null;
-            }
-          }
-          const patch: Partial<AgentRecord> = {};
-          if (name !== undefined && name.trim()) patch.name = name.trim().slice(0, 120);
-          if (title !== undefined) patch.title = title;
-          if (description !== undefined) patch.description = description;
-          if (instructions !== undefined) patch.instructions = instructions;
-          if (avatarShape !== undefined && avatarShape) patch.avatarShape = avatarShape;
-          if (avatarColor !== undefined && avatarColor) patch.avatarColor = avatarColor;
-          if (avatarStyle !== undefined && avatarStyle) patch.avatarStyle = normalizeAvatarStyle(avatarStyle);
-          if (notifyOnUpdatesEnabled !== undefined) patch.notifyOnUpdatesEnabled = notifyOnUpdatesEnabled;
-          if (isHiddenFromSidebar !== undefined) patch.isHiddenFromSidebar = isHiddenFromSidebar;
-          if (voiceId !== undefined || voiceSpeed !== undefined || voiceLanguage !== undefined) {
-            const nextVoice: Record<string, unknown> = { ...(existing.voice ?? {}) };
-            if (typeof voiceId === 'string' && voiceId.trim()) {
-              nextVoice.id = voiceId.trim();
-              nextVoice.voiceId = voiceId.trim();
-            }
-            if (typeof voiceSpeed === 'number' && Number.isFinite(voiceSpeed)) {
-              nextVoice.speed = Math.round(Math.max(0.5, Math.min(2.0, voiceSpeed)) * 100) / 100;
-            }
-            if (typeof voiceLanguage === 'string') {
-              nextVoice.language = voiceLanguage.trim();
-            }
-            patch.voice = nextVoice;
-          }
-          const updated = this.db.updateAgentFields(targetId, patch);
-          if (!updated) return { ok: false, error: `Agent not found: ${targetId}` };
-          if (nextWorkspaceDir !== undefined) {
-            try {
-              const ws = this.boxManager.setBotWorkspaceDir(targetId, nextWorkspaceDir);
-              nextWorkspaceDir = ws.workspaceDir;
-              this.bus.publish('forever-box', {
-                agentId: targetId,
-                executionBoxId: this.boxManager.getBotBinding(targetId),
-                workspaceDir: ws.workspaceDir,
-                updatedAtMs: Date.now(),
-              });
-            } catch (err) {
-              return { ok: false, error: err instanceof Error ? err.message : String(err) };
-            }
-          }
-          const summary = this.db.toAgentSummary(updated, false);
-          this.bus.publish('agent-upserted', { activeAgentId: targetId, agent: summary }, { ownerUserId: updated.ownerUserId, agentId: targetId });
-          return {
-            ok: true,
-            agent: summary as unknown as Record<string, unknown>,
-            ...(nextWorkspaceDir !== undefined ? { workspaceDir: nextWorkspaceDir } : {}),
-          };
-        },
-        deleteAgentFn: ({ userId, agentId: targetId }) => {
-          if (targetId === 'main') return { ok: false, error: 'Cannot delete the primary main bot' };
-          const existing = this.db.canUserAccessAgent(userId, 'member', targetId);
-          if (!existing) return { ok: false, error: `Agent not found or inaccessible: ${targetId}` };
-          this.interruptAgentRun(targetId, { discardSteers: true });
-          const deletedIds = this.db.deleteAgents([targetId]);
-          if (deletedIds.length === 0) return { ok: false, error: `Failed to delete agent: ${targetId}` };
-          for (const id of deletedIds) this.resetAgentRuntime(id, { deleted: true });
-          this.bus.publish('agent-deleted', { id: targetId }, { ownerUserId: existing.ownerUserId });
-          this.bus.publishAgentsSnapshot(existing.ownerUserId);
-          return { ok: true, deleted: true };
-        },
-        updateAvatarFn: ({ userId, agentId: targetId, imageBytes, mimeType }) => {
-          const existing = this.db.canUserAccessAgent(userId, 'member', targetId);
-          if (!existing) return { ok: false, error: `Agent not found or inaccessible: ${targetId}` };
-          const ext = mimeType === 'image/jpeg' ? 'jpg' : mimeType === 'image/webp' ? 'webp' : 'png';
-          const dir = path.join(this.db.agentsDir, targetId);
-          fs.mkdirSync(dir, { recursive: true });
-          const outPath = path.join(dir, `avatar.${ext}`);
-          fs.writeFileSync(outPath, imageBytes);
-          const nextVersion = (existing.avatarVersion ?? 0) + 1;
-          const updated = this.db.updateAgentFields(targetId, { avatarPath: outPath, avatarVersion: nextVersion });
-          if (updated) {
-            this.bus.publish(
-              'agent-upserted',
-              { activeAgentId: targetId, agent: this.db.toAgentSummary(updated, false) },
-              { ownerUserId: updated.ownerUserId, agentId: targetId },
-            );
-          }
-          return { ok: true, avatarVersion: nextVersion };
-        },
-        createGroupFn: ({ userId, name, description, memberAgentIds }) => {
-          const validMembers: string[] = [];
-          for (const mid of memberAgentIds) {
-            const rec = this.db.canUserAccessAgent(userId, 'member', mid);
-            if (!rec || rec.isGroup) return { ok: false, error: `Unknown or invalid member bot: ${mid}` };
-            validMembers.push(mid);
-          }
-          if (validMembers.length === 0 || validMembers.length > 6) {
-            return { ok: false, error: 'Group requires 1 to 6 non-group bot members' };
-          }
-          const now = Date.now();
-          const id = `grp-${uuid().slice(0, 12)}`;
-          const rec: AgentRecord = {
-            id,
-            ownerUserId: userId,
-            name: name.trim() || 'Group Chat',
-            title: 'Group Chat',
-            description: description ?? '',
-            instructions: '',
-            role: 'assistant',
-            avatarPath: null,
-            avatarVersion: 1,
-            avatarShape: KERNEL_ORGANIC_SHAPES[kernelNameHash(name) % KERNEL_ORGANIC_SHAPES.length]!,
-            avatarColor: KERNEL_ORGANIC_COLORS[(kernelNameHash(`color:${name}`) >>> 3) % KERNEL_ORGANIC_COLORS.length]!,
-            avatarStyle: 'orb',
-            isActive: false,
-            isRunning: false,
-            isComposingMessage: false,
-            hasUnread: false,
-            unreadCount: 0,
-            lastViewedAtMs: now,
-            lastActivityAtMs: now,
-            awaitingUserResponse: null,
-            activeProgress: null,
-            notificationsEnabled: true,
-            notifyOnUpdatesEnabled: true,
-            isHiddenFromSidebar: false,
-            origin: 'agent',
-            isGroup: true,
-            voice: {},
-            createdAtMs: now,
-            updatedAtMs: now,
-          };
-          this.db.insertAgent(rec, validMembers);
-          const summary = this.db.toAgentSummary(rec, false);
-          this.bus.publish('agent-upserted', { activeAgentId: id, agent: summary }, { ownerUserId: userId, agentId: id });
-          this.bus.publishAgentsSnapshot(userId);
-          return { ok: true, group: summary as unknown as Record<string, unknown> };
-        },
-        manageGroupMembersFn: ({ userId, groupId, action, memberAgentIds }) => {
-          const groupRec = this.db.canUserAccessAgent(userId, 'member', groupId);
-          if (!groupRec || !groupRec.isGroup) {
-            return { ok: false, error: `Group not found or inaccessible: ${groupId}` };
-          }
-          const current = new Set(this.db.getGroupMemberIds(groupId));
-          const validatedTargets: string[] = [];
-          for (const mid of memberAgentIds) {
-            if (action === 'remove') {
-              validatedTargets.push(mid);
-              continue;
-            }
-            const rec = this.db.canUserAccessAgent(userId, 'member', mid);
-            if (!rec || rec.isGroup || rec.ownerUserId !== groupRec.ownerUserId) {
-              return { ok: false, error: `Unknown or invalid member bot: ${mid}` };
-            }
-            validatedTargets.push(mid);
-          }
-          let nextIds: string[];
-          if (action === 'add') {
-            for (const mid of validatedTargets) current.add(mid);
-            nextIds = [...current];
-          } else if (action === 'remove') {
-            for (const mid of validatedTargets) current.delete(mid);
-            nextIds = [...current];
-          } else {
-            nextIds = [...new Set(validatedTargets)];
-          }
-          if (nextIds.length === 0 || nextIds.length > 6) {
-            return { ok: false, error: `Group must keep 1 to 6 members (got ${nextIds.length})` };
-          }
-          this.db.setGroupMembers(groupId, nextIds);
-          const updated = this.db.updateAgentFields(groupId, { updatedAtMs: Date.now() });
-          if (updated) {
-            this.bus.publish(
-              'agent-upserted',
-              { activeAgentId: groupId, agent: this.db.toAgentSummary(updated, false) },
-              { ownerUserId: updated.ownerUserId, agentId: groupId },
-            );
-          }
-          return { ok: true, memberIds: nextIds };
-        },
+        ...createAgentToolHooks({
+          db, bus, boxManager,
+          resetAgentRuntime: (...args) => this.resetAgentRuntime(...args),
+          interruptAgentRun: (...args) => this.interruptAgentRun(...args),
+          scheduleOnboarding: (...args) => this.scheduleOnboarding(...args),
+        }),
         postToGroupFn: ({ fromAgentId, userId, groupId, message, triggerReplies, replyTo, conversationAgentId }) => {
           const groupRec = this.db.canUserAccessAgent(userId, 'member', groupId);
           if (!groupRec || !groupRec.isGroup) {
             return { ok: false, error: `Group not found or inaccessible: ${groupId}` };
           }
           const sender = this.db.getAgentRecord(fromAgentId);
-          const entry = this.appendGroupPost(groupRec, { id: fromAgentId, name: sender?.name ?? fromAgentId }, message, replyTo);
+          const entry = this.agentMessages.appendGroupPost(groupRec, { id: fromAgentId, name: sender?.name ?? fromAgentId }, message, replyTo);
           // During its own turn in this group, the members a post mentions are woken by that turn.
           const inOwnTurn = conversationAgentId === groupId && !!this.turns.current(groupId);
           if (triggerReplies && !inOwnTurn) {
@@ -1263,6 +752,15 @@ export class AgentKernel {
       resumeAfterCard: (...args) => this.resumeAfterCard(...args),
       webhooks: this.webhooks, results: this.results,
     });
+    this.toolBatchDeps = {
+      db, bus, connectors, router,
+      autoReviewCache: this.autoReviewCache, toolJournal: this.toolJournal, turnSteer: this.turnSteer,
+      history: this.history, pendingWorkLedger: this.pendingWorkLedger, results: this.results,
+      toolSpills: this.toolSpills, workingState: this.workingState,
+      approvals: this.approvals, pendingBatches: this.pendingBatches,
+      publishToolArtifacts: (...args) => this.publishToolArtifacts(...args),
+      collectVisionFrames: (result) => this.collectVisionFrames(result),
+    };
     this.workerLoop = new WorkerLoop({
       db, router, connectors, observations: this.observations, workerActivity: this.workerActivity,
       voiceActivity: this.voiceActivity, prompts: this.prompts, tools: this.tools,
@@ -1423,29 +921,6 @@ export class AgentKernel {
     return this.turnSteer.trySteer(agentId, { text: prompt });
   }
 
-  private appendGroupPost(
-    group: AgentRecord,
-    author: { id: string; name: string },
-    content: string,
-    replyTo?: string,
-  ): TolerantTranscriptEntry {
-    const entry = this.db.appendTranscriptEntry(group.id, {
-      kind: 'send-message',
-      id: `send-${uuid().slice(0, 12)}`,
-      streaming: false,
-      author: { id: author.id, name: author.name, kind: 'agent' },
-      ...(replyTo ? { replyTo } : {}),
-      message: { type: 'text', content },
-      timestampMs: Date.now(),
-    });
-    this.bus.publish(
-      'transcript',
-      { type: 'appended', agentId: group.id, entry },
-      { ownerUserId: group.ownerUserId, agentId: group.id },
-    );
-    return entry;
-  }
-
   sendAgentMessage(params: {
     fromAgentId: string;
     userId: string;
@@ -1465,135 +940,7 @@ export class AgentKernel {
     recipientEntryId?: string;
     dispatched?: boolean;
   } {
-    const sender = this.db.getAgentRecord(params.fromAgentId);
-    if (!sender) return { ok: false, error: `unknown sender agent: ${params.fromAgentId}` };
-
-    let target: AgentRecord | null = null;
-    if (params.toAgentId) {
-      target = this.db.getAgentRecord(params.toAgentId);
-    } else if (params.toAgentName) {
-      const needle = params.toAgentName.trim().toLowerCase();
-      const candidates = this.db.listAgentRecordsForUser(sender.ownerUserId, 'member');
-      target = candidates.find((a) => a.name.toLowerCase() === needle) ?? null;
-    }
-
-    if (!target || (target.ownerUserId !== sender.ownerUserId && target.ownerUserId !== params.userId)) {
-      return { ok: false, error: 'Target agent not found' };
-    }
-    if (target.id === sender.id) {
-      return { ok: false, error: 'Cannot send message to self' };
-    }
-
-    let text = params.message.trim();
-    if (!text) return { ok: false, error: 'message is required' };
-
-    const now = Date.now();
-    const recentEntries = this.db.getTranscriptTail(sender.id, undefined, 24).entries;
-    let checkedIncoming = false;
-    let checkedOutbound = false;
-    for (let i = recentEntries.length - 1; i >= 0 && (!checkedIncoming || !checkedOutbound); i--) {
-      const entry = recentEntries[i];
-      if (!entry || entry.kind !== 'message') continue;
-      const entryTs = typeof entry.timestampMs === 'number' ? entry.timestampMs : 0;
-      const entryContent =
-        typeof (entry as { content?: unknown }).content === 'string'
-          ? (entry as { content: string }).content.trim()
-          : '';
-      const fromId = (entry as { fromAgent?: { id?: string } }).fromAgent?.id;
-      const toId = (entry as { toAgent?: { id?: string } }).toAgent?.id;
-      if (!checkedIncoming && fromId === target.id) {
-        checkedIncoming = true;
-        if (entryTs > 0 && now - entryTs < 10 * 60_000 && text === entryContent) {
-          const fallback = params.fallbackContent?.trim();
-          if (fallback && fallback !== entryContent) {
-            text = fallback;
-          } else {
-            return {
-              ok: false,
-              error: 'Refused to echo back the exact incoming message verbatim to its sender. Send your actual response or result instead.',
-            };
-          }
-        }
-      }
-      if (!checkedOutbound && toId === target.id) {
-        checkedOutbound = true;
-        if (entryTs > 0 && now - entryTs < 10_000 && text === entryContent) {
-          return {
-            ok: false,
-            error: 'Duplicate message to the same agent suppressed within 10s window.',
-          };
-        }
-      }
-    }
-
-    // Work between members of a group happens in the group, where the user can follow it: from a group
-    // turn, a message to another member is posted there as an @mention instead of to its 1:1 chat.
-    const room = params.conversationAgentId ? this.db.getAgentRecord(params.conversationAgentId) : null;
-    if (room?.isGroup && params.dispatchTurn !== false) {
-      const memberIds = this.db.getGroupMemberIds(room.id);
-      if (memberIds.includes(sender.id) && memberIds.includes(target.id)) {
-        const entry = this.appendGroupPost(room, sender, `@${target.name} ${text}`);
-        // The running group turn hands over to the members its posts mention. Without one, start it.
-        if (!this.turns.current(room.id)) {
-          void this.runHiddenTurn(room.id, params.userId, `[Message from ${sender.name}]: ${text}`, {
-            groupSpeakerIds: [target.id],
-          });
-        }
-        return { ok: true, fromAgentId: sender.id, toAgentId: target.id, senderEntryId: entry.id, dispatched: true };
-      }
-    }
-
-    const fromAgent = { id: sender.id, name: sender.name, kind: 'agent' as const };
-    const toAgent = { id: target.id, name: target.name, kind: 'agent' as const };
-
-    const senderEntry = this.db.appendTranscriptEntry(sender.id, {
-      kind: 'message',
-      id: `msg-${uuid().slice(0, 12)}`,
-      role: 'assistant',
-      content: text,
-      toAgent,
-      isStreaming: false,
-      timestampMs: now,
-    });
-    const updatedSender = this.db.updateAgentFields(sender.id, { lastActivityAtMs: now });
-    this.bus.publish('transcript', { type: 'appended', agentId: sender.id, entry: senderEntry }, { ownerUserId: sender.ownerUserId, agentId: sender.id });
-    if (updatedSender) {
-      this.bus.publish('agent-upserted', { activeAgentId: sender.id, agent: this.db.toAgentSummary(updatedSender, false) }, { ownerUserId: updatedSender.ownerUserId, agentId: sender.id });
-    }
-
-    const recipientEntry = this.db.appendTranscriptEntry(target.id, {
-      kind: 'message',
-      id: `msg-${uuid().slice(0, 12)}`,
-      role: 'assistant',
-      content: text,
-      fromAgent,
-      isStreaming: false,
-      timestampMs: now,
-    });
-    const shouldDispatch = params.dispatchTurn !== false;
-    const activeForegroundView = Boolean(target.isActive && this.bus.hasForegroundClient(target.ownerUserId));
-    const markTargetUnreadNow = !shouldDispatch && !activeForegroundView;
-    const updatedTarget = this.db.updateAgentFields(target.id, {
-      lastActivityAtMs: now,
-      ...(markTargetUnreadNow ? { hasUnread: true, unreadCount: target.unreadCount + 1 } : {}),
-    });
-    this.bus.publish('transcript', { type: 'appended', agentId: target.id, entry: recipientEntry }, { ownerUserId: target.ownerUserId, agentId: target.id });
-    if (updatedTarget) {
-      this.bus.publish('agent-upserted', { activeAgentId: target.id, agent: this.db.toAgentSummary(updatedTarget, false) }, { ownerUserId: updatedTarget.ownerUserId, agentId: target.id });
-    }
-
-    if (shouldDispatch) {
-      this.runFollowUpTurn(target.id, target.ownerUserId, text, { preserveUnread: true });
-    }
-
-    return {
-      ok: true,
-      fromAgentId: sender.id,
-      toAgentId: target.id,
-      senderEntryId: senderEntry.id,
-      recipientEntryId: recipientEntry.id,
-      dispatched: shouldDispatch,
-    };
+    return this.agentMessages.sendAgentMessage(params);
   }
 
   sendPrompt(input: SendPromptInput): { accepted: true } {
@@ -2239,7 +1586,7 @@ export class AgentKernel {
 
     try {
       if (agent.isGroup) {
-        totalUsage = await this.runGroupSpeakers(agent, userId, promptText, requestId, turn, regeneratedFromEntryId, effectiveTurnOpts);
+        totalUsage = await this.groupTurns.runGroupSpeakers(agent, userId, promptText, requestId, turn, regeneratedFromEntryId, effectiveTurnOpts);
       } else {
         totalUsage = await this.runBotLoop(agent, agent, userId, requestId, turn, false, regeneratedFromEntryId, effectiveTurnOpts);
       }
@@ -2463,208 +1810,6 @@ export class AgentKernel {
         this.invalidateSentPrefixState(agentId);
       }
     }
-  }
-
-  /** The members a group turn starts with. Empty when the ones it was meant for are gone or done. */
-  private async resolveFirstGroupWave(
-    group: AgentRecord,
-    promptText: string,
-    signal: AbortSignal,
-    turnOpts?: TurnOptions,
-  ): Promise<{ wave: Array<{ speaker: AgentRecord; hop: number; addressedBy: string[] }>; silentSkip: boolean }> {
-    const relay = turnOpts?.groupRelay;
-    if (relay) {
-      const postedSince = new Set(this.db.listBotPostsAfterSeq(group.id, relay.afterSeq).map((post) => post.authorId));
-      const wave = relay.wave.flatMap(({ speakerId, hop, addressedBy }) =>
-        postedSince.has(speakerId)
-          ? []
-          : this.groupOrchestrator.selectMembers(group, [speakerId]).map((speaker) => ({ speaker, hop, addressedBy })),
-      );
-      return { wave, silentSkip: false };
-    }
-    if (turnOpts?.groupSpeakerIds) {
-      const speakers = this.groupOrchestrator.selectMembers(group, turnOpts.groupSpeakerIds);
-      return { wave: speakers.map((speaker) => ({ speaker, hop: 1, addressedBy: [] })), silentSkip: false };
-    }
-    const meta = this.groupOrchestrator.selectInitialSpeakersWithMeta(group, promptText);
-    let chosenSpeakers = meta.speakers;
-    if (!meta.explicit && meta.members.length > 0 && !this.isDemoLlmMode()) {
-      const gate = await this.router.resolveDecisionProvider({ scenario: 'decisionGate' }).catch(() => null);
-      if (gate && gate.provider.kind !== 'openai-moderation') {
-        const recentEntries = this.db.getTranscriptTail(group.id, undefined, 6).entries;
-        const recentContext = recentEntries
-          .filter((e) => e.kind === 'message' || e.kind === 'send-message')
-          .map((e) => {
-            const msg = e as { role?: string; content?: string; message?: { content?: string }; author?: { name?: string } };
-            const who = msg.author?.name || msg.role || 'member';
-            return `${who}: ${(msg.content ?? msg.message?.content ?? '').slice(0, 200)}`;
-          })
-          .join('\n');
-        const arb = await arbitrateUnmentionedGroupSpeakers(gate.provider, {
-          members: meta.members,
-          promptText,
-          recentContext,
-          signal,
-        });
-        this.router.recordDecisionLog({
-          agentId: group.id,
-          scenario: 'groupArbitration',
-          providerId: gate.providerId,
-          model: gate.model,
-          ok: arb.action !== 'fallback',
-          label: arb.label,
-          ...(arb.latencyMs !== undefined ? { latencyMs: arb.latencyMs } : {}),
-        });
-        if (arb.action === 'silent') {
-          return { wave: [], silentSkip: true };
-        }
-        if (arb.action === 'speak' && arb.speakers.length > 0) {
-          chosenSpeakers = arb.speakers;
-        }
-      }
-    }
-    return { wave: chosenSpeakers.map((speaker) => ({ speaker, hop: 1, addressedBy: [] })), silentSkip: false };
-  }
-
-  private async runGroupSpeakers(
-    group: AgentRecord,
-    userId: string,
-    promptText: string,
-    requestId: string,
-    turn: TurnGeneration,
-    regeneratedFromEntryId?: string,
-    turnOpts?: TurnOptions,
-  ): Promise<Usage> {
-    const { signal } = turn;
-    turn.assertLive();
-    const first = await this.resolveFirstGroupWave(group, promptText, signal, turnOpts);
-    let currentWave = first.wave;
-    const agg: Usage = { input: 0, output: 0, cacheRead: 0, reasoning: 0 };
-    if (first.silentSkip) {
-      return agg;
-    }
-    if (currentWave.length === 0) {
-      if (turnOpts?.groupRelay || turnOpts?.groupSpeakerIds) return agg;
-      return this.runBotLoop(group, group, userId, requestId, turn, true, regeneratedFromEntryId, turnOpts);
-    }
-
-    let totalPosts = turnOpts?.groupRelay?.posts ?? 0;
-    let ranWave = false;
-
-    while (currentWave.length > 0 && totalPosts < this.groupOrchestrator.maxPostsPerTurn) {
-      if (signal.aborted) break;
-      // A relay can run for hours. Between two steps a waiting turn (a user message, usually) goes first
-      // and the relay continues behind it. Every turn runs a wave before it yields, so two cannot stall.
-      if (ranWave && this.turns.queued(group.id) > 0) {
-        this.continueGroupRelay(group.id, userId, promptText, turnOpts?.role, {
-          wave: currentWave.map(({ speaker, hop, addressedBy }) => ({ speakerId: speaker.id, hop, addressedBy })),
-          posts: totalPosts,
-          afterSeq: this.db.nextSeq(group.id) - 1,
-        });
-        return agg;
-      }
-      ranWave = true;
-      if (turnOpts?.pendingWorkKey) {
-        this.pendingWorkLedger.setTurnSpeakers(
-          turnOpts.pendingWorkKey,
-          currentWave.map((item) => item.speaker.id),
-        );
-      }
-
-      const nextWave: typeof currentWave = [];
-      const notStarted = new Set(currentWave.map((item) => item.speaker.id));
-      for (const batch of planWaveBatches(currentWave)) {
-        if (signal.aborted || totalPosts >= this.groupOrchestrator.maxPostsPerTurn) break;
-        const remainingBudget = this.groupOrchestrator.maxPostsPerTurn - totalPosts;
-        const sliced = batch.slice(0, remainingBudget);
-        for (const item of sliced) notStarted.delete(item.speaker.id);
-        const batchStartSeq = this.db.nextSeq(group.id) - 1;
-
-        const results = await runOrderedWave(sliced, ({ speaker, addressedBy }) =>
-          this.runBotLoop(
-            group,
-            speaker,
-            userId,
-            requestId,
-            turn,
-            true,
-            regeneratedFromEntryId,
-            // The turn's own hidden prompt was for the members it started with.
-            addressedBy.length > 0
-              ? {
-                  ...turnOpts,
-                  hiddenPrompt: `[Group relay] ${addressedBy.join(', ')} addressed you in this group. Take your step from the latest messages above. If nothing is left for you to do, stay silent with empty text or exact NO_REPLY.`,
-                }
-              : turnOpts,
-          ),
-        );
-        const batchPosts = this.db.listBotPostsAfterSeq(group.id, batchStartSeq);
-
-        let firstWaveError: unknown;
-        let anySucceededInWave = false;
-        for (const res of results) {
-          const { speaker, hop } = res.speaker;
-          if (!res.ok) {
-            if (firstWaveError === undefined) firstWaveError = res.error;
-            continue;
-          }
-          anySucceededInWave = true;
-          const u = res.value;
-          agg.input += u.input;
-          agg.output += u.output;
-          agg.cacheRead = (agg.cacheRead ?? 0) + (u.cacheRead ?? 0);
-          agg.reasoning = (agg.reasoning ?? 0) + (u.reasoning ?? 0);
-
-          // Every post counts: a member may hand over first and add a remark after it.
-          const texts = batchPosts
-            .filter((post) => post.authorId === speaker.id && !isSilentGroupReply(post.text))
-            .map((post) => post.text);
-          if (texts.length === 0) continue;
-          totalPosts += texts.length;
-
-          const followUps = this.groupOrchestrator.extractFollowUpMentions(group, speaker.id, texts.join('\n'), hop);
-          for (const nextSpeaker of followUps) {
-            // A member whose turn in this wave is still to come reads the message there.
-            if (notStarted.has(nextSpeaker.id)) continue;
-            const queued = nextWave.find((n) => n.speaker.id === nextSpeaker.id);
-            if (queued) queued.addressedBy.push(speaker.name);
-            else nextWave.push({ speaker: nextSpeaker, hop: hop + 1, addressedBy: [speaker.name] });
-          }
-        }
-        if (!signal.aborted && totalPosts === 0 && !anySucceededInWave && firstWaveError !== undefined && nextWave.length === 0) {
-          throw firstWaveError;
-        }
-      }
-      currentWave = nextWave;
-    }
-    if (currentWave.length > 0 && !signal.aborted) {
-      console.warn(
-        `[rokbot-host] group ${group.id}: ${currentWave.length} member(s) still addressed after ${totalPosts} posts; waiting for the user`,
-      );
-    }
-    return agg;
-  }
-
-  /** Queue the rest of a group relay behind the turns already waiting. */
-  private continueGroupRelay(
-    groupId: string,
-    userId: string,
-    promptText: string,
-    role: PromptRole | undefined,
-    groupRelay: GroupRelay,
-  ): void {
-    const pendingWorkKey = this.pendingWorkLedger.beginTurn(
-      groupId,
-      `queued-${uuid().slice(0, 12)}`,
-      promptText,
-      Date.now(),
-      {
-        userId,
-        role: role === 'automation' ? 'automation' : 'parent',
-        speakerIds: groupRelay.wave.map((item) => item.speakerId),
-      },
-    );
-    void this.executeTurn(groupId, userId, promptText, undefined, { role, pendingWorkKey, groupRelay });
   }
 
   private resolvePromptBoxEnv(agentId: string, userId?: string) {
@@ -2895,96 +2040,13 @@ export class AgentKernel {
         signal,
       });
       turn.assertLive();
-      const laneHint =
-        laneCls.lane === 'CONTINUE_WORKER' && sticky
-          ? `Suggested lane: CONTINUE_WORKER (resume sticky worker \`${sticky.subagentId}\` via MessageWorker).`
-          : laneCls.lane === 'WORKER_EXEC'
-            ? 'Suggested lane: WORKER_EXEC (emit a brief 1-sentence reply AND call DispatchWorkerTask with background=true in this single step — skip preliminary RecallMemory/UpdateTrackedTasks; parallel DispatchWorkerTask calls are allowed).'
-            : '';
-      // Static Dual-Brain Frontdesk directive lives in PromptAssembler cohort sections so messages[0] stays pinned and KV-cache warm.
-      // Only emit lane hints for worker lanes (DIRECT_CHAT is the default), persisted as a hidden anchored runtime-context entry
-      // BEFORE the user message so Turn 2+ replays the exact byte-for-byte prefix and user message text stays unmutated.
-      if (laneHint) {
-        const laneReminder = `<system-reminder>${laneHint}</system-reminder>`;
-        const recentEntries = this.db.getActiveTranscriptAfterSeq(convId, 0, 12, { excludeTurnMarkers: true });
-        let anchorEntryId: string | undefined;
-        let existingLaneEntry: TolerantTranscriptEntry | undefined;
-        for (let k = recentEntries.length - 1; k >= 0; k--) {
-          const cand = recentEntries[k]!;
-          if (cand.kind === 'message' && (cand as { role?: string }).role === 'user' && cand.id) {
-            anchorEntryId = cand.id;
-            break;
-          }
-          if (cand.kind === 'send-message' || cand.kind === 'tool-result') break;
-        }
-        if (anchorEntryId) {
-          for (let k = recentEntries.length - 1; k >= 0; k--) {
-            const cand = recentEntries[k]!;
-            if (cand.kind === 'send-message' || cand.kind === 'tool-result') break;
-            if (
-              cand.kind === 'runtime-context' &&
-              (cand as { anchorEntryId?: string }).anchorEntryId === anchorEntryId &&
-              typeof cand.id === 'string' &&
-              cand.id.startsWith('lane-')
-            ) {
-              existingLaneEntry = cand;
-              break;
-            }
-          }
-          if (existingLaneEntry) {
-            this.db.updateTranscriptEntry(convId, {
-              ...existingLaneEntry,
-              digest: 'lane-hint',
-              content: laneReminder,
-              timestampMs: Date.now(),
-            } as unknown as TolerantTranscriptEntry);
-          } else {
-            this.db.appendTranscriptEntry(convId, {
-              kind: 'runtime-context',
-              id: `lane-${uuid().slice(0, 10)}`,
-              digest: 'lane-hint',
-              content: laneReminder,
-              anchorEntryId,
-              timestampMs: Date.now(),
-            } as unknown as TolerantTranscriptEntry);
-          }
-        }
-        let insertIdx = -1;
-        for (let mi = messages.length - 1; mi >= 0; mi--) {
-          if (messages[mi]?.role === 'user') {
-            insertIdx = mi;
-            break;
-          }
-        }
-        const reminderMsg: ChatMessage = { role: 'user', content: laneReminder };
-        if (insertIdx >= 0) {
-          // Avoid duplicating if the anchored runtime-context entry was already replayed into messages.
-          const prevMsg = messages[insertIdx - 1];
-          if (!(prevMsg?.role === 'user' && prevMsg.content === laneReminder)) {
-            messages.splice(insertIdx, 0, reminderMsg);
-          }
-        } else {
-          messages.push(reminderMsg);
-        }
-      }
+      applyDispatchHint(this.db, convId, messages, laneCls.lane, sticky);
     }
 
-    const turnStartMs = Date.now();
-    let lastUserVisibleAtMs = turnStartMs;
-    let stepsSinceLastUserVisible = 0;
-    let periodicProgressNudges = 0;
-    let sentViaToolInTurn = 0;
-    let sentViaExplicitMessageToolInTurn = 0;
-    let workAfterLastExplicitDelivery = false;
-    const deliveredViaSendToUserTexts: string[] = [];
-    const deliveredVoiceTranscripts: string[] = [];
-    let endTurnAfterToolBatch = false;
-    let deliveredUserVisibleInTurn = false;
-    let midTurnAckNudged = false;
+    const delivery = new TurnDelivery(this.turns, convId, isSilenceAllowedTurn);
     const streamingRepliesEnabled = this.db.getHostSettings(conversation.ownerUserId).streamingReplies === true;
     const turnState = new TurnStateHandle({ maxSteps: resolveMaxSteps() });
     const verificationTracker = new TurnVerificationTracker();
-    let jobReports: BackgroundJobReports | undefined;
     const explorationTracker = new ExplorationBudgetTracker();
     const repeatTracker = new RepeatToolReminderTracker();
     const timeoutSuspension = new ToolTimeoutSuspension();
@@ -3025,7 +2087,6 @@ export class AgentKernel {
     if (steerHandle) turn.setSteeringSeal(sealSteering);
     let verificationReply: string | undefined;
     let loopBrokeEarly = false;
-    let stepBudgetWarningInjected = false;
     let lastStepExecutedToolCalls = false;
     let lastStepWasCuaVisual = false;
     let pendingLengthText = '';
@@ -3101,7 +2162,7 @@ export class AgentKernel {
               steeredAny = true;
             }
             if (steeredAny) {
-              jobReports = undefined;
+              delivery.resetJobReports();
               unbackedPromiseNudged = false;
               explorationTracker.reset();
               repeatTracker.reset();
@@ -3224,9 +2285,8 @@ export class AgentKernel {
       const offeredToolNames = frontdeskResolved
         ? frontdeskResolved.offeredToolNames
         : new Set(allPermittedTools.map((t) => t.name));
-      const toolPrefetcher = new StreamingToolPrefetcher<ToolExecutionResult>({
-        maxConcurrency: 8,
-        isReadOnly: (tc) => this.tools.isReadOnlyTool(speaker.id, tc.name, tc.arguments, { userId }),
+      const stepTools = createStepTools(this.tools, {
+        speaker, userId, convId, requestId, author, dualBrainEnabled, offeredTools, offeredToolNames, stepSignal,
       });
       const activeApiFormat = activeCandidate?.provider?.apiFormat ?? activeCandidate?.providerConfig?.apiFormat ?? '';
       const activeScope = `${activeCandidate?.providerId ?? lastCandidateInfo.providerId}\n${activeCandidate?.model ?? lastCandidateInfo.model}`;
@@ -3284,7 +2344,7 @@ export class AgentKernel {
       // A verification nudge may elicit an exact replay of the completion just
       // delivered. Buffer this retry so the duplicate never flashes over SSE.
       const suppressLiveStreamingForPostDelivery = verificationReply !== undefined ||
-        (sentViaExplicitMessageToolInTurn > 0 && !workAfterLastExplicitDelivery);
+        (delivery.explicitDeliveries > 0 && !delivery.workAfterDelivery);
       const STREAM_SSE_THROTTLE_MS = 50;
       const STREAM_DB_PERSIST_INTERVAL_MS = 500;
       let lastStreamSseAtMs = 0;
@@ -3405,12 +2465,12 @@ export class AgentKernel {
         }
 
         const currentSilentOpts = {
-          afterSend: sentViaToolInTurn > 0,
+          afterSend: delivery.toolDeliveries > 0,
           silenceAllowed: isSilenceAllowedTurn,
         };
         if (
           !streamingRepliesEnabled ||
-          (turnOpts?.isOnboarding && sentViaToolInTurn > 0) ||
+          (turnOpts?.isOnboarding && delivery.toolDeliveries > 0) ||
           suppressLiveStreamingForPostDelivery
         ) {
           textAccum += part.delta;
@@ -3422,7 +2482,7 @@ export class AgentKernel {
               }
               if (stepFirstTokenMs === null) stepFirstTokenMs = Date.now();
               if (textTs === null) textTs = Date.now();
-              if (!markedComposing && !(turnOpts?.isOnboarding && sentViaToolInTurn > 0)) {
+              if (!markedComposing && !(turnOpts?.isOnboarding && delivery.toolDeliveries > 0)) {
                 markedComposing = true;
                 this.db.updateAgentFields(convId, { isComposingMessage: true });
                 const rec = this.db.getAgentRecord(convId);
@@ -3565,30 +2625,7 @@ export class AgentKernel {
               }
             }
             toolCalls.push(event.call);
-            if (
-              offeredToolNames.has(event.call.name) &&
-              this.tools.isReadOnlyTool(speaker.id, event.call.name, event.call.arguments, { userId })
-            ) {
-              const preReview = this.tools.checkAutoReview(
-                speaker.id,
-                userId,
-                event.call.name,
-                event.call.arguments,
-                requestId,
-              );
-              const canPrefetch = !preReview.required && !preReview.blocked && !stepSignal.aborted;
-              toolPrefetcher.maybePrefetch(event.call, canPrefetch, () =>
-                this.tools.execute(speaker.id, userId, event.call.name, event.call.arguments, {
-                  conversationAgentId: convId,
-                  requestId,
-                  author,
-                  hostApproved: true,
-                  frontdeskOnly: dualBrainEnabled,
-                  sessionTools: offeredTools,
-                  signal: stepSignal,
-                }),
-              );
-            }
+            stepTools.prefetch(event.call);
           } else if (event.type === 'usage') {
             sawUsage = true;
             stepCacheReadTokens = event.usage.cacheRead;
@@ -3693,7 +2730,7 @@ export class AgentKernel {
           });
         }
       } catch (err) {
-        toolPrefetcher.discardAll();
+        stepTools.discardAll();
         if ((pivoted || stepPreemptedForSteer) && !signal.aborted) {
           this.tracer.endSpan(stepSpan, 'ok', { preemptedForSteer: true });
           turnState.stepIndex = Math.max(-1, turnState.stepIndex - 1);
@@ -3796,7 +2833,7 @@ export class AgentKernel {
       } finally {
         cancelStreamingTimer();
         if (stepLoopDetected || stepSignal.aborted || stepPreemptedForSteer) {
-          toolPrefetcher.discardAll();
+          stepTools.discardAll();
         }
         if (steerHandle) this.turnSteer.setIdleSamplePreempter(convId, steerHandle, undefined);
         if ((signal.aborted || pivoted) && textEntryId && this.results.hasActiveEntry(convId, textEntryId)) {
@@ -3863,41 +2900,17 @@ export class AgentKernel {
 
       const stepCallsSendToUser = toolCalls.some((tc) => tc.name === 'SendToUser');
       const postExplicitDeliveryWithoutNewWork =
-        sentViaExplicitMessageToolInTurn > 0 &&
-        !workAfterLastExplicitDelivery &&
+        delivery.explicitDeliveries > 0 &&
+        !delivery.workAfterDelivery &&
         toolCalls.length === 0;
-      const alreadyDeliveredViaSendToUser =
-        deliveredViaSendToUserTexts.length > 0 &&
-        (() => {
-          const norm = normalizeDeliveredTextForDedupe(textAccum);
-          return (
-            Boolean(norm) &&
-            deliveredViaSendToUserTexts.some((s) => s === norm || s.includes(norm))
-          );
-        })();
-      const exactVoiceEcho =
-        deliveredVoiceTranscripts.length > 0 &&
-        (() => {
-          const norm = normalizeDeliveredTextForDedupe(textAccum);
-          if (!norm) return false;
-          const unwrapped = stripVoiceEchoWrapper(norm);
-          if (!unwrapped) return true;
-          const stripped = stripVoiceProsodyTagsForDedupe(unwrapped);
-          return deliveredVoiceTranscripts.some((s) => {
-            if (s === norm || s === unwrapped) return true;
-            const sUnwrapped = stripVoiceEchoWrapper(s);
-            if (sUnwrapped && sUnwrapped === unwrapped) return true;
-            const sStripped = stripVoiceProsodyTagsForDedupe(sUnwrapped || s);
-            return Boolean(stripped && sStripped && sStripped === stripped);
-          });
-        })();
+      const alreadyDelivered = delivery.alreadyDelivered(textAccum);
 
       const willRetryLength =
         !stepLoopDetected &&
         toolCalls.length === 0 &&
         !signal.aborted &&
         !postExplicitDeliveryWithoutNewWork &&
-        !(isSilenceAllowedTurn && deliveredUserVisibleInTurn && !workAfterLastExplicitDelivery) &&
+        !(isSilenceAllowedTurn && delivery.visible && !delivery.workAfterDelivery) &&
         turnState.canRetryLengthTruncation(stepStopReason, false);
 
       // Finalize open text entry (or hold truncated draft while retrying length continuation in the same turn)
@@ -3905,7 +2918,7 @@ export class AgentKernel {
       const verificationEcho = verificationReply !== undefined && verificationReply === textAccum.trim();
       if (!willRetryLength) verificationReply = undefined;
       const silentSentinelOpts = {
-        afterSend: sentViaToolInTurn > 0,
+        afterSend: delivery.toolDeliveries > 0,
         silenceAllowed: isSilenceAllowedTurn,
       };
       const suppressTrailingText =
@@ -3913,9 +2926,8 @@ export class AgentKernel {
         !hasVisibleText(textAccum) ||
         stepCallsSendToUser ||
         postExplicitDeliveryWithoutNewWork ||
-        alreadyDeliveredViaSendToUser ||
-        exactVoiceEcho ||
-        (Boolean(turnOpts?.isOnboarding) && sentViaToolInTurn > 0) ||
+        alreadyDelivered ||
+        (Boolean(turnOpts?.isOnboarding) && delivery.toolDeliveries > 0) ||
         isSilentSentinelText(textAccum, silentSentinelOpts);
       if (willRetryLength) {
         if (!suppressTrailingText) {
@@ -3963,9 +2975,7 @@ export class AgentKernel {
           { ownerUserId: conversation.ownerUserId, agentId: convId },
         );
         if (hasVisibleText(textAccum)) {
-          deliveredUserVisibleInTurn = true;
-          lastUserVisibleAtMs = Date.now();
-          stepsSinceLastUserVisible = 0;
+          delivery.recordVisibleReply();
         }
       } else if (hasVisibleText(textAccum)) {
         textAccum = stripLeadingBlankOrInvisible(textAccum);
@@ -3985,9 +2995,7 @@ export class AgentKernel {
           { type: 'appended', agentId: convId, entry: doneMsg },
           { ownerUserId: conversation.ownerUserId, agentId: convId },
         );
-        deliveredUserVisibleInTurn = true;
-        lastUserVisibleAtMs = Date.now();
-        stepsSinceLastUserVisible = 0;
+        delivery.recordVisibleReply();
       }
 
       if (stepLoopDetected) {
@@ -4023,16 +3031,16 @@ export class AgentKernel {
           continue;
         }
         const canRetryAfterEmpty =
-          !deliveredUserVisibleInTurn ||
-          (workAfterLastExplicitDelivery && deliveredVoiceTranscripts.length === 0);
+          !delivery.visible ||
+          (delivery.workAfterDelivery && !delivery.hasVoiceReply);
         const intentionalSilentReply = isExplicitSilentReply(rawStepTextBeforeSuppress, silentSentinelOpts);
         if (
           !isSilenceAllowedTurn &&
           !verificationEcho &&
           !intentionalSilentReply &&
           canRetryAfterEmpty &&
-          !(sentViaExplicitMessageToolInTurn > 0 && !workAfterLastExplicitDelivery) &&
-          !(deliveredVoiceTranscripts.length > 0 && !workAfterLastExplicitDelivery) &&
+          !(delivery.explicitDeliveries > 0 && !delivery.workAfterDelivery) &&
+          !(delivery.hasVoiceReply && !delivery.workAfterDelivery) &&
           turnState.canRetryEmptyResponse(textAccum, false, stepStopReason, signal.aborted)
         ) {
           addReminder({
@@ -4050,7 +3058,7 @@ export class AgentKernel {
           !this.isDemoLlmMode() &&
           phantomDispatchRetries === 0 &&
           turnToolNamesUsed.length === 0 &&
-          sentViaExplicitMessageToolInTurn === 0 &&
+          delivery.explicitDeliveries === 0 &&
           hasVisibleText(textAccum) &&
           detectPhantomDispatchText(textAccum) &&
           !this.listSubagents(convId).some((s) => s.status === 'running') &&
@@ -4065,7 +3073,7 @@ export class AgentKernel {
               { ownerUserId: conversation.ownerUserId, agentId: convId },
             );
             textEntryId = null;
-            deliveredUserVisibleInTurn = false;
+            delivery.visible = false;
           }
           addReminder({
             role: 'user',
@@ -4120,7 +3128,7 @@ export class AgentKernel {
           }
           continue;
         }
-        if (jobReports && textEntryId && hasVisibleText(textAccum)) jobReports.delivered(turnState.stepIndex);
+        if (textEntryId && hasVisibleText(textAccum)) delivery.reportDelivered(turnState.stepIndex);
         loopBrokeEarly = true;
         break;
       }
@@ -4155,727 +3163,32 @@ export class AgentKernel {
         ...(thinkingBlocks.length > 0 ? { thinkingBlocks } : {}),
       });
 
-      const visionFrames: VisionFrame[] = [];
-      const pendingApprovalMetaById = new Map<
-        string,
-        {
-          cardId: string;
-          tc: ToolCall;
-          approvalType: string;
-          actionSignature: string;
-          reason: string;
-          expiresAtMs: number;
-          now: number;
-          blockedEffect?: string;
-          actionDescription?: string;
-          proposedAllowRule?: string;
-          proposedAllowRuleReplaces?: string;
-          appliedRules?: AutoReviewAppliedRule[];
-        }
-      >();
-
-      type ToolOutcomePayload =
-        | {
-            kind: 'executed';
-            tcEntry: TolerantTranscriptEntry;
-            execRes: ToolExecutionResult;
-          }
-        | {
-            kind: 'blocked';
-            reason: string;
-            output?: Record<string, unknown>;
-          };
-
-      const journalTurnId = `${requestId}:step-${turnState.stepIndex}`;
-      const batchPosition = (tc: ToolCall) => toolCalls.length > 1
-        ? { toolBatchId: journalTurnId, toolBatchIndex: toolCalls.indexOf(tc) }
-        : {};
-      const releaseOrder = recordToolCallOrder(
-        toolCalls.map((tc) => ({ toolCallId: tc.id, toolName: tc.name })),
-      );
-      const toolOutcomeOkById = new Map<string, boolean>();
-      const toolOutcomeRawById = new Map<string, Record<string, unknown>>();
-      const toolMessageStart = messages.length;
-      const openCalls = new Map<string, TolerantTranscriptEntry>();
-      const assertStepLive = () => {
-        turn.assertLive();
-        stepSignal.throwIfAborted();
-      };
-      let batchResult: Awaited<ReturnType<typeof executeToolBatch<ToolOutcomePayload>>>;
+      const batch = createTurnToolBatch(this.toolBatchDeps, {
+        conversation, speaker, userId, requestId, isGroup, author, regeneratedFromEntryId,
+        turn, stepSignal, turnState, steerHandle, turnTaskIntent, pendingWorkKey: turnOpts?.pendingWorkKey,
+        toolCallCount: turnToolNamesUsed.length, messages, toolCalls, stepTools, timeoutSuspension,
+        delivery, verificationTracker,
+      });
+      let batchResult: TurnToolResult;
       try {
-        batchResult = await turn.waitForTools(stepSignal, () => executeToolBatch<ToolOutcomePayload>(toolCalls, {
-        maxConcurrency: 8,
-        isConcurrentSafe: (tc) => {
-          if (!this.tools.isReadOnlyTool(speaker.id, tc.name, tc.arguments, { userId })) return false;
-          const pre = this.tools.checkAutoReview(speaker.id, userId, tc.name, tc.arguments, requestId);
-          return !pre.required && !pre.blocked;
-        },
-        executeOne: async (tc) => {
-          assertStepLive();
-          const doneOrder = await awaitToolCallTurn(tc.id, stepSignal);
-          try {
-            assertStepLive();
-            if (tc.name === 'emit_user_form' || tc.name === 'emit_widget') {
-              return { status: 'paused', kind: tc.name === 'emit_widget' ? 'widget' : 'user-form' };
-            }
-
-            let review = this.tools.checkAutoReview(speaker.id, userId, tc.name, tc.arguments, requestId);
-            let reviewMeta:
-              | {
-                  blockedEffect?: string;
-                  actionDescription?: string;
-                  proposedAllowRule?: string;
-                  proposedAllowRuleReplaces?: string;
-                  appliedRules?: AutoReviewAppliedRule[];
-                }
-              | undefined;
-            const isReadOnlyBoxGui =
-              tc.name === 'box_gui_action' &&
-              !Array.isArray(tc.arguments?.actions) &&
-              ['screen', 'windows', 'active_window', 'ui_tree'].includes(String(tc.arguments?.action ?? ''));
-            if (
-              !review.required &&
-              !review.blocked &&
-              (tc.name === 'box_exec' ||
-                tc.name === 'await_shell' ||
-                tc.name === 'box_write_file' ||
-                tc.name === 'box_edit_file' || tc.name === 'box_apply_edits' ||
-                (tc.name === 'box_gui_action' && !isReadOnlyBoxGui))
-            ) {
-              const llmReview = await withToolExecutionTimeoutSuspended(timeoutSuspension, () =>
-                classifyAutoReviewAction({
-                  db: this.db,
-                  connectors: this.connectors,
-                  router: this.router,
-                  agentId: speaker.id,
-                  userId,
-                  toolName: tc.name,
-                  args: tc.arguments,
-                  cache: this.autoReviewCache,
-                }),
-              );
-              assertStepLive();
-              if (llmReview.decision === 'block') {
-                review = {
-                  required: false,
-                  blocked: true,
-                  approvalType: 'auto-review-approval',
-                  actionSignature: '',
-                  reason: llmReview.reason,
-                };
-              } else if (llmReview.source === 'heuristic' || llmReview.source === 'llm') {
-                review = {
-                  required: llmReview.decision === 'ask',
-                  blocked: false,
-                  approvalType: 'auto-review-approval',
-                  actionSignature: buildActionSignature(tc.name, tc.arguments),
-                  reason: llmReview.reason,
-                };
-                reviewMeta = {
-                  ...(llmReview.blockedEffect ? { blockedEffect: llmReview.blockedEffect } : {}),
-                  ...(llmReview.actionDescription ? { actionDescription: llmReview.actionDescription } : {}),
-                  ...(llmReview.proposedAllowRule ? { proposedAllowRule: llmReview.proposedAllowRule } : {}),
-                  ...(llmReview.proposedAllowRuleReplaces
-                    ? { proposedAllowRuleReplaces: llmReview.proposedAllowRuleReplaces }
-                    : {}),
-                  ...(llmReview.appliedRules && llmReview.appliedRules.length > 0
-                    ? { appliedRules: llmReview.appliedRules }
-                    : {}),
-                };
-              }
-            }
-
-            if (review.blocked) {
-              return {
-                status: 'completed',
-                outcome: {
-                  toolCall: tc,
-                  index: 0,
-                  result: { kind: 'blocked', reason: review.reason ?? 'Blocked' },
-                  isError: true,
-                  classification: 'permission',
-                },
-              };
-            }
-
-            if (review.required) {
-              if (!this.tools.isReadOnlyTool(speaker.id, tc.name, tc.arguments, { userId })) {
-                try {
-                  const prior = await this.toolJournal.run({
-                    conversationId: convId,
-                    turnId: journalTurnId,
-                    toolCallId: tc.id,
-                    toolName: tc.name,
-                    args: tc.arguments,
-                    isDeferred: (e) => e instanceof DeferredInteractionPauseError,
-                    execute: async () => {
-                      throw new DeferredInteractionPauseError({
-                        kind: 'approval', pausedToolCallId: tc.id,
-                      });
-                    },
-                  });
-                  if (prior.status === 'unknown') {
-                    return {
-                      status: 'completed',
-                      outcome: {
-                        toolCall: tc, index: 0, isError: true, classification: 'unknown',
-                        result: { kind: 'blocked', reason: prior.value.message, output: {
-                          error: prior.value.message, executionStatus: 'unknown', automaticReplayBlocked: true,
-                        } },
-                      },
-                    };
-                  }
-                } catch (err) {
-                  if (err instanceof ToolJournalPersistenceError) {
-                    return {
-                      status: 'completed',
-                      outcome: {
-                        toolCall: tc, index: 0, isError: true, classification: 'environment',
-                        result: { kind: 'blocked', reason: err.message, output: journalFailure(err) },
-                      },
-                    };
-                  }
-                  if (!(err instanceof DeferredInteractionPauseError)) throw err;
-                }
-              }
-              assertStepLive();
-              const now = Date.now();
-              pendingApprovalMetaById.set(tc.id, {
-                cardId: `apr-${uuid().slice(0, 12)}`,
-                tc,
-                approvalType: review.approvalType,
-                actionSignature: review.actionSignature,
-                reason: review.reason ?? String(tc.arguments.reason ?? ''),
-                expiresAtMs: now + APPROVAL_CARD_TTL_MS,
-                now,
-                ...(reviewMeta ?? {}),
-              });
-              return { status: 'paused', kind: 'approval' };
-            }
-
-            const tcEntry = this.db.appendTranscriptEntry(convId, {
-              kind: 'tool-call',
-              id: `tc-${uuid().slice(0, 12)}`,
-              toolCallId: tc.id,
-              ...batchPosition(tc),
-              name: tc.name,
-              input: tc.arguments,
-              status: 'running',
-              requestId,
-              timestampMs: Date.now(),
-            });
-            openCalls.set(tc.id, tcEntry);
-            this.bus.publish(
-              'transcript',
-              { type: 'appended', agentId: convId, entry: tcEntry },
-              { ownerUserId: conversation.ownerUserId, agentId: convId },
-            );
-            assertStepLive();
-
-            const toolAbort = new AbortController();
-            const onStepAbort = () => {
-              if (!toolAbort.signal.aborted) {
-                toolAbort.abort(stepSignal.reason);
-              }
-            };
-            if (stepSignal.aborted) {
-              onStepAbort();
-            } else {
-              stepSignal.addEventListener('abort', onStepAbort, { once: true });
-            }
-            const toolDetail = summarizeToolDetail(tc.name, tc.arguments);
-            const semanticLabel = formatSemanticToolStep(tc.name, undefined, 'zh');
-            if (steerHandle) {
-              this.turnSteer.setActiveTool(convId, steerHandle, {
-                toolCallId: tc.id,
-                toolName: tc.name,
-                detail: toolDetail,
-                label: semanticLabel,
-                startedAtMs: Date.now(),
-                stepIndex: turnState.stepIndex + 1,
-                cancel: () => {
-                  if (toolAbort.signal.aborted) return false;
-                  toolAbort.abort(new Error('Interrupted by user mid-turn directive'));
-                  return true;
-                },
-              });
-            }
-            const curForProg = this.db.getAgentRecord(convId);
-            if (curForProg?.isRunning) {
-              const prevAp =
-                curForProg.activeProgress && typeof curForProg.activeProgress === 'object'
-                  ? (curForProg.activeProgress as Record<string, unknown>)
-                  : {};
-              const runningWorkers = (this.db.getLiveWorkersForAgent?.(convId) ?? []).length;
-              const runningJobs = (this.db.getLiveBackgroundJobsForAgent?.(convId) ?? []).filter(
-                (j) => j.status === 'running',
-              ).length;
-              const hasBg = runningWorkers + runningJobs > 0;
-              const prevKind = typeof prevAp.kind === 'string' ? prevAp.kind : undefined;
-              const nextKind =
-                prevKind === 'needs_you' || prevKind === 'workers' || prevKind === 'goal'
-                  ? prevKind
-                  : hasBg
-                    ? 'workers'
-                    : 'live_step';
-              const GENERIC_TITLES = new Set([
-                'Working',
-                '处理中',
-                '执行操作',
-                '执行命令',
-                '运行脚本',
-                '分析与处理数据',
-              ]);
-              const prevTitle = typeof prevAp.title === 'string' ? prevAp.title.trim() : '';
-              const resolvedTitle =
-                (prevAp.goalStatus === 'active' &&
-                typeof prevAp.goalObjective === 'string' &&
-                prevAp.goalObjective.trim()
-                  ? summarizeTaskIntent(prevAp.goalObjective, 44) || prevAp.goalObjective.trim()
-                  : '') ||
-                ((prevAp.planStatus === 'planning' || prevAp.planStatus === 'awaiting_approval') &&
-                typeof prevAp.planTitle === 'string' &&
-                prevAp.planTitle.trim()
-                  ? prevAp.planTitle.trim()
-                  : '') ||
-                turnTaskIntent ||
-                (prevTitle && !GENERIC_TITLES.has(prevTitle) ? prevTitle : '') ||
-                semanticLabel;
-              const nextAp = {
-                ...prevAp,
-                phase: prevKind === 'needs_you' ? 'blocked' : 'working',
-                kind: nextKind,
-                lane: hasBg ? 'hybrid' : 'main',
-                runningWorkers,
-                ...(runningJobs > 0 ? { runningJobs } : {}),
-                title: resolvedTitle,
-                currentStep: semanticLabel,
-                summary: resolvedTitle || semanticLabel,
-                liveStep: {
-                  stepIndex: turnState.stepIndex + 1,
-                  toolName: tc.name,
-                  ...(toolDetail ? { detail: toolDetail } : {}),
-                  startedAtMs: Date.now(),
-                },
-              };
-              const updatedProg = this.db.updateAgentFields(convId, { activeProgress: nextAp });
-              if (updatedProg) {
-                this.bus.publish(
-                  'agent-upserted',
-                  { agent: this.db.toAgentSummary(updatedProg, false) },
-                  { ownerUserId: conversation.ownerUserId, agentId: convId },
-                );
-              }
-            }
-
-            let execRes: ToolExecutionResult;
-            try {
-              assertStepLive();
-              if (!this.tools.isReadOnlyTool(speaker.id, tc.name, tc.arguments, { userId })) {
-                execRes = await journaledToolResult(this.toolJournal.run<ToolExecutionResult>({
-                  conversationId: convId,
-                  turnId: journalTurnId,
-                  toolCallId: tc.id,
-                  toolName: tc.name,
-                  args: tc.arguments,
-                  signal: toolAbort.signal,
-                  execute: () =>
-                    this.tools.execute(speaker.id, userId, tc.name, tc.arguments, {
-                      conversationAgentId: convId,
-                      requestId,
-                      author,
-                      hostApproved: true,
-                      frontdeskOnly: dualBrainEnabled,
-                      sessionTools: offeredTools,
-                      signal: toolAbort.signal,
-                    }),
-                }), () => toolAbort.signal.aborted && !signal.aborted && !stepSignal.aborted);
-              } else {
-                const prefetched = toolPrefetcher.take(tc.id);
-                execRes = prefetched
-                  ? await prefetched
-                  : await this.tools.execute(speaker.id, userId, tc.name, tc.arguments, {
-                      conversationAgentId: convId,
-                      requestId,
-                      author,
-                      hostApproved: true,
-                      frontdeskOnly: dualBrainEnabled,
-                      sessionTools: offeredTools,
-                      signal: toolAbort.signal,
-                    });
-              }
-            } catch (err) {
-              if (toolAbort.signal.aborted && !signal.aborted && !stepSignal.aborted) {
-                execRes = {
-                  output: {
-                    ok: false,
-                    cancelledByUserSteer: true,
-                    error:
-                      'This tool call was interrupted immediately because the user sent a stop/redirect directive. Read the user message next and adjust your approach.',
-                  },
-                  isError: true,
-                };
-              } else if (
-                (err instanceof Error && err.name === 'AbortError') ||
-                err instanceof DeferredInteractionPauseError
-              ) {
-                throw err;
-              } else {
-                execRes = {
-                  output: {
-                    ok: false,
-                    error: err instanceof Error ? err.message : String(err),
-                  },
-                  isError: true,
-                };
-              }
-            } finally {
-              stepSignal.removeEventListener('abort', onStepAbort);
-              if (steerHandle) {
-                this.turnSteer.clearActiveTool(convId, steerHandle, tc.id);
-              }
-            }
-            return {
-              status: 'completed',
-              outcome: {
-                toolCall: tc,
-                index: 0,
-                result: { kind: 'executed', tcEntry, execRes },
-                isError: Boolean(execRes.isError),
-                classification: execRes.isError ? 'unknown' : 'none',
-              },
-            };
-          } finally {
-            doneOrder();
-          }
-        },
-        onOutcome: async (outcome) => {
-          assertStepLive();
-          const tc = outcome.toolCall;
-          if (outcome.result.kind === 'blocked') {
-            const tcEntry = this.db.appendTranscriptEntry(convId, {
-              kind: 'tool-call',
-              id: `tc-${uuid().slice(0, 12)}`,
-              toolCallId: tc.id,
-              ...batchPosition(tc),
-              name: tc.name,
-              input: tc.arguments,
-              status: 'error',
-              requestId,
-              timestampMs: Date.now(),
-            });
-            const trEntry = this.db.appendTranscriptEntry(convId, {
-              kind: 'tool-result',
-              id: `tr-${uuid().slice(0, 12)}`,
-              toolCallId: tc.id,
-              output: outcome.result.output ?? { error: outcome.result.reason },
-              isError: true,
-              requestId,
-              timestampMs: Date.now(),
-            });
-            this.bus.publish(
-              'transcript',
-              { type: 'appended', agentId: convId, entry: tcEntry },
-              { ownerUserId: conversation.ownerUserId, agentId: convId },
-            );
-            this.bus.publish(
-              'transcript',
-              { type: 'appended', agentId: convId, entry: trEntry },
-              { ownerUserId: conversation.ownerUserId, agentId: convId },
-            );
-            messages.push({
-              role: 'tool',
-              toolCallId: tc.id,
-              name: tc.name,
-              content: capToolResultContent(outcome.result.output ?? { error: outcome.result.reason }),
-              isError: true,
-            });
-            return;
-          }
-
-          const { tcEntry, execRes } = outcome.result;
-          toolOutcomeOkById.set(tc.id, !execRes.isError);
-          if (execRes.output && typeof execRes.output === 'object' && !Array.isArray(execRes.output)) {
-            toolOutcomeRawById.set(tc.id, execRes.output as Record<string, unknown>);
-          }
-          const tcDone = this.db.updateTranscriptEntry(convId, {
-            ...tcEntry,
-            status: execRes.isError ? 'error' : 'done',
-          });
-          const trEntry = this.db.appendTranscriptEntry(convId, {
-            kind: 'tool-result',
-            id: `tr-${uuid().slice(0, 12)}`,
-            toolCallId: tc.id,
-            output: execRes.output as Record<string, unknown>,
-            isError: Boolean(execRes.isError),
-            requestId,
-            timestampMs: Date.now(),
-          });
-          if (tc.name === 'ToolSearch' && !execRes.isError) {
-            const names = toolOutcomeRawById.get(tc.id)?.activated;
-            if (Array.isArray(names)) this.history.activateDeferredTools(convId, names);
-          }
-          openCalls.delete(tc.id);
-          this.bus.publish(
-            'transcript',
-            { type: 'updated', agentId: convId, entry: tcDone },
-            { ownerUserId: conversation.ownerUserId, agentId: convId },
-          );
-          this.bus.publish(
-            'transcript',
-            { type: 'appended', agentId: convId, entry: trEntry },
-            { ownerUserId: conversation.ownerUserId, agentId: convId },
-          );
-          assertStepLive();
-          if (turnOpts?.pendingWorkKey) {
-            this.pendingWorkLedger.updateTurnProgress(turnOpts.pendingWorkKey, {
-              lastActivity: tc.name,
-              toolCallCount: turnToolNamesUsed.length,
-            });
-          }
-
-          await this.publishToolArtifacts(convId, conversation.ownerUserId, requestId, execRes, author, stepSignal);
-          assertStepLive();
-          const suppressedSendToUser =
-            tc.name === 'SendToUser' &&
-            Boolean(
-              execRes.output &&
-                typeof execRes.output === 'object' &&
-                !Array.isArray(execRes.output) &&
-                (execRes.output as Record<string, unknown>).suppressedSilent === true,
-            );
-          if (
-            !execRes.isError &&
-            !suppressedSendToUser &&
-            (tc.name === 'SendToUser' ||
-              tc.name === 'SendVoiceNote' ||
-              tc.name === 'send_voice_note' ||
-              tc.name === 'CallUser' ||
-              tc.name === 'call_user' ||
-              tc.name === 'EndVoiceCall' ||
-              tc.name === 'end_voice_call' ||
-              tc.name === 'GenerateImage' ||
-              tc.name === 'GenerateVideo' ||
-              tc.name === 'render_pdf' ||
-              tc.name === 'render_card' ||
-              tc.name === 'send_file' ||
-              tc.name === 'box_send_file' ||
-              tc.name === 'ReactToMessage' ||
-              tc.name === 'react_to_message' ||
-              tc.name === 'add_reaction' ||
-              Boolean(execRes.renderedCard) ||
-              Boolean(execRes.voiceAttachment) ||
-              Boolean(execRes.imageAttachment) ||
-              Boolean(execRes.videoAttachment))
-          ) {
-            sentViaToolInTurn += 1;
-            deliveredUserVisibleInTurn = true;
-            if (tc.name !== 'ReactToMessage' && tc.name !== 'react_to_message' && tc.name !== 'add_reaction') {
-              lastUserVisibleAtMs = Date.now();
-              stepsSinceLastUserVisible = 0;
-            }
-          }
-
-          const collectedVision = this.collectVisionFrames(execRes);
-          if (collectedVision.length > 0) {
-            visionFrames.push(...collectedVision);
-          }
-
-          const cappedLiveToolOut = capToolResultContent(execRes.output, {
-            spillStore: this.toolSpills,
-            agentId: convId,
-            toolName: tc.name,
-          });
-          this.workingState.observeToolOutcome(convId, tc.name, tc.arguments, Boolean(execRes.isError), execRes.output);
-          verificationTracker.recordToolCall(tc.name, tc.arguments, Boolean(execRes.isError));
-          messages.push({
-            role: 'tool',
-            toolCallId: tc.id,
-            name: tc.name,
-            content: cappedLiveToolOut,
-            isError: execRes.isError,
-          });
-        },
-        }));
-        assertStepLive();
+        batchResult = await batch.run();
+        batch.assertStepLive();
       } catch (err) {
         if (!stepSignal.aborted) throw err;
-        // Close already published calls without ever observing their late result.
-        // A pivot continues this conversation, so give the model a well-formed
-        // tool response for every remaining sibling, including unstarted calls.
-        const receipt = interruptedToolReceipt(pivoted);
-        for (const [toolCallId, entry] of openCalls) {
-          if (steerHandle) this.turnSteer.clearActiveTool(convId, steerHandle, toolCallId);
-          this.results.closeInterruptedCall(convId, conversation.ownerUserId, requestId, toolCallId, entry, receipt);
-        }
+        batch.interrupt(pivoted);
         if (signal.aborted || !pivoted) throw err;
-        const answered = new Set(messages.slice(toolMessageStart).flatMap((m) => m.role === 'tool' ? [m.toolCallId] : []));
-        for (const tc of toolCalls) {
-          if (!answered.has(tc.id)) {
-            messages.push({ role: 'tool', toolCallId: tc.id, name: tc.name, content: JSON.stringify(receipt), isError: true });
-          }
-        }
         continue;
       } finally {
-        toolPrefetcher.discardAll();
-        for (const tc of toolCalls) releaseOrder(tc.id);
+        batch.dispose();
       }
 
       if (batchResult.paused) {
-        const tc = batchResult.pausedToolCall;
-        if (batchResult.kind === 'widget' || batchResult.kind === 'user-form') {
-          const isWidget = batchResult.kind === 'widget';
-          const options = normalizeCardOptions(tc.arguments.options);
-          const steps = normalizeCardSteps(tc.arguments.steps);
-          const routeCardToMemberDm = isGroup && speaker.id !== convId && tc.arguments.privateToMember === true;
-          const cardTargetId = routeCardToMemberDm ? speaker.id : convId;
-          const groupMeta = isGroup ? { groupRoomId: convId, groupRoomName: conversation.name } : {};
-          const cardEntry = this.db.appendTranscriptEntry(cardTargetId, {
-            kind: 'send-message',
-            id: `card-${uuid().slice(0, 12)}`,
-            streaming: false,
-            requestId,
-            ...(regeneratedFromEntryId && !routeCardToMemberDm ? { regeneratedFromEntryId } : {}),
-            ...(author && !routeCardToMemberDm ? { author } : {}),
-            message: isWidget
-              ? {
-                  type: 'widget',
-                  widget: {
-                    requestId: tc.id,
-                    prompt: String(tc.arguments.prompt ?? 'Select an option'),
-                    ...(typeof tc.arguments.helpText === 'string' && tc.arguments.helpText ? { helpText: tc.arguments.helpText } : {}),
-                    ...(typeof tc.arguments.description === 'string' && tc.arguments.description ? { description: tc.arguments.description } : {}),
-                    ...(typeof tc.arguments.multiSelect === 'boolean' ? { multiSelect: tc.arguments.multiSelect } : {}),
-                    ...(typeof tc.arguments.allowCustom === 'boolean' ? { allowCustom: tc.arguments.allowCustom } : {}),
-                    options,
-                    ...(steps ? { steps } : {}),
-                    ...groupMeta,
-                  },
-                }
-              : {
-                  type: 'user-form',
-                  title: String(tc.arguments.title ?? 'Form'),
-                  form: {
-                    requestId: tc.id,
-                    title: String(tc.arguments.title ?? 'Form'),
-                    description: String(tc.arguments.description ?? ''),
-                    prompt: String(tc.arguments.prompt ?? 'Complete this form'),
-                    ...(typeof tc.arguments.helpText === 'string' && tc.arguments.helpText ? { helpText: tc.arguments.helpText } : {}),
-                    ...(typeof tc.arguments.multiSelect === 'boolean' ? { multiSelect: tc.arguments.multiSelect } : {}),
-                    ...(typeof tc.arguments.allowCustom === 'boolean' ? { allowCustom: tc.arguments.allowCustom } : {}),
-                    fields: Array.isArray(tc.arguments.fields) ? tc.arguments.fields : [],
-                    ...(options.length > 0 ? { options } : {}),
-                    ...(steps ? { steps } : {}),
-                    ...groupMeta,
-                  },
-                },
-            formResolution: null,
-            respondedValue: null,
-            widgetDismissed: false,
-            timestampMs: Date.now(),
-          });
-          if (batchResult.remainingToolCalls.length > 0 && cardEntry.id) {
-            const parked = buildPendingToolBatch({
-              requestId,
-              speakerId: speaker.id,
-              userId,
-              pausedToolCallId: tc.id,
-              remainingToolCalls: batchResult.remainingToolCalls,
-              startIndex: batchResult.pausedIndex + 1,
-            });
-            this.pendingBatches.park(cardTargetId, cardEntry.id, parked);
-          }
-          // When DM-routed from a group chat, wait on the member DM without locking the shared group room.
-          this.db.updateAgentFields(cardTargetId, {
-            awaitingUserResponse: { kind: isWidget ? 'widget' : 'user-form', entryId: cardEntry.id },
-          });
-          this.bus.publish(
-            'transcript',
-            { type: 'appended', agentId: cardTargetId, entry: cardEntry },
-            { ownerUserId: conversation.ownerUserId, agentId: cardTargetId },
-          );
-        } else if (batchResult.kind === 'approval' && pendingApprovalMetaById.has(batchResult.pausedToolCall.id)) {
-          const meta = pendingApprovalMetaById.get(batchResult.pausedToolCall.id)!;
-          const parkedBatch =
-            batchResult.remainingToolCalls.length > 0
-              ? buildPendingToolBatch({
-                  requestId,
-                  speakerId: speaker.id,
-                  userId,
-                  pausedToolCallId: meta.tc.id,
-                  remainingToolCalls: batchResult.remainingToolCalls,
-                  startIndex: batchResult.pausedIndex + 1,
-                })
-              : null;
-          this.approvals.emitApprovalRequest({
-            conv: conversation,
-            speaker,
-            userId,
-            requestId,
-            journalTurnId,
-            tc: meta.tc,
-            review: {
-              approvalType: meta.approvalType,
-              actionSignature: meta.actionSignature,
-              reason: meta.reason,
-              ...(meta.blockedEffect ? { blockedEffect: meta.blockedEffect } : {}),
-              ...(meta.actionDescription ? { actionDescription: meta.actionDescription } : {}),
-              ...(meta.proposedAllowRule ? { proposedAllowRule: meta.proposedAllowRule } : {}),
-              ...(meta.proposedAllowRuleReplaces
-                ? { proposedAllowRuleReplaces: meta.proposedAllowRuleReplaces }
-                : {}),
-              ...(meta.appliedRules && meta.appliedRules.length > 0
-                ? { appliedRules: meta.appliedRules }
-                : {}),
-            },
-            cardId: meta.cardId,
-            now: meta.now,
-            expiresAtMs: meta.expiresAtMs,
-            ...(author ? { author } : {}),
-            ...(regeneratedFromEntryId ? { regeneratedFromEntryId } : {}),
-            parkedBatch,
-          });
-        }
+        batch.pause(batchResult);
         loopBrokeEarly = true;
         break;
       }
 
-      // Track explicit message delivery vs. subsequent substantive tool work in deterministic toolCalls order.
-      for (const tc of toolCalls) {
-        const ok = toolOutcomeOkById.get(tc.id) === true;
-        if (ok && tc.name === 'ReadBackgroundJob' && !isSilenceAllowedTurn) {
-          jobReports ??= new BackgroundJobReports(this.turns, convId);
-          jobReports.observeRead(toolOutcomeRawById.get(tc.id), turnState.stepIndex);
-        }
-        if (ok && (tc.name === 'SendVoiceNote' || tc.name === 'send_voice_note')) {
-          const spoken = normalizeDeliveredTextForDedupe(String(tc.arguments.text ?? ''));
-          if (spoken) deliveredVoiceTranscripts.push(spoken);
-        }
-        if (ok && EXPLICIT_MESSAGE_DELIVERY_TOOLS.has(tc.name)) {
-          sentViaExplicitMessageToolInTurn += 1;
-          workAfterLastExplicitDelivery = false;
-          if (tc.name === 'SendToUser') {
-            const outRec = toolOutcomeRawById.get(tc.id);
-            if (outRec?.suppressedSilent === true) {
-              endTurnAfterToolBatch = true;
-            } else {
-              const norm = normalizeDeliveredTextForDedupe(
-                stripThinkTagBlocks(String(tc.arguments.content ?? tc.arguments.message ?? '')),
-              );
-              if (norm) {
-                deliveredViaSendToUserTexts.push(norm);
-                jobReports?.delivered(turnState.stepIndex);
-              }
-              if (tc.arguments.end_turn === true) {
-                endTurnAfterToolBatch = true;
-              }
-            }
-          }
-        } else if (!NON_SUBSTANTIVE_BOOKKEEPING_TOOLS.has(tc.name)) {
-          workAfterLastExplicitDelivery = true;
-          endTurnAfterToolBatch = false;
-        }
-      }
+      delivery.recordBatch(toolCalls, batch, turnState.stepIndex);
 
       if (!this.isDemoLlmMode()) {
         explorationTracker.recordToolStep(toolCalls.map((tc) => tc.name));
@@ -4886,91 +3199,21 @@ export class AgentKernel {
       }
 
       if (
-        endTurnAfterToolBatch &&
-        !workAfterLastExplicitDelivery &&
+        (delivery.shouldEndTurn || dualBrainEnabled) &&
         !signal.aborted &&
-        !(steerHandle && this.turnSteer.hasPending(convId))
+        !(steerHandle && this.turnSteer.hasPending(convId)) &&
+        (delivery.shouldEndTurn || delivery.canFinishFrontdesk(toolCalls, batch, textAccum))
       ) {
         loopBrokeEarly = true;
         break;
       }
 
-      if (dualBrainEnabled && !signal.aborted && !(steerHandle && this.turnSteer.hasPending(convId))) {
-        const hasAsyncDispatchInBatch = toolCalls.some((tc) => {
-          if (toolOutcomeOkById.get(tc.id) !== true) return false;
-          const out = toolOutcomeRawById.get(tc.id);
-          if (tc.name === 'DispatchWorkerTask') return out?.status === 'running';
-          if (tc.name === 'MessageWorker') {
-            return out?.background === true || (out?.mode === 'steered' && out?.outcome === undefined);
-          }
-          return false;
-        });
-        const allToolsFrontdeskFinalizable = toolCalls.every(
-          (tc) =>
-            toolOutcomeOkById.get(tc.id) === true &&
-            (FRONTDESK_ASYNC_DISPATCH_TOOLS.has(tc.name) ||
-              EXPLICIT_MESSAGE_DELIVERY_TOOLS.has(tc.name) ||
-              NON_SUBSTANTIVE_BOOKKEEPING_TOOLS.has(tc.name)),
-        );
-        const userAlreadySawVisibleReply = textAccum.trim().length > 0 || sentViaExplicitMessageToolInTurn > 0;
-        if (hasAsyncDispatchInBatch && allToolsFrontdeskFinalizable && userAlreadySawVisibleReply) {
-          loopBrokeEarly = true;
-          break;
-        }
-      }
-
-      // Append screenshot visual observation ONLY after ALL role:'tool' messages of this batch
-      // so OpenAI/Anthropic strict tool_use -> tool_result adjacency is preserved.
-      if (visionFrames.length > 0) {
-        const observation = this.buildVisionObservationMessage(visionFrames, plan.messages);
-        if (observation) messages.push(observation);
-        lastStepWasCuaVisual = toolCalls.some(
-          (tc) =>
-            isAnyComputerControlToolName(tc.name) ||
-            tc.name === 'box_screenshot' ||
-            tc.name === 'box_gui_action',
-        );
-      } else {
-        lastStepWasCuaVisual = false;
-      }
-
-      // Recover from hallucinated/unoffered tool calls ONLY after all role:'tool' results
-      // (and any vision observation) so strict tool_use -> tool_result adjacency is preserved.
-      const unofferedCalls: string[] = [];
-      for (const outcome of batchResult.outcomes) {
-        if (outcome.result.kind !== 'executed') continue;
-        if (offeredToolNames.has(outcome.toolCall.name)) continue;
-        const execOut = outcome.result.execRes.output;
-        const errText =
-          typeof execOut === 'string'
-            ? execOut
-            : execOut && typeof execOut === 'object' && 'error' in execOut
-              ? String((execOut as { error?: unknown }).error ?? '')
-              : '';
-        if (outcome.result.execRes.isError && /unknown tool:/i.test(errText)) {
-          unofferedCalls.push(outcome.toolCall.name);
-        }
-      }
-      if (unofferedCalls.length > 0 && turnState.canRetryUnofferedTools()) {
-        turnState.recordUnofferedToolRetry();
-        addReminder(createUnofferedToolCallsReminder(unofferedCalls, [...offeredToolNames]));
-      }
-
-      // Allow a change of approach after the third-call advisory. Stop earlier
-      // only for consecutive, single-command failures with identical output.
-      let repeatHardBreak = 0;
-      for (const tc of toolCalls) {
-        const failure = toolCalls.length === 1 && toolOutcomeOkById.get(tc.id) === false
-          ? toolOutcomeRawById.get(tc.id) : undefined;
-        const rep = repeatTracker.observe(tc.name, tc.arguments, failure);
-        if (rep.reminder) {
-          addReminder({ role: 'user', content: rep.reminder });
-        }
-        if (rep.shouldBreak) {
-          repeatHardBreak = rep.count;
-          break;
-        }
-      }
+      const { cuaVisual, repeatHardBreak } = appendToolFeedback({
+        batch, batchResult, toolCalls, offeredToolNames, turnState, repeatTracker, messages,
+        sentMessages: plan.messages, addReminder,
+        buildVisionObservationMessage: (...args) => this.buildVisionObservationMessage(...args),
+      });
+      lastStepWasCuaVisual = cuaVisual;
       if (repeatHardBreak) {
         const stopEntry = this.db.appendTranscriptEntry(convId, {
           kind: 'send-message',
@@ -5012,16 +3255,7 @@ export class AgentKernel {
       ) {
         const loopGate = await this.router.resolveDecisionProvider({ scenario: 'decisionGate' }).catch(() => null);
         if (loopGate && loopGate.provider.kind !== 'openai-moderation') {
-          const recentSteps = messages
-            .filter((m) => m.role === 'assistant' || m.role === 'tool')
-            .slice(-6)
-            .map((m) => {
-              if (m.role === 'tool') {
-                return `tool(${m.name || 'result'}): ${String(m.content ?? '').slice(0, 300)}`;
-              }
-              const tc = (m.toolCalls ?? []).map((c) => `${c.name}(${JSON.stringify(c.arguments ?? {}).slice(0, 120)})`).join(', ');
-              return `assistant: ${String(m.content ?? '').slice(0, 180)}${tc ? ` [calls: ${tc}]` : ''}`;
-            });
+          const recentSteps = recentToolSteps(messages);
           const sem = await decideSemanticLoopProgress(loopGate.provider, { recentSteps, signal });
           this.router.recordDecisionLog({
             agentId: convId,
@@ -5072,64 +3306,7 @@ export class AgentKernel {
         }
       }
 
-      stepsSinceLastUserVisible += 1;
-
-      // Gentle mid-turn progress nudge for slow or long-running tool chains with nothing user-visible yet.
-      if (
-        !midTurnAckNudged &&
-        !deliveredUserVisibleInTurn &&
-        !turnOpts?.isOnboarding &&
-        !turnOpts?.hiddenPrompt &&
-        turnOpts?.role !== 'automation' &&
-        !this.isDemoLlmMode() &&
-        (Date.now() - turnStartMs >= 1500 ||
-          turnState.stepIndex >= 1 ||
-          // A fast foreground shell command has already completed. Keep the
-          // user's question last unless time or another step warrants a nudge.
-          toolCalls.some((tc) => tc.name !== 'box_exec' && isLongTaskToolName(tc.name)))
-      ) {
-        midTurnAckNudged = true;
-        lastUserVisibleAtMs = Date.now();
-        stepsSinceLastUserVisible = 0;
-        addReminder({
-          role: 'user',
-          content:
-            '<system_reminder>You started a longer task without any user-visible reply yet. If more steps remain, immediately write one crisp, natural kickoff sentence telling the user what you are doing right now while continuing; if you already have the answer, deliver it directly.</system_reminder>',
-        });
-      } else if (
-        deliveredUserVisibleInTurn &&
-        !isSilenceAllowedTurn &&
-        !turnOpts?.isOnboarding &&
-        !turnOpts?.hiddenPrompt &&
-        turnOpts?.role !== 'automation' &&
-        !this.isDemoLlmMode() &&
-        periodicProgressNudges < 4 &&
-        (Date.now() - lastUserVisibleAtMs >= 60_000 || stepsSinceLastUserVisible >= 10)
-      ) {
-        periodicProgressNudges += 1;
-        lastUserVisibleAtMs = Date.now();
-        stepsSinceLastUserVisible = 0;
-        addReminder({
-          role: 'user',
-          content:
-            '<system_reminder>Periodic progress update: this task has been running for a while without a fresh update to the user. In your next response, include one crisp sentence summarizing what you completed and what you are doing next while continuing the work.</system_reminder>',
-        });
-      }
-
-      const remainingSteps = turnState.maxSteps - turnState.stepIndex - 1;
-      if (
-        !stepBudgetWarningInjected &&
-        turnState.maxSteps >= 6 &&
-        !turnOpts?.isOnboarding &&
-        remainingSteps > 0 &&
-        remainingSteps <= 5
-      ) {
-        stepBudgetWarningInjected = true;
-        addReminder({
-          role: 'user',
-          content: createStepBudgetWarningReminder(remainingSteps, turnState.maxSteps),
-        });
-      }
+      delivery.remindProgress(toolCalls, turnState, turnOpts, () => this.isDemoLlmMode(), addReminder);
 
       // Best-effort speculative background summarization once context crosses 85% threshold.
       const thresholdTokens = autoCompactionThreshold(lastCandidateInfo);
@@ -5165,7 +3342,13 @@ export class AgentKernel {
       let wrapUpText = '';
       let wrapUpSuppressedSilent = false;
       try {
-        const wrapUp = await this.runMaxStepsWrapUp({
+        const wrapUp = await runMaxStepsWrapUp({
+          db: this.db, bus: this.bus, router: this.router, contextCacheTracker: this.contextCacheTracker,
+          isAgentAlive: (id) => this.isAgentAlive(id),
+          getSentPrefixState: (key) => this.getSentPrefixState(key),
+          setSentPrefixState: (key, state) => this.setSentPrefixState(key, state),
+          planRequestContext: (...args) => this.planRequestContext(...args),
+        }, {
           speaker,
           conversation,
           userId,
@@ -5238,506 +3421,19 @@ export class AgentKernel {
       sealSteering();
     }
 
-    if (!signal.aborted && !this.pendingWorkLedger.shuttingDown && this.db.db.open && this.isAgentAlive(convId)) {
-      const currentRecForPost = this.db.getAgentRecord(convId);
-      // Track idle compaction activity & run memory consolidation asynchronously after reply delivery
-      const estAfterTurn = estimateChatMessagesSize(sentState?.messages ?? messages).tokens;
-      this.idleCompaction.markActivity(convId, estAfterTurn);
-      if (!isHiddenTurn && lastUserPromptText.trim()) {
-        const snapshotPrompt = lastUserPromptText;
-        const convRec = this.db.getAgentRecord(convId);
-        const isCron = Boolean(turnOpts?.role === 'automation');
-        const assistantPreview = this.voice.getLatestVisibleNonVoiceReplyPreview(convId, 2000) ?? '';
-        setImmediate(() => {
-          if (!this.db.db.open || this.pendingWorkLedger.shuttingDown || !this.isAgentAlive(convId)) return;
-          try {
-            this.memoryExtractor.noteTurnCompleted({
-              agentId: convId,
-              userId,
-              isCronTurn: isCron,
-              isGroupChat: Boolean(convRec?.isGroup),
-              userText: snapshotPrompt,
-            });
-          } catch {
-            // non-fatal
-          }
-          if (!isCron) {
-            void this.memoryManager
-              .syncTurnExternal({
-                agentId: convId,
-                userId,
-                userText: snapshotPrompt,
-                assistantText: assistantPreview,
-                isGroup: Boolean(convRec?.isGroup),
-              })
-              .catch(() => {});
-          }
-        });
-      }
-      // Same-session Goal Loop autonomous round driver with circuit breakers
-      const activeGoal = this.db.getAgentGoal(convId);
-      if (
-        activeGoal &&
-        activeGoal.status === 'active' &&
-        activeGoal.mode === 'same_session' &&
-        !currentRecForPost?.awaitingUserResponse
-      ) {
-        const replyPreview = this.voice.getLatestVisibleNonVoiceReplyPreview(convId, 4000) ?? '';
-        const marker = parseGoalStatusMarker(replyPreview);
-        const progressFp = this.workingState.computeProgressFingerprint(convId);
-        const roundTokens =
-          agg.input + agg.output + (agg.cacheRead ?? 0) + (agg.cacheWrite ?? 0) + (agg.reasoning ?? 0);
-        const decision = evaluateCircuitBreaker(activeGoal, {
-          completed: marker.completed,
-          blocked: marker.blocked,
-          blockReason: marker.blockReason,
-          tokensDelta: roundTokens,
-          progressFingerprint: progressFp,
-          handoff: replyPreview.slice(0, 1200),
-        });
-        const nextGoal = this.db.upsertAgentGoal({
-          ...activeGoal,
-          status:
-            decision.action === 'complete'
-              ? 'completed'
-              : decision.action === 'block'
-                ? 'blocked'
-                : 'active',
-          roundsCompleted: decision.nextRoundsCompleted,
-          tokensUsed: decision.nextTokensUsed,
-          consecutiveNoProgress: decision.nextConsecutiveNoProgress,
-          consecutiveErrors: decision.nextConsecutiveErrors,
-          lastProgressFingerprint: progressFp,
-          lastHandoff: replyPreview.slice(0, 1200),
-          blockCode: decision.blockCode ?? null,
-          blockReason: decision.blockReason ?? null,
-          version: activeGoal.version + 1,
-          updatedAtMs: Date.now(),
-        });
-        if (decision.action === 'continue') {
-          this.scheduleGoalRound(convId, userId, nextGoal.version);
-        } else if (decision.action === 'block') {
-          this.cancelScheduledGoalRound(convId);
-          const blockEntry = this.db.appendTranscriptEntry(convId, {
-            kind: 'send-message',
-            id: `goal-blk-${uuid().slice(0, 10)}`,
-            streaming: false,
-            message: {
-              type: 'text',
-              content: `Goal paused (${decision.blockCode ?? 'BLOCKED'}): ${decision.blockReason ?? 'Stopped by circuit breaker.'}`,
-            },
-            timestampMs: Date.now(),
-          });
-          this.bus.publish(
-            'transcript',
-            { type: 'appended', agentId: convId, entry: blockEntry },
-            { ownerUserId: conversation.ownerUserId, agentId: convId },
-          );
-        } else {
-          this.cancelScheduledGoalRound(convId);
-        }
-      }
-    }
-
-    if (!signal.aborted && !loopBrokeEarly && this.isAgentAlive(convId)) {
-      const dispatchEntry = this.voiceActivity.voiceDispatchedAgents.get(convId);
-      if (dispatchEntry) {
-        const currentRec = this.db.getAgentRecord(convId);
-        if (!currentRec?.awaitingUserResponse) {
-          this.voiceActivity.voiceDispatchedAgents.delete(convId);
-          if (Date.now() - dispatchEntry.atMs <= 15 * 60_000) {
-            const summary = this.voice.getLatestVisibleNonVoiceReplyPreview(convId) || dispatchEntry.task.slice(0, 160);
-            try {
-              this.voiceActivity.onVoiceMainThreadNotice?.({
-                agentId: convId,
-                userId,
-                kind: 'task-completed',
-                summary,
-              });
-            } catch {
-              // non-fatal voice notice
-            }
-          }
-        }
-      }
-    }
+    finishBotTurn({
+      db: this.db, bus: this.bus, pendingWorkLedger: this.pendingWorkLedger, idleCompaction: this.idleCompaction,
+      memoryExtractor: this.memoryExtractor, memoryManager: this.memoryManager, workingState: this.workingState,
+      voice: this.voice, voiceActivity: this.voiceActivity,
+      isAgentAlive: (id) => this.isAgentAlive(id),
+      scheduleGoalRound: (...args) => this.scheduleGoalRound(...args),
+      cancelScheduledGoalRound: (id) => this.cancelScheduledGoalRound(id),
+    }, {
+      conversation, userId, signal, loopBrokeEarly, isHiddenTurn, isCron: turnOpts?.role === 'automation',
+      lastUserPromptText, messages: sentState?.messages ?? messages, agg,
+    });
 
     return agg;
-  }
-
-  private async runMaxStepsWrapUp(params: {
-    prefixCacheKey: string;
-    speaker: AgentRecord;
-    conversation: AgentRecord;
-    userId: string;
-    requestId: string;
-    messages: ChatMessage[];
-    signal: AbortSignal;
-    streamingRepliesEnabled: boolean;
-    scenario: Parameters<ModelRouter['streamWithFallback']>[2];
-    routeSnapshot: ReturnType<ModelRouter['snapshotRoute']>;
-    author?: { id: string; name: string; kind: 'agent' };
-    regeneratedFromEntryId?: string;
-    maxSteps: number;
-    isSilenceAllowedTurn?: boolean;
-  }): Promise<{ usage: Usage; text: string; suppressedSilent?: boolean }> {
-    const { speaker, conversation, userId, requestId, messages, signal, streamingRepliesEnabled, author } = params;
-    const convId = conversation.id;
-    const usage: Usage = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, reasoning: 0 };
-    const activeCandidate = this.router.resolveCandidates(speaker.id, params.scenario, params.routeSnapshot)[0];
-    const windowLimit = activeCandidate?.contextWindowTokens ?? 128_000;
-    messages.push(contextReminder({ role: 'user', content: createMaxStepsWrapUpPrompt(params.maxSteps) }));
-    const plan = await this.planRequestContext(
-      convId, messages, this.getSentPrefixState(params.prefixCacheKey), windowLimit, signal,
-      `${activeCandidate?.providerId}\n${activeCandidate?.model}`,
-      resolvePromptCacheRetentionMs(activeCandidate?.provider?.apiFormat ?? '', activeCandidate?.model ?? ''),
-      this.db.getLatestActiveCompaction(convId)?.seq ?? 0,
-    );
-    let finalCandidate = activeCandidate;
-    const thinkSplitter = new ThinkTagSplitter();
-    const startedMs = Date.now();
-    let firstTokenMs: number | null = null;
-    let textAccum = '';
-    let textEntryId: string | null = null;
-    let textSeq: number | null = null;
-    let textTs: number | null = null;
-    let markedComposing = false;
-    let finalized = false;
-
-    const markComposing = () => {
-      if (markedComposing) return;
-      markedComposing = true;
-      this.db.updateAgentFields(convId, { isComposingMessage: true });
-      const rec = this.db.getAgentRecord(convId);
-      if (rec) {
-        this.bus.publish(
-          'agent-upserted',
-          { agent: this.db.toAgentSummary(rec) },
-          { ownerUserId: conversation.ownerUserId, agentId: convId },
-        );
-      }
-    };
-
-    const STREAM_SSE_THROTTLE_MS = 50;
-    const STREAM_DB_PERSIST_INTERVAL_MS = 500;
-    let lastStreamSseAtMs = 0;
-    let lastStreamDbAtMs = 0;
-    let streamFlushTimer: ReturnType<typeof setTimeout> | null = null;
-    let streamSseDirty = false;
-    const cancelStreamingTimer = () => {
-      if (streamFlushTimer) {
-        clearTimeout(streamFlushTimer);
-        streamFlushTimer = null;
-      }
-      streamSseDirty = false;
-    };
-    const emitWrapUpStreamingUpdate = () => {
-      if (!textEntryId || textAccum.length === 0) return;
-      const nowMs = Date.now();
-      const entry = {
-        kind: 'send-message' as const,
-        id: textEntryId,
-        seq: textSeq ?? undefined,
-        streaming: true,
-        requestId,
-        ...(params.regeneratedFromEntryId ? { regeneratedFromEntryId: params.regeneratedFromEntryId } : {}),
-        ...(author ? { author } : {}),
-        message: { type: 'text' as const, content: textAccum },
-        timestampMs: textTs ?? nowMs,
-      };
-      const shouldPersistDb = nowMs - lastStreamDbAtMs >= STREAM_DB_PERSIST_INTERVAL_MS;
-      const outEntry = shouldPersistDb
-        ? this.db.updateTranscriptEntry(convId, entry, {
-            skipSearchIndex: true,
-            knownSeq: textSeq ?? undefined,
-            knownTimestampMs: textTs ?? nowMs,
-          })
-        : entry;
-      if (shouldPersistDb) lastStreamDbAtMs = nowMs;
-      lastStreamSseAtMs = nowMs;
-      streamSseDirty = false;
-      this.bus.publish(
-        'transcript',
-        { type: 'updated', agentId: convId, entry: outEntry },
-        { ownerUserId: conversation.ownerUserId, agentId: convId },
-      );
-    };
-    const scheduleWrapUpStreamingUpdate = () => {
-      if (!textEntryId) return;
-      const nowMs = Date.now();
-      const elapsed = nowMs - lastStreamSseAtMs;
-      if (elapsed >= STREAM_SSE_THROTTLE_MS) {
-        if (streamFlushTimer) {
-          clearTimeout(streamFlushTimer);
-          streamFlushTimer = null;
-        }
-        emitWrapUpStreamingUpdate();
-        return;
-      }
-      streamSseDirty = true;
-      if (!streamFlushTimer) {
-        streamFlushTimer = setTimeout(() => {
-          streamFlushTimer = null;
-          if (streamSseDirty && textEntryId && !signal.aborted) {
-            emitWrapUpStreamingUpdate();
-          }
-        }, Math.max(10, STREAM_SSE_THROTTLE_MS - elapsed));
-        streamFlushTimer.unref?.();
-      }
-    };
-
-    const appendDelta = (delta: string) => {
-      if (!delta) return;
-      textAccum += delta;
-      if (!hasVisibleText(textAccum)) return;
-      if (shouldBufferSilentPrefix(textAccum, { silenceAllowed: params.isSilenceAllowedTurn })) return;
-      if (firstTokenMs === null) firstTokenMs = Date.now();
-      markComposing();
-      if (textTs === null) textTs = Date.now();
-      if (!streamingRepliesEnabled) return;
-      if (!textEntryId) {
-        textAccum = stripLeadingBlankOrInvisible(textAccum);
-        textEntryId = `reply-${uuid().slice(0, 12)}`;
-        const created = this.db.appendTranscriptEntry(convId, {
-          kind: 'send-message',
-          id: textEntryId,
-          streaming: true,
-          requestId,
-          ...(params.regeneratedFromEntryId ? { regeneratedFromEntryId: params.regeneratedFromEntryId } : {}),
-          ...(author ? { author } : {}),
-          message: { type: 'text', content: textAccum },
-          timestampMs: textTs,
-        });
-        textSeq = created.seq ?? null;
-        lastStreamSseAtMs = Date.now();
-        lastStreamDbAtMs = lastStreamSseAtMs;
-        this.bus.publish(
-          'transcript',
-          { type: 'appended', agentId: convId, entry: created },
-          { ownerUserId: conversation.ownerUserId, agentId: convId },
-        );
-      } else {
-        scheduleWrapUpStreamingUpdate();
-      }
-    };
-
-    try {
-      for await (const { event, candidate } of this.router.streamWithFallback(
-        speaker.id,
-        {
-          messages: plan.messages,
-          tools: [],
-          signal,
-          metadata: {
-            agentId: convId,
-            botId: speaker.id,
-            botName: speaker.name,
-            isGroup: conversation.isGroup,
-          },
-        },
-        params.scenario,
-        params.routeSnapshot,
-        plan.selectMessagesForProvider,
-      )) {
-        signal.throwIfAborted();
-        finalCandidate = candidate;
-        if (event.type === 'done') {
-          for (const part of thinkSplitter.finish()) {
-            if (part.type === 'discard-prefix-as-reasoning') {
-              textAccum = '';
-              if (textEntryId) {
-                const removedId = textEntryId;
-                textEntryId = null;
-                textSeq = null;
-                textTs = null;
-                this.db.deleteTranscriptEntries(convId, [removedId]);
-                this.bus.publish(
-                  'transcript',
-                  { type: 'removed', agentId: convId, entryIds: [removedId] },
-                  { ownerUserId: conversation.ownerUserId, agentId: convId },
-                );
-              }
-            } else if (part.type === 'text') {
-              appendDelta(part.delta);
-            }
-          }
-          continue;
-        }
-        if (event.type === 'discard-prefix-as-reasoning') {
-          textAccum = '';
-          if (textEntryId) {
-            const removedId = textEntryId;
-            textEntryId = null;
-            textSeq = null;
-            textTs = null;
-            this.db.deleteTranscriptEntries(convId, [removedId]);
-            this.bus.publish(
-              'transcript',
-              { type: 'removed', agentId: convId, entryIds: [removedId] },
-              { ownerUserId: conversation.ownerUserId, agentId: convId },
-            );
-          }
-          continue;
-        }
-        if (event.type === 'reasoning' || event.type === 'reasoning-signature' || event.type === 'tool-call') {
-          if (event.type === 'reasoning' && firstTokenMs === null) firstTokenMs = Date.now();
-          continue;
-        }
-        if (event.type === 'text') {
-          for (const part of thinkSplitter.push(event.delta)) {
-            if (part.type === 'discard-prefix-as-reasoning') {
-              textAccum = '';
-              if (textEntryId) {
-                const removedId = textEntryId;
-                textEntryId = null;
-                textSeq = null;
-                textTs = null;
-                this.db.deleteTranscriptEntries(convId, [removedId]);
-                this.bus.publish(
-                  'transcript',
-                  { type: 'removed', agentId: convId, entryIds: [removedId] },
-                  { ownerUserId: conversation.ownerUserId, agentId: convId },
-                );
-              }
-            } else if (part.type === 'text') {
-              appendDelta(part.delta);
-            }
-          }
-          continue;
-        }
-        if (event.type === 'usage') {
-          usage.input += event.usage.input;
-          usage.output += event.usage.output;
-          usage.cacheRead = (usage.cacheRead ?? 0) + (event.usage.cacheRead ?? 0);
-          usage.cacheWrite = (usage.cacheWrite ?? 0) + (event.usage.cacheWrite ?? 0);
-          usage.reasoning = (usage.reasoning ?? 0) + (event.usage.reasoning ?? 0);
-          this.db.recordUsage({
-            userId,
-            agentId: convId,
-            providerId: candidate.providerId,
-            profileId: candidate.profileId,
-            model: candidate.model,
-            input: event.usage.input,
-            output: event.usage.output,
-            cacheRead: event.usage.cacheRead,
-            cacheWrite: event.usage.cacheWrite,
-            reasoning: event.usage.reasoning,
-            latencyMs: Math.max(1, Date.now() - startedMs),
-            ttftMs: firstTokenMs !== null ? Math.max(0, firstTokenMs - startedMs) : undefined,
-            generationMs: firstTokenMs !== null ? Math.max(1, Date.now() - firstTokenMs) : undefined,
-          });
-        }
-      }
-      signal.throwIfAborted();
-      this.setSentPrefixState(params.prefixCacheKey, {
-        ...plan.nextSentState, tools: [], providerId: finalCandidate?.providerId, model: finalCandidate?.model,
-      });
-      this.contextCacheTracker.record({
-        scope: `${finalCandidate?.providerId}\n${finalCandidate?.model}`, prefixMessages: plan.messages,
-      }, usage.cacheRead);
-      for (const part of thinkSplitter.finish()) {
-        if (part.type === 'text') appendDelta(part.delta);
-      }
-
-      const silentOpts = { silenceAllowed: params.isSilenceAllowedTurn };
-      const shouldSuppressWrapUp = !hasVisibleText(textAccum) || isSilentSentinelText(textAccum, silentOpts);
-      const explicitSilentWrapUp = isExplicitSilentReply(textAccum, silentOpts);
-      const content = shouldSuppressWrapUp ? '' : stripLeadingBlankOrInvisible(textAccum).trim();
-      if (shouldSuppressWrapUp && textEntryId && this.isAgentAlive(convId)) {
-        this.db.deleteTranscriptEntries(convId, [textEntryId]);
-        this.bus.publish(
-          'transcript',
-          { type: 'removed', agentId: convId, entryIds: [textEntryId] },
-          { ownerUserId: conversation.ownerUserId, agentId: convId },
-        );
-        textEntryId = null;
-        finalized = true;
-      } else if (content.length > 0 && this.isAgentAlive(convId)) {
-        if (textEntryId) {
-          const doneMsg = this.db.updateTranscriptEntry(convId, {
-            kind: 'send-message',
-            id: textEntryId,
-            seq: textSeq ?? undefined,
-            streaming: false,
-            requestId,
-            ...(params.regeneratedFromEntryId ? { regeneratedFromEntryId: params.regeneratedFromEntryId } : {}),
-            ...(author ? { author } : {}),
-            message: { type: 'text', content },
-            timestampMs: textTs ?? Date.now(),
-          });
-          this.bus.publish(
-            'transcript',
-            { type: 'updated', agentId: convId, entry: doneMsg },
-            { ownerUserId: conversation.ownerUserId, agentId: convId },
-          );
-        } else {
-          const doneMsg = this.db.appendTranscriptEntry(convId, {
-            kind: 'send-message',
-            id: `reply-${uuid().slice(0, 12)}`,
-            streaming: false,
-            requestId,
-            ...(params.regeneratedFromEntryId ? { regeneratedFromEntryId: params.regeneratedFromEntryId } : {}),
-            ...(author ? { author } : {}),
-            message: { type: 'text', content },
-            timestampMs: textTs ?? Date.now(),
-          });
-          this.bus.publish(
-            'transcript',
-            { type: 'appended', agentId: convId, entry: doneMsg },
-            { ownerUserId: conversation.ownerUserId, agentId: convId },
-          );
-        }
-        finalized = true;
-      }
-      return { usage, text: content, ...(explicitSilentWrapUp ? { suppressedSilent: true } : {}) };
-    } finally {
-      cancelStreamingTimer();
-      if (!finalized && textEntryId && signal.aborted && this.isAgentAlive(convId)) {
-        this.db.deleteTranscriptEntries(convId, [textEntryId]);
-        this.bus.publish('transcript', { type: 'removed', agentId: convId, entryIds: [textEntryId] },
-          { ownerUserId: conversation.ownerUserId, agentId: convId });
-      } else if (!finalized && textEntryId && this.isAgentAlive(convId)) {
-        try {
-          if (!hasVisibleText(textAccum) || isSilentSentinelText(textAccum, { silenceAllowed: params.isSilenceAllowedTurn })) {
-            this.db.deleteTranscriptEntries(convId, [textEntryId]);
-            this.bus.publish(
-              'transcript',
-              { type: 'removed', agentId: convId, entryIds: [textEntryId] },
-              { ownerUserId: conversation.ownerUserId, agentId: convId },
-            );
-          } else {
-            const doneMsg = this.db.updateTranscriptEntry(convId, {
-              kind: 'send-message',
-              id: textEntryId,
-              seq: textSeq ?? undefined,
-              streaming: false,
-              requestId,
-              ...(author ? { author } : {}),
-              message: { type: 'text', content: stripLeadingBlankOrInvisible(textAccum).trim() },
-              timestampMs: textTs ?? Date.now(),
-            });
-            this.bus.publish(
-              'transcript',
-              { type: 'updated', agentId: convId, entry: doneMsg },
-              { ownerUserId: conversation.ownerUserId, agentId: convId },
-            );
-          }
-        } catch {
-          // Agent was deleted mid-wrap-up; nothing to finalize.
-        }
-      }
-      if (markedComposing && this.isAgentAlive(convId)) {
-        this.db.updateAgentFields(convId, { isComposingMessage: false });
-        const rec = this.db.getAgentRecord(convId);
-        if (rec) {
-          this.bus.publish(
-            'agent-upserted',
-            { agent: this.db.toAgentSummary(rec) },
-            { ownerUserId: conversation.ownerUserId, agentId: convId },
-          );
-        }
-      }
-    }
   }
 
   /**
@@ -5846,7 +3542,7 @@ export class AgentKernel {
     return text ? `${text}\n\n${note}` : note;
   }
 
-  async runSidecarQuickReply(
+  runSidecarQuickReply(
     agent: AgentRecord,
     userId: string,
     promptText: string,
@@ -5854,150 +3550,11 @@ export class AgentKernel {
     liveStatusContext?: string,
     replyTo?: string,
   ): Promise<boolean> {
-    if (this.isDemoLlmMode() || !this.db.db.open) return false;
-    try {
-      const hasSummRoute = Boolean(
-        this.db.getModelConfigRow().config.scenarioRoutes?.summarization?.profileId,
-      );
-      const summCand = hasSummRoute ? this.router.resolveCandidates(agent.id, 'summarization')[0] : undefined;
-      const useSidecarScenario: ScenarioKey | undefined =
-        summCand && summCand.providerId !== 'prov-demo' ? 'summarization' : undefined;
-      const candidate = useSidecarScenario ? summCand! : this.router.resolveCandidates(agent.id)[0];
-      if (!candidate || candidate.providerId === 'prov-demo') return false;
-      const recentEntries = this.db.getTranscriptTail(agent.id, undefined, 24).entries;
-      const entryById = new Map(recentEntries.filter((e) => e.id).map((e) => [e.id!, e]));
-      const visible: ChatMessage[] = [];
-      for (const e of recentEntries) {
-        if (e.kind === 'message' && (e as { role?: string }).role === 'user') {
-          const content = String((e as { content?: string }).content ?? '').trim();
-          const rid = typeof (e as { replyTo?: unknown }).replyTo === 'string'
-            ? (e as { replyTo: string }).replyTo.trim()
-            : '';
-          const replyNote = rid
-            ? formatReplyToContext(this.db, agent.id, rid, { entryById, currentEntryId: e.id })
-            : '';
-          const full = [content, replyNote].filter(Boolean).join('\n\n');
-          if (full) visible.push({ role: 'user', content: full });
-        } else if (e.kind === 'send-message') {
-          if (typeof e.id === 'string' && e.id.startsWith('status-')) continue;
-          const msg = (e as { message?: { type?: string; content?: string } }).message;
-          if (msg?.type === 'text' && msg.content?.trim()) {
-            visible.push({ role: 'assistant', content: msg.content.trim() });
-          }
-        }
-      }
-      const tail6 = visible.slice(-6);
-      const personaHeader = [
-        `You are ${agent.name}.`,
-        agent.instructions ? agent.instructions.slice(0, 600) : '',
-        liveStatusContext ? `Live execution status right now: ${liveStatusContext}` : '',
-        'A task is currently running for the user, so reply briefly and naturally (1-3 sentences) in first person ("我" / "I") to the user\'s message without claiming the active task is finished. Speak naturally like "我还在查…" / "我正在处理…" — never mention "子任务", "后台任务", "子线程", "我让人", or "worker/subagent" unless the user explicitly asks about internal technical mechanics. If the user asks about progress, answer accurately from the live status above. CRITICAL: The listed running background worker(s) are ONLY performing the exact quoted task(s) — never assume a different bot, tool, person, or project mentioned by the user (e.g. "反重力") is the running worker, and never invent answers about unrelated subjects. Never recite robotic status templates or instruct the user to type keyword commands like 「停」 or 「换方式」.',
-      ]
-        .filter(Boolean)
-        .join('\n\n');
-      const userSidecarContent = this.appendReplyToPrompt(agent.id, promptText, replyTo);
-      const messages: ChatMessage[] = [
-        { role: 'system', content: personaHeader },
-        ...tail6,
-        { role: 'user', content: userSidecarContent },
-      ];
-      let text = '';
-      const sideStartMs = Date.now();
-      let sideFirstTokenMs: number | null = null;
-      let sideUsage: Usage | null = null;
-      let lastCandInfo = {
-        providerId: candidate.providerId,
-        profileId: candidate.profileId,
-        model: candidate.model,
-      };
-      const sidecarEffort = candidate.efforts?.includes('minimal')
-        ? 'minimal'
-        : candidate.efforts?.includes('low')
-          ? 'low'
-          : undefined;
-      for await (const { event, candidate: streamCand } of this.router.streamWithFallback(
-        agent.id,
-        {
-          messages,
-          tools: [],
-          ...(sidecarEffort ? { effort: sidecarEffort } : {}),
-          signal,
-          metadata: { agentId: agent.id, botId: agent.id, sidecar: true },
-        },
-        useSidecarScenario,
-      )) {
-        if (streamCand) {
-          lastCandInfo = {
-            providerId: streamCand.providerId,
-            profileId: streamCand.profileId,
-            model: streamCand.model,
-          };
-        }
-        if (event.type === 'text') {
-          if (sideFirstTokenMs === null && event.delta.length > 0) sideFirstTokenMs = Date.now();
-          text += event.delta;
-        } else if (event.type === 'usage') {
-          sideUsage = event.usage;
-        }
-      }
-      const cleaned = stripThinkTagBlocks(text).trim();
-      if (!hasVisibleText(cleaned) || isSilentSentinelText(cleaned) || signal?.aborted || !this.db.db.open) return false;
-      const inTok = sideUsage ? sideUsage.input : Math.max(16, estimateChatMessagesSize(messages).tokens);
-      const outTok = sideUsage ? sideUsage.output : Math.max(4, estimateTextTokens(cleaned));
-      const sideCostUsd = computeUsageCostUsd(
-        {
-          inputTokens: inTok,
-          outputTokens: outTok,
-          cachedTokens: sideUsage?.cacheRead,
-          cacheWriteTokens: sideUsage?.cacheWrite,
-        },
-        this.router.getPricingForModel(lastCandInfo.model, {
-          providerId: lastCandInfo.providerId,
-          profileId: lastCandInfo.profileId,
-        }),
-      );
-      try {
-        this.db.recordUsage({
-          userId: agent.ownerUserId ?? userId,
-          agentId: agent.id,
-          providerId: lastCandInfo.providerId,
-          profileId: lastCandInfo.profileId,
-          model: lastCandInfo.model,
-          kind: 'sidecar',
-          status: 'ok',
-          input: inTok,
-          output: outTok,
-          cacheRead: sideUsage?.cacheRead ?? 0,
-          cacheWrite: sideUsage?.cacheWrite ?? 0,
-          reasoning: sideUsage?.reasoning ?? 0,
-          latencyMs: Math.max(1, Date.now() - sideStartMs),
-          ...(sideFirstTokenMs !== null
-            ? {
-                ttftMs: Math.max(0, sideFirstTokenMs - sideStartMs),
-                generationMs: Math.max(1, Date.now() - sideFirstTokenMs),
-              }
-            : {}),
-          ...(sideCostUsd !== null ? { costUsd: sideCostUsd } : {}),
-        });
-      } catch {
-        // best-effort usage recording
-      }
-      const entry = this.db.appendTranscriptEntry(agent.id, {
-        kind: 'send-message',
-        id: `side-${uuid().slice(0, 12)}`,
-        streaming: false,
-        message: { type: 'text', content: cleaned },
-        timestampMs: Date.now(),
-      });
-      this.bus.publish(
-        'transcript',
-        { type: 'appended', agentId: agent.id, entry },
-        { ownerUserId: agent.ownerUserId ?? userId, agentId: agent.id },
-      );
-      return true;
-    } catch {
-      return false;
-    }
+    return runSidecarQuickReply({
+      db: this.db, bus: this.bus, router: this.router,
+      isDemoLlmMode: () => this.isDemoLlmMode(),
+      appendReplyToPrompt: (...args) => this.appendReplyToPrompt(...args),
+    }, agent, userId, promptText, signal, liveStatusContext, replyTo);
   }
 
   cancelActiveTool(agentId: string): { ok: boolean; cancelled: boolean } {
