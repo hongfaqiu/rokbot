@@ -57,7 +57,7 @@ export const CORE_KERNEL_TOOL_SPECS: ToolSpec[] = [
   },
   {
     name: 'box_apply_edits',
-    description: 'Ordered workspace writes (content) or unique exact replacements (oldString, newString). Read first. Best-effort rollback.',
+    description: 'Ordered writes (content) or unique exact edits (oldString, newString). Read existing files once. Optional SHA of original. Best-effort rollback.',
     parameters: {
       type: 'object',
       properties: {
@@ -70,6 +70,7 @@ export const CORE_KERNEL_TOOL_SPECS: ToolSpec[] = [
               content: { type: 'string' },
               oldString: { type: 'string' },
               newString: { type: 'string' },
+              expectedSha256: { type: 'string' },
             },
             required: ['path'],
           },

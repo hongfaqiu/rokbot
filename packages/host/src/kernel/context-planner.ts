@@ -65,6 +65,12 @@ export function contextReminder(message: ChatMessage): ChatMessage {
   return message;
 }
 
+// A recovery notice starting a new turn is also a contextReminder, but must
+// still end reasoning replay. Only mid-turn nudges carry this private marker.
+export function turnReminder(message: ChatMessage): ChatMessage {
+  return contextReminder(message.role === 'user' ? { ...message, turnContinuation: true } : message);
+}
+
 function sourceKey(message: ChatMessage): string {
   const digest = imageSourceIdentity(message) ?? stablePrefixMessageDigest(message);
   return reminders.has(message) ? 'reminder:' + digest : digest;

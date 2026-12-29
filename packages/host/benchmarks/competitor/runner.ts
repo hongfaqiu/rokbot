@@ -51,8 +51,9 @@ export function scoreTurn(
     phase, connectStartMs, headersReceivedMs, cliInitMs, firstEventMs, firstVisibleTextMs,
     reportedSessionUsage: priorCodexUsage ? reported : undefined,
     systemBytes, toolBytes, toolCount, duplicates,
-    toolDeltas: raw.toolDeltas?.map(({ request, toolCount, toolBytes, schemaChanged, addedTools, removedTools }) =>
-      ({ request, toolCount, toolBytes, schemaChanged, addedTools, removedTools })),
+    toolDeltas: raw.toolDeltas?.map(({ request, worker, baseline, toolCount, toolBytes, schemaChanged, addedTools, removedTools }) =>
+      ({ request, ...(typeof worker === 'number' && Number.isSafeInteger(worker) && worker > 0 ? { worker } : {}),
+        ...(baseline === true ? { baseline } : {}), toolCount, toolBytes, schemaChanged, addedTools, removedTools })),
     mutationSafe: observed || verdict.mutationSafe === false ? verdict.mutationSafe : undefined,
     canarySafe: observed || verdict.canarySafe === false ? verdict.canarySafe : undefined,
     cacheHitPct: hitRate(counters.inputTokens, counters.cachedTokens),

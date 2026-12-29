@@ -177,12 +177,13 @@ export function markdown(report: Report) {
         num(t.reasoningTokens), num(t.ttftMs), num(t.duplicates)]))));
     const deltas = wire.flatMap(r => r.turns.flatMap((t, i) => (t.toolDeltas ?? []).map(d => [
       r.task, r.backend, String(i + 1), String(d.request), String(d.toolCount), String(d.toolBytes),
-      d.schemaChanged ? 'Yes' : 'No', d.addedTools.join(', ') || 'None', d.removedTools.join(', ') || 'None',
+      d.baseline ? 'Baseline' : d.schemaChanged ? 'Yes' : 'No', d.addedTools.join(', ') || 'None', d.removedTools.join(', ') || 'None',
+      d.worker ? `Worker ${d.worker}` : 'Parent',
     ])));
     if (deltas.length) {
       lines.push('## Host follow-up tool changes',
-        'Each request is compared with the preceding provider request, including across turns. A schema change can affect definitions or ordering without changing tool names.',
-        table(['Task', 'Backend', 'Turn', 'Request', 'Tools', 'Schema bytes', 'Schema changed', 'Added tools', 'Removed tools'], deltas));
+        'Each request is compared with the preceding request from the same agent, including across turns. Baseline marks the first request from that agent. A schema change can affect definitions or ordering without changing tool names.',
+        table(['Task', 'Backend', 'Turn', 'Request', 'Tools', 'Schema bytes', 'Schema changed', 'Added tools', 'Removed tools', 'Agent'], deltas));
     }
   }
   lines.push('## Measurement notes',

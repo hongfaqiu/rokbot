@@ -22,13 +22,15 @@ function hostWorkspaceGuidance(tools: ExecutionPromptEnv['permittedTools'], zh: 
   const searches = ['box_grep', 'box_glob'].filter(allows);
   if (searches.length) {
     const names = searches.map(name => `\`${name}\``).join('/');
-    hints.push(zh ? `独立的 ${names} 搜索同一轮并行。` : `Run independent ${names} searches in parallel.`);
+    hints.push(zh ? `独立的 ${names} 搜索同一轮并行，优先按路径或文件类型缩小范围，沿引用查找。`
+      : `Run scoped ${names} searches in parallel. Filter by path or extension and follow imports.`);
   }
-  if (allows('box_read_files')) hints.push(zh ? '多文件一次 `box_read_files`。' : 'Batch reads in one `box_read_files` call.');
+  if (allows('box_read_files')) hints.push(zh ? '多文件一次 `box_read_files`，用工作区相对路径。' : 'Batch workspace-relative paths in `box_read_files`.');
   if (allows('box_apply_edits')) hints.push(zh ? '相关改动一次 `box_apply_edits`。' : 'Group related edits in one `box_apply_edits` call.');
   if (allows('box_edit_file')) hints.push(zh ? '单处优先 `box_edit_file`。' : 'Prefer `box_edit_file` for single edits.');
   if (allows('box_exec')) hints.push(zh ? '命令用 `box_exec`。' : 'Run commands with `box_exec`.');
-  else if (!allows('await_shell')) hints.push(zh ? '宿主机 shell 已禁用，无需搜索。' : 'Host shell disabled. Do not search for it.');
+  else if (!allows('await_shell')) hints.push(zh ? '宿主机 shell 已禁用，搜索或委派也无法运行命令。直接检查文件，勿声称已运行测试。'
+    : 'Host shell disabled, including for workers. Do not search for or delegate commands. Inspect files directly. Never claim unrun tests passed.');
   return hints.length ? `- ${hints.join(zh ? '' : ' ')}` : '';
 }
 

@@ -378,11 +378,10 @@ export async function execMemoryPlanTool(
 
   if (toolName === 'ToolSearch') {
     const allPermitted = runner.getToolsForAgent(agentId, { conversationAgentId: convId, userId });
-    const searchable = opts?.frontdeskOnly
-      ? allPermitted.filter(
-          (t) => FRONTDESK_SLIM_TOOLS.has(t.name) || FRONTDESK_ON_DEMAND_TOOLS.has(t.name),
-        )
-      : allPermitted;
+    const searchable = allPermitted.filter(t =>
+      !opts?.excludedTools?.has(t.name) &&
+      (!opts?.frontdeskOnly || FRONTDESK_SLIM_TOOLS.has(t.name) || FRONTDESK_ON_DEMAND_TOOLS.has(t.name)),
+    );
     const activeNames = opts?.sessionTools
       ? new Set(opts.sessionTools.map(t => t.name))
       : new Set(opts?.frontdeskOnly ? FRONTDESK_SLIM_TOOLS : CORE_ALWAYS_ON_TOOLS);

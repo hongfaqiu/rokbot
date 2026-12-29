@@ -118,6 +118,7 @@ export class WorkerLoop {
     worktree?: boolean;
     bubbleApprovals?: boolean;
     resumeSessionId?: string;
+    resumeOriginalPrompt?: string;
     resumeMessages?: ChatMessage[];
     existingWorktree?: WorktreeInfo;
     pinnedModelOverride?: string;
@@ -335,8 +336,7 @@ export class WorkerLoop {
         const shouldAdaptRoute =
           !isFork && !params.resumeSessionId && !params.pinnedModelOverride && subScenario !== 'computerUse';
         const shouldPreclassifyDomain =
-          !(params.resumeMessages && params.resumeMessages.length > 0) &&
-          (!isFork || (this.deps.isDualBrainFrontdeskEnabled(params.userId, conv.id) && !conv.isGroup));
+          !isFork || (this.deps.isDualBrainFrontdeskEnabled(params.userId, conv.id) && !conv.isGroup);
         const [adaptedSnapshotRes, preclassifiedDomain] = await Promise.all([
           shouldAdaptRoute
             ? this.deps.router
@@ -350,12 +350,15 @@ export class WorkerLoop {
           shouldPreclassifyDomain
             ? (async () => {
                 const domainGate =
+                  !params.resumeSessionId &&
                   !this.deps.isDemoLlmMode() &&
                   this.deps.db.getModelConfigRow().config.scenarioRoutes?.decisionGate?.profileId
                     ? await this.deps.router.resolveDecisionProvider({ scenario: 'decisionGate' }).catch(() => null)
                     : null;
                 return await classifyWorkerToolDomain({
-                  promptText: params.prompt,
+                  // "Continue" should keep the original worker domain, without
+                  // another decision-provider request on a sticky resume.
+                  promptText: params.resumeOriginalPrompt ?? params.prompt,
                   subagentType: params.subagentType,
                   decisionProvider: domainGate?.provider ?? null,
                   timeoutMs: 450,
@@ -400,9 +403,8 @@ export class WorkerLoop {
         let initialForkSentState: SentPrefixState | null = null;
         let shareParentCacheKey = false;
         const partitionOptions = this.deps.history.getDeferredPartitionOptions(conv.id, speaker, false, params.userId);
-        const buildWorkerCandidateTools = (useDomainFilter: boolean): ToolSpec[] => {
+        const buildWorkerCandidateTools = (): ToolSpec[] => {
           const base = allPermitted.filter((t) => !excludedTools.has(t.name));
-          if (!useDomainFilter) return base;
           const filtered = filterToolsForWorkerDomain(base, preclassifiedDomain);
           const toolSearchSpec = base.find((t) => t.name === 'ToolSearch');
           if (toolSearchSpec && !filtered.some((t) => t.name === 'ToolSearch')) {
@@ -411,7 +413,10 @@ export class WorkerLoop {
           return filtered;
         };
         const getWorkerActivatedTools = (): Set<string> => {
-          const activated = this.deps.history.getEffectiveActivatedTools(conv.id);
+          // Non-forks have their own prompt and discovery history. Only
+          // conversation-wide plan and goal state carry over from the parent.
+          const activated = new Set<string>([...this.deps.history.getEffectiveActivatedTools(conv.id)]
+            .filter(name => name === 'ManagePlan' || name === 'ManageGoal'));
           if (params.subagentType === 'computerUse') {
             for (const name of COMPUTER_USE_SPECIALIST_TOOLS) activated.add(name);
           } else if (params.subagentType === 'browserUse') {
@@ -419,27 +424,37 @@ export class WorkerLoop {
           }
           return activated;
         };
+        const appendDiscoveries = (names: readonly unknown[], available: ToolSpec[]) => {
+          const currentNames = new Set(tools.map(t => t.name));
+          for (const name of names) {
+            if (typeof name !== 'string' || currentNames.has(name) || excludedTools.has(name)) continue;
+            const spec = available.find(t => t.name === name);
+            if (spec) {
+              tools.push(spec);
+              currentNames.add(name);
+              shareParentCacheKey = false;
+            }
+          }
+        };
         if (params.resumeMessages && params.resumeMessages.length > 0) {
           messages = params.resumeMessages.map((m) => ({ ...m }));
+          tools = partitionDeferredTools(
+            isFork ? allPermitted : buildWorkerCandidateTools(),
+            isFork ? this.deps.history.getEffectiveActivatedTools(conv.id) : getWorkerActivatedTools(),
+            partitionOptions,
+          ).activeTools;
           // Restore discoveries from the worker's own retained tool results.
-          // Rebind names to current permissions, never replay stored schemas.
-          const activated = isFork ? this.deps.history.getEffectiveActivatedTools(conv.id) : getWorkerActivatedTools();
+          // An explicit lookup can extend the initial domain. Append it in the
+          // same order as a live result, rebinding to current permissions.
           for (const message of messages) {
             if (message.role !== 'tool' || message.name !== 'ToolSearch' || message.isError) continue;
             try {
               const result = JSON.parse(message.content);
               if (result?.ok && Array.isArray(result.activated)) {
-                for (const name of result.activated) {
-                  if (typeof name === 'string' && !excludedTools.has(name)) activated.add(name);
-                }
+                appendDiscoveries(result.activated, allPermitted);
               }
             } catch { /* A truncated or spilled result can be looked up again. */ }
           }
-          tools = partitionDeferredTools(
-            isFork ? allPermitted : buildWorkerCandidateTools(false),
-            activated,
-            partitionOptions,
-          ).activeTools;
         } else if (isFork) {
           const parentDualBrain = this.deps.isDualBrainFrontdeskEnabled(params.userId, conv.id) && !conv.isGroup;
           const cachedParent = this.deps.getSentPrefixState(`${conv.id}:${speaker.id}:chat`);
@@ -540,7 +555,7 @@ export class WorkerLoop {
           }
         } else {
           const workerPartitioned = partitionDeferredTools(
-            buildWorkerCandidateTools(true),
+            buildWorkerCandidateTools(),
             getWorkerActivatedTools(),
             partitionOptions,
           );
@@ -690,6 +705,9 @@ export class WorkerLoop {
             }
             tools = refreshed;
           }
+          const toolOptions = {
+            conversationAgentId: conv.id, sessionTools: tools, excludedTools, hostApproved: true, signal: ctx.signal,
+          };
           const prevWorkerObs = this.deps.observations.lastObservedWorkerContext.get(ctx.subagentId);
           if (prevWorkerObs) {
             this.deps.observations.lastObservedWorkerContext.set(ctx.subagentId, { ...prevWorkerObs, inFlight: true });
@@ -758,12 +776,7 @@ export class WorkerLoop {
                   );
                   const canPf = !preRev.required && !preRev.blocked && !ctx.signal.aborted;
                   subPrefetcher.maybePrefetch(event.call, canPf, () =>
-                    this.deps.tools.execute(speaker.id, params.userId, event.call.name, pfArgs, {
-                      conversationAgentId: conv.id,
-                      sessionTools: tools,
-                      hostApproved: true,
-                      signal: ctx.signal,
-                    }),
+                    this.deps.tools.execute(speaker.id, params.userId, event.call.name, pfArgs, toolOptions),
                   );
                 }
               } else if (event.type === 'usage') {
@@ -1237,12 +1250,7 @@ export class WorkerLoop {
                   const prefetched = subPrefetcher.take(tc.id);
                   execRes = prefetched
                     ? await prefetched
-                    : await this.deps.tools.execute(speaker.id, params.userId, tc.name, effectiveArgs, {
-                        conversationAgentId: conv.id,
-                        sessionTools: tools,
-                        hostApproved: true,
-                        signal: ctx.signal,
-                      });
+                    : await this.deps.tools.execute(speaker.id, params.userId, tc.name, effectiveArgs, toolOptions);
                 } else {
                   execRes = await journaledToolResult(this.deps.toolJournal.run<ToolExecutionResult>({
                     conversationId: conv.id,
@@ -1252,12 +1260,7 @@ export class WorkerLoop {
                     args: effectiveArgs,
                     signal: ctx.signal,
                     execute: () =>
-                      this.deps.tools.execute(speaker.id, params.userId, tc.name, effectiveArgs, {
-                        conversationAgentId: conv.id,
-                        sessionTools: tools,
-                        hostApproved: true,
-                        signal: ctx.signal,
-                      }),
+                      this.deps.tools.execute(speaker.id, params.userId, tc.name, effectiveArgs, toolOptions),
                   }));
                 }
                 return {
@@ -1275,20 +1278,7 @@ export class WorkerLoop {
                 const { tc, execRes } = { tc: outcome.toolCall, execRes: outcome.result.execRes };
                 if (tc.name === 'ToolSearch' && !execRes.isError) {
                   const out = execRes.output as { activated?: unknown } | undefined;
-                  const activatedNames = Array.isArray(out?.activated) ? out.activated.map(String) : [];
-                  if (activatedNames.length > 0) {
-                    const available = readPermitted();
-                    const currentNames = new Set(tools.map((t) => t.name));
-                    for (const activatedName of activatedNames) {
-                      if (currentNames.has(activatedName) || excludedTools.has(activatedName)) continue;
-                      const spec = available.find((t) => t.name === activatedName);
-                      if (spec) {
-                        tools.push(spec);
-                        currentNames.add(spec.name);
-                        shareParentCacheKey = false;
-                      }
-                    }
-                  }
+                  if (Array.isArray(out?.activated) && out.activated.length) appendDiscoveries(out.activated, readPermitted());
                 }
                 if (params.background) {
                   subToolCount += 1;

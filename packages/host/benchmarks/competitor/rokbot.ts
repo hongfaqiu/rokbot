@@ -1,3 +1,4 @@
+import { AsyncLocalStorage } from 'node:async_hooks';
 import { randomUUID } from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -26,7 +27,8 @@ type Wire = Pick<WireRequestRecord, 'systemUtf8Bytes' | 'toolsUtf8Bytes' | 'tool
 type ProviderTimings = Partial<Pick<PhaseTimings,
   'connectStartMs' | 'headersReceivedMs' | 'firstEventMs' | 'firstVisibleTextMs'>>;
 
-type ToolSnapshot = Pick<WireRequestRecord, 'toolNames' | 'toolsCount' | 'toolsUtf8Bytes' | 'toolsDigest'>;
+type ToolSnapshot = Pick<WireRequestRecord, 'toolNames' | 'toolsCount' | 'toolsUtf8Bytes' | 'toolsDigest'> &
+  { worker?: number };
 
 // Use only identifiers from outbound tool definitions. A record also contains
 // prompts, user text and cache keys, none of which belong in the report.
@@ -35,20 +37,39 @@ function toolNames(record: ToolSnapshot): Set<string> {
     typeof name === 'string' && /^[A-Za-z0-9_-]{1,64}$/.test(name) && !containsSensitiveCredential(name)));
 }
 
-export function requestToolDeltas(previous: ToolSnapshot, requests: readonly ToolSnapshot[]): ToolDelta[] {
-  let before = toolNames(previous);
+export function requestToolDeltas(history: ToolSnapshot | readonly ToolSnapshot[], requests: readonly ToolSnapshot[]): ToolDelta[] {
+  const last = new Map<number, ToolSnapshot>();
+  for (const record of Array.isArray(history) ? history : [history]) last.set(record.worker ?? 0, record);
   return requests.map((record, i) => {
+    const stream = record.worker ?? 0;
+    const previous = last.get(stream);
     const current = toolNames(record);
-    const delta = {
+    const before = previous ? toolNames(previous) : current;
+    last.set(stream, record);
+    return {
       request: i + 1, toolCount: record.toolsCount, toolBytes: record.toolsUtf8Bytes,
-      schemaChanged: previous.toolsDigest !== record.toolsDigest,
+      ...(stream ? { worker: stream } : {}),
+      ...(!previous ? { baseline: true as const } : {}),
+      schemaChanged: !!previous && previous.toolsDigest !== record.toolsDigest,
       addedTools: [...current].filter(name => !before.has(name)).sort(),
       removedTools: [...before].filter(name => !current.has(name)).sort(),
     };
-    previous = record;
-    before = current;
-    return delta;
   });
+}
+
+// A fork can share the parent's cache key, and Anthropic need not send one.
+// Scope only this disposable Host's executor. No prompt matching, extra headers
+// or changes to the provider's request / the mock's prefix scoring are needed.
+export function observeWorkerRequests(runtime: HostServer['kernel']['subagents']) {
+  const scope = new AsyncLocalStorage<number>();
+  const numbers = new Map<string, number>();
+  const register = runtime.registerAndRun.bind(runtime);
+  runtime.registerAndRun = (params, execute) => register(params, ctx => {
+    const worker = numbers.get(ctx.subagentId) ?? numbers.size + 1;
+    numbers.set(ctx.subagentId, worker);
+    return scope.run(worker, execute, ctx);
+  });
+  return scope;
 }
 
 // Host transcripts can omit usage details. Observe the cloned SSE stream and
@@ -316,6 +337,7 @@ export async function createRokbotRunner(
   let dataDir: string | undefined;
   let mock: MockLlmServerHandle | undefined;
   let tracker: PrefixContinuityTracker | undefined;
+  let workerScope: AsyncLocalStorage<number> | undefined;
   let restore: (() => void) | undefined;
   let agentId = '';
   let base = '';
@@ -351,7 +373,7 @@ export async function createRokbotRunner(
       // Reject malformed header values here: a Headers error can echo the raw value.
       if (!mock && (!options.model || !key || /[^\x20-\x7e]/.test(key))) throw new Error('MISSING_PROVIDER_CONFIG');
       model = mock ? 'scripted' : options.model;
-      tracker = mock?.tracker ?? new PrefixContinuityTracker();
+      tracker = new PrefixContinuityTracker();
       dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'rokbot-competitor-host-'));
       server = createHostServer({
         dataDir, host: '127.0.0.1', port: 0, boxMode: 'host',
@@ -367,10 +389,12 @@ export async function createRokbotRunner(
             // Anthropic on OpenRouter also supplies a placeholder bearer header.
             if (apiFormat === 'openai' || headers.has('authorization')) headers.set('Authorization', `Bearer ${key}`);
           }
-          const index = tracker!.records.length;
-          // The loopback server records its own request before responding.
-          if (!mock) tracker!.record(new URL(endpoint).pathname,
+          // Bind the response to its own request before awaiting any I/O.
+          // Concurrent loopback requests can otherwise observe the same index.
+          const record = tracker!.record(new URL(endpoint).pathname,
             JSON.parse(String(init.body)), { statusCode: 0, latencyMs: 0 });
+          const worker = workerScope?.getStore();
+          if (worker) Object.assign(record, { worker });
           // Capture the turn locally so a late response cannot alter a follow-up's measurements.
           const turn = activeTurn;
           if (turn) turn.connectStartMs ??= Math.max(0, Date.now() - turn.startedAtMs);
@@ -378,19 +402,19 @@ export async function createRokbotRunner(
             : turn?.signal ?? init.signal ?? undefined;
           const response = await fetch(url, { ...init, signal, redirect: 'error', headers });
           if (turn) turn.headersReceivedMs ??= Math.max(0, Date.now() - turn.startedAtMs);
-          const record = tracker!.records[index];
-          if (record && !mock) tracker!.finalizeRecord(record, { statusCode: response.status });
+          tracker!.finalizeRecord(record, { statusCode: response.status });
           if (!response.ok) {
             await response.body?.cancel();
             // Do not relay upstream error bodies that can contain credentials.
             return new Response(null, { status: response.status });
           }
-          if (turn && record) {
+          if (turn) {
             turn.observations.push(observeProvider(response.clone(), record, turn, apiFormat, signal).catch(() => {}));
           }
           return response;
         },
       });
+      workerScope = observeWorkerRequests(server.kernel.subagents);
       const password = randomUUID();
       server.auth.setupFirstRun({ username: 'admin', password });
       server.db.saveMemoryConfig({ enabled: false });
@@ -502,8 +526,7 @@ export async function createRokbotRunner(
       agentId, startedAtMs, endedAtMs, events, apiFormat: tracker ? apiFormat : undefined,
       timedOut, wire, scripted: !!mock, provider: activeTurn,
     });
-    const previous = tracker?.records[offset - 1];
-    if (input.turn > 0 && previous && wire) result.toolDeltas = requestToolDeltas(previous, wire);
+    if (input.turn > 0 && tracker && wire) result.toolDeltas = requestToolDeltas(tracker.records.slice(0, offset), wire);
     activeTurn = undefined;
     result.model ??= model;
     if (caller?.aborted) {
@@ -524,6 +547,7 @@ export async function createRokbotRunner(
     const cleanups = [
       () => agentId && !server ? request('/api/deleteAgents', { ids: [agentId] }, AbortSignal.timeout(2000)) : undefined,
       () => server?.stop(),
+      () => workerScope?.disable(),
       () => mock?.close(),
       () => dataDir && fs.rmSync(dataDir, { recursive: true, force: true }),
       () => restore?.(),

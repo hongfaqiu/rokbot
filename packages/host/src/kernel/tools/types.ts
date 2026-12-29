@@ -396,6 +396,8 @@ export interface ToolExecOpts {
   conversationAgentId?: string;
   /** Streamed ToolSearch is speculative. The owning loop activates results in replay order. */
   sessionTools?: readonly ToolSpec[];
+  /** Tools disabled by the calling worker are also unavailable for discovery. */
+  excludedTools?: ReadonlySet<string>;
   requestId?: string;
   author?: { id: string; name: string; kind: 'agent' };
   hostApproved?: boolean;

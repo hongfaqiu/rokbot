@@ -712,7 +712,14 @@ export class ChatHistory {
             role: 'tool',
             toolCallId: tc.id,
             name: tc.name,
-            content: capToolResultContent(res.output),
+            // Rebuild the same model view and content-addressed spill preview
+            // used by the live loop so the next turn can reuse this prefix.
+            content: capToolResultContent(res.output, {
+              toolName: tc.name,
+              agentId: conversationAgentId,
+              spillStore: this.deps.tools.getHooks().toolSpills,
+              replay: true,
+            }),
             ...(res.isError ? { isError: true } : {}),
           });
         }

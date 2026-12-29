@@ -156,6 +156,22 @@ describe('ToolRunner resolved tool catalogs', () => {
     expect(matches('ListPlugins')).toEqual(['ListPlugins']);
   });
 
+  it('treats explicit tool lists as ordered lookups and distinguishes worker controls from shell jobs', () => {
+    const { server, tools } = setup();
+    const matches = (query: string) => searchDeferredTools(tools(), { query, limit: 12 }).map(t => t.name);
+    expect(matches('spawn_subagent,await_subagent')).toEqual(['spawn_subagent', 'await_subagent']);
+    expect(matches('select:await_subagent,spawn_subagent,await_subagent')).toEqual(['await_subagent', 'spawn_subagent']);
+    expect(matches('worker')).toContain('DispatchWorkerTask');
+    expect(matches('worker')).not.toContain('ReadBackgroundJob');
+    expect(matches('job')).toContain('ReadBackgroundJob');
+    expect(matches('test')).not.toContain('MessageWorker');
+    expect(matches('test')).not.toContain('ReactToMessage');
+    server.connectors.setBotToolPermissions('main', { tools: { spawn_subagent: 'deny', computer_window: 'deny' } });
+    expect(matches('shell').sort()).toEqual(['await_shell', 'box_exec']);
+    expect(matches('select:spawn_subagent')).toEqual([]);
+    expect(matches('spawn_subagent,await_subagent')).toEqual(['await_subagent']);
+  });
+
   it('preserves a plan schema position across discoveries and removes only implicit activations on exit', async () => {
     const { server, runner, userId } = setup();
     const active = () => [...runner.getHooks().getActivatedDeferredToolsFn!('main')];
@@ -186,11 +202,56 @@ describe('ToolRunner resolved tool catalogs', () => {
     const sessionTools = partitionDeferredTools(tools(), active()).activeTools;
     const staged = await runner.execute('main', userId, 'ToolSearch', { query: 'TeamTasks' }, { sessionTools });
     expect(staged.output).toMatchObject({ activated: ['TeamTasks'] });
-    for (const query of ['run shell command', 'box_exec', 'box_exec shell run command', '']) {
+    for (const query of ['run shell command', 'box_exec', 'box_exec shell run command', 'shell', 'run', '']) {
       const result = await runner.execute('main', userId, 'ToolSearch', { query });
       expect(result.output, query).toMatchObject({ found: false, activated: [] });
     }
     expect([...active()]).toEqual([]);
+  });
+
+  it('isolates worker discoveries and preserves their order across code worker steps and resumes', async () => {
+    const { server, userId, runner } = setup();
+    server.db.updateAgentFields('main', { executionMode: 'single' });
+    server.connectors.setBotToolPermissions('main', {
+      defaultLevel: 'deny', tools: { box_read_file: 'allow', box_exec: 'deny', await_shell: 'deny' },
+    });
+    await runner.execute('main', userId, 'ToolSearch', { names: ['ReadBackgroundJob'] });
+    const candidate = server.router.resolveCandidates('main')[0]!;
+    const calls: string[][] = [];
+    const receipts: string[][] = [];
+    vi.spyOn(server.router, 'streamWithFallback').mockImplementation(async function* (_, req) {
+      calls.push((req.tools ?? []).map(t => t.name));
+      const receipt = req.messages.findLast(m => m.role === 'tool' && m.name === 'ToolSearch');
+      if (receipt) receipts.push(JSON.parse(receipt.content).activated);
+      if (calls.length <= 2) {
+        const names = calls.length === 1 ? ['Task', 'DispatchWorkerTask', 'spawn_subagent', 'RunRalphLoop']
+          : ['ReadBackgroundJob', 'spawn_subagent', 'WebFetch'];
+        yield { candidate, event: {
+          type: 'tool-call', call: { id: 'discover-' + calls.length, name: 'ToolSearch', arguments: { names } },
+        } } as const;
+      } else {
+        yield { candidate, event: { type: 'text', delta: 'Done.' } } as const;
+      }
+      yield { candidate, event: { type: 'done', stopReason: 'stop' } } as const;
+    });
+    const result = await server.kernel.runSubagent({
+      parentAgentId: 'main', conversationAgentId: 'main', userId,
+      prompt: 'Inspect the code and tests.', subagentType: 'generalPurpose', maxSteps: 4,
+    });
+    expect(result.ok).toBe(true);
+    expect(receipts).toEqual([[], ['ReadBackgroundJob', 'WebFetch']]);
+    expect(calls[0]).not.toContain('ReadBackgroundJob');
+    expect(calls[0]).not.toContain('WebFetch');
+    expect(calls[1]).toEqual(calls[0]);
+    expect(calls[2]).toEqual([...calls[0]!, 'ReadBackgroundJob', 'WebFetch']);
+    await runner.execute('main', userId, 'ToolSearch', { names: ['ListNotes'] });
+    const resumed = await server.kernel.messageSubagent({
+      parentAgentId: 'main', conversationAgentId: 'main', userId, subagentId: result.subagentId,
+      message: 'Continue.', origin: 'chat', awaitResult: true,
+    });
+    expect(resumed).toMatchObject({ ok: true, mode: 'resumed' });
+    expect(calls[3]).toEqual(calls[2]);
+    expect([...runner.getHooks().getActivatedDeferredToolsFn!('main')]).toEqual(['ReadBackgroundJob', 'ListNotes']);
   });
 
   it('keeps the initial Host wire under budget and only activates requested schemas', async () => {

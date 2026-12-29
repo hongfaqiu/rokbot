@@ -79,7 +79,10 @@ function mapMessages(
 ): Record<string, unknown>[] {
   let lastUserIndex = -1;
   for (let i = messages.length - 1; i >= 0; i--) {
-    if (messages[i]?.role === 'user') {
+    // A progress/verification nudge uses the user role on the wire. It must
+    // not retroactively strip reasoning_content from an already sent prefix.
+    const message = messages[i]!;
+    if (message.role === 'user' && !message.turnContinuation) {
       lastUserIndex = i;
       break;
     }

@@ -149,6 +149,7 @@ export class WorkerDelegation {
       background,
       bubbleApprovals: params.bubbleApprovals ?? (params.origin !== 'voice' && background === true),
       resumeSessionId: session.id,
+      resumeOriginalPrompt: session.prompt,
       resumeMessages: priorMsgs,
       ...(session.model ? { pinnedModelOverride: session.model } : {}),
       ...(existingWorktree ? { existingWorktree } : {}),

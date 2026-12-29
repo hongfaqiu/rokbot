@@ -100,6 +100,9 @@ export interface PhaseTimings {
 // Follow-up requests are numbered from one within each turn.
 export interface ToolDelta {
   request: number;
+  /** Local ordinal only. Omitted for the parent. */
+  worker?: number;
+  baseline?: true;
   toolCount: number;
   toolBytes: number;
   schemaChanged: boolean;

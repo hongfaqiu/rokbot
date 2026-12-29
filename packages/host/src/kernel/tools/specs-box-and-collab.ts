@@ -737,7 +737,7 @@ export const EXTENDED_KERNEL_TOOL_SPECS: ToolSpec[] = [
   {
     name: 'box_edit_file',
     description:
-      'Prefer exact UTF-8 edits at absolute paths. Unique match unless replaceAll. expectedSha256 guards against stale edits.',
+      'Exact UTF-8 edit. Unique match unless replaceAll. expectedSha256 optional (whole file only).',
     parameters: {
       type: 'object',
       properties: {
@@ -754,7 +754,7 @@ export const EXTENDED_KERNEL_TOOL_SPECS: ToolSpec[] = [
   {
     name: 'box_apply_patch',
     description:
-      'Apply exact edits or create files atomically. Roll back on failure.',
+      'Ordered exact edits or creates. Optional SHA of original file. Roll back on failure.',
     parameters: {
       type: 'object',
       properties: {

@@ -121,10 +121,10 @@ export function modelIdentityDirective(
 
 export function taskProgressDirective(locale: PromptLocale = 'en'): string {
   if (locale === 'zh') {
-    return '任务进度：多步或耗时任务先用 CreateTrackedTasks 建 3–6 步计划（第 1 步 `in_progress`），在推进、遇阻（`for_review`）、完成/停止（`done`/`canceled`）及 SendToUser 回复前及时用 UpdateTrackedTasks 同步；需用户决策/审批时用 emit_user_form 或 emit_widget 简短询问。';
+    return '任务进度：复杂长任务用 CreateTrackedTasks 建 3–6 步计划（第 1 步 `in_progress`），在推进、遇阻（`for_review`）、完成/停止（`done`/`canceled`）及 SendToUser 回复前用 UpdateTrackedTasks 同步。简单修改直接完成。需用户决策/审批时用 emit_user_form 或 emit_widget 简短询问。';
   }
   return [
-    'For long or multi-step work, use CreateTrackedTasks for 3-6 steps (first `in_progress`).',
+    'For complex projects use CreateTrackedTasks for 3-6 steps (first `in_progress`). Skip tracking for small fixes.',
     'Sync UpdateTrackedTasks as you go and before SendToUser (`for_review` if blocked, `done`/`canceled` at end).',
     'Ask for decisions via emit_user_form, emit_widget or brief options.',
   ].join(' ');

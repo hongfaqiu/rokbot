@@ -50,7 +50,8 @@ export function createProviderAdaptationState(): ProviderAdaptationState {
 
 export type ChatMessage =
   | { role: 'system'; content: string }
-  | { role: 'user'; content: string; images?: { mimeType: string; base64: string }[] }
+  /** Only Host-inserted guidance during a running tool loop continues the current turn. */
+  | { role: 'user'; content: string; images?: { mimeType: string; base64: string }[]; turnContinuation?: true }
   | {
       role: 'assistant';
       content: string;
