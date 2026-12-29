@@ -206,7 +206,13 @@ export async function runTurnSteps(deps: TurnStepsDeps, params: TurnSteps) {
         stepAbort.abort(new DOMException('User redirected this step', 'AbortError'));
       });
 
-      const request = prepareStepRequest(deps, { ...params, sentState, lastStepWasCuaVisual, stepSignal });
+      const requestDeps = isGroup ? {
+        ...deps,
+        history: Object.assign(Object.create(deps.history), {
+          getEffectiveActivatedTools: (id: string) => deps.history.getEffectiveActivatedTools(id, speaker.id),
+        }) as typeof deps.history,
+      } : deps;
+      const request = prepareStepRequest(requestDeps, { ...params, sentState, lastStepWasCuaVisual, stepSignal });
       const { stepScenario, stepRouteSnapshot, stepEffortOverride, offeredTools, offeredToolNames, hasDeferredTools, stepTools } = request;
       const plan = await request.plan.catch((error) => {
         // A pivot can arrive while an image is being compressed, before the

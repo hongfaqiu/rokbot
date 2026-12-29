@@ -1,8 +1,9 @@
+import type { TolerantTranscriptEntry } from '@rokbot/protocol';
 import type { EventBus } from '../events/bus.js';
 import type { AgentRecord, HostDatabase } from '../storage/db.js';
 import { uuid } from '../util/ids.js';
 import { hasVisibleText, isExplicitSilentReply, isSilentSentinelText } from '../util/silent-reply.js';
-import type { ChatHistory } from './chat-history.js';
+import { isSyntheticTimeAnchorMessage, type ChatHistory } from './chat-history.js';
 import { autoCompactionThreshold, compactMessagesInPlaceForOverflow } from './compaction.js';
 import {
   createFrontdeskEmptyResponseNudgePrompt, createLoopReminderMessage, createUnbackedPromiseNudgePrompt,
@@ -36,7 +37,10 @@ export interface TurnRetryDeps {
   invalidateSentPrefixState: (id: string, reason: 'overflow') => void;
 }
 
-type Compacted = NonNullable<Awaited<ReturnType<typeof compactMessagesInPlaceForOverflow>>>;
+type Compacted = NonNullable<Awaited<ReturnType<typeof compactMessagesInPlaceForOverflow>>> & {
+  previousBoundary: number;
+  activeBeforeCmp: TolerantTranscriptEntry[];
+};
 
 /** A speaker's retry budgets span multiple provider samples. Only length and decode retries
  * carry per-step counters forward. The caller owns generation checks around async compaction. */
@@ -75,6 +79,13 @@ export function createTurnRetries(deps: TurnRetryDeps, params: {
           message,
         })) return;
     inlineCompactionRetries++;
+    const previousCmp = !conversation.isGroup ? deps.db.getLatestActiveCompaction(convId) : null;
+    const previousBoundary = previousCmp?.compactedThroughSeq ?? previousCmp?.seq ?? 0;
+    const activeBeforeCmp = !conversation.isGroup
+      ? deps.db.getActiveTranscriptAfterSeq(convId, previousBoundary, 500, {
+          excludeTurnMarkers: true,
+        })
+      : [];
     return compactMessagesInPlaceForOverflow({
       agentId: convId,
       messages,
@@ -84,14 +95,14 @@ export function createTurnRetries(deps: TurnRetryDeps, params: {
       streamSummaryFn: (p) => deps.summaries.streamSummaryText({
         ...p, ...(conversation.isGroup ? { botId: speaker.id } : {}),
       }),
-    });
+    }).then((compacted) => (compacted ? { ...compacted, previousBoundary, activeBeforeCmp } : null));
   }
 
   function applyCompaction(compacted: Compacted) {
     // The synthetic summary and Host nudges have no corresponding transcript rows.
     // One assistant message may cover a prose row plus multiple tool-call rows.
     const retainedCount = (compacted.retainedTail ?? []).reduce((count, m) => {
-      if (m.role === 'user' && m.turnContinuation) return count;
+      if (m.role === 'user' && (m.turnContinuation || isSyntheticTimeAnchorMessage(m))) return count;
       if (m.role === 'assistant' && m.toolCalls?.length) {
         return count + m.toolCalls.length + (m.content.trim() ? 1 : 0);
       }
@@ -102,15 +113,10 @@ export function createTurnRetries(deps: TurnRetryDeps, params: {
     // results. Only normal room compaction may advance the shared checkpoint.
     if (conversation.isGroup) return;
     deps.invalidateSentPrefixState(convId, 'overflow');
-    // Map the retained message count back onto transcript entries, counting from where
-    // the in-flight history itself started (the previous compaction's boundary, as in
-    // buildChatHistory). Archived entries are not flagged `branched`, so counting from
-    // the beginning would push the new boundary past turns that are still retained.
-    const previousCmp = deps.db.getLatestActiveCompaction(convId);
-    const previousBoundary = previousCmp?.compactedThroughSeq ?? previousCmp?.seq ?? 0;
-    const activeBeforeCmp = deps.db.getActiveTranscriptAfterSeq(convId, previousBoundary, 500, {
-      excludeTurnMarkers: true,
-    });
+    // Map the retained message count back onto the transcript snapshot captured
+    // before asynchronous summarization began, so any prompt or attachment
+    // admitted while summarizing stays after the checkpoint.
+    const { previousBoundary, activeBeforeCmp } = compacted;
     const archiveEndIdx = Math.max(0, activeBeforeCmp.length - retainedCount);
     // A second overflow can re-summarize just the previous handoff. Omitting
     // its boundary would make the new checkpoint hide the entire retained batch.

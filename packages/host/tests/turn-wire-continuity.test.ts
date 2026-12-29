@@ -11,7 +11,7 @@ interface Request {
   reasoning_effort?: string;
 }
 
-function wireSession(response: (index: number) => Response | { content: string } | {
+function wireSession(response: (index: number, request: Request) => Response | { content: string } | {
   tool_calls: unknown[]; reasoning_content?: string;
 }, route?: { model: string; effort?: 'none' }) {
   const dataDir = fs.mkdtempSync(path.join(process.cwd(), '.tmp-wire-'));
@@ -26,8 +26,8 @@ function wireSession(response: (index: number) => Response | { content: string }
     hostBoxWorkspaceDir: workspace, hostBoxWorkspaceIsolation: 'shared', hostBoxFullFs: false,
     fetchImpl: async (url, init) => {
       if (url !== endpoint + '/chat/completions') return new Response('', { status: 404 });
-      const delta = response(requests.length);
       const request: Request = JSON.parse(String(init.body));
+      const delta = response(requests.length, request);
       requests.push(request);
       sessionIds.push(new Headers(init.headers).get('session-id'));
       if (delta instanceof Response) return delta;
@@ -307,4 +307,155 @@ it('appends four turns byte-for-byte when the provider restarts call IDs each st
   expect(receipts).toMatchObject([
     { content: 'a' }, { content: 'b' }, { files: [{ content: 'a' }, { content: 'b' }] }, { ok: true },
   ]);
+});
+
+it('does not discard prompts or attachments appended while overflow summarization is in flight', async () => {
+  const read = (p: string) => ({ tool_calls: [{ id: 'read-' + p, type: 'function', index: 0,
+    function: { name: 'box_read_file', arguments: JSON.stringify({ path: p }) } }] });
+  const summary = { content: 'Still need to finish.' };
+  const script = [read('a'), read('b'), overflowResponse(), summary, overflowResponse(), summary, { content: 'Done.' }];
+  let attSeq = 0;
+  let promptSeq = 0;
+  const session = wireSession((index) => {
+    if (index === 5) {
+      // Simulate a prompt + attachment arriving while the 2nd overflow summary (which retains only a Host nudge) runs.
+      const att = session.db.appendTranscriptEntry('main', {
+        kind: 'user-attachment', id: 'att-queued', name: 'mid-summary.png', mime: 'image/png',
+        size: 12, hostPath: path.join(session.workspace, 'mid-summary.png'), timestampMs: Date.now(),
+      } as never);
+      const msg = session.db.appendTranscriptEntry('main', {
+        kind: 'message', id: 'msg-queued', role: 'user',
+        content: 'Check this queued screenshot.', timestampMs: Date.now(),
+      });
+      attSeq = Number(att.seq);
+      promptSeq = Number(msg.seq);
+    }
+    return script[index] ?? { content: 'Follow-up seen.' };
+  });
+  await session.ask('Check a and b.');
+  const checkpoint = session.db.getLatestActiveCompaction('main')!;
+  expect(attSeq).toBeGreaterThan(0);
+  expect(promptSeq).toBeGreaterThan(attSeq);
+  expect(checkpoint.compactedThroughSeq!).toBeLessThan(attSeq);
+  const after = session.db.getActiveTranscriptAfterSeq('main', checkpoint.compactedThroughSeq!, 50, {
+    excludeTurnMarkers: true,
+  });
+  expect(after.some(e => e.id === 'att-queued')).toBe(true);
+  expect(after.some(e => e.id === 'msg-queued')).toBe(true);
+  await session.ask('Confirm queued.');
+  expect(JSON.stringify(session.requests.at(-1)!.messages)).toContain('Check this queued screenshot.');
+});
+
+it('excludes synthetic time anchors from overflow retention counts, same-turn midnight splits, and orphan-tool cleanup', async () => {
+  const dataDir = fs.mkdtempSync(path.join(process.cwd(), '.tmp-anchor-'));
+  const server = createHostServer({
+    dataDir,
+    port: 0,
+    forceDemoLlm: false,
+    fetchImpl: async () => new Response(
+      'data: ' + JSON.stringify({ choices: [{ delta: { content: 'Summary handoff.' }, finish_reason: 'stop' }] }) + '\n\ndata: [DONE]\n\n',
+      { headers: { 'Content-Type': 'text/event-stream' } },
+    ),
+  });
+  onTestFinished(async () => {
+    await server.stop();
+    fs.rmSync(dataDir, { recursive: true, force: true });
+  });
+  const { id: userId } = server.auth.setupFirstRun({ password: 'test-password' });
+  server.db.setHostSettings(userId, 'admin', { userTimeZone: 'Asia/Shanghai' });
+  server.db.saveMemoryConfig({ enabled: false });
+  server.router.updateConfig({
+    version: 1, providers: [{ id: 'p', apiFormat: 'openai', baseUrl: 'https://provider.invalid/v1', apiKey: 'placeholder' }],
+    profiles: [{ id: 'task', providerId: 'p', model: 'deepseek-test' }],
+    defaultRoute: { profileId: 'task' }, botRoutes: {}, botVoiceRoutes: {}, scenarioRoutes: {},
+  });
+  const main = server.db.getAgentRecord('main')!;
+  const t0 = Date.parse('2026-12-28T23:59:58+08:00');
+  const build = () => server.kernel.history.buildChatHistory('main', main, { userId, includeUserTimestamps: true });
+
+  // #6: leading synthetic anchor must not block orphan-tool cleanup.
+  server.db.appendTranscriptEntry('main', {
+    kind: 'send-message', id: 'orphan-prog', requestId: 'r-orphan',
+    message: { type: 'text', content: 'Working...' }, timestampMs: t0,
+  });
+  server.db.appendTranscriptEntry('main', {
+    kind: 'tool-call', id: 'orphan-tc', toolCallId: 'orphan-call', name: 'box_read_file',
+    input: { path: 'a' }, status: 'done', requestId: 'r-orphan', timestampMs: t0 + 1000,
+  });
+  server.db.appendTranscriptEntry('main', {
+    kind: 'tool-result', id: 'orphan-tr', toolCallId: 'orphan-call',
+    output: { content: 'a' }, isError: false, requestId: 'r-orphan', timestampMs: t0 + 1500,
+  });
+  server.db.appendTranscriptEntry('main', {
+    kind: 'message', id: 'after-orphan', role: 'user', content: 'Fresh start.', timestampMs: t0 + 5000,
+  });
+  const afterOrphan = build();
+  expect(afterOrphan.map(m => m.role)).toEqual(['system', 'user']);
+  expect(afterOrphan[1]!.content).toContain('Fresh start.');
+
+  // #5: same-turn progress + tool-call crossing midnight must merge into one assistant message.
+  server.db.appendTranscriptEntry('main', {
+    kind: 'send-message', id: 'prog-mid', requestId: 'r-mid',
+    message: { type: 'text', content: 'Starting before midnight.' }, timestampMs: t0 + 1000, // 23:59:59
+  });
+  server.db.appendTranscriptEntry('main', {
+    kind: 'tool-call', id: 'tc-mid', toolCallId: 'call-mid', name: 'box_read_file',
+    input: { path: 'b' }, status: 'done', requestId: 'r-mid', timestampMs: t0 + 4000, // 00:00:02 next day
+  });
+  server.db.appendTranscriptEntry('main', {
+    kind: 'tool-result', id: 'tr-mid', toolCallId: 'call-mid',
+    output: { content: 'b' }, isError: false, requestId: 'r-mid', timestampMs: t0 + 5000,
+  });
+  const midnightMsgs = build();
+  const progIdx = midnightMsgs.findIndex(m => m.role === 'assistant' && m.content === 'Starting before midnight.');
+  expect(progIdx).toBeGreaterThan(0);
+  expect((midnightMsgs[progIdx] as { toolCalls?: { id: string }[] }).toolCalls?.map(c => c.id)).toEqual(['call-mid']);
+  expect(midnightMsgs[progIdx + 1]?.role).toBe('tool');
+
+  // #4: synthetic time anchor between delayed assistant messages must not inflate retainedCount on overflow.
+  const { createTurnRetries } = await import('../src/kernel/turn-retry.js');
+  const { TurnStateHandle, TurnVerificationTracker } = await import('../src/kernel/engine/index.js');
+  const { TurnDelivery } = await import('../src/kernel/turn-delivery.js');
+  const { ProviderError } = await import('../src/kernel/providers/index.js');
+  server.db.insertAgent({ ...main, id: 'ovf-anchor', name: 'OvfAnchor', isActive: false });
+  const agent = server.db.getAgentRecord('ovf-anchor')!;
+  const u1 = server.db.appendTranscriptEntry(agent.id, {
+    kind: 'message', id: 'u1', role: 'user', content: 'FIRST_OLD_PROMPT', timestampMs: t0,
+  });
+  server.db.appendTranscriptEntry(agent.id, {
+    kind: 'send-message', id: 'a1', requestId: 'r1', message: { type: 'text', content: 'Reply 1' }, timestampMs: t0 + 1000,
+  });
+  server.db.appendTranscriptEntry(agent.id, {
+    kind: 'send-message', id: 'a2', requestId: 'r2', message: { type: 'text', content: 'Delayed reply 2' }, timestampMs: t0 + 10 * 60_000,
+  });
+  server.db.appendTranscriptEntry(agent.id, {
+    kind: 'message', id: 'u2', role: 'user', content: 'Latest question', timestampMs: t0 + 11 * 60_000,
+  });
+  const liveMessages = server.kernel.history.buildChatHistory(agent.id, agent, { userId, includeUserTimestamps: true });
+  // Sanity: system + u1 + a1 + synthetic anchor + a2 + u2 = 6 messages.
+  expect(liveMessages).toHaveLength(6);
+  const retries = createTurnRetries({
+    db: server.db, bus: server.bus, turnSteer: server.kernel.turnSteer, history: server.kernel.history,
+    summaries: server.kernel.summaries, summarizer: server.kernel.summarizer, backgroundJobs: server.kernel.backgroundJobs,
+    listSubagents: (id) => server.kernel.listSubagents(id), isDemoLlmMode: () => true,
+    invalidateSentPrefixState: (id, reason) => server.kernel.invalidateSentPrefixState(id, reason),
+  }, {
+    conversation: agent, speaker: agent, signal: new AbortController().signal, messages: liveMessages,
+    turnToolNamesUsed: [], addReminder: () => {}, steerHandle: null,
+    turnState: new TurnStateHandle({ maxSteps: 8 }), delivery: new TurnDelivery(server.kernel.turns, agent.id, false),
+    verificationTracker: new TurnVerificationTracker(), isSilenceAllowedTurn: false, dualBrainEnabled: false,
+  });
+  const compacted = await retries.tryOverflow(
+    new ProviderError('Maximum context length exceeded', 400, false, undefined, { code: 'context_length_exceeded' }),
+    'Maximum context length exceeded',
+    { providerId: 'p', profileId: 'task', model: 'deepseek-test', effort: 'default', contextWindowTokens: 128_000, summaryThresholdTokens: 96_000 },
+  );
+  expect(compacted).toBeTruthy();
+  retries.applyCompaction(compacted!);
+  const cmp = server.db.getLatestActiveCompaction(agent.id)!;
+  expect(cmp.compactedThroughSeq).toBeGreaterThanOrEqual(Number(u1.seq));
+  const replayed = server.kernel.history.buildChatHistory(agent.id, agent, { userId, includeUserTimestamps: true });
+  expect(replayed[1]!.content).toContain('[Conversation summary of earlier turns]');
+  expect(replayed.slice(2).some(m => m.content.includes('FIRST_OLD_PROMPT'))).toBe(false);
+  expect(replayed.some(m => m.content.includes('Latest question'))).toBe(true);
 });

@@ -496,7 +496,9 @@ export function createTurnToolBatch(deps: TurnToolBatchDeps, step: ToolStep) {
     });
     if (tc.name === 'ToolSearch' && !execRes.isError) {
       const names = toolOutcomeRawById.get(tc.id)?.activated;
-      if (Array.isArray(names)) deps.history.activateDeferredTools(convId, names);
+      if (Array.isArray(names)) {
+        deps.history.activateDeferredTools(convId, names, speaker.id !== convId ? speaker.id : undefined);
+      }
     }
     openCalls.delete(tc.id);
     deps.bus.publish(
@@ -531,7 +533,14 @@ export function createTurnToolBatch(deps: TurnToolBatchDeps, step: ToolStep) {
       agentId: convId,
       toolName: tc.name,
     });
-    deps.workingState.observeToolOutcome(convId, tc.name, tc.arguments, Boolean(execRes.isError), execRes.output);
+    deps.workingState.observeToolOutcome(
+      convId,
+      tc.name,
+      tc.arguments,
+      Boolean(execRes.isError),
+      execRes.output,
+      speaker.id !== convId ? speaker.id : undefined,
+    );
     verificationTracker.recordToolCall(tc.name, tc.arguments, Boolean(execRes.isError));
     messages.push({
       role: 'tool',

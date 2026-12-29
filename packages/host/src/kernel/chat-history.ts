@@ -100,6 +100,17 @@ interface ChatHistoryDeps {
 }
 
 const MAX_HYDRATED_DEFERRED_TOOLS = 32;
+const syntheticTimeAnchorMessages = new WeakSet<ChatMessage>();
+
+export function isSyntheticTimeAnchorMessage(msg: ChatMessage): boolean {
+  return syntheticTimeAnchorMessages.has(msg);
+}
+
+function createSyntheticTimeAnchor(content: string): ChatMessage {
+  const msg: ChatMessage = { role: 'user', content };
+  syntheticTimeAnchorMessages.add(msg);
+  return msg;
+}
 
 /** Project transcript entries and runtime sections into a prompt. The context planner alone chooses the sent prefix. */
 export class ChatHistory {
@@ -110,14 +121,25 @@ export class ChatHistory {
 
   constructor(private readonly deps: ChatHistoryDeps) {}
 
-  clearActivatedTools(agentId: string): void {
-    this.activatedDeferredTools.delete(agentId);
-    this.hydratedActivatedTools.delete(agentId);
+  private activatedToolsKey(convId: string, speakerId?: string): string {
+    return speakerId && speakerId !== convId ? `${convId}:${speakerId}` : convId;
   }
 
-  private hydrateActivatedDeferredTools(convId: string): void {
-    if (this.hydratedActivatedTools.has(convId)) return;
-    this.hydratedActivatedTools.add(convId);
+  clearActivatedTools(agentId: string): void {
+    const prefix = `${agentId}:`;
+    for (const key of this.activatedDeferredTools.keys()) {
+      if (key === agentId || key.startsWith(prefix)) this.activatedDeferredTools.delete(key);
+    }
+    for (const key of this.hydratedActivatedTools.keys()) {
+      if (key === agentId || key.startsWith(prefix)) this.hydratedActivatedTools.delete(key);
+    }
+  }
+
+  private hydrateActivatedDeferredTools(convId: string, speakerId?: string): void {
+    const scopedSpeakerId = speakerId && speakerId !== convId ? speakerId : undefined;
+    const key = this.activatedToolsKey(convId, scopedSpeakerId);
+    if (this.hydratedActivatedTools.has(key)) return;
+    this.hydratedActivatedTools.add(key);
     if (!this.deps.db.db?.open) return;
     try {
       const latestCmp = this.deps.db.getLatestActiveCompaction(convId);
@@ -125,6 +147,7 @@ export class ChatHistory {
       const entries = this.deps.db.getActiveTranscriptAfterSeq(convId, afterSeq, 1200, {
         excludeTurnMarkers: true,
       });
+      const isGroup = Boolean(scopedSpeakerId || this.deps.db.getAgentRecord(convId)?.isGroup);
       const seen = new Map<string, { firstIdx: number; lastIdx: number }>();
       const record = (rawName: string, idx: number) => {
         const name = rawName.trim();
@@ -138,6 +161,9 @@ export class ChatHistory {
       };
       for (let i = 0; i < entries.length; i++) {
         const entry = entries[i]!;
+        if (isGroup && (entry.kind === 'tool-call' || entry.kind === 'tool-result')) {
+          if (!scopedSpeakerId || entry.groupSpeakerId !== scopedSpeakerId) continue;
+        }
         if (entry.kind === 'tool-result' && !entry.isError) {
           const out = (entry as { output?: unknown }).output;
           if (out && typeof out === 'object' && Array.isArray((out as { activated?: unknown }).activated)) {
@@ -162,24 +188,25 @@ export class ChatHistory {
       for (const [name] of kept) {
         merged.set(name, 'explicit');
       }
-      const existing = this.activatedDeferredTools.get(convId);
+      const existing = this.activatedDeferredTools.get(key);
       if (existing) {
         for (const [name, mode] of existing) {
           merged.set(name, mode);
         }
       }
-      this.activatedDeferredTools.set(convId, merged);
+      this.activatedDeferredTools.set(key, merged);
     } catch {
       // non-fatal during shutdown/tests with closed DB
     }
   }
 
-  activateDeferredTools(convId: string, names: string[]): void {
-    const active = this.activatedDeferredTools.get(convId) ?? new Map<string, 'explicit' | 'automatic'>();
+  activateDeferredTools(convId: string, names: string[], speakerId?: string): void {
+    const key = this.activatedToolsKey(convId, speakerId);
+    const active = this.activatedDeferredTools.get(key) ?? new Map<string, 'explicit' | 'automatic'>();
     for (const name of names) {
       if (name) active.set(name, 'explicit');
     }
-    this.activatedDeferredTools.set(convId, active);
+    this.activatedDeferredTools.set(key, active);
   }
 
   isCompanionOrConciseBot(speaker: AgentRecord): boolean {
@@ -223,16 +250,17 @@ export class ChatHistory {
     return { offeredTools, offeredToolNames, onDemandCatalog };
   }
 
-  getEffectiveActivatedTools(convId: string): Set<string> {
-    this.hydrateActivatedDeferredTools(convId);
+  getEffectiveActivatedTools(convId: string, speakerId?: string): Set<string> {
+    const key = this.activatedToolsKey(convId, speakerId);
+    this.hydrateActivatedDeferredTools(convId, speakerId);
     const planActive = this.deps.planMode.get(convId).status !== 'inactive';
     const goal = this.deps.db.getAgentGoal(convId);
     const goalActive = goal?.status === 'active' || goal?.status === 'paused';
-    let active = this.activatedDeferredTools.get(convId);
+    let active = this.activatedDeferredTools.get(key);
     if (!active) {
       if (!planActive && !goalActive) return new Set();
       active = new Map();
-      this.activatedDeferredTools.set(convId, active);
+      this.activatedDeferredTools.set(key, active);
     }
     const sync = (name: string, enabled: boolean) => {
       if (active.get(name) === 'explicit') return;
@@ -281,9 +309,11 @@ export class ChatHistory {
     if (planText) out.push({ key: 'active_plan', content: planText });
     const goalText = formatGoalRuntimeSection(this.deps.db.getAgentGoal(convId));
     if (goalText) out.push({ key: 'active_goal', content: goalText });
+    const speakerId = opts?.speaker && opts.speaker.id !== convId ? opts.speaker.id : undefined;
     const wsText = this.deps.workingState.formatForPrompt(convId, {
       force: this.hasActiveEngineeringState(convId) || Boolean(this.deps.db.getLatestActiveCompaction(convId)),
       maxAgeMs: 24 * 60 * 60_000,
+      ...(speakerId ? { speakerId } : {}),
     });
     if (wsText) out.push({ key: 'working_state', content: wsText });
     if (opts?.externalMemorySection && opts.externalMemorySection.trim()) {
@@ -621,13 +651,22 @@ export class ChatHistory {
     const STANDALONE_ASSISTANT_ANCHOR_GAP_MS = 5 * 60_000;
     let lastAnchoredTsMs: number | null = null;
     let lastAnchoredLocalDate: string | null = null;
+    let lastAssistantRequestId: string | undefined;
     const recordTimeAnchor = (tsMs: unknown) => {
       if (!opts?.includeUserTimestamps || typeof tsMs !== 'number' || tsMs <= 0) return;
       lastAnchoredTsMs = tsMs;
       lastAnchoredLocalDate = formatLocalDate(tsMs, userTz);
     };
-    const maybeAnchorStandaloneAssistantTurn = (tsMs: unknown, kind: 'message' | 'tool') => {
+    const maybeAnchorStandaloneAssistantTurn = (
+      tsMs: unknown,
+      kind: 'message' | 'tool',
+      entryRequestId?: string,
+    ) => {
       if (!opts?.includeUserTimestamps || typeof tsMs !== 'number' || tsMs <= 0) return;
+      const isSameTurn = Boolean(
+        entryRequestId && lastAssistantRequestId && entryRequestId === lastAssistantRequestId,
+      );
+      if (isSameTurn) return;
       const entryDate = formatLocalDate(tsMs, userTz);
       const needsGapOrDayAnchor =
         lastAnchoredTsMs === null ||
@@ -643,13 +682,13 @@ export class ChatHistory {
           prev?.role === 'assistant' &&
           (!prev.toolCalls || prev.toolCalls.length === 0);
         if (isHistoryLeading || (followsAssistant && needsGapOrDayAnchor)) {
-          msgs.push({
-            role: 'user',
-            content: `<system-reminder>Prior assistant message below was sent at ${formatLocalTimestamp(tsMs, userTz)} (${userTz}).</system-reminder>`,
-          });
+          msgs.push(createSyntheticTimeAnchor(
+            `<system-reminder>Prior assistant message below was sent at ${formatLocalTimestamp(tsMs, userTz)} (${userTz}).</system-reminder>`,
+          ));
           lastAnchoredTsMs = tsMs;
           lastAnchoredLocalDate = entryDate;
           lastAssistantHasDegradedToolNote = false;
+          lastAssistantRequestId = undefined;
         }
         return;
       }
@@ -661,13 +700,13 @@ export class ChatHistory {
         prev?.role === 'assistant' &&
         (!prev.toolCalls || prev.toolCalls.length === 0);
       if (followsAssistant && needsGapOrDayAnchor) {
-        msgs.push({
-          role: 'user',
-          content: `<system-reminder>Prior assistant turn below started at ${formatLocalTimestamp(tsMs, userTz)} (${userTz}).</system-reminder>`,
-        });
+        msgs.push(createSyntheticTimeAnchor(
+          `<system-reminder>Prior assistant turn below started at ${formatLocalTimestamp(tsMs, userTz)} (${userTz}).</system-reminder>`,
+        ));
         lastAnchoredTsMs = tsMs;
         lastAnchoredLocalDate = entryDate;
         lastAssistantHasDegradedToolNote = false;
+        lastAssistantRequestId = undefined;
       }
     };
     const toolResults = pairToolResults(slice);
@@ -707,6 +746,7 @@ export class ChatHistory {
     let pendingToolCalls: PendingCall[] = [];
     let pendingToolBatch: string | undefined;
     let pendingToolTimestampMs: number | undefined;
+    let pendingToolRequestId: string | undefined;
     const degradedAssistantMsgs = new WeakSet<ChatMessage>();
     const assistantContentSegments = new WeakMap<
       ChatMessage,
@@ -765,12 +805,18 @@ export class ChatHistory {
 
     // An incoming post starts a turn even when nobody has spoken as a human
     // yet. Keep the speaker's own prose byte-identical to the live tool loop.
-    const appendPost = (author: { id?: string; name?: string } | undefined, text: string, tsMs?: unknown) => {
+    const appendPost = (
+      author: { id?: string; name?: string } | undefined,
+      text: string,
+      tsMs?: unknown,
+      entryRequestId?: string,
+    ) => {
       if (conversation.isGroup && author?.id && author.id !== speaker.id) {
         msgs.push({ role: 'user', content: `[Message from ${author.name?.trim() || author.id}]: ${text}` });
         recordTimeAnchor(tsMs);
+        lastAssistantRequestId = undefined;
       } else {
-        maybeAnchorStandaloneAssistantTurn(tsMs, 'message');
+        maybeAnchorStandaloneAssistantTurn(tsMs, 'message', entryRequestId);
         const legacyName = conversation.isGroup && !author?.id && author?.name?.trim();
         const content = legacyName ? `[${legacyName}]: ${text}` : text;
         const prev = msgs.at(-1);
@@ -779,6 +825,7 @@ export class ChatHistory {
         } else {
           msgs.push({ role: 'assistant', content });
         }
+        lastAssistantRequestId = entryRequestId;
       }
       lastAssistantHasDegradedToolNote = false;
     };
@@ -809,19 +856,22 @@ export class ChatHistory {
       pendingTimestampMs = undefined;
       pendingSkipImageLoad = false;
       lastAssistantHasDegradedToolNote = false;
+      lastAssistantRequestId = undefined;
     };
 
     const flushToolCalls = () => {
       if (pendingToolCalls.length === 0) return;
       const calls = pendingToolCalls;
       const toolBatchTsMs = pendingToolTimestampMs;
+      const toolBatchRequestId = pendingToolRequestId;
       if (pendingToolBatch) {
         calls.sort((a, b) => a.order - b.order);
         pendingToolBatch = undefined;
       }
       pendingToolCalls = [];
       pendingToolTimestampMs = undefined;
-      maybeAnchorStandaloneAssistantTurn(toolBatchTsMs, 'tool');
+      pendingToolRequestId = undefined;
+      maybeAnchorStandaloneAssistantTurn(toolBatchTsMs, 'tool', toolBatchRequestId);
       const kept: PendingCall[] = [];
       const degradedCalls: PendingCall[] = [];
       for (const item of calls) {
@@ -845,6 +895,7 @@ export class ChatHistory {
             degradedAssistantMsgs.add(msg);
           }
           lastAssistantHasDegradedToolNote = true;
+          lastAssistantRequestId = toolBatchRequestId;
         }
       }
       if (kept.length > 0) {
@@ -872,6 +923,7 @@ export class ChatHistory {
           });
         }
         lastAssistantHasDegradedToolNote = false;
+        lastAssistantRequestId = undefined;
       }
     };
 
@@ -896,6 +948,10 @@ export class ChatHistory {
           if (pendingToolTimestampMs === undefined && typeof tcTs === 'number' && tcTs > 0) {
             pendingToolTimestampMs = tcTs;
           }
+          const tcReqId = typeof (e as { requestId?: unknown }).requestId === 'string'
+            ? (e as { requestId: string }).requestId
+            : undefined;
+          if (!pendingToolRequestId && tcReqId) pendingToolRequestId = tcReqId;
           pendingToolCalls.push({
             result, order: tc.toolBatchIndex ?? 0,
             call: {
@@ -980,6 +1036,7 @@ export class ChatHistory {
         if (content.trim()) {
           msgs.push({ role: 'user', content });
           lastAssistantHasDegradedToolNote = false;
+          lastAssistantRequestId = undefined;
         }
         continue;
       }
@@ -1063,11 +1120,13 @@ export class ChatHistory {
           );
           recordTimeAnchor(entryTsMs);
           lastAssistantHasDegradedToolNote = false;
+          lastAssistantRequestId = undefined;
         } else if (m.role === 'assistant') {
           flushPending();
           const cleanedContent = stripThinkTagBlocks(m.content);
           if (!cleanedContent.trim()) continue;
-          appendPost(m.author, cleanedContent, (e as { timestampMs?: unknown }).timestampMs);
+          const mReqId = typeof m.requestId === 'string' ? m.requestId : undefined;
+          appendPost(m.author, cleanedContent, (e as { timestampMs?: unknown }).timestampMs, mReqId);
         }
         continue;
       }
@@ -1146,7 +1205,10 @@ export class ChatHistory {
               })
             : '';
           const formatted = replyContext ? `${cleanedTxt}\n\n${replyContext}` : cleanedTxt;
-          appendPost(sm.author, formatted, (e as { timestampMs?: unknown }).timestampMs);
+          const smReqId = typeof (sm as { requestId?: unknown }).requestId === 'string'
+            ? (sm as { requestId: string }).requestId
+            : undefined;
+          appendPost(sm.author, formatted, (e as { timestampMs?: unknown }).timestampMs, smReqId);
         }
         continue;
       }
@@ -1183,6 +1245,7 @@ export class ChatHistory {
           msgs.push({ role: 'assistant', content });
         }
         lastAssistantHasDegradedToolNote = false;
+        lastAssistantRequestId = undefined;
         continue;
       }
 
@@ -1230,7 +1293,9 @@ export class ChatHistory {
         : opts.injectedUserPrompt;
       msgs.push({ role: 'user', content: injectedContent });
     }
-    const firstUserIdx = msgs.findIndex((m, idx) => idx >= historyStartIdx && m.role === 'user');
+    const firstUserIdx = msgs.findIndex(
+      (m, idx) => idx >= historyStartIdx && m.role === 'user' && !isSyntheticTimeAnchorMessage(m),
+    );
     const prefixEnd = firstUserIdx >= 0 ? firstUserIdx : msgs.length;
     const hasLeadingOrphanToolTurn = msgs
       .slice(historyStartIdx, prefixEnd)
