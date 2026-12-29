@@ -3,12 +3,13 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { SseStreamClient } from '@rokbot/protocol';
+import { containsSensitiveCredential } from '../../src/kernel/engine/memory-guard.js';
 import { parseSse, safeJson } from '../../src/kernel/providers/sse-lines.js';
 import { ThinkTagSplitter } from '../../src/kernel/providers/think-tag-filter.js';
 import type { HostServer } from '../../src/server/app.js';
 import { hasVisibleSseDelta, PrefixContinuityTracker, startMockLlmServer, type MockLlmServerHandle } from '../mock-llm-server.js';
 import type { TranscriptEntryLike, WireRequestRecord } from '../types.js';
-import type { PhaseTimings, RunnerOptions, TurnInput, TurnResult, Workspace } from './types.js';
+import type { PhaseTimings, RunnerOptions, ToolDelta, TurnInput, TurnResult, Workspace } from './types.js';
 
 interface HostEvent {
   atMs: number;
@@ -22,6 +23,31 @@ type Wire = Pick<WireRequestRecord, 'systemUtf8Bytes' | 'toolsUtf8Bytes' | 'tool
 
 type ProviderTimings = Partial<Pick<PhaseTimings,
   'connectStartMs' | 'headersReceivedMs' | 'firstEventMs' | 'firstVisibleTextMs'>>;
+
+type ToolSnapshot = Pick<WireRequestRecord, 'toolNames' | 'toolsCount' | 'toolsUtf8Bytes' | 'toolsDigest'>;
+
+// Use only identifiers from outbound tool definitions. A record also contains
+// prompts, user text and cache keys, none of which belong in the report.
+function toolNames(record: ToolSnapshot): Set<string> {
+  return new Set(record.toolNames.filter(name =>
+    typeof name === 'string' && /^[A-Za-z0-9_-]{1,64}$/.test(name) && !containsSensitiveCredential(name)));
+}
+
+export function requestToolDeltas(previous: ToolSnapshot, requests: readonly ToolSnapshot[]): ToolDelta[] {
+  let before = toolNames(previous);
+  return requests.map((record, i) => {
+    const current = toolNames(record);
+    const delta = {
+      request: i + 1, toolCount: record.toolsCount, toolBytes: record.toolsUtf8Bytes,
+      schemaChanged: previous.toolsDigest !== record.toolsDigest,
+      addedTools: [...current].filter(name => !before.has(name)).sort(),
+      removedTools: [...before].filter(name => !current.has(name)).sort(),
+    };
+    previous = record;
+    before = current;
+    return delta;
+  });
+}
 
 function count(value: unknown): number | null {
   return typeof value === 'number' && Number.isSafeInteger(value) && value >= 0 ? value : null;
@@ -401,10 +427,13 @@ export async function createRokbotRunner(
     } finally {
       stream?.stop();
     }
+    const wire = tracker?.records.slice(offset);
     const result = parseRokbotTurn({
       agentId, startedAtMs, endedAtMs: Date.now(), events,
-      timedOut: signal.aborted, wire: tracker?.records.slice(offset), scripted: !!mock, provider: activeTurn,
+      timedOut: signal.aborted, wire, scripted: !!mock, provider: activeTurn,
     });
+    const previous = tracker?.records[offset - 1];
+    if (input.turn > 0 && previous && wire) result.toolDeltas = requestToolDeltas(previous, wire);
     activeTurn = undefined;
     result.model ??= model;
     if (failure && !signal.aborted) {

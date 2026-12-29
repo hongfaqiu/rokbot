@@ -151,6 +151,15 @@ export function markdown(report: Report) {
       wire.flatMap(r => r.turns.map((t, i) => [r.task, r.backend, String(i + 1), num(t.systemBytes),
         num(t.toolCount), num(t.toolBytes), num(t.systemBytes != null && t.toolBytes != null ? t.systemBytes + t.toolBytes : null),
         num(t.ttftMs), num(t.duplicates)]))));
+    const deltas = wire.flatMap(r => r.turns.flatMap((t, i) => (t.toolDeltas ?? []).map(d => [
+      r.task, r.backend, String(i + 1), String(d.request), String(d.toolCount), String(d.toolBytes),
+      d.schemaChanged ? 'Yes' : 'No', d.addedTools.join(', ') || 'None', d.removedTools.join(', ') || 'None',
+    ])));
+    if (deltas.length) {
+      lines.push('## Host follow-up tool changes',
+        'Each request is compared with the preceding provider request, including across turns. A schema change can affect definitions or ordering without changing tool names.',
+        table(['Task', 'Backend', 'Turn', 'Request', 'Tools', 'Schema bytes', 'Schema changed', 'Added tools', 'Removed tools'], deltas));
+    }
   }
   lines.push('## Measurement notes',
     '- Pass rates include every attempted task, including timeouts and unavailable runners. Tasks outside a selected subset are unmeasured. A dash means unavailable or inapplicable.\n' +

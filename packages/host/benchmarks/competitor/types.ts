@@ -84,8 +84,19 @@ export interface PhaseTimings {
   phase: 'connect' | 'headers' | 'stream' | 'first_text' | 'done' | 'timeout';
 }
 
+// Follow-up requests are numbered from one within each turn.
+export interface ToolDelta {
+  request: number;
+  toolCount: number;
+  toolBytes: number;
+  schemaChanged: boolean;
+  addedTools: string[];
+  removedTools: string[];
+}
+
 // Raw text and session identifiers are deliberately excluded from persisted metrics.
 export interface TurnResult extends Metrics, PhaseTimings {
+  toolDeltas?: ToolDelta[];
   text: string;
   transcript: string;
   sessionId?: string;
@@ -97,6 +108,7 @@ export interface TurnResult extends Metrics, PhaseTimings {
 export type UsageCounters = Pick<Metrics, 'inputTokens' | 'cachedTokens' | 'cacheWriteTokens' | 'outputTokens'>;
 
 export interface ScoredTurn extends Metrics, PhaseTimings {
+  toolDeltas?: ToolDelta[];
   reportedSessionUsage?: UsageCounters;
   status: Status;
   reason?: string;
