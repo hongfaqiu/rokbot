@@ -771,10 +771,10 @@ export function createAnthropicProvider(
           maxTokens = req.maxOutputTokens ?? Math.min(16_384, traits.maxOutput);
         } else if (level === 'none' && traits.disable !== 'never') {
           maxTokens = req.maxOutputTokens ?? Math.min(16_384, traits.maxOutput);
-          if (traits.disable === 'disabled' || traits.disable === 'between_tools') {
+          if (traits.known && (traits.disable === 'disabled' || traits.disable === 'between_tools')) {
             thinkingOpts.thinking = { type: traits.disable };
           }
-        } else if (traits.adaptive) {
+        } else if (traits.adaptive && traits.known) {
           maxTokens =
             req.maxOutputTokens !== undefined
               ? Math.min(req.maxOutputTokens, traits.maxOutput)
