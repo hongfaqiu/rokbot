@@ -821,16 +821,41 @@ public enum PreviewRichParser {
         return (tags, rest)
     }
 
+    private final class ParsedBox: NSObject {
+        let source: String
+        let value: ParsedRichPreview
+        init(source: String, value: ParsedRichPreview) {
+            self.source = source
+            self.value = value
+        }
+    }
+
+    nonisolated(unsafe) private static let parseCache: NSCache<NSString, ParsedBox> = {
+        let c = NSCache<NSString, ParsedBox>()
+        c.countLimit = 512
+        return c
+    }()
+
     public static func parse(_ raw: String) -> ParsedRichPreview {
+        let cacheKey: NSString? = raw.utf8.count <= 8_000
+            ? "\(raw.utf8.count):\(MarkdownBlockParser.fastHash64(raw))" as NSString
+            : nil
+        if let cacheKey, let hit = parseCache.object(forKey: cacheKey), hit.source == raw {
+            return hit.value
+        }
         let stripped = stripLeadingMediaPrefix(raw)
         let normalizedPre = PreviewMarkdownRegexCache.apply(PreviewMarkdownRegexCache.preStripSpecs, to: stripped.rest)
         let (tones, bodyRaw) = extractLeadingToneTags(normalizedPre)
-        return ParsedRichPreview(
+        let parsed = ParsedRichPreview(
             mediaKind: stripped.kind,
             mediaCount: stripped.count,
             toneTags: tones,
             body: bodyRaw.normalizedRichPreviewMarkdown
         )
+        if let cacheKey {
+            parseCache.setObject(ParsedBox(source: raw, value: parsed), forKey: cacheKey)
+        }
+        return parsed
     }
 }
 

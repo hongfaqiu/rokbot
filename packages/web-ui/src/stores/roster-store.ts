@@ -414,6 +414,41 @@ export function sanitizeViewedAgent(agent: AgentSummary, isViewed: boolean): Age
   };
 }
 
+const DEEP_EQUAL_AGENT_KEYS = new Set<string>([
+  'activeProgress',
+  'pendingAction',
+  'awaitingUserResponse',
+  'lastEntry',
+  'memberIds',
+]);
+
+export function agentSummaryEqual(a: AgentSummary, b: AgentSummary): boolean {
+  if (a === b) return true;
+  const aKeys = Object.keys(a) as (keyof AgentSummary)[];
+  const bKeys = Object.keys(b) as (keyof AgentSummary)[];
+  if (aKeys.length !== bKeys.length) return false;
+  for (const k of bKeys) {
+    const va = a[k];
+    const vb = b[k];
+    if (Object.is(va, vb)) continue;
+    if (
+      DEEP_EQUAL_AGENT_KEYS.has(k as string) &&
+      va !== null &&
+      vb !== null &&
+      typeof va === 'object' &&
+      typeof vb === 'object'
+    ) {
+      try {
+        if (JSON.stringify(va) === JSON.stringify(vb)) continue;
+      } catch {
+        return false;
+      }
+    }
+    return false;
+  }
+  return true;
+}
+
 export const useRosterStore = create<RosterState>((set, get) => ({
   agents: [],
   selectedAgentId: null,
@@ -540,9 +575,25 @@ export const useRosterStore = create<RosterState>((set, get) => ({
       if (nextSelected && nextSelected !== s.selectedAgentId && cache) {
         cache.writeLastSelectedAgentId(nextSelected);
       }
-      const sanitized = agents.map((a) =>
-        sanitizeViewedAgent(a, isAgentActivelyViewed(a.id, { selectedAgentId: nextSelected, manualUnreadAgentIds: s.manualUnreadAgentIds })),
-      );
+      const prevById = new Map<string, AgentSummary>();
+      for (const prev of s.agents) prevById.set(prev.id, prev);
+      let allSame = agents.length === s.agents.length;
+      const sanitized = agents.map((a, idx) => {
+        const cleaned = sanitizeViewedAgent(
+          a,
+          isAgentActivelyViewed(a.id, {
+            selectedAgentId: nextSelected,
+            manualUnreadAgentIds: s.manualUnreadAgentIds,
+          }),
+        );
+        const prev = prevById.get(cleaned.id);
+        const kept = prev && agentSummaryEqual(prev, cleaned) ? prev : cleaned;
+        if (kept !== s.agents[idx]) allSame = false;
+        return kept;
+      });
+      if (allSame && nextSelected === s.selectedAgentId) {
+        return s.offline ? { offline: false } : s;
+      }
       scheduleSnapshotWrite(sanitized);
       return {
         agents: sanitized,
@@ -562,22 +613,8 @@ export const useRosterStore = create<RosterState>((set, get) => ({
         }),
       );
       const idx = s.agents.findIndex((a) => a.id === cleanAgent.id);
-      if (idx !== -1) {
-        const prev = s.agents[idx]!;
-        const prevKeys = Object.keys(prev) as (keyof AgentSummary)[];
-        const nextKeys = Object.keys(cleanAgent) as (keyof AgentSummary)[];
-        if (prevKeys.length === nextKeys.length) {
-          let same = true;
-          for (const k of nextKeys) {
-            if (!Object.is(prev[k], cleanAgent[k])) {
-              same = false;
-              break;
-            }
-          }
-          if (same) {
-            return s.offline ? { offline: false } : s;
-          }
-        }
+      if (idx !== -1 && agentSummaryEqual(s.agents[idx]!, cleanAgent)) {
+        return s.offline ? { offline: false } : s;
       }
       const next = idx === -1 ? [cleanAgent, ...s.agents] : s.agents.map((a) => (a.id === cleanAgent.id ? cleanAgent : a));
       scheduleSnapshotWrite(next);

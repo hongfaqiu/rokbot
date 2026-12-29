@@ -234,7 +234,7 @@ async function fileToResizedPngBase64(file: File, targetSize = 256): Promise<str
   }
 }
 
-export const BotDetailPanel: React.FC<{ isCompact?: boolean; isVisible?: boolean }> = ({
+const BotDetailPanelInner: React.FC<{ isCompact?: boolean; isVisible?: boolean }> = ({
   isCompact = false,
   isVisible = true,
 }) => {
@@ -3609,3 +3609,6 @@ export const BotDetailPanel: React.FC<{ isCompact?: boolean; isVisible?: boolean
     </aside>
   );
 };
+
+export const BotDetailPanel = React.memo(BotDetailPanelInner);
+BotDetailPanel.displayName = 'BotDetailPanel';

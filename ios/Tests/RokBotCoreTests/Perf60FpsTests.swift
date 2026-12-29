@@ -436,6 +436,66 @@ struct Perf60FpsTests {
         #expect(preview?.siteName == "Example Site")
         #expect(preview?.hostname == "example.com")
     }
+
+    @Test("HomeViewModel.replaceRoster short-circuits equal roster and caches pinned/custom sections")
+    @MainActor
+    func homeViewModelReplaceRosterAndSectionCaches() async throws {
+        let (session, _) = try makeSession()
+        let home = session.home
+        let botA = AgentSummary(id: "bot-a", name: "Alpha", isRunning: false, hasUnread: false, unreadCount: 0)
+        let botB = AgentSummary(id: "bot-b", name: "Beta", isRunning: false, hasUnread: false, unreadCount: 0)
+        let section = SidebarSection(id: "sec-1", name: "Work", agentIds: ["bot-b"])
+        await home.applyFreshData(
+            agents: [botA, botB],
+            settings: HostSettings(raw: .object([
+                "pinnedAgentIds": .array([.string("bot-a")]),
+                "sidebarSections": .array([
+                    .object([
+                        "id": .string(section.id),
+                        "name": .string(section.name),
+                        "agentIds": .array([.string("bot-b")]),
+                    ]),
+                ]),
+            ]))
+        )
+        #expect(home.pinnedAgents.map(\.id) == ["bot-a"])
+        #expect(home.customSidebarSections.map(\.id) == ["sec-1"])
+        let rev0 = home.liveActivitySyncRevision
+
+        nonisolated(unsafe) var groupsChanged = false
+        withObservationTracking {
+            _ = home.groups
+        } onChange: {
+            groupsChanged = true
+        }
+        home.replaceRoster([botA, botB])
+        #expect(groupsChanged == false)
+        #expect(home.liveActivitySyncRevision == rev0)
+
+        var previewOnly = botA
+        previewOnly.lastMessagePreview = "quiet update"
+        home.replaceRoster([previewOnly, botB])
+        #expect(home.liveActivitySyncRevision == rev0)
+
+        var runningNow = previewOnly
+        runningNow.isRunning = true
+        home.replaceRoster([runningNow, botB])
+        #expect(home.liveActivitySyncRevision != rev0)
+    }
+
+    @Test("TaskDescriptionFormatter cached regexes and PreviewRichParser cache stay consistent")
+    func formatterRegexAndPreviewRichCache() {
+        #expect(TaskDescriptionFormatter.isGenericOrNoisyTaskLabel("42/42") == true)
+        #expect(TaskDescriptionFormatter.isGenericOrNoisyTaskLabel("目标轮次 3/10") == true)
+        #expect(TaskDescriptionFormatter.isGenericOrNoisyTaskLabel("整理发布说明") == false)
+        #expect(TaskDescriptionFormatter.isGenericOrNoisyTaskLabel("42/42") == true)
+
+        let raw = "[图片] 看看这个 **重要** 链接"
+        let p1 = PreviewRichParser.parse(raw)
+        let p2 = PreviewRichParser.parse(raw)
+        #expect(p1 == p2)
+        #expect(p1.mediaKind != nil)
+    }
 }
 
 private final class SplitChunkSSEURLProtocol: URLProtocol, @unchecked Sendable {

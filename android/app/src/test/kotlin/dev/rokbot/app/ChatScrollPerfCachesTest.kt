@@ -7,7 +7,11 @@ import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.test.core.app.ApplicationProvider
+import dev.rokbot.app.data.local.ChatReadStateStore
 import dev.rokbot.app.data.model.AgentSummary
+import dev.rokbot.app.data.repo.HomeGroupKey
+import dev.rokbot.app.data.repo.TranscriptNormalizer
 import dev.rokbot.app.ui.chat.ActivePluginDeepLinkRule
 import dev.rokbot.app.ui.chat.AgentMentionLookup
 import dev.rokbot.app.ui.chat.ChatScrollSignal
@@ -382,5 +386,44 @@ class ChatScrollPerfCachesTest {
         )
         val cached = synchronized(richInlineAnnotatedCache) { richInlineAnnotatedCache.get(key) }
         assertNotNull("Expected userTextColorOverride key to be prewarmed", cached)
+    }
+
+    @Test
+    fun chatReadStateStoreSkipsNoOpUpdateAndSupportsBatch() {
+        val ctx = ApplicationProvider.getApplicationContext<android.content.Context>()
+        val hostId = "test-host-perf"
+        ChatReadStateStore.remove(ctx, hostId, "a1")
+        ChatReadStateStore.remove(ctx, hostId, "a2")
+
+        val initial = ChatReadStateStore.update(ctx, hostId, "a1") {
+            it.copy(lastReadEntryId = "m1", scrollItemIndex = 1)
+        }
+        val unchanged = ChatReadStateStore.update(ctx, hostId, "a1") { it }
+        assertEquals(initial.updatedAtMs, unchanged.updatedAtMs)
+        assertEquals("m1", unchanged.lastReadEntryId)
+
+        val changedCount = ChatReadStateStore.updateBatch(ctx, hostId, listOf("a1", "a2")) { id, prev ->
+            if (id == "a1") prev else prev.copy(lastReadEntryId = "m2", scrollItemIndex = 2)
+        }
+        assertEquals(1, changedCount)
+        assertEquals("m2", ChatReadStateStore.get(ctx, hostId, "a2")?.lastReadEntryId)
+    }
+
+    @Test
+    fun transcriptNormalizerParseRichPreviewAndSquircleOutlineAreCached() {
+        val agent = AgentSummary(
+            id = "bot-preview-cache",
+            name = "PreviewBot",
+            lastMessagePreview = "**Bold** `code` and [link](https://example.com)"
+        )
+        val first = TranscriptNormalizer.parseRichPreview(agent, HomeGroupKey.READ, listOf(agent), isZh = true)
+        val second = TranscriptNormalizer.parseRichPreview(agent, HomeGroupKey.READ, listOf(agent), isZh = true)
+        assertSame(first, second)
+
+        val shape = SquircleShape(16.dp)
+        val density = Density(2f)
+        val o1 = shape.createOutline(Size(120f, 120f), LayoutDirection.Ltr, density)
+        val o2 = shape.createOutline(Size(120f, 120f), LayoutDirection.Ltr, density)
+        assertSame(o1, o2)
     }
 }

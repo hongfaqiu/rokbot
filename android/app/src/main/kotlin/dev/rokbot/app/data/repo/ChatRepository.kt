@@ -1167,6 +1167,7 @@ class ChatRepository(
                     !localMainRaw.isNullOrBlank() -> localMainRaw
                     else -> agents.firstOrNull { it.isMain }?.id ?: _homeState.value.mainAgentId
                 }
+                val readAgentsToClear = ArrayList<String>()
                 val cleanedAgents = agents.map {
                     val base = if (settingsMainId == null && !localMainRaw.isNullOrBlank()) {
                         it.copy(isMain = phase1MainId != null && it.id == phase1MainId)
@@ -1182,11 +1183,14 @@ class ChatRepository(
                         watermarks = localReadWatermarks
                     )
                     if (!s.hasUnread && s.unreadCount == 0 && s.id !in explicitlyUnreadAgents) {
-                        ChatReadStateStore.update(context, currentHostId, s.id) { pos ->
-                            if (pos.unreadCount != 0) pos.copy(unreadCount = 0) else pos
-                        }
+                        readAgentsToClear.add(s.id)
                     }
                     s
+                }
+                if (readAgentsToClear.isNotEmpty()) {
+                    ChatReadStateStore.updateBatch(context, currentHostId, readAgentsToClear) { _, pos ->
+                        if (pos.unreadCount != 0) pos.copy(unreadCount = 0) else pos
+                    }
                 }
 
                 if (status != null) {
@@ -4942,6 +4946,7 @@ class ChatRepository(
                         }
                     }
                     is HostEvent.AgentsReplaced -> {
+                        val readAgentsToClear = ArrayList<String>()
                         val cleaned = ev.agents.map {
                             val sanitized = sanitizeAgentReadState(
                                 ag = it,
@@ -4950,13 +4955,19 @@ class ChatRepository(
                                 watermarks = localReadWatermarks
                             )
                             if (!sanitized.hasUnread && sanitized.unreadCount == 0 && sanitized.id !in explicitlyUnreadAgents) {
-                                ChatReadStateStore.update(context, currentHostId, sanitized.id) { pos ->
-                                    if (pos.unreadCount != 0) pos.copy(unreadCount = 0) else pos
-                                }
+                                readAgentsToClear.add(sanitized.id)
                             }
                             sanitized
                         }
-                        _homeState.update { it.copy(agents = cleaned, isOffline = false, isStaleSnapshot = false) }
+                        if (readAgentsToClear.isNotEmpty()) {
+                            ChatReadStateStore.updateBatch(context, currentHostId, readAgentsToClear) { _, pos ->
+                                if (pos.unreadCount != 0) pos.copy(unreadCount = 0) else pos
+                            }
+                        }
+                        _homeState.update { st ->
+                            if (st.agents == cleaned && !st.isOffline && !st.isStaleSnapshot) st
+                            else st.copy(agents = cleaned, isOffline = false, isStaleSnapshot = false)
+                        }
                         scheduleHomeSnapshotSave()
                         runCatching { dev.rokbot.app.live.LiveActivityManager.onAgentsSnapshot(context, cleaned) }
                         val curActiveId = activeAgentId
@@ -4990,6 +5001,9 @@ class ChatRepository(
                         }
                         _homeState.update { st ->
                             val idx = st.agents.indexOfFirst { it.id == sanitized.id }
+                            if (idx >= 0 && st.agents[idx] == sanitized && !st.isOffline) {
+                                return@update st
+                            }
                             val updated = if (idx >= 0) {
                                 st.agents.toMutableList().apply { set(idx, sanitized) }
                             } else {
@@ -5159,11 +5173,14 @@ class ChatRepository(
                     }
                     is HostEvent.TaskProgressUpdated -> {
                         _homeState.update { st ->
-                            st.copy(
-                                agents = st.agents.map {
-                                    if (it.id == ev.agentId) it.copy(activeProgress = ev.progress) else it
-                                }
-                            )
+                            val idx = st.agents.indexOfFirst { it.id == ev.agentId }
+                            if (idx < 0 || st.agents[idx].activeProgress == ev.progress) {
+                                return@update st
+                            }
+                            val updated = st.agents.toMutableList().apply {
+                                set(idx, st.agents[idx].copy(activeProgress = ev.progress))
+                            }
+                            st.copy(agents = updated)
                         }
                         runCatching { dev.rokbot.app.live.LiveActivityManager.onTaskProgress(context, ev.agentId, ev.progress) }
                         scheduleHomeSnapshotSave()

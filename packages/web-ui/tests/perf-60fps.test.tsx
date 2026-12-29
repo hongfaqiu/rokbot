@@ -7,7 +7,13 @@ import { syncUnreadBadge, resetUnreadBadgeMemoForTests } from '@/stores/sse-coor
 import { RokBotLivingAvatar } from '@/components/common/LivingAvatar';
 import { MarkdownContent } from '@/components/chat/MarkdownContent';
 import { TranscriptList } from '@/components/chat/TranscriptList';
-import { formatChatDividerTime, formatExactClock } from '@/lib/i18n';
+import {
+  formatChatDividerTime,
+  formatExactClock,
+  parseRichPreviewDisplaySegments,
+  parseSidebarRichPreview,
+} from '@/lib/i18n';
+import { Sidebar } from '@/components/workspace/Sidebar';
 import { installAutoHideScrollbars } from '@/lib/auto-hide-scrollbars';
 import { api } from '@/transport';
 import type { AgentSummary, TolerantTranscriptEntry } from '@rokbot/protocol';
@@ -287,5 +293,124 @@ describe('Web UI 60fps perf guards', () => {
     expect(scrollerRemovedEnd.length).toBe(scrollerAddedEnd.length);
     expect(scrollerAddedCancel.length).toBeGreaterThanOrEqual(1);
     expect(scrollerRemovedCancel.length).toBe(scrollerAddedCancel.length);
+  });
+
+  it('ignores touch pointerDown on sidebar rows and prefetches on mouse pointerDown', () => {
+    const origPointerEvent = (window as { PointerEvent?: typeof PointerEvent }).PointerEvent;
+    if (typeof origPointerEvent === 'undefined') {
+      class PolyfillPointerEvent extends MouseEvent {
+        readonly pointerId: number;
+        readonly pointerType: string;
+        constructor(type: string, params: PointerEventInit = {}) {
+          super(type, params);
+          this.pointerId = params.pointerId ?? 1;
+          this.pointerType = params.pointerType ?? 'mouse';
+        }
+      }
+      (window as unknown as { PointerEvent: typeof PointerEvent }).PointerEvent =
+        PolyfillPointerEvent as unknown as typeof PointerEvent;
+    }
+    try {
+      const a1 = makeAgent('sb-1', { name: 'Alpha' });
+      useRosterStore.setState({ agents: [a1], selectedAgentId: null });
+      const primeSpy = vi.spyOn(useChatStore.getState(), 'primeFromCache').mockImplementation(() => true);
+      const prefetchSpy = vi.spyOn(useChatStore.getState(), 'prefetchChat').mockResolvedValue(undefined as never);
+
+      const { getByTestId } = render(<Sidebar isCompact />);
+      const row = getByTestId('sidebar-agent-sb-1');
+
+      fireEvent.pointerDown(row, { pointerType: 'touch' });
+      expect(primeSpy).not.toHaveBeenCalled();
+      expect(prefetchSpy).not.toHaveBeenCalled();
+
+      fireEvent.pointerDown(row, { pointerType: 'mouse' });
+      expect(primeSpy).toHaveBeenCalledTimes(1);
+      expect(prefetchSpy).toHaveBeenCalledTimes(1);
+    } finally {
+      if (typeof origPointerEvent === 'undefined') {
+        delete (window as { PointerEvent?: typeof PointerEvent }).PointerEvent;
+      }
+    }
+  });
+
+  it('preserves roster array and unchanged item references on replaceAgents with equal nested objects', () => {
+    const a1 = makeAgent('r1', {
+      activeProgress: { done: 1, total: 3, currentStep: 'running' } as never,
+      lastEntry: { kind: 'text', text: 'hello' } as never,
+    });
+    const a2 = makeAgent('r2', { name: 'Second' });
+    useRosterStore.setState({ agents: [a1, a2], selectedAgentId: 'r1' });
+    const before = useRosterStore.getState().agents;
+
+    useRosterStore.getState().replaceAgents([
+      {
+        ...a1,
+        activeProgress: { done: 1, total: 3, currentStep: 'running' } as never,
+        lastEntry: { kind: 'text', text: 'hello' } as never,
+      },
+      { ...a2 },
+    ]);
+    expect(useRosterStore.getState().agents).toBe(before);
+
+    useRosterStore.getState().replaceAgents([
+      {
+        ...a1,
+        activeProgress: { done: 1, total: 3, currentStep: 'running' } as never,
+        lastEntry: { kind: 'text', text: 'hello' } as never,
+      },
+      { ...a2, lastMessagePreview: 'changed' },
+    ]);
+    const after = useRosterStore.getState().agents;
+    expect(after).not.toBe(before);
+    expect(after[0]).toBe(before[0]);
+    expect(after[1]).not.toBe(before[1]);
+  });
+
+  it('omits .rok-living-beacon when idleAnimated=false on chassis, antenna, pixel, and group mosaic tiles', () => {
+    for (const style of ['chassis', 'antenna', 'pixel'] as const) {
+      const view = render(
+        <RokBotLivingAvatar
+          id={`idle-${style}`}
+          name={style}
+          size={36}
+          livingState="idle"
+          avatarStyle={style}
+          idleAnimated={false}
+        />,
+      );
+      expect(view.container.querySelector('.rok-living-beacon')).toBeNull();
+      view.unmount();
+    }
+
+    const group = render(
+      <RokBotLivingAvatar
+        id="grp-1"
+        name="Group"
+        size={40}
+        isGroup
+        idleAnimated={false}
+        memberAgents={[
+          makeAgent('m1', { avatarStyle: 'chassis' } as Partial<AgentSummary>),
+          makeAgent('m2', { avatarStyle: 'antenna' } as Partial<AgentSummary>),
+          makeAgent('m3', { avatarStyle: 'pixel' } as Partial<AgentSummary>),
+          makeAgent('m4', { avatarStyle: 'orb' } as Partial<AgentSummary>),
+        ]}
+      />,
+    );
+    expect(group.container.querySelector('.rok-living-beacon')).toBeNull();
+    expect(group.container.querySelector('.rok-living-breathe-idle')).toBeNull();
+  });
+
+  it('caches parseSidebarRichPreview and parseRichPreviewDisplaySegments consistently', () => {
+    const first = parseSidebarRichPreview({ text: '**Hello** `world` ~~old~~' });
+    const second = parseSidebarRichPreview({ text: '**Hello** `world` ~~old~~' });
+    expect(second).toBe(first);
+    expect(first.text).toBe('**Hello** `world` ~~old~~');
+
+    const seg1 = parseRichPreviewDisplaySegments(first.text, true);
+    const seg2 = parseRichPreviewDisplaySegments(first.text, true);
+    expect(seg2).toBe(seg1);
+    expect(seg1.some((s) => s.kind === 'bold' && s.text === 'Hello')).toBe(true);
+    expect(seg1.some((s) => s.kind === 'code' && s.text === 'world')).toBe(true);
   });
 });

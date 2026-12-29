@@ -1562,7 +1562,7 @@ public final class AppSessionViewModel {
                     }
                     self.pruneUnreadAgainstWatermark()
                 }
-                if let fetchedMainId {
+                if let fetchedMainId, fetchedMainId != self.home.mainAgentId {
                     await self.home.applyFreshData(agents: self.home.agents, settings: self.home.settings, mainAgentId: fetchedMainId)
                 }
                 await self.syncCurrentAccountToStore()
