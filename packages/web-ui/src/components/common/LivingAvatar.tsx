@@ -871,6 +871,7 @@ const RokBotLivingAvatarInner: React.FC<LivingAvatarProps> = ({
         livingState={effectiveLivingState}
         blinking={blinking}
         idleAnimated={idleAnimated || activePoke !== null}
+        lookAt={lookAt}
       />
       {showRunningDot && (
         <span
