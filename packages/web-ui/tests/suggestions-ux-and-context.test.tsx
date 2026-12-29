@@ -176,11 +176,11 @@ describe('Smart Input Suggestions UX, context invalidation, gestures & preview',
     await waitFor(() => expect(screen.getByTestId('suggestion-chip-0')).toHaveTextContent('BotB exclusive chip'));
   });
 
-  it('supports long-press/context-menu full preview, expand-wrap toggle, refresh batch, swipe-up chip remove, and swipe-down bar dismiss', async () => {
+  it('renders a lightweight upward select listbox with full wrapped text, keyboard navigation, inline send/remove, refresh, and gestures', async () => {
     const bot = makeAgent('bot-ux', 'UXBot');
     useRosterStore.setState({ agents: [bot] });
 
-    const longText = '这是一条非常长的智能输入建议，用来验证在窄屏和桌面端都可以完整预览、展开多行显示而不会被截断丢失核心信息';
+    const longText = '这是一条非常长的智能输入建议，用来验证在向上弹出的轻量选择框里可以直接完整阅读而不会被截断丢失核心信息';
     const sugSpy = vi
       .spyOn(api, 'getSuggestions')
       .mockResolvedValueOnce({
@@ -223,53 +223,87 @@ describe('Smart Input Suggestions UX, context invalidation, gestures & preview',
 
     await waitFor(() => expect(screen.getByTestId('suggestion-chip-1')).toHaveTextContent(longText));
 
-    // 1. Expand toggle switches track to wrapped full-text mode
-    fireEvent.click(screen.getByTestId('suggestions-expand-btn'));
-    expect(screen.getByTestId('suggestions-scroll-track').className).toContain('flex-wrap');
+    // 1. Upward select listbox with full wrapped text (no truncate)
+    const bar = screen.getByTestId('suggestions-bar');
+    expect(bar).toHaveAttribute('role', 'listbox');
+    const longOption = screen.getByTestId('suggestion-chip-1');
+    expect(longOption).toHaveAttribute('role', 'option');
+    expect(longOption.innerHTML).toContain('whitespace-normal');
+    expect(longOption.innerHTML).not.toContain('truncate');
 
-    // 2. Right-click opens full-text preview popover with Insert / Send / Refresh / Remove
-    fireEvent.contextMenu(screen.getByTestId('suggestion-chip-1'));
-    expect(screen.getByTestId('suggestion-preview-popover')).toBeInTheDocument();
-    expect(screen.getByTestId('suggestion-preview-text')).toHaveTextContent(longText);
-
-    // Insert from preview fills draft without auto-sending
-    fireEvent.click(screen.getByTestId('suggestion-preview-insert'));
+    // 2. Keyboard navigation: ArrowDown highlights option 0, Enter fills without sending, second Enter sends
+    fireEvent.keyDown(input, { key: 'ArrowDown' });
+    expect(screen.getByTestId('suggestion-chip-0')).toHaveAttribute('data-suggestion-highlighted', 'true');
+    fireEvent.keyDown(input, { key: 'Enter' });
     expect(sendSpy).not.toHaveBeenCalled();
-    expect(input.value).toBe(longText);
-    expect(screen.queryByTestId('suggestion-preview-popover')).not.toBeInTheDocument();
+    expect(input.value).toBe('总结一下');
+    expect(screen.getByTestId('suggestion-chip-0')).toHaveAttribute('data-suggestion-filled', 'true');
 
     // Undo restores empty draft
     fireEvent.click(screen.getByTestId('suggestions-undo-btn'));
     expect(input.value).toBe('');
 
-    // 3. Touch swipe-up on chip removes that single chip
+    // Clicking option fills without sending; second Enter sends filled text
+    fireEvent.click(screen.getByTestId('suggestion-chip-1'));
+    expect(sendSpy).not.toHaveBeenCalled();
+    expect(input.value).toBe(longText);
+    fireEvent.click(screen.getByTestId('suggestions-undo-btn'));
+    expect(input.value).toBe('');
+
+    // 3. Inline direct-send button sends that option immediately
+    fireEvent.click(screen.getByTestId('suggestion-send-2'));
+    await waitFor(() =>
+      expect(sendSpy).toHaveBeenCalledWith(
+        expect.objectContaining({ agentId: 'bot-ux', prompt: '补充测试用例' }),
+      ),
+    );
+    expect(input.value).toBe('');
+
+    // Re-focus so suggestions reappear for remove / swipe / refresh / dismiss checks
+    fireEvent.focus(input);
+    await waitFor(() => expect(screen.getByTestId('suggestions-bar')).toBeInTheDocument());
+
+    // Inline remove button removes single option
+    const removeBtn = screen.getByTestId('suggestion-remove-1');
+    fireEvent.click(removeBtn);
+    expect(screen.queryByText(longText)).not.toBeInTheDocument();
+
+    // Touch swipe-left on remaining option removes that single option
     const dispatchTouchPointer = (target: Element, type: string, clientX: number, clientY: number) => {
       const ev = new MouseEvent(type, { bubbles: true, cancelable: true, clientX, clientY, button: 0 });
       Object.defineProperty(ev, 'pointerType', { value: 'touch' });
       fireEvent(target, ev);
     };
-    const chip2 = screen.getByTestId('suggestion-chip-2');
-    dispatchTouchPointer(chip2, 'pointerdown', 100, 200);
-    dispatchTouchPointer(chip2, 'pointermove', 100, 160);
-    dispatchTouchPointer(chip2, 'pointerup', 100, 160);
-    expect(screen.queryByText('补充测试用例')).not.toBeInTheDocument();
+    const lastOption = screen.getByTestId('suggestion-chip-1');
+    expect(lastOption).toHaveTextContent('检查边界条件');
+    dispatchTouchPointer(lastOption, 'pointerdown', 200, 120);
+    dispatchTouchPointer(lastOption, 'pointermove', 150, 122);
+    dispatchTouchPointer(lastOption, 'pointerup', 150, 122);
+    expect(screen.queryByText('检查边界条件')).not.toBeInTheDocument();
 
     // 4. Refresh button calls API with refresh: true and excludeSuggestions
+    // ('补充测试用例' was already sent & removed from suggestions by step 3)
     fireEvent.click(screen.getByTestId('suggestions-refresh-btn'));
     await waitFor(() => expect(screen.getByText('换一批后的新建议 A')).toBeInTheDocument());
     expect(sugSpy).toHaveBeenLastCalledWith(
       expect.objectContaining({
         agentId: 'bot-ux',
         refresh: true,
-        excludeSuggestions: [longText, '补充测试用例', '检查边界条件'],
+        excludeSuggestions: [longText, '检查边界条件'],
       }),
     );
 
-    // 5. Touch swipe-down on suggestions bar dismisses bar
-    const bar = screen.getByTestId('suggestions-bar');
-    dispatchTouchPointer(bar, 'pointerdown', 120, 100);
-    dispatchTouchPointer(bar, 'pointermove', 120, 145);
-    dispatchTouchPointer(bar, 'pointerup', 120, 145);
+    // 5. Touch swipe-down on popup header dismisses the popup
+    const header = screen.getByTestId('suggestions-header');
+    dispatchTouchPointer(header, 'pointerdown', 120, 100);
+    dispatchTouchPointer(header, 'pointermove', 120, 145);
+    dispatchTouchPointer(header, 'pointerup', 120, 145);
+    expect(screen.queryByTestId('suggestions-bar')).not.toBeInTheDocument();
+
+    // 6. Re-focus and dismiss with Escape key
+    fireEvent.focus(input);
+    await waitFor(() => expect(screen.getByTestId('suggestions-bar')).toBeInTheDocument());
+    fireEvent.keyDown(input, { key: 'Escape' });
     expect(screen.queryByTestId('suggestions-bar')).not.toBeInTheDocument();
   });
 });
