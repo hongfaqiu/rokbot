@@ -1,4 +1,5 @@
 import type { EventBus } from '../../events/bus.js';
+import { loadPluginServerModule } from './server-module.js';
 import type { McpStore } from '../../mcp/store.js';
 import type { HostDatabase } from '../../storage/db.js';
 import { badRequest, forbidden, notFound } from '../../util/http.js';
@@ -421,6 +422,40 @@ export async function executeAction(
         ],
       },
     };
+  }
+
+  // Plugin-provided server module (manifest.entry): dynamic action handlers.
+  if (plugin.manifest?.entry) {
+    const mod = await loadPluginServerModule(plugin, { dataDir: host.db.dataDir, config: plugin.config });
+    const handler =
+      (actionId ? mod?.actions?.[actionId] : undefined) ??
+      (input.slotId ? mod?.actions?.[input.slotId] : undefined);
+    if (handler) {
+      try {
+        const raw = await handler({
+          actionId,
+          slotId: input.slotId,
+          agentId,
+          userId: userId ?? '',
+          payload,
+          config: plugin.config ?? {},
+          sqlite: host.db.db,
+        });
+        if (raw && typeof raw === 'object') {
+          const r = raw as Record<string, unknown>;
+          return { ...(r as unknown as PluginActionResult), ok: r.ok !== false };
+        }
+      } catch (err) {
+        return {
+          ok: false,
+          toast: {
+            zh: `${plugin.nameI18n.zh} 动作失败`,
+            en: `${plugin.nameI18n.en} action failed`,
+          },
+          data: { pluginId, actionId, error: err instanceof Error ? err.message : String(err) },
+        };
+      }
+    }
   }
 
   // Custom / generic plugin action fallback

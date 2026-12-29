@@ -94,6 +94,14 @@ interface ToolDispatchHost {
   fireWebhook: FireWebhook;
   executeAgyExtendedTool(plugin: InstalledPluginRecord): Promise<ToolExecutionResult>;
   executeCodingWorkbenchTool(plugin: InstalledPluginRecord): Promise<ToolExecutionResult>;
+  /** Run a tool through the plugin's own server module (`manifest.entry`); null when it has no handler. */
+  executeServerModuleTool(
+    plugin: InstalledPluginRecord,
+    toolName: string,
+    args: Record<string, unknown>,
+    agentId: string,
+    userId: string,
+  ): Promise<ToolExecutionResult | null>;
 }
 
 export async function dispatchTool(
@@ -197,6 +205,12 @@ export async function dispatchTool(
 
   if (effectiveName.startsWith('plugin_coding_workbench_')) {
     return host.executeCodingWorkbenchTool(match.plugin);
+  }
+
+  // Plugin-provided server module (manifest.entry), dynamically imported from the plugin dir.
+  if (match.plugin.manifest?.entry) {
+    const fromModule = await host.executeServerModuleTool(match.plugin, effectiveName, args, agentId, userId);
+    if (fromModule) return fromModule;
   }
 
   return {

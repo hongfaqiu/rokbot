@@ -59,7 +59,36 @@ A plugin is:
      };
    }
    ```
-   Only **built-in** plugins (and the desktop plugin host) execute server-side JS. Third-party bundles are not `import()`-ed inside the Host.
+   Since the plugin server-module support, an **installed plugin can ship its own server module** by declaring `"entry": "server/index.mjs"` in the manifest — see §3.1. It is dynamically imported from the plugin dir (`<dataDir>/plugins/<id>/<entry>`) with no Host rebuild, and cached by file mtime.
+
+### 3.1 Server modules (`manifest.entry`)
+
+Add `"entry": "server/index.mjs"` to the manifest and put that file inside the plugin folder. The module default-exports a factory:
+
+```js
+// <dataDir>/plugins/<id>/server/index.mjs
+export default function createPlugin(ctx) {
+  // ctx = { pluginId, config, dataDir, log }
+  return {
+    // tool handlers: tool name → (args, callCtx) => result
+    tools: {
+      plugin_my_tool: async (args, call) => ({ output: { ok: true, echo: args }, isError: false }),
+    },
+    // UI slot / button actions: actionId → (input) => PluginActionResult
+    actions: {
+      'open-panel': async (input) => ({ ok: true, widget: { type: 'markdown', title: 'My plugin', content: 'Hello' } }),
+    },
+  };
+}
+```
+
+- `call` context: `{ pluginId, agentId, userId, config, sqlite }` — `sqlite` is the Host better-sqlite3 handle (use your own tables, namespaced).
+- `input` for actions: `{ actionId, slotId, agentId, userId, payload, config, sqlite }`.
+- Handler results: for tools return `{ output, isError? }` (a plain object is wrapped as `output`); for actions return a `PluginActionResult` such as `{ ok: true, widget }`.
+- The file is loaded lazily on the first call, cached by `mtime`, and re-imported when the file changes (no Host restart needed to iterate on the plugin).
+- `entry` must be a relative path inside the plugin folder; `..` / absolute paths are rejected.
+- If the module (or the handler) is missing, the tool call falls back to the echo stub `{ ok: true, pluginId, toolName, agentId, args }`.
+- A complete example ships in this repo: `plugins/agent-notes/` (`rokbot-plugin.json` + `server/index.mjs`).
 3. **Optional UI assets** — static files under `ui/`, served by the Host under `/plugin-ui/<id>/...` (or `/local/plugins/<id>/ui`), guarded by a one-time UI ticket.
 4. **Optional `ui.slots`, `ui.workbenchTabs`, `deepLinks`, `slashCommands`, `tools`** declared in the manifest.
 
@@ -73,6 +102,7 @@ Validated by `validatePluginManifest()` in `packages/host/src/plugins/types.ts`.
 | --- | --- | --- |
 | `id` | ✅ | `^[a-z0-9][a-z0-9_-]{1,63}$`; `cua-driver` is reserved |
 | `apiVersion` | — | `1` or `2` (use `2`) |
+| `entry` | — | Relative path to an optional server module inside the plugin dir (e.g. `server/index.mjs`), see §3.1 |
 | `name` | ✅ | `{ "zh": "...", "en": "..." }` or a plain string (duplicated into both) |
 | `description` | — | same i18n shape, ≤ 500 chars |
 | `version` | — | default `1.0.0` |

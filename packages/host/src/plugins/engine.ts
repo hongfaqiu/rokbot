@@ -13,6 +13,8 @@ import { AGY_REMOTE_PLUGIN_ID, invalidateAgyUpstreamCache, type AgyRuntimeContex
 import { normalizeAgyUpstreamInput, type AgyImageMediaInput } from './agy-remote-client.js';
 import { executeAction } from './engine/actions.js';
 import { executeAgyExtendedTool, type AgyTaskEvent } from './engine/agy-tools.js';
+import { loadPluginServerModule, normalizePluginToolResult } from './engine/server-module.js';
+export { clearPluginServerModuleCache } from './engine/server-module.js';
 import {
   installPlugin,
   installRemoteOrBundlePlugin,
@@ -556,7 +558,47 @@ export class PluginEngine {
       fireWebhook: this.fireWebhook.bind(this),
       executeAgyExtendedTool: (plugin) => this.executeAgyExtendedTool(plugin, agentId, userId, toolName, args, execCtx),
       executeCodingWorkbenchTool: (plugin) => this.executeCodingWorkbenchTool(plugin, agentId, userId, toolName, args, execCtx),
+      executeServerModuleTool: (plugin, name, a, ag, us) => this.executeServerModuleTool(plugin, name, a, ag, us),
     }, agentId, userId, toolName, args);
+  }
+
+  /**
+   * Run a plugin tool through the plugin's own server module (`manifest.entry`).
+   * The module is dynamically imported from `<dataDir>/plugins/<id>/<entry>` and cached by mtime.
+   * Returns null when the plugin has no module or no handler for this tool (caller falls back to the echo stub).
+   */
+  private async executeServerModuleTool(
+    plugin: InstalledPluginRecord,
+    toolName: string,
+    args: Record<string, unknown>,
+    agentId: string,
+    userId: string,
+  ): Promise<ToolExecutionResult | null> {
+    const mod = await loadPluginServerModule(plugin, { dataDir: this.db.dataDir, config: plugin.config });
+    if (!mod) return null;
+    const handler = mod.tools?.[toolName];
+    if (!handler && !mod.call) return null;
+    const callCtx = {
+      pluginId: plugin.id,
+      agentId,
+      userId,
+      config: plugin.config ?? {},
+      sqlite: this.db.db,
+    };
+    try {
+      const raw = handler ? await handler(args ?? {}, callCtx) : await mod.call!(toolName, args ?? {}, callCtx);
+      return normalizePluginToolResult(raw);
+    } catch (err) {
+      return {
+        output: {
+          ok: false,
+          error: err instanceof Error ? err.message : String(err),
+          pluginId: plugin.id,
+          toolName,
+        },
+        isError: true,
+      };
+    }
   }
 
   private readSafeAgentLocalFile(absCandidate: string, ownerAgentId: string, displayLabel: string): {

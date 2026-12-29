@@ -1,0 +1,100 @@
+{
+  "id": "agent-notes",
+  "apiVersion": 2,
+  "version": "1.0.0",
+  "name": { "zh": "Agent Notes", "en": "Agent Notes" },
+  "description": {
+    "zh": "每个 Bot 的私有笔记：add / list / search / get / update / delete，带聊天头部按钮。",
+    "en": "Private per-bot notes: add / list / search / get / update / delete, with a chat header button."
+  },
+  "author": "RokBot Community",
+  "category": "productivity",
+  "icon": "note",
+  "entry": "server/index.mjs",
+  "permissions": ["ui:slots", "tools:register"],
+  "promptInstructions": "When the user asks you to remember something, or to look up existing notes, use plugin_notes_add / plugin_notes_list / plugin_notes_search / plugin_notes_get / plugin_notes_update / plugin_notes_delete. Notes are private to the current bot.",
+  "tools": [
+    {
+      "name": "plugin_notes_add",
+      "description": "Save a new note for this bot.",
+      "parameters": {
+        "type": "object",
+        "required": ["body"],
+        "properties": {
+          "title": { "type": "string" },
+          "body": { "type": "string" },
+          "tags": { "type": "array", "items": { "type": "string" } },
+          "pinned": { "type": "boolean" }
+        }
+      }
+    },
+    {
+      "name": "plugin_notes_list",
+      "description": "List this bot's notes, pinned/newest first.",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "tag": { "type": "string" },
+          "limit": { "type": "number" }
+        }
+      }
+    },
+    {
+      "name": "plugin_notes_search",
+      "description": "Search this bot's notes by title and body.",
+      "parameters": {
+        "type": "object",
+        "required": ["query"],
+        "properties": {
+          "query": { "type": "string" },
+          "limit": { "type": "number" }
+        }
+      }
+    },
+    {
+      "name": "plugin_notes_get",
+      "description": "Read one note by id.",
+      "parameters": {
+        "type": "object",
+        "required": ["id"],
+        "properties": { "id": { "type": "string" } }
+      }
+    },
+    {
+      "name": "plugin_notes_update",
+      "description": "Update a note (title, body, tags, pinned).",
+      "parameters": {
+        "type": "object",
+        "required": ["id"],
+        "properties": {
+          "id": { "type": "string" },
+          "title": { "type": "string" },
+          "body": { "type": "string" },
+          "tags": { "type": "array", "items": { "type": "string" } },
+          "pinned": { "type": "boolean" }
+        }
+      }
+    },
+    {
+      "name": "plugin_notes_delete",
+      "description": "Delete a note by id.",
+      "parameters": {
+        "type": "object",
+        "required": ["id"],
+        "properties": { "id": { "type": "string" } }
+      }
+    }
+  ],
+  "ui": {
+    "slots": [
+      {
+        "id": "agent-notes-header-btn",
+        "slot": "chat.header.actions",
+        "title": { "zh": "Заметки", "en": "Notes" },
+        "kind": "button",
+        "icon": "note",
+        "actionId": "open-notes"
+      }
+    ]
+  }
+}

@@ -306,6 +306,8 @@ export interface PluginMemoryProviderDef {
 export interface PluginManifest {
   id: string;
   apiVersion?: 1 | 2;
+  /** Relative path of an optional server-side module inside the plugin dir, e.g. `server/index.mjs`. */
+  entry?: string;
   name: I18nText;
   description: I18nText;
   version: string;
@@ -831,6 +833,17 @@ export function validatePluginManifest(raw: unknown, opts: { allowBuiltinId?: bo
     if (out.length > 0) events = out;
   }
 
+  let entry: string | undefined;
+  if (obj.entry !== undefined) {
+    const e = requireNonEmptyString(obj.entry, 'manifest.entry', 200)
+      .replace(/\\/g, '/')
+      .trim();
+    if (e.startsWith('/') || e.includes('\0') || e.split('/').includes('..')) {
+      throw badRequest('manifest.entry must be a relative path inside the plugin directory');
+    }
+    entry = e;
+  }
+
   let promptInstructions: I18nText | string | undefined;
   if (obj.promptInstructions !== undefined) {
     promptInstructions =
@@ -1089,6 +1102,7 @@ export function validatePluginManifest(raw: unknown, opts: { allowBuiltinId?: bo
   return {
     id,
     ...(apiVersion !== undefined ? { apiVersion } : {}),
+    ...(entry ? { entry } : {}),
     name,
     description,
     version,

@@ -57,7 +57,36 @@
      };
    }
    ```
-   Серверный JS исполняется только для **встроенных** плагинов (и в desktop-хосте плагинов). Сторонние пакеты Host не `import()`-ит.
+   С поддержкой серверных модулей **установленный плагин может принести свой серверный код**: `"entry": "server/index.mjs"` в манифесте — см. §3.1. Модуль динамически импортируется из папки плагина (`<dataDir>/plugins/<id>/<entry>`), без пересборки Host, и кэшируется по mtime.
+
+### 3.1 Серверные модули (`manifest.entry`)
+
+Добавьте `"entry": "server/index.mjs"` в манифест и положите этот файл в папку плагина. Модуль по умолчанию экспортирует фабрику:
+
+```js
+// <dataDir>/plugins/<id>/server/index.mjs
+export default function createPlugin(ctx) {
+  // ctx = { pluginId, config, dataDir, log }
+  return {
+    // обработчики инструментов: имя инструмента → (args, callCtx) => результат
+    tools: {
+      plugin_my_tool: async (args, call) => ({ output: { ok: true, echo: args }, isError: false }),
+    },
+    // действия слотов/кнопок: actionId → (input) => PluginActionResult
+    actions: {
+      'open-panel': async (input) => ({ ok: true, widget: { type: 'markdown', title: 'My plugin', content: 'Hello' } }),
+    },
+  };
+}
+```
+
+- Контекст вызова: `{ pluginId, agentId, userId, config, sqlite }` — `sqlite` это better-sqlite3 хэндл Host (свои таблицы с собственным префиксом).
+- `input` для действий: `{ actionId, slotId, agentId, userId, payload, config, sqlite }`.
+- Результат: для инструментов — `{ output, isError? }` (обычный объект оборачивается как `output`); для действий — `PluginActionResult`, например `{ ok: true, widget }`.
+- Файл грузится лениво при первом вызове, кэшируется по `mtime` и переимпортируется при изменении файла (перезапуск Host для итераций не нужен).
+- `entry` — только относительный путь внутри папки плагина; `..` и абсолютные пути отклоняются.
+- Если модуля (или обработчика) нет — инструмент возвращает эхо-заглушку `{ ok: true, pluginId, toolName, agentId, args }`.
+- Полный пример есть в репозитории: `plugins/agent-notes/` (`rokbot-plugin.json` + `server/index.mjs`).
 3. **Опциональные UI-ассеты** — статика в `ui/`, отдаётся хостом по `/plugin-ui/<id>/...` (или `/local/plugins/<id>/ui`), доступ — по одноразовому UI-тикету.
 4. **Опциональные `ui.slots`, `ui.workbenchTabs`, `deepLinks`, `slashCommands`, `tools`** в манифесте.
 
@@ -71,6 +100,7 @@
 | --- | --- | --- |
 | `id` | ✅ | `^[a-z0-9][a-z0-9_-]{1,63}$`; `cua-driver` зарезервирован |
 | `apiVersion` | — | `1` или `2` (используйте `2`) |
+| `entry` | — | Относительный путь к серверному модулю внутри папки плагина (напр. `server/index.mjs`), см. §3.1 |
 | `name` | ✅ | `{ "zh": "...", "en": "..." }` или просто строка (продублируется в оба поля) |
 | `description` | — | тот же i18n-формат, ≤ 500 символов |
 | `version` | — | по умолчанию `1.0.0` |
