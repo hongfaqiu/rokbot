@@ -127,6 +127,28 @@ if (${JSON.stringify(createDep)}) {
   return sh;
 }
 
+function makeFakeNodeDir(dir, opts) {
+  fs.mkdirSync(dir, { recursive: true });
+  const nodePath = path.join(dir, process.platform === 'win32' ? 'node.exe' : 'node');
+  try {
+    fs.symlinkSync(process.execPath, nodePath);
+  } catch {
+    return null;
+  }
+  if (opts?.withNpm !== false) writeFakeNpm(dir, opts);
+  return nodePath;
+}
+
+function withExecPath(nodePath) {
+  const prev = process.execPath;
+  const desc = Object.getOwnPropertyDescriptor(process, 'execPath');
+  Object.defineProperty(process, 'execPath', { value: nodePath, configurable: true, writable: true, enumerable: true });
+  return () => {
+    if (desc) Object.defineProperty(process, 'execPath', desc);
+    else process.execPath = prev;
+  };
+}
+
 function readNpmCalls(dir) {
   const log = path.join(dir, 'npm-calls.log');
   if (!fs.existsSync(log)) return [];
@@ -175,6 +197,7 @@ test('nativeHostRootDir / nativeHostDepsMissing verify loadability of better-sql
 test('ensureNativeHostDeps runs npm install --omit=dev once in managed host dir when node_modules is missing', () => {
   const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'rokbot-cli-deps-ensure-'));
   const prevPath = process.env.PATH;
+  let restoreExec = null;
   try {
     const home = path.join(tmpRoot, 'inst');
     const hostRoot = path.join(home, 'host');
@@ -184,8 +207,10 @@ test('ensureNativeHostDeps runs npm install --omit=dev once in managed host dir 
     fs.writeFileSync(path.join(hostRoot, 'package.json'), JSON.stringify({ name: '@rokbot/host', dependencies: { 'better-sqlite3': '^13.2.0', ws: '^8.23.2' } }));
 
     const fakeBin = path.join(tmpRoot, 'fake-bin');
-    writeFakeNpm(fakeBin);
-    process.env.PATH = `${fakeBin}${path.delimiter}${prevPath || ''}`;
+    const fakeNode = makeFakeNodeDir(fakeBin);
+    if (!fakeNode) return;
+    restoreExec = withExecPath(fakeNode);
+    process.env.PATH = `${path.join(tmpRoot, 'empty-path')}${path.delimiter}${prevPath || ''}`;
 
     const progress = [];
     assert.equal(ensureNativeHostDeps(entry, { home, source: 'instance', onProgress: (m) => progress.push(m) }), true);
@@ -200,6 +225,7 @@ test('ensureNativeHostDeps runs npm install --omit=dev once in managed host dir 
     assert.equal(ensureNativeHostDeps(entry, { home, source: 'instance' }), false);
     assert.equal(readNpmCalls(fakeBin).length, 1);
   } finally {
+    if (restoreExec) restoreExec();
     process.env.PATH = prevPath;
     fs.rmSync(tmpRoot, { recursive: true, force: true });
   }
@@ -208,6 +234,7 @@ test('ensureNativeHostDeps runs npm install --omit=dev once in managed host dir 
 test('ensureNativeHostDeps fails with an actionable error when npm is unavailable', () => {
   const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'rokbot-cli-deps-nonpm-'));
   const prevPath = process.env.PATH;
+  let restoreExec = null;
   try {
     const home = path.join(tmpRoot, 'inst');
     const hostRoot = path.join(home, 'host');
@@ -215,10 +242,15 @@ test('ensureNativeHostDeps fails with an actionable error when npm is unavailabl
     fs.mkdirSync(path.dirname(entry), { recursive: true });
     fs.writeFileSync(entry, '// stub\n');
     fs.writeFileSync(path.join(hostRoot, 'package.json'), JSON.stringify({ name: '@rokbot/host', dependencies: {} }));
+    const nodeOnly = path.join(tmpRoot, 'node-only');
+    const fakeNode = makeFakeNodeDir(nodeOnly, { withNpm: false });
+    if (!fakeNode) return;
+    restoreExec = withExecPath(fakeNode);
     process.env.PATH = path.join(tmpRoot, 'empty-path');
     fs.mkdirSync(process.env.PATH, { recursive: true });
     assert.throws(() => ensureNativeHostDeps(entry, { home, source: 'instance' }), /找不到 npm/);
   } finally {
+    if (restoreExec) restoreExec();
     process.env.PATH = prevPath;
     fs.rmSync(tmpRoot, { recursive: true, force: true });
   }
@@ -284,6 +316,7 @@ test('downloadHostBundle keeps node_modules across reinstall when dependencies a
 test('startNativeHost bootstraps missing host dependencies before spawning (fresh native init)', async () => {
   const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'rokbot-cli-start-bootstrap-'));
   const prevPath = process.env.PATH;
+  let restoreExec = null;
   let srv = null;
   try {
     const home = path.join(tmpRoot, 'inst');
@@ -301,8 +334,10 @@ test('startNativeHost bootstraps missing host dependencies before spawning (fres
     );
 
     const fakeBin = path.join(tmpRoot, 'fake-bin');
-    writeFakeNpm(fakeBin);
-    process.env.PATH = `${fakeBin}${path.delimiter}${prevPath || ''}`;
+    const fakeNode = makeFakeNodeDir(fakeBin);
+    if (!fakeNode) return;
+    restoreExec = withExecPath(fakeNode);
+    process.env.PATH = `${path.join(tmpRoot, 'empty-path')}${path.delimiter}${prevPath || ''}`;
 
     const progress = [];
     const r = await startNativeHost(home, { mode: 'native', port }, { onProgress: (m) => progress.push(m) });
@@ -316,6 +351,7 @@ test('startNativeHost bootstraps missing host dependencies before spawning (fres
     const stopped = await stopNativeHost(home);
     assert.equal(stopped.stopped, true);
   } finally {
+    if (restoreExec) restoreExec();
     process.env.PATH = prevPath;
     if (srv) await new Promise((r) => srv.close(r));
     fs.rmSync(tmpRoot, { recursive: true, force: true });
@@ -366,6 +402,7 @@ test('custom ROKBOT_HOST_BIN never triggers npm install even when deps are missi
 test('missing ws triggers repair inside managed bundle dir', () => {
   const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'rokbot-cli-missing-ws-'));
   const prevPath = process.env.PATH;
+  let restoreExec = null;
   try {
     const home = path.join(tmpRoot, 'inst');
     const hostRoot = path.join(home, 'host');
@@ -383,8 +420,10 @@ test('missing ws triggers repair inside managed bundle dir', () => {
     assert.equal(probe.dep, 'ws');
 
     const fakeBin = path.join(tmpRoot, 'fake-bin');
-    writeFakeNpm(fakeBin);
-    process.env.PATH = `${fakeBin}${path.delimiter}${prevPath || ''}`;
+    const fakeNode = makeFakeNodeDir(fakeBin);
+    if (!fakeNode) return;
+    restoreExec = withExecPath(fakeNode);
+    process.env.PATH = `${path.join(tmpRoot, 'empty-path')}${path.delimiter}${prevPath || ''}`;
 
     assert.equal(ensureNativeHostDeps(entry, { home, source: 'instance' }), true);
     assert.equal(probeNativeHostDeps(entry).ok, true);
@@ -393,6 +432,7 @@ test('missing ws triggers repair inside managed bundle dir', () => {
     assert.deepEqual(calls[0].argv, ['install', '--omit=dev', '--no-audit', '--no-fund']);
     assert.equal(fs.realpathSync(calls[0].cwd), fs.realpathSync(hostRoot));
   } finally {
+    if (restoreExec) restoreExec();
     process.env.PATH = prevPath;
     fs.rmSync(tmpRoot, { recursive: true, force: true });
   }
@@ -401,6 +441,7 @@ test('missing ws triggers repair inside managed bundle dir', () => {
 test('broken better-sqlite3 native binding triggers install and rebuild repair in managed bundle dir', () => {
   const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'rokbot-cli-broken-sqlite-'));
   const prevPath = process.env.PATH;
+  let restoreExec = null;
   try {
     const home = path.join(tmpRoot, 'inst');
     const hostRoot = path.join(home, 'host');
@@ -422,8 +463,10 @@ test('broken better-sqlite3 native binding triggers install and rebuild repair i
     assert.match(probe.reason, /NODE_MODULE_VERSION mismatch/);
 
     const fakeBin = path.join(tmpRoot, 'fake-bin');
-    writeFakeNpm(fakeBin, { fixOnRebuildOnly: true });
-    process.env.PATH = `${fakeBin}${path.delimiter}${prevPath || ''}`;
+    const fakeNode = makeFakeNodeDir(fakeBin, { fixOnRebuildOnly: true });
+    if (!fakeNode) return;
+    restoreExec = withExecPath(fakeNode);
+    process.env.PATH = `${path.join(tmpRoot, 'empty-path')}${path.delimiter}${prevPath || ''}`;
 
     const progress = [];
     assert.equal(ensureNativeHostDeps(entry, { home, source: 'instance', onProgress: (m) => progress.push(m) }), true);
@@ -437,6 +480,7 @@ test('broken better-sqlite3 native binding triggers install and rebuild repair i
     assert.ok(progress.some((m) => /npm install/.test(m)));
     assert.ok(progress.some((m) => /npm rebuild better-sqlite3/.test(m)));
   } finally {
+    if (restoreExec) restoreExec();
     process.env.PATH = prevPath;
     fs.rmSync(tmpRoot, { recursive: true, force: true });
   }
@@ -512,6 +556,7 @@ test('symlinked <home>/host or host-dist-active pointing to an unmanaged checkou
 test('ws missing ESM wrapper.mjs is detected by probeNativeHostDeps and repaired in managed bundle dir', () => {
   const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'rokbot-cli-ws-esm-'));
   const prevPath = process.env.PATH;
+  let restoreExec = null;
   try {
     const home = path.join(tmpRoot, 'inst');
     const hostRoot = path.join(home, 'host');
@@ -537,8 +582,10 @@ test('ws missing ESM wrapper.mjs is detected by probeNativeHostDeps and repaired
     assert.match(probe.reason, /wrapper\.mjs/);
 
     const fakeBin = path.join(tmpRoot, 'fake-bin');
-    writeFakeNpm(fakeBin);
-    process.env.PATH = `${fakeBin}${path.delimiter}${prevPath || ''}`;
+    const fakeNode = makeFakeNodeDir(fakeBin);
+    if (!fakeNode) return;
+    restoreExec = withExecPath(fakeNode);
+    process.env.PATH = `${path.join(tmpRoot, 'empty-path')}${path.delimiter}${prevPath || ''}`;
 
     assert.equal(ensureNativeHostDeps(entry, { home, source: 'instance' }), true);
     assert.equal(probeNativeHostDeps(entry).ok, true);
@@ -547,6 +594,7 @@ test('ws missing ESM wrapper.mjs is detected by probeNativeHostDeps and repaired
     assert.deepEqual(calls[0].argv, ['install', '--omit=dev', '--no-audit', '--no-fund']);
     assert.equal(fs.realpathSync(calls[0].cwd), fs.realpathSync(hostRoot));
   } finally {
+    if (restoreExec) restoreExec();
     process.env.PATH = prevPath;
     fs.rmSync(tmpRoot, { recursive: true, force: true });
   }

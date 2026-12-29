@@ -282,6 +282,10 @@ export function nativeHostDepsMissing(entry) {
  *
  * 仅对 RokBot 受管下载目录（`<home>/host` 或 `<home>/data/host-dist-active`）自动安装；
  * 对 `ROKBOT_HOST_BIN`、工作区构建或其他非受管路径仅做加载探测，绝不执行 `npm install`。
+ *
+ * npm 优先取与 `process.execPath` 同目录的那一个，并把该目录前置到 PATH：npm 的
+ * shebang 是 `#!/usr/bin/env node`，多版本 Node 或非登录 shell 下若沿用了 PATH 里
+ * 另一个版本的 node，better-sqlite3 等原生扩展会按错的 ABI 安装/编译（ERR_DLOPEN_FAILED）。
  */
 export function ensureNativeHostDeps(entry, { onProgress, home, source } = {}) {
   const root = nativeHostRootDir(entry);
@@ -297,8 +301,11 @@ export function ensureNativeHostDeps(entry, { onProgress, home, source } = {}) {
   }
   if (!fs.existsSync(path.join(root, 'package.json'))) return false;
   if (probeNativeHostDeps(entry).ok) return false;
-  const npmBin = process.platform === 'win32' ? 'npm.cmd' : 'npm';
-  if (!commandExists(npmBin)) {
+  const execDir = path.dirname(process.execPath);
+  const npmName = process.platform === 'win32' ? 'npm.cmd' : 'npm';
+  const siblingNpm = path.join(execDir, npmName);
+  const npmBin = fs.existsSync(siblingNpm) ? siblingNpm : commandExists(npmName) ? npmName : null;
+  if (!npmBin) {
     fail(
       `Host 运行时依赖缺失或损坏（${root}），且找不到 npm。` +
         `请先安装 Node.js（含 npm），或在 ${root} 手动执行 \`npm install --omit=dev\` 后重试。`,
@@ -318,9 +325,11 @@ export function ensureNativeHostDeps(entry, { onProgress, home, source } = {}) {
     // does not exist
   }
   onProgress?.('安装 Host 运行时依赖（npm install --omit=dev）...');
+  const env = { ...process.env, PATH: `${execDir}${path.delimiter}${process.env.PATH || ''}` };
   const res = capture(npmBin, ['install', '--omit=dev', '--no-audit', '--no-fund'], {
     cwd: root,
     timeout: 10 * 60_000,
+    env,
   });
   if (res.status !== 0) {
     const tail = (res.stderr || res.stdout || '').trim().split(/\r?\n/).slice(-5).join('\n');
@@ -333,6 +342,7 @@ export function ensureNativeHostDeps(entry, { onProgress, home, source } = {}) {
     const rebuildRes = capture(npmBin, ['rebuild', 'better-sqlite3'], {
       cwd: root,
       timeout: 10 * 60_000,
+      env,
     });
     if (rebuildRes.status !== 0) {
       const tail = (rebuildRes.stderr || rebuildRes.stdout || '').trim().split(/\r?\n/).slice(-5).join('\n');
