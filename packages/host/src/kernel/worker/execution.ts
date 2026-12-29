@@ -109,7 +109,14 @@ export function createWorkerToolStep(
         lastActivity: tc.name,
       });
     }
-    deps.workingState.observeToolOutcome(conv.id, tc.name, tc.arguments, Boolean(execRes.isError), execRes.output);
+    deps.workingState.observeToolOutcome(
+      conv.id,
+      tc.name,
+      tc.arguments,
+      Boolean(execRes.isError),
+      execRes.output,
+      conv.isGroup && speaker.id !== conv.id ? speaker.id : undefined,
+    );
     if (
       !execRes.isError &&
       params.origin !== 'voice' &&

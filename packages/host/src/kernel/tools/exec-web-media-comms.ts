@@ -661,9 +661,14 @@ export async function execWebMediaCommsTool(
     };
   }
 
+  let cachedBoxAgentId: string | undefined;
+  const getBoxAgentId = () => {
+    cachedBoxAgentId ??= convId !== agentId && Boolean(runner.db.getAgentRecord(convId)?.isGroup) ? agentId : convId;
+    return cachedBoxAgentId;
+  };
+
   if (BOX_DISABLED_TOOLS.has(toolName)) {
-    const boxAgentId = convId !== agentId && Boolean(runner.db.getAgentRecord(convId)?.isGroup) ? agentId : convId;
-    const resolvedBox = runner.boxManager.resolveBoxForAgent(boxAgentId, userId);
+    const resolvedBox = runner.boxManager.resolveBoxForAgent(getBoxAgentId(), userId);
     if (resolvedBox.kind === 'none') {
       return {
         output: {
@@ -723,7 +728,7 @@ export async function execWebMediaCommsTool(
         ? args.boxPath.trim()
         : `/workspace/${base}`;
     const CHUNK_SIZE = 4 * 1024 * 1024;
-    const writeRes = await runner.withBoxClientRetry(convId, userId, async (client) => {
+    const writeRes = await runner.withBoxClientRetry(getBoxAgentId(), userId, async (client) => {
       let last: unknown = null;
       if (buf.length === 0) {
         return client.writeFileChunk({
@@ -757,7 +762,7 @@ export async function execWebMediaCommsTool(
   if (toolName === 'CopyFromBox') {
     const boxPath = String(args.boxPath ?? '').trim();
     if (!boxPath) return { output: { error: 'boxPath is required' }, isError: true };
-    const copyFromRes = await runner.withBoxClientRetry(convId, userId, async (client) => {
+    const copyFromRes = await runner.withBoxClientRetry(getBoxAgentId(), userId, async (client) => {
       const chunks: Buffer[] = [];
       let offset = 0;
       while (true) {

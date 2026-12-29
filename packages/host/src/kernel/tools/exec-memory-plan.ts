@@ -667,8 +667,9 @@ export async function execMemoryPlanTool(
   }
 
   if (toolName === 'ListTurnFileChanges') {
+    const boxAgentId = convId !== agentId && Boolean(runner.db.getAgentRecord(convId)?.isGroup) ? agentId : convId;
     const limit = typeof args.limit === 'number' ? Math.max(1, Math.min(200, Math.floor(args.limit))) : 50;
-    const rows = runner.db.listTurnFileSnapshots(convId, limit).map((r) => ({
+    const rows = runner.db.listTurnFileSnapshots(boxAgentId, limit).map((r) => ({
       id: r.id,
       requestId: r.requestId,
       filePath: r.filePath,
@@ -681,14 +682,15 @@ export async function execMemoryPlanTool(
   }
 
   if (toolName === 'RollbackTurnFiles') {
+    const boxAgentId = convId !== agentId && Boolean(runner.db.getAgentRecord(convId)?.isGroup) ? agentId : convId;
     const requestIds = Array.isArray(args.requestIds)
       ? args.requestIds.map((x) => String(x ?? '').trim()).filter(Boolean)
       : [];
     if (requestIds.length === 0) {
       return { output: { error: 'requestIds must be a non-empty array' }, isError: true };
     }
-    const outcome = await runner.withBoxClientRetry(convId, userId, (client) =>
-      rollbackSnapshotsForRequests(runner.db, client, convId, requestIds),
+    const outcome = await runner.withBoxClientRetry(boxAgentId, userId, (client) =>
+      rollbackSnapshotsForRequests(runner.db, client, boxAgentId, requestIds),
     );
     if (outcome.missing) {
       return { output: { error: BOX_UNCONFIGURED_MSG }, isError: true };
