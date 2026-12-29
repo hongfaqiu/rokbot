@@ -5,7 +5,7 @@ import fsp from 'node:fs/promises';
 import path from 'node:path';
 import zlib from 'node:zlib';
 import { DEFAULT_NATIVE_PORT, DEFAULT_UPDATES_URL, localOriginFromEnv, readInstanceEnv } from './state.mjs';
-import { capture, ensurePrivateDir, expandHome, fail, writePrivateFile } from './util.mjs';
+import { capture, commandExists, ensurePrivateDir, expandHome, fail, writePrivateFile } from './util.mjs';
 
 export function pidFile(home) {
   return path.join(home, 'host.pid');
@@ -105,10 +105,9 @@ export async function downloadHostBundle(home, { updatesUrl = DEFAULT_UPDATES_UR
 
   const hostDir = path.join(home, 'host');
   const tmpDir = path.join(home, `.host-dl-${Date.now()}`);
+  const keptModulesDir = path.join(home, `.host-modules-${Date.now()}`);
   try {
     extractTarGzSafe(buf, tmpDir);
-    fs.rmSync(hostDir, { recursive: true, force: true });
-    fs.mkdirSync(hostDir, { recursive: true });
     const srcRoot = fs.existsSync(path.join(tmpDir, 'dist', 'cli.standalone.mjs'))
       ? tmpDir
       : fs
@@ -117,7 +116,30 @@ export async function downloadHostBundle(home, { updatesUrl = DEFAULT_UPDATES_UR
           .map((d) => path.join(tmpDir, d.name))
           .find((p) => fs.existsSync(path.join(p, 'dist', 'cli.standalone.mjs')));
     if (!srcRoot) fail('下载的安装包中缺少 dist/cli.standalone.mjs');
+    // 重装 host 目录时保留已装好的 node_modules（tarball 不含依赖），依赖声明未变才复用。
+    const prevDepsSig = readDepsSignature(path.join(hostDir, 'package.json'));
+    let keptModules = false;
+    try {
+      if (fs.existsSync(path.join(hostDir, 'node_modules'))) {
+        fs.renameSync(path.join(hostDir, 'node_modules'), keptModulesDir);
+        keptModules = true;
+      }
+    } catch {
+      keptModules = false;
+    }
+    fs.rmSync(hostDir, { recursive: true, force: true });
+    fs.mkdirSync(hostDir, { recursive: true });
     fs.cpSync(srcRoot, hostDir, { recursive: true });
+    if (keptModules) {
+      const nextDepsSig = readDepsSignature(path.join(hostDir, 'package.json'));
+      if (nextDepsSig && nextDepsSig === prevDepsSig) {
+        try {
+          fs.renameSync(keptModulesDir, path.join(hostDir, 'node_modules'));
+        } catch {
+          // 保留失败就重新安装
+        }
+      }
+    }
     writePrivateFile(
       path.join(hostDir, '.rokbot-installed.json'),
       JSON.stringify({ version, sha256: actualSha, downloadUrl, installedAt: new Date().toISOString() }, null, 2),
@@ -126,6 +148,17 @@ export async function downloadHostBundle(home, { updatesUrl = DEFAULT_UPDATES_UR
     return { version, entry, sha256: actualSha, size: buf.length };
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
+    fs.rmSync(keptModulesDir, { recursive: true, force: true });
+  }
+}
+
+function readDepsSignature(pkgPath) {
+  try {
+    if (!fs.existsSync(pkgPath)) return '';
+    const raw = JSON.parse(fs.readFileSync(pkgPath, 'utf8'));
+    return JSON.stringify(raw.dependencies ?? {});
+  } catch {
+    return '';
   }
 }
 
@@ -146,7 +179,48 @@ export async function waitForHealth(origin, { timeoutMs = 25_000 } = {}) {
   return null;
 }
 
-export async function startNativeHost(home, state = {}, { wait = true } = {}) {
+/** 原生 Host 安装包的根目录：`<host>/dist/cli.standalone.mjs` → `<host>`。 */
+export function nativeHostRootDir(entry) {
+  const dir = path.dirname(path.resolve(entry));
+  return path.basename(dir) === 'dist' ? path.dirname(dir) : dir;
+}
+
+const NATIVE_HOST_RUNTIME_DEPS = ['better-sqlite3'];
+
+export function nativeHostDepsMissing(entry) {
+  const root = nativeHostRootDir(entry);
+  return NATIVE_HOST_RUNTIME_DEPS.some((name) => !fs.existsSync(path.join(root, 'node_modules', name, 'package.json')));
+}
+
+/**
+ * 云端 Host 独立包（tarball）里不含 node_modules，依赖需要单独安装。
+ * `host/start.sh` 会在首次启动时执行 `npm install --omit=dev`，但 CLI 直接 spawn
+ * `dist/cli.standalone.mjs`，从不经过 start.sh，所以这里补上同样的引导逻辑。
+ */
+export function ensureNativeHostDeps(entry, { onProgress } = {}) {
+  const root = nativeHostRootDir(entry);
+  if (!fs.existsSync(path.join(root, 'package.json'))) return false;
+  if (!nativeHostDepsMissing(entry)) return false;
+  const npmBin = process.platform === 'win32' ? 'npm.cmd' : 'npm';
+  if (!commandExists(npmBin)) {
+    fail(
+      `Host 运行时依赖尚未安装（缺少 ${path.join(root, 'node_modules')}），且找不到 npm。` +
+        `请先安装 Node.js（含 npm），或在 ${root} 手动执行 \`npm install --omit=dev\` 后重试。`,
+    );
+  }
+  onProgress?.('安装 Host 运行时依赖（npm install --omit=dev）...');
+  const res = capture(npmBin, ['install', '--omit=dev', '--no-audit', '--no-fund'], {
+    cwd: root,
+    timeout: 10 * 60_000,
+  });
+  if (res.status !== 0) {
+    const tail = (res.stderr || res.stdout || '').trim().split(/\r?\n/).slice(-5).join('\n');
+    fail(`安装 Host 运行时依赖失败（在 ${root} 执行 npm install --omit=dev）：${tail || `exit ${res.status}`}`);
+  }
+  return true;
+}
+
+export async function startNativeHost(home, state = {}, { wait = true, onProgress } = {}) {
   const found = findNativeHostEntry(home, state);
   if (!found) {
     fail('找不到原生 Host 入口。请运行 `rokbot init --download-host` 下载，或设置 ROKBOT_HOST_BIN。');
@@ -158,6 +232,8 @@ export async function startNativeHost(home, state = {}, { wait = true } = {}) {
     const health = await waitForHealth(origin, { timeoutMs: 2_000 });
     return { alreadyRunning: true, pid: existingPid, entry: found.entry, origin, health };
   }
+
+  ensureNativeHostDeps(found.entry, { onProgress });
 
   const dataDir = env.ROKBOT_DATA_DIR ? path.resolve(home, env.ROKBOT_DATA_DIR) : path.join(home, 'data');
   const logsDir = ensurePrivateDir(path.join(home, 'logs'));
@@ -223,6 +299,7 @@ export async function stopNativeHost(home, { timeoutMs = 10_000 } = {}) {
 export function runNativeHostSubcommand(home, state = {}, subArgs = [], { input, timeout = 60_000 } = {}) {
   const found = findNativeHostEntry(home, state);
   if (!found) fail('找不到原生 Host 入口，请设置 ROKBOT_HOST_BIN 或先运行 `rokbot init --download-host`。');
+  ensureNativeHostDeps(found.entry);
   const instEnv = readInstanceEnv(home);
   const dataDir = instEnv.ROKBOT_DATA_DIR
     ? path.resolve(home, expandHome(instEnv.ROKBOT_DATA_DIR))
