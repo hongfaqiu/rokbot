@@ -57,6 +57,8 @@ export interface LivingAvatarProps {
   pokeTrigger?: number;
   onPoke?: () => void;
   dimmed?: boolean;
+  /** Gaze target: normalized pointer offset (-1..1) relative to the avatar centre. */
+  lookAt?: { x: number; y: number } | null;
   className?: string;
 }
 
@@ -594,6 +596,7 @@ const RokBotLivingAvatarInner: React.FC<LivingAvatarProps> = ({
   pokeTrigger = 0,
   onPoke,
   dimmed = false,
+  lookAt = null,
   className = '',
 }) => {
   const [imgFailed, setImgFailed] = useState(false);
@@ -674,6 +677,16 @@ const RokBotLivingAvatarInner: React.FC<LivingAvatarProps> = ({
 
   const pokeClass = activePoke ? `rok-poke-${activePoke}` : '';
 
+  // Gaze: avatar leans toward the pointer. Normalized offsets in [-1, 1].
+  const lookX = lookAt ? Math.max(-1, Math.min(1, lookAt.x)) : 0;
+  const lookY = lookAt ? Math.max(-1, Math.min(1, lookAt.y)) : 0;
+  const lookStyle: React.CSSProperties = lookAt
+    ? {
+        transform: `translate(${(lookX * 2.5).toFixed(2)}px, ${(lookY * 2).toFixed(2)}px) rotate(${(lookX * 7).toFixed(2)}deg)`,
+        transition: 'transform 200ms cubic-bezier(0.22, 1, 0.36, 1)',
+      }
+    : { transition: 'transform 200ms cubic-bezier(0.22, 1, 0.36, 1)' };
+
   const resolvedSrc = !imgFailed
     ? avatarDataUrl || (effectiveAvatarUrl ? api.transport.assetUrl(effectiveAvatarUrl) : '')
     : '';
@@ -694,10 +707,11 @@ const RokBotLivingAvatarInner: React.FC<LivingAvatarProps> = ({
         data-living-state={effectiveLivingState}
         data-poke-effect={activePoke ?? undefined}
         onClick={handleInternalPoke}
+        data-look={lookAt ? `${lookX.toFixed(2)},${lookY.toFixed(2)}` : undefined}
         className={`relative shrink-0 select-none inline-flex items-center justify-center ${wiggleClass} ${pokeClass} ${
           dimmed ? 'opacity-60' : ''
         } ${className}`}
-        style={{ width: size, height: size }}
+        style={{ width: size, height: size, ...lookStyle }}
         aria-label={name}
       >
         <img
@@ -813,7 +827,8 @@ const RokBotLivingAvatarInner: React.FC<LivingAvatarProps> = ({
       } ${wiggleClass} ${pokeClass} ${
         dimmed ? 'opacity-60' : ''
       } ${className}`}
-      style={{ width: size, height: size, contain: 'layout' }}
+      data-look={lookAt ? `${lookX.toFixed(2)},${lookY.toFixed(2)}` : undefined}
+      style={{ width: size, height: size, contain: 'layout', ...lookStyle }}
       aria-label={name}
     >
       <LivingStyleSvg

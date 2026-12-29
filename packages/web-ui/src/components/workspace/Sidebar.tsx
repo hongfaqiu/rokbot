@@ -412,6 +412,55 @@ export const Sidebar: React.FC<{ isCompact?: boolean }> = ({ isCompact = false }
   const trays = useSessionStore((s) => s.trays);
   const pushToast = useUiStore((s) => s.pushToast);
 
+  // Collapsed-rail gaze: bots turn toward the pointer as it moves along the panel.
+  const railAvatarElsRef = useRef<Record<string, HTMLDivElement | null>>({});
+  const railGazeRafRef = useRef<number | null>(null);
+  const railGazePendingRef = useRef<{ x: number; y: number } | null>(null);
+  const [railGaze, setRailGaze] = useState<Record<string, { x: number; y: number }>>({});
+
+  const handleRailPointerMove = useCallback((e: React.PointerEvent<HTMLElement>) => {
+    if (typeof window !== 'undefined' && window.matchMedia?.('(prefers-reduced-motion: reduce)')?.matches) return;
+    railGazePendingRef.current = { x: e.clientX, y: e.clientY };
+    if (railGazeRafRef.current != null) return;
+    railGazeRafRef.current = window.requestAnimationFrame(() => {
+      railGazeRafRef.current = null;
+      const pt = railGazePendingRef.current;
+      if (!pt) return;
+      setRailGaze((prev) => {
+        const next: Record<string, { x: number; y: number }> = {};
+        let changed = false;
+        for (const [id, el] of Object.entries(railAvatarElsRef.current)) {
+          if (!el) continue;
+          const r = el.getBoundingClientRect();
+          const dx = pt.x - (r.left + r.width / 2);
+          const dy = pt.y - (r.top + r.height / 2);
+          const dist = Math.hypot(dx, dy) || 1;
+          const reach = Math.min(1, dist / 140);
+          const nx = Math.round((dx / dist) * reach * 100) / 100;
+          const ny = Math.round((dy / dist) * reach * 100) / 100;
+          next[id] = { x: nx, y: ny };
+          const old = prev[id];
+          if (!old || Math.abs(old.x - nx) > 0.01 || Math.abs(old.y - ny) > 0.01) changed = true;
+        }
+        if (!changed && Object.keys(prev).length === Object.keys(next).length) return prev;
+        return next;
+      });
+    });
+  }, []);
+
+  const resetRailGaze = useCallback(() => {
+    railGazePendingRef.current = null;
+    if (railGazeRafRef.current != null) {
+      window.cancelAnimationFrame(railGazeRafRef.current);
+      railGazeRafRef.current = null;
+    }
+    setRailGaze((prev) => (Object.keys(prev).length === 0 ? prev : {}));
+  }, []);
+
+  useEffect(() => () => {
+    if (railGazeRafRef.current != null) window.cancelAnimationFrame(railGazeRafRef.current);
+  }, []);
+
   const isGrouped = listArrangement === 'lastMessage';
   const handleToggleArrangement = () => {
     const next = toggleListArrangement();
@@ -1317,6 +1366,8 @@ export const Sidebar: React.FC<{ isCompact?: boolean }> = ({ isCompact = false }
       <aside
         data-testid="sidebar-collapsed-rail"
         className="w-[88px] h-full flex flex-col items-center rok-tier-sidebar border-r border-[#1c1c1c0f] dark:border-[var(--rok-border-subtle)] select-none relative"
+        onPointerMove={handleRailPointerMove}
+        onPointerLeave={resetRailGaze}
       >
         <div
           className={`w-full flex flex-col items-center gap-2 pb-2 shrink-0 ${
@@ -1348,6 +1399,7 @@ export const Sidebar: React.FC<{ isCompact?: boolean }> = ({ isCompact = false }
           {visibleAgents.map((agent) => {
             const gKey = classifyAgentGroup(agent);
             const selected = agent.id === selectedAgentId;
+            const railUnread = agent.hasUnread || (agent.unreadCount ?? 0) > 0;
             return (
               <button
                 key={agent.id}
@@ -1368,7 +1420,12 @@ export const Sidebar: React.FC<{ isCompact?: boolean }> = ({ isCompact = false }
                     : 'hover:bg-[#1c1c1c0a] dark:hover:bg-white/6'
                 }`}
               >
-                <div className="relative">
+                <div
+                  className="relative"
+                  ref={(el) => {
+                    railAvatarElsRef.current[agent.id] = el;
+                  }}
+                >
                   <RokBotLivingAvatar
                     id={agent.id}
                     name={agent.name}
@@ -1384,6 +1441,7 @@ export const Sidebar: React.FC<{ isCompact?: boolean }> = ({ isCompact = false }
                     livingState={gKey === 'running' || agent.isRunning || agent.isComposingMessage ? 'working' : undefined}
                     idleAnimated={false}
                     dimmed={offline}
+                    lookAt={railGaze[agent.id] ?? null}
                     size={42}
                   />
                   {isAgentMain(agent) && (
@@ -1393,6 +1451,12 @@ export const Sidebar: React.FC<{ isCompact?: boolean }> = ({ isCompact = false }
                     >
                       <Star className="w-2.5 h-2.5 fill-current" />
                     </span>
+                  )}
+                  {railUnread && gKey !== 'pending' && gKey !== 'running' && (
+                    <span
+                      data-testid={`sidebar-rail-unread-dot-${agent.id}`}
+                      className="absolute -bottom-0.5 -right-0.5 w-2.5 h-2.5 rounded-full bg-[#1084FE] ring-2 ring-[var(--rok-surface-sidebar)]"
+                    />
                   )}
                 </div>
                 <span className="text-[10.5px] font-normal leading-tight truncate max-w-[64px] text-[#141416] dark:text-[#F3F4F6]">
@@ -1568,6 +1632,16 @@ export const Sidebar: React.FC<{ isCompact?: boolean }> = ({ isCompact = false }
         </div>
 
         <div className="flex items-center gap-0.5">
+        <button
+          type="button"
+          data-testid="sidebar-collapse-btn"
+          onClick={toggleSidebarCollapsed}
+          aria-label={bi('收起侧边栏', 'Collapse sidebar', lang)}
+          title={bi('收起侧边栏 (⌘B)', 'Collapse sidebar (⌘B)', lang)}
+          className="rok-titlebar-no-drag w-8 h-8 rounded-full hover:bg-[#1c1c1c0f] dark:hover:bg-white/10 flex items-center justify-center transition cursor-pointer"
+        >
+          <PanelLeft className="w-4 h-4 text-[var(--rok-text-secondary)]" />
+        </button>
         <button
           type="button"
           data-testid="sidebar-notifications-btn"
