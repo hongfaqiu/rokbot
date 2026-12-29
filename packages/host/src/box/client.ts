@@ -136,6 +136,7 @@ export class BoxManager {
       getConfig: () => this.getConfig(),
       getFetchImpl: () => this.getFetchImpl(),
       releaseHostClient: (id: string) => this.releaseHostClient(id),
+      releaseAllHostClients: () => this.releaseAllHostClients(),
       getOrCreateHostClient: (id: string) => this.getOrCreateHostClient(id),
     };
     this.registry = new BoxRegistry(db, opts, runtime, this.verifiedForks);
@@ -252,8 +253,8 @@ export class BoxManager {
     return this.workspaces.grantBotPathAccess(agentId, folder, persist);
   }
 
-  grantOneShotPathAccess(agentId: string, folder: string): () => void {
-    return this.workspaces.grantOneShotPathAccess(agentId, folder);
+  withOneShotPathAccess<T>(agentId: string, folder: string, fn: () => Promise<T>): Promise<T> {
+    return this.workspaces.withOneShotPathAccess(agentId, folder, fn);
   }
 
   /**
@@ -447,6 +448,8 @@ export class BoxManager {
   }
 
   private getOrCreateHostClient(agentId: string): HostLocalBoxClient {
+    const scopedClient = this.workspaces.getOneShotHostClient(agentId);
+    if (scopedClient) return scopedClient;
     const now = Date.now();
     this.trimHostClients(now);
     const existing = this.hostClients.get(agentId);

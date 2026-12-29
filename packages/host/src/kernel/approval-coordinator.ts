@@ -651,12 +651,17 @@ export class ApprovalCoordinator {
       this.resumeApproval(turn, params, stored, box, toolName, oneShotPathGrant), discardBatch);
   }
 
-  private tryGrantOneShotPathAccess(agentId: string, folder: string): (() => void) | null {
+  private async runWithOneShotPathAccess<T>(agentId: string, folder: string, fn: () => Promise<T>): Promise<T> {
+    let clientReady = false;
     try {
-      return this.deps.boxManager.grantOneShotPathAccess(agentId, folder);
+      return await this.deps.boxManager.withOneShotPathAccess(agentId, folder, () => {
+        clientReady = true;
+        return fn();
+      });
     } catch (err) {
+      if (clientReady) throw err;
       console.warn('[path-access] refused one-shot grant', folder, err instanceof Error ? err.message : err);
-      return null;
+      return fn();
     }
   }
 
@@ -758,6 +763,7 @@ export class ApprovalCoordinator {
       name === 'await_shell' ||
       name === 'box_write_file' ||
       name === 'box_edit_file' ||
+      name === 'box_apply_patch' ||
       name === 'box_apply_edits' ||
       (name === 'box_gui_action' && !isReadOnlyBoxGui)
     ) {
@@ -858,15 +864,11 @@ export class ApprovalCoordinator {
             return;
           }
         }
-        const releasePathGrant = oneShotPathGrant
-          ? this.tryGrantOneShotPathAccess(oneShotPathGrant.agentId, oneShotPathGrant.folder)
-          : null;
-        let execRes: ToolExecutionResult | undefined;
-        try {
-          execRes = await executeApproved(speakerId, userId, reqId, tcId, realToolName, tcArgs);
-        } finally {
-          releasePathGrant?.();
-        }
+        const execRes = oneShotPathGrant
+          ? await this.runWithOneShotPathAccess(oneShotPathGrant.agentId, oneShotPathGrant.folder, () =>
+              executeApproved(speakerId, userId, reqId, tcId, realToolName, tcArgs),
+            )
+          : await executeApproved(speakerId, userId, reqId, tcId, realToolName, tcArgs);
         if (!execRes || signal.aborted) return;
         try {
           const rawOut = typeof execRes.output === 'string' ? execRes.output : JSON.stringify(execRes.output ?? {});

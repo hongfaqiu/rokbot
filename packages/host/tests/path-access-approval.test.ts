@@ -595,4 +595,172 @@ describe('Host mode path access approval', () => {
     // Guarded by !review.required && !review.blocked right before it
     expect(src.slice(pathIdx - 300, pathIdx)).toContain('!review.required && !review.blocked');
   });
+
+  it('isolates allow-once grants from concurrent requests for the same speaker', async () => {
+    const { server, admin, extraRoot, siblingDir } = setupHost();
+    const { db, kernel, boxManager } = server;
+    boxManager.setBotWorkspaceDir('main', extraRoot);
+    server.connectors.setBotToolPermissions('main', { tools: { box_read_file: 'allow' } });
+    const file = path.join(siblingDir, 'once-secret.txt');
+    fs.writeFileSync(file, 'approved-once-only');
+
+    // Warm the bot-wide cached client before the one-shot approval runs.
+    expect(boxManager.checkHostPathAccess('main', file).allowed).toBe(false);
+    const cachedClient = boxManager.getClientForAgent('main', admin.id);
+
+    streamCalls(server, [{ id: 'read-once', name: 'box_read_file', arguments: { path: file } }]);
+    kernel.sendPrompt({ agentId: 'main', userId: admin.id, prompt: 'Read once.', clientNonce: 'once-iso' });
+    await kernel.drainAgent('main');
+    const card = pendingCard(server, 'main');
+    expect(card.action_signature).toBe(`path-access:${siblingDir}`);
+
+    const origExecute = kernel.tools.execute.bind(kernel.tools);
+    let insideStarted!: () => void;
+    let releaseInside!: () => void;
+    const insideStartedPromise = new Promise<void>((r) => { insideStarted = r; });
+    const releaseInsidePromise = new Promise<void>((r) => { releaseInside = r; });
+    let capturedOneShotClient: unknown = null;
+    const spy = vi.spyOn(kernel.tools, 'execute').mockImplementation(async (agentId, userId, toolName, args, opts) => {
+      if (toolName === 'box_read_file' && opts?.hostApproved) {
+        capturedOneShotClient = boxManager.getClientForAgent(agentId, userId);
+        insideStarted();
+        await releaseInsidePromise;
+      }
+      return origExecute(agentId, userId, toolName, args, opts);
+    });
+
+    const resolvePromise = kernel.resolveApproval({ agentId: 'main', entryId: card.entry_id, decision: 'allow-once' });
+    await insideStartedPromise;
+
+    // Concurrent request outside the allow-once AsyncLocalStorage context must NOT see the grant.
+    expect(capturedOneShotClient).not.toBe(cachedClient);
+    expect(boxManager.getClientForAgent('main', admin.id)).toBe(cachedClient);
+    expect(boxManager.resolveHostWorkspaceForAgent('main').allowedRoots).not.toContain(siblingDir);
+    expect(boxManager.checkHostPathAccess('main', file).allowed).toBe(false);
+    const concurrentRes = await origExecute('main', admin.id, 'box_read_file', { path: file });
+    expect(concurrentRes.isError).toBe(true);
+
+    releaseInside();
+    await resolvePromise;
+    await kernel.drainAgent('main');
+    spy.mockRestore();
+
+    expect(db.getTranscriptTail('main').entries).toContainEqual(expect.objectContaining({
+      kind: 'tool-result', toolCallId: 'read-once', output: expect.objectContaining({ content: 'approved-once-only' }),
+    }));
+    expect(boxManager.checkHostPathAccess('main', file).allowed).toBe(false);
+  });
+
+  it('releases other cached host clients when reassigning workspaceDir or allowedRoots', async () => {
+    const { server, admin, wsDir, createBot } = setupHost();
+    const boxes = server.boxManager;
+    const botA = createBot('bot-a', 'Bot A');
+    const botB = createBot('bot-b', 'Bot B');
+    const wsA = path.join(wsDir, 'ws-a');
+    const targetDir = path.join(wsDir, 'reassigned');
+    fs.mkdirSync(wsA, { recursive: true });
+    fs.mkdirSync(targetDir, { recursive: true });
+    const secretFile = path.join(targetDir, 'canary.txt');
+    fs.writeFileSync(secretFile, 'belongs-to-b');
+
+    boxes.setBotWorkspaceDir(botA.id, wsA);
+    boxes.grantBotPathAccess(botA.id, targetDir, true);
+    // Populate botA's cached client with access to targetDir.
+    expect(boxes.checkHostPathAccess(botA.id, secretFile).allowed).toBe(true);
+    const botAClientBefore = boxes.getClientForAgent(botA.id, admin.id);
+
+    // Reassigning botB's workspaceDir to targetDir must evict botA's cached client immediately.
+    boxes.setBotWorkspaceDir(botB.id, targetDir);
+    expect(boxes.getClientForAgent(botA.id, admin.id)).not.toBe(botAClientBefore);
+    expect(boxes.checkHostPathAccess(botA.id, secretFile).allowed).toBe(false);
+    const readAttempt = await server.kernel.tools.execute(botA.id, admin.id, 'box_read_file', { path: secretFile });
+    expect(readAttempt.isError).toBe(true);
+
+    // Updating allowedRoots must also release other cached host clients.
+    const botBClientBefore = boxes.getClientForAgent(botB.id, admin.id);
+    boxes.setBotAllowedRoots(botA.id, []);
+    expect(boxes.getClientForAgent(botB.id, admin.id)).not.toBe(botBClientBefore);
+  });
+
+  it('rejects stored persistent grants when the approved path or an ancestor becomes a symlink', () => {
+    const { server, wsDir, extraRoot } = setupHost();
+    const { db, boxManager } = server;
+    boxManager.setBotWorkspaceDir('main', extraRoot);
+    const projectA = path.join(wsDir, 'real-a');
+    const projectB = path.join(wsDir, 'real-b');
+    const teamA = path.join(wsDir, 'team-a');
+    const teamB = path.join(wsDir, 'team-b');
+    const nestedA = path.join(teamA, 'sub');
+    const nestedB = path.join(teamB, 'sub');
+    fs.mkdirSync(projectA);
+    fs.mkdirSync(projectB);
+    fs.mkdirSync(nestedA, { recursive: true });
+    fs.mkdirSync(nestedB, { recursive: true });
+    fs.writeFileSync(path.join(projectB, 'secret.txt'), 'b-secret');
+    fs.writeFileSync(path.join(nestedB, 'secret.txt'), 'nested-b-secret');
+
+    boxManager.grantBotPathAccess('main', projectA, true);
+    boxManager.grantBotPathAccess('main', nestedA, true);
+    expect(boxManager.checkHostPathAccess('main', path.join(projectA, 'x.txt')).allowed).toBe(true);
+    expect(boxManager.checkHostPathAccess('main', path.join(nestedA, 'x.txt')).allowed).toBe(true);
+
+    // Replace the approved canonical directory itself with a symlink to another grantable directory.
+    fs.rmSync(projectA, { recursive: true, force: true });
+    fs.symlinkSync(projectB, projectA);
+    // Replace an ancestor directory segment with a symlink to another grantable tree.
+    fs.rmSync(teamA, { recursive: true, force: true });
+    fs.symlinkSync(teamB, teamA);
+
+    boxManager.releaseAllHostClients();
+    expect(boxManager.resolveHostWorkspaceForAgent('main').botAllowedRoots).toEqual([]);
+    expect(boxManager.checkHostPathAccess('main', path.join(projectA, 'secret.txt')).allowed).toBe(false);
+    expect(boxManager.checkHostPathAccess('main', path.join(projectB, 'secret.txt')).allowed).toBe(false);
+    expect(boxManager.checkHostPathAccess('main', path.join(nestedA, 'secret.txt')).allowed).toBe(false);
+    expect(boxManager.checkHostPathAccess('main', path.join(nestedB, 'secret.txt')).allowed).toBe(false);
+
+    // Also verify after a simulated Host restart.
+    const restarted = new BoxManager(db, { ...boxManager.getConfig(), boxMode: 'host' });
+    expect(restarted.resolveHostWorkspaceForAgent('main').botAllowedRoots).toEqual([]);
+    expect(restarted.checkHostPathAccess('main', path.join(projectB, 'secret.txt')).allowed).toBe(false);
+    expect(restarted.checkHostPathAccess('main', path.join(nestedB, 'secret.txt')).allowed).toBe(false);
+    restarted.releaseAllHostClients();
+  });
+
+  it('classifies risk for parked box_apply_patch siblings', async () => {
+    const { server, admin, extraRoot, siblingDir } = setupHost();
+    const { kernel, boxManager } = server;
+    boxManager.setBotWorkspaceDir('main', extraRoot);
+    server.connectors.setBotToolPermissions('main', {
+      tools: {
+        box_read_file: 'allow',
+        box_apply_patch: 'allow',
+      },
+    });
+    server.connectors.createAutoApproveRule({
+      name: 'Ask on patch',
+      action: 'ask',
+      instruction: 'Confirm patches',
+      enabled: true,
+      toolNames: ['box_apply_patch'],
+      ownerUserId: admin.id,
+    });
+    const first = path.join(siblingDir, 'note.txt');
+    fs.writeFileSync(first, 'hello');
+    streamCalls(server, [
+      { id: 'read', name: 'box_read_file', arguments: { path: first } },
+      { id: 'patch', name: 'box_apply_patch', arguments: { edits: [{ path: path.join(extraRoot, 'out.txt'), content: 'patched' }] } },
+    ]);
+    kernel.sendPrompt({ agentId: 'main', userId: admin.id, prompt: 'Read then patch.', clientNonce: 'parked-patch' });
+    await kernel.drainAgent('main');
+    const readCard = pendingCard(server, 'main');
+    expect(readCard.action_signature).toBe(`path-access:${siblingDir}`);
+    await kernel.resolveApproval({ agentId: 'main', entryId: readCard.entry_id, decision: 'allow-once' });
+    await kernel.drainAgent('main');
+
+    const patchCard = pendingCard(server, 'main');
+    expect(patchCard.action_signature).toContain('box_apply_patch');
+    expect(server.db.getTranscriptEntry('main', patchCard.entry_id)).toMatchObject({
+      message: { type: 'auto-review-approval' },
+    });
+  });
 });

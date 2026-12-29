@@ -1,3 +1,5 @@
+import { AsyncLocalStorage } from 'node:async_hooks';
+import fs from 'node:fs';
 import path from 'node:path';
 import type { HostDatabase } from '../../storage/db.js';
 import { HttpError } from '../../util/http.js';
@@ -20,9 +22,17 @@ function assertSafeAgentSegment(agentId: string): string {
   return trimmed;
 }
 
+interface OneShotGrantScope {
+  agentId: string;
+  folder: string;
+  client: HostLocalBoxClient;
+  parent?: OneShotGrantScope;
+}
+
 interface WorkspaceRuntime {
   getConfig(): BoxRuntimeConfig;
   releaseHostClient(agentId: string): void;
+  releaseAllHostClients(): void;
   getOrCreateHostClient(agentId: string): HostLocalBoxClient;
 }
 
@@ -30,8 +40,8 @@ interface WorkspaceRuntime {
 export class WorkspaceBindings {
   /** Direct non-persistent grants last until cleared (empty allowedRoots / clearBotBinding) or Host restart. */
   private readonly sessionAllowedRoots = new Map<string, Set<string>>();
-  /** Token-scoped single-request grants for "Allow once" approvals, revoked in `finally`. */
-  private readonly oneShotAllowedRoots = new Map<string, Map<symbol, string>>();
+  /** AsyncLocalStorage-scoped single-request grants for "Allow once" approvals. */
+  private readonly oneShotScope = new AsyncLocalStorage<OneShotGrantScope>();
 
   constructor(
     private readonly db: HostDatabase,
@@ -147,34 +157,67 @@ export class WorkspaceBindings {
   }
 
   /**
-   * Grant a bot temporary access to one extra folder for a single approved request.
-   * Returns an idempotent release function that revokes only this grant.
+   * Stored grants are persisted as canonical real paths. On reload, reject any
+   * entry where the path itself or any existing ancestor segment is a symlink
+   * or no longer resolves to the stored canonical path.
+   */
+  private isStoredGrantUnredirected(stored: string): boolean {
+    if (typeof stored !== 'string' || !path.isAbsolute(stored)) return false;
+    const abs = path.resolve(stored);
+    try {
+      let cur = abs;
+      while (true) {
+        const st = fs.lstatSync(cur, { throwIfNoEntry: false });
+        if (st?.isSymbolicLink()) return false;
+        const parent = path.dirname(cur);
+        if (parent === cur) break;
+        cur = parent;
+      }
+      return resolveLongestExistingRealPath(abs) === abs;
+    } catch {
+      return false;
+    }
+  }
+
+  private getOneShotScope(agentId: string): OneShotGrantScope | null {
+    const safeAgentId = assertSafeAgentSegment(agentId);
+    let cur = this.oneShotScope.getStore();
+    while (cur) {
+      if (cur.agentId === safeAgentId) return cur;
+      cur = cur.parent;
+    }
+    return null;
+  }
+
+  getOneShotHostClient(agentId: string): HostLocalBoxClient | null {
+    return this.getOneShotScope(agentId)?.client ?? null;
+  }
+
+  /**
+   * Run `fn` with temporary access to one extra folder scoped to this async context.
+   * Uses an isolated HostLocalBoxClient so concurrent requests for the same bot
+   * cannot observe or reuse the temporary grant.
    * Throws when the folder is not grantable.
    */
-  grantOneShotPathAccess(agentId: string, folder: string): () => void {
+  async withOneShotPathAccess<T>(agentId: string, folder: string, fn: () => Promise<T>): Promise<T> {
     const safeAgentId = assertSafeAgentSegment(agentId);
     const state = this.registry.readRegistryState();
     const validated = this.grantableFolder(safeAgentId, folder, state);
     if (!validated) {
       throw new HttpError(400, 'path is not grantable');
     }
-    const token = Symbol('one-shot-path-grant');
-    const cur = this.oneShotAllowedRoots.get(safeAgentId) ?? new Map<symbol, string>();
-    cur.set(token, validated);
-    this.oneShotAllowedRoots.set(safeAgentId, cur);
-    this.runtime.releaseHostClient(safeAgentId);
-    this.registry.invalidateAgentBoxRow(safeAgentId);
-    let released = false;
-    return () => {
-      if (released) return;
-      released = true;
-      const map = this.oneShotAllowedRoots.get(safeAgentId);
-      if (map?.delete(token)) {
-        if (map.size === 0) this.oneShotAllowedRoots.delete(safeAgentId);
-        this.runtime.releaseHostClient(safeAgentId);
-        this.registry.invalidateAgentBoxRow(safeAgentId);
-      }
+    const client = this.createHostClient(safeAgentId, () => {}, validated);
+    const scope: OneShotGrantScope = {
+      agentId: safeAgentId,
+      folder: validated,
+      client,
+      parent: this.oneShotScope.getStore(),
     };
+    try {
+      return await this.oneShotScope.run(scope, fn);
+    } finally {
+      client.disposeWhenIdle();
+    }
   }
 
   /**
@@ -354,6 +397,9 @@ export class WorkspaceBindings {
   ): { botId: string; executionBoxId: string | null; workspaceDir: string | null; allowedRoots: string[] } {
     const safeBotId = validateBotId(botId);
     const state = this.registry.readRegistryState();
+    const topologyChanged =
+      Object.prototype.hasOwnProperty.call(patch, 'workspaceDir') ||
+      Object.prototype.hasOwnProperty.call(patch, 'allowedRoots');
     if (Object.prototype.hasOwnProperty.call(patch, 'executionBoxId')) {
       this.applyExecutionBoxIdBinding(state, safeBotId, patch.executionBoxId);
     }
@@ -370,13 +416,16 @@ export class WorkspaceBindings {
       if (nextRoots.length === 0) {
         delete state.botAllowedRoots[safeBotId];
         this.sessionAllowedRoots.delete(safeBotId);
-        this.oneShotAllowedRoots.delete(safeBotId);
       } else {
         state.botAllowedRoots[safeBotId] = nextRoots;
       }
     }
     this.registry.writeRegistryState(state);
-    this.runtime.releaseHostClient(safeBotId);
+    if (topologyChanged) {
+      this.runtime.releaseAllHostClients();
+    } else {
+      this.runtime.releaseHostClient(safeBotId);
+    }
     this.registry.invalidateAgentBoxRow(safeBotId);
     return {
       botId: safeBotId,
@@ -398,14 +447,13 @@ export class WorkspaceBindings {
     delete state.botWorkspaceDirs[safeBotId];
     delete state.botAllowedRoots[safeBotId];
     this.sessionAllowedRoots.delete(safeBotId);
-    this.oneShotAllowedRoots.delete(safeBotId);
     this.registry.writeRegistryState(state);
-    this.runtime.releaseHostClient(safeBotId);
+    this.runtime.releaseAllHostClients();
     this.registry.invalidateAgentBoxRow(safeBotId);
     return { botId: safeBotId, executionBoxId: null, workspaceDir: null };
   }
 
-  resolveHostWorkspaceForAgent(agentId: string): ResolvedHostWorkspace {
+  resolveHostWorkspaceForAgent(agentId: string, oneShotFolder?: string): ResolvedHostWorkspace {
     const safeAgentId = assertSafeAgentSegment(agentId);
     const cfg = this.runtime.getConfig();
     const sharedRoot = path.resolve(cfg.hostWorkspaceDir);
@@ -427,15 +475,17 @@ export class WorkspaceBindings {
         ? path.join(sharedRoot, safeAgentId)
         : sharedRoot;
     // Revalidate all kinds of grant against current global roots and bot isolation.
+    const activeOneShot = oneShotFolder ?? this.getOneShotScope(safeAgentId)?.folder;
     const grants = new Set([
       ...(state.botAllowedRoots[safeAgentId] ?? []),
       ...(this.sessionAllowedRoots.get(safeAgentId) ?? []),
-      ...(this.oneShotAllowedRoots.get(safeAgentId)?.values() ?? []),
+      ...(activeOneShot ? [activeOneShot] : []),
     ]);
     const botAllowedRoots: string[] = [];
     for (const folder of grants) {
+      if (!this.isStoredGrantUnredirected(folder)) continue;
       const validated = this.grantableFolder(safeAgentId, folder, state);
-      if (validated) botAllowedRoots.push(validated);
+      if (validated && validated === path.resolve(folder)) botAllowedRoots.push(validated);
     }
     const allowedRoots = scoped ? botAllowedRoots : [...new Set([...cfg.hostAllowedRoots, ...botAllowedRoots])];
     return {
@@ -450,9 +500,9 @@ export class WorkspaceBindings {
     };
   }
 
-  createHostClient(agentId: string, onIdle: () => void): HostLocalBoxClient {
+  createHostClient(agentId: string, onIdle: () => void, oneShotFolder?: string): HostLocalBoxClient {
     const cfg = this.runtime.getConfig();
-    const resolvedWs = this.resolveHostWorkspaceForAgent(agentId);
+    const resolvedWs = this.resolveHostWorkspaceForAgent(agentId, oneShotFolder);
     const safeAgentId = assertSafeAgentSegment(agentId);
     const isolatedParentGuards: HostIsolatedParentGuard[] = [];
     if (!cfg.hostFullFs) {
