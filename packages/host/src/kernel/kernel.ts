@@ -4239,7 +4239,7 @@ export class AgentKernel {
               (tc.name === 'box_exec' ||
                 tc.name === 'await_shell' ||
                 tc.name === 'box_write_file' ||
-                tc.name === 'box_edit_file' ||
+                tc.name === 'box_edit_file' || tc.name === 'box_apply_edits' ||
                 (tc.name === 'box_gui_action' && !isReadOnlyBoxGui))
             ) {
               const llmReview = await withToolExecutionTimeoutSuspended(timeoutSuspension, () =>

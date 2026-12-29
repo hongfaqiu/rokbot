@@ -435,8 +435,8 @@ export function recordTurnFileSnapshot(self: OrchestrationStore, row: TurnFileSn
   self.db
     .prepare(
       `INSERT OR REPLACE INTO turn_file_snapshots
-         (id, agent_id, request_id, file_path, existed, before_content_b64, before_sha256, after_sha256, created_at_ms)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+         (id, agent_id, request_id, file_path, existed, workspace_only, before_content_b64, before_sha256, after_sha256, created_at_ms)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
     )
     .run(
       row.id,
@@ -444,6 +444,7 @@ export function recordTurnFileSnapshot(self: OrchestrationStore, row: TurnFileSn
       row.requestId,
       row.filePath,
       row.existed ? 1 : 0,
+      row.workspaceOnly ? 1 : 0,
       row.beforeContentB64 ?? null,
       row.beforeSha256 ?? null,
       row.afterSha256 ?? null,
@@ -454,7 +455,7 @@ export function recordTurnFileSnapshot(self: OrchestrationStore, row: TurnFileSn
 export function listTurnFileSnapshots(self: OrchestrationStore, agentId: string, limit = 100): TurnFileSnapshotRow[] {
   const rows = self.db
     .prepare(
-      `SELECT id, agent_id, request_id, file_path, existed, before_content_b64, before_sha256, after_sha256, created_at_ms
+      `SELECT id, agent_id, request_id, file_path, existed, workspace_only, before_content_b64, before_sha256, after_sha256, created_at_ms
        FROM turn_file_snapshots
        WHERE agent_id = ?
        ORDER BY created_at_ms DESC
@@ -467,6 +468,7 @@ export function listTurnFileSnapshots(self: OrchestrationStore, agentId: string,
     requestId: String(r.request_id),
     filePath: String(r.file_path),
     existed: Number(r.existed ?? 0) === 1,
+    workspaceOnly: r.workspace_only === 1,
     beforeContentB64: r.before_content_b64 == null ? null : String(r.before_content_b64),
     beforeSha256: r.before_sha256 == null ? null : String(r.before_sha256),
     afterSha256: r.after_sha256 == null ? null : String(r.after_sha256),
@@ -480,7 +482,7 @@ export function listTurnFileSnapshotsForRequests(self: OrchestrationStore, agent
   const placeholders = unique.map(() => '?').join(', ');
   const rows = self.db
     .prepare(
-      `SELECT id, agent_id, request_id, file_path, existed, before_content_b64, before_sha256, after_sha256, created_at_ms
+      `SELECT id, agent_id, request_id, file_path, existed, workspace_only, before_content_b64, before_sha256, after_sha256, created_at_ms
        FROM turn_file_snapshots
        WHERE agent_id = ? AND request_id IN (${placeholders})
        ORDER BY created_at_ms ASC`,
@@ -492,6 +494,7 @@ export function listTurnFileSnapshotsForRequests(self: OrchestrationStore, agent
     requestId: String(r.request_id),
     filePath: String(r.file_path),
     existed: Number(r.existed ?? 0) === 1,
+    workspaceOnly: r.workspace_only === 1,
     beforeContentB64: r.before_content_b64 == null ? null : String(r.before_content_b64),
     beforeSha256: r.before_sha256 == null ? null : String(r.before_sha256),
     afterSha256: r.after_sha256 == null ? null : String(r.after_sha256),

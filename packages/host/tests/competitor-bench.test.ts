@@ -139,8 +139,9 @@ describe('event adapters', () => {
       { type: 'item.completed', item: { ...item, id: 'd' } },
       { type: 'item.completed', item: { type: 'agent_message', text: 'done' } },
       { type: 'turn.completed', usage: { input_tokens: 130, cached_input_tokens: 64, cache_write_input_tokens: 5, output_tokens: 8 } });
-    expect(parseCli('codex', raw, { lineTimesMs: [1, 3, 7, 11], elapsedMs: 150 })).toMatchObject({
+    expect(parseCli('codex', raw, { lineTimesMs: [1, 3, 7, 11, 14, 30, 42, 45, 61], elapsedMs: 150 })).toMatchObject({
       sessionId: 't-1', status: 'PASS', text: 'done', firstProgressMs: 11, elapsedMs: 150,
+      cliInitMs: 3, headersReceivedMs: null, firstEventMs: 11, firstVisibleTextMs: 30, phase: 'done',
       toolCalls: 2, duplicates: 1, inputTokens: 130, cachedTokens: 64, cacheWriteTokens: 5, outputTokens: 8,
     });
   });
@@ -169,6 +170,61 @@ describe('event adapters', () => {
     expect(parseCli('codex', jsonl({ type: 'turn.failed', error: { message: '503' } })).status).toBe('UNAVAILABLE');
     expect(parseCli('codex', jsonl({ type: 'turn.completed' }), { truncated: true }).status).toBe('FAIL');
     expect(parseCli('codex', jsonl({ type: 'turn.completed' })).cachedTokens).toBeNull();
+  });
+
+  it('distinguishes Claude startup from upstream message initialization and ignores hidden text', () => {
+    const stream = (event: object) => ({ type: 'stream_event', event });
+    const start = stream({ type: 'message_start' });
+    const thinking = stream({ type: 'content_block_delta', delta: { type: 'thinking_delta', thinking: 'private-thinking' } });
+    const text = stream({ type: 'content_block_delta', delta: { type: 'text_delta', text: 'private-partial' } });
+    const capture = { timedOut: true, lineTimesMs: [7, 25, 40, 67, 82, 100], elapsedMs: 120 };
+    expect(parseCli('claude', jsonl(init), capture)).toMatchObject({
+      phase: 'timeout', cliInitMs: 7, headersReceivedMs: null, firstEventMs: null, reason: 'AUTH_OR_RELAY_STALL',
+    });
+    expect(parseCli('claude', jsonl(init, start), capture)).toMatchObject({
+      phase: 'timeout', firstEventMs: 25, firstProgressMs: null, reason: 'UPSTREAM_SLOW_TTFT',
+    });
+    const slow = parseCli('claude', jsonl(init, start, thinking), capture);
+    expect(slow).toMatchObject({
+      phase: 'timeout', firstEventMs: 25, firstVisibleTextMs: null, reason: 'UPSTREAM_SLOW_TTFT',
+    });
+    expect(JSON.stringify(scoreTurn(slow, { pass: false }, 'test', false))).not.toContain('private-');
+    const partial = stream({ type: 'content_block_start', content_block: { type: 'tool_use' } });
+    expect(parseCli('claude', jsonl(init, start, partial), capture)).toMatchObject({
+      phase: 'timeout', reason: 'TIMEOUT', firstVisibleTextMs: null, toolCalls: 0,
+    });
+    const visible = parseCli('claude', jsonl(init, start, thinking, text, assistant,
+      { type: 'result', result: 'done' }), { ...capture, timedOut: false });
+    expect(visible).toMatchObject({
+      phase: 'done', firstEventMs: 25, firstProgressMs: 40, firstVisibleTextMs: 67, ttftMs: 67,
+      text: 'done', toolCalls: 1, inputTokens: 100,
+    });
+  });
+
+  it('separates waiting for provider headers, delayed first text and timeouts after text', () => {
+    const turn = { agentId: 'bot', startedAtMs: 100, endedAtMs: 600, events: [], timedOut: true };
+    const request = { systemUtf8Bytes: 1, toolsUtf8Bytes: 2, toolsCount: 1 };
+    expect(parseRokbotTurn({ ...turn, provider: { connectStartMs: 10 }, wire: [{ ...request, statusCode: 0 }] }))
+      .toMatchObject({
+        phase: 'timeout', reason: 'AUTH_OR_RELAY_STALL', connectStartMs: 10, headersReceivedMs: null, firstEventMs: null,
+      });
+    const provider = { connectStartMs: 10, headersReceivedMs: 30 };
+    const pending = { ...turn, provider, wire: [{ ...request, statusCode: 200 }] };
+    expect(parseRokbotTurn({ ...pending, provider: { connectStartMs: 10 } }).reason).toBe('AUTH_OR_RELAY_STALL');
+    expect(parseRokbotTurn(pending)).toMatchObject({
+      phase: 'timeout', reason: 'UPSTREAM_SLOW_TTFT', headersReceivedMs: 30, firstEventMs: null, firstVisibleTextMs: null,
+    });
+    expect(parseRokbotTurn({ ...pending, timedOut: false }).phase).toBe('headers');
+    const initialized = { ...pending, provider: { ...provider, firstEventMs: 48 } };
+    expect(parseRokbotTurn(initialized)).toMatchObject({
+      phase: 'timeout', reason: 'UPSTREAM_SLOW_TTFT', firstEventMs: 48, firstVisibleTextMs: null,
+    });
+    expect(parseRokbotTurn({ ...initialized, timedOut: false }).phase).toBe('stream');
+    const visible = { ...pending, provider: { ...initialized.provider, firstVisibleTextMs: 58 } };
+    expect(parseRokbotTurn(visible)).toMatchObject({
+      phase: 'timeout', reason: 'TIMEOUT', firstVisibleTextMs: 58, ttftMs: null,
+    });
+    expect(parseRokbotTurn({ ...visible, timedOut: false }).phase).toBe('first_text');
   });
 
   it('does not silently start a new CLI conversation on follow-up', async () => {
@@ -214,6 +270,7 @@ describe('event adapters', () => {
     };
     expect(parseRokbotTurn(source)).toMatchObject({
       text: 'hello', status: 'PASS', sessionId: 'bot', firstProgressMs: 10, ttftMs: 20, elapsedMs: 100,
+      phase: 'done', connectStartMs: null, headersReceivedMs: null, firstEventMs: 10, firstVisibleTextMs: 20,
       inputTokens: 124, cachedTokens: 90, outputTokens: 7, toolCalls: 1, duplicates: 1, steps: 1,
       systemBytes: 111, toolBytes: 222, toolCount: 4,
     });
@@ -231,6 +288,8 @@ function metric(overrides: Partial<TurnResult> = {}): TurnResult {
   return {
     text: 'private-output', transcript: 'private-transcript', sessionId: 'private-session',
     status: 'PASS', elapsedMs: 35, firstProgressMs: 14, toolCalls: 1,
+    phase: 'done', connectStartMs: null, headersReceivedMs: null, cliInitMs: null,
+    firstEventMs: 14, firstVisibleTextMs: 15,
     inputTokens: 100, cachedTokens: 50, outputTokens: 5, ...overrides,
   };
 }
@@ -280,7 +339,8 @@ describe('scoring, reports and orchestration', () => {
     const report = buildReport([{
       runner: 'claude', task: 'bugfix-unit-test', backend: 'live-cli', model: 'test', timeoutMs: 60000,
       status: 'TIMEOUT', reason: 'AUTH_OR_RELAY_STALL',
-      turns: [scoreTurn(metric({ status: 'TIMEOUT' }), { pass: false }, 'test', false)],
+      turns: [scoreTurn(metric({ status: 'TIMEOUT', phase: 'timeout', cliInitMs: 11,
+        firstEventMs: null, firstVisibleTextMs: null }), { pass: false }, 'test', false)],
     }]);
     const stem = writeReport(temporary(), report);
     expect(path.basename(stem)).toMatch(/^competitor-/);
@@ -294,6 +354,8 @@ describe('scoring, reports and orchestration', () => {
     }
     expect(md).toContain('0/1');
     expect(md).toContain('live-cli');
+    expect(md).toContain('Relay and model phases');
+    expect(md).toContain('| timeout | — | — | 11 | — | — |');
   });
 
   it('validates selectors and credentials without loading any provider in mock mode', async () => {
@@ -360,8 +422,19 @@ describe('scoring, reports and orchestration', () => {
       if (row.runner === 'rokbot') {
         expect(row.turns[0].systemBytes).toBeGreaterThan(0);
         expect(row.turns[0].toolBytes).toBeGreaterThan(0);
+        expect(row.turns[0].toolBytes).toBeLessThanOrEqual(16_000);
+        expect(row.turns[0].systemBytes + row.turns[0].toolBytes).toBeLessThanOrEqual(30_500);
         expect(row.turns[0].toolCount).toBeGreaterThan(0);
         expect(row.toolCalls).toBeGreaterThan(0);
+        if (row.task === 'multi-file-refactor') expect(row.toolCalls).toBe(2);
+        for (const t of row.turns) {
+          expect(t.phase).toBe('done');
+          expect(t.connectStartMs).toBeGreaterThanOrEqual(0);
+          expect(t.headersReceivedMs).toBeGreaterThanOrEqual(t.connectStartMs);
+          expect(t.firstEventMs).toBeGreaterThanOrEqual(t.headersReceivedMs);
+          expect(t.firstVisibleTextMs).toBeGreaterThanOrEqual(t.firstEventMs);
+          expect(t.elapsedMs).toBeGreaterThanOrEqual(t.firstVisibleTextMs);
+        }
       }
     }
     expect(result).toBe(0);

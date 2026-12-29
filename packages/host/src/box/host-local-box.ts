@@ -243,6 +243,7 @@ function killProcessGroup(child: ChildProcess, signal: 'SIGTERM' | 'SIGKILL'): v
 
 export class HostLocalBoxClient implements BoxClientLike {
   private readonly runningExecs = new Map<string, ChildProcess>();
+  readonly workspaceRealRoot: string;
   private readonly allowedRoots: string[];
   private readonly blockedPaths: string[];
   private readonly isolatedParentGuards: HostIsolatedParentGuard[];
@@ -259,12 +260,12 @@ export class HostLocalBoxClient implements BoxClientLike {
     this.driver = cfg.osDriver;
     fs.mkdirSync(this.cfg.workspaceRoot, { recursive: true });
     fs.mkdirSync(this.cfg.agentHomeDir, { recursive: true });
+    this.workspaceRealRoot = resolveLongestExistingRealPath(this.cfg.workspaceRoot);
     const rawRoots = [
-      this.cfg.workspaceRoot,
       this.cfg.agentHomeDir,
       ...this.cfg.allowedRoots,
     ];
-    const dedup = new Set<string>();
+    const dedup = new Set([this.workspaceRealRoot]);
     for (const r of rawRoots) {
       if (!r || !r.trim()) continue;
       dedup.add(resolveLongestExistingRealPath(path.resolve(r)));
@@ -356,6 +357,50 @@ export class HostLocalBoxClient implements BoxClientLike {
     return this.cfg.workspaceRoot;
   }
 
+  /** Batch tools are restricted to the pinned workspace, even with fullFs or extra roots. */
+  resolveWorkspaceFile(input: string, openedFd?: number): string {
+    const name = input.replace(/\\/g, '/');
+    const root = this.workspaceRealRoot;
+    let target: string;
+    if (path.isAbsolute(name) && isSubPathOrSame(name, this.cfg.workspaceRoot)) {
+      target = path.resolve(root, path.relative(this.cfg.workspaceRoot, name));
+    } else if (name.startsWith('/workspace/')) {
+      target = path.resolve(root, name.slice('/workspace/'.length));
+    } else {
+      target = path.resolve(root, name);
+    }
+    if (!isSubPathOrSame(target, root) || target === root || this.checkPath(target, input) !== target) {
+      throw new BoxdError(403, 'path_forbidden', 'Expected a workspace file without symlinks');
+    }
+    const st = fs.lstatSync(target, { throwIfNoEntry: false });
+    if (st && (!st.isFile() || st.nlink > 1)) {
+      throw new BoxdError(403, 'path_forbidden', 'Expected a regular workspace file without links');
+    }
+    if (openedFd !== undefined) {
+      // Revalidate the opened inode before reading or truncating, including
+      // platforms where O_NOFOLLOW is unavailable.
+      const opened = fs.fstatSync(openedFd);
+      if (!st || opened.nlink !== 1 || opened.dev !== st.dev || opened.ino !== st.ino) {
+        throw new BoxdError(403, 'path_forbidden', 'Workspace file changed while opening');
+      }
+    }
+    return target;
+  }
+
+  /** Undo only directories this call created, and only while they remain empty. */
+  createWorkspaceParents(filePath: string): (() => void) | undefined {
+    const parent = path.dirname(this.resolveWorkspaceFile(filePath));
+    const first = fs.mkdirSync(parent, { recursive: true });
+    if (!first) return;
+    return () => {
+      for (let dir = parent; isSubPathOrSame(dir, first); dir = path.dirname(dir)) {
+        if (this.checkPath(dir, dir) !== dir) throw new Error('Workspace directory changed');
+        fs.rmdirSync(dir);
+        if (dir === first) break;
+      }
+    };
+  }
+
   getAllowedRoots(): readonly string[] {
     return this.allowedRoots;
   }
@@ -404,6 +449,10 @@ export class HostLocalBoxClient implements BoxClientLike {
       candidate = path.resolve(this.cfg.workspaceRoot, trimmed);
     }
 
+    return this.checkPath(candidate, trimmed);
+  }
+
+  private checkPath(candidate: string, trimmed: string): string {
     const real = resolveLongestExistingRealPath(candidate);
     this.assertNotDenied(candidate);
     this.assertNotDenied(real);
@@ -868,6 +917,7 @@ export class HostLocalBoxClient implements BoxClientLike {
     filePath: string,
     offset = 0,
     length = 1048576,
+    workspaceOnly = false,
   ): Promise<{
     path: string;
     offset: number;
@@ -877,7 +927,7 @@ export class HostLocalBoxClient implements BoxClientLike {
     data: string;
     sha256: string;
   }> {
-    const resolved = this.resolvePath(filePath);
+    const resolved = workspaceOnly ? this.resolveWorkspaceFile(filePath) : this.resolvePath(filePath);
     if (!fs.existsSync(resolved)) {
       throw new BoxdError(404, 'not_found', `File not found: ${filePath}`);
     }
@@ -903,7 +953,9 @@ export class HostLocalBoxClient implements BoxClientLike {
     const buf = Buffer.alloc(toRead);
     const fd = fs.openSync(resolved, fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW ?? 0));
     try {
-      fs.readSync(fd, buf, 0, toRead, safeOffset);
+      if (workspaceOnly) this.resolveWorkspaceFile(resolved, fd);
+      const read = fs.readSync(fd, buf, 0, toRead, safeOffset);
+      if (workspaceOnly && read !== toRead) throw new BoxdError(409, 'short_read', 'Incomplete workspace read');
     } finally {
       fs.closeSync(fd);
     }
@@ -927,8 +979,9 @@ export class HostLocalBoxClient implements BoxClientLike {
     mkdirs?: boolean;
     final?: boolean;
     fileSha256?: string;
+    workspaceOnly?: boolean;
   }): Promise<Record<string, unknown>> {
-    const resolved = this.resolvePath(params.path);
+    const resolved = params.workspaceOnly ? this.resolveWorkspaceFile(params.path) : this.resolvePath(params.path);
     const buf = Buffer.from(params.data ?? '', 'base64');
     if (buf.length > MAX_CHUNK_BYTES) {
       throw new BoxdError(413, 'too_large', `Chunk exceeds ${MAX_CHUNK_BYTES} bytes`);
@@ -943,11 +996,13 @@ export class HostLocalBoxClient implements BoxClientLike {
     const safeOffset = Math.max(0, Math.floor(params.offset ?? 0));
     const fd = fs.openSync(resolved, fs.constants.O_RDWR | fs.constants.O_CREAT | (fs.constants.O_NOFOLLOW ?? 0));
     try {
+      if (params.workspaceOnly) this.resolveWorkspaceFile(resolved, fd);
       if (params.truncate) {
         fs.ftruncateSync(fd, safeOffset);
       }
       if (buf.length > 0) {
-        fs.writeSync(fd, buf, 0, buf.length, safeOffset);
+        const written = fs.writeSync(fd, buf, 0, buf.length, safeOffset);
+        if (params.workspaceOnly && written !== buf.length) throw new BoxdError(409, 'short_write', 'Incomplete workspace write');
       }
       if (params.final) {
         fs.ftruncateSync(fd, safeOffset + buf.length);
@@ -979,8 +1034,8 @@ export class HostLocalBoxClient implements BoxClientLike {
     return { ok: true };
   }
 
-  async removeFile(filePath: string, recursive = false): Promise<{ ok: boolean }> {
-    const resolved = this.resolvePath(filePath);
+  async removeFile(filePath: string, recursive = false, workspaceOnly = false): Promise<{ ok: boolean }> {
+    const resolved = workspaceOnly ? this.resolveWorkspaceFile(filePath) : this.resolvePath(filePath);
     if (this.allowedRoots.some((r) => path.resolve(r) === path.resolve(resolved))) {
       throw new BoxdError(403, 'path_forbidden', 'Cannot remove allowed root directory itself');
     }

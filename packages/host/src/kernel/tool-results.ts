@@ -26,7 +26,10 @@ export function capToolResultContent(
       const text = formatSpillText(raw, s);
       const rec = spillOpts.spillStore.save(spillOpts.agentId, spillOpts.toolName ?? 'tool', text);
       spillOpts.onSpill?.();
-      return spillOpts.spillStore.formatPreview(text, rec, { headChars: 20_000, tailChars: 4_000 });
+      // Command logs often repeat for thousands of lines. Keep the exit/session
+      // metadata and final diagnostics inline, with the full log searchable by ID.
+      const command = rec.toolName === 'box_exec' || rec.toolName === 'await_shell';
+      return spillOpts.spillStore.formatPreview(text, rec, command ? { headChars: 1_024, tailChars: 1_024 } : {});
     } catch {
       // fall through to inline truncation
     }

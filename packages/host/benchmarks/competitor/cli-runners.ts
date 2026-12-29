@@ -41,13 +41,16 @@ export function parseCli(cli: Cli, stdout: string, capture: Capture = {}): TurnR
   const result: TurnResult = {
     status: 'PASS', text: '', transcript: stdout + '\n' + (capture.stderr ?? ''),
     elapsedMs: capture.elapsedMs ?? 0, firstProgressMs: null, toolCalls: 0,
+    // The process boundary hides the CLI's actual network connection and headers.
+    phase: 'connect', connectStartMs: null, headersReceivedMs: null, cliInitMs: null,
+    firstEventMs: null, firstVisibleTextMs: null,
     duplicates: 0, steps: null, costUsd: null, ...usage(cli, {}),
   };
   const seenIds = new Set<string>();
   const signatures = new Set<string>();
   const assistantUsage = new Map<string, Json>();
-  let initialized = false;
   let progressed = false;
+  let partialTool = false;
   let completed = false;
   let terminalUsage: Json | undefined;
   let errors = capture.stderr ?? '';
@@ -67,15 +70,26 @@ export function parseCli(cli: Cli, stdout: string, capture: Capture = {}): TurnR
     if (!line.trim()) continue;
     let event: Json;
     try { event = record(JSON.parse(line)); } catch { continue; }
+    const ms = capture.lineTimesMs?.[index] ?? null;
+    const modelEvent = (text?: unknown) => {
+      if (result.phase === 'connect') {
+        result.phase = 'stream';
+        result.firstEventMs = ms;
+      }
+      if (result.phase === 'stream' && typeof text === 'string' && text.trim()) {
+        result.phase = 'first_text';
+        result.firstVisibleTextMs = ms;
+      }
+    };
     const progress = () => {
-      if (!progressed) result.firstProgressMs = capture.lineTimesMs?.[index] ?? null;
+      if (!progressed) result.firstProgressMs = ms;
       progressed = true;
     };
     const session = cli === 'codex' ? event.thread_id : event.session_id;
     if (typeof session === 'string' && /^[\w][\w.-]{0,127}$/.test(session)) result.sessionId = session;
     if (event.type === 'error' || event.type === 'turn.failed') errors += '\n' + line;
     if (cli === 'codex') {
-      if (event.type === 'thread.started') initialized = true;
+      if (event.type === 'thread.started') result.cliInitMs ??= ms;
       if (event.type === 'turn.completed') {
         terminalUsage = record(event.usage);
         completed = true;
@@ -83,6 +97,7 @@ export function parseCli(cli: Cli, stdout: string, capture: Capture = {}): TurnR
       if (event.type !== 'item.started' && event.type !== 'item.updated' && event.type !== 'item.completed') continue;
       const item = record(event.item);
       if (typeof item.type !== 'string') continue;
+      modelEvent(item.type === 'agent_message' ? item.text : undefined);
       progress();
       if (item.type === 'agent_message' && typeof item.text === 'string') result.text = item.text;
       if (codexTools.has(item.type)) {
@@ -90,17 +105,32 @@ export function parseCli(cli: Cli, stdout: string, capture: Capture = {}): TurnR
       }
     } else {
       if (event.type === 'system' && event.subtype === 'init') {
-        initialized = true;
+        result.cliInitMs ??= ms;
         if (typeof event.model === 'string' && /^[\w.\-/:\[\]]{1,128}$/.test(event.model)) result.model = event.model;
+      }
+      if (event.type === 'stream_event') {
+        // Partial messages carry timing only. Count tools and usage once, on the full message.
+        const stream = record(event.event);
+        if (stream.type === 'message_start') modelEvent();
+        if (stream.type === 'content_block_start' || stream.type === 'content_block_delta') {
+          const block = record(stream.content_block ?? stream.delta);
+          if (block.type === 'tool_use' || block.type === 'input_json_delta') partialTool = true;
+          modelEvent(block.type === 'text' || block.type === 'text_delta' ? block.text : undefined);
+          progress();
+        }
       }
       if (event.type === 'assistant') {
         if (event.error) { errors += '\n' + line; continue; }
         const message = record(event.message);
+        modelEvent();
         if (message.usage) assistantUsage.set(String(message.id ?? index), record(message.usage));
         for (const raw of Array.isArray(message.content) ? message.content : []) {
           const block = record(raw);
           progress();
-          if (block.type === 'text' && typeof block.text === 'string') result.text = block.text;
+          if (block.type === 'text' && typeof block.text === 'string') {
+            modelEvent(block.text);
+            result.text = block.text;
+          }
           if (block.type === 'tool_use') tool(block.id, block.name, block.input);
         }
       }
@@ -112,6 +142,7 @@ export function parseCli(cli: Cli, stdout: string, capture: Capture = {}): TurnR
         result.steps = number(event.num_turns);
         if (completed && typeof event.result === 'string') {
           result.text = event.result;
+          modelEvent(result.text);
           progress();
         }
       }
@@ -131,7 +162,9 @@ export function parseCli(cli: Cli, stdout: string, capture: Capture = {}): TurnR
     result.reason = 'CLI_UNAVAILABLE';
   } else if (capture.timedOut) {
     result.status = 'TIMEOUT';
-    result.reason = cli === 'claude' && initialized && !progressed ? 'AUTH_OR_RELAY_STALL' : 'TIMEOUT';
+    result.reason = result.phase === 'connect' ? 'AUTH_OR_RELAY_STALL'
+      : result.phase === 'stream' && !result.toolCalls && !partialTool ? 'UPSTREAM_SLOW_TTFT' : 'TIMEOUT';
+    result.phase = 'timeout';
   } else if (capture.truncated) {
     result.status = 'FAIL';
     result.reason = 'OUTPUT_LIMIT';
@@ -141,7 +174,8 @@ export function parseCli(cli: Cli, stdout: string, capture: Capture = {}): TurnR
     result.status = auth || backend ? 'UNAVAILABLE' : 'FAIL';
     result.reason = auth ? 'AUTH_ERROR' : backend ? 'PROVIDER_UNAVAILABLE'
       : errors.trim() ? 'CLI_ERROR' : completed ? 'CLI_EXIT' : 'INCOMPLETE_STREAM';
-  }
+  } else result.phase = 'done';
+  result.ttftMs = result.firstVisibleTextMs;
   return result;
 }
 
@@ -181,7 +215,7 @@ function cliArgs(cli: Cli, input: TurnInput): string[] {
     if (sessionId) args.push(sessionId);
     return [...args, prompt];
   }
-  const args = ['-p', '--output-format', 'stream-json', '--verbose', '--safe-mode', '--strict-mcp-config',
+  const args = ['-p', '--output-format', 'stream-json', '--verbose', '--include-partial-messages', '--safe-mode', '--strict-mcp-config',
     '--tools', 'Read,Write,Edit,Glob,Grep,Bash', '--permission-mode', 'acceptEdits',
     '--allowedTools', 'Bash(node --test)', '--permission-prompts', 'none'];
   if (!persist) args.push('--no-session-persistence');

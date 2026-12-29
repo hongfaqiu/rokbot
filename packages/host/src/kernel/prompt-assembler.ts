@@ -533,7 +533,7 @@ export function adaptBasePromptForExecutionEnv(
         : '- 未配置 VNC 接管流（`box_request_takeover` 不可用）。';
       outZh = outZh.replace(
         /- \*\*云电脑与精确改码\*\*：[^\n]*/,
-        `- **宿主机工作区与精确改码**：直接操作宿主机工作区（\`${wsRoot}\`，虚拟别名 \`/workspace\`），用 \`box_read_file\`、\`box_edit_file\`（优先精确替换）、\`box_write_file\`、\`box_glob\`、\`box_grep\`、\`box_list_files\`、\`box_mkdir\`、\`box_exec\`、\`await_shell\`${guiListZh}。\`boxMode=host\` 无独立容器（\`/home/box\`）。`,
+        `- **宿主机工作区与精确改码**：直接操作宿主机工作区（\`${wsRoot}\`，虚拟别名 \`/workspace\`），多文件优先 \`box_read_files\`、\`box_apply_edits\`，单文件优先 \`box_edit_file\` 精确替换。可用 \`box_exec\`${guiListZh}。\`boxMode=host\` 无独立容器（\`/home/box\`）。`,
       );
       outZh = outZh.replace(/对内叫 box，对用户叫“我的电脑”。/, '命令与文件操作直接运行在宿主机工作区（非独立容器）。');
       outZh = replaceMarkdownSection(
@@ -664,14 +664,14 @@ export function adaptBasePromptForExecutionEnv(
     const guiToolsList = env?.boxGuiAvailable ? ', `box_screenshot`, and `box_gui_action`' : '';
     const vncNote = env?.boxVncAvailable
       ? '- When user login, 2FA, CAPTCHA, or human GUI intervention is required on the Host desktop, call `box_request_takeover`.'
-      : '- No VNC live takeover stream is configured on this Host (`box_request_takeover` is unavailable).';
+      : '- No VNC takeover (`box_request_takeover` unavailable).';
     const guiNote = env?.boxGuiAvailable
       ? '- Built-in native computer control tools (`computer_observe`, `computer_zoom`, `computer_act`, `computer_window`, `computer_displays`, `computer_permissions`, auto-routed to `host-local` when no external desktop is paired) and `box_screenshot`/`box_gui_action` operate natively across macOS, Windows, and Linux with logical or normalized `0–999` coordinates. Screenshots (`computer_observe`, `computer_zoom`, `computer_act`, `box_screenshot`, and `box_read_file` on images) are **automatically attached to your multimodal visual context** even when `shareToChat` is `false` — always inspect them directly with vision (optionally passing `includeUiTree: true`). For small buttons, call `computer_zoom` (subsequent clicks still use full-screen coordinates). Batch sequential steps with `computer_act(actions=[...], intent, expectChange)` and set `safetyDecision: "require_confirmation"` for destructive/sensitive steps. **Do NOT write or run ad-hoc OCR scripts (such as macOS Vision/`VNRecognizeTextRequest`, `tesseract`, or Python OCR) or raw `osascript`/`cliclick`/PowerShell GUI scripts via `box_exec`** unless the user explicitly asks for OCR extraction.'
-      : '- This Host is running headless (no GUI tools enabled); use shell and file tools rather than GUI/screenshot actions.';
+      : '- Headless Host. Use shell and files only.';
 
     out = out.replace(
       /- \*\*Cloud computer & surgical code editing\*\*:[^\n]*/,
-      `- **Host workspace**: Prefer exact \`box_edit_file\` over full \`box_write_file\`. Use \`box_read_file\`, \`box_glob\`, \`box_grep\`, \`box_list_files\`, \`box_mkdir\`, \`box_exec\`, \`await_shell\`${guiToolsList}.`,
+      `- **Host workspace**: Batch via \`box_read_files\` then \`box_apply_edits\`. Prefer exact \`box_edit_file\` over full \`box_write_file\`. Use \`box_exec\`${guiToolsList}.`,
     );
     out = out.replace(
       /Internally your workspace computer is the box; to the user call it "my computer"\./,
@@ -685,8 +685,8 @@ export function adaptBasePromptForExecutionEnv(
       out,
       /^## 5\. Cloud computer & local execution$/m,
       [
-        '## 5. Host execution environment (direct on deployment machine)',
-        `- \`boxMode=host\` runs directly on ${platformLabel} in \`${wsRoot}\` (alias \`/workspace\`). NO separate Docker/Linux Box container, container paths, stealth daemons or bundled Office.`,
+        '## 5. Host execution environment',
+        `- Run directly on ${platformLabel}. File tools alias the workspace as \`/workspace\`. No container paths, stealth daemons or bundled Office.`,
         '- Stay within allowed paths. Never run destructive system-wide commands or access Host auth, database or vault files.',
         guiNote,
         vncNote,
@@ -698,7 +698,7 @@ export function adaptBasePromptForExecutionEnv(
       [
         '## Browser',
         ...(oasisLine ? [oasisLine] : []),
-        '- Use `WebSearch`/`WebFetch` for static pages, paired Desktop CUA for interactive apps. Container `box_browser_*` CDP tools are **NOT available** in `boxMode=host`.',
+        '- Static pages via `WebSearch`/`WebFetch`, interactive apps via paired CUA. `box_browser_*` CDP **NOT available** in `boxMode=host`.',
         '- Never solve or bypass CAPTCHAs or anti-bot checks. Ask the user to complete them.',
       ].join('\n'),
     );
@@ -2072,7 +2072,7 @@ export class PromptAssembler {
         : params.hostAllowedRoots && params.hostAllowedRoots.length > 0
           ? isZh
             ? `文件范围：\`${wsRoot}\` 及授权目录（${params.hostAllowedRoots.map((r) => `\`${r}\``).join(', ')}）。`
-            : `Filesystem access: scoped to \`${wsRoot}\` and allowed roots (${params.hostAllowedRoots.map((r) => `\`${r}\``).join(', ')}).`
+            : `Access limited to this workspace and ${params.hostAllowedRoots.map((r) => `\`${r}\``).join(', ')}.`
           : isZh
             ? `文件范围：仅工作区 \`${wsRoot}\`。`
             : `Filesystem access: scoped to workspace \`${wsRoot}\`.`;
@@ -2107,8 +2107,8 @@ export class PromptAssembler {
               `- Running directly on **${hostName}** (${platformLabel}) — NO separate Docker/Linux Box container.`,
               `- Workspace root: \`${wsRoot}\` (alias \`/workspace\`). ${fsScopeNote}`,
               `- ${guiNote} ${vncNote}`,
-              '- Container `box_browser_*` CDP and container Office suites are unavailable. Commands run on the Host OS — avoid destructive system-wide commands or Host auth/DB/vault files. Deliver files via `send_file`.',
-              '- **Runtime environment precedence**: Follow THIS live `boxMode=host` environment over any older Docker/Box instructions in memory or skills.',
+              '- No container CDP or Office. Never run destructive system-wide commands or access Host auth/DB/vault files. Deliver via `send_file`.',
+              '- **Runtime environment precedence**. This Host setting overrides older Box instructions in memory or skills.',
             ].join('\n'),
       });
     } else {

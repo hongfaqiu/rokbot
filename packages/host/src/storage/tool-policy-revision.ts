@@ -1,5 +1,17 @@
 import type Database from 'better-sqlite3';
 
+// Reuse the statements, never the authorization result. A primed listing needs
+// only the caller's role and, for implicit callers, the bot owner's ID.
+export function prepareToolCallerLookup(db: Database.Database) {
+  const owner = db.prepare<[string], string>('SELECT owner_user_id FROM agents WHERE id = ?').pluck();
+  const role = db.prepare<[string], string>('SELECT role FROM users WHERE id = ?').pluck();
+  return (agentId: string, userId?: string) => {
+    const targetUserId = userId ?? owner.get(agentId);
+    const targetRole = targetUserId && role.get(targetUserId) === 'admin' ? 'admin' : 'member';
+    return { targetUserId, targetRole } as const;
+  };
+}
+
 // Track the actual rows that drive tool visibility. This includes direct SQL
 // writers (e.g. an MCP 401), without flushing every time a message is appended.
 // TEMP objects are per connection, roll back with their writes and never change

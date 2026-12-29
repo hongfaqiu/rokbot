@@ -38,7 +38,8 @@ export function scoreTurn(
   raw: TurnResult, verdict: Verdict, model: string, scripted: boolean, priorCodexUsage?: UsageCounters,
 ): ScoredTurn {
   const { elapsedMs, firstProgressMs, ttftMs, toolCalls, steps, inputTokens, cachedTokens,
-    cacheWriteTokens, outputTokens, systemBytes, toolBytes, toolCount, duplicates } = raw;
+    cacheWriteTokens, outputTokens, systemBytes, toolBytes, toolCount, duplicates,
+    phase, connectStartMs, headersReceivedMs, cliInitMs, firstEventMs, firstVisibleTextMs } = raw;
   const reported = { inputTokens, cachedTokens, cacheWriteTokens, outputTokens };
   const counters = priorCodexUsage ? usageDelta(reported, priorCodexUsage) : reported;
   const observed = raw.status === 'PASS' || firstProgressMs != null || toolCalls > 0;
@@ -46,6 +47,7 @@ export function scoreTurn(
     status: raw.status === 'PASS' && !verdict.pass ? 'FAIL' : raw.status,
     reason: raw.reason ?? verdict.reason,
     elapsedMs, firstProgressMs, ttftMs, toolCalls, steps, ...counters,
+    phase, connectStartMs, headersReceivedMs, cliInitMs, firstEventMs, firstVisibleTextMs,
     reportedSessionUsage: priorCodexUsage ? reported : undefined,
     systemBytes, toolBytes, toolCount, duplicates,
     mutationSafe: observed || verdict.mutationSafe === false ? verdict.mutationSafe : undefined,

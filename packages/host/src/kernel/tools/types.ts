@@ -1,3 +1,4 @@
+import { computeToolFingerprint } from '../engine/tool-journal.js';
 import { CUA_TOOL_PREFIX } from './specs.js';
 import path from 'node:path';
 import type { BoxClientLike, BoxManager } from '../../box/client.js';
@@ -352,6 +353,9 @@ export function extractCommandBinary(command: string): string {
 }
 
 export function buildActionSignature(toolName: string, args: Record<string, unknown>): string {
+  if (toolName === 'box_read_files' || toolName === 'box_apply_edits') {
+    return `${toolName}:${computeToolFingerprint(toolName, args)}`;
+  }
   if (toolName === 'request_approval') {
     const innerTool = String(args.toolName ?? 'box_exec');
     return buildActionSignature(innerTool, {

@@ -59,9 +59,9 @@ export interface PendingWorkEntry {
 }
 
 const MUTATING_ACTIVITY_RE =
-  /\b(?:box_write_file|box_edit_file|box_apply_patch|box_mkdir|box_exec|await_shell|DeleteNote|DeleteAgent|DeleteSkill|DeleteRoutine|WriteNote|UpdateMemory|PostToGroupChat|SendToUser|send_file|box_send_file|plugin_fire_webhook)\b/i;
+  /\b(?:box_write_file|box_edit_file|box_apply_patch|box_apply_edits|box_mkdir|box_exec|await_shell|DeleteNote|DeleteAgent|DeleteSkill|DeleteRoutine|WriteNote|UpdateMemory|PostToGroupChat|SendToUser|send_file|box_send_file|plugin_fire_webhook)\b/i;
 const READ_ONLY_ACTIVITY_RE =
-  /\b(?:box_read_file|box_glob|box_grep|box_list_files|WebSearch|WebFetch|RecallMemory|ListNotes|ReadNote|SearchNotes|ListAgents|ListTrackedTasks|ListAttachments|ReadSpilledOutput|doc_extract_text)\b/i;
+  /\b(?:box_read_files?|box_glob|box_grep|box_list_files|WebSearch|WebFetch|RecallMemory|ListNotes|ReadNote|SearchNotes|ListAgents|ListTrackedTasks|ListAttachments|ReadSpilledOutput|doc_extract_text)\b/i;
 
 export function classifyWorkSideEffect(entry: Pick<PendingWorkEntry, 'sideEffectClass' | 'lastActivity' | 'toolCallCount'>): WorkSideEffectClass {
   if (entry.sideEffectClass) return entry.sideEffectClass;

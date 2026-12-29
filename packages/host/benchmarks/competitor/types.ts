@@ -71,8 +71,18 @@ export interface Metrics {
   duplicates?: number | null;
 }
 
+// Offsets from the start of the turn. A CLI init is not an HTTP response.
+export interface PhaseTimings {
+  connectStartMs: number | null;
+  headersReceivedMs: number | null;
+  cliInitMs: number | null;
+  firstEventMs: number | null;
+  firstVisibleTextMs: number | null;
+  phase: 'connect' | 'headers' | 'stream' | 'first_text' | 'done' | 'timeout';
+}
+
 // Raw text and session identifiers are deliberately excluded from persisted metrics.
-export interface TurnResult extends Metrics {
+export interface TurnResult extends Metrics, PhaseTimings {
   text: string;
   transcript: string;
   sessionId?: string;
@@ -83,7 +93,7 @@ export interface TurnResult extends Metrics {
 
 export type UsageCounters = Pick<Metrics, 'inputTokens' | 'cachedTokens' | 'cacheWriteTokens' | 'outputTokens'>;
 
-export interface ScoredTurn extends Metrics {
+export interface ScoredTurn extends Metrics, PhaseTimings {
   reportedSessionUsage?: UsageCounters;
   status: Status;
   reason?: string;

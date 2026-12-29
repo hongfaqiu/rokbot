@@ -444,6 +444,8 @@ const RESERVED_KERNEL_TOOL_NAMES = new Set([
   'demo_calculator',
   'box_exec',
   'box_read_file',
+  'box_read_files',
+  'box_apply_edits',
   'box_write_file',
   'box_list_files',
   'box_mkdir',

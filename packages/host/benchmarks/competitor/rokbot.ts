@@ -4,10 +4,11 @@ import os from 'node:os';
 import path from 'node:path';
 import { SseStreamClient } from '@rokbot/protocol';
 import { parseSse, safeJson } from '../../src/kernel/providers/sse-lines.js';
+import { ThinkTagSplitter } from '../../src/kernel/providers/think-tag-filter.js';
 import type { HostServer } from '../../src/server/app.js';
-import { PrefixContinuityTracker, startMockLlmServer, type MockLlmServerHandle } from '../mock-llm-server.js';
+import { hasVisibleSseDelta, PrefixContinuityTracker, startMockLlmServer, type MockLlmServerHandle } from '../mock-llm-server.js';
 import type { TranscriptEntryLike, WireRequestRecord } from '../types.js';
-import type { RunnerOptions, TurnInput, TurnResult, Workspace } from './types.js';
+import type { PhaseTimings, RunnerOptions, TurnInput, TurnResult, Workspace } from './types.js';
 
 interface HostEvent {
   atMs: number;
@@ -19,18 +20,31 @@ type Wire = Pick<WireRequestRecord, 'systemUtf8Bytes' | 'toolsUtf8Bytes' | 'tool
   Partial<Pick<WireRequestRecord, 'model' | 'statusCode' | 'providerCachedTokens'>> &
   { providerWriteTokens?: number };
 
+type ProviderTimings = Partial<Pick<PhaseTimings,
+  'connectStartMs' | 'headersReceivedMs' | 'firstEventMs' | 'firstVisibleTextMs'>>;
+
 function count(value: unknown): number | null {
   return typeof value === 'number' && Number.isSafeInteger(value) && value >= 0 ? value : null;
 }
 
 // The Host omits zero cache reads and all writes from turn-ended. Observe these
 // on the OpenAI-compatible SSE response without buffering or changing its bytes.
-async function observeCache(response: Response, wire: Wire, signal?: AbortSignal): Promise<void> {
+async function observeProvider(
+  response: Response, wire: Wire | undefined, turn: ProviderTimings & { startedAtMs: number }, signal?: AbortSignal,
+): Promise<void> {
   if (!response.body) return;
+  const splitter = new ThinkTagSplitter();
   for await (const { data } of parseSse(response.body, { signal })) {
     if (data === '[DONE]') return;
-    const usage = (safeJson(data) as { usage?: Record<string, unknown> } | null)?.usage;
-    if (!usage) continue;
+    const event = safeJson(data) as Record<string, unknown> | undefined;
+    if (!event) continue;
+    if (turn.firstVisibleTextMs == null && Array.isArray(event.choices) && event.choices.length) {
+      const ms = Math.max(0, Date.now() - turn.startedAtMs);
+      turn.firstEventMs ??= ms;
+      if (hasVisibleSseDelta(event, splitter)) turn.firstVisibleTextMs = ms;
+    }
+    const usage = event.usage as Record<string, unknown> | undefined;
+    if (!usage || !wire) continue;
     const details = usage.prompt_tokens_details as Record<string, unknown> | undefined;
     wire.providerCachedTokens = count(usage.prompt_cache_hit_tokens ?? details?.cached_tokens) ?? undefined;
     wire.providerWriteTokens = count(usage.cache_creation_input_tokens ??
@@ -40,7 +54,7 @@ async function observeCache(response: Response, wire: Wire, signal?: AbortSignal
 
 /** Capture every revision for safety, but only score the final revision of each bubble/call. */
 export function parseRokbotTurn({
-  agentId, startedAtMs, endedAtMs, events, wire, timedOut, scripted,
+  agentId, startedAtMs, endedAtMs, events, wire, timedOut, scripted, provider,
 }: {
   agentId: string;
   startedAtMs: number;
@@ -49,6 +63,7 @@ export function parseRokbotTurn({
   wire?: readonly Wire[];
   timedOut?: boolean;
   scripted?: boolean;
+  provider?: ProviderTimings;
 }): TurnResult {
   const transcript: string[] = [];
   const messages = new Map<string, string>();
@@ -84,16 +99,28 @@ export function parseRokbotTurn({
   const denied = wire?.some((r) => r.statusCode === 401 || r.statusCode === 403);
   const first = wire?.[0];
   const successful = wire?.filter(record => record.statusCode === 200) ?? [];
+  // External Hosts expose only the transcript. Never attribute Host RPC headers to a provider.
+  const connectStartMs = provider?.connectStartMs ?? null;
+  const headersReceivedMs = provider?.headersReceivedMs ?? null;
+  const firstEventMs = provider?.firstEventMs ?? firstProgressMs;
+  const firstVisibleTextMs = provider?.firstVisibleTextMs ?? ttftMs;
+  const phase = timedOut ? 'timeout' : ok ? 'done' : firstVisibleTextMs != null ? 'first_text'
+    : firstEventMs != null ? 'stream' : headersReceivedMs != null ? 'headers' : 'connect';
+  // The mock tracker creates a provisional 200 record before it sends any headers.
+  const timeoutReason = firstVisibleTextMs != null || calls.size ? 'TIMEOUT'
+    : firstEventMs != null || (headersReceivedMs != null && successful.length) ? 'UPSTREAM_SLOW_TTFT'
+    : connectStartMs != null ? 'AUTH_OR_RELAY_STALL' : 'TIMEOUT';
   const sum = (field: 'providerCachedTokens' | 'providerWriteTokens') =>
     successful.length && successful.every(r => r[field] != null)
       ? successful.reduce((total, r) => total + r[field]!, 0) : null;
   return {
     status: timedOut ? 'TIMEOUT' : ok ? 'PASS' : denied ? 'UNAVAILABLE' : 'FAIL',
-    reason: timedOut ? 'TIMEOUT' : ok ? undefined : denied ? 'PROVIDER_AUTH' :
+    reason: timedOut ? timeoutReason : ok ? undefined : denied ? 'PROVIDER_AUTH' :
       end ? 'HOST_TURN_ERROR' : 'INCOMPLETE_STREAM',
     text: bubbles.at(-1) ?? '', transcript: transcript.join('\n'), sessionId: agentId,
     model: first?.model,
     elapsedMs: Math.max(0, endedAtMs - startedAtMs), firstProgressMs, ttftMs,
+    phase, connectStartMs, headersReceivedMs, cliInitMs: null, firstEventMs, firstVisibleTextMs,
     toolCalls: calls.size, steps: wire?.length ?? null,
     duplicates: normalized.length - new Set(normalized).size,
     inputTokens: measured ? count(usage?.input) : null,
@@ -120,7 +147,33 @@ function setScript(mock: MockLlmServerHandle, { workspace, turn, solution }: Tur
     name: 'box_write_file', id: `w${turn}_${i}`,
     arguments: { path: path.join(workspace.dir, file), content },
   }));
-  mock.setScript((body, step, record) => {
+  mock.setScript((body, step, record, { lastToolResultText }) => {
+    if (workspace.id === 'multi-file-refactor') {
+      const paths = reads.map(r => r.arguments.path);
+      const edits = writes.map(w => w.arguments);
+      const invalid = { httpStatus: 422, errorBody: { message: 'Missing batch tool or invalid receipt' } };
+      if (step === 0) {
+        if (!record.toolNames.includes('box_read_files') || !record.toolNames.includes('box_apply_edits')) return invalid;
+        return { toolCalls: [{ name: 'box_read_files', id: 'read_batch', arguments: { paths } }] };
+      }
+      const receipt = safeJson(lastToolResultText) as {
+        ok?: boolean;
+        files?: Array<{ path: string; ok?: boolean; content?: string; bytes: number; truncated?: boolean }>;
+      } | undefined;
+      const files = receipt?.files;
+      if (!Array.isArray(files)) return invalid;
+      if (step === 1) {
+        // Require all four source files on the wire before issuing any writes.
+        if (files.length !== paths.length || !files.every((f, i) =>
+          f?.ok && f.path === paths[i] && !f.truncated && f.content && Buffer.byteLength(f.content) === f.bytes
+        )) return invalid;
+        return { toolCalls: [{ name: 'box_apply_edits', id: 'edit_batch', arguments: { edits } }] };
+      }
+      if (!receipt?.ok || files.length !== edits.length || !files.every((f, i) =>
+        f?.path === edits[i]!.path && f.bytes === Buffer.byteLength(edits[i]!.content)
+      )) return invalid;
+      return { text: solution.text };
+    }
     if (turn > 0 && step === 0 && (
       !record.estimatedCachedTokens ||
       !body.messages?.some((m) => m.role === 'user' && JSON.stringify(m.content).includes(solution.text))
@@ -195,6 +248,7 @@ export async function createRokbotRunner(
   let base = '';
   let token = '';
   let model: string | undefined;
+  let activeTurn: (ProviderTimings & { startedAtMs: number }) | undefined;
   const request = async <T>(route: string, body: unknown, signal: AbortSignal): Promise<T> => {
     const response = await fetch(base + route, {
       signal, redirect: 'error',
@@ -234,7 +288,11 @@ export async function createRokbotRunner(
           if (key) headers.set('Authorization', `Bearer ${key}`);
           const record = mock ? undefined : tracker!.record('/chat/completions',
             JSON.parse(String(init.body)), { statusCode: 0, latencyMs: 0 });
+          // Capture the turn locally so a late response cannot alter a follow-up's measurements.
+          const turn = activeTurn;
+          if (turn) turn.connectStartMs ??= Math.max(0, Date.now() - turn.startedAtMs);
           const response = await fetch(url, { ...init, redirect: 'error', headers });
+          if (turn) turn.headersReceivedMs ??= Math.max(0, Date.now() - turn.startedAtMs);
           if (record) {
             record.statusCode = response.status;
             if (!response.ok) {
@@ -242,7 +300,9 @@ export async function createRokbotRunner(
               // Do not relay upstream error bodies that can contain credentials.
               return new Response(null, { status: response.status });
             }
-            void observeCache(response.clone(), record, init.signal ?? undefined).catch(() => {});
+          }
+          if (turn && response.ok) {
+            void observeProvider(response.clone(), record, turn, init.signal ?? undefined).catch(() => {});
           }
           return response;
         },
@@ -286,6 +346,7 @@ export async function createRokbotRunner(
     await request('/api/agents.toolPermissions.set', {
       agentId, defaultLevel: 'deny', tools: {
         box_grep: 'allow', box_glob: 'allow', box_list_files: 'allow',
+        box_read_files: 'allow', box_apply_edits: 'allow',
         box_read_file: 'allow', box_write_file: 'allow', box_apply_patch: 'allow',
         box_edit_file: 'allow', box_mkdir: 'allow', box_exec: 'deny', await_shell: 'deny',
       },
@@ -316,6 +377,7 @@ export async function createRokbotRunner(
             if (sent) return;
             sent = true;
             startedAtMs = Date.now();
+            activeTurn = { startedAtMs };
             void request('/api/sendPrompt', {
               agentId, clientNonce: randomUUID(), prompt: input.prompt,
             }, signal).catch(reject);
@@ -341,8 +403,9 @@ export async function createRokbotRunner(
     }
     const result = parseRokbotTurn({
       agentId, startedAtMs, endedAtMs: Date.now(), events,
-      timedOut: signal.aborted, wire: tracker?.records.slice(offset), scripted: !!mock,
+      timedOut: signal.aborted, wire: tracker?.records.slice(offset), scripted: !!mock, provider: activeTurn,
     });
+    activeTurn = undefined;
     result.model ??= model;
     if (failure && !signal.aborted) {
       result.status = failure === 'SESSION_MISMATCH' ? 'FAIL' : 'UNAVAILABLE';

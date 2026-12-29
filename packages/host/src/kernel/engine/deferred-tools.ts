@@ -7,6 +7,9 @@ import type { ToolSpec } from '../providers/types.js';
  * - High-frequency everyday tools (chat, voice, images, video, notes, memory, search,
  *   box file/shell/surgical editing, subagents) stay ALWAYS-ON so daily turns never pay a
  *   ToolSearch round-trip.
+ * - In large catalogs, forms, document rendering, advanced patch/shell
+ *   options and worker controls load on demand. Frontdesk has a separate allowlist
+ *   (including DispatchWorkerTask). Direct permitted calls never activate schemas.
  * - Heavy visual/GUI/browser tools (`computer_*`, `box_gui_action`, `box_screenshot`,
  *   `box_request_takeover`, `box_browser_*`, `oasis_*`) are deferred on the main thread
  *   (and pre-activated for `computerUse` / `browserUse` specialist workers) to keep per-turn
@@ -21,18 +24,12 @@ import type { ToolSpec } from '../providers/types.js';
 export const CORE_ALWAYS_ON_TOOLS: ReadonlySet<string> = new Set([
   // Core communication, voice & rich media
   'SendToUser',
-  'ReactToMessage',
-  'emit_widget',
-  'emit_user_form',
   'send_file',
-  'box_send_file',
   'SendVoiceNote',
   'CallUser',
   'GenerateImage',
   'GenerateVideo',
   'TranscribeAudio',
-  'render_card',
-  'render_pdf',
   'canvas_create',
   // Bot-to-bot & group chat coordination
   'message_agent',
@@ -62,24 +59,20 @@ export const CORE_ALWAYS_ON_TOOLS: ReadonlySet<string> = new Set([
   'WebFetch',
   // Box / local execution & surgical editing
   'box_exec',
-  'await_shell',
   'box_read_file',
+  'box_read_files',
   'box_write_file',
   'box_edit_file',
-  'box_apply_patch',
+  'box_apply_edits',
   'box_list_files',
-  'box_mkdir',
   'box_glob',
   'box_grep',
   // Lightweight subagents
   'DispatchWorkerTask',
   'Task',
   'spawn_subagent',
-  'message_subagent',
   'await_subagent',
-  'steer_subagent',
   'stop_subagent',
-  'list_subagents',
   // Meta & skills
   'ToolSearch',
   'ReadSpilledOutput',
@@ -246,6 +239,8 @@ const BUILTIN_GROUP_PATTERNS: ReadonlyArray<{ group: string; pattern: RegExp }> 
   { group: 'Box GUI & Browser', pattern: /^(?:box_(?:screenshot|gui_action|request_takeover|browser_)|Copy(?:To|From)Box$)/ },
   { group: 'Oasis Browser', pattern: /^oasis_/ },
   { group: 'Canvas', pattern: /^canvas_/ },
+  { group: 'Forms & Rendering', pattern: /^(?:emit_(?:widget|user_form)|render_(?:card|pdf)|ReactToMessage)$/ },
+  { group: 'Files & Shell', pattern: /^(?:box_(?:send_file|apply_patch|mkdir)|await_shell|ListTurnFileChanges|RollbackTurnFiles)$/ },
   {
     group: 'Routines & Scheduling',
     pattern: /^(?:(?:List|Create|Update|Delete|Inspect)Routines?$|(?:Create|Update|Delete)Routine$|SetRoutineEnabled$|InspectRoutineSchedule$|proactive_schedule_hint$)/,
@@ -256,11 +251,11 @@ const BUILTIN_GROUP_PATTERNS: ReadonlyArray<{ group: string; pattern: RegExp }> 
   },
   {
     group: 'Orchestration & Jobs',
-    pattern: /^(?:ManagePlan$|ManageGoal$|RunRalphLoop$|TeamTasks$|RunWorkflow$|(?:List|Read|Stop)BackgroundJobs?$|DispatchWorkerTask$|CheckWorkerStatus$|MessageWorker$|CancelWorker$)/,
+    pattern: /^(?:ManagePlan|ManageGoal|RunRalphLoop|TeamTasks|RunWorkflow|(?:List|Read|Stop)BackgroundJobs?|DispatchWorkerTask|CheckWorkerStatus|MessageWorker|CancelWorker|(?:message|steer)_subagent|list_subagents|wake_parent|group_broadcast_note)$/,
   },
   {
     group: 'Vault & Utilities',
-    pattern: /^(?:vault_|Mcp(?:List|Read)|(?:List|Rollback)TurnFiles?$|search_transcripts$|TransferVoiceCall$|EndVoiceCall$|StartTeachRecording$|StopTeachRecording$)/,
+    pattern: /^(?:vault_|Mcp(?:List|Read)|library_list$|notes_(?:list|save)$|search_transcripts$|TransferVoiceCall$|EndVoiceCall$|StartTeachRecording$|StopTeachRecording$)/,
   },
 ];
 
@@ -270,10 +265,12 @@ const BUILTIN_KEYWORD_GROUP_BOOSTS: ReadonlyArray<{ groups: readonly string[]; p
   { groups: ['Desktop / CUA', 'Box GUI & Browser'], pattern: /^(?:desktop|cua|gui|screen|screenshot|window|click|mouse|keyboard)$/ },
   { groups: ['Box GUI & Browser', 'Oasis Browser'], pattern: /^(?:browser|cdp|tab|tabs|oasis|webpage)$/ },
   { groups: ['Canvas'], pattern: /^(?:canvas|dashboard)$/ },
+  { groups: ['Forms & Rendering'], pattern: /^(?:widget|form|forms|rendering)$/ },
+  { groups: ['Files & Shell'], pattern: /^(?:shell|rollback|patch)$/ },
   { groups: ['Routines & Scheduling'], pattern: /^(?:routine|routines|cron|schedule|reminder)$/ },
   { groups: ['Agents, Skills & Plugins'], pattern: /^(?:plugin|plugins|skill|skills|agent|agents|profile|avatar)$/ },
   { groups: ['Orchestration & Jobs'], pattern: /^(?:plan|goal|workflow|ralph|job|jobs|worker|background)$/ },
-  { groups: ['Vault & Utilities'], pattern: /^(?:vault|secret|secrets|mcp|transcript|transcripts|rollback|voice|teach)$/ },
+  { groups: ['Vault & Utilities'], pattern: /^(?:vault|secret|secrets|mcp|transcript|transcripts|voice|teach)$/ },
 ];
 
 export function inferBuiltinToolGroup(toolName: string): string | null {
@@ -314,8 +311,8 @@ export function formatDeferredToolCatalog(catalog: readonly DeferredToolCatalogE
   }
 
   const lines = [
-    `## Additional tools (${catalog.length} deferred — load on demand via \`ToolSearch\`)`,
-    'Load schemas via `ToolSearch({ query: "GroupName" })` or `ToolSearch({ names: ["ToolName"] })`. Call directly if parameters are known.',
+    `## Additional tools (${catalog.length} deferred)`,
+    'Call directly if known, or load via `ToolSearch({query:"group"})` or `ToolSearch({names:["tool"]})`.',
   ];
   const sortedGroups = [...grouped.entries()].sort((a, b) => a[0].localeCompare(b[0]));
   for (const [group, entries] of sortedGroups) {
@@ -332,9 +329,8 @@ export function formatDeferredToolCatalog(catalog: readonly DeferredToolCatalogE
   for (const builtinGroup of BUILTIN_GROUP_ORDER) {
     const entries = builtinGrouped.get(builtinGroup);
     if (!entries || entries.length === 0) continue;
-    const names = entries.map((e) => `\`${e.name}\``).join(', ');
-    const countLabel = entries.length === 1 ? '1 tool' : `${entries.length} tools`;
-    lines.push(`- **${builtinGroup}** (${countLabel}): ${names}`);
+    const names = entries.map((e) => `\`${e.name}\``).join(' ');
+    lines.push(`- **${builtinGroup}** ${names}`);
   }
   if (!compactExternal) {
     for (const entry of ungrouped) {

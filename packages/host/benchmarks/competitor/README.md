@@ -1,6 +1,6 @@
 # Coding agent benchmark
 
-Run from the repository root with the workspace dependencies installed, Node 24 and Git. See the [Round 11 measurements](round-11.md) for a recorded comparison.
+Run from the repository root with the workspace dependencies installed, Node 24 and Git. See the [Round 11 comparison](round-11.md) and [Round 12 tool schema audit](round-12.md) for recorded measurements.
 
 ## Running the benchmark
 
@@ -17,7 +17,9 @@ Without selectors, all six tasks run on all three runners. **The CLIs run live u
 
 The installed CLIs handle their own logins. The benchmark passes a limited set of environment variables for the executable path, OS profile, locale and CLI configuration. It never opens credential files. Codex uses the workspace-write sandbox. Claude uses safe mode, scoped tools and automatic denial of permission prompts. Both get closed stdin and the same task text. Only the follow-up task needs a persisted CLI session. The installed tools can retain their own history. Live runs can consume quota.
 
-A Claude initialization event without any assistant progress before the deadline produces `TIMEOUT` with `AUTH_OR_RELAY_STALL`. This describes the event sequence. It cannot distinguish authentication, relay and inference delays. Probe a single task before starting a full run on an unfamiliar relay.
+The phase table shows milliseconds since the turn started. In-process Hosts capture the first provider fetch, response headers, model event and visible text across the turn. Host TTFT measures delivery to the chat. CLIs and external Hosts leave inaccessible network timings blank. CLI initialization is recorded separately. Claude partial messages distinguish a model stream opening from the CLI starting.
+
+A timeout while waiting for provider headers or after CLI initialization alone yields `AUTH_OR_RELAY_STALL`. Successful provider headers or a model event followed by a timeout before text or a tool call yield `UPSTREAM_SLOW_TTFT`. A later timeout stays `TIMEOUT`. These codes describe observations and cannot establish the cause of a delay.
 
 ## RokBot backends
 

@@ -120,6 +120,11 @@ export function markdown(report: Report) {
     '## Task results',
     table(['Task', 'Runner / backend / model / effort', 'Status', 'Reason', 'Limit ms', ...columns],
       results.map(r => [r.task, label(r), r.status, r.reason ?? '—', String(r.timeoutMs), ...metrics(r, r.firstProgressMs, r.ttftMs)])),
+    '## Relay and model phases',
+    table(['Task', 'Runner', 'Turn', 'Phase', 'Connect start ms', 'Headers ms', 'CLI init ms', 'First event ms', 'First visible text ms', 'Reason'],
+      results.flatMap(r => r.turns.map((t, i) => [r.task, label(r), String(i + 1), t.phase,
+        num(t.connectStartMs), num(t.headersReceivedMs), num(t.cliInitMs), num(t.firstEventMs),
+        num(t.firstVisibleTextMs), t.reason ?? '—']))),
   ];
   const followups = results.filter(r => r.task === 'multi-turn-followup');
   if (followups.length) {
@@ -129,13 +134,15 @@ export function markdown(report: Report) {
   }
   const wire = results.filter(r => r.runner === 'rokbot');
   if (wire.length) {
-    lines.push('## Host wire measurements', table(['Task', 'Backend', 'Turn', 'System bytes', 'Tools', 'Schema bytes', 'TTFT ms', 'Duplicates'],
+    lines.push('## Host wire measurements', table(['Task', 'Backend', 'Turn', 'System bytes', 'Tools', 'Schema bytes', 'System + schema bytes', 'TTFT ms', 'Duplicates'],
       wire.flatMap(r => r.turns.map((t, i) => [r.task, r.backend, String(i + 1), num(t.systemBytes),
-        num(t.toolCount), num(t.toolBytes), num(t.ttftMs), num(t.duplicates)]))));
+        num(t.toolCount), num(t.toolBytes), num(t.systemBytes != null && t.toolBytes != null ? t.systemBytes + t.toolBytes : null),
+        num(t.ttftMs), num(t.duplicates)]))));
   }
   lines.push('## Measurement notes',
     '- Pass rates include every attempted task, including timeouts and unavailable runners. Tasks outside a selected subset are unmeasured. A dash means unavailable or inapplicable.\n' +
     '- Wall time sums runner turns, excluding fixture preparation, Host setup and independent verification. First progress and first text (TTFT) refer to turn one and average observed values across tasks. CLI progress excludes initialization.\n' +
+    '- Phase times are offsets from each turn start. In-process Host runs observe provider fetch start, headers, first model event and first visible text across all requests. Host TTFT measures the first visible chat message. CLIs and existing Hosts expose only event timings. CLI init alone does not confirm upstream dispatch.\n' +
     '- Input includes cache reads and writes. KV hit is the ratio of summed reported reads to summed input. Missing usage stays unknown. Codex CLI 0.175 reports cumulative counters on resume. Turn two uses the difference, with original counters retained in JSON. The hit rate covers the full turn and cannot identify which prefix was reused.\n' +
     '- CLI duplicates count repeated tool names and arguments. Host duplicates count repeated assistant messages. Host steps count provider requests, Claude steps use num_turns. Codex exposes tool items but no comparable step count.\n' +
     '- Host wire sizes describe the first request of each turn. The Host allows scoped file tools and denies shell execution. Independent verifiers run the tests for all runners. CLI permissions and startup costs differ.\n' +

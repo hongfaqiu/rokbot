@@ -2,7 +2,7 @@ import type { BotToolPermissions, ToolPermissionLevel } from '@rokbot/protocol';
 import { HOST_LOCAL_COMPUTER_ID } from '../../box/host-cua-driver.js';
 import { getHostGuiCapabilityRevision } from '../../box/host-os-drivers.js';
 import { getPluginEngine } from '../../plugins/engine.js';
-import { observeToolPolicyRevision } from '../../storage/tool-policy-revision.js';
+import { observeToolPolicyRevision, prepareToolCallerLookup } from '../../storage/tool-policy-revision.js';
 import { COMPUTER_DRIVER_TOOL_NAME, COMPUTER_DRIVER_TOOL_SPEC, NATIVE_COMPUTER_TOOLS } from '../computer-tools.js';
 import { isOasisAvailable } from '../oasis-browser.js';
 import { resolveEffectiveProactiveCallEnabled } from '../proactive.js';
@@ -19,9 +19,10 @@ type LookupOptions = { conversationAgentId?: string; userId?: string; modelSuppo
 
 const OASIS_TOOL_NAMES = new Set(['oasis_browse', 'oasis_act', 'oasis_print_pdf', 'oasis_render_png']);
 
-function listingCapabilities(runner: ToolRunnerAccess, agentId: string, opts?: LookupOptions) {
-  const targetUserId = opts?.userId ?? runner.db.getAgentRecord(agentId)?.ownerUserId;
-  const targetRole = targetUserId && runner.db.getUserById(targetUserId)?.role === 'admin' ? 'admin' : 'member';
+function listingCapabilities(
+  runner: ToolRunnerAccess, agentId: string, opts?: LookupOptions, caller = prepareToolCallerLookup(runner.db.db),
+) {
+  const { targetUserId, targetRole } = caller(agentId, opts?.userId);
   const relay = runner.cuaRelay;
   const computerEnabled = relay?.isComputerControlEnabled() === true;
   return {
@@ -78,6 +79,13 @@ function resolveToolListing(
   );
   const botPerms = runner.connectors?.getBotToolPermissions(agentId);
   let boxDefault: ToolPermissionLevel | null | undefined;
+  const canListBoxTool = (name: string): boolean => {
+    if (!botPerms) return true;
+    const explicit = botPerms.tools[name] ?? botPerms.tools[`box__${name}`] ?? botPerms.tools[`conn_box__${name}`];
+    if (explicit) return explicit !== 'deny';
+    if (boxDefault === undefined) boxDefault = boxListingDefault(runner, agentId, targetUserId, botPerms);
+    return boxDefault !== 'deny';
+  };
   const convForCallCheck = runner.db.getAgentRecord(opts?.conversationAgentId ?? agentId);
   const allowCallUser =
     Boolean(convForCallCheck && !convForCallCheck.isGroup) &&
@@ -97,14 +105,15 @@ function resolveToolListing(
     .filter((s) => {
       // Box-policy kernel tools follow the full box permission chain, so a bot
       // with defaultLevel: deny does not see tools its calls would be blocked on.
-      if (!botPerms || !isBoxPolicyKernelTool(s.name)) return true;
-      const explicit =
-        botPerms.tools[s.name] ??
-        botPerms.tools[`box__${s.name}`] ??
-        botPerms.tools[`conn_box__${s.name}`];
-      if (explicit) return explicit !== 'deny';
-      if (boxDefault === undefined) boxDefault = boxListingDefault(runner, agentId, targetUserId, botPerms);
-      return boxDefault !== 'deny';
+      if (!isBoxPolicyKernelTool(s.name)) return true;
+      if (!canListBoxTool(s.name)) return false;
+      // Batch calls also require permission for each constituent operation.
+      // Current boxd cannot guarantee no-follow opens or reject hard links.
+      if (s.name === 'box_read_files') return caps.boxMode === 'host' && canListBoxTool('box_read_file');
+      if (s.name === 'box_apply_edits') {
+        return caps.boxMode === 'host' && (canListBoxTool('box_write_file') || canListBoxTool('box_edit_file'));
+      }
+      return true;
     })
     .map((s) => adaptToolSpecForExecutionEnv(s, caps));
   const seen = new Set(specs.map((s) => s.name));
@@ -210,6 +219,7 @@ export const TOOL_LOOKUP_CACHE_LIMIT = 8;
 export class ToolLookupCache {
   private readonly entries = new Map<string, CachedListing>();
   private readRevision?: () => string;
+  private readCaller?: ReturnType<typeof prepareToolCallerLookup>;
   private policyRevision?: string;
 
   invalidate(agentId?: string): void {
@@ -226,7 +236,8 @@ export class ToolLookupCache {
     this.readRevision ??= observeToolPolicyRevision(db);
     const conversationId = opts?.conversationAgentId ?? agentId;
     const scope = JSON.stringify([agentId, conversationId, opts?.userId, opts?.modelSupportsVision === true]);
-    const live = listingCapabilities(runner, agentId, opts);
+    this.readCaller ??= prepareToolCallerLookup(db);
+    const live = listingCapabilities(runner, agentId, opts, this.readCaller);
     const activated = runner.getHooks().getActivatedDeferredToolsFn?.(conversationId);
     const triggers = getPluginEngine(runner.db).getTriggerEngine();
     // DB policy includes model, persona, skills, memory settings, box bindings,
@@ -240,6 +251,8 @@ export class ToolLookupCache {
       this.entries.clear();
       this.policyRevision = policyRevision;
     }
+    // The cached value is the full permitted catalog. Static default sets are
+    // partitioned afterwards. Only live activation varies per conversation.
     const revision = JSON.stringify([live, activated && [...activated].sort()]);
     let entry = this.entries.get(scope);
     if (entry?.revision !== revision) {

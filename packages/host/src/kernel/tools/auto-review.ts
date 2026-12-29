@@ -11,6 +11,7 @@ import { type ApprovalCheck, buildActionSignature, type ToolRunnerAccess } from 
 export { getToolsForAgent } from './tool-lookup.js';
 
 export function isReadOnlyTool(runner: ToolRunnerAccess, agentId: string, toolName: string, args?: Record<string, unknown>, opts?: { userId?: string }): boolean {
+  if (toolName === 'box_apply_edits') return false;
   if (READ_ONLY_CONCURRENT_TOOLS.has(toolName)) return true;
   if (
     toolName === 'box_gui_action' &&
@@ -41,10 +42,43 @@ export function isReadOnlyTool(runner: ToolRunnerAccess, agentId: string, toolNa
   return false;
 }
 
+function hasGrant(runner: ToolRunnerAccess, agentId: string, sig: string, legacySig = sig) {
+  return runner.db.db.prepare(
+    `SELECT id FROM approvals
+     WHERE agent_id = ? AND action_signature IN (?, ?) AND status = 'always-allowed' AND always_allow_until_ms > ?
+     LIMIT 1`,
+  ).get(agentId, sig, legacySig, Date.now());
+}
+
 export function checkAutoReview(runner: ToolRunnerAccess, agentId: string, userId: string, toolName: string, args: Record<string, unknown>, requestId?: string, conversationAgentId?: string): ApprovalCheck {
+  const isBatch = toolName === 'box_read_files' || toolName === 'box_apply_edits';
+  const batch = checkAction(runner, agentId, userId, toolName, args, requestId, conversationAgentId, isBatch);
+  if (batch.blocked || !isBatch) return batch;
+  // Check current policy on every item before considering an exact batch grant.
+  const reading = toolName === 'box_read_files';
+  const items = reading ? args.paths : args.edits;
+  if (!Array.isArray(items) || items.length > 10) return batch; // rejected by the executor
+  let review = batch;
+  for (const item of items) {
+    const entry: Record<string, unknown> = reading ? { path: item } : item;
+    if (!entry || typeof entry !== 'object') continue;
+    const single = reading ? 'box_read_file' : 'content' in entry ? 'box_write_file' : 'box_edit_file';
+    const check = checkAction(runner, agentId, userId, single, entry, requestId, conversationAgentId, true);
+    if (check.blocked) return { ...check, actionSignature: batch.actionSignature };
+    if (check.required) review = { ...check, actionSignature: batch.actionSignature };
+  }
+  if (review.required && hasGrant(runner, agentId, batch.actionSignature)) {
+    runner.connectors?.recordAudit({
+      agentId, requestId, toolName, command: batch.actionSignature, decision: 'allow', reason: '24h always-allow grant',
+    });
+    return { ...batch, required: false };
+  }
+  return review;
+}
+
+function checkAction(runner: ToolRunnerAccess, agentId: string, userId: string, toolName: string, args: Record<string, unknown>, requestId?: string, conversationAgentId?: string, inBatch = false): ApprovalCheck {
   const settings = runner.db.getHostSettings(userId);
   const sig = buildActionSignature(toolName, args);
-  const legacySig = `${toolName}:${JSON.stringify(args)}`;
 
   if (runner.getHooks().planMode?.isToolBlockedByPlanMode(conversationAgentId ?? agentId, toolName, args)) {
     return {
@@ -86,15 +120,7 @@ export function checkAutoReview(runner: ToolRunnerAccess, agentId: string, userI
   }
 
   // Check 24h always-allow grant on this Bot (matches reusable signature or legacy exact signature)
-  const now = Date.now();
-  const grant = runner.db.db
-    .prepare(
-      `SELECT id FROM approvals
-       WHERE agent_id = ? AND action_signature IN (?, ?) AND status = 'always-allowed' AND always_allow_until_ms > ?
-       LIMIT 1`,
-    )
-    .get(agentId, sig, legacySig, now);
-  if (grant) {
+  if (!inBatch && hasGrant(runner, agentId, sig, `${toolName}:${JSON.stringify(args)}`)) {
     runner.connectors?.recordAudit({
       agentId,
       requestId,
@@ -245,7 +271,8 @@ export function checkAutoReview(runner: ToolRunnerAccess, agentId: string, userI
         return { required: false, approvalType: 'local-tool-permission', actionSignature: sig };
       }
       const botPerms = runner.connectors.getBotToolPermissions(agentId);
-      const explicitAsk = botPerms.tools[toolName] === 'ask' || res.ruleId !== null;
+      const explicitAsk = (botPerms.tools[toolName] ?? botPerms.tools[`box__${toolName}`] ??
+        botPerms.tools[`conn_box__${toolName}`]) === 'ask' || res.ruleId !== null;
       if (!isReadOnly || explicitAsk) {
         return {
           required: true,

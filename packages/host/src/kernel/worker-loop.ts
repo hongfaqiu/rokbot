@@ -1,3 +1,4 @@
+import path from 'node:path';
 import type { ScenarioKey } from '@rokbot/protocol';
 import type { ConnectorsManager } from '../connectors/manager.js';
 import type { HostDatabase } from '../storage/db.js';
@@ -260,6 +261,19 @@ export class WorkerLoop {
     const subStartedAtMs = Date.now();
     let activeWorktree: WorktreeInfo | undefined = params.existingWorktree;
     let worktreeDiff: { changedFiles: string[]; diffStat: string } | undefined;
+    const worktreeArgs = ({ name, arguments: args }: ToolCall) => {
+      const root = activeWorktree?.worktreePath;
+      if (!root) return args;
+      const rebase = (file: unknown) => typeof file === 'string' && file && !path.isAbsolute(file)
+        ? root + path.sep + file : file;
+      if (name === 'box_read_files' && Array.isArray(args.paths)) {
+        return { ...args, paths: args.paths.map(rebase) };
+      }
+      if (name === 'box_apply_edits' && Array.isArray(args.edits)) {
+        return { ...args, edits: args.edits.map(e => e && typeof e === 'object' ? { ...e, path: rebase(e.path) } : e) };
+      }
+      return worktreePathArgs.has(name) && !args.cwd ? { ...args, cwd: root } : args;
+    };
 
     const persistSession = (
       subId: string,
@@ -718,16 +732,14 @@ export class WorkerLoop {
                 }
                 toolCalls.push(event.call);
                 if (!excludedTools.has(event.call.name)) {
+                  const pfArgs = worktreeArgs(event.call);
                   const preRev = this.deps.tools.checkAutoReview(
                     speaker.id,
                     params.userId,
                     event.call.name,
-                    event.call.arguments,
+                    pfArgs,
                   );
                   const canPf = !preRev.required && !preRev.blocked && !ctx.signal.aborted;
-                  const pfArgs = activeWorktree && worktreePathArgs.has(event.call.name) && !event.call.arguments.cwd
-                    ? { ...event.call.arguments, cwd: activeWorktree.worktreePath }
-                    : event.call.arguments;
                   subPrefetcher.maybePrefetch(event.call, canPf, () =>
                     this.deps.tools.execute(speaker.id, params.userId, event.call.name, pfArgs, {
                       conversationAgentId: conv.id,
@@ -921,10 +933,7 @@ export class WorkerLoop {
                     },
                   };
                 }
-                const effectiveArgs =
-                  activeWorktree && worktreePathArgs.has(tc.name) && !tc.arguments.cwd
-                    ? { ...tc.arguments, cwd: activeWorktree.worktreePath }
-                    : tc.arguments;
+                const effectiveArgs = worktreeArgs(tc);
                 let review = this.deps.tools.checkAutoReview(speaker.id, params.userId, tc.name, effectiveArgs);
                 let reviewMeta:
                   | {
@@ -947,6 +956,7 @@ export class WorkerLoop {
                     tc.name === 'box_write_file' ||
                     tc.name === 'box_edit_file' ||
                     tc.name === 'box_apply_patch' ||
+                    tc.name === 'box_apply_edits' ||
                     (tc.name === 'box_gui_action' && !isReadOnlyBoxGuiSub))
                 ) {
                   const llmReview = await classifyAutoReviewAction({

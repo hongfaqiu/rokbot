@@ -11,6 +11,7 @@ import { uuid } from '../../util/ids.js';
 import { scrubSecrets } from '../../util/vault-crypto.js';
 import { mapComputerWindowOperation, resolveNormalizedCoordinates, translateNativeStepToLegacyCua } from '../computer-tools.js';
 import { capturePreWriteSnapshot, readCurrentFileState, sha256Buffer } from '../engine/fs-guard.js';
+import { executeBatchFiles } from './batch-files.js';
 import { saveScreenAttachment } from './box-gui.js';
 import { BOX_UNCONFIGURED_MSG, BOX_DISABLED_MSG } from './policy.js';
 import type { ToolExecutionResult, ToolExecOpts, ToolRunnerAccess } from './types.js';
@@ -316,6 +317,8 @@ export async function execBoxCuaTool(
   }
 
   if (
+    toolName === 'box_read_files' ||
+    toolName === 'box_apply_edits' ||
     toolName === 'box_read_file' ||
     toolName === 'box_write_file' ||
     toolName === 'box_edit_file' ||
@@ -338,6 +341,9 @@ export async function execBoxCuaTool(
     }
     try {
       const outcome = await runner.withBoxClientRetry(convId, userId, async (client): Promise<ToolExecutionResult> => {
+        if (toolName === 'box_read_files' || toolName === 'box_apply_edits') {
+          return executeBatchFiles(runner, client, convId, userId, toolName, args, opts);
+        }
         if (toolName === 'box_read_file') {
           const filePath = String(args.path ?? '');
           const offset = typeof args.offset === 'number' ? Math.max(0, Math.floor(args.offset)) : 0;

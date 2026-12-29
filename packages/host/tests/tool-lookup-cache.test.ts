@@ -4,7 +4,8 @@ import Database from 'better-sqlite3';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { clearHostGuiCapabilityCache } from '../src/box/host-os-drivers.js';
 import { TOOL_LOOKUP_CACHE_LIMIT } from '../src/kernel/tools/tool-lookup.js';
-import { partitionDeferredTools } from '../src/kernel/engine/deferred-tools.js';
+import { DEMO_ONLY_TOOL_NAMES } from '../src/kernel/tools/types.js';
+import { formatDeferredToolCatalog, partitionDeferredTools } from '../src/kernel/engine/deferred-tools.js';
 import { sortToolsDeterministically } from '../src/kernel/providers/canonical-json.js';
 import type { FetchLike } from '../src/kernel/providers/types.js';
 import { getPluginEngine } from '../src/plugins/engine.js';
@@ -36,6 +37,50 @@ function setup(fetchImpl?: FetchLike) {
 }
 
 describe('ToolRunner resolved tool catalogs', () => {
+  it('keeps the initial Host wire under budget and only activates requested schemas', async () => {
+    const { runner, tools, userId } = setup();
+    const partition = () => partitionDeferredTools(
+      tools().filter(t => !DEMO_ONLY_TOOL_NAMES.has(t.name)),
+      runner.getHooks().getActivatedDeferredToolsFn!('main'), { enabled: true },
+    );
+    const cold = partition();
+    const wire = sortToolsDeterministically(cold.activeTools).map(spec => ({ type: 'function', function: spec }));
+    expect(Buffer.byteLength(JSON.stringify(wire))).toBeLessThanOrEqual(16_000);
+    const offered = wire.map(t => t.function.name);
+    expect(offered).toEqual(expect.arrayContaining([
+      'box_read_files', 'box_apply_edits', 'ReadSpilledOutput', 'ToolSearch', 'CreateTrackedTasks', 'UpdateTrackedTasks',
+      'DispatchWorkerTask',
+    ]));
+    const catalog = formatDeferredToolCatalog(cold.deferredCatalog);
+    for (const name of ['emit_user_form', 'emit_widget', 'box_apply_patch', 'render_pdf', 'ReactToMessage', 'box_mkdir']) {
+      expect(offered).not.toContain(name);
+      expect(catalog).toContain(`\`${name}\``);
+    }
+    const result = await runner.execute('main', userId, 'ToolSearch', { names: ['emit_user_form'] });
+    expect(result.output).toMatchObject({ activated: ['emit_user_form'] });
+    const warm = partition().activeTools;
+    expect(warm.filter(t => !offered.includes(t.name))).toEqual([cold.deferredTools.find(t => t.name === 'emit_user_form')]);
+    expect(warm.filter(t => t.name !== 'emit_user_form')).toEqual(cold.activeTools);
+  });
+
+  it('refreshes batch listings on constituent permission and workspace changes', () => {
+    const { server, names } = setup();
+    const batches = () => names().filter(n => n === 'box_read_files' || n === 'box_apply_edits');
+    expect(batches()).toHaveLength(2);
+    server.connectors.setBotToolPermissions('main', {
+      tools: { conn_box__box_read_file: 'deny', box__box_edit_file: 'deny' },
+    });
+    expect(batches()).toEqual(['box_apply_edits']);
+    server.connectors.setBotToolPermissions('main', { tools: { box_write_file: 'deny' } });
+    expect(batches()).toEqual([]);
+    server.connectors.setBotToolPermissions('main', { tools: { box_write_file: 'allow', box_read_file: 'allow' } });
+    expect(batches()).toHaveLength(2);
+    server.boxManager.updateConfig({ mode: 'local' });
+    expect(batches()).toEqual([]);
+    server.boxManager.setBotBinding('main', 'none');
+    expect(batches()).toEqual([]);
+  });
+
   it('skips resolution on primed hits, preserves byte order and isolates mutable list copies', () => {
     const { server, runner, tools } = setup();
     const resolve = vi.spyOn(server.connectors, 'listEnabledConnectorTools');
@@ -104,6 +149,24 @@ describe('ToolRunner resolved tool catalogs', () => {
     expect(names()).toContain('box_exec');
     server.db.setHostSettings(userId, 'admin', { localToolPermission: 'never' });
     expect(names()).not.toContain('box_exec');
+  });
+
+  it('checks live owner and caller roles on primed lookups without fetching full user records', () => {
+    const { server, runner, userId, tools } = setup();
+    const list = vi.spyOn(server.connectors, 'listEnabledConnectorTools');
+    const implicit = () => runner.getToolsForAgent('main');
+    implicit();
+    expect(list).toHaveBeenLastCalledWith({ userId, role: 'admin' });
+    tools();
+    const fullUser = vi.spyOn(server.db, 'getUserById');
+    tools();
+    implicit();
+    expect(fullUser).not.toHaveBeenCalled();
+    server.db.db.prepare("UPDATE users SET role = 'member' WHERE id = ?").run(userId);
+    tools();
+    expect(list).toHaveBeenLastCalledWith({ userId, role: 'member' });
+    implicit();
+    expect(list).toHaveBeenLastCalledWith({ userId, role: 'member' });
   });
 
   it('rebuilds after ToolSearch activates a deferred schema in just one conversation', async () => {
