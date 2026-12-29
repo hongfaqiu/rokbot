@@ -23,10 +23,13 @@ import {
   filterToolsForWorkerDomain,
   formatSemanticToolStep,
   partitionDeferredTools,
+  rebaseWorktreePath,
+  rebaseWorktreeToolArgs,
   StreamingToolPrefetcher,
   summarizeToolDetail,
   summarizeWorktreeDiff,
   TurnStateHandle,
+  WorktreePathEscapeError,
   type ContextCacheTracker,
   type SubagentRuntime,
   type SummarizationOrchestrator,
@@ -36,6 +39,8 @@ import {
   type SubagentRecord,
   type WorktreeInfo,
 } from './engine/index.js';
+
+export { rebaseWorktreePath, rebaseWorktreeToolArgs, WorktreePathEscapeError };
 import { buildByteExactForkMessages, computeToolsSchemaDigest, verifyForkPrefixParity } from './engine/fork-prefix.js';
 import type { PromptAssembler, PromptRole } from './prompt-assembler.js';
 import { isInputTokenLimitError } from './providers/index.js';
@@ -245,36 +250,19 @@ export class WorkerLoop {
       'emit_user_form',
       'RunRalphLoop',
     ]);
-    const worktreePathArgs = new Set([
-      'box_exec',
-      'await_shell',
-      'box_read_file',
-      'box_write_file',
-      'box_edit_file',
-      'box_list_files',
-      'box_mkdir',
-      'box_glob',
-      'box_grep',
-    ]);
-
     let subToolCount = 0;
     let totalSubTokens = 0;
     let subStepsCompleted = 0;
     const subStartedAtMs = Date.now();
     let activeWorktree: WorktreeInfo | undefined = params.existingWorktree;
+    let worktreeMainWorkspaceRoot: string | undefined;
     let worktreeDiff: { changedFiles: string[]; diffStat: string } | undefined;
     const worktreeArgs = ({ name, arguments: args }: ToolCall) => {
       const root = activeWorktree?.worktreePath;
       if (!root) return args;
-      const rebase = (file: unknown) => typeof file === 'string' && file && !path.isAbsolute(file)
-        ? root + path.sep + file : file;
-      if (name === 'box_read_files' && Array.isArray(args.paths)) {
-        return { ...args, paths: args.paths.map(rebase) };
-      }
-      if (name === 'box_apply_edits' && Array.isArray(args.edits)) {
-        return { ...args, edits: args.edits.map(e => e && typeof e === 'object' ? { ...e, path: rebase(e.path) } : e) };
-      }
-      return worktreePathArgs.has(name) && !args.cwd ? { ...args, cwd: root } : args;
+      return rebaseWorktreeToolArgs(name, args, root, {
+        ...(worktreeMainWorkspaceRoot ? { mainWorkspaceRoot: worktreeMainWorkspaceRoot } : {}),
+      });
     };
 
     const persistSession = (
@@ -392,6 +380,13 @@ export class WorkerLoop {
           } catch {
             // Non-git workspace or worktree error: fall back cleanly to normal workspace
           }
+        }
+        if (activeWorktree) {
+          worktreeMainWorkspaceRoot =
+            activeWorktree.repoRoot &&
+            path.resolve(activeWorktree.repoRoot) !== path.resolve(activeWorktree.worktreePath)
+              ? activeWorktree.repoRoot
+              : boxEnv.boxWorkspaceRoot;
         }
 
         const worktreeNotice = activeWorktree
@@ -767,17 +762,25 @@ export class WorkerLoop {
                 }
                 toolCalls.push(event.call);
                 if (!excludedTools.has(event.call.name)) {
-                  const pfArgs = worktreeArgs(event.call);
-                  const preRev = this.deps.tools.checkAutoReview(
-                    speaker.id,
-                    params.userId,
-                    event.call.name,
-                    pfArgs,
-                  );
-                  const canPf = !preRev.required && !preRev.blocked && !ctx.signal.aborted;
-                  subPrefetcher.maybePrefetch(event.call, canPf, () =>
-                    this.deps.tools.execute(speaker.id, params.userId, event.call.name, pfArgs, toolOptions),
-                  );
+                  let pfArgs: Record<string, unknown> | null = null;
+                  try {
+                    pfArgs = worktreeArgs(event.call);
+                  } catch {
+                    // Reject escaping worktree paths cleanly during tool execution.
+                  }
+                  if (pfArgs) {
+                    const preRev = this.deps.tools.checkAutoReview(
+                      speaker.id,
+                      params.userId,
+                      event.call.name,
+                      pfArgs,
+                    );
+                    const canPf = !preRev.required && !preRev.blocked && !ctx.signal.aborted;
+                    const argsForPrefetch = pfArgs;
+                    subPrefetcher.maybePrefetch(event.call, canPf, () =>
+                      this.deps.tools.execute(speaker.id, params.userId, event.call.name, argsForPrefetch, toolOptions),
+                    );
+                  }
                 }
               } else if (event.type === 'usage') {
                 sawUsage = true;
@@ -923,10 +926,16 @@ export class WorkerLoop {
               maxConcurrency: 8,
               isConcurrentSafe: (tc) => {
                 if (excludedTools.has(tc.name)) return false;
-                if (!this.deps.tools.isReadOnlyTool(speaker.id, tc.name, tc.arguments, { userId: params.userId })) {
+                let effArgs: Record<string, unknown>;
+                try {
+                  effArgs = worktreeArgs(tc);
+                } catch {
                   return false;
                 }
-                const pre = this.deps.tools.checkAutoReview(speaker.id, params.userId, tc.name, tc.arguments);
+                if (!this.deps.tools.isReadOnlyTool(speaker.id, tc.name, effArgs, { userId: params.userId })) {
+                  return false;
+                }
+                const pre = this.deps.tools.checkAutoReview(speaker.id, params.userId, tc.name, effArgs);
                 return !pre.required && !pre.blocked;
               },
               executeOne: async (tc) => {
@@ -964,7 +973,30 @@ export class WorkerLoop {
                     },
                   };
                 }
-                const effectiveArgs = worktreeArgs(tc);
+                let effectiveArgs: Record<string, unknown>;
+                try {
+                  effectiveArgs = worktreeArgs(tc);
+                } catch (err) {
+                  return {
+                    status: 'completed',
+                    outcome: {
+                      toolCall: tc,
+                      index: 0,
+                      result: {
+                        execRes: {
+                          output: {
+                            error: err instanceof Error ? err.message : String(err),
+                            code: err instanceof WorktreePathEscapeError ? err.code : 'invalid_worktree_path',
+                            toolName: tc.name,
+                          },
+                          isError: true,
+                        },
+                      },
+                      isError: true,
+                      classification: 'permission',
+                    },
+                  };
+                }
                 let review = this.deps.tools.checkAutoReview(speaker.id, params.userId, tc.name, effectiveArgs);
                 let reviewMeta:
                   | {

@@ -94,6 +94,7 @@ export async function deliverOutboundWebhook(
         'X-RokBot-Delivery': deliveryId,
       },
       body: bodyStr,
+      redirect: 'error',
       signal: AbortSignal.timeout(5000),
     });
     statusCode = res.status;

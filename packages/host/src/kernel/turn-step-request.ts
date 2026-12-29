@@ -118,6 +118,9 @@ export function prepareStepRequest(deps: StepRequestDeps, params: ToolInteractio
       )
     : null;
   const offeredTools = frontdeskResolved ? frontdeskResolved.offeredTools : partitionedTools.activeTools;
+  const hasDeferredTools = frontdeskResolved
+    ? frontdeskResolved.onDemandCatalog.length > 0
+    : partitionedTools.deferredActive;
   // Permitted direct calls do not change the schema. Only ToolSearch
   // explicitly activates additional schemas after permission filtering.
   const offeredToolNames = frontdeskResolved
@@ -138,6 +141,6 @@ export function prepareStepRequest(deps: StepRequestDeps, params: ToolInteractio
   );
   return {
     stepScenario, stepRouteSnapshot, stepEffortOverride, initialCandidate,
-    offeredTools, offeredToolNames, stepTools, stepCompactionSeq, plan,
+    offeredTools, offeredToolNames, hasDeferredTools, stepTools, stepCompactionSeq, plan,
   };
 }

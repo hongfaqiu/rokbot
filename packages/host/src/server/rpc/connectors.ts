@@ -1,4 +1,4 @@
-import type { ConnectorsManager } from '../../connectors/manager.js';
+import { isHostOnlyConnectorMeta, type ConnectorsManager } from '../../connectors/manager.js';
 import { notFound, optBool, optStr, str } from '../../util/http.js';
 import type { RpcCall } from './context.js';
 
@@ -21,21 +21,31 @@ export function getMcpToolPermissions({ deps, method, args, auth }: ConnectorCal
   return { ok: true, permissions };
 }
 
-export function list({ deps }: ConnectorCall): unknown {
+export function list({ deps, auth }: ConnectorCall): unknown {
+  const role: 'admin' | 'member' = auth.user.role === 'admin' ? 'admin' : 'member';
+  const allCatalog = deps.connectors.listCatalog();
   return {
     ok: true,
-    connectors: deps.connectors.listInstalled(),
-    catalog: deps.connectors.listCatalog(),
+    connectors: deps.connectors.listInstalledForUser(auth.user.id, role),
+    catalog:
+      role === 'admin'
+        ? allCatalog
+        : allCatalog.filter((c) => !isHostOnlyConnectorMeta({ id: c.id, kind: c.kind, category: c.category })),
   };
 }
 
-export function catalog({ deps, method, args }: ConnectorCall): unknown {
+export function catalog({ deps, method, args, auth }: ConnectorCall): unknown {
+  const role: 'admin' | 'member' = auth.user.role === 'admin' ? 'admin' : 'member';
+  const items = deps.connectors.listCatalog(
+    optStr(args, 'category', method),
+    optStr(args, 'query', method),
+  );
   return {
     ok: true,
-    items: deps.connectors.listCatalog(
-      optStr(args, 'category', method),
-      optStr(args, 'query', method),
-    ),
+    items:
+      role === 'admin'
+        ? items
+        : items.filter((c) => !isHostOnlyConnectorMeta({ id: c.id, kind: c.kind, category: c.category })),
   };
 }
 
@@ -122,12 +132,20 @@ export function agentsToolPermissionsSet({ deps, method, args, auth }: Connector
   );
 }
 
-export function getMcpState({ deps }: ConnectorCall): unknown {
-  return { servers: deps.connectors.listInstalled() };
+export function getMcpState({ deps, auth }: ConnectorCall): unknown {
+  const role: 'admin' | 'member' = auth.user.role === 'admin' ? 'admin' : 'member';
+  return { servers: deps.connectors.listInstalledForUser(auth.user.id, role) };
 }
 
-export function getMcpCatalog({ deps }: ConnectorCall): unknown {
-  return { items: deps.connectors.listCatalog() };
+export function getMcpCatalog({ deps, auth }: ConnectorCall): unknown {
+  const role: 'admin' | 'member' = auth.user.role === 'admin' ? 'admin' : 'member';
+  const items = deps.connectors.listCatalog();
+  return {
+    items:
+      role === 'admin'
+        ? items
+        : items.filter((c) => !isHostOnlyConnectorMeta({ id: c.id, kind: c.kind, category: c.category })),
+  };
 }
 
 export function installMcpEntry({ deps, args }: ConnectorCall): unknown {

@@ -75,7 +75,7 @@ describe('replyTo quoted message context injection', () => {
     const requests: Array<Array<{ role: string; content: unknown }>> = [];
     mock.setScript((body) => {
       requests.push(body.messages as Array<{ role: string; content: unknown }>);
-      return { text: '好的，我来查一下 Mac Mini 上的 host 更新状态。' };
+      return { text: '已查到：Mac Mini 上的 host 当前版本为 0.3.5。' };
     });
 
     server.kernel.sendPrompt({

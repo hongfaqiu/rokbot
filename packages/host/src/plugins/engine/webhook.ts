@@ -118,6 +118,7 @@ export async function fireWebhook(
         method: 'POST',
         headers,
         body: bodyStr,
+        redirect: 'error',
         signal: AbortSignal.timeout(15_000),
       },
       { delaysMs: [350] },

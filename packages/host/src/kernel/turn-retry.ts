@@ -6,6 +6,7 @@ import type { ChatHistory } from './chat-history.js';
 import { autoCompactionThreshold, compactMessagesInPlaceForOverflow } from './compaction.js';
 import {
   createFrontdeskEmptyResponseNudgePrompt, createLoopReminderMessage, createUnbackedPromiseNudgePrompt,
+  DEFERRED_TOOL_EMPTY_RESPONSE_NUDGE_PROMPT,
   detectPhantomDispatchText, EMPTY_RESPONSE_NUDGE_PROMPT, LENGTH_CONTINUATION_PROMPT,
   LENGTH_REASONING_TRUNCATION_PROMPT, promisesLaterReport, schedulesFutureWork,
   type BackgroundJobManager, type SubagentRecord, type SummarizationOrchestrator,
@@ -129,7 +130,11 @@ export function createTurnRetries(deps: TurnRetryDeps, params: {
     throw err;
   }
 
-  function settle(stream: StepStream, offeredToolNames: ReadonlySet<string>): 'retry' | 'stop' | 'tools' {
+  function settle(
+    stream: StepStream,
+    offeredToolNames: ReadonlySet<string>,
+    opts?: { hasDeferredTools?: boolean },
+  ): 'retry' | 'stop' | 'tools' {
     const { reply, toolCalls, loopDetected: stepLoopDetected, stopReason: stepStopReason } = stream;
     const raw = reply.draft.text;
     const stepCallsSendToUser = toolCalls.some((tc) => tc.name === 'SendToUser');
@@ -216,7 +221,9 @@ export function createTurnRetries(deps: TurnRetryDeps, params: {
         role: 'user',
         content: dualBrainEnabled
           ? createFrontdeskEmptyResponseNudgePrompt([...offeredToolNames])
-          : EMPTY_RESPONSE_NUDGE_PROMPT,
+          : opts?.hasDeferredTools
+            ? DEFERRED_TOOL_EMPTY_RESPONSE_NUDGE_PROMPT
+            : EMPTY_RESPONSE_NUDGE_PROMPT,
       });
       turnState.recordEmptyResponseRetry();
       return 'retry';
@@ -240,8 +247,9 @@ export function createTurnRetries(deps: TurnRetryDeps, params: {
       }
       addReminder({
         role: 'user',
-        content:
-          'Reminder: No tool call or background worker has been started yet. Do NOT reply with a promise to check later — actually invoke the needed tool(s) right now (or answer directly if no tool is needed).',
+        content: opts?.hasDeferredTools
+          ? 'Reminder: No tool call or background worker has been started yet (if you tried to call an on-demand/deferred tool without loading it first, the gateway stripped it). Load any needed deferred tool via `ToolSearch` first, then invoke the needed tool(s) right now — do NOT reply with a promise to check.'
+          : 'Reminder: No tool call or background worker has been started yet. Do NOT reply with a promise to check later — actually invoke the needed tool(s) right now (or answer directly if no tool is needed).',
       });
       return 'retry';
     }
