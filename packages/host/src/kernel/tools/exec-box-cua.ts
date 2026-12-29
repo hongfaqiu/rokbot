@@ -730,11 +730,16 @@ export async function execBoxCuaTool(
             client instanceof HostLocalBoxClient ? client.resolvePath(rawSearchPath) : rawSearchPath;
           const glob = typeof args.glob === 'string' && args.glob.trim() ? args.glob.trim() : '';
           const caseInsensitive = args.caseInsensitive === true;
+          const contextLines =
+            typeof args.contextLines === 'number' && Number.isFinite(args.contextLines)
+              ? Math.max(0, Math.min(20, Math.floor(args.contextLines)))
+              : 0;
           const maxResults =
             typeof args.maxResults === 'number' ? Math.max(1, Math.min(300, Math.floor(args.maxResults))) : 100;
           if (!pattern) return { output: { error: 'pattern is required' }, isError: true };
           const cmd = ['grep', '-rnE'];
           if (caseInsensitive) cmd.push('-i');
+          if (contextLines > 0) cmd.push('-C', String(contextLines));
           if (glob) cmd.push(`--include=${glob}`);
           cmd.push('--', pattern, searchPath);
           const res = await client.exec({ cmd, timeoutMs: 15_000 });

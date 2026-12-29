@@ -129,6 +129,38 @@ export function buildCohortSections(
       .replace(/^- 记忆区分单 Bot[^\n]*\n/m, '')
       .replace('**记忆、笔记、任务与例行任务**：`UpdateMemory`/`RecallMemory`；', '**笔记、任务与例行任务**：');
   }
+  const fileOnlyRestricted =
+    !params.isGroup &&
+    Array.isArray(params.permittedTools) &&
+    params.permittedTools.length > 0 &&
+    hasFileOnlyWorkspace(params.permittedTools.map((t) => ({ name: t.name, description: '', parameters: {}, source: t.source })));
+  if (role === 'parent' && !basePrompt.modified && Array.isArray(params.permittedTools)) {
+    const permitsAny = (...names: string[]) => names.some((n) => permitsBuiltin(params, n));
+    const hasConnectorTools = params.permittedTools.some(
+      (t) =>
+        t.name === 'request_connector_auth' ||
+        (t.source === 'connector' && !t.name.startsWith('box_') && t.name !== 'box_exec'),
+    );
+    const conditionalSections: Array<[RegExp, boolean]> = [
+      [/^## 3\. (?:Full RokBot platform capabilities|平台核心能力)$/m, !fileOnlyRestricted || (!permitsAny('ToolSearch') && baseContent.includes('ListNotes'))],
+      [/^## (?:Browser|浏览器)$/m, permitsAny('box_browser_navigate', 'box_browser_snapshot', 'box_browser_act', 'oasis_browse')],
+      [/^## 6\. (?:Debugging your computer|故障排查)$/m, !fileOnlyRestricted || permitsAny('HostSystemInfo', 'ReadBackgroundJob')],
+      [/^## 8\. (?:Files & media|文件、文档与多模态)$/m, permitsAny('GenerateImage', 'GenerateVideo', 'SendVoiceNote', 'CallUser', 'render_pdf', 'send_file', 'box_send_file', 'doc_extract_text', 'TranscribeAudio')],
+      [/^## 9\. (?:Cards & apps|画布与结构化卡片)$/m, permitsAny('render_card', 'canvas_create')],
+      [/^## 11\. Skills$/m, permitsAny('load_skill', 'UpdateSkill', 'ProposeSkillUpdate')],
+      [/^## 12\. Tasks & proactive routines$/m, permitsAny('CreateRoutine', 'ListRoutines')],
+      [/^## 13\. Vault$/m, permitsAny('vault_list_secrets', 'vault_get_secret_meta')],
+      [/^## 14\. Decisions$/m, permitsAny('emit_widget', 'emit_user_form')],
+      [/^## 16\. Delegation$/m, permitsAny('DispatchWorkerTask', 'spawn_subagent', 'Task')],
+      [/^## 17\. Teams$/m, permitsAny('message_agent', 'CreateGroupChat', 'PostToGroupChat')],
+      [/^## 19\. Never send email or messages unasked$/m, permitsAny('message_agent', 'PostToGroupChat') || hasConnectorTools],
+      [/^## RokBot app UI & settings links$/m, !fileOnlyRestricted && permitsAny('load_skill', 'request_connector_auth')],
+    ];
+    for (const [heading, keep] of conditionalSections) {
+      if (!keep) baseContent = replaceMarkdownSection(baseContent, heading, '');
+    }
+    baseContent = baseContent.replace(/\n{3,}/g, '\n\n').trim();
+  }
   const nativeUnavailable = params.permittedTools && params.cuaAvailable === false &&
     (params.boxMode === 'host' || !params.boxGuiAvailable);
   const shouldIncludeDesktopPlaybook = !nativeUnavailable && (
@@ -154,12 +186,6 @@ export function buildCohortSections(
   }
   sections.push({ tier: 'cohort', key: 'base_prompt', content: baseContent });
   sections.push({ tier: 'cohort', key: 'model_identity', content: modelIdentityContent(db, params, isZh) });
-
-  const fileOnlyRestricted =
-    !params.isGroup &&
-    Array.isArray(params.permittedTools) &&
-    params.permittedTools.length > 0 &&
-    hasFileOnlyWorkspace(params.permittedTools.map((t) => ({ name: t.name, description: '', parameters: {}, source: t.source })));
   if (
     role === 'parent' &&
     process.env.ROKBOT_TASK_PROGRESS_PROMPT !== '0' &&

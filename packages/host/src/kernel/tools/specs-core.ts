@@ -70,6 +70,7 @@ export const CORE_KERNEL_TOOL_SPECS: ToolSpec[] = [
               content: { type: 'string' },
               oldString: { type: 'string' },
               newString: { type: 'string' },
+              replaceAll: { type: 'boolean' },
               expectedSha256: { type: 'string' },
             },
             required: ['path'],
