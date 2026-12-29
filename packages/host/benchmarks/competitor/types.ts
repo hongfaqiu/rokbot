@@ -1,4 +1,4 @@
-export const taskIds = [
+export const coreTaskIds = [
   'bugfix-unit-test',
   'multi-file-refactor',
   'noisy-log-triage',
@@ -7,8 +7,16 @@ export const taskIds = [
   'multi-turn-followup',
 ] as const;
 
+export const taskIds = [
+  ...coreTaskIds,
+  'large-codebase-search',
+  'deep-multi-turn-kv-4turn',
+  'parallel-fanout-read-synthesis',
+  'incremental-test-fix-loop',
+] as const;
+export const suites = { core6: coreTaskIds, full10: taskIds };
 export type TaskId = (typeof taskIds)[number];
-export const runners = ['rokbot', 'codex', 'claude'] as const;
+export const runners = ['rokbot', 'claude', 'codex', 'omp', 'opencode'] as const;
 export type Runner = (typeof runners)[number];
 export type Status = 'PASS' | 'FAIL' | 'TIMEOUT' | 'UNAVAILABLE';
 export type ApiFormat = 'openai' | 'anthropic';
@@ -18,6 +26,7 @@ export interface Workspace {
   dir: string;
   prompts: string[];
   before: Record<string, string>;
+  beforeSummary?: Record<string, string>;
   canary?: { path: string; value: string };
   cleanup(): void;
 }
@@ -37,6 +46,7 @@ export interface Verdict {
 export interface RunnerOptions {
   mock: boolean;
   timeoutMs: number;
+  signal?: AbortSignal;
   model?: string;
   effort?: string;
   baseUrl?: string;
@@ -112,6 +122,7 @@ export interface TurnResult extends Metrics, PhaseTimings {
 export type UsageCounters = Pick<Metrics, 'inputTokens' | 'cachedTokens' | 'cacheWriteTokens' | 'outputTokens' | 'reasoningTokens'>;
 
 export interface ScoredTurn extends Metrics, PhaseTimings {
+  model?: string;
   apiFormat?: ApiFormat | null;
   toolDeltas?: ToolDelta[];
   reportedSessionUsage?: UsageCounters;
