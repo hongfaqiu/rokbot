@@ -266,11 +266,16 @@ export function probePathAccess(
     const isDirectory = fs.statSync(candidate, { throwIfNoEntry: false })?.isDirectory();
     const folder = isDirectory ? candidate : path.dirname(candidate);
     const realFolder = resolveLongestExistingRealPath(folder);
+    const workspaceRealRoot = resolveLongestExistingRealPath(cfg.workspaceRoot);
+    // Granting a strict ancestor of the bot's own workspace widens out of isolation to siblings.
+    const isWorkspaceAncestor = isSubPathOrSame(workspaceRealRoot, realFolder) && realFolder !== workspaceRealRoot;
     // A file symlink pointing outside this folder would still be denied after a grant.
+    // Return the canonical real folder so symlink retargeting cannot transfer consent.
     const promptable = path.dirname(realFolder) !== realFolder &&
+      !isWorkspaceAncestor &&
       isSubPathOrSame(resolved, realFolder) &&
       (cfg.grantableRoots ?? []).some((root) => isSubPathOrSame(realFolder, resolveLongestExistingRealPath(root)));
-    return { allowed: false, promptable, folder, resolved };
+    return { allowed: false, promptable, folder: realFolder, resolved };
   } catch {
     // Invalid input, protected paths and unresolved links must never trigger a prompt.
     return { allowed: false, promptable: false, folder: '', resolved };

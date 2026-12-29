@@ -26,6 +26,8 @@ export async function execBoxCuaTool(
   opts?: ToolExecOpts,
 ): Promise<ToolExecutionResult | null> {
   const hooks = runner.getHooks();
+  // Group rooms route approval checks and path grants to the speaker bot, so box execution must use the same identity.
+  const boxAgentId = convId !== agentId && Boolean(runner.db.getAgentRecord(convId)?.isGroup) ? agentId : convId;
   if (toolName === 'box_exec' || toolName === 'await_shell') {
     const cmd = String(args.command ?? 'echo ok');
     const secretCheck = detectHostSecretScanCommand(cmd);
@@ -43,7 +45,7 @@ export async function execBoxCuaTool(
       (typeof args.timeoutMs !== 'number' || args.timeoutMs > autoPromoteMs) &&
       hooks.getExecutionMode?.(convId, userId) === 'adaptive';
     if (hooks.backgroundJobs && (args.background === true || canPromote)) {
-      const hostClient = runner.boxManager.getClientForAgent(convId, userId);
+      const hostClient = runner.boxManager.getClientForAgent(boxAgentId, userId);
       if (hostClient instanceof HostLocalBoxClient) {
         const sessionState = sessionId ? hooks.shellSessions?.get(convId, sessionId) : undefined;
         let prepared;
@@ -115,7 +117,7 @@ export async function execBoxCuaTool(
     const effectiveCwd = typeof args.cwd === 'string' ? args.cwd : wrapped?.cwd;
     const effectiveEnv = wrapped ? { ...wrapped.env, ...env } : env;
     try {
-      const execOutcome = await runner.withBoxClientRetry(convId, userId, (client) =>
+      const execOutcome = await runner.withBoxClientRetry(boxAgentId, userId, (client) =>
         client.exec(
           {
             cmd: effectiveCmd,
@@ -204,14 +206,14 @@ export async function execBoxCuaTool(
       } else if (resolvedLocal.startsWith(path.resolve(runner.db.agentsDir) + path.sep)) {
         return { output: { error: 'access denied to other agent storage' }, isError: true };
       } else {
-        const resolvedForSend = runner.boxManager.resolveBoxForAgent(convId, userId);
+        const resolvedForSend = runner.boxManager.resolveBoxForAgent(boxAgentId, userId);
         if (resolvedForSend.kind === 'none') {
           return { output: { error: BOX_DISABLED_MSG }, isError: true };
         }
         if (resolvedForSend.kind === 'unavailable' && resolvedForSend.errorCode === 'E_BOX_UNAVAILABLE') {
           return { output: { error: `${resolvedForSend.errorCode}: ${resolvedForSend.reason ?? 'Bound box is unavailable'}`, code: resolvedForSend.errorCode }, isError: true };
         }
-        const readForSend = await runner.withBoxClientRetry(convId, userId, async (client) => {
+        const readForSend = await runner.withBoxClientRetry(boxAgentId, userId, async (client) => {
           const hash = createHash('sha256');
           const fd = fs.openSync(absPath, 'w');
           let offset = 0;
@@ -340,7 +342,7 @@ export async function execBoxCuaTool(
       };
     }
     try {
-      const outcome = await runner.withBoxClientRetry(convId, userId, async (client): Promise<ToolExecutionResult> => {
+      const outcome = await runner.withBoxClientRetry(boxAgentId, userId, async (client): Promise<ToolExecutionResult> => {
         if (toolName === 'box_read_files' || toolName === 'box_apply_edits') {
           return executeBatchFiles(runner, client, convId, userId, toolName, args, opts);
         }

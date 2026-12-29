@@ -43,6 +43,7 @@ export function pathAccessApprovalReview(
   if (!PATH_SCOPED_TOOLS.has(toolName)) return null;
   const rawPath = toolName === 'box_exec' || toolName === 'await_shell' ? args.cwd : args.path;
   if (typeof rawPath !== 'string' || !rawPath) return null;
+  if (rawPath.replace(/\\/g, '/').split('/').includes('..')) return null;
   try {
     const box = deps.boxManager.resolveBoxForAgent(agentId, userId);
     if (box.kind !== 'host') return null;

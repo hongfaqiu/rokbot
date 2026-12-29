@@ -22,7 +22,7 @@ describe('Host mode path access approval', () => {
   });
 
   function setupHost() {
-    const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'rokbot-path-access-'));
+    const tmpRoot = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'rokbot-path-access-')));
     const dataDir = path.join(tmpRoot, 'data');
     const wsDir = path.join(tmpRoot, 'workspace');
     const extraRoot = path.join(tmpRoot, 'extra-root');
@@ -158,10 +158,12 @@ describe('Host mode path access approval', () => {
     // The shared root itself must never be granted (that would lift isolation).
     expect(() => ctx.server.boxManager.grantBotPathAccess(bot.id, ctx.wsDir, true)).toThrow();
 
-    // allow once: session only
+    // allow once: session only, and cleared when allowedRoots is cleared
     ctx.server.boxManager.grantBotPathAccess(bot.id, ctx.siblingDir, false);
     expect(ctx.server.boxManager.getBotAllowedRoots(bot.id)).toEqual([]);
     expect(ctx.server.boxManager.checkHostPathAccess(bot.id, path.join(ctx.siblingDir, 'other.txt')).allowed).toBe(true);
+    ctx.server.boxManager.setBotAllowedRoots(bot.id, []);
+    expect(ctx.server.boxManager.checkHostPathAccess(bot.id, path.join(ctx.siblingDir, 'other.txt')).allowed).toBe(false);
 
     // allow always: persisted
     ctx.server.boxManager.grantBotPathAccess(bot.id, ctx.siblingDir, true);
@@ -259,7 +261,8 @@ describe('Host mode path access approval', () => {
     if (allowed) expect(db.getTranscriptTail('main').entries).toContainEqual(expect.objectContaining({
       kind: 'tool-result', toolCallId: 'read', output: expect.objectContaining({ content: 'approved content' }),
     }));
-    expect(boxManager.checkHostPathAccess('main', file).allowed).toBe(allowed);
+    // One-shot approvals (allow / allow-once) are revoked immediately after the single call settles.
+    expect(boxManager.checkHostPathAccess('main', file).allowed).toBe(decision === 'always');
     const restarted = new BoxManager(db, { ...boxManager.getConfig(), boxMode: 'host' });
     expect(restarted.checkHostPathAccess('main', file).allowed).toBe(decision === 'always');
     restarted.releaseAllHostClients();
@@ -340,6 +343,247 @@ describe('Host mode path access approval', () => {
       message: { type: 'auto-review-approval', approval: { reason: expect.stringContaining('High-risk') } },
     });
     expect(boxManager.checkHostPathAccess('main', siblingDir).allowed).toBe(false);
+
+    // Resolving the high-risk shell card must pause on a folder approval card rather than hitting a 403.
+    await kernel.resolveApproval({ agentId: 'main', entryId: card.entry_id, decision: 'allow-once' });
+    await kernel.drainAgent('main');
+    const folderCard = pendingCard(server, 'main');
+    expect(folderCard.action_signature).toBe(`path-access:${siblingDir}`);
+    await kernel.resolveApproval({ agentId: 'main', entryId: folderCard.entry_id, decision: 'allow-once' });
+    await kernel.drainAgent('main');
+    expect(server.db.getTranscriptTail('main').entries).toContainEqual(expect.objectContaining({
+      kind: 'tool-result', toolCallId: 'shell', isError: false,
+    }));
+    expect(boxManager.checkHostPathAccess('main', siblingDir).allowed).toBe(false);
+  });
+
+  it('does not let allow-once leak to a parked sibling in the same folder', async () => {
+    const { server, admin, extraRoot, siblingDir } = setupHost();
+    const { db, kernel, boxManager } = server;
+    boxManager.setBotWorkspaceDir('main', extraRoot);
+    server.connectors.setBotToolPermissions('main', { tools: { box_read_file: 'allow' } });
+    const fileA = path.join(siblingDir, 'a.txt');
+    const fileB = path.join(siblingDir, 'b.txt');
+    fs.writeFileSync(fileA, 'alpha');
+    fs.writeFileSync(fileB, 'beta');
+    streamCalls(server, [
+      { id: 'read-a', name: 'box_read_file', arguments: { path: fileA } },
+      { id: 'read-b', name: 'box_read_file', arguments: { path: fileB } },
+    ]);
+    kernel.sendPrompt({ agentId: 'main', userId: admin.id, prompt: 'Read both.', clientNonce: 'both' });
+    await kernel.drainAgent('main');
+    const cardA = pendingCard(server, 'main');
+    expect(cardA.action_signature).toBe(`path-access:${siblingDir}`);
+    await kernel.resolveApproval({ agentId: 'main', entryId: cardA.entry_id, decision: 'allow-once' });
+    await kernel.drainAgent('main');
+    expect(db.getTranscriptTail('main').entries).toContainEqual(expect.objectContaining({
+      kind: 'tool-result', toolCallId: 'read-a', output: expect.objectContaining({ content: 'alpha' }),
+    }));
+    // Sibling B must ask again because allow-once was revoked after read-a settled.
+    const cardB = pendingCard(server, 'main');
+    expect(cardB.action_signature).toBe(`path-access:${siblingDir}`);
+    await kernel.resolveApproval({ agentId: 'main', entryId: cardB.entry_id, decision: 'deny' });
+    await kernel.drainAgent('main');
+    expect(boxManager.checkHostPathAccess('main', fileB).allowed).toBe(false);
+  });
+
+  it('pins folder approvals to canonical real paths so symlink retargeting cannot transfer consent', async () => {
+    const { server, admin, wsDir, extraRoot } = setupHost();
+    const { kernel, boxManager } = server;
+    boxManager.setBotWorkspaceDir('main', extraRoot);
+    server.connectors.setBotToolPermissions('main', { tools: { box_read_file: 'allow' } });
+    const projectA = path.join(wsDir, 'project-a');
+    const projectB = path.join(wsDir, 'project-b');
+    fs.mkdirSync(projectA);
+    fs.mkdirSync(projectB);
+    fs.writeFileSync(path.join(projectA, 'secret.txt'), 'from-a');
+    fs.writeFileSync(path.join(projectB, 'secret.txt'), 'from-b');
+    const link = path.join(wsDir, 'active-project');
+    fs.symlinkSync(projectA, link);
+
+    // 1) Retargeting BEFORE approval must refuse to grant project-b and re-prompt for project-b.
+    streamCalls(server, [{ id: 'read-link', name: 'box_read_file', arguments: { path: path.join(link, 'secret.txt') } }]);
+    kernel.sendPrompt({ agentId: 'main', userId: admin.id, prompt: 'Read link.', clientNonce: 'link-1' });
+    await kernel.drainAgent('main');
+    const cardA = pendingCard(server, 'main');
+    expect(cardA.action_signature).toBe(`path-access:${projectA}`);
+
+    fs.rmSync(link);
+    fs.symlinkSync(projectB, link);
+    await kernel.resolveApproval({ agentId: 'main', entryId: cardA.entry_id, decision: 'always' });
+    await kernel.drainAgent('main');
+    expect(boxManager.getBotAllowedRoots('main')).toEqual([]);
+    expect(boxManager.checkHostPathAccess('main', projectA).allowed).toBe(false);
+    expect(boxManager.checkHostPathAccess('main', projectB).allowed).toBe(false);
+    const cardB = pendingCard(server, 'main');
+    expect(cardB.action_signature).toBe(`path-access:${projectB}`);
+    await kernel.resolveApproval({ agentId: 'main', entryId: cardB.entry_id, decision: 'deny' });
+    await kernel.drainAgent('main');
+
+    // 2) Granting via symlink stores only the real target; retargeting afterwards never grants project-a.
+    boxManager.grantBotPathAccess('main', link, true);
+    expect(boxManager.getBotAllowedRoots('main')).toEqual([projectB]);
+    fs.rmSync(link);
+    fs.symlinkSync(projectA, link);
+    boxManager.releaseAllHostClients();
+    expect(boxManager.checkHostPathAccess('main', path.join(projectA, 'secret.txt')).allowed).toBe(false);
+    expect(boxManager.checkHostPathAccess('main', path.join(projectB, 'secret.txt')).allowed).toBe(true);
+  });
+
+  it('classifies risk for parked box_apply_edits and mutating box_gui_action siblings', async () => {
+    const { server, admin, extraRoot, siblingDir } = setupHost();
+    const { kernel, boxManager } = server;
+    boxManager.setBotWorkspaceDir('main', extraRoot);
+    server.connectors.setBotToolPermissions('main', {
+      tools: {
+        box_read_file: 'allow',
+        box_write_file: 'allow',
+        box_edit_file: 'allow',
+        box_apply_edits: 'allow',
+        box_gui_action: 'allow',
+      },
+    });
+    server.connectors.createAutoApproveRule({
+      name: 'Ask on edits and GUI',
+      action: 'ask',
+      instruction: 'Confirm mutations',
+      enabled: true,
+      toolNames: ['box_apply_edits'],
+      ownerUserId: admin.id,
+    });
+    server.connectors.createAutoApproveRule({
+      name: 'Ask on mutating GUI',
+      action: 'ask',
+      instruction: 'Confirm GUI mutations',
+      enabled: true,
+      toolNames: ['box_gui_action'],
+      ownerUserId: admin.id,
+    });
+    const first = path.join(siblingDir, 'note.txt');
+    fs.writeFileSync(first, 'hello');
+    streamCalls(server, [
+      { id: 'read', name: 'box_read_file', arguments: { path: first } },
+      { id: 'edits', name: 'box_apply_edits', arguments: { edits: [{ path: path.join(extraRoot, 'out.txt'), content: 'x' }] } },
+      { id: 'gui', name: 'box_gui_action', arguments: { action: 'click', x: 10, y: 10 } },
+    ]);
+    kernel.sendPrompt({ agentId: 'main', userId: admin.id, prompt: 'Read then mutate.', clientNonce: 'parked-mut' });
+    await kernel.drainAgent('main');
+    const readCard = pendingCard(server, 'main');
+    expect(readCard.action_signature).toBe(`path-access:${siblingDir}`);
+    await kernel.resolveApproval({ agentId: 'main', entryId: readCard.entry_id, decision: 'allow-once' });
+    await kernel.drainAgent('main');
+
+    const editsCard = pendingCard(server, 'main');
+    expect(editsCard.action_signature).toContain('box_apply_edits');
+    expect(server.db.getTranscriptEntry('main', editsCard.entry_id)).toMatchObject({
+      message: { type: 'auto-review-approval' },
+    });
+    await kernel.resolveApproval({ agentId: 'main', entryId: editsCard.entry_id, decision: 'deny' });
+    await kernel.drainAgent('main');
+
+    // Also test a parked mutating box_gui_action directly after a path-access read.
+    streamCalls(server, [
+      { id: 'read-2', name: 'box_read_file', arguments: { path: first } },
+      { id: 'gui-2', name: 'box_gui_action', arguments: { action: 'click', x: 10, y: 10 } },
+    ]);
+    kernel.sendPrompt({ agentId: 'main', userId: admin.id, prompt: 'Read then click.', clientNonce: 'parked-gui' });
+    await kernel.drainAgent('main');
+    const readCard2 = pendingCard(server, 'main');
+    await kernel.resolveApproval({ agentId: 'main', entryId: readCard2.entry_id, decision: 'allow-once' });
+    await kernel.drainAgent('main');
+    const guiCard = pendingCard(server, 'main');
+    expect(guiCard.action_signature).toContain('box_gui_action');
+    expect(server.db.getTranscriptEntry('main', guiCard.entry_id)).toMatchObject({
+      message: { type: 'auto-review-approval' },
+    });
+  });
+
+  it('uses speaker box identity during ordinary group turns after an Always grant', async () => {
+    const { server, admin, siblingDir, createBot } = setupHost();
+    const { db, kernel, boxManager } = server;
+    boxManager.updateConfig({ hostWorkspaceIsolation: 'isolated' });
+    const speaker = createBot('author', 'Author');
+    db.insertAgent({ ...speaker, id: 'room', name: 'Room', isGroup: true }, ['main', speaker.id]);
+    // Room has no grant for siblingDir (only speaker receives the Always grant).
+    server.connectors.setBotToolPermissions(speaker.id, { tools: { box_read_file: 'allow' } });
+    const file = path.join(siblingDir, 'shared-report.txt');
+    fs.writeFileSync(file, 'speaker-only-content');
+
+    streamCalls(server, [{ id: 'g-read-1', name: 'box_read_file', arguments: { path: file } }]);
+    await kernel.runHiddenTurn('room', admin.id, 'Read the report.', { groupSpeakerIds: [speaker.id] });
+    await kernel.drainAgent('room');
+    const card = pendingCard(server, speaker.id);
+    expect(card.action_signature).toBe(`path-access:${siblingDir}`);
+    await kernel.resolveApproval({ agentId: speaker.id, entryId: card.entry_id, decision: 'always' });
+    await kernel.drainAgent('room');
+
+    // Subsequent ordinary group turn runs tools.execute(speaker.id, ..., { conversationAgentId: 'room' })
+    // and must execute against speaker.id's granted host box, never room's ungranted box.
+    const res = await kernel.tools.execute(speaker.id, admin.id, 'box_read_file', { path: file }, {
+      conversationAgentId: 'room',
+    });
+    expect(res.isError).toBeFalsy();
+    expect((res.output as { content: string }).content).toBe('speaker-only-content');
+    expect(boxManager.checkHostPathAccess('room', siblingDir).allowed).toBe(false);
+    expect(boxManager.checkHostPathAccess('main', siblingDir).allowed).toBe(false);
+  });
+
+  it('pauses with a folder approval card after a tool approval instead of failing with 403', async () => {
+    const { server, admin, extraRoot, siblingDir } = setupHost();
+    const { kernel, boxManager } = server;
+    boxManager.setBotWorkspaceDir('main', extraRoot);
+    server.connectors.setBotToolPermissions('main', { tools: { box_write_file: 'ask' } });
+    const target = path.join(siblingDir, 'created.txt');
+    streamCalls(server, [{ id: 'write', name: 'box_write_file', arguments: { path: target, content: 'after-two-cards', force: true } }]);
+    kernel.sendPrompt({ agentId: 'main', userId: admin.id, prompt: 'Write outside.', clientNonce: 'write-outside' });
+    await kernel.drainAgent('main');
+
+    const toolCard = pendingCard(server, 'main');
+    expect(toolCard.action_signature.startsWith('path-access:')).toBe(false);
+    await kernel.resolveApproval({ agentId: 'main', entryId: toolCard.entry_id, decision: 'allow-once' });
+    await kernel.drainAgent('main');
+    expect(fs.existsSync(target)).toBe(false);
+
+    const folderCard = pendingCard(server, 'main');
+    expect(folderCard.action_signature).toBe(`path-access:${siblingDir}`);
+    await kernel.resolveApproval({ agentId: 'main', entryId: folderCard.entry_id, decision: 'allow-once' });
+    await kernel.drainAgent('main');
+    expect(fs.readFileSync(target, 'utf8')).toBe('after-two-cards');
+    expect(boxManager.checkHostPathAccess('main', target).allowed).toBe(false);
+  });
+
+  it('never prompts or grants another bot explicit workspaceDir or an ancestor of own workspace', () => {
+    const { server, wsDir, createBot } = setupHost();
+    const boxes = server.boxManager;
+    const botA = createBot('bot-a', 'Bot A');
+    const botB = createBot('bot-b', 'Bot B');
+    const wsA = path.join(wsDir, 'private-a');
+    const wsB = path.join(wsDir, 'private-b');
+    fs.mkdirSync(wsA, { recursive: true });
+    fs.mkdirSync(wsB, { recursive: true });
+    boxes.setBotWorkspaceDir(botA.id, wsA);
+    boxes.setBotWorkspaceDir(botB.id, wsB);
+
+    // Cross-bot explicit custom workspaceDir must never be promptable or grantable.
+    const foreign = path.join(wsB, 'canary.txt');
+    expect(boxes.checkHostPathAccess(botA.id, foreign)).toMatchObject({ allowed: false, promptable: false });
+    expect(() => boxes.grantBotPathAccess(botA.id, wsB, true)).toThrow();
+    expect(() => boxes.grantBotPathAccess(botA.id, path.join(wsB, 'nested'), true)).toThrow();
+
+    // Strict ancestor of own workspace must never be promptable or grantable.
+    const parentGroup = path.join(wsDir, 'team');
+    const nestedWs = path.join(parentGroup, 'my-ws');
+    fs.mkdirSync(nestedWs, { recursive: true });
+    const botC = createBot('bot-c', 'Bot C');
+    boxes.setBotWorkspaceDir(botC.id, nestedWs);
+    expect(boxes.checkHostPathAccess(botC.id, path.join(parentGroup, 'outside-secret.txt'))).toMatchObject({
+      allowed: false,
+      promptable: false,
+    });
+    expect(() => boxes.grantBotPathAccess(botC.id, parentGroup, true)).toThrow();
+    expect(pathAccessApprovalReview(server, botC.id, botC.ownerUserId, 'box_read_file', {
+      path: path.join(nestedWs, '..', 'outside-secret.txt'),
+    })).toBeNull();
   });
 
   it('runs the path-access review after auto-review so blocked commands stay blocked', () => {

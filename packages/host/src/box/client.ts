@@ -252,6 +252,10 @@ export class BoxManager {
     return this.workspaces.grantBotPathAccess(agentId, folder, persist);
   }
 
+  grantOneShotPathAccess(agentId: string, folder: string): () => void {
+    return this.workspaces.grantOneShotPathAccess(agentId, folder);
+  }
+
   /**
    * Check whether a bot may touch `inputPath` in host mode.
    * Uses the same HostLocalBoxClient that enforces access at runtime, so the

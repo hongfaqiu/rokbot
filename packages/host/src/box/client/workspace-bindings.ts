@@ -28,8 +28,10 @@ interface WorkspaceRuntime {
 
 /** Workspace overrides are validated both at binding time and before creating a host client. */
 export class WorkspaceBindings {
-  /** "Allow once" lasts until this Host stops or the binding is cleared. */
+  /** Direct non-persistent grants last until cleared (empty allowedRoots / clearBotBinding) or Host restart. */
   private readonly sessionAllowedRoots = new Map<string, Set<string>>();
+  /** Token-scoped single-request grants for "Allow once" approvals, revoked in `finally`. */
+  private readonly oneShotAllowedRoots = new Map<string, Map<symbol, string>>();
 
   constructor(
     private readonly db: HostDatabase,
@@ -58,13 +60,54 @@ export class WorkspaceBindings {
     return { ...this.registry.readRegistryState().botAllowedRoots };
   }
 
-  /** Extra roots must satisfy the workspace policy and cannot grant a whole filesystem. */
+  private getEffectiveWorkspaceRootForValidation(safeBotId: string, state: BoxRegistryState): string {
+    const cfg = this.runtime.getConfig();
+    const sharedRoot = path.resolve(cfg.hostWorkspaceDir);
+    const rawOverride = state.botWorkspaceDirs[safeBotId] ?? null;
+    const realSharedRoot = resolveLongestExistingRealPath(sharedRoot);
+    const explicitOverride =
+      rawOverride &&
+      cfg.hostWorkspaceIsolation === 'isolated' &&
+      resolveLongestExistingRealPath(path.resolve(rawOverride)) === realSharedRoot
+        ? null
+        : rawOverride;
+    const wsRoot = explicitOverride
+      ? path.resolve(explicitOverride)
+      : cfg.hostWorkspaceIsolation === 'isolated'
+        ? path.join(sharedRoot, safeBotId)
+        : sharedRoot;
+    return resolveLongestExistingRealPath(wsRoot);
+  }
+
+  /** Extra roots must satisfy the workspace policy and cannot grant a whole filesystem, widen past own workspace, or enter another bot's workspace. */
   private validateAllowedRoot(safeBotId: string, folder: unknown, state: BoxRegistryState): string | null {
     const normalized = this.validateBotWorkspaceDir(safeBotId, folder, state);
     if (!normalized) return null;
     const real = resolveLongestExistingRealPath(normalized);
     if (path.dirname(real) === real) throw new HttpError(400, 'Cannot grant a filesystem root');
-    return normalized;
+    const ownWorkspaceRealRoot = this.getEffectiveWorkspaceRootForValidation(safeBotId, state);
+    if (isSubPathOrSame(ownWorkspaceRealRoot, real) && real !== ownWorkspaceRealRoot) {
+      throw new HttpError(400, 'Cannot grant an ancestor directory of the bot workspace');
+    }
+    const realSharedRoot = resolveLongestExistingRealPath(path.resolve(this.runtime.getConfig().hostWorkspaceDir));
+    for (const otherId of this.collectKnownOtherBotIds(safeBotId, state)) {
+      const otherOverride = state.botWorkspaceDirs[otherId];
+      if (!otherOverride || typeof otherOverride !== 'string' || !otherOverride.trim()) continue;
+      let otherReal: string;
+      try {
+        otherReal = resolveLongestExistingRealPath(path.resolve(otherOverride.trim()));
+      } catch {
+        continue;
+      }
+      if (otherReal === realSharedRoot) continue;
+      if (isSubPathOrSame(real, otherReal) || isSubPathOrSame(otherReal, real)) {
+        throw new HttpError(
+          400,
+          `allowedRoot cannot overlap another bot's workspace directory (${otherId})`,
+        );
+      }
+    }
+    return real;
   }
 
   private grantableFolder(safeBotId: string, folder: string, state: BoxRegistryState): string | null {
@@ -101,6 +144,37 @@ export class WorkspaceBindings {
     this.runtime.releaseHostClient(safeAgentId);
     this.registry.invalidateAgentBoxRow(safeAgentId);
     return state.botAllowedRoots[safeAgentId] ?? [];
+  }
+
+  /**
+   * Grant a bot temporary access to one extra folder for a single approved request.
+   * Returns an idempotent release function that revokes only this grant.
+   * Throws when the folder is not grantable.
+   */
+  grantOneShotPathAccess(agentId: string, folder: string): () => void {
+    const safeAgentId = assertSafeAgentSegment(agentId);
+    const state = this.registry.readRegistryState();
+    const validated = this.grantableFolder(safeAgentId, folder, state);
+    if (!validated) {
+      throw new HttpError(400, 'path is not grantable');
+    }
+    const token = Symbol('one-shot-path-grant');
+    const cur = this.oneShotAllowedRoots.get(safeAgentId) ?? new Map<symbol, string>();
+    cur.set(token, validated);
+    this.oneShotAllowedRoots.set(safeAgentId, cur);
+    this.runtime.releaseHostClient(safeAgentId);
+    this.registry.invalidateAgentBoxRow(safeAgentId);
+    let released = false;
+    return () => {
+      if (released) return;
+      released = true;
+      const map = this.oneShotAllowedRoots.get(safeAgentId);
+      if (map?.delete(token)) {
+        if (map.size === 0) this.oneShotAllowedRoots.delete(safeAgentId);
+        this.runtime.releaseHostClient(safeAgentId);
+        this.registry.invalidateAgentBoxRow(safeAgentId);
+      }
+    };
   }
 
   /**
@@ -295,6 +369,8 @@ export class WorkspaceBindings {
       const nextRoots = this.validateBotAllowedRoots(safeBotId, patch.allowedRoots, state);
       if (nextRoots.length === 0) {
         delete state.botAllowedRoots[safeBotId];
+        this.sessionAllowedRoots.delete(safeBotId);
+        this.oneShotAllowedRoots.delete(safeBotId);
       } else {
         state.botAllowedRoots[safeBotId] = nextRoots;
       }
@@ -322,6 +398,7 @@ export class WorkspaceBindings {
     delete state.botWorkspaceDirs[safeBotId];
     delete state.botAllowedRoots[safeBotId];
     this.sessionAllowedRoots.delete(safeBotId);
+    this.oneShotAllowedRoots.delete(safeBotId);
     this.registry.writeRegistryState(state);
     this.runtime.releaseHostClient(safeBotId);
     this.registry.invalidateAgentBoxRow(safeBotId);
@@ -349,10 +426,11 @@ export class WorkspaceBindings {
       : isolationMode === 'isolated'
         ? path.join(sharedRoot, safeAgentId)
         : sharedRoot;
-    // Revalidate both kinds of grant against current global roots and bot isolation.
+    // Revalidate all kinds of grant against current global roots and bot isolation.
     const grants = new Set([
       ...(state.botAllowedRoots[safeAgentId] ?? []),
       ...(this.sessionAllowedRoots.get(safeAgentId) ?? []),
+      ...(this.oneShotAllowedRoots.get(safeAgentId)?.values() ?? []),
     ]);
     const botAllowedRoots: string[] = [];
     for (const folder of grants) {
