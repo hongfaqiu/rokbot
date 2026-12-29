@@ -56,6 +56,7 @@ export interface HostIsolatedParentGuard {
   parentRoot: string;
   exceptSubtree: string;
   alsoAllowSubtree?: string;
+  alsoAllowSubtrees?: string[];
 }
 
 export interface HostLocalBoxConfig {
@@ -68,6 +69,8 @@ export interface HostLocalBoxConfig {
   vncAvailable: boolean;
   blockedPaths: string[];
   hostDataDir: string;
+  /** Global roots eligible for folder approvals (hostWorkspaceDir and hostAllowedRoots). */
+  grantableRoots?: string[];
   isolatedParentGuards?: HostIsolatedParentGuard[];
   osDriver?: HostOsDriver;
 }

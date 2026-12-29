@@ -1,4 +1,5 @@
 import type { TolerantTranscriptEntry } from '@rokbot/protocol';
+import type { BoxManager } from '../box/client.js';
 import type { EventBus } from '../events/bus.js';
 import type { PushDispatcher } from '../notifications/push.js';
 import type { AgentRecord, HostDatabase } from '../storage/db.js';
@@ -6,7 +7,9 @@ import { HttpError } from '../util/http.js';
 import { uuid } from '../util/ids.js';
 import type { TurnLifecycle, TurnGeneration } from './turn-lifecycle.js';
 import type { ApprovalExpirySweeper } from './approval-expiry.js';
-import type { AutoReviewAppliedRule } from './auto-review.js';
+import { classifyAutoReviewAction, type AutoReviewAppliedRule } from './auto-review.js';
+import { PATH_ACCESS_PREFIX, pathAccessApprovalReview } from './path-access-approval.js';
+import type { ModelRouter } from './router.js';
 import {
   buildPendingToolBatch,
   parseParkedBatch,
@@ -14,11 +17,12 @@ import {
   type PendingToolBatchStore,
   type ToolExecutionJournal,
   type ParkedToolBatch,
+  type PendingToolExecutionContract,
 } from './engine/index.js';
 import type { PromptRole } from './prompt-assembler.js';
 import type { ToolCall } from './providers/types.js';
 import { formatFormSubmissionPrompt, formatWidgetSelectionPrompt } from './widget-selection.js';
-import { APPROVAL_CARD_TTL_MS, type ToolRunner, type ToolExecutionResult } from './tools.js';
+import { APPROVAL_CARD_TTL_MS, type ApprovalCheck, type ToolRunner, type ToolExecutionResult } from './tools.js';
 import type { PendingWorkLedger } from './turn-continuity.js';
 import type { VoiceActivity } from './worker-activity.js';
 import type { WebhookDispatcher } from './webhooks.js';
@@ -49,6 +53,8 @@ function approvalContainerKey(msgType: string) {
 }
 
 interface ApprovalCoordinatorDeps {
+  boxManager: BoxManager;
+  router: ModelRouter;
   db: HostDatabase;
   bus: EventBus;
   push: PushDispatcher | undefined;
@@ -550,6 +556,25 @@ export class ApprovalCoordinator {
         const sig = aprRow.action_signature ?? `${String(box.toolName ?? 'box_exec')}:${String(box.command ?? '')}`;
         this.deps.tools.recordAlwaysAllow(params.agentId, params.entryId, msgType, sig);
       }
+      if (
+        (effectiveStatus === 'approved' || effectiveStatus === 'always-allowed') &&
+        msgType === 'local-tool-permission' && aprRow.action_signature?.startsWith(PATH_ACCESS_PREFIX) &&
+        stored?.toolName && stored.arguments
+      ) {
+        // Recheck the actual speaker, caller and tool arguments. A generic request_approval
+        // can supply an action signature, but cannot authorize a filesystem grant.
+        const speakerId = stored.speakerId ?? params.agentId;
+        const review = pathAccessApprovalReview(this.deps, speakerId, stored.userId ?? '', stored.toolName, stored.arguments);
+        if (review?.actionSignature === aprRow.action_signature) {
+          const folder = review.actionSignature.slice(PATH_ACCESS_PREFIX.length);
+          try {
+            this.deps.boxManager.grantBotPathAccess(speakerId, folder, effectiveStatus === 'always-allowed');
+          } catch (err) {
+            // Settle the claimed card even if the folder can no longer be granted.
+            console.warn('[path-access] refused to grant', folder, err instanceof Error ? err.message : err);
+          }
+        }
+      }
     } else if (effectiveStatus === 'always-allowed') {
       const sig = `${String(box.toolName ?? 'box_exec')}:${String(box.command ?? '')}`;
       this.deps.tools.recordAlwaysAllow(params.agentId, params.entryId, msgType, sig);
@@ -617,6 +642,30 @@ export class ApprovalCoordinator {
     const toolName = stored?.toolName ?? aprRow?.tool_name ?? (typeof box.toolName === 'string' ? box.toolName : undefined);
     return this.deps.turns.enqueue(stored?.groupRoomId ?? params.agentId, (turn) =>
       this.resumeApproval(turn, params, stored, box, toolName), discardBatch);
+  }
+
+  /** Parked siblings have not passed the turn's risk or folder checks yet. */
+  private async reviewParkedCall(
+    batch: ParkedToolBatch, call: PendingToolExecutionContract, signal: AbortSignal,
+  ): Promise<ApprovalCheck> {
+    const { speakerId, userId, requestId } = batch;
+    const { outerToolName: name, arguments: args } = call;
+    const review = this.deps.tools.checkAutoReview(speakerId, userId, name, args, requestId);
+    if (review.required || review.blocked) return review;
+
+    if (['box_exec', 'await_shell', 'box_write_file', 'box_edit_file'].includes(name)) {
+      const risk = await classifyAutoReviewAction({
+        db: this.deps.db, router: this.deps.router, connectors: this.deps.tools.connectors,
+        agentId: speakerId, userId, toolName: name, args, signal,
+      });
+      if (risk.decision === 'block' || (risk.decision === 'ask' && risk.source !== 'default')) {
+        return {
+          required: risk.decision === 'ask', blocked: risk.decision === 'block',
+          approvalType: 'auto-review-approval', actionSignature: review.actionSignature, reason: risk.reason,
+        };
+      }
+    }
+    return pathAccessApprovalReview(this.deps, speakerId, userId, name, args) ?? review;
   }
 
   private async resumeApproval(
@@ -751,13 +800,8 @@ export class ApprovalCoordinator {
       for (let idx = 0; idx < parkedBatch.remainingCalls.length; idx++) {
         if (signal.aborted) return;
         const sibling = parkedBatch.remainingCalls[idx]!;
-        const siblingReview = this.deps.tools.checkAutoReview(
-          parkedBatch.speakerId,
-          parkedBatch.userId,
-          sibling.outerToolName,
-          sibling.arguments,
-          parkedBatch.requestId,
-        );
+        const siblingReview = await this.reviewParkedCall(parkedBatch, sibling, signal);
+        if (signal.aborted) return;
         if (siblingReview.blocked) {
           const tcEntry = this.deps.db.appendTranscriptEntry(params.agentId, {
             kind: 'tool-call',

@@ -1,4 +1,5 @@
 import type { TolerantTranscriptEntry } from '@rokbot/protocol';
+import type { BoxManager } from '../box/client.js';
 import type { ConnectorsManager } from '../connectors/manager.js';
 import { uuid } from '../util/ids.js';
 import { classifyAutoReviewAction, type AutoReviewCacheEntry } from './auto-review.js';
@@ -21,11 +22,13 @@ import type { PendingWorkLedger } from './turn-continuity.js';
 import type { TurnDelivery } from './turn-delivery.js';
 import type { TurnGeneration } from './turn-lifecycle.js';
 import type { StepTools } from './turn-step-tools.js';
+import { pathAccessApprovalReview } from './path-access-approval.js';
 import {
   pauseToolBatch, type PendingApproval, type ReviewMetadata, type ToolInteraction, type ToolPauseDeps,
 } from './turn-tool-pause.js';
 
 export interface TurnToolBatchDeps extends ToolPauseDeps {
+  boxManager: BoxManager;
   connectors?: ConnectorsManager;
   router: ModelRouter;
   autoReviewCache: Map<string, AutoReviewCacheEntry>;
@@ -237,6 +240,13 @@ export function createTurnToolBatch(deps: TurnToolBatchDeps, step: ToolStep) {
               : {}),
           };
         }
+      }
+
+      // Path-access approval runs AFTER auto-review, so a blocked/high-risk
+      // command can never be downgraded to a plain path-access prompt.
+      if (!review.required && !review.blocked) {
+        const pathReview = pathAccessApprovalReview(deps, speaker.id, userId, tc.name, tc.arguments);
+        if (pathReview) review = pathReview;
       }
 
       if (review.blocked) {
@@ -557,7 +567,9 @@ export function createTurnToolBatch(deps: TurnToolBatchDeps, step: ToolStep) {
       isConcurrentSafe: (tc) => {
         if (!stepTools.isReadOnly(tc)) return false;
         const pre = stepTools.checkAutoReview(tc);
-        return !pre.required && !pre.blocked;
+        if (pre.required || pre.blocked) return false;
+        if (pathAccessApprovalReview(deps, speaker.id, userId, tc.name, tc.arguments)) return false;
+        return true;
       },
       executeOne,
       onOutcome,

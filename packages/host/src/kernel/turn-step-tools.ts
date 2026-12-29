@@ -1,4 +1,5 @@
 import { StreamingToolPrefetcher } from './engine/tool-framework.js';
+import { pathAccessApprovalReview } from './path-access-approval.js';
 import type { ToolCall, ToolSpec } from './providers/types.js';
 import type { ToolExecutionResult, ToolRunner } from './tools.js';
 import type { ToolInteraction } from './turn-tool-pause.js';
@@ -40,7 +41,8 @@ export function createStepTools(tools: ToolRunner, context: StepToolContext) {
     prefetch(tc: ToolCall) {
       if (!offeredToolNames.has(tc.name) || !isReadOnly(tc)) return;
       const review = checkAutoReview(tc);
-      const allowed = !review.required && !review.blocked && !stepSignal.aborted;
+      const allowed = !review.required && !review.blocked && !stepSignal.aborted &&
+        !pathAccessApprovalReview(tools, speaker.id, userId, tc.name, tc.arguments);
       prefetcher.maybePrefetch(tc, allowed, () => executeApproved(tc, stepSignal));
     },
     read(tc: ToolCall, signal: AbortSignal) {

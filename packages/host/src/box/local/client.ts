@@ -20,8 +20,9 @@ import {
   assertWithinAllowedRoots,
   createWorkspaceParents,
   initializeHostPaths,
+  probePathAccess,
+  resolveCandidatePath,
   resolveLongestExistingRealPath,
-  resolvePath,
   resolveWorkspaceFile,
 } from './paths.js';
 import type { BoxClientLike, HostIsolatedParentGuard, HostLocalBoxConfig } from './types.js';
@@ -139,7 +140,12 @@ export class HostLocalBoxClient implements BoxClientLike {
   }
 
   resolvePath(inputPath: string): string {
-    return resolvePath(this.cfg, this.allowedRoots, (p, name) => this.checkPath(p, name), inputPath);
+    const candidate = resolveCandidatePath(this.cfg, this.allowedRoots, inputPath);
+    return this.checkPath(candidate, inputPath.trim());
+  }
+
+  probePathAccess(inputPath: string) {
+    return probePathAccess(this.cfg, this.allowedRoots, this.blockedPaths, this.isolatedParentGuards, inputPath);
   }
 
   private checkPath(candidate: string, trimmed: string): string {

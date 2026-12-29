@@ -122,6 +122,9 @@ export function initializeHostPaths(cfg: HostLocalBoxConfig) {
     ...(g.alsoAllowSubtree
       ? { alsoAllowSubtree: resolveLongestExistingRealPath(path.resolve(g.alsoAllowSubtree)) }
       : {}),
+    ...(g.alsoAllowSubtrees?.length
+      ? { alsoAllowSubtrees: g.alsoAllowSubtrees.map(resolveLongestExistingRealPath) }
+      : {}),
   }));
   return { workspaceRealRoot, allowedRoots, blockedPaths, isolatedParentGuards };
 }
@@ -175,10 +178,9 @@ export function createWorkspaceParents(target: string, checkPath: CheckPath): ((
   };
 }
 
-export function resolvePath(
+export function resolveCandidatePath(
   cfg: HostLocalBoxConfig,
   allowedRoots: readonly string[],
-  checkPath: CheckPath,
   inputPath: string,
 ): string {
   if (!inputPath || typeof inputPath !== 'string' || inputPath.includes('\0')) {
@@ -212,7 +214,25 @@ export function resolvePath(
     candidate = path.resolve(cfg.workspaceRoot, trimmed);
   }
 
-  return checkPath(candidate, trimmed);
+  return candidate;
+}
+
+function rootDenialReason(
+  real: string,
+  isolatedParentGuards: readonly HostIsolatedParentGuard[],
+  allowedRoots: readonly string[],
+): string | null {
+  for (const guard of isolatedParentGuards) {
+    if (
+      isSubPathOrSame(real, guard.parentRoot) &&
+      !isSubPathOrSame(real, guard.exceptSubtree) &&
+      (!guard.alsoAllowSubtree || !isSubPathOrSame(real, guard.alsoAllowSubtree)) &&
+      !guard.alsoAllowSubtrees?.some((p) => isSubPathOrSame(real, p))
+    ) {
+      return 'Path outside isolated bot workspace';
+    }
+  }
+  return allowedRoots.some((root) => isSubPathOrSame(real, root)) ? null : 'Path outside allowed host roots';
 }
 
 export function assertWithinAllowedRoots(
@@ -221,25 +241,38 @@ export function assertWithinAllowedRoots(
   isolatedParentGuards: readonly HostIsolatedParentGuard[],
   allowedRoots: readonly string[],
 ): void {
-  for (const guard of isolatedParentGuards) {
-    if (
-      isSubPathOrSame(real, guard.parentRoot) &&
-      !isSubPathOrSame(real, guard.exceptSubtree) &&
-      (!guard.alsoAllowSubtree || !isSubPathOrSame(real, guard.alsoAllowSubtree))
-    ) {
-      throw new BoxdError(
-        403,
-        'path_forbidden',
-        `Path outside isolated bot workspace: ${trimmed}`,
-      );
+  const reason = rootDenialReason(real, isolatedParentGuards, allowedRoots);
+  if (reason) throw new BoxdError(403, 'path_forbidden', `${reason}: ${trimmed}`);
+}
+
+/** Only a root restriction may be relaxed by a folder approval. */
+export function probePathAccess(
+  cfg: HostLocalBoxConfig,
+  allowedRoots: readonly string[],
+  blockedPaths: readonly string[],
+  isolatedParentGuards: readonly HostIsolatedParentGuard[],
+  inputPath: string,
+): { allowed: boolean; promptable: boolean; folder: string; resolved: string } {
+  let resolved = '';
+  try {
+    const candidate = resolveCandidatePath(cfg, allowedRoots, inputPath);
+    resolved = resolveLongestExistingRealPath(candidate);
+    assertNotProtectedHostPath(candidate, blockedPaths);
+    assertNotProtectedHostPath(resolved, blockedPaths);
+    if (cfg.fullFs || !rootDenialReason(resolved, isolatedParentGuards, allowedRoots)) {
+      return { allowed: true, promptable: false, folder: '', resolved };
     }
-  }
-  const ok = allowedRoots.some((root) => isSubPathOrSame(real, root));
-  if (!ok) {
-    throw new BoxdError(
-      403,
-      'path_forbidden',
-      `Path outside allowed host roots: ${trimmed}`,
-    );
+
+    const isDirectory = fs.statSync(candidate, { throwIfNoEntry: false })?.isDirectory();
+    const folder = isDirectory ? candidate : path.dirname(candidate);
+    const realFolder = resolveLongestExistingRealPath(folder);
+    // A file symlink pointing outside this folder would still be denied after a grant.
+    const promptable = path.dirname(realFolder) !== realFolder &&
+      isSubPathOrSame(resolved, realFolder) &&
+      (cfg.grantableRoots ?? []).some((root) => isSubPathOrSame(realFolder, resolveLongestExistingRealPath(root)));
+    return { allowed: false, promptable, folder, resolved };
+  } catch {
+    // Invalid input, protected paths and unresolved links must never trigger a prompt.
+    return { allowed: false, promptable: false, folder: '', resolved };
   }
 }
