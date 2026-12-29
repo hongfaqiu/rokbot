@@ -66,7 +66,7 @@ import {
 import { useViewportMediaVisible } from '@/lib/viewport-lazy';
 import { loadAttachmentBlobUrlViaChunks } from '@/lib/legacy-media-fallback';
 import { useTtsStore } from '@/lib/tts-player';
-import { useChatStore } from '@/stores/chat-store';
+import { generateNonce, useChatStore } from '@/stores/chat-store';
 import { useRosterStore } from '@/stores/roster-store';
 import { selectEffectiveTheme, useSessionStore } from '@/stores/session-store';
 import { useUiStore, type LightboxImageItem, type RightPanelTab } from '@/stores/ui-store';
@@ -2012,12 +2012,7 @@ const TranscriptEntryCardInner: React.FC<EntryCardProps> = ({
   if (entry.kind === 'turn-ended') {
     const te = entry as { error?: string; status?: string };
     if (te.status !== 'error') return null;
-    return (
-      <div className="my-1.5 inline-flex items-center gap-2 px-3 py-1.5 rounded-full bg-[var(--rok-danger)]/10 text-[var(--rok-danger)] text-[12.5px]">
-        <AlertTriangle className="w-3.5 h-3.5" />
-        <span>{te.error || bi('生成出错', 'Turn failed', lang)}</span>
-      </div>
-    );
+    return <TurnEndedErrorChip agentId={agentId} entryId={entry.id} rawError={te.error} />;
   }
 
   if (isVoiceCallReceiptEntry(entry)) {
@@ -2134,6 +2129,105 @@ const TranscriptEntryCardInner: React.FC<EntryCardProps> = ({
       onJumpToEntry={onJumpToEntry}
       onPeekSwipeChange={onPeekSwipeChange}
     />
+  );
+};
+
+const TurnEndedErrorChip: React.FC<{
+  agentId: string;
+  entryId?: string;
+  rawError?: string;
+}> = ({ agentId, entryId, rawError }) => {
+  const lang = useSessionStore((s) => s.lang);
+  const regenerateMessage = useChatStore((s) => s.regenerateMessage);
+  const isLatestTurnError = useChatStore((s) => {
+    const list = s.entriesByAgent[agentId];
+    if (!list || list.length === 0) return true;
+    const last = list[list.length - 1];
+    return !last?.id || !entryId || last.id === entryId;
+  });
+  const [busyAction, setBusyAction] = useState<'continue' | 'retry' | null>(null);
+
+  const displayError = useMemo(() => {
+    const trimmed = rawError?.trim();
+    if (!trimmed) return bi('生成出错', 'Turn failed', lang);
+    if (/Stream idle timeout/i.test(trimmed)) {
+      return bi(
+        '网络连接超时，已自动重试仍未恢复，请点击重试或发送「继续」。',
+        'Connection timed out after automatic retries. Please retry or send "Continue".',
+        lang,
+      );
+    }
+    if (/^(?:Stream error|Network error):/i.test(trimmed)) {
+      return bi(
+        '网络连接中断，已自动重试仍未恢复，请点击重试或发送「继续」。',
+        'Network connection was interrupted after automatic retries. Please retry or send "Continue".',
+        lang,
+      );
+    }
+    return trimmed;
+  }, [rawError, lang]);
+
+  const handleContinue = async () => {
+    if (busyAction) return;
+    setBusyAction('continue');
+    try {
+      await api.sendPrompt({
+        agentId,
+        clientNonce: generateNonce(),
+        prompt: bi('继续', 'Continue', lang),
+      });
+    } catch {
+      // Errors surface via transport/outbox toast if disconnected
+    } finally {
+      setBusyAction(null);
+    }
+  };
+
+  const handleRetry = async () => {
+    if (busyAction) return;
+    setBusyAction('retry');
+    try {
+      await regenerateMessage(agentId, entryId);
+    } catch {
+      // regenerateMessage handles error toast
+    } finally {
+      setBusyAction(null);
+    }
+  };
+
+  return (
+    <div
+      data-testid={entryId ? `turn-error-chip-${entryId}` : 'turn-error-chip'}
+      title={rawError && rawError !== displayError ? rawError : undefined}
+      className="my-1.5 inline-flex flex-wrap items-center gap-2 px-3 py-1.5 rounded-2xl bg-[var(--rok-danger)]/10 text-[var(--rok-danger)] text-[12.5px]"
+    >
+      <AlertTriangle className="w-3.5 h-3.5 shrink-0" />
+      <span className="min-w-0 break-words">{displayError}</span>
+      <span className="inline-flex items-center gap-1.5 shrink-0">
+        {isLatestTurnError && (
+          <button
+            type="button"
+            data-testid="turn-error-continue-btn"
+            disabled={busyAction !== null}
+            onClick={() => void handleContinue()}
+            className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-[var(--rok-danger)]/15 hover:bg-[var(--rok-danger)]/25 text-[11.5px] font-semibold cursor-pointer disabled:opacity-50 transition"
+          >
+            <Play className="w-2.5 h-2.5" />
+            <span>{bi('继续', 'Continue', lang)}</span>
+          </button>
+        )}
+        <button
+          type="button"
+          data-testid="turn-error-retry-btn"
+          disabled={busyAction !== null}
+          onClick={() => void handleRetry()}
+          className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-[var(--rok-danger)]/15 hover:bg-[var(--rok-danger)]/25 text-[11.5px] font-semibold cursor-pointer disabled:opacity-50 transition"
+        >
+          <RefreshCw className={`w-2.5 h-2.5 ${busyAction === 'retry' ? 'animate-spin' : ''}`} />
+          <span>{bi('重试', 'Retry', lang)}</span>
+        </button>
+      </span>
+    </div>
   );
 };
 

@@ -1,15 +1,18 @@
 import type { ScenarioKey } from '@rokbot/protocol';
+import { sleepAbortable } from '../util/fetch-retry.js';
 import { autoCompactionThreshold, compactMessagesInPlaceForOverflow } from './compaction.js';
-import type { SentPrefixState } from './context-planner.js';
+import { turnReminder, type SentPrefixState } from './context-planner.js';
 import {
   checkForAgentMessageLooping, classifyWorkerToolDomain, createLoopReminderMessage,
-  createMaxStepsWrapUpPrompt, createSubagentMaxStepsFallbackText, estimateChatMessagesSize, TurnStateHandle,
+  createMaxStepsWrapUpPrompt, createSubagentMaxStepsFallbackText, estimateChatMessagesSize,
+  formatUserFacingTurnError, STREAM_INTERRUPTION_CONTINUATION_PROMPT, TurnStateHandle,
 } from './engine/index.js';
 import { computeUsageCostUsd } from './model-pricing.js';
 import { resolvePromptCacheRetentionMs } from './prompt-retention.js';
 import { isInputTokenLimitError } from './providers/index.js';
 import { ThinkTagSplitter } from './providers/think-tag-filter.js';
-import type { ToolCall } from './providers/types.js';
+import type { ChatMessage, ToolCall } from './providers/types.js';
+import { createContinuationOverlapFilter } from './turn-stream.js';
 import { prepareWorkerContext } from './worker/context.js';
 import { createWorkerToolStep } from './worker/execution.js';
 import { admitWorker, WorkerSession } from './worker/lifecycle.js';
@@ -145,6 +148,18 @@ export class WorkerLoop {
 
       let workerOverflowRetries = 0;
       const MAX_WORKER_OVERFLOW_RETRIES = 2;
+      let skipWorkerStepReset = false;
+      let pendingWorkerText = '';
+      let activeWorkerContinuationPair: [ChatMessage, ChatMessage] | null = null;
+      const clearWorkerContinuation = () => {
+        if (!activeWorkerContinuationPair) return;
+        const [aMsg, uMsg] = activeWorkerContinuationPair;
+        activeWorkerContinuationPair = null;
+        const idx = messages.indexOf(aMsg);
+        if (idx >= 0 && messages[idx + 1] === uMsg) {
+          messages.splice(idx, 2);
+        }
+      };
       let workerSentState: SentPrefixState | null = initialForkSentState;
       let workerCompactionSeq = 0;
       const subApiFormat = subCandidate?.provider?.apiFormat ?? subCandidate?.providerConfig?.apiFormat ?? '';
@@ -154,6 +169,8 @@ export class WorkerLoop {
         resolvePromptCacheRetentionMs(subApiFormat, lastCandidateInfo.model), workerCompactionSeq,
       );
       for (turnState.stepIndex = 0; turnState.stepIndex < turnState.maxSteps; turnState.stepIndex++) {
+        if (!skipWorkerStepReset) turnState.resetPerStepCounters();
+        skipWorkerStepReset = false;
         lastStepExecutedToolCalls = false;
         if (ctx.signal.aborted) {
           return session.abort(ctx, messages);
@@ -174,12 +191,16 @@ export class WorkerLoop {
           });
         }
 
-        let textAccum = '';
+        let textAccum = pendingWorkerText;
+        pendingWorkerText = '';
         let sawUsage = false;
         const stepStartMs = Date.now();
         let stepFirstTokenMs: number | null = null;
         const toolCalls: ToolCall[] = [];
         const subThinkSplitter = new ThinkTagSplitter();
+        const continuationFilter = createContinuationOverlapFilter(textAccum, (delta) => {
+          textAccum += delta;
+        });
         let workerPlan = await planWorker();
         if (autoCompactWorker && estimateChatMessagesSize(workerPlan.messages).tokens >= Math.floor(subWindowLimit * 0.78)) {
           const compacted = await compactMessagesInPlaceForOverflow({
@@ -191,6 +212,7 @@ export class WorkerLoop {
             streamSummaryFn: this.deps.isDemoLlmMode() ? undefined : (p) => this.deps.summaries.streamSummaryText(p),
           });
           if (compacted) {
+            clearWorkerContinuation();
             messages.splice(0, messages.length, ...compacted.messages);
             workerCompactionSeq++;
             workerPlan = await planWorker();
@@ -242,19 +264,29 @@ export class WorkerLoop {
               model: candidate.model,
             };
             if (event.type === 'discard-prefix-as-reasoning') {
+              continuationFilter.reset();
               textAccum = '';
             } else if (event.type === 'text') {
               if (stepFirstTokenMs === null && event.delta.length > 0) stepFirstTokenMs = Date.now();
               for (const part of subThinkSplitter.push(event.delta)) {
-                if (part.type === 'discard-prefix-as-reasoning') textAccum = '';
-                else if (part.type === 'text') textAccum += part.delta;
+                if (part.type === 'discard-prefix-as-reasoning') {
+                  continuationFilter.reset();
+                  textAccum = '';
+                } else if (part.type === 'text') {
+                  continuationFilter.push(part.delta);
+                }
               }
             } else if (event.type === 'tool-call') {
               if (stepFirstTokenMs === null) stepFirstTokenMs = Date.now();
               for (const part of subThinkSplitter.finish()) {
-                if (part.type === 'discard-prefix-as-reasoning') textAccum = '';
-                else if (part.type === 'text') textAccum += part.delta;
+                if (part.type === 'discard-prefix-as-reasoning') {
+                  continuationFilter.reset();
+                  textAccum = '';
+                } else if (part.type === 'text') {
+                  continuationFilter.push(part.delta);
+                }
               }
+              continuationFilter.flush();
               toolCalls.push(event.call);
               stepTools.prefetch(event.call);
             } else if (event.type === 'usage') {
@@ -319,6 +351,27 @@ export class WorkerLoop {
             streamErr && typeof streamErr === 'object' && 'code' in streamErr
               ? String((streamErr as { code?: unknown }).code ?? '')
               : undefined;
+          if (!ctx.signal.aborted && turnState.canRetryMidStreamDisconnect(streamErr)) {
+            continuationFilter.flush();
+            const retryDelays = this.deps.router.getTransientRetryDelaysMs();
+            const delayMs = retryDelays[turnState.midStreamRetriesThisStep] ?? retryDelays[retryDelays.length - 1] ?? 1000;
+            await sleepAbortable(delayMs, ctx.signal);
+            if (ctx.signal.aborted) {
+              return session.abort(ctx, messages);
+            }
+            turnState.recordMidStreamDisconnectRetry();
+            skipWorkerStepReset = true;
+            clearWorkerContinuation();
+            if (textAccum.trim().length > 0) {
+              pendingWorkerText = textAccum;
+              const assistantMsg: ChatMessage = { role: 'assistant', content: textAccum };
+              const reminderMsg = turnReminder({ role: 'user', content: STREAM_INTERRUPTION_CONTINUATION_PROMPT });
+              messages.push(assistantMsg, reminderMsg);
+              activeWorkerContinuationPair = [assistantMsg, reminderMsg];
+            }
+            turnState.stepIndex = Math.max(-1, turnState.stepIndex - 1);
+            continue;
+          }
           if (
             textAccum.trim().length === 0 &&
             toolCalls.length === 0 &&
@@ -336,6 +389,7 @@ export class WorkerLoop {
               streamSummaryFn: this.deps.isDemoLlmMode() ? undefined : (p) => this.deps.summaries.streamSummaryText(p),
             });
             if (compacted) {
+              clearWorkerContinuation();
               messages.splice(0, messages.length, ...compacted.messages);
               workerSentState = null;
               workerCompactionSeq++;
@@ -345,12 +399,21 @@ export class WorkerLoop {
               continue;
             }
           }
-          return session.fail(ctx, messages, finalText, errMsg);
+          const userErr = formatUserFacingTurnError(streamErr, params.prompt);
+          if (userErr !== errMsg) {
+            console.warn(`[rokbot-host] worker failed for ${conv.id} (subagent=${ctx.subagentId}): ${errMsg}`);
+          }
+          return session.fail(ctx, messages, finalText, userErr);
         }
         for (const part of subThinkSplitter.finish()) {
-          if (part.type === 'discard-prefix-as-reasoning') textAccum = '';
-          else if (part.type === 'text') textAccum += part.delta;
+          if (part.type === 'discard-prefix-as-reasoning') {
+            continuationFilter.reset();
+            textAccum = '';
+          } else if (part.type === 'text') {
+            continuationFilter.push(part.delta);
+          }
         }
+        continuationFilter.flush();
         if (!sawUsage && (textAccum.length > 0 || toolCalls.length > 0)) {
           const estIn = Math.max(16, Math.ceil(estimateChatMessagesSize(workerPlan.messages).tokens));
           const estOut = Math.max(8, Math.ceil(textAccum.length / 4));
@@ -385,6 +448,7 @@ export class WorkerLoop {
           break;
         }
 
+        clearWorkerContinuation();
         messages.push({ role: 'assistant', content: textAccum, toolCalls });
         try {
           await stepTools.execute(toolCalls, workerPlan.messages);
