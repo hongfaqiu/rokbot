@@ -3,34 +3,63 @@ import type { AgentRecord, HostDatabase } from '../../storage/db.js';
 import { DURABLE_MEMORY_GUARD_NOTE, HybridMemoryEngine } from '../engine/memory-engine.js';
 import type { AssemblePromptParams, PromptSection } from './types.js';
 
-export function formatLocalDate(tsMs: number, timeZone: string): string {
-  try {
-    return new Intl.DateTimeFormat('en-CA', {
-      timeZone,
-      year: 'numeric',
-      month: '2-digit',
-      day: '2-digit',
-    }).format(new Date(tsMs));
-  } catch {
-    return new Date(tsMs).toISOString().slice(0, 10);
+const UTC_WEEKDAYS = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'] as const;
+
+function extractDateTimeParts(
+  date: Date,
+  timeZone: string,
+  includeTime: boolean,
+): Record<string, string> {
+  const formatter = new Intl.DateTimeFormat('en-CA', {
+    timeZone,
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+    weekday: 'long',
+    ...(includeTime
+      ? {
+          hour: '2-digit',
+          minute: '2-digit',
+          second: '2-digit',
+          hourCycle: 'h23' as const,
+        }
+      : {}),
+  });
+  const out: Record<string, string> = {};
+  for (const part of formatter.formatToParts(date)) {
+    if (part.type !== 'literal') out[part.type] = part.value;
   }
+  return out;
+}
+
+export function formatLocalDate(tsMs: number, timeZone: string): string {
+  const date = new Date(tsMs);
+  try {
+    const p = extractDateTimeParts(date, timeZone, false);
+    if (p.year && p.month && p.day && p.weekday) {
+      return `${p.year}-${p.month}-${p.day} (${p.weekday})`;
+    }
+  } catch {
+    // Fall back to UTC formatting below.
+  }
+  const iso = date.toISOString();
+  const weekday = UTC_WEEKDAYS[date.getUTCDay()] ?? 'Sunday';
+  return `${iso.slice(0, 10)} (${weekday})`;
 }
 
 export function formatLocalTimestamp(tsMs: number, timeZone: string): string {
+  const date = new Date(tsMs);
   try {
-    return new Intl.DateTimeFormat('en-CA', {
-      timeZone,
-      year: 'numeric',
-      month: '2-digit',
-      day: '2-digit',
-      hour: '2-digit',
-      minute: '2-digit',
-      second: '2-digit',
-      hour12: false,
-    }).format(new Date(tsMs));
+    const p = extractDateTimeParts(date, timeZone, true);
+    if (p.year && p.month && p.day && p.weekday && p.hour && p.minute && p.second) {
+      return `${p.year}-${p.month}-${p.day} (${p.weekday}), ${p.hour}:${p.minute}:${p.second}`;
+    }
   } catch {
-    return new Date(tsMs).toISOString();
+    // Fall back to UTC formatting below.
   }
+  const iso = date.toISOString();
+  const weekday = UTC_WEEKDAYS[date.getUTCDay()] ?? 'Sunday';
+  return `${iso.slice(0, 10)} (${weekday}), ${iso.slice(11, 19)}`;
 }
 
 /** Dynamic bot sections follow the stable prefix and precede the session and caller-supplied sections. */
