@@ -2,6 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { HostLocalBoxClient } from '../src/box/host-local-box.js';
+import { FileObservationGuard, sha256Buffer } from '../src/kernel/engine/fs-guard.js';
 import { ToolSpillStore } from '../src/kernel/engine/tool-spill.js';
 import type { ChatMessage } from '../src/kernel/providers/types.js';
 import { capToolResultContent } from '../src/kernel/tool-results.js';
@@ -21,6 +22,68 @@ function temporaryDirectory() {
 }
 
 describe('workspace tool results on the model wire', () => {
+  it('compacts whole-file reads without losing text or the digest, and keeps range reads unambiguous', () => {
+    const content = 'const label = "猫";\r\n';
+    const sha256 = sha256Buffer(Buffer.from(content));
+    const length = Buffer.byteLength(content);
+    const full = { path: root + '/file.js', content, offset: 0, length, size: length, eof: true, sha256 };
+    const opts = { toolName: 'box_read_file' };
+    const live = capToolResultContent(full, opts);
+    expect(JSON.parse(live)).toEqual({ content, sha256 });
+    expect(capToolResultContent(JSON.parse(JSON.stringify(full)), { ...opts, replay: true })).toBe(live);
+    expect(full.path).toBe(root + '/file.js');
+    for (const [offset, eof] of [[0, false], [4, true]] as const) {
+      const range = { content, offset, length, size: length + 4, eof, sha256, sha256Scope: 'chunk' };
+      expect(JSON.parse(capToolResultContent({ path: full.path, ...range }, opts))).toEqual(range);
+    }
+    const image = { path: 'photo.jpg', attachedToVision: true, width: 5, height: 2 };
+    expect(capToolResultContent(image, opts)).toBe(JSON.stringify(image));
+  });
+
+  it('preserves file order, exact bytes and error evidence while trimming successful edit receipts', () => {
+    const files = [{ path: 'a.ts', content: 'x' }, { path: 'b.ts', content: '猫' }]
+      .map(f => ({ ...f, ok: true, bytes: Buffer.byteLength(f.content) }));
+    const reads = { files: files.map(f => ({ ...f, truncated: false })) };
+    const digest = sha256Buffer(Buffer.from('abc'));
+    const edit = { ok: true, path: root + '/file.js', replacements: 2, sha256: digest };
+    const changes = files.map(({ path, bytes }) => ({ path, bytes }));
+    const batch = { ok: true, files: changes.map(f => ({ ...f, sha256: digest })) };
+    for (const [toolName, raw, expected] of [
+      ['box_read_files', reads, { files }],
+      ['box_edit_file', edit, { ok: true, replacements: 2 }],
+      ['box_apply_edits', batch, { ok: true, files: changes }],
+    ] as const) {
+      const original = JSON.stringify(raw);
+      const wire = capToolResultContent(raw, { toolName });
+      expect(JSON.parse(wire)).toEqual(expected);
+      expect(Buffer.byteLength(wire)).toBeLessThan(Buffer.byteLength(original));
+      expect(capToolResultContent(JSON.parse(original), { toolName, replay: true })).toBe(wire);
+      expect(JSON.stringify(raw)).toBe(original);
+      expect(capToolResultContent(raw, { toolName: 'other' })).toBe(original);
+      const failed = { ...raw, ok: false, error: 'conflict', rollbackFailed: ['a.ts'] };
+      expect(capToolResultContent(failed, { toolName })).toBe(JSON.stringify(failed));
+    }
+  });
+
+  it('keeps the canonical Host path private on rejected edits, including a forced SHA mismatch', () => {
+    const guard = new FileObservationGuard();
+    const target = root + '/file.js';
+    const current = { existed: true, sha256: 'a'.repeat(64) };
+    const check = () => guard.checkWriteAllowed('bot', target, current, { requireReadBeforeEdit: true });
+    const unread = check();
+    guard.observe('bot', target, { partial: true });
+    const partial = check();
+    guard.observe('bot', target, { sha256: 'b'.repeat(64) });
+    const stale = check();
+    const conflict = guard.checkWriteAllowed('bot', target, current, { force: true, expectedSha256: 'c'.repeat(64) });
+    expect([unread, partial, stale, conflict].map(r => r.code))
+      .toEqual(['READ_BEFORE_EDIT', 'READ_BEFORE_EDIT', 'STALE_OBSERVATION', 'CONFLICT']);
+    for (const result of [unread, partial, stale, conflict]) {
+      expect(result.ok).toBe(false);
+      expect(result.error).not.toContain(root);
+    }
+  });
+
   it('distinguishes full glob pages from truncated results and propagates upstream byte caps', async () => {
     const dir = temporaryDirectory();
     const server = createHostServer({

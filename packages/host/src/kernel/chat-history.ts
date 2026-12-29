@@ -15,9 +15,11 @@ import {
   formatGoalRuntimeSection,
   FRONTDESK_ON_DEMAND_TOOLS,
   FRONTDESK_SLIM_TOOLS,
+  pairToolResults,
   partitionDeferredTools,
   sessionToolOrder,
   type DeferredPartitionOptions,
+  type HistoricalToolResult,
   type PlanModeManager,
   type WorkingStateProjector,
 } from './engine/index.js';
@@ -598,15 +600,7 @@ export class ChatHistory {
       if (!opts?.includeUserTimestamps || typeof tsMs !== 'number' || tsMs <= 0) return '';
       return `\n\n[Local time: ${formatLocalTimestamp(tsMs, userTz)} (${userTz})]`;
     };
-    const toolResultById = new Map<string, { output: unknown; isError: boolean }>();
-    for (const e of slice) {
-      if (e.kind === 'tool-result') {
-        const tr = e as { toolCallId?: string; output?: unknown; isError?: boolean };
-        if (tr.toolCallId) {
-          toolResultById.set(tr.toolCallId, { output: tr.output, isError: Boolean(tr.isError) });
-        }
-      }
-    }
+    const toolResults = pairToolResults(slice);
 
     // Only legacy, unplanned views (including voice) need early image loading.
     // Planned chat retains every eligible reference until the final wire pass.
@@ -639,10 +633,9 @@ export class ChatHistory {
     let pendingClientNonce: string | undefined;
     let pendingTimestampMs: number | undefined;
     let pendingSkipImageLoad = false;
-    let pendingToolCalls: ToolCall[] = [];
+    type PendingCall = { call: ToolCall; result: HistoricalToolResult; order: number };
+    let pendingToolCalls: PendingCall[] = [];
     let pendingToolBatch: string | undefined;
-    const pendingToolOrder = new Map<string, number>();
-    const emittedToolResultIds = new Set<string>();
     const degradedAssistantMsgs = new WeakSet<ChatMessage>();
     const assistantContentSegments = new WeakMap<
       ChatMessage,
@@ -730,24 +723,20 @@ export class ChatHistory {
       if (pendingToolCalls.length === 0) return;
       const calls = pendingToolCalls;
       if (pendingToolBatch) {
-        calls.sort((a, b) => (pendingToolOrder.get(a.id) ?? 0) - (pendingToolOrder.get(b.id) ?? 0));
-        pendingToolOrder.clear();
+        calls.sort((a, b) => a.order - b.order);
         pendingToolBatch = undefined;
       }
       pendingToolCalls = [];
-      const keptCalls: ToolCall[] = [];
-      const degradedCalls: ToolCall[] = [];
-      for (const tc of calls) {
-        if (allowedHistoricalToolNames.has(tc.name)) keptCalls.push(tc);
-        else degradedCalls.push(tc);
+      const kept: PendingCall[] = [];
+      const degradedCalls: PendingCall[] = [];
+      for (const item of calls) {
+        if (allowedHistoricalToolNames.has(item.call.name)) kept.push(item);
+        else degradedCalls.push(item);
       }
       if (degradedCalls.length > 0) {
         let degradedText = '';
-        for (const tc of degradedCalls) {
-          emittedToolResultIds.add(tc.id);
-          const res = toolResultById.get(tc.id);
-          if (!res) continue;
-          const line = formatDegradedHistoricalToolCall(tc, res);
+        for (const { call, result } of degradedCalls) {
+          const line = formatDegradedHistoricalToolCall(call, result);
           degradedText = appendDegradedToolSummary(degradedText, line);
         }
         if (degradedText) {
@@ -763,16 +752,15 @@ export class ChatHistory {
           lastAssistantHasDegradedToolNote = true;
         }
       }
-      if (keptCalls.length > 0) {
+      if (kept.length > 0) {
+        const keptCalls = kept.map(item => item.call);
         const prev = msgs[msgs.length - 1];
         if (prev && prev.role === 'assistant' && (!prev.toolCalls || prev.toolCalls.length === 0)) {
           prev.toolCalls = keptCalls;
         } else {
           msgs.push({ role: 'assistant', content: '', toolCalls: keptCalls });
         }
-        for (const tc of keptCalls) {
-          const res = toolResultById.get(tc.id)!;
-          emittedToolResultIds.add(tc.id);
+        for (const { call: tc, result: res } of kept) {
           msgs.push({
             role: 'tool',
             toolCallId: tc.id,
@@ -806,27 +794,25 @@ export class ChatHistory {
         // the same assistant message. Keep that original group and model order.
         const batch = opts?.voiceCallMode ? undefined : tc.toolBatchId;
         if (pendingToolBatch !== batch) flushToolCalls();
-        if (tc.toolCallId && tc.name && toolResultById.has(tc.toolCallId)) {
+        const result = toolResults.get(e);
+        if (tc.toolCallId && tc.name && result) {
           pendingToolBatch = batch;
-          if (batch) pendingToolOrder.set(tc.toolCallId, tc.toolBatchIndex ?? 0);
           pendingToolCalls.push({
-            id: tc.toolCallId,
-            name: tc.name,
-            arguments: tc.input && typeof tc.input === 'object' ? tc.input : {},
+            result, order: tc.toolBatchIndex ?? 0,
+            call: {
+              id: tc.toolCallId,
+              name: tc.name,
+              arguments: tc.input && typeof tc.input === 'object' ? tc.input : {},
+            },
           });
         }
         continue;
       }
 
       if (e.kind === 'tool-result') {
-        const tr = e as { toolCallId?: string; output?: unknown; isError?: boolean };
-        if (tr.toolCallId && emittedToolResultIds.has(tr.toolCallId)) {
-          continue;
-        }
         // Old rows have no step identity. Preserve their legacy grouping.
-        if (!pendingToolBatch && pendingToolCalls.some((c) => c.id === tr.toolCallId)) {
+        if (!pendingToolBatch && pendingToolCalls.some(c => c.result.entry === e)) {
           flushToolCalls();
-          continue;
         }
         continue;
       }

@@ -15,23 +15,40 @@ export function replaceMarkdownSection(text: string, headingRegex: RegExp, repla
   return replacement ? `${before}${replacement}${after}` : `${before.replace(/\n+$/, '')}${after}`;
 }
 
-function hostWorkspaceGuidance(tools: ExecutionPromptEnv['permittedTools'], zh: boolean): string {
+export const CODING_GUIDANCE = {
+  en: 'Inspect, edit and test directly with permitted tools. Clone/fetch as needed. Commit or open PRs only on request. ' +
+    'Respect the target computer’s absolute paths, syntax and permissions.',
+  zh: '编程任务（开发/修bug/重构/查仓库）直接在当前或已连接电脑的 shell/文件/git 工具中完成；按需克隆或检查仓库、修改、跑测试、提交或开 PR，并遵守目标机器路径与权限限制。',
+};
+
+function adaptHostCodingGuidance(base: string, tools: ExecutionPromptEnv['permittedTools'], zh: boolean): string {
   // A connector can expose a name omitted by Host policy.
   const allows = (name: string) => tools?.some(t => t.name === name && (!t.source || t.source === 'builtin')) ?? true;
   const hints: string[] = [];
+  if (allows('box_read_files')) hints.push(zh ? '路径已知时直接用工作区相对路径，一次 `box_read_files` 读源码和相关测试。'
+    : 'Read known paths directly. Batch source and relevant tests in `box_read_files` with workspace-relative paths.');
   const searches = ['box_grep', 'box_glob'].filter(allows);
   if (searches.length) {
     const names = searches.map(name => `\`${name}\``).join('/');
-    hints.push(zh ? `独立的 ${names} 搜索同一轮并行，优先按路径或文件类型缩小范围，沿引用查找。`
-      : `Run scoped ${names} searches in parallel. Filter by path or extension and follow imports.`);
+    hints.push(zh ? `路径未知时，独立的 ${names} 限定范围并行搜索，沿引用查找。`
+      : `For unknown paths, run scoped ${names} searches in parallel and follow imports.`);
   }
-  if (allows('box_read_files')) hints.push(zh ? '多文件一次 `box_read_files`，用工作区相对路径。' : 'Batch workspace-relative paths in `box_read_files`.');
-  if (allows('box_apply_edits')) hints.push(zh ? '相关改动一次 `box_apply_edits`。' : 'Group related edits in one `box_apply_edits` call.');
-  if (allows('box_edit_file')) hints.push(zh ? '单处优先 `box_edit_file`。' : 'Prefer `box_edit_file` for single edits.');
-  if (allows('box_exec')) hints.push(zh ? '命令用 `box_exec`。' : 'Run commands with `box_exec`.');
-  else if (!allows('await_shell')) hints.push(zh ? '宿主机 shell 已禁用，搜索或委派也无法运行命令。直接检查文件，勿声称已运行测试。'
-    : 'Host shell disabled, including for workers. Do not search for or delegate commands. Inspect files directly. Never claim unrun tests passed.');
-  return hints.length ? `- ${hints.join(zh ? '' : ' ')}` : '';
+  if (allows('box_apply_edits')) hints.push(zh ? '同一文件多处或跨文件改动合并为一次 `box_apply_edits`。'
+    : 'Use one `box_apply_edits` for related changes, even within one file.');
+  if (allows('box_edit_file')) hints.push(zh ? '单处用 `box_edit_file`。' : 'Use `box_edit_file` for a single change.');
+  const heading = zh ? '## 7. 代码修改' : '## 7. Code changes';
+  if (allows('box_exec')) {
+    hints.push(zh ? '命令用 `box_exec`。' : 'Run commands with `box_exec`.');
+  } else if (!allows('await_shell')) {
+    hints.push(zh ? '宿主机 shell 已禁用，勿查找或委派命令。对照测试静态核验，说明未运行的测试。'
+      : 'Host shell disabled, including for workers. Skip command lookup and delegation. Check against tests by inspection. Disclose unrun tests.');
+    // Replace only the bundled paragraph suggesting cloning and running tests.
+    const stock = CODING_GUIDANCE[zh ? 'zh' : 'en'];
+    const rule = zh ? '遵守权限，用户要求时才提交或开 PR。' : 'Respect permissions. Commit or open PRs only on request.';
+    base = base.replace(heading + '\n' + stock, heading + '\n' + rule);
+  }
+  if (!hints.length) return base;
+  return base.replace(zh ? /^## 7\. 代码修改$/m : /^## 7\. Code changes$/m, `${heading}\n- ${hints.join(zh ? '' : ' ')}`);
 }
 
 export function adaptBasePromptForExecutionEnv(
@@ -118,7 +135,7 @@ export function adaptBasePromptForExecutionEnv(
         ? '- 已配置宿主机 VNC 接管（`box_request_takeover`）。'
         : '- 未配置 VNC 接管流（`box_request_takeover` 不可用）。';
       outZh = outZh.replace(/\n- \*\*云电脑与精确改码\*\*：[^\n]*/, '');
-      outZh = outZh.replace(/^## 7\. 代码修改$/m, `$&\n${hostWorkspaceGuidance(env?.permittedTools, true)}`);
+      outZh = adaptHostCodingGuidance(outZh, env.permittedTools, true);
       outZh = outZh.replace(/对内叫 box，对用户叫“我的电脑”。/, '');
       outZh = outZh.replace('云电脑 shell/浏览器/桌面', '已授权的宿主机工具');
       outZh = replaceMarkdownSection(
@@ -255,7 +272,7 @@ export function adaptBasePromptForExecutionEnv(
       : '- Host is headless (GUI tools disabled).';
 
     out = out.replace(/\n- \*\*Cloud computer & surgical code editing\*\*:[^\n]*/, '');
-    out = out.replace(/^## 7\. Code changes$/m, `$&\n${hostWorkspaceGuidance(env?.permittedTools, false)}`);
+    out = adaptHostCodingGuidance(out, env.permittedTools, false);
     out = out.replace(
       / Internally your workspace computer is the box; to the user call it "my computer"\./,
       '',

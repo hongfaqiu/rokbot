@@ -95,6 +95,8 @@ export class FileObservationGuard {
     currentState: { existed: boolean; sha256?: string; eof?: boolean },
     opts: { force?: boolean; expectedSha256?: unknown; requireReadBeforeEdit?: boolean } = {},
   ): WriteCheckResult {
+    // filePath may be a private canonical Host path. The call or batch
+    // index already identifies the target in model-visible diagnostics.
     // An explicit digest is a precondition even for forced writes and creates.
     // Reject unverifiable hashes, including digests of partial reads.
     if (opts.expectedSha256 !== undefined) {
@@ -104,7 +106,7 @@ export class FileObservationGuard {
         return {
           ok: false,
           code: 'CONFLICT',
-          error: `expectedSha256 must match the original whole file (${filePath}). Re-read before editing.`,
+          error: 'expectedSha256 must match the original whole file. Re-read before editing.',
         };
       }
     }
@@ -115,7 +117,7 @@ export class FileObservationGuard {
       return {
         ok: false,
         code: 'READ_BEFORE_EDIT',
-        error: `Only part of ${filePath} was read. Read the whole file before editing.`,
+        error: 'Only part of the file was read. Read the whole file before editing.',
       };
     }
     if (
@@ -127,7 +129,7 @@ export class FileObservationGuard {
       return {
         ok: false,
         code: 'STALE_OBSERVATION',
-        error: `File was modified externally since last read (${filePath}). Re-read with box_read_file before writing or pass force=true.`,
+        error: 'File was modified externally since last read. Re-read with box_read_file before writing.',
       };
     }
 
@@ -137,7 +139,7 @@ export class FileObservationGuard {
       return {
         ok: false,
         code: 'READ_BEFORE_EDIT',
-        error: `Existing file must be read with box_read_file before overwriting (${filePath}), or pass force=true.`,
+        error: 'Existing file must be read with box_read_file before overwriting.',
       };
     }
 

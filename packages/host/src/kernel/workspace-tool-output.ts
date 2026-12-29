@@ -9,9 +9,42 @@ interface WorkspaceRows {
   rows: unknown[];
 }
 
+/** Compact successful file receipts only on the model wire, including replay.
+ * Single calls already identify the file. Keep read digests for explicit
+ * preconditions, and leave the original evidence in the guard and transcript. */
+export function workspaceFileView(tool: string | undefined, raw: unknown): unknown {
+  if (!raw || typeof raw !== 'object') return raw;
+  const result = raw as Record<string, unknown>;
+  if (result.error || result.ok === false) return raw;
+
+  if (tool === 'box_read_file' && typeof result.content === 'string' && typeof result.path === 'string') {
+    const { path, ...read } = result;
+    // A range ending at EOF is still a partial read. Retain the byte range
+    // and scope so a chunk digest cannot be mistaken for a whole-file hash.
+    if (read.offset !== 0 || read.eof !== true || read.sha256Scope || read.length !== read.size) return read;
+    const { offset, length, size, eof, ...whole } = read;
+    return whole;
+  }
+  if (tool === 'box_edit_file' && result.ok === true && typeof result.replacements === 'number') {
+    const { path, sha256, ...receipt } = result;
+    return receipt;
+  }
+
+  const files = result.files;
+  if (!Array.isArray(files) || !files.length) return raw;
+  // Preserve ordered, byte-verifiable batch receipts. Mixed and spilled
+  // reads keep every flag and handle, including those of successful siblings.
+  if (tool === 'box_read_files' && files.every(f => f?.ok === true && f.truncated === false)) {
+    return { ...result, files: files.map(({ truncated, ...file }) => file) };
+  }
+  if (tool === 'box_apply_edits' && result.ok === true && files.every(f => typeof f?.sha256 === 'string')) {
+    return { ...result, files: files.map(({ sha256, ...file }) => file) };
+  }
+  return raw;
+}
+
 /** Model view only. The tool runner, filesystem guards and transcript retain
- * the exact result. Batch reads already have per-file byte counts and spill
- * handles, so their ordered, byte-verifiable receipts must pass through. */
+ * the exact result. */
 export function workspaceRows(tool: string | undefined, raw: unknown): WorkspaceRows | undefined {
   if (!raw || typeof raw !== 'object') return;
   const result = raw as Record<string, unknown>;

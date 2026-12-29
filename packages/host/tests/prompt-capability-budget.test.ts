@@ -30,6 +30,48 @@ afterEach(async () => {
 });
 
 describe('capability-aware system prompt', () => {
+  it('keeps the permitted catalog in the shared prefix while tracking it as runtime context', () => {
+    const { assemble, speaker } = fixture();
+    const catalog = '## Additional tools\nReadNote';
+    const scoped = (name: string, content = catalog) => assemble({
+      speaker: { ...speaker, name }, boxWorkspaceRoot: '/projects/' + name,
+      extraRuntimeSections: [
+        { key: 'working_state', content: 'Working on ' + name },
+        { key: 'deferred_tools', content },
+      ],
+    });
+    const a = scoped('alpha');
+    const b = scoped('beta');
+    const end = a.prompt.indexOf(catalog) + catalog.length;
+    expect(end).toBeGreaterThan(catalog.length);
+    expect(a.prompt.slice(0, end)).toBe(b.prompt.slice(0, end));
+    expect(a.prompt.slice(end)).toContain('/projects/alpha');
+    expect(b.prompt.slice(end)).toContain('Working on beta');
+    expect(a.prompt.split(catalog)).toHaveLength(2);
+    const changed = scoped('alpha', catalog + ' WriteNote');
+    expect(changed.staticDigest).toBe(a.staticDigest);
+    expect(changed.runtimeContext.digest).not.toBe(a.runtimeContext.digest);
+  });
+
+  it('guides file-only repairs without suggesting command discovery or changing custom coding rules', () => {
+    const { server, assemble } = fixture();
+    const permittedTools = ['box_read_files', 'box_apply_edits', 'box_edit_file'].map(name => ({ name }));
+    const { prompt } = assemble({ permittedTools });
+    expect(prompt).toContain('Read known paths directly');
+    expect(prompt).toMatch(/Batch source and relevant tests.*box_read_files/);
+    expect(prompt).toMatch(/one `box_apply_edits`.*within one file/);
+    expect(prompt).toContain('Disclose unrun tests');
+    expect(prompt).toContain('Commit or open PRs only on request');
+    expect(prompt).not.toContain('Clone/fetch');
+    const zh = assemble({ locale: 'zh', permittedTools }).prompt;
+    expect(zh).toContain('同一文件多处');
+    expect(zh).toContain('说明未运行的测试');
+    expect(zh).not.toContain('按需克隆');
+    expect(assemble({ permittedTools: [{ name: 'box_exec' }] }).prompt).toContain('Clone/fetch');
+    server.kernel.prompts.settingsStore.save('parent', { content: '## 7. Code changes\nPreserve local conventions.' });
+    expect(assemble({ permittedTools }).prompt).toContain('Preserve local conventions.');
+  });
+
   it('keeps one Host environment and guard, and only suggests permitted batch operations in section 7', () => {
     const { assemble } = fixture();
     const { prompt, sections } = assemble({
