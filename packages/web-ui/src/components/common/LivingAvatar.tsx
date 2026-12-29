@@ -243,8 +243,8 @@ const LivingStyleSvg: React.FC<{
   // Gaze: only the eyes move toward the pointer (body stays still).
   const gazeX = lookAt ? Math.max(-1, Math.min(1, lookAt.x)) : 0;
   const gazeY = lookAt ? Math.max(-1, Math.min(1, lookAt.y)) : 0;
-  const eyeShiftX = gazeX * 3.4;
-  const eyeShiftY = gazeY * 2.4;
+  const eyeShiftX = gazeX * 4.4;
+  const eyeShiftY = gazeY * 3.1;
 
   const isThinkingAnim = livingState === 'thinking' || livingState === 'working' || livingState === 'spawning' || livingState === 'searching' || livingState === 'waiting';
   const isIdle = livingState === 'idle';
