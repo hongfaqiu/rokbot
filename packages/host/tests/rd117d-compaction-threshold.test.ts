@@ -69,4 +69,28 @@ describe('RD-117 D — idle compaction threshold: configured first, half-window 
     expect(compactIfNeeded).toHaveBeenCalledTimes(1);
     expect(compactIfNeeded.mock.calls[0]![0].summaryThresholdTokens).toBe(40_000);
   });
+
+  it('unstubbed tick() does not trigger at 30k when threshold is configured at 40k', async () => {
+    const { compactIfNeeded, scheduler } = makeDeps(
+      { contextMode: 'auto', summaryThresholdTokens: 40_000, contextWindowTokens: 1_000_000 },
+    );
+    scheduler.markActivity('a1', 30_000, Date.now() - 10 * 60_000);
+    await scheduler.tick(Date.now());
+    expect(compactIfNeeded).not.toHaveBeenCalled();
+  });
+
+  it('unstubbed tick() keeps the legacy window-percent guard when no threshold is configured', async () => {
+    // threshold unset -> only the 80%-of-window guard can trigger; 70k/128k = 54.7% must NOT fire.
+    const below = makeDeps({ contextMode: 'auto', summaryThresholdTokens: null, contextWindowTokens: 128_000 });
+    below.scheduler.markActivity('a1', 70_000, Date.now() - 10 * 60_000);
+    await below.scheduler.tick(Date.now());
+    expect(below.compactIfNeeded).not.toHaveBeenCalled();
+
+    // 110k/128k = 85.9% crosses capPercent -> fires with the half-window fallback (64k).
+    const above = makeDeps({ contextMode: 'auto', summaryThresholdTokens: null, contextWindowTokens: 128_000 });
+    above.scheduler.markActivity('a1', 110_000, Date.now() - 10 * 60_000);
+    await above.scheduler.tick(Date.now());
+    expect(above.compactIfNeeded).toHaveBeenCalledTimes(1);
+    expect(above.compactIfNeeded.mock.calls[0]![0].summaryThresholdTokens).toBe(64_000);
+  });
 });
