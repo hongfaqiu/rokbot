@@ -36,6 +36,7 @@ export interface TurnRetryDeps {
   listSubagents: (id: string) => SubagentRecord[];
   isDemoLlmMode: () => boolean;
   invalidateSentPrefixState: (id: string, reason: 'overflow') => void;
+  buildWarmCompactionPrefix?: ChatHistory['buildWarmCompactionPrefix'];
 }
 
 type Compacted = NonNullable<Awaited<ReturnType<typeof compactMessagesInPlaceForOverflow>>> & {
@@ -171,8 +172,10 @@ export function createTurnRetries(deps: TurnRetryDeps, params: {
     );
   }
 
-  function canRetryMidStreamDisconnect(err: unknown): boolean {
-    return !signal.aborted && turnState.canRetryMidStreamDisconnect(err);
+  function canRetryMidStreamDisconnect(err: unknown, stream?: Pick<StepStream, 'reply' | 'toolCalls'>): boolean {
+    if (signal.aborted) return false;
+    if (stream && (hasVisibleText(stream.reply.draft.text) || stream.toolCalls.length > 0)) return false;
+    return turnState.canRetryMidStreamDisconnect(err);
   }
 
   function prepareMidStreamRetry(stream: StepStream): void {
@@ -199,6 +202,7 @@ export function createTurnRetries(deps: TurnRetryDeps, params: {
 
   function finalizePartialDraftOnFailure(stream: StepStream): void {
     stream.flushContinuationBuffer();
+    if (!stream.reply.draft.entryId) return;
     const raw = stream.reply.draft.text;
     const verificationEcho = verificationReply !== undefined && verificationReply === raw.trim();
     const postExplicitDeliveryWithoutNewWork =
@@ -211,7 +215,7 @@ export function createTurnRetries(deps: TurnRetryDeps, params: {
     if (hasVisibleText(raw) && !suppressPartial) {
       // Keep already-generated partial text readable and ensure streaming=false is persisted.
       stream.reply.finalize();
-    } else if (stream.reply.draft.entryId) {
+    } else {
       stream.reply.remove();
     }
   }

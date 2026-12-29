@@ -365,27 +365,6 @@ export class WorkerLoop {
             streamErr && typeof streamErr === 'object' && 'code' in streamErr
               ? String((streamErr as { code?: unknown }).code ?? '')
               : undefined;
-          if (!ctx.signal.aborted && turnState.canRetryMidStreamDisconnect(streamErr)) {
-            continuationFilter.flush();
-            const retryDelays = this.deps.router.getTransientRetryDelaysMs();
-            const delayMs = retryDelays[turnState.midStreamRetriesThisStep] ?? retryDelays[retryDelays.length - 1] ?? 1000;
-            await sleepAbortable(delayMs, ctx.signal);
-            if (ctx.signal.aborted) {
-              return session.abort(ctx, messages);
-            }
-            turnState.recordMidStreamDisconnectRetry();
-            skipWorkerStepReset = true;
-            clearWorkerContinuation();
-            if (textAccum.trim().length > 0) {
-              pendingWorkerText = textAccum;
-              const assistantMsg: ChatMessage = { role: 'assistant', content: textAccum };
-              const reminderMsg = turnReminder({ role: 'user', content: STREAM_INTERRUPTION_CONTINUATION_PROMPT });
-              messages.push(assistantMsg, reminderMsg);
-              activeWorkerContinuationPair = [assistantMsg, reminderMsg];
-            }
-            turnState.stepIndex = Math.max(-1, turnState.stepIndex - 1);
-            continue;
-          }
           if (
             textAccum.trim().length === 0 &&
             toolCalls.length === 0 &&

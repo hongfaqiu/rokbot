@@ -317,29 +317,6 @@ export async function runMaxStepsWrapUp(deps: WrapUpDeps, params: {
         continuationFilter.flush();
         break;
       } catch (wrapErr) {
-        if (
-          !signal.aborted &&
-          wrapUpRetries < MAX_MID_STREAM_RETRIES_PER_STEP &&
-          isTransientStreamDisconnectError(wrapErr)
-        ) {
-          continuationFilter.flush();
-          const retryDelays = deps.router.getTransientRetryDelaysMs();
-          const delayMs = retryDelays[wrapUpRetries] ?? retryDelays[retryDelays.length - 1] ?? 1000;
-          await sleepAbortable(delayMs, signal);
-          signal.throwIfAborted();
-          wrapUpRetries += 1;
-          clearWrapUpPair();
-          if (hasVisibleText(textAccum)) {
-            const assistantMsg: ChatMessage = { role: 'assistant', content: textAccum };
-            const reminderMsg = turnReminder({ role: 'user', content: STREAM_INTERRUPTION_CONTINUATION_PROMPT });
-            messages.push(assistantMsg, reminderMsg);
-            activeWrapUpPair = [assistantMsg, reminderMsg];
-          } else {
-            textAccum = '';
-          }
-          plan = await planWrapUp();
-          continue;
-        }
         throw wrapErr;
       }
     }

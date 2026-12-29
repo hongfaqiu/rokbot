@@ -707,13 +707,17 @@ export function createOpenAiResponsesProvider(
         } else if (instructions !== undefined) {
           payload.instructions = instructions;
         }
-        if (req.tools && req.tools.length > 0) {
-          payload.tools = sortToolsDeterministically(req.tools, req.toolOrder).map((t) => ({
-            type: 'function',
-            name: t.name,
-            description: t.description,
-            parameters: t.parameters,
-          }));
+        const sortedPayloadTools =
+          req.tools && req.tools.length > 0
+            ? sortToolsDeterministically(req.tools, req.toolOrder).map((t) => ({
+                type: 'function',
+                name: t.name,
+                description: t.description,
+                parameters: t.parameters,
+              }))
+            : undefined;
+        if (sortedPayloadTools) {
+          payload.tools = sortedPayloadTools;
         }
 
         if (req.statelessReasoning) {
@@ -756,6 +760,9 @@ export function createOpenAiResponsesProvider(
           typeof req.metadata?.subagentId === 'string' &&
           req.metadata.subagentId.trim().length > 0 &&
           req.metadata?.forkShareParentCache !== true;
+        const toolsDigest = sortedPayloadTools
+          ? createHash('sha256').update(JSON.stringify(sortedPayloadTools)).digest('hex').slice(0, 24)
+          : undefined;
         if (req.promptCache) {
           const cacheKey = isCodexBackend
             ? computeCodexSessionId(req.model, keyInstructions, firstUser?.content ?? null, req.metadata)
@@ -766,7 +773,7 @@ export function createOpenAiResponsesProvider(
                 isCohortEligibleScenario &&
                 hasAgentId &&
                 staticSys.length >= 512
-              ? computeCohortPromptCacheKey(req.model, staticSys, req.metadata)
+              ? computeCohortPromptCacheKey(req.model, staticSys, req.metadata, toolsDigest)
               : computeSessionPromptCacheKey(
                   req.model,
                   keyInstructions,

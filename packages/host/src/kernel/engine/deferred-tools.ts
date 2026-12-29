@@ -83,7 +83,8 @@ const DIRECT_CHAT_ON_DEMAND = new Set([
   'GenerateVideo', 'TranscribeAudio', 'doc_extract_text', 'DeleteNote',
 ]);
 const WORKSPACE_ON_DEMAND = new Set([
-  'Task', 'spawn_subagent', 'GenerateImage', 'SendVoiceNote', 'CallUser', 'canvas_create', 'WebSearch', 'WebFetch',
+  'Task', 'spawn_subagent', 'DispatchWorkerTask', 'GenerateImage', 'SendVoiceNote', 'CallUser',
+  'canvas_create', 'WebSearch', 'WebFetch', 'WriteNote', 'ListAgents', 'message_agent', 'search_transcripts',
 ]);
 
 const builtin = (t: ToolSpec) => !t.source || t.source === 'builtin';
@@ -245,8 +246,9 @@ export function partitionDeferredTools(
   // result consumer alongside the producer, just as we do for spilled output.
   const offerJobReader = opts.managedShell && allTools.some(t => t.name === 'box_exec' && builtin(t));
   // Base this on stable Host capabilities, never the wording of the latest
-  // prompt. Keep direct calls and explicit discovery available in single mode.
-  const restrictedWorkspace = aboveThreshold && opts.managedShell && opts.executionMode === 'single' &&
+  // prompt. Keep direct calls and explicit discovery available in both modes.
+  const restrictedWorkspace = aboveThreshold && opts.managedShell &&
+    (opts.executionMode === 'single' || opts.executionMode === 'adaptive') &&
     opts.isGroup === false && hasFileOnlyWorkspace(allTools);
   const activeTools: ToolSpec[] = [];
   const additions = new Map<string, ToolSpec>();

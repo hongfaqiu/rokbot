@@ -82,7 +82,6 @@ export function isTransientStreamDisconnectError(err: unknown): boolean {
     if (NON_RETRYABLE_STATUS_CODES.has(status)) return false;
     return false;
   }
-  if (retryable) return true;
   return TRANSIENT_STREAM_DISCONNECT_RE.test(message) || TRANSIENT_STREAM_DISCONNECT_RE.test(code);
 }
 
@@ -96,12 +95,12 @@ export function formatUserFacingTurnError(err: unknown, promptText = ''): string
   if (/Stream idle timeout/i.test(raw)) {
     return isZh
       ? '网络连接超时，已自动重试仍未恢复，请点击重试或发送「继续」。'
-      : 'Connection timed out after automatic retries. Please retry or send "Continue".';
+      : 'Stream idle timeout: connection timed out before completion. Please retry or send "Continue".';
   }
   if (isTransientStreamDisconnectError(err) || /^(?:Stream error|Network error):/i.test(raw)) {
     return isZh
       ? '网络连接中断，已自动重试仍未恢复，请点击重试或发送「继续」。'
-      : 'Network connection was interrupted after automatic retries. Please retry or send "Continue".';
+      : 'Stream error: network connection reset before completion. Please retry or send "Continue".';
   }
   return raw;
 }

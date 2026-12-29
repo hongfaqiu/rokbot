@@ -198,7 +198,6 @@ function buildMessagesAndSystem(
       case 'system':
         if (
           opts.cacheControl &&
-          opts.deepSeek &&
           (m.volatileTail || isCompactionSummarySystemContent(m.content))
         ) {
           if (m.content) pendingVolatile.push(m.content);

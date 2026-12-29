@@ -1,4 +1,5 @@
 import type { HostDatabase } from '../../storage/db.js';
+import { hasFileOnlyWorkspace } from '../engine/deferred-tools.js';
 import { modelSupportsNativeVision } from '../model-catalog.js';
 import { buildRokBotAppUiDirective } from './app-ui.js';
 import {
@@ -10,7 +11,7 @@ import {
 import { adaptBasePromptForExecutionEnv, replaceMarkdownSection } from './execution-env.js';
 import { buildDualBrainFrontdeskBasePrompt, PARENT_TOOL_REFERENCE, parentToolReferences } from './role-templates.js';
 import { bundledPrompt, type PromptSettingsStore } from './settings-store.js';
-import type { AssemblePromptParams, PromptLocale, PromptSection } from './types.js';
+import { permitsBuiltin, type AssemblePromptParams, type PromptLocale, type PromptSection } from './types.js';
 
 function modelIdentityContent(db: HostDatabase, params: AssemblePromptParams, isZh: boolean): string {
   const { speaker } = params;
@@ -118,7 +119,8 @@ export function buildCohortSections(
     }
     baseContent = parentToolReferences(baseContent, env);
   }
-  // Learning can be disabled per bot. Keep manual profiles, explicit mounts,
+  // Learning can be disabled globally or per-agent (`memPolicy.learnEnabled` inherits global
+  // unless explicitly overridden on the bot). Keep manual profiles, explicit mounts,
   // custom instructions and note/history lookup independent of that setting.
   if (role === 'parent' && !basePrompt.modified && !memPolicy.learnEnabled) {
     baseContent = replaceMarkdownSection(baseContent, /^## (?:8|10)\. Memory & context hygiene$/m, '');
@@ -153,7 +155,16 @@ export function buildCohortSections(
   sections.push({ tier: 'cohort', key: 'base_prompt', content: baseContent });
   sections.push({ tier: 'cohort', key: 'model_identity', content: modelIdentityContent(db, params, isZh) });
 
-  if (role === 'parent' && process.env.ROKBOT_TASK_PROGRESS_PROMPT !== '0') {
+  const fileOnlyRestricted =
+    !params.isGroup &&
+    Array.isArray(params.permittedTools) &&
+    params.permittedTools.length > 0 &&
+    hasFileOnlyWorkspace(params.permittedTools.map((t) => ({ name: t.name, description: '', parameters: {}, source: t.source })));
+  if (
+    role === 'parent' &&
+    process.env.ROKBOT_TASK_PROGRESS_PROMPT !== '0' &&
+    (params.dualBrainFrontdesk || (permitsBuiltin(params, 'CreateTrackedTasks') && !fileOnlyRestricted))
+  ) {
     sections.push({
       tier: 'cohort',
       key: 'task_progress',

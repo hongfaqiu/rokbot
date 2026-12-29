@@ -27,6 +27,7 @@ const help = `pnpm bench:competitor [options]
   --rokbot-token env:NAME        Host device credential (prefer an environment reference)
   --rokbot-model <id>            Host profile/model or local provider model
   --rokbot-api-format <format>   openai (default) or anthropic for an isolated or scripted Host
+  --rokbot-execution-mode <mode> adaptive or single (default single)
   --rokbot-single-host           Share one disposable per-bot Host across all tasks (exercises cohort KV cache)
   --rokbot-provider-base-url <url> --rokbot-provider-key-env <NAME>
                                  Isolated local Host with a compatible provider
@@ -62,6 +63,7 @@ export function parseOptions(args: string[]) {
       'opencode-base-url': { type: 'string' }, 'opencode-key-env': { type: 'string' },
       'rokbot-scripted': { type: 'boolean' }, 'rokbot-single-host': { type: 'boolean' }, 'rokbot-url': { type: 'string' },
       'rokbot-model': { type: 'string' }, 'rokbot-token': { type: 'string' }, 'rokbot-api-format': { type: 'string' },
+      'rokbot-execution-mode': { type: 'string' }, 'rokbot-mode': { type: 'string' },
       'rokbot-provider-base-url': { type: 'string' }, 'rokbot-provider-key-env': { type: 'string' },
     },
   });
@@ -86,6 +88,11 @@ export function parseOptions(args: string[]) {
   }
   const apiFormat = v['rokbot-api-format'] ?? 'openai';
   if (apiFormat !== 'openai' && apiFormat !== 'anthropic') throw new Error('Invalid API format');
+  const rawExecutionMode = v['rokbot-execution-mode'] ?? v['rokbot-mode'];
+  if (rawExecutionMode !== undefined && rawExecutionMode !== 'adaptive' && rawExecutionMode !== 'single') {
+    throw new OptionError('--rokbot-execution-mode must be adaptive or single.');
+  }
+  const executionMode = rawExecutionMode;
   if (!scripted && v['rokbot-url'] && v['rokbot-api-format']) throw new Error('External Host controls its provider');
   const sharedBase = v['shared-base-url'];
   const sharedModel = v['shared-model'];
@@ -115,8 +122,9 @@ export function parseOptions(args: string[]) {
     codex: { ...cli('codex'), effort: v['codex-effort'] },
     claude: { ...cli('claude'), effort: v['claude-effort'], isolateConfig: Boolean(v['claude-base-url'] ?? sharedBase) },
     omp: cli('omp'), opencode: cli('opencode'),
-    rokbot: scripted ? { mock: true, timeoutMs, ...(v['rokbot-api-format'] ? { apiFormat } : {}) } : {
-      mock: false, timeoutMs, apiFormat, model: sharedModel ?? v['rokbot-model'], rokbotUrl: v['rokbot-url'],
+    rokbot: scripted ? { mock: true, timeoutMs, ...(executionMode ? { executionMode } : {}), ...(v['rokbot-api-format'] ? { apiFormat } : {}) } : {
+      mock: false, timeoutMs, apiFormat, ...(executionMode ? { executionMode } : {}),
+      model: sharedModel ?? v['rokbot-model'], rokbotUrl: v['rokbot-url'],
       rokbotToken: token, singleHost: Boolean(v['rokbot-single-host']),
       providerBaseUrl: rokbotProviderBase, providerKeyEnv: v['rokbot-provider-key-env'] ?? sharedKey,
     },

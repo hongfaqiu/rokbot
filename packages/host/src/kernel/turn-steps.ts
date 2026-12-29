@@ -282,24 +282,8 @@ export async function runTurnSteps(deps: TurnStepsDeps, params: TurnSteps) {
         const message = err instanceof Error ? err.message : String(err);
         usage.finish(lastCandidateInfo, stream, message);
         // The loop detector aborts just this sample. Its nudge is handled after cleanup.
+        // Note: router/stream.ts already retries pre-visible transient disconnects before throwing.
         if (!stream.loopDetected) {
-          if (!signal.aborted && !pivoted && !stream.preempted && retries.canRetryMidStreamDisconnect(err)) {
-            const retryDelays = deps.router.getTransientRetryDelaysMs();
-            const delayMs = retryDelays[turnState.midStreamRetriesThisStep] ?? retryDelays[retryDelays.length - 1] ?? 1000;
-            await sleepAbortable(delayMs, stepSignal);
-            if (pivoted && !signal.aborted) {
-              if (stream.reply.draft.entryId && deps.results.hasActiveEntry(convId, stream.reply.draft.entryId)) {
-                stream.reply.remove();
-              }
-              turnState.stepIndex--;
-              continue;
-            }
-            if (!signal.aborted) {
-              retries.prepareMidStreamRetry(stream);
-              turnState.stepIndex--;
-              continue;
-            }
-          }
           if (!signal.aborted && !pivoted) {
             retries.finalizePartialDraftOnFailure(stream);
           }

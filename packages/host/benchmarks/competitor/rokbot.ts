@@ -470,7 +470,8 @@ export async function createRokbotRunner(
       model = profile.model;
       await request('/api/setBotModelRoute', { agentId, profileId: profile.id }, signal);
     }
-    await request('/api/updateAgent', { id: agentId, executionMode: 'single' }, signal);
+    const executionMode = options.executionMode === 'adaptive' ? 'adaptive' : 'single';
+    await request('/api/updateAgent', { id: agentId, executionMode }, signal);
     await request('/api/agents.toolPermissions.set', {
       agentId, defaultLevel: 'deny', tools: {
         box_grep: 'allow', box_glob: 'allow', box_list_files: 'allow',
@@ -754,12 +755,13 @@ export async function createSharedRokbotHost(
       return await response.json() as T;
     };
 
+    const executionMode = options.executionMode === 'adaptive' ? 'adaptive' : 'single';
     const provisionAgent = async (signal: AbortSignal): Promise<string> => {
       const created = await request<{ agent: { id: string } }>('/api/createAgent', {
         name: 'Benchmark', isIntroductionSuppressed: true, isKickstartRequested: false,
       }, signal);
       const id = created.agent.id;
-      await request('/api/updateAgent', { id, executionMode: 'single' }, signal);
+      await request('/api/updateAgent', { id, executionMode }, signal);
       await request('/api/agents.toolPermissions.set', {
         agentId: id, defaultLevel: 'deny', tools: BENCH_ALLOWED_FILE_TOOLS,
       }, signal);

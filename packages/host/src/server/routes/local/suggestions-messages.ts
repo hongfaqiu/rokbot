@@ -22,12 +22,30 @@ import {
   type LocalRouteContext,
 } from './helpers.js';
 
+const sharedSuggestionMeta = new WeakMap<
+  Promise<{ aiSuggestions: string[]; source: 'model' | 'fallback' }>,
+  { ac: AbortController; listeners: number; prefetch: boolean }
+>();
+
 export async function handleLocalSuggestionsMessagesRoutes(ctx: LocalRouteContext): Promise<boolean> {
   const { req, res, url, pathname, method, auth, deps } = ctx;
 
   /* ------------------------- 10-21. Suggestions ------------------------- */
   if (pathname === '/local/suggestions' && method === 'POST') {
     enforceMemberMediaQuota(deps.db, auth, 'suggestions');
+    const ac = new AbortController();
+    let sharedEntry: { ac: AbortController; listeners: number; prefetch: boolean } | null = null;
+    const onClose = () => {
+      if (res.writableEnded) return;
+      ac.abort();
+      if (sharedEntry) {
+        sharedEntry.listeners = Math.max(0, sharedEntry.listeners - 1);
+        if (sharedEntry.listeners === 0 && !sharedEntry.prefetch) {
+          sharedEntry.ac.abort();
+        }
+      }
+    };
+    res.once('close', onClose);
     const body = (await readJson(req, 128 * 1024)) as Record<string, unknown>;
     const agentId = String(body.agentId ?? '');
     const agentRec = agentId ? deps.auth.assertAgentAccess(auth, agentId) : null;
@@ -58,6 +76,7 @@ export async function handleLocalSuggestionsMessagesRoutes(ctx: LocalRouteContex
     const runSuggestionGeneration = async (
       excludes: string[],
       allowFallbackCache: boolean,
+      genSignal: AbortSignal = ac.signal,
     ): Promise<{ aiSuggestions: string[]; source: 'model' | 'fallback' }> => {
       let aiSuggestions: string[] = [];
       let source: 'model' | 'fallback' = 'model';
@@ -76,7 +95,7 @@ export async function handleLocalSuggestionsMessagesRoutes(ctx: LocalRouteContex
             {
               messages,
               maxOutputTokens: 160,
-              signal: AbortSignal.timeout(8000),
+              signal: AbortSignal.any([AbortSignal.timeout(8000), genSignal]),
             },
             'suggestions',
           )) {
@@ -87,6 +106,9 @@ export async function handleLocalSuggestionsMessagesRoutes(ctx: LocalRouteContex
         } catch {
           aiSuggestions = [];
         }
+      }
+      if (genSignal.aborted) {
+        return { aiSuggestions: [], source: 'fallback' };
       }
       if (aiSuggestions.length === 0) {
         aiSuggestions = buildSmartSuggestions(lang, agentRec, extracted.plainContextText, quotes);
@@ -102,14 +124,25 @@ export async function handleLocalSuggestionsMessagesRoutes(ctx: LocalRouteContex
       return { aiSuggestions, source };
     };
 
-    const getOrStartSharedGeneration = () => {
+    const getOrStartSharedGeneration = (isPrefetch: boolean) => {
       const existing = inFlightSuggestionPromises.get(cacheKey);
-      if (existing) return existing;
-      const promise = runSuggestionGeneration([], false).finally(() => {
+      if (existing) {
+        const meta = sharedSuggestionMeta.get(existing);
+        if (meta && !isPrefetch) {
+          meta.listeners += 1;
+          sharedEntry = meta;
+        }
+        return existing;
+      }
+      const sharedAc = new AbortController();
+      const meta = { ac: sharedAc, listeners: isPrefetch ? 0 : 1, prefetch: isPrefetch };
+      const promise = runSuggestionGeneration([], false, sharedAc.signal).finally(() => {
         if (inFlightSuggestionPromises.get(cacheKey) === promise) {
           inFlightSuggestionPromises.delete(cacheKey);
         }
       });
+      sharedSuggestionMeta.set(promise, meta);
+      if (!isPrefetch) sharedEntry = meta;
       inFlightSuggestionPromises.set(cacheKey, promise);
       return promise;
     };
@@ -125,9 +158,10 @@ export async function handleLocalSuggestionsMessagesRoutes(ctx: LocalRouteContex
           });
         } else {
           // Do not poison cache with generic fallback before real LLM generation completes.
-          void getOrStartSharedGeneration().catch(() => undefined);
+          void getOrStartSharedGeneration(true).catch(() => undefined);
         }
       }
+      res.removeListener('close', onClose);
       sendJson(res, 202, { accepted: true, agentId, requestId });
       return true;
     }
@@ -146,29 +180,37 @@ export async function handleLocalSuggestionsMessagesRoutes(ctx: LocalRouteContex
     let source = 'disabled';
     let cached = false;
 
-    if (!cfg.enabled) {
-      source = 'disabled';
-    } else if (isBusy) {
-      source = 'busy';
-    } else if (cfg.aiEnabled) {
-      const hit = suggestionsMemoryCache.get(cacheKey);
-      if (!forceRefresh && hit && hit.expiresAtMs > Date.now() && (hit.source ?? 'model') === 'model') {
-        aiSuggestions = hit.aiSuggestions;
-        cached = true;
-        source = hit.source ?? 'model';
-      } else if (forceRefresh) {
-        const effectiveExcludes =
-          excludeSuggestions.length > 0 ? excludeSuggestions : (hit?.aiSuggestions ?? []);
-        const generated = await runSuggestionGeneration(effectiveExcludes, false);
-        aiSuggestions = generated.aiSuggestions;
-        source = generated.source;
+    try {
+      if (!cfg.enabled) {
+        source = 'disabled';
+      } else if (isBusy) {
+        source = 'busy';
+      } else if (cfg.aiEnabled) {
+        const hit = suggestionsMemoryCache.get(cacheKey);
+        if (!forceRefresh && hit && hit.expiresAtMs > Date.now() && (hit.source ?? 'model') === 'model') {
+          aiSuggestions = hit.aiSuggestions;
+          cached = true;
+          source = hit.source ?? 'model';
+        } else if (forceRefresh) {
+          const effectiveExcludes =
+            excludeSuggestions.length > 0 ? excludeSuggestions : (hit?.aiSuggestions ?? []);
+          const generated = await runSuggestionGeneration(effectiveExcludes, false, ac.signal);
+          aiSuggestions = generated.aiSuggestions;
+          source = generated.source;
+        } else {
+          const generated = await getOrStartSharedGeneration(false);
+          aiSuggestions = generated.aiSuggestions;
+          source = generated.source;
+        }
       } else {
-        const generated = await getOrStartSharedGeneration();
-        aiSuggestions = generated.aiSuggestions;
-        source = generated.source;
+        source = 'phrases-only';
       }
-    } else {
-      source = 'phrases-only';
+    } finally {
+      res.removeListener('close', onClose);
+    }
+
+    if (ac.signal.aborted || res.writableEnded) {
+      return true;
     }
 
     const items = [

@@ -7,7 +7,7 @@
  * `max_tokens` <-> `max_completion_tokens` 400 fallback, and optional-param auto-strip.
  */
 
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { isOpenRouterBaseUrl } from '../model-catalog.js';
 import {
   canonicalJsonStringify,
@@ -600,8 +600,22 @@ export function createOpenAiChatProvider(
         !isCursor &&
         !isGitHubCopilot &&
         staticSys.length >= 512;
+      const mappedTools =
+        req.tools && req.tools.length > 0
+          ? sortToolsDeterministically(req.tools, req.toolOrder).map((t) => ({
+              type: 'function',
+              function: {
+                name: t.name,
+                description: t.description,
+                parameters: t.parameters,
+              },
+            }))
+          : undefined;
+      const toolsDigest = mappedTools
+        ? createHash('sha256').update(JSON.stringify(mappedTools)).digest('hex').slice(0, 24)
+        : undefined;
       const sessionKey = useCohortKey
-        ? computeCohortPromptCacheKey(req.model, staticSys, req.metadata)
+        ? computeCohortPromptCacheKey(req.model, staticSys, req.metadata, toolsDigest)
         : hasAgentId || (isCursor && req.promptCache)
           ? computeSessionPromptCacheKey(
               req.model,
@@ -721,17 +735,6 @@ export function createOpenAiChatProvider(
           stream_options: { include_usage: true },
         };
 
-        const mappedTools =
-          req.tools && req.tools.length > 0
-            ? sortToolsDeterministically(req.tools, req.toolOrder).map((t) => ({
-                type: 'function',
-                function: {
-                  name: t.name,
-                  description: t.description,
-                  parameters: t.parameters,
-                },
-              }))
-            : undefined;
         if (mappedTools) {
           payload.tools = mappedTools;
         }

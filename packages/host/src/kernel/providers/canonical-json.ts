@@ -147,6 +147,7 @@ export function computeCohortPromptCacheKey(
   model: string,
   staticSystemPrompt: string,
   metadata?: Record<string, unknown>,
+  toolsDigest?: string,
 ): string {
   const mode = metadata?.voiceCall ? 'voice' : 'chat';
   const tenantKey =
@@ -155,8 +156,11 @@ export function computeCohortPromptCacheKey(
       : typeof metadata?.userId === 'string' && metadata.userId.trim()
         ? metadata.userId.trim()
         : '';
+  const tuple = toolsDigest
+    ? ['cohort-v1', model, mode, tenantKey, staticSystemPrompt, toolsDigest]
+    : ['cohort-v1', model, mode, tenantKey, staticSystemPrompt];
   return createHash('sha256')
-    .update(JSON.stringify(['cohort-v1', model, mode, tenantKey, staticSystemPrompt]))
+    .update(JSON.stringify(tuple))
     .digest('hex')
     .slice(0, 48);
 }

@@ -138,7 +138,7 @@ describe('Mid-stream disconnect (ECONNRESET) detection, recovery, and humanizati
     expect(isTransientStreamDisconnectError(authErr)).toBe(false);
 
     expect(formatUserFacingTurnError(streamErr, '帮我查一下')).toContain('网络连接中断');
-    expect(formatUserFacingTurnError(streamErr, 'Check this')).toContain('Network connection was interrupted');
+    expect(formatUserFacingTurnError(streamErr, 'Check this')).toMatch(/stream error/i);
     expect(formatUserFacingTurnError(idleErr, '帮我查一下')).toContain('网络连接超时');
     expect(formatUserFacingTurnError(new Error('simulated upstream failure'), '帮我查一下')).toBe(
       'simulated upstream failure',
@@ -153,14 +153,14 @@ describe('Mid-stream disconnect (ECONNRESET) detection, recovery, and humanizati
     expect(stripContinuationOverlap('Part 1 ', 'Part 2')).toBe('Part 2');
   });
 
-  it('recovers seamlessly when parseSse throws mid-stream ECONNRESET after partial visible output, keeping a single bubble', async () => {
+  it('recovers seamlessly when parseSse throws mid-stream ECONNRESET before visible output, keeping a single bubble', async () => {
     let calls = 0;
     fetchHandler = async () => {
       calls += 1;
       if (calls === 1) {
-        return makePartialThenErrorSseResponse(['第一段输出，', '正在继续'], makeMidStreamEconnresetError());
+        return makePartialThenErrorSseResponse([], makeMidStreamEconnresetError());
       }
-      return makeCompleteSseResponse(['正在继续', '后面的完整结果。']);
+      return makeCompleteSseResponse(['第一段输出，正在继续后面的完整结果。']);
     };
 
     const transcriptEvents: Array<{ type?: string; entry?: { id?: string; kind?: string; streaming?: boolean } }> = [];
@@ -182,22 +182,13 @@ describe('Mid-stream disconnect (ECONNRESET) detection, recovery, and humanizati
 
     expect(calls).toBe(2);
     expect(capturedBodies.length).toBe(2);
-    const secondMsgs = capturedBodies[1]!.messages;
-    expect(secondMsgs.some((m) => m.role === 'assistant' && m.content === '第一段输出，正在继续')).toBe(true);
-    expect(
-      secondMsgs.some(
-        (m) => m.role === 'user' && String(m.content).includes(STREAM_INTERRUPTION_CONTINUATION_PROMPT),
-      ),
-    ).toBe(true);
 
     const tail = server.db.getTranscriptTail('main', undefined, 30).entries;
     const replies = tail.filter((e) => e.kind === 'send-message');
     expect(replies).toHaveLength(1);
     const reply = replies[0] as { streaming?: boolean; message?: { content?: string } };
     expect(reply.streaming).toBe(false);
-    // Tail overlap ("正在继续" is 4 chars < min 12, or wait: let's verify exact deduplication with >=12 chars in next test!)
-    expect(reply.message?.content).toContain('第一段输出，正在继续');
-    expect(reply.message?.content).toContain('后面的完整结果。');
+    expect(reply.message?.content).toBe('第一段输出，正在继续后面的完整结果。');
 
     const ended = tail.find((e) => e.kind === 'turn-ended') as { status?: string; error?: string } | undefined;
     expect(ended?.status).toBe('completed');
@@ -211,7 +202,7 @@ describe('Mid-stream disconnect (ECONNRESET) detection, recovery, and humanizati
     expect(appendedReplies).toHaveLength(1);
   });
 
-  it('deduplicates repeated tail overlap and full prefix restart on mid-stream continuation', async () => {
+  it('refuses automatic retry after partial visible output so reports are never spliced, finalizing streamed draft cleanly', async () => {
     let calls = 0;
     fetchHandler = async () => {
       calls += 1;
@@ -221,24 +212,28 @@ describe('Mid-stream disconnect (ECONNRESET) detection, recovery, and humanizati
           makeMidStreamEconnresetError(),
         );
       }
-      return makeCompleteSseResponse(['Inspecting upstream', ' socket timeout ', 'and verified fix.']);
+      return makeCompleteSseResponse(['FORBIDDEN_STITCHED_CONTINUATION']);
     };
 
     await server.kernel.sendPrompt({
       agentId: 'main',
       userId: adminUserId,
       prompt: 'Check the issue',
-      clientNonce: 'midstream-overlap-1',
+      clientNonce: 'midstream-no-splice-1',
     });
     await server.kernel.drainAgent('main');
 
-    expect(calls).toBe(2);
+    expect(calls).toBe(1);
     const tail = server.db.getTranscriptTail('main', undefined, 20).entries;
     const replies = tail.filter((e) => e.kind === 'send-message');
     expect(replies).toHaveLength(1);
-    expect((replies[0] as { message?: { content?: string } }).message?.content).toBe(
-      '1. Checked nginx config.\n2. Inspecting upstream socket timeout and verified fix.',
-    );
+    const partial = replies[0] as { streaming?: boolean; message?: { content?: string } };
+    expect(partial.streaming).toBe(false);
+    expect(partial.message?.content).toBe('1. Checked nginx config.\n2. Inspecting upstream socket timeout ');
+
+    const ended = tail.find((e) => e.kind === 'turn-ended') as { status?: string; error?: string } | undefined;
+    expect(ended?.status).toBe('error');
+    expect(ended?.error).toMatch(/stream error/i);
   });
 
   it('retries cleanly without assistant prefill when ECONNRESET happens before visible text (e.g. inside <think>)', async () => {
@@ -269,11 +264,11 @@ describe('Mid-stream disconnect (ECONNRESET) detection, recovery, and humanizati
     expect((replies[0] as { message?: { content?: string } }).message?.content).toBe('Clean final reply.');
   });
 
-  it('caps mid-stream retries, finalizes partial reply without leaving streaming=true, and surfaces human-readable error', async () => {
+  it('caps pre-visible mid-stream retries and surfaces human-readable error without leaking raw ECONNRESET', async () => {
     let calls = 0;
     fetchHandler = async () => {
       calls += 1;
-      return makePartialThenErrorSseResponse([`部分进度${calls}。`], makeMidStreamEconnresetError());
+      return makePartialThenErrorSseResponse([], makeMidStreamEconnresetError());
     };
 
     await server.kernel.sendPrompt({
@@ -289,10 +284,7 @@ describe('Mid-stream disconnect (ECONNRESET) detection, recovery, and humanizati
 
     const tail = server.db.getTranscriptTail('main', undefined, 30).entries;
     const replies = tail.filter((e) => e.kind === 'send-message');
-    expect(replies).toHaveLength(1);
-    const partialReply = replies[0] as { streaming?: boolean; message?: { content?: string } };
-    expect(partialReply.streaming).toBe(false);
-    expect(partialReply.message?.content).toBe('部分进度1。部分进度2。部分进度3。');
+    expect(replies).toHaveLength(0);
 
     const ended = tail.find((e) => e.kind === 'turn-ended') as { status?: string; error?: string } | undefined;
     expect(ended?.status).toBe('error');
@@ -304,14 +296,14 @@ describe('Mid-stream disconnect (ECONNRESET) detection, recovery, and humanizati
     expect(runErrors[0]!.body).toContain('网络连接中断');
   });
 
-  it('recovers from mid-stream ECONNRESET inside WorkerLoop subagent execution', async () => {
+  it('recovers from pre-visible mid-stream ECONNRESET inside WorkerLoop subagent execution', async () => {
     let calls = 0;
     fetchHandler = async () => {
       calls += 1;
       if (calls === 1) {
-        return makePartialThenErrorSseResponse(['Worker analysis part 1, '], makeMidStreamEconnresetError());
+        return makePartialThenErrorSseResponse(['<think>planning'], makeMidStreamEconnresetError());
       }
-      return makeCompleteSseResponse(['and worker analysis part 2.']);
+      return makeCompleteSseResponse(['Worker analysis complete.']);
     };
 
     const outcome = await server.kernel.runSubagent({
@@ -324,6 +316,6 @@ describe('Mid-stream disconnect (ECONNRESET) detection, recovery, and humanizati
 
     expect(calls).toBe(2);
     expect(outcome.ok).toBe(true);
-    expect(outcome.result).toBe('Worker analysis part 1, and worker analysis part 2.');
+    expect(outcome.result).toBe('Worker analysis complete.');
   });
 });
