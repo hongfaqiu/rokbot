@@ -369,6 +369,8 @@ class ChatRepository(
     @Volatile
     private var backgroundedAtMs: Long = 0L
     @Volatile
+    private var isAppInForeground: Boolean = false
+    @Volatile
     private var lastResumeWasLongBackground: Boolean = false
     @Volatile
     private var lastResumeWasStaleSocket: Boolean = false
@@ -1473,6 +1475,8 @@ class ChatRepository(
     }
 
     fun onAppForeground() {
+        if (isAppInForeground) return
+        isAppInForeground = true
         val now = System.currentTimeMillis()
         lastResumeWasLongBackground = isLongBackgroundResume(backgroundedAtMs, now)
         lastResumeWasStaleSocket = isStaleSocketResume(backgroundedAtMs, now)
@@ -1495,6 +1499,11 @@ class ChatRepository(
     }
 
     fun onAppBackground() {
+        if (!isAppInForeground && backgroundedAtMs > 0L) {
+            eventStream.setForeground(false)
+            return
+        }
+        isAppInForeground = false
         backgroundedAtMs = System.currentTimeMillis()
         offlineGraceCheckJob?.cancel()
         foregroundRetryRefreshJob?.cancel()
