@@ -869,6 +869,11 @@ struct ChatRedesignParityTests {
 
         let currencySegments = InlineMathParser.splitSegments("Costs $10 and $20 today.")
         #expect(currencySegments.allSatisfy { !$0.isMath })
+
+        let envVarSegments = InlineMathParser.splitSegments(
+            "用户刚说新增了 $MIMO_TOKEN。Vault元数据确认secret名称mimo、envVarName $MIMO_TOKEN、global。适配层用 $MIMO_API_KEY 读取，需在服务配置映射 $MIMO_API_TOKEN"
+        )
+        #expect(envVarSegments.allSatisfy { !$0.isMath })
     }
 
     @Test("ProseMirrorRichTextParser converts doc JSON to Markdown")
