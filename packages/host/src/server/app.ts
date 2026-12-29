@@ -101,6 +101,8 @@ export interface HostServerOptions {
     installDir: string;
     activeScriptPath?: string;
   }) => void;
+  /** Called when an admin asks for a graceful Host restart from the UI. */
+  onHostRestartRequest?: () => void;
 }
 
 export type { HotReloadResult, HotReloadScope } from './hot-reload.js';
@@ -130,6 +132,14 @@ export class HostServer {
   readonly oauth: OAuthPkceManager;
   readonly linkPreview: LinkPreviewService;
   readonly updates: HostUpdatesService;
+  private readonly onHostRestartRequest?: () => void;
+
+  /** Request a graceful Host restart (admin UI button). Re-execs the same entry point. */
+  requestHostRestart(): boolean {
+    if (!this.onHostRestartRequest) return false;
+    this.onHostRestartRequest();
+    return true;
+  }
   readonly boxUpdater: BoxUpdaterService;
   readonly tailcat: TailcatNetworkService;
   readonly agyRuntime: AgyRuntimeContext;
@@ -335,6 +345,7 @@ export class HostServer {
     this.linkPreview = new LinkPreviewService(this.db.linkPreviewCacheDir, {
       lookupFn: opts.linkPreviewLookupFn,
     });
+    this.onHostRestartRequest = opts.onHostRestartRequest;
     this.updates = new HostUpdatesService(this.db, this.bus, {
       dataDir: opts.dataDir,
       push: this.push,

@@ -192,10 +192,14 @@ export const ADMIN_UI_CAP_EXTENSIONS_JS = `
 
     return (
       '<div data-page="plugins">' +
-      '<div class="row" style="justify-content:space-between;margin-bottom:10px">' +
+      '<div class="row" style="justify-content:space-between;margin-bottom:10px;gap:8px;flex-wrap:wrap">' +
       '<span class="section-title">' + esc(t('已安装插件', 'Installed Plugins')) + '</span>' +
+      '<div class="row" style="gap:6px">' +
       '<button type="button" class="btn btn-sm" id="installCustomPluginBtn">+ ' + esc(t('导入插件 JSON', 'Import JSON')) + '</button>' +
+      '<button type="button" class="btn btn-sm btn-secondary" id="hostRestartBtn">' + esc(t('重启 Host', 'Restart Host')) + '</button>' +
       '</div>' +
+      '</div>' +
+      '<div style="font-size:12px;color:var(--text-muted);margin:-4px 0 10px">' + esc(t('插件及其工具在 Host 重启后生效，点右上角「重启 Host」。', 'Plugins and their server-side tools take effect after restarting the Host — use "Restart Host".')) + '</div>' +
       '<div class="card-flush" style="margin-bottom:18px">' +
       (installedHtml || '<div class="list-row" style="color:var(--text-muted)">' + esc(t('暂无已安装扩展插件', 'No plugins installed yet')) + '</div>') +
       '</div>' +
@@ -885,6 +889,48 @@ export const ADMIN_UI_CAP_EXTENSIONS_JS = `
 
     var customBtn = document.getElementById('installCustomPluginBtn');
     if (customBtn) customBtn.onclick = function () { openCustomPluginModal(); };
+
+    var restartBtn = document.getElementById('hostRestartBtn');
+    if (restartBtn) restartBtn.onclick = function () {
+      confirmModal({
+        title: t('重启 Host', 'Restart Host'),
+        message: t(
+          '重启 Host 会让所有 Bot 短暂断开几秒；正在进行中的对话、已完成的数据与配置都会保留。继续吗？',
+          'Restarting the Host briefly disconnects all bots for a few seconds; dialogs, data & config are preserved. Continue?'
+        ),
+        confirmLabel: t('重启', 'Restart'),
+        cancelLabel: t('取消', 'Cancel'),
+        onConfirm: function () { void runHostRestartFromPlugins(); }
+      });
+    };
+  }
+
+  async function runHostRestartFromPlugins() {
+    try {
+      var prevBoot = (state.status && state.status.bootId) || '';
+      await api('/host/restart', { method: 'POST', body: JSON.stringify({}) });
+      toast(t('Host 正在重启…', 'Host is restarting…'), 'success');
+      var sawDrop = false;
+      var deadline = Date.now() + 60000;
+      while (Date.now() < deadline) {
+        await new Promise(function (r) { setTimeout(r, 800); });
+        try {
+          var hr = await fetch('/health', { cache: 'no-store' });
+          if (!hr.ok) { sawDrop = true; continue; }
+          var hj = await hr.json().catch(function () { return {}; });
+          var nb = hj && hj.bootId ? String(hj.bootId) : '';
+          if (prevBoot) {
+            if (sawDrop && nb && nb !== prevBoot) { window.location.reload(); return; }
+          } else if (sawDrop) {
+            window.location.reload();
+            return;
+          }
+        } catch (pollErr) { sawDrop = true; }
+      }
+      toast(t('Host 仍在重启，请稍后手动刷新页面。', 'Host still restarting — refresh the page in a moment.'), 'danger');
+    } catch (err) {
+      toast((err && err.message) || String(err), 'danger');
+    }
   }
 
   function openCustomPluginModal() {
