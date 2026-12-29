@@ -219,7 +219,7 @@ export class AgyRemoteEventBridge {
   }
 
   getLiveWorkersForAgent(agentId: string): LiveWorkerSummary[] {
-    if (!this.triggers) return [];
+    if (!this.triggers || typeof this.triggers.listEnabledTriggers !== 'function') return [];
     const agent = this.db.getAgentRecord(agentId);
     if (!agent) return [];
 
@@ -303,7 +303,7 @@ export class AgyRemoteEventBridge {
     for (const id of this.lastPublishedWorkSig.keys()) {
       candidateIds.add(id);
     }
-    if (this.triggers) {
+    if (this.triggers && typeof this.triggers.listEnabledTriggers === 'function') {
       for (const t of this.triggers.listEnabledTriggers(AGY_REMOTE_PLUGIN_ID)) {
         if (t.agentId && t.conversationId) {
           candidateIds.add(t.agentId);
@@ -333,7 +333,7 @@ export class AgyRemoteEventBridge {
   }
 
   private hasExplicitConversationTrigger(conversationId: string, ownerUserId?: string): boolean {
-    if (!this.triggers || !conversationId) return false;
+    if (!this.triggers || typeof this.triggers.listEnabledTriggers !== 'function' || !conversationId) return false;
     return this.triggers.listEnabledTriggers(AGY_REMOTE_PLUGIN_ID).some((t) => {
       if (ownerUserId && t.ownerUserId !== ownerUserId) return false;
       return t.conversationId.trim() === conversationId;
