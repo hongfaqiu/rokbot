@@ -621,14 +621,17 @@ export function createOpenAiChatProvider(
           !adaptation.dropped.has('copilot_cache_control');
 
         if (useCopilotClaudeCache) {
-          let lastSysIdx = -1;
+          let firstSysIdx = -1;
           let lastNonSysIdx = -1;
           for (let i = 0; i < mappedMessages.length; i++) {
-            if (mappedMessages[i]?.role === 'system') lastSysIdx = i;
-            else lastNonSysIdx = i;
+            if (mappedMessages[i]?.role === 'system') {
+              if (firstSysIdx < 0) firstSysIdx = i;
+            } else {
+              lastNonSysIdx = i;
+            }
           }
-          if (lastSysIdx >= 0) {
-            mappedMessages[lastSysIdx]!.copilot_cache_control = { type: 'ephemeral' };
+          if (firstSysIdx >= 0) {
+            mappedMessages[firstSysIdx]!.copilot_cache_control = { type: 'ephemeral' };
           }
           if (lastNonSysIdx >= 0) {
             mappedMessages[lastNonSysIdx]!.copilot_cache_control = { type: 'ephemeral' };

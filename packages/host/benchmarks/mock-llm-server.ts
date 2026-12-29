@@ -461,9 +461,13 @@ export class PrefixContinuityTracker {
     const hasExplicitCacheKey =
       typeof body.prompt_cache_key === 'string' && body.prompt_cache_key.trim().length > 0;
     const rawCacheKey = hasExplicitCacheKey ? body.prompt_cache_key!.trim() : 'default';
-    const systemMsg =
-      msgs[0]?.role === 'system' || msgs[0]?.role === 'developer' ? msgs[0] : undefined;
-    const fullSystemText = systemMsg ? extractTextContent(systemMsg.content) : '';
+    const leadingSystemMsgs: RecordedMessage[] = [];
+    for (const msg of msgs) {
+      if (msg.role === 'system' || msg.role === 'developer') leadingSystemMsgs.push(msg);
+      else break;
+    }
+    const systemMsg = leadingSystemMsgs[0];
+    const fullSystemText = leadingSystemMsgs.map((m) => extractTextContent(m.content)).filter(Boolean).join('\n\n');
     const systemPromptChars = fullSystemText.length;
     const systemPromptTokens = fullSystemText ? approxTokens(fullSystemText) : 0;
     const rawSystemPrompt = fullSystemText.slice(0, RAW_SYSTEM_PROMPT_LIMIT);
