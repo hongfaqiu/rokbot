@@ -214,7 +214,7 @@ export class AgentKernel {
     private readonly push?: PushDispatcher,
   ) {
     this.prompts = new PromptAssembler(db);
-    this.summarizer = new SummarizationOrchestrator();
+    this.summarizer = new SummarizationOrchestrator(id => db.getAgentRecord(id)?.isGroup === true);
     this.pendingBatches = new PendingToolBatchStore();
     this.approvalExpiry = createApprovalExpiry(db, (agentId, entryId) =>
       this.resolveApproval({ agentId, entryId, decision: 'expire' }));
@@ -780,8 +780,8 @@ export class AgentKernel {
     }
   }
 
-  invalidateSentPrefixState(agentId: string): void {
-    invalidatePrefixCaches(agentId, this.sentPrefixStates, this.lastRequestFingerprints, this.history, this.db);
+  invalidateSentPrefixState(agentId: string, reason: 'reset' | 'overflow' = 'reset'): void {
+    invalidatePrefixCaches(agentId, this.sentPrefixStates, this.lastRequestFingerprints, this.history, this.db, reason);
   }
 
   private setLastRequestFingerprint(key: string, fp: RequestFingerprint): void {
@@ -809,7 +809,7 @@ export class AgentKernel {
       getSentPrefixState: (key) => this.getSentPrefixState(key),
       setSentPrefixState: (key, state) => this.setSentPrefixState(key, state),
       setLastRequestFingerprint: (key, fp) => this.setLastRequestFingerprint(key, fp),
-      invalidateSentPrefixState: (id) => this.invalidateSentPrefixState(id),
+      invalidateSentPrefixState: (id, reason) => this.invalidateSentPrefixState(id, reason),
       planRequestContext: (...args) => this.planRequestContext(...args),
       buildWarmCompactionPrefix: (id) => this.buildWarmCompactionPrefix(id),
       buildVisionObservationMessage: (...args) => this.buildVisionObservationMessage(...args),

@@ -33,7 +33,7 @@ export interface TurnRetryDeps {
   backgroundJobs: BackgroundJobManager;
   listSubagents: (id: string) => SubagentRecord[];
   isDemoLlmMode: () => boolean;
-  invalidateSentPrefixState: (id: string) => void;
+  invalidateSentPrefixState: (id: string, reason: 'overflow') => void;
 }
 
 type Compacted = NonNullable<Awaited<ReturnType<typeof compactMessagesInPlaceForOverflow>>>;
@@ -81,35 +81,50 @@ export function createTurnRetries(deps: TurnRetryDeps, params: {
       attempt: inlineCompactionRetries,
       summarizer: deps.summarizer,
       useLlm: !deps.isDemoLlmMode(),
-      streamSummaryFn: (p) => deps.summaries.streamSummaryText(p),
+      streamSummaryFn: (p) => deps.summaries.streamSummaryText({
+        ...p, ...(conversation.isGroup ? { botId: speaker.id } : {}),
+      }),
     });
   }
 
   function applyCompaction(compacted: Compacted) {
-    const retainedCount = Math.max(0, compacted.messages.filter((m) => m.role !== 'system').length - 1);
+    // The synthetic summary and Host nudges have no corresponding transcript rows.
+    // One assistant message may cover a prose row plus multiple tool-call rows.
+    const retainedCount = (compacted.retainedTail ?? []).reduce((count, m) => {
+      if (m.role === 'user' && m.turnContinuation) return count;
+      if (m.role === 'assistant' && m.toolCalls?.length) {
+        return count + m.toolCalls.length + (m.content.trim() ? 1 : 0);
+      }
+      return count + 1;
+    }, 0);
     messages.splice(0, messages.length, ...compacted.messages);
-    deps.invalidateSentPrefixState(convId);
+    // A member's in-flight context can contain private reminders and tool
+    // results. Only normal room compaction may advance the shared checkpoint.
+    if (conversation.isGroup) return;
+    deps.invalidateSentPrefixState(convId, 'overflow');
     // Map the retained message count back onto transcript entries, counting from where
     // the in-flight history itself started (the previous compaction's boundary, as in
     // buildChatHistory). Archived entries are not flagged `branched`, so counting from
     // the beginning would push the new boundary past turns that are still retained.
     const previousCmp = deps.db.getLatestActiveCompaction(convId);
-    const activeBeforeCmp = deps.db.getActiveTranscriptAfterSeq(
-      convId,
-      previousCmp ? (previousCmp.compactedThroughSeq ?? previousCmp.seq) : 0,
-      500,
-    );
+    const previousBoundary = previousCmp?.compactedThroughSeq ?? previousCmp?.seq ?? 0;
+    const activeBeforeCmp = deps.db.getActiveTranscriptAfterSeq(convId, previousBoundary, 500, {
+      excludeTurnMarkers: true,
+    });
     const archiveEndIdx = Math.max(0, activeBeforeCmp.length - retainedCount);
+    // A second overflow can re-summarize just the previous handoff. Omitting
+    // its boundary would make the new checkpoint hide the entire retained batch.
     const compactedThroughSeq = activeBeforeCmp
       .slice(0, archiveEndIdx)
-      .reduce((maxSeq, item) => (typeof item.seq === 'number' && item.seq > maxSeq ? item.seq : maxSeq), 0);
+      .reduce((maxSeq, item) => (typeof item.seq === 'number' && item.seq > maxSeq ? item.seq : maxSeq), previousBoundary);
     const cmpEntry = deps.db.appendTranscriptEntry(convId, {
       kind: 'context-compaction',
       id: `cmp-${uuid().slice(0, 12)}`,
       summary: compacted.summary,
       isSummary: true,
+      ...(compacted.retainedTail ? { inlineSummary: true } : {}),
       compactedEntriesCount: compacted.compactedCount,
-      ...(compactedThroughSeq > 0 ? { compactedThroughSeq } : {}),
+      compactedThroughSeq,
       forced: false,
       timestampMs: Date.now(),
     });

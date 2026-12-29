@@ -114,6 +114,7 @@ export class ToolResultPublisher {
     const stopped = this.deps.db.updateTranscriptEntry(agentId, { ...entry, status: 'error' });
     const result = this.deps.db.appendTranscriptEntry(agentId, {
       kind: 'tool-result', id: `tr-${uuid().slice(0, 12)}`, toolCallId,
+      ...(entry.kind === 'tool-call' && entry.groupSpeakerId ? { groupSpeakerId: entry.groupSpeakerId } : {}),
       output: receipt, isError: true, requestId, timestampMs: Date.now(),
     });
     const scope = { ownerUserId, agentId };

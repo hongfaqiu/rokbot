@@ -271,8 +271,10 @@ function extractBotIdentityFromSystemPrompt(systemText: string): string | null {
   if (!systemText) return null;
   const dmMatch = /Mode:\s*Direct Message with [^\n`]+?\(`([^`\n]+)`\)/.exec(systemText);
   if (dmMatch?.[1]) return `bot:${dmMatch[1]}`;
-  const groupMatch = /Mode:\s*Group Chat \("[^"\n]*",\s*id:\s*`([^`\n]+)`\)/.exec(systemText);
-  if (groupMatch?.[1]) return `group:${groupMatch[1]}`;
+  const groupMatch = /Mode:\s*Group Chat \("[^"\n]*",\s*id:\s*`([^`\n]+)`\)(?:\.\s*You are speaking as [^\n`]+?\(`([^`\n]+)`\))?/.exec(systemText);
+  if (groupMatch?.[1]) {
+    return groupMatch[2] ? `group:${groupMatch[1]}:${groupMatch[2]}` : `group:${groupMatch[1]}`;
+  }
   return null;
 }
 

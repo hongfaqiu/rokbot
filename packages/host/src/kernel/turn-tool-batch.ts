@@ -82,6 +82,7 @@ export function createTurnToolBatch(deps: TurnToolBatchDeps, step: ToolStep) {
     delivery, verificationTracker,
   } = step;
   const convId = conversation.id;
+  const groupOwner = author ? { groupSpeakerId: author.id } : {};
   const { signal } = turn;
   const visionFrames: VisionFrame[] = [];
   const pendingApprovalMetaById = new Map<string, PendingApproval>();
@@ -308,6 +309,7 @@ export function createTurnToolBatch(deps: TurnToolBatchDeps, step: ToolStep) {
 
       const tcEntry = deps.db.appendTranscriptEntry(convId, {
         kind: 'tool-call',
+        ...groupOwner,
         id: `tc-${uuid().slice(0, 12)}`,
         toolCallId: tc.id,
         ...batchPosition(tc),
@@ -423,6 +425,7 @@ export function createTurnToolBatch(deps: TurnToolBatchDeps, step: ToolStep) {
     if (outcome.result.kind === 'blocked') {
       const tcEntry = deps.db.appendTranscriptEntry(convId, {
         kind: 'tool-call',
+        ...groupOwner,
         id: `tc-${uuid().slice(0, 12)}`,
         toolCallId: tc.id,
         ...batchPosition(tc),
@@ -434,6 +437,7 @@ export function createTurnToolBatch(deps: TurnToolBatchDeps, step: ToolStep) {
       });
       const trEntry = deps.db.appendTranscriptEntry(convId, {
         kind: 'tool-result',
+        ...groupOwner,
         id: `tr-${uuid().slice(0, 12)}`,
         toolCallId: tc.id,
         output: outcome.result.output ?? { error: outcome.result.reason },
@@ -472,6 +476,7 @@ export function createTurnToolBatch(deps: TurnToolBatchDeps, step: ToolStep) {
     });
     const trEntry = deps.db.appendTranscriptEntry(convId, {
       kind: 'tool-result',
+      ...groupOwner,
       id: `tr-${uuid().slice(0, 12)}`,
       toolCallId: tc.id,
       output: execRes.output as Record<string, unknown>,

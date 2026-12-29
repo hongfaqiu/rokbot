@@ -62,19 +62,19 @@ export const transcriptMethods = {
     transcript.upsertPromptBaseline(this, row);
   },
 
-  clearPromptBaselines(agentId: string): void {
-    transcript.clearPromptBaselines(this, agentId);
+  clearPromptBaselines(agentId: string, opts?: { changedOnly?: boolean }): void {
+    transcript.clearPromptBaselines(this, agentId, opts);
   },
 
   clearPromptBaselinesForUser(userId: string): void {
     transcript.clearPromptBaselinesForUser(this, userId);
   },
 
-  getLatestActiveCompaction(agentId: string): { seq: number; id: string; summary: string; compactedThroughSeq?: number; timestampMs?: number } | null {
+  getLatestActiveCompaction(agentId: string): ReturnType<typeof transcript.getLatestActiveCompaction> {
     return transcript.getLatestActiveCompaction(this, agentId);
   },
 
-  getActiveTranscriptAfterSeq(agentId: string, afterSeq: number, limit = 200, opts?: { windowStride?: number; excludeTurnMarkers?: boolean }): TolerantTranscriptEntry[] {
+  getActiveTranscriptAfterSeq(agentId: string, afterSeq: number, limit = 200, opts?: transcript.ActiveTranscriptOptions): TolerantTranscriptEntry[] {
     return transcript.getActiveTranscriptAfterSeq(this, agentId, afterSeq, limit, opts);
   },
 

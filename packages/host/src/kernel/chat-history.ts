@@ -3,6 +3,7 @@ import type { ExecutionMode, ScenarioKey, TolerantTranscriptEntry } from '@rokbo
 import type { BoxManager } from '../box/client.js';
 import type { AgentRecord, HostDatabase } from '../storage/db.js';
 import { uuid } from '../util/ids.js';
+import { overflowSummaryMessage } from './compaction.js';
 import { planContextImages } from './engine/image-context.js';
 import type { VoiceSidecarState } from './voice-tools.js';
 import type { SentPrefixState } from './context-planner.js';
@@ -300,7 +301,9 @@ export class ChatHistory {
       return undefined;
     }
     const agent = this.deps.db.getAgentRecord(agentId);
-    if (!agent) return undefined;
+    // Room summaries are shared across members with different memory access.
+    // Only use the public transcript, never an agent's live prompt.
+    if (!agent || agent.isGroup) return undefined;
     const cached = this.deps.getSentPrefixState(`${agentId}:${agentId}:chat`);
     const warmMessages =
       cached && cached.messages.length >= 2
@@ -428,15 +431,24 @@ export class ChatHistory {
     const transcriptWin = computeActiveTranscriptWindow(activeVisionCandidate?.contextWindowTokens, {
       voiceCallMode: opts?.voiceCallMode,
     });
-    const slice = this.deps.db.getActiveTranscriptAfterSeq(conversationAgentId, afterSeq, transcriptWin.limit, {
+    const baselineKey = `${conversationAgentId}:${speaker.id}:${opts?.role ?? 'parent'}:${opts?.voiceCallMode ? 'voice' : 'chat'}`;
+    let windowStepped = false;
+    const entries = this.deps.db.getActiveTranscriptAfterSeq(conversationAgentId, afterSeq, transcriptWin.limit, {
       windowStride: transcriptWin.windowStride,
       excludeTurnMarkers: true,
+      onWindowStepped: () => { windowStepped = true; },
     });
+    // A room shares posts, not private tool exchanges or runtime updates. Filter
+    // before pairing calls or coalescing deltas. Legacy unowned rows are ambiguous.
+    const slice = conversation.isGroup ? entries.filter(e => {
+      if (e.kind === 'runtime-context') return e.baselineKey === baselineKey && e.staticDigest === assembled.staticDigest;
+      if (e.kind === 'tool-call' || e.kind === 'tool-result') return e.groupSpeakerId === speaker.id;
+      return true;
+    }) : entries;
     let effectiveSystemPrompt = assembled.prompt;
     let pendingAnchoredRuntimeDelta: { anchorEntryId?: string; content: string } | null = null;
     let activeBaseline: ReturnType<HostDatabase['getPromptBaseline']> = null;
     if (opts?.pinSystemBaseline) {
-      const baselineKey = `${conversationAgentId}:${speaker.id}:${opts?.role ?? 'parent'}:${opts?.voiceCallMode ? 'voice' : 'chat'}`;
       activeBaseline = this.deps.db.getPromptBaseline(baselineKey);
       const session = opts.voiceSession;
       // A new socket has no prior private reminders. Pin the current runtime once
@@ -527,6 +539,7 @@ export class ChatHistory {
                 this.deps.db.appendTranscriptEntry(conversationAgentId, {
                   kind: 'runtime-context',
                   id: `rctx-${uuid().slice(0, 10)}`,
+                  ...(conversation.isGroup ? { baselineKey, staticDigest: assembled.staticDigest } : {}),
                   digest: assembled.runtimeContext.digest,
                   content: deltaText,
                   ...(anchorEntryId ? { anchorEntryId } : {}),
@@ -554,8 +567,11 @@ export class ChatHistory {
 
     // Load latest unbranched compaction summary directly so it is never pushed out of a fixed tail window,
     // and retain active unbranched entries after `compactedThroughSeq` (never silently dropping retained turns).
+    const inlineSummary = Boolean(latestCmp?.summary && latestCmp.inlineSummary && !opts?.voiceCallMode);
     if (latestCmp?.summary) {
-      msgs.push({ role: 'system', content: `Prior conversation summary:\n${latestCmp.summary}` });
+      msgs.push(inlineSummary
+        ? overflowSummaryMessage(latestCmp.summary)
+        : { role: 'system', content: `Prior conversation summary:\n${latestCmp.summary}` });
     }
     if (opts?.voiceSession) {
       opts.voiceSession.lastRuntimeDigest = assembled.runtimeContext.digest;
@@ -687,6 +703,24 @@ export class ChatHistory {
       }
     };
     let lastAssistantHasDegradedToolNote = false;
+
+    // An incoming post starts a turn even when nobody has spoken as a human
+    // yet. Keep the speaker's own prose byte-identical to the live tool loop.
+    const appendPost = (author: { id?: string; name?: string } | undefined, text: string) => {
+      if (conversation.isGroup && author?.id && author.id !== speaker.id) {
+        msgs.push({ role: 'user', content: `[Message from ${author.name?.trim() || author.id}]: ${text}` });
+      } else {
+        const legacyName = conversation.isGroup && !author?.id && author?.name?.trim();
+        const content = legacyName ? `[${legacyName}]: ${text}` : text;
+        const prev = msgs.at(-1);
+        if (lastAssistantHasDegradedToolNote && prev?.role === 'assistant' && !prev.toolCalls?.length) {
+          appendAssistantProse(prev, content);
+        } else {
+          msgs.push({ role: 'assistant', content });
+        }
+      }
+      lastAssistantHasDegradedToolNote = false;
+    };
 
     const flushPending = () => {
       if (pendingRefs.length === 0) return;
@@ -963,20 +997,7 @@ export class ChatHistory {
           flushPending();
           const cleanedContent = stripThinkTagBlocks(m.content);
           if (!cleanedContent.trim()) continue;
-          const authorName = m.author?.name?.trim();
-          const content = authorName && conversation.isGroup ? `[${authorName}]: ${cleanedContent}` : cleanedContent;
-          const prevAssistant = msgs[msgs.length - 1];
-          if (
-            lastAssistantHasDegradedToolNote &&
-            prevAssistant &&
-            prevAssistant.role === 'assistant' &&
-            (!prevAssistant.toolCalls || prevAssistant.toolCalls.length === 0)
-          ) {
-            appendAssistantProse(prevAssistant, content);
-            lastAssistantHasDegradedToolNote = false;
-          } else {
-            msgs.push({ role: m.role, content });
-          }
+          appendPost(m.author, cleanedContent);
         }
         continue;
       }
@@ -1041,7 +1062,6 @@ export class ChatHistory {
             : '';
         const cleanedTxt = resolvedTxt ? stripThinkTagBlocks(resolvedTxt) : '';
         if (cleanedTxt.trim()) {
-          const authorName = sm.author?.name?.trim();
           const replyToId =
             conversation.isGroup &&
             !(typeof e.id === 'string' && e.id.startsWith('status-')) &&
@@ -1055,20 +1075,8 @@ export class ChatHistory {
                 currentEntryId: e.id,
               })
             : '';
-          const authored = authorName && conversation.isGroup ? `[${authorName}]: ${cleanedTxt}` : cleanedTxt;
-          const formatted = replyContext ? `${authored}\n\n${replyContext}` : authored;
-          const prevAssistant = msgs[msgs.length - 1];
-          if (
-            lastAssistantHasDegradedToolNote &&
-            prevAssistant &&
-            prevAssistant.role === 'assistant' &&
-            (!prevAssistant.toolCalls || prevAssistant.toolCalls.length === 0)
-          ) {
-            appendAssistantProse(prevAssistant, formatted);
-            lastAssistantHasDegradedToolNote = false;
-          } else {
-            msgs.push({ role: 'assistant', content: formatted });
-          }
+          const formatted = replyContext ? `${cleanedTxt}\n\n${replyContext}` : cleanedTxt;
+          appendPost(sm.author, formatted);
         }
         continue;
       }
@@ -1116,7 +1124,8 @@ export class ChatHistory {
     if (pendingAnchoredRuntimeDelta && !pendingAnchoredRuntimeDelta.anchorEntryId) {
       // Keep an attachment-only or trailing user turn final by placing the runtime reminder just before it.
       const lastMsg = msgs[msgs.length - 1];
-      if (lastMsg && lastMsg.role === 'user' && msgs.length > historyStartIdx) {
+      const relayFollows = conversation.isGroup && opts?.injectedUserPrompt;
+      if (lastMsg?.role === 'user' && msgs.length > historyStartIdx && !relayFollows) {
         msgs.splice(msgs.length - 1, 0, { role: 'user', content: pendingAnchoredRuntimeDelta.content });
       } else {
         msgs.push({ role: 'user', content: pendingAnchoredRuntimeDelta.content });
@@ -1161,7 +1170,9 @@ export class ChatHistory {
           (m.role === 'assistant' &&
             ((Array.isArray(m.toolCalls) && m.toolCalls.length > 0) || degradedAssistantMsgs.has(m))),
       );
-    if (hasLeadingOrphanToolTurn) {
+    // An inline handoff anchors its retained tool batches just like the live retry.
+    // Once the window steps past the checkpoint, ordinary orphan filtering applies.
+    if (hasLeadingOrphanToolTurn && (!inlineSummary || windowStepped)) {
       msgs.splice(historyStartIdx, prefixEnd - historyStartIdx);
     }
     return msgs;

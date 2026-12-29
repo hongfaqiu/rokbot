@@ -11,7 +11,7 @@ interface Request {
   reasoning_effort?: string;
 }
 
-function wireSession(response: (index: number) => { content: string } | {
+function wireSession(response: (index: number) => Response | { content: string } | {
   tool_calls: unknown[]; reasoning_content?: string;
 }, route?: { model: string; effort?: 'none' }) {
   const dataDir = fs.mkdtempSync(path.join(process.cwd(), '.tmp-wire-'));
@@ -30,6 +30,7 @@ function wireSession(response: (index: number) => { content: string } | {
       const request: Request = JSON.parse(String(init.body));
       requests.push(request);
       sessionIds.push(new Headers(init.headers).get('session-id'));
+      if (delta instanceof Response) return delta;
       const frame = { choices: [{ delta, finish_reason: 'tool_calls' in delta ? 'tool_calls' : 'stop' }],
         usage: { prompt_tokens: 5000, completion_tokens: 20, prompt_cache_hit_tokens: 4096 } };
       return new Response('data: ' + JSON.stringify(frame) + '\n\ndata: [DONE]\n\n', {
@@ -57,10 +58,85 @@ function wireSession(response: (index: number) => { content: string } | {
     server.kernel.sendPrompt({ agentId: 'main', userId, prompt, clientNonce: prompt });
     await server.kernel.drainAgent('main');
   };
-  return { ask, requests, sessionIds, workspace, cache: () => server.kernel.inspectContext('main').promptCache,
+  return { ask, requests, sessionIds, workspace, db: server.db, cache: () => server.kernel.inspectContext('main').promptCache,
     disableSearch: () => server.connectors.setBotToolPermissions('main', { tools: { ToolSearch: 'deny' } }),
   };
 }
+
+function overflowResponse() {
+  return Response.json({ error: {
+    code: 'context_length_exceeded', message: 'Maximum context length exceeded',
+  } }, { status: 400 });
+}
+
+it.each([
+  { batches: [['a'], ['b']], overflows: 1 },
+  { batches: [['a', 'b']], overflows: 1 },
+  { batches: [['a', 'b']], overflows: 2 },
+])('replays the exact prefix after $overflows overflow responses with tool batches $batches', async ({ batches, overflows }) => {
+  const { ask, requests, db } = wireSession(step => {
+    const paths = batches[step];
+    if (paths) return { tool_calls: paths.map((path, index) => ({
+      id: 'read-' + path, type: 'function', index, function: { name: 'box_read_file', arguments: JSON.stringify({ path }) },
+    })) };
+    const offset = step - batches.length;
+    if (offset >= 2 * overflows) return { content: 'Done.' };
+    if (offset % 2 === 0) return overflowResponse();
+    return { content: 'Keep the BLUE acceptance criterion.' };
+  });
+  await ask('Check a and b for BLUE.');
+  const checkpoint = db.getLatestActiveCompaction('main')!;
+  const retained = db.getActiveTranscriptAfterSeq('main', checkpoint.compactedThroughSeq!, 20, { excludeTurnMarkers: true })
+    .filter(e => Number(e.seq) < checkpoint.seq);
+  expect(retained.map(e => e.kind).sort()).toEqual(batches.at(-1)!.flatMap(() => ['tool-call', 'tool-result']).sort());
+  await ask('What did you see?');
+  expect(requests).toHaveLength(batches.length + 2 * overflows + 2);
+  expect(requests.at(-3)!.messages.at(-1)!.content).toContain('BLUE');
+  const retry = requests.at(-2)!;
+  expect(retry.messages[0]).toEqual(requests[0]!.messages[0]);
+  expect(retry.messages[1]).toMatchObject({ role: 'user', content: expect.stringContaining('BLUE') });
+  expect(retry.messages.filter(m => m.role === 'tool').map(m => JSON.parse(m.content).content)).toEqual(batches.at(-1));
+  expect(requests.at(-1)!.messages.slice(0, retry.messages.length)).toEqual(retry.messages);
+});
+
+it('keeps the first tool batch after a second overflow leaves only a Host nudge', async () => {
+  const read = (path: string) => ({ tool_calls: [{ id: 'read-' + path, type: 'function', index: 0,
+    function: { name: 'box_read_file', arguments: JSON.stringify({ path }) } }] });
+  const summary = { content: 'Still need to check c.' };
+  const script = [read('a'), read('b'), overflowResponse(), summary, overflowResponse(), summary, read('c')];
+  const { ask, requests, workspace } = wireSession(index => script[index] ?? { content: 'Done.' });
+  fs.writeFileSync(path.join(workspace, 'c'), 'c');
+  await ask('Check a, b and c.');
+  const prior = requests.at(-1)!.messages;
+  expect(prior.filter(m => m.role === 'tool').map(m => JSON.parse(m.content).content)).toEqual(['c']);
+  await ask('What was in c?');
+  expect(requests.at(-1)!.messages.slice(0, prior.length + 1)).toEqual([...prior, { role: 'assistant', content: 'Done.' }]);
+});
+
+it('keeps activated schemas through overflow and appends new runtime state after the retained prefix', async () => {
+  const tools = [
+    ['ToolSearch', { names: ['ListPlugins'] }],
+    ['box_read_file', { path: 'b' }],
+    ['box_edit_file', { path: 'b', oldString: 'b', newString: 'updated' }],
+  ] as const;
+  const { ask, requests, db } = wireSession(index => {
+    const call = tools[index];
+    if (call) return { tool_calls: [{ id: 'op-' + index, type: 'function', index: 0,
+      function: { name: call[0], arguments: JSON.stringify(call[1]) } }] };
+    if (index === 3) return overflowResponse();
+    return { content: index === 4 ? 'Keep the BLUE acceptance criterion.' : 'Done.' };
+  });
+  await ask('Check and update b for BLUE.');
+  const retry = requests.at(-1)!;
+  expect(requests[3]!.tools.at(-1)?.function.name).toBe('ListPlugins');
+  expect(retry.tools).toEqual(requests[3]!.tools);
+  db.setAgentMemory('main', 'Blue is approved.');
+  await ask('What changed?');
+  const next = requests.at(-1)!;
+  expect(next.prompt_cache_key).toBe(retry.prompt_cache_key);
+  expect(next.messages.slice(0, retry.messages.length)).toEqual(retry.messages);
+  expect(next.messages.at(-2)?.content).toContain('Blue is approved.');
+});
 
 it.each([true, false])('aligns empty-response recovery with ToolSearch disabled=%s', async disabled => {
   const { ask, requests, disableSearch } = wireSession(index => ({ content: index ? 'OK' : '' }));

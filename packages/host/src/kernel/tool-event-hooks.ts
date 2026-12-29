@@ -5,7 +5,7 @@ import {
   containsOnlyInvisibleNonWhitespace, hasVisibleText, isSilentSentinelText, stripLeadingBlankOrInvisible,
 } from '../util/silent-reply.js';
 import type { AgentMessages } from './agent-messages.js';
-import type { GroupOrchestrator } from './group-orchestrator.js';
+import { groupRelayNotice, type GroupOrchestrator } from './group-orchestrator.js';
 import { stripThinkTagBlocks } from './providers/think-tag-filter.js';
 import type { ToolRunnerHooks } from './tools.js';
 import type { TurnLifecycle } from './turn-lifecycle.js';
@@ -141,7 +141,8 @@ export function createToolEventHooks(deps: {
       // During its own turn in this group, the members a post mentions are woken by that turn.
       const inOwnTurn = conversationAgentId === groupId && !!deps.turns.current(groupId);
       if (triggerReplies && !inOwnTurn) {
-        void deps.runHiddenTurn(groupId, userId, `[Message from ${sender?.name ?? fromAgentId}]: ${message}`, {
+        void deps.runHiddenTurn(groupId, userId, groupRelayNotice([sender?.name ?? fromAgentId]), {
+          contextNotice: true,
           groupSpeakerIds: deps.groupOrchestrator.selectRepliers(groupRec, fromAgentId, message).map((m) => m.id),
         });
       }

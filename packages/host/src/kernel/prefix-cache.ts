@@ -33,7 +33,7 @@ export function trimPrefixEntries(entries: Map<string, unknown>, limit: number, 
 
 export function invalidatePrefixCaches(
   agentId: string, sent: Map<string, SentPrefixState>, fingerprints: Map<string, RequestFingerprint>,
-  history: ChatHistory, db: HostDatabase,
+  history: ChatHistory, db: HostDatabase, reason: 'reset' | 'overflow' = 'reset',
 ): void {
   const prefix = `${agentId}:`;
   for (const entries of [sent, fingerprints]) {
@@ -41,9 +41,13 @@ export function invalidatePrefixCaches(
       if (key.startsWith(prefix)) entries.delete(key);
     }
   }
-  history.clearActivatedTools(agentId);
+  // An overflow retries the same turn with the same system and tool catalog.
+  // Keep explicit discoveries even when their ToolSearch receipt was archived.
+  if (reason !== 'overflow') history.clearActivatedTools(agentId);
   try {
-    db.clearPromptBaselines(agentId);
+    // A baseline that depended on archived deltas must be refreshed, including
+    // removals. An unchanged baseline can still receive new deltas normally.
+    db.clearPromptBaselines(agentId, { changedOnly: reason === 'overflow' });
   } catch {
     // non-fatal during shutdown/tests with closed DB
   }
