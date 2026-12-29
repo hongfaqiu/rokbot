@@ -186,6 +186,7 @@ export async function handleLocalSuggestionsMessagesRoutes(ctx: LocalRouteContex
       completionCandidates,
       learningEnabled: cfg.learningEnabled,
       localCompletionEnabled: cfg.localCompletionEnabled,
+      displayStyle: cfg.displayStyle,
       suggestions: items.map((i) => i.text),
       items,
       source,
@@ -320,6 +321,12 @@ export async function handleLocalSuggestionsMessagesRoutes(ctx: LocalRouteContex
     if (typeof patch.completionEnabled === 'boolean') next.completionEnabled = patch.completionEnabled;
     if (typeof patch.learningEnabled === 'boolean') next.learningEnabled = patch.learningEnabled;
     if (typeof patch.localCompletionEnabled === 'boolean') next.localCompletionEnabled = patch.localCompletionEnabled;
+    if (patch.displayStyle !== undefined) {
+      if (patch.displayStyle !== 'popover' && patch.displayStyle !== 'strip') {
+        throw badRequest("displayStyle must be 'popover' or 'strip'");
+      }
+      next.displayStyle = patch.displayStyle;
+    }
     if (patch.quickPhrases !== undefined) {
       if (!Array.isArray(patch.quickPhrases)) throw badRequest('quickPhrases must be an array');
       if (patch.quickPhrases.length > 50) throw badRequest('quickPhrases max count is 50');

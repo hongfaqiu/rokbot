@@ -124,6 +124,7 @@ export const DEFAULT_SUGGESTIONS_SETTINGS = {
   completionEnabled: true,
   learningEnabled: true,
   localCompletionEnabled: true,
+  displayStyle: 'popover' as 'popover' | 'strip',
   quickPhrases: [
     { id: 'qp-1', text: 'Summarize our status' },
     { id: 'qp-2', text: 'Run checks and report' },
@@ -347,6 +348,7 @@ export function getUserSuggestionsSettings(db: HostDatabase, userId: string): {
   completionEnabled: boolean;
   learningEnabled: boolean;
   localCompletionEnabled: boolean;
+  displayStyle: 'popover' | 'strip';
   quickPhrases: { id: string; text: string }[];
   updatedAt: string | null;
 } {
@@ -379,6 +381,7 @@ export function getUserSuggestionsSettings(db: HostDatabase, userId: string): {
     completionEnabled: cur.completionEnabled !== false,
     learningEnabled: cur.learningEnabled !== false,
     localCompletionEnabled: cur.localCompletionEnabled !== false,
+    displayStyle: cur.displayStyle === 'strip' ? 'strip' : 'popover',
     quickPhrases: phrases,
     updatedAt: typeof cur.updatedAt === 'string' ? cur.updatedAt : null,
   };

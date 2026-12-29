@@ -98,7 +98,7 @@ async function setupServerWithMockLlm(
     return { status: res.status, json: (await res.json()) as Record<string, any> };
   };
 
-  return { server, mockLlm, postSug };
+  return { server, mockLlm, postSug, token };
 }
 
 describe('Suggestions context tracking, quote hashing, prefetch dedupe, and refresh', () => {
@@ -262,5 +262,44 @@ describe('Suggestions context tracking, quote hashing, prefetch dedupe, and refr
       'Recovered model chip 2',
       'Recovered model chip 3',
     ]);
+  });
+
+  it('persists displayStyle preference (popover | strip) across settings and /local/suggestions and rejects invalid values', async () => {
+    const { server, token, postSug } = await setupServerWithMockLlm(() =>
+      JSON.stringify(['Option 1', 'Option 2', 'Option 3']),
+    );
+    const headers = {
+      Authorization: `Bearer ${token}`,
+      'Content-Type': 'application/json',
+    };
+
+    // Default is 'popover'
+    const getInit = await fetch(`${server.url}/local/suggestions/settings`, { headers });
+    expect(getInit.status).toBe(200);
+    expect(((await getInit.json()) as Record<string, any>).displayStyle).toBe('popover');
+
+    // Reject invalid displayStyle
+    const badPut = await fetch(`${server.url}/local/suggestions/settings`, {
+      method: 'PUT',
+      headers,
+      body: JSON.stringify({ displayStyle: 'grid' }),
+    });
+    expect(badPut.status).toBe(400);
+
+    // Update to 'strip' and verify both settings GET and POST /local/suggestions reflect it
+    const goodPut = await fetch(`${server.url}/local/suggestions/settings`, {
+      method: 'PUT',
+      headers,
+      body: JSON.stringify({ displayStyle: 'strip' }),
+    });
+    expect(goodPut.status).toBe(200);
+    expect(((await goodPut.json()) as Record<string, any>).displayStyle).toBe('strip');
+
+    const getAfter = await fetch(`${server.url}/local/suggestions/settings`, { headers });
+    expect(((await getAfter.json()) as Record<string, any>).displayStyle).toBe('strip');
+
+    const sugRes = await postSug({ agentId: 'main', locale: 'en' });
+    expect(sugRes.status).toBe(200);
+    expect(sugRes.json.displayStyle).toBe('strip');
   });
 });

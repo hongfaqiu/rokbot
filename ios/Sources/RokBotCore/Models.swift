@@ -4275,6 +4275,7 @@ public struct SuggestionSettings: Sendable, Hashable, Codable {
     public var completionEnabled: Bool
     public var learningEnabled: Bool
     public var localCompletionEnabled: Bool
+    public var displayStyle: String
     public var quickPhrases: [QuickPhrase]
     public var updatedAt: FlexibleTimestamp?
 
@@ -4284,6 +4285,7 @@ public struct SuggestionSettings: Sendable, Hashable, Codable {
         completionEnabled: Bool = true,
         learningEnabled: Bool = true,
         localCompletionEnabled: Bool = true,
+        displayStyle: String = "popover",
         quickPhrases: [QuickPhrase] = [],
         updatedAt: FlexibleTimestamp? = nil
     ) {
@@ -4292,6 +4294,7 @@ public struct SuggestionSettings: Sendable, Hashable, Codable {
         self.completionEnabled = completionEnabled
         self.learningEnabled = learningEnabled
         self.localCompletionEnabled = localCompletionEnabled
+        self.displayStyle = displayStyle == "strip" ? "strip" : "popover"
         self.quickPhrases = quickPhrases
         self.updatedAt = updatedAt
     }
@@ -4303,13 +4306,14 @@ public struct SuggestionSettings: Sendable, Hashable, Codable {
             completionEnabled: json["completionEnabled"]?.bool ?? true,
             learningEnabled: json["learningEnabled"]?.bool ?? true,
             localCompletionEnabled: json["localCompletionEnabled"]?.bool ?? true,
+            displayStyle: json["displayStyle"]?.text == "strip" ? "strip" : "popover",
             quickPhrases: (json["quickPhrases"]?.array ?? []).compactMap(QuickPhrase.init(json:)),
             updatedAt: FlexibleTimestamp(json: json["updatedAt"])
         )
     }
 
     enum CodingKeys: String, CodingKey {
-        case enabled, aiEnabled, completionEnabled, learningEnabled, localCompletionEnabled, quickPhrases, updatedAt
+        case enabled, aiEnabled, completionEnabled, learningEnabled, localCompletionEnabled, displayStyle, quickPhrases, updatedAt
     }
 
     public init(from decoder: Decoder) throws {
@@ -4320,6 +4324,7 @@ public struct SuggestionSettings: Sendable, Hashable, Codable {
             completionEnabled: try c.decodeIfPresent(Bool.self, forKey: .completionEnabled) ?? true,
             learningEnabled: try c.decodeIfPresent(Bool.self, forKey: .learningEnabled) ?? true,
             localCompletionEnabled: try c.decodeIfPresent(Bool.self, forKey: .localCompletionEnabled) ?? true,
+            displayStyle: try c.decodeIfPresent(String.self, forKey: .displayStyle) ?? "popover",
             quickPhrases: try c.decodeIfPresent([QuickPhrase].self, forKey: .quickPhrases) ?? [],
             updatedAt: try c.decodeIfPresent(FlexibleTimestamp.self, forKey: .updatedAt)
         )

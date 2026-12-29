@@ -3,6 +3,7 @@ import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type { AgentSummary, TolerantTranscriptEntry } from '@rokbot/protocol';
 import { Composer } from '@/components/chat/Composer';
+import { SuggestionsSettingsPanel } from '@/components/settings/SettingsPanelsB';
 import { useChatStore } from '@/stores/chat-store';
 import { useOutboxStore } from '@/stores/outbox-store';
 import { useRosterStore } from '@/stores/roster-store';
@@ -43,6 +44,7 @@ describe('Smart Input Suggestions UX, context invalidation, gestures & preview',
     useOutboxStore.setState({ items: [], pendingKeys: new Set() });
     useUiStore.setState({
       composerSuggestionsVisible: false,
+      suggestionsDisplayStyle: 'popover',
       voiceCallAgentId: null,
       pendingComposerQuote: null,
     });
@@ -305,5 +307,89 @@ describe('Smart Input Suggestions UX, context invalidation, gestures & preview',
     await waitFor(() => expect(screen.getByTestId('suggestions-bar')).toBeInTheDocument());
     fireEvent.keyDown(input, { key: 'Escape' });
     expect(screen.queryByTestId('suggestions-bar')).not.toBeInTheDocument();
+  });
+
+  it('switches between upward popover and horizontal strip from Settings and updates Composer live', async () => {
+    const bot = makeAgent('bot-style', 'StyleBot');
+    useRosterStore.setState({ agents: [bot] });
+    vi.spyOn(api, 'getSuggestionsSettings').mockResolvedValue({
+      enabled: true,
+      aiEnabled: true,
+      completionEnabled: true,
+      learningEnabled: true,
+      localCompletionEnabled: true,
+      displayStyle: 'popover',
+      quickPhrases: [{ id: 'qp1', text: '总结一下' }],
+      updatedAt: null,
+    });
+    const updateSpy = vi.spyOn(api, 'updateSuggestionsSettings').mockImplementation(async (patch) => ({
+      enabled: true,
+      aiEnabled: true,
+      completionEnabled: true,
+      learningEnabled: true,
+      localCompletionEnabled: true,
+      displayStyle: patch.displayStyle ?? 'popover',
+      quickPhrases: [{ id: 'qp1', text: '总结一下' }],
+      updatedAt: new Date().toISOString(),
+    }));
+    vi.spyOn(api, 'getSuggestions').mockResolvedValue({
+      enabled: true,
+      aiEnabled: true,
+      quickPhrases: [{ id: 'qp1', text: '总结一下' }],
+      aiSuggestions: ['查看错误日志', '补充单元测试'],
+      frequentSuggestions: [],
+      suggestions: [],
+      items: [],
+      source: 'model',
+      cached: false,
+      lang: 'zh',
+      agentId: 'bot-style',
+      requestId: 'rs',
+      historyId: 'hs',
+    });
+    vi.spyOn(api, 'listPlugins').mockResolvedValue({ ok: true, machines: [] });
+    vi.spyOn(api, 'sendSuggestionFeedback').mockResolvedValue(undefined);
+    const sendSpy = vi.spyOn(api, 'sendPrompt').mockResolvedValue({ ok: true, runId: 'run-s' } as never);
+
+    render(
+      <>
+        <SuggestionsSettingsPanel />
+        <Composer agent={bot} />
+      </>,
+    );
+
+    await waitFor(() => expect(screen.getByTestId('suggestions-display-style-control')).toBeInTheDocument());
+    expect(screen.getByTestId('suggestions-style-popover')).toHaveAttribute('aria-pressed', 'true');
+
+    // Focus Composer -> defaults to upward popover
+    const input = screen.getByTestId('composer-input') as HTMLTextAreaElement;
+    fireEvent.focus(input);
+    await waitFor(() =>
+      expect(screen.getByTestId('suggestions-bar')).toHaveAttribute('data-suggestions-style', 'popover'),
+    );
+
+    // Switch to horizontal strip in Settings -> persists and updates Composer live
+    fireEvent.click(screen.getByTestId('suggestions-style-strip'));
+    expect(updateSpy).toHaveBeenCalledWith({ displayStyle: 'strip' });
+    await waitFor(() =>
+      expect(screen.getByTestId('suggestions-bar')).toHaveAttribute('data-suggestions-style', 'strip'),
+    );
+    expect(useUiStore.getState().suggestionsDisplayStyle).toBe('strip');
+
+    // In strip mode, click still fills draft without auto-sending and shows Undo
+    fireEvent.click(screen.getByTestId('suggestion-chip-1'));
+    expect(sendSpy).not.toHaveBeenCalled();
+    expect(input.value).toBe('查看错误日志');
+    expect(screen.getByTestId('suggestions-undo-btn')).toBeInTheDocument();
+
+    // Switching back to popover immediately restores upward listbox
+    act(() => {
+      useUiStore.getState().setSuggestionsDisplayStyle('popover');
+    });
+    await waitFor(() => {
+      const bar = screen.getByTestId('suggestions-bar');
+      expect(bar).toHaveAttribute('data-suggestions-style', 'popover');
+      expect(bar).toHaveAttribute('role', 'listbox');
+    });
   });
 });

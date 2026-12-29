@@ -1702,7 +1702,8 @@ class HostApiService(
         aiEnabled: Boolean? = null,
         completionEnabled: Boolean? = null,
         learningEnabled: Boolean? = null,
-        localCompletionEnabled: Boolean? = null
+        localCompletionEnabled: Boolean? = null,
+        displayStyle: String? = null
     ): SuggestionSettings {
         return putJson("/local/suggestions/settings", buildJsonObject {
             if (enabled != null) put("enabled", enabled)
@@ -1710,6 +1711,7 @@ class HostApiService(
             if (completionEnabled != null) put("completionEnabled", completionEnabled)
             if (learningEnabled != null) put("learningEnabled", learningEnabled)
             if (localCompletionEnabled != null) put("localCompletionEnabled", localCompletionEnabled)
+            if (displayStyle != null) put("displayStyle", displayStyle)
         })
     }
 

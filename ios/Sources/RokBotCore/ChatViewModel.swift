@@ -1937,6 +1937,9 @@ public final class ChatViewModel {
         if let aiEn = json["aiEnabled"]?.bool { suggestionSettings.aiEnabled = aiEn }
         if let learnEn = json["learningEnabled"]?.bool { suggestionSettings.learningEnabled = learnEn }
         if let localEn = json["localCompletionEnabled"]?.bool { suggestionSettings.localCompletionEnabled = localEn }
+        if let ds = json["displayStyle"]?.text, (ds == "popover" || ds == "strip") {
+            suggestionSettings.displayStyle = ds
+        }
         if let rawPhrases = json["quickPhrases"]?.array, !(rawPhrases.isEmpty && (source == "busy" || source == "model-error")) {
             let parsedPhrases = rawPhrases.enumerated().compactMap { idx, item -> QuickPhrase? in
                 if let p = QuickPhrase(json: item) { return p }
