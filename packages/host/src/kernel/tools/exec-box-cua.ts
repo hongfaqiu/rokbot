@@ -44,7 +44,7 @@ export async function execBoxCuaTool(
       !sessionId && Number.isFinite(autoPromoteMs) && autoPromoteMs > 0 &&
       (typeof args.timeoutMs !== 'number' || args.timeoutMs > autoPromoteMs) &&
       hooks.getExecutionMode?.(convId, userId) === 'adaptive';
-    if (hooks.backgroundJobs && (args.background === true || canPromote)) {
+    if (!opts?.disableBackgroundShell && hooks.backgroundJobs && (args.background === true || canPromote)) {
       const hostClient = runner.boxManager.getClientForAgent(boxAgentId, userId);
       if (hostClient instanceof HostLocalBoxClient) {
         const sessionState = sessionId ? hooks.shellSessions?.get(convId, sessionId) : undefined;

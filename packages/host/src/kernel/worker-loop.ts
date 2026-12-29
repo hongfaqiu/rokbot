@@ -167,7 +167,7 @@ export class WorkerLoop {
       let workerCompactionSeq = 0;
       const subApiFormat = subCandidate?.provider?.apiFormat ?? subCandidate?.providerConfig?.apiFormat ?? '';
       const planWorker = () => this.deps.planRequestContext(
-        conv.id, messages, workerSentState, subWindowLimit, ctx.signal,
+        params.peerDelegation ? speaker.id : conv.id, messages, workerSentState, subWindowLimit, ctx.signal,
         `${lastCandidateInfo.providerId}\n${lastCandidateInfo.model}`,
         resolvePromptCacheRetentionMs(subApiFormat, lastCandidateInfo.model), workerCompactionSeq,
       );

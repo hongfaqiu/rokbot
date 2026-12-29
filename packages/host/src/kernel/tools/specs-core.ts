@@ -413,7 +413,7 @@ export const CORE_KERNEL_TOOL_SPECS: ToolSpec[] = [
   {
     name: 'message_agent',
     description:
-      'Wake a bot by ID or name (group peers via @mention). Never echo the prompt.',
+      'Message/wake a bot by ID or name (group peers via @mention). Set internal: true for silent audit-only delegation that keeps the target chat clean and returns the final result. Never echo the prompt.',
     parameters: {
       type: 'object',
       properties: {
@@ -421,6 +421,9 @@ export const CORE_KERNEL_TOOL_SPECS: ToolSpec[] = [
         toAgentName: { type: 'string' },
         message: { type: 'string' },
         dispatchTurn: { type: 'boolean' },
+        internal: { type: 'boolean' },
+        awaitResult: { type: 'boolean' },
+        timeoutMs: { type: 'number' },
       },
       required: ['message'],
     },
