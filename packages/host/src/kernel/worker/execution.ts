@@ -23,6 +23,7 @@ export function createWorkerToolStep(
   const journalTurnId = `${ctx.subagentId}:step-${stepIndex}`;
   const toolOptions = {
     conversationAgentId: conv.id, sessionTools: tools, excludedTools, hostApproved: true, signal: ctx.signal,
+    modelSupportsVision: context.modelSupportsVision,
   };
   const subVisionFrames: VisionFrame[] = [];
   const prefetcher = new StreamingToolPrefetcher<ToolExecutionResult>({

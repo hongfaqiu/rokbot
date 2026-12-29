@@ -39,6 +39,11 @@ export interface ExecutionPromptEnv {
   tryCuaDriverAvailable?: boolean;
 }
 
+/** Standalone presets lack a live catalog. A connector namesake is not a built-in. */
+export function permitsBuiltin(env: ExecutionPromptEnv | undefined, name: string): boolean {
+  return env?.permittedTools?.some(t => t.name === name && (!t.source || t.source === 'builtin')) ?? true;
+}
+
 export interface PromptSection {
   tier: 'cohort' | 'bot' | 'conversation';
   key: string;

@@ -259,6 +259,7 @@ export async function prepareWorkerContext(
     messages,
     initialForkSentState,
     excludedTools,
+    modelSupportsVision: subVisionSupported,
     refreshTools,
     get shareParentCacheKey() { return shareParentCacheKey; },
     discover(names: readonly unknown[]) {

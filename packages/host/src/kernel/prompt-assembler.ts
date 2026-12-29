@@ -4,7 +4,7 @@ import { buildCohortSections } from './prompt/cohort.js';
 import { buildRuntimeSections } from './prompt/runtime-context.js';
 import { hashPromptSections, RUNTIME_CONTEXT_SECTION_KEYS } from './prompt/sections.js';
 import { PromptSettingsStore } from './prompt/settings-store.js';
-import type { AssembledPrompt, AssemblePromptParams, PromptRole, RuntimeContextSection } from './prompt/types.js';
+import { permitsBuiltin, type AssembledPrompt, type AssemblePromptParams, type PromptRole, type RuntimeContextSection } from './prompt/types.js';
 
 export {
   normalizePromptLocale, PROMPT_ROLES,
@@ -39,6 +39,9 @@ export class PromptAssembler {
   }
 
   assemble(params: AssemblePromptParams): AssembledPrompt {
+    if (params.extraRuntimeSections && !permitsBuiltin(params, 'ToolSearch')) {
+      params = { ...params, extraRuntimeSections: params.extraRuntimeSections.filter(s => s?.key !== 'deferred_tools') };
+    }
     const role: PromptRole = params.role ?? 'parent';
     const { speaker, conversation } = params;
     const basePrompt = this.settingsStore.getActiveBasePrompt(role);

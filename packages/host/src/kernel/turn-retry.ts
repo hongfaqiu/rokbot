@@ -219,7 +219,7 @@ export function createTurnRetries(deps: TurnRetryDeps, params: {
     ) {
       addReminder({
         role: 'user',
-        content: dualBrainEnabled
+        content: dualBrainEnabled && offeredToolNames.has('DispatchWorkerTask')
           ? createFrontdeskEmptyResponseNudgePrompt([...offeredToolNames])
           : opts?.hasDeferredTools
             ? DEFERRED_TOOL_EMPTY_RESPONSE_NUDGE_PROMPT
@@ -248,7 +248,7 @@ export function createTurnRetries(deps: TurnRetryDeps, params: {
       addReminder({
         role: 'user',
         content: opts?.hasDeferredTools
-          ? 'Reminder: No tool call or background worker has been started yet (if you tried to call an on-demand/deferred tool without loading it first, the gateway stripped it). Load any needed deferred tool via `ToolSearch` first, then invoke the needed tool(s) right now — do NOT reply with a promise to check.'
+          ? 'No work has started. Use the offered tools now or answer directly. Use `ToolSearch` only for a needed tool in the on-demand catalog.'
           : 'Reminder: No tool call or background worker has been started yet. Do NOT reply with a promise to check later — actually invoke the needed tool(s) right now (or answer directly if no tool is needed).',
       });
       return 'retry';
@@ -269,7 +269,7 @@ export function createTurnRetries(deps: TurnRetryDeps, params: {
       addReminder({
         role: 'user',
         content: createUnbackedPromiseNudgePrompt({
-          dualBrainFrontdesk: dualBrainEnabled,
+          dualBrainFrontdesk: dualBrainEnabled && offeredToolNames.has('DispatchWorkerTask'),
           offeredToolNames: [...offeredToolNames],
         }),
       });

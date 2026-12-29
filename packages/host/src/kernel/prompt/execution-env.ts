@@ -1,5 +1,6 @@
-import { DESKTOP_CUA_PLAYBOOK, DESKTOP_CUA_PLAYBOOK_ZH } from './directives.js';
-import type { ExecutionPromptEnv, PromptLocale, PromptRole } from './types.js';
+import { WORKSPACE_EDIT_TOOLS } from '../engine/deferred-tools.js';
+import { DESKTOP_CUA_PLAYBOOK, DESKTOP_CUA_PLAYBOOK_ZH, HOST_ENV_PRECEDENCE } from './directives.js';
+import { permitsBuiltin, type ExecutionPromptEnv, type PromptLocale, type PromptRole } from './types.js';
 
 export function replaceMarkdownSection(text: string, headingRegex: RegExp, replacement: string): string {
   const match = headingRegex.exec(text);
@@ -21,9 +22,8 @@ export const CODING_GUIDANCE = {
   zh: '编程任务（开发/修bug/重构/查仓库）直接在当前或已连接电脑的 shell/文件/git 工具中完成；按需克隆或检查仓库、修改、跑测试、提交或开 PR，并遵守目标机器路径与权限限制。',
 };
 
-function adaptHostCodingGuidance(base: string, tools: ExecutionPromptEnv['permittedTools'], zh: boolean): string {
-  // A connector can expose a name omitted by Host policy.
-  const allows = (name: string) => tools?.some(t => t.name === name && (!t.source || t.source === 'builtin')) ?? true;
+function adaptHostCodingGuidance(base: string, env: ExecutionPromptEnv, zh: boolean): string {
+  const allows = (name: string) => permitsBuiltin(env, name);
   const hints: string[] = [];
   if (allows('box_read_files')) hints.push(zh ? '用 `box_read_files` 按相对路径一次读取源码和测试。'
     : 'Read known paths directly. Batch source and relevant tests in `box_read_files` (relative paths).');
@@ -38,12 +38,16 @@ function adaptHostCodingGuidance(base: string, tools: ExecutionPromptEnv['permit
   if (allows('box_apply_edits')) hints.push(zh ? '同一文件多处或跨文件用一次 `box_apply_edits`。'
     : 'Group edits in one `box_apply_edits`, even within one file.');
   if (allows('box_edit_file')) hints.push(zh ? '单处用 `box_edit_file`。' : 'Use `box_edit_file` for one edit.');
+  if (WORKSPACE_EDIT_TOOLS.some(allows)) {
+    hints.push(zh ? '勿重复读取已确认的改动。简述结果，按需贴代码。'
+      : 'Skip redundant rereads. Summarize edits unless asked for code.');
+  }
   const heading = zh ? '## 7. 代码修改' : '## 7. Code changes';
   if (allows('box_exec')) {
     hints.push(zh ? '命令用 `box_exec`。' : 'Run via `box_exec`.');
   } else if (!allows('await_shell')) {
     hints.push(zh ? '宿主机 shell 已禁用，勿查找或委派命令。静态核验，除非限定精确输出，需说明未运行的测试。'
-      : 'Host shell disabled for all. No shell lookup or delegation. Inspect tests. Disclose unrun tests unless exact output is required.');
+      : 'Host shell disabled. No shell lookup or delegation. Inspect tests. Disclose unrun tests unless exact output is required.');
     // Replace only the bundled paragraph suggesting cloning and running tests.
     const stock = CODING_GUIDANCE[zh ? 'zh' : 'en'];
     const rule = zh ? '遵守权限，用户要求时才提交或开 PR。' : 'Respect permissions. Commit or open PRs only on request.';
@@ -138,13 +142,13 @@ export function adaptBasePromptForExecutionEnv(
     let outZh = baseContent;
     if (mode === 'host') {
       const guiNoteZh = env?.boxGuiAvailable
-        ? '- 原生桌面控制（`computer_*`，未配对时自动路由至 `host-local`）与 `box_screenshot`/`box_gui_action` 可通过 `ToolSearch` 按需加载；截图自动进入视觉上下文，勿写临时 OCR 或 shell GUI 脚本。'
+        ? '- 原生桌面控制（`computer_*`，未配对时自动路由至 `host-local`）与 `box_screenshot`/`box_gui_action` 仅在提供时可用；截图自动进入视觉上下文，勿写临时 OCR 或 shell GUI 脚本。'
         : '- 宿主机无界面（GUI 已禁用）。';
       const vncNoteZh = env?.boxVncAvailable
         ? '- 已配置宿主机 VNC 接管（`box_request_takeover`）。'
         : '- 未配置 VNC 接管流（`box_request_takeover` 不可用）。';
       outZh = outZh.replace(/\n- \*\*云电脑与精确改码\*\*：[^\n]*/, '');
-      outZh = adaptHostCodingGuidance(outZh, env.permittedTools, true);
+      outZh = adaptHostCodingGuidance(outZh, env, true);
       outZh = outZh.replace(/对内叫 box，对用户叫“我的电脑”。/, '');
       outZh = outZh.replace('云电脑 shell/浏览器/桌面', '已授权的宿主机工具');
       outZh = replaceMarkdownSection(
@@ -157,6 +161,7 @@ export function adaptBasePromptForExecutionEnv(
           '- 交付工作区文件必须调用 `send_file(path, caption)`。',
           boxGuiHint || guiNoteZh,
           vncNoteZh,
+          HOST_ENV_PRECEDENCE.zh,
         ].join('\n'),
       );
       outZh = replaceMarkdownSection(
@@ -281,7 +286,7 @@ export function adaptBasePromptForExecutionEnv(
       : '- Host is headless (GUI tools disabled).';
 
     out = out.replace(/\n- \*\*Cloud computer & surgical code editing\*\*:[^\n]*/, '');
-    out = adaptHostCodingGuidance(out, env.permittedTools, false);
+    out = adaptHostCodingGuidance(out, env, false);
     out = out.replace(
       / Internally your workspace computer is the box; to the user call it "my computer"\./,
       '',
@@ -299,6 +304,7 @@ export function adaptBasePromptForExecutionEnv(
         '- Respect allowed paths. No destructive system commands or Host auth/database/vault access.',
         boxGuiHint || guiNote,
         vncNote,
+        HOST_ENV_PRECEDENCE.en,
       ].join('\n'),
     );
     out = replaceMarkdownSection(
@@ -328,7 +334,8 @@ export function adaptBasePromptForExecutionEnv(
   );
   out = out.replace(
     /- \*\*Rich outputs, plugins, web & host diagnostics\*\*:[^\n]*/,
-    '- **Rich outputs, plugins, web & host diagnostics**: Build interactive apps/reports with `canvas_create`/`canvas_update`, render structured data with `render_card`, produce vector PDFs with `render_pdf` (VMPrint), search/read docs with `WebSearch`/`WebFetch`/`doc_extract_text`/`search_transcripts`, inspect/manage installed plugins via `ListPlugins`/`ManagePlugin`, and inspect safe host metadata via `HostSystemInfo`.',
+    '- **Rich outputs, plugins, web & host diagnostics**: Build interactive apps/reports with `canvas_create`/`canvas_update`, render structured data with `render_card`, produce vector PDFs with `render_pdf` (VMPrint), search/read docs with `WebSearch`/`WebFetch`/`doc_extract_text`/`search_transcripts`, inspect/manage installed plugins via `ListPlugins`/`ManagePlugin`' +
+      (permitsBuiltin(env, 'HostSystemInfo') ? ', and inspect safe host metadata via `HostSystemInfo`.' : '.'),
   );
   out = replaceMarkdownSection(
     out,

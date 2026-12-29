@@ -29,16 +29,26 @@ export function workspaceFileView(tool: string | undefined, raw: unknown): unkno
     const { path, sha256, ...receipt } = result;
     return receipt;
   }
+  // Both Host and boxd return chunk metadata for a single whole-file write.
+  // Leave partial writes and contradictory whole-file evidence intact.
+  if (tool === 'box_write_file' && typeof result.path === 'string' && result.offset === 0 &&
+      typeof result.written === 'number' && result.written >= 0 && result.written === result.size &&
+      typeof result.sha256 === 'string' && (result.fileSha256 === undefined || result.fileSha256 === result.sha256)) {
+    const { path, offset, size, sha256, fileSha256, ...receipt } = result;
+    return { ok: true, ...receipt };
+  }
 
-  const files = result.files;
+  const field = tool === 'box_apply_patch' ? 'filesChanged' : 'files';
+  const files = result[field];
   if (!Array.isArray(files) || !files.length) return raw;
   // Preserve ordered, byte-verifiable batch receipts. Mixed and spilled
   // reads keep every flag and handle, including those of successful siblings.
   if (tool === 'box_read_files' && files.every(f => f?.ok === true && f.truncated === false)) {
     return { ...result, files: files.map(({ truncated, ...file }) => file) };
   }
-  if (tool === 'box_apply_edits' && result.ok === true && files.every(f => typeof f?.sha256 === 'string')) {
-    return { ...result, files: files.map(({ sha256, ...file }) => file) };
+  if ((tool === 'box_apply_edits' || tool === 'box_apply_patch') && result.ok === true &&
+      files.every(f => typeof f?.sha256 === 'string')) {
+    return { ...result, [field]: files.map(({ sha256, ...file }) => file) };
   }
   return raw;
 }

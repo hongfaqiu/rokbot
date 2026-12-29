@@ -398,12 +398,16 @@ export function safeJson(text: string): unknown {
   }
 }
 
+/** A truncated stream can contain an empty placeholder or a JSON fragment. */
+export function parseCompleteToolArgs(raw: string): Record<string, unknown> | undefined {
+  const v = safeJson(raw);
+  if (v && typeof v === 'object' && !Array.isArray(v)) return v as Record<string, unknown>;
+}
+
 /** Parses tool-call arguments; falls back to `{ _raw }` when the JSON is invalid or not an object. */
 export function parseToolArgs(raw: string): Record<string, unknown> {
   if (raw.trim() === '') return {};
-  const v = safeJson(raw);
-  if (v && typeof v === 'object' && !Array.isArray(v)) return v as Record<string, unknown>;
-  return { _raw: raw };
+  return parseCompleteToolArgs(raw) ?? { _raw: raw };
 }
 
 let idCounter = 0;

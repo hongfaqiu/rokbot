@@ -3,8 +3,8 @@ import path from 'node:path';
 import { getPluginEngine } from '../../plugins/engine.js';
 import { getConfiguredMediaCapabilities } from '../../server/external-services.js';
 import type { HostDatabase } from '../../storage/db.js';
-import { GROUP_CHAT_RULES_SECTION, GROUP_CHAT_RULES_SECTION_ZH } from './directives.js';
-import type { AssemblePromptParams, PromptRole, PromptSection } from './types.js';
+import { GROUP_CHAT_RULES_SECTION, GROUP_CHAT_RULES_SECTION_ZH, HOST_ENV_PRECEDENCE } from './directives.js';
+import { permitsBuiltin, type AssemblePromptParams, type PromptRole, type PromptSection } from './types.js';
 
 interface BotPromptContext {
   role: PromptRole;
@@ -61,8 +61,9 @@ export function buildBotSections(db: HostDatabase, params: AssemblePromptParams,
   )) {
     if (typeof v === 'string' && v.trim()) mcpLines.push(`- Server ${k}: ${v.trim()}`);
   }
-  const dualBrainDelegationNote =
-    'These MCP/plugin capabilities run via `DispatchWorkerTask`; do not invoke their tools directly from this frontdesk thread.';
+  const dualBrainDelegationNote = permitsBuiltin(params, 'DispatchWorkerTask')
+    ? 'These MCP/plugin capabilities run via `DispatchWorkerTask`; do not invoke their tools directly from this frontdesk thread.'
+    : 'MCP/plugin execution is unavailable from this frontdesk thread.';
   if (mcpLines.length > 0) {
     sections.push({
       tier: 'bot',
@@ -121,6 +122,7 @@ function executionContext(db: HostDatabase, params: AssemblePromptParams, contex
   const { role, isZh, isDualBrainFrontdesk, baseContent, memoryMounts } = context;
   const attDir = path.join(db.agentsDir, conversation.id, 'attachments');
   if (isDualBrainFrontdesk) {
+    if (!permitsBuiltin(params, 'DispatchWorkerTask')) return 'Use only the offered frontdesk tools. Delegation is unavailable.';
     const boxModeLabel = params.boxMode ?? 'local';
     const boxLines: string[] = ['## Computer & execution environment'];
     if (params.boxMode === 'none') {
@@ -192,7 +194,7 @@ function executionContext(db: HostDatabase, params: AssemblePromptParams, contex
         ? [
             `- 直接运行于 ${platformLabel}（\`boxMode=host\`），无独立容器、容器 CDP 或 Office。`,
             params.boxGuiAvailable
-              ? '- 桌面工具用 `ToolSearch` 加载。截图自动进视觉上下文，勿写临时 OCR 或 shell GUI 脚本。'
+              ? '- 使用获准的桌面工具。截图自动进视觉上下文，勿写临时 OCR 或 shell GUI 脚本。'
               : '- 宿主机无界面（GUI 禁用）。',
             params.boxVncAvailable ? '- 接管用 `box_request_takeover`。' : '- 未配置 VNC 接管流。',
             '- 禁止破坏性系统命令或访问 Host 认证/数据库/Vault；文件经 `send_file` 交付。',
@@ -200,15 +202,13 @@ function executionContext(db: HostDatabase, params: AssemblePromptParams, contex
         : [
             `- Direct Host (${platformLabel}, \`boxMode=host\`). NO separate Docker/Linux Box container, CDP or bundled Office.`,
             params.boxGuiAvailable
-              ? '- Load GUI tools via ToolSearch. Inspect attached screenshots directly. No ad-hoc OCR or GUI scripts.'
+              ? '- Use permitted GUI tools. Inspect attached screenshots directly. No ad-hoc OCR or GUI scripts.'
               : '- Host is headless (GUI tools disabled).',
             params.boxVncAvailable ? '- Host VNC takeover (`box_request_takeover`) is configured.' : '- No VNC takeover stream is configured.',
             '- Never run destructive system commands or access Host auth/DB/vault files. Deliver via `send_file`.',
           ]));
+      lines.push(HOST_ENV_PRECEDENCE[isZh ? 'zh' : 'en']);
     }
-    lines.push(isZh
-      ? '- 运行环境优先：以当前宿主机设置为准，忽略旧记忆或技能里的容器描述。'
-      : '- Runtime environment precedence: override older Box instructions in memory or skills.');
     return lines.join('\n');
   } else {
     const boxHeading =

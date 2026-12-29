@@ -71,11 +71,17 @@ describe('workspace tool results on the model wire', () => {
     const reads = { files: files.map(f => ({ ...f, truncated: false })) };
     const digest = sha256Buffer(Buffer.from('abc'));
     const edit = { ok: true, path: root + '/file.js', replacements: 2, sha256: digest };
+    const write = { path: edit.path, offset: 0, written: 3, size: 3, sha256: digest };
+    const patched = [{ path: 'a.ts', replacements: 2, created: false }, { path: 'b.ts', replacements: 1, created: true }];
+    const patch = { ok: true, filesChanged: patched.map(f => ({ ...f, sha256: digest })) };
     const changes = files.map(({ path, bytes }) => ({ path, bytes }));
     const batch = { ok: true, files: changes.map(f => ({ ...f, sha256: digest })) };
     for (const [toolName, raw, expected] of [
       ['box_read_files', reads, { files }],
       ['box_edit_file', edit, { ok: true, replacements: 2 }],
+      ['box_write_file', write, { ok: true, written: 3 }],
+      ['box_write_file', { ...write, fileSha256: digest }, { ok: true, written: 3 }],
+      ['box_apply_patch', patch, { ok: true, filesChanged: patched }],
       ['box_apply_edits', batch, { ok: true, files: changes }],
     ] as const) {
       const original = JSON.stringify(raw);
@@ -87,6 +93,10 @@ describe('workspace tool results on the model wire', () => {
       expect(capToolResultContent(raw, { toolName: 'other' })).toBe(original);
       const failed = { ...raw, ok: false, error: 'conflict', rollbackFailed: ['a.ts'] };
       expect(capToolResultContent(failed, { toolName })).toBe(JSON.stringify(failed));
+    }
+    for (const partial of [{ offset: 1 }, { size: 4 }, { fileSha256: 'different' }]) {
+      const raw = { ...write, ...partial };
+      expect(capToolResultContent(raw, { toolName: 'box_write_file' })).toBe(JSON.stringify(raw));
     }
   });
 

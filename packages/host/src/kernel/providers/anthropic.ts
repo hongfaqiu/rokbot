@@ -16,6 +16,7 @@ import {
   driveSseStream,
   joinUrl,
   makeCallId,
+  parseCompleteToolArgs,
   parseToolArgs,
   pickErrorMessage,
   safeJson,
@@ -64,10 +65,7 @@ interface PendingToolBlock {
   initialInput?: Record<string, unknown>;
 }
 
-function completedToolCall(pending: PendingToolBlock): StreamEvent {
-  // Relays can send the complete input at block start. Native streams use
-  // an empty placeholder followed by authoritative JSON fragments.
-  const args = pending.argsJson.trim() ? parseToolArgs(pending.argsJson) : pending.initialInput ?? {};
+function completedToolCall(pending: PendingToolBlock, args: Record<string, unknown>): StreamEvent {
   return { type: 'tool-call', call: { id: pending.id, name: pending.name, arguments: args } };
 }
 
@@ -580,8 +578,12 @@ class AnthropicDecoder implements StreamDecoder {
         }
         const pending = this.pendingBlocks.get(index);
         if (!pending) return this.thinkSplitter.finish();
+        // A block can close mid-JSON before max_tokens arrives. Only prefetch
+        // complete inputs. Relays may supply the whole object at block start.
+        const args = pending.argsJson.trim() ? parseCompleteToolArgs(pending.argsJson) : pending.initialInput ?? {};
+        if (!args) return [];
         this.pendingBlocks.delete(index);
-        return [completedToolCall(pending)];
+        return [completedToolCall(pending, args)];
       }
 
       case 'message_delta': {
@@ -620,6 +622,7 @@ class AnthropicDecoder implements StreamDecoder {
   }
 
   finish(): { events: StreamEvent[]; stopReason: DoneReason } {
+    if (this.stopReason === 'max_tokens') this.pendingBlocks.clear();
     // Some relays omit content_block_stop but still terminate the message.
     // A bare disconnect must never execute a start-only tool input.
     if (this.pendingBlocks.size && !this.finished && this.stopReason !== 'tool_use') {
@@ -628,7 +631,8 @@ class AnthropicDecoder implements StreamDecoder {
     const events: StreamEvent[] = [...this.thinkSplitter.finish()];
     const remaining = [...this.pendingBlocks.values()].sort((a, b) => a.index - b.index);
     for (const pending of remaining) {
-      events.push(completedToolCall(pending));
+      const args = pending.argsJson.trim() ? parseToolArgs(pending.argsJson) : pending.initialInput ?? {};
+      events.push(completedToolCall(pending, args));
     }
     this.pendingBlocks.clear();
     // message_delta counters are cumulative. The Host adds every usage

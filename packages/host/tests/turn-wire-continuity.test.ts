@@ -57,8 +57,67 @@ function wireSession(response: (index: number) => { content: string } | {
     server.kernel.sendPrompt({ agentId: 'main', userId, prompt, clientNonce: prompt });
     await server.kernel.drainAgent('main');
   };
-  return { ask, requests, sessionIds, workspace, cache: () => server.kernel.inspectContext('main').promptCache };
+  return { ask, requests, sessionIds, workspace, cache: () => server.kernel.inspectContext('main').promptCache,
+    disableSearch: () => server.connectors.setBotToolPermissions('main', { tools: { ToolSearch: 'deny' } }),
+  };
 }
+
+it.each([true, false])('aligns empty-response recovery with ToolSearch disabled=%s', async disabled => {
+  const { ask, requests, disableSearch } = wireSession(index => ({ content: index ? 'OK' : '' }));
+  if (disabled) disableSearch();
+  await ask('Check the project.');
+  expect(requests).toHaveLength(2);
+  const retry = requests[1]!;
+  expect(retry.tools.some(t => t.function.name === 'ToolSearch')).toBe(!disabled);
+  if (disabled) expect(JSON.stringify(retry.messages)).not.toMatch(/ToolSearch|DispatchWorkerTask|HostSystemInfo/);
+  else expect(retry.messages.at(-1)?.content).toMatch(/offered tools.*ToolSearch.*only/);
+});
+
+it('keeps unavailable and already offered lookups out of the schema across turns', async () => {
+  const probes = [
+    { names: ['DispatchWorkerTask', 'HostSystemInfo'] }, { query: 'box_exec' },
+    { query: 'ToolSearch' }, { query: 'grep' }, { query: 'read files' },
+  ];
+  const { ask, requests } = wireSession(index => index === 0 ? {
+    tool_calls: probes.map((args, i) => ({ id: 'q' + i, index: i, type: 'function',
+      function: { name: 'ToolSearch', arguments: JSON.stringify(args) } })),
+  } : { content: 'OK' });
+  await ask('Inspect the workspace.');
+  await ask('Which files changed?');
+  expect(requests).toHaveLength(3);
+  const [first, loop, next] = requests as [Request, Request, Request];
+  expect(first.messages[0]!.content).not.toMatch(/DispatchWorkerTask|HostSystemInfo/);
+  expect(loop.tools).toEqual(first.tools);
+  expect(next.tools).toEqual(first.tools);
+  expect(next.messages[0]).toEqual(first.messages[0]);
+  const receipts = loop.messages.filter(m => m.role === 'tool').map(m => JSON.parse(m.content));
+  expect(receipts.map(r => r.found)).toEqual([false, false, true, true, true]);
+  for (const r of receipts) {
+    expect(r).toMatchObject({ activated: [], tools: [] });
+    expect(r.message).toMatch(/Unavailable|Already available/);
+    expect(JSON.stringify(r)).not.toMatch(/Retry|DispatchWorkerTask|HostSystemInfo/);
+  }
+});
+
+it('appends a requested extra once and preserves its schema receipt across turns', async () => {
+  const { ask, requests } = wireSession(index => index < 2 ? {
+    tool_calls: [{ id: 'q' + index, index: 0, type: 'function', function: {
+      name: 'ToolSearch', arguments: JSON.stringify({ names: ['box_grep', 'ListPlugins'] }),
+    } }],
+  } : { content: 'OK' });
+  await ask('Check which plugins are available.');
+  await ask('What did you find?');
+  expect(requests).toHaveLength(4);
+  const [first, loaded, repeated, next] = requests as [Request, Request, Request, Request];
+  expect(loaded.tools.map(t => t.function.name)).toEqual([...first.tools.map(t => t.function.name), 'ListPlugins']);
+  expect(repeated.tools).toEqual(loaded.tools);
+  expect(next.tools).toEqual(loaded.tools);
+  const receipts = (r: Request) => r.messages.filter(m => m.role === 'tool').map(m => m.content);
+  const [hit, repeat] = receipts(repeated);
+  expect(JSON.parse(hit!)).toMatchObject({ ok: true, found: true, activated: ['ListPlugins'], tools: [expect.objectContaining({ name: 'ListPlugins' })] });
+  expect(JSON.parse(repeat!)).toMatchObject({ found: true, activated: [], tools: [] });
+  expect(receipts(next)).toEqual(receipts(repeated));
+});
 
 it('drops only completed-turn reasoning on turn three and reports the actual wire change', async () => {
   const { ask, requests, cache } = wireSession(index => index === 1 ? {

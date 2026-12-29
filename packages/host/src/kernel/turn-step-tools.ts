@@ -7,6 +7,7 @@ interface StepToolContext extends Pick<ToolInteraction, 'speaker' | 'userId' | '
   convId: string;
   dualBrainEnabled: boolean;
   offeredTools: ToolSpec[];
+  modelSupportsVision: boolean;
   offeredToolNames: ReadonlySet<string>;
   stepSignal: AbortSignal;
 }
@@ -27,6 +28,7 @@ export function createStepTools(tools: ToolRunner, context: StepToolContext) {
       hostApproved: true,
       frontdeskOnly: dualBrainEnabled,
       sessionTools: offeredTools,
+      modelSupportsVision: context.modelSupportsVision,
       signal,
     });
   }

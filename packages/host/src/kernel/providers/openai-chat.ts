@@ -21,6 +21,7 @@ import {
   driveSseStream,
   joinUrl,
   makeCallId,
+  parseCompleteToolArgs,
   parseToolArgs,
   pickErrorMessage,
   safeJson,
@@ -394,6 +395,8 @@ class OpenAiChatDecoder implements StreamDecoder {
     const sorted = [...this.pendingCalls.values()].sort((a, b) => a.index - b.index);
     const events: StreamEvent[] = [...this.thinkSplitter.finish()];
     for (const tc of sorted) {
+      const args = this.finishReason === 'length' ? parseCompleteToolArgs(tc.args) : parseToolArgs(tc.args);
+      if (!args) continue;
       if (!isValidFunctionName(tc.name)) {
         throw new ProviderError('Model response included an invalid function name', 502, false, this.providerId);
       }
@@ -402,7 +405,7 @@ class OpenAiChatDecoder implements StreamDecoder {
         call: {
           id: tc.id || makeCallId(),
           name: tc.name,
-          arguments: parseToolArgs(tc.args),
+          arguments: args,
           ...(tc.extraContent ? { extraContent: tc.extraContent } : {}),
         },
       });

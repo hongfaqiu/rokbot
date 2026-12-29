@@ -38,6 +38,53 @@ function setup(fetchImpl?: FetchLike) {
 }
 
 describe('ToolRunner resolved tool catalogs', () => {
+  it('scopes Host discovery to the live workspace while honoring explicit grants and mixed requests', async () => {
+    const { server, runner, tools, names, userId } = setup();
+    server.db.updateAgentFields('main', { executionMode: 'single' });
+    server.connectors.setBotToolPermissions('main', { defaultLevel: 'deny', tools: {
+      box_read_file: 'allow', box_edit_file: 'allow', box_grep: 'allow',
+    } });
+    const extra = ['DispatchWorkerTask', 'HostSystemInfo'];
+    const sessionTools = partitionDeferredTools(tools(), new Set(), {
+      executionMode: 'single', managedShell: true, isGroup: false,
+    }).activeTools;
+    const search = (names: string[]) => runner.execute('main', userId, 'ToolSearch', { names }, { sessionTools });
+    for (const name of extra) expect(names()).not.toContain(name);
+    const mixed = await search(['ToolSearch', 'box_grep', ...extra, 'ListPlugins']);
+    expect(mixed.output).toMatchObject({ activated: ['ListPlugins'], tools: [{ name: 'ListPlugins' }] });
+    expect([...(runner.getHooks().getActivatedDeferredToolsFn!('main'))]).toEqual([]);
+    server.db.updateAgentFields('main', { executionMode: 'adaptive' });
+    expect(names()).toEqual(expect.arrayContaining(extra));
+    server.db.updateAgentFields('main', { executionMode: 'single' });
+    server.connectors.setBotToolPermissions('main', { tools: { await_shell: 'allow' } });
+    expect(names()).toEqual(expect.arrayContaining(extra));
+    server.connectors.setBotToolPermissions('main', { tools: {
+      await_shell: 'deny', DispatchWorkerTask: 'allow', HostSystemInfo: 'ask',
+    } });
+    expect((await search(extra)).output).toMatchObject({ activated: extra });
+  });
+
+  it('respects connector groups, native vision and disabled discovery in the calling session', async () => {
+    const { server, runner, tools, userId } = setup();
+    server.connectors.installConnector({
+      id: 'files', name: 'Files', kind: 'mcp-http', url: 'https://example.invalid/mcp',
+      tools: ['cloud_list', 'analyze_image'].map(name => ({ name, description: name, inputSchema: { type: 'object' } })),
+    });
+    const sessionTools = partitionDeferredTools(tools(), new Set()).activeTools;
+    const search = (query: string, modelSupportsVision: boolean) =>
+      runner.execute('main', userId, 'ToolSearch', { query }, { sessionTools, modelSupportsVision });
+    expect((await search('Files', true)).output).toMatchObject({ activated: ['cloud_list'] });
+    expect((await search('analyze_image', true)).output).toMatchObject({ found: false, activated: [] });
+    expect((await search('analyze_image', false)).output).toMatchObject({ activated: ['analyze_image'] });
+    for (const query of ['box_grep', 'read', 'write', 'edit file']) {
+      const direct = await runner.execute('main', userId, 'ToolSearch', { query });
+      expect(direct.output, query).toMatchObject({ found: true, activated: [], tools: [] });
+    }
+    server.connectors.setBotToolPermissions('main', { tools: { ToolSearch: 'deny' } });
+    expect((await search('ListPlugins', false)).output).toMatchObject({ found: false, activated: [] });
+    expect([...runner.getHooks().getActivatedDeferredToolsFn!('main')]).toEqual([]);
+  });
+
   it('keeps direct note calls schema-stable in single mode and appends only permitted discoveries', async () => {
     const { server, userId, tools } = setup();
     server.db.updateAgentFields('main', { executionMode: 'single' });

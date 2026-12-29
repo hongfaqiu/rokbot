@@ -201,6 +201,33 @@ it('never executes start-only input on a bare disconnect', async () => {
   expect(events).toEqual([{ type: 'usage', usage: { input: 12, output: 1 } }]);
 });
 
+it('keeps completed calls but never dispatches a cut-off tool input at the output limit', async () => {
+  const done = { type: 'tool-call', call: call('a') };
+  const end = { type: 'done', stopReason: 'length' };
+  const partial = '{"path":"x","content":"unfinished';
+  const cut = { type: 'content_block_delta', index: 1, delta: { type: 'input_json_delta', partial_json: partial } };
+  for (const tail of [[], [cut], [cut, { type: 'content_block_stop', index: 1 }]]) {
+    const { send } = capture(() => stream(
+      { type: 'content_block_start', index: 0, content_block: { type: 'tool_use', id: 'a', name: 'read', input: { path: 'a' } } },
+      { type: 'content_block_stop', index: 0 },
+      { type: 'content_block_start', index: 1, content_block: { type: 'tool_use', id: 'cut', name: 'write', input: {} } },
+      ...tail,
+      { type: 'message_delta', delta: { stop_reason: 'max_tokens' }, usage: { output_tokens: 42 } },
+      { type: 'message_stop' },
+    ));
+    expect(await send({ maxOutputTokens: 42 })).toEqual([done, { type: 'usage', usage: { input: 0, output: 42 } }, end]);
+  }
+  const chat = createOpenAiChatProvider({ ...route, apiFormat: 'openai' }, async () => stream(
+    { choices: [{ delta: { tool_calls: [
+      { index: 0, id: 'a', function: { name: 'read', arguments: '{"path":"a"}' } },
+      { index: 1, id: 'cut', function: { name: 'write', arguments: partial } },
+    ] }, finish_reason: 'length' }] },
+  ));
+  const events: StreamEvent[] = [];
+  for await (const event of chat.stream({ model, messages: [user] })) events.push(event);
+  expect(events).toEqual([done, end]);
+});
+
 it('surfaces unnamed gateway errors instead of completing an empty reply', async () => {
   const { send } = capture(() => stream({ error: { message: 'Generation timed out' } }));
   await expect(send()).rejects.toMatchObject({ name: 'ProviderError', retryable: true, message: 'Generation timed out' });

@@ -1,7 +1,7 @@
 import { buildRokBotAppUiStub } from './app-ui.js';
-import { DESKTOP_CUA_PLAYBOOK, DESKTOP_CUA_PLAYBOOK_ZH, SPOTLIGHT_GUARD } from './directives.js';
+import { DESKTOP_CUA_PLAYBOOK, DESKTOP_CUA_PLAYBOOK_ZH, frontdeskGuidance, SPOTLIGHT_GUARD } from './directives.js';
 import { adaptBasePromptForExecutionEnv, CODING_GUIDANCE, hostWorkspaceLabel } from './execution-env.js';
-import type { ExecutionPromptEnv, PromptLocale, PromptRole } from './types.js';
+import { permitsBuiltin, type ExecutionPromptEnv, type PromptLocale, type PromptRole } from './types.js';
 
 // The editable preset is also used without a tool catalog. When live
 // discovery is attached, its index and the active schemas supply these names.
@@ -14,13 +14,21 @@ export const PARENT_TOOL_REFERENCE = [
   '- Canvas: canvas_update/canvas_list/canvas_read/canvas_delete.',
 ].join('\n');
 
+/** The editable presets also render standalone, without a live catalog. */
+export function parentToolReferences(text: string, env?: ExecutionPromptEnv): string {
+  const out = permitsBuiltin(env, 'HostSystemInfo') ? text : text.replace('/HostSystemInfo', '').replace('、`HostSystemInfo`', '');
+  return permitsBuiltin(env, 'ToolSearch') ? out : out.replace('用 `ToolSearch` 按需加载其他工具', '按需加载其他工具');
+}
+
 export function buildDualBrainFrontdeskBasePrompt(
   env?: ExecutionPromptEnv,
   opts?: { publicUrl?: string; locale?: PromptLocale },
 ): string {
   const boxMode = env?.boxMode;
   const envLines: string[] = [];
-  if (boxMode === 'none') {
+  if (!permitsBuiltin(env, 'DispatchWorkerTask')) {
+    envLines.push('- Delegation is unavailable. Use only the offered frontdesk tools.');
+  } else if (boxMode === 'none') {
     envLines.push(
       '- Server-side Cloud Computer (Box) is disabled on this Host (`boxMode=none`); background workers handle delegated tasks without relying on a server-side Cloud Computer environment.',
     );
@@ -39,7 +47,7 @@ export function buildDualBrainFrontdeskBasePrompt(
     );
   }
 
-  return [
+  return frontdeskGuidance([
     'You are RokBot, a warm, concise, capable personal AI assistant operating as the dual-brain frontdesk.',
     '',
     '## 1. Core turn workflow & delivery',
@@ -156,7 +164,7 @@ export function buildDualBrainFrontdeskBasePrompt(
     '- Never reveal API keys, tokens, passwords, or private credentials.',
     '',
     SPOTLIGHT_GUARD[opts?.locale ?? 'en'],
-  ].join('\n');
+  ], env);
 }
 
 export function buildBasePromptForRole(
@@ -234,7 +242,7 @@ export function buildBasePromptForRole(
       '',
       '## 4. 工具纪律与升级顺序',
       '- 升级顺序：上下文/记忆/文件 → 已连接 MCP → 联网（`WebSearch`/`WebFetch`）→ 云电脑 shell/浏览器/桌面 → 询问用户。',
-      '- 独立只读调用在同一轮并行发出。变更前核前置条件，变更后验结果。声称工具缺失前用 `ToolSearch` 核实，已禁用的除外。',
+      '- 独立只读调用在同一轮并行发出。核对前置条件与结果。优先用已提供的工具，用 `ToolSearch` 按需加载其他工具，勿查找已禁用工具。',
       '',
       '## 5. 云电脑与本地执行',
       '- 工作区 `/workspace`（家目录 `/home/box`），勿死循环轮询；文件须经 `send_file(path, caption)` 交付。',
@@ -286,7 +294,7 @@ export function buildBasePromptForRole(
       '',
       SPOTLIGHT_GUARD.zh,
     ].join('\n');
-    return adaptBasePromptForExecutionEnv(rawParentZh, role, env, { locale: 'zh' });
+    return adaptBasePromptForExecutionEnv(parentToolReferences(rawParentZh, env), role, env, { locale: 'zh' });
   }
   if (role === 'automation') {
     return [
@@ -364,7 +372,7 @@ export function buildBasePromptForRole(
     '',
     '## 4. Tool discipline & escalation order',
     '- Try context/memory/files → connected MCP → WebSearch/WebFetch → cloud computer shell/browser/desktop → user.',
-    '- Parallelize independent read-only calls in one turn. Check preconditions and results. Check `ToolSearch` before claiming a tool is missing unless disabled.',
+    '- Parallelize independent read-only calls in one turn. Check preconditions and results. Use the offered tools first. Never search for disabled capabilities.',
     '',
     '## 5. Cloud computer & local execution',
     '- Workspace: `/workspace` (home `/home/box`). Avoid tight polling loops; share files via `send_file(path, caption)`.',
@@ -434,5 +442,5 @@ export function buildBasePromptForRole(
     '',
     SPOTLIGHT_GUARD.en,
   ].join('\n');
-  return adaptBasePromptForExecutionEnv(rawPrompt, role, env);
+  return adaptBasePromptForExecutionEnv(parentToolReferences(rawPrompt, env), role, env);
 }

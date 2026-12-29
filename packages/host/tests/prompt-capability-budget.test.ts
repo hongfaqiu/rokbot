@@ -4,7 +4,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import { createHostServer } from '../src/server/app.js';
-import type { AssemblePromptParams } from '../src/kernel/prompt-assembler.js';
+import { adaptBasePromptForExecutionEnv, type AssemblePromptParams } from '../src/kernel/prompt-assembler.js';
 
 const cleanups: Array<() => Promise<void>> = [];
 
@@ -81,6 +81,8 @@ describe('capability-aware system prompt', () => {
     expect(prompt).toMatch(/one `box_apply_edits`.*within one file/);
     expect(prompt).toContain('Disclose unrun tests');
     expect(prompt).toContain('unless exact output is required');
+    expect(prompt).toContain('Skip redundant rereads');
+    expect(prompt).toContain('Summarize edits unless asked for code');
     expect(prompt).not.toContain('Use `box_grep` first');
     expect(prompt).toContain('Commit or open PRs only on request');
     expect(prompt).not.toContain('Clone/fetch');
@@ -88,6 +90,7 @@ describe('capability-aware system prompt', () => {
     expect(zh).toContain('同一文件多处');
     expect(zh).toContain('说明未运行的测试');
     expect(zh).toContain('除非限定精确输出');
+    expect(zh).toContain('勿重复读取已确认的改动');
     expect(zh).not.toContain('按需克隆');
     const searchable = [...permittedTools, { name: 'box_grep' }];
     expect(assemble({ permittedTools: searchable }).prompt).toContain('Use `box_grep` first for logs or large files, even at known paths');
@@ -95,6 +98,30 @@ describe('capability-aware system prompt', () => {
     expect(assemble({ permittedTools: [{ name: 'box_exec' }] }).prompt).toContain('Clone/fetch');
     server.kernel.prompts.settingsStore.save('parent', { content: '## 7. Code changes\nPreserve local conventions.' });
     expect(assemble({ permittedTools }).prompt).toContain('Preserve local conventions.');
+  });
+
+  it('keeps unavailable diagnostics, loaders and worker instructions out of bundled prompts', () => {
+    const { assemble } = fixture();
+    const names = ['HostSystemInfo', 'DispatchWorkerTask', 'ToolSearch'];
+    const permittedTools = names.map(name => ({ name, source: 'connector' as const }));
+    const extraRuntimeSections = [{ key: 'deferred_tools', content: 'Load via ToolSearch' }];
+    for (const mode of [{ locale: 'en' }, { locale: 'zh' }, { dualBrainFrontdesk: true }] as const) {
+      const { prompt } = assemble({ ...mode, permittedTools, extraRuntimeSections });
+      for (const name of names) expect(prompt).not.toContain(name);
+    }
+    const frontdesk = assemble({ dualBrainFrontdesk: true, permittedTools: names.map(name => ({ name })) });
+    for (const name of names) expect(frontdesk.prompt).toContain(name);
+    const noDiagnostics = assemble({ dualBrainFrontdesk: true, permittedTools: [{ name: 'ToolSearch' }] });
+    expect(noDiagnostics.prompt).toContain('ToolSearch');
+    expect(noDiagnostics.prompt).not.toMatch(/HostSystemInfo|DispatchWorkerTask/);
+  });
+
+  it('does not reintroduce disabled diagnostics while adapting legacy no-Box guidance', () => {
+    const legacy = '- **Rich outputs, plugins, web & host diagnostics**: old instructions';
+    const adapt = (permittedTools: { name: string }[]) =>
+      adaptBasePromptForExecutionEnv(legacy, 'parent', { boxMode: 'none', permittedTools });
+    expect(adapt([])).not.toContain('HostSystemInfo');
+    expect(adapt([{ name: 'HostSystemInfo' }])).toContain('HostSystemInfo');
   });
 
   it('keeps one Host environment and guard, and only suggests permitted batch operations in section 7', () => {
