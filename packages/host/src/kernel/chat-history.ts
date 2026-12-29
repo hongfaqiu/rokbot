@@ -28,6 +28,7 @@ import {
   type ExecutionPromptEnv,
 } from './prompt-assembler.js';
 import { stripThinkTagBlocks } from './providers/think-tag-filter.js';
+import { formatReplyToContext } from './reply-context.js';
 import type { ChatMessage, ToolCall, ToolSpec } from './providers/types.js';
 import type { ModelRouter } from './router.js';
 import {
@@ -476,8 +477,12 @@ export class ChatHistory {
     const historyStartIdx = msgs.length;
     const anchoredDeltasByEntryId = new Map<string, string[]>();
     const presentEntryIds = new Set<string>();
+    const entryById = new Map<string, TolerantTranscriptEntry>();
     for (const e of slice) {
-      if (e.id) presentEntryIds.add(e.id);
+      if (e.id) {
+        presentEntryIds.add(e.id);
+        entryById.set(e.id, e);
+      }
     }
     for (const e of slice) {
       if (e.kind === 'runtime-context') {
@@ -538,6 +543,7 @@ export class ChatHistory {
 
     let pendingRefs: RawAttachmentRef[] = [];
     let pendingAttachmentText = '';
+    let pendingReplyTo: string | undefined;
     let pendingBatchId: string | undefined;
     let pendingClientNonce: string | undefined;
     let pendingTimestampMs: number | undefined;
@@ -604,7 +610,13 @@ export class ChatHistory {
 
     const flushPending = () => {
       if (pendingRefs.length === 0) return;
-      const textWithTs = `${pendingAttachmentText}${formatEntryTimestampSuffix(pendingTimestampMs)}`;
+      const replyNote = pendingReplyTo
+        ? formatReplyToContext(this.deps.db, conversationAgentId, pendingReplyTo, { entryById })
+        : '';
+      const baseText = pendingAttachmentText && replyNote
+        ? `${pendingAttachmentText}\n\n${replyNote}`
+        : pendingAttachmentText || replyNote;
+      const textWithTs = `${baseText}${formatEntryTimestampSuffix(pendingTimestampMs)}`;
       msgs.push(
         this.deps.turnAttachments.buildUserChatMessage(
           conversationAgentId,
@@ -615,6 +627,7 @@ export class ChatHistory {
       );
       pendingRefs = [];
       pendingAttachmentText = '';
+      pendingReplyTo = undefined;
       pendingBatchId = undefined;
       pendingClientNonce = undefined;
       pendingTimestampMs = undefined;
@@ -734,6 +747,7 @@ export class ChatHistory {
           sizeBytes?: number;
           batchId?: string;
           clientNonce?: string;
+          replyTo?: string;
           content?: string;
           caption?: string;
         };
@@ -749,6 +763,9 @@ export class ChatHistory {
         }
         if (!pendingBatchId && att.batchId) pendingBatchId = att.batchId;
         if (!pendingClientNonce && att.clientNonce) pendingClientNonce = att.clientNonce;
+        if (!pendingReplyTo && typeof att.replyTo === 'string' && att.replyTo.trim()) {
+          pendingReplyTo = att.replyTo.trim();
+        }
         const attTs = (e as { timestampMs?: unknown }).timestampMs;
         if (pendingTimestampMs === undefined && typeof attTs === 'number' && attTs > 0) {
           pendingTimestampMs = attTs;
@@ -800,11 +817,14 @@ export class ChatHistory {
             (!pendingClientNonce || !m.clientNonce || pendingClientNonce === m.clientNonce);
           let combinedRefs: RawAttachmentRef[] = [];
           let carriedAttachmentText = '';
+          let carriedReplyTo: string | undefined;
           if (sameBatch) {
             combinedRefs = [...pendingRefs];
             carriedAttachmentText = pendingAttachmentText;
+            carriedReplyTo = pendingReplyTo;
             pendingRefs = [];
             pendingAttachmentText = '';
+            pendingReplyTo = undefined;
             pendingBatchId = undefined;
             pendingClientNonce = undefined;
             pendingTimestampMs = undefined;
@@ -830,9 +850,20 @@ export class ChatHistory {
             conversation.isGroup || !peerTargetArg
               ? ''
               : `\n(Peer-bot message: your chat replies are not delivered to ${peerSenderLabel}. If a reply is needed, call message_agent with ${peerTargetArg} and put your final reply in message; skip replying if no further response is needed, to avoid ping-pong loops.)`;
-          const baseMsgText = m.fromAgent
+          const rawReplyTo =
+            typeof m.replyTo === 'string' && m.replyTo.trim() ? m.replyTo.trim() : carriedReplyTo;
+          const replyContext = rawReplyTo
+            ? formatReplyToContext(this.deps.db, conversationAgentId, rawReplyTo, {
+                entryById,
+                currentEntryId: e.id,
+              })
+            : '';
+          const authoredText = m.fromAgent
             ? `[Message from ${peerSenderLabel}]: ${rawMsgText}${peerReplyHint}`
             : rawMsgText;
+          const baseMsgText = replyContext
+            ? (authoredText ? `${authoredText}\n\n${replyContext}` : replyContext)
+            : authoredText;
           const entryTsMs = (e as { timestampMs?: unknown }).timestampMs;
           const msgText = `${baseMsgText}${formatEntryTimestampSuffix(entryTsMs)}`;
           const skipImgLoad =
@@ -931,7 +962,21 @@ export class ChatHistory {
         const cleanedTxt = resolvedTxt ? stripThinkTagBlocks(resolvedTxt) : '';
         if (cleanedTxt.trim()) {
           const authorName = sm.author?.name?.trim();
-          const formatted = authorName && conversation.isGroup ? `[${authorName}]: ${cleanedTxt}` : cleanedTxt;
+          const replyToId =
+            conversation.isGroup &&
+            !(typeof e.id === 'string' && e.id.startsWith('status-')) &&
+            typeof (sm as { replyTo?: unknown }).replyTo === 'string' &&
+            (sm as { replyTo: string }).replyTo.trim()
+              ? (sm as { replyTo: string }).replyTo.trim()
+              : '';
+          const replyContext = replyToId
+            ? formatReplyToContext(this.deps.db, conversationAgentId, replyToId, {
+                entryById,
+                currentEntryId: e.id,
+              })
+            : '';
+          const authored = authorName && conversation.isGroup ? `[${authorName}]: ${cleanedTxt}` : cleanedTxt;
+          const formatted = replyContext ? `${authored}\n\n${replyContext}` : authored;
           const prevAssistant = msgs[msgs.length - 1];
           if (
             lastAssistantHasDegradedToolNote &&

@@ -16,6 +16,7 @@ import type { DecisionProvider } from '../providers/decision.js';
 
 export interface SteerMessage {
   text: string;
+  replyTo?: string;
   entryId?: string;
   pendingWorkKey?: string;
   atMs: number;
@@ -799,6 +800,7 @@ export class TurnSteerController {
     if (!slot) return { steered: false, preemptedIdleSample: false };
     slot.queue.push({
       text: msg.text,
+      ...(msg.replyTo ? { replyTo: msg.replyTo } : {}),
       ...(msg.entryId ? { entryId: msg.entryId } : {}),
       ...(msg.pendingWorkKey ? { pendingWorkKey: msg.pendingWorkKey } : {}),
       atMs: Date.now(),

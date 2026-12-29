@@ -18,6 +18,7 @@ import { uuid } from '../util/ids.js';
 import { CompactionHistory } from './compaction-history.js';
 import { TurnLifecycle, type TurnGeneration } from './turn-lifecycle.js';
 import { admitPrompt, promptAcceptanceStatus, type SendPromptInput } from './prompt-admission.js';
+import { formatReplyToContext } from './reply-context.js';
 import { ApprovalExpirySweeper } from './approval-expiry.js';
 import { classifyAutoReviewAction, type AutoReviewAppliedRule, type AutoReviewCacheEntry } from './auto-review.js';
 import type { TeachSynthesisInput } from './teach.js';
@@ -1634,7 +1635,10 @@ export class AgentKernel {
       });
     };
     const steerAdmitted = () => this.turnSteer.trySteer(input.agentId, {
-      text: promptText, entryId: createdUserEntry?.id, pendingWorkKey,
+      text: promptText,
+      ...(input.replyTo ? { replyTo: input.replyTo } : {}),
+      entryId: createdUserEntry?.id,
+      pendingWorkKey,
     });
 
     // A failed subscriber or optional habit write cannot strand a committed
@@ -1813,7 +1817,7 @@ export class AgentKernel {
             parentAgentId: input.agentId,
             conversationAgentId: input.agentId,
             userId: input.userId,
-            prompt: promptText,
+            prompt: this.appendReplyToPrompt(input.agentId, promptText, input.replyTo),
             subagentType: 'generalPurpose',
             fork: activeMode === 'adaptive',
             background: true,
@@ -1842,7 +1846,7 @@ export class AgentKernel {
             const sidePromise = (async () => {
               let ok = false;
               try {
-                ok = await this.runSidecarQuickReply(agent, input.userId, promptText, generation?.signal);
+                ok = await this.runSidecarQuickReply(agent, input.userId, promptText, generation?.signal, undefined, input.replyTo);
               } catch {
                 ok = false;
               }
@@ -1929,6 +1933,8 @@ export class AgentKernel {
                   input.userId,
                   promptText,
                   generation?.signal,
+                  undefined,
+                  input.replyTo,
                 );
                 if (ok) return finishAdmitted();
               }
@@ -2829,9 +2835,14 @@ export class AgentKernel {
     let externalMemorySection: string | null = null;
     if (!turnOpts?.hiddenPrompt && turnOpts?.role !== 'automation') {
       const latestUser = [...rawTail].reverse().find((e) => e.kind === 'message' && (e as { role?: string }).role === 'user') as
-        | { content?: unknown }
+        | { content?: unknown; replyTo?: unknown }
         | undefined;
-      const prefetchQuery = typeof latestUser?.content === 'string' ? latestUser.content.trim() : '';
+      const baseQuery = typeof latestUser?.content === 'string' ? latestUser.content.trim() : '';
+      const replyNote =
+        typeof latestUser?.replyTo === 'string' && latestUser.replyTo.trim()
+          ? formatReplyToContext(this.db, convId, latestUser.replyTo.trim())
+          : '';
+      const prefetchQuery = [baseQuery, replyNote].filter(Boolean).join('\n');
       if (prefetchQuery) {
         const userRole = this.db.getUserById(userId)?.role ?? 'member';
         externalMemorySection = await this.memoryManager
@@ -3020,7 +3031,10 @@ export class AgentKernel {
       }
       // The user entries already exist. Hand the batch to one successor without
       // admitting them again, injecting only messages absent from the transcript.
-      const hidden = leftover.filter((s) => !s.entryId).map((s) => s.text).join('\n\n');
+      const hidden = leftover
+        .filter((s) => !s.entryId)
+        .map((s) => this.appendReplyToPrompt(convId, s.text, s.replyTo))
+        .join('\n\n');
       const [pendingWorkKey, ...merged] = leftover.flatMap((s) => s.pendingWorkKey ? [s.pendingWorkKey] : []);
       for (const key of merged) this.pendingWorkLedger.endTurn(key);
       void this.executeTurn(convId, userId, leftover.map((s) => s.text).join('\n\n'), undefined, {
@@ -3067,11 +3081,12 @@ export class AgentKernel {
                 : '';
             let steeredAny = false;
             for (const s of steers) {
+              const steerPrompt = this.appendReplyToPrompt(convId, s.text, s.replyTo);
               const urgentSteer = isCancelOrRedirectToolMessage(s.text) || isStatusCheckMessage(s.text);
               if (!urgentSteer && steerGate && steerGate.provider.kind !== 'openai-moderation' && activeTurnSummary) {
                 const intent = await decideMidTurnSteerIntent(steerGate.provider, {
                   activeTurnSummary,
-                  incomingMessage: s.text,
+                  incomingMessage: steerPrompt,
                   signal,
                 });
                 this.router.recordDecisionLog({
@@ -3099,7 +3114,7 @@ export class AgentKernel {
               }
               if (!this.turnSteer.consume(convId, steerHandle, s)) continue;
               verificationReply = undefined;
-              messages.push({ role: 'user', content: s.text });
+              messages.push({ role: 'user', content: steerPrompt });
               // The active turn now owns this input and its transcript context.
               if (s.pendingWorkKey) this.pendingWorkLedger.endTurn(s.pendingWorkKey);
               steeredAny = true;
@@ -5826,12 +5841,20 @@ export class AgentKernel {
     return false;
   }
 
+  private appendReplyToPrompt(agentId: string, text: string, replyTo?: string): string {
+    const rid = typeof replyTo === 'string' ? replyTo.trim() : '';
+    if (!rid) return text;
+    const note = formatReplyToContext(this.db, agentId, rid);
+    return text ? `${text}\n\n${note}` : note;
+  }
+
   async runSidecarQuickReply(
     agent: AgentRecord,
     userId: string,
     promptText: string,
     signal?: AbortSignal,
     liveStatusContext?: string,
+    replyTo?: string,
   ): Promise<boolean> {
     if (this.isDemoLlmMode() || !this.db.db.open) return false;
     try {
@@ -5844,11 +5867,19 @@ export class AgentKernel {
       const candidate = useSidecarScenario ? summCand! : this.router.resolveCandidates(agent.id)[0];
       if (!candidate || candidate.providerId === 'prov-demo') return false;
       const recentEntries = this.db.getTranscriptTail(agent.id, undefined, 24).entries;
+      const entryById = new Map(recentEntries.filter((e) => e.id).map((e) => [e.id!, e]));
       const visible: ChatMessage[] = [];
       for (const e of recentEntries) {
         if (e.kind === 'message' && (e as { role?: string }).role === 'user') {
           const content = String((e as { content?: string }).content ?? '').trim();
-          if (content) visible.push({ role: 'user', content });
+          const rid = typeof (e as { replyTo?: unknown }).replyTo === 'string'
+            ? (e as { replyTo: string }).replyTo.trim()
+            : '';
+          const replyNote = rid
+            ? formatReplyToContext(this.db, agent.id, rid, { entryById, currentEntryId: e.id })
+            : '';
+          const full = [content, replyNote].filter(Boolean).join('\n\n');
+          if (full) visible.push({ role: 'user', content: full });
         } else if (e.kind === 'send-message') {
           if (typeof e.id === 'string' && e.id.startsWith('status-')) continue;
           const msg = (e as { message?: { type?: string; content?: string } }).message;
@@ -5866,10 +5897,11 @@ export class AgentKernel {
       ]
         .filter(Boolean)
         .join('\n\n');
+      const userSidecarContent = this.appendReplyToPrompt(agent.id, promptText, replyTo);
       const messages: ChatMessage[] = [
         { role: 'system', content: personaHeader },
         ...tail6,
-        { role: 'user', content: promptText },
+        { role: 'user', content: userSidecarContent },
       ];
       let text = '';
       const sideStartMs = Date.now();
