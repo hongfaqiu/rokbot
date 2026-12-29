@@ -464,7 +464,7 @@ export class PrefixContinuityTracker {
     const leadingSystemMsgs: RecordedChatMessage[] = [];
     for (const msg of msgs) {
       if (msg.role !== 'system' && msg.role !== 'developer') break;
-      if (extractTextContent(msg.content).startsWith('Prior conversation summary:')) break;
+      if (/^Prior conversation summary(?::| \(as of )/.test(extractTextContent(msg.content))) break;
       leadingSystemMsgs.push(msg);
     }
     const fullSystemText = leadingSystemMsgs.map((m) => extractTextContent(m.content)).filter(Boolean).join('\n\n');
