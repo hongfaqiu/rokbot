@@ -91,13 +91,17 @@ export function createIdleCompaction(deps: {
         const candidate = deps.router.resolveCandidates(agentId)[0];
         if (autoCompactionThreshold(candidate) === 0) return micro.compacted;
         const win = candidate?.contextWindowTokens ?? 128_000;
+        // autoCompactionThreshold maps "unset" to a fixed 96k default; read the raw value so the
+        // half-window fallback stays reachable when no threshold is configured.
+        const configuredThreshold = Number(candidate?.summaryThresholdTokens ?? 0);
+        const threshold = configuredThreshold > 0 ? configuredThreshold : Math.floor(win * 0.5);
         const res =
-          remainingEstimated >= Math.floor(win * 0.5)
+          remainingEstimated >= threshold
             ? deps.compactIfNeeded({
                 agentId,
                 ownerUserId: rec.ownerUserId,
                 estimatedTokens: remainingEstimated,
-                summaryThresholdTokens: Math.floor(win * 0.5),
+                summaryThresholdTokens: threshold,
               })
             : { compacted: false };
         if (res.compacted) deps.invalidateSentPrefixState(agentId);
