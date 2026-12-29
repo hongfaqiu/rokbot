@@ -278,7 +278,8 @@ export class ChatHistory {
     voiceCallMode?: boolean,
     userId = speaker.ownerUserId,
   ): DeferredPartitionOptions {
-    const boxMode = this.deps.boxManager.resolveBoxForAgent(convId).mode;
+    const boxAgentId = speaker.id !== convId && Boolean(this.deps.db.getAgentRecord(convId)?.isGroup) ? speaker.id : convId;
+    const boxMode = this.deps.boxManager.resolveBoxForAgent(boxAgentId).mode;
     const hideHeavyTools =
       boxMode === 'none' &&
       this.isCompanionOrConciseBot(speaker) &&
@@ -447,7 +448,11 @@ export class ChatHistory {
         resolveEffectiveProactiveCallEnabled(this.deps.db, speaker.id, effectiveUserId),
       scenario: opts?.scenario,
       modelSupportsVision: activeVisionCandidate?.supportsVision === true,
-      ...this.deps.resolvePromptBoxEnv(conversationAgentId, effectiveUserId, allPermittedForPrompt),
+      ...this.deps.resolvePromptBoxEnv(
+        conversation.isGroup && speaker.id !== conversationAgentId ? speaker.id : conversationAgentId,
+        effectiveUserId,
+        allPermittedForPrompt,
+      ),
       syncedAttachments: opts?.syncedAttachments,
       extraRuntimeSections: this.buildExtraRuntimeSections(
         conversationAgentId,
