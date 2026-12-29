@@ -25,6 +25,7 @@ import {
 } from './engine/index.js';
 import { inferBotProactivePersona, resolveEffectiveProactiveCallEnabled } from './proactive.js';
 import {
+  formatLocalDate,
   formatLocalTimestamp,
   formatRuntimeContextDeltaReminder,
   type PromptAssembler,
@@ -552,10 +553,18 @@ export class ChatHistory {
 
     const msgs: ChatMessage[] = [systemPromptMessage(assembled, effectiveSystemPrompt)];
 
+    const userTz = opts?.includeUserTimestamps
+      ? this.deps.db.getHostSettings(effectiveUserId).userTimeZone || 'Asia/Shanghai'
+      : '';
+
     // Load latest unbranched compaction summary directly so it is never pushed out of a fixed tail window,
     // and retain active unbranched entries after `compactedThroughSeq` (never silently dropping retained turns).
     if (latestCmp?.summary) {
-      msgs.push({ role: 'system', content: `Prior conversation summary:\n${latestCmp.summary}` });
+      const cmpHeader =
+        opts?.includeUserTimestamps && typeof latestCmp.timestampMs === 'number' && latestCmp.timestampMs > 0
+          ? `Prior conversation summary (as of ${formatLocalTimestamp(latestCmp.timestampMs, userTz)} (${userTz})):\n`
+          : 'Prior conversation summary:\n';
+      msgs.push({ role: 'system', content: `${cmpHeader}${latestCmp.summary}` });
     }
     if (opts?.voiceSession) {
       opts.voiceSession.lastRuntimeDigest = assembled.runtimeContext.digest;
@@ -589,12 +598,60 @@ export class ChatHistory {
       list.push(pendingAnchoredRuntimeDelta.content);
       anchoredDeltasByEntryId.set(pendingAnchoredRuntimeDelta.anchorEntryId, list);
     }
-    const userTz = opts?.includeUserTimestamps
-      ? this.deps.db.getHostSettings(effectiveUserId).userTimeZone || 'Asia/Shanghai'
-      : '';
     const formatEntryTimestampSuffix = (tsMs: unknown): string => {
       if (!opts?.includeUserTimestamps || typeof tsMs !== 'number' || tsMs <= 0) return '';
       return `\n\n[Local time: ${formatLocalTimestamp(tsMs, userTz)} (${userTz})]`;
+    };
+    const STANDALONE_ASSISTANT_ANCHOR_GAP_MS = 5 * 60_000;
+    let lastAnchoredTsMs: number | null = null;
+    let lastAnchoredLocalDate: string | null = null;
+    const recordTimeAnchor = (tsMs: unknown) => {
+      if (!opts?.includeUserTimestamps || typeof tsMs !== 'number' || tsMs <= 0) return;
+      lastAnchoredTsMs = tsMs;
+      lastAnchoredLocalDate = formatLocalDate(tsMs, userTz);
+    };
+    const maybeAnchorStandaloneAssistantTurn = (tsMs: unknown, kind: 'message' | 'tool') => {
+      if (!opts?.includeUserTimestamps || typeof tsMs !== 'number' || tsMs <= 0) return;
+      const entryDate = formatLocalDate(tsMs, userTz);
+      const needsGapOrDayAnchor =
+        lastAnchoredTsMs === null ||
+        entryDate !== lastAnchoredLocalDate ||
+        tsMs - lastAnchoredTsMs >= STANDALONE_ASSISTANT_ANCHOR_GAP_MS;
+      if (kind === 'message') {
+        if (lastAssistantHasDegradedToolNote) return;
+        const isHistoryLeading = msgs.length === historyStartIdx;
+        const prev = msgs[msgs.length - 1];
+        const followsAssistant =
+          msgs.length > historyStartIdx &&
+          prev?.role === 'assistant' &&
+          (!prev.toolCalls || prev.toolCalls.length === 0);
+        if (isHistoryLeading || (followsAssistant && needsGapOrDayAnchor)) {
+          msgs.push({
+            role: 'user',
+            content: `<system-reminder>Prior assistant message below was sent at ${formatLocalTimestamp(tsMs, userTz)} (${userTz}).</system-reminder>`,
+          });
+          lastAnchoredTsMs = tsMs;
+          lastAnchoredLocalDate = entryDate;
+          lastAssistantHasDegradedToolNote = false;
+        }
+        return;
+      }
+      // For tool turns, never insert ahead of historyStartIdx so leading orphan tool turns
+      // remain eligible for cleanup; only separate a new autonomous/delayed turn from a prior assistant reply.
+      const prev = msgs[msgs.length - 1];
+      const followsAssistant =
+        msgs.length > historyStartIdx &&
+        prev?.role === 'assistant' &&
+        (!prev.toolCalls || prev.toolCalls.length === 0);
+      if (followsAssistant && needsGapOrDayAnchor) {
+        msgs.push({
+          role: 'user',
+          content: `<system-reminder>Prior assistant turn below started at ${formatLocalTimestamp(tsMs, userTz)} (${userTz}).</system-reminder>`,
+        });
+        lastAnchoredTsMs = tsMs;
+        lastAnchoredLocalDate = entryDate;
+        lastAssistantHasDegradedToolNote = false;
+      }
     };
     const toolResults = pairToolResults(slice);
 
@@ -632,6 +689,7 @@ export class ChatHistory {
     type PendingCall = { call: ToolCall; result: HistoricalToolResult; order: number };
     let pendingToolCalls: PendingCall[] = [];
     let pendingToolBatch: string | undefined;
+    let pendingToolTimestampMs: number | undefined;
     const degradedAssistantMsgs = new WeakSet<ChatMessage>();
     const assistantContentSegments = new WeakMap<
       ChatMessage,
@@ -705,6 +763,7 @@ export class ChatHistory {
           { skipImageLoad: pendingSkipImageLoad, deferImageReads: opts?.deferImageReads },
         ),
       );
+      recordTimeAnchor(pendingTimestampMs);
       pendingRefs = [];
       pendingAttachmentText = '';
       pendingReplyTo = undefined;
@@ -718,11 +777,14 @@ export class ChatHistory {
     const flushToolCalls = () => {
       if (pendingToolCalls.length === 0) return;
       const calls = pendingToolCalls;
+      const toolBatchTsMs = pendingToolTimestampMs;
       if (pendingToolBatch) {
         calls.sort((a, b) => a.order - b.order);
         pendingToolBatch = undefined;
       }
       pendingToolCalls = [];
+      pendingToolTimestampMs = undefined;
+      maybeAnchorStandaloneAssistantTurn(toolBatchTsMs, 'tool');
       const kept: PendingCall[] = [];
       const degradedCalls: PendingCall[] = [];
       for (const item of calls) {
@@ -793,6 +855,10 @@ export class ChatHistory {
         const result = toolResults.get(e);
         if (tc.toolCallId && tc.name && result) {
           pendingToolBatch = batch;
+          const tcTs = (e as { timestampMs?: unknown }).timestampMs;
+          if (pendingToolTimestampMs === undefined && typeof tcTs === 'number' && tcTs > 0) {
+            pendingToolTimestampMs = tcTs;
+          }
           pendingToolCalls.push({
             result, order: tc.toolBatchIndex ?? 0,
             call: {
@@ -958,11 +1024,13 @@ export class ChatHistory {
               { skipImageLoad: skipImgLoad, deferImageReads: opts?.deferImageReads },
             ),
           );
+          recordTimeAnchor(entryTsMs);
           lastAssistantHasDegradedToolNote = false;
         } else if (m.role === 'assistant') {
           flushPending();
           const cleanedContent = stripThinkTagBlocks(m.content);
           if (!cleanedContent.trim()) continue;
+          maybeAnchorStandaloneAssistantTurn((e as { timestampMs?: unknown }).timestampMs, 'message');
           const authorName = m.author?.name?.trim();
           const content = authorName && conversation.isGroup ? `[${authorName}]: ${cleanedContent}` : cleanedContent;
           const prevAssistant = msgs[msgs.length - 1];
@@ -1041,6 +1109,7 @@ export class ChatHistory {
             : '';
         const cleanedTxt = resolvedTxt ? stripThinkTagBlocks(resolvedTxt) : '';
         if (cleanedTxt.trim()) {
+          maybeAnchorStandaloneAssistantTurn((e as { timestampMs?: unknown }).timestampMs, 'message');
           const authorName = sm.author?.name?.trim();
           const replyToId =
             conversation.isGroup &&
