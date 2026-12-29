@@ -177,6 +177,7 @@ export function buildSetupWizardHtml(options: {
   }
   .shell {
     width: 100%; height: 100%;
+    border: 1px solid var(--border);
     border-radius: 18px;
     background: var(--bg);
     overflow: hidden;
