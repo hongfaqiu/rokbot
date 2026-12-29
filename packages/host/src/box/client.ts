@@ -251,16 +251,18 @@ export class BoxManager {
   grantBotPathAccess(agentId: string, folder: string, persist: boolean): string[] {
     return this.workspaces.grantBotPathAccess(agentId, folder, persist);
   }
-  checkHostPathAccess(
-    agentId: string,
-    inputPath: string,
-  ): { allowed: boolean; promptable: boolean; folder: string; resolved: string } {
+
+  /**
+   * Check whether a bot may touch `inputPath` in host mode.
+   * Uses the same HostLocalBoxClient that enforces access at runtime, so the
+   * pre-check never drifts from actual enforcement. Returns the folder to ask
+   * the user about when access is denied and an approval card is appropriate.
+   */
   checkHostPathAccess(
     agentId: string,
     inputPath: string,
   ): { allowed: boolean; promptable: boolean; folder: string; resolved: string } {
     return this.workspaces.checkHostPathAccess(agentId, inputPath);
-  }
   }
 
   getBotAllowedRoots(botId: string): string[] {

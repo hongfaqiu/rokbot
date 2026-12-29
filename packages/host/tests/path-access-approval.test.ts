@@ -66,7 +66,7 @@ describe('Host mode path access approval', () => {
     return { tmpRoot, dataDir, wsDir, siblingDir, extraRoot, otherRoot, server, admin, createBot };
   }
 
-  it('allows its own workspace, agent home and tmp without prompting (scoped bot)', async () => {
+  it('allows its own workspace and agent home without prompting (scoped bot)', async () => {
     const ctx = await setupHost();
     const bot = ctx.createBot('bot-a', 'Bot A');
     ctx.server.boxManager.setBotWorkspaceDir(bot.id, ctx.extraRoot);
@@ -75,11 +75,23 @@ describe('Host mode path access approval', () => {
     expect(own.allowed).toBe(true);
     expect(own.promptable).toBe(false);
 
-    const inTmp = path.join(os.tmpdir(), 'some-file.txt');
-    expect(ctx.server.boxManager.checkHostPathAccess(bot.id, inTmp).allowed).toBe(true);
-
     const inWorkspaceRoot = path.join(ctx.extraRoot, 'x.txt');
     expect(ctx.server.boxManager.checkHostPathAccess(bot.id, inWorkspaceRoot).allowed).toBe(true);
+
+    const home = await ctx.server.boxManager.resolveExecutionCapabilitiesForAgent(bot.id);
+    expect(home.workspaceRoot).toBeTruthy();
+  });
+
+  it('does not implicitly grant os.tmpdir() to a scoped bot (isolated policy)', async () => {
+    const ctx = await setupHost();
+    const bot = ctx.createBot('bot-a', 'Bot A');
+    ctx.server.boxManager.setBotWorkspaceDir(bot.id, ctx.extraRoot);
+
+    const inTmp = path.join(os.tmpdir(), 'some-file.txt');
+    const probe = ctx.server.boxManager.checkHostPathAccess(bot.id, inTmp);
+    expect(probe.allowed).toBe(false);
+    // tmp is outside hostWorkspaceDir / hostAllowedRoots, so it is not offerable either
+    expect(probe.promptable).toBe(false);
   });
 
   it('offers the folder for approval when a path is outside, but never the filesystem root', async () => {
@@ -145,14 +157,12 @@ describe('Host mode path access approval', () => {
   });
 
   it('runs the path-access review after auto-review so blocked commands stay blocked', () => {
-    const src = fs.readFileSync(new URL('../src/kernel/kernel.ts', import.meta.url), 'utf8');
-    const csIdx = src.indexOf('let review = this.tools.checkAutoReview(');
-    const classifyIdx = src.indexOf('classifyAutoReviewAction({', csIdx);
-    const pathIdx = src.indexOf('this.pathAccessApprovalReview(speaker.id, userId, tc.name, tc.arguments)', csIdx);
-    expect(csIdx).toBeGreaterThan(0);
-    expect(classifyIdx).toBeGreaterThan(csIdx);
+    const src = fs.readFileSync(new URL('../src/kernel/turn-tool-batch.ts', import.meta.url), 'utf8');
+    const classifyIdx = src.indexOf('classifyAutoReviewAction({');
+    const pathIdx = src.indexOf('pathAccessApprovalReview(deps, speaker.id, userId, tc.name, tc.arguments)');
+    expect(classifyIdx).toBeGreaterThan(0);
     expect(pathIdx).toBeGreaterThan(classifyIdx);
-    // And it is guarded by !review.required && !review.blocked right before it
-    expect(src.slice(pathIdx - 200, pathIdx)).toContain('!review.required && !review.blocked');
+    // Guarded by !review.required && !review.blocked right before it
+    expect(src.slice(pathIdx - 300, pathIdx)).toContain('!review.required && !review.blocked');
   });
 });
