@@ -234,7 +234,7 @@ async function cmdInit(argv) {
     writeState(ctx.home, { mode: 'native', port, listen, publicUrl, boxMode, ...(hostEntry ? { hostEntry } : {}) });
     out(`[init] 已初始化 native 实例：${ctx.home}`);
     if (values.start) {
-      const r = await startNativeHost(ctx.home, { mode: 'native', port, hostEntry });
+      const r = await startNativeHost(ctx.home, { mode: 'native', port, hostEntry }, { onProgress: (m) => out(`[init] ${m}`) });
       out(`[up] Host 运行中：${r.origin}/admin/ (PID ${r.pid})`);
     }
     return 0;
@@ -707,7 +707,7 @@ export async function main(argv = process.argv.slice(2)) {
         if (res.status !== 0) fail(res.stderr || res.stdout || 'docker compose up 失败');
         out(`[up] Docker 服务已启动：${ctx.origin}/admin/`);
       } else {
-        const r = await startNativeHost(ctx.home, ctx.state || {});
+        const r = await startNativeHost(ctx.home, ctx.state || {}, { onProgress: (m) => out(`[up] ${m}`) });
         out(`[up] Host 已运行：${r.origin}/admin/ (PID ${r.pid})`);
         if (values.open) openBrowser(`${r.origin}/admin/`);
       }
@@ -737,7 +737,7 @@ export async function main(argv = process.argv.slice(2)) {
         out(`[restart] Docker 服务已重启：${ctx.origin}/admin/`);
       } else {
         await stopNativeHost(ctx.home);
-        const r = await startNativeHost(ctx.home, ctx.state || {});
+        const r = await startNativeHost(ctx.home, ctx.state || {}, { onProgress: (m) => out(`[restart] ${m}`) });
         out(`[restart] Host 已重启：${r.origin}/admin/ (PID ${r.pid})`);
       }
       return 0;
