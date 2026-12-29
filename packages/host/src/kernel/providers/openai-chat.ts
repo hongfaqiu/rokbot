@@ -330,8 +330,16 @@ class OpenAiChatDecoder implements StreamDecoder {
   private readonly pendingCalls = new Map<number, PendingToolCall>();
   private readonly thinkSplitter = new ThinkTagSplitter();
   private finishReason: unknown;
+  private toolCallStartEmitted = false;
+  private pendingToolCallStartName?: string;
 
   constructor(private readonly providerId: string) {}
+
+  consumeStartedToolCallName(): string | undefined {
+    const name = this.pendingToolCallStartName;
+    this.pendingToolCallStartName = undefined;
+    return name;
+  }
 
   private mergePendingUsage(next: Usage): void {
     if (!this.pendingUsage) {
@@ -437,7 +445,7 @@ class OpenAiChatDecoder implements StreamDecoder {
           out.push({ type: 'text', delta: delta.refusal });
         }
 
-        if (Array.isArray(delta.tool_calls)) {
+        if (Array.isArray(delta.tool_calls) && delta.tool_calls.length > 0) {
           for (const item of delta.tool_calls) {
             if (!item || typeof item !== 'object') continue;
             const tc = item as Record<string, unknown>;
@@ -466,6 +474,17 @@ class OpenAiChatDecoder implements StreamDecoder {
             if (fn) {
               if (typeof fn.name === 'string' && fn.name) acc.name += fn.name;
               if (typeof fn.arguments === 'string') acc.args += fn.arguments;
+            }
+            if (
+              !this.toolCallStartEmitted &&
+              acc.name &&
+              (acc.args.length > 0 || !'SendToUser'.startsWith(acc.name))
+            ) {
+              for (const part of this.thinkSplitter.finish()) {
+                out.push(part);
+              }
+              this.toolCallStartEmitted = true;
+              this.pendingToolCallStartName = acc.name;
             }
           }
         }
@@ -878,6 +897,7 @@ export function createOpenAiChatProvider(
           fallbacks,
           signal: req.signal,
           idleTimeoutMs: req.idleTimeoutMs,
+          onToolCallStart: req.onToolCallStart,
         },
         new OpenAiChatDecoder(cfg.id),
       );

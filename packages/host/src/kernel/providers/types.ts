@@ -103,6 +103,8 @@ export interface StreamRequest {
   idleTimeoutMs?: number;
   /** Retry budget channel: interactive short chats fail over fast; background jobs honor longer backoff. */
   retryBudget?: 'interactive' | 'background';
+  /** Optional callback invoked once as soon as the first tool call begins streaming. */
+  onToolCallStart?: (name?: string) => void;
 }
 
 export interface Usage {

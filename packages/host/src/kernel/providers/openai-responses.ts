@@ -260,12 +260,20 @@ class OpenAiResponsesDecoder implements StreamDecoder {
   private emittedToolCalls = 0;
   private stopReason: DoneReason | undefined;
   private responseModel: string;
+  private toolCallStartEmitted = false;
+  private pendingToolCallStartName?: string;
 
   constructor(
     private readonly providerId: string,
     initialModel: string,
   ) {
     this.responseModel = initialModel;
+  }
+
+  consumeStartedToolCallName(): string | undefined {
+    const name = this.pendingToolCallStartName;
+    this.pendingToolCallStartName = undefined;
+    return name;
   }
 
   private getOrCreateReasoning(outputIndex: number, itemId?: string): PendingReasoningItem {
@@ -420,6 +428,11 @@ class OpenAiResponsesDecoder implements StreamDecoder {
         };
         this.callsByItemId.set(itemId, entry);
         this.callsByIndex.set(outputIndex, entry);
+        if (!this.toolCallStartEmitted) {
+          this.toolCallStartEmitted = true;
+          this.pendingToolCallStartName = name;
+          return this.thinkSplitter.finish();
+        }
         return [];
       }
 
@@ -885,6 +898,7 @@ export function createOpenAiResponsesProvider(
           fallbacks,
           signal: req.signal,
           idleTimeoutMs: req.idleTimeoutMs,
+          onToolCallStart: req.onToolCallStart,
           onResponseHeaders: (resHeaders, status) => {
             if (!isCodexBackend || !lastSessionId) return;
             const turnStateKey = `${authFingerprint}:${lastSessionId}`;

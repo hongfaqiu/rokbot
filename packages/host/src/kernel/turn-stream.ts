@@ -109,6 +109,7 @@ export function createStepStream(deps: StreamDeps, options: ReplyOptions & {
   let loopDetected = false;
   let visible = false;
   let preempted = false;
+  let sawSendToUserStart = false;
   const reply = createReplyBuffer(deps, options, stepSignal, markVisible, options.pendingDraft);
 
   function markVisible() {
@@ -228,6 +229,14 @@ export function createStepStream(deps: StreamDeps, options: ReplyOptions & {
       stepSignal.throwIfAborted();
       acceptParts(splitter.finish());
       continuationFilter.flush();
+    },
+    onToolCallStart(name?: string) {
+      if (loopDetected || stepSignal.aborted || preempted) return;
+      if (name === 'SendToUser') sawSendToUserStart = true;
+      acceptParts(splitter.finish());
+      continuationFilter.flush();
+      if (loopDetected || sawSendToUserStart) return;
+      reply.flushPreTool();
     },
     flushContinuationBuffer: () => continuationFilter.flush(),
     assistantMessage(candidate: StepCandidate): ChatMessage {

@@ -375,12 +375,20 @@ class AnthropicDecoder implements StreamDecoder {
   private rawUncachedInput = 0;
   pendingUsage?: Usage;
   private responseModel: string;
+  private toolCallStartEmitted = false;
+  private pendingToolCallStartName?: string;
 
   constructor(
     private readonly providerId: string,
     private readonly requestModel: string,
   ) {
     this.responseModel = requestModel;
+  }
+
+  consumeStartedToolCallName(): string | undefined {
+    const name = this.pendingToolCallStartName;
+    this.pendingToolCallStartName = undefined;
+    return name;
   }
 
   private thinkingOrigin() {
@@ -463,10 +471,15 @@ class AnthropicDecoder implements StreamDecoder {
           case 'tool_use': {
             this.sawToolUse = true;
             const flushed = this.thinkSplitter.finish();
+            const toolName = typeof block.name === 'string' ? block.name : '';
+            if (!this.toolCallStartEmitted) {
+              this.toolCallStartEmitted = true;
+              this.pendingToolCallStartName = toolName;
+            }
             this.pendingBlocks.set(index, {
               index,
               id: typeof block.id === 'string' && block.id ? block.id : makeCallId('toolu'),
-              name: typeof block.name === 'string' ? block.name : '',
+              name: toolName,
               argsJson: '',
               initialInput: block.input && typeof block.input === 'object' && !Array.isArray(block.input)
                 ? block.input as Record<string, unknown> : undefined,
@@ -874,6 +887,7 @@ export function createAnthropicProvider(
           fallbacks,
           signal: req.signal,
           idleTimeoutMs: req.idleTimeoutMs,
+          onToolCallStart: req.onToolCallStart,
         },
         new AnthropicDecoder(cfg.id, req.model),
       );

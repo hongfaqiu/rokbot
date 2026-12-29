@@ -176,7 +176,7 @@ export function buildCohortSections(
       tier: 'cohort',
       key: 'response_pacing',
       content: isZh
-        ? '简短直接回复，省掉“好的，我先看看…”之类的寒暄；保持角色语气，勿在闲聊里塞工程术语或进度清单。'
+        ? '保持角色语气，闲聊简短直答、勿塞工程术语或清单；需调工具时仍先用一句话说明正在处理。'
         : 'Stay in character. Skip jargon and checklists in casual chat.',
     });
   }
