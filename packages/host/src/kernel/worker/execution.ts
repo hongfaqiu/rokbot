@@ -1,3 +1,4 @@
+import { turnReminder } from '../context-planner.js';
 import {
   executeToolBatch, formatSemanticToolStep, StreamingToolPrefetcher, summarizeToolDetail,
   type ExecutedToolOutcome, type SubagentExecutionContext, type ToolBatchStepResult,
@@ -162,7 +163,7 @@ export function createWorkerToolStep(
     }
     if (subVisionFrames.length > 0) {
       const observation = deps.turnAttachments.buildVisionObservationMessage(subVisionFrames, plannedMessages);
-      if (observation) messages.push(observation);
+      if (observation) messages.push(turnReminder(observation));
     }
   }
 

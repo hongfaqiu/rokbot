@@ -6,7 +6,7 @@ import { uuid } from '../util/ids.js';
 import { overflowSummaryMessage } from './compaction.js';
 import { planContextImages } from './engine/image-context.js';
 import type { VoiceSidecarState } from './voice-tools.js';
-import type { SentPrefixState } from './context-planner.js';
+import { turnReminder, type SentPrefixState } from './context-planner.js';
 import {
   appendDegradedToolSummary,
   CORE_ALWAYS_ON_TOOLS,
@@ -26,6 +26,7 @@ import {
 } from './engine/index.js';
 import { inferBotProactivePersona, resolveEffectiveProactiveCallEnabled } from './proactive.js';
 import {
+  buildAutomationTailReminder,
   formatLocalDate,
   formatLocalTimestamp,
   formatRuntimeContextDeltaReminder,
@@ -379,6 +380,42 @@ export class ChatHistory {
     };
   }
 
+  canAutomationShareParentPrefix(
+    conversationAgentId: string,
+    speaker: AgentRecord,
+    opts?: { userId?: string; voiceCallMode?: boolean; isOnboarding?: boolean },
+  ): boolean {
+    if (opts?.voiceCallMode) return false;
+    if (this.deps.prompts.settingsStore.getActiveBasePrompt('automation').modified) {
+      return false;
+    }
+    if (
+      this.deps.router.isDemoForAgent(speaker.id) ||
+      this.deps.router.isDemoForAgent(speaker.id, 'automation')
+    ) {
+      return false;
+    }
+    const conversation = this.deps.db.getAgentRecord(conversationAgentId) ?? speaker;
+    const effectiveUserId = opts?.userId ?? speaker.ownerUserId;
+    const parentDualBrainFrontdesk =
+      this.deps.isDualBrainFrontdeskEnabled(effectiveUserId, conversationAgentId) &&
+      !conversation.isGroup &&
+      !opts?.isOnboarding;
+    if (parentDualBrainFrontdesk) return false;
+    const modelCfg = this.deps.db.getModelConfigRow().config;
+    const validProfiles = new Map(modelCfg.profiles.map((p) => [p.id, p]));
+    const baseProfileId = modelCfg.botRoutes?.[speaker.id]?.profileId ?? modelCfg.defaultRoute?.profileId;
+    const autoScenarioProfileId = modelCfg.scenarioRoutes?.automation?.profileId;
+    if (autoScenarioProfileId && validProfiles.has(autoScenarioProfileId) && autoScenarioProfileId !== baseProfileId) {
+      const baseProf = baseProfileId ? validProfiles.get(baseProfileId) : undefined;
+      const autoProf = validProfiles.get(autoScenarioProfileId)!;
+      if (!baseProf || baseProf.providerId !== autoProf.providerId || baseProf.model !== autoProf.model) {
+        return false;
+      }
+    }
+    return true;
+  }
+
   buildChatHistory(
     conversationAgentId: string,
     speaker: AgentRecord,
@@ -400,13 +437,26 @@ export class ChatHistory {
   ): ChatMessage[] {
     const conversation = this.deps.db.getAgentRecord(conversationAgentId) ?? speaker;
     const effectiveUserId = opts?.userId ?? speaker.ownerUserId;
+    const shareParentPrefixForAutomation =
+      opts?.role === 'automation' &&
+      Boolean(opts?.pinSystemBaseline) &&
+      this.canAutomationShareParentPrefix(conversationAgentId, speaker, {
+        userId: effectiveUserId,
+        voiceCallMode: opts?.voiceCallMode,
+        isOnboarding: opts?.isOnboarding,
+      });
+    const effectiveRole: PromptRole = shareParentPrefixForAutomation ? 'parent' : (opts?.role ?? 'parent');
+    const effectiveScenario: ScenarioKey | undefined = shareParentPrefixForAutomation ? undefined : opts?.scenario;
+    const automationTailReminder = shareParentPrefixForAutomation
+      ? buildAutomationTailReminder(this.deps.prompts.settingsStore.getActiveBasePrompt('automation'))
+      : null;
     const dualBrainFrontdesk =
       this.deps.isDualBrainFrontdeskEnabled(effectiveUserId, conversationAgentId) &&
       !conversation.isGroup &&
       !opts?.voiceCallMode &&
       !opts?.isOnboarding &&
       opts?.role !== 'automation';
-    const activeVisionCandidate = this.deps.router.resolveCandidates(speaker.id, opts?.scenario)[0];
+    const activeVisionCandidate = this.deps.router.resolveCandidates(speaker.id, effectiveScenario)[0];
     const allPermittedForPrompt = this.deps.tools.getToolsForAgent(speaker.id, {
       conversationAgentId,
       userId: effectiveUserId,
@@ -447,7 +497,7 @@ export class ChatHistory {
       allPermittedForPrompt,
     );
     const assembled = this.deps.prompts.assemble({
-      role: opts?.role ?? 'parent',
+      role: effectiveRole,
       speaker,
       conversation,
       userId: effectiveUserId,
@@ -457,7 +507,7 @@ export class ChatHistory {
       proactiveCallEnabled:
         !conversation.isGroup &&
         resolveEffectiveProactiveCallEnabled(this.deps.db, speaker.id, effectiveUserId),
-      scenario: opts?.scenario,
+      scenario: effectiveScenario,
       modelSupportsVision: activeVisionCandidate?.supportsVision === true,
       ...promptBoxEnv,
       syncedAttachments: opts?.syncedAttachments,
@@ -474,7 +524,7 @@ export class ChatHistory {
     const transcriptWin = computeActiveTranscriptWindow(activeVisionCandidate?.contextWindowTokens, {
       voiceCallMode: opts?.voiceCallMode,
     });
-    const baselineKey = `${conversationAgentId}:${speaker.id}:${opts?.role ?? 'parent'}:${opts?.voiceCallMode ? 'voice' : 'chat'}`;
+    const baselineKey = `${conversationAgentId}:${speaker.id}:${effectiveRole}:${opts?.voiceCallMode ? 'voice' : 'chat'}`;
     let windowStepped = false;
     const entries = this.deps.db.getActiveTranscriptAfterSeq(conversationAgentId, afterSeq, transcriptWin.limit, {
       windowStride: transcriptWin.windowStride,
@@ -1336,10 +1386,24 @@ export class ChatHistory {
       }
     }
     if (opts?.injectedUserPrompt && opts.injectedUserPrompt.trim()) {
-      const injectedContent = opts.includeUserTimestamps
-        ? `${opts.injectedUserPrompt}\n\n[Current local time: ${formatLocalTimestamp(Date.now(), userTz)} (${userTz})]`
+      const bodyWithContract = automationTailReminder
+        ? `${opts.injectedUserPrompt}\n\n<system-reminder>\n${automationTailReminder}\n</system-reminder>`
         : opts.injectedUserPrompt;
+      const injectedContent = opts.includeUserTimestamps
+        ? `${bodyWithContract}\n\n[Current local time: ${formatLocalTimestamp(Date.now(), userTz)} (${userTz})]`
+        : bodyWithContract;
       msgs.push({ role: 'user', content: injectedContent });
+    } else if (automationTailReminder) {
+      const reminderMsg = turnReminder({
+        role: 'user',
+        content: `<system-reminder>\n${automationTailReminder}\n</system-reminder>`,
+      });
+      const lastMsg = msgs[msgs.length - 1];
+      if (lastMsg?.role === 'user' && msgs.length > historyStartIdx) {
+        msgs.splice(msgs.length - 1, 0, reminderMsg);
+      } else {
+        msgs.push(reminderMsg);
+      }
     }
     const firstUserIdx = msgs.findIndex(
       (m, idx) => idx >= historyStartIdx && m.role === 'user' && !isSyntheticTimeAnchorMessage(m),

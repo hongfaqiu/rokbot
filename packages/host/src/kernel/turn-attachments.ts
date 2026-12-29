@@ -445,7 +445,7 @@ export class TurnAttachments {
         candidates.push(ref);
       }
     }
-    if (execRes.imageAttachment) {
+    if (execRes.imageAttachment && execRes.skipImageVisionFeedback !== true) {
       candidates.push(execRes.imageAttachment);
     }
     for (const ref of candidates) {

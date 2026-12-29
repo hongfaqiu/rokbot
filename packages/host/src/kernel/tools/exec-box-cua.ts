@@ -266,6 +266,7 @@ export async function execBoxCuaTool(
             sizeBytes: att.sizeBytes,
             sentToChat: true,
           },
+          skipImageVisionFeedback: true,
           imageAttachment: att,
         };
       }

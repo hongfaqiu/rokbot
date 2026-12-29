@@ -11,6 +11,8 @@ import { computeCodexSessionId, computeCohortPromptCacheKey } from '../src/kerne
 import { createOpenAiChatProvider } from '../src/kernel/providers/openai-chat.js';
 import { createOpenAiResponsesProvider } from '../src/kernel/providers/openai-responses.js';
 import type { StreamEvent } from '../src/kernel/providers/types.js';
+import { planContext, turnReminder } from '../src/kernel/context-planner.js';
+import { TOOL_SCREENSHOT_OBSERVATION_PREFIX } from '../src/kernel/engine/image-context.js';
 import { normalizeVoiceSidecarMessages } from '../src/kernel/voice-tools.js';
 import { truncateWorkerMessagesForPersistence } from '../src/kernel/worker/lifecycle.js';
 import { createHostServer, type HostServer } from '../src/server/app.js';
@@ -30,6 +32,7 @@ interface RecordedChatBody {
 function startMockOpenAiChatServer(
   handler: (body: RecordedChatBody, callIndex: number) => {
     text?: string;
+    reasoning?: string;
     toolCalls?: Array<{ id: string; name: string; arguments: Record<string, unknown> }>;
   },
 ) {
@@ -48,6 +51,11 @@ function startMockOpenAiChatServer(
         'Cache-Control': 'no-cache',
         Connection: 'keep-alive',
       });
+      if (out.reasoning) {
+        res.write(
+          `data: ${JSON.stringify({ choices: [{ delta: { reasoning_content: out.reasoning }, finish_reason: null }] })}\n\n`,
+        );
+      }
       if (out.text) {
         res.write(
           `data: ${JSON.stringify({ choices: [{ delta: { content: out.text }, finish_reason: null }] })}\n\n`,
@@ -462,11 +470,16 @@ describe('prompt cache stability', () => {
 
     const auto1 = mockLlm.bodies[3]!;
     const auto2 = mockLlm.bodies[4]!;
+    expect(auto1.messages[0]).toEqual(turn2.messages[0]);
+    expect(auto1.messages.slice(0, turn2.messages.length)).toEqual(turn2.messages);
+    expect(auto1.tools).toEqual(turn2.tools);
     expect(auto2.messages[0]).toEqual(auto1.messages[0]);
     const auto1Last = String(auto1.messages.at(-1)?.content ?? '');
     const auto2Last = String(auto2.messages.at(-1)?.content ?? '');
     expect(auto1Last.startsWith(autoPrompt)).toBe(true);
     expect(auto2Last.startsWith(autoPrompt)).toBe(true);
+    expect(auto1Last).toContain('<system-reminder>');
+    expect(auto1Last).toContain('Automation execution contract');
     expect(auto1Last).toContain('[Current local time:');
     expect(auto2Last).toContain('[Current local time:');
     expect(auto1Last).not.toBe(auto2Last);
@@ -485,6 +498,21 @@ describe('prompt cache stability', () => {
     }
     expect(String(voice1.messages.at(-1)?.content ?? '')).toContain('Current local time:');
     expect(String(voice2.messages.at(-1)?.content ?? '')).toContain('Current local time:');
+
+    // Interactive turn after hidden cron turns reuses turn2's exact prefix with zero rebuild and zero cron prompt leak.
+    server.db.appendTranscriptEntry('main', {
+      kind: 'message',
+      id: 'user-turn-after-cron',
+      role: 'user',
+      content: 'Back to interactive chat',
+      timestampMs: Date.now(),
+    });
+    server.kernel.runFollowUpTurn('main', admin.id, 'Back to interactive chat');
+    await server.kernel.drainAgent('main');
+    const afterCron = mockLlm.bodies[7]!;
+    expect(server.kernel.inspectContext('main').promptCache?.rebuildReason).toBe('none');
+    expect(afterCron.messages.slice(0, turn2.messages.length)).toEqual(turn2.messages);
+    expect(JSON.stringify(afterCron.messages)).not.toContain(autoPrompt);
 
     // Compaction / invalidation clears the cached prefix cleanly without throwing.
     const cacheMap = (server.kernel as unknown as { sentPrefixStates: Map<string, unknown> }).sentPrefixStates;
@@ -1746,5 +1774,298 @@ describe('prompt cache stability', () => {
       }),
     );
     expect(captured[14]!.body.prompt_cache_key).not.toBe(expectedAliceKey);
+  });
+
+  it('shares parent prompt prefix, tools, and cache key across persisted webhook automation turns and isolates customized automation prompts', async () => {
+    const mockLlm = await startMockOpenAiChatServer((_body, callIndex) => ({
+      text: `Reply ${callIndex}`,
+    }));
+    cleanups.push(mockLlm.close);
+    const { server, admin } = await makeHostWithMockLlm(mockLlm.url);
+
+    // Interactive Turn 1
+    server.kernel.sendPrompt({ agentId: 'main', userId: admin.id, prompt: 'Hello interactive', clientNonce: 'wh-t1' });
+    await server.kernel.drainAgent('main');
+    // Persisted webhook Turn 2 (default automation contract)
+    const webhookPrompt = '[Inbound Webhook Payload]\n{"event":"ping"}';
+    server.kernel.sendPrompt({ agentId: 'main', userId: admin.id, prompt: webhookPrompt, clientNonce: 'wh-t2', role: 'automation' });
+    await server.kernel.drainAgent('main');
+    // Interactive Turn 3
+    server.kernel.sendPrompt({ agentId: 'main', userId: admin.id, prompt: 'Follow up interactive', clientNonce: 'wh-t3' });
+    await server.kernel.drainAgent('main');
+
+    expect(mockLlm.bodies).toHaveLength(3);
+    const [t1, t2, t3] = mockLlm.bodies;
+    expect(t2!.messages[0]).toEqual(t1!.messages[0]);
+    expect(t3!.messages[0]).toEqual(t1!.messages[0]);
+    expect(t2!.tools).toEqual(t1!.tools);
+    expect(t3!.tools).toEqual(t1!.tools);
+    // Shared prefixCacheKey map has only the parent chat slot (no split automation key).
+    const cacheMap = (server.kernel as unknown as { sentPrefixStates: Map<string, unknown> }).sentPrefixStates;
+    expect([...cacheMap.keys()]).toEqual(['main:main:chat']);
+    // Warm append from T1 into T2
+    expect(t2!.messages.slice(0, t1!.messages.length)).toEqual(t1!.messages);
+    // Reminder is placed BEFORE the persisted webhook payload so overflow compaction keeps the webhook final.
+    const t2Last = String(t2!.messages.at(-1)?.content ?? '');
+    const t2Prev = String(t2!.messages.at(-2)?.content ?? '');
+    expect(t2Last).toContain(webhookPrompt);
+    expect(t2Last).not.toContain('<system-reminder>');
+    expect(t2Prev).toContain('<system-reminder>');
+    expect(t2Prev).toContain('Automation execution contract');
+    // Turn 3 keeps warm prefix with zero rebuild
+    expect(server.kernel.inspectContext('main').promptCache?.rebuildReason).toBe('none');
+    expect(t3!.messages.slice(0, t2!.messages.length)).toEqual(t2!.messages);
+
+    // Non-loopback provider sends an identical non-empty prompt_cache_key for both turns.
+    const sentKeys: Array<string | undefined> = [];
+    const nonLoopProv = createOpenAiChatProvider(
+      { id: 'p-nonloop', name: 'Relay', apiFormat: 'openai', baseUrl: 'https://relay.example.com/v1', apiKey: 'sk-test' },
+      async (_url, init) => {
+        const parsed = JSON.parse(String(init?.body ?? '{}')) as { prompt_cache_key?: string };
+        sentKeys.push(parsed.prompt_cache_key);
+        return new Response('data: {"choices":[{"delta":{"content":"ok"},"finish_reason":"stop"}]}\n\ndata: [DONE]\n\n', {
+          status: 200,
+          headers: { 'content-type': 'text/event-stream' },
+        });
+      },
+    );
+    await collectEvents(nonLoopProv.stream({ model: 'gpt-5', promptCache: true, metadata: { agentId: 'main', tenantKey: admin.id }, messages: t1!.messages as never }));
+    await collectEvents(nonLoopProv.stream({ model: 'gpt-5', promptCache: true, metadata: { agentId: 'main', tenantKey: admin.id }, messages: t2!.messages as never }));
+    expect(sentKeys[0]).toBeTruthy();
+    expect(sentKeys[1]).toBe(sentKeys[0]);
+
+    // Customized Admin UI automation prompt stays isolated in :automation:chat and never leaks into interactive chat.
+    const customContract = 'CUSTOM_AUTOMATION_RULE_XYZ: always answer with one line.';
+    server.kernel['prompts'].settingsStore.save('automation', { content: customContract });
+    const mainAgent = server.db.getAgentRecord('main')!;
+    expect(server.kernel['history'].canAutomationShareParentPrefix('main', mainAgent, { userId: admin.id })).toBe(false);
+    server.kernel.sendPrompt({ agentId: 'main', userId: admin.id, prompt: '[Inbound Webhook Payload]\n{"event":"custom"}', clientNonce: 'wh-t4', role: 'automation' });
+    await server.kernel.drainAgent('main');
+    const t4 = mockLlm.bodies[3]!;
+    expect(String(t4.messages[0]!.content)).toContain(customContract);
+    expect(t4.messages[0]).not.toEqual(t1!.messages[0]);
+
+    server.kernel.sendPrompt({ agentId: 'main', userId: admin.id, prompt: 'Normal chat after custom auto', clientNonce: 'wh-t5' });
+    await server.kernel.drainAgent('main');
+    const t5 = mockLlm.bodies[4]!;
+    expect(t5.messages[0]).toEqual(t1!.messages[0]);
+    expect(JSON.stringify(t5.messages)).not.toContain(customContract);
+  });
+
+  it('falls back to isolated automation prompt for distinct routes (even in cooldown), demo mode, or dual-brain frontdesk', async () => {
+    const mockLlm = await startMockOpenAiChatServer((_body, callIndex) => ({
+      text: `Reply ${callIndex}`,
+    }));
+    cleanups.push(mockLlm.close);
+    const { server, admin } = await makeHostWithMockLlm(mockLlm.url);
+
+    // Case A: distinct automation route model/profile (with fallback matching automation + primary in cooldown)
+    server.db.saveModelConfig({
+      providers: [
+        { id: 'mock-prov', name: 'Mock Provider', apiFormat: 'openai', baseUrl: mockLlm.url, apiKey: 'sk-test-123456' },
+      ],
+      profiles: [
+        { id: 'mock-main', name: 'Main', providerId: 'mock-prov', model: 'mock-main-model' },
+        { id: 'mock-auto', name: 'Auto', providerId: 'mock-prov', model: 'mock-auto-model' },
+      ],
+      defaultRoute: { profileId: 'mock-main', fallbacks: [{ profileId: 'mock-auto' }] },
+      scenarioRoutes: { automation: { profileId: 'mock-auto' } },
+    });
+    server.router.reloadFromDb();
+    (server.router as unknown as { routeCooldownUntil: Map<string, number> }).routeCooldownUntil.set(
+      'mock-main',
+      Date.now() + 60_000,
+    );
+
+    const mainAgent = server.db.getAgentRecord('main')!;
+    expect(server.kernel['history'].canAutomationShareParentPrefix('main', mainAgent, { userId: admin.id })).toBe(false);
+
+    server.kernel.sendPrompt({ agentId: 'main', userId: admin.id, prompt: 'Hi main', clientNonce: 'iso-1' });
+    await server.kernel.drainAgent('main');
+    await server.kernel.runHiddenTurn('main', admin.id, 'Run isolated cron', { role: 'automation' });
+    await server.kernel.drainAgent('main');
+
+    expect(mockLlm.bodies).toHaveLength(2);
+    expect(String(mockLlm.bodies[1]!.messages[0]!.content)).toContain('automated routine');
+    expect(mockLlm.bodies[1]!.messages[0]).not.toEqual(mockLlm.bodies[0]!.messages[0]);
+
+    // Case B: dual-brain frontdesk enabled (same route for parent & automation)
+    server.db.saveModelConfig({
+      providers: [
+        { id: 'mock-prov', name: 'Mock Provider', apiFormat: 'openai', baseUrl: mockLlm.url, apiKey: 'sk-test-123456' },
+      ],
+      profiles: [
+        { id: 'mock-main', name: 'Main', providerId: 'mock-prov', model: 'mock-main-model' },
+      ],
+      defaultRoute: { profileId: 'mock-main' },
+    });
+    server.router.reloadFromDb();
+    const dualSpy = vi.spyOn(server.kernel, 'isDualBrainFrontdeskEnabled').mockReturnValue(true);
+    expect(server.kernel['history'].canAutomationShareParentPrefix('main', mainAgent, { userId: admin.id })).toBe(false);
+    dualSpy.mockRestore();
+
+    // Case C: demo mode keeps automation isolated from parent contract keywords
+    const demoHost = await makeHostWithMockLlm();
+    const demoMain = demoHost.server.db.getAgentRecord('main')!;
+    expect(demoHost.server.kernel['history'].canAutomationShareParentPrefix('main', demoMain, { userId: demoHost.admin.id })).toBe(false);
+  });
+
+  it('preserves turnContinuation and mid-turn reasoning across screenshot evictions past 8 images', async () => {
+    const pngBase64 = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==';
+    const raw: Array<Parameters<typeof planContext>[0][number]> = [
+      { role: 'system', content: 'System' },
+      { role: 'user', content: 'Inspect all screenshots' },
+    ];
+    for (let i = 1; i <= 9; i++) {
+      raw.push({
+        role: 'assistant',
+        content: '',
+        reasoning: `r${i}`,
+        reasoningOrigin: { providerId: 'p', model: 'm', apiFormat: 'openai' },
+        toolCalls: [{ id: `tc_${i}`, name: 'box_screenshot', arguments: {} }],
+      });
+      raw.push({ role: 'tool', toolCallId: `tc_${i}`, name: 'box_screenshot', content: '{"ok":true}' });
+      raw.push(
+        turnReminder({
+          role: 'user',
+          content: TOOL_SCREENSHOT_OBSERVATION_PREFIX,
+          images: [{ mimeType: 'image/png', base64: pngBase64 }],
+        }),
+      );
+    }
+    const plan = await planContext(raw, { maxContextTokens: 128_000 });
+    expect(plan.rebuildReason).toBe('image_batch_evicted');
+    const evictedObs = plan.messages.find(
+      (m) => m.role === 'user' && m.content.includes(TOOL_SCREENSHOT_OBSERVATION_PREFIX),
+    );
+    expect(evictedObs && evictedObs.role === 'user' ? evictedObs.turnContinuation : false).toBe(true);
+    const keptReasonings = plan.messages
+      .filter((m) => m.role === 'assistant' && m.reasoning)
+      .map((m) => (m as { reasoning?: string }).reasoning);
+    expect(keptReasonings).toEqual(['r1', 'r2', 'r3', 'r4', 'r5', 'r6', 'r7', 'r8', 'r9']);
+  });
+
+  it('does not skip genuine user prompts that start with <system-reminder>', async () => {
+    const mockLlm = await startMockOpenAiChatServer(() => ({ text: 'Answered user prompt.' }));
+    cleanups.push(mockLlm.close);
+    const { server, admin } = await makeHostWithMockLlm(mockLlm.url);
+    const userText = '<system-reminder>user pasted note</system-reminder>\nWhat is the actual question?';
+    server.kernel.sendPrompt({ agentId: 'main', userId: admin.id, prompt: userText, clientNonce: 'sr-user-1' });
+    await server.kernel.drainAgent('main');
+    expect(mockLlm.bodies).toHaveLength(1);
+    expect(String(mockLlm.bodies[0]!.messages.at(-1)?.content ?? '')).toContain(userText);
+  });
+
+  it('does not feed send_file images back into LLM vision context or bust KV cache past 8 images', async () => {
+    const png = Buffer.from(
+      'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==',
+      'base64',
+    );
+    let filePaths: string[] = [];
+    const mockLlm = await startMockOpenAiChatServer((_body, callIndex) => {
+      if (callIndex < 10) {
+        return {
+          toolCalls: [
+            {
+              id: `send_img_${callIndex}`,
+              name: 'send_file',
+              arguments: { path: filePaths[callIndex]!, caption: `shot ${callIndex}` },
+            },
+          ],
+        };
+      }
+      return { text: 'All 10 images sent.' };
+    });
+    cleanups.push(mockLlm.close);
+
+    const { server, admin } = await makeHostWithMockLlm(mockLlm.url);
+    server.db.setHostSettings(admin.id, 'admin', { localToolPermission: 'always', autoReviewMode: 'off' });
+    server.connectors.setBotToolPermissions('main', { tools: { send_file: 'allow' } });
+    const attDir = path.join(server.db.agentsDir, 'main', 'attachments');
+    fs.mkdirSync(attDir, { recursive: true });
+    filePaths = Array.from({ length: 10 }, (_, i) => {
+      const p = path.join(attDir, `out-${i}.png`);
+      fs.writeFileSync(p, png);
+      return p;
+    });
+
+    server.kernel.sendPrompt({ agentId: 'main', userId: admin.id, prompt: 'Send all 10 PNGs', clientNonce: 'sf-10' });
+    await server.kernel.drainAgent('main');
+
+    expect(mockLlm.bodies).toHaveLength(11);
+    for (let i = 0; i < mockLlm.bodies.length; i++) {
+      const serialized = JSON.stringify(mockLlm.bodies[i]!.messages);
+      expect(serialized).not.toContain(TOOL_SCREENSHOT_OBSERVATION_PREFIX);
+      expect(serialized).not.toContain('data:image/png');
+      if (i > 0) {
+        const prev = mockLlm.bodies[i - 1]!;
+        expect(mockLlm.bodies[i]!.messages.slice(0, prev.messages.length)).toEqual(prev.messages);
+      }
+    }
+    expect(server.kernel.inspectContext('main').promptCache?.rebuildReason).toBe('none');
+    const tail = server.db.getTranscriptTail('main', undefined, 100).entries;
+    const imageBubbles = tail.filter(
+      (e) => e.kind === 'send-message' && (e as { message?: { type?: string } }).message?.type === 'image',
+    );
+    expect(imageBubbles).toHaveLength(10);
+  });
+
+  it('keeps real vision observations KV-warm across turn boundaries and preserves mid-turn reasoning', async () => {
+    const png = Buffer.from(
+      'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==',
+      'base64',
+    );
+    const mockLlm = await startMockOpenAiChatServer((_body, callIndex) => {
+      if (callIndex === 0) {
+        return {
+          reasoning: 'Checking desktop screenshot first.',
+          toolCalls: [{ id: 'tc_shot_1', name: 'box_screenshot', arguments: {} }],
+        };
+      }
+      if (callIndex === 1) return { text: 'I see the screen.' };
+      return { text: 'Follow-up answered.' };
+    });
+    cleanups.push(mockLlm.close);
+
+    const { server, admin } = await makeHostWithMockLlm(mockLlm.url);
+    const attDir = path.join(server.db.agentsDir, 'main', 'attachments');
+    fs.mkdirSync(attDir, { recursive: true });
+    const shotPath = path.join(attDir, 'desktop-shot.png');
+    fs.writeFileSync(shotPath, png);
+
+    vi.spyOn(server.kernel.tools, 'execute').mockImplementationOnce(async () => ({
+      output: { ok: true, width: 1, height: 1, attachedToVision: true },
+      isError: false,
+      visionAttachments: [
+        { path: shotPath, mimeType: 'image/png', width: 1, height: 1, sizeBytes: png.length },
+      ],
+    }));
+
+    server.kernel.sendPrompt({ agentId: 'main', userId: admin.id, prompt: 'Inspect screen', clientNonce: 'vis-1' });
+    await server.kernel.drainAgent('main');
+    server.kernel.sendPrompt({ agentId: 'main', userId: admin.id, prompt: 'Now summarize', clientNonce: 'vis-2' });
+    await server.kernel.drainAgent('main');
+
+    expect(mockLlm.bodies).toHaveLength(3);
+    const step2 = mockLlm.bodies[1]!;
+    const turn2 = mockLlm.bodies[2]!;
+    // Step 2 includes the vision observation AND preserves step 1's reasoning (turnContinuation: true)
+    expect(JSON.stringify(step2.messages)).toContain(TOOL_SCREENSHOT_OBSERVATION_PREFIX);
+    const step1Assistant = step2.messages.find((m) => m.role === 'assistant' && m.tool_calls?.length);
+    expect((step1Assistant as { reasoning_content?: string } | undefined)?.reasoning_content).toBe(
+      'Checking desktop screenshot first.',
+    );
+    // Turn 2 reuses Turn 1 step 2's wire prefix without window_stepped rebuild
+    // (unsigned reasoning from the previous completed turn is intentionally omitted for Chat Completions).
+    expect(server.kernel.inspectContext('main').promptCache?.rebuildReason).toBe('none');
+    const stripPriorUnsignedReasoning = (msgs: RecordedChatBody['messages']) =>
+      msgs.map((m) => {
+        const copy = { ...m } as Record<string, unknown>;
+        delete copy.reasoning_content;
+        return copy;
+      });
+    expect(stripPriorUnsignedReasoning(turn2.messages.slice(0, step2.messages.length))).toEqual(
+      stripPriorUnsignedReasoning(step2.messages),
+    );
   });
 });

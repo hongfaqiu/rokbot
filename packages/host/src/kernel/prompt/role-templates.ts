@@ -444,3 +444,27 @@ export function buildBasePromptForRole(
   ].join('\n');
   return adaptBasePromptForExecutionEnv(parentToolReferences(rawPrompt, env), role, env);
 }
+
+export function buildAutomationTailReminder(autoBase: {
+  content: string;
+  locale: PromptLocale;
+  modified: boolean;
+}): string {
+  if (autoBase.modified) {
+    return autoBase.content.trim();
+  }
+  if (autoBase.locale === 'zh') {
+    return [
+      '## 定时/自动化执行约定（本轮为自动触发任务）',
+      '- 自主完成目标，不等待交互追问；先检查前置条件，妥善处理瞬时错误并验证结果。',
+      '- 有新结果、告警或报错时输出简明准确的摘要（可直接用 `render_pdf`、`SendVoiceNote`、`send_file`、`render_card` 交付）；若任务要求无变化/无需汇报时保持静默，直接不输出文字或仅回复 `NO_REPLY` 即可完全静默结束（系统自动隐藏，零气泡零通知，切勿发送“无变化”、`[无回复]`、零宽字符或表情反应）。',
+    ].join('\n');
+  }
+  return [
+    '## Automation execution contract (this turn is an automated routine or webhook)',
+    '- Execute the routine objective autonomously using available tools without waiting for interactive follow-up.',
+    '- Check preconditions, handle transient errors gracefully, and verify concrete outputs before finishing.',
+    '- Deliver a concise, accurate summary when there are meaningful results, alerts, or failures. If the routine asks to stay silent when nothing changed or nothing needs attention, end with empty output or exact `NO_REPLY` (fully suppressed with zero chat bubble and zero notification — never send "no change", "[no reply]", zero-width characters, or reactions).',
+    '- Routines can directly send polished PDFs with `render_pdf` (VMPrint), voice notes with `SendVoiceNote`, and files/cards with `send_file` / `render_card`.',
+  ].join('\n');
+}

@@ -44,6 +44,8 @@ interface TurnSteps extends ToolInteraction {
   turnOpts?: TurnOptions;
   messages: ChatMessage[];
   scenario?: ScenarioKey;
+  prefixCacheScenario?: ScenarioKey;
+  ephemeralTailHash?: string;
   routeSnapshot: TurnRouteSnapshot;
   dualBrainEnabled: boolean;
   lastUserPromptText: string;
@@ -69,7 +71,8 @@ export async function runTurnSteps(deps: TurnStepsDeps, params: TurnSteps) {
   const repeatTracker = new RepeatToolReminderTracker();
   const timeoutSuspension = new ToolTimeoutSuspension();
   const turnToolNamesUsed: string[] = [];
-  const prefixCacheKey = `${convId}:${speaker.id}:${scenario ?? 'chat'}`;
+  const effectivePrefixScenario = 'prefixCacheScenario' in params ? params.prefixCacheScenario : scenario;
+  const prefixCacheKey = `${convId}:${speaker.id}:${effectivePrefixScenario ?? 'chat'}`;
   let sentState: SentPrefixState | null = deps.getSentPrefixState(prefixCacheKey);
   const addReminder = (message: ChatMessage) => messages.push(turnReminder(message));
 
@@ -235,7 +238,7 @@ export async function runTurnSteps(deps: TurnStepsDeps, params: TurnSteps) {
       const usage = createStepUsage(deps, {
         convId, userId, requestId, botId: speaker.id, stepIndex: turnState.stepIndex, stepStartMs,
         stepScenario, stepEffortOverride, stepCompactionSeq: request.stepCompactionSeq,
-        offeredTools, prefixCacheKey, plan, agg,
+        offeredTools, prefixCacheKey, ephemeralTailHash: params.ephemeralTailHash, plan, agg,
       });
       try {
         for await (const { event, candidate } of deps.router.streamWithFallback(

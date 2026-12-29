@@ -53,12 +53,13 @@ export function createStepUsage(deps: StepUsageDeps, params: {
   stepCompactionSeq: number;
   offeredTools: ToolSpec[];
   prefixCacheKey: string;
+  ephemeralTailHash?: string;
   plan: ContextPlan;
   agg: Usage;
 }) {
   const {
     convId, userId, requestId, botId, stepIndex, stepStartMs, stepScenario,
-    stepEffortOverride, stepCompactionSeq, offeredTools, prefixCacheKey, plan, agg,
+    stepEffortOverride, stepCompactionSeq, offeredTools, prefixCacheKey, ephemeralTailHash, plan, agg,
   } = params;
   const toolsDigest = messageDigest(sortToolsDeterministically(offeredTools, 'session'));
   // A fallback can select a different image budget. Hash the final snapshot
@@ -166,9 +167,22 @@ export function createStepUsage(deps: StepUsageDeps, params: {
       model: candidate.model,
       providerId: candidate.providerId,
     };
-    deps.setSentPrefixState(prefixCacheKey, sentState);
     const sentFingerprint = requestFingerprint(candidate);
-    deps.setLastRequestFingerprint(prefixCacheKey, sentFingerprint);
+    const cut = ephemeralTailHash ? sentState.sourceHashes.lastIndexOf(ephemeralTailHash) : -1;
+    if (cut >= 1) {
+      deps.setSentPrefixState(prefixCacheKey, {
+        ...sentState,
+        messages: sentState.messages.slice(0, cut),
+        sourceHashes: sentState.sourceHashes.slice(0, cut),
+      });
+      deps.setLastRequestFingerprint(prefixCacheKey, {
+        ...sentFingerprint,
+        messageDigests: sentFingerprint.messageDigests.slice(0, cut),
+      });
+    } else {
+      deps.setSentPrefixState(prefixCacheKey, sentState);
+      deps.setLastRequestFingerprint(prefixCacheKey, sentFingerprint);
+    }
     deps.contextCacheTracker.record(
       { scope: `${candidate.providerId}\n${candidate.model}`, prefixDigests: sentFingerprint.messageDigests },
       stepCacheReadTokens,

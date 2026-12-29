@@ -23,7 +23,11 @@ export {
   modelIdentityDirective, taskProgressDirective, VOICE_CALL_DIRECTIVE,
 } from './prompt/directives.js';
 export { adaptBasePromptForExecutionEnv } from './prompt/execution-env.js';
-export { buildBasePromptForRole, buildDualBrainFrontdeskBasePrompt } from './prompt/role-templates.js';
+export {
+  buildAutomationTailReminder,
+  buildBasePromptForRole,
+  buildDualBrainFrontdeskBasePrompt,
+} from './prompt/role-templates.js';
 export { formatLocalDate, formatLocalTimestamp } from './prompt/runtime-context.js';
 export { formatRuntimeContextDeltaReminder, hashPromptSections, RUNTIME_CONTEXT_SECTION_KEYS } from './prompt/sections.js';
 export {
