@@ -645,8 +645,13 @@ export function createOpenAiResponsesProvider(
         };
         if (isCodexOAuth) {
           payload.store = false;
-          payload.instructions =
+          // Codex OAuth backends (e.g. gpt-6.3-astra, gpt-6.2-sol) do not cache top-level
+          // `instructions` across turns; sending `instructions: ""` with the system prompt as
+          // the leading `developer` message achieves full prompt-cache hits (#498).
+          payload.instructions = '';
+          const effectiveInstructions =
             instructions && instructions.trim() ? instructions : 'You are a helpful AI assistant.';
+          input.unshift({ type: 'message', role: 'developer', content: effectiveInstructions });
         } else if (instructions !== undefined) {
           payload.instructions = instructions;
         }

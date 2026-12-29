@@ -4,6 +4,8 @@ import os from 'node:os';
 import path from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { REBUILD_MAX_STALE_IMAGES } from '../src/kernel/engine/context-cache-tracker.js';
+import { PrefixContinuityTracker } from '../benchmarks/mock-llm-server.js';
+import { computeCodexSessionId } from '../src/kernel/providers/canonical-json.js';
 import { createOpenAiChatProvider } from '../src/kernel/providers/openai-chat.js';
 import { createOpenAiResponsesProvider } from '../src/kernel/providers/openai-responses.js';
 import type { StreamEvent } from '../src/kernel/providers/types.js';
@@ -864,6 +866,11 @@ describe('prompt cache stability', () => {
     expect(captured[0]!.headers['x-client-request-id']).toBeTruthy();
     expect(captured[0]!.headers['accept']).toBe('text/event-stream');
     expect(captured[0]!.headers['x-codex-turn-state']).toBeUndefined();
+    expect(captured[0]!.body.instructions).toBe('');
+    expect(captured[0]!.body.input).toEqual([
+      { type: 'message', role: 'developer', content: 'Codex system prompt' },
+      { type: 'message', role: 'user', content: 'Turn 1' },
+    ]);
 
     // Call 1: fresh provider instance with SAME credentials -> must replay sticky x-codex-turn-state.
     const provA2 = createOpenAiResponsesProvider(
@@ -950,5 +957,292 @@ describe('prompt cache stability', () => {
     await collectEvents(relayProv.stream(reqBase));
     expect(relayCaptured[0]!['session-id']).toBeTruthy();
     expect(relayCaptured[0]!['session_id']).toBeUndefined();
+  });
+
+  it('uses default developer message for Codex OAuth without system prompt and leaves API-key routes on top-level instructions', async () => {
+    const captured: Array<Record<string, unknown>> = [];
+    const fakeFetch = (async (_url: string | URL, init?: RequestInit) => {
+      captured.push(JSON.parse(String(init?.body ?? '{}')) as Record<string, unknown>);
+      return new Response(
+        'event: response.completed\ndata: {"type":"response.completed","response":{"output":[],"usage":{"input_tokens":10,"output_tokens":2}}}\n\n',
+        { status: 200, headers: { 'content-type': 'text/event-stream' } },
+      );
+    }) as typeof fetch;
+
+    const codexProv = createOpenAiResponsesProvider(
+      {
+        id: 'prov-codex-empty-sys',
+        name: 'ChatGPT OAuth',
+        apiFormat: 'openai-responses',
+        baseUrl: 'https://chatgpt.com/backend-api/codex',
+        apiKey: 'tok-acct-empty',
+        authMode: 'oauth',
+        headers: { 'chatgpt-account-id': 'acct-empty' },
+      },
+      fakeFetch,
+    );
+    await collectEvents(
+      codexProv.stream({
+        model: 'gpt-6.3-astra',
+        promptCache: true,
+        metadata: { agentId: 'conv-codex-empty', botId: 'bot-1' },
+        messages: [{ role: 'user', content: 'Hello without system prompt' }],
+      }),
+    );
+    expect(captured[0]!.instructions).toBe('');
+    expect(captured[0]!.input).toEqual([
+      { type: 'message', role: 'developer', content: 'You are a helpful AI assistant.' },
+      { type: 'message', role: 'user', content: 'Hello without system prompt' },
+    ]);
+
+    const apiKeyProv = createOpenAiResponsesProvider(
+      {
+        id: 'prov-openai-apikey',
+        name: 'OpenAI API Key',
+        apiFormat: 'openai-responses',
+        baseUrl: 'https://api.openai.com/v1',
+        apiKey: 'sk-standard',
+      },
+      fakeFetch,
+    );
+    await collectEvents(
+      apiKeyProv.stream({
+        model: 'gpt-4.1',
+        promptCache: true,
+        metadata: { agentId: 'conv-std-1', botId: 'bot-1' },
+        messages: [
+          { role: 'system', content: 'Standard system prompt' },
+          { role: 'user', content: 'Hello standard' },
+        ],
+      }),
+    );
+    expect(captured[1]!.instructions).toBe('Standard system prompt');
+    expect(captured[1]!.input).toEqual([
+      { type: 'message', role: 'user', content: 'Hello standard' },
+    ]);
+  });
+
+  it('handles Codex OAuth developer-message edge cases (whitespace, multi-system, retries, cache key, fork, mock-llm-server parity)', async () => {
+    const captured: Array<{ headers: Record<string, string>; body: Record<string, unknown> }> = [];
+    let failFirstWithBadParam = false;
+
+    const fakeFetch = (async (_url: string | URL, init?: RequestInit) => {
+      const hdrs: Record<string, string> = {};
+      for (const [k, v] of Object.entries((init?.headers ?? {}) as Record<string, string>)) {
+        hdrs[k.toLowerCase()] = v;
+      }
+      const body = JSON.parse(String(init?.body ?? '{}')) as Record<string, unknown>;
+      captured.push({ headers: hdrs, body });
+      if (failFirstWithBadParam) {
+        failFirstWithBadParam = false;
+        return new Response(
+          JSON.stringify({ error: { message: 'Unknown parameter: prompt_cache_key', param: 'prompt_cache_key' } }),
+          { status: 400, headers: { 'content-type': 'application/json' } },
+        );
+      }
+      return new Response(
+        'event: response.completed\ndata: {"type":"response.completed","response":{"output":[],"usage":{"input_tokens":100,"output_tokens":5,"input_tokens_details":{"cached_tokens":95}}}}\n\n',
+        { status: 200, headers: { 'content-type': 'text/event-stream' } },
+      );
+    }) as typeof fetch;
+
+    const codexProv = createOpenAiResponsesProvider(
+      {
+        id: 'prov-codex-edge',
+        name: 'ChatGPT OAuth',
+        apiFormat: 'openai-responses',
+        baseUrl: 'https://chatgpt.com/backend-api/codex',
+        apiKey: 'tok-edge',
+        authMode: 'oauth',
+        headers: { 'chatgpt-account-id': 'acct-edge' },
+      },
+      fakeFetch,
+    );
+
+    // 1. Whitespace-only system prompt falls back to default developer message.
+    await collectEvents(
+      codexProv.stream({
+        model: 'gpt-6.3-astra',
+        promptCache: true,
+        metadata: { agentId: 'conv-ws', botId: 'bot-1' },
+        messages: [
+          { role: 'system', content: '   \n\t  ' },
+          { role: 'user', content: 'Hi' },
+        ],
+      }),
+    );
+    expect(captured[0]!.body.instructions).toBe('');
+    expect(captured[0]!.body.input).toEqual([
+      { type: 'message', role: 'developer', content: 'You are a helpful AI assistant.' },
+      { type: 'message', role: 'user', content: 'Hi' },
+    ]);
+
+    // 2. Empty system prompt also falls back cleanly.
+    await collectEvents(
+      codexProv.stream({
+        model: 'gpt-6.3-astra',
+        promptCache: true,
+        metadata: { agentId: 'conv-empty-str', botId: 'bot-1' },
+        messages: [
+          { role: 'system', content: '' },
+          { role: 'user', content: 'Hi' },
+        ],
+      }),
+    );
+    expect(captured[1]!.body.instructions).toBe('');
+    expect(captured[1]!.body.input).toEqual([
+      { type: 'message', role: 'developer', content: 'You are a helpful AI assistant.' },
+      { type: 'message', role: 'user', content: 'Hi' },
+    ]);
+
+    // 3. Multiple system messages (including mid-conversation) merge into one leading developer message.
+    const multiSysIdx = captured.length;
+    await collectEvents(
+      codexProv.stream({
+        model: 'gpt-6.3-astra',
+        promptCache: true,
+        messages: [
+          { role: 'system', content: 'Sys A' },
+          { role: 'user', content: 'First user' },
+          { role: 'assistant', content: 'Ack' },
+          { role: 'system', content: 'Sys B' },
+          { role: 'user', content: 'Second user' },
+        ],
+      }),
+    );
+    const multiBody = captured[multiSysIdx]!.body;
+    expect(multiBody.instructions).toBe('');
+    expect(multiBody.input).toEqual([
+      { type: 'message', role: 'developer', content: 'Sys A\n\nSys B' },
+      { type: 'message', role: 'user', content: 'First user' },
+      { type: 'message', role: 'assistant', content: 'Ack' },
+      { type: 'message', role: 'user', content: 'Second user' },
+    ]);
+    // Without metadata.agentId, firstUser must skip the leading developer message and hash raw merged instructions.
+    expect(multiBody.prompt_cache_key).toBe(
+      computeCodexSessionId('gpt-6.3-astra', 'Sys A\n\nSys B', 'First user'),
+    );
+
+    // 4. Pre-stream retry inside buildPayload() must NOT duplicate the leading developer message.
+    const retryStart = captured.length;
+    failFirstWithBadParam = true;
+    await collectEvents(
+      codexProv.stream({
+        model: 'gpt-6.3-astra',
+        promptCache: true,
+        metadata: { agentId: 'conv-retry', botId: 'bot-1' },
+        messages: [
+          { role: 'system', content: 'Retry sys' },
+          { role: 'user', content: 'Retry user' },
+        ],
+      }),
+    );
+    expect(captured.length).toBe(retryStart + 2);
+    for (const attempt of [captured[retryStart]!, captured[retryStart + 1]!]) {
+      expect(attempt.body.instructions).toBe('');
+      const inp = attempt.body.input as Array<Record<string, unknown>>;
+      expect(inp.filter((item) => item.role === 'developer')).toHaveLength(1);
+      expect(inp[0]).toEqual({ type: 'message', role: 'developer', content: 'Retry sys' });
+    }
+    expect(captured[retryStart + 1]!.body.prompt_cache_key).toBeUndefined();
+
+    // 5. Forked subagent with forkShareParentCache shares parent cache key & leading developer message.
+    const parentStart = captured.length;
+    const dmSystem = 'Mode: Direct Message with Tester (`bot-1`)\nYou are a helpful assistant.';
+    await collectEvents(
+      codexProv.stream({
+        model: 'gpt-6.3-astra',
+        promptCache: true,
+        metadata: { agentId: 'conv-fork', botId: 'bot-1' },
+        messages: [
+          { role: 'system', content: dmSystem },
+          { role: 'user', content: 'Parent turn 1' },
+        ],
+      }),
+    );
+    await collectEvents(
+      codexProv.stream({
+        model: 'gpt-6.3-astra',
+        promptCache: true,
+        metadata: {
+          agentId: 'conv-fork',
+          botId: 'bot-1',
+          subagentId: 'sub-fork-1',
+          subagentType: 'generalPurpose',
+          forkShareParentCache: true,
+        },
+        messages: [
+          { role: 'system', content: dmSystem },
+          { role: 'user', content: 'Parent turn 1' },
+          { role: 'assistant', content: 'Working' },
+          { role: 'user', content: 'Forked task' },
+        ],
+      }),
+    );
+    const parentReq = captured[parentStart]!;
+    const forkReq = captured[parentStart + 1]!;
+    expect(forkReq.body.prompt_cache_key).toBe(parentReq.body.prompt_cache_key);
+    expect(forkReq.headers['session-id']).toBe(parentReq.headers['session-id']);
+    expect(forkReq.headers['x-openai-subagent']).toBeUndefined();
+    expect((forkReq.body.input as Array<Record<string, unknown>>)[0]).toEqual(
+      (parentReq.body.input as Array<Record<string, unknown>>)[0],
+    );
+
+    // 6. mock-llm-server PrefixContinuityTracker handles instructions: "" + leading developer message.
+    const tracker = new PrefixContinuityTracker();
+    const t1 = tracker.record(
+      '/backend-api/codex/responses',
+      {
+        model: 'gpt-6.3-astra',
+        instructions: '',
+        input: parentReq.body.input as unknown[],
+      },
+      { statusCode: 200, latencyMs: 5 },
+    );
+    const t2 = tracker.record(
+      '/backend-api/codex/responses',
+      {
+        model: 'gpt-6.3-astra',
+        instructions: '',
+        input: forkReq.body.input as unknown[],
+      },
+      { statusCode: 200, latencyMs: 5 },
+    );
+    expect(t1.cacheKey).toBe('default:bot:bot-1');
+    expect(t1.systemDigest).not.toBe('none');
+    expect(t1.systemPromptChars).toBe(dmSystem.length);
+    expect(t1.rawSystemPrompt).toBe(dmSystem);
+    expect(t2.cacheKey).toBe('default:bot:bot-1');
+    expect(t2.breakReason).toBe('warm_append');
+    expect(t2.matchedPrefixMessages).toBe(2);
+    expect(t2.cacheHitRatio).toBeGreaterThan(0);
+
+    // 7. Non-OAuth provider pointing at /backend-api/codex stays on top-level instructions.
+    const nonOAuthIdx = captured.length;
+    const codexApiKeyProv = createOpenAiResponsesProvider(
+      {
+        id: 'prov-codex-apikey',
+        name: 'Codex Relay',
+        apiFormat: 'openai-responses',
+        baseUrl: 'https://relay.example.com/backend-api/codex',
+        apiKey: 'sk-relay-codex',
+      },
+      fakeFetch,
+    );
+    await collectEvents(
+      codexApiKeyProv.stream({
+        model: 'gpt-6.3-astra',
+        promptCache: true,
+        metadata: { agentId: 'conv-non-oauth', botId: 'bot-1' },
+        messages: [
+          { role: 'system', content: 'Relay sys' },
+          { role: 'user', content: 'Hi relay' },
+        ],
+      }),
+    );
+    expect(captured[nonOAuthIdx]!.body.instructions).toBe('Relay sys');
+    expect(captured[nonOAuthIdx]!.body.input).toEqual([
+      { type: 'message', role: 'user', content: 'Hi relay' },
+    ]);
   });
 });
