@@ -69,6 +69,10 @@ export function createTurnRetries(deps: TurnRetryDeps, params: {
   let unbackedPromiseNudged = false;
   let phantomDispatchRetries = 0;
   let inlineCompactionRetries = 0;
+  let lastCompactionSnapshot: {
+    previousBoundary: number;
+    entries: TolerantTranscriptEntry[];
+  } | null = null;
   let skipPerStepCounterReset = false;
 
   function tryOverflow(err: unknown, message: string, candidate: StepCandidate) {
@@ -79,13 +83,22 @@ export function createTurnRetries(deps: TurnRetryDeps, params: {
           message,
         })) return;
     inlineCompactionRetries++;
-    const previousCmp = !conversation.isGroup ? deps.db.getLatestActiveCompaction(convId) : null;
-    const previousBoundary = previousCmp?.compactedThroughSeq ?? previousCmp?.seq ?? 0;
-    const activeBeforeCmp = !conversation.isGroup
-      ? deps.db.getActiveTranscriptAfterSeq(convId, previousBoundary, 500, {
-          excludeTurnMarkers: true,
-        })
-      : [];
+    // Reuse the retained transcript slice across repeated overflows in this turn so
+    // prompts or attachments admitted during an earlier summary are never swept into
+    // `compactedThroughSeq` when they were absent from `messages`.
+    const previousCmp = !conversation.isGroup && !lastCompactionSnapshot
+      ? deps.db.getLatestActiveCompaction(convId)
+      : null;
+    const previousBoundary = lastCompactionSnapshot
+      ? lastCompactionSnapshot.previousBoundary
+      : (previousCmp?.compactedThroughSeq ?? previousCmp?.seq ?? 0);
+    const activeBeforeCmp = lastCompactionSnapshot
+      ? lastCompactionSnapshot.entries
+      : !conversation.isGroup
+        ? deps.db.getActiveTranscriptAfterSeq(convId, previousBoundary, 500, {
+            excludeTurnMarkers: true,
+          })
+        : [];
     return compactMessagesInPlaceForOverflow({
       agentId: convId,
       messages,
@@ -123,6 +136,10 @@ export function createTurnRetries(deps: TurnRetryDeps, params: {
     const compactedThroughSeq = activeBeforeCmp
       .slice(0, archiveEndIdx)
       .reduce((maxSeq, item) => (typeof item.seq === 'number' && item.seq > maxSeq ? item.seq : maxSeq), previousBoundary);
+    lastCompactionSnapshot = {
+      previousBoundary: compactedThroughSeq,
+      entries: activeBeforeCmp.slice(archiveEndIdx),
+    };
     const cmpEntry = deps.db.appendTranscriptEntry(convId, {
       kind: 'context-compaction',
       id: `cmp-${uuid().slice(0, 12)}`,

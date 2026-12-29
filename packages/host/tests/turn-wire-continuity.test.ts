@@ -309,7 +309,10 @@ it('appends four turns byte-for-byte when the provider restarts call IDs each st
   ]);
 });
 
-it('does not discard prompts or attachments appended while overflow summarization is in flight', async () => {
+it.each([
+  { label: 'first', injectAt: 3 },
+  { label: 'second', injectAt: 5 },
+])('does not discard prompts or attachments appended while the $label overflow summary is in flight', async ({ injectAt }) => {
   const read = (p: string) => ({ tool_calls: [{ id: 'read-' + p, type: 'function', index: 0,
     function: { name: 'box_read_file', arguments: JSON.stringify({ path: p }) } }] });
   const summary = { content: 'Still need to finish.' };
@@ -317,8 +320,8 @@ it('does not discard prompts or attachments appended while overflow summarizatio
   let attSeq = 0;
   let promptSeq = 0;
   const session = wireSession((index) => {
-    if (index === 5) {
-      // Simulate a prompt + attachment arriving while the 2nd overflow summary (which retains only a Host nudge) runs.
+    if (index === injectAt) {
+      // Simulate a prompt + attachment arriving while an overflow summary runs during repeated overflow.
       const att = session.db.appendTranscriptEntry('main', {
         kind: 'user-attachment', id: 'att-queued', name: 'mid-summary.png', mime: 'image/png',
         size: 12, hostPath: path.join(session.workspace, 'mid-summary.png'), timestampMs: Date.now(),

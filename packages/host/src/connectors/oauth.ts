@@ -112,7 +112,7 @@ export function generatePkcePair(): { codeVerifier: string; codeChallenge: strin
   return { codeVerifier, codeChallenge };
 }
 
-function validateOAuthEndpointUrl(raw: string, label: string): URL {
+export function validateOAuthEndpointUrl(raw: string, label: string): URL {
   try {
     return assertSafeEndpointUrlSync(raw, false);
   } catch (err) {

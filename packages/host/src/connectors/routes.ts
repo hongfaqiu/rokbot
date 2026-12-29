@@ -6,7 +6,7 @@ import type { ComposioGatewayManager } from './composio.js';
 import type { ConnectorsManager } from './manager.js';
 import { assertValidAddAccountCredentials, buildSanitizedAddAccountInput } from './manager/accounts.js';
 import { isHostOnlyConnectorMeta, normalizeConnectorId } from './manager/records.js';
-import type { OAuthPkceManager, TokenEndpointAuthMethod } from './oauth.js';
+import { validateOAuthEndpointUrl, type OAuthPkceManager, type TokenEndpointAuthMethod } from './oauth.js';
 
 export interface ConnectorRouteContext {
   oauth?: OAuthPkceManager;
@@ -90,17 +90,29 @@ export async function handleConnectorRoutes(
         throw forbidden('authentication required');
       }
 
-      const matchedCat = connectors.listCatalog().find((c) =>
-        (catalogIdRaw && (c.id === catalogIdRaw || c.id === normalizedCatalogId)) ||
-        (idRaw && (c.id === idRaw || c.slug === idRaw || c.id === normalizedId || c.slug === normalizedId)),
-      );
+      const catalog = connectors.listCatalog();
+      const matchesCatalogId = (c: (typeof catalog)[number], raw: string, norm: string) => {
+        if (!raw) return false;
+        const cid = c.id.toLowerCase();
+        const cslug = c.slug?.toLowerCase();
+        const lr = raw.toLowerCase();
+        const ln = norm.toLowerCase();
+        return cid === lr || cid === ln || (cslug !== undefined && (cslug === lr || cslug === ln));
+      };
+      const matchedCat =
+        (catalogIdRaw ? catalog.find((c) => matchesCatalogId(c, catalogIdRaw, normalizedCatalogId)) : undefined) ??
+        (idRaw ? catalog.find((c) => matchesCatalogId(c, idRaw, normalizedId)) : undefined);
       if (role !== 'admin' && matchedCat && isHostOnlyConnectorMeta(matchedCat)) {
         throw forbidden('admin permission required to install local/host MCP connectors');
       }
       const isSharedOAuthApp = matchedCat?.kind === 'oauth' && !isHostOnlyConnectorMeta(matchedCat);
       // Member OAuth installs always use the catalog ID, even if the request also supplied an ID.
       const sharedCatalogId = role !== 'admin' && isSharedOAuthApp ? matchedCat.id : undefined;
-      const targetCheckId = normalizeConnectorId(sharedCatalogId || normalizedId || matchedCat?.id || '');
+      const canonicalId =
+        matchedCat && normalizedId.toLowerCase() === matchedCat.id.toLowerCase()
+          ? matchedCat.id
+          : normalizedId || matchedCat?.id || '';
+      const targetCheckId = normalizeConnectorId(sharedCatalogId || canonicalId);
       if (targetCheckId) {
         const existing = getConnectorOwnerRow(connectors, targetCheckId);
         if (existing.exists && role !== 'admin') {
@@ -130,7 +142,8 @@ export async function handleConnectorRoutes(
         ? { catalogId: sharedCatalogId, ownerUserId: null, sharedWithMembers: true }
         : {
             ...body,
-            id: normalizedId || undefined,
+            ...(matchedCat?.id || normalizedCatalogId ? { catalogId: matchedCat?.id ?? normalizedCatalogId } : {}),
+            id: canonicalId || undefined,
             account,
             ownerUserId: role === 'admin' ? null : userId,
             sharedWithMembers: role === 'admin' &&
@@ -436,8 +449,21 @@ export async function handleConnectorRoutes(
     const explicitScopes = Array.isArray(body.scopes) ? body.scopes.map(String) : undefined;
     const defaultScopes = explicitScopes ?? (Array.isArray(connector?.scopes) && connector.scopes.length > 0 ? connector.scopes.map(String) : cat?.oauthProvider?.scopes ?? cat?.scopes);
 
+    const parseRedirectUri = () => {
+      try {
+        return new URL(redirectUri);
+      } catch {
+        throw badRequest('redirectUri: invalid URL');
+      }
+    };
+
     // 1. Explicit request-body authorizeUrl + clientId (backwards-compatible)
     if (rawAuthUrl && rawClientId) {
+      validateOAuthEndpointUrl(rawAuthUrl, 'authorizeUrl');
+      if (rawTokenUrl) {
+        validateOAuthEndpointUrl(rawTokenUrl, 'tokenUrl');
+      }
+      parseRedirectUri();
       const inst = ensureInstalled();
       const started = ctx.oauth.startAuthorization({
         userId: ctx.userId,
@@ -475,6 +501,7 @@ export async function handleConnectorRoutes(
 
     const tryComposio = async () => {
       if (!ctx.composio || !composioConfigured || !toolkitSlug) return null;
+      const cbUrl = parseRedirectUri();
       const inst = ensureInstalled();
       const stateHolder = ctx.oauth!.registerPendingComposioState({
         userId: ctx.userId!,
@@ -484,7 +511,6 @@ export async function handleConnectorRoutes(
         label: label || `${inst.name} (Composio)`,
         returnTo,
       });
-      const cbUrl = new URL(redirectUri);
       cbUrl.searchParams.set('state', stateHolder.state);
       cbUrl.searchParams.set('provider', 'composio');
       const link = await ctx.composio.createConnectLink({
@@ -525,6 +551,11 @@ export async function handleConnectorRoutes(
       const authUrl = rawAuthUrl || appCfg.authorizeUrl || cat?.oauthProvider?.authorizeUrl || '';
       const tokenUrl = rawTokenUrl || appCfg.tokenUrl || cat?.oauthProvider?.tokenUrl || '';
       if (!authUrl) return null;
+      validateOAuthEndpointUrl(authUrl, 'authorizeUrl');
+      if (tokenUrl) {
+        validateOAuthEndpointUrl(tokenUrl, 'tokenUrl');
+      }
+      parseRedirectUri();
       const inst = ensureInstalled();
       const started = ctx.oauth!.startAuthorization({
         userId: ctx.userId!,
@@ -572,6 +603,11 @@ export async function handleConnectorRoutes(
         };
         return null;
       }
+      validateOAuthEndpointUrl(disc.authorizeUrl, 'authorizeUrl');
+      if (disc.tokenUrl) {
+        validateOAuthEndpointUrl(disc.tokenUrl, 'tokenUrl');
+      }
+      parseRedirectUri();
       const inst = ensureInstalled(mcpEndpointUrl);
       const started = ctx.oauth!.startAuthorization({
         userId: ctx.userId!,

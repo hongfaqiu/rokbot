@@ -245,6 +245,93 @@ describe('Connector ID sanitization, account field whitelisting, MCP SSRF & Comp
     ).toThrow(/already owned/i);
     expect(server.connectors.findCatalogEntry('  notion  ')?.id).toBe('notion');
     expect(server.connectors.findCatalogEntry('  mcp/fetch  ')?.id).toBe('mcp-fetch');
+
+    // Member installing uppercase plugin ID cannot claim a fresh shared OAuth plugin as private
+    const installFreshPlugin = await fetch(`${server.url}/local/connectors/plugins/install`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${adminToken}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        manifest: {
+          id: 'fresh-pack',
+          name: 'Fresh Pack',
+          version: '1.0.0',
+          connectors: [
+            {
+              id: 'fresh-crm',
+              name: 'Fresh CRM',
+              category: 'sales',
+              authType: 'oauth',
+            },
+          ],
+        },
+      }),
+    });
+    expect(installFreshPlugin.status).toBe(201);
+
+    const freshInstallRes = await fetch(`${server.url}/local/connectors`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${aliceToken}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ id: 'FRESH-CRM' }),
+    });
+    expect(freshInstallRes.status).toBe(201);
+    const freshInstallJson = (await freshInstallRes.json()) as { connector: { id: string } };
+    expect(freshInstallJson.connector.id).toBe('fresh-crm');
+    expect(server.connectors.getConnectorOwnershipMeta('fresh-crm')).toMatchObject({
+      exists: true,
+      ownerUserId: null,
+      sharedWithMembers: true,
+    });
+    expect(server.connectors.getConnectorForUser('fresh-crm', bobUser.id, 'member')?.id).toBe('fresh-crm');
+
+    // Case-insensitive install ownership checks also block overwriting Bob's private priv-crm
+    for (const token of [aliceToken, adminToken]) {
+      const hijackRes = await fetch(`${server.url}/local/connectors`, {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ id: 'PRIV-CRM' }),
+      });
+      expect(hijackRes.status).toBe(403);
+    }
+    expect(server.connectors.getConnectorOwnershipMeta('priv-crm').ownerUserId).toBe(bobUser.id);
+  });
+
+  it('rejects malformed OAuth authorization and redirect URLs before installing the connector', async () => {
+    const { server, adminToken } = await bootServer();
+
+    expect(server.connectors.getConnector('linear')).toBeNull();
+    for (const badBody of [
+      { authorizeUrl: 'http://127.0.0.1/evil', clientId: 'cid' },
+      { authorizeUrl: 'javascript:alert(1)', clientId: 'cid' },
+      { authorizeUrl: 'https://linear.app/oauth/authorize', tokenUrl: 'http://127.0.0.1/token', clientId: 'cid' },
+      { authorizeUrl: 'https://linear.app/oauth/authorize', clientId: 'cid', redirectUri: 'not-a-url' },
+    ]) {
+      const res = await fetch(`${server.url}/local/connectors/linear/authorize`, {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${adminToken}`, 'Content-Type': 'application/json' },
+        body: JSON.stringify(badBody),
+      });
+      expect(res.status).toBe(400);
+      expect(server.connectors.getConnector('linear')).toBeNull();
+    }
+
+    // Saved OAuth app override with bad authorizeUrl also leaves zero DB side effects
+    const saveApp = await fetch(`${server.url}/local/connectors/linear/oauth-app`, {
+      method: 'PUT',
+      headers: { Authorization: `Bearer ${adminToken}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        clientId: 'cid-saved',
+        authorizeUrl: 'https://linear.app/oauth/authorize',
+        tokenUrl: 'https://api.linear.app/oauth/token',
+      }),
+    });
+    expect(saveApp.status).toBe(200);
+    const badOverrideRes = await fetch(`${server.url}/local/connectors/linear/authorize`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${adminToken}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ authorizeUrl: 'http://127.0.0.1/evil' }),
+    });
+    expect(badOverrideRes.status).toBe(400);
+    expect(server.connectors.getConnector('linear')).toBeNull();
   });
 
   it('rejects untrusted extraCredentials / Composio spoofing in POST /:id/accounts and blocks SSRF on per-account & shared MCP URLs', async () => {
