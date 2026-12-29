@@ -190,8 +190,22 @@ describe('Admin UI unified custom controls & mobile adaptation', () => {
         return child;
       }
 
+      get isConnected(): boolean {
+        let cur: MockElement | null = this;
+        while (cur) {
+          if (cur.tagName === 'BODY') return true;
+          cur = cur.parentNode;
+        }
+        return false;
+      }
+
       focus() {
         this.focused = true;
+        mockDocRef.activeElement = this;
+      }
+
+      click() {
+        this.onclick?.({ stopPropagation() {} });
       }
 
       contains(target: unknown): boolean {
@@ -201,6 +215,10 @@ describe('Admin UI unified custom controls & mobile adaptation', () => {
 
       getBoundingClientRect() {
         return { left: 20, top: 100, right: 260, bottom: 136, width: 240, height: 36 };
+      }
+
+      insertAdjacentHTML(_pos: string, html: string) {
+        this._innerHTML += html;
       }
 
       addEventListener(type: string, fn: (ev?: unknown) => void) {
@@ -229,9 +247,21 @@ describe('Admin UI unified custom controls & mobile adaptation', () => {
         return this._innerHTML;
       }
 
+      get options(): MockElement[] {
+        return this.children.filter((c) => c.tagName === 'OPTION');
+      }
+
+      get selectedIndex(): number {
+        const idx = this.options.findIndex((o) => o.value === this.value);
+        return idx === -1 ? (this.options.length > 0 ? 0 : -1) : idx;
+      }
+
       private matches(sel: string): boolean {
         if (sel === 'input[type="number"]') return this.tagName === 'INPUT' && this.type === 'number';
         if (sel === 'input[data-rok-combo]') return this.tagName === 'INPUT' && this.getAttribute('data-rok-combo') !== null;
+        if (sel === 'select.select:not([data-rok-enhanced])') {
+          return this.tagName === 'SELECT' && this.classList.contains('select') && !this.getAttribute('data-rok-enhanced');
+        }
         if (sel === '[data-rok-collapse-toggle]') return this.getAttribute('data-rok-collapse-toggle') !== null;
         if (sel.startsWith('#')) return this.id === sel.slice(1);
         if (sel.startsWith('.')) return this.classList.contains(sel.slice(1));
@@ -259,6 +289,11 @@ describe('Admin UI unified custom controls & mobile adaptation', () => {
     const root = new MockElement('div');
     body.appendChild(root);
 
+    const docListeners: ListenerMap = {};
+    const timers = new Map<number, () => void>();
+    let nextTimerId = 1;
+    let deferTimers = false;
+
     const mockWindow = {
       innerWidth: 375,
       innerHeight: 812,
@@ -269,15 +304,30 @@ describe('Admin UI unified custom controls & mobile adaptation', () => {
       scrollTo() {},
     };
 
+    const mockDocRef: { activeElement: MockElement | null } = { activeElement: null };
     const mockDocument = {
       body,
       documentElement: new MockElement('html'),
+      get activeElement() {
+        return mockDocRef.activeElement;
+      },
       createElement: (tag: string) => new MockElement(tag),
       getElementById: (id: string) => body.querySelector(`#${id}`),
       querySelectorAll: (sel: string) => body.querySelectorAll(sel),
       querySelector: (sel: string) => body.querySelector(sel),
-      addEventListener() {},
-      removeEventListener() {},
+      addEventListener(type: string, fn: (ev?: unknown) => void) {
+        if (!docListeners[type]) docListeners[type] = [];
+        docListeners[type]!.push(fn);
+      },
+      removeEventListener(type: string, fn: (ev?: unknown) => void) {
+        const arr = docListeners[type];
+        if (!arr) return;
+        docListeners[type] = arr.filter((f) => f !== fn);
+      },
+    };
+
+    const dispatchDoc = (type: string, ev: Record<string, unknown>) => {
+      for (const fn of [...(docListeners[type] ?? [])]) fn(ev);
     };
 
     const EventCtor = class {
@@ -295,10 +345,17 @@ describe('Admin UI unified custom controls & mobile adaptation', () => {
       Event: EventCtor,
       localStorage: { getItem: () => null, setItem() {} },
       setTimeout: (fn: () => void) => {
+        if (deferTimers) {
+          const id = nextTimerId++;
+          timers.set(id, fn);
+          return id;
+        }
         fn();
-        return 1;
+        return nextTimerId++;
       },
-      clearTimeout() {},
+      clearTimeout: (id: number) => {
+        timers.delete(id);
+      },
       Intl,
       Date,
       Promise,
@@ -356,6 +413,27 @@ describe('Admin UI unified custom controls & mobile adaptation', () => {
     expect(incBtn!.disabled).toBe(false);
     expect(changeCount).toBe(2);
 
+    // 2b. step="any" price stepper preserves full decimal precision (0.125 -> 0.225 -> 0.125)
+    const priceInp = new MockElement('input');
+    priceInp.setAttribute('type', 'number');
+    priceInp.setAttribute('min', '0');
+    priceInp.setAttribute('step', 'any');
+    priceInp.value = '0.125';
+    root.appendChild(priceInp);
+    context.enhanceCustomNumberInputs(root);
+    const priceBtns = priceInp.parentNode!.querySelectorAll('.rok-number-btn');
+    priceBtns[1]!.onclick?.();
+    expect(priceInp.value).toBe('0.225');
+    priceBtns[0]!.onclick?.();
+    expect(priceInp.value).toBe('0.125');
+
+    // Small scientific-notation decimal precision preserved
+    priceInp.value = '0.0005';
+    priceBtns[1]!.onclick?.();
+    expect(priceInp.value).toBe('0.1005');
+    priceBtns[0]!.onclick?.();
+    expect(priceInp.value).toBe('0.0005');
+
     // 3. enhanceCustomComboboxes: mobile sheet (375px) opens & selects value
     const comboInp = new MockElement('input');
     comboInp.setAttribute('type', 'text');
@@ -378,6 +456,82 @@ describe('Admin UI unified custom controls & mobile adaptation', () => {
     optBtn!.onclick?.({ stopPropagation() {} });
     expect(comboInp.value).toBe('prov/decision-1');
     expect(body.querySelector('.rok-select-menu')).toBeNull();
+
+    // 3b. Combobox 0ms listener timer is cancelled on close & ignores detached menu
+    deferTimers = true;
+    const prevMouseListeners = (docListeners.mousedown ?? []).length;
+    const prevTouchListeners = (docListeners.touchstart ?? []).length;
+    comboBtn!.onclick?.({ stopPropagation() {} });
+    expect(body.querySelector('.rok-select-menu')).not.toBeNull();
+    expect(timers.size).toBe(1);
+    context.closeAllCustomSelects();
+    expect(timers.size).toBe(0);
+    expect((docListeners.mousedown ?? []).length).toBe(prevMouseListeners);
+    expect((docListeners.touchstart ?? []).length).toBe(prevTouchListeners);
+
+    // Also guard if menu becomes detached before timer fires manually
+    comboBtn!.onclick?.({ stopPropagation() {} });
+    const comboMenuToDetach = body.querySelector('.rok-select-menu')!;
+    const backdropParent = comboMenuToDetach.parentNode!;
+    backdropParent.parentNode!.removeChild(backdropParent);
+    expect(comboMenuToDetach.isConnected).toBe(false);
+    for (const fn of [...timers.values()]) fn();
+    timers.clear();
+    expect((docListeners.mousedown ?? []).length).toBe(prevMouseListeners);
+    expect((docListeners.touchstart ?? []).length).toBe(prevTouchListeners);
+    context.closeAllCustomSelects();
+    deferTimers = false;
+
+    // 3c. Custom select keyboard nav: Tab closes dropdown; Enter while focus is outside does NOT commit
+    const sel = new MockElement('select');
+    sel.className = 'select';
+    const optA = new MockElement('option');
+    optA.value = 'adaptive';
+    optA.textContent = 'Adaptive';
+    const optB = new MockElement('option');
+    optB.value = 'single';
+    optB.textContent = 'Single';
+    sel.appendChild(optA);
+    sel.appendChild(optB);
+    sel.value = 'adaptive';
+    root.appendChild(sel);
+    let selChanges = 0;
+    sel.addEventListener('change', () => { selChanges++; });
+    context.enhanceCustomSelects(root);
+
+    const selBtn = root.querySelector('.rok-select-btn')!;
+    const outsideBtn = new MockElement('button');
+    root.appendChild(outsideBtn);
+
+    // Open, ArrowDown, then Tab -> closes without committing
+    selBtn.focus();
+    selBtn.onclick?.({ stopPropagation() {} });
+    expect(body.querySelector('.rok-select-menu')).not.toBeNull();
+    dispatchDoc('keydown', { key: 'ArrowDown', preventDefault() {} });
+    dispatchDoc('keydown', { key: 'Tab', preventDefault() {} });
+    expect(body.querySelector('.rok-select-menu')).toBeNull();
+    outsideBtn.focus();
+    dispatchDoc('keydown', { key: 'Enter', preventDefault() {} });
+    expect(sel.value).toBe('adaptive');
+    expect(selChanges).toBe(0);
+
+    // Open, ArrowDown, move focus outside directly (without Tab/focusin), Enter -> must NOT commit
+    selBtn.focus();
+    selBtn.onclick?.({ stopPropagation() {} });
+    dispatchDoc('keydown', { key: 'ArrowDown', preventDefault() {} });
+    outsideBtn.focus();
+    dispatchDoc('keydown', { key: 'Enter', preventDefault() {} });
+    expect(sel.value).toBe('adaptive');
+    expect(selChanges).toBe(0);
+    context.closeAllCustomSelects();
+
+    // Open, ArrowDown while focused on trigger, Enter -> commits cleanly
+    selBtn.focus();
+    selBtn.onclick?.({ stopPropagation() {} });
+    dispatchDoc('keydown', { key: 'ArrowDown', preventDefault() {} });
+    dispatchDoc('keydown', { key: 'Enter', preventDefault() {} });
+    expect(sel.value).toBe('single');
+    expect(selChanges).toBe(1);
 
     // 4. bindCollapsibleToggles toggles aria-expanded and .hidden
     const colBtn = new MockElement('button');

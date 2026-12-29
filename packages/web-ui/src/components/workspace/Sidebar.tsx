@@ -587,9 +587,14 @@ export const Sidebar: React.FC<{ isCompact?: boolean }> = ({ isCompact = false }
     void useChatStore.getState().prefetchChat(target.id);
   }, [cancelHoverPrefetch]);
   const contextMenuRef = useRef<HTMLDivElement>(null);
+  const contextMenuTriggerRef = useRef<HTMLElement | null>(null);
   const [menuPos, setMenuPos] = useState<{ left: number; top: number }>({ left: 8, top: 8 });
   const [moveGroupOpen, setMoveGroupOpen] = useState(false);
   const [confirmDeleteAgent, setConfirmDeleteAgent] = useState<AgentSummary | null>(null);
+  const confirmDeleteDialogRef = useRef<HTMLDivElement>(null);
+  const confirmDeleteCancelBtnRef = useRef<HTMLButtonElement>(null);
+  const confirmDeleteTriggerRef = useRef<HTMLElement | null>(null);
+  const wasConfirmDeleteOpenRef = useRef(false);
   const [newSectionOpen, setNewSectionOpen] = useState(false);
   const newSectionInputRef = useRef<HTMLInputElement>(null);
   useEffect(() => {
@@ -742,11 +747,16 @@ export const Sidebar: React.FC<{ isCompact?: boolean }> = ({ isCompact = false }
   };
 
   const openContextMenu = useCallback(
-    (agent: AgentSummary, x: number, y: number) => {
+    (agent: AgentSummary, x: number, y: number, triggerEl?: HTMLElement | null) => {
       if (menuCloseTimerRef.current) {
         clearTimeout(menuCloseTimerRef.current);
         menuCloseTimerRef.current = null;
       }
+      contextMenuTriggerRef.current =
+        triggerEl ??
+        (typeof document !== 'undefined' && document.activeElement instanceof HTMLElement
+          ? document.activeElement
+          : null);
       setMenuClosing(false);
       setMoveGroupOpen(false);
       setBellMenu(null);
@@ -761,10 +771,14 @@ export const Sidebar: React.FC<{ isCompact?: boolean }> = ({ isCompact = false }
     [],
   );
 
-  const closeContextMenu = useCallback((immediate = false) => {
+  const closeContextMenu = useCallback((immediate = false, restoreFocus = false) => {
     if (menuCloseTimerRef.current) {
       clearTimeout(menuCloseTimerRef.current);
       menuCloseTimerRef.current = null;
+    }
+    const trigger = contextMenuTriggerRef.current;
+    if (restoreFocus && trigger && trigger.isConnected) {
+      trigger.focus();
     }
     if (immediate) {
       setMenuClosing(false);
@@ -831,18 +845,118 @@ export const Sidebar: React.FC<{ isCompact?: boolean }> = ({ isCompact = false }
     };
   }, [outboxOpen]);
 
-  // Escape key close for row context menu
+  // Focus management, Escape close (with focus restore), Tab trap, and Arrow nav for row context menu
   useEffect(() => {
-    if (!menuAgent) return;
+    if (!menuAgent || menuClosing) return;
+    const menuEl = contextMenuRef.current;
+    const getItems = () =>
+      menuEl
+        ? Array.from(
+            menuEl.querySelectorAll<HTMLElement>(
+              'button:not([disabled]), [href], [tabindex]:not([tabindex="-1"])',
+            ),
+          )
+        : [];
+    if (menuEl && !menuEl.contains(document.activeElement)) {
+      getItems()[0]?.focus();
+    }
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
+        e.preventDefault();
         e.stopPropagation();
-        closeContextMenu();
+        closeContextMenu(false, true);
+        return;
+      }
+      if (!menuEl) return;
+      const items = getItems();
+      if (items.length === 0) return;
+      const activeIdx = items.indexOf(document.activeElement as HTMLElement);
+      if (e.key === 'Tab') {
+        e.preventDefault();
+        const nextIdx =
+          activeIdx === -1
+            ? e.shiftKey
+              ? items.length - 1
+              : 0
+            : (activeIdx + (e.shiftKey ? -1 : 1) + items.length) % items.length;
+        items[nextIdx]?.focus();
+      } else if (e.key === 'ArrowDown') {
+        e.preventDefault();
+        const nextIdx = activeIdx === -1 ? 0 : (activeIdx + 1) % items.length;
+        items[nextIdx]?.focus();
+      } else if (e.key === 'ArrowUp') {
+        e.preventDefault();
+        const nextIdx =
+          activeIdx === -1 ? items.length - 1 : (activeIdx - 1 + items.length) % items.length;
+        items[nextIdx]?.focus();
       }
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [menuAgent, closeContextMenu]);
+  }, [menuAgent, menuClosing, closeContextMenu]);
+
+  // Focus management, Escape cancel, Tab trap, and focus restore for delete confirmation dialog
+  useEffect(() => {
+    if (confirmDeleteAgent) {
+      if (!wasConfirmDeleteOpenRef.current) {
+        if (!confirmDeleteTriggerRef.current && document.activeElement instanceof HTMLElement) {
+          confirmDeleteTriggerRef.current = document.activeElement;
+        }
+        wasConfirmDeleteOpenRef.current = true;
+      }
+      const dialogEl = confirmDeleteDialogRef.current;
+      const cancelBtn = confirmDeleteCancelBtnRef.current;
+      if (cancelBtn) {
+        cancelBtn.focus();
+      } else if (dialogEl) {
+        dialogEl.focus();
+      }
+      const onKeyDown = (e: KeyboardEvent) => {
+        if (e.key === 'Escape') {
+          e.preventDefault();
+          e.stopPropagation();
+          setConfirmDeleteAgent(null);
+          return;
+        }
+        if (e.key === 'Tab' && dialogEl) {
+          const focusables = Array.from(
+            dialogEl.querySelectorAll<HTMLElement>(
+              'button:not([disabled]), [href], input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])',
+            ),
+          );
+          if (focusables.length === 0) {
+            e.preventDefault();
+            dialogEl.focus();
+            return;
+          }
+          const first = focusables[0]!;
+          const last = focusables[focusables.length - 1]!;
+          const active = document.activeElement;
+          if (!dialogEl.contains(active)) {
+            e.preventDefault();
+            (e.shiftKey ? last : first).focus();
+          } else if (e.shiftKey && active === first) {
+            e.preventDefault();
+            last.focus();
+          } else if (!e.shiftKey && active === last) {
+            e.preventDefault();
+            first.focus();
+          }
+        }
+      };
+      window.addEventListener('keydown', onKeyDown, true);
+      return () => window.removeEventListener('keydown', onKeyDown, true);
+    }
+    if (wasConfirmDeleteOpenRef.current) {
+      wasConfirmDeleteOpenRef.current = false;
+      const trigger = confirmDeleteTriggerRef.current;
+      confirmDeleteTriggerRef.current = null;
+      if (trigger && trigger.isConnected) {
+        trigger.focus();
+      }
+    }
+    return undefined;
+  }, [confirmDeleteAgent]);
 
   useEffect(() => {
     if (!bellMenu) return;
@@ -1423,6 +1537,9 @@ export const Sidebar: React.FC<{ isCompact?: boolean }> = ({ isCompact = false }
     >
       <div
         ref={contextMenuRef}
+        role="menu"
+        aria-label={bi(`${menuAgent.agent.name} 操作菜单`, `${menuAgent.agent.name} actions`, lang)}
+        tabIndex={-1}
         data-testid="sidebar-context-menu"
         data-state={menuClosing ? 'closing' : 'open'}
         style={{
@@ -1645,11 +1762,14 @@ export const Sidebar: React.FC<{ isCompact?: boolean }> = ({ isCompact = false }
           type="button"
           data-testid="sidebar-menu-multi-select"
           onClick={() => {
+            const targetId = menuAgent.agent.id;
             if (sidebarCollapsed && !isCompact) {
+              if (sidebarFilter) setSidebarFilter('');
+              setFilterOpen(false);
               toggleSidebarCollapsed();
             }
             setMultiSelectMode(true);
-            setSelectedBatchIds([menuAgent.agent.id]);
+            setSelectedBatchIds([targetId]);
             closeContextMenu();
           }}
           className="w-full px-3.5 py-2 flex items-center gap-2.5 hover:bg-[var(--rok-bg-surface-2)] text-left"
@@ -1674,6 +1794,7 @@ export const Sidebar: React.FC<{ isCompact?: boolean }> = ({ isCompact = false }
         <button
           type="button"
           onClick={() => {
+            confirmDeleteTriggerRef.current = contextMenuTriggerRef.current;
             setConfirmDeleteAgent(menuAgent.agent);
             closeContextMenu(true);
           }}
@@ -1692,13 +1813,20 @@ export const Sidebar: React.FC<{ isCompact?: boolean }> = ({ isCompact = false }
       onClick={() => setConfirmDeleteAgent(null)}
     >
       <div
-        className="w-full max-w-sm bg-[var(--rok-bg-card)] border border-[var(--rok-border)] rounded-[20px] p-5 space-y-4"
+        ref={confirmDeleteDialogRef}
+        role="alertdialog"
+        aria-modal="true"
+        aria-labelledby="sidebar-delete-dialog-title"
+        aria-describedby="sidebar-delete-dialog-desc"
+        data-testid="sidebar-delete-dialog"
+        tabIndex={-1}
+        className="w-full max-w-sm bg-[var(--rok-bg-card)] border border-[var(--rok-border)] rounded-[20px] p-5 space-y-4 outline-none"
         onClick={(e) => e.stopPropagation()}
       >
-        <h3 className="text-[17px] font-semibold">
+        <h3 id="sidebar-delete-dialog-title" className="text-[17px] font-semibold">
           {bi(`删除 ${confirmDeleteAgent.name}？`, `Delete ${confirmDeleteAgent.name}?`, lang)}
         </h3>
-        <p className="text-[14px] text-[var(--rok-text-secondary)]">
+        <p id="sidebar-delete-dialog-desc" className="text-[14px] text-[var(--rok-text-secondary)]">
           {bi(
             '此操作将永久移除该 Bot 及其会话记录。',
             'This permanently removes this Bot and its conversation history.',
@@ -1707,6 +1835,7 @@ export const Sidebar: React.FC<{ isCompact?: boolean }> = ({ isCompact = false }
         </p>
         <div className="flex justify-end gap-2">
           <button
+            ref={confirmDeleteCancelBtnRef}
             type="button"
             onClick={() => setConfirmDeleteAgent(null)}
             className="h-9 px-4 rounded-full bg-[var(--rok-bg-surface-2)] text-[14px] font-medium"
@@ -1717,6 +1846,7 @@ export const Sidebar: React.FC<{ isCompact?: boolean }> = ({ isCompact = false }
             type="button"
             onClick={() => {
               const target = confirmDeleteAgent;
+              confirmDeleteTriggerRef.current = null;
               setConfirmDeleteAgent(null);
               void deleteAgents([target.id]).catch((err) => {
                 pushToast(err instanceof Error ? err.message : 'Delete failed', 'danger');
@@ -1926,7 +2056,18 @@ export const Sidebar: React.FC<{ isCompact?: boolean }> = ({ isCompact = false }
                   onContextMenu={(e) => {
                     e.preventDefault();
                     setRailHover(null);
-                    openContextMenu(agent, e.clientX, e.clientY);
+                    const rect = e.currentTarget.getBoundingClientRect();
+                    const x = e.clientX || rect.right - 8;
+                    const y = e.clientY || rect.top + 8;
+                    openContextMenu(agent, x, y, e.currentTarget);
+                  }}
+                  onKeyDown={(e) => {
+                    if ((e.shiftKey && e.key === 'F10') || e.key === 'ContextMenu') {
+                      e.preventDefault();
+                      setRailHover(null);
+                      const rect = e.currentTarget.getBoundingClientRect();
+                      openContextMenu(agent, rect.right - 8, rect.top + 8, e.currentTarget);
+                    }
                   }}
                   onMouseEnter={(e) => showHoverFor(e.currentTarget)}
                   onMouseLeave={() => setRailHover((h) => (h?.agentId === agent.id ? null : h))}

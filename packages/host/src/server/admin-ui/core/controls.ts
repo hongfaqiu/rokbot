@@ -117,6 +117,7 @@ export const ADMIN_UI_CORE_CONTROLS_JS = `
           menu.appendChild(listEl);
 
           var activeIdx = -1;
+          var navActive = false;
           var visibleBtns = [];
 
           var renderOpts = function (filter) {
@@ -124,6 +125,7 @@ export const ADMIN_UI_CORE_CONTROLS_JS = `
             listEl.innerHTML = '';
             visibleBtns = [];
             activeIdx = -1;
+            navActive = false;
             var curVal = sel.value;
             for (var k = 0; k < sel.options.length; k++) {
               (function (opt) {
@@ -239,6 +241,7 @@ export const ADMIN_UI_CORE_CONTROLS_JS = `
             if (visibleBtns.length === 0) return;
             if (activeIdx >= 0 && visibleBtns[activeIdx]) visibleBtns[activeIdx].classList.remove('is-active');
             activeIdx = (idx + visibleBtns.length) % visibleBtns.length;
+            navActive = true;
             var target = visibleBtns[activeIdx];
             target.classList.add('is-active');
             if (typeof target.scrollIntoView === 'function') target.scrollIntoView({ block: 'nearest' });
@@ -249,20 +252,42 @@ export const ADMIN_UI_CORE_CONTROLS_JS = `
               closeAllCustomSelects();
             }
           };
+          var onFocusIn = function (ev) {
+            var target = ev && ev.target;
+            if (target && !menu.contains(target) && !wrap.contains(target)) {
+              closeAllCustomSelects();
+            }
+          };
+          var onFocusOut = function (ev) {
+            var next = ev && ev.relatedTarget;
+            if (next && !menu.contains(next) && !wrap.contains(next)) {
+              closeAllCustomSelects();
+            }
+          };
           var onKey = function (ev) {
+            var activeEl = document.activeElement;
+            var focusInside = Boolean(activeEl && (wrap.contains(activeEl) || menu.contains(activeEl)));
             if (ev.key === 'Escape') {
               ev.preventDefault();
               closeAllCustomSelects();
-              btn.focus();
+              if (focusInside) btn.focus();
+            } else if (ev.key === 'Tab') {
+              closeAllCustomSelects();
+            } else if (!focusInside) {
+              return;
             } else if (ev.key === 'ArrowDown') {
               ev.preventDefault();
               setActive(activeIdx + 1);
             } else if (ev.key === 'ArrowUp') {
               ev.preventDefault();
               setActive(activeIdx - 1);
-            } else if (ev.key === 'Enter' && activeIdx >= 0 && visibleBtns[activeIdx] && document.activeElement !== btn) {
+            } else if (ev.key === 'Enter' && activeIdx >= 0 && visibleBtns[activeIdx]) {
+              if (activeEl === searchInput || (activeEl === btn && navActive)) {
+                ev.preventDefault();
+                visibleBtns[activeIdx].click();
+              }
+            } else if (ev.key === ' ' && activeEl !== searchInput && activeEl !== btn && !menu.contains(activeEl)) {
               ev.preventDefault();
-              visibleBtns[activeIdx].click();
             }
           };
           var onResize = function () {
@@ -274,18 +299,38 @@ export const ADMIN_UI_CORE_CONTROLS_JS = `
             positionMenu();
           };
 
-          setTimeout(function () {
+          var closed = false;
+          var docListenerAttached = false;
+          var docListenerTimer = setTimeout(function () {
+            docListenerTimer = null;
+            var detached = typeof menu.isConnected === 'boolean' ? !menu.isConnected : !menu.parentNode;
+            if (closed || detached) return;
+            docListenerAttached = true;
             document.addEventListener('mousedown', onDocClick, true);
             document.addEventListener('touchstart', onDocClick, true);
           }, 0);
+          document.addEventListener('focusin', onFocusIn, true);
+          wrap.addEventListener('focusout', onFocusOut);
+          menu.addEventListener('focusout', onFocusOut);
           document.addEventListener('keydown', onKey, true);
           window.addEventListener('resize', onResize);
           window.addEventListener('scroll', onScroll, true);
 
           activeCustomSelectCleanup = function () {
+            closed = true;
+            if (docListenerTimer !== null) {
+              clearTimeout(docListenerTimer);
+              docListenerTimer = null;
+            }
             btn.setAttribute('aria-expanded', 'false');
-            document.removeEventListener('mousedown', onDocClick, true);
-            document.removeEventListener('touchstart', onDocClick, true);
+            if (docListenerAttached) {
+              docListenerAttached = false;
+              document.removeEventListener('mousedown', onDocClick, true);
+              document.removeEventListener('touchstart', onDocClick, true);
+            }
+            document.removeEventListener('focusin', onFocusIn, true);
+            wrap.removeEventListener('focusout', onFocusOut);
+            menu.removeEventListener('focusout', onFocusOut);
             document.removeEventListener('keydown', onKey, true);
             window.removeEventListener('resize', onResize);
             window.removeEventListener('scroll', onScroll, true);
@@ -442,25 +487,42 @@ export const ADMIN_UI_CORE_CONTROLS_JS = `
           decBtn.disabled = dis || (minV !== null && cur !== null && isFinite(cur) && cur <= minV);
           incBtn.disabled = dis || (maxV !== null && cur !== null && isFinite(cur) && cur >= maxV);
         };
+        var decimalPlaces = function (raw) {
+          var s = String(raw || '').trim().toLowerCase();
+          if (!s) return 0;
+          var expIdx = s.indexOf('e');
+          if (expIdx !== -1) {
+            var mantissa = s.slice(0, expIdx);
+            var exp = parseInt(s.slice(expIdx + 1), 10) || 0;
+            var mDot = mantissa.indexOf('.');
+            var mDec = mDot === -1 ? 0 : mantissa.length - mDot - 1;
+            return Math.max(0, mDec - exp);
+          }
+          var dot = s.indexOf('.');
+          return dot === -1 ? 0 : s.length - dot - 1;
+        };
         var stepBy = function (dir) {
           if (inp.disabled || inp.readOnly) return;
+          var prevRaw = inp.value;
+          var isAnyStep = inp.getAttribute('step') === 'any';
           var step = getStepVal();
           var minV = parseBound('min');
           var maxV = parseBound('max');
-          var cur = Number(inp.value);
-          if (!isFinite(cur) || inp.value === '') {
+          var cur = Number(prevRaw);
+          var usedMinDefault = false;
+          if (!isFinite(cur) || prevRaw === '') {
             cur = minV !== null ? minV : 0;
             if (dir < 0 && minV !== null) cur = minV;
+            usedMinDefault = minV !== null;
           } else {
             cur = cur + dir * step;
           }
           if (minV !== null && cur < minV) cur = minV;
           if (maxV !== null && cur > maxV) cur = maxV;
-          var stepStr = String(step);
-          var dot = stepStr.indexOf('.');
-          var dec = dot === -1 ? 0 : Math.min(6, stepStr.length - dot - 1);
-          var factor = Math.pow(10, dec);
-          cur = Math.round(cur * factor) / factor;
+          var stepDec = decimalPlaces(step);
+          var valDec = isAnyStep ? decimalPlaces(usedMinDefault ? minV : prevRaw) : 0;
+          var dec = Math.min(10, Math.max(stepDec, valDec));
+          cur = Number(cur.toFixed(dec));
           inp.value = String(cur);
           syncBtns();
           inp.dispatchEvent(new Event('input', { bubbles: true }));
@@ -623,18 +685,54 @@ export const ADMIN_UI_CORE_CONTROLS_JS = `
           var onDocClick = function (ev) {
             if (!menu.contains(ev.target) && !wrap.contains(ev.target)) closeAllCustomSelects();
           };
-          var onKey = function (ev) {
-            if (ev.key === 'Escape') { ev.preventDefault(); closeAllCustomSelects(); btn.focus(); }
+          var onFocusIn = function (ev) {
+            var target = ev && ev.target;
+            if (target && !menu.contains(target) && !wrap.contains(target)) closeAllCustomSelects();
           };
-          setTimeout(function () {
+          var onFocusOut = function (ev) {
+            var next = ev && ev.relatedTarget;
+            if (next && !menu.contains(next) && !wrap.contains(next)) closeAllCustomSelects();
+          };
+          var onKey = function (ev) {
+            var activeEl = document.activeElement;
+            var focusInside = Boolean(activeEl && (wrap.contains(activeEl) || menu.contains(activeEl)));
+            if (ev.key === 'Escape') {
+              ev.preventDefault();
+              closeAllCustomSelects();
+              if (focusInside) btn.focus();
+            } else if (ev.key === 'Tab') {
+              closeAllCustomSelects();
+            }
+          };
+          var closed = false;
+          var docListenerAttached = false;
+          var docListenerTimer = setTimeout(function () {
+            docListenerTimer = null;
+            var detached = typeof menu.isConnected === 'boolean' ? !menu.isConnected : !menu.parentNode;
+            if (closed || detached) return;
+            docListenerAttached = true;
             document.addEventListener('mousedown', onDocClick, true);
             document.addEventListener('touchstart', onDocClick, true);
           }, 0);
+          document.addEventListener('focusin', onFocusIn, true);
+          wrap.addEventListener('focusout', onFocusOut);
+          menu.addEventListener('focusout', onFocusOut);
           document.addEventListener('keydown', onKey, true);
           activeCustomSelectCleanup = function () {
+            closed = true;
+            if (docListenerTimer !== null) {
+              clearTimeout(docListenerTimer);
+              docListenerTimer = null;
+            }
             btn.setAttribute('aria-expanded', 'false');
-            document.removeEventListener('mousedown', onDocClick, true);
-            document.removeEventListener('touchstart', onDocClick, true);
+            if (docListenerAttached) {
+              docListenerAttached = false;
+              document.removeEventListener('mousedown', onDocClick, true);
+              document.removeEventListener('touchstart', onDocClick, true);
+            }
+            document.removeEventListener('focusin', onFocusIn, true);
+            wrap.removeEventListener('focusout', onFocusOut);
+            menu.removeEventListener('focusout', onFocusOut);
             document.removeEventListener('keydown', onKey, true);
             if (selectBackdrop) {
               releaseBodyScrollLock();
