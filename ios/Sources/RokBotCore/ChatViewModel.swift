@@ -366,6 +366,10 @@ public final class ChatViewModel {
     private var pendingReasoningDeltas: [String: String] = [:]
     private var pendingReasoningOrder: [String] = []
     private var pendingStreamingEntries: [String: TranscriptEntry] = [:]
+    private var transcriptRevision: Int = 0
+    private var entryRevisions: [String: Int] = [:]
+    private var removedRevisions: [String: Int] = [:]
+    private var inFlightSendNonces: Set<String> = []
     private var streamFlushTask: Task<Void, Never>?
     private var lastStreamFlushNs: UInt64 = 0
     private var uploadTasks: [String: Task<Void, Never>] = [:]
@@ -777,10 +781,23 @@ public final class ChatViewModel {
         }
 
         do {
+            let fetchStartRevision = transcriptRevision
             let page = try await http.openAgentWindowed(id: agentId, limit: 80)
-            nextBeforeSeq = page.nextBeforeSeq
-            windowReachesBoundary = page.windowReachesBoundary
-            applyTranscriptList(page.entries, replace: true)
+            flushPendingStreamBuffersNow()
+            let merged = Self.mergeRefreshedWindow(
+                existing: entries,
+                fresh: page.entries,
+                existingNextBeforeSeq: nextBeforeSeq,
+                freshNextBeforeSeq: page.nextBeforeSeq,
+                fetchStartRevision: fetchStartRevision,
+                entryRevisions: entryRevisions,
+                removedRevisions: removedRevisions,
+                inFlightNonces: inFlightSendNonces
+            )
+            let preservedOlderPrefix = merged.nextBeforeSeq != page.nextBeforeSeq
+            nextBeforeSeq = merged.nextBeforeSeq
+            windowReachesBoundary = preservedOlderPrefix ? windowReachesBoundary : page.windowReachesBoundary
+            applyTranscriptList(merged.entries, replace: true)
             computeFirstNewDivider()
             let prewarmTexts = page.entries.compactMap { e in
                 (!e.isStreaming && e.role != "user") ? e.content : nil
@@ -816,33 +833,117 @@ public final class ChatViewModel {
         }
     }
 
+    public static func mergeRefreshedWindow(
+        existing: [TranscriptEntry],
+        fresh: [TranscriptEntry],
+        existingNextBeforeSeq: Double?,
+        freshNextBeforeSeq: Double?,
+        fetchStartRevision: Int = Int.max,
+        entryRevisions: [String: Int] = [:],
+        removedRevisions: [String: Int] = [:],
+        inFlightNonces: Set<String> = []
+    ) -> (entries: [TranscriptEntry], nextBeforeSeq: Double?) {
+        let filteredFresh = fresh.filter { (removedRevisions[$0.id] ?? 0) <= fetchStartRevision }
+        let existingLocal = existing.filter { $0.id.hasPrefix("local-") || $0.localSendStatus != nil }
+        let existingServer = existing.filter { !$0.id.hasPrefix("local-") && $0.localSendStatus == nil }
+        let existingServerById = Dictionary(existingServer.map { ($0.id, $0) }, uniquingKeysWith: { _, latest in latest })
+
+        let reconciledFresh = filteredFresh.map { item -> TranscriptEntry in
+            if let current = existingServerById[item.id],
+               (entryRevisions[item.id] ?? 0) > fetchStartRevision {
+                if current.isStreaming && !item.isStreaming {
+                    return item
+                }
+                return current
+            }
+            return item
+        }
+
+        let freshIds = Set(filteredFresh.map(\.id))
+        let freshFirstSeq = filteredFresh.first?.seq
+        let existingLastSeq = existingServer.last?.seq
+        let overlaps = !filteredFresh.isEmpty && !existingServer.isEmpty && (
+            existingServer.contains { freshIds.contains($0.id) }
+                || (freshFirstSeq != nil && existingLastSeq != nil && existingLastSeq! >= freshFirstSeq!)
+        )
+        let olderPrefix: [TranscriptEntry] = overlaps
+            ? existingServer.filter { !freshIds.contains($0.id) && (freshFirstSeq == nil || ($0.seq ?? -.infinity) < freshFirstSeq!) }
+            : []
+        let newerFromSse = existingServer.filter {
+            !freshIds.contains($0.id) && (entryRevisions[$0.id] ?? 0) > fetchStartRevision
+        }
+
+        var mergedServerMap: [String: TranscriptEntry] = [:]
+        var serverOrder: [String] = []
+        for item in olderPrefix + reconciledFresh + newerFromSse {
+            if mergedServerMap[item.id] == nil {
+                serverOrder.append(item.id)
+            }
+            mergedServerMap[item.id] = item
+        }
+        let mergedServer = serverOrder.compactMap { mergedServerMap[$0] }.sorted { lhs, rhs in
+            let ls = lhs.seq ?? .infinity
+            let rs = rhs.seq ?? .infinity
+            if ls != rs { return ls < rs }
+            return lhs.timestampMs < rhs.timestampMs
+        }
+
+        let serverNonces = Set(mergedServer.compactMap { $0.clientNonce?.isEmpty == false ? $0.clientNonce : nil })
+        let serverCallIds = Set(mergedServer.compactMap { item -> String? in
+            let cid = item.voiceCallReceipt?.callId ?? item.call?.callId
+            return (cid?.isEmpty == false) ? cid : nil
+        })
+        let preservedLocal = existingLocal.filter { local in
+            let nonceUnreconciled = (local.clientNonce?.isEmpty != false) || !serverNonces.contains(local.clientNonce!)
+            let localCallId = local.voiceCallReceipt?.callId ?? local.call?.callId
+            let callUnreconciled = !local.id.hasPrefix("local-call-") || (localCallId?.isEmpty != false) || !serverCallIds.contains(localCallId!)
+            let isLive = local.localSendStatus != nil
+                || (entryRevisions[local.id] ?? 0) > fetchStartRevision
+                || ((local.clientNonce?.isEmpty == false) && inFlightNonces.contains(local.clientNonce!))
+            return nonceUnreconciled && callUnreconciled && isLive
+        }
+
+        var finalMap: [String: TranscriptEntry] = [:]
+        var finalOrder: [String] = []
+        for item in mergedServer + preservedLocal {
+            if finalMap[item.id] == nil {
+                finalOrder.append(item.id)
+            }
+            finalMap[item.id] = item
+        }
+        let finalEntries = finalOrder.compactMap { finalMap[$0] }.sorted { lhs, rhs in
+            let ls = lhs.seq ?? .infinity
+            let rs = rhs.seq ?? .infinity
+            if ls != rs { return ls < rs }
+            return lhs.timestampMs < rhs.timestampMs
+        }
+        let resolvedNextBefore = olderPrefix.isEmpty ? freshNextBeforeSeq : existingNextBeforeSeq
+        return (finalEntries, resolvedNextBefore)
+    }
+
     public func refreshTailOnResume(allowRetry: Bool = true, retryAttempt: Int = 0) async {
         guard !isLoadingInitial else { return }
         do {
+            let fetchStartRevision = transcriptRevision
             let page = try await http.openAgentWindowed(id: agentId, limit: 80)
             guard !page.entries.isEmpty else { return }
-            let existingServer = entries.filter { !$0.id.hasPrefix("local-") }
-            let freshIds = Set(page.entries.map(\.id))
-            let freshFirstSeq = page.entries.first?.seq
-            let existingLastSeq = existingServer.last?.seq
-            let overlaps = existingServer.contains { freshIds.contains($0.id) }
-                || (freshFirstSeq != nil && existingLastSeq != nil && existingLastSeq! >= freshFirstSeq!)
-            if overlaps {
-                let olderPrefix = existingServer.filter { item in
-                    !freshIds.contains(item.id) && (freshFirstSeq == nil || (item.seq ?? -.infinity) < freshFirstSeq!)
-                }
-                if !olderPrefix.isEmpty {
-                    applyTranscriptList(olderPrefix + page.entries, replace: true)
-                } else {
-                    nextBeforeSeq = page.nextBeforeSeq
-                    windowReachesBoundary = page.windowReachesBoundary
-                    applyTranscriptList(page.entries, replace: true)
-                }
-            } else {
+            flushPendingStreamBuffersNow()
+            let merged = Self.mergeRefreshedWindow(
+                existing: entries,
+                fresh: page.entries,
+                existingNextBeforeSeq: nextBeforeSeq,
+                freshNextBeforeSeq: page.nextBeforeSeq,
+                fetchStartRevision: fetchStartRevision,
+                entryRevisions: entryRevisions,
+                removedRevisions: removedRevisions,
+                inFlightNonces: inFlightSendNonces
+            )
+            let preservedOlderPrefix = merged.nextBeforeSeq != page.nextBeforeSeq
+            if !preservedOlderPrefix {
                 nextBeforeSeq = page.nextBeforeSeq
                 windowReachesBoundary = page.windowReachesBoundary
-                applyTranscriptList(page.entries, replace: true)
             }
+            applyTranscriptList(merged.entries, replace: true)
             let cleanTail = entries.filter { $0.localSendStatus == nil }
             session.updateTranscriptTailCache(agentId: agentId, entries: cleanTail)
             let readWatermarkMs = max(Date().timeIntervalSince1970 * 1000, cleanTail.last?.timestampMs ?? 0)
@@ -922,6 +1023,7 @@ public final class ChatViewModel {
             session.recordUserTaskHint(agentId: agentId, rawUserText: finalPrompt)
         }
         entries.append(optimistic)
+        recordEntryRevision(optimistic.id)
         explicitManualUnreadEntryId = nil
         lastViewedAtOnOpen = 0
         firstNewEntryId = nil
@@ -952,7 +1054,11 @@ public final class ChatViewModel {
 
         let task = Task { @MainActor [weak self] in
             guard let self else { return }
-            defer { self.sendTasks.removeValue(forKey: nonce) }
+            self.inFlightSendNonces.insert(nonce)
+            defer {
+                self.inFlightSendNonces.remove(nonce)
+                self.sendTasks.removeValue(forKey: nonce)
+            }
             do {
                 _ = try await self.http.sendPrompt(
                     agentId: self.agentId,
@@ -962,6 +1068,7 @@ public final class ChatViewModel {
                     attachmentNames: attNames,
                     replyTo: prevQuote?.entryId
                 )
+                self.recordEntryRevision(optimistic.id)
             } catch is CancellationError {
                 return
             } catch {
@@ -985,6 +1092,7 @@ public final class ChatViewModel {
                     self.entries[idx].localSendStatus = .failed
                     self.entries[idx].localSendError = error.localizedDescription
                 }
+                self.recordEntryRevision(optimistic.id)
             }
         }
         sendTasks[nonce] = task
@@ -1438,7 +1546,9 @@ public final class ChatViewModel {
         let remoteIds = idsToDelete.filter { !localOnlyIds.contains($0) }
 
         let backup = entries
-        entries.removeAll { selectedIds.contains($0.id) }
+        let deleteSet = Set(selectedIds)
+        entries.removeAll { deleteSet.contains($0.id) }
+        recordRemovedRevisions(deleteSet)
         exitMultiSelect()
 
         for id in localOnlyIds {
@@ -1455,6 +1565,9 @@ public final class ChatViewModel {
                 }
             } catch {
                 entries = backup
+                for id in remoteIds {
+                    recordEntryRevision(id)
+                }
                 session.showToast(error.localizedDescription)
             }
         }
@@ -2225,6 +2338,7 @@ public final class ChatViewModel {
                 flushPendingStreamBuffersNow()
                 let ids = Set(event.payload["entryIds"]?.array?.compactMap(\.string) ?? [])
                 entries.removeAll { ids.contains($0.id) }
+                recordRemovedRevisions(ids)
             }
 
         case "reasoning":
@@ -2340,6 +2454,30 @@ public final class ChatViewModel {
         }
     }
 
+    private func recordEntryRevision(_ id: String) {
+        transcriptRevision += 1
+        entryRevisions[id] = transcriptRevision
+        removedRevisions.removeValue(forKey: id)
+        if entryRevisions.count > 512, let oldest = entryRevisions.min(by: { $0.value < $1.value })?.key {
+            entryRevisions.removeValue(forKey: oldest)
+        }
+    }
+
+    private func recordRemovedRevisions<S: Sequence>(_ ids: S) where S.Element == String {
+        transcriptRevision += 1
+        for id in ids where !id.isEmpty {
+            removedRevisions[id] = transcriptRevision
+            entryRevisions.removeValue(forKey: id)
+        }
+        if removedRevisions.count > 256 {
+            let overflow = removedRevisions.count - 256
+            let oldest = removedRevisions.sorted { $0.value < $1.value }.prefix(overflow).map(\.key)
+            for key in oldest {
+                removedRevisions.removeValue(forKey: key)
+            }
+        }
+    }
+
     public func appendOptimisticVoiceCallReceipt(_ receipt: VoiceCallReceipt) {
         let localId = "local-call-\(receipt.callId)"
         guard !entries.contains(where: {
@@ -2364,6 +2502,7 @@ public final class ChatViewModel {
             voiceCallReceipt: receipt
         )
         entries.append(entry)
+        recordEntryRevision(localId)
     }
 
     private func prependOlder(_ older: [TranscriptEntry]) {
@@ -2377,6 +2516,7 @@ public final class ChatViewModel {
         if entry.kind == "reasoning" || entry.kind == "thinking" {
             return
         }
+        recordEntryRevision(entry.id)
         // Fast path for consecutive streaming deltas of an existing assistant message:
         // avoid full outbox/call scans and recomputeBackgroundTasks on every token flush.
         if entry.isStreaming && entry.role != "user",
