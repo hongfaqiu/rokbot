@@ -4345,19 +4345,30 @@ class ChatRepository(
         agentId: String,
         quotes: List<Pair<String, String>> = emptyList(),
         force: Boolean = false,
-        isPrefetch: Boolean = false
+        isPrefetch: Boolean = false,
+        refresh: Boolean = false,
+        excludeSuggestions: List<String> = emptyList()
     ) {
         if (agentId.isBlank() || !Storage.isPaired(context)) return
-        val lastId = if (_chatState.value.agentId == agentId) {
-            _chatState.value.entries.lastOrNull()?.id.orEmpty()
+        val lastEntry = if (_chatState.value.agentId == agentId) {
+            _chatState.value.entries.lastOrNull()
         } else {
-            agentTranscriptCache[agentId]?.lastOrNull()?.id.orEmpty()
+            agentTranscriptCache[agentId]?.lastOrNull()
+        }
+        val lastId = lastEntry?.id.orEmpty()
+        val lastFingerprint = if (lastEntry != null) {
+            val contentLen = lastEntry.content?.length ?: 0
+            val edited = lastEntry.editedAtMs ?: 0L
+            val streamingFlag = if (lastEntry.isStreaming == true) 1 else 0
+            "$lastId:$streamingFlag:$edited:$contentLen"
+        } else {
+            ""
         }
         val quoteSig = quotes.joinToString(",") { "${it.first}:${it.second}" }
-        val stateKey = "$lastId|$quoteSig"
-        if (force) {
+        val stateKey = "$lastFingerprint|$quoteSig"
+        if (force || refresh) {
             clearSuggestionsDismissed(agentId)
-        } else if (isSuggestionsDismissed(agentId, stateKey)) {
+        } else if (isSuggestionsDismissed(agentId, "$lastId|$quoteSig")) {
             return
         }
         val locale = Localize.getEffectiveLocaleCode(context)
@@ -4366,7 +4377,7 @@ class ChatRepository(
         val cachedHit = synchronized(suggestionsLock) {
             suggestionsCache[cacheKey]?.takeIf { now - it.atMs < 24 * 60 * 60_000L }
         }
-        if (cachedHit != null && !force && isCacheableSuggestionsResponse(cachedHit.response)) {
+        if (cachedHit != null && !force && !refresh && isCacheableSuggestionsResponse(cachedHit.response)) {
             if (activeAgentId == agentId) {
                 _chatState.update {
                     if (it.agentId == agentId) it.copy(suggestions = cachedHit.response, isSuggestionsLoading = false) else it
@@ -4376,15 +4387,15 @@ class ChatRepository(
         }
         val currentSug = if (_chatState.value.agentId == agentId) _chatState.value.suggestions else null
         val shouldAllowRetry = currentSug == null ||
-            currentSug.source in setOf("busy", "model-error", "model-unavailable")
+            currentSug.source in setOf("busy", "fallback", "model-error", "model-unavailable")
         synchronized(suggestionsLock) {
-            if (inFlightSuggestionsKey == cacheKey) {
+            if (!refresh && inFlightSuggestionsKey == cacheKey) {
                 if (!isPrefetch && activeAgentId == agentId) {
                     _chatState.update { if (it.agentId == agentId) it.copy(isSuggestionsLoading = true) else it }
                 }
                 return
             }
-            if (!force && !shouldAllowRetry && lastSuggestionsKey == cacheKey && now - lastSuggestionsAtMs < 2000L && currentSug != null) {
+            if (!force && !refresh && !shouldAllowRetry && lastSuggestionsKey == cacheKey && now - lastSuggestionsAtMs < 2000L && currentSug != null) {
                 return
             }
             inFlightSuggestionsKey = cacheKey
@@ -4400,7 +4411,9 @@ class ChatRepository(
                 lastEntryId = lastId.ifBlank { null },
                 locale = locale,
                 prefetch = false,
-                quotes = quotes
+                quotes = quotes,
+                refresh = refresh,
+                excludeSuggestions = excludeSuggestions
             )
             // Drop foreign answers echoed for another Bot.
             if (!res.agentId.isNullOrBlank() && res.agentId != agentId) return

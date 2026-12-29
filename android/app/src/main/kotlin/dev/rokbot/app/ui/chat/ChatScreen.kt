@@ -1918,8 +1918,9 @@ fun ChatScreen(
         }
     }
 
-    // Smart Replies: immediate prefetch on idle chat open, 1200ms post-turn settle after Bot finishes, quote-aware + busy retry
-    val lastEntryId = chatState.entries.lastOrNull()?.id.orEmpty()
+    // Smart Replies: immediate prefetch on idle chat open, post-turn settle after Bot finishes, streaming/edit/quote-aware + busy retry
+    val lastEntry = chatState.entries.lastOrNull()
+    val lastEntryId = lastEntry?.id.orEmpty()
     val hasStreamingEntryEarly = remember(chatState.normalizedItems) {
         chatState.normalizedItems.any { item ->
             (item as? NormalizedChatItem.MessageBubble)?.isStreaming == true ||
@@ -1927,15 +1928,20 @@ fun ChatScreen(
         }
     }
     val suggestionsBusy = effectiveIsRunning || hasStreamingEntryEarly
+    val settledSuggestionKey = if (suggestionsBusy) {
+        "$lastEntryId|busy"
+    } else {
+        "$lastEntryId|${lastEntry?.content?.length ?: 0}|${lastEntry?.editedAtMs ?: 0L}"
+    }
     var wasRunningForSuggestions by remember(agentId) { mutableStateOf(suggestionsBusy) }
     var focusSuggestionJob by remember(agentId) { mutableStateOf<Job?>(null) }
-    LaunchedEffect(agentId, lastEntryId, quoteState?.entryId, suggestionsBusy, isBackSwipePreview) {
+    LaunchedEffect(agentId, settledSuggestionKey, quoteState?.entryId, quoteState?.excerpt, suggestionsBusy, isBackSwipePreview) {
         if (isBackSwipePreview) return@LaunchedEffect
         if (suggestionsBusy) {
             wasRunningForSuggestions = true
             return@LaunchedEffect
         }
-        val settleDelayMs = if (wasRunningForSuggestions) 1200L else 120L
+        val settleDelayMs = if (wasRunningForSuggestions) 450L else 120L
         wasRunningForSuggestions = false
         delay(settleDelayMs)
         val quotes = quoteState?.let { listOf(it.entryId to it.excerpt) } ?: emptyList()
@@ -3971,6 +3977,32 @@ fun ChatScreen(
                                                     scope.launch { repository.api.postSuggestionFeedback(agentId, "tap", chip, shown) }
                                                 }
                                                 sendTextAndAttachments(chip, emptyList(), q?.entryId)
+                                            },
+                                            onTapSuggestionFill = { chip, isPhrase, shown ->
+                                                inlineCompletion = ""
+                                                activeCompletionFull = null
+                                                textValue = TextFieldValue(chip, TextRange(chip.length))
+                                                triggerDraftSave()
+                                                focusComposerIme()
+                                                if (!isPhrase) {
+                                                    scope.launch { repository.api.postSuggestionFeedback(agentId, "tap", chip, shown) }
+                                                }
+                                            },
+                                            onRefreshSuggestions = { exclude ->
+                                                val quotes = quoteState?.let { listOf(it.entryId to it.excerpt) } ?: emptyList()
+                                                scope.launch {
+                                                    repository.loadSuggestions(
+                                                        agentId = agentId,
+                                                        quotes = quotes,
+                                                        force = true,
+                                                        isPrefetch = false,
+                                                        refresh = true,
+                                                        excludeSuggestions = exclude
+                                                    )
+                                                }
+                                            },
+                                            onDismissSingleSuggestion = { chip, shown ->
+                                                scope.launch { repository.api.postSuggestionFeedback(agentId, "dismiss", chip, shown) }
                                             },
                                             onLongPressSuggestionInsert = { chip ->
                                                 textValue = TextFieldValue(chip, TextRange(chip.length))

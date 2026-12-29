@@ -2,8 +2,11 @@ import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useSta
 import {
   AlertTriangle,
   ArrowUp,
+  Check,
   ChevronLeft,
   ChevronRight,
+  ChevronsDownUp,
+  ChevronsUpDown,
   Command,
   Disc,
   Image as ImageIcon,
@@ -19,9 +22,12 @@ import {
   Play,
   Plus,
   RefreshCw,
+  RotateCcw,
   Send,
   Sparkles,
   Square,
+  Trash2,
+  Undo2,
   Users,
   X,
   Zap,
@@ -471,6 +477,18 @@ export const Composer: React.FC<ComposerProps> = ({
   const suggestionsScrollRef = useRef<HTMLDivElement>(null);
   const suggestionsDragRef = useRef<{ startX: number; startScrollLeft: number; active: boolean } | null>(null);
   const suggestionsDraggedRef = useRef(false);
+  const suggestionsBarSwipeRef = useRef<{ startX: number; startY: number; active: boolean } | null>(null);
+  const chipGestureRef = useRef<{
+    timer: ReturnType<typeof setTimeout> | null;
+    startX: number;
+    startY: number;
+    pointerType: string;
+    longPressed: boolean;
+    swipedUp: boolean;
+  } | null>(null);
+  const suggestionsReqSeqRef = useRef(0);
+  const suggestionsSourceRef = useRef<string>('');
+  const inFlightSuggestionKeyRef = useRef<string | null>(null);
   const [suggestionsOverflow, setSuggestionsOverflow] = useState<{ left: boolean; right: boolean }>({
     left: false,
     right: false,
@@ -534,10 +552,16 @@ export const Composer: React.FC<ComposerProps> = ({
   const [isComposing, setIsComposing] = useState(false);
   const [caretAtEnd, setCaretAtEnd] = useState(true);
   const [suggestions, setSuggestions] = useState<SuggestionChipItem[]>([]);
+  const [completionCandidates, setCompletionCandidates] = useState<string[]>([]);
   const [suggestionsLoading, setSuggestionsLoading] = useState(false);
+  const [suggestionsRefreshing, setSuggestionsRefreshing] = useState(false);
   const [suggestionsShimmerVisible, setSuggestionsShimmerVisible] = useState(false);
   const [suggestionsDismissed, setSuggestionsDismissed] = useState(false);
   const [suggestionsSuppressed, setSuggestionsSuppressed] = useState(false);
+  const [suggestionsExpanded, setSuggestionsExpanded] = useState(false);
+  const [removedSuggestionTexts, setRemovedSuggestionTexts] = useState<string[]>([]);
+  const [filledUndoState, setFilledUndoState] = useState<{ previousText: string; filledText: string } | null>(null);
+  const [previewChip, setPreviewChip] = useState<SuggestionChipItem | null>(null);
   const [runningChipsDismissed, setRunningChipsDismissed] = useState(false);
   const [steerAckText, setSteerAckText] = useState<string | null>(null);
   const steerAckTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -568,6 +592,8 @@ export const Composer: React.FC<ComposerProps> = ({
     setSteerAckText(null);
     setGhostCompletion('');
     setDismissedGhostForText(null);
+    setFilledUndoState(null);
+    setPreviewChip(null);
     onBeforeSend?.();
     if (!(await sendMessage(agent.id))) return;
     recordRecentSent(agent.id, text);
@@ -756,52 +782,128 @@ export const Composer: React.FC<ComposerProps> = ({
     };
   }, [agent.id, flushDraftSave]);
 
-  // Load suggestions on chat open / new entry, honoring persisted dismiss timestamp per (hostId, agentId)
+  // Load suggestions on chat open / settled message / quote change, honoring persisted dismiss timestamp per (hostId, agentId)
   const lastEntry = entries[entries.length - 1];
   const lastEntryId = lastEntry?.id;
   const lastEntryTs = lastEntry?.timestampMs ?? 0;
+  const lastEntryRec = lastEntry as
+    | { content?: unknown; editedAtMs?: unknown; isStreaming?: unknown; streaming?: unknown; message?: { content?: unknown } }
+    | undefined;
+  const lastEntryStreaming = Boolean(lastEntryRec?.isStreaming || lastEntryRec?.streaming);
+  const lastEntryContent =
+    typeof lastEntryRec?.content === 'string'
+      ? lastEntryRec.content
+      : typeof lastEntryRec?.message?.content === 'string'
+        ? lastEntryRec.message.content
+        : '';
+  const lastEntryEditedAt = Number(lastEntryRec?.editedAtMs ?? 0);
+  const settledEntrySignature = lastEntryId
+    ? lastEntryStreaming
+      ? `${lastEntryId}|streaming`
+      : `${lastEntryId}|idle|${lastEntryEditedAt}|${lastEntryContent.length}:${lastEntryContent.slice(-64)}`
+    : '';
+  const quoteSignature = draft.quote ? `${draft.quote.entryId}|${draft.quote.excerpt}` : '';
+  const suggestionFetchKey = `${agent.id}|${settledEntrySignature}|${quoteSignature}|${lang}`;
+  const quotePayload = useMemo(
+    () => (draft.quote ? [{ id: draft.quote.entryId, text: draft.quote.excerpt }] : undefined),
+    [draft.quote?.entryId, draft.quote?.excerpt],
+  );
 
   const fetchSuggestions = useCallback(
-    (prefetch: boolean, cancelledRef: { current: boolean }) => {
-      if (!prefetch) setSuggestionsLoading(true);
+    (
+      opts: { background?: boolean; refresh?: boolean; excludeSuggestions?: string[] },
+      cancelledRef: { current: boolean },
+    ) => {
+      if (!opts.refresh && inFlightSuggestionKeyRef.current === suggestionFetchKey) {
+        return;
+      }
+      const reqSeq = ++suggestionsReqSeqRef.current;
+      const targetAgentId = agent.id;
+      const activeKey = suggestionFetchKey;
+      inFlightSuggestionKeyRef.current = activeKey;
+      if (opts.refresh) {
+        setSuggestionsRefreshing(true);
+      } else if (!opts.background) {
+        setSuggestionsLoading(true);
+      }
       void api
         .getSuggestions({
-          agentId: agent.id,
+          agentId: targetAgentId,
           ...(lastEntryId ? { lastEntryId } : {}),
           locale: lang,
-          ...(prefetch ? { prefetch: true } : {}),
+          ...(quotePayload ? { quotes: quotePayload } : {}),
+          ...(opts.refresh ? { refresh: true } : {}),
+          ...(opts.excludeSuggestions && opts.excludeSuggestions.length > 0
+            ? { excludeSuggestions: opts.excludeSuggestions }
+            : {}),
         })
         .then((res) => {
-          if (cancelledRef.current) return;
-          const chips = buildSuggestionChips(res, getRecentSentSet(agent.id));
+          if (cancelledRef.current || suggestionsReqSeqRef.current !== reqSeq || currentAgentRef.current !== targetAgentId) {
+            return;
+          }
+          if (res.agentId && res.agentId !== targetAgentId) return;
+          suggestionsSourceRef.current = res.source ?? '';
+          setCompletionCandidates(Array.isArray(res.completionCandidates) ? res.completionCandidates : []);
+          if (res.source === 'busy') {
+            // Preserve quick phrases while busy; clear stale AI chips from prior turns
+            const chips = buildSuggestionChips(res, getRecentSentSet(targetAgentId)).filter((c) => c.kind === 'phrase');
+            setSuggestions(chips);
+            return;
+          }
+          const chips = buildSuggestionChips(res, getRecentSentSet(targetAgentId));
           setSuggestions(chips);
+          if (opts.refresh) setRemovedSuggestionTexts([]);
           if (chips.length > 0) setSuggestionsSuppressed(false);
         })
         .catch(() => {
-          if (!cancelledRef.current && !prefetch) setSuggestions([]);
+          if (!cancelledRef.current && suggestionsReqSeqRef.current === reqSeq && !opts.background && !opts.refresh) {
+            setSuggestions([]);
+          }
         })
         .finally(() => {
-          if (!cancelledRef.current && !prefetch) setSuggestionsLoading(false);
+          if (inFlightSuggestionKeyRef.current === activeKey) {
+            inFlightSuggestionKeyRef.current = null;
+          }
+          if (!cancelledRef.current && suggestionsReqSeqRef.current === reqSeq) {
+            setSuggestionsLoading(false);
+            setSuggestionsRefreshing(false);
+          }
         });
     },
-    [agent.id, lastEntryId, lang],
+    [agent.id, lastEntryId, lang, quotePayload, suggestionFetchKey],
   );
+
+  // Clear stale suggestions immediately when switching Bot
+  useEffect(() => {
+    setSuggestions([]);
+    setCompletionCandidates([]);
+    setRemovedSuggestionTexts([]);
+    setFilledUndoState(null);
+    setPreviewChip(null);
+    setSuggestionsExpanded(false);
+    suggestionsSourceRef.current = '';
+  }, [agent.id]);
 
   useEffect(() => {
     setSuggestionsSuppressed(false);
+    setRemovedSuggestionTexts([]);
+    setPreviewChip(null);
     const dismissedAt = readSuggestionsDismissedAt(hostId, agent.id);
-    // Stay dismissed unless a newer message arrived after dismissal
-    const stillDismissed = dismissedAt > 0 && (lastEntryTs === 0 || lastEntryTs <= dismissedAt);
+    // Stay dismissed unless a newer message or quote arrived after dismissal
+    const stillDismissed =
+      !quoteSignature && dismissedAt > 0 && (lastEntryTs === 0 || lastEntryTs <= dismissedAt);
     setSuggestionsDismissed(stillDismissed);
 
+    if (lastEntryStreaming) return;
+
     const cancelledRef = { current: false };
-    fetchSuggestions(stillDismissed, cancelledRef);
+    fetchSuggestions({ background: stillDismissed }, cancelledRef);
     return () => {
       cancelledRef.current = true;
     };
-  }, [agent.id, hostId, lastEntryId, lastEntryTs, fetchSuggestions]);
+  }, [agent.id, hostId, settledEntrySignature, quoteSignature, lastEntryTs, lastEntryStreaming, fetchSuggestions]);
 
-  // Prefetch suggestions 1200ms after a Bot turn finishes (min 4s between prefetches)
+  // Refresh suggestions after a Bot turn finishes (with full payload, never wiping with 202)
   useEffect(() => {
     const wasRunning = wasRunningRef.current;
     wasRunningRef.current = isRunning;
@@ -817,8 +919,8 @@ export const Composer: React.FC<ComposerProps> = ({
       const now = Date.now();
       if (now - lastPrefetchAtRef.current < MIN_PREFETCH_INTERVAL_MS) return;
       lastPrefetchAtRef.current = now;
-      fetchSuggestions(true, cancelledRef);
-    }, POST_TURN_SETTLE_MS);
+      fetchSuggestions({ background: true }, cancelledRef);
+    }, 450);
 
     return () => {
       cancelledRef.current = true;
@@ -1563,15 +1665,43 @@ export const Composer: React.FC<ComposerProps> = ({
     await startDictationRecording();
   };
 
+  const activeSuggestions = useMemo(() => {
+    if (removedSuggestionTexts.length === 0) return suggestions;
+    const removed = new Set(removedSuggestionTexts.map((t) => t.toLowerCase()));
+    return suggestions.filter((c) => !removed.has(c.text.toLowerCase()));
+  }, [suggestions, removedSuggestionTexts]);
+
   const localMatchedSuggestions = useMemo(() => {
     const q = draft.text.trim().toLowerCase();
-    if (!q) return suggestions;
+    if (!q) return activeSuggestions;
     if (mentionQuery !== null || slashQuery !== null || emojiQuery !== null) return [];
-    return suggestions.filter((c) => {
+    if (filledUndoState && filledUndoState.filledText.trim().toLowerCase() === q) {
+      return activeSuggestions;
+    }
+    const pool: SuggestionChipItem[] = [...activeSuggestions];
+    const seen = new Set(pool.map((c) => c.text.toLowerCase()));
+    const removed = new Set(removedSuggestionTexts.map((t) => t.toLowerCase()));
+    for (const cand of completionCandidates) {
+      const clean = cand.replace(/\s+/g, ' ').trim();
+      const norm = clean.toLowerCase();
+      if (!clean || seen.has(norm) || removed.has(norm)) continue;
+      seen.add(norm);
+      pool.push({ kind: 'frequent', text: clean });
+    }
+    return pool.filter((c) => {
       const lower = c.text.toLowerCase();
       return lower.includes(q) && lower !== q;
     });
-  }, [draft.text, mentionQuery, slashQuery, emojiQuery, suggestions]);
+  }, [
+    draft.text,
+    mentionQuery,
+    slashQuery,
+    emojiQuery,
+    activeSuggestions,
+    filledUndoState,
+    removedSuggestionTexts,
+    completionCandidates,
+  ]);
 
   const runningControlChips = useMemo(
     () => (isRunning ? buildRunningSuggestionChips(lang) : []),
@@ -1601,8 +1731,136 @@ export const Composer: React.FC<ComposerProps> = ({
       mentionCandidates.length === 0 &&
       slashCandidates.length === 0 &&
       emojiCandidates.length === 0 &&
-      ((draft.text.trim().length === 0 && suggestionsShimmerVisible && suggestions.length === 0) ||
+      ((draft.text.trim().length === 0 && suggestionsShimmerVisible && activeSuggestions.length === 0) ||
         localMatchedSuggestions.length > 0));
+
+  const fillSuggestionIntoDraft = useCallback(
+    (chip: SuggestionChipItem) => {
+      const previousText = draftTextRef.current;
+      const undoBase =
+        filledUndoState && filledUndoState.filledText === previousText
+          ? filledUndoState.previousText
+          : previousText;
+      setFilledUndoState({ previousText: undoBase, filledText: chip.text });
+      setPreviewChip(null);
+      setGhostCompletion('');
+      setDraftText(agent.id, chip.text);
+      setCaretPos(chip.text.length);
+      setCaretAtEnd(true);
+      if (!showRunningChipsBar) {
+        const shownTexts = activeSuggestions.map((s) => s.text);
+        void api
+          .sendSuggestionFeedback({
+            agentId: agent.id,
+            action: 'tap',
+            text: chip.text,
+            shown: shownTexts,
+          })
+          .catch(() => undefined);
+      }
+      requestAnimationFrame(() => {
+        const el = textareaRef.current;
+        if (el) {
+          el.focus({ preventScroll: true });
+          el.setSelectionRange(chip.text.length, chip.text.length);
+        }
+      });
+    },
+    [agent.id, activeSuggestions, filledUndoState, setDraftText, showRunningChipsBar],
+  );
+
+  const sendSuggestionDirectly = useCallback(
+    (chip: SuggestionChipItem) => {
+      setPreviewChip(null);
+      setFilledUndoState(null);
+      if (hasUploading) {
+        fillSuggestionIntoDraft(chip);
+        return;
+      }
+      if (!showRunningChipsBar) {
+        const shownTexts = activeSuggestions.map((s) => s.text);
+        void api
+          .sendSuggestionFeedback({
+            agentId: agent.id,
+            action: 'tap',
+            text: chip.text,
+            shown: shownTexts,
+          })
+          .catch(() => undefined);
+        setSuggestions((prev) => prev.filter((s) => s.text !== chip.text));
+        setSuggestionsSuppressed(true);
+      }
+      suppressNextFocusRestoreRef.current = true;
+      setDraftText(agent.id, chip.text);
+      void submitDraft(chip.text);
+      textareaRef.current?.focus({ preventScroll: true });
+      queueMicrotask(() => {
+        suppressNextFocusRestoreRef.current = false;
+      });
+    },
+    [agent.id, activeSuggestions, fillSuggestionIntoDraft, hasUploading, setDraftText, showRunningChipsBar, submitDraft],
+  );
+
+  const removeSingleSuggestion = useCallback(
+    (chip: SuggestionChipItem) => {
+      setPreviewChip(null);
+      setRemovedSuggestionTexts((prev) => (prev.includes(chip.text) ? prev : [...prev, chip.text]));
+      if (filledUndoState?.filledText === chip.text) {
+        setFilledUndoState(null);
+      }
+      if (!showRunningChipsBar) {
+        void api
+          .sendSuggestionFeedback({
+            agentId: agent.id,
+            action: 'dismiss',
+            text: chip.text,
+            shown: activeSuggestions.map((s) => s.text),
+          })
+          .catch(() => undefined);
+      }
+    },
+    [agent.id, activeSuggestions, filledUndoState, showRunningChipsBar],
+  );
+
+  const refreshSuggestionsBatch = useCallback(() => {
+    if (suggestionsRefreshing || showRunningChipsBar) return;
+    setPreviewChip(null);
+    const exclude = suggestions.filter((s) => s.kind !== 'phrase').map((s) => s.text);
+    fetchSuggestions({ background: false, refresh: true, excludeSuggestions: exclude }, { current: false });
+  }, [fetchSuggestions, showRunningChipsBar, suggestions, suggestionsRefreshing]);
+
+  const undoFilledSuggestion = useCallback(() => {
+    if (!filledUndoState) return;
+    const prev = filledUndoState.previousText;
+    setFilledUndoState(null);
+    setDraftText(agent.id, prev);
+    setCaretPos(prev.length);
+    requestAnimationFrame(() => {
+      const el = textareaRef.current;
+      if (el) {
+        el.focus({ preventScroll: true });
+        el.setSelectionRange(prev.length, prev.length);
+      }
+    });
+  }, [agent.id, filledUndoState, setDraftText]);
+
+  const dismissSuggestionsBar = useCallback(() => {
+    setPreviewChip(null);
+    if (showRunningChipsBar) {
+      setRunningChipsDismissed(true);
+      return;
+    }
+    setSuggestionsDismissed(true);
+    writeSuggestionsDismissedAt(hostId, agent.id, Date.now());
+    void api
+      .sendSuggestionFeedback({
+        agentId: agent.id,
+        action: 'dismiss',
+        text: '',
+        shown: activeSuggestions.map((s) => s.text),
+      })
+      .catch(() => undefined);
+  }, [activeSuggestions, agent.id, hostId, showRunningChipsBar]);
 
   useEffect(() => {
     setComposerSuggestionsVisible(showSuggestionsBar);
@@ -1721,6 +1979,7 @@ export const Composer: React.FC<ComposerProps> = ({
         if (!e.currentTarget.contains(e.relatedTarget as Node | null)) {
           setComposerFocused(false);
           setSuggestionsSuppressed(false);
+          setPreviewChip(null);
         }
       }}
       onDragOver={(e) => {
@@ -1764,13 +2023,122 @@ export const Composer: React.FC<ComposerProps> = ({
               {steerAckText}
             </div>
           )}
-          {/* Suggestions bar (desktop wheel/drag/chevron horizontal scroll + monochrome pills) */}
+          {/* Full-text suggestion preview popover (opened via Long-press or Right-click) */}
+          {showSuggestionsBar && previewChip && (
+            <div
+              data-testid="suggestion-preview-popover"
+              onMouseDown={(e) => e.preventDefault()}
+              className="rok-composer-overlay pointer-events-auto self-start max-w-full sm:max-w-[460px] rounded-[16px] border border-[var(--rok-border)] bg-[var(--rok-bg-card)] shadow-[0_12px_32px_rgba(0,0,0,0.16)] p-3 flex flex-col gap-2.5"
+            >
+              <div className="flex items-center justify-between gap-2">
+                <span className="inline-flex items-center gap-1 text-[11px] font-semibold text-[var(--rok-text-secondary)]">
+                  {previewChip.kind === 'phrase' ? (
+                    <Zap className="w-3 h-3 text-[#1D6CE0]" />
+                  ) : (
+                    <Sparkles className="w-3 h-3 text-[var(--rok-text-muted)]" />
+                  )}
+                  {previewChip.kind === 'phrase'
+                    ? bi('常用语', 'Quick phrase', lang)
+                    : previewChip.kind === 'frequent'
+                      ? bi('历史高频', 'Frequent', lang)
+                      : bi('智能建议全文', 'Full suggestion', lang)}
+                </span>
+                <button
+                  type="button"
+                  data-testid="suggestion-preview-close"
+                  aria-label={bi('关闭预览', 'Close preview', lang)}
+                  onClick={() => setPreviewChip(null)}
+                  className="w-5 h-5 rounded-full hover:bg-[var(--rok-bg-surface-2)] text-[var(--rok-text-muted)] hover:text-[var(--rok-text-primary)] flex items-center justify-center cursor-pointer"
+                >
+                  <X className="w-3.5 h-3.5" />
+                </button>
+              </div>
+              <p
+                data-testid="suggestion-preview-text"
+                className="text-[13.5px] leading-[1.5] text-[var(--rok-text-primary)] whitespace-pre-wrap break-words select-text"
+              >
+                {previewChip.text}
+              </p>
+              <div className="flex flex-wrap items-center gap-1.5">
+                <button
+                  type="button"
+                  data-testid="suggestion-preview-insert"
+                  onClick={() => fillSuggestionIntoDraft(previewChip)}
+                  className="h-7 px-2.5 rounded-full bg-[var(--rok-accent)] text-[var(--rok-accent-text)] text-[12px] font-semibold inline-flex items-center gap-1 cursor-pointer hover:opacity-90 transition"
+                >
+                  <Check className="w-3 h-3" />
+                  <span>{bi('填入编辑', 'Insert', lang)}</span>
+                </button>
+                <button
+                  type="button"
+                  data-testid="suggestion-preview-send"
+                  onClick={() => sendSuggestionDirectly(previewChip)}
+                  className="h-7 px-2.5 rounded-full bg-[var(--rok-bg-surface-2)] text-[var(--rok-text-primary)] text-[12px] font-medium inline-flex items-center gap-1 cursor-pointer hover:bg-[var(--rok-quaternary-fill)] transition"
+                >
+                  <Send className="w-3 h-3" />
+                  <span>{bi('直接发送', 'Send', lang)}</span>
+                </button>
+                {!showRunningChipsBar && previewChip.kind !== 'phrase' && (
+                  <button
+                    type="button"
+                    data-testid="suggestion-preview-swap"
+                    onClick={refreshSuggestionsBatch}
+                    className="h-7 px-2.5 rounded-full bg-[var(--rok-bg-surface-2)] text-[var(--rok-text-secondary)] hover:text-[var(--rok-text-primary)] text-[12px] font-medium inline-flex items-center gap-1 cursor-pointer transition"
+                  >
+                    <RotateCcw className="w-3 h-3" />
+                    <span>{bi('换一批', 'Refresh', lang)}</span>
+                  </button>
+                )}
+                <button
+                  type="button"
+                  data-testid="suggestion-preview-remove"
+                  onClick={() => removeSingleSuggestion(previewChip)}
+                  className="h-7 px-2.5 rounded-full bg-[var(--rok-bg-surface-2)] text-[var(--rok-text-muted)] hover:text-[var(--rok-danger)] text-[12px] font-medium inline-flex items-center gap-1 cursor-pointer transition"
+                >
+                  <Trash2 className="w-3 h-3" />
+                  <span>{bi('移除', 'Remove', lang)}</span>
+                </button>
+              </div>
+            </div>
+          )}
+
+          {/* Suggestions bar (tap to fill, double-click to send, long-press/right-click preview, expand wrap, refresh, undo, swipe gestures) */}
           {showSuggestionsBar && (
             <div
               data-testid="suggestions-bar"
-              className="rok-composer-overlay pointer-events-auto relative flex items-center gap-1.5 min-h-[28px] bg-gradient-to-t from-[var(--rok-bg-paper)] from-65% via-[var(--rok-bg-paper)]/95 to-transparent pt-2.5 pb-2 -mb-2 -mx-2 px-2"
+              onMouseDown={(e) => {
+                // Keep composer focused while interacting with suggestion controls
+                if ((e.target as HTMLElement).closest('button')) {
+                  e.preventDefault();
+                }
+              }}
+              onPointerDown={(e) => {
+                if (e.pointerType !== 'touch') return;
+                suggestionsBarSwipeRef.current = { startX: e.clientX, startY: e.clientY, active: true };
+              }}
+              onPointerMove={(e) => {
+                const s = suggestionsBarSwipeRef.current;
+                if (!s || !s.active) return;
+                const dx = e.clientX - s.startX;
+                const dy = e.clientY - s.startY;
+                if (dy > 32 && dy > Math.abs(dx) * 1.4) {
+                  s.active = false;
+                  dismissSuggestionsBar();
+                }
+              }}
+              onPointerUp={() => {
+                suggestionsBarSwipeRef.current = null;
+              }}
+              onPointerCancel={() => {
+                suggestionsBarSwipeRef.current = null;
+              }}
+              className={
+                suggestionsExpanded
+                  ? 'rok-composer-overlay pointer-events-auto relative flex items-start gap-1.5 min-h-[28px] rounded-[16px] bg-[var(--rok-bg-paper)] border border-[var(--rok-border-subtle)] shadow-[0_8px_24px_rgba(0,0,0,0.08)] p-2 mb-1'
+                  : 'rok-composer-overlay pointer-events-auto relative flex items-center gap-1.5 min-h-[28px] bg-gradient-to-t from-[var(--rok-bg-paper)] from-65% via-[var(--rok-bg-paper)]/95 to-transparent pt-2.5 pb-2 -mb-2 -mx-2 px-2'
+              }
             >
-              {suggestionsOverflow.left && (
+              {!suggestionsExpanded && suggestionsOverflow.left && (
                 <button
                   type="button"
                   data-testid="suggestions-scroll-left"
@@ -1787,6 +2155,7 @@ export const Composer: React.FC<ComposerProps> = ({
                 ref={suggestionsScrollRef}
                 data-testid="suggestions-scroll-track"
                 onWheel={(e) => {
+                  if (suggestionsExpanded) return;
                   const el = e.currentTarget;
                   if (el.scrollWidth <= el.clientWidth + 1) return;
                   const delta = Math.abs(e.deltaY) > Math.abs(e.deltaX) ? e.deltaY : e.deltaX;
@@ -1798,7 +2167,7 @@ export const Composer: React.FC<ComposerProps> = ({
                   }
                 }}
                 onPointerDown={(e) => {
-                  if (e.button !== 0 || e.pointerType === 'touch') return;
+                  if (suggestionsExpanded || e.button !== 0 || e.pointerType === 'touch') return;
                   suggestionsDraggedRef.current = false;
                   suggestionsDragRef.current = {
                     startX: e.clientX,
@@ -1827,79 +2196,131 @@ export const Composer: React.FC<ComposerProps> = ({
                 onPointerLeave={() => {
                   suggestionsDragRef.current = null;
                 }}
-                className="flex-1 min-w-0 flex flex-nowrap items-center gap-1.5 overflow-x-auto rok-no-scrollbar py-0.5 scroll-smooth select-none"
+                className={
+                  suggestionsExpanded
+                    ? 'flex-1 min-w-0 flex flex-wrap items-start gap-1.5 py-0.5 select-none max-h-[140px] overflow-y-auto'
+                    : 'flex-1 min-w-0 flex flex-nowrap items-center gap-1.5 overflow-x-auto rok-no-scrollbar py-0.5 scroll-smooth select-none'
+                }
               >
-                {!showRunningChipsBar && suggestionsShimmerVisible && suggestions.length === 0 ? (
+                {!showRunningChipsBar && suggestionsShimmerVisible && activeSuggestions.length === 0 ? (
                   [1, 2, 3].map((k) => (
                     <div key={k} className="h-[26px] w-24 rounded-full rok-shimmer shrink-0" />
                   ))
                 ) : (
                   displayedSuggestions.map((chip, idx) => {
                     const isPhrase = chip.kind === 'phrase';
+                    const isFilled =
+                      filledUndoState !== null &&
+                      filledUndoState.filledText === chip.text &&
+                      draft.text === chip.text;
+                    const clearChipTimer = () => {
+                      if (chipGestureRef.current?.timer) {
+                        clearTimeout(chipGestureRef.current.timer);
+                      }
+                    };
                     return (
                       <button
                         key={`${chip.kind}-${chip.text}-${idx}`}
                         type="button"
                         data-testid={`suggestion-chip-${idx}`}
                         data-suggestion-type={isPhrase ? 'phrase' : 'ai'}
-                        title={chip.text}
+                        data-suggestion-filled={isFilled ? 'true' : undefined}
+                        title={`${chip.text}\n${bi('单击填入 · 双击发送 · 右键/长按查看全文', 'Click to fill · Double-click to send · Right-click/hold to preview', lang)}`}
+                        onContextMenu={(e) => {
+                          e.preventDefault();
+                          clearChipTimer();
+                          setPreviewChip(chip);
+                        }}
+                        onPointerDown={(e) => {
+                          if (e.button !== 0 && e.pointerType !== 'touch') return;
+                          clearChipTimer();
+                          const state = {
+                            timer: null as ReturnType<typeof setTimeout> | null,
+                            startX: e.clientX,
+                            startY: e.clientY,
+                            pointerType: e.pointerType,
+                            longPressed: false,
+                            swipedUp: false,
+                          };
+                          state.timer = setTimeout(() => {
+                            state.longPressed = true;
+                            setPreviewChip(chip);
+                          }, 420);
+                          chipGestureRef.current = state;
+                        }}
+                        onPointerMove={(e) => {
+                          const g = chipGestureRef.current;
+                          if (!g) return;
+                          const dx = e.clientX - g.startX;
+                          const dy = e.clientY - g.startY;
+                          if (Math.hypot(dx, dy) > 8) {
+                            clearChipTimer();
+                          }
+                          if (g.pointerType === 'touch' && !g.swipedUp && dy < -28 && Math.abs(dy) > Math.abs(dx) * 1.3) {
+                            g.swipedUp = true;
+                            clearChipTimer();
+                            removeSingleSuggestion(chip);
+                          }
+                        }}
+                        onPointerUp={() => {
+                          clearChipTimer();
+                        }}
+                        onPointerCancel={() => {
+                          clearChipTimer();
+                          chipGestureRef.current = null;
+                        }}
+                        onDoubleClick={(e) => {
+                          e.preventDefault();
+                          clearChipTimer();
+                          sendSuggestionDirectly(chip);
+                        }}
                         onClick={(e) => {
                           if (suggestionsDraggedRef.current) {
                             e.preventDefault();
                             return;
                           }
-                          if (!showRunningChipsBar) {
-                            const shownTexts = suggestions.map((s) => s.text);
-                            void api
-                              .sendSuggestionFeedback({
-                                agentId: agent.id,
-                                action: 'tap',
-                                text: chip.text,
-                                shown: shownTexts,
-                              })
-                              .catch(() => undefined);
-                          }
-                          if (e.shiftKey || e.altKey || hasUploading) {
-                            setDraftText(agent.id, chip.text);
-                            textareaRef.current?.focus({ preventScroll: true });
+                          const g = chipGestureRef.current;
+                          chipGestureRef.current = null;
+                          if (g?.longPressed || g?.swipedUp) {
+                            e.preventDefault();
                             return;
                           }
-                          if (!showRunningChipsBar) {
-                            setSuggestions((prev) => prev.filter((s) => s.text !== chip.text));
-                            setSuggestionsSuppressed(true);
-                          }
-                          suppressNextFocusRestoreRef.current = true;
-                          setDraftText(agent.id, chip.text);
-                          void submitDraft(chip.text);
-                          textareaRef.current?.focus({ preventScroll: true });
-                          queueMicrotask(() => {
-                            suppressNextFocusRestoreRef.current = false;
-                          });
+                          fillSuggestionIntoDraft(chip);
                         }}
-                        className={`rok-chip-in h-[26px] max-w-[280px] px-2.5 rounded-full border text-[12px] font-medium tracking-normal whitespace-nowrap inline-flex items-center gap-1.5 shrink-0 transition cursor-pointer ${
-                          isPhrase
-                            ? 'bg-[#EBF4FF] border-[#D6E8FF] text-[#1D6CE0] hover:bg-[#DCEBFF] dark:bg-[#1D6CE0]/18 dark:border-[#1D6CE0]/30 dark:text-[#7AB8FF] dark:hover:bg-[#1D6CE0]/26'
-                            : 'bg-[var(--rok-bg-card)] border-[var(--rok-border-subtle)] text-[var(--rok-text-primary)] hover:bg-[var(--rok-bg-surface-2)]'
+                        className={`rok-chip-in ${
+                          suggestionsExpanded
+                            ? 'h-auto min-h-[26px] max-w-full py-1 px-2.5 rounded-[14px] whitespace-normal text-left items-start'
+                            : 'h-[26px] max-w-[300px] px-2.5 rounded-full whitespace-nowrap items-center shrink-0'
+                        } border text-[12px] font-medium tracking-normal inline-flex gap-1.5 transition cursor-pointer ${
+                          isFilled
+                            ? 'bg-[#EBF4FF] border-[#1D6CE0] text-[#1D6CE0] ring-1 ring-[#1D6CE0]/25 dark:bg-[#1D6CE0]/22 dark:border-[#7AB8FF] dark:text-[#7AB8FF]'
+                            : isPhrase
+                              ? 'bg-[#EBF4FF] border-[#D6E8FF] text-[#1D6CE0] hover:bg-[#DCEBFF] dark:bg-[#1D6CE0]/18 dark:border-[#1D6CE0]/30 dark:text-[#7AB8FF] dark:hover:bg-[#1D6CE0]/26'
+                              : 'bg-[var(--rok-bg-card)] border-[var(--rok-border-subtle)] text-[var(--rok-text-primary)] hover:bg-[var(--rok-bg-surface-2)]'
                         }`}
                       >
-                        {isPhrase ? (
+                        {isFilled ? (
+                          <Check className="w-3 h-3 shrink-0 text-[var(--rok-blue-accent)] mt-[1px]" />
+                        ) : isPhrase ? (
                           <Zap
                             data-testid="suggestion-icon-bolt"
-                            className="w-3 h-3 shrink-0 text-current"
+                            className="w-3 h-3 shrink-0 text-current mt-[1px]"
                           />
                         ) : (
                           <Sparkles
                             data-testid="suggestion-icon-sparkle"
-                            className="w-3 h-3 shrink-0 text-[var(--rok-text-muted)]"
+                            className="w-3 h-3 shrink-0 text-[var(--rok-text-muted)] mt-[1px]"
                           />
                         )}
-                        <span className="truncate">{chip.text}</span>
+                        <span className={suggestionsExpanded ? 'break-words leading-[1.35]' : 'truncate'}>
+                          {chip.text}
+                        </span>
                       </button>
                     );
                   })
                 )}
               </div>
-              {suggestionsOverflow.right && (
+              {!suggestionsExpanded && suggestionsOverflow.right && (
                 <button
                   type="button"
                   data-testid="suggestions-scroll-right"
@@ -1912,26 +2333,65 @@ export const Composer: React.FC<ComposerProps> = ({
                   <ChevronRight className="w-3.5 h-3.5" />
                 </button>
               )}
+              {filledUndoState && (
+                <button
+                  type="button"
+                  data-testid="suggestions-undo-btn"
+                  aria-label={bi('撤销填入', 'Undo fill', lang)}
+                  title={bi('撤销刚刚填入的建议', 'Undo inserted suggestion', lang)}
+                  onClick={undoFilledSuggestion}
+                  className="h-6 px-2 rounded-full bg-[var(--rok-bg-card)]/95 border border-[var(--rok-border)] text-[11px] font-medium text-[var(--rok-text-secondary)] hover:text-[var(--rok-text-primary)] inline-flex items-center gap-1 shrink-0 cursor-pointer transition-colors"
+                >
+                  <Undo2 className="w-3 h-3" />
+                  <span>{bi('撤销', 'Undo', lang)}</span>
+                </button>
+              )}
+              {!showRunningChipsBar && (
+                <>
+                  <button
+                    type="button"
+                    data-testid="suggestions-expand-btn"
+                    aria-label={
+                      suggestionsExpanded
+                        ? bi('收起多行显示', 'Collapse full text', lang)
+                        : bi('展开查看建议全文', 'Expand full suggestion text', lang)
+                    }
+                    title={
+                      suggestionsExpanded
+                        ? bi('收起为单行', 'Single-row strip', lang)
+                        : bi('展开全部建议全文', 'Expand full text', lang)
+                    }
+                    onClick={() => setSuggestionsExpanded((v) => !v)}
+                    className={`w-6 h-6 rounded-full border flex items-center justify-center shrink-0 cursor-pointer transition-colors ${
+                      suggestionsExpanded
+                        ? 'bg-[#EBF4FF] border-[#1D6CE0]/45 text-[#1D6CE0] dark:bg-[#1D6CE0]/22 dark:border-[#7AB8FF]/45 dark:text-[#7AB8FF]'
+                        : 'bg-[var(--rok-bg-card)]/90 border-[var(--rok-border-subtle)] text-[#8e8e93] hover:text-[var(--rok-text-primary)]'
+                    }`}
+                  >
+                    {suggestionsExpanded ? (
+                      <ChevronsDownUp className="w-3.5 h-3.5" />
+                    ) : (
+                      <ChevronsUpDown className="w-3.5 h-3.5" />
+                    )}
+                  </button>
+                  <button
+                    type="button"
+                    data-testid="suggestions-refresh-btn"
+                    disabled={suggestionsRefreshing}
+                    aria-label={bi('换一批建议', 'Refresh suggestions', lang)}
+                    title={bi('换一批建议', 'Refresh suggestions', lang)}
+                    onClick={refreshSuggestionsBatch}
+                    className="w-6 h-6 rounded-full bg-[var(--rok-bg-card)]/90 border border-[var(--rok-border-subtle)] flex items-center justify-center text-[#8e8e93] hover:text-[var(--rok-text-primary)] shrink-0 cursor-pointer transition-colors disabled:opacity-50"
+                  >
+                    <RotateCcw className={`w-3.5 h-3.5 ${suggestionsRefreshing ? 'animate-spin' : ''}`} />
+                  </button>
+                </>
+              )}
               <button
                 type="button"
                 data-testid="suggestions-dismiss-btn"
                 aria-label={bi('收起建议', 'Dismiss suggestions', lang)}
-                onClick={() => {
-                  if (showRunningChipsBar) {
-                    setRunningChipsDismissed(true);
-                    return;
-                  }
-                  setSuggestionsDismissed(true);
-                  writeSuggestionsDismissedAt(hostId, agent.id, Date.now());
-                  void api
-                    .sendSuggestionFeedback({
-                      agentId: agent.id,
-                      action: 'dismiss',
-                      text: '',
-                      shown: suggestions.map((s) => s.text),
-                    })
-                    .catch(() => undefined);
-                }}
+                onClick={dismissSuggestionsBar}
                 className="w-6 h-6 rounded-full bg-[var(--rok-bg-card)]/90 border border-[var(--rok-border-subtle)] flex items-center justify-center text-[#8e8e93] hover:text-[var(--rok-text-primary)] shrink-0 cursor-pointer transition-colors"
               >
                 <X className="w-3.5 h-3.5" />
@@ -2606,8 +3066,17 @@ export const Composer: React.FC<ComposerProps> = ({
                 setSuggestionsDismissed(false);
                 writeSuggestionsDismissedAt(hostId, agent.id, 0);
               }
-              if (!isRunning && draft.text.trim().length === 0 && (suggestions.length === 0 || wasDismissed)) {
-                fetchSuggestions(false, { current: false });
+              if (
+                !isRunning &&
+                !lastEntryStreaming &&
+                inFlightSuggestionKeyRef.current !== suggestionFetchKey &&
+                draft.text.trim().length === 0 &&
+                (suggestions.length === 0 ||
+                  wasDismissed ||
+                  ['busy', 'fallback', 'model-error', 'model-unavailable'].includes(suggestionsSourceRef.current) ||
+                  (entries.length > 0 && !suggestions.some((s) => s.kind === 'ai' || s.kind === 'frequent')))
+              ) {
+                fetchSuggestions({ background: false }, { current: false });
               }
             }}
             onChange={(e) => {

@@ -2161,10 +2161,16 @@ public actor RokBotHTTPClient {
         lastEntryId: String? = nil,
         locale: String? = nil,
         prefetch: Bool = false,
-        quotes: [(String, String)] = []
+        quotes: [(String, String)] = [],
+        refresh: Bool = false,
+        excludeSuggestions: [String] = []
     ) async throws -> JSONValue {
         var body: [String: JSONValue] = ["agentId": .string(agentId)]
         if prefetch { body["prefetch"] = .bool(true) }
+        if refresh { body["refresh"] = .bool(true) }
+        if !excludeSuggestions.isEmpty {
+            body["excludeSuggestions"] = .array(excludeSuggestions.map(JSONValue.string))
+        }
         if let lastEntryId, !lastEntryId.isEmpty { body["lastEntryId"] = .string(lastEntryId) }
         if let locale, !locale.isEmpty { body["locale"] = .string(locale) }
         if !quotes.isEmpty {

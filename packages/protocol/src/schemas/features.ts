@@ -817,8 +817,20 @@ export const SuggestionsResponseSchema = z.object({
   agentId: z.string(),
   requestId: z.string(),
   historyId: z.string(),
+  contextDigest: z.string().optional(),
 });
 export type SuggestionsResponse = z.infer<typeof SuggestionsResponseSchema>;
+
+export const SuggestionQuoteInputSchema = z.union([
+  z.string(),
+  z
+    .object({
+      id: z.string().optional(),
+      text: z.string().optional(),
+      excerpt: z.string().optional(),
+    })
+    .passthrough(),
+]);
 
 export const SuggestionsRequestSchema = z.object({
   agentId: z.string().min(1),
@@ -826,7 +838,10 @@ export const SuggestionsRequestSchema = z.object({
   locale: z.string().optional(),
   requestId: z.string().optional(),
   prefetch: z.boolean().optional(),
-  quotes: z.array(z.string()).optional(),
+  refresh: z.boolean().optional(),
+  force: z.boolean().optional(),
+  excludeSuggestions: z.array(z.string()).optional(),
+  quotes: z.array(SuggestionQuoteInputSchema).optional(),
   recentMessages: z.array(z.record(z.string(), z.unknown())).optional(),
 }).passthrough();
 export type SuggestionsRequest = z.infer<typeof SuggestionsRequestSchema>;

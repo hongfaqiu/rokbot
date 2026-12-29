@@ -7,7 +7,20 @@ import { stripThinkTagBlocks } from '../../../kernel/providers/think-tag-filter.
 import { badRequest, HttpError, notFound, readJson, sendJson } from '../../../util/http.js';
 import { sha256Hex, uuid } from '../../../util/ids.js';
 
-import { enforceMemberMediaQuota, suggestionsMemoryCache, sanitizeUserVoiceText, getUserSuggestionsSettings, buildSmartSuggestions, buildSmartCompletion, normalizeDeletableText, type LocalRouteContext } from './helpers.js';
+import {
+  enforceMemberMediaQuota,
+  suggestionsMemoryCache,
+  inFlightSuggestionPromises,
+  getUserSuggestionsSettings,
+  buildSmartSuggestions,
+  buildSmartCompletion,
+  normalizeDeletableText,
+  normalizeSuggestionQuotes,
+  extractSuggestionContext,
+  buildSuggestionPromptMessages,
+  parseSuggestionArray,
+  type LocalRouteContext,
+} from './helpers.js';
 
 export async function handleLocalSuggestionsMessagesRoutes(ctx: LocalRouteContext): Promise<boolean> {
   const { req, res, url, pathname, method, auth, deps } = ctx;
@@ -20,67 +33,99 @@ export async function handleLocalSuggestionsMessagesRoutes(ctx: LocalRouteContex
     const agentRec = agentId ? deps.auth.assertAgentAccess(auth, agentId) : null;
     const requestId = typeof body.requestId === 'string' ? body.requestId : uuid();
     const lang = typeof body.locale === 'string' && body.locale.trim() ? body.locale.trim() : 'en';
-    const quotes = Array.isArray(body.quotes) ? body.quotes.map(String).filter(Boolean).slice(0, 8) : [];
+    const quotes = normalizeSuggestionQuotes(body.quotes);
+    const forceRefresh = body.refresh === true || body.force === true;
+    const excludeSuggestions = Array.isArray(body.excludeSuggestions)
+      ? body.excludeSuggestions.map(String).map((s) => s.trim()).filter(Boolean).slice(0, 8)
+      : [];
     const cfg = getUserSuggestionsSettings(deps.db, auth.user.id);
     const phrases = cfg.quickPhrases;
 
-    // Extract recent transcript context + lastEntryId for cache key
-    const tail = agentId ? deps.db.getTranscriptTail(agentId, undefined, 12).entries : [];
+    // Extract recent dialogue turns (skipping tool calls/branched entries) & content-aware digest for cache key
+    const tail = agentId ? deps.db.getTranscriptTail(agentId, undefined, 24).entries : [];
+    const extracted = extractSuggestionContext(tail, body.recentMessages);
     const lastEntryId =
+      extracted.lastDialogueId ||
       (typeof body.lastEntryId === 'string' && body.lastEntryId.trim()) ||
       (tail.length > 0 ? String(tail[tail.length - 1]?.id ?? '') : '');
-    const lastContextText = tail
-      .slice(-4)
-      .map((e) => {
-        if (e.kind === 'message') return String((e as { content?: string }).content ?? '');
-        if (e.kind === 'send-message') {
-          const m = (e as { message?: Record<string, unknown> }).message;
-          return String(m?.content ?? m?.text ?? '');
+    const quoteHash = sha256Hex(quotes.map((q) => `${q.id}:${q.text}`).join('\0')).slice(0, 12);
+    const contextDigest = sha256Hex(
+      `${extracted.lastDialogueDigest}\0${extracted.formattedTranscript}\0${quoteHash}`,
+    ).slice(0, 16);
+    const cacheKey = `${auth.user.id}:${agentId}:${lastEntryId}:${contextDigest}:${lang}`;
+    const hasRealModel = !deps.router.isDemoForced() && deps.router.hasRealConfiguredKey();
+
+    const runSuggestionGeneration = async (
+      excludes: string[],
+      allowFallbackCache: boolean,
+    ): Promise<{ aiSuggestions: string[]; source: 'model' | 'fallback' }> => {
+      let aiSuggestions: string[] = [];
+      let source: 'model' | 'fallback' = 'model';
+      if (hasRealModel) {
+        try {
+          let raw = '';
+          const messages = buildSuggestionPromptMessages({
+            lang,
+            agent: agentRec,
+            transcript: extracted.formattedTranscript,
+            quotes,
+            excludeSuggestions: excludes,
+          });
+          for await (const { event } of deps.router.streamWithFallback(
+            agentId || 'main',
+            {
+              messages,
+              maxOutputTokens: 160,
+              signal: AbortSignal.timeout(8000),
+            },
+            'suggestions',
+          )) {
+            if (event.type === 'discard-prefix-as-reasoning') raw = '';
+            else if (event.type === 'text') raw += event.delta;
+          }
+          aiSuggestions = parseSuggestionArray(stripThinkTagBlocks(raw));
+        } catch {
+          aiSuggestions = [];
         }
-        return '';
-      })
-      .filter(Boolean)
-      .join(' ');
-    const quoteHash = sha256Hex(quotes.join('\0')).slice(0, 12);
-    const cacheKey = `${auth.user.id}:${agentId}:${lastEntryId}:${quoteHash}:${lang}`;
+      }
+      if (aiSuggestions.length === 0) {
+        aiSuggestions = buildSmartSuggestions(lang, agentRec, extracted.plainContextText, quotes);
+        source = hasRealModel ? 'fallback' : 'model';
+      }
+      if (source === 'model' || allowFallbackCache) {
+        suggestionsMemoryCache.set(cacheKey, {
+          expiresAtMs: Date.now() + 5 * 60_000,
+          aiSuggestions,
+          source,
+        });
+      }
+      return { aiSuggestions, source };
+    };
+
+    const getOrStartSharedGeneration = () => {
+      const existing = inFlightSuggestionPromises.get(cacheKey);
+      if (existing) return existing;
+      const promise = runSuggestionGeneration([], false).finally(() => {
+        if (inFlightSuggestionPromises.get(cacheKey) === promise) {
+          inFlightSuggestionPromises.delete(cacheKey);
+        }
+      });
+      inFlightSuggestionPromises.set(cacheKey, promise);
+      return promise;
+    };
 
     if (body.prefetch === true) {
       if (cfg.enabled && cfg.aiEnabled && !(agentRec?.isRunning || agentRec?.isComposingMessage)) {
-        const computed = buildSmartSuggestions(lang, agentRec, lastContextText, quotes);
-        suggestionsMemoryCache.set(cacheKey, { expiresAtMs: Date.now() + 5 * 60_000, aiSuggestions: computed });
-        if (!deps.router.isDemoForced() && deps.router.hasRealConfiguredKey()) {
-          void (async () => {
-            try {
-              let raw = '';
-              for await (const { event } of deps.router.streamWithFallback(
-                agentId || 'main',
-                {
-                  messages: [
-                    {
-                      role: 'system',
-                      content: `Generate 3 concise next-turn reply suggestions written in the USER's voice (what the user might type next, NOT assistant offers). Language: ${lang}. Return ONLY a JSON array of 3 strings.`,
-                    },
-                    { role: 'user', content: `Recent context:\n${lastContextText || '(new conversation)'}\nQuotes: ${quotes.join('; ')}` },
-                  ],
-                  signal: AbortSignal.timeout(4000),
-                },
-                'suggestions',
-              )) {
-                if (event.type === 'discard-prefix-as-reasoning') raw = '';
-                else if (event.type === 'text') raw += event.delta;
-              }
-              const m = /\[[\s\S]*\]/.exec(stripThinkTagBlocks(raw));
-              if (m) {
-                const arr = JSON.parse(m[0]) as unknown[];
-                const cleaned = arr.map((x) => sanitizeUserVoiceText(String(x ?? ''))).filter(Boolean).slice(0, 3);
-                if (cleaned.length > 0) {
-                  suggestionsMemoryCache.set(cacheKey, { expiresAtMs: Date.now() + 5 * 60_000, aiSuggestions: cleaned });
-                }
-              }
-            } catch {
-              // ignore background prefetch errors
-            }
-          })();
+        if (!hasRealModel) {
+          const computed = buildSmartSuggestions(lang, agentRec, extracted.plainContextText, quotes);
+          suggestionsMemoryCache.set(cacheKey, {
+            expiresAtMs: Date.now() + 5 * 60_000,
+            aiSuggestions: computed,
+            source: 'model',
+          });
+        } else {
+          // Do not poison cache with generic fallback before real LLM generation completes.
+          void getOrStartSharedGeneration().catch(() => undefined);
         }
       }
       sendJson(res, 202, { accepted: true, agentId, requestId });
@@ -107,45 +152,21 @@ export async function handleLocalSuggestionsMessagesRoutes(ctx: LocalRouteContex
       source = 'busy';
     } else if (cfg.aiEnabled) {
       const hit = suggestionsMemoryCache.get(cacheKey);
-      if (hit && hit.expiresAtMs > Date.now()) {
+      if (!forceRefresh && hit && hit.expiresAtMs > Date.now() && (hit.source ?? 'model') === 'model') {
         aiSuggestions = hit.aiSuggestions;
         cached = true;
+        source = hit.source ?? 'model';
+      } else if (forceRefresh) {
+        const effectiveExcludes =
+          excludeSuggestions.length > 0 ? excludeSuggestions : (hit?.aiSuggestions ?? []);
+        const generated = await runSuggestionGeneration(effectiveExcludes, false);
+        aiSuggestions = generated.aiSuggestions;
+        source = generated.source;
       } else {
-        if (!deps.router.isDemoForced() && deps.router.hasRealConfiguredKey()) {
-          try {
-            let raw = '';
-            for await (const { event } of deps.router.streamWithFallback(
-              agentId || 'main',
-              {
-                messages: [
-                  {
-                    role: 'system',
-                    content: `Generate 3 concise next-turn reply suggestions written in the USER's voice (what the user might type next, NOT assistant offers). Language: ${lang}. Return ONLY a JSON array of 3 strings.`,
-                  },
-                  { role: 'user', content: `Recent context:\n${lastContextText || '(new conversation)'}\nQuotes: ${quotes.join('; ')}` },
-                ],
-                signal: AbortSignal.timeout(4000),
-              },
-              'suggestions',
-            )) {
-              if (event.type === 'discard-prefix-as-reasoning') raw = '';
-              else if (event.type === 'text') raw += event.delta;
-            }
-            const m = /\[[\s\S]*\]/.exec(stripThinkTagBlocks(raw));
-            if (m) {
-              const arr = JSON.parse(m[0]) as unknown[];
-              aiSuggestions = arr.map((x) => sanitizeUserVoiceText(String(x ?? ''))).filter(Boolean).slice(0, 3);
-            }
-          } catch {
-            aiSuggestions = [];
-          }
-        }
-        if (aiSuggestions.length === 0) {
-          aiSuggestions = buildSmartSuggestions(lang, agentRec, lastContextText, quotes);
-        }
-        suggestionsMemoryCache.set(cacheKey, { expiresAtMs: Date.now() + 5 * 60_000, aiSuggestions });
+        const generated = await getOrStartSharedGeneration();
+        aiSuggestions = generated.aiSuggestions;
+        source = generated.source;
       }
-      source = 'model';
     } else {
       source = 'phrases-only';
     }
@@ -173,6 +194,7 @@ export async function handleLocalSuggestionsMessagesRoutes(ctx: LocalRouteContex
       agentId,
       requestId,
       historyId: uuid(),
+      contextDigest,
     });
     return true;
   }
