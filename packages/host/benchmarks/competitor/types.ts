@@ -55,6 +55,7 @@ export interface RunnerOptions {
   isolateConfig?: boolean;
   rokbotUrl?: string;
   rokbotToken?: string;
+  singleHost?: boolean;
   providerBaseUrl?: string;
   providerKeyEnv?: string;
   apiFormat?: ApiFormat;

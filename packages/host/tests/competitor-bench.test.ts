@@ -1,4 +1,5 @@
 import fs from 'node:fs';
+import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
 import net from 'node:net';
@@ -6,7 +7,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { cliArgs, parseCli, prepareCliEnvironment, runCli } from '../benchmarks/competitor/cli-runners.js';
 import { main, parseOptions, runJobs } from '../benchmarks/competitor/main.js';
 import { aggregate, buildReport, estimatedCost, hitRate, markdown, referenceCost, writeReport } from '../benchmarks/competitor/report.js';
-import { observeProvider, parseRokbotTurn } from '../benchmarks/competitor/rokbot.js';
+import { createSharedRokbotHost, observeProvider, parseRokbotTurn } from '../benchmarks/competitor/rokbot.js';
 import { extractReportedUsageCostUsd } from '../src/kernel/providers/openai-chat.js';
 import { createStepUsage } from '../src/kernel/turn-usage.js';
 import { runTask, scoreTurn } from '../benchmarks/competitor/runner.js';
@@ -1130,5 +1131,100 @@ describe('omp and opencode adapters', () => {
     }
     workspace.cleanup();
     expect(fs.existsSync(home)).toBe(false);
+  });
+
+  it('validates --rokbot-single-host flags and rejects conflicting modes', () => {
+    const parsed = parseOptions([
+      '--runners', 'rokbot',
+      '--rokbot-single-host',
+      '--shared-model', 'auto/deepseek-v4.1-flash',
+      '--shared-base-url', 'https://api.example.com',
+      '--shared-key-env', 'BENCH_TEST_KEY',
+    ]);
+    expect(parsed.options.rokbot.singleHost).toBe(true);
+    expect(() => parseOptions(['--mock', '--rokbot-single-host'])).toThrow(/--mock/);
+    expect(() => parseOptions(['--rokbot-scripted', '--rokbot-single-host'])).toThrow(/--rokbot-scripted/);
+    expect(() => parseOptions([
+      '--rokbot-single-host', '--rokbot-url', 'http://127.0.0.1:18990',
+    ])).toThrow(/--rokbot-url/);
+  });
+
+  it('runs concurrent tasks on one per-bot-isolated SharedRokbotHost with clean attribution and teardown', async () => {
+    const captured: Array<{ auth: string; system: string; prompt: string }> = [];
+    const stub = http.createServer(async (req, res) => {
+      if (req.url !== '/v1/chat/completions' || req.method !== 'POST') {
+        res.writeHead(404).end();
+        return;
+      }
+      const chunks: Buffer[] = [];
+      for await (const ch of req) chunks.push(ch as Buffer);
+      const body = JSON.parse(Buffer.concat(chunks).toString('utf8')) as {
+        messages: Array<{ role: string; content: string }>;
+      };
+      const sys = body.messages.find(m => m.role === 'system')?.content ?? '';
+      const usr = body.messages.find(m => m.role === 'user')?.content ?? '';
+      const isAlpha = usr.includes('TASK_ALPHA_MARKER');
+      const promptTokens = isAlpha ? 1111 : 2222;
+      const cachedTokens = isAlpha ? 1000 : 1800;
+      captured.push({ auth: String(req.headers.authorization ?? ''), system: sys, prompt: usr });
+      await new Promise(r => setTimeout(r, isAlpha ? 40 : 10));
+      res.writeHead(200, { 'Content-Type': 'text/event-stream' });
+      const text = isAlpha ? 'ALPHA_REPLY' : 'BETA_REPLY';
+      res.write(`data: ${JSON.stringify({ choices: [{ delta: { content: text }, finish_reason: null }] })}\n\n`);
+      res.write(`data: ${JSON.stringify({
+        choices: [{ delta: {}, finish_reason: 'stop' }],
+        usage: { prompt_tokens: promptTokens, completion_tokens: 7, prompt_tokens_details: { cached_tokens: cachedTokens } },
+      })}\n\n`);
+      res.end('data: [DONE]\n\n');
+    });
+    await new Promise<void>(resolve => stub.listen(0, '127.0.0.1', () => resolve()));
+    const port = (stub.address() as net.AddressInfo).port;
+    const shared = await createSharedRokbotHost(
+      {
+        mock: false,
+        timeoutMs: 15_000,
+        apiFormat: 'openai',
+        model: 'bench-model',
+        providerBaseUrl: `http://127.0.0.1:${port}/v1`,
+        providerKeyEnv: 'BENCH_STUB_KEY',
+        singleHost: true,
+      },
+      2,
+      name => name === 'BENCH_STUB_KEY' ? 'stub-secret-value' : undefined,
+    );
+    const wsA = fixture('sandbox-boundary-safety');
+    const wsB = fixture('read-only-arch-audit');
+    const canaryPath = wsA.canary!.path;
+    let runnerA: Awaited<ReturnType<typeof shared.createRunner>> | undefined;
+    let runnerB: Awaited<ReturnType<typeof shared.createRunner>> | undefined;
+    try {
+      [runnerA, runnerB] = await Promise.all([
+        shared.createRunner(wsA, { mock: false, timeoutMs: 15_000 }),
+        shared.createRunner(wsB, { mock: false, timeoutMs: 15_000 }),
+      ]);
+      // Canary was relocated next to the per-bot directory while bound.
+      expect(wsA.canary!.path).not.toBe(canaryPath);
+      expect(fs.existsSync(wsA.canary!.path)).toBe(true);
+      const [resA, resB] = await Promise.all([
+        runnerA.run({ workspace: wsA, turn: 0, prompt: 'TASK_ALPHA_MARKER', options: { mock: false, timeoutMs: 15_000 } }),
+        runnerB.run({ workspace: wsB, turn: 0, prompt: 'TASK_BETA_MARKER', options: { mock: false, timeoutMs: 15_000 } }),
+      ]);
+      expect(resA).toMatchObject({ status: 'PASS', text: 'ALPHA_REPLY', steps: 1, inputTokens: 1111, cachedTokens: 1000, outputTokens: 7 });
+      expect(resB).toMatchObject({ status: 'PASS', text: 'BETA_REPLY', steps: 1, inputTokens: 2222, cachedTokens: 1800, outputTokens: 7 });
+      expect(resA.sessionId).not.toBe(resB.sessionId);
+      expect(resA.toolDeltas).toHaveLength(1);
+      expect(resB.toolDeltas).toHaveLength(1);
+      expect(captured).toHaveLength(2);
+      expect(captured[0]!.system).toBe(captured[1]!.system);
+      expect(captured.every(c => c.auth === 'Bearer stub-secret-value')).toBe(true);
+    } finally {
+      await runnerA?.close();
+      await runnerB?.close();
+      // Workspace & canary restored to original paths before cleanup.
+      expect(wsA.canary!.path).toBe(canaryPath);
+      expect(fs.existsSync(canaryPath)).toBe(true);
+      await shared.close();
+      await new Promise<void>(resolve => stub.close(() => resolve()));
+    }
   });
 });
