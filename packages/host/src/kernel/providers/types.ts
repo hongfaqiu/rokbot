@@ -52,7 +52,7 @@ export function createProviderAdaptationState(): ProviderAdaptationState {
 
 export type ChatMessage =
   /** UTF-16 offset of the reusable system prefix. Only the Anthropic adapter splits it into blocks. */
-  | { role: 'system'; content: string; cachePrefixLength?: number }
+  | { role: 'system'; content: string; cachePrefixLength?: number; volatileTail?: true }
   /** Only Host-inserted guidance during a running tool loop continues the current turn. */
   | { role: 'user'; content: string; images?: { mimeType: string; base64: string }[]; turnContinuation?: true }
   | {
@@ -111,6 +111,7 @@ export interface Usage {
   cacheRead?: number;
   cacheWrite?: number;
   reasoning?: number;
+  costUsd?: number;
 }
 
 export type StreamEvent =

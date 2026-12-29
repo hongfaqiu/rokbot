@@ -3304,18 +3304,26 @@ class ChatRepository(
 
     private fun prewarmActiveChatRenderCaches(
         agentId: String,
-        items: List<NormalizedChatItem>
+        items: List<NormalizedChatItem>,
+        targetSlice: List<NormalizedChatItem>? = null
     ) {
         prewarmRenderJob?.cancel()
         val isDarkTheme = resolveEffectiveIsDark()
         val isZh = resolveEffectiveIsZh()
         val agentsSnapshot = _homeState.value.agents
+        val botColorInChat = _homeState.value.botColorInChat
         val pluginRuntimeSnapshot = _homeState.value.pluginRuntime
         val hostKey = api.currentHostStorageKey()
+        val activeAgent = agentsSnapshot.find { it.id == agentId }
+        val userTintTextColor = if (botColorInChat && activeAgent != null && !activeAgent.isGroup) {
+            dev.rokbot.app.ui.components.BotHues.forAgent(activeAgent, isDarkTheme).onSolid
+        } else {
+            null
+        }
         prewarmRenderJob = scope.launch(Dispatchers.Default) {
             val mentionLookup = dev.rokbot.app.ui.chat.AgentMentionLookup.fromAgents(agentsSnapshot)
             val pluginRules = dev.rokbot.app.ui.chat.buildActivePluginDeepLinkRules(pluginRuntimeSnapshot)
-            val slice = items.asReversed().take(60)
+            val slice = targetSlice ?: items.asReversed().take(60)
             for (item in slice) {
                 ensureActive()
                 if (activeAgentId != agentId) return@launch
@@ -3337,7 +3345,8 @@ class ChatRepository(
                             isZh = isZh,
                             isUserBubble = item.isUser,
                             mentionLookup = mentionLookup,
-                            activePluginDeepLinks = pluginRules
+                            activePluginDeepLinks = pluginRules,
+                            userTextColorOverride = if (item.isUser) userTintTextColor else null
                         )
                     }
                 }
@@ -3348,7 +3357,7 @@ class ChatRepository(
                 context = context,
                 agentId = agentId,
                 hostKey = hostKey,
-                items = items,
+                items = if (targetSlice != null) slice.asReversed() else items,
                 maxImages = 24,
                 targetPx = 540
             )
@@ -3366,6 +3375,7 @@ class ChatRepository(
                 val res = runCatching { api.getAgentTranscriptWindow(current.agentId, beforeSeq = beforeSeq, limit = 80) }
                     .getOrElse { api.getAgentTranscriptTail(current.agentId, beforeSeq = beforeSeq, limit = 80) }
                 if (activeAgentId != current.agentId) return@withContext
+                val prevKeys = current.normalizedItems.mapTo(HashSet(current.normalizedItems.size)) { it.key }
                 val updatedItems = synchronized(pendingEntriesLock) {
                     val combined = (res.entries + pendingTranscriptMap.values)
                         .distinctBy { it.id }
@@ -3391,7 +3401,12 @@ class ChatRepository(
                     normalized
                 }
                 if (activeAgentId == current.agentId && updatedItems.isNotEmpty()) {
-                    prewarmActiveChatRenderCaches(current.agentId, updatedItems)
+                    val newlyPrepended = updatedItems.filter { it.key !in prevKeys }.asReversed()
+                    prewarmActiveChatRenderCaches(
+                        agentId = current.agentId,
+                        items = updatedItems,
+                        targetSlice = newlyPrepended.ifEmpty { null }
+                    )
                 }
             }
         } catch (ce: kotlinx.coroutines.CancellationException) {

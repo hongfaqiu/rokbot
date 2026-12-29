@@ -370,7 +370,6 @@ interface ComposerProps {
 }
 
 const EMPTY_DRAFT: AgentDraft = { text: '', attachments: [], updatedAt: 0 };
-const EMPTY_ENTRIES: never[] = [];
 const EMPTY_OPTIMISTIC: never[] = [];
 
 export function mergeDictationDraft(base: string, spoken: string): string {
@@ -407,7 +406,43 @@ export const Composer: React.FC<ComposerProps> = ({
   const sendMessage = useChatStore((s) => s.sendMessage);
   const interruptRun = useChatStore((s) => s.interruptRun);
   const agents = useRosterStore((s) => s.agents);
-  const entries = useChatStore((s) => s.entriesByAgent[agent.id] ?? EMPTY_ENTRIES);
+  const hasEntries = useChatStore((s) => (s.entriesByAgent[agent.id]?.length ?? 0) > 0);
+  const lastEntryId = useChatStore((s) => {
+    const list = s.entriesByAgent[agent.id];
+    return list && list.length > 0 ? list[list.length - 1]?.id : undefined;
+  });
+  const lastEntryTs = useChatStore((s) => {
+    const list = s.entriesByAgent[agent.id];
+    return list && list.length > 0 ? (list[list.length - 1]?.timestampMs ?? 0) : 0;
+  });
+  const lastEntryStreaming = useChatStore((s) => {
+    const list = s.entriesByAgent[agent.id];
+    const rec = list && list.length > 0
+      ? (list[list.length - 1] as { isStreaming?: unknown; streaming?: unknown } | undefined)
+      : undefined;
+    return Boolean(rec?.isStreaming || rec?.streaming);
+  });
+  const settledEntrySignature = useChatStore((s) => {
+    const list = s.entriesByAgent[agent.id];
+    const last = list && list.length > 0 ? list[list.length - 1] : undefined;
+    if (!last?.id) return '';
+    const rec = last as {
+      content?: unknown;
+      editedAtMs?: unknown;
+      isStreaming?: unknown;
+      streaming?: unknown;
+      message?: { content?: unknown };
+    };
+    if (rec.isStreaming || rec.streaming) return `${last.id}|streaming`;
+    const content =
+      typeof rec.content === 'string'
+        ? rec.content
+        : typeof rec.message?.content === 'string'
+          ? rec.message.content
+          : '';
+    const editedAt = Number(rec.editedAtMs ?? 0);
+    return `${last.id}|idle|${editedAt}|${content.length}:${content.slice(-64)}`;
+  });
   const hasSendingOptimistic = useChatStore((s) =>
     (s.optimisticByAgent[agent.id] ?? EMPTY_OPTIMISTIC).some((o) => o.status === 'sending'),
   );
@@ -765,25 +800,6 @@ export const Composer: React.FC<ComposerProps> = ({
   }, [agent.id, flushDraftSave]);
 
   // Load suggestions on chat open / settled message / quote change, honoring persisted dismiss timestamp per (hostId, agentId)
-  const lastEntry = entries[entries.length - 1];
-  const lastEntryId = lastEntry?.id;
-  const lastEntryTs = lastEntry?.timestampMs ?? 0;
-  const lastEntryRec = lastEntry as
-    | { content?: unknown; editedAtMs?: unknown; isStreaming?: unknown; streaming?: unknown; message?: { content?: unknown } }
-    | undefined;
-  const lastEntryStreaming = Boolean(lastEntryRec?.isStreaming || lastEntryRec?.streaming);
-  const lastEntryContent =
-    typeof lastEntryRec?.content === 'string'
-      ? lastEntryRec.content
-      : typeof lastEntryRec?.message?.content === 'string'
-        ? lastEntryRec.message.content
-        : '';
-  const lastEntryEditedAt = Number(lastEntryRec?.editedAtMs ?? 0);
-  const settledEntrySignature = lastEntryId
-    ? lastEntryStreaming
-      ? `${lastEntryId}|streaming`
-      : `${lastEntryId}|idle|${lastEntryEditedAt}|${lastEntryContent.length}:${lastEntryContent.slice(-64)}`
-    : '';
   const quoteSignature = draft.quote ? `${draft.quote.entryId}|${draft.quote.excerpt}` : '';
   const suggestionFetchKey = `${agent.id}|${settledEntrySignature}|${quoteSignature}|${lang}`;
   const quotePayload = useMemo(
@@ -3041,7 +3057,7 @@ export const Composer: React.FC<ComposerProps> = ({
                 (suggestions.length === 0 ||
                   wasDismissed ||
                   ['busy', 'fallback', 'model-error', 'model-unavailable'].includes(suggestionsSourceRef.current) ||
-                  (entries.length > 0 && !suggestions.some((s) => s.kind === 'ai' || s.kind === 'frequent')))
+                  (hasEntries && !suggestions.some((s) => s.kind === 'ai' || s.kind === 'frequent')))
               ) {
                 fetchSuggestions({ background: false }, { current: false });
               }

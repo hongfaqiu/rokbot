@@ -29,6 +29,8 @@ import {
   formatLocalDate,
   formatLocalTimestamp,
   formatRuntimeContextDeltaReminder,
+  hasEmbeddedVolatileSection,
+  splitCrossTaskPrompt,
   type PromptAssembler,
   type PromptRole,
   type RuntimeContextSection,
@@ -118,6 +120,7 @@ export class ChatHistory {
   // until that mode ends, unless an explicit lookup pins it for the session.
   private readonly activatedDeferredTools = new Map<string, Map<string, 'explicit' | 'automatic'>>();
   private readonly hydratedActivatedTools = new Set<string>();
+  private readonly pinnedRuntimeTails = new Map<string, string | null>();
 
   constructor(private readonly deps: ChatHistoryDeps) {}
 
@@ -132,6 +135,9 @@ export class ChatHistory {
     }
     for (const key of this.hydratedActivatedTools.keys()) {
       if (key === agentId || key.startsWith(prefix)) this.hydratedActivatedTools.delete(key);
+    }
+    for (const key of this.pinnedRuntimeTails.keys()) {
+      if (key === agentId || key.startsWith(prefix)) this.pinnedRuntimeTails.delete(key);
     }
   }
 
@@ -435,6 +441,11 @@ export class ChatHistory {
             ...DEMO_ONLY_TOOL_NAMES,
           ],
     );
+    const promptBoxEnv = this.deps.resolvePromptBoxEnv(
+      conversation.isGroup && speaker.id !== conversationAgentId ? speaker.id : conversationAgentId,
+      effectiveUserId,
+      allPermittedForPrompt,
+    );
     const assembled = this.deps.prompts.assemble({
       role: opts?.role ?? 'parent',
       speaker,
@@ -448,11 +459,7 @@ export class ChatHistory {
         resolveEffectiveProactiveCallEnabled(this.deps.db, speaker.id, effectiveUserId),
       scenario: opts?.scenario,
       modelSupportsVision: activeVisionCandidate?.supportsVision === true,
-      ...this.deps.resolvePromptBoxEnv(
-        conversation.isGroup && speaker.id !== conversationAgentId ? speaker.id : conversationAgentId,
-        effectiveUserId,
-        allPermittedForPrompt,
-      ),
+      ...promptBoxEnv,
       syncedAttachments: opts?.syncedAttachments,
       extraRuntimeSections: this.buildExtraRuntimeSections(
         conversationAgentId,
@@ -481,7 +488,16 @@ export class ChatHistory {
       if (e.kind === 'tool-call' || e.kind === 'tool-result') return e.groupSpeakerId === speaker.id;
       return true;
     }) : entries;
-    let effectiveSystemPrompt = assembled.prompt;
+    const splitVolatileTail = Boolean(opts?.pinSystemBaseline && !opts.voiceCallMode);
+    const promptSplit = splitVolatileTail
+      ? splitCrossTaskPrompt(assembled, {
+          boxMode: promptBoxEnv.boxMode,
+          isGroup: conversation.isGroup,
+          voiceCallMode: opts?.voiceCallMode,
+        })
+      : null;
+    let effectiveSystemPrompt = promptSplit ? promptSplit.staticPrompt : assembled.prompt;
+    let pinnedVolatileReminder: string | null = promptSplit?.volatileReminder ?? null;
     let pendingAnchoredRuntimeDelta: { anchorEntryId?: string; content: string } | null = null;
     let activeBaseline: ReturnType<HostDatabase['getPromptBaseline']> = null;
     if (opts?.pinSystemBaseline) {
@@ -501,14 +517,34 @@ export class ChatHistory {
           cacheKey: baselineKey,
           agentId: conversationAgentId,
           staticDigest: assembled.staticDigest,
-          pinnedSystemPrompt: assembled.prompt,
+          pinnedSystemPrompt: promptSplit ? promptSplit.staticPrompt : assembled.prompt,
           initialRuntimeDigest: assembled.runtimeContext.digest,
           lastRuntimeSectionsJson: serializedRuntime,
           lastRuntimeDigest: assembled.runtimeContext.digest,
         });
+        if (splitVolatileTail) {
+          this.pinnedRuntimeTails.set(baselineKey, promptSplit!.volatileReminder);
+        }
         activeBaseline = this.deps.db.getPromptBaseline(baselineKey);
       } else {
         effectiveSystemPrompt = activeBaseline.pinnedSystemPrompt;
+        if (splitVolatileTail && promptSplit) {
+          if (this.pinnedRuntimeTails.has(baselineKey)) {
+            pinnedVolatileReminder = this.pinnedRuntimeTails.get(baselineKey) ?? null;
+          } else if (
+            // Legacy baseline created before volatile sections moved to the tail reminder.
+            hasEmbeddedVolatileSection(activeBaseline.pinnedSystemPrompt, {
+              boxMode: promptBoxEnv.boxMode,
+              isGroup: conversation.isGroup,
+              voiceCallMode: opts?.voiceCallMode,
+            })
+          ) {
+            pinnedVolatileReminder = null;
+            this.pinnedRuntimeTails.set(baselineKey, null);
+          } else {
+            this.pinnedRuntimeTails.set(baselineKey, promptSplit.volatileReminder);
+          }
+        }
         if (session && coldVoice) session.initialSections = assembled.runtimeContext.sections;
         const restoreVoice = session && session.lastRuntimeDigest !== activeBaseline.lastRuntimeDigest;
         if (restoreVoice) {
@@ -600,6 +636,13 @@ export class ChatHistory {
     }
 
     const msgs: ChatMessage[] = [systemPromptMessage(assembled, effectiveSystemPrompt)];
+    if (pinnedVolatileReminder) {
+      // Mark the volatile tail so providers can emit it as a leading `<system-reminder>`
+      // inside the first user message (avoiding DeepSeek tools-cache invalidation from a
+      // second system message) while overflow compaction and worker truncation still
+      // preserve it with all leading system messages.
+      msgs.push({ role: 'system', content: pinnedVolatileReminder, volatileTail: true });
+    }
 
     const userTz = opts?.includeUserTimestamps
       ? this.deps.db.getHostSettings(effectiveUserId).userTimeZone || 'Asia/Shanghai'

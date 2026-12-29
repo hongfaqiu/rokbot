@@ -811,7 +811,7 @@ export const WorkspacePage: React.FC = () => {
                   ? `translate3d(${swipeDragPx}px, 0, 0)`
                   : isSwipingHorizontal && swipeDragPx < 0
                     ? `translate3d(${(swipeDragPx * 0.3).toFixed(1)}px, 0, 0)`
-                    : 'translate3d(0, 0, 0)'
+                    : undefined
                 : backRatio > 0
                   ? `translate3d(${(-30 * (1 - backRatio)).toFixed(2)}%, 0, 0)`
                   : 'translate3d(-30%, 0, 0)';
@@ -995,7 +995,11 @@ export const WorkspacePage: React.FC = () => {
                     transform: chatTransform,
                     contentVisibility: !isSwipingHorizontal && mobileView !== 'chat' ? 'hidden' : undefined,
                   }}
-                  className={`absolute inset-0 z-20 w-full h-full flex flex-col bg-[var(--rok-bg-paper)] shadow-[-8px_0_24px_rgba(0,0,0,0.08)] ${paneMotionCls} ${
+                  className={`absolute inset-0 z-20 w-full h-full flex flex-col bg-[var(--rok-bg-paper)] ${
+                    isSwipingHorizontal || mobileView !== 'chat'
+                      ? 'shadow-[-8px_0_24px_rgba(0,0,0,0.08)]'
+                      : ''
+                  } ${paneMotionCls} ${
                     mobileView !== 'chat' ? 'pointer-events-none' : ''
                   }`}
                 >
@@ -1017,7 +1021,7 @@ export const WorkspacePage: React.FC = () => {
                     mobileView !== 'detail' ? 'pointer-events-none' : ''
                   }`}
                 >
-                  <BotDetailPanel isCompact />
+                  <BotDetailPanel isCompact isVisible={mobileView === 'detail'} />
                 </div>
               )}
 

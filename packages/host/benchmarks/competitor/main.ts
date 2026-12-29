@@ -27,6 +27,7 @@ const help = `pnpm bench:competitor [options]
   --rokbot-token env:NAME        Host device credential (prefer an environment reference)
   --rokbot-model <id>            Host profile/model or local provider model
   --rokbot-api-format <format>   openai (default) or anthropic for an isolated or scripted Host
+  --rokbot-single-host           Share one disposable per-bot Host across all tasks (exercises cohort KV cache)
   --rokbot-provider-base-url <url> --rokbot-provider-key-env <NAME>
                                  Isolated local Host with a compatible provider
   --strict                       Exit 1 on any non-pass or multi-runner parity mismatch (automatic for --mock)
@@ -59,7 +60,7 @@ export function parseOptions(args: string[]) {
       'codex-base-url': { type: 'string' }, 'codex-key-env': { type: 'string' },
       'omp-base-url': { type: 'string' }, 'omp-key-env': { type: 'string' },
       'opencode-base-url': { type: 'string' }, 'opencode-key-env': { type: 'string' },
-      'rokbot-scripted': { type: 'boolean' }, 'rokbot-url': { type: 'string' },
+      'rokbot-scripted': { type: 'boolean' }, 'rokbot-single-host': { type: 'boolean' }, 'rokbot-url': { type: 'string' },
       'rokbot-model': { type: 'string' }, 'rokbot-token': { type: 'string' }, 'rokbot-api-format': { type: 'string' },
       'rokbot-provider-base-url': { type: 'string' }, 'rokbot-provider-key-env': { type: 'string' },
     },
@@ -77,6 +78,12 @@ export function parseOptions(args: string[]) {
   const token = v['rokbot-token'];
   const sharedKey = v['shared-key-env'];
   if (v['rokbot-url'] && v['rokbot-provider-base-url']) throw new Error('Conflicting Host modes');
+  if (v['rokbot-single-host'] && v['rokbot-url']) {
+    throw new OptionError('--rokbot-single-host cannot be combined with --rokbot-url.');
+  }
+  if (v['rokbot-single-host'] && scripted) {
+    throw new OptionError('--rokbot-single-host cannot be combined with --mock or --rokbot-scripted.');
+  }
   const apiFormat = v['rokbot-api-format'] ?? 'openai';
   if (apiFormat !== 'openai' && apiFormat !== 'anthropic') throw new Error('Invalid API format');
   if (!scripted && v['rokbot-url'] && v['rokbot-api-format']) throw new Error('External Host controls its provider');
@@ -110,7 +117,8 @@ export function parseOptions(args: string[]) {
     omp: cli('omp'), opencode: cli('opencode'),
     rokbot: scripted ? { mock: true, timeoutMs, ...(v['rokbot-api-format'] ? { apiFormat } : {}) } : {
       mock: false, timeoutMs, apiFormat, model: sharedModel ?? v['rokbot-model'], rokbotUrl: v['rokbot-url'],
-      rokbotToken: token, providerBaseUrl: rokbotProviderBase, providerKeyEnv: v['rokbot-provider-key-env'] ?? sharedKey,
+      rokbotToken: token, singleHost: Boolean(v['rokbot-single-host']),
+      providerBaseUrl: rokbotProviderBase, providerKeyEnv: v['rokbot-provider-key-env'] ?? sharedKey,
     },
   };
   return {
@@ -170,6 +178,8 @@ export async function main(root: string, scratch: string, args: string[]) {
   const sourceEnv = { ...original };
   const overrides = { HOME: scratch, USERPROFILE: scratch, TMPDIR: scratch, TMP: scratch, TEMP: scratch };
   const isolateHost = config.runners.includes('rokbot') && !config.options.rokbot.rokbotUrl;
+  let sharedHost: import('./rokbot.js').SharedRokbotHost | undefined;
+  let cleanupFailed = false;
   let rows: TaskResult[];
   try {
     if (isolateHost) {
@@ -179,9 +189,36 @@ export async function main(root: string, scratch: string, args: string[]) {
       process.env = { ...overrides, PATH: sourceEnv.PATH, ROKBOT_DATA_DIR: scratch,
         ROKBOT_DEMO_LLM: '0', ROKBOT_DISABLE_MODELS_DEV_SYNC: '1' };
     }
+    const rokbotOpts = config.options.rokbot;
+    const canStartShared =
+      config.runners.includes('rokbot') &&
+      rokbotOpts.singleHost &&
+      !rokbotOpts.mock &&
+      !rokbotOpts.rokbotUrl &&
+      Boolean(rokbotOpts.providerBaseUrl && rokbotOpts.providerKeyEnv && rokbotOpts.model && sourceEnv[rokbotOpts.providerKeyEnv]);
+    if (canStartShared) {
+      const { createSharedRokbotHost } = await import('./rokbot.js');
+      try {
+        sharedHost = await createSharedRokbotHost(
+          rokbotOpts,
+          config.tasks.length,
+          name => sourceEnv[name],
+          controller.signal,
+        );
+      } catch (err) {
+        if (controller.signal.aborted) return controller.signal.reason as number;
+        const code = err instanceof Error ? err.message : '';
+        if (code !== 'MISSING_PROVIDER_CONFIG' && code !== 'INVALID_CONFIGURATION') throw err;
+        sharedHost = undefined;
+      }
+    }
     const jobs = config.runners.flatMap(runner => config.tasks.map(task => async () => {
       const options = { ...config.options[runner], signal: controller.signal };
-      const row = await runTask(runner, task, options, (ws, opts) => createHost(ws, opts, sourceEnv), sourceEnv);
+      const row = await runTask(
+        runner, task, options,
+        (ws, opts) => sharedHost ? sharedHost.createRunner(ws, opts) : createHost(ws, opts, sourceEnv),
+        sourceEnv,
+      );
       const elapsed = row.turns.reduce((n, t) => n + t.elapsedMs, 0);
       console.log([runner, row.backend, task, row.status, row.reason, elapsed + 'ms'].filter(Boolean).join(' '));
       return row;
@@ -191,6 +228,14 @@ export async function main(root: string, scratch: string, args: string[]) {
   } finally {
     process.off('SIGINT', interrupt);
     process.off('SIGTERM', terminate);
+    if (sharedHost) {
+      try {
+        await sharedHost.close();
+      } catch {
+        cleanupFailed = true;
+        console.error('HOST_CLEANUP_FAILED');
+      }
+    }
     if (isolateHost) {
       process.env = original;
       for (const key of Object.keys(overrides)) {
@@ -205,5 +250,5 @@ export async function main(root: string, scratch: string, args: string[]) {
   console.log('PARITY=' + report.parity);
   console.log(stem + '.md\n' + stem + '.json');
   const mismatch = config.runners.length > 1 && report.parity !== 'MATCH';
-  return config.strict && (mismatch || rows.some(row => row.status !== 'PASS')) ? 1 : 0;
+  return cleanupFailed || (config.strict && (mismatch || rows.some(row => row.status !== 'PASS'))) ? 1 : 0;
 }

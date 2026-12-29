@@ -11,7 +11,7 @@ import { computeUsageCostUsd } from './model-pricing.js';
 import { resolvePromptCacheRetentionMs } from './prompt-retention.js';
 import { isInputTokenLimitError } from './providers/index.js';
 import { ThinkTagSplitter } from './providers/think-tag-filter.js';
-import type { ChatMessage, ToolCall } from './providers/types.js';
+import type { ChatMessage, ToolCall, Usage } from './providers/types.js';
 import { createContinuationOverlapFilter } from './turn-stream.js';
 import { prepareWorkerContext } from './worker/context.js';
 import { createWorkerToolStep } from './worker/execution.js';
@@ -19,6 +19,24 @@ import { admitWorker, WorkerSession } from './worker/lifecycle.js';
 import type { WorkerHandle, WorkerLoopDeps, WorkerParams } from './worker/types.js';
 
 export { rebaseWorktreePath, rebaseWorktreeToolArgs, WorktreePathEscapeError } from './engine/worktree-isolation.js';
+
+function resolveStepCostUsd(
+  usage: Usage,
+  pricing: ReturnType<WorkerLoopDeps['router']['getPricingForModel']>,
+): number | null {
+  if (typeof usage.costUsd === 'number' && Number.isFinite(usage.costUsd) && usage.costUsd >= 0) {
+    return usage.costUsd;
+  }
+  return computeUsageCostUsd(
+    {
+      inputTokens: usage.input,
+      outputTokens: usage.output,
+      cachedTokens: usage.cacheRead,
+      cacheWriteTokens: usage.cacheWrite,
+    },
+    pricing,
+  );
+}
 
 /** Run one isolated or forked worker, including the model loop, tool journal and session checkpoints. */
 export class WorkerLoop {
@@ -251,6 +269,7 @@ export class WorkerLoop {
                 botName: speaker.name,
                 subagentType: params.subagentType,
                 subagentId: ctx.subagentId,
+                ...(params.userId ? { tenantKey: params.userId } : {}),
                 ...(context.shareParentCacheKey ? { forkShareParentCache: true } : {}),
               },
             },
@@ -305,13 +324,8 @@ export class WorkerLoop {
                 observedAtMs: Date.now(),
                 inFlight: true,
               });
-              const costUsd = computeUsageCostUsd(
-                {
-                  inputTokens: u.input,
-                  outputTokens: u.output,
-                  cachedTokens: u.cacheRead,
-                  cacheWriteTokens: u.cacheWrite,
-                },
+              const costUsd = resolveStepCostUsd(
+                u,
                 this.deps.router.getPricingForModel(lastCandidateInfo.model, {
                   providerId: lastCandidateInfo.providerId,
                   profileId: lastCandidateInfo.profileId,
@@ -488,9 +502,11 @@ export class WorkerLoop {
         messages.push({ role: 'user', content: createMaxStepsWrapUpPrompt(maxSteps) });
         let wrapUpText = '';
         const wrapThinkSplitter = new ThinkTagSplitter();
+        const wrapStepStartMs = Date.now();
+        let wrapFirstTokenMs: number | null = null;
         try {
           const wrapPlan = await planWorker();
-          for await (const { event } of this.deps.router.streamWithFallback(
+          for await (const { event, candidate } of this.deps.router.streamWithFallback(
             speaker.id,
             {
               messages: wrapPlan.messages,
@@ -501,15 +517,24 @@ export class WorkerLoop {
                 botId: speaker.id,
                 botName: speaker.name,
                 subagentType: params.subagentType,
+                subagentId: ctx.subagentId,
+                ...(params.userId ? { tenantKey: params.userId } : {}),
+                ...(context.shareParentCacheKey ? { forkShareParentCache: true } : {}),
               },
             },
             'subagent',
             routeSnapshot,
             wrapPlan.selectMessagesForProvider,
           )) {
+            lastCandidateInfo = {
+              providerId: candidate.providerId,
+              profileId: candidate.profileId,
+              model: candidate.model,
+            };
             if (event.type === 'discard-prefix-as-reasoning') {
               wrapUpText = '';
             } else if (event.type === 'text') {
+              if (wrapFirstTokenMs === null && event.delta.length > 0) wrapFirstTokenMs = Date.now();
               for (const part of wrapThinkSplitter.push(event.delta)) {
                 if (part.type === 'discard-prefix-as-reasoning') wrapUpText = '';
                 else if (part.type === 'text') wrapUpText += part.delta;
@@ -518,6 +543,13 @@ export class WorkerLoop {
               const u = event.usage;
               session.tokensUsed +=
                 u.input + u.output + (u.cacheRead ?? 0) + (u.cacheWrite ?? 0) + (u.reasoning ?? 0);
+              const costUsd = resolveStepCostUsd(
+                u,
+                this.deps.router.getPricingForModel(lastCandidateInfo.model, {
+                  providerId: lastCandidateInfo.providerId,
+                  profileId: lastCandidateInfo.profileId,
+                }),
+              );
               this.deps.db.recordUsage({
                 userId: params.userId,
                 agentId: conv.id,
@@ -531,6 +563,10 @@ export class WorkerLoop {
                 cacheRead: u.cacheRead,
                 cacheWrite: u.cacheWrite,
                 reasoning: u.reasoning,
+                latencyMs: Math.max(1, Date.now() - wrapStepStartMs),
+                ttftMs: wrapFirstTokenMs !== null ? Math.max(0, wrapFirstTokenMs - wrapStepStartMs) : undefined,
+                generationMs: wrapFirstTokenMs !== null ? Math.max(1, Date.now() - wrapFirstTokenMs) : undefined,
+                ...(costUsd !== null ? { costUsd } : {}),
               });
             }
           }

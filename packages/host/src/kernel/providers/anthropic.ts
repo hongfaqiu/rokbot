@@ -9,7 +9,7 @@
  */
 
 import { isOpenRouterBaseUrl } from '../model-catalog.js';
-import { canonicalizeJson, sortToolsDeterministically } from './canonical-json.js';
+import { canonicalizeJson, isCompactionSummarySystemContent, sortToolsDeterministically } from './canonical-json.js';
 import { isReplayRejectedError } from './model-errors.js';
 import { claudeTraits, explicitEffort, normalizeModelId, supportedClaudeEffort } from './model-policy.js';
 import {
@@ -140,9 +140,16 @@ function buildMessagesAndSystem(
   let replayedThinking = false;
   let systemPrefixLength = 0;
   const systemParts: string[] = [];
+  const pendingVolatile: string[] = [];
   let firstUser: Block | undefined;
   let lastStable: Block | undefined;
   const mapped: Array<{ role: string; content: unknown }> = [];
+  const flushVolatile = () => {
+    if (pendingVolatile.length === 0) return;
+    const wrapped = `<system-reminder>\n${pendingVolatile.join('\n\n')}\n</system-reminder>`;
+    pendingVolatile.length = 0;
+    pushMerged('user', [{ type: 'text', text: wrapped }], true);
+  };
   const toBlocks = (c: unknown): Record<string, unknown>[] => {
     if (Array.isArray(c)) return c as Record<string, unknown>[];
     if (typeof c === 'string' && c.length > 0) return [{ type: 'text', text: c }];
@@ -189,6 +196,14 @@ function buildMessagesAndSystem(
   for (const [index, m] of messages.entries()) {
     switch (m.role) {
       case 'system':
+        if (
+          opts.cacheControl &&
+          opts.deepSeek &&
+          (m.volatileTail || isCompactionSummarySystemContent(m.content))
+        ) {
+          if (m.content) pendingVolatile.push(m.content);
+          break;
+        }
         if (m.content) {
           if (!systemParts.length) {
             const end = m.cachePrefixLength;
@@ -198,6 +213,7 @@ function buildMessagesAndSystem(
         }
         break;
       case 'user': {
+        flushVolatile();
         if (!m.images || m.images.length === 0) {
           pushMerged('user', m.content || '', m.turnContinuation);
         } else {
@@ -217,6 +233,7 @@ function buildMessagesAndSystem(
         break;
       }
       case 'assistant': {
+        flushVolatile();
         const hasReplayableThinking =
           replayThinking &&
           Boolean(m.thinkingBlocks?.some((tb) => isAnthropicThinkingBlock(tb, opts.providerId, opts.model)));
@@ -268,6 +285,7 @@ function buildMessagesAndSystem(
         break;
       }
       case 'tool': {
+        flushVolatile();
         const block: Record<string, unknown> = {
           type: 'tool_result',
           tool_use_id: m.toolCallId,
@@ -279,6 +297,7 @@ function buildMessagesAndSystem(
       }
     }
   }
+  flushVolatile();
 
   // Anthropic Messages API requires the first message to use the "user" role.
   if (mapped.length > 0 && mapped[0]!.role === 'assistant') {

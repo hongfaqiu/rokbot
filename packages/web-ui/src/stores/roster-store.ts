@@ -310,6 +310,18 @@ interface RosterState {
 }
 
 let snapshotTimer: ReturnType<typeof setTimeout> | null = null;
+let snapshotIdleId: number | null = null;
+
+function cancelScheduledSnapshot(): void {
+  if (snapshotTimer) {
+    clearTimeout(snapshotTimer);
+    snapshotTimer = null;
+  }
+  if (snapshotIdleId !== null && typeof window !== 'undefined' && 'cancelIdleCallback' in window) {
+    (window as Window & { cancelIdleCallback: (id: number) => void }).cancelIdleCallback(snapshotIdleId);
+    snapshotIdleId = null;
+  }
+}
 let lastPendingAgents: AgentSummary[] | null = null;
 let unloadFlushRegistered = false;
 
@@ -329,18 +341,12 @@ function writeHomeSnapshotImmediate(agents: AgentSummary[]): void {
 }
 
 export function resetRosterRuntime(): void {
-  if (snapshotTimer) {
-    clearTimeout(snapshotTimer);
-    snapshotTimer = null;
-  }
+  cancelScheduledSnapshot();
   lastPendingAgents = null;
 }
 
 export function flushHomeSnapshotNow(): void {
-  if (snapshotTimer) {
-    clearTimeout(snapshotTimer);
-    snapshotTimer = null;
-  }
+  cancelScheduledSnapshot();
   const agents = lastPendingAgents ?? useRosterStore.getState().agents;
   lastPendingAgents = null;
   if (agents.length > 0) {
@@ -356,13 +362,23 @@ function scheduleSnapshotWrite(agents: AgentSummary[]): void {
     window.addEventListener('beforeunload', onExit);
     window.addEventListener('pagehide', onExit);
   }
-  if (snapshotTimer) clearTimeout(snapshotTimer);
-  snapshotTimer = setTimeout(() => {
+  cancelScheduledSnapshot();
+  const runWrite = () => {
     snapshotTimer = null;
+    snapshotIdleId = null;
     const toWrite = lastPendingAgents ?? agents;
     lastPendingAgents = null;
     writeHomeSnapshotImmediate(toWrite);
-  }, 500);
+  };
+  if (typeof window !== 'undefined' && 'requestIdleCallback' in window) {
+    snapshotIdleId = (
+      window as Window & {
+        requestIdleCallback: (cb: () => void, opts?: { timeout?: number }) => number;
+      }
+    ).requestIdleCallback(runWrite, { timeout: 2000 });
+  } else {
+    snapshotTimer = setTimeout(runWrite, 600);
+  }
 }
 
 export function isAgentActivelyViewed(

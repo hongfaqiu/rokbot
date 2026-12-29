@@ -47,6 +47,24 @@ export function admitWorker(deps: WorkerLoopDeps, params: WorkerParams) {
 }
 
 /** State shared by registration, per-step checkpoints and the final worker receipt. */
+export const MAX_PERSISTED_WORKER_MESSAGES = 160;
+
+/** Truncate worker transcripts for persistence while keeping all leading system messages. */
+export function truncateWorkerMessagesForPersistence(
+  msgs: ChatMessage[],
+  maxMessages = MAX_PERSISTED_WORKER_MESSAGES,
+): ChatMessage[] {
+  if (msgs.length <= maxMessages) return msgs;
+  let leadingSystemCount = 0;
+  while (leadingSystemCount < msgs.length && msgs[leadingSystemCount]?.role === 'system') {
+    leadingSystemCount++;
+  }
+  const tailBudget = Math.max(0, maxMessages - leadingSystemCount);
+  return tailBudget > 0
+    ? [...msgs.slice(0, leadingSystemCount), ...msgs.slice(-tailBudget)]
+    : msgs.slice(0, leadingSystemCount);
+}
+
 export class WorkerSession {
   private readonly startedAtMs = Date.now();
   private record?: SubagentRecord;
@@ -160,7 +178,7 @@ export class WorkerSession {
     const { params, conv, activeWorktree, model, stepsCompleted, startedAtMs, tokensUsed } = this;
     if (!this.deps.db.db.open) return;
     try {
-      const persistedMsgs = msgs.length > 160 ? [msgs[0]!, ...msgs.slice(-159)] : msgs;
+      const persistedMsgs = truncateWorkerMessagesForPersistence(msgs);
       this.deps.db.upsertSubagentSession({
         id: ctx.subagentId,
         parentAgentId: params.parentAgentId,
