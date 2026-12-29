@@ -38,6 +38,9 @@ export interface RunnerOptions {
   timeoutMs: number;
   model?: string;
   effort?: string;
+  baseUrl?: string;
+  keyEnv?: string;
+  isolateConfig?: boolean;
   rokbotUrl?: string;
   rokbotToken?: string;
   providerBaseUrl?: string;
@@ -109,6 +112,7 @@ export interface TaskResult {
   task: TaskId;
   backend: Backend;
   model: string;
+  endpointOrigin?: string;
   effort?: string;
   timeoutMs: number;
   status: Status;

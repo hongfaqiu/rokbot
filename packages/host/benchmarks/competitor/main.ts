@@ -11,6 +11,11 @@ const help = `pnpm bench:competitor [options]
   --timeout-ms 90000             Runner time budget per task, shared between turns
   --codex-model <id>            --codex-effort <level>
   --claude-model <id>           --claude-effort <level>
+  --shared-model <id>            Run all selected harnesses on the exact same model ID
+  --shared-base-url <url>        Shared compatible endpoint (derives /v1 for Codex/RokBot, origin for Claude)
+  --shared-key-env <NAME>        Env var name holding the shared API key (never printed or saved)
+  --claude-base-url <url>        --claude-key-env <NAME>
+  --codex-base-url <url>         --codex-key-env <NAME>
   --rokbot-scripted              Script RokBot only (selected CLIs still run live)
   --rokbot-url <url>             Dedicated Host on the same filesystem
   --rokbot-token env:NAME        Host device credential (prefer an environment reference)
@@ -37,6 +42,9 @@ export function parseOptions(args: string[]) {
       runner: { type: 'string' }, task: { type: 'string' },
       'codex-model': { type: 'string' }, 'codex-effort': { type: 'string' },
       'claude-model': { type: 'string' }, 'claude-effort': { type: 'string' },
+      'shared-model': { type: 'string' }, 'shared-base-url': { type: 'string' }, 'shared-key-env': { type: 'string' },
+      'claude-base-url': { type: 'string' }, 'claude-key-env': { type: 'string' },
+      'codex-base-url': { type: 'string' }, 'codex-key-env': { type: 'string' },
       'rokbot-scripted': { type: 'boolean' }, 'rokbot-url': { type: 'string' },
       'rokbot-model': { type: 'string' }, 'rokbot-token': { type: 'string' },
       'rokbot-provider-base-url': { type: 'string' }, 'rokbot-provider-key-env': { type: 'string' },
@@ -48,23 +56,35 @@ export function parseOptions(args: string[]) {
   const scripted = mock || !!v['rokbot-scripted'];
   const token = v['rokbot-token'];
   const key = v['rokbot-provider-key-env'];
-  for (const name of [key, token?.startsWith('env:') ? token.slice(4) : undefined]) {
+  const sharedKey = v['shared-key-env'];
+  const claudeKey = v['claude-key-env'] ?? sharedKey;
+  const codexKey = v['codex-key-env'] ?? sharedKey;
+  for (const name of [key, sharedKey, claudeKey, codexKey, token?.startsWith('env:') ? token.slice(4) : undefined]) {
     if (name !== undefined && !/^[A-Za-z_][A-Za-z_0-9]*$/.test(name)) throw new Error('Bad environment name');
   }
   if (v['rokbot-url'] && v['rokbot-provider-base-url']) throw new Error('Conflicting Host modes');
-  for (const endpoint of [v['rokbot-url'], v['rokbot-provider-base-url']]) {
+  const sharedBase = v['shared-base-url'];
+  const rokbotProviderBase = v['rokbot-provider-base-url'] ?? (sharedBase && !v['rokbot-url'] ? sharedBase.replace(/\/+$/, '') + (new URL(sharedBase).pathname === '/' ? '/v1' : '') : undefined);
+  for (const endpoint of [v['rokbot-url'], rokbotProviderBase, sharedBase, v['claude-base-url'], v['codex-base-url']]) {
     if (!endpoint) continue;
     const url = new URL(endpoint);
     if (!['http:', 'https:'].includes(url.protocol) || url.username || url.password || url.search || url.hash) {
       throw new Error('Invalid endpoint');
     }
   }
+  const sharedModel = v['shared-model'];
   const options: Record<Runner, RunnerOptions> = {
-    codex: { mock, timeoutMs, model: v['codex-model'], effort: v['codex-effort'] },
-    claude: { mock, timeoutMs, model: v['claude-model'], effort: v['claude-effort'] },
+    codex: {
+      mock, timeoutMs, model: sharedModel ?? v['codex-model'], effort: v['codex-effort'],
+      baseUrl: v['codex-base-url'] ?? sharedBase, keyEnv: codexKey,
+    },
+    claude: {
+      mock, timeoutMs, model: sharedModel ?? v['claude-model'], effort: v['claude-effort'],
+      baseUrl: v['claude-base-url'] ?? sharedBase, keyEnv: claudeKey, isolateConfig: Boolean(v['claude-base-url'] ?? sharedBase),
+    },
     rokbot: scripted ? { mock: true, timeoutMs } : {
-      mock: false, timeoutMs, model: v['rokbot-model'], rokbotUrl: v['rokbot-url'],
-      rokbotToken: token, providerBaseUrl: v['rokbot-provider-base-url'], providerKeyEnv: key,
+      mock: false, timeoutMs, model: sharedModel ?? v['rokbot-model'], rokbotUrl: v['rokbot-url'],
+      rokbotToken: token, providerBaseUrl: rokbotProviderBase, providerKeyEnv: key ?? sharedKey,
     },
   };
   return {

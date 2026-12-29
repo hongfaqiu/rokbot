@@ -113,6 +113,19 @@ export function markdown(report: Report) {
     '# Coding agent benchmark', generatedAt,
     'Each row names its backend and model. Different providers, models, efforts and tool permissions limit direct comparisons. ' +
     'Scripted Host and mock CLI runs use supplied solutions and simulated usage. They test the harness and cannot establish model quality, actual cache reuse or comparative inference speed.',
+    '## Model & Endpoint Parity',
+    (() => {
+      const seen = new Map<string, { runner: string; backend: string; model: string; origin: string }>();
+      for (const r of results) {
+        const key = `${r.runner}|${r.backend}|${r.model}|${r.endpointOrigin ?? '—'}`;
+        if (!seen.has(key)) seen.set(key, { runner: r.runner, backend: r.backend, model: r.model, origin: r.endpointOrigin ?? '—' });
+      }
+      const uniqueModels = new Set([...seen.values()].map(x => x.model));
+      const uniqueOrigins = new Set([...seen.values()].map(x => x.origin));
+      const parity = uniqueModels.size === 1 && uniqueOrigins.size === 1 ? 'MATCH' : 'MISMATCH';
+      return `**PARITY=${parity}** (distinct models: ${uniqueModels.size}, distinct origins: ${uniqueOrigins.size})\n\n` +
+        table(['Runner', 'Backend', 'Model', 'Endpoint origin'], [...seen.values()].map(x => [x.runner, x.backend, x.model, x.origin]));
+    })(),
     '## Scorecard',
     table(['Runner / backend / model / effort', 'Pass', 'Rate', 'Fail', 'Timeout', 'Unavailable', ...columns],
       summary.map(s => [s.name, s.passed + '/' + s.tasks, pct(s.passRatePct), String(s.failed), String(s.timeouts),

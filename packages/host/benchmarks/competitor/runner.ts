@@ -61,9 +61,15 @@ export async function runTask(
   runner: Runner, task: TaskId, options: RunnerOptions,
   createHost?: (workspace: Workspace, options: RunnerOptions) => Promise<HostRunner>,
 ): Promise<TaskResult> {
+  const rawEndpoint = runner === 'rokbot' ? (options.providerBaseUrl ?? options.rokbotUrl) : options.baseUrl;
+  let endpointOrigin: string | undefined;
+  if (rawEndpoint && !options.mock) {
+    try { endpointOrigin = new URL(rawEndpoint).origin; } catch { /* ignore */ }
+  }
   const row: TaskResult = {
     runner, task, backend: backend(runner, options), timeoutMs: options.timeoutMs,
     model: options.mock ? (runner === 'rokbot' ? 'scripted' : 'mock-' + runner) : options.model ?? 'configured-default',
+    ...(endpointOrigin ? { endpointOrigin } : {}),
     effort: options.mock ? undefined : options.effort, status: 'PASS', turns: [],
   };
   if (row.backend === 'unconfigured') return { ...row, status: 'UNAVAILABLE', reason: 'HOST_NOT_CONFIGURED' };

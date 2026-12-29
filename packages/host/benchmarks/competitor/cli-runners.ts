@@ -1,4 +1,7 @@
 import { spawn } from 'node:child_process';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
 import type { TurnInput, TurnResult } from './types.js';
 
 type Cli = 'codex' | 'claude';
@@ -202,14 +205,29 @@ function mockCli(cli: Cli, input: TurnInput): TurnResult {
   });
 }
 
+function normalizeBaseUrl(raw: string, cli: Cli): string {
+  const url = new URL(raw);
+  const clean = raw.replace(/\/+$/, '');
+  if (cli === 'claude') return url.pathname.replace(/\/+$/, '') === '/v1' ? url.origin : clean;
+  return url.pathname === '/' || !url.pathname ? clean + '/v1' : clean;
+}
+
 function cliArgs(cli: Cli, input: TurnInput): string[] {
-  const { options: { model, effort }, sessionId, prompt, workspace } = input;
+  const { options: { model, effort, baseUrl, keyEnv, isolateConfig }, sessionId, prompt, workspace } = input;
   const persist = workspace.prompts.length > 1;
   if (cli === 'codex') {
     const args = ['exec', '--sandbox', 'workspace-write'];
     if (sessionId) args.push('resume');
     args.push('--skip-git-repo-check', '--json');
     if (!persist) args.push('--ephemeral');
+    if (baseUrl && keyEnv) {
+      const apiBase = normalizeBaseUrl(baseUrl, 'codex');
+      args.push('-c', 'model_provider="bench"');
+      args.push(
+        '-c',
+        `model_providers.bench={name="bench",base_url=${JSON.stringify(apiBase)},env_key="CODEX_BENCH_KEY",wire_api="responses"}`,
+      );
+    }
     if (model) args.push('-m', model);
     if (effort) args.push('-c', 'model_reasoning_effort=' + JSON.stringify(effort));
     if (sessionId) args.push(sessionId);
@@ -218,6 +236,7 @@ function cliArgs(cli: Cli, input: TurnInput): string[] {
   const args = ['-p', '--output-format', 'stream-json', '--verbose', '--include-partial-messages', '--safe-mode', '--strict-mcp-config',
     '--tools', 'Read,Write,Edit,Glob,Grep,Bash', '--permission-mode', 'acceptEdits',
     '--allowedTools', 'Bash(node --test)', '--permission-prompts', 'none'];
+  if (isolateConfig || (baseUrl && keyEnv)) args.push('--setting-sources', '');
   if (!persist) args.push('--no-session-persistence');
   if (model) args.push('--model', model);
   if (effort) args.push('--effort', effort);
@@ -225,26 +244,63 @@ function cliArgs(cli: Cli, input: TurnInput): string[] {
   return [...args, prompt];
 }
 
-// Let each installed CLI manage its native login. Do not propagate arbitrary
-// workspace variables (including credentials designated for another runner).
-function cliEnvironment(cli: Cli): NodeJS.ProcessEnv {
+// Let each installed CLI manage its native login unless an explicit shared/custom
+// endpoint + keyEnv is passed. Never echo or persist credential values.
+function cliEnvironment(cli: Cli, input: TurnInput, isolatedHome?: string): NodeJS.ProcessEnv {
+  const { baseUrl, keyEnv, model, timeoutMs } = input.options;
+  const useCustom = Boolean(baseUrl && keyEnv);
   const names = [
-    'PATH', 'HOME', 'USERPROFILE', 'USER', 'SHELL', 'TMPDIR', 'TMP', 'TEMP', 'LANG', 'LC_ALL',
+    'PATH', 'USERPROFILE', 'USER', 'SHELL', 'TMPDIR', 'TMP', 'TEMP', 'LANG', 'LC_ALL',
     'SystemRoot', 'PATHEXT', 'APPDATA', 'LOCALAPPDATA', 'XDG_CONFIG_HOME',
-    ...(cli === 'codex' ? ['CODEX_HOME', 'OPENAI_BASE_URL'] : ['CLAUDE_CONFIG_DIR', 'ANTHROPIC_BASE_URL']),
+    ...(useCustom ? [] : ['HOME']),
+    ...(cli === 'codex'
+      ? (useCustom ? [] : ['CODEX_HOME', 'OPENAI_BASE_URL'])
+      : (useCustom ? [] : ['CLAUDE_CONFIG_DIR', 'ANTHROPIC_BASE_URL'])),
   ];
   const env: NodeJS.ProcessEnv = {};
   for (const name of names) if (process.env[name] !== undefined) env[name] = process.env[name];
+  if (useCustom && baseUrl && keyEnv) {
+    const key = process.env[keyEnv];
+    if (isolatedHome) {
+      env.HOME = isolatedHome;
+      env.USERPROFILE = isolatedHome;
+    }
+    if (cli === 'codex') {
+      if (key) env.CODEX_BENCH_KEY = key;
+    } else {
+      env.ANTHROPIC_BASE_URL = normalizeBaseUrl(baseUrl, 'claude');
+      if (key) env.ANTHROPIC_API_KEY = key;
+      if (model) {
+        env.ANTHROPIC_MODEL = model;
+        env.ANTHROPIC_SMALL_FAST_MODEL = model;
+      }
+      env.CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC = '1';
+      env.API_TIMEOUT_MS = String(Math.max(1_000, timeoutMs));
+    }
+  }
   return env;
 }
 
 function invoke(cli: Cli, input: TurnInput): Promise<TurnResult> {
   const start = performance.now();
   const elapsed = () => Math.round(performance.now() - start);
+  const useCustom = Boolean(input.options.baseUrl && input.options.keyEnv);
+  const persistClaude = cli === 'claude' && input.workspace.prompts.length > 1;
+  const isolatedHome = useCustom && (cli === 'claude' || input.options.isolateConfig) && !persistClaude
+    ? fs.mkdtempSync(path.join(os.tmpdir(), 'rokbot-cli-home-'))
+    : useCustom && persistClaude
+      ? path.join(path.dirname(input.workspace.dir), '.rokbot-claude-home')
+      : undefined;
+  if (isolatedHome) fs.mkdirSync(isolatedHome, { recursive: true });
+  const cleanupHome = () => {
+    if (isolatedHome && !persistClaude) {
+      try { fs.rmSync(isolatedHome, { recursive: true, force: true }); } catch { /* ignore */ }
+    }
+  };
   return new Promise(resolve => {
     const grouped = process.platform !== 'win32';
     const child = spawn(cli, cliArgs(cli, input), {
-      cwd: input.workspace.dir, env: cliEnvironment(cli),
+      cwd: input.workspace.dir, env: cliEnvironment(cli, input, isolatedHome),
       stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true, detached: grouped,
     });
     const capture: Capture = { lineTimesMs: [], stderr: '' };
@@ -279,6 +335,7 @@ function invoke(cli: Cli, input: TurnInput): Promise<TurnResult> {
     child.on('close', exitCode => {
       clearTimeout(timer);
       capture.lineTimesMs!.push(elapsed());
+      cleanupHome();
       resolve(parseCli(cli, stdout, { ...capture, exitCode, elapsedMs: elapsed() }));
     });
   });
