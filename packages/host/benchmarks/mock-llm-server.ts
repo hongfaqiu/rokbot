@@ -463,8 +463,9 @@ export class PrefixContinuityTracker {
     const rawCacheKey = hasExplicitCacheKey ? body.prompt_cache_key!.trim() : 'default';
     const leadingSystemMsgs: RecordedChatMessage[] = [];
     for (const msg of msgs) {
-      if (msg.role === 'system' || msg.role === 'developer') leadingSystemMsgs.push(msg);
-      else break;
+      if (msg.role !== 'system' && msg.role !== 'developer') break;
+      if (extractTextContent(msg.content).startsWith('Prior conversation summary:')) break;
+      leadingSystemMsgs.push(msg);
     }
     const fullSystemText = leadingSystemMsgs.map((m) => extractTextContent(m.content)).filter(Boolean).join('\n\n');
     const systemPromptChars = fullSystemText.length;
