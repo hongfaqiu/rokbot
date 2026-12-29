@@ -205,7 +205,7 @@ export async function runTurnSteps(deps: TurnStepsDeps, params: TurnSteps) {
       });
 
       const request = prepareStepRequest(deps, { ...params, sentState, lastStepWasCuaVisual, stepSignal });
-      const { stepScenario, stepRouteSnapshot, stepEffortOverride, offeredTools, offeredToolNames, stepTools } = request;
+      const { stepScenario, stepRouteSnapshot, stepEffortOverride, offeredTools, offeredToolNames, hasDeferredTools, stepTools } = request;
       const plan = await request.plan.catch((error) => {
         // A pivot can arrive while an image is being compressed, before the
         // provider stream's error handler has been installed.
@@ -289,7 +289,7 @@ export async function runTurnSteps(deps: TurnStepsDeps, params: TurnSteps) {
         continue;
       }
       sentState = usage.commit(lastCandidateInfo, stream);
-      const action = retries.settle(stream, offeredToolNames);
+      const action = retries.settle(stream, offeredToolNames, { hasDeferredTools });
       if (action === 'retry') continue;
       if (action === 'stop') {
         loopBrokeEarly = true;

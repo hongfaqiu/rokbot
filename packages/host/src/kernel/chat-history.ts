@@ -8,6 +8,7 @@ import type { VoiceSidecarState } from './voice-tools.js';
 import type { SentPrefixState } from './context-planner.js';
 import {
   appendDegradedToolSummary,
+  CORE_ALWAYS_ON_TOOLS,
   formatDegradedHistoricalToolCall,
   estimateChatMessagesSize,
   formatDeferredToolCatalog,
@@ -87,16 +88,79 @@ interface ChatHistoryDeps {
   turnAttachments: TurnAttachments;
 }
 
+const MAX_HYDRATED_DEFERRED_TOOLS = 32;
+
 /** Project transcript entries and runtime sections into a prompt. The context planner alone chooses the sent prefix. */
 export class ChatHistory {
   // A plan/goal can expose a schema before ToolSearch. Record its position
   // until that mode ends, unless an explicit lookup pins it for the session.
   private readonly activatedDeferredTools = new Map<string, Map<string, 'explicit' | 'automatic'>>();
+  private readonly hydratedActivatedTools = new Set<string>();
 
   constructor(private readonly deps: ChatHistoryDeps) {}
 
   clearActivatedTools(agentId: string): void {
     this.activatedDeferredTools.delete(agentId);
+    this.hydratedActivatedTools.delete(agentId);
+  }
+
+  private hydrateActivatedDeferredTools(convId: string): void {
+    if (this.hydratedActivatedTools.has(convId)) return;
+    this.hydratedActivatedTools.add(convId);
+    if (!this.deps.db.db?.open) return;
+    try {
+      const latestCmp = this.deps.db.getLatestActiveCompaction(convId);
+      const afterSeq = latestCmp ? (latestCmp.compactedThroughSeq ?? latestCmp.seq) : 0;
+      const entries = this.deps.db.getActiveTranscriptAfterSeq(convId, afterSeq, 1200, {
+        excludeTurnMarkers: true,
+      });
+      const seen = new Map<string, { firstIdx: number; lastIdx: number }>();
+      const record = (rawName: string, idx: number) => {
+        const name = rawName.trim();
+        if (!name || CORE_ALWAYS_ON_TOOLS.has(name)) return;
+        const prev = seen.get(name);
+        if (prev) {
+          prev.lastIdx = idx;
+        } else {
+          seen.set(name, { firstIdx: idx, lastIdx: idx });
+        }
+      };
+      for (let i = 0; i < entries.length; i++) {
+        const entry = entries[i]!;
+        if (entry.kind === 'tool-result' && !entry.isError) {
+          const out = (entry as { output?: unknown }).output;
+          if (out && typeof out === 'object' && Array.isArray((out as { activated?: unknown }).activated)) {
+            for (const item of (out as { activated: unknown[] }).activated) {
+              if (typeof item === 'string') record(item, i);
+            }
+          }
+        } else if (entry.kind === 'tool-call') {
+          const name = typeof (entry as { name?: unknown }).name === 'string'
+            ? (entry as { name: string }).name.trim()
+            : '';
+          if (name === 'ManagePlan' || name === 'ManageGoal') continue;
+          record(name, i);
+        }
+      }
+      if (seen.size === 0) return;
+      const kept = [...seen.entries()]
+        .sort((a, b) => b[1].lastIdx - a[1].lastIdx)
+        .slice(0, MAX_HYDRATED_DEFERRED_TOOLS)
+        .sort((a, b) => a[1].firstIdx - b[1].firstIdx);
+      const merged = new Map<string, 'explicit' | 'automatic'>();
+      for (const [name] of kept) {
+        merged.set(name, 'explicit');
+      }
+      const existing = this.activatedDeferredTools.get(convId);
+      if (existing) {
+        for (const [name, mode] of existing) {
+          merged.set(name, mode);
+        }
+      }
+      this.activatedDeferredTools.set(convId, merged);
+    } catch {
+      // non-fatal during shutdown/tests with closed DB
+    }
   }
 
   activateDeferredTools(convId: string, names: string[]): void {
@@ -149,6 +213,7 @@ export class ChatHistory {
   }
 
   getEffectiveActivatedTools(convId: string): Set<string> {
+    this.hydrateActivatedDeferredTools(convId);
     const planActive = this.deps.planMode.get(convId).status !== 'inactive';
     const goal = this.deps.db.getAgentGoal(convId);
     const goalActive = goal?.status === 'active' || goal?.status === 'paused';
