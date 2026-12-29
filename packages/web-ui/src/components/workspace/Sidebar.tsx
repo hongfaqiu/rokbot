@@ -478,11 +478,17 @@ export const Sidebar: React.FC<{ isCompact?: boolean }> = ({ isCompact = false }
       railGazeRafRef.current = null;
     }
     setRailGaze((prev) => (Object.keys(prev).length === 0 ? prev : {}));
+    setRailHover(null);
   }, []);
 
   useEffect(() => () => {
     if (railGazeRafRef.current != null) window.cancelAnimationFrame(railGazeRafRef.current);
   }, []);
+
+  // Drop the rail hover preview whenever the rail goes away (expand / compact).
+  useEffect(() => {
+    if (!sidebarCollapsed || isCompact) setRailHover(null);
+  }, [sidebarCollapsed, isCompact]);
 
   const isGrouped = listArrangement === 'lastMessage';
   const handleToggleArrangement = () => {
@@ -1706,12 +1712,16 @@ export const Sidebar: React.FC<{ isCompact?: boolean }> = ({ isCompact = false }
                 }}
                 onContextMenu={(e) => {
                   e.preventDefault();
+                  setRailHover(null);
                   openContextMenu(agent, e.clientX, e.clientY);
                 }}
                 onMouseEnter={(e) => {
                   const r = e.currentTarget.getBoundingClientRect();
                   const preview = (agent.lastMessagePreview ?? '').trim();
-                  if (!preview) return;
+                  if (!preview) {
+                    setRailHover(null);
+                    return;
+                  }
                   setRailHover({ agentId: agent.id, top: r.top, name: agent.name, preview });
                 }}
                 onMouseLeave={() => setRailHover((h) => (h?.agentId === agent.id ? null : h))}
@@ -1725,7 +1735,8 @@ export const Sidebar: React.FC<{ isCompact?: boolean }> = ({ isCompact = false }
                 <div
                   className="relative"
                   ref={(el) => {
-                    railAvatarElsRef.current[agent.id] = el;
+                    if (el) railAvatarElsRef.current[agent.id] = el;
+                    else delete railAvatarElsRef.current[agent.id];
                   }}
                 >
                   <RokBotLivingAvatar
@@ -1830,16 +1841,18 @@ export const Sidebar: React.FC<{ isCompact?: boolean }> = ({ isCompact = false }
         } ${framelessMac ? 'pl-[78px]' : 'pl-3'}`}
       >
         <div className="flex items-center gap-1">
-          <button
-            type="button"
-            data-testid="sidebar-collapse-btn"
-            onClick={toggleSidebarCollapsed}
-            aria-label={bi('收起侧边栏', 'Collapse sidebar', lang)}
-            title={bi('收起侧边栏 (⌘B)', 'Collapse sidebar (⌘B)', lang)}
-            className="rok-titlebar-no-drag w-8 h-8 rounded-full hover:bg-[#1c1c1c0f] dark:hover:bg-white/10 flex items-center justify-center transition cursor-pointer"
-          >
-            <PanelLeft className="w-4 h-4 text-[var(--rok-text-secondary)]" />
-          </button>
+          {!isCompact && (
+            <button
+              type="button"
+              data-testid="sidebar-collapse-btn"
+              onClick={toggleSidebarCollapsed}
+              aria-label={bi('收起侧边栏', 'Collapse sidebar', lang)}
+              title={bi('收起侧边栏 (⌘B)', 'Collapse sidebar (⌘B)', lang)}
+              className="rok-titlebar-no-drag w-8 h-8 rounded-full hover:bg-[#1c1c1c0f] dark:hover:bg-white/10 flex items-center justify-center transition cursor-pointer"
+            >
+              <PanelLeft className="w-4 h-4 text-[var(--rok-text-secondary)]" />
+            </button>
+          )}
           {trays.length > 0 && (
             <button
               type="button"

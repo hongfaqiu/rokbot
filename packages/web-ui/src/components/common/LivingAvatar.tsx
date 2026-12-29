@@ -241,8 +241,11 @@ const LivingStyleSvg: React.FC<{
   const eyeScaleY = blinking ? 0.1 : livingState === 'blocked' ? 1.08 : 1;
   const eyeScale = livingState === 'listening' ? cal.scale * 1.06 : cal.scale;
   // Gaze: only the eyes move toward the pointer (body stays still).
-  const gazeX = lookAt ? Math.max(-1, Math.min(1, lookAt.x)) : 0;
-  const gazeY = lookAt ? Math.max(-1, Math.min(1, lookAt.y)) : 0;
+  // Respect prefers-reduced-motion: keep the eyes straight when reduced motion is requested.
+  const reduceMotion =
+    typeof window !== 'undefined' && window.matchMedia?.('(prefers-reduced-motion: reduce)')?.matches === true;
+  const gazeX = lookAt && !reduceMotion ? Math.max(-1, Math.min(1, lookAt.x)) : 0;
+  const gazeY = lookAt && !reduceMotion ? Math.max(-1, Math.min(1, lookAt.y)) : 0;
   const eyeShiftX = gazeX * 4.4;
   const eyeShiftY = gazeY * 3.1;
 
