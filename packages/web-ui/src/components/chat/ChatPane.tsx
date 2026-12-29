@@ -1426,7 +1426,11 @@ export const ChatPane: React.FC<{ isCompact?: boolean }> = ({ isCompact = false 
               <TranscriptList
                 agentId={paneAgent.id}
                 agentName={paneAgent.name}
-                agentPreviewText={paneAgent.lastMessagePreview ?? undefined}
+                agentPreviewText={
+                  isActivePane && entries.length > 0
+                    ? undefined
+                    : (paneAgent.lastMessagePreview ?? undefined)
+                }
                 avatarStyle={(paneAgent as { avatarStyle?: string }).avatarStyle}
                 avatarShape={(paneAgent as { avatarShape?: string }).avatarShape}
                 avatarColor={(paneAgent as { avatarColor?: string }).avatarColor}

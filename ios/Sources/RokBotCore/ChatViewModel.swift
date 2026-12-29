@@ -1706,7 +1706,92 @@ public final class ChatViewModel {
         return direct
     }
 
-    private static func fetchLinkPreviewDirect(rawUrl: String) async -> LinkPreviewData? {
+    nonisolated private static let linkPreviewTitleRegex = try? NSRegularExpression(pattern: #"<title[^>]*>([\s\S]*?)</title>"#, options: [.caseInsensitive])
+    nonisolated private static let linkPreviewMetaTagRegex = try? NSRegularExpression(pattern: #"<meta\b[^>]*>"#, options: [.caseInsensitive])
+    nonisolated private static let linkPreviewAttrCacheLock = NSLock()
+    nonisolated(unsafe) private static var linkPreviewAttrRegexCache: [String: NSRegularExpression] = [:]
+
+    private nonisolated static func linkPreviewAttrRegex(for name: String) -> NSRegularExpression? {
+        let key = name.lowercased()
+        linkPreviewAttrCacheLock.lock()
+        if let hit = linkPreviewAttrRegexCache[key] {
+            linkPreviewAttrCacheLock.unlock()
+            return hit
+        }
+        linkPreviewAttrCacheLock.unlock()
+        let escaped = NSRegularExpression.escapedPattern(for: key)
+        guard let re = try? NSRegularExpression(
+            pattern: #"\b\#(escaped)\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+))"#,
+            options: [.caseInsensitive]
+        ) else { return nil }
+        linkPreviewAttrCacheLock.lock()
+        linkPreviewAttrRegexCache[key] = re
+        linkPreviewAttrCacheLock.unlock()
+        return re
+    }
+
+    nonisolated static func parseLinkPreviewHTML(html: String, rawUrl: String, finalUrl: URL, host: String) -> LinkPreviewData? {
+        var metaMap: [String: String] = [:]
+        let nsHtml = html as NSString
+        let fullRange = NSRange(location: 0, length: nsHtml.length)
+        if let metaRe = Self.linkPreviewMetaTagRegex,
+           let propRe = Self.linkPreviewAttrRegex(for: "property"),
+           let nameRe = Self.linkPreviewAttrRegex(for: "name"),
+           let contentRe = Self.linkPreviewAttrRegex(for: "content") {
+            let matches = metaRe.matches(in: html, range: fullRange)
+            for m in matches {
+                let tag = nsHtml.substring(with: m.range)
+                let nsTag = tag as NSString
+                let tagRange = NSRange(location: 0, length: nsTag.length)
+                func extract(_ re: NSRegularExpression) -> String? {
+                    guard let am = re.firstMatch(in: tag, range: tagRange) else { return nil }
+                    for g in 1...3 where am.range(at: g).location != NSNotFound {
+                        return nsTag.substring(with: am.range(at: g))
+                    }
+                    return nil
+                }
+                guard let key = (extract(propRe) ?? extract(nameRe))?.lowercased().trimmingCharacters(in: .whitespacesAndNewlines),
+                      !key.isEmpty,
+                      let val = extract(contentRe)?.trimmingCharacters(in: .whitespacesAndNewlines),
+                      !val.isEmpty else { continue }
+                if metaMap[key] == nil {
+                    metaMap[key] = val
+                }
+            }
+        }
+        let htmlTitle: String? = {
+            guard let re = Self.linkPreviewTitleRegex,
+                  let m = re.firstMatch(in: html, range: fullRange),
+                  let r = Range(m.range(at: 1), in: html) else { return nil }
+            return String(html[r]).trimmingCharacters(in: .whitespacesAndNewlines)
+        }()
+        let rawTitle = metaMap["og:title"] ?? metaMap["twitter:title"] ?? htmlTitle ?? ""
+        let title = rawTitle
+            .replacingOccurrences(of: "&amp;", with: "&")
+            .replacingOccurrences(of: "&quot;", with: "\"")
+            .replacingOccurrences(of: "&#39;", with: "'")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        let gateTitles: Set<String> = ["验证", "安全验证", "环境异常", "人机验证", "just a moment...", "attention required!"]
+        guard !title.isEmpty, !gateTitles.contains(title.lowercased()) else { return nil }
+        let desc = (metaMap["og:description"] ?? metaMap["description"] ?? metaMap["twitter:description"] ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        let site = (metaMap["og:site_name"] ?? finalUrl.host ?? host).trimmingCharacters(in: .whitespacesAndNewlines)
+        let imgRaw = metaMap["og:image:secure_url"] ?? metaMap["og:image"] ?? metaMap["twitter:image"]
+        let imgResolved = imgRaw.flatMap { URL(string: $0, relativeTo: finalUrl)?.absoluteURL.absoluteString }
+        let favResolved = LinkFaviconExtractor.extractCandidates(html: html, baseUrl: finalUrl).first?.absoluteString
+        return LinkPreviewData(
+            url: rawUrl,
+            canonicalUrl: finalUrl.absoluteString,
+            title: title,
+            description: desc,
+            siteName: site,
+            hostname: finalUrl.host ?? host,
+            imageDataUrl: imgResolved,
+            faviconDataUrl: favResolved,
+            fetchedAt: Date().timeIntervalSince1970 * 1000
+        )
+    }
+
+    nonisolated static func fetchLinkPreviewDirect(rawUrl: String) async -> LinkPreviewData? {
         guard let targetUrl = URL(string: rawUrl.trimmingCharacters(in: .whitespacesAndNewlines)),
               let scheme = targetUrl.scheme?.lowercased(), scheme == "http" || scheme == "https",
               let host = targetUrl.host?.lowercased(), !host.isEmpty else { return nil }
@@ -1724,38 +1809,8 @@ public final class ChatViewModel {
         let ct = (httpResp.value(forHTTPHeaderField: "Content-Type") ?? "").lowercased()
         if !ct.isEmpty && !ct.contains("html") && !ct.contains("xhtml") { return nil }
         let html = String(data: data, encoding: .utf8) ?? String(data: data, encoding: .isoLatin1) ?? ""
-        func firstMatch(_ pattern: String, in text: String) -> String? {
-            guard let re = try? NSRegularExpression(pattern: pattern, options: [.caseInsensitive]),
-                  let m = re.firstMatch(in: text, range: NSRange(text.startIndex..., in: text)),
-                  let r = Range(m.range(at: 1), in: text) else { return nil }
-            return String(text[r]).trimmingCharacters(in: .whitespacesAndNewlines)
-        }
-        func metaContent(_ key: String) -> String? {
-            let escaped = NSRegularExpression.escapedPattern(for: key)
-            return firstMatch(#"<meta[^>]+(?:property|name)\s*=\s*["']\#(escaped)["'][^>]+content\s*=\s*["']([^"']*)["']"#, in: html)
-                ?? firstMatch(#"<meta[^>]+content\s*=\s*["']([^"']*)["'][^>]+(?:property|name)\s*=\s*["']\#(escaped)["']"#, in: html)
-        }
-        let rawTitle = metaContent("og:title") ?? metaContent("twitter:title") ?? firstMatch(#"<title[^>]*>([\s\S]*?)</title>"#, in: html) ?? ""
-        let title = rawTitle.replacingOccurrences(of: "&amp;", with: "&").replacingOccurrences(of: "&quot;", with: "\"").replacingOccurrences(of: "&#39;", with: "'").trimmingCharacters(in: .whitespacesAndNewlines)
-        let gateTitles: Set<String> = ["验证", "安全验证", "环境异常", "人机验证", "just a moment...", "attention required!"]
         let finalUrl = httpResp.url ?? targetUrl
-        guard !title.isEmpty, !gateTitles.contains(title.lowercased()) else { return nil }
-        let desc = (metaContent("og:description") ?? metaContent("description") ?? metaContent("twitter:description") ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-        let site = (metaContent("og:site_name") ?? finalUrl.host ?? host).trimmingCharacters(in: .whitespacesAndNewlines)
-        let imgRaw = metaContent("og:image:secure_url") ?? metaContent("og:image") ?? metaContent("twitter:image")
-        let imgResolved = imgRaw.flatMap { URL(string: $0, relativeTo: finalUrl)?.absoluteURL.absoluteString }
-        let favResolved = LinkFaviconExtractor.extractCandidates(html: html, baseUrl: finalUrl).first?.absoluteString
-        return LinkPreviewData(
-            url: rawUrl,
-            canonicalUrl: finalUrl.absoluteString,
-            title: title,
-            description: desc,
-            siteName: site,
-            hostname: finalUrl.host ?? host,
-            imageDataUrl: imgResolved,
-            faviconDataUrl: favResolved,
-            fetchedAt: Date().timeIntervalSince1970 * 1000
-        )
+        return Self.parseLinkPreviewHTML(html: html, rawUrl: rawUrl, finalUrl: finalUrl, host: host)
     }
 
     public func replayVoiceTurn(

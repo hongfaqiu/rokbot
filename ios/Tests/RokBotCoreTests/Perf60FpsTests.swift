@@ -375,6 +375,67 @@ struct Perf60FpsTests {
         home.upsertAgent(visualUpdate)
         #expect(home.visibleBotsAppearanceVersion > v1)
     }
+
+    @Test("HomeViewModel.markAgentReadLocally is a no-op when agent is already read")
+    @MainActor
+    func markAgentReadLocallyNoOpWhenAlreadyRead() async throws {
+        let (session, _) = try makeSession()
+        let home = session.home
+        let alreadyRead = AgentSummary(
+            id: "bot-read-noop",
+            name: "Already Read",
+            hasUnread: false,
+            unreadCount: 0,
+            lastMessageAt: 1000,
+            lastViewedAt: 1000
+        )
+        await home.applyFreshData(agents: [alreadyRead], settings: HostSettings())
+        nonisolated(unsafe) var invalidated = false
+        withObservationTracking {
+            _ = home.groups
+        } onChange: {
+            invalidated = true
+        }
+        home.markAgentReadLocally(id: "bot-read-noop", nowMs: 5000)
+        #expect(invalidated == false)
+        #expect(home.agent(for: "bot-read-noop")?.lastViewedAt == 1000)
+
+        var unreadBot = alreadyRead
+        unreadBot.hasUnread = true
+        unreadBot.unreadCount = 2
+        unreadBot.lastMessageAt = 6000
+        home.upsertAgent(unreadBot)
+        home.markAgentReadLocally(id: "bot-read-noop", nowMs: 6000)
+        #expect(home.agent(for: "bot-read-noop")?.hasUnread == false)
+        #expect(home.agent(for: "bot-read-noop")?.unreadCount == 0)
+        #expect((home.agent(for: "bot-read-noop")?.lastViewedAt ?? 0) >= 6000)
+    }
+
+    @Test("ChatViewModel.parseLinkPreviewHTML works nonisolated off the main actor")
+    func parseLinkPreviewHTMLNonisolated() async {
+        let html = """
+        <html><head>
+        <title>Fallback Title</title>
+        <meta property="og:title" content="OG Title &amp; More" />
+        <meta property="og:description" content="Sample description" />
+        <meta property="og:image" content="https://example.com/hero.png" />
+        <meta property="og:site_name" content="Example Site" />
+        </head></html>
+        """
+        let preview = await Task.detached {
+            ChatViewModel.parseLinkPreviewHTML(
+                html: html,
+                rawUrl: "https://example.com/post",
+                finalUrl: URL(string: "https://example.com/post")!,
+                host: "example.com"
+            )
+        }.value
+        #expect(preview?.title == "OG Title & More")
+        #expect(preview?.description == "Sample description")
+        #expect(preview?.imageDataUrl == "https://example.com/hero.png")
+        #expect(preview?.siteName == "Example Site")
+        #expect(preview?.hostname == "example.com")
+    }
 }
 
 private final class SplitChunkSSEURLProtocol: URLProtocol, @unchecked Sendable {

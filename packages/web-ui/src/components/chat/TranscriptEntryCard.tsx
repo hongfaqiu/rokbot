@@ -373,12 +373,17 @@ function setCanvasPreviewCache(
 const CanvasPreviewCard: React.FC<{ target: CanvasPreviewTarget }> = ({ target }) => {
   const lang = useSessionStore((s) => s.lang);
   const effectiveTheme = useSessionStore(selectEffectiveTheme);
+  const cardRef = useRef<HTMLButtonElement | null>(null);
   const cachedInit = canvasPreviewCache.get(target.id);
   const [fetchedTitle, setFetchedTitle] = useState<string | null>(() => cachedInit?.title ?? null);
   const [fetchedHtml, setFetchedHtml] = useState<string | null>(() => cachedInit?.html ?? null);
+  const inViewport = useViewportMediaVisible(cardRef, Boolean(target.html || fetchedHtml), {
+    rootMargin: '250px 0px',
+    settleMs: 120,
+  });
 
   useEffect(() => {
-    if (target.html) return;
+    if (target.html || !inViewport) return;
     if (!/^(?:[0-9a-f-]{36}|cnv-[A-Za-z0-9-]+)$/i.test(target.id)) return;
     let cancelled = false;
     void api
@@ -416,7 +421,7 @@ const CanvasPreviewCard: React.FC<{ target: CanvasPreviewTarget }> = ({ target }
     return () => {
       cancelled = true;
     };
-  }, [target.id, target.html]);
+  }, [target.id, target.html, inViewport]);
 
   const effectiveTitle = fetchedTitle || target.title;
   const effectiveHtml = target.html || fetchedHtml || undefined;
@@ -445,13 +450,14 @@ const CanvasPreviewCard: React.FC<{ target: CanvasPreviewTarget }> = ({ target }
 
   return (
     <button
+      ref={cardRef}
       type="button"
       data-testid="canvas-preview-card"
       onClick={handleOpenCanvas}
       className="mt-2 block w-full max-w-md rounded-[24px] rok-squircle border border-[var(--rok-border-subtle)] bg-[var(--rok-bg-card)] overflow-hidden text-left shadow-[0_4px_22px_rgba(0,0,0,0.035)] dark:shadow-none hover:border-[var(--rok-text-primary)]/35 transition cursor-pointer group/canvas"
     >
       <div className="relative aspect-[708/372] w-full overflow-hidden bg-[var(--rok-bg-surface-2)]">
-        {srcDoc ? (
+        {inViewport && srcDoc ? (
           <iframe
             key={`canvas-srcdoc-${target.id}-${effectiveTheme}`}
             title={effectiveTitle}
@@ -459,7 +465,7 @@ const CanvasPreviewCard: React.FC<{ target: CanvasPreviewTarget }> = ({ target }
             srcDoc={srcDoc}
             className="w-[200%] h-[200%] origin-top-left scale-50 border-0 pointer-events-none"
           />
-        ) : resolvedUrl && !canFetchCanvasHtml ? (
+        ) : inViewport && resolvedUrl && !canFetchCanvasHtml ? (
           <iframe
             key={`canvas-url-${target.id}`}
             title={effectiveTitle}
@@ -492,12 +498,13 @@ const CanvasPreviewCard: React.FC<{ target: CanvasPreviewTarget }> = ({ target }
   );
 };
 
-const LinkPreviewCard: React.FC<{ url: string; fullWidth?: boolean; fallbackToCompactUrl?: boolean }> = ({
+const LinkPreviewCard: React.FC<{ url: string; fullWidth?: boolean; fallbackToCompactUrl?: boolean }> = React.memo(({
   url,
   fullWidth = false,
   fallbackToCompactUrl = false,
 }) => {
   const lang = useSessionStore((s) => s.lang);
+  const cardRef = useRef<HTMLDivElement | HTMLAnchorElement | null>(null);
   const [preview, setPreview] = useState<LinkPreview | null>(() =>
     linkPreviewCache.has(url) ? (linkPreviewCache.get(url) ?? null) : null,
   );
@@ -505,10 +512,14 @@ const LinkPreviewCard: React.FC<{ url: string; fullWidth?: boolean; fallbackToCo
   const [failed, setFailed] = useState(false);
   const [retrySeq, setRetrySeq] = useState(0);
   const origin = useMemo(() => getSafeOrigin(url), [url]);
+  const inViewport = useViewportMediaVisible(cardRef, linkPreviewCache.has(url) || retrySeq > 0, {
+    rootMargin: '250px 0px',
+    settleMs: 120,
+  });
   const { src: resolvedFaviconSrc, reportError: handleCardFaviconError } = useVerifiedFavicon(
     origin,
     preview?.faviconDataUrl,
-    { enabled: Boolean(origin), probe: Boolean(origin) },
+    { enabled: Boolean(origin) && inViewport, probe: Boolean(origin) && inViewport },
   );
 
   useEffect(() => {
@@ -521,6 +532,7 @@ const LinkPreviewCard: React.FC<{ url: string; fullWidth?: boolean; fallbackToCo
       setLoading(false);
       return;
     }
+    if (!inViewport) return;
     let cancelled = false;
     setLoading(true);
     setFailed(false);
@@ -546,11 +558,14 @@ const LinkPreviewCard: React.FC<{ url: string; fullWidth?: boolean; fallbackToCo
     return () => {
       cancelled = true;
     };
-  }, [url, origin, retrySeq]);
+  }, [url, origin, retrySeq, inViewport]);
 
   if (loading) {
     return (
       <div
+        ref={(el) => {
+          cardRef.current = el;
+        }}
         data-testid="link-preview-loading"
         className={`mt-2 ${fullWidth ? 'w-full' : 'max-w-md'} rounded-[24px] rok-squircle border border-[var(--rok-border-subtle)] bg-[var(--rok-bg-card)] p-3.5 flex items-center gap-2.5 shadow-[0_4px_22px_rgba(0,0,0,0.035)] dark:shadow-none`}
       >
@@ -575,6 +590,9 @@ const LinkPreviewCard: React.FC<{ url: string; fullWidth?: boolean; fallbackToCo
     void lang;
     return (
       <a
+        ref={(el) => {
+          cardRef.current = el;
+        }}
         href={url}
         target="_blank"
         rel="noopener noreferrer"
@@ -586,6 +604,7 @@ const LinkPreviewCard: React.FC<{ url: string; fullWidth?: boolean; fallbackToCo
             <img
               src={resolvedFaviconSrc}
               alt=""
+              decoding="async"
               onError={handleCardFaviconError}
               className="w-4 h-4 rounded-[4px] shrink-0 object-contain"
             />
@@ -601,6 +620,9 @@ const LinkPreviewCard: React.FC<{ url: string; fullWidth?: boolean; fallbackToCo
   if (preview.imageDataUrl) {
     return (
       <a
+        ref={(el) => {
+          cardRef.current = el;
+        }}
         href={preview.canonicalUrl || preview.url}
         target="_blank"
         rel="noopener noreferrer"
@@ -611,6 +633,7 @@ const LinkPreviewCard: React.FC<{ url: string; fullWidth?: boolean; fallbackToCo
         <img
           src={preview.imageDataUrl}
           alt={preview.title || preview.hostname}
+          decoding="async"
           className="w-full aspect-[708/372] object-cover block bg-[var(--rok-bg-surface-2)] border-b border-[var(--rok-border-subtle)]"
         />
         <div className="px-4 py-2.5 space-y-1">
@@ -624,6 +647,7 @@ const LinkPreviewCard: React.FC<{ url: string; fullWidth?: boolean; fallbackToCo
               <img
                 src={resolvedFaviconSrc}
                 alt=""
+                decoding="async"
                 onError={handleCardFaviconError}
                 className="w-3.5 h-3.5 rounded-[3px] shrink-0 object-contain"
               />
@@ -640,6 +664,9 @@ const LinkPreviewCard: React.FC<{ url: string; fullWidth?: boolean; fallbackToCo
 
   return (
     <a
+      ref={(el) => {
+        cardRef.current = el;
+      }}
       href={preview.canonicalUrl || preview.url}
       target="_blank"
       rel="noopener noreferrer"
@@ -652,6 +679,7 @@ const LinkPreviewCard: React.FC<{ url: string; fullWidth?: boolean; fallbackToCo
             <img
               src={resolvedFaviconSrc}
               alt=""
+              decoding="async"
               onError={handleCardFaviconError}
               className="w-full h-full object-cover"
             />
@@ -673,7 +701,8 @@ const LinkPreviewCard: React.FC<{ url: string; fullWidth?: boolean; fallbackToCo
       </div>
     </a>
   );
-};
+});
+LinkPreviewCard.displayName = 'LinkPreviewCard';
 
 export function computeDampedLeftPeek(rawLeftPx: number): number {
   if (rawLeftPx <= 0) return 0;
@@ -859,71 +888,59 @@ const SizedStreamImage: React.FC<{
       setLoaded((prev) => (prev ? prev : true));
     };
 
-    if (box) {
-      return (
-        <span
-          className="relative block min-w-0 bg-[var(--rok-bg-surface-2)]/40"
-          style={{ width: `min(100%, ${box.width}px)` }}
-        >
-          <span
-            className="relative block w-full"
-            style={{ aspectRatio: `${box.width} / ${box.height}` }}
-          >
-            {!loaded && <span aria-hidden="true" className="absolute inset-0 rok-shimmer" />}
-            <img
-              ref={(el) => {
-                if (el && el.complete && el.naturalWidth > 0) {
-                  if (
-                    !knownDims ||
-                    knownDims.w !== el.naturalWidth ||
-                    knownDims.h !== el.naturalHeight ||
-                    !loaded
-                  ) {
-                    handleReady(el);
-                  }
-                }
-              }}
-              src={displaySrc}
-              alt={alt}
-              width={knownDims?.w}
-              height={knownDims?.h}
-              decoding="async"
-              onLoad={(e) => handleReady(e.currentTarget)}
-              className={`w-full h-full object-contain block transition-opacity duration-150 ${
-                loaded ? 'opacity-100' : 'opacity-0'
-              } ${className}`}
-            />
-          </span>
-        </span>
-      );
-    }
-
     return (
-      <span className="relative block w-fit max-w-[260px] sm:max-w-[380px] max-h-[300px] sm:max-h-[380px] min-w-0">
-        {!loaded && (
-          <span aria-hidden="true" className="block w-[260px] max-w-full h-[180px] rok-shimmer" />
-        )}
-        <img
-          ref={(el) => {
-            if (el && el.complete && el.naturalWidth > 0) {
-              if (
-                !knownDims ||
-                knownDims.w !== el.naturalWidth ||
-                knownDims.h !== el.naturalHeight ||
-                !loaded
-              ) {
-                handleReady(el);
+      <span
+        className={
+          box
+            ? 'relative block min-w-0 bg-[var(--rok-bg-surface-2)]/40'
+            : 'relative block w-fit max-w-[260px] sm:max-w-[380px] max-h-[300px] sm:max-h-[380px] min-w-0'
+        }
+        style={box ? { width: `min(100%, ${box.width}px)` } : undefined}
+      >
+        <span
+          className={box ? 'relative block w-full' : 'relative block w-fit max-w-full'}
+          style={box ? { aspectRatio: `${box.width} / ${box.height}` } : undefined}
+        >
+          {!loaded && (
+            <span
+              aria-hidden="true"
+              className={
+                box
+                  ? 'absolute inset-0 rok-shimmer'
+                  : 'block w-[260px] max-w-full h-[180px] rok-shimmer'
               }
+            />
+          )}
+          <img
+            ref={(el) => {
+              if (el && el.complete && el.naturalWidth > 0) {
+                if (
+                  !knownDims ||
+                  knownDims.w !== el.naturalWidth ||
+                  knownDims.h !== el.naturalHeight ||
+                  !loaded
+                ) {
+                  handleReady(el);
+                }
+              }
+            }}
+            src={displaySrc}
+            alt={alt}
+            width={knownDims?.w}
+            height={knownDims?.h}
+            decoding="async"
+            onLoad={(e) => handleReady(e.currentTarget)}
+            className={
+              box
+                ? `w-full h-full object-contain block transition-opacity duration-150 ${
+                    loaded ? 'opacity-100' : 'opacity-0'
+                  } ${className}`
+                : `w-auto h-auto max-w-[260px] sm:max-w-[380px] max-h-[300px] sm:max-h-[380px] object-contain block transition-opacity duration-150 ${
+                    loaded ? 'opacity-100' : 'opacity-0 absolute inset-0'
+                  } ${className}`
             }
-          }}
-          src={displaySrc}
-          alt={alt}
-          decoding="async"
-          onLoad={(e) => handleReady(e.currentTarget)}
-          className={`w-auto h-auto max-w-[260px] sm:max-w-[380px] max-h-[300px] sm:max-h-[380px] object-contain block transition-opacity duration-150 ${
-            loaded ? 'opacity-100' : 'opacity-0 absolute inset-0'
-          } ${className}`}
-        />
+          />
+        </span>
       </span>
     );
   },
@@ -1255,58 +1272,6 @@ const AttachmentImageInner: React.FC<{
     setLoaded((prev) => (prev ? prev : true));
   };
 
-  if (placeholderBox) {
-    return (
-      <button
-        ref={(el) => {
-          containerRef.current = el;
-        }}
-        type="button"
-        onClick={() => onClickRef.current(openFullSrc)}
-        onContextMenu={(e) => {
-          if (!onContextMenuRef.current) return;
-          e.preventDefault();
-          e.stopPropagation();
-          onContextMenuRef.current(e, openFullSrc);
-        }}
-        style={{ width: `min(100%, ${placeholderBox.width}px)` }}
-        className="group/img relative block max-w-[min(100%,300px)] sm:max-w-[min(100%,360px)] min-w-0 rounded-[14px] overflow-hidden border border-[var(--rok-border-subtle)] shadow-xs cursor-zoom-in focus:outline-none bg-white dark:bg-[var(--rok-bg-card)]"
-      >
-        <div
-          className="relative w-full"
-          style={{ aspectRatio: `${placeholderBox.width} / ${placeholderBox.height}` }}
-        >
-          {!loaded && <div aria-hidden="true" className="absolute inset-0 rok-shimmer" />}
-          <img
-            key={retryTick}
-            ref={(el) => {
-              if (el && el.complete && el.naturalWidth > 0) {
-                if (
-                  !knownDims ||
-                  knownDims.w !== el.naturalWidth ||
-                  knownDims.h !== el.naturalHeight ||
-                  !loaded
-                ) {
-                  handleImageReady(el);
-                }
-              }
-            }}
-            src={dataUrl}
-            alt={name}
-            width={knownDims?.w}
-            height={knownDims?.h}
-            decoding="async"
-            onLoad={(e) => handleImageReady(e.currentTarget)}
-            onError={handleImageError}
-            className={`w-full h-full max-w-full object-contain block transition-opacity duration-150 group-hover/img:scale-[1.01] ${
-              loaded ? 'opacity-100' : 'opacity-0'
-            }`}
-          />
-        </div>
-      </button>
-    );
-  }
-
   return (
     <button
       ref={(el) => {
@@ -1320,34 +1285,63 @@ const AttachmentImageInner: React.FC<{
         e.stopPropagation();
         onContextMenuRef.current(e, openFullSrc);
       }}
-      className="group/img relative block w-fit max-w-[min(100%,300px)] sm:max-w-[min(100%,360px)] max-h-[340px] sm:max-h-[380px] min-w-0 rounded-[14px] overflow-hidden border border-[var(--rok-border-subtle)] shadow-xs cursor-zoom-in focus:outline-none bg-white dark:bg-[var(--rok-bg-card)]"
+      style={placeholderBox ? { width: `min(100%, ${placeholderBox.width}px)` } : undefined}
+      className={
+        placeholderBox
+          ? 'group/img relative block max-w-[min(100%,300px)] sm:max-w-[min(100%,360px)] min-w-0 rounded-[14px] overflow-hidden border border-[var(--rok-border-subtle)] shadow-xs cursor-zoom-in focus:outline-none bg-white dark:bg-[var(--rok-bg-card)]'
+          : 'group/img relative block w-fit max-w-[min(100%,300px)] sm:max-w-[min(100%,360px)] max-h-[340px] sm:max-h-[380px] min-w-0 rounded-[14px] overflow-hidden border border-[var(--rok-border-subtle)] shadow-xs cursor-zoom-in focus:outline-none bg-white dark:bg-[var(--rok-bg-card)]'
+      }
     >
-      {!loaded && (
-        <div aria-hidden="true" className="w-[240px] max-w-full h-[180px] min-w-0 rok-shimmer" />
-      )}
-      <img
-        key={retryTick}
-        ref={(el) => {
-          if (el && el.complete && el.naturalWidth > 0) {
-            if (
-              !knownDims ||
-              knownDims.w !== el.naturalWidth ||
-              knownDims.h !== el.naturalHeight ||
-              !loaded
-            ) {
-              handleImageReady(el);
+      <div
+        className={placeholderBox ? 'relative w-full' : 'relative w-fit max-w-full'}
+        style={
+          placeholderBox
+            ? { aspectRatio: `${placeholderBox.width} / ${placeholderBox.height}` }
+            : undefined
+        }
+      >
+        {!loaded && (
+          <div
+            aria-hidden="true"
+            className={
+              placeholderBox
+                ? 'absolute inset-0 rok-shimmer'
+                : 'w-[240px] max-w-full h-[180px] min-w-0 rok-shimmer'
             }
+          />
+        )}
+        <img
+          key={retryTick}
+          ref={(el) => {
+            if (el && el.complete && el.naturalWidth > 0) {
+              if (
+                !knownDims ||
+                knownDims.w !== el.naturalWidth ||
+                knownDims.h !== el.naturalHeight ||
+                !loaded
+              ) {
+                handleImageReady(el);
+              }
+            }
+          }}
+          src={dataUrl}
+          alt={name}
+          width={knownDims?.w}
+          height={knownDims?.h}
+          decoding="async"
+          onLoad={(e) => handleImageReady(e.currentTarget)}
+          onError={handleImageError}
+          className={
+            placeholderBox
+              ? `w-full h-full max-w-full object-contain block transition-opacity duration-150 group-hover/img:scale-[1.01] ${
+                  loaded ? 'opacity-100' : 'opacity-0'
+                }`
+              : `w-auto h-auto max-w-full max-h-[340px] sm:max-h-[380px] min-w-0 min-h-0 object-contain block transition-opacity duration-150 group-hover/img:scale-[1.01] ${
+                  loaded ? 'opacity-100' : 'opacity-0 absolute inset-0'
+                }`
           }
-        }}
-        src={dataUrl}
-        alt={name}
-        decoding="async"
-        onLoad={(e) => handleImageReady(e.currentTarget)}
-        onError={handleImageError}
-        className={`w-auto h-auto max-w-full max-h-[340px] sm:max-h-[380px] min-w-0 min-h-0 object-contain block transition-opacity duration-150 group-hover/img:scale-[1.01] ${
-          loaded ? 'opacity-100' : 'opacity-0 absolute inset-0'
-        }`}
-      />
+        />
+      </div>
     </button>
   );
 };

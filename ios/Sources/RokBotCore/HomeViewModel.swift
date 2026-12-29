@@ -568,6 +568,7 @@ public final class HomeViewModel {
         let wm = max(localReadWatermarks[agentId] ?? 0, nowMs, agentsById[agentId]?.lastMessageAt ?? 0)
         localReadWatermarks[agentId] = wm
         guard let idx = agents.firstIndex(where: { $0.id == agentId }) else { return }
+        guard agents[idx].hasUnread || agents[idx].unreadCount > 0 else { return }
         agents[idx].hasUnread = false
         agents[idx].unreadCount = 0
         agents[idx].lastViewedAt = max(agents[idx].lastViewedAt, wm)

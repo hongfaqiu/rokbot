@@ -945,10 +945,39 @@ export function syncRosterFromEntriesTail(
   }
 }
 
-const TAIL_PERSIST_DEBOUNCE_MS = 1500;
+const TAIL_PERSIST_FALLBACK_MS = 600;
 const tailPersistTimers = new Map<string, ReturnType<typeof setTimeout>>();
+const tailPersistIdleIds = new Map<string, number>();
 const pendingTailPersistAgents = new Set<string>();
 let tailPersistLifecycleBound = false;
+
+function cancelTailPersistSchedule(agentId?: string): void {
+  const cancelIdle =
+    typeof window !== 'undefined' && 'cancelIdleCallback' in window
+      ? (window as Window & { cancelIdleCallback: (id: number) => void }).cancelIdleCallback
+      : null;
+  if (agentId) {
+    const t = tailPersistTimers.get(agentId);
+    if (t) {
+      clearTimeout(t);
+      tailPersistTimers.delete(agentId);
+    }
+    const idleId = tailPersistIdleIds.get(agentId);
+    if (idleId !== undefined) {
+      cancelIdle?.(idleId);
+      tailPersistIdleIds.delete(agentId);
+    }
+    return;
+  }
+  for (const t of tailPersistTimers.values()) {
+    clearTimeout(t);
+  }
+  tailPersistTimers.clear();
+  for (const idleId of tailPersistIdleIds.values()) {
+    cancelIdle?.(idleId);
+  }
+  tailPersistIdleIds.clear();
+}
 
 function writeTranscriptTailNow(agentId: string): void {
   const cache = useSessionStore.getState().cache;
@@ -961,10 +990,7 @@ function writeTranscriptTailNow(agentId: string): void {
 export function resetChatRuntime(): void {
   deltaBuffer = [];
   streamFlushPacer.reset();
-  for (const t of tailPersistTimers.values()) {
-    clearTimeout(t);
-  }
-  tailPersistTimers.clear();
+  cancelTailPersistSchedule();
   pendingTailPersistAgents.clear();
   for (const k of Object.keys(draftTimers)) {
     clearTimeout(draftTimers[k]);
@@ -981,20 +1007,13 @@ export function resetChatRuntime(): void {
 
 export function flushPendingTranscriptTailPersist(agentId?: string): void {
   if (agentId) {
-    const t = tailPersistTimers.get(agentId);
-    if (t) {
-      clearTimeout(t);
-      tailPersistTimers.delete(agentId);
-    }
+    cancelTailPersistSchedule(agentId);
     if (pendingTailPersistAgents.delete(agentId)) {
       writeTranscriptTailNow(agentId);
     }
     return;
   }
-  for (const t of tailPersistTimers.values()) {
-    clearTimeout(t);
-  }
-  tailPersistTimers.clear();
+  cancelTailPersistSchedule();
   for (const aid of pendingTailPersistAgents) {
     writeTranscriptTailNow(aid);
   }
@@ -1014,17 +1033,24 @@ function scheduleTranscriptTailPersist(agentId: string): void {
       }
     });
   }
-  const existing = tailPersistTimers.get(agentId);
-  if (existing) clearTimeout(existing);
-  tailPersistTimers.set(
-    agentId,
-    setTimeout(() => {
-      tailPersistTimers.delete(agentId);
-      if (pendingTailPersistAgents.delete(agentId)) {
-        writeTranscriptTailNow(agentId);
+  cancelTailPersistSchedule(agentId);
+  const runPersist = () => {
+    tailPersistTimers.delete(agentId);
+    tailPersistIdleIds.delete(agentId);
+    if (pendingTailPersistAgents.delete(agentId)) {
+      writeTranscriptTailNow(agentId);
+    }
+  };
+  if (typeof window !== 'undefined' && 'requestIdleCallback' in window) {
+    const idleId = (
+      window as Window & {
+        requestIdleCallback: (cb: () => void, opts?: { timeout?: number }) => number;
       }
-    }, TAIL_PERSIST_DEBOUNCE_MS),
-  );
+    ).requestIdleCallback(runPersist, { timeout: 2000 });
+    tailPersistIdleIds.set(agentId, idleId);
+  } else {
+    tailPersistTimers.set(agentId, setTimeout(runPersist, TAIL_PERSIST_FALLBACK_MS));
+  }
 }
 
 function flushDeltaBuffer(): void {

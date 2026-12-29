@@ -406,7 +406,14 @@ export const Composer: React.FC<ComposerProps> = ({
   const sendMessage = useChatStore((s) => s.sendMessage);
   const interruptRun = useChatStore((s) => s.interruptRun);
   const agents = useRosterStore((s) => s.agents);
-  const entries = useChatStore((s) => s.entriesByAgent[agent.id] ?? EMPTY_ENTRIES);
+  const lastEntryId = useChatStore((s) => {
+    const list = s.entriesByAgent[agent.id];
+    return list && list.length > 0 ? list[list.length - 1]?.id : undefined;
+  });
+  const lastEntryTs = useChatStore((s) => {
+    const list = s.entriesByAgent[agent.id];
+    return list && list.length > 0 ? (list[list.length - 1]?.timestampMs ?? 0) : 0;
+  });
   const hasSendingOptimistic = useChatStore((s) =>
     (s.optimisticByAgent[agent.id] ?? EMPTY_OPTIMISTIC).some((o) => o.status === 'sending'),
   );
@@ -757,9 +764,6 @@ export const Composer: React.FC<ComposerProps> = ({
   }, [agent.id, flushDraftSave]);
 
   // Load suggestions on chat open / new entry, honoring persisted dismiss timestamp per (hostId, agentId)
-  const lastEntry = entries[entries.length - 1];
-  const lastEntryId = lastEntry?.id;
-  const lastEntryTs = lastEntry?.timestampMs ?? 0;
 
   const fetchSuggestions = useCallback(
     (prefetch: boolean, cancelledRef: { current: boolean }) => {
