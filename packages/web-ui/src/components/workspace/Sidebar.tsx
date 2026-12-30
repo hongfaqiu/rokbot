@@ -65,7 +65,7 @@ import {
   type RosterGroupKey,
 } from '@/stores/roster-store';
 import { useChatStore } from '@/stores/chat-store';
-import { useOutboxStore } from '@/stores/outbox-store';
+import { promptKey, useOutboxStore } from '@/stores/outbox-store';
 import { useSessionStore } from '@/stores/session-store';
 import { useUiStore } from '@/stores/ui-store';
 import { api } from '@/transport';
@@ -134,8 +134,10 @@ const TypingDots: React.FC<{ testId?: string }> = ({ testId }) => (
   </span>
 );
 
-const RichPreviewText: React.FC<{ text: string }> = ({ text }) => {
-  const segments = React.useMemo(() => parseRichPreviewDisplaySegments(text), [text]);
+const EMPTY_MEMBER_AGENTS: AgentSummary[] = [];
+
+const RichPreviewText: React.FC<{ text: string }> = React.memo(({ text }) => {
+  const segments = React.useMemo(() => parseRichPreviewDisplaySegments(text, true), [text]);
   if (segments.length === 0) return <>{text}</>;
   return (
     <>
@@ -186,7 +188,8 @@ const RichPreviewText: React.FC<{ text: string }> = ({ text }) => {
       })}
     </>
   );
-};
+});
+RichPreviewText.displayName = 'RichPreviewText';
 
 const PreviewMediaPill: React.FC<{
   badge: PreviewMediaBadge;
@@ -287,7 +290,7 @@ function renderPreviewText(
   agent: AgentSummary,
   groupKey: RosterGroupKey,
   draftText: string | undefined,
-  agentMap: Map<string, AgentSummary>,
+  authorName: string | undefined,
   lang: import('@/lib/i18n').Lang,
 ): {
   draft?: boolean;
@@ -337,13 +340,7 @@ function renderPreviewText(
     }
   }
 
-  let authorPrefix: string | undefined;
-  if (agent.isGroup && agent.lastMessageAuthorId) {
-    const author = agentMap.get(agent.lastMessageAuthorId);
-    if (author) {
-      authorPrefix = `${author.name}:`;
-    }
-  }
+  const authorPrefix = agent.isGroup && authorName ? `${authorName}:` : undefined;
   return {
     ...(authorPrefix ? { authorPrefix } : {}),
     ...(parsed.mediaBadge ? { mediaBadge: parsed.mediaBadge } : {}),
@@ -352,12 +349,365 @@ function renderPreviewText(
   };
 }
 
-export const Sidebar: React.FC<{ isCompact?: boolean }> = ({ isCompact = false }) => {
+interface SidebarPinnedTileProps {
+  agent: AgentSummary;
+  isSelected: boolean;
+  isMain: boolean;
+  isCompact: boolean;
+  offline: boolean;
+  memberAgents: AgentSummary[];
+  tileSize: number;
+  lang: import('@/lib/i18n').Lang;
+  onSelect: (agentId: string) => void;
+  onHoverPrefetch: (agentId: string) => void;
+  onCancelHoverPrefetch: () => void;
+  onPressPrefetch: (agent: AgentSummary) => void;
+  onContextMenuOpen: (agent: AgentSummary, x: number, y: number) => void;
+}
+
+const SidebarPinnedTile: React.FC<SidebarPinnedTileProps> = React.memo(({
+  agent,
+  isSelected,
+  isMain,
+  isCompact,
+  offline,
+  memberAgents,
+  tileSize,
+  lang,
+  onSelect,
+  onHoverPrefetch,
+  onCancelHoverPrefetch,
+  onPressPrefetch,
+  onContextMenuOpen,
+}) => {
+  const longPressTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const longPressFiredRef = useRef(false);
+  const groupKey = classifyAgentGroup(agent);
+  const isUnread = agent.hasUnread || (agent.unreadCount ?? 0) > 0;
+
+  return (
+    <div
+      data-testid={`sidebar-agent-${agent.id}`}
+      role="button"
+      tabIndex={0}
+      draggable={!isCompact}
+      onDragStart={(e) => {
+        e.stopPropagation();
+        e.dataTransfer?.setData('text/plain', agent.id);
+      }}
+      onPointerEnter={(e) => {
+        if (e.pointerType !== 'touch') onHoverPrefetch(agent.id);
+      }}
+      onPointerLeave={onCancelHoverPrefetch}
+      onPointerDown={(e) => {
+        if (e.pointerType !== 'touch') onPressPrefetch(agent);
+      }}
+      onClick={() => {
+        if (longPressTimerRef.current) {
+          clearTimeout(longPressTimerRef.current);
+          longPressTimerRef.current = null;
+        }
+        if (longPressFiredRef.current) {
+          longPressFiredRef.current = false;
+          return;
+        }
+        onSelect(agent.id);
+      }}
+      onKeyDown={(e) => {
+        if (e.key === 'Enter' || e.key === ' ') {
+          e.preventDefault();
+          onSelect(agent.id);
+        }
+      }}
+      onContextMenu={(e) => {
+        e.preventDefault();
+        onContextMenuOpen(agent, e.clientX, e.clientY);
+      }}
+      onTouchStart={(e) => {
+        longPressFiredRef.current = false;
+        const touch = e.touches[0];
+        if (!touch) return;
+        const { clientX, clientY } = touch;
+        longPressTimerRef.current = setTimeout(() => {
+          longPressFiredRef.current = true;
+          onContextMenuOpen(agent, clientX, clientY);
+        }, 450);
+      }}
+      onTouchEnd={() => {
+        if (longPressTimerRef.current) clearTimeout(longPressTimerRef.current);
+      }}
+      onTouchCancel={() => {
+        if (longPressTimerRef.current) clearTimeout(longPressTimerRef.current);
+      }}
+      onTouchMove={() => {
+        if (longPressTimerRef.current) clearTimeout(longPressTimerRef.current);
+      }}
+      className={`w-full max-w-[104px] mx-auto rounded-[14px] px-2 py-3 flex flex-col items-center justify-center gap-1.5 cursor-pointer transition-colors relative ${
+        isSelected
+          ? 'bg-[#1c1c1c14] dark:bg-white/10'
+          : 'hover:bg-[#1c1c1c0a] dark:hover:bg-white/6'
+      }`}
+    >
+      <div className="relative">
+        <RokBotLivingAvatar
+          id={agent.id}
+          name={agent.name}
+          avatarStyle={(agent as { avatarStyle?: string }).avatarStyle}
+          avatarShape={(agent as { avatarShape?: string }).avatarShape}
+          avatarColor={(agent as { avatarColor?: string }).avatarColor}
+          avatarUrl={agent.avatarUrl}
+          avatarDataUrl={agent.avatarDataUrl}
+          avatarVersion={(agent as { avatarVersion?: string | number | null }).avatarVersion}
+          isGroup={agent.isGroup}
+          memberAgents={memberAgents}
+          showRunningDot={false}
+          showPendingDot={groupKey === 'pending'}
+          livingState={groupKey === 'running' || agent.isRunning || agent.isComposingMessage ? 'working' : undefined}
+          idleAnimated={false}
+          dimmed={offline}
+          size={tileSize}
+          className="max-w-full h-auto"
+        />
+        {isMain && (
+          <span
+            data-testid={`sidebar-main-badge-${agent.id}`}
+            title={bi('主要 Bot', 'Main Bot', lang)}
+            className="absolute -top-0.5 -right-0.5 w-5 h-5 rounded-full bg-amber-400 text-[#0B0B0B] ring-2 ring-[var(--rok-surface-sidebar)] flex items-center justify-center shadow-sm"
+          >
+            <Star className="w-2.5 h-2.5 fill-current" />
+          </span>
+        )}
+        {isUnread && groupKey !== 'running' && groupKey !== 'pending' && (
+          <span
+            data-testid={`sidebar-unread-dot-${agent.id}`}
+            className="absolute bottom-0 right-0 w-2.5 h-2.5 rounded-full bg-[var(--rok-blue-accent)] ring-2 ring-[var(--rok-surface-sidebar)]"
+          />
+        )}
+      </div>
+      <span className="flex items-center justify-center gap-1 max-w-full px-1">
+        <span className="text-[12.5px] font-normal text-[#141416] dark:text-[#F3F4F6] truncate text-center">
+          {agent.name}
+        </span>
+      </span>
+    </div>
+  );
+});
+SidebarPinnedTile.displayName = 'SidebarPinnedTile';
+
+interface SidebarAgentRowProps {
+  agent: AgentSummary;
+  groupKey: RosterGroupKey;
+  isSelected: boolean;
+  isMain: boolean;
+  isCompact: boolean;
+  offline: boolean;
+  multiSelectMode: boolean;
+  isBatchSelected: boolean;
+  draftText: string | undefined;
+  authorName: string | undefined;
+  memberAgents: AgentSummary[];
+  lang: import('@/lib/i18n').Lang;
+  onSelect: (agentId: string) => void;
+  onHoverPrefetch: (agentId: string) => void;
+  onCancelHoverPrefetch: () => void;
+  onPressPrefetch: (agent: AgentSummary) => void;
+  onContextMenuOpen: (agent: AgentSummary, x: number, y: number) => void;
+}
+
+const SidebarAgentRow: React.FC<SidebarAgentRowProps> = React.memo(({
+  agent,
+  groupKey,
+  isSelected,
+  isMain,
+  isCompact,
+  offline,
+  multiSelectMode,
+  isBatchSelected,
+  draftText,
+  authorName,
+  memberAgents,
+  lang,
+  onSelect,
+  onHoverPrefetch,
+  onCancelHoverPrefetch,
+  onPressPrefetch,
+  onContextMenuOpen,
+}) => {
+  const longPressTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const longPressFiredRef = useRef(false);
+  const isUnread =
+    groupKey === 'unread' || agent.hasUnread || (agent.unreadCount ?? 0) > 0;
+  const preview = useMemo(
+    () => renderPreviewText(agent, groupKey, draftText, authorName, lang),
+    [agent, groupKey, draftText, authorName, lang],
+  );
+
+  return (
+    <div
+      data-testid={`sidebar-agent-${agent.id}`}
+      role="button"
+      tabIndex={0}
+      draggable={!isCompact}
+      onDragStart={(e) => {
+        e.stopPropagation();
+        e.dataTransfer?.setData('text/plain', agent.id);
+      }}
+      onPointerEnter={(e) => {
+        if (e.pointerType !== 'touch') onHoverPrefetch(agent.id);
+      }}
+      onPointerLeave={onCancelHoverPrefetch}
+      onPointerDown={(e) => {
+        if (e.pointerType !== 'touch') onPressPrefetch(agent);
+      }}
+      onClick={() => {
+        if (longPressTimerRef.current) {
+          clearTimeout(longPressTimerRef.current);
+          longPressTimerRef.current = null;
+        }
+        if (longPressFiredRef.current) {
+          longPressFiredRef.current = false;
+          return;
+        }
+        onSelect(agent.id);
+      }}
+      onKeyDown={(e) => {
+        if (e.key === 'Enter' || e.key === ' ') {
+          e.preventDefault();
+          onSelect(agent.id);
+        }
+      }}
+      onContextMenu={(e) => {
+        e.preventDefault();
+        onContextMenuOpen(agent, e.clientX, e.clientY);
+      }}
+      onTouchStart={(e) => {
+        longPressFiredRef.current = false;
+        const touch = e.touches[0];
+        if (!touch) return;
+        const { clientX, clientY } = touch;
+        longPressTimerRef.current = setTimeout(() => {
+          longPressFiredRef.current = true;
+          onContextMenuOpen(agent, clientX, clientY);
+        }, 450);
+      }}
+      onTouchEnd={() => {
+        if (longPressTimerRef.current) clearTimeout(longPressTimerRef.current);
+      }}
+      onTouchCancel={() => {
+        if (longPressTimerRef.current) clearTimeout(longPressTimerRef.current);
+      }}
+      onTouchMove={() => {
+        if (longPressTimerRef.current) clearTimeout(longPressTimerRef.current);
+      }}
+      className={`rok-sidebar-row mx-1 px-2.5 py-2 rounded-[12px] flex items-center gap-2.5 cursor-pointer transition-colors ${
+        isSelected
+          ? 'bg-[#1c1c1c14] dark:bg-white/10'
+          : 'hover:bg-[#1c1c1c0a] dark:hover:bg-white/6'
+      }`}
+    >
+      {multiSelectMode && (
+        <span
+          data-testid={`sidebar-batch-checkbox-${agent.id}`}
+          className="shrink-0 text-[var(--rok-blue-accent)]"
+        >
+          {isBatchSelected ? (
+            <CheckSquare className="w-4 h-4" />
+          ) : (
+            <Square className="w-4 h-4 text-[var(--rok-text-muted)]" />
+          )}
+        </span>
+      )}
+      <div className="relative shrink-0">
+        <RokBotLivingAvatar
+          id={agent.id}
+          name={agent.name}
+          avatarStyle={(agent as { avatarStyle?: string }).avatarStyle}
+          avatarShape={(agent as { avatarShape?: string }).avatarShape}
+          avatarColor={(agent as { avatarColor?: string }).avatarColor}
+          avatarUrl={agent.avatarUrl}
+          avatarDataUrl={agent.avatarDataUrl}
+          avatarVersion={(agent as { avatarVersion?: string | number | null }).avatarVersion}
+          isGroup={agent.isGroup}
+          memberAgents={memberAgents}
+          showRunningDot={false}
+          showPendingDot={groupKey === 'pending'}
+          livingState={groupKey === 'running' || agent.isRunning || agent.isComposingMessage ? 'working' : undefined}
+          idleAnimated={false}
+          dimmed={offline}
+          size={36}
+        />
+        {isMain && (
+          <span
+            data-testid={`sidebar-main-badge-${agent.id}`}
+            title={bi('主要 Bot', 'Main Bot', lang)}
+            className="absolute -top-0.5 -right-0.5 w-4 h-4 rounded-full bg-amber-400 text-[#0B0B0B] ring-2 ring-[var(--rok-surface-sidebar)] flex items-center justify-center"
+          >
+            <Star className="w-2.5 h-2.5 fill-current" />
+          </span>
+        )}
+      </div>
+
+      <div className="flex-1 min-w-0">
+        <div className="flex items-center gap-1.5 min-w-0">
+          <span className="text-[13.5px] font-normal truncate text-[#141416] dark:text-[#F3F4F6]">
+            {agent.name}
+          </span>
+        </div>
+        <p className="flex items-center gap-1 min-w-0 text-[12px] leading-[17px] text-[#5A5E66] dark:text-[#A4A8B2] mt-0.5">
+          {preview.draft && (
+            <span
+              data-testid="sidebar-preview-draft-badge"
+              className="inline-flex items-center px-[5px] h-[16px] rounded-[5px] bg-[var(--rok-danger)]/10 text-[var(--rok-danger)] text-[10.5px] font-medium shrink-0"
+            >
+              {bi('草稿', 'Draft', lang)}
+            </span>
+          )}
+          {preview.authorPrefix && (
+            <span
+              className={`shrink-0 max-w-[38%] truncate ${
+                groupKey === 'pending' ? 'text-[var(--rok-warning)] font-medium' : ''
+              }`}
+            >
+              {preview.authorPrefix}
+            </span>
+          )}
+          {preview.mediaBadge && <PreviewMediaPill badge={preview.mediaBadge} lang={lang} />}
+          {preview.toneTags.map((tone, idx) => (
+            <span
+              key={`${tone}-${idx}`}
+              data-testid="sidebar-preview-tone-tag"
+              className="inline-flex items-center px-[4.5px] h-[15px] rounded-[4px] bg-[#1c1c1c08] dark:bg-white/[0.07] text-[10.5px] italic text-[var(--rok-text-secondary)] shrink-0"
+            >
+              {tone}
+            </span>
+          ))}
+          {preview.text && (
+            <span className="truncate min-w-0 flex-1">
+              <RichPreviewText text={preview.text} />
+            </span>
+          )}
+        </p>
+      </div>
+
+      {groupKey === 'pending' && (
+        <span className="w-2 h-2 rounded-full bg-[var(--rok-warning)] shrink-0" />
+      )}
+      {isUnread && groupKey !== 'pending' && groupKey !== 'running' && (
+        <span
+          data-testid={`sidebar-unread-dot-${agent.id}`}
+          className="w-2 h-2 rounded-full bg-[#1084FE] shrink-0"
+        />
+      )}
+    </div>
+  );
+});
+SidebarAgentRow.displayName = 'SidebarAgentRow';
+
+const SidebarInner: React.FC<{ isCompact?: boolean }> = ({ isCompact = false }) => {
   const lang = useSessionStore((s) => s.lang);
   const profile = useSessionStore((s) => s.profile);
   const accounts = useSessionStore((s) => s.accounts);
   const activeAccount = useSessionStore((s) => s.activeAccount);
-  const connectionState = useSessionStore((s) => s.connectionState);
   const switchAccount = useSessionStore((s) => s.switchAccount);
   const refreshHostContext = useSessionStore((s) => s.refreshHostContext);
   const hostSettings = useSessionStore((s) => s.hostSettings);
@@ -412,6 +762,106 @@ export const Sidebar: React.FC<{ isCompact?: boolean }> = ({ isCompact = false }
   const trays = useSessionStore((s) => s.trays);
   const pushToast = useUiStore((s) => s.pushToast);
 
+  // Collapsed-rail gaze: only the nearest avatar's eyes track the pointer.
+  const railAvatarElsRef = useRef<Record<string, HTMLDivElement | null>>({});
+  const railGazeRafRef = useRef<number | null>(null);
+  const railGazePendingRef = useRef<{ x: number; y: number } | null>(null);
+  const [railGaze, setRailGaze] = useState<Record<string, { x: number; y: number }>>({});
+  // Rail hover/focus preview: show the bot's last message snippet next to its avatar.
+  const [railHover, setRailHover] = useState<{
+    agentId: string;
+    top: number;
+    name: string;
+    preview: string;
+  } | null>(null);
+
+  const resetRailGaze = useCallback(() => {
+    railGazePendingRef.current = null;
+    if (railGazeRafRef.current != null) {
+      window.cancelAnimationFrame(railGazeRafRef.current);
+      railGazeRafRef.current = null;
+    }
+    setRailGaze((prev) => (Object.keys(prev).length === 0 ? prev : {}));
+  }, []);
+
+  const handleRailPointerMove = useCallback(
+    (e: React.PointerEvent<HTMLElement>) => {
+      if (
+        typeof window !== 'undefined' &&
+        window.matchMedia?.('(prefers-reduced-motion: reduce)')?.matches
+      ) {
+        resetRailGaze();
+        return;
+      }
+      railGazePendingRef.current = { x: e.clientX, y: e.clientY };
+      if (railGazeRafRef.current != null) return;
+      railGazeRafRef.current = window.requestAnimationFrame(() => {
+        railGazeRafRef.current = null;
+        const pt = railGazePendingRef.current;
+        if (!pt) return;
+        // Only the avatar closest to the pointer reacts; every other bot stays neutral.
+        let nearestId: string | null = null;
+        let nearestDist = Number.POSITIVE_INFINITY;
+        let nearestDx = 0;
+        let nearestDy = 0;
+        for (const [id, el] of Object.entries(railAvatarElsRef.current)) {
+          if (!el) continue;
+          const r = el.getBoundingClientRect();
+          const dx = pt.x - (r.left + r.width / 2);
+          const dy = pt.y - (r.top + r.height / 2);
+          const dist = Math.hypot(dx, dy);
+          if (dist < nearestDist) {
+            nearestDist = dist;
+            nearestId = id;
+            nearestDx = dx;
+            nearestDy = dy;
+          }
+        }
+        setRailGaze((prev) => {
+          const next: Record<string, { x: number; y: number }> = {};
+          // Proximity: far-away pointer (outside the rail column) -> nobody reacts.
+          if (nearestId && nearestDist <= 90) {
+            const d = nearestDist || 1;
+            const reach = Math.min(1, nearestDist / 60);
+            next[nearestId] = {
+              x: Math.round((nearestDx / d) * reach * 100) / 100,
+              y: Math.round((nearestDy / d) * reach * 100) / 100,
+            };
+          }
+          const prevKeys = Object.keys(prev);
+          const nextKeys = Object.keys(next);
+          if (prevKeys.length === nextKeys.length) {
+            if (nextKeys.length === 0) return prev;
+            const k = nextKeys[0]!;
+            const a = prev[k];
+            const b = next[k]!;
+            if (a && Math.abs(a.x - b.x) <= 0.01 && Math.abs(a.y - b.y) <= 0.01) return prev;
+          }
+          return next;
+        });
+      });
+    },
+    [resetRailGaze],
+  );
+
+  useEffect(() => {
+    if (!sidebarCollapsed || isCompact) {
+      resetRailGaze();
+      setRailHover(null);
+    }
+  }, [sidebarCollapsed, isCompact, resetRailGaze]);
+
+  useEffect(
+    () => () => {
+      railGazePendingRef.current = null;
+      if (railGazeRafRef.current != null) {
+        window.cancelAnimationFrame(railGazeRafRef.current);
+        railGazeRafRef.current = null;
+      }
+    },
+    [],
+  );
+
   const isGrouped = listArrangement === 'lastMessage';
   const handleToggleArrangement = () => {
     const next = toggleListArrangement();
@@ -432,12 +882,14 @@ export const Sidebar: React.FC<{ isCompact?: boolean }> = ({ isCompact = false }
   const [outboxOpen, setOutboxOpen] = useState(false);
   const outboxContainerRef = useRef<HTMLDivElement>(null);
   const outboxItems = useOutboxStore((s) => s.items);
+  const pendingRetries = useOutboxStore((s) => s.items.length ? s.pendingKeys : undefined);
   const failedOutboxItems = useMemo(
     () =>
       outboxItems.filter(
-        (item) => Boolean(item.permanentError) || item.attempts > 1 || Boolean(item.lastError),
+        (item) => !pendingRetries?.has(promptKey(item.agentId, item.clientNonce)) &&
+          (Boolean(item.permanentError) || item.attempts > 1 || Boolean(item.lastError)),
       ),
-    [outboxItems],
+    [outboxItems, pendingRetries],
   );
   const [filterOpen, setFilterOpen] = useState(false);
   const [menuAgent, setMenuAgent] = useState<{ agent: AgentSummary; x: number; y: number } | null>(
@@ -485,9 +937,14 @@ export const Sidebar: React.FC<{ isCompact?: boolean }> = ({ isCompact = false }
     void useChatStore.getState().prefetchChat(target.id);
   }, [cancelHoverPrefetch]);
   const contextMenuRef = useRef<HTMLDivElement>(null);
+  const contextMenuTriggerRef = useRef<HTMLElement | null>(null);
   const [menuPos, setMenuPos] = useState<{ left: number; top: number }>({ left: 8, top: 8 });
   const [moveGroupOpen, setMoveGroupOpen] = useState(false);
   const [confirmDeleteAgent, setConfirmDeleteAgent] = useState<AgentSummary | null>(null);
+  const confirmDeleteDialogRef = useRef<HTMLDivElement>(null);
+  const confirmDeleteCancelBtnRef = useRef<HTMLButtonElement>(null);
+  const confirmDeleteTriggerRef = useRef<HTMLElement | null>(null);
+  const wasConfirmDeleteOpenRef = useRef(false);
   const [newSectionOpen, setNewSectionOpen] = useState(false);
   const newSectionInputRef = useRef<HTMLInputElement>(null);
   useEffect(() => {
@@ -554,9 +1011,6 @@ export const Sidebar: React.FC<{ isCompact?: boolean }> = ({ isCompact = false }
   const [multiSelectMode, setMultiSelectMode] = useState(false);
   const [selectedBatchIds, setSelectedBatchIds] = useState<string[]>([]);
   const [batchBusy, setBatchBusy] = useState(false);
-  const longPressTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const longPressFiredRef = useRef(false);
-
   const pinnedIds = hostSettings.pinnedAgentIds ?? [];
   const sidebarSections: SidebarSection[] = hostSettings.sidebarSections ?? [];
   const mainAgentId = hostSettings.mainAgentId ?? null;
@@ -628,10 +1082,18 @@ export const Sidebar: React.FC<{ isCompact?: boolean }> = ({ isCompact = false }
 
   const handleBatchDelete = async () => {
     if (selectedBatchIds.length === 0 || batchBusy) return;
+    const visibleSelectedIds = getVisibleBatchAgentIds();
+    if (visibleSelectedIds.length === 0) {
+      setSelectedBatchIds([]);
+      return;
+    }
+    if (visibleSelectedIds.length !== selectedBatchIds.length) {
+      setSelectedBatchIds(visibleSelectedIds);
+    }
     setBatchBusy(true);
     try {
-      await deleteAgents(selectedBatchIds);
-      pushToast(bi(`已删除 ${selectedBatchIds.length} 个 Bot`, `Deleted ${selectedBatchIds.length} bots`, lang), 'success');
+      await deleteAgents(visibleSelectedIds);
+      pushToast(bi(`已删除 ${visibleSelectedIds.length} 个 Bot`, `Deleted ${visibleSelectedIds.length} bots`, lang), 'success');
       setMultiSelectMode(false);
       setSelectedBatchIds([]);
     } finally {
@@ -640,11 +1102,16 @@ export const Sidebar: React.FC<{ isCompact?: boolean }> = ({ isCompact = false }
   };
 
   const openContextMenu = useCallback(
-    (agent: AgentSummary, x: number, y: number) => {
+    (agent: AgentSummary, x: number, y: number, triggerEl?: HTMLElement | null) => {
       if (menuCloseTimerRef.current) {
         clearTimeout(menuCloseTimerRef.current);
         menuCloseTimerRef.current = null;
       }
+      contextMenuTriggerRef.current =
+        triggerEl ??
+        (typeof document !== 'undefined' && document.activeElement instanceof HTMLElement
+          ? document.activeElement
+          : null);
       setMenuClosing(false);
       setMoveGroupOpen(false);
       setBellMenu(null);
@@ -659,10 +1126,16 @@ export const Sidebar: React.FC<{ isCompact?: boolean }> = ({ isCompact = false }
     [],
   );
 
-  const closeContextMenu = useCallback((immediate = false) => {
+  const closeContextMenu = useCallback((immediate = false, restoreFocus = false) => {
     if (menuCloseTimerRef.current) {
       clearTimeout(menuCloseTimerRef.current);
       menuCloseTimerRef.current = null;
+    }
+    const trigger = contextMenuTriggerRef.current;
+    if (trigger && !trigger.isConnected) {
+      contextMenuTriggerRef.current = null;
+    } else if (restoreFocus && trigger && trigger.isConnected) {
+      trigger.focus();
     }
     if (immediate) {
       setMenuClosing(false);
@@ -729,18 +1202,143 @@ export const Sidebar: React.FC<{ isCompact?: boolean }> = ({ isCompact = false }
     };
   }, [outboxOpen]);
 
-  // Escape key close for row context menu
+  const prevSidebarLayoutRef = useRef({ sidebarCollapsed, isCompact });
   useEffect(() => {
-    if (!menuAgent) return;
+    const prev = prevSidebarLayoutRef.current;
+    prevSidebarLayoutRef.current = { sidebarCollapsed, isCompact };
+    if (prev.sidebarCollapsed === sidebarCollapsed && prev.isCompact === isCompact) return;
+    if (contextMenuTriggerRef.current && !contextMenuTriggerRef.current.isConnected) {
+      contextMenuTriggerRef.current = null;
+    }
+    if (confirmDeleteTriggerRef.current && !confirmDeleteTriggerRef.current.isConnected) {
+      confirmDeleteTriggerRef.current = null;
+    }
+  }, [sidebarCollapsed, isCompact]);
+
+  // Focus management, Escape close (with focus restore), Tab trap, and Arrow nav for row context menu
+  useEffect(() => {
+    if (!menuAgent || menuClosing) return;
+    const getLiveMenu = () => {
+      const el = contextMenuRef.current;
+      return el && el.isConnected ? el : null;
+    };
+    const getItems = (menuEl: HTMLDivElement | null) =>
+      menuEl
+        ? Array.from(
+            menuEl.querySelectorAll<HTMLElement>(
+              'button:not([disabled]), [href], [tabindex]:not([tabindex="-1"])',
+            ),
+          )
+        : [];
+    const initialMenu = getLiveMenu();
+    if (initialMenu && !initialMenu.contains(document.activeElement)) {
+      getItems(initialMenu)[0]?.focus();
+    }
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
+        e.preventDefault();
         e.stopPropagation();
-        closeContextMenu();
+        closeContextMenu(false, true);
+        return;
+      }
+      const menuEl = getLiveMenu();
+      if (!menuEl) return;
+      const items = getItems(menuEl);
+      if (items.length === 0) return;
+      const activeIdx = items.indexOf(document.activeElement as HTMLElement);
+      if (e.key === 'Tab') {
+        e.preventDefault();
+        const nextIdx =
+          activeIdx === -1
+            ? e.shiftKey
+              ? items.length - 1
+              : 0
+            : (activeIdx + (e.shiftKey ? -1 : 1) + items.length) % items.length;
+        items[nextIdx]?.focus();
+      } else if (e.key === 'ArrowDown') {
+        e.preventDefault();
+        const nextIdx = activeIdx === -1 ? 0 : (activeIdx + 1) % items.length;
+        items[nextIdx]?.focus();
+      } else if (e.key === 'ArrowUp') {
+        e.preventDefault();
+        const nextIdx =
+          activeIdx === -1 ? items.length - 1 : (activeIdx - 1 + items.length) % items.length;
+        items[nextIdx]?.focus();
       }
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [menuAgent, closeContextMenu]);
+  }, [menuAgent, menuClosing, closeContextMenu, sidebarCollapsed, isCompact]);
+
+  // Focus management, Escape cancel, Tab trap, and focus restore for delete confirmation dialog
+  useEffect(() => {
+    if (confirmDeleteAgent) {
+      if (!wasConfirmDeleteOpenRef.current) {
+        if (!confirmDeleteTriggerRef.current && document.activeElement instanceof HTMLElement) {
+          confirmDeleteTriggerRef.current = document.activeElement;
+        }
+        wasConfirmDeleteOpenRef.current = true;
+      }
+      const dialogEl =
+        confirmDeleteDialogRef.current && confirmDeleteDialogRef.current.isConnected
+          ? confirmDeleteDialogRef.current
+          : null;
+      const cancelBtn =
+        confirmDeleteCancelBtnRef.current && confirmDeleteCancelBtnRef.current.isConnected
+          ? confirmDeleteCancelBtnRef.current
+          : null;
+      if (cancelBtn) {
+        cancelBtn.focus();
+      } else if (dialogEl) {
+        dialogEl.focus();
+      }
+      const onKeyDown = (e: KeyboardEvent) => {
+        if (e.key === 'Escape') {
+          e.preventDefault();
+          e.stopPropagation();
+          setConfirmDeleteAgent(null);
+          return;
+        }
+        const liveDialog = confirmDeleteDialogRef.current;
+        if (e.key === 'Tab' && liveDialog && liveDialog.isConnected) {
+          const focusables = Array.from(
+            liveDialog.querySelectorAll<HTMLElement>(
+              'button:not([disabled]), [href], input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])',
+            ),
+          );
+          if (focusables.length === 0) {
+            e.preventDefault();
+            liveDialog.focus();
+            return;
+          }
+          const first = focusables[0]!;
+          const last = focusables[focusables.length - 1]!;
+          const active = document.activeElement;
+          if (!liveDialog.contains(active)) {
+            e.preventDefault();
+            (e.shiftKey ? last : first).focus();
+          } else if (e.shiftKey && active === first) {
+            e.preventDefault();
+            last.focus();
+          } else if (!e.shiftKey && active === last) {
+            e.preventDefault();
+            first.focus();
+          }
+        }
+      };
+      window.addEventListener('keydown', onKeyDown, true);
+      return () => window.removeEventListener('keydown', onKeyDown, true);
+    }
+    if (wasConfirmDeleteOpenRef.current) {
+      wasConfirmDeleteOpenRef.current = false;
+      const trigger = confirmDeleteTriggerRef.current;
+      confirmDeleteTriggerRef.current = null;
+      if (trigger && trigger.isConnected) {
+        trigger.focus();
+      }
+    }
+    return undefined;
+  }, [confirmDeleteAgent, sidebarCollapsed, isCompact]);
 
   useEffect(() => {
     if (!bellMenu) return;
@@ -770,13 +1368,39 @@ export const Sidebar: React.FC<{ isCompact?: boolean }> = ({ isCompact = false }
       left: Math.max(8, Math.min(menuAgent.x, vw - menuW - 8)),
       top: Math.max(8, Math.min(menuAgent.y, vh - menuH - 8)),
     });
-  }, [menuAgent, moveGroupOpen, sidebarSections.length]);
+  }, [menuAgent, moveGroupOpen, sidebarSections.length, sidebarCollapsed, isCompact]);
 
   const agentMap = useMemo(() => {
     const m = new Map<string, AgentSummary>();
     for (const a of agents) m.set(a.id, a);
     return m;
   }, [agents]);
+
+  const groupMembersByAgentId = useMemo(() => {
+    const m = new Map<string, AgentSummary[]>();
+    for (const a of agents) {
+      if (!a.isGroup) continue;
+      const members = (a.memberIds ?? [])
+        .map((id) => agentMap.get(id))
+        .filter((x): x is AgentSummary => Boolean(x));
+      m.set(a.id, members.length > 0 ? members : EMPTY_MEMBER_AGENTS);
+    }
+    return m;
+  }, [agents, agentMap]);
+
+  const selectedBatchIdSet = useMemo(() => new Set(selectedBatchIds), [selectedBatchIds]);
+
+  const handleRowSelect = useCallback(
+    (agentId: string) => {
+      if (multiSelectMode) {
+        toggleBatchId(agentId);
+        return;
+      }
+      selectAgent(agentId);
+      requestComposerFocus();
+    },
+    [multiSelectMode, selectAgent, toggleBatchId],
+  );
 
   const pinnedAgents = useMemo(
     () => selectPinnedAgentsForSidebar(agents, pinnedIds, sidebarFilter),
@@ -808,6 +1432,94 @@ export const Sidebar: React.FC<{ isCompact?: boolean }> = ({ isCompact = false }
     : pinnedAgents.length +
       officialSections.custom.reduce((sum, s) => sum + s.items.length, 0) +
       officialSections.others.length;
+
+  const expandSectionsForAgentIds = useCallback(
+    (targetIds: string[]) => {
+      if (targetIds.length === 0) return;
+      const idSet = new Set(targetIds);
+      const unpinnedTargets = agents.filter(
+        (a) => idSet.has(a.id) && !a.isHiddenFromSidebar && !pinnedIds.includes(a.id),
+      );
+      if (unpinnedTargets.length === 0) return;
+      if (isGrouped) {
+        const groupsToExpand = new Set<RosterGroupKey>();
+        for (const agent of unpinnedTargets) {
+          const gKey = classifyAgentGroup(agent);
+          if (collapsedSections[gKey]) groupsToExpand.add(gKey);
+        }
+        for (const gKey of groupsToExpand) {
+          toggleSection(gKey);
+        }
+        return;
+      }
+      const unpinnedIdSet = new Set(unpinnedTargets.map((a) => a.id));
+      const inCustom = new Set<string>();
+      for (const section of sidebarSections) {
+        const memberIds = section.agentIds ?? [];
+        const matches = memberIds.some((id) => unpinnedIdSet.has(id));
+        if (!matches) continue;
+        for (const id of memberIds) {
+          if (unpinnedIdSet.has(id)) inCustom.add(id);
+        }
+        const hostCollapsed =
+          Boolean(section.collapsed) ||
+          Boolean(hostSettings.collapsedSectionIds?.includes(section.id));
+        const secCollapsed = collapsedSections.custom?.[section.id] ?? hostCollapsed;
+        if (secCollapsed) {
+          toggleCustomSection(section.id, true);
+        }
+      }
+      const hasOthers = unpinnedTargets.some((a) => !inCustom.has(a.id));
+      if (hasOthers && collapsedSections.custom?.['__others__']) {
+        toggleCustomSection('__others__', true);
+      }
+    },
+    [
+      agents,
+      collapsedSections,
+      hostSettings.collapsedSectionIds,
+      isGrouped,
+      pinnedIds,
+      sidebarSections,
+      toggleCustomSection,
+      toggleSection,
+    ],
+  );
+
+  const getVisibleBatchAgentIds = useCallback(() => {
+    const visibleIds = new Set<string>();
+    for (const a of pinnedAgents) visibleIds.add(a.id);
+    if (isGrouped) {
+      for (const gKey of ['pending', 'running', 'unread', 'read'] as RosterGroupKey[]) {
+        if (collapsedSections[gKey]) continue;
+        for (const a of grouped[gKey]) {
+          if (!pinnedIdSet.has(a.id)) visibleIds.add(a.id);
+        }
+      }
+    } else {
+      for (const { section, items } of officialSections.custom) {
+        const hostCollapsed =
+          Boolean(section.collapsed) ||
+          Boolean(hostSettings.collapsedSectionIds?.includes(section.id));
+        const secCollapsed = collapsedSections.custom?.[section.id] ?? hostCollapsed;
+        if (secCollapsed) continue;
+        for (const a of items) visibleIds.add(a.id);
+      }
+      if (!collapsedSections.custom?.['__others__']) {
+        for (const a of officialSections.others) visibleIds.add(a.id);
+      }
+    }
+    return selectedBatchIds.filter((id) => visibleIds.has(id));
+  }, [
+    collapsedSections,
+    grouped,
+    hostSettings.collapsedSectionIds,
+    isGrouped,
+    officialSections,
+    pinnedAgents,
+    pinnedIdSet,
+    selectedBatchIds,
+  ]);
 
   const openNewSectionModal = (initialAgentIds: string[] = []) => {
     setNewSectionName('');
@@ -998,441 +1710,718 @@ export const Sidebar: React.FC<{ isCompact?: boolean }> = ({ isCompact = false }
     }
   };
 
-  const renderPinnedTile = (agent: AgentSummary) => {
-    const isSelected = agent.id === selectedAgentId;
-    const groupKey = classifyAgentGroup(agent);
-    const isUnread = agent.hasUnread || (agent.unreadCount ?? 0) > 0;
-    const members = agent.isGroup
-      ? (agent.memberIds ?? [])
-          .map((id) => agentMap.get(id))
-          .filter((x): x is AgentSummary => Boolean(x))
-      : [];
+  const renderPinnedTile = (agent: AgentSummary) => (
+    <SidebarPinnedTile
+      key={agent.id}
+      agent={agent}
+      isSelected={agent.id === selectedAgentId}
+      isMain={isAgentMain(agent)}
+      isCompact={isCompact}
+      offline={offline}
+      memberAgents={groupMembersByAgentId.get(agent.id) ?? EMPTY_MEMBER_AGENTS}
+      tileSize={pinnedAgents.length >= 4 ? 56 : 80}
+      lang={lang}
+      onSelect={handleRowSelect}
+      onHoverPrefetch={scheduleHoverPrefetch}
+      onCancelHoverPrefetch={cancelHoverPrefetch}
+      onPressPrefetch={eagerPrefetchOnPress}
+      onContextMenuOpen={openContextMenu}
+    />
+  );
 
-    return (
-      <div
-        key={agent.id}
-        data-testid={`sidebar-agent-${agent.id}`}
-        role="button"
-        tabIndex={0}
-        draggable
-        onDragStart={(e) => {
-          e.stopPropagation();
-          e.dataTransfer?.setData('text/plain', agent.id);
-        }}
-        onPointerEnter={() => scheduleHoverPrefetch(agent.id)}
-        onPointerLeave={cancelHoverPrefetch}
-        onPointerDown={() => eagerPrefetchOnPress(agent)}
-        onClick={() => {
-          if (longPressTimer.current) {
-            clearTimeout(longPressTimer.current);
-            longPressTimer.current = null;
-          }
-          if (longPressFiredRef.current) {
-            longPressFiredRef.current = false;
-            return;
-          }
-          if (multiSelectMode) {
-            toggleBatchId(agent.id);
-            return;
-          }
-          selectAgent(agent.id);
-          requestComposerFocus();
-        }}
-        onKeyDown={(e) => {
-          if (e.key === 'Enter' || e.key === ' ') {
-            e.preventDefault();
-            if (multiSelectMode) {
-              toggleBatchId(agent.id);
-              return;
-            }
-            selectAgent(agent.id);
-            requestComposerFocus();
-          }
-        }}
-        onContextMenu={(e) => {
-          e.preventDefault();
-          openContextMenu(agent, e.clientX, e.clientY);
-        }}
-        onTouchStart={(e) => {
-          longPressFiredRef.current = false;
-          const touch = e.touches[0];
-          if (!touch) return;
-          const { clientX, clientY } = touch;
-          longPressTimer.current = setTimeout(() => {
-            longPressFiredRef.current = true;
-            openContextMenu(agent, clientX, clientY);
-          }, 450);
-        }}
-        onTouchEnd={() => {
-          if (longPressTimer.current) clearTimeout(longPressTimer.current);
-        }}
-        onTouchCancel={() => {
-          if (longPressTimer.current) clearTimeout(longPressTimer.current);
-        }}
-        onTouchMove={() => {
-          if (longPressTimer.current) clearTimeout(longPressTimer.current);
-        }}
-        className={`w-full max-w-[104px] mx-auto rounded-[14px] px-2 py-3 flex flex-col items-center justify-center gap-1.5 cursor-pointer transition relative ${
-          isSelected
-            ? 'bg-[#1c1c1c14] dark:bg-white/10'
-            : 'hover:bg-[#1c1c1c0a] dark:hover:bg-white/6'
-        }`}
-      >
-        <div className="relative">
-          <RokBotLivingAvatar
-            id={agent.id}
-            name={agent.name}
-            avatarStyle={(agent as { avatarStyle?: string }).avatarStyle}
-            avatarShape={(agent as { avatarShape?: string }).avatarShape}
-            avatarColor={(agent as { avatarColor?: string }).avatarColor}
-            avatarUrl={agent.avatarUrl}
-            avatarDataUrl={agent.avatarDataUrl}
-            avatarVersion={(agent as { avatarVersion?: string | number | null }).avatarVersion}
-            isGroup={agent.isGroup}
-            memberAgents={members}
-            showRunningDot={false}
-            showPendingDot={groupKey === 'pending'}
-            livingState={groupKey === 'running' || agent.isRunning || agent.isComposingMessage ? 'working' : undefined}
-            idleAnimated={false}
-            dimmed={offline}
-            size={pinnedAgents.length >= 4 ? 56 : 80}
-            className="max-w-full h-auto"
-          />
-          {isAgentMain(agent) && (
-            <span
-              data-testid={`sidebar-main-badge-${agent.id}`}
-              title={bi('主要 Bot', 'Main Bot', lang)}
-              className="absolute -top-0.5 -right-0.5 w-5 h-5 rounded-full bg-amber-400 text-[#0B0B0B] ring-2 ring-[var(--rok-surface-sidebar)] flex items-center justify-center shadow-sm"
-            >
-              <Star className="w-2.5 h-2.5 fill-current" />
-            </span>
-          )}
-          {isUnread && groupKey !== 'running' && groupKey !== 'pending' && (
-            <span
-              data-testid={`sidebar-unread-dot-${agent.id}`}
-              className="absolute bottom-0 right-0 w-2.5 h-2.5 rounded-full bg-[var(--rok-blue-accent)] ring-2 ring-[var(--rok-surface-sidebar)]"
-            />
-          )}
-        </div>
-        <span className="flex items-center justify-center gap-1 max-w-full px-1">
-          <span className="text-[12.5px] font-normal text-[#141416] dark:text-[#F3F4F6] truncate text-center">
-            {agent.name}
-          </span>
-        </span>
-      </div>
-    );
-  };
-
-  const renderAgentRow = (agent: AgentSummary, groupKey: RosterGroupKey) => {
-    const isSelected = agent.id === selectedAgentId;
-    const isUnread =
-      groupKey === 'unread' || agent.hasUnread || (agent.unreadCount ?? 0) > 0;
-    const members = agent.isGroup
-      ? (agent.memberIds ?? [])
-          .map((id) => agentMap.get(id))
-          .filter((x): x is AgentSummary => Boolean(x))
-      : [];
-    const preview = renderPreviewText(
-      agent,
-      groupKey,
-      draftPreviews[agent.id],
-      agentMap,
-      lang,
-    );
-
-    return (
-      <div
-        key={agent.id}
-        data-testid={`sidebar-agent-${agent.id}`}
-        role="button"
-        tabIndex={0}
-        draggable
-        onDragStart={(e) => {
-          e.stopPropagation();
-          e.dataTransfer?.setData('text/plain', agent.id);
-        }}
-        onPointerEnter={() => scheduleHoverPrefetch(agent.id)}
-        onPointerLeave={cancelHoverPrefetch}
-        onPointerDown={() => eagerPrefetchOnPress(agent)}
-        onClick={() => {
-          if (longPressTimer.current) {
-            clearTimeout(longPressTimer.current);
-            longPressTimer.current = null;
-          }
-          if (longPressFiredRef.current) {
-            longPressFiredRef.current = false;
-            return;
-          }
-          if (multiSelectMode) {
-            toggleBatchId(agent.id);
-            return;
-          }
-          selectAgent(agent.id);
-          requestComposerFocus();
-        }}
-        onKeyDown={(e) => {
-          if (e.key === 'Enter' || e.key === ' ') {
-            e.preventDefault();
-            if (multiSelectMode) {
-              toggleBatchId(agent.id);
-              return;
-            }
-            selectAgent(agent.id);
-            requestComposerFocus();
-          }
-        }}
-        onContextMenu={(e) => {
-          e.preventDefault();
-          openContextMenu(agent, e.clientX, e.clientY);
-        }}
-        onTouchStart={(e) => {
-          longPressFiredRef.current = false;
-          const touch = e.touches[0];
-          if (!touch) return;
-          const { clientX, clientY } = touch;
-          longPressTimer.current = setTimeout(() => {
-            longPressFiredRef.current = true;
-            openContextMenu(agent, clientX, clientY);
-          }, 450);
-        }}
-        onTouchEnd={() => {
-          if (longPressTimer.current) clearTimeout(longPressTimer.current);
-        }}
-        onTouchCancel={() => {
-          if (longPressTimer.current) clearTimeout(longPressTimer.current);
-        }}
-        onTouchMove={() => {
-          if (longPressTimer.current) clearTimeout(longPressTimer.current);
-        }}
-        className={`mx-1 px-2.5 py-2 rounded-[12px] flex items-center gap-2.5 cursor-pointer transition ${
-          isSelected
-            ? 'bg-[#1c1c1c14] dark:bg-white/10'
-            : 'hover:bg-[#1c1c1c0a] dark:hover:bg-white/6'
-        }`}
-      >
-        {multiSelectMode && (
-          <span
-            data-testid={`sidebar-batch-checkbox-${agent.id}`}
-            className="shrink-0 text-[var(--rok-blue-accent)]"
-          >
-            {selectedBatchIds.includes(agent.id) ? (
-              <CheckSquare className="w-4 h-4" />
-            ) : (
-              <Square className="w-4 h-4 text-[var(--rok-text-muted)]" />
-            )}
-          </span>
-        )}
-        <div className="relative shrink-0">
-          <RokBotLivingAvatar
-            id={agent.id}
-            name={agent.name}
-            avatarStyle={(agent as { avatarStyle?: string }).avatarStyle}
-            avatarShape={(agent as { avatarShape?: string }).avatarShape}
-            avatarColor={(agent as { avatarColor?: string }).avatarColor}
-            avatarUrl={agent.avatarUrl}
-            avatarDataUrl={agent.avatarDataUrl}
-            avatarVersion={(agent as { avatarVersion?: string | number | null }).avatarVersion}
-            isGroup={agent.isGroup}
-            memberAgents={members}
-            showRunningDot={false}
-            showPendingDot={groupKey === 'pending'}
-            livingState={groupKey === 'running' || agent.isRunning || agent.isComposingMessage ? 'working' : undefined}
-            idleAnimated={false}
-            dimmed={offline}
-            size={36}
-          />
-          {isAgentMain(agent) && (
-            <span
-              data-testid={`sidebar-main-badge-${agent.id}`}
-              title={bi('主要 Bot', 'Main Bot', lang)}
-              className="absolute -top-0.5 -right-0.5 w-4 h-4 rounded-full bg-amber-400 text-[#0B0B0B] ring-2 ring-[var(--rok-surface-sidebar)] flex items-center justify-center"
-            >
-              <Star className="w-2.5 h-2.5 fill-current" />
-            </span>
-          )}
-        </div>
-
-        <div className="flex-1 min-w-0">
-          <div className="flex items-center gap-1.5 min-w-0">
-            <span className="text-[13.5px] font-normal truncate text-[#141416] dark:text-[#F3F4F6]">
-              {agent.name}
-            </span>
-          </div>
-          <p className="flex items-center gap-1 min-w-0 text-[12px] leading-[17px] text-[#5A5E66] dark:text-[#A4A8B2] mt-0.5">
-            {preview.draft && (
-              <span
-                data-testid="sidebar-preview-draft-badge"
-                className="inline-flex items-center px-[5px] h-[16px] rounded-[5px] bg-[var(--rok-danger)]/10 text-[var(--rok-danger)] text-[10.5px] font-medium shrink-0"
-              >
-                {bi('草稿', 'Draft', lang)}
-              </span>
-            )}
-            {preview.authorPrefix && (
-              <span
-                className={`shrink-0 max-w-[38%] truncate ${
-                  groupKey === 'pending' ? 'text-[var(--rok-warning)] font-medium' : ''
-                }`}
-              >
-                {preview.authorPrefix}
-              </span>
-            )}
-            {preview.mediaBadge && <PreviewMediaPill badge={preview.mediaBadge} lang={lang} />}
-            {preview.toneTags.map((tone, idx) => (
-              <span
-                key={`${tone}-${idx}`}
-                data-testid="sidebar-preview-tone-tag"
-                className="inline-flex items-center px-[4.5px] h-[15px] rounded-[4px] bg-[#1c1c1c08] dark:bg-white/[0.07] text-[10.5px] italic text-[var(--rok-text-secondary)] shrink-0"
-              >
-                {tone}
-              </span>
-            ))}
-            {preview.text && (
-              <span className="truncate min-w-0 flex-1">
-                <RichPreviewText text={preview.text} />
-              </span>
-            )}
-          </p>
-        </div>
-
-        {groupKey === 'pending' && (
-          <span className="w-2 h-2 rounded-full bg-[var(--rok-warning)] shrink-0" />
-        )}
-        {isUnread && groupKey !== 'pending' && groupKey !== 'running' && (
-          <span
-            data-testid={`sidebar-unread-dot-${agent.id}`}
-            className="w-2 h-2 rounded-full bg-[#1084FE] shrink-0"
-          />
-        )}
-      </div>
-    );
-  };
+  const renderAgentRow = (agent: AgentSummary, groupKey: RosterGroupKey) => (
+    <SidebarAgentRow
+      key={agent.id}
+      agent={agent}
+      groupKey={groupKey}
+      isSelected={agent.id === selectedAgentId}
+      isMain={isAgentMain(agent)}
+      isCompact={isCompact}
+      offline={offline}
+      multiSelectMode={multiSelectMode}
+      isBatchSelected={selectedBatchIdSet.has(agent.id)}
+      draftText={draftPreviews[agent.id]}
+      authorName={agent.isGroup && agent.lastMessageAuthorId ? agentMap.get(agent.lastMessageAuthorId)?.name : undefined}
+      memberAgents={groupMembersByAgentId.get(agent.id) ?? EMPTY_MEMBER_AGENTS}
+      lang={lang}
+      onSelect={handleRowSelect}
+      onHoverPrefetch={scheduleHoverPrefetch}
+      onCancelHoverPrefetch={cancelHoverPrefetch}
+      onPressPrefetch={eagerPrefetchOnPress}
+      onContextMenuOpen={openContextMenu}
+    />
+  );
 
   const userName = profile.displayName || activeAccount?.user?.displayName || 'RokBot';
   const userInitial = (userName.trim()[0] || 'R').toUpperCase();
 
-  if (sidebarCollapsed && !isCompact) {
-    return (
-      <aside
-        data-testid="sidebar-collapsed-rail"
-        className="w-[88px] h-full flex flex-col items-center rok-tier-sidebar border-r border-[#1c1c1c0f] dark:border-[var(--rok-border-subtle)] select-none relative"
+  const contextMenuNode = menuAgent && (
+    <div
+      className="fixed inset-0 z-50"
+      onClick={() => closeContextMenu()}
+      onContextMenu={(e) => {
+        e.preventDefault();
+        closeContextMenu();
+      }}
+    >
+      <div
+        ref={contextMenuRef}
+        role="menu"
+        aria-label={bi(`${menuAgent.agent.name} 操作菜单`, `${menuAgent.agent.name} actions`, lang)}
+        tabIndex={-1}
+        data-testid="sidebar-context-menu"
+        data-state={menuClosing ? 'closing' : 'open'}
+        style={{
+          left: menuPos.left,
+          top: menuPos.top,
+          '--rok-pop-origin': '0% 0%',
+        } as React.CSSProperties}
+        className={`rok-menu-opaque fixed w-48 max-h-[calc(100vh-16px)] overflow-y-auto rounded-[14px] py-1.5 text-[14px] ${
+          menuClosing ? 'rok-pop-spring-exit pointer-events-none' : 'rok-pop-spring'
+        }`}
+        onClick={(e) => e.stopPropagation()}
       >
-        <div
-          className={`w-full flex flex-col items-center gap-2 pb-2 shrink-0 ${
-            getDesktopBridge() ? 'rok-titlebar-drag' : ''
-          } ${framelessMac ? 'pt-[44px]' : 'pt-3'}`}
+        <button
+          type="button"
+          onClick={() => {
+            void togglePin(menuAgent.agent.id);
+            closeContextMenu();
+          }}
+          className="w-full px-3.5 py-2 flex items-center gap-2.5 hover:bg-[var(--rok-bg-surface-2)] text-left cursor-pointer"
         >
-          <button
-            type="button"
-            data-testid="sidebar-rail-toggle-btn"
-            onClick={toggleSidebarCollapsed}
-            title={bi('展开侧边栏 (⌘B)', 'Expand sidebar (⌘B)', lang)}
-            aria-label={bi('展开侧边栏', 'Expand sidebar', lang)}
-            className="rok-titlebar-no-drag w-9 h-9 rounded-full hover:bg-[#1c1c1c0f] dark:hover:bg-white/10 flex items-center justify-center cursor-pointer transition-colors"
+          <Pin className="w-4 h-4" />
+          <span>
+            {pinnedIds.includes(menuAgent.agent.id)
+              ? bi('取消置顶', 'Unpin', lang)
+              : bi('置顶', 'Pin', lang)}
+          </span>
+        </button>
+        <button
+          type="button"
+          data-testid="sidebar-menu-move-group"
+          onClick={() => setMoveGroupOpen((o) => !o)}
+          className="w-full px-3.5 py-2 flex items-center justify-between gap-2 hover:bg-[var(--rok-bg-surface-2)] text-left cursor-pointer"
+        >
+          <span className="flex items-center gap-2.5">
+            <Layers className="w-4 h-4" />
+            <span>{bi('移入分组', 'Move to Group', lang)}</span>
+          </span>
+          <ChevronRight
+            className={`w-3.5 h-3.5 text-[var(--rok-text-muted)] transition-transform ${
+              moveGroupOpen ? 'rotate-90' : ''
+            }`}
+          />
+        </button>
+        {moveGroupOpen && (
+          <div
+            data-testid="sidebar-menu-move-group-list"
+            className="mx-2 my-1 py-1 max-h-44 overflow-y-auto rounded-[10px] bg-[var(--rok-bg-surface-2)] border border-[var(--rok-border-subtle)] space-y-0.5 text-[13px]"
           >
-            <PanelLeft className="w-4 h-4 text-[var(--rok-text-primary)]" />
-          </button>
-          <button
-            type="button"
-            data-testid="sidebar-search-toggle-btn"
-            onClick={() => setSearchOpen(true)}
-            title={bi('搜索 (⌘K)', 'Search (⌘K)', lang)}
-            className="rok-titlebar-no-drag w-9 h-9 rounded-full bg-[#1c1c1c0d] hover:bg-[#1c1c1c17] dark:bg-white/10 dark:hover:bg-white/15 flex items-center justify-center cursor-pointer"
-          >
-            <Search className="w-4 h-4 text-[var(--rok-text-primary)]" />
-          </button>
-        </div>
-
-        <div className="flex-1 w-full overflow-y-auto rok-no-scrollbar px-2 py-1 space-y-2 flex flex-col items-center">
-          {visibleAgents.map((agent) => {
-            const gKey = classifyAgentGroup(agent);
-            const selected = agent.id === selectedAgentId;
-            return (
+            {sidebarSections.map((sec) => {
+              const inSec = (sec.agentIds ?? []).includes(menuAgent.agent.id);
+              const secLabel = sec.name || sec.title || bi('未命名分组', 'Untitled', lang);
+              return (
+                <button
+                  key={sec.id}
+                  type="button"
+                  data-testid={`sidebar-move-to-section-${sec.id}`}
+                  onClick={() => {
+                    void handleToggleAgentInSection(menuAgent.agent.id, sec.id);
+                    closeContextMenu();
+                    setMoveGroupOpen(false);
+                  }}
+                  className="w-full px-2.5 py-1.5 flex items-center justify-between gap-2 hover:bg-[var(--rok-bg-surface-2)] text-left cursor-pointer"
+                >
+                  <span className="truncate">{secLabel}</span>
+                  {inSec && <Check className="w-3.5 h-3.5 text-[var(--rok-blue-accent)] shrink-0" />}
+                </button>
+              );
+            })}
+            {sidebarSections.some((s) => (s.agentIds ?? []).includes(menuAgent.agent.id)) && (
               <button
-                key={agent.id}
                 type="button"
-                data-testid={`sidebar-agent-${agent.id}`}
+                data-testid="sidebar-move-to-others"
                 onClick={() => {
-                  selectAgent(agent.id);
-                  requestComposerFocus();
+                  void handleRemoveAgentFromAllSections(menuAgent.agent.id);
+                  closeContextMenu();
+                  setMoveGroupOpen(false);
                 }}
-                onContextMenu={(e) => {
-                  e.preventDefault();
-                  openContextMenu(agent, e.clientX, e.clientY);
-                }}
-                title={agent.name}
-                className={`relative w-[68px] py-1.5 rounded-[14px] flex flex-col items-center gap-1 transition cursor-pointer ${
-                  selected
-                    ? 'bg-[#1c1c1c16] dark:bg-white/14'
-                    : 'hover:bg-[#1c1c1c0a] dark:hover:bg-white/6'
-                }`}
+                className="w-full px-2.5 py-1.5 text-left text-[var(--rok-text-secondary)] hover:bg-[var(--rok-bg-surface-2)] cursor-pointer"
               >
-                <div className="relative">
-                  <RokBotLivingAvatar
-                    id={agent.id}
-                    name={agent.name}
-                    avatarStyle={(agent as { avatarStyle?: string }).avatarStyle}
-                    avatarShape={(agent as { avatarShape?: string }).avatarShape}
-                    avatarColor={(agent as { avatarColor?: string }).avatarColor}
-                    avatarUrl={agent.avatarUrl}
-                    avatarDataUrl={agent.avatarDataUrl}
-                    avatarVersion={(agent as { avatarVersion?: string | number | null }).avatarVersion}
-                    isGroup={agent.isGroup}
-                    showRunningDot={false}
-                    showPendingDot={gKey === 'pending'}
-                    livingState={gKey === 'running' || agent.isRunning || agent.isComposingMessage ? 'working' : undefined}
-                    idleAnimated={false}
-                    dimmed={offline}
-                    size={42}
-                  />
-                  {isAgentMain(agent) && (
-                    <span
-                      data-testid={`sidebar-main-badge-${agent.id}`}
-                      className="absolute -top-0.5 -right-0.5 w-4 h-4 rounded-full bg-amber-400 text-[#0B0B0B] ring-2 ring-[var(--rok-surface-sidebar)] flex items-center justify-center"
-                    >
-                      <Star className="w-2.5 h-2.5 fill-current" />
-                    </span>
-                  )}
-                </div>
-                <span className="text-[10.5px] font-normal leading-tight truncate max-w-[64px] text-[#141416] dark:text-[#F3F4F6]">
-                  {agent.name}
-                </span>
+                {bi('移回其他 Bot', 'Move to All Bots', lang)}
               </button>
-            );
-          })}
-        </div>
-
-        <div className="w-full py-2.5 flex flex-col items-center gap-1.5 border-t border-[var(--rok-border-subtle)] shrink-0">
-          {trays.length > 0 && (
+            )}
             <button
               type="button"
-              data-testid="sidebar-trays-btn"
-              onClick={() => setTraysOpen(true)}
-              title={bi('异常托盘中心', 'Failures & Trays', lang)}
-              className="w-9 h-9 rounded-full bg-amber-500/15 text-amber-600 dark:text-amber-300 flex items-center justify-center cursor-pointer"
+              data-testid="sidebar-move-new-section"
+              onClick={() => {
+                const targetId = menuAgent.agent.id;
+                closeContextMenu(true);
+                setMoveGroupOpen(false);
+                openNewSectionModal([targetId]);
+              }}
+              className="w-full px-2.5 py-1.5 flex items-center gap-1.5 text-[var(--rok-blue-accent)] font-medium hover:bg-[var(--rok-bg-surface-2)] text-left cursor-pointer"
             >
-              <AlertTriangle className="w-4 h-4" />
+              <ListPlus className="w-3.5 h-3.5 shrink-0" />
+              <span>{bi('新建分组…', 'New Section…', lang)}</span>
             </button>
+          </div>
+        )}
+        <button
+          type="button"
+          onClick={() => {
+            const isUnread =
+              menuAgent.agent.hasUnread || (menuAgent.agent.unreadCount ?? 0) > 0;
+            void (isUnread
+              ? api.markAgentRead(menuAgent.agent.id)
+              : api.setAgentUnread(menuAgent.agent.id, true)
+            ).then(() => loadAgents());
+            closeContextMenu();
+          }}
+          className="w-full px-3.5 py-2 flex items-center gap-2.5 hover:bg-[var(--rok-bg-surface-2)] text-left"
+        >
+          <MailCheck className="w-4 h-4" />
+          <span>
+            {menuAgent.agent.hasUnread || (menuAgent.agent.unreadCount ?? 0) > 0
+              ? bi('标为已读', 'Mark read', lang)
+              : bi('标为未读', 'Mark unread', lang)}
+          </span>
+        </button>
+        <button
+          type="button"
+          onClick={() => {
+            const next = !menuAgent.agent.notifyOnUpdatesEnabled;
+            void api
+              .setAgentNotifyOnUpdates(menuAgent.agent.id, next)
+              .then(() => loadAgents());
+            closeContextMenu();
+          }}
+          className="w-full px-3.5 py-2 flex items-center gap-2.5 hover:bg-[var(--rok-bg-surface-2)] text-left"
+        >
+          {menuAgent.agent.notifyOnUpdatesEnabled ? (
+            <BellOff className="w-4 h-4" />
+          ) : (
+            <Bell className="w-4 h-4" />
           )}
+          <span>
+            {menuAgent.agent.notifyOnUpdatesEnabled
+              ? bi('静音通知', 'Mute notifications', lang)
+              : bi('开启通知', 'Enable notifications', lang)}
+          </span>
+        </button>
+        <button
+          type="button"
+          data-testid="sidebar-menu-set-main"
+          onClick={() => {
+            const targetId = isAgentMain(menuAgent.agent) ? null : menuAgent.agent.id;
+            void api
+              .setMainAgent(targetId)
+              .then(async () => {
+                await Promise.all([refreshHostContext(), loadAgents()]);
+                pushToast(
+                  targetId
+                    ? bi(`已将 ${menuAgent.agent.name} 设为主要 Bot`, `Set ${menuAgent.agent.name} as Main Bot`, lang)
+                    : bi('已取消主要 Bot 标记', 'Cleared Main Bot', lang),
+                  'success',
+                );
+              })
+              .catch((err) => pushToast(err instanceof Error ? err.message : 'Failed', 'danger'));
+            closeContextMenu();
+          }}
+          className="w-full px-3.5 py-2 flex items-center gap-2.5 hover:bg-[var(--rok-bg-surface-2)] text-left"
+        >
+          <Star className={`w-4 h-4 ${isAgentMain(menuAgent.agent) ? 'text-amber-500 fill-current' : ''}`} />
+          <span>
+            {isAgentMain(menuAgent.agent)
+              ? bi('取消主要 Bot', 'Unset Main Bot', lang)
+              : bi('设为主要 Bot', 'Set as Main Bot', lang)}
+          </span>
+        </button>
+        {!menuAgent.agent.isGroup && (
           <button
             type="button"
-            data-testid="sidebar-new-bot-btn"
-            onClick={() => setNewBotOpen(true)}
-            title={bi('新建 Bot (⌘N)', 'New Bot (⌘N)', lang)}
-            className="w-9 h-9 rounded-full bg-[#1c1c1c0d] hover:bg-[#1c1c1c17] dark:bg-white/10 flex items-center justify-center cursor-pointer"
+            data-testid="sidebar-menu-duplicate"
+            onClick={() => {
+              const target = menuAgent.agent;
+              void api
+                .duplicateAgent(target.id)
+                .then(async (res) => {
+                  if (res?.agent) {
+                    upsertAgent(res.agent);
+                    selectAgent(res.agent.id);
+                  }
+                  await loadAgents();
+                  pushToast(
+                    bi(`已复制 ${target.name}`, `Duplicated ${target.name}`, lang),
+                    'success',
+                  );
+                })
+                .catch((err) =>
+                  pushToast(err instanceof Error ? err.message : 'Duplicate failed', 'danger'),
+                );
+              closeContextMenu();
+            }}
+            className="w-full px-3.5 py-2 flex items-center gap-2.5 hover:bg-[var(--rok-bg-surface-2)] text-left"
           >
-            <Plus className="w-4 h-4 text-[var(--rok-text-primary)]" />
+            <Copy className="w-4 h-4" />
+            <span>{bi('复制 Bot', 'Duplicate Bot', lang)}</span>
+          </button>
+        )}
+        <button
+          type="button"
+          data-testid="sidebar-menu-popout"
+          onClick={() => {
+            const targetId = menuAgent.agent.id;
+            const bridge = getDesktopBridge();
+            if (bridge?.window?.openPopout) {
+              void bridge.window.openPopout(targetId);
+            } else if (bridge?.openPopout) {
+              void bridge.openPopout(targetId);
+            } else if (typeof window !== 'undefined') {
+              window.open(`?popout=1&agentId=${encodeURIComponent(targetId)}`, '_blank', 'width=520,height=720');
+            }
+            closeContextMenu();
+          }}
+          className="w-full px-3.5 py-2 flex items-center gap-2.5 hover:bg-[var(--rok-bg-surface-2)] text-left"
+        >
+          <ExternalLink className="w-4 h-4" />
+          <span>{bi('独立窗口打开', 'Open Popout', lang)}</span>
+        </button>
+        <button
+          type="button"
+          data-testid="sidebar-menu-multi-select"
+          onClick={() => {
+            const targetId = menuAgent.agent.id;
+            if (sidebarCollapsed && !isCompact) {
+              if (sidebarFilter) setSidebarFilter('');
+              setFilterOpen(false);
+              toggleSidebarCollapsed();
+            }
+            expandSectionsForAgentIds([targetId]);
+            setMultiSelectMode(true);
+            setSelectedBatchIds([targetId]);
+            closeContextMenu();
+          }}
+          className="w-full px-3.5 py-2 flex items-center gap-2.5 hover:bg-[var(--rok-bg-surface-2)] text-left"
+        >
+          <CheckSquare className="w-4 h-4" />
+          <span>{bi('多选批量操作', 'Multi-select', lang)}</span>
+        </button>
+        <button
+          type="button"
+          onClick={() => {
+            void api
+              .setAgentHiddenFromSidebar(menuAgent.agent.id, true)
+              .then(() => loadAgents());
+            closeContextMenu();
+          }}
+          className="w-full px-3.5 py-2 flex items-center gap-2.5 hover:bg-[var(--rok-bg-surface-2)] text-left"
+        >
+          <EyeOff className="w-4 h-4" />
+          <span>{bi('从列表隐藏', 'Hide', lang)}</span>
+        </button>
+        <div className="my-1 border-t border-[var(--rok-border)]" />
+        <button
+          type="button"
+          onClick={() => {
+            confirmDeleteTriggerRef.current = contextMenuTriggerRef.current;
+            setConfirmDeleteAgent(menuAgent.agent);
+            closeContextMenu(true);
+          }}
+          className="w-full px-3.5 py-2 flex items-center gap-2.5 text-[var(--rok-danger)] hover:bg-[var(--rok-danger)]/10 text-left"
+        >
+          <Trash2 className="w-4 h-4" />
+          <span>{bi('删除', 'Delete', lang)}</span>
+        </button>
+      </div>
+    </div>
+  );
+
+  const confirmDeleteNode = confirmDeleteAgent && (
+    <div
+      className="fixed inset-0 z-50 bg-black/40 flex items-center justify-center p-4"
+      onClick={() => setConfirmDeleteAgent(null)}
+    >
+      <div
+        ref={confirmDeleteDialogRef}
+        role="alertdialog"
+        aria-modal="true"
+        aria-labelledby="sidebar-delete-dialog-title"
+        aria-describedby="sidebar-delete-dialog-desc"
+        data-testid="sidebar-delete-dialog"
+        tabIndex={-1}
+        className="w-full max-w-sm bg-[var(--rok-bg-card)] border border-[var(--rok-border)] rounded-[20px] p-5 space-y-4 outline-none"
+        onClick={(e) => e.stopPropagation()}
+      >
+        <h3 id="sidebar-delete-dialog-title" className="text-[17px] font-semibold">
+          {bi(`删除 ${confirmDeleteAgent.name}？`, `Delete ${confirmDeleteAgent.name}?`, lang)}
+        </h3>
+        <p id="sidebar-delete-dialog-desc" className="text-[14px] text-[var(--rok-text-secondary)]">
+          {bi(
+            '此操作将永久移除该 Bot 及其会话记录。',
+            'This permanently removes this Bot and its conversation history.',
+            lang,
+          )}
+        </p>
+        <div className="flex justify-end gap-2">
+          <button
+            ref={confirmDeleteCancelBtnRef}
+            type="button"
+            onClick={() => setConfirmDeleteAgent(null)}
+            className="h-9 px-4 rounded-full bg-[var(--rok-bg-surface-2)] text-[14px] font-medium"
+          >
+            {bi('取消', 'Cancel', lang)}
           </button>
           <button
             type="button"
-            data-testid="sidebar-open-settings-btn"
-            onClick={() => openSettings('account')}
-            title={bi('设置', 'Settings', lang)}
-            className="w-9 h-9 rounded-full hover:bg-[#1c1c1c0d] dark:hover:bg-white/10 flex items-center justify-center cursor-pointer"
+            onClick={() => {
+              const target = confirmDeleteAgent;
+              confirmDeleteTriggerRef.current = null;
+              setConfirmDeleteAgent(null);
+              void deleteAgents([target.id]).catch((err) => {
+                pushToast(err instanceof Error ? err.message : 'Delete failed', 'danger');
+              });
+            }}
+            className="h-9 px-4 rounded-full bg-[var(--rok-danger)] text-white text-[14px] font-semibold"
           >
-            <Settings className="w-4 h-4 text-[var(--rok-text-secondary)]" />
+            {bi('删除', 'Delete', lang)}
           </button>
         </div>
-      </aside>
+      </div>
+    </div>
+  );
+
+  const newSectionModalNode = newSectionOpen ? (
+    <Modal
+      open={newSectionOpen}
+      onClose={() => setNewSectionOpen(false)}
+      title={bi('新建分组', 'New Section', lang)}
+      testId="new-section-modal"
+    >
+      <form onSubmit={handleCreateSection} className="p-4 space-y-4">
+        <div>
+          <label className="block text-[13px] font-semibold text-[var(--rok-text-secondary)] mb-1">
+            {bi('分组名称 *', 'Section name *', lang)}
+          </label>
+          <input
+            ref={newSectionInputRef}
+            data-testid="new-section-name-input"
+            type="text"
+            autoFocus
+            required
+            maxLength={MAX_SECTION_TITLE_LEN}
+            value={newSectionName}
+            onChange={(e) => setNewSectionName(e.target.value.slice(0, MAX_SECTION_TITLE_LEN))}
+            placeholder={bi('例如：研发助手、日常协作', 'e.g. Engineering, Daily Ops', lang)}
+            className="w-full h-10 px-3 rounded-[var(--rok-radius-input)] bg-[var(--rok-bg-surface-2)] text-[14.5px] outline-none focus:ring-2 focus:ring-[var(--rok-blue-accent)]"
+          />
+          <div className="mt-1 text-right text-[11px] font-mono text-[var(--rok-text-muted)]">
+            {newSectionName.length}/{MAX_SECTION_TITLE_LEN}
+          </div>
+        </div>
+
+        <div>
+          <div className="flex items-center justify-between mb-1.5">
+            <span className="text-[13px] font-semibold text-[var(--rok-text-secondary)]">
+              {bi('选择包含的 Bot（可选）', 'Select Bots to include (optional)', lang)}
+            </span>
+            <span className="text-[12px] font-mono text-[var(--rok-text-muted)]">
+              {newSectionAgentIds.length}
+            </span>
+          </div>
+          <div className="max-h-56 overflow-y-auto border border-[var(--rok-border)] rounded-[14px] divide-y divide-[var(--rok-border)]">
+            {agents.filter((a) => !a.isHiddenFromSidebar).length === 0 ? (
+              <div className="p-4 text-center text-[13px] text-[var(--rok-text-muted)]">
+                {bi('暂无可添加的 Bot', 'No Bots available', lang)}
+              </div>
+            ) : (
+              agents
+                .filter((a) => !a.isHiddenFromSidebar)
+                .map((bot) => {
+                  const checked = newSectionAgentIds.includes(bot.id);
+                  const members = bot.isGroup
+                    ? (bot.memberIds ?? [])
+                        .map((id) => agentMap.get(id))
+                        .filter((x): x is AgentSummary => Boolean(x))
+                    : [];
+                  return (
+                    <button
+                      key={bot.id}
+                      type="button"
+                      data-testid={`new-section-bot-${bot.id}`}
+                      onClick={() =>
+                        setNewSectionAgentIds((prev) =>
+                          prev.includes(bot.id)
+                            ? prev.filter((id) => id !== bot.id)
+                            : [...prev, bot.id],
+                        )
+                      }
+                      className="w-full px-3 py-2.5 flex items-center gap-3 hover:bg-[var(--rok-bg-surface-2)]/60 text-left cursor-pointer"
+                    >
+                      <RokBotLivingAvatar
+                        id={bot.id}
+                        name={bot.name}
+                        avatarStyle={(bot as { avatarStyle?: string }).avatarStyle}
+                        avatarShape={(bot as { avatarShape?: string }).avatarShape}
+                        avatarColor={(bot as { avatarColor?: string }).avatarColor}
+                        avatarUrl={bot.avatarUrl}
+                        avatarDataUrl={bot.avatarDataUrl}
+                        isGroup={bot.isGroup}
+                        memberAgents={members}
+                        idleAnimated={false}
+                        size={32}
+                      />
+                      <div className="flex-1 min-w-0">
+                        <div className="text-[13.5px] font-medium truncate">{bot.name}</div>
+                        {bot.title && (
+                          <div className="text-[11.5px] text-[var(--rok-text-muted)] truncate">
+                            {bot.title}
+                          </div>
+                        )}
+                      </div>
+                      <div
+                        className={`w-5 h-5 rounded-full border flex items-center justify-center shrink-0 ${
+                          checked
+                            ? 'bg-[var(--rok-accent)] border-[var(--rok-accent)] text-[var(--rok-accent-text)]'
+                            : 'border-[var(--rok-border)]'
+                        }`}
+                      >
+                        {checked && <Check className="w-3.5 h-3.5" />}
+                      </div>
+                    </button>
+                  );
+                })
+            )}
+          </div>
+        </div>
+
+        <div className="flex justify-end gap-2 pt-1">
+          <button
+            type="button"
+            onClick={() => setNewSectionOpen(false)}
+            className="h-9 px-4 rounded-full bg-[var(--rok-bg-surface-2)] text-[14px] font-medium cursor-pointer"
+          >
+            {bi('取消', 'Cancel', lang)}
+          </button>
+          <button
+            type="submit"
+            data-testid="new-section-submit-btn"
+            disabled={savingSection || !newSectionName.trim()}
+            className="h-9 px-5 rounded-full bg-[var(--rok-accent)] text-[var(--rok-accent-text)] text-[14px] font-semibold disabled:opacity-40 cursor-pointer"
+          >
+            {savingSection ? bi('保存中…', 'Saving…', lang) : bi('创建分组', 'Create Section', lang)}
+          </button>
+        </div>
+      </form>
+    </Modal>
+  ) : null;
+
+  if (sidebarCollapsed && !isCompact) {
+    const activeRailHover =
+      railHover && visibleAgents.some((a) => a.id === railHover.agentId) ? railHover : null;
+    return (
+      <>
+        <aside
+          data-testid="sidebar-collapsed-rail"
+          className="w-[88px] h-full flex flex-col items-center rok-tier-sidebar border-r border-[#1c1c1c0f] dark:border-[var(--rok-border-subtle)] select-none relative"
+          onPointerMove={handleRailPointerMove}
+          onPointerLeave={() => {
+            resetRailGaze();
+            setRailHover(null);
+          }}
+        >
+          <div
+            className={`w-full flex flex-col items-center gap-2 pb-2 shrink-0 ${
+              getDesktopBridge() ? 'rok-titlebar-drag' : ''
+            } ${framelessMac ? 'pt-[44px]' : 'pt-3'}`}
+          >
+            <button
+              type="button"
+              data-testid="sidebar-rail-toggle-btn"
+              onClick={toggleSidebarCollapsed}
+              title={bi('展开侧边栏 (⌘B)', 'Expand sidebar (⌘B)', lang)}
+              aria-label={bi('展开侧边栏', 'Expand sidebar', lang)}
+              className="rok-titlebar-no-drag w-9 h-9 rounded-full hover:bg-[#1c1c1c0f] dark:hover:bg-white/10 flex items-center justify-center cursor-pointer transition-colors"
+            >
+              <PanelLeft className="w-4 h-4 text-[var(--rok-text-primary)]" />
+            </button>
+            <button
+              type="button"
+              data-testid="sidebar-search-toggle-btn"
+              onClick={() => setSearchOpen(true)}
+              title={bi('搜索 (⌘K)', 'Search (⌘K)', lang)}
+              className="rok-titlebar-no-drag w-9 h-9 rounded-full bg-[#1c1c1c0d] hover:bg-[#1c1c1c17] dark:bg-white/10 dark:hover:bg-white/15 flex items-center justify-center cursor-pointer"
+            >
+              <Search className="w-4 h-4 text-[var(--rok-text-primary)]" />
+            </button>
+          </div>
+
+          <div
+            onScroll={() => setRailHover(null)}
+            className="flex-1 w-full overflow-y-auto rok-no-scrollbar px-2 py-1 space-y-2 flex flex-col items-center"
+          >
+            {visibleAgents.map((agent) => {
+              const gKey = classifyAgentGroup(agent);
+              const selected = agent.id === selectedAgentId;
+              const railUnread = agent.hasUnread || (agent.unreadCount ?? 0) > 0;
+              const showHoverFor = (el: HTMLElement) => {
+                const preview = (agent.lastMessagePreview ?? '').trim();
+                if (!preview) return;
+                const r = el.getBoundingClientRect();
+                setRailHover({ agentId: agent.id, top: r.top, name: agent.name, preview });
+              };
+              return (
+                <button
+                  key={agent.id}
+                  type="button"
+                  data-testid={`sidebar-agent-${agent.id}`}
+                  aria-describedby={
+                    activeRailHover?.agentId === agent.id ? 'sidebar-rail-hover-preview' : undefined
+                  }
+                  onClick={() => {
+                    setRailHover(null);
+                    selectAgent(agent.id);
+                    requestComposerFocus();
+                  }}
+                  onContextMenu={(e) => {
+                    e.preventDefault();
+                    setRailHover(null);
+                    const rect = e.currentTarget.getBoundingClientRect();
+                    const x = e.clientX || rect.right - 8;
+                    const y = e.clientY || rect.top + 8;
+                    openContextMenu(agent, x, y, e.currentTarget);
+                  }}
+                  onKeyDown={(e) => {
+                    if ((e.shiftKey && e.key === 'F10') || e.key === 'ContextMenu') {
+                      e.preventDefault();
+                      setRailHover(null);
+                      const rect = e.currentTarget.getBoundingClientRect();
+                      openContextMenu(agent, rect.right - 8, rect.top + 8, e.currentTarget);
+                    }
+                  }}
+                  onMouseEnter={(e) => showHoverFor(e.currentTarget)}
+                  onMouseLeave={() => setRailHover((h) => (h?.agentId === agent.id ? null : h))}
+                  onFocus={(e) => showHoverFor(e.currentTarget)}
+                  onBlur={() => setRailHover((h) => (h?.agentId === agent.id ? null : h))}
+                  title={agent.name}
+                  className={`relative w-[68px] py-1.5 rounded-[14px] flex flex-col items-center gap-1 transition cursor-pointer ${
+                    selected
+                      ? 'bg-[#1c1c1c16] dark:bg-white/14'
+                      : 'hover:bg-[#1c1c1c0a] dark:hover:bg-white/6'
+                  }`}
+                >
+                  <div
+                    className="relative"
+                    ref={(el) => {
+                      if (el) {
+                        railAvatarElsRef.current[agent.id] = el;
+                      } else {
+                        delete railAvatarElsRef.current[agent.id];
+                      }
+                    }}
+                  >
+                    <RokBotLivingAvatar
+                      id={agent.id}
+                      name={agent.name}
+                      avatarStyle={(agent as { avatarStyle?: string }).avatarStyle}
+                      avatarShape={(agent as { avatarShape?: string }).avatarShape}
+                      avatarColor={(agent as { avatarColor?: string }).avatarColor}
+                      avatarUrl={agent.avatarUrl}
+                      avatarDataUrl={agent.avatarDataUrl}
+                      avatarVersion={(agent as { avatarVersion?: string | number | null }).avatarVersion}
+                      isGroup={agent.isGroup}
+                      showRunningDot={false}
+                      showPendingDot={gKey === 'pending'}
+                      livingState={gKey === 'running' || agent.isRunning || agent.isComposingMessage ? 'working' : undefined}
+                      idleAnimated={false}
+                      dimmed={offline}
+                      lookAt={railGaze[agent.id] ?? null}
+                      size={42}
+                    />
+                    {isAgentMain(agent) && (
+                      <span
+                        data-testid={`sidebar-main-badge-${agent.id}`}
+                        className="absolute -top-0.5 -right-0.5 w-4 h-4 rounded-full bg-amber-400 text-[#0B0B0B] ring-2 ring-[var(--rok-surface-sidebar)] flex items-center justify-center"
+                      >
+                        <Star className="w-2.5 h-2.5 fill-current" />
+                      </span>
+                    )}
+                    {railUnread && gKey !== 'pending' && gKey !== 'running' && (
+                      <span
+                        data-testid={`sidebar-rail-unread-dot-${agent.id}`}
+                        aria-hidden="true"
+                        className="absolute -bottom-0.5 -right-0.5 w-2.5 h-2.5 rounded-full bg-[#1084FE] ring-2 ring-[var(--rok-surface-sidebar)]"
+                      />
+                    )}
+                  </div>
+                  <span className="text-[10.5px] font-normal leading-tight truncate max-w-[64px] text-[#141416] dark:text-[#F3F4F6]">
+                    {agent.name}
+                  </span>
+                </button>
+              );
+            })}
+          </div>
+
+          <div className="w-full py-2.5 flex flex-col items-center gap-1.5 border-t border-[var(--rok-border-subtle)] shrink-0">
+            {trays.length > 0 && (
+              <button
+                type="button"
+                data-testid="sidebar-trays-btn"
+                onClick={() => setTraysOpen(true)}
+                title={bi('异常托盘中心', 'Failures & Trays', lang)}
+                className="w-9 h-9 rounded-full bg-amber-500/15 text-amber-600 dark:text-amber-300 flex items-center justify-center cursor-pointer"
+              >
+                <AlertTriangle className="w-4 h-4" />
+              </button>
+            )}
+            <button
+              type="button"
+              data-testid="sidebar-new-bot-btn"
+              onClick={() => setNewBotOpen(true)}
+              title={bi('新建 Bot (⌘N)', 'New Bot (⌘N)', lang)}
+              className="w-9 h-9 rounded-full bg-[#1c1c1c0d] hover:bg-[#1c1c1c17] dark:bg-white/10 flex items-center justify-center cursor-pointer"
+            >
+              <Plus className="w-4 h-4 text-[var(--rok-text-primary)]" />
+            </button>
+            <button
+              type="button"
+              data-testid="sidebar-open-settings-btn"
+              onClick={() => openSettings('account')}
+              title={bi('设置', 'Settings', lang)}
+              className="w-9 h-9 rounded-full hover:bg-[#1c1c1c0d] dark:hover:bg-white/10 flex items-center justify-center cursor-pointer"
+            >
+              <Settings className="w-4 h-4 text-[var(--rok-text-secondary)]" />
+            </button>
+          </div>
+        </aside>
+        {contextMenuNode}
+        {confirmDeleteNode}
+        {newSectionModalNode}
+        {activeRailHover && (
+          <div
+            id="sidebar-rail-hover-preview"
+            role="tooltip"
+            data-testid="sidebar-rail-hover-preview"
+            style={{
+              top: Math.max(
+                8,
+                Math.min(
+                  activeRailHover.top,
+                  (typeof window !== 'undefined' ? window.innerHeight : 600) - 90,
+                ),
+              ),
+            }}
+            className="fixed left-[96px] z-50 w-[264px] rounded-[16px] border border-[var(--rok-border-subtle)] bg-[var(--rok-bg-card)] shadow-[var(--rok-shadow-popover)] px-3.5 py-2.5 pointer-events-none"
+          >
+            <div className="text-[13px] font-semibold text-[var(--rok-text-primary)] truncate">
+              {activeRailHover.name}
+            </div>
+            <div className="mt-0.5 text-[12.5px] leading-[18px] text-[var(--rok-text-secondary)] line-clamp-2 break-words">
+              {activeRailHover.preview}
+            </div>
+          </div>
+        )}
+      </>
     );
   }
 
@@ -1448,6 +2437,16 @@ export const Sidebar: React.FC<{ isCompact?: boolean }> = ({ isCompact = false }
         } ${framelessMac ? 'pl-[78px]' : 'pl-3'}`}
       >
         <div className="flex items-center gap-1">
+          <button
+            type="button"
+            data-testid="sidebar-collapse-btn"
+            onClick={toggleSidebarCollapsed}
+            aria-label={bi('收起侧边栏', 'Collapse sidebar', lang)}
+            title={bi('收起侧边栏 (⌘B)', 'Collapse sidebar (⌘B)', lang)}
+            className="rok-titlebar-no-drag w-8 h-8 rounded-full hover:bg-[#1c1c1c0f] dark:hover:bg-white/10 flex items-center justify-center transition cursor-pointer"
+          >
+            <PanelLeft className="w-4 h-4 text-[var(--rok-text-secondary)]" />
+          </button>
           {trays.length > 0 && (
             <button
               type="button"
@@ -1770,7 +2769,7 @@ export const Sidebar: React.FC<{ isCompact?: boolean }> = ({ isCompact = false }
       )}
 
       {/* Sidebar list: standalone top PinnedTileGrid + 4-status grouping ('lastMessage') OR BOT 分组 ('official') */}
-      <div ref={sidebarListRef} className="flex-1 overflow-y-auto rok-no-scrollbar px-2 pb-20 sm:pb-2">
+      <div ref={sidebarListRef} className="rok-sidebar-scroller flex-1 overflow-y-auto rok-no-scrollbar px-2 pb-20 sm:pb-2">
         {totalVisible === 0 && (isGrouped || sidebarSections.length === 0 || Boolean(sidebarFilter)) ? (
           <div
             data-testid="sidebar-empty"
@@ -2324,7 +3323,15 @@ export const Sidebar: React.FC<{ isCompact?: boolean }> = ({ isCompact = false }
         >
           <span className="w-8 h-8 rounded-full bg-[var(--rok-bg-card)] border border-[var(--rok-border-subtle)] flex items-center justify-center text-[12px] font-bold text-[var(--rok-text-primary)] shrink-0 overflow-hidden">
             {profile.avatarDataUrl ? (
-              <img src={profile.avatarDataUrl} alt={userName} className="w-full h-full object-cover" />
+              <img
+                src={profile.avatarDataUrl}
+                alt={userName}
+                width={32}
+                height={32}
+                decoding="async"
+                loading="lazy"
+                className="w-full h-full object-cover"
+              />
             ) : (
               userInitial
             )}
@@ -2600,276 +3607,7 @@ export const Sidebar: React.FC<{ isCompact?: boolean }> = ({ isCompact = false }
       )}
 
       {/* Row context menu */}
-      {menuAgent && (
-        <div
-          className="fixed inset-0 z-50"
-          onClick={() => closeContextMenu()}
-          onContextMenu={(e) => {
-            e.preventDefault();
-            closeContextMenu();
-          }}
-        >
-          <div
-            ref={contextMenuRef}
-            data-testid="sidebar-context-menu"
-            data-state={menuClosing ? 'closing' : 'open'}
-            style={{
-              left: menuPos.left,
-              top: menuPos.top,
-              '--rok-pop-origin': '0% 0%',
-            } as React.CSSProperties}
-            className={`rok-menu-opaque fixed w-48 max-h-[calc(100vh-16px)] overflow-y-auto rounded-[14px] py-1.5 text-[14px] ${
-              menuClosing ? 'rok-pop-spring-exit pointer-events-none' : 'rok-pop-spring'
-            }`}
-            onClick={(e) => e.stopPropagation()}
-          >
-            <button
-              type="button"
-              onClick={() => {
-                void togglePin(menuAgent.agent.id);
-                closeContextMenu();
-              }}
-              className="w-full px-3.5 py-2 flex items-center gap-2.5 hover:bg-[var(--rok-bg-surface-2)] text-left cursor-pointer"
-            >
-              <Pin className="w-4 h-4" />
-              <span>
-                {pinnedIds.includes(menuAgent.agent.id)
-                  ? bi('取消置顶', 'Unpin', lang)
-                  : bi('置顶', 'Pin', lang)}
-              </span>
-            </button>
-            <button
-              type="button"
-              data-testid="sidebar-menu-move-group"
-              onClick={() => setMoveGroupOpen((o) => !o)}
-              className="w-full px-3.5 py-2 flex items-center justify-between gap-2 hover:bg-[var(--rok-bg-surface-2)] text-left cursor-pointer"
-            >
-              <span className="flex items-center gap-2.5">
-                <Layers className="w-4 h-4" />
-                <span>{bi('移入分组', 'Move to Group', lang)}</span>
-              </span>
-              <ChevronRight
-                className={`w-3.5 h-3.5 text-[var(--rok-text-muted)] transition-transform ${
-                  moveGroupOpen ? 'rotate-90' : ''
-                }`}
-              />
-            </button>
-            {moveGroupOpen && (
-              <div
-                data-testid="sidebar-menu-move-group-list"
-                className="mx-2 my-1 py-1 max-h-44 overflow-y-auto rounded-[10px] bg-[var(--rok-bg-surface-2)] border border-[var(--rok-border-subtle)] space-y-0.5 text-[13px]"
-              >
-                {sidebarSections.map((sec) => {
-                  const inSec = (sec.agentIds ?? []).includes(menuAgent.agent.id);
-                  const secLabel = sec.name || sec.title || bi('未命名分组', 'Untitled', lang);
-                  return (
-                    <button
-                      key={sec.id}
-                      type="button"
-                      data-testid={`sidebar-move-to-section-${sec.id}`}
-                      onClick={() => {
-                        void handleToggleAgentInSection(menuAgent.agent.id, sec.id);
-                        closeContextMenu();
-                        setMoveGroupOpen(false);
-                      }}
-                      className="w-full px-2.5 py-1.5 flex items-center justify-between gap-2 hover:bg-[var(--rok-bg-surface-2)] text-left cursor-pointer"
-                    >
-                      <span className="truncate">{secLabel}</span>
-                      {inSec && <Check className="w-3.5 h-3.5 text-[var(--rok-blue-accent)] shrink-0" />}
-                    </button>
-                  );
-                })}
-                {sidebarSections.some((s) => (s.agentIds ?? []).includes(menuAgent.agent.id)) && (
-                  <button
-                    type="button"
-                    data-testid="sidebar-move-to-others"
-                    onClick={() => {
-                      void handleRemoveAgentFromAllSections(menuAgent.agent.id);
-                      closeContextMenu();
-                      setMoveGroupOpen(false);
-                    }}
-                    className="w-full px-2.5 py-1.5 text-left text-[var(--rok-text-secondary)] hover:bg-[var(--rok-bg-surface-2)] cursor-pointer"
-                  >
-                    {bi('移回其他 Bot', 'Move to All Bots', lang)}
-                  </button>
-                )}
-                <button
-                  type="button"
-                  data-testid="sidebar-move-new-section"
-                  onClick={() => {
-                    const targetId = menuAgent.agent.id;
-                    closeContextMenu(true);
-                    setMoveGroupOpen(false);
-                    openNewSectionModal([targetId]);
-                  }}
-                  className="w-full px-2.5 py-1.5 flex items-center gap-1.5 text-[var(--rok-blue-accent)] font-medium hover:bg-[var(--rok-bg-surface-2)] text-left cursor-pointer"
-                >
-                  <ListPlus className="w-3.5 h-3.5 shrink-0" />
-                  <span>{bi('新建分组…', 'New Section…', lang)}</span>
-                </button>
-              </div>
-            )}
-            <button
-              type="button"
-              onClick={() => {
-                const isUnread =
-                  menuAgent.agent.hasUnread || (menuAgent.agent.unreadCount ?? 0) > 0;
-                void (isUnread
-                  ? api.markAgentRead(menuAgent.agent.id)
-                  : api.setAgentUnread(menuAgent.agent.id, true)
-                ).then(() => loadAgents());
-                closeContextMenu();
-              }}
-              className="w-full px-3.5 py-2 flex items-center gap-2.5 hover:bg-[var(--rok-bg-surface-2)] text-left"
-            >
-              <MailCheck className="w-4 h-4" />
-              <span>
-                {menuAgent.agent.hasUnread || (menuAgent.agent.unreadCount ?? 0) > 0
-                  ? bi('标为已读', 'Mark read', lang)
-                  : bi('标为未读', 'Mark unread', lang)}
-              </span>
-            </button>
-            <button
-              type="button"
-              onClick={() => {
-                const next = !menuAgent.agent.notifyOnUpdatesEnabled;
-                void api
-                  .setAgentNotifyOnUpdates(menuAgent.agent.id, next)
-                  .then(() => loadAgents());
-                closeContextMenu();
-              }}
-              className="w-full px-3.5 py-2 flex items-center gap-2.5 hover:bg-[var(--rok-bg-surface-2)] text-left"
-            >
-              {menuAgent.agent.notifyOnUpdatesEnabled ? (
-                <BellOff className="w-4 h-4" />
-              ) : (
-                <Bell className="w-4 h-4" />
-              )}
-              <span>
-                {menuAgent.agent.notifyOnUpdatesEnabled
-                  ? bi('静音通知', 'Mute notifications', lang)
-                  : bi('开启通知', 'Enable notifications', lang)}
-              </span>
-            </button>
-            <button
-              type="button"
-              data-testid="sidebar-menu-set-main"
-              onClick={() => {
-                const targetId = isAgentMain(menuAgent.agent) ? null : menuAgent.agent.id;
-                void api
-                  .setMainAgent(targetId)
-                  .then(async () => {
-                    await Promise.all([refreshHostContext(), loadAgents()]);
-                    pushToast(
-                      targetId
-                        ? bi(`已将 ${menuAgent.agent.name} 设为主要 Bot`, `Set ${menuAgent.agent.name} as Main Bot`, lang)
-                        : bi('已取消主要 Bot 标记', 'Cleared Main Bot', lang),
-                      'success',
-                    );
-                  })
-                  .catch((err) => pushToast(err instanceof Error ? err.message : 'Failed', 'danger'));
-                closeContextMenu();
-              }}
-              className="w-full px-3.5 py-2 flex items-center gap-2.5 hover:bg-[var(--rok-bg-surface-2)] text-left"
-            >
-              <Star className={`w-4 h-4 ${isAgentMain(menuAgent.agent) ? 'text-amber-500 fill-current' : ''}`} />
-              <span>
-                {isAgentMain(menuAgent.agent)
-                  ? bi('取消主要 Bot', 'Unset Main Bot', lang)
-                  : bi('设为主要 Bot', 'Set as Main Bot', lang)}
-              </span>
-            </button>
-            {!menuAgent.agent.isGroup && (
-              <button
-                type="button"
-                data-testid="sidebar-menu-duplicate"
-                onClick={() => {
-                  const target = menuAgent.agent;
-                  void api
-                    .duplicateAgent(target.id)
-                    .then(async (res) => {
-                      if (res?.agent) {
-                        upsertAgent(res.agent);
-                        selectAgent(res.agent.id);
-                      }
-                      await loadAgents();
-                      pushToast(
-                        bi(`已复制 ${target.name}`, `Duplicated ${target.name}`, lang),
-                        'success',
-                      );
-                    })
-                    .catch((err) =>
-                      pushToast(err instanceof Error ? err.message : 'Duplicate failed', 'danger'),
-                    );
-                  closeContextMenu();
-                }}
-                className="w-full px-3.5 py-2 flex items-center gap-2.5 hover:bg-[var(--rok-bg-surface-2)] text-left"
-              >
-                <Copy className="w-4 h-4" />
-                <span>{bi('复制 Bot', 'Duplicate Bot', lang)}</span>
-              </button>
-            )}
-            <button
-              type="button"
-              data-testid="sidebar-menu-popout"
-              onClick={() => {
-                const targetId = menuAgent.agent.id;
-                const bridge = getDesktopBridge();
-                if (bridge?.window?.openPopout) {
-                  void bridge.window.openPopout(targetId);
-                } else if (bridge?.openPopout) {
-                  void bridge.openPopout(targetId);
-                } else if (typeof window !== 'undefined') {
-                  window.open(`?popout=1&agentId=${encodeURIComponent(targetId)}`, '_blank', 'width=520,height=720');
-                }
-                closeContextMenu();
-              }}
-              className="w-full px-3.5 py-2 flex items-center gap-2.5 hover:bg-[var(--rok-bg-surface-2)] text-left"
-            >
-              <ExternalLink className="w-4 h-4" />
-              <span>{bi('独立窗口打开', 'Open Popout', lang)}</span>
-            </button>
-            <button
-              type="button"
-              data-testid="sidebar-menu-multi-select"
-              onClick={() => {
-                setMultiSelectMode(true);
-                setSelectedBatchIds([menuAgent.agent.id]);
-                closeContextMenu();
-              }}
-              className="w-full px-3.5 py-2 flex items-center gap-2.5 hover:bg-[var(--rok-bg-surface-2)] text-left"
-            >
-              <CheckSquare className="w-4 h-4" />
-              <span>{bi('多选批量操作', 'Multi-select', lang)}</span>
-            </button>
-            <button
-              type="button"
-              onClick={() => {
-                void api
-                  .setAgentHiddenFromSidebar(menuAgent.agent.id, true)
-                  .then(() => loadAgents());
-                closeContextMenu();
-              }}
-              className="w-full px-3.5 py-2 flex items-center gap-2.5 hover:bg-[var(--rok-bg-surface-2)] text-left"
-            >
-              <EyeOff className="w-4 h-4" />
-              <span>{bi('从列表隐藏', 'Hide', lang)}</span>
-            </button>
-            <div className="my-1 border-t border-[var(--rok-border)]" />
-            <button
-              type="button"
-              onClick={() => {
-                setConfirmDeleteAgent(menuAgent.agent);
-                closeContextMenu(true);
-              }}
-              className="w-full px-3.5 py-2 flex items-center gap-2.5 text-[var(--rok-danger)] hover:bg-[var(--rok-danger)]/10 text-left"
-            >
-              <Trash2 className="w-4 h-4" />
-              <span>{bi('删除', 'Delete', lang)}</span>
-            </button>
-          </div>
-        </div>
-      )}
+      {contextMenuNode}
 
       {/* Bell right-click context menu (Mark all read & Notifications) */}
       {bellMenu && (
@@ -2948,175 +3686,12 @@ export const Sidebar: React.FC<{ isCompact?: boolean }> = ({ isCompact = false }
       )}
 
       {/* Delete confirmation */}
-      {confirmDeleteAgent && (
-        <div
-          className="fixed inset-0 z-50 bg-black/40 flex items-center justify-center p-4"
-          onClick={() => setConfirmDeleteAgent(null)}
-        >
-          <div
-            className="w-full max-w-sm bg-[var(--rok-bg-card)] border border-[var(--rok-border)] rounded-[20px] p-5 space-y-4"
-            onClick={(e) => e.stopPropagation()}
-          >
-            <h3 className="text-[17px] font-semibold">
-              {bi(`删除 ${confirmDeleteAgent.name}？`, `Delete ${confirmDeleteAgent.name}?`, lang)}
-            </h3>
-            <p className="text-[14px] text-[var(--rok-text-secondary)]">
-              {bi(
-                '此操作将永久移除该 Bot 及其会话记录。',
-                'This permanently removes this Bot and its conversation history.',
-                lang,
-              )}
-            </p>
-            <div className="flex justify-end gap-2">
-              <button
-                type="button"
-                onClick={() => setConfirmDeleteAgent(null)}
-                className="h-9 px-4 rounded-full bg-[var(--rok-bg-surface-2)] text-[14px] font-medium"
-              >
-                {bi('取消', 'Cancel', lang)}
-              </button>
-              <button
-                type="button"
-                onClick={() => {
-                  const target = confirmDeleteAgent;
-                  setConfirmDeleteAgent(null);
-                  void deleteAgents([target.id]).catch((err) => {
-                    pushToast(err instanceof Error ? err.message : 'Delete failed', 'danger');
-                  });
-                }}
-                className="h-9 px-4 rounded-full bg-[var(--rok-danger)] text-white text-[14px] font-semibold"
-              >
-                {bi('删除', 'Delete', lang)}
-              </button>
-            </div>
-          </div>
-        </div>
-      )}
+      {confirmDeleteNode}
       {/* New Custom Bot Section Modal */}
-      <Modal
-        open={newSectionOpen}
-        onClose={() => setNewSectionOpen(false)}
-        title={bi('新建分组', 'New Section', lang)}
-        testId="new-section-modal"
-      >
-        <form onSubmit={handleCreateSection} className="p-4 space-y-4">
-          <div>
-            <label className="block text-[13px] font-semibold text-[var(--rok-text-secondary)] mb-1">
-              {bi('分组名称 *', 'Section name *', lang)}
-            </label>
-            <input
-              ref={newSectionInputRef}
-              data-testid="new-section-name-input"
-              type="text"
-              autoFocus
-              required
-              maxLength={MAX_SECTION_TITLE_LEN}
-              value={newSectionName}
-              onChange={(e) => setNewSectionName(e.target.value.slice(0, MAX_SECTION_TITLE_LEN))}
-              placeholder={bi('例如：研发助手、日常协作', 'e.g. Engineering, Daily Ops', lang)}
-              className="w-full h-10 px-3 rounded-[var(--rok-radius-input)] bg-[var(--rok-bg-surface-2)] text-[14.5px] outline-none focus:ring-2 focus:ring-[var(--rok-blue-accent)]"
-            />
-            <div className="mt-1 text-right text-[11px] font-mono text-[var(--rok-text-muted)]">
-              {newSectionName.length}/{MAX_SECTION_TITLE_LEN}
-            </div>
-          </div>
-
-          <div>
-            <div className="flex items-center justify-between mb-1.5">
-              <span className="text-[13px] font-semibold text-[var(--rok-text-secondary)]">
-                {bi('选择包含的 Bot（可选）', 'Select Bots to include (optional)', lang)}
-              </span>
-              <span className="text-[12px] font-mono text-[var(--rok-text-muted)]">
-                {newSectionAgentIds.length}
-              </span>
-            </div>
-            <div className="max-h-56 overflow-y-auto border border-[var(--rok-border)] rounded-[14px] divide-y divide-[var(--rok-border)]">
-              {agents.filter((a) => !a.isHiddenFromSidebar).length === 0 ? (
-                <div className="p-4 text-center text-[13px] text-[var(--rok-text-muted)]">
-                  {bi('暂无可添加的 Bot', 'No Bots available', lang)}
-                </div>
-              ) : (
-                agents
-                  .filter((a) => !a.isHiddenFromSidebar)
-                  .map((bot) => {
-                    const checked = newSectionAgentIds.includes(bot.id);
-                    const members = bot.isGroup
-                      ? (bot.memberIds ?? [])
-                          .map((id) => agentMap.get(id))
-                          .filter((x): x is AgentSummary => Boolean(x))
-                      : [];
-                    return (
-                      <button
-                        key={bot.id}
-                        type="button"
-                        data-testid={`new-section-bot-${bot.id}`}
-                        onClick={() =>
-                          setNewSectionAgentIds((prev) =>
-                            prev.includes(bot.id)
-                              ? prev.filter((id) => id !== bot.id)
-                              : [...prev, bot.id],
-                          )
-                        }
-                        className="w-full px-3 py-2.5 flex items-center gap-3 hover:bg-[var(--rok-bg-surface-2)]/60 text-left cursor-pointer"
-                      >
-                        <RokBotLivingAvatar
-                          id={bot.id}
-                          name={bot.name}
-                          avatarStyle={(bot as { avatarStyle?: string }).avatarStyle}
-                          avatarShape={(bot as { avatarShape?: string }).avatarShape}
-                          avatarColor={(bot as { avatarColor?: string }).avatarColor}
-                          avatarUrl={bot.avatarUrl}
-                          avatarDataUrl={bot.avatarDataUrl}
-                          isGroup={bot.isGroup}
-                          memberAgents={members}
-                          idleAnimated={false}
-                          size={32}
-                        />
-                        <div className="flex-1 min-w-0">
-                          <div className="text-[13.5px] font-medium truncate">{bot.name}</div>
-                          {bot.title && (
-                            <div className="text-[11.5px] text-[var(--rok-text-muted)] truncate">
-                              {bot.title}
-                            </div>
-                          )}
-                        </div>
-                        <div
-                          className={`w-5 h-5 rounded-full border flex items-center justify-center shrink-0 ${
-                            checked
-                              ? 'bg-[var(--rok-accent)] border-[var(--rok-accent)] text-[var(--rok-accent-text)]'
-                              : 'border-[var(--rok-border)]'
-                          }`}
-                        >
-                          {checked && <Check className="w-3.5 h-3.5" />}
-                        </div>
-                      </button>
-                    );
-                  })
-              )}
-            </div>
-          </div>
-
-          <div className="flex justify-end gap-2 pt-1">
-            <button
-              type="button"
-              onClick={() => setNewSectionOpen(false)}
-              className="h-9 px-4 rounded-full bg-[var(--rok-bg-surface-2)] text-[14px] font-medium cursor-pointer"
-            >
-              {bi('取消', 'Cancel', lang)}
-            </button>
-            <button
-              type="submit"
-              data-testid="new-section-submit-btn"
-              disabled={savingSection || !newSectionName.trim()}
-              className="h-9 px-5 rounded-full bg-[var(--rok-accent)] text-[var(--rok-accent-text)] text-[14px] font-semibold disabled:opacity-40 cursor-pointer"
-            >
-              {savingSection ? bi('保存中…', 'Saving…', lang) : bi('创建分组', 'Create Section', lang)}
-            </button>
-          </div>
-        </form>
-      </Modal>
+      {newSectionModalNode}
 
       {/* Edit Bots in Custom Section Modal */}
+      {Boolean(editBotsSection) && (
       <Modal
         open={Boolean(editBotsSection)}
         onClose={() => setEditBotsSection(null)}
@@ -3225,7 +3800,9 @@ export const Sidebar: React.FC<{ isCompact?: boolean }> = ({ isCompact = false }
           </div>
         </form>
       </Modal>
+      )}
 
+      {hiddenDrawerOpen && (
       <Modal
         open={hiddenDrawerOpen}
         onClose={() => setHiddenDrawerOpen(false)}
@@ -3275,6 +3852,10 @@ export const Sidebar: React.FC<{ isCompact?: boolean }> = ({ isCompact = false }
           )}
         </div>
       </Modal>
+      )}
     </aside>
   );
 };
+
+export const Sidebar = React.memo(SidebarInner);
+Sidebar.displayName = 'Sidebar';

@@ -3,6 +3,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { HostHttpClient } from '@rokbot/protocol';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { publishJsonSnapshot } from '../src/kernel/engine/atomic-fs.js';
 import { PENDING_WORK_SCOPE } from '../src/kernel/turn-continuity.js';
 import { createHostServer, type HostServer } from '../src/server/app.js';
 
@@ -23,6 +24,40 @@ describe('atomic prompt admission', () => {
     vi.restoreAllMocks();
     await server.stop();
     fs.rmSync(dataDir, { recursive: true, force: true });
+  });
+
+  it('discards a staged snapshot superseded during the disk flush', async () => {
+    const target = path.join(dataDir, 'race.json');
+    fs.writeFileSync(target, '{}');
+    let checks = 0;
+    await publishJsonSnapshot(target, { stale: true }, () => ++checks === 1);
+    expect(checks).toBe(2);
+    expect(fs.readFileSync(target, 'utf8')).toBe('{}');
+    expect(fs.readdirSync(dataDir).filter(name => name.startsWith('.race.json.'))).toEqual([]);
+  });
+
+  it('coalesces admitted mirrors and never publishes stale work over a newer checkpoint', async () => {
+    const { db, kernel } = server;
+    const ledger = kernel.pendingWorkLedger;
+    const mirror = () => JSON.parse(fs.readFileSync(ledger.getMirrorPath()!, 'utf8'));
+    const admit = (prompt: string) => {
+      const staged = db.db.transaction(() => ledger.stageAdmittedTurn('main', userId, prompt, Date.now()))();
+      staged.commit();
+      return staged.key;
+    };
+    const first = admit('one');
+    const second = admit('two');
+    expect(db.getJsonScope(PENDING_WORK_SCOPE, null)).toMatchObject({ pending: [{ prompt: 'one' }, { prompt: 'two' }] });
+    await ledger.drainMirror();
+    expect(mirror()).toEqual(db.getJsonScope(PENDING_WORK_SCOPE, null));
+
+    const third = admit('three');
+    ledger.endTurn(first);
+    ledger.endTurn(second);
+    ledger.endTurn(third);
+    await ledger.drainMirror();
+    expect(mirror().pending).toEqual([]);
+    expect(fs.readdirSync(dataDir).filter(name => name.startsWith('.pending-work-handoff.'))).toEqual([]);
   });
 
   it.each(['transcript', 'pending', 'commit', 'ignored nonce', 'ignored transcript', 'ignored pending'])('rolls back a %s fault, then executes a retry exactly once', async (fault) => {
@@ -137,5 +172,34 @@ describe('atomic prompt admission', () => {
     expect(server.db.db.prepare('SELECT length(payload_fingerprint) FROM send_nonces').pluck().get()).toBe(64);
     expect(server.db.getTranscriptTail('main').entries.map((e) => e.id)).toEqual(['prior']);
     expect(server.kernel.pendingWorkLedger.listLiveWork()).toEqual([]);
+  });
+
+  it('publishes transcript appended events before agent-upserted on prompt admission', async () => {
+    const events: string[] = [];
+    const publishSpy = vi.spyOn(server.bus, 'publish').mockImplementation(function (this: typeof server.bus, channel, payload, opts) {
+      if (channel === 'transcript' && (payload as { type?: string })?.type === 'appended') {
+        events.push('transcript:appended');
+      } else if (channel === 'agent-upserted') {
+        events.push('agent-upserted');
+      }
+      return Object.getPrototypeOf(this).publish.call(this, channel, payload, opts);
+    });
+    const attPath = path.join(dataDir, 'order.txt');
+    fs.writeFileSync(attPath, 'hello');
+    server.kernel.sendPrompt({
+      agentId: 'main',
+      userId,
+      clientNonce: 'order-check',
+      prompt: 'ordered prompt',
+      attachmentPaths: [attPath],
+    });
+    const firstUpsertIdx = events.indexOf('agent-upserted');
+    const transcriptIndices = events
+      .map((name, idx) => (name === 'transcript:appended' ? idx : -1))
+      .filter((idx) => idx >= 0);
+    expect(transcriptIndices.length).toBeGreaterThanOrEqual(2);
+    expect(firstUpsertIdx).toBeGreaterThan(Math.max(transcriptIndices[0]!, transcriptIndices[1]!));
+    publishSpy.mockRestore();
+    await server.kernel.drainAgent('main');
   });
 });

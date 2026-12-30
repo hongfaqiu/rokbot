@@ -373,6 +373,18 @@ export interface PluginRuntimePayload {
   plugins: InstalledPluginRecord[];
 }
 
+export interface UiTicketEntry {
+  pluginId: string;
+  userId: string;
+  expiresAtMs: number;
+}
+
+/** Read-only host capabilities used by the remote plugin proxies and watchers. */
+export interface RemotePluginHost {
+  getInstalled(pluginId: string): InstalledPluginRecord | null;
+  verifyUiTicketDetails(pluginId: string, ticket: string | null | undefined): UiTicketEntry | null;
+}
+
 export interface InstalledPluginRecord {
   id: string;
   name: string;
@@ -432,6 +444,8 @@ const RESERVED_KERNEL_TOOL_NAMES = new Set([
   'demo_calculator',
   'box_exec',
   'box_read_file',
+  'box_read_files',
+  'box_apply_edits',
   'box_write_file',
   'box_list_files',
   'box_mkdir',
@@ -725,9 +739,9 @@ export function validatePluginManifest(raw: unknown, opts: { allowBuiltinId?: bo
     if (!Array.isArray(obj.tools)) throw badRequest('manifest.tools must be an array');
     tools = obj.tools.map((rawTool, idx) => {
       const tObj = asObject(rawTool, `manifest.tools[${idx}]`);
-      const toolName = requireNonEmptyString(tObj.name, `manifest.tools[${idx}].name`, 80);
-      if (!/^[a-zA-Z0-9_-]+$/.test(toolName)) {
-        throw badRequest(`manifest.tools[${idx}].name must be alphanumeric/underscore/hyphen`);
+      const toolName = requireNonEmptyString(tObj.name, `manifest.tools[${idx}].name`, 64);
+      if (!/^[a-zA-Z0-9_-]{1,64}$/.test(toolName)) {
+        throw badRequest(`manifest.tools[${idx}].name must match ^[a-zA-Z0-9_-]{1,64}$`);
       }
       if (RESERVED_KERNEL_TOOL_NAMES.has(toolName) || toolName.startsWith('plg_cua_driver_')) {
         throw badRequest(`manifest.tools[${idx}].name "${toolName}" conflicts with reserved kernel tool`);

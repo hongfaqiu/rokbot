@@ -1,15 +1,15 @@
 import fs from 'node:fs';
 import path from 'node:path';
-import { getPluginEngine } from '../../plugins/engine.js';
+import { getPluginEngine, redactPluginConfig } from '../../plugins/engine.js';
 import { generateMediaImageWithResult, generateMediaVideoWithResult, isTtsConfigured, readSpeechConfig, runWebFetch, runWebSearch, transcribeAudioDirect } from '../../server/external-services.js';
-import { stripMarkdownForSpeech } from '../../server/voice.js';
+import { stripMarkdownForSpeech } from '../../server/voice-synthesis.js';
 import { mimeForFilename, readImageDimensions } from '../../server/attachments.js';
 import { sha256Hex, uuid } from '../../util/ids.js';
 import { fetchWithTransientRetry } from '../../util/fetch-retry.js';
 import { generateArtisticAvatarPng } from '../../util/png.js';
 import { validateBrowserUrl } from '../box-browser.js';
 import { raceWithAbort } from '../engine/tool-timeout-policy.js';
-import { resolveEffectiveProactiveCallEnabled } from '../proactive.js';
+import { isCallUserPermitted } from '../proactive.js';
 import type { PromptRole } from '../prompt-assembler.js';
 import { stripThinkTagBlocks } from '../providers/think-tag-filter.js';
 import {
@@ -429,21 +429,25 @@ export async function execWebMediaCommsTool(
     if (!convRec || convRec.isGroup) {
       return { output: { ok: false, error: 'CallUser is only supported for individual bots' }, isError: true };
     }
-    if (!resolveEffectiveProactiveCallEnabled(runner.db, agentId, userId)) {
+    if (!isCallUserPermitted(runner.db, agentId, userId, { proactiveTurn: opts?.proactiveTurn })) {
       return {
-        output: { ok: false, error: 'Proactive Bot calls are disabled in settings' },
+        output: {
+          ok: false,
+          error: opts?.proactiveTurn
+            ? 'Proactive Bot calls are disabled in settings'
+            : 'Voice calls are disabled for this bot in settings',
+        },
         isError: true,
       };
     }
     if (!hooks.initiateIncomingCallFn) {
       return { output: { ok: false, error: 'Incoming call service is unavailable' }, isError: true };
     }
-    const reason = typeof args.reason === 'string' ? args.reason.trim().slice(0, 240) : '';
-    if (!reason) {
-      return { output: { ok: false, error: 'reason is required' }, isError: true };
-    }
     const openingLine =
       typeof args.openingLine === 'string' ? stripMarkdownForSpeech(args.openingLine).slice(0, 600) : undefined;
+    const rawReason = typeof args.reason === 'string' ? args.reason.trim().slice(0, 240) : '';
+    const botName = runner.db.getAgentRecord(agentId)?.name ?? agentId;
+    const reason = rawReason || (openingLine ? openingLine.slice(0, 120) : `${botName} 正在向你发起语音通话`);
     const urgent = args.urgent === true;
     const result = hooks.initiateIncomingCallFn({
       agentId,
@@ -455,22 +459,24 @@ export async function execWebMediaCommsTool(
     if (!result.ok) {
       return { output: { ok: false, error: result.error }, isError: true };
     }
-    try {
-      const ownerId = convRec.ownerUserId ?? userId;
-      const histKey = `proactive_history:${ownerId}`;
-      const curHist = runner.db.getJsonScope<Record<string, unknown>[]>(histKey, []);
-      curHist.unshift({
-        agentId,
-        botName: runner.db.getAgentRecord(agentId)?.name ?? agentId,
-        trigger: 'call',
-        archetype: 'executive',
-        decision: 'sent',
-        preview: reason,
-        atMs: Date.now(),
-      });
-      runner.db.setJsonScope(histKey, curHist.slice(0, 100));
-    } catch {
-      // non-fatal history log
+    if (opts?.proactiveTurn) {
+      try {
+        const ownerId = convRec.ownerUserId ?? userId;
+        const histKey = `proactive_history:${ownerId}`;
+        const curHist = runner.db.getJsonScope<Record<string, unknown>[]>(histKey, []);
+        curHist.unshift({
+          agentId,
+          botName,
+          trigger: 'call',
+          archetype: 'executive',
+          decision: 'sent',
+          preview: reason,
+          atMs: Date.now(),
+        });
+        runner.db.setJsonScope(histKey, curHist.slice(0, 100));
+      } catch {
+        // non-fatal history log
+      }
     }
     return {
       output: {
@@ -479,20 +485,36 @@ export async function execWebMediaCommsTool(
         status: result.call.status,
         reason: result.call.reason ?? reason,
         expiresAtMs: result.call.expiresAtMs,
+        note: 'The user’s device is now ringing with the incoming call popup. Keep any chat text to one short line (or stay silent if you already said you are calling) and do not send a voice note while ringing.',
       },
     };
   }
 
   if (toolName === 'ListPlugins') {
+    const isAdmin = runner.db.getUserById(userId)?.role === 'admin';
     const engine = getPluginEngine(runner.db);
-    const installed = engine.listInstalled();
+    const rawInstalled = engine.listInstalled();
+    const installed = isAdmin
+      ? rawInstalled
+      : rawInstalled.map((p) => ({ ...p, config: redactPluginConfig(p.config) }));
     const includeMarketplace = args.includeMarketplace === true;
     const query = typeof args.query === 'string' ? args.query.trim() : '';
+    const marketplace = includeMarketplace
+      ? (() => {
+          const mkt = engine.listMarketplace(query);
+          return isAdmin
+            ? mkt
+            : {
+                ...mkt,
+                items: mkt.items.map((item) => ({ ...item, config: redactPluginConfig(item.config) })),
+              };
+        })()
+      : undefined;
     return {
       output: {
         ok: true,
         installed,
-        ...(includeMarketplace ? { marketplace: engine.listMarketplace(query) } : {}),
+        ...(marketplace ? { marketplace } : {}),
       },
     };
   }
@@ -646,8 +668,14 @@ export async function execWebMediaCommsTool(
     };
   }
 
+  let cachedBoxAgentId: string | undefined;
+  const getBoxAgentId = () => {
+    cachedBoxAgentId ??= convId !== agentId && Boolean(runner.db.getAgentRecord(convId)?.isGroup) ? agentId : convId;
+    return cachedBoxAgentId;
+  };
+
   if (BOX_DISABLED_TOOLS.has(toolName)) {
-    const resolvedBox = runner.boxManager.resolveBoxForAgent(convId, userId);
+    const resolvedBox = runner.boxManager.resolveBoxForAgent(getBoxAgentId(), userId);
     if (resolvedBox.kind === 'none') {
       return {
         output: {
@@ -707,7 +735,7 @@ export async function execWebMediaCommsTool(
         ? args.boxPath.trim()
         : `/workspace/${base}`;
     const CHUNK_SIZE = 4 * 1024 * 1024;
-    const writeRes = await runner.withBoxClientRetry(convId, userId, async (client) => {
+    const writeRes = await runner.withBoxClientRetry(getBoxAgentId(), userId, async (client) => {
       let last: unknown = null;
       if (buf.length === 0) {
         return client.writeFileChunk({
@@ -741,7 +769,7 @@ export async function execWebMediaCommsTool(
   if (toolName === 'CopyFromBox') {
     const boxPath = String(args.boxPath ?? '').trim();
     if (!boxPath) return { output: { error: 'boxPath is required' }, isError: true };
-    const copyFromRes = await runner.withBoxClientRetry(convId, userId, async (client) => {
+    const copyFromRes = await runner.withBoxClientRetry(getBoxAgentId(), userId, async (client) => {
       const chunks: Buffer[] = [];
       let offset = 0;
       while (true) {

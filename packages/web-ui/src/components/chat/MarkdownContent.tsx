@@ -47,9 +47,9 @@ import {
   type ActivePluginDeepLinkRule,
 } from '@/lib/plugin-deeplink';
 import { usePluginRuntime } from '@/components/plugins/PluginSlotRenderer';
-import { resolveEffectiveTheme } from '@/lib/theme';
+import { useViewportMediaVisible } from '@/lib/viewport-lazy';
 import { useRosterStore } from '@/stores/roster-store';
-import { useSessionStore } from '@/stores/session-store';
+import { selectEffectiveTheme, useSessionStore } from '@/stores/session-store';
 import { useUiStore, type RightPanelTab, type SettingsAnchor } from '@/stores/ui-store';
 import { api } from '@/transport/api-client';
 import { Modal } from '@/components/common/Modal';
@@ -585,9 +585,125 @@ function remarkHtmlBr() {
   };
 }
 
-const REMARK_PLUGINS = [remarkGfm, remarkMath, remarkHtmlBr];
-const REHYPE_PLUGINS = [[rehypeKatex, { strict: false, throwOnError: false }]] as const;
+interface MicromarkPointLike {
+  offset: number;
+}
+
+interface MicromarkTokenLike {
+  type: string;
+  start: MicromarkPointLike;
+  end: MicromarkPointLike;
+}
+
+type MicromarkEventLike = [string, MicromarkTokenLike, unknown];
+
+interface MicromarkTokenizerContextLike {
+  previous?: number | null;
+  events: MicromarkEventLike[];
+  sliceSerialize: (token: { start: MicromarkPointLike; end: MicromarkPointLike }) => string;
+}
+
+interface MicromarkConstructLike {
+  tokenize?: (
+    this: MicromarkTokenizerContextLike,
+    effects: unknown,
+    ok: (code: number | null) => unknown,
+    nok: (code: number | null) => unknown,
+  ) => unknown;
+}
+
+function isAsciiAlnumOrUnderscoreCode(code: number | null | undefined): boolean {
+  if (code === null || code === undefined || code < 0) return false;
+  return (
+    (code >= 48 && code <= 57) || // 0-9
+    (code >= 65 && code <= 90) || // A-Z
+    (code >= 97 && code <= 122) || // a-z
+    code === 95 // _
+  );
+}
+
+/**
+ * Guards single-dollar `$...$` inline math so shell/env variables (`$MIMO_TOKEN ... $MIMO_API_KEY`),
+ * currency amounts (`$10 ... $20`), and CJK prose spanning unrelated `$` signs are never fed into
+ * KaTeX (where `_` becomes a subscript and letters render as math italics), while keeping `$$...$$`
+ * and genuine inline math (`$x^2 + y^2 = z^2$`, `$\text{...}$`) intact.
+ */
+function isLikelySingleDollarMath(
+  prevCode: number | null | undefined,
+  inner: string,
+  nextCode: number | null | undefined,
+): boolean {
+  if (!inner) return false;
+  if (isAsciiAlnumOrUnderscoreCode(prevCode) || isAsciiAlnumOrUnderscoreCode(nextCode)) {
+    return false;
+  }
+  if (/^\s|\s$/.test(inner)) {
+    return false;
+  }
+  if (/^[\d.,\s]+$/.test(inner)) {
+    return false;
+  }
+  if (/^[A-Z][A-Z0-9_]*_[A-Z0-9_]+$/.test(inner)) {
+    return false;
+  }
+  if (/[\u4e00-\u9fff\u3000-\u303f\uff00-\uffef]/.test(inner) && !/\\[A-Za-z]+/.test(inner)) {
+    return false;
+  }
+  return true;
+}
+
+function remarkSafeMath(this: unknown) {
+  (remarkMath as (this: unknown) => void).call(this);
+  const self = this as {
+    data?: () => {
+      micromarkExtensions?: Array<{ text?: Record<number, MicromarkConstructLike> }>;
+    };
+  };
+  const extensions = self.data?.()?.micromarkExtensions;
+  const mathExt = extensions?.[extensions.length - 1];
+  const mathTextConstruct = mathExt?.text?.[36];
+  const origTokenize = mathTextConstruct?.tokenize;
+  if (!mathTextConstruct || typeof origTokenize !== 'function') return;
+
+  mathTextConstruct.tokenize = function safeMathTextTokenize(effects, ok, nok) {
+    const startEventIdx = this.events.length;
+    const prevCode = this.previous;
+    const safeOk = (code: number | null) => {
+      let openSeqToken: MicromarkTokenLike | undefined;
+      let closeSeqToken: MicromarkTokenLike | undefined;
+      for (let i = startEventIdx; i < this.events.length; i += 1) {
+        const [kind, tok] = this.events[i]!;
+        if (tok.type !== 'mathTextSequence') continue;
+        if (kind === 'exit' && !openSeqToken) openSeqToken = tok;
+        if (kind === 'enter') closeSeqToken = tok;
+      }
+      if (openSeqToken && closeSeqToken) {
+        const openLen = openSeqToken.end.offset - openSeqToken.start.offset;
+        if (openLen === 1) {
+          const inner = this.sliceSerialize({
+            start: openSeqToken.end,
+            end: closeSeqToken.start,
+          });
+          if (!isLikelySingleDollarMath(prevCode, inner, code)) {
+            return nok(code);
+          }
+        }
+      }
+      return ok(code);
+    };
+    return origTokenize.call(this, effects, safeOk, nok);
+  };
+}
+
+const REMARK_PLUGINS_BASE = [remarkGfm, remarkHtmlBr];
+const REMARK_PLUGINS_MATH = [remarkGfm, remarkSafeMath, remarkHtmlBr];
+const REHYPE_PLUGINS_BASE = [] as const;
+const REHYPE_PLUGINS_MATH = [[rehypeKatex, { strict: false, throwOnError: false }]] as const;
 const EMPTY_AGENTS_MD: AgentSummary[] = [];
+
+function hasMathDelimiters(text: string): boolean {
+  return text.includes('$') || text.includes('\\(') || text.includes('\\[');
+}
 
 function mdUrlTransform(url: string): string {
   const trimmed = url.trim();
@@ -836,10 +952,10 @@ export function renderMermaidSvgMarkup(source: string, isDark: boolean): string 
 }
 
 const MermaidDiagramBlock: React.FC<{ code: string }> = ({ code }) => {
-  const appearance = useSessionStore((s) => s.appearance);
+  const effectiveTheme = useSessionStore(selectEffectiveTheme);
   const lang = useSessionStore((s) => s.lang);
   const openLightbox = useUiStore((s) => s.openLightbox);
-  const isDark = resolveEffectiveTheme(appearance) === 'dark';
+  const isDark = effectiveTheme === 'dark';
 
   const svgMarkup = useMemo(() => renderMermaidSvgMarkup(code, isDark), [code, isDark]);
   const svgDataUrl = useMemo(
@@ -886,9 +1002,9 @@ const CodeBlock: React.FC<{
   streaming?: boolean;
   onReplyCode?: (snippet: string, language: string) => void;
 }> = React.memo(({ language, code, streaming = false, onReplyCode }) => {
-  const appearance = useSessionStore((s) => s.appearance);
+  const effectiveTheme = useSessionStore(selectEffectiveTheme);
   const lang = useSessionStore((s) => s.lang);
-  const theme = resolveEffectiveTheme(appearance) === 'dark' ? 'github-dark' : 'github-light';
+  const theme = effectiveTheme === 'dark' ? 'github-dark' : 'github-light';
   const meta = parseCodeFenceMeta(language);
   const normLang = meta.lang;
   const [highlightedHtml, setHighlightedHtml] = useState<string | null>(() =>
@@ -898,11 +1014,13 @@ const CodeBlock: React.FC<{
   const [wrapped, setWrapped] = useState(false);
   const [showLineNumbers, setShowLineNumbers] = useState(false);
 
+  const blockRef = useRef<HTMLDivElement | null>(null);
+  const inViewport = useViewportMediaVisible(blockRef, false, { rootMargin: '250px' });
   const lines = useMemo(() => code.split('\n'), [code]);
 
   useEffect(() => {
     let cancelled = false;
-    if (normLang === 'text' || streaming) {
+    if (normLang === 'text' || streaming || !inViewport) {
       if (normLang === 'text') setHighlightedHtml(null);
       return;
     }
@@ -917,7 +1035,7 @@ const CodeBlock: React.FC<{
     return () => {
       cancelled = true;
     };
-  }, [code, normLang, theme, streaming]);
+  }, [code, normLang, theme, streaming, inViewport]);
 
   const handleCopy = async () => {
     try {
@@ -931,6 +1049,7 @@ const CodeBlock: React.FC<{
 
   return (
     <div
+      ref={blockRef}
       data-testid="markdown-code-block"
       data-wrap={wrapped ? 'true' : 'false'}
       data-line-numbers={showLineNumbers ? 'true' : 'false'}
@@ -1654,39 +1773,41 @@ const MarkdownTableCard: React.FC<{ children: React.ReactNode }> = ({ children }
         </div>
       </div>
 
-      <Modal
-        open={fullscreenOpen}
-        onClose={() => setFullscreenOpen(false)}
-        title={bi('表格详情', 'Table View', lang)}
-        maxWidthClass="w-full sm:w-fit sm:min-w-[min(94vw,680px)] sm:max-w-[min(94vw,1560px)]"
-        testId="table-fullscreen-modal"
-      >
-        <div className="p-4 space-y-3">
-          <div className="flex items-center justify-end gap-2">
-            <button
-              type="button"
-              onClick={() => void handleCopyFormat('csv')}
-              className="h-8 px-3 rounded-full bg-[var(--rok-bg-surface-2)] text-[12px] font-medium inline-flex items-center gap-1 cursor-pointer"
-            >
-              <Copy className="w-3.5 h-3.5" />
-              <span>{bi('复制 CSV', 'Copy CSV', lang)}</span>
-            </button>
-            <button
-              type="button"
-              onClick={() => void handleCopyFormat('md')}
-              className="h-8 px-3 rounded-full bg-[var(--rok-bg-surface-2)] text-[12px] font-medium inline-flex items-center gap-1 cursor-pointer"
-            >
-              <Copy className="w-3.5 h-3.5" />
-              <span>{bi('复制 Markdown', 'Copy Markdown', lang)}</span>
-            </button>
-          </div>
-          <div className="rok-table-card rok-table-fullscreen !my-0 max-h-[calc(92vh-132px)] overflow-auto">
-            <div className="rok-table-wrap">
-              <table>{children}</table>
+      {fullscreenOpen && (
+        <Modal
+          open={fullscreenOpen}
+          onClose={() => setFullscreenOpen(false)}
+          title={bi('表格详情', 'Table View', lang)}
+          maxWidthClass="w-full sm:w-fit sm:min-w-[min(94vw,680px)] sm:max-w-[min(94vw,1560px)]"
+          testId="table-fullscreen-modal"
+        >
+          <div className="p-4 space-y-3">
+            <div className="flex items-center justify-end gap-2">
+              <button
+                type="button"
+                onClick={() => void handleCopyFormat('csv')}
+                className="h-8 px-3 rounded-full bg-[var(--rok-bg-surface-2)] text-[12px] font-medium inline-flex items-center gap-1 cursor-pointer"
+              >
+                <Copy className="w-3.5 h-3.5" />
+                <span>{bi('复制 CSV', 'Copy CSV', lang)}</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => void handleCopyFormat('md')}
+                className="h-8 px-3 rounded-full bg-[var(--rok-bg-surface-2)] text-[12px] font-medium inline-flex items-center gap-1 cursor-pointer"
+              >
+                <Copy className="w-3.5 h-3.5" />
+                <span>{bi('复制 Markdown', 'Copy Markdown', lang)}</span>
+              </button>
+            </div>
+            <div className="rok-table-card rok-table-fullscreen !my-0 max-h-[calc(92vh-132px)] overflow-auto">
+              <div className="rok-table-wrap">
+                <table>{children}</table>
+              </div>
             </div>
           </div>
-        </div>
-      </Modal>
+        </Modal>
+      )}
     </>
   );
 };
@@ -2368,49 +2489,41 @@ const MdImgInner: React.FC<{ src: string; alt: string }> = ({ src, alt }) => {
       0,
     );
 
-  if (box) {
-    return (
-      <span
-        className="my-2 block rounded-[12px] overflow-hidden border border-[var(--rok-border-subtle)] bg-[var(--rok-bg-surface-2)]/40"
-        style={{ width: `min(100%, ${box.width}px)`, aspectRatio: `${box.width} / ${box.height}` }}
-      >
-        <img
-          ref={(el) => {
-            if (el && el.complete && el.naturalWidth > 0) {
-              if (!dims || dims.w !== el.naturalWidth || dims.h !== el.naturalHeight || !loaded) {
-                handleReady(el);
-              }
-            }
-          }}
-          src={displaySrc}
-          alt={alt || 'Image'}
-          width={dims?.w}
-          height={dims?.h}
-          decoding="async"
-          onLoad={(e) => handleReady(e.currentTarget)}
-          onClick={open}
-          className="w-full h-full object-contain block cursor-zoom-in"
-        />
-      </span>
-    );
-  }
-
   return (
-    <img
-      ref={(el) => {
-        if (el && el.complete && el.naturalWidth > 0) {
-          if (!dims || dims.w !== el.naturalWidth || dims.h !== el.naturalHeight || !loaded) {
-            handleReady(el);
+    <span
+      className={
+        box
+          ? 'my-2 block rounded-[12px] overflow-hidden border border-[var(--rok-border-subtle)] bg-[var(--rok-bg-surface-2)]/40'
+          : 'my-2 block'
+      }
+      style={
+        box
+          ? { width: `min(100%, ${box.width}px)`, aspectRatio: `${box.width} / ${box.height}` }
+          : undefined
+      }
+    >
+      <img
+        ref={(el) => {
+          if (el && el.complete && el.naturalWidth > 0) {
+            if (!dims || dims.w !== el.naturalWidth || dims.h !== el.naturalHeight || !loaded) {
+              handleReady(el);
+            }
           }
+        }}
+        src={displaySrc}
+        alt={alt || 'Image'}
+        width={dims?.w}
+        height={dims?.h}
+        decoding="async"
+        onLoad={(e) => handleReady(e.currentTarget)}
+        onClick={open}
+        className={
+          box
+            ? 'w-full h-full object-contain block cursor-zoom-in'
+            : 'max-w-full max-h-[380px] rounded-[12px] border border-[var(--rok-border-subtle)] object-contain cursor-zoom-in block'
         }
-      }}
-      src={displaySrc}
-      alt={alt || 'Image'}
-      decoding="async"
-      onLoad={(e) => handleReady(e.currentTarget)}
-      onClick={open}
-      className="my-2 max-w-full max-h-[380px] rounded-[12px] border border-[var(--rok-border-subtle)] object-contain cursor-zoom-in"
-    />
+      />
+    </span>
   );
 };
 
@@ -2608,11 +2721,13 @@ const MarkdownBlockRenderer: React.FC<{
     [agents, activePluginRules, hq, streaming, onReplyCode, buildLinkMenuHandlers],
   );
 
+  const useMath = useMemo(() => hasMathDelimiters(markdown), [markdown]);
+
   return (
     <MarkdownRenderContext.Provider value={renderCtx}>
       <ReactMarkdown
-        remarkPlugins={REMARK_PLUGINS}
-        rehypePlugins={REHYPE_PLUGINS as unknown as Parameters<typeof ReactMarkdown>[0]['rehypePlugins']}
+        remarkPlugins={useMath ? REMARK_PLUGINS_MATH : REMARK_PLUGINS_BASE}
+        rehypePlugins={(useMath ? REHYPE_PLUGINS_MATH : REHYPE_PLUGINS_BASE) as unknown as Parameters<typeof ReactMarkdown>[0]['rehypePlugins']}
         urlTransform={mdUrlTransform}
         components={MARKDOWN_COMPONENTS}
       >
@@ -2720,7 +2835,19 @@ const MarkdownContentInner: React.FC<{
       content.includes('://plugins/'),
     [content],
   );
-  const agents = useRosterStore((s) => (needsAgents ? s.agents : EMPTY_AGENTS_MD));
+  const agentsIdentityKey = useRosterStore((s) => {
+    if (!needsAgents) return '';
+    return s.agents
+      .map((a) => {
+        const ext = a as { avatarStyle?: string; avatarVersion?: string | number | null };
+        return `${a.id}|${a.name}|${a.avatarColor ?? ''}|${a.avatarShape ?? ''}|${ext.avatarStyle ?? ''}|${a.avatarUrl ?? ''}|${ext.avatarVersion ?? ''}`;
+      })
+      .join(';');
+  });
+  const agents = useMemo(() => {
+    if (!needsAgents || !agentsIdentityKey) return EMPTY_AGENTS_MD;
+    return useRosterStore.getState().agents;
+  }, [needsAgents, agentsIdentityKey]);
   const { runtime: pluginRuntime } = usePluginRuntime(undefined, { enabled: hasPluginScopedLink });
   const activePluginRules = useMemo(
     () =>

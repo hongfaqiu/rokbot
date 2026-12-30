@@ -41,6 +41,41 @@ export function resolveEffectiveProactiveCallEnabled(
   return Boolean(defaults.proactiveCallEnabled);
 }
 
+/**
+ * Resolves whether an individual Bot is allowed to call the user during an interactive 1:1 chat session.
+ * Allowed by default (`'inherit'` or `'on'`) unless explicitly opted out per-bot (`'off'`).
+ * Group chats never initiate voice calls.
+ */
+export function resolveEffectiveSessionCallEnabled(
+  db: HostDatabase,
+  agentId: string,
+  _ownerUserId?: string,
+): boolean {
+  const ag = db.getAgentRecord(agentId);
+  if (!ag || ag.isGroup) return false;
+  const row = db.db
+    .prepare('SELECT proactive_call_mode FROM proactive_configs WHERE agent_id = ?')
+    .get(agentId) as { proactive_call_mode?: string | null } | undefined;
+  const mode = String(row?.proactive_call_mode ?? 'inherit').trim().toLowerCase();
+  return mode !== 'off';
+}
+
+/**
+ * Resolves whether `CallUser` is permitted for the given turn kind.
+ * Unsolicited background/proactive turns require explicit opt-in via `resolveEffectiveProactiveCallEnabled`;
+ * interactive 1:1 chat turns allow calling by default unless the bot is set to `'off'`.
+ */
+export function isCallUserPermitted(
+  db: HostDatabase,
+  agentId: string,
+  ownerUserId?: string,
+  opts?: { proactiveTurn?: boolean },
+): boolean {
+  return opts?.proactiveTurn
+    ? resolveEffectiveProactiveCallEnabled(db, agentId, ownerUserId)
+    : resolveEffectiveSessionCallEnabled(db, agentId, ownerUserId);
+}
+
 export interface ProactiveDegradationState {
   tier: 'active' | 'backed_off' | 'dormant';
   unansweredCount: number;
@@ -330,6 +365,7 @@ export async function evaluateProactiveDecisionGate(
 
 export class ProactiveEngine {
   private timer: ReturnType<typeof setInterval> | null = null;
+  private ticking = false;
   private onTrigger: ((agentId: string, userId: string, promptHint: string) => Promise<void>) | null = null;
   private decisionGate?: ProactiveDecisionGate;
 
@@ -402,16 +438,6 @@ export class ProactiveEngine {
       return currentMin >= startMin && currentMin < endMin;
     }
     return currentMin >= startMin || currentMin < endMin;
-  }
-
-  private recordHistory(
-    userId: string,
-    entry: { agentId: string; decision: string; archetype: string; atMs: number; unansweredCount?: number },
-  ): void {
-    const scope = `proactive_history:${userId}`;
-    const list = this.db.getJsonScope<Array<Record<string, unknown>>>(scope, []);
-    const next = [...list, entry].slice(-100);
-    this.db.setJsonScope(scope, next);
   }
 
   getLastUserInteractionAtMs(agentId: string): number {
@@ -527,7 +553,20 @@ export class ProactiveEngine {
   }
 
   async tick(nowMs = Date.now()): Promise<number> {
-    if (!this.onTrigger) return 0;
+    const onTrigger = this.onTrigger;
+    if (!onTrigger || this.ticking) return 0;
+    this.ticking = true;
+    try {
+      return await this.runTick(nowMs, onTrigger);
+    } finally {
+      this.ticking = false;
+    }
+  }
+
+  private async runTick(
+    nowMs: number,
+    onTrigger: (agentId: string, userId: string, promptHint: string) => Promise<void>,
+  ): Promise<number> {
     const rows = this.db.db
       .prepare('SELECT * FROM proactive_configs WHERE enabled = 1')
       .all() as Array<Record<string, unknown>>;
@@ -709,7 +748,7 @@ export class ProactiveEngine {
           gateDecision = null;
         }
         if (gateDecision === 'SILENT') {
-          this.recordHistory(ag.ownerUserId, {
+          recordOwnerHistory(ag.ownerUserId, {
             agentId,
             decision: 'skipped_decision_gate',
             archetype: persona.archetype,
@@ -723,7 +762,7 @@ export class ProactiveEngine {
       this.db.db.prepare('UPDATE proactive_configs SET last_sent_at_ms = ? WHERE agent_id = ?').run(nowMs, agentId);
       recordOwnerHistory(ag.ownerUserId, { agentId, decision: 'sent', archetype: persona.archetype, atMs: nowMs });
       try {
-        await this.onTrigger(agentId, ag.ownerUserId, prompt);
+        await onTrigger(agentId, ag.ownerUserId, prompt);
         triggered += 1;
       } catch {
         // non-fatal

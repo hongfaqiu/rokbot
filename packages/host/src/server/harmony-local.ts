@@ -1,7 +1,7 @@
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import type { AuthContext } from '../auth/service.js';
 import { badRequest, conflict, forbidden, HttpError, notFound, readJson, sendJson } from '../util/http.js';
-import type { LocalDeps } from './local-routes.js';
+import type { LocalDeps } from './route-deps.js';
 
 function requireAdmin(auth: AuthContext) {
   if (auth.user.role !== 'admin') throw forbidden('administrator access required');

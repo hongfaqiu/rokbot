@@ -429,6 +429,8 @@ public final class AppSessionViewModel {
     private var lastUpdateCheckAt: Date?
     private var sessionEpoch: Int = 0
     private var transcriptTailCache: [String: [TranscriptEntry]] = [:]
+    private var transcriptCacheRevision: Int = 0
+    private var transcriptCacheEntryRevisions: [String: [String: Int]] = [:]
     private var tailPrefetchTimestamps: [String: Date] = [:]
     private var tailPrefetchInFlight: Set<String> = []
     private var deferredRefreshTask: Task<Void, Never>?
@@ -786,9 +788,89 @@ public final class AppSessionViewModel {
     }
 
     public nonisolated static func resolveCanonicalOrigin(enteredURL: URL, reportedGatewayURL: String?) -> URL {
+        func unwrapHost(_ host: String?) -> String {
+            guard var h = host?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased(), !h.isEmpty else {
+                return ""
+            }
+            while h.hasSuffix(".") {
+                h.removeLast()
+            }
+            if h.hasPrefix("[") && h.hasSuffix("]") && h.count >= 2 {
+                h.removeFirst()
+                h.removeLast()
+            }
+            return h
+        }
         func isLoopbackHost(_ host: String?) -> Bool {
-            guard let h = host?.lowercased() else { return false }
-            return h == "127.0.0.1" || h == "localhost" || h == "::1" || h == "[::1]"
+            let h = unwrapHost(host)
+            return h == "127.0.0.1" || h == "localhost" || h == "::1"
+        }
+        func isPrivateOrLoopbackIpv4(_ a: Int, _ b: Int) -> Bool {
+            if a == 0 || a == 10 || a == 127 { return true }
+            if a == 169 && b == 254 { return true }
+            if a == 172 && b >= 16 && b <= 31 { return true }
+            if a == 192 && b == 168 { return true }
+            if a == 100 && b >= 64 && b <= 127 { return true }
+            return false
+        }
+        func parseIpv4Octets(_ raw: String) -> (Int, Int, Int, Int)? {
+            let parts = raw.split(separator: ".", omittingEmptySubsequences: false)
+            guard parts.count == 4 else { return nil }
+            var vals: [Int] = []
+            vals.reserveCapacity(4)
+            for part in parts {
+                guard !part.isEmpty, part.count <= 3,
+                      part.unicodeScalars.allSatisfy({ $0.value >= 48 && $0.value <= 57 }),
+                      let v = Int(part), v >= 0, v <= 255 else {
+                    return nil
+                }
+                vals.append(v)
+            }
+            return (vals[0], vals[1], vals[2], vals[3])
+        }
+        func isHexSegment(_ s: Substring) -> Bool {
+            !s.isEmpty && s.count <= 4 && s.unicodeScalars.allSatisfy {
+                ($0.value >= 48 && $0.value <= 57) || ($0.value >= 97 && $0.value <= 102)
+            }
+        }
+        func isPrivateOrLoopbackHost(_ host: String?) -> Bool {
+            let h = unwrapHost(host)
+            guard !h.isEmpty else { return false }
+            if h == "localhost" || h.hasSuffix(".localhost") || h == "::1" || h == "0.0.0.0" || h == "::"
+                || h.hasSuffix(".local") || h.hasSuffix(".internal") || h.hasSuffix(".lan") {
+                return true
+            }
+            if let v4 = parseIpv4Octets(h) {
+                return isPrivateOrLoopbackIpv4(v4.0, v4.1)
+            }
+            if h.hasPrefix("::ffff:") {
+                let tail = String(h.dropFirst("::ffff:".count))
+                if let mappedV4 = parseIpv4Octets(tail) {
+                    return isPrivateOrLoopbackIpv4(mappedV4.0, mappedV4.1)
+                }
+                let hexParts = tail.split(separator: ":", omittingEmptySubsequences: false)
+                if hexParts.count == 2, isHexSegment(hexParts[0]), isHexSegment(hexParts[1]),
+                   let hi = UInt16(hexParts[0], radix: 16) {
+                    return isPrivateOrLoopbackIpv4(Int((hi >> 8) & 0xff), Int(hi & 0xff))
+                }
+            }
+            if h.contains(":") {
+                if let colonIdx = h.firstIndex(of: ":") {
+                    let first = h[..<colonIdx]
+                    if first.count >= 2 && first.count <= 4 && first.allSatisfy({
+                        let v = $0.asciiValue ?? 0
+                        return (v >= 48 && v <= 57) || (v >= 97 && v <= 102)
+                    }) {
+                        if first.hasPrefix("fc") || first.hasPrefix("fd") { return true }
+                        if first.hasPrefix("fe8") || first.hasPrefix("fe9") || first.hasPrefix("fea") || first.hasPrefix("feb") {
+                            return true
+                        }
+                    }
+                }
+                return false
+            }
+            // Single-label internal hostnames (e.g. Docker service name `http://rokbot:18990`).
+            return !h.contains(".")
         }
         func strippingTrailingSlash(_ u: URL) -> URL {
             var s = u.absoluteString
@@ -807,7 +889,18 @@ public final class AppSessionViewModel {
               reported.host != nil else {
             return fallback
         }
-        if isLoopbackHost(reported.host) && !isLoopbackHost(enteredURL.host) {
+        let repLoopback = isLoopbackHost(reported.host)
+        let entLoopback = isLoopbackHost(enteredURL.host)
+        let repPrivate = isPrivateOrLoopbackHost(reported.host)
+        let entPrivate = isPrivateOrLoopbackHost(enteredURL.host)
+        let sameHost = unwrapHost(reported.host) == unwrapHost(enteredURL.host)
+        if repLoopback && !entLoopback {
+            return fallback
+        }
+        if repPrivate && !entPrivate {
+            return fallback
+        }
+        if repPrivate && !entLoopback && !sameHost {
             return fallback
         }
         if enteredURL.scheme?.lowercased() == "https" && scheme == "http" {
@@ -1294,6 +1387,8 @@ public final class AppSessionViewModel {
                     list = Array(list.suffix(maxEntries))
                 }
                 transcriptTailCache[agentId] = list
+                transcriptCacheRevision += 1
+                transcriptCacheEntryRevisions[agentId, default: [:]][entry.id] = transcriptCacheRevision
                 return
             }
             var list = (transcriptTailCache[agentId] ?? []).filter { !$0.id.hasPrefix("local-") }
@@ -1312,6 +1407,8 @@ public final class AppSessionViewModel {
                 list = Array(list.suffix(maxEntries))
             }
             transcriptTailCache[agentId] = list
+            transcriptCacheRevision += 1
+            transcriptCacheEntryRevisions[agentId, default: [:]][entry.id] = transcriptCacheRevision
             updated = list
         default:
             break
@@ -1346,14 +1443,23 @@ public final class AppSessionViewModel {
         Task { [weak self] in
             guard let self else { return }
             defer { self.tailPrefetchInFlight.remove(agentId) }
+            let fetchStartRev = self.transcriptCacheRevision
             guard let page = try? await self.http.getAgentTranscriptWindow(id: agentId, limit: 30),
                   !page.entries.isEmpty,
                   self.sessionEpoch == reqEpoch else { return }
-            self.updateTranscriptTailCache(agentId: agentId, entries: page.entries)
-            if !hostId.isEmpty, let merged = self.transcriptTailCache[agentId] {
+            let merged = ChatViewModel.mergeRefreshedWindow(
+                existing: self.transcriptTailCache[agentId] ?? [],
+                fresh: page.entries,
+                existingNextBeforeSeq: nil,
+                freshNextBeforeSeq: page.nextBeforeSeq,
+                fetchStartRevision: fetchStartRev,
+                entryRevisions: self.transcriptCacheEntryRevisions[agentId] ?? [:]
+            ).entries
+            self.updateTranscriptTailCache(agentId: agentId, entries: merged)
+            if !hostId.isEmpty, let cachedTail = self.transcriptTailCache[agentId] {
                 let storeRef = self.store
                 Task.detached(priority: .utility) {
-                    try? await storeRef.saveTail(merged, hostId: hostId, agentId: agentId)
+                    try? await storeRef.saveTail(cachedTail, hostId: hostId, agentId: agentId)
                 }
             }
         }
@@ -1471,7 +1577,7 @@ public final class AppSessionViewModel {
                     }
                     self.pruneUnreadAgainstWatermark()
                 }
-                if let fetchedMainId {
+                if let fetchedMainId, fetchedMainId != self.home.mainAgentId {
                     await self.home.applyFreshData(agents: self.home.agents, settings: self.home.settings, mainAgentId: fetchedMainId)
                 }
                 await self.syncCurrentAccountToStore()
@@ -2252,7 +2358,8 @@ public final class AppSessionViewModel {
                         clientNonce: item.clientNonce,
                         prompt: item.prompt,
                         attachmentPaths: committedPaths,
-                        attachmentNames: committedNames
+                        attachmentNames: committedNames,
+                        replyTo: item.replyTo
                     )
                 }
                 // Succeeded — drop from outbox!

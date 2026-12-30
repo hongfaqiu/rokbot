@@ -1,8 +1,8 @@
-import { createSign } from 'node:crypto';
+import { createHash, createSign } from 'node:crypto';
 import { dispatchHuawei } from './harmony-push.js';
 import type { FetchLike } from '../kernel/providers/types.js';
 import type { DeviceRow, HostDatabase } from '../storage/db.js';
-import { validateWebhookTargetUrl } from '../kernel/kernel.js';
+import { validateWebhookTargetUrl } from '../kernel/webhooks.js';
 import { assertSafeFetchUrl, type DnsLookupFn } from '../util/ssrf.js';
 import {
   buildApnsLiveActivityPayload,
@@ -32,6 +32,10 @@ export interface PushPayload {
 }
 
 const DEFAULT_PUSH_SOUND_SLUG = 'ping-1-open-blip';
+const DEFAULT_APNS_BUNDLE_ID = 'dev.rokbot.app';
+const PUSH_FETCH_TIMEOUT_MS = 10_000;
+const APNS_JWT_TTL_MS = 45 * 60_000;
+const MAX_APNS_JWT_CACHE_ENTRIES = 32;
 const VALID_PUSH_SOUND_SLUGS = new Set([
   'ping-1-open-blip',
   'ping-2-tick',
@@ -60,9 +64,16 @@ function base64Url(input: Buffer | string): string {
   return Buffer.from(input).toString('base64').replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
 }
 
-function buildApnsJwt(keyId: string, teamId: string, privateKeyPem: string): string {
+function encodeNtfyTitleHeader(raw: string): string {
+  const cleaned = raw.replace(/[\r\n\t]+/g, ' ').replace(/[\x00-\x1f\x7f]/g, '').trim();
+  if (!cleaned) return '';
+  if (/^[\x20-\x7e]+$/.test(cleaned)) return cleaned;
+  return `=?UTF-8?B?${Buffer.from(cleaned, 'utf8').toString('base64')}?=`;
+}
+
+function buildApnsJwt(keyId: string, teamId: string, privateKeyPem: string, nowMs = Date.now()): string {
   const header = base64Url(JSON.stringify({ alg: 'ES256', kid: keyId }));
-  const payload = base64Url(JSON.stringify({ iss: teamId, iat: Math.floor(Date.now() / 1000) }));
+  const payload = base64Url(JSON.stringify({ iss: teamId, iat: Math.floor(nowMs / 1000) }));
   const signingInput = `${header}.${payload}`;
   const signer = createSign('SHA256');
   signer.update(signingInput);
@@ -71,14 +82,33 @@ function buildApnsJwt(keyId: string, teamId: string, privateKeyPem: string): str
 }
 
 export class PushDispatcher {
+  private readonly apnsJwtCache = new Map<string, { token: string; issuedAtMs: number }>();
   private readonly recentHarmonyPush = new Map<string, number>();
 
   constructor(
     private readonly db: HostDatabase,
     private readonly fetchImpl: FetchLike = globalThis.fetch as FetchLike,
     private readonly lookupFn?: DnsLookupFn,
+    private readonly nowFn: () => number = () => Date.now(),
     private readonly harmonyDeviceForeground?: (deviceId: string) => boolean,
   ) {}
+
+  private getApnsJwt(keyId: string, teamId: string, privateKeyPem: string): string {
+    const nowMs = this.nowFn();
+    const keyFingerprint = createHash('sha256').update(privateKeyPem).digest('hex').slice(0, 16);
+    const cacheKey = `${teamId}:${keyId}:${keyFingerprint}`;
+    const cached = this.apnsJwtCache.get(cacheKey);
+    if (cached && nowMs - cached.issuedAtMs < APNS_JWT_TTL_MS) {
+      return cached.token;
+    }
+    const token = buildApnsJwt(keyId, teamId, privateKeyPem, nowMs);
+    if (this.apnsJwtCache.size >= MAX_APNS_JWT_CACHE_ENTRIES && !this.apnsJwtCache.has(cacheKey)) {
+      const oldestKey = this.apnsJwtCache.keys().next().value;
+      if (oldestKey !== undefined) this.apnsJwtCache.delete(oldestKey);
+    }
+    this.apnsJwtCache.set(cacheKey, { token, issuedAtMs: nowMs });
+    return token;
+  }
 
   async dispatchToDeviceConfig(
     pushConfig: Record<string, unknown> | undefined,
@@ -119,11 +149,14 @@ export class PushDispatcher {
         return { provider, delivered: false, configured: false, error: urlCheck.reason };
       }
       try {
+        const ntfyTitle = provider === 'ntfy' ? encodeNtfyTitleHeader(msg.title) : '';
         const resp = await this.fetchImpl(targetUrl, {
           method: 'POST',
+          redirect: 'error',
+          signal: AbortSignal.timeout(PUSH_FETCH_TIMEOUT_MS),
           headers: {
             'Content-Type': provider === 'ntfy' ? 'text/plain; charset=utf-8' : 'application/json',
-            ...(provider === 'ntfy' ? { Title: msg.title } : {}),
+            ...(provider === 'ntfy' && ntfyTitle ? { Title: ntfyTitle } : {}),
           },
           body:
             provider === 'ntfy'
@@ -156,6 +189,8 @@ export class PushDispatcher {
       try {
         const resp = await this.fetchImpl('https://api.pushover.net/1/messages.json', {
           method: 'POST',
+          redirect: 'error',
+          signal: AbortSignal.timeout(PUSH_FETCH_TIMEOUT_MS),
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ token: apiToken, user: userKey, title: msg.title, message: msg.body }),
         });
@@ -170,23 +205,28 @@ export class PushDispatcher {
       const keyId = String(pushConfig.keyId ?? '').trim() || (process.env.ROKBOT_APNS_KEY_ID ?? '').trim();
       const teamId = String(pushConfig.teamId ?? '').trim() || (process.env.ROKBOT_APNS_TEAM_ID ?? '').trim();
       const privateKey = String(pushConfig.privateKey ?? '').trim() || (process.env.ROKBOT_APNS_PRIVATE_KEY ?? '').trim();
-      const topic = String(pushConfig.topic ?? '').trim() || (process.env.ROKBOT_APNS_BUNDLE_ID ?? '').trim() || 'com.rokbot.app';
+      const topic = String(pushConfig.topic ?? '').trim() || (process.env.ROKBOT_APNS_BUNDLE_ID ?? '').trim() || DEFAULT_APNS_BUNDLE_ID;
       if (!deviceToken || !keyId || !teamId || !privateKey) {
         return { provider, delivered: false, configured: false, error: 'APNs credentials not configured' };
       }
       try {
-        const jwt = buildApnsJwt(keyId, teamId, privateKey);
+        const jwt = this.getApnsJwt(keyId, teamId, privateKey);
         const host = pushConfig.sandbox ? 'https://api.sandbox.push.apple.com' : 'https://api.push.apple.com';
         const soundSlug = normalizePushSoundSlug(msg.sound);
         const muted = msg.playSound === false || soundSlug === 'none';
         const aps = muted
           ? { alert: { title: msg.title, body: msg.body } }
           : { alert: { title: msg.title, body: msg.body }, sound: `${soundSlug}.wav` };
+        const apnsPriority = msg.priority === 'normal' ? '5' : '10';
         const resp = await this.fetchImpl(`${host}/3/device/${encodeURIComponent(deviceToken)}`, {
           method: 'POST',
+          redirect: 'error',
+          signal: AbortSignal.timeout(PUSH_FETCH_TIMEOUT_MS),
           headers: {
             authorization: `bearer ${jwt}`,
+            'apns-push-type': 'alert',
             'apns-topic': topic,
+            'apns-priority': apnsPriority,
             'Content-Type': 'application/json',
           },
           body: JSON.stringify({ aps }),
@@ -211,6 +251,8 @@ export class PushDispatcher {
         const channelId = muted ? 'messages_v2_silent' : `messages_v2_${soundUnderscored}`;
         const resp = await this.fetchImpl(`https://fcm.googleapis.com/v1/projects/${encodeURIComponent(projectId)}/messages:send`, {
           method: 'POST',
+          redirect: 'error',
+          signal: AbortSignal.timeout(PUSH_FETCH_TIMEOUT_MS),
           headers: {
             Authorization: `Bearer ${accessToken}`,
             'Content-Type': 'application/json',
@@ -257,6 +299,8 @@ export class PushDispatcher {
       try {
         const resp = await this.fetchImpl(endpoint, {
           method: 'POST',
+          redirect: 'error',
+          signal: AbortSignal.timeout(PUSH_FETCH_TIMEOUT_MS),
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
             id: msg.notificationId ?? '',
@@ -293,7 +337,7 @@ export class PushDispatcher {
     const keyId = (config.keyId ?? process.env.ROKBOT_APNS_KEY_ID ?? '').trim();
     const teamId = (config.teamId ?? process.env.ROKBOT_APNS_TEAM_ID ?? '').trim();
     const privateKey = (config.privateKey ?? process.env.ROKBOT_APNS_PRIVATE_KEY ?? '').trim();
-    const baseBundle = (config.topic ?? process.env.ROKBOT_APNS_BUNDLE_ID ?? 'dev.rokbot.app').trim();
+    const baseBundle = (config.topic ?? process.env.ROKBOT_APNS_BUNDLE_ID ?? DEFAULT_APNS_BUNDLE_ID).trim();
     const liveTopic = baseBundle.endsWith('.push-type.liveactivity')
       ? baseBundle
       : `${baseBundle}.push-type.liveactivity`;
@@ -301,7 +345,7 @@ export class PushDispatcher {
       return { provider: 'apns', delivered: false, configured: false, error: 'APNs Live Activity credentials not configured' };
     }
     try {
-      const jwt = buildApnsJwt(keyId, teamId, privateKey);
+      const jwt = this.getApnsJwt(keyId, teamId, privateKey);
       const host = config.sandbox ? 'https://api.sandbox.push.apple.com' : 'https://api.push.apple.com';
       const body = buildApnsLiveActivityPayload(opts);
       const priority =
@@ -314,6 +358,8 @@ export class PushDispatcher {
           : 5);
       const resp = await this.fetchImpl(`${host}/3/device/${encodeURIComponent(token)}`, {
         method: 'POST',
+        redirect: 'error',
+        signal: AbortSignal.timeout(PUSH_FETCH_TIMEOUT_MS),
         headers: {
           authorization: `bearer ${jwt}`,
           'apns-push-type': 'liveactivity',
@@ -354,7 +400,7 @@ export class PushDispatcher {
       devices.map((dev) => {
         const rawMsg = typeof msg === 'function' ? msg(dev) : msg;
         if (dev.pushConfig?.provider === 'huawei') {
-          const now = Date.now();
+          const now = this.nowFn();
           for (const [key, expiry] of this.recentHarmonyPush) {
             if (expiry <= now) this.recentHarmonyPush.delete(key);
           }

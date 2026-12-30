@@ -1,3 +1,4 @@
+import { computeToolFingerprint } from '../engine/tool-journal.js';
 import { CUA_TOOL_PREFIX } from './specs.js';
 import path from 'node:path';
 import type { BoxClientLike, BoxManager } from '../../box/client.js';
@@ -17,6 +18,9 @@ import type { WorkflowResult, WorkflowSpec } from '../engine/workflow-engine.js'
 import type { PromptLocale, PromptRole } from '../prompt-assembler.js';
 import type { FetchLike, ToolSpec } from '../providers/types.js';
 import type { AutomationScheduler } from '../scheduler.js';
+import type { ToolExecutionResult } from './result.js';
+
+export type { ToolExecutionResult, VisionImageRef } from './result.js';
 
 export function evalArithmetic(expr: string): number {
   const cleaned = expr.replace(/\s+/g, '');
@@ -75,66 +79,7 @@ export interface ApprovalCheck {
   reason?: string;
 }
 
-export interface VisionImageRef {
-  path: string;
-  mimeType: string;
-  width?: number;
-  height?: number;
-  sizeBytes?: number;
-  observationNote?: string;
-}
-
-export interface ToolExecutionResult {
-  output: unknown;
-  isError?: boolean;
-  /** Images attached strictly to the model's multimodal visual context (never auto-posted to user chat). */
-  visionAttachments?: VisionImageRef[];
-  imageAttachment?: {
-    path: string;
-    fileName: string;
-    mimeType: string;
-    width: number;
-    height: number;
-    sizeBytes: number;
-    caption?: string;
-  };
-  fileAttachment?: {
-    path: string;
-    fileName: string;
-    mimeType: string;
-    sizeBytes: number;
-    caption?: string;
-  };
-  voiceAttachment?: {
-    path: string;
-    fileName: string;
-    mimeType: string;
-    sizeBytes: number;
-    durationMs: number;
-    transcript: string;
-  };
-  videoAttachment?: {
-    path: string;
-    fileName: string;
-    mimeType: string;
-    sizeBytes: number;
-    caption?: string;
-  };
-  handoffCard?: {
-    boxId: string;
-    vncUrl: string;
-    reason: string;
-  };
-  renderedCard?: {
-    cardType: string;
-    title?: string;
-    subtitle?: string;
-    summary?: string;
-    data: Record<string, unknown>;
-  };
-}
-
-export type AgentMessageDispatchFn = (params: {
+export interface AgentMessageDispatchParams {
   fromAgentId: string;
   userId: string;
   toAgentId?: string;
@@ -142,8 +87,19 @@ export type AgentMessageDispatchFn = (params: {
   message: string;
   fallbackContent?: string;
   dispatchTurn?: boolean;
+  /** Where the sender is working; a group when it takes its turn there. */
   conversationAgentId?: string;
-}) => {
+  /** Run the target bot silently via an internal audit-only channel (no target transcript/unread/push). */
+  internal?: boolean;
+  /** Wait for completion (including background workers spawned by the target) and return the final result. */
+  awaitResult?: boolean;
+  /** Optional wait timeout in milliseconds (clamped 50..300_000, default 60_000). */
+  timeoutMs?: number;
+  /** Cooperative abort signal from the outer tool execution context. */
+  signal?: AbortSignal;
+}
+
+export interface AgentMessageDispatchResult {
   ok: boolean;
   error?: string;
   fromAgentId?: string;
@@ -151,7 +107,17 @@ export type AgentMessageDispatchFn = (params: {
   senderEntryId?: string;
   recipientEntryId?: string;
   dispatched?: boolean;
-};
+  groupRelay?: boolean;
+  internal?: boolean;
+  status?: 'completed' | 'pending' | 'error';
+  subagentId?: string;
+  result?: string;
+  note?: string;
+}
+
+export type AgentMessageDispatchFn = (params: AgentMessageDispatchParams) => AgentMessageDispatchResult;
+
+export type AgentMessageAsyncDispatchFn = (params: AgentMessageDispatchParams) => Promise<AgentMessageDispatchResult>;
 
 export type SendToUserFn = (params: {
   agentId: string;
@@ -313,6 +279,7 @@ export interface ToolRunnerHooks {
   }) => Promise<WorkflowResult>;
   activateDeferredToolsFn?: (convId: string, toolNames: string[]) => void;
   getActivatedDeferredToolsFn?: (conversationAgentId: string) => ReadonlySet<string>;
+  dispatchAgentMessageAsyncFn?: AgentMessageAsyncDispatchFn;
   onGoalUpdated?: (agentId: string) => void;
   onProgressStateChanged?: (agentId: string) => void;
   onTasksChanged?: (agentId: string) => void;
@@ -392,6 +359,7 @@ export interface ToolRunnerHooks {
   onSkillsChanged?: (agentId: string, ownerUserId: string) => void;
   getModelSummaryLabel?: (agentId: string) => string;
   getPromptLocale?: () => PromptLocale;
+  getSyncedBoxAttachmentPath?: (conversationAgentId: string, hostAbsPath: string) => string | undefined;
   fetchImpl?: FetchLike;
 }
 
@@ -408,6 +376,9 @@ export function extractCommandBinary(command: string): string {
 }
 
 export function buildActionSignature(toolName: string, args: Record<string, unknown>): string {
+  if (toolName === 'box_read_files' || toolName === 'box_apply_edits') {
+    return `${toolName}:${computeToolFingerprint(toolName, args)}`;
+  }
   if (toolName === 'request_approval') {
     const innerTool = String(args.toolName ?? 'box_exec');
     return buildActionSignature(innerTool, {
@@ -446,10 +417,22 @@ export function buildActionSignature(toolName: string, args: Record<string, unkn
 
 export interface ToolExecOpts {
   conversationAgentId?: string;
+  /** Keep shell execution foreground (used by silent internal peer delegations). */
+  disableBackgroundShell?: boolean;
+  /** Streamed ToolSearch is speculative. The owning loop activates results in replay order. */
+  sessionTools?: readonly ToolSpec[];
+  /** Discovery follows the same external vision filter as the live catalog. */
+  modelSupportsVision?: boolean;
+  /** Marks unsolicited background/proactive turns that enforce opt-in CallUser settings. */
+  proactiveTurn?: boolean;
+  /** Tools disabled by the calling worker are also unavailable for discovery. */
+  excludedTools?: ReadonlySet<string>;
   requestId?: string;
   author?: { id: string; name: string; kind: 'agent' };
   hostApproved?: boolean;
   frontdeskOnly?: boolean;
+  /** Worker runs inside an isolated git worktree where main-workspace synced attachments are absent. */
+  isolatedWorktree?: boolean;
   signal?: AbortSignal;
   timeoutMs?: number;
 }
@@ -462,7 +445,7 @@ export interface ToolRunnerAccess {
   readonly agentMessageFn?: AgentMessageDispatchFn;
   getHooks(): ToolRunnerHooks;
   readonly pendingVoiceSyntheses: Map<string, { promise: Promise<void>; abort: AbortController }>;
-  getToolsForAgent(agentId: string, opts?: { conversationAgentId?: string; userId?: string; modelSupportsVision?: boolean }): ToolSpec[];
+  getToolsForAgent(agentId: string, opts?: { conversationAgentId?: string; userId?: string; modelSupportsVision?: boolean; proactiveTurn?: boolean }): ToolSpec[];
   isCuaToolName(toolName: string): boolean;
   normalizeCuaAction(toolName: string): string;
   hasConfiguredTtsEndpoint(): boolean;

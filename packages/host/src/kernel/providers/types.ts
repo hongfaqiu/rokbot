@@ -19,6 +19,8 @@ export interface ReasoningOrigin {
   apiFormat: ApiFormat;
   providerId?: string;
   model?: string;
+  /** Requested route when an Anthropic gateway resolves the model alias. */
+  requestModel?: string;
   itemId?: string;
   summarized?: boolean;
   emptyThinking?: boolean;
@@ -49,8 +51,10 @@ export function createProviderAdaptationState(): ProviderAdaptationState {
 }
 
 export type ChatMessage =
-  | { role: 'system'; content: string }
-  | { role: 'user'; content: string; images?: { mimeType: string; base64: string }[] }
+  /** UTF-16 offset of the reusable system prefix. Only the Anthropic adapter splits it into blocks. */
+  | { role: 'system'; content: string; cachePrefixLength?: number; volatileTail?: true }
+  /** Only Host-inserted guidance during a running tool loop continues the current turn. */
+  | { role: 'user'; content: string; images?: { mimeType: string; base64: string }[]; turnContinuation?: true }
   | {
       role: 'assistant';
       content: string;
@@ -74,6 +78,8 @@ export interface StreamRequest {
   model: string;
   messages: ChatMessage[];
   tools?: ToolSpec[];
+  /** The Host has already ordered the canonical base and the session's discovery tail. */
+  toolOrder?: 'session';
   /** "default" or a provider-specific effort string such as "low" | "medium" | "high". */
   effort?: string;
   maxOutputTokens?: number;
@@ -97,6 +103,8 @@ export interface StreamRequest {
   idleTimeoutMs?: number;
   /** Retry budget channel: interactive short chats fail over fast; background jobs honor longer backoff. */
   retryBudget?: 'interactive' | 'background';
+  /** Optional callback invoked once as soon as the first tool call begins streaming. */
+  onToolCallStart?: (name?: string) => void;
 }
 
 export interface Usage {
@@ -105,6 +113,7 @@ export interface Usage {
   cacheRead?: number;
   cacheWrite?: number;
   reasoning?: number;
+  costUsd?: number;
 }
 
 export type StreamEvent =

@@ -2,14 +2,16 @@ import { createHash } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { HOST_LOCAL_COMPUTER_ID } from '../../box/host-cua-driver.js';
+import type { HostScreenshotOutput } from '../../box/host-os-drivers.js';
 import { HostLocalBoxClient } from '../../box/host-local-box.js';
 import { detectHostSecretScanCommand } from '../../box/os-sandbox.js';
-import { getDecryptedEnvForAgent } from '../../server/r24-routes.js';
+import { getDecryptedEnvForAgent } from '../../storage/vault.js';
 import { mimeForFilename, readImageDimensions } from '../../server/attachments.js';
 import { uuid } from '../../util/ids.js';
 import { scrubSecrets } from '../../util/vault-crypto.js';
 import { mapComputerWindowOperation, resolveNormalizedCoordinates, translateNativeStepToLegacyCua } from '../computer-tools.js';
-import { capturePreWriteSnapshot, readCurrentFileState, sha256Buffer } from '../engine/fs-guard.js';
+import { capturePreWriteSnapshot, FileObservationGuard, readCurrentFileState, sha256Buffer } from '../engine/fs-guard.js';
+import { executeBatchFiles } from './batch-files.js';
 import { saveScreenAttachment } from './box-gui.js';
 import { BOX_UNCONFIGURED_MSG, BOX_DISABLED_MSG } from './policy.js';
 import type { ToolExecutionResult, ToolExecOpts, ToolRunnerAccess } from './types.js';
@@ -24,6 +26,8 @@ export async function execBoxCuaTool(
   opts?: ToolExecOpts,
 ): Promise<ToolExecutionResult | null> {
   const hooks = runner.getHooks();
+  // Group rooms route approval checks and path grants to the speaker bot, so box execution must use the same identity.
+  const boxAgentId = convId !== agentId && Boolean(runner.db.getAgentRecord(convId)?.isGroup) ? agentId : convId;
   if (toolName === 'box_exec' || toolName === 'await_shell') {
     const cmd = String(args.command ?? 'echo ok');
     const secretCheck = detectHostSecretScanCommand(cmd);
@@ -33,15 +37,15 @@ export async function execBoxCuaTool(
         isError: true,
       };
     }
-    const { env, plaintexts } = getDecryptedEnvForAgent(runner.db, userId, convId);
+    const { env, plaintexts } = getDecryptedEnvForAgent(runner.db, userId, boxAgentId);
     const sessionId = typeof args.sessionId === 'string' && args.sessionId.trim() ? args.sessionId.trim() : undefined;
     const autoPromoteMs = Number(process.env.ROKBOT_AUTO_BG_PROMOTE_MS ?? 15_000);
     const canPromote = args.background === undefined && args.waitForCompletion !== true &&
       !sessionId && Number.isFinite(autoPromoteMs) && autoPromoteMs > 0 &&
       (typeof args.timeoutMs !== 'number' || args.timeoutMs > autoPromoteMs) &&
       hooks.getExecutionMode?.(convId, userId) === 'adaptive';
-    if (hooks.backgroundJobs && (args.background === true || canPromote)) {
-      const hostClient = runner.boxManager.getClientForAgent(convId, userId);
+    if (!opts?.disableBackgroundShell && hooks.backgroundJobs && (args.background === true || canPromote)) {
+      const hostClient = runner.boxManager.getClientForAgent(boxAgentId, userId);
       if (hostClient instanceof HostLocalBoxClient) {
         const sessionState = sessionId ? hooks.shellSessions?.get(convId, sessionId) : undefined;
         let prepared;
@@ -97,7 +101,7 @@ export async function execBoxCuaTool(
             promotedToBackground: true,
             job: autoRes.job,
             partialOutput: autoRes.partialOutput,
-            note: `Command exceeded ${Math.round(autoPromoteMs / 1000)}s and was promoted to background job ${autoRes.job.jobId}. Continue other work or call read_background_job / list_background_jobs; you will be notified automatically when it exits.`,
+            note: `Command exceeded ${Math.round(autoPromoteMs / 1000)}s. Continue other work or use ReadBackgroundJob with jobId ${autoRes.job.jobId}. Completion is reported automatically.`,
           },
         };
       }
@@ -113,7 +117,7 @@ export async function execBoxCuaTool(
     const effectiveCwd = typeof args.cwd === 'string' ? args.cwd : wrapped?.cwd;
     const effectiveEnv = wrapped ? { ...wrapped.env, ...env } : env;
     try {
-      const execOutcome = await runner.withBoxClientRetry(convId, userId, (client) =>
+      const execOutcome = await runner.withBoxClientRetry(boxAgentId, userId, (client) =>
         client.exec(
           {
             cmd: effectiveCmd,
@@ -173,8 +177,16 @@ export async function execBoxCuaTool(
     try {
       const agentStorageRoot = path.resolve(runner.db.agentsDir, convId);
       const realAgentStorageRoot = fs.existsSync(agentStorageRoot) ? fs.realpathSync(agentStorageRoot) : agentStorageRoot;
+      const agentsRoot = path.resolve(runner.db.agentsDir);
+      const realAgentsRoot = fs.existsSync(agentsRoot) ? fs.realpathSync(agentsRoot) : agentsRoot;
       const resolvedLocal = path.resolve(rawPath);
-      if (resolvedLocal.startsWith(agentStorageRoot + path.sep) && fs.existsSync(resolvedLocal)) {
+      const inCurrentAgentStorage =
+        resolvedLocal.startsWith(agentStorageRoot + path.sep) ||
+        resolvedLocal.startsWith(realAgentStorageRoot + path.sep);
+      const inAnyAgentStorage =
+        resolvedLocal.startsWith(agentsRoot + path.sep) ||
+        resolvedLocal.startsWith(realAgentsRoot + path.sep);
+      if (inCurrentAgentStorage && fs.existsSync(resolvedLocal)) {
         const lst = fs.lstatSync(resolvedLocal);
         if (lst.isSymbolicLink() || !lst.isFile()) {
           return { output: { error: 'symlinks and non-regular files are forbidden in send_file' }, isError: true };
@@ -199,17 +211,17 @@ export async function execBoxCuaTool(
           fs.closeSync(fd);
         }
         fileSha256 = hash.digest('hex');
-      } else if (resolvedLocal.startsWith(path.resolve(runner.db.agentsDir) + path.sep)) {
+      } else if (inAnyAgentStorage) {
         return { output: { error: 'access denied to other agent storage' }, isError: true };
       } else {
-        const resolvedForSend = runner.boxManager.resolveBoxForAgent(convId, userId);
+        const resolvedForSend = runner.boxManager.resolveBoxForAgent(boxAgentId, userId);
         if (resolvedForSend.kind === 'none') {
           return { output: { error: BOX_DISABLED_MSG }, isError: true };
         }
         if (resolvedForSend.kind === 'unavailable' && resolvedForSend.errorCode === 'E_BOX_UNAVAILABLE') {
           return { output: { error: `${resolvedForSend.errorCode}: ${resolvedForSend.reason ?? 'Bound box is unavailable'}`, code: resolvedForSend.errorCode }, isError: true };
         }
-        const readForSend = await runner.withBoxClientRetry(convId, userId, async (client) => {
+        const readForSend = await runner.withBoxClientRetry(boxAgentId, userId, async (client) => {
           const hash = createHash('sha256');
           const fd = fs.openSync(absPath, 'w');
           let offset = 0;
@@ -262,6 +274,7 @@ export async function execBoxCuaTool(
             sizeBytes: att.sizeBytes,
             sentToChat: true,
           },
+          skipImageVisionFeedback: true,
           imageAttachment: att,
         };
       }
@@ -315,6 +328,8 @@ export async function execBoxCuaTool(
   }
 
   if (
+    toolName === 'box_read_files' ||
+    toolName === 'box_apply_edits' ||
     toolName === 'box_read_file' ||
     toolName === 'box_write_file' ||
     toolName === 'box_edit_file' ||
@@ -327,7 +342,7 @@ export async function execBoxCuaTool(
     toolName === 'box_gui_action' ||
     toolName === 'box_request_takeover'
   ) {
-    if (toolName === 'box_gui_action' && runner.boxManager.getScreenSeat(convId) === 'user') {
+    if (toolName === 'box_gui_action' && runner.boxManager.getScreenSeat(boxAgentId) === 'user') {
       return {
         output: {
           error: 'Screen control is currently held by the user (screenSeat=user). Wait for handBackForeverBox before performing GUI actions.',
@@ -336,7 +351,13 @@ export async function execBoxCuaTool(
       };
     }
     try {
-      const outcome = await runner.withBoxClientRetry(convId, userId, async (client): Promise<ToolExecutionResult> => {
+      const outcome = await runner.withBoxClientRetry(boxAgentId, userId, async (client): Promise<ToolExecutionResult> => {
+        if (toolName === 'box_read_files' || toolName === 'box_apply_edits') {
+          return executeBatchFiles(runner, client, boxAgentId, userId, toolName, args, opts);
+        }
+        // Single-file and batch tools must share the same Host observation
+        // across relative, /workspace and real paths.
+        const fileKey = (name: string) => client instanceof HostLocalBoxClient ? client.resolvePath(name) : name;
         if (toolName === 'box_read_file') {
           const filePath = String(args.path ?? '');
           const offset = typeof args.offset === 'number' ? Math.max(0, Math.floor(args.offset)) : 0;
@@ -400,10 +421,12 @@ export async function execBoxCuaTool(
             }
           }
           const content = Buffer.from(res.data, 'base64').toString('utf8');
-          hooks.fsGuard?.observe(convId, res.path, {
-            sha256: res.sha256,
-            size: res.size,
-          });
+          const partial = res.offset !== 0 || !res.eof;
+          for (const key of new Set([fileKey(filePath), res.path])) {
+            hooks.fsGuard?.observe(boxAgentId, key, {
+              sha256: res.sha256, size: res.size, partial,
+            });
+          }
           return {
             output: {
               path: res.path,
@@ -413,6 +436,7 @@ export async function execBoxCuaTool(
               size: res.size,
               eof: res.eof,
               sha256: res.sha256,
+              ...(partial ? { sha256Scope: 'chunk' } : {}),
             },
           };
         }
@@ -422,24 +446,17 @@ export async function execBoxCuaTool(
           const content = String(args.content ?? '');
           const mkdirs = args.mkdirs !== false;
           const force = args.force === true;
-          const expectedSha256 = typeof args.expectedSha256 === 'string' && args.expectedSha256.trim() ? args.expectedSha256.trim() : undefined;
           const preState = await readCurrentFileState(client, filePath, 2 * 1024 * 1024);
-          if (hooks.fsGuard) {
-            const check = hooks.fsGuard.checkWriteAllowed(
-              convId,
-              filePath,
-              { existed: preState.existed, sha256: preState.sha256 },
-              { force, expectedSha256 },
-            );
-            if (!check.ok) {
-              return { output: { ok: false, code: check.code, error: check.error }, isError: true };
-            }
-          }
+          const key = fileKey(filePath);
+          const check = (hooks.fsGuard ?? new FileObservationGuard()).checkWriteAllowed(
+            boxAgentId, key, preState, { force, expectedSha256: args.expectedSha256 },
+          );
+          if (!check.ok) return { output: { ok: false, code: check.code, error: check.error }, isError: true };
           const nextBuf = Buffer.from(content, 'utf8');
           const afterSha256 = sha256Buffer(nextBuf);
           if (opts?.requestId) {
             await capturePreWriteSnapshot(runner.db, client, {
-              agentId: convId,
+              agentId: boxAgentId,
               requestId: opts.requestId,
               filePath,
               afterSha256,
@@ -454,10 +471,9 @@ export async function execBoxCuaTool(
             mkdirs,
             final: true,
           });
-          hooks.fsGuard?.observe(convId, filePath, {
-            sha256: afterSha256,
-            size: nextBuf.byteLength,
-          });
+          for (const name of new Set([key, filePath])) {
+            hooks.fsGuard?.observe(boxAgentId, name, { sha256: afterSha256, size: nextBuf.byteLength });
+          }
           return { output: res };
         }
 
@@ -467,7 +483,6 @@ export async function execBoxCuaTool(
           const newString = String(args.newString ?? '');
           const replaceAll = args.replaceAll === true;
           const force = args.force === true;
-          const expectedSha256 = typeof args.expectedSha256 === 'string' && args.expectedSha256.trim() ? args.expectedSha256.trim() : undefined;
           if (!filePath || !oldString) {
             return { output: { error: 'path and non-empty oldString are required' }, isError: true };
           }
@@ -480,21 +495,15 @@ export async function execBoxCuaTool(
           }
           const preBuf = Buffer.from(readRes.data, 'base64');
           const preSha = readRes.sha256 || sha256Buffer(preBuf);
-          if (hooks.fsGuard) {
-            const check = hooks.fsGuard.checkWriteAllowed(
-              convId,
-              filePath,
-              { existed: true, sha256: preSha },
-              { force, expectedSha256 },
-            );
-            if (!check.ok) {
-              return { output: { ok: false, code: check.code, error: check.error }, isError: true };
-            }
-          }
+          const key = fileKey(filePath);
+          const check = (hooks.fsGuard ?? new FileObservationGuard()).checkWriteAllowed(
+            boxAgentId, key, { existed: true, sha256: preSha }, { force, expectedSha256: args.expectedSha256 },
+          );
+          if (!check.ok) return { output: { ok: false, code: check.code, error: check.error }, isError: true };
           const original = preBuf.toString('utf8');
           const occurrences = original.split(oldString).length - 1;
           if (occurrences === 0) {
-            return { output: { error: `oldString not found in ${filePath}` }, isError: true };
+            return { output: { error: `oldString not found in ${filePath}. Match exact text including whitespace.` }, isError: true };
           }
           if (!replaceAll && occurrences > 1) {
             return {
@@ -509,7 +518,7 @@ export async function execBoxCuaTool(
           const afterSha256 = sha256Buffer(nextBuf);
           if (opts?.requestId) {
             await capturePreWriteSnapshot(runner.db, client, {
-              agentId: convId,
+              agentId: boxAgentId,
               requestId: opts.requestId,
               filePath,
               afterSha256,
@@ -524,10 +533,9 @@ export async function execBoxCuaTool(
             mkdirs: false,
             final: true,
           });
-          hooks.fsGuard?.observe(convId, filePath, {
-            sha256: afterSha256,
-            size: nextBuf.byteLength,
-          });
+          for (const name of new Set([key, filePath])) {
+            hooks.fsGuard?.observe(boxAgentId, name, { sha256: afterSha256, size: nextBuf.byteLength });
+          }
           return {
             output: {
               ok: true,
@@ -543,112 +551,78 @@ export async function execBoxCuaTool(
           if (rawEdits.length === 0) {
             return { output: { ok: false, error: 'edits must be a non-empty array' }, isError: true };
           }
-          // Phase 1: Validate all edits in memory before touching disk.
-          const staged: Array<{
+          // Validate each ordered edit against the staged text. Check every
+          // explicit digest against the same on-disk preimage, then write once.
+          const guard = hooks.fsGuard ?? new FileObservationGuard();
+          const byFile = new Map<string, {
             path: string;
-            existed: boolean;
-            preBuf?: Buffer;
-            preSha?: string;
+            before: Awaited<ReturnType<typeof readCurrentFileState>>;
             nextBuf: Buffer;
             afterSha: string;
             replacements: number;
-          }> = [];
+            snapshotId?: string;
+          }>();
           for (let i = 0; i < rawEdits.length; i++) {
             const e = rawEdits[i]!;
             const filePath = String(e.path ?? '').trim();
             const oldString = typeof e.oldString === 'string' ? e.oldString : '';
             const newString = String(e.newString ?? '');
             const replaceAll = e.replaceAll === true;
-            const createIfMissing = e.createIfMissing === true;
-            const force = e.force === true;
-            const expectedSha256 = typeof e.expectedSha256 === 'string' && e.expectedSha256.trim() ? e.expectedSha256.trim() : undefined;
             if (!filePath) {
               return { output: { ok: false, error: `edits[${i}].path is required` }, isError: true };
             }
-            const preState = await readCurrentFileState(client, filePath, 4 * 1024 * 1024);
-            if (preState.existed && preState.eof === false) {
+            const key = fileKey(filePath);
+            const previous = byFile.get(key);
+            const before = previous?.before ?? await readCurrentFileState(client, filePath, 4 * 1024 * 1024);
+            if (before.existed && before.eof === false) {
               return { output: { ok: false, error: `File exceeds 4 MiB patch limit: ${filePath}` }, isError: true };
             }
-            if (hooks.fsGuard) {
-              const check = hooks.fsGuard.checkWriteAllowed(
-                convId,
-                filePath,
-                { existed: preState.existed, sha256: preState.sha256 },
-                { force, expectedSha256 },
-              );
-              if (!check.ok) {
-                return { output: { ok: false, code: check.code, error: check.error }, isError: true };
+            const check = guard.checkWriteAllowed(boxAgentId, key, before, {
+              force: e.force === true, expectedSha256: e.expectedSha256,
+            });
+            if (!check.ok) {
+              return { output: { ok: false, code: check.code, error: `edits[${i}]: ${check.error}` }, isError: true };
+            }
+            const original = previous?.nextBuf ?? before.data;
+            let updated = newString;
+            let replacements = 1;
+            if (!original && oldString && e.createIfMissing !== true) {
+              return { output: { ok: false, error: `File does not exist for edits[${i}]: ${filePath}` }, isError: true };
+            }
+            if (original && oldString) {
+              const text = original.toString('utf8');
+              const parts = text.split(oldString);
+              replacements = parts.length - 1;
+              if (!replacements) {
+                return { output: { ok: false, error: `edits[${i}]: oldString not found in ${filePath} after prior edits` }, isError: true };
               }
-            }
-            if (!preState.existed) {
-              if (!createIfMissing && oldString) {
-                return { output: { ok: false, error: `File does not exist for edits[${i}]: ${filePath}` }, isError: true };
+              if (!replaceAll && replacements > 1) {
+                return { output: { ok: false, error: `edits[${i}]: oldString matched ${replacements} times in ${filePath}. Include surrounding text.` }, isError: true };
               }
-              const nextBuf = Buffer.from(newString, 'utf8');
-              staged.push({
-                path: filePath,
-                existed: false,
-                nextBuf,
-                afterSha: sha256Buffer(nextBuf),
-                replacements: 1,
-              });
-              continue;
+              updated = parts.join(newString);
             }
-            const preBuf = preState.data ?? Buffer.alloc(0);
-            const original = preBuf.toString('utf8');
-            if (!oldString) {
-              const nextBuf = Buffer.from(newString, 'utf8');
-              staged.push({
-                path: filePath,
-                existed: true,
-                preBuf,
-                preSha: preState.sha256,
-                nextBuf,
-                afterSha: sha256Buffer(nextBuf),
-                replacements: 1,
-              });
-              continue;
-            }
-            const occ = original.split(oldString).length - 1;
-            if (occ === 0) {
-              return { output: { ok: false, error: `oldString not found in ${filePath} (edits[${i}])` }, isError: true };
-            }
-            if (!replaceAll && occ > 1) {
-              return { output: { ok: false, error: `oldString matched ${occ} times in ${filePath} (edits[${i}])` }, isError: true };
-            }
-            const updated = replaceAll
-              ? original.split(oldString).join(newString)
-              : original.replace(oldString, () => newString);
             const nextBuf = Buffer.from(updated, 'utf8');
-            staged.push({
-              path: filePath,
-              existed: true,
-              preBuf,
-              preSha: preState.sha256,
-              nextBuf,
-              afterSha: sha256Buffer(nextBuf),
-              replacements: replaceAll ? occ : 1,
+            byFile.set(key, {
+              path: filePath, before, nextBuf, afterSha: sha256Buffer(nextBuf),
+              replacements: (previous?.replacements ?? 0) + replacements,
             });
           }
+          const staged = [...byFile.values()];
 
           // Phase 2: Capture snapshots & commit sequentially, rolling back on mid-flight error.
-          const committed: typeof staged = [];
+          const attempted: typeof staged = [];
           try {
             for (const item of staged) {
               if (opts?.requestId) {
-                await capturePreWriteSnapshot(runner.db, client, {
-                  agentId: convId,
+                item.snapshotId = (await capturePreWriteSnapshot(runner.db, client, {
+                  agentId: boxAgentId,
                   requestId: opts.requestId,
                   filePath: item.path,
                   afterSha256: item.afterSha,
-                  preReadState: {
-                    existed: item.existed,
-                    data: item.preBuf,
-                    sha256: item.preSha,
-                    eof: true,
-                  },
-                });
+                  preReadState: item.before,
+                }))?.id;
               }
+              attempted.push(item);
               await client.writeFileChunk({
                 path: item.path,
                 offset: 0,
@@ -657,40 +631,51 @@ export async function execBoxCuaTool(
                 mkdirs: true,
                 final: true,
               });
-              committed.push(item);
-              hooks.fsGuard?.observe(convId, item.path, {
-                sha256: item.afterSha,
-                size: item.nextBuf.byteLength,
-              });
             }
           } catch (writeErr) {
-            // Roll back any already-committed writes from this patch atomically.
-            for (const prev of committed.reverse()) {
+            // An exception can follow a successful write. Restore only bytes
+            // attributable to this patch, retaining undo records on uncertainty.
+            const rolledBack: string[] = [];
+            const rollbackFailed: string[] = [];
+            const redundant: string[] = [];
+            for (const prev of attempted.reverse()) {
               try {
-                if (prev.existed) {
-                  await client.writeFileChunk({
-                    path: prev.path,
-                    offset: 0,
-                    data: (prev.preBuf ?? Buffer.alloc(0)).toString('base64'),
-                    truncate: true,
-                    mkdirs: true,
-                    final: true,
-                  });
-                } else {
-                  await client.removeFile(prev.path, false);
+                const current = await readCurrentFileState(client, prev.path, Math.max(prev.nextBuf.length, 4 * 1024 * 1024));
+                if (current.eof === false) throw new Error('Incomplete rollback read');
+                if (current.sha256 !== prev.before.sha256) {
+                  if (current.sha256 !== prev.afterSha) throw new Error('Unexpected file contents');
+                  if (prev.before.existed) {
+                    await client.writeFileChunk({
+                      path: prev.path, offset: 0, data: prev.before.data!.toString('base64'),
+                      truncate: true, mkdirs: true, final: true,
+                    });
+                  } else {
+                    await client.removeFile(prev.path, false);
+                  }
+                  const restored = await readCurrentFileState(client, prev.path);
+                  if (restored.eof === false || restored.sha256 !== prev.before.sha256) throw new Error('Rollback failed');
+                  rolledBack.push(prev.path);
                 }
+                if (prev.snapshotId) redundant.push(prev.snapshotId);
               } catch {
-                // best-effort rollback
+                rollbackFailed.push(prev.path);
               }
             }
+            let cleanupFailed = false;
+            try { if (redundant.length) runner.db.deleteTurnFileSnapshots(boxAgentId, redundant); }
+            catch { cleanupFailed = true; }
             return {
               output: {
-                ok: false,
-                rolledBack: committed.map((c) => c.path),
+                ok: false, rolledBack, rollbackFailed, ...(cleanupFailed ? { cleanupFailed } : {}),
                 error: writeErr instanceof Error ? writeErr.message : String(writeErr),
               },
               isError: true,
             };
+          }
+          for (const [key, item] of byFile) {
+            for (const name of new Set([key, item.path])) {
+              hooks.fsGuard?.observe(boxAgentId, name, { sha256: item.afterSha, size: item.nextBuf.byteLength });
+            }
           }
           return {
             output: {
@@ -698,7 +683,7 @@ export async function execBoxCuaTool(
               filesChanged: staged.map((s) => ({
                 path: s.path,
                 replacements: s.replacements,
-                created: !s.existed,
+                created: !s.before.existed,
                 sha256: s.afterSha,
               })),
             },
@@ -727,7 +712,8 @@ export async function execBoxCuaTool(
             '        break\n' +
             'print(json.dumps(out))';
           const res = await client.exec({
-            cmd: ['python3', '-c', py, basePath, pattern, String(maxResults)],
+            // A full page can still be complete. Probe for one extra match.
+            cmd: ['python3', '-c', py, basePath, pattern, String(maxResults + 1)],
             timeoutMs: 15_000,
           });
           if (res.exitCode !== 0) {
@@ -737,9 +723,12 @@ export async function execBoxCuaTool(
           try {
             matches = JSON.parse(res.stdout.trim()) as string[];
           } catch {
-            matches = res.stdout.split('\n').filter(Boolean).slice(0, maxResults);
+            matches = res.stdout.split('\n').filter(Boolean).slice(0, maxResults + 1);
           }
-          return { output: { ok: true, path: basePath, pattern, matches, truncated: matches.length >= maxResults } };
+          return { output: {
+            ok: true, path: basePath, pattern, matches: matches.slice(0, maxResults),
+            truncated: matches.length > maxResults || res.truncated === true,
+          } };
         }
 
         if (toolName === 'box_grep') {
@@ -749,11 +738,16 @@ export async function execBoxCuaTool(
             client instanceof HostLocalBoxClient ? client.resolvePath(rawSearchPath) : rawSearchPath;
           const glob = typeof args.glob === 'string' && args.glob.trim() ? args.glob.trim() : '';
           const caseInsensitive = args.caseInsensitive === true;
+          const contextLines =
+            typeof args.contextLines === 'number' && Number.isFinite(args.contextLines)
+              ? Math.max(0, Math.min(20, Math.floor(args.contextLines)))
+              : 0;
           const maxResults =
             typeof args.maxResults === 'number' ? Math.max(1, Math.min(300, Math.floor(args.maxResults))) : 100;
           if (!pattern) return { output: { error: 'pattern is required' }, isError: true };
           const cmd = ['grep', '-rnE'];
           if (caseInsensitive) cmd.push('-i');
+          if (contextLines > 0) cmd.push('-C', String(contextLines));
           if (glob) cmd.push(`--include=${glob}`);
           cmd.push('--', pattern, searchPath);
           const res = await client.exec({ cmd, timeoutMs: 15_000 });
@@ -767,7 +761,7 @@ export async function execBoxCuaTool(
               pattern,
               path: searchPath,
               matches: lines.slice(0, maxResults),
-              truncated: lines.length > maxResults,
+              truncated: lines.length > maxResults || res.truncated === true,
             },
           };
         }
@@ -836,11 +830,19 @@ export async function execBoxCuaTool(
         }
 
         if (toolName === 'box_gui_action') {
+          if (runner.boxManager.getScreenSeat(boxAgentId) === 'user') {
+            return {
+              output: {
+                error: 'Screen control is currently held by the user (screenSeat=user). Wait for handBackForeverBox before performing GUI actions.',
+              },
+              isError: true,
+            };
+          }
           return await runner.executeBoxGuiAction(client, args, convId, userId);
         }
 
         // box_request_takeover
-        const status = await runner.boxManager.ensureBox(convId);
+        const status = await runner.boxManager.ensureBox(boxAgentId);
         if (status.mode === 'host' && !status.vncAvailable) {
           return {
             output: {
@@ -985,24 +987,31 @@ export async function execBoxCuaTool(
       dispatchArgs = { ...args, x: pt.x, y: pt.y, coordinateSpace: 'logical' };
     }
 
-    const result = await runner.cuaRelay.dispatchCommand(computerId, action, dispatchArgs, timeoutMs, callerMeta);
+    // Only the local provider receives this out-of-band sink. Keep the buffer
+    // until the scoped cache checks the attachment, including deletion races.
+    let hostFrame: (HostScreenshotOutput & { digest: string }) | undefined;
+    const result = await runner.cuaRelay.dispatchCommand(computerId, action, dispatchArgs, timeoutMs, {
+      ...callerMeta,
+      hostOptions: { signal: opts?.signal, onFrame: (frame) => { hostFrame = frame; } },
+    });
 
-    if (result.screenshotBase64) {
-      const buf = Buffer.from(result.screenshotBase64, 'base64');
+    if (hostFrame || result.screenshotBase64) {
+      const buf = hostFrame?.bytes ?? Buffer.from(result.screenshotBase64!, 'base64');
       const mime = result.mimeType ?? 'image/png';
       const ext = mime.includes('jpeg') ? 'jpg' : 'png';
       const shotWidth = result.width ?? 1280;
       const shotHeight = result.height ?? 800;
       const { screenshotBase64: _omit, dataUrl: _omitDataUrl, screenUnchanged: _driverHint, ...rest } =
         result as Record<string, unknown>;
-      // A driver's previous observation may belong to a different viewer.
-      // Recompute the fingerprint from the actual bytes in this agent's scope.
+      // Never trust hashes/hints from a paired driver or another viewer.
+      const targetId = hostFrame ? HOST_LOCAL_COMPUTER_ID : resolvedTarget?.id ?? computerId;
       const { att, ...fingerprint } = await saveScreenAttachment(
         runner, convId, userId,
-        ['cua', agentId, resolvedTarget?.id ?? computerId, String(rest.displayId ?? args.displayId ?? ''), action === 'cua_zoom' ? 'zoom' : 'full'],
+        ['cua', agentId, targetId, String(rest.displayId ?? args.displayId ?? ''), action === 'cua_zoom' ? 'zoom' : 'full'],
         `${action === 'cua_zoom' ? 'computer-zoom' : 'computer-screenshot'}.${ext}`,
         { bytes: buf, contentType: mime, width: shotWidth, height: shotHeight },
         `Computer control ${action} capture`,
+        hostFrame?.digest,
       );
       const isExplicitShot =
         action === 'screenshot' ||

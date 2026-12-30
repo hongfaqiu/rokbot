@@ -30,6 +30,29 @@ export type BotLivingState =
 export type PokeEffect = 'spin' | 'bounce' | 'nod';
 export const POKE_CYCLE: readonly PokeEffect[] = ['spin', 'bounce', 'nod'];
 
+let cachedReducedMotion: boolean | null = null;
+let reducedMotionListenerInstalled = false;
+
+function getPrefersReducedMotion(): boolean {
+  if (typeof window === 'undefined' || !window.matchMedia) return false;
+  if (cachedReducedMotion === null) {
+    const mq = window.matchMedia('(prefers-reduced-motion: reduce)');
+    cachedReducedMotion = Boolean(mq?.matches);
+    if (!reducedMotionListenerInstalled && mq) {
+      reducedMotionListenerInstalled = true;
+      const onChange = (e: MediaQueryListEvent) => {
+        cachedReducedMotion = e.matches;
+      };
+      if (typeof mq.addEventListener === 'function') {
+        mq.addEventListener('change', onChange);
+      } else if (typeof (mq as { addListener?: (cb: (e: MediaQueryListEvent) => void) => void }).addListener === 'function') {
+        (mq as { addListener: (cb: (e: MediaQueryListEvent) => void) => void }).addListener(onChange);
+      }
+    }
+  }
+  return cachedReducedMotion;
+}
+
 export function nextPokeEffect(pokeCount: number): PokeEffect {
   const idx = Math.max(0, pokeCount - 1) % POKE_CYCLE.length;
   return POKE_CYCLE[idx]!;
@@ -57,6 +80,8 @@ export interface LivingAvatarProps {
   pokeTrigger?: number;
   onPoke?: () => void;
   dimmed?: boolean;
+  /** Gaze target: normalized pointer offset (-1..1) relative to the avatar centre. */
+  lookAt?: { x: number; y: number } | null;
   className?: string;
 }
 
@@ -224,7 +249,20 @@ const LivingStyleSvg: React.FC<{
   livingState: BotLivingState;
   blinking: boolean;
   idleAnimated?: boolean;
-}> = ({ styleId, baseColor, shapeId, shapePath, size, livingState, blinking, idleAnimated = false }) => {
+  lookAt?: { x: number; y: number } | null;
+  reducedMotion?: boolean;
+}> = ({
+  styleId,
+  baseColor,
+  shapeId,
+  shapePath,
+  size,
+  livingState,
+  blinking,
+  idleAnimated = false,
+  lookAt,
+  reducedMotion = false,
+}) => {
   const uid = useId().replace(/:/g, '');
   const topColor = mixHex(baseColor, '#FFFBF5', 0.06);
   const botColor = mixHex(baseColor, '#1D1815', 0.10);
@@ -237,10 +275,24 @@ const LivingStyleSvg: React.FC<{
   const eyeRx = EYE_RX;
   const eyeScaleY = blinking ? 0.1 : livingState === 'blocked' ? 1.08 : 1;
   const eyeScale = livingState === 'listening' ? cal.scale * 1.06 : cal.scale;
+  // Gaze: only the eyes move toward the pointer (body stays still).
+  const activeLookAt = reducedMotion ? null : lookAt;
+  const gazeX = activeLookAt ? Math.max(-1, Math.min(1, activeLookAt.x)) : 0;
+  const gazeY = activeLookAt ? Math.max(-1, Math.min(1, activeLookAt.y)) : 0;
+  const eyeShiftX = gazeX * 4.4;
+  const eyeShiftY = gazeY * 3.1;
+  const gazeStyle: React.CSSProperties | undefined =
+    lookAt !== undefined && !reducedMotion
+      ? {
+          transform: `translate(${eyeShiftX.toFixed(2)}px, ${eyeShiftY.toFixed(2)}px)`,
+          transition: 'transform 180ms cubic-bezier(0.22, 1, 0.36, 1)',
+        }
+      : undefined;
 
   const isThinkingAnim = livingState === 'thinking' || livingState === 'working' || livingState === 'spawning' || livingState === 'searching' || livingState === 'waiting';
   const isIdle = livingState === 'idle';
   const shouldAnimateIdle = !isIdle || idleAnimated;
+  const beaconClass = idleAnimated || !isIdle ? 'rok-living-beacon' : undefined;
   const motionClass =
     livingState === 'streaming'
       ? 'rok-living-sway'
@@ -355,29 +407,31 @@ const LivingStyleSvg: React.FC<{
 
     // Upright (0°) symmetric vertical pill eyes (1:2.19) calibrated per shape
     return (
-      <g transform={`translate(${cal.cx} ${cal.cy}) scale(${eyeScale})`}>
-        <rect
-          className="rok-living-blink"
-          data-eye="left"
-          x={-halfGap - eyeW / 2}
-          y={-eyeH / 2}
-          width={eyeW}
-          height={eyeH}
-          rx={eyeRx}
-          fill="#FFFDF9"
-          style={{ transform: `scaleY(${eyeScaleY})` }}
-        />
-        <rect
-          className="rok-living-blink"
-          data-eye="right"
-          x={halfGap - eyeW / 2}
-          y={-eyeH / 2}
-          width={eyeW}
-          height={eyeH}
-          rx={eyeRx}
-          fill="#FFFDF9"
-          style={{ transform: `scaleY(${eyeScaleY})` }}
-        />
+      <g data-gaze={activeLookAt ? '1' : undefined} style={gazeStyle}>
+        <g transform={`translate(${cal.cx} ${cal.cy}) scale(${eyeScale})`}>
+          <rect
+            className="rok-living-blink"
+            data-eye="left"
+            x={-halfGap - eyeW / 2}
+            y={-eyeH / 2}
+            width={eyeW}
+            height={eyeH}
+            rx={eyeRx}
+            fill="#FFFDF9"
+            style={{ transform: `scaleY(${eyeScaleY})` }}
+          />
+          <rect
+            className="rok-living-blink"
+            data-eye="right"
+            x={halfGap - eyeW / 2}
+            y={-eyeH / 2}
+            width={eyeW}
+            height={eyeH}
+            rx={eyeRx}
+            fill="#FFFDF9"
+            style={{ transform: `scaleY(${eyeScaleY})` }}
+          />
+        </g>
       </g>
     );
   };
@@ -393,7 +447,7 @@ const LivingStyleSvg: React.FC<{
             cy="22"
             r="4.4"
             fill={highlight}
-            className="rok-living-beacon"
+            className={beaconClass}
           />
           {renderCalibratedFace()}
         </g>
@@ -409,19 +463,21 @@ const LivingStyleSvg: React.FC<{
           {/* Twin spring antennae */}
           <path d="M36 27 Q34 17 30 9" stroke={baseColor} strokeWidth="4" strokeLinecap="round" />
           <path d="M64 27 Q66 17 70 9" stroke={baseColor} strokeWidth="4" strokeLinecap="round" />
-          <circle cx="30" cy="9" r="4.4" fill={highlight} className="rok-living-beacon" />
-          <circle cx="70" cy="9" r="4.4" fill={highlight} className="rok-living-beacon" />
+          <circle cx="30" cy="9" r="4.4" fill={highlight} className={beaconClass} />
+          <circle cx="70" cy="9" r="4.4" fill={highlight} className={beaconClass} />
           {/* Scaled organic body sitting cleanly below antennae */}
           <g transform="translate(8 15) scale(0.84)">
             {silhouetteBody}
           </g>
           {/* Dark glass pill visor + expressive eyes */}
           <rect x="28" y="44" width="44" height="24" rx="11" fill="#0F172A" />
-          <g className="rok-living-blink" style={{ transform: `scaleY(${blinking ? 0.1 : 1})` }}>
-            <ellipse cx="40.8" cy="56" rx="4" ry="5.8" fill="#FFFFFF" />
-            <ellipse cx="59.2" cy="56" rx="4" ry="5.8" fill="#FFFFFF" />
-            <circle cx="39.8" cy="54.2" r="1.3" fill={highlight} />
-            <circle cx="58.2" cy="54.2" r="1.3" fill={highlight} />
+          <g data-gaze={activeLookAt ? '1' : undefined} style={gazeStyle}>
+            <g className="rok-living-blink" style={{ transform: `scaleY(${blinking ? 0.1 : 1})` }}>
+              <ellipse cx="40.8" cy="56" rx="4" ry="5.8" fill="#FFFFFF" />
+              <ellipse cx="59.2" cy="56" rx="4" ry="5.8" fill="#FFFFFF" />
+              <circle cx="39.8" cy="54.2" r="1.3" fill={highlight} />
+              <circle cx="58.2" cy="54.2" r="1.3" fill={highlight} />
+            </g>
           </g>
         </g>
       </svg>
@@ -456,9 +512,11 @@ const LivingStyleSvg: React.FC<{
               className="rok-living-beacon"
             />
           ) : (
-            <g className="rok-living-blink" style={{ transform: `scaleY(${blinking ? 0.1 : 1})` }}>
-              <rect x="36" y="46.8" width="7" height="10.4" rx="2.6" fill={highlight} />
-              <rect x="57" y="46.8" width="7" height="10.4" rx="2.6" fill={highlight} />
+            <g data-gaze={activeLookAt ? '1' : undefined} style={gazeStyle}>
+              <g className="rok-living-blink" style={{ transform: `scaleY(${blinking ? 0.1 : 1})` }}>
+                <rect x="36" y="46.8" width="7" height="10.4" rx="2.6" fill={highlight} />
+                <rect x="57" y="46.8" width="7" height="10.4" rx="2.6" fill={highlight} />
+              </g>
             </g>
           )}
         </g>
@@ -481,17 +539,19 @@ const LivingStyleSvg: React.FC<{
             height="2.8"
             rx="1"
             fill="#FFFFFF"
-            className="rok-living-beacon"
+            className={beaconClass}
           />
           <rect x="55.9" y="32.5" width="5.6" height="2.8" rx="1" fill={highlight} />
           {/* Dark LED display */}
           <rect x="29.5" y="39" width="41" height="32" rx="6" fill="#0B101B" />
           {/* Dot-matrix pixel eyes */}
-          <g className="rok-living-blink" style={{ transform: `scaleY(${blinking ? 0.1 : 1})` }}>
-            <rect x="39" y="48.5" width="3.6" height="3.6" rx="0.8" fill="#F8FAFC" />
-            <rect x="39" y="53.5" width="3.6" height="3.6" rx="0.8" fill="#F8FAFC" />
-            <rect x="53.4" y="48.5" width="3.6" height="3.6" rx="0.8" fill="#F8FAFC" />
-            <rect x="53.4" y="53.5" width="3.6" height="3.6" rx="0.8" fill="#F8FAFC" />
+          <g data-gaze={activeLookAt ? '1' : undefined} style={gazeStyle}>
+            <g className="rok-living-blink" style={{ transform: `scaleY(${blinking ? 0.1 : 1})` }}>
+              <rect x="39" y="48.5" width="3.6" height="3.6" rx="0.8" fill="#F8FAFC" />
+              <rect x="39" y="53.5" width="3.6" height="3.6" rx="0.8" fill="#F8FAFC" />
+              <rect x="53.4" y="48.5" width="3.6" height="3.6" rx="0.8" fill="#F8FAFC" />
+              <rect x="53.4" y="53.5" width="3.6" height="3.6" rx="0.8" fill="#F8FAFC" />
+            </g>
           </g>
         </g>
       </svg>
@@ -594,6 +654,7 @@ const RokBotLivingAvatarInner: React.FC<LivingAvatarProps> = ({
   pokeTrigger = 0,
   onPoke,
   dimmed = false,
+  lookAt,
   className = '',
 }) => {
   const [imgFailed, setImgFailed] = useState(false);
@@ -643,7 +704,7 @@ const RokBotLivingAvatarInner: React.FC<LivingAvatarProps> = ({
   const wiggleClass = isWiggling ? 'rok-avatar-wiggle' : '';
 
   const hasCustomImage = !imgFailed && Boolean(avatarDataUrl || effectiveAvatarUrl);
-  const shouldBlink = !hasCustomImage && !isGroup && (effectiveLivingState !== 'idle' || idleAnimated);
+  const shouldBlink = !hasCustomImage && !isGroup && idleAnimated;
   const blinking = useSeededIrregularBlink(id || name, effectiveLivingState, shouldBlink);
 
   useEffect(() => {
@@ -674,6 +735,21 @@ const RokBotLivingAvatarInner: React.FC<LivingAvatarProps> = ({
 
   const pokeClass = activePoke ? `rok-poke-${activePoke}` : '';
 
+  const reducedMotion = getPrefersReducedMotion();
+  const activeLookAt = reducedMotion ? null : lookAt;
+  const lookX = activeLookAt ? Math.max(-1, Math.min(1, activeLookAt.x)) : 0;
+  const lookY = activeLookAt ? Math.max(-1, Math.min(1, activeLookAt.y)) : 0;
+  // Custom raster avatars have no SVG eyes, so gently tilt only when idle and gaze-enabled.
+  const imgLookStyle: React.CSSProperties | undefined =
+    lookAt !== undefined && !reducedMotion && !activePoke && !isWiggling
+      ? activeLookAt
+        ? {
+            transform: `translate(${(lookX * 2.5).toFixed(2)}px, ${(lookY * 2).toFixed(2)}px) rotate(${(lookX * 7).toFixed(2)}deg)`,
+            transition: 'transform 200ms cubic-bezier(0.22, 1, 0.36, 1)',
+          }
+        : { transition: 'transform 200ms cubic-bezier(0.22, 1, 0.36, 1)' }
+      : undefined;
+
   const resolvedSrc = !imgFailed
     ? avatarDataUrl || (effectiveAvatarUrl ? api.transport.assetUrl(effectiveAvatarUrl) : '')
     : '';
@@ -693,16 +769,21 @@ const RokBotLivingAvatarInner: React.FC<LivingAvatarProps> = ({
         data-avatar-shape={shapeId}
         data-living-state={effectiveLivingState}
         data-poke-effect={activePoke ?? undefined}
+        data-look={activeLookAt ? `${lookX.toFixed(2)},${lookY.toFixed(2)}` : undefined}
         onClick={handleInternalPoke}
         className={`relative shrink-0 select-none inline-flex items-center justify-center ${wiggleClass} ${pokeClass} ${
           dimmed ? 'opacity-60' : ''
         } ${className}`}
-        style={{ width: size, height: size }}
+        style={{ width: size, height: size, ...imgLookStyle }}
         aria-label={name}
       >
         <img
           src={resolvedSrc}
           alt={name}
+          width={size}
+          height={size}
+          decoding="async"
+          loading="lazy"
           onError={() => setImgFailed(true)}
           className="w-full h-full object-cover rounded-full bg-[var(--rok-bg-surface-2)]"
         />
@@ -758,6 +839,10 @@ const RokBotLivingAvatarInner: React.FC<LivingAvatarProps> = ({
                 key={m.id}
                 src={mSrc}
                 alt={m.name}
+                width={tileSize}
+                height={tileSize}
+                decoding="async"
+                loading="lazy"
                 className="rounded-full object-cover"
                 style={{ width: tileSize, height: tileSize }}
               />
@@ -775,6 +860,7 @@ const RokBotLivingAvatarInner: React.FC<LivingAvatarProps> = ({
                   size={tileSize}
                   livingState="idle"
                   blinking={false}
+                  idleAnimated={false}
                 />
               </div>
             );
@@ -788,6 +874,9 @@ const RokBotLivingAvatarInner: React.FC<LivingAvatarProps> = ({
             size={size - 4}
             livingState={effectiveLivingState}
             blinking={blinking}
+            idleAnimated={idleAnimated}
+            lookAt={lookAt}
+            reducedMotion={reducedMotion}
           />
         )}
         {showRunningDot && (
@@ -807,6 +896,7 @@ const RokBotLivingAvatarInner: React.FC<LivingAvatarProps> = ({
       data-avatar-shape={shapeId}
       data-living-state={effectiveLivingState}
       data-poke-effect={activePoke ?? undefined}
+      data-look={activeLookAt ? `${lookX.toFixed(2)},${lookY.toFixed(2)}` : undefined}
       onClick={handleInternalPoke}
       className={`relative shrink-0 select-none inline-flex items-center justify-center ${
         styleId === 'orb' ? 'overflow-visible' : 'overflow-hidden'
@@ -825,6 +915,8 @@ const RokBotLivingAvatarInner: React.FC<LivingAvatarProps> = ({
         livingState={effectiveLivingState}
         blinking={blinking}
         idleAnimated={idleAnimated || activePoke !== null}
+        lookAt={lookAt}
+        reducedMotion={reducedMotion}
       />
       {showRunningDot && (
         <span

@@ -189,6 +189,7 @@ export class ComposioGatewayManager {
       method: init.method ?? 'GET',
       headers,
       ...(bodyStr !== undefined ? { body: bodyStr } : {}),
+      redirect: 'error',
     });
     const text = await resp.text();
     let parsed: unknown = null;
@@ -319,6 +320,9 @@ export class ComposioGatewayManager {
     const connectedAccountId = String(resp.connected_account_id ?? resp.connectedAccountId ?? resp.id ?? '').trim();
     if (!redirectUrl) {
       throw new Error('Composio did not return a Connect Link redirect_url');
+    }
+    if (!connectedAccountId) {
+      throw new Error('Composio did not return a Connect Link connected_account_id');
     }
     return { redirectUrl, connectedAccountId, authConfigId };
   }

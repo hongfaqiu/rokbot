@@ -10,7 +10,7 @@ import type {
 import { bi, formatChatDividerTime } from '@/lib/i18n';
 import { extractEntryAttachments } from '@/lib/entry-attachments';
 import { isEntryRenderable, useChatStore, type OptimisticMessage } from '@/stores/chat-store';
-import { useOutboxStore } from '@/stores/outbox-store';
+import { promptKey, useOutboxStore } from '@/stores/outbox-store';
 import type { OutboxItem } from '@/storage/local-cache';
 import { useSessionStore } from '@/stores/session-store';
 import { useUiStore, type LightboxImageItem, type RightPanelTab } from '@/stores/ui-store';
@@ -27,7 +27,7 @@ const FIVE_MIN_MS = 5 * 60 * 1000;
 const FIFTEEN_MIN_MS = 15 * 60 * 1000;
 const BASE_FIRST_INDEX = 100_000;
 const VIRTUOSO_OVERSCAN_DESKTOP = { top: 1200, bottom: 1000 };
-const VIRTUOSO_OVERSCAN_MOBILE = { top: 350, bottom: 450 };
+const VIRTUOSO_OVERSCAN_MOBILE = { top: 500, bottom: 600 };
 const VIRTUOSO_OVERSCAN_COMPACT = { top: 600, bottom: 800 };
 
 function isSameLocalDay(tsA: number, tsB: number): boolean {
@@ -52,6 +52,14 @@ interface TranscriptVirtuosoContext {
   suggestionsVisible: boolean;
   compact?: boolean;
 }
+
+type ActivityRowBridgeProps = Omit<React.ComponentProps<typeof BotActivityRow>, ''>;
+const ActivityRowContext = React.createContext<ActivityRowBridgeProps | null>(null);
+const ActivityRowBridge: React.FC = () => {
+  const props = React.useContext(ActivityRowContext);
+  if (!props) return null;
+  return <BotActivityRow {...props} />;
+};
 
 const TranscriptVirtuosoHeader: React.FC<{ context?: TranscriptVirtuosoContext }> = ({
   context,
@@ -357,6 +365,7 @@ const TranscriptListInner: React.FC<TranscriptListProps> = ({
   const cancelQueuedSend = useChatStore((s) => s.cancelQueuedSend);
 
   const outboxItems = useOutboxStore((s) => s.items);
+  const pendingRetries = useOutboxStore((s) => s.items.length ? s.pendingKeys : undefined);
   const retryOutbox = useOutboxStore((s) => s.retryItem);
   const discardOutbox = useOutboxStore((s) => s.discardItem);
   const pendingJumpEntryId = useUiStore((s) => s.pendingJumpEntryId);
@@ -380,6 +389,10 @@ const TranscriptListInner: React.FC<TranscriptListProps> = ({
   const pointerDownOnScrollbarRef = useRef(false);
   const pointerDownInScrollerRef = useRef(false);
   const lastTouchEndAtRef = useRef(0);
+  const lastTouchActivityAtRef = useRef(0);
+  const entryRowWrapperCacheRef = useRef<WeakMap<TolerantTranscriptEntry, RenderRowItem>>(new WeakMap());
+  const prevToolStepsSigRef = useRef<string | null>(null);
+  const prevPrependedCountRef = useRef<{ agentId: string; count: number }>({ agentId, count: 0 });
   const entriesRef = useRef(entries);
   entriesRef.current = entries;
   const pinSettleRafRef = useRef(0);
@@ -647,7 +660,12 @@ const TranscriptListInner: React.FC<TranscriptListProps> = ({
         }
       }
 
-      items.push({ kind: 'entry', entry: e });
+      let wrapped = entryRowWrapperCacheRef.current.get(e);
+      if (!wrapped || wrapped.kind !== 'entry' || wrapped.entry !== e) {
+        wrapped = { kind: 'entry', entry: e };
+        entryRowWrapperCacheRef.current.set(e, wrapped);
+      }
+      items.push(wrapped);
     }
 
     flushCommRun();
@@ -655,8 +673,13 @@ const TranscriptListInner: React.FC<TranscriptListProps> = ({
   }, [agentId, entries, streamingRepliesEnabled]);
 
   useEffect(() => {
-    if (!isActive) return;
-    onToolStepsChange?.(toolSteps);
+    if (!isActive || !onToolStepsChange) return;
+    const sig = toolSteps
+      .map((s) => `${s.call.id ?? ''}:${s.result?.id ?? ''}:${s.result?.isError ? 1 : 0}`)
+      .join('|');
+    if (prevToolStepsSigRef.current === sig) return;
+    prevToolStepsSigRef.current = sig;
+    onToolStepsChange(toolSteps);
   }, [isActive, onToolStepsChange, toolSteps]);
 
   // Track prependedCount separately so firstItemIndex ONLY decrements on prepend (loadOlder)
@@ -719,8 +742,9 @@ const TranscriptListInner: React.FC<TranscriptListProps> = ({
   const virtuosoEpoch = virtuosoEpochRef.current.epoch;
 
   const hasFailedSend =
-    agentOutbox.length > 0 || optimistic.some((o) => o.status === 'failed');
-  const hasOptimisticSending = optimistic.some((o) => o.status === 'sending' && !o.queued);
+    agentOutbox.some((item) => !pendingRetries?.has(promptKey(agentId, item.clientNonce))) ||
+    optimistic.some((o) => o.status === 'failed');
+  const hasAdmittedSend = optimistic.some((o) => o.status === 'admitted' && !o.queued);
   const hasStreamingEntry = useMemo(
     () => streamingRepliesEnabled && hasVisibleStreamingMessage(entries),
     [entries, streamingRepliesEnabled],
@@ -738,7 +762,7 @@ const TranscriptListInner: React.FC<TranscriptListProps> = ({
     (typeof apBgObj?.runningWorkers === 'number' && Number.isFinite(apBgObj.runningWorkers) && apBgObj.runningWorkers > 0) ||
     (typeof apBgObj?.runningJobs === 'number' && Number.isFinite(apBgObj.runningJobs) && apBgObj.runningJobs > 0) ||
     (Array.isArray(apBgObj?.workersPreview) && apBgObj.workersPreview.length > 0);
-  const effectiveIsRunning = isRunning || hasOptimisticSending || inferredRunning;
+  const effectiveIsRunning = isRunning || hasAdmittedSend || inferredRunning;
   const includeActivityRow =
     !hasFailedSend &&
     !hasStreamingEntry &&
@@ -916,6 +940,8 @@ const TranscriptListInner: React.FC<TranscriptListProps> = ({
     }
     return map;
   }, [entries]);
+  const entryByIdRef = useRef(entryById);
+  entryByIdRef.current = entryById;
 
   const unreadDividerIdx = useMemo(() => {
     if (!unreadDividerEntryId) return -1;
@@ -956,13 +982,22 @@ const TranscriptListInner: React.FC<TranscriptListProps> = ({
         const rid = r.kind === 'entry' ? (r.entry.id ?? '') : r.id;
         if (rid) seenRowIdsRef.current.add(rid);
       }
+      prevPrependedCountRef.current = { agentId, count: prependedCount };
       initializedAnimAgentRef.current = agentId;
     }
   } else {
-    for (const r of transcriptRows) {
+    const prevPrep =
+      prevPrependedCountRef.current.agentId === agentId ? prevPrependedCountRef.current.count : 0;
+    const newlyPrepended = Math.max(0, prependedCount - prevPrep);
+    prevPrependedCountRef.current = { agentId, count: prependedCount };
+    for (let i = 0; i < transcriptRows.length; i += 1) {
+      const r = transcriptRows[i]!;
       const rid = r.kind === 'entry' ? (r.entry.id ?? '') : r.id;
       if (!rid || seenRowIdsRef.current.has(rid)) continue;
       seenRowIdsRef.current.add(rid);
+      if (i < newlyPrepended) {
+        continue;
+      }
       const rawNonce =
         r.kind === 'entry' ? (r.entry as { clientNonce?: string }).clientNonce : undefined;
       if (rawNonce && animatedNoncesRef.current.has(rawNonce)) {
@@ -1414,11 +1449,15 @@ const TranscriptListInner: React.FC<TranscriptListProps> = ({
     };
     const onTouchStart = (e: TouchEvent) => {
       touchStartYRef.current = e.touches[0]?.clientY ?? 0;
+      lastTouchActivityAtRef.current = Date.now();
     };
     const onTouchEnd = () => {
-      lastTouchEndAtRef.current = Date.now();
+      const now = Date.now();
+      lastTouchEndAtRef.current = now;
+      lastTouchActivityAtRef.current = now;
     };
     const onTouchMove = (e: TouchEvent) => {
+      lastTouchActivityAtRef.current = Date.now();
       const y = e.touches[0]?.clientY;
       // Dragging finger downward scrolls up toward older messages
       if (typeof y === 'number' && y - touchStartYRef.current > 4) {
@@ -1492,19 +1531,11 @@ const TranscriptListInner: React.FC<TranscriptListProps> = ({
       }
     };
     const onScroll = () => {
-      if (!scrollRafId) {
+      if (scrollRafId) return;
+      scrollRafId = requestAnimationFrame(() => {
+        scrollRafId = 0;
         processScroll();
-        scrollDirty = false;
-        scrollRafId = requestAnimationFrame(() => {
-          scrollRafId = 0;
-          if (scrollDirty) {
-            scrollDirty = false;
-            processScroll();
-          }
-        });
-      } else {
-        scrollDirty = true;
-      }
+      });
     };
 
     el.addEventListener('wheel', onWheel, { passive: true });
@@ -1549,7 +1580,7 @@ const TranscriptListInner: React.FC<TranscriptListProps> = ({
             lastKnownDistFromBottomRef.current = 0;
           }
         } else if (delta !== 0) {
-          if (Date.now() - lastTouchEndAtRef.current < 600) return;
+          if (Date.now() - lastTouchEndAtRef.current < 1500) return;
           el.scrollTop = Math.max(0, el.scrollTop + delta);
           lastScrollTopRef.current = el.scrollTop;
         }
@@ -1557,10 +1588,12 @@ const TranscriptListInner: React.FC<TranscriptListProps> = ({
       viewportRo.observe(el);
 
       ro = new ResizeObserver(() => {
+        const now = Date.now();
         if (
           roRafId ||
           scrollModeRef.current !== 'pinned-bottom' ||
-          Date.now() - lastUserWheelAtRef.current < 500 ||
+          now - lastUserWheelAtRef.current < 500 ||
+          now - lastTouchActivityAtRef.current < 1500 ||
           pointerDownInScrollerRef.current ||
           pointerDownOnScrollbarRef.current
         ) {
@@ -1568,9 +1601,11 @@ const TranscriptListInner: React.FC<TranscriptListProps> = ({
         }
         roRafId = requestAnimationFrame(() => {
           roRafId = 0;
+          const rafNow = Date.now();
           if (
             scrollModeRef.current !== 'pinned-bottom' ||
-            Date.now() - lastUserWheelAtRef.current < 500 ||
+            rafNow - lastUserWheelAtRef.current < 500 ||
+            rafNow - lastTouchActivityAtRef.current < 1500 ||
             pointerDownInScrollerRef.current ||
             pointerDownOnScrollbarRef.current
           ) {
@@ -1592,6 +1627,8 @@ const TranscriptListInner: React.FC<TranscriptListProps> = ({
       el.removeEventListener('wheel', onWheel);
       el.removeEventListener('touchstart', onTouchStart);
       el.removeEventListener('touchmove', onTouchMove);
+      el.removeEventListener('touchend', onTouchEnd);
+      el.removeEventListener('touchcancel', onTouchEnd);
       el.removeEventListener('keydown', onKeyDown);
       el.removeEventListener('pointerdown', onPointerDown);
       window.removeEventListener('pointerup', onPointerUp);
@@ -1773,9 +1810,52 @@ const TranscriptListInner: React.FC<TranscriptListProps> = ({
 
   const listTestId = isActive ? 'transcript-list' : `transcript-list-cached-${agentId}`;
 
+  const activityRowProps = useMemo<ActivityRowBridgeProps>(
+    () => ({
+      agentId,
+      agentName,
+      avatarStyle,
+      avatarShape,
+      avatarColor,
+      avatarUrl,
+      avatarDataUrl,
+      avatarVersion,
+      entries,
+      isRunning: effectiveIsRunning,
+      isComposingMessage,
+      needsUser,
+      activeProgress,
+      onOpenDetailTab,
+      hasFailedSend,
+      streamingRepliesEnabled,
+      lang,
+      onQuickAction,
+    }),
+    [
+      agentId,
+      agentName,
+      avatarStyle,
+      avatarShape,
+      avatarColor,
+      avatarUrl,
+      avatarDataUrl,
+      avatarVersion,
+      entries,
+      effectiveIsRunning,
+      isComposingMessage,
+      needsUser,
+      activeProgress,
+      onOpenDetailTab,
+      hasFailedSend,
+      streamingRepliesEnabled,
+      lang,
+      onQuickAction,
+    ],
+  );
+
   const renderRow = useCallback(
     (virtIdx: number, item: VirtuosoRowItem) => {
-            const idx = virtIdx - firstItemIndex;
+            const idx = virtIdx - firstItemIndexRef.current;
 
             if (item.kind === 'queued-divider') {
               return (
@@ -1818,6 +1898,11 @@ const TranscriptListInner: React.FC<TranscriptListProps> = ({
                         {opt.prompt}
                       </div>
                     </div>
+                    {opt.status === 'sending' && !opt.queued && (
+                      <span role="status" className="mt-1 text-[11.5px] text-[var(--rok-text-muted)]">
+                        {bi('发送中…', 'Sending…', lang)}
+                      </span>
+                    )}
                     {opt.queued && (
                       <div className="mt-1 flex items-center gap-2 text-[11.5px] text-[var(--rok-text-muted)]">
                         <span>{bi('已排队等待当前回复', 'Queued', lang)}</span>
@@ -1849,59 +1934,45 @@ const TranscriptListInner: React.FC<TranscriptListProps> = ({
                         {outboxItem.prompt}
                       </div>
                     </div>
-                    <div className="mt-1 flex items-center gap-2 text-[12px] text-[var(--rok-danger)]">
-                      <AlertTriangle className="w-3.5 h-3.5" />
-                      <span>{outboxItem.lastError || bi('发送失败', 'Failed to send', lang)}</span>
-                      <button
-                        type="button"
-                        data-testid={`outbox-retry-${outboxItem.clientNonce}`}
-                        onClick={() => void retryOutbox(outboxItem.id, true)}
-                        className="underline font-semibold flex items-center gap-1 cursor-pointer"
-                      >
-                        <RefreshCw className="w-3 h-3" />
-                        <span>{bi('点按重试', 'Tap to retry', lang)}</span>
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => discardOutbox(outboxItem.id)}
-                        className="text-[var(--rok-text-muted)] hover:text-[var(--rok-danger)] cursor-pointer"
-                        aria-label={bi('丢弃', 'Discard', lang)}
-                      >
-                        <Trash2 className="w-3 h-3" />
-                      </button>
-                    </div>
+                    {pendingRetries?.has(promptKey(agentId, outboxItem.clientNonce)) ? (
+                      <span role="status" className="mt-1 text-[12px] text-[var(--rok-text-muted)]">
+                        {bi('正在重试…', 'Retrying…', lang)}
+                      </span>
+                    ) : (
+                      <div className="mt-1 flex items-center gap-2 text-[12px] text-[var(--rok-danger)]">
+                        <AlertTriangle className="w-3.5 h-3.5" />
+                        <span>{outboxItem.lastError || bi('发送失败', 'Failed to send', lang)}</span>
+                        <button
+                          type="button"
+                          data-testid={`outbox-retry-${outboxItem.clientNonce}`}
+                          onClick={() => void retryOutbox(outboxItem.id, true)}
+                          className="underline font-semibold flex items-center gap-1 cursor-pointer"
+                        >
+                          <RefreshCw className="w-3 h-3" />
+                          <span>{bi('点按重试', 'Tap to retry', lang)}</span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => discardOutbox(outboxItem.id)}
+                          className="text-[var(--rok-text-muted)] hover:text-[var(--rok-danger)] cursor-pointer"
+                          aria-label={bi('丢弃', 'Discard', lang)}
+                        >
+                          <Trash2 className="w-3 h-3" />
+                        </button>
+                      </div>
+                    )}
                   </div>
                 </div>
               );
             }
 
             if (item.kind === 'activity') {
-              return (
-                <BotActivityRow
-                  agentId={agentId}
-                  agentName={agentName}
-                  avatarStyle={avatarStyle}
-                  avatarShape={avatarShape}
-                  avatarColor={avatarColor}
-                  avatarUrl={avatarUrl}
-                  avatarDataUrl={avatarDataUrl}
-                  avatarVersion={avatarVersion}
-                  entries={entries}
-                  isRunning={effectiveIsRunning}
-                  isComposingMessage={isComposingMessage}
-                  needsUser={needsUser}
-                  activeProgress={activeProgress}
-                  onOpenDetailTab={onOpenDetailTab}
-                  hasFailedSend={hasFailedSend}
-                  streamingRepliesEnabled={streamingRepliesEnabled}
-                  lang={lang}
-                  onQuickAction={onQuickAction}
-                />
-              );
+              return <ActivityRowBridge />;
             }
 
-            const prev = idx > 0 ? renderItems[idx - 1] : undefined;
-            const next = idx < renderItems.length - 1 ? renderItems[idx + 1] : undefined;
+            const curItems = renderItemsRef.current;
+            const prev = idx > 0 ? curItems[idx - 1] : undefined;
+            const next = idx < curItems.length - 1 ? curItems[idx + 1] : undefined;
             const curTs = getRowTimestampMs(item);
             const prevTs = prev ? getRowTimestampMs(prev) : 0;
             const nextTs = next ? getRowTimestampMs(next) : 0;
@@ -1976,7 +2047,7 @@ const TranscriptListInner: React.FC<TranscriptListProps> = ({
 
             const replyToId =
               item.kind === 'entry' ? (item.entry as { replyTo?: string }).replyTo : undefined;
-            const replyToEntry = replyToId ? entryById.get(replyToId) : undefined;
+            const replyToEntry = replyToId ? entryByIdRef.current.get(replyToId) : undefined;
 
             return (
               <div className="mx-auto w-full max-w-[800px] px-4 sm:px-6 rok-transcript-item">
@@ -2037,32 +2108,15 @@ const TranscriptListInner: React.FC<TranscriptListProps> = ({
             );
     },
     [
-      firstItemIndex,
       agentId,
       lang,
       cancelQueuedSend,
       retryOutbox,
+      pendingRetries,
       discardOutbox,
-      agentName,
-      avatarStyle,
-      avatarShape,
-      avatarColor,
-      avatarUrl,
-      avatarDataUrl,
-      avatarVersion,
-      entries,
-      effectiveIsRunning,
-      isComposingMessage,
-      needsUser,
-      activeProgress,
       onOpenDetailTab,
-      hasFailedSend,
-      streamingRepliesEnabled,
-      onQuickAction,
-      renderItems,
       unreadDividerEntryId,
       isGroup,
-      entryById,
       timeZone,
       highlightedEntryId,
       highlightQuery,
@@ -2121,37 +2175,39 @@ const TranscriptListInner: React.FC<TranscriptListProps> = ({
           {bi('发送一条消息开始对话', 'Send a message to start the conversation', lang)}
         </div>
       ) : (
-        <Virtuoso
-          key={`${agentId}:${virtuosoEpoch}`}
-          ref={virtuosoRef}
-          scrollerRef={attachScroller}
-          className="flex-1 rok-transcript-scroller overflow-x-hidden"
-          data={renderItems}
-          context={virtuosoContext}
-          computeItemKey={handleComputeItemKey}
-          firstItemIndex={firstItemIndex}
-          defaultItemHeight={84}
-          initialTopMostItemIndex={
-            initialTopMostRef.current?.agentId === agentId
-              ? initialTopMostRef.current.value
-              : { index: Math.max(0, renderItems.length - 1), align: 'end' }
-          }
-          increaseViewportBy={
-            compact
-              ? VIRTUOSO_OVERSCAN_COMPACT
-              : isMobileViewport
-                ? VIRTUOSO_OVERSCAN_MOBILE
-                : VIRTUOSO_OVERSCAN_DESKTOP
-          }
-          alignToBottom
-          followOutput={false}
-          atBottomThreshold={64}
-          rangeChanged={handleRangeChanged}
-          atBottomStateChange={handleAtBottomStateChange}
-          startReached={handleStartReached}
-          components={VIRTUOSO_COMPONENTS}
-          itemContent={renderRow}
-        />
+        <ActivityRowContext.Provider value={activityRowProps}>
+          <Virtuoso
+            key={`${agentId}:${virtuosoEpoch}`}
+            ref={virtuosoRef}
+            scrollerRef={attachScroller}
+            className="flex-1 rok-transcript-scroller overflow-x-hidden"
+            data={renderItems}
+            context={virtuosoContext}
+            computeItemKey={handleComputeItemKey}
+            firstItemIndex={firstItemIndex}
+            defaultItemHeight={84}
+            initialTopMostItemIndex={
+              initialTopMostRef.current?.agentId === agentId
+                ? initialTopMostRef.current.value
+                : { index: Math.max(0, renderItems.length - 1), align: 'end' }
+            }
+            increaseViewportBy={
+              compact
+                ? VIRTUOSO_OVERSCAN_COMPACT
+                : isMobileViewport
+                  ? VIRTUOSO_OVERSCAN_MOBILE
+                  : VIRTUOSO_OVERSCAN_DESKTOP
+            }
+            alignToBottom
+            followOutput={false}
+            atBottomThreshold={64}
+            rangeChanged={handleRangeChanged}
+            atBottomStateChange={handleAtBottomStateChange}
+            startReached={handleStartReached}
+            components={VIRTUOSO_COMPONENTS}
+            itemContent={renderRow}
+          />
+        </ActivityRowContext.Provider>
       )}
 
       {/* Top-floating "Jump to unread ↑" pill when unread divider is scrolled above visible range */}

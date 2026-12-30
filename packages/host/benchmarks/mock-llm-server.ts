@@ -153,7 +153,7 @@ function normalizeRequestMessages(body: RecordedChatRequestBody): RecordedChatMe
 }
 
 /** Ignore role, reasoning, tool arguments and usage frames when timing user-visible text. */
-function hasVisibleSseDelta(event: Record<string, unknown>, splitter: ThinkTagSplitter): boolean {
+export function hasVisibleSseDelta(event: Record<string, unknown>, splitter: ThinkTagSplitter): boolean {
   const visible = (value: unknown) =>
     typeof value === 'string' &&
     splitter.push(value).some((part) => part.type === 'text' && part.delta.trim().length > 0);
@@ -267,12 +267,22 @@ function canonicalToolsDigest(tools: RecordedChatRequestBody['tools']): {
   };
 }
 
+function extractLeadingVolatileReminderText(msgs: readonly RecordedChatMessage[]): string {
+  const firstUser = msgs.find((m) => m.role === 'user');
+  if (!firstUser) return '';
+  const text = extractTextContent(firstUser.content);
+  const match = /^\s*<system-reminder>\s*([\s\S]*?)<\/system-reminder>/.exec(text);
+  return match?.[1]?.trim() ?? '';
+}
+
 function extractBotIdentityFromSystemPrompt(systemText: string): string | null {
   if (!systemText) return null;
   const dmMatch = /Mode:\s*Direct Message with [^\n`]+?\(`([^`\n]+)`\)/.exec(systemText);
   if (dmMatch?.[1]) return `bot:${dmMatch[1]}`;
-  const groupMatch = /Mode:\s*Group Chat \("[^"\n]*",\s*id:\s*`([^`\n]+)`\)/.exec(systemText);
-  if (groupMatch?.[1]) return `group:${groupMatch[1]}`;
+  const groupMatch = /Mode:\s*Group Chat \("[^"\n]*",\s*id:\s*`([^`\n]+)`\)(?:\.\s*You are speaking as [^\n`]+?\(`([^`\n]+)`\))?/.exec(systemText);
+  if (groupMatch?.[1]) {
+    return groupMatch[2] ? `group:${groupMatch[1]}:${groupMatch[2]}` : `group:${groupMatch[1]}`;
+  }
   return null;
 }
 
@@ -459,13 +469,26 @@ export class PrefixContinuityTracker {
     const hasExplicitCacheKey =
       typeof body.prompt_cache_key === 'string' && body.prompt_cache_key.trim().length > 0;
     const rawCacheKey = hasExplicitCacheKey ? body.prompt_cache_key!.trim() : 'default';
-    const systemMsg =
-      msgs[0]?.role === 'system' || msgs[0]?.role === 'developer' ? msgs[0] : undefined;
-    const fullSystemText = systemMsg ? extractTextContent(systemMsg.content) : '';
+    const leadingSystemMsgs: RecordedChatMessage[] = [];
+    for (const msg of msgs) {
+      if (msg.role !== 'system' && msg.role !== 'developer') break;
+      if (/^Prior conversation summary(?::| \(as of )/.test(extractTextContent(msg.content))) break;
+      leadingSystemMsgs.push(msg);
+    }
+    const fullSystemText = leadingSystemMsgs.map((m) => extractTextContent(m.content)).filter(Boolean).join('\n\n');
+    const leadingVolatileText = extractLeadingVolatileReminderText(msgs);
+    const botIdentity =
+      extractBotIdentityFromSystemPrompt(fullSystemText) ??
+      extractBotIdentityFromSystemPrompt(leadingVolatileText);
     const systemPromptChars = fullSystemText.length;
     const systemPromptTokens = fullSystemText ? approxTokens(fullSystemText) : 0;
     const rawSystemPrompt = fullSystemText.slice(0, RAW_SYSTEM_PROMPT_LIMIT);
-    const systemDigest = systemMsg ? canonicalMessageHash(systemMsg) : 'none';
+    const systemDigest =
+      leadingSystemMsgs.length === 0
+        ? 'none'
+        : leadingSystemMsgs.length === 1
+          ? canonicalMessageHash(leadingSystemMsgs[0]!)
+          : sha256Short(JSON.stringify(leadingSystemMsgs));
     const toolsMeta = canonicalToolsDigest(body.tools);
     const imageMeta = countImagesInMessages(msgs);
     const msgHashes = msgs.map(canonicalMessageHash);
@@ -478,27 +501,29 @@ export class PrefixContinuityTracker {
     const hasExistingMainAgentStream = [...this.byKey.values()].some(
       (s) => !s.isSidecar && !s.failed && s.toolsCount > 0 && s.systemPromptChars > 4000,
     );
-    const isSidecar = isEphemeralSidecarRequest({
-      fullSystemText,
-      toolsCount: toolsMeta.count,
-      toolNames: toolsMeta.names,
-      messageCount: msgs.length,
-      looksLikeFork,
-      hasExistingMainAgentStream,
-    });
+    const isSidecar =
+      botIdentity === null &&
+      isEphemeralSidecarRequest({
+        fullSystemText,
+        toolsCount: toolsMeta.count,
+        toolNames: toolsMeta.names,
+        messageCount: msgs.length,
+        looksLikeFork,
+        hasExistingMainAgentStream,
+      });
 
     const routePrefix = providerRoute === 'default' ? '' : `${providerRoute}:`;
-    let cacheKey = `${routePrefix}${rawCacheKey}`;
+    let cacheKey = hasExplicitCacheKey && botIdentity
+      ? `${routePrefix}${rawCacheKey}:${botIdentity}`
+      : `${routePrefix}${rawCacheKey}`;
     if (isSidecar) {
       cacheKey = `sidecar:${this.records.length}:${systemDigest}`;
     } else if (!hasExplicitCacheKey) {
       if (isVoiceCall) {
         // Persistent voice-call stream key (deliberately excludes systemDigest so voice
         // system prompt mutations / tool changes / history mutations between turns are strictly caught).
-        const botIdentity = extractBotIdentityFromSystemPrompt(fullSystemText);
         cacheKey = `${routePrefix}default:voice:${botIdentity ?? 'active'}`;
       } else {
-        const botIdentity = extractBotIdentityFromSystemPrompt(fullSystemText);
         if (botIdentity) {
           cacheKey = `${routePrefix}default:${botIdentity}`;
         } else {
@@ -519,6 +544,8 @@ export class PrefixContinuityTracker {
             } else if (
               msgs.length <= 2 &&
               defaultPrev.messageHashes.length >= 2 &&
+              msgs[1]?.role !== 'system' &&
+              msgs[1]?.role !== 'developer' &&
               msgHashes[1] !== defaultPrev.messageHashes[1]
             ) {
               cacheKey = `${routePrefix}peer:${systemDigest}`;
@@ -668,7 +695,9 @@ export class PrefixContinuityTracker {
     }
 
     const lastUser = [...msgs].reverse().find((m) => m.role === 'user');
-    const lastUserText = extractTextContent(lastUser?.content ?? '');
+    const rawLastUserText = extractTextContent(lastUser?.content ?? '');
+    const strippedLastUserText = rawLastUserText.replace(/^\s*<system-reminder>[\s\S]*?<\/system-reminder>\s*/, '');
+    const lastUserText = strippedLastUserText || rawLastUserText;
     const hasToolResult = msgs.some((m) => m.role === 'tool');
     const cacheHitRatio =
       totalPromptTokens > 0
@@ -751,7 +780,7 @@ function defaultMockScript(body: RecordedChatRequestBody): MockResponseSpec {
 async function writeOpenAiSseResponse(
   res: ServerResponse,
   spec: MockResponseSpec,
-  usage: { promptTokens: number; cachedTokens: number },
+  usage: { promptTokens: number; cachedTokens: number; reasoningTokens?: number },
   signal: { closed: boolean },
 ): Promise<void> {
   if (spec.httpStatus && spec.httpStatus >= 400) {
@@ -864,6 +893,7 @@ async function writeOpenAiSseResponse(
       usage: {
         prompt_tokens: usage.promptTokens,
         completion_tokens: completionTokens,
+        ...(usage.reasoningTokens != null ? { completion_tokens_details: { reasoning_tokens: usage.reasoningTokens } } : {}),
         total_tokens: usage.promptTokens + completionTokens,
         prompt_tokens_details: {
           cached_tokens: usage.cachedTokens,
@@ -875,6 +905,43 @@ async function writeOpenAiSseResponse(
   res.end();
 }
 
+/** Scripted Messages endpoint for the offline competitor benchmark. */
+function writeAnthropicSseResponse(
+  res: ServerResponse, spec: MockResponseSpec, wire: WireRequestRecord, reasoningTokens?: number,
+): void {
+  const emit = (type: string, fields: Record<string, unknown> = {}) =>
+    res.write(`event: ${type}\ndata: ${JSON.stringify({ type, ...fields })}\n\n`);
+  res.writeHead(200, { 'Content-Type': 'text/event-stream; charset=utf-8' });
+  emit('message_start', { message: {
+    id: 'msg_bench', type: 'message', role: 'assistant', model: wire.model, content: [],
+    usage: {
+      input_tokens: wire.estimatedPromptTokens - wire.estimatedCachedTokens,
+      cache_read_input_tokens: wire.estimatedCachedTokens, cache_creation_input_tokens: 0, output_tokens: 0,
+    },
+  } });
+  let index = 0;
+  const text = spec.chunks?.join('') ?? spec.text ?? '';
+  if (text) {
+    emit('content_block_start', { index, content_block: { type: 'text', text: '' } });
+    emit('content_block_delta', { index, delta: { type: 'text_delta', text } });
+    emit('content_block_stop', { index: index++ });
+  }
+  const calls = spec.toolCalls ?? [];
+  for (const call of calls) {
+    emit('content_block_start', { index, content_block: {
+      type: 'tool_use', id: call.id ?? `toolu_bench_${index}`, name: call.name, input: {},
+    } });
+    emit('content_block_delta', { index, delta: { type: 'input_json_delta', partial_json: JSON.stringify(call.arguments) } });
+    emit('content_block_stop', { index: index++ });
+  }
+  emit('message_delta', {
+    delta: { stop_reason: calls.length ? 'tool_use' : 'end_turn' },
+    usage: { output_tokens: Math.max(4, approxTokens(text) + calls.length * 12), reasoning_tokens: reasoningTokens },
+  });
+  emit('message_stop');
+  res.end();
+}
+
 function classifyChatRoute(reqUrl: string): { isChat: boolean; providerRoute: string; reqPath: string } {
   const reqPath = reqUrl.split('?')[0] ?? reqUrl;
   if (reqPath === '/primary/v1/chat/completions' || reqPath.startsWith('/primary/v1/chat/completions')) {
@@ -883,13 +950,13 @@ function classifyChatRoute(reqUrl: string): { isChat: boolean; providerRoute: st
   if (reqPath === '/fallback/v1/chat/completions' || reqPath.startsWith('/fallback/v1/chat/completions')) {
     return { isChat: true, providerRoute: 'fallback', reqPath };
   }
-  if (reqPath === '/v1/chat/completions' || reqPath.startsWith('/v1/chat/completions')) {
+  if (reqPath === '/v1/messages' || reqPath === '/v1/chat/completions' || reqPath.startsWith('/v1/chat/completions')) {
     return { isChat: true, providerRoute: 'default', reqPath };
   }
   return { isChat: false, providerRoute: 'default', reqPath };
 }
 
-export async function startMockLlmServer(): Promise<MockLlmServerHandle> {
+export async function startMockLlmServer(options: { reasoningTokens?: number } = {}): Promise<MockLlmServerHandle> {
   const tracker = new PrefixContinuityTracker();
   let activeScript: MockScriptHandler | null = null;
   let ttsMode: MockTtsMode = 'ok';
@@ -963,7 +1030,11 @@ export async function startMockLlmServer(): Promise<MockLlmServerHandle> {
       const raw = Buffer.concat(chunks).toString('utf8');
       const body = (raw ? JSON.parse(raw) : {}) as RecordedChatRequestBody;
       const msgs = Array.isArray(body.messages) ? body.messages : [];
-      const lastToolMsg = [...msgs].reverse().find((m) => m.role === 'tool');
+      const anthropic = reqPath === '/v1/messages';
+      const lastToolMsg = anthropic
+        ? msgs.flatMap(m => m.role === 'user' && Array.isArray(m.content) ? m.content : [])
+          .findLast(block => block?.type === 'tool_result')
+        : [...msgs].reverse().find((m) => m.role === 'tool');
       const lastAssistantMsg = [...msgs].reverse().find((m) => m.role === 'assistant');
 
       const wire = tracker.record(chatRoute.reqPath, body, {
@@ -993,15 +1064,20 @@ export async function startMockLlmServer(): Promise<MockLlmServerHandle> {
           statusCode: finalStatus,
           injectedTtftDelayMs: injectedDelay,
         });
-        await writeOpenAiSseResponse(
-          res,
-          spec,
-          {
-            promptTokens: Math.max(32, wire.estimatedPromptTokens),
-            cachedTokens: wire.estimatedCachedTokens,
-          },
-          signal,
-        );
+        if (anthropic && finalStatus === 200) {
+          writeAnthropicSseResponse(res, spec, wire, options.reasoningTokens);
+        } else {
+          await writeOpenAiSseResponse(
+            res,
+            spec,
+            {
+              promptTokens: Math.max(32, wire.estimatedPromptTokens),
+              cachedTokens: wire.estimatedCachedTokens,
+              reasoningTokens: options.reasoningTokens,
+            },
+            signal,
+          );
+        }
         wire.latencyMs = Date.now() - startMs;
       } catch (err) {
         tracker.finalizeRecord(wire, {

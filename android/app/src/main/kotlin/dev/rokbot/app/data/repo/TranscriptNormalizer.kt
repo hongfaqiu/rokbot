@@ -700,12 +700,12 @@ object TranscriptNormalizer {
     private val PREVIEW_LIST_PREFIX_REGEX = Regex("(?m)^\\s{0,3}[-*+]\\s+")
     private val PREVIEW_INLINE_CODE_REGEX = Regex("`([^`]+)`")
     private val PREVIEW_BOLD_STAR_REGEX = Regex("\\*\\*([^*]+)\\*\\*")
-    private val PREVIEW_BOLD_UNDER_REGEX = Regex("__([^_]+)__")
+    private val PREVIEW_BOLD_UNDER_REGEX = Regex("(?<![\\p{L}\\p{N}_])__(?!\\s)([^_\\n]*(?:_(?!_)[^_\\n]*)*?)(?<!\\s)__(?![\\p{L}\\p{N}_])")
     private val PREVIEW_STRIKE_REGEX = Regex("~~([^~]+)~~")
     private val PREVIEW_ITALIC_STAR_REGEX = Regex("(?<!\\w)\\*([^*\\n]+)\\*(?!\\w)")
-    private val PREVIEW_ITALIC_UNDER_REGEX = Regex("(?<!\\w)_([^_\\n]+)_(?!\\w)")
+    private val PREVIEW_ITALIC_UNDER_REGEX = Regex("(?<![\\p{L}\\p{N}_])_(?!\\s)([^_\\n]*(?:(?<=[\\p{L}\\p{N}])_(?=[\\p{L}\\p{N}])[^_\\n]*)*?)(?<!\\s)_(?![\\p{L}\\p{N}_])")
     private val PREVIEW_MULTI_SPACE_REGEX = Regex("\\s+")
-    private val PREVIEW_RICH_TOKEN_REGEX = Regex("(`[^`\\n]+`|\\*\\*[^*\\n]+?\\*\\*|__[^_\\n]+?__|~~[^~\\n]+?~~|\\*[^*\\n]+?\\*)")
+    private val PREVIEW_RICH_TOKEN_REGEX = Regex("(`[^`\\n]+`|\\*\\*[^*\\n]+?\\*\\*|(?<![\\p{L}\\p{N}_])__(?!\\s)[^_\\n]*(?:_(?!_)[^_\\n]*)*?(?<!\\s)__(?![\\p{L}\\p{N}_])|~~[^~\\n]+?~~|\\*[^*\\n]+?\\*|(?<![\\p{L}\\p{N}_])_(?!\\s)[^_\\n]*(?:(?<=[\\p{L}\\p{N}])_(?=[\\p{L}\\p{N}])[^_\\n]*)*?(?<!\\s)_(?![\\p{L}\\p{N}_]))")
     private val CUA_IMAGE_PATH_REGEX = Regex("""(/[^"\s<>]+\.(?:png|jpg|jpeg|webp))""", RegexOption.IGNORE_CASE)
     private val CUA_DATA_URL_REGEX = Regex("""(data:image/[a-zA-Z0-9+.-]+;base64,[A-Za-z0-9+/=]+)""")
 
@@ -722,15 +722,17 @@ object TranscriptNormalizer {
         return count
     }
 
+    private val richPreviewCache = android.util.LruCache<String, ParsedRichPreview>(256)
+
     /**
      * Normalizes block-level Markdown & truncated trailing markers for single-line Bot previews
      * while preserving inline formatting (`**bold**`, `*italic*`, `` `code` ``, `~~strike~~`).
      */
-    fun normalizeInlineRichPreview(raw: String): String {
-        val noThink = stripThinkingTags(raw)
+    fun normalizeInlineRichPreview(raw: String, alreadyStripped: Boolean = false): String {
+        val noThink = if (alreadyStripped) raw else stripThinkingTags(raw)
         if (noThink.isBlank()) return ""
-        var text = noThink
-            .replace(PREVIEW_BR_REGEX, " ")
+        val brNormalized = if (alreadyStripped) noThink else noThink.replace(PREVIEW_BR_REGEX, " ")
+        var text = brNormalized
             .replace(PREVIEW_FENCED_BLOCK_REGEX) { match ->
                 match.value.replace(PREVIEW_FENCE_MARKER_REGEX, " ")
             }
@@ -753,9 +755,42 @@ object TranscriptNormalizer {
             }
             return input
         }
+        fun balanceDoubleUnderscore(input: String): String {
+            var open = false
+            var openIdx = -1
+            var i = 0
+            while (i < input.length) {
+                if (input[i] != '_') {
+                    i++
+                    continue
+                }
+                var runEnd = i
+                while (runEnd < input.length && input[runEnd] == '_') runEnd++
+                if (runEnd - i == 2) {
+                    val prev = input.getOrNull(i - 1)
+                    val next = input.getOrNull(i + 2)
+                    val prevWord = prev != null && (prev.isLetterOrDigit() || prev == '_')
+                    val nextWord = next != null && (next.isLetterOrDigit() || next == '_')
+                    if (!open && !prevWord && next != null && !next.isWhitespace() && next != '_') {
+                        open = true
+                        openIdx = i
+                    } else if (open && prev != null && !prev.isWhitespace() && prev != '_' && !nextWord) {
+                        open = false
+                        openIdx = -1
+                    }
+                }
+                i = runEnd
+            }
+            if (!open) return input
+            return if (openIdx == input.length - 2) {
+                input.dropLast(2).trimEnd()
+            } else {
+                "${input}__"
+            }
+        }
         text = balanceToken(text, "`")
         text = balanceToken(text, "**")
-        text = balanceToken(text, "__")
+        text = balanceDoubleUnderscore(text)
         text = balanceToken(text, "~~")
         return text.trim()
     }
@@ -779,7 +814,8 @@ object TranscriptNormalizer {
                     out.add(RichPreviewToken(RichPreviewSpanKind.BOLD, token.substring(2, token.length - 2)))
                 token.startsWith("~~") && token.endsWith("~~") ->
                     out.add(RichPreviewToken(RichPreviewSpanKind.STRIKE, token.substring(2, token.length - 2)))
-                token.startsWith("*") && token.endsWith("*") && token.length >= 2 ->
+                ((token.startsWith("*") && token.endsWith("*")) ||
+                    (token.startsWith("_") && token.endsWith("_"))) && token.length >= 2 ->
                     out.add(RichPreviewToken(RichPreviewSpanKind.ITALIC, token.substring(1, token.length - 1)))
                 else -> out.add(RichPreviewToken(RichPreviewSpanKind.TEXT, token))
             }
@@ -837,7 +873,7 @@ object TranscriptNormalizer {
             mediaKind = kind,
             mediaCount = count,
             toneTags = tones,
-            body = normalizeInlineRichPreview(rest)
+            body = normalizeInlineRichPreview(rest, alreadyStripped = true)
         )
     }
 
@@ -848,40 +884,57 @@ object TranscriptNormalizer {
         @Suppress("UNUSED_PARAMETER") allAgents: List<AgentSummary>,
         isZh: Boolean
     ): ParsedRichPreview {
-        if (groupKey == HomeGroupKey.PENDING) {
+        val le = agent.lastEntry
+        val cacheKey = buildString {
+            append(agent.id).append('|')
+            append(groupKey.ordinal).append('|')
+            append(if (isZh) '1' else '0').append('|')
+            append(agent.pendingAction?.kind.orEmpty()).append('|')
+            append(le?.kind.orEmpty()).append('|')
+            append(le?.count ?: 0).append('|')
+            append(le?.kinds?.firstOrNull()?.kind.orEmpty()).append('|')
+            append(le?.text.orEmpty()).append('|')
+            append(agent.lastMessagePreview.orEmpty()).append('|')
+            append(agent.title).append('|')
+            append(agent.description)
+        }
+        synchronized(richPreviewCache) {
+            richPreviewCache.get(cacheKey)?.let { return it }
+        }
+        val parsed = if (groupKey == HomeGroupKey.PENDING) {
             val label = when (agent.pendingAction?.kind) {
                 "approval" -> if (isZh) "需要你审批操作" else "Approval required"
                 "question" -> if (isZh) "等待你回答问题" else "Waiting for your answer"
                 else -> if (isZh) "需要你的确认" else "Needs your attention"
             }
-            return ParsedRichPreview(body = label)
+            ParsedRichPreview(body = label)
+        } else if (le != null && le.kind == "attachment") {
+            val count = le.count ?: 1
+            val firstKind = le.kinds.firstOrNull()?.kind ?: "file"
+            val mediaKind = PreviewMediaKind.fromAttachmentKind(firstKind)
+            val rawPrev = agent.lastMessagePreview?.trim().orEmpty()
+            val (_, _, stripped) = stripLeadingMediaPrefix(rawPrev)
+            val noThink = stripThinkingTags(stripped).replace(PREVIEW_BR_REGEX, " ").trimStart()
+            val (tones, rest) = extractLeadingToneTags(noThink)
+            ParsedRichPreview(
+                mediaKind = mediaKind,
+                mediaCount = if (count > 1) count else null,
+                toneTags = tones,
+                body = normalizeInlineRichPreview(rest, alreadyStripped = true)
+            )
+        } else if (le != null && le.kind == "text" && !le.text.isNullOrBlank()) {
+            parseRichPreviewText(le.text)
+        } else {
+            val raw = agent.lastMessagePreview?.takeIf { it.isNotBlank() }
+                ?: agent.title.takeIf { it.isNotBlank() }
+                ?: agent.description.takeIf { it.isNotBlank() }
+                ?: (if (isZh) "开始对话" else "Start a conversation")
+            parseRichPreviewText(raw)
         }
-        val le = agent.lastEntry
-        if (le != null) {
-            if (le.kind == "attachment") {
-                val count = le.count ?: 1
-                val firstKind = le.kinds.firstOrNull()?.kind ?: "file"
-                val mediaKind = PreviewMediaKind.fromAttachmentKind(firstKind)
-                val rawPrev = agent.lastMessagePreview?.trim().orEmpty()
-                val (_, _, stripped) = stripLeadingMediaPrefix(rawPrev)
-                val noThink = stripThinkingTags(stripped).replace(PREVIEW_BR_REGEX, " ").trimStart()
-                val (tones, rest) = extractLeadingToneTags(noThink)
-                return ParsedRichPreview(
-                    mediaKind = mediaKind,
-                    mediaCount = if (count > 1) count else null,
-                    toneTags = tones,
-                    body = normalizeInlineRichPreview(rest)
-                )
-            }
-            if (le.kind == "text" && !le.text.isNullOrBlank()) {
-                return parseRichPreviewText(le.text)
-            }
+        synchronized(richPreviewCache) {
+            richPreviewCache.put(cacheKey, parsed)
         }
-        val raw = agent.lastMessagePreview?.takeIf { it.isNotBlank() }
-            ?: agent.title.takeIf { it.isNotBlank() }
-            ?: agent.description.takeIf { it.isNotBlank() }
-            ?: (if (isZh) "开始对话" else "Start a conversation")
-        return parseRichPreviewText(raw)
+        return parsed
     }
 
     /** Strips raw Markdown syntax for clean single-line previews in Home rows and Search snippets. */

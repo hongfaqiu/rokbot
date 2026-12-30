@@ -192,7 +192,7 @@ export async function handleLocalDevicesAudioVoiceRoutes(ctx: LocalRouteContext)
     let lang = '';
     let audioBuf: Buffer | null = null;
     let mimeType = 'audio/wav';
-    let filename = 'recording.wav';
+    let filename = '';
 
     if (contentType.toLowerCase().includes('multipart/form-data')) {
       const rawBody = await readBody(req, 26 * 1024 * 1024);
@@ -236,7 +236,7 @@ export async function handleLocalDevicesAudioVoiceRoutes(ctx: LocalRouteContext)
       const stt = await transcribeAudio(deps.db.dataDir, {
         audio: audioBuf,
         mimeType,
-        filename,
+        filename: filename || undefined,
         language: lang || undefined,
         fetchImpl: deps.fetchImpl,
       });

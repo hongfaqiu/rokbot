@@ -7,11 +7,14 @@
  * `max_tokens` <-> `max_completion_tokens` 400 fallback, and optional-param auto-strip.
  */
 
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { isOpenRouterBaseUrl } from '../model-catalog.js';
 import {
   canonicalJsonStringify,
+  computeCohortPromptCacheKey,
   computeSessionPromptCacheKey,
+  extractStaticSystemPrompt,
+  isCompactionSummarySystemContent,
   isLoopbackBaseUrl,
   sortToolsDeterministically,
 } from './canonical-json.js';
@@ -21,6 +24,7 @@ import {
   driveSseStream,
   joinUrl,
   makeCallId,
+  parseCompleteToolArgs,
   parseToolArgs,
   pickErrorMessage,
   safeJson,
@@ -75,11 +79,20 @@ function shouldReplayChatReasoning(
 
 function mapMessages(
   messages: ChatMessage[],
-  opts: { model: string; providerId: string; replayReasoning: boolean },
+  opts: {
+    model: string;
+    providerId: string;
+    replayReasoning: boolean;
+    mergeLeadingSystem?: boolean;
+    emitVolatileTailInUser?: boolean;
+  },
 ): Record<string, unknown>[] {
   let lastUserIndex = -1;
   for (let i = messages.length - 1; i >= 0; i--) {
-    if (messages[i]?.role === 'user') {
+    // A progress/verification nudge uses the user role on the wire. It must
+    // not retroactively strip reasoning_content from an already sent prefix.
+    const message = messages[i]!;
+    if (message.role === 'user' && !message.turnContinuation) {
       lastUserIndex = i;
       break;
     }
@@ -87,22 +100,51 @@ function mapMessages(
 
   const skippedToolCalls = new Set<string>();
   const emittedToolCalls = new Set<string>();
+  const pendingVolatile: string[] = [];
   const out: Record<string, unknown>[] = [];
+  const takeVolatileWrapper = (): string | null => {
+    if (pendingVolatile.length === 0) return null;
+    const wrapped = `<system-reminder>\n${pendingVolatile.join('\n\n')}\n</system-reminder>`;
+    pendingVolatile.length = 0;
+    return wrapped;
+  };
 
   for (let msgIndex = 0; msgIndex < messages.length; msgIndex++) {
     const m = messages[msgIndex]!;
     switch (m.role) {
       case 'system':
+        if (
+          opts.emitVolatileTailInUser &&
+          (m.volatileTail === true || isCompactionSummarySystemContent(m.content))
+        ) {
+          if (m.content) pendingVolatile.push(m.content);
+          break;
+        }
+        if (opts.mergeLeadingSystem && out.length > 0 && out.every((prev) => prev.role === 'system')) {
+          const prev = out[out.length - 1]!;
+          if (typeof prev.content === 'string') {
+            prev.content =
+              prev.content && m.content ? `${prev.content}\n\n${m.content}` : prev.content || m.content;
+            break;
+          }
+        }
         out.push({ role: 'system', content: m.content });
         break;
       case 'user': {
+        const wrapped = takeVolatileWrapper();
         if (!m.images || m.images.length === 0) {
-          out.push({ role: 'user', content: m.content });
+          out.push({
+            role: 'user',
+            content: wrapped ? (m.content ? `${wrapped}\n\n${m.content}` : wrapped) : m.content,
+          });
           break;
         }
+        const textParts: string[] = [];
+        if (wrapped) textParts.push(wrapped);
+        if (m.content !== '') textParts.push(m.content);
         const parts: Record<string, unknown>[] = [];
-        if (m.content !== '') {
-          parts.push({ type: 'text', text: m.content });
+        if (textParts.length > 0) {
+          parts.push({ type: 'text', text: textParts.join('\n\n') });
         }
         for (const img of m.images) {
           parts.push({
@@ -114,6 +156,10 @@ function mapMessages(
         break;
       }
       case 'assistant': {
+        const wrapped = takeVolatileWrapper();
+        if (wrapped) {
+          out.push({ role: 'user', content: wrapped });
+        }
         const validCalls = (m.toolCalls ?? []).filter((tc) => {
           if (isValidFunctionName(tc.name)) return true;
           if (tc.id) skippedToolCalls.add(tc.id);
@@ -147,7 +193,11 @@ function mapMessages(
         out.push(rec);
         break;
       }
-      case 'tool':
+      case 'tool': {
+        const wrapped = takeVolatileWrapper();
+        if (wrapped) {
+          out.push({ role: 'user', content: wrapped });
+        }
         if (skippedToolCalls.has(m.toolCallId) || !emittedToolCalls.has(m.toolCallId)) break;
         out.push({
           role: 'tool',
@@ -155,7 +205,12 @@ function mapMessages(
           content: m.content,
         });
         break;
+      }
     }
+  }
+  const trailingWrapped = takeVolatileWrapper();
+  if (trailingWrapped) {
+    out.push({ role: 'user', content: trailingWrapped });
   }
   return out;
 }
@@ -173,6 +228,23 @@ function mapFinishReason(raw: unknown, hasToolCalls: boolean): DoneReason {
     default:
       return hasToolCalls ? 'tool_calls' : 'stop';
   }
+}
+
+function finiteNonNegative(value: unknown): number | undefined {
+  return typeof value === 'number' && Number.isFinite(value) && value >= 0 ? value : undefined;
+}
+
+/** Extract provider/relay-reported USD cost from an OpenAI-compatible usage payload. */
+export function extractReportedUsageCostUsd(raw: Record<string, unknown>): number | undefined {
+  const costDetails =
+    raw.cost_details && typeof raw.cost_details === 'object'
+      ? (raw.cost_details as Record<string, unknown>)
+      : undefined;
+  const upstreamCost = finiteNonNegative(costDetails?.upstream_inference_cost);
+  if ((raw.is_byok === true || costDetails?.is_byok === true) && upstreamCost !== undefined) {
+    return upstreamCost;
+  }
+  return finiteNonNegative(raw.cost) ?? finiteNonNegative(raw.total_cost) ?? upstreamCost;
 }
 
 function parseUsage(raw: Record<string, unknown>): Usage {
@@ -208,6 +280,10 @@ function parseUsage(raw: Record<string, unknown>): Usage {
   if (cacheWrite !== undefined) usage.cacheWrite = cacheWrite;
   if (typeof completionDetails?.reasoning_tokens === 'number') {
     usage.reasoning = completionDetails.reasoning_tokens;
+  }
+  const costUsd = extractReportedUsageCostUsd(raw);
+  if (costUsd !== undefined) {
+    usage.costUsd = costUsd;
   }
   return usage;
 }
@@ -250,11 +326,39 @@ function extractReasoningDelta(container: Record<string, unknown>): string {
 
 class OpenAiChatDecoder implements StreamDecoder {
   finished = false;
+  pendingUsage?: Usage;
   private readonly pendingCalls = new Map<number, PendingToolCall>();
   private readonly thinkSplitter = new ThinkTagSplitter();
   private finishReason: unknown;
+  private toolCallStartEmitted = false;
+  private pendingToolCallStartName?: string;
 
   constructor(private readonly providerId: string) {}
+
+  consumeStartedToolCallName(): string | undefined {
+    const name = this.pendingToolCallStartName;
+    this.pendingToolCallStartName = undefined;
+    return name;
+  }
+
+  private mergePendingUsage(next: Usage): void {
+    if (!this.pendingUsage) {
+      this.pendingUsage = next;
+      return;
+    }
+    const cacheRead = next.cacheRead ?? this.pendingUsage.cacheRead;
+    const cacheWrite = next.cacheWrite ?? this.pendingUsage.cacheWrite;
+    const reasoning = next.reasoning ?? this.pendingUsage.reasoning;
+    const costUsd = next.costUsd ?? this.pendingUsage.costUsd;
+    this.pendingUsage = {
+      input: next.input || this.pendingUsage.input,
+      output: next.output || this.pendingUsage.output,
+      ...(cacheRead !== undefined ? { cacheRead } : {}),
+      ...(cacheWrite !== undefined ? { cacheWrite } : {}),
+      ...(reasoning !== undefined ? { reasoning } : {}),
+      ...(costUsd !== undefined ? { costUsd } : {}),
+    };
+  }
 
   push(ev: SseEvent): StreamEvent[] {
     const trimmed = ev.data.trim();
@@ -341,7 +445,7 @@ class OpenAiChatDecoder implements StreamDecoder {
           out.push({ type: 'text', delta: delta.refusal });
         }
 
-        if (Array.isArray(delta.tool_calls)) {
+        if (Array.isArray(delta.tool_calls) && delta.tool_calls.length > 0) {
           for (const item of delta.tool_calls) {
             if (!item || typeof item !== 'object') continue;
             const tc = item as Record<string, unknown>;
@@ -371,6 +475,17 @@ class OpenAiChatDecoder implements StreamDecoder {
               if (typeof fn.name === 'string' && fn.name) acc.name += fn.name;
               if (typeof fn.arguments === 'string') acc.args += fn.arguments;
             }
+            if (
+              !this.toolCallStartEmitted &&
+              acc.name &&
+              (acc.args.length > 0 || !'SendToUser'.startsWith(acc.name))
+            ) {
+              for (const part of this.thinkSplitter.finish()) {
+                out.push(part);
+              }
+              this.toolCallStartEmitted = true;
+              this.pendingToolCallStartName = acc.name;
+            }
           }
         }
       }
@@ -381,7 +496,9 @@ class OpenAiChatDecoder implements StreamDecoder {
     }
 
     if (chunk.usage && typeof chunk.usage === 'object') {
-      out.push({ type: 'usage', usage: parseUsage(chunk.usage as Record<string, unknown>) });
+      // Streaming usage chunks are cumulative within one request; defer emitting
+      // until finish (or late error via sse-lines.ts) so Host never double-counts.
+      this.mergePendingUsage(parseUsage(chunk.usage as Record<string, unknown>));
     }
 
     return out;
@@ -390,23 +507,30 @@ class OpenAiChatDecoder implements StreamDecoder {
   finish(): { events: StreamEvent[]; stopReason: DoneReason } {
     const sorted = [...this.pendingCalls.values()].sort((a, b) => a.index - b.index);
     const events: StreamEvent[] = [...this.thinkSplitter.finish()];
+    let hasToolCalls = false;
     for (const tc of sorted) {
+      const args = this.finishReason === 'length' ? parseCompleteToolArgs(tc.args) : parseToolArgs(tc.args);
+      if (!args) continue;
       if (!isValidFunctionName(tc.name)) {
         throw new ProviderError('Model response included an invalid function name', 502, false, this.providerId);
       }
+      hasToolCalls = true;
       events.push({
         type: 'tool-call',
         call: {
           id: tc.id || makeCallId(),
           name: tc.name,
-          arguments: parseToolArgs(tc.args),
+          arguments: args,
           ...(tc.extraContent ? { extraContent: tc.extraContent } : {}),
         },
       });
     }
+    if (this.pendingUsage) {
+      events.push({ type: 'usage', usage: this.pendingUsage });
+    }
     return {
       events,
-      stopReason: mapFinishReason(this.finishReason, events.length > 0),
+      stopReason: mapFinishReason(this.finishReason, hasToolCalls),
     };
   }
 }
@@ -449,18 +573,54 @@ export function createOpenAiChatProvider(
       const isDeepSeek = /deepseek/i.test(req.model);
       const isClaudeModel = /claude/i.test(req.model);
 
-      const sysJoined = req.messages
-        .filter((m): m is Extract<ChatMessage, { role: 'system' }> => m.role === 'system' && Boolean(m.content))
-        .map((m) => m.content)
-        .join('\n\n');
+      const staticSys = extractStaticSystemPrompt(req.messages);
       const firstUser = req.messages.find((m): m is Extract<ChatMessage, { role: 'user' }> => m.role === 'user');
+      const tenantKey =
+        typeof req.metadata?.tenantKey === 'string' && req.metadata.tenantKey.trim()
+          ? req.metadata.tenantKey.trim()
+          : typeof req.metadata?.userId === 'string' && req.metadata.userId.trim()
+            ? req.metadata.userId.trim()
+            : '';
       const hasAgentId =
         typeof req.metadata?.agentId === 'string' && req.metadata.agentId.trim().length > 0;
-      const sessionKey =
-        hasAgentId || (isCursor && req.promptCache)
+      const reqScenario = typeof req.metadata?.scenario === 'string' ? req.metadata.scenario : '';
+      const isCohortEligibleScenario = !reqScenario || reqScenario === 'chat' || reqScenario === 'voiceCall';
+      const isIsolatedWorker =
+        typeof req.metadata?.subagentId === 'string' &&
+        req.metadata.subagentId.trim().length > 0 &&
+        req.metadata?.forkShareParentCache !== true;
+      const useCohortKey =
+        Boolean(req.promptCache) &&
+        process.env.ROKBOT_COHORT_CACHE_KEY !== '0' &&
+        tenantKey.length > 0 &&
+        req.metadata?.sidecar !== true &&
+        !isIsolatedWorker &&
+        isCohortEligibleScenario &&
+        !isLoopback &&
+        !isGeminiOpenAi &&
+        !isCursor &&
+        !isGitHubCopilot &&
+        staticSys.length >= 512;
+      const mappedTools =
+        req.tools && req.tools.length > 0
+          ? sortToolsDeterministically(req.tools, req.toolOrder).map((t) => ({
+              type: 'function',
+              function: {
+                name: t.name,
+                description: t.description,
+                parameters: t.parameters,
+              },
+            }))
+          : undefined;
+      const toolsDigest = mappedTools
+        ? createHash('sha256').update(JSON.stringify(mappedTools)).digest('hex').slice(0, 24)
+        : undefined;
+      const sessionKey = useCohortKey
+        ? computeCohortPromptCacheKey(req.model, staticSys, req.metadata, toolsDigest)
+        : hasAgentId || (isCursor && req.promptCache)
           ? computeSessionPromptCacheKey(
               req.model,
-              sysJoined || undefined,
+              staticSys || undefined,
               firstUser?.content ?? undefined,
               req.metadata,
             )
@@ -532,10 +692,14 @@ export function createOpenAiChatProvider(
       };
 
       const buildPayload = (): Record<string, unknown> => {
+        const mergeLeadingSystem =
+          !req.promptCache || adaptation.dropped.has('multiple_system_messages');
         const mappedMessages = mapMessages(req.messages, {
           model: req.model,
           providerId: cfg.id,
           replayReasoning: !adaptation.stripReasoning,
+          mergeLeadingSystem,
+          emitVolatileTailInUser: Boolean(req.promptCache),
         });
         if (
           req.promptCache &&
@@ -557,7 +721,7 @@ export function createOpenAiChatProvider(
               const m = mappedMessages[i]!;
               if (m.role !== 'user' && m.role !== 'tool') continue;
               if (typeof m.content !== 'string' || !m.content.trim()) continue;
-              if (/^\s*<(?:system-reminder|system-message)>/i.test(m.content)) continue;
+              if (/^\s*<(?:system-reminder|system-message)>[\s\S]*<\/(?:system-reminder|system-message)>\s*$/i.test(m.content)) continue;
               m.content = [
                 { type: 'text', text: m.content, cache_control: { type: 'ephemeral' } },
               ];
@@ -572,44 +736,36 @@ export function createOpenAiChatProvider(
           stream_options: { include_usage: true },
         };
 
-        const mappedTools =
-          req.tools && req.tools.length > 0
-            ? sortToolsDeterministically(req.tools).map((t) => ({
-                type: 'function',
-                function: {
-                  name: t.name,
-                  description: t.description,
-                  parameters: t.parameters,
-                },
-              }))
-            : undefined;
-        if (mappedTools) {
-          payload.tools = mappedTools;
-        }
-
         const useCopilotClaudeCache =
           isGitHubCopilot &&
           Boolean(req.promptCache) &&
           isClaudeModel &&
           !adaptation.dropped.has('copilot_cache_control');
 
+        if (mappedTools) {
+          payload.tools =
+            useCopilotClaudeCache && mappedTools.length > 0
+              ? mappedTools.map((tool, idx) =>
+                  idx === mappedTools.length - 1 ? { ...tool, copilot_cache_control: { type: 'ephemeral' } } : tool,
+                )
+              : mappedTools;
+        }
+
         if (useCopilotClaudeCache) {
-          let lastSysIdx = -1;
+          let firstSysIdx = -1;
           let lastNonSysIdx = -1;
           for (let i = 0; i < mappedMessages.length; i++) {
-            if (mappedMessages[i]?.role === 'system') lastSysIdx = i;
-            else lastNonSysIdx = i;
+            if (mappedMessages[i]?.role === 'system') {
+              if (firstSysIdx < 0) firstSysIdx = i;
+            } else {
+              lastNonSysIdx = i;
+            }
           }
-          if (lastSysIdx >= 0) {
-            mappedMessages[lastSysIdx]!.copilot_cache_control = { type: 'ephemeral' };
+          if (firstSysIdx >= 0) {
+            mappedMessages[firstSysIdx]!.copilot_cache_control = { type: 'ephemeral' };
           }
           if (lastNonSysIdx >= 0) {
             mappedMessages[lastNonSysIdx]!.copilot_cache_control = { type: 'ephemeral' };
-          }
-          if (mappedTools && mappedTools.length > 0) {
-            (mappedTools[mappedTools.length - 1] as Record<string, unknown>).copilot_cache_control = {
-              type: 'ephemeral',
-            };
           }
         }
 
@@ -646,6 +802,25 @@ export function createOpenAiChatProvider(
       };
 
       const fallbacks = [
+        {
+          name: 'merge consecutive leading system messages',
+          applies: (err: ProviderError, body: Record<string, unknown>) => {
+            if (err.status !== 400 || adaptation.dropped.has('multiple_system_messages')) return false;
+            const msgs = Array.isArray(body.messages) ? (body.messages as Record<string, unknown>[]) : [];
+            let leadingSystemCount = 0;
+            for (const m of msgs) {
+              if (m.role === 'system') leadingSystemCount += 1;
+              else break;
+            }
+            if (leadingSystemCount < 2) return false;
+            return /only.*one.*system|multiple.*system|consecutive.*system|system.*must.*be.*first/i.test(
+              `${err.param ?? ''} ${err.message}`,
+            );
+          },
+          apply: () => {
+            adaptation.dropped.add('multiple_system_messages');
+          },
+        },
         {
           name: 'drop copilot_cache_control',
           applies: (err: ProviderError, body: Record<string, unknown>) => {
@@ -726,6 +901,7 @@ export function createOpenAiChatProvider(
           fallbacks,
           signal: req.signal,
           idleTimeoutMs: req.idleTimeoutMs,
+          onToolCallStart: req.onToolCallStart,
         },
         new OpenAiChatDecoder(cfg.id),
       );

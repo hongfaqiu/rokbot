@@ -10,6 +10,8 @@ import androidx.room.PrimaryKey
 import androidx.room.Query
 import androidx.room.Room
 import androidx.room.RoomDatabase
+import androidx.room.migration.Migration
+import androidx.sqlite.db.SupportSQLiteDatabase
 import dev.rokbot.app.data.model.AgentSummary
 import dev.rokbot.app.data.model.HostSettings
 import dev.rokbot.app.data.model.SavedAccountRecord
@@ -109,7 +111,8 @@ data class OutboxItemEntity(
     val nextAttemptAt: Long,
     val lastError: String?,
     val permanentFailure: Boolean,
-    val createdAt: Long
+    val createdAt: Long,
+    val replyTo: String? = null
 )
 
 @Entity(tableName = "section_collapse")
@@ -216,7 +219,7 @@ interface SectionCollapseDao {
         OutboxItemEntity::class,
         SectionCollapseEntity::class
     ],
-    version = 1,
+    version = 2,
     exportSchema = true
 )
 abstract class LocalCacheDb : RoomDatabase() {
@@ -234,13 +237,20 @@ abstract class LocalCacheDb : RoomDatabase() {
         @Volatile
         private var instance: LocalCacheDb? = null
 
+        val MIGRATION_1_2 = object : Migration(1, 2) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE outbox ADD COLUMN replyTo TEXT")
+            }
+        }
+
         fun getInstance(context: Context): LocalCacheDb {
             return instance ?: synchronized(this) {
                 instance ?: Room.databaseBuilder(
                     context.applicationContext,
                     LocalCacheDb::class.java,
                     "rokbot_native_cache.db"
-                ).fallbackToDestructiveMigration(dropAllTables = true)
+                ).addMigrations(MIGRATION_1_2)
+                    .fallbackToDestructiveMigration(dropAllTables = true)
                     .build()
                     .also { instance = it }
             }
@@ -625,11 +635,43 @@ object ChatReadStateStore {
         synchronized(lock) {
             val map = readMapLocked(context, hostId)
             val prev = map[agentId] ?: PersistedChatPosition()
-            val next = transform(prev).copy(updatedAtMs = System.currentTimeMillis())
+            val transformed = transform(prev)
+            if (transformed == prev) {
+                return prev
+            }
+            val next = transformed.copy(updatedAtMs = System.currentTimeMillis())
             map.remove(agentId)
             map[agentId] = next
             writeMapLocked(context, hostId, map)
             return next
+        }
+    }
+
+    fun updateBatch(
+        context: Context,
+        hostId: String,
+        agentIds: Collection<String>,
+        transform: (String, PersistedChatPosition) -> PersistedChatPosition
+    ): Int {
+        if (agentIds.isEmpty()) return 0
+        synchronized(lock) {
+            val map = readMapLocked(context, hostId)
+            val now = System.currentTimeMillis()
+            var changed = 0
+            for (agentId in agentIds) {
+                if (agentId.isBlank()) continue
+                val prev = map[agentId] ?: PersistedChatPosition()
+                val transformed = transform(agentId, prev)
+                if (transformed != prev) {
+                    map.remove(agentId)
+                    map[agentId] = transformed.copy(updatedAtMs = now)
+                    changed++
+                }
+            }
+            if (changed > 0) {
+                writeMapLocked(context, hostId, map)
+            }
+            return changed
         }
     }
 

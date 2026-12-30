@@ -1,7 +1,15 @@
 import { randomUUID } from 'node:crypto';
-import type { HostDatabase } from './db.js';
+import type { AgentTaskRow } from './db-types.js';
+import type { BoundOperation, JsonScopes, SqliteStore } from './repos/context.js';
+import type { getTranscriptTail } from './repos/transcript.js';
 
-type Task = ReturnType<HostDatabase['listAgentTasks']>[number];
+type HarmonyRunReader = SqliteStore & Pick<JsonScopes, 'getJsonScope'>;
+
+interface HarmonyRunStore extends SqliteStore, JsonScopes {
+  getTranscriptTail: BoundOperation<typeof getTranscriptTail>;
+  listAgentTasks(agentId: string): AgentTaskRow[];
+}
+
 type Step = { title: string; status: 'pending' | 'in_progress' | 'completed' };
 export type HarmonyRunOutcome = 'completed' | 'incomplete' | 'interrupted' | 'failed';
 export interface HarmonyRun {
@@ -17,7 +25,7 @@ export interface HarmonyRun {
 
 export const harmonyRunScope = (agentId: string) => `harmony:runs:${agentId}`;
 
-export function hasHarmonyDevice(db: HostDatabase, ownerId: string): boolean {
+export function hasHarmonyDevice(db: SqliteStore, ownerId: string): boolean {
   return Boolean(db.db.prepare(
     "SELECT 1 FROM devices JOIN users ON users.id = devices.user_id " +
     "WHERE devices.user_id = ? AND revoked_at_ms IS NULL " +
@@ -26,16 +34,16 @@ export function hasHarmonyDevice(db: HostDatabase, ownerId: string): boolean {
   ).get(ownerId));
 }
 
-export function recentHarmonyRuns(db: HostDatabase, agentId: string) {
+export function recentHarmonyRuns(db: HarmonyRunReader, agentId: string) {
   return db.getJsonScope<HarmonyRun[]>(harmonyRunScope(agentId), []);
 }
 
-function runTasks(tasks: Task[], run: HarmonyRun) {
+function runTasks(tasks: AgentTaskRow[], run: HarmonyRun) {
   return tasks.filter((task) => task.updatedAtMs >= run.startedAtMs &&
     (run.endedAtMs === undefined || task.updatedAtMs <= run.endedAtMs));
 }
 
-function runSteps(tasks: Task[]): Step[] {
+function runSteps(tasks: AgentTaskRow[]): Step[] {
   return tasks.filter((task) => task.status !== 'canceled').slice(0, 40).map((task) => ({
     title: task.title,
     status: task.done || task.status === 'done' ? 'completed' : task.status === 'in_progress' ? 'in_progress' : 'pending',
@@ -43,7 +51,7 @@ function runSteps(tasks: Task[]): Step[] {
 }
 
 export function recordHarmonyRunState(
-  db: HostDatabase, ownerId: string, agentId: string, running: boolean, outcome?: HarmonyRunOutcome,
+  db: HarmonyRunStore, ownerId: string, agentId: string, running: boolean, outcome?: HarmonyRunOutcome,
 ) {
   if (!hasHarmonyDevice(db, ownerId)) return;
   const runs = recentHarmonyRuns(db, agentId);
@@ -69,7 +77,7 @@ export function recordHarmonyRunState(
   }
 }
 
-export function harmonyRunSnapshot(db: HostDatabase, ownerId: string, agentId: string, tasks: Task[]) {
+export function harmonyRunSnapshot(db: HarmonyRunReader, ownerId: string, agentId: string, tasks: AgentTaskRow[]) {
   if (!hasHarmonyDevice(db, ownerId)) return {};
   const latest = recentHarmonyRuns(db, agentId)[0];
   if (!latest) return {};

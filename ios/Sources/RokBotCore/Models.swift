@@ -821,16 +821,41 @@ public enum PreviewRichParser {
         return (tags, rest)
     }
 
+    private final class ParsedBox: NSObject {
+        let source: String
+        let value: ParsedRichPreview
+        init(source: String, value: ParsedRichPreview) {
+            self.source = source
+            self.value = value
+        }
+    }
+
+    nonisolated(unsafe) private static let parseCache: NSCache<NSString, ParsedBox> = {
+        let c = NSCache<NSString, ParsedBox>()
+        c.countLimit = 512
+        return c
+    }()
+
     public static func parse(_ raw: String) -> ParsedRichPreview {
+        let cacheKey: NSString? = raw.utf8.count <= 8_000
+            ? "\(raw.utf8.count):\(MarkdownBlockParser.fastHash64(raw))" as NSString
+            : nil
+        if let cacheKey, let hit = parseCache.object(forKey: cacheKey), hit.source == raw {
+            return hit.value
+        }
         let stripped = stripLeadingMediaPrefix(raw)
         let normalizedPre = PreviewMarkdownRegexCache.apply(PreviewMarkdownRegexCache.preStripSpecs, to: stripped.rest)
         let (tones, bodyRaw) = extractLeadingToneTags(normalizedPre)
-        return ParsedRichPreview(
+        let parsed = ParsedRichPreview(
             mediaKind: stripped.kind,
             mediaCount: stripped.count,
             toneTags: tones,
             body: bodyRaw.normalizedRichPreviewMarkdown
         )
+        if let cacheKey {
+            parseCache.setObject(ParsedBox(source: raw, value: parsed), forKey: cacheKey)
+        }
+        return parsed
     }
 }
 
@@ -913,9 +938,47 @@ extension String {
             return input + marker
         }
 
+        func balanceDoubleUnderscore(_ input: String) -> String {
+            let chars = Array(input)
+            func isWordOrUnderscore(_ ch: Character?) -> Bool {
+                guard let ch else { return false }
+                return ch.isLetter || ch.isNumber || ch == "_"
+            }
+            var open = false
+            var openIdx = -1
+            var i = 0
+            while i < chars.count {
+                if chars[i] != "_" {
+                    i += 1
+                    continue
+                }
+                var runEnd = i
+                while runEnd < chars.count && chars[runEnd] == "_" {
+                    runEnd += 1
+                }
+                if runEnd - i == 2 {
+                    let prev: Character? = i > 0 ? chars[i - 1] : nil
+                    let next: Character? = i + 2 < chars.count ? chars[i + 2] : nil
+                    if !open && !isWordOrUnderscore(prev), let next, !next.isWhitespace, next != "_" {
+                        open = true
+                        openIdx = i
+                    } else if open, let prev, !prev.isWhitespace, prev != "_", !isWordOrUnderscore(next) {
+                        open = false
+                        openIdx = -1
+                    }
+                }
+                i = runEnd
+            }
+            guard open else { return input }
+            if openIdx == chars.count - 2 {
+                return String(input.dropLast(2)).trimmingCharacters(in: .whitespaces)
+            }
+            return input + "__"
+        }
+
         text = balance(text, marker: "`")
         text = balance(text, marker: "**")
-        text = balance(text, marker: "__")
+        text = balanceDoubleUnderscore(text)
         text = balance(text, marker: "~~")
         return text.trimmingCharacters(in: .whitespacesAndNewlines)
     }
@@ -4237,6 +4300,7 @@ public struct SuggestionSettings: Sendable, Hashable, Codable {
     public var completionEnabled: Bool
     public var learningEnabled: Bool
     public var localCompletionEnabled: Bool
+    public var displayStyle: String
     public var quickPhrases: [QuickPhrase]
     public var updatedAt: FlexibleTimestamp?
 
@@ -4246,6 +4310,7 @@ public struct SuggestionSettings: Sendable, Hashable, Codable {
         completionEnabled: Bool = true,
         learningEnabled: Bool = true,
         localCompletionEnabled: Bool = true,
+        displayStyle: String = "popover",
         quickPhrases: [QuickPhrase] = [],
         updatedAt: FlexibleTimestamp? = nil
     ) {
@@ -4254,6 +4319,7 @@ public struct SuggestionSettings: Sendable, Hashable, Codable {
         self.completionEnabled = completionEnabled
         self.learningEnabled = learningEnabled
         self.localCompletionEnabled = localCompletionEnabled
+        self.displayStyle = displayStyle == "strip" ? "strip" : "popover"
         self.quickPhrases = quickPhrases
         self.updatedAt = updatedAt
     }
@@ -4265,13 +4331,14 @@ public struct SuggestionSettings: Sendable, Hashable, Codable {
             completionEnabled: json["completionEnabled"]?.bool ?? true,
             learningEnabled: json["learningEnabled"]?.bool ?? true,
             localCompletionEnabled: json["localCompletionEnabled"]?.bool ?? true,
+            displayStyle: json["displayStyle"]?.text == "strip" ? "strip" : "popover",
             quickPhrases: (json["quickPhrases"]?.array ?? []).compactMap(QuickPhrase.init(json:)),
             updatedAt: FlexibleTimestamp(json: json["updatedAt"])
         )
     }
 
     enum CodingKeys: String, CodingKey {
-        case enabled, aiEnabled, completionEnabled, learningEnabled, localCompletionEnabled, quickPhrases, updatedAt
+        case enabled, aiEnabled, completionEnabled, learningEnabled, localCompletionEnabled, displayStyle, quickPhrases, updatedAt
     }
 
     public init(from decoder: Decoder) throws {
@@ -4282,6 +4349,7 @@ public struct SuggestionSettings: Sendable, Hashable, Codable {
             completionEnabled: try c.decodeIfPresent(Bool.self, forKey: .completionEnabled) ?? true,
             learningEnabled: try c.decodeIfPresent(Bool.self, forKey: .learningEnabled) ?? true,
             localCompletionEnabled: try c.decodeIfPresent(Bool.self, forKey: .localCompletionEnabled) ?? true,
+            displayStyle: try c.decodeIfPresent(String.self, forKey: .displayStyle) ?? "popover",
             quickPhrases: try c.decodeIfPresent([QuickPhrase].self, forKey: .quickPhrases) ?? [],
             updatedAt: try c.decodeIfPresent(FlexibleTimestamp.self, forKey: .updatedAt)
         )

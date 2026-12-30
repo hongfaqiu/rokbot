@@ -20,6 +20,7 @@ import {
   type ProviderAdaptationState,
   type ProviderErrorDetails,
   type StreamEvent,
+  type Usage,
 } from './types.js';
 
 export const MAX_SSE_EVENT_CHARS = 16 * 1024 * 1024;
@@ -265,6 +266,10 @@ export interface StreamDecoder {
   push(ev: SseEvent): StreamEvent[];
   /** True once the decoder saw the format's terminal event; the driver stops reading. */
   readonly finished: boolean;
+  /** Latest cumulative usage, if the adapter defers emitting it until finish. */
+  readonly pendingUsage?: Usage;
+  /** Optional hook returning the tool name once when the first tool call begins streaming. */
+  consumeStartedToolCallName?(): string | undefined;
   /** Trailing events (e.g. pending tool calls) and the final stop reason. */
   finish(): { events: StreamEvent[]; stopReason: DoneReason };
 }
@@ -289,6 +294,7 @@ export interface DriveOptions {
   signal?: AbortSignal;
   idleTimeoutMs?: number;
   onResponseHeaders?: (headers: Headers, status: number) => void;
+  onToolCallStart?: (name?: string) => void;
 }
 
 export function joinUrl(baseUrl: string, path: string): string {
@@ -395,12 +401,16 @@ export function safeJson(text: string): unknown {
   }
 }
 
+/** A truncated stream can contain an empty placeholder or a JSON fragment. */
+export function parseCompleteToolArgs(raw: string): Record<string, unknown> | undefined {
+  const v = safeJson(raw);
+  if (v && typeof v === 'object' && !Array.isArray(v)) return v as Record<string, unknown>;
+}
+
 /** Parses tool-call arguments; falls back to `{ _raw }` when the JSON is invalid or not an object. */
 export function parseToolArgs(raw: string): Record<string, unknown> {
   if (raw.trim() === '') return {};
-  const v = safeJson(raw);
-  if (v && typeof v === 'object' && !Array.isArray(v)) return v as Record<string, unknown>;
-  return { _raw: raw };
+  return parseCompleteToolArgs(raw) ?? { _raw: raw };
 }
 
 let idCounter = 0;
@@ -437,6 +447,7 @@ export async function* driveSseStream(opts: DriveOptions, decoder: StreamDecoder
   const idleTimeoutMs = opts.idleTimeoutMs ?? 90_000;
 
   let res: Response | undefined;
+  let completed: ReturnType<StreamDecoder['finish']>;
   let activeAttemptController: AbortController | null = null;
   let activeIdleTimer: ReturnType<typeof setTimeout> | null = null;
   let activeOnCallerAbort: (() => void) | null = null;
@@ -611,9 +622,19 @@ export async function* driveSseStream(opts: DriveOptions, decoder: StreamDecoder
       })) {
         if (streamController.signal.aborted) break;
         for (const out of decoder.push(ev)) yield out;
+        const startedName = decoder.consumeStartedToolCallName?.();
+        if (startedName !== undefined) opts.onToolCallStart?.(startedName);
         if (decoder.finished) break;
       }
+      if (signal?.aborted) {
+        yield cancelled;
+        return;
+      }
+      streamController.signal.throwIfAborted();
+      completed = decoder.finish();
     } catch (e) {
+      // Keep measured usage after a late failure without flushing partial tools.
+      if (decoder.pendingUsage && !signal?.aborted) yield { type: 'usage', usage: decoder.pendingUsage };
       if (e instanceof ProviderError) throw e;
       if (idleTimedOut && !signal?.aborted) {
         throw new ProviderError(`Stream idle timeout after ${idleTimeoutMs}ms`, 504, true, providerId);
@@ -624,19 +645,11 @@ export async function* driveSseStream(opts: DriveOptions, decoder: StreamDecoder
       }
       throw new ProviderError(`Stream error: ${describe(e)}`, null, true, providerId);
     }
-
-    if (idleTimedOut && !signal?.aborted) {
-      throw new ProviderError(`Stream idle timeout after ${idleTimeoutMs}ms`, 504, true, providerId);
-    }
-    if (signal?.aborted) {
-      yield cancelled;
-      return;
-    }
   } finally {
     clearAttemptGuards();
     activeAttemptController = null;
   }
-  const { events, stopReason } = decoder.finish();
+  const { events, stopReason } = completed;
   for (const ev of events) yield ev;
   yield { type: 'done', stopReason };
 }

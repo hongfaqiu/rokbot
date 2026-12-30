@@ -1,5 +1,6 @@
 import { createHash } from 'node:crypto';
-import type { BoxClientLike } from '../../box/host-local-box.js';
+import { HostLocalBoxClient, type BoxClientLike } from '../../box/host-local-box.js';
+import { resolveHostSandboxMode } from '../../box/os-sandbox.js';
 import type { HostDatabase, TurnFileSnapshotRow } from '../../storage/db.js';
 import { uuid } from '../../util/ids.js';
 
@@ -9,6 +10,7 @@ export interface FileObservation {
   size?: number;
   mtimeMs?: number;
   observedAtMs: number;
+  partial?: boolean;
 }
 
 export interface WriteCheckResult {
@@ -44,10 +46,9 @@ export function isNotFoundBoxError(err: unknown): boolean {
  * externally since the agent last read them.
  *
  * Anti-friction rule:
- * - Creating a brand-new file (`!currentState.existed`) is ALWAYS permitted without prior read.
+ * - Creating a brand-new file does not need a prior read. An explicit digest requires an existing file.
  * - `requireReadBeforeEdit` defaults to `false` unless `ROKBOT_REQUIRE_READ_BEFORE_EDIT=1`.
- * - Optimistic conflict detection ALWAYS runs when a file was previously observed or
- *   when `expectedSha256` is explicitly provided.
+ * - `force` may override stale/read-first policy, never an explicit `expectedSha256`.
  */
 export class FileObservationGuard {
   private readonly byAgent = new Map<string, Map<string, FileObservation>>();
@@ -55,7 +56,7 @@ export class FileObservationGuard {
   observe(
     agentId: string,
     filePath: string,
-    meta: { sha256?: string; size?: number; mtimeMs?: number },
+    meta: { sha256?: string; size?: number; mtimeMs?: number; partial?: boolean },
   ): void {
     const key = normalizeObservedPath(filePath);
     if (!key) return;
@@ -64,10 +65,14 @@ export class FileObservationGuard {
       map = new Map<string, FileObservation>();
       this.byAgent.set(agentId, map);
     }
+    // A range read only hashes that chunk. It must not replace an earlier
+    // whole-file observation (or masquerade as one when editing).
+    if (meta.partial && map.get(key)?.sha256) return;
     map.delete(key);
     map.set(key, {
       path: key,
-      sha256: meta.sha256,
+      sha256: meta.partial ? undefined : meta.sha256,
+      ...(meta.partial ? { partial: true } : {}),
       size: meta.size,
       mtimeMs: meta.mtimeMs,
       observedAtMs: Date.now(),
@@ -87,29 +92,34 @@ export class FileObservationGuard {
   checkWriteAllowed(
     agentId: string,
     filePath: string,
-    currentState: { existed: boolean; sha256?: string },
-    opts: { force?: boolean; expectedSha256?: string; requireReadBeforeEdit?: boolean } = {},
+    currentState: { existed: boolean; sha256?: string; eof?: boolean },
+    opts: { force?: boolean; expectedSha256?: unknown; requireReadBeforeEdit?: boolean } = {},
   ): WriteCheckResult {
-    // Creating a brand-new file never requires a prior read.
-    if (!currentState.existed) {
-      return { ok: true };
+    // filePath may be a private canonical Host path. The call or batch
+    // index already identifies the target in model-visible diagnostics.
+    // An explicit digest is a precondition even for forced writes and creates.
+    // Reject unverifiable hashes, including digests of partial reads.
+    if (opts.expectedSha256 !== undefined) {
+      const expected = typeof opts.expectedSha256 === 'string' ? opts.expectedSha256.trim().toLowerCase() : '';
+      if (!currentState.existed || currentState.eof === false || !/^[a-f0-9]{64}$/.test(expected) ||
+          expected !== currentState.sha256) {
+        return {
+          ok: false,
+          code: 'CONFLICT',
+          error: 'expectedSha256 must match the original whole file. Re-read before editing.',
+        };
+      }
     }
-    if (opts.force === true) {
-      return { ok: true };
-    }
-    if (
-      opts.expectedSha256 &&
-      currentState.sha256 &&
-      currentState.sha256 !== opts.expectedSha256
-    ) {
-      return {
-        ok: false,
-        code: 'CONFLICT',
-        error: `Expected sha256 ${opts.expectedSha256.slice(0, 12)} but current file hash is ${currentState.sha256.slice(0, 12)} for ${filePath}. Re-read before editing or pass force=true.`,
-      };
-    }
+    if (!currentState.existed || opts.force === true) return { ok: true };
 
     const observed = this.getObservation(agentId, filePath);
+    if (observed?.partial) {
+      return {
+        ok: false,
+        code: 'READ_BEFORE_EDIT',
+        error: 'Only part of the file was read. Read the whole file before editing.',
+      };
+    }
     if (
       observed &&
       observed.sha256 &&
@@ -119,7 +129,7 @@ export class FileObservationGuard {
       return {
         ok: false,
         code: 'STALE_OBSERVATION',
-        error: `File was modified externally since last read (${filePath}). Re-read with box_read_file before writing or pass force=true.`,
+        error: 'File was modified externally since last read. Re-read with box_read_file before writing.',
       };
     }
 
@@ -129,7 +139,7 @@ export class FileObservationGuard {
       return {
         ok: false,
         code: 'READ_BEFORE_EDIT',
-        error: `Existing file must be read with box_read_file before overwriting (${filePath}), or pass force=true.`,
+        error: 'Existing file must be read with box_read_file before overwriting.',
       };
     }
 
@@ -182,6 +192,7 @@ export async function capturePreWriteSnapshot(
     requestId: string;
     filePath: string;
     afterSha256?: string;
+    workspaceOnly?: boolean;
     preReadState?: { existed: boolean; data?: Buffer; sha256?: string; eof?: boolean };
     maxSnapshotBytes?: number;
   },
@@ -200,6 +211,7 @@ export async function capturePreWriteSnapshot(
       agentId: params.agentId,
       requestId: params.requestId,
       filePath: params.filePath,
+      workspaceOnly: params.workspaceOnly,
       existed: state.existed,
       beforeContentB64: state.existed && state.data ? state.data.toString('base64') : null,
       beforeSha256: state.existed ? (state.sha256 ?? null) : null,
@@ -236,9 +248,9 @@ export async function rollbackSnapshotsForRequests(
   const earliestByPath = new Map<string, TurnFileSnapshotRow>();
   for (const snap of snapshots) {
     const key = normalizeObservedPath(snap.filePath);
-    if (!earliestByPath.has(key)) {
-      earliestByPath.set(key, snap);
-    }
+    const earliest = earliestByPath.get(key);
+    if (!earliest) earliestByPath.set(key, snap);
+    else if (snap.workspaceOnly) earliest.workspaceOnly = true;
   }
 
   const restored: string[] = [];
@@ -249,6 +261,12 @@ export async function rollbackSnapshotsForRequests(
   const targets = [...earliestByPath.values()].reverse();
   for (const snap of targets) {
     try {
+      // A later undo must preserve the original workspace boundary, even if
+      // the agent has since rebound to a different Host root or a remote box.
+      if (snap.workspaceOnly && (
+        !(client instanceof HostLocalBoxClient) || resolveHostSandboxMode() === 'read-only' ||
+        client.resolveWorkspaceFile(snap.filePath) !== snap.filePath
+      )) throw new Error('Original writable Host workspace is required to undo this batch');
       if (snap.existed) {
         await client.writeFileChunk({
           path: snap.filePath,
@@ -257,11 +275,16 @@ export async function rollbackSnapshotsForRequests(
           truncate: true,
           mkdirs: true,
           final: true,
+          ...(snap.workspaceOnly ? { workspaceOnly: true } : {}),
         });
         restored.push(snap.filePath);
       } else {
         try {
-          await client.removeFile(snap.filePath, false);
+          if (snap.workspaceOnly && client instanceof HostLocalBoxClient) {
+            await client.removeFile(snap.filePath, false, true);
+          } else {
+            await client.removeFile(snap.filePath, false);
+          }
         } catch (err) {
           if (!isNotFoundBoxError(err)) throw err;
         }
@@ -275,9 +298,7 @@ export async function rollbackSnapshotsForRequests(
     }
   }
 
-  db.deleteTurnFileSnapshots(
-    agentId,
-    snapshots.map((s) => s.id),
-  );
+  const failed = new Set(errors.map((e) => normalizeObservedPath(e.path)));
+  db.deleteTurnFileSnapshots(agentId, snapshots.filter(s => !failed.has(normalizeObservedPath(s.filePath))).map(s => s.id));
   return { restored, removed, errors };
 }

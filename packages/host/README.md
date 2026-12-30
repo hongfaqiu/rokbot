@@ -14,11 +14,15 @@ pnpm --filter @rokbot/host test
 
 ## HarmonyOS NEXT
 
-Sign in to the HarmonyOS client with a Host username and password. The address
-QR code in the admin console can fill in the Host address. In **Devices &
-Sessions**, configure a Huawei AGC service account for offline notifications. In **Updates &
-Releases**, upload a signed `.hap` or `.app` to serve it through the Host's
-authenticated HarmonyOS update feed.
+Sign in to the HarmonyOS client with a Host username and password. Clients sending
+`platform: "harmonyos"` or `clientKind: "harmonyos"` are stored with native
+`harmonyos` device identity, treated as mobile clients, blocked from `/local/exec/*`,
+and require `adminTrusted` (password sign-in) for admin accounts.
+
+Scan the address QR code in the admin console to fill in the Host address. In
+**Devices & Sessions**, configure a Huawei AGC service account for offline
+notifications. In **Updates & Releases**, upload a signed `.hap` or `.app` to
+serve it through the Host's authenticated HarmonyOS update feed.
 
 ## License
 

@@ -1,12 +1,13 @@
 import { createHash, randomBytes } from 'node:crypto';
 import type { FetchLike } from '../kernel/providers/types.js';
 import type { HostDatabase } from '../storage/db.js';
-import { badRequest, notFound } from '../util/http.js';
+import { badRequest, forbidden, notFound } from '../util/http.js';
 import { newToken } from '../util/ids.js';
 import { assertSafeEndpointUrlSync, assertSafeFetchUrl, type DnsLookupFn } from '../util/ssrf.js';
 import { decryptVaultSecret, encryptVaultSecret, type EncryptedSecretBlob } from '../util/vault-crypto.js';
 import type { ComposioGatewayManager } from './composio.js';
-import type { ConnectorsManager } from './manager.js';
+import { isHostOnlyConnectorMeta, type ConnectorsManager } from './manager.js';
+import type { AccountTokenRefresher, AccountTokenRequest } from './account-token.js';
 
 /**
  * Cleanroom OAuth 2.1 PKCE (`S256`) + MCP Discovery / DCR (RFC 9728 / RFC 8414 / RFC 7591)
@@ -111,7 +112,7 @@ export function generatePkcePair(): { codeVerifier: string; codeChallenge: strin
   return { codeVerifier, codeChallenge };
 }
 
-function validateOAuthEndpointUrl(raw: string, label: string): URL {
+export function validateOAuthEndpointUrl(raw: string, label: string): URL {
   try {
     return assertSafeEndpointUrlSync(raw, false);
   } catch (err) {
@@ -143,7 +144,7 @@ function parseResourceMetadataHeader(wwwAuth: string | null): string | null {
   return url || null;
 }
 
-export class OAuthPkceManager {
+export class OAuthPkceManager implements AccountTokenRefresher {
   private readonly states = new Map<string, PendingOAuthState>();
   private readonly completedStates = new Map<string, CompletedOAuthState>();
   private readonly inflightRefreshes = new Map<string, Promise<{ ok: true; expiresAtMs: number }>>();
@@ -283,6 +284,7 @@ export class OAuthPkceManager {
     const resp = await this.fetchImpl(rawUrl, {
       method: 'GET',
       headers: { Accept: 'application/json' },
+      redirect: 'error',
     });
     let json: Record<string, unknown> | null = null;
     try {
@@ -330,6 +332,7 @@ export class OAuthPkceManager {
           method: 'initialize',
           params: { protocolVersion: '2024-11-05', capabilities: {}, clientInfo: { name: 'rokbot-host', version: '0.1.0' } },
         }),
+        redirect: 'error',
       });
       const hinted = parseResourceMetadataHeader(probeResp.headers.get('www-authenticate'));
       if (hinted) candidateResourceMetaUrls.push(hinted);
@@ -475,6 +478,7 @@ export class OAuthPkceManager {
           response_types: ['code'],
           token_endpoint_auth_method: preferredMethod,
         }),
+        redirect: 'error',
       });
       if (!regResp.ok) {
         const errText = await regResp.text();
@@ -714,40 +718,69 @@ export class OAuthPkceManager {
 
     // Composio Connect Link completion
     if (entry.authProvider === 'composio') {
-      const extId = params.connectedAccountId?.trim() || entry.connectedAccountId || '';
-      if (!extId) {
+      const expectedExtId = entry.connectedAccountId?.trim() || '';
+      const queryExtId = params.connectedAccountId?.trim() || '';
+      if (!expectedExtId) {
         this.completedStates.set(params.state, {
           state: params.state,
           userId: entry.userId,
           connectorId: entry.connectorId,
           status: 'error',
-          error: 'Missing Composio connectedAccountId',
+          error: 'Missing bound Composio connectedAccountId in OAuth state',
           completedAtMs: Date.now(),
         });
-        throw badRequest('Composio connectedAccountId is required');
+        throw badRequest('Composio connectedAccountId is missing from OAuth state');
       }
+      if (queryExtId && queryExtId !== expectedExtId) {
+        this.completedStates.set(params.state, {
+          state: params.state,
+          userId: entry.userId,
+          connectorId: entry.connectorId,
+          status: 'error',
+          error: 'Composio connectedAccountId mismatch',
+          completedAtMs: Date.now(),
+        });
+        throw badRequest('Composio connectedAccountId mismatch');
+      }
+      const extId = expectedExtId;
       let email: string | undefined;
-      if (this.composio && this.composio.isEnabled()) {
-        try {
-          const acctInfo = await this.composio.getConnectedAccount(extId);
-          const status = String(acctInfo.status ?? 'ACTIVE').toUpperCase();
-          if (status === 'FAILED' || status === 'EXPIRED' || status === 'REVOKED') {
-            throw new Error(`Composio connection status is ${status}`);
-          }
-          const stateObj = acctInfo.state && typeof acctInfo.state === 'object' ? (acctInfo.state as Record<string, unknown>) : null;
-          if (typeof stateObj?.email === 'string') email = stateObj.email;
-        } catch (err) {
-          const msg = err instanceof Error ? err.message : String(err);
-          this.completedStates.set(params.state, {
-            state: params.state,
-            userId: entry.userId,
-            connectorId: entry.connectorId,
-            status: 'error',
-            error: msg,
-            completedAtMs: Date.now(),
-          });
-          throw badRequest(msg);
+      if (!this.composio || !this.composio.isEnabled()) {
+        this.completedStates.set(params.state, {
+          state: params.state,
+          userId: entry.userId,
+          connectorId: entry.connectorId,
+          status: 'error',
+          error: 'Composio gateway is not enabled',
+          completedAtMs: Date.now(),
+        });
+        throw badRequest('Composio gateway is not enabled');
+      }
+      try {
+        const acctInfo = await this.composio.getConnectedAccount(extId);
+        const status = typeof acctInfo.status === 'string' ? acctInfo.status.trim().toUpperCase() : '';
+        if (status !== 'ACTIVE') {
+          throw new Error(`Composio connection status is ${status || 'UNKNOWN'} (expected ACTIVE)`);
         }
+        const returnedUserIdRaw =
+          acctInfo.user_id ?? acctInfo.userId ?? acctInfo.entity_id ?? acctInfo.entityId;
+        const returnedUserId = typeof returnedUserIdRaw === 'string' ? returnedUserIdRaw.trim() : '';
+        if (returnedUserId && returnedUserId !== entry.userId) {
+          throw new Error('Composio connected account user mismatch');
+        }
+        const stateObj =
+          acctInfo.state && typeof acctInfo.state === 'object' ? (acctInfo.state as Record<string, unknown>) : null;
+        if (typeof stateObj?.email === 'string') email = stateObj.email;
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : String(err);
+        this.completedStates.set(params.state, {
+          state: params.state,
+          userId: entry.userId,
+          connectorId: entry.connectorId,
+          status: 'error',
+          error: msg,
+          completedAtMs: Date.now(),
+        });
+        throw badRequest(msg);
       }
 
       const entryUser = this.db.getUserById(entry.userId);
@@ -856,6 +889,7 @@ export class OAuthPkceManager {
         method: 'POST',
         headers,
         body: form.toString(),
+        redirect: 'error',
       });
       const rawText = await resp.text();
       if (!resp.ok) {
@@ -871,7 +905,20 @@ export class OAuthPkceManager {
         throw badRequest(msg);
       }
       const tokJson = parseTokenResponseText(rawText, resp.headers.get('content-type') ?? '');
-      const accessTok = String(tokJson.access_token ?? '');
+      if (tokJson.ok === false || (typeof tokJson.error === 'string' && tokJson.error.trim())) {
+        const errCode = typeof tokJson.error === 'string' && tokJson.error.trim() ? tokJson.error.trim() : 'provider_error';
+        const msg = `OAuth token exchange failed: ${errCode}`;
+        this.completedStates.set(params.state, {
+          state: params.state,
+          userId: entry.userId,
+          connectorId: entry.connectorId,
+          status: 'error',
+          error: msg,
+          completedAtMs: Date.now(),
+        });
+        throw badRequest(msg);
+      }
+      const accessTok = typeof tokJson.access_token === 'string' ? tokJson.access_token.trim() : '';
       if (!accessTok) {
         const msg = `OAuth token response missing access_token`;
         this.completedStates.set(params.state, {
@@ -924,7 +971,13 @@ export class OAuthPkceManager {
     });
 
     if (entry.authProvider === 'mcp-oauth') {
-      await this.connectors.testConnector(entry.connectorId).catch(() => {});
+      await this.connectors
+        .testConnector(entry.connectorId, {
+          accountId: account.id,
+          userId: entry.userId,
+          role: entryUser?.role === 'admin' ? 'admin' : 'member',
+        })
+        .catch(() => {});
     }
 
     this.completedStates.set(params.state, {
@@ -947,11 +1000,7 @@ export class OAuthPkceManager {
     return { ok: true, connectorId: entry.connectorId, accountId: account.id, returnTo: entry.returnTo };
   }
 
-  async ensureFreshAccountToken(params: {
-    userId: string;
-    connectorId: string;
-    accountId: string;
-  }): Promise<void> {
+  async ensureFreshAccountToken(params: AccountTokenRequest): Promise<void> {
     const acct = this.connectors.listAccounts(params.connectorId).find((a) => a.id === params.accountId);
     if (!acct || !acct.expiresAtMs) return;
     if (acct.expiresAtMs - Date.now() > 60_000) return;
@@ -960,16 +1009,51 @@ export class OAuthPkceManager {
     await this.refreshAccountToken(params);
   }
 
-  async refreshAccountToken(params: {
-    userId: string;
-    connectorId: string;
-    accountId: string;
-  }): Promise<{ ok: true; expiresAtMs: number }> {
-    const existing = this.inflightRefreshes.get(params.accountId);
+  async refreshAccountToken(params: AccountTokenRequest): Promise<{ ok: true; expiresAtMs: number }> {
+    const connectorId = params.connectorId.trim();
+    const accountId = params.accountId.trim();
+    if (!connectorId || !accountId) {
+      throw badRequest('connectorId and accountId are required');
+    }
+
+    const connMeta = this.connectors.getConnectorOwnershipMeta(connectorId);
+    if (!connMeta.exists) {
+      throw notFound(`connector not found: ${connectorId}`);
+    }
+    const acctOwner = this.connectors.getAccountOwnerUserId(connectorId, accountId);
+    if (acctOwner === undefined) {
+      throw notFound(`account not found: ${accountId}`);
+    }
+
+    const caller = params.userId ? this.db.getUserById(params.userId) : null;
+    if (!caller) {
+      throw forbidden('access denied to account');
+    }
+    const callerRole: 'admin' | 'member' = caller.role === 'admin' ? 'admin' : 'member';
+    if (callerRole !== 'admin') {
+      if (isHostOnlyConnectorMeta({ id: connectorId, catalogId: connMeta.catalogId, kind: connMeta.kind })) {
+        throw forbidden('admin permission required for host-local connector');
+      }
+      if (connMeta.ownerUserId !== caller.id && !(connMeta.ownerUserId === null && connMeta.sharedWithMembers)) {
+        throw forbidden('access denied to connector');
+      }
+      if (!acctOwner || acctOwner !== caller.id) {
+        throw forbidden('access denied to account');
+      }
+    } else {
+      if (connMeta.ownerUserId && connMeta.ownerUserId !== caller.id) {
+        throw forbidden('access denied to connector');
+      }
+      if (acctOwner && acctOwner !== caller.id) {
+        throw forbidden('cannot manage another user account');
+      }
+    }
+
+    const existing = this.inflightRefreshes.get(accountId);
     if (existing) return existing;
 
     const promise = (async () => {
-      const creds = this.connectors.getAccountCredentials(params.accountId);
+      const creds = this.connectors.getAccountCredentials(accountId);
       const refreshToken = typeof creds.refreshToken === 'string' ? creds.refreshToken : '';
       const tokenUrl = typeof creds.tokenUrl === 'string' ? creds.tokenUrl : '';
       const clientId = typeof creds.clientId === 'string' ? creds.clientId : '';
@@ -1015,33 +1099,50 @@ export class OAuthPkceManager {
           method: 'POST',
           headers,
           body: form.toString(),
+          redirect: 'error',
         });
         const rawText = await resp.text();
         if (!resp.ok) {
           throw badRequest(`OAuth token refresh failed (${resp.status})`);
         }
-        const json = parseTokenResponseText(rawText, resp.headers.get('content-type') ?? '');
-        nextAccess = String(json.access_token ?? nextAccess);
-        if (typeof json.refresh_token === 'string') nextRefresh = json.refresh_token;
-        if (typeof json.expires_in === 'number') nextExp = Date.now() + json.expires_in * 1000;
+        let json: Record<string, unknown>;
+        try {
+          json = parseTokenResponseText(rawText, resp.headers.get('content-type') ?? '');
+        } catch {
+          throw badRequest('OAuth token refresh returned invalid response');
+        }
+        if (json.ok === false || (typeof json.error === 'string' && json.error.trim())) {
+          const errCode = typeof json.error === 'string' && json.error.trim() ? json.error.trim() : 'provider_error';
+          throw badRequest(`OAuth token refresh failed: ${errCode}`);
+        }
+        const refreshedAccess = typeof json.access_token === 'string' ? json.access_token.trim() : '';
+        if (!refreshedAccess) {
+          throw badRequest('OAuth token refresh response missing access_token');
+        }
+        nextAccess = refreshedAccess;
+        if (typeof json.refresh_token === 'string' && json.refresh_token.trim()) {
+          nextRefresh = json.refresh_token.trim();
+        }
+        if (typeof json.expires_in === 'number' && Number.isFinite(json.expires_in) && json.expires_in > 0) {
+          nextExp = Date.now() + json.expires_in * 1000;
+        }
       }
 
-      this.connectors.updateAccountCredentials(params.connectorId, params.accountId, {
+      this.connectors.updateAccountCredentials(connectorId, accountId, {
         accessToken: nextAccess,
         refreshToken: nextRefresh,
         expiresAtMs: nextExp,
         status: 'active',
         extraCredentials: { ...creds },
       });
-      void params.userId;
       return { ok: true as const, expiresAtMs: nextExp };
     })();
 
-    this.inflightRefreshes.set(params.accountId, promise);
+    this.inflightRefreshes.set(accountId, promise);
     try {
       return await promise;
     } finally {
-      this.inflightRefreshes.delete(params.accountId);
+      this.inflightRefreshes.delete(accountId);
     }
   }
 

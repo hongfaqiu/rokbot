@@ -211,8 +211,10 @@ export async function handleLocalExecRoutes(
   void authService;
   const pathname = url.pathname;
   const method = (req.method ?? 'GET').toUpperCase();
-  if (pathname.startsWith('/local/exec/') &&
-      (auth.device?.platform === 'harmonyos' || auth.device?.clientKind === 'harmonyos')) {
+  if (
+    pathname.startsWith('/local/exec/') &&
+    (auth.device?.platform === 'harmonyos' || auth.device?.clientKind === 'harmonyos')
+  ) {
     throw forbidden('desktop capability required');
   }
 

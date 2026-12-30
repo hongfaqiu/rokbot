@@ -52,7 +52,6 @@ import {
   seedOriginFavicon,
   useVerifiedFavicon,
 } from '@/lib/link-favicon';
-import { resolveEffectiveTheme } from '@/lib/theme';
 import {
   appendThumbnailWidthParam,
   computeConstrainedImageBox,
@@ -67,9 +66,9 @@ import {
 import { useViewportMediaVisible } from '@/lib/viewport-lazy';
 import { loadAttachmentBlobUrlViaChunks } from '@/lib/legacy-media-fallback';
 import { useTtsStore } from '@/lib/tts-player';
-import { useChatStore } from '@/stores/chat-store';
+import { generateNonce, useChatStore } from '@/stores/chat-store';
 import { useRosterStore } from '@/stores/roster-store';
-import { useSessionStore } from '@/stores/session-store';
+import { selectEffectiveTheme, useSessionStore } from '@/stores/session-store';
 import { useUiStore, type LightboxImageItem, type RightPanelTab } from '@/stores/ui-store';
 import { api } from '@/transport';
 import { RokBotLivingAvatar } from '@/components/common/LivingAvatar';
@@ -373,14 +372,18 @@ function setCanvasPreviewCache(
 
 const CanvasPreviewCard: React.FC<{ target: CanvasPreviewTarget }> = ({ target }) => {
   const lang = useSessionStore((s) => s.lang);
-  const appearance = useSessionStore((s) => s.appearance);
-  const effectiveTheme = resolveEffectiveTheme(appearance);
+  const effectiveTheme = useSessionStore(selectEffectiveTheme);
+  const cardRef = useRef<HTMLButtonElement | null>(null);
   const cachedInit = canvasPreviewCache.get(target.id);
   const [fetchedTitle, setFetchedTitle] = useState<string | null>(() => cachedInit?.title ?? null);
   const [fetchedHtml, setFetchedHtml] = useState<string | null>(() => cachedInit?.html ?? null);
+  const inViewport = useViewportMediaVisible(cardRef, Boolean(target.html || fetchedHtml), {
+    rootMargin: '250px 0px',
+    settleMs: 120,
+  });
 
   useEffect(() => {
-    if (target.html) return;
+    if (target.html || !inViewport) return;
     if (!/^(?:[0-9a-f-]{36}|cnv-[A-Za-z0-9-]+)$/i.test(target.id)) return;
     let cancelled = false;
     void api
@@ -418,7 +421,7 @@ const CanvasPreviewCard: React.FC<{ target: CanvasPreviewTarget }> = ({ target }
     return () => {
       cancelled = true;
     };
-  }, [target.id, target.html]);
+  }, [target.id, target.html, inViewport]);
 
   const effectiveTitle = fetchedTitle || target.title;
   const effectiveHtml = target.html || fetchedHtml || undefined;
@@ -447,13 +450,14 @@ const CanvasPreviewCard: React.FC<{ target: CanvasPreviewTarget }> = ({ target }
 
   return (
     <button
+      ref={cardRef}
       type="button"
       data-testid="canvas-preview-card"
       onClick={handleOpenCanvas}
       className="mt-2 block w-full max-w-md rounded-[24px] rok-squircle border border-[var(--rok-border-subtle)] bg-[var(--rok-bg-card)] overflow-hidden text-left shadow-[0_4px_22px_rgba(0,0,0,0.035)] dark:shadow-none hover:border-[var(--rok-text-primary)]/35 transition cursor-pointer group/canvas"
     >
       <div className="relative aspect-[708/372] w-full overflow-hidden bg-[var(--rok-bg-surface-2)]">
-        {srcDoc ? (
+        {inViewport && srcDoc ? (
           <iframe
             key={`canvas-srcdoc-${target.id}-${effectiveTheme}`}
             title={effectiveTitle}
@@ -461,7 +465,7 @@ const CanvasPreviewCard: React.FC<{ target: CanvasPreviewTarget }> = ({ target }
             srcDoc={srcDoc}
             className="w-[200%] h-[200%] origin-top-left scale-50 border-0 pointer-events-none"
           />
-        ) : resolvedUrl && !canFetchCanvasHtml ? (
+        ) : inViewport && resolvedUrl && !canFetchCanvasHtml ? (
           <iframe
             key={`canvas-url-${target.id}`}
             title={effectiveTitle}
@@ -494,12 +498,13 @@ const CanvasPreviewCard: React.FC<{ target: CanvasPreviewTarget }> = ({ target }
   );
 };
 
-const LinkPreviewCard: React.FC<{ url: string; fullWidth?: boolean; fallbackToCompactUrl?: boolean }> = ({
+const LinkPreviewCard: React.FC<{ url: string; fullWidth?: boolean; fallbackToCompactUrl?: boolean }> = React.memo(({
   url,
   fullWidth = false,
   fallbackToCompactUrl = false,
 }) => {
   const lang = useSessionStore((s) => s.lang);
+  const cardRef = useRef<HTMLDivElement | HTMLAnchorElement | null>(null);
   const [preview, setPreview] = useState<LinkPreview | null>(() =>
     linkPreviewCache.has(url) ? (linkPreviewCache.get(url) ?? null) : null,
   );
@@ -507,10 +512,14 @@ const LinkPreviewCard: React.FC<{ url: string; fullWidth?: boolean; fallbackToCo
   const [failed, setFailed] = useState(false);
   const [retrySeq, setRetrySeq] = useState(0);
   const origin = useMemo(() => getSafeOrigin(url), [url]);
+  const inViewport = useViewportMediaVisible(cardRef, linkPreviewCache.has(url) || retrySeq > 0, {
+    rootMargin: '250px 0px',
+    settleMs: 120,
+  });
   const { src: resolvedFaviconSrc, reportError: handleCardFaviconError } = useVerifiedFavicon(
     origin,
     preview?.faviconDataUrl,
-    { enabled: Boolean(origin), probe: Boolean(origin) },
+    { enabled: Boolean(origin) && inViewport, probe: Boolean(origin) && inViewport },
   );
 
   useEffect(() => {
@@ -523,6 +532,7 @@ const LinkPreviewCard: React.FC<{ url: string; fullWidth?: boolean; fallbackToCo
       setLoading(false);
       return;
     }
+    if (!inViewport) return;
     let cancelled = false;
     setLoading(true);
     setFailed(false);
@@ -548,11 +558,14 @@ const LinkPreviewCard: React.FC<{ url: string; fullWidth?: boolean; fallbackToCo
     return () => {
       cancelled = true;
     };
-  }, [url, origin, retrySeq]);
+  }, [url, origin, retrySeq, inViewport]);
 
   if (loading) {
     return (
       <div
+        ref={(el) => {
+          cardRef.current = el;
+        }}
         data-testid="link-preview-loading"
         className={`mt-2 ${fullWidth ? 'w-full' : 'max-w-md'} rounded-[24px] rok-squircle border border-[var(--rok-border-subtle)] bg-[var(--rok-bg-card)] p-3.5 flex items-center gap-2.5 shadow-[0_4px_22px_rgba(0,0,0,0.035)] dark:shadow-none`}
       >
@@ -577,6 +590,9 @@ const LinkPreviewCard: React.FC<{ url: string; fullWidth?: boolean; fallbackToCo
     void lang;
     return (
       <a
+        ref={(el) => {
+          cardRef.current = el;
+        }}
         href={url}
         target="_blank"
         rel="noopener noreferrer"
@@ -588,6 +604,7 @@ const LinkPreviewCard: React.FC<{ url: string; fullWidth?: boolean; fallbackToCo
             <img
               src={resolvedFaviconSrc}
               alt=""
+              decoding="async"
               onError={handleCardFaviconError}
               className="w-4 h-4 rounded-[4px] shrink-0 object-contain"
             />
@@ -603,6 +620,9 @@ const LinkPreviewCard: React.FC<{ url: string; fullWidth?: boolean; fallbackToCo
   if (preview.imageDataUrl) {
     return (
       <a
+        ref={(el) => {
+          cardRef.current = el;
+        }}
         href={preview.canonicalUrl || preview.url}
         target="_blank"
         rel="noopener noreferrer"
@@ -613,6 +633,7 @@ const LinkPreviewCard: React.FC<{ url: string; fullWidth?: boolean; fallbackToCo
         <img
           src={preview.imageDataUrl}
           alt={preview.title || preview.hostname}
+          decoding="async"
           className="w-full aspect-[708/372] object-cover block bg-[var(--rok-bg-surface-2)] border-b border-[var(--rok-border-subtle)]"
         />
         <div className="px-4 py-2.5 space-y-1">
@@ -626,6 +647,7 @@ const LinkPreviewCard: React.FC<{ url: string; fullWidth?: boolean; fallbackToCo
               <img
                 src={resolvedFaviconSrc}
                 alt=""
+                decoding="async"
                 onError={handleCardFaviconError}
                 className="w-3.5 h-3.5 rounded-[3px] shrink-0 object-contain"
               />
@@ -642,6 +664,9 @@ const LinkPreviewCard: React.FC<{ url: string; fullWidth?: boolean; fallbackToCo
 
   return (
     <a
+      ref={(el) => {
+        cardRef.current = el;
+      }}
       href={preview.canonicalUrl || preview.url}
       target="_blank"
       rel="noopener noreferrer"
@@ -654,6 +679,7 @@ const LinkPreviewCard: React.FC<{ url: string; fullWidth?: boolean; fallbackToCo
             <img
               src={resolvedFaviconSrc}
               alt=""
+              decoding="async"
               onError={handleCardFaviconError}
               className="w-full h-full object-cover"
             />
@@ -675,7 +701,8 @@ const LinkPreviewCard: React.FC<{ url: string; fullWidth?: boolean; fallbackToCo
       </div>
     </a>
   );
-};
+});
+LinkPreviewCard.displayName = 'LinkPreviewCard';
 
 export function computeDampedLeftPeek(rawLeftPx: number): number {
   if (rawLeftPx <= 0) return 0;
@@ -861,71 +888,59 @@ const SizedStreamImage: React.FC<{
       setLoaded((prev) => (prev ? prev : true));
     };
 
-    if (box) {
-      return (
-        <span
-          className="relative block min-w-0 bg-[var(--rok-bg-surface-2)]/40"
-          style={{ width: `min(100%, ${box.width}px)` }}
-        >
-          <span
-            className="relative block w-full"
-            style={{ aspectRatio: `${box.width} / ${box.height}` }}
-          >
-            {!loaded && <span aria-hidden="true" className="absolute inset-0 rok-shimmer" />}
-            <img
-              ref={(el) => {
-                if (el && el.complete && el.naturalWidth > 0) {
-                  if (
-                    !knownDims ||
-                    knownDims.w !== el.naturalWidth ||
-                    knownDims.h !== el.naturalHeight ||
-                    !loaded
-                  ) {
-                    handleReady(el);
-                  }
-                }
-              }}
-              src={displaySrc}
-              alt={alt}
-              width={knownDims?.w}
-              height={knownDims?.h}
-              decoding="async"
-              onLoad={(e) => handleReady(e.currentTarget)}
-              className={`w-full h-full object-contain block transition-opacity duration-150 ${
-                loaded ? 'opacity-100' : 'opacity-0'
-              } ${className}`}
-            />
-          </span>
-        </span>
-      );
-    }
-
     return (
-      <span className="relative block w-fit max-w-[260px] sm:max-w-[380px] max-h-[300px] sm:max-h-[380px] min-w-0">
-        {!loaded && (
-          <span aria-hidden="true" className="block w-[260px] max-w-full h-[180px] rok-shimmer" />
-        )}
-        <img
-          ref={(el) => {
-            if (el && el.complete && el.naturalWidth > 0) {
-              if (
-                !knownDims ||
-                knownDims.w !== el.naturalWidth ||
-                knownDims.h !== el.naturalHeight ||
-                !loaded
-              ) {
-                handleReady(el);
+      <span
+        className={
+          box
+            ? 'relative block min-w-0 bg-[var(--rok-bg-surface-2)]/40'
+            : 'relative block w-fit max-w-[260px] sm:max-w-[380px] max-h-[300px] sm:max-h-[380px] min-w-0'
+        }
+        style={box ? { width: `min(100%, ${box.width}px)` } : undefined}
+      >
+        <span
+          className={box ? 'relative block w-full' : 'relative block w-fit max-w-full'}
+          style={box ? { aspectRatio: `${box.width} / ${box.height}` } : undefined}
+        >
+          {!loaded && (
+            <span
+              aria-hidden="true"
+              className={
+                box
+                  ? 'absolute inset-0 rok-shimmer'
+                  : 'block w-[260px] max-w-full h-[180px] rok-shimmer'
               }
+            />
+          )}
+          <img
+            ref={(el) => {
+              if (el && el.complete && el.naturalWidth > 0) {
+                if (
+                  !knownDims ||
+                  knownDims.w !== el.naturalWidth ||
+                  knownDims.h !== el.naturalHeight ||
+                  !loaded
+                ) {
+                  handleReady(el);
+                }
+              }
+            }}
+            src={displaySrc}
+            alt={alt}
+            width={knownDims?.w}
+            height={knownDims?.h}
+            decoding="async"
+            onLoad={(e) => handleReady(e.currentTarget)}
+            className={
+              box
+                ? `w-full h-full object-contain block transition-opacity duration-150 ${
+                    loaded ? 'opacity-100' : 'opacity-0'
+                  } ${className}`
+                : `w-auto h-auto max-w-[260px] sm:max-w-[380px] max-h-[300px] sm:max-h-[380px] object-contain block transition-opacity duration-150 ${
+                    loaded ? 'opacity-100' : 'opacity-0 absolute inset-0'
+                  } ${className}`
             }
-          }}
-          src={displaySrc}
-          alt={alt}
-          decoding="async"
-          onLoad={(e) => handleReady(e.currentTarget)}
-          className={`w-auto h-auto max-w-[260px] sm:max-w-[380px] max-h-[300px] sm:max-h-[380px] object-contain block transition-opacity duration-150 ${
-            loaded ? 'opacity-100' : 'opacity-0 absolute inset-0'
-          } ${className}`}
-        />
+          />
+        </span>
       </span>
     );
   },
@@ -1257,58 +1272,6 @@ const AttachmentImageInner: React.FC<{
     setLoaded((prev) => (prev ? prev : true));
   };
 
-  if (placeholderBox) {
-    return (
-      <button
-        ref={(el) => {
-          containerRef.current = el;
-        }}
-        type="button"
-        onClick={() => onClickRef.current(openFullSrc)}
-        onContextMenu={(e) => {
-          if (!onContextMenuRef.current) return;
-          e.preventDefault();
-          e.stopPropagation();
-          onContextMenuRef.current(e, openFullSrc);
-        }}
-        style={{ width: `min(100%, ${placeholderBox.width}px)` }}
-        className="group/img relative block max-w-[min(100%,300px)] sm:max-w-[min(100%,360px)] min-w-0 rounded-[14px] overflow-hidden border border-[var(--rok-border-subtle)] shadow-xs cursor-zoom-in focus:outline-none bg-white dark:bg-[var(--rok-bg-card)]"
-      >
-        <div
-          className="relative w-full"
-          style={{ aspectRatio: `${placeholderBox.width} / ${placeholderBox.height}` }}
-        >
-          {!loaded && <div aria-hidden="true" className="absolute inset-0 rok-shimmer" />}
-          <img
-            key={retryTick}
-            ref={(el) => {
-              if (el && el.complete && el.naturalWidth > 0) {
-                if (
-                  !knownDims ||
-                  knownDims.w !== el.naturalWidth ||
-                  knownDims.h !== el.naturalHeight ||
-                  !loaded
-                ) {
-                  handleImageReady(el);
-                }
-              }
-            }}
-            src={dataUrl}
-            alt={name}
-            width={knownDims?.w}
-            height={knownDims?.h}
-            decoding="async"
-            onLoad={(e) => handleImageReady(e.currentTarget)}
-            onError={handleImageError}
-            className={`w-full h-full max-w-full object-contain block transition-opacity duration-150 group-hover/img:scale-[1.01] ${
-              loaded ? 'opacity-100' : 'opacity-0'
-            }`}
-          />
-        </div>
-      </button>
-    );
-  }
-
   return (
     <button
       ref={(el) => {
@@ -1322,34 +1285,63 @@ const AttachmentImageInner: React.FC<{
         e.stopPropagation();
         onContextMenuRef.current(e, openFullSrc);
       }}
-      className="group/img relative block w-fit max-w-[min(100%,300px)] sm:max-w-[min(100%,360px)] max-h-[340px] sm:max-h-[380px] min-w-0 rounded-[14px] overflow-hidden border border-[var(--rok-border-subtle)] shadow-xs cursor-zoom-in focus:outline-none bg-white dark:bg-[var(--rok-bg-card)]"
+      style={placeholderBox ? { width: `min(100%, ${placeholderBox.width}px)` } : undefined}
+      className={
+        placeholderBox
+          ? 'group/img relative block max-w-[min(100%,300px)] sm:max-w-[min(100%,360px)] min-w-0 rounded-[14px] overflow-hidden border border-[var(--rok-border-subtle)] shadow-xs cursor-zoom-in focus:outline-none bg-white dark:bg-[var(--rok-bg-card)]'
+          : 'group/img relative block w-fit max-w-[min(100%,300px)] sm:max-w-[min(100%,360px)] max-h-[340px] sm:max-h-[380px] min-w-0 rounded-[14px] overflow-hidden border border-[var(--rok-border-subtle)] shadow-xs cursor-zoom-in focus:outline-none bg-white dark:bg-[var(--rok-bg-card)]'
+      }
     >
-      {!loaded && (
-        <div aria-hidden="true" className="w-[240px] max-w-full h-[180px] min-w-0 rok-shimmer" />
-      )}
-      <img
-        key={retryTick}
-        ref={(el) => {
-          if (el && el.complete && el.naturalWidth > 0) {
-            if (
-              !knownDims ||
-              knownDims.w !== el.naturalWidth ||
-              knownDims.h !== el.naturalHeight ||
-              !loaded
-            ) {
-              handleImageReady(el);
+      <div
+        className={placeholderBox ? 'relative w-full' : 'relative w-fit max-w-full'}
+        style={
+          placeholderBox
+            ? { aspectRatio: `${placeholderBox.width} / ${placeholderBox.height}` }
+            : undefined
+        }
+      >
+        {!loaded && (
+          <div
+            aria-hidden="true"
+            className={
+              placeholderBox
+                ? 'absolute inset-0 rok-shimmer'
+                : 'w-[240px] max-w-full h-[180px] min-w-0 rok-shimmer'
             }
+          />
+        )}
+        <img
+          key={retryTick}
+          ref={(el) => {
+            if (el && el.complete && el.naturalWidth > 0) {
+              if (
+                !knownDims ||
+                knownDims.w !== el.naturalWidth ||
+                knownDims.h !== el.naturalHeight ||
+                !loaded
+              ) {
+                handleImageReady(el);
+              }
+            }
+          }}
+          src={dataUrl}
+          alt={name}
+          width={knownDims?.w}
+          height={knownDims?.h}
+          decoding="async"
+          onLoad={(e) => handleImageReady(e.currentTarget)}
+          onError={handleImageError}
+          className={
+            placeholderBox
+              ? `w-full h-full max-w-full object-contain block transition-opacity duration-150 group-hover/img:scale-[1.01] ${
+                  loaded ? 'opacity-100' : 'opacity-0'
+                }`
+              : `w-auto h-auto max-w-full max-h-[340px] sm:max-h-[380px] min-w-0 min-h-0 object-contain block transition-opacity duration-150 group-hover/img:scale-[1.01] ${
+                  loaded ? 'opacity-100' : 'opacity-0 absolute inset-0'
+                }`
           }
-        }}
-        src={dataUrl}
-        alt={name}
-        decoding="async"
-        onLoad={(e) => handleImageReady(e.currentTarget)}
-        onError={handleImageError}
-        className={`w-auto h-auto max-w-full max-h-[340px] sm:max-h-[380px] min-w-0 min-h-0 object-contain block transition-opacity duration-150 group-hover/img:scale-[1.01] ${
-          loaded ? 'opacity-100' : 'opacity-0 absolute inset-0'
-        }`}
-      />
+        />
+      </div>
     </button>
   );
 };
@@ -1598,6 +1590,24 @@ const VideoPosterTile: React.FC<{
   );
 };
 
+interface MessageEntryBubbleProps {
+  agentId: string;
+  entry: TolerantTranscriptEntry;
+  allEntries?: TolerantTranscriptEntry[];
+  allImages?: LightboxImageItem[];
+  allImagesRef?: React.RefObject<LightboxImageItem[]>;
+  replyToEntry?: TolerantTranscriptEntry;
+  isGroup: boolean;
+  showAuthorHeader: boolean;
+  groupedWithPrev: boolean;
+  groupedWithNext: boolean;
+  isHighlighted: boolean;
+  highlightQuery: string;
+  enterAnimation?: 'new' | 'user' | 'after-collapse';
+  onJumpToEntry?: (entryId: string) => void;
+  onPeekSwipeChange?: (peekPx: number) => void;
+}
+
 const TranscriptEntryCardInner: React.FC<EntryCardProps> = ({
   agentId,
   item,
@@ -1617,85 +1627,13 @@ const TranscriptEntryCardInner: React.FC<EntryCardProps> = ({
   onOpenDetailTab,
   onPeekSwipeChange,
 }) => {
-  const currentEntryId = item.kind === 'entry' ? (item.entry.id ?? null) : item.id;
   const lang = useSessionStore((s) => s.lang);
   const localePackVersion = useSessionStore((s) => s.localePackVersion);
   void localePackVersion;
-  const hostSettings = useSessionStore((s) => s.hostSettings);
   const multiSelectMode = useChatStore((s) => s.multiSelectMode);
-  const selected = useChatStore((s) =>
-    Boolean(item.kind === 'entry' && item.entry.id && s.selectedEntryIds.includes(item.entry.id)),
-  );
-  const toggleSelectEntry = useChatStore((s) => s.toggleSelectEntry);
-  const enterMultiSelect = useChatStore((s) => s.enterMultiSelect);
-  const setQuote = useChatStore((s) => s.setQuote);
-  const deleteSingleEntry = useChatStore((s) => s.deleteSingleEntry);
-  const editMessage = useChatStore((s) => s.editMessage);
-  const regenerateMessage = useChatStore((s) => s.regenerateMessage);
-  const branchConversation = useChatStore((s) => s.branchConversation);
-  const markAsUnreadFromEntry = useChatStore((s) => s.markAsUnreadFromEntry);
-  const activeUserId = useSessionStore((s) => s.activeAccount?.user?.id ?? null);
-  const toggleReaction = useChatStore((s) => s.toggleReaction);
-  const retryMessage = useChatStore((s) => s.retryMessage);
   const openLightbox = useUiStore((s) => s.openLightbox);
   const openComputerModal = useUiStore((s) => s.openComputerModal);
-  const botColorInChatEnabled = useUiStore((s) => s.botColorInChatEnabled);
-  const isContextIdActive = useUiStore((s) =>
-    Boolean(currentEntryId && s.activeContextEntryId === currentEntryId),
-  );
-  const setActiveContextEntryId = useUiStore((s) => s.setActiveContextEntryId);
-  const pushToast = useUiStore((s) => s.pushToast);
-  const { runtime: pluginRuntime } = usePluginRuntime(agentId);
-
-  const rawEntryAuthor =
-    item.kind === 'entry'
-      ? (item.entry as {
-          author?: { id?: string; name?: string };
-          authorId?: string;
-          senderId?: string;
-          senderName?: string;
-          authorName?: string;
-        })
-      : undefined;
-  const authorIdForLookup =
-    rawEntryAuthor?.author?.id || rawEntryAuthor?.authorId || rawEntryAuthor?.senderId;
-  const authorNameForLookup =
-    rawEntryAuthor?.author?.name || rawEntryAuthor?.senderName || rawEntryAuthor?.authorName;
-  const matchedAuthor = useRosterStore((s) => {
-    if (!isGroup || (!authorIdForLookup && !authorNameForLookup)) return undefined;
-    if (authorIdForLookup) {
-      const byId = s.agents.find((a) => a.id === authorIdForLookup);
-      if (byId) return byId;
-    }
-    return authorNameForLookup
-      ? s.agents.find((a) => a.name === authorNameForLookup)
-      : undefined;
-  });
-  const rawInterBotTop =
-    item.kind === 'entry'
-      ? (item.entry as { fromAgent?: unknown; toAgent?: unknown })
-      : undefined;
-  const fromRefTop = rawInterBotTop ? resolvePeerRef(rawInterBotTop.fromAgent) : null;
-  const toRefTop = rawInterBotTop ? resolvePeerRef(rawInterBotTop.toAgent) : null;
-  const interBotAttrTop = fromRefTop
-    ? { direction: 'from' as const, peer: fromRefTop }
-    : toRefTop
-      ? { direction: 'to' as const, peer: toRefTop }
-      : null;
-  const interBotPeerAgent = useRosterStore((s) =>
-    interBotAttrTop
-      ? s.agents.find(
-          (a) =>
-            (interBotAttrTop.peer.id && a.id === interBotAttrTop.peer.id) ||
-            (interBotAttrTop.peer.name && a.name === interBotAttrTop.peer.name),
-        )
-      : undefined,
-  );
-  const currentAgentColorHex = useRosterStore((s) => {
-    const a = s.agents.find((x) => x.id === agentId);
-    return (a as { avatarColor?: string } | undefined)?.avatarColor;
-  });
-  const currentAgentName = useRosterStore((s) => s.agents.find((x) => x.id === agentId)?.name);
+  const openAgentExchange = useUiStore((s) => s.openAgentExchange);
 
   const resolveGalleryImages = (): LightboxImageItem[] =>
     allImages ?? allImagesRef?.current ?? [];
@@ -1703,140 +1641,6 @@ const TranscriptEntryCardInner: React.FC<EntryCardProps> = ({
   const [thinkingOpen, setThinkingOpen] = useState(false);
   const [subagentOpen, setSubagentOpen] = useState(false);
   const [commPeerMenuOpen, setCommPeerMenuOpen] = useState(false);
-  const bubbleContentRef = useRef<HTMLDivElement>(null);
-  const selectionToolbarRef = useRef<HTMLDivElement>(null);
-  const [selectionToolbar, setSelectionToolbar] = useState<{ text: string; anchor: Rect } | null>(null);
-  const [contextMenu, setContextMenu] = useState<{
-    anchor: Rect;
-    align: 'start' | 'end';
-    reactionsOnly?: boolean;
-    selectedText?: string;
-  } | null>(null);
-  const isContextActive = contextMenu !== null && isContextIdActive;
-  const openContextMenu = (anchor: Rect, align: 'start' | 'end', reactionsOnly = false) => {
-    const selectedText = getSelectionWithin(bubbleContentRef.current)?.text;
-    setSelectionToolbar(null);
-    if (currentEntryId) setActiveContextEntryId(currentEntryId);
-    setContextMenu({ anchor, align, reactionsOnly, selectedText });
-  };
-  const closeContextMenu = () => {
-    setContextMenu(null);
-    if (currentEntryId && useUiStore.getState().activeContextEntryId === currentEntryId) {
-      setActiveContextEntryId(null);
-    }
-  };
-  useEffect(() => {
-    if (contextMenu && currentEntryId && !isContextIdActive) {
-      setContextMenu(null);
-    }
-  }, [isContextIdActive, contextMenu, currentEntryId]);
-  useEffect(() => {
-    if (!selectionToolbar) return;
-    const dismiss = () => setSelectionToolbar(null);
-    const onSelectionChange = () => {
-      if (!getSelectionWithin(bubbleContentRef.current)) {
-        setSelectionToolbar(null);
-      }
-    };
-    const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') setSelectionToolbar(null);
-    };
-    const onMouseDown = (e: MouseEvent) => {
-      const target = e.target;
-      if (target instanceof Node && selectionToolbarRef.current?.contains(target)) {
-        return;
-      }
-      setSelectionToolbar(null);
-    };
-    document.addEventListener('selectionchange', onSelectionChange);
-    document.addEventListener('keydown', onKeyDown);
-    document.addEventListener('mousedown', onMouseDown);
-    window.addEventListener('scroll', dismiss, true);
-    window.addEventListener('resize', dismiss);
-    return () => {
-      document.removeEventListener('selectionchange', onSelectionChange);
-      document.removeEventListener('keydown', onKeyDown);
-      document.removeEventListener('mousedown', onMouseDown);
-      window.removeEventListener('scroll', dismiss, true);
-      window.removeEventListener('resize', dismiss);
-    };
-  }, [selectionToolbar]);
-  const userContextBgClass = isContextActive
-    ? 'brightness-90 dark:brightness-110 transition-all duration-150'
-    : 'transition-colors duration-150';
-  const assistantContextBgClass = isContextActive
-    ? '!bg-[#E3E4E8] dark:!bg-[#2B2C33] transition-colors duration-150'
-    : 'transition-colors duration-150';
-  const [mediaMenu, setMediaMenu] = useState<{
-    kind: 'image' | 'video';
-    x: number;
-    y: number;
-    name: string;
-    src: string;
-    path?: string;
-    url?: string;
-    onOpen: () => void;
-  } | null>(null);
-  const [editing, setEditing] = useState(false);
-  const [editDraft, setEditDraft] = useState('');
-  const [editBusy, setEditBusy] = useState(false);
-  const [confirmDeleteOpen, setConfirmDeleteOpen] = useState(false);
-  const [fullscreenReaderOpen, setFullscreenReaderOpen] = useState(false);
-  const [audioNowPlayingAtt, setAudioNowPlayingAtt] = useState<{
-    src: string;
-    name: string;
-    path?: string;
-    url?: string;
-    mimeType?: string;
-    durationMs?: number;
-    peaks?: number[];
-    transcript?: string;
-  } | null>(null);
-  const [docPreviewAtt, setDocPreviewAtt] = useState<{
-    name: string;
-    mimeType?: string;
-    path?: string;
-    url?: string;
-    streamUrl?: string;
-  } | null>(null);
-  const openAgentExchange = useUiStore((s) => s.openAgentExchange);
-  const [transcriptCache, setTranscriptCache] = useState<Record<string, string>>({});
-  const [transcriptModal, setTranscriptModal] = useState<{
-    open: boolean;
-    state: VoiceMemoTranscriptState;
-    transcript: string;
-    error?: string;
-    att?: {
-      kind: string;
-      path?: string;
-      url?: string;
-      name: string;
-      mimeType?: string;
-      transcript?: string;
-      durationMs?: number;
-      peaks?: number[];
-    };
-  }>({ open: false, state: 'loading', transcript: '' });
-  const [swipeX, setSwipeX] = useState(0);
-  const [isSwiping, setIsSwiping] = useState(false);
-  const swipeStartRef = useRef<{ x: number; y: number; locked: 'h' | 'v' | null } | null>(null);
-  const wheelResetTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const longPressTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const lastTapRef = useRef<{ time: number; x: number; y: number } | null>(null);
-
-  useEffect(() => {
-    return () => {
-      if (wheelResetTimerRef.current) clearTimeout(wheelResetTimerRef.current);
-      if (longPressTimerRef.current) clearTimeout(longPressTimerRef.current);
-      onPeekSwipeChange?.(0);
-    };
-  }, [onPeekSwipeChange]);
-
-  const timeZone = hostSettings.userTimeZoneOverride ? hostSettings.userTimeZone : undefined;
-  const hostBotColorFlag = (hostSettings as { botColorInChatEnabled?: boolean })
-    .botColorInChatEnabled;
-  const effectiveBotColorInChat =
-    hostBotColorFlag !== undefined ? hostBotColorFlag : botColorInChatEnabled;
 
   if (item.kind === 'tool-media') {
     return (
@@ -2202,12 +2006,7 @@ const TranscriptEntryCardInner: React.FC<EntryCardProps> = ({
   if (entry.kind === 'turn-ended') {
     const te = entry as { error?: string; status?: string };
     if (te.status !== 'error') return null;
-    return (
-      <div className="my-1.5 inline-flex items-center gap-2 px-3 py-1.5 rounded-full bg-[var(--rok-danger)]/10 text-[var(--rok-danger)] text-[12.5px]">
-        <AlertTriangle className="w-3.5 h-3.5" />
-        <span>{te.error || bi('生成出错', 'Turn failed', lang)}</span>
-      </div>
-    );
+    return <TurnEndedErrorChip agentId={agentId} entryId={entry.id} rawError={te.error} />;
   }
 
   if (isVoiceCallReceiptEntry(entry)) {
@@ -2305,6 +2104,353 @@ const TranscriptEntryCardInner: React.FC<EntryCardProps> = ({
     }
     return null;
   }
+
+  return (
+    <MessageEntryBubble
+      agentId={agentId}
+      entry={entry}
+      allEntries={allEntries}
+      allImages={allImages}
+      allImagesRef={allImagesRef}
+      replyToEntry={replyToEntry}
+      isGroup={isGroup}
+      showAuthorHeader={showAuthorHeader}
+      groupedWithPrev={groupedWithPrev}
+      groupedWithNext={groupedWithNext}
+      isHighlighted={isHighlighted}
+      highlightQuery={highlightQuery}
+      enterAnimation={enterAnimation}
+      onJumpToEntry={onJumpToEntry}
+      onPeekSwipeChange={onPeekSwipeChange}
+    />
+  );
+};
+
+const TurnEndedErrorChip: React.FC<{
+  agentId: string;
+  entryId?: string;
+  rawError?: string;
+}> = ({ agentId, entryId, rawError }) => {
+  const lang = useSessionStore((s) => s.lang);
+  const regenerateMessage = useChatStore((s) => s.regenerateMessage);
+  const isLatestTurnError = useChatStore((s) => {
+    const list = s.entriesByAgent[agentId];
+    if (!list || list.length === 0) return true;
+    const last = list[list.length - 1];
+    return !last?.id || !entryId || last.id === entryId;
+  });
+  const [busyAction, setBusyAction] = useState<'continue' | 'retry' | null>(null);
+
+  const displayError = useMemo(() => {
+    const trimmed = rawError?.trim();
+    if (!trimmed) return bi('生成出错', 'Turn failed', lang);
+    if (/Stream idle timeout/i.test(trimmed)) {
+      return bi(
+        '网络连接超时，已自动重试仍未恢复，请点击重试或发送「继续」。',
+        'Connection timed out after automatic retries. Please retry or send "Continue".',
+        lang,
+      );
+    }
+    if (/^(?:Stream error|Network error):/i.test(trimmed)) {
+      return bi(
+        '网络连接中断，已自动重试仍未恢复，请点击重试或发送「继续」。',
+        'Network connection was interrupted after automatic retries. Please retry or send "Continue".',
+        lang,
+      );
+    }
+    return trimmed;
+  }, [rawError, lang]);
+
+  const handleContinue = async () => {
+    if (busyAction) return;
+    setBusyAction('continue');
+    try {
+      await api.sendPrompt({
+        agentId,
+        clientNonce: generateNonce(),
+        prompt: bi('继续', 'Continue', lang),
+      });
+    } catch {
+      // Errors surface via transport/outbox toast if disconnected
+    } finally {
+      setBusyAction(null);
+    }
+  };
+
+  const handleRetry = async () => {
+    if (busyAction) return;
+    setBusyAction('retry');
+    try {
+      await regenerateMessage(agentId, entryId);
+    } catch {
+      // regenerateMessage handles error toast
+    } finally {
+      setBusyAction(null);
+    }
+  };
+
+  return (
+    <div
+      data-testid={entryId ? `turn-error-chip-${entryId}` : 'turn-error-chip'}
+      title={rawError && rawError !== displayError ? rawError : undefined}
+      className="my-1.5 inline-flex flex-wrap items-center gap-2 px-3 py-1.5 rounded-2xl bg-[var(--rok-danger)]/10 text-[var(--rok-danger)] text-[12.5px]"
+    >
+      <AlertTriangle className="w-3.5 h-3.5 shrink-0" />
+      <span className="min-w-0 break-words">{displayError}</span>
+      <span className="inline-flex items-center gap-1.5 shrink-0">
+        {isLatestTurnError && (
+          <button
+            type="button"
+            data-testid="turn-error-continue-btn"
+            disabled={busyAction !== null}
+            onClick={() => void handleContinue()}
+            className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-[var(--rok-danger)]/15 hover:bg-[var(--rok-danger)]/25 text-[11.5px] font-semibold cursor-pointer disabled:opacity-50 transition"
+          >
+            <Play className="w-2.5 h-2.5" />
+            <span>{bi('继续', 'Continue', lang)}</span>
+          </button>
+        )}
+        <button
+          type="button"
+          data-testid="turn-error-retry-btn"
+          disabled={busyAction !== null}
+          onClick={() => void handleRetry()}
+          className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-[var(--rok-danger)]/15 hover:bg-[var(--rok-danger)]/25 text-[11.5px] font-semibold cursor-pointer disabled:opacity-50 transition"
+        >
+          <RefreshCw className={`w-2.5 h-2.5 ${busyAction === 'retry' ? 'animate-spin' : ''}`} />
+          <span>{bi('重试', 'Retry', lang)}</span>
+        </button>
+      </span>
+    </div>
+  );
+};
+
+const MessageEntryBubble: React.FC<MessageEntryBubbleProps> = ({
+  agentId,
+  entry,
+  allEntries,
+  allImages,
+  allImagesRef,
+  replyToEntry,
+  isGroup,
+  showAuthorHeader,
+  groupedWithPrev,
+  groupedWithNext,
+  isHighlighted,
+  highlightQuery,
+  enterAnimation,
+  onJumpToEntry,
+  onPeekSwipeChange,
+}) => {
+  const currentEntryId = entry.id ?? null;
+  const lang = useSessionStore((s) => s.lang);
+  const localePackVersion = useSessionStore((s) => s.localePackVersion);
+  void localePackVersion;
+  const hostSettings = useSessionStore((s) => s.hostSettings);
+  const multiSelectMode = useChatStore((s) => s.multiSelectMode);
+  const selected = useChatStore((s) =>
+    Boolean(entry.id && s.selectedEntryIds.includes(entry.id)),
+  );
+  const toggleSelectEntry = useChatStore((s) => s.toggleSelectEntry);
+  const enterMultiSelect = useChatStore((s) => s.enterMultiSelect);
+  const setQuote = useChatStore((s) => s.setQuote);
+  const deleteSingleEntry = useChatStore((s) => s.deleteSingleEntry);
+  const editMessage = useChatStore((s) => s.editMessage);
+  const regenerateMessage = useChatStore((s) => s.regenerateMessage);
+  const branchConversation = useChatStore((s) => s.branchConversation);
+  const markAsUnreadFromEntry = useChatStore((s) => s.markAsUnreadFromEntry);
+  const activeUserId = useSessionStore((s) => s.activeAccount?.user?.id ?? null);
+  const toggleReaction = useChatStore((s) => s.toggleReaction);
+  const retryMessage = useChatStore((s) => s.retryMessage);
+  const openLightbox = useUiStore((s) => s.openLightbox);
+  const botColorInChatEnabled = useUiStore((s) => s.botColorInChatEnabled);
+  const isContextIdActive = useUiStore((s) =>
+    Boolean(currentEntryId && s.activeContextEntryId === currentEntryId),
+  );
+  const setActiveContextEntryId = useUiStore((s) => s.setActiveContextEntryId);
+  const pushToast = useUiStore((s) => s.pushToast);
+  const { runtime: pluginRuntime } = usePluginRuntime(agentId);
+
+  const rawEntryAuthor = entry as {
+    author?: { id?: string; name?: string };
+    authorId?: string;
+    senderId?: string;
+    senderName?: string;
+    authorName?: string;
+  };
+  const authorIdForLookup =
+    rawEntryAuthor.author?.id || rawEntryAuthor.authorId || rawEntryAuthor.senderId;
+  const authorNameForLookup =
+    rawEntryAuthor.author?.name || rawEntryAuthor.senderName || rawEntryAuthor.authorName;
+  const matchedAuthor = useRosterStore((s) => {
+    if (!isGroup || (!authorIdForLookup && !authorNameForLookup)) return undefined;
+    if (authorIdForLookup) {
+      const byId = s.agents.find((a) => a.id === authorIdForLookup);
+      if (byId) return byId;
+    }
+    return authorNameForLookup
+      ? s.agents.find((a) => a.name === authorNameForLookup)
+      : undefined;
+  });
+  const rawInterBotTop = entry as { fromAgent?: unknown; toAgent?: unknown };
+  const fromRefTop = resolvePeerRef(rawInterBotTop.fromAgent);
+  const toRefTop = resolvePeerRef(rawInterBotTop.toAgent);
+  const interBotAttrTop = fromRefTop
+    ? { direction: 'from' as const, peer: fromRefTop }
+    : toRefTop
+      ? { direction: 'to' as const, peer: toRefTop }
+      : null;
+  const interBotPeerAgent = useRosterStore((s) =>
+    interBotAttrTop
+      ? s.agents.find(
+          (a) =>
+            (interBotAttrTop.peer.id && a.id === interBotAttrTop.peer.id) ||
+            (interBotAttrTop.peer.name && a.name === interBotAttrTop.peer.name),
+        )
+      : undefined,
+  );
+  const currentAgentColorHex = useRosterStore((s) => {
+    const a = s.agents.find((x) => x.id === agentId);
+    return (a as { avatarColor?: string } | undefined)?.avatarColor;
+  });
+  const currentAgentName = useRosterStore((s) => s.agents.find((x) => x.id === agentId)?.name);
+
+  const resolveGalleryImages = (): LightboxImageItem[] =>
+    allImages ?? allImagesRef?.current ?? [];
+
+  const bubbleContentRef = useRef<HTMLDivElement>(null);
+  const selectionToolbarRef = useRef<HTMLDivElement>(null);
+  const [selectionToolbar, setSelectionToolbar] = useState<{ text: string; anchor: Rect } | null>(null);
+  const [contextMenu, setContextMenu] = useState<{
+    anchor: Rect;
+    align: 'start' | 'end';
+    reactionsOnly?: boolean;
+    selectedText?: string;
+  } | null>(null);
+  const isContextActive = contextMenu !== null && isContextIdActive;
+  const openContextMenu = (anchor: Rect, align: 'start' | 'end', reactionsOnly = false) => {
+    const selectedText = getSelectionWithin(bubbleContentRef.current)?.text;
+    setSelectionToolbar(null);
+    if (currentEntryId) setActiveContextEntryId(currentEntryId);
+    setContextMenu({ anchor, align, reactionsOnly, selectedText });
+  };
+  const closeContextMenu = () => {
+    setContextMenu(null);
+    if (currentEntryId && useUiStore.getState().activeContextEntryId === currentEntryId) {
+      setActiveContextEntryId(null);
+    }
+  };
+  useEffect(() => {
+    if (contextMenu && currentEntryId && !isContextIdActive) {
+      setContextMenu(null);
+    }
+  }, [isContextIdActive, contextMenu, currentEntryId]);
+  useEffect(() => {
+    if (!selectionToolbar) return;
+    const dismiss = () => setSelectionToolbar(null);
+    const onSelectionChange = () => {
+      if (!getSelectionWithin(bubbleContentRef.current)) {
+        setSelectionToolbar(null);
+      }
+    };
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setSelectionToolbar(null);
+    };
+    const onMouseDown = (e: MouseEvent) => {
+      const target = e.target;
+      if (target instanceof Node && selectionToolbarRef.current?.contains(target)) {
+        return;
+      }
+      setSelectionToolbar(null);
+    };
+    document.addEventListener('selectionchange', onSelectionChange);
+    document.addEventListener('keydown', onKeyDown);
+    document.addEventListener('mousedown', onMouseDown);
+    window.addEventListener('scroll', dismiss, true);
+    window.addEventListener('resize', dismiss);
+    return () => {
+      document.removeEventListener('selectionchange', onSelectionChange);
+      document.removeEventListener('keydown', onKeyDown);
+      document.removeEventListener('mousedown', onMouseDown);
+      window.removeEventListener('scroll', dismiss, true);
+      window.removeEventListener('resize', dismiss);
+    };
+  }, [selectionToolbar]);
+  const userContextBgClass = isContextActive
+    ? 'brightness-90 dark:brightness-110 transition-all duration-150'
+    : 'transition-colors duration-150';
+  const assistantContextBgClass = isContextActive
+    ? '!bg-[#E3E4E8] dark:!bg-[#2B2C33] transition-colors duration-150'
+    : 'transition-colors duration-150';
+  const [mediaMenu, setMediaMenu] = useState<{
+    kind: 'image' | 'video';
+    x: number;
+    y: number;
+    name: string;
+    src: string;
+    path?: string;
+    url?: string;
+    onOpen: () => void;
+  } | null>(null);
+  const [editing, setEditing] = useState(false);
+  const [editDraft, setEditDraft] = useState('');
+  const [editBusy, setEditBusy] = useState(false);
+  const [confirmDeleteOpen, setConfirmDeleteOpen] = useState(false);
+  const [fullscreenReaderOpen, setFullscreenReaderOpen] = useState(false);
+  const [audioNowPlayingAtt, setAudioNowPlayingAtt] = useState<{
+    src: string;
+    name: string;
+    path?: string;
+    url?: string;
+    mimeType?: string;
+    durationMs?: number;
+    peaks?: number[];
+    transcript?: string;
+  } | null>(null);
+  const [docPreviewAtt, setDocPreviewAtt] = useState<{
+    name: string;
+    mimeType?: string;
+    path?: string;
+    url?: string;
+    streamUrl?: string;
+  } | null>(null);
+  const [transcriptCache, setTranscriptCache] = useState<Record<string, string>>({});
+  const [transcriptModal, setTranscriptModal] = useState<{
+    open: boolean;
+    state: VoiceMemoTranscriptState;
+    transcript: string;
+    error?: string;
+    att?: {
+      kind: string;
+      path?: string;
+      url?: string;
+      name: string;
+      mimeType?: string;
+      transcript?: string;
+      durationMs?: number;
+      peaks?: number[];
+    };
+  }>({ open: false, state: 'loading', transcript: '' });
+  const [swipeX, setSwipeX] = useState(0);
+  const [isSwiping, setIsSwiping] = useState(false);
+  const swipeStartRef = useRef<{ x: number; y: number; locked: 'h' | 'v' | null } | null>(null);
+  const wheelResetTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const longPressTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const lastTapRef = useRef<{ time: number; x: number; y: number } | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (wheelResetTimerRef.current) clearTimeout(wheelResetTimerRef.current);
+      if (longPressTimerRef.current) clearTimeout(longPressTimerRef.current);
+      onPeekSwipeChange?.(0);
+    };
+  }, [onPeekSwipeChange]);
+
+  const timeZone = hostSettings.userTimeZoneOverride ? hostSettings.userTimeZone : undefined;
+  const hostBotColorFlag = (hostSettings as { botColorInChatEnabled?: boolean })
+    .botColorInChatEnabled;
+  const effectiveBotColorInChat =
+    hostBotColorFlag !== undefined ? hostBotColorFlag : botColorInChatEnabled;
 
   // Message, send-message, agent-message, user-attachment
   const deletable = isEntryDeletable(entry);
