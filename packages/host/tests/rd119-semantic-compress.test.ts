@@ -4,7 +4,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { ToolSpillStore } from '../src/kernel/engine/tool-spill.js';
 import {
   capToolResultContent, capToolResultContentAsync, SEMANTIC_COMPRESS_MIN_BYTES,
-  toolResultCompressorFrom, type ToolResultCompressInput,
+  TOOL_RESULT_COMPRESS_SYSTEM_PROMPT, toolResultCompressorFrom, type ToolResultCompressInput,
 } from '../src/kernel/tool-results.js';
 
 // RD-119 #5: model-backed semantic compression only for output above 64 KB.
@@ -110,10 +110,30 @@ describe('RD-119 #5 fallbacks keep the local cap', () => {
     const opts = base();
     const onSpill = vi.fn();
     const raw = payloadOf(100_000);
+    const save = vi.spyOn(opts.spillStore!, 'save');
     const out = await capToolResultContentAsync(raw, { ...opts, compress, onSpill });
-    expect(out).toBe(capToolResultContent(raw, { ...opts, onSpill: undefined }));
+    // RD-119 review: the fallback is formatted from the spill already in hand, not re-saved.
+    expect(save).toHaveBeenCalledTimes(1);
     expect(out).not.toContain('Conclusion:');
+    expect(out).toBe(capToolResultContent(raw, { ...opts, onSpill: undefined }));
     expect(onSpill).toHaveBeenCalledTimes(1);
+  });
+
+  it('aborts a slow compressor through the merged signal and still writes the spill once', async () => {
+    const store = new ToolSpillStore(temporaryDirectory('.tmp-rd119-sem-'));
+    const save = vi.spyOn(store, 'save');
+    const controller = new AbortController();
+    const compress = vi.fn((input: ToolResultCompressInput) => new Promise<string>((_, reject) => {
+      input.signal.addEventListener('abort', () => reject(new Error('aborted')), { once: true });
+      setTimeout(() => controller.abort(), 5);
+    }));
+    const out = await capToolResultContentAsync(payloadOf(100_000), {
+      toolName: 'web_fetch', agentId: 'bot', spillStore: store, compress, signal: controller.signal,
+    });
+    expect(compress).toHaveBeenCalledTimes(1);
+    expect(save).toHaveBeenCalledTimes(1);
+    expect(out).toContain('Output spilled to disk');
+    expect(out).not.toContain('Conclusion:');
   });
 
   it('skips the model when the step is already aborted', async () => {
@@ -145,6 +165,23 @@ describe('RD-119 #5 fallbacks keep the local cap', () => {
     const out = await capToolResultContentAsync(raw, { toolName: 'web_fetch', agentId: 'bot', spillStore: store, compress });
     expect(compress).not.toHaveBeenCalled();
     expect(out).toContain('...[truncated at 16 KB]...');
+  });
+});
+
+describe('RD-119 #5 compress system prompt', () => {
+  it('tells the summarizer the output comes from the current turn and is still unread', () => {
+    // RD-119 review: compression runs before the agent sees the output, so the prompt must not
+    // claim the output was already consumed in an earlier step.
+    expect(TOOL_RESULT_COMPRESS_SYSTEM_PROMPT).toContain('current turn');
+    expect(TOOL_RESULT_COMPRESS_SYSTEM_PROMPT).not.toMatch(/already consumed|earlier step/);
+  });
+
+  it('reaches the compressor verbatim', async () => {
+    const { compress, inputs } = spyCompressor();
+    await capToolResultContentAsync(payloadOf(100_000), {
+      toolName: 'web_fetch', agentId: 'bot', spillStore: new ToolSpillStore(temporaryDirectory('.tmp-rd119-sem-')), compress,
+    });
+    expect(inputs[0]!.systemPrompt).toBe(TOOL_RESULT_COMPRESS_SYSTEM_PROMPT);
   });
 });
 
