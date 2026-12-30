@@ -6,29 +6,74 @@ import type { HostDatabase } from '../storage/db.js';
 import { uuid } from '../util/ids.js';
 import {
   ToolJournalPersistenceError,
+  countTextLines,
   formatSpillText,
+  type SpillRecord,
   type ToolJournalRunResult,
   type ToolSpillStore,
 } from './engine/index.js';
 import { sliceEndUtf16Safe, truncateUtf16Safe } from '../util/text-safe.js';
 import type { ToolExecutionResult } from './tools.js';
-import { workspaceFileView, workspaceReadSpill, workspaceRows, workspaceSpill, WORKSPACE_PREVIEW_BYTES } from './workspace-tool-output.js';
+import { workspaceFileView, workspaceReadSpill, workspaceRows, workspaceSpill, WORKSPACE_PREVIEW_BYTES, type WorkspaceRows } from './workspace-tool-output.js';
 
 const LIVE_TOOL_RESULT_MAX_BYTES = 16_384;
+/** Earlier turns already consumed their tool output; only tiny results stay verbatim on replay. */
+const HISTORY_TOOL_RESULT_INLINE_MAX_BYTES = 1_024;
+
+export function isCommandToolName(toolName: string | undefined): boolean {
+  return toolName === 'box_exec' || toolName === 'await_shell';
+}
+
+interface ToolResultView {
+  text: string;
+  bytes: number;
+  rows?: WorkspaceRows;
+}
+
+function serializeToolResult(toolName: string | undefined, raw: unknown): ToolResultView {
+  const rows = workspaceRows(toolName, raw);
+  const view = rows ? { ...rows.header, [rows.field]: rows.rows } : workspaceFileView(toolName, raw);
+  const text = typeof view === 'string' ? view : JSON.stringify(view ?? '');
+  return { text, bytes: Buffer.byteLength(text), rows };
+}
+
+/** Byte budget a result must exceed before the live loop spills it to disk. */
+function spillThreshold(toolName: string | undefined, rows?: WorkspaceRows): number {
+  return rows ? WORKSPACE_PREVIEW_BYTES : LIVE_TOOL_RESULT_MAX_BYTES;
+}
+
+function spillTextFor(toolName: string | undefined, raw: unknown, view: ToolResultView) {
+  const workspace = view.rows ? workspaceSpill(view.rows) : workspaceReadSpill(toolName, raw);
+  return { text: workspace?.text ?? formatSpillText(raw, view.text), workspace };
+}
+
+interface SpillLookupOptions { spillStore?: ToolSpillStore; agentId?: string; toolName?: string }
+
+/** Read-only: replaying must never recreate an expired file or evict newer spills. */
+function findReplayedSpill(text: string, opts: SpillLookupOptions): SpillRecord | undefined {
+  if (!opts.spillStore || !opts.agentId) return undefined;
+  try {
+    return opts.spillStore.findExisting(opts.agentId, opts.toolName || 'tool', text);
+  } catch {
+    return undefined;
+  }
+}
+
+function readExitCode(raw: unknown): number | undefined {
+  if (!raw || typeof raw !== 'object') return undefined;
+  const code = (raw as { exitCode?: unknown }).exitCode;
+  return typeof code === 'number' && Number.isFinite(code) ? code : undefined;
+}
 
 export function capToolResultContent(
   raw: unknown,
-  spillOpts?: { spillStore?: ToolSpillStore; agentId?: string; toolName?: string; onSpill?: () => void; replay?: boolean },
+  spillOpts?: SpillLookupOptions & { onSpill?: () => void; replay?: boolean },
 ): string {
-  const rows = workspaceRows(spillOpts?.toolName, raw);
-  const view = rows ? { ...rows.header, [rows.field]: rows.rows } : workspaceFileView(spillOpts?.toolName, raw);
-  const s = typeof view === 'string' ? view : JSON.stringify(view ?? '');
-  const bytes = Buffer.byteLength(s);
-  if (bytes <= (rows ? WORKSPACE_PREVIEW_BYTES : LIVE_TOOL_RESULT_MAX_BYTES)) return s;
+  const view = serializeToolResult(spillOpts?.toolName, raw);
+  if (view.bytes <= spillThreshold(spillOpts?.toolName, view.rows)) return view.text;
   if (spillOpts?.spillStore && spillOpts.agentId) {
     try {
-      const workspace = rows ? workspaceSpill(rows) : workspaceReadSpill(spillOpts.toolName, raw);
-      const text = workspace?.text ?? formatSpillText(raw, s);
+      const { text, workspace } = spillTextFor(spillOpts.toolName, raw, view);
       const { spillStore, agentId, toolName = 'tool', replay } = spillOpts;
       const rec = replay ? spillStore.findExisting(agentId, toolName, text) : spillStore.save(agentId, toolName, text);
       if (rec) {
@@ -36,15 +81,39 @@ export function capToolResultContent(
         if (workspace) return workspace.preview(rec.spillId);
         // Command logs often repeat for thousands of lines. Keep the exit/session
         // metadata and final diagnostics inline, with the full log searchable by ID.
-        const command = rec.toolName === 'box_exec' || rec.toolName === 'await_shell';
-        return spillStore.formatPreview(text, rec, command ? { headChars: 256, tailChars: 256 } : {});
+        return spillStore.formatPreview(text, rec, isCommandToolName(rec.toolName) ? { headChars: 256, tailChars: 256 } : {});
       }
     } catch {
       // fall through to inline truncation
     }
   }
-  if (bytes <= LIVE_TOOL_RESULT_MAX_BYTES) return s;
-  return `${truncateUtf16Safe(s, 12_000)}\n...[truncated at 16 KB]...\n${sliceEndUtf16Safe(s, 4_000)}`;
+  if (view.bytes <= LIVE_TOOL_RESULT_MAX_BYTES) return view.text;
+  return `${truncateUtf16Safe(view.text, 12_000)}\n...[truncated at 16 KB]...\n${sliceEndUtf16Safe(view.text, 4_000)}`;
+}
+
+export interface HistoricalToolStubOptions extends SpillLookupOptions { isError?: boolean }
+
+/** Replay pointer for a tool result from an earlier turn: the model already consumed the
+ * original text, so history carries only stable facts plus a read-only spill handle. */
+export function formatHistoricalToolStub(raw: unknown, opts: HistoricalToolStubOptions = {}): string {
+  const view = serializeToolResult(opts.toolName, raw);
+  if (view.bytes <= HISTORY_TOOL_RESULT_INLINE_MAX_BYTES) return view.text;
+  const { text } = spillTextFor(opts.toolName, raw, view);
+  const toolName = opts.toolName || 'tool';
+  const facts: string[] = [];
+  const exitCode = readExitCode(raw);
+  if (exitCode !== undefined) facts.push(`exit=${exitCode}`);
+  facts.push(`${countTextLines(text)} lines`, `${(view.bytes / 1024).toFixed(1)} KB`);
+  if (opts.isError) facts.push('isError=true');
+  let recovery = 're-run the tool if you need its output again';
+  if (view.bytes > spillThreshold(opts.toolName, view.rows)) {
+    const rec = findReplayedSpill(text, opts);
+    if (rec) {
+      facts.push(`spillId=${rec.spillId}`);
+      recovery = `call ReadSpilledOutput({ spillId: "${rec.spillId}", offset, limit, grep }) to read it back`;
+    }
+  }
+  return `[tool ${toolName}: ${facts.join(', ')}] Output from an earlier turn omitted; ${recovery}.`;
 }
 
 export function journalFailure(err: ToolJournalPersistenceError) {
