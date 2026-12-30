@@ -292,7 +292,7 @@ const HOST_ZH_STEP_LABELS: ReadonlyArray<[string, string]> = [
 
 /** Turns host-generated Chinese step labels (e.g. `执行命令 · npm test`) into English for non-zh UIs. */
 export function localizeHostProgressText(text: string, lang: import('@/lib/i18n').Lang): string {
-  if (lang === 'zh' || !/[\u3400-\u9FFF]/.test(text)) return text;
+  if (isSimplifiedChinese(lang) || !/[\u3400-\u9FFF]/.test(text)) return text;
   const [head, ...rest] = text.split(' · ');
   let localized = head ?? '';
   for (const [zh, en] of HOST_ZH_STEP_LABELS) {
