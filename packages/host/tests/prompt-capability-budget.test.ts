@@ -286,12 +286,17 @@ describe('capability-aware system prompt', () => {
     expect(zhCoding.prompt).toContain('若要求仅输出精确格式或 JSON，则跳过调工具前的开场白');
     expect(zhCoding.prompt).not.toContain('即便最终要求仅输出 JSON/精确格式');
 
-    // P2 #20: shell-disabled edit receipt does not claim sha256 is always in model-visible receipt
-    const enCoding = assemble({ locale: 'en', permittedTools: [{ name: 'box_read_file' }, { name: 'box_edit_file' }] });
+    // P2 #20: shell-disabled edit receipt does not claim sha256 is always in model-visible receipt, and gates box_apply_edits on permission
+    const enRestricted = assemble({ locale: 'en', permittedTools: [{ name: 'box_read_file' }, { name: 'box_edit_file' }] });
+    expect(enRestricted.prompt).toContain('compact ok confirmation; skip post-edit rereads');
+    expect(enRestricted.prompt).not.toContain('box_apply_edits');
+    expect(enRestricted.prompt).not.toContain('ok+sha256');
+    const enCoding = assemble({ locale: 'en', permittedTools: [{ name: 'box_read_file' }, { name: 'box_edit_file' }, { name: 'box_apply_edits' }] });
     expect(enCoding.prompt).toContain('compact ok confirmation (box_apply_edits verifies writes cleanly on disk)');
     expect(enCoding.prompt).not.toContain('ok+sha256');
-    expect(zhCoding.prompt).toContain('edits 返回 `ok` 确认（`box_apply_edits` 已校验落盘）');
-    expect(zhCoding.prompt).not.toContain('`ok`+`sha256`');
+    const zhCodingFull = assemble({ locale: 'zh', permittedTools: [{ name: 'box_read_file' }, { name: 'box_edit_file' }, { name: 'box_apply_edits' }] });
+    expect(zhCodingFull.prompt).toContain('edits 返回 `ok` 确认（`box_apply_edits` 已校验落盘）');
+    expect(zhCodingFull.prompt).not.toContain('`ok`+`sha256`');
 
     // Static coding system prompt bytes stay within KV cohort threshold (>= 8,150 B and <= 9,500 B)
     const hostTools = server.kernel.tools.getToolsForAgent(speaker.id, { userId: speaker.ownerUserId });
