@@ -22,6 +22,8 @@ import {
   type CodingWorkbenchRuntimeContext,
 } from './coding-workbench-remote.js';
 import { readInstalledPluginStaticAsset, validateRegistryUrl, type RemotePluginBundle } from './hot-plug.js';
+import type { PluginStateScope } from './state-store.js';
+import { canPluginReadState, canPluginWriteState } from './types.js';
 
 export interface PluginRouteDeps {
   db: HostDatabase;
@@ -101,6 +103,10 @@ export async function handlePluginRoutes(
       return true;
     }
     const theme = url.searchParams.get('theme') === 'dark' ? 'dark' : 'light';
+    const installedPlugin = engine.getInstalled(pluginId);
+    if (!installedPlugin || !installedPlugin.enabled) {
+      throw notFound(`plugin not found or disabled: ${pluginId}`);
+    }
     const diskEntry = await readInstalledPluginStaticAsset({
       dataDir: deps.db.dataDir,
       pluginId,
@@ -130,6 +136,12 @@ export async function handlePluginRoutes(
     const ticketOk = engine.verifyUiTicket(pluginId, ticket);
     if (!ticketOk && !auth) {
       throw unauthorized('valid plugin UI ticket or authentication required');
+    }
+    const installedPlugin = engine.getInstalled(pluginId);
+    if (!installedPlugin || !installedPlugin.enabled) {
+      res.writeHead(404, { 'Content-Type': 'application/json; charset=utf-8' });
+      res.end(JSON.stringify({ error: 'Plugin not found or disabled' }));
+      return true;
     }
     const asset = await readInstalledPluginStaticAsset({
       dataDir: deps.db.dataDir,
@@ -523,10 +535,109 @@ export async function handlePluginRoutes(
     return true;
   }
 
+  /* ---------------------- /local/plugins/:id/state ---------------------- */
+  const stateBaseMatch = /^\/local\/plugins\/([^/]+)\/state(?:\/([^/]+))?$/.exec(pathname);
+  if (stateBaseMatch && (method === 'GET' || method === 'PUT' || method === 'PATCH' || method === 'POST' || method === 'DELETE')) {
+    const pluginId = decodeURIComponent(stateBaseMatch[1]!);
+    const keyFromPath = stateBaseMatch[2] ? decodeURIComponent(stateBaseMatch[2]) : undefined;
+    const plugin = engine.getInstalled(pluginId);
+    if (!plugin) throw notFound(`plugin not found: ${pluginId}`);
+    if (!plugin.enabled) throw forbidden(`plugin "${pluginId}" is disabled`);
+
+    const isRead = method === 'GET';
+    if (isRead && !canPluginReadState(plugin.manifest)) {
+      throw forbidden(`plugin "${pluginId}" lacks state:read permission`);
+    }
+    if (!isRead && !canPluginWriteState(plugin.manifest)) {
+      throw forbidden(`plugin "${pluginId}" lacks state:write permission`);
+    }
+
+    const resolveScopeAndAgent = (rawScope: unknown, rawAgentId: unknown): { scope: PluginStateScope; agentId?: string } => {
+      const scope: PluginStateScope = rawScope === 'agent' ? 'agent' : 'user';
+      if (scope === 'agent') {
+        const cleanAgentId = typeof rawAgentId === 'string' ? rawAgentId.trim() : '';
+        if (!cleanAgentId) {
+          throw badRequest('agentId is required when scope is "agent"');
+        }
+        if (!deps.auth) {
+          throw forbidden('authorization service unavailable');
+        }
+        deps.auth.assertAgentAccess(auth, cleanAgentId);
+        return { scope: 'agent', agentId: cleanAgentId };
+      }
+      return { scope: 'user' };
+    };
+
+    if (method === 'GET') {
+      const key = keyFromPath ?? (url.searchParams.get('key')?.trim() || undefined);
+      const { scope, agentId } = resolveScopeAndAgent(
+        url.searchParams.get('scope') ?? undefined,
+        url.searchParams.get('agentId') ?? undefined,
+      );
+      if (key) {
+        const entry = engine.stateStore.get({ pluginId, ownerUserId: auth.user.id, key, scope, agentId });
+        sendJson(res, 200, {
+          ok: true,
+          found: Boolean(entry),
+          key,
+          scope,
+          agentId: agentId ?? null,
+          value: entry ? entry.value : null,
+          ...(entry ? { updatedAtMs: entry.updatedAtMs } : {}),
+        });
+      } else {
+        const prefix = url.searchParams.get('prefix') ?? undefined;
+        const limitRaw = url.searchParams.get('limit');
+        const limit = limitRaw ? Number(limitRaw) : undefined;
+        const entries = engine.stateStore.list({
+          pluginId,
+          ownerUserId: auth.user.id,
+          scope,
+          agentId,
+          prefix,
+          limit: limit && Number.isFinite(limit) ? limit : undefined,
+        });
+        sendJson(res, 200, { ok: true, scope, agentId: agentId ?? null, entries });
+      }
+      return true;
+    }
+
+    if (method === 'DELETE') {
+      const key = keyFromPath ?? (url.searchParams.get('key')?.trim() || '');
+      if (!key) throw badRequest('state key is required');
+      const { scope, agentId } = resolveScopeAndAgent(
+        url.searchParams.get('scope') ?? undefined,
+        url.searchParams.get('agentId') ?? undefined,
+      );
+      const deleted = engine.stateStore.delete({ pluginId, ownerUserId: auth.user.id, key, scope, agentId });
+      sendJson(res, 200, { ok: true, deleted, key, scope, agentId: agentId ?? null });
+      return true;
+    }
+
+    const body = (await readJson(req, 128 * 1024)) as Record<string, unknown>;
+    const key = keyFromPath ?? (typeof body.key === 'string' ? body.key.trim() : '');
+    if (!key) throw badRequest('state key is required');
+    const { scope, agentId } = resolveScopeAndAgent(body.scope, body.agentId);
+    const entry = engine.stateStore.set({
+      pluginId,
+      ownerUserId: auth.user.id,
+      key,
+      value: body.value,
+      scope,
+      agentId,
+    });
+    sendJson(res, 200, { ok: true, entry });
+    return true;
+  }
+
   /* ---------------------- /local/plugins/:id/ui ---------------------- */
   const localUiMatch = /^\/local\/plugins\/([^/]+)\/ui$/.exec(pathname);
   if (localUiMatch && method === 'GET') {
     const pluginId = decodeURIComponent(localUiMatch[1]!);
+    const installedPlugin = engine.getInstalled(pluginId);
+    if (!installedPlugin || !installedPlugin.enabled) {
+      throw notFound(`plugin not found or disabled: ${pluginId}`);
+    }
     const theme = url.searchParams.get('theme') === 'dark' ? 'dark' : 'light';
     const diskEntry = await readInstalledPluginStaticAsset({
       dataDir: deps.db.dataDir,

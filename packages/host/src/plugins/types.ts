@@ -159,11 +159,35 @@ export interface PluginSlotDef {
   badgeText?: I18nText;
 }
 
+export type PluginDeclarativeStateOp =
+  | 'state.get'
+  | 'state.set'
+  | 'state.delete'
+  | 'state.list'
+  | 'state.append'
+  | 'state.remove_item';
+
+export interface PluginDeclarativeStateHandler {
+  op: PluginDeclarativeStateOp;
+  key?: string;
+  scope?: 'user' | 'agent';
+  prefix?: string;
+  maxItems?: number;
+}
+
+export interface PluginActionDef {
+  id: string;
+  title?: I18nText;
+  handler?: PluginDeclarativeStateHandler;
+  openPanel?: boolean;
+}
+
 export interface PluginToolDef {
   name: string;
   description: string;
   parameters: Record<string, unknown>;
   readOnlyHint?: boolean;
+  handler?: PluginDeclarativeStateHandler;
 }
 
 export interface PluginSlashCommandDef {
@@ -315,6 +339,8 @@ export interface NormalizedPluginPermissions {
   network: string[];
   filesystem: PluginFilesystemPermission;
   shell: boolean;
+  stateRead?: boolean;
+  stateWrite?: boolean;
   hasExplicitNotifications?: boolean;
 }
 
@@ -391,6 +417,8 @@ export function normalizePluginPermissions(
           ? 'workspace'
           : 'none';
     const notifications = scopes.includes('notifications');
+    const stateWrite = scopes.includes('state:write');
+    const stateRead = scopes.includes('state:read') || stateWrite;
     return {
       scopes,
       botWake: scopes.includes('bot:wake'),
@@ -398,6 +426,8 @@ export function normalizePluginPermissions(
       network: [],
       filesystem,
       shell: scopes.includes('shell:exec'),
+      ...(stateRead ? { stateRead: true } : {}),
+      ...(stateWrite ? { stateWrite: true } : {}),
       ...(notifications ? { hasExplicitNotifications: true } : {}),
     };
   }
@@ -458,6 +488,13 @@ export function normalizePluginPermissions(
     if (filesystem !== 'none') pushScope(`filesystem:${filesystem}`);
     const shell = obj.shell === true || scopes.includes('shell:exec');
     if (shell) pushScope('shell:exec');
+    const rawState = obj.state ?? obj.storage;
+    const stateWrite =
+      rawState === true || rawState === 'write' || scopes.includes('state:write');
+    const stateRead =
+      stateWrite || rawState === 'read' || scopes.includes('state:read');
+    if (stateRead) pushScope('state:read');
+    if (stateWrite) pushScope('state:write');
     return {
       scopes,
       botWake,
@@ -465,6 +502,8 @@ export function normalizePluginPermissions(
       network,
       filesystem,
       shell,
+      ...(stateRead ? { stateRead: true } : {}),
+      ...(stateWrite ? { stateWrite: true } : {}),
       ...(hasExplicitNotifications || notifications ? { hasExplicitNotifications } : {}),
     };
   }
@@ -498,10 +537,75 @@ export interface PluginManifest {
     workbenchTabs?: PluginWorkbenchTabDef[];
     deepLinks?: PluginDeepLinkDef[];
     panelHtml?: string;
+    entry?: string;
+    title?: I18nText;
   };
   tools?: PluginToolDef[];
+  actions?: PluginActionDef[];
   slashCommands?: PluginSlashCommandDef[];
   configSchema?: PluginConfigField[];
+}
+
+export function canPluginReadState(manifest?: PluginManifest | null): boolean {
+  if (!manifest) return false;
+  const perms = normalizePluginPermissions(manifest.permissions);
+  return perms.stateRead === true || perms.stateWrite === true;
+}
+
+export function canPluginWriteState(manifest?: PluginManifest | null): boolean {
+  if (!manifest) return false;
+  const perms = normalizePluginPermissions(manifest.permissions);
+  return perms.stateWrite === true;
+}
+
+const VALID_STATE_OPS = new Set<PluginDeclarativeStateOp>([
+  'state.get',
+  'state.set',
+  'state.delete',
+  'state.list',
+  'state.append',
+  'state.remove_item',
+]);
+
+const READ_STATE_OPS = new Set<PluginDeclarativeStateOp>(['state.get', 'state.list']);
+
+function parseDeclarativeStateHandler(raw: unknown, label: string): PluginDeclarativeStateHandler {
+  const hObj = asObject(raw, label);
+  const opRaw = requireNonEmptyString(hObj.op, `${label}.op`, 40) as PluginDeclarativeStateOp;
+  if (!VALID_STATE_OPS.has(opRaw)) {
+    throw badRequest(`${label}.op invalid: ${String(opRaw)}`);
+  }
+  const out: PluginDeclarativeStateHandler = { op: opRaw };
+  if (hObj.key !== undefined) {
+    out.key = requireNonEmptyString(hObj.key, `${label}.key`, 128);
+  }
+  if (hObj.scope !== undefined) {
+    if (hObj.scope !== 'user' && hObj.scope !== 'agent') {
+      throw badRequest(`${label}.scope must be "user" or "agent"`);
+    }
+    out.scope = hObj.scope;
+  }
+  if (hObj.prefix !== undefined) {
+    if (typeof hObj.prefix !== 'string' || hObj.prefix.length > 128) {
+      throw badRequest(`${label}.prefix must be a string (<= 128 chars)`);
+    }
+    out.prefix = hObj.prefix;
+  }
+  if (hObj.maxItems !== undefined) {
+    if (typeof hObj.maxItems !== 'number' || !Number.isFinite(hObj.maxItems) || hObj.maxItems < 1 || hObj.maxItems > 500) {
+      throw badRequest(`${label}.maxItems must be a number in 1..500`);
+    }
+    out.maxItems = Math.floor(hObj.maxItems);
+  }
+  return out;
+}
+
+function sanitizeUiEntryPath(raw: unknown, label: string): string {
+  const rel = requireNonEmptyString(raw, label, 200).replace(/\\/g, '/').replace(/^\.\//, '');
+  if (rel.startsWith('/') || rel.includes('..') || /[\x00-\x1f\x7f]/.test(rel)) {
+    throw badRequest(`${label} must be a safe relative path`);
+  }
+  return rel;
 }
 
 export interface PluginActionResult {
@@ -892,6 +996,12 @@ export function validatePluginManifest(raw: unknown, opts: { allowBuiltinId?: bo
     if (uiObj.deepLinks !== undefined) {
       ui.deepLinks = parseDeepLinkDefs(uiObj.deepLinks, id, 'manifest.ui.deepLinks');
     }
+    if (uiObj.entry !== undefined) {
+      ui.entry = sanitizeUiEntryPath(uiObj.entry, 'manifest.ui.entry');
+    }
+    if (uiObj.title !== undefined) {
+      ui.title = parseI18nText(uiObj.title, 'manifest.ui.title', 120);
+    }
   }
 
   let deepLinks: PluginDeepLinkDef[] | undefined;
@@ -920,12 +1030,44 @@ export function validatePluginManifest(raw: unknown, opts: { allowBuiltinId?: bo
           : tObj.inputSchema !== undefined
             ? asObject(tObj.inputSchema, `manifest.tools[${idx}].inputSchema`)
             : { type: 'object', properties: {} };
+      const handler =
+        tObj.handler !== undefined
+          ? parseDeclarativeStateHandler(tObj.handler, `manifest.tools[${idx}].handler`)
+          : undefined;
+      const resolvedReadOnlyHint = handler
+        ? READ_STATE_OPS.has(handler.op)
+          ? (typeof tObj.readOnlyHint === 'boolean' ? tObj.readOnlyHint : true)
+          : false
+        : typeof tObj.readOnlyHint === 'boolean'
+          ? tObj.readOnlyHint
+          : undefined;
       return {
         name: toolName,
         description: desc,
         parameters,
-        ...(typeof tObj.readOnlyHint === 'boolean' ? { readOnlyHint: tObj.readOnlyHint } : {}),
+        ...(resolvedReadOnlyHint !== undefined ? { readOnlyHint: resolvedReadOnlyHint } : {}),
+        ...(handler ? { handler } : {}),
       };
+    });
+  }
+
+  let actions: PluginActionDef[] | undefined;
+  if (obj.actions !== undefined) {
+    if (!Array.isArray(obj.actions)) throw badRequest('manifest.actions must be an array');
+    actions = obj.actions.map((rawAct, idx) => {
+      const aObj = asObject(rawAct, `manifest.actions[${idx}]`);
+      const actionId = requireNonEmptyString(aObj.id, `manifest.actions[${idx}].id`, 80);
+      const out: PluginActionDef = { id: actionId };
+      if (aObj.title !== undefined) {
+        out.title = parseI18nText(aObj.title, `manifest.actions[${idx}].title`, 120);
+      }
+      if (aObj.handler !== undefined) {
+        out.handler = parseDeclarativeStateHandler(aObj.handler, `manifest.actions[${idx}].handler`);
+      }
+      if (typeof aObj.openPanel === 'boolean') {
+        out.openPanel = aObj.openPanel;
+      }
+      return out;
     });
   }
 
@@ -1301,6 +1443,7 @@ export function validatePluginManifest(raw: unknown, opts: { allowBuiltinId?: bo
     ...(memoryProvider ? { memoryProvider } : {}),
     ...(ui ? { ui } : {}),
     ...(tools ? { tools } : {}),
+    ...(actions ? { actions } : {}),
     ...(slashCommands ? { slashCommands } : {}),
     ...(configSchema ? { configSchema } : {}),
   };

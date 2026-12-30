@@ -83,6 +83,7 @@ export interface PluginManifestV1 {
     shell: boolean;
     botWake?: boolean;
     notifications?: boolean;
+    state?: boolean | 'read' | 'write';
   };
   events?: string[];
   promptInstructions?: string | Record<string, string>;
@@ -222,6 +223,7 @@ export function validatePluginManifest(raw: unknown): PluginManifestV1 {
       shell: scopes.has('shell:exec'),
       ...(scopes.has('bot:wake') ? { botWake: true } : {}),
       ...(scopes.has('notifications') ? { notifications: true } : {}),
+      ...(scopes.has('state:write') ? { state: 'write' as const } : scopes.has('state:read') ? { state: 'read' as const } : {}),
     };
   } else {
     const rawPerms = (r.permissions && typeof r.permissions === 'object' ? r.permissions : {}) as Record<string, unknown>;
@@ -254,6 +256,11 @@ export function validatePluginManifest(raw: unknown): PluginManifestV1 {
       shell: rawPerms.shell === true,
       ...(rawPerms.botWake === true ? { botWake: true } : {}),
       ...(rawPerms.notifications === true ? { notifications: true } : {}),
+      ...((rawPerms.state === true || rawPerms.state === 'write' || rawPerms.storage === true || rawPerms.storage === 'write')
+        ? { state: 'write' as const }
+        : (rawPerms.state === 'read' || rawPerms.storage === 'read')
+          ? { state: 'read' as const }
+          : {}),
     };
   }
 
