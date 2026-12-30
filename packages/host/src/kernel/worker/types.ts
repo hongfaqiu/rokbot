@@ -14,7 +14,7 @@ import type { PromptAssembler, PromptRole } from '../prompt-assembler.js';
 import type { ChatMessage, ToolSpec } from '../providers/types.js';
 import type { ModelRouter, TurnRouteSnapshot } from '../router.js';
 import type { SummaryStreams } from '../summary-streams.js';
-import type { ToolResultPublisher } from '../tool-results.js';
+import type { ToolResultCompressor, ToolResultPublisher } from '../tool-results.js';
 import type { ToolRunner } from '../tools.js';
 import type { TurnAttachments } from '../turn-attachments.js';
 import type { PendingWorkLedger } from '../turn-continuity.js';
@@ -35,6 +35,8 @@ export interface WorkerLoopDeps {
   summarizer: SummarizationOrchestrator;
   contextCacheTracker: ContextCacheTracker;
   toolSpills: ToolSpillStore;
+  /** Optional model-backed compression for tool output above the semantic threshold (demo-gated by the kernel). */
+  compressToolResult?: ToolResultCompressor;
   workingState: WorkingStateProjector;
   autoReviewCache: Map<string, AutoReviewCacheEntry>;
   isDemoLlmMode: () => boolean;
