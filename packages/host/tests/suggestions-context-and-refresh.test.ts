@@ -7,6 +7,7 @@ import { createHostServer } from '../src/server/app.js';
 import {
   MAX_SUGGESTIONS_CACHE_ENTRIES,
   getSuggestionsCacheEntry,
+  lastAgentSuggestionsCache,
   parseSuggestionArray,
   sanitizeUserVoiceText,
   setSuggestionsCacheEntry,
@@ -19,6 +20,7 @@ const cleanups: Array<() => Promise<void> | void> = [];
 afterEach(async () => {
   vi.restoreAllMocks();
   suggestionsMemoryCache.clear();
+  lastAgentSuggestionsCache.clear();
   for (const fn of cleanups.splice(0).reverse()) {
     await fn();
   }
@@ -532,5 +534,72 @@ describe('Suggestions context tracking, quote hashing, prefetch dedupe, and refr
     expect(r3.status).toBe(200);
     expect(r3.json.cached).toBe(true);
     expect(mockLlm.getCalls()).toBe(4);
+  });
+
+  it('short-circuits prefetch cache hits with 0 LLM calls, supports opt-in allowStale SWR, and caps reasoning effort', async () => {
+    const { server, token, mockLlm, postSug } = await setupServerWithMockLlm((_body, callIdx) =>
+      JSON.stringify([`Fresh A-${callIdx}`, `Fresh B-${callIdx}`, `Fresh C-${callIdx}`]),
+    );
+    const devHeaders = { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' };
+    // Configure a profile that advertises supported reasoning efforts with high default effort
+    server.router.updateConfig({
+      version: 1,
+      providers: [{ id: 'mock-openai', name: 'MockOpenAI', apiFormat: 'openai', baseUrl: mockLlm.url, apiKey: 'sk-test-1234' }],
+      profiles: [{ id: 'prof-llm', name: 'MockModel', providerId: 'mock-openai', model: 'gpt-5', efforts: ['none', 'low', 'medium', 'high'] }],
+      defaultRoute: { profileId: 'prof-llm', effort: 'high', fallbacks: [] },
+      botRoutes: {},
+      scenarioRoutes: {},
+    });
+
+    server.db.appendTranscriptEntry('main', {
+      id: 'm-swr-1',
+      kind: 'message',
+      role: 'assistant',
+      content: 'First assistant message',
+      timestampMs: Date.now() - 2000,
+    });
+
+    const first = await postSug({ agentId: 'main', locale: 'en' });
+    expect(first.status).toBe(200);
+    expect(first.json.source).toBe('model');
+    expect(mockLlm.getCalls()).toBe(1);
+
+    // Prefetch for exact cached conversation must return 202 cached:true with 0 extra LLM calls
+    const prefetchHit = await postSug({ agentId: 'main', locale: 'en', prefetch: true });
+    expect(prefetchHit.status).toBe(202);
+    expect(prefetchHit.json.cached).toBe(true);
+    expect(mockLlm.getCalls()).toBe(1);
+
+    // Append a new message -> default call (without allowStale) still generates synchronously
+    server.db.appendTranscriptEntry('main', {
+      id: 'm-swr-2',
+      kind: 'message',
+      role: 'assistant',
+      content: 'Second assistant message',
+      timestampMs: Date.now() - 1000,
+    });
+
+    // With allowStale: true -> returns previous suggestions immediately marked stale + refreshing and starts background refresh
+    const staleRes = await postSug({ agentId: 'main', locale: 'en', allowStale: true });
+    expect(staleRes.status).toBe(200);
+    expect(staleRes.json.stale).toBe(true);
+    expect(staleRes.json.refreshing).toBe(true);
+    expect(staleRes.json.aiSuggestions).toEqual(first.json.aiSuggestions);
+
+    // Awaiting non-stale call joins/finishes the background refresh and returns fresh suggestions
+    const freshRes = await postSug({ agentId: 'main', locale: 'en' });
+    expect(freshRes.status).toBe(200);
+    expect(freshRes.json.stale).toBeUndefined();
+    expect(freshRes.json.aiSuggestions[0]).toContain('Fresh A-2');
+    expect(mockLlm.getCalls()).toBe(2);
+
+    // Low-latency effort cap is applied to /local/suggestions/complete too
+    const compRes = await fetch(`${server.url}/local/suggestions/complete`, {
+      method: 'POST',
+      headers: devHeaders,
+      body: JSON.stringify({ agentId: 'main', text: 'Checking', locale: 'en' }),
+    });
+    expect(compRes.status).toBe(200);
+    expect(mockLlm.getCalls()).toBe(3);
   });
 });

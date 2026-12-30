@@ -188,6 +188,35 @@ export interface NormalizedSuggestionQuote {
 export const MAX_SUGGESTIONS_CACHE_ENTRIES = 256;
 export const suggestionsMemoryCache = new Map<string, SuggestionsCacheEntry>();
 
+export interface LastAgentSuggestionsEntry {
+  aiSuggestions: string[];
+  contextDigest: string;
+  lastEntryId: string;
+  updatedAtMs: number;
+}
+
+export const lastAgentSuggestionsCache = new Map<string, LastAgentSuggestionsEntry>();
+
+export function getLastAgentSuggestionsEntry(key: string): LastAgentSuggestionsEntry | undefined {
+  const entry = lastAgentSuggestionsCache.get(key);
+  if (!entry) return undefined;
+  lastAgentSuggestionsCache.delete(key);
+  lastAgentSuggestionsCache.set(key, entry);
+  return entry;
+}
+
+export function setLastAgentSuggestionsEntry(key: string, entry: LastAgentSuggestionsEntry): void {
+  if (lastAgentSuggestionsCache.has(key)) {
+    lastAgentSuggestionsCache.delete(key);
+  }
+  lastAgentSuggestionsCache.set(key, entry);
+  while (lastAgentSuggestionsCache.size > MAX_SUGGESTIONS_CACHE_ENTRIES) {
+    const oldestKey = lastAgentSuggestionsCache.keys().next().value;
+    if (oldestKey === undefined) break;
+    lastAgentSuggestionsCache.delete(oldestKey);
+  }
+}
+
 export function getSuggestionsCacheEntry(key: string): SuggestionsCacheEntry | undefined {
   const entry = suggestionsMemoryCache.get(key);
   if (!entry) return undefined;
