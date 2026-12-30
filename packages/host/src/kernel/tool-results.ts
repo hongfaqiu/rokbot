@@ -21,12 +21,25 @@ const LIVE_TOOL_RESULT_MAX_BYTES = 16_384;
 const COMMAND_TOOL_RESULT_SPILL_BYTES = 8_192;
 /** Earlier turns already consumed their tool output; only tiny results stay verbatim on replay. */
 const HISTORY_TOOL_RESULT_INLINE_MAX_BYTES = 1_024;
+/** Semantic compression is the only step that costs a model call; keep it for genuinely huge output. */
+export const SEMANTIC_COMPRESS_MIN_BYTES = 64 * 1024;
+const COMPRESS_INPUT_HEAD_CHARS = 48_000;
+const COMPRESS_INPUT_TAIL_CHARS = 16_000;
+const COMPRESS_TIMEOUT_MS = 20_000;
+const COMPRESS_CONCLUSION_MAX_CHARS = 2_000;
 export const COMMAND_DIAGNOSTIC_MAX_LINES = 20;
 /** A clean command run shows its newest lines instead of nothing at all. */
 const COMMAND_TAIL_PREVIEW_LINES = 15;
 const COMMAND_TAIL_PREVIEW_CHARS = 512;
 const DIAGNOSTIC_LINE_CHARS = 200;
 const DIAGNOSTIC_LINE_RE = /error|fail|warn/i;
+
+export const TOOL_RESULT_COMPRESS_SYSTEM_PROMPT = [
+  'You compress a tool output that an AI coding agent has already consumed in an earlier step.',
+  'Reply in plain text with at most 6 short lines: first the outcome (what ran, exit status, failures, key numbers),',
+  'then the few facts a developer needs to decide what to do next.',
+  'Never invent facts that are not in the output. No preamble.',
+].join(' ');
 
 export function isCommandToolName(toolName: string | undefined): boolean {
   return toolName === 'box_exec' || toolName === 'await_shell';
@@ -141,6 +154,23 @@ function formatCommandDigest(raw: unknown, text: string, rec: SpillRecord): stri
   return `[${commandFacts(raw, rec)}]\n${body}\n${formatSpillPointer(rec)}`;
 }
 
+function formatCompressedResult(raw: unknown, text: string, rec: SpillRecord, conclusion: string, isError: boolean): string {
+  const status = isError ? ' · ERROR' : '';
+  return [
+    `[${commandFacts(raw, rec)} · compressed${status}]`,
+    'Conclusion:',
+    truncateUtf16Safe(conclusion, COMPRESS_CONCLUSION_MAX_CHARS),
+    formatDiagnosticLines(extractDiagnosticLines(text)),
+    formatSpillPointer(rec),
+  ].join('\n');
+}
+
+function compressorInput(text: string): string {
+  if (text.length <= COMPRESS_INPUT_HEAD_CHARS + COMPRESS_INPUT_TAIL_CHARS) return text;
+  const omitted = text.length - COMPRESS_INPUT_HEAD_CHARS - COMPRESS_INPUT_TAIL_CHARS;
+  return `${truncateUtf16Safe(text, COMPRESS_INPUT_HEAD_CHARS)}\n...[${omitted} chars omitted]...\n${sliceEndUtf16Safe(text, COMPRESS_INPUT_TAIL_CHARS)}`;
+}
+
 export function capToolResultContent(
   raw: unknown,
   spillOpts?: SpillLookupOptions & { onSpill?: () => void; replay?: boolean },
@@ -166,6 +196,73 @@ export function capToolResultContent(
   }
   if (view.bytes <= LIVE_TOOL_RESULT_MAX_BYTES) return view.text;
   return `${truncateUtf16Safe(view.text, 12_000)}\n...[truncated at 16 KB]...\n${sliceEndUtf16Safe(view.text, 4_000)}`;
+}
+
+export interface ToolResultCompressInput {
+  agentId: string;
+  toolName: string;
+  systemPrompt: string;
+  text: string;
+  byteLength: number;
+  spillId: string;
+  spillPath: string;
+  signal: AbortSignal;
+}
+
+/** Returns a short conclusion, or null/empty when compression is unavailable. */
+export type ToolResultCompressor = (input: ToolResultCompressInput) => Promise<string | null | undefined>;
+
+/** Adapter over the summarizer's one-shot text stream, typed structurally to keep this module kernel-agnostic. */
+export function toolResultCompressorFrom(
+  stream: (p: { agentId: string; systemPrompt: string; transcriptText: string; signal: AbortSignal }) => Promise<string>,
+): ToolResultCompressor {
+  return ({ agentId, systemPrompt, text, signal }) => stream({ agentId, systemPrompt, transcriptText: text, signal });
+}
+
+export interface ToolResultCapOptions extends SpillLookupOptions {
+  onSpill?: () => void;
+  replay?: boolean;
+  isError?: boolean;
+  signal?: AbortSignal;
+  compress?: ToolResultCompressor;
+}
+
+/**
+ * Live-turn cap with optional semantic compression. Outputs at or below SEMANTIC_COMPRESS_MIN_BYTES
+ * never reach the model: they take the same local path as capToolResultContent.
+ */
+export async function capToolResultContentAsync(raw: unknown, opts: ToolResultCapOptions = {}): Promise<string> {
+  const view = serializeToolResult(opts.toolName, raw);
+  // Command tools already answer with a deterministic digest (#4); only shapeless large output
+  // is worth a model call.
+  if (!opts.compress || opts.replay || opts.signal?.aborted || view.rows || isCommandToolName(opts.toolName) ||
+      !opts.spillStore || !opts.agentId || view.bytes <= SEMANTIC_COMPRESS_MIN_BYTES) {
+    return capToolResultContent(raw, opts);
+  }
+  let rec: SpillRecord;
+  let text: string;
+  try {
+    ({ text } = spillTextFor(opts.toolName, raw, view));
+    rec = opts.spillStore.save(opts.agentId, opts.toolName || 'tool', text);
+  } catch {
+    return capToolResultContent(raw, opts);
+  }
+  opts.onSpill?.();
+  const signal = AbortSignal.any([
+    ...(opts.signal ? [opts.signal] : []),
+    AbortSignal.timeout(COMPRESS_TIMEOUT_MS),
+  ]);
+  let conclusion: string | null = null;
+  try {
+    conclusion = (await opts.compress({
+      agentId: opts.agentId, toolName: rec.toolName, systemPrompt: TOOL_RESULT_COMPRESS_SYSTEM_PROMPT,
+      text: compressorInput(text), byteLength: rec.byteLength, spillId: rec.spillId, spillPath: rec.path, signal,
+    }))?.trim() || null;
+  } catch {
+    conclusion = null;
+  }
+  if (!conclusion) return capToolResultContent(raw, { ...opts, onSpill: undefined });
+  return formatCompressedResult(raw, text, rec, conclusion, Boolean(opts.isError));
 }
 
 export interface HistoricalToolStubOptions extends SpillLookupOptions { isError?: boolean }
