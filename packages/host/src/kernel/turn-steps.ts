@@ -164,14 +164,14 @@ export async function runTurnSteps(deps: TurnStepsDeps, params: TurnSteps) {
         deps.turnSteer.setStepIndex(convId, steerHandle, turnState.stepIndex + 1);
         const steers = deps.turnSteer.pending(convId, steerHandle);
         if (steers.length > 0) {
-          const steerGate = !deps.isDemoLlmMode()
+          const activeTurnSummary = [...messages].reverse().find((m) => m.role === 'user')?.content ?? '';
+          const needsSteerIntent =
+            Boolean(activeTurnSummary) &&
+            steers.some((s) => !(isCancelOrRedirectToolMessage(s.text) || isStatusCheckMessage(s.text)));
+          const steerGate = needsSteerIntent && !deps.isDemoLlmMode()
             ? await deps.router.resolveDecisionProvider({ scenario: 'decisionGate' }).catch(() => null)
             : null;
           turn.assertLive();
-          const activeTurnSummary =
-            steerGate && steerGate.provider.kind !== 'openai-moderation'
-              ? ([...messages].reverse().find((m) => m.role === 'user')?.content ?? '')
-              : '';
           let steeredAny = false;
           for (const s of steers) {
             const steerPrompt = deps.appendReplyToPrompt(convId, s.text, s.replyTo);

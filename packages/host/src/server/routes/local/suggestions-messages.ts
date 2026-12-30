@@ -46,6 +46,7 @@ export async function handleLocalSuggestionsMessagesRoutes(ctx: LocalRouteContex
         }
       }
     };
+    req.once('aborted', onClose);
     res.once('close', onClose);
     const body = (await readJson(req, 128 * 1024)) as Record<string, unknown>;
     const agentId = String(body.agentId ?? '');
@@ -209,6 +210,7 @@ export async function handleLocalSuggestionsMessagesRoutes(ctx: LocalRouteContex
         source = 'phrases-only';
       }
     } finally {
+      req.removeListener('aborted', onClose);
       res.removeListener('close', onClose);
     }
 

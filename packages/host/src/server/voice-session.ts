@@ -175,7 +175,7 @@ export function startVoiceSession(
 
   const setActiveResponseState = (next: VoiceResponse | null) => {
     if (next) {
-      if (closedHandled) {
+      if (closedHandled || displaced) {
         next.interrupt();
         return;
       }
@@ -190,6 +190,7 @@ export function startVoiceSession(
   const callTurns: VoiceCallTurnRecord[] = activeCall.liveTurns ? [...activeCall.liveTurns] : [];
   activeCall.liveTurns = callTurns;
   let closedHandled = false;
+  let displaced = false;
   let callEnding: string | undefined;
   let pendingHangup: {
     reason?: string;
@@ -359,16 +360,18 @@ export function startVoiceSession(
     totalBufferMs = 0;
   };
 
-  const cancelActiveResponse = (includePlayback = false, audioEndMs?: number, targetResponseId?: string) => {
+  const cancelActiveResponse = (includePlayback = false, audioEndMs?: number, targetResponseId?: string, cancelQueued = false) => {
     const hasLiveActive = Boolean(activeResponse && !activeResponse.cancelled && !(activeResponse.completed && activeResponse.drained));
     const hasLivePlayback = Boolean(includePlayback && latestOutput && !latestOutput.cancelled && !latestOutput.drained);
     const candidates = targetResponseId
       ? [activeResponse, ...pendingQueuedResponses, includePlayback ? latestOutput : null]
-      : hasLiveActive
-        ? [activeResponse, includePlayback && latestOutput === activeResponse ? latestOutput : null]
-        : hasLivePlayback
-          ? [latestOutput]
-          : pendingQueuedResponses;
+      : cancelQueued
+        ? [activeResponse, includePlayback ? latestOutput : null, ...pendingQueuedResponses]
+        : hasLiveActive
+          ? [activeResponse, includePlayback && latestOutput === activeResponse ? latestOutput : null]
+          : hasLivePlayback
+            ? [latestOutput]
+            : pendingQueuedResponses;
     const seen = new Set<VoiceResponse>();
     let cancelledAny = false;
     let firstRespId: string | undefined;
@@ -396,17 +399,27 @@ export function startVoiceSession(
 
   let recentNoticeNorm = '';
   let recentNoticeAtMs = 0;
+  const haltActiveSession = () => {
+    displaced = true;
+    cancelOpeningLineTimer();
+    clearPendingHangupTimer();
+    vision.dispose();
+    for (const q of pendingQueuedResponses) q.interrupt();
+    if (activeResponse && !activeResponse.completed) activeResponse.interrupt();
+  };
+  activeCall.onDisplaced = haltActiveSession;
 
   const enqueueTurn = (itemId: string, userText: string, userPcm: Buffer | null) => {
     recentNoticeNorm = '';
     recentNoticeAtMs = 0;
     const generation = new VoiceResponse();
+    if (displaced || closedHandled) return;
     pendingQueuedResponses.push(generation);
     turnQueue = turnQueue
       .then(async () => {
         const qIdx = pendingQueuedResponses.indexOf(generation);
         if (qIdx >= 0) pendingQueuedResponses.splice(qIdx, 1);
-        if (generation.cancelled || closedHandled) return;
+        if (generation.cancelled || displaced || closedHandled) return;
         const work = services.processVoiceTurn(
           session,
           activeCall,
@@ -637,7 +650,7 @@ export function startVoiceSession(
               bargeInCaptureActive = false;
               bargeInCaptureBuffers = [];
               bargeInCaptureBytes = 0;
-              cancelActiveResponse(Boolean(latestOutput?.playbackPending));
+              cancelActiveResponse(Boolean(latestOutput?.playbackPending), undefined, undefined, true);
               sendEvent('input_audio_buffer.speech_started', {
                 item_id: currentTurnItemId,
                 audio_start_ms: Math.round(candidateStartMs),
@@ -674,7 +687,10 @@ export function startVoiceSession(
     } else if (type === 'input_audio_buffer.commit') {
       if (pendingHangup) return;
       const reqItemId = typeof msg.item_id === 'string' && msg.item_id.trim() ? msg.item_id.trim() : '';
-      const hasNonSilentPreRoll = preRollFrames.some((f) => computePcm16Rms(f) >= 50);
+      // When VAD just auto-committed a turn, require speech-level audio (not quiet room noise) before overriding dedup.
+      const preRollThreshold =
+        pendingAutoCommitDedup && vadConfig.vadEnabled ? vadConfig.speechThreshold : 50 / 32768;
+      const hasNonSilentPreRoll = preRollFrames.some((f) => computePcm16Rms(f) >= preRollThreshold);
       const hasCapturedAudio =
         inSpeech ||
         speechAccumMs > 0 ||
@@ -873,11 +889,7 @@ export function startVoiceSession(
   ws.on('close', () => {
     if (closedHandled) return;
     closedHandled = true;
-    cancelOpeningLineTimer();
-    clearPendingHangupTimer();
-    vision.dispose();
-    for (const q of pendingQueuedResponses) q.interrupt();
-    if (activeResponse && !activeResponse.completed) activeResponse.interrupt();
+    haltActiveSession();
     services.onClose(callTurns, callEnding);
   });
 }

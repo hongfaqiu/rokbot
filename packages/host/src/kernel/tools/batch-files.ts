@@ -172,7 +172,7 @@ async function readFiles({ runner, client, agent, secrets, opts }: Context, path
       const cost = Buffer.byteLength(JSON.stringify(content));
       if (cost > remaining) {
         if (!toolSpills) throw new BatchError('Output too large. Use box_read_file with offsets.');
-        const { spillId } = toolSpills.save(agent, 'box_read_files', content);
+        const { spillId } = toolSpills.save(opts?.conversationAgentId ?? agent, 'box_read_files', content);
         files.push({ path: name, ok: true, content: '', bytes: 0, truncated: true, size: state.data.length, spillId });
         continue;
       }

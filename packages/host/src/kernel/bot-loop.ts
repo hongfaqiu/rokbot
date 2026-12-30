@@ -130,15 +130,14 @@ export async function runBotLoop(
     turnOpts?.role !== 'automation';
   if (dualBrainEnabled && !isHiddenTurn) {
     const sticky = deps.getRecentStickyWorker(convId);
-    const laneGate =
-      !deps.isDemoLlmMode() && deps.db.getModelConfigRow().config.scenarioRoutes?.decisionGate?.profileId
-        ? await deps.router.resolveDecisionProvider({ scenario: 'decisionGate' }).catch(() => null)
-        : null;
+    const hasDecisionGate = !deps.isDemoLlmMode() && Boolean(deps.db.getModelConfigRow().config.scenarioRoutes?.decisionGate?.profileId);
     const laneCls = await classifyTurnDispatchLane({
       promptText: lastUserPromptText,
       hasRecentStickyWorker: Boolean(sticky),
       recentWorkerSummary: sticky?.summary,
-      decisionProvider: laneGate?.provider ?? null,
+      resolveDecisionProvider: hasDecisionGate
+        ? async () => (await deps.router.resolveDecisionProvider({ scenario: 'decisionGate' }).catch(() => null))?.provider ?? null
+        : undefined,
       timeoutMs: 450,
       signal,
     });

@@ -1803,6 +1803,9 @@ describe('MBP Host-mode real scenarios & edge fixes', () => {
     ).toBe('See r1, r2, r3, r4, r5, build [PDF], , ok');
     expect(extractSpeechRoutingText(`Long [lnk](https://example.com/${'a'.repeat(2500)}/@Beta) done`)).toBe('Long lnk done');
     expect(extractSpeechRoutingText('Query https://example.com/?q=ＴＥＳＴ&reviewer=@Beta done')).toBe('Query done');
+    expect(extractSpeechRoutingText('See https://host/项目—发布/@Beta done')).toBe('See done');
+    expect(extractSpeechRoutingText('Check [x](README (cc @Beta)) done')).toBe('Check x done');
+    expect(extractSpeechRoutingText('Try [ [x](file.pdf "foo) @Beta") ](e.g. fast)')).toBe('Try [ x ](e.g. fast)');
     const tPerf = Date.now();
     expect(stripMarkdownForSpeech('\n'.repeat(16000) + '> quote')).toBe('quote');
     const largeCommaUrlQuery = `https://example.com/${Array.from({ length: 3000 }, (_, idx) => `@m${idx}__`).join(',')}?x=1`;
@@ -2425,5 +2428,94 @@ describe('MBP Host-mode real scenarios & edge fixes', () => {
     expect(delayedA.callId).toBe(recA.callId);
     const clientAfterB = server.voice.recordVoiceCall({ agentId: isoBot.id, userId, startedAtMs: tBase - 500, endedAtMs: tBase, durationMs: 500, summary: 'Client after B' });
     expect(clientAfterB.callId).not.toBe(recB.callId);
+
+    // Regression check: binary PCM starting with `{` / `[` / `<` yields on first chunk (no 64KiB JSON stall)
+    const { streamTtsResponseToChunks } = await import('../src/server/external-services/tts-audio.js');
+    const fakePcm = Buffer.concat([Buffer.from([0x7b, 0x00, 0x5b, 0x01, 0x3c, 0x02]), Buffer.alloc(64, 0x11)]);
+    const fakeResp = new Response(new ReadableStream({
+      start(c) { c.enqueue(fakePcm); c.close(); },
+    }), { status: 200, headers: { 'content-type': 'audio/pcm' } });
+    const pcmOut: Buffer[] = [];
+    for await (const chunk of streamTtsResponseToChunks(fakeResp)) {
+      if (chunk.kind === 'pcm') pcmOut.push(chunk.data);
+    }
+    expect(Buffer.concat(pcmOut)).toEqual(fakePcm);
+
+    // Regression check: long CJK filenames upload without ENAMETOOLONG while preserving original filename metadata
+    const nodeFs = await import('node:fs');
+    const longCjk = `${'中文文档名称测试'.repeat(24)}.pdf`;
+    const cjkRes = server.attachments.uploadSingle(zeroBot.id, userId, longCjk, Buffer.from('%PDF-1.4\n').toString('base64'));
+    expect(nodeFs.existsSync(cjkRes.path)).toBe(true);
+
+    // Regression check: VAD onset after cancel -> truncate(A) cancels queued responses B & C before execution
+    const vadStarted: string[] = [];
+    let vadRespA: any = null;
+    const vadWs = Object.assign(new EventEmitter(), { readyState: 1, OPEN: 1, send: () => {} });
+    startVoiceSession(
+      { agentId: zeroBot.id, userId, audioProcessing: 'native-aec-v1', callId: 'c-vad-q', voice: { id: 'v', voiceId: 'v', speed: 1 } } as any,
+      { callId: 'c-vad-q', agentId: zeroBot.id, userId, startedAt: Date.now(), ws: vadWs as any, voice: { id: 'v', voiceId: 'v', speed: 1 } },
+      {
+        db: server.db,
+        onClose: () => {},
+        processVoiceTurn: async (_s: any, _ac: any, _e: any, _id: string, text: string, _pcm: Buffer | null, _r: any, set: (v: any) => void, _h: any, resp: any) => {
+          vadStarted.push(text);
+          if (text === 'A') vadRespA = resp;
+          set(resp);
+          if (text === 'A') {
+            await new Promise<void>((r) => resp.abortController.signal.addEventListener('abort', () => r(), { once: true }));
+            if (resp.cancelled) return;
+          }
+          resp.sent(200);
+          resp.completed = true;
+          set(null);
+        },
+      } as any,
+    );
+    vadWs.emit('message', JSON.stringify({ type: 'conversation.item.create', text: 'A' }), false);
+    await new Promise((r) => setImmediate(r));
+    vadWs.emit('message', JSON.stringify({ type: 'conversation.item.create', text: 'B' }), false);
+    vadWs.emit('message', JSON.stringify({ type: 'conversation.item.create', text: 'C' }), false);
+    vadWs.emit('message', JSON.stringify({ type: 'response.cancel' }), false);
+    vadWs.emit('message', JSON.stringify({ type: 'conversation.item.truncate', item_id: vadRespA.outItemId, content_index: 0, audio_end_ms: 40 }), false);
+    const loudPcm = Buffer.alloc(960 * 6);
+    for (let off = 0; off < loudPcm.length; off += 2) loudPcm.writeInt16LE(12000, off);
+    vadWs.emit('message', JSON.stringify({ type: 'input_audio_buffer.append', audio: loudPcm.toString('base64') }), false);
+    await new Promise((r) => setTimeout(r, 80));
+    expect(vadRespA.cancelled).toBe(true);
+    expect(vadStarted).toEqual(['A']);
+    vadWs.emit('close');
+
+    // Regression check (P1 #2): background noise (amp 100) after VAD auto-commit must NOT cancel the committed response on delayed commit
+    const dedupStarted: string[] = [];
+    let dedupResp1: any = null;
+    const dedupWs = Object.assign(new EventEmitter(), { readyState: 1, OPEN: 1, send: () => {} });
+    startVoiceSession(
+      { agentId: zeroBot.id, userId, audioProcessing: 'native-aec-v1', callId: 'c-vad-dedup', voice: { id: 'v', voiceId: 'v', speed: 1 } } as any,
+      { callId: 'c-vad-dedup', agentId: zeroBot.id, userId, startedAt: Date.now(), ws: dedupWs as any, voice: { id: 'v', voiceId: 'v', speed: 1 } },
+      {
+        db: server.db,
+        onClose: () => {},
+        processVoiceTurn: async (_s: any, _ac: any, _e: any, id: string, _text: string, _pcm: Buffer | null, _r: any, set: (v: any) => void, _h: any, resp: any) => {
+          dedupStarted.push(id);
+          if (dedupStarted.length === 1) dedupResp1 = resp;
+          set(resp);
+          await new Promise((r) => setTimeout(r, 40));
+          resp.sent(200);
+          resp.completed = true;
+          set(null);
+        },
+      } as any,
+    );
+    const frame6Loud = Buffer.alloc(960 * 6);
+    for (let off = 0; off < frame6Loud.length; off += 2) frame6Loud.writeInt16LE(12000, off);
+    const frame76Noise = Buffer.alloc(960 * 76);
+    for (let off = 0; off < frame76Noise.length; off += 2) frame76Noise.writeInt16LE(100, off);
+    dedupWs.emit('message', JSON.stringify({ type: 'input_audio_buffer.append', audio: frame6Loud.toString('base64') }), false);
+    dedupWs.emit('message', JSON.stringify({ type: 'input_audio_buffer.append', audio: frame76Noise.toString('base64') }), false);
+    dedupWs.emit('message', JSON.stringify({ type: 'input_audio_buffer.commit' }), false);
+    await new Promise((r) => setTimeout(r, 80));
+    expect(dedupStarted).toHaveLength(1);
+    expect(dedupResp1?.cancelled).toBe(false);
+    dedupWs.emit('close');
   }, 20_000);
 });

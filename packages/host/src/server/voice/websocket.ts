@@ -70,30 +70,17 @@ export class VoiceSockets {
   }
 
   register(ws: WebSocket, session: PendingVoiceSession, deviceKey: string): ActiveAgentCall {
-    // Perform takeover eviction only after the WebSocket upgrade succeeds.
+    // Prepare replacement first and swap registries before evicting old sockets so synchronous close never deletes new state.
     const existingDeviceCall = this.activeCallsByDevice.get(deviceKey);
-    if (existingDeviceCall && existingDeviceCall.ws !== ws) {
-      this.activeCallsByDevice.delete(deviceKey);
-      try {
-        existingDeviceCall.ws.close(1012, 'replaced by reconnect');
-      } catch {
-        // ignore
-      }
-    }
     const existingAgentCall = this.activeCallsByAgent.get(session.agentId);
-    if (existingAgentCall && existingAgentCall.ws !== ws && existingAgentCall.ws !== existingDeviceCall?.ws) {
-      this.activeCallsByAgent.delete(session.agentId);
-      try {
-        // Close with terminal 1000 so displaced devices do not enter an auto-reconnect loop.
-        existingAgentCall.ws.close(1000, 'replaced by another device');
-      } catch {
-        // ignore
-      }
-    }
-
     const callId = session.callId || `vcall-${uuid().slice(0, 12)}`;
     const now = Date.now();
     const prevSameCall = existingAgentCall && existingAgentCall.callId === callId ? existingAgentCall : undefined;
+
+    if (existingAgentCall && existingAgentCall.ws !== ws) {
+      existingAgentCall.onDisplaced?.();
+    }
+
     const startedAt = prevSameCall ? Math.min(prevSameCall.startedAt, now) : now;
     const liveTurns = prevSameCall?.liveTurns ? [...prevSameCall.liveTurns] : [];
     const activeCall: ActiveAgentCall = {
@@ -111,6 +98,22 @@ export class VoiceSockets {
     };
     this.activeCallsByDevice.set(deviceKey, { callId, agentId: session.agentId, startedAt, ws });
     this.activeCallsByAgent.set(session.agentId, activeCall);
+
+    if (existingDeviceCall && existingDeviceCall.ws !== ws) {
+      try {
+        existingDeviceCall.ws.close(1012, 'replaced by reconnect');
+      } catch {
+        // ignore
+      }
+    }
+    if (existingAgentCall && existingAgentCall.ws !== ws && existingAgentCall.ws !== existingDeviceCall?.ws) {
+      try {
+        // Close with terminal 1000 so displaced devices do not enter an auto-reconnect loop.
+        existingAgentCall.ws.close(1000, 'replaced by another device');
+      } catch {
+        // ignore
+      }
+    }
 
     // Heartbeat guard: reap dead / half-open mobile/desktop sockets so agent & device slots don't stay locked on 409.
     let alive = true;

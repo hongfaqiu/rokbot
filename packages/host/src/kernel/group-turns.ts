@@ -63,10 +63,23 @@ export class GroupTurns {
       if (gate && gate.provider.kind !== 'openai-moderation') {
         const recentEntries = this.deps.db.getTranscriptTail(group.id, undefined, 6).entries;
         const recentContext = recentEntries
-          .filter((e) => e.kind === 'message' || e.kind === 'send-message')
+          .filter((e) => e.kind === 'message' || e.kind === 'send-message' || e.kind === 'user-attachment')
           .map((e) => {
-            const msg = e as { role?: string; content?: string; message?: { content?: string }; author?: { name?: string } };
-            const who = msg.author?.name || msg.role || 'member';
+            const msg = e as {
+              kind?: string;
+              role?: string;
+              content?: string;
+              message?: { content?: string };
+              author?: { name?: string };
+              caption?: string;
+              attachments?: Array<{ fileName?: string; mimeType?: string }>;
+            };
+            const who = msg.author?.name || msg.role || (msg.kind === 'user-attachment' ? 'user' : 'member');
+            if (msg.kind === 'user-attachment') {
+              const names = (msg.attachments ?? []).map((a) => a.fileName || a.mimeType || 'file').join(', ');
+              const body = [msg.caption?.trim(), names ? `[Attachment: ${names}]` : ''].filter(Boolean).join(' ');
+              return `${who}: ${body.slice(0, 200)}`;
+            }
             return `${who}: ${(msg.content ?? msg.message?.content ?? '').slice(0, 200)}`;
           })
           .join('\n');

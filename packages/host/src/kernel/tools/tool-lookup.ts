@@ -298,9 +298,8 @@ export class ToolLookupCache {
       this.entries.clear();
       this.policyRevision = policyRevision;
     }
-    // The cached value is the full permitted catalog. Static default sets are
-    // partitioned afterwards. Only live activation varies per conversation.
-    const revision = JSON.stringify([live, activated && [...activated].sort()]);
+    // `resolveToolListing` depends only on live capabilities (`live`), never on conversation `activated` overrides.
+    const revision = JSON.stringify(live);
     let entry = this.entries.get(scope);
     if (entry?.revision !== revision) {
       const tools = snapshotToolCatalog(resolveToolListing(runner, agentId, opts, live));

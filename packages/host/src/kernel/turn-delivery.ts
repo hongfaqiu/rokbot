@@ -323,7 +323,7 @@ export class TurnDelivery {
     // These optional nudges would explicitly contradict a constrained reply.
     // Approval, verification, recovery and step-budget notices still apply.
     const exactReply =
-      /\b(?:(?:reply|answer|respond|return|output)\s+(?:with\s+|as\s+)?(?:only|exactly)|only\s+(?:reply|answer|respond|return|output)\s+(?:with|in|as|(?:(?:a|the)\s+)?(?:(?:valid|raw|pure|strict|single)\s+)?(?:json|csv|xml)\b)|(?:json|csv|xml)(?:\s+(?:object|array))?(?:,\s*|\s+)(?:only|and\s+nothing\s+else)|no progress updates)\b|\b(?:return|output|reply|answer|respond)\b[^\n.]{0,40}\b(?:json|csv|xml)(?:\s+(?:object|array))?(?:,\s*|\s+)(?:only|and\s+nothing\s+else)\b|仅(?:需)?(?:回复|输出|返回)|只(?:需)?(?:回复|输出|返回)|不要(?:汇报|播报)进度/i.test(
+      /\b(?:(?:reply|answer|respond|return|output)\s+(?:with\s+|as\s+)?(?:only|exactly)|only\s+(?:reply|answer|respond|return|output)\s+(?:with|in|as|(?:(?:a|the)\s+)?(?:(?:valid|raw|pure|strict|single)\s+)*(?:json|csv|xml)\b)|(?:json|csv|xml)(?:\s+(?:object|array))?(?:,\s*|\s+)(?:only|and\s+nothing\s+else)|no progress updates)\b|\b(?:return|output|reply|answer|respond)\b[^\n.]{0,40}\b(?:json|csv|xml)(?:\s+(?:object|array))?(?:,\s*|\s+)(?:only|and\s+nothing\s+else)\b|仅(?:需)?(?:回复|输出|返回)|只(?:需)?(?:回复|输出|返回)|不要(?:汇报|播报)进度/i.test(
         userPrompt,
       );
     // Gentle mid-turn progress nudge for slow or long-running tool chains with nothing user-visible yet.

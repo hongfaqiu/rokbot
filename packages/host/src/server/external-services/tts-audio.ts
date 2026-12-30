@@ -17,6 +17,36 @@ function isRiffWavePrefix(buf: Buffer): boolean {
   );
 }
 
+function isLikelyTextErrorPrefix(buf: Buffer): boolean {
+  let i = 0;
+  if (buf.length >= 3 && buf[0] === 0xef && buf[1] === 0xbb && buf[2] === 0xbf) {
+    i = 3;
+  }
+  while (i < buf.length) {
+    const b = buf[i]!;
+    if (b === 0x20 || b === 0x09 || b === 0x0a || b === 0x0d) {
+      i++;
+      continue;
+    }
+    if (b !== 0x7b /* { */ && b !== 0x5b /* [ */ && b !== 0x3c /* < */) {
+      return false;
+    }
+    break;
+  }
+  const sample = buf.subarray(i, Math.min(buf.length, i + 512));
+  for (let j = 0; j < sample.length; j++) {
+    const b = sample[j]!;
+    if ((b < 0x20 && b !== 0x09 && b !== 0x0a && b !== 0x0d) || b === 0x7f) {
+      return false;
+    }
+  }
+  // Reject binary PCM containing invalid UTF-8 sequences (at most 1 trailing split char if cut at 512).
+  const text = sample.toString('utf8');
+  const firstBad = text.indexOf('\ufffd');
+  if (firstBad >= 0 && firstBad < text.length - 1) return false;
+  return true;
+}
+
 /**
  * Reject empty buffers and upstream HTML / JSON error payloads masquerading as TTS audio.
  * Returns null when the payload appears valid, or a descriptive error string.
@@ -205,9 +235,8 @@ export async function* streamTtsResponseToChunks(
         if (!sniffed) {
           sniffBuf = sniffBuf.length ? Buffer.concat([sniffBuf, buf]) : buf;
           if (sniffBuf.length < 12) continue;
-          // Hold sniffing up to JSON validation cap (64 KiB) when leading bytes look like whitespace, BOM, HTML/XML, or JSON so chunked errors fail before yielding PCM.
-          const headTrim = sniffBuf.subarray(0, 512).toString('utf8').replace(/^\uFEFF/, '').trimStart();
-          if ((headTrim.length === 0 || headTrim.startsWith('{') || headTrim.startsWith('[') || headTrim.startsWith('<')) && sniffBuf.length < 65_536) {
+          // Hold sniffing up to JSON validation cap (64 KiB) only for printable BOM/whitespace/JSON/HTML/XML prefixes so raw PCM bytes `{`/`[`/`<` yield immediately.
+          if (sniffBuf.length < 65_536 && isLikelyTextErrorPrefix(sniffBuf)) {
             continue;
           }
           const sniffErr = validateTtsAudioPayload(sniffBuf, rawCt);

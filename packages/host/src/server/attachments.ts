@@ -46,6 +46,23 @@ interface DiskUploadMeta {
   ranges: Array<[number, number]>;
 }
 
+export function clampStoredBasename(name: string, maxUtf8Bytes = 180): string {
+  if (Buffer.byteLength(name, 'utf8') <= maxUtf8Bytes) return name;
+  const ext = path.extname(name);
+  const safeExt = ext && Buffer.byteLength(ext, 'utf8') <= 32 ? ext : '';
+  const stem = safeExt ? name.slice(0, -safeExt.length) : name;
+  const stemBudget = Math.max(16, maxUtf8Bytes - Buffer.byteLength(safeExt, 'utf8'));
+  let acc = '';
+  let used = 0;
+  for (const ch of stem) {
+    const b = Buffer.byteLength(ch, 'utf8');
+    if (used + b > stemBudget) break;
+    acc += ch;
+    used += b;
+  }
+  return `${acc}${safeExt}`;
+}
+
 export function validateFilename(name: string): string {
   if (
     !name ||
@@ -528,10 +545,15 @@ export class AttachmentService {
     return this.assertRealContained(resolved, baseRoot);
   }
 
+  private lastUploadGcMs = 0;
+
   private gcStaleUploads(): void {
+    const now = Date.now();
+    if (now - this.lastUploadGcMs < 60_000) return;
+    this.lastUploadGcMs = now;
     try {
       if (!fs.existsSync(this.stagingRoot)) return;
-      const cutoff = Date.now() - STALE_UPLOAD_TTL_MS;
+      const cutoff = now - STALE_UPLOAD_TTL_MS;
       for (const name of fs.readdirSync(this.stagingRoot)) {
         if (!name.endsWith('.meta.json')) continue;
         const metaPath = path.join(this.stagingRoot, name);
@@ -650,7 +672,7 @@ export class AttachmentService {
   ): { path: string } {
     const dir = path.join(this.db.agentsDir, agentId, 'attachments');
     fs.mkdirSync(dir, { recursive: true });
-    const stored = `${Date.now()}-${uuid().slice(0, 8)}-${filename}`;
+    const stored = `${Date.now()}-${uuid().slice(0, 8)}-${clampStoredBasename(filename)}`;
     const absPath = path.join(dir, stored);
     fs.truncateSync(partPath, totalSize);
     const sha = computeFileSha256Sync(partPath);
@@ -678,7 +700,7 @@ export class AttachmentService {
   private commitBuffer(agentId: string, userId: string, filename: string, buf: Buffer): { path: string } {
     const dir = path.join(this.db.agentsDir, agentId, 'attachments');
     fs.mkdirSync(dir, { recursive: true });
-    const stored = `${Date.now()}-${uuid().slice(0, 8)}-${filename}`;
+    const stored = `${Date.now()}-${uuid().slice(0, 8)}-${clampStoredBasename(filename)}`;
     const absPath = path.join(dir, stored);
     fs.writeFileSync(absPath, buf);
     const mime = mimeForFilename(filename);

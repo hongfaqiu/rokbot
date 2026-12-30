@@ -440,7 +440,7 @@ describe('ToolRunner resolved tool catalogs', () => {
     expect(list).toHaveBeenLastCalledWith({ userId, role: 'member' });
   });
 
-  it('rebuilds after ToolSearch activates a deferred schema in just one conversation', async () => {
+  it('reuses cached catalog across ToolSearch activations in one conversation while keeping active sets isolated', async () => {
     const { server, runner, userId, tools } = setup();
     const resolve = vi.spyOn(server.connectors, 'listEnabledConnectorTools');
     const active = () => partitionDeferredTools(
@@ -451,7 +451,7 @@ describe('ToolRunner resolved tool catalogs', () => {
     expect(result.output).toMatchObject({ activated: ['ManageGoal'] });
     expect(active()).toContain('ManageGoal');
     expect(active()).toContain('ManageGoal');
-    expect(resolve).toHaveBeenCalledTimes(2);
+    expect(resolve).toHaveBeenCalledTimes(1);
     expect(runner.getHooks().getActivatedDeferredToolsFn!('other').has('ManageGoal')).toBe(false);
   });
 

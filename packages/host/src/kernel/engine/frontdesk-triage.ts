@@ -381,6 +381,7 @@ export async function classifyTurnDispatchLane(params: {
   hasRecentStickyWorker: boolean;
   recentWorkerSummary?: string;
   decisionProvider?: DecisionProvider | null;
+  resolveDecisionProvider?: () => Promise<DecisionProvider | null>;
   timeoutMs?: number;
   signal?: AbortSignal;
 }): Promise<{ lane: TurnDispatchLane; source: 'heuristic' | 'decision' | 'fallback'; latencyMs?: number }> {
@@ -403,7 +404,8 @@ export async function classifyTurnDispatchLane(params: {
     return { lane: 'FAST_READ', source: 'heuristic' };
   }
 
-  if (!isUsableDecisionProvider(params.decisionProvider)) {
+  const decisionProvider = params.decisionProvider ?? (params.resolveDecisionProvider ? await params.resolveDecisionProvider() : null);
+  if (!isUsableDecisionProvider(decisionProvider)) {
     return { lane: 'DIRECT_CHAT', source: 'fallback' };
   }
 
@@ -412,7 +414,7 @@ export async function classifyTurnDispatchLane(params: {
     : ['DIRECT_CHAT', 'FAST_READ', 'WORKER_EXEC'];
 
   try {
-    const res = await params.decisionProvider.decide({
+    const res = await decisionProvider.decide({
       instruction: [
         'Choose the best execution lane for this user request. Reply with exactly ONE label:',
         '- DIRECT_CHAT: casual conversation, explanation, writing, or opinion needing no external execution.',
@@ -548,6 +550,7 @@ export async function classifyWorkerToolDomain(params: {
   promptText: string;
   subagentType?: string;
   decisionProvider?: DecisionProvider | null;
+  resolveDecisionProvider?: () => Promise<DecisionProvider | null>;
   timeoutMs?: number;
   signal?: AbortSignal;
 }): Promise<WorkerToolDomain> {
@@ -573,12 +576,13 @@ export async function classifyWorkerToolDomain(params: {
     return 'GENERAL';
   }
 
-  if (!isUsableDecisionProvider(params.decisionProvider)) {
+  const decisionProvider = params.decisionProvider ?? (params.resolveDecisionProvider ? await params.resolveDecisionProvider() : null);
+  if (!isUsableDecisionProvider(decisionProvider)) {
     return 'GENERAL';
   }
 
   try {
-    const res = await params.decisionProvider.decide({
+    const res = await decisionProvider.decide({
       instruction:
         'Classify the worker task tool domain into exactly ONE label: CODE_WORKSPACE, DESKTOP_CUA, WEB_RESEARCH, ADMIN_MCP, or GENERAL. Reply with only the label.',
       input: text.slice(0, 800),

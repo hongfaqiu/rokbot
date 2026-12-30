@@ -262,8 +262,10 @@ export function partitionDeferredTools(
       (opts.memoryEnabled === false && MEMORY_TOOLS.test(tool.name)) ||
       tool.name === deferredLauncher ||
       (restrictedWorkspace && WORKSPACE_ON_DEMAND.has(tool.name)) ||
-      (aboveThreshold && opts.isGroup === false &&
-        (GROUP_TOOLS.test(tool.name) || DIRECT_CHAT_ON_DEMAND.has(tool.name)))
+      (opts.isGroup === false && (
+        (hasToolSearch && GROUP_TOOLS.test(tool.name)) ||
+        (aboveThreshold && (GROUP_TOOLS.test(tool.name) || DIRECT_CHAT_ON_DEMAND.has(tool.name)))
+      ))
     );
     if ((offerJobReader && tool.name === 'ReadBackgroundJob' && builtin(tool)) ||
         (!onDemand && !isAlwaysDeferred(tool.name) && (!aboveThreshold || CORE_ALWAYS_ON_TOOLS.has(tool.name)))) {

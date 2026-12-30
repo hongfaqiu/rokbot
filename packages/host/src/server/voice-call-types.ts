@@ -52,6 +52,7 @@ export interface ActiveAgentCall {
   voice: NormalizedVoicePreference;
   liveTurns?: VoiceCallTurnRecord[];
   sidecar?: VoiceSidecarState;
+  onDisplaced?: () => void;
   onTransferred?: (toAgentId: string) => void;
   onEndRequested?: (params: { reason?: string; farewell?: string }) => void;
   onMainThreadNotice?: (notice: {

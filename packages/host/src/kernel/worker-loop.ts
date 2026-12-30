@@ -98,18 +98,18 @@ export class WorkerLoop {
           : Promise.resolve(null),
         shouldPreclassifyDomain
           ? (async () => {
-              const domainGate =
+              const hasDomainGate =
                 !params.resumeSessionId &&
                 !this.deps.isDemoLlmMode() &&
-                this.deps.db.getModelConfigRow().config.scenarioRoutes?.decisionGate?.profileId
-                  ? await this.deps.router.resolveDecisionProvider({ scenario: 'decisionGate' }).catch(() => null)
-                  : null;
+                Boolean(this.deps.db.getModelConfigRow().config.scenarioRoutes?.decisionGate?.profileId);
               return await classifyWorkerToolDomain({
                 // "Continue" should keep the original worker domain, without
                 // another decision-provider request on a sticky resume.
                 promptText: params.resumeOriginalPrompt ?? params.prompt,
                 subagentType: params.subagentType,
-                decisionProvider: domainGate?.provider ?? null,
+                resolveDecisionProvider: hasDomainGate
+                  ? async () => (await this.deps.router.resolveDecisionProvider({ scenario: 'decisionGate' }).catch(() => null))?.provider ?? null
+                  : undefined,
                 timeoutMs: 450,
                 signal: ctx.signal,
               });

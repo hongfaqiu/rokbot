@@ -106,7 +106,43 @@ export function rebuildPaysOff(
   return stale >= minSavedTokens && stale * stale >= 25 * Math.max(1, fresh.tokens) * growth;
 }
 
+const messageDigestMemo = new WeakMap<
+  object,
+  { role: unknown; content: unknown; toolCalls: unknown; toolCallId: unknown; name: unknown; isError: unknown; reasoning: unknown; digest: string }
+>();
+
 export function messageDigest(message: unknown): string {
+  if (message && typeof message === 'object' && !Array.isArray(message)) {
+    const rec = message as Record<string, unknown>;
+    // Only memoize messages without mutable nested image arrays; still verify top-level field refs in O(1).
+    if (!('images' in rec) || rec.images === undefined) {
+      const cached = messageDigestMemo.get(message);
+      if (
+        cached &&
+        cached.role === rec.role &&
+        cached.content === rec.content &&
+        cached.toolCalls === rec.toolCalls &&
+        cached.toolCallId === rec.toolCallId &&
+        cached.name === rec.name &&
+        cached.isError === rec.isError &&
+        cached.reasoning === rec.reasoning
+      ) {
+        return cached.digest;
+      }
+      const digest = createHash('sha256').update(safeJsonStringify(message) || 'null').digest('hex');
+      messageDigestMemo.set(message, {
+        role: rec.role,
+        content: rec.content,
+        toolCalls: rec.toolCalls,
+        toolCallId: rec.toolCallId,
+        name: rec.name,
+        isError: rec.isError,
+        reasoning: rec.reasoning,
+        digest,
+      });
+      return digest;
+    }
+  }
   return createHash('sha256').update(safeJsonStringify(message) || 'null').digest('hex');
 }
 

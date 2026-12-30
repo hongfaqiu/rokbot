@@ -1300,10 +1300,16 @@ export class ChatHistory {
           continue;
         }
         const txt = sm.message?.content ?? sm.message?.text;
-        const voiceTranscripts = Array.isArray(sm.message?.attachments)
-          ? sm.message.attachments
-              .filter((a) => typeof a?.transcript === 'string' && a.transcript.trim().length > 0)
-              .map((a) => a.transcript!.trim())
+        const smAttachments = Array.isArray(sm.message?.attachments) ? sm.message.attachments : [];
+        const voiceTranscripts = smAttachments
+          .filter((a) => typeof a?.transcript === 'string' && a.transcript.trim().length > 0)
+          .map((a) => a.transcript!.trim());
+        const mediaFallbacks = voiceTranscripts.length === 0 && smAttachments.length > 0
+          ? smAttachments.map((a) => {
+              const name = typeof (a as { name?: unknown }).name === 'string' ? (a as { name: string }).name.trim() : '';
+              const type = typeof (a as { type?: unknown }).type === 'string' ? (a as { type: string }).type.trim() : 'file';
+              return name ? `[${type}: ${name}]` : `[${type}]`;
+            })
           : [];
         const isPeerGroupPost = Boolean(conversation.isGroup && sm.author?.id && sm.author.id !== speaker.id);
         const resolvedTxt = isPeerGroupPost
@@ -1312,7 +1318,9 @@ export class ChatHistory {
             ? txt
             : voiceTranscripts.length > 0
               ? `[Voice note]: ${voiceTranscripts.join(' ')}`
-              : '';
+              : mediaFallbacks.length > 0
+                ? mediaFallbacks.join(' ')
+                : '';
         const cleanedTxt = resolvedTxt ? stripThinkTagBlocks(resolvedTxt) : '';
         if (cleanedTxt.trim()) {
           const replyToId =
