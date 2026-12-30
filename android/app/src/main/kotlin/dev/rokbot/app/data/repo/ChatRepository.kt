@@ -2338,7 +2338,9 @@ class ChatRepository(
         markAllNotificationsRead()
         _homeState.update { it.copy(notifications = emptyList(), unreadNotificationCount = 0) }
         return try {
-            api.deleteNotifications()
+            val cleared = api.deleteNotifications()
+            runCatching { Storage.onNotificationsCleared(context) }
+            cleared
         } catch (e: Throwable) {
             _homeState.update { it.copy(notifications = before.notifications, unreadNotificationCount = before.unreadNotificationCount) }
             throw e

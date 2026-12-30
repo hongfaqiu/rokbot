@@ -291,11 +291,14 @@ export async function runTurn(
     const replyFreq = userNotifPrefs.frequency ?? hostNotifSettings?.notifications?.frequency ?? 'every-reply';
     const replyPreview = latestTurnReply?.preview ?? '';
     const isAutomationTurn = turnOpts?.role === 'automation';
+    const hasBackgroundSubscriber = deps.bus.hasBackgroundNotificationClient(syncedFinal.ownerUserId);
+    const deliverToBackgroundOnly =
+      !isAutomationTurn && activeForegroundView && !userViewedAfterOutput && hasBackgroundSubscriber;
     const allowReplyNotif =
       globalNotifsEnabled &&
       syncedFinal.notifyOnUpdatesEnabled &&
       replyFreq !== 'action-needed' &&
-      (isAutomationTurn || (!activeForegroundView && !userViewedAfterOutput)) &&
+      (isAutomationTurn || (!userViewedAfterOutput && (!activeForegroundView || hasBackgroundSubscriber))) &&
       status === 'completed' &&
       latestTurnReply !== null &&
       replyPreview.length > 0;
@@ -311,7 +314,7 @@ export async function runTurn(
         )
         .run(notifId, syncedFinal.ownerUserId, agentId, syncedFinal.name, replyPreview, deepLink, createdAt, endMs);
 
-      deps.bus.publishNotification(syncedFinal.ownerUserId, {
+      const notifPayload = {
         id: notifId,
         type: 'reply',
         kind: 'agent-done',
@@ -321,19 +324,26 @@ export async function runTurn(
         body: replyPreview,
         createdAt,
         deepLink,
-      });
+      };
+      if (deliverToBackgroundOnly) {
+        deps.bus.publishNotification(syncedFinal.ownerUserId, notifPayload, { backgroundOnly: true });
+      } else {
+        deps.bus.publishNotification(syncedFinal.ownerUserId, notifPayload);
+      }
 
-      void deps.push
-        ?.dispatchToUserDevices(syncedFinal.ownerUserId, {
-          title: syncedFinal.name,
-          body: replyPreview,
-          agentId,
-          deepLink,
-          notificationId: notifId,
-          type: 'reply',
-          priority: 'normal',
-        })
-        .catch(() => {});
+      const pushPayload = {
+        title: syncedFinal.name,
+        body: replyPreview,
+        agentId,
+        deepLink,
+        notificationId: notifId,
+        type: 'reply',
+        priority: 'normal' as const,
+      };
+      void (deliverToBackgroundOnly
+        ? deps.push?.dispatchToUserDevices(syncedFinal.ownerUserId, pushPayload, { skipForegroundDevices: true })
+        : deps.push?.dispatchToUserDevices(syncedFinal.ownerUserId, pushPayload)
+      )?.catch(() => {});
     }
   }
 
