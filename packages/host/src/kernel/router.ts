@@ -26,7 +26,7 @@ import { parseModelConfig, patchCompactionDefaults, publicModelConfig } from './
 import { buildOAuthHeaders, type ProviderRuntime } from './router-credentials.js';
 import { classifyAdaptiveRoute, resolveDecisionProvider } from './router-decision.js';
 import { probeModelProfile } from './router-probe.js';
-import { patchModelProfile } from './router-profiles.js';
+import { normalizeLegacyProfileContextModes, patchModelProfile } from './router-profiles.js';
 import { resolveCandidates } from './router/candidates.js';
 import {
   clearObservedContextCeilings,
@@ -249,6 +249,13 @@ export class ModelRouter {
     const response = this.getPublicResponse(true);
     const enriched = response.config.profiles.find((p) => p.id === profileId) ?? next;
     return { profile: enriched, response };
+  }
+
+  /** Writes the implicit `inherit` context mode of legacy profiles; returns how many changed. */
+  normalizeLegacyContextModes(): number {
+    const { config, changed } = normalizeLegacyProfileContextModes(this.db.getModelConfigRow().config);
+    if (changed > 0) this.saveConfigAndResetPins(config);
+    return changed;
   }
 
   /** Global defaults applied to every profile whose context mode is `inherit`. */

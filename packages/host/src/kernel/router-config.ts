@@ -17,7 +17,7 @@ import { HttpError } from '../util/http.js';
 import { getModelsDevCatalogMeta, loadModelsDevCache, resolveModelPricing } from './model-pricing.js';
 import type { ModelOAuthManager } from './oauth-providers.js';
 import { maskApiKeyPreview, normalizeApiKeyInput, resolveActiveProviderCredentials } from './router-credentials.js';
-import { resolveEffectiveProfileEfforts } from './router-profiles.js';
+import { normalizeLegacyProfileContextModes, resolveEffectiveProfileEfforts } from './router-profiles.js';
 
 export function publicModelConfig(
   db: HostDatabase,
@@ -747,7 +747,7 @@ export function parseModelConfig(
     nextCompaction = existing.compaction;
   }
 
-  return {
+  const nextConfig: ModelRoutingConfig = {
     version: 1,
     providers,
     profiles,
@@ -759,4 +759,6 @@ export function parseModelConfig(
     ...(nextAdaptiveRouting !== undefined ? { adaptiveRouting: nextAdaptiveRouting } : {}),
     ...(nextCompaction !== undefined ? { compaction: nextCompaction } : {}),
   };
+  // The explicit migrate hook also writes the implicit `inherit` context mode of legacy profiles.
+  return migrateLegacyRouting ? normalizeLegacyProfileContextModes(nextConfig).config : nextConfig;
 }

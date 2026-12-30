@@ -66,6 +66,21 @@ export function configuredContextLimits(profile: {
   };
 }
 
+/**
+ * Profiles saved before the tri-state context mode existed carry no `contextMode` and
+ * resolve as `inherit`. Write that value out so the stored config is self-describing.
+ * Idempotent: a second pass over an already normalized config changes nothing.
+ */
+export function normalizeLegacyProfileContextModes(config: ModelRoutingConfig): { config: ModelRoutingConfig; changed: number } {
+  let changed = 0;
+  const profiles = config.profiles.map((profile) => {
+    if (profile.contextMode !== undefined) return profile;
+    changed++;
+    return { ...profile, contextMode: 'inherit' as const };
+  });
+  return changed === 0 ? { config, changed } : { config: { ...config, profiles }, changed };
+}
+
 export function patchModelProfile(
   config: ModelRoutingConfig,
   profileId: string,
