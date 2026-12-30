@@ -431,7 +431,10 @@ export async function runTurn(
   }
 
   if (status === 'completed' && totalUsage.input > 0) {
-    const summaryThreshold = autoCompactionThreshold(deps.router.resolveCandidates(agentId)[0]);
+    const summaryThreshold = autoCompactionThreshold(
+      deps.router.resolveCandidates(agentId)[0],
+      deps.router.getCompactionDefaults?.(),
+    );
     const observed = deps.lastObservedContext.get(agentId);
     // A scenario route or actual fallback can have stricter policy than the default chat route.
     if (summaryThreshold <= 0 || observed?.summaryThresholdTokens === 0) return;

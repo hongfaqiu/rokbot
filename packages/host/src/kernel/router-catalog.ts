@@ -7,6 +7,7 @@ import type {
 } from '@rokbot/protocol';
 import type { HostDatabase } from '../storage/db.js';
 import { HttpError } from '../util/http.js';
+import { effectiveContextMode } from './compaction.js';
 import {
   buildCodexOAuthHeaders,
   classifyModelModality,
@@ -388,13 +389,14 @@ export async function syncModelCatalog(
       const provProfiles = cfg.profiles.filter((p) => p.providerId === providerId);
       const liveById = new Map(liveChat.map((m) => [m.id, m]));
 
-      // Always update context window / efforts on existing profiles that match live metadata
+      // Always update context window / efforts on existing profiles that match live metadata.
+      // Manual profiles keep their own window; `inherit` profiles only sync while the global default is auto.
       for (const p of provProfiles) {
         const live = liveById.get(p.model);
         if (live) {
           if (
             live.contextWindowTokens &&
-            p.contextMode !== 'manual' &&
+            effectiveContextMode(p, cfg.compaction?.defaults) === 'auto' &&
             p.contextWindowTokens !== live.contextWindowTokens
           ) {
             const disabled = configuredContextLimits(p).summaryThresholdTokens === 0;

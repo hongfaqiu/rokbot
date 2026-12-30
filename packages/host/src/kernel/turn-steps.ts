@@ -990,6 +990,7 @@ export async function runTurnSteps(deps: TurnStepsDeps, params: TurnSteps) {
       delivery.remindProgress(toolCalls, turnState, turnOpts, () => deps.isDemoLlmMode(), addReminder, progressPrompt);
 
       // Best-effort speculative background summarization once context crosses 85% threshold.
+      // The step candidate already carries a threshold resolved with the global defaults (0 = disabled).
       const thresholdTokens = autoCompactionThreshold(lastCandidateInfo);
       if (!deps.isDemoLlmMode() && thresholdTokens > 0) {
         if (plan.estimatedTokens >= Math.floor(thresholdTokens * 0.85)) {

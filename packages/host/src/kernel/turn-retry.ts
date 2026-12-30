@@ -98,6 +98,7 @@ export function createTurnRetries(deps: TurnRetryDeps, params: {
   }
 
   function tryOverflow(err: unknown, message: string, candidate: StepCandidate) {
+    // The step candidate already carries a threshold resolved with the global defaults (0 = disabled).
     if (autoCompactionThreshold(candidate) <= 0 || inlineCompactionRetries >= MAX_INLINE_COMPACTION_RETRIES ||
         !isInputTokenLimitError({
           status: err instanceof ProviderError ? err.status : null,

@@ -1,4 +1,4 @@
-import type { TolerantTranscriptEntry } from '@rokbot/protocol';
+import type { CompactionDefaults, ContextMode, TolerantTranscriptEntry } from '@rokbot/protocol';
 import type { EventBus } from '../events/bus.js';
 import type { HostDatabase } from '../storage/db.js';
 import { uuid } from '../util/ids.js';
@@ -7,11 +7,30 @@ import type { ChatMessage } from './providers/types.js';
 import type { ResolvedCandidate } from './router.js';
 import { loadModelVisibleActiveTranscript } from './transcript-filter.js';
 
-/** A configured numeric threshold can be retained while automatic summaries are disabled. */
+/** `inherit` (and the legacy undefined) follows the global compaction default; no default means auto. */
+export function effectiveContextMode(
+  candidate?: { contextMode?: ContextMode },
+  defaults?: CompactionDefaults,
+): 'auto' | 'manual' {
+  if (candidate?.contextMode === 'manual' || candidate?.contextMode === 'auto') return candidate.contextMode;
+  return defaults?.mode === 'manual' ? 'manual' : 'auto';
+}
+
+/**
+ * Explicit profile modes keep their own policy: `manual` never summarizes automatically and `auto`
+ * keeps the profile's own threshold even when a global default is configured. `inherit` (and the
+ * legacy undefined) follows the global `compaction.defaults`.
+ */
 export function autoCompactionThreshold(
   candidate?: Pick<ResolvedCandidate, 'summaryThresholdTokens' | 'contextMode'>,
+  defaults?: CompactionDefaults,
 ): number {
-  return candidate?.contextMode === 'manual' ? 0 : candidate?.summaryThresholdTokens ?? 96_000;
+  if (candidate?.contextMode === 'manual') return 0;
+  if (candidate?.contextMode === 'auto') return candidate.summaryThresholdTokens ?? 96_000;
+  if (defaults?.mode === 'manual') return 0;
+  return defaults?.thresholdTokens !== undefined && defaults.thresholdTokens > 0
+    ? defaults.thresholdTokens
+    : candidate?.summaryThresholdTokens ?? 96_000;
 }
 
 /**

@@ -67,7 +67,7 @@ export class ContextMaintenance {
   inspectContext(agentId: string, includeItems = false, category = 'all', opts?: { workerId?: string }) {
     const candidates = this.deps.router.resolveCandidates(agentId);
     const contextWindowTokens = candidates[0]?.contextWindowTokens ?? 128_000;
-    const summaryThresholdTokens = autoCompactionThreshold(candidates[0]);
+    const summaryThresholdTokens = autoCompactionThreshold(candidates[0], this.deps.router.getCompactionDefaults?.());
     const allEntries = this.deps.db.getTranscriptTail(agentId, undefined, 500).entries;
     const agent = this.deps.db.getAgentRecord(agentId);
 
@@ -316,7 +316,7 @@ export class ContextMaintenance {
       ? this.deps.db.listSubagentSessionsForConversation(agentId, 16)
       : [];
     const workerCandidates = this.deps.router.resolveCandidates(agentId, 'subagent');
-    const autoCompactWorker = autoCompactionThreshold(workerCandidates[0]) > 0;
+    const autoCompactWorker = autoCompactionThreshold(workerCandidates[0], this.deps.router.getCompactionDefaults?.()) > 0;
     const resolveWorkerWindow = (modelName: string | undefined): number => {
       if (modelName) {
         const matched = workerCandidates.find((c) => c.model === modelName);
@@ -826,7 +826,7 @@ export class ContextMaintenance {
       if (msgs.length <= 5) continue;
       const workerCandidates = this.deps.router.resolveCandidates(agentId, 'subagent');
       const candidate = workerCandidates.find((c) => c.model === s.model) ?? workerCandidates[0];
-      if (autoCompactionThreshold(candidate) === 0) continue;
+      if (autoCompactionThreshold(candidate, this.deps.router.getCompactionDefaults?.()) === 0) continue;
       const win = candidate?.contextWindowTokens ?? 128_000;
       const est = estimateChatMessagesSize(msgs).tokens;
       const pct = win > 0 ? (est / win) * 100 : 0;
