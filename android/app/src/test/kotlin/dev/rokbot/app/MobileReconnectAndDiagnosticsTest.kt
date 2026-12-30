@@ -66,6 +66,19 @@ class MobileReconnectAndDiagnosticsTest {
     fun `extractTailcatRelayHint decodes real tailcat link safely without leaking secrets`() {
         val link = "tailcat://connect/tcpGFwWCD1Ir3MAO9EnZu0FrbwBBfOg-HaRKoAxec6mDxAmgtacGFrWCBsuCMLhhUvqaQqk5y4KItejNkgKL71npvre1xUru_gAGFxWCBd9GkQUpWMa4VxoxPL6imAQhpJfK2evcE6OmP6PkFPamFygaFhToGiYWhuMTE4LjE3OC4yNTQuNDVhZBlGoA?port=8000"
         assertEquals("118.178.254.45", extractTailcatRelayHint(link))
+        // Synthetic CBOR wireConnInfo fixture with dummy 32-byte key fields and HostName "tc304a.ipn.dev"
+        val hostBytes = "tc304a.ipn.dev".toByteArray(Charsets.UTF_8)
+        val cbor = java.io.ByteArrayOutputStream().apply {
+            write(0xa4) // map(4)
+            write(byteArrayOf(0x61, 'p'.code.toByte(), 0x58, 0x20)); write(ByteArray(32) { 0x11 })
+            write(byteArrayOf(0x61, 'k'.code.toByte(), 0x58, 0x20)); write(ByteArray(32) { 0x22 })
+            write(byteArrayOf(0x61, 'q'.code.toByte(), 0x58, 0x20)); write(ByteArray(32) { 0x33 })
+            write(byteArrayOf(0x61, 'r'.code.toByte(), 0x81.toByte(), 0xa1.toByte(), 0x61, 'N'.code.toByte(), 0x81.toByte(), 0xa2.toByte()))
+            write(byteArrayOf(0x61, 'h'.code.toByte(), (0x60 + hostBytes.size).toByte())); write(hostBytes)
+            write(byteArrayOf(0x61, 'd'.code.toByte(), 0x19, 0x01, 0xbb.toByte()))
+        }.toByteArray()
+        val syntheticToken = "tc" + java.util.Base64.getUrlEncoder().withoutPadding().encodeToString(cbor)
+        assertEquals("tc304a.ipn.dev", extractTailcatRelayHint("tailcat://connect/$syntheticToken?port=8000"))
         assertNull(extractTailcatRelayHint("https://prokbot.cosfoc.com"))
         assertNull(extractTailcatRelayHint(null))
     }

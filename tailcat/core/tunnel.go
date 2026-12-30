@@ -353,6 +353,8 @@ func (t *Tunnel) accept(listener net.Listener, dial func(context.Context) (net.C
 				t.mu.Unlock()
 				return
 			}
+			setNoDelayIfTCP(c)
+			setNoDelayIfTCP(u)
 			t.mu.Lock()
 			t.state.Forwarded++
 			t.state.Error = ""
@@ -363,13 +365,13 @@ func (t *Tunnel) accept(listener net.Listener, dial func(context.Context) (net.C
 			defer t.untrack(u)
 			done := make(chan struct{})
 			go func() {
-				io.Copy(u, c)
+				copyBuffered(u, c)
 				if h, ok := u.(interface{ CloseWrite() error }); ok {
 					h.CloseWrite()
 				}
 				close(done)
 			}()
-			io.Copy(c, u)
+			copyBuffered(c, u)
 			c.Close()
 			u.Close()
 			<-done
@@ -377,8 +379,42 @@ func (t *Tunnel) accept(listener net.Listener, dial func(context.Context) (net.C
 	}
 }
 
+const tunnelCopyBufBytes = 256 * 1024
+
+var tunnelCopyPool = sync.Pool{
+	New: func() any {
+		b := make([]byte, tunnelCopyBufBytes)
+		return &b
+	},
+}
+
+func copyBuffered(dst io.Writer, src io.Reader) (int64, error) {
+	bp := tunnelCopyPool.Get().(*[]byte)
+	defer tunnelCopyPool.Put(bp)
+	return io.CopyBuffer(dst, src, *bp)
+}
+
+func setNoDelayIfTCP(c net.Conn) {
+	if tc, ok := c.(*net.TCPConn); ok {
+		_ = tc.SetNoDelay(true)
+	}
+}
+
+func monitorPollInterval(state, path string, relayCycles int) time.Duration {
+	if state == "ready" && path != "direct" {
+		switch {
+		case relayCycles <= 2:
+			return 2 * time.Second
+		case relayCycles <= 4:
+			return 4 * time.Second
+		}
+	}
+	return 10 * time.Second
+}
+
 func (t *Tunnel) monitor() {
 	consecutiveFailures := 0
+	relayCycles := 0
 	for {
 		ctx, cancel := context.WithTimeout(t.ctx, 12*time.Second)
 		_, err := t.client.Ping(ctx)
@@ -390,8 +426,10 @@ func (t *Tunnel) monitor() {
 			if e == nil && ping != nil {
 				if ping.Endpoint != "" {
 					path = "direct"
+					relayCycles = 0
 				} else if ping.DERPRegionID != 0 {
 					path = "relay"
+					relayCycles++
 				}
 			}
 		} else {
@@ -399,6 +437,7 @@ func (t *Tunnel) monitor() {
 			discard("monitor ping failed (%d): %v", consecutiveFailures, err)
 		}
 		cancel()
+		var effectiveState, effectivePath string
 		t.mu.Lock()
 		if !t.closed {
 			if err != nil && t.state.State == "ready" && consecutiveFailures < 2 {
@@ -407,12 +446,14 @@ func (t *Tunnel) monitor() {
 				t.state.State = state
 				t.state.Path = path
 			}
+			effectiveState = t.state.State
+			effectivePath = t.state.Path
 		}
 		t.mu.Unlock()
 		select {
 		case <-t.ctx.Done():
 			return
-		case <-time.After(10 * time.Second):
+		case <-time.After(monitorPollInterval(effectiveState, effectivePath, relayCycles)):
 		}
 	}
 }

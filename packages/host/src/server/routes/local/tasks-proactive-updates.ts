@@ -13,6 +13,20 @@ import { HOST_VERSION } from '../../rpc.js';
 import { migrateUploadLimiter, inferPersonaArchetype, isWithinQuietHours, type LocalRouteContext } from './helpers.js';
 import { DEFAULT_PROACTIVE_DEFAULTS, mapCanonicalProactiveMode, readProactiveBotRow, upsertProactiveBotRow } from '../../proactive-bot-helpers.js';
 
+const SPEEDTEST_TEMPLATE_CHUNK = randomBytes(64 * 1024);
+
+function buildSpeedtestPayload(bytes: number): Buffer {
+  if (bytes <= SPEEDTEST_TEMPLATE_CHUNK.length) {
+    return SPEEDTEST_TEMPLATE_CHUNK.subarray(0, bytes);
+  }
+  const out = Buffer.allocUnsafe(bytes);
+  for (let off = 0; off < bytes; off += SPEEDTEST_TEMPLATE_CHUNK.length) {
+    const end = Math.min(bytes, off + SPEEDTEST_TEMPLATE_CHUNK.length);
+    SPEEDTEST_TEMPLATE_CHUNK.copy(out, off, 0, end - off);
+  }
+  return out;
+}
+
 export async function handleLocalTasksProactiveUpdatesRoutes(ctx: LocalRouteContext): Promise<boolean> {
   const { req, res, url, pathname, method, auth, deps, origin } = ctx;
 
@@ -332,7 +346,7 @@ export async function handleLocalTasksProactiveUpdatesRoutes(ctx: LocalRouteCont
 
   if (pathname === '/local/speedtest/download' && method === 'GET') {
     const bytes = Math.max(0, Math.min(16 * 1024 * 1024, Number(url.searchParams.get('bytes') ?? '65536') || 65536));
-    const buf = randomBytes(bytes);
+    const buf = buildSpeedtestPayload(bytes);
     res.writeHead(200, { 'Content-Type': 'application/octet-stream', 'Content-Length': buf.length });
     res.end(buf);
     return true;

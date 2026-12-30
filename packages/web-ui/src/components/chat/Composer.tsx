@@ -69,7 +69,8 @@ import {
   detectDocumentPreviewKind,
 } from './AttachmentPreview';
 
-const CHUNK_SIZE = 512 * 1024; // 512 KiB per API_CONTRACT §2.3
+const CHUNK_SIZE = 2 * 1024 * 1024; // 2 MiB chunks for concurrent binary upload
+const UPLOAD_CONCURRENCY = 4;
 const MAX_MEDIA_ATTACHMENTS = 6;
 const MAX_TOTAL_ATTACHMENTS = 20;
 const VIDEO_EXT = /\.(mp4|mov|webm|mkv|avi|m4v|mpeg|mpg|ogv)$/i;
@@ -1288,7 +1289,6 @@ export const Composer: React.FC<ComposerProps> = ({
 
       try {
         let committedPath: string | undefined;
-        let offset = 0;
         const totalSize = file.size;
 
         if (totalSize === 0) {
@@ -1311,29 +1311,59 @@ export const Composer: React.FC<ComposerProps> = ({
             }
           }
           try {
-            while (offset < totalSize) {
-              const len = Math.min(totalSize - offset, CHUNK_SIZE);
+            const offsets: number[] = [];
+            for (let off = 0; off < totalSize; off += CHUNK_SIZE) {
+              offsets.push(off);
+            }
+            let uploadedBytes = 0;
+            const useRawBinary = totalSize > 512 * 1024 && !stagedId && api.canParallelBinaryUpload();
+            const sendChunkAt = async (chunkOffset: number) => {
+              const len = Math.min(totalSize - chunkOffset, CHUNK_SIZE);
               let buf: ArrayBuffer;
               if (stagedId && desktopAttachments) {
-                const sliceBytes = await desktopAttachments.readChunk(stagedId, offset, len);
+                const sliceBytes = await desktopAttachments.readChunk(stagedId, chunkOffset, len);
                 buf = sliceBytes.slice().buffer;
               } else {
-                const slice = file.slice(offset, offset + len);
+                const slice = file.slice(chunkOffset, chunkOffset + len);
                 buf = await readBlobAsArrayBuffer(slice);
               }
               const res = await api.uploadAttachmentChunk({
                 agentId: agent.id,
                 uploadId,
                 filename: file.name,
-                offset,
+                offset: chunkOffset,
                 totalSize,
-                bytesBase64: arrayBufferToBase64(buf),
+                bytesBase64: useRawBinary ? '' : arrayBufferToBase64(buf),
+                ...(useRawBinary ? { rawBytes: new Uint8Array(buf) } : {}),
               });
-              offset += buf.byteLength;
+              uploadedBytes += buf.byteLength;
               updateDraftAttachment(agent.id, attId, {
-                uploadProgress: Math.round((offset / totalSize) * 100),
+                uploadProgress: Math.round((uploadedBytes / totalSize) * 100),
               });
               if (res.committedPath) committedPath = res.committedPath;
+            };
+
+            // Probe chunk 0 first so legacy Hosts (falling back to sequential JSON RPC) stay strictly ordered.
+            await sendChunkAt(offsets[0]!);
+            if (offsets.length > 1) {
+              const parallelBinary = useRawBinary && api.canParallelBinaryUpload();
+              if (parallelBinary) {
+                let cursor = 1;
+                const workerCount = Math.min(UPLOAD_CONCURRENCY, offsets.length - 1);
+                await Promise.all(
+                  Array.from({ length: workerCount }, async () => {
+                    while (cursor < offsets.length) {
+                      const idx = cursor;
+                      cursor += 1;
+                      await sendChunkAt(offsets[idx]!);
+                    }
+                  }),
+                );
+              } else {
+                for (let idx = 1; idx < offsets.length; idx += 1) {
+                  await sendChunkAt(offsets[idx]!);
+                }
+              }
             }
           } finally {
             if (stagedId && desktopAttachments) {

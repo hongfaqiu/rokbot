@@ -933,7 +933,7 @@ class ChatRepository(
         runCatching {
             val cleanHost = rawHost.trim()
             val cleanExplicitTc = explicitTailcatLink?.trim()?.takeIf { it.isNotEmpty() }
-            val tc = useTailcat || TailcatManager.looksLikeTailcatInput(cleanHost) || cleanExplicitTc != null
+            val tc = useTailcat || TailcatManager.looksLikeTailcatInput(cleanHost)
             if (Storage.isPaired(context)) {
                 ConnectionHistory.recordCurrent(context)
             }

@@ -61,7 +61,7 @@ fun DiagnosticsSubpage(
     var speedtest by remember { mutableStateOf<SpeedtestReport?>(null) }
     var speedRunning by remember { mutableStateOf(false) }
     var preferTailcat by remember {
-        mutableStateOf(runCatching { Storage.isPreferTailcat(context) }.getOrDefault(true))
+        mutableStateOf(runCatching { Storage.isPreferTailcat(context) }.getOrDefault(false))
     }
     var hasDirectFallback by remember {
         mutableStateOf(runCatching { Storage.getDirectFallbackUrl(context).isNotBlank() }.getOrDefault(false))

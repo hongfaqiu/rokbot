@@ -226,6 +226,7 @@ public class Storage {
         ed.putString("gatewayUrl", gatewayUrl);
         ed.putString("deviceId", deviceId);
         ed.putBoolean("tailcatEnabled", false);
+        ed.putBoolean("preferTailcat", false);
         ed.remove("tailcatLink");
         ed.remove("reportedGatewayUrl");
         ed.remove("notificationCursor");
@@ -259,6 +260,7 @@ public class Storage {
         ed.putString("gatewayUrl", tailcatLink);
         ed.putString("tailcatLink", tailcatLink);
         ed.putBoolean("tailcatEnabled", true);
+        ed.putBoolean("preferTailcat", true);
         ed.putString("deviceId", deviceId);
         ed.remove("reportedGatewayUrl");
         ed.remove("notificationCursor");
@@ -328,7 +330,7 @@ public class Storage {
     }
 
     public static boolean isPreferTailcat(Context context) {
-        return prefs(context).getBoolean("preferTailcat", true);
+        return prefs(context).getBoolean("preferTailcat", false);
     }
 
     public static synchronized void setPreferTailcat(Context context, boolean prefer) {

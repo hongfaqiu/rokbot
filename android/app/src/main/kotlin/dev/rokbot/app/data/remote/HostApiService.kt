@@ -9,11 +9,15 @@ import dev.rokbot.nativeapp.HostApiClient
 import dev.rokbot.nativeapp.Storage
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.channels.awaitClose
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.*
@@ -36,6 +40,8 @@ import java.nio.charset.StandardCharsets
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicLong
+import java.util.concurrent.atomic.AtomicReference
 
 data class StreamRequestSpec(
     val url: String,
@@ -1324,6 +1330,97 @@ class HostApiService(
 
     // ---- Attachments ----
 
+    private val binaryUploadSupportByBase = ConcurrentHashMap<String, Boolean>()
+    private val octetStreamMediaType = "application/octet-stream".toMediaType()
+
+    /**
+     * Resolves `(primaryBase, fallbackBase)` for bulk file transfers.
+     * When Tailcat is active over a rate-limited DERP relay (not P2P direct) and a direct HTTP(S)
+     * fallback URL is configured and healthy, prefers direct HTTP(S) for bulk transfers and keeps
+     * the Tailcat loopback URL as fallback.
+     */
+    internal suspend fun resolveTransferGatewayUrls(): Pair<String?, String?> {
+        val activeBase = resolveGatewayUrl()?.trimEnd('/')
+        if (gatewayUrlProvider != null) {
+            return activeBase to null
+        }
+        val direct = Storage.getDirectFallbackUrl(context).trim().trimEnd('/').takeIf { isHttpGatewayUrl(it) }
+        if (activeBase != null && direct != null && !activeBase.equals(direct, ignoreCase = true)) {
+            val host = runCatching { URI.create(activeBase).host }.getOrNull().orEmpty()
+            if (dev.rokbot.nativeapp.GatewayEndpointRouter.isLoopbackHost(host)) {
+                val tm = dev.rokbot.nativeapp.TailcatManager.get()
+                val path = runCatching { tm.getTransportPath(context) }.getOrDefault("unknown")
+                if (!"direct".equals(path, ignoreCase = true) && !tm.isDirectFallbackUnhealthy()) {
+                    return direct to activeBase
+                }
+            }
+        }
+        return activeBase to null
+    }
+
+    private suspend fun uploadChunkWithFallback(
+        base: String,
+        token: String,
+        agentId: String,
+        uploadId: String,
+        sanitizedName: String,
+        offset: Long,
+        totalSize: Long,
+        slice: ByteArray,
+        client: OkHttpClient
+    ): UploadChunkResponse {
+        val cleanBase = base.trimEnd('/')
+        if (binaryUploadSupportByBase[cleanBase] != false) {
+            val q = buildString {
+                append("agentId=").append(encodeSegment(agentId))
+                append("&uploadId=").append(encodeSegment(uploadId))
+                append("&filename=").append(encodeSegment(sanitizedName))
+                append("&offset=").append(offset)
+                append("&totalSize=").append(totalSize)
+            }
+            val req = Request.Builder()
+                .url("$cleanBase/local/attachments/upload?$q")
+                .header("Authorization", "Bearer $token")
+                .header("x-rokbot-client", "rokbot-android-native/${BuildConfig.VERSION_NAME}")
+                .post(slice.toRequestBody(octetStreamMediaType))
+                .build()
+            client.newCall(req).execute().use { resp ->
+                val bodyStr = resp.body?.string().orEmpty()
+                if (resp.isSuccessful) {
+                    binaryUploadSupportByBase[cleanBase] = true
+                    return json.decodeFromString(bodyStr)
+                }
+                if (resp.code == 404 || resp.code == 405 || resp.code == 501) {
+                    binaryUploadSupportByBase[cleanBase] = false
+                } else {
+                    throw HostHttpException(resp.code, parseErrorMessage(resp.code, bodyStr))
+                }
+            }
+        }
+        val b64 = Base64.encodeToString(slice, Base64.NO_WRAP)
+        val jsonBody = buildJsonObject {
+            put("agentId", agentId)
+            put("uploadId", uploadId)
+            put("filename", sanitizedName)
+            put("offset", offset)
+            put("totalSize", totalSize)
+            put("bytesBase64", b64)
+        }.toString()
+        val req = Request.Builder()
+            .url("$cleanBase/api/uploadAttachmentChunk")
+            .header("Authorization", "Bearer $token")
+            .header("x-rokbot-client", "rokbot-android-native/${BuildConfig.VERSION_NAME}")
+            .post(jsonBody.toRequestBody(jsonMediaType))
+            .build()
+        client.newCall(req).execute().use { resp ->
+            val bodyStr = resp.body?.string().orEmpty()
+            if (!resp.isSuccessful) {
+                throw HostHttpException(resp.code, parseErrorMessage(resp.code, bodyStr))
+            }
+            return json.decodeFromString(bodyStr)
+        }
+    }
+
     suspend fun uploadAttachmentChunked(
         agentId: String,
         filename: String,
@@ -1333,44 +1430,109 @@ class HostApiService(
         onProgress: (Float) -> Unit
     ): String = withContext(Dispatchers.IO) {
         val sanitizedName = sanitizeUploadFilename(filename)
-        val chunkSize = 512 * 1024
-        val buf = ByteArray(chunkSize)
-        var offset = 0L
-        var committedPath: String? = null
-        streamProvider().use { input ->
-            while (true) {
-                var readTotal = 0
-                while (readTotal < chunkSize) {
-                    val r = input.read(buf, readTotal, chunkSize - readTotal)
-                    if (r < 0) break
-                    readTotal += r
-                }
-                if (readTotal <= 0 && offset > 0L) break
-                val slice = if (readTotal == buf.size) buf else buf.copyOf(readTotal)
-                val b64 = Base64.encodeToString(slice, Base64.NO_WRAP)
-                val resp = rpc<UploadChunkResponse>(
-                    "uploadAttachmentChunk",
-                    buildJsonObject {
-                        put("agentId", agentId)
-                        put("uploadId", uploadId)
-                        put("filename", sanitizedName)
-                        put("offset", offset)
-                        put("totalSize", totalSize)
-                        put("bytesBase64", b64)
+        val token = tokenProvider?.invoke() ?: Storage.getToken(context) ?: throw HostHttpException(401, "Missing token")
+        val (primaryBase, fallbackBase) = resolveTransferGatewayUrls()
+        var activeBase = primaryBase ?: throw HostHttpException(0, "Not paired")
+        val uploadClient = okHttpClient.newBuilder()
+            .connectTimeout(if (fallbackBase != null) 4 else 15, TimeUnit.SECONDS)
+            .readTimeout(90, TimeUnit.SECONDS)
+            .writeTimeout(90, TimeUnit.SECONDS)
+            .build()
+
+        val chunkSize = 2 * 1024 * 1024
+        val committedRef = AtomicReference<String?>(null)
+        val uploadedBytes = AtomicLong(0L)
+
+        // Probe first chunk (or upload entire <=2MiB file) on activeBase so unreachable direct fallback
+        // flips cleanly to Tailcat before fanning out concurrent workers.
+        val inflight = Semaphore(4)
+        val baseMutex = Mutex()
+        coroutineScope {
+            streamProvider().use { input ->
+                var offset = 0L
+                var firstChunk = true
+                while (true) {
+                    val buf = ByteArray(chunkSize)
+                    var readTotal = 0
+                    while (readTotal < chunkSize) {
+                        val r = input.read(buf, readTotal, chunkSize - readTotal)
+                        if (r < 0) break
+                        readTotal += r
                     }
-                )
-                offset += readTotal
-                if (totalSize > 0L) {
-                    onProgress((offset.toFloat() / totalSize.toFloat()).coerceIn(0f, 1f))
+                    if (readTotal <= 0 && offset > 0L) break
+                    val slice = if (readTotal == buf.size) buf else buf.copyOf(readTotal)
+                    val chunkOffset = offset
+                    offset += readTotal
+
+                    if (firstChunk) {
+                        firstChunk = false
+                        val resp = try {
+                            uploadChunkWithFallback(
+                                activeBase, token, agentId, uploadId, sanitizedName,
+                                chunkOffset, totalSize, slice, uploadClient
+                            )
+                        } catch (e: IOException) {
+                            if (e !is HostHttpException && fallbackBase != null) {
+                                dev.rokbot.nativeapp.TailcatManager.get().markDirectFallbackUnhealthy(20_000L)
+                                activeBase = fallbackBase
+                                uploadChunkWithFallback(
+                                    activeBase, token, agentId, uploadId, sanitizedName,
+                                    chunkOffset, totalSize, slice, uploadClient
+                                )
+                            } else {
+                                throw e
+                            }
+                        }
+                        val doneBytes = uploadedBytes.addAndGet(readTotal.toLong())
+                        if (totalSize > 0L) {
+                            onProgress((doneBytes.toFloat() / totalSize.toFloat()).coerceIn(0f, 1f))
+                        }
+                        if (!resp.committedPath.isNullOrBlank()) {
+                            committedRef.set(resp.committedPath)
+                            break
+                        }
+                        if (readTotal == 0) break
+                    } else if (binaryUploadSupportByBase[activeBase] != true) {
+                        // Legacy Hosts without /local/attachments/upload expect sequential RPC chunks ordered by offset.
+                        val resp = uploadChunkWithFallback(
+                            activeBase, token, agentId, uploadId, sanitizedName,
+                            chunkOffset, totalSize, slice, uploadClient
+                        )
+                        val doneBytes = uploadedBytes.addAndGet(readTotal.toLong())
+                        if (totalSize > 0L) {
+                            onProgress((doneBytes.toFloat() / totalSize.toFloat()).coerceIn(0f, 1f))
+                        }
+                        if (!resp.committedPath.isNullOrBlank()) {
+                            committedRef.set(resp.committedPath)
+                            break
+                        }
+                        if (readTotal == 0) break
+                    } else {
+                        inflight.acquire()
+                        launch {
+                            try {
+                                val useBase = baseMutex.withLock { activeBase }
+                                val resp = uploadChunkWithFallback(
+                                    useBase, token, agentId, uploadId, sanitizedName,
+                                    chunkOffset, totalSize, slice, uploadClient
+                                )
+                                val doneBytes = uploadedBytes.addAndGet(readTotal.toLong())
+                                if (totalSize > 0L) {
+                                    onProgress((doneBytes.toFloat() / totalSize.toFloat()).coerceIn(0f, 1f))
+                                }
+                                if (!resp.committedPath.isNullOrBlank()) {
+                                    committedRef.set(resp.committedPath)
+                                }
+                            } finally {
+                                inflight.release()
+                            }
+                        }
+                        if (readTotal == 0) break
+                    }
                 }
-                if (!resp.committedPath.isNullOrBlank()) {
-                    committedPath = resp.committedPath
-                    break
-                }
-                if (readTotal == 0) break
             }
         }
-        committedPath ?: throw HostHttpException(500, "Upload completed without committedPath")
+        committedRef.get() ?: throw HostHttpException(500, "Upload completed without committedPath")
     }
 
     suspend fun readAttachmentImage(path: String): String {
@@ -1488,7 +1650,8 @@ class HostApiService(
         val trimmed = path.trim()
         if (trimmed.isEmpty()) return@withContext null
         val token = tokenProvider?.invoke() ?: Storage.getToken(context)
-        val base = resolveGatewayUrl()?.trimEnd('/')
+        val (primaryBase, fallbackBase) = resolveTransferGatewayUrls()
+        val base = primaryBase?.trimEnd('/')
         if (trimmed.startsWith("http://", ignoreCase = true) || trimmed.startsWith("https://", ignoreCase = true)) {
             val headers = if (!token.isNullOrBlank() && base != null && trimmed.startsWith(base, ignoreCase = true)) {
                 mapOf("Authorization" to "Bearer $token")
@@ -1498,13 +1661,20 @@ class HostApiService(
             return@withContext StreamRequestSpec(trimmed, headers)
         }
         if (base.isNullOrBlank() || token.isNullOrBlank()) return@withContext null
-        if (!isAttachmentStreamSupported(base, token, agentId, trimmed)) {
-            return@withContext null
+        if (isAttachmentStreamSupported(base, token, agentId, trimmed)) {
+            return@withContext StreamRequestSpec(
+                url = attachmentStreamUrl(base, agentId, trimmed, download, maxWidth),
+                headers = mapOf("Authorization" to "Bearer $token")
+            )
         }
-        StreamRequestSpec(
-            url = attachmentStreamUrl(base, agentId, trimmed, download, maxWidth),
-            headers = mapOf("Authorization" to "Bearer $token")
-        )
+        val fb = fallbackBase?.trimEnd('/')
+        if (!fb.isNullOrBlank() && isAttachmentStreamSupported(fb, token, agentId, trimmed)) {
+            return@withContext StreamRequestSpec(
+                url = attachmentStreamUrl(fb, agentId, trimmed, download, maxWidth),
+                headers = mapOf("Authorization" to "Bearer $token")
+            )
+        }
+        null
     }
 
     /**
@@ -1540,7 +1710,7 @@ class HostApiService(
                                 put("agentId", agentId)
                                 put("path", candidate)
                                 put("offset", offset)
-                                put("length", 512 * 1024)
+                                put("length", 2 * 1024 * 1024)
                             }
                         )
                         mime = res.mime
@@ -1583,7 +1753,7 @@ class HostApiService(
                 val tmp = File(destFile.parentFile, "${destFile.name}.part")
                 body.byteStream().use { input ->
                     FileOutputStream(tmp).use { output ->
-                        input.copyTo(output, bufferSize = 32 * 1024)
+                        input.copyTo(output, bufferSize = 64 * 1024)
                     }
                 }
                 if (destFile.exists()) destFile.delete()

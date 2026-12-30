@@ -82,7 +82,6 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-import okhttp3.OkHttpClient
 import okhttp3.Request
 import org.json.JSONArray
 import org.json.JSONObject
@@ -91,9 +90,15 @@ import java.io.ByteArrayInputStream
 import java.io.File
 import java.io.FileOutputStream
 import java.util.Locale
+import java.util.concurrent.TimeUnit
 import kotlin.math.abs
 
-private val previewHttpClient by lazy { OkHttpClient() }
+private val previewHttpClient by lazy {
+    dev.rokbot.app.RokBotApp.instance.okHttpClient.newBuilder()
+        .readTimeout(60, TimeUnit.SECONDS)
+        .writeTimeout(60, TimeUnit.SECONDS)
+        .build()
+}
 
 internal sealed interface FilePreviewMode {
     data object Audio : FilePreviewMode
@@ -1957,7 +1962,7 @@ private suspend fun downloadAttachmentToCacheWithProgress(
                 val tot = body.contentLength()
                 val tmp = File(context.cacheDir, "preview_${remotePath.hashCode()}_.tmp")
                 var dl = 0L
-                val buf = ByteArray(16 * 1024)
+                val buf = ByteArray(64 * 1024)
                 body.byteStream().use { input ->
                     FileOutputStream(tmp).use { out ->
                         while (true) {

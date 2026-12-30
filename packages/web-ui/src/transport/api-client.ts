@@ -1,3 +1,12 @@
+function uint8ToBase64Local(bytes: Uint8Array): string {
+  let binary = '';
+  const chunk = 0x8000;
+  for (let i = 0; i < bytes.length; i += chunk) {
+    binary += String.fromCharCode(...bytes.subarray(i, i + chunk));
+  }
+  return btoa(binary);
+}
+
 export interface HostUpdatesPlatformUrls {
   android?: string;
   ios?: string;
@@ -1734,16 +1743,63 @@ export class RokBotApi {
     return this.transport.rpc('submitSecret', { agentId, entryId, value });
   }
 
+  private binaryUploadSupported: boolean | null = null;
+
+  canParallelBinaryUpload(): boolean {
+    return this.transport.mode === 'browser' && this.binaryUploadSupported !== false;
+  }
+
   // Attachments
-  uploadAttachmentChunk(body: {
+  async uploadAttachmentChunk(body: {
     agentId: string;
     uploadId: string;
     filename: string;
     offset: number;
     totalSize: number;
     bytesBase64: string;
+    rawBytes?: Uint8Array;
   }): Promise<{ committedPath?: string }> {
-    return this.transport.rpc('uploadAttachmentChunk', body, { timeoutMs: 60_000 });
+    const raw = body.rawBytes;
+    if (raw && this.transport.mode === 'browser' && this.binaryUploadSupported !== false) {
+      const q = new URLSearchParams({
+        agentId: body.agentId,
+        uploadId: body.uploadId,
+        filename: body.filename,
+        offset: String(body.offset),
+        totalSize: String(body.totalSize),
+      });
+      try {
+        const res = await this.transport.request<{ committedPath?: string }>({
+          method: 'POST',
+          path: `/local/attachments/upload?${q.toString()}`,
+          body: raw,
+          headers: { 'Content-Type': 'application/octet-stream' },
+          timeoutMs: 90_000,
+        });
+        this.binaryUploadSupported = true;
+        return res.data;
+      } catch (err) {
+        const status = (err as { status?: number } | null)?.status;
+        if (status === 404 || status === 405 || status === 501) {
+          this.binaryUploadSupported = false;
+        } else {
+          throw err;
+        }
+      }
+    }
+    const base64 = body.bytesBase64 || (raw ? uint8ToBase64Local(raw) : '');
+    return this.transport.rpc(
+      'uploadAttachmentChunk',
+      {
+        agentId: body.agentId,
+        uploadId: body.uploadId,
+        filename: body.filename,
+        offset: body.offset,
+        totalSize: body.totalSize,
+        bytesBase64: base64,
+      },
+      { timeoutMs: 60_000 },
+    );
   }
 
   uploadAttachment(body: {

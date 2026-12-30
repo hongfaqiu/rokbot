@@ -125,6 +125,7 @@ public final class TailcatManager {
     private volatile TailcatReconnectStateMachine reconnectEngine;
     private volatile boolean fallbackActive = false;
     private volatile long nextRecoveryAttemptMs = 0L;
+    private volatile long directFallbackBypassUntilMs = 0L;
     private final AtomicBoolean recoveryInFlight = new AtomicBoolean(false);
     private final ScheduledExecutorService reconnectExecutor = Executors.newSingleThreadScheduledExecutor(r -> {
         Thread t = new Thread(r, "RokBotTailcatRecover");
@@ -940,8 +941,22 @@ public final class TailcatManager {
         nextRecoveryAttemptMs = 0L;
     }
 
+    public boolean isDirectFallbackUnhealthy() {
+        long until = directFallbackBypassUntilMs;
+        return until > 0L && System.currentTimeMillis() < until;
+    }
+
+    public void markDirectFallbackUnhealthy(long cooldownMs) {
+        directFallbackBypassUntilMs = System.currentTimeMillis() + Math.max(2_000L, cooldownMs);
+    }
+
+    public void clearDirectFallbackUnhealthy() {
+        directFallbackBypassUntilMs = 0L;
+    }
+
     public void resetRecoveryBackoff() {
         nextRecoveryAttemptMs = 0L;
+        directFallbackBypassUntilMs = 0L;
         resetResolverBackoff();
     }
 

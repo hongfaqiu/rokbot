@@ -522,6 +522,9 @@ export class BrowserTransport implements RokBotTransport {
     if (opts.body !== undefined) {
       if (bodyEncoding === 'base64' && typeof opts.body === 'string') {
         body = base64ToUint8(opts.body) as BodyInit;
+      } else if (opts.body instanceof Uint8Array || opts.body instanceof ArrayBuffer) {
+        if (!hasContentType) headers['Content-Type'] = 'application/octet-stream';
+        body = opts.body as BodyInit;
       } else if (typeof opts.body === 'string') {
         if (!hasContentType) headers['Content-Type'] = 'application/json';
         body = opts.body;

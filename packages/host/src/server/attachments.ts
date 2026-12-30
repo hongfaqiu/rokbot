@@ -362,7 +362,11 @@ export function serveRangeFile(
       res.end();
       return;
     }
-    const stream = fs.createReadStream(opts.absPath, { start, end });
+    const stream = fs.createReadStream(opts.absPath, {
+      start,
+      end,
+      ...(chunkLen >= 256 * 1024 ? { highWaterMark: 256 * 1024 } : {}),
+    });
     stream.on('error', () => {
       if (!res.headersSent) res.writeHead(500);
       res.destroy();
@@ -379,7 +383,10 @@ export function serveRangeFile(
     res.end();
     return;
   }
-  const stream = fs.createReadStream(opts.absPath);
+  const stream = fs.createReadStream(
+    opts.absPath,
+    opts.size >= 256 * 1024 ? { highWaterMark: 256 * 1024 } : undefined,
+  );
   stream.on('error', () => {
     if (!res.headersSent) res.writeHead(500);
     res.destroy();
@@ -596,6 +603,26 @@ export class AttachmentService {
     totalSize: number;
     bytesBase64: string;
   }): { committedPath?: string } {
+    return this.uploadChunkBuffer({
+      agentId: params.agentId,
+      userId: params.userId,
+      uploadId: params.uploadId,
+      filename: params.filename,
+      offset: params.offset,
+      totalSize: params.totalSize,
+      chunk: Buffer.from(params.bytesBase64, 'base64'),
+    });
+  }
+
+  uploadChunkBuffer(params: {
+    agentId: string;
+    userId: string;
+    uploadId: string;
+    filename: string;
+    offset: number;
+    totalSize: number;
+    chunk: Buffer;
+  }): { committedPath?: string } {
     const filename = validateFilename(params.filename);
     if (params.totalSize < 0 || !Number.isSafeInteger(params.totalSize)) {
       throw badRequest('invalid totalSize');
@@ -603,7 +630,7 @@ export class AttachmentService {
     if (params.offset < 0 || !Number.isInteger(params.offset)) {
       throw badRequest('invalid offset');
     }
-    const chunk = Buffer.from(params.bytesBase64, 'base64');
+    const { chunk } = params;
     if (params.offset + chunk.length > params.totalSize) {
       throw badRequest('chunk exceeds totalSize');
     }

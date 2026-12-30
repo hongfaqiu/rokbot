@@ -61,6 +61,14 @@ public final class GatewayEndpointRouter {
             return TailcatManager.get().resolveServerUrl(context);
         }
         if (directFallback != null && !directFallback.isEmpty()) {
+            if (Storage.isTailcatEnabled(context) && TailcatManager.get().isDirectFallbackUnhealthy()) {
+                try {
+                    String tcUrl = TailcatManager.get().resolveServerUrl(context);
+                    if (tcUrl != null && !tcUrl.isEmpty()) {
+                        return tcUrl;
+                    }
+                } catch (RuntimeException ignored) {}
+            }
             return directFallback;
         }
         return Storage.getGatewayUrl(context);
@@ -80,17 +88,24 @@ public final class GatewayEndpointRouter {
             TailcatManager.get().markFallbackActive(20_000L);
             return directFallback;
         }
-        if (!failedLoopback && TailcatManager.shouldUseTailcatRoute(
+        boolean tailcatConfigured = Storage.isTailcatEnabled(context)
+                && Storage.getTailcatLink(context) != null
+                && !Storage.getTailcatLink(context).trim().isEmpty();
+        if (!failedLoopback && (TailcatManager.shouldUseTailcatRoute(
                 Storage.isTailcatEnabled(context),
                 Storage.isPreferTailcat(context),
-                directFallback)) {
+                directFallback) || tailcatConfigured)) {
             TailcatManager.get().clearFallback();
+            if (!Storage.isPreferTailcat(context) && directFallback != null && !directFallback.isEmpty()) {
+                TailcatManager.get().markDirectFallbackUnhealthy(20_000L);
+            }
             try {
                 String tcUrl = TailcatManager.get().resolveServerUrl(context);
                 if (tcUrl != null && !tcUrl.isEmpty()) {
                     return tcUrl;
                 }
             } catch (RuntimeException ignored) {
+                TailcatManager.get().clearDirectFallbackUnhealthy();
                 TailcatManager.get().markFallbackActive(20_000L);
             }
         }

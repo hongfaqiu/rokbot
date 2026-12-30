@@ -2,6 +2,7 @@ package core
 
 import (
 	"testing"
+	"time"
 
 	"github.com/tailscale/tailcat"
 	"tailscale.com/tailcfg"
@@ -142,5 +143,17 @@ func TestSanitizeTailcatAddressForForward(t *testing.T) {
 	customAddr := customInfo.Addr()
 	if got := sanitizeTailcatAddressForForward(customAddr); got != customAddr {
 		t.Fatalf("expected custom address unchanged")
+	}
+}
+
+func TestMonitorPollIntervalSpeedsUpWhileRelayed(t *testing.T) {
+	if got := monitorPollInterval("ready", "relay", 1); got >= 5*time.Second {
+		t.Fatalf("expected fast relay poll on early cycle, got %v", got)
+	}
+	if got := monitorPollInterval("ready", "direct", 0); got != 10*time.Second {
+		t.Fatalf("expected 10s steady poll on direct path, got %v", got)
+	}
+	if got := monitorPollInterval("ready", "relay", 10); got != 10*time.Second {
+		t.Fatalf("expected 10s backoff poll after initial relay cycles, got %v", got)
 	}
 }

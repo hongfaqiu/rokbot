@@ -109,4 +109,61 @@ describe('r65 media streaming ETag/304, Range 206, and thumbnail fallback', () =
     expect(libRange.status).toBe(206);
     expect(Buffer.from(await libRange.arrayBuffer()).toString('utf8')).toBe('0123');
   });
+
+  it('supports concurrent out-of-order binary chunked upload via /local/attachments/upload', async () => {
+    const base = server.url;
+    const authHeaders = { Authorization: `Bearer ${token}` };
+
+    const createRes = await fetch(`${base}/api/createAgent`, {
+      method: 'POST',
+      headers: { ...authHeaders, 'content-type': 'application/json' },
+      body: JSON.stringify({ name: 'UploadBot' }),
+    });
+    expect(createRes.status).toBe(200);
+    const created = (await createRes.json()) as { id?: string; agent?: { id: string } };
+    const agentId = created.id ?? created.agent?.id ?? '';
+    expect(agentId).toBeTruthy();
+
+    const payload = Buffer.alloc(150_000);
+    for (let i = 0; i < payload.length; i += 1) {
+      payload[i] = (i * 31 + 7) & 0xff;
+    }
+    const uploadId = 'bin-up-1';
+    const partSize = 50_000;
+    const parts = [0, 1, 2].map((idx) => ({
+      offset: idx * partSize,
+      buf: payload.subarray(idx * partSize, (idx + 1) * partSize),
+    }));
+
+    // Upload out-of-order concurrently (chunk 2, chunk 0, chunk 1)
+    const uploadPart = async (offset: number, buf: Buffer) => {
+      const q = new URLSearchParams({
+        agentId,
+        uploadId,
+        filename: 'concurrent-binary.bin',
+        offset: String(offset),
+        totalSize: String(payload.length),
+      });
+      const res = await fetch(`${base}/local/attachments/upload?${q.toString()}`, {
+        method: 'POST',
+        headers: { ...authHeaders, 'Content-Type': 'application/octet-stream' },
+        body: buf,
+      });
+      expect(res.status).toBe(200);
+      return (await res.json()) as { committedPath?: string };
+    };
+
+    const results = await Promise.all([
+      uploadPart(parts[2]!.offset, parts[2]!.buf),
+      uploadPart(parts[0]!.offset, parts[0]!.buf),
+      uploadPart(parts[1]!.offset, parts[1]!.buf),
+    ]);
+    const committedPaths = results.map((r) => r.committedPath).filter((p): p is string => Boolean(p));
+    expect(committedPaths).toHaveLength(1);
+
+    const streamUrl = `${base}/local/attachments/stream?agentId=${encodeURIComponent(agentId)}&path=${encodeURIComponent(committedPaths[0]!)}`;
+    const dlRes = await fetch(streamUrl, { headers: authHeaders });
+    expect(dlRes.status).toBe(200);
+    expect(Buffer.from(await dlRes.arrayBuffer()).equals(payload)).toBe(true);
+  });
 });
