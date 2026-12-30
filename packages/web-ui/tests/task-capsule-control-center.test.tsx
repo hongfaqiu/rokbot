@@ -197,6 +197,10 @@ describe('TaskCapsule & computeActiveBackgroundTaskCount', () => {
     expect(humanizeProgressText('第 3 步 · computer_window · bash', 'zh')).toBe('正在远程电脑执行命令');
     expect(humanizeProgressText('Step 2 · box_exec · bash', 'en')).toBe('Running command');
     expect(humanizeProgressText('整理发布日志', 'zh')).toBe('整理发布日志');
+    expect(humanizeProgressText('执行命令', 'en')).toBe('Running command');
+    expect(humanizeProgressText('执行命令 · npm test', 'en')).toBe('Running command · npm test');
+    expect(humanizeProgressText('读取文件 · a.ts', 'en')).toBe('Reading file · a.ts');
+    expect(humanizeProgressText('执行命令', 'zh')).toBe('执行命令');
 
     expect(
       resolveCommandAwareToolLabel('computer_window', null, 'zh', {

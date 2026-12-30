@@ -236,7 +236,85 @@ const RAW_TOOL_TOKEN_RE = /^[a-zA-Z][a-zA-Z0-9]*(?:_[a-zA-Z0-9]+)+$|^(?:computer
  * Sanitizes legacy/raw host progress strings like `第 3 步 · computer_window · bash`
  * into friendly localized phrasing while preserving natural-language task titles.
  */
+const HOST_ZH_STEP_LABELS: ReadonlyArray<[string, string]> = [
+  ['在远程电脑执行命令', 'Running remote command'],
+  ['放大查看屏幕细节', 'Zooming screen detail'],
+  ['检查电脑权限与显示器', 'Checking display & permissions'],
+  ['管理文件变更', 'Managing file changes'],
+  ['浏览目录文件', 'Listing files'],
+  ['检索记忆与笔记', 'Searching memory & notes'],
+  ['查阅资料与笔记', 'Reading notes & library'],
+  ['读取系统与连接信息', 'Checking system & connectors'],
+  ['加载与更新技能', 'Managing skill'],
+  ['加载所需工具', 'Loading tools'],
+  ['查阅完整输出', 'Reading full output'],
+  ['查看处理进度', 'Checking progress'],
+  ['补充处理要求', 'Updating task'],
+  ['停止当前处理', 'Stopping task'],
+  ['转接语音通话', 'Transferring voice call'],
+  ['协同群聊与成员', 'Managing bots & group'],
+  ['更新任务清单', 'Updating task list'],
+  ['管理例行任务', 'Managing routine'],
+  ['准备交互卡片', 'Preparing card'],
+  ['更新执行计划', 'Updating plan'],
+  ['推进长期目标', 'Advancing goal'],
+  ['操作电脑界面', 'Operating computer'],
+  ['生成文档与截图', 'Rendering document'],
+  ['查看桌面窗口', 'Inspecting windows'],
+  ['管理桌面窗口', 'Managing windows'],
+  ['查看屏幕画面', 'Viewing screen'],
+  ['操作浏览器', 'Using browser'],
+  ['调用外部工具', 'Calling external tool'],
+  ['执行命令', 'Running command'],
+  ['读取文件', 'Reading file'],
+  ['写入文件', 'Writing file'],
+  ['修改代码', 'Editing file'],
+  ['检索代码', 'Searching code'],
+  ['创建目录', 'Creating folder'],
+  ['传输文件', 'Transferring file'],
+  ['开始处理', 'Starting task'],
+  ['合成语音', 'Synthesizing voice'],
+  ['转写语音', 'Transcribing audio'],
+  ['生成图片', 'Generating image'],
+  ['生成视频', 'Generating video'],
+  ['更新记忆', 'Updating memory'],
+  ['保存笔记', 'Saving note'],
+  ['删除资料', 'Deleting item'],
+  ['发送消息', 'Sending message'],
+  ['更新画布', 'Updating canvas'],
+  ['打开应用', 'Launching app'],
+  ['切换窗口', 'Focusing window'],
+  ['读写剪贴板', 'Accessing clipboard'],
+  ['搜索网页', 'Searching web'],
+  ['阅读网页', 'Reading webpage'],
+  ['执行操作', 'Running action'],
+];
+
+/** Turns host-generated Chinese step labels (e.g. `执行命令 · npm test`) into English for non-zh UIs. */
+export function localizeHostProgressText(text: string, lang: import('@/lib/i18n').Lang): string {
+  if (lang === 'zh' || !/[\u3400-\u9FFF]/.test(text)) return text;
+  const [head, ...rest] = text.split(' · ');
+  let localized = head ?? '';
+  for (const [zh, en] of HOST_ZH_STEP_LABELS) {
+    if (localized.includes(zh)) {
+      localized = localized.replaceAll(zh, en);
+    }
+  }
+  // Drop any leftover CJK-only fragments we don't know: fall back to a generic English label.
+  if (/[\u3400-\u9FFF]/.test(localized)) localized = 'Working';
+  return rest.length ? `${localized} · ${rest.join(' · ')}` : localized;
+}
+
 export function humanizeProgressText(
+  raw: string | null | undefined,
+  lang: import('@/lib/i18n').Lang,
+  opts?: { preserveEllipsis?: boolean },
+): string {
+  const result = humanizeProgressTextInner(raw, lang, opts);
+  return localizeHostProgressText(result, lang);
+}
+
+function humanizeProgressTextInner(
   raw: string | null | undefined,
   lang: import('@/lib/i18n').Lang,
   opts?: { preserveEllipsis?: boolean },
