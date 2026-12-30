@@ -167,6 +167,9 @@ describe('B. createIdleCompaction wiring', () => {
       invalidateSentPrefixState: () => {},
       compactIdleWorkersForAgent: async () => 0,
     } as any);
+    // 自查补丁：每条走 TTL 覆盖的用例都先验 TTL 真生效，防 Number(env) 静默 NaN 回落（B6 原空过的根因）
+    const ttlExpected = ttlEnv ? Math.max(1_000, Math.floor(Number(ttlEnv))) : 5 * 60_000;
+    expect((sched as any).handlers.getMinIdleMs(agentId)).toBe(ttlExpected);
     return { server, agentId, sched, compactIfNeeded };
   }
 
@@ -218,9 +221,14 @@ describe('B. createIdleCompaction wiring', () => {
   });
 
   it('B6 [OLD] 紧急 cap 守卫在 TTL 覆盖下仍生效：pct>=90 且 idle<TTL → 仍触发', async () => {
-    const { agentId, sched, compactIfNeeded } = await setup({ summaryThresholdTokens: 8_000 }, '3600_000'); // TTL 60min（idleMs 被夹到 5min）
+    const { agentId, sched, compactIfNeeded } = await setup({ summaryThresholdTokens: 8_000 }, '3600000'); // TTL 60min（idleMs 被夹到 5min）
+    // setup 内已断言 getMinIdleMs===3_600_000（TTL 真生效；Number('3600_000')===NaN 会静默回落 5min 导致空过）
+    // 边界 1：低于 cap、高于阈值 → idle=5min < TTL 60min → 阈值分支被 TTL 挡住，不触发
+    sched.markActivity(agentId, 20_000, T0);
+    expect(sched.shouldCompactAgent(agentId, { now: T0 + 5 * 60_000 })).toBe(false);
+    // 边界 2：pct>=90 → 刚过 idleMs、远未到 TTL，仍触发（capPercent 紧急守卫排在阈值分支之前）
     sched.markActivity(agentId, 190_000, T0);
-    expect(sched.shouldCompactAgent(agentId, { now: T0 + 5 * 60_000 })).toBe(true); // 刚过 idleMs，远未到 TTL
+    expect(sched.shouldCompactAgent(agentId, { now: T0 + 5 * 60_000 })).toBe(true);
     await sched.tick(T0 + 5 * 60_000);
     expect(compactIfNeeded).toHaveBeenCalledTimes(1);
   });
