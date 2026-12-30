@@ -114,6 +114,10 @@ export class ApprovalCoordinator {
   >();
   private readonly automationApprovalWaiters = new Map<string, Set<(outcome: AutomationApprovalOutcome) => void>>();
   private readonly automationApprovalOutcomes = new Map<string, AutomationApprovalOutcome>();
+  private readonly pendingElicitations = new Map<
+    string,
+    (resolution: { status: 'submitted'; values: Record<string, unknown> } | { status: 'dismissed' } | { status: 'cancelled' }) => void
+  >();
   private onMcpQuestionResolution:
     | ((askId: string, resolution: { status: 'answered' | 'dismissed'; values?: Record<string, unknown> }) => void)
     | null = null;
@@ -1285,6 +1289,78 @@ export class ApprovalCoordinator {
     }
   }
 
+  emitElicitationForm(params: {
+    conv: AgentRecord;
+    requestId: string;
+    title: string;
+    description: string;
+    fields: Array<{ name: string; label: string; type?: string; required?: boolean; options?: string[] }>;
+    url?: string;
+  }): { entryId: string; targetAgentId: string } {
+    const entryId = `elic-${uuid().slice(0, 12)}`;
+    const now = Date.now();
+    const targetAgentId = params.conv.id;
+    const entry = this.deps.db.appendTranscriptEntry(targetAgentId, {
+      kind: 'send-message',
+      id: entryId,
+      streaming: false,
+      requestId: params.requestId,
+      message: {
+        type: 'user-form',
+        title: params.title,
+        form: {
+          title: params.title,
+          description: params.description,
+          ...(params.url ? { url: params.url } : {}),
+          fields: params.fields,
+        },
+        acpElicitation: true,
+      },
+      timestampMs: now,
+    });
+    this.deps.bus.publish(
+      'transcript',
+      { type: 'appended', agentId: targetAgentId, entry },
+      { ownerUserId: params.conv.ownerUserId, agentId: targetAgentId },
+    );
+    const updated = this.deps.db.updateAgentFields(targetAgentId, {
+      awaitingUserResponse: { kind: 'user-form', entryId },
+    });
+    if (updated) {
+      this.deps.bus.publish(
+        'agent-upserted',
+        { activeAgentId: targetAgentId, agent: this.deps.db.toAgentSummary(updated, false) },
+        { ownerUserId: updated.ownerUserId, agentId: targetAgentId },
+      );
+    }
+    return { entryId, targetAgentId };
+  }
+
+  async waitForElicitationResponse(
+    agentId: string,
+    entryId: string,
+    signal: AbortSignal,
+  ): Promise<{ status: 'submitted'; values: Record<string, unknown> } | { status: 'dismissed' } | { status: 'cancelled' }> {
+    const key = this.subagentApprovalWaiterKey(agentId, entryId);
+    const onAbort = () => {
+      const waiter = this.pendingElicitations.get(key);
+      if (waiter) {
+        this.pendingElicitations.delete(key);
+        waiter({ status: 'cancelled' });
+      }
+    };
+    try {
+      return await new Promise((resolve) => {
+        this.pendingElicitations.set(key, resolve);
+        signal.addEventListener('abort', onAbort, { once: true });
+        if (signal.aborted) onAbort();
+      });
+    } finally {
+      signal.removeEventListener('abort', onAbort);
+      this.pendingElicitations.delete(key);
+    }
+  }
+
   submitUserForm(agentId: string, entryId: string, values: Record<string, unknown>): void {
     const entry = this.deps.db.getTranscriptEntry(agentId, entryId);
     if (!entry || entry.kind !== 'send-message') throw new HttpError(404, `form entry not found: ${entryId}`);
@@ -1311,6 +1387,14 @@ export class ApprovalCoordinator {
       if (typeof mcpAskId === 'string' && mcpAskId.trim()) {
         if (!wasDismissed && !wasResponded) {
           this.onMcpQuestionResolution?.(mcpAskId.trim(), { status: 'answered', values });
+        }
+        return;
+      }
+      const elicWaiter = this.pendingElicitations.get(this.subagentApprovalWaiterKey(agentId, entryId));
+      if (elicWaiter) {
+        this.pendingElicitations.delete(this.subagentApprovalWaiterKey(agentId, entryId));
+        if (!wasDismissed && !wasResponded) {
+          elicWaiter({ status: 'submitted', values });
         }
         return;
       }
@@ -1351,6 +1435,14 @@ export class ApprovalCoordinator {
       if (typeof mcpAskId === 'string' && mcpAskId.trim()) {
         if (!wasDismissed && !wasResponded) {
           this.onMcpQuestionResolution?.(mcpAskId.trim(), { status: 'dismissed' });
+        }
+        return;
+      }
+      const elicWaiter = this.pendingElicitations.get(this.subagentApprovalWaiterKey(agentId, entryId));
+      if (elicWaiter) {
+        this.pendingElicitations.delete(this.subagentApprovalWaiterKey(agentId, entryId));
+        if (!wasDismissed && !wasResponded) {
+          elicWaiter({ status: 'dismissed' });
         }
         return;
       }
@@ -1420,6 +1512,14 @@ export class ApprovalCoordinator {
       if (typeof mcpAskId === 'string' && mcpAskId.trim()) {
         if (!wasDismissed && !wasResponded) {
           this.onMcpQuestionResolution?.(mcpAskId.trim(), { status: 'dismissed' });
+        }
+        return;
+      }
+      const elicWaiter = this.pendingElicitations.get(this.subagentApprovalWaiterKey(agentId, entryId));
+      if (elicWaiter) {
+        this.pendingElicitations.delete(this.subagentApprovalWaiterKey(agentId, entryId));
+        if (!wasDismissed && !wasResponded) {
+          elicWaiter({ status: 'dismissed' });
         }
         return;
       }

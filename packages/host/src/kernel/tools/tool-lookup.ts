@@ -4,7 +4,7 @@ import { HOST_LOCAL_COMPUTER_ID } from '../../box/host-cua-driver.js';
 import { getHostGuiCapabilityRevision } from '../../box/host-os-drivers.js';
 import { disambiguateToolName, isValidToolFunctionName, sanitizeConnectorToolName } from '../../connectors/tool-names.js';
 import { getPluginEngine } from '../../plugins/engine.js';
-import { hasEnabledAcpAgents } from '../acp/registry.js';
+import { hasEnabledAcpAgentsForCaller } from '../acp/registry.js';
 import { observeToolPolicyRevision, prepareToolCallerLookup } from '../../storage/tool-policy-revision.js';
 import { COMPUTER_DRIVER_TOOL_NAME, COMPUTER_DRIVER_TOOL_SPEC, NATIVE_COMPUTER_TOOLS } from '../computer-tools.js';
 import { hasFileOnlyWorkspace } from '../engine/deferred-tools.js';
@@ -38,7 +38,7 @@ function listingCapabilities(
     hasDriver: computerEnabled && relay.hasCapability('trycua-driver', targetUserId, targetRole),
     excludeDemo: process.env.ROKBOT_DEMO_LLM === '0' || runner.getHooks().isDemoLlmMode?.() === false,
     oasisEnabled: isOasisAvailable(),
-    acpEnabled: hasEnabledAcpAgents(runner.db),
+    acpEnabled: hasEnabledAcpAgentsForCaller(runner.db, { role: targetRole, agentId }),
   } as const;
 }
 

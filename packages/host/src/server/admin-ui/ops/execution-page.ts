@@ -637,9 +637,14 @@ export const ADMIN_UI_OPS_EXECUTION_PAGE_JS = `
       '<div class="field-group"><label class="field-label">' + t('显示名称', 'Display Name') + '</label><input class="input" id="acpFormName" placeholder="Claude Code (ACP)" required /></div>' +
       '<div class="field-group"><label class="field-label">' + t('沙箱模式', 'Sandbox Mode') + '</label><select class="select" id="acpFormSandbox"><option value="workspace-write">workspace-write</option><option value="read-only">read-only</option><option value="none">none</option></select></div>' +
       '</div>' +
-      '<div class="grid-2">' +
+      '<div class="grid-3">' +
       '<div class="field-group"><label class="field-label">' + t('可执行命令', 'Command') + '</label><input class="input mono" id="acpFormCommand" placeholder="claude-agent-acp" required /></div>' +
       '<div class="field-group"><label class="field-label">' + t('参数（空格分隔）', 'Args (space-separated)') + '</label><input class="input mono" id="acpFormArgs" placeholder="--experimental-acp" /></div>' +
+      '<div class="field-group"><label class="field-label">' + t('访问范围', 'Access Scope') + '</label><select class="select" id="acpFormAccessScope"><option value="admin">' + t('仅管理员 (默认)', 'Admin only (default)') + '</option><option value="all">' + t('所有成员', 'All users') + '</option></select></div>' +
+      '</div>' +
+      '<div class="grid-2">' +
+      '<div class="field-group"><label class="field-label">' + t('额外只读目录（逗号分隔，如 ~/.claude）', 'Extra Read Paths (comma-separated)') + '</label><input class="input mono" id="acpFormExtraRead" placeholder="~/.claude" /></div>' +
+      '<div class="field-group"><label class="field-label">' + t('连接池空闲 TTL (ms，0 关闭)', 'Idle Pool TTL (ms, 0 disables)') + '</label><input class="input mono" id="acpFormIdleTtl" type="number" min="0" placeholder="300000" /></div>' +
       '</div>' +
       '<div class="row" style="justify-content:space-between;align-items:center">' +
       '<span id="acpProbeStatus" style="font-size:12px;color:var(--text-secondary)"></span>' +

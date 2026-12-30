@@ -193,6 +193,13 @@ function quoteWinCmdArg(arg: string): string {
   return `"${arg.replace(/"/g, '""')}"`;
 }
 
+export function expandAcpHomePath(raw: string): string {
+  const s = raw.trim();
+  if (s === '~') return os.homedir();
+  if (s.startsWith('~/') || s.startsWith('~\\')) return path.join(os.homedir(), s.slice(2));
+  return s;
+}
+
 export function prepareAcpSpawnCommand(
   executable: string,
   args: string[],
@@ -200,6 +207,8 @@ export function prepareAcpSpawnCommand(
     sandbox: AcpSandboxMode;
     cwd: string;
     allowedCwds?: readonly string[];
+    extraReadPaths?: readonly string[];
+    extraWritePaths?: readonly string[];
     hostDataDir?: string;
     blockedPaths?: readonly string[];
   },
@@ -217,27 +226,40 @@ export function prepareAcpSpawnCommand(
     return { command: cmd, args: cmdArgs, sandboxApplied: false };
   }
 
+  const canonicalize = (raw: string): string => {
+    const abs = path.resolve(expandAcpHomePath(raw));
+    try {
+      return fs.existsSync(abs) ? fs.realpathSync.native(abs) : resolveLongestExistingRealPath(abs);
+    } catch {
+      return abs;
+    }
+  };
   const canonicalRoots = [
     ...new Set(
-      [opts.cwd, ...(opts.allowedCwds ?? [])]
+      [opts.cwd, ...(opts.allowedCwds ?? []), ...(opts.extraWritePaths ?? [])]
         .filter((r): r is string => Boolean(r && r.trim()))
-        .map((r) => {
-          const abs = path.resolve(r);
-          try {
-            return fs.existsSync(abs) ? fs.realpathSync.native(abs) : resolveLongestExistingRealPath(abs);
-          } catch {
-            return abs;
-          }
-        }),
+        .map(canonicalize),
+    ),
+  ];
+  const canonicalExtraRead = [
+    ...new Set(
+      (opts.extraReadPaths ?? [])
+        .filter((r): r is string => Boolean(r && r.trim()))
+        .map(canonicalize),
     ),
   ];
   const blocked = opts.blockedPaths ?? resolveAcpBlockedPaths(opts.hostDataDir);
-  // Fail-closed: if wrapCommandWithOsSandbox throws (e.g. sandbox backend unavailable),
-  // propagate the error instead of silently falling back to an unconfined process.
+  // Fail-closed: reject extra paths overlapping protected Host files.
+  for (const p of [...canonicalRoots, ...canonicalExtraRead]) {
+    if (blocked.some((b) => p === b || p.startsWith(b + path.sep) || b.startsWith(p + path.sep))) {
+      throw new Error('Workspace access denied: ACP sandbox path overlaps protected Host data');
+    }
+  }
   const wrapped = wrapCommandWithOsSandbox(cmd, cmdArgs, {
     mode: opts.sandbox,
     workspaceRoot: canonicalRoots[0],
     allowedRoots: canonicalRoots,
+    extraReadPaths: canonicalExtraRead,
     blockedPaths: blocked,
     fullFs: false,
   });

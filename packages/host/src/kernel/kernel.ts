@@ -458,6 +458,36 @@ export class AgentKernel {
         );
         return decision === 'allow-once' ? 'allow' : decision;
       },
+      requestElicitation: async ({ agentId, conversationAgentId, requestId, profileName, req, signal }) => {
+        const conv = this.db.getAgentRecord(conversationAgentId) ?? this.db.getAgentRecord(agentId);
+        if (!conv) return { action: 'cancel' };
+        const props =
+          req.requestedSchema && typeof req.requestedSchema.properties === 'object' && req.requestedSchema.properties
+            ? (req.requestedSchema.properties as Record<string, Record<string, unknown>>)
+            : {};
+        const requiredSet = new Set(
+          Array.isArray(req.requestedSchema?.required) ? req.requestedSchema!.required.map(String) : [],
+        );
+        const fields = Object.entries(props).map(([name, schema]) => ({
+          name,
+          label: typeof schema?.title === 'string' ? schema.title : name,
+          type: Array.isArray(schema?.enum) ? 'select' : typeof schema?.type === 'string' ? schema.type : 'text',
+          required: requiredSet.has(name),
+          ...(Array.isArray(schema?.enum) ? { options: schema.enum.map(String) } : {}),
+        }));
+        const emitted = this.approvals.emitElicitationForm({
+          conv,
+          requestId,
+          title: `ACP (${profileName})`,
+          description: req.message,
+          fields: fields.length > 0 ? fields : [{ name: 'response', label: req.message, type: 'text', required: true }],
+          url: req.url,
+        });
+        const res = await this.approvals.waitForElicitationResponse(emitted.targetAgentId, emitted.entryId, signal);
+        if (res.status === 'submitted') return { action: 'accept', content: res.values };
+        if (res.status === 'dismissed') return { action: 'decline' };
+        return { action: 'cancel' };
+      },
       recordAudit: (audit) => {
         this.connectors?.recordAudit(audit);
       },

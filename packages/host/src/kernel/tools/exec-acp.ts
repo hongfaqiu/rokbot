@@ -28,7 +28,7 @@ export async function execAcpTool(
 
   try {
     if (toolName === 'acp_list_agents') {
-      const list = acp.listAgents();
+      const list = acp.listAgents({ userId, agentId });
       return { output: { ok: true, ...list } };
     }
 
@@ -45,6 +45,16 @@ export async function execAcpTool(
         typeof args.timeoutMs === 'number' && Number.isFinite(args.timeoutMs) && args.timeoutMs > 0
           ? args.timeoutMs
           : undefined;
+      const images = Array.isArray(args.images) ? args.images.map(String).filter(Boolean) : undefined;
+      const resourceLinks = Array.isArray(args.resourceLinks)
+        ? args.resourceLinks
+            .filter((r): r is Record<string, unknown> => Boolean(r && typeof r === 'object' && typeof (r as Record<string, unknown>).uri === 'string'))
+            .map((r) => ({
+              uri: String(r.uri),
+              ...(typeof r.name === 'string' ? { name: r.name } : {}),
+              ...(typeof r.mimeType === 'string' ? { mimeType: r.mimeType } : {}),
+            }))
+        : undefined;
       const run = await acp.run({
         agentId,
         conversationAgentId: convId,
@@ -57,6 +67,8 @@ export async function execAcpTool(
         timeoutMs,
         background: args.background === true,
         sessionId: typeof args.sessionId === 'string' && args.sessionId.trim() ? args.sessionId.trim() : undefined,
+        ...(images && images.length > 0 ? { images } : {}),
+        ...(resourceLinks && resourceLinks.length > 0 ? { resourceLinks } : {}),
         automationRun: opts?.automationRun,
         approvalExpiredFallback: opts?.approvalExpiredFallback,
         requestId: opts?.requestId,
@@ -84,6 +96,16 @@ export async function execAcpTool(
         typeof args.timeoutMs === 'number' && Number.isFinite(args.timeoutMs) && args.timeoutMs > 0
           ? args.timeoutMs
           : undefined;
+      const images = Array.isArray(args.images) ? args.images.map(String).filter(Boolean) : undefined;
+      const resourceLinks = Array.isArray(args.resourceLinks)
+        ? args.resourceLinks
+            .filter((r): r is Record<string, unknown> => Boolean(r && typeof r === 'object' && typeof (r as Record<string, unknown>).uri === 'string'))
+            .map((r) => ({
+              uri: String(r.uri),
+              ...(typeof r.name === 'string' ? { name: r.name } : {}),
+              ...(typeof r.mimeType === 'string' ? { mimeType: r.mimeType } : {}),
+            }))
+        : undefined;
       const run = await acp.send({
         runId,
         agentId,
@@ -92,6 +114,8 @@ export async function execAcpTool(
         mode: typeof args.mode === 'string' && args.mode.trim() ? args.mode.trim() : undefined,
         model: typeof args.model === 'string' && args.model.trim() ? args.model.trim() : undefined,
         timeoutMs,
+        ...(images && images.length > 0 ? { images } : {}),
+        ...(resourceLinks && resourceLinks.length > 0 ? { resourceLinks } : {}),
         automationRun: opts?.automationRun,
         approvalExpiredFallback: opts?.approvalExpiredFallback,
         requestId: opts?.requestId,

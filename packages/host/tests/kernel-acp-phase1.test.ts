@@ -385,6 +385,7 @@ describe('Kernel ACP Phase 1 (Issue #634)', () => {
         command: process.execPath,
         args: [mockScript],
         sandbox: 'none',
+        accessScope: 'all',
         allowedCwds: [cwd],
         env: {
           MY_API_KEY: '{{vault:MEMBER_KEY}}',
@@ -438,6 +439,7 @@ describe('Kernel ACP Phase 1 (Issue #634)', () => {
       command: process.execPath,
       args: [mockScript],
       sandbox: 'none',
+      accessScope: 'all',
       allowedCwds: [cwd],
       enabled: true,
     });
