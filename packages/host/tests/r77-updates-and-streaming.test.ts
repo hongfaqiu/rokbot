@@ -46,8 +46,8 @@ afterEach(async () => {
   }
 });
 
-describe('R77: streamingReplies default ON, seamless Host self-update, and remote desktop update center', () => {
-  it('defaults streamingReplies to true and allows users to toggle it off', async () => {
+describe('R77: streamingReplies default OFF, seamless Host self-update, and remote desktop update center', () => {
+  it('defaults streamingReplies to false and allows users to toggle it on', async () => {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'rokbot-r77-stream-'));
     const server = new HostServer({ dataDir: dir, port: 0, forceDemoLlm: true });
     await server.start(false);
@@ -58,14 +58,14 @@ describe('R77: streamingReplies default ON, seamless Host self-update, and remot
 
     const admin = server.auth.setupFirstRun({ username: 'admin', displayName: 'Admin', password: 'password123' });
     const initial = server.db.getHostSettings(admin.id);
-    expect(initial.streamingReplies).toBe(true);
-
-    const toggledOff = server.db.setHostSettings(admin.id, 'admin', { streamingReplies: false });
-    expect(toggledOff.settings.streamingReplies).toBe(false);
-    expect(toggledOff.userScopedOnly).toBe(true);
+    expect(initial.streamingReplies).toBe(false);
 
     const toggledOn = server.db.setHostSettings(admin.id, 'admin', { streamingReplies: true });
     expect(toggledOn.settings.streamingReplies).toBe(true);
+    expect(toggledOn.userScopedOnly).toBe(true);
+
+    const toggledOff = server.db.setHostSettings(admin.id, 'admin', { streamingReplies: false });
+    expect(toggledOff.settings.streamingReplies).toBe(false);
 
     // Buffered non-streaming path: run a prompt and verify no partial streaming=true assistant entries emitted
     server.db.setHostSettings(admin.id, 'admin', { streamingReplies: false });
@@ -352,6 +352,7 @@ describe('R77: streamingReplies default ON, seamless Host self-update, and remot
       null,
     );
     await server.start(false);
+    server.db.setHostSettings(admin.id, 'admin', { streamingReplies: true });
     cleanups.push(async () => {
       await server.stop();
       await new Promise<void>((resolve) => mockServer.close(() => resolve()));
@@ -589,6 +590,7 @@ describe('R77: streamingReplies default ON, seamless Host self-update, and remot
       null,
     );
     await server.start(false);
+    server.db.setHostSettings(admin.id, 'admin', { streamingReplies: true });
     cleanups.push(async () => {
       await server.stop();
       await new Promise<void>((resolve) => mockServer.close(() => resolve()));

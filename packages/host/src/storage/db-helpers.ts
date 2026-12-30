@@ -21,7 +21,7 @@ export const DEFAULT_HOST_SETTINGS: HostSettings = {
   collapsedSectionIds: [],
   hapticFeedbackEnabled: true,
   botColorInChatEnabled: false,
-  streamingReplies: true,
+  streamingReplies: false,
   notificationSound: 'ping-1-open-blip',
   playNotificationSound: true,
   userTimeZone: 'Asia/Shanghai',

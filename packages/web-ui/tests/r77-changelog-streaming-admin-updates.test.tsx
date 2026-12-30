@@ -11,7 +11,7 @@ import { useUiStore } from '@/stores/ui-store';
 import { isEntryRenderable, useChatStore } from '@/stores/chat-store';
 import { api } from '@/transport';
 
-describe('R77: platform-scoped changelog, streamingReplies default ON, and admin remote updates', () => {
+describe('R77: platform-scoped changelog, streamingReplies default OFF, and admin remote updates', () => {
   beforeEach(() => {
     vi.restoreAllMocks();
   });
@@ -47,7 +47,7 @@ describe('R77: platform-scoped changelog, streamingReplies default ON, and admin
     expect(
       evaluateBotActivity({ entries, isRunning: true, streamingRepliesEnabled: false }).active,
     ).toBe(true);
-    expect(useSessionStore.getState().hostSettings.streamingReplies).toBe(true);
+    expect(useSessionStore.getState().hostSettings.streamingReplies).toBe(false);
   });
 
   it('shows Admin Remote Update Center only for admin and hides it for member', async () => {
@@ -562,8 +562,8 @@ describe('R77: platform-scoped changelog, streamingReplies default ON, and admin
     expect(screen.getByTestId('changelog-entry-9.9.9').textContent).toContain('English remote highlight');
   });
 
-  it('defaults uiStore.streamingReplies to true and ignores transient tool-progress/reasoning entries', () => {
-    expect(useUiStore.getState().streamingReplies).toBe(true);
+  it('defaults uiStore.streamingReplies to false and ignores transient tool-progress/reasoning entries', () => {
+    expect(useUiStore.getState().streamingReplies).toBe(false);
     expect(isEntryRenderable({ kind: 'tool-progress', id: 'p1', timestampMs: 1 } as any)).toBe(false);
     expect(isEntryRenderable({ kind: 'reasoning', id: 'r1', timestampMs: 1 } as any)).toBe(false);
     useChatStore.setState({ entriesByAgent: { main: [] } });

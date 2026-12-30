@@ -423,7 +423,7 @@ const DEFAULT_SETTINGS: HostSettings = {
   notifications: { isEnabled: true },
   playNotificationSound: true,
   botColorInChatEnabled: false,
-  streamingReplies: true,
+  streamingReplies: false,
   localToolPermission: 'ask',
   highRiskCommandApprovalEnabled: true,
 };

@@ -158,7 +158,7 @@
 
 ### 5 者同条件コーディング比較（`bench:competitor`、`full11`、`PARITY=MATCH`）
 
-同一モデル・同一エンドポイント（`codex/gpt-6.3-astra`、`PARITY=MATCH`、`2026-12-30`）での 11 シナリオ比較：
+同一モデル・同一エンドポイント（`codex/gpt-6.3-astra`、`PARITY=MATCH`、`2026-12-30`；以下の RokBot 計測値はストリーミング返信有効 `streamingReplies: true` 下で測定）での 11 シナリオ比較：
 
 | Runner | 形式 | 合格 | 合計 Wall 時間 | 初動 / TTFT | 入力 Tokens | KV ヒット | 非キャッシュ入力 | 出力 | 推定 USD | 重複 |
 | :--- | :---: | :---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | :---: |

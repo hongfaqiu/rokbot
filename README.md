@@ -163,7 +163,7 @@ Objective, reproducible measurements from `@rokbot/host`'s built-in benchmark ha
 
 ### 5-Way Competitor Comparison (`bench:competitor`, `full11`, `PARITY=MATCH`)
 
-Head-to-head across 11 coding, refactoring, search, safety & multi-turn tasks on identical model & endpoint (`codex/gpt-6.3-astra`, `PARITY=MATCH`, `2026-12-30`):
+Head-to-head across 11 coding, refactoring, search, safety & multi-turn tasks on identical model & endpoint (`codex/gpt-6.3-astra`, `PARITY=MATCH`, `2026-12-30`; RokBot results below were measured with streaming replies enabled, `streamingReplies: true`):
 
 | Runner | API Format | Pass | Wall Time | First / TTFT | Input Tokens | KV Hit | Uncached In | Output | Est. USD | Duplicates |
 | :--- | :---: | :---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | :---: |

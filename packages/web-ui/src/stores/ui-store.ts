@@ -434,9 +434,9 @@ export const useUiStore = create<UiState>((set, get) => ({
   botColorInChatEnabled: readStoredBotColorInChat(),
   streamingReplies: (() => {
     try {
-      return typeof localStorage === 'undefined' || localStorage.getItem('rokbot.streamingReplies') !== '0';
+      return typeof localStorage !== 'undefined' && localStorage.getItem('rokbot.streamingReplies') === '1';
     } catch {
-      return true;
+      return false;
     }
   })(),
   defaultBotAvatarStyle: readStoredDefaultBotAvatarStyle(),

@@ -162,7 +162,7 @@ RokBot 的控制面（`@rokbot/host`）与执行面（`box`）彻底解耦，从
 
 ### 5 家同场编码基准对比（`bench:competitor`，`full11`，`PARITY=MATCH`）
 
-统一模型与统一网关端点（`codex/gpt-6.3-astra`，`PARITY=MATCH`，`2026-12-30`）下 11 项编程、重构、大库检索、安全防注入与多轮场景横评：
+统一模型与统一网关端点（`codex/gpt-6.3-astra`，`PARITY=MATCH`，`2026-12-30`；以下 RokBot 成绩在流式回答开启 `streamingReplies: true` 下测得）下 11 项编程、重构、大库检索、安全防注入与多轮场景横评：
 
 | Runner | 协议 | 通过 | 总耗时 (Wall) | 首动 / TTFT | 输入 Tokens | KV 命中率 | 未缓存输入 | 输出 | 估算费用 | 重复调用 |
 | :--- | :---: | :---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | :---: |
