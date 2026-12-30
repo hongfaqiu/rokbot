@@ -38,7 +38,7 @@ type PublicConfig = {
   compaction?: { defaults?: { mode?: string; thresholdTokens?: number } };
 };
 
-describe('rd121: admin API for global compaction defaults', () => {
+describe('admin API for global compaction defaults', () => {
   it('PATCH /model/compaction-defaults persists, is exposed in the public config, and takes effect immediately', async () => {
     const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'admin-'));
     tmpDirs.push(dataDir);
@@ -210,7 +210,7 @@ function loadUiFns(lang: 'zh-CN' | 'en', defaults?: { mode?: 'auto' | 'manual'; 
   };
 }
 
-describe('rd121: admin UI tri-state context mode helpers', () => {
+describe('admin UI tri-state context mode helpers', () => {
   it('treats a missing contextMode as inherit instead of auto (zh and en)', () => {
     for (const lang of ['zh-CN', 'en'] as const) {
       const ui = loadUiFns(lang);
@@ -289,7 +289,7 @@ describe('rd121: admin UI tri-state context mode helpers', () => {
   });
 });
 
-describe('rd121: admin UI wiring for compaction defaults', () => {
+describe('admin UI wiring for compaction defaults', () => {
   it('all inline admin script blocks still compile', () => {
     expect(() => new vm.Script(ADMIN_UI_PAGES_CAPABILITIES_JS)).not.toThrow();
     for (const [idx, m] of [...ADMIN_HTML.matchAll(/<script[^>]*>([\s\S]*?)<\/script>/gi)].entries()) {
