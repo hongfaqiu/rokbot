@@ -453,6 +453,8 @@ export const SuggestionsSettingsPanel: React.FC = () => {
   const setUiStreamingReplies = useUiStore((s) => s.setStreamingReplies);
   const suggestionsDisplayStyle = useUiStore((s) => s.suggestionsDisplayStyle);
   const setSuggestionsDisplayStyle = useUiStore((s) => s.setSuggestionsDisplayStyle);
+  const setSuggestionsEnabled = useUiStore((s) => s.setSuggestionsEnabled);
+  const setRunningChipsEnabled = useUiStore((s) => s.setRunningChipsEnabled);
   const pushToast = useUiStore((s) => s.pushToast);
   const [settings, setSettings] = useState<SuggestionsSettings | null>(null);
   const streamingEnabled = Boolean(
@@ -483,6 +485,8 @@ export const SuggestionsSettingsPanel: React.FC = () => {
         if (res.displayStyle === 'popover' || res.displayStyle === 'strip') {
           setSuggestionsDisplayStyle(res.displayStyle);
         }
+        setSuggestionsEnabled(res.enabled !== false);
+        setRunningChipsEnabled(res.runningChipsEnabled !== false);
       })
       .catch(() => setSettings(null));
   };
@@ -682,7 +686,9 @@ export const SuggestionsSettingsPanel: React.FC = () => {
               <React.Fragment key={row.key}>
                 <div
                   data-setting-item-id={row.key === 'completionEnabled' ? 'suggestions.completion' : undefined}
-                  className="flex items-center justify-between gap-3 py-1 first:pt-0 last:pb-0"
+                  className={`flex items-center justify-between gap-3 py-1 first:pt-0 last:pb-0 ${
+                    row.key !== 'enabled' && !settings.enabled ? 'opacity-50' : ''
+                  }`}
                 >
                   <div className="min-w-0">
                     <div className="text-sm font-medium">{bi(row.zh, row.en, lang)}</div>
@@ -692,12 +698,18 @@ export const SuggestionsSettingsPanel: React.FC = () => {
                   </div>
                   <RokBotSwitch
                     testId={`suggestions-switch-${row.key}`}
-                    checked={Boolean(settings[row.key])}
+                    checked={
+                      row.key === 'runningChipsEnabled'
+                        ? settings.runningChipsEnabled !== false
+                        : Boolean(settings[row.key as keyof SuggestionsSettings])
+                    }
                     onChange={(checked) => {
                       void api
                         .updateSuggestionsSettings({ [row.key]: checked })
                         .then((updated) => {
                           setSettings(updated);
+                          setSuggestionsEnabled(updated.enabled !== false);
+                          setRunningChipsEnabled(updated.runningChipsEnabled !== false);
                           window.dispatchEvent(
                             new CustomEvent('rokbot:suggestions-settings-changed', { detail: updated }),
                           );
@@ -748,6 +760,8 @@ export const SuggestionsSettingsPanel: React.FC = () => {
                                   if (updated.displayStyle === 'strip' || updated.displayStyle === 'popover') {
                                     setSuggestionsDisplayStyle(updated.displayStyle);
                                   }
+                                  setSuggestionsEnabled(updated.enabled !== false);
+                                  setRunningChipsEnabled(updated.runningChipsEnabled !== false);
                                   window.dispatchEvent(
                                     new CustomEvent('rokbot:suggestions-settings-changed', { detail: updated }),
                                   );

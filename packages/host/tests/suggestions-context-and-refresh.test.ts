@@ -633,6 +633,7 @@ describe('Suggestions context tracking, quote hashing, prefetch dedupe, and refr
     const sugRes = await postSug({ agentId: 'main', locale: 'en' });
     expect(sugRes.status).toBe(200);
     expect(sugRes.json.enabled).toBe(false);
+    expect(sugRes.json.quickPhrases).toEqual([]);
     expect(sugRes.json.items).toEqual([]);
     expect(sugRes.json.aiSuggestions).toEqual([]);
     expect(sugRes.json.frequentSuggestions).toEqual([]);

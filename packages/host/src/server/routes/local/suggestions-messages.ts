@@ -300,7 +300,7 @@ export async function handleLocalSuggestionsMessagesRoutes(ctx: LocalRouteContex
       enabled: cfg.enabled,
       aiEnabled: cfg.aiEnabled,
       runningChipsEnabled: cfg.runningChipsEnabled,
-      quickPhrases: phrases,
+      quickPhrases: cfg.enabled ? phrases : [],
       aiSuggestions,
       frequentSuggestions,
       completionCandidates,

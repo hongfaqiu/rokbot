@@ -584,9 +584,13 @@ export const Composer: React.FC<ComposerProps> = ({
   const [isComposing, setIsComposing] = useState(false);
   const [caretAtEnd, setCaretAtEnd] = useState(true);
   const [suggestions, setSuggestions] = useState<SuggestionChipItem[]>([]);
-  const [runningChipsEnabled, setRunningChipsEnabled] = useState(true);
+  // Kept in the UI store (sync from Settings panel + fetchSuggestions) so the flags survive
+  // Composer unmounts/remounts — e.g. opening Settings while a bot is streaming.
+  const runningChipsEnabled = useUiStore((s) => s.runningChipsEnabled);
+  const setRunningChipsEnabled = useUiStore((s) => s.setRunningChipsEnabled);
   // Master switch from host settings (`enabled`): when false, no suggestion surface renders at all.
-  const [suggestionsEnabled, setSuggestionsEnabled] = useState(true);
+  const suggestionsEnabled = useUiStore((s) => s.suggestionsEnabled);
+  const setSuggestionsEnabled = useUiStore((s) => s.setSuggestionsEnabled);
   const [completionCandidates, setCompletionCandidates] = useState<string[]>([]);
   const [suggestionsLoading, setSuggestionsLoading] = useState(false);
   const [suggestionsRefreshing, setSuggestionsRefreshing] = useState(false);
@@ -867,19 +871,20 @@ export const Composer: React.FC<ComposerProps> = ({
             return;
           }
           if (res.agentId && res.agentId !== targetAgentId) return;
-          if (res.enabled === false) {
-            setSuggestionsEnabled(false);
-            setSuggestions([]);
-            setCompletionCandidates([]);
-            return;
-          }
-          setSuggestionsEnabled(true);
           if (res.displayStyle === 'popover' || res.displayStyle === 'strip') {
             setSuggestionsDisplayStyle(res.displayStyle);
           }
           if (typeof res.runningChipsEnabled === 'boolean') {
             setRunningChipsEnabled(res.runningChipsEnabled);
           }
+          if (res.enabled === false) {
+            setSuggestionsEnabled(false);
+            setSuggestions([]);
+            setCompletionCandidates([]);
+            setGhostCompletion('');
+            return;
+          }
+          setSuggestionsEnabled(true);
           suggestionsSourceRef.current = res.source ?? '';
           setCompletionCandidates(Array.isArray(res.completionCandidates) ? res.completionCandidates : []);
           if (res.source === 'busy') {
@@ -912,6 +917,20 @@ export const Composer: React.FC<ComposerProps> = ({
                   return;
                 }
                 if (fresh.agentId && fresh.agentId !== targetAgentId) return;
+                if (fresh.displayStyle === 'popover' || fresh.displayStyle === 'strip') {
+                  setSuggestionsDisplayStyle(fresh.displayStyle);
+                }
+                if (typeof fresh.runningChipsEnabled === 'boolean') {
+                  setRunningChipsEnabled(fresh.runningChipsEnabled);
+                }
+                if (fresh.enabled === false) {
+                  setSuggestionsEnabled(false);
+                  setSuggestions([]);
+                  setCompletionCandidates([]);
+                  setGhostCompletion('');
+                  return;
+                }
+                setSuggestionsEnabled(true);
                 suggestionsSourceRef.current = fresh.source ?? '';
                 setCompletionCandidates(Array.isArray(fresh.completionCandidates) ? fresh.completionCandidates : []);
                 if (fresh.source === 'model') {
@@ -1885,15 +1904,15 @@ export const Composer: React.FC<ComposerProps> = ({
   const showSuggestionsBar =
     suggestionsEnabled &&
     (showRunningChipsBar ||
-      !compact &&
-      composerFocused &&
-      !suggestionsDismissed &&
-      !suggestionsSuppressed &&
-      mentionCandidates.length === 0 &&
-      slashCandidates.length === 0 &&
-      emojiCandidates.length === 0 &&
-      ((draft.text.trim().length === 0 && suggestionsRefreshing && activeSuggestions.length === 0) ||
-        localMatchedSuggestions.length > 0));
+      (!compact &&
+        composerFocused &&
+        !suggestionsDismissed &&
+        !suggestionsSuppressed &&
+        mentionCandidates.length === 0 &&
+        slashCandidates.length === 0 &&
+        emojiCandidates.length === 0 &&
+        ((draft.text.trim().length === 0 && suggestionsRefreshing && activeSuggestions.length === 0) ||
+          localMatchedSuggestions.length > 0)));
 
   const clearHoverPreviewTimers = useCallback(() => {
     if (hoverPreviewTimerRef.current) {
