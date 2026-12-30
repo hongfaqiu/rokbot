@@ -205,6 +205,7 @@ function rowToRunRecord(r: Record<string, unknown>): AcpRunRecord {
 export class AcpKernelRunner {
   private readonly active = new Map<string, ActiveRunEntry>();
   private readonly idlePool = new Map<string, PooledConnectionEntry>();
+  private readonly progressNotifyTimers = new Map<string, NodeJS.Timeout>();
   private mcpConfigProvider?: AcpMcpConfigProvider;
   private approvalBridge?: AcpApprovalBridge;
 
@@ -545,6 +546,25 @@ export class AcpKernelRunner {
     });
   }
 
+  private scheduleProgressNotify(agentId: string, immediate = false): void {
+    const existing = this.progressNotifyTimers.get(agentId);
+    if (immediate) {
+      if (existing) {
+        clearTimeout(existing);
+        this.progressNotifyTimers.delete(agentId);
+      }
+      this.opts?.onProgressChanged?.(agentId);
+      return;
+    }
+    if (existing) return;
+    const timer = setTimeout(() => {
+      this.progressNotifyTimers.delete(agentId);
+      this.opts?.onProgressChanged?.(agentId);
+    }, 350);
+    timer.unref?.();
+    this.progressNotifyTimers.set(agentId, timer);
+  }
+
   private applyUpdate(rec: AcpRunRecord, entry: ActiveRunEntry, update: SharedAcpSessionUpdate): void {
     if (update.type === 'agent_message_chunk') {
       rec.resultText += update.text;
@@ -558,6 +578,7 @@ export class AcpKernelRunner {
     }
     if (update.type === 'tool_call' || update.type === 'tool_call_update') {
       const idx = rec.toolCalls.findIndex((t) => t.toolCallId === update.toolCall.toolCallId);
+      const isNew = idx < 0;
       if (idx >= 0) {
         const prev = rec.toolCalls[idx]!;
         rec.toolCalls[idx] = { ...prev, ...update.toolCall };
@@ -567,17 +588,20 @@ export class AcpKernelRunner {
       }
       entry.recentTools = rec.toolCalls.slice(-5);
       entry.lastActivity = update.toolCall.title || update.toolCall.name || update.toolCall.kind || 'Tool call';
+      this.scheduleProgressNotify(entry.agentId, isNew);
       return;
     }
     if (update.type === 'plan') {
       rec.plan = update.entries;
       entry.plan = update.entries;
       entry.lastActivity = `Plan updated (${update.entries.length} items)`;
+      this.scheduleProgressNotify(entry.agentId, true);
       return;
     }
     if (update.type === 'current_mode_update') {
       rec.mode = update.modeId;
       entry.mode = update.modeId;
+      this.scheduleProgressNotify(entry.agentId, false);
       return;
     }
     if (update.type === 'usage_update') {
@@ -754,7 +778,7 @@ export class AcpKernelRunner {
         entry.conn.close();
       }
       this.active.delete(entry.runId);
-      this.opts?.onProgressChanged?.(entry.agentId);
+      this.scheduleProgressNotify(entry.agentId, true);
     }
   }
 
@@ -824,7 +848,7 @@ export class AcpKernelRunner {
     };
     entry.conn = await this.createConnection(entry, profile, cwd, rec);
     this.active.set(runId, entry);
-    this.opts?.onProgressChanged?.(entry.agentId);
+    this.scheduleProgressNotify(entry.agentId, true);
 
     const work = this.executePromptOnEntry({
       entry,
@@ -906,7 +930,7 @@ export class AcpKernelRunner {
       entry.conn = await this.createConnection(entry, profile, cwd, existing);
     }
     this.active.set(existing.id, entry);
-    this.opts?.onProgressChanged?.(entry.agentId);
+    this.scheduleProgressNotify(entry.agentId, true);
 
     const updated = await this.executePromptOnEntry({
       entry,
@@ -965,7 +989,7 @@ export class AcpKernelRunner {
       rec.endedAtMs = Date.now();
       this.updateRun(rec);
     }
-    this.opts?.onProgressChanged?.(rec.agentId);
+    this.scheduleProgressNotify(rec.agentId, true);
     return { ok: true, runId: rec.id, status: rec.status };
   }
 
@@ -986,12 +1010,28 @@ export class AcpKernelRunner {
         model: e.model,
         startedAtMs: e.startedAtMs,
         background: e.background,
+        acpProfileId: e.profileId,
+        ...(e.mode ? { acpMode: e.mode } : {}),
+        ...(e.plan && e.plan.length > 0 ? { acpPlan: e.plan.slice(0, 8) } : {}),
+        ...(e.recentTools.length > 0
+          ? {
+              acpRecentTools: e.recentTools.slice(-5).map((tc) => ({
+                title: tc.title || tc.name || tc.toolCallId,
+                ...(tc.kind ? { kind: tc.kind } : {}),
+                ...(tc.status ? { status: tc.status } : {}),
+              })),
+            }
+          : {}),
       });
     }
     return out;
   }
 
   async shutdown(): Promise<void> {
+    for (const timer of this.progressNotifyTimers.values()) {
+      clearTimeout(timer);
+    }
+    this.progressNotifyTimers.clear();
     for (const runId of [...this.idlePool.keys()]) {
       this.evictPoolEntry(runId);
     }

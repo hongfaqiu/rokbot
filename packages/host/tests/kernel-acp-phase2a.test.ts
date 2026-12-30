@@ -73,10 +73,47 @@ rl.on('line', async (line) => {
   if (msg.method === 'session/cancel') {
     return;
   }
+  if (msg.method === 'session/set_mode') {
+    send({ jsonrpc: '2.0', id: msg.id, result: {} });
+    return;
+  }
   if (msg.method === 'session/prompt') {
     const sid = msg.params.sessionId;
     const blocks = Array.isArray(msg.params.prompt) ? msg.params.prompt : [];
     const text = blocks.find((b) => b.type === 'text')?.text || '';
+    if (text.includes('SLOW_LIVE_PROGRESS')) {
+      send({
+        jsonrpc: '2.0',
+        method: 'session/update',
+        params: {
+          sessionId: sid,
+          update: {
+            sessionUpdate: 'plan',
+            entries: [
+              { content: 'Analyze code', status: 'completed', priority: 'high' },
+              { content: 'Apply patch', status: 'in_progress' },
+            ],
+          },
+        },
+      });
+      send({
+        jsonrpc: '2.0',
+        method: 'session/update',
+        params: {
+          sessionId: sid,
+          update: {
+            sessionUpdate: 'tool_call',
+            toolCallId: 'live-tc-1',
+            title: 'Read runner.ts',
+            kind: 'read',
+            status: 'in_progress',
+          },
+        },
+      });
+      await new Promise((r) => setTimeout(r, 800));
+      send({ jsonrpc: '2.0', id: msg.id, result: { stopReason: 'end_turn' } });
+      return;
+    }
     if (text.includes('ELICIT')) {
       const resp = await callHost('elicitation/create', {
         mode: 'form',
@@ -482,5 +519,49 @@ describe('Kernel ACP Phase 2A (Issue #634)', () => {
         hostDataDir: hostData,
       }),
     ).toThrow(/overlaps protected Host data/i);
+  });
+
+  it('publishes live ACP plan and recent tools into activeProgress.workersPreview (Phase 2B)', async () => {
+    const { server, dataDir, adminUser } = await setupServer();
+    const mockScript = writePhase2MockAcpAgent(dataDir);
+    const cwd = path.join(dataDir, 'live-ws');
+    fs.mkdirSync(cwd, { recursive: true });
+
+    server.kernel.acpRegistry.upsertProfile('live-mock', {
+      name: 'Live Mock',
+      command: process.execPath,
+      args: [mockScript],
+      sandbox: 'none',
+      allowedCwds: [cwd],
+      enabled: true,
+    });
+
+    const bgRes = await server.kernel.tools.execute('main', adminUser.id, 'acp_run', {
+      profileId: 'live-mock',
+      prompt: 'SLOW_LIVE_PROGRESS',
+      cwd,
+      mode: 'plan',
+      background: true,
+    });
+    const runId = (bgRes.output as { run: { id: string } }).run.id;
+
+    let matched: Record<string, any> | undefined;
+    for (let i = 0; i < 40; i++) {
+      const progress = server.db.recomputeActiveProgress('main') as Record<string, any> | null;
+      const preview = Array.isArray(progress?.workersPreview) ? progress!.workersPreview : [];
+      const acpEntry = preview.find((w: any) => w.kind === 'acp' && w.id === runId);
+      if (acpEntry && Array.isArray(acpEntry.acpPlan) && acpEntry.acpPlan.length === 2 && Array.isArray(acpEntry.acpRecentTools) && acpEntry.acpRecentTools.length > 0) {
+        matched = acpEntry;
+        break;
+      }
+      await new Promise((r) => setTimeout(r, 30));
+    }
+    expect(matched).toBeTruthy();
+    expect(matched?.acpProfileId).toBe('live-mock');
+    expect(matched?.acpMode).toBe('plan');
+    expect(matched?.acpPlan?.[0]?.content).toBe('Analyze code');
+    expect(matched?.acpRecentTools?.[0]?.title).toBe('Read runner.ts');
+
+    await server.kernel.tools.execute('main', adminUser.id, 'acp_cancel', { runId, reason: 'done' });
   });
 });
