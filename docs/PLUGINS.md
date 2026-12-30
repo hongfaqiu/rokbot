@@ -99,3 +99,14 @@ Host（`packages/host/src/plugins/types.ts`）与 Desktop（`desktop/src/main/pl
 - 权限 `state:read` / `state:write`（兼容对象格式 `permissions: { state: 'read' | 'write' | true }`），缺权限 fail-closed。
 - 沙箱 iframe `postMessage` 桥接（`rokbot:plugin:request` / `rokbot:plugin:response`），第三方抽屉 iframe 使用 `sandbox="allow-scripts allow-forms"`（无 `allow-same-origin`），父窗口严格校验 `event.source` 并强制绑定 `pluginId`。
 - 零代码参考示例：`plugins/agent-notes/`（`apiVersion: 3`，纯声明式清单 + 沙箱 UI）。
+
+## Phase 2：事件投递、Webhook 路由与插件定时器
+
+- **事件投递**：`POST /local/plugins/:id/events`（`{ event, agentId?, data? }`），严格校验 `manifest.events` 声明与 `agentId` 访问权限，投递至 `PluginTriggerEngine`。
+- **入站 Webhook 显式绑定**：管理员在 `POST /admin/api/webhooks` 可绑定 `pluginId` 与可选 `pluginEvent`；触发时按 `manifest.events` 校验并路由到 `PluginTriggerEngine`。
+- **插件定时器（`trigger_type='plugin'`）**：
+  - 权限：`schedules:read` / `schedules:write`（或对象格式 `schedules: 'read' | 'write' | true`），每插件每用户上限 **50** 条活跃定时器。
+  - REST 接口：`GET / POST /local/plugins/:id/schedules`、`DELETE /local/plugins/:id/schedules/:scheduleId`。
+  - 声明式 Handler：`schedule.create`、`schedule.list`、`schedule.cancel`（`schedule.list` 默认 `readOnlyHint: true`，其余为 `false`）。
+  - 兼容策略：常规 Routines 列表默认隐藏 `trigger_type='plugin'`，传入 `includePlugin=1` 可查看。
+  - 零代码参考插件：`plugins/rokbot-schedule/rokbot-plugin.json`。

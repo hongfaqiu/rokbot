@@ -283,3 +283,14 @@ curl -X POST "$HOST/local/plugins/custom" -H "Authorization: Bearer $TOKEN" -H '
 - декларативные обработчики `tools[].handler` и `actions[].handler` (`state.get`, `state.list`, `state.set`, `state.delete`, `state.append`, `state.remove_item`);
 - `postMessage`-мост для sandboxed iframe (`sandbox="allow-scripts allow-forms"` без `allow-same-origin`);
 - пример плагина без серверного JS: `plugins/agent-notes/`.
+
+## Phase 2: события, маршрутизация webhook и расписания плагинов
+
+- **Доставка событий**: `POST /local/plugins/:id/events` (`{ event, agentId?, data? }`) с проверкой `manifest.events` и прав доступа к `agentId`.
+- **Явная привязка входящих webhook**: администратор может указать `pluginId` и `pluginEvent` в `POST /admin/api/webhooks` для маршрутизации в `PluginTriggerEngine`.
+- **Расписания плагинов (`trigger_type='plugin'`)**:
+  - Права: `schedules:read` / `schedules:write` (или `schedules: 'read' | 'write' | true`), лимит **50** активных расписаний на плагин и пользователя.
+  - REST: `GET / POST /local/plugins/:id/schedules`, `DELETE /local/plugins/:id/schedules/:scheduleId`.
+  - Декларативные обработчики: `schedule.create`, `schedule.list`, `schedule.cancel`.
+  - По умолчанию скрыты из обычного списка Routines (доступны с `includePlugin=1`).
+  - Пример без кода: `plugins/rokbot-schedule/rokbot-plugin.json`.

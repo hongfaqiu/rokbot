@@ -17,8 +17,10 @@ import {
   fetchWorkbenchHealth,
   type CodingWorkbenchRuntimeContext,
 } from '../coding-workbench-remote.js';
+import { executeDeclarativeScheduleHandler } from '../declarative-schedule.js';
 import { executeDeclarativeStateHandler } from '../declarative-state.js';
 import type { PluginStateStore } from '../state-store.js';
+import type { PluginTriggerEngine } from '../triggers.js';
 import type { InstalledPluginRecord, PluginActionResult } from '../types.js';
 import { safeJsonParse } from './records.js';
 import type { FireWebhook } from './webhook.js';
@@ -26,6 +28,7 @@ import type { FireWebhook } from './webhook.js';
 interface ActionHost {
   db: HostDatabase;
   stateStore: PluginStateStore;
+  triggers?: PluginTriggerEngine;
   bus?: EventBus;
   mcpStore?: McpStore;
   agyRuntime?: AgyRuntimeContext;
@@ -435,22 +438,34 @@ export async function executeAction(
       plugin.manifest?.ui?.panelHtml || plugin.manifest?.ui?.entry,
     );
     if (declaredAction.handler) {
-      const stateRes = executeDeclarativeStateHandler({
-        db: host.db,
-        stateStore: host.stateStore,
-        plugin,
-        handler: declaredAction.handler,
-        args: payload,
-        userId,
-        agentId,
-      });
+      const h = declaredAction.handler;
+      const res =
+        h.op.startsWith('schedule.')
+          ? executeDeclarativeScheduleHandler({
+              db: host.db,
+              triggers: host.triggers,
+              plugin,
+              handler: h as Parameters<typeof executeDeclarativeScheduleHandler>[0]['handler'],
+              args: payload,
+              userId,
+              agentId,
+            })
+          : executeDeclarativeStateHandler({
+              db: host.db,
+              stateStore: host.stateStore,
+              plugin,
+              handler: h as Parameters<typeof executeDeclarativeStateHandler>[0]['handler'],
+              args: payload,
+              userId,
+              agentId,
+            });
       return {
-        ok: !stateRes.isError,
-        ...(stateRes.code ? { code: stateRes.code } : {}),
+        ok: !res.isError,
+        ...(res.code ? { code: res.code } : {}),
         ...(declaredAction.openPanel && hasPanelUrl
           ? { openPanelUrl: `/plugin-ui/${encodeURIComponent(pluginId)}/` }
           : {}),
-        data: stateRes.output,
+        data: res.output,
       };
     }
     if (declaredAction.openPanel && hasPanelUrl) {

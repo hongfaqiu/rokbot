@@ -280,3 +280,14 @@ Not yet — today only `rokbot restart` from a terminal or the TUI menu. See the
 **Why does the plugin name show in Chinese in the admin console?**
 
 `name` / `description` are i18n objects (`{ zh, en }`) and the admin UI picks `zh` first. Use a plain string for a single-language plugin.
+
+## Phase 2: Events, Webhook Routing & Plugin Schedules
+
+- **Event delivery**: `POST /local/plugins/:id/events` (`{ event, agentId?, data? }`), strictly validated against `manifest.events` and `agentId` access control, routed into `PluginTriggerEngine`.
+- **Explicit inbound webhook binding**: admins can bind `pluginId` and optional `pluginEvent` via `POST /admin/api/webhooks`; inbound deliveries validate declared events before dispatching to `PluginTriggerEngine`.
+- **Plugin schedules (`trigger_type='plugin'`)**:
+  - Permissions: `schedules:read` / `schedules:write` (or object shorthand `schedules: 'read' | 'write' | true`), capped at **50** active schedules per plugin per user.
+  - REST routes: `GET / POST /local/plugins/:id/schedules`, `DELETE /local/plugins/:id/schedules/:scheduleId`.
+  - Declarative handlers: `schedule.create`, `schedule.list`, `schedule.cancel` (`schedule.list` defaults to `readOnlyHint: true`; write ops force `false`).
+  - Compatibility: `trigger_type='plugin'` rows are hidden from default Routines lists unless `includePlugin=1` is passed.
+  - Zero-code example: `plugins/rokbot-schedule/rokbot-plugin.json`.

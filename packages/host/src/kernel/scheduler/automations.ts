@@ -35,32 +35,177 @@ export function backfillMissingNextRuns(db: HostDatabase): void {
   }
 }
 
+export const MAX_PLUGIN_SCHEDULES_PER_USER = 50;
+
 export function listDueAutomations(db: HostDatabase, now: number) {
   return db.db
     .prepare(
       `SELECT * FROM automations
          WHERE enabled = 1
-           AND (trigger_type IS NULL OR trigger_type = 'cron')
+           AND (trigger_type IS NULL OR trigger_type = 'cron' OR trigger_type = 'plugin')
            AND next_run_at_ms IS NOT NULL
            AND next_run_at_ms <= ?`,
     )
     .all(now) as Record<string, unknown>[];
 }
 
-export function listAgentAutomations(db: HostDatabase, agentId: string) {
+export function listAgentAutomations(db: HostDatabase, agentId: string, opts?: { includePlugin?: boolean }) {
+  if (opts?.includePlugin) {
+    return db.db
+      .prepare('SELECT * FROM automations WHERE agent_id = ? ORDER BY created_at_ms ASC')
+      .all(agentId) as Record<string, unknown>[];
+  }
   return db.db
-    .prepare('SELECT * FROM automations WHERE agent_id = ? ORDER BY created_at_ms ASC')
+    .prepare("SELECT * FROM automations WHERE agent_id = ? AND (trigger_type IS NULL OR trigger_type <> 'plugin') ORDER BY created_at_ms ASC")
     .all(agentId) as Record<string, unknown>[];
 }
 
-export function listAllAutomations(db: HostDatabase, ownerUserId?: string) {
+export function listAllAutomations(db: HostDatabase, ownerUserId?: string, opts?: { includePlugin?: boolean }) {
+  if (opts?.includePlugin) {
+    return ownerUserId
+      ? (db.db
+          .prepare(
+            'SELECT a.* FROM automations a JOIN agents g ON g.id = a.agent_id WHERE g.owner_user_id = ? ORDER BY a.created_at_ms ASC',
+          )
+          .all(ownerUserId) as Record<string, unknown>[])
+      : (db.db.prepare('SELECT * FROM automations ORDER BY created_at_ms ASC').all() as Record<string, unknown>[]);
+  }
   return ownerUserId
     ? (db.db
         .prepare(
-          'SELECT a.* FROM automations a JOIN agents g ON g.id = a.agent_id WHERE g.owner_user_id = ? ORDER BY a.created_at_ms ASC',
+          "SELECT a.* FROM automations a JOIN agents g ON g.id = a.agent_id WHERE g.owner_user_id = ? AND (a.trigger_type IS NULL OR a.trigger_type <> 'plugin') ORDER BY a.created_at_ms ASC",
         )
         .all(ownerUserId) as Record<string, unknown>[])
-    : (db.db.prepare('SELECT * FROM automations ORDER BY created_at_ms ASC').all() as Record<string, unknown>[]);
+    : (db.db
+        .prepare("SELECT * FROM automations WHERE trigger_type IS NULL OR trigger_type <> 'plugin' ORDER BY created_at_ms ASC")
+        .all() as Record<string, unknown>[]);
+}
+
+export function countActivePluginSchedulesForUser(db: HostDatabase, pluginId: string, ownerUserId: string): number {
+  const row = db.db
+    .prepare(
+      `SELECT COUNT(*) AS cnt
+         FROM automations a
+         JOIN agents g ON g.id = a.agent_id
+        WHERE a.trigger_type = 'plugin'
+          AND a.plugin_id = ?
+          AND a.enabled = 1
+          AND g.owner_user_id = ?`,
+    )
+    .get(pluginId, ownerUserId) as { cnt?: number } | undefined;
+  return Number(row?.cnt ?? 0);
+}
+
+export function insertPluginSchedule(
+  db: HostDatabase,
+  params: {
+    pluginId: string;
+    agentId: string;
+    ownerUserId: string;
+    name: string;
+    cron?: string;
+    runAtMs?: number;
+    timeZone?: string | null;
+    payload?: Record<string, unknown>;
+  },
+): { id: string; nextRunAtMs: number; cron: string; isOneShot: boolean } {
+  const count = countActivePluginSchedulesForUser(db, params.pluginId, params.ownerUserId);
+  if (count >= MAX_PLUGIN_SCHEDULES_PER_USER) {
+    throw badRequest(`plugin schedule quota exceeded (max ${MAX_PLUGIN_SCHEDULES_PER_USER} active schedules per user)`);
+  }
+  const now = Date.now();
+  const cron = (params.cron ?? '').trim();
+  const ownerTimeZone = db.getHostSettings(params.ownerUserId).userTimeZone?.trim();
+  const timeZone = (params.timeZone ?? '').trim() || ownerTimeZone || null;
+  let nextRunAtMs: number | null = null;
+  let isOneShot = false;
+  if (cron) {
+    if (!isValidCron(cron)) {
+      throw badRequest('invalid cron expression');
+    }
+    nextRunAtMs = computeNextCronRunMs(cron, now, timeZone);
+    if (nextRunAtMs === null) {
+      throw badRequest('cron expression has no upcoming run time');
+    }
+  } else if (typeof params.runAtMs === 'number' && Number.isFinite(params.runAtMs)) {
+    if (params.runAtMs <= now - 1000) {
+      throw badRequest('runAtMs / dueAt must be in the future');
+    }
+    nextRunAtMs = Math.floor(params.runAtMs);
+    isOneShot = true;
+  } else {
+    throw badRequest('either cron or future runAtMs / dueAt is required');
+  }
+  const id = `ps-${uuid().slice(0, 12)}`;
+  const payloadJson = JSON.stringify(params.payload ?? {});
+  db.db
+    .prepare(
+      `INSERT INTO automations (
+         id, agent_id, name, trigger_type, cron, time_zone,
+         plugin_id, plugin_payload_json, unattended_policy,
+         enabled, prompt, last_run_at_ms, next_run_at_ms, last_status, webhook_id, created_at_ms, updated_at_ms
+       ) VALUES (?, ?, ?, 'plugin', ?, ?, ?, ?, 'ask', 1, ?, NULL, ?, NULL, NULL, ?, ?)`,
+    )
+    .run(
+      id,
+      params.agentId,
+      params.name.trim() || `${params.pluginId} schedule`,
+      cron,
+      timeZone,
+      params.pluginId,
+      payloadJson,
+      `[plugin:${params.pluginId}] ${params.name.trim() || 'schedule'}`,
+      nextRunAtMs,
+      now,
+      now,
+    );
+  return { id, nextRunAtMs, cron, isOneShot };
+}
+
+export function listPluginSchedules(
+  db: HostDatabase,
+  params: { pluginId: string; ownerUserId: string; agentId?: string },
+): AutomationSummaryRecord[] {
+  const rows = params.agentId
+    ? (db.db
+        .prepare(
+          `SELECT a.* FROM automations a
+             JOIN agents g ON g.id = a.agent_id
+            WHERE a.trigger_type = 'plugin' AND a.plugin_id = ? AND g.owner_user_id = ? AND a.agent_id = ?
+            ORDER BY a.created_at_ms DESC`,
+        )
+        .all(params.pluginId, params.ownerUserId, params.agentId) as Record<string, unknown>[])
+    : (db.db
+        .prepare(
+          `SELECT a.* FROM automations a
+             JOIN agents g ON g.id = a.agent_id
+            WHERE a.trigger_type = 'plugin' AND a.plugin_id = ? AND g.owner_user_id = ?
+            ORDER BY a.created_at_ms DESC`,
+        )
+        .all(params.pluginId, params.ownerUserId) as Record<string, unknown>[]);
+  return rows.map(mapAutomation);
+}
+
+export function cancelPluginSchedule(
+  db: HostDatabase,
+  params: { pluginId: string; ownerUserId: string; scheduleId: string },
+): boolean {
+  const row = db.db
+    .prepare(
+      `SELECT a.id, a.agent_id FROM automations a
+         JOIN agents g ON g.id = a.agent_id
+        WHERE a.id = ? AND a.trigger_type = 'plugin' AND a.plugin_id = ? AND g.owner_user_id = ?`,
+    )
+    .get(params.scheduleId, params.pluginId, params.ownerUserId) as { id: string; agent_id: string } | undefined;
+  if (!row) return false;
+  return deleteAutomation(db, row.agent_id, row.id);
+}
+
+export function deletePluginSchedulesForPlugin(db: HostDatabase, pluginId: string): number {
+  const res = db.db
+    .prepare("DELETE FROM automations WHERE trigger_type = 'plugin' AND plugin_id = ?")
+    .run(pluginId);
+  return res.changes;
 }
 
 export function findAutomation(db: HostDatabase, agentId: string, automationId: string) {
@@ -236,11 +381,12 @@ export function deleteAutomation(db: HostDatabase, agentId: string, automationId
 export function mapAutomation(r: Record<string, unknown>): AutomationSummaryRecord {
   const rawType = String(r.trigger_type ?? 'cron');
   const triggerType: AutomationTriggerType =
-    rawType === 'webhook' || rawType === 'event' || rawType === 'manual' ? rawType : 'cron';
+    rawType === 'webhook' || rawType === 'event' || rawType === 'manual' || rawType === 'plugin' ? rawType : 'cron';
   const cron = String(r.cron ?? '');
   const timeZone = r.time_zone ? String(r.time_zone) : undefined;
   let scheduleMeta: Record<string, unknown> | undefined;
   let eventTrigger: Record<string, unknown> | undefined;
+  let pluginPayload: Record<string, unknown> | undefined;
   try {
     if (typeof r.schedule_meta_json === 'string' && r.schedule_meta_json) {
       scheduleMeta = JSON.parse(r.schedule_meta_json) as Record<string, unknown>;
@@ -254,6 +400,16 @@ export function mapAutomation(r: Record<string, unknown>): AutomationSummaryReco
     }
   } catch {
     eventTrigger = undefined;
+  }
+  try {
+    if (typeof r.plugin_payload_json === 'string' && r.plugin_payload_json) {
+      const parsed = JSON.parse(r.plugin_payload_json);
+      if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+        pluginPayload = parsed as Record<string, unknown>;
+      }
+    }
+  } catch {
+    pluginPayload = undefined;
   }
   const lastStatus =
     r.last_status === 'ok' || r.last_status === 'error' || r.last_status === 'running'
@@ -273,6 +429,8 @@ export function mapAutomation(r: Record<string, unknown>): AutomationSummaryReco
     ...(eventTrigger ? { eventTrigger } : {}),
     ...(r.delivery_target ? { deliveryTarget: String(r.delivery_target) } : {}),
     unattendedPolicy: normalizeUnattendedPolicy(r.unattended_policy),
+    ...(r.plugin_id ? { pluginId: String(r.plugin_id) } : {}),
+    ...(pluginPayload ? { pluginPayload } : {}),
     enabled: Boolean(r.enabled),
     prompt: String(r.prompt),
     ...(r.last_run_at_ms !== null && r.last_run_at_ms !== undefined

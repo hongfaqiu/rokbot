@@ -1,4 +1,4 @@
-export type AutomationTriggerType = 'cron' | 'webhook' | 'event' | 'manual';
+export type AutomationTriggerType = 'cron' | 'webhook' | 'event' | 'manual' | 'plugin';
 
 export type AutomationUnattendedPolicy = 'ask' | 'allow-read-only' | 'allow-all' | 'skip';
 
@@ -43,6 +43,8 @@ export type AutomationSummaryRecord = {
   eventTrigger?: Record<string, unknown>;
   deliveryTarget?: string;
   unattendedPolicy?: AutomationUnattendedPolicy;
+  pluginId?: string;
+  pluginPayload?: Record<string, unknown>;
   enabled: boolean;
   prompt: string;
   lastRunAt?: number;
@@ -72,3 +74,13 @@ export type AutomationTriggerFn = (
   automationId: string,
   runContext?: AutomationRunContext,
 ) => Promise<string | void>;
+
+export type PluginScheduleFireHandler = (evt: {
+  pluginId: string;
+  automationId: string;
+  agentId: string;
+  ownerUserId: string;
+  name: string;
+  payload: Record<string, unknown>;
+  isOneShot: boolean;
+}) => Promise<void>;

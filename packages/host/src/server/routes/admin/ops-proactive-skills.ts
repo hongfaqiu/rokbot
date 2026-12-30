@@ -370,12 +370,13 @@ export async function handleAdminOpsProactiveSkillsRoutes(ctx: AdminRouteContext
   if (sub === '/automations' && (method === 'GET' || method === 'POST')) {
     if (method === 'GET') {
       const agentId = url.searchParams.get('agentId');
+      const includePlugin = url.searchParams.get('includePlugin') === '1' || url.searchParams.get('includePlugin') === 'true';
       if (agentId) {
         deps.auth.assertAgentAccess(auth, agentId);
-        sendJson(res, 200, { ok: true, automations: deps.scheduler.listForAgent(agentId) });
+        sendJson(res, 200, { ok: true, automations: deps.scheduler.listForAgent(agentId, { includePlugin }) });
         return true;
       }
-      sendJson(res, 200, { ok: true, automations: deps.scheduler.listAll(auth.user.id) });
+      sendJson(res, 200, { ok: true, automations: deps.scheduler.listAll(auth.user.id, { includePlugin }) });
       return true;
     }
     const body = (await readJson(req, 64 * 1024)) as Record<string, unknown>;

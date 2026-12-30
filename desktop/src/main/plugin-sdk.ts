@@ -84,6 +84,7 @@ export interface PluginManifestV1 {
     botWake?: boolean;
     notifications?: boolean;
     state?: boolean | 'read' | 'write';
+    schedules?: boolean | 'read' | 'write';
   };
   events?: string[];
   promptInstructions?: string | Record<string, string>;
