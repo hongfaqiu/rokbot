@@ -294,3 +294,9 @@ curl -X POST "$HOST/local/plugins/custom" -H "Authorization: Bearer $TOKEN" -H '
   - Декларативные обработчики: `schedule.create`, `schedule.list`, `schedule.cancel`.
   - По умолчанию скрыты из обычного списка Routines (доступны с `includePlugin=1`).
   - Пример без кода: `plugins/rokbot-schedule/rokbot-plugin.json`.
+
+### Канал плагинов Desktop `CuaRelay`
+
+- Десктоп регистрирует `pluginTools` при `POST /local/computers/register` (до 128 инструментов на устройство в `registered_computers.plugin_tools_json`).
+- Host показывает инструменты только владельцу устройства и требует подтверждение (`ask`) для небезопасных операций (`readOnlyHint: true` разрешается по умолчанию).
+- Вызовы доставляются через `plugin_command` по `/local/computers/:id/cua/pending` и `/cua/result` даже при выключенном CUA.

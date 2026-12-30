@@ -291,3 +291,9 @@ Not yet — today only `rokbot restart` from a terminal or the TUI menu. See the
   - Declarative handlers: `schedule.create`, `schedule.list`, `schedule.cancel` (`schedule.list` defaults to `readOnlyHint: true`; write ops force `false`).
   - Compatibility: `trigger_type='plugin'` rows are hidden from default Routines lists unless `includePlugin=1` is passed.
   - Zero-code example: `plugins/rokbot-schedule/rokbot-plugin.json`.
+
+### Desktop `CuaRelay` Plugin Tool Channel
+
+- Desktop clients report loaded `pluginTools` on `POST /local/computers/register` (persisted in `registered_computers.plugin_tools_json`, capped at 128 tools per computer).
+- Host exposes desktop plugin tools strictly to their owning user, defaulting non-read-only tools to `ask` approval (`readOnlyHint: true` defaults to `allow`).
+- Tool calls dispatch `plugin_command` via `CuaRelay.dispatchPluginCommand()` over `/local/computers/:id/cua/pending` and `/cua/result` (works even while CUA screen control is disabled).

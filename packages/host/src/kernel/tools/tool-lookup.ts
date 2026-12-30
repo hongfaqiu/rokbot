@@ -249,6 +249,27 @@ function resolveToolListing(
     }
   }
 
+  // Desktop-hosted plugins registered over CuaRelay (strictly owner-scoped)
+  const desktopPluginTools = runner.cuaRelay?.listOnlinePluginTools(targetUserId, targetRole) ?? [];
+  for (const dt of desktopPluginTools) {
+    const pluginScopeId = `plugin:${dt.pluginId}`;
+    const explicitToolPerm =
+      botPerms?.tools[dt.namespacedName] ??
+      botPerms?.tools[`${pluginScopeId}__${dt.name}`] ??
+      botPerms?.tools[dt.name];
+    const effectivePerm = explicitToolPerm ?? botPerms?.connectors[pluginScopeId];
+    if (effectivePerm === 'deny') continue;
+    if (!seen.has(dt.namespacedName)) {
+      specs.push({
+        name: dt.namespacedName,
+        description: `[desktop:${dt.computerLabel ?? dt.computerId} / plugin:${dt.pluginId}] ${dt.description || dt.name}`,
+        parameters: dt.inputSchema ?? { type: 'object', properties: {} },
+        source: 'plugin',
+      });
+      seen.add(dt.namespacedName);
+    }
+  }
+
   // Single-mode file work has ordinary subagents and no command surface.
   // Don't advertise sticky dispatch or Host diagnostics as substitutes. Keep
   // explicit grants and external tools, and use the same listing for search.
@@ -309,6 +330,7 @@ export class ToolLookupCache {
       this.readRevision(), runner.boxManager.getPublicConfig(), getHostGuiCapabilityRevision(),
       process.env.DISPLAY, process.env.WAYLAND_DISPLAY, process.env.ROKBOT_DEFERRED_TOOLS,
       runner.connectors?.pluginRegistry.getRevision(), triggers?.hasRegisteredEvents(),
+      runner.cuaRelay?.getPluginToolsRevision(),
     ]);
     if (this.policyRevision !== policyRevision) {
       this.entries.clear();

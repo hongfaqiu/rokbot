@@ -110,3 +110,9 @@ Host（`packages/host/src/plugins/types.ts`）与 Desktop（`desktop/src/main/pl
   - 声明式 Handler：`schedule.create`、`schedule.list`、`schedule.cancel`（`schedule.list` 默认 `readOnlyHint: true`，其余为 `false`）。
   - 兼容策略：常规 Routines 列表默认隐藏 `trigger_type='plugin'`，传入 `includePlugin=1` 可查看。
   - 零代码参考插件：`plugins/rokbot-schedule/rokbot-plugin.json`。
+
+### Desktop `CuaRelay` 插件工具通道
+
+- 桌面端在 `POST /local/computers/register` 时上报已加载插件的 `pluginTools`（持久化于 `registered_computers.plugin_tools_json`，每台设备最多 128 个工具）。
+- Host 侧严格按设备归属用户暴露工具，默认非只读工具走 `ask` 审批（`readOnlyHint: true` 默认 `allow`）。
+- Bot 调用时通过 `CuaRelay.dispatchPluginCommand()` 下发 `plugin_command`（即使桌面端关闭了 CUA 屏幕操控也可正常工作），经 `/local/computers/:id/cua/pending` 与 `/cua/result` 往返返回。

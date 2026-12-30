@@ -86,6 +86,7 @@ export function migrateLegacyColumns(db: Database.Database): void {
   ensureColumn(db, 'webhooks', 'headers_json', "TEXT NOT NULL DEFAULT '{}'");
   ensureColumn(db, 'webhooks', 'plugin_id', 'TEXT');
   ensureColumn(db, 'webhooks', 'plugin_event', 'TEXT');
+  ensureColumn(db, 'registered_computers', 'plugin_tools_json', "TEXT NOT NULL DEFAULT '[]'");
   try {
     db.exec(
       `UPDATE webhooks
