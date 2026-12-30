@@ -6,6 +6,7 @@ import path from 'node:path';
 import { SseStreamClient } from '@rokbot/protocol';
 import { containsSensitiveCredential } from '../../src/kernel/engine/memory-guard.js';
 import { buildAnthropicMessagesUrl } from '../../src/kernel/providers/anthropic.js';
+import { canonicalJsonStringify } from '../../src/kernel/providers/canonical-json.js';
 import { extractReportedUsageCostUsd } from '../../src/kernel/providers/openai-chat.js';
 import { parseSse, safeJson } from '../../src/kernel/providers/sse-lines.js';
 import { ThinkTagSplitter } from '../../src/kernel/providers/think-tag-filter.js';
@@ -152,7 +153,10 @@ export function parseRokbotTurn({
   const transcript: string[] = [];
   const messages = new Map<string, string>();
   const calls = new Set<string>();
+  const toolSignatures = new Set<string>();
+  let toolDuplicates = 0;
   let firstProgressMs: number | null = null;
+  let firstProtocolEventMs: number | null = null;
   let firstToolMs: number | null = null;
   let ttftMs: number | null = null;
   let end: TranscriptEntryLike | undefined;
@@ -164,23 +168,40 @@ export function parseRokbotTurn({
     const ms = Math.max(0, atMs - startedAtMs);
     if (e.kind === 'turn-ended') end = e;
     if (e.kind === 'tool-call') {
-      calls.add(e.toolCallId ?? e.toolCall?.id ?? id);
+      const callId = e.toolCallId ?? e.toolCall?.id ?? id;
+      if (!calls.has(callId)) {
+        calls.add(callId);
+        const raw = e as Record<string, unknown>;
+        const toolName = e.toolCall?.name ?? raw.name ?? raw.toolName;
+        const toolArgs = e.toolCall?.args ?? (e.toolCall as Record<string, unknown> | undefined)?.arguments ?? raw.input ?? raw.args ?? raw.arguments;
+        if (toolName != null && toolArgs != null) {
+          const sig = canonicalJsonStringify([toolName, toolArgs]);
+          if (toolSignatures.has(sig)) toolDuplicates++;
+          toolSignatures.add(sig);
+        }
+      }
       firstToolMs ??= ms;
     }
-    if (['tool-call', 'tool-progress', 'tool-result', 'worker-progress', 'reasoning'].includes(e.kind ?? '')) {
+    if (e.kind === 'tool-progress') {
+      firstProtocolEventMs ??= ms;
+    }
+    if (['tool-call', 'tool-result', 'worker-progress', 'reasoning'].includes(e.kind ?? '')) {
       firstProgressMs ??= ms;
+      firstProtocolEventMs ??= ms;
     }
     if (e.kind === 'send-message' || (e.kind === 'message' && e.role === 'assistant')) {
       const content = e.message?.content ?? e.content;
       if (typeof content === 'string' && content.trim()) {
         messages.set(id, content.trim());
         firstProgressMs ??= ms;
+        firstProtocolEventMs ??= ms;
         ttftMs ??= ms;
       }
     }
   }
   const bubbles = [...messages.values()];
   const normalized = bubbles.map((s) => s.replace(/\s+/g, ' ').toLowerCase());
+  const messageDuplicates = normalized.length - new Set(normalized).size;
   const usage = end?.usage as Record<string, unknown> | undefined;
   const measured = count(usage?.input) || count(usage?.output);
   const ok = end?.status === 'completed' || end?.status === 'ok';
@@ -191,6 +212,7 @@ export function parseRokbotTurn({
   const connectStartMs = provider?.connectStartMs ?? null;
   const headersReceivedMs = provider?.headersReceivedMs ?? null;
   const firstEventMs = provider?.firstEventMs ?? firstProgressMs;
+  const resolvedProtocolEventMs = provider?.firstEventMs ?? firstProtocolEventMs;
   const firstVisibleTextMs = provider?.firstVisibleTextMs ?? ttftMs;
   const phase = timedOut ? 'timeout' : ok ? 'done' : firstVisibleTextMs != null ? 'first_text'
     : firstEventMs != null ? 'stream' : headersReceivedMs != null ? 'headers' : 'connect';
@@ -224,9 +246,11 @@ export function parseRokbotTurn({
     apiFormat: apiFormat ?? (first ? first.path?.endsWith('/messages') ? 'anthropic'
       : first.path?.endsWith('/responses') ? 'openai-responses' : 'openai' : null),
     elapsedMs: Math.max(0, endedAtMs - startedAtMs), firstProgressMs, ttftMs,
-    phase, connectStartMs, headersReceivedMs, cliInitMs: null, firstEventMs, firstToolMs, firstVisibleTextMs,
+    phase, connectStartMs, headersReceivedMs, cliInitMs: null, firstEventMs,
+    firstProtocolEventMs: resolvedProtocolEventMs, postInitFirstMs: firstEventMs,
+    firstToolMs, firstVisibleTextMs,
     toolCalls: calls.size, steps: wire?.length ?? null,
-    duplicates: normalized.length - new Set(normalized).size,
+    duplicates: toolDuplicates, toolDuplicates, messageDuplicates,
     inputTokens: sum('providerPromptTokens') ?? (measured ? count(usage?.input) : null),
     outputTokens: sum('providerOutputTokens') ?? (measured ? count(usage?.output) : null),
     reasoningTokens,
@@ -246,7 +270,7 @@ function setScript(mock: MockLlmServerHandle, { workspace, turn, solution }: Tur
   const deep = workspace.id === 'deep-multi-turn-kv-4turn';
   const reads = Object.keys(workspace.before)
     .filter(file => !search || file.endsWith('.mjs'))
-    .filter((file) => !file.startsWith('.') && fs.statSync(path.join(workspace.dir, file)).isFile())
+    .filter((file) => !file.startsWith('.') && !file.includes('/.git/') && fs.statSync(path.join(workspace.dir, file)).isFile())
     .map((file, i) => file.endsWith('.log') ? {
       name: 'box_grep', id: `r${turn}_${i}`,
       arguments: { path: path.join(workspace.dir, file), pattern: 'FATAL' },
@@ -385,6 +409,17 @@ export const BENCH_ALLOWED_FILE_TOOLS = {
   search_transcripts: 'deny',
 } as const;
 
+export const BENCH_READ_ONLY_FILE_TOOLS = {
+  box_grep: 'allow', box_glob: 'allow', box_list_files: 'allow',
+  box_read_files: 'allow', box_read_file: 'allow',
+  box_apply_edits: 'deny', box_write_file: 'deny', box_apply_patch: 'deny',
+  box_edit_file: 'deny', box_mkdir: 'deny', box_exec: 'deny', await_shell: 'deny',
+  // Explicitly deny cross-bot / history-lookup builtins on shared single-host runs.
+  message_agent: 'deny', ListAgents: 'deny', CreateGroupChat: 'deny', ListGroupBots: 'deny',
+  ReadGroupChat: 'deny', PostToGroupChat: 'deny', ManageGroupMembers: 'deny',
+  search_transcripts: 'deny',
+} as const;
+
 export async function createRokbotRunner(
   workspace: Workspace, options: RunnerOptions,
   getProviderKey: (name: string) => string | undefined = name => process.env[name],
@@ -474,7 +509,8 @@ export async function createRokbotRunner(
       });
       workerScope = observeWorkerRequests(server.kernel.subagents);
       const password = randomUUID();
-      server.auth.setupFirstRun({ username: 'admin', password });
+      const admin = server.auth.setupFirstRun({ username: 'admin', password });
+      server.db.setHostSettings(admin.id, 'admin', { streamingReplies: Boolean(options.streamingReplies) });
       server.db.saveMemoryConfig({ enabled: false });
       server.router.updateConfig({
         version: 1,
@@ -510,7 +546,8 @@ export async function createRokbotRunner(
       await request('/api/setBotModelRoute', { agentId, profileId: profile.id }, signal);
     }
     await request('/api/agents.toolPermissions.set', {
-      agentId, defaultLevel: 'deny', tools: BENCH_ALLOWED_FILE_TOOLS,
+      agentId, defaultLevel: 'deny',
+      tools: options.readOnly ? BENCH_READ_ONLY_FILE_TOOLS : BENCH_ALLOWED_FILE_TOOLS,
     }, signal);
   }
 
@@ -750,7 +787,8 @@ export async function createSharedRokbotHost(
     workerScope = observeWorkerRequests(server.kernel.subagents);
 
     const password = randomUUID();
-    server.auth.setupFirstRun({ username: 'admin', password });
+    const admin = server.auth.setupFirstRun({ username: 'admin', password });
+    server.db.setHostSettings(admin.id, 'admin', { streamingReplies: Boolean(options.streamingReplies) });
     server.db.saveMemoryConfig({ enabled: false });
     server.router.updateConfig({
       version: 1,
@@ -809,6 +847,11 @@ export async function createSharedRokbotHost(
         const box = await request<{ mode: string; workspaceRoot?: string }>(
           '/api/getForeverBoxStatus', { id: agentId }, setupSignal);
         if (box.mode !== 'host' || !box.workspaceRoot) throw new Error('UNBOUND_WORKSPACE');
+        if (taskOpts.readOnly) {
+          await request('/api/agents.toolPermissions.set', {
+            agentId, defaultLevel: 'deny', tools: BENCH_READ_ONLY_FILE_TOOLS,
+          }, setupSignal);
+        }
         restore = bindWorkspace(workspace, agentId, box.workspaceRoot);
       } catch (err) {
         if (agentId) {

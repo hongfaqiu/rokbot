@@ -86,13 +86,13 @@ const codexTools = new Set([
 /** Process one invocation, never echoing raw stderr, model text, commands or session IDs in diagnostics. */
 export function parseCli(cli: Cli, stdout: string, capture: Capture = {}): TurnResult {
   const result: TurnResult = {
-    apiFormat: cli === 'claude' ? 'anthropic' : 'openai',
+    apiFormat: cli === 'claude' ? 'anthropic' : cli === 'codex' ? 'openai-responses' : 'openai',
     status: 'PASS', text: '', transcript: stdout + '\n' + (capture.stderr ?? ''),
     elapsedMs: capture.elapsedMs ?? 0, firstProgressMs: null, toolCalls: 0,
     // The process boundary hides the CLI's actual network connection and headers.
     phase: 'connect', connectStartMs: null, headersReceivedMs: null, cliInitMs: null,
-    firstEventMs: null, firstToolMs: null, firstVisibleTextMs: null,
-    duplicates: 0, steps: cli === 'omp' || cli === 'opencode' ? 0 : null, costUsd: null,
+    firstEventMs: null, firstProtocolEventMs: null, postInitFirstMs: null, firstToolMs: null, firstVisibleTextMs: null,
+    duplicates: 0, toolDuplicates: 0, steps: cli === 'omp' || cli === 'opencode' ? 0 : null, costUsd: null,
     inputTokens: null, cachedTokens: null, cacheWriteTokens: null, outputTokens: null, reasoningTokens: null,
     step0InputTokens: null, step0CachedTokens: null, step0CacheWriteTokens: null, step0CacheHitPct: null,
     followupInputTokens: null, followupCachedTokens: null, followupCacheHitPct: null,
@@ -354,6 +354,9 @@ export function parseCli(cli: Cli, stdout: string, capture: Capture = {}): TurnR
       : errors.trim() ? 'CLI_ERROR' : completed ? 'CLI_EXIT' : 'INCOMPLETE_STREAM';
   } else result.phase = 'done';
   result.ttftMs = result.firstVisibleTextMs;
+  result.postInitFirstMs = result.firstEventMs != null && result.cliInitMs != null
+    ? Math.max(0, result.firstEventMs - result.cliInitMs) : null;
+  result.toolDuplicates = result.duplicates;
   return result;
 }
 
@@ -431,7 +434,9 @@ export function cliArgs(cli: Cli, input: TurnInput): string[] {
     const args = cli === 'omp'
       ? ['-p', '--mode', 'json', '--no-extensions', '--no-skills', '--no-rules', '--no-context-files', '--no-title',
         '--model', 'bench/' + model, '--cwd', workspace.dir]
-      : ['run', '--pure', '--format', 'json', '--auto', '--dir', workspace.dir, '--model', 'bench/' + model];
+      : readOnly
+        ? ['run', '--pure', '--format', 'json', '--dir', workspace.dir, '--model', 'bench/' + model]
+        : ['run', '--pure', '--format', 'json', '--auto', '--dir', workspace.dir, '--model', 'bench/' + model];
     if (sessionId) args.push(cli === 'omp' ? '--resume' : '--session', sessionId);
     return [...args, prompt];
   }

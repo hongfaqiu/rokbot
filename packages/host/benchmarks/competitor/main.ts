@@ -15,11 +15,12 @@ import {
 const help = `pnpm bench:competitor [options]
   --mock                         Script all selected runners (offline, no provider credentials)
   --runners <name,...>           Default: ${runners.join(',')} (live unless --mock)
-  --suite core6|full10|full11    Select scenarios (default full10)
+  --suite core6|full10|full11|realworld|all  Select scenarios (default full10)
   --tasks <id,...>               Select tasks within the suite (default all)
   --concurrency <N>              Independent runner/task jobs, 1..16 (default 1)
   --schedule <mode>              interleaved (default) or runner-first
   --runs <N>                     Repeat the suite N times (1..10, default 1)
+  --seed <N>                     Optional non-negative integer seed for parameterized fixtures
   --warmup                       Pre-flight unscored read-only turn per active live runner (skipped under --mock)
   --timeout-ms 90000             Runner time budget per task, shared between turns
   --codex-model <id>             --codex-effort <level>
@@ -38,6 +39,7 @@ const help = `pnpm bench:competitor [options]
   --rokbot-model <id>            Host profile/model or local provider model
   --rokbot-api-format <format>   openai (default), openai-responses, or anthropic for an isolated or scripted Host
   --rokbot-single-host           Share one disposable per-bot Host across all tasks (exercises cohort KV cache)
+  --rokbot-streaming             Enable streamingReplies on disposable RokBot Host (default false)
   --rokbot-provider-base-url <url> --rokbot-provider-key-env <NAME>
                                  Isolated local Host with a compatible provider
   --strict                       Exit 1 on any non-pass or multi-runner parity mismatch (automatic for --mock)
@@ -65,7 +67,7 @@ export function parseOptions(args: string[]) {
         warmup: { type: 'boolean' },
         runners: { type: 'string' }, tasks: { type: 'string' }, 'timeout-ms': { type: 'string' },
         suite: { type: 'string' }, concurrency: { type: 'string' },
-        schedule: { type: 'string' }, runs: { type: 'string' },
+        schedule: { type: 'string' }, runs: { type: 'string' }, seed: { type: 'string' },
         runner: { type: 'string' }, task: { type: 'string' },
         'codex-model': { type: 'string' }, 'codex-effort': { type: 'string' },
         'claude-model': { type: 'string' }, 'claude-effort': { type: 'string' },
@@ -75,7 +77,8 @@ export function parseOptions(args: string[]) {
         'codex-base-url': { type: 'string' }, 'codex-key-env': { type: 'string' },
         'omp-base-url': { type: 'string' }, 'omp-key-env': { type: 'string' },
         'opencode-base-url': { type: 'string' }, 'opencode-key-env': { type: 'string' },
-        'rokbot-scripted': { type: 'boolean' }, 'rokbot-single-host': { type: 'boolean' }, 'rokbot-url': { type: 'string' },
+        'rokbot-scripted': { type: 'boolean' }, 'rokbot-single-host': { type: 'boolean' }, 'rokbot-streaming': { type: 'boolean' },
+        'rokbot-url': { type: 'string' },
         'rokbot-model': { type: 'string' }, 'rokbot-token': { type: 'string' }, 'rokbot-api-format': { type: 'string' },
         'rokbot-execution-mode': { type: 'string' }, 'rokbot-mode': { type: 'string' },
         'rokbot-provider-base-url': { type: 'string' }, 'rokbot-provider-key-env': { type: 'string' },
@@ -90,8 +93,8 @@ export function parseOptions(args: string[]) {
   if (v['rokbot-execution-mode'] !== undefined || v['rokbot-mode'] !== undefined) {
     throw new OptionError(removedExecutionModeError);
   }
-  const suite = v.suite ?? 'full10';
-  if (suite !== 'core6' && suite !== 'full10' && suite !== 'full11') {
+  const suite = (v.suite ?? 'full10') as keyof typeof suites;
+  if (!(suite in suites)) {
     throw new OptionError('--suite must be ' + Object.keys(suites).join(' or ') + '.');
   }
   if (v.concurrency !== undefined && !/^(?:[1-9]|1[0-6])$/.test(String(v.concurrency))) throw new OptionError(concurrencyError);
@@ -104,7 +107,16 @@ export function parseOptions(args: string[]) {
     throw new OptionError('--runs must be an integer from 1 to 10.');
   }
   const runs = Number(v.runs ?? 1);
+  let seed: number | undefined;
+  if (v.seed !== undefined) {
+    const rawSeed = String(v.seed);
+    if (!/^\d+$/.test(rawSeed) || !Number.isSafeInteger(Number(rawSeed))) {
+      throw new OptionError('--seed must be a non-negative safe integer.');
+    }
+    seed = Number(rawSeed);
+  }
   const warmup = Boolean(v.warmup);
+  const rokbotStreaming = Boolean(v['rokbot-streaming']);
   const timeoutMs = Number(v['timeout-ms'] ?? 90_000);
   if (!Number.isSafeInteger(timeoutMs) || timeoutMs <= 0 || timeoutMs > 2_147_483_647) throw new Error('Bad deadline');
   const mock = Boolean(v.mock);
@@ -149,22 +161,30 @@ export function parseOptions(args: string[]) {
     return {
       mock, timeoutMs, model: sharedModel ?? str(`${name}-model`),
       baseUrl: str(`${name}-base-url`) ?? sharedBase, keyEnv: str(`${name}-key-env`) ?? sharedKey,
+      ...(seed !== undefined ? { seed } : {}),
     };
   }
   const options: Record<Runner, RunnerOptions> = {
     codex: { ...cli('codex'), effort: str('codex-effort') },
     claude: { ...cli('claude'), effort: str('claude-effort'), isolateConfig: Boolean(str('claude-base-url') ?? sharedBase) },
     omp: cli('omp'), opencode: cli('opencode'),
-    rokbot: scripted ? { mock: true, timeoutMs, ...(v['rokbot-api-format'] ? { apiFormat } : {}) } : {
+    rokbot: scripted ? {
+      mock: true, timeoutMs,
+      ...(v['rokbot-api-format'] ? { apiFormat } : {}),
+      ...(seed !== undefined ? { seed } : {}),
+      ...(rokbotStreaming ? { streamingReplies: true } : {}),
+    } : {
       mock: false, timeoutMs, apiFormat,
       model: sharedModel ?? str('rokbot-model'), rokbotUrl: str('rokbot-url'),
       rokbotToken: token, singleHost: Boolean(v['rokbot-single-host']),
+      ...(seed !== undefined ? { seed } : {}),
+      ...(rokbotStreaming ? { streamingReplies: true } : {}),
       providerBaseUrl: rokbotProviderBase, providerKeyEnv: str('rokbot-provider-key-env') ?? sharedKey,
     },
   };
   return {
     help: Boolean(v.help), strict: mock || Boolean(v.strict), options, suite, concurrency,
-    warmup, schedule, runs,
+    warmup, schedule, runs, ...(seed !== undefined ? { seed } : {}),
     runners: select(str('runners') ?? str('runner'), runners), tasks: select(str('tasks') ?? str('task'), suites[suite]),
   };
 }
@@ -433,10 +453,20 @@ export async function main(root: string, scratch: string, args: string[]) {
       }
     }
   }
+  const reportConfig = {
+    suite: config.suite,
+    runs: config.runs,
+    concurrency: config.concurrency,
+    schedule: config.schedule,
+    ...(config.seed !== undefined ? { seed: config.seed } : {}),
+    rokbotSingleHost: Boolean(config.options.rokbot.singleHost),
+    rokbotStreaming: Boolean(config.options.rokbot.streamingReplies),
+    rokbotToolPolicy: 'scoped-file-only (10 allowed tools, shell denied)',
+  };
   const report = buildReport(
     config.runs === 1 ? allRunRows[0]! : allRunRows,
     undefined,
-    warmupMeta ? { warmup: warmupMeta } : undefined,
+    { ...(warmupMeta ? { warmup: warmupMeta } : {}), config: reportConfig },
   );
   const stem = writeReport(path.join(root, 'benchmarks/results'), report);
   for (const group of report.summary) console.log(group.name + '  ' + group.passed + '/' + group.tasks + ' passed');

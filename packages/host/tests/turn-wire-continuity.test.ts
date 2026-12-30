@@ -7,6 +7,9 @@ import { createProviderAdaptationState, type ChatMessage } from '../src/kernel/p
 import type { ChatHistory } from '../src/kernel/chat-history.js';
 import type { SummaryStreams } from '../src/kernel/summary-streams.js';
 import type { TurnLifecycle } from '../src/kernel/turn-lifecycle.js';
+import { planContext } from '../src/kernel/context-planner.js';
+import { estimateMessagesTokens } from '../src/kernel/context-pruning.js';
+import { estimateChatMessagesSize } from '../src/kernel/engine/context-cache-tracker.js';
 import { WorkerLoop } from '../src/kernel/worker-loop.js';
 
 interface KernelInternals {
@@ -756,4 +759,53 @@ it('P2 #15-#17: accepts legacy attachment locator aliases, flushes tool calls ac
   const subDelivery = roomMsgs.find((m) => m.role === 'assistant' && m.content.includes('q3-report.pdf'));
   expect(subDelivery?.content).toContain('[Delivered file: q3-report.pdf]');
   expect(subDelivery?.content).toContain('Original question about Q3 metrics');
+});
+
+it('skips eager window pruning on a warm prefix at ~82% when !rebuildPaysOff, and still emergency-prunes at >=90%', async () => {
+  const sys: ChatMessage = { role: 'system', content: 'You are a helpful assistant.' };
+  const userMsg = (content: string): ChatMessage => ({ role: 'user', content });
+  const assistantMsg = (content: string): ChatMessage => ({ role: 'assistant', content });
+  const toolPair = (id: string, content: string): ChatMessage[] => [
+    { role: 'assistant', content: '', toolCalls: [{ id, name: 'box_read_file', arguments: { path: id } }] },
+    { role: 'tool', toolCallId: id, name: 'box_read_file', content },
+  ];
+  const protectTail = Array.from({ length: 7 }, (_, i) => [
+    assistantMsg('Reply ' + i),
+    userMsg('Follow-up ' + i),
+  ]).flat();
+
+  // Keep payload below historical 8,000-char threshold so only pruneToolMessagesForWindow fires.
+  // Use lowercase ASCII ('a') where estimateChatMessagesSize (~0.3 tok/char) ≈ estimateMessagesTokens (~0.2857 tok/char).
+  const oldPayload = 'a'.repeat(5_500);
+  const fillerMsgs: ChatMessage[] = Array.from({ length: 7 }, (_, i) =>
+    userMsg(`f${i} ` + 'a'.repeat(2_900)),
+  );
+  const raw = [sys, userMsg('start'), ...toolPair('t1', oldPayload), ...fillerMsgs, ...protectTail];
+  const kept = estimateChatMessagesSize(raw);
+  const prunedEst = estimateMessagesTokens(raw);
+  // Sanity: choose window82 so BOTH estimators are above 78% (forcing pruneToolMessagesForWindow to run)
+  // while kept.tokens stays strictly below the 90% hard limit.
+  const window82 = Math.round(kept.tokens / 0.86);
+  expect(prunedEst).toBeGreaterThan(Math.floor(window82 * 0.78));
+  expect(kept.tokens).toBeLessThan(Math.floor(window82 * 0.90));
+
+  const initial = await planContext(raw, { maxContextTokens: 128_000 });
+  const warmState = { ...initial.nextSentState, rebuiltTokens: 500, appends: 1 };
+  const warmPlan = await planContext(raw, {
+    maxContextTokens: window82,
+    previous: warmState,
+  });
+  expect(warmPlan.rebuildReason).toBe('none');
+  expect(warmPlan.messages[3]!.content).toBe(oldPayload);
+  expect(warmPlan.estimatedTokens).toBe(prunedEst);
+
+  // At >=90% of the window, emergency pruning must still fire even when !rebuildPaysOff.
+  const window92 = Math.round(prunedEst / 0.92);
+  expect(prunedEst).toBeGreaterThanOrEqual(Math.floor(window92 * 0.90));
+  const emergencyPlan = await planContext(raw, {
+    maxContextTokens: window92,
+    previous: warmState,
+  });
+  expect(emergencyPlan.rebuildReason).toBe('tool_pruned');
+  expect(emergencyPlan.messages[3]!.content).toContain('pruned old tool output');
 });
