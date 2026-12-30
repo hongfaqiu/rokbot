@@ -3,6 +3,7 @@ import { handleConnectorRoutes } from '../../../connectors/routes.js';
 import { getPluginEngine, redactPluginConfig } from '../../../plugins/engine.js';
 import { parseSkillEvalJson } from '../../../kernel/skill-eval.js';
 import { AUTOMATION_UNATTENDED_POLICIES, isValidCron, type AutomationUnattendedPolicy } from '../../../kernel/scheduler.js';
+import { normalizeExtraAllowedTools } from '../../../kernel/tools/role-policy.js';
 import { badRequest, conflict, forbidden, HttpError, notFound, readJson, sendJson } from '../../../util/http.js';
 import { uuid } from '../../../util/ids.js';
 import { handleFederationLocalRoutes } from '../../federation.js';
@@ -19,6 +20,16 @@ function parseHttpUnattendedPolicy(raw: unknown, role: 'admin' | 'member'): Auto
     throw forbidden('admin permission required for unattendedPolicy=allow-all');
   }
   return raw as AutomationUnattendedPolicy;
+}
+
+function parseHttpExtraAllowedTools(raw: unknown, role: 'admin' | 'member'): string[] | undefined {
+  if (raw === undefined || raw === null) return undefined;
+  if (!Array.isArray(raw)) throw badRequest('extraAllowedTools must be an array of tool names');
+  const normalized = normalizeExtraAllowedTools(raw);
+  if (normalized.length > 0 && role !== 'admin') {
+    throw forbidden('admin permission required for extraAllowedTools');
+  }
+  return normalized;
 }
 
 export async function handleLocalSkillsAutomationsConnectorsRoutes(ctx: LocalRouteContext): Promise<boolean> {
@@ -275,6 +286,7 @@ export async function handleLocalSkillsAutomationsConnectorsRoutes(ctx: LocalRou
     if (triggerType === 'cron' && (!cron || !isValidCron(cron))) throw badRequest('invalid cron expression');
     if (!prompt) throw badRequest('prompt is required');
     const unattendedPolicy = parseHttpUnattendedPolicy(body.unattendedPolicy, auth.user.role);
+    const extraAllowedTools = parseHttpExtraAllowedTools(body.extraAllowedTools, auth.user.role);
     const created = deps.scheduler.createAutomation(agentId, {
       name,
       triggerType,
@@ -286,6 +298,7 @@ export async function handleLocalSkillsAutomationsConnectorsRoutes(ctx: LocalRou
       eventTrigger: body.eventTrigger && typeof body.eventTrigger === 'object' ? (body.eventTrigger as Record<string, unknown>) : undefined,
       deliveryTarget: typeof body.deliveryTarget === 'string' ? body.deliveryTarget : undefined,
       unattendedPolicy,
+      extraAllowedTools,
       prompt,
       enabled: body.enabled !== false,
     });
@@ -361,6 +374,7 @@ export async function handleLocalSkillsAutomationsConnectorsRoutes(ctx: LocalRou
         throw badRequest('invalid cron expression');
       }
       const unattendedPolicy = parseHttpUnattendedPolicy(body.unattendedPolicy, auth.user.role);
+      const extraAllowedTools = parseHttpExtraAllowedTools(body.extraAllowedTools, auth.user.role);
       const updated = deps.scheduler.updateAutomation(row.agent_id, autoId, {
         name: typeof body.name === 'string' ? body.name : undefined,
         triggerType,
@@ -372,6 +386,7 @@ export async function handleLocalSkillsAutomationsConnectorsRoutes(ctx: LocalRou
         eventTrigger: body.eventTrigger && typeof body.eventTrigger === 'object' ? (body.eventTrigger as Record<string, unknown>) : undefined,
         deliveryTarget: typeof body.deliveryTarget === 'string' ? body.deliveryTarget : undefined,
         unattendedPolicy,
+        extraAllowedTools,
         prompt: typeof body.prompt === 'string' ? body.prompt : undefined,
         enabled: typeof body.enabled === 'boolean' ? body.enabled : undefined,
       });

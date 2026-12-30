@@ -12,6 +12,7 @@ CREATE TABLE IF NOT EXISTS automations (
   last_status TEXT,
   webhook_id TEXT,
   unattended_policy TEXT NOT NULL DEFAULT 'ask',
+  extra_allowed_tools_json TEXT NOT NULL DEFAULT '[]',
   created_at_ms INTEGER NOT NULL,
   updated_at_ms INTEGER NOT NULL
 );

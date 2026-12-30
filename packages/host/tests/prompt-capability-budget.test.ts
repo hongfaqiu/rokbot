@@ -150,7 +150,16 @@ describe('capability-aware system prompt', () => {
     expect(coding).toContain('box_read_files');
     expect(coding).toContain('box_apply_edits');
     expect(coding).not.toContain('box_edit_file');
-    expect(prompt.match(/\bListNotes\b/g)).toHaveLength(1);
+    // Issue #669: PARENT_TOOL_REFERENCE is now derived from permitted builtin tool specs,
+    // so unpermitted ListNotes is never leaked when neither ListNotes nor ToolSearch is permitted.
+    expect(prompt).not.toContain('ListNotes');
+    const withDeferred = assemble({
+      permittedTools: [
+        { name: 'box_read_files' }, { name: 'ToolSearch' }, { name: 'ListNotes' },
+      ],
+      extraRuntimeSections: [{ key: 'deferred_tools', content: '## Additional tools\nListNotes ReadNote' }],
+    });
+    expect(withDeferred.prompt.match(/\bListNotes\b/g)).toHaveLength(1);
     const identity = sections.find(s => s.key === 'model_identity')!.content;
     expect(identity).toContain('Model configuration');
     expect(identity).toContain('Never reveal API keys');

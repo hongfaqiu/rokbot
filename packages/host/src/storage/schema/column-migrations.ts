@@ -37,6 +37,7 @@ export function migrateLegacyColumns(db: Database.Database): void {
   ensureColumn(db, 'automations', 'event_trigger_json', 'TEXT');
   ensureColumn(db, 'automations', 'delivery_target', 'TEXT');
   ensureColumn(db, 'automations', 'unattended_policy', "TEXT NOT NULL DEFAULT 'ask'");
+  ensureColumn(db, 'automations', 'extra_allowed_tools_json', "TEXT NOT NULL DEFAULT '[]'");
   ensureColumn(db, 'automations', 'plugin_id', 'TEXT');
   ensureColumn(db, 'automations', 'plugin_payload_json', 'TEXT');
   try {

@@ -65,6 +65,18 @@ export type ChatMessage =
     }
   | { role: 'tool'; toolCallId: string; name: string; content: string; isError?: boolean };
 
+export type ParentToolRefGroup =
+  | 'Notes'
+  | 'Past chat'
+  | 'Diagnostics'
+  | 'Vault'
+  | 'Teams'
+  | 'Self'
+  | 'Routines'
+  | 'Tasks'
+  | 'Workers'
+  | 'Canvas';
+
 export interface ToolSpec {
   name: string;
   description: string;
@@ -72,6 +84,10 @@ export interface ToolSpec {
   parameters: Record<string, unknown>;
   /** Internal origin tag used for worker domain filtering (stripped before LLM wire serialization). */
   source?: 'builtin' | 'computer' | 'connector' | 'plugin';
+  /** Internal single source of truth for whether this tool is pure read-only and safe for concurrent execution (stripped before LLM wire serialization). */
+  readOnlyHint?: boolean;
+  /** Internal grouping tag used to derive `PARENT_TOOL_REFERENCE` directly from tool specs (stripped before LLM wire serialization). */
+  promptReferenceGroup?: ParentToolRefGroup;
 }
 
 export interface StreamRequest {

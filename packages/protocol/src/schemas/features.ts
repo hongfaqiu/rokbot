@@ -308,6 +308,7 @@ export const AutomationSummarySchema = z.object({
   eventTrigger: z.record(z.string(), z.unknown()).optional(),
   deliveryTarget: z.string().optional(),
   unattendedPolicy: z.enum(['ask', 'allow-read-only', 'allow-all', 'skip']).optional(),
+  extraAllowedTools: z.array(z.string()).optional(),
   lastRunAt: z.number().nullable().optional(),
   nextRunAt: z.number().nullable().optional(),
   lastRunAtMs: z.number().nullable().optional(),

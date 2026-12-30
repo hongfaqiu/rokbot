@@ -12,7 +12,7 @@ import {
   memoryAccessDirective, modelIdentityDirective, SPOTLIGHT_GUARD, taskProgressDirective, VOICE_CALL_DIRECTIVE,
 } from './directives.js';
 import { adaptBasePromptForExecutionEnv, replaceMarkdownSection } from './execution-env.js';
-import { PARENT_TOOL_REFERENCE, parentToolReferences } from './role-templates.js';
+import { buildBasePromptForRole, parentToolReferences } from './role-templates.js';
 import { bundledPrompt, type PromptSettingsStore } from './settings-store.js';
 import { permitsBuiltin, type AssemblePromptParams, type PromptLocale, type PromptSection } from './types.js';
 
@@ -86,10 +86,18 @@ export function buildCohortSections(
   // The bot environment supplies the absolute path and access scope. Keep
   // only the common virtual alias in the reusable Host instructions.
   const env = params.boxMode === 'host' ? { ...params, boxWorkspaceRoot: undefined } : params;
+  const hasDeferredTools = Boolean(
+    params.extraRuntimeSections?.some((s) => s?.key === 'deferred_tools' && s.content?.trim()),
+  );
   let baseContent =
-    params.locale && params.locale !== basePrompt.locale && !basePrompt.modified
-      ? bundledPrompt(role, promptLocale).original
-      : basePrompt.content;
+    role === 'parent' && !basePrompt.modified
+      ? buildBasePromptForRole('parent', env, {
+          locale: promptLocale,
+          includeParentToolReference: !hasDeferredTools,
+        })
+      : params.locale && params.locale !== basePrompt.locale && !basePrompt.modified
+        ? bundledPrompt(role, promptLocale).original
+        : basePrompt.content;
   if (role === 'parent') {
     if ((hostPublicUrl || params.boxMode === 'none') && baseContent.includes('rokbot://app/v1/settings/')) {
       const localizedStatic = buildRokBotAppUiDirective(undefined, { locale: promptLocale });
@@ -106,12 +114,11 @@ export function buildCohortSections(
     }
   }
   // Always adapt base prompt to live execution environment so both default and legacy/customized prompts stay accurate.
-  baseContent = adaptBasePromptForExecutionEnv(baseContent, role, env, { locale: promptLocale });
-  if (role === 'parent' && !basePrompt.modified) {
-    if (params.extraRuntimeSections?.some(s => s?.key === 'deferred_tools' && s.content?.trim())) {
-      baseContent = baseContent.replace(`\n${PARENT_TOOL_REFERENCE}`, '');
+  if (role !== 'parent' || basePrompt.modified) {
+    baseContent = adaptBasePromptForExecutionEnv(baseContent, role, env, { locale: promptLocale });
+    if (role === 'parent') {
+      baseContent = parentToolReferences(baseContent, env);
     }
-    baseContent = parentToolReferences(baseContent, env);
   }
   // Learning can be disabled globally or per-agent (`memPolicy.learnEnabled` inherits global
   // unless explicitly overridden on the bot). Keep manual profiles, explicit mounts,

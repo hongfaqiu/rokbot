@@ -588,6 +588,7 @@ export async function runTurnSteps(deps: TurnStepsDeps, params: TurnSteps) {
 
       const batch = createTurnToolBatch(deps, {
         conversation, speaker, userId, requestId, isGroup, author, regeneratedFromEntryId,
+        role: turnOpts?.role,
         automationRun: turnOpts?.automationRun,
         approvalExpiredFallback: turnOpts?.approvalExpiredFallback,
         turn, stepSignal, turnState, steerHandle, turnTaskIntent, pendingWorkKey: turnOpts?.pendingWorkKey,
