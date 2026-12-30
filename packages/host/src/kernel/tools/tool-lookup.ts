@@ -4,6 +4,7 @@ import { HOST_LOCAL_COMPUTER_ID } from '../../box/host-cua-driver.js';
 import { getHostGuiCapabilityRevision } from '../../box/host-os-drivers.js';
 import { disambiguateToolName, isValidToolFunctionName, sanitizeConnectorToolName } from '../../connectors/tool-names.js';
 import { getPluginEngine } from '../../plugins/engine.js';
+import { hasEnabledAcpAgents } from '../acp/registry.js';
 import { observeToolPolicyRevision, prepareToolCallerLookup } from '../../storage/tool-policy-revision.js';
 import { COMPUTER_DRIVER_TOOL_NAME, COMPUTER_DRIVER_TOOL_SPEC, NATIVE_COMPUTER_TOOLS } from '../computer-tools.js';
 import { hasFileOnlyWorkspace } from '../engine/deferred-tools.js';
@@ -21,6 +22,7 @@ import { DEMO_ONLY_TOOL_NAMES, type ToolRunnerAccess } from './types.js';
 type LookupOptions = { conversationAgentId?: string; userId?: string; modelSupportsVision?: boolean; proactiveTurn?: boolean };
 
 const OASIS_TOOL_NAMES = new Set(['oasis_browse', 'oasis_act', 'oasis_print_pdf', 'oasis_render_png']);
+const ACP_TOOL_NAMES = new Set(['acp_list_agents', 'acp_run', 'acp_send', 'acp_status', 'acp_cancel']);
 
 function listingCapabilities(
   runner: ToolRunnerAccess, agentId: string, opts?: LookupOptions, caller = prepareToolCallerLookup(runner.db.db),
@@ -36,6 +38,7 @@ function listingCapabilities(
     hasDriver: computerEnabled && relay.hasCapability('trycua-driver', targetUserId, targetRole),
     excludeDemo: process.env.ROKBOT_DEMO_LLM === '0' || runner.getHooks().isDemoLlmMode?.() === false,
     oasisEnabled: isOasisAvailable(),
+    acpEnabled: hasEnabledAcpAgents(runner.db),
   } as const;
 }
 
@@ -96,7 +99,7 @@ export function getToolsForAgent(runner: ToolRunnerAccess, agentId: string, opts
 function resolveToolListing(
   runner: ToolRunnerAccess, agentId: string, opts: LookupOptions | undefined, live: ReturnType<typeof listingCapabilities>,
 ): ToolSpec[] {
-  const { targetUserId, targetRole, computerEnabled, hasDriver, excludeDemo, oasisEnabled } = live;
+  const { targetUserId, targetRole, computerEnabled, hasDriver, excludeDemo, oasisEnabled, acpEnabled } = live;
   const convId = opts?.conversationAgentId ?? agentId;
   const convForCallCheck = runner.db.getAgentRecord(convId);
   const boxAgentId = convId !== agentId && Boolean(convForCallCheck?.isGroup) ? agentId : convId;
@@ -126,6 +129,7 @@ function resolveToolListing(
     .filter((s) => !(!caps.hasGui && BOX_GUI_TOOLS.has(s.name)))
     .filter((s) => !(!caps.hasVnc && BOX_VNC_TOOLS.has(s.name)))
     .filter((s) => oasisEnabled || !OASIS_TOOL_NAMES.has(s.name))
+    .filter((s) => acpEnabled || !ACP_TOOL_NAMES.has(s.name))
     .filter((s) => s.name !== 'CallUser' || allowCallUser)
     .filter((s) => botPerms?.tools[s.name] !== 'deny')
     .filter((s) => {

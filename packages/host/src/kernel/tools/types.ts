@@ -1,3 +1,5 @@
+import type { AcpKernelRunner } from '../acp/runner.js';
+import type { AutomationRunContext } from '../scheduler/types.js';
 import { computeToolFingerprint } from '../engine/tool-journal.js';
 import { CUA_TOOL_PREFIX } from './specs.js';
 import path from 'node:path';
@@ -164,6 +166,7 @@ export type SpawnBackgroundSubagentFn = (params: {
 
 export interface ToolRunnerHooks {
   scheduler?: AutomationScheduler;
+  acpRunner?: AcpKernelRunner;
   sendToUserFn?: SendToUserFn;
   isDuplicateHiddenReply?: (agentId: string, text: string) => boolean;
   onTranscriptAppended?: (agentId: string, ownerUserId: string, entry: unknown) => void;
@@ -436,6 +439,10 @@ export interface ToolExecOpts {
   frontdeskOnly?: boolean;
   /** Worker runs inside an isolated git worktree where main-workspace synced attachments are absent. */
   isolatedWorktree?: boolean;
+  /** Metadata for the owning routine run when executing under AutomationScheduler (#628). */
+  automationRun?: AutomationRunContext;
+  /** Set after a routine approval card already expired, preventing re-prompt loops (#628). */
+  approvalExpiredFallback?: boolean;
   signal?: AbortSignal;
   timeoutMs?: number;
 }

@@ -1,3 +1,4 @@
+import type { AutomationRunContext } from './scheduler/types.js';
 import { StreamingToolPrefetcher } from './engine/tool-framework.js';
 import { pathAccessApprovalReview } from './path-access-approval.js';
 import type { ToolCall, ToolSpec } from './providers/types.js';
@@ -11,6 +12,8 @@ interface StepToolContext extends Pick<ToolInteraction, 'speaker' | 'userId' | '
   offeredTools: ToolSpec[];
   modelSupportsVision: boolean;
   proactiveTurn?: boolean;
+  automationRun?: AutomationRunContext;
+  approvalExpiredFallback?: boolean;
   offeredToolNames: ReadonlySet<string>;
   stepSignal: AbortSignal;
 }
@@ -34,6 +37,8 @@ export function createStepTools(tools: ToolRunner, context: StepToolContext) {
       sessionTools: offeredTools,
       modelSupportsVision: context.modelSupportsVision,
       proactiveTurn: context.proactiveTurn,
+      automationRun: context.automationRun,
+      approvalExpiredFallback: context.approvalExpiredFallback,
       signal,
     });
   }

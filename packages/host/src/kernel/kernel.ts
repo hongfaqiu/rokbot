@@ -64,6 +64,8 @@ import { PromptAssembler, type PromptRole } from './prompt-assembler.js';
 import type { ChatMessage, FetchLike, ToolSpec, Usage } from './providers/types.js';
 import type { ModelRouter } from './router.js';
 import type { AutomationRunContext, AutomationScheduler } from './scheduler.js';
+import { AcpAgentRegistry } from './acp/registry.js';
+import { AcpKernelRunner } from './acp/runner.js';
 import { ToolRunner, type ToolExecutionResult } from './tools.js';
 import {
   BackgroundWorkWatchdog,
@@ -173,6 +175,8 @@ export class AgentKernel {
   private readonly onboardingSuppressed = new Set<string>();
   private readonly onboardingScheduledOnce = new Set<string>();
   readonly tools: ToolRunner;
+  readonly acpRegistry: AcpAgentRegistry;
+  readonly acpRunner: AcpKernelRunner;
   readonly prompts: PromptAssembler;
   readonly compactor: AutoCompactionController;
   readonly groupOrchestrator: GroupOrchestrator;
@@ -233,6 +237,11 @@ export class AgentKernel {
     this.planMode = new PlanModeManager(db);
     this.workingState = new WorkingStateProjector(db);
     this.memoryEngine = new HybridMemoryEngine(db);
+    this.acpRegistry = new AcpAgentRegistry(db);
+    this.acpRunner = new AcpKernelRunner(db, this.acpRegistry, {
+      onProgressChanged: (agentId) => this.syncActiveProgress(agentId, { publish: true }),
+    });
+    this.externalWorkerProviders.push((agentId) => this.acpRunner.getLiveWorkers(agentId));
     const fetchImpl: typeof fetch | undefined = webhookFetchImpl
       ? (input, init) => webhookFetchImpl(String(input), init ?? {})
       : undefined;
@@ -373,6 +382,7 @@ export class AgentKernel {
         getPromptLocale: () => this.prompts.settingsStore.getLocale(),
         getSyncedBoxAttachmentPath: (convId, hostAbsPath) => this.turnAttachments.getSyncedBoxPath(convId, hostAbsPath),
         isDemoLlmMode: () => this.isDemoLlmMode(),
+        acpRunner: this.acpRunner,
       },
     );
     this.webhooks = new WebhookDispatcher({
@@ -405,6 +415,52 @@ export class AgentKernel {
       runFollowUpTurn: (...args) => this.runFollowUpTurn(...args),
       resumeAfterCard: (...args) => this.resumeAfterCard(...args),
       webhooks: this.webhooks, results: this.results,
+    });
+    this.acpRunner.setApprovalBridge({
+      requestApproval: async (req) => {
+        const conv = this.db.getAgentRecord(req.conversationAgentId) ?? this.db.getAgentRecord(req.agentId);
+        const speaker = this.db.getAgentRecord(req.agentId) ?? conv;
+        if (!conv || !speaker) return 'deny';
+        const emitted = this.approvals.emitApprovalRequest({
+          conv,
+          speaker,
+          userId: req.userId,
+          requestId: req.requestId,
+          journalTurnId: `${req.requestId}:acp`,
+          tc: {
+            id: `acp-${uuid().slice(0, 8)}`,
+            name: req.toolName,
+            arguments: {
+              toolName: req.toolName,
+              title: req.title,
+              subtitle: req.subtitle,
+              command: req.command,
+              reason: req.reason,
+            },
+          },
+          review: {
+            approvalType: 'auto-review-approval',
+            actionSignature: `acp:${req.toolName}`,
+            reason: req.reason,
+          },
+          subagentApproval: {
+            subagentId: req.subagentId,
+            subagentType: 'generalPurpose',
+            background: true,
+          },
+          automationRun: req.automationRun,
+        });
+        const decision = await this.approvals.waitForSubagentApproval(
+          emitted.approvalTargetId,
+          emitted.cardId,
+          req.subagentId,
+          req.signal,
+        );
+        return decision === 'allow-once' ? 'allow' : decision;
+      },
+      recordAudit: (audit) => {
+        this.connectors?.recordAudit(audit);
+      },
     });
     this.toolBatchDeps = {
       boxManager, db, bus, connectors, router,

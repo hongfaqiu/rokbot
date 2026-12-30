@@ -176,6 +176,8 @@ export function prepareStepRequest(deps: StepRequestDeps, params: ToolInteractio
     offeredTools, offeredToolNames, stepSignal,
     modelSupportsVision: visionKey,
     proactiveTurn: isProactiveTurn,
+    automationRun: params.turnOpts?.automationRun,
+    approvalExpiredFallback: params.turnOpts?.approvalExpiredFallback,
   });
   const activeApiFormat = activeCandidate?.provider?.apiFormat ?? activeCandidate?.providerConfig?.apiFormat ?? '';
   const activeScope = `${activeCandidate?.providerId ?? initialCandidate.providerId}\n${activeCandidate?.model ?? initialCandidate.model}`;

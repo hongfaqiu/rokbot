@@ -224,6 +224,11 @@ export const BOX_DISABLED_TOOLS = new Set([
   'box_browser_console',
   'CopyToBox',
   'CopyFromBox',
+  'acp_list_agents',
+  'acp_run',
+  'acp_send',
+  'acp_status',
+  'acp_cancel',
 ]);
 
 const EXTERNAL_VISION_EXCLUDE_RE =

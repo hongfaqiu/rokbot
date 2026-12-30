@@ -300,6 +300,7 @@ const BUILTIN_GROUP_PATTERNS: ReadonlyArray<{ group: string; pattern: RegExp }> 
   { group: 'Desktop / CUA', pattern: /^computer_/ },
   { group: 'Box GUI & Browser', pattern: /^(?:box_(?:screenshot|gui_action|request_takeover|browser_)|Copy(?:To|From)Box$)/ },
   { group: 'Oasis Browser', pattern: /^oasis_/ },
+  { group: 'External ACP Agents', pattern: /^acp_/ },
   { group: 'Canvas', pattern: /^canvas_/ },
   { group: 'Forms & Rendering', pattern: /^(?:emit_(?:widget|user_form)|render_(?:card|pdf)|ReactToMessage)$/ },
   { group: 'Media & Documents', pattern: /^(?:GenerateImage|GenerateVideo|SendVoiceNote|TranscribeAudio|ListAttachments|doc_extract_text)$/ },
@@ -332,6 +333,7 @@ const BUILTIN_GROUP_ORDER = BUILTIN_GROUP_PATTERNS.map((p) => p.group);
 const BUILTIN_KEYWORD_GROUP_BOOSTS: ReadonlyArray<{ groups: readonly string[]; pattern: RegExp }> = [
   { groups: ['Desktop / CUA', 'Box GUI & Browser'], pattern: /^(?:desktop|cua|gui|screen|screenshot|window|click|mouse|keyboard)$/ },
   { groups: ['Box GUI & Browser', 'Oasis Browser'], pattern: /^(?:browser|cdp|tab|tabs|oasis|webpage)$/ },
+  { groups: ['External ACP Agents'], pattern: /^(?:acp|claude|codex|gemini|opencode|agy|external)$/ },
   { groups: ['Canvas'], pattern: /^(?:canvas|dashboard)$/ },
   { groups: ['Forms & Rendering'], pattern: /^(?:widget|form|forms|rendering)$/ },
   { groups: ['Files & Shell'], pattern: /^(?:shell|rollback|patch)$/ },
