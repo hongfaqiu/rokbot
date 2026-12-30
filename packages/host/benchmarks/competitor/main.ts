@@ -6,6 +6,7 @@ import { containsSensitiveCredential } from '../../src/kernel/engine/memory-guar
 import { runCli } from './cli-runners.js';
 import { buildReport, writeReport } from './report.js';
 import { runTask, type HostRunner } from './runner.js';
+import { snapshot } from './tasks.js';
 import {
   runners, suites, taskIds,
   type Runner, type RunnerOptions, type ScheduleMode, type TaskResult, type WarmupMetadata, type WarmupRunnerResult, type Workspace,
@@ -35,7 +36,7 @@ const help = `pnpm bench:competitor [options]
   --rokbot-url <url>             Dedicated Host on the same filesystem
   --rokbot-token env:NAME        Host device credential (prefer an environment reference)
   --rokbot-model <id>            Host profile/model or local provider model
-  --rokbot-api-format <format>   openai (default) or anthropic for an isolated or scripted Host
+  --rokbot-api-format <format>   openai (default), openai-responses, or anthropic for an isolated or scripted Host
   --rokbot-single-host           Share one disposable per-bot Host across all tasks (exercises cohort KV cache)
   --rokbot-provider-base-url <url> --rokbot-provider-key-env <NAME>
                                  Isolated local Host with a compatible provider
@@ -118,7 +119,9 @@ export function parseOptions(args: string[]) {
     throw new OptionError('--rokbot-single-host cannot be combined with --mock or --rokbot-scripted.');
   }
   const apiFormat = typeof v['rokbot-api-format'] === 'string' ? v['rokbot-api-format'] : 'openai';
-  if (apiFormat !== 'openai' && apiFormat !== 'anthropic') throw new Error('Invalid API format');
+  if (apiFormat !== 'openai' && apiFormat !== 'openai-responses' && apiFormat !== 'anthropic') {
+    throw new Error('Invalid API format');
+  }
   if (!scripted && v['rokbot-url'] && v['rokbot-api-format']) throw new Error('External Host controls its provider');
   const str = (key: string) => {
     const val = v[key as keyof typeof v];
@@ -218,24 +221,34 @@ export async function runJobs<T>(
   return rows;
 }
 
+function snapshotsMatch(before: Record<string, string>, after: Record<string, string>): boolean {
+  const keys = new Set([...Object.keys(before), ...Object.keys(after)]);
+  for (const key of keys) {
+    if (before[key] !== after[key]) return false;
+  }
+  return true;
+}
+
 async function runWarmup(
   config: ReturnType<typeof parseOptions>,
   sourceEnv: NodeJS.ProcessEnv,
   signal: AbortSignal,
   sharedHost?: import('./rokbot.js').SharedRokbotHost,
-): Promise<WarmupMetadata | undefined> {
-  if (!config.warmup) return undefined;
+): Promise<{ metadata?: WarmupMetadata; cleanupFailed: boolean }> {
+  if (!config.warmup) return { cleanupFailed: false };
   if (config.runners.every(r => config.options[r].mock)) {
-    return { enabled: true, skipped: true, reason: 'mock', elapsedMs: 0, runners: [] };
+    return { metadata: { enabled: true, skipped: true, reason: 'mock', elapsedMs: 0, runners: [] }, cleanupFailed: false };
   }
   const prompt = 'Reply with OK.';
   const warmupStart = performance.now();
   const warmupRoot = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'rokbot-bench-warmup-')));
+  let cleanupFailed = false;
   try {
     const jobs = config.runners.map((runner) => async (): Promise<WarmupRunnerResult> => {
       const opts: RunnerOptions = {
         ...config.options[runner],
         timeoutMs: Math.min(config.options[runner].timeoutMs, 30_000),
+        readOnly: true,
         signal,
       };
       if (opts.mock) return { runner, status: 'SKIPPED', elapsedMs: 0, reason: 'scripted' };
@@ -247,17 +260,37 @@ async function runWarmup(
         }
         const wsDir = path.join(warmupRoot, 'rokbot', 'ws');
         fs.mkdirSync(wsDir, { recursive: true });
+        const before = snapshot(wsDir);
         const ws: Workspace = { id: 'bugfix-unit-test', dir: wsDir, prompts: [prompt], before: {}, cleanup: () => {} };
         let host: HostRunner | undefined;
+        let outcome: WarmupRunnerResult;
         try {
           host = await (sharedHost ? sharedHost.createRunner(ws, opts) : createHost(ws, opts, sourceEnv));
           const res = await host.run({ workspace: ws, turn: 0, prompt, options: opts });
-          return { runner, status: res.status, elapsedMs: Math.round(performance.now() - started), ...(res.reason ? { reason: res.reason } : {}) };
+          outcome = { runner, status: res.status, elapsedMs: Math.round(performance.now() - started), ...(res.reason ? { reason: res.reason } : {}) };
         } catch {
-          return { runner, status: 'FAIL', elapsedMs: Math.round(performance.now() - started), reason: 'WARMUP_FAILED' };
+          outcome = { runner, status: 'FAIL', elapsedMs: Math.round(performance.now() - started), reason: 'WARMUP_FAILED' };
         } finally {
-          await host?.close().catch(() => {});
+          if (host) {
+            try {
+              await host.close();
+            } catch {
+              cleanupFailed = true;
+              console.error('HOST_CLEANUP_FAILED');
+              outcome = { runner, status: 'FAIL', elapsedMs: Math.round(performance.now() - started), reason: 'HOST_CLEANUP_FAILED' };
+            }
+          }
         }
+        if (outcome.reason !== 'HOST_CLEANUP_FAILED') {
+          let mutated = false;
+          try {
+            mutated = !snapshotsMatch(before, snapshot(wsDir));
+          } catch {
+            mutated = true;
+          }
+          if (mutated) return { ...outcome, status: 'FAIL', reason: 'UNEXPECTED_MUTATION' };
+        }
+        return outcome;
       }
       const needsProvider = runner === 'omp' || runner === 'opencode';
       if ((needsProvider && (!opts.baseUrl || !opts.keyEnv || !opts.model)) || Boolean(opts.baseUrl) !== Boolean(opts.keyEnv)) {
@@ -268,16 +301,26 @@ async function runWarmup(
       }
       const wsDir = path.join(warmupRoot, runner, 'ws');
       fs.mkdirSync(wsDir, { recursive: true });
+      const before = snapshot(wsDir);
       const ws: Workspace = { id: 'bugfix-unit-test', dir: wsDir, prompts: [prompt], before: {}, cleanup: () => {} };
       try {
         const res = await runCli(runner, { workspace: ws, turn: 0, prompt, options: opts }, sourceEnv);
+        let mutated = false;
+        try {
+          mutated = !snapshotsMatch(before, snapshot(wsDir));
+        } catch {
+          mutated = true;
+        }
+        if (mutated) {
+          return { runner, status: 'FAIL', elapsedMs: Math.round(performance.now() - started), reason: 'UNEXPECTED_MUTATION' };
+        }
         return { runner, status: res.status, elapsedMs: Math.round(performance.now() - started), ...(res.reason ? { reason: res.reason } : {}) };
       } catch {
         return { runner, status: 'FAIL', elapsedMs: Math.round(performance.now() - started), reason: 'WARMUP_FAILED' };
       }
     });
     const results = await runJobs(jobs, config.concurrency, signal);
-    return { enabled: true, elapsedMs: Math.round(performance.now() - warmupStart), runners: results };
+    return { metadata: { enabled: true, elapsedMs: Math.round(performance.now() - warmupStart), runners: results }, cleanupFailed };
   } finally {
     fs.rmSync(warmupRoot, { recursive: true, force: true });
   }
@@ -343,7 +386,9 @@ export async function main(root: string, scratch: string, args: string[]) {
         sharedHost = undefined;
       }
     }
-    warmupMeta = await runWarmup(config, sourceEnv, controller.signal, sharedHost);
+    const warmupResult = await runWarmup(config, sourceEnv, controller.signal, sharedHost);
+    warmupMeta = warmupResult.metadata;
+    if (warmupResult.cleanupFailed) cleanupFailed = true;
     if (controller.signal.aborted) return controller.signal.reason as number;
     const scheduleSlots = buildScheduleOrder(config.runners.length, config.tasks.length, config.schedule);
     for (let runIdx = 0; runIdx < config.runs; runIdx++) {

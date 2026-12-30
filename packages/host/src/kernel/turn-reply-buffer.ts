@@ -178,6 +178,12 @@ export function createReplyBuffer(
   function flushPreTool() {
     const afterSend = delivery.toolDeliveries > 0;
     const quietOnboarding = options.isOnboarding && afterSend;
+    if (options.streamingRepliesEnabled && draft.entryId && !quietOnboarding && !suppressLive) {
+      cancelTimer();
+      finalize();
+      if (markedComposing) setComposing(false);
+      return;
+    }
     if (options.streamingRepliesEnabled || quietOnboarding || suppressLive || draft.entryId) return;
     if (
       !hasVisibleText(draft.text) ||

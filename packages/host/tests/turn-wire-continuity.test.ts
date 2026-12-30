@@ -1,10 +1,33 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { expect, it, onTestFinished } from 'vitest';
-import { createHostServer } from '../src/server/app.js';
+import { createHostServer, type HostServer } from '../src/server/app.js';
 import { createOpenAiChatProvider } from '../src/kernel/providers/openai-chat.js';
-import { createProviderAdaptationState } from '../src/kernel/providers/types.js';
+import { createProviderAdaptationState, type ChatMessage } from '../src/kernel/providers/types.js';
+import type { ChatHistory } from '../src/kernel/chat-history.js';
+import type { SummaryStreams } from '../src/kernel/summary-streams.js';
+import type { TurnLifecycle } from '../src/kernel/turn-lifecycle.js';
 import { WorkerLoop } from '../src/kernel/worker-loop.js';
+
+interface KernelInternals {
+  history: ChatHistory;
+  summaries: SummaryStreams;
+  turns: TurnLifecycle;
+}
+
+function kernelInternals(server: HostServer): KernelInternals {
+  return server.kernel as unknown as KernelInternals;
+}
+
+function kernelHistory(server: HostServer): ChatHistory {
+  return kernelInternals(server).history;
+}
+
+function isAssistantWithToolCalls(
+  msg: ChatMessage,
+): msg is Extract<ChatMessage, { role: 'assistant' }> {
+  return msg.role === 'assistant' && Boolean(msg.toolCalls?.length);
+}
 
 interface Request {
   messages: { role: string; content: string; reasoning_content?: string }[];
@@ -387,7 +410,7 @@ it('excludes synthetic time anchors from overflow retention counts, same-turn mi
   });
   const main = server.db.getAgentRecord('main')!;
   const t0 = Date.parse('2026-12-28T23:59:58+08:00');
-  const build = () => server.kernel.history.buildChatHistory('main', main, { userId, includeUserTimestamps: true });
+  const build = () => kernelHistory(server).buildChatHistory('main', main, { userId, includeUserTimestamps: true });
 
   // #6: leading synthetic anchor must not block orphan-tool cleanup.
   server.db.appendTranscriptEntry('main', {
@@ -447,18 +470,19 @@ it('excludes synthetic time anchors from overflow retention counts, same-turn mi
   server.db.appendTranscriptEntry(agent.id, {
     kind: 'message', id: 'u2', role: 'user', content: 'Latest question', timestampMs: t0 + 11 * 60_000,
   });
-  const liveMessages = server.kernel.history.buildChatHistory(agent.id, agent, { userId, includeUserTimestamps: true });
+  const liveMessages = kernelHistory(server).buildChatHistory(agent.id, agent, { userId, includeUserTimestamps: true });
   // Sanity: system + u1 + a1 + synthetic anchor + a2 + u2 = 6 messages.
   expect(liveMessages).toHaveLength(6);
+  const internals = kernelInternals(server);
   const retries = createTurnRetries({
-    db: server.db, bus: server.bus, turnSteer: server.kernel.turnSteer, history: server.kernel.history,
-    summaries: server.kernel.summaries, summarizer: server.kernel.summarizer, backgroundJobs: server.kernel.backgroundJobs,
+    db: server.db, bus: server.bus, turnSteer: server.kernel.turnSteer, history: internals.history,
+    summaries: internals.summaries, summarizer: server.kernel.summarizer, backgroundJobs: server.kernel.backgroundJobs,
     listSubagents: (id) => server.kernel.listSubagents(id), isDemoLlmMode: () => true,
     invalidateSentPrefixState: (id, reason) => server.kernel.invalidateSentPrefixState(id, reason),
   }, {
     conversation: agent, speaker: agent, signal: new AbortController().signal, messages: liveMessages,
     turnToolNamesUsed: [], addReminder: () => {}, steerHandle: null,
-    turnState: new TurnStateHandle({ maxSteps: 8 }), delivery: new TurnDelivery(server.kernel.turns, agent.id, false),
+    turnState: new TurnStateHandle({ maxSteps: 8 }), delivery: new TurnDelivery(internals.turns, agent.id, false),
     verificationTracker: new TurnVerificationTracker(), isSilenceAllowedTurn: false,
   });
   const compacted = await retries.tryOverflow(
@@ -470,7 +494,7 @@ it('excludes synthetic time anchors from overflow retention counts, same-turn mi
   retries.applyCompaction(compacted!);
   const cmp = server.db.getLatestActiveCompaction(agent.id)!;
   expect(cmp.compactedThroughSeq).toBeGreaterThanOrEqual(Number(u1.seq));
-  const replayed = server.kernel.history.buildChatHistory(agent.id, agent, { userId, includeUserTimestamps: true });
+  const replayed = kernelHistory(server).buildChatHistory(agent.id, agent, { userId, includeUserTimestamps: true });
   expect(replayed[1]!.content).toContain('[Conversation summary of earlier turns]');
   expect(replayed.slice(2).some(m => m.content.includes('FIRST_OLD_PROMPT'))).toBe(false);
   expect(replayed.some(m => m.content.includes('Latest question'))).toBe(true);
@@ -565,7 +589,7 @@ it('prefers relay-reported usage.costUsd on worker steps and max-steps wrap-up',
     origRecordUsage(entry);
   };
   let call = 0;
-  server.router.getPricingForModel = () => ({ inputPerM: 100, outputPerM: 200 });
+  server.router.getPricingForModel = () => ({ input: 100, output: 200 });
   server.router.streamWithFallback = async function* () {
     const idx = call++;
     if (idx === 0) {
@@ -596,6 +620,7 @@ it('prefers relay-reported usage.costUsd on worker steps and max-steps wrap-up',
     userId,
     prompt: 'test cost',
     subagentType: 'generalPurpose',
+    background: false,
     maxSteps: 1,
   }).promise;
   expect(res.ok).toBe(true);
@@ -644,7 +669,7 @@ it('P2 #15-#17: accepts legacy attachment locator aliases, flushes tool calls ac
     },
     timestampMs: baseTs + 2,
   } as never);
-  const dmMsgs = server.kernel.history.buildChatHistory('main', bot, { userId });
+  const dmMsgs = kernelHistory(server).buildChatHistory('main', bot, { userId });
   const deliveredLine = dmMsgs.find((m) => m.role === 'assistant' && m.content.includes('[Delivered image]'));
   expect(deliveredLine).toBeDefined();
   expect(dmMsgs.some((m) => m.role === 'assistant' && m.content.includes('[Delivered file]'))).toBe(false);
@@ -680,8 +705,8 @@ it('P2 #15-#17: accepts legacy attachment locator aliases, flushes tool calls ac
       timestampMs: baseTs + 15 + idx,
     } as never);
   }
-  const splitMsgs = server.kernel.history.buildChatHistory('main', bot, { userId });
-  const splitAssistants = splitMsgs.filter((m) => m.role === 'assistant' && m.toolCalls?.length);
+  const splitMsgs = kernelHistory(server).buildChatHistory('main', bot, { userId });
+  const splitAssistants = splitMsgs.filter(isAssistantWithToolCalls);
   expect(splitAssistants).toHaveLength(2);
   expect(splitAssistants[0]!.toolCalls?.map((t) => t.id)).toEqual(['call-req-A']);
   expect(splitAssistants[1]!.toolCalls?.map((t) => t.id)).toEqual(['call-req-B']);
@@ -727,7 +752,7 @@ it('P2 #15-#17: accepts legacy attachment locator aliases, flushes tool calls ac
     },
     timestampMs: baseTs + 23,
   } as never);
-  const roomMsgs = server.kernel.history.buildChatHistory(room.id, bot, { userId });
+  const roomMsgs = kernelHistory(server).buildChatHistory(room.id, bot, { userId });
   const subDelivery = roomMsgs.find((m) => m.role === 'assistant' && m.content.includes('q3-report.pdf'));
   expect(subDelivery?.content).toContain('[Delivered file: q3-report.pdf]');
   expect(subDelivery?.content).toContain('Original question about Q3 metrics');

@@ -20,7 +20,7 @@ export type TaskId = (typeof taskIds)[number];
 export const runners = ['rokbot', 'claude', 'codex', 'omp', 'opencode'] as const;
 export type Runner = (typeof runners)[number];
 export type Status = 'PASS' | 'FAIL' | 'TIMEOUT' | 'UNAVAILABLE';
-export type ApiFormat = 'openai' | 'anthropic';
+export type ApiFormat = 'openai' | 'openai-responses' | 'anthropic';
 
 export interface Workspace {
   id: TaskId;
@@ -53,6 +53,7 @@ export interface RunnerOptions {
   baseUrl?: string;
   keyEnv?: string;
   isolateConfig?: boolean;
+  readOnly?: boolean;
   rokbotUrl?: string;
   rokbotToken?: string;
   singleHost?: boolean;

@@ -318,6 +318,10 @@ export async function handleLocalDevicesAudioVoiceRoutes(ctx: LocalRouteContext)
     if (agentId) {
       deps.auth.assertAgentAccess(auth, agentId);
     }
+    if (!text) {
+      sendJson(res, 400, { ok: false, error: 'TTS text is empty' });
+      return true;
+    }
     const agentVoice = agentId ? deps.db.getAgentRecord(agentId)?.voice : undefined;
     const requestedVoice =
       typeof body.voice === 'string' && body.voice.trim()
@@ -380,7 +384,7 @@ export async function handleLocalDevicesAudioVoiceRoutes(ctx: LocalRouteContext)
     let ttsError: string | undefined;
     try {
       for await (const chunk of synthesizeSpeechRawStreamAudio({
-        text: text || ' ',
+        text,
         voice: requestedVoice,
         speed,
         signal: abortController.signal,

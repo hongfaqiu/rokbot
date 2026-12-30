@@ -5,6 +5,7 @@ import path from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import { createHostServer } from '../src/server/app.js';
 import { adaptBasePromptForExecutionEnv, splitCrossTaskPrompt, type AssemblePromptParams } from '../src/kernel/prompt-assembler.js';
+import { PromptSettingsStore } from '../src/kernel/prompt/settings-store.js';
 
 const cleanups: Array<() => Promise<void>> = [];
 
@@ -304,5 +305,32 @@ describe('capability-aware system prompt', () => {
     const staticEnBytes = Buffer.byteLength(fullEnStatic, 'utf8');
     expect(staticEnBytes).toBeGreaterThanOrEqual(8_150);
     expect(staticEnBytes).toBeLessThanOrEqual(9_500);
+  });
+
+  it('P2 #3: preserves legacy entries[role-<old24hex>] overrides lacking roleOverrides across bundled prompt digest updates', () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'rokbot-legacy-override-'));
+    cleanups.push(async () => fs.rmSync(dir, { recursive: true, force: true }));
+    const legacyId = 'parent-0123456789abcdef01234567';
+    const customContent = 'Legacy Custom Parent\nApproval\nAPI key\nrokbot-app-ui';
+    fs.writeFileSync(
+      path.join(dir, 'prompt-settings.json'),
+      JSON.stringify({
+        version: 1,
+        locale: 'en',
+        entries: {
+          [legacyId]: {
+            revisions: [{ number: 1, at: 1700000000000, digest: 'abc', action: 'edit', content: customContent }],
+          },
+        },
+      }),
+      'utf8',
+    );
+    const store = new PromptSettingsStore(dir);
+    const active = store.getActiveBasePrompt('parent');
+    expect(active.modified).toBe(true);
+    expect(active.upstreamUpdated).toBe(true);
+    expect(active.content).toBe(customContent);
+    expect(store.get(legacyId).content).toBe(customContent);
+    expect(store.list().find((p) => p.role === 'parent')?.modified).toBe(true);
   });
 });

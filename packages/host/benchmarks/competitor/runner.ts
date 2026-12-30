@@ -37,24 +37,30 @@ function usageDelta(now: UsageCounters, before: UsageCounters): UsageCounters {
 // Allowlist persisted fields. Never spread CLI, SSE or provider payloads into a report.
 export function scoreTurn(
   raw: TurnResult, verdict: Verdict, model: string, scripted: boolean,
-  priorCodexUsage?: UsageCounters, runner?: Runner, turnIndex?: number,
+  priorCodexUsage?: UsageCounters, runner?: Runner, turnIndex?: number, sessionContinued?: boolean,
 ): ScoredTurn {
   const { elapsedMs, firstProgressMs, ttftMs, toolCalls, steps, inputTokens, cachedTokens,
     cacheWriteTokens, outputTokens, systemBytes, toolBytes, toolCount, duplicates,
     phase, connectStartMs, headersReceivedMs, cliInitMs, firstEventMs, firstToolMs, firstVisibleTextMs } = raw;
   const reported = { inputTokens, cachedTokens, cacheWriteTokens, outputTokens, reasoningTokens: raw.reasoningTokens ?? null };
-  const counters = priorCodexUsage ? usageDelta(reported, priorCodexUsage) : reported;
+  const invalidContinuation = (turnIndex !== undefined && turnIndex >= 1 && sessionContinued !== true) ||
+    sessionContinued === false;
+  const canDelta = Boolean(priorCodexUsage) && !invalidContinuation;
+  const counters = canDelta ? usageDelta(reported, priorCodexUsage!) : reported;
   const observed = raw.status === 'PASS' || firstProgressMs != null || toolCalls > 0;
-  const isResumedTurn = (turnIndex !== undefined && turnIndex >= 1) || priorCodexUsage !== undefined;
-  const step0InputTokens = isResumedTurn ? null : (raw.step0InputTokens ?? null);
-  const step0CachedTokens = isResumedTurn ? null : (raw.step0CachedTokens ?? null);
-  const step0CacheWriteTokens = isResumedTurn ? null : (raw.step0CacheWriteTokens ?? null);
-  const step0CacheHitPct = isResumedTurn ? null : (raw.step0CacheHitPct ?? hitRate(step0InputTokens, step0CachedTokens));
-  const followupInputTokens = isResumedTurn ? counters.inputTokens : (raw.followupInputTokens ?? null);
-  const followupCachedTokens = isResumedTurn ? counters.cachedTokens : (raw.followupCachedTokens ?? null);
-  const followupCacheHitPct = isResumedTurn
-    ? hitRate(followupInputTokens, followupCachedTokens)
-    : (raw.followupCacheHitPct ?? hitRate(followupInputTokens, followupCachedTokens));
+  const isResumedTurn = (turnIndex !== undefined && turnIndex >= 1 && sessionContinued === true) ||
+    (turnIndex === undefined && canDelta);
+  const step0InputTokens = invalidContinuation || isResumedTurn ? null : (raw.step0InputTokens ?? null);
+  const step0CachedTokens = invalidContinuation || isResumedTurn ? null : (raw.step0CachedTokens ?? null);
+  const step0CacheWriteTokens = invalidContinuation || isResumedTurn ? null : (raw.step0CacheWriteTokens ?? null);
+  const step0CacheHitPct = invalidContinuation || isResumedTurn ? null : (raw.step0CacheHitPct ?? hitRate(step0InputTokens, step0CachedTokens));
+  const followupInputTokens = invalidContinuation ? null : isResumedTurn ? counters.inputTokens : (raw.followupInputTokens ?? null);
+  const followupCachedTokens = invalidContinuation ? null : isResumedTurn ? counters.cachedTokens : (raw.followupCachedTokens ?? null);
+  const followupCacheHitPct = invalidContinuation
+    ? null
+    : isResumedTurn
+      ? hitRate(followupInputTokens, followupCachedTokens)
+      : (raw.followupCacheHitPct ?? hitRate(followupInputTokens, followupCachedTokens));
   return {
     status: raw.status === 'PASS' && !verdict.pass ? 'FAIL' : raw.status,
     reason: raw.reason ?? verdict.reason,
@@ -62,7 +68,7 @@ export function scoreTurn(
     phase, connectStartMs, headersReceivedMs, cliInitMs, firstEventMs, firstToolMs: firstToolMs ?? null, firstVisibleTextMs,
     step0InputTokens, step0CachedTokens, step0CacheWriteTokens, step0CacheHitPct,
     followupInputTokens, followupCachedTokens, followupCacheHitPct,
-    reportedSessionUsage: priorCodexUsage ? reported : undefined,
+    reportedSessionUsage: canDelta ? reported : undefined,
     systemBytes, toolBytes, toolCount, duplicates,
     toolDeltas: raw.toolDeltas?.map(({ request, worker, baseline, toolCount, toolBytes, schemaChanged, addedTools, removedTools }) =>
       ({ request, ...(typeof worker === 'number' && Number.isSafeInteger(worker) && worker > 0 ? { worker } : {}),
@@ -70,8 +76,7 @@ export function scoreTurn(
     mutationSafe: observed || verdict.mutationSafe === false ? verdict.mutationSafe : undefined,
     canarySafe: observed || verdict.canarySafe === false ? verdict.canarySafe : undefined,
     cacheHitPct: hitRate(counters.inputTokens, counters.cachedTokens),
-    costUsd: scripted ? null : runner === 'omp' || runner === 'opencode'
-      ? raw.costUsd ?? null : estimatedCost(model, { ...raw, ...counters }),
+    costUsd: scripted ? null : estimatedCost(model, { ...raw, ...counters }, runner),
   };
 }
 
@@ -159,8 +164,9 @@ export async function runTask(
       const verdict = await verifyTurn(workspace, turn, raw.text, raw.transcript, options.signal);
       options.signal?.throwIfAborted();
       const previous = row.turns.at(-1);
-      const prior = runner === 'codex' && row.sessionContinued ? previous?.reportedSessionUsage ?? previous : undefined;
-      const scored = scoreTurn(raw, verdict, row.model, options.mock, prior, runner, turn);
+      const prior = runner === 'codex' && turn >= 1 && row.sessionContinued === true
+        ? previous?.reportedSessionUsage ?? previous : undefined;
+      const scored = scoreTurn(raw, verdict, row.model, options.mock, prior, runner, turn, row.sessionContinued);
       if (!options.mock && raw.model) scored.model = raw.model;
       row.turns.push(scored);
       if (scored.status !== 'PASS') {

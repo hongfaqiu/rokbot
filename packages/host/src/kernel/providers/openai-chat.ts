@@ -328,6 +328,8 @@ class OpenAiChatDecoder implements StreamDecoder {
   finished = false;
   pendingUsage?: Usage;
   private readonly pendingCalls = new Map<number, PendingToolCall>();
+  private readonly emittedIndices = new Set<number>();
+  private nextEmitIndex = 0;
   private readonly thinkSplitter = new ThinkTagSplitter();
   private finishReason: unknown;
   private toolCallStartEmitted = false;
@@ -358,6 +360,66 @@ class OpenAiChatDecoder implements StreamDecoder {
       ...(reasoning !== undefined ? { reasoning } : {}),
       ...(costUsd !== undefined ? { costUsd } : {}),
     };
+  }
+
+  private flushReadyContiguousToolCalls(out: StreamEvent[]): void {
+    while (this.pendingCalls.has(this.nextEmitIndex)) {
+      const tc = this.pendingCalls.get(this.nextEmitIndex)!;
+      let hasHigherIndex = false;
+      for (const k of this.pendingCalls.keys()) {
+        if (k > tc.index) {
+          hasHigherIndex = true;
+          break;
+        }
+      }
+      if (!hasHigherIndex || this.emittedIndices.has(tc.index)) break;
+      if (!tc.id || !isValidFunctionName(tc.name)) break;
+      const args = parseCompleteToolArgs(tc.args);
+      if (!args) break;
+      for (const part of this.thinkSplitter.finish()) {
+        out.push(part);
+      }
+      this.emittedIndices.add(tc.index);
+      this.nextEmitIndex += 1;
+      out.push({
+        type: 'tool-call',
+        call: {
+          id: tc.id,
+          name: tc.name,
+          arguments: args,
+          ...(tc.extraContent ? { extraContent: tc.extraContent } : {}),
+        },
+      });
+    }
+  }
+
+  private flushTerminalToolCalls(out: StreamEvent[]): void {
+    const sorted = [...this.pendingCalls.values()].sort((a, b) => a.index - b.index);
+    let flushedSplitter = false;
+    for (const tc of sorted) {
+      if (this.emittedIndices.has(tc.index)) continue;
+      const args = this.finishReason === 'length' ? parseCompleteToolArgs(tc.args) : parseToolArgs(tc.args);
+      if (!args) continue;
+      if (!isValidFunctionName(tc.name)) {
+        throw new ProviderError('Model response included an invalid function name', 502, false, this.providerId);
+      }
+      if (!flushedSplitter) {
+        for (const part of this.thinkSplitter.finish()) {
+          out.push(part);
+        }
+        flushedSplitter = true;
+      }
+      this.emittedIndices.add(tc.index);
+      out.push({
+        type: 'tool-call',
+        call: {
+          id: tc.id || makeCallId(),
+          name: tc.name,
+          arguments: args,
+          ...(tc.extraContent ? { extraContent: tc.extraContent } : {}),
+        },
+      });
+    }
   }
 
   push(ev: SseEvent): StreamEvent[] {
@@ -446,6 +508,13 @@ class OpenAiChatDecoder implements StreamDecoder {
         }
 
         if (Array.isArray(delta.tool_calls) && delta.tool_calls.length > 0) {
+          const nextSlot = () => {
+            let max = -1;
+            for (const k of this.pendingCalls.keys()) {
+              if (k > max) max = k;
+            }
+            return max + 1;
+          };
           for (const item of delta.tool_calls) {
             if (!item || typeof item !== 'object') continue;
             const tc = item as Record<string, unknown>;
@@ -454,11 +523,11 @@ class OpenAiChatDecoder implements StreamDecoder {
             if (idx < 0) {
               // When index is omitted (e.g., Gemini OpenAI-compat), match by id or allocate a new slot.
               const byId = incomingId ? [...this.pendingCalls.values()].find((p) => p.id === incomingId) : undefined;
-              idx = byId ? byId.index : this.pendingCalls.size;
+              idx = byId ? byId.index : nextSlot();
             } else {
               const existing = this.pendingCalls.get(idx);
               if (existing && incomingId && existing.id && existing.id !== incomingId) {
-                idx = this.pendingCalls.size;
+                idx = nextSlot();
               }
             }
             let acc = this.pendingCalls.get(idx);
@@ -487,11 +556,15 @@ class OpenAiChatDecoder implements StreamDecoder {
               this.pendingToolCallStartName = acc.name;
             }
           }
+          if (this.finishReason === undefined || this.finishReason === null) {
+            this.flushReadyContiguousToolCalls(out);
+          }
         }
       }
 
       if (choice.finish_reason !== undefined && choice.finish_reason !== null) {
         this.finishReason = choice.finish_reason;
+        this.flushTerminalToolCalls(out);
       }
     }
 
@@ -505,26 +578,9 @@ class OpenAiChatDecoder implements StreamDecoder {
   }
 
   finish(): { events: StreamEvent[]; stopReason: DoneReason } {
-    const sorted = [...this.pendingCalls.values()].sort((a, b) => a.index - b.index);
     const events: StreamEvent[] = [...this.thinkSplitter.finish()];
-    let hasToolCalls = false;
-    for (const tc of sorted) {
-      const args = this.finishReason === 'length' ? parseCompleteToolArgs(tc.args) : parseToolArgs(tc.args);
-      if (!args) continue;
-      if (!isValidFunctionName(tc.name)) {
-        throw new ProviderError('Model response included an invalid function name', 502, false, this.providerId);
-      }
-      hasToolCalls = true;
-      events.push({
-        type: 'tool-call',
-        call: {
-          id: tc.id || makeCallId(),
-          name: tc.name,
-          arguments: args,
-          ...(tc.extraContent ? { extraContent: tc.extraContent } : {}),
-        },
-      });
-    }
+    this.flushTerminalToolCalls(events);
+    const hasToolCalls = this.emittedIndices.size > 0;
     if (this.pendingUsage) {
       events.push({ type: 'usage', usage: this.pendingUsage });
     }

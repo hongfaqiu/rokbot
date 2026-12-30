@@ -258,6 +258,28 @@ export async function runTurnSteps(deps: TurnStepsDeps, params: TurnSteps) {
         pendingDraft, dedupeContinuationPrefix: pendingDraft?.text,
         isOnboarding: turnOpts?.isOnboarding, isHiddenTurn: dedupeHiddenReplies, verifyingReply: retries.verifyingReply,
         hasRecentVisibleReply, isDuplicateHiddenReply,
+        onFirstSignal: !isHiddenTurn && !retries.verifyingReply
+          ? (kind, toolName) => {
+              deps.bus.publish(
+                'transcript',
+                {
+                  type: 'appended',
+                  agentId: convId,
+                  entry: {
+                    kind: 'tool-progress',
+                    id: `prog-${requestId}-${turnState.stepIndex}`,
+                    requestId,
+                    phase: kind,
+                    ...(toolName ? { toolName } : {}),
+                    ephemeral: true,
+                    streaming: true,
+                    timestampMs: Date.now(),
+                  },
+                },
+                { ownerUserId: conversation.ownerUserId, agentId: convId },
+              );
+            }
+          : undefined,
       });
       const usage = createStepUsage(deps, {
         convId, userId, requestId, botId: speaker.id, stepIndex: turnState.stepIndex, stepStartMs,
@@ -334,6 +356,7 @@ export async function runTurnSteps(deps: TurnStepsDeps, params: TurnSteps) {
             signal: stepSignal,
             retryBudget: isHiddenTurn ? 'background' : 'interactive',
             onToolCallStart: (name) => stream.onToolCallStart(name),
+            onSpeculativeToolsReset: () => stream.resetSpeculativeTools(),
             onRetryDelay: ({ attempt, delayMs, status }) => {
               if (isHiddenTurn) return;
               const cur = deps.db.getAgentRecord(convId);
@@ -453,6 +476,9 @@ export async function runTurnSteps(deps: TurnStepsDeps, params: TurnSteps) {
         if (!stream.loopDetected) {
           if (!signal.aborted && !pivoted) {
             retries.finalizePartialDraftOnFailure(stream);
+            if (!stream.stopReason && !hasVisibleText(stream.reply.draft.text)) {
+              stream.resetSpeculativeTools();
+            }
           }
           if (signal.aborted || hasVisibleText(stream.reply.draft.text) || stream.toolCalls.length) {
             if (!signal.aborted) turnState.recordAbandonedStep(message);

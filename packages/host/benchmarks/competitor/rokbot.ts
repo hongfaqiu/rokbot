@@ -97,26 +97,33 @@ export async function observeProvider(
     if (event.type === 'message_stop' && !event.usage) return;
     const modelEvent = apiFormat === 'anthropic'
       ? event.type === 'message_start' || event.type === 'content_block_start' || event.type === 'content_block_delta'
-      : Array.isArray(event.choices) && event.choices.length > 0;
+      : apiFormat === 'openai-responses'
+        ? typeof event.type === 'string' && event.type.startsWith('response.')
+        : Array.isArray(event.choices) && event.choices.length > 0;
     if (turn.firstVisibleTextMs == null && modelEvent) {
       const ms = Math.max(0, Date.now() - turn.startedAtMs);
       turn.firstEventMs ??= ms;
       if (hasVisibleSseDelta(event, splitter)) turn.firstVisibleTextMs = ms;
     }
     const message = event.message as Record<string, unknown> | undefined;
-    const usage = (event.usage ?? message?.usage) as Record<string, unknown> | undefined;
+    const responseObj = event.response as Record<string, unknown> | undefined;
+    const usage = (event.usage ?? message?.usage ?? responseObj?.usage) as Record<string, unknown> | undefined;
     if (!usage) continue;
     // Anthropic splits input and output across message_start and message_delta.
     // Repeated counters are cumulative within a request, never additive.
-    const details = usage.prompt_tokens_details as Record<string, unknown> | undefined;
+    const details = (usage.prompt_tokens_details ?? usage.input_tokens_details) as Record<string, unknown> | undefined;
     wire.providerCachedTokens = count(usage.cache_read_input_tokens ??
       usage.prompt_cache_hit_tokens ?? details?.cached_tokens) ?? wire.providerCachedTokens;
     wire.providerWriteTokens = count(usage.cache_creation_input_tokens ??
       details?.cache_creation_tokens ?? details?.cache_write_tokens) ?? wire.providerWriteTokens;
-    rawInput = count(apiFormat === 'anthropic' ? usage.input_tokens : usage.prompt_tokens) ?? rawInput;
+    rawInput = count(apiFormat === 'anthropic'
+      ? usage.input_tokens
+      : apiFormat === 'openai-responses'
+        ? (usage.input_tokens ?? usage.prompt_tokens)
+        : usage.prompt_tokens) ?? rawInput;
     if (rawInput != null) {
       // Match Host normalization for compatible relays reporting uncached-only
-      // prompt_tokens alongside a larger cache read count.
+      // prompt_tokens / input_tokens alongside a larger cache read count.
       const read = wire.providerCachedTokens ?? 0;
       wire.providerPromptTokens = apiFormat === 'anthropic' || read > rawInput
         ? rawInput + read + (wire.providerWriteTokens ?? 0) : rawInput;
@@ -124,7 +131,7 @@ export async function observeProvider(
     wire.providerOutputTokens = count(usage.completion_tokens ?? usage.output_tokens) ?? wire.providerOutputTokens;
     wire.providerReasoningTokens = reasoningCount(usage) ?? wire.providerReasoningTokens;
     wire.providerCostUsd = extractReportedUsageCostUsd(usage) ?? wire.providerCostUsd;
-    if (event.type === 'message_stop') return;
+    if (event.type === 'message_stop' || event.type === 'response.completed' || event.type === 'response.incomplete') return;
   }
 }
 
@@ -214,7 +221,8 @@ export function parseRokbotTurn({
       end ? 'HOST_TURN_ERROR' : 'INCOMPLETE_STREAM',
     text: bubbles.at(-1) ?? '', transcript: transcript.join('\n'), sessionId: agentId,
     model: first?.model,
-    apiFormat: apiFormat ?? (first ? first.path?.endsWith('/messages') ? 'anthropic' : 'openai' : null),
+    apiFormat: apiFormat ?? (first ? first.path?.endsWith('/messages') ? 'anthropic'
+      : first.path?.endsWith('/responses') ? 'openai-responses' : 'openai' : null),
     elapsedMs: Math.max(0, endedAtMs - startedAtMs), firstProgressMs, ttftMs,
     phase, connectStartMs, headersReceivedMs, cliInitMs: null, firstEventMs, firstToolMs, firstVisibleTextMs,
     toolCalls: calls.size, steps: wire?.length ?? null,
@@ -416,7 +424,9 @@ export async function createRokbotRunner(
       signal.throwIfAborted();
       if (options.mock) mock = await startMockLlmServer({ reasoningTokens: 0 });
       const provider = mock?.url ?? checkedBase(options.providerBaseUrl!);
-      const endpoint = apiFormat === 'anthropic' ? buildAnthropicMessagesUrl(provider) : provider + '/chat/completions';
+      const endpoint = apiFormat === 'anthropic' ? buildAnthropicMessagesUrl(provider)
+        : apiFormat === 'openai-responses' ? provider + '/responses'
+          : provider + '/chat/completions';
       const key = mock ? undefined : options.providerKeyEnv && getProviderKey(options.providerKeyEnv);
       // Reject malformed header values here: a Headers error can echo the raw value.
       if (!mock && (!options.model || !key || /[^\x20-\x7e]/.test(key))) throw new Error('MISSING_PROVIDER_CONFIG');
@@ -435,7 +445,7 @@ export async function createRokbotRunner(
           if (key) {
             if (apiFormat === 'anthropic') headers.set('x-api-key', key);
             // Anthropic on OpenRouter also supplies a placeholder bearer header.
-            if (apiFormat === 'openai' || headers.has('authorization')) headers.set('Authorization', `Bearer ${key}`);
+            if (apiFormat !== 'anthropic' || headers.has('authorization')) headers.set('Authorization', `Bearer ${key}`);
           }
           // Bind the response to its own request before awaiting any I/O.
           // Concurrent loopback requests can otherwise observe the same index.
@@ -670,7 +680,9 @@ export async function createSharedRokbotHost(
   const apiFormat = options.apiFormat ?? 'openai';
   if (!options.providerBaseUrl) throw new Error('MISSING_PROVIDER_CONFIG');
   const provider = checkedBase(options.providerBaseUrl);
-  const endpoint = apiFormat === 'anthropic' ? buildAnthropicMessagesUrl(provider) : provider + '/chat/completions';
+  const endpoint = apiFormat === 'anthropic' ? buildAnthropicMessagesUrl(provider)
+    : apiFormat === 'openai-responses' ? provider + '/responses'
+      : provider + '/chat/completions';
   const key = options.providerKeyEnv && getProviderKey(options.providerKeyEnv);
   if (!options.model || !key || /[^\x20-\x7e]/.test(key)) throw new Error('MISSING_PROVIDER_CONFIG');
   const model = options.model;
@@ -705,7 +717,7 @@ export async function createSharedRokbotHost(
         if (url !== endpoint) throw new Error('UNEXPECTED_REQUEST');
         const headers = new Headers(init.headers);
         if (apiFormat === 'anthropic') headers.set('x-api-key', key);
-        if (apiFormat === 'openai' || headers.has('authorization')) headers.set('Authorization', `Bearer ${key}`);
+        if (apiFormat !== 'anthropic' || headers.has('authorization')) headers.set('Authorization', `Bearer ${key}`);
         const aid = agentScope.getStore();
         const tracker = aid ? trackers.get(aid) : undefined;
         const turn = aid ? activeTurns.get(aid) : undefined;

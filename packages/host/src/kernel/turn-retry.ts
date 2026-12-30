@@ -275,12 +275,30 @@ export function createTurnRetries(deps: TurnRetryDeps, params: {
       duplicateHiddenReply ||
       (Boolean(turnOpts?.isOnboarding) && delivery.toolDeliveries > 0) ||
       isSilentSentinelText(raw, silentSentinelOpts);
+    const willPhantomRemove =
+      !stepLoopDetected &&
+      !signal.aborted &&
+      toolCalls.length === 0 &&
+      !willRetryLength &&
+      !suppressTrailingText &&
+      !isSilenceAllowedTurn &&
+      !deps.isDemoLlmMode() &&
+      hasVisibleText(raw) &&
+      !deps.listSubagents(convId).some((s) => s.status === 'running') &&
+      !deps.backgroundJobs.listJobs(convId).some((j) => j.status === 'running') &&
+      ((phantomDispatchRetries === 0 &&
+        turnToolNamesUsed.length === 0 &&
+        delivery.explicitDeliveries === 0 &&
+        detectPhantomDispatchText(raw)) ||
+        (!unbackedPromiseNudged &&
+          promisesLaterReport(raw) &&
+          !schedulesFutureWork(turnToolNamesUsed)));
     if (willRetryLength) {
       if (!suppressTrailingText) pendingDraft = reply.draft;
       else if (reply.draft.entryId) reply.remove();
     } else if (suppressTrailingText) {
       reply.remove();
-    } else {
+    } else if (!willPhantomRemove) {
       reply.finalize();
     }
 
@@ -371,6 +389,10 @@ export function createTurnRetries(deps: TurnRetryDeps, params: {
       !deps.backgroundJobs.listJobs(convId).some((j) => j.status === 'running')
     ) {
       unbackedPromiseNudged = true;
+      if (textEntryId) {
+        reply.remove();
+        delivery.visible = false;
+      }
       messages.push({ role: 'assistant', content: textAccum });
       addReminder({
         role: 'user',
