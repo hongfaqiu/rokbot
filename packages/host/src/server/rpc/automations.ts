@@ -23,11 +23,11 @@ type AutomationCall = RpcCall<{ scheduler: AutomationScheduler }>;
 export function getAgentAutomations({ deps, method, args, auth }: AutomationCall): unknown {
   const id = str(args, 'id', method, { min: 1 });
   deps.auth.assertAgentAccess(auth, id);
-  return deps.scheduler.listForAgent(id);
+  return deps.scheduler.listForAgent(id, { includePlugin: args.includePlugin === true });
 }
 
-export function listAllAutomations({ deps, auth }: AutomationCall): unknown {
-  return deps.scheduler.listAll(auth.user.id);
+export function listAllAutomations({ deps, args, auth }: AutomationCall): unknown {
+  return deps.scheduler.listAll(auth.user.id, { includePlugin: args.includePlugin === true });
 }
 
 export function createAgentAutomation({ deps, method, args, auth }: AutomationCall): unknown {

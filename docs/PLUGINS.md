@@ -99,3 +99,20 @@ Host（`packages/host/src/plugins/types.ts`）与 Desktop（`desktop/src/main/pl
 - 权限 `state:read` / `state:write`（兼容对象格式 `permissions: { state: 'read' | 'write' | true }`），缺权限 fail-closed。
 - 沙箱 iframe `postMessage` 桥接（`rokbot:plugin:request` / `rokbot:plugin:response`），第三方抽屉 iframe 使用 `sandbox="allow-scripts allow-forms"`（无 `allow-same-origin`），父窗口严格校验 `event.source` 并强制绑定 `pluginId`。
 - 零代码参考示例：`plugins/agent-notes/`（`apiVersion: 3`，纯声明式清单 + 沙箱 UI）。
+
+## Phase 2：事件投递、Webhook 路由与插件定时器
+
+- **事件投递**：`POST /local/plugins/:id/events`（`{ event, agentId?, data? }`），严格校验 `manifest.events` 声明与 `agentId` 访问权限，投递至 `PluginTriggerEngine`。
+- **入站 Webhook 显式绑定**：管理员在 `POST /admin/api/webhooks` 可绑定 `pluginId` 与可选 `pluginEvent`；触发时按 `manifest.events` 校验并路由到 `PluginTriggerEngine`。
+- **插件定时器（`trigger_type='plugin'`）**：
+  - 权限：`schedules:read` / `schedules:write`（或对象格式 `schedules: 'read' | 'write' | true`），每插件每用户上限 **50** 条活跃定时器。
+  - REST 接口：`GET / POST /local/plugins/:id/schedules`、`DELETE /local/plugins/:id/schedules/:scheduleId`。
+  - 声明式 Handler：`schedule.create`、`schedule.list`、`schedule.cancel`（`schedule.list` 默认 `readOnlyHint: true`，其余为 `false`）。
+  - 兼容策略：常规 Routines 列表默认隐藏 `trigger_type='plugin'`，传入 `includePlugin=1` 可查看。
+  - 零代码参考插件：`plugins/rokbot-schedule/rokbot-plugin.json`。
+
+### Desktop `CuaRelay` 插件工具通道
+
+- 桌面端在 `POST /local/computers/register` 时上报已加载插件的 `pluginTools`（持久化于 `registered_computers.plugin_tools_json`，每台设备最多 128 个工具）。
+- Host 侧严格按设备归属用户暴露工具，默认非只读工具走 `ask` 审批（`readOnlyHint: true` 默认 `allow`）。
+- Bot 调用时通过 `CuaRelay.dispatchPluginCommand()` 下发 `plugin_command`（即使桌面端关闭了 CUA 屏幕操控也可正常工作），经 `/local/computers/:id/cua/pending` 与 `/cua/result` 往返返回。

@@ -167,6 +167,11 @@ export type PluginDeclarativeStateOp =
   | 'state.append'
   | 'state.remove_item';
 
+export type PluginDeclarativeScheduleOp =
+  | 'schedule.create'
+  | 'schedule.list'
+  | 'schedule.cancel';
+
 export interface PluginDeclarativeStateHandler {
   op: PluginDeclarativeStateOp;
   key?: string;
@@ -175,10 +180,26 @@ export interface PluginDeclarativeStateHandler {
   maxItems?: number;
 }
 
+export interface PluginDeclarativeScheduleHandler {
+  op: PluginDeclarativeScheduleOp;
+  nameField?: string;
+  cronField?: string;
+  runAtField?: string;
+  dueAtField?: string;
+  timeZoneField?: string;
+  idField?: string;
+  payloadFields?: string[];
+  autoRegisterTrigger?: boolean;
+}
+
+export type PluginDeclarativeHandler =
+  | PluginDeclarativeStateHandler
+  | PluginDeclarativeScheduleHandler;
+
 export interface PluginActionDef {
   id: string;
   title?: I18nText;
-  handler?: PluginDeclarativeStateHandler;
+  handler?: PluginDeclarativeHandler;
   openPanel?: boolean;
 }
 
@@ -187,7 +208,7 @@ export interface PluginToolDef {
   description: string;
   parameters: Record<string, unknown>;
   readOnlyHint?: boolean;
-  handler?: PluginDeclarativeStateHandler;
+  handler?: PluginDeclarativeHandler;
 }
 
 export interface PluginSlashCommandDef {
@@ -341,6 +362,8 @@ export interface NormalizedPluginPermissions {
   shell: boolean;
   stateRead?: boolean;
   stateWrite?: boolean;
+  schedulesRead?: boolean;
+  schedulesWrite?: boolean;
   hasExplicitNotifications?: boolean;
 }
 
@@ -419,6 +442,8 @@ export function normalizePluginPermissions(
     const notifications = scopes.includes('notifications');
     const stateWrite = scopes.includes('state:write');
     const stateRead = scopes.includes('state:read') || stateWrite;
+    const schedulesWrite = scopes.includes('schedules:write');
+    const schedulesRead = scopes.includes('schedules:read') || schedulesWrite;
     return {
       scopes,
       botWake: scopes.includes('bot:wake'),
@@ -428,6 +453,8 @@ export function normalizePluginPermissions(
       shell: scopes.includes('shell:exec'),
       ...(stateRead ? { stateRead: true } : {}),
       ...(stateWrite ? { stateWrite: true } : {}),
+      ...(schedulesRead ? { schedulesRead: true } : {}),
+      ...(schedulesWrite ? { schedulesWrite: true } : {}),
       ...(notifications ? { hasExplicitNotifications: true } : {}),
     };
   }
@@ -495,6 +522,13 @@ export function normalizePluginPermissions(
       stateWrite || rawState === 'read' || scopes.includes('state:read');
     if (stateRead) pushScope('state:read');
     if (stateWrite) pushScope('state:write');
+    const rawSchedules = obj.schedules;
+    const schedulesWrite =
+      rawSchedules === true || rawSchedules === 'write' || scopes.includes('schedules:write');
+    const schedulesRead =
+      schedulesWrite || rawSchedules === 'read' || scopes.includes('schedules:read');
+    if (schedulesRead) pushScope('schedules:read');
+    if (schedulesWrite) pushScope('schedules:write');
     return {
       scopes,
       botWake,
@@ -504,6 +538,8 @@ export function normalizePluginPermissions(
       shell,
       ...(stateRead ? { stateRead: true } : {}),
       ...(stateWrite ? { stateWrite: true } : {}),
+      ...(schedulesRead ? { schedulesRead: true } : {}),
+      ...(schedulesWrite ? { schedulesWrite: true } : {}),
       ...(hasExplicitNotifications || notifications ? { hasExplicitNotifications } : {}),
     };
   }
@@ -558,6 +594,18 @@ export function canPluginWriteState(manifest?: PluginManifest | null): boolean {
   return perms.stateWrite === true;
 }
 
+export function canPluginReadSchedules(manifest?: PluginManifest | null): boolean {
+  if (!manifest) return false;
+  const perms = normalizePluginPermissions(manifest.permissions);
+  return perms.schedulesRead === true || perms.schedulesWrite === true;
+}
+
+export function canPluginWriteSchedules(manifest?: PluginManifest | null): boolean {
+  if (!manifest) return false;
+  const perms = normalizePluginPermissions(manifest.permissions);
+  return perms.schedulesWrite === true;
+}
+
 const VALID_STATE_OPS = new Set<PluginDeclarativeStateOp>([
   'state.get',
   'state.set',
@@ -567,15 +615,35 @@ const VALID_STATE_OPS = new Set<PluginDeclarativeStateOp>([
   'state.remove_item',
 ]);
 
-const READ_STATE_OPS = new Set<PluginDeclarativeStateOp>(['state.get', 'state.list']);
+const VALID_SCHEDULE_OPS = new Set<PluginDeclarativeScheduleOp>([
+  'schedule.create',
+  'schedule.list',
+  'schedule.cancel',
+]);
 
-function parseDeclarativeStateHandler(raw: unknown, label: string): PluginDeclarativeStateHandler {
+const READ_DECLARATIVE_OPS = new Set<string>(['state.get', 'state.list', 'schedule.list']);
+
+function parseDeclarativeHandler(raw: unknown, label: string): PluginDeclarativeHandler {
   const hObj = asObject(raw, label);
-  const opRaw = requireNonEmptyString(hObj.op, `${label}.op`, 40) as PluginDeclarativeStateOp;
-  if (!VALID_STATE_OPS.has(opRaw)) {
+  const opRaw = requireNonEmptyString(hObj.op, `${label}.op`, 40);
+  if (VALID_SCHEDULE_OPS.has(opRaw as PluginDeclarativeScheduleOp)) {
+    const out: PluginDeclarativeScheduleHandler = { op: opRaw as PluginDeclarativeScheduleOp };
+    for (const k of ['nameField', 'cronField', 'runAtField', 'dueAtField', 'timeZoneField', 'idField'] as const) {
+      if (hObj[k] !== undefined) out[k] = requireNonEmptyString(hObj[k], `${label}.${k}`, 64);
+    }
+    if (hObj.payloadFields !== undefined) {
+      if (!Array.isArray(hObj.payloadFields)) throw badRequest(`${label}.payloadFields must be an array`);
+      out.payloadFields = hObj.payloadFields.map((f, idx) => requireNonEmptyString(f, `${label}.payloadFields[${idx}]`, 64));
+    }
+    if (typeof hObj.autoRegisterTrigger === 'boolean') {
+      out.autoRegisterTrigger = hObj.autoRegisterTrigger;
+    }
+    return out;
+  }
+  if (!VALID_STATE_OPS.has(opRaw as PluginDeclarativeStateOp)) {
     throw badRequest(`${label}.op invalid: ${String(opRaw)}`);
   }
-  const out: PluginDeclarativeStateHandler = { op: opRaw };
+  const out: PluginDeclarativeStateHandler = { op: opRaw as PluginDeclarativeStateOp };
   if (hObj.key !== undefined) {
     out.key = requireNonEmptyString(hObj.key, `${label}.key`, 128);
   }
@@ -1032,10 +1100,10 @@ export function validatePluginManifest(raw: unknown, opts: { allowBuiltinId?: bo
             : { type: 'object', properties: {} };
       const handler =
         tObj.handler !== undefined
-          ? parseDeclarativeStateHandler(tObj.handler, `manifest.tools[${idx}].handler`)
+          ? parseDeclarativeHandler(tObj.handler, `manifest.tools[${idx}].handler`)
           : undefined;
       const resolvedReadOnlyHint = handler
-        ? READ_STATE_OPS.has(handler.op)
+        ? READ_DECLARATIVE_OPS.has(handler.op)
           ? (typeof tObj.readOnlyHint === 'boolean' ? tObj.readOnlyHint : true)
           : false
         : typeof tObj.readOnlyHint === 'boolean'
@@ -1062,7 +1130,7 @@ export function validatePluginManifest(raw: unknown, opts: { allowBuiltinId?: bo
         out.title = parseI18nText(aObj.title, `manifest.actions[${idx}].title`, 120);
       }
       if (aObj.handler !== undefined) {
-        out.handler = parseDeclarativeStateHandler(aObj.handler, `manifest.actions[${idx}].handler`);
+        out.handler = parseDeclarativeHandler(aObj.handler, `manifest.actions[${idx}].handler`);
       }
       if (typeof aObj.openPanel === 'boolean') {
         out.openPanel = aObj.openPanel;

@@ -84,6 +84,7 @@ export interface PluginManifestV1 {
     botWake?: boolean;
     notifications?: boolean;
     state?: boolean | 'read' | 'write';
+    schedules?: boolean | 'read' | 'write';
   };
   events?: string[];
   promptInstructions?: string | Record<string, string>;
@@ -101,6 +102,7 @@ export interface PluginToolDef {
   namespacedName: string;
   description: string;
   inputSchema: Record<string, unknown>;
+  readOnlyHint?: boolean;
   run?: (input: unknown, ctx?: unknown) => Promise<unknown> | unknown;
 }
 
@@ -496,6 +498,7 @@ export class PluginHost {
               toolObj.inputSchema && typeof toolObj.inputSchema === 'object'
                 ? (toolObj.inputSchema as Record<string, unknown>)
                 : { type: 'object', properties: {} },
+            ...(typeof toolObj.readOnlyHint === 'boolean' ? { readOnlyHint: toolObj.readOnlyHint } : {}),
             run: typeof toolObj.run === 'function' ? (toolObj.run as PluginToolDef['run']) : undefined,
           };
           tools.push(def);
@@ -790,7 +793,7 @@ export class PluginHost {
     name: string | Record<string, string>;
     description: string | Record<string, string>;
     slot: string;
-    tools: Array<{ name: string; namespacedName: string; description: string; inputSchema: Record<string, unknown> }>;
+    tools: Array<{ name: string; namespacedName: string; description: string; inputSchema: Record<string, unknown>; readOnlyHint?: boolean }>;
     actions: PluginActionDef[];
   }> {
     return Array.from(this.loaded.values()).map((p) => ({
@@ -804,6 +807,7 @@ export class PluginHost {
         namespacedName: t.namespacedName,
         description: t.description,
         inputSchema: t.inputSchema,
+        ...(t.readOnlyHint === true ? { readOnlyHint: true } : {}),
       })),
       actions: p.manifest.actions ?? [],
     }));

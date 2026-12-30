@@ -1,6 +1,7 @@
 import path from 'node:path';
 import { parseAcceptLanguageHeader } from '@rokbot/protocol';
 import { deliverOutboundWebhook } from '../../../kernel/kernel.js';
+import { getPluginEngine } from '../../../plugins/engine.js';
 import { badRequest, forbidden, HttpError, notFound, readJson, sendJson } from '../../../util/http.js';
 import {
   DEFAULT_SUGGESTIONS_SETTINGS,
@@ -18,7 +19,7 @@ export async function handleAdminWebhooksNetworkUpdatesRoutes(ctx: AdminRouteCon
     const ownedAgentIds = new Set(deps.db.listOwnedAgentRecords(auth.user.id).map((a) => a.id));
     const rows = (
       deps.db.db
-        .prepare('SELECT id, agent_id, automation_id, name, direction, target_url, events_json, enabled, last_delivery_at_ms, last_status, created_at_ms FROM webhooks ORDER BY created_at_ms DESC')
+        .prepare('SELECT id, agent_id, automation_id, name, direction, target_url, events_json, plugin_id, plugin_event, enabled, last_delivery_at_ms, last_status, created_at_ms FROM webhooks ORDER BY created_at_ms DESC')
         .all() as Record<string, unknown>[]
     ).filter((w) => w.agent_id == null || ownedAgentIds.has(String(w.agent_id)));
     sendJson(res, 200, { ok: true, webhooks: rows });
@@ -42,10 +43,24 @@ export async function handleAdminWebhooksNetworkUpdatesRoutes(ctx: AdminRouteCon
     const eventsJson = Array.isArray(body.events)
       ? JSON.stringify(body.events.map(String))
       : JSON.stringify(['*']);
+    const pluginId = typeof body.pluginId === 'string' && body.pluginId.trim() ? body.pluginId.trim().toLowerCase() : null;
+    const pluginEvent = typeof body.pluginEvent === 'string' && body.pluginEvent.trim() ? body.pluginEvent.trim() : null;
+    if (pluginId) {
+      const plugin = getPluginEngine(deps.db).getInstalled(pluginId);
+      if (!plugin) {
+        throw badRequest(`unknown pluginId: ${pluginId}`);
+      }
+      if (pluginEvent) {
+        const declared = plugin.manifest?.events ?? [];
+        if (!declared.includes(pluginEvent) && !declared.includes('*')) {
+          throw badRequest(`plugin "${pluginId}" does not declare event "${pluginEvent}"`);
+        }
+      }
+    }
     deps.db.db
-      .prepare('INSERT INTO webhooks (id, agent_id, name, direction, target_url, events_json, secret, enabled, created_at_ms) VALUES (?, ?, ?, ?, ?, ?, ?, 1, ?)')
-      .run(id, agentId, name, direction, targetUrl, eventsJson, secret, Date.now());
-    sendJson(res, 201, { ok: true, id, secret });
+      .prepare('INSERT INTO webhooks (id, agent_id, owner_user_id, name, direction, target_url, events_json, plugin_id, plugin_event, secret, enabled, created_at_ms) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?)')
+      .run(id, agentId, auth.user.id, name, direction, targetUrl, eventsJson, pluginId, pluginEvent, secret, Date.now());
+    sendJson(res, 201, { ok: true, id, secret, ...(pluginId ? { pluginId } : {}), ...(pluginEvent ? { pluginEvent } : {}) });
     return true;
   }
 
