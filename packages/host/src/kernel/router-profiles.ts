@@ -1,4 +1,4 @@
-import type { EffortLevel, ModelPricingPerMillion, ModelProfile, ModelRoutingConfig, SyncedModelEntry } from '@rokbot/protocol';
+import type { ContextMode, EffortLevel, ModelPricingPerMillion, ModelProfile, ModelRoutingConfig, SyncedModelEntry } from '@rokbot/protocol';
 import { HttpError } from '../util/http.js';
 import { resolveModelCapabilities } from './providers/model-policy.js';
 
@@ -55,7 +55,7 @@ export function resolveEffectiveProfileEfforts(
 export function configuredContextLimits(profile: {
   contextWindowTokens?: number;
   summaryThresholdTokens?: number;
-  contextMode?: 'auto' | 'manual';
+  contextMode?: ContextMode;
 }): { contextWindowTokens?: number; summaryThresholdTokens?: number } {
   const { contextWindowTokens: window, summaryThresholdTokens: threshold } = profile;
   const hasWindow = window !== undefined && window > 0;
@@ -72,7 +72,7 @@ export function patchModelProfile(
   patch: {
     contextWindowTokens?: number | null;
     summaryThresholdTokens?: number | null;
-    contextMode?: 'auto' | 'manual';
+    contextMode?: ContextMode;
     pricing?: ModelPricingPerMillion | null;
     resetPricing?: boolean;
     name?: string;
@@ -113,7 +113,7 @@ export function patchModelProfile(
       next.summaryThresholdTokens = Math.max(1_024, Math.floor(next.contextWindowTokens * 0.75));
     }
   }
-  if (patch.contextMode === 'auto' || patch.contextMode === 'manual') {
+  if (patch.contextMode === 'inherit' || patch.contextMode === 'auto' || patch.contextMode === 'manual') {
     next.contextMode = patch.contextMode;
   }
   if (patch.resetPricing || patch.pricing === null) {

@@ -118,7 +118,7 @@ export async function handleAdminModelsCoreRoutes(ctx: AdminRouteContext): Promi
     if (body.summaryThresholdTokens === null || typeof body.summaryThresholdTokens === 'number') {
       patch.summaryThresholdTokens = body.summaryThresholdTokens;
     }
-    if (body.contextMode === 'auto' || body.contextMode === 'manual') {
+    if (body.contextMode === 'inherit' || body.contextMode === 'auto' || body.contextMode === 'manual') {
       patch.contextMode = body.contextMode;
     }
     if (body.resetPricing === true || body.pricing === null) {

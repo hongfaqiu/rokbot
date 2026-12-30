@@ -117,7 +117,7 @@ export function prepareStepRequest(deps: StepRequestDeps, params: ToolInteractio
     model: 'rokbot-demo-1',
     effort: activeCandidate?.effort ?? 'default',
     contextWindowTokens: 128_000,
-    summaryThresholdTokens: autoCompactionThreshold(activeCandidate),
+    summaryThresholdTokens: autoCompactionThreshold(activeCandidate, deps.router.getCompactionDefaults?.()),
   };
 
   // Two-phase KV-cache-preserving batch pruning + historical image eviction/optional compression.
