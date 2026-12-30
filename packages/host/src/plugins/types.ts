@@ -303,9 +303,178 @@ export interface PluginMemoryProviderDef {
   };
 }
 
+export type PluginFilesystemPermission = 'none' | 'workspace' | 'profile' | 'read-daemon';
+
+export interface NormalizedPluginPermissions {
+  scopes: string[];
+  botWake: boolean;
+  notifications: boolean;
+  network: string[];
+  filesystem: PluginFilesystemPermission;
+  shell: boolean;
+  hasExplicitNotifications?: boolean;
+}
+
+const NETWORK_SCOPE_VALUES = new Set(['local', 'loopback', 'lan', 'tailcat']);
+const CONTROL_CHAR_RE = /[\x00-\x1f\x7f]/;
+const DANGEROUS_SCHEMA_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
+
+function validateNetworkPermissionEntry(raw: string, label: string, strict: boolean): string | null {
+  const trimmed = raw.trim();
+  if (!trimmed) return null;
+  const lower = trimmed.toLowerCase();
+  if (NETWORK_SCOPE_VALUES.has(lower)) return lower;
+  let parsed: URL;
+  try {
+    parsed = new URL(trimmed);
+  } catch {
+    if (strict) throw badRequest(`${label} must be a valid https URL, loopback http URL, or scope (local/loopback/lan/tailcat)`);
+    return null;
+  }
+  const isLoopbackHttp =
+    parsed.protocol === 'http:' &&
+    (parsed.hostname === '127.0.0.1' || parsed.hostname === 'localhost' || parsed.hostname === '[::1]');
+  if (parsed.protocol !== 'https:' && !isLoopbackHttp) {
+    if (strict) throw badRequest(`${label} must use https:, loopback http:, or scope (local/loopback/lan/tailcat)`);
+    return null;
+  }
+  return parsed.origin;
+}
+
+/**
+ * Normalize either Host string[] scopes or Desktop object permissions into a unified shape.
+ */
+export function normalizePluginPermissions(
+  raw: unknown,
+  opts: { strict?: boolean } = {},
+): NormalizedPluginPermissions {
+  const strict = opts.strict === true;
+  const empty: NormalizedPluginPermissions = {
+    scopes: [],
+    botWake: false,
+    notifications: false,
+    network: [],
+    filesystem: 'none',
+    shell: false,
+  };
+  if (raw === undefined || raw === null) return empty;
+
+  const scopes: string[] = [];
+  const pushScope = (s: string) => {
+    const clean = s.trim();
+    if (!clean) return;
+    if (!scopes.includes(clean)) scopes.push(clean);
+  };
+
+  if (Array.isArray(raw)) {
+    for (let i = 0; i < raw.length; i += 1) {
+      const entry = raw[i];
+      if (typeof entry !== 'string') {
+        if (strict) throw badRequest(`manifest.permissions[${i}] must be a string`);
+        continue;
+      }
+      const trimmed = entry.trim();
+      if (!trimmed || trimmed.length > 80 || CONTROL_CHAR_RE.test(trimmed)) {
+        if (strict) throw badRequest(`manifest.permissions[${i}] must be a non-empty string (<= 80 chars, no control chars)`);
+        continue;
+      }
+      pushScope(trimmed);
+    }
+    const filesystem: PluginFilesystemPermission = scopes.includes('filesystem:read-daemon')
+      ? 'read-daemon'
+      : scopes.includes('filesystem:profile')
+        ? 'profile'
+        : scopes.includes('filesystem:workspace')
+          ? 'workspace'
+          : 'none';
+    const notifications = scopes.includes('notifications');
+    return {
+      scopes,
+      botWake: scopes.includes('bot:wake'),
+      notifications,
+      network: [],
+      filesystem,
+      shell: scopes.includes('shell:exec'),
+      ...(notifications ? { hasExplicitNotifications: true } : {}),
+    };
+  }
+
+  if (typeof raw === 'object') {
+    const obj = raw as Record<string, unknown>;
+    if (obj.scopes !== undefined) {
+      if (!Array.isArray(obj.scopes)) {
+        if (strict) throw badRequest('manifest.permissions.scopes must be an array');
+      } else {
+        for (let i = 0; i < obj.scopes.length; i += 1) {
+          const entry = obj.scopes[i];
+          if (typeof entry !== 'string') {
+            if (strict) throw badRequest(`manifest.permissions.scopes[${i}] must be a string`);
+            continue;
+          }
+          const trimmed = entry.trim();
+          if (!trimmed || trimmed.length > 80 || CONTROL_CHAR_RE.test(trimmed)) {
+            if (strict) throw badRequest(`manifest.permissions.scopes[${i}] must be a non-empty string (<= 80 chars, no control chars)`);
+            continue;
+          }
+          pushScope(trimmed);
+        }
+      }
+    }
+    const botWake = obj.botWake === true || scopes.includes('bot:wake');
+    if (botWake) pushScope('bot:wake');
+    const hasExplicitNotifications = Object.hasOwn(obj, 'notifications');
+    const notifications = obj.notifications === true || scopes.includes('notifications');
+    if (notifications) pushScope('notifications');
+    const network: string[] = [];
+    if (obj.network !== undefined) {
+      if (!Array.isArray(obj.network)) {
+        if (strict) throw badRequest('manifest.permissions.network must be an array');
+      } else {
+        for (let i = 0; i < Math.min(obj.network.length, 30); i += 1) {
+          const item = obj.network[i];
+          if (typeof item !== 'string') {
+            if (strict) throw badRequest(`manifest.permissions.network[${i}] must be a string`);
+            continue;
+          }
+          const valid = validateNetworkPermissionEntry(item, `manifest.permissions.network[${i}]`, strict);
+          if (valid && !network.includes(valid)) network.push(valid);
+        }
+      }
+    }
+    if (network.length > 0) pushScope('network:outbound');
+    const filesystem: PluginFilesystemPermission =
+      obj.filesystem === 'workspace' || obj.filesystem === 'profile' || obj.filesystem === 'read-daemon'
+        ? obj.filesystem
+        : scopes.includes('filesystem:read-daemon')
+          ? 'read-daemon'
+          : scopes.includes('filesystem:profile')
+            ? 'profile'
+            : scopes.includes('filesystem:workspace')
+              ? 'workspace'
+              : 'none';
+    if (filesystem !== 'none') pushScope(`filesystem:${filesystem}`);
+    const shell = obj.shell === true || scopes.includes('shell:exec');
+    if (shell) pushScope('shell:exec');
+    return {
+      scopes,
+      botWake,
+      notifications,
+      network,
+      filesystem,
+      shell,
+      ...(hasExplicitNotifications || notifications ? { hasExplicitNotifications } : {}),
+    };
+  }
+
+  if (strict) {
+    throw badRequest('manifest.permissions must be an array or permissions object');
+  }
+  return empty;
+}
+
 export interface PluginManifest {
   id: string;
-  apiVersion?: 1 | 2;
+  apiVersion?: 1 | 2 | 3;
   name: I18nText;
   description: I18nText;
   version: string;
@@ -639,13 +808,7 @@ export function validatePluginManifest(raw: unknown, opts: { allowBuiltinId?: bo
   }
   const icon = obj.icon !== undefined ? requireNonEmptyString(obj.icon, 'manifest.icon', 40) : 'puzzle';
 
-  const permissions: string[] = [];
-  if (obj.permissions !== undefined) {
-    if (!Array.isArray(obj.permissions)) throw badRequest('manifest.permissions must be an array');
-    for (let i = 0; i < obj.permissions.length; i += 1) {
-      permissions.push(requireNonEmptyString(obj.permissions[i], `manifest.permissions[${i}]`, 80));
-    }
-  }
+  const permissions = normalizePluginPermissions(obj.permissions, { strict: true }).scopes;
 
   let ui: PluginManifest['ui'];
   if (obj.ui !== undefined) {
@@ -748,8 +911,17 @@ export function validatePluginManifest(raw: unknown, opts: { allowBuiltinId?: bo
       }
       const desc = requireNonEmptyString(tObj.description, `manifest.tools[${idx}].description`, 400);
       const parameters =
-        tObj.parameters !== undefined ? asObject(tObj.parameters, `manifest.tools[${idx}].parameters`) : { type: 'object', properties: {} };
-      return { name: toolName, description: desc, parameters };
+        tObj.parameters !== undefined
+          ? asObject(tObj.parameters, `manifest.tools[${idx}].parameters`)
+          : tObj.inputSchema !== undefined
+            ? asObject(tObj.inputSchema, `manifest.tools[${idx}].inputSchema`)
+            : { type: 'object', properties: {} };
+      return {
+        name: toolName,
+        description: desc,
+        parameters,
+        ...(typeof tObj.readOnlyHint === 'boolean' ? { readOnlyHint: tObj.readOnlyHint } : {}),
+      };
     });
   }
 
@@ -779,37 +951,90 @@ export function validatePluginManifest(raw: unknown, opts: { allowBuiltinId?: bo
     });
   }
 
-  let configSchema: PluginConfigField[] | undefined;
-  if (obj.configSchema !== undefined) {
-    if (!Array.isArray(obj.configSchema)) throw badRequest('manifest.configSchema must be an array');
-    configSchema = obj.configSchema.map((rawField, idx) => {
-      const fObj = asObject(rawField, `manifest.configSchema[${idx}]`);
-      const key = requireNonEmptyString(fObj.key, `manifest.configSchema[${idx}].key`, 64);
-      const label = parseI18nText(fObj.label, `manifest.configSchema[${idx}].label`, 120);
+  const parseConfigFieldList = (rawList: unknown[], labelPrefix: string, defaultLabelFromKey = false): PluginConfigField[] =>
+    rawList.map((rawField, idx) => {
+      const fObj = asObject(rawField, `${labelPrefix}[${idx}]`);
+      const key = requireNonEmptyString(fObj.key, `${labelPrefix}[${idx}].key`, 64);
+      const label =
+        fObj.label !== undefined
+          ? parseI18nText(fObj.label, `${labelPrefix}[${idx}].label`, 120)
+          : defaultLabelFromKey
+            ? { zh: key, en: key }
+            : parseI18nText(fObj.label, `${labelPrefix}[${idx}].label`, 120);
       const type = String(fObj.type ?? 'string') as PluginConfigField['type'];
       if (type !== 'string' && type !== 'url' && type !== 'number' && type !== 'boolean' && type !== 'select') {
-        throw badRequest(`manifest.configSchema[${idx}].type invalid: ${type}`);
+        throw badRequest(`${labelPrefix}[${idx}].type invalid: ${type}`);
       }
       const field: PluginConfigField = { key, label, type };
       if (fObj.options !== undefined) {
-        if (!Array.isArray(fObj.options)) throw badRequest(`manifest.configSchema[${idx}].options must be array`);
-        field.options = fObj.options.map((o, oi) => requireNonEmptyString(o, `manifest.configSchema[${idx}].options[${oi}]`, 80));
+        if (!Array.isArray(fObj.options)) throw badRequest(`${labelPrefix}[${idx}].options must be array`);
+        field.options = fObj.options.map((o, oi) => requireNonEmptyString(o, `${labelPrefix}[${idx}].options[${oi}]`, 80));
       }
       if (fObj.defaultValue !== undefined) field.defaultValue = fObj.defaultValue;
       if (typeof fObj.placeholder === 'string') field.placeholder = fObj.placeholder.slice(0, 200);
       if (fObj.description !== undefined) {
         field.description = typeof fObj.description === 'string'
           ? fObj.description.slice(0, 400)
-          : parseI18nText(fObj.description, `manifest.configSchema[${idx}].description`, 400);
+          : parseI18nText(fObj.description, `${labelPrefix}[${idx}].description`, 400);
       }
       return field;
     });
+
+  let configSchema: PluginConfigField[] | undefined;
+  if (obj.configSchema !== undefined) {
+    if (!Array.isArray(obj.configSchema)) throw badRequest('manifest.configSchema must be an array');
+    configSchema = parseConfigFieldList(obj.configSchema, 'manifest.configSchema');
+  } else if (obj.settingsSchema !== undefined) {
+    if (Array.isArray(obj.settingsSchema)) {
+      configSchema = parseConfigFieldList(obj.settingsSchema, 'manifest.settingsSchema', true);
+    } else if (obj.settingsSchema && typeof obj.settingsSchema === 'object') {
+      const schemaObj = obj.settingsSchema as Record<string, unknown>;
+      if (schemaObj.properties && typeof schemaObj.properties === 'object' && !Array.isArray(schemaObj.properties)) {
+        const derived: PluginConfigField[] = [];
+        for (const [rawKey, rawProp] of Object.entries(schemaObj.properties as Record<string, unknown>)) {
+          const propKey = rawKey.trim();
+          if (!propKey || propKey.length > 64 || DANGEROUS_SCHEMA_KEYS.has(propKey)) continue;
+          if (!rawProp || typeof rawProp !== 'object' || Array.isArray(rawProp)) continue;
+          const pObj = rawProp as Record<string, unknown>;
+          const label =
+            pObj.title !== undefined
+              ? parseI18nText(pObj.title, `manifest.settingsSchema.properties.${propKey}.title`, 120)
+              : { zh: propKey, en: propKey };
+          const hasEnum = Array.isArray(pObj.enum) && pObj.enum.length > 0;
+          const rawType = typeof pObj.type === 'string' ? pObj.type : 'string';
+          const type: PluginConfigField['type'] = hasEnum
+            ? 'select'
+            : rawType === 'boolean' || rawType === 'number' || rawType === 'url'
+              ? rawType
+              : rawType === 'integer'
+                ? 'number'
+                : pObj.format === 'uri'
+                  ? 'url'
+                  : 'string';
+          const field: PluginConfigField = { key: propKey, label, type };
+          if (hasEnum) {
+            field.options = (pObj.enum as unknown[])
+              .map((o) => (typeof o === 'string' ? o.trim() : String(o)))
+              .filter((o) => o.length > 0 && o.length <= 80);
+          }
+          if (pObj.default !== undefined) field.defaultValue = pObj.default;
+          if (typeof pObj.placeholder === 'string') field.placeholder = pObj.placeholder.slice(0, 200);
+          if (pObj.description !== undefined) {
+            field.description = typeof pObj.description === 'string'
+              ? pObj.description.slice(0, 400)
+              : parseI18nText(pObj.description, `manifest.settingsSchema.properties.${propKey}.description`, 400);
+          }
+          derived.push(field);
+        }
+        configSchema = derived;
+      }
+    }
   }
 
-  let apiVersion: 1 | 2 | undefined;
+  let apiVersion: 1 | 2 | 3 | undefined;
   if (obj.apiVersion !== undefined) {
     const n = Number(obj.apiVersion);
-    if (n !== 1 && n !== 2) throw badRequest(`manifest.apiVersion must be 1 or 2`);
+    if (n !== 1 && n !== 2 && n !== 3) throw badRequest('manifest.apiVersion must be 1, 2, or 3');
     apiVersion = n;
   }
 

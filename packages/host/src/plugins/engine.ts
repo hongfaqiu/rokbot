@@ -163,6 +163,18 @@ export class PluginEngine {
 
   attachTriggerEngine(triggers: PluginTriggerEngine): void {
     this.triggers = triggers;
+    triggers.setPluginLookup((pluginId) => {
+      const rec = this.getInstalled(pluginId);
+      if (!rec) return null;
+      return {
+        id: rec.id,
+        enabled: rec.enabled,
+        thirdParty: rec.thirdParty,
+        source: rec.source,
+        permissions: rec.manifest?.permissions ?? rec.permissions,
+        events: rec.events ?? rec.manifest?.events,
+      };
+    });
   }
 
   attachMcpStore(store: McpStore): void {
