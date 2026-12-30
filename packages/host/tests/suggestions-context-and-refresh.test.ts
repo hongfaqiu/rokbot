@@ -4,7 +4,11 @@ import os from 'node:os';
 import path from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import { createHostServer } from '../src/server/app.js';
-import { suggestionsMemoryCache } from '../src/server/routes/local/helpers.js';
+import {
+  parseSuggestionArray,
+  sanitizeUserVoiceText,
+  suggestionsMemoryCache,
+} from '../src/server/routes/local/helpers.js';
 
 const tmpDirs: string[] = [];
 const cleanups: Array<() => Promise<void> | void> = [];
@@ -301,5 +305,29 @@ describe('Suggestions context tracking, quote hashing, prefetch dedupe, and refr
     const sugRes = await postSug({ agentId: 'main', locale: 'en' });
     expect(sugRes.status).toBe(200);
     expect(sugRes.json.displayStyle).toBe('strip');
+  });
+
+  it('rejects truncated JSON fragments in parseSuggestionArray and sanitizeUserVoiceText while keeping valid plain text', () => {
+    expect(parseSuggestionArray('["废纸篓里的我确认了，')).toEqual([]);
+    expect(parseSuggestionArray('```json\n["第一条", "未完成')).toEqual([]);
+    expect(parseSuggestionArray('["检查 [日志] 是否正常", "未完成')).toEqual([]);
+    expect(parseSuggestionArray('["第一条", "第二条", "第三条"]')).toEqual(['第一条', '第二条', '第三条']);
+    expect(parseSuggestionArray('- 第一条\n- 第二条\n- 第三条')).toEqual(['第一条', '第二条', '第三条']);
+
+    expect(sanitizeUserVoiceText('["废纸篓里的我确认了，')).toBe('');
+    expect(sanitizeUserVoiceText('查看 [日志] 详情')).toBe('查看 [日志] 详情');
+    expect(sanitizeUserVoiceText('解释 "timeout" 参数')).toBe('解释 "timeout" 参数');
+  });
+
+  it('falls back to smart suggestions when mock LLM returns truncated JSON', async () => {
+    const { postSug } = await setupServerWithMockLlm(() => '["废纸篓里的我确认了，');
+    const res = await postSug({ agentId: 'main', locale: 'zh-CN', refresh: true });
+    expect(res.status).toBe(200);
+    expect(res.json.source).toBe('fallback');
+    expect(Array.isArray(res.json.aiSuggestions)).toBe(true);
+    expect(res.json.aiSuggestions.length).toBeGreaterThan(0);
+    for (const s of res.json.aiSuggestions as string[]) {
+      expect(s.startsWith('["')).toBe(false);
+    }
   });
 });
