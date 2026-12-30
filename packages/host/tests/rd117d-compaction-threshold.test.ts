@@ -3,7 +3,7 @@ import { createIdleCompaction } from '../src/kernel/runtime-services.js';
 
 type CompactParams = { summaryThresholdTokens: number };
 
-function makeDeps(candidate: unknown) {
+function makeDeps(candidate: unknown, overrides: { getMinIdleMs?: (agentId: string) => number } = {}) {
   const compactIfNeeded = vi.fn(async (_p: CompactParams) => ({ compacted: true }));
   const scheduler = createIdleCompaction({
     db: {
@@ -21,6 +21,9 @@ function makeDeps(candidate: unknown) {
     invalidateSentPrefixState: () => {},
     compactIdleWorkersForAgent: async () => 0,
   } as never);
+  // createIdleCompaction 固定了 TTL 推导，长 TTL 场景需直接覆盖 handler。
+  const inner = scheduler as unknown as { handlers: Record<string, unknown> };
+  inner.handlers = { ...inner.handlers, ...overrides };
   return { compactIfNeeded, scheduler };
 }
 
@@ -92,5 +95,19 @@ describe('RD-117 D — idle compaction threshold: configured first, half-window 
     await above.scheduler.tick(Date.now());
     expect(above.compactIfNeeded).toHaveBeenCalledTimes(1);
     expect(above.compactIfNeeded.mock.calls[0]![0].summaryThresholdTokens).toBe(64_000);
+  });
+
+  it('unstubbed tick() still fires the emergency capPercent guard when idle is below the threshold TTL', async () => {
+    // 950k/1M = 95% >= capPercent(90) with a 40k threshold configured. Activity was only
+    // idleMs ago (past cfg.idleMs=5m, but well under getMinIdleMs TTL), so the threshold
+    // branch would return false — the emergency guard must still fire regardless.
+    const { compactIfNeeded, scheduler } = makeDeps(
+      { contextMode: 'auto', summaryThresholdTokens: 40_000, contextWindowTokens: 1_000_000 },
+      { getMinIdleMs: () => 65 * 60_000 },
+    );
+    scheduler.markActivity('a1', 950_000, Date.now() - 6 * 60_000);
+    await scheduler.tick(Date.now());
+    expect(compactIfNeeded).toHaveBeenCalledTimes(1);
+    expect(compactIfNeeded.mock.calls[0]![0].summaryThresholdTokens).toBe(40_000);
   });
 });
