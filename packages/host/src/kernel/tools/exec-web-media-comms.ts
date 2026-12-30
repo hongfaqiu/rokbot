@@ -669,9 +669,8 @@ export async function execWebMediaCommsTool(
         isHiddenTurn: opts?.isHiddenTurn,
         ...(typeof args.replyTo === 'string' && args.replyTo.trim() ? { replyTo: args.replyTo.trim() } : {}),
       });
-      const isKickoffEcho = (res as { suppressedKickoffEcho?: boolean }).suppressedKickoffEcho === true;
       return {
-        output: args.end_turn === true && !isKickoffEcho ? { ...res, endTurn: true } : res,
+        output: args.end_turn === true ? { ...res, endTurn: true } : res,
         isError: !res.ok,
       };
     }

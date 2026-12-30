@@ -252,16 +252,7 @@ export function createTurnRetries(deps: TurnRetryDeps, params: {
   ): 'retry' | 'stop' | 'tools' {
     const { reply, toolCalls, loopDetected: stepLoopDetected, stopReason: stepStopReason } = stream;
     const raw = reply.draft.text;
-    const isKickoffEchoSendToUser = (tc: { id?: string; name: string; arguments: Record<string, unknown> }): boolean => {
-      if (tc.name !== 'SendToUser') return false;
-      const out = tc.id ? opts?.toolResults?.get(tc.id) : undefined;
-      if (out?.suppressedKickoffEcho === true) return true;
-      const content = String(tc.arguments?.content ?? tc.arguments?.message ?? '');
-      return Boolean(content && delivery.isKickoffEcho(content));
-    };
-    const stepCallsSendToUser = toolCalls.some(
-      (tc) => tc.name === 'SendToUser' && !isKickoffEchoSendToUser(tc),
-    );
+    const stepCallsSendToUser = toolCalls.some((tc) => tc.name === 'SendToUser');
     const postExplicitDeliveryWithoutNewWork =
       delivery.explicitDeliveries > 0 &&
       !delivery.workAfterDelivery &&

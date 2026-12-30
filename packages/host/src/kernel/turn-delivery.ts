@@ -306,17 +306,13 @@ export class TurnDelivery {
   private lastInvisibleNudgeAtMs = 0;
   private stepBudgetWarningInjected = false;
   private readonly sentTexts: string[] = [];
-  private readonly kickoffTexts: string[] = [];
   private readonly voiceTranscripts: string[] = [];
-  private readonly visibleListeners = new Set<() => void>();
   private jobReports?: BackgroundJobReports;
   private endAfterBatch = false;
   toolDeliveries = 0;
   explicitDeliveries = 0;
   workAfterDelivery = false;
   visible = false;
-  streamingVisible = false;
-  inFlightKickoffSent = false;
 
   constructor(
     private readonly turns: TurnLifecycle,
@@ -329,21 +325,6 @@ export class TurnDelivery {
   get hasVoiceReply(): boolean { return this.voiceTranscripts.length > 0; }
   get shouldEndTurn(): boolean { return this.endAfterBatch && !this.workAfterDelivery; }
 
-  onVisible(listener: () => void): () => void {
-    this.visibleListeners.add(listener);
-    return () => { this.visibleListeners.delete(listener); };
-  }
-
-  private notifyVisible(): void {
-    for (const listener of [...this.visibleListeners]) {
-      try {
-        listener();
-      } catch {
-        // non-fatal listener error
-      }
-    }
-  }
-
   resetJobReports(): void { this.jobReports = undefined; }
   reportDelivered(step: number): void { this.jobReports?.delivered(step); }
 
@@ -354,10 +335,7 @@ export class TurnDelivery {
     this.explicitDeliveries = 0;
     this.workAfterDelivery = false;
     this.visible = false;
-    this.streamingVisible = false;
-    this.inFlightKickoffSent = false;
     this.sentTexts.length = 0;
-    this.kickoffTexts.length = 0;
     this.voiceTranscripts.length = 0;
     this.invisibleAckNudges = 0;
     this.lastInvisibleNudgeAtMs = 0;
@@ -370,26 +348,6 @@ export class TurnDelivery {
     this.visible = true;
     this.lastVisibleAtMs = Date.now();
     this.stepsSinceVisible = 0;
-    this.notifyVisible();
-  }
-
-  notifyStreamingVisible(): void {
-    this.streamingVisible = true;
-    this.notifyVisible();
-  }
-
-  clearStreamingVisible(): void {
-    this.streamingVisible = false;
-  }
-
-  recordInFlightKickoff(text: string): void {
-    this.inFlightKickoffSent = true;
-    this.visible = true;
-    this.lastVisibleAtMs = Date.now();
-    this.stepsSinceVisible = 0;
-    const norm = normalizeReplyTextForRecentDedupe(text);
-    if (norm) this.kickoffTexts.push(norm);
-    this.notifyVisible();
   }
 
   recordToolResult(tc: ToolCall, execRes: ToolExecutionResult): void {
@@ -397,9 +355,7 @@ export class TurnDelivery {
       execRes.output && typeof execRes.output === 'object' && !Array.isArray(execRes.output)
         ? (execRes.output as Record<string, unknown>)
         : undefined;
-    const suppressedSendToUser =
-      tc.name === 'SendToUser' &&
-      (outRec?.suppressedSilent === true || outRec?.suppressedKickoffEcho === true);
+    const suppressedSendToUser = tc.name === 'SendToUser' && outRec?.suppressedSilent === true;
     const suppressedSendVoiceNote =
       (tc.name === 'SendVoiceNote' || tc.name === 'send_voice_note') && outRec?.suppressedSilent === true;
     if (
@@ -433,7 +389,6 @@ export class TurnDelivery {
         this.lastVisibleAtMs = Date.now();
         this.stepsSinceVisible = 0;
       }
-      this.notifyVisible();
     }
   }
 
@@ -456,8 +411,8 @@ export class TurnDelivery {
       }
       if (ok && EXPLICIT_MESSAGE_DELIVERY_TOOLS.has(tc.name)) {
         const outRec = tc.name === 'SendToUser' ? toolOutcomeRawById.get(tc.id) : undefined;
-        if (tc.name === 'SendToUser' && (outRec?.suppressedKickoffEcho === true || outRec?.suppressedSilent === true)) {
-          if (outRec.suppressedKickoffEcho !== true && outRec.endTurn === true) {
+        if (tc.name === 'SendToUser' && outRec?.suppressedSilent === true) {
+          if (outRec.endTurn === true) {
             this.explicitDeliveries += 1;
             this.workAfterDelivery = false;
             this.endAfterBatch = true;
@@ -485,18 +440,11 @@ export class TurnDelivery {
     }
   }
 
-  isKickoffEcho(text: string): boolean {
-    if (!this.kickoffTexts.length) return false;
-    const norm = normalizeReplyTextForRecentDedupe(text);
-    return Boolean(norm && this.kickoffTexts.some((k) => k === norm));
-  }
-
   alreadyDelivered(textAccum: string): boolean {
-    if (!this.sentTexts.length && !this.kickoffTexts.length && !this.voiceTranscripts.length) return false;
+    if (!this.sentTexts.length && !this.voiceTranscripts.length) return false;
     const norm = normalizeDeliveredTextForDedupe(textAccum);
     if (!norm) return false;
     if (this.sentTexts.some((s) => s === norm || s.includes(norm))) return true;
-    if (this.isKickoffEcho(textAccum)) return true;
     if (!this.voiceTranscripts.length) return false;
     const unwrapped = stripVoiceEchoWrapper(norm);
     if (!unwrapped) return true;
@@ -594,34 +542,4 @@ export class TurnDelivery {
       });
     }
   }
-}
-
-const ACTIVE_TURN_DELIVERIES = new Map<string, TurnDelivery>();
-
-function kickoffRegistryKey(agentId: string, requestId: string): string {
-  return `${agentId}\n${requestId}`;
-}
-
-export function registerTurnDeliveryForKickoffDedupe(
-  agentId: string,
-  requestId: string,
-  delivery: TurnDelivery,
-): () => void {
-  const key = kickoffRegistryKey(agentId, requestId);
-  ACTIVE_TURN_DELIVERIES.set(key, delivery);
-  return () => {
-    if (ACTIVE_TURN_DELIVERIES.get(key) === delivery) {
-      ACTIVE_TURN_DELIVERIES.delete(key);
-    }
-  };
-}
-
-export function isKickoffEchoForRequest(
-  agentId: string,
-  requestId: string | undefined,
-  text: string,
-): boolean {
-  if (!requestId) return false;
-  const delivery = ACTIVE_TURN_DELIVERIES.get(kickoffRegistryKey(agentId, requestId));
-  return Boolean(delivery?.isKickoffEcho(text));
 }

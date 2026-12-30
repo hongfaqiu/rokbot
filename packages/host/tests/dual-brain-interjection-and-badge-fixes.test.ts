@@ -166,47 +166,6 @@ describe('Interjection replies, awaitSubagent wakeup, and activity_inbox badges'
     expect(all.some((i) => i.kind === 'subagent-completed' && i.status === 'read')).toBe(true);
   });
 
-  it('filters status-* entries out of runSidecarQuickReply history and injects liveStatusContext', async () => {
-    const mock = await startMockOpenAi((_body, _idx, res) => {
-      writeSseText(res, '目前是在主线直接查的，还没另开子任务。');
-    });
-    const { server, admin } = createServerAndAdmin();
-    server.db.saveModelConfig(
-      {
-        version: 1,
-        providers: [{ id: 'p-mock', name: 'Mock', apiFormat: 'openai', baseUrl: mock.url, apiKey: 'sk-test' }],
-        profiles: [{ id: 'prof-1', name: 'Fast', providerId: 'p-mock', model: 'test-model' }],
-        defaultRoute: { profileId: 'prof-1', effort: 'default', fallbacks: [] },
-        botRoutes: {},
-        botVoiceRoutes: {},
-        scenarioRoutes: {},
-      },
-      'ok',
-      null,
-    );
-    const bot = server.db.listAllAgentRecords()[0]!;
-    server.db.appendTranscriptEntry(bot.id, {
-      kind: 'send-message',
-      id: 'status-robotic-old',
-      streaming: false,
-      message: { type: 'text', content: '正在执行中：主线第 4 步。如需打断当前步骤可说「停」或「换方式」。' },
-      timestampMs: Date.now() - 1000,
-    });
-
-    const ok = await server.kernel.runSidecarQuickReply(
-      bot,
-      admin.id,
-      '现在是开子任务做的吗',
-      undefined,
-      'Main thread is actively running step 4. Active background worker sub-tasks: none.',
-    );
-    expect(ok).toBe(true);
-    expect(mock.calls).toHaveLength(1);
-    const serialized = JSON.stringify(mock.calls[0]!.messages);
-    expect(serialized).not.toContain('主线第 4 步');
-    expect(String(mock.calls[0]!.messages[0]!.content)).toContain('Active background worker sub-tasks: none.');
-  });
-
   it('resolves approval-needed inbox items on approval expiry/resolution and clears agent inbox on markAgentViewed', async () => {
     const { server, admin } = createServerAndAdmin();
     await server.start(false);

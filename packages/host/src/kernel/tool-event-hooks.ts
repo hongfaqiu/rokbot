@@ -8,7 +8,6 @@ import type { AgentMessages } from './agent-messages.js';
 import { groupRelayNotice, type GroupOrchestrator } from './group-orchestrator.js';
 import { stripThinkTagBlocks } from './providers/think-tag-filter.js';
 import type { ToolRunnerHooks } from './tools.js';
-import { isKickoffEchoForRequest } from './turn-delivery.js';
 import type { TurnLifecycle } from './turn-lifecycle.js';
 import type { RunHiddenTurn } from './turn-queue.js';
 
@@ -43,10 +42,6 @@ export function createToolEventHooks(deps: {
       const cleaned = stripLeadingBlankOrInvisible(rawCleaned).trim();
       if (isHiddenTurn && deps.isDuplicateHiddenReply?.(agentId, cleaned)) {
         return { ok: true, suppressedSilent: true, endTurn: true };
-      }
-      if (!isHiddenTurn && isKickoffEchoForRequest(agentId, requestId, cleaned)) {
-        const echoRes = { ok: true, suppressedSilent: true, suppressedKickoffEcho: true };
-        return echoRes;
       }
       const ag = deps.db.getAgentRecord(agentId);
       const ownerId = ag?.ownerUserId ?? userId;

@@ -64,7 +64,6 @@ interface ToolStep extends ToolInteraction {
   timeoutSuspension: ToolTimeoutSuspension;
   delivery: TurnDelivery;
   verificationTracker: TurnVerificationTracker;
-  onToolSettled?: (toolCallId: string) => void;
   onActivateDeferredTools?: (names: string[]) => void;
 }
 
@@ -647,7 +646,6 @@ export function createTurnToolBatch(deps: TurnToolBatchDeps, step: ToolStep) {
         },
       };
     } finally {
-      step.onToolSettled?.(tc.id);
       doneOrder();
     }
   }
@@ -815,7 +813,6 @@ export function createTurnToolBatch(deps: TurnToolBatchDeps, step: ToolStep) {
       stepTools.discardAll();
       for (const tc of toolCalls) {
         releaseOrder(tc.id);
-        step.onToolSettled?.(tc.id);
       }
       if (!steerHandle) {
         clearGroupCallEntries(new Set(toolCalls.map((tc) => `${batchOwnerTag}:${tc.id}`)));

@@ -19,9 +19,8 @@ import type { TurnAttachments } from './turn-attachments.js';
 import {
   buildStepZeroKickoffReinforcement, detectRecentSilentToolContagion,
   HIDDEN_REPLY_DEDUPE_WINDOW_MS, isDuplicateOfRecentBotReply, isExactConstrainedReplyPrompt,
-  registerTurnDeliveryForKickoffDedupe, TurnDelivery,
+  TurnDelivery,
 } from './turn-delivery.js';
-import { createInFlightKickoffGuard } from './turn-kickoff.js';
 import type { TurnGeneration, TurnLifecycle } from './turn-lifecycle.js';
 import type { TurnOptions } from './turn-options.js';
 import { createTurnRetries, type TurnRetryDeps } from './turn-retry.js';
@@ -117,7 +116,6 @@ export async function runTurnSteps(deps: TurnStepsDeps, params: TurnSteps) {
     isSilenceAllowedTurn,
     deps.onBackgroundJobReported ? (jobId) => deps.onBackgroundJobReported?.(convId, jobId) : undefined,
   );
-  const unregisterKickoffDedupe = registerTurnDeliveryForKickoffDedupe(convId, requestId, delivery);
   const lastUserTurnAtMs = deps.getLastUserTurnAtMs?.(convId) ?? 0;
   const dedupeHiddenReplies =
     Boolean(isHiddenTurn) &&
@@ -213,19 +211,6 @@ export async function runTurnSteps(deps: TurnStepsDeps, params: TurnSteps) {
     turnState, delivery, verificationTracker, isHiddenTurn: dedupeHiddenReplies, isSilenceAllowedTurn,
     isDuplicateHiddenReply,
   });
-  const kickoffGuard = createInFlightKickoffGuard(deps, {
-    conversation,
-    speaker,
-    userId,
-    requestId,
-    author,
-    isGroup,
-    isHiddenTurn: Boolean(isHiddenTurn),
-    turnOpts,
-    turnSignal: signal,
-    delivery,
-    getUserPrompt: () => progressPrompt,
-  });
   if (
     !isHiddenTurn &&
     !turnOpts?.isOnboarding &&
@@ -268,7 +253,6 @@ export async function runTurnSteps(deps: TurnStepsDeps, params: TurnSteps) {
   let loopBrokeEarly = false;
   let allToolsReadOnly = true;
   let lastStepExecutedToolCalls = false;
-  let lastBatchToolCalls: ToolCall[] = [];
   let lastStepWasCuaVisual = false;
   let steeredByUser = false;
   let pendingSteerOnlyRetry = false;
@@ -355,9 +339,7 @@ export async function runTurnSteps(deps: TurnStepsDeps, params: TurnSteps) {
           pendingSteerOnlyRetry = false;
           if (steeredAny) {
             steeredByUser = true;
-            lastBatchToolCalls = [];
             delivery.onSteer();
-            kickoffGuard.resetForSteer();
             retries.onSteer(isGroup);
             explorationTracker.reset();
             repeatTracker.reset();
@@ -366,10 +348,6 @@ export async function runTurnSteps(deps: TurnStepsDeps, params: TurnSteps) {
             break;
           }
         }
-      }
-
-      if (turnState.stepIndex >= 2 && lastBatchToolCalls.length > 0) {
-        kickoffGuard.maybeTriggerForMultiStep(turnState.stepIndex, lastBatchToolCalls);
       }
 
       const stepStartMs = Date.now();
@@ -734,7 +712,6 @@ export async function runTurnSteps(deps: TurnStepsDeps, params: TurnSteps) {
         turn, stepSignal, turnState, steerHandle, turnTaskIntent, pendingWorkKey: turnOpts?.pendingWorkKey,
         toolCallCount: turnToolNamesUsed.length, messages, toolCalls, stepTools, timeoutSuspension,
         delivery, verificationTracker,
-        onToolSettled: (toolCallId) => kickoffGuard.markToolFinished(toolCallId),
         ...(stagedActivatedTools ? {
           onActivateDeferredTools: (names: string[]) => {
             for (const name of names) {
@@ -749,7 +726,6 @@ export async function runTurnSteps(deps: TurnStepsDeps, params: TurnSteps) {
         }
       }
       let batchResult: TurnToolResult;
-      const cancelBatchKickoff = kickoffGuard.armForToolBatch(toolCalls);
       const batchStartMs = Date.now();
       let interjectPromoteTimer: ReturnType<typeof setTimeout> | undefined;
       if (steerHandle) {
@@ -785,7 +761,6 @@ export async function runTurnSteps(deps: TurnStepsDeps, params: TurnSteps) {
           interjectPromoteTimer = undefined;
         }
         if (steerHandle) deps.turnSteer.setYieldNotifier(convId, steerHandle, undefined);
-        cancelBatchKickoff();
         batch.dispose();
       }
 
@@ -918,7 +893,6 @@ export async function runTurnSteps(deps: TurnStepsDeps, params: TurnSteps) {
         }
       }
       lastStepExecutedToolCalls = toolCalls.length > 0;
-      lastBatchToolCalls = toolCalls;
     }
 
     const hitMaxSteps = !loopBrokeEarly && !signal.aborted && lastStepExecutedToolCalls;
@@ -929,7 +903,6 @@ export async function runTurnSteps(deps: TurnStepsDeps, params: TurnSteps) {
       !deps.pendingWorkLedger.shuttingDown &&
       deps.isAgentAlive(convId)
     ) {
-      kickoffGuard.dispose();
       let wrapUpText = '';
       let wrapUpSuppressedSilent = false;
       try {
@@ -964,8 +937,6 @@ export async function runTurnSteps(deps: TurnStepsDeps, params: TurnSteps) {
       }
     }
   } finally {
-    unregisterKickoffDedupe();
-    kickoffGuard.dispose();
     const obs = deps.lastObservedContext.get(convId);
     if (obs && obs.inFlight) {
       deps.lastObservedContext.set(convId, { ...obs, inFlight: false });

@@ -1090,10 +1090,9 @@ describe('P1 regression tests (window alignment, forward memory scan, compaction
     expect(activateSpy).toHaveBeenCalledWith(agent.id, ['box_write_file']);
   });
 
-  it('P1 #2 (turn-retry companion): preserves trailing assistant prose when SendToUser only echoes a kickoff bubble', () => {
+  it('P1 #2 (turn-retry companion): suppresses trailing assistant prose after non-echo SendToUser', () => {
     const { server, agent } = makeServer();
     const delivery = new TurnDelivery({} as TurnLifecycle, agent.id, false);
-    delivery.recordInFlightKickoff('Checking that for you...');
 
     const finalize = vi.fn();
     const remove = vi.fn();
@@ -1125,22 +1124,7 @@ describe('P1 regression tests (window alignment, forward memory scan, compaction
       },
     );
 
-    // Echo SendToUser (matched via delivery.isKickoffEcho) must NOT suppress real trailing prose.
-    retries.settle(
-      {
-        reply: { draft: { text: 'The final answer is 42.', entryId: 'reply-1' }, finalize, remove },
-        toolCalls: [{ id: 'stu-echo', name: 'SendToUser', arguments: { content: 'Checking that for you...' } }],
-        loopDetected: false,
-        stopReason: 'tool_use',
-      } as never,
-      new Set(['SendToUser']),
-    );
-    expect(finalize).toHaveBeenCalledTimes(1);
-    expect(remove).not.toHaveBeenCalled();
-
-    // Non-echo SendToUser MUST still suppress trailing prose to avoid double-sending.
-    finalize.mockClear();
-    remove.mockClear();
+    // Non-echo SendToUser MUST suppress trailing prose to avoid double-sending.
     retries.settle(
       {
         reply: { draft: { text: 'Duplicate prose.', entryId: 'reply-2' }, finalize, remove },
@@ -1152,21 +1136,5 @@ describe('P1 regression tests (window alignment, forward memory scan, compaction
     );
     expect(remove).toHaveBeenCalledTimes(1);
     expect(finalize).not.toHaveBeenCalled();
-
-    // Explicit suppressedKickoffEcho tool result flag also preserves trailing prose.
-    finalize.mockClear();
-    remove.mockClear();
-    retries.settle(
-      {
-        reply: { draft: { text: 'Real trailing reply.', entryId: 'reply-3' }, finalize, remove },
-        toolCalls: [{ id: 'stu-flag', name: 'SendToUser', arguments: { content: 'Different text' } }],
-        loopDetected: false,
-        stopReason: 'tool_use',
-      } as never,
-      new Set(['SendToUser']),
-      { toolResults: new Map([['stu-flag', { suppressedKickoffEcho: true }]]) },
-    );
-    expect(finalize).toHaveBeenCalledTimes(1);
-    expect(remove).not.toHaveBeenCalled();
   });
 });

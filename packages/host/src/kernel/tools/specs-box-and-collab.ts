@@ -425,7 +425,7 @@ export const EXTENDED_KERNEL_TOOL_SPECS: ToolSpec[] = [
     name: 'DispatchWorkerTask',
     readOnlyHint: false,
     description:
-      'Delegate in parallel. Background by default (reply briefly then stop). Completion wakes you. Fork shares context. Worktree isolates files. Approvals bubble by default.',
+      'Offload heavy/multi-step work (edits, builds/tests, shell, research, browser/GUI) to a background branch so main chat stays fast. Default: background=true, fork=true (shared cache); reply briefly then stop.',
     parameters: {
       type: 'object',
       properties: {

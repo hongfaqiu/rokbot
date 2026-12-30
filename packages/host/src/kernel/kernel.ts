@@ -93,7 +93,6 @@ import { ScreenIntelligence } from './screen-intelligence.js';
 import { VoiceBridge } from './voice-bridge.js';
 import { ContextMaintenance } from './context-maintenance.js';
 import { createAgentToolHooks } from './agent-tool-hooks.js';
-import { runSidecarQuickReply } from './sidecar-reply.js';
 import { createToolEventHooks } from './tool-event-hooks.js';
 import { attachLiveProgress, getSessionProjection, syncActiveProgress } from './live-progress.js';
 import { createApprovalExpiry, createBackgroundServices, createIdleCompaction, createProactiveEngine } from './runtime-services.js';
@@ -207,7 +206,6 @@ export class AgentKernel {
   readonly tracer: SpanCollector;
   readonly workerResourceLock = new WorkerResourceLock();
   private readonly goalContinuationTimers = new Map<string, ReturnType<typeof setTimeout>>();
-  private readonly pendingSidecars = new Set<Promise<void>>();
   private readonly autoReviewCache = new Map<string, AutoReviewCacheEntry>();
   private readonly externalWorkerProviders: Array<(agentId: string) => LiveWorkerSummary[]> = [];
 
@@ -593,15 +591,6 @@ export class AgentKernel {
     this.backgroundJobs.shutdownAll();
     this.subagents.abortAll('Host shutting down');
     const stopping = this.turns.shutdown();
-    if (this.pendingSidecars.size > 0) {
-      await Promise.race([
-        Promise.allSettled([...this.pendingSidecars]),
-        new Promise<void>((resolve) => {
-          const t = setTimeout(resolve, 2000);
-          t.unref?.();
-        }),
-      ]);
-    }
     await Promise.race([
       stopping,
       new Promise<void>((resolve) => setTimeout(resolve, 5000).unref?.()),
@@ -803,21 +792,13 @@ export class AgentKernel {
     return this.turns.busy(agentId) || Boolean(agent?.isRunning);
   }
 
-  /** Wait until all queued turns and detached sidecars for an agent finish (useful in tests). */
+  /** Wait until all queued turns for an agent finish (useful in tests). */
   async drainAgent(agentId: string): Promise<void> {
     if (this.backgroundWakeups.hasPending(agentId)) {
       const hasRunningJobs = this.backgroundJobs.listJobs(agentId).some((j) => j.status === 'running');
       if (!hasRunningJobs) this.backgroundWakeups.flushPending(agentId);
     }
     await this.turns.drain(agentId);
-    if (this.pendingSidecars.size > 0) {
-      await Promise.allSettled([...this.pendingSidecars]);
-      if (this.backgroundWakeups.hasPending(agentId)) {
-        const hasRunningJobs = this.backgroundJobs.listJobs(agentId).some((j) => j.status === 'running');
-        if (!hasRunningJobs) this.backgroundWakeups.flushPending(agentId);
-      }
-      await this.turns.drain(agentId);
-    }
   }
 
   private executeTurn(
@@ -1044,22 +1025,6 @@ export class AgentKernel {
     if (!rid) return text;
     const note = formatReplyToContext(this.db, agentId, rid);
     return text ? `${text}\n\n${note}` : note;
-  }
-
-  runSidecarQuickReply(
-    agent: AgentRecord,
-    userId: string,
-    promptText: string,
-    signal?: AbortSignal,
-    liveStatusContext?: string,
-    replyTo?: string,
-    interjectionTargetId?: string,
-  ): Promise<boolean> {
-    return runSidecarQuickReply({
-      db: this.db, bus: this.bus, router: this.router,
-      isDemoLlmMode: () => this.isDemoLlmMode(),
-      appendReplyToPrompt: (...args) => this.appendReplyToPrompt(...args),
-    }, agent, userId, promptText, signal, liveStatusContext, replyTo, interjectionTargetId);
   }
 
   cancelActiveTool(agentId: string): { ok: boolean; cancelled: boolean } {
