@@ -299,6 +299,10 @@ export async function runTurnSteps(deps: TurnStepsDeps, params: TurnSteps) {
     return res.ok;
   };
 
+  if (steerHandle) {
+    deps.turnSteer.setCanYieldHandoff(convId, steerHandle, () => isHandoffEligible());
+  }
+
   try {
     for (turnState.stepIndex = 0; turnState.stepIndex < turnState.maxSteps; turnState.stepIndex++) {
       lastStepExecutedToolCalls = false;
@@ -948,6 +952,7 @@ export async function runTurnSteps(deps: TurnStepsDeps, params: TurnSteps) {
         // non-fatal during shutdown
       }
     }
+    if (steerHandle) deps.turnSteer.setCanYieldHandoff(convId, steerHandle, undefined);
     sealSteering();
   }
   return { loopBrokeEarly, sentState, agg, allToolsReadOnly };

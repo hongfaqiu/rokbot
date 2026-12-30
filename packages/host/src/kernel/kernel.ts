@@ -365,7 +365,8 @@ export class AgentKernel {
         fsGuard: this.fsGuard,
         runWorkflowFn: (params) => this.runWorkflow(params),
         activateDeferredToolsFn: (convId, names) => this.history.activateDeferredTools(convId, names),
-        getActivatedDeferredToolsFn: (convId) => this.history.getEffectiveActivatedTools(convId),
+        getActivatedDeferredToolsFn: (convId) =>
+          this.history.getEffectiveActivatedTools(convId, undefined, { includeBgControls: false }),
         dispatchAgentMessageAsyncFn: (params) => this.agentMessages.dispatchAsync(params),
         ...createAgentToolHooks({
           db, bus, boxManager,

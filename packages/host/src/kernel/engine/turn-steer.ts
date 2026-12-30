@@ -51,6 +51,7 @@ interface ActiveTurnSlot {
   hadToolWork: boolean;
   yieldRequested: boolean;
   onYieldRequested?: () => void;
+  canYieldHandoff?: () => boolean;
   stepIndex: number;
   startedAtMs: number;
   taskSummary?: string;
@@ -640,6 +641,16 @@ export class TurnSteerController {
     }
   }
 
+  setCanYieldHandoff(
+    agentId: string,
+    handle: TurnSteerHandle,
+    checker: (() => boolean) | undefined,
+  ): void {
+    const slot = this.slots.get(agentId);
+    if (!slot || slot.handle.id !== handle.id) return;
+    slot.canYieldHandoff = checker;
+  }
+
   isYieldRequested(agentId: string, handle: TurnSteerHandle): boolean {
     const slot = this.slots.get(agentId);
     return Boolean(slot && slot.handle.id === handle.id && slot.yieldRequested);
@@ -663,7 +674,11 @@ export class TurnSteerController {
       }
     }
     let preemptedIdleSample = false;
-    if (slot.hadToolWork && slot.preemptIdleSample) {
+    if (
+      slot.hadToolWork &&
+      slot.preemptIdleSample &&
+      (!slot.canYieldHandoff || slot.canYieldHandoff())
+    ) {
       try {
         preemptedIdleSample = slot.preemptIdleSample();
       } catch {

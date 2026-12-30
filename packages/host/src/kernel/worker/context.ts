@@ -113,7 +113,7 @@ export async function prepareWorkerContext(
   const getWorkerActivatedTools = (): Set<string> => {
     // Non-forks have their own prompt and discovery history. Only
     // conversation-wide plan and goal state carry over from the parent.
-    const activated = new Set<string>([...deps.history.getEffectiveActivatedTools(scopeAgentId)]
+    const activated = new Set<string>([...deps.history.getEffectiveActivatedTools(scopeAgentId, undefined, { includeBgControls: false })]
       .filter(name => name === 'ManagePlan' || name === 'ManageGoal'));
     if (params.subagentType === 'computerUse') {
       for (const name of COMPUTER_USE_SPECIALIST_TOOLS) activated.add(name);
@@ -165,7 +165,9 @@ export async function prepareWorkerContext(
     messages = params.resumeMessages.map((m) => ({ ...m }));
     tools = partitionDeferredTools(
       isFork ? allPermitted : buildWorkerCandidateTools(),
-      isFork ? deps.history.getEffectiveActivatedTools(conv.id) : getWorkerActivatedTools(),
+      isFork
+        ? deps.history.getEffectiveActivatedTools(conv.id, undefined, { includeBgControls: false })
+        : getWorkerActivatedTools(),
       partitionOptions,
     ).activeTools;
     // Restore discoveries from the worker's own retained tool results.
@@ -205,7 +207,7 @@ export async function prepareWorkerContext(
     // Keep the parent's recursive tools masked at execution, preserving a warm fork when policy is unchanged.
     const fallbackParentTools = partitionDeferredTools(
       allPermitted,
-      deps.history.getEffectiveActivatedTools(conv.id),
+      deps.history.getEffectiveActivatedTools(conv.id, undefined, { includeBgControls: false }),
       partitionOptions,
     ).activeTools;
     tools =

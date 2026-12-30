@@ -475,13 +475,17 @@ export class ChatHistory {
     return false;
   }
 
-  getEffectiveActivatedTools(convId: string, speakerId?: string): Set<string> {
+  getEffectiveActivatedTools(
+    convId: string,
+    speakerId?: string,
+    opts?: { includeBgControls?: boolean },
+  ): Set<string> {
     const key = this.activatedToolsKey(convId, speakerId);
     this.hydrateActivatedDeferredTools(convId, speakerId);
     const planActive = this.deps.planMode.get(convId).status !== 'inactive';
     const goal = this.deps.db.getAgentGoal(convId);
     const goalActive = goal?.status === 'active' || goal?.status === 'paused';
-    const checkBg = !speakerId;
+    const checkBg = !speakerId && opts?.includeBgControls !== false;
     const hasRunningWorkers = checkBg && (this.deps.db.getLiveWorkersForAgent?.(convId)?.length ?? 0) > 0;
     const hasRunningBgJobs =
       checkBg &&
@@ -497,12 +501,19 @@ export class ChatHistory {
       if (enabled) active.set(name, 'automatic');
       else active.delete(name);
     };
+    const activateSticky = (name: string, enabled: boolean) => {
+      if (!enabled) return;
+      if (active.get(name) === 'explicit') return;
+      active.set(name, 'automatic');
+    };
     sync('ManagePlan', planActive);
     sync('ManageGoal', goalActive);
-    sync('CheckWorkerStatus', hasRunningWorkers);
-    sync('MessageWorker', hasRunningWorkers);
-    sync('CancelWorker', hasRunningWorkers);
-    sync('StopBackgroundJob', hasRunningBgJobs);
+    if (checkBg) {
+      activateSticky('CheckWorkerStatus', hasRunningWorkers);
+      activateSticky('MessageWorker', hasRunningWorkers);
+      activateSticky('CancelWorker', hasRunningWorkers);
+      activateSticky('StopBackgroundJob', hasRunningBgJobs);
+    }
     return new Set(active.keys());
   }
 

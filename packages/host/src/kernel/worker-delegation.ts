@@ -94,7 +94,7 @@ export class WorkerDelegation {
       };
     }
     if (live && live.status === 'running') {
-      if (live.conversationAgentId !== params.conversationAgentId && live.parentAgentId !== params.parentAgentId) {
+      if (live.conversationAgentId !== params.conversationAgentId) {
         return { ok: false, error: 'forbidden' };
       }
       const steered = this.deps.subagents.steerSubagent(params.subagentId, params.message);
@@ -111,7 +111,7 @@ export class WorkerDelegation {
     if (!session) {
       return { ok: false, error: `Subagent session not found: ${params.subagentId}` };
     }
-    if (session.conversationAgentId !== params.conversationAgentId && session.parentAgentId !== params.parentAgentId) {
+    if (session.conversationAgentId !== params.conversationAgentId) {
       return { ok: false, error: 'forbidden' };
     }
     if (session.subagentType === 'peer-internal') {
@@ -460,7 +460,9 @@ export class WorkerDelegation {
     subagentId?: string;
   }): Record<string, unknown> {
     const now = Date.now();
-    const list = this.deps.subagents.listSubagents(params.parentAgentId);
+    const list = this.deps.subagents
+      .listSubagents(params.parentAgentId)
+      .filter((r) => r.conversationAgentId === params.conversationAgentId);
     const filtered = params.subagentId ? list.filter((r) => r.id === params.subagentId) : list;
     const sticky = this.getRecentStickyWorker(params.conversationAgentId);
     return {
@@ -493,7 +495,9 @@ export class WorkerDelegation {
   }): Promise<Record<string, unknown>> {
     const targetId =
       params.subagentId ||
-      this.deps.subagents.listRunningSubagents(params.parentAgentId)[0]?.id ||
+      this.deps.subagents
+        .listRunningSubagents(params.parentAgentId)
+        .find((r) => r.conversationAgentId === params.conversationAgentId)?.id ||
       this.getRecentStickyWorker(params.conversationAgentId)?.subagentId;
     if (!targetId) {
       return { ok: false, error: 'No active or recent sticky worker found for this conversation.' };
@@ -516,9 +520,18 @@ export class WorkerDelegation {
     subagentId?: string;
     reason?: string;
   }): Record<string, unknown> {
-    const targetId = params.subagentId || this.deps.subagents.listRunningSubagents(params.parentAgentId)[0]?.id;
+    const runningInConv = this.deps.subagents
+      .listRunningSubagents(params.parentAgentId)
+      .filter((r) => r.conversationAgentId === params.conversationAgentId);
+    const targetId = params.subagentId || runningInConv[0]?.id;
     if (!targetId) {
       return { ok: false, status: 'not-running' };
+    }
+    if (params.subagentId) {
+      const target = this.deps.subagents.getSubagent(params.subagentId);
+      if (target && target.conversationAgentId !== params.conversationAgentId) {
+        return { ok: false, subagentId: targetId, status: 'not-running' };
+      }
     }
     const stopped = this.deps.subagents.abortSubagent(targetId, params.reason, params.parentAgentId);
     if (stopped) this.deps.workerResourceLock.release(targetId);
