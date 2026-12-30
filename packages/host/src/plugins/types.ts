@@ -947,8 +947,10 @@ export function validatePluginManifest(raw: unknown, opts: { allowBuiltinId?: bo
             `manifest.connectors[${idx}].httpActions.${actName}.urlTemplate`,
             1024,
           );
-          if (!/^https?:\/\//i.test(urlTemplate)) {
-            throw badRequest(`manifest.connectors[${idx}].httpActions.${actName}.urlTemplate must start with http(s)://`);
+          if (!/^(?:https?:\/\/|\{\{\s*config\.[a-zA-Z0-9_.-]+\s*\}\})/i.test(urlTemplate)) {
+            throw badRequest(
+              `manifest.connectors[${idx}].httpActions.${actName}.urlTemplate must start with http(s):// or {{config.<key>}}`,
+            );
           }
           httpActions[actName] = {
             method: method as PluginConnectorHttpActionDef['method'],

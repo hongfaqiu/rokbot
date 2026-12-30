@@ -80,8 +80,8 @@ function toCatalogEntry(
       if (!act || typeof act !== 'object') continue;
       const m = String(act.method ?? 'GET').toUpperCase();
       if (!VALID_HTTP_METHODS.has(m)) throw badRequest(`Invalid httpAction method: ${m}`);
-      if (!act.urlTemplate || !/^https?:\/\//i.test(act.urlTemplate)) {
-        throw badRequest(`Invalid httpAction urlTemplate for ${k}`);
+      if (!act.urlTemplate || !/^(?:https?:\/\/|\{\{\s*config\.[a-zA-Z0-9_.-]+\s*\}\})/i.test(act.urlTemplate)) {
+        throw badRequest(`Invalid httpAction urlTemplate for ${k} (must start with http(s):// or {{config.<key>}})`);
       }
       httpActions[k] = {
         method: m as DeclarativeHttpActionDef['method'],

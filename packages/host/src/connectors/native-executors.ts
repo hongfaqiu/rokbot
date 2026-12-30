@@ -420,6 +420,18 @@ export async function executeNativeConnectorTool(params: {
 
 /* ------------------ Declarative Plugin HTTP Actions ------------------ */
 
+function resolveTemplateValue(
+  key: string,
+  args: Record<string, unknown>,
+  config: Record<string, unknown>,
+): unknown {
+  if (key.startsWith('config.')) return config[key.slice(7)];
+  if (key.startsWith('args.')) {
+    return Object.prototype.hasOwnProperty.call(args, key) ? args[key] : args[key.slice(5)];
+  }
+  return args[key];
+}
+
 function substituteString(
   template: string,
   args: Record<string, unknown>,
@@ -427,10 +439,27 @@ function substituteString(
   encode: boolean,
 ): string {
   return template.replace(/\{\{\s*([a-zA-Z0-9_.-]+)\s*\}\}/g, (_m, key: string) => {
-    const val = key.startsWith('config.') ? config[key.slice(7)] : args[key];
+    const val = resolveTemplateValue(key, args, config);
     const str = val === undefined || val === null ? '' : String(val);
     return encode ? encodeURIComponent(str) : str;
   });
+}
+
+function substituteUrlTemplate(
+  template: string,
+  args: Record<string, unknown>,
+  config: Record<string, unknown>,
+): string {
+  const baseMatch = /^\{\{\s*config\.([a-zA-Z0-9_.-]+)\s*\}\}(.*)$/s.exec(template);
+  if (!baseMatch) {
+    return substituteString(template, args, config, true);
+  }
+  const baseKey = baseMatch[1] ?? '';
+  const rest = baseMatch[2] ?? '';
+  const rawBase = config[baseKey] === undefined || config[baseKey] === null ? '' : String(config[baseKey]).trim();
+  if (!/^https?:\/\//i.test(rawBase)) return '';
+  const normalizedBase = rest.startsWith('/') ? rawBase.replace(/\/+$/, '') : rawBase;
+  return `${normalizedBase}${substituteString(rest, args, config, true)}`;
 }
 
 function substituteDeep(
@@ -441,8 +470,7 @@ function substituteDeep(
   if (typeof node === 'string') {
     const exactMatch = /^\{\{\s*([a-zA-Z0-9_.-]+)\s*\}\}$/.exec(node);
     if (exactMatch?.[1]) {
-      const key = exactMatch[1];
-      return key.startsWith('config.') ? config[key.slice(7)] : args[key];
+      return resolveTemplateValue(exactMatch[1], args, config);
     }
     return substituteString(node, args, config, false);
   }
@@ -469,7 +497,7 @@ export async function executeDeclarativeHttpAction(params: {
   allowLocalhost?: boolean;
 }): Promise<{ output: unknown; isError?: boolean }> {
   const { action, args, config, token, fetchImpl, lookupFn, allowLocalhost = false } = params;
-  const resolvedUrlStr = substituteString(action.urlTemplate, args, config, true);
+  const resolvedUrlStr = substituteUrlTemplate(action.urlTemplate, args, config);
   let targetUrl: URL;
   try {
     targetUrl = await assertSafeFetchUrl(resolvedUrlStr, allowLocalhost, lookupFn);
