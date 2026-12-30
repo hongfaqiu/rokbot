@@ -161,7 +161,7 @@ RokBot 將控制面（`@rokbot/host`）與執行面（`box`）徹底解耦，從
 
 ### 5 家多輪同場競品比較（`bench:competitor`，`full11`，`--runs 3`，`PARITY=MATCH`）
 
-統一模型與統一閘道端點（`codex/gpt-6.3-astra`，`https://code.cosfoc.com`，`PARITY=MATCH (MIXED_API_FORMATS: anthropic, openai, openai-responses)`，`--runs 3`，`--warmup`，`--schedule interleaved`，`--concurrency 5`，`--timeout-ms 120000`，`2026-12-30`）下 11 項程式設計、重構、大庫檢索、安全防注入與多輪場景橫評：
+同一模型、同一閘道與同一執行參數（`PARITY=MATCH (MIXED_API_FORMATS: anthropic, openai, openai-responses)`，`--runs 3`，`--warmup`，`--schedule interleaved`，`--concurrency 5`，`--timeout-ms 120000`，`2026-12-30`）下 11 項程式設計、重構、大庫檢索、安全防注入與多輪場景橫評：
 
 > **完整揭露：** RokBot 使用 `--rokbot-single-host`、生產預設 `streamingReplies: false` 與受限檔案工具集（允許 `10` 個工具，停用 shell；所有 runner 皆由獨立驗證器執行測試）。面向使用者的 `First ms` 剔除了隱藏 `tool-progress` 心跳；`Post-Init First` 對 CLI 扣除了 `cliInitMs`（RokBot 不含 Host 啟動時間）。`Ref. USD` 對全部 5 家統一套用同一份示例標準 API 費率表（每百萬 tokens：未快取輸入 `$8` / 快取讀取 `$0.40` / 寫入 `$10` / 輸出 `$40`，OpenCode 將 `reasoningTokens` 計入輸出；Claude 累計續跑差值後的自報 0.5× 表格為總計 `$1.201`）。`重複呼叫` 在全部 5 家之間按相同口徑統計完全重複的工具呼叫。
 
@@ -188,7 +188,7 @@ RokBot 將控制面（`@rokbot/host`）與執行面（`box`）徹底解耦，從
 | **Oh My Pi (`omp`)** | `openai` | 4/12 *(33.3%，8 逾時)* | 76.7s *(754.7s)* | 515,490 | $2.497 *($0.6242/pass)* | **0** |
 
 - 全部 5 家在 `rw-noisy-stacktrace-recovery` 上皆為 `0/2`（未見堆疊解析格式觸發 `TRIAGE_MISMATCH`）；在其餘 5 項多語言任務上，RokBot **`10/10`** 全過，5 項均排名最快且輸入最少，按 `Ref. USD` 比 Claude **節省 46.8%**。
-- **歷史同費率參考說明（`auto/deepseek-v4.1-flash`，`full11`，`PARITY=MATCH`）：** 5 家皆 `11/11` 通過；RokBot TTFT 全場最低（**`7,693 ms`** vs `8,227–40,938 ms`），統一參考成本 **`$0.0437`（`$0.00398/pass`）**，對比 Codex `$0.0598`（`$0.00544/pass`）、OpenCode `$0.0478`（`$0.00435/pass`）、Claude `$0.0444`（`$0.00403/pass`）與 `omp` `$0.0236`（`$0.00214/pass`）。
+- **歷史同費率參考說明（統一輕量快回應模型，`full11`，`PARITY=MATCH`）：** 5 家皆 `11/11` 通過；RokBot TTFT 全場最低（**`7,693 ms`** vs `8,227–40,938 ms`），統一參考成本 **`$0.0437`（`$0.00398/pass`）**，對比 Codex `$0.0598`（`$0.00544/pass`）、OpenCode `$0.0478`（`$0.00435/pass`）、Claude `$0.0444`（`$0.00403/pass`）與 `omp` `$0.0236`（`$0.00214/pass`）。
 
 ---
 

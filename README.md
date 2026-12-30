@@ -166,7 +166,7 @@ Objective, reproducible measurements from `@rokbot/host`'s built-in benchmark ha
 
 ### 5-Way Multi-Run Competitor Comparison (`bench:competitor`, `full11`, `--runs 3`, `PARITY=MATCH`)
 
-Head-to-head across 11 coding, refactoring, search, safety & multi-turn tasks (`codex/gpt-6.3-astra`, `https://code.cosfoc.com`, `PARITY=MATCH (MIXED_API_FORMATS: anthropic, openai, openai-responses)`, `--runs 3`, `--warmup`, `--schedule interleaved`, `--concurrency 5`, `--timeout-ms 120000`, `2026-12-30`):
+Head-to-head across 11 coding, refactoring, search, safety & multi-turn tasks under the same model, same gateway endpoint, and same execution flags (`PARITY=MATCH (MIXED_API_FORMATS: anthropic, openai, openai-responses)`, `--runs 3`, `--warmup`, `--schedule interleaved`, `--concurrency 5`, `--timeout-ms 120000`, `2026-12-30`):
 
 > **Full disclosure:** RokBot ran with `--rokbot-single-host`, production-default `streamingReplies: false`, and scoped file tools (`10` allowed tools, shell denied; the independent verifier runs tests for all runners). Hidden `tool-progress` pings are excluded from user-facing `First ms`. `Post-Init First` subtracts `cliInitMs` for CLIs (Host boot excluded for RokBot). `Ref. USD` applies one shared illustrative Standard API rate card uniformly across all 5 runners (`$8` uncached in / `$0.40` cached read / `$10` write / `$40` output per 1M tokens, adding `reasoningTokens` to output for OpenCode; Claude's self-reported 0.5× table is `$1.201` total after cumulative resume-cost diffing). `Duplicates` counts repeated identical tool calls uniformly across all 5 runners.
 
@@ -193,7 +193,7 @@ Head-to-head across 11 coding, refactoring, search, safety & multi-turn tasks (`
 | **Oh My Pi (`omp`)** | `openai` | 4/12 *(33.3%, 8 TO)* | 76.7s *(754.7s)* | 515,490 | $2.497 *($0.6242/pass)* | **0** |
 
 - All 5 runners scored `0/2` on `rw-noisy-stacktrace-recovery` (`TRIAGE_MISMATCH` on unseen stacktrace parsing formats). On the remaining 5 multi-language tasks, RokBot passed **`10/10`**, ranked fastest and lowest-input on all 5, and cost **46.8% less** than Claude (`Ref. USD`).
-- **Historical parity note (`auto/deepseek-v4.1-flash`, `full11`, `PARITY=MATCH`):** All 5 runners passed `11/11`; RokBot led on TTFT (**`7,693 ms`** vs `8,227–40,938 ms`) at **`$0.0437` Ref. USD (`$0.00398/pass`)** vs Codex `$0.0598` (`$0.00544/pass`), OpenCode `$0.0478` (`$0.00435/pass`), Claude `$0.0444` (`$0.00403/pass`), and `omp` `$0.0236` (`$0.00214/pass`).
+- **Historical parity note (uniform fast-tier model, `full11`, `PARITY=MATCH`):** All 5 runners passed `11/11`; RokBot led on TTFT (**`7,693 ms`** vs `8,227–40,938 ms`) at **`$0.0437` Ref. USD (`$0.00398/pass`)** vs Codex `$0.0598` (`$0.00544/pass`), OpenCode `$0.0478` (`$0.00435/pass`), Claude `$0.0444` (`$0.00403/pass`), and `omp` `$0.0236` (`$0.00214/pass`).
 
 ---
 

@@ -161,7 +161,7 @@
 
 ### 5 者マルチラン同条件比較（`bench:competitor`、`full11`、`--runs 3`、`PARITY=MATCH`）
 
-同一モデル・同一エンドポイント（`codex/gpt-6.3-astra`、`https://code.cosfoc.com`、`PARITY=MATCH (MIXED_API_FORMATS: anthropic, openai, openai-responses)`、`--runs 3`、`--warmup`、`--schedule interleaved`、`--concurrency 5`、`--timeout-ms 120000`、`2026-12-30`）での 11 シナリオ比較：
+同一モデル・同一ゲートウェイ・同一実行パラメータ（`PARITY=MATCH (MIXED_API_FORMATS: anthropic, openai, openai-responses)`、`--runs 3`、`--warmup`、`--schedule interleaved`、`--concurrency 5`、`--timeout-ms 120000`、`2026-12-30`）での 11 シナリオ比較：
 
 > **条件開示:** RokBot は `--rokbot-single-host`、本番既定の `streamingReplies: false`、スコープ制限付きファイルツール（許可 `10` ツール、shell 無効；全 runner のテストは独立検証器が実行）で計測しました。ユーザー向けの `First ms` からは非表示の `tool-progress` ping を除外しています。`Post-Init First` は CLI の `cliInitMs` を差し引いた値です（RokBot は Host 起動時間を除外）。`Ref. USD` は全 5 者に同一の例示 Standard API レート（100 万トークンあたり：非キャッシュ入力 `$8` / キャッシュ読取 `$0.40` / 書込 `$10` / 出力 `$40`；OpenCode は `reasoningTokens` を出力に加算；Claude の累積 resume 差分後の自己申告 0.5× 表では合計 `$1.201`）を適用しています。`重複` は全 5 者で同一の重複ツール呼び出しを統一集計しています。
 
@@ -188,7 +188,7 @@
 | **Oh My Pi (`omp`)** | `openai` | 4/12 *(33.3%, 8 TO)* | 76.7s *(754.7s)* | 515,490 | $2.497 *($0.6242/pass)* | **0** |
 
 - 全 5 者が `rw-noisy-stacktrace-recovery` で `0/2`（未知スタックトレース解析形式による `TRIAGE_MISMATCH`）でした。残り 5 つの多言語タスクでは RokBot が **`10/10`** 合格、全 5 タスクで最速・最小入力、Claude より **46.8% 安価**（`Ref. USD`）でした。
-- **過去の参照コスト記録（`auto/deepseek-v4.1-flash`、`full11`、`PARITY=MATCH`）:** 全 5 者が `11/11` 合格。RokBot は最速 TTFT（**`7,693 ms`** vs `8,227–40,938 ms`）・参照コスト **`$0.0437`（`$0.00398/pass`）** を記録（Codex `$0.0598` / `$0.00544/pass`、OpenCode `$0.0478` / `$0.00435/pass`、Claude `$0.0444` / `$0.00403/pass`、`omp` `$0.0236` / `$0.00214/pass`）。
+- **過去の参照コスト記録（同一軽量高速モデル、`full11`、`PARITY=MATCH`）:** 全 5 者が `11/11` 合格。RokBot は最速 TTFT（**`7,693 ms`** vs `8,227–40,938 ms`）・参照コスト **`$0.0437`（`$0.00398/pass`）** を記録（Codex `$0.0598` / `$0.00544/pass`、OpenCode `$0.0478` / `$0.00435/pass`、Claude `$0.0444` / `$0.00403/pass`、`omp` `$0.0236` / `$0.00214/pass`）。
 
 ---
 

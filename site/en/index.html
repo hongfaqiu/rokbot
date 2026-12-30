@@ -662,7 +662,7 @@ docker compose up -d --build</code></pre>
       <div class="container">
         <div class="section-head reveal">
           <h2>Verified Engineering &amp; Competitor Benchmarks</h2>
-          <p>Reproducible results from <code>@rokbot/host</code> (<code>origin/main</code> <code>5b5e829f</code>, <code>2026-12-30</code>): 62-case deterministic protocol &amp; KV-continuity gate (<code>bench:host</code>), plus 5-way head-to-head runs on identical model &amp; endpoint (<code>codex/gpt-6.3-astra</code>, <code>PARITY=MATCH (MIXED_API_FORMATS: anthropic, openai, openai-responses)</code>) across <code>full11</code> (<code>--runs 3</code>) and <code>realworld</code> (<code>--runs 2</code>).</p>
+          <p>Reproducible results from <code>@rokbot/host</code> (<code>origin/main</code> <code>5b5e829f</code>, <code>2026-12-30</code>): 62-case deterministic protocol &amp; KV-continuity gate (<code>bench:host</code>), plus 5-way head-to-head runs under the same model, same gateway endpoint, and same execution flags (<code>PARITY=MATCH (MIXED_API_FORMATS: anthropic, openai, openai-responses)</code>) across <code>full11</code> (<code>--runs 3</code>) and <code>realworld</code> (<code>--runs 2</code>, <code>--warmup --schedule interleaved</code>).</p>
         </div>
 
         <div class="deploy-modes-grid reveal">
@@ -735,7 +735,7 @@ docker compose up -d --build</code></pre>
           </table>
         </div>
 
-        <p class="deploy-mode-note reveal" style="margin-top:16px"><strong><code>realworld</code> multi-language suite (<code>--runs 2</code>, <code>--seed 2026</code>, 6 seeded tasks):</strong> Uniform <code>codex/gpt-6.3-astra</code> and <code>Ref. USD</code>. All 5 runners missed <code>rw-noisy-stacktrace-recovery</code> (0/2); on the other 5 multi-language tasks, RokBot passed <strong>10/10</strong>, was fastest &amp; lowest-input on all 5, and was <strong>46.8%</strong> cheaper than Claude (<code>Ref. USD</code>).</p>
+        <p class="deploy-mode-note reveal" style="margin-top:16px"><strong><code>realworld</code> multi-language suite (<code>--runs 2</code>, <code>--seed 2026</code>, 6 seeded tasks):</strong> Same model, same gateway endpoint, and uniform <code>Ref. USD</code> (<code>PARITY=MATCH</code>). All 5 runners missed <code>rw-noisy-stacktrace-recovery</code> (0/2); on the other 5 multi-language tasks, RokBot passed <strong>10/10</strong>, was fastest &amp; lowest-input on all 5, and was <strong>46.8%</strong> cheaper than Claude (<code>Ref. USD</code>).</p>
         <div class="table-wrap reveal" style="margin-top:12px">
           <table class="cmp">
             <thead>
@@ -757,7 +757,7 @@ docker compose up -d --build</code></pre>
           </table>
         </div>
 
-        <p class="deploy-mode-note reveal" style="margin-top:16px">Disclosures &amp; methodology: <code>bench:host</code> is a deterministic loopback protocol &amp; KV-continuity regression gate, <strong>NOT live LLM latency or quality</strong>. Both <code>full11</code> and <code>realworld</code> ran with <code>--rokbot-single-host</code>, <code>streamingReplies: false</code>, and 10 allowed file tools (shell denied); hidden <code>tool-progress</code> events are excluded from <code>First ms</code>. <code>Ref. USD</code> applies a uniform rate of <code>$8 / $0.40 / $10 / $40</code> per 1M tokens (input / cached input / cache write / output) across all runners. Mixed API formats (<code>anthropic</code>, <code>openai</code>, <code>openai-responses</code>) and distinct CLI harnesses still limit strict apples-to-apples comparisons. Also measured on <code>auto/deepseek-v4.1-flash</code> (<code>PARITY=MATCH</code>, 11/11 across all 5): RokBot led on TTFT (<strong>7,693 ms</strong> vs 8,227–40,938 ms) at <strong>$0.0437</strong> Ref. USD ($0.00398/pass) vs Codex ($0.0598), OpenCode ($0.0478), and Claude ($0.0444), with <code>omp</code> at $0.0236.</p>
+        <p class="deploy-mode-note reveal" style="margin-top:16px">Disclosures &amp; methodology: <code>bench:host</code> is a deterministic loopback protocol &amp; KV-continuity regression gate, <strong>NOT live LLM latency or quality</strong>. Both <code>full11</code> and <code>realworld</code> ran with <code>--rokbot-single-host</code>, <code>streamingReplies: false</code>, and 10 allowed file tools (shell denied); hidden <code>tool-progress</code> events are excluded from <code>First ms</code>. <code>Ref. USD</code> applies a uniform rate of <code>$8 / $0.40 / $10 / $40</code> per 1M tokens (input / cached input / cache write / output) across all runners. Mixed API formats (<code>anthropic</code>, <code>openai</code>, <code>openai-responses</code>) and distinct CLI harnesses still limit strict apples-to-apples comparisons. Also measured on a uniform fast-tier model (<code>PARITY=MATCH</code>, 11/11 across all 5): RokBot led on TTFT (<strong>7,693 ms</strong> vs 8,227–40,938 ms) at <strong>$0.0437</strong> Ref. USD ($0.00398/pass) vs Codex ($0.0598), OpenCode ($0.0478), and Claude ($0.0444), with <code>omp</code> at $0.0236.</p>
       </div>
     </section>
 
