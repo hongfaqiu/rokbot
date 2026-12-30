@@ -3886,9 +3886,9 @@ private fun FloatingDismissPillButton(
 
 /**
  * Compact horizontal pill strip mode (`displayStyle == "strip"`, default).
- * Keeps non-blocking single-row scroll, tap-to-fill with Undo, double-tap direct send,
- * long-press full-text preview dialog, upward-swipe single-pill removal, expand-to-wrap toggle,
- * refresh, dismiss, and downward swipe-to-dismiss.
+ * Keeps non-blocking single-row scroll, tap-to-fill with Undo (tap highlighted pill again to undo),
+ * double-tap direct send, long-press full-text preview dialog, upward-swipe single-pill removal,
+ * inline tail refresh ghost chip, and a single quiet borderless dismiss button (plus swipe-down).
  */
 @Composable
 private fun SuggestionsStripBar(
@@ -3916,7 +3916,6 @@ private fun SuggestionsStripBar(
     var dragAlpha by remember { mutableFloatStateOf(1f) }
     val dismissThresholdPx = with(density) { 22.dp.toPx() }
     val removeThresholdPx = with(density) { 42.dp.toPx() }
-    var suggestionsExpanded by remember { mutableStateOf(false) }
     var previewChip by remember { mutableStateOf<SuggestionChipItem?>(null) }
     var showSkeletonsAfterGrace by remember(isLoading) { mutableStateOf(false) }
     LaunchedEffect(isLoading) {
@@ -3929,7 +3928,6 @@ private fun SuggestionsStripBar(
     }
     LaunchedEffect(chips) {
         if (chips.isEmpty()) {
-            suggestionsExpanded = false
             previewChip = null
         } else if (previewChip != null && chips.none { it.text == previewChip?.text }) {
             previewChip = null
@@ -3948,12 +3946,10 @@ private fun SuggestionsStripBar(
             onDismiss = { previewChip = null },
             onFill = {
                 previewChip = null
-                suggestionsExpanded = false
                 onTap(activePreview)
             },
             onDirectSend = {
                 previewChip = null
-                suggestionsExpanded = false
                 onDirectSend(activePreview)
             },
             onRemove = {
@@ -4027,114 +4023,12 @@ private fun SuggestionsStripBar(
         }
     } else Modifier
 
-    val canExpandStrip = chips.isNotEmpty() && (suggestionsExpanded || chips.any { it.text.length > 22 })
-
     @Composable
-    fun stripActionControls() {
-        Row(
-            horizontalArrangement = Arrangement.spacedBy(2.dp),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            if (canExpandStrip) {
-                val expandCd = if (suggestionsExpanded) {
-                    tr("收起为横滑条", "Collapse to strip")
-                } else {
-                    tr("展开完整建议", "Expand full suggestions")
-                }
-                Surface(
-                    onClick = {
-                        if (interactive) {
-                            haptics.tick()
-                            suggestionsExpanded = !suggestionsExpanded
-                        }
-                    },
-                    enabled = interactive,
-                    shape = CircleShape,
-                    color = colors.glassSurface,
-                    border = BorderStroke(1.dp, colors.glassStroke),
-                    modifier = Modifier
-                        .size(28.dp)
-                        .semantics { contentDescription = expandCd }
-                ) {
-                    Box(contentAlignment = Alignment.Center) {
-                        Icon(
-                            imageVector = if (suggestionsExpanded) Icons.Rounded.UnfoldLess else Icons.Rounded.UnfoldMore,
-                            contentDescription = null,
-                            tint = colors.textMuted,
-                            modifier = Modifier.size(14.dp)
-                        )
-                    }
-                }
-            }
-            if (canUndo) {
-                Surface(
-                    onClick = { if (interactive) onUndoFill() },
-                    enabled = interactive,
-                    shape = RoundedCornerShape(RokBotRadius.pill),
-                    color = colors.glassSurface,
-                    border = BorderStroke(1.dp, colors.glassStroke),
-                    modifier = Modifier.height(28.dp)
-                ) {
-                    Row(
-                        modifier = Modifier.padding(horizontal = 8.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(3.dp)
-                    ) {
-                        Icon(
-                            imageVector = Icons.AutoMirrored.Rounded.Undo,
-                            contentDescription = tr("撤销填入", "Undo fill"),
-                            tint = colors.textSecondary,
-                            modifier = Modifier.size(13.dp)
-                        )
-                        Text(
-                            text = tr("撤销", "Undo"),
-                            color = colors.textSecondary,
-                            fontSize = 11.sp,
-                            fontWeight = FontWeight.Medium
-                        )
-                    }
-                }
-            }
-            if (!isLocalMatchMode && chips.isNotEmpty()) {
-                val refreshCd = tr("换一批建议", "Refresh suggestions")
-                Surface(
-                    onClick = { if (interactive && !isLoading) onRefresh() },
-                    enabled = interactive && !isLoading,
-                    shape = CircleShape,
-                    color = colors.glassSurface,
-                    border = BorderStroke(1.dp, colors.glassStroke),
-                    modifier = Modifier
-                        .size(28.dp)
-                        .semantics { contentDescription = refreshCd }
-                ) {
-                    Box(contentAlignment = Alignment.Center) {
-                        Icon(
-                            imageVector = Icons.Rounded.Refresh,
-                            contentDescription = null,
-                            tint = colors.textMuted,
-                            modifier = Modifier.size(14.dp)
-                        )
-                    }
-                }
-            }
-            FloatingDismissPillButton(
-                contentDescription = tr("关闭建议", "Dismiss suggestions"),
-                enabled = interactive,
-                onClick = {
-                    suggestionsExpanded = false
-                    previewChip = null
-                    onDismiss()
-                }
-            )
-        }
-    }
-
-    @Composable
-    fun stripPill(chip: SuggestionChipItem, expanded: Boolean) {
+    fun stripPill(chip: SuggestionChipItem) {
         val isFilled = filledChipText == chip.text
         val chipOffsetY = remember(chip.text) { Animatable(0f) }
         var chipAlpha by remember(chip.text) { mutableFloatStateOf(1f) }
-        val chipSwipeUpModifier = if (interactive && !expanded) {
+        val chipSwipeUpModifier = if (interactive) {
             Modifier.pointerInput(chip.text, removeThresholdPx) {
                 val touchSlop = viewConfiguration.touchSlop
                 awaitEachGesture {
@@ -4207,7 +4101,8 @@ private fun SuggestionsStripBar(
                 if (isFilled) colors.blueAccent.copy(alpha = 0.6f) else colors.glassStroke
             ),
             modifier = Modifier
-                .then(if (expanded) Modifier.defaultMinSize(minHeight = 28.dp) else Modifier.height(28.dp).widthIn(max = 220.dp))
+                .height(28.dp)
+                .widthIn(max = 240.dp)
                 .alpha(chipAlpha)
                 .graphicsLayer { translationY = chipOffsetY.value }
                 .then(chipSwipeUpModifier)
@@ -4216,22 +4111,24 @@ private fun SuggestionsStripBar(
                 .combinedClickable(
                     enabled = interactive,
                     onClick = {
-                        suggestionsExpanded = false
-                        onTap(chip)
+                        if (isFilled) {
+                            onUndoFill()
+                        } else {
+                            onTap(chip)
+                        }
                     },
                     onLongClick = {
                         haptics.tick()
                         previewChip = chip
                     },
                     onDoubleClick = {
-                        suggestionsExpanded = false
                         onDirectSend(chip)
                     }
                 )
         ) {
             Row(
-                modifier = Modifier.padding(horizontal = 11.dp, vertical = if (expanded) 5.dp else 0.dp),
-                verticalAlignment = if (expanded) Alignment.Top else Alignment.CenterVertically
+                modifier = Modifier.padding(horizontal = 11.dp),
+                verticalAlignment = Alignment.CenterVertically
             ) {
                 val leadingIcon = when {
                     isFilled -> Icons.Rounded.Check
@@ -4244,9 +4141,7 @@ private fun SuggestionsStripBar(
                     imageVector = leadingIcon,
                     contentDescription = null,
                     tint = if (isFilled || chip.kind == SuggestionChipKind.PHRASE) colors.blueAccent else colors.textMuted,
-                    modifier = Modifier
-                        .padding(top = if (expanded) 2.dp else 0.dp)
-                        .size(13.dp)
+                    modifier = Modifier.size(13.dp)
                 )
                 Spacer(Modifier.width(4.dp))
                 Text(
@@ -4255,112 +4150,121 @@ private fun SuggestionsStripBar(
                     fontSize = 12.5.sp,
                     lineHeight = 17.sp,
                     fontWeight = FontWeight.Medium,
-                    maxLines = if (expanded) Int.MAX_VALUE else 1,
-                    overflow = if (expanded) TextOverflow.Clip else TextOverflow.Ellipsis
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
                 )
             }
         }
     }
 
-    if (suggestionsExpanded && chips.isNotEmpty()) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .height(36.dp)
+            .graphicsLayer {
+                translationY = dragOffsetY.value
+                alpha = dragAlpha
+            },
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.SpaceBetween
+    ) {
         Row(
             modifier = Modifier
-                .fillMaxWidth()
-                .graphicsLayer {
-                    translationY = dragOffsetY.value
-                    alpha = dragAlpha
-                }
+                .weight(1f, fill = false)
+                .padding(end = 2.dp)
                 .then(swipeDismissModifier)
-                .then(if (interactive) Modifier.holdBackSwipeWhileDragging() else Modifier),
-            verticalAlignment = Alignment.Top,
-            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                .then(if (interactive) Modifier.holdBackSwipeWhileDragging() else Modifier)
+                .horizontalScroll(scrollState, enabled = interactive)
+                .padding(vertical = 4.dp),
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+            verticalAlignment = Alignment.CenterVertically
         ) {
+            if (isLoading && chips.isEmpty() && showSkeletonsAfterGrace) {
+                listOf(84.dp, 114.dp, 72.dp).forEach { w ->
+                    ShimmerBox(modifier = Modifier.width(w).height(28.dp))
+                }
+            } else {
+                chips.forEach { chip -> stripPill(chip) }
+                if (!isLocalMatchMode && chips.isNotEmpty()) {
+                    val refreshCd = tr("换一批建议", "Refresh suggestions")
+                    Row(
+                        modifier = Modifier
+                            .height(28.dp)
+                            .clip(RoundedCornerShape(RokBotRadius.pill))
+                            .clickable(enabled = interactive && !isLoading) { onRefresh() }
+                            .padding(horizontal = 8.dp)
+                            .semantics { contentDescription = refreshCd },
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Refresh,
+                            contentDescription = null,
+                            tint = colors.textMuted,
+                            modifier = Modifier.size(13.dp)
+                        )
+                        Text(
+                            text = tr("换一批", "Refresh"),
+                            color = colors.textMuted,
+                            fontSize = 11.5.sp,
+                            fontWeight = FontWeight.Medium,
+                            maxLines = 1
+                        )
+                    }
+                }
+            }
+        }
+        Row(
+            horizontalArrangement = Arrangement.spacedBy(2.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            if (canUndo) {
+                Surface(
+                    onClick = { if (interactive) onUndoFill() },
+                    enabled = interactive,
+                    shape = RoundedCornerShape(RokBotRadius.pill),
+                    color = colors.glassSurface,
+                    border = BorderStroke(1.dp, colors.glassStroke),
+                    modifier = Modifier.height(28.dp)
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(3.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.AutoMirrored.Rounded.Undo,
+                            contentDescription = tr("撤销填入", "Undo fill"),
+                            tint = colors.textSecondary,
+                            modifier = Modifier.size(13.dp)
+                        )
+                        Text(
+                            text = tr("撤销", "Undo"),
+                            color = colors.textSecondary,
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.Medium
+                        )
+                    }
+                }
+            }
+            val dismissCd = tr("关闭建议", "Dismiss suggestions")
             Box(
                 modifier = Modifier
-                    .weight(1f)
-                    .heightIn(max = 168.dp)
-                    .verticalScroll(rememberScrollState())
-                    .padding(vertical = 2.dp)
-            ) {
-                SuggestionFlowChipsLayout(
-                    horizontalGapPx = with(density) { 6.dp.roundToPx() },
-                    verticalGapPx = with(density) { 6.dp.roundToPx() }
-                ) {
-                    chips.forEach { chip -> stripPill(chip, expanded = true) }
-                }
-            }
-            Box(modifier = Modifier.padding(top = 2.dp)) {
-                stripActionControls()
-            }
-        }
-    } else {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .height(36.dp)
-                .graphicsLayer {
-                    translationY = dragOffsetY.value
-                    alpha = dragAlpha
-                },
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.SpaceBetween
-        ) {
-            Row(
-                modifier = Modifier
-                    .weight(1f, fill = false)
-                    .padding(end = 4.dp)
-                    .then(swipeDismissModifier)
-                    .then(if (interactive) Modifier.holdBackSwipeWhileDragging() else Modifier)
-                    .horizontalScroll(scrollState, enabled = interactive)
-                    .padding(vertical = 4.dp),
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                if (isLoading && chips.isEmpty() && showSkeletonsAfterGrace) {
-                    listOf(84.dp, 114.dp, 72.dp).forEach { w ->
-                        ShimmerBox(modifier = Modifier.width(w).height(28.dp))
+                    .size(28.dp)
+                    .clip(CircleShape)
+                    .clickable(enabled = interactive) {
+                        previewChip = null
+                        onDismiss()
                     }
-                } else {
-                    chips.forEach { chip -> stripPill(chip, expanded = false) }
-                }
-            }
-            stripActionControls()
-        }
-    }
-}
-
-@Composable
-private fun SuggestionFlowChipsLayout(
-    horizontalGapPx: Int,
-    verticalGapPx: Int,
-    modifier: Modifier = Modifier,
-    content: @Composable () -> Unit
-) {
-    Layout(content = content, modifier = modifier) { measurables, constraints ->
-        val maxWidth = if (constraints.hasBoundedWidth) constraints.maxWidth else Int.MAX_VALUE
-        val childConstraints = constraints.copy(minWidth = 0, minHeight = 0)
-        val placeables = measurables.map { it.measure(childConstraints) }
-        var x = 0
-        var y = 0
-        var rowHeight = 0
-        var usedWidth = 0
-        val positions = ArrayList<IntOffset>(placeables.size)
-        for (p in placeables) {
-            if (x > 0 && x + p.width > maxWidth) {
-                x = 0
-                y += rowHeight + verticalGapPx
-                rowHeight = 0
-            }
-            positions.add(IntOffset(x, y))
-            usedWidth = maxOf(usedWidth, minOf(maxWidth, x + p.width))
-            x += p.width + horizontalGapPx
-            rowHeight = maxOf(rowHeight, p.height)
-        }
-        val totalHeight = (y + rowHeight).coerceIn(constraints.minHeight, constraints.maxHeight)
-        val totalWidth = usedWidth.coerceIn(constraints.minWidth, constraints.maxWidth)
-        layout(totalWidth, totalHeight) {
-            placeables.forEachIndexed { idx, p ->
-                p.placeRelative(positions[idx])
+                    .semantics { contentDescription = dismissCd },
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.Close,
+                    contentDescription = null,
+                    tint = colors.textMuted.copy(alpha = 0.78f),
+                    modifier = Modifier.size(15.dp)
+                )
             }
         }
     }

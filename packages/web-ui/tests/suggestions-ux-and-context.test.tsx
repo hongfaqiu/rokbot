@@ -240,11 +240,17 @@ describe('Smart Input Suggestions UX, context invalidation, gestures & preview',
 
     await waitFor(() => expect(screen.getByTestId('suggestion-chip-1')).toHaveTextContent(longText));
 
-    // 1. Default non-blocking horizontal scrollable strip (no vertical listbox overlay)
+    // 1. Default non-blocking horizontal scrollable strip (no vertical listbox overlay or button clutter)
     const bar = screen.getByTestId('suggestions-bar');
     expect(bar).toHaveAttribute('data-suggestions-style', 'strip');
     expect(bar).not.toHaveAttribute('role', 'listbox');
     expect(screen.getByTestId('suggestions-strip-scroll').className).toContain('flex-nowrap');
+    expect(screen.queryByTestId('suggestions-scroll-left')).not.toBeInTheDocument();
+    expect(screen.queryByTestId('suggestions-scroll-right')).not.toBeInTheDocument();
+    expect(screen.queryByTestId('suggestions-expand-btn')).not.toBeInTheDocument();
+    expect(screen.getByTestId('suggestions-strip-scroll')).toContainElement(
+      screen.getByTestId('suggestions-refresh-btn'),
+    );
 
     // 2. Right-click or long-press opens full-text preview popover with fill/send/remove
     const longChip = screen.getByTestId('suggestion-chip-1');
@@ -281,19 +287,39 @@ describe('Smart Input Suggestions UX, context invalidation, gestures & preview',
     fireEvent.click(screen.getByTestId('suggestion-preview-close'));
     expect(screen.queryByTestId('suggestion-preview-popover')).not.toBeInTheDocument();
 
-    // 3. Expand toggle wraps pills so long text is fully readable inline, then collapses cleanly
-    fireEvent.click(screen.getByTestId('suggestions-expand-btn'));
-    expect(screen.getByTestId('suggestions-bar')).toHaveAttribute('data-suggestions-expanded', 'true');
-    expect(screen.getByTestId('suggestions-strip-scroll').className).toContain('flex-wrap');
-    fireEvent.click(screen.getByTestId('suggestions-expand-btn'));
-    expect(screen.getByTestId('suggestions-bar')).toHaveAttribute('data-suggestions-expanded', 'false');
+    // 3. Hover preview opens only for truncated pills (not short pills)
+    const longLabel = screen.getByTestId('suggestion-chip-1').querySelector('[data-suggestion-label]') as HTMLElement;
+    const shortLabel = screen.getByTestId('suggestion-chip-2').querySelector('[data-suggestion-label]') as HTMLElement;
+    Object.defineProperty(longLabel, 'scrollWidth', { configurable: true, value: 340 });
+    Object.defineProperty(longLabel, 'clientWidth', { configurable: true, value: 180 });
+    Object.defineProperty(shortLabel, 'scrollWidth', { configurable: true, value: 80 });
+    Object.defineProperty(shortLabel, 'clientWidth', { configurable: true, value: 180 });
+    vi.useFakeTimers();
+    try {
+      fireEvent.mouseEnter(screen.getByTestId('suggestion-chip-2'));
+      act(() => {
+        vi.advanceTimersByTime(420);
+      });
+      expect(screen.queryByTestId('suggestion-preview-popover')).not.toBeInTheDocument();
 
-    // 4. Clicking AI pill fills without sending; Undo restores empty draft
+      fireEvent.mouseEnter(screen.getByTestId('suggestion-chip-1'));
+      act(() => {
+        vi.advanceTimersByTime(420);
+      });
+      expect(screen.getByTestId('suggestion-preview-popover')).toHaveTextContent(longText);
+      fireEvent.click(screen.getByTestId('suggestion-preview-close'));
+    } finally {
+      vi.useRealTimers();
+    }
+
+    // 4. Clicking AI pill fills without sending; clicking the same highlighted pill again toggles Undo
     fireEvent.click(screen.getByTestId('suggestion-chip-1'));
     expect(sendSpy).not.toHaveBeenCalled();
     expect(input.value).toBe(longText);
-    fireEvent.click(screen.getByTestId('suggestions-undo-btn'));
+    expect(screen.getByTestId('suggestions-undo-btn')).toBeInTheDocument();
+    fireEvent.click(screen.getByTestId('suggestion-chip-1'));
     expect(input.value).toBe('');
+    expect(screen.queryByTestId('suggestions-undo-btn')).not.toBeInTheDocument();
 
     // Single-clicking quick phrase sends directly
     fireEvent.click(screen.getByTestId('suggestion-chip-0'));
