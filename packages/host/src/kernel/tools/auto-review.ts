@@ -344,15 +344,48 @@ function checkAction(runner: ToolRunnerAccess, agentId: string, userId: string, 
 
   const pluginMatch = getPluginEngine(runner.db).findEnabledTool(toolName);
   if (pluginMatch) {
-    const botPerms = runner.connectors?.getBotToolPermissions(agentId);
-    if (botPerms?.tools[toolName] === 'deny' || botPerms?.tools[pluginMatch.tool.name] === 'deny') {
-      return {
-        required: false,
-        blocked: true,
-        approvalType: 'auto-review-approval',
-        actionSignature: sig,
-        reason: `Tool "${toolName}" is denied for agent "${agentId}"`,
-      };
+    const pluginScopeId = `plugin:${pluginMatch.plugin.id}`;
+    const isReadOnly = pluginMatch.tool.readOnlyHint === true;
+    if (runner.connectors) {
+      const res = runner.connectors.resolveToolPermission({
+        agentId,
+        userId,
+        toolName: pluginMatch.tool.name,
+        toolAliases: [toolName, `${pluginScopeId}__${pluginMatch.tool.name}`],
+        connectorId: pluginScopeId,
+        args,
+        requestId,
+      });
+      if (res.decision === 'deny') {
+        return {
+          required: false,
+          blocked: true,
+          approvalType: 'auto-review-approval',
+          actionSignature: sig,
+          reason: res.reason,
+        };
+      }
+      if (res.decision === 'allow') {
+        return { required: false, approvalType: 'auto-review-approval', actionSignature: sig };
+      }
+      const botPerms = runner.connectors.getBotToolPermissions(agentId);
+      const explicitAsk =
+        botPerms.tools[toolName] === 'ask' ||
+        botPerms.tools[pluginMatch.tool.name] === 'ask' ||
+        botPerms.connectors[pluginScopeId] === 'ask' ||
+        res.ruleId !== null;
+      const requiresDefaultAsk = pluginMatch.plugin.thirdParty && !isReadOnly;
+      if (explicitAsk || requiresDefaultAsk) {
+        return {
+          required: true,
+          approvalType: 'auto-review-approval',
+          actionSignature: sig,
+          reason:
+            res.reason ||
+            `Plugin tool "${pluginMatch.tool.name}" (${pluginMatch.plugin.id}) requires approval`,
+        };
+      }
+      return { required: false, approvalType: 'auto-review-approval', actionSignature: sig };
     }
     const auto = settings.autoReviewInstructions;
     const cmdStr = `${toolName} ${JSON.stringify(args)}`;
@@ -364,6 +397,14 @@ function checkAction(runner: ToolRunnerAccess, agentId: string, userId: string, 
         approvalType: 'auto-review-approval',
         actionSignature: sig,
         reason: 'Blocked by autoReviewInstructions',
+      };
+    }
+    if (pluginMatch.plugin.thirdParty && !isReadOnly) {
+      return {
+        required: true,
+        approvalType: 'auto-review-approval',
+        actionSignature: sig,
+        reason: `Plugin tool "${pluginMatch.tool.name}" (${pluginMatch.plugin.id}) requires approval`,
       };
     }
     return { required: false, approvalType: 'auto-review-approval', actionSignature: sig };

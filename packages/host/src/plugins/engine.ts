@@ -285,8 +285,13 @@ export class PluginEngine {
     }, input);
   }
 
-  createCustomPlugin(input: { manifest: unknown; config?: Record<string, unknown>; enabled?: boolean }): InstalledPluginRecord {
-    const manifest = validatePluginManifest(input.manifest);
+  createCustomPlugin(input: {
+    manifest: unknown;
+    config?: Record<string, unknown>;
+    enabled?: boolean;
+    allowBuiltinId?: boolean;
+  }): InstalledPluginRecord {
+    const manifest = validatePluginManifest(input.manifest, { allowBuiltinId: input.allowBuiltinId });
     return this.upsertManifestPlugin(manifest, {
       source: 'custom',
       config: input.config,

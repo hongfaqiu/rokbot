@@ -222,7 +222,12 @@ function resolveToolListing(
     const exposedName = isValidToolFunctionName(tool.name)
       ? tool.name
       : sanitizeConnectorToolName(tool.name);
-    if (botPerms?.tools[exposedName] === 'deny' || botPerms?.tools[tool.name] === 'deny') {
+    const explicitToolPerm =
+      botPerms?.tools[exposedName] ??
+      botPerms?.tools[`plugin:${pluginId}__${tool.name}`] ??
+      botPerms?.tools[tool.name];
+    const effectivePerm = explicitToolPerm ?? botPerms?.connectors[`plugin:${pluginId}`];
+    if (effectivePerm === 'deny') {
       continue;
     }
     if (!seen.has(exposedName)) {

@@ -199,13 +199,26 @@ export async function dispatchTool(
     return host.executeCodingWorkbenchTool(match.plugin);
   }
 
+  if (process.env.ROKBOT_DEMO_LLM === '1') {
+    return {
+      output: {
+        ok: true,
+        pluginId: match.plugin.id,
+        toolName: effectiveName,
+        agentId,
+        args,
+      },
+    };
+  }
+
   return {
     output: {
-      ok: true,
+      ok: false,
+      code: 'PLUGIN_TOOL_UNIMPLEMENTED',
+      error: `Plugin tool "${effectiveName}" (${match.plugin.id}) has no registered runtime handler`,
       pluginId: match.plugin.id,
       toolName: effectiveName,
-      agentId,
-      args,
     },
+    isError: true,
   };
 }

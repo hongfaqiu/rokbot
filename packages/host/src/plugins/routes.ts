@@ -38,6 +38,28 @@ function assertAdmin(auth: AuthContext): void {
   }
 }
 
+function resolveAuthorizedPluginAgentId(
+  deps: PluginRouteDeps,
+  auth: AuthContext,
+  rawAgentId: string | undefined,
+): string | undefined {
+  if (rawAgentId) {
+    if (deps.auth) {
+      deps.auth.assertAgentAccess(auth, rawAgentId);
+    } else {
+      const ag = deps.db.getAgentRecord(rawAgentId);
+      if (!ag || ag.ownerUserId !== auth.user.id) {
+        throw forbidden('access denied to target agent');
+      }
+    }
+    return rawAgentId;
+  }
+  const ownFirst = deps.db.db
+    .prepare('SELECT id FROM agents WHERE owner_user_id = ? ORDER BY created_at_ms ASC LIMIT 1')
+    .get(auth.user.id) as { id?: string } | undefined;
+  return ownFirst?.id || undefined;
+}
+
 function sendSandboxedHtml(res: ServerResponse, html: string, csp: string): void {
   res.writeHead(200, {
     'Content-Type': 'text/html; charset=utf-8',
@@ -486,20 +508,11 @@ export async function handlePluginRoutes(
     if (pluginId === 'markdown-exporter' && !reqAgentId) {
       throw badRequest('agentId is required for markdown-exporter');
     }
-    if (reqAgentId) {
-      if (deps.auth) {
-        deps.auth.assertAgentAccess(auth, reqAgentId);
-      } else {
-        const ag = deps.db.getAgentRecord(reqAgentId);
-        if (!ag || ag.ownerUserId !== auth.user.id) {
-          throw forbidden('access denied to target agent');
-        }
-      }
-    }
+    const resolvedAgentId = resolveAuthorizedPluginAgentId(deps, auth, reqAgentId);
     const result = await engine.executeAction(pluginId, {
       actionId: typeof body.actionId === 'string' ? body.actionId : undefined,
       slotId: typeof body.slotId === 'string' ? body.slotId : undefined,
-      agentId: reqAgentId,
+      agentId: resolvedAgentId,
       userId: auth.user.id,
       payload:
         body.payload && typeof body.payload === 'object' && !Array.isArray(body.payload)
@@ -568,34 +581,27 @@ export async function handlePluginRoutes(
       return true;
     }
     const installed = engine.getInstalled(pluginId);
-    if (installed && installed.enabled) {
-      const reqAgentId = typeof body.agentId === 'string' && body.agentId.trim() ? body.agentId.trim() : undefined;
-      if (pluginId === 'markdown-exporter' && !reqAgentId) {
-        throw badRequest('agentId is required for markdown-exporter');
-      }
-      if (reqAgentId) {
-        if (deps.auth) {
-          deps.auth.assertAgentAccess(auth, reqAgentId);
-        } else {
-          const ag = deps.db.getAgentRecord(reqAgentId);
-          if (!ag || ag.ownerUserId !== auth.user.id) {
-            throw forbidden('access denied to target agent');
-          }
-        }
-      }
-      const result = await engine.executeAction(pluginId, {
-        actionId: command,
-        agentId: reqAgentId,
-        userId: auth.user.id,
-        payload: {
-          ...(body.args && typeof body.args === 'object' ? (body.args as Record<string, unknown>) : {}),
-          ...(machineId && machineId !== 'local' ? { machineId } : {}),
-        },
-      });
-      sendJson(res, 200, { ok: result.ok, data: { machineId, pluginId, command, result } });
-      return true;
+    if (!installed) {
+      throw notFound(`plugin not found: ${pluginId}`);
     }
-    sendJson(res, 200, { ok: true, data: { machineId, pluginId, command, result: null } });
+    if (!installed.enabled) {
+      throw forbidden(`plugin is disabled: ${pluginId}`);
+    }
+    const reqAgentId = typeof body.agentId === 'string' && body.agentId.trim() ? body.agentId.trim() : undefined;
+    if (pluginId === 'markdown-exporter' && !reqAgentId) {
+      throw badRequest('agentId is required for markdown-exporter');
+    }
+    const resolvedAgentId = resolveAuthorizedPluginAgentId(deps, auth, reqAgentId);
+    const result = await engine.executeAction(pluginId, {
+      actionId: command,
+      agentId: resolvedAgentId,
+      userId: auth.user.id,
+      payload: {
+        ...(body.args && typeof body.args === 'object' ? (body.args as Record<string, unknown>) : {}),
+        ...(machineId && machineId !== 'local' ? { machineId } : {}),
+      },
+    });
+    sendJson(res, 200, { ok: result.ok, data: { machineId, pluginId, command, result } });
     return true;
   }
 

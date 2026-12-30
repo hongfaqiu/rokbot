@@ -43,7 +43,7 @@ export async function executeAction(
     payload?: Record<string, unknown>;
   },
 ): Promise<PluginActionResult> {
-  const agentId = input.agentId?.trim() || 'main';
+  const agentId = input.agentId?.trim() || '';
   const userId = input.userId?.trim() || undefined;
   const payload = input.payload ?? {};
   const machineId = typeof payload.machineId === 'string' && payload.machineId.trim() ? payload.machineId.trim() : null;
@@ -338,7 +338,7 @@ export async function executeAction(
     }
 
     const markdown = lines.join('\n');
-    const fileName = `${agentId.replace(/[^a-zA-Z0-9_-]/g, '_')}-transcript.md`;
+    const fileName = `${exportAgentId.replace(/[^a-zA-Z0-9_-]/g, '_')}-transcript.md`;
     return {
       ok: true,
       toast: { zh: 'Markdown 对话导出已生成', en: 'Markdown transcript export ready' },
@@ -347,7 +347,7 @@ export async function executeAction(
         title: { zh: `${botName} 导出预览`, en: `${botName} Export` },
         content: markdown,
       },
-      data: { agentId, fileName, messageCount: exportedCount, markdown },
+      data: { agentId: exportAgentId, fileName, messageCount: exportedCount, markdown },
     };
   }
 
@@ -428,6 +428,22 @@ export async function executeAction(
     (s) => (input.slotId && s.id === input.slotId) || (actionId && s.actionId === actionId),
   );
   const hasPanel = Boolean(plugin.manifest?.ui?.panelHtml);
+  if (!slotMatch?.widget && !hasPanel) {
+    return {
+      ok: false,
+      code: 'PLUGIN_ACTION_UNHANDLED',
+      toast: {
+        zh: `${plugin.nameI18n.zh} 动作暂无可用处理器`,
+        en: `No handler available for ${plugin.nameI18n.en} action`,
+      },
+      data: {
+        pluginId,
+        actionId: actionId || slotMatch?.actionId || 'default',
+        agentId,
+        payload,
+      },
+    };
+  }
   return {
     ok: true,
     toast: {

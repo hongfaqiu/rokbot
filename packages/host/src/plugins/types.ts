@@ -334,6 +334,7 @@ export interface PluginManifest {
 
 export interface PluginActionResult {
   ok: boolean;
+  code?: string;
   toast?: I18nText;
   insertText?: string;
   openPanelUrl?: string;
