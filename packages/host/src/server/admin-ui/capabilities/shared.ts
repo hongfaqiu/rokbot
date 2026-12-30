@@ -318,6 +318,20 @@ export const ADMIN_UI_CAP_SHARED_JS = `
     return '';
   }
 
+  function contextModeOf(profile) {
+    return profile && profile.contextMode === 'manual' ? 'manual' : 'auto';
+  }
+
+  function contextModeHintHtml(profile) {
+    var mode = contextModeOf(profile);
+    var isManual = mode === 'manual';
+    return '<div style="font-size:11px;color:var(--text-muted)">' +
+      esc(t('当前模式：', 'Mode: ')) +
+      '<strong style="color:' + (isManual ? 'var(--warning)' : 'var(--text-secondary)') + '">' + mode + '</strong>' +
+      esc(isManual ? t('（手动，阈值不生效，不会自动压缩）', ' (manual, threshold ignored, no auto compaction)') : t('（自动，达到阈值即压缩）', ' (auto, compacts at threshold)')) +
+      '</div>';
+  }
+
   function fmtPriceTooltip(pricing) {
     if (!pricing || typeof pricing !== 'object') return '';
     var sym = pricing.currency === 'CNY' ? '¥' : '$';
