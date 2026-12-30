@@ -3,6 +3,10 @@ import {
   AlertTriangle,
   ArrowUp,
   Check,
+  ChevronLeft,
+  ChevronRight,
+  ChevronsDownUp,
+  ChevronsUpDown,
   Command,
   Disc,
   Image as ImageIcon,
@@ -22,6 +26,7 @@ import {
   Send,
   Sparkles,
   Square,
+  Trash2,
   Undo2,
   Users,
   X,
@@ -513,6 +518,10 @@ export const Composer: React.FC<ComposerProps> = ({
   const wasRunningRef = useRef<boolean>(false);
   const suggestionsBarSwipeRef = useRef<{ startX: number; startY: number; active: boolean } | null>(null);
   const rowSwipeRef = useRef<{ idx: number; startX: number; startY: number; swiped: boolean } | null>(null);
+  const suggestionsScrollRef = useRef<HTMLDivElement | null>(null);
+  const longPressTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const longPressTriggeredRef = useRef(false);
+  const stripDragRef = useRef<{ active: boolean; startX: number; scrollLeft: number; dragged: boolean } | null>(null);
   const suggestionsReqSeqRef = useRef(0);
   const suggestionsSourceRef = useRef<string>('');
   const inFlightSuggestionKeyRef = useRef<string | null>(null);
@@ -584,6 +593,13 @@ export const Composer: React.FC<ComposerProps> = ({
   const [removedSuggestionTexts, setRemovedSuggestionTexts] = useState<string[]>([]);
   const [filledUndoState, setFilledUndoState] = useState<{ previousText: string; filledText: string } | null>(null);
   const [activeSuggestionIndex, setActiveSuggestionIndex] = useState(-1);
+  const [suggestionsExpanded, setSuggestionsExpanded] = useState(false);
+  const [previewChip, setPreviewChip] = useState<SuggestionChipItem | null>(null);
+  const [suggestionsOverflow, setSuggestionsOverflow] = useState<{
+    left: boolean;
+    right: boolean;
+    any: boolean;
+  }>({ left: false, right: false, any: false });
   const [runningChipsDismissed, setRunningChipsDismissed] = useState(false);
   const [steerAckText, setSteerAckText] = useState<string | null>(null);
   const steerAckTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -932,6 +948,8 @@ export const Composer: React.FC<ComposerProps> = ({
     setRemovedSuggestionTexts([]);
     setFilledUndoState(null);
     setActiveSuggestionIndex(-1);
+    setPreviewChip(null);
+    setSuggestionsExpanded(false);
   }, [agent.id, clientCacheKey]);
 
   // Clear inline completion & client suggestion caches immediately when suggestion prompts/settings change
@@ -948,6 +966,7 @@ export const Composer: React.FC<ComposerProps> = ({
     setSuggestionsSuppressed(false);
     setRemovedSuggestionTexts([]);
     setActiveSuggestionIndex(-1);
+    setPreviewChip(null);
     const dismissedAt = readSuggestionsDismissedAt(hostId, agent.id);
     // Stay dismissed unless a newer message or quote arrived after dismissal
     const stillDismissed =
@@ -1811,6 +1830,8 @@ export const Composer: React.FC<ComposerProps> = ({
           : previousText;
       setFilledUndoState({ previousText: undoBase, filledText: chip.text });
       setActiveSuggestionIndex(-1);
+      setPreviewChip(null);
+      setSuggestionsExpanded(false);
       setGhostCompletion('');
       setDraftText(agent.id, chip.text);
       setCaretPos(chip.text.length);
@@ -1840,6 +1861,8 @@ export const Composer: React.FC<ComposerProps> = ({
   const sendSuggestionDirectly = useCallback(
     (chip: SuggestionChipItem) => {
       setActiveSuggestionIndex(-1);
+      setPreviewChip(null);
+      setSuggestionsExpanded(false);
       setFilledUndoState(null);
       if (hasUploading) {
         fillSuggestionIntoDraft(chip);
@@ -1883,6 +1906,7 @@ export const Composer: React.FC<ComposerProps> = ({
   const removeSingleSuggestion = useCallback(
     (chip: SuggestionChipItem) => {
       setActiveSuggestionIndex(-1);
+      setPreviewChip((prev) => (prev?.text === chip.text ? null : prev));
       setRemovedSuggestionTexts((prev) => (prev.includes(chip.text) ? prev : [...prev, chip.text]));
       if (filledUndoState?.filledText === chip.text) {
         setFilledUndoState(null);
@@ -1904,6 +1928,7 @@ export const Composer: React.FC<ComposerProps> = ({
   const refreshSuggestionsBatch = useCallback(() => {
     if (suggestionsRefreshing || showRunningChipsBar) return;
     setActiveSuggestionIndex(-1);
+    setPreviewChip(null);
     const exclude = suggestions.filter((s) => s.kind !== 'phrase').map((s) => s.text);
     fetchSuggestions({ background: false, refresh: true, excludeSuggestions: exclude }, { current: false });
   }, [fetchSuggestions, showRunningChipsBar, suggestions, suggestionsRefreshing]);
@@ -1925,6 +1950,8 @@ export const Composer: React.FC<ComposerProps> = ({
 
   const dismissSuggestionsBar = useCallback(() => {
     setActiveSuggestionIndex(-1);
+    setPreviewChip(null);
+    setSuggestionsExpanded(false);
     if (showRunningChipsBar) {
       setRunningChipsDismissed(true);
       return;
@@ -1948,8 +1975,59 @@ export const Composer: React.FC<ComposerProps> = ({
   useEffect(() => {
     if (!showSuggestionsBar) {
       setActiveSuggestionIndex(-1);
+      setPreviewChip(null);
+      setSuggestionsExpanded(false);
     }
   }, [showSuggestionsBar, displayedSuggestions.length]);
+
+  const clearLongPressTimer = useCallback(() => {
+    if (longPressTimerRef.current) {
+      clearTimeout(longPressTimerRef.current);
+      longPressTimerRef.current = null;
+    }
+  }, []);
+
+  useEffect(() => clearLongPressTimer, [clearLongPressTimer]);
+
+  const updateSuggestionsOverflow = useCallback(() => {
+    const el = suggestionsScrollRef.current;
+    if (!el || suggestionsExpanded || suggestionsDisplayStyle !== 'strip') {
+      setSuggestionsOverflow((prev) =>
+        prev.left || prev.right || prev.any ? { left: false, right: false, any: false } : prev,
+      );
+      return;
+    }
+    const maxScroll = Math.max(0, el.scrollWidth - el.clientWidth);
+    const any = maxScroll > 4;
+    const left = el.scrollLeft > 4;
+    const right = any && el.scrollLeft < maxScroll - 4;
+    setSuggestionsOverflow((prev) =>
+      prev.left === left && prev.right === right && prev.any === any ? prev : { left, right, any },
+    );
+  }, [suggestionsDisplayStyle, suggestionsExpanded]);
+
+  const scrollSuggestionsBy = useCallback(
+    (deltaX: number) => {
+      const el = suggestionsScrollRef.current;
+      if (!el) return;
+      if (typeof el.scrollBy === 'function') {
+        el.scrollBy({ left: deltaX, behavior: 'smooth' });
+      } else {
+        el.scrollLeft += deltaX;
+      }
+      requestAnimationFrame(updateSuggestionsOverflow);
+    },
+    [updateSuggestionsOverflow],
+  );
+
+  useLayoutEffect(() => {
+    updateSuggestionsOverflow();
+  }, [updateSuggestionsOverflow, showSuggestionsBar, displayedSuggestions]);
+
+  useEffect(() => {
+    window.addEventListener('resize', updateSuggestionsOverflow);
+    return () => window.removeEventListener('resize', updateSuggestionsOverflow);
+  }, [updateSuggestionsOverflow]);
 
   useEffect(() => {
     return () => setComposerSuggestionsVisible(false);
@@ -2028,6 +2106,8 @@ export const Composer: React.FC<ComposerProps> = ({
           setComposerFocused(false);
           setSuggestionsSuppressed(false);
           setActiveSuggestionIndex(-1);
+          setPreviewChip(null);
+          setSuggestionsExpanded(false);
         }
       }}
       onDragOver={(e) => {
@@ -2071,7 +2151,7 @@ export const Composer: React.FC<ComposerProps> = ({
               {steerAckText}
             </div>
           )}
-          {/* Smart input suggestions: upward <select> popover (default) or horizontal pill strip */}
+          {/* Smart input suggestions: horizontal scrollable pill strip (default) or upward <select> popover */}
           {showSuggestionsBar && (() => {
             const isMatchMode =
               !showRunningChipsBar &&
@@ -2083,11 +2163,26 @@ export const Composer: React.FC<ComposerProps> = ({
               : isMatchMode
                 ? bi('匹配建议', 'Matches', lang)
                 : bi('智能建议', 'Suggestions', lang);
-            if (suggestionsDisplayStyle === 'strip') {
+            if (suggestionsDisplayStyle !== 'popover') {
+              const canExpandStrip =
+                !showRunningChipsBar &&
+                (suggestionsExpanded ||
+                  suggestionsOverflow.any ||
+                  displayedSuggestions.some((c) => c.text.length > 26));
+              const previewIsPhrase = previewChip?.kind === 'phrase';
+              const previewKindLabel =
+                showRunningChipsBar
+                  ? bi('运行快捷操作 · 点击填入', 'Quick action · fills input', lang)
+                  : previewChip?.kind === 'phrase'
+                    ? bi('快捷短语 · 点击即发送', 'Quick phrase · sends on tap', lang)
+                    : previewChip?.kind === 'frequent'
+                      ? bi('常用回复 · 点击填入编辑', 'Frequent · fills input', lang)
+                      : bi('智能建议 · 点击填入编辑', 'AI suggestion · fills input', lang);
               return (
                 <div
                   data-testid="suggestions-bar"
                   data-suggestions-style="strip"
+                  data-suggestions-expanded={suggestionsExpanded ? 'true' : 'false'}
                   onMouseDown={(e) => {
                     if ((e.target as HTMLElement).closest('button')) {
                       e.preventDefault();
@@ -2113,123 +2208,326 @@ export const Composer: React.FC<ComposerProps> = ({
                   onPointerCancel={() => {
                     suggestionsBarSwipeRef.current = null;
                   }}
-                  className="rok-composer-overlay pointer-events-auto relative flex items-center gap-1.5 min-h-[28px] bg-gradient-to-t from-[var(--rok-bg-paper)] from-65% via-[var(--rok-bg-paper)]/95 to-transparent pt-2 pb-1.5 -mb-1.5 -mx-2 px-2"
+                  className="rok-composer-overlay pointer-events-auto relative flex flex-col gap-1.5 min-h-[28px] bg-gradient-to-t from-[var(--rok-bg-paper)] from-65% via-[var(--rok-bg-paper)]/95 to-transparent pt-2 pb-1.5 -mb-1.5 -mx-2 px-2"
                 >
-                  <div className="flex-1 min-w-0 flex flex-nowrap items-center gap-1.5 overflow-x-auto rok-no-scrollbar py-0.5 select-none">
-                    {!showRunningChipsBar && suggestionsShimmerVisible && activeSuggestions.length === 0 ? (
-                      [1, 2, 3].map((k) => (
-                        <div key={k} className="h-[26px] w-24 rounded-full rok-shimmer shrink-0" />
-                      ))
-                    ) : (
-                      displayedSuggestions.map((chip, idx) => {
-                        const isPhrase = chip.kind === 'phrase';
-                        const isFilled =
-                          filledUndoState !== null &&
-                          filledUndoState.filledText === chip.text &&
-                          draft.text === chip.text;
-                        return (
+                  {previewChip && (
+                    <div
+                      data-testid="suggestion-preview-popover"
+                      onMouseDown={(e) => e.preventDefault()}
+                      className="rounded-[12px] border border-[var(--rok-border-subtle)] bg-[var(--rok-bg-card)]/98 backdrop-blur-md shadow-[0_6px_20px_rgba(0,0,0,0.10)] dark:shadow-[0_8px_24px_rgba(0,0,0,0.38)] px-3 py-2 flex flex-col gap-1.5"
+                    >
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="text-[11px] font-medium text-[var(--rok-text-muted)]">
+                          {previewKindLabel}
+                        </span>
+                        <button
+                          type="button"
+                          data-testid="suggestion-preview-close"
+                          aria-label={bi('关闭预览', 'Close preview', lang)}
+                          onClick={() => {
+                            longPressTriggeredRef.current = false;
+                            setPreviewChip(null);
+                          }}
+                          className="w-5 h-5 rounded-[6px] flex items-center justify-center text-[var(--rok-text-muted)] hover:text-[var(--rok-text-primary)] hover:bg-[#1c1c1c0d] dark:hover:bg-white/10 cursor-pointer transition-colors"
+                        >
+                          <X className="w-3 h-3" />
+                        </button>
+                      </div>
+                      <p className="text-[13px] leading-[1.45] text-[var(--rok-text-primary)] whitespace-pre-wrap break-words select-text">
+                        {previewChip.text}
+                      </p>
+                      <div className="flex items-center justify-end gap-1.5 pt-0.5">
+                        {!showRunningChipsBar && (
                           <button
-                            key={`${chip.kind}-${chip.text}-${idx}`}
                             type="button"
-                            data-testid={`suggestion-chip-${idx}`}
-                            data-suggestion-type={isPhrase ? 'phrase' : 'ai'}
-                            data-suggestion-filled={isFilled ? 'true' : undefined}
-                            title={chip.text}
-                            onPointerDown={(e) => {
-                              if (e.pointerType !== 'touch') return;
-                              rowSwipeRef.current = { idx, startX: e.clientX, startY: e.clientY, swiped: false };
-                            }}
-                            onPointerMove={(e) => {
-                              const r = rowSwipeRef.current;
-                              if (!r || r.idx !== idx || r.swiped) return;
-                              const dx = e.clientX - r.startX;
-                              const dy = e.clientY - r.startY;
-                              if (dy < -28 && Math.abs(dy) > Math.abs(dx) * 1.3) {
-                                r.swiped = true;
-                                removeSingleSuggestion(chip);
-                              }
-                            }}
-                            onPointerUp={() => {
-                              if (rowSwipeRef.current?.idx === idx && !rowSwipeRef.current.swiped) {
-                                rowSwipeRef.current = null;
-                              }
-                            }}
-                            onPointerCancel={() => {
-                              rowSwipeRef.current = null;
-                            }}
-                            onDoubleClick={(e) => {
-                              e.preventDefault();
-                              sendSuggestionDirectly(chip);
-                            }}
-                            onClick={(e) => {
-                              const r = rowSwipeRef.current;
-                              rowSwipeRef.current = null;
-                              if (r && r.idx === idx && r.swiped) {
-                                e.preventDefault();
-                                return;
-                              }
-                              handleSuggestionTap(chip);
-                            }}
-                            className={`rok-chip-in h-[26px] max-w-[260px] px-2.5 rounded-full whitespace-nowrap items-center shrink-0 border text-[12px] font-medium inline-flex gap-1.5 transition cursor-pointer ${
-                              isFilled
-                                ? 'bg-[#EBF4FF] border-[#1D6CE0] text-[#1D6CE0] ring-1 ring-[#1D6CE0]/25 dark:bg-[#1D6CE0]/22 dark:border-[#7AB8FF] dark:text-[#7AB8FF]'
-                                : isPhrase
-                                  ? 'bg-[#EBF4FF] border-[#D6E8FF] text-[#1D6CE0] hover:bg-[#DCEBFF] dark:bg-[#1D6CE0]/18 dark:border-[#1D6CE0]/30 dark:text-[#7AB8FF] dark:hover:bg-[#1D6CE0]/26'
-                                  : 'bg-[var(--rok-bg-card)] border-[var(--rok-border-subtle)] text-[var(--rok-text-primary)] hover:bg-[var(--rok-bg-surface-2)]'
-                            }`}
+                            data-testid="suggestion-preview-remove"
+                            onClick={() => removeSingleSuggestion(previewChip)}
+                            className="h-6 px-2 rounded-full border border-[var(--rok-border-subtle)] text-[11px] font-medium text-[var(--rok-text-muted)] hover:text-[var(--rok-danger)] hover:bg-[#1c1c1c08] dark:hover:bg-white/10 inline-flex items-center gap-1 cursor-pointer transition-colors"
                           >
-                            {isFilled ? (
-                              <Check className="w-3 h-3 shrink-0 text-[var(--rok-blue-accent)]" />
-                            ) : isPhrase ? (
-                              <Zap
-                                data-testid="suggestion-icon-bolt"
-                                className="w-3 h-3 shrink-0 text-current"
-                              />
-                            ) : (
-                              <Sparkles
-                                data-testid="suggestion-icon-sparkle"
-                                className="w-3 h-3 shrink-0 text-[var(--rok-text-muted)]"
-                              />
-                            )}
-                            <span className="truncate">{chip.text}</span>
+                            <Trash2 className="w-3 h-3" />
+                            <span>{bi('移除', 'Remove', lang)}</span>
                           </button>
-                        );
-                      })
+                        )}
+                        {!previewIsPhrase && (
+                          <button
+                            type="button"
+                            data-testid="suggestion-preview-fill"
+                            onClick={() => fillSuggestionIntoDraft(previewChip)}
+                            className="h-6 px-2.5 rounded-full border border-[var(--rok-border)] bg-[var(--rok-bg-surface-2)] text-[11px] font-medium text-[var(--rok-text-primary)] hover:bg-[#1c1c1c10] dark:hover:bg-white/15 inline-flex items-center gap-1 cursor-pointer transition-colors"
+                          >
+                            <Check className="w-3 h-3" />
+                            <span>{bi('填入编辑', 'Fill input', lang)}</span>
+                          </button>
+                        )}
+                        <button
+                          type="button"
+                          data-testid="suggestion-preview-send"
+                          onClick={() => sendSuggestionDirectly(previewChip)}
+                          className="h-6 px-2.5 rounded-full bg-[var(--rok-blue-accent)] text-white text-[11px] font-medium hover:opacity-90 inline-flex items-center gap-1 cursor-pointer transition-opacity"
+                        >
+                          <ArrowUp className="w-3 h-3" />
+                          <span>{bi('立即发送', 'Send now', lang)}</span>
+                        </button>
+                      </div>
+                    </div>
+                  )}
+                  <div className="flex items-center gap-1.5 min-w-0">
+                    {!suggestionsExpanded && suggestionsOverflow.left && (
+                      <button
+                        type="button"
+                        data-testid="suggestions-scroll-left"
+                        aria-label={bi('向左滚动建议', 'Scroll suggestions left', lang)}
+                        onClick={() => scrollSuggestionsBy(-180)}
+                        className="w-6 h-6 rounded-full bg-[var(--rok-bg-card)]/90 border border-[var(--rok-border-subtle)] flex items-center justify-center text-[#8e8e93] hover:text-[var(--rok-text-primary)] shrink-0 cursor-pointer transition-colors"
+                      >
+                        <ChevronLeft className="w-3.5 h-3.5" />
+                      </button>
                     )}
+                    <div
+                      ref={suggestionsScrollRef}
+                      data-testid="suggestions-strip-scroll"
+                      onScroll={updateSuggestionsOverflow}
+                      onWheel={(e) => {
+                        if (suggestionsExpanded) return;
+                        const el = suggestionsScrollRef.current;
+                        if (!el || el.scrollWidth <= el.clientWidth + 4) return;
+                        if (Math.abs(e.deltaY) > Math.abs(e.deltaX) && e.deltaY !== 0) {
+                          el.scrollLeft += e.deltaY;
+                          e.preventDefault();
+                          updateSuggestionsOverflow();
+                        }
+                      }}
+                      onMouseDown={(e) => {
+                        if (suggestionsExpanded || e.button !== 0) return;
+                        const el = suggestionsScrollRef.current;
+                        if (!el || el.scrollWidth <= el.clientWidth + 4) return;
+                        stripDragRef.current = {
+                          active: true,
+                          startX: e.clientX,
+                          scrollLeft: el.scrollLeft,
+                          dragged: false,
+                        };
+                      }}
+                      onMouseMove={(e) => {
+                        const drag = stripDragRef.current;
+                        const el = suggestionsScrollRef.current;
+                        if (!drag || !drag.active || !el) return;
+                        const dx = e.clientX - drag.startX;
+                        if (!drag.dragged && Math.abs(dx) > 6) {
+                          drag.dragged = true;
+                        }
+                        if (drag.dragged) {
+                          el.scrollLeft = drag.scrollLeft - dx;
+                          updateSuggestionsOverflow();
+                        }
+                      }}
+                      onMouseUp={() => {
+                        const drag = stripDragRef.current;
+                        if (drag) {
+                          drag.active = false;
+                          setTimeout(() => {
+                            if (stripDragRef.current === drag) {
+                              stripDragRef.current = null;
+                            }
+                          }, 0);
+                        }
+                      }}
+                      onMouseLeave={() => {
+                        if (stripDragRef.current) stripDragRef.current.active = false;
+                      }}
+                      className={`flex-1 min-w-0 flex items-center gap-1.5 py-0.5 select-none ${
+                        suggestionsExpanded
+                          ? 'flex-wrap max-h-[168px] overflow-y-auto'
+                          : 'flex-nowrap overflow-x-auto rok-no-scrollbar'
+                      }`}
+                    >
+                      {!showRunningChipsBar && suggestionsShimmerVisible && activeSuggestions.length === 0 ? (
+                        [1, 2, 3].map((k) => (
+                          <div key={k} className="h-[26px] w-24 rounded-full rok-shimmer shrink-0" />
+                        ))
+                      ) : (
+                        displayedSuggestions.map((chip, idx) => {
+                          const isPhrase = chip.kind === 'phrase';
+                          const isFilled =
+                            filledUndoState !== null &&
+                            filledUndoState.filledText === chip.text &&
+                            draft.text === chip.text;
+                          const isPreviewing = previewChip?.text === chip.text;
+                          return (
+                            <button
+                              key={`${chip.kind}-${chip.text}-${idx}`}
+                              type="button"
+                              data-testid={`suggestion-chip-${idx}`}
+                              data-suggestion-type={isPhrase ? 'phrase' : 'ai'}
+                              data-suggestion-filled={isFilled ? 'true' : undefined}
+                              title={bi(`${chip.text}\n（长按或右键可看全文）`, `${chip.text}\n(Long-press or right-click to preview)`, lang)}
+                              onContextMenu={(e) => {
+                                e.preventDefault();
+                                clearLongPressTimer();
+                                setPreviewChip(chip);
+                              }}
+                              onPointerDown={(e) => {
+                                longPressTriggeredRef.current = false;
+                                clearLongPressTimer();
+                                if (e.button !== 0 && e.pointerType === 'mouse') return;
+                                rowSwipeRef.current = { idx, startX: e.clientX, startY: e.clientY, swiped: false };
+                                longPressTimerRef.current = setTimeout(() => {
+                                  longPressTriggeredRef.current = true;
+                                  setPreviewChip(chip);
+                                }, 420);
+                              }}
+                              onPointerMove={(e) => {
+                                const r = rowSwipeRef.current;
+                                if (!r || r.idx !== idx) return;
+                                const dx = e.clientX - r.startX;
+                                const dy = e.clientY - r.startY;
+                                if (Math.abs(dx) > 8 || Math.abs(dy) > 8) {
+                                  clearLongPressTimer();
+                                }
+                                if (!r.swiped && e.pointerType === 'touch' && dy < -28 && Math.abs(dy) > Math.abs(dx) * 1.3) {
+                                  r.swiped = true;
+                                  removeSingleSuggestion(chip);
+                                }
+                              }}
+                              onPointerUp={() => {
+                                clearLongPressTimer();
+                                if (longPressTriggeredRef.current) {
+                                  setTimeout(() => {
+                                    longPressTriggeredRef.current = false;
+                                  }, 50);
+                                }
+                                if (rowSwipeRef.current?.idx === idx && !rowSwipeRef.current.swiped) {
+                                  rowSwipeRef.current = null;
+                                }
+                              }}
+                              onPointerCancel={() => {
+                                clearLongPressTimer();
+                                longPressTriggeredRef.current = false;
+                                rowSwipeRef.current = null;
+                              }}
+                              onDoubleClick={(e) => {
+                                e.preventDefault();
+                                clearLongPressTimer();
+                                sendSuggestionDirectly(chip);
+                              }}
+                              onClick={(e) => {
+                                clearLongPressTimer();
+                                const r = rowSwipeRef.current;
+                                rowSwipeRef.current = null;
+                                const draggedStrip = stripDragRef.current?.dragged;
+                                if (r && r.idx === idx && r.swiped) {
+                                  e.preventDefault();
+                                  return;
+                                }
+                                if (longPressTriggeredRef.current || draggedStrip) {
+                                  longPressTriggeredRef.current = false;
+                                  e.preventDefault();
+                                  return;
+                                }
+                                handleSuggestionTap(chip);
+                              }}
+                              className={`rok-chip-in px-2.5 rounded-full border text-[12px] font-medium inline-flex items-center gap-1.5 transition cursor-pointer ${
+                                suggestionsExpanded
+                                  ? 'min-h-[26px] py-1 max-w-full whitespace-normal break-words text-left'
+                                  : 'h-[26px] max-w-[240px] whitespace-nowrap shrink-0'
+                              } ${
+                                isFilled || isPreviewing
+                                  ? 'bg-[#EBF4FF] border-[#1D6CE0] text-[#1D6CE0] ring-1 ring-[#1D6CE0]/25 dark:bg-[#1D6CE0]/22 dark:border-[#7AB8FF] dark:text-[#7AB8FF]'
+                                  : isPhrase
+                                    ? 'bg-[#EBF4FF] border-[#D6E8FF] text-[#1D6CE0] hover:bg-[#DCEBFF] dark:bg-[#1D6CE0]/18 dark:border-[#1D6CE0]/30 dark:text-[#7AB8FF] dark:hover:bg-[#1D6CE0]/26'
+                                    : 'bg-[var(--rok-bg-card)] border-[var(--rok-border-subtle)] text-[var(--rok-text-primary)] hover:bg-[var(--rok-bg-surface-2)]'
+                              }`}
+                            >
+                              {isFilled ? (
+                                <Check className="w-3 h-3 shrink-0 text-[var(--rok-blue-accent)]" />
+                              ) : isPhrase ? (
+                                <Zap
+                                  data-testid="suggestion-icon-bolt"
+                                  className="w-3 h-3 shrink-0 text-current"
+                                />
+                              ) : (
+                                <Sparkles
+                                  data-testid="suggestion-icon-sparkle"
+                                  className="w-3 h-3 shrink-0 text-[var(--rok-text-muted)]"
+                                />
+                              )}
+                              <span className={suggestionsExpanded ? 'whitespace-normal break-words' : 'truncate'}>
+                                {chip.text}
+                              </span>
+                            </button>
+                          );
+                        })
+                      )}
+                    </div>
+                    {!suggestionsExpanded && suggestionsOverflow.right && (
+                      <button
+                        type="button"
+                        data-testid="suggestions-scroll-right"
+                        aria-label={bi('向右滚动建议', 'Scroll suggestions right', lang)}
+                        onClick={() => scrollSuggestionsBy(180)}
+                        className="w-6 h-6 rounded-full bg-[var(--rok-bg-card)]/90 border border-[var(--rok-border-subtle)] flex items-center justify-center text-[#8e8e93] hover:text-[var(--rok-text-primary)] shrink-0 cursor-pointer transition-colors"
+                      >
+                        <ChevronRight className="w-3.5 h-3.5" />
+                      </button>
+                    )}
+                    {canExpandStrip && (
+                      <button
+                        type="button"
+                        data-testid="suggestions-expand-btn"
+                        aria-label={
+                          suggestionsExpanded
+                            ? bi('收起为单行横滑', 'Collapse to single-row strip', lang)
+                            : bi('展开查看全部建议', 'Expand to view full suggestions', lang)
+                        }
+                        title={
+                          suggestionsExpanded
+                            ? bi('收起为单行横滑', 'Collapse to single-row strip', lang)
+                            : bi('展开完整查看', 'Expand full suggestions', lang)
+                        }
+                        onClick={() => setSuggestionsExpanded((prev) => !prev)}
+                        className="w-6 h-6 rounded-full bg-[var(--rok-bg-card)]/90 border border-[var(--rok-border-subtle)] flex items-center justify-center text-[#8e8e93] hover:text-[var(--rok-text-primary)] shrink-0 cursor-pointer transition-colors"
+                      >
+                        {suggestionsExpanded ? (
+                          <ChevronsDownUp className="w-3.5 h-3.5" />
+                        ) : (
+                          <ChevronsUpDown className="w-3.5 h-3.5" />
+                        )}
+                      </button>
+                    )}
+                    {filledUndoState && (
+                      <button
+                        type="button"
+                        data-testid="suggestions-undo-btn"
+                        aria-label={bi('撤销填入', 'Undo fill', lang)}
+                        onClick={undoFilledSuggestion}
+                        className="h-6 px-2 rounded-full bg-[var(--rok-bg-card)]/95 border border-[var(--rok-border)] text-[11px] font-medium text-[var(--rok-text-secondary)] hover:text-[var(--rok-text-primary)] inline-flex items-center gap-1 shrink-0 cursor-pointer transition-colors"
+                      >
+                        <Undo2 className="w-3 h-3" />
+                        <span>{bi('撤销', 'Undo', lang)}</span>
+                      </button>
+                    )}
+                    {showRefresh && (
+                      <button
+                        type="button"
+                        data-testid="suggestions-refresh-btn"
+                        disabled={suggestionsRefreshing}
+                        aria-label={bi('换一批建议', 'Refresh suggestions', lang)}
+                        onClick={refreshSuggestionsBatch}
+                        className="w-6 h-6 rounded-full bg-[var(--rok-bg-card)]/90 border border-[var(--rok-border-subtle)] flex items-center justify-center text-[#8e8e93] hover:text-[var(--rok-text-primary)] shrink-0 cursor-pointer transition-colors disabled:opacity-50"
+                      >
+                        <RotateCcw className={`w-3.5 h-3.5 ${suggestionsRefreshing ? 'animate-spin' : ''}`} />
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      data-testid="suggestions-dismiss-btn"
+                      aria-label={bi('收起建议', 'Dismiss suggestions', lang)}
+                      onClick={dismissSuggestionsBar}
+                      className="w-6 h-6 rounded-full bg-[var(--rok-bg-card)]/90 border border-[var(--rok-border-subtle)] flex items-center justify-center text-[#8e8e93] hover:text-[var(--rok-text-primary)] shrink-0 cursor-pointer transition-colors"
+                    >
+                      <X className="w-3.5 h-3.5" />
+                    </button>
                   </div>
-                  {filledUndoState && (
-                    <button
-                      type="button"
-                      data-testid="suggestions-undo-btn"
-                      aria-label={bi('撤销填入', 'Undo fill', lang)}
-                      onClick={undoFilledSuggestion}
-                      className="h-6 px-2 rounded-full bg-[var(--rok-bg-card)]/95 border border-[var(--rok-border)] text-[11px] font-medium text-[var(--rok-text-secondary)] hover:text-[var(--rok-text-primary)] inline-flex items-center gap-1 shrink-0 cursor-pointer transition-colors"
-                    >
-                      <Undo2 className="w-3 h-3" />
-                      <span>{bi('撤销', 'Undo', lang)}</span>
-                    </button>
-                  )}
-                  {showRefresh && (
-                    <button
-                      type="button"
-                      data-testid="suggestions-refresh-btn"
-                      disabled={suggestionsRefreshing}
-                      aria-label={bi('换一批建议', 'Refresh suggestions', lang)}
-                      onClick={refreshSuggestionsBatch}
-                      className="w-6 h-6 rounded-full bg-[var(--rok-bg-card)]/90 border border-[var(--rok-border-subtle)] flex items-center justify-center text-[#8e8e93] hover:text-[var(--rok-text-primary)] shrink-0 cursor-pointer transition-colors disabled:opacity-50"
-                    >
-                      <RotateCcw className={`w-3.5 h-3.5 ${suggestionsRefreshing ? 'animate-spin' : ''}`} />
-                    </button>
-                  )}
-                  <button
-                    type="button"
-                    data-testid="suggestions-dismiss-btn"
-                    aria-label={bi('收起建议', 'Dismiss suggestions', lang)}
-                    onClick={dismissSuggestionsBar}
-                    className="w-6 h-6 rounded-full bg-[var(--rok-bg-card)]/90 border border-[var(--rok-border-subtle)] flex items-center justify-center text-[#8e8e93] hover:text-[var(--rok-text-primary)] shrink-0 cursor-pointer transition-colors"
-                  >
-                    <X className="w-3.5 h-3.5" />
-                  </button>
                 </div>
               );
             }
@@ -3277,6 +3575,10 @@ export const Composer: React.FC<ComposerProps> = ({
                 }
                 if (e.key === 'Escape') {
                   e.preventDefault();
+                  if (previewChip) {
+                    setPreviewChip(null);
+                    return;
+                  }
                   setActiveSuggestionIndex(-1);
                   dismissSuggestionsBar();
                   return;

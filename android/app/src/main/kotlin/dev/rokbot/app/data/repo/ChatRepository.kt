@@ -4154,7 +4154,7 @@ class ChatRepository(
 
     // ---- Suggestions & Offline Settings Cache ----
 
-    private fun suggestionSettingsCacheKey(hostId: String): String = "suggestion_settings_cache_$hostId"
+    private fun suggestionSettingsCacheKey(hostId: String): String = "suggestion_settings_cache_v2_$hostId"
 
     private fun loadSuggestionSettingsCache(hostId: String): SuggestionSettings {
         val raw = runCatching { Storage.getStringPref(context, suggestionSettingsCacheKey(hostId), "") }.getOrDefault("")
