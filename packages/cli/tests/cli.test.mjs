@@ -349,3 +349,51 @@ rl.once('line', () => {
     fs.rmSync(tmpRoot, { recursive: true, force: true });
   }
 });
+
+test('probeTailcatLink attaches relay fallback hint on helper error or early exit', async () => {
+  const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'rokbot-cli-probe-hint-'));
+  try {
+    const errBin = path.join(tmpRoot, 'mock-probe-err.mjs');
+    fs.writeFileSync(
+      errBin,
+      `#!/usr/bin/env node
+import readline from 'node:readline';
+const rl = readline.createInterface({ input: process.stdin });
+rl.once('line', () => {
+  process.stdout.write(JSON.stringify({ error: 'Connection reset by peer' }) + '\\n');
+  setTimeout(() => process.exit(1), 50);
+});
+`,
+      { mode: 0o755 },
+    );
+    fs.chmodSync(errBin, 0o755);
+
+    await assert.rejects(
+      () => probeTailcatLink({ binaryPath: errBin, link: MOCK_LINK, timeoutMs: 2_000 }),
+      (err) => {
+        const msg = String(err?.message || '');
+        assert.match(msg, /Connection reset by peer/);
+        assert.match(msg, /tc304a\.ipn\.dev/);
+        assert.match(msg, /rokbot tailcat config --relay/);
+        return true;
+      },
+    );
+
+    const exitBin = path.join(tmpRoot, 'mock-probe-exit.mjs');
+    fs.writeFileSync(exitBin, `#!/usr/bin/env node\nprocess.exit(2);\n`, { mode: 0o755 });
+    fs.chmodSync(exitBin, 0o755);
+
+    await assert.rejects(
+      () => probeTailcatLink({ binaryPath: exitBin, link: MOCK_LINK, timeoutMs: 2_000 }),
+      (err) => {
+        const msg = String(err?.message || '');
+        assert.match(msg, /提前退出/);
+        assert.match(msg, /tc304a\.ipn\.dev/);
+        assert.match(msg, /rokbot tailcat config --relay/);
+        return true;
+      },
+    );
+  } finally {
+    fs.rmSync(tmpRoot, { recursive: true, force: true });
+  }
+});
