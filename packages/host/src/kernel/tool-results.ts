@@ -14,7 +14,7 @@ import { sliceEndUtf16Safe, truncateUtf16Safe } from '../util/text-safe.js';
 import type { ToolExecutionResult } from './tools.js';
 import { workspaceFileView, workspaceReadSpill, workspaceRows, workspaceSpill, WORKSPACE_PREVIEW_BYTES } from './workspace-tool-output.js';
 
-const LIVE_TOOL_RESULT_MAX_BYTES = 32_768;
+const LIVE_TOOL_RESULT_MAX_BYTES = 16_384;
 
 export function capToolResultContent(
   raw: unknown,
@@ -44,7 +44,7 @@ export function capToolResultContent(
     }
   }
   if (bytes <= LIVE_TOOL_RESULT_MAX_BYTES) return s;
-  return `${truncateUtf16Safe(s, 24_000)}\n...[truncated at 32 KB]...\n${sliceEndUtf16Safe(s, 4_000)}`;
+  return `${truncateUtf16Safe(s, 12_000)}\n...[truncated at 16 KB]...\n${sliceEndUtf16Safe(s, 4_000)}`;
 }
 
 export function journalFailure(err: ToolJournalPersistenceError) {
