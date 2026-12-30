@@ -1322,7 +1322,7 @@ function gitCommit(dir: string, env: NodeJS.ProcessEnv, message: string, files: 
     GIT_COMMITTER_DATE: isoDate,
   };
   execFileSync('git', ['add', '-A'], { cwd: dir, env: commitEnv, timeout: 5000, stdio: 'ignore' });
-  execFileSync('git', ['commit', '--quiet', '-m', message], { cwd: dir, env: commitEnv, timeout: 5000, stdio: 'ignore' });
+  execFileSync('git', ['-c', 'gc.auto=0', '-c', 'maintenance.auto=false', 'commit', '--quiet', '-m', message], { cwd: dir, env: commitEnv, timeout: 5000, stdio: 'ignore' });
 }
 
 export function createRealworldWorkspace(
@@ -1342,6 +1342,9 @@ export function createRealworldWorkspace(
     execFileSync('git', ['init', '--quiet', '--template=', '-b', 'main'], {
       cwd: dir, env: gitEnv, timeout: 5000, stdio: 'ignore',
     });
+    // Prevent background git maintenance/gc from racing snapshot() on Linux CI.
+    execFileSync('git', ['config', '--local', 'gc.auto', '0'], { cwd: dir, env: gitEnv, timeout: 5000, stdio: 'ignore' });
+    execFileSync('git', ['config', '--local', 'maintenance.auto', 'false'], { cwd: dir, env: gitEnv, timeout: 5000, stdio: 'ignore' });
 
     if (id === 'rw-git-regression-bisect') {
       const p = gitBisectParams(seed);
