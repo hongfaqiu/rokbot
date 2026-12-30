@@ -1,3 +1,4 @@
+import { raceWithAbort } from '../kernel/engine/index.js';
 import type { EventBus } from '../events/bus.js';
 import type { AgentKernel } from '../kernel/kernel.js';
 import type { FetchLike } from '../kernel/providers/types.js';
@@ -102,8 +103,27 @@ export function createVoiceTurnProcessor(context: VoiceTurnServices) {
     if (!text) return null;
     const respState = new VoiceResponse(true);
     const { respId, outItemId } = respState;
+    let noticeRecorded = false;
+    const recordInterruptedNotice = () => {
+      if (noticeRecorded) return;
+      noticeRecorded = true;
+      setActiveResponse?.(null);
+      const interruptedNotice: VoiceCallTurnRecord = {
+        speaker: 'assistant',
+        text: `${text} [interrupted]`,
+        timestampMs: Date.now(),
+        hasCachedAudio: false,
+      };
+      respState.attachReceipt(interruptedNotice);
+      onAssistantSpoken?.(interruptedNotice.modelFacingText ?? '');
+      callTurns.push(interruptedNotice);
+    };
+    respState.onInterrupt = recordInterruptedNotice;
     setActiveResponse?.(respState);
-    if (respState.cancelled || respState.abortController.signal.aborted) return null;
+    if (respState.cancelled || respState.abortController.signal.aborted) {
+      recordInterruptedNotice();
+      return null;
+    }
 
     sendEvent('response.created', { response: { id: respId, status: 'in_progress' } });
     sendEvent('response.output_item.added', { response_id: respId, item: { id: outItemId, role: 'assistant' } });
@@ -130,19 +150,23 @@ export function createVoiceTurnProcessor(context: VoiceTurnServices) {
           respState.abortController.signal.addEventListener('abort', onAbort, { once: true });
         }
         try {
-          synth = await pregen.audioPromise;
+          synth = await raceWithAbort(pregen.audioPromise, respState.abortController.signal, 'Opening audio').catch(() => null);
         } finally {
           respState.abortController.signal.removeEventListener('abort', onAbort);
         }
       } else if (hasAnyVoiceTtsConfigured(db.dataDir) || demoMode) {
-        synth = await synthesizeSpeechAudio({
-          text: speakable,
-          voice: activeCall.voice.voiceId,
-          speed: activeCall.voice.speed,
-          signal: respState.abortController.signal,
-          dataDir: db.dataDir,
-          fetchImpl,
-        });
+        synth = await raceWithAbort(
+          synthesizeSpeechAudio({
+            text: speakable,
+            voice: activeCall.voice.voiceId,
+            speed: activeCall.voice.speed,
+            signal: respState.abortController.signal,
+            dataDir: db.dataDir,
+            fetchImpl,
+          }),
+          respState.abortController.signal,
+          'Notice TTS',
+        ).catch(() => null);
       }
       if (synth && !respState.cancelled && !respState.abortController.signal.aborted && synth.buffer.length > 0) {
         if (!synth.isFallback && !isValidWavBuffer(synth.buffer)) {
@@ -199,7 +223,7 @@ export function createVoiceTurnProcessor(context: VoiceTurnServices) {
     }
 
     if (respState.cancelled || respState.abortController.signal.aborted) {
-      setActiveResponse?.(null);
+      recordInterruptedNotice();
       return null;
     }
 
@@ -207,6 +231,7 @@ export function createVoiceTurnProcessor(context: VoiceTurnServices) {
       estimatedAudioMs = estimateSpokenVoiceDurationMs(text, activeCall.voice.speed);
     }
 
+    respState.onInterrupt = undefined;
     respState.completed = true;
     if (emittedAudio) {
       respState.beginSegment(speakable, estimatedAudioMs);
@@ -214,6 +239,7 @@ export function createVoiceTurnProcessor(context: VoiceTurnServices) {
       respState.endSegment();
       respState.sent(estimatedAudioMs);
     }
+    noticeRecorded = true;
     const noticeTurn: VoiceCallTurnRecord = { speaker: 'assistant', text, timestampMs: Date.now(), hasCachedAudio };
     respState.attachReceipt(noticeTurn);
     callTurns.push(noticeTurn);
@@ -489,6 +515,17 @@ export function createVoiceTurnProcessor(context: VoiceTurnServices) {
         if (respState.abortController.signal.aborted) {
           recordInterruptedTurn();
           return;
+        }
+        // Preserve both the user turn and an assistant failure boundary so adjacent user turns never coalesce.
+        if (!turnRecorded) {
+          turnRecorded = true;
+          callTurns.push(caller, {
+            speaker: 'assistant',
+            text: '[failed]',
+            modelFacingText: '[previous assistant reply failed]',
+            timestampMs: now + 5,
+            hasCachedAudio: false,
+          });
         }
         const errCode = llmRes.errorCode || 'voice_llm_failed';
         const errMsg = llmRes.error || 'Voice model returned an empty reply.';

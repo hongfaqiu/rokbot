@@ -1,6 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { isTtsConfigured, readVoiceConfig, synthesizeSpeechFromConfigWithResult } from '../../server/external-services.js';
+import { validateTtsAudioPayload } from '../../server/external-services/tts-audio.js';
 import type { TolerantTranscriptEntry } from '@rokbot/protocol';
 import { estimateMp3DurationMs, synthesizeSpeechAudio } from '../../server/voice-synthesis.js';
 import { sha256Hex, uuid } from '../../util/ids.js';
@@ -16,8 +17,25 @@ export async function waitForVoiceSynthesis(runner: ToolRunnerAccess, agentId?: 
 }
 
 export function abortAllVoiceSyntheses(runner: ToolRunnerAccess): void {
-  for (const item of runner.pendingVoiceSyntheses.values()) {
+  for (const [key, item] of runner.pendingVoiceSyntheses.entries()) {
     item.abort.abort();
+    const sep = key.indexOf(':');
+    if (sep > 0) {
+      const convId = key.slice(0, sep);
+      const entryId = key.slice(sep + 1);
+      try {
+        if (runner.db.db.open) {
+          const ownerUserId = runner.db.getAgentRecord(convId)?.ownerUserId ?? '';
+          patchVoiceEntryAttachment(runner, convId, entryId, ownerUserId, (att) =>
+            att.audioStatus === 'synthesizing'
+              ? { ...att, audioStatus: 'failed', audioError: 'Interrupted by Host shutdown' }
+              : att,
+          );
+        }
+      } catch {
+        // ignore errors during shutdown
+      }
+    }
   }
   runner.pendingVoiceSyntheses.clear();
 }
@@ -124,7 +142,13 @@ export function startVoiceMemoSynthesis(runner: ToolRunnerAccess, params: {
 
       if (abort.signal.aborted) return;
 
-      if (!audioBuf || errMsg) {
+      if (audioBuf && !errMsg && audioBuf.length > 0) {
+        const payloadErr = validateTtsAudioPayload(audioBuf, contentType);
+        if (payloadErr) {
+          errMsg = payloadErr;
+        }
+      }
+      if (!audioBuf || audioBuf.length === 0 || errMsg) {
         const finalErr = errMsg || 'TTS synthesis failed';
         try {
           patchVoiceEntryAttachment(runner, params.convId, params.entryId, params.ownerUserId, (att) => ({
@@ -276,7 +300,7 @@ export function retryVoiceMemoSynthesis(runner: ToolRunnerAccess, convId: string
   const ownerUserId = agentRec?.ownerUserId ?? userId;
 
   const existingPath = typeof audioAtt.path === 'string' ? audioAtt.path.trim() : '';
-  if (existingPath) {
+  if (existingPath && fs.existsSync(existingPath)) {
     runner.getHooks().onTranscriptUpdated?.(convId, ownerUserId, existing);
     return { ok: true, status: 'ready', entry: existing };
   }
@@ -307,6 +331,9 @@ export function retryVoiceMemoSynthesis(runner: ToolRunnerAccess, convId: string
   const patched = patchVoiceEntryAttachment(runner, convId, entryId, ownerUserId, (att) => {
     const next: Record<string, unknown> = { ...att, audioStatus: 'synthesizing' };
     delete next.audioError;
+    delete next.path;
+    delete next.sizeBytes;
+    delete next.durationMs;
     return next;
   });
 

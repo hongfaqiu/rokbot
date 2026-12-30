@@ -236,40 +236,58 @@ function decodePdfName(rawName: string): string {
     : rawName;
 }
 
+function decodePdfNameNonDelim(rawName: string): string {
+  return rawName.includes('#')
+    ? rawName.replace(/#([0-9a-fA-F]{2})/g, (m, hex: string) => {
+        const code = parseInt(hex, 16);
+        if (code <= 0x20 || code === 0x23 /* # */ || code === 0x28 || code === 0x29 || code === 0x3c || code === 0x3e || code === 0x5b || code === 0x5d || code === 0x7b || code === 0x7d || code === 0x2f || code === 0x25) {
+          return m;
+        }
+        return String.fromCharCode(code);
+      })
+    : rawName;
+}
+
 function stripPdfCommentsAndStrings(src: string, stripStrings = false): string {
-  if (!src.includes('%') && (!stripStrings || !src.includes('('))) return src;
-  let out = '';
-  let lastCopy = 0;
-  let parenDepth = 0;
-  for (let i = 0; i < src.length; i++) {
-    const c = src.charCodeAt(i);
-    if (c === 0x5c /* \ */ && parenDepth > 0) {
-      i++;
-      continue;
-    }
-    if (c === 0x28 /* ( */) {
-      if (parenDepth === 0 && stripStrings) {
+  let base = src;
+  if (src.includes('%') || (stripStrings && src.includes('('))) {
+    let out = '';
+    let lastCopy = 0;
+    let parenDepth = 0;
+    for (let i = 0; i < src.length; i++) {
+      const c = src.charCodeAt(i);
+      if (c === 0x5c /* \ */ && parenDepth > 0) {
+        i++;
+        continue;
+      }
+      if (c === 0x28 /* ( */) {
+        if (parenDepth === 0 && stripStrings) {
+          out += src.slice(lastCopy, i);
+        }
+        parenDepth++;
+        continue;
+      }
+      if (c === 0x29 /* ) */ && parenDepth > 0) {
+        parenDepth--;
+        if (parenDepth === 0 && stripStrings) {
+          out += ' ';
+          lastCopy = i + 1;
+        }
+        continue;
+      }
+      if (parenDepth === 0 && c === 0x25 /* % */) {
         out += src.slice(lastCopy, i);
+        while (i < src.length && src.charCodeAt(i) !== 0x0a && src.charCodeAt(i) !== 0x0d) i++;
+        lastCopy = i;
       }
-      parenDepth++;
-      continue;
     }
-    if (c === 0x29 /* ) */ && parenDepth > 0) {
-      parenDepth--;
-      if (parenDepth === 0 && stripStrings) {
-        out += ' ';
-        lastCopy = i + 1;
-      }
-      continue;
-    }
-    if (parenDepth === 0 && c === 0x25 /* % */) {
-      out += src.slice(lastCopy, i);
-      while (i < src.length && src.charCodeAt(i) !== 0x0a && src.charCodeAt(i) !== 0x0d) i++;
-      lastCopy = i;
-    }
+    if (parenDepth > 0 && stripStrings) base = out + ' ';
+    else base = lastCopy === 0 ? src : out + src.slice(lastCopy);
   }
-  if (parenDepth > 0 && stripStrings) return out + ' ';
-  return lastCopy === 0 ? src : out + src.slice(lastCopy);
+  if (stripStrings && base.includes('#')) {
+    return base.replace(/\/[^\x00\t\n\f\r ()<>[\]{}/%]*#[0-9a-fA-F]{2}[^\x00\t\n\f\r ()<>[\]{}/%]*/g, decodePdfNameNonDelim);
+  }
+  return base;
 }
 
 function extractBalancedDictAt(src: string, fromPos: number): string | null {
@@ -316,7 +334,7 @@ function extractBalancedDictAt(src: string, fromPos: number): string | null {
 
 function extractPdfContentSegments(
   content: string,
-  state: { inBt: boolean } = { inBt: false },
+  state: { inBt: boolean; pendingDoName?: string } = { inBt: false },
   emitDoTokens = false,
 ): PdfContentSegment[] {
   const segments: PdfContentSegment[] = [];
@@ -332,6 +350,31 @@ function extractPdfContentSegments(
   let blockStart = state.inBt ? 0 : -1;
   let orphanStart = 0;
   let parenDepth = 0;
+  if (!state.inBt && state.pendingDoName && emitDoTokens) {
+    let lead = 0;
+    while (lead < n) {
+      const ch = content.charCodeAt(lead);
+      if (ch <= 0x20) {
+        lead++;
+        continue;
+      }
+      if (ch === 0x25 /* % */) {
+        while (lead < n && content.charCodeAt(lead) !== 0x0a && content.charCodeAt(lead) !== 0x0d) lead++;
+        continue;
+      }
+      break;
+    }
+    if (lead < n && matchesKw(lead, 'Do')) {
+      segments.push({ kind: 'do', name: state.pendingDoName });
+      state.pendingDoName = undefined;
+      i = lead + 2;
+      orphanStart = i;
+    } else if (lead < n) {
+      state.pendingDoName = undefined;
+    }
+  } else if (!emitDoTokens) {
+    state.pendingDoName = undefined;
+  }
   while (i < n) {
     if (state.inBt) {
       const c = content.charCodeAt(i);
@@ -438,6 +481,10 @@ function extractPdfContentSegments(
           i = wsEnd + 2;
           orphanStart = i;
           continue;
+        }
+        if (wsEnd >= n) {
+          state.pendingDoName = decodePdfName(content.slice(nameStart, nameEnd));
+          break;
         }
       }
     }
@@ -876,7 +923,7 @@ function collectLogicalStreamOrder(
   trailerRoots: ReadonlyArray<{ pos: number; catalogId: number }>,
   budget: PdfInflateBudget,
 ): {
-  orderedEntries: Array<{ streamIdx: number; xObjScope: XObjScope | null }>;
+  orderedEntries: Array<{ streamIdx: number; xObjScope: XObjScope | null; pageId: number }>;
   byObjNum: Map<number, number[]>;
   supersededStreams: Uint8Array;
   isFormStream: Uint8Array;
@@ -1021,7 +1068,7 @@ function collectLogicalStreamOrder(
   });
 
   const visitedStreams = new Uint8Array(parsedStreams.length);
-  const orderedEntries: Array<{ streamIdx: number; xObjScope: XObjScope | null }> = [];
+  const orderedEntries: Array<{ streamIdx: number; xObjScope: XObjScope | null; pageId: number }> = [];
   // Cache immutable XObject maps by referenced object ID OR scope-independent ownerTag (NOT ancestor invocation chains)
   const xObjMapByObjId = new Map<number, XObjMap | null>();
   const resXObjMapByObjId = new Map<number, XObjMap | null>();
@@ -1109,35 +1156,35 @@ function collectLogicalStreamOrder(
     return parentScope;
   };
 
-  const pushStreamObj = (objId: number, xObjScope: XObjScope | null) => {
+  const pushStreamObj = (objId: number, xObjScope: XObjScope | null, pageId: number) => {
     for (const idx of byObjNum.get(objId) ?? []) {
       if (supersededStreams[idx]) continue;
       visitedStreams[idx] = 1;
-      orderedEntries.push({ streamIdx: idx, xObjScope });
+      orderedEntries.push({ streamIdx: idx, xObjScope, pageId });
     }
   };
-  const pushRefsFromText = (txt: string, xObjScope: XObjScope | null) => {
+  const pushRefsFromText = (txt: string, xObjScope: XObjScope | null, pageId: number) => {
     const refRe = /(\d+)\s+\d+\s+R\b/g;
     let rm: RegExpExecArray | null;
-    while ((rm = refRe.exec(txt)) !== null) pushStreamObj(Number(rm[1]), xObjScope);
+    while ((rm = refRe.exec(txt)) !== null) pushStreamObj(Number(rm[1]), xObjScope, pageId);
   };
-  const pushContentsFromHeader = (header: string, xObjScope: XObjScope | null) => {
+  const pushContentsFromHeader = (header: string, xObjScope: XObjScope | null, pageId: number) => {
     const cleanHeader = stripPdfCommentsAndStrings(header, true);
     const contentsVal = extractTopLevelDictValue(cleanHeader, '/Contents');
     if (!contentsVal) return;
     const trimmed = contentsVal.trimStart();
     if (trimmed.startsWith('[')) {
       const endArr = trimmed.indexOf(']');
-      if (endArr >= 0) pushRefsFromText(trimmed.slice(1, endArr), xObjScope);
+      if (endArr >= 0) pushRefsFromText(trimmed.slice(1, endArr), xObjScope, pageId);
       return;
     }
     const refMatch = /^(\d+)\s+\d+\s+R\b/.exec(trimmed);
     if (!refMatch) return;
     const targetId = Number(refMatch[1]);
-    if (byObjNum.has(targetId)) pushStreamObj(targetId, xObjScope);
+    if (byObjNum.has(targetId)) pushStreamObj(targetId, xObjScope, pageId);
     else {
       const indirectBody = objHeaderByNum.get(targetId);
-      if (indirectBody) pushRefsFromText(stripPdfCommentsAndStrings(indirectBody, true), xObjScope);
+      if (indirectBody) pushRefsFromText(stripPdfCommentsAndStrings(indirectBody, true), xObjScope, pageId);
     }
   };
 
@@ -1179,7 +1226,7 @@ function collectLogicalStreamOrder(
         return;
       }
     }
-    if (extractTopLevelDictValue(body, '/Contents')) pushContentsFromHeader(body, nodeScope);
+    if (extractTopLevelDictValue(body, '/Contents')) pushContentsFromHeader(body, nodeScope, objId);
   };
 
   const getFormXObjScope = (formIdx: number, parentScope: XObjScope | null) =>
@@ -1266,14 +1313,15 @@ function collectLogicalStreamOrder(
     }
   }
   for (const [objId, body] of objHeaderByNum) {
-    if (/\/Contents\b/.test(body)) {
-      pushContentsFromHeader(body, resolveXObjScope(`obj:${objId}`, body, null));
+    if (visitedPageNodes.has(objId)) continue;
+    if (/\/Contents\b/.test(stripPdfCommentsAndStrings(body, true))) {
+      pushContentsFromHeader(body, resolveXObjScope(`obj:${objId}`, body, null), objId);
     }
   }
-  // Last-resort fallback (malformed PDFs without page tree): remaining non-superseded content streams
+  // Last-resort fallback (malformed PDFs without page tree): remaining non-superseded content streams share fallback pageId -1 so split BT..ET pairs merge
   for (let idx = 0; idx < parsedStreams.length; idx++) {
     if (!visitedStreams[idx] && !supersededStreams[idx] && !nonContentStreamIdx[idx]) {
-      orderedEntries.push({ streamIdx: idx, xObjScope: null });
+      orderedEntries.push({ streamIdx: idx, xObjScope: null, pageId: -1 });
     }
   }
   return { orderedEntries, byObjNum, supersededStreams, isFormStream, getFormXObjScope };
@@ -1297,7 +1345,7 @@ function extractPdfTextWithMeta(
   };
   const plan = collectLogicalStreamOrder(latin, parsedStreams, rawDefs, trailerRoots, inflateBudget);
   let collectedChars = 0;
-  const btState = { inBt: false, pendingBt: '' };
+  const btState: { inBt: boolean; pendingBt: string; pendingDoName?: string } = { inBt: false, pendingBt: '' };
 
   const appendBlock = (block: string): boolean => {
     const startIdx = snippets.length;
@@ -1328,9 +1376,65 @@ function extractPdfTextWithMeta(
   const attemptedFormScopePairs = new Set<string>();
   const completedCapNoDepth = new Set<string>();
   const completedClippedExactDepth = new Set<string>();
+  const emittedFormScopedText = new Set<string>();
   const decodedStreamCache = new Map<number, string | null>();
   const formSegmentsCache = new Map<number, { segments: PdfContentSegment[]; doNames: string[] }>();
-  const pageSegmentsCache = new Map<number, { segments: PdfContentSegment[]; exitInBt: boolean }>();
+  const pageSegmentsCache = new Map<
+    number,
+    {
+      emptyOnly: boolean;
+      leadingDoEnd: number;
+      segments: PdfContentSegment[];
+      afterLeadingDo?: PdfContentSegment[];
+      exitInBt: boolean;
+      exitPendingDo?: string;
+      exitAfterLeadingInBt?: boolean;
+      exitAfterLeadingPendingDo?: string;
+    }
+  >();
+  const matchLeadingDoToken = (content: string): { emptyOnly: boolean; leadingDoEnd: number } => {
+    const isPdfDelim = (ch: number) =>
+      ch <= 0x20 || ch === 0x28 || ch === 0x29 || ch === 0x3c || ch === 0x3e || ch === 0x5b || ch === 0x5d || ch === 0x7b || ch === 0x7d || ch === 0x2f || ch === 0x25;
+    let lead = 0;
+    while (lead < content.length) {
+      const ch = content.charCodeAt(lead);
+      if (ch <= 0x20) {
+        lead++;
+        continue;
+      }
+      if (ch === 0x25 /* % */) {
+        while (lead < content.length && content.charCodeAt(lead) !== 0x0a && content.charCodeAt(lead) !== 0x0d) lead++;
+        continue;
+      }
+      break;
+    }
+    if (lead >= content.length) return { emptyOnly: true, leadingDoEnd: -1 };
+    if (content.startsWith('Do', lead) && (lead + 2 >= content.length || isPdfDelim(content.charCodeAt(lead + 2)))) {
+      return { emptyOnly: false, leadingDoEnd: lead + 2 };
+    }
+    return { emptyOnly: false, leadingDoEnd: -1 };
+  };
+  const hasAnyFormDoCache = new Map<string, boolean>();
+  const hasAnyFormDo = (formIdx: number, doNames: ReadonlyArray<string>, scope: XObjScope | null): boolean => {
+    if (!scope || doNames.length === 0) return false;
+    const key = `${formIdx}:${scope.id}`;
+    const cached = hasAnyFormDoCache.get(key);
+    if (cached !== undefined) return cached;
+    let found = false;
+    for (const dn of doNames) {
+      const refObjId = lookupXObjScope(scope, dn);
+      if (refObjId === null) continue;
+      for (const fIdx of plan.byObjNum.get(refObjId) ?? []) {
+        if (!plan.supersededStreams[fIdx] && plan.isFormStream[fIdx]) {
+          found = true;
+          break;
+        }
+      }
+      if (found) break;
+    }
+    hasAnyFormDoCache.set(key, found);
+    return found;
+  };
   let totalFormVisits = 0;
   const MAX_FORM_VISITS = 8192;
 
@@ -1376,7 +1480,7 @@ function extractPdfTextWithMeta(
       const cur = stack.pop()!;
       if (cur.fScope === null) continue;
       if (cur.d >= 8) {
-        if (getParsedFormSegments(cur.fIdx, true).doNames.length > 0) return { status: 'depth' };
+        if (hasAnyFormDo(cur.fIdx, getParsedFormSegments(cur.fIdx, true).doNames, cur.fScope)) return { status: 'depth' };
         continue;
       }
       const visitTag = `${cur.fIdx}:${cur.fScope.id}:${cur.d}`;
@@ -1399,46 +1503,94 @@ function extractPdfTextWithMeta(
     return { status: 'ok', key: `${rootFormIdx}|${parts.join(',')}` };
   };
 
-  const processStream = (idx: number, xObjScope: XObjScope | null, depth: number, isForm: boolean): boolean => {
+  const processStream = (
+    idx: number,
+    xObjScope: XObjScope | null,
+    depth: number,
+    isForm: boolean,
+  ): { ok: boolean; depthClipped: boolean } => {
     if (collectedChars >= maxChars) {
       inflateBudget.hitLimit = true;
-      return false;
+      return { ok: false, depthClipped: false };
     }
     const emitDo = depth < 8 && xObjScope !== null;
+    let depthClipped = false;
     let segments: PdfContentSegment[];
     if (isForm) {
-      if (!emitDo && depth >= 8 && getParsedFormSegments(idx, true).doNames.length > 0) {
+      if (!emitDo && depth >= 8 && hasAnyFormDo(idx, getParsedFormSegments(idx, true).doNames, xObjScope)) {
         inflateBudget.hitLimit = true;
+        depthClipped = true;
       }
       const parsedForm = getParsedFormSegments(idx, emitDo);
-      if (parsedForm.segments.length === 0) return true;
+      if (parsedForm.segments.length === 0) return { ok: true, depthClipped };
       segments = parsedForm.segments;
     } else if (!btState.inBt && !btState.pendingBt) {
       const cacheKey = emitDo ? idx : -idx - 1;
-      const cachedPage = pageSegmentsCache.get(cacheKey);
-      if (cachedPage && !cachedPage.exitInBt) {
+      let cachedPage = pageSegmentsCache.get(cacheKey);
+      if (!cachedPage) {
+        const content = getDecodedStream(idx);
+        if (content === null) return { ok: !inflateBudget.inflateLimitHit, depthClipped: false };
+        const leadInfo = matchLeadingDoToken(content);
+        const plainState: { inBt: boolean; pendingDoName?: string } = { inBt: false };
+        const segs = extractPdfContentSegments(content, plainState, emitDo);
+        let afterSegs: PdfContentSegment[] | undefined;
+        let afterState: { inBt: boolean; pendingDoName?: string } | undefined;
+        if (leadInfo.leadingDoEnd > 0) {
+          afterState = { inBt: false };
+          afterSegs = extractPdfContentSegments(content.slice(leadInfo.leadingDoEnd), afterState, emitDo);
+        }
+        cachedPage = {
+          emptyOnly: leadInfo.emptyOnly,
+          leadingDoEnd: leadInfo.leadingDoEnd,
+          segments: segs,
+          ...(afterSegs ? { afterLeadingDo: afterSegs } : {}),
+          exitInBt: plainState.inBt,
+          ...(plainState.pendingDoName ? { exitPendingDo: plainState.pendingDoName } : {}),
+          ...(afterState ? { exitAfterLeadingInBt: afterState.inBt } : {}),
+          ...(afterState?.pendingDoName ? { exitAfterLeadingPendingDo: afterState.pendingDoName } : {}),
+        };
+        pageSegmentsCache.set(cacheKey, cachedPage);
+      }
+      if (btState.pendingDoName) {
+        if (cachedPage.emptyOnly) {
+          segments = [];
+        } else if (cachedPage.leadingDoEnd > 0 && !cachedPage.exitAfterLeadingInBt) {
+          segments = emitDo
+            ? [{ kind: 'do', name: btState.pendingDoName }, ...(cachedPage.afterLeadingDo ?? [])]
+            : (cachedPage.afterLeadingDo ?? []);
+          btState.pendingDoName = cachedPage.exitAfterLeadingPendingDo;
+        } else if (cachedPage.leadingDoEnd < 0 && !cachedPage.exitInBt) {
+          segments = cachedPage.segments;
+          btState.pendingDoName = cachedPage.exitPendingDo;
+        } else {
+          const content = getDecodedStream(idx);
+          if (content === null) return { ok: !inflateBudget.inflateLimitHit, depthClipped: false };
+          segments = extractPdfContentSegments(content, btState, emitDo);
+        }
+      } else if (!cachedPage.exitInBt) {
         segments = cachedPage.segments;
+        if (cachedPage.exitPendingDo) btState.pendingDoName = cachedPage.exitPendingDo;
       } else {
         const content = getDecodedStream(idx);
-        if (content === null) return !inflateBudget.inflateLimitHit;
+        if (content === null) return { ok: !inflateBudget.inflateLimitHit, depthClipped: false };
         segments = extractPdfContentSegments(content, btState, emitDo);
-        if (!btState.inBt) pageSegmentsCache.set(cacheKey, { segments, exitInBt: false });
       }
     } else {
       const content = getDecodedStream(idx);
-      if (content === null) return !inflateBudget.inflateLimitHit;
+      if (content === null) return { ok: !inflateBudget.inflateLimitHit, depthClipped: false };
       segments = extractPdfContentSegments(content, btState, emitDo);
     }
     for (const seg of segments) {
       if (seg.kind === 'bt') {
         if (isForm) {
-          if (!appendBlock(seg.block)) return false;
+          const directKey = `${idx}:${xObjScope?.id ?? 0}`;
+          if (!emittedFormScopedText.has(directKey) && !appendBlock(seg.block)) return { ok: false, depthClipped };
         } else if (!seg.closed) {
           btState.pendingBt = btState.pendingBt ? `${btState.pendingBt}\n${seg.block}` : seg.block;
         } else {
           const fullBlock = btState.pendingBt ? `${btState.pendingBt}\n${seg.block}` : seg.block;
           btState.pendingBt = '';
-          if (!appendBlock(fullBlock)) return false;
+          if (!appendBlock(fullBlock)) return { ok: false, depthClipped };
         }
       } else {
         const refObjId = lookupXObjScope(xObjScope, seg.name);
@@ -1449,7 +1601,11 @@ function extractPdfTextWithMeta(
           const pairKey = `${formIdx}:${callerScopeId}:${depth + 1 >= 8 ? 1 : 0}`;
           const capKey = `${formIdx}:${callerScopeId}`;
           const exactDepthKey = `${formIdx}:${callerScopeId}:d${depth + 1}`;
-          if (attemptedFormScopePairs.has(pairKey) || completedCapNoDepth.has(capKey) || completedClippedExactDepth.has(exactDepthKey)) {
+          if (attemptedFormScopePairs.has(pairKey) || completedCapNoDepth.has(capKey)) {
+            continue;
+          }
+          if (completedClippedExactDepth.has(exactDepthKey)) {
+            depthClipped = true;
             continue;
           }
           if (!plan.isFormStream[formIdx]) {
@@ -1460,9 +1616,13 @@ function extractPdfTextWithMeta(
           const canRecurse = depth + 1 < 8 && formScope !== null;
           const childParsed = getParsedFormSegments(formIdx, canRecurse);
           let clipMode: 'none' | 'cap' | 'depth' = 'none';
-          if (childParsed.doNames.length === 0 && depth + 1 < 8) {
+          const isLeafAtCurDepth =
+            childParsed.doNames.length === 0 &&
+            (canRecurse || !hasAnyFormDo(formIdx, getParsedFormSegments(formIdx, true).doNames, formScope));
+          if (isLeafAtCurDepth) {
             attemptedFormScopePairs.add(pairKey);
-            visitedLeafForms.add(formIdx);
+            // Only globally cache a Form as a leaf when `canRecurse` proved it has zero `/Do` ops in its stream (not image-only under a single caller scope at depth >= 8).
+            if (canRecurse) visitedLeafForms.add(formIdx);
           } else {
             const subKeyRes = computeEffectiveSubtreeKey(formIdx, formScope, depth + 1);
             if (subKeyRes.status === 'ok') {
@@ -1475,29 +1635,45 @@ function extractPdfTextWithMeta(
           }
           if (totalFormVisits >= MAX_FORM_VISITS) {
             inflateBudget.hitLimit = true;
-            return false;
+            return { ok: false, depthClipped };
           }
           totalFormVisits++;
           activeFormStreams.add(formIdx);
-          let ok = true;
+          let childRes: { ok: boolean; depthClipped: boolean } = { ok: true, depthClipped: false };
           try {
-            ok = processStream(formIdx, formScope, depth + 1, true);
+            childRes = processStream(formIdx, formScope, depth + 1, true);
           } finally {
             activeFormStreams.delete(formIdx);
           }
-          if (ok) {
-            if (clipMode === 'cap') completedCapNoDepth.add(capKey);
-            else if (clipMode === 'depth') completedClippedExactDepth.add(exactDepthKey);
+          if (childRes.depthClipped) depthClipped = true;
+          if (childRes.ok) {
+            if (clipMode === 'cap' && !childRes.depthClipped) {
+              completedCapNoDepth.add(capKey);
+            } else if (clipMode === 'cap' || clipMode === 'depth') {
+              completedClippedExactDepth.add(exactDepthKey);
+              depthClipped = true;
+            }
           }
-          if (!ok) return false;
+          if (!childRes.ok) return { ok: false, depthClipped };
         }
       }
     }
-    return true;
+    if (isForm) emittedFormScopedText.add(`${idx}:${xObjScope?.id ?? 0}`);
+    return { ok: true, depthClipped };
   };
 
-  for (const { streamIdx, xObjScope } of plan.orderedEntries) {
-    if (!processStream(streamIdx, xObjScope, 0, false)) break;
+  let lastPageId: number | null = null;
+  for (const { streamIdx, xObjScope, pageId } of plan.orderedEntries) {
+    if (lastPageId !== null && lastPageId !== pageId) {
+      if (btState.pendingBt) {
+        if (!appendBlock(btState.pendingBt)) break;
+        btState.pendingBt = '';
+      }
+      btState.inBt = false;
+      btState.pendingDoName = undefined;
+    }
+    lastPageId = pageId;
+    if (!processStream(streamIdx, xObjScope, 0, false).ok) break;
   }
   if (btState.pendingBt) {
     appendBlock(btState.pendingBt);

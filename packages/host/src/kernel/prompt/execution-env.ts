@@ -40,8 +40,15 @@ function adaptHostCodingGuidance(base: string, env: ExecutionPromptEnv, zh: bool
     : 'Group edits in one `box_apply_edits`, even within one file.');
   if (allows('box_edit_file')) hints.push(zh ? '单处用 `box_edit_file`。' : 'Use `box_edit_file` for one edit.');
   if (WORKSPACE_EDIT_TOOLS.some(allows)) {
-    hints.push(zh ? '勿重复读取已确认的改动。简述结果，按需贴代码。'
-      : 'Skip redundant rereads. Summarize edits unless asked for code.');
+    hints.push(
+      zh
+        ? '修改前一次读清完整上下文与调用方，保持改动聚焦最小且风格一致，保留无关注释与文档字符串；跨模块修改核对类型、导入、异步竞态、资源清理与边界/异常路径，先在本地充分验证再收尾，勿重复读取已确认的改动，简述结果并按需贴代码。'
+        : 'Read full surrounding blocks and call sites before editing so changes apply cleanly in one pass. ' +
+          'Keep edits minimal, focused, and idiomatically typed while preserving unrelated comments and docstrings; ' +
+          'reconcile imports, shared helpers, state invariants, cancellation, concurrency, streaming protocols, and resource cleanup across affected files before concluding. ' +
+          'Verify boundary, empty, malformed, oversized, binary, encoding, and error fallback paths with focused tests after your final edit rather than stopping after a partial pass or repeating stale reads. ' +
+          'Skip redundant rereads. Summarize edits unless asked for code.',
+    );
   }
   const heading = zh ? '## 7. 代码修改' : '## 7. Code changes';
   if (allows('box_exec')) {

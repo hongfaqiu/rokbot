@@ -17,6 +17,44 @@ function isRiffWavePrefix(buf: Buffer): boolean {
   );
 }
 
+/**
+ * Reject empty buffers and upstream HTML / JSON error payloads masquerading as TTS audio.
+ * Returns null when the payload appears valid, or a descriptive error string.
+ */
+export function validateTtsAudioPayload(buf: Buffer, contentType?: string): string | null {
+  if (buf.length === 0) {
+    return 'TTS returned empty audio buffer';
+  }
+  const rawCt = (contentType ?? '').toLowerCase();
+  if (rawCt.includes('text/') || rawCt.includes('application/json') || rawCt.includes('application/problem+json')) {
+    return `TTS returned non-audio response (${rawCt}): ${buf.toString('utf8', 0, 160)}`;
+  }
+  if (isRiffWavePrefix(buf) || isMp3MagicPrefix(buf)) {
+    return null;
+  }
+  let sniff = buf.subarray(0, 2048).toString('utf8').replace(/^\uFEFF/, '').trimStart();
+  while (sniff.startsWith('<!--')) {
+    const endIdx = sniff.indexOf('-->');
+    if (endIdx < 0) break;
+    sniff = sniff.slice(endIdx + 3).trimStart();
+  }
+  if (/^(?:<!doctype\s+html\b|<html\b|<head\b|<body\b|<\?xml\b)/i.test(sniff)) {
+    return 'TTS returned HTML error payload instead of audio';
+  }
+  if ((sniff.startsWith('{') || sniff.startsWith('[')) && buf.length <= 65_536) {
+    try {
+      const jsonText = buf.toString('utf8').replace(/^\uFEFF/, '').trim();
+      const parsed = JSON.parse(jsonText) as unknown;
+      if (parsed && typeof parsed === 'object') {
+        return `TTS returned JSON error payload instead of audio: ${sniff.slice(0, 120)}`;
+      }
+    } catch {
+      // not JSON
+    }
+  }
+  return null;
+}
+
 function isMp3MagicPrefix(buf: Buffer): boolean {
   if (buf.length < 2) return false;
   if (buf.length >= 3 && buf[0] === 0x49 && buf[1] === 0x44 && buf[2] === 0x33) {
@@ -100,7 +138,7 @@ export async function* streamTtsResponseToChunks(
   const effectiveMediaCt = audioMediaHeader || rawCt;
   const baseCt = effectiveMediaCt.split(';')[0]!.trim();
 
-  if (rawCt.includes('text/')) {
+  if (rawCt.includes('text/') || rawCt.includes('application/json') || rawCt.includes('application/problem+json')) {
     const snippet = (await resp.text().catch(() => '')).slice(0, 160);
     throw new Error(`TTS returned non-audio response (${rawCt}): ${snippet}`);
   }
@@ -116,7 +154,8 @@ export async function* streamTtsResponseToChunks(
 
   if (isExplicitCompressed) {
     const buf = Buffer.from(await resp.arrayBuffer());
-    if (buf.length === 0) throw new Error('TTS returned empty audio buffer');
+    const payloadErr = validateTtsAudioPayload(buf, baseCt || rawCt);
+    if (payloadErr) throw new Error(payloadErr);
     opts.onDetectedMp3?.();
     yield { kind: 'mp3', data: buf, contentType: baseCt || 'audio/mpeg' };
     return;
@@ -166,6 +205,13 @@ export async function* streamTtsResponseToChunks(
         if (!sniffed) {
           sniffBuf = sniffBuf.length ? Buffer.concat([sniffBuf, buf]) : buf;
           if (sniffBuf.length < 12) continue;
+          // Hold sniffing up to JSON validation cap (64 KiB) when leading bytes look like whitespace, BOM, HTML/XML, or JSON so chunked errors fail before yielding PCM.
+          const headTrim = sniffBuf.subarray(0, 512).toString('utf8').replace(/^\uFEFF/, '').trimStart();
+          if ((headTrim.length === 0 || headTrim.startsWith('{') || headTrim.startsWith('[') || headTrim.startsWith('<')) && sniffBuf.length < 65_536) {
+            continue;
+          }
+          const sniffErr = validateTtsAudioPayload(sniffBuf, rawCt);
+          if (sniffErr) throw new Error(sniffErr);
           sniffed = true;
           if (!isExplicitRawPcm && !isRiffWavePrefix(sniffBuf) && isMp3MagicPrefix(sniffBuf)) {
             collectedMp3 = [sniffBuf];
@@ -193,7 +239,8 @@ export async function* streamTtsResponseToChunks(
     }
   } else {
     const full = Buffer.from(await resp.arrayBuffer());
-    if (full.length === 0) throw new Error('TTS returned empty audio buffer');
+    const fullErr = validateTtsAudioPayload(full, rawCt);
+    if (fullErr) throw new Error(fullErr);
     if (!isExplicitRawPcm && !isRiffWavePrefix(full) && isMp3MagicPrefix(full)) {
       opts.onDetectedMp3?.();
       yield { kind: 'mp3', data: full, contentType: 'audio/mpeg' };
@@ -216,6 +263,8 @@ export async function* streamTtsResponseToChunks(
   }
 
   if (!sniffed && sniffBuf.length > 0) {
+    const tailErr = validateTtsAudioPayload(sniffBuf, rawCt);
+    if (tailErr) throw new Error(tailErr);
     if (!isExplicitRawPcm && !isRiffWavePrefix(sniffBuf) && isMp3MagicPrefix(sniffBuf)) {
       opts.onDetectedMp3?.();
       yield { kind: 'mp3', data: sniffBuf, contentType: 'audio/mpeg' };

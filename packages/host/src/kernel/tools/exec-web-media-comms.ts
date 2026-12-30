@@ -1,7 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { getPluginEngine, redactPluginConfig } from '../../plugins/engine.js';
-import { generateMediaImageWithResult, generateMediaVideoWithResult, isTtsConfigured, readSpeechConfig, runWebFetch, runWebSearch, transcribeAudioDirect } from '../../server/external-services.js';
+import { generateMediaImageWithResult, generateMediaVideoWithResult, isSttConfigured, isTtsConfigured, runWebFetch, runWebSearch, transcribeAudio } from '../../server/external-services.js';
 import { extractSpeechRoutingText, stripMarkdownForSpeech } from '../../server/voice-synthesis.js';
 import { mimeForFilename, readImageDimensions } from '../../server/attachments.js';
 import { sha256Hex, uuid } from '../../util/ids.js';
@@ -354,8 +354,7 @@ export async function execWebMediaCommsTool(
     if (stat.size > 25 * 1024 * 1024) {
       return { output: { ok: false, error: `audio file too large (${stat.size} bytes > 25MB)` }, isError: true };
     }
-    const speechCfg = readSpeechConfig(runner.db.dataDir);
-    if (!speechCfg || speechCfg.enabled === false || !speechCfg.endpoint?.trim()) {
+    if (!isSttConfigured(runner.db.dataDir)) {
       return {
         output: {
           ok: false,
@@ -365,17 +364,24 @@ export async function execWebMediaCommsTool(
       };
     }
     const audioBuf = fs.readFileSync(realPath);
+    if (audioBuf.length === 0) {
+      return { output: { ok: false, error: 'Audio file is empty' }, isError: true };
+    }
     const mimeType = mimeForFilename(realPath);
-    const res = await transcribeAudioDirect(speechCfg, {
+    let sttError = '';
+    const res = await transcribeAudio(runner.db.dataDir, {
       audio: audioBuf,
       mimeType,
       filename: path.basename(realPath),
       language: typeof args.language === 'string' && args.language.trim() ? args.language.trim() : undefined,
-      dataDir: runner.db.dataDir,
+      signal: opts?.signal,
       fetchImpl: hooks.fetchImpl,
+      onError: (err) => {
+        sttError = err;
+      },
     });
-    if (!res.ok) {
-      return { output: { ok: false, error: res.error }, isError: true };
+    if (!res) {
+      return { output: { ok: false, error: sttError || 'Speech transcription failed' }, isError: true };
     }
     return {
       output: {

@@ -143,7 +143,7 @@ export function startVoiceSession(
   let lastAutoCommittedItemId: string | null = null;
   let activeResponse: VoiceResponse | null = null;
   let latestOutput: VoiceResponse | null = null;
-  let queuedResponse: VoiceResponse | null = null;
+  const pendingQueuedResponses: VoiceResponse[] = [];
   const outputs = new Map<string, VoiceResponse>();
 
   const recordCancelledOutputItemId = (id: string | undefined) => {
@@ -186,7 +186,8 @@ export function startVoiceSession(
     activeResponse = next;
   };
 
-  const callTurns: VoiceCallTurnRecord[] = [];
+  const callTurns: VoiceCallTurnRecord[] = activeCall.liveTurns ? [...activeCall.liveTurns] : [];
+  activeCall.liveTurns = callTurns;
   let closedHandled = false;
   let callEnding: string | undefined;
   let pendingHangup: {
@@ -357,22 +358,48 @@ export function startVoiceSession(
     totalBufferMs = 0;
   };
 
-  const cancelActiveResponse = (includePlayback = false, audioEndMs?: number) => {
-    const target = activeResponse ?? queuedResponse ?? (includePlayback ? latestOutput : null);
-    if (!target || target.cancelled || (target.completed && target.drained)) return false;
-    target.interrupt(audioEndMs);
-    recordCancelledOutputItemId(target.outItemId);
-    suppressPlaybackDoneUntilNextResponse = true;
-    sendEvent('response.cancelled', { response_id: target.respId });
+  const cancelActiveResponse = (includePlayback = false, audioEndMs?: number, targetResponseId?: string) => {
+    const hasLiveActive = Boolean(activeResponse && !activeResponse.cancelled && !(activeResponse.completed && activeResponse.drained));
+    const hasLivePlayback = Boolean(includePlayback && latestOutput && !latestOutput.cancelled && !latestOutput.drained);
+    const candidates = targetResponseId
+      ? [activeResponse, ...pendingQueuedResponses, includePlayback ? latestOutput : null]
+      : hasLiveActive
+        ? [activeResponse, includePlayback && latestOutput === activeResponse ? latestOutput : null]
+        : hasLivePlayback
+          ? [latestOutput]
+          : pendingQueuedResponses;
+    const seen = new Set<VoiceResponse>();
+    let cancelledAny = false;
+    let firstRespId: string | undefined;
+    for (const target of candidates) {
+      if (!target || seen.has(target)) continue;
+      seen.add(target);
+      if (targetResponseId && target.respId !== targetResponseId) continue;
+      if (target.cancelled || (target.completed && target.drained)) continue;
+      target.interrupt(audioEndMs);
+      recordCancelledOutputItemId(target.outItemId);
+      firstRespId ??= target.respId;
+      cancelledAny = true;
+    }
+    if (!cancelledAny) return false;
+    const anotherResponseRemains = Boolean(
+      (activeResponse && !activeResponse.cancelled && !(activeResponse.completed && activeResponse.drained)) ||
+      pendingQueuedResponses.some((r) => !r.cancelled && !(r.completed && r.drained)),
+    );
+    if (!anotherResponseRemains) {
+      suppressPlaybackDoneUntilNextResponse = true;
+    }
+    sendEvent('response.cancelled', { response_id: firstRespId });
     return true;
   };
 
   const enqueueTurn = (itemId: string, userText: string, userPcm: Buffer | null) => {
     const generation = new VoiceResponse();
-    queuedResponse = generation;
+    pendingQueuedResponses.push(generation);
     turnQueue = turnQueue
       .then(async () => {
-        if (queuedResponse === generation) queuedResponse = null;
+        const qIdx = pendingQueuedResponses.indexOf(generation);
+        if (qIdx >= 0) pendingQueuedResponses.splice(qIdx, 1);
         if (generation.cancelled || closedHandled) return;
         const work = services.processVoiceTurn(
           session,
@@ -625,10 +652,12 @@ export function startVoiceSession(
     } else if (type === 'input_audio_buffer.commit') {
       if (pendingHangup) return;
       const reqItemId = typeof msg.item_id === 'string' && msg.item_id.trim() ? msg.item_id.trim() : '';
+      const hasNonSilentPreRoll = preRollFrames.some((f) => computePcm16Rms(f) >= 50);
       const hasCapturedAudio =
         inSpeech ||
         speechAccumMs > 0 ||
         userPcmBuffers.length > 0 ||
+        hasNonSilentPreRoll ||
         (bargeInCaptureActive && bargeInCaptureBuffers.length > 0);
       if (
         (reqItemId && reqItemId === lastAutoCommittedItemId) ||
@@ -686,7 +715,7 @@ export function startVoiceSession(
       if (target && contentIndex === 0) {
         // A late client playhead can correct an older receipt, but must never
         // cancel a newer response or clear its microphone buffer.
-        if (target === latestOutput && !queuedResponse) beginBargeInAudioCapture(target.outItemId);
+        if (target === latestOutput && pendingQueuedResponses.length === 0) beginBargeInAudioCapture(target.outItemId);
         target.interrupt(audioEndMs);
         recordCancelledOutputItemId(target.outItemId);
       }
@@ -700,7 +729,9 @@ export function startVoiceSession(
       if (
         pendingHangup &&
         !pendingHangup.closing &&
-        (!pendingHangup.afterItemId || !doneItemId || doneItemId === pendingHangup.afterItemId)
+        (pendingHangup.afterItemId
+          ? doneItemId === pendingHangup.afterItemId || (!doneItemId && !activeResponse && pendingQueuedResponses.length === 0)
+          : !activeResponse && pendingQueuedResponses.length === 0)
       ) {
         clearPendingHangupTimer();
         pendingHangup.closing = true;
@@ -713,28 +744,49 @@ export function startVoiceSession(
         pendingHangup.timer.unref?.();
         return;
       }
+      const bargeInStillActive =
+        bargeInCaptureActive && Date.now() - bargeInCaptureStartedAtMs <= BARGE_IN_CAPTURE_MAX_MS;
       if (
         suppressPlaybackDoneUntilNextResponse ||
-        bargeInCaptureActive ||
+        bargeInStillActive ||
         (doneItemId && cancelledOutputItemIds.has(doneItemId))
       ) {
         return;
       }
-      if (activeResponse || queuedResponse) return;
+      if (activeResponse || pendingQueuedResponses.length > 0) return;
       if (doneItemId && doneItemId !== latestOutput?.outItemId && doneItemId.startsWith('out-resp-')) return;
+      const hadUndrainedOutput = Boolean(latestOutput && !latestOutput.drained);
       if (latestOutput?.completed) latestOutput.drained = true;
-      // Client confirmed speaker buffer drained: drop any speaker echo captured during playback
-      // and apply a brief room-echo tail cooldown before resuming VAD capture.
-      resetTurnAudioState();
-      postPlaybackCooldownUntilMs = Date.now() + POST_PLAYBACK_ECHO_COOLDOWN_MS;
+      if (!hadUndrainedOutput) return;
+      // Preserve buffered/pre-roll PCM under native-aec-v1 or when manual/active speech is pending; only legacy half-duplex wipes pre-roll echo on playback.done.
+      if (session.audioProcessing === 'legacy' && !inSpeech && speechAccumMs === 0 && userPcmBytes === 0) {
+        resetTurnAudioState();
+      }
+      if (!inSpeech && speechAccumMs === 0 && userPcmBytes === 0) {
+        postPlaybackCooldownUntilMs = Date.now() + POST_PLAYBACK_ECHO_COOLDOWN_MS;
+      }
     } else if (type === 'response.cancel') {
-      const responseId = typeof msg.response_id === 'string' ? msg.response_id : undefined;
-      const target = activeResponse ?? queuedResponse ?? latestOutput;
-      if (responseId && target?.respId !== responseId) return;
-      beginBargeInAudioCapture(target?.outItemId);
+      const responseId = typeof msg.response_id === 'string' && msg.response_id.trim() ? msg.response_id.trim() : undefined;
+      const undrainedLatest =
+        latestOutput && !latestOutput.cancelled && !latestOutput.drained ? latestOutput : null;
+      const target =
+        (responseId
+          ? [activeResponse, ...pendingQueuedResponses, latestOutput].find((r) => r?.respId === responseId)
+          : activeResponse ?? undrainedLatest ?? pendingQueuedResponses.at(-1)) ?? null;
+      if (responseId && !target) return;
+      const isQueuedOnlyTarget = Boolean(target && pendingQueuedResponses.includes(target));
+      const anotherResponseRemains = Boolean(
+        (activeResponse && activeResponse !== target && !activeResponse.cancelled && !(activeResponse.completed && activeResponse.drained)) ||
+        pendingQueuedResponses.some((r) => r !== target && !r.cancelled && !(r.completed && r.drained)),
+      );
+      if (vadConfig.vadEnabled && !isQueuedOnlyTarget && !anotherResponseRemains) {
+        beginBargeInAudioCapture(target?.outItemId);
+      } else {
+        recordCancelledOutputItemId(target?.outItemId);
+      }
       const cutoff = typeof msg.audio_end_ms === 'number' && Number.isFinite(msg.audio_end_ms)
         ? Math.max(0, Math.round(msg.audio_end_ms)) : undefined;
-      if (!cancelActiveResponse(true, cutoff)) {
+      if (!cancelActiveResponse(true, cutoff, responseId)) {
         sendEvent('response.cancelled', { response_id: target?.respId });
       }
     } else if (type === 'input_image.clear') {
@@ -802,7 +854,7 @@ export function startVoiceSession(
     cancelOpeningLineTimer();
     clearPendingHangupTimer();
     vision.dispose();
-    queuedResponse?.interrupt();
+    for (const q of pendingQueuedResponses) q.interrupt();
     if (activeResponse && !activeResponse.completed) activeResponse.interrupt();
     services.onClose(callTurns, callEnding);
   });

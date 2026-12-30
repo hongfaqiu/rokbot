@@ -5,6 +5,7 @@ import {
   extractJsonAudioPayload,
   normalizeAudioMimeType,
   streamTtsResponseToChunks,
+  validateTtsAudioPayload,
   type VoiceTtsStreamChunk,
 } from './tts-audio.js';
 import {
@@ -70,6 +71,8 @@ export async function synthesizeSpeechDirect(
       const json = await resp.json().catch(() => null);
       const extracted = extractJsonAudioPayload(json);
       if (extracted?.kind === 'buffer') {
+        const bufErr = validateTtsAudioPayload(extracted.buffer, extracted.contentType);
+        if (bufErr) return { ok: false, error: bufErr };
         return {
           ok: true,
           buffer: extracted.buffer,
@@ -90,7 +93,8 @@ export async function synthesizeSpeechDirect(
         }
         const dlBuf = Buffer.from(await audioResp.arrayBuffer());
         const dlCt = (audioResp.headers.get('content-type') ?? '').toLowerCase();
-        if (dlBuf.length === 0) return { ok: false, error: 'TTS downloaded audio is empty' };
+        const dlErr = validateTtsAudioPayload(dlBuf, dlCt);
+        if (dlErr) return { ok: false, error: dlErr };
         return {
           ok: true,
           buffer: dlBuf,
@@ -102,11 +106,9 @@ export async function synthesizeSpeechDirect(
       return { ok: false, error: `TTS returned non-audio JSON response: ${JSON.stringify(json ?? {}).slice(0, 160)}` };
     }
     const buf = Buffer.from(await resp.arrayBuffer());
-    if (buf.length === 0) {
-      return { ok: false, error: 'TTS returned empty audio buffer' };
-    }
-    if (rawCt.includes('text/')) {
-      return { ok: false, error: `TTS returned non-audio response (${rawCt}): ${buf.toString('utf8').slice(0, 160)}` };
+    const bufErr = validateTtsAudioPayload(buf, rawCt);
+    if (bufErr) {
+      return { ok: false, error: bufErr };
     }
     const effectiveCt = audioMediaHeader || rawCt;
     const contentType = normalizeAudioMimeType(effectiveCt, 'audio/mpeg');

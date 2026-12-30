@@ -209,7 +209,7 @@ export async function execContentSubagentsTool(
     const classifyKind = (fileName: string, mimeType: string): 'audio' | 'image' | 'video' | 'document' => {
       const m = mimeType.toLowerCase();
       const ext = path.extname(fileName).toLowerCase();
-      if (m.startsWith('audio/') || ['.mp3', '.wav', '.m4a', '.ogg', '.opus', '.webm', '.aac', '.flac'].includes(ext)) {
+      if (m.startsWith('audio/') || ['.mp3', '.wav', '.m4a', '.ogg', '.opus', '.webm', '.weba', '.aac', '.flac', '.3gp', '.amr'].includes(ext)) {
         return 'audio';
       }
       if (m.startsWith('image/') || ['.png', '.jpg', '.jpeg', '.webp', '.gif', '.heic', '.avif'].includes(ext)) {
@@ -731,19 +731,49 @@ export async function execContentSubagentsTool(
     const resolved = path.resolve(rawPath);
     const agentRoot = path.resolve(runner.db.agentsDir, convId);
     const realRoot = fs.existsSync(agentRoot) ? fs.realpathSync(agentRoot) : agentRoot;
-    const realPath = fs.existsSync(resolved) ? fs.realpathSync(resolved) : resolved;
+    if (!fs.existsSync(resolved)) return { output: { error: 'file not found' }, isError: true };
+    const lst = fs.lstatSync(resolved);
+    if (lst.isSymbolicLink() || !lst.isFile()) {
+      return { output: { ok: false, error: 'symlinks and non-regular files are forbidden' }, isError: true };
+    }
+    const realPath = fs.realpathSync(resolved);
     if (!realPath.startsWith(realRoot + path.sep)) {
       return { output: { error: 'path outside agent storage' }, isError: true };
     }
-    if (!fs.existsSync(realPath)) return { output: { error: 'file not found' }, isError: true };
     const extLower = path.extname(realPath).toLowerCase();
-    const buf = fs.readFileSync(realPath);
-    const isPdfMagic = buf.length >= 5 && buf.subarray(0, 5).toString('latin1') === '%PDF-';
-    if (!isPdfMagic && ['.mp3', '.wav', '.m4a', '.ogg', '.opus', '.webm', '.aac', '.flac'].includes(extLower)) {
+    // 5-byte magic header check avoids synchronously loading multi-MB audio/media binaries before rejection.
+    const headBuf = Buffer.alloc(16);
+    let headLen = 0;
+    const probeFd = fs.openSync(realPath, 'r');
+    try {
+      headLen = fs.readSync(probeFd, headBuf, 0, headBuf.length, 0);
+    } finally {
+      fs.closeSync(probeFd);
+    }
+    const probe = headBuf.subarray(0, headLen);
+    const isPdfMagic = probe.length >= 5 && probe.subarray(0, 5).toString('latin1') === '%PDF-';
+    if (!isPdfMagic && ['.mp3', '.wav', '.m4a', '.ogg', '.opus', '.webm', '.weba', '.aac', '.flac', '.3gp', '.amr'].includes(extLower)) {
       return {
         output: {
           ok: false,
           error: 'Binary audio file detected; call TranscribeAudio to transcribe audio attachments.',
+        },
+        isError: true,
+      };
+    }
+    const buf = fs.readFileSync(realPath);
+    const isBinaryImageMagic =
+      (buf.length >= 8 && buf[0] === 0x89 && buf[1] === 0x50 && buf[2] === 0x4e && buf[3] === 0x47) ||
+      (buf.length >= 3 && buf[0] === 0xff && buf[1] === 0xd8 && buf[2] === 0xff) ||
+      (buf.length >= 6 && (buf.subarray(0, 6).toString('ascii') === 'GIF87a' || buf.subarray(0, 6).toString('ascii') === 'GIF89a')) ||
+      (buf.length >= 12 && buf.subarray(0, 4).toString('ascii') === 'RIFF' && buf.subarray(8, 12).toString('ascii') === 'WEBP') ||
+      (buf.length >= 14 && buf[0] === 0x42 && buf[1] === 0x4d && buf[6] === 0 && buf[7] === 0 && buf[8] === 0 && buf[9] === 0) ||
+      (buf.length >= 12 && buf.subarray(4, 8).toString('ascii') === 'ftyp' && /^(?:heic|heix|hevc|hevx|mif1|msf1|avif|avis)$/i.test(buf.subarray(8, 12).toString('ascii')));
+    if (isBinaryImageMagic) {
+      return {
+        output: {
+          ok: false,
+          error: 'Binary image file detected; inspect images with box_read_file instead of doc_extract_text.',
         },
         isError: true,
       };
@@ -758,6 +788,20 @@ export async function execContentSubagentsTool(
           text: extracted.text.slice(0, maxChars),
           truncated: extracted.truncated || extracted.text.length > maxChars,
         },
+      };
+    }
+    if (
+      buf.includes(0) ||
+      (buf.length >= 4 && buf[0] === 0x50 && buf[1] === 0x4b && (buf[2] === 0x03 || buf[2] === 0x05)) ||
+      (buf.length >= 8 && buf[0] === 0x89 && buf[1] === 0x50 && buf[2] === 0x4e && buf[3] === 0x47) ||
+      (buf.length >= 3 && buf[0] === 0xff && buf[1] === 0xd8 && buf[2] === 0xff)
+    ) {
+      return {
+        output: {
+          ok: false,
+          error: 'Binary non-document file; inspect images with box_read_file or audio with TranscribeAudio.',
+        },
+        isError: true,
       };
     }
     const utf = buf.toString('utf8');

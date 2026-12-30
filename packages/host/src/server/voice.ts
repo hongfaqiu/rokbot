@@ -330,27 +330,27 @@ export class VoiceGateway {
         });
       },
       onClose: (callTurns, callEnding) => {
-        this.sockets.unregister(deviceKey, session.agentId, callId);
+        const ownsCallReceipt = this.sockets.unregister(deviceKey, session.agentId, callId, ws);
+        if (!ownsCallReceipt) return;
 
         const endedAtMs = Date.now();
         const durationMs = Math.max(0, endedAtMs - startedAt);
-        if (callTurns.length > 0) {
-          try {
-            if (this.db.getAgentRecord(session.agentId)) {
-              this.recordVoiceCall({
-                agentId: session.agentId,
-                userId: session.userId,
-                callId,
-                startedAtMs: startedAt,
-                endedAtMs,
-                durationMs,
-                turns: callTurns,
-                ...(callEnding ? { ending: callEnding } : {}),
-              });
-            }
-          } catch {
-            // ignore if DB already closed during shutdown
+        try {
+          if (this.db.getAgentRecord(session.agentId)) {
+            this.recordVoiceCall({
+              agentId: session.agentId,
+              userId: session.userId,
+              callId,
+              startedAtMs: startedAt,
+              endedAtMs,
+              durationMs,
+              turns: callTurns,
+              authoritativeCallId: true,
+              ...(callEnding ? { ending: callEnding } : {}),
+            });
           }
+        } catch {
+          // ignore if DB already closed during shutdown
         }
       },
     });

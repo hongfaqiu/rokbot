@@ -63,15 +63,6 @@ export class VoiceSockets {
     this.pending.delete(secret);
 
     const deviceKey = session.deviceId ?? session.userId;
-    const existingCall = this.activeCallsByDevice.get(deviceKey);
-    if (existingCall) {
-      this.activeCallsByDevice.delete(deviceKey);
-      try {
-        existingCall.ws.close(1012, 'replaced by reconnect');
-      } catch {
-        // ignore
-      }
-    }
 
     this.wss.handleUpgrade(req, socket, head, (ws) => {
       onConnected(ws, session, deviceKey, secretProto);
@@ -79,8 +70,32 @@ export class VoiceSockets {
   }
 
   register(ws: WebSocket, session: PendingVoiceSession, deviceKey: string): ActiveAgentCall {
+    // Perform takeover eviction only after the WebSocket upgrade succeeds.
+    const existingDeviceCall = this.activeCallsByDevice.get(deviceKey);
+    if (existingDeviceCall && existingDeviceCall.ws !== ws) {
+      this.activeCallsByDevice.delete(deviceKey);
+      try {
+        existingDeviceCall.ws.close(1012, 'replaced by reconnect');
+      } catch {
+        // ignore
+      }
+    }
+    const existingAgentCall = this.activeCallsByAgent.get(session.agentId);
+    if (existingAgentCall && existingAgentCall.ws !== ws && existingAgentCall.ws !== existingDeviceCall?.ws) {
+      this.activeCallsByAgent.delete(session.agentId);
+      try {
+        // Close with terminal 1000 so displaced devices do not enter an auto-reconnect loop.
+        existingAgentCall.ws.close(1000, 'replaced by another device');
+      } catch {
+        // ignore
+      }
+    }
+
     const callId = session.callId || `vcall-${uuid().slice(0, 12)}`;
-    const startedAt = Date.now();
+    const now = Date.now();
+    const prevSameCall = existingAgentCall && existingAgentCall.callId === callId ? existingAgentCall : undefined;
+    const startedAt = prevSameCall ? Math.min(prevSameCall.startedAt, now) : now;
+    const liveTurns = prevSameCall?.liveTurns ? [...prevSameCall.liveTurns] : [];
     const activeCall: ActiveAgentCall = {
       callId,
       agentId: session.agentId,
@@ -88,6 +103,7 @@ export class VoiceSockets {
       startedAt,
       ws,
       voice: session.voice,
+      liveTurns,
       onTransferred: (nextId) => {
         activeCall.sidecar = undefined;
         session.agentId = nextId;
@@ -95,15 +111,49 @@ export class VoiceSockets {
     };
     this.activeCallsByDevice.set(deviceKey, { callId, agentId: session.agentId, startedAt, ws });
     this.activeCallsByAgent.set(session.agentId, activeCall);
+
+    // Heartbeat guard: reap dead / half-open mobile/desktop sockets so agent & device slots don't stay locked on 409.
+    let alive = true;
+    ws.on('pong', () => {
+      alive = true;
+    });
+    const pingTimer = setInterval(() => {
+      if (ws.readyState !== ws.OPEN) {
+        clearInterval(pingTimer);
+        return;
+      }
+      if (!alive) {
+        clearInterval(pingTimer);
+        try {
+          ws.terminate();
+        } catch {
+          // ignore
+        }
+        return;
+      }
+      alive = false;
+      try {
+        ws.ping();
+      } catch {
+        // ignore
+      }
+    }, 30_000);
+    pingTimer.unref?.();
+    const clearPing = () => clearInterval(pingTimer);
+    ws.once('close', clearPing);
+    ws.once('error', clearPing);
+
     return activeCall;
   }
 
-  unregister(deviceKey: string, agentId: string, callId: string): void {
-    // A delayed close must not unregister a newer call on the same device or agent.
+  unregister(deviceKey: string, agentId: string, callId: string, ws?: WebSocket): boolean {
+    // A delayed close must not unregister a newer socket or publish duplicate completion for a reused callId.
     const cur = this.activeCallsByDevice.get(deviceKey);
-    if (cur?.callId === callId) this.activeCallsByDevice.delete(deviceKey);
     const ag = this.activeCallsByAgent.get(agentId);
-    if (ag?.callId === callId) this.activeCallsByAgent.delete(agentId);
+    const displacedSameCall = Boolean(ws && ag && ag.callId === callId && ag.ws !== ws);
+    if (cur?.callId === callId && (!ws || cur.ws === ws)) this.activeCallsByDevice.delete(deviceKey);
+    if (ag?.callId === callId && (!ws || ag.ws === ws)) this.activeCallsByAgent.delete(agentId);
+    return !displacedSameCall;
   }
 
   transfer(params: {

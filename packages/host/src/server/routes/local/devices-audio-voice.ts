@@ -11,6 +11,23 @@ import * as voiceModule from '../../voice.js';
 import { normalizeVoicePreference, synthesizeDemoWav } from '../../voice.js';
 import { enforceMemberMediaQuota, type SynthesizeSpeechAudioFn, getUserNotificationSettings, type LocalRouteContext } from './helpers.js';
 
+function isValidBase64AudioString(b64: string): boolean {
+  if (b64.length === 0 || b64.length % 4 !== 0) return false;
+  let end = b64.length;
+  if (b64[end - 1] === '=') end--;
+  if (end > 0 && b64[end - 1] === '=' && b64.length - end === 1) end--;
+  if (end === 0) return false;
+  for (let i = 0; i < end; i++) {
+    const c = b64.charCodeAt(i);
+    if (
+      !((c >= 65 && c <= 90) || (c >= 97 && c <= 122) || (c >= 48 && c <= 57) || c === 43 || c === 47)
+    ) {
+      return false;
+    }
+  }
+  return true;
+}
+
 export async function handleLocalDevicesAudioVoiceRoutes(ctx: LocalRouteContext): Promise<boolean> {
   const { req, res, url, pathname, method, auth, deps, origin } = ctx;
 
@@ -189,70 +206,105 @@ export async function handleLocalDevicesAudioVoiceRoutes(ctx: LocalRouteContext)
     let filename = '';
 
     if (contentType.toLowerCase().includes('multipart/form-data')) {
-      const rawBody = await readBody(req, 26 * 1024 * 1024);
-      const webReq = new Request('http://localhost/local/audio/transcriptions', {
-        method: 'POST',
-        headers: { 'content-type': contentType },
-        body: new Uint8Array(rawBody),
-      });
-      const form = await webReq.formData();
-      const langField = form.get('language');
-      if (typeof langField === 'string' && langField.trim()) lang = langField.trim();
-      const fileField = form.get('file');
-      if (fileField instanceof Blob) {
-        audioBuf = Buffer.from(await fileField.arrayBuffer());
-        if (fileField.type) mimeType = fileField.type;
-        if ('name' in fileField && typeof (fileField as File).name === 'string' && (fileField as File).name) {
-          filename = (fileField as File).name;
+      try {
+        const rawBody = await readBody(req, 26 * 1024 * 1024);
+        const webReq = new Request('http://localhost/local/audio/transcriptions', {
+          method: 'POST',
+          headers: { 'content-type': contentType },
+          body: new Uint8Array(rawBody),
+        });
+        const form = await webReq.formData();
+        const langField = form.get('language');
+        if (typeof langField === 'string' && langField.trim()) lang = langField.trim();
+        const fileField = form.get('file');
+        if (fileField instanceof Blob) {
+          audioBuf = Buffer.from(await fileField.arrayBuffer());
+          if (fileField.type) mimeType = fileField.type;
+          if ('name' in fileField && typeof (fileField as File).name === 'string' && (fileField as File).name) {
+            filename = (fileField as File).name;
+          }
         }
+      } catch (err) {
+        if (err instanceof HttpError) throw err;
+        sendJson(res, 400, { ok: false, error: 'Malformed multipart/form-data audio payload' });
+        return true;
       }
     } else {
-      const body = (await readJson(req, 26 * 1024 * 1024)) as Record<string, unknown>;
+      let bodyRaw: unknown = null;
+      try {
+        bodyRaw = await readJson(req, 26 * 1024 * 1024);
+      } catch (err) {
+        if (err instanceof HttpError) throw err;
+      }
+      if (!bodyRaw || typeof bodyRaw !== 'object' || Array.isArray(bodyRaw)) {
+        sendJson(res, 400, { ok: false, error: 'Invalid JSON request body' });
+        return true;
+      }
+      const body = bodyRaw as Record<string, unknown>;
       lang = typeof body.language === 'string' && body.language.trim() ? body.language.trim() : '';
-      const b64 =
+      const rawB64 =
         typeof body.audioBase64 === 'string'
           ? body.audioBase64
           : typeof body.audio === 'string'
             ? body.audio
             : '';
-      if (b64.trim()) {
-        audioBuf = Buffer.from(b64.trim(), 'base64');
+      const dataUrlMatch = /^data:([^;,]+)(?:;[^;,]+)*;base64,/i.exec(rawB64);
+      const dataUrlMime = dataUrlMatch?.[1]?.trim();
+      const strippedB64 = (dataUrlMatch ? rawB64.slice(dataUrlMatch[0].length) : rawB64).replace(/\s+/g, '');
+      if (strippedB64) {
+        if (!isValidBase64AudioString(strippedB64)) {
+          sendJson(res, 400, { ok: false, error: 'Invalid base64 audio encoding' });
+          return true;
+        }
+        audioBuf = Buffer.from(strippedB64, 'base64');
       }
       if (typeof body.mimeType === 'string' && body.mimeType.trim()) {
         mimeType = body.mimeType.trim();
+      } else if (dataUrlMime) {
+        mimeType = dataUrlMime;
       }
       if (typeof body.filename === 'string' && body.filename.trim()) {
         filename = body.filename.trim();
       }
     }
 
-    if (audioBuf && audioBuf.length > 0) {
-      const stt = await transcribeAudio(deps.db.dataDir, {
-        audio: audioBuf,
-        mimeType,
-        filename: filename || undefined,
-        language: lang || undefined,
-        fetchImpl: deps.fetchImpl,
+    if (!audioBuf || audioBuf.length === 0) {
+      sendJson(res, 400, {
+        ok: false,
+        error: 'Audio data is required and must be valid non-empty base64 or file payload',
       });
-      if (stt) {
-        const resolvedLang = stt.language ?? (lang || undefined);
-        sendJson(res, 200, {
-          ok: true,
-          text: stt.text,
-          ...(resolvedLang ? { language: resolvedLang } : {}),
-          provider: stt.provider,
-        });
-        return true;
-      }
+      return true;
     }
 
-    if (deps.kernel?.isDemoLlmMode() || process.env.ROKBOT_ALLOW_DEMO_STT === '1') {
+    let sttError: string | undefined;
+    const stt = await transcribeAudio(deps.db.dataDir, {
+      audio: audioBuf,
+      mimeType,
+      filename: filename || undefined,
+      language: lang || undefined,
+      fetchImpl: deps.fetchImpl,
+      onError: (err) => {
+        sttError = err;
+      },
+    });
+    if (stt) {
+      const resolvedLang = stt.language ?? (lang || undefined);
+      sendJson(res, 200, {
+        ok: true,
+        text: stt.text,
+        ...(resolvedLang ? { language: resolvedLang } : {}),
+        provider: stt.provider,
+      });
+      return true;
+    }
+
+    if (!sttError && (deps.kernel?.isDemoLlmMode() || process.env.ROKBOT_ALLOW_DEMO_STT === '1')) {
       sendJson(res, 200, { text: 'Transcribed audio sample.', duration: 1.2, language: lang || 'en' });
       return true;
     }
-    sendJson(res, 503, {
+    sendJson(res, sttError ? 502 : 503, {
       ok: false,
-      error: 'Speech transcription failed or STT provider is not configured',
+      error: sttError || 'Speech transcription failed or STT provider is not configured',
     });
     return true;
   }

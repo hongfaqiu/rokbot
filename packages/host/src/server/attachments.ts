@@ -19,6 +19,8 @@ const AUDIO_MIME: Record<string, string> = {
   flac: 'audio/flac',
   opus: 'audio/opus',
   weba: 'audio/webm',
+  '3gp': 'audio/3gpp',
+  amr: 'audio/amr',
 };
 const IMAGE_MIME: Record<string, string> = {
   png: 'image/png',

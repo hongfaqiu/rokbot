@@ -52,6 +52,10 @@ function workspacePath(client: HostLocalBoxClient, name: string): string {
 
 interface FileState { existed: boolean; data?: Buffer; sha256?: string; eof: true }
 
+const BATCH_AUDIO_EXTS = new Set([
+  '.mp3', '.wav', '.m4a', '.ogg', '.opus', '.flac', '.aac', '.weba', '.webm', '.3gp', '.amr', '.mp4', '.mov', '.mkv', '.avi', '.m4v',
+]);
+
 async function readState(client: HostLocalBoxClient, target: string, limit: number): Promise<FileState> {
   try {
     const chunk = await client.readFileChunk(target, 0, limit, true);
@@ -60,13 +64,13 @@ async function readState(client: HostLocalBoxClient, target: string, limit: numb
       const headBuf = typeof chunk.data === 'string' && chunk.data ? Buffer.from(chunk.data, 'base64').subarray(0, 32) : Buffer.alloc(0);
       const classErr = classifyBinaryFormatError(ext, headBuf);
       if (classErr) {
-        if (ext && isBoxVisionImageExtension(ext)) {
-          throw new BatchError(`Image file exceeds ${limit / READ_BYTES} MiB batch limit; use box_read_file to inspect it.`);
-        }
         if ((headBuf.length >= 5 && headBuf.subarray(0, 5).toString('latin1') === '%PDF-') || (ext && isRichDocumentExtension(ext))) {
           throw new BatchError(`Document exceeds ${limit / READ_BYTES} MiB batch limit; use doc_extract_text with the attachment host path from ListAttachments.path.`);
         }
-        if (['.mp3', '.wav', '.m4a', '.ogg', '.opus', '.flac', '.aac', '.mp4', '.mov', '.mkv'].includes(ext)) {
+        if (ext && isBoxVisionImageExtension(ext)) {
+          throw new BatchError(`Image file exceeds ${limit / READ_BYTES} MiB batch limit; use box_read_file to inspect it.`);
+        }
+        if (BATCH_AUDIO_EXTS.has(ext)) {
           throw new BatchError(`Audio/media file exceeds ${limit / READ_BYTES} MiB batch limit; use TranscribeAudio with the attachment host path from ListAttachments.path.`);
         }
         throw new BatchError(`Binary file exceeds ${limit / READ_BYTES} MiB batch limit.`);
@@ -95,19 +99,19 @@ function classifyBinaryFormatError(ext: string, data: Buffer): BatchError | null
     data[1] === 0x4b &&
     ((data[2] === 0x03 && data[3] === 0x04) || (data[2] === 0x05 && data[3] === 0x06) || (data[2] === 0x07 && data[3] === 0x08));
   const isSqliteMagic = data.length >= 16 && data.subarray(0, 16).toString('latin1') === 'SQLite format 3\0';
+  if (isPdfMagic || (ext && isRichDocumentExtension(ext))) {
+    return new BatchError('Expected a UTF-8 text file; for uploaded documents use doc_extract_text with the attachment host path from ListAttachments.path');
+  }
   if (ext && isBoxVisionImageExtension(ext)) {
     return new BatchError('Expected a UTF-8 text file; use box_read_file to inspect PNG, JPEG, WebP, or GIF image files');
   }
   if (['.heic', '.avif', '.bmp', '.tiff', '.tif', '.ico'].includes(ext)) {
     return new BatchError('Expected a UTF-8 text file; convert unsupported image formats (.heic/.avif/.bmp) to PNG or JPEG before inspecting with box_read_file');
   }
-  if (isPdfMagic || (ext && isRichDocumentExtension(ext))) {
-    return new BatchError('Expected a UTF-8 text file; for uploaded documents use doc_extract_text with the attachment host path from ListAttachments.path');
-  }
-  if (['.mp3', '.wav', '.m4a', '.ogg', '.opus', '.flac', '.aac', '.mp4', '.mov', '.mkv'].includes(ext)) {
+  if (BATCH_AUDIO_EXTS.has(ext)) {
     return new BatchError('Expected a UTF-8 text file; for uploaded audio use TranscribeAudio with the attachment host path from ListAttachments.path');
   }
-  if (isSqliteMagic || ['.sqlite', '.db', '.zip', '.tar', '.gz', '.tgz', '.bz2', '.xz', '.7z', '.bin', '.exe', '.dmg'].includes(ext) || isZipMagic) {
+  if (isSqliteMagic || ['.sqlite', '.db', '.zip', '.tar', '.gz', '.tgz', '.bz2', '.xz', '.7z', '.rar', '.bin', '.exe', '.dmg'].includes(ext) || isZipMagic) {
     return new BatchError('Expected a UTF-8 text file, but received a binary/archive file');
   }
   return null;
@@ -115,7 +119,12 @@ function classifyBinaryFormatError(ext: string, data: Buffer): BatchError | null
 
 function safeContent(data: Buffer, secrets: readonly string[], fileName?: string) {
   const ext = fileName ? path.extname(fileName).toLowerCase() : '';
-  // Reject binary/document magic headers (e.g. uncompressed ASCII `%PDF-`, SQLite3, empty ZIP EOCD) BEFORE UTF-8 decoding
+  // Reject binary/media/document formats and magic headers BEFORE UTF-8 decoding (even when bytes happen to be ASCII-valid, e.g. AMR/WAV).
+  if (ext && (isBoxVisionImageExtension(ext) || isRichDocumentExtension(ext) || BATCH_AUDIO_EXTS.has(ext) ||
+      ['.heic', '.avif', '.bmp', '.tiff', '.tif', '.ico', '.sqlite', '.db', '.zip', '.tar', '.gz', '.tgz', '.bz2', '.xz', '.7z', '.rar', '.bin', '.exe', '.dmg'].includes(ext))) {
+    const extErr = classifyBinaryFormatError(ext, data);
+    if (extErr) throw extErr;
+  }
   const hasEarlyBinaryMagic =
     (data.length >= 5 && data.subarray(0, 5).toString('latin1') === '%PDF-') ||
     (data.length >= 16 && data.subarray(0, 16).toString('latin1') === 'SQLite format 3\0') ||
@@ -123,6 +132,9 @@ function safeContent(data: Buffer, secrets: readonly string[], fileName?: string
   if (hasEarlyBinaryMagic) {
     const earlyBinaryErr = classifyBinaryFormatError(ext, data);
     if (earlyBinaryErr) throw earlyBinaryErr;
+  }
+  if (data.includes(0)) {
+    throw classifyBinaryFormatError(ext, data) ?? new BatchError('Expected a UTF-8 text file, but received binary data with NUL bytes');
   }
   let value: string;
   try { value = decoder.decode(data); }
@@ -206,7 +218,7 @@ async function stageEdits({ runner, client, agent, secrets, opts }: Context, edi
       const advice = check.code === 'CONFLICT' ? 'expectedSha256 must match the original whole file' : 'Re-read the whole file';
       throw new BatchError(`edits[${i}]: ${advice}`, check.code);
     }
-    const original = previous?.text ?? (before.data && safeContent(before.data, secrets));
+    const original = previous?.text ?? (before.data && safeContent(before.data, secrets, name));
     let text: string;
     const hasReplaceAll = typeof edit.replaceAll === 'boolean';
     if (typeof edit.content === 'string' && !hasReplaceAll && Object.keys(edit).length === 2) {

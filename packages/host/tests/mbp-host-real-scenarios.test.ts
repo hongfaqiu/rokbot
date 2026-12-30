@@ -242,7 +242,7 @@ describe('MBP Host-mode real scenarios & edge fixes', () => {
       JSON.stringify({ enabled: true, endpoint: `http://127.0.0.1:${sttPort}/v1/audio/transcriptions`, apiKey: 'k', model: 'whisper-1' }),
     );
     await server.start(false);
-    const { token } = server.auth.login({ username: 'admin', password: 'password123', deviceName: 'stt-mime-test' });
+    const { token } = server.auth.login({ username: 'admin', password: 'password123', deviceName: 'stt-mime-test', platform: 'desktop' }, server.url);
     for (const mimeType of ['audio/opus', 'audio/3gpp']) {
       const sttResp = await fetch(`${server.url}/local/audio/transcriptions`, {
         method: 'POST',
@@ -257,7 +257,7 @@ describe('MBP Host-mode real scenarios & edge fixes', () => {
   it('closes EndVoiceCall session promptly when no farewell audio is playing', async () => {
     const { server, userId } = createTempHost();
     await server.start(false);
-    const { token } = server.auth.login({ username: 'admin', password: 'password123', deviceName: 'mbp-test' });
+    const { token } = server.auth.login({ username: 'admin', password: 'password123', deviceName: 'mbp-test', platform: 'desktop' }, server.url);
     const sessRes = await fetch(`${server.url}/local/voice/session`, {
       method: 'POST',
       headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
@@ -1259,10 +1259,11 @@ describe('MBP Host-mode real scenarios & edge fixes', () => {
     const voiceGroupRec = { ...server.db.getAgentRecord(voiceGroup.id)!, isGroup: true };
     const stepBase = {
       conversation: voiceGroupRec,
+      isGroup: true,
       userId,
       author: { id: botA.id, name: botA.name, kind: 'agent' as const },
       turnTaskIntent: 'Concurrent check',
-      turnState: { stepIndex: 0, toolCallCount: 0 },
+      turnState: { stepIndex: 0, toolCallCount: 0 } as never,
       turn: {
         signal: new AbortController().signal,
         assertLive: () => {},
@@ -1289,6 +1290,7 @@ describe('MBP Host-mode real scenarios & edge fixes', () => {
     const batchA = createTurnToolBatch(makeBatchDeps() as never, {
       ...stepBase,
       speaker: server.db.getAgentRecord(botA.id)!,
+      author: { id: botA.id, name: botA.name, kind: 'agent' as const },
       requestId: 'req-A',
       toolCalls: [
         { id: 'tc-A-slow', name: 'WebFetch', arguments: { url: 'https://example.com' } },
@@ -1298,6 +1300,7 @@ describe('MBP Host-mode real scenarios & edge fixes', () => {
     const batchB = createTurnToolBatch(makeBatchDeps() as never, {
       ...stepBase,
       speaker: server.db.getAgentRecord(botB.id)!,
+      author: { id: botB.id, name: botB.name, kind: 'agent' as const },
       requestId: 'req-B',
       toolCalls: [{ id: 'tc-B', name: 'WebSearch', arguments: { query: 'quick' } }],
     });
@@ -1928,4 +1931,499 @@ describe('MBP Host-mode real scenarios & edge fixes', () => {
     expect(readTextSpy).toHaveBeenCalledTimes(0);
     vi.restoreAllMocks();
   });
+
+  it('handles PDF escaped names, split /Logo+Do streams, voice speech edge cases, STT 400/fallbacks, and zero-turn/barge-in voice receipts', async () => {
+    const { extractPdfText } = await import('../src/util/doc-extract.js');
+    const { stripMarkdownForSpeech, extractSpeechRoutingText } = await import('../src/server/voice-synthesis.js');
+    // 1. Escaped PDF dictionary keys/filter names + split `/Logo` / `Do` across streams + no duplicate fallback on missing page node
+    const escapedAndSplitPdf = Buffer.from(
+      [
+        '%PDF-1.4',
+        '1 0 obj << /Type /Catalog /Pages 2 0 R >> endobj',
+        '2 0 obj << /Type /Pages /Ki#64s [3 0 R 99 0 R] /Count 2 >> endobj',
+        '3 0 obj << /Type /Page /Parent 2 0 R /Res#6Furces << /X#4Fbject << /Logo 5 0 R >> >> /Co#6Etents [4 0 R 6 0 R] >> endobj',
+        '4 0 obj << /Length 19 >> stream',
+        'BT (PAGE_ONE) Tj ET\n/Logo',
+        '\nendstream endobj',
+        '5 0 obj << /Sub#74ype /Fo#72m /BBox [0 0 100 100] /Length 18 >> stream',
+        'BT (SPLIT_FORM) Tj ET',
+        '\nendstream endobj',
+        '6 0 obj << /Length 2 >> stream',
+        'Do',
+        '\nendstream endobj',
+        'trailer << /Ro#6Ft 1 0 R >>',
+        '%%EOF',
+      ].join('\n'),
+      'latin1',
+    );
+    const escapedPdfText = extractPdfText(escapedAndSplitPdf);
+    expect(escapedPdfText).toContain('SPLIT_FORM');
+    expect(escapedPdfText.match(/PAGE_ONE/g)).toHaveLength(1);
+
+    // 1b. Hash `#23` escape in XObj name (`/A#2341`), page boundary pending `/A` isolation, malformed split stream fallback, depth-8 image leaf isolation, and `/Warm Do /Wrap Do /Big Do` with 2,049 invoked aliases + depth-limited child
+    const splitOrphanPdf = Buffer.from(
+      '%PDF-1.4\n1 0 obj << /Length 10 >> stream\nBT (SPLIT)\nendstream endobj\n2 0 obj << /Length 5 >> stream\nTj ET\nendstream endobj\n%%EOF',
+      'latin1',
+    );
+    expect(extractPdfText(splitOrphanPdf)).toBe('SPLIT');
+
+    const scopeLeafChain = Array.from({ length: 7 }, (_, k) => `/F${k} ${20 + k} 0 R`).join(' ');
+    const scopeLeafForms = Array.from({ length: 7 }, (_, k) => `${20 + k} 0 obj << /Type /XObject /Subtype /Form /Length 8 >> stream\n/F${k + 1} Do\nendstream endobj`).join('\n');
+    const depth8ImageScopePdf = Buffer.from(
+      [
+        '%PDF-1.4',
+        '1 0 obj << /Type /Catalog /Pages 2 0 R >> endobj',
+        '2 0 obj << /Type /Pages /Kids [3 0 R 4 0 R] /Count 2 >> endobj',
+        `3 0 obj << /Type /Page /Parent 2 0 R /Resources << /XObject << ${scopeLeafChain} /F7 27 0 R /Logo 99 0 R >> >> /Contents 5 0 R >> endobj`,
+        '4 0 obj << /Type /Page /Parent 2 0 R /Resources << /XObject << /F7 27 0 R /Logo 98 0 R >> >> /Contents 6 0 R >> endobj',
+        '5 0 obj << /Length 18 >> stream\nBT (P1) Tj ET /F0 Do\nendstream endobj',
+        '6 0 obj << /Length 18 >> stream\nBT (P2) Tj ET /F7 Do\nendstream endobj',
+        scopeLeafForms,
+        '27 0 obj << /Type /XObject /Subtype /Form /Length 8 >> stream\n/Logo Do\nendstream endobj',
+        '99 0 obj << /Type /XObject /Subtype /Image /Length 2 >> stream\nII\nendstream endobj',
+        '98 0 obj << /Type /XObject /Subtype /Form /Length 20 >> stream\nBT (RIGHT_LOGO) Tj ET\nendstream endobj',
+        'trailer << /Root 1 0 R >>\n%%EOF',
+      ].join('\n'),
+      'latin1',
+    );
+    expect(extractPdfText(depth8ImageScopePdf)).toContain('RIGHT_LOGO');
+
+    const hashAliases = Array.from({ length: 2049 }, (_, k) => `/X${k} 99 0 R`).join(' ');
+    const hashInvokes = Array.from({ length: 2049 }, (_, k) => `/X${k} Do`).join(' ');
+    const deepChain = Array.from({ length: 7 }, (_, k) => `/F${k} ${20 + k} 0 R`).join(' ');
+    const deepForms = [
+      ...Array.from({ length: 6 }, (_, k) => `${20 + k} 0 obj << /Subtype /Form /BBox [0 0 100 100] /Length 8 >> stream\n/F${k + 1} Do\nendstream endobj`),
+      '26 0 obj << /Subtype /Form /BBox [0 0 100 100] /Length 19 >> stream\nBT (DEEP_TEXT) Tj ET\nendstream endobj',
+    ].join('\n');
+    const bigStreamBody = `${hashInvokes} /F0 Do BT (BIG) Tj ET`;
+    const warmWrapBigPdf = Buffer.from(
+      [
+        '%PDF-1.4',
+        '1 0 obj << /Type /Catalog /Pages 2 0 R >> endobj',
+        '2 0 obj << /Type /Pages /Kids [3 0 R 4 0 R] /Count 2 >> endobj',
+        `3 0 obj << /Type /Page /Parent 2 0 R /Resources << /XObject << /A#2341 5 0 R /Wrap 6 0 R /Big 7 0 R /Warm 10 0 R /Mid 11 0 R ${deepChain} ${hashAliases} >> >> /Contents 8 0 R >> endobj`,
+        '4 0 obj << /Type /Page /Parent 2 0 R /Resources << /XObject << /A 5 0 R >> >> /Contents 9 0 R >> endobj',
+        '5 0 obj << /Subtype /Form /BBox [0 0 100 100] /Length 17 >> stream\nBT (HASH_OK) Tj ET\nendstream endobj',
+        '6 0 obj << /Subtype /Form /BBox [0 0 100 100] /Length 7 >> stream\n/Big Do\nendstream endobj',
+        `7 0 obj << /Subtype /Form /BBox [0 0 100 100] /Length ${bigStreamBody.length} >> stream\n${bigStreamBody}\nendstream endobj`,
+        '8 0 obj << /Length 36 >> stream\n/A#2341 Do /Warm Do /Wrap Do /Big Do /A\nendstream endobj',
+        '9 0 obj << /Length 18 >> stream\nDo BT (P2) Tj ET\nendstream endobj',
+        '10 0 obj << /Subtype /Form /BBox [0 0 100 100] /Length 7 >> stream\n/Mid Do\nendstream endobj',
+        '11 0 obj << /Subtype /Form /BBox [0 0 100 100] /Length 6 >> stream\n/F0 Do\nendstream endobj',
+        deepForms,
+        '99 0 obj << /Subtype /Image /Length 2 >> stream\nII\nendstream endobj',
+        'trailer << /Root 1 0 R >>\n%%EOF',
+      ].join('\n'),
+      'latin1',
+    );
+    const wrapText = extractPdfText(warmWrapBigPdf);
+    expect(wrapText.match(/BIG/g)).toHaveLength(1);
+    expect(wrapText).toContain('DEEP_TEXT');
+    expect(wrapText.match(/HASH_OK/g)).toHaveLength(1);
+    expect(wrapText).toContain('P2');
+
+    // 2. Voice speech edge cases: triple/wrapped CJK underscores, apostrophe URLs, archive/media links, 38K `[x](` linear timing
+    expect(stripMarkdownForSpeech('[option A](e.g. fast) 请看“https://example.com/a”[说明](https://b.com?x=(1))')).toBe(
+      '[option A](e.g. fast) 请看“”说明',
+    );
+    expect(extractSpeechRoutingText('[unclosed 请看“https://example.com/a”[指南](https://b.com?p=@Nope) 请___@QA_Bot___和_@研发_测试_组_跟进和_@QA_测试_组_确认 https://host/チーム・企画/@Beta https://x.test/O’Reilly/@Beta https://x.test/O’Éire/@Beta https://host/Docs—2026?reviewer=@Beta end [x](docs/v1.pdf (cc @Beta)) [a](b.tgz) [c](d.3gp) [e](f.amr) [g](h.weba) [i](j.m4v) [k](x.tar.xz) [l](y.avif)')).toBe(
+      '[unclosed 请看“”指南 请@QA_Bot和@研发_测试_组跟进和@QA_测试_组确认 end x a c e g i k l',
+    );
+    const tLin = Date.now();
+    expect(stripMarkdownForSpeech('['.repeat(16_000) + '[doc](https://a.test)')).toBe('['.repeat(16_000) + 'doc');
+    expect(stripMarkdownForSpeech('Say "hi" ' + '[x]('.repeat(9600) + ')').length).toBeGreaterThan(0);
+    expect(stripMarkdownForSpeech('[x]('.repeat(9600) + ') Say "hi"').length).toBeGreaterThan(0);
+    expect(stripMarkdownForSpeech('[x]('.repeat(9600) + ')'.repeat(4800) + ' Say "hi"').length).toBeGreaterThan(0);
+    expect(stripMarkdownForSpeech('['.repeat(64) + 'hello' + '](v1.2)'.repeat(64))).toBe('['.repeat(64) + 'hello' + '](v1.2)'.repeat(64));
+    expect(Date.now() - tLin).toBeLessThan(200);
+
+    // 3. /local/audio/transcriptions rejects empty & malformed base64 with 400 + TranscribeAudio honors speech.fallbacks
+    const { workspace, server, userId } = createTempHost();
+    let sttHits = 0;
+    const sttMock = http.createServer((_req, res) => {
+      sttHits += 1;
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ text: 'fallback transcript ok' }));
+    });
+    await new Promise<void>((r) => sttMock.listen(0, '127.0.0.1', () => r()));
+    cleanups.push(() => new Promise<void>((r) => sttMock.close(() => r())));
+    const sttPort = (sttMock.address() as { port: number }).port;
+    fs.writeFileSync(
+      path.join(server.db.dataDir, 'speech.json'),
+      JSON.stringify({
+        enabled: true,
+        endpoint: '',
+        fallbacks: [{ enabled: true, endpoint: `http://127.0.0.1:${sttPort}/v1/audio/transcriptions`, apiKey: 'fb-key', model: 'whisper-1' }],
+      }),
+    );
+    await server.start(false);
+    const { token } = server.auth.login({ username: 'admin', password: 'password123', deviceName: 'stt-empty-test', platform: 'desktop' }, server.url);
+    const emptySttRes = await fetch(`${server.url}/local/audio/transcriptions`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ audioBase64: '' }),
+    });
+    expect(emptySttRes.status).toBe(400);
+    const badB64Res = await fetch(`${server.url}/local/audio/transcriptions`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ audioBase64: 'abc###' }),
+    });
+    expect(badB64Res.status).toBe(400);
+
+    // Data-URL MIME preservation (`audio/ogg` not overwritten by WAV fallback) + 4 MiB WAV base64 never overflows regex stack
+    const dataUrlSttRes = await fetch(`${server.url}/local/audio/transcriptions`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ audioBase64: `data:audio/ogg;base64,${Buffer.from('OggS-audio').toString('base64')}` }),
+    });
+    expect(dataUrlSttRes.status).toBe(200);
+    const { encodePcm16ToWav } = await import('../src/server/voice-synthesis.js');
+    const wav4Mb = encodePcm16ToWav(Buffer.alloc(4 * 1024 * 1024 - 44));
+    const bigWavRes = await fetch(`${server.url}/local/audio/transcriptions`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ audioBase64: wav4Mb.toString('base64'), mimeType: 'audio/wav' }),
+    });
+    expect(bigWavRes.status).toBe(200);
+
+    const wavAtt = server.attachments.uploadSingle('main', userId, 'clip.ogg', Buffer.from('OggS-audio-sample').toString('base64'));
+    const sttToolRes = await server.kernel.tools.execute('main', userId, 'TranscribeAudio', { path: wavAtt.path });
+    expect(sttToolRes.isError).toBeFalsy();
+    expect((sttToolRes.output as { text?: string }).text).toBe('fallback transcript ok');
+    expect(sttHits).toBe(3);
+
+    // 4. photo.jpg containing %PDF- routes guidance to doc_extract_text in box_read_files + JPEG named .pdf is rejected by doc_extract_text + zero-turn WS voice call persists receipt
+    fs.writeFileSync(path.join(workspace, 'photo.jpg'), '%PDF-1.4\n1 0 obj << /Length 16 >> stream\nBT (PIC) Tj ET\nendstream endobj\n', 'latin1');
+    const photoErr = await server.kernel.tools.execute('main', userId, 'box_read_files', { paths: ['photo.jpg'] });
+    expect(photoErr.isError).toBe(true);
+    expect(JSON.stringify(photoErr.output)).toContain('doc_extract_text');
+    const fakePdfJpg = server.attachments.uploadSingle('main', userId, 'not-pdf.pdf', Buffer.from([0xff, 0xd8, 0xff, 0xe0, 0x00, 0x10]).toString('base64'));
+    const badPdfExtract = await server.kernel.tools.execute('main', userId, 'doc_extract_text', { path: fakePdfJpg.path });
+    expect(badPdfExtract.isError).toBe(true);
+    const fakePdfBmp = server.attachments.uploadSingle('main', userId, 'img.pdf', Buffer.from([0x42, 0x4d, 0x36, 0x00, 0x00, 0x00, 0, 0, 0, 0, 0x36, 0, 0, 0]).toString('base64'));
+    expect((await server.kernel.tools.execute('main', userId, 'doc_extract_text', { path: fakePdfBmp.path })).isError).toBe(true);
+    const fakePdfHeic = server.attachments.uploadSingle('main', userId, 'pic.pdf', Buffer.from([0, 0, 0, 0x18, 0x66, 0x74, 0x79, 0x70, 0x68, 0x65, 0x69, 0x63]).toString('base64'));
+    expect((await server.kernel.tools.execute('main', userId, 'doc_extract_text', { path: fakePdfHeic.path })).isError).toBe(true);
+    fs.writeFileSync(path.join(workspace, 'clip.avi'), Buffer.from([0x52, 0x49, 0x46, 0x46, 0, 0, 0, 0, 0x41, 0x56, 0x49, 0x20]));
+    expect((await server.kernel.tools.execute('main', userId, 'box_read_files', { paths: ['clip.avi'] })).isError).toBe(true);
+
+    const sessRes = await fetch(`${server.url}/local/voice/session`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ agentId: 'main' }),
+    });
+    expect(sessRes.status).toBe(200);
+    const sess = (await sessRes.json()) as { websocketUrl: string; clientSecret: string; callId: string };
+    await new Promise<void>((resolve, reject) => {
+      const ws = new WebSocket(sess.websocketUrl, [`xai-client-secret.${sess.clientSecret}`]);
+      ws.on('error', reject);
+      ws.on('message', (d) => {
+        const msg = JSON.parse(d.toString('utf8')) as { type: string };
+        if (msg.type === 'conversation.created') ws.close(1000, 'quick hangup');
+      });
+      ws.on('close', () => setTimeout(resolve, 40));
+    });
+    const callInfo = server.voice.getCallForAgent('main');
+    expect(callInfo.active).toBe(false);
+    expect(callInfo.lastCall?.id).toBe(sess.callId);
+
+    // 5. Barge-in during opening notice preserves interrupted text in receipt AND late playback.done does not wipe active user PCM
+    const { agent: bargeBot } = await new HostHttpClient({ baseUrl: server.url, token }).createAgent({ name: 'BargeBot' });
+    const incCallRes = server.voice.initiateIncomingCall({
+      agentId: bargeBot.id,
+      userId,
+      openingLine: '你好，这是一条较长的测试开场白，用来验证打断时不会丢失。',
+      reason: 'barge_test',
+    });
+    expect(incCallRes.ok).toBe(true);
+    const incCallId = incCallRes.ok ? incCallRes.call.callId : '';
+    const sessRes2 = await fetch(`${server.url}/local/voice/session`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        agentId: bargeBot.id,
+        incomingCallId: incCallId,
+      }),
+    });
+    expect(sessRes2.status).toBe(200);
+    const sess2 = (await sessRes2.json()) as { websocketUrl: string; clientSecret: string; callId: string };
+    await new Promise<void>((resolve, reject) => {
+      const ws = new WebSocket(sess2.websocketUrl, [`xai-client-secret.${sess2.clientSecret}`]);
+      let sentSpeech = false;
+      ws.on('error', reject);
+      ws.on('message', (d) => {
+        const msg = JSON.parse(d.toString('utf8')) as { type: string; item_id?: string };
+        if (msg.type === 'response.audio.delta' && !sentSpeech) {
+          sentSpeech = true;
+          const loudPcm = Buffer.alloc(960 * 6);
+          for (let off = 0; off < loudPcm.length; off += 2) loudPcm.writeInt16LE(5000, off);
+          // Barge-in via response.cancel + real speech onset + late playback.done + commit
+          ws.send(JSON.stringify({ type: 'response.cancel' }));
+          ws.send(JSON.stringify({ type: 'input_audio_buffer.append', audio: loudPcm.toString('base64') }));
+          ws.send(JSON.stringify({ type: 'response.playback.done', item_id: msg.item_id }));
+          ws.send(JSON.stringify({ type: 'input_audio_buffer.commit', text: '打断并继续' }));
+        } else if (msg.type === 'response.done' && sentSpeech) {
+          ws.close(1000, 'barge-in done');
+        }
+      });
+      ws.on('close', () => setTimeout(resolve, 40));
+    });
+    const bargeInfo = server.voice.getCallForAgent(bargeBot.id);
+    expect(bargeInfo.lastCall?.id).toBe(sess2.callId);
+    expect(bargeInfo.lastCall?.turns.some((t) => t.speaker === 'assistant' && String(t.modelFacingText ?? t.text).includes('[interrupted]'))).toBe(true);
+    expect(bargeInfo.lastCall?.turns.some((t) => t.speaker === 'user' && t.text.includes('打断并继续'))).toBe(true);
+
+    // 5b. Manual PCM-only commit (no explicit `text`) retains buffered PCM across late playback.done, plus queued response survives response.cancel(A), and client receipt during active B does not merge into ended A
+    const pcmSessRes = await fetch(`${server.url}/local/voice/session`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ agentId: bargeBot.id }),
+    });
+    const pcmSess = (await pcmSessRes.json()) as { websocketUrl: string; clientSecret: string; callId: string };
+    let pcmCallResult: string | undefined;
+    let earlyReceiptCallId: string | undefined;
+    await new Promise<void>((resolve, reject) => {
+      const ws = new WebSocket(pcmSess.websocketUrl, [`xai-client-secret.${pcmSess.clientSecret}`]);
+      let committed = false;
+      ws.on('error', reject);
+      ws.on('message', (d) => {
+        const msg = JSON.parse(d.toString('utf8')) as { type: string; item_id?: string; transcript?: string };
+        if (msg.type === 'conversation.created') {
+          const rec = server.voice.recordVoiceCall({
+            agentId: bargeBot.id,
+            userId,
+            callId: pcmSess.callId,
+            durationMs: 1200,
+            turns: [{ speaker: 'user', text: 'Active B isolation', timestampMs: Date.now(), hasCachedAudio: false }],
+          });
+          earlyReceiptCallId = rec.callId;
+          const quietButAudible = Buffer.alloc(960 * 6);
+          for (let off = 0; off < quietButAudible.length; off += 2) quietButAudible.writeInt16LE(1500, off);
+          ws.send(JSON.stringify({ type: 'input_audio_buffer.append', audio: quietButAudible.toString('base64') }));
+          ws.send(JSON.stringify({ type: 'response.playback.done' }));
+          ws.send(JSON.stringify({ type: 'input_audio_buffer.commit' }));
+          committed = true;
+        } else if (msg.type === 'conversation.item.input_audio_transcription.completed' && committed) {
+          pcmCallResult = msg.transcript;
+        } else if (msg.type === 'response.done' && committed) {
+          ws.close(1000, 'pcm done');
+        }
+      });
+      ws.on('close', () => setTimeout(resolve, 40));
+    });
+    expect(earlyReceiptCallId).toBe(pcmSess.callId);
+    expect(pcmCallResult).toBeTruthy();
+    const afterB = server.voice.getCallForAgent(bargeBot.id);
+    expect(afterB.lastCall?.id).toBe(pcmSess.callId);
+    const rowA = server.db.db.prepare('SELECT turns_json FROM voice_calls WHERE id = ?').get(sess2.callId) as { turns_json?: string } | undefined;
+    expect(String(rowA?.turns_json ?? '')).not.toContain('Active B isolation');
+
+    // 5c. TTS URL/base64/split-4.8KB {"code":403}/commented-HTML/JSON-array fallbacks + ID-less response.cancel + below-threshold preRoll + displaced socket receipt + 413 + exactReply
+    const ttsServer = http.createServer((req, res) => {
+      if (req.url === '/primary') {
+        const modeHeader = String(req.headers['x-mode'] ?? '');
+        if (modeHeader === 'url') {
+          res.writeHead(200, { 'Content-Type': 'application/json' });
+          res.end(JSON.stringify({ audio_url: `http://127.0.0.1:${ttsPort}/html` }));
+          return;
+        }
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ audio: Buffer.from('<!--c--><html>bad</html>').toString('base64') }));
+        return;
+      }
+      if (req.url === '/code403') {
+        res.writeHead(200, { 'Content-Type': 'audio/mpeg' });
+        const longCodeJson = JSON.stringify({ code: 403, msg: 'x'.repeat(4800) });
+        res.write(longCodeJson.slice(0, 4096));
+        setTimeout(() => res.end(longCodeJson.slice(4096)), 5);
+        return;
+      }
+      if (req.url === '/html') {
+        res.writeHead(200, { 'Content-Type': 'audio/mpeg' });
+        res.end('<!-- comment --><html>blocked</html>');
+        return;
+      }
+      res.writeHead(200, { 'Content-Type': 'audio/mpeg' });
+      res.end(Buffer.from('ID3_FALLBACK_OK'));
+    });
+    await new Promise<void>((r) => ttsServer.listen(0, '127.0.0.1', () => r()));
+    cleanups.push(() => new Promise<void>((r) => ttsServer.close(() => r())));
+    const ttsPort = (ttsServer.address() as { port: number }).port;
+    const { synthesizeSpeechFromConfigWithResult, synthesizeSpeechStreamFromConfig } = await import('../src/server/external-services/tts.js');
+    fs.writeFileSync(
+      path.join(server.db.dataDir, 'voice.json'),
+      JSON.stringify({
+        enabled: true,
+        tts: { enabled: true, endpoint: `http://127.0.0.1:${ttsPort}/html`, apiKey: 'k', model: 'tts-1' },
+        ttsFallbacks: [{ enabled: true, endpoint: `http://127.0.0.1:${ttsPort}/fallback`, apiKey: 'k', model: 'tts-1' }],
+      }),
+    );
+    const htmlRes = await synthesizeSpeechFromConfigWithResult(server.db.dataDir, { text: 'html fallback' });
+    expect(htmlRes.ok && htmlRes.buffer.toString()).toBe('ID3_FALLBACK_OK');
+    fs.writeFileSync(
+      path.join(server.db.dataDir, 'voice.json'),
+      JSON.stringify({
+        enabled: true,
+        tts: { enabled: true, endpoint: `http://127.0.0.1:${ttsPort}/primary`, apiKey: 'k', model: 'tts-1', headers: { 'x-mode': 'url' } },
+        ttsFallbacks: [{ enabled: true, endpoint: `http://127.0.0.1:${ttsPort}/fallback`, apiKey: 'k', model: 'tts-1' }],
+      }),
+    );
+    const urlRes = await synthesizeSpeechFromConfigWithResult(server.db.dataDir, { text: 'url fallback' });
+    expect(urlRes.ok && urlRes.buffer.toString()).toBe('ID3_FALLBACK_OK');
+    fs.writeFileSync(
+      path.join(server.db.dataDir, 'voice.json'),
+      JSON.stringify({
+        enabled: true,
+        tts: { enabled: true, endpoint: `http://127.0.0.1:${ttsPort}/primary`, apiKey: 'k', model: 'tts-1' },
+        ttsFallbacks: [{ enabled: true, endpoint: `http://127.0.0.1:${ttsPort}/fallback`, apiKey: 'k', model: 'tts-1' }],
+      }),
+    );
+    const synthFallback = await synthesizeSpeechFromConfigWithResult(server.db.dataDir, { text: 'base64 fallback' });
+    expect(synthFallback.ok && synthFallback.buffer.toString()).toBe('ID3_FALLBACK_OK');
+    fs.writeFileSync(
+      path.join(server.db.dataDir, 'voice.json'),
+      JSON.stringify({
+        enabled: true,
+        tts: { enabled: true, endpoint: `http://127.0.0.1:${ttsPort}/code403`, apiKey: 'k', model: 'tts-1' },
+        ttsFallbacks: [{ enabled: true, endpoint: `http://127.0.0.1:${ttsPort}/fallback`, apiKey: 'k', model: 'tts-1' }],
+      }),
+    );
+    const streamChunks: Array<{ kind: string; data: Buffer }> = [];
+    for await (const ch of synthesizeSpeechStreamFromConfig(server.db.dataDir, { text: 'stream fallback' })) {
+      streamChunks.push(ch);
+    }
+    expect(streamChunks[0]?.data.toString()).toBe('ID3_FALLBACK_OK');
+
+    const overRes = await fetch(`${server.url}/local/audio/transcriptions`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ audioBase64: 'AAAA'.repeat(7 * 1024 * 1024) }),
+    });
+    expect(overRes.status).toBe(413);
+
+    const { TurnDelivery } = await import('../src/kernel/turn-delivery.js');
+    const td = new TurnDelivery({} as any, 'main', false);
+    const nudges: unknown[] = [];
+    (td as any).turnStartMs = Date.now() - 10_000;
+    td.remindProgress([], {} as any, undefined, () => false, (m) => nudges.push(m), 'Only output valid JSON.');
+    td.remindProgress([], {} as any, undefined, () => false, (m) => nudges.push(m), 'Return a JSON object only.');
+    td.remindProgress([], {} as any, undefined, () => false, (m) => nudges.push(m), 'Output JSON and nothing else.');
+    td.remindProgress([], {} as any, undefined, () => false, (m) => nudges.push(m), 'Return a JSON object, and nothing else.');
+    td.remindProgress([], {} as any, undefined, () => false, (m) => nudges.push(m), 'Only return a single JSON object.');
+    expect(nudges).toHaveLength(0);
+
+    const { startVoiceSession } = await import('../src/server/voice-session.js');
+    const { EventEmitter } = await import('node:events');
+    const mockEvents: Array<{ type: string }> = [];
+    const mockWs = Object.assign(new EventEmitter(), { readyState: 1, OPEN: 1, send: (s: string) => mockEvents.push(JSON.parse(s)) });
+    const mockResponses: Record<string, any> = {};
+    let committedLowPcmBytes = 0;
+    startVoiceSession(
+      { agentId: 'b', userId: 'u', audioProcessing: 'native-aec-v1', callId: 'c-q', voice: { id: 'v', voiceId: 'v', speed: 1 } } as any,
+      { callId: 'c-q', agentId: 'b', userId: 'u', startedAt: Date.now(), ws: mockWs as any, voice: { id: 'v', voiceId: 'v', speed: 1 } },
+      {
+        db: server.db,
+        onClose: () => {},
+        processVoiceTurn: async (_s: any, _ac: any, _e: any, _id: string, text: string, pcm: Buffer | null, _r: any, set: (v: any) => void, _h: any, resp: any) => {
+          if (pcm) committedLowPcmBytes = pcm.length;
+          mockResponses[text] = resp;
+          set(resp);
+          if (text === 'A') {
+            await new Promise<void>((r) => resp.abortController.signal.addEventListener('abort', () => r(), { once: true }));
+            if (resp.cancelled) return;
+          }
+          resp.sent(200);
+          resp.completed = true;
+          set(null);
+        },
+      } as any,
+    );
+    mockWs.emit('message', JSON.stringify({ type: 'conversation.item.create', text: 'A' }), false);
+    await new Promise((r) => setImmediate(r));
+    mockWs.emit('message', JSON.stringify({ type: 'conversation.item.create', text: 'B' }), false);
+    mockWs.emit('message', JSON.stringify({ type: 'conversation.item.create', text: 'C' }), false);
+    // ID-less cancel aborts A while preserving queued B & C
+    mockWs.emit('message', JSON.stringify({ type: 'response.cancel' }), false);
+    await new Promise((r) => setTimeout(r, 120));
+    expect(mockResponses.A.cancelled).toBe(true);
+    expect(mockResponses.B.completed).toBe(true);
+    expect(mockResponses.C.completed).toBe(true);
+    // Below-threshold preRoll PCM (amplitude 350) survives playback.done under native-aec-v1
+    const lowAmpPcm = Buffer.alloc(960 * 6);
+    for (let off = 0; off < lowAmpPcm.length; off += 2) lowAmpPcm.writeInt16LE(350, off);
+    mockWs.emit('message', JSON.stringify({ type: 'input_audio_buffer.append', audio: lowAmpPcm.toString('base64') }), false);
+    mockWs.emit('message', JSON.stringify({ type: 'response.playback.done', item_id: mockResponses.C.outItemId }), false);
+    mockWs.emit('message', JSON.stringify({ type: 'input_audio_buffer.commit' }), false);
+    await new Promise((r) => setTimeout(r, 40));
+    expect(committedLowPcmBytes).toBe(lowAmpPcm.length);
+    mockWs.emit('close');
+
+    // 6. Distinct zero-turn WS calls closing within 10s never merge into previous live call's receipt
+    const zeroBot = (await new HostHttpClient({ baseUrl: server.url, token }).createAgent({ name: 'ZeroIsolateBot' })).agent;
+    const z1 = await (await fetch(`${server.url}/local/voice/session`, { method: 'POST', headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' }, body: JSON.stringify({ agentId: zeroBot.id }) })).json() as { websocketUrl: string; clientSecret: string; callId: string };
+    const z2 = await (await fetch(`${server.url}/local/voice/session`, { method: 'POST', headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' }, body: JSON.stringify({ agentId: zeroBot.id }) })).json() as { websocketUrl: string; clientSecret: string; callId: string };
+    const closeCodes: number[] = [];
+    await new Promise<void>((resolve, reject) => {
+      const ws1 = new WebSocket(z1.websocketUrl, [`xai-client-secret.${z1.clientSecret}`]);
+      ws1.on('error', reject);
+      ws1.on('close', (c) => closeCodes.push(c));
+      ws1.on('message', (d) => {
+        const m = JSON.parse(d.toString('utf8')) as { type: string };
+        if (m.type === 'conversation.created') {
+          const ws2 = new WebSocket(z2.websocketUrl, [`xai-client-secret.${z2.clientSecret}`]);
+          ws2.on('error', reject);
+          ws2.on('message', (d2) => {
+            if (JSON.parse(d2.toString('utf8')).type === 'conversation.created') ws2.close(1000, 'done2');
+          });
+          ws2.on('close', () => setTimeout(resolve, 40));
+        }
+      });
+    });
+    expect(closeCodes[0]).toBe(1012);
+    expect(server.voice.getCallForAgent(zeroBot.id).lastCall?.id).toBe(z2.callId);
+    expect(server.db.db.prepare('SELECT COUNT(*) as cnt FROM voice_calls WHERE agent_id = ?').get(zeroBot.id)).toEqual({ cnt: 2 });
+
+    // Reconnecting with the same incoming callId never allows the evicted socket's delayed close to unregister the live socket
+    const incReuse = server.voice.initiateIncomingCall({ agentId: zeroBot.id, userId, reason: 'reuse_id_test' });
+    expect(incReuse.ok).toBe(true);
+    const reuseCallId = incReuse.ok ? incReuse.call.callId : '';
+    const r1 = await (await fetch(`${server.url}/local/voice/session`, { method: 'POST', headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' }, body: JSON.stringify({ agentId: zeroBot.id, incomingCallId: reuseCallId }) })).json() as { websocketUrl: string; clientSecret: string; callId: string };
+    const r2 = await (await fetch(`${server.url}/local/voice/session`, { method: 'POST', headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' }, body: JSON.stringify({ agentId: zeroBot.id, incomingCallId: reuseCallId }) })).json() as { websocketUrl: string; clientSecret: string; callId: string };
+    expect(r2.callId).toBe(r1.callId);
+    let r2StillActiveDuring = false;
+    await new Promise<void>((resolve, reject) => {
+      const wsA = new WebSocket(r1.websocketUrl, [`xai-client-secret.${r1.clientSecret}`]);
+      wsA.on('error', reject);
+      wsA.on('message', (d) => {
+        if (JSON.parse(d.toString('utf8')).type === 'conversation.created') {
+          const wsB = new WebSocket(r2.websocketUrl, [`xai-client-secret.${r2.clientSecret}`]);
+          wsB.on('error', reject);
+          wsA.on('close', () => {
+            setTimeout(() => {
+              r2StillActiveDuring = server.voice.getCallForAgent(zeroBot.id).active;
+              wsB.close(1000, 'reuse done');
+            }, 30);
+          });
+          wsB.on('close', () => setTimeout(resolve, 30));
+        }
+      });
+    });
+    // Delayed close of displaced socket must preserve existing turns across reconnect
+    const reusedRows = server.db.db.prepare('SELECT id FROM voice_calls WHERE id = ?').all(reuseCallId);
+    expect(reusedRows).toHaveLength(1);
+    const { validateTtsAudioPayload } = await import('../src/server/external-services/tts-audio.js');
+    expect(validateTtsAudioPayload(Buffer.from('\uFEFF[]', 'utf8'), 'audio/mpeg')).toBeTruthy();
+    expect(validateTtsAudioPayload(Buffer.from(`<!--${'x'.repeat(300)}--><html>err</html>`, 'utf8'), 'audio/mpeg')).toBeTruthy();
+
+    // Two-sided temporal overlap in receipts: delayed A [988k, 994k] merges into A not B [997k, 999k], and new client B 500ms after A stays separate
+    const isoBot = (await new HostHttpClient({ baseUrl: server.url, token }).createAgent({ name: 'ReceiptIsoBot' })).agent;
+    const tBase = Date.now() - 4000;
+    const recA = server.voice.recordVoiceCall({ agentId: isoBot.id, userId, callId: 'cA', startedAtMs: tBase - 12000, endedAtMs: tBase - 6000, durationMs: 6000, summary: 'Sum A', authoritativeCallId: true });
+    const recB = server.voice.recordVoiceCall({ agentId: isoBot.id, userId, callId: 'cB', startedAtMs: tBase - 3000, endedAtMs: tBase - 1000, durationMs: 2000, summary: 'Sum B', authoritativeCallId: true });
+    const delayedA = server.voice.recordVoiceCall({ agentId: isoBot.id, userId, startedAtMs: tBase - 12000, endedAtMs: tBase - 6000, durationMs: 6000, summary: 'Delayed A' });
+    expect(delayedA.callId).toBe(recA.callId);
+    const clientAfterB = server.voice.recordVoiceCall({ agentId: isoBot.id, userId, startedAtMs: tBase - 500, endedAtMs: tBase, durationMs: 500, summary: 'Client after B' });
+    expect(clientAfterB.callId).not.toBe(recB.callId);
+  }, 20_000);
 });
