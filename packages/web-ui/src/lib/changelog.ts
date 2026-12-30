@@ -19,6 +19,42 @@ export interface ChangelogRelease {
 
 export const BUILTIN_CHANGELOG: ChangelogRelease[] = [
   {
+    version: '0.3.10',
+    date: '2026-12-30',
+    highlightsZh: [
+      '直连优先传输、并发分片上传与 Tailcat 韧性加固（#674、#680、#682）：默认走直连 HTTPS 并优先直传，Web、Android 与 Host 上线并发二进制附件上传与故障转移恢复，并优化 Tailcat 诊断精度、回退路由与 Tunnel 拷贝。',
+      '工具权限统一、技能评测反馈闭环与原生鸿蒙支持（#501、#668–#671、#675、#676、#678）：统一工具权限单一事实来源并收紧 ACP 权限审批；新增技能消融评测、独立复核路由与插件平台 v3 / 自动化界面闭环；新增原生 HarmonyOS NEXT 支持。',
+      '非阻塞横向建议条、Android 滚动消除卡顿与稳定性修复（#672、#673、#677、#679、#683）：全端默认恢复非阻塞横向建议条（支持预览与二次点击撤销），Android 新增 Baseline Profile 消除滚动卡顿，并修复流式回复默认值与 Admin UI 模型配置保存模式覆盖问题。',
+    ],
+    highlightsEn: [
+      'Direct-First Transfers, Concurrent Uploads & Tailcat Resilience (#674, #680, #682): Defaults to direct HTTPS and prefers direct transfers over relay, adds concurrent binary uploads with failover recovery across Web, Android, and Host, and hardens Tailcat diagnostics, fallback routing, and tunnel copying.',
+      'Tool Permission Unification, Feedback Loop & HarmonyOS NEXT Support (#501, #668–#671, #675, #676, #678): Establishes a single source of truth for tool permissions and tightens ACP approval checks; adds skill ablation evaluation, independent review routing, and Plugin v3 / automation UI parity; and adds native HarmonyOS NEXT support.',
+      'Horizontal Suggestion Strip, Smooth Android Scrolling & Core Fixes (#672, #673, #677, #679, #683): Restores the non-blocking horizontal suggestion strip by default across Web, Host, Android, and iOS; adds an Android Baseline Profile to eliminate scroll jank; and fixes the `streamingReplies` default, context pruning guards, and Admin UI model profile `contextMode` persistence.',
+    ],
+    items: [
+      {
+        zh: '并发二进制附件上传与故障转移恢复，并优先通过直连 HTTPS 传输文件（#680、#682）。',
+        en: 'Concurrent binary attachment uploads with failover recovery and direct-over-relay HTTPS transfer preference (#680, #682).',
+        platforms: ['desktop', 'web'],
+      },
+      {
+        zh: '补齐插件平台 v3、ACP 配置与自动化界面闭环，并上线技能消融评测面板（#671、#676、#678）。',
+        en: 'Closes Plugin v3, ACP profile, and automation UI gaps and adds the skill ablation evaluation panel (#671, #676, #678).',
+        platforms: ['desktop', 'web'],
+      },
+      {
+        zh: '默认恢复非阻塞横向建议条（边缘渐隐、悬停预览、尾部刷新与二次点击撤销）及流式回复默认值修复（#672、#673）。',
+        en: 'Restores the non-blocking horizontal suggestion strip by default (edge fade, hover preview, tail refresh, tap-again undo) and fixes the `streamingReplies` default (#672, #673).',
+        platforms: ['desktop', 'web'],
+      },
+      {
+        zh: '内置 Tailcat 辅助组件升级直连优先、Tunnel 拷贝加固与回退路由韧性修复（#674、#680、#682）。',
+        en: 'Bundled Tailcat helper upgrades for direct-over-relay preference, tunnel copy hardening, and fallback routing resilience (#674, #680, #682).',
+        platforms: ['desktop'],
+      },
+    ],
+  },
+  {
     version: '0.3.9',
     date: '2026-12-30',
     highlightsZh: [
