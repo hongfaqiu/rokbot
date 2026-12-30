@@ -816,7 +816,7 @@ internal class ChatRowActionController {
     var onDoubleTapLike: (NormalizedChatItem) -> Unit = {}
     var onRetryTurn: (NormalizedChatItem) -> Unit = {}
     var onToggleSelect: (NormalizedChatItem) -> Unit = {}
-    var onLongPress: (ChatRowModel.EntryRow, Rect) -> Unit = { _, _ -> }
+    var onLongPress: (ChatRowModel.EntryRow, Rect, RegisteredMediaTarget?, RegisteredCaptionTarget?) -> Unit = { _, _, _, _ -> }
     var onSwipeQuote: (NormalizedChatItem) -> Unit = {}
     var onRetryFailed: (String) -> Unit = {}
     var onOpenImage: (String) -> Unit = {}
@@ -836,7 +836,7 @@ internal class RowBoundCallbacks(
     val onDoubleTapLike: () -> Unit,
     val onRetryTurn: () -> Unit,
     val onToggleSelect: () -> Unit,
-    val onLongPress: (Rect) -> Unit,
+    val onLongPress: (Rect, RegisteredMediaTarget?, RegisteredCaptionTarget?) -> Unit,
     val onSwipeQuote: () -> Unit,
     val onRetryFailed: () -> Unit
 )
@@ -877,7 +877,7 @@ internal class StableRowCallbacks(private val controller: ChatRowActionControlle
         onDoubleTapLike = { controller.onDoubleTapLike(row.item) },
         onRetryTurn = { controller.onRetryTurn(row.item) },
         onToggleSelect = { controller.onToggleSelect(row.item) },
-        onLongPress = { bounds -> controller.onLongPress(row, bounds) },
+        onLongPress = { bounds, media, caption -> controller.onLongPress(row, bounds, media, caption) },
         onSwipeQuote = { controller.onSwipeQuote(row.item) },
         onRetryFailed = { controller.onRetryFailed(row.item.entryId) }
     )
@@ -2106,9 +2106,18 @@ fun ChatScreen(
         }
     }
 
-    // Entry lookup map for structured `replyTo` previews
+    // Entry lookup map for structured `replyTo` previews (including merged image gallery entry IDs)
     val entryById = remember(chatState.normalizedItems) {
-        chatState.normalizedItems.associateBy { it.entryId }
+        buildMap<String, NormalizedChatItem> {
+            for (item in chatState.normalizedItems) {
+                put(item.entryId, item)
+                if (item is NormalizedChatItem.MessageBubble) {
+                    for (mid in item.mergedEntryIds) {
+                        put(mid, item)
+                    }
+                }
+            }
+        }
     }
 
     // Build a fresh conversation-wide image gallery hydrated from in-memory and disk caches
@@ -2124,9 +2133,10 @@ fun ChatScreen(
                             MediaLightboxItem(
                                 source = peeked?.first.orEmpty(),
                                 name = ref.resolvedName,
+                                caption = ref.caption,
                                 mimeType = ref.resolvedMime ?: "image/png",
                                 headers = peeked?.second ?: emptyMap(),
-                                attachmentKey = makeAttachmentLightboxKey(item.entryId, ref, imgIdx),
+                                attachmentKey = makeAttachmentLightboxKey(ref.sourceEntryId ?: item.entryId, ref, imgIdx),
                                 rawPath = ref.resolvedPath,
                                 lazyResolver = {
                                     resolveAttachmentImageSource(ref, agentId, repository, context = context)
@@ -2159,9 +2169,10 @@ fun ChatScreen(
                                 MediaLightboxItem(
                                     source = peeked?.first.orEmpty(),
                                     name = ref.resolvedName,
+                                    caption = ref.caption,
                                     mimeType = ref.resolvedMime ?: "image/png",
                                     headers = peeked?.second ?: emptyMap(),
-                                    attachmentKey = makeAttachmentLightboxKey(item.entryId, ref, imgIdx),
+                                    attachmentKey = makeAttachmentLightboxKey(ref.sourceEntryId ?: item.entryId, ref, imgIdx),
                                     rawPath = ref.resolvedPath,
                                     lazyResolver = {
                                         resolveAttachmentImageSource(ref, agentId, repository, context = context)
@@ -2450,6 +2461,7 @@ fun ChatScreen(
             val idx = rowsState.value.indexOfFirst { row ->
                 (row is ChatRowModel.EntryRow && (
                     row.item.entryId == entryId ||
+                        (row.item is NormalizedChatItem.MessageBubble && entryId in row.item.mergedEntryIds) ||
                         (row.item is NormalizedChatItem.ToolGroup && row.item.items.any { it.entryId == entryId })
                     )) ||
                     (row is ChatRowModel.ApprovalStackRow && row.items.any { it.entryId == entryId })
@@ -2508,6 +2520,7 @@ fun ChatScreen(
             val alreadyInLoadedRows = rowsState.value.any { row ->
                 row is ChatRowModel.EntryRow && (
                     row.item.entryId == jumpEntry ||
+                        (row.item is NormalizedChatItem.MessageBubble && jumpEntry in row.item.mergedEntryIds) ||
                         (row.item is NormalizedChatItem.ToolGroup && row.item.items.any { it.entryId == jumpEntry })
                     )
             }
@@ -3084,56 +3097,6 @@ fun ChatScreen(
             }
             repository.api.readAttachmentBytes(agentId, p)
         }.getOrNull()
-    }
-
-    fun overlayActionsFor(item: NormalizedChatItem): List<OverlayAction> {
-        val bubble = item as? NormalizedChatItem.MessageBubble
-        val text = extractItemCopyText(item)
-        val isLocal = item.entryId.startsWith("local-")
-        val media = firstMediaAttachment(item)
-        return buildList {
-            // Group 0: Reply / Mark Unread / Branch Thread / Copy Table
-            if (item.isDeletable && text.isNotBlank()) add(OverlayActions.Reply)
-            if (bubble != null && !bubble.isUser && !isLocal) add(OverlayActions.MarkUnread)
-            if (bubble != null && !isLocal && !bubble.isStreaming) add(OverlayActions.BranchThread)
-            if (bubble != null && formatFirstMarkdownTable(bubble.content) != null) {
-                add(OverlayActions.CopyTable)
-                add(OverlayActions.CopyMarkdown)
-            }
-
-            // Group 1: Copy / Select text / Read aloud / Copy image / Save media / Full screen / Copy link
-            if (text.isNotBlank()) add(OverlayActions.Copy)
-            if (bubble != null && extractExternalUrls(bubble.content, maxCount = 1).isNotEmpty()) {
-                add(OverlayActions.CopyLink)
-            }
-            if (bubble != null && text.isNotBlank()) add(OverlayActions.SelectText)
-            if (bubble != null && text.isNotBlank()) add(OverlayActions.ReadAloud)
-            if (media != null && isImageAttachment(media)) add(OverlayActions.CopyImage)
-            if (media != null) add(OverlayActions.SaveMedia)
-            if (bubble != null && text.length > 600) add(OverlayActions.OpenFullScreen)
-
-            // Group 2: Edit / Regenerate / Resend / Cancel send / Multi-Select
-            if (bubble != null && bubble.isUser && !isLocal && !bubble.isStreaming && !bubble.branched && text.isNotBlank()) {
-                add(OverlayActions.Edit)
-            }
-            if (bubble != null && !bubble.isUser && !bubble.isStreaming && !bubble.branched) {
-                add(OverlayActions.Regenerate)
-            }
-            if (bubble != null && bubble.localStatus == "failed") {
-                add(OverlayActions.Resend)
-            }
-            if (bubble != null && isLocal && (bubble.localStatus == "sending" || bubble.localStatus == "queued")) {
-                add(OverlayActions.CancelSend)
-            }
-            if (item.isDeletable && !isLocal) {
-                add(OverlayActions.Select)
-            }
-
-            // Group 3: Destructive Delete
-            if (item.isDeletable) {
-                add(OverlayActions.Delete)
-            }
-        }
     }
 
     fun isReactable(item: NormalizedChatItem): Boolean =
@@ -4425,22 +4388,26 @@ fun ChatScreen(
                                                 }
                                             }
                                         }
-                                        rowActionController.onLongPress = { row, bounds ->
+                                        rowActionController.onLongPress = { row, bounds, media, caption ->
                                             val isMultiImagePileOnly = (row.item as? NormalizedChatItem.MessageBubble)?.let { b ->
                                                 b.content.isBlank() && b.attachments.count { isImageAttachment(it) } > 1
                                             } == true
-                                            val targetShape = when (val chatItem = row.item) {
-                                                is NormalizedChatItem.MessageBubble -> {
-                                                    val isVoiceMemoOnly = !chatItem.isUser && chatItem.voiceMemo &&
-                                                        chatItem.attachments.none { isImageAttachment(it) }
-                                                    if (isVoiceMemoOnly) RoundedCornerShape(26.dp)
-                                                    else computeBubbleShape(chatItem.isUser, row.isSameRunAsPrev, row.isSameRunAsNext)
+                                            val targetShape = when {
+                                                media != null -> RoundedCornerShape(16.dp)
+                                                caption != null -> RoundedCornerShape(12.dp)
+                                                else -> when (val chatItem = row.item) {
+                                                    is NormalizedChatItem.MessageBubble -> {
+                                                        val isVoiceMemoOnly = !chatItem.isUser && chatItem.voiceMemo &&
+                                                            chatItem.attachments.none { isImageAttachment(it) }
+                                                        if (isVoiceMemoOnly) RoundedCornerShape(26.dp)
+                                                        else computeBubbleShape(chatItem.isUser, row.isSameRunAsPrev, row.isSameRunAsNext)
+                                                    }
+                                                    is NormalizedChatItem.UserAttachmentTile -> {
+                                                        if (chatItem.voiceMemo) RoundedCornerShape(26.dp)
+                                                        else RoundedCornerShape(18.dp)
+                                                    }
+                                                    else -> RoundedCornerShape(20.dp)
                                                 }
-                                                is NormalizedChatItem.UserAttachmentTile -> {
-                                                    if (chatItem.voiceMemo) RoundedCornerShape(26.dp)
-                                                    else RoundedCornerShape(18.dp)
-                                                }
-                                                else -> RoundedCornerShape(20.dp)
                                             }
                                             longPressTarget = LongPressTarget(
                                                 itemKey = row.item.key,
@@ -4448,11 +4415,21 @@ fun ChatScreen(
                                                 isUser = (row.item as? NormalizedChatItem.MessageBubble)?.isUser
                                                     ?: (row.item is NormalizedChatItem.UserAttachmentTile),
                                                 screenBounds = bounds,
-                                                reactable = isReactable(row.item),
+                                                reactable = if (media != null) {
+                                                    media.isMediaOnlyEntry && isReactable(row.item)
+                                                } else {
+                                                    isReactable(row.item)
+                                                },
                                                 bubbleShape = targetShape,
                                                 isSameRunAsPrev = row.isSameRunAsPrev,
                                                 isSameRunAsNext = row.isSameRunAsNext,
-                                                applyOuterShadow = !isMultiImagePileOnly
+                                                applyOuterShadow = if (media != null || caption != null) true else !isMultiImagePileOnly,
+                                                mediaAttachment = media?.ref,
+                                                mediaTargetKey = media?.key,
+                                                isMediaOnlyEntry = media?.isMediaOnlyEntry ?: false,
+                                                captionText = caption?.text,
+                                                captionTargetKey = caption?.key,
+                                                captionSourceEntryId = caption?.entryId
                                             )
                                         }
                                         rowActionController.onSwipeQuote = { item ->
@@ -4779,6 +4756,7 @@ fun ChatScreen(
                                                             isMultiSelect = isMultiSelect,
                                                             isSelected = isRowSelected,
                                                             isLifted = isLifted,
+                                                            liftedMediaKey = if (isLifted) (longPressTarget?.mediaTargetKey ?: longPressTarget?.captionTargetKey) else null,
                                                             isHighlighted = isRowHighlighted,
                                                             currentUserId = currentUserId,
                                                             quotedPreview = quotedPreview,
@@ -5179,7 +5157,12 @@ fun ChatScreen(
                     MessageLongPressOverlay(
                         target = target,
                         reactedEmojis = reacted,
-                        actions = overlayActionsFor(liveItem),
+                        actions = computeOverlayActionsForTarget(
+                            item = liveItem,
+                            mediaAttachment = target.mediaAttachment,
+                            isMediaOnlyEntry = target.isMediaOnlyEntry,
+                            captionText = target.captionText
+                        ),
                         onDismiss = {
                             liftBridge.reset()
                             longPressTarget = null
@@ -5189,8 +5172,63 @@ fun ChatScreen(
                         inlineMode = true,
                         onAction = { actionId ->
                             when (actionId) {
+                                OverlayActions.ViewImage.id -> {
+                                    val ref = target.mediaAttachment
+                                    if (ref != null) {
+                                        scope.launch {
+                                            val resolved = resolveAttachmentImageSource(ref, agentId, repository, context = context)
+                                            if (resolved != null) {
+                                                lightboxTarget = listOf(
+                                                    MediaLightboxItem(
+                                                        source = stripThumbnailQueryParams(resolved.first),
+                                                        name = ref.resolvedName,
+                                                        mimeType = ref.resolvedMime ?: "image/png",
+                                                        headers = resolved.second,
+                                                        rawPath = ref.resolvedPath
+                                                    )
+                                                ) to 0
+                                            } else {
+                                                Toast.makeText(context, trZh(isZh, "无法打开图片", "Unable to open image"), Toast.LENGTH_SHORT).show()
+                                            }
+                                        }
+                                    }
+                                }
+                                OverlayActions.PlayVideo.id -> {
+                                    val ref = target.mediaAttachment
+                                    if (ref != null) {
+                                        scope.launch {
+                                            val spec = resolvePlaybackSpec(context, ref, agentId, repository)
+                                            if (spec != null) {
+                                                lightboxTarget = listOf(
+                                                    MediaLightboxItem(
+                                                        source = spec.first.toString(),
+                                                        name = ref.resolvedName,
+                                                        mimeType = ref.resolvedMime ?: "video/mp4",
+                                                        headers = spec.second,
+                                                        isVideo = true,
+                                                        durationMs = ref.resolvedDurationMs,
+                                                        rawPath = ref.resolvedPath
+                                                    )
+                                                ) to 0
+                                            } else {
+                                                Toast.makeText(context, trZh(isZh, "无法播放视频", "Unable to play video"), Toast.LENGTH_SHORT).show()
+                                            }
+                                        }
+                                    }
+                                }
+                                OverlayActions.ShareMedia.id -> {
+                                    val ref = target.mediaAttachment ?: firstMediaAttachment(liveItem)
+                                    if (ref != null) {
+                                        scope.launch {
+                                            val ok = exportAttachmentToMediaStoreOrShare(context, ref, agentId, repository, saveToGallery = false)
+                                            if (!ok) {
+                                                Toast.makeText(context, trZh(isZh, "无法分享此媒体", "Unable to share media"), Toast.LENGTH_SHORT).show()
+                                            }
+                                        }
+                                    }
+                                }
                                 OverlayActions.Copy.id -> {
-                                    copyToClipboard(context, extractItemCopyText(liveItem))
+                                    copyToClipboard(context, target.captionText ?: extractItemCopyText(liveItem))
                                     RokBotHaptics.confirm(hostView)
                                     Toast.makeText(context, if (isZh) "已复制" else "Copied", Toast.LENGTH_SHORT).show()
                                 }
@@ -5219,13 +5257,13 @@ fun ChatScreen(
                                     }
                                 }
                                 OverlayActions.SelectText.id -> {
-                                    selectTextContent = extractItemCopyText(liveItem)
+                                    selectTextContent = target.captionText ?: extractItemCopyText(liveItem)
                                 }
                                 OverlayActions.OpenFullScreen.id -> {
                                     fullScreenMessageContent = extractItemCopyText(liveItem)
                                 }
                                 OverlayActions.CopyImage.id -> {
-                                    val ref = firstMediaAttachment(liveItem)
+                                    val ref = target.mediaAttachment ?: firstMediaAttachment(liveItem)
                                     if (ref != null) {
                                         scope.launch {
                                             val resolved = resolveMediaBytes(ref)
@@ -5241,7 +5279,7 @@ fun ChatScreen(
                                     }
                                 }
                                 OverlayActions.SaveMedia.id -> {
-                                    val ref = firstMediaAttachment(liveItem)
+                                    val ref = target.mediaAttachment ?: firstMediaAttachment(liveItem)
                                     if (ref != null) {
                                         scope.launch {
                                             val resolved = resolveMediaBytes(ref)
@@ -5262,7 +5300,14 @@ fun ChatScreen(
                                     }
                                 }
                                 OverlayActions.Reply.id -> {
-                                    val excerpt = resolveReplyExcerpt(liveItem, isZh)
+                                    val replyEntryId = target.captionSourceEntryId
+                                        ?: target.mediaAttachment?.sourceEntryId
+                                        ?: liveItem.entryId
+                                    val excerpt = target.mediaAttachment?.let { ref ->
+                                        val label = if (isVideoAttachment(ref)) trZh(isZh, "[视频]", "[Video]") else trZh(isZh, "[图片]", "[Image]")
+                                        "$label ${ref.resolvedName}"
+                                    } ?: target.captionText?.take(140)
+                                        ?: resolveReplyExcerpt(liveItem, isZh)
                                     if (excerpt.isNotBlank()) {
                                         val author = when {
                                             bubble == null -> null
@@ -5273,7 +5318,7 @@ fun ChatScreen(
                                                 liveName ?: bubble.senderName?.takeIf { it.isNotBlank() } ?: bubble.author?.name?.takeIf { it.isNotBlank() } ?: agent.name
                                             }
                                         }
-                                        quoteState = QuoteState(liveItem.entryId, excerpt, author)
+                                        quoteState = QuoteState(replyEntryId, excerpt, author)
                                         triggerDraftSave()
                                         focusComposerIme()
                                     }
@@ -5314,7 +5359,7 @@ fun ChatScreen(
                                             }
                                     }
                                 }
-                                OverlayActions.ReadAloud.id -> readAloud(extractItemCopyText(liveItem))
+                                OverlayActions.ReadAloud.id -> readAloud(target.captionText ?: extractItemCopyText(liveItem))
                                 OverlayActions.Edit.id -> {
                                     if (bubble != null) {
                                         quoteState = null
@@ -5349,13 +5394,16 @@ fun ChatScreen(
                                     }
                                 }
                                 OverlayActions.Delete.id -> {
-                                    if (liveItem.entryId.startsWith("local-")) {
-                                        scope.launch { repository.discardFailedMessage(liveItem.entryId) }
+                                    val delEntryId = target.captionSourceEntryId
+                                        ?: target.mediaAttachment?.sourceEntryId
+                                        ?: liveItem.entryId
+                                    if (delEntryId.startsWith("local-")) {
+                                        scope.launch { repository.discardFailedMessage(delEntryId) }
                                         Toast.makeText(context, if (isZh) "已删除" else "Deleted", Toast.LENGTH_SHORT).show()
                                     } else {
                                         // Single delete opens confirmation directly with 72-char preview WITHOUT forcing multi-select!
-                                        pendingDeleteIds = listOf(liveItem.entryId)
-                                        pendingDeletePreview = extractItemCopyText(liveItem)
+                                        pendingDeleteIds = listOf(delEntryId)
+                                        pendingDeletePreview = (target.captionText ?: extractItemCopyText(liveItem))
                                             .replace(Regex("\\s+"), " ")
                                             .trim()
                                             .take(72)
@@ -5366,31 +5414,45 @@ fun ChatScreen(
                             }
                         }
                     ) {
-                        TranscriptItemBody(
-                            item = liveItem,
-                            showGroupAuthor = false,
-                            isGroupChat = agent.isGroup,
-                            allAgents = homeState.agents,
-                            agentId = agentId,
-                            gatewayUrl = gatewayUrl,
-                            repository = repository,
-                            currentUserId = currentUserId,
-                            quotedPreview = null,
-                            quotedAuthor = null,
-                            onClickQuote = null,
-                            onClickGroupMember = null,
-                            onOpenVoiceReceipt = {},
-                            onToggleReaction = null,
-                            onRetryFailed = {},
-                            onRetryTurn = {},
-                            onOpenImage = {},
-                            onOpenComputer = {},
-                            showLinkPreviews = false,
-                            isSameRunAsPrev = target.isSameRunAsPrev,
-                            isSameRunAsNext = target.isSameRunAsNext,
-                            suppressAttribution = true,
-                            isLiftPreview = true
-                        )
+                        if (target.mediaAttachment != null) {
+                            LiftedMediaPreview(
+                                ref = target.mediaAttachment,
+                                agentId = agentId,
+                                repository = repository
+                            )
+                        } else if (target.captionText != null) {
+                            LiftedCaptionPreview(
+                                text = target.captionText,
+                                isUser = target.isUser
+                            )
+                        } else {
+                            TranscriptItemBody(
+                                item = liveItem,
+                                showGroupAuthor = false,
+                                isGroupChat = agent.isGroup,
+                                allAgents = homeState.agents,
+                                agentId = agentId,
+                                gatewayUrl = gatewayUrl,
+                                repository = repository,
+                                currentUserId = currentUserId,
+                                quotedPreview = null,
+                                quotedAuthor = null,
+                                onClickQuote = null,
+                                onClickGroupMember = null,
+                                onOpenVoiceReceipt = {},
+                                onToggleReaction = null,
+                                onRetryFailed = {},
+                                onRetryTurn = {},
+                                onOpenImage = {},
+                                onOpenComputer = {},
+                                showLinkPreviews = false,
+                                isSameRunAsPrev = target.isSameRunAsPrev,
+                                isSameRunAsNext = target.isSameRunAsNext,
+                                suppressAttribution = true,
+                                isLiftPreview = true,
+                                hideMediaInPreview = true
+                            )
+                        }
                     }
                     }
                 }
@@ -8237,6 +8299,7 @@ private fun TranscriptEntryRowWrapper(
     isMultiSelect: Boolean,
     isSelected: Boolean,
     isLifted: Boolean,
+    liftedMediaKey: String? = null,
     isHighlighted: Boolean,
     currentUserId: String,
     quotedPreview: String?,
@@ -8265,7 +8328,7 @@ private fun TranscriptEntryRowWrapper(
     suppressAttribution: Boolean = false,
     onToggleSelect: () -> Unit,
     canLongPress: Boolean,
-    onLongPress: (Rect) -> Unit,
+    onLongPress: (Rect, RegisteredMediaTarget?, RegisteredCaptionTarget?) -> Unit,
     onSwipeQuote: () -> Unit,
     onRetryFailed: () -> Unit,
     onOpenImage: (String) -> Unit,
@@ -8308,6 +8371,20 @@ private fun TranscriptEntryRowWrapper(
             var row: LayoutCoordinates? = null
         }
     }
+    val mediaTargets = remember { mutableMapOf<String, RegisteredMediaTarget>() }
+    val captionTargets = remember { mutableMapOf<String, RegisteredCaptionTarget>() }
+    val hasCombinedTextAndMedia = remember(item) {
+        val b = item as? NormalizedChatItem.MessageBubble
+        if (b == null) false
+        else {
+            val hasMedia = b.attachments.any { isImageAttachment(it) || isVideoAttachment(it) }
+            val hasText = b.content.isNotBlank()
+            hasMedia && hasText
+        }
+    }
+    val hasCaptionOverlay = liftedMediaKey?.startsWith("caption|") == true
+    val isWholeRowLifted = isLifted && !hasCombinedTextAndMedia && !hasCaptionOverlay
+    val isTextLifted = isLifted && hasCombinedTextAndMedia && liftedMediaKey == null && !hasCaptionOverlay
     var lastTapUpTimeMs by remember { mutableLongStateOf(0L) }
     var lastTapUpPos by remember { mutableStateOf(Offset.Zero) }
     val latestCanLongPress by rememberUpdatedState(canLongPress)
@@ -8380,7 +8457,7 @@ private fun TranscriptEntryRowWrapper(
                 }
             )
             .then(
-                if (isLifted) Modifier.graphicsLayer { alpha = 0f } else Modifier
+                if (isWholeRowLifted) Modifier.graphicsLayer { alpha = 0f } else Modifier
             )
     ) {
         if (showPeekClock) {
@@ -8613,7 +8690,30 @@ private fun TranscriptEntryRowWrapper(
                                             }
                                             if (latestCanLongPress) {
                                                 pressed = false
-                                                val coords = coordsHolder.bubble?.takeIf { it.isAttached }
+                                                val pressWinPos = coordsHolder.row?.takeIf { it.isAttached }?.localToWindow(lastLocalPos)
+                                                val matchedMedia = if (pressWinPos != null) {
+                                                    mediaTargets.values
+                                                        .filter { mt ->
+                                                            mt.coords.isAttached && mt.coords.boundsInWindow().contains(pressWinPos)
+                                                        }
+                                                        .minByOrNull { mt ->
+                                                            val r = mt.coords.boundsInWindow()
+                                                            r.width * r.height
+                                                        }
+                                                } else null
+                                                val matchedCaption = if (matchedMedia == null && pressWinPos != null) {
+                                                    captionTargets.values
+                                                        .filter { ct ->
+                                                            ct.coords.isAttached && ct.coords.boundsInWindow().contains(pressWinPos)
+                                                        }
+                                                        .minByOrNull { ct ->
+                                                            val r = ct.coords.boundsInWindow()
+                                                            r.width * r.height
+                                                        }
+                                                } else null
+                                                val coords = matchedMedia?.coords?.takeIf { it.isAttached }
+                                                    ?: matchedCaption?.coords?.takeIf { it.isAttached }
+                                                    ?: coordsHolder.bubble?.takeIf { it.isAttached }
                                                     ?: coordsHolder.content?.takeIf { it.isAttached }
                                                 if (coords != null) {
                                                     longPressFired = true
@@ -8623,7 +8723,7 @@ private fun TranscriptEntryRowWrapper(
                                                     view.rootView.getLocationOnScreen(origin)
                                                     val left = pos.x + origin[0]
                                                     val top = pos.y + origin[1]
-                                                    coordsHolder.row?.takeIf { it.isAttached }?.localToWindow(lastLocalPos)?.let { winPos ->
+                                                    pressWinPos?.let { winPos ->
                                                         liftBridge?.startTracking(winPos)
                                                     }
                                                     latestOnLongPress(
@@ -8632,7 +8732,9 @@ private fun TranscriptEntryRowWrapper(
                                                             top,
                                                             left + coords.size.width,
                                                             top + coords.size.height
-                                                        )
+                                                        ),
+                                                        matchedMedia,
+                                                        matchedCaption
                                                     )
                                                 }
                                             }
@@ -8745,36 +8847,43 @@ private fun TranscriptEntryRowWrapper(
                     .weight(1f)
                     .onPlaced { coordsHolder.content = it }
             ) {
-                TranscriptItemBody(
-                    item = item,
-                    showGroupAuthor = showGroupAuthor,
-                    isGroupChat = isGroupChat,
-                    allAgents = allAgents,
-                    agentId = agentId,
-                    gatewayUrl = gatewayUrl,
-                    repository = repository,
-                    bubbleModifier = bubbleModifier,
-                    currentUserId = currentUserId,
-                    quotedPreview = quotedPreview,
-                    quotedAuthor = quotedAuthor,
-                    onClickQuote = onClickQuote,
-                    onClickGroupMember = onClickGroupMember,
-                    onClickBotChip = onClickBotChip,
-                    onClickAgentAttribution = onClickAgentAttribution,
-                    onOpenVoiceReceipt = onOpenVoiceReceipt,
-                    onOpenVoiceMemoTranscript = onOpenVoiceMemoTranscript,
-                    onToggleReaction = if (isMultiSelect) null else onToggleReaction,
-                    onRetryFailed = onRetryFailed,
-                    onRetryTurn = onRetryTurn,
-                    onOpenImage = onOpenImage,
-                    onOpenImageGallery = onOpenImageGallery,
-                    onOpenComputer = onOpenComputer,
-                    showLinkPreviews = true,
-                    isSameRunAsPrev = isSameRunAsPrev,
-                    isSameRunAsNext = isSameRunAsNext,
-                    attributionPeersOverride = attributionPeersOverride,
-                    suppressAttribution = suppressAttribution
-                )
+                CompositionLocalProvider(
+                    LocalMediaTargetRegistry provides mediaTargets,
+                    LocalCaptionTargetRegistry provides captionTargets,
+                    LocalLiftedMediaKey provides liftedMediaKey
+                ) {
+                    TranscriptItemBody(
+                        item = item,
+                        showGroupAuthor = showGroupAuthor,
+                        isGroupChat = isGroupChat,
+                        allAgents = allAgents,
+                        agentId = agentId,
+                        gatewayUrl = gatewayUrl,
+                        repository = repository,
+                        bubbleModifier = bubbleModifier,
+                        currentUserId = currentUserId,
+                        quotedPreview = quotedPreview,
+                        quotedAuthor = quotedAuthor,
+                        onClickQuote = onClickQuote,
+                        onClickGroupMember = onClickGroupMember,
+                        onClickBotChip = onClickBotChip,
+                        onClickAgentAttribution = onClickAgentAttribution,
+                        onOpenVoiceReceipt = onOpenVoiceReceipt,
+                        onOpenVoiceMemoTranscript = onOpenVoiceMemoTranscript,
+                        onToggleReaction = if (isMultiSelect) null else onToggleReaction,
+                        onRetryFailed = onRetryFailed,
+                        onRetryTurn = onRetryTurn,
+                        onOpenImage = onOpenImage,
+                        onOpenImageGallery = onOpenImageGallery,
+                        onOpenComputer = onOpenComputer,
+                        showLinkPreviews = true,
+                        isSameRunAsPrev = isSameRunAsPrev,
+                        isSameRunAsNext = isSameRunAsNext,
+                        attributionPeersOverride = attributionPeersOverride,
+                        suppressAttribution = suppressAttribution,
+                        isTextLifted = isTextLifted
+                    )
+                }
             }
         }
     }
@@ -8810,7 +8919,9 @@ private fun TranscriptItemBody(
     isSameRunAsNext: Boolean = false,
     attributionPeersOverride: List<AgentCommPeer>? = null,
     suppressAttribution: Boolean = false,
-    isLiftPreview: Boolean = false
+    isLiftPreview: Boolean = false,
+    hideMediaInPreview: Boolean = false,
+    isTextLifted: Boolean = false
 ) {
     val scope = rememberCoroutineScope()
     val context = LocalContext.current
@@ -8845,7 +8956,9 @@ private fun TranscriptItemBody(
             isSameRunAsNext = isSameRunAsNext,
             attributionPeersOverride = attributionPeersOverride,
             suppressAttribution = suppressAttribution,
-            isLiftPreview = isLiftPreview
+            isLiftPreview = isLiftPreview,
+            hideMediaInPreview = hideMediaInPreview,
+            isTextLifted = isTextLifted
         )
         is NormalizedChatItem.UserAttachmentTile -> UserAttachmentTileView(
             item = item,
@@ -9323,6 +9436,101 @@ private fun extractItemCopyText(item: NormalizedChatItem): String {
         is NormalizedChatItem.RoutineSuggestionCard -> listOfNotNull(item.title, item.description).filter { it.isNotBlank() }.joinToString("\n")
         is NormalizedChatItem.RichCard -> listOfNotNull(item.title, item.subtitle, item.summary).filter { it.isNotBlank() }.joinToString("\n")
         else -> ""
+    }
+}
+
+internal fun computeOverlayActionsForTarget(
+    item: NormalizedChatItem,
+    mediaAttachment: AttachmentRef? = null,
+    isMediaOnlyEntry: Boolean = false,
+    captionText: String? = null
+): List<OverlayAction> {
+    val bubble = item as? NormalizedChatItem.MessageBubble
+    val text = extractItemCopyText(item)
+    val isLocal = item.entryId.startsWith("local-")
+
+    if (mediaAttachment != null) {
+        val isVideo = isVideoAttachment(mediaAttachment)
+        val isImage = isImageAttachment(mediaAttachment)
+        return buildList {
+            if (isVideo) add(OverlayActions.PlayVideo)
+            else if (isImage) add(OverlayActions.ViewImage)
+
+            if (isImage) add(OverlayActions.CopyImage)
+            add(OverlayActions.SaveMedia)
+            add(OverlayActions.ShareMedia)
+
+            if (item.isDeletable && !isLocal) add(OverlayActions.Reply)
+            if (item.isDeletable && !isLocal) add(OverlayActions.Select)
+            if (isMediaOnlyEntry && item.isDeletable) add(OverlayActions.Delete)
+        }
+    }
+
+    if (!captionText.isNullOrBlank()) {
+        return buildList {
+            if (item.isDeletable && !isLocal) add(OverlayActions.Reply)
+            add(OverlayActions.Copy)
+            add(OverlayActions.SelectText)
+            add(OverlayActions.ReadAloud)
+            if (item.isDeletable && !isLocal) add(OverlayActions.Select)
+            if (item.isDeletable) add(OverlayActions.Delete)
+        }
+    }
+
+    val fallbackMedia = if (text.isBlank()) {
+        when (item) {
+            is NormalizedChatItem.MessageBubble -> item.attachments.firstOrNull()
+            is NormalizedChatItem.UserAttachmentTile -> AttachmentRef(
+                path = item.filePath,
+                fileName = item.fileName,
+                mimeType = item.mimeType
+            )
+            else -> null
+        }
+    } else null
+
+    return buildList {
+        // Group 0: Reply / Mark Unread / Branch Thread / Copy Table
+        if (item.isDeletable && text.isNotBlank()) add(OverlayActions.Reply)
+        if (bubble != null && !bubble.isUser && !isLocal) add(OverlayActions.MarkUnread)
+        if (bubble != null && !isLocal && !bubble.isStreaming) add(OverlayActions.BranchThread)
+        if (bubble != null && formatFirstMarkdownTable(bubble.content) != null) {
+            add(OverlayActions.CopyTable)
+            add(OverlayActions.CopyMarkdown)
+        }
+
+        // Group 1: Copy / Select text / Read aloud / Full screen / Copy link
+        if (text.isNotBlank()) add(OverlayActions.Copy)
+        if (bubble != null && extractExternalUrls(bubble.content, maxCount = 1).isNotEmpty()) {
+            add(OverlayActions.CopyLink)
+        }
+        if (bubble != null && text.isNotBlank()) add(OverlayActions.SelectText)
+        if (bubble != null && text.isNotBlank()) add(OverlayActions.ReadAloud)
+        if (fallbackMedia != null && isImageAttachment(fallbackMedia)) add(OverlayActions.CopyImage)
+        if (fallbackMedia != null) add(OverlayActions.SaveMedia)
+        if (bubble != null && text.length > 600) add(OverlayActions.OpenFullScreen)
+
+        // Group 2: Edit / Regenerate / Resend / Cancel send / Multi-Select
+        if (bubble != null && bubble.isUser && !isLocal && !bubble.isStreaming && !bubble.branched && text.isNotBlank()) {
+            add(OverlayActions.Edit)
+        }
+        if (bubble != null && !bubble.isUser && !bubble.isStreaming && !bubble.branched) {
+            add(OverlayActions.Regenerate)
+        }
+        if (bubble != null && bubble.localStatus == "failed") {
+            add(OverlayActions.Resend)
+        }
+        if (bubble != null && isLocal && (bubble.localStatus == "sending" || bubble.localStatus == "queued")) {
+            add(OverlayActions.CancelSend)
+        }
+        if (item.isDeletable && !isLocal) {
+            add(OverlayActions.Select)
+        }
+
+        // Group 3: Destructive Delete
+        if (item.isDeletable) {
+            add(OverlayActions.Delete)
+        }
     }
 }
 

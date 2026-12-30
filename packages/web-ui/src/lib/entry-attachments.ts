@@ -14,6 +14,8 @@ export interface ExtractedAttachment {
   width?: number;
   height?: number;
   transcript?: string;
+  caption?: string;
+  sourceEntryId?: string;
   durationMs?: number;
   peaks?: number[];
   posterUrl?: string;
@@ -193,6 +195,7 @@ function parseAttachmentObject(
     width: asFiniteNumber(obj.width),
     height: asFiniteNumber(obj.height),
     transcript: asNonEmptyString(obj.transcript),
+    caption: asNonEmptyString(obj.caption),
     durationMs: asFiniteNumber(obj.durationMs) ?? asFiniteNumber(obj.duration_ms),
     peaks: readPeaks(obj.peaks),
     posterUrl: asNonEmptyString(obj.posterUrl) ?? asNonEmptyString(obj.thumbnailUrl),

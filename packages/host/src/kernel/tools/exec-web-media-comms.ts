@@ -78,7 +78,7 @@ export async function execWebMediaCommsTool(
         'image/png',
         256,
         256,
-        typeof args.caption === 'string' ? args.caption : prompt.slice(0, 120),
+        typeof args.caption === 'string' && args.caption.trim() ? args.caption.trim() : undefined,
       );
       return {
         output: {
@@ -107,7 +107,7 @@ export async function execWebMediaCommsTool(
       mimeType,
       dims.width,
       dims.height,
-      typeof args.caption === 'string' ? args.caption : prompt.slice(0, 120),
+      typeof args.caption === 'string' && args.caption.trim() ? args.caption.trim() : undefined,
     );
     return {
       output: {
