@@ -19,6 +19,47 @@ export interface ChangelogRelease {
 
 export const BUILTIN_CHANGELOG: ChangelogRelease[] = [
   {
+    version: '0.3.9',
+    date: '2026-12-30',
+    highlightsZh: [
+      '内核级 ACP v1 一等能力与实时进度胶囊（#651、#656、#657）：抽取共享 `@rokbot/protocol/acp` 传输层并去重 Host / Desktop 客户端，支持管理端自定义 ACP Agent、权限域与沙箱路径配置、LRU 连接池、`elicitation` 表单桥接，以及任务胶囊与抽屉内的实时 ACP 进度展示。',
+      '插件平台 v3 完整落地与桌面插件通道（#649、#650、#654、#655）：上线隔离 `plugin_state` 持久化存储与声明式 `state.*` 原语、`POST /local/plugins/:id/events`、入站 Webhook 插件路由、插件定时器与零代码 `rokbot-schedule` 样例，并打通 Host ↔ Desktop `CuaRelay` 插件工具调用通道与 `httpActions` 自定义 UI。',
+      '首字/首信号延迟优化、流式语音与多端媒体画廊（#647、#648、#652、#653、#658、#662、#663、#664）：语音备忘录/通话/朗读/回放全面支持流式播放、合并配文图片画廊与媒体文字分离交互、非阻塞建议微光、自定义建议提示词、TTFT 提速与打断新任务必回复，并修复 macOS 息屏唤醒后 Dock 图标恢复。',
+    ],
+    highlightsEn: [
+      'First-Class Kernel ACP v1 & Live Progress Capsule (#651, #656, #657): Extracts a shared `@rokbot/protocol/acp` transport deduplicating Host and Desktop, adds user-defined ACP agent profiles with access scopes, OS sandbox extra paths, LRU pooling, `elicitation` form bridging, and live ACP progress in `TaskCapsule` and `ToolDetailDrawer`.',
+      'Plugin Platform v3 & Desktop Plugin Tool Channel (#649, #650, #654, #655): Ships isolated `plugin_state` storage with declarative `state.*` primitives, `POST /local/plugins/:id/events`, inbound webhook plugin routing, plugin schedules with zero-code `rokbot-schedule`, custom UI `httpActions`, and the Host <-> Desktop `CuaRelay` plugin tool channel.',
+      'Lower TTFT, Streaming Audio Playback & Captioned Galleries (#647, #648, #652, #653, #658, #662, #663, #664): Enables streaming playback for voice memos, calls, read-aloud, and replay; merges captioned image galleries; adds non-blocking suggestion shimmer, custom completion prompts, faster TTFT/first-signal latency, guaranteed mid-turn new-task replies, and macOS Dock icon restoration on wake.',
+    ],
+    items: [
+      {
+        zh: 'Kernel ACP v1 进度胶囊与结构化运行抽屉，以及 `@rokbot/protocol/acp` 共享连接层（#656、#657）。',
+        en: 'Kernel ACP v1 live progress capsule, structured run drawer, and shared `@rokbot/protocol/acp` connection layer (#656, #657).',
+        platforms: ['desktop', 'web'],
+      },
+      {
+        zh: '插件平台 v3：隔离状态 iframe 桥接、连接器 `httpActions` 自定义 UI、Gitea/Forgejo 预设，以及 Host ↔ Desktop `CuaRelay` 插件工具通道（#649、#650、#654、#655）。',
+        en: 'Plugin Platform v3: isolated state iframe bridge, custom UI `httpActions`, Gitea/Forgejo preset, and Host <-> Desktop `CuaRelay` plugin tool channel (#649, #650, #654, #655).',
+        platforms: ['desktop', 'web'],
+      },
+      {
+        zh: '语音备忘录、通话、朗读与回放流式播放，以及合并配文图片画廊与媒体/文字分离交互（#653、#658）。',
+        en: 'Streaming audio playback across voice memos, calls, read-aloud, and replay, plus merged captioned image galleries and separated media/text interactions (#653, #658).',
+        platforms: ['desktop', 'web'],
+      },
+      {
+        zh: '预取缓存短路、非阻塞建议微光、自定义 AI 建议/补全提示词与 TTFT/消息渲染修复（#647、#648、#663）。',
+        en: 'Prefetch cache short-circuit, non-blocking suggestion shimmer, customizable AI suggestion/completion prompts, and TTFT/transcript rendering fixes (#647, #648, #663).',
+        platforms: ['desktop', 'web'],
+      },
+      {
+        zh: '修复 macOS 关窗驻留托盘并在长时间息屏解锁后 Dock 图标消失的问题（#662）。',
+        en: 'Restores macOS regular activation policy and Dock icon visibility on power wake, unlock, and tray hide (#662).',
+        platforms: ['mac'],
+      },
+    ],
+  },
+  {
     version: '0.3.8',
     date: '2026-12-30',
     highlightsZh: [
