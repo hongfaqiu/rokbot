@@ -217,7 +217,7 @@ export function startVoiceSession(
     }
   };
   const scheduleGracefulHangup = (opts: VoiceHangupOptions) => {
-    if (closedHandled) return;
+    if (closedHandled || displaced) return;
     const reason = opts.reason?.trim() ? opts.reason.trim().slice(0, 240) : undefined;
     callEnding = 'agent-ended';
     if (pendingHangup) {
@@ -281,13 +281,13 @@ export function startVoiceSession(
     }
   };
   activeCall.onEndRequested = ({ reason, farewell }) => {
-    if (closedHandled || pendingHangup) return;
+    if (closedHandled || displaced || pendingHangup) return;
     cancelOpeningLineTimer();
     const spokenFarewell = farewell?.trim() ? stripMarkdownForSpeech(farewell).trim().slice(0, 600) : '';
     if (spokenFarewell) {
       turnQueue = turnQueue
         .then(async () => {
-          if (closedHandled || pendingHangup) return;
+          if (closedHandled || displaced || pendingHangup) return;
           const priorRemainingMs =
             latestOutput && !latestOutput.cancelled && !latestOutput.drained
               ? latestOutput.remainingPlaybackMs
@@ -308,7 +308,7 @@ export function startVoiceSession(
     }
     turnQueue = turnQueue
       .then(() => {
-        if (closedHandled || pendingHangup) return;
+        if (closedHandled || displaced || pendingHangup) return;
         const stillPlaying =
           latestOutput && !latestOutput.cancelled && !latestOutput.drained
             ? latestOutput.remainingPlaybackMs
@@ -402,13 +402,14 @@ export function startVoiceSession(
   let recentNoticeAtMs = 0;
   const haltActiveSession = () => {
     displaced = true;
+    clearPendingHangupTimer();
     if (sessionHalted) return;
     sessionHalted = true;
     cancelOpeningLineTimer();
-    clearPendingHangupTimer();
     vision.dispose();
     for (const q of pendingQueuedResponses) q.interrupt();
     if (activeResponse && !activeResponse.completed) activeResponse.interrupt();
+    if (latestOutput && !latestOutput.cancelled && !latestOutput.drained) latestOutput.interrupt();
   };
   activeCall.onDisplaced = haltActiveSession;
 

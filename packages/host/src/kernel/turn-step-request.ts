@@ -5,6 +5,7 @@ import { autoCompactionThreshold } from './compaction.js';
 import type { ContextObservations } from './context-observations.js';
 import type { ContextPlan, SentPrefixState } from './context-planner.js';
 import { estimateChatMessagesSize, partitionDeferredTools } from './engine/index.js';
+import { unwrapImmutableToolCatalog } from './tools/tool-lookup.js';
 import { resolvePromptCacheRetentionMs } from './prompt-retention.js';
 import type { ChatMessage, ToolSpec } from './providers/types.js';
 import type { ModelRouter, ResolvedCandidate, TurnRouteSnapshot } from './router.js';
@@ -29,7 +30,7 @@ function createToolSurfaceCacheKey(
   partOpts: ReturnType<ChatHistory['getDeferredPartitionOptions']>,
 ): string {
   const act = activatedSet.size > 0 ? [...activatedSet].join('\0') : '';
-  return `${dualBrainEnabled ? 1 : 0}|${partOpts.enabled ? 1 : 0}|${partOpts.hideHeavyTools ? 1 : 0}|${partOpts.managedShell ? 1 : 0}|${partOpts.executionMode ?? ''}|${partOpts.memoryEnabled ? 1 : 0}|${partOpts.isGroup ? 1 : 0}|${act}`;
+  return `${dualBrainEnabled ? 1 : 0}|${partOpts.enabled ? 1 : 0}|${partOpts.threshold ?? ''}|${partOpts.hideHeavyTools ? 1 : 0}|${partOpts.managedShell ? 1 : 0}|${partOpts.executionMode ?? ''}|${partOpts.memoryEnabled ? 1 : 0}|${partOpts.isGroup ? 1 : 0}|${act}`;
 }
 
 export interface StepRequestDeps {
@@ -133,7 +134,8 @@ export function prepareStepRequest(deps: StepRequestDeps, params: ToolInteractio
   const activatedSet = deps.history.getEffectiveActivatedTools(convId);
   const partOpts = deps.history.getDeferredPartitionOptions(convId, speaker, false, userId);
   const surfaceKey = createToolSurfaceCacheKey(dualBrainEnabled, activatedSet, partOpts);
-  let bySurface = stepToolSurfaceCache.get(allPermittedTools);
+  const catalogIdentity = unwrapImmutableToolCatalog(allPermittedTools);
+  let bySurface = stepToolSurfaceCache.get(catalogIdentity);
   let cachedSurface = bySurface?.get(surfaceKey);
   if (!cachedSurface) {
     const partitionedTools = partitionDeferredTools(allPermittedTools, activatedSet, partOpts);
@@ -156,7 +158,7 @@ export function prepareStepRequest(deps: StepRequestDeps, params: ToolInteractio
     cachedSurface = { offeredTools, offeredToolNames, hasDeferredTools };
     if (!bySurface) {
       bySurface = new Map();
-      stepToolSurfaceCache.set(allPermittedTools, bySurface);
+      stepToolSurfaceCache.set(catalogIdentity, bySurface);
     }
     bySurface.set(surfaceKey, cachedSurface);
   }

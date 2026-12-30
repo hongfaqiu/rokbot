@@ -2045,7 +2045,10 @@ describe('MBP Host-mode real scenarios & edge fixes', () => {
     expect(extractSpeechRoutingText('[A](notice @Beta for approval)')).toBe('[A](notice @Beta for approval)');
     const tAngle = Date.now();
     expect(stripMarkdownForSpeech('[x](<'.repeat(8000))).toContain('[x](<');
+    expect(stripMarkdownForSpeech('[x](<'.repeat(8000) + '>')).toContain('[x](<');
     expect(Date.now() - tAngle).toBeLessThan(80);
+    expect(extractSpeechRoutingText('See https://host/設計—レビュー/@Beta done')).toBe('See done');
+    expect(extractSpeechRoutingText('[x](LICENSE (team \\(2026\\) @Beta))')).toBe('x');
 
     // 3. /local/audio/transcriptions rejects empty & malformed base64 with 400 + TranscribeAudio honors speech.fallbacks
     const { workspace, server, userId } = createTempHost();
@@ -2586,5 +2589,70 @@ describe('MBP Host-mode real scenarios & edge fixes', () => {
       { method: 'HEAD', headers: { Authorization: `Bearer ${token}` } },
     );
     expect(headCjkRes.status).toBe(200);
+
+    // Caching & replay regressions: (1) unwrapImmutableToolCatalog shares identity across ToolRunner hits; (2) captionless worker delivery vs self-media replay batch
+    const { unwrapImmutableToolCatalog } = await import('../src/kernel/tools/tool-lookup.js');
+    const c1 = server.kernel.tools.getToolsForAgent(zeroBot.id, { userId });
+    const c2 = server.kernel.tools.getToolsForAgent(zeroBot.id, { userId });
+    expect(c1).not.toBe(c2);
+    expect(unwrapImmutableToolCatalog(c1)).toBe(unwrapImmutableToolCatalog(c2));
+
+    // Unified deadline triage guard: exhausted budget skips decide(), and late/rejected decide() never leaks unhandledRejection
+    const { classifyTurnDispatchLane, classifyWorkerToolDomain } = await import('../src/kernel/engine/frontdesk-triage.js');
+    let unhandledRejected = 0;
+    const onUnhandled = () => { unhandledRejected += 1; };
+    process.on('unhandledRejection', onUnhandled);
+    try {
+      let laneDecideCalls = 0;
+      const lateLane = await classifyTurnDispatchLane({
+        promptText: 'What do you think about this design trade-off in practice?',
+        hasRecentStickyWorker: false,
+        timeoutMs: 50,
+        resolveDecisionProvider: () => new Promise((r) => setTimeout(() => r({
+          kind: 'mock-decision',
+          decide: () => {
+            laneDecideCalls += 1;
+            return Promise.reject(new Error('late provider rejection'));
+          },
+        } as never), 80)),
+      });
+      expect(lateLane.lane).toBe('DIRECT_CHAT');
+      expect(laneDecideCalls).toBe(0);
+
+      const syncRejectProvider = {
+        kind: 'mock-decision',
+        decide: () => new Promise<never>((_resolve, reject) => setTimeout(() => reject(new Error('post-deadline decide rejection')), 80)),
+      };
+      const rejectedDomain = await classifyWorkerToolDomain({
+        promptText: 'Investigate service behavior across modules cleanly',
+        timeoutMs: 50,
+        decisionProvider: syncRejectProvider as never,
+      });
+      expect(rejectedDomain).toBe('GENERAL');
+      await new Promise((r) => setTimeout(r, 60));
+      expect(unhandledRejected).toBe(0);
+    } finally {
+      process.off('unhandledRejection', onUnhandled);
+    }
+
+    const replayBot = (await new HostHttpClient({ baseUrl: server.url, token }).createAgent({ name: 'ReplayBatchBot' })).agent;
+    const replayRec = server.db.getAgentRecord(replayBot.id)!;
+    const turnReqId = 'req-batch-1';
+    server.db.appendTranscriptEntry(replayBot.id, { kind: 'message', id: 'u1', role: 'user', content: 'send both', timestampMs: 10 } as never);
+    server.db.appendTranscriptEntry(replayBot.id, { kind: 'tool-call', id: 'tc1', requestId: turnReqId, toolBatchId: 'b1', toolBatchIndex: 0, toolCallId: 'c1', name: 'send_file', input: { path: 'a.txt' }, timestampMs: 11 } as never);
+    server.db.appendTranscriptEntry(replayBot.id, { kind: 'tool-result', id: 'tr1', requestId: turnReqId, toolCallId: 'c1', name: 'send_file', output: { ok: true }, isError: false, timestampMs: 12 } as never);
+    server.db.appendTranscriptEntry(replayBot.id, { kind: 'send-message', id: 'sm1', requestId: turnReqId, author: { id: replayBot.id, name: 'ReplayBatchBot', kind: 'agent' }, message: { type: 'file', content: '', attachments: [{ kind: 'file', fileName: 'a.txt' }] }, timestampMs: 13 } as never);
+    server.db.appendTranscriptEntry(replayBot.id, { kind: 'tool-call', id: 'tc2', requestId: turnReqId, toolBatchId: 'b1', toolBatchIndex: 1, toolCallId: 'c2', name: 'send_file', input: { path: 'b.txt' }, timestampMs: 14 } as never);
+    server.db.appendTranscriptEntry(replayBot.id, { kind: 'tool-result', id: 'tr2', requestId: turnReqId, toolCallId: 'c2', name: 'send_file', output: { ok: true }, isError: false, timestampMs: 15 } as never);
+    server.db.appendTranscriptEntry(replayBot.id, { kind: 'send-message', id: 'sm2', requestId: turnReqId, author: { id: replayBot.id, name: 'ReplayBatchBot', kind: 'agent' }, message: { type: 'file', content: '', attachments: [{ kind: 'file', fileName: 'b.txt' }] }, timestampMs: 16 } as never);
+    server.db.appendTranscriptEntry(replayBot.id, { kind: 'send-message', id: 'sm-worker', requestId: 'sub-worker-9', message: { type: 'file', content: '', attachments: [{ kind: 'file', fileName: 'worker-out.pdf' }] }, timestampMs: 17 } as never);
+    const replayHistorySvc = (server.kernel as unknown as {
+      history: { buildChatHistory(convId: string, speaker: typeof replayRec, opts?: { userId?: string }): Array<{ role: string; content: unknown }> };
+    }).history;
+    const replayed = replayHistorySvc.buildChatHistory(replayBot.id, replayRec, { userId });
+    const assistantBatches = replayed.filter((m) => m.role === 'assistant' && Array.isArray((m as any).toolCalls));
+    expect(assistantBatches).toHaveLength(1);
+    expect((assistantBatches[0] as any).toolCalls).toHaveLength(2);
+    expect(replayed.map((m) => String(m.content)).join('\n')).toContain('[Delivered file: worker-out.pdf]');
   }, 20_000);
 });

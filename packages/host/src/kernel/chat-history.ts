@@ -1049,6 +1049,15 @@ export class ChatHistory {
       }
     };
 
+    const toolRequestIds = new Set<string>();
+    for (const row of slice) {
+      if ((row as { branched?: boolean }).branched) continue;
+      if (row.kind === 'tool-call' || row.kind === 'tool-result') {
+        const reqId = (row as { requestId?: unknown }).requestId;
+        if (typeof reqId === 'string' && reqId) toolRequestIds.add(reqId);
+      }
+    }
+
     for (let i = 0; i < slice.length; i++) {
       const e = slice[i]!;
       if ((e as { branched?: boolean }).branched) continue;
@@ -1090,6 +1099,118 @@ export class ChatHistory {
         // Old rows have no step identity. Preserve their legacy grouping.
         if (!pendingToolBatch && pendingToolCalls.some(c => c.result.entry === e)) {
           flushToolCalls();
+        }
+        continue;
+      }
+
+      if (e.kind === 'send-message') {
+        flushPending();
+        if (typeof e.id === 'string' && e.id.startsWith('err-')) {
+          flushToolCalls();
+          continue;
+        }
+        const sm = e as {
+          author?: { id?: string; name?: string };
+          voice_memo?: boolean;
+          requestId?: unknown;
+          message?: {
+            type?: string;
+            content?: string;
+            text?: string;
+            widget?: Record<string, unknown>;
+            form?: Record<string, unknown>;
+            attachments?: Array<{ kind?: string; transcript?: string; mimeType?: string; fileName?: string; file_name?: string }>;
+          };
+          respondedValue?: unknown;
+          formResolution?: Record<string, unknown> | null;
+          widgetDismissed?: boolean;
+        };
+        if (sm.message?.type === 'widget' || sm.message?.type === 'user-form') {
+          flushToolCalls();
+          const card =
+            sm.message.type === 'widget'
+              ? (sm.message.widget ?? (sm.message as Record<string, unknown>))
+              : (sm.message.form ?? (sm.message as Record<string, unknown>));
+          const assistantCardText = formatCardAssistantPrompt(card);
+          const prevMsg = msgs[msgs.length - 1];
+          if (prevMsg && prevMsg.role === 'assistant' && (!prevMsg.toolCalls || prevMsg.toolCalls.length === 0)) {
+            appendAssistantProse(prevMsg, assistantCardText);
+          } else {
+            msgs.push({ role: 'assistant', content: assistantCardText });
+          }
+          if (!sm.widgetDismissed && sm.respondedValue !== null && sm.respondedValue !== undefined) {
+            msgs.push({ role: 'user', content: formatWidgetSelectionPrompt(card, sm.respondedValue) });
+            lastAssistantHasDegradedToolNote = false;
+          } else if (sm.formResolution && sm.formResolution.status === 'submitted') {
+            const rawVals = sm.formResolution.values ?? sm.formResolution;
+            const vals =
+              rawVals && typeof rawVals === 'object' && !Array.isArray(rawVals)
+                ? (rawVals as Record<string, unknown>)
+                : { value: rawVals };
+            msgs.push({ role: 'user', content: formatFormSubmissionPrompt(card, vals) });
+            lastAssistantHasDegradedToolNote = false;
+          } else if (sm.widgetDismissed || sm.formResolution?.status === 'dismissed') {
+            msgs.push({ role: 'user', content: '[User dismissed selection card]' });
+            lastAssistantHasDegradedToolNote = false;
+          }
+          continue;
+        }
+        const txt = sm.message?.content ?? sm.message?.text;
+        const isPeerGroupPost = Boolean(conversation.isGroup && sm.author?.id && sm.author.id !== speaker.id);
+        const smReqId = typeof sm.requestId === 'string' && sm.requestId ? sm.requestId : undefined;
+        let resolvedTxt = '';
+        if (isPeerGroupPost) {
+          resolvedTxt = extractSendMessageRelayText(sm);
+        } else if (typeof txt === 'string' && txt.trim()) {
+          resolvedTxt = txt;
+        } else if (Array.isArray(sm.message?.attachments)) {
+          const validAtts = sm.message.attachments.filter((a) => Boolean(a && typeof a === 'object'));
+          const voiceTranscripts = validAtts
+            .filter((a): a is { transcript: string } => typeof a.transcript === 'string' && a.transcript.trim().length > 0)
+            .map((a) => a.transcript.trim());
+          if (voiceTranscripts.length > 0) {
+            resolvedTxt = `[Voice note]: ${voiceTranscripts.join(' ')}`;
+          } else if (
+            validAtts.length > 0 &&
+            (!conversation.isGroup || sm.author?.id !== speaker.id) &&
+            Boolean(smReqId) &&
+            !toolRequestIds.has(smReqId!)
+          ) {
+            // Preserve unrepresented worker-delivered artifacts in parent history while suppressing parent tool duplicates and group self-posts.
+            resolvedTxt = validAtts
+              .map((a) => {
+                const kind = typeof a.kind === 'string' && a.kind.trim() ? a.kind.trim() : 'file';
+                const fn =
+                  (typeof a.fileName === 'string' && a.fileName.trim()) ||
+                  (typeof a.file_name === 'string' && a.file_name.trim()) ||
+                  '';
+                return fn ? `[Delivered ${kind}: ${fn}]` : `[Delivered ${kind}]`;
+              })
+              .join(' ');
+          }
+        }
+        const cleanedTxt = resolvedTxt ? stripThinkTagBlocks(resolvedTxt) : '';
+        if (!cleanedTxt.trim()) {
+          // Skip flushing pending tool calls on ignorable captionless self-media so multi-file tool batches match live execution.
+          continue;
+        }
+        flushToolCalls();
+        {
+          const replyToId =
+            conversation.isGroup &&
+            !(typeof e.id === 'string' && e.id.startsWith('status-')) &&
+            typeof (sm as { replyTo?: unknown }).replyTo === 'string' &&
+            (sm as { replyTo: string }).replyTo.trim()
+              ? (sm as { replyTo: string }).replyTo.trim()
+              : '';
+          const replyContext = replyToId
+            ? formatReplyToContext(this.deps.db, conversationAgentId, replyToId, {
+                entryById,
+                currentEntryId: e.id,
+              })
+            : '';
+          const formatted = replyContext ? `${cleanedTxt}\n\n${replyContext}` : cleanedTxt;
+          appendPost(sm.author, formatted, (e as { timestampMs?: unknown }).timestampMs, smReqId);
         }
         continue;
       }
@@ -1254,91 +1375,7 @@ export class ChatHistory {
         continue;
       }
 
-      if (e.kind === 'send-message') {
-        flushPending();
-        if (typeof e.id === 'string' && e.id.startsWith('err-')) continue;
-        const sm = e as {
-          author?: { id?: string; name?: string };
-          voice_memo?: boolean;
-          message?: {
-            type?: string;
-            content?: string;
-            text?: string;
-            widget?: Record<string, unknown>;
-            form?: Record<string, unknown>;
-            attachments?: Array<{ kind?: string; transcript?: string; mimeType?: string }>;
-          };
-          respondedValue?: unknown;
-          formResolution?: Record<string, unknown> | null;
-          widgetDismissed?: boolean;
-        };
-        if (sm.message?.type === 'widget' || sm.message?.type === 'user-form') {
-          const card =
-            sm.message.type === 'widget'
-              ? (sm.message.widget ?? (sm.message as Record<string, unknown>))
-              : (sm.message.form ?? (sm.message as Record<string, unknown>));
-          const assistantCardText = formatCardAssistantPrompt(card);
-          const prevMsg = msgs[msgs.length - 1];
-          if (prevMsg && prevMsg.role === 'assistant' && (!prevMsg.toolCalls || prevMsg.toolCalls.length === 0)) {
-            appendAssistantProse(prevMsg, assistantCardText);
-          } else {
-            msgs.push({ role: 'assistant', content: assistantCardText });
-          }
-          if (!sm.widgetDismissed && sm.respondedValue !== null && sm.respondedValue !== undefined) {
-            msgs.push({ role: 'user', content: formatWidgetSelectionPrompt(card, sm.respondedValue) });
-            lastAssistantHasDegradedToolNote = false;
-          } else if (sm.formResolution && sm.formResolution.status === 'submitted') {
-            const rawVals = sm.formResolution.values ?? sm.formResolution;
-            const vals =
-              rawVals && typeof rawVals === 'object' && !Array.isArray(rawVals)
-                ? (rawVals as Record<string, unknown>)
-                : { value: rawVals };
-            msgs.push({ role: 'user', content: formatFormSubmissionPrompt(card, vals) });
-            lastAssistantHasDegradedToolNote = false;
-          } else if (sm.widgetDismissed || sm.formResolution?.status === 'dismissed') {
-            msgs.push({ role: 'user', content: '[User dismissed selection card]' });
-            lastAssistantHasDegradedToolNote = false;
-          }
-          continue;
-        }
-        const txt = sm.message?.content ?? sm.message?.text;
-        const isPeerGroupPost = Boolean(conversation.isGroup && sm.author?.id && sm.author.id !== speaker.id);
-        let resolvedTxt = '';
-        if (isPeerGroupPost) {
-          resolvedTxt = extractSendMessageRelayText(sm);
-        } else if (typeof txt === 'string' && txt.trim()) {
-          resolvedTxt = txt;
-        } else if (Array.isArray(sm.message?.attachments)) {
-          const voiceTranscripts = sm.message.attachments
-            .filter((a): a is { transcript: string } => Boolean(a && typeof a === 'object' && typeof a.transcript === 'string' && a.transcript.trim().length > 0))
-            .map((a) => a.transcript.trim());
-          if (voiceTranscripts.length > 0) {
-            resolvedTxt = `[Voice note]: ${voiceTranscripts.join(' ')}`;
-          }
-        }
-        const cleanedTxt = resolvedTxt ? stripThinkTagBlocks(resolvedTxt) : '';
-        if (cleanedTxt.trim()) {
-          const replyToId =
-            conversation.isGroup &&
-            !(typeof e.id === 'string' && e.id.startsWith('status-')) &&
-            typeof (sm as { replyTo?: unknown }).replyTo === 'string' &&
-            (sm as { replyTo: string }).replyTo.trim()
-              ? (sm as { replyTo: string }).replyTo.trim()
-              : '';
-          const replyContext = replyToId
-            ? formatReplyToContext(this.deps.db, conversationAgentId, replyToId, {
-                entryById,
-                currentEntryId: e.id,
-              })
-            : '';
-          const formatted = replyContext ? `${cleanedTxt}\n\n${replyContext}` : cleanedTxt;
-          const smReqId = typeof (sm as { requestId?: unknown }).requestId === 'string'
-            ? (sm as { requestId: string }).requestId
-            : undefined;
-          appendPost(sm.author, formatted, (e as { timestampMs?: unknown }).timestampMs, smReqId);
-        }
-        continue;
-      }
+      // captionless send-message handled above before flushToolCalls
 
       if (e.kind === 'voice-call') {
         flushPending();

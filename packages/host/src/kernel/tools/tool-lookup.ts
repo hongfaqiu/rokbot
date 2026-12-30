@@ -267,6 +267,13 @@ type CachedListing = {
 // independently of the number of bots, callers, or historical conversations.
 export const TOOL_LOOKUP_CACHE_LIMIT = 8;
 
+const immutableCatalogByCopy = new WeakMap<readonly ToolSpec[], readonly ToolSpec[]>();
+
+/** Resolve the immutable cached catalog reference backing a slice returned by `ToolLookupCache.get()`. */
+export function unwrapImmutableToolCatalog(tools: readonly ToolSpec[]): readonly ToolSpec[] {
+  return immutableCatalogByCopy.get(tools) ?? tools;
+}
+
 /** One current catalog per caller/conversation/vision scope, owned by one host. */
 export class ToolLookupCache {
   private readonly entries = new Map<string, CachedListing>();
@@ -314,6 +321,8 @@ export class ToolLookupCache {
     this.entries.set(scope, entry);
     if (this.entries.size > TOOL_LOOKUP_CACHE_LIMIT) this.entries.delete(this.entries.keys().next().value!);
     // Workers can append and reorder their own tool list after ToolSearch.
-    return entry.tools.slice();
+    const copy = entry.tools.slice();
+    immutableCatalogByCopy.set(copy, entry.tools);
+    return copy;
   }
 }

@@ -373,6 +373,40 @@ export async function classifyRunningTurnInterjection(params: {
   return { kind: 'APPEND_CONTEXT', source: 'fallback' };
 }
 
+function raceWithDeadline<T>(
+  start: (remainingMs: number) => Promise<T>,
+  deadlineMs: number,
+  signal?: AbortSignal,
+): Promise<T | null> {
+  if (signal?.aborted) return Promise.resolve(null);
+  const remaining = deadlineMs - Date.now();
+  if (remaining <= 0) return Promise.resolve(null);
+  let promise: Promise<T>;
+  try {
+    promise = start(remaining);
+  } catch {
+    return Promise.resolve(null);
+  }
+  return new Promise<T | null>((resolve) => {
+    let settled = false;
+    const finish = (val: T | null) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      signal?.removeEventListener('abort', onAbort);
+      resolve(val);
+    };
+    const onAbort = () => finish(null);
+    const timer = setTimeout(() => finish(null), remaining);
+    timer.unref?.();
+    signal?.addEventListener('abort', onAbort, { once: true });
+    promise.then(
+      (val) => finish(signal?.aborted || Date.now() > deadlineMs ? null : val),
+      () => finish(null),
+    );
+  });
+}
+
 /**
  * Decide which execution lane should handle an incoming prompt in Dual-Brain Frontdesk mode.
  */
@@ -405,60 +439,59 @@ export async function classifyTurnDispatchLane(params: {
   }
 
   const budgetMs = clampTimeoutMs(params.timeoutMs);
-  const startedAtMs = Date.now();
+  const deadlineMs = Date.now() + budgetMs;
   try {
     let decisionProvider = params.decisionProvider ?? null;
     if (!decisionProvider && params.resolveDecisionProvider) {
-      let timer: ReturnType<typeof setTimeout> | undefined;
-      try {
-        decisionProvider = await Promise.race([
-          params.resolveDecisionProvider().catch(() => null),
-          new Promise<null>((resolve) => {
-            timer = setTimeout(() => resolve(null), budgetMs);
-            timer.unref?.();
-          }),
-        ]);
-      } finally {
-        if (timer) clearTimeout(timer);
-      }
+      const resolveProvider = params.resolveDecisionProvider;
+      decisionProvider = await raceWithDeadline(
+        () => resolveProvider().catch(() => null),
+        deadlineMs,
+        params.signal,
+      );
     }
     if (!isUsableDecisionProvider(decisionProvider) || params.signal?.aborted) {
       return { lane: 'DIRECT_CHAT', source: 'fallback' };
     }
-    const remainingMs = Math.max(50, budgetMs - (Date.now() - startedAtMs));
     const candidates: TurnDispatchLane[] = params.hasRecentStickyWorker
       ? ['DIRECT_CHAT', 'FAST_READ', 'WORKER_EXEC', 'CONTINUE_WORKER']
       : ['DIRECT_CHAT', 'FAST_READ', 'WORKER_EXEC'];
-    const res = await decisionProvider.decide({
-      instruction: [
-        'Choose the best execution lane for this user request. Reply with exactly ONE label:',
-        '- DIRECT_CHAT: casual conversation, explanation, writing, or opinion needing no external execution.',
-        '- FAST_READ: quick single lookup (web search, notes, memory, task list).',
-        '- WORKER_EXEC: shell/code/file edits, tests, builds, desktop/browser control, or multi-step investigation.',
-        params.hasRecentStickyWorker
-          ? '- CONTINUE_WORKER: follow-up continuing the recent worker task.'
-          : '',
-      ]
-        .filter(Boolean)
-        .join('\n'),
-      input: [
-        params.recentWorkerSummary ? `Recent worker: ${params.recentWorkerSummary.slice(0, 300)}` : '',
-        `User request: ${text.slice(0, 800)}`,
-      ]
-        .filter(Boolean)
-        .join('\n'),
-      candidates,
-      timeoutMs: remainingMs,
-      signal: params.signal,
-    });
-    const label = res.label;
+    const provider = decisionProvider;
+    const res = await raceWithDeadline(
+      (remainingMs) =>
+        provider.decide({
+          instruction: [
+            'Choose the best execution lane for this user request. Reply with exactly ONE label:',
+            '- DIRECT_CHAT: casual conversation, explanation, writing, or opinion needing no external execution.',
+            '- FAST_READ: quick single lookup (web search, notes, memory, task list).',
+            '- WORKER_EXEC: shell/code/file edits, tests, builds, desktop/browser control, or multi-step investigation.',
+            params.hasRecentStickyWorker
+              ? '- CONTINUE_WORKER: follow-up continuing the recent worker task.'
+              : '',
+          ]
+            .filter(Boolean)
+            .join('\n'),
+          input: [
+            params.recentWorkerSummary ? `Recent worker: ${params.recentWorkerSummary.slice(0, 300)}` : '',
+            `User request: ${text.slice(0, 800)}`,
+          ]
+            .filter(Boolean)
+            .join('\n'),
+          candidates,
+          timeoutMs: remainingMs,
+          signal: params.signal,
+        }),
+      deadlineMs,
+      params.signal,
+    );
+    const label = res?.label;
     if (
       label === 'DIRECT_CHAT' ||
       label === 'FAST_READ' ||
       label === 'WORKER_EXEC' ||
       (label === 'CONTINUE_WORKER' && params.hasRecentStickyWorker)
     ) {
-      return { lane: label, source: 'decision', latencyMs: res.latencyMs };
+      return { lane: label, source: 'decision', latencyMs: res?.latencyMs };
     }
   } catch {
     // Fail-safe fallback
@@ -592,36 +625,35 @@ export async function classifyWorkerToolDomain(params: {
   }
 
   const budgetMs = clampTimeoutMs(params.timeoutMs);
-  const startedAtMs = Date.now();
+  const deadlineMs = Date.now() + budgetMs;
   try {
     let decisionProvider = params.decisionProvider ?? null;
     if (!decisionProvider && params.resolveDecisionProvider) {
-      let timer: ReturnType<typeof setTimeout> | undefined;
-      try {
-        decisionProvider = await Promise.race([
-          params.resolveDecisionProvider().catch(() => null),
-          new Promise<null>((resolve) => {
-            timer = setTimeout(() => resolve(null), budgetMs);
-            timer.unref?.();
-          }),
-        ]);
-      } finally {
-        if (timer) clearTimeout(timer);
-      }
+      const resolveProvider = params.resolveDecisionProvider;
+      decisionProvider = await raceWithDeadline(
+        () => resolveProvider().catch(() => null),
+        deadlineMs,
+        params.signal,
+      );
     }
     if (!isUsableDecisionProvider(decisionProvider) || params.signal?.aborted) {
       return 'GENERAL';
     }
-    const remainingMs = Math.max(50, budgetMs - (Date.now() - startedAtMs));
-    const res = await decisionProvider.decide({
-      instruction:
-        'Classify the worker task tool domain into exactly ONE label: CODE_WORKSPACE, DESKTOP_CUA, WEB_RESEARCH, ADMIN_MCP, or GENERAL. Reply with only the label.',
-      input: text.slice(0, 800),
-      candidates: ['CODE_WORKSPACE', 'DESKTOP_CUA', 'WEB_RESEARCH', 'ADMIN_MCP', 'GENERAL'],
-      timeoutMs: remainingMs,
-      signal: params.signal,
-    });
-    const label = res.label;
+    const provider = decisionProvider;
+    const res = await raceWithDeadline(
+      (remainingMs) =>
+        provider.decide({
+          instruction:
+            'Classify the worker task tool domain into exactly ONE label: CODE_WORKSPACE, DESKTOP_CUA, WEB_RESEARCH, ADMIN_MCP, or GENERAL. Reply with only the label.',
+          input: text.slice(0, 800),
+          candidates: ['CODE_WORKSPACE', 'DESKTOP_CUA', 'WEB_RESEARCH', 'ADMIN_MCP', 'GENERAL'],
+          timeoutMs: remainingMs,
+          signal: params.signal,
+        }),
+      deadlineMs,
+      params.signal,
+    );
+    const label = res?.label;
     if (
       label === 'CODE_WORKSPACE' ||
       label === 'DESKTOP_CUA' ||
