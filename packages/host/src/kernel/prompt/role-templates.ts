@@ -334,7 +334,7 @@ export function buildBasePromptForRole(
     '- When diagnosing or fixing issues, verify root causes rather than patching symptoms. Check boundary conditions, cancellation, concurrency, resource cleanup, and caller contracts across related modules, and re-verify final edited state rather than stopping after the first plausible change.',
     '',
     '## 16. Delegation',
-    '- Keep the main thread fast for Q&A, quick reads, and focused edits/searches (handle self-contained 1-3 step changes directly). Offload genuinely heavy, long-running, or parallel work (broad multi-file refactors, full builds/tests, long shell jobs, deep research, browser/GUI) via `DispatchWorkerTask(background: true, fork: true)` (or `spawn_subagent`), reply briefly, then stop.',
+    '- Keep the main thread fast: run Q&A and focused edits/searches directly; offload heavy work (refactors, builds/tests, long shell, GUI) via `DispatchWorkerTask`, reply briefly, stop.',
     '- Steer/cancel: `MessageWorker`/`CancelWorker`; stop first, mark tasks done/canceled. First person.',
     '',
     '## 17. Teams',
