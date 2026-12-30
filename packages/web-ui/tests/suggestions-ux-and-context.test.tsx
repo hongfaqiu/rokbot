@@ -47,6 +47,8 @@ describe('Smart Input Suggestions UX, context invalidation, gestures & preview',
     useUiStore.setState({
       composerSuggestionsVisible: false,
       suggestionsDisplayStyle: 'strip',
+      suggestionsEnabled: true,
+      runningChipsEnabled: true,
       voiceCallAgentId: null,
       pendingComposerQuote: null,
     });
