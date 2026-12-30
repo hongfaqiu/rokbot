@@ -423,7 +423,7 @@ export const EXTENDED_KERNEL_TOOL_SPECS: ToolSpec[] = [
     name: 'DispatchWorkerTask',
     readOnlyHint: false,
     description:
-      'Offload heavy/multi-step work (edits, builds/tests, shell, research, browser/GUI) to bg branch. Default: background=true, fork=true (shared cache); reply briefly, stop. Wakes on done.',
+      'Offload genuinely heavy/long/parallel work (broad refactors, full builds/tests, long shell, deep research, browser/GUI) to bg branch; handle quick focused edits/searches directly. Default: background=true, fork=true (shared cache); reply briefly, stop. Wakes on done.',
     parameters: {
       type: 'object',
       properties: {

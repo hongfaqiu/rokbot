@@ -662,41 +662,25 @@ export async function createRokbotRunner(
     let startedAtMs = Date.now();
     let stream: SseStreamClient | undefined;
     let failure: string | undefined;
-    let onAbort: (() => void) | undefined;
     try {
       signal.throwIfAborted();
       if (!agentId) await prepare(signal);
       if (input.turn > 0 && input.sessionId !== agentId) throw new Error('SESSION_MISMATCH');
       if (mock) setScript(mock, input);
       signal.throwIfAborted();
-      await new Promise<void>((resolve, reject) => {
-        let sent = false;
-        onAbort = () => reject(signal.reason);
-        signal.addEventListener('abort', onAbort, { once: true });
-        stream = new SseStreamClient({
-          url: base + '/events', token, channels: ['transcript'],
-          fetchImpl: (url, init) => fetch(url, { ...init, redirect: 'error' }),
-          onError: reject,
-          onClose: () => reject(new Error('INCOMPLETE_STREAM')),
-          onOpen: () => {
-            if (sent) return;
-            sent = true;
-            startedAtMs = Date.now();
-            activeTurn = { startedAtMs, observations: [], signal };
-            void request('/api/sendPrompt', {
-              agentId, clientNonce: randomUUID(), prompt: input.prompt,
-            }, signal).catch(reject);
-          },
-          onFrame: (frame) => {
-            let event: HostEvent;
-            try { event = JSON.parse(frame.data); } catch { return; }
-            if (event?.channel !== 'transcript' || event.payload?.agentId !== agentId ||
-                !event.payload.entry) return;
-            events.push({ ...event, atMs: Date.now() });
-            if (event.payload.entry.kind === 'turn-ended') resolve();
-          },
-        });
-        void stream.start().catch(reject);
+      stream = await runSseTurnAndWaitForSettlement({
+        base,
+        token,
+        agentId,
+        prompt: input.prompt,
+        signal,
+        events,
+        request,
+        onTurnStarted: (openedAtMs) => {
+          startedAtMs = openedAtMs;
+          activeTurn = { startedAtMs, observations: [], signal };
+        },
+        checkInProcessActiveWork: server ? () => isServerAgentWorkActive(server!, agentId) : undefined,
       });
     } catch (err) {
       stop.abort();
@@ -705,7 +689,6 @@ export async function createRokbotRunner(
         'MISSING_HOST_TOKEN', 'SESSION_MISMATCH', 'INCOMPLETE_STREAM'].includes(code)
         ? code : 'HOST_UNAVAILABLE';
     } finally {
-      if (onAbort) signal.removeEventListener('abort', onAbort);
       stream?.stop();
     }
     const endedAtMs = Date.now();
@@ -751,6 +734,185 @@ export async function createRokbotRunner(
   }
 
   return { run, close };
+}
+
+type SettlementProjection = {
+  status?: { isRunning?: boolean };
+  pendingWakeup?: boolean;
+  activeSubagents?: Array<{ status?: string }>;
+  backgroundJobs?: Array<{ status?: string }>;
+};
+
+async function runSseTurnAndWaitForSettlement(params: {
+  base: string;
+  token: string;
+  agentId: string;
+  prompt: string;
+  signal: AbortSignal;
+  events: HostEvent[];
+  request: <T>(route: string, body: unknown, signal: AbortSignal) => Promise<T>;
+  onTurnStarted: (startedAtMs: number) => void;
+  checkInProcessActiveWork?: () => boolean;
+}): Promise<SseStreamClient | undefined> {
+  const {
+    base, token, agentId, prompt, signal, events, request, onTurnStarted, checkInProcessActiveWork,
+  } = params;
+  let stream: SseStreamClient | undefined;
+  let onAbort: (() => void) | undefined;
+  let pollTimer: ReturnType<typeof setTimeout> | undefined;
+  const clearPoll = () => {
+    if (pollTimer) {
+      clearTimeout(pollTimer);
+      pollTimer = undefined;
+    }
+  };
+  await new Promise<void>((resolve, reject) => {
+    let sent = false;
+    let settled = false;
+    let sawTurnEnded = false;
+    let sawBackgroundActivity = false;
+    let checking = false;
+    let recheckRequested = false;
+    let settlementEpoch = 0;
+    const openTurnKeys = new Set<string>();
+
+    const done = (err?: unknown) => {
+      if (settled) return;
+      settled = true;
+      clearPoll();
+      if (err !== undefined) reject(err);
+      else resolve();
+    };
+
+    const schedulePoll = (delayMs = 80) => {
+      clearPoll();
+      pollTimer = setTimeout(() => { void evaluateSettlement(); }, delayMs);
+      pollTimer.unref?.();
+    };
+
+    const hasOutstandingBackgroundOrQueuedWork = async (): Promise<boolean> => {
+      if (checkInProcessActiveWork) return checkInProcessActiveWork();
+      try {
+        const res = await request<{ ok?: boolean; projection?: SettlementProjection }>(
+          '/api/getSessionProjection',
+          { agentId },
+          signal,
+        );
+        const proj = res.projection;
+        if (!proj) return false;
+        const workers = (proj.activeSubagents ?? []).some(
+          (w) => w.status === 'running' || w.status === 'queued',
+        );
+        const jobs = (proj.backgroundJobs ?? []).some((j) => j.status === 'running');
+        const pendingWakeup = Boolean(proj.pendingWakeup);
+        if (workers || jobs || pendingWakeup) sawBackgroundActivity = true;
+        return Boolean(proj.status?.isRunning) || workers || jobs || pendingWakeup;
+      } catch (err) {
+        // Older external hosts or lightweight test stubs may not expose getSessionProjection.
+        if (err instanceof Error && err.message === 'HOST_RPC_ERROR') return false;
+        throw err;
+      }
+    };
+
+    const evaluateSettlement = async () => {
+      if (settled || !sawTurnEnded || openTurnKeys.size > 0) return;
+      if (checking) {
+        recheckRequested = true;
+        return;
+      }
+      checking = true;
+      const startEpoch = settlementEpoch;
+      try {
+        const active = await hasOutstandingBackgroundOrQueuedWork();
+        if (settled || settlementEpoch !== startEpoch || !sawTurnEnded || openTurnKeys.size > 0) return;
+        if (active) {
+          sawBackgroundActivity = true;
+          schedulePoll(80);
+          return;
+        }
+        if (sawBackgroundActivity) {
+          // Yield once across I/O turns so in-transit SSE frames already written by a settling worker flush.
+          await new Promise<void>((r) => setTimeout(r, 25));
+          if (settled || signal.aborted || settlementEpoch !== startEpoch || !sawTurnEnded || openTurnKeys.size > 0) {
+            return;
+          }
+          if (await hasOutstandingBackgroundOrQueuedWork()) {
+            schedulePoll(80);
+            return;
+          }
+          if (settled || settlementEpoch !== startEpoch || !sawTurnEnded || openTurnKeys.size > 0) return;
+        }
+        done();
+      } catch (err) {
+        done(err);
+      } finally {
+        checking = false;
+        if (!settled && recheckRequested) {
+          recheckRequested = false;
+          if (sawTurnEnded && openTurnKeys.size === 0) void evaluateSettlement();
+        }
+      }
+    };
+
+    onAbort = () => done(signal.reason);
+    signal.addEventListener('abort', onAbort, { once: true });
+    stream = new SseStreamClient({
+      url: base + '/events', token, channels: ['transcript'],
+      fetchImpl: (url, init) => fetch(url, { ...init, redirect: 'error' }),
+      onError: done,
+      onClose: () => done(new Error('INCOMPLETE_STREAM')),
+      onOpen: () => {
+        if (sent) return;
+        sent = true;
+        const openedAtMs = Date.now();
+        onTurnStarted(openedAtMs);
+        void request('/api/sendPrompt', {
+          agentId, clientNonce: randomUUID(), prompt,
+        }, signal).catch(done);
+      },
+      onFrame: (frame) => {
+        let event: HostEvent;
+        try { event = JSON.parse(frame.data); } catch { return; }
+        if (event?.channel !== 'transcript' || event.payload?.agentId !== agentId ||
+            !event.payload.entry) return;
+        events.push({ ...event, atMs: Date.now() });
+        const entry = event.payload.entry;
+        const kind = entry.kind;
+        settlementEpoch++;
+        const turnKey = String((entry as { turnId?: unknown }).turnId ?? entry.requestId ?? '__turn__');
+        if (kind === 'worker-progress') {
+          sawBackgroundActivity = true;
+        }
+        if (kind === 'turn-started') {
+          openTurnKeys.add(turnKey);
+          sawTurnEnded = false;
+          clearPoll();
+        } else if (kind === 'turn-ended') {
+          openTurnKeys.delete(turnKey);
+          sawTurnEnded = true;
+          clearPoll();
+          void evaluateSettlement();
+        }
+      },
+    });
+    void stream.start().catch(done);
+  }).finally(() => {
+    clearPoll();
+    if (onAbort) signal.removeEventListener('abort', onAbort);
+    stream?.stop();
+  });
+  return stream;
+}
+
+function isServerAgentWorkActive(server: HostServer, agentId: string): boolean {
+  const proj = server.kernel.getSessionProjection(agentId);
+  const workers = (proj.activeSubagents as Array<{ status?: string }>).some(
+    (w) => w.status === 'running' || w.status === 'queued',
+  );
+  const jobs = (proj.backgroundJobs as Array<{ status?: string }>).some(
+    (j) => j.status === 'running',
+  );
+  return Boolean(proj.status?.isRunning) || Boolean(proj.pendingWakeup) || workers || jobs;
 }
 
 type ActiveTurn = ProviderTimings & { startedAtMs: number; observations: Promise<void>[]; signal: AbortSignal };
@@ -977,40 +1139,24 @@ export async function createSharedRokbotHost(
         let startedAtMs = Date.now();
         let stream: SseStreamClient | undefined;
         let failure: string | undefined;
-        let onAbort: (() => void) | undefined;
         let turn: ActiveTurn | undefined;
         try {
           signal.throwIfAborted();
           if (input.turn > 0 && input.sessionId !== agentId) throw new Error('SESSION_MISMATCH');
-          await new Promise<void>((resolve, reject) => {
-            let sent = false;
-            onAbort = () => reject(signal.reason);
-            signal.addEventListener('abort', onAbort, { once: true });
-            stream = new SseStreamClient({
-              url: base + '/events', token, channels: ['transcript'],
-              fetchImpl: (url, init) => fetch(url, { ...init, redirect: 'error' }),
-              onError: reject,
-              onClose: () => reject(new Error('INCOMPLETE_STREAM')),
-              onOpen: () => {
-                if (sent) return;
-                sent = true;
-                startedAtMs = Date.now();
-                turn = { startedAtMs, observations: [], signal };
-                activeTurns.set(agentId, turn);
-                void request('/api/sendPrompt', {
-                  agentId, clientNonce: randomUUID(), prompt: input.prompt,
-                }, signal).catch(reject);
-              },
-              onFrame: (frame) => {
-                let event: HostEvent;
-                try { event = JSON.parse(frame.data); } catch { return; }
-                if (event?.channel !== 'transcript' || event.payload?.agentId !== agentId ||
-                    !event.payload.entry) return;
-                events.push({ ...event, atMs: Date.now() });
-                if (event.payload.entry.kind === 'turn-ended') resolve();
-              },
-            });
-            void stream.start().catch(reject);
+          stream = await runSseTurnAndWaitForSettlement({
+            base,
+            token,
+            agentId,
+            prompt: input.prompt,
+            signal,
+            events,
+            request,
+            onTurnStarted: (openedAtMs) => {
+              startedAtMs = openedAtMs;
+              turn = { startedAtMs, observations: [], signal };
+              activeTurns.set(agentId, turn);
+            },
+            checkInProcessActiveWork: () => isServerAgentWorkActive(server!, agentId),
           });
         } catch (err) {
           stop.abort();
@@ -1019,7 +1165,6 @@ export async function createSharedRokbotHost(
             'MISSING_HOST_TOKEN', 'SESSION_MISMATCH', 'INCOMPLETE_STREAM'].includes(code)
             ? code : 'HOST_UNAVAILABLE';
         } finally {
-          if (onAbort) signal.removeEventListener('abort', onAbort);
           stream?.stop();
           if (turn && activeTurns.get(agentId) === turn) activeTurns.delete(agentId);
         }

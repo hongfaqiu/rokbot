@@ -312,7 +312,7 @@ export class AgentKernel {
       workerActivity: this.workerActivity,
       backgroundJobs: this.backgroundJobs,
       drainAgent: (id) => this.drainAgent(id),
-      hasPendingWakeup: (id) => this.workerCompletion.hasPendingWakeup(id) || this.backgroundWakeups.hasPending(id),
+      hasPendingWakeup: (id) => this.hasPendingBackgroundWakeup(id),
       isAgentBusy: (id) => this.isAgentBusy(id),
     });
     this.groupTurns = new GroupTurns({
@@ -1009,11 +1009,16 @@ export class AgentKernel {
     return rollbackFilesForRequests(this.db, this.boxManager, agentId, userId, requestIds);
   }
 
+  hasPendingBackgroundWakeup(agentId: string): boolean {
+    return this.workerCompletion.hasPendingWakeup(agentId) || this.backgroundWakeups.hasPending(agentId);
+  }
+
   getSessionProjection(agentId: string): SessionProjection {
     return getSessionProjection({
       db: this.db, turns: this.turns, planMode: this.planMode, workingState: this.workingState,
       listSubagents: (id) => this.listSubagents(id), subagentLiveActivity: this.subagentLiveActivity,
       backgroundJobs: this.backgroundJobs, tracer: this.tracer,
+      hasPendingWakeup: (id) => this.hasPendingBackgroundWakeup(id),
     }, agentId);
   }
 

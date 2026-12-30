@@ -665,8 +665,10 @@ describe('kickoff hardening (PR #685 P2 #1-#3, #5-#8)', () => {
       expect(withDelegation.prompt).toContain('DispatchWorkerTask');
       if (locale === 'zh') {
         expect(withDelegation.prompt).toContain('主线程快问快答，重活下沉分支');
+        expect(withDelegation.prompt).toContain('轻量局部改查直接在主线程完成');
       } else {
         expect(withDelegation.prompt).toContain('Keep the main thread fast');
+        expect(withDelegation.prompt).toContain('focused edits/searches');
       }
 
       const withoutDelegation = server.kernel.prompts.assemble({

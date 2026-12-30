@@ -261,9 +261,9 @@ export async function runTurnSteps(deps: TurnStepsDeps, params: TurnSteps) {
   let lastCandidateForHandoff: StepCandidate | null = null;
 
   const autoHandoffEnabled = process.env.ROKBOT_AUTO_BG_TURN_HANDOFF !== '0';
-  const autoHandoffSteps = Math.max(1, Number(process.env.ROKBOT_AUTO_BG_TURN_STEPS ?? 2));
-  const autoHandoffMinElapsedMs = Math.max(0, Number(process.env.ROKBOT_AUTO_BG_TURN_MIN_ELAPSED_MS ?? 6_000));
-  const autoHandoffMaxElapsedMs = Math.max(0, Number(process.env.ROKBOT_AUTO_BG_TURN_MS ?? 12_000));
+  const autoHandoffSteps = Math.max(1, Number(process.env.ROKBOT_AUTO_BG_TURN_STEPS ?? 4));
+  const autoHandoffMinElapsedMs = Math.max(0, Number(process.env.ROKBOT_AUTO_BG_TURN_MIN_ELAPSED_MS ?? 12_000));
+  const autoHandoffMaxElapsedMs = Math.max(0, Number(process.env.ROKBOT_AUTO_BG_TURN_MS ?? 20_000));
 
   const isHandoffEligible = (justRanTools?: readonly ToolCall[]): boolean => {
     if (!autoHandoffEnabled || !deps.handOffMainTurnToBackground) return false;

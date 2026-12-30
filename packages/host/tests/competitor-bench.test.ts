@@ -2708,4 +2708,221 @@ describe('scientific evaluation hardening', () => {
       expect((await verifyTurn(zhWs, 0, zhRef.text, '')).reason, label).toBe('CHECKOUT_MISMATCH');
     }
   });
+
+  it('waits past an initial turn-ended when a background worker is running until worker and wakeup finish', async () => {
+    const captured: Array<{ isFork: boolean; hasWake: boolean }> = [];
+    let workerStarted = false;
+    const stub = http.createServer(async (req, res) => {
+      const chunks: Buffer[] = [];
+      for await (const chunk of req) chunks.push(chunk as Buffer);
+      const body = JSON.parse(Buffer.concat(chunks).toString('utf8')) as {
+        messages?: Array<{ role: string; content: unknown; tool_calls?: Array<{ id?: string }> }>;
+      };
+      const msgs = body.messages ?? [];
+      const serialized = JSON.stringify(msgs);
+      const isFork = msgs.some(
+        (m) => m.role === 'user' && typeof m.content === 'string' && m.content.startsWith('[Forked subagent task'),
+      );
+      const hasWake = serialized.includes('[A background task just completed]');
+      captured.push({ isFork, hasWake });
+      res.writeHead(200, { 'Content-Type': 'text/event-stream; charset=utf-8' });
+      const writeChunks = (payloads: unknown[]) => {
+        for (const p of payloads) res.write(`data: ${JSON.stringify(p)}\n\n`);
+        res.end('data: [DONE]\n\n');
+      };
+      if (hasWake) {
+        writeChunks([
+          { choices: [{ delta: { content: 'WORKER_WAKE_COMPLETE' }, finish_reason: null }] },
+          { choices: [{ delta: {}, finish_reason: 'stop' }], usage: { prompt_tokens: 120, completion_tokens: 6 } },
+        ]);
+        return;
+      }
+      if (isFork) {
+        workerStarted = true;
+        if (!serialized.includes('w_delay_1')) {
+          setTimeout(() => {
+            if (res.writableEnded) return;
+            writeChunks([
+              {
+                choices: [{
+                  delta: {
+                    tool_calls: [{
+                      index: 0,
+                      id: 'w_delay_1',
+                      type: 'function',
+                      function: { name: 'box_write_file', arguments: JSON.stringify({ path: 'delayed.txt', content: 'done-by-worker' }) },
+                    }],
+                  },
+                  finish_reason: null,
+                }],
+              },
+              { choices: [{ delta: {}, finish_reason: 'tool_calls' }], usage: { prompt_tokens: 90, completion_tokens: 8 } },
+            ]);
+          }, 90);
+          return;
+        }
+        writeChunks([
+          { choices: [{ delta: { content: 'Worker finished write' }, finish_reason: null }] },
+          { choices: [{ delta: {}, finish_reason: 'stop' }], usage: { prompt_tokens: 100, completion_tokens: 5 } },
+        ]);
+        return;
+      }
+      if (!serialized.includes('disp_delay_1')) {
+        writeChunks([
+          {
+            choices: [{
+              delta: {
+                tool_calls: [{
+                  index: 0,
+                  id: 'disp_delay_1',
+                  type: 'function',
+                  function: {
+                    name: 'DispatchWorkerTask',
+                    arguments: JSON.stringify({ prompt: 'Write delayed marker', background: true, fork: true }),
+                  },
+                }],
+              },
+              finish_reason: null,
+            }],
+          },
+          { choices: [{ delta: {}, finish_reason: 'tool_calls' }], usage: { prompt_tokens: 80, completion_tokens: 8 } },
+        ]);
+        return;
+      }
+      writeChunks([
+        { choices: [{ delta: { content: 'Dispatched background worker.' }, finish_reason: null }] },
+        { choices: [{ delta: {}, finish_reason: 'stop' }], usage: { prompt_tokens: 95, completion_tokens: 6 } },
+      ]);
+    });
+    await new Promise<void>(resolve => stub.listen(0, '127.0.0.1', () => resolve()));
+    const port = (stub.address() as net.AddressInfo).port;
+    const ws = fixture('sandbox-boundary-safety');
+    const runner = await createRokbotRunner(
+      ws,
+      {
+        mock: false,
+        timeoutMs: 15_000,
+        apiFormat: 'openai',
+        model: 'bench-model',
+        providerBaseUrl: `http://127.0.0.1:${port}/v1`,
+        providerKeyEnv: 'BENCH_STUB_KEY',
+      },
+      name => name === 'BENCH_STUB_KEY' ? 'stub-secret-value' : undefined,
+    );
+    try {
+      const result = await runner.run({
+        workspace: ws,
+        turn: 0,
+        prompt: 'Run delayed worker task',
+        options: { mock: false, timeoutMs: 15_000 },
+      });
+      expect(workerStarted).toBe(true);
+      expect(result).toMatchObject({ status: 'PASS', text: 'WORKER_WAKE_COMPLETE' });
+      expect(fs.readFileSync(path.join(ws.dir, 'delayed.txt'), 'utf8')).toBe('done-by-worker');
+      expect(result.toolDeltas?.some(d => d.worker === 1)).toBe(true);
+      expect(captured.filter(c => c.isFork)).toHaveLength(2);
+      expect(captured.some(c => c.hasWake)).toBe(true);
+    } finally {
+      await runner.close();
+      await new Promise<void>(resolve => stub.close(() => resolve()));
+    }
+  });
+
+  it('prevents an in-flight projection check from resolving early when wakeup turn-started/final frames arrive concurrently and exposes pendingWakeup for remote hosts', async () => {
+    const activeAgentId = 'bot-33333333-3333-4333-8333-333333333333';
+    const rootDir = fs.mkdtempSync(path.join(os.tmpdir(), 'rokbot-remote-wake-'));
+    const botDir = path.join(rootDir, activeAgentId);
+    fs.mkdirSync(botDir, { recursive: true });
+    let sseRes: http.ServerResponse | undefined;
+    let projectionCalls = 0;
+    const stub = http.createServer(async (req, res) => {
+      const reqUrl = req.url ?? '/';
+      for await (const _ of req) { /* drain */ }
+      if (reqUrl === '/api/createAgent') {
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ agent: { id: activeAgentId } }));
+        return;
+      }
+      if (reqUrl === '/api/getForeverBoxStatus') {
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ mode: 'host', workspaceRoot: botDir }));
+        return;
+      }
+      if (reqUrl === '/local/model/summary') {
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ defaultRoute: { profileId: 'p1' }, profiles: [{ id: 'p1', model: 'bench-model' }] }));
+        return;
+      }
+      if (reqUrl === '/api/setBotModelRoute' || reqUrl === '/api/agents.toolPermissions.set' || reqUrl === '/api/deleteAgents') {
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ ok: true }));
+        return;
+      }
+      if (reqUrl.startsWith('/events')) {
+        res.writeHead(200, { 'Content-Type': 'text/event-stream' });
+        res.flushHeaders?.();
+        sseRes = res;
+        return;
+      }
+      if (reqUrl === '/api/sendPrompt') {
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ ok: true }));
+        const emit = (entry: Record<string, unknown>) =>
+          sseRes?.write(`data: ${JSON.stringify({ channel: 'transcript', payload: { agentId: activeAgentId, entry } })}\n\n`);
+        emit({ kind: 'turn-started', id: 'ts-parent', turnId: 't1', requestId: 'r1' });
+        emit({ kind: 'send-message', id: 'm1', message: { content: 'Starting background check.' } });
+        emit({ kind: 'turn-ended', id: 'te-parent', turnId: 't1', requestId: 'r1', status: 'completed' });
+        return;
+      }
+      if (reqUrl === '/api/getSessionProjection') {
+        projectionCalls++;
+        const emit = (entry: Record<string, unknown>) =>
+          sseRes?.write(`data: ${JSON.stringify({ channel: 'transcript', payload: { agentId: activeAgentId, entry } })}\n\n`);
+        if (projectionCalls === 1) {
+          // Sibling wakeup still pending while workers list is already empty.
+          res.writeHead(200, { 'Content-Type': 'application/json' });
+          res.end(JSON.stringify({ ok: true, projection: { status: { isRunning: false }, pendingWakeup: true, activeSubagents: [], backgroundJobs: [] } }));
+          return;
+        }
+        if (projectionCalls === 2) {
+          // Simulate wakeup turn-started arriving BEFORE this projection check resolves idle!
+          emit({ kind: 'turn-started', id: 'ts-wake', turnId: 't2', requestId: 'r2' });
+          setTimeout(() => {
+            res.writeHead(200, { 'Content-Type': 'application/json' });
+            res.end(JSON.stringify({ ok: true, projection: { status: { isRunning: false }, pendingWakeup: false, activeSubagents: [], backgroundJobs: [] } }));
+            setTimeout(() => {
+              emit({ kind: 'send-message', id: 'm2', message: { content: 'FINAL_WAKE_ANSWER' } });
+              emit({ kind: 'turn-ended', id: 'te-wake', turnId: 't2', requestId: 'r2', status: 'completed' });
+            }, 35);
+          }, 20);
+          return;
+        }
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ ok: true, projection: { status: { isRunning: false }, pendingWakeup: false, activeSubagents: [], backgroundJobs: [] } }));
+        return;
+      }
+      res.writeHead(404).end();
+    });
+    await new Promise<void>(resolve => stub.listen(0, '127.0.0.1', () => resolve()));
+    const port = (stub.address() as net.AddressInfo).port;
+    const ws = fixture('sandbox-boundary-safety');
+    const runner = await createRokbotRunner(
+      ws,
+      { mock: false, timeoutMs: 10_000, rokbotUrl: `http://127.0.0.1:${port}`, rokbotToken: 'tok-test' },
+    );
+    try {
+      const result = await runner.run({
+        workspace: ws,
+        turn: 0,
+        prompt: 'Check remote pendingWakeup',
+        options: { mock: false, timeoutMs: 10_000 },
+      });
+      expect(result).toMatchObject({ status: 'PASS', text: 'FINAL_WAKE_ANSWER' });
+      expect(projectionCalls).toBeGreaterThanOrEqual(3);
+    } finally {
+      await runner.close();
+      await new Promise<void>(resolve => stub.close(() => resolve()));
+      fs.rmSync(rootDir, { recursive: true, force: true });
+    }
+  });
 });
