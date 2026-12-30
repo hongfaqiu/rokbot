@@ -190,8 +190,10 @@ export function parseRokbotTurn({
       firstProtocolEventMs ??= ms;
     }
     if (e.kind === 'send-message' || (e.kind === 'message' && e.role === 'assistant')) {
+      const isSyntheticFallback =
+        e.kind === 'send-message' && (e as { syntheticFallback?: boolean }).syntheticFallback === true;
       const content = e.message?.content ?? e.content;
-      if (typeof content === 'string' && content.trim()) {
+      if (!isSyntheticFallback && typeof content === 'string' && content.trim()) {
         messages.set(id, content.trim());
         firstProgressMs ??= ms;
         firstProtocolEventMs ??= ms;

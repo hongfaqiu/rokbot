@@ -1330,6 +1330,9 @@ export class ChatHistory {
       }
 
       if (e.kind === 'send-message') {
+        if (typeof e.id === 'string' && e.id.startsWith('kickoff-')) {
+          continue;
+        }
         flushPending();
         if (typeof e.id === 'string' && e.id.startsWith('err-')) {
           flushToolCalls();

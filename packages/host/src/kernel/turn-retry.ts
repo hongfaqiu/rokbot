@@ -4,6 +4,7 @@ import type { AgentRecord, HostDatabase } from '../storage/db.js';
 import { uuid } from '../util/ids.js';
 import { hasVisibleText, isExplicitSilentReply, isSilentSentinelText } from '../util/silent-reply.js';
 import { isSyntheticTimeAnchorMessage, type ChatHistory } from './chat-history.js';
+import { isContextReminder } from './context-planner.js';
 import { autoCompactionThreshold, compactMessagesInPlaceForOverflow } from './compaction.js';
 import {
   createLoopReminderMessage, DEFERRED_TOOL_EMPTY_RESPONSE_NUDGE_PROMPT,
@@ -111,9 +112,13 @@ export function createTurnRetries(deps: TurnRetryDeps, params: {
     const activeBeforeCmp = lastCompactionSnapshot
       ? lastCompactionSnapshot.entries
       : !conversation.isGroup
-        ? deps.db.getActiveTranscriptAfterSeq(convId, previousBoundary, 500, {
-            excludeTurnMarkers: true,
-          })
+        ? deps.db
+            .getActiveTranscriptAfterSeq(convId, previousBoundary, 500, {
+              excludeTurnMarkers: true,
+            })
+            .filter(
+              (e) => !(e.kind === 'send-message' && typeof e.id === 'string' && e.id.startsWith('kickoff-')),
+            )
         : [];
     return compactMessagesInPlaceForOverflow({
       agentId: convId,
@@ -131,7 +136,7 @@ export function createTurnRetries(deps: TurnRetryDeps, params: {
     // The synthetic summary and Host nudges have no corresponding transcript rows.
     // One assistant message may cover a prose row plus multiple tool-call rows.
     const retainedCount = (compacted.retainedTail ?? []).reduce((count, m) => {
-      if (m.role === 'user' && (m.turnContinuation || isSyntheticTimeAnchorMessage(m))) return count;
+      if (m.role === 'user' && (m.turnContinuation || isSyntheticTimeAnchorMessage(m) || isContextReminder(m))) return count;
       if (m.role === 'assistant' && m.toolCalls?.length) {
         return count + m.toolCalls.length + (m.content.trim() ? 1 : 0);
       }

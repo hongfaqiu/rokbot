@@ -289,7 +289,7 @@ export function buildCohortSections(
       key: 'response_pacing',
       content: isZh
         ? '保持角色语气，闲聊简短直答、勿塞工程术语或清单；需调工具时仍先用一句话说明正在处理。'
-        : 'Stay in character. Skip jargon and checklists in casual chat.',
+        : 'Stay in character. Skip jargon and checklists in casual chat; when calling tools in a conversational turn, lead with one brief phrase before your first tool call.',
     });
   }
 

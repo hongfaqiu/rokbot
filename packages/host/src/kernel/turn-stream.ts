@@ -222,6 +222,7 @@ export function createStepStream(deps: StreamDeps, options: ReplyOptions & {
         continuationFilter.flush();
         if (loopDetected) break;
         if (event.call.name !== 'SendToUser') emitFirstSignal('tool-progress', event.call.name);
+        if (event.call.name !== 'SendToUser' && !sawSendToUserStart) reply.flushPreTool();
         reply.clearComposing();
         toolCalls.push(event.call);
         stepTools.prefetch(event.call);

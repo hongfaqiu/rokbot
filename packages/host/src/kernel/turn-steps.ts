@@ -7,15 +7,21 @@ import { autoCompactionThreshold } from './compaction.js';
 import { isContextReminder, turnReminder, type SentPrefixState } from './context-planner.js';
 import {
   checkForAgentMessageLooping, createLoopReminderMessage, createMaxStepsFallbackNotice,
-  decideMidTurnSteerIntent, decideSemanticLoopProgress, ExplorationBudgetTracker,
-  isCancelOrRedirectToolMessage, isStatusCheckMessage, RepeatToolReminderTracker, resolveMaxSteps,
-  summarizeTaskIntent, ToolTimeoutSuspension, TurnStateHandle, TurnVerificationTracker,
+  decideMidTurnSteerIntent, decideSemanticLoopProgress, estimateChatMessagesSize,
+  ExplorationBudgetTracker, isCancelOrRedirectToolMessage, isStatusCheckMessage,
+  RepeatToolReminderTracker, resolveMaxSteps, summarizeTaskIntent, ToolTimeoutSuspension,
+  TurnStateHandle, TurnVerificationTracker,
   type SummarizableEntry, type TurnSteerHandle,
 } from './engine/index.js';
-import type { ChatMessage, Usage } from './providers/types.js';
+import type { ChatMessage, ToolCall, Usage } from './providers/types.js';
 import type { TurnRouteSnapshot } from './router.js';
 import type { TurnAttachments } from './turn-attachments.js';
-import { TurnDelivery, HIDDEN_REPLY_DEDUPE_WINDOW_MS, isDuplicateOfRecentBotReply } from './turn-delivery.js';
+import {
+  buildStepZeroKickoffReinforcement, detectRecentSilentToolContagion,
+  HIDDEN_REPLY_DEDUPE_WINDOW_MS, isDuplicateOfRecentBotReply, isExactConstrainedReplyPrompt,
+  TurnDelivery,
+} from './turn-delivery.js';
+import { createInFlightKickoffGuard } from './turn-kickoff.js';
 import type { TurnGeneration, TurnLifecycle } from './turn-lifecycle.js';
 import type { TurnOptions } from './turn-options.js';
 import { createTurnRetries, type TurnRetryDeps } from './turn-retry.js';
@@ -155,8 +161,58 @@ export async function runTurnSteps(deps: TurnStepsDeps, params: TurnSteps) {
     turnState, delivery, verificationTracker, isHiddenTurn: dedupeHiddenReplies, isSilenceAllowedTurn,
     isDuplicateHiddenReply,
   });
+  const kickoffGuard = createInFlightKickoffGuard(deps, {
+    conversation,
+    speaker,
+    userId,
+    requestId,
+    author,
+    isGroup,
+    isHiddenTurn: Boolean(isHiddenTurn),
+    turnOpts,
+    turnSignal: signal,
+    delivery,
+    getUserPrompt: () => progressPrompt,
+  });
+  if (
+    !isHiddenTurn &&
+    !turnOpts?.isOnboarding &&
+    turnOpts?.role !== 'automation' &&
+    !deps.isDemoLlmMode() &&
+    !isExactConstrainedReplyPrompt(progressPrompt)
+  ) {
+    const estimatedTokens = sentState?.rebuiltTokens ?? estimateChatMessagesSize(messages).tokens;
+    const contagion = detectRecentSilentToolContagion(messages, { estimatedTokens });
+    if (contagion.shouldReinforce) {
+      let lastUserIdx = -1;
+      for (let mi = messages.length - 1; mi >= 0; mi--) {
+        const msg = messages[mi]!;
+        if (msg.role === 'user' && !isContextReminder(msg)) {
+          lastUserIdx = mi;
+          break;
+        }
+      }
+      if (lastUserIdx > 0) {
+        let insertIdx = lastUserIdx;
+        while (insertIdx > 0) {
+          const prev = messages[insertIdx - 1]!;
+          const prevTxt = typeof prev.content === 'string' ? prev.content : '';
+          if (
+            prev.role === 'user' &&
+            prevTxt.startsWith('<system-reminder>\nThe following runtime context has been updated')
+          ) {
+            insertIdx -= 1;
+          } else {
+            break;
+          }
+        }
+        messages.splice(insertIdx, 0, buildStepZeroKickoffReinforcement(progressPrompt));
+      }
+    }
+  }
   let loopBrokeEarly = false;
   let lastStepExecutedToolCalls = false;
+  let lastBatchToolCalls: ToolCall[] = [];
   let lastStepWasCuaVisual = false;
   let steeredByUser = false;
   let pendingSteerOnlyRetry = false;
@@ -255,7 +311,9 @@ export async function runTurnSteps(deps: TurnStepsDeps, params: TurnSteps) {
           pendingSteerOnlyRetry = false;
           if (steeredAny) {
             steeredByUser = true;
+            lastBatchToolCalls = [];
             delivery.onSteer();
+            kickoffGuard.resetForSteer();
             retries.onSteer(isGroup);
             explorationTracker.reset();
             repeatTracker.reset();
@@ -264,6 +322,10 @@ export async function runTurnSteps(deps: TurnStepsDeps, params: TurnSteps) {
             break;
           }
         }
+      }
+
+      if (turnState.stepIndex >= 2 && lastBatchToolCalls.length > 0) {
+        kickoffGuard.maybeTriggerForMultiStep(turnState.stepIndex, lastBatchToolCalls);
       }
 
       const stepStartMs = Date.now();
@@ -596,6 +658,7 @@ export async function runTurnSteps(deps: TurnStepsDeps, params: TurnSteps) {
         delivery, verificationTracker,
       });
       let batchResult: TurnToolResult;
+      const cancelBatchKickoff = kickoffGuard.armForToolBatch(toolCalls);
       try {
         batchResult = await batch.run();
         batch.assertStepLive();
@@ -605,6 +668,7 @@ export async function runTurnSteps(deps: TurnStepsDeps, params: TurnSteps) {
         if (signal.aborted || !pivoted) throw err;
         continue;
       } finally {
+        cancelBatchKickoff();
         batch.dispose();
       }
 
@@ -719,6 +783,7 @@ export async function runTurnSteps(deps: TurnStepsDeps, params: TurnSteps) {
         }
       }
       lastStepExecutedToolCalls = toolCalls.length > 0;
+      lastBatchToolCalls = toolCalls;
     }
 
     const hitMaxSteps = !loopBrokeEarly && !signal.aborted && lastStepExecutedToolCalls;
@@ -729,6 +794,7 @@ export async function runTurnSteps(deps: TurnStepsDeps, params: TurnSteps) {
       !deps.pendingWorkLedger.shuttingDown &&
       deps.isAgentAlive(convId)
     ) {
+      kickoffGuard.dispose();
       let wrapUpText = '';
       let wrapUpSuppressedSilent = false;
       try {
@@ -763,6 +829,7 @@ export async function runTurnSteps(deps: TurnStepsDeps, params: TurnSteps) {
       }
     }
   } finally {
+    kickoffGuard.dispose();
     const obs = deps.lastObservedContext.get(convId);
     if (obs && obs.inFlight) {
       deps.lastObservedContext.set(convId, { ...obs, inFlight: false });
