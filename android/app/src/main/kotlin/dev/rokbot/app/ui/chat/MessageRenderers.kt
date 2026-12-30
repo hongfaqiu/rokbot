@@ -2972,7 +2972,13 @@ private fun formatAttachmentBytes(bytes: Long): String {
     return String.format("%.1f MB", mb)
 }
 
-private val videoPosterMemoryCache = object : LruCache<String, Bitmap>(64) {}
+private val videoPosterMemoryCache = object : LruCache<String, Bitmap>(8 * 1024 * 1024) {
+    override fun sizeOf(key: String, value: Bitmap): Int = value.allocationByteCount.coerceAtLeast(1)
+}
+
+internal fun clearVideoPosterMemoryCache() {
+    videoPosterMemoryCache.evictAll()
+}
 
 private suspend fun loadVideoPosterThumbnail(
     context: Context,
