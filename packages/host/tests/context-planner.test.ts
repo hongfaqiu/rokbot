@@ -332,7 +332,9 @@ describe('canonical context plan', () => {
         const state = (kernel as unknown as { sentPrefixStates: Map<string, SentPrefixState> }).sentPrefixStates.get('main:main:chat');
         expect(state?.messages).toEqual(stream.mock.calls.at(-1)?.[1].messages);
         const preview = state?.messages.find(m => m.role === 'tool')?.content;
-        expect(preview).toContain('pruned old tool output');
+        // RD-119: the earlier 28 KB command output replays as a stub instead of a pruned preview.
+        expect(preview).toMatch(/^\[tool box_exec: 3 lines, [\d.]+ KB\] Output from an earlier turn omitted;/);
+        expect(preview!.length).toBeLessThan(200);
         expect(bodies[i]).toContainEqual(expect.objectContaining({ role: 'tool', content: preview }));
       }
       expect(bodies).toHaveLength(2);
