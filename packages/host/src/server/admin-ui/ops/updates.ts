@@ -181,7 +181,7 @@ export const ADMIN_UI_OPS_UPDATES_JS = `
       '<label>' + t('发布通道', 'Release track') + '<select class="select" name="track"><option>stable</option><option>nightly</option><option>dogfood</option></select></label>' +
       '<label>AppGallery URL<input class="input" name="appGalleryUrl" /></label>' +
       '<label>' + t('企业安装链接', 'Enterprise install URL') + '<input class="input" name="enterpriseInstallUrl" /></label>' +
-      '<label>' + t('发布说明', 'Release notes') + '<textarea class="input" name="releaseNotes" maxlength="2048"></textarea></label></div>' +
+      '<label>' + t('发布说明', 'Release notes') + '<textarea class="textarea" name="releaseNotes" maxlength="2048"></textarea></label></div>' +
       '<div class="row"><button type="submit" class="btn btn-secondary btn-sm">' + t('上传并发布', 'Upload and publish') +
       '</button><span id="harmonyReleaseStatus" aria-live="polite"></span></div></form>' +
 
