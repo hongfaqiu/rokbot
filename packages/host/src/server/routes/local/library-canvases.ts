@@ -156,6 +156,7 @@ export async function handleLocalLibraryCanvasesRoutes(ctx: LocalRouteContext): 
       totalSize,
       chunk,
     });
+    res.setHeader('X-RokBot-Upload-Idempotent', '1');
     sendJson(res, 200, result);
     return true;
   }

@@ -61,13 +61,19 @@ public final class GatewayEndpointRouter {
             return TailcatManager.get().resolveServerUrl(context);
         }
         if (directFallback != null && !directFallback.isEmpty()) {
-            if (Storage.isTailcatEnabled(context) && TailcatManager.get().isDirectFallbackUnhealthy()) {
+            if (Storage.isTailcatEnabled(context)
+                    && TailcatManager.get().isDirectFallbackUnhealthy()
+                    && !TailcatManager.get().isFallbackActive()) {
                 try {
                     String tcUrl = TailcatManager.get().resolveServerUrl(context);
                     if (tcUrl != null && !tcUrl.isEmpty()) {
                         return tcUrl;
                     }
-                } catch (RuntimeException ignored) {}
+                } catch (RuntimeException ignored) {
+                    // Tailcat also failed; clear direct bypass and return directFallback.
+                }
+                TailcatManager.get().clearDirectFallbackUnhealthy();
+                TailcatManager.get().markFallbackActive(20_000L);
             }
             return directFallback;
         }

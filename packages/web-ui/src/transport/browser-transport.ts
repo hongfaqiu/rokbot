@@ -198,6 +198,10 @@ export class BrowserTransport implements RokBotTransport {
     this.adminPassword = password;
   }
 
+  getActiveBaseUrl(): string {
+    return this.getBaseUrl();
+  }
+
   private getBaseUrl(overrideUrl?: string): string {
     if (overrideUrl) return stripTrailingSlash(overrideUrl);
     if (this.activeAccount?.gatewayUrl) return stripTrailingSlash(this.activeAccount.gatewayUrl);

@@ -1317,7 +1317,10 @@ export const Composer: React.FC<ComposerProps> = ({
             }
             let uploadedBytes = 0;
             const useRawBinary = totalSize > 512 * 1024 && !stagedId && api.canParallelBinaryUpload();
+            const abortController = new AbortController();
+            let firstError: unknown = null;
             const sendChunkAt = async (chunkOffset: number) => {
+              if (abortController.signal.aborted) return;
               const len = Math.min(totalSize - chunkOffset, CHUNK_SIZE);
               let buf: ArrayBuffer;
               if (stagedId && desktopAttachments) {
@@ -1327,15 +1330,20 @@ export const Composer: React.FC<ComposerProps> = ({
                 const slice = file.slice(chunkOffset, chunkOffset + len);
                 buf = await readBlobAsArrayBuffer(slice);
               }
-              const res = await api.uploadAttachmentChunk({
-                agentId: agent.id,
-                uploadId,
-                filename: file.name,
-                offset: chunkOffset,
-                totalSize,
-                bytesBase64: useRawBinary ? '' : arrayBufferToBase64(buf),
-                ...(useRawBinary ? { rawBytes: new Uint8Array(buf) } : {}),
-              });
+              if (abortController.signal.aborted) return;
+              const res = await api.uploadAttachmentChunk(
+                {
+                  agentId: agent.id,
+                  uploadId,
+                  filename: file.name,
+                  offset: chunkOffset,
+                  totalSize,
+                  bytesBase64: useRawBinary ? '' : arrayBufferToBase64(buf),
+                  ...(useRawBinary ? { rawBytes: new Uint8Array(buf) } : {}),
+                },
+                { signal: abortController.signal },
+              );
+              if (abortController.signal.aborted) return;
               uploadedBytes += buf.byteLength;
               updateDraftAttachment(agent.id, attId, {
                 uploadProgress: Math.round((uploadedBytes / totalSize) * 100),
@@ -1350,15 +1358,22 @@ export const Composer: React.FC<ComposerProps> = ({
               if (parallelBinary) {
                 let cursor = 1;
                 const workerCount = Math.min(UPLOAD_CONCURRENCY, offsets.length - 1);
-                await Promise.all(
+                await Promise.allSettled(
                   Array.from({ length: workerCount }, async () => {
-                    while (cursor < offsets.length) {
+                    while (!abortController.signal.aborted && cursor < offsets.length) {
                       const idx = cursor;
                       cursor += 1;
-                      await sendChunkAt(offsets[idx]!);
+                      try {
+                        await sendChunkAt(offsets[idx]!);
+                      } catch (err) {
+                        if (firstError === null) firstError = err;
+                        abortController.abort();
+                        return;
+                      }
                     }
                   }),
                 );
+                if (firstError !== null) throw firstError;
               } else {
                 for (let idx = 1; idx < offsets.length; idx += 1) {
                   await sendChunkAt(offsets[idx]!);

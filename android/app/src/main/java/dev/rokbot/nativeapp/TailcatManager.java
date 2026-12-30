@@ -933,6 +933,7 @@ public final class TailcatManager {
 
     public void markFallbackActive(long cooldownMs) {
         fallbackActive = true;
+        directFallbackBypassUntilMs = 0L;
         nextRecoveryAttemptMs = System.currentTimeMillis() + Math.max(2_000L, cooldownMs);
     }
 
@@ -1209,6 +1210,7 @@ public final class TailcatManager {
             failures = 0;
             fallbackActive = false;
             nextRecoveryAttemptMs = 0L;
+            directFallbackBypassUntilMs = 0L;
         }
         TailcatReconnectStateMachine engine = reconnectEngine;
         if (engine != null) {

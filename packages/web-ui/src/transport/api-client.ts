@@ -1743,24 +1743,51 @@ export class RokBotApi {
     return this.transport.rpc('submitSecret', { agentId, entryId, value });
   }
 
-  private binaryUploadSupported: boolean | null = null;
+  private readonly binaryUploadSupportByHost = new Map<string, boolean>();
+
+  private binaryUploadScopeKey(): string {
+    if (this.transport.mode !== 'browser') return `mode:${this.transport.mode}`;
+    const explicit = this.transport.getActiveBaseUrl?.()?.trim().replace(/\/+$/, '');
+    if (explicit) return explicit.toLowerCase();
+    const assetProbe = this.transport.assetUrl?.('/local/attachments/upload')?.trim();
+    if (assetProbe && /^https?:\/\//i.test(assetProbe)) {
+      try {
+        return new URL(assetProbe).origin.toLowerCase();
+      } catch {
+        // fall through
+      }
+    }
+    if (typeof window !== 'undefined' && window.location?.origin) {
+      return window.location.origin.toLowerCase();
+    }
+    return 'browser:default';
+  }
+
+  clearBinaryUploadCache(): void {
+    this.binaryUploadSupportByHost.clear();
+  }
 
   canParallelBinaryUpload(): boolean {
-    return this.transport.mode === 'browser' && this.binaryUploadSupported !== false;
+    if (this.transport.mode !== 'browser') return false;
+    return this.binaryUploadSupportByHost.get(this.binaryUploadScopeKey()) !== false;
   }
 
   // Attachments
-  async uploadAttachmentChunk(body: {
-    agentId: string;
-    uploadId: string;
-    filename: string;
-    offset: number;
-    totalSize: number;
-    bytesBase64: string;
-    rawBytes?: Uint8Array;
-  }): Promise<{ committedPath?: string }> {
+  async uploadAttachmentChunk(
+    body: {
+      agentId: string;
+      uploadId: string;
+      filename: string;
+      offset: number;
+      totalSize: number;
+      bytesBase64: string;
+      rawBytes?: Uint8Array;
+    },
+    opts?: { signal?: AbortSignal },
+  ): Promise<{ committedPath?: string }> {
     const raw = body.rawBytes;
-    if (raw && this.transport.mode === 'browser' && this.binaryUploadSupported !== false) {
+    const scopeKey = this.binaryUploadScopeKey();
+    if (raw && this.transport.mode === 'browser' && this.binaryUploadSupportByHost.get(scopeKey) !== false) {
       const q = new URLSearchParams({
         agentId: body.agentId,
         uploadId: body.uploadId,
@@ -1775,13 +1802,14 @@ export class RokBotApi {
           body: raw,
           headers: { 'Content-Type': 'application/octet-stream' },
           timeoutMs: 90_000,
+          signal: opts?.signal,
         });
-        this.binaryUploadSupported = true;
+        this.binaryUploadSupportByHost.set(scopeKey, true);
         return res.data;
       } catch (err) {
         const status = (err as { status?: number } | null)?.status;
         if (status === 404 || status === 405 || status === 501) {
-          this.binaryUploadSupported = false;
+          this.binaryUploadSupportByHost.set(scopeKey, false);
         } else {
           throw err;
         }
@@ -1798,7 +1826,7 @@ export class RokBotApi {
         totalSize: body.totalSize,
         bytesBase64: base64,
       },
-      { timeoutMs: 60_000 },
+      { timeoutMs: 60_000, signal: opts?.signal },
     );
   }
 
@@ -6099,4 +6127,5 @@ export const api = new RokBotApi(createDefaultTransport());
 
 export function resetTransportForTesting(transport: RokBotTransport): void {
   api.transport = transport;
+  api.clearBinaryUploadCache();
 }

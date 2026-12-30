@@ -1953,40 +1953,50 @@ private suspend fun downloadAttachmentToCacheWithProgress(
 
     val spec = runCatching { repository.api.attachmentStreamSpec(agentId, remotePath, download = true) }.getOrNull()
     if (spec != null) {
-        val reqBuilder = Request.Builder().url(spec.url).get()
-        spec.headers.forEach { (k, v) -> reqBuilder.header(k, v) }
-        val ok = runCatching {
-            previewHttpClient.newCall(reqBuilder.build()).execute().use { resp ->
-                if (!resp.isSuccessful) return@use false
-                val body = resp.body ?: return@use false
-                val tot = body.contentLength()
-                val tmp = File(context.cacheDir, "preview_${remotePath.hashCode()}_.tmp")
-                var dl = 0L
-                val buf = ByteArray(64 * 1024)
-                body.byteStream().use { input ->
-                    FileOutputStream(tmp).use { out ->
-                        while (true) {
-                            val r = input.read(buf)
-                            if (r <= 0) break
-                            out.write(buf, 0, r)
-                            dl += r
-                            onProgress(dl, tot)
+        val candidateUrls = listOfNotNull(spec.url, spec.fallbackUrl)
+        for ((idx, candidateUrl) in candidateUrls.withIndex()) {
+            val reqBuilder = Request.Builder().url(candidateUrl).get()
+            spec.headers.forEach { (k, v) -> reqBuilder.header(k, v) }
+            val tmp = File(context.cacheDir, "preview_${remotePath.hashCode()}_.tmp")
+            val ok = runCatching {
+                previewHttpClient.newCall(reqBuilder.build()).execute().use { resp ->
+                    if (!resp.isSuccessful) return@use false
+                    val body = resp.body ?: return@use false
+                    val tot = body.contentLength()
+                    var dl = 0L
+                    val buf = ByteArray(64 * 1024)
+                    body.byteStream().use { input ->
+                        FileOutputStream(tmp).use { out ->
+                            while (true) {
+                                val r = input.read(buf)
+                                if (r <= 0) break
+                                out.write(buf, 0, r)
+                                dl += r
+                                onProgress(dl, tot)
+                            }
                         }
                     }
-                }
-                if (tmp.length() > 0L) {
-                    if (!tmp.renameTo(cached)) {
-                        tmp.copyTo(cached, overwrite = true)
+                    if (tmp.length() > 0L) {
+                        if (!tmp.renameTo(cached)) {
+                            tmp.copyTo(cached, overwrite = true)
+                            tmp.delete()
+                        }
+                        true
+                    } else {
                         tmp.delete()
+                        false
                     }
-                    true
-                } else {
-                    tmp.delete()
-                    false
                 }
+            }.getOrElse {
+                runCatching { tmp.delete() }
+                false
             }
-        }.getOrDefault(false)
-        if (ok && cached.exists()) return cached
+            if (ok && cached.exists()) return cached
+            if (idx == 0 && spec.fallbackUrl != null) {
+                repository.api.invalidateDirectTransferReachability(spec.url)
+                dev.rokbot.nativeapp.TailcatManager.get().markDirectFallbackUnhealthy(20_000L)
+            }
+        }
     }
 
     val chunkMime = runCatching {

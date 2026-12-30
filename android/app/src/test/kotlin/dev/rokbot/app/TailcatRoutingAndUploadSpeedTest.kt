@@ -4,6 +4,7 @@ import android.content.Context
 import android.util.Base64
 import androidx.test.core.app.ApplicationProvider
 import dev.rokbot.app.data.remote.HostApiService
+import dev.rokbot.app.data.remote.StreamRequestSpec
 import dev.rokbot.nativeapp.GatewayEndpointRouter
 import dev.rokbot.nativeapp.Storage
 import dev.rokbot.nativeapp.TailcatManager
@@ -16,15 +17,21 @@ import okhttp3.mockwebserver.Dispatcher
 import okhttp3.mockwebserver.MockResponse
 import okhttp3.mockwebserver.MockWebServer
 import okhttp3.mockwebserver.RecordedRequest
+import okhttp3.mockwebserver.SocketPolicy
+import org.junit.After
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
+import org.junit.Assert.fail
 import org.junit.Before
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import java.io.ByteArrayInputStream
+import java.io.File
+import java.io.IOException
+import java.util.Collections
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicInteger
 
@@ -36,9 +43,44 @@ class TailcatRoutingAndUploadSpeedTest {
     @Before
     fun setUp() {
         context = ApplicationProvider.getApplicationContext()
+        context.getSharedPreferences("dev.rokbot.nativeapp.prefs", Context.MODE_PRIVATE).edit().clear().commit()
         context.getSharedPreferences("rokbot_native", Context.MODE_PRIVATE).edit().clear().commit()
+        resetCachedToken()
         TailcatManager.get().clearFallback()
         TailcatManager.get().clearDirectFallbackUnhealthy()
+    }
+
+    @After
+    fun tearDown() {
+        Storage.clearCredentials(context)
+        resetCachedToken()
+        TailcatManager.get().clearFallback()
+        TailcatManager.get().clearDirectFallbackUnhealthy()
+    }
+
+    private fun seedPairedCredentials(gatewayUrl: String, token: String, deviceId: String) {
+        val prefs = context.getSharedPreferences("dev.rokbot.nativeapp.prefs", Context.MODE_PRIVATE)
+        val fakeCipher = "test-cipher-$token"
+        prefs.edit()
+            .putString("token", fakeCipher)
+            .putString("gatewayUrl", gatewayUrl)
+            .putString("deviceId", deviceId)
+            .putBoolean("tailcatEnabled", false)
+            .putBoolean("preferTailcat", false)
+            .remove("tailcatLink")
+            .remove("reportedGatewayUrl")
+            .commit()
+        val cipherField = Storage::class.java.getDeclaredField("sCachedTokenCiphertext").apply { isAccessible = true }
+        val plainField = Storage::class.java.getDeclaredField("sCachedTokenPlaintext").apply { isAccessible = true }
+        cipherField.set(null, fakeCipher)
+        plainField.set(null, token)
+    }
+
+    private fun resetCachedToken() {
+        val cipherField = Storage::class.java.getDeclaredField("sCachedTokenCiphertext").apply { isAccessible = true }
+        val plainField = Storage::class.java.getDeclaredField("sCachedTokenPlaintext").apply { isAccessible = true }
+        cipherField.set(null, null)
+        plainField.set(null, null)
     }
 
     @Test
@@ -227,6 +269,309 @@ class TailcatRoutingAndUploadSpeedTest {
             assertEquals(listOf(0L, 2L * 1024 * 1024, 4L * 1024 * 1024), observedOffsets)
         } finally {
             legacyServer.shutdown()
+        }
+    }
+
+    @Test
+    fun `markFallbackActive and clear wipe directFallbackUnhealthy and router stays on directFallback`() {
+        val tm = TailcatManager.get()
+        val tcLink = "tailcat://connect/tc" + "b".repeat(42) + "?port=8000"
+        Storage.setTailcatLink(context, tcLink, true)
+        Storage.setReportedGatewayUrl(context, "https://prokbot.cosfoc.com")
+
+        tm.markDirectFallbackUnhealthy(15_000L)
+        assertTrue(tm.isDirectFallbackUnhealthy())
+
+        tm.markFallbackActive(15_000L)
+        assertFalse(tm.isDirectFallbackUnhealthy())
+        assertTrue(tm.isFallbackActive())
+        assertEquals("https://prokbot.cosfoc.com", GatewayEndpointRouter.resolveGatewayBaseUrl(context))
+
+        tm.clearFallback()
+        tm.markDirectFallbackUnhealthy(15_000L)
+        assertTrue(tm.isDirectFallbackUnhealthy())
+        tm.clear()
+        assertFalse(tm.isDirectFallbackUnhealthy())
+        assertFalse(tm.isFallbackActive())
+    }
+
+    @Test
+    fun `uploadAttachmentChunked reports monotonic progress and does not replay legacy committing chunk after headers sent`() = runBlocking {
+        val totalSize = 6 * 1024 * 1024
+        val payload = ByteArray(totalSize) { 0x33 }
+        val progressSamples = Collections.synchronizedList(mutableListOf<Float>())
+
+        val binaryServer = MockWebServer()
+        val binaryChunks = ConcurrentHashMap<Long, ByteArray>()
+        binaryServer.dispatcher = object : Dispatcher() {
+            override fun dispatch(request: RecordedRequest): MockResponse {
+                val url = request.requestUrl ?: return MockResponse().setResponseCode(404)
+                if (url.encodedPath == "/local/attachments/upload") {
+                    val offset = url.queryParameter("offset")?.toLongOrNull() ?: 0L
+                    binaryChunks[offset] = request.body.readByteArray()
+                    val done = binaryChunks.values.sumOf { it.size }
+                    val body = if (done >= totalSize) """{"committedPath":"/tmp/mono.bin"}""" else "{}"
+                    return MockResponse().setResponseCode(200).setBody(body)
+                }
+                return MockResponse().setResponseCode(404)
+            }
+        }
+        binaryServer.start()
+        try {
+            val base = binaryServer.url("/").toString().trimEnd('/')
+            val api = HostApiService(
+                context = context,
+                okHttpClient = OkHttpClient(),
+                gatewayUrlProvider = { base },
+                tokenProvider = { "tok-123456789012345678" }
+            )
+            val committed = api.uploadAttachmentChunked(
+                agentId = "main",
+                filename = "mono.bin",
+                totalSize = totalSize.toLong(),
+                streamProvider = { ByteArrayInputStream(payload) },
+                onProgress = { progressSamples.add(it) }
+            )
+            assertEquals("/tmp/mono.bin", committed)
+            assertEquals(3, progressSamples.size)
+            for (i in 1 until progressSamples.size) {
+                assertTrue(progressSamples[i] >= progressSamples[i - 1])
+            }
+            assertEquals(1f, progressSamples.last(), 0.001f)
+        } finally {
+            binaryServer.shutdown()
+        }
+
+        // Single-chunk binary upload against a Host WITHOUT X-RokBot-Upload-Idempotent: 1
+        // dropping after request receipt must NOT replay even with a recoverable route.
+        val smallPayload = ByteArray(1024) { 0x44 }
+        val nonIdempotentCalls = AtomicInteger(0)
+        val nonIdempotentServer = MockWebServer()
+        nonIdempotentServer.dispatcher = object : Dispatcher() {
+            override fun dispatch(request: RecordedRequest): MockResponse {
+                if (request.requestUrl?.encodedPath == "/local/attachments/upload") {
+                    nonIdempotentCalls.incrementAndGet()
+                    return MockResponse().setSocketPolicy(SocketPolicy.DISCONNECT_AFTER_REQUEST)
+                }
+                return MockResponse().setResponseCode(404)
+            }
+        }
+        nonIdempotentServer.start()
+        try {
+            val base = nonIdempotentServer.url("/").toString().trimEnd('/')
+            seedPairedCredentials(base, "tok-nonidem-123456", "dev-nonidem")
+            val api = HostApiService(
+                context = context,
+                okHttpClient = OkHttpClient()
+            )
+            try {
+                api.uploadAttachmentChunked(
+                    agentId = "main",
+                    filename = "single.bin",
+                    totalSize = smallPayload.size.toLong(),
+                    streamProvider = { ByteArrayInputStream(smallPayload) },
+                    onProgress = {}
+                )
+                fail("Expected IOException when non-idempotent committing chunk drops")
+            } catch (_: IOException) {
+                // expected
+            }
+            assertEquals(1, nonIdempotentCalls.get())
+        } finally {
+            nonIdempotentServer.shutdown()
+        }
+
+        // Parallel binary chunk against a Host WITHOUT X-RokBot-Upload-Idempotent: 1 must also NOT replay
+        // once sent, because any out-of-order chunk can complete the upload.
+        val threeChunkPayload = ByteArray(5 * 1024 * 1024) { 0x55 }
+        val parallelNoIdemChunk1Calls = AtomicInteger(0)
+        val parallelNoIdemServer = MockWebServer()
+        parallelNoIdemServer.dispatcher = object : Dispatcher() {
+            override fun dispatch(request: RecordedRequest): MockResponse {
+                val url = request.requestUrl ?: return MockResponse().setResponseCode(404)
+                if (url.encodedPath == "/local/attachments/upload") {
+                    val off = url.queryParameter("offset")?.toLongOrNull() ?: -1L
+                    if (off == 0L) {
+                        return MockResponse().setResponseCode(200).setBody("{}")
+                    }
+                    if (off == 2L * 1024 * 1024) {
+                        parallelNoIdemChunk1Calls.incrementAndGet()
+                        return MockResponse().setSocketPolicy(SocketPolicy.DISCONNECT_AFTER_REQUEST)
+                    }
+                    return MockResponse().setResponseCode(200).setBody("{}")
+                }
+                return MockResponse().setResponseCode(404)
+            }
+        }
+        parallelNoIdemServer.start()
+        try {
+            val base = parallelNoIdemServer.url("/").toString().trimEnd('/')
+            seedPairedCredentials(base, "tok-pno-123456", "dev-pno")
+            val api = HostApiService(context = context, okHttpClient = OkHttpClient())
+            try {
+                api.uploadAttachmentChunked(
+                    agentId = "main",
+                    filename = "parallel-noidem.bin",
+                    totalSize = threeChunkPayload.size.toLong(),
+                    streamProvider = { ByteArrayInputStream(threeChunkPayload) },
+                    onProgress = {}
+                )
+                fail("Expected IOException when parallel chunk drops on non-idempotent host")
+            } catch (_: IOException) {
+                // expected
+            }
+            assertEquals(1, parallelNoIdemChunk1Calls.get())
+        } finally {
+            parallelNoIdemServer.shutdown()
+        }
+
+        // Binary chunk against a Host WITH X-RokBot-Upload-Idempotent: 1 CAN safely replay after drop.
+        val idempotentChunk1Calls = AtomicInteger(0)
+        val idempotentReceived = ConcurrentHashMap<Long, ByteArray>()
+        val idempotentServer = MockWebServer()
+        idempotentServer.dispatcher = object : Dispatcher() {
+            override fun dispatch(request: RecordedRequest): MockResponse {
+                val url = request.requestUrl ?: return MockResponse().setResponseCode(404)
+                if (url.encodedPath == "/local/attachments/upload") {
+                    val off = url.queryParameter("offset")?.toLongOrNull() ?: -1L
+                    if (off == 2L * 1024 * 1024 && idempotentChunk1Calls.incrementAndGet() == 1) {
+                        return MockResponse().setSocketPolicy(SocketPolicy.DISCONNECT_AFTER_REQUEST)
+                    }
+                    idempotentReceived[off] = request.body.readByteArray()
+                    val done = idempotentReceived.values.sumOf { it.size }
+                    val body = if (done >= threeChunkPayload.size) """{"committedPath":"/tmp/idem.bin"}""" else "{}"
+                    return MockResponse()
+                        .setResponseCode(200)
+                        .addHeader("X-RokBot-Upload-Idempotent", "1")
+                        .setBody(body)
+                }
+                return MockResponse().setResponseCode(404)
+            }
+        }
+        idempotentServer.start()
+        try {
+            val base = idempotentServer.url("/").toString().trimEnd('/')
+            seedPairedCredentials(base, "tok-idem-123456", "dev-idem")
+            val api = HostApiService(context = context, okHttpClient = OkHttpClient())
+            val committed = api.uploadAttachmentChunked(
+                agentId = "main",
+                filename = "parallel-idem.bin",
+                totalSize = threeChunkPayload.size.toLong(),
+                streamProvider = { ByteArrayInputStream(threeChunkPayload) },
+                onProgress = {}
+            )
+            assertEquals("/tmp/idem.bin", committed)
+            assertEquals(2, idempotentChunk1Calls.get())
+        } finally {
+            idempotentServer.shutdown()
+        }
+    }
+
+    @Test
+    fun `uploadAttachmentChunked aborts recovery if active account switches mid-upload`() = runBlocking {
+        val totalSize = 3 * 1024 * 1024 // 2 chunks (2M + 1M)
+        val payload = ByteArray(totalSize) { 0x66 }
+        val switchedHostCalls = AtomicInteger(0)
+
+        val secondHostServer = MockWebServer()
+        secondHostServer.dispatcher = object : Dispatcher() {
+            override fun dispatch(request: RecordedRequest): MockResponse {
+                switchedHostCalls.incrementAndGet()
+                return MockResponse().setResponseCode(200).setBody("""{"committedPath":"/tmp/wrong-host.bin"}""")
+            }
+        }
+        secondHostServer.start()
+
+        val firstHostServer = MockWebServer()
+        firstHostServer.start()
+        val firstHostUrl = firstHostServer.url("/").toString().trimEnd('/')
+        val secondHostUrl = secondHostServer.url("/").toString().trimEnd('/')
+
+        firstHostServer.dispatcher = object : Dispatcher() {
+            override fun dispatch(request: RecordedRequest): MockResponse {
+                val url = request.requestUrl ?: return MockResponse().setResponseCode(404)
+                if (url.encodedPath == "/local/attachments/upload") {
+                    val off = url.queryParameter("offset")?.toLongOrNull() ?: -1L
+                    if (off == 0L) {
+                        // Simulate user switching active account while upload is in flight.
+                        seedPairedCredentials(secondHostUrl, "tok-account-B", "dev-B")
+                        return MockResponse()
+                            .setResponseCode(200)
+                            .addHeader("X-RokBot-Upload-Idempotent", "1")
+                            .setBody("{}")
+                    }
+                    return MockResponse().setSocketPolicy(SocketPolicy.DISCONNECT_AFTER_REQUEST)
+                }
+                return MockResponse().setResponseCode(404)
+            }
+        }
+
+        try {
+            seedPairedCredentials(firstHostUrl, "tok-account-A", "dev-A")
+            val api = HostApiService(context = context, okHttpClient = OkHttpClient())
+            try {
+                api.uploadAttachmentChunked(
+                    agentId = "main",
+                    filename = "acct-switch.bin",
+                    totalSize = totalSize.toLong(),
+                    streamProvider = { ByteArrayInputStream(payload) },
+                    onProgress = {}
+                )
+                fail("Expected IOException when account switches mid-upload")
+            } catch (_: IOException) {
+                // expected
+            }
+            assertEquals(0, switchedHostCalls.get())
+        } finally {
+            runCatching { firstHostServer.shutdown() }
+            secondHostServer.shutdown()
+        }
+    }
+
+    @Test
+    fun `downloadStreamToFile fails over from unreachable primary url to fallbackUrl and marks direct unhealthy`() = runBlocking {
+        val fallbackServer = MockWebServer()
+        val expectedBytes = "hello-fallback-stream".toByteArray(Charsets.UTF_8)
+        fallbackServer.enqueue(
+            MockResponse()
+                .setResponseCode(200)
+                .setBody(okio.Buffer().write(expectedBytes))
+        )
+        fallbackServer.start()
+
+        val closedServer = MockWebServer()
+        closedServer.start()
+        val closedUrl = closedServer.url("/local/attachments/stream?agentId=main&path=a.txt").toString()
+        closedServer.shutdown()
+
+        try {
+            val api = HostApiService(
+                context = context,
+                okHttpClient = OkHttpClient(),
+                gatewayUrlProvider = { closedUrl.substringBefore("/local/") },
+                tokenProvider = { "tok-123456789012345678" }
+            )
+            val dest = File.createTempFile("rokbot-stream-fb-", ".txt", context.cacheDir)
+            try {
+                val fallbackUrl = fallbackServer.url("/local/attachments/stream?agentId=main&path=a.txt").toString()
+                assertFalse(TailcatManager.get().isDirectFallbackUnhealthy())
+                val ok = api.downloadStreamToFile(
+                    StreamRequestSpec(
+                        url = closedUrl,
+                        headers = mapOf("Authorization" to "Bearer tok-123456789012345678"),
+                        fallbackUrl = fallbackUrl
+                    ),
+                    dest
+                )
+                assertTrue(ok)
+                assertArrayEquals(expectedBytes, dest.readBytes())
+                assertTrue(TailcatManager.get().isDirectFallbackUnhealthy())
+                api.invalidateGatewayCache()
+            } finally {
+                dest.delete()
+            }
+        } finally {
+            fallbackServer.shutdown()
         }
     }
 }

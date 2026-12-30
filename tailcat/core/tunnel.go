@@ -389,6 +389,12 @@ var tunnelCopyPool = sync.Pool{
 }
 
 func copyBuffered(dst io.Writer, src io.Reader) (int64, error) {
+	if wt, ok := src.(io.WriterTo); ok {
+		return wt.WriteTo(dst)
+	}
+	if rf, ok := dst.(io.ReaderFrom); ok {
+		return rf.ReadFrom(src)
+	}
 	bp := tunnelCopyPool.Get().(*[]byte)
 	defer tunnelCopyPool.Put(bp)
 	return io.CopyBuffer(dst, src, *bp)
@@ -400,12 +406,12 @@ func setNoDelayIfTCP(c net.Conn) {
 	}
 }
 
-func monitorPollInterval(state, path string, relayCycles int) time.Duration {
+func monitorPollInterval(state, path string, nonDirectCycles int) time.Duration {
 	if state == "ready" && path != "direct" {
 		switch {
-		case relayCycles <= 2:
+		case nonDirectCycles >= 1 && nonDirectCycles <= 2:
 			return 2 * time.Second
-		case relayCycles <= 4:
+		case nonDirectCycles >= 3 && nonDirectCycles <= 4:
 			return 4 * time.Second
 		}
 	}
@@ -414,7 +420,7 @@ func monitorPollInterval(state, path string, relayCycles int) time.Duration {
 
 func (t *Tunnel) monitor() {
 	consecutiveFailures := 0
-	relayCycles := 0
+	nonDirectCycles := 0
 	for {
 		ctx, cancel := context.WithTimeout(t.ctx, 12*time.Second)
 		_, err := t.client.Ping(ctx)
@@ -423,13 +429,15 @@ func (t *Tunnel) monitor() {
 			consecutiveFailures = 0
 			state = "ready"
 			ping, e := t.client.DiscoPing(ctx)
-			if e == nil && ping != nil {
-				if ping.Endpoint != "" {
-					path = "direct"
-					relayCycles = 0
-				} else if ping.DERPRegionID != 0 {
+			if e == nil && ping != nil && ping.Endpoint != "" {
+				path = "direct"
+				nonDirectCycles = 0
+			} else {
+				if e == nil && ping != nil && ping.DERPRegionID != 0 {
 					path = "relay"
-					relayCycles++
+				}
+				if nonDirectCycles < 100 {
+					nonDirectCycles++
 				}
 			}
 		} else {
@@ -442,6 +450,9 @@ func (t *Tunnel) monitor() {
 		if !t.closed {
 			if err != nil && t.state.State == "ready" && consecutiveFailures < 2 {
 				// Keep "ready" across a single transient relay ping drop.
+				if t.state.Path != "direct" && nonDirectCycles < 100 {
+					nonDirectCycles++
+				}
 			} else {
 				t.state.State = state
 				t.state.Path = path
@@ -453,7 +464,7 @@ func (t *Tunnel) monitor() {
 		select {
 		case <-t.ctx.Done():
 			return
-		case <-time.After(monitorPollInterval(effectiveState, effectivePath, relayCycles)):
+		case <-time.After(monitorPollInterval(effectiveState, effectivePath, nonDirectCycles)):
 		}
 	}
 }

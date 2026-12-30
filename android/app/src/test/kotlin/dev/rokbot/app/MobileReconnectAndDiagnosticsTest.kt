@@ -362,4 +362,48 @@ class MobileReconnectAndDiagnosticsTest {
             tunnelServer.shutdown()
         }
     }
+
+    @Test
+    fun `extractTailcatRelayHint terminates on deeply nested indefinite-length CBOR`() {
+        val cbor = ByteArray(24) { idx -> if (idx < 20) 0xBF.toByte() else 0x01.toByte() }
+        val token = "tc" + java.util.Base64.getUrlEncoder().withoutPadding().encodeToString(cbor)
+        assertNull(extractTailcatRelayHint("tailcat://connect/$token?port=8000"))
+    }
+
+    @Test
+    fun `runSpeedtest stops download and upload ramp immediately after HTTP 404`() = runBlocking {
+        var dlCalls = 0
+        var ulCalls = 0
+        val server = MockWebServer()
+        server.dispatcher = object : Dispatcher() {
+            override fun dispatch(request: RecordedRequest): MockResponse {
+                return when (request.requestUrl?.encodedPath.orEmpty()) {
+                    "/local/speedtest/ping" -> MockResponse()
+                        .setResponseCode(200)
+                        .setBody("""{"ok":true}""")
+                    "/local/speedtest/download" -> {
+                        dlCalls++
+                        MockResponse().setResponseCode(404)
+                    }
+                    "/local/speedtest/upload" -> {
+                        ulCalls++
+                        MockResponse().setResponseCode(404)
+                    }
+                    else -> MockResponse().setResponseCode(404)
+                }
+            }
+        }
+        server.start()
+        try {
+            val base = server.url("/").toString().trimEnd('/')
+            val st = MobileNetworkDiagnosticsRunner.runSpeedtest(OkHttpClient(), base, "tok")
+            assertTrue(st.ok)
+            assertEquals(1, dlCalls)
+            assertEquals(1, ulCalls)
+            assertNull(st.downloadMbps)
+            assertNull(st.uploadMbps)
+        } finally {
+            server.shutdown()
+        }
+    }
 }

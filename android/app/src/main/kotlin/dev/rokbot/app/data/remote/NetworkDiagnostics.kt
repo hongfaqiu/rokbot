@@ -161,6 +161,7 @@ private fun isValidRelayHost(candidate: String): Boolean {
 private fun extractCborTextStrings(data: ByteArray): List<Pair<String?, String>> {
     val out = mutableListOf<Pair<String?, String>>()
     var pos = 0
+    var aborted = false
 
     fun readArg(ai: Int): Long? {
         if (ai < 24) return ai.toLong()
@@ -181,36 +182,62 @@ private fun extractCborTextStrings(data: ByteArray): List<Pair<String?, String>>
     }
 
     fun walk(currentKey: String?, depth: Int): String? {
-        if (depth > 16 || pos >= data.size) return null
+        if (aborted || pos >= data.size) return null
+        if (depth > 16) {
+            aborted = true
+            pos = data.size
+            return null
+        }
         val initial = data[pos++].toInt() and 0xFF
         val major = initial ushr 5
         val ai = initial and 0x1F
         if (ai == 31) {
-            // Indefinite length container
-            while (pos < data.size) {
+            // Indefinite length container (only valid for major types 2..5).
+            if (major !in 2..5) {
+                aborted = true
+                pos = data.size
+                return null
+            }
+            while (!aborted && pos < data.size) {
                 if ((data[pos].toInt() and 0xFF) == 0xFF) {
                     pos++
                     return null
                 }
+                val before = pos
                 if (major == 5) {
                     val k = walk(null, depth + 1)
+                    if (aborted || pos >= data.size) break
                     walk(k, depth + 1)
                 } else {
                     walk(null, depth + 1)
                 }
+                if (pos <= before) {
+                    aborted = true
+                    pos = data.size
+                    return null
+                }
             }
             return null
         }
-        val arg = readArg(ai) ?: return null
+        val arg = readArg(ai) ?: run {
+            aborted = true
+            pos = data.size
+            return null
+        }
         return when (major) {
             0, 1, 7 -> null
             2 -> {
-                val len = arg.coerceIn(0L, (data.size - pos).toLong()).toInt()
-                pos += len
+                if (arg < 0L || arg > (data.size - pos).toLong()) {
+                    aborted = true
+                    pos = data.size
+                    return null
+                }
+                pos += arg.toInt()
                 null
             }
             3 -> {
                 if (arg < 0L || arg > (data.size - pos).toLong()) {
+                    aborted = true
                     pos = data.size
                     return null
                 }
@@ -227,6 +254,7 @@ private fun extractCborTextStrings(data: ByteArray): List<Pair<String?, String>>
             4 -> {
                 val count = arg.coerceAtMost(256L).toInt()
                 for (i in 0 until count) {
+                    if (aborted || pos >= data.size) break
                     walk(null, depth + 1)
                 }
                 null
@@ -234,7 +262,9 @@ private fun extractCborTextStrings(data: ByteArray): List<Pair<String?, String>>
             5 -> {
                 val count = arg.coerceAtMost(256L).toInt()
                 for (i in 0 until count) {
+                    if (aborted || pos >= data.size) break
                     val k = walk(null, depth + 1)
+                    if (aborted || pos >= data.size) break
                     walk(k, depth + 1)
                 }
                 null
@@ -659,14 +689,14 @@ object MobileNetworkDiagnosticsRunner {
         // Download (512 KiB -> 2 MiB ramp so TCP slow-start does not underreport high-BDP paths)
         var downloadMbps: Double? = null
         for (dlTargetBytes in intArrayOf(512 * 1024, 2 * 1024 * 1024)) {
-            val stepOk = runCatching {
+            val shouldStop = runCatching {
                 val dlStart = System.nanoTime()
                 val dlReq = addAuth(
                     Request.Builder().url("$base/local/speedtest/download?bytes=$dlTargetBytes").get(),
                     token
                 ).build()
                 xferClient.newCall(dlReq).execute().use { resp ->
-                    if (!resp.isSuccessful) return@use false
+                    if (!resp.isSuccessful) return@use true
                     val bytes = resp.body?.byteStream()?.use { input ->
                         val buf = ByteArray(32 * 1024)
                         var total = 0L
@@ -684,13 +714,13 @@ object MobileNetworkDiagnosticsRunner {
                     elapsedMs >= 1_200L || bytes < dlTargetBytes
                 }
             }.getOrDefault(true)
-            if (stepOk) break
+            if (shouldStop) break
         }
 
         // Upload (256 KiB -> 1 MiB ramp)
         var uploadMbps: Double? = null
         for (ulSize in intArrayOf(256 * 1024, 1024 * 1024)) {
-            val stepOk = runCatching {
+            val shouldStop = runCatching {
                 val payload = ByteArray(ulSize) { 0x5A }
                 val ulStart = System.nanoTime()
                 val ulReq = addAuth(
@@ -700,13 +730,13 @@ object MobileNetworkDiagnosticsRunner {
                     token
                 ).build()
                 xferClient.newCall(ulReq).execute().use { resp ->
-                    if (!resp.isSuccessful) return@use false
+                    if (!resp.isSuccessful) return@use true
                     val elapsedMs = max(1L, (System.nanoTime() - ulStart) / 1_000_000L)
                     uploadMbps = roundMbps(ulSize.toLong(), elapsedMs)
                     elapsedMs >= 1_200L
                 }
             }.getOrDefault(true)
-            if (stepOk) break
+            if (shouldStop) break
         }
 
         SpeedtestReport(
