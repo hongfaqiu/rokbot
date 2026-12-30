@@ -9,6 +9,7 @@ import {
   downloadHostBundle,
   findNativeHostEntry,
   logFile,
+  probeHealthOnce,
   runNativeHostSubcommand,
   startNativeHost,
   stopNativeHost,
@@ -708,7 +709,11 @@ export async function main(argv = process.argv.slice(2)) {
         out(`[up] Docker 服务已启动：${ctx.origin}/admin/`);
       } else {
         const r = await startNativeHost(ctx.home, ctx.state || {}, { onProgress: (m) => out(`[up] ${m}`) });
-        out(`[up] Host 已运行：${r.origin}/admin/ (PID ${r.pid})`);
+        if (r.alreadyRunning && !r.pid) {
+          out(`[up] Host 已在运行：${r.origin}/admin/（未找到有效 host.pid，可能由自更新或外部方式启动）`);
+        } else {
+          out(`[up] Host 已运行：${r.origin}/admin/ (PID ${r.pid})`);
+        }
         if (values.open) openBrowser(`${r.origin}/admin/`);
       }
       return 0;
@@ -736,8 +741,21 @@ export async function main(argv = process.argv.slice(2)) {
         if (upRes.status !== 0) fail(upRes.stderr || upRes.stdout || 'docker compose up 失败');
         out(`[restart] Docker 服务已重启：${ctx.origin}/admin/`);
       } else {
+        const prevHealth = await probeHealthOnce(ctx.origin, { timeoutMs: 800 });
+        const prevBootId = prevHealth?.bootId || null;
         await stopNativeHost(ctx.home);
+        const stillAlive = await probeHealthOnce(ctx.origin, { timeoutMs: 800 });
+        if (stillAlive && (!prevBootId || !stillAlive.bootId || stillAlive.bootId === prevBootId)) {
+          fail(
+            `旧 Host 进程仍在监听 ${ctx.origin}（host.pid 已过期或缺失），未执行重启。请先手动停止现有 Host 进程后再运行 \`rokbot up\`。`,
+          );
+        }
         const r = await startNativeHost(ctx.home, ctx.state || {}, { onProgress: (m) => out(`[restart] ${m}`) });
+        if (r.alreadyRunning || (prevBootId && r.health?.bootId && r.health.bootId === prevBootId)) {
+          fail(
+            `未能完成重启：${ctx.origin} 上的原 Host 实例仍在运行（bootId 未变化），请先手动停止现有 Host 进程后再运行 \`rokbot up\`。`,
+          );
+        }
         out(`[restart] Host 已重启：${r.origin}/admin/ (PID ${r.pid})`);
       }
       return 0;

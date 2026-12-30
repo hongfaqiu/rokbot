@@ -36,6 +36,7 @@ export function prepareStepRequest(deps: StepRequestDeps, params: ToolInteractio
   routeSnapshot: TurnRouteSnapshot;
   lastStepWasCuaVisual: boolean;
   dualBrainEnabled: boolean;
+  dedupeHiddenReplies?: boolean;
   turnOpts?: TurnOptions;
   shareParentPrefixForAutomation?: boolean;
   stepSignal: AbortSignal;
@@ -136,7 +137,7 @@ export function prepareStepRequest(deps: StepRequestDeps, params: ToolInteractio
     : new Set(allPermittedTools.map((t) => t.name));
   const stepTools = createStepTools(deps.tools, {
     speaker, userId, convId, requestId, author, dualBrainEnabled,
-    isHiddenTurn: Boolean(params.turnOpts?.hiddenPrompt),
+    isHiddenTurn: params.dedupeHiddenReplies ?? Boolean(params.turnOpts?.hiddenPrompt),
     offeredTools, offeredToolNames, stepSignal,
     modelSupportsVision: visionKey,
     proactiveTurn: isProactiveTurn,

@@ -386,23 +386,30 @@ export function toAgentSummary(self: AgentStore, rec: AgentRecord, slimAvatar = 
     const planStatus = typeof ap.planStatus === 'string' ? ap.planStatus : '';
     const goalStatus = typeof ap.goalStatus === 'string' ? ap.goalStatus : '';
     const hasLiveStep = Boolean(rec.isRunning && ap.liveStep && typeof ap.liveStep === 'object');
+    const hasRetryStep = Boolean(rec.isRunning && ap.retryStep && typeof ap.retryStep === 'object');
     const hasPlanSignal = planStatus === 'awaiting_approval' || planStatus === 'planning';
     const hasGoalSignal = goalStatus === 'active' || goalStatus === 'blocked';
+    const hasAwaitingUserSignal = rec.awaitingUserResponse != null;
     const hasAnySignal =
       open > 0 ||
       blocked > 0 ||
       liveWorkers > 0 ||
       liveJobs > 0 ||
       hasLiveStep ||
+      hasRetryStep ||
       pendingApprovals > 0 ||
       hasPlanSignal ||
-      hasGoalSignal;
+      hasGoalSignal ||
+      hasAwaitingUserSignal;
     if (!hasAnySignal) {
       activeProgress = null;
     } else {
       let next: Record<string, unknown> = { ...ap };
       if (!rec.isRunning && next.liveStep !== undefined) {
         delete next.liveStep;
+      }
+      if (!rec.isRunning && next.retryStep !== undefined) {
+        delete next.retryStep;
       }
       const totalBg = liveWorkers + liveJobs;
       const nextLane: 'main' | 'worker' | 'hybrid' | undefined =
@@ -411,7 +418,7 @@ export function toAgentSummary(self: AgentStore, rec: AgentRecord, slimAvatar = 
         next = {
           ...next,
           phase:
-            pendingApprovals > 0 || planStatus === 'awaiting_approval' || goalStatus === 'blocked' || blocked > 0
+            pendingApprovals > 0 || planStatus === 'awaiting_approval' || goalStatus === 'blocked' || blocked > 0 || hasAwaitingUserSignal
               ? 'blocked'
               : open > 0 || hasGoalSignal || hasPlanSignal
                 ? 'waiting'

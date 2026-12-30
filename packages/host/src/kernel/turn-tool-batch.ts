@@ -73,6 +73,28 @@ type ToolOutcomePayload =
 
 export type TurnToolResult = ToolBatchResult<ToolOutcomePayload>;
 
+type LiveGroupToolEntry = {
+  ownerTag: string;
+  stepIndex: number;
+  toolName: string;
+  detail?: string;
+  title: string;
+  semanticLabel: string;
+  startedAtMs: number;
+};
+
+// Keyed on shared HostDatabase instance so per-speaker deps wrappers share concurrent group state
+const ACTIVE_GROUP_TOOL_BATCHES = new WeakMap<object, Map<string, Map<string, LiveGroupToolEntry>>>();
+
+function getGroupBatchesForDb(db: object): Map<string, Map<string, LiveGroupToolEntry>> {
+  let map = ACTIVE_GROUP_TOOL_BATCHES.get(db);
+  if (!map) {
+    map = new Map();
+    ACTIVE_GROUP_TOOL_BATCHES.set(db, map);
+  }
+  return map;
+}
+
 /**
  * One assistant batch. Keep the generation wait in the caller's try/finally:
  * a pivot can release that wait while a non-cooperative tool is still settling.
@@ -104,6 +126,71 @@ export function createTurnToolBatch(deps: TurnToolBatchDeps, step: ToolStep) {
     turn.assertLive();
     stepSignal.throwIfAborted();
   };
+
+  const groupBatches = getGroupBatchesForDb(deps.db as object);
+  const batchOwnerTag = `batch:${speaker.id}:${requestId}:${turnState.stepIndex}`;
+
+  function clearGroupCallEntries(removedKeys: ReadonlySet<string>): void {
+    if (steerHandle || !deps.db.db.open || removedKeys.size === 0) return;
+    const convMap = groupBatches.get(convId);
+    let removedAny = false;
+    if (convMap) {
+      for (const k of removedKeys) {
+        if (convMap.delete(k)) removedAny = true;
+      }
+      if (convMap.size === 0) groupBatches.delete(convId);
+    }
+    const remainingSibling = convMap && convMap.size > 0
+      ? Array.from(convMap.values()).pop()
+      : undefined;
+    const cur = deps.db.getAgentRecord(convId);
+    const curAp =
+      cur?.activeProgress && typeof cur.activeProgress === 'object'
+        ? (cur.activeProgress as Record<string, unknown>)
+        : null;
+    const curLive = curAp?.liveStep as { ownerTag?: unknown } | undefined;
+    const curOwnerTag = typeof curLive?.ownerTag === 'string' ? curLive.ownerTag : '';
+    const ownedCurrent = curOwnerTag ? removedKeys.has(curOwnerTag) : false;
+    if (!removedAny && !ownedCurrent) return;
+    if (remainingSibling) {
+      if (curAp && (ownedCurrent || !curLive)) {
+        const promotedAp = {
+          ...curAp,
+          currentStep: remainingSibling.semanticLabel,
+          liveStep: {
+            ownerTag: remainingSibling.ownerTag,
+            stepIndex: remainingSibling.stepIndex,
+            toolName: remainingSibling.toolName,
+            ...(remainingSibling.detail ? { detail: remainingSibling.detail } : {}),
+            startedAtMs: remainingSibling.startedAtMs,
+          },
+        };
+        deps.db.updateAgentFields(convId, { activeProgress: promotedAp });
+        const recomputed = deps.db.recomputeActiveProgress(convId);
+        const latest = deps.db.getAgentRecord(convId);
+        if (latest && recomputed !== undefined) {
+          deps.bus.publish(
+            'agent-upserted',
+            { agent: deps.db.toAgentSummary(latest, false) },
+            { ownerUserId: conversation.ownerUserId, agentId: convId },
+          );
+        }
+      }
+    } else if (ownedCurrent && curAp) {
+      const cleaned = { ...curAp };
+      delete cleaned.liveStep;
+      deps.db.updateAgentFields(convId, { activeProgress: cleaned });
+      deps.db.recomputeActiveProgress(convId);
+      const latest = deps.db.getAgentRecord(convId);
+      if (latest) {
+        deps.bus.publish(
+          'agent-upserted',
+          { agent: deps.db.toAgentSummary(latest, false) },
+          { ownerUserId: conversation.ownerUserId, agentId: convId },
+        );
+      }
+    }
+  }
 
   function publishActiveProgress(tc: ToolCall, toolDetail: string, semanticLabel: string): void {
     const curForProg = deps.db.getAgentRecord(convId);
@@ -147,6 +234,30 @@ export function createTurnToolBatch(deps: TurnToolBatchDeps, step: ToolStep) {
         turnTaskIntent ||
         (prevTitle && !GENERIC_TITLES.has(prevTitle) ? prevTitle : '') ||
         semanticLabel;
+      const callKey = `${batchOwnerTag}:${tc.id}`;
+      const nextLiveStep = {
+        ...(!steerHandle ? { ownerTag: callKey } : {}),
+        stepIndex: turnState.stepIndex + 1,
+        toolName: tc.name,
+        ...(toolDetail ? { detail: toolDetail } : {}),
+        startedAtMs: Date.now(),
+      };
+      if (!steerHandle) {
+        let convMap = groupBatches.get(convId);
+        if (!convMap) {
+          convMap = new Map();
+          groupBatches.set(convId, convMap);
+        }
+        convMap.set(callKey, {
+          ownerTag: callKey,
+          stepIndex: nextLiveStep.stepIndex,
+          toolName: tc.name,
+          ...(toolDetail ? { detail: toolDetail } : {}),
+          title: resolvedTitle,
+          semanticLabel,
+          startedAtMs: nextLiveStep.startedAtMs,
+        });
+      }
       const nextAp = {
         ...prevAp,
         phase: prevKind === 'needs_you' ? 'blocked' : 'working',
@@ -157,12 +268,7 @@ export function createTurnToolBatch(deps: TurnToolBatchDeps, step: ToolStep) {
         title: resolvedTitle,
         currentStep: semanticLabel,
         summary: resolvedTitle || semanticLabel,
-        liveStep: {
-          stepIndex: turnState.stepIndex + 1,
-          toolName: tc.name,
-          ...(toolDetail ? { detail: toolDetail } : {}),
-          startedAtMs: Date.now(),
-        },
+        liveStep: nextLiveStep,
       };
       const updatedProg = deps.db.updateAgentFields(convId, { activeProgress: nextAp });
       if (updatedProg) {
@@ -412,6 +518,8 @@ export function createTurnToolBatch(deps: TurnToolBatchDeps, step: ToolStep) {
         stepSignal.removeEventListener('abort', onStepAbort);
         if (steerHandle) {
           deps.turnSteer.clearActiveTool(convId, steerHandle, tc.id);
+        } else {
+          clearGroupCallEntries(new Set([`${batchOwnerTag}:${tc.id}`]));
         }
       }
       return {
@@ -586,6 +694,9 @@ export function createTurnToolBatch(deps: TurnToolBatchDeps, step: ToolStep) {
     dispose() {
       stepTools.discardAll();
       for (const tc of toolCalls) releaseOrder(tc.id);
+      if (!steerHandle) {
+        clearGroupCallEntries(new Set(toolCalls.map((tc) => `${batchOwnerTag}:${tc.id}`)));
+      }
     },
     pause(result: Extract<TurnToolResult, { paused: true }>) {
       pauseToolBatch(deps, step, result, journalTurnId, pendingApprovalMetaById);

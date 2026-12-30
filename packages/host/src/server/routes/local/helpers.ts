@@ -157,6 +157,7 @@ export function sanitizeUserVoiceText(raw: string): string {
     .replace(/\s+/g, ' ')
     .trim();
   if (!cleaned) return '';
+  if (/^\[\s*["'{]/.test(cleaned) || /^[{[\]},]+$/.test(cleaned) || /",\s*$/.test(cleaned)) return '';
   if (!isUserVoiceHabitCandidate(cleaned)) return '';
   return cleaned;
 }
@@ -389,7 +390,12 @@ export function getUserSuggestionsSettings(db: HostDatabase, userId: string): {
 
 export function parseSuggestionArray(raw: string): string[] {
   const cleanedRaw = raw.trim();
-  const match = /\[[\s\S]*\]/.exec(cleanedRaw);
+  const unfenced = cleanedRaw
+    .replace(/^```(?:json)?\s*\r?\n?/i, '')
+    .replace(/\r?\n?```\s*$/i, '')
+    .trim();
+  const looksLikeJson = /^[\[{]/.test(unfenced) || /\[\s*["']/.test(unfenced);
+  const match = /\[[\s\S]*\]/.exec(unfenced);
   const candidates: string[] = [];
   if (match) {
     try {
@@ -401,11 +407,11 @@ export function parseSuggestionArray(raw: string): string[] {
         }
       }
     } catch {
-      // fall through to line-by-line fallback
+      if (looksLikeJson) return [];
     }
   }
-  if (candidates.length === 0 && cleanedRaw) {
-    for (const line of cleanedRaw.split(/\r?\n/)) {
+  if (candidates.length === 0 && unfenced && !looksLikeJson) {
+    for (const line of unfenced.split(/\r?\n/)) {
       const s = sanitizeUserVoiceText(line);
       if (s) candidates.push(s);
     }

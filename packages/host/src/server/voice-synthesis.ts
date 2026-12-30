@@ -11,17 +11,305 @@ import {
 
 export const SAMPLE_RATE = 24_000;
 
+/** Replace Markdown `[label](url-or-path)` links in strict bounded O(N) time without backtracking. */
+function stripMarkdownLinksLinear(text: string): string {
+  const chunks: string[] = [];
+  let plainStart = 0;
+  let i = 0;
+  const n = text.length;
+  let noMoreCloseBracket = false;
+  let noMoreCloseParenAfter = n;
+  while (i < n) {
+    const isImageStart = text[i] === '!' && i + 1 < n && text[i + 1] === '[';
+    const bracketPos = isImageStart ? i + 1 : text[i] === '[' ? i : -1;
+    if (bracketPos >= 0 && !noMoreCloseBracket) {
+      let closeBracket = -1;
+      let bDepth = 1;
+      for (let bi = bracketPos + 1; bi < n; bi++) {
+        const ch = text[bi]!;
+        if (ch === '\\') {
+          bi++;
+          continue;
+        }
+        if (ch === '[') bDepth++;
+        else if (ch === ']') {
+          bDepth--;
+          if (bDepth === 0) {
+            closeBracket = bi;
+            break;
+          }
+        }
+      }
+      if (closeBracket < 0) {
+        noMoreCloseBracket = true;
+      } else if (closeBracket >= bracketPos + 1 && closeBracket + 1 < n && text[closeBracket + 1] === '(') {
+        let p = closeBracket + 2;
+        const limit = n;
+        while (p < limit && (text[p] === ' ' || text[p] === '\t')) p++;
+        let target: string | null = null;
+        let usedAngleOrTitle = false;
+        if (p < limit && text[p] === '<') {
+          let gt = p + 1;
+          let esc = false;
+          while (gt < limit) {
+            if (esc) {
+              esc = false;
+              gt++;
+              continue;
+            }
+            if (text[gt] === '\\') {
+              esc = true;
+              gt++;
+              continue;
+            }
+            if (text[gt] === '>') break;
+            gt++;
+          }
+          if (gt < limit && text[gt] === '>') {
+            usedAngleOrTitle = true;
+            let afterGt = gt + 1;
+            let titleQuote: string | null = null;
+            let escTitle = false;
+            while (afterGt < limit) {
+              const ch = text[afterGt]!;
+              if (titleQuote) {
+                usedAngleOrTitle = true;
+                if (escTitle) escTitle = false;
+                else if (ch === '\\') escTitle = true;
+                else if (ch === titleQuote) titleQuote = null;
+                afterGt++;
+                continue;
+              }
+              if ((ch === '"' || ch === "'") && afterGt > gt + 1 && /\s/.test(text[afterGt - 1]!)) {
+                titleQuote = ch;
+                afterGt++;
+                continue;
+              }
+              if (ch === ')') break;
+              afterGt++;
+            }
+            if (afterGt < limit && text[afterGt] === ')' && !titleQuote) {
+              target = text.slice(p + 1, gt).trim();
+              p = afterGt + 1;
+            }
+          }
+        }
+        if (target === null && p < noMoreCloseParenAfter) {
+          p = closeBracket + 2;
+          let depth = 1;
+          let esc = false;
+          let quote: string | null = null;
+          while (p < limit && depth > 0) {
+            const ch = text[p]!;
+            if (esc) {
+              esc = false;
+              p++;
+              continue;
+            }
+            if (ch === '\\') {
+              esc = true;
+              p++;
+              continue;
+            }
+            if (quote) {
+              usedAngleOrTitle = true;
+              if (ch === quote) quote = null;
+              p++;
+              continue;
+            }
+            if ((ch === '"' || ch === "'") && p > closeBracket + 2 && /\s/.test(text[p - 1]!)) {
+              quote = ch;
+            } else if (ch === '(') {
+              depth++;
+            } else if (ch === ')') {
+              depth--;
+            }
+            p++;
+          }
+          if (depth === 0) {
+            const rawTarget = text.slice(closeBracket + 2, p - 1).trim();
+            if (rawTarget.startsWith('<') && rawTarget.endsWith('>') && rawTarget.length >= 2) {
+              usedAngleOrTitle = true;
+              target = rawTarget.slice(1, -1).trim();
+            } else {
+              target = rawTarget;
+            }
+          } else {
+            noMoreCloseParenAfter = closeBracket + 2;
+          }
+        }
+        if (target !== null) {
+          const rawLabel = text.slice(bracketPos + 1, closeBracket);
+          const label = rawLabel.includes('](') || rawLabel.includes('[') ? stripMarkdownLinksLinear(rawLabel) : rawLabel;
+          if (
+            isImageStart ||
+            usedAngleOrTitle ||
+            /^(?:[a-z][a-z0-9+.-]*:|\/|\.\.?\/|#)|[/@]/i.test(target) ||
+            /\.[a-z0-9]{1,8}(?:[?#\s]|$)/i.test(target)
+          ) {
+            if (i > plainStart) chunks.push(text.slice(plainStart, i));
+            if (label) chunks.push(label);
+            plainStart = p;
+            i = p;
+            continue;
+          }
+        }
+      }
+    }
+    i++;
+  }
+  if (plainStart === 0) return text;
+  if (plainStart < n) chunks.push(text.slice(plainStart));
+  return chunks.join('');
+}
+
+const LEFT_UNDERSCORE_DELIM_RE = /[\s([{"'.,!?;:\u3000-\u303f\uff00-\uffef]/;
+const RIGHT_UNDERSCORE_DELIM_RE = /[\s)\]}"'.,!?;:\u3000-\u303f\uff00-\uffef]/;
+
+function stripPairedUnderscoreMarker(text: string, markerLen: 1 | 2): string {
+  const n = text.length;
+  let openIdx = -1;
+  let out = '';
+  let copiedUpTo = 0;
+  let i = 0;
+  while (i < n) {
+    const ch = text[i]!;
+    if (ch === '\n' || ch === '\r') {
+      openIdx = -1;
+      i++;
+      continue;
+    }
+    if (ch !== '_') {
+      i++;
+      continue;
+    }
+    let runEnd = i + 1;
+    while (runEnd < n && text[runEnd] === '_') runEnd++;
+    if (runEnd - i !== markerLen) {
+      // Allow trailing emphasis markers to consume the outer `markerLen` underscores (e.g., `__@QA___` -> `@QA_`)
+      if (openIdx !== -1 && runEnd - i > markerLen) {
+        const closeStart = runEnd - markerLen;
+        const closeBefore = text[closeStart - 1] ?? '';
+        const after = runEnd < n ? text[runEnd]! : '';
+        if (
+          closeStart > openIdx + markerLen &&
+          !/\s/.test(closeBefore) &&
+          (after === '' || RIGHT_UNDERSCORE_DELIM_RE.test(after))
+        ) {
+          out += text.slice(copiedUpTo, openIdx);
+          out += text.slice(openIdx + markerLen, closeStart);
+          copiedUpTo = runEnd;
+          openIdx = -1;
+        }
+      }
+      i = runEnd;
+      continue;
+    }
+    const before = i > 0 ? text[i - 1]! : '';
+    const after = runEnd < n ? text[runEnd]! : '';
+    if (
+      openIdx !== -1 &&
+      i > openIdx + markerLen &&
+      !/\s/.test(before) &&
+      (after === '' || RIGHT_UNDERSCORE_DELIM_RE.test(after))
+    ) {
+      out += text.slice(copiedUpTo, openIdx);
+      out += text.slice(openIdx + markerLen, i);
+      copiedUpTo = runEnd;
+      openIdx = -1;
+      i = runEnd;
+      continue;
+    }
+    if (
+      openIdx === -1 &&
+      (before === '' || LEFT_UNDERSCORE_DELIM_RE.test(before)) &&
+      after !== '' &&
+      !/\s/.test(after)
+    ) {
+      openIdx = i;
+    }
+    i = runEnd;
+  }
+  if (copiedUpTo === 0) return text;
+  return out + text.slice(copiedUpTo);
+}
+
+function findEarliestProseCommaInUrl(rawUrl: string): number {
+  const queryIdx = rawUrl.indexOf('?');
+  const hashIdx = rawUrl.indexOf('#');
+  const urlMetaCut = Math.min(
+    queryIdx >= 0 ? queryIdx : rawUrl.length,
+    hashIdx >= 0 ? hashIdx : rawUrl.length,
+  );
+  // Any `?query` or `#fragment` content inside `rawUrl` belongs to the URL (unless a lone `?` ends sentence)
+  if (urlMetaCut < rawUrl.length - 1) return -1;
+  let end = rawUrl.length;
+  while (end > 0 && '.,;:!?)]'.includes(rawUrl[end - 1]!)) end--;
+  if (urlMetaCut < rawUrl.length && end > urlMetaCut) return -1;
+
+  // Walk commas strictly right-to-left once: O(rawUrl.length) worst case
+  let earliest = -1;
+  let pos = end;
+  while (pos > 0) {
+    const commaIdx = rawUrl.lastIndexOf(',', pos - 1);
+    if (commaIdx < 0) break;
+    let tokStart = commaIdx + 1;
+    let tokEnd = pos;
+    while (tokStart < tokEnd && (rawUrl[tokStart] === '*' || rawUrl[tokStart] === '_' || rawUrl[tokStart] === '`')) tokStart++;
+    while (tokEnd > tokStart && (rawUrl[tokEnd - 1] === '*' || rawUrl[tokEnd - 1] === '_' || rawUrl[tokEnd - 1] === '`')) tokEnd--;
+    if (tokStart >= tokEnd || rawUrl[tokStart] !== '@') break;
+    let valid = tokEnd > tokStart + 1;
+    for (let k = tokStart + 1; k < tokEnd; k++) {
+      const ch = rawUrl[k]!;
+      const code = ch.charCodeAt(0);
+      const isOk =
+        (code >= 48 && code <= 57) ||
+        (code >= 65 && code <= 90) ||
+        (code >= 97 && code <= 122) ||
+        ch === '_' ||
+        ch === '.' ||
+        ch === '-' ||
+        (code >= 0x4e00 && code <= 0x9fff);
+      if (!isOk) {
+        valid = false;
+        break;
+      }
+    }
+    if (!valid) break;
+    earliest = commaIdx;
+    pos = commaIdx;
+  }
+  return earliest;
+}
+
+function normalizeSpeechText(text: string, opts?: { preserveMentionUnderscores?: boolean }): string {
+  const withoutLinks = stripMarkdownLinksLinear(text.replace(/```[\s\S]*?```/g, ' '));
+  const withoutMarkup = withoutLinks
+    .replace(/<https?:\/\/[^><\s]+>/gi, '')
+    // Only stop bare URLs at whitespace, brackets/quotes, or actual CJK sentence punctuation (so full-width letters like `?q=ＴＥＳＴ&reviewer=@Beta` stay inside the URL)
+    .replace(/https?:\/\/[^\s<>"`\u3000\u3001\u3002\uff01\uff08\uff09\uff0c\uff1a\uff1b\uff1f\u300c\u300d\u300e\u300f\u300a\u300b\u3010\u3011]+/gi, (rawUrl) => {
+      const commaIdx = findEarliestProseCommaInUrl(rawUrl);
+      return commaIdx >= 0 ? rawUrl.slice(commaIdx) : '';
+    })
+    .replace(/(^|\n)[ \t]{0,3}#{1,6}[ \t]+/g, '$1')
+    .replace(/(^|\n)[ \t]*>[ \t]?/g, '$1');
+  const cleanedMarks = opts?.preserveMentionUnderscores
+    ? stripPairedUnderscoreMarker(
+        stripPairedUnderscoreMarker(withoutMarkup.replace(/[*~`]+/g, ''), 2),
+        1,
+      )
+    : withoutMarkup.replace(/[*_~`]+/g, '');
+  return cleanedMarks.replace(/\s+/g, ' ').trim();
+}
+
 /** Strip markdown formatting and raw URLs so TTS reads crisp spoken text. */
 export function stripMarkdownForSpeech(text: string): string {
-  return text
-    .replace(/```[\s\S]*?```/g, ' ')
-    .replace(/\[([^\]]+)\]\((https?:\/\/[^)\s]+)\)/g, '$1')
-    .replace(/https?:\/\/\S+/g, '')
-    .replace(/(^|\n)\s{0,3}#{1,6}\s+/g, '$1')
-    .replace(/(^|\n)\s*>\s?/g, '$1')
-    .replace(/[*_~`]+/g, '')
-    .replace(/\s+/g, ' ')
-    .trim();
+  return normalizeSpeechText(text);
+}
+
+/** Normalize markdown/URLs for voice-note routing while preserving underscored @mentions. */
+export function extractSpeechRoutingText(text: string): string {
+  return normalizeSpeechText(text, { preserveMentionUnderscores: true });
 }
 
 export interface NormalizedVoicePreference {

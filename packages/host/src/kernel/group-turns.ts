@@ -186,14 +186,17 @@ export class GroupTurns {
           agg.cacheRead = (agg.cacheRead ?? 0) + (u.cacheRead ?? 0);
           agg.reasoning = (agg.reasoning ?? 0) + (u.reasoning ?? 0);
 
-          // Every post counts: a member may hand over first and add a remark after it.
-          const texts = batchPosts
-            .filter((post) => post.authorId === speaker.id && !isSilentGroupReply(post.text))
-            .map((post) => post.text);
-          if (texts.length === 0) continue;
-          totalPosts += texts.length;
+          // Every post counts: a member may deliver an attachment or hand over and add a remark.
+          const speakerPosts = batchPosts.filter(
+            (post) => post.authorId === speaker.id && (!isSilentGroupReply(post.text) || Boolean(post.hasAttachments)),
+          );
+          if (speakerPosts.length === 0) continue;
+          totalPosts += speakerPosts.length;
 
-          const followUps = this.deps.groupOrchestrator.extractFollowUpMentions(group, speaker.id, texts.join('\n'), hop);
+          const authoredTexts = speakerPosts.map((post) => post.text).filter((t) => !isSilentGroupReply(t));
+          const followUps = authoredTexts.length > 0
+            ? this.deps.groupOrchestrator.extractFollowUpMentions(group, speaker.id, authoredTexts.join('\n'), hop)
+            : [];
           for (const nextSpeaker of followUps) {
             // A member whose turn in this wave is still to come reads the message there.
             if (notStarted.has(nextSpeaker.id)) continue;

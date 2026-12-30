@@ -1,5 +1,7 @@
+import path from 'node:path';
 import { HostLocalBoxClient, type BoxClientLike } from '../../box/host-local-box.js';
 import { detectHostSecretScanCommand, resolveHostSandboxMode } from '../../box/os-sandbox.js';
+import { isBoxVisionImageExtension, isRichDocumentExtension } from '../../util/doc-extract.js';
 import { getDecryptedEnvForAgent } from '../../storage/vault.js';
 import { uuid } from '../../util/ids.js';
 import { scrubSecrets } from '../../util/vault-crypto.js';
@@ -54,6 +56,21 @@ async function readState(client: HostLocalBoxClient, target: string, limit: numb
   try {
     const chunk = await client.readFileChunk(target, 0, limit, true);
     if (!chunk.eof || chunk.size > limit) {
+      const ext = path.extname(target).toLowerCase();
+      const headBuf = typeof chunk.data === 'string' && chunk.data ? Buffer.from(chunk.data, 'base64').subarray(0, 32) : Buffer.alloc(0);
+      const classErr = classifyBinaryFormatError(ext, headBuf);
+      if (classErr) {
+        if (ext && isBoxVisionImageExtension(ext)) {
+          throw new BatchError(`Image file exceeds ${limit / READ_BYTES} MiB batch limit; use box_read_file to inspect it.`);
+        }
+        if ((headBuf.length >= 5 && headBuf.subarray(0, 5).toString('latin1') === '%PDF-') || (ext && isRichDocumentExtension(ext))) {
+          throw new BatchError(`Document exceeds ${limit / READ_BYTES} MiB batch limit; use doc_extract_text with the attachment host path from ListAttachments.path.`);
+        }
+        if (['.mp3', '.wav', '.m4a', '.ogg', '.opus', '.flac', '.aac', '.mp4', '.mov', '.mkv'].includes(ext)) {
+          throw new BatchError(`Audio/media file exceeds ${limit / READ_BYTES} MiB batch limit; use TranscribeAudio with the attachment host path from ListAttachments.path.`);
+        }
+        throw new BatchError(`Binary file exceeds ${limit / READ_BYTES} MiB batch limit.`);
+      }
       const hint = limit === READ_BYTES ? ' Search with box_grep or use box_read_file with byte offsets.' : '';
       throw new BatchError(`File exceeds ${limit / READ_BYTES} MiB batch limit.${hint}`);
     }
@@ -70,10 +87,48 @@ async function readState(client: HostLocalBoxClient, target: string, limit: numb
   }
 }
 
-function safeContent(data: Buffer, secrets: readonly string[]) {
+function classifyBinaryFormatError(ext: string, data: Buffer): BatchError | null {
+  const isPdfMagic = data.length >= 5 && data.subarray(0, 5).toString('latin1') === '%PDF-';
+  const isZipMagic =
+    data.length >= 4 &&
+    data[0] === 0x50 &&
+    data[1] === 0x4b &&
+    ((data[2] === 0x03 && data[3] === 0x04) || (data[2] === 0x05 && data[3] === 0x06) || (data[2] === 0x07 && data[3] === 0x08));
+  const isSqliteMagic = data.length >= 16 && data.subarray(0, 16).toString('latin1') === 'SQLite format 3\0';
+  if (ext && isBoxVisionImageExtension(ext)) {
+    return new BatchError('Expected a UTF-8 text file; use box_read_file to inspect PNG, JPEG, WebP, or GIF image files');
+  }
+  if (['.heic', '.avif', '.bmp', '.tiff', '.tif', '.ico'].includes(ext)) {
+    return new BatchError('Expected a UTF-8 text file; convert unsupported image formats (.heic/.avif/.bmp) to PNG or JPEG before inspecting with box_read_file');
+  }
+  if (isPdfMagic || (ext && isRichDocumentExtension(ext))) {
+    return new BatchError('Expected a UTF-8 text file; for uploaded documents use doc_extract_text with the attachment host path from ListAttachments.path');
+  }
+  if (['.mp3', '.wav', '.m4a', '.ogg', '.opus', '.flac', '.aac', '.mp4', '.mov', '.mkv'].includes(ext)) {
+    return new BatchError('Expected a UTF-8 text file; for uploaded audio use TranscribeAudio with the attachment host path from ListAttachments.path');
+  }
+  if (isSqliteMagic || ['.sqlite', '.db', '.zip', '.tar', '.gz', '.tgz', '.bz2', '.xz', '.7z', '.bin', '.exe', '.dmg'].includes(ext) || isZipMagic) {
+    return new BatchError('Expected a UTF-8 text file, but received a binary/archive file');
+  }
+  return null;
+}
+
+function safeContent(data: Buffer, secrets: readonly string[], fileName?: string) {
+  const ext = fileName ? path.extname(fileName).toLowerCase() : '';
+  // Reject binary/document magic headers (e.g. uncompressed ASCII `%PDF-`, SQLite3, empty ZIP EOCD) BEFORE UTF-8 decoding
+  const hasEarlyBinaryMagic =
+    (data.length >= 5 && data.subarray(0, 5).toString('latin1') === '%PDF-') ||
+    (data.length >= 16 && data.subarray(0, 16).toString('latin1') === 'SQLite format 3\0') ||
+    (data.length >= 4 && data[0] === 0x50 && data[1] === 0x4b && ((data[2] === 0x05 && data[3] === 0x06) || (data[2] === 0x03 && data[3] === 0x04)));
+  if (hasEarlyBinaryMagic) {
+    const earlyBinaryErr = classifyBinaryFormatError(ext, data);
+    if (earlyBinaryErr) throw earlyBinaryErr;
+  }
   let value: string;
   try { value = decoder.decode(data); }
-  catch { throw new BatchError('Expected a UTF-8 text file'); }
+  catch {
+    throw classifyBinaryFormatError(ext, data) ?? new BatchError('Expected a UTF-8 text file');
+  }
   assertSafeText(value, secrets);
   return value;
 }
@@ -101,7 +156,7 @@ async function readFiles({ runner, client, agent, secrets, opts }: Context, path
       const target = workspacePath(client, name);
       const state = await readState(client, target, READ_BYTES);
       if (!state.data) throw new BatchError('File not found');
-      const content = safeContent(state.data, secrets);
+      const content = safeContent(state.data, secrets, name);
       const cost = Buffer.byteLength(JSON.stringify(content));
       if (cost > remaining) {
         if (!toolSpills) throw new BatchError('Output too large. Use box_read_file with offsets.');

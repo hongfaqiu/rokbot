@@ -1,10 +1,11 @@
-import { createHash } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import type { TolerantTranscriptEntry } from '@rokbot/protocol';
 import type { BoxManager } from '../box/client.js';
 import { mimeForFilename } from '../server/attachments.js';
 import type { HostDatabase } from '../storage/db.js';
+import { computeBoxAttachmentPath } from './attachment-paths.js';
+import { isRichDocumentExtension } from '../util/doc-extract.js';
 import { deferContextImages, MAX_CONTEXT_IMAGES, type ContextImageReference } from './engine/image-context.js';
 import { TOOL_SCREENSHOT_OBSERVATION_PREFIX } from './engine/index.js';
 import type { ChatMessage } from './providers/types.js';
@@ -41,6 +42,8 @@ export interface VisionFrame {
 const MAX_PROMPT_IMAGE_BYTES = 20 * 1024 * 1024;
 const MAX_PROMPT_IMAGES_PER_TURN = MAX_CONTEXT_IMAGES;
 const MAX_PROMPT_TEXT_EXCERPT_BYTES = 32 * 1024;
+const MAX_PROMPT_TOTAL_EXCERPT_BYTES = 48 * 1024;
+const MAX_PROMPT_RICH_DOC_READS = 16;
 
 const MULTIMODAL_IMAGE_MIMES = new Set(['image/png', 'image/jpeg', 'image/webp', 'image/gif']);
 const TEXT_ATTACHMENT_EXTS = new Set([
@@ -69,6 +72,8 @@ const TEXT_ATTACHMENT_EXTS = new Set([
   '.log',
 ]);
 
+export { computeBoxAttachmentPath };
+
 interface TurnAttachmentsDeps {
   db: HostDatabase;
   boxManager: BoxManager;
@@ -87,9 +92,91 @@ export class TurnAttachments {
   constructor(private readonly deps: TurnAttachmentsDeps) {}
 
   clear(agentId: string): void {
-    this.boxAttachmentMap.delete(agentId);
-    this.boxHostDataAccessible.delete(agentId);
-    this.boxAttachmentSyncMeta.delete(agentId);
+    const prefix = `${agentId}:`;
+    for (const k of this.boxAttachmentMap.keys()) {
+      if (k === agentId || k.startsWith(prefix)) this.boxAttachmentMap.delete(k);
+    }
+    for (const k of this.boxHostDataAccessible.keys()) {
+      if (k === agentId || k.startsWith(prefix)) this.boxHostDataAccessible.delete(k);
+    }
+    for (const k of this.boxAttachmentSyncMeta.keys()) {
+      if (k === agentId || k.startsWith(prefix)) this.boxAttachmentSyncMeta.delete(k);
+    }
+  }
+
+  private resolveBoxScopeKey(conversationAgentId: string, client?: unknown): string {
+    const resolved = this.deps.boxManager.resolveBoxForAgent(conversationAgentId);
+    if (resolved.kind === 'host') {
+      const wsDir = this.deps.boxManager.resolveHostWorkspaceForAgent(conversationAgentId).workspaceRoot ?? '';
+      return `host:${wsDir}`;
+    }
+    const activeClient = client === undefined ? this.deps.boxManager.getClientForAgent(conversationAgentId) : client;
+    const clientUrl =
+      activeClient && typeof (activeClient as { endpointUrl?: unknown }).endpointUrl === 'string'
+        ? (activeClient as { endpointUrl: string }).endpointUrl
+        : undefined;
+    const forkId =
+      activeClient && typeof (activeClient as { forkId?: unknown }).forkId === 'string'
+        ? (activeClient as { forkId: string }).forkId
+        : '';
+    const ep = this.deps.boxManager.getDefaultEndpoint();
+    return `${resolved.mode}:${resolved.boxId ?? ''}:${clientUrl ?? resolved.endpoint?.execBaseUrl ?? ep?.execBaseUrl ?? 'local'}:${forkId}`;
+  }
+
+  private recordSyncedAttachment(
+    conversationAgentId: string,
+    activeMapKey: string,
+    map: Map<string, string>,
+    syncMeta: Map<string, { boxPath: string; size: number; mtimeMs: number }>,
+    boxScopeKey: string,
+    absPath: string,
+    boxPath: string,
+    size: number,
+    mtimeMs: number,
+  ): void {
+    const scopePrefix = `${boxScopeKey}:`;
+    const convPrefix = `${conversationAgentId}:`;
+    for (const [scopeKey, scopedMap] of this.boxAttachmentMap) {
+      if (scopeKey === conversationAgentId || scopeKey.startsWith(convPrefix)) {
+        for (const [prevHost, prevBox] of scopedMap) {
+          if (prevBox === boxPath && (scopeKey !== activeMapKey || prevHost !== absPath)) {
+            scopedMap.delete(prevHost);
+          }
+        }
+      }
+    }
+    for (const [mk, mv] of syncMeta) {
+      if (mv.boxPath === boxPath && mk !== `${scopePrefix}${absPath}`) {
+        syncMeta.delete(mk);
+      }
+    }
+    syncMeta.set(`${scopePrefix}${absPath}`, { boxPath, size, mtimeMs });
+    map.set(absPath, boxPath);
+  }
+
+  /** Return the exact synced Box workspace path for a host attachment if still current. */
+  getSyncedBoxPath(conversationAgentId: string, hostAbsPath: string): string | undefined {
+    if (this.deps.boxManager.isBoxDisabledForAgent(conversationAgentId)) {
+      return undefined;
+    }
+    const client = this.deps.boxManager.getClientForAgent(conversationAgentId);
+    if (!client) return undefined;
+    const boxScopeKey = this.resolveBoxScopeKey(conversationAgentId, client);
+    const map = this.boxAttachmentMap.get(`${conversationAgentId}:${boxScopeKey}`);
+    if (!map) return undefined;
+    const resolved = path.resolve(hostAbsPath);
+    const boxPath = map.get(hostAbsPath) ?? map.get(resolved);
+    if (!boxPath) return undefined;
+    const syncMeta = this.boxAttachmentSyncMeta.get(conversationAgentId);
+    const meta = syncMeta?.get(`${boxScopeKey}:${hostAbsPath}`) ?? syncMeta?.get(`${boxScopeKey}:${resolved}`);
+    if (!meta || meta.boxPath !== boxPath) return undefined;
+    try {
+      const st = fs.statSync(fs.existsSync(hostAbsPath) ? hostAbsPath : resolved);
+      if (st.size !== meta.size || st.mtimeMs !== meta.mtimeMs) return undefined;
+    } catch {
+      return undefined;
+    }
+    return boxPath;
   }
 
   extractInlineMessageAttachments(entry: Record<string, unknown>): RawAttachmentRef[] {
@@ -147,7 +234,7 @@ export class TurnAttachments {
   private resolveUserAttachments(
     conversationAgentId: string,
     refs: RawAttachmentRef[],
-    opts?: { skipImageLoad?: boolean; imageRefs?: ContextImageReference[] },
+    opts?: { skipImageLoad?: boolean; skipExcerpts?: boolean; imageRefs?: ContextImageReference[]; excerptBudget?: { bytes: number; docReads: number } },
   ): {
     notes: string[];
     images: { mimeType: string; base64: string }[];
@@ -155,6 +242,7 @@ export class TurnAttachments {
     const notes: string[] = [];
     const images: { mimeType: string; base64: string }[] = [];
     const seenPaths = new Set<string>();
+    const excerptBudget = opts?.excerptBudget ?? { bytes: MAX_PROMPT_TOTAL_EXCERPT_BYTES, docReads: MAX_PROMPT_RICH_DOC_READS };
 
     for (const ref of refs) {
       const rawPath = ref.path.trim();
@@ -188,10 +276,34 @@ export class TurnAttachments {
         }
       }
 
-      const promptPath = this.boxAttachmentMap.get(conversationAgentId)?.get(resolvedAbsPath) ?? resolvedAbsPath;
+      const activeClient =
+        !this.deps.boxManager.isBoxDisabledForAgent(conversationAgentId)
+          ? this.deps.boxManager.getClientForAgent(conversationAgentId)
+          : null;
+      const promptPath =
+        (activeClient
+          ? this.boxAttachmentMap.get(`${conversationAgentId}:${this.resolveBoxScopeKey(conversationAgentId, activeClient)}`)?.get(resolvedAbsPath)
+          : undefined) ?? resolvedAbsPath;
 
       const ext = path.extname(resolvedName || resolvedAbsPath).toLowerCase();
+      let isRichDoc = isRichDocumentExtension(ext) || isRichDocumentExtension(resolvedAbsPath);
+      if (!isRichDoc && attachmentResolved && (!opts?.skipExcerpts || MULTIMODAL_IMAGE_MIMES.has(resolvedMime))) {
+        try {
+          const head = Buffer.alloc(5);
+          const fd = fs.openSync(resolvedAbsPath, 'r');
+          try {
+            if (fs.readSync(fd, head, 0, 5, 0) === 5 && head.toString('latin1') === '%PDF-') {
+              isRichDoc = true;
+            }
+          } finally {
+            fs.closeSync(fd);
+          }
+        } catch {
+          // ignore unreadable probe
+        }
+      }
       const isSupportedImage =
+        !isRichDoc &&
         MULTIMODAL_IMAGE_MIMES.has(resolvedMime) &&
         resolvedSize <= MAX_PROMPT_IMAGE_BYTES &&
         (opts?.imageRefs?.length ?? images.length) < MAX_PROMPT_IMAGES_PER_TURN;
@@ -228,25 +340,36 @@ export class TurnAttachments {
         }
       }
 
-      const isOfficeDoc = ext === '.docx' || ext === '.xlsx' || ext === '.pptx';
       const isTextLike =
         TEXT_ATTACHMENT_EXTS.has(ext) ||
         resolvedMime.startsWith('text/') ||
         resolvedMime === 'application/json' ||
-        isOfficeDoc;
+        isRichDoc;
 
-      if (isTextLike && this.deps.attachments) {
+      if (!opts?.skipExcerpts && isTextLike && this.deps.attachments && excerptBudget.bytes > 0 && (!isRichDoc || excerptBudget.docReads > 0)) {
+        const excerptLimit = Math.min(MAX_PROMPT_TEXT_EXCERPT_BYTES, excerptBudget.bytes);
+        if (isRichDoc) excerptBudget.docReads = Math.max(0, excerptBudget.docReads - 1);
         try {
           const { text, truncated } = this.deps.attachments.readText(
             conversationAgentId,
             resolvedAbsPath,
-            MAX_PROMPT_TEXT_EXCERPT_BYTES,
+            excerptLimit,
           );
-          if (text.trim().length > 0 || !isOfficeDoc) {
+          if (text.trim().length > 0 || !isRichDoc) {
+            excerptBudget.bytes = Math.max(0, excerptBudget.bytes - Buffer.byteLength(text, 'utf8'));
             const displayMime = resolvedMime === 'application/octet-stream' ? 'text/plain' : resolvedMime;
             const header = `[Attached file: "${resolvedName}" (${displayMime}, ${resolvedSize} bytes, path: "${promptPath}")]`;
             const body = `\`\`\`\n${text}\n\`\`\``;
-            notes.push(truncated ? `${header}\n${body}\n[truncated at 32 KiB]` : `${header}\n${body}`);
+            const truncNote = truncated
+              ? isRichDoc
+                ? excerptLimit < MAX_PROMPT_TEXT_EXCERPT_BYTES
+                  ? `[truncated at prompt excerpt budget; call ${promptPath !== resolvedAbsPath ? 'ListAttachments for the host path then ' : ''}doc_extract_text]`
+                  : `[truncated at 32 KiB; call ${promptPath !== resolvedAbsPath ? 'ListAttachments for the host path then ' : ''}doc_extract_text]`
+                : excerptLimit < MAX_PROMPT_TEXT_EXCERPT_BYTES
+                  ? '[truncated at prompt excerpt budget]'
+                  : '[truncated at 32 KiB]'
+              : '';
+            notes.push(truncNote ? `${header}\n${body}\n${truncNote}` : `${header}\n${body}`);
             continue;
           }
         } catch {
@@ -267,7 +390,7 @@ export class TurnAttachments {
     conversationAgentId: string,
     text: string,
     refs: RawAttachmentRef[],
-    opts?: { skipImageLoad?: boolean; deferImageReads?: boolean },
+    opts?: { skipImageLoad?: boolean; deferImageReads?: boolean; excerptBudget?: { bytes: number; docReads: number } },
   ): ChatMessage {
     if (refs.length === 0) {
       return { role: 'user', content: text };
@@ -289,9 +412,12 @@ export class TurnAttachments {
     if (this.deps.boxManager.isBoxDisabledForAgent(conversationAgentId)) return [];
     const client = this.deps.boxManager.getClientForAgent(conversationAgentId);
     if (!client) return [];
+    const boxScopeKey = this.resolveBoxScopeKey(conversationAgentId, client);
+    const hostMountKey = `${conversationAgentId}:${boxScopeKey}`;
+    const mapKey = `${conversationAgentId}:${boxScopeKey}`;
 
     if (process.env.ROKBOT_HOST_MEMORY_MOUNTS === '1') {
-      let hostDataMounted = this.boxHostDataAccessible.get(conversationAgentId);
+      let hostDataMounted = this.boxHostDataAccessible.get(hostMountKey);
       if (hostDataMounted === undefined) {
         try {
           const st = await client.statFile(path.join(this.deps.db.agentsDir, conversationAgentId, 'attachments'));
@@ -299,7 +425,7 @@ export class TurnAttachments {
         } catch {
           hostDataMounted = false;
         }
-        this.boxHostDataAccessible.set(conversationAgentId, hostDataMounted);
+        this.boxHostDataAccessible.set(hostMountKey, hostDataMounted);
       }
       if (hostDataMounted) return [];
     }
@@ -320,17 +446,16 @@ export class TurnAttachments {
     }
     if (refs.length === 0) return [];
 
-    let map = this.boxAttachmentMap.get(conversationAgentId);
+    let map = this.boxAttachmentMap.get(mapKey);
     if (!map) {
       map = new Map<string, string>();
-      this.boxAttachmentMap.set(conversationAgentId, map);
+      this.boxAttachmentMap.set(mapKey, map);
     }
     let syncMeta = this.boxAttachmentSyncMeta.get(conversationAgentId);
     if (!syncMeta) {
       syncMeta = new Map<string, { boxPath: string; size: number; mtimeMs: number }>();
       this.boxAttachmentSyncMeta.set(conversationAgentId, syncMeta);
     }
-    const boxScopeKey = `${this.deps.boxManager.getMode()}:${this.deps.boxManager.getDefaultEndpoint() ?? 'local'}`;
 
     const synced: Array<{ name: string; hostPath: string; boxPath: string }> = [];
     const seen = new Set<string>();
@@ -344,23 +469,13 @@ export class TurnAttachments {
           ? this.deps.attachments.resolveAttachmentFile(conversationAgentId, rawPath)
           : { absPath: rawPath, size: fs.statSync(rawPath).size, name: ref.name || path.basename(rawPath) };
         const displayName = ref.name || meta.name || path.basename(meta.absPath);
-        const rawBase = path.basename(displayName);
-        const sanitized = rawBase.replace(/[^A-Za-z0-9._-]/g, '_') || 'attachment.bin';
-        const ownerSeg = (this.deps.db.getAgentRecord(conversationAgentId)?.ownerUserId ?? 'shared').replace(/[^A-Za-z0-9._-]/g, '_');
-        const agentSeg = conversationAgentId.replace(/[^A-Za-z0-9._-]/g, '_');
-        const attDir = `/workspace/u_${ownerSeg}/a_${agentSeg}/attachments`;
-        const plainBoxPath = `${attDir}/${sanitized}`;
-        const safeBase =
-          sanitized !== rawBase || usedBoxPaths.has(plainBoxPath)
-            ? (() => {
-                const ext = path.extname(sanitized);
-                const stem = ext ? sanitized.slice(0, -ext.length) : sanitized;
-                const tag = createHash('sha256').update(meta.absPath).digest('hex').slice(0, 6);
-                return `${stem || 'attachment'}_${tag}${ext}`;
-              })()
-            : sanitized;
-        const boxPath = `${attDir}/${safeBase}`;
-        usedBoxPaths.add(boxPath);
+        const boxPath = computeBoxAttachmentPath({
+          ownerUserId: this.deps.db.getAgentRecord(conversationAgentId)?.ownerUserId,
+          conversationAgentId,
+          fileName: displayName,
+          hostAbsPath: meta.absPath,
+          usedBoxPaths,
+        });
         const totalSize = meta.size;
         let mtimeMs = 0;
         try {
@@ -371,7 +486,7 @@ export class TurnAttachments {
         const metaKey = `${boxScopeKey}:${meta.absPath}`;
         const cachedSync = syncMeta.get(metaKey);
         if (cachedSync && cachedSync.boxPath === boxPath && cachedSync.size === totalSize && cachedSync.mtimeMs === mtimeMs) {
-          map.set(meta.absPath, cachedSync.boxPath);
+          this.recordSyncedAttachment(conversationAgentId, mapKey, map, syncMeta, boxScopeKey, meta.absPath, cachedSync.boxPath, totalSize, mtimeMs);
           synced.push({ name: displayName, hostPath: meta.absPath, boxPath: cachedSync.boxPath });
           continue;
         }
@@ -409,8 +524,7 @@ export class TurnAttachments {
             fs.closeSync(fd);
           }
         }
-        syncMeta.set(metaKey, { boxPath, size: totalSize, mtimeMs });
-        map.set(meta.absPath, boxPath);
+        this.recordSyncedAttachment(conversationAgentId, mapKey, map, syncMeta, boxScopeKey, meta.absPath, boxPath, totalSize, mtimeMs);
         synced.push({ name: displayName, hostPath: meta.absPath, boxPath });
       } catch {
         // non-fatal if boxd is offline or attachment missing
@@ -441,7 +555,7 @@ export class TurnAttachments {
       }
     }
     if (refs.length === 0) return [];
-    const { images } = this.resolveUserAttachments(conversationAgentId, refs);
+    const { images } = this.resolveUserAttachments(conversationAgentId, refs, { skipExcerpts: true });
     return images.slice(-2);
   }
 

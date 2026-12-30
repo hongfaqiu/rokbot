@@ -418,9 +418,44 @@ function computeFileSha256Sync(absPath: string): string {
   return hash.digest('hex');
 }
 
+function utf8BoundaryEnd(buf: Buffer, maxBytes: number, totalBytes = buf.length): number {
+  let end = Math.min(maxBytes, buf.length);
+  // Avoid cutting inside a multi-byte UTF-8 sequence when more bytes follow in the source text/file.
+  if (end < totalBytes && end > 0) {
+    let start = end - 1;
+    while (start > Math.max(0, end - 4) && (buf[start]! & 0xc0) === 0x80) {
+      start--;
+    }
+    const lead = buf[start]!;
+    const expectedLen =
+      (lead & 0x80) === 0 ? 1 : (lead & 0xe0) === 0xc0 ? 2 : (lead & 0xf0) === 0xe0 ? 3 : 4;
+    if (start + expectedLen > end) {
+      end = start;
+    }
+  }
+  return end;
+}
+
+function sliceUtf8ByByteBudget(text: string, maxBytes: number): { text: string; truncated: boolean } {
+  if (maxBytes <= 0) return { text: '', truncated: text.length > 0 };
+  if (Buffer.byteLength(text, 'utf8') <= maxBytes) {
+    return { text, truncated: false };
+  }
+  const buf = Buffer.from(text, 'utf8');
+  const end = utf8BoundaryEnd(buf, maxBytes);
+  return {
+    text: buf.subarray(0, end).toString('utf8'),
+    truncated: true,
+  };
+}
+
 export class AttachmentService {
   readonly dataDir: string;
   private readonly stagingRoot: string;
+  private readonly docExtractCache = new Map<
+    string,
+    { size: number; mtimeMs: number; ctimeMs: number; ino: number; kind: 'text' | 'binary'; text: string; truncated: boolean }
+  >();
 
   constructor(private readonly db: HostDatabase) {
     this.dataDir = this.db.dataDir;
@@ -721,18 +756,81 @@ export class AttachmentService {
     const resolved = this.resolveSafeAgentPath(rawPath, agentId);
     if (!fs.existsSync(resolved)) throw notFound('attachment not found');
     const stat = fs.statSync(resolved);
-    if (isRichDocumentExtension(resolved) && stat.size <= 32 * 1024 * 1024) {
-      const fullBuf = fs.readFileSync(resolved);
-      const doc = extractDocumentText(fullBuf, resolved);
-      if (doc && doc.kind === 'text') {
-        const sliced = doc.text.length > maxBytes ? doc.text.slice(0, maxBytes) : doc.text;
+    let isPdfMagic = false;
+    if (stat.size >= 5) {
+      const head = Buffer.alloc(5);
+      const fdHead = fs.openSync(resolved, 'r');
+      try {
+        if (fs.readSync(fdHead, head, 0, 5, 0) === 5 && head.toString('latin1') === '%PDF-') {
+          isPdfMagic = true;
+        }
+      } finally {
+        fs.closeSync(fdHead);
+      }
+    }
+    if (isRichDocumentExtension(resolved) || isPdfMagic) {
+      if (stat.size <= 32 * 1024 * 1024) {
+        const cached = this.docExtractCache.get(resolved);
+        if (
+          cached &&
+          cached.size === stat.size &&
+          cached.mtimeMs === stat.mtimeMs &&
+          cached.ctimeMs === stat.ctimeMs &&
+          cached.ino === stat.ino
+        ) {
+          this.docExtractCache.delete(resolved);
+          this.docExtractCache.set(resolved, cached);
+          const sliced = sliceUtf8ByByteBudget(cached.text, maxBytes);
+          return {
+            kind: cached.kind,
+            text: sliced.text,
+            truncated: cached.truncated || sliced.truncated,
+            bytes: stat.size,
+          };
+        }
+        const fullBuf = fs.readFileSync(resolved);
+        const doc = extractDocumentText(fullBuf, isPdfMagic ? 'magic-header.pdf' : resolved);
+        const detachedText =
+          doc && doc.kind === 'text' ? Buffer.from(doc.text, 'utf8').toString('utf8') : '';
+        const entry =
+          doc && doc.kind === 'text'
+            ? {
+                size: stat.size,
+                mtimeMs: stat.mtimeMs,
+                ctimeMs: stat.ctimeMs,
+                ino: stat.ino,
+                kind: 'text' as const,
+                text: detachedText,
+                truncated: doc.truncated,
+              }
+            : {
+                size: stat.size,
+                mtimeMs: stat.mtimeMs,
+                ctimeMs: stat.ctimeMs,
+                ino: stat.ino,
+                kind: 'binary' as const,
+                text: '',
+                truncated: Boolean(doc?.truncated),
+              };
+        if (this.docExtractCache.size >= 256) {
+          const oldest = this.docExtractCache.keys().next().value;
+          if (oldest !== undefined) this.docExtractCache.delete(oldest);
+        }
+        this.docExtractCache.set(resolved, entry);
+        const sliced = sliceUtf8ByByteBudget(entry.text, maxBytes);
         return {
-          kind: 'text',
-          text: sliced,
-          truncated: doc.truncated || doc.text.length > maxBytes,
+          kind: entry.kind,
+          text: sliced.text,
+          truncated: entry.truncated || sliced.truncated,
           bytes: stat.size,
         };
       }
+      return {
+        kind: 'binary',
+        text: '',
+        truncated: false,
+        bytes: stat.size,
+      };
     }
     const cap = Math.min(stat.size, maxBytes);
     const buf = Buffer.alloc(cap);
@@ -756,10 +854,24 @@ export class AttachmentService {
       }
     }
     const isBinary = hasNul || (probeLen > 0 && controlCount / probeLen > 0.3);
+    if (isBinary) {
+      return {
+        kind: 'binary',
+        text: '',
+        truncated: stat.size > cap,
+        bytes: stat.size,
+      };
+    }
+    const textEnd = stat.size > cap ? utf8BoundaryEnd(buf, maxBytes, stat.size) : buf.length;
+    const rawDecoded = buf.subarray(0, textEnd).toString('utf8');
+    // Re-clamp when invalid UTF-8 bytes expand into multi-byte U+FFFD replacement sequences
+    const budgeted = Buffer.byteLength(rawDecoded, 'utf8') > maxBytes
+      ? sliceUtf8ByByteBudget(rawDecoded, maxBytes)
+      : { text: rawDecoded, truncated: false };
     return {
-      kind: isBinary ? 'binary' : 'text',
-      text: isBinary ? '' : buf.toString('utf8'),
-      truncated: stat.size > cap,
+      kind: 'text',
+      text: budgeted.text,
+      truncated: stat.size > textEnd || budgeted.truncated,
       bytes: stat.size,
     };
   }

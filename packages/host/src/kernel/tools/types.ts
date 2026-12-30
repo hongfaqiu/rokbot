@@ -361,6 +361,7 @@ export interface ToolRunnerHooks {
   onSkillsChanged?: (agentId: string, ownerUserId: string) => void;
   getModelSummaryLabel?: (agentId: string) => string;
   getPromptLocale?: () => PromptLocale;
+  getSyncedBoxAttachmentPath?: (conversationAgentId: string, hostAbsPath: string) => string | undefined;
   fetchImpl?: FetchLike;
 }
 
@@ -433,6 +434,8 @@ export interface ToolExecOpts {
   isHiddenTurn?: boolean;
   hostApproved?: boolean;
   frontdeskOnly?: boolean;
+  /** Worker runs inside an isolated git worktree where main-workspace synced attachments are absent. */
+  isolatedWorktree?: boolean;
   signal?: AbortSignal;
   timeoutMs?: number;
 }

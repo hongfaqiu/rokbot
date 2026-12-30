@@ -94,7 +94,7 @@ export async function handleLocalSuggestionsMessagesRoutes(ctx: LocalRouteContex
             agentId || 'main',
             {
               messages,
-              maxOutputTokens: 160,
+              maxOutputTokens: 320,
               signal: AbortSignal.any([AbortSignal.timeout(8000), genSignal]),
             },
             'suggestions',
