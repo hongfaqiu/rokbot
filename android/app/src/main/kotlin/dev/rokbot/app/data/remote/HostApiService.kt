@@ -387,7 +387,14 @@ class HostApiService(
             }
             runCatching { okHttpClient.connectionPool.evictAll() }
             runCatching { RokBotApp.evictImageConnections() }
-            if (gatewayUrlProvider == null && Storage.isTailcatEnabled(context) && Storage.isPreferTailcat(context) && (longBackground || forceProbe)) {
+            if (gatewayUrlProvider == null &&
+                dev.rokbot.nativeapp.TailcatManager.shouldUseTailcatRoute(
+                    Storage.isTailcatEnabled(context),
+                    Storage.isPreferTailcat(context),
+                    Storage.getDirectFallbackUrl(context)
+                ) &&
+                (longBackground || forceProbe)
+            ) {
                 runCatching {
                     val tm = dev.rokbot.nativeapp.TailcatManager.get()
                     tm.resetRecoveryBackoff()

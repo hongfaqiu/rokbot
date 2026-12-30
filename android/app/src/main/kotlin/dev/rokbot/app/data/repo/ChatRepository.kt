@@ -1470,7 +1470,9 @@ class ChatRepository(
                 runCatching { ConnectionHistory.recordCurrent(context) }
             }
             val token = Storage.getToken(context).orEmpty()
-            if (Storage.isPreferTailcat(context) && dev.grokbot.local.TailcatBridge.isAvailable()) {
+            if (TailcatManager.shouldUseTailcatRoute(true, Storage.isPreferTailcat(context), directFallback) &&
+                dev.grokbot.local.TailcatBridge.isAvailable()
+            ) {
                 if (linkChanged || tm.shouldAttemptBackgroundRecovery(context)) {
                     upgradeTailcatAsync(normalized, token)
                 }
@@ -4654,8 +4656,12 @@ class ChatRepository(
         manualReconnectJob = scope.launch(Dispatchers.IO) {
             api.invalidateGatewayCache()
             runCatching { api.okHttpClient.connectionPool.evictAll() }
-            val tailcatEnabled = Storage.isTailcatEnabled(context)
-            val tcProbe = if (tailcatEnabled) {
+            val tailcatPreferred = TailcatManager.shouldUseTailcatRoute(
+                Storage.isTailcatEnabled(context),
+                Storage.isPreferTailcat(context),
+                Storage.getDirectFallbackUrl(context)
+            )
+            val tcProbe = if (tailcatPreferred) {
                 runCatching { TailcatManager.get().probeAndRecover(context, 4000, false) }.getOrNull()
             } else {
                 null
@@ -4666,7 +4672,7 @@ class ChatRepository(
                 val isZh = runCatching { Localize.isChinese(context) }.getOrDefault(false)
                 val reason = humanizeReconnectFailure(
                     err = healthResult.exceptionOrNull(),
-                    tailcatEnabled = tailcatEnabled,
+                    tailcatEnabled = tailcatPreferred,
                     tailcatReachable = tcProbe?.reachable,
                     isZh = isZh
                 )

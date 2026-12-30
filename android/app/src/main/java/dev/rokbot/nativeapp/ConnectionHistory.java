@@ -644,6 +644,9 @@ public final class ConnectionHistory {
                     int tcReadMs = fallbackUrl != null ? 6000 : 20000;
                     status = verify(app, pending.localUrl, token, tcConnectMs, tcReadMs);
                     Storage.saveTailcatCredentials(app, token, pending.link, target.deviceId, pending.identityJson, target.reportedGatewayUrl);
+                    if (fallbackUrl == null) {
+                        Storage.setPreferTailcat(app, true);
+                    }
                     TailcatManager.get().commitPending(pending);
                 } catch (SwitchException se) {
                     TailcatManager.get().dropPending(pending);

@@ -37,7 +37,10 @@ public final class GatewayEndpointRouter {
     public static String resolveGatewayBaseUrl(Context context) {
         if (context == null) return null;
         String directFallback = Storage.getDirectFallbackUrl(context);
-        boolean wantsTailcat = Storage.isTailcatEnabled(context) && Storage.isPreferTailcat(context);
+        boolean wantsTailcat = TailcatManager.shouldUseTailcatRoute(
+                Storage.isTailcatEnabled(context),
+                Storage.isPreferTailcat(context),
+                directFallback);
         if (wantsTailcat) {
             if (!TailcatManager.get().isFallbackActive()) {
                 try {
@@ -77,7 +80,10 @@ public final class GatewayEndpointRouter {
             TailcatManager.get().markFallbackActive(20_000L);
             return directFallback;
         }
-        if (!failedLoopback && Storage.isTailcatEnabled(context) && Storage.isPreferTailcat(context)) {
+        if (!failedLoopback && TailcatManager.shouldUseTailcatRoute(
+                Storage.isTailcatEnabled(context),
+                Storage.isPreferTailcat(context),
+                directFallback)) {
             TailcatManager.get().clearFallback();
             try {
                 String tcUrl = TailcatManager.get().resolveServerUrl(context);

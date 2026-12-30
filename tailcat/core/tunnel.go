@@ -294,7 +294,17 @@ func (t *Tunnel) serve(config Config) error {
 	t.state.State = "ready"
 	t.state.Listening = true
 	go t.accept(t.listener, func(ctx context.Context) (net.Conn, error) {
-		return (&net.Dialer{Timeout: 15 * time.Second}).DialContext(ctx, "tcp", config.Target)
+		dialer := &net.Dialer{Timeout: 15 * time.Second}
+		u, dialErr := dialer.DialContext(ctx, "tcp", config.Target)
+		if dialErr != nil && ctx.Err() == nil {
+			select {
+			case <-ctx.Done():
+				return nil, dialErr
+			case <-time.After(150 * time.Millisecond):
+			}
+			return dialer.DialContext(ctx, "tcp", config.Target)
+		}
+		return u, dialErr
 	})
 	return nil
 }
@@ -337,6 +347,7 @@ func (t *Tunnel) accept(listener net.Listener, dial func(context.Context) (net.C
 			u, err := dial(ctx)
 			cancel()
 			if err != nil {
+				discard("dial failed: %v", err)
 				t.mu.Lock()
 				t.state.Error = "Destination connection failed"
 				t.mu.Unlock()
@@ -367,11 +378,13 @@ func (t *Tunnel) accept(listener net.Listener, dial func(context.Context) (net.C
 }
 
 func (t *Tunnel) monitor() {
+	consecutiveFailures := 0
 	for {
 		ctx, cancel := context.WithTimeout(t.ctx, 12*time.Second)
 		_, err := t.client.Ping(ctx)
 		state, path := "connecting", "unknown"
 		if err == nil {
+			consecutiveFailures = 0
 			state = "ready"
 			ping, e := t.client.DiscoPing(ctx)
 			if e == nil && ping != nil {
@@ -381,12 +394,19 @@ func (t *Tunnel) monitor() {
 					path = "relay"
 				}
 			}
+		} else {
+			consecutiveFailures++
+			discard("monitor ping failed (%d): %v", consecutiveFailures, err)
 		}
 		cancel()
 		t.mu.Lock()
 		if !t.closed {
-			t.state.State = state
-			t.state.Path = path
+			if err != nil && t.state.State == "ready" && consecutiveFailures < 2 {
+				// Keep "ready" across a single transient relay ping drop.
+			} else {
+				t.state.State = state
+				t.state.Path = path
+			}
 		}
 		t.mu.Unlock()
 		select {

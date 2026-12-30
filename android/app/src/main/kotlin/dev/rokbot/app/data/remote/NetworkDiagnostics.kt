@@ -10,7 +10,9 @@ import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
+import okhttp3.Response
 import java.io.IOException
+import java.net.URI
 import java.util.Base64
 import java.util.concurrent.TimeUnit
 import kotlin.math.max
@@ -40,7 +42,8 @@ data class FallbackProbeResult(
     val ok: Boolean,
     val status: Int? = null,
     val latencyMs: Long,
-    val detail: String
+    val detail: String,
+    val hostVersion: String? = null
 )
 
 data class SpeedtestReport(
@@ -74,7 +77,8 @@ data class MobileNetworkDiagnosticsReport(
     val api: DiagnosticCategoryResult,
     val sse: DiagnosticCategoryResult,
     val voiceWs: DiagnosticCategoryResult,
-    val latency: LatencyDiagnosticResult
+    val latency: LatencyDiagnosticResult,
+    val probedViaTailcat: Boolean = false
 )
 
 private val IPV4_REGEX = Regex("""(?:^|[^0-9.])((?:(?:25[0-5]|2[0-4]\d|1?\d?\d)\.){3}(?:25[0-5]|2[0-4]\d|1?\d?\d))(?:$|[^0-9.])""")
@@ -145,6 +149,31 @@ internal fun extractTailcatRelayHint(tailcatLink: String?): String? {
     return null
 }
 
+internal fun isLoopbackUrl(url: String?): Boolean {
+    val host = url?.trim()?.takeIf { it.isNotEmpty() }?.let {
+        runCatching { URI.create(it).host }.getOrNull()
+    } ?: return false
+    val lower = host.lowercase()
+    return lower == "127.0.0.1" || lower == "localhost" || lower == "::1" || lower == "[::1]"
+}
+
+internal fun resolveEffectiveRouteLabel(
+    effectiveUrl: String?,
+    routeLabel: String,
+    tailcat: TailcatDiagnosticSnapshot?
+): String {
+    val hasEffective = !effectiveUrl.isNullOrBlank()
+    val viaTailcat = hasEffective && isLoopbackUrl(effectiveUrl)
+    return when {
+        viaTailcat && tailcat?.enabled == true -> "tailcat (${tailcat.path})"
+        hasEffective && tailcat?.enabled == true ->
+            routeLabel.takeIf { it.isNotBlank() && !it.startsWith("tailcat") } ?: "fallback"
+        tailcat?.enabled == true -> "tailcat (${tailcat.path})"
+        routeLabel.isNotBlank() -> routeLabel
+        else -> "direct"
+    }
+}
+
 private fun roundMbps(bytes: Long, elapsedMs: Long): Double {
     val safeMs = max(1L, elapsedMs)
     val mbps = (bytes * 8.0) / (safeMs * 1000.0)
@@ -159,14 +188,44 @@ private fun formatExceptionDetail(err: Throwable?): String {
 
 object MobileNetworkDiagnosticsRunner {
 
-    private fun diagClient(baseClient: OkHttpClient, timeoutSec: Long = 5L): OkHttpClient =
+    private fun diagClient(
+        baseClient: OkHttpClient,
+        timeoutSec: Long = 8L,
+        retryOnConnectionFailure: Boolean = true
+    ): OkHttpClient =
         baseClient.newBuilder()
             .connectTimeout(timeoutSec, TimeUnit.SECONDS)
             .readTimeout(timeoutSec, TimeUnit.SECONDS)
             .writeTimeout(timeoutSec, TimeUnit.SECONDS)
-            .callTimeout(timeoutSec + 1L, TimeUnit.SECONDS)
-            .retryOnConnectionFailure(false)
+            .callTimeout(timeoutSec + 4L, TimeUnit.SECONDS)
+            .retryOnConnectionFailure(retryOnConnectionFailure)
             .build()
+
+    private fun executeGetWithRetry(
+        client: OkHttpClient,
+        request: Request,
+        maxAttempts: Int = 2,
+        retryDelayMs: Long = 200L
+    ): Response {
+        var lastErr: IOException? = null
+        val attempts = max(1, maxAttempts)
+        for (attempt in 0 until attempts) {
+            try {
+                return client.newCall(request).execute()
+            } catch (err: IOException) {
+                lastErr = err
+                if (attempt + 1 < attempts && retryDelayMs > 0L) {
+                    try {
+                        Thread.sleep(retryDelayMs)
+                    } catch (ie: InterruptedException) {
+                        Thread.currentThread().interrupt()
+                        throw err
+                    }
+                }
+            }
+        }
+        throw lastErr ?: IOException("Request failed")
+    }
 
     private fun addAuth(builder: Request.Builder, token: String?): Request.Builder {
         if (!token.isNullOrBlank()) {
@@ -186,15 +245,12 @@ object MobileNetworkDiagnosticsRunner {
         lastEventId: String?,
         tailcat: TailcatDiagnosticSnapshot?
     ): MobileNetworkDiagnosticsReport = withContext(Dispatchers.IO) {
-        val client = diagClient(baseClient, timeoutSec = 5L)
-        val latencyClient = diagClient(baseClient, timeoutSec = 4L)
+        val client = diagClient(baseClient, timeoutSec = 8L, retryOnConnectionFailure = true)
+        val latencyClient = diagClient(baseClient, timeoutSec = 6L, retryOnConnectionFailure = true)
         val base = effectiveUrl?.trim()?.trimEnd('/')
         var discoveredHostVersion: String? = null
-        val effectiveRouteLabel = when {
-            tailcat?.enabled == true -> "tailcat (${tailcat.path})"
-            routeLabel.isNotBlank() -> routeLabel
-            else -> "direct"
-        }
+        val probedViaTailcat = !base.isNullOrBlank() && isLoopbackUrl(base)
+        val effectiveRouteLabel = resolveEffectiveRouteLabel(base, routeLabel, tailcat)
 
         if (base.isNullOrBlank()) {
             val missing = DiagnosticCategoryResult(
@@ -216,7 +272,7 @@ object MobileNetworkDiagnosticsRunner {
                 routeLabel = effectiveRouteLabel,
                 sseState = liveSseState.name,
                 lastEventId = lastEventId,
-                hostVersion = null,
+                hostVersion = fallbackProbe?.hostVersion,
                 tailcat = tailcat,
                 fallbackDirectProbe = fallbackProbe,
                 api = missing,
@@ -232,11 +288,12 @@ object MobileNetworkDiagnosticsRunner {
                     maxMs = 0L,
                     jitterMs = 0L,
                     route = effectiveRouteLabel
-                )
+                ),
+                probedViaTailcat = false
             )
         }
 
-        // 1. API probe (GET /local/speedtest/ping, fallback GET /health on 404; check /connect/status on 2xx)
+        // 1. API probe (GET /local/speedtest/ping with retry, fallback GET /health on 404 or transient IO error; check /connect/status on 2xx)
         val apiStart = System.nanoTime()
         var useHealthForLatency = false
         val apiRes: DiagnosticCategoryResult = try {
@@ -244,7 +301,7 @@ object MobileNetworkDiagnosticsRunner {
                 Request.Builder().url("$base/local/speedtest/ping").get(),
                 token
             ).build()
-            client.newCall(pingReq).execute().use { resp ->
+            executeGetWithRetry(client, pingReq, maxAttempts = 2).use { resp ->
                 val elapsed = max(1L, (System.nanoTime() - apiStart) / 1_000_000L)
                 if (resp.isSuccessful) {
                     checkConnectAuthStatus(client, base, token, elapsed, "/local/speedtest/ping")
@@ -263,13 +320,22 @@ object MobileNetworkDiagnosticsRunner {
                 }
             }
         } catch (err: Throwable) {
-            val elapsed = max(1L, (System.nanoTime() - apiStart) / 1_000_000L)
-            DiagnosticCategoryResult(
-                ok = false,
-                status = null,
-                latencyMs = elapsed,
-                detail = formatExceptionDetail(err)
-            )
+            val healthFallback = runCatching {
+                probeHealthEndpoint(client, base, token, apiStart)
+            }.getOrNull()
+            if (healthFallback != null && healthFallback.first.ok) {
+                useHealthForLatency = true
+                discoveredHostVersion = healthFallback.second
+                healthFallback.first
+            } else {
+                val elapsed = max(1L, (System.nanoTime() - apiStart) / 1_000_000L)
+                DiagnosticCategoryResult(
+                    ok = false,
+                    status = healthFallback?.first?.status,
+                    latencyMs = elapsed,
+                    detail = formatExceptionDetail(err)
+                )
+            }
         }
 
         // Also fetch Host version once if API succeeded via /local/speedtest/ping.
@@ -282,6 +348,9 @@ object MobileNetworkDiagnosticsRunner {
             probeFallbackDirectIfNeeded(client, tailcat, fallbackDirectUrl, base)
         } else {
             null
+        }
+        if (discoveredHostVersion == null && fallbackProbe?.ok == true) {
+            discoveredHostVersion = fallbackProbe.hostVersion
         }
 
         // 2. SSE probe
@@ -421,7 +490,8 @@ object MobileNetworkDiagnosticsRunner {
             api = apiRes,
             sse = sseRes,
             voiceWs = voiceRes,
-            latency = latencyRes
+            latency = latencyRes,
+            probedViaTailcat = probedViaTailcat
         )
     }
 
@@ -592,7 +662,7 @@ object MobileNetworkDiagnosticsRunner {
         startNs: Long
     ): Pair<DiagnosticCategoryResult, String?> {
         val hReq = Request.Builder().url("$base/health").get().build()
-        return client.newCall(hReq).execute().use { resp ->
+        return executeGetWithRetry(client, hReq, maxAttempts = 2).use { resp ->
             val elapsed = max(1L, (System.nanoTime() - startNs) / 1_000_000L)
             val body = resp.body?.string().orEmpty()
             val version = parseHostVersionFromHealth(body)
@@ -612,7 +682,7 @@ object MobileNetworkDiagnosticsRunner {
 
     private fun fetchHostVersion(client: OkHttpClient, base: String): String? = runCatching {
         val req = Request.Builder().url("$base/health").get().build()
-        client.newCall(req).execute().use { resp ->
+        executeGetWithRetry(client, req, maxAttempts = 2).use { resp ->
             if (!resp.isSuccessful) return@runCatching null
             parseHostVersionFromHealth(resp.body?.string().orEmpty())
         }
@@ -640,14 +710,16 @@ object MobileNetworkDiagnosticsRunner {
         val start = System.nanoTime()
         return try {
             val req = Request.Builder().url("$direct/health").get().build()
-            client.newCall(req).execute().use { resp ->
+            executeGetWithRetry(client, req, maxAttempts = 2).use { resp ->
                 val elapsed = max(1L, (System.nanoTime() - start) / 1_000_000L)
+                val body = resp.body?.string().orEmpty()
                 FallbackProbeResult(
                     url = direct,
                     ok = resp.isSuccessful,
                     status = resp.code,
                     latencyMs = elapsed,
-                    detail = if (resp.isSuccessful) "HTTP ${resp.code} (/health)" else "HTTP ${resp.code}"
+                    detail = if (resp.isSuccessful) "HTTP ${resp.code} (/health)" else "HTTP ${resp.code}",
+                    hostVersion = if (resp.isSuccessful) parseHostVersionFromHealth(body) else null
                 )
             }
         } catch (err: Throwable) {
