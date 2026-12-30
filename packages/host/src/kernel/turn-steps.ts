@@ -578,6 +578,13 @@ export async function runTurnSteps(deps: TurnStepsDeps, params: TurnSteps) {
       for (const tc of toolCalls) turnToolNamesUsed.push(tc.name);
       retries.clearMidStreamContinuation();
       messages.push(stream.assistantMessage(lastCandidateInfo));
+      if (lastCandidateInfo?.providerId && lastCandidateInfo?.model) {
+        stepTools.setActiveModel({
+          providerId: lastCandidateInfo.providerId,
+          model: lastCandidateInfo.model,
+          ...(lastCandidateInfo.profileId ? { profileId: lastCandidateInfo.profileId } : {}),
+        });
+      }
 
       const batch = createTurnToolBatch(deps, {
         conversation, speaker, userId, requestId, isGroup, author, regeneratedFromEntryId,

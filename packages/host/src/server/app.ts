@@ -374,6 +374,9 @@ export class HostServer {
     });
     this.vnc = new VncProxy(this.boxManager, this.db);
     this.teach = new TeachRecordingService(this.db, this.bus, this.boxManager);
+    this.teach.setDraftSkillCreatedHandler(({ skillId, agentId, userId }) => {
+      void this.kernel.evaluateDraftSkill(skillId, agentId, userId).catch(() => {});
+    });
     this.localExec = new LocalExecBridge();
     this.oauth = new OAuthPkceManager(this.db, this.connectors, opts.fetchImpl, opts.linkPreviewLookupFn);
     this.oauth.setComposioGateway(this.composio);

@@ -48,6 +48,8 @@ export function migrateLegacyColumns(db: Database.Database): void {
   ensureColumn(db, 'skills', 'version', 'INTEGER NOT NULL DEFAULT 1');
   ensureColumn(db, 'skills', 'author_type', "TEXT NOT NULL DEFAULT 'user'");
   ensureColumn(db, 'skills', 'turn_id', 'TEXT');
+  ensureColumn(db, 'skills', 'status', "TEXT NOT NULL DEFAULT 'active'");
+  ensureColumn(db, 'skills', 'eval_json', 'TEXT');
   ensureColumn(db, 'trays', 'category', "TEXT NOT NULL DEFAULT 'system'");
   ensureColumn(db, 'trays', 'severity', "TEXT NOT NULL DEFAULT 'warning'");
   ensureColumn(db, 'trays', 'resource_id', 'TEXT');

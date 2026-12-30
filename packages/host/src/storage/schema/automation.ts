@@ -24,6 +24,8 @@ CREATE TABLE IF NOT EXISTS skills (
   content TEXT NOT NULL DEFAULT '',
   published_by_user_id TEXT,
   published INTEGER NOT NULL DEFAULT 0,
+  status TEXT NOT NULL DEFAULT 'active',
+  eval_json TEXT,
   created_at_ms INTEGER NOT NULL,
   updated_at_ms INTEGER NOT NULL
 );

@@ -5593,6 +5593,32 @@ export class RokBotApi {
     return r.data;
   }
 
+  async publishSkill(skillId: string): Promise<{ ok: boolean; skill?: Record<string, unknown> }> {
+    const r = await this.transport.request<{ ok: boolean; skill?: Record<string, unknown> }>({
+      method: 'POST',
+      path: `/local/skills/${encodeURIComponent(skillId)}/publish`,
+      body: {},
+    });
+    return r.data;
+  }
+
+  async runSkillEval(skillId: string): Promise<{ ok: boolean; eval?: Record<string, unknown>; skill?: Record<string, unknown> }> {
+    const r = await this.transport.request<{ ok: boolean; eval?: Record<string, unknown>; skill?: Record<string, unknown> }>({
+      method: 'POST',
+      path: `/local/skills/${encodeURIComponent(skillId)}/eval`,
+      body: {},
+    });
+    return r.data;
+  }
+
+  async deleteSkill(skillId: string): Promise<{ ok: boolean; id?: string }> {
+    const r = await this.transport.request<{ ok: boolean; id?: string }>({
+      method: 'DELETE',
+      path: `/local/skills/${encodeURIComponent(skillId)}`,
+    });
+    return r.data;
+  }
+
   async listAutomationRuns(
     automationId: string,
     query: { cursor?: string; limit?: number } = {},

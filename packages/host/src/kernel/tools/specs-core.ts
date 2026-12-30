@@ -425,6 +425,11 @@ export const CORE_KERNEL_TOOL_SPECS: ToolSpec[] = [
         internal: { type: 'boolean' },
         awaitResult: { type: 'boolean' },
         timeoutMs: { type: 'number' },
+        purpose: {
+          type: 'string',
+          enum: ['delegate', 'review', 'notify'],
+          description: 'Optional intent. When set to "review", RokBot checks whether the reviewer uses an independent model from the builder and logs an audit warning on same-model review.',
+        },
       },
       required: ['message'],
     },

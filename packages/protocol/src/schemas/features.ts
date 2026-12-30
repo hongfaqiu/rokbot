@@ -341,12 +341,30 @@ export const AutomationRunsPageSchema = z.object({
 export type AutomationRunsPage = z.infer<typeof AutomationRunsPageSchema>;
 
 // Skills & Skill Reviews
+export const SkillEvalResultSchema = z.object({
+  status: z.enum(['pending', 'running', 'completed', 'failed', 'skipped']),
+  ran: z.number().int().nonnegative().default(0),
+  baselineToolCalls: z.number().int().nonnegative().default(0),
+  candidateToolCalls: z.number().int().nonnegative().default(0),
+  toolCallsDelta: z.number().int().default(0),
+  newTools: z.array(z.string()).default([]),
+  removedTools: z.array(z.string()).default([]),
+  flagged: z.array(z.string()).default([]),
+  model: z.string().optional(),
+  error: z.string().optional(),
+  updatedAtMs: z.number(),
+}).passthrough();
+export type SkillEvalResult = z.infer<typeof SkillEvalResultSchema>;
+
 export const SkillSummarySchema = z.object({
   id: z.string().min(1),
   agentId: z.string().min(1),
   name: z.string().min(1),
   description: z.string().default(''),
   content: z.string().default(''),
+  published: z.boolean().optional(),
+  status: z.enum(['active', 'draft']).optional(),
+  eval: SkillEvalResultSchema.nullable().optional(),
   version: z.number().int().positive().default(1),
   authorType: z.enum(['user', 'agent', 'system']).or(z.string()).default('user'),
   turnId: z.string().nullable().optional(),

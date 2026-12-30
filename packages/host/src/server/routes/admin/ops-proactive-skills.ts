@@ -1,5 +1,6 @@
 
 
+import { parseSkillEvalJson } from '../../../kernel/skill-eval.js';
 import { AUTOMATION_UNATTENDED_POLICIES, isValidCron, type AutomationUnattendedPolicy } from '../../../kernel/scheduler.js';
 
 import { badRequest, conflict, forbidden, notFound, readJson, sendJson } from '../../../util/http.js';
@@ -201,6 +202,8 @@ export async function handleAdminOpsProactiveSkillsRoutes(ctx: AdminRouteContext
       description: String(r.description ?? ''),
       content: String(r.content ?? ''),
       published: Boolean(r.published),
+      status: r.status === 'draft' ? 'draft' : 'active',
+      eval: parseSkillEvalJson(r.eval_json),
       version: Number(r.version ?? 1),
       authorType: String(r.author_type ?? 'user'),
       turnId: r.turn_id ? String(r.turn_id) : null,
