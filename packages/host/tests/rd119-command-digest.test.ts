@@ -73,11 +73,35 @@ describe('RD-119 #4 command output digest', () => {
     expect(out.length).toBeLessThan(1_000);
   });
 
-  it('reports when nothing matched and keeps the digest short', () => {
+  it('keeps a tail preview when nothing matched, so a clean run needs no extra round-trip', () => {
     const store = new ToolSpillStore(temporaryDirectory('.tmp-rd119-cmd-'));
-    const out = capToolResultContent({ exitCode: 0, stdout: logOf(1_500), stderr: '' }, { toolName: 'box_exec', agentId: 'bot', spillStore: store });
-    expect(out).toMatch(/^\[box_exec · exit=0 · \d+ lines · [\d.]+ KB\]\nNo lines matched error\|fail\|warn\.\nFull output: spillId="sp-/);
-    expect(out.length).toBeLessThan(300);
+    const raw = { exitCode: 0, stdout: `${logOf(1_500)}All 212 tests passed in 4.1s\n`, stderr: '' };
+    expect(Buffer.byteLength(JSON.stringify(raw))).toBeGreaterThan(8_192);
+    const out = capToolResultContent(raw, { toolName: 'box_exec', agentId: 'bot', spillStore: store });
+    expect(out).toMatch(/^\[box_exec · exit=0 · \d+ lines · [\d.]+ KB\]\nNo lines matched error\|fail\|warn\.\nLast \d+ lines:\n {2}L\d+: /);
+    expect(out).toContain('All 212 tests passed in 4.1s');
+    expect(out).toContain('Full output: spillId="sp-');
+    expect(out.length).toBeLessThan(1_500);
+  });
+
+  it('caps the tail preview at 15 numbered lines', () => {
+    const store = new ToolSpillStore(temporaryDirectory('.tmp-rd119-cmd-'));
+    const raw = { exitCode: 0, stdout: logOf(1_500), stderr: 'done' };
+    const out = capToolResultContent(raw, { toolName: 'await_shell', agentId: 'bot', spillStore: store });
+    expect(out).toContain('Last 15 lines:');
+    expect(out.match(/\n {2}L\d+: /g)).toHaveLength(15);
+    // Numbered from the end of the spilled text, so offsets match ReadSpilledOutput.
+    expect(out).toMatch(/\n {2}L1504: stderr:\n {2}L1505: done\n/);
+    expect(out).not.toContain('L1: event');
+  });
+
+  it('still answers with only the matching lines when there are some', () => {
+    const store = new ToolSpillStore(temporaryDirectory('.tmp-rd119-cmd-'));
+    const raw = { exitCode: 0, stdout: `${logOf(1_500)}warning: deprecated flag\n`, stderr: '' };
+    const out = capToolResultContent(raw, { toolName: 'box_exec', agentId: 'bot', spillStore: store });
+    expect(out).toMatch(/^\[box_exec · exit=0 · [^\]]+\]\nLines matching error\|fail\|warn \(showing 1 of 1\):\n {2}L1503: warning: deprecated flag\nFull output: spillId="/);
+    expect(out).not.toContain('Last ');
+    expect(out).not.toContain(': event');
   });
 
   it('leaves the 16 KB cap in place for non-command tools', () => {
