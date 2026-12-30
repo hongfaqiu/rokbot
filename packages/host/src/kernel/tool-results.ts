@@ -6,7 +6,6 @@ import type { HostDatabase } from '../storage/db.js';
 import { uuid } from '../util/ids.js';
 import {
   ToolJournalPersistenceError,
-  countTextLines,
   formatSpillText,
   type SpillRecord,
   type ToolJournalRunResult,
@@ -19,8 +18,6 @@ import { workspaceFileView, workspaceReadSpill, workspaceRows, workspaceSpill, W
 const LIVE_TOOL_RESULT_MAX_BYTES = 16_384;
 /** Command streams repeat heavily and are fully searchable once spilled, so digest them early. */
 const COMMAND_TOOL_RESULT_SPILL_BYTES = 8_192;
-/** Earlier turns already consumed their tool output; only tiny results stay verbatim on replay. */
-const HISTORY_TOOL_RESULT_INLINE_MAX_BYTES = 1_024;
 /** Semantic compression is the only step that costs a model call; keep it for genuinely huge output. */
 export const SEMANTIC_COMPRESS_MIN_BYTES = 64 * 1024;
 const COMPRESS_INPUT_HEAD_CHARS = 48_000;
@@ -267,27 +264,29 @@ export async function capToolResultContentAsync(raw: unknown, opts: ToolResultCa
 
 export interface HistoricalToolStubOptions extends SpillLookupOptions { isError?: boolean }
 
-/** Replay pointer for a tool result from an earlier turn: the model already consumed the
- * original text, so history carries only stable facts plus a read-only spill handle. */
+/** Replays a tool result from an earlier turn. Only output the live loop already persisted in
+ * the spill store is replaced by a pointer; everything else — including 1–16 KB results that
+ * never spilled — replays the live preview byte-for-byte, so a warm prefix cache is never
+ * rewritten and no payload is silently lost. */
 export function formatHistoricalToolStub(raw: unknown, opts: HistoricalToolStubOptions = {}): string {
   const view = serializeToolResult(opts.toolName, raw);
-  if (view.bytes <= HISTORY_TOOL_RESULT_INLINE_MAX_BYTES) return view.text;
-  const { text } = spillTextFor(opts.toolName, raw, view);
-  const toolName = opts.toolName || 'tool';
+  const rec = view.bytes > spillThreshold(opts.toolName, view.rows)
+    ? findReplayedSpill(spillTextFor(opts.toolName, raw, view).text, opts)
+    : undefined;
+  // Nothing was persisted, so there is no spill to point at: replay the live preview instead of
+  // dropping payload the model may still need.
+  if (!rec) {
+    const { spillStore, agentId, toolName } = opts;
+    return capToolResultContent(raw, { spillStore, agentId, toolName, replay: true });
+  }
   const facts: string[] = [];
   const exitCode = readNumberField(raw, 'exitCode');
   if (exitCode !== undefined) facts.push(`exit=${exitCode}`);
-  facts.push(`${countTextLines(text)} lines`, `${(view.bytes / 1024).toFixed(1)} KB`);
+  facts.push(`${rec.lineCount} lines`, `${(view.bytes / 1024).toFixed(1)} KB`);
   if (opts.isError) facts.push('isError=true');
-  let recovery = 're-run the tool if you need its output again';
-  if (view.bytes > spillThreshold(opts.toolName, view.rows)) {
-    const rec = findReplayedSpill(text, opts);
-    if (rec) {
-      facts.push(`spillId=${rec.spillId}`);
-      recovery = `call ReadSpilledOutput({ spillId: "${rec.spillId}", offset, limit, grep }) to read it back`;
-    }
-  }
-  return `[tool ${toolName}: ${facts.join(', ')}] Output from an earlier turn omitted; ${recovery}.`;
+  facts.push(`spillId=${rec.spillId}`);
+  return `[tool ${opts.toolName || 'tool'}: ${facts.join(', ')}] Output from an earlier turn omitted; ` +
+    `call ReadSpilledOutput({ spillId: "${rec.spillId}", offset, limit, grep }) to read it back.`;
 }
 
 export function journalFailure(err: ToolJournalPersistenceError) {

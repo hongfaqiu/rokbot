@@ -383,27 +383,12 @@ describe('prompt cache stability', () => {
       const before = mock.bodies[i - 1]!;
       const after = mock.bodies[i]!;
       expect(after.tools!.slice(0, before.tools!.length)).toEqual(before.tools);
-      // RD-119: the first request of turn 2 (bodies[3]) replays turn 1's tool results as
-      // stubs, so the byte-identical prefix ends at the first historical tool message.
-      const crossTurn = i === 3;
-      const firstHistoricalTool = before.messages.findIndex((m) => m.role === 'tool');
-      const stable = crossTurn ? firstHistoricalTool : before.messages.length;
-      expect(after.messages.slice(0, stable)).toEqual(before.messages.slice(0, stable));
-      if (crossTurn) {
-        expect(firstHistoricalTool).toBeGreaterThan(0);
-        for (let j = firstHistoricalTool; j < before.messages.length; j++) {
-          const m = before.messages[j]!;
-          if (m.role !== 'tool') continue;
-          // Results over the 1 KB history budget become stubs; tiny ones stay verbatim.
-          if (m.content.length > 1024) expect(String(after.messages[j]!.content)).toMatch(/^\[tool ToolSearch: /);
-          else expect(after.messages[j]!.content).toBe(m.content);
-        }
-      }
+      expect(after.messages.slice(0, before.messages.length)).toEqual(before.messages);
     }
     expect(JSON.stringify(follow.messages.slice(1))).not.toContain('## Additional tools');
   });
 
-  it('keeps a byte-for-byte prefix across turns while stubbing 15 KB historical tool output, with automation and voice turns', async () => {
+  it('preserves exact byte-for-byte prefix across turns including 15 KB tool output, automation, and voice turns', async () => {
     const bigPayload = 'A'.repeat(15_000);
     const mockLlm = await startMockOpenAiChatServer((body, callIndex) => {
       if (callIndex === 0) {
@@ -448,8 +433,7 @@ describe('prompt cache stability', () => {
     // Wait > 1s so a per-second timestamp would have broken the prefix.
     await new Promise((r) => setTimeout(r, 1100));
 
-    // Turn 2 shares an exact prefix with Turn 1 Step 2 (system + user + assistant tool call).
-    // RD-119: the 15 KB tool result itself is replayed as a stub instead of the payload.
+    // Turn 2: must share an exact byte-for-byte prefix with Turn 1 Step 2 (system + user + assistant tool call + 15 KB tool result).
     server.db.appendTranscriptEntry('main', {
       kind: 'message',
       id: 'user-turn-2',
@@ -463,17 +447,13 @@ describe('prompt cache stability', () => {
     const turn2 = mockLlm.bodies[2]!;
 
     expect(turn2.messages[0]).toEqual(turn1Step2.messages[0]);
-    const stubIdx = turn2.messages.findIndex((m) => m.role === 'tool' && m.tool_call_id === 'call_big_1');
-    expect(stubIdx).toBeGreaterThan(0);
-    for (let i = 0; i < stubIdx; i++) {
+    for (let i = 0; i < turn1Step2.messages.length; i++) {
       expect(JSON.stringify(turn2.messages[i])).toBe(JSON.stringify(turn1Step2.messages[i]));
     }
-    expect(turn1Step2.messages[stubIdx]!.content).toBe(bigPayload);
-    expect(String(turn2.messages[stubIdx]!.content))
-      .toMatch(/^\[tool ReadNote: 1 lines, [\d.]+ KB\] Output from an earlier turn omitted; re-run the tool if you need its output again\.$/);
     const firstUserIdx = turn2.messages.findIndex((m) => m.role === 'user');
     expect(firstUserIdx).toBeGreaterThanOrEqual(1);
     expect(String(turn2.messages[firstUserIdx]!.content)).toContain('[Local time:');
+    expect(String(turn2.messages[firstUserIdx + 2]!.content)).toContain(bigPayload);
     // Volatile per-task sections move into the leading <system-reminder> inside messages[1] (role: 'user'), keeping messages[0] pure and tools cache intact.
     expect(turn2.messages[1]!.role).toBe('user');
     expect(String(turn2.messages[1]!.content)).toContain('<system-reminder>');
