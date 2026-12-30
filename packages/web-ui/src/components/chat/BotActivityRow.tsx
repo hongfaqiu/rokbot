@@ -237,34 +237,71 @@ const RAW_TOOL_TOKEN_RE = /^[a-zA-Z][a-zA-Z0-9]*(?:_[a-zA-Z0-9]+)+$|^(?:computer
  * into friendly localized phrasing while preserving natural-language task titles.
  */
 const HOST_ZH_STEP_LABELS: ReadonlyArray<[string, string]> = [
+  // Remote computer shell-intent variants (`turn-steer.ts`: `在远程电脑${intent}`)
+  ['在远程电脑操作浏览器采集页面', 'Automating remote browser'],
+  ['在远程电脑检索代码与日志', 'Searching remote files & logs'],
+  ['在远程电脑查看文件与日志', 'Inspecting remote files & logs'],
+  ['在远程电脑处理媒体与文档', 'Processing remote media & docs'],
+  ['在远程电脑比对与处理数据', 'Processing remote data'],
+  ['在远程电脑分析与处理数据', 'Processing remote data'],
+  ['在远程电脑执行 Git 操作', 'Running remote Git operation'],
+  ['在远程电脑连接远程主机', 'Connecting via remote host'],
+  ['在远程电脑查阅代码变更', 'Reviewing remote code changes'],
+  ['在远程电脑检查仓库状态', 'Checking remote repo status'],
+  ['在远程电脑请求网络接口', 'Calling remote web API'],
+  ['在远程电脑获取网络数据', 'Fetching remote web data'],
   ['在远程电脑执行命令', 'Running remote command'],
-  ['放大查看屏幕细节', 'Zooming screen detail'],
+  ['在远程电脑运行测试', 'Running remote tests'],
+  ['在远程电脑编译构建', 'Building remote project'],
+  ['在远程电脑查询数据', 'Querying remote database'],
+  // Shell-intent labels (`classifyShellCommandIntent`)
+  ['操作浏览器采集页面', 'Automating browser'],
+  ['检索代码与日志', 'Searching files & logs'],
+  ['查看文件与日志', 'Inspecting files & logs'],
+  ['处理媒体与文档', 'Processing media & docs'],
+  ['比对与处理数据', 'Processing data'],
+  ['分析与处理数据', 'Processing data'],
+  ['执行 Git 操作', 'Running Git operation'],
+  ['连接远程主机', 'Connecting to remote host'],
+  ['查阅代码变更', 'Reviewing code changes'],
+  ['检查仓库状态', 'Checking repo status'],
+  ['请求网络接口', 'Calling web API'],
+  ['获取网络数据', 'Fetching web data'],
+  ['查询数据', 'Querying database'],
+  ['运行测试', 'Running tests'],
+  ['编译构建', 'Building project'],
+  // Semantic tool step labels (`formatSemanticToolStep`) and Host status labels
   ['检查电脑权限与显示器', 'Checking display & permissions'],
-  ['管理文件变更', 'Managing file changes'],
-  ['浏览目录文件', 'Listing files'],
+  ['读取系统与连接信息', 'Checking system & connectors'],
+  ['放大查看屏幕细节', 'Zooming screen detail'],
   ['检索记忆与笔记', 'Searching memory & notes'],
   ['查阅资料与笔记', 'Reading notes & library'],
-  ['读取系统与连接信息', 'Checking system & connectors'],
   ['加载与更新技能', 'Managing skill'],
+  ['协同群聊与成员', 'Managing bots & group'],
+  ['生成文档与截图', 'Rendering document'],
+  ['管理文件变更', 'Managing file changes'],
+  ['浏览目录文件', 'Listing files'],
   ['加载所需工具', 'Loading tools'],
   ['查阅完整输出', 'Reading full output'],
   ['查看处理进度', 'Checking progress'],
   ['补充处理要求', 'Updating task'],
   ['停止当前处理', 'Stopping task'],
   ['转接语音通话', 'Transferring voice call'],
-  ['协同群聊与成员', 'Managing bots & group'],
   ['更新任务清单', 'Updating task list'],
   ['管理例行任务', 'Managing routine'],
   ['准备交互卡片', 'Preparing card'],
   ['更新执行计划', 'Updating plan'],
   ['推进长期目标', 'Advancing goal'],
   ['操作电脑界面', 'Operating computer'],
-  ['生成文档与截图', 'Rendering document'],
   ['查看桌面窗口', 'Inspecting windows'],
   ['管理桌面窗口', 'Managing windows'],
   ['查看屏幕画面', 'Viewing screen'],
-  ['操作浏览器', 'Using browser'],
   ['调用外部工具', 'Calling external tool'],
+  ['等待你的回复', 'Waiting for your reply'],
+  ['操作浏览器', 'Using browser'],
+  ['读写剪贴板', 'Accessing clipboard'],
+  ['后台处理中', 'Running in background'],
+  ['计划待确认', 'Plan awaiting approval'],
   ['执行命令', 'Running command'],
   ['读取文件', 'Reading file'],
   ['写入文件', 'Writing file'],
@@ -284,25 +321,49 @@ const HOST_ZH_STEP_LABELS: ReadonlyArray<[string, string]> = [
   ['更新画布', 'Updating canvas'],
   ['打开应用', 'Launching app'],
   ['切换窗口', 'Focusing window'],
-  ['读写剪贴板', 'Accessing clipboard'],
   ['搜索网页', 'Searching web'],
   ['阅读网页', 'Reading webpage'],
   ['执行操作', 'Running action'],
+  ['运行脚本', 'Running script'],
+  ['制定计划', 'Planning'],
+  ['目标受阻', 'Goal blocked'],
+  ['处理中', 'Working'],
 ];
 
-/** Turns host-generated Chinese step labels (e.g. `执行命令 · npm test`) into English for non-zh UIs. */
+const HOST_ZH_PENDING_APPROVAL_RE = /^待确认操作（(\d+)）$/;
+const HOST_ZH_PLAN_APPROVAL_RE = /^计划待确认：([\s\S]+)$/;
+
+/**
+ * Localizes known host-generated Simplified Chinese step/status labels (e.g. `执行命令 · npm test`)
+ * for non-zh-CN UIs while preserving zh-TW, Japanese, and arbitrary natural-language CJK titles.
+ */
 export function localizeHostProgressText(text: string, lang: import('@/lib/i18n').Lang): string {
   if (isSimplifiedChinese(lang) || !/[\u3400-\u9FFF]/.test(text)) return text;
-  const [head, ...rest] = text.split(' · ');
-  let localized = head ?? '';
+  const [rawHead, ...rest] = text.split(' · ');
+  const head = (rawHead ?? '').trim();
+  const suffix = rest.length ? ` · ${rest.join(' · ')}` : '';
+
+  const approvalMatch = head.match(HOST_ZH_PENDING_APPROVAL_RE);
+  if (approvalMatch?.[1]) {
+    return `${bi('待确认操作', 'Needs approval', lang)} (${approvalMatch[1]})${suffix}`;
+  }
+
+  const planMatch = head.match(HOST_ZH_PLAN_APPROVAL_RE);
+  if (planMatch?.[1]) {
+    return `${bi('计划待确认', 'Plan awaiting approval', lang)}: ${planMatch[1].trim()}${suffix}`;
+  }
+
+  const hadEllipsis = head.endsWith('…');
+  const core = head.replace(/^正在/, '').replace(/…$/, '');
   for (const [zh, en] of HOST_ZH_STEP_LABELS) {
-    if (localized.includes(zh)) {
-      localized = localized.replaceAll(zh, en);
+    if (core === zh) {
+      const translated = bi(zh, en, lang);
+      const withEllipsis = hadEllipsis && !translated.endsWith('…') ? `${translated}…` : translated;
+      return `${withEllipsis}${suffix}`;
     }
   }
-  // Drop any leftover CJK-only fragments we don't know: fall back to a generic English label.
-  if (/[\u3400-\u9FFF]/.test(localized)) localized = 'Working';
-  return rest.length ? `${localized} · ${rest.join(' · ')}` : localized;
+
+  return text;
 }
 
 export function humanizeProgressText(
