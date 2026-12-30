@@ -32,7 +32,8 @@ const DIAGNOSTIC_LINE_CHARS = 200;
 const DIAGNOSTIC_LINE_RE = /error|fail|warn/i;
 
 export const TOOL_RESULT_COMPRESS_SYSTEM_PROMPT = [
-  'You compress a tool output that an AI coding agent has already consumed in an earlier step.',
+  'You compress a tool result produced in the current turn, before the AI coding agent has read any of it.',
+  'Your conclusion is the part of the output the agent sees first, so keep every detail it needs in order to act next.',
   'Reply in plain text with at most 6 short lines: first the outcome (what ran, exit status, failures, key numbers),',
   'then the few facts a developer needs to decide what to do next.',
   'Never invent facts that are not in the output. No preamble.',
@@ -258,7 +259,9 @@ export async function capToolResultContentAsync(raw: unknown, opts: ToolResultCa
   } catch {
     conclusion = null;
   }
-  if (!conclusion) return capToolResultContent(raw, { ...opts, onSpill: undefined });
+  // The spill is already on disk and in hand; re-running the local cap would hand the store a
+  // second save of the same payload.
+  if (!conclusion) return opts.spillStore.formatPreview(text, rec);
   return formatCompressedResult(raw, text, rec, conclusion, Boolean(opts.isError));
 }
 
