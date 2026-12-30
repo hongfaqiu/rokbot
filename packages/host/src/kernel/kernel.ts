@@ -1030,12 +1030,13 @@ export class AgentKernel {
     signal?: AbortSignal,
     liveStatusContext?: string,
     replyTo?: string,
+    interjectionTargetId?: string,
   ): Promise<boolean> {
     return runSidecarQuickReply({
       db: this.db, bus: this.bus, router: this.router,
       isDemoLlmMode: () => this.isDemoLlmMode(),
       appendReplyToPrompt: (...args) => this.appendReplyToPrompt(...args),
-    }, agent, userId, promptText, signal, liveStatusContext, replyTo);
+    }, agent, userId, promptText, signal, liveStatusContext, replyTo, interjectionTargetId);
   }
 
   cancelActiveTool(agentId: string): { ok: boolean; cancelled: boolean } {

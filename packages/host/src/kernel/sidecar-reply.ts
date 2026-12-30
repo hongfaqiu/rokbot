@@ -27,6 +27,7 @@ export async function runSidecarQuickReply(
   signal?: AbortSignal,
   liveStatusContext?: string,
   replyTo?: string,
+  interjectionTargetId?: string,
 ): Promise<boolean> {
   if (deps.isDemoLlmMode() || !deps.db.db.open) return false;
   try {
@@ -160,6 +161,7 @@ export async function runSidecarQuickReply(
       kind: 'send-message',
       id: `side-${uuid().slice(0, 12)}`,
       streaming: false,
+      ...(interjectionTargetId ? { interjectionTargetId } : {}),
       message: { type: 'text', content: cleaned },
       timestampMs: Date.now(),
     });

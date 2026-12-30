@@ -67,6 +67,8 @@ export function createTurnRetries(deps: TurnRetryDeps, params: {
     isDuplicateHiddenReply,
   } = params;
   const convId = conversation.id;
+  let hiddenTurn = Boolean(isHiddenTurn);
+  let silenceAllowed = isSilenceAllowedTurn;
   let verificationReply: string | undefined;
   let pendingDraft: ReplyDraft | undefined;
   let unbackedPromiseNudged = false;
@@ -212,8 +214,8 @@ export function createTurnRetries(deps: TurnRetryDeps, params: {
       verificationEcho ||
       postExplicitDeliveryWithoutNewWork ||
       delivery.alreadyDelivered(raw) ||
-      (Boolean(isHiddenTurn) && Boolean(isDuplicateHiddenReply?.(raw))) ||
-      isSilentSentinelText(raw, { afterSend: delivery.toolDeliveries > 0, silenceAllowed: isSilenceAllowedTurn });
+      (hiddenTurn && Boolean(isDuplicateHiddenReply?.(raw))) ||
+      isSilentSentinelText(raw, { afterSend: delivery.toolDeliveries > 0, silenceAllowed });
     if (hasVisibleText(raw) && !suppressPartial) {
       // Keep already-generated partial text readable and ensure streaming=false is persisted.
       stream.reply.finalize();
@@ -251,7 +253,7 @@ export function createTurnRetries(deps: TurnRetryDeps, params: {
       toolCalls.length === 0 &&
       !signal.aborted &&
       !postExplicitDeliveryWithoutNewWork &&
-      !(isSilenceAllowedTurn && delivery.visible && !delivery.workAfterDelivery) &&
+      !(silenceAllowed && delivery.visible && !delivery.workAfterDelivery) &&
       turnState.canRetryLengthTruncation(stepStopReason, false);
 
     // Finalize open text entry (or hold truncated draft while retrying length continuation in the same turn)
@@ -259,10 +261,10 @@ export function createTurnRetries(deps: TurnRetryDeps, params: {
     if (!willRetryLength) verificationReply = undefined;
     const silentSentinelOpts = {
       afterSend: delivery.toolDeliveries > 0,
-      silenceAllowed: isSilenceAllowedTurn,
+      silenceAllowed,
     };
     const duplicateHiddenReply =
-      Boolean(isHiddenTurn) &&
+      hiddenTurn &&
       hasVisibleText(raw) &&
       !stepCallsSendToUser &&
       Boolean(isDuplicateHiddenReply?.(raw));
@@ -335,7 +337,7 @@ export function createTurnRetries(deps: TurnRetryDeps, params: {
       (delivery.workAfterDelivery && !delivery.hasVoiceReply);
     const intentionalSilentReply = isExplicitSilentReply(raw, silentSentinelOpts);
     if (
-      !isSilenceAllowedTurn &&
+      !silenceAllowed &&
       !verificationEcho &&
       !intentionalSilentReply &&
       canRetryAfterEmpty &&
@@ -354,7 +356,7 @@ export function createTurnRetries(deps: TurnRetryDeps, params: {
     }
     // No Phantom Dispatch guardrail: never let the model promise deferred work when zero tools/workers were started.
     if (
-      !isSilenceAllowedTurn &&
+      !silenceAllowed &&
       !deps.isDemoLlmMode() &&
       phantomDispatchRetries === 0 &&
       turnToolNamesUsed.length === 0 &&
@@ -379,7 +381,7 @@ export function createTurnRetries(deps: TurnRetryDeps, params: {
     }
     // Catch unbacked "I'll get back to you / 稍后告诉你" promises when no background work is running.
     if (
-      !isSilenceAllowedTurn &&
+      !silenceAllowed &&
       !deps.isDemoLlmMode() &&
       !unbackedPromiseNudged &&
       hasVisibleText(textAccum) &&
@@ -401,7 +403,7 @@ export function createTurnRetries(deps: TurnRetryDeps, params: {
       return 'retry';
     }
     // Before exiting cleanly, gently nudge verification if code/config edits were not verified.
-    if (!isSilenceAllowedTurn) {
+    if (!silenceAllowed) {
       const verifyNudge = verificationTracker.shouldNudgeVerification({
         offeredToolNames,
         remainingSteps: turnState.maxSteps - turnState.stepIndex - 1,
@@ -435,9 +437,17 @@ export function createTurnRetries(deps: TurnRetryDeps, params: {
       if (!skipPerStepCounterReset) turnState.resetPerStepCounters();
       skipPerStepCounterReset = false;
     },
-    onSteer() {
+    onSteer(isGroupTurn = false) {
       verificationReply = undefined;
       unbackedPromiseNudged = false;
+      phantomDispatchRetries = 0;
+      turnState.emptyResponseRetries = 0;
+      turnState.loopNudgesInjected = 0;
+      turnState.unofferedToolRetriesThisTurn = 0;
+      hiddenTurn = false;
+      silenceAllowed = isGroupTurn;
+      clearMidStreamContinuation();
+      pendingDraft = undefined;
     },
     takeDraft() {
       const draft = pendingDraft;

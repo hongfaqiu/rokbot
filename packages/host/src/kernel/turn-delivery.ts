@@ -176,6 +176,20 @@ export class TurnDelivery {
   resetJobReports(): void { this.jobReports = undefined; }
   reportDelivered(step: number): void { this.jobReports?.delivered(step); }
 
+  onSteer(): void {
+    this.jobReports = undefined;
+    this.endAfterBatch = false;
+    this.toolDeliveries = 0;
+    this.explicitDeliveries = 0;
+    this.workAfterDelivery = false;
+    this.visible = false;
+    this.sentTexts.length = 0;
+    this.voiceTranscripts.length = 0;
+    this.midTurnAckNudged = false;
+    this.stepsSinceVisible = 0;
+    this.lastVisibleAtMs = Date.now();
+  }
+
   recordVisibleReply(): void {
     this.visible = true;
     this.lastVisibleAtMs = Date.now();
