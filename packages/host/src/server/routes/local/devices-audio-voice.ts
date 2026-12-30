@@ -418,7 +418,7 @@ export async function handleLocalDevicesAudioVoiceRoutes(ctx: LocalRouteContext)
         }
       }
       if (!headersSent && !abortController.signal.aborted && !res.destroyed) {
-        if (ttsError) {
+        if (ttsError && ttsError !== 'TTS provider is unavailable') {
           const status = ttsError === 'TTS text is empty' ? 400 : 502;
           sendJson(res, status, { ok: false, error: ttsError });
           return true;
