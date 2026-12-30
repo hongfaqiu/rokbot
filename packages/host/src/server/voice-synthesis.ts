@@ -3,8 +3,10 @@ import type { FetchLike } from '../kernel/providers/types.js';
 import { fetchWithTransientRetry } from '../util/fetch-retry.js';
 import {
   readVoiceConfig,
+  streamRawAudioResponse,
   streamTtsResponseToChunks,
   synthesizeSpeechFromConfig,
+  synthesizeSpeechRawStreamFromConfig,
   synthesizeSpeechStreamFromConfig,
   type VoiceTtsStreamChunk,
 } from './external-services.js';
@@ -918,6 +920,108 @@ export async function* synthesizeSpeechStreamAudio(opts: {
 
   if (opts.allowDemoFallback) {
     yield { kind: 'pcm', data: synthesizeDemoWav(inputText, { voiceId: resolvedVoice, speed: resolvedSpeed }).pcm };
+    return;
+  }
+  opts.onError?.('TTS provider is unavailable');
+}
+
+/**
+ * Stream raw validated audio chunks (typically `audio/mpeg` or `audio/wav`) directly from the
+ * configured TTS provider or `ROKBOT_TTS_URL` without buffering the whole audio clip in memory.
+ */
+export async function* synthesizeSpeechRawStreamAudio(opts: {
+  text: string;
+  voice?: string;
+  speed?: number;
+  signal?: AbortSignal;
+  dataDir?: string;
+  fetchImpl?: FetchLike;
+  allowDemoFallback?: boolean;
+  onError?: (err: string) => void;
+}): AsyncGenerator<{ data: Buffer; contentType: string }> {
+  const inputText = opts.text.trim() || ' ';
+  const resolvedVoice = resolveTtsVoiceId(opts.voice, inputText);
+  const resolvedSpeed =
+    typeof opts.speed === 'number' && Number.isFinite(opts.speed)
+      ? Math.round(Math.max(0.5, Math.min(2.0, opts.speed)) * 100) / 100
+      : 1.0;
+
+  if (opts.signal?.aborted) return;
+
+  if (hasConfiguredVoiceTts(opts.dataDir)) {
+    try {
+      let yieldedAny = false;
+      for await (const chunk of synthesizeSpeechRawStreamFromConfig(opts.dataDir!, {
+        text: inputText,
+        voice: opts.voice,
+        speed: resolvedSpeed,
+        signal: opts.signal,
+        fetchImpl: opts.fetchImpl,
+        onError: opts.onError,
+      })) {
+        yieldedAny = true;
+        yield chunk;
+      }
+      if (!yieldedAny && !opts.signal?.aborted) {
+        opts.onError?.('Configured TTS returned no audio');
+      }
+      return;
+    } catch (err) {
+      if (opts.signal?.aborted) return;
+      opts.onError?.(err instanceof Error ? err.message : String(err));
+      return;
+    }
+  }
+
+  const ttsUrl = resolveTtsEndpointUrl();
+  if (ttsUrl) {
+    if (opts.signal?.aborted) return;
+    const fetchFn: FetchLike = opts.fetchImpl ?? (globalThis.fetch as unknown as FetchLike);
+    const apiKey = process.env.ROKBOT_TTS_API_KEY?.trim();
+    const timeoutSig = AbortSignal.timeout(25_000);
+    const signal = opts.signal ? AbortSignal.any([timeoutSig, opts.signal]) : timeoutSig;
+    let lastError = '';
+    try {
+      const resp = await fetchWithTransientRetry(
+        fetchFn,
+        ttsUrl,
+        {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            ...(apiKey ? { Authorization: `Bearer ${apiKey}` } : {}),
+          },
+          body: JSON.stringify({
+            model: 'tts-1',
+            input: inputText,
+            voice: resolvedVoice,
+            speed: resolvedSpeed,
+            response_format: 'mp3',
+          }),
+          signal,
+        },
+        { delaysMs: [350], signal },
+      );
+      if (resp.ok) {
+        yield* streamRawAudioResponse(resp, { signal, fallbackContentType: 'audio/mpeg' });
+        return;
+      }
+      lastError = `TTS HTTP ${resp.status}`;
+      await resp.body?.cancel().catch(() => {});
+    } catch (err) {
+      if (opts.signal?.aborted) return;
+      lastError = err instanceof Error ? err.message : String(err);
+    }
+    if (opts.allowDemoFallback) {
+      yield { data: synthesizeDemoWav(inputText, { voiceId: resolvedVoice, speed: resolvedSpeed }).wav, contentType: 'audio/wav' };
+      return;
+    }
+    if (lastError) opts.onError?.(lastError);
+    return;
+  }
+
+  if (opts.allowDemoFallback) {
+    yield { data: synthesizeDemoWav(inputText, { voiceId: resolvedVoice, speed: resolvedSpeed }).wav, contentType: 'audio/wav' };
     return;
   }
   opts.onError?.('TTS provider is unavailable');

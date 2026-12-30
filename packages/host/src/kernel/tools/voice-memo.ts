@@ -1,12 +1,34 @@
 import fs from 'node:fs';
 import path from 'node:path';
-import { isTtsConfigured, readVoiceConfig, synthesizeSpeechFromConfigWithResult } from '../../server/external-services.js';
+import { isTtsConfigured, readVoiceConfig, synthesizeSpeechRawStreamFromConfig } from '../../server/external-services.js';
 import { validateTtsAudioPayload } from '../../server/external-services/tts-audio.js';
+import { LiveAudioBuffer } from '../../server/voice/live-audio-stream.js';
 import type { TolerantTranscriptEntry } from '@rokbot/protocol';
-import { estimateMp3DurationMs, synthesizeSpeechAudio } from '../../server/voice-synthesis.js';
+import { estimateMp3DurationMs, synthesizeSpeechRawStreamAudio } from '../../server/voice-synthesis.js';
 import { sha256Hex, uuid } from '../../util/ids.js';
 import type { FetchLike } from '../providers/types.js';
 import type { ToolRunnerAccess } from './types.js';
+
+const LIVE_MEMO_CLEANUP_READY_MS = 60_000;
+const LIVE_MEMO_CLEANUP_ERROR_MS = 10_000;
+
+function scheduleLiveMemoCleanup(runner: ToolRunnerAccess, key: string, buffer: LiveAudioBuffer, delayMs: number): void {
+  const entry = runner.liveVoiceMemoStreams.get(key);
+  if (!entry || entry.buffer !== buffer) return;
+  if (entry.cleanupTimer) clearTimeout(entry.cleanupTimer);
+  const timer = setTimeout(() => {
+    const cur = runner.liveVoiceMemoStreams.get(key);
+    if (cur && cur.buffer === buffer) {
+      runner.liveVoiceMemoStreams.delete(key);
+    }
+  }, delayMs);
+  timer.unref?.();
+  entry.cleanupTimer = timer;
+}
+
+export function getLiveVoiceMemoStream(runner: ToolRunnerAccess, agentId: string, entryId: string): LiveAudioBuffer | null {
+  return runner.liveVoiceMemoStreams.get(`${agentId}:${entryId}`)?.buffer ?? null;
+}
 
 export async function waitForVoiceSynthesis(runner: ToolRunnerAccess, agentId?: string, entryId?: string): Promise<void> {
   if (agentId && entryId) {
@@ -17,6 +39,11 @@ export async function waitForVoiceSynthesis(runner: ToolRunnerAccess, agentId?: 
 }
 
 export function abortAllVoiceSyntheses(runner: ToolRunnerAccess): void {
+  for (const [key, live] of runner.liveVoiceMemoStreams.entries()) {
+    if (live.cleanupTimer) clearTimeout(live.cleanupTimer);
+    live.buffer.abort();
+    runner.liveVoiceMemoStreams.delete(key);
+  }
   for (const [key, item] of runner.pendingVoiceSyntheses.entries()) {
     item.abort.abort();
     const sep = key.indexOf(':');
@@ -26,11 +53,16 @@ export function abortAllVoiceSyntheses(runner: ToolRunnerAccess): void {
       try {
         if (runner.db.db.open) {
           const ownerUserId = runner.db.getAgentRecord(convId)?.ownerUserId ?? '';
-          patchVoiceEntryAttachment(runner, convId, entryId, ownerUserId, (att) =>
-            att.audioStatus === 'synthesizing'
-              ? { ...att, audioStatus: 'failed', audioError: 'Interrupted by Host shutdown' }
-              : att,
-          );
+          patchVoiceEntryAttachment(runner, convId, entryId, ownerUserId, (att) => {
+            if (att.audioStatus !== 'synthesizing') return att;
+            const next: Record<string, unknown> = {
+              ...att,
+              audioStatus: 'failed',
+              audioError: 'Interrupted by Host shutdown',
+            };
+            delete next.liveStreamUrl;
+            return next;
+          });
         }
       } catch {
         // ignore errors during shutdown
@@ -94,7 +126,11 @@ export function startVoiceMemoSynthesis(runner: ToolRunnerAccess, params: {
   if (existing) return existing.promise;
 
   const fetchImpl = params.fetchImpl ?? runner.getHooks().fetchImpl;
-  const abort = new AbortController();
+  const liveBuffer = new LiveAudioBuffer();
+  const prevLive = runner.liveVoiceMemoStreams.get(key);
+  if (prevLive?.cleanupTimer) clearTimeout(prevLive.cleanupTimer);
+  runner.liveVoiceMemoStreams.set(key, { buffer: liveBuffer });
+  const abort = liveBuffer.abortController;
 
   const task = (async () => {
     try {
@@ -106,41 +142,65 @@ export function startVoiceMemoSynthesis(runner: ToolRunnerAccess, params: {
 
       try {
         if (params.hasConfiguredTts) {
-          const res = await synthesizeSpeechFromConfigWithResult(runner.db.dataDir, {
+          let firstChunk = true;
+          for await (const chunk of synthesizeSpeechRawStreamFromConfig(runner.db.dataDir, {
             text: params.spokenText,
             voice: params.requestedVoice,
             speed: params.speed,
             signal: abort.signal,
             fetchImpl,
-          });
-          synthesisLatencyMs = Math.max(1, Date.now() - ttsStartMs);
-          if (!res.ok) {
-            errMsg = res.error;
-          } else {
-            audioBuf = res.buffer;
-            contentType = res.contentType;
+            onError: (err) => {
+              if (!errMsg) errMsg = err;
+            },
+          })) {
+            if (abort.signal.aborted) break;
+            if (firstChunk) {
+              firstChunk = false;
+              contentType = chunk.contentType || 'audio/mpeg';
+              liveBuffer.setContentType(contentType);
+            }
+            liveBuffer.push(chunk.data);
           }
+          synthesisLatencyMs = Math.max(1, Date.now() - ttsStartMs);
         } else {
-          const res = await synthesizeSpeechAudio({
+          let firstChunk = true;
+          for await (const chunk of synthesizeSpeechRawStreamAudio({
             text: params.spokenText,
             voice: params.requestedVoice,
             speed: params.speed,
             signal: abort.signal,
             fetchImpl,
-          });
+            allowDemoFallback: false,
+            onError: (err) => {
+              if (!errMsg) errMsg = err;
+            },
+          })) {
+            if (abort.signal.aborted) break;
+            if (firstChunk) {
+              firstChunk = false;
+              contentType = chunk.contentType || 'audio/mpeg';
+              liveBuffer.setContentType(contentType);
+            }
+            liveBuffer.push(chunk.data);
+          }
           synthesisLatencyMs = Math.max(1, Date.now() - ttsStartMs);
-          if (res.isFallback || res.buffer.length === 0) {
+          if (liveBuffer.totalBytes === 0 && !errMsg) {
             errMsg = 'TTS service (ROKBOT_TTS_URL) is unreachable.';
-          } else {
-            audioBuf = res.buffer;
-            contentType = res.contentType;
           }
         }
+        if (liveBuffer.isOverflowed() && liveBuffer.error) {
+          errMsg = liveBuffer.error;
+        }
+        audioBuf = liveBuffer.concatBuffer();
       } catch (err) {
         errMsg = err instanceof Error ? err.message : String(err);
       }
 
-      if (abort.signal.aborted) return;
+      if (abort.signal.aborted) {
+        liveBuffer.abort();
+        scheduleLiveMemoCleanup(runner, key, liveBuffer, LIVE_MEMO_CLEANUP_ERROR_MS);
+        return;
+      }
 
       if (audioBuf && !errMsg && audioBuf.length > 0) {
         const payloadErr = validateTtsAudioPayload(audioBuf, contentType);
@@ -150,12 +210,18 @@ export function startVoiceMemoSynthesis(runner: ToolRunnerAccess, params: {
       }
       if (!audioBuf || audioBuf.length === 0 || errMsg) {
         const finalErr = errMsg || 'TTS synthesis failed';
+        liveBuffer.fail(finalErr);
+        scheduleLiveMemoCleanup(runner, key, liveBuffer, LIVE_MEMO_CLEANUP_ERROR_MS);
         try {
-          patchVoiceEntryAttachment(runner, params.convId, params.entryId, params.ownerUserId, (att) => ({
-            ...att,
-            audioStatus: 'failed',
-            audioError: finalErr,
-          }));
+          patchVoiceEntryAttachment(runner, params.convId, params.entryId, params.ownerUserId, (att) => {
+            const next: Record<string, unknown> = {
+              ...att,
+              audioStatus: 'failed',
+              audioError: finalErr,
+            };
+            delete next.liveStreamUrl;
+            return next;
+          });
         } catch {
           // ignore errors if DB closed during shutdown
         }
@@ -167,9 +233,15 @@ export function startVoiceMemoSynthesis(runner: ToolRunnerAccess, params: {
       try {
         stillExists = Boolean(runner.db.getTranscriptEntry(params.convId, params.entryId));
       } catch {
+        liveBuffer.abort();
+        scheduleLiveMemoCleanup(runner, key, liveBuffer, LIVE_MEMO_CLEANUP_ERROR_MS);
         return;
       }
-      if (!stillExists || abort.signal.aborted) return;
+      if (!stillExists || abort.signal.aborted) {
+        liveBuffer.abort();
+        scheduleLiveMemoCleanup(runner, key, liveBuffer, LIVE_MEMO_CLEANUP_ERROR_MS);
+        return;
+      }
 
       const ctLower = contentType.toLowerCase();
       const ext = ctLower.includes('wav')
@@ -232,6 +304,9 @@ export function startVoiceMemoSynthesis(runner: ToolRunnerAccess, params: {
           Date.now(),
         );
 
+      liveBuffer.finish({ absPath, fileName });
+      scheduleLiveMemoCleanup(runner, key, liveBuffer, LIVE_MEMO_CLEANUP_READY_MS);
+
       patchVoiceEntryAttachment(runner, params.convId, params.entryId, params.ownerUserId, (att) => {
         const preservedTranscript =
           typeof att.transcript === 'string' && att.transcript.trim() ? att.transcript.trim() : '';
@@ -248,17 +323,28 @@ export function startVoiceMemoSynthesis(runner: ToolRunnerAccess, params: {
           audioStatus: 'ready',
         };
         delete next.audioError;
+        delete next.liveStreamUrl;
         return next;
       });
     } catch (err) {
-      if (abort.signal.aborted) return;
+      if (abort.signal.aborted) {
+        liveBuffer.abort();
+        scheduleLiveMemoCleanup(runner, key, liveBuffer, LIVE_MEMO_CLEANUP_ERROR_MS);
+        return;
+      }
       const msg = err instanceof Error ? err.message : String(err);
+      liveBuffer.fail(msg);
+      scheduleLiveMemoCleanup(runner, key, liveBuffer, LIVE_MEMO_CLEANUP_ERROR_MS);
       try {
-        patchVoiceEntryAttachment(runner, params.convId, params.entryId, params.ownerUserId, (att) => ({
-          ...att,
-          audioStatus: 'failed',
-          audioError: msg,
-        }));
+        patchVoiceEntryAttachment(runner, params.convId, params.entryId, params.ownerUserId, (att) => {
+          const next: Record<string, unknown> = {
+            ...att,
+            audioStatus: 'failed',
+            audioError: msg,
+          };
+          delete next.liveStreamUrl;
+          return next;
+        });
       } catch {
         // ignore errors if DB closed during shutdown
       }
@@ -329,7 +415,11 @@ export function retryVoiceMemoSynthesis(runner: ToolRunnerAccess, convId: string
       : undefined;
 
   const patched = patchVoiceEntryAttachment(runner, convId, entryId, ownerUserId, (att) => {
-    const next: Record<string, unknown> = { ...att, audioStatus: 'synthesizing' };
+    const next: Record<string, unknown> = {
+      ...att,
+      audioStatus: 'synthesizing',
+      liveStreamUrl: `/local/voice/memo/stream?agentId=${encodeURIComponent(convId)}&entryId=${encodeURIComponent(entryId)}`,
+    };
     delete next.audioError;
     delete next.path;
     delete next.sizeBytes;

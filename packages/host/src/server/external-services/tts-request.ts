@@ -206,6 +206,7 @@ export interface ResolvedTtsRequestParams {
   targetEndpoint: string;
   headers: Record<string, string>;
   signal: AbortSignal;
+  isStream: boolean;
   isFish: boolean;
   isElevenLabs: boolean;
   isVolcengine: boolean;
@@ -220,6 +221,7 @@ export interface ResolvedTtsRequestParams {
   defaultFishRefFallback: string | null;
   defaultOpenRouterVoiceFallback: string | null;
   makeBody: (format: TtsStreamFormat, bodyOpts?: TtsBodyOptions) => string;
+  resolveRequest: (format: TtsStreamFormat) => { url: string; headers: Record<string, string> };
 }
 
 export async function resolveTtsRequestParams(
@@ -228,6 +230,7 @@ export async function resolveTtsRequestParams(
     text: string;
     voice?: string;
     speed?: number;
+    stream?: boolean;
     signal?: AbortSignal;
     fetchImpl?: FetchLike;
     resolveOAuthToken?: ExternalOAuthResolver;
@@ -429,6 +432,34 @@ export async function resolveTtsRequestParams(
     });
   };
 
+  const isStream = Boolean(opts.stream);
+  const resolveRequest = (format: TtsStreamFormat): { url: string; headers: Record<string, string> } => {
+    if (isElevenLabs && isStream) {
+      let baseUrl = targetEndpoint;
+      try {
+        const parsed = new URL(targetEndpoint);
+        if (!/\/stream\/?$/i.test(parsed.pathname)) {
+          parsed.pathname = `${parsed.pathname.replace(/\/+$/, '')}/stream`;
+        }
+        parsed.searchParams.set('output_format', format === 'pcm' ? 'pcm_24000' : 'mp3_44100_128');
+        baseUrl = parsed.toString();
+      } catch {
+        const clean = targetEndpoint.replace(/\/+$/, '');
+        const withStream = /\/stream$/i.test(clean) ? clean : `${clean}/stream`;
+        const sep = withStream.includes('?') ? '&' : '?';
+        baseUrl = `${withStream}${sep}output_format=${format === 'pcm' ? 'pcm_24000' : 'mp3_44100_128'}`;
+      }
+      return {
+        url: baseUrl,
+        headers: {
+          ...headers,
+          Accept: format === 'pcm' ? 'audio/pcm' : 'audio/mpeg',
+        },
+      };
+    }
+    return { url: targetEndpoint, headers };
+  };
+
   return {
     ok: true,
     params: {
@@ -436,6 +467,7 @@ export async function resolveTtsRequestParams(
       targetEndpoint,
       headers,
       signal,
+      isStream,
       isFish,
       isElevenLabs,
       isVolcengine,
@@ -450,6 +482,7 @@ export async function resolveTtsRequestParams(
       defaultFishRefFallback,
       defaultOpenRouterVoiceFallback,
       makeBody,
+      resolveRequest,
     },
   };
 }
@@ -459,14 +492,15 @@ async function fetchTtsWith429Retry(
   format: TtsStreamFormat,
   bodyOpts?: TtsBodyOptions,
 ): Promise<Response> {
+  const reqTarget = params.resolveRequest(format);
   let resp: Response | null = null;
   for (let attempt = 0; attempt <= TTS_RATE_LIMIT_RETRY_DELAYS_MS.length; attempt += 1) {
     resp = await fetchWithTransientRetry(
       params.fetchFn,
-      params.targetEndpoint,
+      reqTarget.url,
       {
         method: 'POST',
-        headers: params.headers,
+        headers: reqTarget.headers,
         body: params.makeBody(format, bodyOpts),
         signal: params.signal,
       },

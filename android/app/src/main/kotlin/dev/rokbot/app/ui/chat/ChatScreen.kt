@@ -4,8 +4,10 @@ import android.content.Context
 import android.graphics.BitmapFactory
 import android.media.ExifInterface
 import android.media.MediaMetadataRetriever
-import android.media.MediaPlayer
 import android.net.Uri
+import androidx.media3.common.PlaybackException
+import androidx.media3.common.Player
+import androidx.media3.exoplayer.ExoPlayer
 import android.provider.OpenableColumns
 import android.util.Base64
 import android.webkit.MimeTypeMap
@@ -1754,7 +1756,9 @@ fun ChatScreen(
     var ttsState by remember { mutableStateOf<String?>(null) }
     var ttsProgress by remember { mutableFloatStateOf(0f) }
     var ttsJob by remember { mutableStateOf<Job?>(null) }
-    var ttsPlayer by remember { mutableStateOf<MediaPlayer?>(null) }
+    var ttsPlayer by remember { mutableStateOf<ExoPlayer?>(null) }
+    var ttsFallbackDurationMs by remember { mutableLongStateOf(0L) }
+    var ttsTempFile by remember { mutableStateOf<File?>(null) }
     val currentUserId = remember(homeState.isPaired) { repository.currentUserId() }
 
     // Multi-select & single-message delete sheet (decoupled so single delete NEVER forces multi-select!)
@@ -2032,6 +2036,8 @@ fun ChatScreen(
             uploadJobs.values.forEach { it.cancel() }
             uploadJobs.clear()
             ttsPlayer?.release()
+            ttsTempFile?.delete()
+            ttsTempFile = null
             AppContextHolder.setViewingAgentId(null)
             repository.closeChat(agentId)
             AudioBubbleCoordinator.clearPlaylist(agentId)
@@ -2928,9 +2934,10 @@ fun ChatScreen(
         while (ttsState == "playing") {
             val mp = ttsPlayer
             if (mp != null) {
-                val dur = runCatching { mp.duration }.getOrDefault(0)
-                val pos = runCatching { mp.currentPosition }.getOrDefault(0)
-                if (dur > 0) {
+                val rawDur = runCatching { mp.duration }.getOrDefault(-1L)
+                val dur = if (rawDur > 0L) rawDur else ttsFallbackDurationMs
+                val pos = runCatching { mp.currentPosition }.getOrDefault(0L)
+                if (dur > 0L) {
                     ttsProgress = (pos.toFloat() / dur.toFloat()).coerceIn(0f, 1f)
                 }
             }
@@ -2944,6 +2951,9 @@ fun ChatScreen(
         runCatching { ttsPlayer?.stop() }
         runCatching { ttsPlayer?.release() }
         ttsPlayer = null
+        runCatching { ttsTempFile?.delete() }
+        ttsTempFile = null
+        ttsFallbackDurationMs = 0L
         ttsState = null
         ttsProgress = 0f
     }
@@ -2955,7 +2965,7 @@ fun ChatScreen(
                 mp.pause()
                 ttsState = "paused"
             } else {
-                mp.start()
+                mp.play()
                 ttsState = "playing"
             }
         }
@@ -2966,34 +2976,97 @@ fun ChatScreen(
         stopTts()
         ttsState = "loading"
         ttsProgress = 0f
+        ttsFallbackDurationMs = estimateSpokenDurationMs(txt)
         ttsJob = scope.launch {
+            var localTempFile: File? = null
+            var createdPlayer: ExoPlayer? = null
             runCatching {
-                val (bytes, _) = repository.api.synthesizeSpeech(txt, agentId = agentId)
-                val f = withContext(Dispatchers.IO) {
-                    File(context.cacheDir, "tts_${System.currentTimeMillis()}.mp3").also { file ->
-                        FileOutputStream(file).use { it.write(bytes) }
+                val streamSpec = repository.api.createSpeechStreamSpec(txt, agentId = agentId)
+                if (!isActive) throw CancellationException()
+                val uriAndHeaders: Pair<Uri, Map<String, String>> = if (streamSpec != null) {
+                    Uri.parse(streamSpec.url) to streamSpec.headers
+                } else {
+                    val (bytes, mime) = repository.api.synthesizeSpeech(txt, agentId = agentId)
+                    val ext = if (mime.contains("mpeg", true) || mime.contains("mp3", true)) "mp3" else "wav"
+                    val f = withContext(Dispatchers.IO) {
+                        File(context.cacheDir, "tts_${System.currentTimeMillis()}.$ext").also { file ->
+                            FileOutputStream(file).use { it.write(bytes) }
+                        }
                     }
-                }
-                withContext(Dispatchers.IO) {
-                    MediaPlayer().apply {
-                        setDataSource(f.absolutePath)
-                        prepare()
+                    localTempFile = f
+                    if (!isActive) {
+                        runCatching { f.delete() }
+                        localTempFile = null
+                        throw CancellationException()
                     }
+                    Uri.fromFile(f) to emptyMap()
                 }
-            }.onSuccess { player ->
-                player.setOnCompletionListener { mp ->
-                    runCatching { mp.release() }
-                    if (ttsPlayer === mp) {
-                        ttsPlayer = null
-                        ttsState = null
-                        ttsProgress = 0f
+                // ExoPlayer must be instantiated and accessed on the Main thread.
+                val player = createStreamingExoPlayer(
+                    context = context,
+                    uri = uriAndHeaders.first,
+                    headers = uriAndHeaders.second,
+                    useCache = false
+                )
+                createdPlayer = player
+                if (!isActive) {
+                    runCatching { player.release() }
+                    runCatching { localTempFile?.delete() }
+                    localTempFile = null
+                    throw CancellationException()
+                }
+                val capturedFile = localTempFile
+                player.addListener(object : Player.Listener {
+                    override fun onIsPlayingChanged(isPlaying: Boolean) {
+                        if (ttsPlayer === player && isPlaying) {
+                            ttsState = "playing"
+                        }
                     }
-                }
+
+                    override fun onPlaybackStateChanged(playbackState: Int) {
+                        if (playbackState == Player.STATE_READY && ttsPlayer === player && ttsState == "loading") {
+                            ttsState = "playing"
+                        } else if (playbackState == Player.STATE_ENDED) {
+                            runCatching { player.release() }
+                            runCatching { capturedFile?.delete() }
+                            if (ttsPlayer === player) {
+                                ttsPlayer = null
+                                ttsTempFile = null
+                                ttsFallbackDurationMs = 0L
+                                ttsState = null
+                                ttsProgress = 0f
+                            }
+                        }
+                    }
+
+                    override fun onPlayerError(error: PlaybackException) {
+                        runCatching { player.release() }
+                        runCatching { capturedFile?.delete() }
+                        if (ttsPlayer === player) {
+                            ttsPlayer = null
+                            ttsTempFile = null
+                            ttsFallbackDurationMs = 0L
+                            ttsState = null
+                            ttsProgress = 0f
+                            RokBotHaptics.reject(hostView)
+                            Toast.makeText(
+                                context,
+                                trZh(isZh, "朗读失败：${error.message ?: "未知错误"}", "Read aloud failed: ${error.message ?: "unknown error"}"),
+                                Toast.LENGTH_SHORT
+                            ).show()
+                        }
+                    }
+                })
+                ttsTempFile = capturedFile
                 ttsPlayer = player
-                player.start()
-                ttsState = "playing"
+                player.playWhenReady = true
+                player.play()
             }.onFailure { err ->
+                runCatching { createdPlayer?.release() }
+                runCatching { localTempFile?.delete() }
                 if (err is CancellationException) return@onFailure
+                ttsTempFile = null
+                ttsFallbackDurationMs = 0L
                 ttsState = null
                 ttsProgress = 0f
                 RokBotHaptics.reject(hostView)

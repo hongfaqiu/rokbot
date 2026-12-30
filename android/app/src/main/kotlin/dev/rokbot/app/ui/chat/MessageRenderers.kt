@@ -2900,7 +2900,8 @@ internal fun createStreamingExoPlayer(
     uri: Uri,
     headers: Map<String, String>,
     customCacheKey: String? = null,
-    apiService: HostApiService? = null
+    apiService: HostApiService? = null,
+    useCache: Boolean = true
 ): ExoPlayer {
     val scheme = uri.scheme.orEmpty().lowercase()
     val mediaItem = MediaItem.Builder()
@@ -2918,12 +2919,16 @@ internal fun createStreamingExoPlayer(
                 .apply {
                     if (headers.isNotEmpty()) setDefaultRequestProperties(headers)
                 }
-            val dataSourceFactory = runCatching {
-                CacheDataSource.Factory()
-                    .setCache(MediaDiskCache.getVideoCache(context))
-                    .setUpstreamDataSourceFactory(httpFactory)
-                    .setFlags(CacheDataSource.FLAG_IGNORE_CACHE_ON_ERROR)
-            }.getOrElse { httpFactory }
+            val dataSourceFactory = if (useCache) {
+                runCatching {
+                    CacheDataSource.Factory()
+                        .setCache(MediaDiskCache.getVideoCache(context))
+                        .setUpstreamDataSourceFactory(httpFactory)
+                        .setFlags(CacheDataSource.FLAG_IGNORE_CACHE_ON_ERROR)
+                }.getOrElse { httpFactory }
+            } else {
+                httpFactory
+            }
             ExoPlayer.Builder(context)
                 .setMediaSourceFactory(DefaultMediaSourceFactory(dataSourceFactory))
                 .build()

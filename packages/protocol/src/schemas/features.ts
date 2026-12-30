@@ -517,8 +517,19 @@ export const VoiceReplayResponseSchema = z.object({
   mimeType: z.string(),
   source: z.enum(['cache', 'tts']).optional(),
   durationMs: z.number().nonnegative().optional(),
+  streamUrl: z.string().optional(),
 }).passthrough();
 export type VoiceReplayResponse = z.infer<typeof VoiceReplayResponseSchema>;
+
+export const AudioStreamTicketResponseSchema = z.object({
+  ok: z.boolean().optional(),
+  streamUrl: z.string().min(1),
+  mimeType: z.string().optional(),
+  source: z.enum(['cache', 'tts']).optional(),
+  durationMs: z.number().nonnegative().optional(),
+  expiresAtMs: z.number().nonnegative().optional(),
+}).passthrough();
+export type AudioStreamTicketResponse = z.infer<typeof AudioStreamTicketResponseSchema>;
 
 export const VoiceCallRecordSchema = z.object({
   id: z.string().min(1),

@@ -305,6 +305,7 @@ export async function execWebMediaCommsTool(
             transcript: displayTranscript || spokenText,
             ...(spokenText !== (displayTranscript || spokenText) ? { spokenText } : {}),
             audioStatus: 'synthesizing',
+            liveStreamUrl: `/local/voice/memo/stream?agentId=${encodeURIComponent(convId)}&entryId=${encodeURIComponent(entryId)}`,
           },
         ],
       },

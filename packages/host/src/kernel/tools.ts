@@ -5,6 +5,7 @@ import { BoxdClient, type BoxClientLike, type BoxManager } from '../box/client.j
 import { HostLocalBoxClient } from '../box/host-local-box.js';
 import type { ConnectorsManager } from '../connectors/manager.js';
 import type { HostDatabase } from '../storage/db.js';
+import type { LiveAudioBuffer } from '../server/voice/live-audio-stream.js';
 import { sha256Hex, uuid } from '../util/ids.js';
 import { isAnyComputerControlToolName } from './computer-tools.js';
 import type { CuaRelay } from './cua-relay.js';
@@ -98,6 +99,7 @@ export class ToolRunner implements ToolRunnerAccess {
   private hooks: ToolRunnerHooks = {};
   private readonly toolLookup = new ToolLookupCache();
   readonly pendingVoiceSyntheses = new Map<string, { promise: Promise<void>; abort: AbortController }>();
+  readonly liveVoiceMemoStreams = new Map<string, { buffer: LiveAudioBuffer; cleanupTimer?: ReturnType<typeof setTimeout> }>();
 
   constructor(
     readonly db: HostDatabase,
@@ -113,6 +115,10 @@ export class ToolRunner implements ToolRunnerAccess {
 
   getHooks(): ToolRunnerHooks {
     return this.hooks;
+  }
+
+  getLiveVoiceMemoStream(agentId: string, entryId: string): LiveAudioBuffer | null {
+    return voiceMemo.getLiveVoiceMemoStream(this, agentId, entryId);
   }
 
   async waitForVoiceSynthesis(agentId?: string, entryId?: string): Promise<void> {

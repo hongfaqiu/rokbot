@@ -20,6 +20,7 @@ import type { WorkflowResult, WorkflowSpec } from '../engine/workflow-engine.js'
 import type { PromptLocale, PromptRole } from '../prompt-assembler.js';
 import type { FetchLike, ToolSpec } from '../providers/types.js';
 import type { AutomationScheduler } from '../scheduler.js';
+import type { LiveAudioBuffer } from '../../server/voice/live-audio-stream.js';
 import type { ToolExecutionResult } from './result.js';
 
 export type { ToolExecutionResult, VisionImageRef } from './result.js';
@@ -455,6 +456,7 @@ export interface ToolRunnerAccess {
   readonly agentMessageFn?: AgentMessageDispatchFn;
   getHooks(): ToolRunnerHooks;
   readonly pendingVoiceSyntheses: Map<string, { promise: Promise<void>; abort: AbortController }>;
+  readonly liveVoiceMemoStreams: Map<string, { buffer: LiveAudioBuffer; cleanupTimer?: ReturnType<typeof setTimeout> }>;
   getToolsForAgent(agentId: string, opts?: { conversationAgentId?: string; userId?: string; modelSupportsVision?: boolean; proactiveTurn?: boolean }): ToolSpec[];
   isCuaToolName(toolName: string): boolean;
   normalizeCuaAction(toolName: string): string;

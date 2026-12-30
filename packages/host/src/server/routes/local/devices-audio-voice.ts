@@ -1,14 +1,15 @@
-
+import { createHmac } from 'node:crypto';
 import { NOTIFICATION_SOUND_IDS, type NotificationSound } from '@rokbot/protocol';
 
 import { buildWidgetDeck } from '../../../kernel/widget-deck.js';
 import { badRequest, HttpError, notFound, readBody, readJson, sendJson } from '../../../util/http.js';
-import { uuid } from '../../../util/ids.js';
+import { newToken, uuid } from '../../../util/ids.js';
 import { generateArtisticAvatarPng } from '../../../util/png.js';
 
+import { serveStreamTicket, serveVoiceMemoStream } from '../../app/media.js';
 import { generateMediaImage, getVoiceOptions, transcribeAudio } from '../../external-services.js';
 import * as voiceModule from '../../voice.js';
-import { normalizeVoicePreference, synthesizeDemoWav } from '../../voice.js';
+import { normalizeVoicePreference, synthesizeDemoWav, synthesizeSpeechRawStreamAudio } from '../../voice.js';
 import { enforceMemberMediaQuota, type SynthesizeSpeechAudioFn, getUserNotificationSettings, type LocalRouteContext } from './helpers.js';
 
 function isValidBase64AudioString(b64: string): boolean {
@@ -333,38 +334,141 @@ export async function handleLocalDevicesAudioVoiceRoutes(ctx: LocalRouteContext)
         : undefined;
     const speed = rawSpeed !== undefined ? Math.max(0.25, Math.min(4.0, rawSpeed)) : undefined;
 
-    const voiceExports = voiceModule as Record<string, unknown>;
-    const synth = typeof voiceExports['synthesizeSpeechAudio'] === 'function'
-      ? (voiceExports['synthesizeSpeechAudio'] as SynthesizeSpeechAudioFn)
-      : undefined;
-    let audioBuffer: Buffer;
-    let contentType: string;
-    if (typeof synth === 'function') {
-      const result = await synth({
+    if ((req.headers.accept ?? '').includes('application/json')) {
+      const voiceExports = voiceModule as Record<string, unknown>;
+      const synth = typeof voiceExports['synthesizeSpeechAudio'] === 'function'
+        ? (voiceExports['synthesizeSpeechAudio'] as SynthesizeSpeechAudioFn)
+        : undefined;
+      let audioBuffer: Buffer;
+      let contentType: string;
+      if (typeof synth === 'function') {
+        const result = await synth({
+          text: text || ' ',
+          voice: requestedVoice,
+          speed,
+          dataDir: deps.db.dataDir,
+          fetchImpl: deps.fetchImpl,
+        });
+        audioBuffer = result.buffer;
+        contentType = result.contentType || 'audio/mpeg';
+      } else {
+        const demo = synthesizeDemoWav(text || ' ', { voiceId: requestedVoice, speed });
+        audioBuffer = demo.wav;
+        contentType = 'audio/wav';
+      }
+      sendJson(res, 200, { audio: audioBuffer.toString('base64'), mimeType: contentType });
+      return true;
+    }
+
+    const abortController = new AbortController();
+    const onResClose = () => {
+      if (!res.writableEnded) abortController.abort();
+    };
+    const onReqAborted = () => abortController.abort();
+    res.once('close', onResClose);
+    req.once('aborted', onReqAborted);
+    let headersSent = false;
+    try {
+      for await (const chunk of synthesizeSpeechRawStreamAudio({
         text: text || ' ',
         voice: requestedVoice,
         speed,
+        signal: abortController.signal,
         dataDir: deps.db.dataDir,
         fetchImpl: deps.fetchImpl,
-      });
-      audioBuffer = result.buffer;
-      contentType = result.contentType || 'audio/mpeg';
-    } else {
-      const demo = synthesizeDemoWav(text || ' ', { voiceId: requestedVoice, speed });
-      audioBuffer = demo.wav;
-      contentType = 'audio/wav';
+        allowDemoFallback: true,
+      })) {
+        if (abortController.signal.aborted || res.destroyed) return true;
+        if (!headersSent) {
+          headersSent = true;
+          res.writeHead(200, {
+            'Content-Type': chunk.contentType || 'audio/mpeg',
+            'Cache-Control': 'no-store',
+            'X-Content-Type-Options': 'nosniff',
+          });
+        }
+        const ok = res.write(chunk.data);
+        if (!ok && !abortController.signal.aborted && !res.destroyed) {
+          await new Promise<void>((resolve) => {
+            const finish = () => {
+              res.removeListener('drain', finish);
+              res.removeListener('close', finish);
+              res.removeListener('error', finish);
+              abortController.signal.removeEventListener('abort', finish);
+              resolve();
+            };
+            res.once('drain', finish);
+            res.once('close', finish);
+            res.once('error', finish);
+            abortController.signal.addEventListener('abort', finish, { once: true });
+          });
+        }
+      }
+      if (!headersSent && !abortController.signal.aborted && !res.destroyed) {
+        const demo = synthesizeDemoWav(text || ' ', { voiceId: requestedVoice, speed });
+        res.writeHead(200, {
+          'Content-Type': 'audio/wav',
+          'Content-Length': demo.wav.length,
+          'Cache-Control': 'no-store',
+        });
+        res.end(demo.wav);
+        return true;
+      }
+      if (!res.destroyed && !res.writableEnded) {
+        res.end();
+      }
+    } catch (err) {
+      if (!headersSent && !res.destroyed && !res.writableEnded) {
+        sendJson(res, 502, { ok: false, error: err instanceof Error ? err.message : String(err) });
+      } else if (!res.destroyed) {
+        res.destroy();
+      }
+    } finally {
+      res.removeListener('close', onResClose);
+      req.removeListener('aborted', onReqAborted);
     }
+    return true;
+  }
 
-    if ((req.headers.accept ?? '').includes('application/json')) {
-      sendJson(res, 200, { audio: audioBuffer.toString('base64'), mimeType: contentType });
-    } else {
-      res.writeHead(200, {
-        'Content-Type': contentType,
-        'Content-Length': audioBuffer.length,
-        'Cache-Control': 'no-store',
-      });
-      res.end(audioBuffer);
+  if (pathname === '/local/audio/speech/stream' && method === 'POST') {
+    enforceMemberMediaQuota(deps.db, auth, 'voice');
+    const body = (await readJson(req, 256 * 1024)) as Record<string, unknown>;
+    const rawText = typeof body.text === 'string' ? body.text : typeof body.input === 'string' ? body.input : '';
+    const text = rawText.trim();
+    const agentId = typeof body.agentId === 'string' && body.agentId.trim() ? body.agentId.trim() : undefined;
+    if (agentId) {
+      deps.auth.assertAgentAccess(auth, agentId);
     }
+    const agentVoice = agentId ? deps.db.getAgentRecord(agentId)?.voice : undefined;
+    const requestedVoice =
+      typeof body.voice === 'string' && body.voice.trim()
+        ? body.voice.trim()
+        : typeof body.voiceId === 'string' && body.voiceId.trim()
+          ? body.voiceId.trim()
+          : typeof agentVoice?.voiceId === 'string' && agentVoice.voiceId.trim()
+            ? agentVoice.voiceId.trim()
+            : undefined;
+    const rawSpeed = typeof body.speed === 'number' && Number.isFinite(body.speed)
+      ? body.speed
+      : typeof agentVoice?.speed === 'number' && Number.isFinite(agentVoice.speed)
+        ? agentVoice.speed
+        : undefined;
+    const speed = rawSpeed !== undefined ? Math.max(0.25, Math.min(4.0, rawSpeed)) : undefined;
+    const result = deps.voice.createSpeechStream({
+      text: text || ' ',
+      voice: requestedVoice,
+      speed,
+    });
+    sendJson(res, 200, result);
+    return true;
+  }
+
+  if (
+    (pathname === '/local/audio/speech/stream' || pathname === '/local/voice/replay/stream') &&
+    (method === 'GET' || method === 'HEAD')
+  ) {
+    const ticket = url.searchParams.get('ticket') ?? '';
+    await serveStreamTicket(req, res, deps.voice, ticket);
     return true;
   }
 
@@ -458,6 +562,62 @@ export async function handleLocalDevicesAudioVoiceRoutes(ctx: LocalRouteContext)
       callId: typeof body.callId === 'string' ? body.callId : undefined,
     });
     sendJson(res, 200, replay);
+    return true;
+  }
+
+  if (pathname === '/local/voice/replay/stream' && method === 'POST') {
+    enforceMemberMediaQuota(deps.db, auth, 'voice');
+    const body = (await readJson(req, 64 * 1024)) as Record<string, unknown>;
+    const agentId = String(body.agentId ?? '');
+    deps.auth.assertAgentAccess(auth, agentId);
+    const speaker = body.speaker === 'user' ? 'user' : 'assistant';
+    const text = String(body.text ?? '');
+    const result = deps.voice.createReplayStream({
+      agentId,
+      speaker,
+      text,
+      voice: body.voice,
+    });
+    sendJson(res, 200, result);
+    return true;
+  }
+
+  if (pathname === '/local/voice/memo/ticket' && method === 'POST') {
+    const body = (await readJson(req, 16 * 1024)) as Record<string, unknown>;
+    const agentId = typeof body.agentId === 'string' ? body.agentId.trim() : '';
+    const entryId = typeof body.entryId === 'string' ? body.entryId.trim() : '';
+    if (!agentId || !entryId) {
+      throw badRequest('agentId and entryId are required');
+    }
+    deps.auth.assertAgentAccess(auth, agentId);
+    const hasLive = Boolean(deps.kernel.tools.getLiveVoiceMemoStream(agentId, entryId));
+    const hasEntry = Boolean(deps.db.getTranscriptEntry(agentId, entryId));
+    if (!hasLive && !hasEntry) {
+      throw notFound('voice memo not found');
+    }
+    let secret = deps.db.getJsonScope<{ key?: string }>('audio_ticket_secret', {}).key;
+    if (!secret) {
+      secret = newToken();
+      deps.db.setJsonScope('audio_ticket_secret', { key: secret });
+    }
+    const exp = String(Date.now() + 5 * 60 * 1000);
+    const ticket = createHmac('sha256', secret).update(`memo|${agentId}|${entryId}|${exp}`).digest('hex');
+    const streamUrl = `/local/voice/memo/stream?agentId=${encodeURIComponent(agentId)}&entryId=${encodeURIComponent(entryId)}&exp=${exp}&ticket=${encodeURIComponent(ticket)}`;
+    sendJson(res, 200, { ok: true, ticket, exp: Number(exp), streamUrl });
+    return true;
+  }
+
+  if (pathname === '/local/voice/memo/stream' && (method === 'GET' || method === 'HEAD')) {
+    const agentId = url.searchParams.get('agentId') ?? '';
+    const entryId = url.searchParams.get('entryId') ?? '';
+    deps.auth.assertAgentAccess(auth, agentId);
+    await serveVoiceMemoStream(req, res, {
+      agentId,
+      entryId,
+      kernel: deps.kernel,
+      db: deps.db,
+      attachments: deps.attachments,
+    });
     return true;
   }
 

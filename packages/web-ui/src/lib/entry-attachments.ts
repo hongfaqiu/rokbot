@@ -20,6 +20,7 @@ export interface ExtractedAttachment {
   html?: string;
   audioStatus?: 'synthesizing' | 'ready' | 'failed';
   audioError?: string;
+  liveStreamUrl?: string;
 }
 
 const IMAGE_EXT_RE = /\.(png|jpe?g|jfif|webp|gif|svg|heic|heif|avif|bmp)(\?.*)?$/i;
@@ -182,6 +183,7 @@ function parseAttachmentObject(
       ? rawAudioStatus
       : undefined;
   const audioError = asNonEmptyString(obj.audioError) ?? asNonEmptyString(obj.audio_error);
+  const liveStreamUrl = asNonEmptyString(obj.liveStreamUrl) ?? asNonEmptyString(obj.live_stream_url);
 
   return {
     kind,
@@ -199,6 +201,7 @@ function parseAttachmentObject(
     html: asNonEmptyString(obj.html),
     ...(audioStatus ? { audioStatus } : {}),
     ...(audioError ? { audioError } : {}),
+    ...(liveStreamUrl ? { liveStreamUrl } : {}),
   };
 }
 
