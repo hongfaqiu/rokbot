@@ -44,7 +44,7 @@ function sanitizeSegment(raw: string): string {
   return cleaned.slice(0, 80) || 'default';
 }
 
-function countLines(text: string): number {
+export function countTextLines(text: string): number {
   if (!text) return 0;
   let count = 1;
   for (let i = text.indexOf('\n'); i !== -1; i = text.indexOf('\n', i + 1)) count += 1;
@@ -168,7 +168,7 @@ export class ToolSpillStore {
       spillId,
       path: filePath,
       byteLength,
-      lineCount: countLines(rawText),
+      lineCount: countTextLines(rawText),
       charLength: rawText.length,
       toolName: safeTool,
       createdAtMs: existing?.mtimeMs ?? Date.now(),
