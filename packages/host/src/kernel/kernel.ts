@@ -63,7 +63,7 @@ import { ProactiveEngine } from './proactive.js';
 import { PromptAssembler, type PromptRole } from './prompt-assembler.js';
 import type { ChatMessage, FetchLike, ToolSpec, Usage } from './providers/types.js';
 import type { ModelRouter } from './router.js';
-import type { AutomationScheduler } from './scheduler.js';
+import type { AutomationRunContext, AutomationScheduler } from './scheduler.js';
 import { ToolRunner, type ToolExecutionResult } from './tools.js';
 import {
   BackgroundWorkWatchdog,
@@ -623,7 +623,14 @@ export class AgentKernel {
     agentId: string,
     userId: string,
     promptText: string,
-    opts: { regeneratedFromEntryId?: string; preserveUnread?: boolean; groupSpeakerIds?: string[] } = {},
+    opts: {
+      regeneratedFromEntryId?: string;
+      preserveUnread?: boolean;
+      groupSpeakerIds?: string[];
+      role?: PromptRole;
+      automationRun?: AutomationRunContext;
+      approvalExpiredFallback?: boolean;
+    } = {},
   ): void {
     queueFollowUpTurn({
       db: this.db, bus: this.bus, pendingWorkLedger: this.pendingWorkLedger,
@@ -635,11 +642,17 @@ export class AgentKernel {
    * One run of a routine that belongs to a group. The routine speaks in the group like a user message,
    * so every member a relay reaches later can read the task, and the user can follow the run there.
    */
-  runGroupRoutine(groupId: string, userId: string, promptText: string, name = 'Routine'): void {
+  runGroupRoutine(
+    groupId: string,
+    userId: string,
+    promptText: string,
+    name = 'Routine',
+    automationRun?: AutomationRunContext,
+  ): void {
     queueGroupRoutine({
       db: this.db, bus: this.bus, pendingWorkLedger: this.pendingWorkLedger,
       executeTurn: (...args) => this.executeTurn(...args),
-    }, groupId, userId, promptText, name);
+    }, groupId, userId, promptText, name, automationRun);
   }
 
   /** Enqueues a hidden system-initiated turn (automation/proactive/onboarding) without adding a visible user message. */
@@ -650,6 +663,7 @@ export class AgentKernel {
     opts: {
       role?: PromptRole; isOnboarding?: boolean; proactiveTurn?: boolean; resumeAttempts?: number; groupSpeakerIds?: string[];
       recoveredEntries?: PendingWorkEntry[]; contextNotice?: boolean; backgroundJobId?: string;
+      automationRun?: AutomationRunContext; approvalExpiredFallback?: boolean;
     } = {},
   ): Promise<void> {
     queueHiddenTurn({
@@ -1056,6 +1070,22 @@ export class AgentKernel {
 
   resolveApproval(params: Parameters<ApprovalCoordinator['resolveApproval']>[0]) {
     return this.approvals.resolveApproval(params);
+  }
+
+  hasPendingApprovalsForAutomationRun(runId: string) {
+    return this.approvals.hasPendingApprovalsForAutomationRun(runId);
+  }
+
+  waitForAutomationApprovalSettlement(runId: string) {
+    return this.approvals.waitForAutomationApprovalSettlement(runId);
+  }
+
+  consumeAutomationApprovalOutcome(runId: string) {
+    return this.approvals.consumeAutomationApprovalOutcome(runId);
+  }
+
+  expirePendingApprovalsForAutomationRun(runId: string, reason?: string) {
+    return this.approvals.expirePendingApprovalsForAutomationRun(runId, reason);
   }
 
   submitUserForm(agentId: string, entryId: string, values: Record<string, unknown>) {

@@ -3,12 +3,12 @@ import type { HostDatabase } from '../../storage/db.js';
 import { badRequest } from '../../util/http.js';
 import { uuid } from '../../util/ids.js';
 import { computeNextCronRunMs, isValidCron } from './cron.js';
-import type { AutomationSummaryRecord, AutomationTriggerType } from './types.js';
+import { normalizeUnattendedPolicy, type AutomationSummaryRecord, type AutomationTriggerType } from './types.js';
 
 type AutomationInput = Pick<AutomationSummaryRecord, 'name' | 'prompt'> &
   Partial<Pick<AutomationSummaryRecord,
     'triggerType' | 'cron' | 'timeZone' | 'scheduleMeta' | 'triggerPresentation' |
-    'triggerDescription' | 'eventTrigger' | 'deliveryTarget' | 'enabled'
+    'triggerDescription' | 'eventTrigger' | 'deliveryTarget' | 'unattendedPolicy' | 'enabled'
   >> & { schedule?: { kind?: string; cron?: string; timeZone?: string } };
 
 export function backfillMissingNextRuns(db: HostDatabase): void {
@@ -86,6 +86,7 @@ export function insertAutomation(db: HostDatabase, agentId: string, input: Autom
     throw badRequest('invalid cron expression');
   }
   const enabled = input.enabled !== false;
+  const unattendedPolicy = normalizeUnattendedPolicy(input.unattendedPolicy);
   const nextRunAtMs = triggerType === 'cron' && enabled ? computeNextCronRunMs(cron, now, timeZone) : null;
 
   const tx = db.db.transaction(() => {
@@ -102,8 +103,8 @@ export function insertAutomation(db: HostDatabase, agentId: string, input: Autom
         `INSERT INTO automations (
              id, agent_id, name, trigger_type, cron, time_zone, schedule_meta_json,
              trigger_presentation, trigger_description, event_trigger_json, delivery_target,
-             enabled, prompt, last_run_at_ms, next_run_at_ms, last_status, webhook_id, created_at_ms, updated_at_ms
-           ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?, NULL, ?, ?, ?)`,
+             unattended_policy, enabled, prompt, last_run_at_ms, next_run_at_ms, last_status, webhook_id, created_at_ms, updated_at_ms
+           ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?, NULL, ?, ?, ?)`,
       )
       .run(
         id,
@@ -117,6 +118,7 @@ export function insertAutomation(db: HostDatabase, agentId: string, input: Autom
         input.triggerDescription ?? null,
         input.eventTrigger ? JSON.stringify(input.eventTrigger) : null,
         input.deliveryTarget ?? null,
+        unattendedPolicy,
         enabled ? 1 : 0,
         input.prompt,
         nextRunAtMs,
@@ -191,6 +193,7 @@ export function updateAutomation(
              trigger_description = COALESCE(?, trigger_description),
              event_trigger_json = COALESCE(?, event_trigger_json),
              delivery_target = COALESCE(?, delivery_target),
+             unattended_policy = COALESCE(?, unattended_policy),
              prompt = ?, enabled = ?, next_run_at_ms = ?, updated_at_ms = ?
          WHERE id = ? AND agent_id = ?`,
     )
@@ -204,6 +207,7 @@ export function updateAutomation(
       patch.triggerDescription ?? null,
       patch.eventTrigger !== undefined ? JSON.stringify(patch.eventTrigger) : null,
       patch.deliveryTarget ?? null,
+      patch.unattendedPolicy !== undefined ? normalizeUnattendedPolicy(patch.unattendedPolicy) : null,
       patch.prompt ?? cur.prompt,
       nextEnabled ? 1 : 0,
       nextRunAtMs,
@@ -268,6 +272,7 @@ export function mapAutomation(r: Record<string, unknown>): AutomationSummaryReco
     ...(r.trigger_description ? { triggerDescription: String(r.trigger_description) } : {}),
     ...(eventTrigger ? { eventTrigger } : {}),
     ...(r.delivery_target ? { deliveryTarget: String(r.delivery_target) } : {}),
+    unattendedPolicy: normalizeUnattendedPolicy(r.unattended_policy),
     enabled: Boolean(r.enabled),
     prompt: String(r.prompt),
     ...(r.last_run_at_ms !== null && r.last_run_at_ms !== undefined

@@ -60,6 +60,7 @@ export function dispatchPrompt(deps: PromptDispatchDeps, input: SendPromptInput)
     void deps.executeTurn(input.agentId, input.userId, promptText, regeneratedFromEntryId, {
       pendingWorkKey,
       ...(input.role ? { role: input.role } : {}),
+      ...(input.automationRun ? { automationRun: input.automationRun } : {}),
     });
   };
   const steerAdmitted = () => deps.turnSteer.trySteer(input.agentId, {

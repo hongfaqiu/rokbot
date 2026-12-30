@@ -499,6 +499,19 @@ export async function execAgentsNotesRoutinesTool(
       Intl.DateTimeFormat().resolvedOptions().timeZone ||
       undefined;
     const timeZone = triggerType === 'cron' ? (explicitTimeZone ?? defaultTimeZone) : explicitTimeZone;
+    let unattendedPolicy: 'ask' | 'allow-read-only' | 'skip' | undefined;
+    if (args.unattendedPolicy !== undefined) {
+      if (args.unattendedPolicy === 'allow-all') {
+        return {
+          output: { error: 'unattendedPolicy="allow-all" must be explicitly configured by an admin via UI/API, not by a Bot' },
+          isError: true,
+        };
+      }
+      if (args.unattendedPolicy !== 'ask' && args.unattendedPolicy !== 'allow-read-only' && args.unattendedPolicy !== 'skip') {
+        return { output: { error: 'unattendedPolicy must be ask, allow-read-only, or skip' }, isError: true };
+      }
+      unattendedPolicy = args.unattendedPolicy;
+    }
     if (triggerType === 'cron' && (!cron || !isValidCron(cron))) {
       return { output: { error: 'invalid cron expression' }, isError: true };
     }
@@ -511,6 +524,7 @@ export async function execAgentsNotesRoutinesTool(
         triggerType,
         cron,
         timeZone,
+        unattendedPolicy,
         prompt,
         enabled: args.enabled !== false,
       });
@@ -530,6 +544,19 @@ export async function execAgentsNotesRoutinesTool(
     const cron = typeof args.cron === 'string' ? args.cron : undefined;
     const timeZone =
       typeof args.timeZone === 'string' && args.timeZone.trim() ? args.timeZone.trim() : undefined;
+    let unattendedPolicy: 'ask' | 'allow-read-only' | 'skip' | undefined;
+    if (args.unattendedPolicy !== undefined) {
+      if (args.unattendedPolicy === 'allow-all') {
+        return {
+          output: { error: 'unattendedPolicy="allow-all" must be explicitly configured by an admin via UI/API, not by a Bot' },
+          isError: true,
+        };
+      }
+      if (args.unattendedPolicy !== 'ask' && args.unattendedPolicy !== 'allow-read-only' && args.unattendedPolicy !== 'skip') {
+        return { output: { error: 'unattendedPolicy must be ask, allow-read-only, or skip' }, isError: true };
+      }
+      unattendedPolicy = args.unattendedPolicy;
+    }
     if (triggerType !== 'webhook' && cron && !isValidCron(cron)) {
       return { output: { error: 'invalid cron expression' }, isError: true };
     }
@@ -538,6 +565,7 @@ export async function execAgentsNotesRoutinesTool(
       triggerType,
       cron,
       timeZone,
+      unattendedPolicy,
       prompt: typeof args.prompt === 'string' ? args.prompt : undefined,
       enabled: typeof args.enabled === 'boolean' ? args.enabled : undefined,
     });

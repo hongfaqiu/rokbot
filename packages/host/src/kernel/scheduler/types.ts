@@ -1,5 +1,27 @@
 export type AutomationTriggerType = 'cron' | 'webhook' | 'event' | 'manual';
 
+export type AutomationUnattendedPolicy = 'ask' | 'allow-read-only' | 'allow-all' | 'skip';
+
+export const AUTOMATION_UNATTENDED_POLICIES: readonly AutomationUnattendedPolicy[] = [
+  'ask',
+  'allow-read-only',
+  'allow-all',
+  'skip',
+] as const;
+
+export function normalizeUnattendedPolicy(raw: unknown): AutomationUnattendedPolicy {
+  return raw === 'allow-read-only' || raw === 'allow-all' || raw === 'skip' ? raw : 'ask';
+}
+
+export interface AutomationRunContext {
+  runId: string;
+  automationId: string;
+  automationName: string;
+  startedAtMs: number;
+  runTimeoutMs: number;
+  unattendedPolicy: AutomationUnattendedPolicy;
+}
+
 export interface AutomationTriggerPayloadContext {
   rawBody?: string;
   parsed?: unknown;
@@ -20,6 +42,7 @@ export type AutomationSummaryRecord = {
   triggerDescription?: string;
   eventTrigger?: Record<string, unknown>;
   deliveryTarget?: string;
+  unattendedPolicy?: AutomationUnattendedPolicy;
   enabled: boolean;
   prompt: string;
   lastRunAt?: number;
@@ -43,4 +66,9 @@ export interface AutomationWebhookCredentialResult {
   hasSecret: true;
 }
 
-export type AutomationTriggerFn = (agentId: string, prompt: string, automationId: string) => Promise<string | void>;
+export type AutomationTriggerFn = (
+  agentId: string,
+  prompt: string,
+  automationId: string,
+  runContext?: AutomationRunContext,
+) => Promise<string | void>;

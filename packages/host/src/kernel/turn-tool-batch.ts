@@ -13,7 +13,12 @@ import {
 } from './engine/index.js';
 import type { ChatMessage, ToolCall } from './providers/types.js';
 import type { ModelRouter } from './router.js';
-import { APPROVAL_CARD_TTL_MS, buildActionSignature, type ToolExecutionResult } from './tools.js';
+import {
+  buildActionSignature,
+  computeAutomationApprovalExpiresAtMs,
+  isReadOnlyBoxCommand,
+  type ToolExecutionResult,
+} from './tools.js';
 import {
   capToolResultContent, journalFailure, journaledToolResult, interruptedToolReceipt, type ToolResultPublisher,
 } from './tool-results.js';
@@ -292,6 +297,47 @@ export function createTurnToolBatch(deps: TurnToolBatchDeps, step: ToolStep) {
 
       let review = stepTools.checkAutoReview(tc);
       let reviewMeta: ReviewMetadata | undefined;
+      const isWorkspaceDirChange =
+        (tc.name === 'CreateAgent' || tc.name === 'UpdateAgent') &&
+        Object.prototype.hasOwnProperty.call(tc.arguments, 'workspaceDir') &&
+        tc.arguments.workspaceDir !== undefined;
+      const automationRun = step.automationRun;
+      const unattendedPolicy = automationRun?.unattendedPolicy ?? 'ask';
+      if (
+        review.required &&
+        !review.blocked &&
+        automationRun &&
+        tc.name !== 'request_approval' &&
+        !isWorkspaceDirChange
+      ) {
+        if (unattendedPolicy === 'allow-read-only') {
+          const isReadOnlyCall =
+            stepTools.isReadOnly(tc) ||
+            ((tc.name === 'box_exec' || tc.name === 'await_shell') &&
+              isReadOnlyBoxCommand(String(tc.arguments?.command ?? '')));
+          if (isReadOnlyCall) {
+            review = { ...review, required: false };
+            deps.connectors?.recordAudit({
+              agentId: speaker.id,
+              requestId,
+              toolName: tc.name,
+              command: JSON.stringify(tc.arguments),
+              decision: 'allow',
+              reason: `Allowed by routine unattendedPolicy (allow-read-only: ${automationRun.automationName})`,
+            });
+          }
+        } else if (unattendedPolicy === 'allow-all') {
+          review = { ...review, required: false };
+          deps.connectors?.recordAudit({
+            agentId: speaker.id,
+            requestId,
+            toolName: tc.name,
+            command: JSON.stringify(tc.arguments),
+            decision: 'allow',
+            reason: `Allowed by routine unattendedPolicy (allow-all: ${automationRun.automationName})`,
+          });
+        }
+      }
       const isReadOnlyBoxGui =
         tc.name === 'box_gui_action' &&
         !Array.isArray(tc.arguments?.actions) &&
@@ -369,6 +415,32 @@ export function createTurnToolBatch(deps: TurnToolBatchDeps, step: ToolStep) {
       }
 
       if (review.required) {
+        if (step.approvalExpiredFallback || automationRun?.unattendedPolicy === 'skip') {
+          const skipReason = step.approvalExpiredFallback
+            ? `Approval already expired during routine "${automationRun?.automationName ?? 'Routine'}"; skipping "${tc.name}" without re-prompting.`
+            : `Approval required for "${tc.name}", skipped under unattended automation policy (unattendedPolicy="skip", routine: "${automationRun!.automationName}").`;
+          return {
+            status: 'completed',
+            outcome: {
+              toolCall: tc,
+              index: 0,
+              result: {
+                kind: 'blocked',
+                reason: skipReason,
+                output: {
+                  error: skipReason,
+                  skippedByUnattendedPolicy: !step.approvalExpiredFallback,
+                  approvalExpiredFallback: Boolean(step.approvalExpiredFallback),
+                  requiresApproval: true,
+                  routineName: automationRun?.automationName,
+                  originalReason: review.reason ?? 'Requires approval',
+                },
+              },
+              isError: true,
+              classification: 'permission',
+            },
+          };
+        }
         if (!stepTools.isReadOnly(tc)) {
           try {
             const prior = await deps.toolJournal.run({
@@ -416,7 +488,7 @@ export function createTurnToolBatch(deps: TurnToolBatchDeps, step: ToolStep) {
           approvalType: review.approvalType,
           actionSignature: review.actionSignature,
           reason: review.reason ?? String(tc.arguments.reason ?? ''),
-          expiresAtMs: now + APPROVAL_CARD_TTL_MS,
+          expiresAtMs: computeAutomationApprovalExpiresAtMs(now, automationRun),
           now,
           ...(reviewMeta ?? {}),
         });

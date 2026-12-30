@@ -1,13 +1,24 @@
 
 
-import { isValidCron } from '../../../kernel/scheduler.js';
+import { AUTOMATION_UNATTENDED_POLICIES, isValidCron, type AutomationUnattendedPolicy } from '../../../kernel/scheduler.js';
 
-import { badRequest, conflict, notFound, readJson, sendJson } from '../../../util/http.js';
+import { badRequest, conflict, forbidden, notFound, readJson, sendJson } from '../../../util/http.js';
 import { uuid } from '../../../util/ids.js';
 
 import { applySkillReviewDecision, mapSkillReviewRow } from '../../r24-routes.js';
 import { DEFAULT_PROACTIVE_DEFAULTS, mapCanonicalProactiveMode, readProactiveBotRow, upsertProactiveBotRow } from '../../proactive-bot-helpers.js';
 import type { AdminRouteContext } from './context.js';
+
+function parseAdminUnattendedPolicy(raw: unknown, role: 'admin' | 'member'): AutomationUnattendedPolicy | undefined {
+  if (raw === undefined || raw === null || raw === '') return undefined;
+  if (typeof raw !== 'string' || !AUTOMATION_UNATTENDED_POLICIES.includes(raw as AutomationUnattendedPolicy)) {
+    throw badRequest('unattendedPolicy must be ask, allow-read-only, allow-all, or skip');
+  }
+  if (raw === 'allow-all' && role !== 'admin') {
+    throw forbidden('admin permission required for unattendedPolicy=allow-all');
+  }
+  return raw as AutomationUnattendedPolicy;
+}
 
 export async function handleAdminOpsProactiveSkillsRoutes(ctx: AdminRouteContext): Promise<boolean> {
   const { req, res, url, method, sub, auth, deps } = ctx;
@@ -408,6 +419,7 @@ export async function handleAdminOpsProactiveSkillsRoutes(ctx: AdminRouteContext
     const prompt = String(body.prompt ?? '').trim();
     if (triggerType === 'cron' && (!cron || !isValidCron(cron))) throw badRequest('invalid cron expression');
     if (!prompt) throw badRequest('prompt is required');
+    const unattendedPolicy = parseAdminUnattendedPolicy(body.unattendedPolicy, auth.user.role);
     const created = deps.scheduler.createAutomation(agentId, {
       name,
       triggerType,
@@ -418,6 +430,7 @@ export async function handleAdminOpsProactiveSkillsRoutes(ctx: AdminRouteContext
       triggerDescription: typeof body.triggerDescription === 'string' ? body.triggerDescription : undefined,
       eventTrigger: body.eventTrigger && typeof body.eventTrigger === 'object' ? (body.eventTrigger as Record<string, unknown>) : undefined,
       deliveryTarget: typeof body.deliveryTarget === 'string' ? body.deliveryTarget : undefined,
+      unattendedPolicy,
       prompt,
       enabled: body.enabled !== false,
     });
@@ -491,6 +504,7 @@ export async function handleAdminOpsProactiveSkillsRoutes(ctx: AdminRouteContext
       if ((triggerType === undefined || triggerType === 'cron') && typeof cron === 'string' && cron.trim().length > 0 && !isValidCron(cron)) {
         throw badRequest('invalid cron expression');
       }
+      const unattendedPolicy = parseAdminUnattendedPolicy(body.unattendedPolicy, auth.user.role);
       const updated = deps.scheduler.updateAutomation(autoRow.agent_id, autoId, {
         name: typeof body.name === 'string' ? body.name : undefined,
         triggerType,
@@ -501,6 +515,7 @@ export async function handleAdminOpsProactiveSkillsRoutes(ctx: AdminRouteContext
         triggerDescription: typeof body.triggerDescription === 'string' ? body.triggerDescription : undefined,
         eventTrigger: body.eventTrigger && typeof body.eventTrigger === 'object' ? (body.eventTrigger as Record<string, unknown>) : undefined,
         deliveryTarget: typeof body.deliveryTarget === 'string' ? body.deliveryTarget : undefined,
+        unattendedPolicy,
         prompt: typeof body.prompt === 'string' ? body.prompt : undefined,
         enabled: typeof body.enabled === 'boolean' ? body.enabled : undefined,
       });

@@ -18,7 +18,9 @@ import type { FetchLike, ToolSpec } from './providers/types.js';
 import {
   ALWAYS_ALLOW_TTL_MS,
   APPROVAL_CARD_TTL_MS,
+  computeAutomationApprovalExpiresAtMs,
   isBoxPolicyKernelTool,
+  isReadOnlyBoxCommand,
   isRedundantExternalVisionTool,
   normalizeWorkspaceDirArg,
   validateWorkspaceDirArg,
@@ -58,8 +60,10 @@ import { execPdfBrowserPluginsTool } from './tools/exec-pdf-browser-plugins.js';
 export {
   ALWAYS_ALLOW_TTL_MS,
   APPROVAL_CARD_TTL_MS,
+  computeAutomationApprovalExpiresAtMs,
   isRedundantExternalVisionTool,
   isBoxPolicyKernelTool,
+  isReadOnlyBoxCommand,
   validateWorkspaceDirArg,
   normalizeWorkspaceDirArg,
   KERNEL_TOOL_SPECS,

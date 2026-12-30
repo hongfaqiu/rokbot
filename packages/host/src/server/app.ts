@@ -310,7 +310,10 @@ export class HostServer {
     );
     this.scheduler = new AutomationScheduler(this.db, this.bus);
     this.kernel.setScheduler(this.scheduler);
-    this.scheduler.setTriggerHandler(async (agentId, prompt, automationId) => {
+    this.scheduler.setRunTimeoutCleanupHandler(({ runId }) => {
+      this.kernel.expirePendingApprovalsForAutomationRun(runId, 'Routine run timed out');
+    });
+    this.scheduler.setTriggerHandler(async (agentId, prompt, automationId, runContext) => {
       const ag = this.db.getAgentRecord(agentId);
       if (!ag) return;
       const beforeSeq = this.db.nextSeq(agentId) - 1;
@@ -322,14 +325,43 @@ export class HostServer {
           prompt,
           recordHabit: false,
           role: 'automation',
+          ...(runContext ? { automationRun: runContext } : {}),
         });
       } else if (ag.isGroup) {
         const name = this.scheduler.getAutomation(agentId, automationId)?.name;
-        this.kernel.runGroupRoutine(agentId, ag.ownerUserId, prompt, name);
+        this.kernel.runGroupRoutine(agentId, ag.ownerUserId, prompt, name, runContext);
       } else {
-        await this.kernel.runHiddenTurn(agentId, ag.ownerUserId, prompt, { role: 'automation' });
+        await this.kernel.runHiddenTurn(agentId, ag.ownerUserId, prompt, {
+          role: 'automation',
+          ...(runContext ? { automationRun: runContext } : {}),
+        });
       }
       await this.kernel.drainAgent(agentId);
+      if (runContext) {
+        while (this.kernel.hasPendingApprovalsForAutomationRun(runContext.runId)) {
+          const outcome = await this.kernel.waitForAutomationApprovalSettlement(runContext.runId);
+          await this.kernel.drainAgent(agentId);
+          if (outcome.decision === 'expire') {
+            this.kernel.consumeAutomationApprovalOutcome(runContext.runId);
+            throw new Error(
+              `approval_timeout: Routine approval expired without response${outcome.toolName ? ` (${outcome.toolName})` : ''}`,
+            );
+          }
+          if (outcome.decision === 'abort') {
+            this.kernel.consumeAutomationApprovalOutcome(runContext.runId);
+            throw new Error('run_timeout: Routine run aborted while awaiting approval');
+          }
+        }
+        const lastOutcome = this.kernel.consumeAutomationApprovalOutcome(runContext.runId);
+        if (lastOutcome?.decision === 'expire') {
+          throw new Error(
+            `approval_timeout: Routine approval expired without response${lastOutcome.toolName ? ` (${lastOutcome.toolName})` : ''}`,
+          );
+        }
+        if (lastOutcome?.decision === 'abort') {
+          throw new Error('run_timeout: Routine run aborted while awaiting approval');
+        }
+      }
       const turnReply = this.db.getLatestVisibleBotReplyAfterSeq(agentId, beforeSeq);
       return turnReply?.preview ? turnReply.preview.replace(/\s+/g, ' ').slice(0, 240) : undefined;
     });
