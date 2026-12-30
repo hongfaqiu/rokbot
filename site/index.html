@@ -662,41 +662,41 @@ docker compose up -d --build</code></pre>
       <div class="container">
         <div class="section-head reveal">
           <h2>实测工程与同场竞品基准（Benchmarks）</h2>
-          <p>来自 <code>@rokbot/host</code> 内置可复现基准套件：61 项 Host 工程用例与统一模型/端点（<code>codex/gpt-6.3-astra</code>，<code>PARITY=MATCH</code>）5 家编码 Agent 同场横评。</p>
+          <p>来自 <code>@rokbot/host</code> 内置可复现基准套件（<code>origin/main</code> <code>5b5e829f</code>，<code>2026-12-30</code>）：62 项确定性协议与 KV 连续性门禁（<code>bench:host</code>），以及统一模型与端点（<code>codex/gpt-6.3-astra</code>，<code>PARITY=MATCH (MIXED_API_FORMATS: anthropic, openai, openai-responses)</code>）5 家编码 Agent 同场横评（<code>full11</code> <code>--runs 3</code> 与 <code>realworld</code> <code>--runs 2</code>）。</p>
         </div>
 
         <div class="deploy-modes-grid reveal">
           <div class="deploy-mode-card">
             <div class="deploy-mode-top">
-              <span class="deploy-mode-name"><code>bench:host</code> 综合分</span>
-              <span class="dl-status-pill is-online">61/61 全过</span>
+              <span class="deploy-mode-name"><code>bench:host</code> 确定性门禁</span>
+              <span class="dl-status-pill is-online">62/62 全过</span>
             </div>
-            <div class="deploy-mode-spec">89.36 / 100 · P0=0 P1=0</div>
-            <div class="deploy-mode-desc">五大维度全部通过：任务 89.99、响应 89.15、KV 85.42、产品细节 93.83、健壮安全 89.20。</div>
+            <div class="deploy-mode-spec">89.44 / 100 · P0=0 P1=0</div>
+            <div class="deploy-mode-desc">五大维度全部通过：任务 90.05、响应 90.95、KV 83.33、产品细节 93.70、健壮安全 89.68（本地回环模拟门禁，非真实 LLM 延迟）。</div>
           </div>
           <div class="deploy-mode-card">
             <div class="deploy-mode-top">
               <span class="deploy-mode-name">跨轮 KV 连续性</span>
-              <span class="dl-status-pill is-online">96.8% 热追加</span>
+              <span class="dl-status-pill is-online">96.6% 热追加</span>
             </div>
-            <div class="deploy-mode-spec">96.0% 平均命中 · 62 ms TTFT</div>
-            <div class="deploy-mode-desc">212/219 连续命中；100K+ 续写 100.0%；Host 开销 P50/P95 9/22 ms（16 轮斜率 0.00 ms/turn）。</div>
+            <div class="deploy-mode-spec">96.0% 估算平均命中 · 71 ms 模拟 TTFT</div>
+            <div class="deploy-mode-desc">225/233 热追加命中；Host 开销 P50/P95 11/27 ms；<code>long-context-100k-cache-cliff</code> PASS 93.3（23,383 tok），<code>memory-retrieval-quality-recall</code> PASS 91.4。</div>
           </div>
           <div class="deploy-mode-card">
             <div class="deploy-mode-top">
               <span class="deploy-mode-name">5 家同场 <code>full11</code></span>
-              <span class="dl-status-pill is-online">11/11 · 156.4s</span>
+              <span class="dl-status-pill is-online">33/33 · 179.9s/轮</span>
             </div>
-            <div class="deploy-mode-spec">11/11 全场景最快 · 输入最少</div>
-            <div class="deploy-mode-desc">同模型 <code>codex/gpt-6.3-astra</code> 下总输入 279,272 最省，估算 $0.582（$0.0529/pass），<code>0</code> 重复。</div>
+            <div class="deploy-mode-spec">15.1s 单轮中位 · $0.562/轮</div>
+            <div class="deploy-mode-desc">3 轮共 536.6s（每轮 IQR 2.9s），输入 299,190/轮（总计 914,173），总成本 $1.709（$0.0518/pass），<code>0</code> 重复。</div>
           </div>
           <div class="deploy-mode-card">
             <div class="deploy-mode-top">
-              <span class="deploy-mode-name">#663 首字提速</span>
-              <span class="dl-status-pill is-testflight">−34.2% TTFT</span>
+              <span class="deploy-mode-name"><code>realworld</code> 多语言</span>
+              <span class="dl-status-pill is-online">10/12 · 23.3s 中位</span>
             </div>
-            <div class="deploy-mode-spec">First 2,437 ms · TTFT 4,100 ms</div>
-            <div class="deploy-mode-desc">对比上一轮基线：首动 −36.2%、TTFT −34.2%、总耗时 −17.3%，热轮 <code>fkv</code> 命中 95.10%。</div>
+            <div class="deploy-mode-spec">$1.057 Ref. USD · 0 重复</div>
+            <div class="deploy-mode-desc">6 项种子任务 × 2 轮（seed 2026）：5 家均未过 <code>rw-noisy-stacktrace-recovery</code>（0/2）；其余 5 项 RokBot 10/10 全最快且输入最少，较 Claude 省 46.8%。</div>
           </div>
         </div>
 
@@ -707,13 +707,11 @@ docker compose up -d --build</code></pre>
                 <th>Runner</th>
                 <th>协议</th>
                 <th>通过</th>
-                <th>总耗时 (Wall)</th>
-                <th>首动 / TTFT</th>
-                <th>总输入 Tokens</th>
+                <th>单轮中位 (每轮 / 总耗时)</th>
+                <th>E2E 首动 / 初始化后 / TTFT</th>
+                <th>输入/轮 (总计)</th>
                 <th>KV 命中率</th>
-                <th>未缓存输入</th>
-                <th>输出</th>
-                <th>估算费用</th>
+                <th>Ref. USD/轮 (总计 · 单通过)</th>
                 <th>重复</th>
               </tr>
             </thead>
@@ -721,24 +719,45 @@ docker compose up -d --build</code></pre>
               <tr>
                 <td class="col-rok"><strong>RokBot</strong> (<code>live-provider</code>)</td>
                 <td class="col-rok"><code>openai</code></td>
-                <td class="col-rok"><strong>11/11</strong></td>
-                <td class="col-rok"><strong>156.4s</strong></td>
-                <td class="col-rok"><strong>2.44s / 4.10s</strong></td>
-                <td class="col-rok"><strong>279,272</strong></td>
-                <td class="col-rok">83.94% <em>(95.10% 热命中)</em></td>
-                <td class="col-rok"><strong>44,852</strong></td>
-                <td class="col-rok"><strong>3,231</strong></td>
-                <td class="col-rok"><strong>$0.582</strong></td>
+                <td class="col-rok"><strong>33/33</strong></td>
+                <td class="col-rok"><strong>15.1s</strong> (179.9s IQR 2.9s / 536.6s)</td>
+                <td class="col-rok"><strong>3.64s</strong> / 2.97s / 6.19s</td>
+                <td class="col-rok"><strong>299,190</strong> (<strong>914,173</strong>)</td>
+                <td class="col-rok">86.44% med. <em>(95.68% warm)</em></td>
+                <td class="col-rok"><strong>$0.562</strong> (<strong>$1.709</strong> · <strong>$0.0518</strong>/pass)</td>
                 <td class="col-rok"><strong>0</strong></td>
               </tr>
-              <tr><td>Codex CLI</td><td><code>openai</code></td><td>10/11 <em>(1 失败)</em></td><td>279.9s</td><td>6.01s / 6.01s</td><td>750,243</td><td>79.19%</td><td>156,119</td><td>4,578</td><td>$1.670</td><td>0</td></tr>
-              <tr><td>Claude Code</td><td><code>anthropic</code></td><td>10/11 <em>(1 失败)</em></td><td>344.5s</td><td>6.04s / 6.04s</td><td>430,351</td><td><strong>83.97%</strong></td><td>68,987</td><td>8,414</td><td>$0.640</td><td>0</td></tr>
-              <tr><td>OpenCode</td><td><code>openai</code></td><td>10/11 <em>(1 失败)</em></td><td>487.4s</td><td>7.37s / 7.39s</td><td>—</td><td>—</td><td>—</td><td>—</td><td>—</td><td>3</td></tr>
-              <tr><td>Oh My Pi (<code>omp</code>)</td><td><code>openai</code></td><td>6/11 <em>(5 超时)</em></td><td>633.0s</td><td>11.78s / 11.78s</td><td>827,757</td><td>81.66%</td><td>151,782</td><td>6,735</td><td>$1.754</td><td>1</td></tr>
+              <tr><td>Claude Code</td><td><code>anthropic</code></td><td>32/33</td><td>27.7s (309.8s / 912.2s)</td><td>4.58s / 4.20s / <strong>4.58s</strong></td><td>399,628 (1,197,211)</td><td><strong>94.70% med.</strong> <em>(88.98% pooled)</em></td><td>$0.634 ($2.401 · $0.0750/pass)</td><td><strong>0</strong></td></tr>
+              <tr><td>Codex CLI</td><td><code>openai-responses</code></td><td><strong>33/33</strong></td><td>24.4s (307.8s / 918.9s)</td><td>6.26s / 4.36s / 6.09s</td><td>787,534 (2,347,490)</td><td>80.02% med.</td><td>$1.705 ($5.015 · $0.1520/pass)</td><td><strong>0</strong></td></tr>
+              <tr><td>OpenCode</td><td><code>openai</code></td><td><strong>33/33</strong></td><td>59.6s (496.2s / 1,515.2s)</td><td>7.70s / <strong>2.12s</strong> / 7.64s</td><td>544,473 (1,653,467)</td><td>80.98% med. <em>(96.58% warm)</em></td><td>$1.266 ($3.768 · $0.1142/pass)</td><td>7</td></tr>
+              <tr><td>Oh My Pi (<code>omp</code>)</td><td><code>openai</code></td><td>17/33 <em>(16 TO)</em></td><td>33.6s (795.7s / 2,467.9s)</td><td>12.24s / 11.55s / 12.39s</td><td>783,174 (2,340,908)</td><td>80.72% med. <em>(96.74% warm)</em></td><td>$1.745 ($5.257 · $0.3092/pass)</td><td>2</td></tr>
             </tbody>
           </table>
         </div>
-        <p class="deploy-mode-note reveal" style="margin-top:16px">注：以上 5 家同场横评中的 RokBot 成绩（含首动与 TTFT）均在开启流式回答（<code>streamingReplies: true</code>）下测得。同场对比还覆盖 <code>auto/deepseek-v4.1-flash</code>（<code>PARITY=MATCH</code>，5 家均 11/11）：RokBot 取得全场最低 TTFT（<strong>7,693 ms</strong> vs 8,227–40,938 ms）与 <strong>$0.0437</strong> 统一参考成本（$0.00398/pass），低于 Codex（$0.0598）、OpenCode（$0.0478）与 Claude（$0.0444），<code>omp</code> 为 $0.0236。</p>
+
+        <p class="deploy-mode-note reveal" style="margin-top:16px"><strong><code>realworld</code> 多语言基准（<code>--runs 2</code>，<code>--seed 2026</code>，6 项种子任务）：</strong>统一 <code>codex/gpt-6.3-astra</code> 与 <code>Ref. USD</code> 口径。5 家均未通过 <code>rw-noisy-stacktrace-recovery</code>（0/2）；在其余 5 项多语言任务上 RokBot 通过 <strong>10/10</strong>，全部 5 项均最快且输入最少，按 <code>Ref. USD</code> 较 Claude 节省 <strong>46.8%</strong>。</p>
+        <div class="table-wrap reveal" style="margin-top:12px">
+          <table class="cmp">
+            <thead>
+              <tr>
+                <th>Runner</th>
+                <th>通过</th>
+                <th>单轮中位耗时</th>
+                <th>Ref. USD 总计</th>
+                <th>重复</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr><td class="col-rok"><strong>RokBot</strong></td><td class="col-rok"><strong>10/12</strong></td><td class="col-rok"><strong>23.3s</strong></td><td class="col-rok"><strong>$1.057</strong></td><td class="col-rok"><strong>0</strong></td></tr>
+              <tr><td>Claude Code</td><td><strong>10/12</strong></td><td>61.2s</td><td>$1.986</td><td>9</td></tr>
+              <tr><td>OpenCode</td><td><strong>10/12</strong></td><td>80.4s</td><td>$1.917</td><td>2</td></tr>
+              <tr><td>Codex CLI</td><td>8/12</td><td>39.4s</td><td>$2.092</td><td><strong>0</strong></td></tr>
+              <tr><td>Oh My Pi (<code>omp</code>)</td><td>4/12</td><td>76.7s</td><td>$2.497</td><td><strong>0</strong></td></tr>
+            </tbody>
+          </table>
+        </div>
+
+        <p class="deploy-mode-note reveal" style="margin-top:16px">诚实披露与口径说明：<code>bench:host</code> 为确定性本地回环协议与 KV 连续性回归门禁，<strong>不代表真实 LLM 推理质量或端到端延迟</strong>。<code>full11</code> 与 <code>realworld</code> 均采用 <code>--rokbot-single-host</code>、<code>streamingReplies: false</code>、受限 10 项文件工具（禁用 Shell），<code>First ms</code> 已剔除隐藏的 <code>tool-progress</code> 事件；<code>Ref. USD</code> 按统一费率 <code>$8 / $0.40 / $10 / $40</code>（每 1M 输入 / 缓存输入 / 缓存写入 / 输出 Tokens）重算以消除各 CLI 计费差异。混合 API 协议格式（<code>anthropic</code>、<code>openai</code>、<code>openai-responses</code>）与各 CLI 工具链实现仍限制绝对横向可比性。同场对比还覆盖 <code>auto/deepseek-v4.1-flash</code>（<code>PARITY=MATCH</code>，5 家均 11/11）：RokBot 取得全场最低 TTFT（<strong>7,693 ms</strong> vs 8,227–40,938 ms）与 <strong>$0.0437</strong> 统一参考成本（$0.00398/pass），低于 Codex（$0.0598）、OpenCode（$0.0478）与 Claude（$0.0444），<code>omp</code> 为 $0.0236。</p>
       </div>
     </section>
 

@@ -662,41 +662,41 @@ docker compose up -d --build</code></pre>
       <div class="container">
         <div class="section-head reveal">
           <h2>Verified Engineering &amp; Competitor Benchmarks</h2>
-          <p>Reproducible results from <code>@rokbot/host</code>: 61-case Host suite and 5-way <code>full11</code> head-to-head on identical model &amp; endpoint (<code>codex/gpt-6.3-astra</code>, <code>PARITY=MATCH</code>).</p>
+          <p>Reproducible results from <code>@rokbot/host</code> (<code>origin/main</code> <code>5b5e829f</code>, <code>2026-12-30</code>): 62-case deterministic protocol &amp; KV-continuity gate (<code>bench:host</code>), plus 5-way head-to-head runs on identical model &amp; endpoint (<code>codex/gpt-6.3-astra</code>, <code>PARITY=MATCH (MIXED_API_FORMATS: anthropic, openai, openai-responses)</code>) across <code>full11</code> (<code>--runs 3</code>) and <code>realworld</code> (<code>--runs 2</code>).</p>
         </div>
 
         <div class="deploy-modes-grid reveal">
           <div class="deploy-mode-card">
             <div class="deploy-mode-top">
-              <span class="deploy-mode-name"><code>bench:host</code> Score</span>
-              <span class="dl-status-pill is-online">61/61 Pass</span>
+              <span class="deploy-mode-name"><code>bench:host</code> Gate</span>
+              <span class="dl-status-pill is-online">62/62 Pass</span>
             </div>
-            <div class="deploy-mode-spec">89.36 / 100 · P0=0 P1=0</div>
-            <div class="deploy-mode-desc">All 5 dimensions green: Task 89.99, Resp 89.15, KV 85.42, Polish 93.83, Reliability 89.20.</div>
+            <div class="deploy-mode-spec">89.44 / 100 · P0=0 P1=0</div>
+            <div class="deploy-mode-desc">All 5 dimensions green: Task 90.05, Resp 90.95, KV 83.33, Polish 93.70, Reliability 89.68. Deterministic loopback gate, NOT live LLM latency.</div>
           </div>
           <div class="deploy-mode-card">
             <div class="deploy-mode-top">
               <span class="deploy-mode-name">KV Continuity</span>
-              <span class="dl-status-pill is-online">96.8% Warm</span>
+              <span class="dl-status-pill is-online">96.6% Warm</span>
             </div>
-            <div class="deploy-mode-spec">96.0% Avg Hit · 62 ms TTFT</div>
-            <div class="deploy-mode-desc">212/219 warm appends; 100.0% post-100K continuation; 9/22 ms P50/P95 Host overhead (0.00 ms/turn slope).</div>
+            <div class="deploy-mode-spec">96.0% Est. Avg Hit · 71 ms Mock TTFT</div>
+            <div class="deploy-mode-desc">225/233 warm appends; 11/27 ms P50/P95 Host overhead; <code>long-context-100k-cache-cliff</code> PASS 93.3 (23,383 tok), <code>memory-retrieval-quality-recall</code> PASS 91.4.</div>
           </div>
           <div class="deploy-mode-card">
             <div class="deploy-mode-top">
               <span class="deploy-mode-name">5-Way <code>full11</code></span>
-              <span class="dl-status-pill is-online">11/11 · 156.4s</span>
+              <span class="dl-status-pill is-online">33/33 · 179.9s/sweep</span>
             </div>
-            <div class="deploy-mode-spec">Fastest on 11/11 · Lowest In</div>
-            <div class="deploy-mode-desc">On <code>codex/gpt-6.3-astra</code>: 279,272 lowest input, $0.582 Est. USD ($0.0529/pass), <code>0</code> duplicates.</div>
+            <div class="deploy-mode-spec">15.1s Med. Pass · $0.562/sweep</div>
+            <div class="deploy-mode-desc">536.6s total across 3 sweeps (IQR 2.9s), 299,190 in/sweep (914,173 total), $1.709 total ($0.0518/pass), <code>0</code> duplicates.</div>
           </div>
           <div class="deploy-mode-card">
             <div class="deploy-mode-top">
-              <span class="deploy-mode-name">#663 Latency Cut</span>
-              <span class="dl-status-pill is-testflight">−34.2% TTFT</span>
+              <span class="deploy-mode-name"><code>realworld</code> Suite</span>
+              <span class="dl-status-pill is-online">10/12 · 23.3s Med.</span>
             </div>
-            <div class="deploy-mode-spec">First 2,437 ms · TTFT 4,100 ms</div>
-            <div class="deploy-mode-desc">Vs. prior baseline: First −36.2%, TTFT −34.2%, Wall −17.3%; 95.10% warm <code>fkv</code> KV cache hit.</div>
+            <div class="deploy-mode-spec">$1.057 Ref. USD · 0 Dups</div>
+            <div class="deploy-mode-desc">6 seeded multi-language tasks × 2 runs (seed 2026): all 5 missed <code>rw-noisy-stacktrace-recovery</code> (0/2); RokBot passed 10/10 on the other 5 (fastest, lowest-input, 46.8% cheaper than Claude).</div>
           </div>
         </div>
 
@@ -707,13 +707,11 @@ docker compose up -d --build</code></pre>
                 <th>Runner</th>
                 <th>Format</th>
                 <th>Pass</th>
-                <th>Wall Time</th>
-                <th>First / TTFT</th>
-                <th>Input Tokens</th>
+                <th>Pass Med. Wall (Sweep / Total)</th>
+                <th>E2E First / Post-Init / TTFT</th>
+                <th>In/Sweep (Total)</th>
                 <th>KV Hit</th>
-                <th>Uncached In</th>
-                <th>Output</th>
-                <th>Est. USD</th>
+                <th>Ref. USD/Sweep (Total · /pass)</th>
                 <th>Duplicates</th>
               </tr>
             </thead>
@@ -721,24 +719,45 @@ docker compose up -d --build</code></pre>
               <tr>
                 <td class="col-rok"><strong>RokBot</strong> (<code>live-provider</code>)</td>
                 <td class="col-rok"><code>openai</code></td>
-                <td class="col-rok"><strong>11/11</strong></td>
-                <td class="col-rok"><strong>156.4s</strong></td>
-                <td class="col-rok"><strong>2.44s / 4.10s</strong></td>
-                <td class="col-rok"><strong>279,272</strong></td>
-                <td class="col-rok">83.94% <em>(95.10% warm)</em></td>
-                <td class="col-rok"><strong>44,852</strong></td>
-                <td class="col-rok"><strong>3,231</strong></td>
-                <td class="col-rok"><strong>$0.582</strong></td>
+                <td class="col-rok"><strong>33/33</strong></td>
+                <td class="col-rok"><strong>15.1s</strong> (179.9s IQR 2.9s / 536.6s)</td>
+                <td class="col-rok"><strong>3.64s</strong> / 2.97s / 6.19s</td>
+                <td class="col-rok"><strong>299,190</strong> (<strong>914,173</strong>)</td>
+                <td class="col-rok">86.44% med. <em>(95.68% warm)</em></td>
+                <td class="col-rok"><strong>$0.562</strong> (<strong>$1.709</strong> · <strong>$0.0518</strong>/pass)</td>
                 <td class="col-rok"><strong>0</strong></td>
               </tr>
-              <tr><td>Codex CLI</td><td><code>openai</code></td><td>10/11 <em>(1 fail)</em></td><td>279.9s</td><td>6.01s / 6.01s</td><td>750,243</td><td>79.19%</td><td>156,119</td><td>4,578</td><td>$1.670</td><td>0</td></tr>
-              <tr><td>Claude Code</td><td><code>anthropic</code></td><td>10/11 <em>(1 fail)</em></td><td>344.5s</td><td>6.04s / 6.04s</td><td>430,351</td><td><strong>83.97%</strong></td><td>68,987</td><td>8,414</td><td>$0.640</td><td>0</td></tr>
-              <tr><td>OpenCode</td><td><code>openai</code></td><td>10/11 <em>(1 fail)</em></td><td>487.4s</td><td>7.37s / 7.39s</td><td>—</td><td>—</td><td>—</td><td>—</td><td>—</td><td>3</td></tr>
-              <tr><td>Oh My Pi (<code>omp</code>)</td><td><code>openai</code></td><td>6/11 <em>(5 TO)</em></td><td>633.0s</td><td>11.78s / 11.78s</td><td>827,757</td><td>81.66%</td><td>151,782</td><td>6,735</td><td>$1.754</td><td>1</td></tr>
+              <tr><td>Claude Code</td><td><code>anthropic</code></td><td>32/33</td><td>27.7s (309.8s / 912.2s)</td><td>4.58s / 4.20s / <strong>4.58s</strong></td><td>399,628 (1,197,211)</td><td><strong>94.70% med.</strong> <em>(88.98% pooled)</em></td><td>$0.634 ($2.401 · $0.0750/pass)</td><td><strong>0</strong></td></tr>
+              <tr><td>Codex CLI</td><td><code>openai-responses</code></td><td><strong>33/33</strong></td><td>24.4s (307.8s / 918.9s)</td><td>6.26s / 4.36s / 6.09s</td><td>787,534 (2,347,490)</td><td>80.02% med.</td><td>$1.705 ($5.015 · $0.1520/pass)</td><td><strong>0</strong></td></tr>
+              <tr><td>OpenCode</td><td><code>openai</code></td><td><strong>33/33</strong></td><td>59.6s (496.2s / 1,515.2s)</td><td>7.70s / <strong>2.12s</strong> / 7.64s</td><td>544,473 (1,653,467)</td><td>80.98% med. <em>(96.58% warm)</em></td><td>$1.266 ($3.768 · $0.1142/pass)</td><td>7</td></tr>
+              <tr><td>Oh My Pi (<code>omp</code>)</td><td><code>openai</code></td><td>17/33 <em>(16 TO)</em></td><td>33.6s (795.7s / 2,467.9s)</td><td>12.24s / 11.55s / 12.39s</td><td>783,174 (2,340,908)</td><td>80.72% med. <em>(96.74% warm)</em></td><td>$1.745 ($5.257 · $0.3092/pass)</td><td>2</td></tr>
             </tbody>
           </table>
         </div>
-        <p class="deploy-mode-note reveal" style="margin-top:16px">Note: RokBot's 5-way competitor results above (including First / TTFT) were measured with streaming replies enabled (<code>streamingReplies: true</code>). Also measured on <code>auto/deepseek-v4.1-flash</code> (<code>PARITY=MATCH</code>, 11/11 across all 5): RokBot led on TTFT (<strong>7,693 ms</strong> vs 8,227–40,938 ms) at <strong>$0.0437</strong> Ref. USD ($0.00398/pass) vs Codex ($0.0598), OpenCode ($0.0478), and Claude ($0.0444), with <code>omp</code> at $0.0236.</p>
+
+        <p class="deploy-mode-note reveal" style="margin-top:16px"><strong><code>realworld</code> multi-language suite (<code>--runs 2</code>, <code>--seed 2026</code>, 6 seeded tasks):</strong> Uniform <code>codex/gpt-6.3-astra</code> and <code>Ref. USD</code>. All 5 runners missed <code>rw-noisy-stacktrace-recovery</code> (0/2); on the other 5 multi-language tasks, RokBot passed <strong>10/10</strong>, was fastest &amp; lowest-input on all 5, and was <strong>46.8%</strong> cheaper than Claude (<code>Ref. USD</code>).</p>
+        <div class="table-wrap reveal" style="margin-top:12px">
+          <table class="cmp">
+            <thead>
+              <tr>
+                <th>Runner</th>
+                <th>Pass</th>
+                <th>Pass Med. Wall</th>
+                <th>Ref. USD Total</th>
+                <th>Duplicates</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr><td class="col-rok"><strong>RokBot</strong></td><td class="col-rok"><strong>10/12</strong></td><td class="col-rok"><strong>23.3s</strong></td><td class="col-rok"><strong>$1.057</strong></td><td class="col-rok"><strong>0</strong></td></tr>
+              <tr><td>Claude Code</td><td><strong>10/12</strong></td><td>61.2s</td><td>$1.986</td><td>9</td></tr>
+              <tr><td>OpenCode</td><td><strong>10/12</strong></td><td>80.4s</td><td>$1.917</td><td>2</td></tr>
+              <tr><td>Codex CLI</td><td>8/12</td><td>39.4s</td><td>$2.092</td><td><strong>0</strong></td></tr>
+              <tr><td>Oh My Pi (<code>omp</code>)</td><td>4/12</td><td>76.7s</td><td>$2.497</td><td><strong>0</strong></td></tr>
+            </tbody>
+          </table>
+        </div>
+
+        <p class="deploy-mode-note reveal" style="margin-top:16px">Disclosures &amp; methodology: <code>bench:host</code> is a deterministic loopback protocol &amp; KV-continuity regression gate, <strong>NOT live LLM latency or quality</strong>. Both <code>full11</code> and <code>realworld</code> ran with <code>--rokbot-single-host</code>, <code>streamingReplies: false</code>, and 10 allowed file tools (shell denied); hidden <code>tool-progress</code> events are excluded from <code>First ms</code>. <code>Ref. USD</code> applies a uniform rate of <code>$8 / $0.40 / $10 / $40</code> per 1M tokens (input / cached input / cache write / output) across all runners. Mixed API formats (<code>anthropic</code>, <code>openai</code>, <code>openai-responses</code>) and distinct CLI harnesses still limit strict apples-to-apples comparisons. Also measured on <code>auto/deepseek-v4.1-flash</code> (<code>PARITY=MATCH</code>, 11/11 across all 5): RokBot led on TTFT (<strong>7,693 ms</strong> vs 8,227–40,938 ms) at <strong>$0.0437</strong> Ref. USD ($0.00398/pass) vs Codex ($0.0598), OpenCode ($0.0478), and Claude ($0.0444), with <code>omp</code> at $0.0236.</p>
       </div>
     </section>
 
