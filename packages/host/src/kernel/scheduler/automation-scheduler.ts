@@ -23,6 +23,7 @@ import {
   type AutomationTriggerType,
   type AutomationUnattendedPolicy,
   type AutomationWebhookCredentialResult,
+  type PluginScheduleFireHandler,
 } from './types.js';
 import {
   ensureInboundWebhookRow,
@@ -57,6 +58,7 @@ function normalizeRunTimeoutMs(timeoutMs?: number): number {
 export class AutomationScheduler {
   private timer: NodeJS.Timeout | null = null;
   private triggerFn: AutomationTriggerFn | null = null;
+  private pluginScheduleHandler: PluginScheduleFireHandler | null = null;
   private runTimeoutCleanupFn: ((run: { runId: string; automationId: string; agentId: string }) => void) | null = null;
   private runTimeoutMs: number;
   private readonly inFlightRuns = new Map<string, Map<string, InFlightAutomationRun>>();
@@ -87,6 +89,10 @@ export class AutomationScheduler {
 
   setTriggerHandler(fn: AutomationTriggerFn): void {
     this.triggerFn = fn;
+  }
+
+  setPluginScheduleHandler(fn: PluginScheduleFireHandler | null): void {
+    this.pluginScheduleHandler = fn;
   }
 
   start(intervalMs = 15_000): void {
@@ -271,9 +277,68 @@ export class AutomationScheduler {
       const id = String(row.id);
       const agentId = String(row.agent_id);
       const name = String(row.name ?? 'Routine');
-      const cron = String(row.cron);
+      const triggerType = String(row.trigger_type ?? 'cron');
+      const cron = String(row.cron ?? '');
       const timeZone = row.time_zone ? String(row.time_zone) : null;
       const prompt = String(row.prompt);
+
+      if (triggerType === 'plugin') {
+        const pluginId = String(row.plugin_id ?? '').trim();
+        const isOneShot = !cron;
+        const nextRunAtMs = isOneShot ? null : computeNextCronRunMs(cron, now, timeZone);
+        const nextEnabled = isOneShot ? 0 : 1;
+        this.db.db
+          .prepare(
+            'UPDATE automations SET last_run_at_ms = ?, next_run_at_ms = ?, enabled = ?, last_status = ?, updated_at_ms = ? WHERE id = ?',
+          )
+          .run(now, nextRunAtMs, nextEnabled, this.pluginScheduleHandler ? 'running' : 'ok', now, id);
+        const runId = this.insertRun(id, agentId, 'plugin', this.pluginScheduleHandler ? 'running' : 'succeeded', now);
+        ran++;
+        if (this.pluginScheduleHandler && pluginId) {
+          let payload: Record<string, unknown> = {};
+          try {
+            if (typeof row.plugin_payload_json === 'string' && row.plugin_payload_json) {
+              const parsed = JSON.parse(row.plugin_payload_json);
+              if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+                payload = parsed as Record<string, unknown>;
+              }
+            }
+          } catch {
+            payload = {};
+          }
+          const ownerUserId = this.db.getAgentRecord(agentId)?.ownerUserId ?? '';
+          const run: InFlightAutomationRun = {
+            runId,
+            automationId: id,
+            agentId,
+            name,
+            trigger: 'plugin',
+            startedAtMs: now,
+            settled: false,
+          };
+          this.registerInFlightRun(run);
+          Promise.resolve(
+            this.pluginScheduleHandler({
+              pluginId,
+              automationId: id,
+              agentId,
+              ownerUserId,
+              name,
+              payload,
+              isOneShot,
+            }),
+          ).then(
+            () => this.settleInFlightRun(run, { status: 'succeeded' }),
+            (err) =>
+              this.settleInFlightRun(run, {
+                status: 'failed',
+                errMsg: err instanceof Error ? err.message : String(err),
+              }),
+          );
+        }
+        continue;
+      }
+
       const nextRunAtMs = computeNextCronRunMs(cron, now, timeZone);
       if (this.hasInFlightRun(id) || timedOutAutomationIds.has(id)) {
         this.db.db
@@ -335,12 +400,12 @@ export class AutomationScheduler {
     return ran;
   }
 
-  listForAgent(agentId: string) {
-    return listAgentAutomations(this.db, agentId).map((r) => this.mapAutomation(r));
+  listForAgent(agentId: string, opts?: { includePlugin?: boolean }) {
+    return listAgentAutomations(this.db, agentId, opts).map((r) => this.mapAutomation(r));
   }
 
-  listAll(ownerUserId?: string) {
-    return listAllAutomations(this.db, ownerUserId).map((r) => this.mapAutomation(r));
+  listAll(ownerUserId?: string, opts?: { includePlugin?: boolean }) {
+    return listAllAutomations(this.db, ownerUserId, opts).map((r) => this.mapAutomation(r));
   }
 
   private ensureInboundWebhookRow(agentId: string, automationId: string, name: string): { id: string; secret: string } {

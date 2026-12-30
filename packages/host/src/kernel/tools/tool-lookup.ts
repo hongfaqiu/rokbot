@@ -4,10 +4,9 @@ import { HOST_LOCAL_COMPUTER_ID } from '../../box/host-cua-driver.js';
 import { getHostGuiCapabilityRevision } from '../../box/host-os-drivers.js';
 import { disambiguateToolName, isValidToolFunctionName, sanitizeConnectorToolName } from '../../connectors/tool-names.js';
 import { getPluginEngine } from '../../plugins/engine.js';
-import { hasEnabledAcpAgents } from '../acp/registry.js';
+import { hasEnabledAcpAgentsForCaller } from '../acp/registry.js';
 import { observeToolPolicyRevision, prepareToolCallerLookup } from '../../storage/tool-policy-revision.js';
 import { COMPUTER_DRIVER_TOOL_NAME, COMPUTER_DRIVER_TOOL_SPEC, NATIVE_COMPUTER_TOOLS } from '../computer-tools.js';
-import { hasFileOnlyWorkspace } from '../engine/deferred-tools.js';
 import { isOasisAvailable } from '../oasis-browser.js';
 import { isCallUserPermitted } from '../proactive.js';
 import { snapshotToolCatalog } from '../providers/canonical-json.js';
@@ -38,7 +37,7 @@ function listingCapabilities(
     hasDriver: computerEnabled && relay.hasCapability('trycua-driver', targetUserId, targetRole),
     excludeDemo: process.env.ROKBOT_DEMO_LLM === '0' || runner.getHooks().isDemoLlmMode?.() === false,
     oasisEnabled: isOasisAvailable(),
-    acpEnabled: hasEnabledAcpAgents(runner.db),
+    acpEnabled: hasEnabledAcpAgentsForCaller(runner.db, { role: targetRole, agentId }),
   } as const;
 }
 
@@ -249,13 +248,25 @@ function resolveToolListing(
     }
   }
 
-  // Single-mode file work has ordinary subagents and no command surface.
-  // Don't advertise sticky dispatch or Host diagnostics as substitutes. Keep
-  // explicit grants and external tools, and use the same listing for search.
-  if (caps.boxMode === 'host' && convForCallCheck?.id === agentId && !convForCallCheck.isGroup &&
-      targetUserId && hasFileOnlyWorkspace(specs) && runner.getHooks().getExecutionMode?.(agentId, targetUserId) === 'single') {
-    return specs.filter(t => (t.name !== 'DispatchWorkerTask' && t.name !== 'HostSystemInfo') ||
-      (t.source && t.source !== 'builtin') || botPerms?.tools[t.name] != null);
+  // Desktop-hosted plugins registered over CuaRelay (strictly owner-scoped)
+  const desktopPluginTools = runner.cuaRelay?.listOnlinePluginTools(targetUserId, targetRole) ?? [];
+  for (const dt of desktopPluginTools) {
+    const pluginScopeId = `plugin:${dt.pluginId}`;
+    const explicitToolPerm =
+      botPerms?.tools[dt.namespacedName] ??
+      botPerms?.tools[`${pluginScopeId}__${dt.name}`] ??
+      botPerms?.tools[dt.name];
+    const effectivePerm = explicitToolPerm ?? botPerms?.connectors[pluginScopeId];
+    if (effectivePerm === 'deny') continue;
+    if (!seen.has(dt.namespacedName)) {
+      specs.push({
+        name: dt.namespacedName,
+        description: `[desktop:${dt.computerLabel ?? dt.computerId} / plugin:${dt.pluginId}] ${dt.description || dt.name}`,
+        parameters: dt.inputSchema ?? { type: 'object', properties: {} },
+        source: 'plugin',
+      });
+      seen.add(dt.namespacedName);
+    }
   }
   return specs;
 }
@@ -309,6 +320,7 @@ export class ToolLookupCache {
       this.readRevision(), runner.boxManager.getPublicConfig(), getHostGuiCapabilityRevision(),
       process.env.DISPLAY, process.env.WAYLAND_DISPLAY, process.env.ROKBOT_DEFERRED_TOOLS,
       runner.connectors?.pluginRegistry.getRevision(), triggers?.hasRegisteredEvents(),
+      runner.cuaRelay?.getPluginToolsRevision(),
     ]);
     if (this.policyRevision !== policyRevision) {
       this.entries.clear();

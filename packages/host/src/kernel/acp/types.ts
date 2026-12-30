@@ -13,6 +13,8 @@ export interface AcpMcpInjectionConfig {
   };
 }
 
+export type AcpAccessScope = 'admin' | 'all';
+
 export interface AcpAgentProfile {
   id: string;
   name: string;
@@ -22,7 +24,12 @@ export interface AcpAgentProfile {
   defaultMode?: string;
   defaultModel?: string;
   sandbox: AcpSandboxMode;
+  accessScope?: AcpAccessScope;
+  allowedAgentIds?: string[];
   allowedCwds?: string[];
+  extraReadPaths?: string[];
+  extraWritePaths?: string[];
+  idleTtlMs?: number;
   injectRokbotMcp?: boolean;
   timeoutMs?: number;
   enabled: boolean;
@@ -38,6 +45,7 @@ export interface AcpAgentPreset {
   command: string;
   args: string[];
   sandbox: AcpSandboxMode;
+  recommendedReadPaths?: string[];
   docsUrl?: string;
 }
 
@@ -49,6 +57,7 @@ export const BUILTIN_ACP_PRESETS: readonly AcpAgentPreset[] = [
     command: 'claude-agent-acp',
     args: [],
     sandbox: 'workspace-write',
+    recommendedReadPaths: ['~/.claude'],
   },
   {
     id: 'codex',
@@ -57,6 +66,7 @@ export const BUILTIN_ACP_PRESETS: readonly AcpAgentPreset[] = [
     command: 'codex-acp',
     args: [],
     sandbox: 'workspace-write',
+    recommendedReadPaths: ['~/.codex'],
   },
   {
     id: 'gemini-cli',
@@ -65,6 +75,7 @@ export const BUILTIN_ACP_PRESETS: readonly AcpAgentPreset[] = [
     command: 'gemini',
     args: ['--experimental-acp'],
     sandbox: 'workspace-write',
+    recommendedReadPaths: ['~/.gemini'],
   },
   {
     id: 'opencode',
@@ -73,6 +84,7 @@ export const BUILTIN_ACP_PRESETS: readonly AcpAgentPreset[] = [
     command: 'opencode',
     args: ['acp'],
     sandbox: 'workspace-write',
+    recommendedReadPaths: ['~/.config/opencode'],
   },
   {
     id: 'agy',
@@ -81,6 +93,7 @@ export const BUILTIN_ACP_PRESETS: readonly AcpAgentPreset[] = [
     command: 'agy',
     args: ['acp'],
     sandbox: 'workspace-write',
+    recommendedReadPaths: ['~/.gemini/antigravity'],
   },
 ];
 
@@ -190,6 +203,20 @@ export interface AcpPermissionRequest {
 export type AcpPermissionDecision =
   | { outcome: 'selected'; optionId: string }
   | { outcome: 'cancelled' };
+
+export type AcpElicitationRequest = {
+  id: string;
+  mode: 'form' | 'url';
+  message: string;
+  url?: string;
+  requestedSchema?: Record<string, unknown>;
+  rawParams: Record<string, unknown>;
+};
+
+export type AcpElicitationDecision =
+  | { action: 'accept'; content?: Record<string, unknown> }
+  | { action: 'decline' }
+  | { action: 'cancel' };
 
 export type AcpRunStatus = 'running' | 'completed' | 'failed' | 'cancelled';
 

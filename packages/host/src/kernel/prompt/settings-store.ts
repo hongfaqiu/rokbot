@@ -57,6 +57,33 @@ interface PromptSettingsFile {
   roleOverrides?: Partial<Record<PromptRole, RoleOverrideEntry>>;
 }
 
+function clonePromptSettings(settings: PromptSettingsFile): PromptSettingsFile {
+  const entries: PromptSettingsFile['entries'] = {};
+  for (const [k, v] of Object.entries(settings.entries)) {
+    if (v && Array.isArray(v.revisions)) {
+      entries[k] = { revisions: v.revisions.map((r) => ({ ...r })) };
+    }
+  }
+  let roleOverrides: PromptSettingsFile['roleOverrides'];
+  if (settings.roleOverrides) {
+    roleOverrides = {};
+    for (const [role, entry] of Object.entries(settings.roleOverrides) as Array<[PromptRole, RoleOverrideEntry | undefined]>) {
+      if (entry && Array.isArray(entry.revisions)) {
+        roleOverrides[role] = {
+          revisions: entry.revisions.map((r) => ({ ...r })),
+          ...(entry.basedOnDigest !== undefined ? { basedOnDigest: entry.basedOnDigest } : {}),
+        };
+      }
+    }
+  }
+  return {
+    version: settings.version,
+    ...(settings.locale !== undefined ? { locale: settings.locale } : {}),
+    entries,
+    ...(roleOverrides ? { roleOverrides } : {}),
+  };
+}
+
 export function inspectPromptGuardrailWarnings(role: PromptRole, content: string): string[] {
   if (role !== 'parent') return [];
   const warnings: string[] = [];
@@ -175,22 +202,13 @@ export class PromptSettingsStore {
       return { version: 1, entries: {} };
     }
     if (this.settingsCache && this.settingsCache.key === cacheKey) {
-      const cached = this.settingsCache.settings;
-      return {
-        ...cached,
-        entries: { ...cached.entries },
-        ...(cached.roleOverrides ? { roleOverrides: { ...cached.roleOverrides } } : {}),
-      };
+      return clonePromptSettings(this.settingsCache.settings);
     }
     try {
       const parsed = JSON.parse(fs.readFileSync(this.settingsPath, 'utf8')) as PromptSettingsFile;
       if (parsed && parsed.version === 1 && parsed.entries && typeof parsed.entries === 'object') {
-        this.settingsCache = { key: cacheKey, settings: parsed };
-        return {
-          ...parsed,
-          entries: { ...parsed.entries },
-          ...(parsed.roleOverrides ? { roleOverrides: { ...parsed.roleOverrides } } : {}),
-        };
+        this.settingsCache = { key: cacheKey, settings: clonePromptSettings(parsed) };
+        return clonePromptSettings(parsed);
       }
     } catch {
       // fall back to empty settings
@@ -353,7 +371,7 @@ export class PromptSettingsStore {
       content,
       previous:
         revisions.length > 1
-          ? revisions.at(-2)
+          ? { ...revisions.at(-2)! }
           : current
             ? { number: 0, content: original.original, action: 'original' as const }
             : null,

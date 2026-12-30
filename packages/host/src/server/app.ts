@@ -540,6 +540,22 @@ export class HostServer {
     pluginEngine.attachAgyRuntime(this.agyRuntime);
     pluginEngine.attachWorkbenchRuntime(this.workbenchRuntime);
     pluginEngine.attachTriggerEngine(this.pluginTriggers);
+    this.scheduler.setPluginScheduleHandler(async (evt) => {
+      const installed = pluginEngine.getInstalled(evt.pluginId);
+      if (!installed || !installed.enabled) return;
+      await this.pluginTriggers.handleEvent({
+        pluginId: evt.pluginId,
+        event: 'plugin.schedule',
+        ownerUserId: evt.ownerUserId,
+        data: {
+          scheduleId: evt.automationId,
+          agentId: evt.agentId,
+          name: evt.name,
+          isOneShot: evt.isOneShot,
+          ...evt.payload,
+        },
+      });
+    });
     this.pluginTriggers.registerPluginMeta(CODING_WORKBENCH_PLUGIN_ID, {
       builtin: true,
       name: 'Coding Workbench',

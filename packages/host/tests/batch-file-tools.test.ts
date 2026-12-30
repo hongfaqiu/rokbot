@@ -418,4 +418,80 @@ describe('batch workspace tools', () => {
     const cappedGlob = await read(['many/*/*.txt']);
     expect((cappedGlob.output as { truncated?: boolean }).truncated).toBe(true);
   });
+
+  it('enforces P2 #1-#6: checkedName on glob matches, 32 KiB envelope cap, MAX_FILES before validation, literal glob names, astral ?, Windows path norm, and hidden/error/depth surfacing', async () => {
+    const { runner, userId, file, read, server } = setup();
+
+    // P2 #3: literal filename containing glob metacharacters (`draft?.txt`) resolves literally without globbing
+    fs.writeFileSync(file('draft?.txt'), 'exact-literal-question');
+    fs.writeFileSync(file('draftA.txt'), 'glob-sibling-A');
+    const literalRes = await read(['draft?.txt']);
+    expect(literalRes.isError).toBeFalsy();
+    expect((literalRes.output as { files: Array<{ path: string; content?: string }> }).files).toEqual([
+      { path: 'draft?.txt', ok: true, content: 'exact-literal-question', bytes: 22, truncated: false },
+    ]);
+
+    // P2 #4: astral Unicode '?' matching (`emoji🎂.txt`)
+    fs.writeFileSync(file('emoji🎂.txt'), 'cake');
+    const astralRes = await read(['emoji?.txt']);
+    expect(astralRes.isError).toBeFalsy();
+    expect((astralRes.output as { files: Array<{ path: string; content?: string }> }).files).toEqual([
+      { path: 'emoji🎂.txt', ok: true, content: 'cake', bytes: 4, truncated: false },
+    ]);
+
+    // P2 #6: hidden segment enables hidden listing while keeping .git / .env excluded; depth > 8 sets depthTruncated; listErrors surfaced
+    fs.mkdirSync(file('.config'), { recursive: true });
+    fs.writeFileSync(file('.config/app.json'), '{"hidden":true}');
+    fs.writeFileSync(file('.config/.env'), 'SECRET=1');
+    fs.mkdirSync(file('.git'), { recursive: true });
+    fs.writeFileSync(file('.git/HEAD'), 'ref: refs/heads/main');
+    const hiddenRes = await read(['.config/*']);
+    expect(hiddenRes.isError).toBeFalsy();
+    const hiddenFiles = (hiddenRes.output as { files: Array<{ path: string; content?: string }> }).files;
+    expect(hiddenFiles.map((f) => f.path)).toEqual(['.config/app.json']);
+    expect(JSON.stringify(hiddenRes.output)).not.toContain('SECRET=1');
+
+    // Deep nesting (> 8 levels) surfaces depthTruncated: true
+    let deepRel = 'deep';
+    for (let i = 0; i < 9; i++) deepRel += `/d${i}`;
+    fs.mkdirSync(file(deepRel), { recursive: true });
+    fs.writeFileSync(file(`${deepRel}/leaf.txt`), 'too-deep');
+    const deepRes = await read(['deep/**/*.txt']);
+    expect((deepRes.output as { truncated?: boolean; depthTruncated?: boolean }).truncated).toBe(true);
+    expect((deepRes.output as { depthTruncated?: boolean }).depthTruncated).toBe(true);
+
+    // Listing error (non-ENOENT) surfaces listErrors & truncated instead of swallowing
+    const listSpy = vi.spyOn(HostLocalBoxClient.prototype, 'listFiles').mockRejectedValueOnce(new Error('EACCES: permission denied'));
+    const errGlobRes = await read(['services/*.json']);
+    expect((errGlobRes.output as { listErrors?: number; truncated?: boolean }).listErrors).toBe(1);
+    expect((errGlobRes.output as { truncated?: boolean }).truncated).toBe(true);
+    expect(JSON.stringify(errGlobRes.output)).toContain('failed to list');
+    listSpy.mockRestore();
+
+    // P2 #1 & #2: glob hitting MAX_FILES (10) stops before checking trailing invalid path; long-path 32 KiB envelope budget never overflows
+    fs.mkdirSync(file('long'), { recursive: true });
+    const longPrefix = 'x'.repeat(180);
+    for (let i = 0; i < 12; i++) {
+      fs.writeFileSync(file(`long/${longPrefix}-${String(i).padStart(2, '0')}.txt`), 'y'.repeat(3500));
+    }
+    const maxCapRes = await read(['long/*.txt', '']);
+    const maxOut = maxCapRes.output as { files: Array<Record<string, unknown>>; truncated?: boolean };
+    expect(maxOut.files).toHaveLength(10);
+    expect(maxOut.truncated).toBe(true);
+    expect(Buffer.byteLength(JSON.stringify(maxOut))).toBeLessThanOrEqual(32 * 1024);
+
+    // P2 #1: secrets in globbed filenames are filtered out via checkedName
+    const { upsertVaultSecret } = await import('../src/storage/vault.js');
+    upsertVaultSecret(server.db, { userId, name: 'API_TOKEN', value: 'super-secret-token-value-12345', scope: 'agent', agentId: 'main' });
+    fs.mkdirSync(file('sec'), { recursive: true });
+    fs.writeFileSync(file('sec/ok.txt'), 'safe');
+    fs.writeFileSync(file('sec/super-secret-token-value-12345.txt'), 'leaked');
+    const secGlobRes = await read(['sec/*.txt']);
+    expect((secGlobRes.output as { files: Array<{ path: string }> }).files.map((f) => f.path)).toEqual(['sec/ok.txt']);
+
+    // P2 #5: Windows drive-letter absolute path outside workspace is rejected as forbidden
+    const winOutside = await read(['C:\\outside\\*.txt']);
+    expect(winOutside.isError).toBe(true);
+    expect(JSON.stringify(winOutside.output)).toContain('forbidden');
+  });
 });

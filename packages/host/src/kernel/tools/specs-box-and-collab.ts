@@ -388,7 +388,7 @@ export const EXTENDED_KERNEL_TOOL_SPECS: ToolSpec[] = [
   {
     name: 'DispatchWorkerTask',
     description:
-      'Delegate in parallel. Background by default (required on Frontdesk, reply briefly then stop). Completion wakes you. Fork shares context. Worktree isolates files. Approvals bubble by default.',
+      'Delegate in parallel. Background by default (reply briefly then stop). Completion wakes you. Fork shares context. Worktree isolates files. Approvals bubble by default.',
     parameters: {
       type: 'object',
       properties: {
@@ -423,7 +423,7 @@ export const EXTENDED_KERNEL_TOOL_SPECS: ToolSpec[] = [
       properties: {
         subagentId: { type: 'string', description: 'Optional worker ID; defaults to the latest sticky worker.' },
         message: { type: 'string', description: 'Follow-up instruction for the worker.' },
-        awaitResult: { type: 'boolean', description: 'Ignored in Dual-Brain Frontdesk mode (always asynchronous).' },
+        awaitResult: { type: 'boolean', description: 'When true, wait for steered worker completion instead of returning early.' },
         timeoutMs: { type: 'number' },
         bubbleApprovals: {
           type: 'boolean',
@@ -1034,6 +1034,20 @@ export const EXTENDED_KERNEL_TOOL_SPECS: ToolSpec[] = [
         timeoutMs: { type: 'number', description: 'Optional timeout in milliseconds (default 600000).' },
         background: { type: 'boolean', description: 'When true, return immediately while the ACP run executes in background.' },
         sessionId: { type: 'string', description: 'Optional existing ACP sessionId to resume via session/load.' },
+        images: { type: 'array', items: { type: 'string' }, description: 'Optional image file paths (inside workspace or attachments) to send as ACP image blocks.' },
+        resourceLinks: {
+          type: 'array',
+          items: {
+            type: 'object',
+            required: ['uri'],
+            properties: {
+              uri: { type: 'string' },
+              name: { type: 'string' },
+              mimeType: { type: 'string' },
+            },
+          },
+          description: 'Optional resource_link blocks forwarded to the ACP agent.',
+        },
       },
       required: ['profileId', 'prompt'],
     },
@@ -1049,6 +1063,20 @@ export const EXTENDED_KERNEL_TOOL_SPECS: ToolSpec[] = [
         mode: { type: 'string', description: 'Optional ACP session mode ID override.' },
         model: { type: 'string', description: 'Optional ACP model ID override.' },
         timeoutMs: { type: 'number', description: 'Optional timeout in milliseconds (default 600000).' },
+        images: { type: 'array', items: { type: 'string' }, description: 'Optional image file paths (inside workspace or attachments) to send as ACP image blocks.' },
+        resourceLinks: {
+          type: 'array',
+          items: {
+            type: 'object',
+            required: ['uri'],
+            properties: {
+              uri: { type: 'string' },
+              name: { type: 'string' },
+              mimeType: { type: 'string' },
+            },
+          },
+          description: 'Optional resource_link blocks forwarded to the ACP agent.',
+        },
       },
       required: ['runId', 'prompt'],
     },

@@ -33,6 +33,13 @@ export function isReadOnlyTool(runner: ToolRunnerAccess, agentId: string, toolNa
   if (pluginMatch) {
     return pluginMatch.tool.readOnlyHint === true;
   }
+  const targetUserId = opts?.userId ?? runner.db.getAgentRecord(agentId)?.ownerUserId;
+  const targetRole: 'admin' | 'member' =
+    targetUserId && runner.db.getUserById(targetUserId)?.role === 'admin' ? 'admin' : 'member';
+  const desktopPluginMatch = runner.cuaRelay?.findOnlinePluginTool(toolName, targetUserId, targetRole);
+  if (desktopPluginMatch) {
+    return desktopPluginMatch.readOnlyHint === true;
+  }
   return false;
 }
 
@@ -405,6 +412,56 @@ function checkAction(runner: ToolRunnerAccess, agentId: string, userId: string, 
         approvalType: 'auto-review-approval',
         actionSignature: sig,
         reason: `Plugin tool "${pluginMatch.tool.name}" (${pluginMatch.plugin.id}) requires approval`,
+      };
+    }
+    return { required: false, approvalType: 'auto-review-approval', actionSignature: sig };
+  }
+
+  const callerRole: 'admin' | 'member' = runner.db.getUserById(userId)?.role === 'admin' ? 'admin' : 'member';
+  const desktopPluginMatch = runner.cuaRelay?.findOnlinePluginTool(toolName, userId, callerRole);
+  if (desktopPluginMatch) {
+    const pluginScopeId = `plugin:${desktopPluginMatch.pluginId}`;
+    const isReadOnly = desktopPluginMatch.readOnlyHint === true;
+    if (runner.connectors) {
+      const res = runner.connectors.resolveToolPermission({
+        agentId,
+        userId,
+        toolName: desktopPluginMatch.name,
+        toolAliases: [toolName, desktopPluginMatch.namespacedName, `${pluginScopeId}__${desktopPluginMatch.name}`],
+        connectorId: pluginScopeId,
+        args,
+        requestId,
+      });
+      if (res.decision === 'deny') {
+        return {
+          required: false,
+          blocked: true,
+          approvalType: 'auto-review-approval',
+          actionSignature: sig,
+          reason: res.reason,
+        };
+      }
+      if (res.decision === 'allow') {
+        return { required: false, approvalType: 'auto-review-approval', actionSignature: sig };
+      }
+      if (!isReadOnly || res.ruleId !== null) {
+        return {
+          required: true,
+          approvalType: 'auto-review-approval',
+          actionSignature: sig,
+          reason:
+            res.reason ||
+            `Desktop plugin tool "${desktopPluginMatch.name}" (${desktopPluginMatch.pluginId}) requires approval`,
+        };
+      }
+      return { required: false, approvalType: 'auto-review-approval', actionSignature: sig };
+    }
+    if (!isReadOnly) {
+      return {
+        required: true,
+        approvalType: 'auto-review-approval',
+        actionSignature: sig,
+        reason: `Desktop plugin tool "${desktopPluginMatch.name}" (${desktopPluginMatch.pluginId}) requires approval`,
       };
     }
     return { required: false, approvalType: 'auto-review-approval', actionSignature: sig };

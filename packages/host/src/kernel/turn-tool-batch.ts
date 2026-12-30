@@ -43,6 +43,7 @@ export interface TurnToolBatchDeps extends ToolPauseDeps {
   pendingWorkLedger: PendingWorkLedger;
   results: ToolResultPublisher;
   publishToolArtifacts: ToolResultPublisher['publishToolArtifacts'];
+  prewarmHeicForToolResult?: TurnAttachments['prewarmHeicForToolResult'];
   collectVisionFrames: TurnAttachments['collectVisionFrames'];
   toolSpills: ToolSpillStore;
   workingState: WorkingStateProjector;
@@ -703,6 +704,7 @@ export function createTurnToolBatch(deps: TurnToolBatchDeps, step: ToolStep) {
     assertStepLive();
     delivery.recordToolResult(tc, execRes);
 
+    await deps.prewarmHeicForToolResult?.(execRes);
     const collectedVision = deps.collectVisionFrames(execRes);
     if (collectedVision.length > 0) {
       visionFrames.push(...collectedVision);

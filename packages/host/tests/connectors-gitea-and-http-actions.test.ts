@@ -113,7 +113,7 @@ describe('Gitea/Forgejo preset, custom UI httpActions, and resultsPath/fields tr
       port: 0,
       forceDemoLlm: false,
       fetchImpl: mockFetch,
-      lookupFn: publicDns,
+      linkPreviewLookupFn: publicDns,
     });
     servers.push(server);
     await server.start(false);

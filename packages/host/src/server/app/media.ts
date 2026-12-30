@@ -114,6 +114,7 @@ export async function serveTicketedMedia(ctx: RequestContext, streamTicket: stri
     disposition: download ? 'attachment' : 'inline',
     cacheControl: 'private, max-age=86400, immutable',
     etag: serveEtag,
+    allowCrossSite: true,
   });
 }
 

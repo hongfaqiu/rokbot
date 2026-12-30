@@ -6,11 +6,10 @@ import { hasVisibleText, isExplicitSilentReply, isSilentSentinelText } from '../
 import { isSyntheticTimeAnchorMessage, type ChatHistory } from './chat-history.js';
 import { autoCompactionThreshold, compactMessagesInPlaceForOverflow } from './compaction.js';
 import {
-  createFrontdeskEmptyResponseNudgePrompt, createLoopReminderMessage, createUnbackedPromiseNudgePrompt,
-  DEFERRED_TOOL_EMPTY_RESPONSE_NUDGE_PROMPT,
+  createLoopReminderMessage, DEFERRED_TOOL_EMPTY_RESPONSE_NUDGE_PROMPT,
   detectPhantomDispatchText, EMPTY_RESPONSE_NUDGE_PROMPT, LENGTH_CONTINUATION_PROMPT,
   LENGTH_REASONING_TRUNCATION_PROMPT, promisesLaterReport, schedulesFutureWork,
-  STREAM_INTERRUPTION_CONTINUATION_PROMPT,
+  STREAM_INTERRUPTION_CONTINUATION_PROMPT, UNBACKED_PROMISE_NUDGE_PROMPT,
   type BackgroundJobManager, type SubagentRecord, type SummarizationOrchestrator,
   type TurnStateHandle, type TurnSteerController, type TurnSteerHandle, type TurnVerificationTracker,
 } from './engine/index.js';
@@ -60,12 +59,11 @@ export function createTurnRetries(deps: TurnRetryDeps, params: {
   verificationTracker: TurnVerificationTracker;
   isHiddenTurn?: boolean;
   isSilenceAllowedTurn: boolean;
-  dualBrainEnabled: boolean;
   isDuplicateHiddenReply?: (text: string) => boolean;
 }) {
   const {
     conversation, speaker, turnOpts, signal, messages, turnToolNamesUsed, addReminder, steerHandle,
-    turnState, delivery, verificationTracker, isHiddenTurn, isSilenceAllowedTurn, dualBrainEnabled,
+    turnState, delivery, verificationTracker, isHiddenTurn, isSilenceAllowedTurn,
     isDuplicateHiddenReply,
   } = params;
   const convId = conversation.id;
@@ -329,11 +327,9 @@ export function createTurnRetries(deps: TurnRetryDeps, params: {
     ) {
       addReminder({
         role: 'user',
-        content: dualBrainEnabled && offeredToolNames.has('DispatchWorkerTask')
-          ? createFrontdeskEmptyResponseNudgePrompt([...offeredToolNames])
-          : opts?.hasDeferredTools
-            ? DEFERRED_TOOL_EMPTY_RESPONSE_NUDGE_PROMPT
-            : EMPTY_RESPONSE_NUDGE_PROMPT,
+        content: opts?.hasDeferredTools
+          ? DEFERRED_TOOL_EMPTY_RESPONSE_NUDGE_PROMPT
+          : EMPTY_RESPONSE_NUDGE_PROMPT,
       });
       turnState.recordEmptyResponseRetry();
       return 'retry';
@@ -378,10 +374,7 @@ export function createTurnRetries(deps: TurnRetryDeps, params: {
       messages.push({ role: 'assistant', content: textAccum });
       addReminder({
         role: 'user',
-        content: createUnbackedPromiseNudgePrompt({
-          dualBrainFrontdesk: dualBrainEnabled && offeredToolNames.has('DispatchWorkerTask'),
-          offeredToolNames: [...offeredToolNames],
-        }),
+        content: UNBACKED_PROMISE_NUDGE_PROMPT,
       });
       return 'retry';
     }

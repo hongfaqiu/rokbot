@@ -224,6 +224,30 @@ export interface ResolvedTtsRequestParams {
   resolveRequest: (format: TtsStreamFormat) => { url: string; headers: Record<string, string> };
 }
 
+async function resolveOAuthWithSignal(
+  resolver: ExternalOAuthResolver,
+  accountId: string,
+  signal: AbortSignal,
+) {
+  if (signal.aborted) {
+    throw signal.reason ?? new Error('Request aborted');
+  }
+  const oauthPromise = Promise.resolve(resolver(accountId));
+  let onAbort: (() => void) | undefined;
+  try {
+    return await Promise.race([
+      oauthPromise,
+      new Promise<never>((_resolve, reject) => {
+        onAbort = () => reject(signal.reason ?? new Error('Request aborted'));
+        signal.addEventListener('abort', onAbort, { once: true });
+      }),
+    ]);
+  } finally {
+    if (onAbort) signal.removeEventListener('abort', onAbort);
+    oauthPromise.catch(() => {});
+  }
+}
+
 export async function resolveTtsRequestParams(
   cfg: VoiceFileConfig,
   opts: {
@@ -242,11 +266,16 @@ export async function resolveTtsRequestParams(
     return { ok: false, error: 'TTS endpoint is not configured' };
   }
   if (!opts.text?.trim()) {
-    return { ok: false, error: 'TTS text is empty' };
+    return { ok: false, status: 400, error: 'TTS text is empty' };
   }
   if (opts.signal?.aborted) {
     return { ok: false, error: 'Request aborted' };
   }
+
+  const timeoutMs =
+    typeof cfg.tts?.timeoutMs === 'number' && cfg.tts.timeoutMs >= 1000 ? cfg.tts.timeoutMs : 30_000;
+  const timeoutSig = AbortSignal.timeout(timeoutMs);
+  const signal = opts.signal ? AbortSignal.any([timeoutSig, opts.signal]) : timeoutSig;
 
   const fetchFn: FetchLike = opts.fetchImpl ?? (globalThis.fetch as unknown as FetchLike);
   let apiKey = opts.dataDir
@@ -261,7 +290,7 @@ export async function resolveTtsRequestParams(
       return { ok: false, error: 'OAuth token resolver unavailable' };
     }
     try {
-      const resolved = await resolver(cfg.tts.oauthAccountId);
+      const resolved = await resolveOAuthWithSignal(resolver, cfg.tts.oauthAccountId, signal);
       apiKey = resolved.token;
     } catch (err) {
       return { ok: false, error: err instanceof Error ? err.message : 'OAuth token resolution failed' };
@@ -281,10 +310,6 @@ export async function resolveTtsRequestParams(
       : typeof cfg.tts?.speed === 'number' && Number.isFinite(cfg.tts.speed)
         ? Math.round(Math.max(0.5, Math.min(2.0, cfg.tts.speed)) * 100) / 100
         : 1.0;
-  const timeoutMs =
-    typeof cfg.tts?.timeoutMs === 'number' && cfg.tts.timeoutMs >= 1000 ? cfg.tts.timeoutMs : 30_000;
-  const timeoutSig = AbortSignal.timeout(timeoutMs);
-  const signal = opts.signal ? AbortSignal.any([timeoutSig, opts.signal]) : timeoutSig;
 
   const desc = getMediaProviderDescriptor(target.provider) ?? getMediaProviderDescriptor('openai')!;
   const isOpenRouterTts = desc.id === 'openrouter' || /openrouter\.ai/i.test(endpoint);

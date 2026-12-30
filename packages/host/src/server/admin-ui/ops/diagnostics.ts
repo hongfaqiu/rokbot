@@ -81,10 +81,6 @@ export const ADMIN_UI_OPS_DIAGNOSTICS_JS = `
         '<div class="row">' + switchHtml('tsNotifEnabled', tsNotif.isEnabled !== false) + '<span style="font-size:13px">' + t('默认开启桌面/主机通知', 'Enable notifications by default') + '</span></div>' +
         '<div class="row">' + switchHtml('tsSuggEnabled', tsSugg.enabled !== false) + '<span style="font-size:13px">' + t('默认开启输入建议与补全', 'Enable input suggestions & completion') + '</span></div>' +
         '<div class="row">' + switchHtml('tsHighRiskApproval', ts.highRiskCommandApprovalEnabled !== false) + '<span style="font-size:13px">' + t('高危命令二次审批（仅管理员可关闭）', 'High-risk command approval (admin-only override)') + '</span></div>' +
-        '<div class="field-group"><label class="field-label">' + t('默认执行模式', 'Default Execution Mode') + '</label><select id="tsExecutionMode" class="select">' +
-        '<option value="adaptive"' + (ts.executionMode !== 'single' ? ' selected' : '') + '>' + t('自适应模式（推荐）', 'Adaptive (Recommended)') + '</option>' +
-        '<option value="single"' + (ts.executionMode === 'single' ? ' selected' : '') + '>' + t('单脑模式（串行单循环）', 'Single-Brain (Serial)') + '</option>' +
-        '</select></div>' +
         '</div>' +
         '</div>' +
         '<div style="border-top:1px solid var(--border);margin-top:14px;padding-top:14px">' +
@@ -92,19 +88,19 @@ export const ADMIN_UI_OPS_DIAGNOSTICS_JS = `
         '<div class="field-group" style="margin-bottom:10px">' +
         '<div class="row" style="justify-content:space-between"><label class="field-label" style="margin:0">' + t('AI 建议提示词（留空使用内置默认，最多 2000 字）', 'AI Suggestion Prompt (blank = built-in default, max 2000 chars)') + '</label>' +
         '<button type="button" class="btn btn-secondary btn-sm" id="tsSuggAiPromptReset">' + t('恢复默认', 'Reset') + '</button></div>' +
-        '<textarea class="input" id="tsSuggAiPrompt" rows="3" maxlength="2000" style="width:100%;margin-top:4px;resize:vertical" placeholder="' + esc(t('例如：偏好简洁直接的研发排障指令，聚焦下一步可执行动作', 'e.g. Prefer concise engineering follow-ups focused on actionable next steps')) + '">' + esc(tsSugg.aiPrompt || '') + '</textarea>' +
+        '<textarea class="input textarea" id="tsSuggAiPrompt" rows="3" maxlength="2000" style="width:100%;margin-top:4px;resize:vertical" placeholder="' + esc(t('例如：偏好简洁直接的研发排障指令，聚焦下一步可执行动作', 'e.g. Prefer concise engineering follow-ups focused on actionable next steps')) + '">' + esc(tsSugg.aiPrompt || '') + '</textarea>' +
         '<div id="tsSuggAiPromptCount" style="font-size:11.5px;color:var(--text-secondary);text-align:right">' + String((tsSugg.aiPrompt || '').length) + ' / 2000</div>' +
         '</div>' +
         '<div class="field-group" style="margin-bottom:10px">' +
         '<div class="row" style="justify-content:space-between"><label class="field-label" style="margin:0">' + t('输入续写补全提示词（留空使用内置默认，最多 2000 字）', 'Inline Completion Prompt (blank = built-in default, max 2000 chars)') + '</label>' +
         '<button type="button" class="btn btn-secondary btn-sm" id="tsSuggCompletionPromptReset">' + t('恢复默认', 'Reset') + '</button></div>' +
-        '<textarea class="input" id="tsSuggCompletionPrompt" rows="2" maxlength="2000" style="width:100%;margin-top:4px;resize:vertical" placeholder="' + esc(t('例如：续写保持简短口语化，不超过 12 个字', 'e.g. Keep completions concise and conversational')) + '">' + esc(tsSugg.completionPrompt || '') + '</textarea>' +
+        '<textarea class="input textarea" id="tsSuggCompletionPrompt" rows="2" maxlength="2000" style="width:100%;margin-top:4px;resize:vertical" placeholder="' + esc(t('例如：续写保持简短口语化，不超过 12 个字', 'e.g. Keep completions concise and conversational')) + '">' + esc(tsSugg.completionPrompt || '') + '</textarea>' +
         '<div id="tsSuggCompletionPromptCount" style="font-size:11.5px;color:var(--text-secondary);text-align:right">' + String((tsSugg.completionPrompt || '').length) + ' / 2000</div>' +
         '</div>' +
         '<div class="field-group">' +
         '<div class="row" style="justify-content:space-between"><label class="field-label" style="margin:0">' + t('新用户默认常用语（每行一条，最多 50 条）', 'Default Quick Phrases for New Users (one per line, max 50)') + '</label>' +
         '<button type="button" class="btn btn-secondary btn-sm" id="tsSuggQuickPhrasesReset">' + t('恢复默认', 'Reset') + '</button></div>' +
-        '<textarea class="input" id="tsSuggQuickPhrases" rows="3" style="width:100%;margin-top:4px;resize:vertical">' + esc((Array.isArray(tsSugg.quickPhrases) ? tsSugg.quickPhrases.map(function (p) { return (p && p.text) ? String(p.text) : ''; }).filter(Boolean) : ['Summarize our status', 'Run checks and report']).join('\n')) + '</textarea>' +
+        '<textarea class="input textarea" id="tsSuggQuickPhrases" rows="3" style="width:100%;margin-top:4px;resize:vertical">' + esc((Array.isArray(tsSugg.quickPhrases) ? tsSugg.quickPhrases.map(function (p) { return (p && p.text) ? String(p.text) : ''; }).filter(Boolean) : ['Summarize our status', 'Run checks and report']).join('\\n')) + '</textarea>' +
         '</div>' +
         '<div style="font-size:11.5px;color:var(--text-secondary);margin-top:6px">' + t('优先级：用户自定义 > 后台默认 > 内置默认。后端固定保留 JSON 数组与纯续写后缀输出契约。', 'Priority: user override > host default > built-in default. JSON array & suffix output contracts remain enforced server-side.') + '</div>' +
         '</div>' +
@@ -373,7 +369,7 @@ export const ADMIN_UI_OPS_DIAGNOSTICS_JS = `
     var qpRst = document.getElementById('tsSuggQuickPhrasesReset');
     if (qpRst) qpRst.onclick = function () {
       var qpEl = document.getElementById('tsSuggQuickPhrases');
-      if (qpEl) qpEl.value = 'Summarize our status\nRun checks and report';
+      if (qpEl) qpEl.value = 'Summarize our status\\nRun checks and report';
     };
 
     var saveTsBtn = document.getElementById('saveTenantSettingsBtn');
@@ -383,7 +379,7 @@ export const ADMIN_UI_OPS_DIAGNOSTICS_JS = `
       var compPromptEl = document.getElementById('tsSuggCompletionPrompt');
       var qpEl = document.getElementById('tsSuggQuickPhrases');
       var parsedPhrases = qpEl
-        ? String(qpEl.value || '').split(/\r?\n/).map(function (s) { return s.trim(); }).filter(Boolean).slice(0, 50).map(function (text, idx) {
+        ? String(qpEl.value || '').split(/\\r?\\n/).map(function (s) { return s.trim(); }).filter(Boolean).slice(0, 50).map(function (text, idx) {
             return { id: 'qp-def-' + (idx + 1), text: text };
           })
         : undefined;
@@ -394,7 +390,6 @@ export const ADMIN_UI_OPS_DIAGNOSTICS_JS = `
         timeZone: tzVal,
         localToolPermission: document.getElementById('tsLocalToolPerm').value,
         highRiskCommandApprovalEnabled: Boolean(document.getElementById('tsHighRiskApproval').checked),
-        executionMode: document.getElementById('tsExecutionMode').value === 'single' ? 'single' : 'adaptive',
         notifications: {
           isEnabled: Boolean(document.getElementById('tsNotifEnabled').checked),
           frequency: document.getElementById('tsNotifFreq').value

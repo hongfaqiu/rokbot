@@ -45,6 +45,10 @@ export function deferContextImages(
   return source;
 }
 
+export function getDeferredContextImages(message: ChatMessage): readonly ContextImageReference[] | undefined {
+  return deferredImages.get(message)?.refs;
+}
+
 /** A source key can be computed without rereading an unchanged attachment. */
 export function imageSourceIdentity(message: ChatMessage): string | undefined {
   const pending = deferredImages.get(message);

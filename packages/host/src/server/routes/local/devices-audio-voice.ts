@@ -341,6 +341,7 @@ export async function handleLocalDevicesAudioVoiceRoutes(ctx: LocalRouteContext)
         : undefined;
       let audioBuffer: Buffer;
       let contentType: string;
+      let ttsError: string | undefined;
       if (typeof synth === 'function') {
         const result = await synth({
           text: text || ' ',
@@ -348,7 +349,15 @@ export async function handleLocalDevicesAudioVoiceRoutes(ctx: LocalRouteContext)
           speed,
           dataDir: deps.db.dataDir,
           fetchImpl: deps.fetchImpl,
-        });
+          onError: (err: string) => {
+            ttsError = err;
+          },
+        } as Parameters<SynthesizeSpeechAudioFn>[0]);
+        if (ttsError && result.isFallback) {
+          const status = ttsError === 'TTS text is empty' ? 400 : 502;
+          sendJson(res, status, { ok: false, error: ttsError });
+          return true;
+        }
         audioBuffer = result.buffer;
         contentType = result.contentType || 'audio/mpeg';
       } else {
@@ -368,6 +377,7 @@ export async function handleLocalDevicesAudioVoiceRoutes(ctx: LocalRouteContext)
     res.once('close', onResClose);
     req.once('aborted', onReqAborted);
     let headersSent = false;
+    let ttsError: string | undefined;
     try {
       for await (const chunk of synthesizeSpeechRawStreamAudio({
         text: text || ' ',
@@ -376,7 +386,10 @@ export async function handleLocalDevicesAudioVoiceRoutes(ctx: LocalRouteContext)
         signal: abortController.signal,
         dataDir: deps.db.dataDir,
         fetchImpl: deps.fetchImpl,
-        allowDemoFallback: true,
+        allowDemoFallback: false,
+        onError: (err: string) => {
+          if (!ttsError) ttsError = err;
+        },
       })) {
         if (abortController.signal.aborted || res.destroyed) return true;
         if (!headersSent) {
@@ -405,6 +418,11 @@ export async function handleLocalDevicesAudioVoiceRoutes(ctx: LocalRouteContext)
         }
       }
       if (!headersSent && !abortController.signal.aborted && !res.destroyed) {
+        if (ttsError) {
+          const status = ttsError === 'TTS text is empty' ? 400 : 502;
+          sendJson(res, status, { ok: false, error: ttsError });
+          return true;
+        }
         const demo = synthesizeDemoWav(text || ' ', { voiceId: requestedVoice, speed });
         res.writeHead(200, {
           'Content-Type': 'audio/wav',

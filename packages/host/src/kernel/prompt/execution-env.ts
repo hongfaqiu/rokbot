@@ -54,8 +54,11 @@ function adaptHostCodingGuidance(base: string, env: ExecutionPromptEnv, zh: bool
   if (allows('box_exec')) {
     hints.push(zh ? '命令用 `box_exec`。' : 'Run via `box_exec`.');
   } else if (!allows('await_shell')) {
-    hints.push(zh ? '宿主机 shell 已禁用，勿查找或委派命令。edits 返回 `ok`+`sha256` 即已校验落盘，无需重读；除非限定精确输出，需说明未运行的测试。'
-      : 'Host shell disabled. No shell lookup or delegation. Inspect tests. Edits return ok+sha256 on disk; skip post-edit rereads. Disclose unrun tests unless exact output is required.');
+    const applyEditsNote = allows('box_apply_edits')
+      ? (zh ? '（`box_apply_edits` 已校验落盘）' : ' (box_apply_edits verifies writes cleanly on disk)')
+      : '';
+    hints.push(zh ? `宿主机 shell 已禁用，勿查找或委派命令。edits 返回 \`ok\` 确认${applyEditsNote}，无需重读；除非限定精确输出，需说明未运行的测试。`
+      : `Host shell disabled. No shell lookup or delegation. Inspect tests. Edits return compact ok confirmation${applyEditsNote}; skip post-edit rereads. Disclose unrun tests unless exact output is required.`);
     // Replace only the bundled paragraph suggesting cloning and running tests.
     const stock = CODING_GUIDANCE[zh ? 'zh' : 'en'];
     const rule = zh ? '遵守权限，用户要求时才提交或开 PR。' : 'Respect permissions. Commit or open PRs only on request.';

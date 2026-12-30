@@ -2598,26 +2598,25 @@ describe('MBP Host-mode real scenarios & edge fixes', () => {
     expect(unwrapImmutableToolCatalog(c1)).toBe(unwrapImmutableToolCatalog(c2));
 
     // Unified deadline triage guard: exhausted budget skips decide(), and late/rejected decide() never leaks unhandledRejection
-    const { classifyTurnDispatchLane, classifyWorkerToolDomain } = await import('../src/kernel/engine/frontdesk-triage.js');
+    const { classifyWorkerToolDomain } = await import('../src/kernel/engine/frontdesk-triage.js');
     let unhandledRejected = 0;
     const onUnhandled = () => { unhandledRejected += 1; };
     process.on('unhandledRejection', onUnhandled);
     try {
-      let laneDecideCalls = 0;
-      const lateLane = await classifyTurnDispatchLane({
-        promptText: 'What do you think about this design trade-off in practice?',
-        hasRecentStickyWorker: false,
+      let domainDecideCalls = 0;
+      const lateDomain = await classifyWorkerToolDomain({
+        promptText: 'Investigate service behavior and module coordination cleanly',
         timeoutMs: 50,
         resolveDecisionProvider: () => new Promise((r) => setTimeout(() => r({
           kind: 'mock-decision',
           decide: () => {
-            laneDecideCalls += 1;
+            domainDecideCalls += 1;
             return Promise.reject(new Error('late provider rejection'));
           },
         } as never), 80)),
       });
-      expect(lateLane.lane).toBe('DIRECT_CHAT');
-      expect(laneDecideCalls).toBe(0);
+      expect(lateDomain).toBe('GENERAL');
+      expect(domainDecideCalls).toBe(0);
 
       const syncRejectProvider = {
         kind: 'mock-decision',
@@ -2695,4 +2694,491 @@ describe('MBP Host-mode real scenarios & edge fixes', () => {
     expect(vmExtracted?.text).toContain('VMPRINT_LIVE_884');
     expect(vmExtracted?.text).toContain('核心校验码');
   }, 20_000);
+
+  it('fixes PDF CMap surrogates/ligatures/% comments/large Identity-H/operators, Office extraction, HEIC/MIME/ticketed cross-site streams, and TTS/STT/Voice P2s', async () => {
+    const { extractDocumentText, extractPdfText, extractXlsxText, extractDocxText, extractPptxText } = await import('../src/util/doc-extract.js');
+    const { mimeForFilename } = await import('../src/server/attachments.js');
+    const { buildZipBuffer } = await import('../src/util/zip.js');
+    const { synthesizeSpeechFromConfigWithResult, clearTtsStreamFormatCache } = await import('../src/server/external-services/tts.js');
+    const { resolveTtsRequestParams } = await import('../src/server/external-services/tts-request.js');
+    const { stripMarkdownForSpeech, extractSpeechRoutingText } = await import('../src/server/voice-synthesis.js');
+    const { startVoiceSession } = await import('../src/server/voice-session.js');
+    const { createVoiceTurnProcessor } = await import('../src/server/voice-turn.js');
+    const { EventEmitter } = await import('node:events');
+
+    // 1. PDF CMap: surrogates crossing 0xDFFF, big-hex ligatures (>13 hex chars), whitespace in hex tokens, % comments, large <0000> <FFFF> Identity-H, ' & " operators, < -180 TJ kerning, inline font dict
+    const cmapBody = [
+      '/CIDInit /ProcSet findresource begin',
+      '1 begincodespacerange',
+      '< 00 00 > < FF FF > % codespace comment',
+      'endcodespacerange',
+      '2 beginbfchar',
+      '% <0001> <0058>',
+      '< 00 02 > < 00 41 >',
+      '<0003> <0000>',
+      'endbfchar',
+      '3 beginbfrange',
+      '<0010> <0310> <D83DDE00>',
+      '<0020> <0021> <0066006600690066>',
+      '<0000> <FFFF> <0000>',
+      'endbfrange',
+      'endcmap',
+    ].join('\n');
+    const pdfStreamBody = [
+      'BT /F1 12 Tf',
+      '< 00 02 > Tj',
+      '<0210> \'',
+      '<0020> "',
+      '<0021> Tj',
+      '<4E2D> Tj',
+      '[(Hello) -250 (World)] TJ',
+      'ET',
+    ].join('\n');
+    const inlineFontPdf = Buffer.from(
+      [
+        '%PDF-1.4',
+        '1 0 obj << /Type /Catalog /Pages 2 0 R >> endobj',
+        '2 0 obj << /Type /Pages /Kids [3 0 R] >> endobj',
+        '3 0 obj << /Type /Page /Resources << /Font << /F1 << /Type /Font /Subtype /Type0 /ToUnicode 5 0 R >> >> >> /Contents 4 0 R >> endobj',
+        `4 0 obj << /Length ${pdfStreamBody.length} >> stream\n${pdfStreamBody}\nendstream endobj`,
+        `5 0 obj << /Length ${cmapBody.length} >> stream\n${cmapBody}\nendstream endobj`,
+        '%%EOF',
+      ].join('\n'),
+      'latin1',
+    );
+    const pdfOut = extractPdfText(inlineFontPdf);
+    expect(pdfOut).toContain('A');
+    expect(pdfOut).toContain(String.fromCodePoint(0x1f800));
+    expect(pdfOut).toContain('ffif');
+    expect(pdfOut).toContain('ffig');
+    expect(pdfOut).toContain('中');
+    expect(pdfOut).toContain('Hello World');
+    expect(pdfOut).not.toContain('X');
+
+    // U+0000 in bfchar / bfrange never poisons output with invalid NUL bytes
+    const nulCmapPdf = Buffer.from(
+      [
+        '%PDF-1.4',
+        '1 0 obj << /Type /Catalog /Pages 2 0 R >> endobj',
+        '2 0 obj << /Type /Pages /Kids [3 0 R] >> endobj',
+        '3 0 obj << /Type /Page /Resources << /Font << /F1 << /ToUnicode 5 0 R >> >> >> /Contents 4 0 R >> endobj',
+        '4 0 obj << /Length 30 >> stream\nBT /F1 12 Tf <00004E2D0041> Tj ET\nendstream endobj',
+        '5 0 obj << /Length 75 >> stream\n1 begincodespacerange <0000> <FFFF> endcodespacerange\n1 beginbfrange <0000> <FFFF> <0000> endbfrange\nendstream endobj',
+        '%%EOF',
+      ].join('\n'),
+      'latin1',
+    );
+    expect(extractDocumentText(nulCmapPdf, 'nul-cmap.pdf')?.text).toBe('中A');
+
+    // 2. Office extraction: XLSX self-closing <c .../> + rich-text inlineStr, DOCX <w:p/> + endnotes/comments + out-of-range entity, PPTX notesSlides + <a:br/>
+    const xlsxBuf = buildZipBuffer([
+      {
+        name: 'xl/sharedStrings.xml',
+        data: Buffer.from('<sst><si><t>SharedB1</t></si></sst>', 'utf8'),
+      },
+      {
+        name: 'xl/worksheets/sheet1.xml',
+        data: Buffer.from(
+          '<worksheet><sheetData><row>' +
+            '<c r="A1" s="1"/>' +
+            '<c r="B1" t="s"><v>0</v></c>' +
+            '<c r="C1" t="inlineStr"><is><r><t>Hello </t></r><r><t>Rich</t></r></is></c>' +
+            '<c r="D1"><v>&#x110000;&#99999999;ok</v></c>' +
+          '</row></sheetData></worksheet>',
+          'utf8',
+        ),
+      },
+    ]);
+    const xlsxText = extractXlsxText(xlsxBuf);
+    expect(xlsxText).toContain('SharedB1');
+    expect(xlsxText).toContain('Hello Rich');
+    expect(xlsxText).toContain('ok');
+
+    const docxBuf = buildZipBuffer([
+      { name: 'word/document.xml', data: Buffer.from('<w:document><w:body><w:p w:rsidR="1"/><w:p><w:r><w:t>BodyText</w:t></w:r></w:p></w:body></w:document>', 'utf8') },
+      { name: 'word/endnotes.xml', data: Buffer.from('<w:endnotes><w:endnote><w:p><w:r><w:t>EndnoteText</w:t></w:r></w:p></w:endnote></w:endnotes>', 'utf8') },
+      { name: 'word/comments.xml', data: Buffer.from('<w:comments><w:comment><w:p><w:r><w:t>CommentText</w:t></w:r></w:p></w:comment></w:comments>', 'utf8') },
+    ]);
+    const docxText = extractDocxText(docxBuf);
+    expect(docxText).toContain('BodyText');
+    expect(docxText).toContain('EndnoteText');
+    expect(docxText).toContain('CommentText');
+
+    const pptxBuf = buildZipBuffer([
+      { name: 'ppt/slides/slide1.xml', data: Buffer.from('<p:sld><a:p/><a:p><a:r><a:t>Line1</a:t></a:r><a:br/><a:r><a:t>Line2</a:t></a:r></a:p></p:sld>', 'utf8') },
+      { name: 'ppt/slides/_rels/slide1.xml.rels', data: Buffer.from('<Relationships><Relationship Target="../notesSlides/notesSlide1.xml"/></Relationships>', 'utf8') },
+      { name: 'ppt/notesSlides/notesSlide1.xml', data: Buffer.from('<p:notes><a:p><a:r><a:t>SpeakerNote</a:t></a:r></a:p></p:notes>', 'utf8') },
+    ]);
+    const pptxText = extractPptxText(pptxBuf);
+    expect(pptxText).toContain('Line1\nLine2');
+    expect(pptxText).toContain('SpeakerNote');
+
+    // 3. MIME types + ticketed cross-site stream + macOS HEIC conversion
+    expect(mimeForFilename('a.avif')).toBe('image/avif');
+    expect(mimeForFilename('a.bmp')).toBe('image/bmp');
+    expect(mimeForFilename('a.tif')).toBe('image/tiff');
+    expect(mimeForFilename('a.tiff')).toBe('image/tiff');
+    expect(mimeForFilename('a.ico')).toBe('image/x-icon');
+    expect(mimeForFilename('a.heif')).toBe('image/heif');
+    expect(mimeForFilename('a.3g2')).toBe('audio/3gpp2');
+
+    const { server, userId } = createTempHost();
+    await server.start(false);
+    const { token } = server.auth.login({ username: 'admin', password: 'password123', deviceName: 'r6-fixes', platform: 'desktop' }, server.url);
+    const txtAtt = server.attachments.uploadSingle('main', userId, 'cross.txt', Buffer.from('ticket-ok', 'utf8').toString('base64'));
+    const ticketRes = await fetch(`${server.url}/local/audio/ticket`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ agentId: 'main', path: txtAtt.path }),
+    });
+    expect(ticketRes.status).toBe(200);
+    const { streamUrl } = (await ticketRes.json()) as { streamUrl: string };
+    const crossTicketRes = await fetch(`${server.url}${streamUrl}`, {
+      headers: { 'Sec-Fetch-Site': 'cross-site' },
+    });
+    expect(crossTicketRes.status).toBe(200);
+    expect(await crossTicketRes.text()).toBe('ticket-ok');
+
+    // Unticketed cross-site request stays forbidden (403)
+    const unticketedCrossRes = await fetch(
+      `${server.url}/local/attachments/stream?agentId=main&path=${encodeURIComponent(txtAtt.path)}`,
+      { headers: { Authorization: `Bearer ${token}`, 'Sec-Fetch-Site': 'cross-site' } },
+    );
+    expect(unticketedCrossRes.status).toBe(403);
+
+    if (process.platform === 'darwin') {
+      const { execFileSync } = await import('node:child_process');
+      const pngTiny = Buffer.from(
+        '89504e470d0a1a0a0000000d49484452000000080000000808020000004b6d29dc0000001849444154789c63f8cfc0c0c0f09f818181e13f03030300a7cc03e5a8b784320000000049454e44ae426082',
+        'hex',
+      );
+      const tmpPng = path.join(server.db.dataDir, 'seed.png');
+      const tmpHeic = path.join(server.db.dataDir, 'seed.heic');
+      fs.writeFileSync(tmpPng, pngTiny);
+      execFileSync('sips', ['-s', 'format', 'heic', tmpPng, '--out', tmpHeic], { stdio: 'ignore' });
+      const heicAtt = server.attachments.uploadSingle('main', userId, 'iphone.heic', fs.readFileSync(tmpHeic).toString('base64'));
+      const thumbRes = await fetch(
+        `${server.url}/local/attachments/stream?agentId=main&path=${encodeURIComponent(heicAtt.path)}&w=256`,
+        { headers: { Authorization: `Bearer ${token}` } },
+      );
+      expect(thumbRes.status).toBe(200);
+      expect(thumbRes.headers.get('content-type')).toBe('image/jpeg');
+      const turnAtt = new TurnAttachments({ db: server.db, boxManager: server.boxManager, attachments: server.attachments });
+      await server.attachments.prewarmHeicFiles([heicAtt.path], 'main');
+      const msg = turnAtt.buildUserChatMessage('main', 'check heic', [{ path: heicAtt.path, name: 'iphone.heic' }]);
+      expect((msg as { images?: Array<{ mimeType: string }> }).images?.[0]?.mimeType).toBe('image/jpeg');
+    }
+
+    // 4. TTS P2 #8 & #9: scoped cooldown + status 400 on validation + OAuth stall aborts at timeoutMs
+    clearTtsStreamFormatCache();
+    const emptyRes = await resolveTtsRequestParams(
+      { version: 1, enabled: true, tts: { endpoint: 'https://example.invalid/v1/audio/speech', apiKey: 'k' } },
+      { text: '   ' },
+    );
+    expect(emptyRes).toMatchObject({ ok: false, status: 400 });
+
+    const oauthStart = Date.now();
+    const stalledTts = await resolveTtsRequestParams(
+      { version: 1, enabled: true, tts: { endpoint: 'https://example.invalid/v1/audio/speech', oauthAccountId: 'acct-1', timeoutMs: 1000 } },
+      {
+        text: 'hello',
+        resolveOAuthToken: () => new Promise(() => {}),
+      },
+    );
+    expect(stalledTts.ok).toBe(false);
+    expect(Date.now() - oauthStart).toBeLessThan(1800);
+
+    const sttOauthStart = Date.now();
+    const stalledStt = await transcribeAudioDirect(
+      { enabled: true, endpoint: 'https://example.invalid/v1/audio/transcriptions', oauthAccountId: 'acct-1', timeoutMs: 1000 },
+      {
+        audio: Buffer.from('RIFF'),
+        resolveOAuthToken: () => new Promise(() => {}),
+      },
+    );
+    expect(stalledStt.ok).toBe(false);
+    expect(Date.now() - sttOauthStart).toBeLessThan(1800);
+
+    // P2 #8: 400/401 client errors do NOT cool down primary, and cooldown key is scoped by dataDir & oauthAccountId
+    let primaryHits = 0;
+    const coolSrv = http.createServer((req, res) => {
+      if (req.url === '/p1-401') {
+        primaryHits += 1;
+        res.writeHead(401, { 'Content-Type': 'application/json' });
+        res.end('{"error":"bad key"}');
+        return;
+      }
+      if (req.url === '/p1-503') {
+        primaryHits += 1;
+        res.writeHead(503, { 'Content-Type': 'application/json' });
+        res.end('{"error":"unavailable"}');
+        return;
+      }
+      res.writeHead(200, { 'Content-Type': 'audio/mpeg' });
+      res.end(Buffer.from('ID3_BACKUP_OK'));
+    });
+    await new Promise<void>((r) => coolSrv.listen(0, '127.0.0.1', () => r()));
+    cleanups.push(() => new Promise<void>((r) => coolSrv.close(() => r())));
+    const coolPort = (coolSrv.address() as { port: number }).port;
+
+    const dirA = fs.mkdtempSync(path.join(os.tmpdir(), 'rokbot-tts-coolA-'));
+    const dirB = fs.mkdtempSync(path.join(os.tmpdir(), 'rokbot-tts-coolB-'));
+    cleanups.push(async () => {
+      fs.rmSync(dirA, { recursive: true, force: true });
+      fs.rmSync(dirB, { recursive: true, force: true });
+    });
+    fs.writeFileSync(
+      path.join(dirA, 'voice.json'),
+      JSON.stringify({
+        enabled: true,
+        tts: { enabled: true, provider: 'openai', endpoint: `http://127.0.0.1:${coolPort}/p1-401`, apiKey: 'k', model: 'tts-1' },
+        ttsFallbacks: [{ enabled: true, provider: 'openai', endpoint: `http://127.0.0.1:${coolPort}/ok`, apiKey: 'k', model: 'tts-1' }],
+      }),
+    );
+    await synthesizeSpeechFromConfigWithResult(dirA, { text: 'call1' });
+    await synthesizeSpeechFromConfigWithResult(dirA, { text: 'call2' });
+    expect(primaryHits).toBe(2); // 401 did NOT trigger cooldown
+
+    primaryHits = 0;
+    fs.writeFileSync(
+      path.join(dirA, 'voice.json'),
+      JSON.stringify({
+        enabled: true,
+        tts: { enabled: true, provider: 'openai', endpoint: `http://127.0.0.1:${coolPort}/p1-503`, apiKey: 'k', model: 'tts-1' },
+        ttsFallbacks: [{ enabled: true, provider: 'openai', endpoint: `http://127.0.0.1:${coolPort}/ok`, apiKey: 'k', model: 'tts-1' }],
+      }),
+    );
+    fs.writeFileSync(
+      path.join(dirB, 'voice.json'),
+      JSON.stringify({
+        enabled: true,
+        tts: { enabled: true, provider: 'openai', endpoint: `http://127.0.0.1:${coolPort}/p1-503`, apiKey: 'k', model: 'tts-1' },
+        ttsFallbacks: [{ enabled: true, provider: 'openai', endpoint: `http://127.0.0.1:${coolPort}/ok`, apiKey: 'k', model: 'tts-1' }],
+      }),
+    );
+    await synthesizeSpeechFromConfigWithResult(dirA, { text: 'cool-a-1' });
+    await synthesizeSpeechFromConfigWithResult(dirA, { text: 'cool-a-2' });
+    expect(primaryHits).toBe(1); // dirA primary cooled down on 503
+    await synthesizeSpeechFromConfigWithResult(dirB, { text: 'cool-b-1' });
+    expect(primaryHits).toBe(2); // dirB is isolated from dirA's cooldown!
+
+    // /local/audio/speech surfaces 502 when configured TTS fails, while keeping unconfigured demo tone 200
+    fs.writeFileSync(
+      path.join(server.db.dataDir, 'voice.json'),
+      JSON.stringify({
+        enabled: true,
+        tts: { enabled: true, provider: 'openai', endpoint: `http://127.0.0.1:${coolPort}/p1-503`, apiKey: 'k', model: 'tts-1' },
+      }),
+    );
+    const failedSpeechRes = await fetch(`${server.url}/local/audio/speech`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ text: 'configured error check' }),
+    });
+    expect(failedSpeechRes.status).toBe(502);
+
+    // 5. Voice Synthesis P2 #12, #13, #14: distinct '>' O(N), malformed paren title rejection, IDN em-dash
+    const tGt0 = Date.now();
+    const distinctGt = Array.from({ length: 8000 }, (_, i) => `[x](<${i}>`).join('') + ')';
+    expect(stripMarkdownForSpeech(distinctGt).length).toBeGreaterThan(0);
+    expect(Date.now() - tGt0).toBeLessThan(150);
+
+    expect(stripMarkdownForSpeech('[x](file.pdf (title) trailing prose) keep')).toBe('[x](file.pdf (title) trailing prose) keep');
+    expect(stripMarkdownForSpeech('[x](https://a.com (title) trailing prose) keep')).toBe('[x]( (title) trailing prose) keep');
+    expect(stripMarkdownForSpeech('[x](<file.pdf> (title) trailing prose) keep')).toBe('[x](<file.pdf> (title) trailing prose) keep');
+    expect(stripMarkdownForSpeech('[x](https://a.com (valid title)) keep')).toBe('x keep');
+
+    expect(stripMarkdownForSpeech('Visit https://我的—网站.com/path now')).toBe('Visit now');
+    expect(extractSpeechRoutingText('Check https://foo—bar.example/@Beta done')).toBe('Check done');
+    expect(stripMarkdownForSpeech('https://example.com—こちらを見てください')).toBe('—こちらを見てください');
+    const tUrl0 = Date.now();
+    expect(stripMarkdownForSpeech(`https://${'a—'.repeat(8000)}x`)).toContain('—');
+    expect(Date.now() - tUrl0).toBeLessThan(100);
+
+    // 6. VoiceTurn cleanup on early returns (sttDroppedAsEcho, stt_unavailable) + audio/mp3 caching + VoiceSession P2 #11 drained & native-aec-v1 onset preRoll
+    const sttEchoSrv = http.createServer((_req, res) => {
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ text: '你好，我是 RokBot 助手，请问有什么我可以帮你的？' }));
+    });
+    await new Promise<void>((r) => sttEchoSrv.listen(0, '127.0.0.1', () => r()));
+    cleanups.push(() => new Promise<void>((r) => sttEchoSrv.close(() => r())));
+    const sttEchoPort = (sttEchoSrv.address() as { port: number }).port;
+    fs.writeFileSync(
+      path.join(server.db.dataDir, 'speech.json'),
+      JSON.stringify({ enabled: true, endpoint: `http://127.0.0.1:${sttEchoPort}/v1/audio/transcriptions`, apiKey: 'k', model: 'whisper-1' }),
+    );
+    const cachedMimes: string[] = [];
+    const vt = createVoiceTurnProcessor({
+      db: server.db,
+      cacheTurnAudio: (_a, _s, _t, _b, mime) => {
+        cachedMimes.push(mime);
+        return true;
+      },
+      cacheTurnWav: () => true,
+    });
+    const { VoiceResponse } = await import('../src/server/voice-playback.js');
+    const abandonedResp = new VoiceResponse();
+    let activeNow: unknown = undefined;
+    await vt.processVoiceTurn(
+      { agentId: 'main', userId, callId: 'c-echo', audioProcessing: 'native-aec-v1', voice: { id: 'v', voiceId: 'v', speed: 1 } } as any,
+      { callId: 'c-echo', agentId: 'main', userId, startedAt: Date.now(), ws: {} as any, voice: { id: 'v', voiceId: 'v', speed: 1 } },
+      () => {},
+      'item-1',
+      '',
+      Buffer.alloc(960 * 2, 1),
+      [],
+      (r) => { activeNow = r; },
+      { getRecentAssistantEcho: () => '你好，我是 RokBot 助手，请问有什么我可以帮你的？', onAssistantSpoken: () => {} },
+      abandonedResp,
+    );
+    expect(abandonedResp.completed).toBe(true);
+    expect(abandonedResp.drained).toBe(true);
+    expect(activeNow).toBeNull();
+
+    // stt_unavailable on non-demo server also cleans up abandonedResp2
+    const nonDemoHost = createTempHost({ forceDemoLlm: false });
+    (nonDemoHost.server.kernel as unknown as { isDemoVoiceRoute: () => boolean }).isDemoVoiceRoute = () => false;
+    const vtNonDemo = createVoiceTurnProcessor({
+      db: nonDemoHost.server.db,
+      kernel: nonDemoHost.server.kernel,
+      cacheTurnAudio: () => true,
+      cacheTurnWav: () => true,
+    });
+    const abandonedResp2 = new VoiceResponse();
+    let activeNow2: unknown = undefined;
+    const emittedErrs: unknown[] = [];
+    await vtNonDemo.processVoiceTurn(
+      { agentId: 'main', userId: nonDemoHost.userId, callId: 'c-unavail', audioProcessing: 'native-aec-v1', voice: { id: 'v', voiceId: 'v', speed: 1 } } as any,
+      { callId: 'c-unavail', agentId: 'main', userId: nonDemoHost.userId, startedAt: Date.now(), ws: {} as any, voice: { id: 'v', voiceId: 'v', speed: 1 } },
+      (type, payload) => { if (type === 'error') emittedErrs.push(payload); },
+      'item-2',
+      '',
+      Buffer.alloc(960 * 2, 1),
+      [],
+      (r) => { activeNow2 = r; },
+      { getRecentAssistantEcho: () => null, onAssistantSpoken: () => {} },
+      abandonedResp2,
+    );
+    expect(emittedErrs.length).toBeGreaterThan(0);
+    expect(abandonedResp2.completed).toBe(true);
+    expect(abandonedResp2.drained).toBe(true);
+    expect(activeNow2).toBeNull();
+
+    // audio/mp3 MIME caching in speakSystemNotice
+    const mp3Srv = http.createServer((_req, res) => {
+      res.writeHead(200, { 'Content-Type': 'audio/mp3' });
+      res.end(Buffer.from('ID3_MP3_MIME'));
+    });
+    await new Promise<void>((r) => mp3Srv.listen(0, '127.0.0.1', () => r()));
+    cleanups.push(() => new Promise<void>((r) => mp3Srv.close(() => r())));
+    const mp3Port = (mp3Srv.address() as { port: number }).port;
+    fs.writeFileSync(
+      path.join(server.db.dataDir, 'voice.json'),
+      JSON.stringify({ enabled: true, tts: { enabled: true, provider: 'openai', endpoint: `http://127.0.0.1:${mp3Port}/v1/audio/speech`, apiKey: 'k' } }),
+    );
+    await vt.speakSystemNotice(
+      { agentId: 'main', userId, callId: 'c-mp3', audioProcessing: 'native-aec-v1', voice: { id: 'v', voiceId: 'v', speed: 1 } } as any,
+      { callId: 'c-mp3', agentId: 'main', userId, startedAt: Date.now(), ws: {} as any, voice: { id: 'v', voiceId: 'v', speed: 1 } },
+      () => {},
+      'Testing mp3 cache',
+      [],
+    );
+    expect(cachedMimes).toContain('audio/mpeg');
+
+    // P2 #11: response.playback.done marks completed non-cancelled R1 drained even while R2 is active, and native-aec-v1 preserves onset frames during cooldown
+    const sessOutputs: Record<string, any> = {};
+    let onsetPcmBytes = 0;
+    const vsWs = Object.assign(new EventEmitter(), { readyState: 1, OPEN: 1, send: () => {} });
+    startVoiceSession(
+      { agentId: 'main', userId, audioProcessing: 'native-aec-v1', callId: 'c-p11', voice: { id: 'v', voiceId: 'v', speed: 1 } } as any,
+      { callId: 'c-p11', agentId: 'main', userId, startedAt: Date.now(), ws: vsWs as any, voice: { id: 'v', voiceId: 'v', speed: 1 } },
+      {
+        db: server.db,
+        onClose: () => {},
+        processVoiceTurn: async (_s: any, _ac: any, _e: any, _id: string, text: string, pcm: Buffer | null, _r: any, set: (v: any) => void, _h: any, resp: any) => {
+          sessOutputs[text] = resp;
+          if (pcm) onsetPcmBytes = pcm.length;
+          set(resp);
+          if (text === 'R1') {
+            resp.sent(200);
+            resp.completed = true;
+            set(null);
+            return;
+          }
+          if (text === 'R2') {
+            await new Promise<void>((r) => setTimeout(r, 80));
+            resp.sent(200);
+            resp.completed = true;
+            set(null);
+          }
+        },
+      } as any,
+    );
+    vsWs.emit('message', JSON.stringify({ type: 'conversation.item.create', text: 'R1' }), false);
+    await new Promise((r) => setTimeout(r, 20));
+    vsWs.emit('message', JSON.stringify({ type: 'conversation.item.create', text: 'R2' }), false);
+    await new Promise((r) => setImmediate(r));
+    // Late playback.done for R1 arrives while R2 is still active -> R1 MUST become drained = true!
+    vsWs.emit('message', JSON.stringify({ type: 'response.playback.done', item_id: sessOutputs.R1.outItemId }), false);
+    expect(sessOutputs.R1.drained).toBe(true);
+    await new Promise((r) => setTimeout(r, 100));
+    // Now playback.done for R2 starts 350ms cooldown; onset frames sent during cooldown under native-aec-v1 are retained in preRollFrames
+    vsWs.emit('message', JSON.stringify({ type: 'response.playback.done', item_id: sessOutputs.R2.outItemId }), false);
+    const onsetPcm = Buffer.alloc(960 * 3);
+    for (let off = 0; off < onsetPcm.length; off += 2) onsetPcm.writeInt16LE(4000, off);
+    vsWs.emit('message', JSON.stringify({ type: 'input_audio_buffer.append', audio: onsetPcm.toString('base64') }), false);
+    vsWs.emit('message', JSON.stringify({ type: 'input_audio_buffer.commit' }), false);
+    await new Promise((r) => setTimeout(r, 30));
+    expect(onsetPcmBytes).toBe(onsetPcm.length);
+    vsWs.emit('close');
+
+    // P1 #1 & #2 regressions: indirect PDF /Font dictionaries preserve /ToUnicode, and overlapping CMap bfrange intervals decode via binary search with narrowest-span precedence
+    const cmapOverlap = [
+      'begincodespacerange\n<0000> <FFFF>\nendcodespacerange',
+      'beginbfrange\n<0001> <0010> <0041>\n<0005> <0006> <0058>\nendbfrange',
+    ].join('\n');
+    const indirectFontPdf = [
+      '%PDF-1.4',
+      '1 0 obj << /Type /Catalog /Pages 2 0 R >> endobj',
+      '2 0 obj << /Type /Pages /Kids [3 0 R] /Count 1 >> endobj',
+      '3 0 obj << /Type /Page /Parent 2 0 R /Resources << /Font 5 0 R >> /Contents 4 0 R >> endobj',
+      '4 0 obj << /Length 44 >> stream\nBT /F1 12 Tf <000100050006000A> Tj ET\nendstream endobj',
+      '5 0 obj << /F1 6 0 R >> endobj',
+      '6 0 obj << /Type /Font /Subtype /Type0 /ToUnicode 7 0 R >> endobj',
+      `7 0 obj << /Length ${Buffer.byteLength(cmapOverlap)} >> stream\n${cmapOverlap}\nendstream endobj`,
+      '%%EOF',
+    ].join('\n');
+    const indirectRes = extractDocumentText(Buffer.from(indirectFontPdf, 'latin1'), 'indirect-font.pdf');
+    expect(indirectRes?.text).toContain('AXYJ');
+
+    // P1 #3 regression: explicit fork: false is preserved by DispatchWorkerTask / spawn_subagent / Task adapters
+    const seenForkFlags: Array<{ tool: string; fork: unknown }> = [];
+    const origHooks = server.kernel.tools.getHooks();
+    try {
+      server.kernel.tools.setHooks({
+        dispatchWorkerTaskFn: async (p) => {
+          seenForkFlags.push({ tool: 'DispatchWorkerTask', fork: p.fork });
+          return { ok: true, subagentId: 's1', status: 'running' };
+        },
+        spawnBackgroundSubagentFn: (p) => {
+          seenForkFlags.push({ tool: 'spawnBg', fork: p.fork });
+          return { ok: true, subagentId: 's2', status: 'running' };
+        },
+        runSubagentFn: async (p) => {
+          seenForkFlags.push({ tool: 'Task', fork: p.fork });
+          return { ok: true, subagentId: 's3', result: 'ok' };
+        },
+      });
+      await server.kernel.tools.execute('main', userId, 'DispatchWorkerTask', { prompt: 'do work', fork: false });
+      await server.kernel.tools.execute('main', userId, 'spawn_subagent', { prompt: 'do sub', fork: false });
+      await server.kernel.tools.execute('main', userId, 'Task', { prompt: 'do task', fork: false });
+      expect(seenForkFlags).toEqual([
+        { tool: 'DispatchWorkerTask', fork: false },
+        { tool: 'spawnBg', fork: false },
+        { tool: 'Task', fork: false },
+      ]);
+    } finally {
+      server.kernel.tools.setHooks(origHooks);
+    }
+  });
 });

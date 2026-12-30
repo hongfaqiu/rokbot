@@ -4,11 +4,14 @@ import { AcpAgentConnection } from './client.js';
 import {
   ACP_SETTINGS_SCOPE,
   BUILTIN_ACP_PRESETS,
+  type AcpAccessScope,
   type AcpAgentPreset,
   type AcpAgentProfile,
   type AcpInitializeResult,
   type AcpSandboxMode,
 } from './types.js';
+
+export const DEFAULT_ACP_IDLE_TTL_MS = 5 * 60_000;
 
 const PROFILE_ID_RE = /^[a-z0-9][a-z0-9_-]{0,63}$/;
 const VALID_SANDBOX_MODES = new Set<AcpSandboxMode>(['workspace-write', 'read-only', 'none']);
@@ -46,6 +49,24 @@ function normalizeProfile(idRaw: string, input: Record<string, unknown>): AcpAge
   const allowedCwds = Array.isArray(input.allowedCwds)
     ? input.allowedCwds.map((c) => String(c).trim()).filter(Boolean)
     : undefined;
+  const extraReadPaths = Array.isArray(input.extraReadPaths)
+    ? input.extraReadPaths.map((c) => String(c).trim()).filter(Boolean)
+    : typeof input.extraReadPaths === 'string' && input.extraReadPaths.trim()
+      ? input.extraReadPaths.split(/[\n,]+/).map((c) => c.trim()).filter(Boolean)
+      : undefined;
+  const extraWritePaths = Array.isArray(input.extraWritePaths)
+    ? input.extraWritePaths.map((c) => String(c).trim()).filter(Boolean)
+    : typeof input.extraWritePaths === 'string' && input.extraWritePaths.trim()
+      ? input.extraWritePaths.split(/[\n,]+/).map((c) => c.trim()).filter(Boolean)
+      : undefined;
+  const allowedAgentIds = Array.isArray(input.allowedAgentIds)
+    ? input.allowedAgentIds.map((c) => String(c).trim()).filter(Boolean)
+    : undefined;
+  const accessScope: AcpAccessScope = input.accessScope === 'all' ? 'all' : 'admin';
+  const idleTtlMs =
+    typeof input.idleTtlMs === 'number' && Number.isFinite(input.idleTtlMs) && input.idleTtlMs >= 0
+      ? Math.min(60 * 60_000, Math.floor(input.idleTtlMs))
+      : undefined;
   const timeoutMs =
     typeof input.timeoutMs === 'number' && Number.isFinite(input.timeoutMs) && input.timeoutMs > 0
       ? Math.max(5_000, Math.min(3_600_000, Math.floor(input.timeoutMs)))
@@ -64,7 +85,12 @@ function normalizeProfile(idRaw: string, input: Record<string, unknown>): AcpAge
       ? { defaultModel: input.defaultModel.trim() }
       : {}),
     sandbox: sandboxRaw,
+    accessScope,
+    ...(allowedAgentIds && allowedAgentIds.length > 0 ? { allowedAgentIds } : {}),
     ...(allowedCwds && allowedCwds.length > 0 ? { allowedCwds } : {}),
+    ...(extraReadPaths && extraReadPaths.length > 0 ? { extraReadPaths } : {}),
+    ...(extraWritePaths && extraWritePaths.length > 0 ? { extraWritePaths } : {}),
+    ...(idleTtlMs !== undefined ? { idleTtlMs } : {}),
     injectRokbotMcp: input.injectRokbotMcp !== false,
     ...(timeoutMs !== undefined ? { timeoutMs } : {}),
     enabled: input.enabled !== false,
@@ -92,12 +118,40 @@ export function readAcpProfilesMap(db: HostDatabase): Record<string, AcpAgentPro
   return {};
 }
 
+export function isProfileAllowedForCaller(
+  profile: AcpAgentProfile,
+  caller: { role: 'admin' | 'member'; agentId?: string },
+): boolean {
+  if (!profile || !profile.enabled || typeof profile.command !== 'string' || !profile.command.trim()) {
+    return false;
+  }
+  const scope: AcpAccessScope = profile.accessScope === 'all' ? 'all' : 'admin';
+  if (caller.role !== 'admin' && scope !== 'all') {
+    return false;
+  }
+  if (caller.agentId && Array.isArray(profile.allowedAgentIds) && profile.allowedAgentIds.length > 0) {
+    if (!profile.allowedAgentIds.includes(caller.agentId)) return false;
+  }
+  return true;
+}
+
 export function hasEnabledAcpAgents(db: HostDatabase): boolean {
   const map = readAcpProfilesMap(db);
   for (const p of Object.values(map)) {
     if (p && p.enabled === true && typeof p.command === 'string' && p.command.trim()) {
       return true;
     }
+  }
+  return false;
+}
+
+export function hasEnabledAcpAgentsForCaller(
+  db: HostDatabase,
+  caller: { role: 'admin' | 'member'; agentId?: string },
+): boolean {
+  const map = readAcpProfilesMap(db);
+  for (const p of Object.values(map)) {
+    if (isProfileAllowedForCaller(p, caller)) return true;
   }
   return false;
 }
@@ -115,7 +169,24 @@ export interface AcpProbeResult {
 }
 
 export class AcpAgentRegistry {
+  private readonly changeListeners = new Set<(profileId: string) => void>();
+
   constructor(private readonly db: HostDatabase) {}
+
+  onProfileChanged(listener: (profileId: string) => void): () => void {
+    this.changeListeners.add(listener);
+    return () => this.changeListeners.delete(listener);
+  }
+
+  private emitChange(profileId: string): void {
+    for (const fn of this.changeListeners) {
+      try {
+        fn(profileId);
+      } catch {
+        // ignore listener failure
+      }
+    }
+  }
 
   private saveMap(profiles: Record<string, AcpAgentProfile>): void {
     const payload = JSON.stringify({ profiles });
@@ -156,6 +227,7 @@ export class AcpAgentRegistry {
     const map = readAcpProfilesMap(this.db);
     map[normalized.id] = normalized;
     this.saveMap(map);
+    this.emitChange(normalized.id);
     return normalized;
   }
 
@@ -165,6 +237,7 @@ export class AcpAgentRegistry {
     if (!Object.prototype.hasOwnProperty.call(map, key)) return false;
     delete map[key];
     this.saveMap(map);
+    this.emitChange(key);
     return true;
   }
 
@@ -188,6 +261,8 @@ export class AcpAgentRegistry {
       args: profile.args,
       cwd,
       allowedCwds: profile.allowedCwds,
+      extraReadPaths: profile.extraReadPaths,
+      extraWritePaths: profile.extraWritePaths,
       sandbox: profile.sandbox,
       profileEnv: profile.env,
       db: this.db,

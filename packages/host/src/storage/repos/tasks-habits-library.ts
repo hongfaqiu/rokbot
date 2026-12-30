@@ -331,7 +331,11 @@ export function recomputeActiveProgress(self: TaskStore, agentId: string): Recor
           typeof w.startedAtMs === 'number' && Number.isFinite(w.startedAtMs)
             ? w.startedAtMs
             : Math.max(0, nowForPreview - Math.max(0, w.elapsedMs)),
-        kind: 'subagent' as const,
+        kind: w.kind === 'acp' ? ('acp' as const) : ('subagent' as const),
+        ...(w.acpProfileId ? { acpProfileId: w.acpProfileId } : {}),
+        ...(w.acpMode ? { acpMode: w.acpMode } : {}),
+        ...(w.acpPlan && w.acpPlan.length > 0 ? { acpPlan: w.acpPlan } : {}),
+        ...(w.acpRecentTools && w.acpRecentTools.length > 0 ? { acpRecentTools: w.acpRecentTools } : {}),
       };
     }),
     ...runningJobsList.map((j) => ({

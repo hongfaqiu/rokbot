@@ -27,6 +27,7 @@ import { findSyncedWorkspaceAttachment, readSafeAgentLocalFile, resolveAndLoadAg
 import { issueUiTicket, renderPluginUiHtml, verifyUiTicketDetails } from './engine/ui-tickets.js';
 import { fireWebhook, type WebhookResult } from './engine/webhook.js';
 import { executeCodingWorkbenchTool } from './engine/workbench-tools.js';
+import { deletePluginSchedulesForPlugin } from '../kernel/scheduler/automations.js';
 import { PluginStateStore } from './state-store.js';
 import {
   createCooperativeToolSignal,
@@ -443,6 +444,7 @@ export class PluginEngine {
       throw forbidden(`builtin plugin "${pluginId}" cannot be uninstalled; disable it instead`);
     }
     this.stateStore.clearPlugin(pluginId);
+    deletePluginSchedulesForPlugin(this.db, pluginId);
     this.db.db.prepare('DELETE FROM plugins WHERE id = ?').run(pluginId);
     void removePluginFromDisk(this.db.dataDir, pluginId);
     this.emitPluginEvent({ type: 'uninstalled', ok: true, pluginId, uninstalled: pluginId });
@@ -668,6 +670,7 @@ export class PluginEngine {
     return executeAction({
       db: this.db,
       stateStore: this.stateStore,
+      triggers: this.triggers,
       bus: this.bus,
       agyRuntime: this.agyRuntime,
       workbenchRuntime: this.workbenchRuntime,

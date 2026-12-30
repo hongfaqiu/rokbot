@@ -182,8 +182,15 @@ function globPatternToRegExp(glob: string): RegExp {
     }
   }
   out += '$';
-  return new RegExp(out);
+  return new RegExp(out, 'u');
 }
+
+function normalizeDriveAndSlashes(p: string): string {
+  const slashed = p.replace(/\\/g, '/');
+  return /^[A-Za-z]:\//.test(slashed) ? `${slashed[0]!.toLowerCase()}${slashed.slice(1)}` : slashed;
+}
+
+const FORBIDDEN_HIDDEN_SEG_RE = /^(?:\.env(?:\..*)?|\.ssh|\.aws|\.npmrc|\.vault-key|\.netrc)$/i;
 
 async function expandWorkspaceGlob(
   client: HostLocalBoxClient,
@@ -191,31 +198,39 @@ async function expandWorkspaceGlob(
   secrets: readonly string[],
   limit: number,
   opts?: ToolExecOpts,
-): Promise<{ matches: string[]; truncated: boolean }> {
+): Promise<{ matches: string[]; truncated: boolean; depthTruncated: boolean; listErrors: number }> {
   const normalized = rawPattern.replace(/\\/g, '/');
-  if (normalized.split('/').includes('..') || detectHostSecretScanCommand(`cat ${normalized}`).blocked ||
+  if (/^[A-Za-z]:(?![/])/.test(normalized) ||
+      normalized.split('/').includes('..') || detectHostSecretScanCommand(`cat ${normalized}`).blocked ||
       /(?:^|\/)(?:\.env(?:\.[^/]*)?|\.ssh|\.aws|\.npmrc|\.vault-key|\.netrc)(?:\/|$)/i.test(normalized)) {
     throw new BatchError('Workspace path forbidden');
   }
   let outputPrefix = '';
   let relPattern = normalized;
-  if (normalized.startsWith('/workspace/')) {
+  if (normalized === '/workspace') {
+    return { matches: [], truncated: false, depthTruncated: false, listErrors: 0 };
+  } else if (normalized.startsWith('/workspace/')) {
     outputPrefix = '/workspace/';
     relPattern = normalized.slice('/workspace/'.length);
-  } else if (path.isAbsolute(normalized)) {
-    const rootWithSep = client.workspaceRealRoot.endsWith(path.sep)
-      ? client.workspaceRealRoot
-      : `${client.workspaceRealRoot}${path.sep}`;
-    if (!normalized.startsWith(rootWithSep)) {
+  } else if (path.isAbsolute(normalized) || /^[A-Za-z]:\//.test(normalized)) {
+    const rootSlashed = client.workspaceRealRoot.replace(/\\/g, '/').replace(/\/+$/, '');
+    const rootWithSlash = `${rootSlashed}/`;
+    const rootCmp = normalizeDriveAndSlashes(rootWithSlash);
+    const normCmp = normalizeDriveAndSlashes(normalized);
+    if (normCmp === rootCmp.slice(0, -1)) {
+      return { matches: [], truncated: false, depthTruncated: false, listErrors: 0 };
+    }
+    if (!normCmp.startsWith(rootCmp)) {
       throw new BatchError('Workspace path forbidden');
     }
-    outputPrefix = rootWithSep;
-    relPattern = normalized.slice(rootWithSep.length);
+    outputPrefix = rootWithSlash;
+    relPattern = normalized.slice(rootCmp.length);
   }
   relPattern = relPattern.replace(/^\.\//, '').replace(/\/+$/, '');
-  if (!relPattern) return { matches: [], truncated: false };
+  if (!relPattern) return { matches: [], truncated: false, depthTruncated: false, listErrors: 0 };
 
   const parts = relPattern.split('/');
+  const includeHidden = parts.some((seg) => seg.startsWith('.'));
   const firstGlobIdx = parts.findIndex((seg) => READ_FILES_GLOB_RE.test(seg));
   const prefixParts = firstGlobIdx > 0 ? parts.slice(0, firstGlobIdx) : [];
   const subSegments = firstGlobIdx >= 0 ? parts.slice(firstGlobIdx) : parts;
@@ -230,6 +245,8 @@ async function expandWorkspaceGlob(
   let visitedDirs = 0;
   let visitedEntries = 0;
   let truncated = false;
+  let depthTruncated = false;
+  let listErrors = 0;
 
   while (queue.length > 0 && matches.length < limit) {
     opts?.signal?.throwIfAborted();
@@ -245,8 +262,12 @@ async function expandWorkspaceGlob(
     }
     let listed: Record<string, unknown>;
     try {
-      listed = await client.listFiles(rel ? rel : '.', false);
-    } catch {
+      listed = await client.listFiles(rel ? rel : '.', includeHidden);
+    } catch (err) {
+      const code = (err as { code?: string })?.code;
+      if (code !== 'not_found' && code !== 'file_not_found' && code !== 'ENOENT') {
+        listErrors += 1;
+      }
       continue;
     }
     const entries = Array.isArray(listed.entries) ? listed.entries : [];
@@ -260,23 +281,26 @@ async function expandWorkspaceGlob(
       if (!rawEntry || typeof rawEntry !== 'object') continue;
       const entry = rawEntry as { name?: unknown; type?: unknown };
       const entryName = typeof entry.name === 'string' ? entry.name : '';
-      if (!entryName) continue;
+      if (!entryName || entryName === '.' || entryName === '..') continue;
       const childRel = rel ? `${rel}/${entryName}` : entryName;
       const subRel = startRel ? childRel.slice(startRel.length + 1) : childRel;
       if (entry.type === 'file') {
         if (!re.test(subRel)) continue;
         const formatted = `${outputPrefix}${childRel}`;
         try {
-          assertSafeText(formatted, secrets);
-          workspacePath(client, formatted);
-          matches.push(formatted);
+          const safeFormatted = checkedName(formatted, secrets);
+          workspacePath(client, safeFormatted);
+          matches.push(safeFormatted);
         } catch {
           // skip blocked/unsafe files
         }
       } else if (entry.type === 'dir') {
-        if (GLOB_SKIP_DIRS.has(entryName)) continue;
+        if (GLOB_SKIP_DIRS.has(entryName) || FORBIDDEN_HIDDEN_SEG_RE.test(entryName)) continue;
         if (depth + 1 >= maxDepth) {
-          if (recursive) truncated = true;
+          if (recursive) {
+            truncated = true;
+            depthTruncated = true;
+          }
           continue;
         }
         if (segmentRes && depth < segmentRes.length - 1 && !segmentRes[depth]!.test(entryName)) {
@@ -287,14 +311,31 @@ async function expandWorkspaceGlob(
     }
   }
   matches.sort((a, b) => a.localeCompare(b));
-  return { matches: matches.slice(0, limit), truncated: truncated || matches.length > limit };
+  return {
+    matches: matches.slice(0, limit),
+    truncated: truncated || matches.length > limit,
+    depthTruncated,
+    listErrors,
+  };
+}
+
+function estimateFallbackEntryReserve(item: { name: string; error?: string }): number {
+  const pathBytes = Buffer.byteLength(JSON.stringify(item.name));
+  const errBytes = item.error ? Buffer.byteLength(JSON.stringify(item.error)) + 60 : 0;
+  return pathBytes + Math.max(192, errBytes) + 1;
 }
 
 async function readFiles({ runner, client, agent, secrets, opts }: Context, paths: unknown[]) {
   const { fsGuard, toolSpills } = runner.getHooks();
   const names: Array<{ name: string; error?: string }> = [];
   let truncatedByCap = false;
+  let depthTruncated = false;
+  let globListErrors = 0;
   for (const raw of paths) {
+    if (names.length >= MAX_FILES) {
+      truncatedByCap = true;
+      break;
+    }
     let checked = '';
     try {
       checked = checkedName(raw, secrets);
@@ -303,19 +344,36 @@ async function readFiles({ runner, client, agent, secrets, opts }: Context, path
       continue;
     }
     if (READ_FILES_GLOB_RE.test(checked)) {
-      const capLeft = MAX_FILES - names.length;
-      if (capLeft <= 0) {
-        truncatedByCap = true;
-        break;
+      let literalMatch = false;
+      try {
+        const target = workspacePath(client, checked);
+        const st = await client.statFile(target, false);
+        if (st.exists === true && st.type === 'file') {
+          names.push({ name: checked });
+          literalMatch = true;
+        }
+      } catch (err) {
+        if (err instanceof BatchError) {
+          names.push({ name: checked, error: failure(err) });
+          continue;
+        }
       }
+      if (literalMatch) continue;
+      const capLeft = MAX_FILES - names.length;
       try {
         const expanded = await expandWorkspaceGlob(client, checked, secrets, capLeft + 1, opts);
-        if (expanded.truncated) truncatedByCap = true;
+        if (expanded.truncated || expanded.depthTruncated || expanded.listErrors > 0) truncatedByCap = true;
+        if (expanded.depthTruncated) depthTruncated = true;
+        if (expanded.listErrors > 0) globListErrors += expanded.listErrors;
         if (expanded.matches.length === 0) {
-          names.push({
-            name: checked,
-            error: expanded.truncated ? 'Glob search truncated before matching files' : 'No matching files',
-          });
+          const errMsg = expanded.listErrors > 0
+            ? 'Glob search failed to list directory'
+            : expanded.depthTruncated
+              ? 'Glob search reached maximum depth before matching files'
+              : expanded.truncated
+                ? 'Glob search truncated before matching files'
+                : 'No matching files';
+          names.push({ name: checked, error: errMsg });
         } else {
           if (expanded.matches.length > capLeft) truncatedByCap = true;
           for (const hit of expanded.matches.slice(0, capLeft)) {
@@ -326,18 +384,26 @@ async function readFiles({ runner, client, agent, secrets, opts }: Context, path
         names.push({ name: checked, error: failure(err) });
       }
     } else {
-      if (names.length >= MAX_FILES) {
-        truncatedByCap = true;
-        break;
-      }
       names.push({ name: checked });
     }
   }
-  // Reserve all names and metadata first, including errors for invalid paths.
-  let remaining = OUTPUT_BYTES - Buffer.byteLength(JSON.stringify(names.map((n) => n.name))) - 256 * names.length - 32;
-  const files = [];
-  for (const item of names) {
+  const suffixReserve = new Array<number>(names.length).fill(0);
+  for (let i = names.length - 2; i >= 0; i--) {
+    suffixReserve[i] = suffixReserve[i + 1]! + estimateFallbackEntryReserve(names[i + 1]!);
+  }
+  const baseEnvelope = {
+    files: [] as unknown[],
+    ...(truncatedByCap ? { truncated: true } : {}),
+    ...(depthTruncated ? { depthTruncated: true } : {}),
+    ...(globListErrors > 0 ? { listErrors: globListErrors } : {}),
+  };
+  let usedBytes = Buffer.byteLength(JSON.stringify(baseEnvelope));
+  const files: Array<Record<string, unknown>> = [];
+  for (let i = 0; i < names.length; i++) {
+    const item = names[i]!;
     const name = item.name;
+    const comma = files.length > 0 ? 1 : 0;
+    const remaining = OUTPUT_BYTES - usedBytes - suffixReserve[i]!;
     opts?.signal?.throwIfAborted();
     try {
       if (item.error) throw new BatchError(item.error);
@@ -346,23 +412,45 @@ async function readFiles({ runner, client, agent, secrets, opts }: Context, path
       const state = await readState(client, target, READ_BYTES);
       if (!state.data) throw new BatchError('File not found');
       const content = safeContent(state.data, secrets, name);
-      const cost = Buffer.byteLength(JSON.stringify(content));
-      if (cost > remaining) {
+      const okEntry = { path: name, ok: true, content, bytes: state.data.length, truncated: false };
+      const okEntryBytes = Buffer.byteLength(JSON.stringify(okEntry)) + comma;
+      if (remaining <= 0 || okEntryBytes > remaining) {
         if (!toolSpills) throw new BatchError('Output too large. Use box_read_file with offsets.');
         const { spillId } = toolSpills.save(opts?.conversationAgentId ?? agent, 'box_read_files', content);
-        files.push({ path: name, ok: true, content: '', bytes: 0, truncated: true, size: state.data.length, spillId });
+        const spillEntry = { path: name, ok: true, content: '', bytes: 0, truncated: true, size: state.data.length, spillId };
+        const spillEntryBytes = Buffer.byteLength(JSON.stringify(spillEntry)) + comma;
+        if (usedBytes + spillEntryBytes + suffixReserve[i]! > OUTPUT_BYTES) {
+          throw new BatchError('Output too large. Use box_read_file with offsets.');
+        }
+        usedBytes += spillEntryBytes;
+        files.push(spillEntry);
         continue;
       }
-      remaining -= cost;
-      files.push({ path: name, ok: true, content, bytes: state.data.length, truncated: false });
+      usedBytes += okEntryBytes;
+      files.push(okEntry);
       for (const key of new Set([name, target])) {
         fsGuard?.observe(agent, key, { sha256: state.sha256, size: state.data.length });
       }
     } catch (err) {
-      files.push({ path: name, ok: false, error: failure(err), bytes: 0, truncated: false });
+      const errEntry = { path: name, ok: false, error: failure(err), bytes: 0, truncated: false };
+      let errEntryBytes = Buffer.byteLength(JSON.stringify(errEntry)) + comma;
+      if (usedBytes + errEntryBytes + suffixReserve[i]! > OUTPUT_BYTES) {
+        errEntry.error = 'Read failed';
+        errEntryBytes = Buffer.byteLength(JSON.stringify(errEntry)) + comma;
+      }
+      usedBytes += errEntryBytes;
+      files.push(errEntry);
     }
   }
-  return { output: { files, ...(truncatedByCap ? { truncated: true } : {}) }, isError: files.every((f) => !f.ok) };
+  return {
+    output: {
+      files,
+      ...(truncatedByCap ? { truncated: true } : {}),
+      ...(depthTruncated ? { depthTruncated: true } : {}),
+      ...(globListErrors > 0 ? { listErrors: globListErrors } : {}),
+    },
+    isError: files.every((f) => !f.ok),
+  };
 }
 
 interface StagedFile {

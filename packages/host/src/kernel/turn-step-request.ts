@@ -26,12 +26,11 @@ const STEP_TOOL_SURFACE_CACHE_MAX_VARIANTS = 8;
 const stepToolSurfaceCache = new WeakMap<readonly ToolSpec[], Map<string, CachedStepToolSurface>>();
 
 function createToolSurfaceCacheKey(
-  dualBrainEnabled: boolean,
   activatedSet: ReadonlySet<string>,
   partOpts: ReturnType<ChatHistory['getDeferredPartitionOptions']>,
 ): string {
   const act = activatedSet.size > 0 ? [...activatedSet].join('\0') : '';
-  return `${dualBrainEnabled ? 1 : 0}|${partOpts.enabled ? 1 : 0}|${partOpts.threshold ?? ''}|${partOpts.hideHeavyTools ? 1 : 0}|${partOpts.managedShell ? 1 : 0}|${partOpts.executionMode ?? ''}|${partOpts.memoryEnabled ? 1 : 0}|${partOpts.isGroup ? 1 : 0}|${act}`;
+  return `${partOpts.enabled ? 1 : 0}|${partOpts.threshold ?? ''}|${partOpts.hideHeavyTools ? 1 : 0}|${partOpts.managedShell ? 1 : 0}|${partOpts.memoryEnabled ? 1 : 0}|${partOpts.isGroup ? 1 : 0}|${act}`;
 }
 
 export interface StepRequestDeps {
@@ -54,13 +53,12 @@ export function prepareStepRequest(deps: StepRequestDeps, params: ToolInteractio
   scenario?: ScenarioKey;
   routeSnapshot: TurnRouteSnapshot;
   lastStepWasCuaVisual: boolean;
-  dualBrainEnabled: boolean;
   dedupeHiddenReplies?: boolean;
   turnOpts?: TurnOptions;
   shareParentPrefixForAutomation?: boolean;
   stepSignal: AbortSignal;
 }) {
-  const { speaker, userId, requestId, author, dualBrainEnabled, messages, stepSignal,
+  const { speaker, userId, requestId, author, messages, stepSignal,
     sentState, lastStepWasCuaVisual, scenario, routeSnapshot } = params;
   const convId = params.conversation.id;
   const cuaFastEffortEnabled = process.env.ROKBOT_CUA_FAST_EFFORT !== '0';
@@ -134,28 +132,19 @@ export function prepareStepRequest(deps: StepRequestDeps, params: ToolInteractio
   });
   const activatedSet = deps.history.getEffectiveActivatedTools(convId);
   const partOpts = deps.history.getDeferredPartitionOptions(convId, speaker, false, userId);
-  const surfaceKey = createToolSurfaceCacheKey(dualBrainEnabled, activatedSet, partOpts);
+  const surfaceKey = createToolSurfaceCacheKey(activatedSet, partOpts);
   const catalogIdentity = unwrapImmutableToolCatalog(allPermittedTools);
   let bySurface = stepToolSurfaceCache.get(catalogIdentity);
   let cachedSurface = bySurface?.get(surfaceKey);
   if (!cachedSurface) {
     const partitionedTools = partitionDeferredTools(allPermittedTools, activatedSet, partOpts);
-    const frontdeskResolved = dualBrainEnabled
-      ? deps.history.resolveDualBrainFrontdeskTools(
-          allPermittedTools,
-          activatedSet,
-          partitionedTools.deferredCatalog,
-        )
-      : null;
-    const offeredTools = frontdeskResolved ? frontdeskResolved.offeredTools : partitionedTools.activeTools;
+    const offeredTools = partitionedTools.activeTools;
     const hasDeferredTools =
       offeredTools.some(t => t.name === 'ToolSearch' && (!t.source || t.source === 'builtin')) &&
-      (frontdeskResolved ? frontdeskResolved.onDemandCatalog.length > 0 : partitionedTools.deferredActive);
+      partitionedTools.deferredActive;
     // Permitted direct calls do not change the schema. Only ToolSearch
     // explicitly activates additional schemas after permission filtering.
-    const offeredToolNames = frontdeskResolved
-      ? frontdeskResolved.offeredToolNames
-      : new Set(allPermittedTools.map((t) => t.name));
+    const offeredToolNames = new Set(allPermittedTools.map((t) => t.name));
     cachedSurface = { offeredTools, offeredToolNames, hasDeferredTools };
     if (!bySurface) {
       bySurface = new Map();
@@ -171,7 +160,7 @@ export function prepareStepRequest(deps: StepRequestDeps, params: ToolInteractio
   }
   const { offeredTools, offeredToolNames, hasDeferredTools } = cachedSurface;
   const stepTools = createStepTools(deps.tools, {
-    speaker, userId, convId, requestId, author, dualBrainEnabled,
+    speaker, userId, convId, requestId, author,
     isHiddenTurn: params.dedupeHiddenReplies ?? Boolean(params.turnOpts?.hiddenPrompt),
     offeredTools, offeredToolNames, stepSignal,
     modelSupportsVision: visionKey,

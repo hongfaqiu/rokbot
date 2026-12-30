@@ -350,7 +350,7 @@ export async function execContentSubagentsTool(
     }
     const hasSynced = items.some((it) => it.workspaceSynced);
     let usageHint: string | undefined;
-    if (hasSynced && !opts?.frontdeskOnly) {
+    if (hasSynced) {
       try {
         const offered = new Set(
           runner
@@ -840,11 +840,10 @@ export async function execContentSubagentsTool(
         ? rawType
         : 'generalPurpose'
     ) as PromptRole;
-    const mode = hooks.getExecutionMode?.(convId, userId);
     const effectiveFork =
       typeof args.fork === 'boolean'
         ? args.fork
-        : mode === 'adaptive' && rawType !== 'explore' && subagentType !== 'computerUse';
+        : rawType !== 'explore' && subagentType !== 'computerUse';
     if (hooks.spawnBackgroundSubagentFn) {
       const bg = hooks.spawnBackgroundSubagentFn({
         parentAgentId: agentId,
@@ -852,7 +851,7 @@ export async function execContentSubagentsTool(
         userId,
         prompt,
         subagentType,
-        ...(effectiveFork ? { fork: true } : {}),
+        fork: effectiveFork,
         ...(args.worktree === true ? { worktree: true } : {}),
         bubbleApprovals: typeof args.bubbleApprovals === 'boolean' ? args.bubbleApprovals : true,
       });
@@ -876,7 +875,7 @@ export async function execContentSubagentsTool(
         userId,
         prompt,
         subagentType,
-        ...(effectiveFork ? { fork: true } : {}),
+        fork: effectiveFork,
         ...(args.worktree === true ? { worktree: true } : {}),
         ...(args.bubbleApprovals === true ? { bubbleApprovals: true } : {}),
       });
@@ -958,7 +957,7 @@ export async function execContentSubagentsTool(
         userId,
         prompt,
         subagentType,
-        ...(args.fork === true ? { fork: true } : {}),
+        ...(typeof args.fork === 'boolean' ? { fork: args.fork } : {}),
         ...(args.worktree === true ? { worktree: true } : {}),
         ...(args.background !== undefined ? { background: args.background === true } : { background: true }),
         ...(args.reuseSticky === true ? { reuseSticky: true } : {}),
@@ -974,7 +973,7 @@ export async function execContentSubagentsTool(
         userId,
         prompt,
         subagentType,
-        ...(args.fork === true ? { fork: true } : {}),
+        ...(typeof args.fork === 'boolean' ? { fork: args.fork } : {}),
         ...(args.worktree === true ? { worktree: true } : {}),
         bubbleApprovals: typeof args.bubbleApprovals === 'boolean' ? args.bubbleApprovals : true,
       });

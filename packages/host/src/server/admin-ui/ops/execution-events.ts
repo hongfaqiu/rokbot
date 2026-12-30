@@ -413,11 +413,13 @@ export const ADMIN_UI_OPS_EXECUTION_EVENTS_JS = `
         var elCmd = document.getElementById('acpFormCommand');
         var elArgs = document.getElementById('acpFormArgs');
         var elSb = document.getElementById('acpFormSandbox');
+        var elRead = document.getElementById('acpFormExtraRead');
         if (elId) elId.value = preset.id;
         if (elName) elName.value = preset.name;
         if (elCmd) elCmd.value = preset.command;
         if (elArgs) elArgs.value = (preset.args || []).join(' ');
         if (elSb) elSb.value = preset.sandbox || 'workspace-write';
+        if (elRead) elRead.value = (preset.recommendedReadPaths || []).join(', ');
       };
     }
 
@@ -430,6 +432,9 @@ export const ADMIN_UI_OPS_EXECUTION_EVENTS_JS = `
         var command = (document.getElementById('acpFormCommand').value || '').trim();
         var argsRaw = (document.getElementById('acpFormArgs').value || '').trim();
         var sandbox = (document.getElementById('acpFormSandbox').value || 'workspace-write').trim();
+        var accessScope = (document.getElementById('acpFormAccessScope').value || 'admin').trim();
+        var extraReadRaw = (document.getElementById('acpFormExtraRead').value || '').trim();
+        var idleTtlRaw = (document.getElementById('acpFormIdleTtl').value || '').trim();
         if (!id || !command) return;
         try {
           await api('/acp/agents/' + encodeURIComponent(id), {
@@ -439,6 +444,9 @@ export const ADMIN_UI_OPS_EXECUTION_EVENTS_JS = `
               command: command,
               args: argsRaw ? argsRaw.split(/\\s+/) : [],
               sandbox: sandbox,
+              accessScope: accessScope,
+              extraReadPaths: extraReadRaw ? extraReadRaw.split(/[,\\n]+/).map(function (s) { return s.trim(); }).filter(Boolean) : [],
+              idleTtlMs: idleTtlRaw ? Number(idleTtlRaw) : 300000,
               enabled: true
             })
           });

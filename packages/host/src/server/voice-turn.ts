@@ -158,7 +158,7 @@ export function createVoiceTurnProcessor(context: VoiceTurnServices) {
           if (!synth.isFallback && !isValidWavBuffer(synth.buffer)) {
             emittedAudio = true;
             estimatedAudioMs = estimateMp3DurationMs(synth.buffer, speakable, activeCall.voice.speed);
-            if (synth.contentType.includes('mpeg')) {
+            if (synth.contentType.includes('mpeg') || synth.contentType.includes('mp3')) {
               hasCachedAudio = context.cacheTurnAudio(session.agentId, 'assistant', text, synth.buffer, 'audio/mpeg');
             }
             sendEvent('response.audio.mp3', {
@@ -239,7 +239,7 @@ export function createVoiceTurnProcessor(context: VoiceTurnServices) {
               emitNoticePcm(noticeCoalescer.push(chunk.data));
             } else if (chunk.data.length > 0) {
               emittedAudio = true;
-              if (chunk.contentType.includes('mpeg')) {
+              if (chunk.contentType.includes('mpeg') || chunk.contentType.includes('mp3')) {
                 noticeMp3Chunks.push(chunk.data);
               }
               sendEvent('response.audio.mp3', {
@@ -345,7 +345,14 @@ export function createVoiceTurnProcessor(context: VoiceTurnServices) {
             sttErrorDetail = err;
           },
         });
-        if (respState.abortController.signal.aborted) return;
+        if (respState.abortController.signal.aborted) {
+          if (!respState.cancelled) {
+            respState.completed = true;
+            respState.drained = true;
+          }
+          setActiveResponse?.(null);
+          return;
+        }
         if (stt?.text) {
           const recentBotText = hooks?.getRecentAssistantEcho();
           if (recentBotText) {
@@ -363,6 +370,9 @@ export function createVoiceTurnProcessor(context: VoiceTurnServices) {
     }
     if (sttDroppedAsEcho) {
       // Pure speaker self-echo transcribed from playback; ignore silently without triggering a self-reply.
+      respState.completed = true;
+      respState.drained = true;
+      setActiveResponse?.(null);
       return;
     }
     if (!resolvedUserText) {
@@ -380,6 +390,9 @@ export function createVoiceTurnProcessor(context: VoiceTurnServices) {
           code: 'stt_unavailable',
           message: sttMsg,
         });
+        respState.completed = true;
+        respState.drained = true;
+        setActiveResponse?.(null);
         return;
       }
       resolvedUserText = '语音对话输入';
@@ -514,7 +527,7 @@ export function createVoiceTurnProcessor(context: VoiceTurnServices) {
           }
           respState.addSegmentAudio(ms);
           respState.sent(ms);
-          if (chunk.contentType.includes('mpeg')) {
+          if (chunk.contentType.includes('mpeg') || chunk.contentType.includes('mp3')) {
             mp3CacheChunks.push(chunk.data);
           }
           sendEvent('response.audio.mp3', {
@@ -604,6 +617,10 @@ export function createVoiceTurnProcessor(context: VoiceTurnServices) {
           message: errMsg,
         });
         sendEvent('response.done', { response: { id: respId, status: 'failed' } });
+        respState.completed = true;
+        if (!emittedAnyAudioChunk) {
+          respState.drained = true;
+        }
         setActiveResponse?.(null);
         return;
       }

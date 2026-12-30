@@ -1,4 +1,3 @@
-import type { ExecutionMode } from '@rokbot/protocol';
 import type { EventBus } from '../events/bus.js';
 import type { AgentRecord, HostDatabase } from '../storage/db.js';
 import { uuid } from '../util/ids.js';
@@ -32,7 +31,6 @@ interface PromptDispatchDeps {
   emitWebhookEvent: WebhookDispatcher['emitWebhookEvent'];
   interruptAgentRun: (agentId: string, opts: { discardSteers: boolean }) => void;
   syncActiveProgress: (agentId: string, opts: { publish: boolean }) => void;
-  resolveAgentExecutionMode: (userId: string, agentId: string) => ExecutionMode;
   dispatchWorkerTask: WorkerDelegation['dispatchWorkerTask'];
   appendReplyToPrompt: (agentId: string, text: string, replyTo?: string) => string;
   isDemoLlmMode: () => boolean;
@@ -231,24 +229,15 @@ export function dispatchPrompt(deps: PromptDispatchDeps, input: SendPromptInput)
     }
 
     if (mainActive) {
-      const activeMode = deps.resolveAgentExecutionMode(input.userId, input.agentId);
       const spawnParallelNewTask = () => {
         if (!deps.db.db.open) return;
-        if (activeMode === 'single') {
-          enqueueAdmitted();
-          emitSteerAck(
-            'append',
-            isZhPrompt ? '收到，我这就顺手帮你处理' : 'Got it — taking care of this right away',
-          );
-          return;
-        }
         void deps.dispatchWorkerTask({
           parentAgentId: input.agentId,
           conversationAgentId: input.agentId,
           userId: input.userId,
           prompt: deps.appendReplyToPrompt(input.agentId, promptText, input.replyTo),
           subagentType: 'generalPurpose',
-          fork: activeMode === 'adaptive',
+          fork: true,
           background: true,
         }).then((result) => {
           // The worker now owns its own pending record. Explicit refusal can
@@ -267,7 +256,7 @@ export function dispatchPrompt(deps: PromptDispatchDeps, input: SendPromptInput)
         Boolean(deps.db.getModelConfigRow().config.scenarioRoutes?.decisionGate?.profileId);
 
       if (!hasDecisionGate) {
-        if (activeMode !== 'single' && isIndependentNewTaskHeuristic(promptText)) {
+        if (isIndependentNewTaskHeuristic(promptText)) {
           spawnParallelNewTask();
           return responsePayload;
         }
