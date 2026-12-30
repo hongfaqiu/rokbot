@@ -671,32 +671,32 @@ docker compose up -d --build</code></pre>
               <span class="deploy-mode-name"><code>bench:host</code> 综合分</span>
               <span class="dl-status-pill is-online">61/61 全过</span>
             </div>
-            <div class="deploy-mode-spec">89.41 / 100 · P0=0 P1=0</div>
-            <div class="deploy-mode-desc">五大维度全部通过：任务 89.34、响应 89.94、KV 85.51、产品细节 93.76、健壮安全 89.54。</div>
+            <div class="deploy-mode-spec">89.36 / 100 · P0=0 P1=0</div>
+            <div class="deploy-mode-desc">五大维度全部通过：任务 89.99、响应 89.15、KV 85.42、产品细节 93.83、健壮安全 89.20。</div>
           </div>
           <div class="deploy-mode-card">
             <div class="deploy-mode-top">
               <span class="deploy-mode-name">跨轮 KV 连续性</span>
-              <span class="dl-status-pill is-online">97.3% 热追加</span>
+              <span class="dl-status-pill is-online">96.8% 热追加</span>
             </div>
-            <div class="deploy-mode-spec">95.4% 平均命中 · 54 ms TTFT</div>
-            <div class="deploy-mode-desc">214/220 连续命中；100K+ 续写 100.0%；Host P50 开销 7 ms（16 轮斜率 0.00 ms/turn）。</div>
+            <div class="deploy-mode-spec">96.0% 平均命中 · 62 ms TTFT</div>
+            <div class="deploy-mode-desc">212/219 连续命中；100K+ 续写 100.0%；Host 开销 P50/P95 9/22 ms（16 轮斜率 0.00 ms/turn）。</div>
           </div>
           <div class="deploy-mode-card">
             <div class="deploy-mode-top">
               <span class="deploy-mode-name">5 家同场 <code>full11</code></span>
-              <span class="dl-status-pill is-online">11/11 · 207.7s</span>
+              <span class="dl-status-pill is-online">11/11 · 156.4s</span>
             </div>
-            <div class="deploy-mode-spec">10/11 场景耗时最快 · 输入最少</div>
-            <div class="deploy-mode-desc">同模型 <code>codex/gpt-6.3-astra</code> 下总输入 369K 最省，<code>0</code> 次重复工具调用。</div>
+            <div class="deploy-mode-spec">11/11 全场景最快 · 输入最少</div>
+            <div class="deploy-mode-desc">同模型 <code>codex/gpt-6.3-astra</code> 下总输入 279,272 最省，估算 $0.582（$0.0529/pass），<code>0</code> 重复。</div>
           </div>
           <div class="deploy-mode-card">
             <div class="deploy-mode-top">
-              <span class="deploy-mode-name">#592 首字提速</span>
-              <span class="dl-status-pill is-testflight">−40.7% TTFT</span>
+              <span class="deploy-mode-name">#663 首字提速</span>
+              <span class="dl-status-pill is-testflight">−34.2% TTFT</span>
             </div>
-            <div class="deploy-mode-spec">4,653 ms TTFT · 92.06% KV 命中</div>
-            <div class="deploy-mode-desc">前导文本即时推送使 <code>full11</code> TTFT 从 7,847 ms 降至 4,653 ms，未缓存输入降至 32,264。</div>
+            <div class="deploy-mode-spec">First 2,437 ms · TTFT 4,100 ms</div>
+            <div class="deploy-mode-desc">对比上一轮基线：首动 −36.2%、TTFT −34.2%、总耗时 −17.3%，热轮 <code>fkv</code> 命中 95.10%。</div>
           </div>
         </div>
 
@@ -713,28 +713,28 @@ docker compose up -d --build</code></pre>
                 <th>KV 命中率</th>
                 <th>未缓存输入</th>
                 <th>输出</th>
-                <th>实报费用</th>
+                <th>估算费用</th>
                 <th>重复</th>
               </tr>
             </thead>
             <tbody>
               <tr>
-                <td class="col-rok"><strong>RokBot</strong> (<code>--rokbot-single-host</code>)</td>
+                <td class="col-rok"><strong>RokBot</strong> (<code>live-provider</code>)</td>
                 <td class="col-rok"><code>openai</code></td>
                 <td class="col-rok"><strong>11/11</strong></td>
-                <td class="col-rok"><strong>207.7s</strong></td>
-                <td class="col-rok">4.45s / 7.85s <em>(4.65s #592后)</em></td>
-                <td class="col-rok"><strong>369,039</strong></td>
-                <td class="col-rok">89.61% <em>(92.06% #592后)</em></td>
-                <td class="col-rok">38,336</td>
-                <td class="col-rok"><strong>3,912</strong></td>
-                <td class="col-rok">—</td>
+                <td class="col-rok"><strong>156.4s</strong></td>
+                <td class="col-rok"><strong>2.44s / 4.10s</strong></td>
+                <td class="col-rok"><strong>279,272</strong></td>
+                <td class="col-rok">83.94% <em>(95.10% 热命中)</em></td>
+                <td class="col-rok"><strong>44,852</strong></td>
+                <td class="col-rok"><strong>3,231</strong></td>
+                <td class="col-rok"><strong>$0.582</strong></td>
                 <td class="col-rok"><strong>0</strong></td>
               </tr>
-              <tr><td>Codex CLI</td><td><code>openai</code></td><td>11/11</td><td>290.9s</td><td>1.69s / 6.83s</td><td>753,980</td><td>79.16%</td><td>157,094</td><td>4,559</td><td>—</td><td>0</td></tr>
-              <tr><td>Claude Code</td><td><code>anthropic</code></td><td>11/11</td><td>313.2s</td><td>4.09s / 4.10s</td><td>421,894</td><td><strong>94.92%</strong></td><td><strong>21,453</strong></td><td>8,153</td><td>$0.438</td><td>0</td></tr>
-              <tr><td>OpenCode</td><td><code>openai</code></td><td>11/11</td><td>535.7s</td><td>6.59s / 6.65s</td><td>547,858</td><td>80.96%</td><td>104,338</td><td>5,654</td><td>—</td><td>2</td></tr>
-              <tr><td>Oh My Pi (<code>omp</code>)</td><td><code>openai</code></td><td>7/11 <em>(4 超时)</em></td><td>1,273.9s</td><td>13.50s / 13.86s</td><td>916,232</td><td>83.19%</td><td>154,048</td><td>8,284</td><td>$1.869</td><td>0</td></tr>
+              <tr><td>Codex CLI</td><td><code>openai</code></td><td>10/11 <em>(1 失败)</em></td><td>279.9s</td><td>6.01s / 6.01s</td><td>750,243</td><td>79.19%</td><td>156,119</td><td>4,578</td><td>$1.670</td><td>0</td></tr>
+              <tr><td>Claude Code</td><td><code>anthropic</code></td><td>10/11 <em>(1 失败)</em></td><td>344.5s</td><td>6.04s / 6.04s</td><td>430,351</td><td><strong>83.97%</strong></td><td>68,987</td><td>8,414</td><td>$0.640</td><td>0</td></tr>
+              <tr><td>OpenCode</td><td><code>openai</code></td><td>10/11 <em>(1 失败)</em></td><td>487.4s</td><td>7.37s / 7.39s</td><td>—</td><td>—</td><td>—</td><td>—</td><td>—</td><td>3</td></tr>
+              <tr><td>Oh My Pi (<code>omp</code>)</td><td><code>openai</code></td><td>6/11 <em>(5 超时)</em></td><td>633.0s</td><td>11.78s / 11.78s</td><td>827,757</td><td>81.66%</td><td>151,782</td><td>6,735</td><td>$1.754</td><td>1</td></tr>
             </tbody>
           </table>
         </div>
