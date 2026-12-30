@@ -17,12 +17,15 @@ import {
   fetchWorkbenchHealth,
   type CodingWorkbenchRuntimeContext,
 } from '../coding-workbench-remote.js';
+import { executeDeclarativeStateHandler } from '../declarative-state.js';
+import type { PluginStateStore } from '../state-store.js';
 import type { InstalledPluginRecord, PluginActionResult } from '../types.js';
 import { safeJsonParse } from './records.js';
 import type { FireWebhook } from './webhook.js';
 
 interface ActionHost {
   db: HostDatabase;
+  stateStore: PluginStateStore;
   bus?: EventBus;
   mcpStore?: McpStore;
   agyRuntime?: AgyRuntimeContext;
@@ -423,11 +426,47 @@ export async function executeAction(
     };
   }
 
+  // Declarative manifest actions (Phase 1C: state.* or openPanel)
+  const declaredAction = actionId
+    ? (plugin.manifest?.actions ?? []).find((a) => a.id === actionId)
+    : undefined;
+  if (declaredAction) {
+    const hasPanelUrl = Boolean(
+      plugin.manifest?.ui?.panelHtml || plugin.manifest?.ui?.entry,
+    );
+    if (declaredAction.handler) {
+      const stateRes = executeDeclarativeStateHandler({
+        db: host.db,
+        stateStore: host.stateStore,
+        plugin,
+        handler: declaredAction.handler,
+        args: payload,
+        userId,
+        agentId,
+      });
+      return {
+        ok: !stateRes.isError,
+        ...(stateRes.code ? { code: stateRes.code } : {}),
+        ...(declaredAction.openPanel && hasPanelUrl
+          ? { openPanelUrl: `/plugin-ui/${encodeURIComponent(pluginId)}/` }
+          : {}),
+        data: stateRes.output,
+      };
+    }
+    if (declaredAction.openPanel && hasPanelUrl) {
+      return {
+        ok: true,
+        openPanelUrl: `/plugin-ui/${encodeURIComponent(pluginId)}/`,
+        data: { pluginId, actionId, agentId },
+      };
+    }
+  }
+
   // Custom / generic plugin action fallback
   const slotMatch = (plugin.manifest?.ui?.slots ?? []).find(
     (s) => (input.slotId && s.id === input.slotId) || (actionId && s.actionId === actionId),
   );
-  const hasPanel = Boolean(plugin.manifest?.ui?.panelHtml);
+  const hasPanel = Boolean(plugin.manifest?.ui?.panelHtml || plugin.manifest?.ui?.entry);
   if (!slotMatch?.widget && !hasPanel) {
     return {
       ok: false,

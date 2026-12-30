@@ -8,6 +8,8 @@ import {
   toggleAgyCaffeinate,
   type AgyRuntimeContext,
 } from '../agy-remote.js';
+import { executeDeclarativeStateHandler } from '../declarative-state.js';
+import type { PluginStateStore } from '../state-store.js';
 import type { PluginTriggerEngine } from '../triggers.js';
 import type { InstalledPluginRecord, PluginToolDef } from '../types.js';
 import type { FireWebhook } from './webhook.js';
@@ -88,6 +90,7 @@ export function findEnabledTool(
 
 interface ToolDispatchHost {
   db: HostDatabase;
+  stateStore: PluginStateStore;
   triggers?: PluginTriggerEngine;
   agyRuntime?: AgyRuntimeContext;
   findEnabledTool(toolName: string): ReturnType<typeof findEnabledTool>;
@@ -197,6 +200,22 @@ export async function dispatchTool(
 
   if (effectiveName.startsWith('plugin_coding_workbench_')) {
     return host.executeCodingWorkbenchTool(match.plugin);
+  }
+
+  if (match.tool.handler) {
+    const stateRes = executeDeclarativeStateHandler({
+      db: host.db,
+      stateStore: host.stateStore,
+      plugin: match.plugin,
+      handler: match.tool.handler,
+      args,
+      userId,
+      agentId,
+    });
+    return {
+      output: stateRes.output,
+      ...(stateRes.isError ? { isError: true } : {}),
+    };
   }
 
   if (process.env.ROKBOT_DEMO_LLM === '1') {

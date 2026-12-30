@@ -235,6 +235,11 @@ A plugin may declare which relative path prefixes it owns, so clients (Android /
 | `POST` | `/local/plugins/marketplace/registries/remove` | Remove a registry |
 | `POST` | `/local/plugins/ui-ticket` | One-time UI ticket for an embedded plugin UI |
 | `PATCH` | `/local/plugins/:id/config` | Update plugin config |
+| `GET` | `/local/plugins/:id/state` | Read/list isolated `plugin_state` (`?scope=user\|agent&agentId=...&key=...&prefix=...`; requires `state:read`/`state:write`) |
+| `PUT` | `/local/plugins/:id/state` / `/:key` | Write isolated `plugin_state` (64 KiB/value, 500 keys & 2 MiB/user/plugin; requires `state:write`) |
+| `DELETE` | `/local/plugins/:id/state/:key` | Delete isolated `plugin_state` (requires `state:write`) |
+
+> **Phase 1C update (#623 / #579):** Isolated `plugin_state`, declarative `state.*` tool/action handlers (`state.get`, `state.list`, `state.set`, `state.delete`, `state.append`, `state.remove_item`), `postMessage` sandboxed iframe bridge (`sandbox="allow-scripts allow-forms"` without `allow-same-origin`), disabled-plugin disk UI 404 guards, and the zero-code `plugins/agent-notes/` example plugin are now available with zero third-party JS executed inside the Host process.
 
 Also available on the admin API (`admin` role + CSRF): `POST /admin/api/host/restart` (graceful Host restart; see the corresponding PR) and `POST /admin/api/updates/apply-host` (download + swap the cloud release, then restart).
 

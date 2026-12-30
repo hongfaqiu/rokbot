@@ -1011,4 +1011,69 @@ export const EXTENDED_KERNEL_TOOL_SPECS: ToolSpec[] = [
       },
     },
   },
+  // First-class Kernel ACP tools (Issue #634 Phase 1)
+  {
+    name: 'acp_list_agents',
+    description: 'List enabled external ACP (Agent Client Protocol) agent profiles configured on this Host and built-in presets.',
+    parameters: {
+      type: 'object',
+      properties: {},
+    },
+  },
+  {
+    name: 'acp_run',
+    description: 'Run a prompt on an external ACP coding agent (e.g. Claude Code, Codex, Gemini CLI, OpenCode, Antigravity) inside a scoped workspace.',
+    parameters: {
+      type: 'object',
+      properties: {
+        profileId: { type: 'string', description: 'Enabled ACP agent profile ID from acp_list_agents.' },
+        prompt: { type: 'string', description: 'Task prompt to send to the ACP agent.' },
+        cwd: { type: 'string', description: 'Optional working directory (must satisfy profile allowedCwds).' },
+        mode: { type: 'string', description: 'Optional ACP session mode ID override.' },
+        model: { type: 'string', description: 'Optional ACP model ID override.' },
+        timeoutMs: { type: 'number', description: 'Optional timeout in milliseconds (default 600000).' },
+        background: { type: 'boolean', description: 'When true, return immediately while the ACP run executes in background.' },
+        sessionId: { type: 'string', description: 'Optional existing ACP sessionId to resume via session/load.' },
+      },
+      required: ['profileId', 'prompt'],
+    },
+  },
+  {
+    name: 'acp_send',
+    description: 'Send a follow-up prompt to an existing ACP run/session owned by this Bot.',
+    parameters: {
+      type: 'object',
+      properties: {
+        runId: { type: 'string', description: 'Existing ACP run ID from acp_run.' },
+        prompt: { type: 'string', description: 'Follow-up prompt to send.' },
+        mode: { type: 'string', description: 'Optional ACP session mode ID override.' },
+        model: { type: 'string', description: 'Optional ACP model ID override.' },
+        timeoutMs: { type: 'number', description: 'Optional timeout in milliseconds (default 600000).' },
+      },
+      required: ['runId', 'prompt'],
+    },
+  },
+  {
+    name: 'acp_status',
+    description: 'Inspect status, streamed result, plan, tool calls, and token usage for one or recent ACP runs.',
+    parameters: {
+      type: 'object',
+      properties: {
+        runId: { type: 'string', description: 'Optional single ACP run ID.' },
+        limit: { type: 'number', description: 'Optional max recent runs to return (default 15, max 50).' },
+      },
+    },
+  },
+  {
+    name: 'acp_cancel',
+    description: 'Cancel a running external ACP agent run.',
+    parameters: {
+      type: 'object',
+      properties: {
+        runId: { type: 'string', description: 'ACP run ID to cancel.' },
+        reason: { type: 'string', description: 'Optional cancellation reason.' },
+      },
+      required: ['runId'],
+    },
+  },
 ];

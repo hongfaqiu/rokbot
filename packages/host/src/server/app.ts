@@ -494,6 +494,28 @@ export class HostServer {
     this.kernel.setMcpQuestionResolutionHook((askId, resolution) => {
       this.mcp.store.resolveQuestion(askId, resolution);
     });
+    const scopedAcpTokens = new Map<string, string>();
+    this.kernel.acpRunner.setMcpConfigProvider(async (userId, agentId) => {
+      if (!this.port) return null;
+      const cacheKey = `${userId}\0${agentId}`;
+      let token = scopedAcpTokens.get(cacheKey);
+      if (!token) {
+        // Never mint or reuse an admin token for a member user's Bot.
+        const created = this.mcp.store.createToken(userId, {
+          name: `ACP Kernel (${agentId})`,
+          clientKind: 'acp',
+          allowedAgentIds: [agentId],
+          expiresInDays: 1,
+        });
+        token = created.token;
+        scopedAcpTokens.set(cacheKey, token);
+      }
+      return {
+        url: `http://127.0.0.1:${this.port}/mcp`,
+        token,
+        name: 'rokbot',
+      };
+    });
     pluginEngine.attachMcpStore(this.mcp.store);
     let cachedHostAcpToken: string | null = null;
     this.workbenchRuntime = createCodingWorkbenchRuntimeContext(opts.dataDir, {
@@ -626,6 +648,10 @@ export class HostServer {
 
   get port(): number {
     return this.lifecycle.port;
+  }
+
+  get acpRegistry() {
+    return this.kernel.acpRegistry;
   }
 
   get url(): string {

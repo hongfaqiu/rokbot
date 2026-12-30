@@ -104,6 +104,7 @@ export async function handleRequest(http: HttpContext, req: IncomingMessage, res
         bus: services.bus,
         router: services.router,
         kernel: services.kernel,
+        acpRegistry: services.kernel.acpRegistry,
         modelOAuth: services.modelOAuth,
         oauthQuota: services.oauthQuota,
         providerPlugins: services.providerPlugins,

@@ -86,3 +86,16 @@ Host（`packages/host/src/plugins/types.ts`）与 Desktop（`desktop/src/main/pl
 - `POST /local/plugins/ui-ticket` — 申请插件 WebUI 一次性票据
 - `POST /local/plugins/marketplace/toggle` — 启用/禁用插件
 - `PATCH /local/plugins/:id/config` — 更新插件配置
+- `GET /local/plugins/:id/state` — 按 `scope=user|agent`（`agent` 需传 `agentId`）读取/列出插件隔离状态 `plugin_state`（需声明 `state:read` 或 `state:write`）
+- `PUT /local/plugins/:id/state` / `PUT /local/plugins/:id/state/:key` — 写入插件隔离状态（单值上限 64 KiB，单用户单插件上限 500 key / 2 MiB，需声明 `state:write`）
+- `DELETE /local/plugins/:id/state/:key` — 删除插件隔离状态（需声明 `state:write`）
+
+## Phase 1C：声明式 `plugin_state` 与零代码 `agent-notes`
+
+在保持 Host 进程零第三方 JS 的前提下，插件平台 v3 Phase 1C 新增：
+
+- 隔离表 `plugin_state(plugin_id, owner_user_id, scope, agent_id, state_key, value_json, byte_size, updated_at_ms)`，卸载插件自动清理。
+- 声明式 `tools[].handler` 与 `actions[].handler` 原语：`state.get`、`state.list`（默认 `readOnlyHint: true`）以及 `state.set`、`state.delete`、`state.append`、`state.remove_item`（强制 `readOnlyHint: false`，第三方插件默认走 `ask` 审批）。
+- 权限 `state:read` / `state:write`（兼容对象格式 `permissions: { state: 'read' | 'write' | true }`），缺权限 fail-closed。
+- 沙箱 iframe `postMessage` 桥接（`rokbot:plugin:request` / `rokbot:plugin:response`），第三方抽屉 iframe 使用 `sandbox="allow-scripts allow-forms"`（无 `allow-same-origin`），父窗口严格校验 `event.source` 并强制绑定 `pluginId`。
+- 零代码参考示例：`plugins/agent-notes/`（`apiVersion: 3`，纯声明式清单 + 沙箱 UI）。

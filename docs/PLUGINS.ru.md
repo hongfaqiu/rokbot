@@ -273,3 +273,13 @@ curl -X POST "$HOST/local/plugins/custom" -H "Authorization: Bearer $TOKEN" -H '
 **Почему имя плагина в админке по-китайски?**
 
 `name` / `description` — i18n-объекты (`{ zh, en }`), админка берёт `zh` первым. Для одноязычного плагина используйте простую строку.
+
+---
+
+## Phase 1C (`#623` / `#579`): декларативный `plugin_state` и `agent-notes`
+
+Без выполнения стороннего JS внутри процесса Host добавлены:
+- изолированная таблица `plugin_state` (CRUD через `/local/plugins/:id/state`, права `state:read` / `state:write`, квоты 64 KiB / 500 ключей / 2 MiB на пару пользователь+плагин);
+- декларативные обработчики `tools[].handler` и `actions[].handler` (`state.get`, `state.list`, `state.set`, `state.delete`, `state.append`, `state.remove_item`);
+- `postMessage`-мост для sandboxed iframe (`sandbox="allow-scripts allow-forms"` без `allow-same-origin`);
+- пример плагина без серверного JS: `plugins/agent-notes/`.

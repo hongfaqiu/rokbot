@@ -79,7 +79,13 @@ export function mapPluginRow(row: Record<string, unknown>): InstalledPluginRecor
   const permissions = manifest?.permissions ?? capabilities;
   const hasUi =
     Boolean(row.has_ui) ||
-    Boolean(manifest?.ui?.panelHtml || manifest?.ui?.slots?.length || (manifest?.ui?.themeTokens && Object.keys(manifest.ui.themeTokens).length > 0));
+    Boolean(
+      manifest?.ui?.panelHtml ||
+        manifest?.ui?.entry ||
+        manifest?.ui?.workbenchTabs?.length ||
+        manifest?.ui?.slots?.length ||
+        (manifest?.ui?.themeTokens && Object.keys(manifest.ui.themeTokens).length > 0),
+    );
 
   return {
     id,

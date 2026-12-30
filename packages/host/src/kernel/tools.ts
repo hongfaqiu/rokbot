@@ -56,6 +56,7 @@ import { execWebMediaCommsTool } from './tools/exec-web-media-comms.js';
 import { execContentSubagentsTool } from './tools/exec-content-subagents.js';
 import { execBoxCuaTool } from './tools/exec-box-cua.js';
 import { execPdfBrowserPluginsTool } from './tools/exec-pdf-browser-plugins.js';
+import { execAcpTool } from './tools/exec-acp.js';
 
 export {
   ALWAYS_ALLOW_TTL_MS,
@@ -90,6 +91,7 @@ const TOOL_EXECUTORS = [
   execContentSubagentsTool,
   execBoxCuaTool,
   execPdfBrowserPluginsTool,
+  execAcpTool,
 ];
 
 export class ToolRunner implements ToolRunnerAccess {
