@@ -175,8 +175,6 @@ public class Storage {
     public static synchronized String getToken(Context context) {
         String raw = prefs(context).getString("token", null);
         if (raw == null || raw.isEmpty()) {
-            sCachedTokenCiphertext = null;
-            sCachedTokenPlaintext = null;
             return null;
         }
         if (raw.equals(sCachedTokenCiphertext) && sCachedTokenPlaintext != null) {

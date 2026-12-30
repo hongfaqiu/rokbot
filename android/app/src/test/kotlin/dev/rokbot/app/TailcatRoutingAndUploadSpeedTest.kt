@@ -3,6 +3,7 @@ package dev.rokbot.app
 import android.content.Context
 import android.util.Base64
 import androidx.test.core.app.ApplicationProvider
+import dev.rokbot.app.RokBotApp
 import dev.rokbot.app.data.remote.HostApiService
 import dev.rokbot.app.data.remote.StreamRequestSpec
 import dev.rokbot.nativeapp.GatewayEndpointRouter
@@ -43,6 +44,7 @@ class TailcatRoutingAndUploadSpeedTest {
     @Before
     fun setUp() {
         context = ApplicationProvider.getApplicationContext()
+        runCatching { (context as? RokBotApp)?.eventStream?.stop() }
         context.getSharedPreferences("dev.rokbot.nativeapp.prefs", Context.MODE_PRIVATE).edit().clear().commit()
         context.getSharedPreferences("rokbot_native", Context.MODE_PRIVATE).edit().clear().commit()
         resetCachedToken()
@@ -52,6 +54,7 @@ class TailcatRoutingAndUploadSpeedTest {
 
     @After
     fun tearDown() {
+        runCatching { (context as? RokBotApp)?.eventStream?.stop() }
         Storage.clearCredentials(context)
         resetCachedToken()
         TailcatManager.get().clearFallback()
@@ -296,20 +299,24 @@ class TailcatRoutingAndUploadSpeedTest {
     }
 
     @Test
-    fun `uploadAttachmentChunked reports monotonic progress and does not replay legacy committing chunk after headers sent`() = runBlocking {
+    fun `uploadAttachmentChunked reports monotonic progress across concurrent binary workers`() = runBlocking {
         val totalSize = 6 * 1024 * 1024
         val payload = ByteArray(totalSize) { 0x33 }
         val progressSamples = Collections.synchronizedList(mutableListOf<Float>())
 
         val binaryServer = MockWebServer()
-        val binaryChunks = ConcurrentHashMap<Long, ByteArray>()
+        val binaryChunks = HashMap<Long, ByteArray>()
+        val chunkLock = Any()
         binaryServer.dispatcher = object : Dispatcher() {
             override fun dispatch(request: RecordedRequest): MockResponse {
                 val url = request.requestUrl ?: return MockResponse().setResponseCode(404)
                 if (url.encodedPath == "/local/attachments/upload") {
                     val offset = url.queryParameter("offset")?.toLongOrNull() ?: 0L
-                    binaryChunks[offset] = request.body.readByteArray()
-                    val done = binaryChunks.values.sumOf { it.size }
+                    val bodyBytes = request.body.readByteArray()
+                    val done = synchronized(chunkLock) {
+                        binaryChunks[offset] = bodyBytes
+                        binaryChunks.values.sumOf { it.size }
+                    }
                     val body = if (done >= totalSize) """{"committedPath":"/tmp/mono.bin"}""" else "{}"
                     return MockResponse().setResponseCode(200).setBody(body)
                 }
@@ -332,16 +339,22 @@ class TailcatRoutingAndUploadSpeedTest {
                 streamProvider = { ByteArrayInputStream(payload) },
                 onProgress = { progressSamples.add(it) }
             )
-            assertEquals("/tmp/mono.bin", committed)
-            assertEquals(3, progressSamples.size)
+            assertEquals("committedPath mismatch", "/tmp/mono.bin", committed)
+            assertEquals("progress sample count mismatch: $progressSamples", 3, progressSamples.size)
             for (i in 1 until progressSamples.size) {
-                assertTrue(progressSamples[i] >= progressSamples[i - 1])
+                assertTrue(
+                    "progress decreased at index $i: $progressSamples",
+                    progressSamples[i] >= progressSamples[i - 1]
+                )
             }
-            assertEquals(1f, progressSamples.last(), 0.001f)
+            assertEquals("final progress mismatch: $progressSamples", 1f, progressSamples.last(), 0.001f)
         } finally {
             binaryServer.shutdown()
         }
+    }
 
+    @Test
+    fun `uploadAttachmentChunked does not replay non-idempotent single-chunk upload after drop`() = runBlocking {
         // Single-chunk binary upload against a Host WITHOUT X-RokBot-Upload-Idempotent: 1
         // dropping after request receipt must NOT replay even with a recoverable route.
         val smallPayload = ByteArray(1024) { 0x44 }
@@ -376,11 +389,14 @@ class TailcatRoutingAndUploadSpeedTest {
             } catch (_: IOException) {
                 // expected
             }
-            assertEquals(1, nonIdempotentCalls.get())
+            assertEquals("non-idempotent single chunk call count", 1, nonIdempotentCalls.get())
         } finally {
             nonIdempotentServer.shutdown()
         }
+    }
 
+    @Test
+    fun `uploadAttachmentChunked does not replay non-idempotent parallel chunk after drop`() = runBlocking {
         // Parallel binary chunk against a Host WITHOUT X-RokBot-Upload-Idempotent: 1 must also NOT replay
         // once sent, because any out-of-order chunk can complete the upload.
         val threeChunkPayload = ByteArray(5 * 1024 * 1024) { 0x55 }
@@ -420,14 +436,19 @@ class TailcatRoutingAndUploadSpeedTest {
             } catch (_: IOException) {
                 // expected
             }
-            assertEquals(1, parallelNoIdemChunk1Calls.get())
+            assertEquals("non-idempotent parallel chunk1 call count", 1, parallelNoIdemChunk1Calls.get())
         } finally {
             parallelNoIdemServer.shutdown()
         }
+    }
 
+    @Test
+    fun `uploadAttachmentChunked replays idempotent parallel chunk safely when header advertised`() = runBlocking {
         // Binary chunk against a Host WITH X-RokBot-Upload-Idempotent: 1 CAN safely replay after drop.
+        val threeChunkPayload = ByteArray(5 * 1024 * 1024) { 0x55 }
         val idempotentChunk1Calls = AtomicInteger(0)
-        val idempotentReceived = ConcurrentHashMap<Long, ByteArray>()
+        val idempotentReceived = HashMap<Long, ByteArray>()
+        val idemLock = Any()
         val idempotentServer = MockWebServer()
         idempotentServer.dispatcher = object : Dispatcher() {
             override fun dispatch(request: RecordedRequest): MockResponse {
@@ -437,8 +458,11 @@ class TailcatRoutingAndUploadSpeedTest {
                     if (off == 2L * 1024 * 1024 && idempotentChunk1Calls.incrementAndGet() == 1) {
                         return MockResponse().setSocketPolicy(SocketPolicy.DISCONNECT_AFTER_REQUEST)
                     }
-                    idempotentReceived[off] = request.body.readByteArray()
-                    val done = idempotentReceived.values.sumOf { it.size }
+                    val bodyBytes = request.body.readByteArray()
+                    val done = synchronized(idemLock) {
+                        idempotentReceived[off] = bodyBytes
+                        idempotentReceived.values.sumOf { it.size }
+                    }
                     val body = if (done >= threeChunkPayload.size) """{"committedPath":"/tmp/idem.bin"}""" else "{}"
                     return MockResponse()
                         .setResponseCode(200)
@@ -460,8 +484,8 @@ class TailcatRoutingAndUploadSpeedTest {
                 streamProvider = { ByteArrayInputStream(threeChunkPayload) },
                 onProgress = {}
             )
-            assertEquals("/tmp/idem.bin", committed)
-            assertEquals(2, idempotentChunk1Calls.get())
+            assertEquals("idempotent committedPath", "/tmp/idem.bin", committed)
+            assertEquals("idempotent chunk1 call count", 2, idempotentChunk1Calls.get())
         } finally {
             idempotentServer.shutdown()
         }

@@ -1476,18 +1476,18 @@ class HostApiService(
             ""
         }
 
-        fun isOriginalAccountActive(): Boolean {
-            if (gatewayUrlProvider != null) return true
-            if (Storage.getToken(context) != token) return false
+        fun accountMismatchReason(): String? {
+            if (gatewayUrlProvider != null) return null
+            if (Storage.getToken(context) != token) return "token-mismatch"
             val curDeviceId = Storage.getDeviceId(context)?.trim().orEmpty()
-            if (startDeviceId.isNotEmpty() && curDeviceId != startDeviceId) return false
+            if (startDeviceId.isNotEmpty() && curDeviceId != startDeviceId) return "device-mismatch"
             val curDirect = Storage.getDirectFallbackUrl(context)?.trim()?.trimEnd('/').orEmpty()
             if (startDirectFallback.isNotEmpty() && curDirect.isNotEmpty() &&
                 !curDirect.equals(startDirectFallback, ignoreCase = true)
             ) {
-                return false
+                return "direct-url-mismatch"
             }
-            return true
+            return null
         }
 
         val (primaryBase, fallbackBase) = resolveTransferGatewayUrls()
@@ -1527,7 +1527,7 @@ class HostApiService(
         var usedDirectFallback = false
 
         suspend fun recoverUploadBase(failedBase: String): String? = baseMutex.withLock {
-            if (!isOriginalAccountActive()) {
+            if (accountMismatchReason() != null) {
                 return@withLock null
             }
             val cleanFailed = failedBase.trimEnd('/')
@@ -1545,7 +1545,7 @@ class HostApiService(
                 return@withLock null
             }
             val recovered = recoverTransportAndRefreshGateway(cleanFailed)?.trimEnd('/')
-            if (!isOriginalAccountActive()) {
+            if (accountMismatchReason() != null) {
                 return@withLock null
             }
             if (!recovered.isNullOrBlank()) {
@@ -1562,8 +1562,8 @@ class HostApiService(
         ): UploadChunkResponse {
             val isCommittingSequentialChunk = chunkOffset + slice.size >= totalSize
             for (attempt in 0..1) {
-                if (!isOriginalAccountActive()) {
-                    throw IOException("Active account changed during upload")
+                accountMismatchReason()?.let { reason ->
+                    throw IOException("Active account changed during upload ($reason)")
                 }
                 val useBase = baseMutex.withLock { activeBase.trimEnd('/') }
                 val sentFlag = AtomicBoolean(false)
