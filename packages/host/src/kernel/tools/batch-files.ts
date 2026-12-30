@@ -153,17 +153,194 @@ interface Context {
   opts?: ToolExecOpts;
 }
 
+const READ_FILES_GLOB_RE = /[*?]/;
+const GLOB_SKIP_DIRS = new Set(['.git', 'node_modules', 'dist', '.next']);
+const MAX_GLOB_DIRS = 64;
+const MAX_GLOB_ENTRIES = 2000;
+const GLOB_YIELD_INTERVAL = 16;
+
+function globPatternToRegExp(glob: string): RegExp {
+  let out = '^';
+  for (let i = 0; i < glob.length; i++) {
+    const ch = glob[i]!;
+    if (ch === '*') {
+      if (glob[i + 1] === '*') {
+        if (glob[i + 2] === '/') {
+          out += '(?:[^/]+/)*';
+          i += 2;
+        } else {
+          out += '.*';
+          i += 1;
+        }
+      } else {
+        out += '[^/]*';
+      }
+    } else if (ch === '?') {
+      out += '[^/]';
+    } else {
+      out += ch.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    }
+  }
+  out += '$';
+  return new RegExp(out);
+}
+
+async function expandWorkspaceGlob(
+  client: HostLocalBoxClient,
+  rawPattern: string,
+  secrets: readonly string[],
+  limit: number,
+  opts?: ToolExecOpts,
+): Promise<{ matches: string[]; truncated: boolean }> {
+  const normalized = rawPattern.replace(/\\/g, '/');
+  if (normalized.split('/').includes('..') || detectHostSecretScanCommand(`cat ${normalized}`).blocked ||
+      /(?:^|\/)(?:\.env(?:\.[^/]*)?|\.ssh|\.aws|\.npmrc|\.vault-key|\.netrc)(?:\/|$)/i.test(normalized)) {
+    throw new BatchError('Workspace path forbidden');
+  }
+  let outputPrefix = '';
+  let relPattern = normalized;
+  if (normalized.startsWith('/workspace/')) {
+    outputPrefix = '/workspace/';
+    relPattern = normalized.slice('/workspace/'.length);
+  } else if (path.isAbsolute(normalized)) {
+    const rootWithSep = client.workspaceRealRoot.endsWith(path.sep)
+      ? client.workspaceRealRoot
+      : `${client.workspaceRealRoot}${path.sep}`;
+    if (!normalized.startsWith(rootWithSep)) {
+      throw new BatchError('Workspace path forbidden');
+    }
+    outputPrefix = rootWithSep;
+    relPattern = normalized.slice(rootWithSep.length);
+  }
+  relPattern = relPattern.replace(/^\.\//, '').replace(/\/+$/, '');
+  if (!relPattern) return { matches: [], truncated: false };
+
+  const parts = relPattern.split('/');
+  const firstGlobIdx = parts.findIndex((seg) => READ_FILES_GLOB_RE.test(seg));
+  const prefixParts = firstGlobIdx > 0 ? parts.slice(0, firstGlobIdx) : [];
+  const subSegments = firstGlobIdx >= 0 ? parts.slice(firstGlobIdx) : parts;
+  const subPattern = subSegments.join('/');
+  const re = globPatternToRegExp(subPattern);
+  const recursive = subPattern.includes('**');
+  const segmentRes = !recursive ? subSegments.map(globPatternToRegExp) : null;
+  const maxDepth = recursive ? 8 : Math.max(1, subSegments.length);
+  const startRel = prefixParts.join('/');
+  const matches: string[] = [];
+  const queue: Array<{ rel: string; depth: number }> = [{ rel: startRel, depth: 0 }];
+  let visitedDirs = 0;
+  let visitedEntries = 0;
+  let truncated = false;
+
+  while (queue.length > 0 && matches.length < limit) {
+    opts?.signal?.throwIfAborted();
+    if (visitedDirs >= MAX_GLOB_DIRS || visitedEntries >= MAX_GLOB_ENTRIES) {
+      truncated = true;
+      break;
+    }
+    const { rel, depth } = queue.shift()!;
+    visitedDirs += 1;
+    if (visitedDirs % GLOB_YIELD_INTERVAL === 0) {
+      await new Promise<void>((r) => setImmediate(r));
+      opts?.signal?.throwIfAborted();
+    }
+    let listed: Record<string, unknown>;
+    try {
+      listed = await client.listFiles(rel ? rel : '.', false);
+    } catch {
+      continue;
+    }
+    const entries = Array.isArray(listed.entries) ? listed.entries : [];
+    for (const rawEntry of entries) {
+      if (matches.length >= limit) break;
+      if (visitedEntries >= MAX_GLOB_ENTRIES) {
+        truncated = true;
+        break;
+      }
+      visitedEntries += 1;
+      if (!rawEntry || typeof rawEntry !== 'object') continue;
+      const entry = rawEntry as { name?: unknown; type?: unknown };
+      const entryName = typeof entry.name === 'string' ? entry.name : '';
+      if (!entryName) continue;
+      const childRel = rel ? `${rel}/${entryName}` : entryName;
+      const subRel = startRel ? childRel.slice(startRel.length + 1) : childRel;
+      if (entry.type === 'file') {
+        if (!re.test(subRel)) continue;
+        const formatted = `${outputPrefix}${childRel}`;
+        try {
+          assertSafeText(formatted, secrets);
+          workspacePath(client, formatted);
+          matches.push(formatted);
+        } catch {
+          // skip blocked/unsafe files
+        }
+      } else if (entry.type === 'dir') {
+        if (GLOB_SKIP_DIRS.has(entryName)) continue;
+        if (depth + 1 >= maxDepth) {
+          if (recursive) truncated = true;
+          continue;
+        }
+        if (segmentRes && depth < segmentRes.length - 1 && !segmentRes[depth]!.test(entryName)) {
+          continue;
+        }
+        queue.push({ rel: childRel, depth: depth + 1 });
+      }
+    }
+  }
+  matches.sort((a, b) => a.localeCompare(b));
+  return { matches: matches.slice(0, limit), truncated: truncated || matches.length > limit };
+}
+
 async function readFiles({ runner, client, agent, secrets, opts }: Context, paths: unknown[]) {
   const { fsGuard, toolSpills } = runner.getHooks();
+  const names: Array<{ name: string; error?: string }> = [];
+  let truncatedByCap = false;
+  for (const raw of paths) {
+    let checked = '';
+    try {
+      checked = checkedName(raw, secrets);
+    } catch {
+      names.push({ name: '' });
+      continue;
+    }
+    if (READ_FILES_GLOB_RE.test(checked)) {
+      const capLeft = MAX_FILES - names.length;
+      if (capLeft <= 0) {
+        truncatedByCap = true;
+        break;
+      }
+      try {
+        const expanded = await expandWorkspaceGlob(client, checked, secrets, capLeft + 1, opts);
+        if (expanded.truncated) truncatedByCap = true;
+        if (expanded.matches.length === 0) {
+          names.push({
+            name: checked,
+            error: expanded.truncated ? 'Glob search truncated before matching files' : 'No matching files',
+          });
+        } else {
+          if (expanded.matches.length > capLeft) truncatedByCap = true;
+          for (const hit of expanded.matches.slice(0, capLeft)) {
+            names.push({ name: hit });
+          }
+        }
+      } catch (err) {
+        names.push({ name: checked, error: failure(err) });
+      }
+    } else {
+      if (names.length >= MAX_FILES) {
+        truncatedByCap = true;
+        break;
+      }
+      names.push({ name: checked });
+    }
+  }
   // Reserve all names and metadata first, including errors for invalid paths.
-  const names = paths.map((raw) => {
-    try { return checkedName(raw, secrets); } catch { return ''; }
-  });
-  let remaining = OUTPUT_BYTES - Buffer.byteLength(JSON.stringify(names)) - 256 * names.length - 32;
+  let remaining = OUTPUT_BYTES - Buffer.byteLength(JSON.stringify(names.map((n) => n.name))) - 256 * names.length - 32;
   const files = [];
-  for (const name of names) {
+  for (const item of names) {
+    const name = item.name;
     opts?.signal?.throwIfAborted();
     try {
+      if (item.error) throw new BatchError(item.error);
       if (!name) throw new BatchError('Invalid or sensitive file path');
       const target = workspacePath(client, name);
       const state = await readState(client, target, READ_BYTES);
@@ -185,7 +362,7 @@ async function readFiles({ runner, client, agent, secrets, opts }: Context, path
       files.push({ path: name, ok: false, error: failure(err), bytes: 0, truncated: false });
     }
   }
-  return { output: { files }, isError: files.every((f) => !f.ok) };
+  return { output: { files, ...(truncatedByCap ? { truncated: true } : {}) }, isError: files.every((f) => !f.ok) };
 }
 
 interface StagedFile {

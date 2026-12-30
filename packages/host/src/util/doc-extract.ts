@@ -531,14 +531,234 @@ function readBalancedPdfLiteral(src: string, openParenIdx: number): { literal: s
   return { literal: src.slice(openParenIdx + 1, pos - 1), nextIdx: pos };
 }
 
-function collectPdfTextOperatorsFromBlock(block: string, out: string[]): void {
-  // Preserve exact reading order across nested `((...)) Tj`, `[...] TJ`, and inline `%` comments
+interface PdfToUnicodeCMap {
+  map: Map<string, string>;
+  codeLens: number[];
+}
+
+type FontMap = Map<string, number>;
+interface FontScope {
+  id: number;
+  key: string;
+  own: FontMap;
+  parent: FontScope | null;
+}
+
+const MAX_CMAP_RANGE = 4096;
+const MAX_CMAP_ENTRIES = 16_384;
+
+function decodePdfUtf16BeHex(hexRaw: string): string {
+  const hex = hexRaw.replace(/\s+/g, '');
+  if (!hex || hex.length % 2 !== 0) return '';
+  if (hex.length === 2) {
+    const code = parseInt(hex, 16);
+    return Number.isFinite(code) && code !== 0 ? String.fromCharCode(code) : '';
+  }
+  const padded = hex.length % 4 === 0 ? hex : `00${hex}`;
+  let out = '';
+  for (let i = 0; i + 4 <= padded.length; i += 4) {
+    const u = parseInt(padded.slice(i, i + 4), 16);
+    if (!Number.isFinite(u) || u === 0) continue;
+    if (u >= 0xd800 && u <= 0xdbff && i + 8 <= padded.length) {
+      const low = parseInt(padded.slice(i + 4, i + 8), 16);
+      if (low >= 0xdc00 && low <= 0xdfff) {
+        const cp = 0x10000 + ((u - 0xd800) << 10) + (low - 0xdc00);
+        out += String.fromCodePoint(cp);
+        i += 4;
+        continue;
+      }
+    }
+    out += String.fromCharCode(u);
+  }
+  return out;
+}
+
+function parsePdfToUnicodeCMap(cmapText: string): PdfToUnicodeCMap | null {
+  const map = new Map<string, string>();
+  const codeLenSet = new Set<number>();
+
+  const csRe = /begincodespacerange\b([\s\S]*?)endcodespacerange/g;
+  let m: RegExpExecArray | null;
+  while ((m = csRe.exec(cmapText)) !== null) {
+    const pairRe = /<([0-9a-fA-F]+)>\s*<([0-9a-fA-F]+)>/g;
+    let pm: RegExpExecArray | null;
+    while ((pm = pairRe.exec(m[1]!)) !== null) {
+      const byteLen = Math.ceil(pm[1]!.length / 2);
+      if (byteLen >= 1 && byteLen <= 4) codeLenSet.add(byteLen);
+    }
+  }
+
+  const bfCharRe = /beginbfchar\b([\s\S]*?)endbfchar/g;
+  while ((m = bfCharRe.exec(cmapText)) !== null && map.size < MAX_CMAP_ENTRIES) {
+    const pairRe = /<([0-9a-fA-F]+)>\s*<([0-9a-fA-F]+)>/g;
+    let pm: RegExpExecArray | null;
+    while ((pm = pairRe.exec(m[1]!)) !== null && map.size < MAX_CMAP_ENTRIES) {
+      const src = pm[1]!.toUpperCase();
+      const dst = decodePdfUtf16BeHex(pm[2]!);
+      if (dst) {
+        map.set(src, dst);
+        const byteLen = Math.ceil(src.length / 2);
+        if (byteLen >= 1 && byteLen <= 4) codeLenSet.add(byteLen);
+      }
+    }
+  }
+
+  const bfRangeRe = /beginbfrange\b([\s\S]*?)endbfrange/g;
+  while ((m = bfRangeRe.exec(cmapText)) !== null && map.size < MAX_CMAP_ENTRIES) {
+    const body = m[1]!;
+    const entryRe = /<([0-9a-fA-F]+)>\s*<([0-9a-fA-F]+)>\s*(?:\[([\s\S]*?)\]|<([0-9a-fA-F]+)>)/g;
+    let em: RegExpExecArray | null;
+    while ((em = entryRe.exec(body)) !== null && map.size < MAX_CMAP_ENTRIES) {
+      const loHex = em[1]!.toUpperCase();
+      const hiHex = em[2]!.toUpperCase();
+      const hexWidth = loHex.length;
+      const byteLen = Math.ceil(hexWidth / 2);
+      if (byteLen < 1 || byteLen > 4) continue;
+      const lo = parseInt(loHex, 16);
+      const hi = parseInt(hiHex, 16);
+      if (!Number.isFinite(lo) || !Number.isFinite(hi) || hi < lo) continue;
+      const count = Math.min(hi - lo + 1, MAX_CMAP_RANGE);
+      codeLenSet.add(byteLen);
+      if (em[3] !== undefined) {
+        const arrRe = /<([0-9a-fA-F]+)>/g;
+        let am: RegExpExecArray | null;
+        let offset = 0;
+        while ((am = arrRe.exec(em[3])) !== null && offset < count && map.size < MAX_CMAP_ENTRIES) {
+          const dst = decodePdfUtf16BeHex(am[1]!);
+          if (dst) {
+            const key = (lo + offset).toString(16).toUpperCase().padStart(hexWidth, '0');
+            map.set(key, dst);
+          }
+          offset += 1;
+        }
+      } else if (em[4] !== undefined) {
+        const dstStartHex = em[4]!.toUpperCase();
+        const dstStart = parseInt(dstStartHex, 16);
+        const dstWidth = Math.max(4, dstStartHex.length);
+        if (!Number.isFinite(dstStart)) continue;
+        for (let offset = 0; offset < count && map.size < MAX_CMAP_ENTRIES; offset++) {
+          const key = (lo + offset).toString(16).toUpperCase().padStart(hexWidth, '0');
+          const dstHex = (dstStart + offset).toString(16).toUpperCase().padStart(dstWidth, '0');
+          const dst = decodePdfUtf16BeHex(dstHex);
+          if (dst) map.set(key, dst);
+        }
+      }
+    }
+  }
+
+  if (map.size === 0) return null;
+  const codeLens = codeLenSet.size > 0 ? [...codeLenSet].sort((a, b) => b - a) : [2, 1];
+  return { map, codeLens };
+}
+
+function decodePdfHexString(hexRaw: string, cmap: PdfToUnicodeCMap | null): string {
+  let hex = hexRaw.replace(/\s+/g, '').toUpperCase();
+  if (!hex || /[^0-9A-F]/.test(hex)) return '';
+  if (hex.length % 2 === 1) hex += '0';
+  if (cmap) {
+    let out = '';
+    let i = 0;
+    while (i < hex.length) {
+      let matched = false;
+      for (const byteLen of cmap.codeLens) {
+        const step = byteLen * 2;
+        if (i + step <= hex.length) {
+          const mapped = cmap.map.get(hex.slice(i, i + step));
+          if (mapped !== undefined) {
+            out += mapped;
+            i += step;
+            matched = true;
+            break;
+          }
+        }
+      }
+      if (!matched) {
+        const fallbackStep = Math.min(cmap.codeLens[cmap.codeLens.length - 1]! * 2, hex.length - i);
+        i += Math.max(2, fallbackStep);
+      }
+    }
+    return out;
+  }
+  if (hex.startsWith('FEFF')) {
+    return decodePdfUtf16BeHex(hex.slice(4));
+  }
+  let out = '';
+  for (let i = 0; i + 2 <= hex.length; i += 2) {
+    const code = parseInt(hex.slice(i, i + 2), 16);
+    if (Number.isFinite(code) && code !== 0) out += decodeWinAnsiCode(code);
+  }
+  return out;
+}
+
+function lookupFontScope(scope: FontScope | null, name: string): number | null {
+  for (let cur = scope; cur !== null; cur = cur.parent) {
+    if (cur.own.has(name)) return cur.own.get(name) ?? null;
+  }
+  return null;
+}
+
+interface PdfTextFontContext {
+  currentFont?: string;
+  getCMap: (fontName: string) => PdfToUnicodeCMap | null;
+}
+
+function collectPdfTextOperatorsFromBlock(block: string, out: string[], fontCtx?: PdfTextFontContext): void {
+  // Preserve exact reading order across nested `((...)) Tj`, `<hex> Tj`, `[...] TJ`, `/Font size Tf`, and inline `%` comments
   const n = block.length;
   let i = 0;
+  const isOpBoundary = (pos: number) =>
+    pos >= n || block.charCodeAt(pos) <= 0x20 || block[pos] === '/' || block[pos] === '(' || block[pos] === '[' || block[pos] === '<' || block[pos] === '%';
+  const activeCMap = () => (fontCtx?.currentFont ? fontCtx.getCMap(fontCtx.currentFont) : null);
   while (i < n) {
     const c = block.charCodeAt(i);
     if (c === 0x25 /* % */) {
       while (i < n && block.charCodeAt(i) !== 0x0a && block.charCodeAt(i) !== 0x0d) i++;
+      continue;
+    }
+    if (c === 0x2f /* / */ && fontCtx) {
+      let nameEnd = i + 1;
+      while (nameEnd < n) {
+        const nc = block.charCodeAt(nameEnd);
+        if (nc <= 0x20 || nc === 0x28 || nc === 0x29 || nc === 0x3c || nc === 0x3e || nc === 0x5b || nc === 0x5d || nc === 0x7b || nc === 0x7d || nc === 0x2f || nc === 0x25) break;
+        nameEnd++;
+      }
+      if (nameEnd > i + 1) {
+        let p = skipPdfInlineWsAndComments(block, nameEnd);
+        const numStart = p;
+        while (p < n) {
+          const dc = block.charCodeAt(p);
+          if ((dc >= 0x30 && dc <= 0x39) || dc === 0x2e || dc === 0x2d || dc === 0x2b) p++;
+          else break;
+        }
+        if (p > numStart) {
+          p = skipPdfInlineWsAndComments(block, p);
+          if (block.startsWith('Tf', p) && isOpBoundary(p + 2)) {
+            fontCtx.currentFont = decodePdfName(block.slice(i + 1, nameEnd));
+            i = p + 2;
+            continue;
+          }
+        }
+      }
+      i = nameEnd;
+      continue;
+    }
+    if (c === 0x3c /* < */ && i + 1 < n && block.charCodeAt(i + 1) !== 0x3c) {
+      const gt = block.indexOf('>', i + 1);
+      if (gt < 0) {
+        i++;
+        continue;
+      }
+      const p = skipPdfInlineWsAndComments(block, gt + 1);
+      if (block.startsWith('Tj', p) && isOpBoundary(p + 2)) {
+        const decoded = decodePdfHexString(block.slice(i + 1, gt), activeCMap());
+        if (decoded && !hasInvalidExtractedControlChars(decoded)) {
+          const t = decoded.trim();
+          if (t) out.push(t);
+        }
+        i = p + 2;
+        continue;
+      }
+      i = gt + 1;
       continue;
     }
     if (c === 0x28 /* ( */) {
@@ -548,7 +768,7 @@ function collectPdfTextOperatorsFromBlock(block: string, out: string[]): void {
         continue;
       }
       const p = skipPdfInlineWsAndComments(block, lit.nextIdx);
-      if (block.startsWith('Tj', p) && (p + 2 >= n || block.charCodeAt(p + 2) <= 0x20 || block[p + 2] === '/' || block[p + 2] === '(' || block[p + 2] === '[' || block[p + 2] === '%')) {
+      if (block.startsWith('Tj', p) && isOpBoundary(p + 2)) {
         const raw = unescapePdfLiteral(lit.literal);
         if (raw && !hasInvalidExtractedControlChars(raw)) {
           const t = raw.trim();
@@ -573,6 +793,19 @@ function collectPdfTextOperatorsFromBlock(block: string, out: string[]): void {
           p++;
           break;
         }
+        if (ac === 0x3c /* < */ && p + 1 < n && block.charCodeAt(p + 1) !== 0x3c) {
+          const gt = block.indexOf('>', p + 1);
+          if (gt < 0) {
+            p++;
+            continue;
+          }
+          const decoded = decodePdfHexString(block.slice(p + 1, gt), activeCMap());
+          if (decoded && !hasInvalidExtractedControlChars(decoded)) {
+            pieces.push(decoded);
+          }
+          p = gt + 1;
+          continue;
+        }
         if (ac === 0x28 /* ( */) {
           const lit = readBalancedPdfLiteral(block, p);
           if (!lit) {
@@ -589,7 +822,7 @@ function collectPdfTextOperatorsFromBlock(block: string, out: string[]): void {
         p++;
       }
       p = skipPdfInlineWsAndComments(block, p);
-      if (block.startsWith('TJ', p) && (p + 2 >= n || block.charCodeAt(p + 2) <= 0x20 || block[p + 2] === '/' || block[p + 2] === '(' || block[p + 2] === '[' || block[p + 2] === '%')) {
+      if (block.startsWith('TJ', p) && isOpBoundary(p + 2)) {
         const joined = pieces.join('').trim();
         if (joined) out.push(joined);
         i = p + 2;
@@ -923,11 +1156,13 @@ function collectLogicalStreamOrder(
   trailerRoots: ReadonlyArray<{ pos: number; catalogId: number }>,
   budget: PdfInflateBudget,
 ): {
-  orderedEntries: Array<{ streamIdx: number; xObjScope: XObjScope | null; pageId: number }>;
+  orderedEntries: Array<{ streamIdx: number; xObjScope: XObjScope | null; fontScope: FontScope | null; pageId: number }>;
   byObjNum: Map<number, number[]>;
+  objHeaderByNum: Map<number, string>;
   supersededStreams: Uint8Array;
   isFormStream: Uint8Array;
   getFormXObjScope: (formIdx: number, parentScope: XObjScope | null) => XObjScope | null;
+  getFormFontScope: (formIdx: number, parentScope: FontScope | null) => FontScope | null;
 } {
   // Build single authoritative latest-revision map across BOTH top-level objects and compressed /ObjStm containers
   const latestDefStartByObjNum = new Map<number, number>();
@@ -1068,13 +1303,96 @@ function collectLogicalStreamOrder(
   });
 
   const visitedStreams = new Uint8Array(parsedStreams.length);
-  const orderedEntries: Array<{ streamIdx: number; xObjScope: XObjScope | null; pageId: number }> = [];
-  // Cache immutable XObject maps by referenced object ID OR scope-independent ownerTag (NOT ancestor invocation chains)
+  const orderedEntries: Array<{ streamIdx: number; xObjScope: XObjScope | null; fontScope: FontScope | null; pageId: number }> = [];
+  // Cache immutable XObject/Font maps by referenced object ID OR scope-independent ownerTag (NOT ancestor invocation chains)
   const xObjMapByObjId = new Map<number, XObjMap | null>();
   const resXObjMapByObjId = new Map<number, XObjMap | null>();
   const ownXObjMapByOwnerTag = new Map<string, XObjMap | null>();
   const chainedScopeCache = new Map<string, XObjScope>();
+  const fontMapByObjId = new Map<number, FontMap | null>();
+  const resFontMapByObjId = new Map<number, FontMap | null>();
+  const ownFontMapByOwnerTag = new Map<string, FontMap | null>();
+  const chainedFontScopeCache = new Map<string, FontScope>();
   let nextScopeId = 1;
+  let nextFontScopeId = 1;
+
+  const parseFontDict = (dictBody: string): FontMap | null => {
+    const cleanBody = stripPdfCommentsAndStrings(dictBody, true);
+    const nameRefRe = /\/([^\x00\t\n\f\r ()<>[\]{}/%]+)[ \t\r\n\f\x00]+(\d+)[ \t\r\n\f\x00]+\d+[ \t\r\n\f\x00]+R\b/g;
+    let rm: RegExpExecArray | null;
+    let map: FontMap | null = null;
+    while ((rm = nameRefRe.exec(cleanBody)) !== null) {
+      const name = decodePdfName(rm[1]!);
+      const refId = Number(rm[2]);
+      if (!map) map = new Map();
+      if (!map.has(name)) map.set(name, refId);
+    }
+    return map;
+  };
+  const getIndirectFontMap = (fontDictObjId: number): FontMap | null => {
+    if (fontMapByObjId.has(fontDictObjId)) return fontMapByObjId.get(fontDictObjId) ?? null;
+    const body = objHeaderByNum.get(fontDictObjId);
+    const parsed = body ? parseFontDict(body) : null;
+    fontMapByObjId.set(fontDictObjId, parsed);
+    return parsed;
+  };
+  const extractOwnFontMapFromContainer = (container: string): { map: FontMap | null; refTag: string } => {
+    const cleanContainer = stripPdfCommentsAndStrings(container, true);
+    const inlineFont = extractTopLevelPdfSubDict(cleanContainer, '/Font');
+    if (inlineFont !== null) {
+      const inner = inlineFont.startsWith('<<') && inlineFont.endsWith('>>') ? inlineFont.slice(2, -2) : inlineFont;
+      return { map: parseFontDict(inner), refTag: 'inline' };
+    }
+    const fontTopVal = extractTopLevelDictValue(cleanContainer, '/Font');
+    const indirectFont = fontTopVal ? /^\s*(\d+)\s+\d+\s+R\b/.exec(fontTopVal) : null;
+    if (indirectFont) {
+      const fontDictId = Number(indirectFont[1]);
+      return { map: getIndirectFontMap(fontDictId), refTag: `font:${fontDictId}` };
+    }
+    return { map: null, refTag: '' };
+  };
+  const getIndirectResourcesFontMap = (resId: number): FontMap | null => {
+    if (resFontMapByObjId.has(resId)) return resFontMapByObjId.get(resId) ?? null;
+    const resObj = objHeaderByNum.get(resId);
+    const parsed = resObj ? extractOwnFontMapFromContainer(resObj).map : null;
+    resFontMapByObjId.set(resId, parsed);
+    return parsed;
+  };
+  const linkFontScope = (scopeId: string, own: FontMap | null, parentScope: FontScope | null): FontScope | null => {
+    if (!own || own.size === 0) return parentScope;
+    const fullKey = parentScope ? `${parentScope.key}>${scopeId}` : scopeId;
+    const cached = chainedFontScopeCache.get(fullKey);
+    if (cached) return cached;
+    const created: FontScope = { id: nextFontScopeId++, key: fullKey, own, parent: parentScope };
+    chainedFontScopeCache.set(fullKey, created);
+    return created;
+  };
+  const resolveFontScope = (ownerTag: string, resBody: string, parentScope: FontScope | null): FontScope | null => {
+    const cleanRes = stripPdfCommentsAndStrings(resBody, true);
+    const topResVal = extractTopLevelDictValue(cleanRes, '/Resources');
+    if (!topResVal) return parentScope;
+    const indirectRes = /^\s*(\d+)\s+\d+\s+R\b/.exec(topResVal);
+    if (indirectRes) {
+      const resId = Number(indirectRes[1]);
+      return linkFontScope(`res:${resId}`, getIndirectResourcesFontMap(resId), parentScope);
+    }
+    if (ownFontMapByOwnerTag.has(ownerTag)) {
+      return linkFontScope(ownerTag, ownFontMapByOwnerTag.get(ownerTag) ?? null, parentScope);
+    }
+    const inlineRes = extractTopLevelPdfSubDict(cleanRes, '/Resources');
+    if (inlineRes !== null) {
+      const { map, refTag } = extractOwnFontMapFromContainer(inlineRes);
+      if (refTag === 'inline') {
+        ownFontMapByOwnerTag.set(ownerTag, map);
+        return linkFontScope(ownerTag, map, parentScope);
+      }
+      if (refTag) {
+        return linkFontScope(refTag, map, parentScope);
+      }
+    }
+    ownFontMapByOwnerTag.set(ownerTag, null);
+    return parentScope;
+  };
 
   const parseXObjDict = (dictBody: string): XObjMap | null => {
     const cleanBody = stripPdfCommentsAndStrings(dictBody, true);
@@ -1156,42 +1474,42 @@ function collectLogicalStreamOrder(
     return parentScope;
   };
 
-  const pushStreamObj = (objId: number, xObjScope: XObjScope | null, pageId: number) => {
+  const pushStreamObj = (objId: number, xObjScope: XObjScope | null, fontScope: FontScope | null, pageId: number) => {
     for (const idx of byObjNum.get(objId) ?? []) {
       if (supersededStreams[idx]) continue;
       visitedStreams[idx] = 1;
-      orderedEntries.push({ streamIdx: idx, xObjScope, pageId });
+      orderedEntries.push({ streamIdx: idx, xObjScope, fontScope, pageId });
     }
   };
-  const pushRefsFromText = (txt: string, xObjScope: XObjScope | null, pageId: number) => {
+  const pushRefsFromText = (txt: string, xObjScope: XObjScope | null, fontScope: FontScope | null, pageId: number) => {
     const refRe = /(\d+)\s+\d+\s+R\b/g;
     let rm: RegExpExecArray | null;
-    while ((rm = refRe.exec(txt)) !== null) pushStreamObj(Number(rm[1]), xObjScope, pageId);
+    while ((rm = refRe.exec(txt)) !== null) pushStreamObj(Number(rm[1]), xObjScope, fontScope, pageId);
   };
-  const pushContentsFromHeader = (header: string, xObjScope: XObjScope | null, pageId: number) => {
+  const pushContentsFromHeader = (header: string, xObjScope: XObjScope | null, fontScope: FontScope | null, pageId: number) => {
     const cleanHeader = stripPdfCommentsAndStrings(header, true);
     const contentsVal = extractTopLevelDictValue(cleanHeader, '/Contents');
     if (!contentsVal) return;
     const trimmed = contentsVal.trimStart();
     if (trimmed.startsWith('[')) {
       const endArr = trimmed.indexOf(']');
-      if (endArr >= 0) pushRefsFromText(trimmed.slice(1, endArr), xObjScope, pageId);
+      if (endArr >= 0) pushRefsFromText(trimmed.slice(1, endArr), xObjScope, fontScope, pageId);
       return;
     }
     const refMatch = /^(\d+)\s+\d+\s+R\b/.exec(trimmed);
     if (!refMatch) return;
     const targetId = Number(refMatch[1]);
-    if (byObjNum.has(targetId)) pushStreamObj(targetId, xObjScope, pageId);
+    if (byObjNum.has(targetId)) pushStreamObj(targetId, xObjScope, fontScope, pageId);
     else {
       const indirectBody = objHeaderByNum.get(targetId);
-      if (indirectBody) pushRefsFromText(stripPdfCommentsAndStrings(indirectBody, true), xObjScope, pageId);
+      if (indirectBody) pushRefsFromText(stripPdfCommentsAndStrings(indirectBody, true), xObjScope, fontScope, pageId);
     }
   };
 
   // Walk latest /Catalog -> /Pages -> /Kids (with object-ID-cached /Resources & pre-decoded /ObjStm)
   const visitedPageNodes = new Set<number>();
   let sawMissingPageNode = false;
-  const walkPageNode = (objId: number, inheritedScope: XObjScope | null) => {
+  const walkPageNode = (objId: number, inheritedScope: XObjScope | null, inheritedFontScope: FontScope | null) => {
     if (visitedPageNodes.has(objId)) return;
     visitedPageNodes.add(objId);
     const rawBody = objHeaderByNum.get(objId);
@@ -1201,6 +1519,7 @@ function collectLogicalStreamOrder(
     }
     const body = stripPdfCommentsAndStrings(rawBody, true);
     const nodeScope = resolveXObjScope(`obj:${objId}`, body, inheritedScope);
+    const nodeFontScope = resolveFontScope(`obj:${objId}`, body, inheritedFontScope);
     const kidsVal = extractTopLevelDictValue(body, '/Kids');
     if (kidsVal) {
       const trimmedKids = kidsVal.trimStart();
@@ -1209,7 +1528,9 @@ function collectLogicalStreamOrder(
         if (endArr >= 0) {
           const refRe = /(\d+)\s+\d+\s+R\b/g;
           let rm: RegExpExecArray | null;
-          while ((rm = refRe.exec(trimmedKids.slice(1, endArr))) !== null) walkPageNode(Number(rm[1]), nodeScope);
+          while ((rm = refRe.exec(trimmedKids.slice(1, endArr))) !== null) {
+            walkPageNode(Number(rm[1]), nodeScope, nodeFontScope);
+          }
           return;
         }
       }
@@ -1222,15 +1543,19 @@ function collectLogicalStreamOrder(
         }
         const refRe = /(\d+)\s+\d+\s+R\b/g;
         let rm: RegExpExecArray | null;
-        while ((rm = refRe.exec(stripPdfCommentsAndStrings(kidsBody, true))) !== null) walkPageNode(Number(rm[1]), nodeScope);
+        while ((rm = refRe.exec(stripPdfCommentsAndStrings(kidsBody, true))) !== null) {
+          walkPageNode(Number(rm[1]), nodeScope, nodeFontScope);
+        }
         return;
       }
     }
-    if (extractTopLevelDictValue(body, '/Contents')) pushContentsFromHeader(body, nodeScope, objId);
+    if (extractTopLevelDictValue(body, '/Contents')) pushContentsFromHeader(body, nodeScope, nodeFontScope, objId);
   };
 
   const getFormXObjScope = (formIdx: number, parentScope: XObjScope | null) =>
     resolveXObjScope(`stream:${formIdx}`, stripPdfCommentsAndStrings(parsedStreams[formIdx]!.dict, true), parentScope);
+  const getFormFontScope = (formIdx: number, parentScope: FontScope | null) =>
+    resolveFontScope(`stream:${formIdx}`, stripPdfCommentsAndStrings(parsedStreams[formIdx]!.dict, true), parentScope);
 
   // Resolve /Catalog preferring latest top-level trailer/XRef /Root, then highest physical revision offset
   let catalogPagesId: number | null = null;
@@ -1278,9 +1603,9 @@ function collectLogicalStreamOrder(
     }
   }
   if (catalogPagesId !== null && objHeaderByNum.has(catalogPagesId)) {
-    walkPageNode(catalogPagesId, null);
+    walkPageNode(catalogPagesId, null, null);
     if (visitedPageNodes.size > 0 && !sawMissingPageNode) {
-      return { orderedEntries, byObjNum, supersededStreams, isFormStream, getFormXObjScope };
+      return { orderedEntries, byObjNum, objHeaderByNum, supersededStreams, isFormStream, getFormXObjScope, getFormFontScope };
     }
   }
 
@@ -1307,24 +1632,29 @@ function collectLogicalStreamOrder(
     }
   }
   if (bestPagesId !== null && catalogPagesId === null) {
-    walkPageNode(bestPagesId, null);
+    walkPageNode(bestPagesId, null, null);
     if (visitedPageNodes.size > 0 && !sawMissingPageNode) {
-      return { orderedEntries, byObjNum, supersededStreams, isFormStream, getFormXObjScope };
+      return { orderedEntries, byObjNum, objHeaderByNum, supersededStreams, isFormStream, getFormXObjScope, getFormFontScope };
     }
   }
   for (const [objId, body] of objHeaderByNum) {
     if (visitedPageNodes.has(objId)) continue;
     if (/\/Contents\b/.test(stripPdfCommentsAndStrings(body, true))) {
-      pushContentsFromHeader(body, resolveXObjScope(`obj:${objId}`, body, null), objId);
+      pushContentsFromHeader(
+        body,
+        resolveXObjScope(`obj:${objId}`, body, null),
+        resolveFontScope(`obj:${objId}`, body, null),
+        objId,
+      );
     }
   }
   // Last-resort fallback (malformed PDFs without page tree): remaining non-superseded content streams share fallback pageId -1 so split BT..ET pairs merge
   for (let idx = 0; idx < parsedStreams.length; idx++) {
     if (!visitedStreams[idx] && !supersededStreams[idx] && !nonContentStreamIdx[idx]) {
-      orderedEntries.push({ streamIdx: idx, xObjScope: null, pageId: -1 });
+      orderedEntries.push({ streamIdx: idx, xObjScope: null, fontScope: null, pageId: -1 });
     }
   }
-  return { orderedEntries, byObjNum, supersededStreams, isFormStream, getFormXObjScope };
+  return { orderedEntries, byObjNum, objHeaderByNum, supersededStreams, isFormStream, getFormXObjScope, getFormFontScope };
 }
 
 function extractPdfTextWithMeta(
@@ -1347,9 +1677,43 @@ function extractPdfTextWithMeta(
   let collectedChars = 0;
   const btState: { inBt: boolean; pendingBt: string; pendingDoName?: string } = { inBt: false, pendingBt: '' };
 
-  const appendBlock = (block: string): boolean => {
+  const fontCMapCache = new Map<number, PdfToUnicodeCMap | null>();
+  const decodedStreamCache = new Map<number, string | null>();
+  const getDecodedStream = (idx: number): string | null => {
+    if (decodedStreamCache.has(idx)) return decodedStreamCache.get(idx) ?? null;
+    const { dict, streamStart, streamEnd } = parsedStreams[idx]!;
+    const cleanDict = stripPdfCommentsAndStrings(dict, true);
+    const content = readPdfStreamContent(latin, cleanDict, streamStart, streamEnd, inflateBudget);
+    decodedStreamCache.set(idx, content);
+    return content;
+  };
+  const resolveFontCMap = (fontObjId: number): PdfToUnicodeCMap | null => {
+    if (fontCMapCache.has(fontObjId)) return fontCMapCache.get(fontObjId) ?? null;
+    let cmap: PdfToUnicodeCMap | null = null;
+    const fontBody = plan.objHeaderByNum.get(fontObjId);
+    if (fontBody) {
+      const cleanFont = stripPdfCommentsAndStrings(fontBody, true);
+      const toUniVal = extractTopLevelDictValue(cleanFont, '/ToUnicode');
+      const toUniMatch = toUniVal ? /^\s*(\d+)\s+\d+\s+R\b/.exec(toUniVal) : null;
+      if (toUniMatch) {
+        const toUniId = Number(toUniMatch[1]);
+        for (const sIdx of plan.byObjNum.get(toUniId) ?? []) {
+          if (plan.supersededStreams[sIdx]) continue;
+          const cmapRaw = getDecodedStream(sIdx);
+          if (cmapRaw) {
+            cmap = parsePdfToUnicodeCMap(cmapRaw);
+            if (cmap) break;
+          }
+        }
+      }
+    }
+    fontCMapCache.set(fontObjId, cmap);
+    return cmap;
+  };
+
+  const appendBlock = (block: string, fontCtx?: PdfTextFontContext): boolean => {
     const startIdx = snippets.length;
-    collectPdfTextOperatorsFromBlock(block, snippets);
+    collectPdfTextOperatorsFromBlock(block, snippets, fontCtx);
     for (let k = startIdx; k < snippets.length; k++) {
       const remaining = maxChars - collectedChars;
       if (remaining <= 0) {
@@ -1377,7 +1741,6 @@ function extractPdfTextWithMeta(
   const completedCapNoDepth = new Set<string>();
   const completedClippedExactDepth = new Set<string>();
   const emittedFormScopedText = new Set<string>();
-  const decodedStreamCache = new Map<number, string | null>();
   const formSegmentsCache = new Map<number, { segments: PdfContentSegment[]; doNames: string[] }>();
   const pageSegmentsCache = new Map<
     number,
@@ -1438,15 +1801,6 @@ function extractPdfTextWithMeta(
   let totalFormVisits = 0;
   const MAX_FORM_VISITS = 8192;
 
-  const getDecodedStream = (idx: number): string | null => {
-    if (decodedStreamCache.has(idx)) return decodedStreamCache.get(idx) ?? null;
-    const { dict, streamStart, streamEnd } = parsedStreams[idx]!;
-    const cleanDict = stripPdfCommentsAndStrings(dict, true);
-    const content = readPdfStreamContent(latin, cleanDict, streamStart, streamEnd, inflateBudget);
-    decodedStreamCache.set(idx, content);
-    return content;
-  };
-
   const getParsedFormSegments = (formIdx: number, emitDo: boolean): { segments: PdfContentSegment[]; doNames: string[] } => {
     const cacheKey = emitDo ? formIdx : -formIdx - 1;
     const cached = formSegmentsCache.get(cacheKey);
@@ -1506,9 +1860,17 @@ function extractPdfTextWithMeta(
   const processStream = (
     idx: number,
     xObjScope: XObjScope | null,
+    fontScope: FontScope | null,
     depth: number,
     isForm: boolean,
   ): { ok: boolean; depthClipped: boolean } => {
+    const fontCtx: PdfTextFontContext = {
+      currentFont: undefined,
+      getCMap: (fontName) => {
+        const fid = lookupFontScope(fontScope, fontName);
+        return fid !== null ? resolveFontCMap(fid) : null;
+      },
+    };
     if (collectedChars >= maxChars) {
       inflateBudget.hitLimit = true;
       return { ok: false, depthClipped: false };
@@ -1583,14 +1945,14 @@ function extractPdfTextWithMeta(
     for (const seg of segments) {
       if (seg.kind === 'bt') {
         if (isForm) {
-          const directKey = `${idx}:${xObjScope?.id ?? 0}`;
-          if (!emittedFormScopedText.has(directKey) && !appendBlock(seg.block)) return { ok: false, depthClipped };
+          const directKey = `${idx}:${xObjScope?.id ?? 0}:${fontScope?.id ?? 0}`;
+          if (!emittedFormScopedText.has(directKey) && !appendBlock(seg.block, fontCtx)) return { ok: false, depthClipped };
         } else if (!seg.closed) {
           btState.pendingBt = btState.pendingBt ? `${btState.pendingBt}\n${seg.block}` : seg.block;
         } else {
           const fullBlock = btState.pendingBt ? `${btState.pendingBt}\n${seg.block}` : seg.block;
           btState.pendingBt = '';
-          if (!appendBlock(fullBlock)) return { ok: false, depthClipped };
+          if (!appendBlock(fullBlock, fontCtx)) return { ok: false, depthClipped };
         }
       } else {
         const refObjId = lookupXObjScope(xObjScope, seg.name);
@@ -1613,6 +1975,7 @@ function extractPdfTextWithMeta(
             continue;
           }
           const formScope = plan.getFormXObjScope(formIdx, xObjScope);
+          const formFontScope = plan.getFormFontScope(formIdx, fontScope);
           const canRecurse = depth + 1 < 8 && formScope !== null;
           const childParsed = getParsedFormSegments(formIdx, canRecurse);
           let clipMode: 'none' | 'cap' | 'depth' = 'none';
@@ -1641,7 +2004,7 @@ function extractPdfTextWithMeta(
           activeFormStreams.add(formIdx);
           let childRes: { ok: boolean; depthClipped: boolean } = { ok: true, depthClipped: false };
           try {
-            childRes = processStream(formIdx, formScope, depth + 1, true);
+            childRes = processStream(formIdx, formScope, formFontScope, depth + 1, true);
           } finally {
             activeFormStreams.delete(formIdx);
           }
@@ -1658,12 +2021,12 @@ function extractPdfTextWithMeta(
         }
       }
     }
-    if (isForm) emittedFormScopedText.add(`${idx}:${xObjScope?.id ?? 0}`);
+    if (isForm) emittedFormScopedText.add(`${idx}:${xObjScope?.id ?? 0}:${fontScope?.id ?? 0}`);
     return { ok: true, depthClipped };
   };
 
   let lastPageId: number | null = null;
-  for (const { streamIdx, xObjScope, pageId } of plan.orderedEntries) {
+  for (const { streamIdx, xObjScope, fontScope, pageId } of plan.orderedEntries) {
     if (lastPageId !== null && lastPageId !== pageId) {
       if (btState.pendingBt) {
         if (!appendBlock(btState.pendingBt)) break;
@@ -1673,7 +2036,7 @@ function extractPdfTextWithMeta(
       btState.pendingDoName = undefined;
     }
     lastPageId = pageId;
-    if (!processStream(streamIdx, xObjScope, 0, false).ok) break;
+    if (!processStream(streamIdx, xObjScope, fontScope, 0, false).ok) break;
   }
   if (btState.pendingBt) {
     appendBlock(btState.pendingBt);

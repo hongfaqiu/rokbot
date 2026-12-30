@@ -2654,5 +2654,45 @@ describe('MBP Host-mode real scenarios & edge fixes', () => {
     expect(assistantBatches).toHaveLength(1);
     expect((assistantBatches[0] as any).toolCalls).toHaveLength(2);
     expect(replayed.map((m) => String(m.content)).join('\n')).toContain('[Delivered file: worker-out.pdf]');
+
+    // Malformed attachment objects ([{}]) never synthesize bogus [Delivered file]; interleaved worker artifacts keep active tool batch intact
+    const batch2Bot = (await new HostHttpClient({ baseUrl: server.url, token }).createAgent({ name: 'InterleaveBatchBot' })).agent;
+    const batch2Rec = server.db.getAgentRecord(batch2Bot.id)!;
+    server.db.appendTranscriptEntry(batch2Bot.id, { kind: 'message', id: 'bu1', role: 'user', content: 'run task', timestampMs: 20 } as never);
+    server.db.appendTranscriptEntry(batch2Bot.id, { kind: 'send-message', id: 'sm-bogus', requestId: 'req-bogus-1', message: { type: 'file', content: '', attachments: [{}] }, timestampMs: 21 } as never);
+    server.db.appendTranscriptEntry(batch2Bot.id, { kind: 'tool-call', id: 'btc1', requestId: 'req-p-2', toolBatchId: 'pb1', toolBatchIndex: 0, toolCallId: 'bc1', name: 'Task', input: { prompt: 'x' }, timestampMs: 22 } as never);
+    server.db.appendTranscriptEntry(batch2Bot.id, { kind: 'tool-result', id: 'btr1', requestId: 'req-p-2', toolCallId: 'bc1', name: 'Task', output: { ok: true }, isError: false, timestampMs: 23 } as never);
+    server.db.appendTranscriptEntry(batch2Bot.id, { kind: 'send-message', id: 'sm-mid-sub', requestId: 'sub-mid-1', message: { type: 'file', content: '', attachments: [{ kind: 'file', fileName: 'mid.txt' }] }, timestampMs: 24 } as never);
+    server.db.appendTranscriptEntry(batch2Bot.id, { kind: 'tool-call', id: 'btc2', requestId: 'req-p-2', toolBatchId: 'pb1', toolBatchIndex: 1, toolCallId: 'bc2', name: 'box_read_file', input: { path: 'x.txt' }, timestampMs: 25 } as never);
+    server.db.appendTranscriptEntry(batch2Bot.id, { kind: 'tool-result', id: 'btr2', requestId: 'req-p-2', toolCallId: 'bc2', name: 'box_read_file', output: { ok: true }, isError: false, timestampMs: 26 } as never);
+    const replayed2 = replayHistorySvc.buildChatHistory(batch2Bot.id, batch2Rec, { userId });
+    const replayed2Text = replayed2.map((m) => String(m.content)).join('\n');
+    expect(replayed2Text).not.toContain('[Delivered file]');
+    expect(replayed2Text).toContain('[Delivered file: mid.txt]');
+    const batches2 = replayed2.filter((m) => m.role === 'assistant' && Array.isArray((m as any).toolCalls));
+    expect(batches2).toHaveLength(1);
+    expect((batches2[0] as any).toolCalls).toHaveLength(2);
+
+    // Voice synthesis regressions: JP/KR prose after bare authority preserved, escaped paren titles stripped, and unterminated title suffix O(N)
+    const { stripMarkdownForSpeech: stripVoiceSpeech } = await import('../src/server/voice-synthesis.js');
+    expect(stripVoiceSpeech('https://example.com—こちらを見てください')).toBe('—こちらを見てください');
+    expect(stripVoiceSpeech('https://example.com—여기를보세요')).toBe('—여기를보세요');
+    expect(stripVoiceSpeech('https://example.com/設計—レビュー/@Beta 確認')).toBe('確認');
+    expect(stripVoiceSpeech('[x](<LICENSE> (team \\(2026\\) @Beta))')).toBe('x');
+    const tQuad = Date.now();
+    const quadInput = `${'[x](<'.repeat(8000)}> "${'a'.repeat(8000)})`;
+    expect(stripVoiceSpeech(quadInput)).toBe(quadInput);
+    expect(Date.now() - tQuad).toBeLessThan(150);
+
+    // VMPrint CID/Identity-H PDF ToUnicode CMap extraction round-trip
+    const { compileVmprintPdf } = await import('../src/kernel/vmprint-doc.js');
+    const { extractDocumentText: extractVmDoc } = await import('../src/util/doc-extract.js');
+    const vmPdf = await compileVmprintPdf({
+      markdown: '# VMPrint 报告\n\n核心校验码：**VMPRINT_LIVE_884**',
+      title: 'Test',
+    });
+    const vmExtracted = extractVmDoc(vmPdf.buffer, 'report.pdf');
+    expect(vmExtracted?.text).toContain('VMPRINT_LIVE_884');
+    expect(vmExtracted?.text).toContain('核心校验码');
   }, 20_000);
 });

@@ -46,7 +46,7 @@ export const CORE_KERNEL_TOOL_SPECS: ToolSpec[] = [
   },
   {
     name: 'box_read_files',
-    description: 'Batch UTF-8 workspace reads (1 MiB each). Large results spill.',
+    description: 'Batch UTF-8 workspace reads (1 MiB each; explicit paths or */? globs, max 10 files). Large results spill.',
     parameters: {
       type: 'object',
       properties: {

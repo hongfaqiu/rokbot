@@ -823,6 +823,7 @@ export const EXTENDED_KERNEL_TOOL_SPECS: ToolSpec[] = [
         glob: { type: 'string' },
         caseInsensitive: { type: 'boolean' },
         contextLines: { type: 'number' },
+        filesOnly: { type: 'boolean', description: 'Return matching file paths only.' },
         maxResults: { type: 'number' },
       },
       required: ['pattern'],

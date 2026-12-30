@@ -89,7 +89,8 @@ function stripMarkdownLinksLinear(text: string, depth = 0): string {
   const chunks: string[] = [];
   let plainStart = 0;
   let i = 0;
-  let noMoreCloseParenAfter = n;
+  const noMoreCloseParenAfter = n;
+  const afterGtCache = new Map<number, number>();
   while (i < n) {
     const isImageStart = text[i] === '!' && i + 1 < n && text[i + 1] === '[';
     const bracketPos = isImageStart ? i + 1 : text[i] === '[' ? i : -1;
@@ -105,34 +106,55 @@ function stripMarkdownLinksLinear(text: string, depth = 0): string {
           const gt = p + 1 < limit ? nextUnescapedGt[p + 1]! : -1;
           if (gt >= 0 && gt < limit && text[gt] === '>' && suffixCloseParens[gt]! > 0) {
             usedAngleOrTitle = true;
-            let afterGt = gt + 1;
-            let titleQuote: string | null = null;
-            let escTitle = false;
-            while (afterGt < limit) {
-              if (!titleQuote && suffixCloseParens[afterGt]! === 0) {
-                afterGt = limit;
-                break;
-              }
-              const ch = text[afterGt]!;
-              if (titleQuote) {
-                usedAngleOrTitle = true;
-                if (escTitle) escTitle = false;
-                else if (ch === '\\') escTitle = true;
-                else if (ch === titleQuote) titleQuote = null;
+            let resolvedEnd = afterGtCache.get(gt);
+            if (resolvedEnd === undefined) {
+              let afterGt = gt + 1;
+              let titleQuote: string | null = null;
+              let parenTitleDepth = 0;
+              let escTitle = false;
+              while (afterGt < limit) {
+                if (!titleQuote && parenTitleDepth === 0 && suffixCloseParens[afterGt]! === 0) {
+                  afterGt = limit;
+                  break;
+                }
+                const ch = text[afterGt]!;
+                if (titleQuote) {
+                  if (escTitle) escTitle = false;
+                  else if (ch === '\\') escTitle = true;
+                  else if (ch === titleQuote) titleQuote = null;
+                  afterGt++;
+                  continue;
+                }
+                if (parenTitleDepth > 0) {
+                  if (escTitle) escTitle = false;
+                  else if (ch === '\\') escTitle = true;
+                  else if (ch === '(') parenTitleDepth++;
+                  else if (ch === ')') parenTitleDepth--;
+                  afterGt++;
+                  continue;
+                }
+                if ((ch === '"' || ch === "'") && afterGt > gt + 1 && /\s/.test(text[afterGt - 1]!)) {
+                  titleQuote = ch;
+                  afterGt++;
+                  continue;
+                }
+                if (ch === '(' && afterGt > gt + 1 && /\s/.test(text[afterGt - 1]!)) {
+                  parenTitleDepth = 1;
+                  afterGt++;
+                  continue;
+                }
+                if (ch === ')') break;
                 afterGt++;
-                continue;
               }
-              if ((ch === '"' || ch === "'") && afterGt > gt + 1 && /\s/.test(text[afterGt - 1]!)) {
-                titleQuote = ch;
-                afterGt++;
-                continue;
-              }
-              if (ch === ')') break;
-              afterGt++;
+              resolvedEnd =
+                afterGt < limit && text[afterGt] === ')' && !titleQuote && parenTitleDepth === 0
+                  ? afterGt + 1
+                  : -1;
+              afterGtCache.set(gt, resolvedEnd);
             }
-            if (afterGt < limit && text[afterGt] === ')' && !titleQuote) {
+            if (resolvedEnd >= 0) {
               target = text.slice(p + 1, gt).trim();
-              p = afterGt + 1;
+              p = resolvedEnd;
             }
           }
         }
@@ -386,8 +408,8 @@ function normalizeSpeechText(text: string, opts?: { preserveMentionUnderscores?:
   const withoutLinks = stripMarkdownLinksLinear(text.replace(/```[\s\S]*?```/g, ' '));
   const withoutMarkup = withoutLinks
     .replace(/<https?:\/\/[^><\s]+>/gi, '')
-    // Only stop bare URLs at whitespace, quotes/brackets, or CJK sentence punctuation (preserve apostrophe inside Latin segments and em-dash within path/query segments such as `O’Éire/@Beta`, `Docs—2026?reviewer=@Beta`, `项目—发布/@Beta`, or `設計—レビュー/@Beta` without eating `’然后` or `—@Beta`).
-    .replace(/https?:\/\/(?:[^\s<>"`\u201c\u201d\u2018\u2019\u2026\u2014\u3000\u3001\u3002\uff01\uff08\uff09\uff0c\uff1a\uff1b\uff1f\uff3b\uff3d\u300c\u300d\u300e\u300f\u300a\u300b\u3010\u3011]|\u2019(?=[A-Za-z0-9\u00c0-\u024f])|\u2014(?=[A-Za-z0-9\u00c0-\u024f\u4e00-\u9fff\u3040-\u30ff\uac00-\ud7af/_~.%?&=+!*-]))+/gi, (rawUrl) => {
+    // Only stop bare URLs at whitespace, quotes/brackets, or CJK sentence punctuation; keep apostrophe/em-dash continuations inside path/query/fragment segments while preserving prose attached immediately after a bare authority.
+    .replace(/https?:\/\/(?:[^\s/?#<>"`\u201c\u201d\u2018\u2019\u2026\u2014\u3000\u3001\u3002\uff01\uff08\uff09\uff0c\uff1a\uff1b\uff1f\uff3b\uff3d\u300c\u300d\u300e\u300f\u300a\u300b\u3010\u3011]|\u2019(?=[A-Za-z0-9\u00c0-\u024f]))+(?:[/?#](?:[^\s<>"`\u201c\u201d\u2018\u2019\u2026\u2014\u3000\u3001\u3002\uff01\uff08\uff09\uff0c\uff1a\uff1b\uff1f\uff3b\uff3d\u300c\u300d\u300e\u300f\u300a\u300b\u3010\u3011]|\u2019(?=[A-Za-z0-9\u00c0-\u024f])|\u2014(?=[A-Za-z0-9\u00c0-\u024f\u4e00-\u9fff\u3040-\u30ff\uac00-\ud7af/_~.%?&=+!*-]))*)?/gi, (rawUrl) => {
       const commaIdx = findEarliestProseCommaInUrl(rawUrl);
       return commaIdx >= 0 ? rawUrl.slice(commaIdx) : '';
     })

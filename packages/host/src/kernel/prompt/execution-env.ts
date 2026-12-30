@@ -25,8 +25,8 @@ export const CODING_GUIDANCE = {
 function adaptHostCodingGuidance(base: string, env: ExecutionPromptEnv, zh: boolean): string {
   const allows = (name: string) => permitsBuiltin(env, name);
   const hints: string[] = [];
-  if (allows('box_read_files')) hints.push(zh ? '用 `box_read_files` 按相对路径一次批量读取多个文件（源码、测试或配置）。'
-    : 'Read known paths directly. Batch source and relevant tests—or any multi-file read—in one `box_read_files` (relative paths).');
+  if (allows('box_read_files')) hints.push(zh ? '用 `box_read_files` 按相对路径或 `*/?` glob 一次批量读取多个文件（源码、测试或配置，上限 10 个）。'
+    : 'Read known paths directly. Batch source and relevant tests—or any multi-file read (including `*/?` globs)—in one `box_read_files` (relative paths).');
   if (allows('box_grep')) hints.push(zh ? '日志、大文件即使路径已知也先用 `box_grep`。'
     : 'Use `box_grep` first for logs or large files, even at known paths.');
   const searches = ['box_grep', 'box_glob'].filter(allows);
@@ -54,8 +54,8 @@ function adaptHostCodingGuidance(base: string, env: ExecutionPromptEnv, zh: bool
   if (allows('box_exec')) {
     hints.push(zh ? '命令用 `box_exec`。' : 'Run via `box_exec`.');
   } else if (!allows('await_shell')) {
-    hints.push(zh ? '宿主机 shell 已禁用，勿查找或委派命令。静态核验，除非限定精确输出，需说明未运行的测试。'
-      : 'Host shell disabled. No shell lookup or delegation. Inspect tests. Disclose unrun tests unless exact output is required.');
+    hints.push(zh ? '宿主机 shell 已禁用，勿查找或委派命令。edits 返回 `ok`+`sha256` 即已校验落盘，无需重读；除非限定精确输出，需说明未运行的测试。'
+      : 'Host shell disabled. No shell lookup or delegation. Inspect tests. Edits return ok+sha256 on disk; skip post-edit rereads. Disclose unrun tests unless exact output is required.');
     // Replace only the bundled paragraph suggesting cloning and running tests.
     const stock = CODING_GUIDANCE[zh ? 'zh' : 'en'];
     const rule = zh ? '遵守权限，用户要求时才提交或开 PR。' : 'Respect permissions. Commit or open PRs only on request.';

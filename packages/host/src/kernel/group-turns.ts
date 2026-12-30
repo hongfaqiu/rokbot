@@ -61,12 +61,14 @@ export class GroupTurns {
     if (!meta.explicit && meta.members.length > 0 && !this.deps.isDemoLlmMode()) {
       const gate = await this.deps.router.resolveDecisionProvider({ scenario: 'decisionGate' }).catch(() => null);
       if (gate && gate.provider.kind !== 'openai-moderation') {
-        const recentEntries = this.deps.db
-          .getTranscriptTail(group.id, undefined, 24)
-          .entries.filter((e) => !(e as { branched?: boolean }).branched)
-          .slice(-6);
-        const recentContext = recentEntries
-          .filter((e) => e.kind === 'message' || e.kind === 'send-message' || e.kind === 'user-attachment')
+        const recentContext = this.deps.db
+          .getTranscriptTail(group.id, undefined, 48)
+          .entries.filter(
+            (e) =>
+              !(e as { branched?: boolean }).branched &&
+              (e.kind === 'message' || e.kind === 'send-message' || e.kind === 'user-attachment'),
+          )
+          .slice(-6)
           .map((e) => {
             const msg = e as {
               kind?: string;

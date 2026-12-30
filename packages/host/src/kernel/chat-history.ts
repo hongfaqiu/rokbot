@@ -863,7 +863,14 @@ export class ChatHistory {
     let pendingTimestampMs: number | undefined;
     let pendingSkipImageLoad = false;
     type PendingCall = { call: ToolCall; result: HistoricalToolResult; order: number };
+    type PendingWorkerDelivery = {
+      author?: { id?: string; name?: string };
+      text: string;
+      timestampMs?: unknown;
+      requestId?: string;
+    };
     let pendingToolCalls: PendingCall[] = [];
+    let pendingToolCallDeliveries: PendingWorkerDelivery[] = [];
     let pendingToolBatch: string | undefined;
     let pendingToolTimestampMs: number | undefined;
     let pendingToolRequestId: string | undefined;
@@ -1047,6 +1054,11 @@ export class ChatHistory {
         lastAssistantHasDegradedToolNote = false;
         lastAssistantRequestId = undefined;
       }
+      const queuedDeliveries = pendingToolCallDeliveries;
+      pendingToolCallDeliveries = [];
+      for (const delivery of queuedDeliveries) {
+        appendPost(delivery.author, delivery.text, delivery.timestampMs, delivery.requestId);
+      }
     };
 
     const toolRequestIds = new Set<string>();
@@ -1159,12 +1171,19 @@ export class ChatHistory {
         const isPeerGroupPost = Boolean(conversation.isGroup && sm.author?.id && sm.author.id !== speaker.id);
         const smReqId = typeof sm.requestId === 'string' && sm.requestId ? sm.requestId : undefined;
         let resolvedTxt = '';
+        let isWorkerDelivery = false;
         if (isPeerGroupPost) {
           resolvedTxt = extractSendMessageRelayText(sm);
         } else if (typeof txt === 'string' && txt.trim()) {
           resolvedTxt = txt;
         } else if (Array.isArray(sm.message?.attachments)) {
-          const validAtts = sm.message.attachments.filter((a) => Boolean(a && typeof a === 'object'));
+          const validAtts = sm.message.attachments.filter((a) => {
+            if (!a || typeof a !== 'object' || Array.isArray(a)) return false;
+            const rec = a as Record<string, unknown>;
+            return ['fileName', 'file_name', 'name', 'path', 'filePath', 'uri', 'transcript'].some(
+              (field) => typeof rec[field] === 'string' && (rec[field] as string).trim().length > 0,
+            );
+          });
           const voiceTranscripts = validAtts
             .filter((a): a is { transcript: string } => typeof a.transcript === 'string' && a.transcript.trim().length > 0)
             .map((a) => a.transcript.trim());
@@ -1172,11 +1191,12 @@ export class ChatHistory {
             resolvedTxt = `[Voice note]: ${voiceTranscripts.join(' ')}`;
           } else if (
             validAtts.length > 0 &&
-            (!conversation.isGroup || sm.author?.id !== speaker.id) &&
             Boolean(smReqId) &&
-            !toolRequestIds.has(smReqId!)
+            !toolRequestIds.has(smReqId!) &&
+            (!conversation.isGroup || (sm.author?.id === speaker.id && smReqId!.startsWith('sub-')))
           ) {
-            // Preserve unrepresented worker-delivered artifacts in parent history while suppressing parent tool duplicates and group self-posts.
+            // Preserve unrepresented worker-delivered artifacts in parent/group speaker history while suppressing parent tool duplicates and ordinary self-media.
+            isWorkerDelivery = true;
             resolvedTxt = validAtts
               .map((a) => {
                 const kind = typeof a.kind === 'string' && a.kind.trim() ? a.kind.trim() : 'file';
@@ -1192,6 +1212,15 @@ export class ChatHistory {
         const cleanedTxt = resolvedTxt ? stripThinkTagBlocks(resolvedTxt) : '';
         if (!cleanedTxt.trim()) {
           // Skip flushing pending tool calls on ignorable captionless self-media so multi-file tool batches match live execution.
+          continue;
+        }
+        if (isWorkerDelivery && pendingToolCalls.length > 0) {
+          pendingToolCallDeliveries.push({
+            author: sm.author,
+            text: cleanedTxt,
+            timestampMs: (e as { timestampMs?: unknown }).timestampMs,
+            requestId: smReqId,
+          });
           continue;
         }
         flushToolCalls();

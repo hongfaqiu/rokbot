@@ -91,6 +91,8 @@ export class PromptSettingsStore {
   readonly catalogPath: string;
   readonly settingsPath: string;
 
+  private settingsCache: { key: string; settings: PromptSettingsFile } | null = null;
+
   constructor(private readonly dataDir: string) {
     this.catalogPath = path.join(this.dataDir, 'prompt-catalog.json');
     this.settingsPath = path.join(this.dataDir, 'prompt-settings.json');
@@ -164,12 +166,31 @@ export class PromptSettingsStore {
   }
 
   private readSettings(): PromptSettingsFile {
+    let cacheKey = 'missing';
     try {
-      if (fs.existsSync(this.settingsPath)) {
-        const parsed = JSON.parse(fs.readFileSync(this.settingsPath, 'utf8')) as PromptSettingsFile;
-        if (parsed && parsed.version === 1 && parsed.entries && typeof parsed.entries === 'object') {
-          return parsed;
-        }
+      const st = fs.statSync(this.settingsPath);
+      cacheKey = `${st.mtimeMs}:${st.size}:${st.ctimeMs}:${st.ino}`;
+    } catch {
+      this.settingsCache = { key: 'missing', settings: { version: 1, entries: {} } };
+      return { version: 1, entries: {} };
+    }
+    if (this.settingsCache && this.settingsCache.key === cacheKey) {
+      const cached = this.settingsCache.settings;
+      return {
+        ...cached,
+        entries: { ...cached.entries },
+        ...(cached.roleOverrides ? { roleOverrides: { ...cached.roleOverrides } } : {}),
+      };
+    }
+    try {
+      const parsed = JSON.parse(fs.readFileSync(this.settingsPath, 'utf8')) as PromptSettingsFile;
+      if (parsed && parsed.version === 1 && parsed.entries && typeof parsed.entries === 'object') {
+        this.settingsCache = { key: cacheKey, settings: parsed };
+        return {
+          ...parsed,
+          entries: { ...parsed.entries },
+          ...(parsed.roleOverrides ? { roleOverrides: { ...parsed.roleOverrides } } : {}),
+        };
       }
     } catch {
       // fall back to empty settings
@@ -178,6 +199,7 @@ export class PromptSettingsStore {
   }
 
   private writeSettings(settings: PromptSettingsFile): void {
+    this.settingsCache = null;
     fs.mkdirSync(this.dataDir, { recursive: true });
     fs.writeFileSync(this.settingsPath, JSON.stringify(settings, null, 2), 'utf8');
   }

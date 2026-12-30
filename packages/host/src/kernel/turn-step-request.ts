@@ -22,6 +22,7 @@ interface CachedStepToolSurface {
   hasDeferredTools: boolean;
 }
 
+const STEP_TOOL_SURFACE_CACHE_MAX_VARIANTS = 8;
 const stepToolSurfaceCache = new WeakMap<readonly ToolSpec[], Map<string, CachedStepToolSurface>>();
 
 function createToolSurfaceCacheKey(
@@ -159,7 +160,13 @@ export function prepareStepRequest(deps: StepRequestDeps, params: ToolInteractio
     if (!bySurface) {
       bySurface = new Map();
       stepToolSurfaceCache.set(catalogIdentity, bySurface);
+    } else if (bySurface.size >= STEP_TOOL_SURFACE_CACHE_MAX_VARIANTS) {
+      const oldestKey = bySurface.keys().next().value;
+      if (oldestKey !== undefined) bySurface.delete(oldestKey);
     }
+    bySurface.set(surfaceKey, cachedSurface);
+  } else if (bySurface && bySurface.size > 1) {
+    bySurface.delete(surfaceKey);
     bySurface.set(surfaceKey, cachedSurface);
   }
   const { offeredTools, offeredToolNames, hasDeferredTools } = cachedSurface;

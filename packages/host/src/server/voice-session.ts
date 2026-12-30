@@ -288,11 +288,60 @@ export function startVoiceSession(
       turnQueue = turnQueue
         .then(async () => {
           if (closedHandled || displaced || pendingHangup) return;
+          const prevOutput = latestOutput;
           const priorRemainingMs =
-            latestOutput && !latestOutput.cancelled && !latestOutput.drained
-              ? latestOutput.remainingPlaybackMs
+            prevOutput && !prevOutput.cancelled && !prevOutput.drained
+              ? prevOutput.remainingPlaybackMs
               : 0;
-          const spoken = await speakSystemNotice(spokenFarewell);
+          let farewellTimedOut = false;
+          let farewellResp: VoiceResponse | null = null;
+          let farewellTimer: ReturnType<typeof setTimeout> | null = null;
+          const captureFarewellResp = (next: VoiceResponse | null) => {
+            if (next) {
+              farewellResp = next;
+              setActiveResponseState(next);
+            } else if (activeResponse === farewellResp) {
+              setActiveResponseState(null);
+            }
+          };
+          const spoken = await Promise.race([
+            services.speakSystemNotice(
+              session,
+              activeCall,
+              sendEvent,
+              spokenFarewell,
+              callTurns,
+              captureFarewellResp,
+              onAssistantSpoken,
+            ),
+            new Promise<null>((resolve) => {
+              farewellTimer = setTimeout(() => {
+                farewellTimedOut = true;
+                const respToStop = farewellResp;
+                if (respToStop && !respToStop.completed) respToStop.interrupt();
+                resolve(null);
+              }, 60_000);
+              farewellTimer.unref?.();
+            }),
+          ]).finally(() => {
+            if (farewellTimer) {
+              clearTimeout(farewellTimer);
+              farewellTimer = null;
+            }
+          });
+          if (farewellTimedOut) {
+            if (prevOutput && !prevOutput.cancelled && !prevOutput.drained && prevOutput.remainingPlaybackMs > 0) {
+              scheduleGracefulHangup({
+                reason,
+                afterItemId: prevOutput.outItemId,
+                waitForPlayback: true,
+                estimatedAudioMs: prevOutput.remainingPlaybackMs,
+              });
+            } else {
+              scheduleGracefulHangup({ reason, waitForPlayback: false });
+            }
+            return;
+          }
           scheduleGracefulHangup({
             reason,
             afterItemId: spoken?.outItemId,
@@ -409,7 +458,14 @@ export function startVoiceSession(
     vision.dispose();
     for (const q of pendingQueuedResponses) q.interrupt();
     if (activeResponse && !activeResponse.completed) activeResponse.interrupt();
-    if (latestOutput && !latestOutput.cancelled && !latestOutput.drained) latestOutput.interrupt();
+    if (latestOutput && !latestOutput.cancelled && !latestOutput.drained && (!latestOutput.completed || latestOutput.playbackPending)) {
+      latestOutput.interrupt();
+    }
+    for (const out of outputs.values()) {
+      if (out !== latestOutput && !out.cancelled && (!out.drained || out.playbackPending) && (!out.completed || out.playbackPending)) {
+        out.interrupt();
+      }
+    }
   };
   activeCall.onDisplaced = haltActiveSession;
 
@@ -417,13 +473,13 @@ export function startVoiceSession(
     recentNoticeNorm = '';
     recentNoticeAtMs = 0;
     const generation = new VoiceResponse();
-    if (displaced || closedHandled) return;
+    if (displaced || closedHandled || pendingHangup) return;
     pendingQueuedResponses.push(generation);
     turnQueue = turnQueue
       .then(async () => {
         const qIdx = pendingQueuedResponses.indexOf(generation);
         if (qIdx >= 0) pendingQueuedResponses.splice(qIdx, 1);
-        if (generation.cancelled || displaced || closedHandled) return;
+        if (generation.cancelled || displaced || closedHandled || pendingHangup) return;
         const work = services.processVoiceTurn(
           session,
           activeCall,
@@ -777,6 +833,11 @@ export function startVoiceSession(
           : !activeResponse && pendingQueuedResponses.length === 0)
       ) {
         clearPendingHangupTimer();
+        const ackTarget = doneItemId ? outputs.get(doneItemId) : undefined;
+        if (ackTarget?.completed) ackTarget.drained = true;
+        if (latestOutput?.completed && (!doneItemId || doneItemId === latestOutput.outItemId || !ackTarget)) {
+          latestOutput.drained = true;
+        }
         pendingHangup.closing = true;
         const closeReason = pendingHangup.reason
           ? `Ended by assistant: ${pendingHangup.reason}`

@@ -373,4 +373,49 @@ describe('batch workspace tools', () => {
     expect(withAll.isError).toBeFalsy();
     expect(fs.readFileSync(file('multi.txt'), 'utf8')).toBe(['line1', 'item alpha', 'mid', 'item beta', 'tail'].join('\n'));
   });
+
+  it('expands bounded workspace globs in box_read_files and supports filesOnly in box_grep', async () => {
+    const { runner, userId, file, read } = setup();
+    fs.mkdirSync(file('services'), { recursive: true });
+    fs.writeFileSync(file('services/alpha.json'), '{"name":"alpha"}');
+    fs.writeFileSync(file('services/beta.json'), '{"name":"beta"}');
+    fs.writeFileSync(file('services/ignore.txt'), 'plain');
+
+    const globRead = await read(['services/*.json']);
+    expect(globRead.isError).toBeFalsy();
+    const readFiles = (globRead.output as { files: Array<{ path: string; ok: boolean; content?: string }> }).files;
+    expect(readFiles.map((f) => f.path)).toEqual(['services/alpha.json', 'services/beta.json']);
+    expect(readFiles[0]?.content).toContain('alpha');
+    expect(readFiles[1]?.content).toContain('beta');
+
+    const filesOnlyGrep = await runner.execute('main', userId, 'box_grep', {
+      pattern: '"name"', path: 'services', filesOnly: true,
+    });
+    expect(filesOnlyGrep.isError).toBeFalsy();
+    const matches = (filesOnlyGrep.output as { matches: string[] }).matches;
+    expect(matches.length).toBe(2);
+    expect(matches.every((m) => !m.includes(':{'))).toBe(true);
+
+    // Non-recursive glob prunes unrelated sibling directories and enforces directory budget cleanly
+    for (let p = 0; p < 3; p++) {
+      fs.mkdirSync(file(`packages/pkg-${p}/src`), { recursive: true });
+      fs.mkdirSync(file(`packages/pkg-${p}/unrelated`), { recursive: true });
+      fs.writeFileSync(file(`packages/pkg-${p}/src/index.ts`), `export const p = ${p};`);
+      fs.writeFileSync(file(`packages/pkg-${p}/unrelated/skip.ts`), 'skip');
+    }
+    const prunedGlob = await read(['packages/*/src/*.ts']);
+    expect(prunedGlob.isError).toBeFalsy();
+    const prunedFiles = (prunedGlob.output as { files: Array<{ path: string }>; truncated?: boolean }).files;
+    expect(prunedFiles.map((f) => f.path)).toEqual([
+      'packages/pkg-0/src/index.ts',
+      'packages/pkg-1/src/index.ts',
+      'packages/pkg-2/src/index.ts',
+    ]);
+    // Exceed MAX_GLOB_DIRS (64) with >70 matching sibling dirs and confirm truncated: true is reported
+    for (let d = 0; d < 70; d++) {
+      fs.mkdirSync(file(`many/d-${String(d).padStart(2, '0')}`), { recursive: true });
+    }
+    const cappedGlob = await read(['many/*/*.txt']);
+    expect((cappedGlob.output as { truncated?: boolean }).truncated).toBe(true);
+  });
 });

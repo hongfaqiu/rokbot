@@ -16,9 +16,12 @@ import {
 } from './tts-request.js';
 
 const providerStreamFormatCache = new Map<string, TtsStreamFormat>();
+const UNHEALTHY_TTS_COOLDOWN_MS = 45_000;
+const unhealthyTtsUntil = new Map<string, number>();
 
 export function clearTtsStreamFormatCache(): void {
   providerStreamFormatCache.clear();
+  unhealthyTtsUntil.clear();
 }
 
 function getPreferredStreamFormats(params: ResolvedTtsRequestParams): TtsStreamFormat[] {
@@ -317,9 +320,39 @@ export async function synthesizeSpeechFromConfigWithResult(
   if (candidates.length === 0) {
     return { ok: false, configured: false, error: 'TTS endpoint is not configured' };
   }
+  const now = Date.now();
+  const entryCooldownKey = (entry: NonNullable<VoiceFileConfig['tts']>) =>
+    `${entry.provider ?? ''}|${entry.endpoint ?? ''}|${entry.model ?? ''}`;
+  const useLiveCooldown = !opts.fetchImpl && candidates.length > 1;
+  let healthyCount = candidates.length;
+  const orderedCandidates = useLiveCooldown
+    ? (() => {
+        const healthy = candidates.filter((entry) => (unhealthyTtsUntil.get(entryCooldownKey(entry)) ?? 0) <= now);
+        const cooled = candidates.filter((entry) => (unhealthyTtsUntil.get(entryCooldownKey(entry)) ?? 0) > now);
+        healthyCount = healthy.length;
+        return healthyCount > 0 ? [...healthy, ...cooled] : candidates;
+      })()
+    : candidates;
   let lastError = 'TTS failed';
   let lastProviderLabel = '';
-  for (const ttsEntry of candidates) {
+  for (let idx = 0; idx < orderedCandidates.length; idx++) {
+    const rawEntry = orderedCandidates[idx]!;
+    // Apply the short 10s cap only when another healthy candidate follows, when retrying a cooled entry, or when all are cooled with more remaining.
+    // Never shorten the last healthy candidate's configured timeout (e.g. promoted fallback B during A's cooldown).
+    const shouldCapTimeout =
+      !opts.fetchImpl &&
+      (healthyCount > 0
+        ? idx < healthyCount - 1 || idx >= healthyCount
+        : idx < orderedCandidates.length - 1);
+    const ttsEntry = shouldCapTimeout
+      ? {
+          ...rawEntry,
+          timeoutMs:
+            typeof rawEntry.timeoutMs === 'number' && rawEntry.timeoutMs >= 1000
+              ? Math.min(rawEntry.timeoutMs, 10_000)
+              : 10_000,
+        }
+      : rawEntry;
     lastProviderLabel = ttsEntry.provider || ttsEntry.endpoint || '';
     const candidateCfg: VoiceFileConfig = {
       version: cfg.version,
@@ -328,7 +361,9 @@ export async function synthesizeSpeechFromConfigWithResult(
       selection: cfg.selection,
     };
     const result = await synthesizeSpeechDirect(candidateCfg, { ...opts, dataDir });
+    const cKey = entryCooldownKey(rawEntry);
     if (result.ok) {
+      unhealthyTtsUntil.delete(cKey);
       return {
         ok: true,
         buffer: result.buffer,
@@ -337,6 +372,13 @@ export async function synthesizeSpeechFromConfigWithResult(
         model: result.model,
         isFallback: false,
       };
+    }
+    if (useLiveCooldown && !opts.signal?.aborted) {
+      if (unhealthyTtsUntil.size >= 64) {
+        const oldestKey = unhealthyTtsUntil.keys().next().value;
+        if (oldestKey !== undefined) unhealthyTtsUntil.delete(oldestKey);
+      }
+      unhealthyTtsUntil.set(cKey, Date.now() + UNHEALTHY_TTS_COOLDOWN_MS);
     }
     lastError = result.error;
     if (opts.signal?.aborted) break;
