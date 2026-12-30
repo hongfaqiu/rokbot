@@ -146,6 +146,29 @@ export async function handleAdminModelsCoreRoutes(ctx: AdminRouteContext): Promi
     return true;
   }
 
+  if (sub === '/model/compaction-defaults' && method === 'PATCH') {
+    const body = (await readJson(req, 16 * 1024).catch(() => ({}))) as Record<string, unknown>;
+    const patch: { mode?: 'auto' | 'manual' | null; thresholdTokens?: number | null } = {};
+    if (body.mode === null) patch.mode = null;
+    else if (body.mode === 'auto' || body.mode === 'manual') patch.mode = body.mode;
+    else if (body.mode !== undefined) throw badRequest('mode must be auto or manual');
+    if (body.thresholdTokens === null) patch.thresholdTokens = null;
+    else if (typeof body.thresholdTokens === 'number' && Number.isInteger(body.thresholdTokens) && body.thresholdTokens >= 0) {
+      patch.thresholdTokens = body.thresholdTokens;
+    } else if (body.thresholdTokens !== undefined) {
+      throw badRequest('thresholdTokens must be a non-negative integer');
+    }
+    const response = deps.router.updateCompactionDefaults(patch);
+    const reloaded = deps.hotReloadConfig?.('models');
+    sendJson(res, 200, {
+      ...response,
+      syncedCatalogs: deps.router.getSyncedCatalogV2(),
+      pid: reloaded?.pid ?? process.pid,
+      uptimeSec: reloaded?.uptimeSec ?? Math.round(process.uptime()),
+    });
+    return true;
+  }
+
   if (sub === '/model/catalog' && method === 'POST') {
     await readJson(req, 32 * 1024);
     sendJson(res, 200, deps.router.listCatalog());
