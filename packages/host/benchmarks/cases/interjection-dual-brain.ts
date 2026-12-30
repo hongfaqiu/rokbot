@@ -131,10 +131,6 @@ export const INTERJECTION_DUAL_BRAIN_CASES: BenchCaseSpec[] = [
       if (ctx.tier === 'deterministic') {
         let launchedSlowExec = false;
         ctx.setMockScript((body, _idx, _wire, meta) => {
-          const allText = JSON.stringify(body.messages ?? []);
-          if (allText.includes("Classify the user's new message")) {
-            return { text: 'STATUS_CHECK' };
-          }
           const hasSlowDone =
             meta.lastToolResultText.includes('SLOW_DONE') || hasToolResultContaining(body.messages, 'SLOW_DONE');
           if (!hasSlowDone && !launchedSlowExec) {
@@ -238,10 +234,6 @@ export const INTERJECTION_DUAL_BRAIN_CASES: BenchCaseSpec[] = [
     run: async (ctx) => {
       if (ctx.tier === 'deterministic') {
         ctx.setMockScript((body, _idx, _wire, meta) => {
-          const allText = JSON.stringify(body.messages ?? []);
-          if (allText.includes("Classify the user's new message")) {
-            return { text: 'UNRELATED_CHAT' };
-          }
           const userStr = lastUserText(body.messages);
           if (userStr.includes('晚安')) {
             return { text: '晚安！好梦，后台任务我继续帮你盯着。', ttftDelayMs: 20 };
@@ -333,9 +325,6 @@ export const INTERJECTION_DUAL_BRAIN_CASES: BenchCaseSpec[] = [
         let wroteApp = false;
         ctx.setMockScript((body, idx) => {
           const allText = JSON.stringify(body.messages ?? []);
-          if (allText.includes("Classify the user's new message")) {
-            return { text: 'APPEND_CONTEXT' };
-          }
           const wantsV2 = allText.includes('2.0.0');
           if (idx === 0) {
             return {
@@ -446,9 +435,6 @@ export const INTERJECTION_DUAL_BRAIN_CASES: BenchCaseSpec[] = [
         let wroteB = false;
         ctx.setMockScript((body, idx) => {
           const allText = JSON.stringify(body.messages ?? []);
-          if (allText.includes("Classify the user's new message")) {
-            return { text: 'ABORT_AND_PIVOT' };
-          }
           if (idx === 0) {
             return {
               toolCalls: [
@@ -535,10 +521,6 @@ export const INTERJECTION_DUAL_BRAIN_CASES: BenchCaseSpec[] = [
     run: async (ctx) => {
       if (ctx.tier === 'deterministic') {
         ctx.setMockScript((body, idx) => {
-          const allText = JSON.stringify(body.messages ?? []);
-          if (allText.includes("Classify the user's new message")) {
-            return { text: 'NEW_TASK' };
-          }
           const userStr = lastUserText(body.messages);
           if (userStr.includes('17 * 23') || userStr.includes('17*23')) {
             return { text: '17 × 23 = 391。', ttftDelayMs: 20 };

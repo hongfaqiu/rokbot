@@ -12,7 +12,9 @@ import {
   type WorktreeInfo,
 } from './engine/index.js';
 import type { PromptRole } from './prompt-assembler.js';
-import type { ChatMessage } from './providers/types.js';
+import type { ChatMessage, ToolSpec } from './providers/types.js';
+import type { SentPrefixState } from './context-planner.js';
+import type { TurnRouteSnapshot } from './router.js';
 import type { PendingWorkLedger } from './turn-continuity.js';
 import type { WorkerActivity } from './worker-activity.js';
 import type { TurnAttachments } from './turn-attachments.js';
@@ -333,6 +335,39 @@ export class WorkerDelegation {
       return null;
     }
     return rec;
+  }
+
+  handOffMainTurnToBackground(params: {
+    parentAgentId: string;
+    conversationAgentId: string;
+    userId: string;
+    prompt: string;
+    handoff: {
+      messages: ChatMessage[];
+      sentState: SentPrefixState | null;
+      tools: ToolSpec[];
+      routeSnapshot: TurnRouteSnapshot;
+      providerId?: string;
+      profileId?: string;
+      model?: string;
+      maxRemainingSteps: number;
+    };
+  }): { ok: boolean; subagentId: string; error?: string } {
+    const { record } = this.deps.executeSubagentLoop({
+      parentAgentId: params.parentAgentId,
+      conversationAgentId: params.conversationAgentId,
+      userId: params.userId,
+      prompt: params.prompt,
+      subagentType: 'generalPurpose',
+      background: true,
+      bubbleApprovals: true,
+      handoff: params.handoff,
+    });
+    if (record.status === 'error') {
+      return { ok: false, subagentId: record.id, error: record.error ?? 'Worker rejected' };
+    }
+    this.deps.syncActiveProgress(params.conversationAgentId, { publish: true });
+    return { ok: true, subagentId: record.id };
   }
 
   async dispatchWorkerTask(params: {

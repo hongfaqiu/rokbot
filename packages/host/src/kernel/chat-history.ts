@@ -465,9 +465,14 @@ export class ChatHistory {
     const planActive = this.deps.planMode.get(convId).status !== 'inactive';
     const goal = this.deps.db.getAgentGoal(convId);
     const goalActive = goal?.status === 'active' || goal?.status === 'paused';
+    const checkBg = !speakerId;
+    const hasRunningWorkers = checkBg && (this.deps.db.getLiveWorkersForAgent?.(convId)?.length ?? 0) > 0;
+    const hasRunningBgJobs =
+      checkBg &&
+      (this.deps.db.getLiveBackgroundJobsForAgent?.(convId)?.some((j) => j.status === 'running') ?? false);
     let active = this.activatedDeferredTools.get(key);
     if (!active) {
-      if (!planActive && !goalActive) return new Set();
+      if (!planActive && !goalActive && !hasRunningWorkers && !hasRunningBgJobs) return new Set();
       active = new Map();
       this.activatedDeferredTools.set(key, active);
     }
@@ -478,6 +483,10 @@ export class ChatHistory {
     };
     sync('ManagePlan', planActive);
     sync('ManageGoal', goalActive);
+    sync('CheckWorkerStatus', hasRunningWorkers);
+    sync('MessageWorker', hasRunningWorkers);
+    sync('CancelWorker', hasRunningWorkers);
+    sync('StopBackgroundJob', hasRunningBgJobs);
     return new Set(active.keys());
   }
 

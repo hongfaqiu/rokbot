@@ -134,7 +134,34 @@ export async function prepareWorkerContext(
       }
     }
   };
-  if (params.resumeMessages && params.resumeMessages.length > 0) {
+  if (params.handoff) {
+    messages = params.handoff.messages.map((m) => ({ ...m }));
+    tools = refreshWorkerSchemas(params.handoff.tools, allPermitted);
+    const parity = verifyForkPrefixParity({
+      parentMessages: params.handoff.messages,
+      forkMessages: messages,
+      parentTools: params.handoff.tools,
+      forkTools: tools,
+    });
+    deps.observations.lastForkParityByAgent.set(conv.id, {
+      ...parity,
+      atMs: Date.now(),
+      subagentId: ctx.subagentId,
+    });
+    shareParentCacheKey = parity.parityOk;
+    const prevSent = params.handoff.sentState;
+    if (prevSent && prevSent.messages.length > 0) {
+      initialForkSentState = {
+        sourceHashes: [...prevSent.sourceHashes],
+        messages: prevSent.messages.map((m) => ({ ...m })),
+        rebuiltTokens: prevSent.rebuiltTokens,
+        appends: prevSent.appends,
+        ...(prevSent.tools ? { tools } : {}),
+        ...(prevSent.model ? { model: prevSent.model } : {}),
+        ...(prevSent.providerId ? { providerId: prevSent.providerId } : {}),
+      };
+    }
+  } else if (params.resumeMessages && params.resumeMessages.length > 0) {
     messages = params.resumeMessages.map((m) => ({ ...m }));
     tools = partitionDeferredTools(
       isFork ? allPermitted : buildWorkerCandidateTools(),

@@ -682,19 +682,13 @@ export class AgentKernel {
 
   sendPrompt(input: SendPromptInput): { accepted: true } {
     return dispatchPrompt({
-      db: this.db, bus: this.bus, router: this.router, turns: this.turns,
-      pendingWorkLedger: this.pendingWorkLedger, turnSteer: this.turnSteer, subagents: this.subagents,
-      onboardingInFlight: this.onboardingInFlight, pendingSidecars: this.pendingSidecars,
+      db: this.db, bus: this.bus, turns: this.turns,
+      pendingWorkLedger: this.pendingWorkLedger, turnSteer: this.turnSteer,
+      onboardingInFlight: this.onboardingInFlight,
       executeTurn: (...args) => this.executeTurn(...args),
       cancelOnboarding: (id) => this.cancelOnboarding(id),
       emitWebhookEvent: (...args) => this.emitWebhookEvent(...args),
-      interruptAgentRun: (...args) => this.interruptAgentRun(...args),
-      syncActiveProgress: (...args) => this.syncActiveProgress(...args),
-      dispatchWorkerTask: (params) => this.dispatchWorkerTask(params),
-      appendReplyToPrompt: (...args) => this.appendReplyToPrompt(...args),
-      isDemoLlmMode: () => this.isDemoLlmMode(),
       onUserTurnAdmitted: (id) => this.backgroundWakeups.noteUserTurn(id),
-      runSidecarQuickReply: (...args) => this.runSidecarQuickReply(...args),
     }, input);
   }
 
@@ -969,6 +963,7 @@ export class AgentKernel {
       cancelScheduledGoalRound: (id) => this.cancelScheduledGoalRound(id),
       syncTurnAttachmentsToBox: (...args) => this.syncTurnAttachmentsToBox(...args),
       buildChatHistory: (...args) => this.buildChatHistory(...args),
+      handOffMainTurnToBackground: (params) => this.handOffMainTurnToBackground(params),
     }, conversation, speaker, userId, requestId, turn, isGroup, regeneratedFromEntryId, turnOpts);
   }
 
@@ -1210,6 +1205,10 @@ export class AgentKernel {
 
   spawnBackgroundSubagent(params: Parameters<WorkerDelegation['spawnBackgroundSubagent']>[0]) {
     return this.delegation.spawnBackgroundSubagent(params);
+  }
+
+  handOffMainTurnToBackground(params: Parameters<WorkerDelegation['handOffMainTurnToBackground']>[0]) {
+    return this.delegation.handOffMainTurnToBackground(params);
   }
 
   messageSubagent(params: Parameters<WorkerDelegation['messageSubagent']>[0]) {
