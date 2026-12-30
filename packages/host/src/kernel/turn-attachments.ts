@@ -5,6 +5,7 @@ import type { BoxManager } from '../box/client.js';
 import { mimeForFilename } from '../server/attachments.js';
 import type { HostDatabase } from '../storage/db.js';
 import { computeBoxAttachmentPath } from './attachment-paths.js';
+import { isRichDocumentExtension } from '../util/doc-extract.js';
 import { deferContextImages, MAX_CONTEXT_IMAGES, type ContextImageReference } from './engine/image-context.js';
 import { TOOL_SCREENSHOT_OBSERVATION_PREFIX } from './engine/index.js';
 import type { ChatMessage } from './providers/types.js';
@@ -41,6 +42,8 @@ export interface VisionFrame {
 const MAX_PROMPT_IMAGE_BYTES = 20 * 1024 * 1024;
 const MAX_PROMPT_IMAGES_PER_TURN = MAX_CONTEXT_IMAGES;
 const MAX_PROMPT_TEXT_EXCERPT_BYTES = 32 * 1024;
+const MAX_PROMPT_TOTAL_EXCERPT_BYTES = 48 * 1024;
+const MAX_PROMPT_RICH_DOC_READS = 16;
 
 const MULTIMODAL_IMAGE_MIMES = new Set(['image/png', 'image/jpeg', 'image/webp', 'image/gif']);
 const TEXT_ATTACHMENT_EXTS = new Set([
@@ -231,7 +234,7 @@ export class TurnAttachments {
   private resolveUserAttachments(
     conversationAgentId: string,
     refs: RawAttachmentRef[],
-    opts?: { skipImageLoad?: boolean; imageRefs?: ContextImageReference[] },
+    opts?: { skipImageLoad?: boolean; skipExcerpts?: boolean; imageRefs?: ContextImageReference[]; excerptBudget?: { bytes: number; docReads: number } },
   ): {
     notes: string[];
     images: { mimeType: string; base64: string }[];
@@ -239,6 +242,7 @@ export class TurnAttachments {
     const notes: string[] = [];
     const images: { mimeType: string; base64: string }[] = [];
     const seenPaths = new Set<string>();
+    const excerptBudget = opts?.excerptBudget ?? { bytes: MAX_PROMPT_TOTAL_EXCERPT_BYTES, docReads: MAX_PROMPT_RICH_DOC_READS };
 
     for (const ref of refs) {
       const rawPath = ref.path.trim();
@@ -282,7 +286,24 @@ export class TurnAttachments {
           : undefined) ?? resolvedAbsPath;
 
       const ext = path.extname(resolvedName || resolvedAbsPath).toLowerCase();
+      let isRichDoc = isRichDocumentExtension(ext) || isRichDocumentExtension(resolvedAbsPath);
+      if (!isRichDoc && attachmentResolved && (!opts?.skipExcerpts || MULTIMODAL_IMAGE_MIMES.has(resolvedMime))) {
+        try {
+          const head = Buffer.alloc(5);
+          const fd = fs.openSync(resolvedAbsPath, 'r');
+          try {
+            if (fs.readSync(fd, head, 0, 5, 0) === 5 && head.toString('latin1') === '%PDF-') {
+              isRichDoc = true;
+            }
+          } finally {
+            fs.closeSync(fd);
+          }
+        } catch {
+          // ignore unreadable probe
+        }
+      }
       const isSupportedImage =
+        !isRichDoc &&
         MULTIMODAL_IMAGE_MIMES.has(resolvedMime) &&
         resolvedSize <= MAX_PROMPT_IMAGE_BYTES &&
         (opts?.imageRefs?.length ?? images.length) < MAX_PROMPT_IMAGES_PER_TURN;
@@ -319,25 +340,36 @@ export class TurnAttachments {
         }
       }
 
-      const isOfficeDoc = ext === '.docx' || ext === '.xlsx' || ext === '.pptx';
       const isTextLike =
         TEXT_ATTACHMENT_EXTS.has(ext) ||
         resolvedMime.startsWith('text/') ||
         resolvedMime === 'application/json' ||
-        isOfficeDoc;
+        isRichDoc;
 
-      if (isTextLike && this.deps.attachments) {
+      if (!opts?.skipExcerpts && isTextLike && this.deps.attachments && excerptBudget.bytes > 0 && (!isRichDoc || excerptBudget.docReads > 0)) {
+        const excerptLimit = Math.min(MAX_PROMPT_TEXT_EXCERPT_BYTES, excerptBudget.bytes);
+        if (isRichDoc) excerptBudget.docReads = Math.max(0, excerptBudget.docReads - 1);
         try {
           const { text, truncated } = this.deps.attachments.readText(
             conversationAgentId,
             resolvedAbsPath,
-            MAX_PROMPT_TEXT_EXCERPT_BYTES,
+            excerptLimit,
           );
-          if (text.trim().length > 0 || !isOfficeDoc) {
+          if (text.trim().length > 0 || !isRichDoc) {
+            excerptBudget.bytes = Math.max(0, excerptBudget.bytes - Buffer.byteLength(text, 'utf8'));
             const displayMime = resolvedMime === 'application/octet-stream' ? 'text/plain' : resolvedMime;
             const header = `[Attached file: "${resolvedName}" (${displayMime}, ${resolvedSize} bytes, path: "${promptPath}")]`;
             const body = `\`\`\`\n${text}\n\`\`\``;
-            notes.push(truncated ? `${header}\n${body}\n[truncated at 32 KiB]` : `${header}\n${body}`);
+            const truncNote = truncated
+              ? isRichDoc
+                ? excerptLimit < MAX_PROMPT_TEXT_EXCERPT_BYTES
+                  ? `[truncated at prompt excerpt budget; call ${promptPath !== resolvedAbsPath ? 'ListAttachments for the host path then ' : ''}doc_extract_text]`
+                  : `[truncated at 32 KiB; call ${promptPath !== resolvedAbsPath ? 'ListAttachments for the host path then ' : ''}doc_extract_text]`
+                : excerptLimit < MAX_PROMPT_TEXT_EXCERPT_BYTES
+                  ? '[truncated at prompt excerpt budget]'
+                  : '[truncated at 32 KiB]'
+              : '';
+            notes.push(truncNote ? `${header}\n${body}\n${truncNote}` : `${header}\n${body}`);
             continue;
           }
         } catch {
@@ -358,7 +390,7 @@ export class TurnAttachments {
     conversationAgentId: string,
     text: string,
     refs: RawAttachmentRef[],
-    opts?: { skipImageLoad?: boolean; deferImageReads?: boolean },
+    opts?: { skipImageLoad?: boolean; deferImageReads?: boolean; excerptBudget?: { bytes: number; docReads: number } },
   ): ChatMessage {
     if (refs.length === 0) {
       return { role: 'user', content: text };
@@ -523,7 +555,7 @@ export class TurnAttachments {
       }
     }
     if (refs.length === 0) return [];
-    const { images } = this.resolveUserAttachments(conversationAgentId, refs);
+    const { images } = this.resolveUserAttachments(conversationAgentId, refs, { skipExcerpts: true });
     return images.slice(-2);
   }
 

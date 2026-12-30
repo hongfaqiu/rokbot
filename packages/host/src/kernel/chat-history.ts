@@ -2,6 +2,7 @@ import path from 'node:path';
 import type { ExecutionMode, ScenarioKey, TolerantTranscriptEntry } from '@rokbot/protocol';
 import type { BoxManager } from '../box/client.js';
 import type { AgentRecord, HostDatabase } from '../storage/db.js';
+import { extractSendMessageRelayText } from '../storage/repos/transcript.js';
 import { uuid } from '../util/ids.js';
 import { overflowSummaryMessage } from './compaction.js';
 import { planContextImages } from './engine/image-context.js';
@@ -920,6 +921,8 @@ export class ChatHistory {
       }
     };
     let lastAssistantHasDegradedToolNote = false;
+    // Share one cumulative excerpt budget (bytes + rich-doc scan cap) chronologically across assembled history
+    const sharedExcerptBudget = { bytes: 48 * 1024, docReads: 16 };
 
     // An incoming post starts a turn even when nobody has spoken as a human
     // yet. Keep the speaker's own prose byte-identical to the live tool loop.
@@ -962,7 +965,7 @@ export class ChatHistory {
           conversationAgentId,
           textWithTs,
           pendingRefs,
-          { skipImageLoad: pendingSkipImageLoad, deferImageReads: opts?.deferImageReads },
+          { skipImageLoad: pendingSkipImageLoad, deferImageReads: opts?.deferImageReads, excerptBudget: sharedExcerptBudget },
         ),
       );
       recordTimeAnchor(pendingTimestampMs);
@@ -1233,7 +1236,7 @@ export class ChatHistory {
               conversationAgentId,
               msgText,
               combinedRefs,
-              { skipImageLoad: skipImgLoad, deferImageReads: opts?.deferImageReads },
+              { skipImageLoad: skipImgLoad, deferImageReads: opts?.deferImageReads, excerptBudget: sharedExcerptBudget },
             ),
           );
           recordTimeAnchor(entryTsMs);
@@ -1302,11 +1305,14 @@ export class ChatHistory {
               .filter((a) => typeof a?.transcript === 'string' && a.transcript.trim().length > 0)
               .map((a) => a.transcript!.trim())
           : [];
-        const resolvedTxt = txt?.trim()
-          ? txt
-          : voiceTranscripts.length > 0
-            ? `[Voice note]: ${voiceTranscripts.join(' ')}`
-            : '';
+        const isPeerGroupPost = Boolean(conversation.isGroup && sm.author?.id && sm.author.id !== speaker.id);
+        const resolvedTxt = isPeerGroupPost
+          ? extractSendMessageRelayText(sm)
+          : txt?.trim()
+            ? txt
+            : voiceTranscripts.length > 0
+              ? `[Voice note]: ${voiceTranscripts.join(' ')}`
+              : '';
         const cleanedTxt = resolvedTxt ? stripThinkTagBlocks(resolvedTxt) : '';
         if (cleanedTxt.trim()) {
           const replyToId =

@@ -1,6 +1,7 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { extractSendMessageRelayText, type SendMessageRelayAttachment } from '../../storage/repos/transcript.js';
 import { uuid } from '../../util/ids.js';
 import { isBuiltinRokBotAppUiSkillRef, ROKBOT_APP_UI_SKILL_ID } from '../prompt-assembler.js';
 import { isValidCron } from '../scheduler.js';
@@ -278,23 +279,21 @@ export async function execAgentsNotesRoutinesTool(
       return { output: { error: `Group not found or inaccessible: ${groupId}` }, isError: true };
     }
     const limit = typeof args.limit === 'number' ? Math.max(1, Math.min(50, Math.floor(args.limit))) : 20;
-    const tail = runner.db.getTranscriptTail(groupId, undefined, limit * 3).entries;
-    const messages = tail
-      .filter((e) => e.kind === 'message' || e.kind === 'send-message')
-      .slice(-limit)
+    const messages = runner.db
+      .getActiveChatMessagesTail(groupId, limit)
       .map((e) => {
         const rec = e as {
           id?: string;
           role?: string;
           content?: string;
           author?: { id?: string; name?: string };
-          message?: { content?: string; text?: string };
+          message?: { content?: string; text?: string; attachments?: SendMessageRelayAttachment[] };
           timestampMs?: number;
         };
         const content =
           e.kind === 'message'
             ? String(rec.content ?? '')
-            : String(rec.message?.content ?? rec.message?.text ?? '');
+            : extractSendMessageRelayText(rec);
         const sender =
           rec.author?.name ??
           (e.kind === 'message' && rec.role === 'user' ? 'User' : groupRec.name);

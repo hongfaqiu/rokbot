@@ -107,11 +107,34 @@ export function recomputeActiveProgress(self: TaskStore, agentId: string): Recor
     (agent.activeProgress as Record<string, unknown>).liveStep &&
     typeof (agent.activeProgress as Record<string, unknown>).liveStep === 'object'
       ? ((agent.activeProgress as Record<string, unknown>).liveStep as {
+          ownerTag?: string;
           stepIndex: number;
           toolName?: string;
+          retryTag?: string;
+          label?: string;
           detail?: string;
           startedAtMs: number;
         })
+      : null;
+  const rawRetryStep =
+    agent.isRunning &&
+    agent.activeProgress &&
+    typeof agent.activeProgress === 'object' &&
+    (agent.activeProgress as Record<string, unknown>).retryStep &&
+    typeof (agent.activeProgress as Record<string, unknown>).retryStep === 'object'
+      ? ((agent.activeProgress as Record<string, unknown>).retryStep as {
+          retryTag?: string;
+          detail?: string;
+          activeRetries?: Array<{ retryTag: string; detail: string }>;
+        })
+      : null;
+  const retryStep =
+    rawRetryStep && typeof rawRetryStep.retryTag === 'string' && typeof rawRetryStep.detail === 'string'
+      ? {
+          retryTag: rawRetryStep.retryTag,
+          detail: rawRetryStep.detail,
+          ...(Array.isArray(rawRetryStep.activeRetries) ? { activeRetries: rawRetryStep.activeRetries } : {}),
+        }
       : null;
   const liveStep = liveStepFromHook
     ? {
@@ -120,7 +143,16 @@ export function recomputeActiveProgress(self: TaskStore, agentId: string): Recor
         ...(liveStepFromHook.detail ? { detail: liveStepFromHook.detail } : {}),
         startedAtMs: liveStepFromHook.startedAtMs,
       }
-    : prevLiveStep;
+    : prevLiveStep && prevLiveStep.toolName !== 'retry'
+      ? {
+          stepIndex: prevLiveStep.stepIndex,
+          ...(prevLiveStep.ownerTag ? { ownerTag: prevLiveStep.ownerTag } : {}),
+          ...(prevLiveStep.toolName ? { toolName: prevLiveStep.toolName } : {}),
+          ...(prevLiveStep.label ? { label: prevLiveStep.label } : {}),
+          ...(prevLiveStep.detail ? { detail: prevLiveStep.detail } : {}),
+          startedAtMs: prevLiveStep.startedAtMs,
+        }
+      : null;
 
   const isNeedsYou =
     pendingApprovals > 0 ||
@@ -139,16 +171,18 @@ export function recomputeActiveProgress(self: TaskStore, agentId: string): Recor
             ? 'plan'
             : liveStep
               ? 'live_step'
-              : hasOpenTasks
-                ? 'tasks'
-                : 'idle';
+              : retryStep
+                ? 'live_step'
+                : hasOpenTasks
+                  ? 'tasks'
+                  : 'idle';
 
   const lane: 'main' | 'worker' | 'hybrid' | undefined =
     totalBg > 0 && agent.isRunning
       ? 'hybrid'
       : totalBg > 0
         ? 'worker'
-        : agent.isRunning || liveStep
+        : agent.isRunning || liveStep || retryStep
           ? 'main'
           : undefined;
 
@@ -167,7 +201,9 @@ export function recomputeActiveProgress(self: TaskStore, agentId: string): Recor
   const liveStepLabel =
     liveStepFromHook?.label?.trim() ||
     (liveStep
-      ? formatSemanticToolStep(liveStep.toolName ?? '', liveStep.detail, 'zh')
+      ? (typeof (liveStep as { label?: unknown }).label === 'string' && (liveStep as { label?: string }).label!.trim()) ||
+        (liveStep.toolName === 'retry' && typeof liveStep.detail === 'string' ? liveStep.detail.trim() : '') ||
+        formatSemanticToolStep(liveStep.toolName ?? '', liveStep.detail, 'zh')
       : '');
 
   const workerTitle =
@@ -204,6 +240,9 @@ export function recomputeActiveProgress(self: TaskStore, agentId: string): Recor
       }
       return formatTaskShortTitle(liveStepLabel, 48);
     }
+    if (retryStep?.detail && agent.isRunning) {
+      return formatTaskShortTitle(retryStep.detail, 48);
+    }
     if (liveWorkers.length > 0) {
       const rawAct = (liveWorkers[0]!.lastActivity ?? '').trim();
       if (!rawAct || GENERIC_STEP_LABELS.has(rawAct)) {
@@ -237,7 +276,9 @@ export function recomputeActiveProgress(self: TaskStore, agentId: string): Recor
               ? formatTaskShortTitle(jobLabel, 36)
               : liveStepLabel
                 ? formatTaskShortTitle(liveStepLabel, 36)
-                : '';
+                : retryStep?.detail
+                  ? formatTaskShortTitle(retryStep.detail, 36)
+                  : '';
 
   const summary = shortTitle
     ? shortTitle
@@ -255,9 +296,11 @@ export function recomputeActiveProgress(self: TaskStore, agentId: string): Recor
     hasOpenTasks ||
     totalBg > 0 ||
     Boolean(liveStep) ||
+    Boolean(retryStep) ||
     pendingApprovals > 0 ||
     planActive ||
-    goalActive;
+    goalActive ||
+    agent.awaitingUserResponse != null;
 
   const nowForPreview = Date.now();
   const workersPreview = [
@@ -323,6 +366,7 @@ export function recomputeActiveProgress(self: TaskStore, agentId: string): Recor
         ...(touchedFilesCount > 0 ? { touchedFilesCount } : {}),
         ...(lastVerificationPassed !== null ? { lastVerificationPassed } : {}),
         ...(liveStep ? { liveStep } : {}),
+        ...(retryStep ? { retryStep } : {}),
         ...(workersPreview.length > 0 ? { workersPreview } : {}),
       }
     : null;

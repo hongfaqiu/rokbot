@@ -1,3 +1,4 @@
+import path from 'node:path';
 import type { TolerantTranscriptEntry } from '@rokbot/protocol';
 import { uuid } from '../../util/ids.js';
 import type { AgentRecord, SearchHitRow, CompactionArchiveRestoreReport } from '../db-types.js';
@@ -64,7 +65,92 @@ export function getLatestVisibleBotReplyAfterSeq(self: TranscriptStore, agentId:
   return null;
 }
 
-export function listBotPostsAfterSeq(self: TranscriptStore, agentId: string, afterSeq: number): Array<{ authorId: string | null; text: string }> {
+export interface SendMessageRelayAttachment {
+  kind?: unknown;
+  fileName?: unknown;
+  file_name?: unknown;
+  path?: unknown;
+  filePath?: unknown;
+  transcript?: unknown;
+}
+
+export function hasSendMessageAttachments(post: {
+  message?: { attachments?: readonly SendMessageRelayAttachment[] };
+}): boolean {
+  const attachments = Array.isArray(post.message?.attachments) ? post.message!.attachments : [];
+  return attachments.some((att) => {
+    if (!att || typeof att !== 'object') return false;
+    return Boolean(
+      (typeof att.transcript === 'string' && att.transcript.trim()) ||
+        (typeof att.fileName === 'string' && att.fileName.trim()) ||
+        (typeof att.file_name === 'string' && att.file_name.trim()) ||
+        (typeof att.path === 'string' && att.path.trim()) ||
+        (typeof att.filePath === 'string' && att.filePath.trim()),
+    );
+  });
+}
+
+export function extractSendMessageRelayText(
+  post: {
+    message?: {
+      content?: unknown;
+      text?: unknown;
+      attachments?: readonly SendMessageRelayAttachment[];
+    };
+  },
+  opts?: { includeAttachmentMetadata?: boolean },
+): string {
+  const includeMetadata = opts?.includeAttachmentMetadata !== false;
+  const rawContent =
+    typeof post.message?.content === 'string'
+      ? post.message.content
+      : typeof post.message?.text === 'string'
+        ? post.message.text
+        : '';
+  const trimmedContent = rawContent.trim();
+  const attachments = Array.isArray(post.message?.attachments) ? post.message!.attachments : [];
+  const voiceTranscripts: string[] = [];
+  const mediaNotes: string[] = [];
+  for (const att of attachments) {
+    if (!att || typeof att !== 'object') continue;
+    const transcript = typeof att.transcript === 'string' ? att.transcript.trim() : '';
+    if (transcript) voiceTranscripts.push(transcript);
+    if (!includeMetadata) continue;
+    const name =
+      typeof att.fileName === 'string' && att.fileName.trim()
+        ? att.fileName.trim()
+        : typeof att.file_name === 'string' && att.file_name.trim()
+          ? att.file_name.trim()
+          : '';
+    const attPath =
+      typeof att.path === 'string' && att.path.trim()
+        ? att.path.trim()
+        : typeof att.filePath === 'string' && att.filePath.trim()
+          ? att.filePath.trim()
+          : '';
+    if (!transcript && (name || attPath)) {
+      const kind = typeof att.kind === 'string' && att.kind.trim() ? att.kind.trim() : 'file';
+      const detail = [kind, attPath ? `path: "${attPath}"` : ''].filter(Boolean).join(', ');
+      mediaNotes.push(`[Attachment: "${name || path.basename(attPath)}" (${detail})]`);
+    }
+  }
+  const parts: string[] = [];
+  if (trimmedContent) {
+    parts.push(trimmedContent);
+  } else if (voiceTranscripts.length > 0) {
+    parts.push(includeMetadata ? `[Voice note]: ${voiceTranscripts.join(' ')}` : voiceTranscripts.join(' '));
+  }
+  if (mediaNotes.length > 0) {
+    parts.push(mediaNotes.join('\n'));
+  }
+  return parts.join('\n');
+}
+
+export function listBotPostsAfterSeq(
+  self: TranscriptStore,
+  agentId: string,
+  afterSeq: number,
+): Array<{ authorId: string | null; text: string; hasAttachments?: boolean }> {
   const rows = self.db
     .prepare(
       `SELECT payload_json FROM transcript_entries
@@ -73,10 +159,16 @@ export function listBotPostsAfterSeq(self: TranscriptStore, agentId: string, aft
     )
     .all(agentId, afterSeq) as Array<{ payload_json: string }>;
   return rows.map((row) => {
-    const post = safeJsonParse<{ author?: { id?: unknown }; message?: { content?: unknown } }>(row.payload_json, {});
+    const post = safeJsonParse<{
+      author?: { id?: unknown };
+      message?: { content?: unknown; text?: unknown; attachments?: SendMessageRelayAttachment[] };
+    }>(row.payload_json, {});
     const authorId = post.author?.id;
-    const text = post.message?.content;
-    return { authorId: typeof authorId === 'string' ? authorId : null, text: typeof text === 'string' ? text : '' };
+    return {
+      authorId: typeof authorId === 'string' ? authorId : null,
+      text: extractSendMessageRelayText(post, { includeAttachmentMetadata: false }),
+      hasAttachments: hasSendMessageAttachments(post),
+    };
   });
 }
 
@@ -183,6 +275,17 @@ export function getTranscriptTail(self: TranscriptStore, agentId: string, before
   const entries = sliced.map((r) => sanitizeTranscriptEntryForRead(JSON.parse(r.payload_json) as TolerantTranscriptEntry));
   const nextBeforeSeq = hasMore && entries.length > 0 ? entries[0]!.seq : undefined;
   return nextBeforeSeq !== undefined ? { entries, nextBeforeSeq } : { entries };
+}
+
+export function getActiveChatMessagesTail(self: TranscriptStore, agentId: string, limit = 20): TolerantTranscriptEntry[] {
+  const capped = Math.max(1, Math.min(500, limit));
+  const rows = self.db
+    .prepare(
+      "SELECT payload_json FROM transcript_entries WHERE agent_id = ? AND branched = 0 AND kind IN ('message', 'send-message') ORDER BY seq DESC LIMIT ?",
+    )
+    .all(agentId, capped) as Array<{ payload_json: string }>;
+  rows.reverse();
+  return rows.map((r) => sanitizeTranscriptEntryForRead(JSON.parse(r.payload_json) as TolerantTranscriptEntry));
 }
 
 export function getPromptBaseline(self: TranscriptStore, cacheKey: string): {

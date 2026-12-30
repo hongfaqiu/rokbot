@@ -3,7 +3,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { HostLocalBoxClient } from '../../box/host-local-box.js';
 import { compileCanvasTsx } from '../../server/canvas-compiler.js';
-import { extractDocumentText } from '../../util/doc-extract.js';
+import { extractDocumentText, isBoxVisionImageExtension, isRichDocumentExtension } from '../../util/doc-extract.js';
 import { uuid } from '../../util/ids.js';
 import { makeDemoPng } from '../../util/png.js';
 import { buildRokBotAppUiDirective, isBuiltinRokBotAppUiSkillRef, ROKBOT_APP_UI_SKILL_ID, type PromptLocale, type PromptRole } from '../prompt-assembler.js';
@@ -363,8 +363,45 @@ export async function execContentSubagentsTool(
             .filter((t) => !t.source || t.source === 'builtin')
             .map((t) => t.name),
         );
-        const wsTools = ['box_read_files', 'box_read_file', 'send_file'].filter((n) => offered.has(n));
-        const hostTools = ['TranscribeAudio', 'doc_extract_text'].filter((n) => offered.has(n));
+        const syncedItems = items.filter((it) => it.workspaceSynced);
+        const hasPdfMagicAt = (filePath?: string): boolean => {
+          if (!filePath) return false;
+          try {
+            const head = Buffer.alloc(5);
+            const fd = fs.openSync(filePath, 'r');
+            try {
+              return fs.readSync(fd, head, 0, 5, 0) === 5 && head.toString('latin1') === '%PDF-';
+            } finally {
+              fs.closeSync(fd);
+            }
+          } catch {
+            return false;
+          }
+        };
+        const pdfMagicSet = new Set(items.filter((it) => hasPdfMagicAt(it.path)).map((it) => it.path));
+        const isItemRichDoc = (it: { fileName: string; path?: string }) =>
+          isRichDocumentExtension(it.fileName) || Boolean(it.path && pdfMagicSet.has(it.path));
+        const hasSyncedPlainText = syncedItems.some(
+          (it) =>
+            it.kind === 'document' &&
+            !isItemRichDoc(it) &&
+            !isBoxVisionImageExtension(it.fileName) &&
+            !/\.(?:bmp|heic|avif|tiff?|ico|zip|tar|gz|tgz|bz2|xz|7z|bin|exe|dmg|sqlite|db)$/i.test(it.fileName),
+        );
+        const hasSyncedImage = syncedItems.some(
+          (it) => it.kind === 'image' && isBoxVisionImageExtension(it.fileName) && !(it.path && pdfMagicSet.has(it.path)),
+        );
+        const hasAudio = items.some((it) => it.kind === 'audio' && !(it.path && pdfMagicSet.has(it.path)));
+        const hasDoc = items.some((it) => isItemRichDoc(it));
+        const wsTools = [
+          ...(hasSyncedPlainText ? ['box_read_files'] : []),
+          ...(hasSyncedPlainText || hasSyncedImage ? ['box_read_file'] : []),
+          'send_file',
+        ].filter((n) => offered.has(n));
+        const hostTools = [
+          ...(hasAudio ? ['TranscribeAudio'] : []),
+          ...(hasDoc ? ['doc_extract_text'] : []),
+        ].filter((n) => offered.has(n));
         if (wsTools.length > 0 || hostTools.length > 0) {
           const parts: string[] = [];
           if (wsTools.length > 0) {
@@ -700,7 +737,9 @@ export async function execContentSubagentsTool(
     }
     if (!fs.existsSync(realPath)) return { output: { error: 'file not found' }, isError: true };
     const extLower = path.extname(realPath).toLowerCase();
-    if (['.mp3', '.wav', '.m4a', '.ogg', '.opus', '.webm', '.aac', '.flac'].includes(extLower)) {
+    const buf = fs.readFileSync(realPath);
+    const isPdfMagic = buf.length >= 5 && buf.subarray(0, 5).toString('latin1') === '%PDF-';
+    if (!isPdfMagic && ['.mp3', '.wav', '.m4a', '.ogg', '.opus', '.webm', '.aac', '.flac'].includes(extLower)) {
       return {
         output: {
           ok: false,
@@ -709,8 +748,7 @@ export async function execContentSubagentsTool(
         isError: true,
       };
     }
-    const buf = fs.readFileSync(realPath);
-    const extracted = extractDocumentText(buf, realPath);
+    const extracted = extractDocumentText(buf, isPdfMagic ? 'magic-header.pdf' : realPath);
     const maxChars = typeof args.maxChars === 'number' ? Math.max(200, Math.min(200_000, args.maxChars)) : 32_768;
     if (extracted) {
       return {

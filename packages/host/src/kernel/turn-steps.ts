@@ -241,6 +241,65 @@ export async function runTurnSteps(deps: TurnStepsDeps, params: TurnSteps) {
         stepScenario, stepEffortOverride, stepCompactionSeq: request.stepCompactionSeq,
         offeredTools, prefixCacheKey, ephemeralTailHash: params.ephemeralTailHash, plan, agg,
       });
+      let retryProgressSnap: {
+        retryTag: string;
+        stepText: string;
+      } | null = null;
+      const clearRetryProgress = () => {
+        if (!retryProgressSnap) return;
+        const { retryTag, stepText } = retryProgressSnap;
+        retryProgressSnap = null;
+        if (!deps.db.db.open) return;
+        const cur = deps.db.getAgentRecord(convId);
+        if (!cur) return;
+        const curAp =
+          cur.activeProgress && typeof cur.activeProgress === 'object'
+            ? (cur.activeProgress as Record<string, unknown>)
+            : null;
+        const curRetryStep = curAp?.retryStep as
+          | { retryTag?: unknown; detail?: unknown; activeRetries?: unknown }
+          | undefined;
+        const prevList = Array.isArray(curRetryStep?.activeRetries)
+          ? (curRetryStep!.activeRetries as Array<{ retryTag?: unknown; detail?: unknown }>)
+              .filter(
+                (entry): entry is { retryTag: string; detail: string } =>
+                  Boolean(entry && typeof entry.retryTag === 'string' && typeof entry.detail === 'string'),
+              )
+          : typeof curRetryStep?.retryTag === 'string' && typeof curRetryStep?.detail === 'string'
+            ? [{ retryTag: curRetryStep.retryTag, detail: curRetryStep.detail }]
+            : [];
+        const ownedInList = prevList.some((entry) => entry.retryTag === retryTag);
+        if (!ownedInList) {
+          return;
+        }
+        const remaining = prevList.filter((entry) => entry.retryTag !== retryTag);
+        const strippedAp: Record<string, unknown> = { ...(curAp ?? {}) };
+        if (remaining.length > 0) {
+          const nextActive = remaining[remaining.length - 1]!;
+          strippedAp.retryStep = {
+            retryTag: nextActive.retryTag,
+            detail: nextActive.detail,
+            activeRetries: remaining,
+          };
+          if (strippedAp.currentStep === stepText) strippedAp.currentStep = nextActive.detail;
+          if (strippedAp.summary === stepText) strippedAp.summary = nextActive.detail;
+        } else {
+          delete strippedAp.retryStep;
+          if (strippedAp.currentStep === stepText) delete strippedAp.currentStep;
+          if (strippedAp.summary === stepText) delete strippedAp.summary;
+          if (strippedAp.title === stepText) delete strippedAp.title;
+        }
+        deps.db.updateAgentFields(convId, { activeProgress: strippedAp });
+        deps.db.recomputeActiveProgress(convId);
+        const latest = deps.db.getAgentRecord(convId);
+        if (latest) {
+          deps.bus.publish(
+            'agent-upserted',
+            { agent: deps.db.toAgentSummary(latest, false) },
+            { ownerUserId: conversation.ownerUserId, agentId: convId },
+          );
+        }
+      };
       try {
         for await (const { event, candidate } of deps.router.streamWithFallback(
           speaker.id,
@@ -252,6 +311,91 @@ export async function runTurnSteps(deps: TurnStepsDeps, params: TurnSteps) {
             signal: stepSignal,
             retryBudget: isHiddenTurn ? 'background' : 'interactive',
             onToolCallStart: (name) => stream.onToolCallStart(name),
+            onRetryDelay: ({ attempt, delayMs, status }) => {
+              if (isHiddenTurn) return;
+              const cur = deps.db.getAgentRecord(convId);
+              if (!cur?.isRunning) return;
+              const existingAp =
+                cur.activeProgress && typeof cur.activeProgress === 'object'
+                  ? (cur.activeProgress as Record<string, unknown>)
+                  : null;
+              const existingRetry = existingAp?.retryStep as
+                | { retryTag?: unknown; detail?: unknown; activeRetries?: unknown }
+                | undefined;
+              if (
+                existingAp?.kind === 'needs_you' ||
+                existingAp?.phase === 'blocked' ||
+                cur.awaitingUserResponse != null
+              ) {
+                return;
+              }
+              const retryTag = `retry:${speaker.id}:${requestId}:${turnState.stepIndex}:${attempt}`;
+              const waitSec = Math.max(1, Math.ceil(delayMs / 1000));
+              const stepText = status === 429 || status === 503
+                ? `服务繁忙，${waitSec}s 后自动重试…`
+                : `连接波动，${waitSec}s 后自动重试…`;
+              const priorRetries = Array.isArray(existingRetry?.activeRetries)
+                ? (existingRetry!.activeRetries as Array<{ retryTag?: unknown; detail?: unknown }>)
+                    .filter(
+                      (entry): entry is { retryTag: string; detail: string } =>
+                        Boolean(
+                          entry &&
+                            typeof entry.retryTag === 'string' &&
+                            typeof entry.detail === 'string' &&
+                            entry.retryTag !== retryTag,
+                        ),
+                    )
+                : typeof existingRetry?.retryTag === 'string' &&
+                    typeof existingRetry?.detail === 'string' &&
+                    existingRetry.retryTag !== retryTag
+                  ? [{ retryTag: existingRetry.retryTag, detail: existingRetry.detail }]
+                  : [];
+              const activeRetries = [...priorRetries, { retryTag, detail: stepText }];
+              retryProgressSnap = { retryTag, stepText };
+              const hasExistingTitle = typeof existingAp?.title === 'string' && existingAp.title.trim().length > 0;
+              const hasExistingSummary = typeof existingAp?.summary === 'string' && existingAp.summary.trim().length > 0;
+              const baseAp: Record<string, unknown> = { ...(existingAp ?? {}) };
+              // Only clear finished-tool liveStep on 1:1 turns when steerHook reports no active tool
+              if (!isGroup && !deps.db.getLiveStepForAgent?.(convId)) {
+                delete baseAp.liveStep;
+              }
+              const updated = deps.db.updateAgentFields(convId, {
+                activeProgress: {
+                  done: 0,
+                  total: 0,
+                  open: 0,
+                  blocked: 0,
+                  runningWorkers: 0,
+                  ...baseAp,
+                  phase: typeof existingAp?.phase === 'string' && existingAp.phase === 'blocked' ? 'blocked' : 'working',
+                  kind:
+                    typeof existingAp?.kind === 'string' && existingAp.kind !== 'idle' && existingAp.kind !== 'tasks'
+                      ? existingAp.kind
+                      : 'live_step',
+                  title: hasExistingTitle ? existingAp!.title : (turnTaskIntent || stepText),
+                  // Preserve active sibling tool's currentStep when a sibling liveStep already owns display
+                  currentStep: baseAp.liveStep ? (typeof existingAp?.currentStep === 'string' && existingAp.currentStep ? existingAp.currentStep : stepText) : stepText,
+                  summary: hasExistingSummary ? existingAp!.summary : (turnTaskIntent || stepText),
+                  retryStep: {
+                    retryTag,
+                    detail: stepText,
+                    activeRetries,
+                  },
+                },
+              });
+              if (updated) {
+                deps.db.recomputeActiveProgress(convId);
+                const canonical = deps.db.getAgentRecord(convId);
+                if (canonical) {
+                  deps.bus.publish(
+                    'agent-upserted',
+                    { agent: deps.db.toAgentSummary(canonical, false) },
+                    { ownerUserId: conversation.ownerUserId, agentId: convId },
+                  );
+                }
+              }
+            },
+            onRetrySettled: clearRetryProgress,
             metadata: {
               agentId: convId,
               botId: speaker.id,
@@ -308,6 +452,7 @@ export async function runTurnSteps(deps: TurnStepsDeps, params: TurnSteps) {
           continue;
         }
       } finally {
+        clearRetryProgress();
         stream.dispose(signal.aborted || pivoted);
       }
 

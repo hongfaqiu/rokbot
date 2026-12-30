@@ -2,7 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { getPluginEngine, redactPluginConfig } from '../../plugins/engine.js';
 import { generateMediaImageWithResult, generateMediaVideoWithResult, isTtsConfigured, readSpeechConfig, runWebFetch, runWebSearch, transcribeAudioDirect } from '../../server/external-services.js';
-import { stripMarkdownForSpeech } from '../../server/voice-synthesis.js';
+import { extractSpeechRoutingText, stripMarkdownForSpeech } from '../../server/voice-synthesis.js';
 import { mimeForFilename, readImageDimensions } from '../../server/attachments.js';
 import { sha256Hex, uuid } from '../../util/ids.js';
 import { fetchWithTransientRetry } from '../../util/fetch-retry.js';
@@ -244,11 +244,13 @@ export async function execWebMediaCommsTool(
   }
 
   if (toolName === 'SendVoiceNote' || toolName === 'send_voice_note') {
-    const spokenText = stripMarkdownForSpeech(String(args.text ?? ''));
+    const rawVoiceText = String(args.text ?? '').trim();
+    const spokenText = stripMarkdownForSpeech(rawVoiceText);
+    const displayTranscript = extractSpeechRoutingText(rawVoiceText);
     if (!spokenText) {
       return { output: { ok: false, error: 'text is required' }, isError: true };
     }
-    if (spokenText.length > 4000) {
+    if (spokenText.length > 4000 || displayTranscript.length > 8000) {
       return {
         output: { ok: false, error: 'Voice note text is too long (max 4000 characters); keep it concise.' },
         isError: true,
@@ -296,7 +298,8 @@ export async function execWebMediaCommsTool(
             kind: 'audio',
             fileName: `${entryId}.mp3`,
             mimeType: 'audio/mpeg',
-            transcript: spokenText,
+            transcript: displayTranscript || spokenText,
+            ...(spokenText !== (displayTranscript || spokenText) ? { spokenText } : {}),
             audioStatus: 'synthesizing',
           },
         ],

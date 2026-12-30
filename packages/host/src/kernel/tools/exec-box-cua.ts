@@ -7,6 +7,7 @@ import { HostLocalBoxClient } from '../../box/host-local-box.js';
 import { detectHostSecretScanCommand } from '../../box/os-sandbox.js';
 import { getDecryptedEnvForAgent } from '../../storage/vault.js';
 import { mimeForFilename, readImageDimensions } from '../../server/attachments.js';
+import { isBoxVisionImageExtension } from '../../util/doc-extract.js';
 import { uuid } from '../../util/ids.js';
 import { scrubSecrets } from '../../util/vault-crypto.js';
 import { mapComputerWindowOperation, resolveNormalizedCoordinates, translateNativeStepToLegacyCua } from '../computer-tools.js';
@@ -364,7 +365,7 @@ export async function execBoxCuaTool(
           const length = typeof args.length === 'number' ? Math.max(1, Math.floor(args.length)) : 1048576;
           const res = await client.readFileChunk(filePath, offset, length);
           const ext = path.extname(filePath).toLowerCase();
-          const isImageExt = ext === '.png' || ext === '.jpg' || ext === '.jpeg' || ext === '.webp' || ext === '.gif';
+          const isImageExt = isBoxVisionImageExtension(ext);
           if (isImageExt && offset === 0 && res.size > 0 && res.size <= 20 * 1024 * 1024) {
             const chunks: Buffer[] = [Buffer.from(res.data, 'base64')];
             let curOffset = res.offset + chunks[0]!.length;

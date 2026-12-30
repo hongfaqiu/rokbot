@@ -209,6 +209,8 @@ export function startVoiceMemoSynthesis(runner: ToolRunnerAccess, params: {
         );
 
       patchVoiceEntryAttachment(runner, params.convId, params.entryId, params.ownerUserId, (att) => {
+        const preservedTranscript =
+          typeof att.transcript === 'string' && att.transcript.trim() ? att.transcript.trim() : '';
         const next: Record<string, unknown> = {
           ...att,
           kind: 'audio',
@@ -218,7 +220,7 @@ export function startVoiceMemoSynthesis(runner: ToolRunnerAccess, params: {
           sizeBytes: audioBuf.length,
           durationMs,
           ...(synthesisLatencyMs > 0 ? { synthesisLatencyMs } : {}),
-          transcript: params.spokenText,
+          transcript: preservedTranscript || params.spokenText,
           audioStatus: 'ready',
         };
         delete next.audioError;
@@ -261,7 +263,11 @@ export function retryVoiceMemoSynthesis(runner: ToolRunnerAccess, convId: string
   const isVoiceMemo = Boolean(rec.voice_memo === true || msgObj?.voice_memo === true);
   const rawAtts = Array.isArray(msgObj?.attachments) ? (msgObj.attachments as Record<string, unknown>[]) : [];
   const audioAtt = rawAtts.find((a) => a && typeof a === 'object' && a.kind === 'audio') ?? rawAtts[0];
-  const spokenText = typeof audioAtt?.transcript === 'string' ? audioAtt.transcript.trim() : '';
+  const rawTranscript = typeof audioAtt?.transcript === 'string' ? audioAtt.transcript.trim() : '';
+  const spokenText =
+    typeof audioAtt?.spokenText === 'string' && audioAtt.spokenText.trim()
+      ? audioAtt.spokenText.trim()
+      : rawTranscript;
   if (!isVoiceMemo || !audioAtt || !spokenText) {
     return { ok: false, statusCode: 404, error: 'Voice memo entry not found' };
   }
