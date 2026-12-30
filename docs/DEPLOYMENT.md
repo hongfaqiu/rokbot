@@ -54,7 +54,7 @@ docker compose up -d --build
 
 安全护栏默认启用：
 - 工作区默认限定在 `ROKBOT_HOST_BOX_WORKSPACE`（未设置时为 `<ROKBOT_DATA_DIR>/host-workspace`）及 `hostAllowedRoots` 白名单目录。
-- 自动从子进程环境中剥离 `ROKBOT_ADMIN_PASSWORD`、`ROKBOT_VAULT_MASTER_KEY`、`ROKBOT_BOX_TOKEN`、`BOXD_TOKEN`。
+- 自动从子进程环境中剥离 `ROKBOT_ADMIN_PASSWORD`、`ROKBOT_VAULT_KEY`（兼容别名 `ROKBOT_VAULT_MASTER_KEY`）、`ROKBOT_BOX_TOKEN`、`BOXD_TOKEN`。
 - 始终拦截 `/proc`、`/sys`、`/dev`、`/etc/shadow`、`/etc/gshadow`、`/etc/sudoers`、`/run/boxd`。
 - 完整文件系统访问（`hostFullFs`）与宿主机 GUI 控制（`hostGuiEnabled`）默认关闭，需在管理后台显式开启；noVNC 需自备外部 `hostVncUrl`。
 
@@ -104,6 +104,7 @@ docker compose up -d --build
 | `ROKBOT_DATA_DIR` | `/data` | SQLite、记忆、附件与插件数据目录 |
 | `ROKBOT_PUBLIC_URL` | - | 对外可访问的 Host 基地址（用于分享链接与 OAuth 回调） |
 | `ROKBOT_ADMIN_PASSWORD` | - | 首次初始化管理员密码 |
+| `ROKBOT_VAULT_KEY` | 自动生成 `<dataDir>/vault.key` | Vault 主密钥（64 位十六进制或口令；兼容旧别名 `ROKBOT_VAULT_MASTER_KEY`，子进程环境自动剥离） |
 | `ROKBOT_BOX_MODE` | `local`（Compose） / `host`（CLI native） | 全局 Box 模式：`local`、`remote`、`host`、`none` |
 | `ROKBOT_HOST_BOX_WORKSPACE` | `<dataDir>/host-workspace` | 宿主机模式默认工作目录 |
 | `ROKBOT_BOX_EXEC_URL` | `http://box:1337` | `boxd` 执行服务地址 |
