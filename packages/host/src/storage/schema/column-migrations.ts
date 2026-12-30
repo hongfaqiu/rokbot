@@ -87,6 +87,8 @@ export function migrateLegacyColumns(db: Database.Database): void {
   ensureColumn(db, 'auto_approve_rules', 'owner_user_id', 'TEXT');
   ensureColumn(db, 'webhooks', 'owner_user_id', 'TEXT');
   ensureColumn(db, 'webhooks', 'headers_json', "TEXT NOT NULL DEFAULT '{}'");
+  ensureColumn(db, 'webhooks', 'inbound_token_header', 'TEXT');
+  ensureColumn(db, 'webhooks', 'inbound_signature_header', 'TEXT');
   ensureColumn(db, 'webhooks', 'plugin_id', 'TEXT');
   ensureColumn(db, 'webhooks', 'plugin_event', 'TEXT');
   ensureColumn(db, 'registered_computers', 'plugin_tools_json', "TEXT NOT NULL DEFAULT '[]'");

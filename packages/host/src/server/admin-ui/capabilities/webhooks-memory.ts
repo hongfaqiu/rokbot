@@ -36,6 +36,7 @@ export const ADMIN_UI_CAP_WEBHOOKS_MEMORY_JS = `
         '<td>' + switchHtml('', Boolean(w.enabled), 'data-toggle-wh="' + esc(w.id) + '"') + '</td>' +
         '<td style="font-size:12px">' + esc(w.last_status || '-') + '</td>' +
         '<td class="row" style="gap:6px">' +
+        (w.direction === 'outbound' ? '' : '<button type="button" class="btn btn-secondary btn-xs" data-edit-wh-auth="' + esc(w.id) + '">' + esc(t('入站认证', 'Inbound Auth')) + '</button>') +
         '<button type="button" class="btn btn-secondary btn-xs" data-test-wh="' + esc(w.id) + '">' + esc(t('测试', 'Test')) + '</button>' +
         '<button type="button" class="btn btn-secondary btn-xs" data-logs-wh="' + esc(w.id) + '">' + esc(t('日志', 'Logs')) + '</button>' +
         '<button type="button" class="btn btn-danger btn-xs" data-del-wh="' + esc(w.id) + '">' + esc(t('删除', 'Delete')) + '</button>' +
@@ -64,7 +65,56 @@ export const ADMIN_UI_CAP_WEBHOOKS_MEMORY_JS = `
     );
   }
 
+  function webhookInboundAuthFields(webhook) {
+    return (
+      '<div class="field-group"><label class="field-label" for="whInboundTokenHeader">' + esc(t('入站 Token 请求头', 'Inbound Token Header')) + '</label>' +
+      '<input class="input mono" id="whInboundTokenHeader" placeholder="Authorization" value="' + esc(webhook.inboundTokenHeader || '') + '" /></div>' +
+      '<div class="field-group"><label class="field-label" for="whInboundSignatureHeader">' + esc(t('入站签名请求头', 'Inbound Signature Header')) + '</label>' +
+      '<input class="input mono" id="whInboundSignatureHeader" placeholder="X-RokBot-Signature-256" value="' + esc(webhook.inboundSignatureHeader || '') + '" /></div>' +
+      '<p style="font-size:12px;color:var(--text-muted)">' + esc(t(
+        '留空使用默认值。Codeup 的 Token 请求头填 X-Codeup-Token，Secret Token 填该 Webhook 的密钥。',
+        'Leave blank for defaults. For Codeup, enter X-Codeup-Token as the token header and use the webhook secret as the Secret Token.'
+      )) + '</p>'
+    );
+  }
+
+  function readWebhookInboundAuthFields() {
+    return {
+      inboundTokenHeader: document.getElementById('whInboundTokenHeader').value.trim() || null,
+      inboundSignatureHeader: document.getElementById('whInboundSignatureHeader').value.trim() || null
+    };
+  }
+
+  function bindWebhookInboundAuthEvents(reload) {
+    document.querySelectorAll('[data-edit-wh-auth]').forEach(function (button) {
+      button.onclick = function () {
+        var webhook = (state.webhooks || []).find(function (w) { return w.id === button.getAttribute('data-edit-wh-auth'); });
+        if (!webhook) return;
+        openModal(
+          t('入站认证', 'Inbound Auth'),
+          '<form id="editWebhookInboundAuthForm">' + webhookInboundAuthFields(webhook) +
+          '<div class="row" style="justify-content:flex-end"><button type="submit" class="btn">' + esc(t('保存', 'Save')) + '</button></div></form>',
+          function (close) {
+            document.getElementById('editWebhookInboundAuthForm').onsubmit = async function (event) {
+              event.preventDefault();
+              try {
+                await api('/webhooks/' + encodeURIComponent(webhook.id), {
+                  method: 'PATCH',
+                  body: JSON.stringify(readWebhookInboundAuthFields())
+                });
+                close();
+                await reload();
+                render();
+              } catch (err) { toast(err.message, 'danger'); }
+            };
+          }
+        );
+      };
+    });
+  }
+
   function bindWebhooksEvents() {
+    bindWebhookInboundAuthEvents(loadWebhooks);
     var filterEl = document.getElementById('whBotFilter');
     if (filterEl) filterEl.onchange = function () {
       state.webhooksBotFilter = this.value;
@@ -89,6 +139,7 @@ export const ADMIN_UI_CAP_WEBHOOKS_MEMORY_JS = `
         '</select></div>' +
         '<div class="field-group"><label class="field-label">' + esc(t('名称', 'Name')) + '</label><input class="input" id="gwhName" placeholder="GitHub Deploy Hook" required /></div>' +
         '<div class="field-group"><label class="field-label">' + esc(t('出站 Target URL (可选，留空仅作入站触发)', 'Outbound Target URL (optional)')) + '</label><input class="input mono" id="gwhUrl" placeholder="https://example.com/hooks/rokbot" /></div>' +
+        webhookInboundAuthFields({}) +
         '<div class="row" style="justify-content:flex-end;margin-top:14px"><button type="submit" class="btn">' + esc(t('创建 Webhook', 'Create Webhook')) + '</button></div>' +
         '</form>';
       openModal(t('新建 Webhook', 'New Webhook'), body, function (close) {
@@ -97,11 +148,11 @@ export const ADMIN_UI_CAP_WEBHOOKS_MEMORY_JS = `
           try {
             var r = await api('/webhooks', {
               method: 'POST',
-              body: JSON.stringify({
+              body: JSON.stringify(Object.assign({
                 agentId: document.getElementById('gwhAgent').value || null,
                 name: document.getElementById('gwhName').value.trim(),
                 targetUrl: document.getElementById('gwhUrl').value.trim()
-              })
+              }, readWebhookInboundAuthFields()))
             });
             close();
             openModal(

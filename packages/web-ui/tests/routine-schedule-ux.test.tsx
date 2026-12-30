@@ -39,6 +39,46 @@ describe('routine schedule UX', () => {
     vi.restoreAllMocks();
   });
 
+  it('saves inbound webhook auth headers and shows the configured token header', async () => {
+    setupLang('en');
+    vi.spyOn(api, 'getAgentAutomations').mockResolvedValue([{
+      id: 'codeup-webhook',
+      agentId: 'bot-codeup',
+      name: 'Codeup',
+      cron: '',
+      prompt: 'Handle push',
+      enabled: true,
+      triggerType: 'webhook',
+      schedule: { kind: 'webhook' },
+    }] as never[]);
+    vi.spyOn(api, 'getAutomationRuns').mockResolvedValue([]);
+    const credential = {
+      automationId: 'codeup-webhook',
+      webhookUrl: '/webhooks/trigger/codeup-webhook',
+      key: 'test-key',
+      inboundTokenHeader: null,
+      inboundSignatureHeader: null,
+    };
+    vi.spyOn(api, 'getAutomationWebhookCredential').mockResolvedValue(credential);
+    const saved = vi.spyOn(api, 'updateAutomationWebhook').mockResolvedValue({
+      ...credential,
+      inboundTokenHeader: 'x-codeup-token',
+      inboundSignatureHeader: 'x-hub-signature-256',
+      header: 'x-codeup-token: test-key',
+    });
+
+    render(<RoutinesSubTab agentId="bot-codeup" />);
+    await userEvent.click(await screen.findByTestId('routine-item-codeup-webhook'));
+    await userEvent.type(await screen.findByRole('textbox', { name: 'Inbound Token Header' }), 'X-Codeup-Token');
+    await userEvent.type(screen.getByRole('textbox', { name: 'Inbound Signature Header' }), 'X-Hub-Signature-256');
+    await userEvent.click(screen.getByTestId('routine-webhook-save-config'));
+    expect(saved).toHaveBeenCalledWith('codeup-webhook', expect.objectContaining({
+      inboundTokenHeader: 'X-Codeup-Token',
+      inboundSignatureHeader: 'X-Hub-Signature-256',
+    }));
+    await waitFor(() => expect(screen.getByTestId('routine-webhook-header')).toHaveTextContent('x-codeup-token:'));
+  });
+
   it('renders human-readable schedules, next run time, timezone hint, and fixes event/manual display', async () => {
     setupLang('zh');
     const tz = differentTimeZone();

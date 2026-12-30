@@ -643,7 +643,12 @@ export interface PluginActionResult {
   data?: unknown;
 }
 
-export interface WebhookRecord {
+interface InboundWebhookHeaders {
+  inboundTokenHeader?: string | null;
+  inboundSignatureHeader?: string | null;
+}
+
+export interface WebhookRecord extends InboundWebhookHeaders {
   id: string;
   agentId: string | null;
   automationId: string | null;
@@ -681,7 +686,7 @@ export interface WebhookTestDelivery {
   error?: string | null;
 }
 
-export interface AutomationWebhookCredentialResponse {
+export interface AutomationWebhookCredentialResponse extends InboundWebhookHeaders {
   automationId: string;
   webhookId?: string;
   url?: string;
@@ -1998,7 +2003,7 @@ export class RokBotApi {
 
   async updateAutomationWebhook(
     automationId: string,
-    patch: { targetUrl?: string; headers?: Record<string, string>; rotateSecret?: boolean },
+    patch: InboundWebhookHeaders & { targetUrl?: string; headers?: Record<string, string>; rotateSecret?: boolean },
   ): Promise<AutomationWebhookCredentialResponse & { ok?: boolean; targetUrl?: string; headers?: Record<string, string> }> {
     const r = await this.transport.request<
       AutomationWebhookCredentialResponse & { ok?: boolean; targetUrl?: string; headers?: Record<string, string> }
@@ -3687,7 +3692,7 @@ export class RokBotApi {
     return Array.isArray(r.data?.webhooks) ? r.data.webhooks : [];
   }
 
-  async createWebhook(body: {
+  async createWebhook(body: InboundWebhookHeaders & {
     name: string;
     agentId?: string | null;
     direction?: 'inbound' | 'outbound' | 'both';
@@ -3710,7 +3715,7 @@ export class RokBotApi {
 
   async updateWebhook(
     id: string,
-    patch: {
+    patch: InboundWebhookHeaders & {
       name?: string;
       direction?: 'inbound' | 'outbound' | 'both';
       targetUrl?: string;

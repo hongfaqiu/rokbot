@@ -224,22 +224,31 @@ describe('Track B Host Contracts A, B, C', () => {
     expect(switchedToWebhook.cron).toBe('');
     expect(switchedToWebhook.nextRunAt).toBeUndefined();
 
-    // 6. Rotate webhook secret -> old secret returns 401, new secret returns 200
+    const customCredential = await client.request('PATCH', `/local/automations/${webhookRoutine.id}/webhook`, {
+      body: { inboundTokenHeader: 'X-Codeup-Token' },
+    });
+    expect(customCredential).toMatchObject({
+      inboundTokenHeader: 'x-codeup-token',
+      header: `x-codeup-token: ${cred.secret}`,
+    });
+
+    // Rotate the secret while retaining the configured token header.
     const rotated = (await client.request('POST', '/api/rotateAutomationWebhookSecret', {
       body: { id: 'main', automationId: webhookRoutine.id },
     })) as { secret: string; header: string; url: string };
     expect(rotated.secret).not.toBe(cred.secret);
+    expect(rotated.header).toBe(`x-codeup-token: ${rotated.secret}`);
 
     const oldAuthRes = await fetch(`${server.url}${rotated.url}`, {
       method: 'POST',
-      headers: { Authorization: `Bearer ${cred.secret}`, 'Content-Type': 'application/json' },
+      headers: { 'X-Codeup-Token': cred.secret, 'Content-Type': 'application/json' },
       body: '{}',
     });
     expect(oldAuthRes.status).toBe(401);
 
     const newAuthRes = await fetch(`${server.url}${rotated.url}`, {
       method: 'POST',
-      headers: { Authorization: `Bearer ${rotated.secret}`, 'Content-Type': 'application/json' },
+      headers: { 'X-Codeup-Token': rotated.secret, 'Content-Type': 'application/json' },
       body: JSON.stringify({ rotated: true }),
     });
     expect(newAuthRes.status).toBe(200);
