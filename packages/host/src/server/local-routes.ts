@@ -15,6 +15,7 @@ import { handleLocalDevicesAudioVoiceRoutes } from './routes/local/devices-audio
 import { handleLocalTasksProactiveUpdatesRoutes } from './routes/local/tasks-proactive-updates.js';
 import { handleLocalMemoryInboxRoutes } from './routes/local/memory-inbox.js';
 import { handleLocalAgentsRoutes } from './routes/local/agents.js';
+import { handleLocalAcpRoutes } from './routes/local/acp.js';
 import { handleLocalSkillsAutomationsConnectorsRoutes } from './routes/local/skills-automations-connectors.js';
 
 export type { LocalDeps } from './route-deps.js';
@@ -29,6 +30,7 @@ const LOCAL_SUB_ROUTERS: Array<(ctx: LocalRouteContext) => Promise<boolean>> = [
   handleLocalTasksProactiveUpdatesRoutes,
   handleLocalMemoryInboxRoutes,
   handleLocalAgentsRoutes,
+  handleLocalAcpRoutes,
   handleLocalSkillsAutomationsConnectorsRoutes,
 ];
 

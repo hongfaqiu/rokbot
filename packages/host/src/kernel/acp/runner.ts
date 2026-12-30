@@ -959,6 +959,30 @@ export class AcpKernelRunner {
     return updated;
   }
 
+  listRuns(opts?: { limit?: number; profileId?: string; agentId?: string; status?: string }): AcpRunRecord[] {
+    const lim = Math.max(1, Math.min(200, Math.floor(opts?.limit ?? 50)));
+    const clauses: string[] = [];
+    const params: unknown[] = [];
+    if (opts?.profileId) {
+      clauses.push('profile_id = ?');
+      params.push(opts.profileId);
+    }
+    if (opts?.agentId) {
+      clauses.push('agent_id = ?');
+      params.push(opts.agentId);
+    }
+    if (opts?.status) {
+      clauses.push('status = ?');
+      params.push(opts.status);
+    }
+    const where = clauses.length > 0 ? `WHERE ${clauses.join(' AND ')}` : '';
+    params.push(lim);
+    const rows = this.db.db
+      .prepare(`SELECT * FROM acp_runs ${where} ORDER BY started_at_ms DESC LIMIT ?`)
+      .all(...params) as Record<string, unknown>[];
+    return rows.map(rowToRunRecord);
+  }
+
   status(params: { runId?: string; agentId: string; userId: string; limit?: number }): {
     run?: AcpRunRecord;
     runs?: AcpRunRecord[];

@@ -1879,6 +1879,7 @@ export class RokBotApi {
       eventTrigger?: Record<string, unknown>;
       prompt: string;
       enabled?: boolean;
+      unattendedPolicy?: 'ask' | 'allow-read-only' | 'allow-all' | 'skip';
       schedule?: { kind: 'cron' | 'webhook' | 'event' | 'manual'; cron?: string; timeZone?: string };
     },
   ): Promise<AutomationSummary & { triggerType?: 'cron' | 'webhook' | 'event' | 'manual' | string; timeZone?: string; eventTrigger?: Record<string, unknown>; webhook?: { id: string } | null }> {
@@ -1896,6 +1897,7 @@ export class RokBotApi {
       eventTrigger?: Record<string, unknown>;
       prompt?: string;
       enabled?: boolean;
+      unattendedPolicy?: 'ask' | 'allow-read-only' | 'allow-all' | 'skip';
       schedule?: { kind: 'cron' | 'webhook' | 'event' | 'manual'; cron?: string; timeZone?: string };
     },
   ): Promise<AutomationSummary & { triggerType?: 'cron' | 'webhook' | 'event' | 'manual' | string; timeZone?: string; eventTrigger?: Record<string, unknown>; webhook?: { id: string } | null }> {
@@ -5538,6 +5540,43 @@ export class RokBotApi {
       path: '/api/clearTrays',
       body: {},
     });
+  }
+
+  async listAcpAgents(agentId?: string): Promise<{
+    ok: boolean;
+    agents: Array<{
+      id: string;
+      name: string;
+      description?: string;
+      sandbox: string;
+      accessScope?: string;
+      defaultMode?: string;
+      defaultModel?: string;
+      allowedCwds?: string[];
+      presetId?: string;
+    }>;
+    canConfigure: boolean;
+  }> {
+    const qs = agentId ? `?agentId=${encodeURIComponent(agentId)}` : '';
+    const r = await this.transport.request<{
+      ok: boolean;
+      agents: Array<{
+        id: string;
+        name: string;
+        description?: string;
+        sandbox: string;
+        accessScope?: string;
+        defaultMode?: string;
+        defaultModel?: string;
+        allowedCwds?: string[];
+        presetId?: string;
+      }>;
+      canConfigure: boolean;
+    }>({
+      method: 'GET',
+      path: `/local/acp/agents${qs}`,
+    });
+    return r.data;
   }
 
   async listAgentSkills(agentId: string): Promise<SkillsListResponse> {
