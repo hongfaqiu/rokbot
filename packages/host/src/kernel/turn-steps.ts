@@ -2,7 +2,7 @@ import type { ScenarioKey, TolerantTranscriptEntry } from '@rokbot/protocol';
 import { sleepAbortable } from '../util/fetch-retry.js';
 import { uuid } from '../util/ids.js';
 import { hasVisibleText } from '../util/silent-reply.js';
-import type { ChatHistory } from './chat-history.js';
+import { registerPendingDeferredToolCommit, type ChatHistory } from './chat-history.js';
 import { autoCompactionThreshold } from './compaction.js';
 import { isContextReminder, turnReminder, type SentPrefixState } from './context-planner.js';
 import {
@@ -19,7 +19,7 @@ import type { TurnAttachments } from './turn-attachments.js';
 import {
   buildStepZeroKickoffReinforcement, detectRecentSilentToolContagion,
   HIDDEN_REPLY_DEDUPE_WINDOW_MS, isDuplicateOfRecentBotReply, isExactConstrainedReplyPrompt,
-  TurnDelivery,
+  registerTurnDeliveryForKickoffDedupe, TurnDelivery,
 } from './turn-delivery.js';
 import { createInFlightKickoffGuard } from './turn-kickoff.js';
 import type { TurnGeneration, TurnLifecycle } from './turn-lifecycle.js';
@@ -77,6 +77,7 @@ export async function runTurnSteps(deps: TurnStepsDeps, params: TurnSteps) {
     isSilenceAllowedTurn,
     deps.onBackgroundJobReported ? (jobId) => deps.onBackgroundJobReported?.(convId, jobId) : undefined,
   );
+  const unregisterKickoffDedupe = registerTurnDeliveryForKickoffDedupe(convId, requestId, delivery);
   const lastUserTurnAtMs = deps.getLastUserTurnAtMs?.(convId) ?? 0;
   const dedupeHiddenReplies =
     Boolean(isHiddenTurn) &&
@@ -156,6 +157,17 @@ export async function runTurnSteps(deps: TurnStepsDeps, params: TurnSteps) {
     });
   };
   if (steerHandle) turn.setSteeringSeal(sealSteering);
+  const isPotentiallyExcludableAutomation =
+    turnOpts?.role === 'automation' && Boolean(turnOpts?.hiddenPrompt) && !isGroup;
+  const stagedActivatedTools = isPotentiallyExcludableAutomation ? new Set<string>() : null;
+  if (stagedActivatedTools && turnOpts?.turnOutcome) {
+    const speakerId = speaker.id !== convId ? speaker.id : undefined;
+    registerPendingDeferredToolCommit(turnOpts.turnOutcome, () => {
+      if (stagedActivatedTools.size > 0) {
+        deps.history.activateDeferredTools(convId, [...stagedActivatedTools], speakerId);
+      }
+    });
+  }
   const retries = createTurnRetries(deps, {
     conversation, speaker, turnOpts, signal, messages, turnToolNamesUsed, addReminder, steerHandle,
     turnState, delivery, verificationTracker, isHiddenTurn: dedupeHiddenReplies, isSilenceAllowedTurn,
@@ -182,7 +194,10 @@ export async function runTurnSteps(deps: TurnStepsDeps, params: TurnSteps) {
     !isExactConstrainedReplyPrompt(progressPrompt)
   ) {
     const estimatedTokens = sentState?.rebuiltTokens ?? estimateChatMessagesSize(messages).tokens;
-    const contagion = detectRecentSilentToolContagion(messages, { estimatedTokens });
+    const contagion = detectRecentSilentToolContagion(messages, {
+      estimatedTokens,
+      reusablePrefixMessages: sentState?.messages,
+    });
     if (contagion.shouldReinforce) {
       let lastUserIdx = -1;
       for (let mi = messages.length - 1; mi >= 0; mi--) {
@@ -211,6 +226,7 @@ export async function runTurnSteps(deps: TurnStepsDeps, params: TurnSteps) {
     }
   }
   let loopBrokeEarly = false;
+  let allToolsReadOnly = true;
   let lastStepExecutedToolCalls = false;
   let lastBatchToolCalls: ToolCall[] = [];
   let lastStepWasCuaVisual = false;
@@ -340,10 +356,16 @@ export async function runTurnSteps(deps: TurnStepsDeps, params: TurnSteps) {
         stepAbort.abort(new DOMException('User redirected this step', 'AbortError'));
       });
 
-      const requestDeps = isGroup ? {
+      const requestDeps = isGroup || stagedActivatedTools ? {
         ...deps,
         history: Object.assign(Object.create(deps.history), {
-          getEffectiveActivatedTools: (id: string) => deps.history.getEffectiveActivatedTools(id, speaker.id),
+          getEffectiveActivatedTools: (id: string) => {
+            const base = deps.history.getEffectiveActivatedTools(id, isGroup ? speaker.id : undefined);
+            if (!stagedActivatedTools || stagedActivatedTools.size === 0) return base;
+            const merged = new Set(base);
+            for (const name of stagedActivatedTools) merged.add(name);
+            return merged;
+          },
         }) as typeof deps.history,
       } : deps;
       const request = prepareStepRequest(requestDeps, { ...params, sentState, lastStepWasCuaVisual, stepSignal, dedupeHiddenReplies });
@@ -396,7 +418,8 @@ export async function runTurnSteps(deps: TurnStepsDeps, params: TurnSteps) {
       const usage = createStepUsage(deps, {
         convId, userId, requestId, botId: speaker.id, stepIndex: turnState.stepIndex, stepStartMs,
         stepScenario, stepEffortOverride, stepCompactionSeq: request.stepCompactionSeq,
-        offeredTools, prefixCacheKey, ephemeralTailHash: params.ephemeralTailHash, plan, agg,
+        offeredTools, prefixCacheKey, ephemeralTailHash: params.ephemeralTailHash,
+        skipPrefixCommit: retries.turnLocalCompacted, plan, agg,
       });
       let retryProgressSnap: {
         retryTag: string;
@@ -656,7 +679,20 @@ export async function runTurnSteps(deps: TurnStepsDeps, params: TurnSteps) {
         turn, stepSignal, turnState, steerHandle, turnTaskIntent, pendingWorkKey: turnOpts?.pendingWorkKey,
         toolCallCount: turnToolNamesUsed.length, messages, toolCalls, stepTools, timeoutSuspension,
         delivery, verificationTracker,
+        onToolSettled: (toolCallId) => kickoffGuard.markToolFinished(toolCallId),
+        ...(stagedActivatedTools ? {
+          onActivateDeferredTools: (names: string[]) => {
+            for (const name of names) {
+              if (typeof name === 'string' && name) stagedActivatedTools.add(name);
+            }
+          },
+        } : {}),
       });
+      for (const tc of toolCalls) {
+        if (!deps.tools.isReadOnlyTool(speaker.id, tc.name, tc.arguments, { userId })) {
+          allToolsReadOnly = false;
+        }
+      }
       let batchResult: TurnToolResult;
       const cancelBatchKickoff = kickoffGuard.armForToolBatch(toolCalls);
       try {
@@ -829,6 +865,7 @@ export async function runTurnSteps(deps: TurnStepsDeps, params: TurnSteps) {
       }
     }
   } finally {
+    unregisterKickoffDedupe();
     kickoffGuard.dispose();
     const obs = deps.lastObservedContext.get(convId);
     if (obs && obs.inFlight) {
@@ -843,5 +880,5 @@ export async function runTurnSteps(deps: TurnStepsDeps, params: TurnSteps) {
     }
     sealSteering();
   }
-  return { loopBrokeEarly, sentState, agg };
+  return { loopBrokeEarly, sentState, agg, allToolsReadOnly };
 }

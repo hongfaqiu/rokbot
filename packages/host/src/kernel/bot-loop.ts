@@ -128,13 +128,16 @@ export async function runBotLoop(
   }
   const routeSnapshot = deps.router.snapshotRoute(speaker.id, scenario);
 
-  const { loopBrokeEarly, sentState, agg } = await runTurnSteps(deps, {
+  const { loopBrokeEarly, sentState, agg, allToolsReadOnly } = await runTurnSteps(deps, {
     conversation, speaker, userId, requestId, isGroup, author, regeneratedFromEntryId, turn, turnOpts,
     messages, scenario, prefixCacheScenario: shareParentPrefixForAutomation ? undefined : scenario,
     shareParentPrefixForAutomation,
     ephemeralTailHash,
     routeSnapshot, lastUserPromptText, isHiddenTurn, isSilenceAllowedTurn,
   });
+  if (turnOpts?.turnOutcome) {
+    turnOpts.turnOutcome.allToolsReadOnly = allToolsReadOnly;
+  }
 
   finishBotTurn(deps, {
     conversation, userId, signal, loopBrokeEarly, isHiddenTurn, isCron: turnOpts?.role === 'automation',

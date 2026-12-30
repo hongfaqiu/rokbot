@@ -167,7 +167,7 @@ export type SilentToolContagionReason =
 
 export function detectRecentSilentToolContagion(
   messages: readonly ChatMessage[],
-  opts?: { estimatedTokens?: number },
+  opts?: { estimatedTokens?: number; reusablePrefixMessages?: readonly ChatMessage[] },
 ): { shouldReinforce: boolean; reason?: SilentToolContagionReason } {
   let lastUserIdx = -1;
   for (let i = messages.length - 1; i >= 0; i--) {
@@ -187,12 +187,19 @@ export function detectRecentSilentToolContagion(
   }
   if (lastUserIdx <= 0) return { shouldReinforce: false };
 
-  const recentWindowStart = Math.max(0, messages.length - 6);
-  for (let i = recentWindowStart; i < messages.length; i++) {
-    const txt = messageTextOf(messages[i]!);
-    if (txt.includes(STEP_ZERO_KICKOFF_MARKER_EN) || txt.includes(STEP_ZERO_KICKOFF_MARKER_ZH)) {
-      return { shouldReinforce: false };
+  const hasStepZeroMarker = (list: readonly ChatMessage[] | undefined): boolean => {
+    if (!list || list.length === 0) return false;
+    const start = Math.max(0, list.length - 6);
+    for (let i = start; i < list.length; i++) {
+      const txt = messageTextOf(list[i]!);
+      if (txt.includes(STEP_ZERO_KICKOFF_MARKER_EN) || txt.includes(STEP_ZERO_KICKOFF_MARKER_ZH)) {
+        return true;
+      }
     }
+    return false;
+  };
+  if (hasStepZeroMarker(messages) || hasStepZeroMarker(opts?.reusablePrefixMessages)) {
+    return { shouldReinforce: false };
   }
 
   interface PriorTurnSummary {
@@ -390,7 +397,9 @@ export class TurnDelivery {
       execRes.output && typeof execRes.output === 'object' && !Array.isArray(execRes.output)
         ? (execRes.output as Record<string, unknown>)
         : undefined;
-    const suppressedSendToUser = tc.name === 'SendToUser' && outRec?.suppressedSilent === true;
+    const suppressedSendToUser =
+      tc.name === 'SendToUser' &&
+      (outRec?.suppressedSilent === true || outRec?.suppressedKickoffEcho === true);
     const suppressedSendVoiceNote =
       (tc.name === 'SendVoiceNote' || tc.name === 'send_voice_note') && outRec?.suppressedSilent === true;
     if (
@@ -446,23 +455,27 @@ export class TurnDelivery {
         }
       }
       if (ok && EXPLICIT_MESSAGE_DELIVERY_TOOLS.has(tc.name)) {
+        const outRec = tc.name === 'SendToUser' ? toolOutcomeRawById.get(tc.id) : undefined;
+        if (tc.name === 'SendToUser' && (outRec?.suppressedKickoffEcho === true || outRec?.suppressedSilent === true)) {
+          if (outRec.suppressedKickoffEcho !== true && outRec.endTurn === true) {
+            this.explicitDeliveries += 1;
+            this.workAfterDelivery = false;
+            this.endAfterBatch = true;
+          }
+          continue;
+        }
         this.explicitDeliveries += 1;
         this.workAfterDelivery = false;
         if (tc.name === 'SendToUser') {
-          const outRec = toolOutcomeRawById.get(tc.id);
-          if (outRec?.suppressedSilent === true) {
+          const norm = normalizeDeliveredTextForDedupe(
+            stripThinkTagBlocks(String(tc.arguments.content ?? tc.arguments.message ?? '')),
+          );
+          if (norm) {
+            this.sentTexts.push(norm);
+            this.jobReports?.delivered(step);
+          }
+          if (tc.arguments.end_turn === true) {
             this.endAfterBatch = true;
-          } else {
-            const norm = normalizeDeliveredTextForDedupe(
-              stripThinkTagBlocks(String(tc.arguments.content ?? tc.arguments.message ?? '')),
-            );
-            if (norm) {
-              this.sentTexts.push(norm);
-              this.jobReports?.delivered(step);
-            }
-            if (tc.arguments.end_turn === true) {
-              this.endAfterBatch = true;
-            }
           }
         }
       } else if (!NON_SUBSTANTIVE_BOOKKEEPING_TOOLS.has(tc.name)) {
@@ -472,15 +485,18 @@ export class TurnDelivery {
     }
   }
 
+  isKickoffEcho(text: string): boolean {
+    if (!this.kickoffTexts.length) return false;
+    const norm = normalizeReplyTextForRecentDedupe(text);
+    return Boolean(norm && this.kickoffTexts.some((k) => k === norm));
+  }
+
   alreadyDelivered(textAccum: string): boolean {
     if (!this.sentTexts.length && !this.kickoffTexts.length && !this.voiceTranscripts.length) return false;
     const norm = normalizeDeliveredTextForDedupe(textAccum);
     if (!norm) return false;
     if (this.sentTexts.some((s) => s === norm || s.includes(norm))) return true;
-    if (this.kickoffTexts.length) {
-      const kickoffNorm = normalizeReplyTextForRecentDedupe(textAccum);
-      if (kickoffNorm && this.kickoffTexts.some((k) => k === kickoffNorm)) return true;
-    }
+    if (this.isKickoffEcho(textAccum)) return true;
     if (!this.voiceTranscripts.length) return false;
     const unwrapped = stripVoiceEchoWrapper(norm);
     if (!unwrapped) return true;
@@ -578,4 +594,34 @@ export class TurnDelivery {
       });
     }
   }
+}
+
+const ACTIVE_TURN_DELIVERIES = new Map<string, TurnDelivery>();
+
+function kickoffRegistryKey(agentId: string, requestId: string): string {
+  return `${agentId}\n${requestId}`;
+}
+
+export function registerTurnDeliveryForKickoffDedupe(
+  agentId: string,
+  requestId: string,
+  delivery: TurnDelivery,
+): () => void {
+  const key = kickoffRegistryKey(agentId, requestId);
+  ACTIVE_TURN_DELIVERIES.set(key, delivery);
+  return () => {
+    if (ACTIVE_TURN_DELIVERIES.get(key) === delivery) {
+      ACTIVE_TURN_DELIVERIES.delete(key);
+    }
+  };
+}
+
+export function isKickoffEchoForRequest(
+  agentId: string,
+  requestId: string | undefined,
+  text: string,
+): boolean {
+  if (!requestId) return false;
+  const delivery = ACTIVE_TURN_DELIVERIES.get(kickoffRegistryKey(agentId, requestId));
+  return Boolean(delivery?.isKickoffEcho(text));
 }

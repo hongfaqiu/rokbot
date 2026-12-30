@@ -9,10 +9,13 @@ import {
   detectRecentSilentToolContagion,
   isExactConstrainedReplyPrompt,
   isLongTaskToolName,
+  registerTurnDeliveryForKickoffDedupe,
   TurnDelivery,
 } from '../src/kernel/turn-delivery.js';
 import { createInFlightKickoffGuard } from '../src/kernel/turn-kickoff.js';
 import { createStepStream } from '../src/kernel/turn-stream.js';
+import { createToolEventHooks } from '../src/kernel/tool-event-hooks.js';
+import { execWebMediaCommsTool } from '../src/kernel/tools/exec-web-media-comms.js';
 import { TurnStateHandle } from '../src/kernel/engine/index.js';
 import { isContextReminder } from '../src/kernel/context-planner.js';
 import { parseRokbotTurn } from '../benchmarks/competitor/rokbot.js';
@@ -889,5 +892,618 @@ describe('P1 review fixes regression coverage', () => {
     expect(sawAbort).toBe(true);
     expect(appended).toHaveLength(0);
     expect(delivery.inFlightKickoffSent).toBe(false);
+  });
+});
+
+describe('kickoff hardening (PR #685 P2 #1-#3, #5-#8)', () => {
+  it('does not overwrite foreground route pin when a sidecar request fails over', async () => {
+    const calls: string[] = [];
+    const fetchMock = vi.fn(async (url: string, init?: RequestInit) => {
+      const body = JSON.parse(String(init?.body ?? '{}'));
+      calls.push(`${url}:${body.model}`);
+      if (body.model === 'primary-model') {
+        return new Response('overloaded', { status: 503 });
+      }
+      const frame = {
+        choices: [{ delta: { content: 'fallback ok' }, finish_reason: 'stop' }],
+      };
+      return new Response(`data: ${JSON.stringify(frame)}\n\ndata: [DONE]\n\n`, {
+        headers: { 'Content-Type': 'text/event-stream' },
+      });
+    });
+    const { server } = makeTestServer(fetchMock as any);
+    server.router.updateConfig({
+      version: 1,
+      providers: [
+        { id: 'p1', apiFormat: 'openai', baseUrl: 'https://p1.invalid/v1', apiKey: 'k1' },
+        { id: 'p2', apiFormat: 'openai', baseUrl: 'https://p2.invalid/v1', apiKey: 'k2' },
+      ],
+      profiles: [
+        { id: 'prof1', providerId: 'p1', model: 'primary-model' },
+        { id: 'prof2', providerId: 'p2', model: 'backup-model' },
+      ],
+      defaultRoute: { profileId: 'prof1', fallbacks: [{ profileId: 'prof2' }] },
+      botRoutes: {},
+      botVoiceRoutes: {},
+      scenarioRoutes: {},
+    });
+
+    const pinMap = (server.router as any).pinnedCandidate as Map<
+      string,
+      { profileId: string; primaryProfileId: string; expiresAtMs: number }
+    >;
+    pinMap.set('main:chat', {
+      profileId: 'prof1',
+      primaryProfileId: 'prof1',
+      expiresAtMs: Date.now() + 60_000,
+    });
+
+    for await (const _ev of server.router.streamWithFallback('main', {
+      messages: [{ role: 'user', content: 'ping' }],
+      metadata: { agentId: 'main', sidecar: true, kickoff: true },
+    })) {
+      // drain
+    }
+
+    expect(calls.some((c) => c.endsWith(':backup-model'))).toBe(true);
+    expect(pinMap.get('main:chat')?.profileId).toBe('prof1');
+  });
+
+  it('falls back to localized semantic fallback on non-stop stopReason or sidecar timeout', async () => {
+    const scenarios: Array<{ label: string; respond: (init?: RequestInit) => Promise<Response> }> = [
+      {
+        label: 'finish_reason=length',
+        respond: async () => {
+          const frame = {
+            choices: [{ delta: { content: '我先帮你' }, finish_reason: 'length' }],
+          };
+          return new Response(`data: ${JSON.stringify(frame)}\n\ndata: [DONE]\n\n`, {
+            headers: { 'Content-Type': 'text/event-stream' },
+          });
+        },
+      },
+      {
+        label: 'timeout',
+        respond: async (init?: RequestInit) => {
+          await new Promise<void>((_, reject) => {
+            init?.signal?.addEventListener('abort', () => reject(new DOMException('aborted', 'AbortError')), { once: true });
+          });
+          throw new Error('unreachable');
+        },
+      },
+    ];
+
+    for (const sc of scenarios) {
+      const fetchMock = vi.fn(async (_url: string, init?: RequestInit) => sc.respond(init));
+      const { server, speaker, userId } = makeTestServer(fetchMock as any);
+      server.router.updateConfig({
+        version: 1,
+        providers: [{ id: 'p', apiFormat: 'openai', baseUrl: 'https://provider.invalid/v1', apiKey: 'test-key' }],
+        profiles: [{ id: 'fast', providerId: 'p', model: 'fast-model' }],
+        defaultRoute: { profileId: 'fast' },
+        botRoutes: {},
+        botVoiceRoutes: {},
+        scenarioRoutes: {},
+      });
+      const delivery = new TurnDelivery(server.kernel.turns, speaker.id, false);
+      const ac = new AbortController();
+      const appended: any[] = [];
+      const origPublish = server.bus.publish.bind(server.bus);
+      vi.spyOn(server.bus, 'publish').mockImplementation((ch, payload, aud) => {
+        if (ch === 'transcript' && (payload as any)?.entry?.id?.startsWith('kickoff-')) appended.push((payload as any).entry);
+        return origPublish(ch, payload, aud);
+      });
+      const guard = createInFlightKickoffGuard(
+        { db: server.db, bus: server.bus, router: server.router, isDemoLlmMode: () => false, isAgentAlive: () => true },
+        {
+          conversation: speaker,
+          speaker,
+          userId,
+          requestId: `req-${sc.label}`,
+          isGroup: false,
+          isHiddenTurn: false,
+          turnSignal: ac.signal,
+          delivery,
+          getUserPrompt: () => '帮我查一下',
+          blockingToolWaitMs: 15,
+          turnSilenceThresholdMs: 15,
+          sidecarTimeoutMs: 60,
+        },
+      );
+      guard.armForToolBatch([makeToolCall('box_exec', 'tc-1', { command: 'ls' })]);
+      await new Promise((r) => setTimeout(r, 180));
+      guard.dispose();
+
+      expect(appended, sc.label).toHaveLength(1);
+      expect(appended[0].syntheticFallback, sc.label).toBe(true);
+      expect(appended[0].message.content, sc.label).toContain('收到，我正在');
+      expect(appended[0].message.content, sc.label).not.toBe('我先帮你');
+    }
+
+    // Direct cancelled stopReason check (bypasses OpenAI chat EOF normalization)
+    {
+      const { server, speaker, userId } = makeTestServer();
+      server.router.updateConfig({
+        version: 1,
+        providers: [{ id: 'p', apiFormat: 'openai', baseUrl: 'https://provider.invalid/v1', apiKey: 'test-key' }],
+        profiles: [{ id: 'fast', providerId: 'p', model: 'fast-model' }],
+        defaultRoute: { profileId: 'fast' },
+        botRoutes: {},
+        botVoiceRoutes: {},
+        scenarioRoutes: {},
+      });
+      vi.spyOn(server.router, 'streamWithFallback').mockImplementation(async function* () {
+        yield {
+          event: { type: 'text', delta: '半句话…' } as StreamEvent,
+          candidate: { providerId: 'p', profileId: 'fast', model: 'fast-model' } as any,
+        };
+        yield {
+          event: { type: 'done', stopReason: 'cancelled' } as StreamEvent,
+          candidate: { providerId: 'p', profileId: 'fast', model: 'fast-model' } as any,
+        };
+      });
+      const delivery = new TurnDelivery(server.kernel.turns, speaker.id, false);
+      const ac = new AbortController();
+      const appended: any[] = [];
+      const origPublish = server.bus.publish.bind(server.bus);
+      vi.spyOn(server.bus, 'publish').mockImplementation((ch, payload, aud) => {
+        if (ch === 'transcript' && (payload as any)?.entry?.id?.startsWith('kickoff-')) appended.push((payload as any).entry);
+        return origPublish(ch, payload, aud);
+      });
+      const guard = createInFlightKickoffGuard(
+        { db: server.db, bus: server.bus, router: server.router, isDemoLlmMode: () => false, isAgentAlive: () => true },
+        {
+          conversation: speaker,
+          speaker,
+          userId,
+          requestId: 'req-cancelled-stop',
+          isGroup: false,
+          isHiddenTurn: false,
+          turnSignal: ac.signal,
+          delivery,
+          getUserPrompt: () => '帮我查一下',
+          blockingToolWaitMs: 15,
+          turnSilenceThresholdMs: 15,
+          sidecarTimeoutMs: 500,
+        },
+      );
+      guard.armForToolBatch([makeToolCall('box_exec', 'tc-1', { command: 'ls' })]);
+      await new Promise((r) => setTimeout(r, 120));
+      guard.dispose();
+      expect(appended).toHaveLength(1);
+      expect(appended[0].syntheticFallback).toBe(true);
+      expect(appended[0].message.content).not.toBe('半句话…');
+    }
+  });
+
+  it('fences late cleanup of an older aborted attempt from clobbering a successor attempt', async () => {
+    let callCount = 0;
+    let releaseFirst!: () => void;
+    let secondAborted = false;
+    const firstGate = new Promise<void>((r) => { releaseFirst = r; });
+
+    const fetchMock = vi.fn(async (_url: string, init?: RequestInit) => {
+      const idx = ++callCount;
+      if (idx === 1) {
+        // Wait past abort until test explicitly releases the first attempt's late finally
+        await firstGate;
+        throw new DOMException('late abort', 'AbortError');
+      }
+      await new Promise<void>((_, reject) => {
+        init?.signal?.addEventListener('abort', () => {
+          secondAborted = true;
+          reject(new DOMException('second aborted', 'AbortError'));
+        }, { once: true });
+      });
+      throw new Error('unreachable');
+    });
+    const { server, speaker, userId } = makeTestServer(fetchMock as any);
+    server.router.updateConfig({
+      version: 1,
+      providers: [{ id: 'p', apiFormat: 'openai', baseUrl: 'https://provider.invalid/v1', apiKey: 'test-key' }],
+      profiles: [{ id: 'fast', providerId: 'p', model: 'fast-model' }],
+      defaultRoute: { profileId: 'fast' },
+      botRoutes: {},
+      botVoiceRoutes: {},
+      scenarioRoutes: {},
+    });
+    const delivery = new TurnDelivery(server.kernel.turns, speaker.id, false);
+    const ac = new AbortController();
+    const appended: any[] = [];
+    const origPublish = server.bus.publish.bind(server.bus);
+    vi.spyOn(server.bus, 'publish').mockImplementation((ch, payload, aud) => {
+      if (ch === 'transcript' && (payload as any)?.entry?.id?.startsWith('kickoff-')) appended.push((payload as any).entry);
+      return origPublish(ch, payload, aud);
+    });
+    const guard = createInFlightKickoffGuard(
+      { db: server.db, bus: server.bus, router: server.router, isDemoLlmMode: () => false, isAgentAlive: () => true },
+      {
+        conversation: speaker,
+        speaker,
+        userId,
+        requestId: 'req-gen-fence',
+        isGroup: false,
+        isHiddenTurn: false,
+        turnSignal: ac.signal,
+        delivery,
+        getUserPrompt: () => '帮我查一下',
+        blockingToolWaitMs: 15,
+        turnSilenceThresholdMs: 15,
+        sidecarTimeoutMs: 2_000,
+      },
+    );
+
+    // Launch attempt 1
+    guard.armForToolBatch([makeToolCall('box_exec', 'tc-1', { command: 'sleep 1' })]);
+    await new Promise((r) => setTimeout(r, 40));
+    expect(callCount).toBe(1);
+
+    // Steer resets guard and starts attempt 2 before attempt 1's finally runs
+    guard.resetForSteer();
+    guard.armForToolBatch([makeToolCall('box_exec', 'tc-2', { command: 'sleep 2' })]);
+    await new Promise((r) => setTimeout(r, 40));
+    expect(callCount).toBe(2);
+
+    // Release attempt 1 so its late finally runs while attempt 2 is active
+    releaseFirst();
+    await new Promise((r) => setTimeout(r, 30));
+
+    // Attempt 2's visible listener MUST still be attached and abort attempt 2!
+    delivery.recordVisibleReply();
+    await new Promise((r) => setTimeout(r, 40));
+    guard.dispose();
+    expect(secondAborted).toBe(true);
+    expect(appended).toHaveLength(0);
+  });
+
+  it('resolves active tool at publication time and falls back to generic progress when all tools finished', async () => {
+    let releaseSidecar!: () => void;
+    const gate = new Promise<void>((r) => { releaseSidecar = r; });
+    const fetchMock = vi.fn(async () => {
+      await gate;
+      return new Response('err', { status: 500 });
+    });
+    const { server, speaker, userId } = makeTestServer(fetchMock as any);
+    server.router.updateConfig({
+      version: 1,
+      providers: [{ id: 'p', apiFormat: 'openai', baseUrl: 'https://provider.invalid/v1', apiKey: 'test-key' }],
+      profiles: [{ id: 'fast', providerId: 'p', model: 'fast-model' }],
+      defaultRoute: { profileId: 'fast' },
+      botRoutes: {},
+      botVoiceRoutes: {},
+      scenarioRoutes: {},
+    });
+    const delivery = new TurnDelivery(server.kernel.turns, speaker.id, false);
+    const ac = new AbortController();
+    const appended: any[] = [];
+    const origPublish = server.bus.publish.bind(server.bus);
+    vi.spyOn(server.bus, 'publish').mockImplementation((ch, payload, aud) => {
+      if (ch === 'transcript' && (payload as any)?.entry?.id?.startsWith('kickoff-')) appended.push((payload as any).entry);
+      return origPublish(ch, payload, aud);
+    });
+    const guard = createInFlightKickoffGuard(
+      { db: server.db, bus: server.bus, router: server.router, isDemoLlmMode: () => false, isAgentAlive: () => true },
+      {
+        conversation: speaker,
+        speaker,
+        userId,
+        requestId: 'req-pub-tool',
+        isGroup: false,
+        isHiddenTurn: false,
+        turnSignal: ac.signal,
+        delivery,
+        getUserPrompt: () => '帮我处理',
+        blockingToolWaitMs: 15,
+        turnSilenceThresholdMs: 15,
+        sidecarTimeoutMs: 1_000,
+      },
+    );
+    guard.armForToolBatch([
+      makeToolCall('WebSearch', 'tc-search', { query: 'first' }),
+      makeToolCall('message_agent', 'tc-msg', { message: 'hi' }),
+    ]);
+    await new Promise((r) => setTimeout(r, 40));
+    guard.markToolFinished('tc-search');
+    guard.markToolFinished('tc-msg');
+    releaseSidecar();
+    await new Promise((r) => setTimeout(r, 80));
+    guard.dispose();
+    expect(appended).toHaveLength(1);
+    expect(appended[0].syntheticFallback).toBe(true);
+    expect(appended[0].message.content).toContain('处理你的请求');
+  });
+
+  it('suppresses subsequent pre-tool flush after a completed SendToUser tool-call even without onToolCallStart', () => {
+    const { server, speaker, userId } = makeTestServer();
+    const published: Array<{ channel: string; payload: any }> = [];
+    const origPublish = server.bus.publish.bind(server.bus);
+    vi.spyOn(server.bus, 'publish').mockImplementation((ch, payload, aud) => {
+      published.push({ channel: ch, payload });
+      return origPublish(ch, payload, aud);
+    });
+    const delivery = new TurnDelivery(server.kernel.turns, speaker.id, false);
+    const abort = new AbortController();
+    const stream = createStepStream(
+      { db: server.db, bus: server.bus, turnSteer: server.kernel.turnSteer, results: (server.kernel as any).results },
+      {
+        conversation: speaker,
+        speaker,
+        userId,
+        requestId: 'req-send-suppress',
+        isGroup: false,
+        delivery,
+        streamingRepliesEnabled: false,
+        isSilenceAllowedTurn: false,
+        verifyingReply: false,
+        stepSignal: abort.signal,
+        stepAbort: abort,
+        stepTools: { prefetch: vi.fn(), discardAll: vi.fn() } as any,
+        steerHandle: null,
+      },
+    );
+    const cand = {
+      providerId: 'p',
+      profileId: 'prof',
+      model: 'm',
+      effort: 'default',
+      contextWindowTokens: 128_000,
+      summaryThresholdTokens: 96_000,
+      provider: { apiFormat: 'openai', kind: 'openai' },
+    } as any;
+
+    stream.accept({ type: 'tool-call', call: makeToolCall('SendToUser', 'tc-send', { content: 'hi' }) }, cand);
+    stream.accept({ type: 'text', delta: 'Subsequent prose should stay buffered.' }, cand);
+    stream.accept({ type: 'tool-call', call: makeToolCall('box_read_file', 'tc-read', { path: 'a.txt' }) }, cand);
+    const sent = published.filter((p) => p.channel === 'transcript' && p.payload.entry?.kind === 'send-message');
+    expect(sent).toHaveLength(0);
+    stream.dispose(false);
+  });
+
+  it('keeps prose buffered across reasoning deltas and never leaks prefilled thoughts split across </think>', () => {
+    const { server, speaker, userId } = makeTestServer();
+    const published: Array<{ channel: string; payload: any }> = [];
+    const origPublish = server.bus.publish.bind(server.bus);
+    vi.spyOn(server.bus, 'publish').mockImplementation((ch, payload, aud) => {
+      published.push({ channel: ch, payload });
+      return origPublish(ch, payload, aud);
+    });
+    const cand = {
+      providerId: 'p',
+      profileId: 'prof',
+      model: 'm',
+      effort: 'default',
+      contextWindowTokens: 128_000,
+      summaryThresholdTokens: 96_000,
+      provider: { apiFormat: 'openai', kind: 'openai' },
+    } as any;
+
+    const sentEntries = () =>
+      published.filter((p) => p.channel === 'transcript' && p.payload.entry?.kind === 'send-message');
+
+    // (a) "The answer is " -> reasoning -> "42." stays buffered and publishes once at settlement
+    {
+      const delivery = new TurnDelivery(server.kernel.turns, speaker.id, false);
+      const abort = new AbortController();
+      const stream = createStepStream(
+        { db: server.db, bus: server.bus, turnSteer: server.kernel.turnSteer, results: (server.kernel as any).results },
+        {
+          conversation: speaker,
+          speaker,
+          userId,
+          requestId: 'req-buffered-reasoning',
+          isGroup: false,
+          delivery,
+          streamingRepliesEnabled: false,
+          isSilenceAllowedTurn: false,
+          verifyingReply: false,
+          stepSignal: abort.signal,
+          stepAbort: abort,
+          stepTools: { prefetch: vi.fn(), discardAll: vi.fn() } as any,
+          steerHandle: null,
+        },
+      );
+
+      stream.accept({ type: 'text', delta: 'The answer is ' }, cand);
+      stream.accept({ type: 'reasoning', delta: 'double checking math' }, cand);
+      expect(sentEntries()).toHaveLength(0);
+
+      stream.accept({ type: 'text', delta: '42.' }, cand);
+      stream.accept({ type: 'done', stopReason: 'stop' }, cand);
+      stream.finish();
+      expect(sentEntries()).toHaveLength(0);
+
+      stream.reply.finalize();
+      expect(sentEntries()).toHaveLength(1);
+      expect(sentEntries()[0]!.payload.entry.message.content).toBe('The answer is 42.');
+      stream.dispose(false);
+    }
+
+    published.length = 0;
+
+    // (b) "prefilled thought" -> reasoning -> "</thi" -> "nk>final answer" never publishes private thought
+    {
+      const delivery = new TurnDelivery(server.kernel.turns, speaker.id, false);
+      const abort = new AbortController();
+      const stream = createStepStream(
+        { db: server.db, bus: server.bus, turnSteer: server.kernel.turnSteer, results: (server.kernel as any).results },
+        {
+          conversation: speaker,
+          speaker,
+          userId,
+          requestId: 'req-split-think',
+          isGroup: false,
+          delivery,
+          streamingRepliesEnabled: false,
+          isSilenceAllowedTurn: false,
+          verifyingReply: false,
+          stepSignal: abort.signal,
+          stepAbort: abort,
+          stepTools: { prefetch: vi.fn(), discardAll: vi.fn() } as any,
+          steerHandle: null,
+        },
+      );
+
+      stream.accept({ type: 'text', delta: 'prefilled thought' }, cand);
+      stream.accept({ type: 'reasoning', delta: 'internal reasoning' }, cand);
+      expect(sentEntries()).toHaveLength(0);
+
+      stream.accept({ type: 'text', delta: '</thi' }, cand);
+      expect(sentEntries()).toHaveLength(0);
+
+      stream.accept({ type: 'text', delta: 'nk>final answer' }, cand);
+      stream.accept({ type: 'done', stopReason: 'stop' }, cand);
+      stream.finish();
+      expect(sentEntries()).toHaveLength(0);
+
+      stream.reply.finalize();
+      expect(sentEntries()).toHaveLength(1);
+      expect(sentEntries()[0]!.payload.entry.message.content).toBe('final answer');
+      expect(sentEntries()[0]!.payload.entry.message.content).not.toContain('prefilled thought');
+      stream.dispose(false);
+    }
+  });
+
+  it('suppresses interactive SendToUser exact kickoff echoes even with end_turn:true without ending the turn', async () => {
+    const { server, speaker, userId } = makeTestServer();
+    const delivery = new TurnDelivery(server.kernel.turns, speaker.id, false);
+    delivery.recordInFlightKickoff('I am checking Paris now.');
+    const unregister = registerTurnDeliveryForKickoffDedupe(speaker.id, 'req-echo', delivery);
+    const hooks = createToolEventHooks({
+      db: server.db,
+      bus: server.bus,
+      turns: server.kernel.turns,
+      agentMessages: (server.kernel as any).agentMessages,
+      groupOrchestrator: (server.kernel as any).groupOrchestrator,
+      cancelScheduledGoalRound: () => {},
+      syncActiveProgress: () => {},
+      runHiddenTurn: async () => {},
+      isDuplicateHiddenReply: () => true,
+    });
+    const runnerAccess = { getHooks: () => hooks } as any;
+    try {
+      const echoCall = makeToolCall('SendToUser', 'tc-echo', {
+        content: '  i am checking   paris now. ',
+        end_turn: true,
+      });
+      const echoExecRes = (await execWebMediaCommsTool(
+        runnerAccess,
+        speaker.id,
+        userId,
+        speaker.id,
+        'SendToUser',
+        echoCall.arguments,
+        { requestId: 'req-echo', isHiddenTurn: false },
+      ))!;
+      expect(echoExecRes.isError).toBe(false);
+      expect(echoExecRes.output).toEqual({
+        ok: true,
+        suppressedSilent: true,
+        suppressedKickoffEcho: true,
+      });
+      expect((echoExecRes.output as Record<string, unknown>).endTurn).toBeUndefined();
+
+      delivery.recordToolResult(echoCall, echoExecRes);
+      delivery.recordBatch(
+        [echoCall],
+        {
+          toolOutcomeOkById: new Map([['tc-echo', !echoExecRes.isError]]),
+          toolOutcomeRawById: new Map([['tc-echo', echoExecRes.output as Record<string, unknown>]]),
+        },
+        0,
+      );
+      expect(delivery.toolDeliveries).toBe(0);
+      expect(delivery.explicitDeliveries).toBe(0);
+      expect(delivery.shouldEndTurn).toBe(false);
+
+      // Defensive guard: even if endTurn:true were attached to a suppressedKickoffEcho output, recordBatch refuses to end the turn
+      const forgedEchoCall = makeToolCall('SendToUser', 'tc-echo-forged', { content: 'i am checking paris now.', end_turn: true });
+      delivery.recordBatch(
+        [forgedEchoCall],
+        {
+          toolOutcomeOkById: new Map([['tc-echo-forged', true]]),
+          toolOutcomeRawById: new Map([
+            ['tc-echo-forged', { ok: true, suppressedSilent: true, suppressedKickoffEcho: true, endTurn: true }],
+          ]),
+        },
+        0,
+      );
+      expect(delivery.explicitDeliveries).toBe(0);
+      expect(delivery.shouldEndTurn).toBe(false);
+
+      // Turn continues and emits the genuine final answer
+      const finalCall = makeToolCall('SendToUser', 'tc-final', { content: 'Paris', end_turn: true });
+      const finalExecRes = (await execWebMediaCommsTool(
+        runnerAccess,
+        speaker.id,
+        userId,
+        speaker.id,
+        'SendToUser',
+        finalCall.arguments,
+        { requestId: 'req-echo', isHiddenTurn: false },
+      ))!;
+      expect(finalExecRes.isError).toBe(false);
+      const finalOut = finalExecRes.output as Record<string, unknown>;
+      expect(finalOut.ok).toBe(true);
+      expect(finalOut.suppressedSilent).toBeUndefined();
+      expect(finalOut.suppressedKickoffEcho).toBeUndefined();
+      expect(finalOut.entryId).toBeTruthy();
+
+      delivery.recordToolResult(finalCall, finalExecRes);
+      delivery.recordBatch(
+        [finalCall],
+        {
+          toolOutcomeOkById: new Map([['tc-final', !finalExecRes.isError]]),
+          toolOutcomeRawById: new Map([['tc-final', finalOut]]),
+        },
+        1,
+      );
+      expect(delivery.toolDeliveries).toBe(1);
+      expect(delivery.explicitDeliveries).toBe(1);
+      expect(delivery.shouldEndTurn).toBe(true);
+
+      // Genuine silent-sentinel and hidden-turn duplicate still terminate with endTurn:true
+      const silentRes = (await execWebMediaCommsTool(
+        runnerAccess,
+        speaker.id,
+        userId,
+        speaker.id,
+        'SendToUser',
+        { content: '(no reply needed)' },
+        { requestId: 'req-silent', isHiddenTurn: false },
+      ))!;
+      expect(silentRes.output).toEqual({ ok: true, suppressedSilent: true, endTurn: true });
+
+      const hiddenDupRes = (await execWebMediaCommsTool(
+        runnerAccess,
+        speaker.id,
+        userId,
+        speaker.id,
+        'SendToUser',
+        { content: 'Already said this.' },
+        { requestId: 'req-hidden', isHiddenTurn: true },
+      ))!;
+      expect(hiddenDupRes.output).toEqual({ ok: true, suppressedSilent: true, endTurn: true });
+    } finally {
+      unregister();
+    }
+  });
+
+  it('checks reusablePrefixMessages tail in detectRecentSilentToolContagion', () => {
+    const msgs: ChatMessage[] = [
+      { role: 'user', content: 'check 1' },
+      { role: 'assistant', content: '', toolCalls: [makeToolCall('box_exec', 't1')] },
+      { role: 'tool', toolCallId: 't1', name: 'box_exec', content: '{}' },
+      { role: 'assistant', content: 'Done 1.' },
+      { role: 'user', content: 'check 2' },
+      { role: 'assistant', content: '', toolCalls: [makeToolCall('box_exec', 't2')] },
+      { role: 'tool', toolCallId: 't2', name: 'box_exec', content: '{}' },
+      { role: 'assistant', content: 'Done 2.' },
+      { role: 'user', content: 'check 3' },
+    ];
+    expect(detectRecentSilentToolContagion(msgs).shouldReinforce).toBe(true);
+    const reusablePrefixMessages: ChatMessage[] = [
+      buildStepZeroKickoffReinforcement('check 3'),
+    ];
+    expect(detectRecentSilentToolContagion(msgs, { reusablePrefixMessages }).shouldReinforce).toBe(false);
   });
 });

@@ -99,6 +99,9 @@ export function createInFlightKickoffGuard(deps: InFlightKickoffDeps, params: In
 
   let disposed = false;
   let inFlight = false;
+  let attemptGen = 0;
+  let activeGen = 0;
+  const activeTools = new Map<string, ToolCall>();
   let pendingTimer: ReturnType<typeof setTimeout> | undefined;
   let activeKickoffAbort: AbortController | undefined;
   let unsubscribeVisible: (() => void) | undefined;
@@ -111,6 +114,19 @@ export function createInFlightKickoffGuard(deps: InFlightKickoffDeps, params: In
     if (delivery.visible || delivery.streamingVisible || delivery.inFlightKickoffSent) return false;
     if (isExactConstrainedReplyPrompt(params.getUserPrompt())) return false;
     return true;
+  };
+
+  const resolveCurrentToolLabel = (isZh: boolean, fallbackTool?: ToolCall): string => {
+    const activeTool = activeTools.values().next().value ?? fallbackTool;
+    if (activeTool) {
+      return formatSemanticToolStep(
+        activeTool.name,
+        summarizeToolDetail(activeTool.name, activeTool.arguments),
+        isZh ? 'zh' : 'en',
+        activeTool.arguments,
+      );
+    }
+    return isZh ? '处理你的请求' : 'working on your request';
   };
 
   const clearPendingTimer = () => {
@@ -128,8 +144,9 @@ export function createInFlightKickoffGuard(deps: InFlightKickoffDeps, params: In
     activeKickoffAbort = undefined;
   };
 
-  const publishKickoff = (finalText: string, syntheticFallback: boolean): void => {
+  const publishKickoff = (gen: number, finalText: string, syntheticFallback: boolean): void => {
     if (
+      gen !== activeGen ||
       disposed ||
       turnSignal.aborted ||
       delivery.visible ||
@@ -159,23 +176,16 @@ export function createInFlightKickoffGuard(deps: InFlightKickoffDeps, params: In
     delivery.recordInFlightKickoff(finalText);
   };
 
-  const fireKickoff = (activeTool?: ToolCall): void => {
+  const fireKickoff = (fallbackTool?: ToolCall): void => {
     if (inFlight || !isEligible()) return;
     inFlight = true;
     clearPendingTimer();
+    const myGen = ++attemptGen;
+    activeGen = myGen;
 
     const userPrompt = params.getUserPrompt();
     const isZh = /[\u4e00-\u9fff]/.test(userPrompt);
-    const semanticLabel = activeTool
-      ? formatSemanticToolStep(
-          activeTool.name,
-          summarizeToolDetail(activeTool.name, activeTool.arguments),
-          isZh ? 'zh' : 'en',
-          activeTool.arguments,
-        )
-      : isZh
-        ? '处理你的请求'
-        : 'working on your request';
+    const launchSemanticLabel = resolveCurrentToolLabel(isZh, fallbackTool);
 
     const kickoffAbort = new AbortController();
     activeKickoffAbort = kickoffAbort;
@@ -216,8 +226,8 @@ export function createInFlightKickoffGuard(deps: InFlightKickoffDeps, params: In
             {
               role: 'user',
               content: isZh
-                ? `用户请求：${userPrompt.slice(0, 300)}\n当前动作：${semanticLabel}`
-                : `User request: ${userPrompt.slice(0, 300)}\nCurrent action: ${semanticLabel}`,
+                ? `用户请求：${userPrompt.slice(0, 300)}\n当前动作：${launchSemanticLabel}`
+                : `User request: ${userPrompt.slice(0, 300)}\nCurrent action: ${launchSemanticLabel}`,
             },
           ];
           const sidecarEffort = candidate.efforts?.includes('minimal')
@@ -228,6 +238,7 @@ export function createInFlightKickoffGuard(deps: InFlightKickoffDeps, params: In
           const sideStartMs = Date.now();
           let sideFirstTokenMs: number | null = null;
           let sideUsage: Usage | null = null;
+          let sideStopReason: string | undefined;
           let lastCandInfo = {
             providerId: candidate.providerId,
             profileId: candidate.profileId,
@@ -246,7 +257,15 @@ export function createInFlightKickoffGuard(deps: InFlightKickoffDeps, params: In
             },
             useScenario,
           )) {
-            if (kickoffAbort.signal.aborted || delivery.visible || delivery.streamingVisible || delivery.inFlightKickoffSent) break;
+            if (
+              activeGen !== myGen ||
+              kickoffAbort.signal.aborted ||
+              delivery.visible ||
+              delivery.streamingVisible ||
+              delivery.inFlightKickoffSent
+            ) {
+              break;
+            }
             if (streamCand) {
               lastCandInfo = {
                 providerId: streamCand.providerId,
@@ -262,10 +281,15 @@ export function createInFlightKickoffGuard(deps: InFlightKickoffDeps, params: In
               raw += event.delta;
             } else if (event.type === 'usage') {
               sideUsage = event.usage;
+            } else if (event.type === 'done') {
+              sideStopReason = event.stopReason;
             }
           }
           const cleaned = sanitizeKickoffText(raw, isGroup);
           if (
+            activeGen === myGen &&
+            sideStopReason === 'stop' &&
+            !combinedSignal.aborted &&
             !kickoffAbort.signal.aborted &&
             !delivery.visible &&
             !delivery.streamingVisible &&
@@ -320,19 +344,32 @@ export function createInFlightKickoffGuard(deps: InFlightKickoffDeps, params: In
         // fall through to clean semantic fallback below when still silent
       }
 
-      if (!text && !kickoffAbort.signal.aborted && !turnSignal.aborted && !delivery.visible && !delivery.streamingVisible && !delivery.inFlightKickoffSent) {
-        text = sanitizeKickoffText(buildFallbackKickoffText(semanticLabel, isZh), isGroup);
+      if (
+        !text &&
+        activeGen === myGen &&
+        !disposed &&
+        !kickoffAbort.signal.aborted &&
+        !turnSignal.aborted &&
+        !delivery.visible &&
+        !delivery.streamingVisible &&
+        !delivery.inFlightKickoffSent
+      ) {
+        const currentLabel = resolveCurrentToolLabel(isZh, fallbackTool);
+        text = sanitizeKickoffText(buildFallbackKickoffText(currentLabel, isZh), isGroup);
         syntheticFallback = true;
       }
 
-      if (text && !kickoffAbort.signal.aborted) {
-        publishKickoff(text, syntheticFallback);
+      if (text && activeGen === myGen && !kickoffAbort.signal.aborted) {
+        publishKickoff(myGen, text, syntheticFallback);
       }
     })()
       .catch(() => undefined)
       .finally(() => {
         turnSignal.removeEventListener('abort', onTurnAbort);
-        cleanupKickoffAbort();
+        if (activeGen === myGen) {
+          cleanupKickoffAbort();
+          inFlight = false;
+        }
       });
   };
 
@@ -340,21 +377,30 @@ export function createInFlightKickoffGuard(deps: InFlightKickoffDeps, params: In
     armForToolBatch(toolCalls: readonly ToolCall[]): () => void {
       if (!isEligible() || inFlight || toolCalls.length === 0) return () => {};
       if (toolCalls.some((tc) => INSTANT_DELIVERY_TOOL_NAMES.has(tc.name))) return () => {};
+      for (const tc of toolCalls) {
+        activeTools.set(tc.id, tc);
+      }
       clearPendingTimer();
       const elapsedMs = Date.now() - delivery.startedAtMs;
       const delayMs = Math.max(blockingToolWaitMs, turnSilenceThresholdMs - elapsedMs);
       const timer = setTimeout(() => {
         pendingTimer = undefined;
-        fireKickoff(toolCalls[0]);
+        fireKickoff();
       }, delayMs);
       timer.unref?.();
       pendingTimer = timer;
       return () => {
+        for (const tc of toolCalls) {
+          activeTools.delete(tc.id);
+        }
         if (pendingTimer === timer) {
           clearTimeout(timer);
           pendingTimer = undefined;
         }
       };
+    },
+    markToolFinished(toolCallId: string): void {
+      activeTools.delete(toolCallId);
     },
     maybeTriggerForMultiStep(stepIndex: number, lastToolCalls: readonly ToolCall[]): void {
       if (!isEligible() || inFlight || stepIndex < 2) return;
@@ -364,15 +410,22 @@ export function createInFlightKickoffGuard(deps: InFlightKickoffDeps, params: In
     },
     resetForSteer(): void {
       clearPendingTimer();
-      activeKickoffAbort?.abort();
+      activeTools.clear();
+      activeGen = ++attemptGen;
+      const prevAbort = activeKickoffAbort;
       cleanupKickoffAbort();
+      prevAbort?.abort();
       inFlight = false;
     },
     dispose(): void {
       disposed = true;
       clearPendingTimer();
-      activeKickoffAbort?.abort();
+      activeTools.clear();
+      activeGen = ++attemptGen;
+      const prevAbort = activeKickoffAbort;
       cleanupKickoffAbort();
+      prevAbort?.abort();
+      inFlight = false;
     },
   };
 }
