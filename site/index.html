@@ -662,7 +662,7 @@ docker compose up -d --build</code></pre>
       <div class="container">
         <div class="section-head reveal">
           <h2>实测工程与同场竞品基准（Benchmarks）</h2>
-          <p>来自 <code>@rokbot/host</code> 内置可复现基准套件（<code>origin/main</code> <code>5b5e829f</code>，<code>2026-12-30</code>）：62 项确定性协议与 KV 连续性门禁（<code>bench:host</code>），以及同一模型、同一网关与同一执行参数（<code>PARITY=MATCH (MIXED_API_FORMATS: anthropic, openai, openai-responses)</code>）下 5 家编码 Agent 同场横评（<code>full11</code> <code>--runs 3</code> 与 <code>realworld</code> <code>--runs 2</code>，<code>--warmup --schedule interleaved</code>）。</p>
+          <p>来自 <code>@rokbot/host</code> 内置可复现基准套件（<code>origin/main</code> <code>5b5e829f</code>，<code>2026-12-30</code>）：62 项确定性协议与 KV 连续性门禁（<code>bench:host</code>），以及同一模型（<code>codex/gpt-6.3-astra</code>）、同一网关与同一执行参数（<code>PARITY=MATCH (MIXED_API_FORMATS: anthropic, openai, openai-responses)</code>）下 5 家编码 Agent 同场横评（<code>full11</code> <code>--runs 3</code> 与 <code>realworld</code> <code>--runs 2</code>，<code>--warmup --schedule interleaved</code>）。</p>
         </div>
 
         <div class="deploy-modes-grid reveal">
@@ -735,7 +735,7 @@ docker compose up -d --build</code></pre>
           </table>
         </div>
 
-        <p class="deploy-mode-note reveal" style="margin-top:16px"><strong><code>realworld</code> 多语言基准（<code>--runs 2</code>，<code>--seed 2026</code>，6 项种子任务）：</strong>同一模型、同一网关与统一 <code>Ref. USD</code> 口径（<code>PARITY=MATCH</code>）。5 家均未通过 <code>rw-noisy-stacktrace-recovery</code>（0/2）；在其余 5 项多语言任务上 RokBot 通过 <strong>10/10</strong>，全部 5 项均最快且输入最少，按 <code>Ref. USD</code> 较 Claude 节省 <strong>46.8%</strong>。</p>
+        <p class="deploy-mode-note reveal" style="margin-top:16px"><strong><code>realworld</code> 多语言基准（<code>--runs 2</code>，<code>--seed 2026</code>，6 项种子任务）：</strong>同一模型（<code>codex/gpt-6.3-astra</code>）、同一网关与统一 <code>Ref. USD</code> 口径（<code>PARITY=MATCH</code>）。5 家均未通过 <code>rw-noisy-stacktrace-recovery</code>（0/2）；在其余 5 项多语言任务上 RokBot 通过 <strong>10/10</strong>，全部 5 项均最快且输入最少，按 <code>Ref. USD</code> 较 Claude 节省 <strong>46.8%</strong>。</p>
         <div class="table-wrap reveal" style="margin-top:12px">
           <table class="cmp">
             <thead>
@@ -757,7 +757,7 @@ docker compose up -d --build</code></pre>
           </table>
         </div>
 
-        <p class="deploy-mode-note reveal" style="margin-top:16px">诚实披露与口径说明：<code>bench:host</code> 为确定性本地回环协议与 KV 连续性回归门禁，<strong>不代表真实 LLM 推理质量或端到端延迟</strong>。<code>full11</code> 与 <code>realworld</code> 均采用 <code>--rokbot-single-host</code>、<code>streamingReplies: false</code>、受限 10 项文件工具（禁用 Shell），<code>First ms</code> 已剔除隐藏的 <code>tool-progress</code> 事件；<code>Ref. USD</code> 按统一费率 <code>$8 / $0.40 / $10 / $40</code>（每 1M 输入 / 缓存输入 / 缓存写入 / 输出 Tokens）重算以消除各 CLI 计费差异。混合 API 协议格式（<code>anthropic</code>、<code>openai</code>、<code>openai-responses</code>）与各 CLI 工具链实现仍限制绝对横向可比性。同场对比还覆盖另一款统一轻量快响应模型（<code>PARITY=MATCH</code>，5 家均 11/11）：RokBot 取得全场最低 TTFT（<strong>7,693 ms</strong> vs 8,227–40,938 ms）与 <strong>$0.0437</strong> 统一参考成本（$0.00398/pass），低于 Codex（$0.0598）、OpenCode（$0.0478）与 Claude（$0.0444），<code>omp</code> 为 $0.0236。</p>
+        <p class="deploy-mode-note reveal" style="margin-top:16px">诚实披露与口径说明：<code>bench:host</code> 为确定性本地回环协议与 KV 连续性回归门禁，<strong>不代表真实 LLM 推理质量或端到端延迟</strong>。<code>full11</code> 与 <code>realworld</code> 均采用 <code>--rokbot-single-host</code>、<code>streamingReplies: false</code>、受限 10 项文件工具（禁用 Shell），<code>First ms</code> 已剔除隐藏的 <code>tool-progress</code> 事件；<code>Ref. USD</code> 按统一费率 <code>$8 / $0.40 / $10 / $40</code>（每 1M 输入 / 缓存输入 / 缓存写入 / 输出 Tokens）重算以消除各 CLI 计费差异。混合 API 协议格式（<code>anthropic</code>、<code>openai</code>、<code>openai-responses</code>）与各 CLI 工具链实现仍限制绝对横向可比性。同场对比还覆盖 <code>auto/deepseek-v4.1-flash</code>（<code>PARITY=MATCH</code>，5 家均 11/11）：RokBot 取得全场最低 TTFT（<strong>7,693 ms</strong> vs 8,227–40,938 ms）与 <strong>$0.0437</strong> 统一参考成本（$0.00398/pass），低于 Codex（$0.0598）、OpenCode（$0.0478）与 Claude（$0.0444），<code>omp</code> 为 $0.0236。</p>
       </div>
     </section>
 

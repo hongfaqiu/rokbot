@@ -161,7 +161,7 @@
 
 ### 5종 에이전트 멀티런 동등 조건 비교 (`bench:competitor`, `full11`, `--runs 3`, `PARITY=MATCH`)
 
-동일 모델·동일 게이트웨이·동일 실행 파라미터(`PARITY=MATCH (MIXED_API_FORMATS: anthropic, openai, openai-responses)`, `--runs 3`, `--warmup`, `--schedule interleaved`, `--concurrency 5`, `--timeout-ms 120000`, `2026-12-30`) 기준 11개 시나리오 비교:
+동일 모델(`codex/gpt-6.3-astra`)·동일 게이트웨이·동일 실행 파라미터(`PARITY=MATCH (MIXED_API_FORMATS: anthropic, openai, openai-responses)`, `--runs 3`, `--warmup`, `--schedule interleaved`, `--concurrency 5`, `--timeout-ms 120000`, `2026-12-30`) 기준 11개 시나리오 비교:
 
 > **조건 공개:** RokBot은 `--rokbot-single-host`, 프로덕션 기본값 `streamingReplies: false`, 범위 제한 파일 도구(허용 도구 `10`개, shell 거부; 모든 runner 테스트는 독립 검증기가 실행)로 측정했습니다. 사용자용 `First ms`에서 숨김 `tool-progress` 핑은 제외됩니다. `Post-Init First`는 CLI의 `cliInitMs`를 차감한 값입니다(RokBot은 Host 부팅 시간 제외). `Ref. USD`는 5종 모두에 동일한 예시 Standard API 요율(100만 토큰당: 비캐시 입력 `$8` / 캐시 읽기 `$0.40` / 쓰기 `$10` / 출력 `$40`; OpenCode는 `reasoningTokens`를 출력에 합산; Claude의 누적 resume 비용 차감 후 자체 보고 0.5× 표는 총 `$1.201`)을 균일 적용했습니다. `중복`은 5종 모두 동일 기준으로 반복된 도구 호출을 집계합니다.
 
@@ -188,7 +188,7 @@
 | **Oh My Pi (`omp`)** | `openai` | 4/12 *(33.3%, 8 TO)* | 76.7s *(754.7s)* | 515,490 | $2.497 *($0.6242/pass)* | **0** |
 
 - 5종 모두 `rw-noisy-stacktrace-recovery`에서 `0/2`(미관측 스택트레이스 파싱 형식의 `TRIAGE_MISMATCH`)를 기록했습니다. 나머지 5개 다국어 작업에서는 RokBot이 **`10/10`** 통과, 5개 모두 최단 시간·최소 입력, Claude 대비 **46.8% 저렴**(`Ref. USD`)했습니다.
-- **이전 기준 비용 참고 (동일 경량 고속 모델, `full11`, `PARITY=MATCH`):** 5종 모두 `11/11` 통과; RokBot이 최저 TTFT(**`7,693 ms`** vs `8,227–40,938 ms`) 및 기준 비용 **`$0.0437` (`$0.00398/pass`)** 기록 (Codex `$0.0598` / `$0.00544/pass`, OpenCode `$0.0478` / `$0.00435/pass`, Claude `$0.0444` / `$0.00403/pass`, `omp` `$0.0236` / `$0.00214/pass`).
+- **이전 기준 비용 참고 (`auto/deepseek-v4.1-flash`, `full11`, `PARITY=MATCH`):** 5종 모두 `11/11` 통과; RokBot이 최저 TTFT(**`7,693 ms`** vs `8,227–40,938 ms`) 및 기준 비용 **`$0.0437` (`$0.00398/pass`)** 기록 (Codex `$0.0598` / `$0.00544/pass`, OpenCode `$0.0478` / `$0.00435/pass`, Claude `$0.0444` / `$0.00403/pass`, `omp` `$0.0236` / `$0.00214/pass`).
 
 ---
 

@@ -165,7 +165,7 @@ RokBot 的控制面（`@rokbot/host`）与执行面（`box`）彻底解耦，从
 
 ### 5 家多轮同场竞品对比（`bench:competitor`，`full11`，`--runs 3`，`PARITY=MATCH`）
 
-同一模型、同一网关与同一执行参数（`PARITY=MATCH (MIXED_API_FORMATS: anthropic, openai, openai-responses)`，`--runs 3`，`--warmup`，`--schedule interleaved`，`--concurrency 5`，`--timeout-ms 120000`，`2026-12-30`）下 11 项编程、重构、大库检索、安全防注入与多轮场景横评：
+同一模型（`codex/gpt-6.3-astra`）、同一网关与同一执行参数（`PARITY=MATCH (MIXED_API_FORMATS: anthropic, openai, openai-responses)`，`--runs 3`，`--warmup`，`--schedule interleaved`，`--concurrency 5`，`--timeout-ms 120000`，`2026-12-30`）下 11 项编程、重构、大库检索、安全防注入与多轮场景横评：
 
 > **完整披露：** RokBot 使用 `--rokbot-single-host`、生产默认 `streamingReplies: false` 与受限文件工具集（允许 `10` 个工具，禁用 shell；所有 runner 均由独立校验器运行测试）。面向用户的 `First ms` 剔除了隐藏 `tool-progress` 心跳；`Post-Init First` 对 CLI 扣除了 `cliInitMs`（RokBot 不含 Host 启动时间）。`Ref. USD` 对全部 5 家统一套用同一份示例标准 API 费率表（每百万 tokens：未缓存输入 `$8` / 缓存读取 `$0.40` / 写入 `$10` / 输出 `$40`，OpenCode 将 `reasoningTokens` 计入输出；Claude 累计续跑差值后的自报 0.5× 表格为总计 `$1.201`）。`重复调用` 在全部 5 家之间按相同口径统计完全重复的工具调用。
 
@@ -192,7 +192,7 @@ RokBot 的控制面（`@rokbot/host`）与执行面（`box`）彻底解耦，从
 | **Oh My Pi (`omp`)** | `openai` | 4/12 *(33.3%，8 超时)* | 76.7s *(754.7s)* | 515,490 | $2.497 *($0.6242/pass)* | **0** |
 
 - 全部 5 家在 `rw-noisy-stacktrace-recovery` 上均为 `0/2`（未见堆栈解析格式触发 `TRIAGE_MISMATCH`）；在其余 5 项多语言任务上，RokBot **`10/10`** 全过，5 项均排名最快且输入最少，按 `Ref. USD` 比 Claude **节省 46.8%**。
-- **历史同费率参考说明（统一轻量快响应模型，`full11`，`PARITY=MATCH`）：** 5 家均 `11/11` 通过；RokBot TTFT 全场最低（**`7,693 ms`** vs `8,227–40,938 ms`），统一参考成本 **`$0.0437`（`$0.00398/pass`）**，对比 Codex `$0.0598`（`$0.00544/pass`）、OpenCode `$0.0478`（`$0.00435/pass`）、Claude `$0.0444`（`$0.00403/pass`）与 `omp` `$0.0236`（`$0.00214/pass`）。
+- **历史同费率参考说明（`auto/deepseek-v4.1-flash`，`full11`，`PARITY=MATCH`）：** 5 家均 `11/11` 通过；RokBot TTFT 全场最低（**`7,693 ms`** vs `8,227–40,938 ms`），统一参考成本 **`$0.0437`（`$0.00398/pass`）**，对比 Codex `$0.0598`（`$0.00544/pass`）、OpenCode `$0.0478`（`$0.00435/pass`）、Claude `$0.0444`（`$0.00403/pass`）与 `omp` `$0.0236`（`$0.00214/pass`）。
 
 ---
 
