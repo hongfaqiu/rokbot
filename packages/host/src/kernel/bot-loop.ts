@@ -48,11 +48,13 @@ export async function runBotLoop(
     turnOpts?.proactiveTurn || turnOpts?.role === 'automation' || turnOpts?.isOnboarding,
   );
   let externalMemorySection: string | null = null;
+  let rawLatestUserContent = '';
   if (!turnOpts?.hiddenPrompt && turnOpts?.role !== 'automation') {
     const latestUser = [...rawTail].reverse().find((e) => e.kind === 'message' && (e as { role?: string }).role === 'user') as
       | { content?: unknown; replyTo?: unknown }
       | undefined;
     const baseQuery = typeof latestUser?.content === 'string' ? latestUser.content.trim() : '';
+    rawLatestUserContent = baseQuery;
     const replyNote =
       typeof latestUser?.replyTo === 'string' && latestUser.replyTo.trim()
         ? formatReplyToContext(deps.db, convId, latestUser.replyTo.trim())
@@ -132,7 +134,7 @@ export async function runBotLoop(
     const sticky = deps.getRecentStickyWorker(convId);
     const hasDecisionGate = !deps.isDemoLlmMode() && Boolean(deps.db.getModelConfigRow().config.scenarioRoutes?.decisionGate?.profileId);
     const laneCls = await classifyTurnDispatchLane({
-      promptText: lastUserPromptText,
+      promptText: rawLatestUserContent || lastUserPromptText,
       hasRecentStickyWorker: Boolean(sticky),
       recentWorkerSummary: sticky?.summary,
       resolveDecisionProvider: hasDecisionGate

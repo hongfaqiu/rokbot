@@ -191,6 +191,7 @@ export function startVoiceSession(
   activeCall.liveTurns = callTurns;
   let closedHandled = false;
   let displaced = false;
+  let sessionHalted = false;
   let callEnding: string | undefined;
   let pendingHangup: {
     reason?: string;
@@ -401,6 +402,8 @@ export function startVoiceSession(
   let recentNoticeAtMs = 0;
   const haltActiveSession = () => {
     displaced = true;
+    if (sessionHalted) return;
+    sessionHalted = true;
     cancelOpeningLineTimer();
     clearPendingHangupTimer();
     vision.dispose();
@@ -515,6 +518,7 @@ export function startVoiceSession(
   };
 
   ws.on('message', (data, isBinary) => {
+    if (displaced || closedHandled) return;
     if (isBinary) {
       sendEvent('error', { error: { type: 'invalid_request_error', code: 'binary_not_allowed', message: 'Frames must be JSON text only' } });
       ws.close(1003, 'binary frame rejected');

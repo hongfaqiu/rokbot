@@ -72,12 +72,17 @@ export class GroupTurns {
               message?: { content?: string };
               author?: { name?: string };
               caption?: string;
+              file_name?: string;
+              file_path?: string;
+              mime_type?: string;
               attachments?: Array<{ fileName?: string; mimeType?: string }>;
             };
             const who = msg.author?.name || msg.role || (msg.kind === 'user-attachment' ? 'user' : 'member');
             if (msg.kind === 'user-attachment') {
-              const names = (msg.attachments ?? []).map((a) => a.fileName || a.mimeType || 'file').join(', ');
-              const body = [msg.caption?.trim(), names ? `[Attachment: ${names}]` : ''].filter(Boolean).join(' ');
+              const flatName = msg.file_name || (msg.file_path ? msg.file_path.split('/').pop() : undefined) || msg.mime_type;
+              const nestedNames = (msg.attachments ?? []).map((a) => a?.fileName || a?.mimeType || 'file').filter(Boolean).join(', ');
+              const names = nestedNames || flatName || 'attachment';
+              const body = [msg.caption?.trim() || msg.content?.trim(), `[Attachment: ${names}]`].filter(Boolean).join(' ');
               return `${who}: ${body.slice(0, 200)}`;
             }
             return `${who}: ${(msg.content ?? msg.message?.content ?? '').slice(0, 200)}`;

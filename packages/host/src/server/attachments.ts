@@ -301,7 +301,7 @@ export function serveRangeFile(
     etag?: string;
   },
 ): void {
-  const safeName = opts.name.replace(/["\r\n]/g, '_');
+  const safeName = opts.name.replace(/[^\x20-\x7e]/g, '_').replace(/["\r\n\\]/g, '_');
   const encodedName = encodeURIComponent(opts.name);
   const baseHeaders: Record<string, string | number> = {
     'Accept-Ranges': 'bytes',
@@ -977,13 +977,17 @@ export class AttachmentService {
     if (!fs.existsSync(resolved)) throw notFound('attachment not found');
     const stat = fs.statSync(resolved);
     if (!stat.isFile()) throw notFound('attachment not found');
+    const row = this.db.db
+      .prepare('SELECT file_name FROM attachments WHERE file_path = ? AND agent_id = ? LIMIT 1')
+      .get(resolved, agentId) as { file_name?: string } | undefined;
+    const displayName = row?.file_name?.trim() || path.basename(resolved);
     return {
       absPath: resolved,
       size: stat.size,
       mtimeMs: stat.mtimeMs,
       ctimeMs: stat.ctimeMs,
-      contentType: mimeForFilename(resolved),
-      name: path.basename(resolved),
+      contentType: mimeForFilename(displayName),
+      name: displayName,
     };
   }
 

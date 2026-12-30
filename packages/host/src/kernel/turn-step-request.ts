@@ -6,7 +6,7 @@ import type { ContextObservations } from './context-observations.js';
 import type { ContextPlan, SentPrefixState } from './context-planner.js';
 import { estimateChatMessagesSize, partitionDeferredTools } from './engine/index.js';
 import { resolvePromptCacheRetentionMs } from './prompt-retention.js';
-import type { ChatMessage } from './providers/types.js';
+import type { ChatMessage, ToolSpec } from './providers/types.js';
 import type { ModelRouter, ResolvedCandidate, TurnRouteSnapshot } from './router.js';
 import type { ToolRunner } from './tools.js';
 import type { TurnOptions } from './turn-options.js';
@@ -14,6 +14,23 @@ import { createStepTools } from './turn-step-tools.js';
 import type { ToolInteraction } from './turn-tool-pause.js';
 
 const CUA_MIDTURN_SWITCH_MAX_WARM_TOKENS = 64_000;
+
+interface CachedStepToolSurface {
+  offeredTools: ToolSpec[];
+  offeredToolNames: Set<string>;
+  hasDeferredTools: boolean;
+}
+
+const stepToolSurfaceCache = new WeakMap<readonly ToolSpec[], Map<string, CachedStepToolSurface>>();
+
+function createToolSurfaceCacheKey(
+  dualBrainEnabled: boolean,
+  activatedSet: ReadonlySet<string>,
+  partOpts: ReturnType<ChatHistory['getDeferredPartitionOptions']>,
+): string {
+  const act = activatedSet.size > 0 ? [...activatedSet].join('\0') : '';
+  return `${dualBrainEnabled ? 1 : 0}|${partOpts.enabled ? 1 : 0}|${partOpts.hideHeavyTools ? 1 : 0}|${partOpts.managedShell ? 1 : 0}|${partOpts.executionMode ?? ''}|${partOpts.memoryEnabled ? 1 : 0}|${partOpts.isGroup ? 1 : 0}|${act}`;
+}
 
 export interface StepRequestDeps {
   db: HostDatabase;
@@ -114,27 +131,36 @@ export function prepareStepRequest(deps: StepRequestDeps, params: ToolInteractio
     proactiveTurn: toolListingProactiveTurn,
   });
   const activatedSet = deps.history.getEffectiveActivatedTools(convId);
-  const partitionedTools = partitionDeferredTools(
-    allPermittedTools,
-    activatedSet,
-    deps.history.getDeferredPartitionOptions(convId, speaker, false, userId),
-  );
-  const frontdeskResolved = dualBrainEnabled
-    ? deps.history.resolveDualBrainFrontdeskTools(
-        allPermittedTools,
-        activatedSet,
-        partitionedTools.deferredCatalog,
-      )
-    : null;
-  const offeredTools = frontdeskResolved ? frontdeskResolved.offeredTools : partitionedTools.activeTools;
-  const hasDeferredTools = offeredTools.some(t => t.name === 'ToolSearch' && (!t.source || t.source === 'builtin')) && (frontdeskResolved
-    ? frontdeskResolved.onDemandCatalog.length > 0
-    : partitionedTools.deferredActive);
-  // Permitted direct calls do not change the schema. Only ToolSearch
-  // explicitly activates additional schemas after permission filtering.
-  const offeredToolNames = frontdeskResolved
-    ? frontdeskResolved.offeredToolNames
-    : new Set(allPermittedTools.map((t) => t.name));
+  const partOpts = deps.history.getDeferredPartitionOptions(convId, speaker, false, userId);
+  const surfaceKey = createToolSurfaceCacheKey(dualBrainEnabled, activatedSet, partOpts);
+  let bySurface = stepToolSurfaceCache.get(allPermittedTools);
+  let cachedSurface = bySurface?.get(surfaceKey);
+  if (!cachedSurface) {
+    const partitionedTools = partitionDeferredTools(allPermittedTools, activatedSet, partOpts);
+    const frontdeskResolved = dualBrainEnabled
+      ? deps.history.resolveDualBrainFrontdeskTools(
+          allPermittedTools,
+          activatedSet,
+          partitionedTools.deferredCatalog,
+        )
+      : null;
+    const offeredTools = frontdeskResolved ? frontdeskResolved.offeredTools : partitionedTools.activeTools;
+    const hasDeferredTools =
+      offeredTools.some(t => t.name === 'ToolSearch' && (!t.source || t.source === 'builtin')) &&
+      (frontdeskResolved ? frontdeskResolved.onDemandCatalog.length > 0 : partitionedTools.deferredActive);
+    // Permitted direct calls do not change the schema. Only ToolSearch
+    // explicitly activates additional schemas after permission filtering.
+    const offeredToolNames = frontdeskResolved
+      ? frontdeskResolved.offeredToolNames
+      : new Set(allPermittedTools.map((t) => t.name));
+    cachedSurface = { offeredTools, offeredToolNames, hasDeferredTools };
+    if (!bySurface) {
+      bySurface = new Map();
+      stepToolSurfaceCache.set(allPermittedTools, bySurface);
+    }
+    bySurface.set(surfaceKey, cachedSurface);
+  }
+  const { offeredTools, offeredToolNames, hasDeferredTools } = cachedSurface;
   const stepTools = createStepTools(deps.tools, {
     speaker, userId, convId, requestId, author, dualBrainEnabled,
     isHiddenTurn: params.dedupeHiddenReplies ?? Boolean(params.turnOpts?.hiddenPrompt),

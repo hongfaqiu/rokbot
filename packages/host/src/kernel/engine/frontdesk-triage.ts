@@ -404,16 +404,31 @@ export async function classifyTurnDispatchLane(params: {
     return { lane: 'FAST_READ', source: 'heuristic' };
   }
 
-  const decisionProvider = params.decisionProvider ?? (params.resolveDecisionProvider ? await params.resolveDecisionProvider() : null);
-  if (!isUsableDecisionProvider(decisionProvider)) {
-    return { lane: 'DIRECT_CHAT', source: 'fallback' };
-  }
-
-  const candidates: TurnDispatchLane[] = params.hasRecentStickyWorker
-    ? ['DIRECT_CHAT', 'FAST_READ', 'WORKER_EXEC', 'CONTINUE_WORKER']
-    : ['DIRECT_CHAT', 'FAST_READ', 'WORKER_EXEC'];
-
+  const budgetMs = clampTimeoutMs(params.timeoutMs);
+  const startedAtMs = Date.now();
   try {
+    let decisionProvider = params.decisionProvider ?? null;
+    if (!decisionProvider && params.resolveDecisionProvider) {
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      try {
+        decisionProvider = await Promise.race([
+          params.resolveDecisionProvider().catch(() => null),
+          new Promise<null>((resolve) => {
+            timer = setTimeout(() => resolve(null), budgetMs);
+            timer.unref?.();
+          }),
+        ]);
+      } finally {
+        if (timer) clearTimeout(timer);
+      }
+    }
+    if (!isUsableDecisionProvider(decisionProvider) || params.signal?.aborted) {
+      return { lane: 'DIRECT_CHAT', source: 'fallback' };
+    }
+    const remainingMs = Math.max(50, budgetMs - (Date.now() - startedAtMs));
+    const candidates: TurnDispatchLane[] = params.hasRecentStickyWorker
+      ? ['DIRECT_CHAT', 'FAST_READ', 'WORKER_EXEC', 'CONTINUE_WORKER']
+      : ['DIRECT_CHAT', 'FAST_READ', 'WORKER_EXEC'];
     const res = await decisionProvider.decide({
       instruction: [
         'Choose the best execution lane for this user request. Reply with exactly ONE label:',
@@ -433,7 +448,7 @@ export async function classifyTurnDispatchLane(params: {
         .filter(Boolean)
         .join('\n'),
       candidates,
-      timeoutMs: clampTimeoutMs(params.timeoutMs),
+      timeoutMs: remainingMs,
       signal: params.signal,
     });
     const label = res.label;
@@ -576,18 +591,34 @@ export async function classifyWorkerToolDomain(params: {
     return 'GENERAL';
   }
 
-  const decisionProvider = params.decisionProvider ?? (params.resolveDecisionProvider ? await params.resolveDecisionProvider() : null);
-  if (!isUsableDecisionProvider(decisionProvider)) {
-    return 'GENERAL';
-  }
-
+  const budgetMs = clampTimeoutMs(params.timeoutMs);
+  const startedAtMs = Date.now();
   try {
+    let decisionProvider = params.decisionProvider ?? null;
+    if (!decisionProvider && params.resolveDecisionProvider) {
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      try {
+        decisionProvider = await Promise.race([
+          params.resolveDecisionProvider().catch(() => null),
+          new Promise<null>((resolve) => {
+            timer = setTimeout(() => resolve(null), budgetMs);
+            timer.unref?.();
+          }),
+        ]);
+      } finally {
+        if (timer) clearTimeout(timer);
+      }
+    }
+    if (!isUsableDecisionProvider(decisionProvider) || params.signal?.aborted) {
+      return 'GENERAL';
+    }
+    const remainingMs = Math.max(50, budgetMs - (Date.now() - startedAtMs));
     const res = await decisionProvider.decide({
       instruction:
         'Classify the worker task tool domain into exactly ONE label: CODE_WORKSPACE, DESKTOP_CUA, WEB_RESEARCH, ADMIN_MCP, or GENERAL. Reply with only the label.',
       input: text.slice(0, 800),
       candidates: ['CODE_WORKSPACE', 'DESKTOP_CUA', 'WEB_RESEARCH', 'ADMIN_MCP', 'GENERAL'],
-      timeoutMs: clampTimeoutMs(params.timeoutMs),
+      timeoutMs: remainingMs,
       signal: params.signal,
     });
     const label = res.label;

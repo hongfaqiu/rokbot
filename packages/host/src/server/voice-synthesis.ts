@@ -72,6 +72,7 @@ function stripMarkdownLinksLinear(text: string, depth = 0): string {
   let plainStart = 0;
   let i = 0;
   let noMoreCloseParenAfter = n;
+  let noMoreGtAfter = n;
   while (i < n) {
     const isImageStart = text[i] === '!' && i + 1 < n && text[i + 1] === '[';
     const bracketPos = isImageStart ? i + 1 : text[i] === '[' ? i : -1;
@@ -83,7 +84,7 @@ function stripMarkdownLinksLinear(text: string, depth = 0): string {
         while (p < limit && (text[p] === ' ' || text[p] === '\t')) p++;
         let target: string | null = null;
         let usedAngleOrTitle = false;
-        if (p < limit && text[p] === '<') {
+        if (p < noMoreGtAfter && text[p] === '<') {
           let gt = p + 1;
           let esc = false;
           while (gt < limit) {
@@ -100,7 +101,9 @@ function stripMarkdownLinksLinear(text: string, depth = 0): string {
             if (text[gt] === '>') break;
             gt++;
           }
-          if (gt < limit && text[gt] === '>') {
+          if (gt >= limit) {
+            noMoreGtAfter = p + 1;
+          } else if (text[gt] === '>') {
             usedAngleOrTitle = true;
             let afterGt = gt + 1;
             let titleQuote: string | null = null;
@@ -194,7 +197,7 @@ function stripMarkdownLinksLinear(text: string, depth = 0): string {
             isImageStart ||
             usedAngleOrTitle ||
             /^(?:https?:|mailto:|tel:|file:|rokbot:|\/|\.\.?\/|#)/i.test(targetToken) ||
-            /^(?:readme|changelog|license|notice|install|contributing|authors|makefile|dockerfile)(?:[?#]|$)/i.test(targetToken) ||
+            /^(?:readme|changelog|license|notice|install|contributing|authors|makefile|dockerfile)(?:[?#]\S*)?(?:\s+(?:\([^)]*\)|"[^"]*"|'[^']*'))?$/i.test(target) ||
             /[/@]/.test(targetToken) ||
             /\.(?:html?|md|txt|pdf|docx?|xlsx?|pptx?|png|jpe?g|webp|gif|svg|heic|avif|bmp|tiff?|ico|mp3|wav|ogg|opus|m4a|aac|flac|weba|webm|mp4|mov|mkv|avi|m4v|mpe?g|ogv|3gp|amr|zip|tar|gz|tgz|bz2|xz|7z|rar|json|ts|js|py|go|rs|java|kt|swift|sh|yaml|yml|csv|xml|exe|dmg|apk|ipa|com|org|net|io|dev|app|ai|cn|me|co|uk)(?:[?#]|$)/i.test(targetToken);
           if (looksLikeUrlOrPathTarget) {
@@ -379,8 +382,8 @@ function normalizeSpeechText(text: string, opts?: { preserveMentionUnderscores?:
   const withoutLinks = stripMarkdownLinksLinear(text.replace(/```[\s\S]*?```/g, ' '));
   const withoutMarkup = withoutLinks
     .replace(/<https?:\/\/[^><\s]+>/gi, '')
-    // Only stop bare URLs at whitespace, quotes/brackets, or CJK sentence punctuation (preserve apostrophe/em-dash within URL segments such as `O’Éire/@Beta` or `Docs—2026?reviewer=@Beta` or `项目—发布/@Beta`).
-    .replace(/https?:\/\/(?:[^\s<>"`\u201c\u201d\u2018\u2019\u2026\u2014\u3000\u3001\u3002\uff01\uff08\uff09\uff0c\uff1a\uff1b\uff1f\uff3b\uff3d\u300c\u300d\u300e\u300f\u300a\u300b\u3010\u3011]|[\u2019\u2014](?=[A-Za-z0-9\u00c0-\u024f\u4e00-\u9fff\u3040-\u30ff\uac00-\ud7af/_~.%?&=+!*@-]))+/gi, (rawUrl) => {
+    // Only stop bare URLs at whitespace, quotes/brackets, or CJK sentence punctuation (preserve apostrophe inside Latin segments and em-dash within path/query segments such as `O’Éire/@Beta` or `Docs—2026?reviewer=@Beta` or `项目—发布/@Beta` without eating `’然后` or `—@Beta`).
+    .replace(/https?:\/\/(?:[^\s<>"`\u201c\u201d\u2018\u2019\u2026\u2014\u3000\u3001\u3002\uff01\uff08\uff09\uff0c\uff1a\uff1b\uff1f\uff3b\uff3d\u300c\u300d\u300e\u300f\u300a\u300b\u3010\u3011]|\u2019(?=[A-Za-z0-9\u00c0-\u024f])|\u2014(?=[A-Za-z0-9\u00c0-\u024f\u4e00-\u9fff/_~.%?&=+!*-]))+/gi, (rawUrl) => {
       const commaIdx = findEarliestProseCommaInUrl(rawUrl);
       return commaIdx >= 0 ? rawUrl.slice(commaIdx) : '';
     })

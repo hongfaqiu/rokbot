@@ -36,15 +36,18 @@ function isLikelyTextErrorPrefix(buf: Buffer): boolean {
   const sample = buf.subarray(i, Math.min(buf.length, i + 512));
   for (let j = 0; j < sample.length; j++) {
     const b = sample[j]!;
-    if ((b < 0x20 && b !== 0x09 && b !== 0x0a && b !== 0x0d) || b === 0x7f) {
+    if (b < 0x20 && b !== 0x09 && b !== 0x0a && b !== 0x0d) {
       return false;
     }
   }
-  // Reject binary PCM containing invalid UTF-8 sequences (at most 1 trailing split char if cut at 512).
-  const text = sample.toString('utf8');
-  const firstBad = text.indexOf('\ufffd');
-  if (firstBad >= 0 && firstBad < text.length - 1) return false;
-  return true;
+  // Streaming fatal UTF-8 decode accepts incomplete trailing sequences across chunk/slice boundaries
+  // and literal U+FFFD in JSON strings while rejecting genuinely invalid UTF-8 PCM bytes.
+  try {
+    new TextDecoder('utf-8', { fatal: true }).decode(sample, { stream: true });
+    return true;
+  } catch {
+    return false;
+  }
 }
 
 /**

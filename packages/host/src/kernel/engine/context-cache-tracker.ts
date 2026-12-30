@@ -106,22 +106,21 @@ export function rebuildPaysOff(
   return stale >= minSavedTokens && stale * stale >= 25 * Math.max(1, fresh.tokens) * growth;
 }
 
-const messageDigestMemo = new WeakMap<
-  object,
-  { role: unknown; content: unknown; toolCalls: unknown; toolCallId: unknown; name: unknown; isError: unknown; reasoning: unknown; digest: string }
->();
+const ALLOWED_DIGEST_KEYS = new Set(['role', 'content', 'toolCallId', 'name', 'isError', 'reasoning']);
+const messageDigestMemo = new WeakMap<object, { role: unknown; content: string; toolCallId: unknown; name: unknown; isError: unknown; reasoning: unknown; keyCount: number; digest: string }>();
 
 export function messageDigest(message: unknown): string {
   if (message && typeof message === 'object' && !Array.isArray(message)) {
     const rec = message as Record<string, unknown>;
-    // Only memoize messages without mutable nested image arrays; still verify top-level field refs in O(1).
-    if (!('images' in rec) || rec.images === undefined) {
+    const keys = Object.keys(rec);
+    // Only memoize simple scalar-content messages with whitelisted keys so nested mutations or extra flags never hit stale hashes.
+    if (typeof rec.content === 'string' && keys.length <= ALLOWED_DIGEST_KEYS.size && keys.every((k) => ALLOWED_DIGEST_KEYS.has(k))) {
       const cached = messageDigestMemo.get(message);
       if (
         cached &&
+        cached.keyCount === keys.length &&
         cached.role === rec.role &&
         cached.content === rec.content &&
-        cached.toolCalls === rec.toolCalls &&
         cached.toolCallId === rec.toolCallId &&
         cached.name === rec.name &&
         cached.isError === rec.isError &&
@@ -133,11 +132,11 @@ export function messageDigest(message: unknown): string {
       messageDigestMemo.set(message, {
         role: rec.role,
         content: rec.content,
-        toolCalls: rec.toolCalls,
         toolCallId: rec.toolCallId,
         name: rec.name,
         isError: rec.isError,
         reasoning: rec.reasoning,
+        keyCount: keys.length,
         digest,
       });
       return digest;

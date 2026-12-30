@@ -1302,27 +1302,20 @@ export class ChatHistory {
           continue;
         }
         const txt = sm.message?.content ?? sm.message?.text;
-        const smAttachments = Array.isArray(sm.message?.attachments) ? sm.message.attachments : [];
-        const voiceTranscripts = smAttachments
-          .filter((a) => typeof a?.transcript === 'string' && a.transcript.trim().length > 0)
-          .map((a) => a.transcript!.trim());
-        const mediaFallbacks = voiceTranscripts.length === 0 && smAttachments.length > 0
-          ? smAttachments.map((a) => {
-              const name = typeof (a as { name?: unknown }).name === 'string' ? (a as { name: string }).name.trim() : '';
-              const type = typeof (a as { type?: unknown }).type === 'string' ? (a as { type: string }).type.trim() : 'file';
-              return name ? `[${type}: ${name}]` : `[${type}]`;
-            })
-          : [];
         const isPeerGroupPost = Boolean(conversation.isGroup && sm.author?.id && sm.author.id !== speaker.id);
-        const resolvedTxt = isPeerGroupPost
-          ? extractSendMessageRelayText(sm)
-          : txt?.trim()
-            ? txt
-            : voiceTranscripts.length > 0
-              ? `[Voice note]: ${voiceTranscripts.join(' ')}`
-              : mediaFallbacks.length > 0
-                ? mediaFallbacks.join(' ')
-                : '';
+        let resolvedTxt = '';
+        if (isPeerGroupPost) {
+          resolvedTxt = extractSendMessageRelayText(sm);
+        } else if (typeof txt === 'string' && txt.trim()) {
+          resolvedTxt = txt;
+        } else if (Array.isArray(sm.message?.attachments)) {
+          const voiceTranscripts = sm.message.attachments
+            .filter((a): a is { transcript: string } => Boolean(a && typeof a === 'object' && typeof a.transcript === 'string' && a.transcript.trim().length > 0))
+            .map((a) => a.transcript.trim());
+          if (voiceTranscripts.length > 0) {
+            resolvedTxt = `[Voice note]: ${voiceTranscripts.join(' ')}`;
+          }
+        }
         const cleanedTxt = resolvedTxt ? stripThinkTagBlocks(resolvedTxt) : '';
         if (cleanedTxt.trim()) {
           const replyToId =

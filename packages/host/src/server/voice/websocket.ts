@@ -77,9 +77,13 @@ export class VoiceSockets {
     const now = Date.now();
     const prevSameCall = existingAgentCall && existingAgentCall.callId === callId ? existingAgentCall : undefined;
 
-    if (existingAgentCall && existingAgentCall.ws !== ws) {
-      existingAgentCall.onDisplaced?.();
+    const evictedCalls = new Set<ActiveAgentCall>();
+    if (existingDeviceCall && existingDeviceCall.ws !== ws) {
+      const deviceAgentCall = this.activeCallsByAgent.get(existingDeviceCall.agentId);
+      if (deviceAgentCall && deviceAgentCall.ws === existingDeviceCall.ws) evictedCalls.add(deviceAgentCall);
     }
+    if (existingAgentCall && existingAgentCall.ws !== ws) evictedCalls.add(existingAgentCall);
+    for (const evicted of evictedCalls) evicted.onDisplaced?.();
 
     const startedAt = prevSameCall ? Math.min(prevSameCall.startedAt, now) : now;
     const liveTurns = prevSameCall?.liveTurns ? [...prevSameCall.liveTurns] : [];

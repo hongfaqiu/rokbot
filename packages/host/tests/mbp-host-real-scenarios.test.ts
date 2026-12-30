@@ -2039,6 +2039,13 @@ describe('MBP Host-mode real scenarios & edge fixes', () => {
     expect(stripMarkdownForSpeech('[x]('.repeat(9600) + ')'.repeat(4800) + ' Say "hi"').length).toBeGreaterThan(0);
     expect(stripMarkdownForSpeech('['.repeat(64) + 'hello' + '](v1.2)'.repeat(64))).toBe('['.repeat(64) + 'hello' + '](v1.2)'.repeat(64));
     expect(Date.now() - tLin).toBeLessThan(200);
+    expect(extractSpeechRoutingText('请看‘https://example.com’然后联系@Beta。')).toBe('请看‘’然后联系@Beta。');
+    expect(extractSpeechRoutingText('详情 https://example.com—@Beta 请确认')).toBe('详情 —@Beta 请确认');
+    expect(stripMarkdownForSpeech('[Step 1](install dependencies first) then reboot')).toBe('[Step 1](install dependencies first) then reboot');
+    expect(extractSpeechRoutingText('[A](notice @Beta for approval)')).toBe('[A](notice @Beta for approval)');
+    const tAngle = Date.now();
+    expect(stripMarkdownForSpeech('[x](<'.repeat(8000))).toContain('[x](<');
+    expect(Date.now() - tAngle).toBeLessThan(80);
 
     // 3. /local/audio/transcriptions rejects empty & malformed base64 with 400 + TranscribeAudio honors speech.fallbacks
     const { workspace, server, userId } = createTempHost();
@@ -2517,5 +2524,67 @@ describe('MBP Host-mode real scenarios & edge fixes', () => {
     expect(dedupStarted).toHaveLength(1);
     expect(dedupResp1?.cancelled).toBe(false);
     dedupWs.emit('close');
+
+    // P2 #3 regression: mutated cachePrefixLength and nested toolCalls args must invalidate messageDigest
+    const { messageDigest } = await import('../src/kernel/engine/context-cache-tracker.js');
+    const mutSys: any = { role: 'system', content: 'sys', cachePrefixLength: 6 };
+    const d1 = messageDigest(mutSys);
+    mutSys.cachePrefixLength = 11;
+    expect(messageDigest(mutSys)).not.toBe(d1);
+    const mutAssistant: any = { role: 'assistant', content: '', toolCalls: [{ id: 't1', name: 'read', arguments: { path: 'a' } }] };
+    const d2 = messageDigest(mutAssistant);
+    mutAssistant.toolCalls[0].arguments.path = 'b';
+    expect(messageDigest(mutAssistant)).not.toBe(d2);
+
+    // P2 #16 & #17 regression: chunked JSON with literal U+FFFD rejects, while open-stream `{`/`[`/`<` PCM yields immediately
+    const splitErrResp = new Response(new ReadableStream({
+      start(c) {
+        c.enqueue(Buffer.from('{"error":"bad \uFFFD input', 'utf8'));
+        setTimeout(() => { c.enqueue(Buffer.from('"}', 'utf8')); c.close(); }, 15);
+      },
+    }), { status: 200, headers: { 'content-type': 'audio/pcm' } });
+    await expect((async () => {
+      for await (const _c of streamTtsResponseToChunks(splitErrResp)) { /* consume */ }
+    })()).rejects.toThrow(/JSON error payload/);
+
+    // P1 regression: JSON error split mid-UTF-8 multibyte character (`错误`) across chunks still throws JSON error
+    const errUtf8Bytes = Buffer.from('{"error":"bad 错误"}', 'utf8');
+    const splitAt = errUtf8Bytes.indexOf(Buffer.from('错误', 'utf8')) + 2;
+    const splitUtf8ErrResp = new Response(new ReadableStream({
+      start(c) {
+        c.enqueue(errUtf8Bytes.subarray(0, splitAt));
+        setTimeout(() => { c.enqueue(errUtf8Bytes.subarray(splitAt)); c.close(); }, 15);
+      },
+    }), { status: 200, headers: { 'content-type': 'audio/pcm' } });
+    await expect((async () => {
+      for await (const _c of streamTtsResponseToChunks(splitUtf8ErrResp)) { /* consume */ }
+    })()).rejects.toThrow(/JSON error payload/);
+
+    for (const lead of [0x7b, 0x5b, 0x3c]) {
+      let ctrl!: ReadableStreamDefaultController<Uint8Array>;
+      const openPcm = new ReadableStream<Uint8Array>({ start(c) { ctrl = c; } });
+      ctrl.enqueue(Buffer.concat([Buffer.from([lead, 0x00, 0x11, 0x02]), Buffer.alloc(20, 0x15)]));
+      const it = streamTtsResponseToChunks(new Response(openPcm, { status: 200, headers: { 'content-type': 'audio/pcm' } }))[Symbol.asyncIterator]();
+      const first = await Promise.race([
+        it.next(),
+        new Promise<null>((r) => setTimeout(() => r(null), 200)),
+      ]);
+      expect(first && !first.done && first.value.kind).toBe('pcm');
+      ctrl.close();
+      await it.return?.(undefined);
+    }
+
+    // P2 #18 regression: CJK attachment download/HEAD preserves UTF-8 filename* without ERR_INVALID_CHAR
+    const getCjkRes = await fetch(
+      `${server.url}/local/attachments/stream?agentId=${encodeURIComponent(zeroBot.id)}&path=${encodeURIComponent(cjkRes.path)}&download=1`,
+      { headers: { Authorization: `Bearer ${token}` } },
+    );
+    expect(getCjkRes.status).toBe(200);
+    expect(getCjkRes.headers.get('content-disposition')).toContain(`filename*=UTF-8''${encodeURIComponent(longCjk)}`);
+    const headCjkRes = await fetch(
+      `${server.url}/local/attachments/stream?agentId=${encodeURIComponent(zeroBot.id)}&path=${encodeURIComponent(cjkRes.path)}&download=1`,
+      { method: 'HEAD', headers: { Authorization: `Bearer ${token}` } },
+    );
+    expect(headCjkRes.status).toBe(200);
   }, 20_000);
 });
