@@ -1,4 +1,5 @@
 import { badRequest } from '../util/http.js';
+import { validateDeclarativeHttpActions } from '../connectors/http-actions.js';
 
 export interface I18nText {
   zh: string;
@@ -229,6 +230,8 @@ export interface PluginConnectorHttpActionDef {
   authPlacement?: 'bearer' | 'header' | 'query' | 'none';
   authHeaderName?: string;
   authPrefix?: string;
+  resultsPath?: string;
+  fields?: string[];
 }
 
 export interface PluginConnectorDef {
@@ -1160,44 +1163,9 @@ export function validatePluginManifest(raw: unknown, opts: { allowBuiltinId?: bo
       }
       let httpActions: Record<string, PluginConnectorHttpActionDef> | undefined;
       if (cObj.httpActions !== undefined) {
-        const haObj = asObject(cObj.httpActions, `manifest.connectors[${idx}].httpActions`);
-        httpActions = {};
-        for (const [actName, rawAct] of Object.entries(haObj)) {
-          const aObj = asObject(rawAct, `manifest.connectors[${idx}].httpActions.${actName}`);
-          const method = String(aObj.method ?? 'GET').toUpperCase();
-          if (!VALID_HTTP_METHODS.has(method)) {
-            throw badRequest(`manifest.connectors[${idx}].httpActions.${actName}.method invalid: ${method}`);
-          }
-          const urlTemplate = requireNonEmptyString(
-            aObj.urlTemplate,
-            `manifest.connectors[${idx}].httpActions.${actName}.urlTemplate`,
-            1024,
-          );
-          if (!/^(?:https?:\/\/|\{\{\s*config\.[a-zA-Z0-9_.-]+\s*\}\})/i.test(urlTemplate)) {
-            throw badRequest(
-              `manifest.connectors[${idx}].httpActions.${actName}.urlTemplate must start with http(s):// or {{config.<key>}}`,
-            );
-          }
-          httpActions[actName] = {
-            method: method as PluginConnectorHttpActionDef['method'],
-            urlTemplate,
-            ...(aObj.headers && typeof aObj.headers === 'object' && !Array.isArray(aObj.headers)
-              ? { headers: Object.fromEntries(Object.entries(aObj.headers as Record<string, unknown>).map(([k, v]) => [k, String(v)])) }
-              : {}),
-            ...(aObj.queryParams && typeof aObj.queryParams === 'object' && !Array.isArray(aObj.queryParams)
-              ? { queryParams: Object.fromEntries(Object.entries(aObj.queryParams as Record<string, unknown>).map(([k, v]) => [k, String(v)])) }
-              : {}),
-            ...(aObj.bodyTemplate !== undefined ? { bodyTemplate: aObj.bodyTemplate } : {}),
-            ...(aObj.authPlacement === 'bearer' ||
-            aObj.authPlacement === 'header' ||
-            aObj.authPlacement === 'query' ||
-            aObj.authPlacement === 'none'
-              ? { authPlacement: aObj.authPlacement }
-              : {}),
-            ...(typeof aObj.authHeaderName === 'string' ? { authHeaderName: aObj.authHeaderName } : {}),
-            ...(typeof aObj.authPrefix === 'string' ? { authPrefix: aObj.authPrefix } : {}),
-          };
-        }
+        httpActions = validateDeclarativeHttpActions(cObj.httpActions, {
+          fieldPrefix: `manifest.connectors[${idx}].httpActions`,
+        });
       }
       const defaultTools = Array.isArray(cObj.defaultTools)
         ? cObj.defaultTools.map((rawT, ti) => {

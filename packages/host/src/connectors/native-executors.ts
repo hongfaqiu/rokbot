@@ -1,6 +1,7 @@
 import type { FetchLike } from '../kernel/providers/types.js';
 import { assertSafeFetchUrl, type DnsLookupFn } from '../util/ssrf.js';
 import type { DeclarativeHttpActionDef } from './catalog.js';
+import { applyHttpActionProjection } from './http-actions.js';
 
 const MAX_RESPONSE_BYTES = 256 * 1024;
 const feishuTenantTokenCache = new Map<string, { token: string; expiresAtMs: number }>();
@@ -495,12 +496,22 @@ export async function executeDeclarativeHttpAction(params: {
   fetchImpl: FetchLike;
   lookupFn?: DnsLookupFn;
   allowLocalhost?: boolean;
+  allowPrivateNetworks?: boolean;
 }): Promise<{ output: unknown; isError?: boolean }> {
-  const { action, args, config, token, fetchImpl, lookupFn, allowLocalhost = false } = params;
+  const {
+    action,
+    args,
+    config,
+    token,
+    fetchImpl,
+    lookupFn,
+    allowLocalhost = false,
+    allowPrivateNetworks = false,
+  } = params;
   const resolvedUrlStr = substituteUrlTemplate(action.urlTemplate, args, config);
   let targetUrl: URL;
   try {
-    targetUrl = await assertSafeFetchUrl(resolvedUrlStr, allowLocalhost, lookupFn);
+    targetUrl = await assertSafeFetchUrl(resolvedUrlStr, allowLocalhost, lookupFn, allowPrivateNetworks);
   } catch (err) {
     return { output: { error: err instanceof Error ? err.message : 'URL blocked by SSRF guard' }, isError: true };
   }
@@ -549,5 +560,6 @@ export async function executeDeclarativeHttpAction(params: {
   } catch {
     data = { raw: text.slice(0, 4000) };
   }
-  return { output: clampResponse(data), isError: !resp.ok };
+  const processed = resp.ok ? applyHttpActionProjection(data, action) : data;
+  return { output: clampResponse(processed), isError: !resp.ok };
 }
