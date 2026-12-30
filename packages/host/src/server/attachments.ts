@@ -1,4 +1,4 @@
-import { execFile } from 'node:child_process';
+import { execFile, execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import fs from 'node:fs';
 import type { IncomingMessage, ServerResponse } from 'node:http';
@@ -20,6 +20,7 @@ const AUDIO_MIME: Record<string, string> = {
   opus: 'audio/opus',
   weba: 'audio/webm',
   '3gp': 'audio/3gpp',
+  '3g2': 'audio/3gpp2',
   amr: 'audio/amr',
 };
 const IMAGE_MIME: Record<string, string> = {
@@ -30,6 +31,12 @@ const IMAGE_MIME: Record<string, string> = {
   gif: 'image/gif',
   svg: 'image/svg+xml',
   heic: 'image/heic',
+  heif: 'image/heif',
+  avif: 'image/avif',
+  bmp: 'image/bmp',
+  tif: 'image/tiff',
+  tiff: 'image/tiff',
+  ico: 'image/x-icon',
 };
 
 const MAX_DEFAULT_BYTES = 25 * 1024 * 1024;
@@ -157,7 +164,7 @@ const execFileAsync = promisify(execFile);
 const THUMB_MIN_ORIGINAL_BYTES = 48 * 1024;
 const THUMB_CACHE_HIGH_WATER_BYTES = 128 * 1024 * 1024;
 const THUMB_CACHE_LOW_WATER_BYTES = 96 * 1024 * 1024;
-const SCALABLE_IMAGE_MIMES = new Set(['image/jpeg', 'image/png', 'image/webp']);
+const SCALABLE_IMAGE_MIMES = new Set(['image/jpeg', 'image/png', 'image/webp', 'image/heic', 'image/heif']);
 let thumbWriteCount = 0;
 let thumbPruning = false;
 
@@ -217,26 +224,30 @@ export async function resolveScaledImageThumbnail(opts: {
 }): Promise<{ absPath: string; size: number; contentType: string; etag: string } | null> {
   const mime = opts.contentType.split(';')[0]!.trim().toLowerCase();
   if (!SCALABLE_IMAGE_MIMES.has(mime)) return null;
-  if (opts.size <= THUMB_MIN_ORIGINAL_BYTES) return null;
+  const isHeic = mime === 'image/heic' || mime === 'image/heif';
+  if (isHeic && process.platform !== 'darwin') return null;
+  if (!isHeic && opts.size <= THUMB_MIN_ORIGINAL_BYTES) return null;
 
   const clampedWidth = Math.max(128, Math.min(1440, Math.round(opts.maxWidth)));
   const clampedQuality = Math.max(40, Math.min(95, Math.round(opts.quality ?? 82)));
 
-  // Skip scaling if original image is already narrower than target width.
-  try {
-    const fd = fs.openSync(opts.absPath, 'r');
+  // Skip scaling if original image is already narrower than target width (except HEIC, which must transcode to JPEG for web preview).
+  if (!isHeic) {
     try {
-      const head = Buffer.alloc(Math.min(opts.size, 64 * 1024));
-      const readBytes = fs.readSync(fd, head, 0, head.length, 0);
-      const dims = readImageDimensions(head.subarray(0, readBytes));
-      if (dims && dims.width > 0 && dims.width <= clampedWidth && dims.height <= clampedWidth) {
-        return null;
+      const fd = fs.openSync(opts.absPath, 'r');
+      try {
+        const head = Buffer.alloc(Math.min(opts.size, 64 * 1024));
+        const readBytes = fs.readSync(fd, head, 0, head.length, 0);
+        const dims = readImageDimensions(head.subarray(0, readBytes));
+        if (dims && dims.width > 0 && dims.width <= clampedWidth && dims.height <= clampedWidth) {
+          return null;
+        }
+      } finally {
+        fs.closeSync(fd);
       }
-    } finally {
-      fs.closeSync(fd);
+    } catch {
+      return null;
     }
-  } catch {
-    return null;
   }
 
   const key = sha256Hex(`${opts.absPath}|${opts.size}|${Math.floor(opts.mtimeMs)}|w=${clampedWidth}|q=${clampedQuality}`).slice(0, 32);
@@ -299,6 +310,7 @@ export function serveRangeFile(
     disposition: 'inline' | 'attachment';
     cacheControl?: string;
     etag?: string;
+    allowCrossSite?: boolean;
   },
 ): void {
   const safeName = opts.name.replace(/[^\x20-\x7e]/g, '_').replace(/["\r\n\\]/g, '_');
@@ -313,7 +325,7 @@ export function serveRangeFile(
     ...(opts.etag ? { ETag: opts.etag } : {}),
   };
 
-  if (req.headers['sec-fetch-site'] === 'cross-site') {
+  if (!opts.allowCrossSite && req.headers['sec-fetch-site'] === 'cross-site') {
     throw forbidden('cross-site media range access forbidden');
   }
   const method = (req.method ?? 'GET').toUpperCase();
@@ -663,7 +675,7 @@ export class AttachmentService {
     return {};
   }
 
-  private commitStagedFile(
+  commitStagedFile(
     agentId: string,
     userId: string,
     filename: string,
@@ -694,6 +706,9 @@ export class AttachmentService {
          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       )
       .run(uuid(), agentId, userId, filename, absPath, mime, totalSize, sha, Date.now());
+    if ((mime === 'image/heic' || mime === 'image/heif') && process.platform === 'darwin') {
+      void this.prewarmHeicFile(absPath).catch(() => undefined);
+    }
     return { path: absPath };
   }
 
@@ -710,6 +725,9 @@ export class AttachmentService {
          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       )
       .run(uuid(), agentId, userId, filename, absPath, mime, buf.length, sha256Hex(buf), Date.now());
+    if ((mime === 'image/heic' || mime === 'image/heif') && process.platform === 'darwin') {
+      void this.prewarmHeicFile(absPath).catch(() => undefined);
+    }
     return { path: absPath };
   }
 
@@ -744,6 +762,151 @@ export class AttachmentService {
     return readImageDimensions(buf);
   }
 
+  private readonly heicInFlight = new Map<string, Promise<Buffer | null>>();
+  private heicActiveConversions = 0;
+  private readonly heicWaitQueue: Array<() => void> = [];
+
+  private async runWithHeicSlot<T>(fn: () => Promise<T>): Promise<T> {
+    if (this.heicActiveConversions >= 2) {
+      await new Promise<void>((resolve) => this.heicWaitQueue.push(resolve));
+    }
+    this.heicActiveConversions += 1;
+    try {
+      return await fn();
+    } finally {
+      this.heicActiveConversions -= 1;
+      const next = this.heicWaitQueue.shift();
+      if (next) next();
+    }
+  }
+
+  private getCachedHeicVisionPath(resolved: string, size: number, mtimeMs: number): string {
+    const cacheDir = path.join(this.dataDir, 'thumb-cache');
+    const key = sha256Hex(`${resolved}|${size}|${Math.floor(mtimeMs)}|vision`).slice(0, 32);
+    return path.join(cacheDir, `${key}.jpg`);
+  }
+
+  private readCachedHeicJpgSync(cachedJpg: string): Buffer | null {
+    try {
+      if (!fs.existsSync(cachedJpg)) return null;
+      const cst = fs.statSync(cachedJpg);
+      if (cst.isFile() && cst.size > 0 && cst.size <= MAX_CONNECT_ATT_BYTES) {
+        return fs.readFileSync(cachedJpg);
+      }
+    } catch {
+      // ignore stale/corrupt cache read
+    }
+    return null;
+  }
+
+  private convertHeicForVisionAsync(resolved: string, size: number, mtimeMs: number): Promise<Buffer | null> {
+    const cachedJpg = this.getCachedHeicVisionPath(resolved, size, mtimeMs);
+    const existing = this.heicInFlight.get(cachedJpg);
+    if (existing) return existing;
+    const task = this.runWithHeicSlot(async () => {
+      try {
+        const st = await fs.promises.stat(cachedJpg);
+        if (st.isFile() && st.size > 0 && st.size <= MAX_CONNECT_ATT_BYTES) {
+          return await fs.promises.readFile(cachedJpg);
+        }
+      } catch {
+        // cache miss
+      }
+      const tmpJpg = `${cachedJpg}.tmp-${process.pid}-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+      try {
+        await fs.promises.mkdir(path.dirname(cachedJpg), { recursive: true });
+        await execFileAsync(
+          'sips',
+          ['-s', 'format', 'jpeg', '-s', 'formatOptions', '85', resolved, '--out', tmpJpg],
+          { timeout: 5000, windowsHide: true },
+        );
+        const st = await fs.promises.stat(tmpJpg);
+        if (st.isFile() && st.size > 0 && st.size <= MAX_CONNECT_ATT_BYTES) {
+          await fs.promises.rename(tmpJpg, cachedJpg);
+          thumbWriteCount += 1;
+          if (thumbWriteCount % 25 === 0) {
+            void pruneThumbCacheIfNeeded(path.dirname(cachedJpg));
+          }
+          return await fs.promises.readFile(cachedJpg);
+        }
+      } catch {
+        // fall through
+      } finally {
+        await fs.promises.rm(tmpJpg, { force: true }).catch(() => undefined);
+      }
+      return null;
+    }).finally(() => {
+      this.heicInFlight.delete(cachedJpg);
+    });
+    this.heicInFlight.set(cachedJpg, task);
+    return task;
+  }
+
+  async prewarmHeicFile(rawPath: string, expectedAgentId?: string): Promise<void> {
+    if (process.platform !== 'darwin') return;
+    try {
+      const cleaned = rawPath.startsWith('file://') ? rawPath.slice(7) : rawPath;
+      const resolved = this.resolveSafeAgentPath(cleaned, expectedAgentId);
+      const ext = path.extname(resolved).toLowerCase().replace(/^\./, '');
+      const mime = IMAGE_MIME[ext];
+      if (mime !== 'image/heic' && mime !== 'image/heif') return;
+      const stat = await fs.promises.stat(resolved);
+      if (!stat.isFile() || stat.size > MAX_CONNECT_ATT_BYTES) return;
+      await this.convertHeicForVisionAsync(resolved, stat.size, stat.mtimeMs);
+    } catch {
+      // ignore non-existent or invalid path during prewarm
+    }
+  }
+
+  async prewarmHeicFiles(rawPaths: readonly string[], expectedAgentId?: string): Promise<void> {
+    if (process.platform !== 'darwin' || rawPaths.length === 0) return;
+    const unique = [...new Set(rawPaths.filter((p) => /\.(?:heic|heif)$/i.test(p)))];
+    if (unique.length === 0) return;
+    await Promise.all(unique.map((p) => this.prewarmHeicFile(p, expectedAgentId)));
+  }
+
+  async readImageDataUrlAsync(rawPath: string, enforceImageMime = false, expectedAgentId?: string): Promise<{
+    dataUrl: string;
+    width?: number;
+    height?: number;
+    scale: number;
+  }> {
+    const cleaned = rawPath.startsWith('file://') ? rawPath.slice(7) : rawPath;
+    const resolved = this.resolveSafeAgentPath(cleaned, expectedAgentId);
+    let stat: fs.Stats;
+    try {
+      stat = await fs.promises.stat(resolved);
+    } catch {
+      throw notFound('image not found');
+    }
+    const ext = path.extname(resolved).toLowerCase().replace(/^\./, '');
+    const mime = IMAGE_MIME[ext];
+    if (enforceImageMime && !mime) {
+      throw new HttpError(415, 'unsupported image media type');
+    }
+    if (stat.size > MAX_CONNECT_ATT_BYTES) {
+      throw new HttpError(413, 'image exceeds 32 MB limit');
+    }
+    if ((mime === 'image/heic' || mime === 'image/heif') && process.platform === 'darwin') {
+      const convertedBuf = await this.convertHeicForVisionAsync(resolved, stat.size, stat.mtimeMs);
+      if (convertedBuf && convertedBuf.length > 0 && convertedBuf.length <= MAX_CONNECT_ATT_BYTES) {
+        const dims = this.readImageDimensions(convertedBuf);
+        return {
+          dataUrl: `data:image/jpeg;base64,${convertedBuf.toString('base64')}`,
+          ...(dims ? { width: dims.width, height: dims.height } : {}),
+          scale: 1,
+        };
+      }
+    }
+    const buf = await fs.promises.readFile(resolved);
+    const dims = this.readImageDimensions(buf);
+    return {
+      dataUrl: `data:${mime ?? mimeForFilename(resolved)};base64,${buf.toString('base64')}`,
+      ...(dims ? { width: dims.width, height: dims.height } : {}),
+      scale: 1,
+    };
+  }
+
   readImageDataUrl(rawPath: string, enforceImageMime = false, expectedAgentId?: string): {
     dataUrl: string;
     width?: number;
@@ -761,6 +924,18 @@ export class AttachmentService {
     const stat = fs.statSync(resolved);
     if (stat.size > MAX_CONNECT_ATT_BYTES) {
       throw new HttpError(413, 'image exceeds 32 MB limit');
+    }
+    if ((mime === 'image/heic' || mime === 'image/heif') && process.platform === 'darwin') {
+      const cachedJpg = this.getCachedHeicVisionPath(resolved, stat.size, stat.mtimeMs);
+      const convertedBuf = this.readCachedHeicJpgSync(cachedJpg);
+      if (convertedBuf) {
+        const dims = this.readImageDimensions(convertedBuf);
+        return {
+          dataUrl: `data:image/jpeg;base64,${convertedBuf.toString('base64')}`,
+          ...(dims ? { width: dims.width, height: dims.height } : {}),
+          scale: 1,
+        };
+      }
     }
     const buf = fs.readFileSync(resolved);
     const dims = this.readImageDimensions(buf);

@@ -198,10 +198,6 @@ export async function handleAdminWebhooksNetworkUpdatesRoutes(ctx: AdminRouteCon
       });
       return {
         ...merged,
-        executionMode: merged.executionMode === 'single' ? 'single' : 'adaptive',
-        dualBrainFrontdesk: false,
-        dualBrainFrontdeskEnvForced:
-          process.env.ROKBOT_DUAL_BRAIN_FRONTDESK === '1' || process.env.ROKBOT_DUAL_BRAIN_FRONTDESK === '0',
         userTimeZone: resolvedTz,
         timeZone: resolvedTz,
         notifications: globalNotifs,
@@ -302,7 +298,16 @@ export async function handleAdminWebhooksNetworkUpdatesRoutes(ctx: AdminRouteCon
 
     const restPatch: Record<string, unknown> = {};
     for (const [k, v] of Object.entries(patch)) {
-      if (k === 'timeZone' || k === 'userTimeZone' || k === 'notifications' || k === 'suggestions') continue;
+      if (
+        k === 'timeZone' ||
+        k === 'userTimeZone' ||
+        k === 'notifications' ||
+        k === 'suggestions' ||
+        k === 'executionMode' ||
+        k === 'dualBrainFrontdesk'
+      ) {
+        continue;
+      }
       restPatch[k] = v;
     }
     if (Object.keys(restPatch).length > 0) {

@@ -4,7 +4,6 @@ import path from 'node:path';
 import type { BoxClientLike, BoxManager } from '../../box/client.js';
 import { CUA_DRIVER_TOOLS } from '../../connectors/catalog.js';
 import type { ConnectorsManager } from '../../connectors/manager.js';
-import type { ExecutionMode } from '@rokbot/protocol';
 import type { HostDatabase } from '../../storage/db.js';
 import type { CuaRelay } from '../cua-relay.js';
 import type { BackgroundJobManager, PersistentShellTracker } from '../engine/background-jobs.js';
@@ -265,7 +264,6 @@ export interface ToolRunnerHooks {
   }) => Promise<Record<string, unknown>>;
   toolSpills?: ToolSpillStore;
   backgroundJobs?: BackgroundJobManager;
-  getExecutionMode?: (agentId: string, userId: string) => ExecutionMode;
   shellSessions?: PersistentShellTracker;
   planMode?: PlanModeManager;
   workingState?: WorkingStateProjector;
@@ -433,7 +431,6 @@ export interface ToolExecOpts {
   author?: { id: string; name: string; kind: 'agent' };
   isHiddenTurn?: boolean;
   hostApproved?: boolean;
-  frontdeskOnly?: boolean;
   /** Worker runs inside an isolated git worktree where main-workspace synced attachments are absent. */
   isolatedWorktree?: boolean;
   signal?: AbortSignal;

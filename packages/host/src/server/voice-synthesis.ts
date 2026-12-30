@@ -23,6 +23,58 @@ function nextParenQuoteAfter(positions: readonly number[], minExclusive: number)
   return lo < positions.length ? positions[lo]! : -1;
 }
 
+function isValidOptionalMarkdownTitle(rest: string): boolean {
+  if (!rest) return true;
+  const open = rest[0]!;
+  if (open === '(') {
+    let depth = 0;
+    for (let i = 0; i < rest.length; i++) {
+      const ch = rest[i]!;
+      if (ch === '\\') {
+        i++;
+        continue;
+      }
+      if (ch === '(') depth++;
+      else if (ch === ')') {
+        depth--;
+        if (depth === 0) return i === rest.length - 1;
+      }
+    }
+    return false;
+  }
+  if (open === '"' || open === "'") {
+    for (let i = 1; i < rest.length; i++) {
+      const ch = rest[i]!;
+      if (ch === '\\') {
+        i++;
+        continue;
+      }
+      if (ch === open) return i === rest.length - 1;
+    }
+    return false;
+  }
+  return false;
+}
+
+function buildNextUnescapedCharTable(text: string, targetChar: string): Int32Array {
+  const n = text.length;
+  const table = new Int32Array(n).fill(-1);
+  let last = -1;
+  for (let i = n - 1; i >= 0; i--) {
+    if (text[i] === targetChar) {
+      let bs = 0;
+      let k = i - 1;
+      while (k >= 0 && text[k] === '\\') {
+        bs++;
+        k--;
+      }
+      if (bs % 2 === 0) last = i;
+    }
+    table[i] = last;
+  }
+  return table;
+}
+
 /** Replace Markdown `[label](url-or-path)` links in strict O(N log N) time without backtracking. */
 function stripMarkdownLinksLinear(text: string, depth = 0): string {
   const n = text.length;
@@ -68,29 +120,14 @@ function stripMarkdownLinksLinear(text: string, depth = 0): string {
       suffixCloseParens[si] = suffixCloseParens[si + 1]! + (text[si] === ')' ? 1 : 0);
     }
   }
-  const nextUnescapedGt = new Int32Array(n).fill(-1);
-  if (text.includes('](') && text.includes('<')) {
-    let lastGt = -1;
-    for (let gi = n - 1; gi >= 0; gi--) {
-      const ch = text[gi]!;
-      if (ch === '>') {
-        // Count preceding consecutive backslashes to check escape parity in O(1) amortized
-        let bs = 0;
-        let k = gi - 1;
-        while (k >= 0 && text[k] === '\\') {
-          bs++;
-          k--;
-        }
-        if (bs % 2 === 0) lastGt = gi;
-      }
-      nextUnescapedGt[gi] = lastGt;
-    }
-  }
+  const hasAngleLinks = text.includes('](') && text.includes('<');
+  const nextUnescapedGt = hasAngleLinks ? buildNextUnescapedCharTable(text, '>') : null;
+  const nextUnescapedDQuote = hasAngleLinks && text.includes('"') ? buildNextUnescapedCharTable(text, '"') : null;
+  const nextUnescapedSQuote = hasAngleLinks && text.includes("'") ? buildNextUnescapedCharTable(text, "'") : null;
   const chunks: string[] = [];
   let plainStart = 0;
   let i = 0;
   const noMoreCloseParenAfter = n;
-  const afterGtCache = new Map<number, number>();
   while (i < n) {
     const isImageStart = text[i] === '!' && i + 1 < n && text[i + 1] === '[';
     const bracketPos = isImageStart ? i + 1 : text[i] === '[' ? i : -1;
@@ -102,55 +139,36 @@ function stripMarkdownLinksLinear(text: string, depth = 0): string {
         while (p < limit && (text[p] === ' ' || text[p] === '\t')) p++;
         let target: string | null = null;
         let usedAngleOrTitle = false;
-        if (p < limit && text[p] === '<') {
+        if (p < limit && text[p] === '<' && nextUnescapedGt) {
           const gt = p + 1 < limit ? nextUnescapedGt[p + 1]! : -1;
           if (gt >= 0 && gt < limit && text[gt] === '>' && suffixCloseParens[gt]! > 0) {
             usedAngleOrTitle = true;
-            let resolvedEnd = afterGtCache.get(gt);
-            if (resolvedEnd === undefined) {
-              let afterGt = gt + 1;
-              let titleQuote: string | null = null;
-              let parenTitleDepth = 0;
-              let escTitle = false;
-              while (afterGt < limit) {
-                if (!titleQuote && parenTitleDepth === 0 && suffixCloseParens[afterGt]! === 0) {
-                  afterGt = limit;
-                  break;
-                }
-                const ch = text[afterGt]!;
-                if (titleQuote) {
-                  if (escTitle) escTitle = false;
-                  else if (ch === '\\') escTitle = true;
-                  else if (ch === titleQuote) titleQuote = null;
-                  afterGt++;
-                  continue;
-                }
-                if (parenTitleDepth > 0) {
-                  if (escTitle) escTitle = false;
-                  else if (ch === '\\') escTitle = true;
-                  else if (ch === '(') parenTitleDepth++;
-                  else if (ch === ')') parenTitleDepth--;
-                  afterGt++;
-                  continue;
-                }
-                if ((ch === '"' || ch === "'") && afterGt > gt + 1 && /\s/.test(text[afterGt - 1]!)) {
-                  titleQuote = ch;
-                  afterGt++;
-                  continue;
-                }
-                if (ch === '(' && afterGt > gt + 1 && /\s/.test(text[afterGt - 1]!)) {
-                  parenTitleDepth = 1;
-                  afterGt++;
-                  continue;
-                }
-                if (ch === ')') break;
-                afterGt++;
+            let afterGt = gt + 1;
+            while (afterGt < limit && (text[afterGt] === ' ' || text[afterGt] === '\t' || text[afterGt] === '\r' || text[afterGt] === '\n')) {
+              afterGt++;
+            }
+            let resolvedEnd = -1;
+            if (afterGt < limit && text[afterGt] === ')') {
+              resolvedEnd = afterGt + 1;
+            } else if (afterGt > gt + 1 && afterGt < limit) {
+              const titleCh = text[afterGt]!;
+              let titleEnd = -1;
+              if (titleCh === '(') {
+                titleEnd = closeParens[afterGt]!;
+              } else if (titleCh === '"' && nextUnescapedDQuote) {
+                titleEnd = afterGt + 1 < limit ? nextUnescapedDQuote[afterGt + 1]! : -1;
+              } else if (titleCh === "'" && nextUnescapedSQuote) {
+                titleEnd = afterGt + 1 < limit ? nextUnescapedSQuote[afterGt + 1]! : -1;
               }
-              resolvedEnd =
-                afterGt < limit && text[afterGt] === ')' && !titleQuote && parenTitleDepth === 0
-                  ? afterGt + 1
-                  : -1;
-              afterGtCache.set(gt, resolvedEnd);
+              if (titleEnd >= 0) {
+                let afterTitle = titleEnd + 1;
+                while (afterTitle < limit && (text[afterTitle] === ' ' || text[afterTitle] === '\t' || text[afterTitle] === '\r' || text[afterTitle] === '\n')) {
+                  afterTitle++;
+                }
+                if (afterTitle < limit && text[afterTitle] === ')') {
+                  resolvedEnd = afterTitle + 1;
+                }
+              }
             }
             if (resolvedEnd >= 0) {
               target = text.slice(p + 1, gt).trim();
@@ -168,7 +186,12 @@ function stripMarkdownLinksLinear(text: string, depth = 0): string {
               usedAngleOrTitle = true;
               target = rawTarget.slice(1, -1).trim();
             } else {
-              target = rawTarget;
+              const firstWs = rawTarget.search(/\s/);
+              if (firstWs >= 0 && !isValidOptionalMarkdownTitle(rawTarget.slice(firstWs).trimStart())) {
+                target = null;
+              } else {
+                target = rawTarget;
+              }
             }
             p = fastClose + 1;
           } else if (fastClose === -1 && (nextQuoteIdx === n || suffixCloseParens[closeBracket + 2]! === 0)) {
@@ -178,6 +201,8 @@ function stripMarkdownLinksLinear(text: string, depth = 0): string {
             let depthParen = 1;
             let esc = false;
             let quote: string | null = null;
+            let inParenTitle = false;
+            let titleClosed = false;
             while (p < limit && depthParen > 0) {
               if (depthParen > suffixCloseParens[p]!) break;
               const ch = text[p]!;
@@ -193,16 +218,38 @@ function stripMarkdownLinksLinear(text: string, depth = 0): string {
               }
               if (quote) {
                 usedAngleOrTitle = true;
-                if (ch === quote) quote = null;
+                if (ch === quote) {
+                  quote = null;
+                  if (depthParen === 1) titleClosed = true;
+                }
+                p++;
+                continue;
+              }
+              if (titleClosed) {
+                if (ch === ')') {
+                  depthParen--;
+                  p++;
+                  break;
+                }
+                if (!/\s/.test(ch)) {
+                  break;
+                }
                 p++;
                 continue;
               }
               if ((ch === '"' || ch === "'") && p > closeBracket + 2 && /\s/.test(text[p - 1]!)) {
                 quote = ch;
               } else if (ch === '(') {
+                if (depthParen === 1 && p > closeBracket + 2 && /\s/.test(text[p - 1]!)) {
+                  inParenTitle = true;
+                }
                 depthParen++;
               } else if (ch === ')') {
                 depthParen--;
+                if (inParenTitle && depthParen === 1) {
+                  inParenTitle = false;
+                  titleClosed = true;
+                }
               }
               p++;
             }
@@ -212,7 +259,12 @@ function stripMarkdownLinksLinear(text: string, depth = 0): string {
                 usedAngleOrTitle = true;
                 target = rawTarget.slice(1, -1).trim();
               } else {
-                target = rawTarget;
+                const firstWs = rawTarget.search(/\s/);
+                if (firstWs >= 0 && !isValidOptionalMarkdownTitle(rawTarget.slice(firstWs).trimStart())) {
+                  target = null;
+                } else {
+                  target = rawTarget;
+                }
               }
             }
           }
@@ -404,14 +456,90 @@ function findEarliestProseCommaInUrl(rawUrl: string): number {
   return earliest;
 }
 
+const IDN_LABEL_CHAR_RE = /^[A-Za-z0-9\u00c0-\u024f\u4e00-\u9fff\u3040-\u30ff\uac00-\ud7af-]$/;
+const APOSTROPHE_CONT_RE = /^[A-Za-z0-9\u00c0-\u024f]$/;
+const PATH_EM_DASH_CONT_RE = /^[A-Za-z0-9\u00c0-\u024f\u4e00-\u9fff\u3040-\u30ff\uac00-\ud7af/_~.%?&=+!*-]$/;
+const BARE_URL_SCAN_RE =
+  /https?:\/\/[^\s<>"`\u201c\u201d\u2018\u2026\u3000\u3001\u3002\uff01\uff08\uff09\uff0c\uff1a\uff1b\uff1f\uff3b\uff3d\u300c\u300d\u300e\u300f\u300a\u300b\u3010\u3011]+/gi;
+
+function splitBareUrlAndTrailingProse(rawUrl: string): { urlPart: string; trailingProse: string } {
+  const schemeSep = rawUrl.indexOf('://');
+  const schemeEnd = schemeSep >= 0 ? schemeSep + 3 : 0;
+  let firstPathSep = rawUrl.length;
+  for (let i = schemeEnd; i < rawUrl.length; i++) {
+    const ch = rawUrl[i]!;
+    if (ch === '/' || ch === '?' || ch === '#') {
+      firstPathSep = i;
+      break;
+    }
+  }
+  // Identify host span inside authority (preserve em-dash only when inside an IDN label before `.tld`).
+  let hostStart = schemeEnd;
+  for (let i = schemeEnd; i < firstPathSep; i++) {
+    const ch = rawUrl[i]!;
+    if (ch === '@') {
+      hostStart = i + 1;
+    } else if (ch === '\u2014' || ch === '\u2019') {
+      break;
+    }
+  }
+  let hostSpanEnd = firstPathSep;
+  for (let i = hostStart; i < firstPathSep; i++) {
+    const ch = rawUrl[i]!;
+    if (ch !== '.' && ch !== '\u2014' && !IDN_LABEL_CHAR_RE.test(ch)) {
+      hostSpanEnd = i;
+      break;
+    }
+  }
+  let lastDotBeforeEnd = -1;
+  for (let i = hostSpanEnd - 1; i > hostStart; i--) {
+    if (rawUrl[i] === '.' && i + 1 < hostSpanEnd && IDN_LABEL_CHAR_RE.test(rawUrl[i + 1]!)) {
+      lastDotBeforeEnd = i;
+      break;
+    }
+  }
+
+  let cut = rawUrl.length;
+  for (let i = schemeEnd; i < rawUrl.length; i++) {
+    const ch = rawUrl[i]!;
+    if (ch === '\u2019') {
+      if (i + 1 >= rawUrl.length || !APOSTROPHE_CONT_RE.test(rawUrl[i + 1]!)) {
+        cut = i;
+        break;
+      }
+    } else if (ch === '\u2014') {
+      if (i < firstPathSep) {
+        if (
+          i < hostStart ||
+          i >= lastDotBeforeEnd ||
+          i + 1 >= hostSpanEnd ||
+          !IDN_LABEL_CHAR_RE.test(rawUrl[i + 1]!)
+        ) {
+          cut = i;
+          break;
+        }
+      } else if (i + 1 >= rawUrl.length || !PATH_EM_DASH_CONT_RE.test(rawUrl[i + 1]!)) {
+        cut = i;
+        break;
+      }
+    }
+  }
+  return {
+    urlPart: rawUrl.slice(0, cut),
+    trailingProse: rawUrl.slice(cut),
+  };
+}
+
 function normalizeSpeechText(text: string, opts?: { preserveMentionUnderscores?: boolean }): string {
   const withoutLinks = stripMarkdownLinksLinear(text.replace(/```[\s\S]*?```/g, ' '));
   const withoutMarkup = withoutLinks
     .replace(/<https?:\/\/[^><\s]+>/gi, '')
-    // Only stop bare URLs at whitespace, quotes/brackets, or CJK sentence punctuation; keep apostrophe/em-dash continuations inside path/query/fragment segments while preserving prose attached immediately after a bare authority.
-    .replace(/https?:\/\/(?:[^\s/?#<>"`\u201c\u201d\u2018\u2019\u2026\u2014\u3000\u3001\u3002\uff01\uff08\uff09\uff0c\uff1a\uff1b\uff1f\uff3b\uff3d\u300c\u300d\u300e\u300f\u300a\u300b\u3010\u3011]|\u2019(?=[A-Za-z0-9\u00c0-\u024f]))+(?:[/?#](?:[^\s<>"`\u201c\u201d\u2018\u2019\u2026\u2014\u3000\u3001\u3002\uff01\uff08\uff09\uff0c\uff1a\uff1b\uff1f\uff3b\uff3d\u300c\u300d\u300e\u300f\u300a\u300b\u3010\u3011]|\u2019(?=[A-Za-z0-9\u00c0-\u024f])|\u2014(?=[A-Za-z0-9\u00c0-\u024f\u4e00-\u9fff\u3040-\u30ff\uac00-\ud7af/_~.%?&=+!*-]))*)?/gi, (rawUrl) => {
-      const commaIdx = findEarliestProseCommaInUrl(rawUrl);
-      return commaIdx >= 0 ? rawUrl.slice(commaIdx) : '';
+    // Only stop bare URLs at whitespace, quotes/brackets, or CJK sentence punctuation; keep apostrophe/em-dash continuations inside IDN hostnames and path/query/fragment segments while preserving prose attached immediately after a bare authority.
+    .replace(BARE_URL_SCAN_RE, (rawMatch) => {
+      const { urlPart, trailingProse } = splitBareUrlAndTrailingProse(rawMatch);
+      if (!urlPart || urlPart.length <= 8) return rawMatch;
+      const commaIdx = findEarliestProseCommaInUrl(urlPart);
+      return `${commaIdx >= 0 ? urlPart.slice(commaIdx) : ''}${trailingProse}`;
     })
     .replace(/(^|\n)[ \t]{0,3}#{1,6}[ \t]+/g, '$1')
     .replace(/(^|\n)[ \t]*>[ \t]?/g, '$1');
@@ -781,7 +909,8 @@ export async function synthesizeSpeechAudio(opts: {
       if (resp.ok) {
         const buf = Buffer.from(await resp.arrayBuffer());
         const rawCt = (resp.headers.get('content-type') ?? '').toLowerCase();
-        if (!validateTtsAudioPayload(buf, rawCt)) {
+        const payloadErr = validateTtsAudioPayload(buf, rawCt);
+        if (!payloadErr) {
           const contentType = rawCt.includes('wav')
             ? 'audio/wav'
             : rawCt.includes('audio/')
@@ -789,11 +918,15 @@ export async function synthesizeSpeechAudio(opts: {
               : 'audio/mpeg';
           return { buffer: buf, contentType, isFallback: false };
         }
+        opts.onError?.(payloadErr);
+      } else {
+        opts.onError?.(`TTS HTTP ${resp.status}`);
       }
-    } catch {
+    } catch (err) {
       if (opts.signal?.aborted) {
         return { buffer: Buffer.alloc(0), contentType: 'audio/wav', isFallback: true };
       }
+      opts.onError?.(err instanceof Error ? err.message : String(err));
       // Fall through to deterministic local WAV synthesis when rokbot-tts is unreachable
     }
   }

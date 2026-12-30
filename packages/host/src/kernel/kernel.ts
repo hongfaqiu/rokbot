@@ -1,5 +1,5 @@
 import path from 'node:path';
-import type { ExecutionMode, TolerantTranscriptEntry } from '@rokbot/protocol';
+import type { TolerantTranscriptEntry } from '@rokbot/protocol';
 import type { EventBus } from '../events/bus.js';
 import type { BoxManager } from '../box/client.js';
 import type { ConnectorsManager } from '../connectors/manager.js';
@@ -7,7 +7,6 @@ import type { PushDispatcher } from '../notifications/push.js';
 import { getPluginEngine } from '../plugins/engine.js';
 import { getDecryptedEnvForAgent } from '../storage/vault.js';
 import {
-  resolveEffectiveExecutionMode,
   type AgentRecord,
   type HostDatabase,
 } from '../storage/db.js';
@@ -349,7 +348,6 @@ export class AgentKernel {
         runRalphLoopFn: (params) => this.runRalphLoop(params),
         toolSpills: this.toolSpills,
         backgroundJobs: this.backgroundJobs,
-        getExecutionMode: (agentId, userId) => this.resolveAgentExecutionMode(userId, agentId),
         shellSessions: this.shellSessions,
         planMode: this.planMode,
         workingState: this.workingState,
@@ -387,8 +385,6 @@ export class AgentKernel {
     this.history = new ChatHistory({
       db, router, boxManager, prompts: this.prompts, tools: this.tools, planMode: this.planMode,
       workingState: this.workingState,
-      isDualBrainFrontdeskEnabled: (...args) => this.isDualBrainFrontdeskEnabled(...args),
-      resolveAgentExecutionMode: (...args) => this.resolveAgentExecutionMode(...args),
       getSentPrefixState: (...args) => this.getSentPrefixState(...args),
       resolvePromptBoxEnv: (...args) => this.resolvePromptBoxEnv(...args),
       turnAttachments: this.turnAttachments,
@@ -413,6 +409,7 @@ export class AgentKernel {
       toolSpills: this.toolSpills, workingState: this.workingState,
       approvals: this.approvals, pendingBatches: this.pendingBatches,
       publishToolArtifacts: (...args) => this.publishToolArtifacts(...args),
+      prewarmHeicForToolResult: (result) => this.turnAttachments.prewarmHeicForToolResult(result),
       collectVisionFrames: (result) => this.collectVisionFrames(result),
     };
     this.workerLoop = new WorkerLoop({
@@ -422,7 +419,6 @@ export class AgentKernel {
       summarizer: this.summarizer, contextCacheTracker: this.contextCacheTracker, toolSpills: this.toolSpills,
       workingState: this.workingState, autoReviewCache: this.autoReviewCache,
       isDemoLlmMode: () => this.isDemoLlmMode(),
-      isDualBrainFrontdeskEnabled: (...args) => this.isDualBrainFrontdeskEnabled(...args),
       getSentPrefixState: (...args) => this.getSentPrefixState(...args),
       resolvePromptBoxEnv: (...args) => this.resolvePromptBoxEnv(...args),
       syncActiveProgress: (...args) => this.syncActiveProgress(...args),
@@ -433,8 +429,6 @@ export class AgentKernel {
     this.delegation = new WorkerDelegation({
       db, workerActivity: this.workerActivity, pendingWorkLedger: this.pendingWorkLedger,
       subagents: this.subagents, workerResourceLock: this.workerResourceLock, workingState: this.workingState,
-      isDualBrainFrontdeskEnabled: (...args) => this.isDualBrainFrontdeskEnabled(...args),
-      resolveAgentExecutionMode: (...args) => this.resolveAgentExecutionMode(...args),
       syncActiveProgress: (...args) => this.syncActiveProgress(...args),
       executeSubagentLoop: (...args) => this.executeSubagentLoop(...args),
       turnAttachments: this.turnAttachments,
@@ -461,7 +455,6 @@ export class AgentKernel {
       resolvePromptBoxEnv: (...args) => this.resolvePromptBoxEnv(...args),
       invalidateSentPrefixState: (...args) => this.invalidateSentPrefixState(...args),
       interruptAgentRun: (...args) => this.interruptAgentRun(...args),
-      resolveAgentExecutionMode: (...args) => this.resolveAgentExecutionMode(...args),
       history: this.history, summaries: this.summaries, delegation: this.delegation,
     });
     this.db.onTaskCompleted = (agentId, task) => {
@@ -609,7 +602,6 @@ export class AgentKernel {
       emitWebhookEvent: (...args) => this.emitWebhookEvent(...args),
       interruptAgentRun: (...args) => this.interruptAgentRun(...args),
       syncActiveProgress: (...args) => this.syncActiveProgress(...args),
-      resolveAgentExecutionMode: (...args) => this.resolveAgentExecutionMode(...args),
       dispatchWorkerTask: (params) => this.dispatchWorkerTask(params),
       appendReplyToPrompt: (...args) => this.appendReplyToPrompt(...args),
       isDemoLlmMode: () => this.isDemoLlmMode(),
@@ -805,11 +797,12 @@ export class AgentKernel {
     trimPrefixEntries(this.lastRequestFingerprints, AgentKernel.MAX_REQUEST_FINGERPRINT_ENTRIES, this.turns);
   }
 
-  private planRequestContext(
+  private async planRequestContext(
     agentId: string, messages: ChatMessage[], previous: SentPrefixState | null,
     maxContextTokens: number, signal: AbortSignal, scope: string, retentionMs: number,
     compactionSeq = 0,
   ) {
+    await this.turnAttachments.prewarmHeicForMessages(messages);
     return planRequestContext(this.contextCacheTracker, this.toolSpills, agentId, messages, previous,
       maxContextTokens, signal, scope, retentionMs, compactionSeq);
   }
@@ -887,8 +880,6 @@ export class AgentKernel {
       cancelScheduledGoalRound: (id) => this.cancelScheduledGoalRound(id),
       syncTurnAttachmentsToBox: (...args) => this.syncTurnAttachmentsToBox(...args),
       buildChatHistory: (...args) => this.buildChatHistory(...args),
-      isDualBrainFrontdeskEnabled: (...args) => this.isDualBrainFrontdeskEnabled(...args),
-      getRecentStickyWorker: (id) => this.getRecentStickyWorker(id),
     }, conversation, speaker, userId, requestId, turn, isGroup, regeneratedFromEntryId, turnOpts);
   }
 
@@ -937,16 +928,6 @@ export class AgentKernel {
 
   listSubagents(parentAgentId: string): SubagentRecord[] {
     return this.subagents.listSubagents(parentAgentId);
-  }
-
-  resolveAgentExecutionMode(userId: string, agentId?: string): ExecutionMode {
-    const settings = this.db.getHostSettings(userId);
-    const agentRec = agentId ? this.db.getAgentRecord(agentId) : undefined;
-    return resolveEffectiveExecutionMode(settings, agentRec);
-  }
-
-  isDualBrainFrontdeskEnabled(_userId: string, _agentId?: string): boolean {
-    return false;
   }
 
   private appendReplyToPrompt(agentId: string, text: string, replyTo?: string): string {

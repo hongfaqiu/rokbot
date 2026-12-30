@@ -6,13 +6,14 @@ import { mimeForFilename } from '../server/attachments.js';
 import type { HostDatabase } from '../storage/db.js';
 import { computeBoxAttachmentPath } from './attachment-paths.js';
 import { isRichDocumentExtension } from '../util/doc-extract.js';
-import { deferContextImages, MAX_CONTEXT_IMAGES, type ContextImageReference } from './engine/image-context.js';
+import { deferContextImages, getDeferredContextImages, MAX_CONTEXT_IMAGES, type ContextImageReference } from './engine/image-context.js';
 import { TOOL_SCREENSHOT_OBSERVATION_PREFIX } from './engine/index.js';
 import type { ChatMessage } from './providers/types.js';
 import type { ToolExecutionResult } from './tools.js';
 
 export interface AttachmentReader {
   readImageDataUrl(rawPath: string, enforceImageMime?: boolean): { dataUrl: string };
+  prewarmHeicFiles?(rawPaths: readonly string[], expectedAgentId?: string): Promise<void>;
   readText(agentId: string, rawPath: string, maxBytes?: number): { text: string; truncated: boolean };
   resolveAttachmentFile(agentId: string, rawPath: string): {
     absPath: string;
@@ -46,6 +47,8 @@ const MAX_PROMPT_TOTAL_EXCERPT_BYTES = 48 * 1024;
 const MAX_PROMPT_RICH_DOC_READS = 16;
 
 const MULTIMODAL_IMAGE_MIMES = new Set(['image/png', 'image/jpeg', 'image/webp', 'image/gif']);
+const isConvertibleHeicMime = (mime: string): boolean =>
+  process.platform === 'darwin' && (mime === 'image/heic' || mime === 'image/heif');
 const TEXT_ATTACHMENT_EXTS = new Set([
   '.txt',
   '.md',
@@ -304,7 +307,7 @@ export class TurnAttachments {
       }
       const isSupportedImage =
         !isRichDoc &&
-        MULTIMODAL_IMAGE_MIMES.has(resolvedMime) &&
+        (MULTIMODAL_IMAGE_MIMES.has(resolvedMime) || isConvertibleHeicMime(resolvedMime)) &&
         resolvedSize <= MAX_PROMPT_IMAGE_BYTES &&
         (opts?.imageRefs?.length ?? images.length) < MAX_PROMPT_IMAGES_PER_TURN;
 
@@ -559,6 +562,38 @@ export class TurnAttachments {
     return images.slice(-2);
   }
 
+  async prewarmHeicForMessages(messages: readonly ChatMessage[]): Promise<void> {
+    if (!this.deps.attachments?.prewarmHeicFiles || process.platform !== 'darwin') return;
+    const paths: string[] = [];
+    for (const m of messages) {
+      if (m.role !== 'user') continue;
+      const refs = getDeferredContextImages(m);
+      if (!refs) continue;
+      for (const ref of refs) {
+        if (isConvertibleHeicMime(ref.mimeType)) paths.push(ref.path);
+      }
+    }
+    if (paths.length > 0) {
+      await this.deps.attachments.prewarmHeicFiles(paths);
+    }
+  }
+
+  async prewarmHeicForToolResult(execRes: ToolExecutionResult): Promise<void> {
+    if (!this.deps.attachments?.prewarmHeicFiles || process.platform !== 'darwin') return;
+    const paths: string[] = [];
+    if (Array.isArray(execRes.visionAttachments)) {
+      for (const ref of execRes.visionAttachments) {
+        if (ref?.path && isConvertibleHeicMime(ref.mimeType)) paths.push(ref.path);
+      }
+    }
+    if (execRes.imageAttachment && execRes.skipImageVisionFeedback !== true && isConvertibleHeicMime(execRes.imageAttachment.mimeType)) {
+      paths.push(execRes.imageAttachment.path);
+    }
+    if (paths.length > 0) {
+      await this.deps.attachments.prewarmHeicFiles(paths);
+    }
+  }
+
   collectVisionFrames(execRes: ToolExecutionResult): VisionFrame[] {
     const out: VisionFrame[] = [];
     const screenUnchanged = (execRes.output as { screenUnchanged?: boolean } | null)?.screenUnchanged === true;
@@ -628,7 +663,7 @@ export class TurnAttachments {
     if (!this.deps.attachments) return null;
     let mime = (imageAttachment.mimeType || '').toLowerCase();
     if (mime === 'image/jpg') mime = 'image/jpeg';
-    if (!MULTIMODAL_IMAGE_MIMES.has(mime)) return null;
+    if (!MULTIMODAL_IMAGE_MIMES.has(mime) && !isConvertibleHeicMime(mime)) return null;
     if (typeof imageAttachment.sizeBytes === 'number' && imageAttachment.sizeBytes > MAX_PROMPT_IMAGE_BYTES) {
       return null;
     }

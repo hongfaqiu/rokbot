@@ -388,7 +388,7 @@ export const EXTENDED_KERNEL_TOOL_SPECS: ToolSpec[] = [
   {
     name: 'DispatchWorkerTask',
     description:
-      'Delegate in parallel. Background by default (required on Frontdesk, reply briefly then stop). Completion wakes you. Fork shares context. Worktree isolates files. Approvals bubble by default.',
+      'Delegate in parallel. Background by default (reply briefly then stop). Completion wakes you. Fork shares context. Worktree isolates files. Approvals bubble by default.',
     parameters: {
       type: 'object',
       properties: {
@@ -423,7 +423,7 @@ export const EXTENDED_KERNEL_TOOL_SPECS: ToolSpec[] = [
       properties: {
         subagentId: { type: 'string', description: 'Optional worker ID; defaults to the latest sticky worker.' },
         message: { type: 'string', description: 'Follow-up instruction for the worker.' },
-        awaitResult: { type: 'boolean', description: 'Ignored in Dual-Brain Frontdesk mode (always asynchronous).' },
+        awaitResult: { type: 'boolean', description: 'When true, wait for steered worker completion instead of returning early.' },
         timeoutMs: { type: 'number' },
         bubbleApprovals: {
           type: 'boolean',

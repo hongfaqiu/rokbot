@@ -50,7 +50,6 @@ interface TurnSteps extends ToolInteraction {
   shareParentPrefixForAutomation?: boolean;
   ephemeralTailHash?: string;
   routeSnapshot: TurnRouteSnapshot;
-  dualBrainEnabled: boolean;
   lastUserPromptText: string;
   isHiddenTurn: boolean;
   isSilenceAllowedTurn: boolean;
@@ -61,7 +60,7 @@ interface TurnSteps extends ToolInteraction {
 export async function runTurnSteps(deps: TurnStepsDeps, params: TurnSteps) {
   const {
     conversation, speaker, userId, requestId, isGroup, author, regeneratedFromEntryId, turn, turnOpts,
-    messages, scenario, routeSnapshot, dualBrainEnabled, lastUserPromptText, isHiddenTurn, isSilenceAllowedTurn,
+    messages, scenario, routeSnapshot, lastUserPromptText, isHiddenTurn, isSilenceAllowedTurn,
   } = params;
   const convId = conversation.id;
   const { signal } = turn;
@@ -145,7 +144,7 @@ export async function runTurnSteps(deps: TurnStepsDeps, params: TurnSteps) {
   if (steerHandle) turn.setSteeringSeal(sealSteering);
   const retries = createTurnRetries(deps, {
     conversation, speaker, turnOpts, signal, messages, turnToolNamesUsed, addReminder, steerHandle,
-    turnState, delivery, verificationTracker, isHiddenTurn: dedupeHiddenReplies, isSilenceAllowedTurn, dualBrainEnabled,
+    turnState, delivery, verificationTracker, isHiddenTurn: dedupeHiddenReplies, isSilenceAllowedTurn,
     isDuplicateHiddenReply,
   });
   let loopBrokeEarly = false;
@@ -538,10 +537,9 @@ export async function runTurnSteps(deps: TurnStepsDeps, params: TurnSteps) {
       }
 
       if (
-        (delivery.shouldEndTurn || dualBrainEnabled) &&
+        delivery.shouldEndTurn &&
         !signal.aborted &&
-        !(steerHandle && deps.turnSteer.hasPending(convId)) &&
-        (delivery.shouldEndTurn || delivery.canFinishFrontdesk(toolCalls, batch, reply.draft.text))
+        !(steerHandle && deps.turnSteer.hasPending(convId))
       ) {
         loopBrokeEarly = true;
         break;

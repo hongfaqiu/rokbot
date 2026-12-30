@@ -1,5 +1,5 @@
 import path from 'node:path';
-import type { ExecutionMode, ScenarioKey, TolerantTranscriptEntry } from '@rokbot/protocol';
+import type { ScenarioKey, TolerantTranscriptEntry } from '@rokbot/protocol';
 import type { BoxManager } from '../box/client.js';
 import type { AgentRecord, HostDatabase } from '../storage/db.js';
 import { isInternalPeerEntry } from '../storage/db-helpers.js';
@@ -16,11 +16,8 @@ import {
   estimateChatMessagesSize,
   formatDeferredToolCatalog,
   formatGoalRuntimeSection,
-  FRONTDESK_ON_DEMAND_TOOLS,
-  FRONTDESK_SLIM_TOOLS,
   pairToolResults,
   partitionDeferredTools,
-  sessionToolOrder,
   WORKSPACE_ON_DEMAND,
   type DeferredPartitionOptions,
   type HistoricalToolResult,
@@ -98,8 +95,6 @@ interface ChatHistoryDeps {
   tools: ToolRunner;
   planMode: PlanModeManager;
   workingState: WorkingStateProjector;
-  isDualBrainFrontdeskEnabled: (userId: string, agentId?: string) => boolean;
-  resolveAgentExecutionMode: (userId: string, agentId: string) => ExecutionMode;
   getSentPrefixState: (key: string) => SentPrefixState | null;
   resolvePromptBoxEnv: ResolvePromptBoxEnv;
   turnAttachments: TurnAttachments;
@@ -237,29 +232,6 @@ export class ChatHistory {
     return false;
   }
 
-  resolveDualBrainFrontdeskTools(
-    allPermittedTools: ToolSpec[],
-    activatedSet: ReadonlySet<string>,
-    deferredCatalog: ReadonlyArray<{ name: string; summary: string }>,
-  ): {
-    offeredTools: ToolSpec[];
-    offeredToolNames: Set<string>;
-    onDemandCatalog: Array<{ name: string; summary: string }>;
-  } {
-    const base: ToolSpec[] = [];
-    const onDemand = new Map<string, ToolSpec>();
-    for (const tool of allPermittedTools) {
-      if (FRONTDESK_SLIM_TOOLS.has(tool.name)) base.push(tool);
-      else if (FRONTDESK_ON_DEMAND_TOOLS.has(tool.name)) onDemand.set(tool.name, tool);
-    }
-    const offeredToolNames = new Set([...base.map(t => t.name), ...onDemand.keys()]);
-    const offeredTools = sessionToolOrder(base, activatedSet, onDemand);
-    const onDemandCatalog = deferredCatalog.filter(
-      (e) => FRONTDESK_ON_DEMAND_TOOLS.has(e.name) && !activatedSet.has(e.name),
-    );
-    return { offeredTools, offeredToolNames, onDemandCatalog };
-  }
-
   getEffectiveActivatedTools(convId: string, speakerId?: string): Set<string> {
     const key = this.activatedToolsKey(convId, speakerId);
     this.hydrateActivatedDeferredTools(convId, speakerId);
@@ -298,7 +270,6 @@ export class ChatHistory {
       enabled: !voiceCallMode && process.env.ROKBOT_DEFERRED_TOOLS !== '0',
       hideHeavyTools,
       managedShell: boxMode === 'host',
-      executionMode: this.deps.resolveAgentExecutionMode(userId, convId),
       isGroup: speaker.isGroup || speaker.id !== convId,
       // Mounted memory remains directly readable even with automatic learning off.
       memoryEnabled: process.env.ROKBOT_HOST_MEMORY_MOUNTS === '1' || this.deps.db.isAgentMemoryLearnEnabled(speaker.id),
@@ -373,10 +344,7 @@ export class ChatHistory {
       activatedSet,
       this.getDeferredPartitionOptions(agentId, agent),
     );
-    const dualBrainEnabled = this.deps.isDualBrainFrontdeskEnabled(agent.ownerUserId, agentId) && !agent.isGroup;
-    const tools = dualBrainEnabled
-      ? this.resolveDualBrainFrontdeskTools(allTools, activatedSet, partitioned.deferredCatalog).offeredTools
-      : partitioned.activeTools;
+    const tools = partitioned.activeTools;
     return {
       messages: stripEphemeralReasoningForPrefixCache(warmMessages),
       tools,
@@ -398,13 +366,6 @@ export class ChatHistory {
     ) {
       return false;
     }
-    const conversation = this.deps.db.getAgentRecord(conversationAgentId) ?? speaker;
-    const effectiveUserId = opts?.userId ?? speaker.ownerUserId;
-    const parentDualBrainFrontdesk =
-      this.deps.isDualBrainFrontdeskEnabled(effectiveUserId, conversationAgentId) &&
-      !conversation.isGroup &&
-      !opts?.isOnboarding;
-    if (parentDualBrainFrontdesk) return false;
     const modelCfg = this.deps.db.getModelConfigRow().config;
     const validProfiles = new Map(modelCfg.profiles.map((p) => [p.id, p]));
     const baseProfileId = modelCfg.botRoutes?.[speaker.id]?.profileId ?? modelCfg.defaultRoute?.profileId;
@@ -472,12 +433,6 @@ export class ChatHistory {
           disableCallUser: !effectiveProactiveCallEnabled,
         })
       : null;
-    const dualBrainFrontdesk =
-      this.deps.isDualBrainFrontdeskEnabled(effectiveUserId, conversationAgentId) &&
-      !conversation.isGroup &&
-      !opts?.voiceCallMode &&
-      !opts?.isOnboarding &&
-      opts?.role !== 'automation';
     const activeVisionCandidate = this.deps.router.resolveCandidates(speaker.id, effectiveScenario)[0];
     const allPermittedForPrompt = this.deps.tools.getToolsForAgent(speaker.id, {
       conversationAgentId,
@@ -494,26 +449,14 @@ export class ChatHistory {
       activatedForPrompt,
       this.getDeferredPartitionOptions(conversationAgentId, speaker, opts?.voiceCallMode, effectiveUserId),
     );
-    const frontdeskForPrompt = dualBrainFrontdesk
-      ? this.resolveDualBrainFrontdeskTools(
-          allPermittedForPrompt,
-          activatedForPrompt,
-          partitionedForPrompt.deferredCatalog,
-        )
-      : null;
     // Static replay allowlist (independent of ToolSearch's per-turn deferred expansion) so the
     // historical prefix never rewrites mid-conversation and KV Cache prefixes stay stable.
-    // Dual-brain frontdesk reuses the static offeredToolNames (SLIM ∪ ON_DEMAND ∩ permitted).
-    const allowedHistoricalToolNames = new Set(
-      dualBrainFrontdesk
-        ? [...frontdeskForPrompt!.offeredToolNames]
-        : [
-            ...allPermittedForPrompt.map((t) => t.name),
-            // Demo-only built-ins are hidden from real-provider tool specs but stay replayable in
-            // single-brain/demo test flows.
-            ...DEMO_ONLY_TOOL_NAMES,
-          ],
-    );
+    const allowedHistoricalToolNames = new Set([
+      ...allPermittedForPrompt.map((t) => t.name),
+      // Demo-only built-ins are hidden from real-provider tool specs but stay replayable in
+      // demo test flows.
+      ...DEMO_ONLY_TOOL_NAMES,
+    ]);
     const promptBoxEnv = this.deps.resolvePromptBoxEnv(
       conversation.isGroup && speaker.id !== conversationAgentId ? speaker.id : conversationAgentId,
       effectiveUserId,
@@ -526,7 +469,6 @@ export class ChatHistory {
       userId: effectiveUserId,
       isGroup: conversation.isGroup,
       voiceCallMode: opts?.voiceCallMode,
-      dualBrainFrontdesk,
       proactiveCallEnabled: effectiveProactiveCallEnabled,
       sessionCallEnabled: effectiveSessionCallEnabled,
       scenario: effectiveScenario,
@@ -535,7 +477,7 @@ export class ChatHistory {
       syncedAttachments: opts?.syncedAttachments,
       extraRuntimeSections: this.buildExtraRuntimeSections(
         conversationAgentId,
-        frontdeskForPrompt ? frontdeskForPrompt.onDemandCatalog : partitionedForPrompt.deferredCatalog,
+        partitionedForPrompt.deferredCatalog,
         { voiceCallMode: opts?.voiceCallMode, speaker, externalMemorySection: opts?.externalMemorySection },
       ),
     });
@@ -1083,7 +1025,14 @@ export class ChatHistory {
         // Sequential execution can interleave result rows with later calls from
         // the same assistant message. Keep that original group and model order.
         const batch = opts?.voiceCallMode ? undefined : tc.toolBatchId;
-        if (pendingToolBatch !== batch) flushToolCalls();
+        const tcReqId =
+          typeof (e as { requestId?: unknown }).requestId === 'string' &&
+          (e as { requestId: string }).requestId
+            ? (e as { requestId: string }).requestId
+            : undefined;
+        if (pendingToolBatch !== batch || (pendingToolRequestId && tcReqId && pendingToolRequestId !== tcReqId)) {
+          flushToolCalls();
+        }
         const result = toolResults.get(e);
         if (tc.toolCallId && tc.name && result) {
           pendingToolBatch = batch;
@@ -1091,9 +1040,6 @@ export class ChatHistory {
           if (pendingToolTimestampMs === undefined && typeof tcTs === 'number' && tcTs > 0) {
             pendingToolTimestampMs = tcTs;
           }
-          const tcReqId = typeof (e as { requestId?: unknown }).requestId === 'string'
-            ? (e as { requestId: string }).requestId
-            : undefined;
           if (!pendingToolRequestId && tcReqId) pendingToolRequestId = tcReqId;
           pendingToolCalls.push({
             result, order: tc.toolBatchIndex ?? 0,
@@ -1180,7 +1126,22 @@ export class ChatHistory {
           const validAtts = sm.message.attachments.filter((a) => {
             if (!a || typeof a !== 'object' || Array.isArray(a)) return false;
             const rec = a as Record<string, unknown>;
-            return ['fileName', 'file_name', 'name', 'path', 'filePath', 'uri', 'transcript'].some(
+            return [
+              'fileName',
+              'file_name',
+              'name',
+              'path',
+              'filePath',
+              'file_path',
+              'uri',
+              'url',
+              'imageUrl',
+              'image_url',
+              'dataUrl',
+              'audioUrl',
+              'videoUrl',
+              'transcript',
+            ].some(
               (field) => typeof rec[field] === 'string' && (rec[field] as string).trim().length > 0,
             );
           });
@@ -1214,33 +1175,31 @@ export class ChatHistory {
           // Skip flushing pending tool calls on ignorable captionless self-media so multi-file tool batches match live execution.
           continue;
         }
+        const replyToId =
+          conversation.isGroup &&
+          !(typeof e.id === 'string' && e.id.startsWith('status-')) &&
+          typeof (sm as { replyTo?: unknown }).replyTo === 'string' &&
+          (sm as { replyTo: string }).replyTo.trim()
+            ? (sm as { replyTo: string }).replyTo.trim()
+            : '';
+        const replyContext = replyToId
+          ? formatReplyToContext(this.deps.db, conversationAgentId, replyToId, {
+              entryById,
+              currentEntryId: e.id,
+            })
+          : '';
+        const formatted = replyContext ? `${cleanedTxt}\n\n${replyContext}` : cleanedTxt;
         if (isWorkerDelivery && pendingToolCalls.length > 0) {
           pendingToolCallDeliveries.push({
             author: sm.author,
-            text: cleanedTxt,
+            text: formatted,
             timestampMs: (e as { timestampMs?: unknown }).timestampMs,
             requestId: smReqId,
           });
           continue;
         }
         flushToolCalls();
-        {
-          const replyToId =
-            conversation.isGroup &&
-            !(typeof e.id === 'string' && e.id.startsWith('status-')) &&
-            typeof (sm as { replyTo?: unknown }).replyTo === 'string' &&
-            (sm as { replyTo: string }).replyTo.trim()
-              ? (sm as { replyTo: string }).replyTo.trim()
-              : '';
-          const replyContext = replyToId
-            ? formatReplyToContext(this.deps.db, conversationAgentId, replyToId, {
-                entryById,
-                currentEntryId: e.id,
-              })
-            : '';
-          const formatted = replyContext ? `${cleanedTxt}\n\n${replyContext}` : cleanedTxt;
-          appendPost(sm.author, formatted, (e as { timestampMs?: unknown }).timestampMs, smReqId);
-        }
+        appendPost(sm.author, formatted, (e as { timestampMs?: unknown }).timestampMs, smReqId);
         continue;
       }
 

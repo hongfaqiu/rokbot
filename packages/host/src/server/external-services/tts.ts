@@ -1,5 +1,7 @@
+import path from 'node:path';
 import type { FetchLike } from '../../kernel/providers/types.js';
 import { fetchWithTransientRetry } from '../../util/fetch-retry.js';
+import { resolveMediaProviderId } from '../media-provider-registry.js';
 import { readVoiceConfig, type ExternalOAuthResolver, type VoiceFileConfig } from './config.js';
 import {
   extractJsonAudioPayload,
@@ -300,7 +302,7 @@ export async function synthesizeSpeechFromConfigWithResult(
   },
 ): Promise<
   | { ok: true; buffer: Buffer; contentType: string; voice: string; model: string; isFallback: false }
-  | { ok: false; configured: boolean; error: string }
+  | { ok: false; configured: boolean; error: string; status?: number }
 > {
   const cfg = readVoiceConfig(dataDir);
   if (!cfg || cfg.tts?.enabled === false) {
@@ -321,8 +323,14 @@ export async function synthesizeSpeechFromConfigWithResult(
     return { ok: false, configured: false, error: 'TTS endpoint is not configured' };
   }
   const now = Date.now();
+  const resolvedProviderId = (entry: NonNullable<VoiceFileConfig['tts']>) =>
+    /openrouter\.ai/i.test(entry.endpoint || '')
+      ? 'openrouter'
+      : resolveMediaProviderId(entry.provider, entry.endpoint) || 'openai';
   const entryCooldownKey = (entry: NonNullable<VoiceFileConfig['tts']>) =>
-    `${entry.provider ?? ''}|${entry.endpoint ?? ''}|${entry.model ?? ''}`;
+    `${path.resolve(dataDir)}|${resolvedProviderId(entry)}|${entry.endpoint ?? ''}|${entry.model ?? ''}|${entry.oauthAccountId ?? ''}`;
+  const isAvailabilityFailure = (status: number | undefined) =>
+    status === undefined || status === 408 || status === 429 || status >= 500;
   const useLiveCooldown = !opts.fetchImpl && candidates.length > 1;
   let healthyCount = candidates.length;
   const orderedCandidates = useLiveCooldown
@@ -334,6 +342,7 @@ export async function synthesizeSpeechFromConfigWithResult(
       })()
     : candidates;
   let lastError = 'TTS failed';
+  let lastStatus: number | undefined;
   let lastProviderLabel = '';
   for (let idx = 0; idx < orderedCandidates.length; idx++) {
     const rawEntry = orderedCandidates[idx]!;
@@ -373,7 +382,7 @@ export async function synthesizeSpeechFromConfigWithResult(
         isFallback: false,
       };
     }
-    if (useLiveCooldown && !opts.signal?.aborted) {
+    if (useLiveCooldown && !opts.signal?.aborted && isAvailabilityFailure(result.status)) {
       if (unhealthyTtsUntil.size >= 64) {
         const oldestKey = unhealthyTtsUntil.keys().next().value;
         if (oldestKey !== undefined) unhealthyTtsUntil.delete(oldestKey);
@@ -381,6 +390,7 @@ export async function synthesizeSpeechFromConfigWithResult(
       unhealthyTtsUntil.set(cKey, Date.now() + UNHEALTHY_TTS_COOLDOWN_MS);
     }
     lastError = result.error;
+    lastStatus = result.status;
     if (opts.signal?.aborted) break;
   }
   if (!opts.signal?.aborted) {
@@ -390,7 +400,7 @@ export async function synthesizeSpeechFromConfigWithResult(
       console.error('[rokbot-voice] TTS failed:', lastProviderLabel ? `(${lastProviderLabel}) ${lastError}` : lastError);
     }
   }
-  return { ok: false, configured: true, error: lastError };
+  return { ok: false, configured: true, error: lastError, ...(lastStatus !== undefined ? { status: lastStatus } : {}) };
 }
 
 export async function synthesizeSpeechFromConfig(

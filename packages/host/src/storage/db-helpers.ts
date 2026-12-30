@@ -1,5 +1,5 @@
 import path from 'node:path';
-import { BOT_AVATAR_STYLE_IDS, type AgentExecutionMode, type BotAvatarStyle, type ExecutionMode, type HostSettings, type LocalToolPermission, type TolerantTranscriptEntry } from '@rokbot/protocol';
+import { BOT_AVATAR_STYLE_IDS, type BotAvatarStyle, type HostSettings, type LocalToolPermission, type TolerantTranscriptEntry } from '@rokbot/protocol';
 import { stripThinkTagBlocks } from '../kernel/providers/think-tag-filter.js';
 import { hasVisibleText, stripInvisibleChars } from '../util/silent-reply.js';
 import { badRequest } from '../util/http.js';
@@ -15,8 +15,6 @@ export const DEFAULT_HOST_SETTINGS: HostSettings = {
   autoReviewInstructions: { isEnabled: false, allowInstructions: [], blockInstructions: [] },
   localToolPermission: 'ask',
   highRiskCommandApprovalEnabled: true,
-  executionMode: 'adaptive',
-  dualBrainFrontdesk: false,
   webauthnProxyEnabled: true,
   pinnedAgentIds: [],
   sidebarSections: [],
@@ -51,30 +49,6 @@ export const USER_SCOPED_SETTING_KEYS = new Set<string>([
 ]);
 
 export const FORBIDDEN_RECORD_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
-
-export function normalizeExecutionMode(raw: unknown): ExecutionMode | undefined {
-  if (raw === 'single') return 'single';
-  if (raw === 'adaptive' || raw === 'frontdesk') return 'adaptive';
-  return undefined;
-}
-
-export function normalizeAgentExecutionMode(raw: unknown): AgentExecutionMode {
-  if (raw === 'inherit') return 'inherit';
-  if (raw === 'single') return 'single';
-  if (raw === 'adaptive' || raw === 'frontdesk') return 'adaptive';
-  return 'inherit';
-}
-
-export function resolveEffectiveExecutionMode(
-  hostSettings: Pick<HostSettings, 'executionMode' | 'dualBrainFrontdesk'>,
-  agent?: Pick<AgentRecord, 'executionMode'> | null,
-): ExecutionMode {
-  if (process.env.ROKBOT_DUAL_BRAIN_FRONTDESK === '0') return 'single';
-  if (process.env.ROKBOT_DUAL_BRAIN_FRONTDESK === '1') return 'adaptive';
-  const agentMode = normalizeAgentExecutionMode(agent?.executionMode);
-  if (agentMode !== 'inherit') return agentMode;
-  return normalizeExecutionMode(hostSettings.executionMode) ?? 'adaptive';
-}
 
 export function isLocalToolPermission(value: unknown): value is LocalToolPermission {
   return value === 'always' || value === 'ask' || value === 'never';

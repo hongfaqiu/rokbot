@@ -657,6 +657,13 @@ export function startVoiceSession(
         }
         if (Date.now() < postPlaybackCooldownUntilMs) {
           // Brief room-echo tail cooldown right after client confirms speaker playback drained.
+          // Under native-aec-v1, retain bounded pre-roll so user onset frames aren't discarded.
+          if (session.audioProcessing !== 'legacy') {
+            preRollFrames.push(frame);
+            if (preRollFrames.length > PRE_ROLL_FRAMES) {
+              preRollFrames.shift();
+            }
+          }
           continue;
         }
         if (session.audioProcessing === 'legacy' && activeResponse && !activeResponse.completed && !activeResponse.cancelled) {
@@ -825,6 +832,26 @@ export function startVoiceSession(
       });
     } else if (type === 'response.playback.done') {
       const doneItemId = typeof msg.item_id === 'string' ? msg.item_id.trim() : '';
+      const ackTarget = doneItemId ? outputs.get(doneItemId) : latestOutput;
+      const ackCancelled = Boolean(
+        ackTarget?.cancelled || (doneItemId && cancelledOutputItemIds.has(doneItemId)),
+      );
+      const hadUndrainedLatest = Boolean(
+        latestOutput &&
+          !latestOutput.drained &&
+          (!doneItemId || doneItemId === latestOutput.outItemId || !ackTarget),
+      );
+      if (ackTarget?.completed && !ackCancelled) {
+        ackTarget.drained = true;
+      }
+      if (
+        !doneItemId &&
+        latestOutput?.completed &&
+        !latestOutput.cancelled &&
+        !cancelledOutputItemIds.has(latestOutput.outItemId)
+      ) {
+        latestOutput.drained = true;
+      }
       if (
         pendingHangup &&
         !pendingHangup.closing &&
@@ -833,9 +860,7 @@ export function startVoiceSession(
           : !activeResponse && pendingQueuedResponses.length === 0)
       ) {
         clearPendingHangupTimer();
-        const ackTarget = doneItemId ? outputs.get(doneItemId) : undefined;
-        if (ackTarget?.completed) ackTarget.drained = true;
-        if (latestOutput?.completed && (!doneItemId || doneItemId === latestOutput.outItemId || !ackTarget)) {
+        if (latestOutput?.completed && !latestOutput.cancelled && (!doneItemId || doneItemId === latestOutput.outItemId || !ackTarget)) {
           latestOutput.drained = true;
         }
         pendingHangup.closing = true;
@@ -859,9 +884,8 @@ export function startVoiceSession(
       }
       if (activeResponse || pendingQueuedResponses.length > 0) return;
       if (doneItemId && doneItemId !== latestOutput?.outItemId && doneItemId.startsWith('out-resp-')) return;
-      const hadUndrainedOutput = Boolean(latestOutput && !latestOutput.drained);
-      if (latestOutput?.completed) latestOutput.drained = true;
-      if (!hadUndrainedOutput) return;
+      if (!hadUndrainedLatest) return;
+      if (latestOutput?.completed && !latestOutput.cancelled) latestOutput.drained = true;
       // Preserve buffered/pre-roll PCM under native-aec-v1 or when manual/active speech is pending; only legacy half-duplex wipes pre-roll echo on playback.done.
       if (session.audioProcessing === 'legacy' && !inSpeech && speechAccumMs === 0 && userPcmBytes === 0) {
         resetTurnAudioState();

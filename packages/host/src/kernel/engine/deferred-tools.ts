@@ -1,4 +1,3 @@
-import type { ExecutionMode } from '@rokbot/protocol';
 import { sanitizeConnectorToolName } from '../../connectors/tool-names.js';
 import type { ToolSpec } from '../providers/types.js';
 
@@ -9,8 +8,7 @@ import type { ToolSpec } from '../providers/types.js';
  * - The core set is the default for large catalogs. Stable conversation settings
  *   can defer more schemas without changing permissions or direct calls.
  * - In large catalogs, forms, document rendering, advanced patch/shell
- *   options and worker controls load on demand. Frontdesk has a separate allowlist
- *   (including DispatchWorkerTask). Direct permitted calls never activate schemas.
+ *   options and worker controls load on demand. Direct permitted calls never activate schemas.
  * - Heavy visual/GUI/browser tools (`computer_*`, `box_gui_action`, `box_screenshot`,
  *   `box_request_takeover`, `box_browser_*`, `oasis_*`) are deferred on the main thread
  *   (and pre-activated for `computerUse` / `browserUse` specialist workers) to keep per-turn
@@ -205,7 +203,6 @@ export interface DeferredPartitionOptions {
   threshold?: number;
   hideHeavyTools?: boolean;
   managedShell?: boolean;
-  executionMode?: ExecutionMode;
   memoryEnabled?: boolean;
   isGroup?: boolean;
 }
@@ -238,18 +235,15 @@ export function partitionDeferredTools(
   }
 
   const aboveThreshold = allTools.length > threshold;
-  // Keep Task for foreground work and one background entry point per mode.
-  // Adaptive dispatch supports sticky workers. Single mode uses ordinary subagents.
-  const deferredLauncher = opts.executionMode === 'single' ? 'DispatchWorkerTask'
-    : opts.executionMode === 'adaptive' ? 'spawn_subagent' : undefined;
+  // Keep Task and DispatchWorkerTask active, deferring spawn_subagent.
+  const deferredLauncher = 'spawn_subagent';
   // Host shells can auto-promote a long-running command. Offer its read-only
   // result consumer alongside the producer, just as we do for spilled output.
   const offerJobReader = opts.managedShell && allTools.some(t => t.name === 'box_exec' && builtin(t));
   // Base this on stable Host capabilities, never the wording of the latest
-  // prompt. Keep direct calls and explicit discovery available in both modes.
+  // prompt. Keep direct calls and explicit discovery available.
   const hasToolSearch = allTools.some(t => t.name === 'ToolSearch' && builtin(t));
   const restrictedWorkspace = aboveThreshold && hasToolSearch && opts.managedShell &&
-    (opts.executionMode === 'single' || opts.executionMode === 'adaptive') &&
     opts.isGroup === false && hasFileOnlyWorkspace(allTools);
   const activeTools: ToolSpec[] = [];
   const additions = new Map<string, ToolSpec>();

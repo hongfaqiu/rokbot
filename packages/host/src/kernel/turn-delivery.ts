@@ -40,12 +40,6 @@ const EXPLICIT_MESSAGE_DELIVERY_TOOLS = new Set([
   'SendToUser',
 ]);
 
-const FRONTDESK_ASYNC_DISPATCH_TOOLS = new Set([
-  'DispatchWorkerTask',
-  'MessageWorker',
-  'CancelWorker',
-]);
-
 const NON_SUBSTANTIVE_BOOKKEEPING_TOOLS = new Set([
   'SendToUser',
   'SendVoiceNote',
@@ -272,27 +266,6 @@ export class TurnDelivery {
         this.endAfterBatch = false;
       }
     }
-  }
-
-  canFinishFrontdesk(toolCalls: ToolCall[], { toolOutcomeOkById, toolOutcomeRawById }: ToolReceipts, textAccum: string): boolean {
-    const hasAsyncDispatchInBatch = toolCalls.some((tc) => {
-      if (toolOutcomeOkById.get(tc.id) !== true) return false;
-      const out = toolOutcomeRawById.get(tc.id);
-      if (tc.name === 'DispatchWorkerTask') return out?.status === 'running';
-      if (tc.name === 'MessageWorker') {
-        return out?.background === true || (out?.mode === 'steered' && out?.outcome === undefined);
-      }
-      return false;
-    });
-    const allToolsFrontdeskFinalizable = toolCalls.every(
-      (tc) =>
-        toolOutcomeOkById.get(tc.id) === true &&
-        (FRONTDESK_ASYNC_DISPATCH_TOOLS.has(tc.name) ||
-          EXPLICIT_MESSAGE_DELIVERY_TOOLS.has(tc.name) ||
-          NON_SUBSTANTIVE_BOOKKEEPING_TOOLS.has(tc.name)),
-    );
-    const userAlreadySawVisibleReply = textAccum.trim().length > 0 || this.explicitDeliveries > 0;
-    return hasAsyncDispatchInBatch && allToolsFrontdeskFinalizable && userAlreadySawVisibleReply;
   }
 
   alreadyDelivered(textAccum: string): boolean {

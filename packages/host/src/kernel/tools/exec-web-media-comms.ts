@@ -823,11 +823,10 @@ export async function execWebMediaCommsTool(
         ? rawType
         : 'generalPurpose';
     const maxSteps = typeof args.maxSteps === 'number' ? Math.max(1, Math.min(64, Math.floor(args.maxSteps))) : 24;
-    const mode = hooks.getExecutionMode?.(convId, userId);
     const effectiveFork =
       typeof args.fork === 'boolean'
         ? args.fork
-        : mode === 'adaptive' && rawType !== 'explore' && subagentType !== 'computerUse';
+        : rawType !== 'explore' && subagentType !== 'computerUse';
     if (args.run_in_background === true && hooks.spawnBackgroundSubagentFn) {
       const bg = hooks.spawnBackgroundSubagentFn({
         parentAgentId: agentId,
@@ -836,7 +835,7 @@ export async function execWebMediaCommsTool(
         prompt,
         subagentType,
         maxSteps,
-        ...(effectiveFork ? { fork: true } : {}),
+        fork: effectiveFork,
         ...(args.worktree === true ? { worktree: true } : {}),
         bubbleApprovals: typeof args.bubbleApprovals === 'boolean' ? args.bubbleApprovals : true,
       });
@@ -855,7 +854,7 @@ export async function execWebMediaCommsTool(
       prompt,
       subagentType,
       maxSteps,
-      ...(effectiveFork ? { fork: true } : {}),
+      fork: effectiveFork,
       ...(args.worktree === true ? { worktree: true } : {}),
       ...(args.bubbleApprovals === true ? { bubbleApprovals: true } : {}),
     });

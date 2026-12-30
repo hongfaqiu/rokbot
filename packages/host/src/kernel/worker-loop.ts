@@ -84,8 +84,7 @@ export class WorkerLoop {
     return session.run(async (ctx) => {
       const shouldAdaptRoute =
         !isFork && !params.resumeSessionId && !params.pinnedModelOverride && subScenario !== 'computerUse';
-      const shouldPreclassifyDomain =
-        !isFork || (this.deps.isDualBrainFrontdeskEnabled(params.userId, conv.id) && !conv.isGroup);
+      const shouldPreclassifyDomain = !isFork;
       const [adaptedSnapshotRes, preclassifiedDomain] = await Promise.all([
         shouldAdaptRoute
           ? this.deps.router

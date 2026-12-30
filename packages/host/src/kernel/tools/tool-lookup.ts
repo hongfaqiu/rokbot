@@ -6,7 +6,6 @@ import { disambiguateToolName, isValidToolFunctionName, sanitizeConnectorToolNam
 import { getPluginEngine } from '../../plugins/engine.js';
 import { observeToolPolicyRevision, prepareToolCallerLookup } from '../../storage/tool-policy-revision.js';
 import { COMPUTER_DRIVER_TOOL_NAME, COMPUTER_DRIVER_TOOL_SPEC, NATIVE_COMPUTER_TOOLS } from '../computer-tools.js';
-import { hasFileOnlyWorkspace } from '../engine/deferred-tools.js';
 import { isOasisAvailable } from '../oasis-browser.js';
 import { isCallUserPermitted } from '../proactive.js';
 import { snapshotToolCatalog } from '../providers/canonical-json.js';
@@ -245,14 +244,6 @@ function resolveToolListing(
     }
   }
 
-  // Single-mode file work has ordinary subagents and no command surface.
-  // Don't advertise sticky dispatch or Host diagnostics as substitutes. Keep
-  // explicit grants and external tools, and use the same listing for search.
-  if (caps.boxMode === 'host' && convForCallCheck?.id === agentId && !convForCallCheck.isGroup &&
-      targetUserId && hasFileOnlyWorkspace(specs) && runner.getHooks().getExecutionMode?.(agentId, targetUserId) === 'single') {
-    return specs.filter(t => (t.name !== 'DispatchWorkerTask' && t.name !== 'HostSystemInfo') ||
-      (t.source && t.source !== 'builtin') || botPerms?.tools[t.name] != null);
-  }
   return specs;
 }
 

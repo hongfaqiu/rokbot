@@ -339,6 +339,7 @@ export async function handleLocalDevicesAudioVoiceRoutes(ctx: LocalRouteContext)
       : undefined;
     let audioBuffer: Buffer;
     let contentType: string;
+    let ttsError: string | undefined;
     if (typeof synth === 'function') {
       const result = await synth({
         text: text || ' ',
@@ -346,7 +347,15 @@ export async function handleLocalDevicesAudioVoiceRoutes(ctx: LocalRouteContext)
         speed,
         dataDir: deps.db.dataDir,
         fetchImpl: deps.fetchImpl,
-      });
+        onError: (err: string) => {
+          ttsError = err;
+        },
+      } as Parameters<SynthesizeSpeechAudioFn>[0]);
+      if (ttsError && result.isFallback) {
+        const status = ttsError === 'TTS text is empty' ? 400 : 502;
+        sendJson(res, status, { ok: false, error: ttsError });
+        return true;
+      }
       audioBuffer = result.buffer;
       contentType = result.contentType || 'audio/mpeg';
     } else {
