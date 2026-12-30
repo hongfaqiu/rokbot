@@ -40,6 +40,10 @@ export const transcriptMethods = {
     return transcript.getTranscriptTail(this, agentId, beforeSeq, limit);
   },
 
+  hasVisibleConversationEntries(agentId: string): boolean {
+    return transcript.hasVisibleConversationEntries(this, agentId);
+  },
+
   getActiveChatMessagesTail(agentId: string, limit = 20): TolerantTranscriptEntry[] {
     return transcript.getActiveChatMessagesTail(this, agentId, limit);
   },

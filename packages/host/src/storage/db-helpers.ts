@@ -114,12 +114,20 @@ export function resolveLocalToolPermission(
   return isLocalToolPermission(settings.localToolPermission) ? settings.localToolPermission : 'ask';
 }
 
+export const INTERNAL_PEER_CHANNEL = 'internal-peer';
+
+export function isInternalPeerEntry(entry: TolerantTranscriptEntry | null | undefined): boolean {
+  if (!entry || typeof entry !== 'object') return false;
+  return (entry as { channel?: unknown }).channel === INTERNAL_PEER_CHANNEL;
+}
+
 export const OFF_CHAT_PREFIXES = ['voice:', 'meeting:', 'meeting-request:'];
 
 export function isChatEntry(entry: TolerantTranscriptEntry): boolean {
   if (!entry || typeof entry !== 'object') return false;
   if ((entry as { branched?: boolean }).branched === true) return false;
   if (entry.kind === 'message') {
+    if (isInternalPeerEntry(entry)) return false;
     const ch = (entry as { channel?: string }).channel;
     if (typeof ch === 'string' && OFF_CHAT_PREFIXES.some((p) => ch.startsWith(p))) return false;
     return true;
@@ -173,6 +181,7 @@ export function extractBotReplyPreview(entry: TolerantTranscriptEntry): string |
     return hasVisibleText(text) ? text.slice(0, 200) : null;
   }
   if (entry.kind === 'message') {
+    if (isInternalPeerEntry(entry)) return null;
     const role = (entry as { role?: string }).role;
     if (role === 'user' || role === 'system') return null;
     if ((entry as { toAgent?: unknown }).toAgent != null) return null;
@@ -267,6 +276,7 @@ export function isVisibleBotChatEntry(entry: TolerantTranscriptEntry): boolean {
     return hasVisibleText(stripThinkTagBlocks(String(msg.content ?? msg.text ?? msg.title ?? '')));
   }
   if (entry.kind === 'message') {
+    if (isInternalPeerEntry(entry)) return false;
     const role = (entry as { role?: string }).role;
     if (role === 'user' || role === 'system') return false;
     if ((entry as { toAgent?: unknown }).toAgent != null) return false;

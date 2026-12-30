@@ -2,6 +2,7 @@ import path from 'node:path';
 import type { ExecutionMode, ScenarioKey, TolerantTranscriptEntry } from '@rokbot/protocol';
 import type { BoxManager } from '../box/client.js';
 import type { AgentRecord, HostDatabase } from '../storage/db.js';
+import { isInternalPeerEntry } from '../storage/db-helpers.js';
 import { extractSendMessageRelayText } from '../storage/repos/transcript.js';
 import { uuid } from '../util/ids.js';
 import { overflowSummaryMessage } from './compaction.js';
@@ -838,7 +839,7 @@ export class ChatHistory {
     if (skipAgedImages) {
       for (let idx = slice.length - 1; idx >= 0; idx--) {
         const cand = slice[idx] as Record<string, unknown>;
-        if (cand.branched) continue;
+        if (cand.branched || isInternalPeerEntry(slice[idx])) continue;
         if (cand.kind === 'message' && (cand.role === 'user' || cand.fromAgent)) {
           if (recentUserIndices.size < 4) recentUserIndices.add(idx);
           const hasAtt =
@@ -1163,6 +1164,7 @@ export class ChatHistory {
       }
 
       if (e.kind === 'message') {
+        if (isInternalPeerEntry(e)) continue;
         const m = e as {
           role: 'user' | 'assistant' | 'system';
           content: string;

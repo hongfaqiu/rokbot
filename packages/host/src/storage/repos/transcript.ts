@@ -3,6 +3,7 @@ import type { TolerantTranscriptEntry } from '@rokbot/protocol';
 import { uuid } from '../../util/ids.js';
 import type { AgentRecord, SearchHitRow, CompactionArchiveRestoreReport } from '../db-types.js';
 import {
+  INTERNAL_PEER_CHANNEL,
   isChatEntry,
   extractBotReplyPreview,
   extractVisibleBotReplyText,
@@ -11,6 +12,8 @@ import {
   safeJsonParse,
   sanitizeTranscriptEntryForRead,
 } from '../db-helpers.js';
+
+const EXCLUDE_INTERNAL_PEER_SQL = `(kind <> 'message' OR COALESCE(json_extract(payload_json, '$.channel'), '') <> '${INTERNAL_PEER_CHANNEL}')`;
 import type { BoundOperation, SqliteStore, AgentRecords } from './context.js';
 import type { SearchIndex } from '../search.js';
 
@@ -321,11 +324,24 @@ export function getTranscriptTail(self: TranscriptStore, agentId: string, before
   return nextBeforeSeq !== undefined ? { entries, nextBeforeSeq } : { entries };
 }
 
+export function hasVisibleConversationEntries(self: TranscriptStore, agentId: string): boolean {
+  const row = self.db
+    .prepare(
+      `SELECT 1 AS hit FROM transcript_entries
+       WHERE agent_id = ?
+         AND kind NOT IN ('reasoning', 'thinking', 'runtime-context')
+         AND ${EXCLUDE_INTERNAL_PEER_SQL}
+       LIMIT 1`,
+    )
+    .get(agentId) as { hit: number } | undefined;
+  return Boolean(row);
+}
+
 export function getActiveChatMessagesTail(self: TranscriptStore, agentId: string, limit = 20): TolerantTranscriptEntry[] {
   const capped = Math.max(1, Math.min(500, limit));
   const rows = self.db
     .prepare(
-      "SELECT payload_json FROM transcript_entries WHERE agent_id = ? AND branched = 0 AND kind IN ('message', 'send-message') ORDER BY seq DESC LIMIT ?",
+      `SELECT payload_json FROM transcript_entries WHERE agent_id = ? AND branched = 0 AND kind IN ('message', 'send-message') AND ${EXCLUDE_INTERNAL_PEER_SQL} ORDER BY seq DESC LIMIT ?`,
     )
     .all(agentId, capped) as Array<{ payload_json: string }>;
   rows.reverse();
@@ -450,7 +466,7 @@ export function getActiveTranscriptAfterSeq(self: TranscriptStore, agentId: stri
     const stride = Math.max(1, Math.min(capped - 1, Math.floor(rawStride)));
     const countRow = self.db
       .prepare(
-        `SELECT COUNT(*) AS cnt FROM transcript_entries WHERE agent_id = ? AND branched = 0 AND seq > ? AND ${kindFilter}`,
+        `SELECT COUNT(*) AS cnt FROM transcript_entries WHERE agent_id = ? AND branched = 0 AND seq > ? AND ${kindFilter} AND ${EXCLUDE_INTERNAL_PEER_SQL}`,
       )
       .get(agentId, afterSeq) as { cnt: number } | undefined;
     const total = countRow?.cnt ?? 0;
@@ -460,7 +476,7 @@ export function getActiveTranscriptAfterSeq(self: TranscriptStore, agentId: stri
   }
   const rows = self.db
     .prepare(
-      `SELECT seq, payload_json FROM transcript_entries WHERE agent_id = ? AND branched = 0 AND seq > ? AND ${kindFilter} ORDER BY seq DESC LIMIT ?`,
+      `SELECT seq, payload_json FROM transcript_entries WHERE agent_id = ? AND branched = 0 AND seq > ? AND ${kindFilter} AND ${EXCLUDE_INTERNAL_PEER_SQL} ORDER BY seq DESC LIMIT ?`,
     )
     .all(agentId, afterSeq, keepCount) as { seq: number; payload_json: string }[];
   rows.reverse();

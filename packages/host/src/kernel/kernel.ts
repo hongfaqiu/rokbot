@@ -561,7 +561,7 @@ export class AgentKernel {
     if (!opts?.force && this.onboardingScheduledOnce.has(agentId)) return { isIntroductionInFlight: false };
     const agent = this.db.getAgentRecord(agentId);
     if (!agent || agent.isGroup) return { isIntroductionInFlight: false };
-    if (this.db.getTranscriptTail(agentId, undefined, 1).entries.length > 0) {
+    if (this.db.hasVisibleConversationEntries(agentId)) {
       return { isIntroductionInFlight: false };
     }
     this.onboardingScheduledOnce.add(agentId);

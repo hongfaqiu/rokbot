@@ -89,7 +89,7 @@ export interface AgentMessageDispatchParams {
   dispatchTurn?: boolean;
   /** Where the sender is working; a group when it takes its turn there. */
   conversationAgentId?: string;
-  /** Run the target bot silently via an internal audit-only channel (no target transcript/unread/push). */
+  /** Run the target bot silently while recording private exchange history (`internal-peer`) without polluting target chat bubbles, LLM context, unread state, or push notifications. */
   internal?: boolean;
   /** Wait for completion (including background workers spawned by the target) and return the final result. */
   awaitResult?: boolean;
