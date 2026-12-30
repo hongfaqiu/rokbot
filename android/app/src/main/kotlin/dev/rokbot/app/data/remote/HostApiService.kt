@@ -2841,7 +2841,7 @@ class HostApiService(
             }
         }
 
-    fun resolveAuthenticatedStreamSpec(rawUrl: String): StreamRequestSpec? {
+    suspend fun resolveAuthenticatedStreamSpec(rawUrl: String): StreamRequestSpec? {
         val trimmed = rawUrl.trim()
         if (trimmed.isEmpty()) return null
         val base = resolveGatewayUrl()?.trimEnd('/')
