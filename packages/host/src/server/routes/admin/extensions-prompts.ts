@@ -1,5 +1,7 @@
 import { ConnectorsManager } from '../../../connectors/manager.js';
 import { handleConnectorRoutes } from '../../../connectors/routes.js';
+import { BUILTIN_PLUGIN_MAP } from '../../../plugins/catalog.js';
+import { getPluginEngine } from '../../../plugins/engine.js';
 import { badRequest, HttpError, notFound, readJson, sendJson } from '../../../util/http.js';
 import { ADMIN_BUILTIN_PLUGIN_CATALOG, getPluginTableColumns, isMcpConnectorId, sanitizePluginHtml } from './context.js';
 import type { AdminRouteContext } from './context.js';
@@ -88,6 +90,16 @@ export async function handleAdminExtensionsPromptsRoutes(ctx: AdminRouteContext)
     if (!pluginId) throw badRequest('plugin id is required');
     if (isMcpConnectorId(deps, pluginId)) {
       throw badRequest('MCP connectors belong in Connectors & CUA, not Plugins Marketplace');
+    }
+
+    if (!isCustom && (BUILTIN_PLUGIN_MAP.has(pluginId) || pluginId === 'cua-driver')) {
+      const config =
+        body.config && typeof body.config === 'object' && !Array.isArray(body.config)
+          ? (body.config as Record<string, unknown>)
+          : undefined;
+      const installed = getPluginEngine(deps.db, { bus: deps.bus }).installPlugin({ pluginId, config });
+      sendJson(res, 200, { ok: true, id: installed.id, manifest: installed.manifest, plugin: installed });
+      return true;
     }
 
     const catEntry = ADMIN_BUILTIN_PLUGIN_CATALOG.find((c) => c.id === pluginId);
