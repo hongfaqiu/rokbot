@@ -9,7 +9,8 @@ import { sha256Hex, uuid } from '../../../util/ids.js';
 
 import {
   enforceMemberMediaQuota,
-  suggestionsMemoryCache,
+  getSuggestionsCacheEntry,
+  setSuggestionsCacheEntry,
   inFlightSuggestionPromises,
   getUserSuggestionsSettings,
   buildSmartSuggestions,
@@ -115,8 +116,7 @@ export async function handleLocalSuggestionsMessagesRoutes(ctx: LocalRouteContex
         source = hasRealModel ? 'fallback' : 'model';
       }
       if (source === 'model' || allowFallbackCache) {
-        suggestionsMemoryCache.set(cacheKey, {
-          expiresAtMs: Date.now() + 5 * 60_000,
+        setSuggestionsCacheEntry(cacheKey, {
           aiSuggestions,
           source,
         });
@@ -155,8 +155,7 @@ export async function handleLocalSuggestionsMessagesRoutes(ctx: LocalRouteContex
       if (cfg.enabled && cfg.aiEnabled && !(agentRec?.isRunning || agentRec?.isComposingMessage)) {
         if (!hasRealModel) {
           const computed = buildSmartSuggestions(lang, agentRec, extracted.plainContextText, quotes);
-          suggestionsMemoryCache.set(cacheKey, {
-            expiresAtMs: Date.now() + 5 * 60_000,
+          setSuggestionsCacheEntry(cacheKey, {
             aiSuggestions: computed,
             source: 'model',
           });
@@ -190,8 +189,8 @@ export async function handleLocalSuggestionsMessagesRoutes(ctx: LocalRouteContex
       } else if (isBusy) {
         source = 'busy';
       } else if (cfg.aiEnabled) {
-        const hit = suggestionsMemoryCache.get(cacheKey);
-        if (!forceRefresh && hit && hit.expiresAtMs > Date.now() && (hit.source ?? 'model') === 'model') {
+        const hit = getSuggestionsCacheEntry(cacheKey);
+        if (!forceRefresh && hit && (hit.source ?? 'model') === 'model') {
           aiSuggestions = hit.aiSuggestions;
           cached = true;
           source = hit.source ?? 'model';

@@ -2,11 +2,14 @@ import fs from 'node:fs';
 import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { createHostServer } from '../src/server/app.js';
 import {
+  MAX_SUGGESTIONS_CACHE_ENTRIES,
+  getSuggestionsCacheEntry,
   parseSuggestionArray,
   sanitizeUserVoiceText,
+  setSuggestionsCacheEntry,
   suggestionsMemoryCache,
 } from '../src/server/routes/local/helpers.js';
 
@@ -14,6 +17,7 @@ const tmpDirs: string[] = [];
 const cleanups: Array<() => Promise<void> | void> = [];
 
 afterEach(async () => {
+  vi.restoreAllMocks();
   suggestionsMemoryCache.clear();
   for (const fn of cleanups.splice(0).reverse()) {
     await fn();
@@ -329,5 +333,78 @@ describe('Suggestions context tracking, quote hashing, prefetch dedupe, and refr
     for (const s of res.json.aiSuggestions as string[]) {
       expect(s.startsWith('["')).toBe(false);
     }
+  });
+
+  it('keeps unchanged conversation suggestions cached past 5 minutes and regenerates on new message or refresh', async () => {
+    const baseNow = Date.now();
+    const nowSpy = vi.spyOn(Date, 'now').mockReturnValue(baseNow);
+    try {
+      const { server, mockLlm, postSug } = await setupServerWithMockLlm((_body, callIdx) =>
+        JSON.stringify([`Option A-${callIdx}`, `Option B-${callIdx}`, `Option C-${callIdx}`]),
+      );
+      server.db.appendTranscriptEntry('main', {
+        id: 'm-cache-1',
+        kind: 'message',
+        role: 'assistant',
+        content: 'Initial status update',
+        timestampMs: baseNow - 1000,
+      });
+
+      const first = await postSug({ agentId: 'main', locale: 'en' });
+      expect(first.status).toBe(200);
+      expect(first.json.cached).toBe(false);
+      expect(first.json.source).toBe('model');
+      expect(mockLlm.getCalls()).toBe(1);
+
+      // Advance clock 2 hours past the old 5-minute TTL.
+      nowSpy.mockReturnValue(baseNow + 2 * 60 * 60_000);
+      const second = await postSug({ agentId: 'main', locale: 'en' });
+      expect(second.status).toBe(200);
+      expect(second.json.cached).toBe(true);
+      expect(second.json.aiSuggestions).toEqual(first.json.aiSuggestions);
+      expect(mockLlm.getCalls()).toBe(1);
+
+      // Explicit refresh still calls the LLM.
+      const refreshed = await postSug({ agentId: 'main', locale: 'en', refresh: true });
+      expect(refreshed.status).toBe(200);
+      expect(refreshed.json.cached).toBe(false);
+      expect(mockLlm.getCalls()).toBe(2);
+
+      // A new message invalidates the cache key naturally.
+      server.db.appendTranscriptEntry('main', {
+        id: 'm-cache-2',
+        kind: 'message',
+        role: 'assistant',
+        content: 'Follow-up update',
+        timestampMs: baseNow + 2 * 60 * 60_000,
+      });
+      const afterNewMsg = await postSug({ agentId: 'main', locale: 'en' });
+      expect(afterNewMsg.status).toBe(200);
+      expect(afterNewMsg.json.cached).toBe(false);
+      expect(mockLlm.getCalls()).toBe(3);
+    } finally {
+      nowSpy.mockRestore();
+    }
+  });
+
+  it('evicts least-recently-used entries when suggestions cache exceeds MAX_SUGGESTIONS_CACHE_ENTRIES', () => {
+    suggestionsMemoryCache.clear();
+    for (let i = 0; i < MAX_SUGGESTIONS_CACHE_ENTRIES; i += 1) {
+      setSuggestionsCacheEntry(`k-${i}`, { aiSuggestions: [`s-${i}`], source: 'model' });
+    }
+    expect(suggestionsMemoryCache.size).toBe(MAX_SUGGESTIONS_CACHE_ENTRIES);
+
+    // Promote k-0 so k-1 becomes the least-recently-used key.
+    expect(getSuggestionsCacheEntry('k-0')?.aiSuggestions).toEqual(['s-0']);
+
+    for (let i = 0; i < 5; i += 1) {
+      setSuggestionsCacheEntry(`extra-${i}`, { aiSuggestions: [`e-${i}`], source: 'model' });
+    }
+    expect(suggestionsMemoryCache.size).toBe(MAX_SUGGESTIONS_CACHE_ENTRIES);
+    expect(getSuggestionsCacheEntry('k-0')?.aiSuggestions).toEqual(['s-0']);
+    expect(getSuggestionsCacheEntry('k-1')).toBeUndefined();
+    expect(getSuggestionsCacheEntry('k-5')).toBeUndefined();
+    expect(getSuggestionsCacheEntry('k-6')?.aiSuggestions).toEqual(['s-6']);
+    expect(getSuggestionsCacheEntry('extra-4')?.aiSuggestions).toEqual(['e-4']);
   });
 });

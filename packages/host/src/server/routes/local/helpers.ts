@@ -132,7 +132,7 @@ export const DEFAULT_SUGGESTIONS_SETTINGS = {
 };
 
 export interface SuggestionsCacheEntry {
-  expiresAtMs: number;
+  expiresAtMs?: number;
   aiSuggestions: string[];
   source?: 'model' | 'fallback';
 }
@@ -142,7 +142,33 @@ export interface NormalizedSuggestionQuote {
   text: string;
 }
 
+export const MAX_SUGGESTIONS_CACHE_ENTRIES = 256;
 export const suggestionsMemoryCache = new Map<string, SuggestionsCacheEntry>();
+
+export function getSuggestionsCacheEntry(key: string): SuggestionsCacheEntry | undefined {
+  const entry = suggestionsMemoryCache.get(key);
+  if (!entry) return undefined;
+  if (entry.expiresAtMs !== undefined && entry.expiresAtMs <= Date.now()) {
+    suggestionsMemoryCache.delete(key);
+    return undefined;
+  }
+  suggestionsMemoryCache.delete(key);
+  suggestionsMemoryCache.set(key, entry);
+  return entry;
+}
+
+export function setSuggestionsCacheEntry(key: string, entry: SuggestionsCacheEntry): void {
+  if (suggestionsMemoryCache.has(key)) {
+    suggestionsMemoryCache.delete(key);
+  }
+  suggestionsMemoryCache.set(key, entry);
+  while (suggestionsMemoryCache.size > MAX_SUGGESTIONS_CACHE_ENTRIES) {
+    const oldestKey = suggestionsMemoryCache.keys().next().value;
+    if (oldestKey === undefined) break;
+    suggestionsMemoryCache.delete(oldestKey);
+  }
+}
+
 export const inFlightSuggestionPromises = new Map<
   string,
   Promise<{ aiSuggestions: string[]; source: 'model' | 'fallback' }>
