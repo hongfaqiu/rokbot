@@ -81,7 +81,7 @@ import {
 } from './context-observations.js';
 import { WorkerActivity, VoiceActivity } from './worker-activity.js';
 import { WebhookDispatcher, type WebhookEventName } from './webhooks.js';
-import { ToolResultPublisher } from './tool-results.js';
+import { ToolResultPublisher, toolResultCompressorFrom, type ToolResultCompressor } from './tool-results.js';
 import { TurnAttachments, type VisionFrame, type AttachmentReader } from './turn-attachments.js';
 import { ChatHistory } from './chat-history.js';
 import { SummaryStreams } from './summary-streams.js';
@@ -489,11 +489,15 @@ export class AgentKernel {
         this.connectors?.recordAudit(audit);
       },
     });
+    const streamCompress = toolResultCompressorFrom((p) => this.summaries.streamSummaryText(p));
+    // Demo mode streams canned text, so only a real model may compress tool output.
+    const compressToolResult: ToolResultCompressor = async (input) => this.isDemoLlmMode() ? null : streamCompress(input);
     this.toolBatchDeps = {
       boxManager, db, bus, connectors, router,
       autoReviewCache: this.autoReviewCache, toolJournal: this.toolJournal, turnSteer: this.turnSteer,
       history: this.history, pendingWorkLedger: this.pendingWorkLedger, results: this.results,
       toolSpills: this.toolSpills, workingState: this.workingState,
+      compressToolResult,
       approvals: this.approvals, pendingBatches: this.pendingBatches,
       publishToolArtifacts: (...args) => this.publishToolArtifacts(...args),
       prewarmHeicForToolResult: (result) => this.turnAttachments.prewarmHeicForToolResult(result),
@@ -506,6 +510,7 @@ export class AgentKernel {
       summarizer: this.summarizer, contextCacheTracker: this.contextCacheTracker, toolSpills: this.toolSpills,
       workingState: this.workingState, autoReviewCache: this.autoReviewCache,
       isDemoLlmMode: () => this.isDemoLlmMode(),
+      compressToolResult,
       getSentPrefixState: (...args) => this.getSentPrefixState(...args),
       resolvePromptBoxEnv: (...args) => this.resolvePromptBoxEnv(...args),
       syncActiveProgress: (...args) => this.syncActiveProgress(...args),
