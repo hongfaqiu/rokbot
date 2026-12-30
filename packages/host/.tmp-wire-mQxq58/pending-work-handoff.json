@@ -1,0 +1,26 @@
+{
+  "version": 1,
+  "pending": [
+    {
+      "agentId": "main",
+      "kind": "turn",
+      "workId": "queued-7ed17058-40c",
+      "requestId": "req-825340db-d77",
+      "title": "Read a and b.",
+      "prompt": "Read a and b.",
+      "userId": "946b99a0-149a-4049-a778-738b109323c3",
+      "role": "parent",
+      "sideEffectClass": "read-only",
+      "resumeAttempts": 0,
+      "status": "running",
+      "hostBootId": "1b8cbc54-983d-4c32-b5a4-f1bf9235c23d",
+      "markedAtMs": 1798613747313,
+      "startedAtMs": 1798613747313,
+      "lastProgressAtMs": 1798613747423,
+      "lastSeenAtMs": 1798613747423,
+      "toolCallCount": 2,
+      "admitted": true,
+      "lastActivity": "box_read_file"
+    }
+  ]
+}

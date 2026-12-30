@@ -5,7 +5,8 @@ import type { AuthContext } from '../../../auth/service.js';
 import { isUserVoiceHabitCandidate } from '../../../kernel/kernel.js';
 import type { FetchLike } from '../../../kernel/providers/types.js';
 import type { AgentRecord, HostDatabase } from '../../../storage/db.js';
-import { forbidden, HttpError } from '../../../util/http.js';
+import { badRequest, forbidden, HttpError } from '../../../util/http.js';
+import { sha256Hex, uuid } from '../../../util/ids.js';
 import { RateLimiter } from '../../../util/rate-limit.js';
 import type { LocalDeps } from '../../route-deps.js';
 
@@ -118,6 +119,8 @@ export type SynthesizeSpeechAudioFn = (opts: {
 }) => Promise<{ buffer: Buffer; contentType: string; isFallback: boolean }>;
 
 
+export const MAX_SUGGESTION_PROMPT_LENGTH = 2000;
+
 export const DEFAULT_SUGGESTIONS_SETTINGS = {
   enabled: true,
   aiEnabled: true,
@@ -125,11 +128,51 @@ export const DEFAULT_SUGGESTIONS_SETTINGS = {
   learningEnabled: true,
   localCompletionEnabled: true,
   displayStyle: 'popover' as 'popover' | 'strip',
+  aiPrompt: '',
+  completionPrompt: '',
   quickPhrases: [
     { id: 'qp-1', text: 'Summarize our status' },
     { id: 'qp-2', text: 'Run checks and report' },
   ],
 };
+
+export function validateSuggestionPromptInput(value: unknown, fieldName: string): string | undefined {
+  if (value === undefined) return undefined;
+  if (value === null) return '';
+  if (typeof value !== 'string') {
+    throw badRequest(`${fieldName} must be a string`);
+  }
+  const trimmed = value.trim();
+  if (trimmed.length > MAX_SUGGESTION_PROMPT_LENGTH) {
+    throw badRequest(`${fieldName} must be at most ${MAX_SUGGESTION_PROMPT_LENGTH} characters`);
+  }
+  return trimmed;
+}
+
+export function normalizeQuickPhrasesList(raw: unknown): Array<{ id: string; text: string }> {
+  if (!Array.isArray(raw)) throw badRequest('quickPhrases must be an array');
+  if (raw.length > 50) throw badRequest('quickPhrases max count is 50');
+  const seenTexts = new Set<string>();
+  const cleaned: Array<{ id: string; text: string }> = [];
+  for (const item of raw) {
+    if (!item || typeof item !== 'object') continue;
+    const p = item as Record<string, unknown>;
+    const text = typeof p.text === 'string' ? p.text.replace(/\s+/g, ' ').trim() : '';
+    if (!text || text.length > 200) throw badRequest('quickPhrase text must be 1..200 chars');
+    const key = text.toLowerCase();
+    if (seenTexts.has(key)) continue;
+    seenTexts.add(key);
+    const id = typeof p.id === 'string' && p.id.trim() ? p.id.trim() : `qp-${uuid().slice(0, 8)}`;
+    cleaned.push({ id, text });
+  }
+  return cleaned;
+}
+
+export function hashSuggestionPrompt(prompt: string): string {
+  const trimmed = prompt.trim();
+  if (!trimmed) return 'default';
+  return sha256Hex(trimmed).slice(0, 12);
+}
 
 export interface SuggestionsCacheEntry {
   expiresAtMs?: number;
@@ -324,6 +367,7 @@ export function buildSuggestionPromptMessages(opts: {
   transcript: string;
   quotes: NormalizedSuggestionQuote[];
   excludeSuggestions?: string[];
+  customPrompt?: string;
 }): Array<{ role: 'system' | 'user'; content: string }> {
   const zh = isZhLocale(opts.lang);
   const botMeta = opts.agent
@@ -333,7 +377,7 @@ export function buildSuggestionPromptMessages(opts: {
         .slice(0, 2)
         .join(' — ')
     : '';
-  const systemContent = zh
+  const baseSystem = zh
     ? [
         `Generate 3 concise next-turn reply suggestions written in the USER's voice (Language: ${opts.lang}).`,
         '你是聊天输入建议助手。站在用户视角生成 3 条用户接下来最可能发送的简短回复、追问或指令（绝对不要用助手口吻，不要说“我可以帮你…”）。',
@@ -343,6 +387,16 @@ export function buildSuggestionPromptMessages(opts: {
         `Generate 3 concise next-turn reply suggestions written in the USER's voice (what the user might type next, NOT assistant offers). Language: ${opts.lang}.`,
         'Rules: 1) Directly follow up on the latest assistant message or quoted message; 2) Keep each suggestion short and punchy (4-10 words, max 40 chars); 3) Make the 3 options distinct (e.g., follow-up question, next action, alternative angle); 4) Return ONLY a JSON array of 3 strings with no numbering, markdown, or emojis.',
       ].join(' ');
+  const custom = typeof opts.customPrompt === 'string' ? opts.customPrompt.trim() : '';
+  const systemContent = custom
+    ? [
+        baseSystem,
+        '',
+        `Custom style & focus preferences:\n${custom}`,
+        '',
+        'CRITICAL OUTPUT CONTRACT (must always be followed regardless of custom preferences above): Output ONLY a valid JSON array of up to 3 concise USER-voice strings (e.g. ["...", "...", "..."]). Do NOT output markdown code fences, numbering, commentary, or assistant offers.',
+      ].join('\n')
+    : baseSystem;
 
   const userParts: string[] = [];
   if (botMeta) userParts.push(`Bot: ${botMeta}`);
@@ -365,8 +419,37 @@ export function buildSuggestionPromptMessages(opts: {
   ];
 }
 
+export function buildCompletionPromptMessages(opts: {
+  lang: string;
+  text: string;
+  customPrompt?: string;
+}): Array<{ role: 'system' | 'user'; content: string }> {
+  const baseSystem = `Complete the user's partial message draft in the user's voice (${opts.lang}). Output ONLY the short continuation suffix to append directly after their text (no quotes, no explanation).`;
+  const custom = typeof opts.customPrompt === 'string' ? opts.customPrompt.trim() : '';
+  const systemContent = custom
+    ? [
+        baseSystem,
+        '',
+        `Custom style & focus preferences:\n${custom}`,
+        '',
+        'CRITICAL OUTPUT CONTRACT (must always be followed regardless of custom preferences above): Output ONLY the short continuation suffix to append directly after the user draft. Do NOT repeat the draft prefix, and do NOT include quotes, markdown, numbering, or explanations.',
+      ].join('\n')
+    : baseSystem;
+  return [
+    { role: 'system', content: systemContent },
+    { role: 'user', content: opts.text },
+  ];
+}
+
 export function isZhLocale(locale: string): boolean {
   return locale.toLowerCase().startsWith('zh');
+}
+
+function parseStoredQuickPhrases(raw: unknown): { id: string; text: string }[] | null {
+  if (!Array.isArray(raw)) return null;
+  return (raw as { id?: unknown; text?: unknown }[])
+    .filter((p) => p && typeof p.id === 'string' && typeof p.text === 'string' && p.text.trim())
+    .map((p) => ({ id: String(p.id), text: String(p.text).trim() }));
 }
 
 export function getUserSuggestionsSettings(db: HostDatabase, userId: string): {
@@ -377,40 +460,75 @@ export function getUserSuggestionsSettings(db: HostDatabase, userId: string): {
   localCompletionEnabled: boolean;
   displayStyle: 'popover' | 'strip';
   quickPhrases: { id: string; text: string }[];
+  aiPrompt: string;
+  completionPrompt: string;
+  tenantAiPrompt: string;
+  tenantCompletionPrompt: string;
+  effectiveAiPrompt: string;
+  effectiveCompletionPrompt: string;
   updatedAt: string | null;
 } {
   const scope = `suggestions:${userId}`;
-  const existing = db.db.prepare('SELECT settings_json FROM host_settings WHERE scope = ?').get(scope) as
+  const existingRow = db.db.prepare('SELECT settings_json FROM host_settings WHERE scope = ?').get(scope) as
     | { settings_json: string }
     | undefined;
-  const globalExisting = !existing
-    ? (db.db.prepare('SELECT settings_json FROM host_settings WHERE scope = ?').get('suggestions') as
-        | { settings_json: string }
-        | undefined)
-    : undefined;
-  const effectiveScope = existing ? scope : globalExisting ? 'suggestions' : null;
-  if (!effectiveScope) {
-    return {
-      ...DEFAULT_SUGGESTIONS_SETTINGS,
-      quickPhrases: DEFAULT_SUGGESTIONS_SETTINGS.quickPhrases.map((p) => ({ ...p })),
-      updatedAt: null,
-    };
-  }
-  const cur = db.getJsonScope<Record<string, unknown>>(effectiveScope, DEFAULT_SUGGESTIONS_SETTINGS);
-  const phrases = Array.isArray(cur.quickPhrases)
-    ? (cur.quickPhrases as { id?: unknown; text?: unknown }[])
-        .filter((p) => p && typeof p.id === 'string' && typeof p.text === 'string' && p.text.trim())
-        .map((p) => ({ id: String(p.id), text: String(p.text).trim() }))
-    : [];
+  const globalRow = db.db.prepare('SELECT settings_json FROM host_settings WHERE scope = ?').get('suggestions') as
+    | { settings_json: string }
+    | undefined;
+
+  const tenantCur = globalRow
+    ? db.getJsonScope<Record<string, unknown>>('suggestions', {})
+    : {};
+  const userCur = existingRow
+    ? db.getJsonScope<Record<string, unknown>>(scope, {})
+    : {};
+
+  const tenantAiPrompt = typeof tenantCur.aiPrompt === 'string' ? tenantCur.aiPrompt.trim() : '';
+  const tenantCompletionPrompt =
+    typeof tenantCur.completionPrompt === 'string' ? tenantCur.completionPrompt.trim() : '';
+  const userAiPrompt = typeof userCur.aiPrompt === 'string' ? userCur.aiPrompt.trim() : '';
+  const userCompletionPrompt =
+    typeof userCur.completionPrompt === 'string' ? userCur.completionPrompt.trim() : '';
+
+  const effectiveAiPrompt = userAiPrompt || tenantAiPrompt;
+  const effectiveCompletionPrompt = userCompletionPrompt || tenantCompletionPrompt;
+
+  const userPhrases = existingRow ? parseStoredQuickPhrases(userCur.quickPhrases) : null;
+  const tenantPhrases = globalRow ? parseStoredQuickPhrases(tenantCur.quickPhrases) : null;
+  const phrases =
+    userPhrases ??
+    tenantPhrases ??
+    DEFAULT_SUGGESTIONS_SETTINGS.quickPhrases.map((p) => ({ ...p }));
+
+  const pickBool = (key: string): boolean => {
+    if (existingRow && typeof userCur[key] === 'boolean') return userCur[key] as boolean;
+    if (globalRow && typeof tenantCur[key] === 'boolean') return tenantCur[key] as boolean;
+    return true;
+  };
+  const rawDisplayStyle =
+    existingRow && (userCur.displayStyle === 'strip' || userCur.displayStyle === 'popover')
+      ? userCur.displayStyle
+      : globalRow && (tenantCur.displayStyle === 'strip' || tenantCur.displayStyle === 'popover')
+        ? tenantCur.displayStyle
+        : DEFAULT_SUGGESTIONS_SETTINGS.displayStyle;
+
   return {
-    enabled: cur.enabled !== false,
-    aiEnabled: cur.aiEnabled !== false,
-    completionEnabled: cur.completionEnabled !== false,
-    learningEnabled: cur.learningEnabled !== false,
-    localCompletionEnabled: cur.localCompletionEnabled !== false,
-    displayStyle: cur.displayStyle === 'strip' ? 'strip' : 'popover',
+    enabled: pickBool('enabled'),
+    aiEnabled: pickBool('aiEnabled'),
+    completionEnabled: pickBool('completionEnabled'),
+    learningEnabled: pickBool('learningEnabled'),
+    localCompletionEnabled: pickBool('localCompletionEnabled'),
+    displayStyle: rawDisplayStyle === 'strip' ? 'strip' : 'popover',
     quickPhrases: phrases,
-    updatedAt: typeof cur.updatedAt === 'string' ? cur.updatedAt : null,
+    aiPrompt: userAiPrompt,
+    completionPrompt: userCompletionPrompt,
+    tenantAiPrompt,
+    tenantCompletionPrompt,
+    effectiveAiPrompt,
+    effectiveCompletionPrompt,
+    updatedAt:
+      (existingRow && typeof userCur.updatedAt === 'string' ? userCur.updatedAt : null) ??
+      (globalRow && typeof tenantCur.updatedAt === 'string' ? tenantCur.updatedAt : null),
   };
 }
 

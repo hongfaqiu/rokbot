@@ -87,6 +87,27 @@ export const ADMIN_UI_OPS_DIAGNOSTICS_JS = `
         '</select></div>' +
         '</div>' +
         '</div>' +
+        '<div style="border-top:1px solid var(--border);margin-top:14px;padding-top:14px">' +
+        '<div style="font-size:13.5px;font-weight:600;margin-bottom:8px">' + t('输入建议默认提示词与常用语', 'Input Suggestions Defaults') + '</div>' +
+        '<div class="field-group" style="margin-bottom:10px">' +
+        '<div class="row" style="justify-content:space-between"><label class="field-label" style="margin:0">' + t('AI 建议提示词（留空使用内置默认，最多 2000 字）', 'AI Suggestion Prompt (blank = built-in default, max 2000 chars)') + '</label>' +
+        '<button type="button" class="btn btn-secondary btn-sm" id="tsSuggAiPromptReset">' + t('恢复默认', 'Reset') + '</button></div>' +
+        '<textarea class="input" id="tsSuggAiPrompt" rows="3" maxlength="2000" style="width:100%;margin-top:4px;resize:vertical" placeholder="' + esc(t('例如：偏好简洁直接的研发排障指令，聚焦下一步可执行动作', 'e.g. Prefer concise engineering follow-ups focused on actionable next steps')) + '">' + esc(tsSugg.aiPrompt || '') + '</textarea>' +
+        '<div id="tsSuggAiPromptCount" style="font-size:11.5px;color:var(--text-secondary);text-align:right">' + String((tsSugg.aiPrompt || '').length) + ' / 2000</div>' +
+        '</div>' +
+        '<div class="field-group" style="margin-bottom:10px">' +
+        '<div class="row" style="justify-content:space-between"><label class="field-label" style="margin:0">' + t('输入续写补全提示词（留空使用内置默认，最多 2000 字）', 'Inline Completion Prompt (blank = built-in default, max 2000 chars)') + '</label>' +
+        '<button type="button" class="btn btn-secondary btn-sm" id="tsSuggCompletionPromptReset">' + t('恢复默认', 'Reset') + '</button></div>' +
+        '<textarea class="input" id="tsSuggCompletionPrompt" rows="2" maxlength="2000" style="width:100%;margin-top:4px;resize:vertical" placeholder="' + esc(t('例如：续写保持简短口语化，不超过 12 个字', 'e.g. Keep completions concise and conversational')) + '">' + esc(tsSugg.completionPrompt || '') + '</textarea>' +
+        '<div id="tsSuggCompletionPromptCount" style="font-size:11.5px;color:var(--text-secondary);text-align:right">' + String((tsSugg.completionPrompt || '').length) + ' / 2000</div>' +
+        '</div>' +
+        '<div class="field-group">' +
+        '<div class="row" style="justify-content:space-between"><label class="field-label" style="margin:0">' + t('新用户默认常用语（每行一条，最多 50 条）', 'Default Quick Phrases for New Users (one per line, max 50)') + '</label>' +
+        '<button type="button" class="btn btn-secondary btn-sm" id="tsSuggQuickPhrasesReset">' + t('恢复默认', 'Reset') + '</button></div>' +
+        '<textarea class="input" id="tsSuggQuickPhrases" rows="3" style="width:100%;margin-top:4px;resize:vertical">' + esc((Array.isArray(tsSugg.quickPhrases) ? tsSugg.quickPhrases.map(function (p) { return (p && p.text) ? String(p.text) : ''; }).filter(Boolean) : ['Summarize our status', 'Run checks and report']).join('\n')) + '</textarea>' +
+        '</div>' +
+        '<div style="font-size:11.5px;color:var(--text-secondary);margin-top:6px">' + t('优先级：用户自定义 > 后台默认 > 内置默认。后端固定保留 JSON 数组与纯续写后缀输出契约。', 'Priority: user override > host default > built-in default. JSON array & suffix output contracts remain enforced server-side.') + '</div>' +
+        '</div>' +
         '</div>' +
 
         '<div class="card">' +
@@ -333,9 +354,41 @@ export const ADMIN_UI_OPS_DIAGNOSTICS_JS = `
     var goExec = document.getElementById('diagGoExecBtn');
     if (goExec) goExec.onclick = function () { navigate('execution'); };
 
+    var bindCounter = function (id, countId, resetId, resetVal) {
+      var ta = document.getElementById(id);
+      var cnt = document.getElementById(countId);
+      var rst = document.getElementById(resetId);
+      if (ta && cnt) {
+        ta.oninput = function () { cnt.textContent = String((ta.value || '').length) + ' / 2000'; };
+      }
+      if (ta && rst) {
+        rst.onclick = function () {
+          ta.value = resetVal;
+          if (cnt) cnt.textContent = String((ta.value || '').length) + ' / 2000';
+        };
+      }
+    };
+    bindCounter('tsSuggAiPrompt', 'tsSuggAiPromptCount', 'tsSuggAiPromptReset', '');
+    bindCounter('tsSuggCompletionPrompt', 'tsSuggCompletionPromptCount', 'tsSuggCompletionPromptReset', '');
+    var qpRst = document.getElementById('tsSuggQuickPhrasesReset');
+    if (qpRst) qpRst.onclick = function () {
+      var qpEl = document.getElementById('tsSuggQuickPhrases');
+      if (qpEl) qpEl.value = 'Summarize our status\nRun checks and report';
+    };
+
     var saveTsBtn = document.getElementById('saveTenantSettingsBtn');
     if (saveTsBtn) saveTsBtn.onclick = async function () {
       var tzVal = (document.getElementById('tsTimeZone').value || 'Asia/Shanghai').trim();
+      var aiPromptEl = document.getElementById('tsSuggAiPrompt');
+      var compPromptEl = document.getElementById('tsSuggCompletionPrompt');
+      var qpEl = document.getElementById('tsSuggQuickPhrases');
+      var parsedPhrases = qpEl
+        ? String(qpEl.value || '').split(/\r?\n/).map(function (s) { return s.trim(); }).filter(Boolean).slice(0, 50).map(function (text, idx) {
+            return { id: 'qp-def-' + (idx + 1), text: text };
+          })
+        : undefined;
+      var curSugg = (state.tenantSettings && state.tenantSettings.suggestions) || {};
+      var suggEnabledVal = Boolean(document.getElementById('tsSuggEnabled').checked);
       var patch = {
         userTimeZone: tzVal,
         timeZone: tzVal,
@@ -346,10 +399,13 @@ export const ADMIN_UI_OPS_DIAGNOSTICS_JS = `
           isEnabled: Boolean(document.getElementById('tsNotifEnabled').checked),
           frequency: document.getElementById('tsNotifFreq').value
         },
-        suggestions: {
-          enabled: Boolean(document.getElementById('tsSuggEnabled').checked),
-          aiEnabled: Boolean(document.getElementById('tsSuggEnabled').checked)
-        }
+        suggestions: Object.assign({}, curSugg, {
+          enabled: suggEnabledVal,
+          aiEnabled: suggEnabledVal,
+          aiPrompt: aiPromptEl ? String(aiPromptEl.value || '').trim() : (curSugg.aiPrompt || ''),
+          completionPrompt: compPromptEl ? String(compPromptEl.value || '').trim() : (curSugg.completionPrompt || ''),
+          quickPhrases: parsedPhrases !== undefined ? parsedPhrases : curSugg.quickPhrases
+        })
       };
       try {
         state.tenantSettings = await api('/tenant-settings', { method: 'PUT', body: JSON.stringify(patch) });

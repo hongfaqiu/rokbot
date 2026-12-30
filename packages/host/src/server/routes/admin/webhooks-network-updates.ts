@@ -1,7 +1,12 @@
 import path from 'node:path';
 import { parseAcceptLanguageHeader } from '@rokbot/protocol';
 import { deliverOutboundWebhook } from '../../../kernel/kernel.js';
-import { forbidden, HttpError, notFound, readJson, sendJson } from '../../../util/http.js';
+import { badRequest, forbidden, HttpError, notFound, readJson, sendJson } from '../../../util/http.js';
+import {
+  DEFAULT_SUGGESTIONS_SETTINGS,
+  normalizeQuickPhrasesList,
+  validateSuggestionPromptInput,
+} from '../local/helpers.js';
 import { newToken, uuid } from '../../../util/ids.js';
 import { HOST_BOOT_ID, HOST_VERSION } from '../../rpc.js';
 import type { AdminRouteContext } from './context.js';
@@ -207,6 +212,13 @@ export async function handleAdminWebhooksNetworkUpdatesRoutes(ctx: AdminRouteCon
           learningEnabled: sugRaw.learningEnabled !== false,
           localCompletionEnabled: sugRaw.localCompletionEnabled !== false,
           displayStyle: sugRaw.displayStyle === 'strip' ? 'strip' : 'popover',
+          aiPrompt: typeof sugRaw.aiPrompt === 'string' ? sugRaw.aiPrompt : '',
+          completionPrompt: typeof sugRaw.completionPrompt === 'string' ? sugRaw.completionPrompt : '',
+          quickPhrases: Array.isArray(sugRaw.quickPhrases)
+            ? (sugRaw.quickPhrases as Array<{ id?: unknown; text?: unknown }>)
+                .filter((p) => p && typeof p.id === 'string' && typeof p.text === 'string' && p.text.trim())
+                .map((p) => ({ id: String(p.id), text: String(p.text).trim() }))
+            : DEFAULT_SUGGESTIONS_SETTINGS.quickPhrases.map((p) => ({ ...p })),
         },
       };
     };
@@ -259,11 +271,26 @@ export async function handleAdminWebhooksNetworkUpdatesRoutes(ctx: AdminRouteCon
         learningEnabled: true,
         localCompletionEnabled: true,
       });
-      deps.db.setJsonScope('suggestions', {
+      const sugPatch = patch.suggestions as Record<string, unknown>;
+      const nextSug: Record<string, unknown> = {
         ...prevSug,
-        ...(patch.suggestions as Record<string, unknown>),
-        updatedAt: new Date().toISOString(),
-      });
+        ...sugPatch,
+      };
+      if (sugPatch.aiPrompt !== undefined) {
+        nextSug.aiPrompt = validateSuggestionPromptInput(sugPatch.aiPrompt, 'suggestions.aiPrompt') ?? '';
+      }
+      if (sugPatch.completionPrompt !== undefined) {
+        nextSug.completionPrompt =
+          validateSuggestionPromptInput(sugPatch.completionPrompt, 'suggestions.completionPrompt') ?? '';
+      }
+      if (sugPatch.quickPhrases !== undefined) {
+        nextSug.quickPhrases = normalizeQuickPhrasesList(sugPatch.quickPhrases);
+      }
+      if (sugPatch.displayStyle !== undefined && sugPatch.displayStyle !== 'popover' && sugPatch.displayStyle !== 'strip') {
+        throw badRequest("suggestions.displayStyle must be 'popover' or 'strip'");
+      }
+      nextSug.updatedAt = new Date().toISOString();
+      deps.db.setJsonScope('suggestions', nextSug);
       delete globalRaw.suggestions;
       globalChanged = true;
       changedFields.push('suggestions');

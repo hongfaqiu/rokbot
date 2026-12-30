@@ -407,4 +407,130 @@ describe('Suggestions context tracking, quote hashing, prefetch dedupe, and refr
     expect(getSuggestionsCacheEntry('k-6')?.aiSuggestions).toEqual(['s-6']);
     expect(getSuggestionsCacheEntry('extra-4')?.aiSuggestions).toEqual(['e-4']);
   });
+
+  it('supports customizable AI & completion prompts with precedence (user > tenant > built-in), contract lock, prompt hash cache invalidation, and 2000-char validation', async () => {
+    const { server, token, mockLlm, postSug } = await setupServerWithMockLlm((body, callIdx) => {
+      const isComplete = JSON.stringify(body).includes('continuation suffix');
+      return isComplete ? ' and report back' : JSON.stringify([`Step A-${callIdx}`, `Step B-${callIdx}`, `Step C-${callIdx}`]);
+    });
+    const adminLogin = await fetch(`${server.url}/admin/api/login`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'x-rokbot-csrf': '1' },
+      body: JSON.stringify({ username: 'admin', password: 'password123' }),
+    });
+    expect(adminLogin.status).toBe(200);
+    const adminCookie = (adminLogin.headers.get('set-cookie') ?? '').split(';')[0]!;
+    const adminHeaders = { Cookie: adminCookie, 'Content-Type': 'application/json', 'x-rokbot-csrf': '1' };
+    const devHeaders = { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' };
+
+    server.db.appendTranscriptEntry('main', {
+      id: 'm-prompt-1',
+      kind: 'message',
+      role: 'assistant',
+      content: 'Tests are green and staging is ready.',
+      timestampMs: Date.now() - 1000,
+    });
+
+    // Reject >2000 chars with HTTP 400 on both Admin and User endpoints
+    const tooLong = 'x'.repeat(2001);
+    expect(
+      (await fetch(`${server.url}/admin/api/tenant-settings`, {
+        method: 'PUT',
+        headers: adminHeaders,
+        body: JSON.stringify({ suggestions: { aiPrompt: tooLong } }),
+      })).status,
+    ).toBe(400);
+    expect(
+      (await fetch(`${server.url}/local/suggestions/settings`, {
+        method: 'PUT',
+        headers: devHeaders,
+        body: JSON.stringify({ completionPrompt: tooLong }),
+      })).status,
+    ).toBe(400);
+
+    // 1. Default prompt baseline
+    const r0 = await postSug({ agentId: 'main', locale: 'en' });
+    expect(r0.status).toBe(200);
+    expect(r0.json.cached).toBe(false);
+    expect(mockLlm.getCalls()).toBe(1);
+
+    // 2. Admin sets tenant default prompts & quickPhrases -> cache invalidates immediately
+    const putTenant = await fetch(`${server.url}/admin/api/tenant-settings`, {
+      method: 'PUT',
+      headers: adminHeaders,
+      body: JSON.stringify({
+        suggestions: {
+          aiPrompt: 'Focus on release engineering checklists',
+          completionPrompt: 'Keep suffixes super brief',
+          quickPhrases: [{ id: 't1', text: 'Ship staging' }, { id: 't2', text: 'Check logs' }],
+        },
+      }),
+    });
+    expect(putTenant.status).toBe(200);
+    const tenantBody = (await putTenant.json()) as { suggestions: Record<string, any> };
+    expect(tenantBody.suggestions.aiPrompt).toBe('Focus on release engineering checklists');
+    expect(tenantBody.suggestions.quickPhrases).toHaveLength(2);
+
+    // New user inherits tenant quickPhrases and prompts
+    const s1 = (await (await fetch(`${server.url}/local/suggestions/settings`, { headers: devHeaders })).json()) as Record<string, any>;
+    expect(s1.quickPhrases.map((p: { text: string }) => p.text)).toEqual(['Ship staging', 'Check logs']);
+    expect(s1.tenantAiPrompt).toBe('Focus on release engineering checklists');
+    expect(s1.effectiveAiPrompt).toBe('Focus on release engineering checklists');
+
+    const r1 = await postSug({ agentId: 'main', locale: 'en' });
+    expect(r1.status).toBe(200);
+    expect(r1.json.cached).toBe(false);
+    expect(mockLlm.getCalls()).toBe(2);
+    const sys1 = JSON.stringify(mockLlm.captured[1]);
+    expect(sys1).toContain('Focus on release engineering checklists');
+    expect(sys1).toContain('CRITICAL OUTPUT CONTRACT');
+
+    // 3. User override takes precedence over tenant default and invalidates cache
+    const putUser = await fetch(`${server.url}/local/suggestions/settings`, {
+      method: 'PUT',
+      headers: devHeaders,
+      body: JSON.stringify({
+        aiPrompt: 'Prefer short debugging questions',
+        completionPrompt: 'Prefer polite endings',
+      }),
+    });
+    expect(putUser.status).toBe(200);
+    const s2 = (await putUser.json()) as Record<string, any>;
+    expect(s2.aiPrompt).toBe('Prefer short debugging questions');
+    expect(s2.tenantAiPrompt).toBe('Focus on release engineering checklists');
+    expect(s2.effectiveAiPrompt).toBe('Prefer short debugging questions');
+
+    const r2 = await postSug({ agentId: 'main', locale: 'en' });
+    expect(r2.status).toBe(200);
+    expect(r2.json.cached).toBe(false);
+    expect(mockLlm.getCalls()).toBe(3);
+    expect(JSON.stringify(mockLlm.captured[2])).toContain('Prefer short debugging questions');
+
+    // Completion endpoint uses user override + locked suffix contract
+    const compRes = await fetch(`${server.url}/local/suggestions/complete`, {
+      method: 'POST',
+      headers: devHeaders,
+      body: JSON.stringify({ agentId: 'main', text: 'Please check', locale: 'en' }),
+    });
+    expect(compRes.status).toBe(200);
+    const compSys = JSON.stringify(mockLlm.captured[3]);
+    expect(compSys).toContain('Prefer polite endings');
+    expect(compSys).toContain('CRITICAL OUTPUT CONTRACT');
+
+    // 4. Clearing user override falls back to tenant default (and hits cached tenant prompt!)
+    const clearUser = await fetch(`${server.url}/local/suggestions/settings`, {
+      method: 'PUT',
+      headers: devHeaders,
+      body: JSON.stringify({ aiPrompt: '' }),
+    });
+    expect(clearUser.status).toBe(200);
+    const s3 = (await clearUser.json()) as Record<string, any>;
+    expect(s3.aiPrompt).toBe('');
+    expect(s3.effectiveAiPrompt).toBe('Focus on release engineering checklists');
+
+    const r3 = await postSug({ agentId: 'main', locale: 'en' });
+    expect(r3.status).toBe(200);
+    expect(r3.json.cached).toBe(true);
+    expect(mockLlm.getCalls()).toBe(4);
+  });
 });

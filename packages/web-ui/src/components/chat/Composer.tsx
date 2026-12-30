@@ -884,6 +884,15 @@ export const Composer: React.FC<ComposerProps> = ({
     suggestionsSourceRef.current = '';
   }, [agent.id]);
 
+  // Clear inline completion cache immediately when suggestion prompts/settings change
+  useEffect(() => {
+    const onSettingsChanged = () => {
+      inlineCompletionCache.clear();
+    };
+    window.addEventListener('rokbot:suggestions-settings-changed', onSettingsChanged);
+    return () => window.removeEventListener('rokbot:suggestions-settings-changed', onSettingsChanged);
+  }, []);
+
   useEffect(() => {
     setSuggestionsSuppressed(false);
     setRemovedSuggestionTexts([]);

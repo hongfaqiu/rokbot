@@ -408,4 +408,73 @@ describe('Smart Input Suggestions UX, context invalidation, gestures & preview',
       expect(bar).toHaveAttribute('role', 'listbox');
     });
   });
+
+  it('saves and resets custom AI suggestion & completion prompts in SuggestionsSettingsPanel', async () => {
+    vi.spyOn(api, 'getSuggestionsSettings').mockResolvedValue({
+      enabled: true,
+      aiEnabled: true,
+      completionEnabled: true,
+      learningEnabled: true,
+      localCompletionEnabled: true,
+      displayStyle: 'popover',
+      aiPrompt: '',
+      completionPrompt: '',
+      tenantAiPrompt: 'Host default focus',
+      tenantCompletionPrompt: '',
+      effectiveAiPrompt: 'Host default focus',
+      effectiveCompletionPrompt: '',
+      quickPhrases: [],
+      updatedAt: null,
+    });
+    const updateSpy = vi.spyOn(api, 'updateSuggestionsSettings').mockImplementation(async (patch) => ({
+      enabled: true,
+      aiEnabled: true,
+      completionEnabled: true,
+      learningEnabled: true,
+      localCompletionEnabled: true,
+      displayStyle: 'popover',
+      aiPrompt: patch.aiPrompt ?? '',
+      completionPrompt: patch.completionPrompt ?? '',
+      tenantAiPrompt: 'Host default focus',
+      tenantCompletionPrompt: '',
+      effectiveAiPrompt: patch.aiPrompt || 'Host default focus',
+      effectiveCompletionPrompt: patch.completionPrompt || '',
+      quickPhrases: [],
+      updatedAt: new Date().toISOString(),
+    }));
+
+    const eventSpy = vi.fn();
+    window.addEventListener('rokbot:suggestions-settings-changed', eventSpy);
+    try {
+      render(<SuggestionsSettingsPanel />);
+      await waitFor(() => expect(screen.getByTestId('settings-suggestions-prompts-card')).toBeInTheDocument());
+      const aiInput = screen.getByTestId('suggestions-ai-prompt-input') as HTMLTextAreaElement;
+      const compInput = screen.getByTestId('suggestions-completion-prompt-input') as HTMLTextAreaElement;
+      expect(aiInput.placeholder).toContain('Host default focus');
+
+      fireEvent.change(aiInput, { target: { value: 'Be concise and technical' } });
+      fireEvent.change(compInput, { target: { value: 'Short verb phrases' } });
+      fireEvent.click(screen.getByTestId('suggestions-prompts-save-btn'));
+
+      await waitFor(() =>
+        expect(updateSpy).toHaveBeenCalledWith({
+          aiPrompt: 'Be concise and technical',
+          completionPrompt: 'Short verb phrases',
+        }),
+      );
+      expect(eventSpy).toHaveBeenCalledTimes(1);
+
+      fireEvent.click(screen.getByTestId('suggestions-prompts-reset-btn'));
+      await waitFor(() =>
+        expect(updateSpy).toHaveBeenLastCalledWith({
+          aiPrompt: '',
+          completionPrompt: '',
+        }),
+      );
+      expect(aiInput.value).toBe('');
+      expect(compInput.value).toBe('');
+    } finally {
+      window.removeEventListener('rokbot:suggestions-settings-changed', eventSpy);
+    }
+  });
 });

@@ -794,6 +794,12 @@ export const SuggestionsSettingsSchema = z.object({
   learningEnabled: z.boolean(),
   localCompletionEnabled: z.boolean(),
   displayStyle: SuggestionsDisplayStyleSchema.optional(),
+  aiPrompt: z.string().optional(),
+  completionPrompt: z.string().optional(),
+  tenantAiPrompt: z.string().optional(),
+  tenantCompletionPrompt: z.string().optional(),
+  effectiveAiPrompt: z.string().optional(),
+  effectiveCompletionPrompt: z.string().optional(),
   quickPhrases: z.array(QuickPhraseSchema),
   updatedAt: z.string().nullable(),
 });
