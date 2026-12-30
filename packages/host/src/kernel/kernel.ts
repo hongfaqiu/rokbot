@@ -729,6 +729,7 @@ export class AgentKernel {
       role?: PromptRole; isOnboarding?: boolean; proactiveTurn?: boolean; resumeAttempts?: number; groupSpeakerIds?: string[];
       recoveredEntries?: PendingWorkEntry[]; contextNotice?: boolean; backgroundJobId?: string;
       automationRun?: AutomationRunContext; approvalExpiredFallback?: boolean;
+      targetUserSeq?: number; targetUserEntryId?: string; requireVisibleReply?: boolean;
     } = {},
   ): Promise<void> {
     queueHiddenTurn({
@@ -812,10 +813,11 @@ export class AgentKernel {
     if (!turnOpts?.hiddenPrompt) {
       this.backgroundWakeups.noteUserTurn(agentId);
     }
+    const priority = turnOpts?.priority ?? (turnOpts?.hiddenPrompt || turnOpts?.role === 'automation' ? 'background' : 'user');
     return this.turns.enqueue(agentId, (turn) =>
       this.runTurn(turn, agentId, userId, promptText, regeneratedFromEntryId, turnOpts), () => {
         if (turnOpts?.pendingWorkKey) this.pendingWorkLedger.endTurn(turnOpts.pendingWorkKey);
-      }, turnOpts?.backgroundJobId);
+      }, turnOpts?.backgroundJobId, { priority });
   }
 
   private runTurn(
@@ -946,6 +948,7 @@ export class AgentKernel {
       syncTurnAttachmentsToBox: (...args) => this.syncTurnAttachmentsToBox(...args),
       buildChatHistory: (...args) => this.buildChatHistory(...args),
       handOffMainTurnToBackground: (params) => this.handOffMainTurnToBackground(params),
+      requeueHiddenTurn: (id, uid, text, opts) => void this.runHiddenTurn(id, uid, text, opts),
     }, conversation, speaker, userId, requestId, turn, isGroup, regeneratedFromEntryId, turnOpts);
   }
 
