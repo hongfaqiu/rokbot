@@ -415,7 +415,7 @@ public class Storage {
         SharedPreferences.Editor ed = prefs(context).edit();
         if (value == null) ed.remove(key);
         else ed.putString(key, value);
-        ed.commit();
+        ed.apply();
     }
 
     public static void setStringPrefAsync(Context context, String key, String value) {
@@ -434,7 +434,7 @@ public class Storage {
     }
 
     public static void setLongPref(Context context, String key, long value) {
-        prefs(context).edit().putLong(key, value).commit();
+        prefs(context).edit().putLong(key, value).apply();
     }
 
     public static String getThemePreference(Context context) {
@@ -640,7 +640,7 @@ public class Storage {
         LinkedHashSet<String> seen = loadSeenIds(context);
         if (!seen.add(id)) {
             if (updateCursor) {
-                prefs(context).edit().putString("notificationCursor", id).commit();
+                prefs(context).edit().putString("notificationCursor", id).apply();
             }
             return false;
         }
@@ -678,7 +678,7 @@ public class Storage {
         for (String id : seen) arr.put(id);
         SharedPreferences.Editor ed = prefs(context).edit().putString("seenNotificationIds", arr.toString());
         if (cursor != null && !cursor.isEmpty()) ed.putString("notificationCursor", cursor);
-        ed.commit();
+        ed.apply();
     }
 
     // ---- Push configuration & state ----

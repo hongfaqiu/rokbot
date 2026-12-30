@@ -281,7 +281,7 @@ export function toAgentSummary(self: AgentStore, rec: AgentRecord, slimAvatar = 
     if (newestChat.kind === 'message') {
       const rawText = String((newestChat as { content?: string }).content ?? '');
       const text = isUserChat ? rawText : stripThinkTagBlocks(rawText);
-      lastEntry = { kind: 'text', text };
+      lastEntry = { kind: 'text', text: text.slice(0, 300) };
       lastMessagePreview = text.slice(0, 200);
     } else if (newestChat.kind === 'send-message') {
       const msg = (newestChat as { message?: Record<string, unknown> }).message ?? {};
@@ -307,7 +307,7 @@ export function toAgentSummary(self: AgentStore, rec: AgentRecord, slimAvatar = 
       } else {
         const rawPreview = stripThinkTagBlocks(String(msg.content ?? msg.text ?? msg.title ?? ''));
         const text = hasVisibleText(rawPreview) ? rawPreview : stripInvisibleChars(rawPreview).trim();
-        lastEntry = { kind: 'text', text };
+        lastEntry = { kind: 'text', text: text.slice(0, 300) };
         lastMessagePreview = text.slice(0, 200);
       }
     } else if (newestChat.kind === 'user-attachment') {
