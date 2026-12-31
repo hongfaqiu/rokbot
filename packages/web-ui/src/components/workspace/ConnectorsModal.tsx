@@ -1496,7 +1496,10 @@ export const ConnectorsCenterContent: React.FC<ConnectorsCenterContentProps> = (
               </div>
 
               {/* Icon-first App Catalog Grid */}
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+              <div
+                data-testid="connectors-catalog-grid"
+                className={embedded ? 'grid grid-cols-1 gap-2' : 'grid grid-cols-1 md:grid-cols-2 gap-2.5'}
+              >
                 {filteredCatalog.map((item) => {
                   const isInstalled = installed.some(
                     (c) => c.catalogId === item.id || c.id === item.id,
@@ -1527,26 +1530,33 @@ export const ConnectorsCenterContent: React.FC<ConnectorsCenterContentProps> = (
                       <ConnectorIconTile id={item.id} name={item.name} category={item.category} size="md" />
                       <div className="flex-1 min-w-0">
                         <div className="flex items-center gap-1.5 min-w-0">
-                          <span className="text-[13.5px] font-semibold truncate text-[var(--rok-text-primary)]">
+                          <span
+                            title={item.name}
+                            className="text-[13.5px] font-semibold truncate text-[var(--rok-text-primary)]"
+                          >
                             {item.name}
                           </span>
-                          {activeAccts.length > 0 ? (
+                          {activeAccts.length > 0 && (
                             <span className="px-1.5 py-0 rounded-full text-[10px] font-semibold bg-[var(--rok-success)]/12 text-[var(--rok-success)] shrink-0">
                               {activeAccts.length > 1
                                 ? bi(`已授权 ${activeAccts.length}`, `${activeAccts.length} active`, lang)
                                 : bi('已授权', 'Connected', lang)}
                             </span>
-                          ) : (
-                            capabilityLabel && (
-                              <span className="px-1.5 py-0 rounded-full text-[10px] font-medium bg-[var(--rok-bg-surface-2)] text-[var(--rok-text-muted)] shrink-0">
-                                {capabilityLabel}
-                              </span>
-                            )
                           )}
                         </div>
-                        <p className="text-[11.5px] text-[var(--rok-text-secondary)] truncate mt-0.5">
-                          {item.description}
-                        </p>
+                        <div className="flex items-center gap-1.5 min-w-0 mt-0.5">
+                          {activeAccts.length === 0 && capabilityLabel && (
+                            <span className="px-1.5 py-0 rounded-full text-[10px] font-medium bg-[var(--rok-bg-surface-2)] text-[var(--rok-text-muted)] shrink-0">
+                              {capabilityLabel}
+                            </span>
+                          )}
+                          <p
+                            title={item.description}
+                            className="text-[11.5px] text-[var(--rok-text-secondary)] truncate"
+                          >
+                            {item.description}
+                          </p>
+                        </div>
                       </div>
                       <div className="flex items-center gap-1 shrink-0">
                         {canAuthorize && (
