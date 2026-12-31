@@ -850,6 +850,7 @@ export async function execWebMediaCommsTool(
         maxSteps,
         fork: effectiveFork,
         ...(args.worktree === true ? { worktree: true } : {}),
+        ...(opts?.targetUserEntryId ? { sourceUserEntryId: opts.targetUserEntryId } : {}),
         bubbleApprovals: typeof args.bubbleApprovals === 'boolean' ? args.bubbleApprovals : true,
       });
       return {
@@ -869,6 +870,7 @@ export async function execWebMediaCommsTool(
       maxSteps,
       fork: effectiveFork,
       ...(args.worktree === true ? { worktree: true } : {}),
+      ...(opts?.targetUserEntryId ? { sourceUserEntryId: opts.targetUserEntryId } : {}),
       ...(args.bubbleApprovals === true ? { bubbleApprovals: true } : {}),
     });
     return {

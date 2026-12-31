@@ -60,6 +60,7 @@ export function prepareStepRequest(deps: StepRequestDeps, params: ToolInteractio
   stepSignal: AbortSignal;
   promoteSignal?: AbortSignal;
   defaultReplyTo?: () => string | undefined;
+  targetUserEntryId?: string;
 }) {
   const { speaker, userId, requestId, author, messages, stepSignal,
     sentState, lastStepWasCuaVisual, scenario, routeSnapshot } = params;
@@ -173,6 +174,9 @@ export function prepareStepRequest(deps: StepRequestDeps, params: ToolInteractio
     isHiddenTurn: params.dedupeHiddenReplies ?? Boolean(params.turnOpts?.hiddenPrompt),
     requireVisibleReply: Boolean(params.turnOpts?.requireVisibleReply),
     defaultReplyTo: params.defaultReplyTo,
+    ...(params.targetUserEntryId ?? params.turnOpts?.targetUserEntryId
+      ? { targetUserEntryId: params.targetUserEntryId ?? params.turnOpts?.targetUserEntryId }
+      : {}),
     offeredTools, offeredToolNames, stepSignal,
     ...(params.promoteSignal ? { promoteSignal: params.promoteSignal } : {}),
     modelSupportsVision: visionKey,

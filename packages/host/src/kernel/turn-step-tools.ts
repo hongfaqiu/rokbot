@@ -12,6 +12,7 @@ interface StepToolContext extends Pick<ToolInteraction, 'speaker' | 'userId' | '
   isHiddenTurn?: boolean;
   requireVisibleReply?: boolean;
   defaultReplyTo?: string | (() => string | undefined);
+  targetUserEntryId?: string;
   offeredTools: ToolSpec[];
   modelSupportsVision: boolean;
   proactiveTurn?: boolean;
@@ -42,6 +43,7 @@ export function createStepTools(tools: ToolRunner, context: StepToolContext) {
       isHiddenTurn,
       ...(context.requireVisibleReply ? { requireVisibleReply: true } : {}),
       ...(resolvedDefaultReplyTo ? { defaultReplyTo: resolvedDefaultReplyTo } : {}),
+      ...(context.targetUserEntryId ? { targetUserEntryId: context.targetUserEntryId } : {}),
       hostApproved: true,
       sessionTools: offeredTools,
       modelSupportsVision: context.modelSupportsVision,

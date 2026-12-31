@@ -174,6 +174,7 @@ export async function runTurnSteps(deps: TurnStepsDeps, params: TurnSteps) {
   turn.assertLive();
   const turnTaskIntent = !isHiddenTurn ? summarizeTaskIntent(lastUserPromptText, 44) : '';
   let progressPrompt = lastUserPromptText;
+  let currentTargetUserEntryId = turnOpts?.targetUserEntryId;
   const steerHandle: TurnSteerHandle | null = !isGroup
     ? deps.turnSteer.registerTurn(convId, turnTaskIntent || undefined)
     : null;
@@ -385,6 +386,7 @@ export async function runTurnSteps(deps: TurnStepsDeps, params: TurnSteps) {
               messages.push({ role: 'user', content: steerPrompt });
               progressPrompt = s.text;
               if (s.entryId) {
+                currentTargetUserEntryId = s.entryId;
                 turn.recordSteeredEntryId(s.entryId);
                 const tsEntry = deps.db.getTranscriptEntry(convId, `ts-${turn.id}`);
                 if (tsEntry && tsEntry.kind === 'turn-started') {
@@ -443,6 +445,7 @@ export async function runTurnSteps(deps: TurnStepsDeps, params: TurnSteps) {
       const request = prepareStepRequest(requestDeps, {
         ...params, sentState, lastStepWasCuaVisual, stepSignal, promoteSignal: promoteAbort.signal, dedupeHiddenReplies,
         defaultReplyTo: getDefaultReplyTo,
+        ...(currentTargetUserEntryId ? { targetUserEntryId: currentTargetUserEntryId } : {}),
       });
       const { stepScenario, stepRouteSnapshot, stepEffortOverride, offeredTools, offeredToolNames, hasDeferredTools, stepTools } = request;
       lastOfferedTools = offeredTools;

@@ -859,6 +859,7 @@ export async function execContentSubagentsTool(
         subagentType,
         fork: effectiveFork,
         ...(args.worktree === true ? { worktree: true } : {}),
+        ...(opts?.targetUserEntryId ? { sourceUserEntryId: opts.targetUserEntryId } : {}),
         bubbleApprovals: typeof args.bubbleApprovals === 'boolean' ? args.bubbleApprovals : true,
       });
       return {
@@ -883,6 +884,7 @@ export async function execContentSubagentsTool(
         subagentType,
         fork: effectiveFork,
         ...(args.worktree === true ? { worktree: true } : {}),
+        ...(opts?.targetUserEntryId ? { sourceUserEntryId: opts.targetUserEntryId } : {}),
         ...(args.bubbleApprovals === true ? { bubbleApprovals: true } : {}),
       });
       return { output: { taskId, status: 'completed', ...res } };
@@ -969,6 +971,7 @@ export async function execContentSubagentsTool(
         ...(args.reuseSticky === true ? { reuseSticky: true } : {}),
         ...(typeof args.maxSteps === 'number' ? { maxSteps: args.maxSteps } : {}),
         ...(typeof args.bubbleApprovals === 'boolean' ? { bubbleApprovals: args.bubbleApprovals } : {}),
+        ...(opts?.targetUserEntryId ? { sourceUserEntryId: opts.targetUserEntryId } : {}),
       });
       return { output: res, isError: res.ok === false };
     }
@@ -981,6 +984,7 @@ export async function execContentSubagentsTool(
         subagentType,
         ...(typeof args.fork === 'boolean' ? { fork: args.fork } : {}),
         ...(args.worktree === true ? { worktree: true } : {}),
+        ...(opts?.targetUserEntryId ? { sourceUserEntryId: opts.targetUserEntryId } : {}),
         bubbleApprovals: typeof args.bubbleApprovals === 'boolean' ? args.bubbleApprovals : true,
       });
       return {

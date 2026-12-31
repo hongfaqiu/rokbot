@@ -151,6 +151,8 @@ export type RunSubagentFn = (params: {
   fork?: boolean;
   worktree?: boolean;
   bubbleApprovals?: boolean;
+  sourceUserEntryId?: string;
+  attachSourceUserContext?: boolean;
 }) => Promise<{
   ok: boolean;
   result: string;
@@ -172,6 +174,8 @@ export type SpawnBackgroundSubagentFn = (params: {
   fork?: boolean;
   worktree?: boolean;
   bubbleApprovals?: boolean;
+  sourceUserEntryId?: string;
+  attachSourceUserContext?: boolean;
 }) => { ok: boolean; subagentId?: string; status?: 'running'; error?: string };
 
 export interface ToolRunnerHooks {
@@ -245,6 +249,7 @@ export interface ToolRunnerHooks {
     reuseSticky?: boolean;
     maxSteps?: number;
     bubbleApprovals?: boolean;
+    sourceUserEntryId?: string;
   }) => Promise<Record<string, unknown>>;
   checkWorkerStatusFn?: (params: {
     parentAgentId: string;
@@ -446,6 +451,7 @@ export interface ToolExecOpts {
   isHiddenTurn?: boolean;
   requireVisibleReply?: boolean;
   defaultReplyTo?: string;
+  targetUserEntryId?: string;
   hostApproved?: boolean;
   /** Worker runs inside an isolated git worktree where main-workspace synced attachments are absent. */
   isolatedWorktree?: boolean;
