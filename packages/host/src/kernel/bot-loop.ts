@@ -257,16 +257,15 @@ export async function runBotLoop(
     const needsCatchUpQuote = Boolean(
       resolveCatchUpReplyTarget(deps.db, convId, targetRef, turnOpts.targetUserSeq, {
         currentRequestId: requestId,
-        originRequestId: turnOpts.originRequestId,
+        originRequestIds: turnOpts.originRequestIds,
         originSubagentIds: turnOpts.originSubagentIds,
       }),
     );
-    const quoteHint = needsCatchUpQuote
-      ? ` The host will attach a quote to "${targetRef}" once automatically — do NOT repeat \`replyTo\` or \`> quote\` on consecutive messages.`
-      : '';
     const replyReminder = contextReminder({
       role: 'user',
-      content: `<system_reminder>This turn MUST deliver a clear visible answer to the user's earlier message (entryId: ${targetRef}).${quoteHint} NEVER output NO_REPLY or end silently.</system_reminder>`,
+      content: needsCatchUpQuote
+        ? `<system_reminder>This turn MUST deliver a clear visible answer to the user's earlier message. The host will automatically attach a single native quote on your first reply — reply naturally like a real person without adding \`> quote\` blocks or repeating \`replyTo\` on follow-ups. NEVER output NO_REPLY or end silently.</system_reminder>`
+        : `<system_reminder>This turn MUST deliver a clear visible answer to the user's message. Reply naturally without quoting since no other messages intervened. NEVER output NO_REPLY or end silently.</system_reminder>`,
     });
     messages.push(replyReminder);
   }

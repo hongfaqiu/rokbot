@@ -578,8 +578,83 @@ describe('No-reply guarantees, catch-up replyTo, and non-disappearing message re
     expect(
       resolveCatchUpReplyTarget(server.db, agentId, u1.id, u1.seq, {
         currentRequestId: 'req-wake-1',
-        originRequestId: 'req-1',
+        originRequestIds: ['req-1'],
         originSubagentIds: ['sub-1'],
+      }),
+    ).toBeUndefined();
+
+    // (b2) Multi-hop handoff chain (req-1 -> req-2 -> req-3), approval card, and same-target voice note -> 0 replyTo
+    server.db.appendTranscriptEntry(agentId, {
+      kind: 'turn-started',
+      id: 'ts-req-2',
+      turnId: 't-2',
+      requestId: 'req-2',
+      targetUserSeq: u1.seq,
+      timestampMs: Date.now() + 1,
+    });
+    server.db.appendTranscriptEntry(agentId, {
+      kind: 'send-message',
+      id: 'apr-1',
+      streaming: false,
+      requestId: 'req-2',
+      message: { type: 'approval', title: 'Approve' },
+      timestampMs: Date.now() + 1,
+    });
+    server.db.appendTranscriptEntry(agentId, {
+      kind: 'send-message',
+      id: 'voice-1',
+      streaming: false,
+      requestId: 'req-2',
+      voice_memo: true,
+      message: { type: 'voice', voice_memo: true, content: '收到，处理中' },
+      timestampMs: Date.now() + 1,
+    });
+    expect(
+      resolveCatchUpReplyTarget(server.db, agentId, u1.id, u1.seq, {
+        currentRequestId: 'req-3',
+        originRequestIds: ['req-1', 'req-2'],
+        originSubagentIds: ['sub-1', 'sub-2'],
+      }),
+    ).toBeUndefined();
+
+    // (b3) Proactive/routine turn-started interrupting u1 -> quotes u1 once
+    server.db.appendTranscriptEntry(agentId, {
+      kind: 'turn-started',
+      id: 'ts-proactive-1',
+      turnId: 't-proactive-1',
+      requestId: 'req-proactive-1',
+      proactive: true,
+      timestampMs: Date.now() + 1,
+    });
+    server.db.appendTranscriptEntry(agentId, {
+      kind: 'send-message',
+      id: 'reply-proactive-1',
+      streaming: false,
+      requestId: 'req-proactive-1',
+      message: { type: 'text', content: '定时提醒：喝水啦。' },
+      timestampMs: Date.now() + 1,
+    });
+    expect(
+      resolveCatchUpReplyTarget(server.db, agentId, u1.id, u1.seq, {
+        currentRequestId: 'req-after-proactive',
+        originRequestIds: ['req-1', 'req-2'],
+      }),
+    ).toBe(u1.id);
+
+    // (b4) Kickoff already quoted u1 -> final reply must NOT double-quote u1
+    server.db.appendTranscriptEntry(agentId, {
+      kind: 'send-message',
+      id: 'kickoff-u1',
+      streaming: false,
+      requestId: 'req-after-proactive',
+      replyTo: u1.id,
+      message: { type: 'text', content: '我继续查第一条。' },
+      timestampMs: Date.now() + 1,
+    });
+    expect(
+      resolveCatchUpReplyTarget(server.db, agentId, u1.id, u1.seq, {
+        currentRequestId: 'req-after-proactive',
+        originRequestIds: ['req-1', 'req-2'],
       }),
     ).toBeUndefined();
 
@@ -602,7 +677,7 @@ describe('No-reply guarantees, catch-up replyTo, and non-disappearing message re
     expect(
       resolveCatchUpReplyTarget(server.db, agentId, u1.id, u1.seq, {
         currentRequestId: 'req-wake-2',
-        originRequestId: 'req-1',
+        originRequestIds: ['req-1'],
         originSubagentIds: ['sub-1'],
       }),
     ).toBe(u1.id);
@@ -619,7 +694,7 @@ describe('No-reply guarantees, catch-up replyTo, and non-disappearing message re
     expect(
       resolveCatchUpReplyTarget(server.db, agentId, u1.id, u1.seq, {
         currentRequestId: 'req-wake-2',
-        originRequestId: 'req-1',
+        originRequestIds: ['req-1'],
         originSubagentIds: ['sub-1'],
       }),
     ).toBeUndefined();
@@ -654,7 +729,8 @@ describe('No-reply guarantees, catch-up replyTo, and non-disappearing message re
       }),
     ).toBeUndefined();
 
-    // (e) Consecutive explicit SendToUser({ replyTo: u1.id }) deduplicated; switching to m2.id preserved
+    // (e) Explicit SendToUser replyTo: non-adjacent repeat stripped, switching to m2 preserved,
+    //     hallucinated/tool-call/branched targets stripped, immediate 1:1 reply stripped, group immediate preserved
     const sendToUser = server.kernel.tools.hooks.sendToUserFn!;
     const s1 = sendToUser({
       agentId,
@@ -663,10 +739,17 @@ describe('No-reply guarantees, catch-up replyTo, and non-disappearing message re
       requestId: 'req-explicit',
       replyTo: u1.id,
     });
+    // Insert an unquoted middle bubble; repeating u1 right after should STILL be stripped!
+    sendToUser({
+      agentId,
+      userId: conversation.ownerUserId,
+      content: '中间一条普通跟进。',
+      requestId: 'req-explicit',
+    });
     const s2 = sendToUser({
       agentId,
       userId: conversation.ownerUserId,
-      content: '连续第二条同目标引用应去重。',
+      content: '隔了一条同目标引用仍应去重。',
       requestId: 'req-explicit',
       replyTo: u1.id,
     });
@@ -677,9 +760,67 @@ describe('No-reply guarantees, catch-up replyTo, and non-disappearing message re
       requestId: 'req-explicit',
       replyTo: m2.id,
     });
+    const sHallucinated = sendToUser({
+      agentId,
+      userId: conversation.ownerUserId,
+      content: '幻觉 ID 应被去掉。',
+      requestId: 'req-explicit',
+      replyTo: 'non-existent-id-999',
+    });
+    const toolCallEntry = server.db.appendTranscriptEntry(agentId, {
+      kind: 'tool-call',
+      id: 'tc-internal-1',
+      name: 'box_exec',
+      callId: 'c1',
+      args: {},
+      timestampMs: Date.now() + 7,
+    });
+    const sToolTarget = sendToUser({
+      agentId,
+      userId: conversation.ownerUserId,
+      content: '内部条目不可引用。',
+      requestId: 'req-explicit',
+      replyTo: toolCallEntry.id,
+    });
+    const uImmediate = server.db.appendTranscriptEntry(agentId, {
+      kind: 'message',
+      id: 'user-immediate',
+      role: 'user',
+      content: '刚发的一条',
+      timestampMs: Date.now() + 8,
+    });
+    const sImmediate = sendToUser({
+      agentId,
+      userId: conversation.ownerUserId,
+      content: '紧接着回复不要引用。',
+      requestId: 'req-immediate',
+      replyTo: uImmediate.id,
+    });
     expect((server.db.getTranscriptEntry(agentId, s1.entryId!) as { replyTo?: string }).replyTo).toBe(u1.id);
     expect((server.db.getTranscriptEntry(agentId, s2.entryId!) as { replyTo?: string }).replyTo).toBeUndefined();
     expect((server.db.getTranscriptEntry(agentId, s3.entryId!) as { replyTo?: string }).replyTo).toBe(m2.id);
+    expect((server.db.getTranscriptEntry(agentId, sHallucinated.entryId!) as { replyTo?: string }).replyTo).toBeUndefined();
+    expect((server.db.getTranscriptEntry(agentId, sToolTarget.entryId!) as { replyTo?: string }).replyTo).toBeUndefined();
+    expect((server.db.getTranscriptEntry(agentId, sImmediate.entryId!) as { replyTo?: string }).replyTo).toBeUndefined();
+
+    // Group chat preserves explicit replyTo even for immediately preceding message
+    const peerBot = await createCleanAgent(client, server, 'GroupPeerBot');
+    const grp = (await client.createGroup({ name: 'QuoteGroup', memberAgentIds: [agentId, peerBot.id] })).agent;
+    const grpUser = server.db.appendTranscriptEntry(grp.id, {
+      kind: 'message',
+      id: 'grp-user-1',
+      role: 'user',
+      content: '群里刚发的消息',
+      timestampMs: Date.now() + 9,
+    });
+    const grpReply = sendToUser({
+      agentId: grp.id,
+      userId: conversation.ownerUserId,
+      content: '群里紧接着引用保留。',
+      requestId: 'req-grp-1',
+      replyTo: grpUser.id,
+    });
+    expect((server.db.getTranscriptEntry(grp.id, grpReply.entryId!) as { replyTo?: string }).replyTo).toBe(grpUser.id);
 
     // (f) Streaming createReplyBuffer preserves replyTo across append() -> emitUpdate() -> finalize()
     const publishedUpdates: Array<{ replyTo?: string; streaming?: boolean }> = [];

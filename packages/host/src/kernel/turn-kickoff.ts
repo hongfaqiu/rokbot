@@ -30,39 +30,74 @@ const KICKOFF_SKIP_TOOLS = new Set([
   'ToolSearch',
 ]);
 
-export function resolveCatchUpReplyTarget(
+function isQuotableVisibleEntry(e: unknown): boolean {
+  if (!e || typeof e !== 'object') return false;
+  const rec = e as {
+    kind?: unknown;
+    id?: unknown;
+    role?: unknown;
+    branched?: unknown;
+    message?: { type?: unknown };
+  };
+  if (rec.branched) return false;
+  const id = typeof rec.id === 'string' ? rec.id : '';
+  if (rec.kind === 'message') {
+    return rec.role === 'user' || rec.role === 'assistant';
+  }
+  if (rec.kind === 'user-attachment') return true;
+  if (rec.kind === 'send-message') {
+    if (id.startsWith('kickoff-') || id.startsWith('apr-')) return false;
+    if (typeof rec.message?.type === 'string' && rec.message.type.startsWith('approval')) return false;
+    return true;
+  }
+  return false;
+}
+
+function doesReplyToNeedQuote(
   db: HostDatabase,
   agentId: string,
-  targetUserEntryId?: string,
-  targetUserSeq?: number,
+  targetId: string,
+  targetSeq: number,
   opts?: {
     currentRequestId?: string;
-    originRequestId?: string;
+    originRequestIds?: readonly string[];
     originSubagentIds?: readonly string[];
   },
-): string | undefined {
-  const id = typeof targetUserEntryId === 'string' ? targetUserEntryId.trim() : '';
-  if (!id || typeof targetUserSeq !== 'number' || targetUserSeq <= 0 || !db.db?.open) {
-    return undefined;
+): boolean {
+  const tail = db.getTranscriptTail(agentId, undefined, 80).entries;
+  const turnMetaByReqId = new Map<string, { targetUserSeq?: number; proactive?: boolean }>();
+  for (const e of tail) {
+    if (e.kind !== 'turn-started') continue;
+    const rec = e as { requestId?: unknown; targetUserSeq?: unknown; proactive?: unknown };
+    const reqId = typeof rec.requestId === 'string' ? rec.requestId.trim() : '';
+    if (!reqId) continue;
+    turnMetaByReqId.set(reqId, {
+      ...(typeof rec.targetUserSeq === 'number' && rec.targetUserSeq > 0
+        ? { targetUserSeq: rec.targetUserSeq }
+        : {}),
+      ...(rec.proactive === true ? { proactive: true } : {}),
+    });
   }
-  const targetEntry = db.getTranscriptEntry(agentId, id);
-  if (!targetEntry || (targetEntry as { branched?: boolean }).branched) {
-    return undefined;
-  }
+
   const ownRequestIds = new Set<string>();
-  if (opts?.originRequestId) ownRequestIds.add(opts.originRequestId);
+  if (opts?.originRequestIds) {
+    for (const rid of opts.originRequestIds) {
+      if (rid) ownRequestIds.add(rid);
+    }
+  }
   if (opts?.originSubagentIds) {
     for (const sid of opts.originSubagentIds) {
       if (sid) ownRequestIds.add(sid);
     }
   }
   const currentReq = opts?.currentRequestId || undefined;
-  const tail = db.getTranscriptTail(agentId, undefined, 60).entries;
+
   let needsQuote = false;
+  let currentReqAnchoredOther = false;
   for (const e of tail) {
     if ((e as { branched?: boolean }).branched) continue;
-    if (typeof e.seq !== 'number' || e.seq <= targetUserSeq) continue;
-    if (e.id === id) continue;
+    if (typeof e.seq !== 'number' || e.seq <= targetSeq) continue;
+    if (e.id === targetId) continue;
     if (e.kind === 'message') {
       if ((e as { role?: string }).role === 'user') {
         needsQuote = true;
@@ -74,29 +109,119 @@ export function resolveCatchUpReplyTarget(
       continue;
     }
     if (e.kind === 'send-message') {
-      if (typeof e.id === 'string' && e.id.startsWith('kickoff-')) continue;
+      const entryId = typeof e.id === 'string' ? e.id : '';
       const entryReplyTo =
         typeof (e as { replyTo?: unknown }).replyTo === 'string'
-          ? (e as { replyTo?: string }).replyTo
-          : undefined;
+          ? (e as { replyTo: string }).replyTo.trim()
+          : '';
       const entryReqId =
         typeof (e as { requestId?: unknown }).requestId === 'string'
-          ? (e as { requestId?: string }).requestId
-          : undefined;
-      if (entryReplyTo === id) {
-        needsQuote = false;
-      } else if (entryReplyTo && entryReplyTo !== id) {
-        needsQuote = true;
-      } else if (currentReq && entryReqId === currentReq) {
-        needsQuote = false;
-      } else if (entryReqId && ownRequestIds.has(entryReqId)) {
+          ? (e as { requestId: string }).requestId.trim()
+          : '';
+      const msgType = (e as { message?: { type?: unknown } }).message?.type;
+
+      if (entryId.startsWith('kickoff-')) {
+        if (entryReplyTo === targetId) {
+          needsQuote = false;
+          if (currentReq && entryReqId === currentReq) currentReqAnchoredOther = false;
+        } else if (entryReplyTo && entryReplyTo !== targetId) {
+          needsQuote = true;
+          if (currentReq && entryReqId === currentReq) currentReqAnchoredOther = true;
+        }
         continue;
-      } else {
-        needsQuote = true;
       }
+      if (entryId.startsWith('apr-') || (typeof msgType === 'string' && msgType.startsWith('approval'))) {
+        continue;
+      }
+      if (entryReplyTo === targetId) {
+        needsQuote = false;
+        if (currentReq && entryReqId === currentReq) currentReqAnchoredOther = false;
+        continue;
+      }
+      if (entryReplyTo && entryReplyTo !== targetId) {
+        needsQuote = true;
+        if (currentReq && entryReqId === currentReq) currentReqAnchoredOther = true;
+        continue;
+      }
+      if (currentReq && entryReqId === currentReq) {
+        if (!currentReqAnchoredOther) {
+          needsQuote = false;
+        }
+        continue;
+      }
+      if (entryReqId && ownRequestIds.has(entryReqId)) {
+        continue;
+      }
+      const meta = entryReqId ? turnMetaByReqId.get(entryReqId) : undefined;
+      if (meta?.proactive) {
+        needsQuote = true;
+        continue;
+      }
+      if (meta?.targetUserSeq !== undefined && meta.targetUserSeq !== targetSeq) {
+        needsQuote = true;
+        continue;
+      }
+      // Same targetUserSeq multi-hop handoff / voice note / send_file / approval resume — keep quiet.
     }
   }
-  return needsQuote ? id : undefined;
+  return needsQuote;
+}
+
+export function resolveCatchUpReplyTarget(
+  db: HostDatabase,
+  agentId: string,
+  targetUserEntryId?: string,
+  targetUserSeq?: number,
+  opts?: {
+    currentRequestId?: string;
+    originRequestIds?: readonly string[];
+    originSubagentIds?: readonly string[];
+  },
+): string | undefined {
+  const id = typeof targetUserEntryId === 'string' ? targetUserEntryId.trim() : '';
+  if (!id || typeof targetUserSeq !== 'number' || targetUserSeq <= 0 || !db.db?.open) {
+    return undefined;
+  }
+  const targetEntry = db.getTranscriptEntry(agentId, id);
+  if (!targetEntry || !isQuotableVisibleEntry(targetEntry)) {
+    return undefined;
+  }
+  return doesReplyToNeedQuote(db, agentId, id, targetUserSeq, opts) ? id : undefined;
+}
+
+export function shouldKeepExplicitReplyTo(
+  db: HostDatabase,
+  agentId: string,
+  replyToEntryId: string,
+  opts?: {
+    requestId?: string;
+    isGroup?: boolean;
+    originRequestIds?: readonly string[];
+    originSubagentIds?: readonly string[];
+  },
+): boolean {
+  const id = typeof replyToEntryId === 'string' ? replyToEntryId.trim() : '';
+  if (!id || !db.db?.open) {
+    return false;
+  }
+  const targetEntry = db.getTranscriptEntry(agentId, id);
+  if (!targetEntry) {
+    return !opts?.requestId;
+  }
+  if (!isQuotableVisibleEntry(targetEntry)) {
+    return false;
+  }
+  if (opts?.isGroup) {
+    return true;
+  }
+  if (typeof targetEntry.seq !== 'number' || targetEntry.seq <= 0) {
+    return true;
+  }
+  return doesReplyToNeedQuote(db, agentId, id, targetEntry.seq, {
+    currentRequestId: opts?.requestId,
+    originRequestIds: opts?.originRequestIds,
+    originSubagentIds: opts?.originSubagentIds,
+  });
 }
 
 export function buildKickoffStatusText(params: {

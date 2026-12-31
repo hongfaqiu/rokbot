@@ -467,7 +467,7 @@ export async function runTurnSteps(deps: TurnStepsDeps, params: TurnSteps) {
     if (isGroup) return undefined;
     return resolveCatchUpReplyTarget(deps.db, convId, currentTargetUserEntryId, currentTargetUserSeq, {
       currentRequestId: requestId,
-      originRequestId: turnOpts?.originRequestId,
+      originRequestIds: turnOpts?.originRequestIds,
       originSubagentIds: turnOpts?.originSubagentIds,
     });
   };
@@ -655,7 +655,7 @@ export async function runTurnSteps(deps: TurnStepsDeps, params: TurnSteps) {
       requireParentReport: !isHiddenTurn || Boolean(turnOpts?.requireVisibleReply),
       ...(currentTargetUserEntryId ? { targetUserEntryId: currentTargetUserEntryId } : {}),
       ...(currentTargetUserSeq ? { targetUserSeq: currentTargetUserSeq } : {}),
-      originRequestId: turnOpts?.originRequestId ?? requestId,
+      originRequestIds: [...new Set([...(turnOpts?.originRequestIds ?? []), requestId])].slice(-16),
       ...(progressPrompt ? { targetUserPrompt: progressPrompt.slice(0, 400) } : {}),
       handoff: {
         messages: messages.map(cloneMessagePreservingMarkers),
@@ -1006,7 +1006,7 @@ export async function runTurnSteps(deps: TurnStepsDeps, params: TurnSteps) {
                 groupSpeakerIds: turnOpts.groupSpeakerIds,
                 targetUserSeq: turnOpts.targetUserSeq,
                 targetUserEntryId: turnOpts.targetUserEntryId,
-                originRequestId: turnOpts.originRequestId,
+                originRequestIds: turnOpts.originRequestIds,
                 originSubagentIds: turnOpts.originSubagentIds,
                 requireVisibleReply: turnOpts.requireVisibleReply,
               });
@@ -1077,7 +1077,7 @@ export async function runTurnSteps(deps: TurnStepsDeps, params: TurnSteps) {
               groupSpeakerIds: turnOpts.groupSpeakerIds,
               targetUserSeq: turnOpts.targetUserSeq,
               targetUserEntryId: turnOpts.targetUserEntryId,
-              originRequestId: turnOpts.originRequestId,
+              originRequestIds: turnOpts.originRequestIds,
               originSubagentIds: turnOpts.originSubagentIds,
               requireVisibleReply: turnOpts.requireVisibleReply,
             });

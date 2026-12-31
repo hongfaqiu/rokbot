@@ -8,6 +8,7 @@ import type { AgentMessages } from './agent-messages.js';
 import { groupRelayNotice, type GroupOrchestrator } from './group-orchestrator.js';
 import { stripThinkTagBlocks } from './providers/think-tag-filter.js';
 import type { ToolRunnerHooks } from './tools.js';
+import { shouldKeepExplicitReplyTo } from './turn-kickoff.js';
 import type { TurnLifecycle } from './turn-lifecycle.js';
 import type { RunHiddenTurn } from './turn-queue.js';
 import { parseSendToUserReason } from './worker-wakeup-policy.js';
@@ -52,22 +53,15 @@ export function createToolEventHooks(deps: {
       }
       const validatedReason = parseSendToUserReason(reason);
       const ag = deps.db.getAgentRecord(agentId);
-      let resolvedReplyTo = replyTo || defaultReplyTo;
-      if (resolvedReplyTo && !ag?.isGroup && deps.db.db?.open) {
-        const tail = deps.db.getTranscriptTail(agentId, undefined, 15).entries;
-        for (let i = tail.length - 1; i >= 0; i--) {
-          const e = tail[i]!;
-          if ((e as { branched?: boolean }).branched) continue;
-          const isUserMsg =
-            (e.kind === 'message' && (e as { role?: string }).role === 'user') ||
-            e.kind === 'user-attachment';
-          const isVisibleSend =
-            e.kind === 'send-message' && !(typeof e.id === 'string' && e.id.startsWith('kickoff-'));
-          if (!isUserMsg && !isVisibleSend) continue;
-          if (isVisibleSend && (e as { replyTo?: string }).replyTo === resolvedReplyTo) {
-            resolvedReplyTo = undefined;
-          }
-          break;
+      const isGroup = Boolean(ag?.isGroup);
+      let resolvedReplyTo: string | undefined;
+      if (replyTo) {
+        if (shouldKeepExplicitReplyTo(deps.db, agentId, replyTo, { requestId, isGroup })) {
+          resolvedReplyTo = replyTo;
+        }
+      } else if (defaultReplyTo && !isGroup) {
+        if (shouldKeepExplicitReplyTo(deps.db, agentId, defaultReplyTo, { requestId, isGroup: false })) {
+          resolvedReplyTo = defaultReplyTo;
         }
       }
       const ownerId = ag?.ownerUserId ?? userId;

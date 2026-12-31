@@ -9,6 +9,7 @@ import { capToolResultContentAsync, journaledToolResult } from '../tool-results.
 import type { ToolExecutionResult } from '../tools.js';
 import { isToolDeniedByRolePolicy } from '../tools/role-policy.js';
 import type { VisionFrame } from '../turn-attachments.js';
+import { resolveCatchUpReplyTarget } from '../turn-kickoff.js';
 import { authorizeWorkerTool, speculativeArgs } from './authorization.js';
 import type { WorkerContext } from './context.js';
 import type { WorkerSession } from './lifecycle.js';
@@ -31,6 +32,7 @@ export function createWorkerToolStep(
       : params.role;
   const toolOptions = {
     conversationAgentId: scopeAgentId,
+    requestId: ctx.subagentId,
     ...(params.peerDelegation ? { disableBackgroundShell: true } : {}),
     ...(session.activeWorktree?.worktreePath ? { isolatedWorktree: true } : {}),
     ...(effectiveRole ? { role: effectiveRole } : {}),
@@ -49,7 +51,20 @@ export function createWorkerToolStep(
   const discardAll = () => prefetcher.discardAll();
 
   function executeApproved(tc: ToolCall, args: ToolCall['arguments']) {
-    return deps.tools.execute(speaker.id, params.userId, tc.name, args, toolOptions);
+    const defaultReplyTo =
+      !conv.isGroup && !params.peerDelegation && params.targetUserEntryId && params.targetUserSeq
+        ? resolveCatchUpReplyTarget(deps.db, conv.id, params.targetUserEntryId, params.targetUserSeq, {
+            currentRequestId: ctx.subagentId,
+            originRequestIds: params.originRequestIds,
+          })
+        : undefined;
+    return deps.tools.execute(
+      speaker.id,
+      params.userId,
+      tc.name,
+      args,
+      defaultReplyTo ? { ...toolOptions, defaultReplyTo } : toolOptions,
+    );
   }
 
   function prefetch(tc: ToolCall) {

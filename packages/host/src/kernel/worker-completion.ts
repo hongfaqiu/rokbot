@@ -49,7 +49,7 @@ interface WorkerReport {
   targetUserEntryId?: string;
   targetUserSeq?: number;
   targetUserPrompt?: string;
-  originRequestId?: string;
+  originRequestIds?: string[];
 }
 
 interface PendingWakeupBuffer {
@@ -86,7 +86,7 @@ interface WorkerCompletionDeps {
   runHiddenTurn: (agentId: string, userId: string, prompt: string, opts: {
     role: 'parent'; contextNotice: boolean; groupSpeakerIds?: string[];
     requireVisibleReply?: boolean; targetUserEntryId?: string; targetUserSeq?: number;
-    originRequestId?: string; originSubagentIds?: string[];
+    originRequestIds?: string[]; originSubagentIds?: string[];
     sourceActivityIds?: string[];
   }) => Promise<void>;
 }
@@ -217,14 +217,16 @@ export class WorkerCompletion {
       .map((item) => item.activityItemId)
       .filter((id): id is string => Boolean(id));
     const originSubagentIds = items.map((item) => item.subagentId).filter(Boolean);
-    const originRequestId = targetItem?.originRequestId ?? items.find((item) => item.originRequestId)?.originRequestId;
+    const originRequestIds = [
+      ...new Set(items.flatMap((item) => item.originRequestIds ?? [])),
+    ].slice(-16);
     void this.deps.runHiddenTurn(convId, ownerId, wakePrompt, {
       role: 'parent',
       contextNotice: true,
       ...(targetItem ? { requireVisibleReply: true } : {}),
       ...(targetItem?.targetUserEntryId ? { targetUserEntryId: targetItem.targetUserEntryId } : {}),
       ...(targetItem?.targetUserSeq ? { targetUserSeq: targetItem.targetUserSeq } : {}),
-      ...(originRequestId ? { originRequestId } : {}),
+      ...(originRequestIds.length > 0 ? { originRequestIds } : {}),
       ...(originSubagentIds.length > 0 ? { originSubagentIds } : {}),
       ...(groupSpeakerIds ? { groupSpeakerIds } : {}),
       ...(sourceActivityIds.length > 0 ? { sourceActivityIds } : {}),
@@ -441,7 +443,7 @@ export class WorkerCompletion {
         ...(record.targetUserEntryId ? { targetUserEntryId: record.targetUserEntryId } : {}),
         ...(record.targetUserSeq ? { targetUserSeq: record.targetUserSeq } : {}),
         ...(record.targetUserPrompt ? { targetUserPrompt: record.targetUserPrompt } : {}),
-        ...(record.originRequestId ? { originRequestId: record.originRequestId } : {}),
+        ...(record.originRequestIds?.length ? { originRequestIds: record.originRequestIds } : {}),
       };
 
       if (record.peerDelegation) {
@@ -519,7 +521,7 @@ export class WorkerCompletion {
           `The user is STILL waiting for a direct answer${requiredItem.targetUserPrompt ? ` to "${requiredItem.targetUserPrompt.slice(0, 120)}"` : ''} (no final reply was delivered before hand-off). You MUST deliver a clear, helpful first-person reply now — NEVER stay silent or output NO_REPLY.`,
           ...(requiredItem.targetUserEntryId
             ? [
-                `If newer conversation messages arrived after entry "${requiredItem.targetUserEntryId}", quote that original message at most once (via SendToUser(replyTo: "${requiredItem.targetUserEntryId}") or a brief \`> quote\`) — do NOT repeat \`replyTo\` or quotes on consecutive updates.`,
+                'Reply naturally like a real person: if newer messages arrived in between, the host automatically attaches a single quote on your first reply — do NOT add manual `> quote` blocks or repeat `replyTo` on follow-up updates.',
               ]
             : []),
         ].join('\n')

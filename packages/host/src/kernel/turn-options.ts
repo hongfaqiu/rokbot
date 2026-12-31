@@ -30,8 +30,8 @@ export interface TurnOptions {
   targetUserSeq?: number;
   /** Transcript entry ID of the triggering user message (used for delayed/catch-up replyTo attribution). */
   targetUserEntryId?: string;
-  /** Request ID of the main turn that originated a background hand-off (so its own opening prose isn't treated as intervening). */
-  originRequestId?: string;
+  /** Request IDs of ancestor turns that handed off to background (so their own opening prose isn't treated as intervening). */
+  originRequestIds?: string[];
   /** Subagent IDs whose completion triggered this wake turn (so their own emitted messages aren't treated as intervening). */
   originSubagentIds?: string[];
   /** Handed-off or catch-up turn that MUST deliver a visible user-facing reply (NO_REPLY forbidden). */

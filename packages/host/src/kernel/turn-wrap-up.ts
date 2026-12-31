@@ -109,6 +109,7 @@ export async function runMaxStepsWrapUp(deps: WrapUpDeps, params: {
     }
     streamSseDirty = false;
   };
+  const wrapUpReplyTo = params.defaultReplyTo || undefined;
   const emitWrapUpStreamingUpdate = () => {
     if (!textEntryId || textAccum.length === 0) return;
     const nowMs = Date.now();
@@ -120,6 +121,7 @@ export async function runMaxStepsWrapUp(deps: WrapUpDeps, params: {
       requestId,
       ...(params.regeneratedFromEntryId ? { regeneratedFromEntryId: params.regeneratedFromEntryId } : {}),
       ...(author ? { author } : {}),
+      ...(wrapUpReplyTo && wrapUpReplyTo !== textEntryId ? { replyTo: wrapUpReplyTo } : {}),
       message: { type: 'text' as const, content: textAccum },
       timestampMs: textTs ?? nowMs,
     };
@@ -183,6 +185,7 @@ export async function runMaxStepsWrapUp(deps: WrapUpDeps, params: {
         requestId,
         ...(params.regeneratedFromEntryId ? { regeneratedFromEntryId: params.regeneratedFromEntryId } : {}),
         ...(author ? { author } : {}),
+        ...(wrapUpReplyTo && wrapUpReplyTo !== textEntryId ? { replyTo: wrapUpReplyTo } : {}),
         message: { type: 'text', content: textAccum },
         timestampMs: textTs,
       });
@@ -445,6 +448,7 @@ export async function runMaxStepsWrapUp(deps: WrapUpDeps, params: {
           requestId,
           ...(params.regeneratedFromEntryId ? { regeneratedFromEntryId: params.regeneratedFromEntryId } : {}),
           ...(author ? { author } : {}),
+          ...(wrapUpReplyTo && wrapUpReplyTo !== textEntryId ? { replyTo: wrapUpReplyTo } : {}),
           message: { type: 'text', content },
           timestampMs: textTs ?? Date.now(),
         });
@@ -498,6 +502,7 @@ export async function runMaxStepsWrapUp(deps: WrapUpDeps, params: {
             streaming: false,
             requestId,
             ...(author ? { author } : {}),
+            ...(wrapUpReplyTo && wrapUpReplyTo !== textEntryId ? { replyTo: wrapUpReplyTo } : {}),
             message: { type: 'text', content: stripLeadingBlankOrInvisible(textAccum).trim() },
             timestampMs: textTs ?? Date.now(),
           });

@@ -50,7 +50,7 @@ export interface SubagentRecord {
   targetUserEntryId?: string;
   targetUserSeq?: number;
   targetUserPrompt?: string;
-  originRequestId?: string;
+  originRequestIds?: string[];
 }
 
 export interface SubagentOutcome {
@@ -86,7 +86,7 @@ export interface SubagentRegisterParams {
   targetUserEntryId?: string;
   targetUserSeq?: number;
   targetUserPrompt?: string;
-  originRequestId?: string;
+  originRequestIds?: string[];
 }
 
 export type SubagentExecutor = (ctx: SubagentExecutionContext) => Promise<{
@@ -136,7 +136,7 @@ export class SubagentRuntime {
       ...(params.targetUserEntryId ? { targetUserEntryId: params.targetUserEntryId } : {}),
       ...(params.targetUserSeq ? { targetUserSeq: params.targetUserSeq } : {}),
       ...(params.targetUserPrompt ? { targetUserPrompt: params.targetUserPrompt } : {}),
-      ...(params.originRequestId ? { originRequestId: params.originRequestId } : {}),
+      ...(params.originRequestIds?.length ? { originRequestIds: params.originRequestIds } : {}),
     };
 
     this.registry.set(id, record);

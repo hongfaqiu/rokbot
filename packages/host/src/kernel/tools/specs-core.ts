@@ -786,7 +786,11 @@ export const CORE_KERNEL_TOOL_SPECS: ToolSpec[] = [
       type: 'object',
       properties: {
         content: { type: 'string' },
-        replyTo: { type: 'string', description: 'Entry ID to quote.' },
+        replyTo: {
+          type: 'string',
+          description:
+            'Optional entry ID to quote — use sparingly like a human only when replying across newer messages to an earlier one; omit for immediate or consecutive replies.',
+        },
         end_turn: { type: 'boolean' },
         reason: {
           type: 'string',

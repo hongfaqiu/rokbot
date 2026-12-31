@@ -754,7 +754,7 @@ export class AgentKernel {
       recoveredEntries?: PendingWorkEntry[]; contextNotice?: boolean; backgroundJobId?: string;
       automationRun?: AutomationRunContext; approvalExpiredFallback?: boolean;
       targetUserSeq?: number; targetUserEntryId?: string;
-      originRequestId?: string; originSubagentIds?: string[];
+      originRequestIds?: string[]; originSubagentIds?: string[];
       requireVisibleReply?: boolean;
       sourceActivityIds?: string[];
     } = {},

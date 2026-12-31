@@ -109,6 +109,7 @@ export async function runTurn(
     requestId,
     steeredEntryIds: [],
     ...(turnOpts?.targetUserSeq ? { targetUserSeq: turnOpts.targetUserSeq } : {}),
+    ...(turnOpts?.role === 'automation' || turnOpts?.proactiveTurn ? { proactive: true } : {}),
     timestampMs: turnStart,
   });
   const turnStartSeq = typeof startedEntry.seq === 'number' ? startedEntry.seq : 0;

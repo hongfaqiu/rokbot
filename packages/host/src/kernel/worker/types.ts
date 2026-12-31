@@ -91,7 +91,7 @@ export interface WorkerParams {
   targetUserEntryId?: string;
   targetUserSeq?: number;
   targetUserPrompt?: string;
-  originRequestId?: string;
+  originRequestIds?: string[];
   /** Seamless main-turn hand-off state (preserves messages, tools, route, and warm KV cache prefix). */
   handoff?: {
     messages: ChatMessage[];
