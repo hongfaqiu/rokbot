@@ -54,7 +54,68 @@ describe('Plugin UI asset ticket rewriting', () => {
 
   it('resolves sub-directory assets against the plugin UI mount and preserves query strings', () => {
     const out = rewritePluginUiHtmlWithTicket('<script src="js/main.js?v=2"></script>', 'p', 'T');
-    expect(out).toContain('src="/plugin-ui/p/js/main.js?v=2&ticket=T"');
+    expect(out).toContain('src="/plugin-ui/p/js/main.js?v=2&amp;ticket=T"');
+  });
+
+  it('never appends the ticket outside the plugin mount (root-relative, traversal, protocol-relative)', () => {
+    const html = [
+      '<script src="/api/secret.js"></script>',
+      '<script src="/plugin-ui/other-plugin/app.js"></script>',
+      '<script src="../other-plugin/app.js"></script>',
+      '<script src="..\\..\\etc\\passwd"></script>',
+      '<a href="\\\\evil.com\\x.js">x</a>',
+      '<img src="//evil.com/x.png">',
+    ].join('');
+    const out = rewritePluginUiHtmlWithTicket(html, 'p', 'T');
+    expect(out).toBe(html);
+    expect(out).not.toContain('ticket=T');
+  });
+
+  it('preserves fragments and the original quote delimiter', () => {
+    const out = rewritePluginUiHtmlWithTicket("<link href='./app.css#frag'><script src='./app.js'></script>", 'p', 'T');
+    expect(out).toContain("href='/plugin-ui/p/app.css?ticket=T#frag'");
+    expect(out).toContain("src='/plugin-ui/p/app.js?ticket=T'");
+  });
+
+  it('round-trips &amp; in query strings instead of mangling multi-param URLs', () => {
+    const out = rewritePluginUiHtmlWithTicket('<link href="./app.css?a=1&amp;b=2" />', 'p', 'T');
+    expect(out).toContain('href="/plugin-ui/p/app.css?a=1&amp;b=2&amp;ticket=T"');
+  });
+
+  it('leaves inline <script>/<style> bodies untouched (raw text) but rewrites the opening tag', () => {
+    const html =
+      '<script src="./app.js"></script>' +
+      '<script>const s = "<img src=\'foo.png\'>"; const t = "<a href=\'./x.css\'>";</script>' +
+      '<style>.a { background: url("./bg.png"); }</style>';
+    const out = rewritePluginUiHtmlWithTicket(html, 'p', 'T');
+    expect(out).toContain('src="/plugin-ui/p/app.js?ticket=T"');
+    expect(out).toContain('const s = "<img src=\'foo.png\'>"; const t = "<a href=\'./x.css\'>";');
+    expect(out).toContain('.a { background: url("./bg.png"); }');
+  });
+
+  it('resolves relative references of a nested page against its own directory', () => {
+    const out = rewritePluginUiHtmlWithTicket(
+      '<script src="./helper.js"></script><a href="../index.html">up</a>',
+      'p',
+      'T',
+      { baseDir: '/plugin-ui/p/sub/' },
+    );
+    expect(out).toContain('src="/plugin-ui/p/sub/helper.js?ticket=T"');
+    expect(out).toContain('href="/plugin-ui/p/index.html?ticket=T"');
+  });
+
+  it('ignores a baseDir outside the plugin mount', () => {
+    const out = rewritePluginUiHtmlWithTicket('<script src="./a.js"></script>', 'p', 'T', {
+      baseDir: '/plugin-ui/other/',
+    });
+    expect(out).toContain('src="/plugin-ui/p/a.js?ticket=T"');
+  });
+
+  it('does not rewrite anything after an unterminated <script> open tag', () => {
+    const html = '<script src="./a.js"></script><script>const s = \'<img src="./b.png">\';';
+    const out = rewritePluginUiHtmlWithTicket(html, 'p', 'T');
+    expect(out).toContain('src="/plugin-ui/p/a.js?ticket=T"');
+    expect(out).toContain('const s = \'<img src="./b.png">\';');
   });
 });
 
@@ -127,6 +188,30 @@ describe('Plugin UI HTML served with ticket-bearing assets', () => {
     );
     expect(assetOut.statusCode()).toBe(200);
     expect(assetOut.bodyText()).toContain('console.log(1)');
+  });
+
+  it('resolves ./helper.js in a nested page relative to that page directory', async () => {
+    const engine = installDemoPlugin();
+    const dir = pluginInstallDir(db.dataDir, 'demo-ticket-ui');
+    fs.mkdirSync(path.join(dir, 'ui', 'sub'), { recursive: true });
+    fs.writeFileSync(
+      path.join(dir, 'ui', 'sub', 'page.html'),
+      '<!doctype html><html><body><script src="./helper.js"></script><a href="../index.html">up</a></body></html>',
+    );
+    fs.writeFileSync(path.join(dir, 'ui', 'sub', 'helper.js'), 'window.helper = 1');
+    const ticket = engine.issueUiTicket('demo-ticket-ui', 'alice').ticket;
+    const req = { method: 'GET', headers: {} } as IncomingMessage;
+    const out = createMockRes();
+    await handlePluginRoutes(
+      req,
+      out.res,
+      new URL(`http://127.0.0.1/plugin-ui/demo-ticket-ui/sub/page.html?ticket=${ticket}`),
+      null,
+      { db, bus: {} as never, cuaRelay: {} as never },
+    );
+    expect(out.statusCode()).toBe(200);
+    expect(out.bodyText()).toContain(`/plugin-ui/demo-ticket-ui/sub/helper.js?ticket=${ticket}`);
+    expect(out.bodyText()).toContain(`/plugin-ui/demo-ticket-ui/index.html?ticket=${ticket}`);
   });
 
   it('does not leak a ticket into HTML for unauthenticated callers without a valid ticket', async () => {

@@ -95,6 +95,7 @@ function maybeRewritePluginHtml(
   ticket: string | null,
   auth: AuthContext | null,
   engine: ReturnType<typeof getPluginEngine>,
+  baseDir?: string,
 ): string | Buffer {
   const lower = contentType.toLowerCase();
   if (!lower.includes('html') && !lower.includes('xhtml')) return data;
@@ -107,7 +108,7 @@ function maybeRewritePluginHtml(
       return data;
     }
   }
-  return rewritePluginUiHtmlWithTicket(data.toString('utf8'), pluginId, effectiveTicket);
+  return rewritePluginUiHtmlWithTicket(data.toString('utf8'), pluginId, effectiveTicket, { baseDir });
 }
 
 function sendSandboxedHtml(res: ServerResponse, html: string, csp: string): void {
@@ -217,9 +218,13 @@ export async function handlePluginRoutes(
       assetHeaders['Content-Security-Policy'] = "sandbox; default-src 'none'";
     }
     res.writeHead(200, assetHeaders);
+    // Relative references inside a nested page (`sub/page.html`) resolve against its own directory.
+    const assetBaseDir = `/plugin-ui/${encodeURIComponent(pluginId)}/${
+      assetPath.includes('/') ? assetPath.slice(0, assetPath.lastIndexOf('/') + 1) : ''
+    }`;
     res.end(
       lowerCt.includes('html') || lowerCt.includes('xhtml')
-        ? maybeRewritePluginHtml(asset.data, asset.contentType, pluginId, ticketOk ? ticket : null, auth, engine)
+        ? maybeRewritePluginHtml(asset.data, asset.contentType, pluginId, ticketOk ? ticket : null, auth, engine, assetBaseDir)
         : asset.data,
     );
     return true;
