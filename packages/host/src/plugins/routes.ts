@@ -28,6 +28,7 @@ import {
 } from '../kernel/scheduler/automations.js';
 import { ensurePluginScheduleTrigger } from './declarative-schedule.js';
 import { readInstalledPluginStaticAsset, validateRegistryUrl, type RemotePluginBundle } from './hot-plug.js';
+import { rewritePluginUiHtmlWithTicket } from './ui-html-rewrite.js';
 import type { PluginStateScope } from './state-store.js';
 import {
   canPluginReadSchedules,
@@ -87,6 +88,28 @@ function buildDiskPluginHtmlCsp(pluginId: string, url: URL, req: IncomingMessage
   );
 }
 
+function maybeRewritePluginHtml(
+  data: Buffer,
+  contentType: string,
+  pluginId: string,
+  ticket: string | null,
+  auth: AuthContext | null,
+  engine: ReturnType<typeof getPluginEngine>,
+): string | Buffer {
+  const lower = contentType.toLowerCase();
+  if (!lower.includes('html') && !lower.includes('xhtml')) return data;
+  let effectiveTicket = ticket;
+  if (!effectiveTicket) {
+    if (!auth) return data;
+    try {
+      effectiveTicket = engine.issueUiTicket(pluginId, auth.user.id).ticket;
+    } catch {
+      return data;
+    }
+  }
+  return rewritePluginUiHtmlWithTicket(data.toString('utf8'), pluginId, effectiveTicket);
+}
+
 function sendSandboxedHtml(res: ServerResponse, html: string, csp: string): void {
   res.writeHead(200, {
     'Content-Type': 'text/html; charset=utf-8',
@@ -144,7 +167,9 @@ export async function handlePluginRoutes(
         'X-Content-Type-Options': 'nosniff',
         'Content-Security-Policy': buildDiskPluginHtmlCsp(pluginId, url, req),
       });
-      res.end(diskEntry.data);
+      // Sandboxed iframes (opaque origin) can't authenticate relative asset requests (./app.js),
+      // so hand them a ticket-bearing copy of the HTML.
+      res.end(maybeRewritePluginHtml(diskEntry.data, diskEntry.contentType, pluginId, ticketOk ? ticket : null, auth, engine));
       return true;
     }
     const { html, csp } = engine.renderPluginUiHtml(pluginId, theme);
@@ -192,7 +217,11 @@ export async function handlePluginRoutes(
       assetHeaders['Content-Security-Policy'] = "sandbox; default-src 'none'";
     }
     res.writeHead(200, assetHeaders);
-    res.end(asset.data);
+    res.end(
+      lowerCt.includes('html') || lowerCt.includes('xhtml')
+        ? maybeRewritePluginHtml(asset.data, asset.contentType, pluginId, ticketOk ? ticket : null, auth, engine)
+        : asset.data,
+    );
     return true;
   }
 
