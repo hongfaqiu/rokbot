@@ -169,7 +169,8 @@ export class PendingWorkLedger {
   public readonly bootId: string;
   private readonly entries = new Map<string, PendingWorkEntry>();
   private readonly mirrorPath: string | null;
-  private admissionSnapshot?: PendingWorkFileState;
+  private pendingMirrorSnapshot?: PendingWorkFileState;
+  private mirrorGeneration = 0;
   private mirrorTask?: Promise<void>;
   private previousHeartbeatAtMs?: number;
   private heartbeatAtMs?: number;
@@ -228,30 +229,43 @@ export class PendingWorkLedger {
   }
 
   private writeMirror(payload: PendingWorkFileState): void {
-    this.admissionSnapshot = undefined;
-    if (this.mirrorPath) {
+    if (!this.mirrorPath) return;
+    this.mirrorGeneration += 1;
+    if (this.shuttingDown) {
+      this.pendingMirrorSnapshot = undefined;
       try {
         atomicWriteJsonSync(this.mirrorPath, payload);
       } catch {
-        // best-effort atomic mirror flush
+        // best-effort atomic mirror flush during shutdown
+      }
+      return;
+    }
+    this.pendingMirrorSnapshot = payload;
+    this.mirrorTask ??= this.publishMirrorLoop(this.mirrorPath);
+  }
+
+  // Recovery reads the committed SQLite ledger. Keep at most one mirror write
+  // in flight and coalesce rapid updates off the main event loop.
+  private async publishMirrorLoop(mirrorPath: string): Promise<void> {
+    try {
+      while (this.pendingMirrorSnapshot) {
+        const snapshot = this.pendingMirrorSnapshot;
+        const gen = this.mirrorGeneration;
+        this.pendingMirrorSnapshot = undefined;
+        await publishJsonSnapshot(mirrorPath, snapshot, () => this.mirrorGeneration === gen).catch(() => {});
+      }
+    } finally {
+      this.mirrorTask = undefined;
+      if (this.pendingMirrorSnapshot && !this.shuttingDown) {
+        this.mirrorTask = this.publishMirrorLoop(mirrorPath);
       }
     }
   }
 
-  // Recovery reads the committed SQLite ledger. Keep at most one mirror write
-  // in flight and one replacement, even when many prompts arrive together.
-  private async publishAdmissions(mirrorPath: string): Promise<void> {
-    while (this.admissionSnapshot) {
-      const snapshot = this.admissionSnapshot;
-      const current = () => this.admissionSnapshot === snapshot;
-      await publishJsonSnapshot(mirrorPath, snapshot, current).catch(() => {});
-      if (current()) this.admissionSnapshot = undefined;
-    }
-    this.mirrorTask = undefined;
-  }
-
   async drainMirror(): Promise<void> {
-    await this.mirrorTask;
+    while (this.mirrorTask) {
+      await this.mirrorTask;
+    }
   }
 
   heartbeat(now = Date.now()): void {
@@ -284,10 +298,7 @@ export class PendingWorkLedger {
       key,
       commit: () => {
         this.entries.set(key, entry);
-        if (this.mirrorPath) {
-          this.admissionSnapshot = payload;
-          this.mirrorTask ??= this.publishAdmissions(this.mirrorPath);
-        }
+        this.writeMirror(payload);
       },
     };
   }

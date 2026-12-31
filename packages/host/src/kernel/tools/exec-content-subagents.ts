@@ -370,21 +370,32 @@ export async function execContentSubagentsTool(
             .map((t) => t.name),
         );
         const syncedItems = items.filter((it) => it.workspaceSynced);
-        const hasPdfMagicAt = (filePath?: string): boolean => {
+        const hasPdfMagicAt = async (filePath?: string): Promise<boolean> => {
           if (!filePath) return false;
           try {
+            const st = await fs.promises.lstat(filePath);
+            if (!st.isFile()) return false;
             const head = Buffer.alloc(5);
-            const fd = fs.openSync(filePath, 'r');
+            const fh = await fs.promises.open(
+              filePath,
+              fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW ?? 0) | (fs.constants.O_NONBLOCK ?? 0),
+            );
             try {
-              return fs.readSync(fd, head, 0, 5, 0) === 5 && head.toString('latin1') === '%PDF-';
+              const opened = await fh.stat();
+              if (!opened.isFile()) return false;
+              const { bytesRead } = await fh.read(head, 0, 5, 0);
+              return bytesRead === 5 && head.toString('latin1') === '%PDF-';
             } finally {
-              fs.closeSync(fd);
+              await fh.close().catch(() => {});
             }
           } catch {
             return false;
           }
         };
-        const pdfMagicSet = new Set(items.filter((it) => hasPdfMagicAt(it.path)).map((it) => it.path));
+        const pdfMatches = await Promise.all(
+          items.map(async (it) => ((await hasPdfMagicAt(it.path)) ? it.path : undefined)),
+        );
+        const pdfMagicSet = new Set(pdfMatches.filter((p): p is string => Boolean(p)));
         const isItemRichDoc = (it: { fileName: string; path?: string }) =>
           isRichDocumentExtension(it.fileName) || Boolean(it.path && pdfMagicSet.has(it.path));
         const hasSyncedPlainText = syncedItems.some(
@@ -747,14 +758,22 @@ export async function execContentSubagentsTool(
       return { output: { error: 'path outside agent storage' }, isError: true };
     }
     const extLower = path.extname(realPath).toLowerCase();
-    // 5-byte magic header check avoids synchronously loading multi-MB audio/media binaries before rejection.
+    // 5-byte magic header check avoids loading multi-MB audio/media binaries before rejection.
     const headBuf = Buffer.alloc(16);
     let headLen = 0;
-    const probeFd = fs.openSync(realPath, 'r');
+    const probeFh = await fs.promises.open(
+      realPath,
+      fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW ?? 0) | (fs.constants.O_NONBLOCK ?? 0),
+    );
     try {
-      headLen = fs.readSync(probeFd, headBuf, 0, headBuf.length, 0);
+      const opened = await probeFh.stat();
+      if (!opened.isFile()) {
+        return { output: { ok: false, error: 'symlinks and non-regular files are forbidden' }, isError: true };
+      }
+      const { bytesRead } = await probeFh.read(headBuf, 0, headBuf.length, 0);
+      headLen = bytesRead;
     } finally {
-      fs.closeSync(probeFd);
+      await probeFh.close().catch(() => {});
     }
     const probe = headBuf.subarray(0, headLen);
     const isPdfMagic = probe.length >= 5 && probe.subarray(0, 5).toString('latin1') === '%PDF-';
@@ -767,7 +786,7 @@ export async function execContentSubagentsTool(
         isError: true,
       };
     }
-    const buf = fs.readFileSync(realPath);
+    const buf = await fs.promises.readFile(realPath);
     const isBinaryImageMagic =
       (buf.length >= 8 && buf[0] === 0x89 && buf[1] === 0x50 && buf[2] === 0x4e && buf[3] === 0x47) ||
       (buf.length >= 3 && buf[0] === 0xff && buf[1] === 0xd8 && buf[2] === 0xff) ||

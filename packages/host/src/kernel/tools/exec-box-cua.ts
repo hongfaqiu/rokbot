@@ -188,28 +188,38 @@ export async function execBoxCuaTool(
         resolvedLocal.startsWith(agentsRoot + path.sep) ||
         resolvedLocal.startsWith(realAgentsRoot + path.sep);
       if (inCurrentAgentStorage && fs.existsSync(resolvedLocal)) {
-        const lst = fs.lstatSync(resolvedLocal);
+        const lst = await fs.promises.lstat(resolvedLocal);
         if (lst.isSymbolicLink() || !lst.isFile()) {
           return { output: { error: 'symlinks and non-regular files are forbidden in send_file' }, isError: true };
         }
-        const realLocal = fs.realpathSync(resolvedLocal);
+        const realLocal = await fs.promises.realpath(resolvedLocal);
         if (!realLocal.startsWith(realAgentStorageRoot + path.sep)) {
           return { output: { error: 'resolved path escapes current agent storage' }, isError: true };
         }
-        const stat = fs.statSync(resolvedLocal);
+        const stat = await fs.promises.stat(resolvedLocal);
+        if (!stat.isFile()) {
+          return { output: { error: 'symlinks and non-regular files are forbidden in send_file' }, isError: true };
+        }
         sizeBytes = stat.size;
-        fs.copyFileSync(resolvedLocal, absPath);
+        await fs.promises.copyFile(resolvedLocal, absPath);
         const hash = createHash('sha256');
         const buf = Buffer.allocUnsafe(1024 * 1024);
-        const fd = fs.openSync(absPath, 'r');
+        const fh = await fs.promises.open(
+          absPath,
+          fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW ?? 0) | (fs.constants.O_NONBLOCK ?? 0),
+        );
         try {
+          const opened = await fh.stat();
+          if (!opened.isFile()) {
+            return { output: { error: 'symlinks and non-regular files are forbidden in send_file' }, isError: true };
+          }
           while (true) {
-            const n = fs.readSync(fd, buf, 0, buf.length, null);
-            if (n <= 0) break;
-            hash.update(n === buf.length ? buf : buf.subarray(0, n));
+            const { bytesRead } = await fh.read(buf, 0, buf.length, null);
+            if (bytesRead <= 0) break;
+            hash.update(bytesRead === buf.length ? buf : buf.subarray(0, bytesRead));
           }
         } finally {
-          fs.closeSync(fd);
+          await fh.close().catch(() => {});
         }
         fileSha256 = hash.digest('hex');
       } else if (inAnyAgentStorage) {
@@ -224,7 +234,7 @@ export async function execBoxCuaTool(
         }
         const readForSend = await runner.withBoxClientRetry(boxAgentId, userId, async (client) => {
           const hash = createHash('sha256');
-          const fd = fs.openSync(absPath, 'w');
+          const fh = await fs.promises.open(absPath, 'w');
           let offset = 0;
           let totalRead = 0;
           try {
@@ -232,7 +242,7 @@ export async function execBoxCuaTool(
               const res = await client.readFileChunk(rawPath, offset, 1048576);
               const chunk = Buffer.from(res.data ?? '', 'base64');
               if (chunk.length > 0) {
-                fs.writeSync(fd, chunk, 0, chunk.length, offset);
+                await fh.write(chunk, 0, chunk.length, offset);
                 hash.update(chunk);
                 totalRead += chunk.length;
                 offset += chunk.length;
@@ -242,15 +252,15 @@ export async function execBoxCuaTool(
               }
             }
           } catch (err) {
-            fs.closeSync(fd);
-            fs.rmSync(absPath, { force: true });
+            await fh.close().catch(() => {});
+            await fs.promises.rm(absPath, { force: true }).catch(() => {});
             throw err;
           }
-          fs.closeSync(fd);
+          await fh.close().catch(() => {});
           return { sizeBytes: totalRead, sha256: hash.digest('hex') };
         });
         if (readForSend.missing) {
-          fs.rmSync(absPath, { force: true });
+          await fs.promises.rm(absPath, { force: true }).catch(() => {});
           return { output: { error: BOX_UNCONFIGURED_MSG }, isError: true };
         }
         sizeBytes = readForSend.value.sizeBytes;
@@ -258,8 +268,8 @@ export async function execBoxCuaTool(
       }
 
       if (mime.startsWith('image/') && sizeBytes <= inlineImagePreviewLimit) {
-        const fileBuf = fs.readFileSync(absPath);
-        fs.rmSync(absPath, { force: true });
+        const fileBuf = await fs.promises.readFile(absPath);
+        await fs.promises.rm(absPath, { force: true }).catch(() => {});
         const dims = readImageDimensions(fileBuf);
         const width = dims?.width ?? 0;
         const height = dims?.height ?? 0;
