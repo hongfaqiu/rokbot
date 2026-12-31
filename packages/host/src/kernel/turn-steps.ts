@@ -1003,6 +1003,7 @@ export async function runTurnSteps(deps: TurnStepsDeps, params: TurnSteps) {
               agentId: convId,
               entries: bgPlan.toArchive as unknown as SummarizableEntry[],
               ...(bgPlan.priorSummary ? { priorSummary: bgPlan.priorSummary } : {}),
+              ...(bgPlan.priorAnchored ? { priorAnchored: bgPlan.priorAnchored } : {}),
               estimatedTokens: plan.estimatedTokens,
               summaryThresholdTokens: thresholdTokens,
               warmPrefix: deps.buildWarmCompactionPrefix(convId),

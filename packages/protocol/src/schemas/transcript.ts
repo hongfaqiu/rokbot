@@ -341,10 +341,19 @@ export const SubagentTranscriptEntrySchema = z.object({
 export type SubagentTranscriptEntry = z.infer<typeof SubagentTranscriptEntrySchema>;
 
 // 12. context-compaction (wire)
+export const AnchoredCompactionSummarySchema = z.object({
+  standing: z.array(z.string()).default([]),
+  decisions: z.array(z.string()).default([]),
+  facts: z.array(z.string()).default([]),
+  recent: z.string().default(''),
+});
+export type AnchoredCompactionSummary = z.infer<typeof AnchoredCompactionSummarySchema>;
+
 export const ContextCompactionTranscriptEntrySchema = z.object({
   ...BaseTranscriptFields,
   kind: z.literal('context-compaction'),
   summary: z.string().optional(),
+  anchoredSummary: AnchoredCompactionSummarySchema.optional(),
   compactedEntriesCount: z.number().int().nonnegative().optional(),
   tokensBefore: z.number().int().nonnegative().optional(),
   tokensAfter: z.number().int().nonnegative().optional(),

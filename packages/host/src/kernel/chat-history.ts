@@ -14,6 +14,7 @@ import {
   CORE_ALWAYS_ON_TOOLS,
   formatDegradedHistoricalToolCall,
   estimateChatMessagesSize,
+  formatCompactionSummaryForInjection,
   formatDeferredToolCatalog,
   formatGoalRuntimeSection,
   pairToolResults,
@@ -984,8 +985,9 @@ export class ChatHistory {
     // Load latest unbranched compaction summary directly so it is never pushed out of a fixed tail window,
     // and retain active unbranched entries after `compactedThroughSeq` (never silently dropping retained turns).
     const canSearchTranscripts = allPermittedForPrompt.some((t) => t.name === 'search_transcripts');
-    const inlineSummary = Boolean(latestCmp?.summary && latestCmp.inlineSummary && !opts?.voiceCallMode);
-    if (latestCmp?.summary) {
+    const injectedSummary = latestCmp ? formatCompactionSummaryForInjection(latestCmp).trim() : '';
+    const inlineSummary = Boolean(injectedSummary && latestCmp?.inlineSummary && !opts?.voiceCallMode);
+    if (injectedSummary && latestCmp) {
       const searchHint = canSearchTranscripts
         ? 'Earlier turns before this summary are searchable via `search_transcripts`.\n'
         : '';
@@ -994,8 +996,8 @@ export class ChatHistory {
           ? `Prior conversation summary (as of ${formatLocalTimestamp(latestCmp.timestampMs, userTz)} (${userTz})):\n${searchHint}`
           : `Prior conversation summary:\n${searchHint}`;
       msgs.push(inlineSummary
-        ? overflowSummaryMessage(latestCmp.summary)
-        : { role: 'system', content: `${cmpHeader}${latestCmp.summary}` });
+        ? overflowSummaryMessage(injectedSummary)
+        : { role: 'system', content: `${cmpHeader}${injectedSummary}` });
     }
     if (opts?.voiceSession) {
       opts.voiceSession.lastRuntimeDigest = assembled.runtimeContext.digest;

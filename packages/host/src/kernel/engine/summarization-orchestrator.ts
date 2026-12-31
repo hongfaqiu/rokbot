@@ -12,20 +12,29 @@
  */
 
 import { createHash } from 'node:crypto';
+import type { AnchoredCompactionSummary } from '@rokbot/protocol';
 import type { ChatMessage, ToolSpec } from '../providers/types.js';
 import { truncateUtf16Safe } from '../../util/text-safe.js';
+import {
+  buildAnchoredFallbackResult,
+  formatAnchoredPriorForPrompt,
+  mergeCompactionOutput,
+} from './anchored-summary.js';
 
 export const STRUCTURED_SUMMARY_SYSTEM_PROMPT = [
-  'Summarize the conversation below into a lossless, structured 7-section handoff note so work can continue seamlessly without losing any exact details.',
-  'Include all 7 headings in order (write "None" under a section only when genuinely empty):',
-  '1. ## Standing User Rules & Preferences',
-  '2. ## Agreed Decisions & Rejected Options',
-  '3. ## Exact Facts, Accounts, Paths & IDs',
+  'Summarize the conversation below into a lossless, structured 7-section handoff note using Anchored Iterative Summarization so work can continue seamlessly without losing any exact details.',
+  'The 7 sections are:',
+  '1. ## Standing User Rules & Preferences (`standing`)',
+  '2. ## Agreed Decisions & Rejected Options (`decisions`)',
+  '3. ## Exact Facts, Accounts, Paths & IDs (`facts`)',
   '4. ## Recent Dated State & Open Tasks',
   '5. ## Key User Requests',
   '6. ## Work Done & Deliverables',
   '7. ## Current Work & Next Step',
-  "Sections 1–3 (Standing Rules, Agreed Decisions, Exact Facts) are cumulative: carry forward everything still valid from the previous handoff note, then add what's new. Only drop an item if the conversation explicitly superseded it.",
+  'Sections 1–3 (Standing Rules, Agreed Decisions, Exact Facts) are cumulative: when a previous anchored handoff note is provided, the host preserves all existing items automatically—do NOT rewrite unchanged items from scratch. Output ONLY incremental operations (`add`, `supersede`, `drop`) for items newly introduced, explicitly superseded, or retracted; if nothing in Sections 1–3 changed, emit `"ops": []`.',
+  'Output valid JSON only (no surrounding prose) with this exact schema:',
+  '{"ops":[{"op":"add","section":"standing"|"decisions"|"facts","text":"..."},{"op":"supersede","section":"standing"|"decisions"|"facts","target":"S1|D1|F1 or exact prior text","text":"..."},{"op":"drop","section":"standing"|"decisions"|"facts","target":"S1|D1|F1 or exact prior text"}],"recent":"## 4. Recent Dated State & Open Tasks\\n...\\n## 5. Key User Requests\\n...\\n## 6. Work Done & Deliverables\\n...\\n## 7. Current Work & Next Step\\n..."}',
+  'For initial compaction (no prior anchored items) or legacy plain-text prior notes, emit `add` ops for all valid Sections 1–3 items and write fresh Sections 4–7 in `recent` (write "None" under a recent heading only when genuinely empty).',
   'Preserve the user language, exact file paths, IDs, commands, URLs, numbers, and error messages. Never invent details.',
 ].join('\n');
 
@@ -60,6 +69,7 @@ export interface BackgroundSummaryCandidate {
   prefixHash: string;
   entryCount: number;
   summary: string;
+  anchoredSummary?: AnchoredCompactionSummary;
   createdAtMs: number;
 }
 
@@ -76,10 +86,21 @@ export type StreamSummaryFn = (params: {
   warmPrefix?: WarmCompactionPrefix;
 }) => Promise<string>;
 
-export function computeEntriesPrefixHash(entries: SummarizableEntry[], priorSummary?: string): string {
+export function computeEntriesPrefixHash(
+  entries: SummarizableEntry[],
+  priorSummary?: string,
+  priorAnchored?: AnchoredCompactionSummary,
+): string {
   const hash = createHash('sha256');
   const prior = priorSummary?.trim() ?? '';
-  hash.update(prior ? `v2:${entries.length}:${prior.length}:${prior}|` : `v1:${entries.length}:`);
+  const anchoredJson = priorAnchored ? JSON.stringify(priorAnchored) : '';
+  if (anchoredJson) {
+    hash.update(`v3:${entries.length}:${anchoredJson.length}:${anchoredJson}:${prior.length}:${prior}|`);
+  } else if (prior) {
+    hash.update(`v2:${entries.length}:${prior.length}:${prior}|`);
+  } else {
+    hash.update(`v1:${entries.length}:`);
+  }
   for (const e of entries) {
     hash.update(`${e.id ?? ''}:${e.kind}:${e.timestampMs ?? 0}|`);
   }
@@ -140,6 +161,10 @@ export function buildExtractiveFallbackSummary(
   return prior ? `${prior}\n\n${base}` : base;
 }
 
+function buildExtractiveFallbackBody(entries: SummarizableEntry[], tokensBefore?: number): string {
+  return buildExtractiveFallbackSummary(entries, tokensBefore);
+}
+
 export class SummarizationOrchestrator {
   private readonly cachedByAgent = new Map<string, BackgroundSummaryCandidate>();
   private readonly inFlightByAgent = new Map<string, { prefixHash: string; controller: AbortController }>();
@@ -150,11 +175,12 @@ export class SummarizationOrchestrator {
     agentId: string,
     entries: SummarizableEntry[],
     priorSummary?: string,
+    priorAnchored?: AnchoredCompactionSummary,
     allowPriorOnly = false,
   ): string {
     // A room checkpoint goes to every member, including members without
     // access to the original speaker's tools. Legacy rows have no owner.
-    const prior = priorSummary?.trim();
+    const prior = formatAnchoredPriorForPrompt(priorSummary, priorAnchored);
     const entriesText = formatEntriesForSummary(
       this.isGroup?.(agentId)
         ? entries.filter(e => e.kind !== 'tool-call' && e.kind !== 'tool-result')
@@ -170,8 +196,12 @@ export class SummarizationOrchestrator {
       : entriesText;
   }
 
-  computePrefixHash(entries: SummarizableEntry[], priorSummary?: string): string {
-    return computeEntriesPrefixHash(entries, priorSummary);
+  computePrefixHash(
+    entries: SummarizableEntry[],
+    priorSummary?: string,
+    priorAnchored?: AnchoredCompactionSummary,
+  ): string {
+    return computeEntriesPrefixHash(entries, priorSummary, priorAnchored);
   }
 
   /**
@@ -182,6 +212,7 @@ export class SummarizationOrchestrator {
     agentId: string;
     entries: SummarizableEntry[];
     priorSummary?: string;
+    priorAnchored?: AnchoredCompactionSummary;
     estimatedTokens: number;
     summaryThresholdTokens: number;
     streamSummaryFn: StreamSummaryFn;
@@ -193,7 +224,7 @@ export class SummarizationOrchestrator {
     if (params.estimatedTokens < triggerAt) return false;
     if (params.entries.length === 0) return false;
 
-    const prefixHash = computeEntriesPrefixHash(params.entries, params.priorSummary);
+    const prefixHash = computeEntriesPrefixHash(params.entries, params.priorSummary, params.priorAnchored);
     const cached = this.cachedByAgent.get(params.agentId);
     if (cached && cached.prefixHash === prefixHash) return false;
 
@@ -204,7 +235,12 @@ export class SummarizationOrchestrator {
       this.inFlightByAgent.delete(params.agentId);
     }
 
-    const transcriptText = this.formatTranscript(params.agentId, params.entries, params.priorSummary);
+    const transcriptText = this.formatTranscript(
+      params.agentId,
+      params.entries,
+      params.priorSummary,
+      params.priorAnchored,
+    );
     if (!transcriptText) return false;
 
     const controller = new AbortController();
@@ -232,10 +268,17 @@ export class SummarizationOrchestrator {
         }
         const trimmed = raw.trim();
         if (!trimmed) return;
+        const merged = mergeCompactionOutput({
+          rawOutput: trimmed,
+          priorSummary: params.priorSummary,
+          priorAnchored: params.priorAnchored,
+        });
+        if (!merged.summary) return;
         this.cachedByAgent.set(params.agentId, {
           prefixHash,
           entryCount,
-          summary: trimmed,
+          summary: merged.summary,
+          ...(merged.anchoredSummary ? { anchoredSummary: merged.anchoredSummary } : {}),
           createdAtMs: Date.now(),
         });
       })
@@ -276,26 +319,40 @@ export class SummarizationOrchestrator {
     agentId: string;
     entries: SummarizableEntry[];
     priorSummary?: string;
+    priorAnchored?: AnchoredCompactionSummary;
     tokensBefore?: number;
     useLlm: boolean;
     streamSummaryFn?: StreamSummaryFn;
     timeoutMs?: number;
     fallbackSummary?: string;
+    fallbackAnchored?: AnchoredCompactionSummary;
     warmPrefix?: WarmCompactionPrefix;
     onPersisted?: (summary: string, source: 'background_cache' | 'llm' | 'fallback') => void;
-  }): Promise<{ summary: string; source: 'background_cache' | 'llm' | 'fallback'; isSummary: true }> {
-    const prefixHash = computeEntriesPrefixHash(params.entries, params.priorSummary);
+  }): Promise<{
+    summary: string;
+    anchoredSummary?: AnchoredCompactionSummary;
+    source: 'background_cache' | 'llm' | 'fallback';
+    isSummary: true;
+  }> {
+    const prefixHash = computeEntriesPrefixHash(params.entries, params.priorSummary, params.priorAnchored);
     const cached = this.takeValidBackgroundSummary(params.agentId, prefixHash);
     if (cached) {
       params.onPersisted?.(cached.summary, 'background_cache');
-      return { summary: cached.summary, source: 'background_cache', isSummary: true };
+      return {
+        summary: cached.summary,
+        ...(cached.anchoredSummary ? { anchoredSummary: cached.anchoredSummary } : {}),
+        source: 'background_cache',
+        isSummary: true,
+      };
     }
 
-    if (params.useLlm && params.streamSummaryFn && (params.entries.length > 0 || Boolean(params.priorSummary?.trim()))) {
+    const hasPrior = Boolean(params.priorAnchored || params.priorSummary?.trim());
+    if (params.useLlm && params.streamSummaryFn && (params.entries.length > 0 || hasPrior)) {
       const transcriptText = this.formatTranscript(
         params.agentId,
         params.entries,
         params.priorSummary,
+        params.priorAnchored,
         params.entries.length === 0,
       );
       if (transcriptText) {
@@ -310,8 +367,20 @@ export class SummarizationOrchestrator {
           });
           const trimmed = raw.trim();
           if (trimmed) {
-            params.onPersisted?.(trimmed, 'llm');
-            return { summary: trimmed, source: 'llm', isSummary: true };
+            const merged = mergeCompactionOutput({
+              rawOutput: trimmed,
+              priorSummary: params.priorSummary,
+              priorAnchored: params.priorAnchored,
+            });
+            if (merged.summary) {
+              params.onPersisted?.(merged.summary, 'llm');
+              return {
+                summary: merged.summary,
+                ...(merged.anchoredSummary ? { anchoredSummary: merged.anchoredSummary } : {}),
+                source: 'llm',
+                isSummary: true,
+              };
+            }
           }
         } catch {
           // Fall back gracefully when offline or compaction LLM fails.
@@ -319,11 +388,28 @@ export class SummarizationOrchestrator {
       }
     }
 
-    const fallback =
-      params.fallbackSummary ??
-      buildExtractiveFallbackSummary(params.entries, params.tokensBefore, params.priorSummary);
-    params.onPersisted?.(fallback, 'fallback');
-    return { summary: fallback, source: 'fallback', isSummary: true };
+    if (params.fallbackSummary !== undefined) {
+      params.onPersisted?.(params.fallbackSummary, 'fallback');
+      return {
+        summary: params.fallbackSummary,
+        ...(params.fallbackAnchored ? { anchoredSummary: params.fallbackAnchored } : {}),
+        source: 'fallback',
+        isSummary: true,
+      };
+    }
+
+    const fallback = buildAnchoredFallbackResult({
+      extractiveBody: buildExtractiveFallbackBody(params.entries, params.tokensBefore),
+      priorSummary: params.priorSummary,
+      priorAnchored: params.priorAnchored,
+    });
+    params.onPersisted?.(fallback.summary, 'fallback');
+    return {
+      summary: fallback.summary,
+      ...(fallback.anchoredSummary ? { anchoredSummary: fallback.anchoredSummary } : {}),
+      source: 'fallback',
+      isSummary: true,
+    };
   }
 
   abortForAgent(agentId: string): void {

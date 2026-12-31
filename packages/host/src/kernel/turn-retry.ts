@@ -1,4 +1,4 @@
-import type { TolerantTranscriptEntry } from '@rokbot/protocol';
+import type { AnchoredCompactionSummary, TolerantTranscriptEntry } from '@rokbot/protocol';
 import type { EventBus } from '../events/bus.js';
 import type { AgentRecord, HostDatabase } from '../storage/db.js';
 import { uuid } from '../util/ids.js';
@@ -83,6 +83,7 @@ export function createTurnRetries(deps: TurnRetryDeps, params: {
   let lastCompactionSnapshot: {
     previousBoundary: number;
     entries: TolerantTranscriptEntry[];
+    priorAnchored?: AnchoredCompactionSummary;
   } | null = null;
   let skipPerStepCounterReset = false;
   let activeContinuationPair: [ChatMessage, ChatMessage] | null = null;
@@ -123,6 +124,9 @@ export function createTurnRetries(deps: TurnRetryDeps, params: {
             excludeTurnMarkers: true,
           })
         : [];
+    const priorAnchored = lastCompactionSnapshot
+      ? lastCompactionSnapshot.priorAnchored
+      : previousCmp?.anchoredSummary;
     return compactMessagesInPlaceForOverflow({
       agentId: convId,
       messages,
@@ -130,6 +134,7 @@ export function createTurnRetries(deps: TurnRetryDeps, params: {
       summarizer: deps.summarizer,
       useLlm: !deps.isDemoLlmMode(),
       ...(previousCmp?.summary?.trim() ? { priorSummary: previousCmp.summary.trim() } : {}),
+      ...(priorAnchored ? { priorAnchored } : {}),
       streamSummaryFn: (p) => deps.summaries.streamSummaryText({
         ...p, ...(conversation.isGroup ? { botId: speaker.id } : {}),
       }),
@@ -170,11 +175,13 @@ export function createTurnRetries(deps: TurnRetryDeps, params: {
     lastCompactionSnapshot = {
       previousBoundary: compactedThroughSeq,
       entries: activeBeforeCmp.slice(archiveEndIdx),
+      ...(compacted.anchoredSummary ? { priorAnchored: compacted.anchoredSummary } : {}),
     };
     const cmpEntry = deps.db.appendTranscriptEntry(convId, {
       kind: 'context-compaction',
       id: `cmp-${uuid().slice(0, 12)}`,
       summary: compacted.summary,
+      ...(compacted.anchoredSummary ? { anchoredSummary: compacted.anchoredSummary } : {}),
       isSummary: true,
       ...(compacted.retainedTail ? { inlineSummary: true } : {}),
       compactedEntriesCount: compacted.compactedCount,

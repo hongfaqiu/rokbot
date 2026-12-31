@@ -1,7 +1,17 @@
-import type { CompactionDefaults, ContextMode, TolerantTranscriptEntry } from '@rokbot/protocol';
+import type {
+  AnchoredCompactionSummary,
+  CompactionDefaults,
+  ContextMode,
+  TolerantTranscriptEntry,
+} from '@rokbot/protocol';
 import type { EventBus } from '../events/bus.js';
 import type { HostDatabase } from '../storage/db.js';
 import { uuid } from '../util/ids.js';
+import {
+  buildAnchoredFallbackResult,
+  parseAnchoredSummaryFromMarkdown,
+  renderAnchoredSummary,
+} from './engine/anchored-summary.js';
 import type { SummarizableEntry, SummarizationOrchestrator, WarmCompactionPrefix } from './engine/summarization-orchestrator.js';
 import type { ChatMessage } from './providers/types.js';
 import type { ResolvedCandidate } from './router.js';
@@ -92,6 +102,7 @@ export interface AutoCompactionPlan {
   toArchive: TolerantTranscriptEntry[];
   compactedThroughSeq: number;
   priorSummary?: string;
+  priorAnchored?: AnchoredCompactionSummary;
 }
 
 /**
@@ -109,27 +120,47 @@ export function prepareAutoCompactionPlan(
     excludeTurnMarkers: true,
   });
   const priorSummary = latest?.summary?.trim() || undefined;
+  const priorAnchored = latest?.anchoredSummary;
   const keepRecent = Math.max(8, keepRecentEntries);
   if (tail.length <= keepRecent) {
-    return { tail, toArchive: [], compactedThroughSeq: 0, ...(priorSummary ? { priorSummary } : {}) };
+    return {
+      tail,
+      toArchive: [],
+      compactedThroughSeq: 0,
+      ...(priorSummary ? { priorSummary } : {}),
+      ...(priorAnchored ? { priorAnchored } : {}),
+    };
   }
   const splitIdx = alignArchiveSplit(tail, tail.length - keepRecent);
   if (splitIdx <= 0) {
-    return { tail, toArchive: [], compactedThroughSeq: 0, ...(priorSummary ? { priorSummary } : {}) };
+    return {
+      tail,
+      toArchive: [],
+      compactedThroughSeq: 0,
+      ...(priorSummary ? { priorSummary } : {}),
+      ...(priorAnchored ? { priorAnchored } : {}),
+    };
   }
   const toArchive = tail.slice(0, splitIdx);
   const compactedThroughSeq = toArchive.reduce(
     (maxSeq, item) => (typeof item.seq === 'number' && item.seq > maxSeq ? item.seq : maxSeq),
     0,
   );
-  return { tail, toArchive, compactedThroughSeq, ...(priorSummary ? { priorSummary } : {}) };
+  return {
+    tail,
+    toArchive,
+    compactedThroughSeq,
+    ...(priorSummary ? { priorSummary } : {}),
+    ...(priorAnchored ? { priorAnchored } : {}),
+  };
 }
 
-function formatExtractiveCompactionText(
+function formatExtractiveCompactionResult(
   toArchive: readonly TolerantTranscriptEntry[],
   estimatedTokens: number,
   priorSummary?: string,
-): string {
+  priorAnchored?: AnchoredCompactionSummary,
+): { summary: string; anchoredSummary?: AnchoredCompactionSummary } {
   const lines: string[] = [];
   for (const e of toArchive) {
     if (e.kind === 'message') {
@@ -147,8 +178,11 @@ function formatExtractiveCompactionText(
     lines.length > 0
       ? `[Auto-compacted ${toArchive.length} earlier entries (~${estimatedTokens} tokens)]\n${lines.join('\n')}`
       : `[Auto-compacted ${toArchive.length} earlier entries]`;
-  const prior = priorSummary?.trim();
-  return prior ? `${prior}\n\n${extractive}` : extractive;
+  return buildAnchoredFallbackResult({
+    extractiveBody: extractive,
+    priorSummary,
+    priorAnchored,
+  });
 }
 
 export class AutoCompactionController {
@@ -174,6 +208,7 @@ export class AutoCompactionController {
     archivedCount: number;
     compactedThroughSeq: number;
     summaryText: string;
+    anchoredSummary?: AnchoredCompactionSummary;
   }): CompactionCheckResult {
     const summaryId = `cmp-${uuid().slice(0, 10)}`;
     const now = Date.now();
@@ -191,6 +226,7 @@ export class AutoCompactionController {
         id: summaryId,
         kind: 'context-compaction',
         summary: params.summaryText,
+        ...(params.anchoredSummary ? { anchoredSummary: params.anchoredSummary } : {}),
         isSummary: true,
         compactedCount: params.archivedCount,
         ...(params.compactedThroughSeq > 0 ? { compactedThroughSeq: params.compactedThroughSeq } : {}),
@@ -232,13 +268,19 @@ export class AutoCompactionController {
           this.summarizer.computePrefixHash(
             plan.toArchive as unknown as SummarizableEntry[],
             plan.priorSummary,
+            plan.priorAnchored,
           ),
         )
       : null;
 
-    const summaryText = cachedSummary
-      ? cachedSummary.summary
-      : formatExtractiveCompactionText(plan.toArchive, params.estimatedTokens, plan.priorSummary);
+    const result = cachedSummary
+      ? { summary: cachedSummary.summary, anchoredSummary: cachedSummary.anchoredSummary }
+      : formatExtractiveCompactionResult(
+          plan.toArchive,
+          params.estimatedTokens,
+          plan.priorSummary,
+          plan.priorAnchored,
+        );
 
     return this.persistCompactionCheckpoint({
       agentId: params.agentId,
@@ -246,7 +288,8 @@ export class AutoCompactionController {
       tailLength: plan.tail.length,
       archivedCount: plan.toArchive.length,
       compactedThroughSeq: plan.compactedThroughSeq,
-      summaryText,
+      summaryText: result.summary,
+      anchoredSummary: result.anchoredSummary,
     });
   }
 
@@ -274,19 +317,29 @@ export class AutoCompactionController {
       return { compacted: false, entryCountBefore: plan.tail.length, entryCountRetained: plan.tail.length };
     }
     let summaryText: string;
+    let anchoredSummary: AnchoredCompactionSummary | undefined;
     if (this.summarizer) {
       const res = await this.summarizer.summarizeNow({
         agentId: params.agentId,
         entries: plan.toArchive as unknown as SummarizableEntry[],
         ...(plan.priorSummary ? { priorSummary: plan.priorSummary } : {}),
+        ...(plan.priorAnchored ? { priorAnchored: plan.priorAnchored } : {}),
         tokensBefore: params.estimatedTokens,
         useLlm: Boolean(params.useLlm),
         streamSummaryFn: params.streamSummaryFn,
         ...(params.warmPrefix ? { warmPrefix: params.warmPrefix } : {}),
       });
       summaryText = res.summary;
+      anchoredSummary = res.anchoredSummary;
     } else {
-      summaryText = formatExtractiveCompactionText(plan.toArchive, params.estimatedTokens, plan.priorSummary);
+      const fallback = formatExtractiveCompactionResult(
+        plan.toArchive,
+        params.estimatedTokens,
+        plan.priorSummary,
+        plan.priorAnchored,
+      );
+      summaryText = fallback.summary;
+      anchoredSummary = fallback.anchoredSummary;
     }
 
     return this.persistCompactionCheckpoint({
@@ -296,6 +349,7 @@ export class AutoCompactionController {
       archivedCount: plan.toArchive.length,
       compactedThroughSeq: plan.compactedThroughSeq,
       summaryText,
+      anchoredSummary,
     });
   }
 }
@@ -332,6 +386,7 @@ export async function compactMessagesInPlaceForOverflow(params: {
   summarizer: SummarizationOrchestrator;
   useLlm: boolean;
   priorSummary?: string;
+  priorAnchored?: AnchoredCompactionSummary;
   warmPrefix?: WarmCompactionPrefix;
   streamSummaryFn?: (p: {
     agentId: string;
@@ -342,6 +397,7 @@ export async function compactMessagesInPlaceForOverflow(params: {
 }): Promise<{
   messages: ChatMessage[];
   summary: string;
+  anchoredSummary?: AnchoredCompactionSummary;
   compactedCount: number;
   /** Present only when a handoff was inserted, not for single-message truncation. */
   retainedTail?: ChatMessage[];
@@ -430,6 +486,18 @@ export async function compactMessagesInPlaceForOverflow(params: {
     extractedSystemSummaries.at(-1) ||
     params.priorSummary?.trim() ||
     undefined;
+  const effectivePriorAnchored = (() => {
+    if (!effectivePriorSummary) return params.priorAnchored;
+    if (
+      params.priorAnchored &&
+      (extractedInlineSummaries.length === 0 && extractedSystemSummaries.length === 0 ||
+        effectivePriorSummary === renderAnchoredSummary(params.priorAnchored) ||
+        effectivePriorSummary === params.priorSummary?.trim())
+    ) {
+      return params.priorAnchored;
+    }
+    return parseAnchoredSummaryFromMarkdown(effectivePriorSummary) ?? undefined;
+  })();
 
   const entries: SummarizableEntry[] = compactableMsgs.map((m, i) => ({
     id: `ovf-${i}`,
@@ -455,29 +523,35 @@ export async function compactMessagesInPlaceForOverflow(params: {
             .filter(Boolean),
         ].join('\n')
       : '';
-  const fallbackSummary =
-    effectivePriorSummary && fallbackBody
-      ? `${effectivePriorSummary}\n\n${fallbackBody}`
-      : effectivePriorSummary ?? fallbackBody;
+  const fallbackResult = buildAnchoredFallbackResult({
+    extractiveBody: fallbackBody,
+    priorSummary: effectivePriorSummary,
+    priorAnchored: effectivePriorAnchored,
+  });
 
-  let summary = fallbackSummary;
-  if (params.useLlm && params.streamSummaryFn && (entries.length > 0 || Boolean(effectivePriorSummary))) {
+  let summary = fallbackResult.summary;
+  let anchoredSummary = fallbackResult.anchoredSummary;
+  if (params.useLlm && params.streamSummaryFn && (entries.length > 0 || Boolean(effectivePriorSummary || effectivePriorAnchored))) {
     try {
       const res = await params.summarizer.summarizeNow({
         agentId: params.agentId,
         entries,
         ...(effectivePriorSummary ? { priorSummary: effectivePriorSummary } : {}),
+        ...(effectivePriorAnchored ? { priorAnchored: effectivePriorAnchored } : {}),
         tokensBefore: approxTokens,
         useLlm: true,
         ...(params.warmPrefix && params.warmPrefix.messages.length > 0 ? { warmPrefix: params.warmPrefix } : {}),
         streamSummaryFn: params.streamSummaryFn,
-        fallbackSummary,
+        fallbackSummary: fallbackResult.summary,
+        ...(fallbackResult.anchoredSummary ? { fallbackAnchored: fallbackResult.anchoredSummary } : {}),
       });
       if (res.summary && res.summary.trim().length > 0) {
         summary = res.summary.trim();
+        anchoredSummary = res.anchoredSummary;
       }
     } catch {
-      summary = fallbackSummary;
+      summary = fallbackResult.summary;
+      anchoredSummary = fallbackResult.anchoredSummary;
     }
   }
   if (attempt >= 2 && entries.length === 0 && summary.length > OVERFLOW_HARD_CAP_CHARS) {
@@ -488,6 +562,7 @@ export async function compactMessagesInPlaceForOverflow(params: {
     messages: [...systemMsgs, overflowSummaryMessage(summary), ...retainedTail],
     retainedTail,
     summary,
+    ...(anchoredSummary ? { anchoredSummary } : {}),
     compactedCount: toCompact.length,
   };
 }

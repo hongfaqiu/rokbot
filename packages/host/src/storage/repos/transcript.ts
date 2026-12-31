@@ -1,5 +1,6 @@
 import path from 'node:path';
-import type { TolerantTranscriptEntry } from '@rokbot/protocol';
+import type { AnchoredCompactionSummary, TolerantTranscriptEntry } from '@rokbot/protocol';
+import { parseStoredAnchoredSummary, renderAnchoredSummary } from '../../kernel/engine/anchored-summary.js';
 import { uuid } from '../../util/ids.js';
 import type { AgentRecord, ConversationTopicRow, SearchHitRow, CompactionArchiveRestoreReport } from '../db-types.js';
 import {
@@ -514,7 +515,18 @@ export function clearPromptBaselinesForUser(self: TranscriptStore, userId: strin
   }
 }
 
-export function getLatestActiveCompaction(self: TranscriptStore, agentId: string): { seq: number; id: string; summary: string; compactedThroughSeq?: number; inlineSummary?: boolean; timestampMs?: number } | null {
+export function getLatestActiveCompaction(
+  self: TranscriptStore,
+  agentId: string,
+): {
+  seq: number;
+  id: string;
+  summary: string;
+  anchoredSummary?: AnchoredCompactionSummary;
+  compactedThroughSeq?: number;
+  inlineSummary?: boolean;
+  timestampMs?: number;
+} | null {
   const currentEpoch = getCurrentTopicEpoch(self, agentId);
   const row = self.db
     .prepare(
@@ -523,7 +535,9 @@ export function getLatestActiveCompaction(self: TranscriptStore, agentId: string
     .get(agentId, currentEpoch) as { seq: number; id: string; timestamp_ms: number; payload_json: string } | undefined;
   if (!row) return null;
   const parsed = safeJsonParse<Record<string, unknown>>(row.payload_json, {});
-  const summary = typeof parsed.summary === 'string' ? parsed.summary : '';
+  const anchoredSummary = parseStoredAnchoredSummary(parsed.anchoredSummary);
+  const rawSummary = typeof parsed.summary === 'string' ? parsed.summary : '';
+  const summary = rawSummary || (anchoredSummary ? renderAnchoredSummary(anchoredSummary) : '');
   const compactedThroughSeq =
     typeof parsed.compactedThroughSeq === 'number' && Number.isFinite(parsed.compactedThroughSeq)
       ? parsed.compactedThroughSeq
@@ -532,6 +546,7 @@ export function getLatestActiveCompaction(self: TranscriptStore, agentId: string
     seq: row.seq,
     id: row.id,
     summary,
+    ...(anchoredSummary ? { anchoredSummary } : {}),
     ...(parsed.inlineSummary === true ? { inlineSummary: true } : {}),
     ...(compactedThroughSeq !== undefined ? { compactedThroughSeq } : {}),
     timestampMs: row.timestamp_ms,
