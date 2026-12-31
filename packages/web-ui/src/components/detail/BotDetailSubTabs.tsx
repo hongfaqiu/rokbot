@@ -1348,14 +1348,10 @@ export const RoutinesSubTab: React.FC<{ agentId: string }> = ({ agentId }) => {
                           type="text"
                           value={inboundAuthHeader}
                           onChange={(e) => setInboundAuthHeader(e.target.value)}
-                          placeholder="X-Codeup-Token"
+                          placeholder="X-Rokbot-Token"
                           className="w-full h-8 px-2.5 rounded-lg bg-[var(--rok-bg-surface-2)]/70 font-mono text-[var(--rok-text-primary)] outline-none"
                         />
                       </label>
-                      <p className="text-[11.5px] text-[var(--rok-text-muted)] m-0">
-                        {bi('填发送方的请求头名称，例如 X-Codeup-Token。留空使用 RokBot 默认请求头。',
-                          'Enter the header name sent by your provider, such as X-Codeup-Token. Leave blank for the RokBot defaults.', lang)}
-                      </p>
                     </div>
                   )}
                   <div className="space-y-1">

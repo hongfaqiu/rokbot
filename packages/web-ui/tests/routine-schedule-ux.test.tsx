@@ -72,6 +72,7 @@ describe('routine schedule UX', () => {
     await userEvent.click(await screen.findByTestId('routine-item-codeup-webhook'));
     const header = await screen.findByRole('textbox', { name: 'Custom Inbound Header' });
     expect(header).toHaveValue('');
+    expect(header).toHaveAttribute('placeholder', 'X-Rokbot-Token');
     await userEvent.type(header, 'X-Codeup-Token');
     await userEvent.click(screen.getByTestId('routine-webhook-save-config'));
     expect(saved).toHaveBeenNthCalledWith(1, 'codeup-webhook', expect.objectContaining({

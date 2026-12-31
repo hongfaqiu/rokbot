@@ -68,11 +68,7 @@ export const ADMIN_UI_CAP_WEBHOOKS_MEMORY_JS = `
   function webhookInboundAuthFields(webhook) {
     return (
       '<div class="field-group"><label class="field-label" for="whInboundHeader">' + esc(t('自定义请求头', 'Custom Request Header')) + '</label>' +
-      '<input class="input mono" id="whInboundHeader" placeholder="X-Codeup-Token" value="' + esc(webhook.inboundTokenHeader || webhook.inboundSignatureHeader || '') + '" /></div>' +
-      '<p style="font-size:12px;color:var(--text-muted)">' + esc(t(
-        '填发送方的请求头名称，例如 X-Codeup-Token。留空使用 RokBot 默认请求头。',
-        'Enter the header name sent by your provider, such as X-Codeup-Token. Leave blank for the RokBot defaults.'
-      )) + '</p>'
+      '<input class="input mono" id="whInboundHeader" placeholder="X-Rokbot-Token" value="' + esc(webhook.inboundTokenHeader || webhook.inboundSignatureHeader || '') + '" /></div>'
     );
   }
 
