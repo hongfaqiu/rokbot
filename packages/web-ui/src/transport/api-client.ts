@@ -1574,8 +1574,25 @@ export class RokBotApi {
     return this.transport.rpc('controlAgentGoal', { agentId, action });
   }
 
-  startFreshConversation(id: string): Promise<null> {
-    return this.transport.rpc('startFreshConversation', { id });
+  startFreshConversation(
+    id: string,
+    opts?: { carrySummary?: boolean; hardDelete?: boolean },
+  ): Promise<{
+    ok?: boolean;
+    archived?: boolean;
+    topicEpoch?: number;
+    carrySummary?: boolean;
+    hardDeleted?: boolean;
+  } | null> {
+    return this.transport.rpc('startFreshConversation', {
+      id,
+      ...(opts?.carrySummary ? { carrySummary: true } : {}),
+      ...(opts?.hardDelete ? { hardDelete: true } : {}),
+    });
+  }
+
+  clearConversationHistory(id: string): Promise<{ ok?: boolean; hardDeleted?: boolean } | null> {
+    return this.transport.rpc('clearConversationHistory', { id });
   }
 
   rollBackConversation(id: string, toEntryId: string): Promise<null> {

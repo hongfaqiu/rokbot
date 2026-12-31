@@ -853,6 +853,7 @@ export async function execContentSubagentsTool(
       typeof args.beforeSeq === 'number' && Number.isFinite(args.beforeSeq)
         ? Math.floor(args.beforeSeq)
         : undefined;
+    const includeArchived = args.includeArchived === true;
     const res = runner.db.searchTranscriptEntries({
       agents,
       query,
@@ -860,17 +861,23 @@ export async function execContentSubagentsTool(
       cursorOffset: 0,
       ...(beforeSeq !== undefined ? { beforeSeq } : {}),
       singleAgentId,
+      includeArchived,
     });
     if (res.matches.length === 0) {
       const cursorNote = beforeSeq !== undefined ? ` before seq=${beforeSeq}` : '';
-      return { output: `No matching transcripts in ${scopeLabel}${cursorNote}.` };
+      const archivedNote =
+        !includeArchived && agents.some((a) => runner.db.hasArchivedTopics(a.id))
+          ? ' (Archived topics exist; pass includeArchived=true to search earlier topics.)'
+          : '';
+      return { output: `No matching transcripts in ${scopeLabel}${cursorNote}.${archivedNote}` };
     }
     const userTz = runner.db.getHostSettings(userId).userTimeZone || 'Asia/Shanghai';
     const showBotPrefix = !singleAgentId;
     const lines = res.matches.map((hit) => {
       const timeStr = formatLocalTimestamp(hit.timestampMs, userTz);
       const botPart = showBotPrefix ? `bot=${hit.agentName} (${hit.agentId}), ` : '';
-      return `[${botPart}seq=${hit.seq}, ${timeStr}, ${hit.role}] ${hit.snippet}`;
+      const archivedPart = hit.archived ? ', archived' : '';
+      return `[${botPart}seq=${hit.seq}, ${timeStr}, ${hit.role}${archivedPart}] ${hit.snippet}`;
     });
     const header = `Transcript matches (${scopeLabel}, ${res.matches.length} shown):`;
     const parts = [header, ...lines];

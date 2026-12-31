@@ -901,23 +901,27 @@ export class AgentKernel {
   }
 
   /** A new transcript or deletion ends the compaction window. Routine prefix
-   * invalidation (including compaction itself) must preserve the rate limit. */
-  resetAgentRuntime(agentId: string, opts: { deleted?: boolean } = {}): void {
+   * invalidation (including compaction itself) must preserve the rate limit.
+   * Opening a new topic (`topicReset`) clears prefix/compaction caches while
+   * preserving active working state, sticky routes, and background continuations. */
+  resetAgentRuntime(agentId: string, opts: { deleted?: boolean; topicReset?: boolean } = {}): void {
     this.invalidateSentPrefixState(agentId);
     this.compactTimestamps.delete(agentId);
-    this.workerCompletion.cancelWakeup(agentId);
-    this.backgroundWakeups.cancelAgent(agentId);
-    this.agentMessages.invalidateAgent(agentId);
+    if (!opts.topicReset) {
+      this.workerCompletion.cancelWakeup(agentId);
+      this.backgroundWakeups.cancelAgent(agentId);
+      this.agentMessages.invalidateAgent(agentId);
+      this.lastStickyWorkerByConv.delete(agentId);
+      this.voiceActivity.lastStickyVoiceWorkerByConv.delete(agentId);
+      this.voiceActivity.voiceDispatchedAgents.delete(agentId);
+      this.voiceActivity.recentVoiceWorkerOutcomesByAgent.delete(agentId);
+      this.router.clearAgentPins(agentId);
+    }
     this.idleCompaction.forgetAgent(agentId);
     this.lastObservedContext.delete(agentId);
     this.observations.lastMicroCompactionByAgent.delete(agentId);
     this.observations.lastForkParityByAgent.delete(agentId);
-    this.lastStickyWorkerByConv.delete(agentId);
-    this.voiceActivity.lastStickyVoiceWorkerByConv.delete(agentId);
-    this.voiceActivity.voiceDispatchedAgents.delete(agentId);
-    this.voiceActivity.recentVoiceWorkerOutcomesByAgent.delete(agentId);
     this.turnAttachments.clear(agentId);
-    this.router.clearAgentPins(agentId);
     this.tools.invalidateToolLookup(agentId);
     if (opts.deleted) {
       this.forgetOnboarding(agentId);

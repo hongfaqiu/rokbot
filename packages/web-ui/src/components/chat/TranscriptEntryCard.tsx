@@ -797,6 +797,9 @@ interface EntryCardProps {
   onJumpToEntry?: (entryId: string) => void;
   onOpenDetailTab?: (tab: RightPanelTab) => void;
   onPeekSwipeChange?: (peekPx: number) => void;
+  topicCollapsedCount?: number;
+  topicExpanded?: boolean;
+  onToggleTopicExpand?: (dividerId: string) => void;
 }
 
 function uint8ArrayToBase64(bytes: Uint8Array): string {
@@ -1676,6 +1679,9 @@ const TranscriptEntryCardInner: React.FC<EntryCardProps> = ({
   onJumpToEntry,
   onOpenDetailTab,
   onPeekSwipeChange,
+  topicCollapsedCount = 0,
+  topicExpanded = false,
+  onToggleTopicExpand,
 }) => {
   const lang = useSessionStore((s) => s.lang);
   const localePackVersion = useSessionStore((s) => s.localePackVersion);
@@ -2128,6 +2134,43 @@ const TranscriptEntryCardInner: React.FC<EntryCardProps> = ({
       >
         <div className="flex-1 h-px bg-[var(--rok-border)]" />
         <span>{bi('上下文已压缩', 'Context compacted', lang)}</span>
+        <div className="flex-1 h-px bg-[var(--rok-border)]" />
+      </div>
+    );
+  }
+
+  if (entry.kind === 'topic-divider') {
+    const td = entry as { carrySummary?: boolean; epoch?: number };
+    const dividerId = entry.id ?? '';
+    const hasToggle = Boolean(dividerId) && topicCollapsedCount > 0 && Boolean(onToggleTopicExpand);
+    return (
+      <div
+        data-testid={`topic-divider-${dividerId}`}
+        className="my-5 flex items-center gap-3 text-[12px] text-[var(--rok-text-muted)]"
+      >
+        <div className="flex-1 h-px bg-[var(--rok-border)]" />
+        <div className="flex items-center gap-2 shrink-0">
+          <span className="font-medium text-[var(--rok-text-secondary)]">
+            {bi('新话题', 'New topic', lang)}
+          </span>
+          {td.carrySummary && (
+            <span className="px-2 py-0.5 rounded-full bg-[var(--rok-bg-surface-2)] border border-[var(--rok-border)] text-[11px]">
+              {bi('已携带摘要', 'Summary carried', lang)}
+            </span>
+          )}
+          {hasToggle && (
+            <button
+              type="button"
+              data-testid={`topic-divider-toggle-${dividerId}`}
+              onClick={() => onToggleTopicExpand?.(dividerId)}
+              className="px-2.5 py-0.5 rounded-full bg-[var(--rok-bg-surface-2)] hover:bg-[var(--rok-bg-surface-3)] border border-[var(--rok-border)] text-[11px] text-[var(--rok-text-secondary)] cursor-pointer transition"
+            >
+              {topicExpanded
+                ? bi(`收起旧话题 (${topicCollapsedCount})`, `Hide earlier (${topicCollapsedCount})`, lang)
+                : bi(`展开旧话题 (${topicCollapsedCount})`, `Show earlier (${topicCollapsedCount})`, lang)}
+            </button>
+          )}
+        </div>
         <div className="flex-1 h-px bg-[var(--rok-border)]" />
       </div>
     );

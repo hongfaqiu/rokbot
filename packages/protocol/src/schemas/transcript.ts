@@ -53,6 +53,8 @@ const BaseTranscriptFields = {
   regeneratedFromEntryId: z.string().optional(),
   /** True when this entry represents a voice memo message. */
   voice_memo: z.boolean().optional(),
+  /** Topic epoch number (>= 0) assigned when soft-archiving conversations. */
+  topicEpoch: z.number().int().nonnegative().optional(),
 };
 
 export const TranscriptAttachmentSchema = z
@@ -400,6 +402,18 @@ export const RenderCardTranscriptEntrySchema = z.object({
 }).passthrough();
 export type RenderCardTranscriptEntry = z.infer<typeof RenderCardTranscriptEntrySchema>;
 
+// 16. topic-divider (soft-archive topic boundary marker)
+export const TopicDividerTranscriptEntrySchema = z.object({
+  ...BaseTranscriptFields,
+  kind: z.literal('topic-divider'),
+  epoch: z.number().int().nonnegative(),
+  previousEpoch: z.number().int().nonnegative(),
+  carrySummary: z.boolean().optional(),
+  carriedSummaryPreview: z.string().optional(),
+  title: z.string().optional(),
+}).passthrough();
+export type TopicDividerTranscriptEntry = z.infer<typeof TopicDividerTranscriptEntrySchema>;
+
 export const TranscriptEntrySchema = z.discriminatedUnion('kind', [
   MessageTranscriptEntrySchema,
   SendMessageTranscriptEntrySchema,
@@ -432,6 +446,7 @@ export type UnknownWireTranscriptEntry = z.infer<typeof UnknownWireTranscriptEnt
 export const TolerantTranscriptEntrySchema = z.union([
   TranscriptEntrySchema,
   RenderCardTranscriptEntrySchema,
+  TopicDividerTranscriptEntrySchema,
   UnknownWireTranscriptEntrySchema,
 ]);
 export type TolerantTranscriptEntry = z.infer<typeof TolerantTranscriptEntrySchema>;

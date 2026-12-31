@@ -474,7 +474,7 @@ export const CORE_KERNEL_TOOL_SPECS: ToolSpec[] = [
     name: 'search_transcripts',
     readOnlyHint: true,
     promptReferenceGroup: 'Past chat',
-    description: 'Search compacted/past chat.',
+    description: 'Search compacted/past chat (pass includeArchived=true to include earlier archived topics).',
     parameters: {
       type: 'object',
       properties: {
@@ -482,6 +482,7 @@ export const CORE_KERNEL_TOOL_SPECS: ToolSpec[] = [
         agentId: { type: 'string' },
         limit: { type: 'number' },
         beforeSeq: { type: 'number' },
+        includeArchived: { type: 'boolean' },
       },
       required: ['query'],
     },

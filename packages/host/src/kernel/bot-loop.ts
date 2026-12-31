@@ -34,7 +34,7 @@ export async function runBotLoop(
     typeof turnOpts?.targetUserSeq === 'number' && turnOpts.targetUserSeq > 0
       ? turnOpts.targetUserSeq
       : turnOpts?.turnStartSeq;
-  const rawTailAll = deps.db.getTranscriptTail(convId, undefined, 20).entries;
+  const rawTailAll = deps.db.getCurrentTopicTail(convId, 20);
   const rawTail =
     typeof userFenceSeq === 'number' && userFenceSeq > 0
       ? rawTailAll.filter((e) => typeof e.seq !== 'number' || e.seq <= userFenceSeq)

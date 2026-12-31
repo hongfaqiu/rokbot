@@ -376,6 +376,7 @@ interface ComposerProps {
   onSent?: () => void;
   onTabCycleBot?: (delta: 1 | -1) => void;
   onRemoveAttachment?: (attId: string) => void;
+  onRequestFresh?: () => void;
 }
 
 const EMPTY_DRAFT: AgentDraft = { text: '', attachments: [], updatedAt: 0 };
@@ -397,6 +398,7 @@ export const Composer: React.FC<ComposerProps> = ({
   onSent,
   onTabCycleBot,
   onRemoveAttachment,
+  onRequestFresh,
 }) => {
   const lang = useSessionStore((s) => s.lang);
   const hostId = useSessionStore((s) => s.hostId);
@@ -645,6 +647,14 @@ export const Composer: React.FC<ComposerProps> = ({
   }, [agent.id]);
 
   const submitDraft = useCallback(async (text: string) => {
+    const trimmedCmd = text.trim().toLowerCase();
+    if (trimmedCmd === '/fresh' && onRequestFresh) {
+      setDraftText(agent.id, '');
+      setGhostCompletion('');
+      setActiveSuggestionIndex(-1);
+      onRequestFresh();
+      return;
+    }
     setSteerAckText(null);
     setGhostCompletion('');
     setDismissedGhostForText(null);
@@ -660,7 +670,7 @@ export const Composer: React.FC<ComposerProps> = ({
       steerAckTimerRef.current = setTimeout(() => setSteerAckText(null), 3500);
     }
     onSent?.();
-  }, [agent.id, isRunning, lang, sendMessage, onBeforeSend, onSent]);
+  }, [agent.id, isRunning, lang, sendMessage, setDraftText, onBeforeSend, onRequestFresh, onSent]);
 
   const handleSend = useCallback(() => {
     if (canSend && !sending) void submitDraft(draft.text);
@@ -1080,7 +1090,7 @@ export const Composer: React.FC<ComposerProps> = ({
       .listPlugins()
       .then((res) => {
         const cmds: Array<{ cmd: string; desc: string }> = [
-          { cmd: '/fresh', desc: bi('开始新对话', 'Start fresh conversation', lang) },
+          { cmd: '/fresh', desc: bi('归档当前上下文并开启新话题', 'Archive context & start new topic', lang) },
           { cmd: '/compact', desc: bi('压缩上下文', 'Compact context', lang) },
         ];
         for (const m of res.machines ?? []) {
@@ -1094,7 +1104,7 @@ export const Composer: React.FC<ComposerProps> = ({
       })
       .catch(() => {
         setLegacyPluginCommands([
-          { cmd: '/fresh', desc: bi('开始新对话', 'Start fresh conversation', lang) },
+          { cmd: '/fresh', desc: bi('归档当前上下文并开启新话题', 'Archive context & start new topic', lang) },
           { cmd: '/compact', desc: bi('压缩上下文', 'Compact context', lang) },
         ]);
       });
@@ -1286,6 +1296,17 @@ export const Composer: React.FC<ComposerProps> = ({
 
   const selectSlashCandidate = useCallback(
     (c: (typeof pluginCommands)[number]) => {
+      if (c.cmd.toLowerCase() === '/fresh' && onRequestFresh) {
+        if (activeTrigger) {
+          const before = draft.text.slice(0, activeTrigger.startIndex);
+          const after = draft.text.slice(activeTrigger.endIndex);
+          setDraftText(agent.id, `${before}${after}`.trim());
+        } else {
+          setDraftText(agent.id, '');
+        }
+        onRequestFresh();
+        return;
+      }
       if (c.pluginId && c.actionId) {
         if (activeTrigger) {
           const before = draft.text.slice(0, activeTrigger.startIndex);
@@ -1330,7 +1351,7 @@ export const Composer: React.FC<ComposerProps> = ({
         replaceTriggerRange(`${c.cmd} `);
       }
     },
-    [activeTrigger, agent.id, draft.text, lang, pushToast, replaceTriggerRange, setDraftText],
+    [activeTrigger, agent.id, draft.text, lang, onRequestFresh, pushToast, replaceTriggerRange, setDraftText],
   );
 
   const selectEmojiCandidate = useCallback(

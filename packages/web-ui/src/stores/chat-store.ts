@@ -99,6 +99,7 @@ export function isEntryRenderable(entry: TolerantTranscriptEntry): boolean {
     k === 'handoff' ||
     k === 'subagent' ||
     k === 'context-compaction' ||
+    k === 'topic-divider' ||
     k === 'turn-ended' ||
     k === 'voice-call' ||
     k === 'voice-call-receipt' ||
@@ -809,6 +810,7 @@ const PREVIEW_SKIP_KINDS = new Set([
   'introduction-pending',
   'runner-event',
   'context-compaction',
+  'topic-divider',
 ]);
 
 export function extractTranscriptEntryPreview(
@@ -1329,7 +1331,7 @@ interface ChatState {
   sendMessage: (agentId: string) => Promise<boolean>;
   cancelQueuedSend: (agentId: string, clientNonce: string) => void;
   interruptRun: (agentId: string) => Promise<void>;
-  startFresh: (agentId: string) => Promise<void>;
+  startFresh: (agentId: string, opts?: { carrySummary?: boolean; hardDelete?: boolean }) => Promise<void>;
   markAsUnreadFromEntry: (agentId: string, entryId: string) => void;
 
   // Interactive cards
@@ -2276,12 +2278,16 @@ export const useChatStore = create<ChatState>((set, get) => ({
     await api.interruptAgentRun(agentId);
   },
 
-  startFresh: async (agentId) => {
-    await api.startFreshConversation(agentId);
-    set((s) => ({
-      entriesByAgent: { ...s.entriesByAgent, [agentId]: [] },
-      nextBeforeSeqByAgent: { ...s.nextBeforeSeqByAgent, [agentId]: null },
-    }));
+  startFresh: async (agentId, opts) => {
+    await api.startFreshConversation(agentId, opts);
+    if (opts?.hardDelete) {
+      set((s) => ({
+        entriesByAgent: { ...s.entriesByAgent, [agentId]: [] },
+        nextBeforeSeqByAgent: { ...s.nextBeforeSeqByAgent, [agentId]: null },
+      }));
+    } else {
+      await get().refreshTail(agentId);
+    }
   },
 
   markAsUnreadFromEntry: (agentId, entryId) => {

@@ -814,7 +814,10 @@ export class ChatHistory {
     // A room shares posts, not private tool exchanges or runtime updates. Filter
     // before pairing calls or coalescing deltas. Legacy unowned rows are ambiguous.
     const slice = conversation.isGroup ? entries.filter(e => {
-      if (e.kind === 'runtime-context') return e.baselineKey === baselineKey && e.staticDigest === assembled.staticDigest;
+      if (e.kind === 'runtime-context') {
+        return Boolean((e as { topicSeed?: boolean }).topicSeed) ||
+          (e.baselineKey === baselineKey && e.staticDigest === assembled.staticDigest);
+      }
       if (e.kind === 'tool-call' || e.kind === 'tool-result') return e.groupSpeakerId === speaker.id;
       return true;
     }) : entries;

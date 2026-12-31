@@ -34,7 +34,7 @@ function resolveLatestUserSourceEntry(
   db: HostDatabase,
   conversationAgentId: string,
 ): TolerantTranscriptEntry | null {
-  const tail = db.getTranscriptTail(conversationAgentId, undefined, 24).entries;
+  const tail = db.getCurrentTopicTail(conversationAgentId, 24);
   let newestAttachmentBeforeTurn: TolerantTranscriptEntry | null = null;
   let seenNonUserBoundary = false;
 
