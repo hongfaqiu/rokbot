@@ -5,6 +5,7 @@ import { afterEach, describe, expect, it } from 'vitest';
 import type { ModelRoutingConfig } from '@rokbot/protocol';
 import { parseModelConfig } from '../src/kernel/router-config.js';
 import { normalizeLegacyProfileContextModes } from '../src/kernel/router-profiles.js';
+import { autoCompactionThreshold } from '../src/kernel/compaction.js';
 import { ModelRouter } from '../src/kernel/router.js';
 import { createHostServer } from '../src/server/app.js';
 import { HostDatabase } from '../src/storage/db.js';
@@ -53,6 +54,12 @@ function legacyConfig(): ModelRoutingConfig {
   };
 }
 
+/** A pre- build config whose first profile switched automatic compaction off with a stored 0. */
+function legacyConfigWithZeroThreshold(): ModelRoutingConfig {
+  const config = legacyConfig();
+  return { ...config, profiles: [{ ...config.profiles[0]!, summaryThresholdTokens: 0 }, config.profiles[1]!] };
+}
+
 describe('normalizeLegacyProfileContextModes', () => {
   it('writes contextMode: inherit only where it was missing and reports the count', () => {
     const config = legacyConfig();
@@ -93,6 +100,55 @@ describe('normalizeLegacyProfileContextModes', () => {
     expect(twice.config).toBe(once.config);
     expect(twice.config.profiles.map((p) => p.contextMode)).toEqual(['inherit', 'inherit']);
   });
+
+  it('migrates a mode-less profile with a zero threshold to manual so it keeps skipping automatic compaction', () => {
+    const config = legacyConfigWithZeroThreshold();
+    const { config: next, changed } = normalizeLegacyProfileContextModes(config);
+    expect(changed).toBe(2);
+    expect(next.profiles.map((p) => p.contextMode)).toEqual(['manual', 'inherit']);
+    // Only the mode is written: the stored 0 stays as it was, every other field is carried over.
+    expect(next.profiles[0]).toEqual({ ...config.profiles[0], contextMode: 'manual' });
+    expect(next.profiles[1]).toEqual({ ...config.profiles[1], contextMode: 'inherit' });
+    expect(next.compaction).toBe(config.compaction);
+    expect(config.profiles[0]!.contextMode).toBeUndefined();
+  });
+
+  it('is idempotent for a migrated manual profile: a second pass returns the same config', () => {
+    const once = normalizeLegacyProfileContextModes(legacyConfigWithZeroThreshold());
+    const twice = normalizeLegacyProfileContextModes(once.config);
+    expect(twice.changed).toBe(0);
+    expect(twice.config).toBe(once.config);
+    expect(twice.config.profiles.map((p) => p.contextMode)).toEqual(['manual', 'inherit']);
+  });
+
+  it('still migrates a mode-less profile with a non-zero or unset threshold to inherit', () => {
+    // legacy-a is 96k, legacy-b is unset, and the legacy 0-window/0-threshold pair meant auto
+    // detection rather than "off", so none of them may become manual.
+    const config = legacyConfig();
+    const withAutoDetect: ModelRoutingConfig = {
+      ...config,
+      profiles: [
+        ...config.profiles,
+        { id: 'legacy-c', name: 'C', providerId: 'prov', model: 'm-c', contextWindowTokens: 0, summaryThresholdTokens: 0 },
+      ],
+    };
+    const { config: next, changed } = normalizeLegacyProfileContextModes(withAutoDetect);
+    expect(changed).toBe(3);
+    expect(next.profiles.map((p) => p.contextMode)).toEqual(['inherit', 'inherit', 'inherit']);
+    expect(next.profiles[2]).toEqual({ ...withAutoDetect.profiles[2], contextMode: 'inherit' });
+  });
+
+  it('never touches a profile that already carries an explicit mode, zero threshold included', () => {
+    const config = legacyConfigWithZeroThreshold();
+    const explicit: ModelRoutingConfig = {
+      ...config,
+      profiles: [{ ...config.profiles[0]!, contextMode: 'auto' }, config.profiles[1]!],
+    };
+    const { config: next, changed } = normalizeLegacyProfileContextModes(explicit);
+    expect(changed).toBe(1);
+    expect(next.profiles[0]).toBe(explicit.profiles[0]);
+    expect(next.profiles[1]!.contextMode).toBe('inherit');
+  });
 });
 
 describe('migration hooks', () => {
@@ -131,6 +187,29 @@ describe('migration hooks', () => {
 
     expect(router.normalizeLegacyContextModes()).toBe(0);
     expect(db.getModelConfigRow().config.profiles.map((p) => p.contextMode)).toEqual(['inherit', 'inherit']);
+  });
+
+  it('ModelRouter migrates a legacy zero threshold to manual and resolves no automatic compaction', () => {
+    const db = makeDb();
+    const router = new ModelRouter(db);
+    router.updateConfig(legacyConfigWithZeroThreshold());
+    const snapshot = () => {
+      const c = router.resolveCandidates('legacy-a')[0]!;
+      return { contextMode: c.contextMode, summaryThresholdTokens: c.summaryThresholdTokens, auto: autoCompactionThreshold(c, router.getCompactionDefaults()) };
+    };
+    // Before migration the mode-less profile inherits the global 120k and would compact again.
+    expect(snapshot()).toEqual({ contextMode: 'auto', summaryThresholdTokens: 120_000, auto: 120_000 });
+
+    expect(router.normalizeLegacyContextModes()).toBe(2);
+    const stored = db.getModelConfigRow().config.profiles[0]!;
+    expect(stored.contextMode).toBe('manual');
+    expect(stored.summaryThresholdTokens).toBe(0);
+    expect(router.getCompactionDefaults()).toEqual({ mode: 'auto', thresholdTokens: 120_000 });
+    expect(snapshot()).toEqual({ contextMode: 'manual', summaryThresholdTokens: 0, auto: 0 });
+
+    // Persisted once: a second pass changes nothing and the resolution stays put.
+    expect(router.normalizeLegacyContextModes()).toBe(0);
+    expect(snapshot()).toEqual({ contextMode: 'manual', summaryThresholdTokens: 0, auto: 0 });
   });
 
   it('host startup normalizes a stored legacy config before serving', async () => {

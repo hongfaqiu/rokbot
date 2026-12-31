@@ -69,14 +69,19 @@ export function configuredContextLimits(profile: {
 /**
  * Profiles saved before the tri-state context mode existed carry no `contextMode` and
  * resolve as `inherit`. Write that value out so the stored config is self-describing.
- * Idempotent: a second pass over an already normalized config changes nothing.
+ * One legacy combination means something else: a stored threshold of 0 (where `inherit` would
+ * now derive one) switched automatic compaction off, so it becomes `manual` to keep that intent.
+ * The stored threshold is left untouched. Idempotent: a second pass changes nothing.
  */
 export function normalizeLegacyProfileContextModes(config: ModelRoutingConfig): { config: ModelRoutingConfig; changed: number } {
   let changed = 0;
   const profiles = config.profiles.map((profile) => {
     if (profile.contextMode !== undefined) return profile;
     changed++;
-    return { ...profile, contextMode: 'inherit' as const };
+    // Same test the explicit-mode resolution uses, so the legacy 0-window/0-threshold pair
+    // (auto detection) still becomes `inherit` rather than manual.
+    const legacyDisabled = configuredContextLimits(profile).summaryThresholdTokens === 0;
+    return { ...profile, contextMode: legacyDisabled ? 'manual' as const : 'inherit' as const };
   });
   return changed === 0 ? { config, changed } : { config: { ...config, profiles }, changed };
 }

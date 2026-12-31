@@ -98,8 +98,10 @@ describe('automatic context policy', () => {
   });
 
   it('a profile threshold of 0 without an explicit mode inherits instead of disabling compaction', () => {
-    // The legacy "0 disables" sentinel only holds for explicit auto/manual now: an inherit profile
-    // follows the global default, or here the provider per-model threshold (10).
+    // At resolution time a mode-less profile is `inherit`: it follows the global default, or here
+    // the provider per-model threshold (10). The legacy "0 disables" intent is kept by the startup
+    // migration to `manual` instead (legacy-contextmode-migration.test.ts); this helper writes the
+    // config after startup, so no migration runs here.
     configure(0);
     const [primary] = server.router.resolveCandidates(agentId);
     expect(primary?.summaryThresholdTokens).toBe(10);

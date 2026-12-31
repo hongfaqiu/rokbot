@@ -97,7 +97,7 @@ export class HostLifecycle {
     this.restoreCompactionArchivedEntries();
     const normalizedContextModes = this.services.router.normalizeLegacyContextModes();
     if (normalizedContextModes > 0) {
-      console.log(`[rokbot-host] Marked ${normalizedContextModes} legacy model profile(s) as contextMode: inherit`);
+      console.log(`[rokbot-host] Marked ${normalizedContextModes} legacy model profile(s) with an explicit context mode (a zero threshold becomes manual)`);
     }
     // Settles approval cards that expired while the Host was down and keeps watching the rest.
     kernel.approvalExpiry.start();
