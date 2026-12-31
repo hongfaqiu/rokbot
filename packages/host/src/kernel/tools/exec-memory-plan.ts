@@ -190,6 +190,9 @@ export async function execMemoryPlanTool(
       typeof args.category === 'string' && validCats.has(args.category)
         ? (args.category as 'profile' | 'preference' | 'feedback' | 'project' | 'fact' | 'reference')
         : undefined;
+    const tags = Array.isArray(args.tags)
+      ? args.tags.filter((t): t is string => typeof t === 'string')
+      : undefined;
     const { plaintexts } = getDecryptedEnvForAgent(runner.db, userId, agentId);
     const res = memEngine.manageItem({
       action: actionRaw as 'add' | 'replace' | 'archive' | 'remove' | 'restore',
@@ -199,6 +202,7 @@ export async function execMemoryPlanTool(
       ...(typeof args.matchText === 'string' ? { matchText: args.matchText } : {}),
       ...(typeof args.content === 'string' ? { content: args.content } : {}),
       ...(category ? { category } : {}),
+      ...(tags !== undefined ? { tags } : {}),
       ...(typeof args.pinned === 'boolean' ? { pinned: args.pinned } : {}),
       source: 'tool',
       vaultPlaintexts: plaintexts,
@@ -218,7 +222,13 @@ export async function execMemoryPlanTool(
           agentId,
           userId,
           scope,
-          items: [{ content: res.item.content, category: res.item.category }],
+          items: [
+            {
+              content: res.item.content,
+              category: res.item.category,
+              ...(res.item.tags.length > 0 ? { tags: res.item.tags } : {}),
+            },
+          ],
           isGroup: Boolean(convRec?.isGroup),
         });
       } else if ((actionRaw === 'archive' || actionRaw === 'remove') && res.previousItem) {
@@ -243,7 +253,13 @@ export async function execMemoryPlanTool(
           agentId,
           userId,
           scope,
-          items: [{ content: res.item.content, category: res.item.category }],
+          items: [
+            {
+              content: res.item.content,
+              category: res.item.category,
+              ...(res.item.tags.length > 0 ? { tags: res.item.tags } : {}),
+            },
+          ],
           isGroup: Boolean(convRec?.isGroup),
         });
       }

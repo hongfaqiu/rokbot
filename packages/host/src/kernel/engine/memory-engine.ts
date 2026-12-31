@@ -373,6 +373,7 @@ export class HybridMemoryEngine {
     content?: string;
     title?: string;
     category?: MemoryCategory;
+    tags?: readonly string[];
     pinned?: boolean;
     source?: string;
     vaultPlaintexts?: readonly string[];
@@ -390,6 +391,7 @@ export class HybridMemoryEngine {
       const verdict = evaluateMemoryWrite({
         content: params.content ?? '',
         title: params.title,
+        ...(params.tags !== undefined ? { tags: params.tags } : {}),
         source,
         vaultPlaintexts: params.vaultPlaintexts,
         enforceAntiPoisoning: enforceGuard,
@@ -411,7 +413,24 @@ export class HybridMemoryEngine {
       const existingNorm = normalizeMemoryText(verdict.sanitizedContent);
       const duplicate = activeItems.find((i) => normalizeMemoryText(i.content) === existingNorm);
       if (duplicate) {
-        const reinforced = this.db.reinforceMemoryItem(duplicate.id, now) ?? duplicate;
+        let reinforced = this.db.reinforceMemoryItem(duplicate.id, now) ?? duplicate;
+        if (verdict.sanitizedTags && verdict.sanitizedTags.length > 0) {
+          const seen = new Set<string>();
+          const mergedTags: string[] = [];
+          for (const t of [...reinforced.tags, ...verdict.sanitizedTags]) {
+            const key = t.toLowerCase();
+            if (!t || seen.has(key)) continue;
+            seen.add(key);
+            mergedTags.push(t);
+            if (mergedTags.length >= 8) break;
+          }
+          const changed =
+            mergedTags.length !== reinforced.tags.length ||
+            mergedTags.some((t, idx) => t !== reinforced.tags[idx]);
+          if (changed) {
+            reinforced = this.db.updateMemoryItem(duplicate.id, { tags: mergedTags }) ?? reinforced;
+          }
+        }
         return {
           ok: true,
           action: 'add',
@@ -446,6 +465,7 @@ export class HybridMemoryEngine {
         category: params.category ?? (params.scope === 'user' ? 'preference' : 'fact'),
         title: verdict.sanitizedTitle,
         content: verdict.sanitizedContent,
+        ...(verdict.sanitizedTags !== undefined ? { tags: verdict.sanitizedTags } : {}),
         confidence: 1.0,
         pinned: Boolean(params.pinned),
         source,
@@ -477,6 +497,7 @@ export class HybridMemoryEngine {
       const verdict = evaluateMemoryWrite({
         content: params.content ?? '',
         title: params.title ?? target.title,
+        ...(params.tags !== undefined ? { tags: params.tags } : {}),
         source,
         vaultPlaintexts: params.vaultPlaintexts,
         enforceAntiPoisoning: enforceGuard,
@@ -510,18 +531,30 @@ export class HybridMemoryEngine {
           budgetChars,
         };
       }
+      const nextTags = verdict.sanitizedTags !== undefined ? verdict.sanitizedTags : target.tags;
       const newItem = this.upsertItem({
         scope: params.scope,
         ownerId: params.ownerId,
         category: params.category ?? target.category,
         title: verdict.sanitizedTitle,
         content: verdict.sanitizedContent,
+        tags: nextTags,
         confidence: 1.0,
         pinned: params.pinned !== undefined ? params.pinned : target.pinned,
         source,
       });
-      if (newItem && newItem.id !== target.id) {
-        this.db.supersedeMemoryItem(target.id, newItem.id, now);
+      let finalItem = newItem;
+      if (
+        finalItem &&
+        finalItem.id === target.id &&
+        verdict.sanitizedTags !== undefined &&
+        verdict.sanitizedTags.length === 0 &&
+        finalItem.tags.length > 0
+      ) {
+        finalItem = this.db.updateMemoryItem(finalItem.id, { tags: [] }) ?? finalItem;
+      }
+      if (finalItem && finalItem.id !== target.id) {
+        this.db.supersedeMemoryItem(target.id, finalItem.id, now);
       }
       this.materializeItemsToMarkdown(params.scope, params.ownerId, {
         replaced: { oldContent: target.content, newContent: verdict.sanitizedContent },
@@ -529,7 +562,7 @@ export class HybridMemoryEngine {
       return {
         ok: true,
         action: 'replace',
-        item: newItem,
+        item: finalItem,
         previousItem: target,
         budget: this.getScopeBudgetStatus(params.scope, params.ownerId),
       };

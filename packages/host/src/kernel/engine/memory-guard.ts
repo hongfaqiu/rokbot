@@ -72,6 +72,7 @@ export interface MemoryWriteVerdict {
   allowed: boolean;
   sanitizedContent: string;
   sanitizedTitle: string;
+  sanitizedTags?: string[];
   code?: MemoryGuardRejectCode;
   reason?: string;
   hint?: string;
@@ -130,16 +131,36 @@ export function scanAntiPlatformPoisoning(text: string): {
   return { safe: true };
 }
 
+function normalizeSanitizedTags(rawTags: readonly string[], vaultPlaintexts?: readonly string[]): string[] {
+  const seen = new Set<string>();
+  const out: string[] = [];
+  for (const raw of rawTags) {
+    const cleaned = scrubMemoryText(raw, vaultPlaintexts).slice(0, 48).trim();
+    if (!cleaned) continue;
+    const key = cleaned.toLowerCase();
+    if (seen.has(key)) continue;
+    seen.add(key);
+    out.push(cleaned);
+    if (out.length >= 8) break;
+  }
+  return out;
+}
+
 export function evaluateMemoryWrite(params: {
   content: string;
   title?: string;
+  tags?: readonly string[];
   source: string;
   vaultPlaintexts?: readonly string[];
   enforceAntiPoisoning?: boolean;
 }): MemoryWriteVerdict {
   const rawContent = String(params.content ?? '');
   const rawTitle = String(params.title ?? '');
-  const combinedRaw = `${rawTitle}\n${rawContent}`;
+  const rawTags = Array.isArray(params.tags)
+    ? params.tags.filter((t): t is string => typeof t === 'string')
+    : [];
+  const combinedRaw =
+    rawTags.length > 0 ? `${rawTitle}\n${rawContent}\n${rawTags.join(' ')}` : `${rawTitle}\n${rawContent}`;
 
   // Threat scan BEFORE stripping control chars so hidden BiDi/zero-width tricks are caught.
   const threat = scanMemoryThreat(combinedRaw);
@@ -156,6 +177,8 @@ export function evaluateMemoryWrite(params: {
 
   const sanitizedContent = scrubMemoryText(rawContent, params.vaultPlaintexts);
   const sanitizedTitle = scrubMemoryText(rawTitle, params.vaultPlaintexts);
+  const sanitizedTags =
+    params.tags !== undefined ? normalizeSanitizedTags(rawTags, params.vaultPlaintexts) : undefined;
 
   if (sanitizedContent.length < 2) {
     return {
@@ -167,7 +190,11 @@ export function evaluateMemoryWrite(params: {
     };
   }
 
-  if (containsSensitiveCredential(sanitizedContent) || containsSensitiveCredential(sanitizedTitle)) {
+  if (
+    containsSensitiveCredential(sanitizedContent) ||
+    containsSensitiveCredential(sanitizedTitle) ||
+    (sanitizedTags?.some((t) => containsSensitiveCredential(t)) ?? false)
+  ) {
     return {
       allowed: false,
       sanitizedContent: '',
@@ -198,6 +225,7 @@ export function evaluateMemoryWrite(params: {
     allowed: true,
     sanitizedContent,
     sanitizedTitle,
+    ...(sanitizedTags !== undefined ? { sanitizedTags } : {}),
   };
 }
 
