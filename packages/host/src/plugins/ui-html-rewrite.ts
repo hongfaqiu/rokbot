@@ -84,9 +84,10 @@ export function rewritePluginUiHtmlWithTicket(
   let m: RegExpExecArray | null;
   while ((m = INLINE_BLOCK_RE.exec(html))) {
     out += rewriteAttrs(html.slice(last, m.index));
+    const blockBody = m[3] ?? '';
     const openTag = `<${m[1]}${m[2]}>`;
-    const closeTail = m[0].slice(openTag.length + m[3].length);
-    out += rewriteAttrs(openTag) + m[3] + closeTail;
+    const closeTail = m[0].slice(openTag.length + blockBody.length);
+    out += rewriteAttrs(openTag) + blockBody + closeTail;
     last = INLINE_BLOCK_RE.lastIndex;
   }
   const tail = html.slice(last);
