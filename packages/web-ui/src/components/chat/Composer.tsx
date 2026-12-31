@@ -18,6 +18,7 @@ import {
   Play,
   Plus,
   RefreshCw,
+  Reply,
   RotateCcw,
   Send,
   Sparkles,
@@ -29,7 +30,8 @@ import {
   Zap,
 } from 'lucide-react';
 import { isSimplifiedChinese, type AgentSummary, type SuggestionsResponse } from '@rokbot/protocol';
-import { bi } from '@/lib/i18n';
+import { resolveAvatarColorHex } from '@/lib/avatar-shapes';
+import { bi, stripMarkdownForPreview } from '@/lib/i18n';
 import {
   acquireMicStream,
   createBoostedDictationRecorderStream,
@@ -398,6 +400,16 @@ export const Composer: React.FC<ComposerProps> = ({
 }) => {
   const lang = useSessionStore((s) => s.lang);
   const hostId = useSessionStore((s) => s.hostId);
+  const hostSettings = useSessionStore((s) => s.hostSettings);
+  const botColorInChatEnabled = useUiStore((s) => s.botColorInChatEnabled);
+  const hostBotColorFlag = (hostSettings as { botColorInChatEnabled?: boolean } | null | undefined)
+    ?.botColorInChatEnabled;
+  const effectiveBotColorInChat =
+    hostBotColorFlag !== undefined ? hostBotColorFlag : botColorInChatEnabled;
+  const composerQuoteAccent =
+    !agent.isGroup && effectiveBotColorInChat
+      ? resolveAvatarColorHex((agent as { avatarColor?: string }).avatarColor, agent.id)
+      : undefined;
   const draft = useChatStore((s) => s.draftByAgent[agent.id] ?? EMPTY_DRAFT);
   const sending = useOutboxStore((s) => !!draft.clientNonce && s.pendingKeys.has(promptKey(agent.id, draft.clientNonce)));
   const failed = useOutboxStore((s) => draft.clientNonce
@@ -3167,27 +3179,40 @@ export const Composer: React.FC<ComposerProps> = ({
 
       {/* Unified Sand frosted composer glass box (inline quote + staged attachments + input row) */}
       <div className="relative flex flex-col rounded-[24px] rok-glass bg-[var(--rok-bg-card)]/95 border border-[var(--rok-glass-stroke)] shadow-[var(--rok-shadow-composer)] rok-squircle">
-        {/* Compact borderless inline Quote strip inside composer */}
+        {/* Borderless inline Quote strip — Plan A Whisper Hairline */}
         {draft.quote && (
           <div
             data-testid="composer-quote-strip"
-            className="mx-2 mt-2 mb-0.5 px-2.5 py-1.5 rounded-[12px] bg-[var(--rok-quaternary-fill)] flex items-center justify-between gap-2"
+            className="px-3.5 pt-2.5 pb-0.5 flex items-center justify-between gap-1.5"
           >
             <button
               type="button"
               data-testid="composer-quote-jump-btn"
               onClick={() => setPendingJumpEntryId(draft.quote!.entryId)}
-              className="min-w-0 flex-1 text-left border-l-2 border-[var(--rok-blue-accent)] pl-2 text-[12px] leading-tight text-[var(--rok-text-secondary)] hover:text-[var(--rok-text-primary)] truncate cursor-pointer transition-colors"
+              className="min-w-0 flex-1 flex items-center gap-1.5 text-left text-[12px] leading-[16px] text-[var(--rok-text-muted)] hover:text-[var(--rok-text-primary)] cursor-pointer transition-colors"
             >
-              {draft.quote.excerpt}
+              <Reply
+                className="w-3 h-3 shrink-0"
+                style={composerQuoteAccent ? { color: composerQuoteAccent } : undefined}
+              />
+              {draft.quote.authorName && (
+                <span className="font-medium text-[var(--rok-text-secondary)] shrink-0">
+                  {draft.quote.authorName}:
+                </span>
+              )}
+              <span className="truncate">
+                {stripMarkdownForPreview(draft.quote.excerpt) ||
+                  draft.quote.excerpt ||
+                  bi('引用了更早的消息', 'Quoted earlier message', lang)}
+              </span>
             </button>
             <button
               type="button"
               onClick={() => setQuote(agent.id, undefined)}
               aria-label="Clear quote"
-              className="text-[var(--rok-text-muted)] hover:text-[var(--rok-text-primary)] cursor-pointer shrink-0"
+              className="w-5 h-5 rounded-full flex items-center justify-center text-[var(--rok-text-muted)] hover:text-[var(--rok-text-primary)] hover:bg-[var(--rok-quaternary-fill)] cursor-pointer shrink-0 transition-colors"
             >
-              <X className="w-3.5 h-3.5" />
+              <X className="w-3 h-3" />
             </button>
           </div>
         )}
