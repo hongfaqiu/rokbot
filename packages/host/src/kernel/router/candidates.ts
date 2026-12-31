@@ -97,13 +97,19 @@ export function resolveCandidates(
     // Explicit auto/manual keeps the profile's own policy; `inherit` follows the global defaults.
     const explicitMode = profile.contextMode === 'auto' || profile.contextMode === 'manual' ? profile.contextMode : undefined;
     const contextMode = effectiveContextMode(profile, compactionDefaults);
-    const globalThreshold = explicitMode ? undefined : compactionDefaults?.thresholdTokens;
     const configuredLimits = configuredContextLimits(profile);
     const baseCtx =
       provCfg.modelContextWindows?.[profile.model] ??
       configuredLimits.contextWindowTokens ??
       provCfg.defaultContextWindowTokens ??
       128_000;
+    // One global threshold serves every inheriting profile, so it can exceed a smaller profile's
+    // window; clamp it like patchModelProfile does or compaction could never trigger for that model.
+    const globalRaw = explicitMode ? undefined : compactionDefaults?.thresholdTokens;
+    const globalThreshold =
+      globalRaw !== undefined && globalRaw > 0 && globalRaw >= baseCtx
+        ? Math.max(1_024, Math.floor(baseCtx * 0.75))
+        : globalRaw;
     const baseSummary = configuredLimits.summaryThresholdTokens === 0
       ? 0
       : globalThreshold !== undefined && globalThreshold > 0

@@ -74,28 +74,29 @@ describe('admin API for global compaction defaults', () => {
       expect(legacyCand.summaryThresholdTokens).toBe(50_000);
       expect(autoCand.summaryThresholdTokens).toBe(60_000);
 
-      // Save global defaults through the new API.
+      // Save global defaults through the new API. The threshold stays below the 128k default window
+      // so this exercises "inherit follows the global" and not the window clamp.
       const patchRes = await fetch(`${baseUrl}/admin/api/model/compaction-defaults`, {
-        method: 'PATCH', headers, body: JSON.stringify({ mode: 'auto', thresholdTokens: 200_000 }),
+        method: 'PATCH', headers, body: JSON.stringify({ mode: 'auto', thresholdTokens: 100_000 }),
       });
       expect(patchRes.status).toBe(200);
       const patchJson = (await patchRes.json()) as { config: PublicConfig; syncedCatalogs: unknown; pid: number };
-      expect(patchJson.config.compaction?.defaults).toEqual({ mode: 'auto', thresholdTokens: 200_000 });
+      expect(patchJson.config.compaction?.defaults).toEqual({ mode: 'auto', thresholdTokens: 100_000 });
       expect(patchJson.syncedCatalogs).toBeTypeOf('object');
       expect(patchJson.pid).toBeGreaterThan(0);
 
       // Persisted on the stored config and visible through GET /model.
-      expect(server.db.getModelConfigRow().config.compaction?.defaults).toEqual({ mode: 'auto', thresholdTokens: 200_000 });
+      expect(server.db.getModelConfigRow().config.compaction?.defaults).toEqual({ mode: 'auto', thresholdTokens: 100_000 });
       const got = (await (await fetch(`${baseUrl}/admin/api/model`, { headers: { Cookie: cookie } })).json()) as { config: PublicConfig };
-      expect(got.config.compaction?.defaults).toEqual({ mode: 'auto', thresholdTokens: 200_000 });
+      expect(got.config.compaction?.defaults).toEqual({ mode: 'auto', thresholdTokens: 100_000 });
 
       // Immediate effect: inherit follows the global threshold, explicit auto is untouched.
       const [legacyAfter, autoAfter] = server.router.resolveCandidates('bot-1');
       expect(legacyAfter.contextMode).toBe('auto');
-      expect(legacyAfter.summaryThresholdTokens).toBe(200_000);
+      expect(legacyAfter.summaryThresholdTokens).toBe(100_000);
       expect(autoAfter.contextMode).toBe('auto');
       expect(autoAfter.summaryThresholdTokens).toBe(60_000);
-      expect(autoCompactionThreshold(legacyAfter, server.router.getCompactionDefaults())).toBe(200_000);
+      expect(autoCompactionThreshold(legacyAfter, server.router.getCompactionDefaults())).toBe(100_000);
       expect(autoCompactionThreshold(autoAfter, server.router.getCompactionDefaults())).toBe(60_000);
 
       // Global manual disables automatic compaction for inherit only.
@@ -105,7 +106,7 @@ describe('admin API for global compaction defaults', () => {
       expect(manualRes.status).toBe(200);
       const manualJson = (await manualRes.json()) as { config: PublicConfig };
       // Omitted fields keep their current value.
-      expect(manualJson.config.compaction?.defaults).toEqual({ mode: 'manual', thresholdTokens: 200_000 });
+      expect(manualJson.config.compaction?.defaults).toEqual({ mode: 'manual', thresholdTokens: 100_000 });
       const [legacyManual, autoManual] = server.router.resolveCandidates('bot-1');
       expect(legacyManual.contextMode).toBe('manual');
       expect(autoCompactionThreshold(legacyManual, server.router.getCompactionDefaults())).toBe(0);

@@ -65,6 +65,7 @@ function baseConfig(): ModelRoutingConfig {
       { id: 'auto-prov', name: 'auto-prov', providerId: 'prov', model: 'm-prov', contextMode: 'auto' },
       { id: 'auto-derived', name: 'auto-derived', providerId: 'prov', model: 'm-derived', contextMode: 'auto' },
       { id: 'auto-pair0', name: 'auto-pair0', providerId: 'prov', model: 'm-pair0', contextMode: 'auto', contextWindowTokens: 0, summaryThresholdTokens: 0 },
+      { id: 'inherit-small', name: 'inherit-small', providerId: 'prov', model: 'm-inherit', contextMode: 'inherit', contextWindowTokens: 128_000 },
     ],
     defaultRoute: { profileId: 'inherit', effort: 'default', fallbacks: [] },
     botRoutes: Object.fromEntries(PROFILE_IDS.map((id) => [id, { profileId: id, effort: 'default', fallbacks: [] }])),
@@ -73,7 +74,7 @@ function baseConfig(): ModelRoutingConfig {
   };
 }
 
-const PROFILE_IDS = ['inherit', 'legacy', 'auto', 'manual', 'auto-prov', 'auto-derived', 'auto-pair0'] as const;
+const PROFILE_IDS = ['inherit', 'legacy', 'auto', 'manual', 'auto-prov', 'auto-derived', 'auto-pair0', 'inherit-small'] as const;
 
 /** Field-by-field snapshot of what every profile resolves to when it is the primary route. */
 function resolveAll(router: ModelRouter) {
@@ -201,6 +202,23 @@ describe('candidate resolution (router/candidates)', () => {
     for (const id of ['auto', 'manual', 'auto-prov', 'auto-derived', 'auto-pair0']) {
       expect(withGlobal[id], id).toEqual(without[id]);
     }
+  });
+
+  it('clamps a global threshold that is not below an inheriting profile window (stored default untouched)', () => {
+    const router = makeRouter({ ...baseConfig(), compaction: { defaults: { mode: 'auto', thresholdTokens: 400_000 } } });
+    const cand = router.resolveCandidates('inherit-small')[0]!;
+    expect(cand.contextWindowTokens).toBe(128_000);
+    // 400k could never trigger on a 128k window: it clamps to 75% like patchModelProfile does.
+    expect(cand.summaryThresholdTokens).toBe(96_000);
+    expect(cand.contextMode).toBe('auto');
+    expect(autoCompactionThreshold(cand, router.getCompactionDefaults())).toBe(96_000);
+    // Clamping happens at resolution only; the stored global default keeps its value.
+    expect(router.getCompactionDefaults()).toEqual({ mode: 'auto', thresholdTokens: 400_000 });
+  });
+
+  it('leaves a global threshold below the profile window alone', () => {
+    const router = makeRouter({ ...baseConfig(), compaction: { defaults: { mode: 'auto', thresholdTokens: 100_000 } } });
+    expect(router.resolveCandidates('inherit-small')[0]!.summaryThresholdTokens).toBe(100_000);
   });
 
   it('global manual marks inherit candidates manual while keeping the numeric threshold; explicit profiles unchanged', () => {
