@@ -133,7 +133,6 @@ function computeActiveProgress(
     workingState?.verifications && workingState.verifications.length > 0
       ? workingState.verifications[workingState.verifications.length - 1]
       : null;
-  const lastVerificationPassed = lastVerif ? Boolean(lastVerif.passed) : null;
 
   const liveStepFromHook = agent.isRunning ? self.getLiveStepForAgent?.(agentId) ?? null : null;
   const prevLiveStep =
@@ -338,7 +337,34 @@ function computeActiveProgress(
     goalActive ||
     agent.awaitingUserResponse != null;
 
+  const VERIFICATION_FRESHNESS_MS = 30 * 60_000;
   const nowForPreview = Date.now();
+  const activeStartCandidates: number[] = [];
+  for (const w of liveWorkers) {
+    if (typeof w.startedAtMs === 'number' && Number.isFinite(w.startedAtMs) && w.startedAtMs > 0) {
+      activeStartCandidates.push(w.startedAtMs);
+    }
+  }
+  for (const j of runningJobsList) {
+    if (typeof j.startedAtMs === 'number' && Number.isFinite(j.startedAtMs) && j.startedAtMs > 0) {
+      activeStartCandidates.push(j.startedAtMs);
+    }
+  }
+  const liveStepStart = liveStep?.startedAtMs;
+  if (typeof liveStepStart === 'number' && Number.isFinite(liveStepStart) && liveStepStart > 0) {
+    activeStartCandidates.push(liveStepStart);
+  }
+  const minActiveStartMs = activeStartCandidates.length > 0 ? Math.min(...activeStartCandidates) : null;
+  const lastVerifAtMs =
+    lastVerif && typeof lastVerif.atMs === 'number' && Number.isFinite(lastVerif.atMs) && lastVerif.atMs > 0
+      ? lastVerif.atMs
+      : null;
+  const isLastVerifFresh =
+    lastVerif != null &&
+    (lastVerifAtMs === null ||
+      (nowForPreview - lastVerifAtMs <= VERIFICATION_FRESHNESS_MS &&
+        (minActiveStartMs === null || lastVerifAtMs >= minActiveStartMs - 60_000)));
+  const lastVerificationPassed = isLastVerifFresh ? Boolean(lastVerif.passed) : null;
   const workersPreview = [
     ...liveWorkers.map((w) => {
       const rawAct = (w.lastActivity ?? '').trim();

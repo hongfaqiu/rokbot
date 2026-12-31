@@ -1079,7 +1079,8 @@ export class AgentKernel {
   getSessionProjection(agentId: string): SessionProjection {
     return getSessionProjection({
       db: this.db, turns: this.turns, planMode: this.planMode, workingState: this.workingState,
-      listSubagents: (id) => this.listSubagents(id), subagentLiveActivity: this.subagentLiveActivity,
+      listSubagents: (id) => this.subagents.listRunningForConversation(id, { excludeOrigin: 'voice' }),
+      subagentLiveActivity: this.subagentLiveActivity,
       backgroundJobs: this.backgroundJobs, tracer: this.tracer,
       hasPendingWakeup: (id) => this.hasPendingBackgroundWakeup(id),
     }, agentId);
