@@ -50,6 +50,7 @@ import {
 import { resolveAvatarColorHex } from '@/lib/avatar-shapes';
 import { copyTextToClipboard } from '@/lib/clipboard';
 import { bi, formatExactClock, stripMarkdownForPreview } from '@/lib/i18n';
+import { getSafeHttpUrl } from '@/lib/url-safety';
 import {
   clearLinkFaviconCacheForTesting,
   getSafeOrigin,
@@ -150,7 +151,28 @@ export function extractToolScreenshotUrl(result?: ToolResultTranscriptEntry): st
   return null;
 }
 
+const LINK_PREVIEW_CACHE_MAX = 256;
 const linkPreviewCache = new Map<string, LinkPreview | null>();
+
+function getLinkPreviewCached(
+  url: string,
+): { hit: true; value: LinkPreview | null } | { hit: false } {
+  if (!linkPreviewCache.has(url)) return { hit: false };
+  const value = linkPreviewCache.get(url) ?? null;
+  linkPreviewCache.delete(url);
+  linkPreviewCache.set(url, value);
+  return { hit: true, value };
+}
+
+function setLinkPreviewCached(url: string, value: LinkPreview | null): void {
+  if (linkPreviewCache.has(url)) {
+    linkPreviewCache.delete(url);
+  } else if (linkPreviewCache.size >= LINK_PREVIEW_CACHE_MAX) {
+    const oldest = linkPreviewCache.keys().next().value;
+    if (oldest !== undefined) linkPreviewCache.delete(oldest);
+  }
+  linkPreviewCache.set(url, value);
+}
 
 export function extractPreviewableUrls(text: string, max = 3): string[] {
   if (!text) return [];
@@ -225,6 +247,18 @@ export function isLoneLinksMessage(text: string, urls: readonly string[]): boole
 export function clearLinkPreviewCacheForTesting(): void {
   linkPreviewCache.clear();
   clearLinkFaviconCacheForTesting();
+}
+
+export function getLinkPreviewCacheStatsForTesting(): {
+  size: number;
+  maxSize: number;
+  keys: string[];
+} {
+  return {
+    size: linkPreviewCache.size,
+    maxSize: LINK_PREVIEW_CACHE_MAX,
+    keys: Array.from(linkPreviewCache.keys()),
+  };
 }
 
 /** Parses incoming ProseMirror `entry.richText` JSON blocks cleanly into markdown/text. */
@@ -512,24 +546,31 @@ const CanvasPreviewCard: React.FC<{ target: CanvasPreviewTarget }> = ({ target }
   );
 };
 
-const LinkPreviewCard: React.FC<{ url: string; fullWidth?: boolean; fallbackToCompactUrl?: boolean }> = React.memo(({
+export const LinkPreviewCard: React.FC<{ url: string; fullWidth?: boolean; fallbackToCompactUrl?: boolean }> = React.memo(({
   url,
   fullWidth = false,
   fallbackToCompactUrl = false,
 }) => {
+  const safePropUrl = getSafeHttpUrl(url);
   const lang = useSessionStore((s) => s.lang);
   const cardRef = useRef<HTMLDivElement | HTMLAnchorElement | null>(null);
-  const [preview, setPreview] = useState<LinkPreview | null>(() =>
-    linkPreviewCache.has(url) ? (linkPreviewCache.get(url) ?? null) : null,
-  );
-  const [loading, setLoading] = useState(() => !linkPreviewCache.has(url));
+  const [preview, setPreview] = useState<LinkPreview | null>(() => {
+    if (!safePropUrl) return null;
+    const cached = getLinkPreviewCached(safePropUrl);
+    return cached.hit ? cached.value : null;
+  });
+  const [loading, setLoading] = useState(() => safePropUrl !== null && !linkPreviewCache.has(safePropUrl));
   const [failed, setFailed] = useState(false);
   const [retrySeq, setRetrySeq] = useState(0);
-  const origin = useMemo(() => getSafeOrigin(url), [url]);
-  const inViewport = useViewportMediaVisible(cardRef, linkPreviewCache.has(url) || retrySeq > 0, {
-    rootMargin: '250px 0px',
-    settleMs: 120,
-  });
+  const origin = useMemo(() => (safePropUrl ? getSafeOrigin(safePropUrl) : ''), [safePropUrl]);
+  const inViewport = useViewportMediaVisible(
+    cardRef,
+    Boolean(safePropUrl) && (linkPreviewCache.has(safePropUrl!) || retrySeq > 0),
+    {
+      rootMargin: '250px 0px',
+      settleMs: 120,
+    },
+  );
   const { src: resolvedFaviconSrc, reportError: handleCardFaviconError } = useVerifiedFavicon(
     origin,
     preview?.faviconDataUrl,
@@ -537,24 +578,31 @@ const LinkPreviewCard: React.FC<{ url: string; fullWidth?: boolean; fallbackToCo
   );
 
   useEffect(() => {
-    if (linkPreviewCache.has(url) && retrySeq === 0) {
-      const cached = linkPreviewCache.get(url) ?? null;
-      setPreview(cached);
-      if (origin && cached?.faviconDataUrl) {
-        seedOriginFavicon(origin, cached.faviconDataUrl);
-      }
+    if (!safePropUrl) {
+      setPreview(null);
       setLoading(false);
       return;
+    }
+    if (retrySeq === 0) {
+      const cached = getLinkPreviewCached(safePropUrl);
+      if (cached.hit) {
+        setPreview(cached.value);
+        if (origin && cached.value?.faviconDataUrl) {
+          seedOriginFavicon(origin, cached.value.faviconDataUrl);
+        }
+        setLoading(false);
+        return;
+      }
     }
     if (!inViewport) return;
     let cancelled = false;
     setLoading(true);
     setFailed(false);
     void api
-      .getLinkPreview(url)
+      .getLinkPreview(safePropUrl)
       .then((res) => {
         const p = res?.ok && res.preview ? res.preview : null;
-        linkPreviewCache.set(url, p);
+        setLinkPreviewCached(safePropUrl, p);
         if (origin && p?.faviconDataUrl) {
           seedOriginFavicon(origin, p.faviconDataUrl);
         }
@@ -572,7 +620,9 @@ const LinkPreviewCard: React.FC<{ url: string; fullWidth?: boolean; fallbackToCo
     return () => {
       cancelled = true;
     };
-  }, [url, origin, retrySeq, inViewport]);
+  }, [safePropUrl, origin, retrySeq, inViewport]);
+
+  if (!safePropUrl) return null;
 
   if (loading) {
     return (
@@ -594,12 +644,12 @@ const LinkPreviewCard: React.FC<{ url: string; fullWidth?: boolean; fallbackToCo
 
   if (failed || !preview || (!preview.title && !preview.description)) {
     if (!fallbackToCompactUrl) return null;
-    let hostname = url;
+    let hostname = safePropUrl;
     try {
-      const parsed = new URL(url);
-      hostname = parsed.hostname.replace(/^www\./, '') || url;
+      const parsed = new URL(safePropUrl);
+      hostname = parsed.hostname.replace(/^www\./, '') || safePropUrl;
     } catch {
-      // keep raw url
+      // keep safe url
     }
     void lang;
     return (
@@ -607,7 +657,7 @@ const LinkPreviewCard: React.FC<{ url: string; fullWidth?: boolean; fallbackToCo
         ref={(el) => {
           cardRef.current = el;
         }}
-        href={url}
+        href={safePropUrl}
         target="_blank"
         rel="noopener noreferrer"
         data-testid="link-preview-compact-fallback"
@@ -630,6 +680,11 @@ const LinkPreviewCard: React.FC<{ url: string; fullWidth?: boolean; fallbackToCo
     );
   }
 
+  const safeCardHref =
+    getSafeHttpUrl(preview.canonicalUrl) ??
+    getSafeHttpUrl(preview.url) ??
+    safePropUrl;
+
   // Full-width RichLinkCardFace when hero image exists
   if (preview.imageDataUrl) {
     return (
@@ -637,7 +692,7 @@ const LinkPreviewCard: React.FC<{ url: string; fullWidth?: boolean; fallbackToCo
         ref={(el) => {
           cardRef.current = el;
         }}
-        href={preview.canonicalUrl || preview.url}
+        href={safeCardHref}
         target="_blank"
         rel="noopener noreferrer"
         data-testid="link-preview-card"
@@ -681,7 +736,7 @@ const LinkPreviewCard: React.FC<{ url: string; fullWidth?: boolean; fallbackToCo
       ref={(el) => {
         cardRef.current = el;
       }}
-      href={preview.canonicalUrl || preview.url}
+      href={safeCardHref}
       target="_blank"
       rel="noopener noreferrer"
       data-testid="link-preview-card"
@@ -3001,7 +3056,30 @@ const MessageEntryBubble: React.FC<MessageEntryBubbleProps> = ({
         }
         await api.transport.saveFile(att.name, merged, resolvedMime);
       } else if (att.url) {
-        window.open(api.transport.assetUrl(att.url), '_blank', 'noopener');
+        const resolved = api.transport.assetUrl(att.url).trim();
+        const hasControlChars = /[\u0000-\u001f\u007f]/.test(resolved);
+        const isSafeRelative =
+          !hasControlChars &&
+          resolved.startsWith('/') &&
+          !resolved.startsWith('//') &&
+          !resolved.startsWith('/\\');
+        let safeDownloadUrl: string | null = isSafeRelative ? resolved : null;
+        if (!safeDownloadUrl && resolved && !hasControlChars) {
+          try {
+            const parsed = new URL(resolved);
+            const proto = parsed.protocol.toLowerCase();
+            if (proto === 'http:' || proto === 'https:' || proto === 'blob:' || proto === 'rokbot-host:') {
+              safeDownloadUrl = parsed.toString();
+            }
+          } catch {
+            safeDownloadUrl = null;
+          }
+        }
+        if (!safeDownloadUrl) {
+          pushToast(bi('无效的下载链接', 'Invalid download URL', lang), 'warning');
+          return;
+        }
+        window.open(safeDownloadUrl, '_blank', 'noopener,noreferrer');
       }
     } catch {
       pushToast(bi('下载失败', 'Download failed', lang), 'danger');

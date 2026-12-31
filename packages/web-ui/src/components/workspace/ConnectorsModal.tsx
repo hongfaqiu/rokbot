@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { RokBotSelect } from '@/components/common/RokBotSelect';
 import {
   AlertOctagon,
@@ -19,6 +19,7 @@ import {
   X,
 } from 'lucide-react';
 import type {
+  AgentSummary,
   BotToolPermissions,
   ConnectorAccount,
   ConnectorCatalogItem,
@@ -108,6 +109,8 @@ function customMcpCredentials(doc: Record<string, unknown>) {
   };
 }
 
+const EMPTY_CONNECTOR_AGENTS: AgentSummary[] = [];
+
 export const ConnectorsCenterContent: React.FC<ConnectorsCenterContentProps> = ({
   embedded = false,
   initialTab = 'catalog',
@@ -151,8 +154,9 @@ export const ConnectorsCenterContent: React.FC<ConnectorsCenterContentProps> = (
   const lang = useSessionStore((s) => s.lang);
   const activeAccount = useSessionStore((s) => s.activeAccount);
   const isAdmin = isAdminAccount(activeAccount);
-  const agents = useRosterStore((s) => s.agents);
+  const agents = useRosterStore((s) => (isActive ? s.agents : EMPTY_CONNECTOR_AGENTS));
   const selectedAgentId = useRosterStore((s) => s.selectedAgentId);
+  const loadAllSeqRef = useRef(0);
 
   const [category, setCategory] = useState<'all' | ConnectorCategory>('all');
   const [searchQuery, setSearchQuery] = useState('');
@@ -229,6 +233,7 @@ export const ConnectorsCenterContent: React.FC<ConnectorsCenterContentProps> = (
   }, [bridge]);
 
   const loadAll = useCallback(async () => {
+    const seq = ++loadAllSeqRef.current;
     const [catRes, instRes, accRes, compRes, gwRes, plugRes] = await Promise.allSettled([
       api.getConnectorsCatalog(),
       api.listConnectors(),
@@ -237,6 +242,7 @@ export const ConnectorsCenterContent: React.FC<ConnectorsCenterContentProps> = (
       typeof api.getConnectorGateways === 'function' ? api.getConnectorGateways() : Promise.resolve(null),
       typeof api.listConnectorPlugins === 'function' ? api.listConnectorPlugins() : Promise.resolve(null),
     ]);
+    if (seq !== loadAllSeqRef.current) return;
     if (catRes.status === 'fulfilled' && catRes.value.length > 0) {
       setCatalog(catRes.value);
     }
@@ -251,14 +257,25 @@ export const ConnectorsCenterContent: React.FC<ConnectorsCenterContentProps> = (
       setPluginPacks(plugRes.value.packs);
     }
     if (bridge?.cua) {
-      void bridge.cua.status().then(setCuaStatus).catch(() => undefined);
+      void bridge.cua
+        .status()
+        .then((st) => {
+          if (seq === loadAllSeqRef.current) setCuaStatus(st);
+        })
+        .catch(() => undefined);
       void loadCuaActionLog();
     }
   }, [bridge, loadCuaActionLog, setCuaStatus]);
 
   useEffect(() => {
-    if (!isActive) return;
+    if (!isActive) {
+      loadAllSeqRef.current += 1;
+      return;
+    }
     void loadAll();
+    return () => {
+      loadAllSeqRef.current += 1;
+    };
   }, [isActive, loadAll, pluginRuntimeRevision]);
 
   useEffect(() => {
@@ -278,17 +295,25 @@ export const ConnectorsCenterContent: React.FC<ConnectorsCenterContentProps> = (
 
   useEffect(() => {
     if (!isActive || !permAgentId) return;
+    let cancelled = false;
     void api
       .getBotToolPermissions(permAgentId)
-      .then(setBotPerms)
-      .catch(() =>
-        setBotPerms({
-          agentId: permAgentId,
-          defaultLevel: 'ask',
-          tools: {},
-          connectors: {},
-        }),
-      );
+      .then((perms) => {
+        if (!cancelled) setBotPerms(perms);
+      })
+      .catch(() => {
+        if (!cancelled) {
+          setBotPerms({
+            agentId: permAgentId,
+            defaultLevel: 'ask',
+            tools: {},
+            connectors: {},
+          });
+        }
+      });
+    return () => {
+      cancelled = true;
+    };
   }, [isActive, permAgentId]);
 
   const filteredCatalog = useMemo(() => {
