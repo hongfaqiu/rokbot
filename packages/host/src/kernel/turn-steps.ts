@@ -1073,5 +1073,5 @@ export async function runTurnSteps(deps: TurnStepsDeps, params: TurnSteps) {
     if (steerHandle) deps.turnSteer.setCanYieldHandoff(convId, steerHandle, undefined);
     sealSteering();
   }
-  return { loopBrokeEarly, sentState, agg, allToolsReadOnly };
+  return { loopBrokeEarly, sentState, agg, allToolsReadOnly, sendToUserReason: delivery.reportReason };
 }

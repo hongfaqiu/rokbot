@@ -771,6 +771,10 @@ export const CORE_KERNEL_TOOL_SPECS: ToolSpec[] = [
         content: { type: 'string' },
         replyTo: { type: 'string', description: 'Entry ID to quote.' },
         end_turn: { type: 'boolean' },
+        reason: {
+          type: 'string',
+          enum: ['done', 'need_decision', 'failed', 'progress'],
+        },
       },
       required: ['content'],
     },

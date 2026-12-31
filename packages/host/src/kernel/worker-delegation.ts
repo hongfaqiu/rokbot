@@ -68,6 +68,7 @@ export class WorkerDelegation {
     bubbleApprovals?: boolean;
     sourceUserEntryId?: string;
     attachSourceUserContext?: boolean;
+    notifyOnComplete?: boolean;
   }): { ok: boolean; subagentId?: string; status?: 'running'; error?: string } {
     const { record } = this.deps.executeSubagentLoop({ ...params, background: true });
     if (record.status === 'error') {
@@ -397,6 +398,7 @@ export class WorkerDelegation {
     maxSteps?: number;
     bubbleApprovals?: boolean;
     sourceUserEntryId?: string;
+    notifyOnComplete?: boolean;
   }): Promise<Record<string, unknown>> {
     const effectiveFork =
       typeof params.fork === 'boolean'
@@ -444,6 +446,7 @@ export class WorkerDelegation {
       ...(effectiveFork ? { fork: true } : {}),
       ...(params.worktree === true ? { worktree: true } : {}),
       ...(params.maxSteps !== undefined ? { maxSteps: params.maxSteps } : {}),
+      ...(params.notifyOnComplete ? { notifyOnComplete: true } : {}),
       ...(initialImages.length > 0 ? { initialImages } : {}),
       ...(!effectiveFork && params.sourceUserEntryId ? { sourceUserEntryId: params.sourceUserEntryId } : {}),
     });

@@ -83,6 +83,8 @@ export interface WorkerParams {
   attachSourceUserContext?: boolean;
   /** Seamless hand-off originated from an unanswered user turn: wakeup MUST deliver a visible reply. */
   requireParentReport?: boolean;
+  /** User explicitly asked to be told the outcome once the background worker finishes. */
+  notifyOnComplete?: boolean;
   targetUserEntryId?: string;
   targetUserSeq?: number;
   targetUserPrompt?: string;

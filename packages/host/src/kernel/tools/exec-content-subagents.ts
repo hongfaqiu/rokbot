@@ -861,6 +861,7 @@ export async function execContentSubagentsTool(
         ...(args.worktree === true ? { worktree: true } : {}),
         ...(opts?.targetUserEntryId ? { sourceUserEntryId: opts.targetUserEntryId } : {}),
         bubbleApprovals: typeof args.bubbleApprovals === 'boolean' ? args.bubbleApprovals : true,
+        ...(args.notifyOnComplete === true ? { notifyOnComplete: true } : {}),
       });
       return {
         output: {
@@ -972,6 +973,7 @@ export async function execContentSubagentsTool(
         ...(typeof args.maxSteps === 'number' ? { maxSteps: args.maxSteps } : {}),
         ...(typeof args.bubbleApprovals === 'boolean' ? { bubbleApprovals: args.bubbleApprovals } : {}),
         ...(opts?.targetUserEntryId ? { sourceUserEntryId: opts.targetUserEntryId } : {}),
+        ...(args.notifyOnComplete === true ? { notifyOnComplete: true } : {}),
       });
       return { output: res, isError: res.ok === false };
     }
@@ -986,6 +988,7 @@ export async function execContentSubagentsTool(
         ...(args.worktree === true ? { worktree: true } : {}),
         ...(opts?.targetUserEntryId ? { sourceUserEntryId: opts.targetUserEntryId } : {}),
         bubbleApprovals: typeof args.bubbleApprovals === 'boolean' ? args.bubbleApprovals : true,
+        ...(args.notifyOnComplete === true ? { notifyOnComplete: true } : {}),
       });
       return {
         output: {

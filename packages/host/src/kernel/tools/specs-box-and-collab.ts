@@ -423,7 +423,7 @@ export const EXTENDED_KERNEL_TOOL_SPECS: ToolSpec[] = [
     name: 'DispatchWorkerTask',
     readOnlyHint: false,
     description:
-      'Offload genuinely heavy/long/parallel work (broad refactors, full builds/tests, long shell, deep research, browser/GUI) to bg branch; handle quick focused edits/searches directly. Default: background=true, fork=true (shared cache); reply briefly, stop. Wakes on done.',
+      'Offload heavy/long/parallel work to bg branch; do quick edits/searches directly. Default: background=true, fork=true; notifyOnComplete=true if user awaits reply.',
     parameters: {
       type: 'object',
       properties: {
@@ -435,6 +435,7 @@ export const EXTENDED_KERNEL_TOOL_SPECS: ToolSpec[] = [
         reuseSticky: { type: 'boolean' },
         maxSteps: { type: 'number' },
         bubbleApprovals: { type: 'boolean' },
+        notifyOnComplete: { type: 'boolean' },
       },
       required: ['prompt'],
     },

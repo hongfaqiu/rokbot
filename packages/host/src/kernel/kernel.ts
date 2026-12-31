@@ -286,6 +286,8 @@ export class AgentKernel {
       idleCompaction: this.idleCompaction, workerResourceLock: this.workerResourceLock,
       toolSpills: this.toolSpills, observations: this.observations,
       workerActivity: this.workerActivity, voiceActivity: this.voiceActivity,
+      turns: this.turns,
+      getLastUserMessageAtMs: (id) => this.backgroundWakeups.getLastUserTurnAtMs(id),
       syncActiveProgress: (...args) => this.syncActiveProgress(...args),
       runHiddenTurn: (...args) => this.runHiddenTurn(...args),
     });
@@ -735,6 +737,7 @@ export class AgentKernel {
       recoveredEntries?: PendingWorkEntry[]; contextNotice?: boolean; backgroundJobId?: string;
       automationRun?: AutomationRunContext; approvalExpiredFallback?: boolean;
       targetUserSeq?: number; targetUserEntryId?: string; requireVisibleReply?: boolean;
+      sourceActivityIds?: string[];
     } = {},
   ): Promise<void> {
     queueHiddenTurn({
@@ -806,6 +809,15 @@ export class AgentKernel {
       if (!hasRunningJobs) this.backgroundWakeups.flushPending(agentId);
     }
     await this.turns.drain(agentId);
+    if (this.workerCompletion.hasPendingWakeup(agentId)) {
+      const hasRunningWorkers = this.subagents
+        .listSubagents(agentId)
+        .some((w) => w.conversationAgentId === agentId && w.status === 'running');
+      if (!hasRunningWorkers) {
+        this.workerCompletion.flushReadyForDrain(agentId);
+        await this.turns.drain(agentId);
+      }
+    }
   }
 
   private executeTurn(
