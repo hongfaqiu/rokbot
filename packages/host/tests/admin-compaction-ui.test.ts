@@ -241,7 +241,8 @@ describe('admin UI tri-state context mode helpers', () => {
     const zh = loadUiFns('zh-CN', { mode: 'auto', thresholdTokens: 200_000 });
     expect(zh.contextModeHintHtml({})).toContain('继承全局');
     expect(zh.contextModeHintHtml({})).toContain('200K');
-    expect(zh.contextModeHintHtml({ contextMode: 'manual' })).toContain('手动');
+    expect(zh.contextModeHintHtml({ contextMode: 'manual' })).toContain('手动：不自动压缩');
+    expect(zh.contextModeHintHtml({ contextMode: 'auto' })).toContain('75%');
     expect(zh.contextModeHintHtml({ contextMode: 'auto' })).not.toContain('继承全局');
 
     const manual = loadUiFns('zh-CN', { mode: 'manual', thresholdTokens: 200_000 });
@@ -255,6 +256,36 @@ describe('admin UI tri-state context mode helpers', () => {
     expect(none.contextModeHintHtml({ contextMode: 'inherit' })).toContain('75%');
   });
 
+  it('describes explicit manual as no automatic compaction with an inert threshold, and auto as its own threshold or 75% (zh and en)', () => {
+    // The runtime resolves manual to threshold 0 (compaction.ts / candidates.ts / runtime-services.ts),
+    // so the hint must not promise "compacts at the threshold you set".
+    const zh = loadUiFns('zh-CN', { mode: 'auto', thresholdTokens: 200_000 });
+    const zhManual = zh.contextModeHintHtml({ contextMode: 'manual' });
+    expect(zhManual).toContain('手动');
+    expect(zhManual).toContain('不自动压缩');
+    expect(zhManual).toContain('阈值不生效');
+    expect(zhManual).not.toContain('继承全局');
+    expect(zhManual).not.toContain('按填写的阈值');
+    const zhAuto = zh.contextModeHintHtml({ contextMode: 'auto' });
+    expect(zhAuto).toContain('自动');
+    expect(zhAuto).toContain('本模型自己配置的阈值');
+    expect(zhAuto).toContain('75%');
+    expect(zhAuto).not.toContain('继承全局');
+
+    const en = loadUiFns('en', { mode: 'manual', thresholdTokens: 200_000 });
+    const enManual = en.contextModeHintHtml({ contextMode: 'manual' });
+    expect(enManual).toContain('manual');
+    expect(enManual).toContain('no automatic compaction');
+    expect(enManual).toContain('threshold below is inactive');
+    expect(enManual).not.toContain('inherits global');
+    expect(enManual).not.toContain('compacts at the threshold you set');
+    const enAuto = en.contextModeHintHtml({ contextMode: 'auto' });
+    expect(enAuto).toContain('auto');
+    expect(enAuto).toContain('threshold configured for this model');
+    expect(enAuto).toContain('75% of its window');
+    expect(enAuto).not.toContain('inherits global');
+  });
+
   it('describes the global defaults panel live from the form values', () => {
     const zh = loadUiFns('zh-CN');
     expect(zh.compactionDefaultsHintHtml('manual', '')).toContain('不会自动压缩');
@@ -265,7 +296,7 @@ describe('admin UI tri-state context mode helpers', () => {
     expect(en.compactionDefaultsHintHtml('auto', 'abc')).toContain('No global threshold');
   });
 
-  it('greys out the threshold input while inheriting and restores it for auto/manual', () => {
+  it('greys out the threshold input while inheriting or manual and restores it for auto', () => {
     const ui = loadUiFns('zh-CN', { mode: 'auto', thresholdTokens: 128_000 });
     const modeSel = { value: 'inherit', onchange: null as null | (() => void) };
     const sumInput = { disabled: false, style: {} as Record<string, string> };
@@ -276,17 +307,21 @@ describe('admin UI tri-state context mode helpers', () => {
     expect(hintEl.innerHTML).toContain('继承全局');
     expect(hintEl.innerHTML).toContain('128K');
 
+    // manual never compacts automatically, so its threshold is just as inert as under inherit.
     modeSel.value = 'manual';
     modeSel.onchange!();
-    expect(sumInput.disabled).toBe(false);
-    expect(sumInput.style.opacity).toBe('');
-    expect(hintEl.innerHTML).toContain('手动');
+    expect(sumInput.disabled).toBe(true);
+    expect(sumInput.style.opacity).toBe('0.55');
+    expect(hintEl.innerHTML).toContain('不自动压缩');
+    expect(hintEl.innerHTML).toContain('阈值不生效');
     expect(hintEl.innerHTML).not.toContain('继承全局');
 
     modeSel.value = 'auto';
     modeSel.onchange!();
     expect(sumInput.disabled).toBe(false);
+    expect(sumInput.style.opacity).toBe('');
     expect(hintEl.innerHTML).toContain('自动');
+    expect(hintEl.innerHTML).toContain('75%');
   });
 });
 

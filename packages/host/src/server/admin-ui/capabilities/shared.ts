@@ -374,8 +374,8 @@ export const ADMIN_UI_CAP_SHARED_JS = `
     var note = mode === 'inherit'
       ? inheritedCompactionNote()
       : (isManual
-        ? t('（手动，按填写的阈值压缩）', ' (manual, compacts at the threshold you set)')
-        : t('（自动，按模型窗口的 75% 自动算阈值并随目录更新）', ' (auto, threshold derived from 75% of the model window, follows catalog updates)'));
+        ? t('（手动：不自动压缩，仅手动触发；下方阈值不生效）', ' (manual: no automatic compaction, manual trigger only; the threshold below is inactive)')
+        : t('（自动：用本模型自己配置的阈值，未配置时按窗口的 75% 自动算）', ' (auto: compacts at the threshold configured for this model, or 75% of its window when unset)'));
     return '<div style="font-size:11px;color:var(--text-muted)">' +
       esc(t('当前模式：', 'Mode: ')) +
       '<strong style="color:' + (isManual ? 'var(--warning)' : 'var(--text-secondary)') + '">' + esc(contextModeLabel(mode)) + '</strong>' +
@@ -385,15 +385,18 @@ export const ADMIN_UI_CAP_SHARED_JS = `
 
   /**
    * Keep a tri-state mode select, its threshold input and hint in sync: while the profile
-   * inherits, the threshold input is greyed out because the global default decides.
+   * inherits, the threshold input is greyed out because the global default decides; manual
+   * greys it out too because that mode never compacts automatically.
    */
   function bindContextModeInputs(modeSel, sumInput, hintEl) {
     if (!modeSel) return;
     var refresh = function () {
       var mode = modeSel.value;
+      // The threshold only drives automatic compaction, so it is inert for inherit and manual.
+      var thresholdInert = mode === 'inherit' || mode === 'manual';
       if (sumInput) {
-        sumInput.disabled = mode === 'inherit';
-        sumInput.style.opacity = mode === 'inherit' ? '0.55' : '';
+        sumInput.disabled = thresholdInert;
+        sumInput.style.opacity = thresholdInert ? '0.55' : '';
       }
       if (hintEl) hintEl.innerHTML = contextModeHintHtml({ contextMode: mode });
     };
