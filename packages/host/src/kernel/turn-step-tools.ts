@@ -65,7 +65,7 @@ export function createStepTools(tools: ToolRunner, context: StepToolContext) {
     },
     prefetch(tc: ToolCall) {
       if (!offeredToolNames.has(tc.name) || !isReadOnly(tc)) return;
-      if (isToolDeniedByRolePolicy(tc.name, context.role, context.automationRun)) return;
+      if (isToolDeniedByRolePolicy(tc.name, context.role, context.automationRun, tc.arguments)) return;
       const review = checkAutoReview(tc);
       const allowed = !review.required && !review.blocked && !stepSignal.aborted &&
         !pathAccessApprovalReview(tools, speaker.id, userId, tc.name, tc.arguments);

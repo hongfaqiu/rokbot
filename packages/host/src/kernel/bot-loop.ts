@@ -78,6 +78,7 @@ export async function runBotLoop(
   const messages = deps.buildChatHistory(convId, speaker, {
     userId,
     role: turnOpts?.role,
+    automationRun: turnOpts?.automationRun,
     scenario,
     syncedAttachments,
     injectedUserPrompt: turnOpts?.hiddenPrompt,

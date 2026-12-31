@@ -364,26 +364,51 @@ export function buildBasePromptForRole(
   return adaptBasePromptForExecutionEnv(rawPrompt, role, env);
 }
 
+export function formatAutomationRunIdentityHint(
+  locale: PromptLocale,
+  automationRun?: { automationId: string; automationName: string },
+): string | null {
+  const id = typeof automationRun?.automationId === 'string' ? automationRun.automationId.trim() : '';
+  if (!id) return null;
+  const rawName = typeof automationRun?.automationName === 'string' ? automationRun.automationName : '';
+  const safeName = rawName.replace(/[\r\n`]+/g, ' ').trim() || id;
+  if (locale === 'zh') {
+    return `- 当前例行任务：“${safeName}”（id: \`${id}\`）。自动回合中仅可对本任务自身调用 \`SetRoutineEnabled\` / \`UpdateRoutine\` / \`DeleteRoutine\`（须传 \`id="${id}"\`），或用 \`CreateRoutine\` 在当前 Bot 下新建后续任务；修改其他任务将被拒绝。`;
+  }
+  return `- Current routine: "${safeName}" (id: \`${id}\`). In automated turns, \`SetRoutineEnabled\` / \`UpdateRoutine\` / \`DeleteRoutine\` may target only this routine (\`id="${id}"\`), or \`CreateRoutine\` may add a follow-up routine on this bot; modifying other routines is denied.`;
+}
+
 export function buildAutomationTailReminder(
   autoBase: {
     content: string;
     locale: PromptLocale;
     modified: boolean;
   },
-  opts?: { disableCallUser?: boolean },
+  opts?: {
+    disableCallUser?: boolean;
+    automationRun?: { automationId: string; automationName: string };
+  },
 ): string {
+  const identityHint = formatAutomationRunIdentityHint(autoBase.locale, opts?.automationRun);
   if (autoBase.modified) {
     const base = autoBase.content.trim();
-    if (!opts?.disableCallUser) return base;
-    return autoBase.locale === 'zh'
-      ? `${base}\n- 本轮为自动触发任务，主动来电已关闭，请勿调用 \`CallUser\`。`
-      : `${base}\n- Proactive voice calls are disabled for this automated turn; do NOT call \`CallUser\`.`;
+    const lines = [base];
+    if (identityHint) lines.push(identityHint);
+    if (opts?.disableCallUser) {
+      lines.push(
+        autoBase.locale === 'zh'
+          ? '- 本轮为自动触发任务，主动来电已关闭，请勿调用 `CallUser`。'
+          : '- Proactive voice calls are disabled for this automated turn; do NOT call `CallUser`.',
+      );
+    }
+    return lines.join('\n');
   }
   if (autoBase.locale === 'zh') {
     return [
       '## 定时/自动化执行约定（本轮为自动触发任务）',
       '- 自主完成目标，不等待交互追问；先检查前置条件，妥善处理瞬时错误并验证结果。',
       '- 有新结果、告警或报错时输出简明准确的摘要（可直接用 `render_pdf`、`SendVoiceNote`、`send_file`、`render_card` 交付）；若任务要求无变化/无需汇报时保持静默，直接不输出文字或仅回复 `NO_REPLY` 即可完全静默结束（系统自动隐藏，零气泡零通知，切勿发送“无变化”、`[无回复]`、零宽字符或表情反应）。',
+      ...(identityHint ? [identityHint] : []),
       ...(opts?.disableCallUser ? ['- 本轮为自动触发任务，主动来电已关闭，请勿调用 `CallUser`。'] : []),
     ].join('\n');
   }
@@ -393,6 +418,7 @@ export function buildAutomationTailReminder(
     '- Check preconditions, handle transient errors gracefully, and verify concrete outputs before finishing.',
     '- Deliver a concise, accurate summary when there are meaningful results, alerts, or failures. If the routine asks to stay silent when nothing changed or nothing needs attention, end with empty output or exact `NO_REPLY` (fully suppressed with zero chat bubble and zero notification — never send "no change", "[no reply]", zero-width characters, or reactions).',
     '- Routines can directly send polished PDFs with `render_pdf` (VMPrint), voice notes with `SendVoiceNote`, and files/cards with `send_file` / `render_card`.',
+    ...(identityHint ? [identityHint] : []),
     ...(opts?.disableCallUser ? ['- Proactive voice calls are disabled for this automated turn; do NOT call `CallUser`.'] : []),
   ].join('\n');
 }

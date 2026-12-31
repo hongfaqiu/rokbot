@@ -27,6 +27,7 @@ import {
 import { inferBotProactivePersona, resolveEffectiveProactiveCallEnabled, resolveEffectiveSessionCallEnabled } from './proactive.js';
 import {
   buildAutomationTailReminder,
+  formatAutomationRunIdentityHint,
   formatLocalDate,
   formatLocalTimestamp,
   formatRuntimeContextDeltaReminder,
@@ -42,6 +43,7 @@ import { stripThinkTagBlocks } from './providers/think-tag-filter.js';
 import { formatReplyToContext } from './reply-context.js';
 import type { ChatMessage, ToolCall, ToolSpec } from './providers/types.js';
 import type { ModelRouter } from './router.js';
+import type { AutomationRunContext } from './scheduler/types.js';
 import {
   formatCardAssistantPrompt,
   formatFormSubmissionPrompt,
@@ -666,6 +668,7 @@ export class ChatHistory {
       proactiveTurn?: boolean;
       externalMemorySection?: string | null;
       maxUserSeq?: number;
+      automationRun?: AutomationRunContext;
     },
   ): ChatMessage[] {
     const conversation = this.deps.db.getAgentRecord(conversationAgentId) ?? speaker;
@@ -691,11 +694,15 @@ export class ChatHistory {
       resolveEffectiveSessionCallEnabled(this.deps.db, speaker.id, effectiveUserId);
     const effectiveRole: PromptRole = shareParentPrefixForAutomation ? 'parent' : (opts?.role ?? 'parent');
     const effectiveScenario: ScenarioKey | undefined = shareParentPrefixForAutomation ? undefined : opts?.scenario;
+    const autoBase = this.deps.prompts.settingsStore.getActiveBasePrompt('automation');
     const automationTailReminder = shareParentPrefixForAutomation
-      ? buildAutomationTailReminder(this.deps.prompts.settingsStore.getActiveBasePrompt('automation'), {
+      ? buildAutomationTailReminder(autoBase, {
           disableCallUser: !effectiveProactiveCallEnabled,
+          automationRun: opts?.automationRun,
         })
-      : null;
+      : (opts?.role === 'automation' || Boolean(opts?.automationRun))
+        ? formatAutomationRunIdentityHint(autoBase.locale, opts?.automationRun)
+        : null;
     const activeVisionCandidate = this.deps.router.resolveCandidates(speaker.id, effectiveScenario)[0];
     const allPermittedForPrompt = this.deps.tools.getToolsForAgent(speaker.id, {
       conversationAgentId,

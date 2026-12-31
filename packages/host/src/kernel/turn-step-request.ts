@@ -138,7 +138,7 @@ export function prepareStepRequest(deps: StepRequestDeps, params: ToolInteractio
   const rolePolicy = resolveRoleToolPolicy(params.turnOpts?.role, params.turnOpts?.automationRun);
   const hideDeniedInIsolatedAutomation = isAutomationTurn && !params.shareParentPrefixForAutomation && rolePolicy.deny.size > 0;
   const allPermittedTools = hideDeniedInIsolatedAutomation
-    ? basePermittedTools.filter((t) => !rolePolicy.deny.has(t.name))
+    ? basePermittedTools.filter((t) => !rolePolicy.deny.has(t.name) || rolePolicy.selfScoped.has(t.name))
     : basePermittedTools;
   const activatedSet = deps.history.getEffectiveActivatedTools(convId);
   const partOpts = deps.history.getDeferredPartitionOptions(convId, speaker, false, userId);
