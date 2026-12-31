@@ -407,7 +407,7 @@ export async function execPdfBrowserPluginsTool(
         owner.connector.id,
         owner.tool.name,
         args,
-        { userId, role: callerRole },
+        { userId, role: callerRole, agentId },
         opts?.signal,
       );
       if (execOut.authRequired) {

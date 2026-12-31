@@ -49,6 +49,8 @@ import {
   type ExtendedInstalledConnector,
 } from './manager/records.js';
 
+export type ConnectorCaller = { userId?: string; role?: 'admin' | 'member'; agentId?: string };
+
 export {
   HOST_ONLY_CONNECTOR_IDS,
   isHostOnlyConnectorMeta,
@@ -322,7 +324,7 @@ export class ConnectorsManager {
   private buildDeclarativeHttpRuntime(params: {
     conn: ExtendedInstalledConnector;
     meta: { ownerUserId: string | null; sharedWithMembers: boolean };
-    caller?: { userId?: string; role?: 'admin' | 'member' };
+    caller?: ConnectorCaller;
     callerRole: 'admin' | 'member';
     creds: Record<string, unknown>;
     token: string;
@@ -375,7 +377,7 @@ export class ConnectorsManager {
 
   resolveDeclarativeHttpContext(
     connectorId: string,
-    caller?: { userId?: string; role?: 'admin' | 'member' },
+    caller?: ConnectorCaller,
     opts?: { pluginConfig?: Record<string, unknown> },
   ):
     | {
@@ -1159,7 +1161,7 @@ export class ConnectorsManager {
   /* ---------------------------- Tool Resolution ---------------------------- */
 
   private getOrBuildToolCatalogSnapshot(
-    caller?: { userId?: string; role?: 'admin' | 'member' },
+    caller?: ConnectorCaller,
   ): CachedCatalogSnapshot {
     const role: 'admin' | 'member' = caller?.role === 'admin' ? 'admin' : 'member';
     const cacheKey = caller?.userId ? `${role}:${caller.userId}` : '__all__';
@@ -1273,20 +1275,20 @@ export class ConnectorsManager {
    * Cached per DB connection and invalidated via TEMP TRIGGER on `connectors` + `PRAGMA data_version`.
    */
   listEnabledToolCatalog(
-    caller?: { userId?: string; role?: 'admin' | 'member' },
+    caller?: ConnectorCaller,
   ): EnabledToolCatalogEntry[] {
     return structuredClone(this.getOrBuildToolCatalogSnapshot(caller).entries);
   }
 
   listEnabledConnectorTools(
-    caller?: { userId?: string; role?: 'admin' | 'member' },
+    caller?: ConnectorCaller,
   ) {
     return this.listEnabledToolCatalog(caller);
   }
 
   findToolOwner(
     toolName: string,
-    caller?: { userId?: string; role?: 'admin' | 'member' },
+    caller?: ConnectorCaller,
   ) {
     const snapshot = this.getOrBuildToolCatalogSnapshot(caller);
     const direct =
@@ -1339,7 +1341,7 @@ export class ConnectorsManager {
 
   private resolveAuthorizedConnectorAccess(
     connectorId: string,
-    caller?: { userId?: string; role?: 'admin' | 'member' },
+    caller?: ConnectorCaller,
   ):
     | {
         ok: true;
@@ -1391,7 +1393,7 @@ export class ConnectorsManager {
     connectorId: string,
     method: 'resources/list' | 'resources/read' | 'prompts/list',
     params: Record<string, unknown>,
-    caller?: { userId?: string; role?: 'admin' | 'member' },
+    caller?: ConnectorCaller,
     signal?: AbortSignal,
   ): Promise<{ output: unknown; isError?: boolean }> {
     const access = this.resolveAuthorizedConnectorAccess(connectorId, caller);
@@ -1421,6 +1423,7 @@ export class ConnectorsManager {
             suppressConnectorAuth,
             disableUnscopedAccountFallback: Boolean(caller?.userId),
             signal,
+            agentId: caller?.agentId,
           }),
         };
       } catch (err) {
@@ -1465,7 +1468,7 @@ export class ConnectorsManager {
 
   async listResources(
     connectorId: string,
-    caller?: { userId?: string; role?: 'admin' | 'member' },
+    caller?: ConnectorCaller,
     signal?: AbortSignal,
   ): Promise<{ output: unknown; isError?: boolean }> {
     return this.runScopedMcpMethod(connectorId, 'resources/list', {}, caller, signal);
@@ -1474,7 +1477,7 @@ export class ConnectorsManager {
   async readResource(
     connectorId: string,
     uri: string,
-    caller?: { userId?: string; role?: 'admin' | 'member' },
+    caller?: ConnectorCaller,
     signal?: AbortSignal,
   ): Promise<{ output: unknown; isError?: boolean }> {
     return this.runScopedMcpMethod(connectorId, 'resources/read', { uri }, caller, signal);
@@ -1482,7 +1485,7 @@ export class ConnectorsManager {
 
   async listPrompts(
     connectorId: string,
-    caller?: { userId?: string; role?: 'admin' | 'member' },
+    caller?: ConnectorCaller,
     signal?: AbortSignal,
   ): Promise<{ output: unknown; isError?: boolean }> {
     return this.runScopedMcpMethod(connectorId, 'prompts/list', {}, caller, signal);
@@ -1498,7 +1501,7 @@ export class ConnectorsManager {
     connectorId: string,
     toolName: string,
     args: Record<string, unknown>,
-    caller?: { userId?: string; role?: 'admin' | 'member' },
+    caller?: ConnectorCaller,
     signal?: AbortSignal,
   ): Promise<{
     output: unknown;
@@ -1538,7 +1541,7 @@ export class ConnectorsManager {
     // 1b. Persistent stdio MCP server
     if (conn.kind === 'stdio') {
       try {
-        const result = await this.mcp.request(conn, 'tools/call', { name: toolName, arguments: args }, { signal });
+        const result = await this.mcp.request(conn, 'tools/call', { name: toolName, arguments: args }, { signal, agentId: caller?.agentId });
         return { output: result };
       } catch (err) {
         return { output: { error: err instanceof Error ? err.message : String(err) }, isError: true };
@@ -1602,6 +1605,7 @@ export class ConnectorsManager {
             suppressConnectorAuth,
             disableUnscopedAccountFallback: Boolean(caller?.userId),
             signal,
+            agentId: caller?.agentId,
           },
         );
         return { output: result };
