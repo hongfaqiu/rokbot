@@ -570,10 +570,9 @@ export class ChatHistory {
   buildWarmCompactionPrefix(
     agentId: string,
   ): { messages: ChatMessage[]; tools?: ToolSpec[] } | undefined {
-    const cfg = this.deps.db.getModelConfigRow().config;
-    const compactionOverride = cfg.scenarioRoutes?.compaction?.profileId;
     const chatCandidate = this.deps.router.resolveCandidates(agentId)[0];
-    if (compactionOverride && chatCandidate && compactionOverride !== chatCandidate.profileId) {
+    const compactionCandidate = this.deps.router.resolveCandidates(agentId, 'compaction')[0];
+    if (compactionCandidate && chatCandidate && compactionCandidate.profileId !== chatCandidate.profileId) {
       return undefined;
     }
     const agent = this.deps.db.getAgentRecord(agentId);

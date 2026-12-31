@@ -1,9 +1,11 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, onTestFinished } from 'vitest';
 import type { ModelRoutingConfig, ScenarioKey, ScenarioRoute } from '@rokbot/protocol';
+import type { ChatHistory } from '../src/kernel/chat-history.js';
 import { ModelRouter } from '../src/kernel/router.js';
+import { createHostServer } from '../src/server/app.js';
 import { HostDatabase } from '../src/storage/db.js';
 
 const tmpDirs: string[] = [];
@@ -99,5 +101,64 @@ describe('compaction scenario route falls back to summarization', () => {
     const router = buildRouter({ summarization: { profileId: 'prof-deleted', effort: 'low' } });
 
     expect(firstProfile(router, 'compaction')).toBe('prof-main');
+  });
+});
+
+// Boots a full host so ChatHistory gets real deps; the warm prefix guard reads
+// the router, and only a real ModelRouter shares the summarization fallback.
+function bootHost(scenarioRoutes: Partial<Record<ScenarioKey, ScenarioRoute>>) {
+  const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'rokbot-warm-prefix-'));
+  const server = createHostServer({
+    dataDir,
+    port: 0,
+    forceDemoLlm: false,
+    fetchImpl: async () => new Response('offline', { status: 500 }),
+  });
+  onTestFinished(async () => {
+    await server.stop();
+    fs.rmSync(dataDir, { recursive: true, force: true });
+  });
+  server.auth.setupFirstRun({ password: 'test-password' });
+  server.router.updateConfig({
+    version: 1,
+    providers: [
+      { id: 'p-main', name: 'Main', apiFormat: 'openai', baseUrl: 'https://api.example.com/v1', apiKey: 'sk-test-key' },
+    ],
+    profiles: [
+      { id: 'prof-main', name: 'Main', providerId: 'p-main', model: MAIN_MODEL },
+      { id: 'prof-flash', name: 'Flash', providerId: 'p-main', model: 'flash-model' },
+    ],
+    defaultRoute: { profileId: 'prof-main', effort: 'default', fallbacks: [] },
+    botRoutes: {},
+    botVoiceRoutes: {},
+    scenarioRoutes,
+  });
+  const history = (server.kernel as unknown as { history: ChatHistory }).history;
+  return { router: server.router, history };
+}
+
+describe('warm compaction prefix follows the effective compaction target', () => {
+  it('drops the warm prefix when compaction falls back to a different summarization profile', () => {
+    const { router, history } = bootHost({ summarization: { profileId: 'prof-flash', effort: 'low' } });
+    expect(router.resolveCandidates(AGENT_ID, 'compaction')[0]?.profileId).toBe('prof-flash');
+
+    expect(history.buildWarmCompactionPrefix(AGENT_ID)).toBeUndefined();
+  });
+
+  it('keeps the warm prefix when the summarization fallback matches the chat profile', () => {
+    const { router, history } = bootHost({ summarization: { profileId: 'prof-main', effort: 'low' } });
+    expect(router.resolveCandidates(AGENT_ID, 'compaction')[0]?.profileId).toBe('prof-main');
+
+    const warm = history.buildWarmCompactionPrefix(AGENT_ID);
+    expect(warm).toBeDefined();
+    expect(warm!.messages.length).toBeGreaterThan(1);
+  });
+
+  it('keeps the warm prefix when neither scenario route is configured', () => {
+    const { history } = bootHost({});
+
+    const warm = history.buildWarmCompactionPrefix(AGENT_ID);
+    expect(warm).toBeDefined();
+    expect(warm!.messages.length).toBeGreaterThan(1);
   });
 });
