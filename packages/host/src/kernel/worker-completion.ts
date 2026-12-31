@@ -521,7 +521,7 @@ export class WorkerCompletion {
           `The user is STILL waiting for a direct answer${requiredItem.targetUserPrompt ? ` to "${requiredItem.targetUserPrompt.slice(0, 120)}"` : ''} (no final reply was delivered before hand-off). You MUST deliver a clear, helpful first-person reply now — NEVER stay silent or output NO_REPLY.`,
           ...(requiredItem.targetUserEntryId
             ? [
-                'Reply naturally like a real person: if newer messages arrived in between, the host automatically attaches a single quote on your first reply — do NOT add manual `> quote` blocks or repeat `replyTo` on follow-up updates.',
+                `Reply naturally like a real person (target entry "${requiredItem.targetUserEntryId}"): if newer messages arrived in between, the host automatically attaches a single quote on your first reply — do NOT add manual \`> quote\` blocks or repeat \`replyTo\` on follow-up updates.`,
               ]
             : []),
         ].join('\n')
