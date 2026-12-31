@@ -1,7 +1,7 @@
 import type { EventBus } from '../events/bus.js';
 import type { HostDatabase } from '../storage/db.js';
 import { uuid } from '../util/ids.js';
-import { formatSemanticToolStep, summarizeTaskIntent } from './engine/index.js';
+import { formatSemanticToolStep, summarizeTaskIntent, summarizeToolDetail } from './engine/index.js';
 import type { ToolCall } from './providers/types.js';
 import {
   isExactConstrainedReplyPrompt,
@@ -65,17 +65,9 @@ export function buildKickoffStatusText(params: {
   const isZh = /[\u4e00-\u9fff]/.test(userPrompt);
   const firstTool = toolCalls[0];
   if (firstTool) {
-    const rawDetail =
-      typeof firstTool.arguments?.command === 'string'
-        ? firstTool.arguments.command
-        : typeof firstTool.arguments?.path === 'string'
-          ? firstTool.arguments.path
-          : typeof firstTool.arguments?.query === 'string'
-            ? firstTool.arguments.query
-            : typeof firstTool.arguments?.prompt === 'string'
-              ? firstTool.arguments.prompt
-              : '';
-    const label = formatSemanticToolStep(firstTool.name, rawDetail, isZh ? 'zh' : 'en').trim();
+    const args = firstTool.arguments ?? {};
+    const rawDetail = summarizeToolDetail(firstTool.name, args);
+    const label = formatSemanticToolStep(firstTool.name, rawDetail, isZh ? 'zh' : 'en', args).trim();
     if (label) {
       return isZh ? `我先帮你${label.replace(/^[我先帮]+/, '')}，稍等。` : `${label} — one moment.`;
     }
@@ -99,19 +91,42 @@ export function createInFlightKickoffGuard(deps: {
   isGroup: boolean;
   isHiddenTurn: boolean;
   turnOpts?: TurnOptions;
+  signal?: AbortSignal;
+  getStepSignal?: () => AbortSignal | undefined;
+  isAgentAlive?: () => boolean;
   isDemoLlmMode: () => boolean;
   getTargetUserPrompt: () => string;
   getCatchUpReplyTo?: () => string | undefined;
 }) {
   const {
     convId, ownerUserId, requestId, author, delivery, isGroup, isHiddenTurn, turnOpts,
+    signal, getStepSignal, isAgentAlive,
     isDemoLlmMode, getTargetUserPrompt, getCatchUpReplyTo,
   } = params;
   let timer: ReturnType<typeof setTimeout> | undefined;
   let disposed = false;
+  let armedAtMs: number | null = null;
+  let cumulativeToolWaitMs = 0;
+  let silentBatchCount = 0;
+  let observedTurnStartMs = delivery.startedAtMs;
+
+  const syncTurnWindow = () => {
+    if (delivery.startedAtMs !== observedTurnStartMs) {
+      observedTurnStartMs = delivery.startedAtMs;
+      cumulativeToolWaitMs = 0;
+      silentBatchCount = 0;
+      armedAtMs = null;
+    }
+  };
 
   const isEligible = (): boolean => {
     if (disposed || isGroup || isHiddenTurn || turnOpts?.isOnboarding || turnOpts?.role === 'automation') {
+      return false;
+    }
+    if (signal?.aborted || getStepSignal?.()?.aborted) {
+      return false;
+    }
+    if (isAgentAlive && !isAgentAlive()) {
       return false;
     }
     if (isDemoLlmMode() || delivery.hasAnyVisibleOrKickoff) return false;
@@ -121,6 +136,10 @@ export function createInFlightKickoffGuard(deps: {
   };
 
   const clearTimer = () => {
+    if (armedAtMs !== null) {
+      cumulativeToolWaitMs += Math.max(0, Date.now() - armedAtMs);
+      armedAtMs = null;
+    }
     if (timer) {
       clearTimeout(timer);
       timer = undefined;
@@ -134,26 +153,40 @@ export function createInFlightKickoffGuard(deps: {
     const content = buildKickoffStatusText({ toolCalls, userPrompt: prompt });
     if (!content) return false;
     if (!deps.db.db?.open) return false;
-    const replyTo = getCatchUpReplyTo?.();
-    delivery.recordInFlightKickoff();
-    const entry = deps.db.appendTranscriptEntry(convId, {
-      kind: 'send-message',
-      id: `kickoff-${uuid().slice(0, 12)}`,
-      streaming: false,
-      syntheticFallback: true,
-      requestId,
-      ...(author ? { author } : {}),
-      ...(replyTo ? { replyTo } : {}),
-      message: { type: 'text', content },
-      timestampMs: Date.now(),
-    });
-    deps.bus.publish('transcript', { type: 'appended', agentId: convId, entry }, { ownerUserId, agentId: convId });
-    return true;
+    try {
+      const replyTo = getCatchUpReplyTo?.();
+      const entry = deps.db.appendTranscriptEntry(convId, {
+        kind: 'send-message',
+        id: `kickoff-${uuid().slice(0, 12)}`,
+        streaming: false,
+        syntheticFallback: true,
+        requestId,
+        ...(author ? { author } : {}),
+        ...(replyTo ? { replyTo } : {}),
+        message: { type: 'text', content },
+        timestampMs: Date.now(),
+      });
+      delivery.recordInFlightKickoff();
+      deps.bus.publish('transcript', { type: 'appended', agentId: convId, entry }, { ownerUserId, agentId: convId });
+      return true;
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      const isExpectedRace =
+        !deps.db.db?.open ||
+        (isAgentAlive && !isAgentAlive()) ||
+        msg.includes('SQLITE_CONSTRAINT_FOREIGNKEY') ||
+        msg.toLowerCase().includes('database connection is not open');
+      if (!isExpectedRace) {
+        console.warn(`[rokbot-host] kickoff emit failed for ${convId}:`, msg);
+      }
+      return false;
+    }
   };
 
   return {
     armForToolBatch(toolCalls: readonly ToolCall[], stepIndex: number) {
       clearTimer();
+      syncTurnWindow();
       if (!isEligible()) return;
       const substantive = toolCalls.filter((tc) => !KICKOFF_SKIP_TOOLS.has(tc.name));
       if (substantive.length === 0) return;
@@ -161,15 +194,25 @@ export function createInFlightKickoffGuard(deps: {
       const rawGrace = Number(process.env.ROKBOT_PRE_TOOL_KICKOFF_GRACE_MS);
       const configuredGrace =
         Number.isFinite(rawGrace) && rawGrace >= 0 ? rawGrace : DEFAULT_PRE_TOOL_KICKOFF_GRACE_MS;
-      const delayMs = configuredGrace;
-      void stepIndex;
+      const priorSilentBatches = silentBatchCount;
+      silentBatchCount += 1;
+      const elapsedTurnSilentMs = Math.max(0, Date.now() - observedTurnStartMs);
+      // Accumulate silent wait across consecutive fast tool batches so repeated <250ms
+      // batches after upstream streaming do not reset the kickoff grace window to zero.
+      const effectiveElapsedMs =
+        priorSilentBatches > 0 || (stepIndex > 0 && elapsedTurnSilentMs >= 3_000)
+          ? Math.max(cumulativeToolWaitMs, elapsedTurnSilentMs)
+          : cumulativeToolWaitMs;
+      const delayMs = Math.max(0, configuredGrace - effectiveElapsedMs);
       void isLongTaskToolName;
       if (delayMs === 0) {
         emitNow(substantive);
         return;
       }
+      armedAtMs = Date.now();
       timer = setTimeout(() => {
         timer = undefined;
+        armedAtMs = null;
         emitNow(substantive);
       }, delayMs);
       timer.unref?.();

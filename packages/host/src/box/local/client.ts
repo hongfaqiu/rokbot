@@ -6,8 +6,8 @@ import { BoxdError, type BoxdExecRequest, type BoxdExecResult, type BoxdFork } f
 import { createHostOsDriver, type HostGuiCapability, type HostOsDriver } from '../host-os-drivers.js';
 import {
   cancelExec,
-  DEFAULT_MAX_OUTPUT_BYTES,
-  DEFAULT_TIMEOUT_MS,
+  clampExecMaxOutputBytes,
+  clampExecTimeoutMs,
   MAX_OUTPUT_BYTES_LIMIT,
   MAX_TIMEOUT_MS_LIMIT,
   preflightExec,
@@ -234,10 +234,11 @@ export class HostLocalBoxClient implements BoxClientLike {
   }
 
   async exec(req: BoxdExecRequest, signal?: AbortSignal): Promise<BoxdExecResult> {
+    this.assertAvailable();
     const id = req.id?.trim() || `hexec-${uuid().slice(0, 12)}`;
     const started = Date.now();
-    const timeoutMs = Math.max(100, Math.min(MAX_TIMEOUT_MS_LIMIT, req.timeoutMs ?? DEFAULT_TIMEOUT_MS));
-    const maxOutputBytes = Math.max(1024, Math.min(MAX_OUTPUT_BYTES_LIMIT, req.maxOutputBytes ?? DEFAULT_MAX_OUTPUT_BYTES));
+    const timeoutMs = clampExecTimeoutMs(req.timeoutMs);
+    const maxOutputBytes = clampExecMaxOutputBytes(req.maxOutputBytes);
 
     const earlyResult = preflightExec(req, signal, id, started);
     if (earlyResult) return earlyResult;
@@ -252,30 +253,55 @@ export class HostLocalBoxClient implements BoxClientLike {
     });
   }
 
-  async *execStream(req: BoxdExecRequest, signal?: AbortSignal): AsyncIterable<Record<string, unknown>> {
-    const id = req.id?.trim() || `hexec-${uuid().slice(0, 12)}`;
-    const started = Date.now();
-    const timeoutMs = Math.max(100, Math.min(MAX_TIMEOUT_MS_LIMIT, req.timeoutMs ?? DEFAULT_TIMEOUT_MS));
-    const stream = startExecStream(req, signal, {
-      id,
-      started,
-      timeoutMs,
-      command: this.prepareExec(req),
-      runningExecs: this.runningExecs,
-      notifyIdle: () => this.notifyIdle(),
-    });
+  execStream(req: BoxdExecRequest, signal?: AbortSignal): AsyncIterable<Record<string, unknown>> {
+    this.assertAvailable();
+    const self = this;
+    return (async function* () {
+      const id = req.id?.trim() || `hexec-${uuid().slice(0, 12)}`;
+      const started = Date.now();
+      const timeoutMs = clampExecTimeoutMs(req.timeoutMs);
+      const maxOutputBytes = clampExecMaxOutputBytes(req.maxOutputBytes);
 
-    try {
-      while (!stream.done || stream.queue.length > 0) {
-        if (stream.queue.length > 0) {
-          yield stream.queue.shift()!;
-        } else {
-          await stream.waitForEvent();
+      const earlyResult = preflightExec(req, signal, id, started);
+      if (earlyResult) {
+        yield { type: 'start', id, pid: 0 };
+        if (earlyResult.stderr) {
+          yield { type: 'stderr', data: Buffer.from(earlyResult.stderr, 'utf8').toString('base64') };
         }
+        yield {
+          type: 'exit',
+          exitCode: earlyResult.exitCode,
+          signal: earlyResult.signal,
+          timedOut: earlyResult.timedOut,
+          cancelled: earlyResult.cancelled,
+          truncated: earlyResult.truncated,
+          durationMs: earlyResult.durationMs,
+        };
+        return;
       }
-    } finally {
-      stream.close();
-    }
+
+      const stream = startExecStream(req, signal, {
+        id,
+        started,
+        timeoutMs,
+        maxOutputBytes,
+        command: self.prepareExec(req),
+        runningExecs: self.runningExecs,
+        notifyIdle: () => self.notifyIdle(),
+      });
+
+      try {
+        while (!stream.done || stream.queue.length > 0) {
+          if (stream.queue.length > 0) {
+            yield stream.queue.shift()!;
+          } else {
+            await stream.waitForEvent();
+          }
+        }
+      } finally {
+        stream.close();
+      }
+    })();
   }
 
   async cancelExec(id: string, signal: 'TERM' | 'KILL' = 'TERM'): Promise<{ ok: boolean }> {
@@ -283,10 +309,12 @@ export class HostLocalBoxClient implements BoxClientLike {
   }
 
   async statFile(filePath: string, hash = false): Promise<Record<string, unknown>> {
+    this.assertAvailable();
     return await files.statFile(this, filePath, hash);
   }
 
   async listFiles(dirPath: string, hidden = false): Promise<Record<string, unknown>> {
+    this.assertAvailable();
     return await files.listFiles(this, dirPath, hidden);
   }
 
@@ -304,6 +332,7 @@ export class HostLocalBoxClient implements BoxClientLike {
     data: string;
     sha256: string;
   }> {
+    this.assertAvailable();
     return await files.readFileChunk(this, filePath, offset, length, workspaceOnly);
   }
 
@@ -318,15 +347,18 @@ export class HostLocalBoxClient implements BoxClientLike {
     fileSha256?: string;
     workspaceOnly?: boolean;
   }): Promise<Record<string, unknown>> {
+    this.assertAvailable();
     return await files.writeFileChunk(this, params);
   }
 
   async mkdir(dirPath: string, parents = true): Promise<{ ok: boolean }> {
+    this.assertAvailable();
     return await files.mkdir(this, dirPath, parents);
   }
 
   async removeFile(filePath: string, recursive = false, workspaceOnly = false): Promise<{ ok: boolean }> {
-    return await files.removeFile(this, this.allowedRoots, filePath, recursive, workspaceOnly);
+    this.assertAvailable();
+    return await files.removeFile(this, this.allowedRoots, filePath, recursive, workspaceOnly, this.blockedPaths);
   }
 
   async screenInfo(): Promise<{ display: string; width: number; height: number }> {

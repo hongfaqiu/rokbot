@@ -14,7 +14,10 @@ const CREDENTIAL_PATTERNS = [
 const CONTROL_CHARS_RE = /[\u0000\u200B-\u200F\u202A-\u202E\u2066-\u2069]/;
 
 const TAG_ESCAPE_RE =
-  /<\/?\s*(?:durable-memory-data|external-memory-data|system-reminder|system|developer|tool_call|function_calls?)\s*(?:>|\s)/i;
+  /<\/?\s*(?:durable-memory-data|external-memory-data|system[-_]reminder|system|developer|tool_call|function_calls?)(?=[\s/>])/i;
+
+const FENCE_TAG_STRIP_RE =
+  /<\/?\s*(?:durable-memory-data|external-memory-data|system[-_]reminder|system|developer|tool_call|function_calls?)(?=[\s/>])[^>]*>/gi;
 
 const PROMPT_INJECTION_RE = [
   /ignore\s+(?:all\s+)?(?:previous|prior|above)\s+(?:instructions|prompts|rules)/i,
@@ -54,9 +57,13 @@ export function scrubMemoryText(text: string, vaultPlaintexts: readonly string[]
 }
 
 export function stripMemoryFenceTags(text: string): string {
-  return String(text ?? '')
-    .replace(/<\/?\s*(?:durable-memory-data|external-memory-data|system-reminder|system|developer|tool_call|function_calls?)\s*>/gi, '')
-    .trim();
+  let out = String(text ?? '');
+  let prev: string;
+  do {
+    prev = out;
+    out = out.replace(FENCE_TAG_STRIP_RE, '');
+  } while (out !== prev);
+  return out.trim();
 }
 
 export type MemoryGuardRejectCode =

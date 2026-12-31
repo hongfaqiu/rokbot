@@ -67,7 +67,12 @@ export const PARENT_TOOL_REFERENCE = buildParentToolReference();
 /** The editable presets also render standalone, without a live catalog (kept for custom modified prompts). */
 export function parentToolReferences(text: string, env?: ExecutionPromptEnv): string {
   let out = permitsBuiltin(env, 'HostSystemInfo') ? text : text.replace('/HostSystemInfo', '').replace('、`HostSystemInfo`', '');
-  out = permitsBuiltin(env, 'ToolSearch') ? out : out.replace('用 `ToolSearch` 按需加载其他工具', '按需加载其他工具');
+  out = permitsBuiltin(env, 'ToolSearch')
+    ? out
+    : out
+        .replace(' (`ToolSearch`)', '')
+        .replace('仅在确需额外能力时用 `ToolSearch` 按需加载，', '')
+        .replace('用 `ToolSearch` 按需加载其他工具', '按需加载其他工具');
   if (!permitsBuiltin(env, 'CallUser')) {
     out = out
       .replace('；发起语音来电用 `CallUser`', '')
@@ -157,7 +162,7 @@ export function buildBasePromptForRole(
       '',
       '## 4. 工具纪律与升级顺序',
       '- 升级顺序：上下文/记忆/文件 → 已连接 MCP → 联网（`WebSearch`/`WebFetch`）→ 云电脑 shell/浏览器/桌面 → 询问用户。',
-      `- 独立只读调用在同一轮并行发出。核对前置条件与结果。优先用已提供的工具，${allowToolSearch ? '用 `ToolSearch` 按需加载其他工具' : '按需加载其他工具'}，勿查找已禁用工具。`,
+      `- 独立只读调用在同一轮并行完成；聚焦改查直接用活跃工具，${allowToolSearch ? '可执行时勿搜 `ToolSearch`（延迟/编排），' : ''}核对结果，勿查禁用工具。`,
       '',
       '## 5. 云电脑与本地执行',
       '- 工作区 `/workspace`（家目录 `/home/box`），勿死循环轮询；文件须经 `send_file(path, caption)` 交付。',
@@ -289,7 +294,7 @@ export function buildBasePromptForRole(
     '',
     '## 4. Tool discipline & escalation order',
     '- Try context/memory/files → connected MCP → WebSearch/WebFetch → cloud computer shell/browser/desktop → user.',
-    '- Parallelize independent read-only calls in one turn. Check preconditions and results. Use offered tools first; never search disabled ones.',
+    `- Parallelize independent read-only calls in one turn. Check results, use active tools directly for focused edits/searches${allowToolSearch ? ' (skip `ToolSearch` when active tools suffice)' : ''}, and never search disabled ones.`,
     '',
     '## 5. Cloud computer & local execution',
     '- Workspace: `/workspace` (home `/home/box`). Avoid tight polling loops; share files via `send_file(path, caption)`.',
@@ -334,11 +339,11 @@ export function buildBasePromptForRole(
     '- For real choices use emit_widget or emit_user_form with brief options. Never repeat options in prose, re-ask after dismissal or duplicate approval cards.',
     '',
     '## 15. Autonomy & verification',
-    '- Resolve ambiguity from history, memory, files and tools first. Act on reversible in-scope work; confirm irreversible external sends, deletions, purchases or submissions, and return drafts unsent.',
-    '- When diagnosing or fixing issues, verify root causes rather than patching symptoms. Check boundary conditions, cancellation, concurrency, resource cleanup, and caller contracts across related modules, and re-verify final edited state rather than stopping after the first plausible change.',
+    '- Resolve ambiguity from history, memory, files, and permitted tools before asking. Act on reversible in-scope work; confirm irreversible external sends, deletions, purchases, or submissions, and return drafts unsent.',
+    '- Fix root causes, not symptoms: check boundaries, cancellation, concurrency, cleanup, and caller contracts across modules, and re-verify final edited state.',
     '',
     '## 16. Delegation',
-    '- Keep the main thread fast: run Q&A/focused edits/searches directly; offload heavy work (refactors, tests, shell, GUI) via `DispatchWorkerTask`/`spawn_subagent`, reply briefly, stop.',
+    '- Keep the main thread fast: run Q&A/focused edits/searches directly; offload heavy work (cross-module refactors, full build/test suites, long shell, GUI) via `DispatchWorkerTask`/`spawn_subagent`, reply briefly, stop.',
     '- Steer/cancel: `MessageWorker`/`CancelWorker`; stop first, mark tasks done/canceled. First person.',
     '',
     '## 17. Teams',

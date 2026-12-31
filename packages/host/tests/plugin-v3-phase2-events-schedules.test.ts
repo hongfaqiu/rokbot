@@ -170,7 +170,7 @@ describe('Plugin Platform v3 Phase 2: events, webhook routing, plugin schedules,
 
     const manifestPath = path.resolve(process.cwd(), '../../plugins/rokbot-schedule/rokbot-plugin.json');
     const manifestJson = JSON.parse(fs.readFileSync(manifestPath, 'utf8')) as Record<string, unknown>;
-    engine.createCustomPlugin({ manifest: manifestJson });
+    engine.createCustomPlugin({ manifest: manifestJson, allowBuiltinOverride: true });
 
     // Approval defaults: schedule_list is readOnlyHint=true, schedule_create/cancel are mutating (ask)
     expect(engine.findEnabledTool('schedule_list')?.tool.readOnlyHint).toBe(true);

@@ -238,7 +238,6 @@ const READ_ONLY_LEADING_CMDS = new Set([
   'uname',
   'hostname',
   'date',
-  'env',
   'printenv',
   'echo',
   'printf',
@@ -301,7 +300,7 @@ export function classifyShellCommandSafety(command: string): { readOnly: boolean
         return { readOnly: false, reason: `${bin} invocation may execute arbitrary code` };
       }
     }
-    if (bin === 'find' && /\s-(?:delete|exec|execdir|ok|okdir|fprint|fprintf)\b/.test(seg)) {
+    if (bin === 'find' && /\s-(?:delete|exec|execdir|ok|okdir|fprint|fprint0|fprintf|fls)\b/.test(seg)) {
       return { readOnly: false, reason: 'find uses mutating/exec action' };
     }
   }

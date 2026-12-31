@@ -400,6 +400,18 @@ export class AgentKernel {
     this.turnAttachments = new TurnAttachments({
       db, boxManager, attachments,
     });
+    const origWithBoxClientRetry = this.tools.withBoxClientRetry.bind(this.tools);
+    this.tools.withBoxClientRetry = async (agentId, userId, fn) => {
+      await this.turnAttachments.awaitPendingBoxSync(agentId);
+      return origWithBoxClientRetry(agentId, userId, fn);
+    };
+    const origToolExecute = this.tools.execute.bind(this.tools);
+    this.tools.execute = async (agentId, userId, toolName, args, opts) => {
+      if (toolName === 'ListAttachments' || toolName.startsWith('box_') || toolName === 'await_shell') {
+        await this.turnAttachments.awaitPendingBoxSync(opts?.conversationAgentId ?? agentId, opts?.signal);
+      }
+      return origToolExecute(agentId, userId, toolName, args, opts);
+    };
     this.history = new ChatHistory({
       db, router, boxManager, prompts: this.prompts, tools: this.tools, planMode: this.planMode,
       workingState: this.workingState,
@@ -773,6 +785,7 @@ export class AgentKernel {
     this.cancelScheduledGoalRound(agentId);
     this.subagents.abortAllForConversation(agentId, 'Parent run interrupted');
     this.summarizer.abortForAgent(agentId);
+    this.idleCompaction.abortAgent(agentId);
     void drainPendingWrites(this.checkpointWrites);
     // Expire the interrupted conversation's cards without running the denial follow-up.
     const pending = this.db.db.prepare(
@@ -832,6 +845,7 @@ export class AgentKernel {
     regeneratedFromEntryId?: string,
     turnOpts?: TurnOptions,
   ): Promise<void> {
+    this.idleCompaction.abortAgent(agentId);
     if (!turnOpts?.hiddenPrompt) {
       this.backgroundWakeups.noteUserTurn(agentId);
     }
@@ -854,7 +868,7 @@ export class AgentKernel {
       db: this.db, bus: this.bus, router: this.router, push: this.push, turns: this.turns,
       pendingWorkLedger: this.pendingWorkLedger, onboardingInFlight: this.onboardingInFlight,
       groupTurns: this.groupTurns, results: this.results, lastObservedContext: this.lastObservedContext,
-      compactor: this.compactor, memoryExtractor: this.memoryExtractor, summaries: this.summaries,
+      compactor: this.compactor, memoryExtractor: this.memoryExtractor, idleCompaction: this.idleCompaction, summaries: this.summaries,
       runBotLoop: (...args) => this.runBotLoop(...args),
       isAgentAlive: (id) => this.isAgentAlive(id), isAgentGoneForeignKeyError,
       syncActiveProgress: (id) => this.syncActiveProgress(id),
@@ -891,7 +905,7 @@ export class AgentKernel {
     maxContextTokens: number, signal: AbortSignal, scope: string, retentionMs: number,
     compactionSeq = 0,
   ) {
-    await this.turnAttachments.prewarmHeicForMessages(messages);
+    await this.turnAttachments.prewarmHeicForMessages(messages, { previous, compactionSeq, signal });
     return planRequestContext(this.contextCacheTracker, this.toolSpills, agentId, messages, previous,
       maxContextTokens, signal, scope, retentionMs, compactionSeq);
   }
@@ -907,7 +921,11 @@ export class AgentKernel {
   resetAgentRuntime(agentId: string, opts: { deleted?: boolean; topicReset?: boolean } = {}): void {
     this.invalidateSentPrefixState(agentId);
     this.compactTimestamps.delete(agentId);
+    this.summarizer.abortForAgent(agentId);
+    this.idleCompaction.abortAgent(agentId);
     if (!opts.topicReset) {
+      this.subagents.abortAllForConversation(agentId, opts.deleted ? 'Agent deleted' : 'Agent runtime reset');
+      this.memoryExtractor.pruneAgent(agentId);
       this.workerCompletion.cancelWakeup(agentId);
       this.backgroundWakeups.cancelAgent(agentId);
       this.agentMessages.invalidateAgent(agentId);
@@ -948,9 +966,19 @@ export class AgentKernel {
     regeneratedFromEntryId?: string,
     turnOpts?: TurnOptions,
   ): Promise<Usage> {
+    const turnSummarizer = new Proxy(this.summarizer, {
+      get: (target, prop, receiver) => {
+        if (prop === 'maybeStartBackgroundSummarization') {
+          return (p: Parameters<SummarizationOrchestrator['maybeStartBackgroundSummarization']>[0]) =>
+            target.maybeStartBackgroundSummarization({ signal: turn.signal, ...p });
+        }
+        const val = Reflect.get(target, prop, receiver);
+        return typeof val === 'function' ? val.bind(target) : val;
+      },
+    });
     return runBotLoop({
       ...this.toolBatchDeps, turns: this.turns, tools: this.tools, summaries: this.summaries,
-      summarizer: this.summarizer, backgroundJobs: this.backgroundJobs, contextCacheTracker: this.contextCacheTracker,
+      summarizer: turnSummarizer, backgroundJobs: this.backgroundJobs, contextCacheTracker: this.contextCacheTracker,
       lastObservedContext: this.lastObservedContext, lastRequestFingerprints: this.lastRequestFingerprints,
       tracer: this.tracer, modelObserver: this.modelObserver, isAgentGoneForeignKeyError,
       isAgentAlive: (id) => this.isAgentAlive(id),
@@ -971,7 +999,9 @@ export class AgentKernel {
       voice: this.voice, voiceActivity: this.voiceActivity,
       scheduleGoalRound: (...args) => this.scheduleGoalRound(...args),
       cancelScheduledGoalRound: (id) => this.cancelScheduledGoalRound(id),
-      syncTurnAttachmentsToBox: (...args) => this.syncTurnAttachmentsToBox(...args),
+      syncTurnAttachmentsToBox: (conversationAgentId, tail) =>
+        this.syncTurnAttachmentsToBox(conversationAgentId, tail, { deferUploads: true }),
+      prewarmTranscriptAttachments: (...args) => this.prewarmTranscriptAttachments(...args),
       buildChatHistory: (...args) => this.buildChatHistory(...args),
       handOffMainTurnToBackground: (params) => this.handOffMainTurnToBackground(params),
       requeueHiddenTurn: (id, uid, text, opts) => void this.runHiddenTurn(id, uid, text, opts),
@@ -1127,8 +1157,16 @@ export class AgentKernel {
     return this.results.publishToolArtifacts(...args);
   }
 
-  private syncTurnAttachmentsToBox(conversationAgentId: string, tail: TolerantTranscriptEntry[]) {
-    return this.turnAttachments.syncTurnAttachmentsToBox(conversationAgentId, tail);
+  private syncTurnAttachmentsToBox(
+    conversationAgentId: string,
+    tail: TolerantTranscriptEntry[],
+    opts?: { deferUploads?: boolean },
+  ) {
+    return this.turnAttachments.syncTurnAttachmentsToBox(conversationAgentId, tail, opts);
+  }
+
+  private prewarmTranscriptAttachments(conversationAgentId: string, entries: readonly TolerantTranscriptEntry[]) {
+    return this.turnAttachments.prewarmTranscriptAttachments(conversationAgentId, entries);
   }
 
   private collectVisionFrames(execRes: ToolExecutionResult) {

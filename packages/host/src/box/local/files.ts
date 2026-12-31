@@ -1,15 +1,54 @@
-import { createHash } from 'node:crypto';
+import { createHash, randomBytes } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { sha256Hex } from '../../util/ids.js';
 import { BoxdError } from '../boxd-types.js';
+import { assertNotProtectedHostPath } from './paths.js';
 import type { BoxClientLike } from './types.js';
 
 export const MAX_CHUNK_BYTES = 8 * 1024 * 1024;
 export const DEFAULT_LOCAL_FS_TIMEOUT_MS = 15_000;
+export const MAX_LIST_FILES_ENTRIES = 10_000;
+const LIST_STAT_CONCURRENCY = 16;
 
 const OPEN_NONBLOCK_FLAGS = (fs.constants.O_NOFOLLOW ?? 0) | (fs.constants.O_NONBLOCK ?? 0);
 const HASH_READ_CHUNK_BYTES = 256 * 1024;
+const pathMutationLocks = new Map<string, Promise<void>>();
+
+/**
+ * Serialize async mutating operations targeting the same path key in FIFO order
+ * so overlapping async `fs.promises` writes/truncates/removals cannot interleave.
+ */
+export async function withPathMutationLock<T>(lockKey: string, fn: () => Promise<T>): Promise<T> {
+  const prev = pathMutationLocks.get(lockKey) ?? Promise.resolve();
+  let release!: () => void;
+  const mine = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  const tail = prev.then(() => mine, () => mine);
+  pathMutationLocks.set(lockKey, tail);
+  await prev;
+  try {
+    return await fn();
+  } finally {
+    release();
+    if (pathMutationLocks.get(lockKey) === tail) {
+      pathMutationLocks.delete(lockKey);
+    }
+  }
+}
+
+/**
+ * Acquire multiple per-path mutation locks in sorted lexicographical order to avoid deadlocks.
+ */
+export async function withPathMutationLocks<T>(lockKeys: readonly string[], fn: () => Promise<T>): Promise<T> {
+  const uniqueSorted = [...new Set(lockKeys)].sort();
+  const acquireNext = (idx: number): Promise<T> => {
+    if (idx >= uniqueSorted.length) return fn();
+    return withPathMutationLock(uniqueSorted[idx]!, () => acquireNext(idx + 1));
+  };
+  return acquireNext(0);
+}
 
 interface FilePaths {
   resolvePath(input: string): string;
@@ -90,21 +129,77 @@ async function resolveWorkspaceFile(
   return paths.resolveWorkspaceFile(filePath, openedFd);
 }
 
-async function sha256RegularFileAsync(resolved: string): Promise<string> {
-  const fh = await fs.promises.open(resolved, fs.constants.O_RDONLY | OPEN_NONBLOCK_FLAGS);
+async function lstatOptional(targetPath: string): Promise<fs.Stats | undefined> {
   try {
-    const st = await fh.stat();
-    if (!st.isFile()) {
+    return await fs.promises.lstat(targetPath);
+  } catch (err) {
+    if (isMissingFsError(err)) return undefined;
+    throw err;
+  }
+}
+
+async function writeAll(
+  handle: fs.promises.FileHandle,
+  buf: Buffer,
+  targetOffset: number,
+  workspaceOnly: boolean | undefined,
+  shortWriteMessage: string,
+): Promise<void> {
+  if (buf.length === 0) return;
+  let writtenTotal = 0;
+  while (writtenTotal < buf.length) {
+    const { bytesWritten } = await handle.write(
+      buf,
+      writtenTotal,
+      buf.length - writtenTotal,
+      targetOffset + writtenTotal,
+    );
+    if (bytesWritten <= 0) {
+      if (workspaceOnly) {
+        throw new BoxdError(409, 'short_write', shortWriteMessage);
+      }
+      break;
+    }
+    writtenTotal += bytesWritten;
+  }
+  if (workspaceOnly && writtenTotal !== buf.length) {
+    throw new BoxdError(409, 'short_write', shortWriteMessage);
+  }
+}
+
+async function sha256RegularFileAsync(resolved: string, expectedStat?: fs.Stats): Promise<string> {
+  let fh: fs.promises.FileHandle;
+  try {
+    fh = await fs.promises.open(resolved, fs.constants.O_RDONLY | OPEN_NONBLOCK_FLAGS);
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException)?.code === 'ELOOP') {
+      throw new BoxdError(403, 'path_forbidden', 'Symlinks are not allowed');
+    }
+    throw err;
+  }
+  try {
+    const fst = await fh.stat();
+    if (!fst.isFile()) {
       throw new BoxdError(400, 'bad_request', `Not a regular file: ${resolved}`);
     }
-    const hash = createHash('sha256');
-    const buf = Buffer.allocUnsafe(HASH_READ_CHUNK_BYTES);
-    while (true) {
-      const { bytesRead } = await fh.read(buf, 0, buf.length, null);
-      if (bytesRead <= 0) break;
-      hash.update(bytesRead === buf.length ? buf : buf.subarray(0, bytesRead));
+    if (expectedStat && (fst.dev !== expectedStat.dev || fst.ino !== expectedStat.ino)) {
+      throw new BoxdError(403, 'path_forbidden', 'File changed while opening');
     }
-    return hash.digest('hex');
+    return await new Promise<string>((resolve, reject) => {
+      const hash = createHash('sha256');
+      const stream = fs.createReadStream(resolved, {
+        fd: fh.fd,
+        autoClose: false,
+        highWaterMark: HASH_READ_CHUNK_BYTES,
+      });
+      stream.on('data', (chunk) => {
+        hash.update(chunk);
+      });
+      stream.on('error', reject);
+      stream.on('end', () => {
+        resolve(hash.digest('hex'));
+      });
+    });
   } finally {
     await fh.close().catch(() => {});
   }
@@ -118,12 +213,9 @@ export async function statFile(
 ): Promise<Record<string, unknown>> {
   return withFsTimeout(async () => {
     const resolved = await resolvePath(paths, filePath);
-    let st: fs.Stats;
-    try {
-      st = await fs.promises.lstat(resolved);
-    } catch (err) {
-      if (isMissingFsError(err)) return { path: filePath, exists: false };
-      throw err;
+    const st = await lstatOptional(resolved);
+    if (!st) {
+      return { path: filePath, exists: false };
     }
     const out: Record<string, unknown> = {
       path: filePath,
@@ -134,7 +226,7 @@ export async function statFile(
       mtimeMs: Math.round(st.mtimeMs),
     };
     if (hash && st.isFile()) {
-      out.sha256 = await sha256RegularFileAsync(resolved);
+      out.sha256 = await sha256RegularFileAsync(resolved, st);
     }
     return out;
   }, `statFile:${filePath}`, timeoutMs);
@@ -144,6 +236,7 @@ export async function listFiles(
   paths: FilePaths,
   dirPath: string,
   hidden: boolean,
+  maxEntries = MAX_LIST_FILES_ENTRIES,
   timeoutMs?: number,
 ): Promise<Record<string, unknown>> {
   return withFsTimeout(async () => {
@@ -160,25 +253,39 @@ export async function listFiles(
     if (!st.isDirectory()) {
       throw new BoxdError(400, 'bad_request', `Not a directory: ${dirPath}`);
     }
-    const names = (await fs.promises.readdir(resolved)).sort((a, b) => a.localeCompare(b));
+    const rawNames = await fs.promises.readdir(resolved);
+    const filtered = rawNames
+      .filter((name) => hidden || !name.startsWith('.'))
+      .sort((a, b) => a.localeCompare(b));
+    const boundedLimit = Math.max(1, Math.floor(maxEntries));
+    const truncated = filtered.length > boundedLimit;
+    const names = truncated ? filtered.slice(0, boundedLimit) : filtered;
     const entries: Record<string, unknown>[] = [];
-    for (const name of names) {
-      if (!hidden && name.startsWith('.')) continue;
-      const full = path.join(resolved, name);
-      try {
-        const est = await fs.promises.lstat(full);
-        entries.push({
-          name,
-          type: statType(est),
-          size: est.size,
-          mode: formatOctalMode(est.mode),
-          mtimeMs: Math.round(est.mtimeMs),
-        });
-      } catch {
-        // skip unreadable entry
+    for (let i = 0; i < names.length; i += LIST_STAT_CONCURRENCY) {
+      const batch = names.slice(i, i + LIST_STAT_CONCURRENCY);
+      const batchResults = await Promise.all(
+        batch.map(async (name): Promise<Record<string, unknown> | null> => {
+          const full = path.join(resolved, name);
+          try {
+            const est = await fs.promises.lstat(full);
+            return {
+              name,
+              type: statType(est),
+              size: est.size,
+              mode: formatOctalMode(est.mode),
+              mtimeMs: Math.round(est.mtimeMs),
+            };
+          } catch {
+            // skip unreadable entry
+            return null;
+          }
+        }),
+      );
+      for (const entry of batchResults) {
+        if (entry) entries.push(entry);
       }
     }
-    return { path: dirPath, entries };
+    return truncated ? { path: dirPath, entries, truncated: true } : { path: dirPath, entries };
   }, `listFiles:${dirPath}`, timeoutMs);
 }
 
@@ -194,16 +301,13 @@ export async function readFileChunk(
     const resolved = workspaceOnly
       ? await resolveWorkspaceFile(paths, filePath)
       : await resolvePath(paths, filePath);
-    let lst: fs.Stats;
-    try {
-      lst = await fs.promises.lstat(resolved);
-    } catch (err) {
-      if (isMissingFsError(err)) {
-        throw new BoxdError(404, 'not_found', `File not found: ${filePath}`);
-      }
-      throw err;
+    const st = await lstatOptional(resolved);
+    if (!st) {
+      throw new BoxdError(404, 'not_found', `File not found: ${filePath}`);
     }
-    const st = !workspaceOnly && lst.isSymbolicLink() ? await fs.promises.stat(resolved) : lst;
+    if (st.isSymbolicLink()) {
+      throw new BoxdError(403, 'path_forbidden', `Symlinks are not allowed: ${filePath}`);
+    }
     if (!st.isFile()) {
       throw new BoxdError(400, 'bad_request', `Not a regular file: ${filePath}`);
     }
@@ -223,36 +327,107 @@ export async function readFileChunk(
     }
     const toRead = Math.min(safeLength, st.size - safeOffset);
     const buf = Buffer.alloc(toRead);
-    const fh = await fs.promises.open(resolved, fs.constants.O_RDONLY | OPEN_NONBLOCK_FLAGS);
-    let dataBuf = buf;
+    let handle: fs.promises.FileHandle;
     try {
-      const openedStat = await fh.stat();
-      if (!openedStat.isFile()) {
+      handle = await fs.promises.open(resolved, fs.constants.O_RDONLY | OPEN_NONBLOCK_FLAGS);
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException)?.code === 'ELOOP') {
+        throw new BoxdError(403, 'path_forbidden', `Symlinks are not allowed: ${filePath}`);
+      }
+      throw err;
+    }
+    let totalRead = 0;
+    try {
+      const fst = await handle.stat();
+      if (!fst.isFile()) {
         throw new BoxdError(400, 'bad_request', `Not a regular file: ${filePath}`);
       }
-      if (workspaceOnly) {
-        await resolveWorkspaceFile(paths, resolved, openedStat, fh.fd);
+      if (fst.dev !== st.dev || fst.ino !== st.ino) {
+        throw new BoxdError(403, 'path_forbidden', 'File changed while opening');
       }
-      const { bytesRead } = await fh.read(buf, 0, toRead, safeOffset);
-      if (workspaceOnly && bytesRead !== toRead) {
+      if (workspaceOnly) {
+        await resolveWorkspaceFile(paths, resolved, fst, handle.fd);
+      }
+      while (totalRead < toRead) {
+        const { bytesRead } = await handle.read(buf, totalRead, toRead - totalRead, safeOffset + totalRead);
+        if (bytesRead <= 0) break;
+        totalRead += bytesRead;
+      }
+      if (workspaceOnly && totalRead !== toRead) {
         throw new BoxdError(409, 'short_read', 'Incomplete workspace read');
       }
-      if (bytesRead < toRead) {
-        dataBuf = buf.subarray(0, bytesRead);
-      }
     } finally {
-      await fh.close().catch(() => {});
+      await handle.close().catch(() => {});
     }
+    const outBuf = totalRead === toRead ? buf : buf.subarray(0, totalRead);
     return {
       path: filePath,
       offset: safeOffset,
-      length: dataBuf.length,
+      length: outBuf.length,
       size: st.size,
-      eof: safeOffset + dataBuf.length >= st.size,
-      data: dataBuf.toString('base64'),
-      sha256: sha256Hex(dataBuf),
+      eof: safeOffset + outBuf.length >= st.size,
+      data: outBuf.toString('base64'),
+      sha256: sha256Hex(outBuf),
     };
   }, `readFileChunk:${filePath}`, timeoutMs);
+}
+
+async function revalidateResolvedWritePath(
+  paths: FilePaths,
+  targetPath: string,
+  displayPath: string,
+  workspaceOnly?: boolean,
+): Promise<void> {
+  if (workspaceOnly) {
+    await resolveWorkspaceFile(paths, targetPath);
+    return;
+  }
+  const rechecked = await resolvePath(paths, targetPath);
+  if (rechecked !== targetPath) {
+    throw new BoxdError(403, 'path_forbidden', `Symlinked ancestor not allowed: ${displayPath}`);
+  }
+}
+
+function nonRegularFileError(st: fs.Stats, displayPath: string): BoxdError {
+  const isSpecial =
+    st.isFIFO?.() ||
+    st.isCharacterDevice?.() ||
+    st.isBlockDevice?.() ||
+    st.isSocket?.();
+  if (isSpecial) {
+    return new BoxdError(400, 'bad_request', `Not a regular file: ${displayPath}`);
+  }
+  return new BoxdError(403, 'path_forbidden', `Not a regular file: ${displayPath}`);
+}
+
+async function revalidateOpenedWriteTarget(
+  paths: FilePaths,
+  targetPath: string,
+  displayPath: string,
+  handle: fs.promises.FileHandle,
+  workspaceOnly?: boolean,
+  expectedStat?: fs.Stats,
+): Promise<fs.Stats> {
+  const fst = await handle.stat();
+  if (!fst.isFile()) {
+    throw nonRegularFileError(fst, displayPath);
+  }
+  if (workspaceOnly) {
+    await resolveWorkspaceFile(paths, targetPath, fst, handle.fd);
+  } else {
+    await revalidateResolvedWritePath(paths, targetPath, displayPath, false);
+    const curSt = await lstatOptional(targetPath);
+    if (!curSt || curSt.isSymbolicLink() || !curSt.isFile()) {
+      throw new BoxdError(403, 'path_forbidden', `Symlinks are not allowed: ${displayPath}`);
+    }
+    if (fst.dev !== curSt.dev || fst.ino !== curSt.ino) {
+      throw new BoxdError(403, 'path_forbidden', 'File changed while opening');
+    }
+  }
+  if (expectedStat && (fst.dev !== expectedStat.dev || fst.ino !== expectedStat.ino)) {
+    throw new BoxdError(403, 'path_forbidden', 'File changed while opening');
+  }
+  return fst;
 }
 
 export async function writeFileChunk(
@@ -272,59 +447,155 @@ export async function writeFileChunk(
     if (params.sha256 && params.sha256.toLowerCase() !== chunkSha.toLowerCase()) {
       throw new BoxdError(409, 'checksum_mismatch', 'Chunk sha256 mismatch');
     }
-    if (params.mkdirs !== false) {
-      await fs.promises.mkdir(path.dirname(resolved), { recursive: true });
-    }
-    // Reject FIFOs, devices, directories, sockets, and symlinks before open().
-    const existing = await fs.promises.lstat(resolved).catch((err) => {
-      if (isMissingFsError(err)) return null;
-      throw err;
-    });
-    if (existing && !existing.isFile()) {
-      throw new BoxdError(400, 'bad_request', `Not a regular file: ${params.path}`);
-    }
-    const safeOffset = Math.max(0, Math.floor(params.offset ?? 0));
-    const fh = await fs.promises.open(resolved, fs.constants.O_RDWR | fs.constants.O_CREAT | OPEN_NONBLOCK_FLAGS);
-    let st: fs.Stats;
-    try {
-      const openedStat = await fh.stat();
-      if (!openedStat.isFile()) {
-        throw new BoxdError(400, 'bad_request', `Not a regular file: ${params.path}`);
+
+    return withPathMutationLock(`fs:${resolved}`, async () => {
+      await revalidateResolvedWritePath(paths, resolved, params.path, params.workspaceOnly);
+      if (params.mkdirs !== false) {
+        await fs.promises.mkdir(path.dirname(resolved), { recursive: true });
+        await revalidateResolvedWritePath(paths, resolved, params.path, params.workspaceOnly);
       }
-      if (params.workspaceOnly) {
-        await resolveWorkspaceFile(paths, resolved, openedStat, fh.fd);
-      }
-      if (params.truncate) {
-        await fh.truncate(safeOffset);
-      }
-      if (buf.length > 0) {
-        const { bytesWritten } = await fh.write(buf, 0, buf.length, safeOffset);
-        if (params.workspaceOnly && bytesWritten !== buf.length) {
-          throw new BoxdError(409, 'short_write', 'Incomplete workspace write');
+      const safeOffset = Math.max(0, Math.floor(params.offset ?? 0));
+
+      const openNoFollow = async (targetPath: string, flags: number): Promise<fs.promises.FileHandle> => {
+        try {
+          return await fs.promises.open(targetPath, flags | OPEN_NONBLOCK_FLAGS);
+        } catch (err) {
+          const code = (err as NodeJS.ErrnoException)?.code;
+          if (code === 'ELOOP') {
+            throw new BoxdError(403, 'path_forbidden', `Symlinks are not allowed: ${params.path}`);
+          }
+          if (code === 'EISDIR') {
+            throw new BoxdError(403, 'path_forbidden', `Not a regular file: ${params.path}`);
+          }
+          throw err;
+        }
+      };
+
+      if (params.final && params.fileSha256) {
+        const stagingPath = `${resolved}.${process.pid}.${randomBytes(4).toString('hex')}.part`;
+        let staged = false;
+        try {
+          const preTargetSt = await lstatOptional(resolved);
+          if (preTargetSt?.isSymbolicLink()) {
+            throw new BoxdError(403, 'path_forbidden', 'Refusing to write through symlink');
+          }
+          if (preTargetSt && !preTargetSt.isFile()) {
+            throw nonRegularFileError(preTargetSt, params.path);
+          }
+          const needsBaseCopy = (!params.truncate || safeOffset > 0) && Boolean(preTargetSt);
+          const handle = await openNoFollow(
+            stagingPath,
+            fs.constants.O_RDWR | fs.constants.O_CREAT | fs.constants.O_EXCL,
+          );
+          staged = true;
+          try {
+            await revalidateOpenedWriteTarget(paths, stagingPath, params.path, handle, params.workspaceOnly);
+            if (needsBaseCopy) {
+              const baseHandle = await openNoFollow(resolved, fs.constants.O_RDONLY);
+              try {
+                await revalidateOpenedWriteTarget(
+                  paths,
+                  resolved,
+                  params.path,
+                  baseHandle,
+                  params.workspaceOnly,
+                  preTargetSt,
+                );
+                const copyBuf = Buffer.allocUnsafe(64 * 1024);
+                let readPos = 0;
+                while (true) {
+                  const { bytesRead } = await baseHandle.read(copyBuf, 0, copyBuf.length, readPos);
+                  if (bytesRead <= 0) break;
+                  let writeOffset = 0;
+                  while (writeOffset < bytesRead) {
+                    const { bytesWritten } = await handle.write(
+                      copyBuf,
+                      writeOffset,
+                      bytesRead - writeOffset,
+                      readPos + writeOffset,
+                    );
+                    if (bytesWritten <= 0) {
+                      throw new BoxdError(409, 'short_write', 'Incomplete staging copy');
+                    }
+                    writeOffset += bytesWritten;
+                  }
+                  readPos += bytesRead;
+                }
+              } finally {
+                await baseHandle.close().catch(() => {});
+              }
+            }
+            if (params.truncate) {
+              await handle.truncate(safeOffset);
+            }
+            await writeAll(handle, buf, safeOffset, params.workspaceOnly, 'Incomplete workspace write');
+            await handle.truncate(safeOffset + buf.length);
+          } finally {
+            await handle.close().catch(() => {});
+          }
+
+          const actual = await sha256RegularFileAsync(stagingPath);
+          if (actual.toLowerCase() !== params.fileSha256.toLowerCase()) {
+            throw new BoxdError(409, 'checksum_mismatch', 'Final file sha256 mismatch');
+          }
+          await revalidateResolvedWritePath(paths, resolved, params.path, params.workspaceOnly);
+          if (!params.workspaceOnly) {
+            const curTargetSt = await lstatOptional(resolved);
+            if (curTargetSt?.isSymbolicLink()) {
+              throw new BoxdError(403, 'path_forbidden', 'Refusing to overwrite symlink');
+            }
+            if (curTargetSt && !curTargetSt.isFile()) {
+              throw nonRegularFileError(curTargetSt, params.path);
+            }
+          }
+          await fs.promises.rename(stagingPath, resolved);
+          staged = false;
+          const st = await fs.promises.stat(resolved);
+          return {
+            path: params.path,
+            offset: safeOffset,
+            written: buf.length,
+            size: st.size,
+            sha256: chunkSha,
+            fileSha256: actual,
+          };
+        } finally {
+          if (staged) {
+            await fs.promises.rm(stagingPath, { force: true }).catch(() => {});
+          }
         }
       }
-      if (params.final) {
-        await fh.truncate(safeOffset + buf.length);
+
+      const preSt = await lstatOptional(resolved);
+      if (preSt?.isSymbolicLink()) {
+        throw new BoxdError(403, 'path_forbidden', 'Refusing to write through symlink');
       }
-      st = await fh.stat();
-    } finally {
-      await fh.close().catch(() => {});
-    }
-    const out: Record<string, unknown> = {
-      path: params.path,
-      offset: safeOffset,
-      written: buf.length,
-      size: st.size,
-      sha256: chunkSha,
-    };
-    if (params.final && params.fileSha256) {
-      const actual = await sha256RegularFileAsync(resolved);
-      if (actual.toLowerCase() !== params.fileSha256.toLowerCase()) {
-        throw new BoxdError(409, 'checksum_mismatch', 'Final file sha256 mismatch');
+      if (preSt && !preSt.isFile()) {
+        throw nonRegularFileError(preSt, params.path);
       }
-      out.fileSha256 = actual;
-    }
-    return out;
+      const handle = await openNoFollow(resolved, fs.constants.O_RDWR | fs.constants.O_CREAT);
+      let finalSize = 0;
+      try {
+        await revalidateOpenedWriteTarget(paths, resolved, params.path, handle, params.workspaceOnly, preSt);
+        if (params.truncate) {
+          await handle.truncate(safeOffset);
+        }
+        await writeAll(handle, buf, safeOffset, params.workspaceOnly, 'Incomplete workspace write');
+        if (params.final) {
+          await handle.truncate(safeOffset + buf.length);
+        }
+        finalSize = (await handle.stat()).size;
+      } finally {
+        await handle.close().catch(() => {});
+      }
+      return {
+        path: params.path,
+        offset: safeOffset,
+        written: buf.length,
+        size: finalSize,
+        sha256: chunkSha,
+      };
+    });
   }, `writeFileChunk:${params.path}`, timeoutMs);
 }
 
@@ -341,30 +612,71 @@ export async function mkdir(
   }, `mkdir:${dirPath}`, timeoutMs);
 }
 
+async function unlinkSymlink(symlinkPath: string): Promise<void> {
+  if (process.platform === 'win32') {
+    await fs.promises.rm(symlinkPath, { recursive: false, force: false });
+  } else {
+    await fs.promises.unlink(symlinkPath);
+  }
+}
+
 export async function removeFile(
   paths: FilePaths,
   allowedRoots: readonly string[],
   filePath: string,
   recursive: boolean,
   workspaceOnly: boolean,
+  blockedPaths: readonly string[] = [],
   timeoutMs?: number,
 ): Promise<{ ok: boolean }> {
   return withFsTimeout(async () => {
+    if (!workspaceOnly) {
+      const trimmed = filePath.trim();
+      const clean = trimmed.replace(/[\\/]+$/, '') || trimmed;
+      const base = path.basename(clean);
+      const parent = path.dirname(clean);
+      if (base && base !== '.' && base !== '..' && parent !== clean && !/^[A-Za-z]:$/.test(clean)) {
+        let resolvedParent: string | null = null;
+        try {
+          resolvedParent = await resolvePath(paths, parent);
+        } catch (err) {
+          if (err instanceof BoxdError && err.status === 403 && /protected/i.test(err.message)) {
+            throw err;
+          }
+          // Parent may be an un-allowed ancestor of an allowed root alias; fall through to resolvePath(filePath).
+        }
+        if (resolvedParent !== null) {
+          const candidate = path.join(resolvedParent, base);
+          assertNotProtectedHostPath(candidate, blockedPaths);
+          if (allowedRoots.some((r) => path.resolve(r) === path.resolve(candidate))) {
+            throw new BoxdError(403, 'path_forbidden', 'Cannot remove allowed root directory itself');
+          }
+          const lst = await lstatOptional(candidate);
+          if (lst?.isSymbolicLink()) {
+            await unlinkSymlink(candidate);
+            return { ok: true };
+          }
+        }
+      }
+    }
+
     const resolved = workspaceOnly
       ? await resolveWorkspaceFile(paths, filePath)
       : await resolvePath(paths, filePath);
     if (allowedRoots.some((r) => path.resolve(r) === path.resolve(resolved))) {
       throw new BoxdError(403, 'path_forbidden', 'Cannot remove allowed root directory itself');
     }
-    try {
-      await fs.promises.lstat(resolved);
-    } catch (err) {
-      if (isMissingFsError(err)) {
+    return withPathMutationLock(`fs:${resolved}`, async () => {
+      const st = await lstatOptional(resolved);
+      if (!st) {
         throw new BoxdError(404, 'not_found', `Path not found: ${filePath}`);
       }
-      throw err;
-    }
-    await fs.promises.rm(resolved, { recursive, force: false });
-    return { ok: true };
+      if (st.isSymbolicLink()) {
+        await unlinkSymlink(resolved);
+        return { ok: true };
+      }
+      await fs.promises.rm(resolved, { recursive, force: false });
+      return { ok: true };
+    });
   }, `removeFile:${filePath}`, timeoutMs);
 }

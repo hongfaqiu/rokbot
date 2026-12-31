@@ -1,6 +1,7 @@
 import type { ScenarioKey } from '@rokbot/protocol';
 import type { EventBus } from '../events/bus.js';
 import type { HostDatabase } from '../storage/db.js';
+import { forbidden } from '../util/http.js';
 import { uuid } from '../util/ids.js';
 import type { ApprovalCoordinator } from './approval-coordinator.js';
 import type { PromptRole } from './prompt-assembler.js';
@@ -122,6 +123,23 @@ export function queueHiddenTurn(
     return;
   }
   const beforeRun = deps.db.getAgentRecord(agentId);
+  if (opts.proactiveTurn) {
+    const cleanUserId = typeof userId === 'string' ? userId.trim() : '';
+    const actor = cleanUserId ? deps.db.getUserById(cleanUserId) : null;
+    const authorized = actor
+      ? Boolean(deps.db.canUserAccessAgent(actor.id, actor.role, agentId))
+      : Boolean(beforeRun && cleanUserId && beforeRun.ownerUserId === cleanUserId);
+    if (!authorized) {
+      if (opts.isOnboarding) deps.onboardingInFlight.delete(agentId);
+      throw forbidden('access denied to target agent');
+    }
+  } else if (beforeRun && userId) {
+    const actor = deps.db.getUserById(userId);
+    if (actor && !deps.db.canUserAccessAgent(actor.id, actor.role, agentId)) {
+      if (opts.isOnboarding) deps.onboardingInFlight.delete(agentId);
+      throw forbidden('access denied to target agent');
+    }
+  }
   const updated = deps.db.updateAgentFields(agentId, {
     isRunning: true,
     ...(beforeRun ? { updatedAtMs: beforeRun.updatedAtMs } : {}),

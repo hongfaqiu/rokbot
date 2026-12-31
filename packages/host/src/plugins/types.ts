@@ -712,6 +712,18 @@ export interface PluginRuntimeSlotItem {
   actionId?: string;
 }
 
+export interface PluginRuntimeMountedPlugin {
+  id: string;
+  mountPrefix: string;
+  hasUi: boolean;
+  capabilities: {
+    workbenchTabs: boolean;
+    deepLinks: boolean;
+    tools: boolean;
+    slashCommands: boolean;
+  };
+}
+
 export interface PluginRuntimePayload {
   ok: true;
   themeTokens: Record<string, string>;
@@ -721,6 +733,7 @@ export interface PluginRuntimePayload {
   slashCommands: Array<PluginSlashCommandDef & { pluginId: string; pluginName: I18nText }>;
   tools: Array<PluginToolDef & { pluginId: string }>;
   plugins: InstalledPluginRecord[];
+  mountedPlugins: PluginRuntimeMountedPlugin[];
 }
 
 export interface UiTicketEntry {

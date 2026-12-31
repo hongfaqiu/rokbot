@@ -52,7 +52,7 @@ export function createReplyBuffer(
     (Boolean(options.isHiddenTurn) && Boolean(options.hasRecentVisibleReply?.())) ||
     (delivery.explicitDeliveries > 0 && !delivery.workAfterDelivery);
   let firstTokenMs: number | null = null;
-  let markedComposing = false;
+  let markedComposing = Boolean(draft.entryId);
   let lastSseAtMs = 0;
   let lastDbAtMs = 0;
   let flushTimer: ReturnType<typeof setTimeout> | undefined;
@@ -109,9 +109,9 @@ export function createReplyBuffer(
   }
 
   function setComposing(composing: boolean) {
+    if (markedComposing === composing) return;
     markedComposing = composing;
-    db.updateAgentFields(agentId, { isComposingMessage: composing });
-    const rec = db.getAgentRecord(agentId);
+    const rec = db.updateAgentFields(agentId, { isComposingMessage: composing });
     if (rec) bus.publish('agent-upserted', { agent: db.toAgentSummary(rec) }, audience);
   }
 
@@ -134,7 +134,6 @@ export function createReplyBuffer(
     noteToken();
     draft.timestampMs ??= Date.now();
     if (!live) {
-      delivery.recordStreamingVisible();
       if (!markedComposing && !quietOnboarding) setComposing(true);
       return;
     }
@@ -147,9 +146,14 @@ export function createReplyBuffer(
     );
     draft.seq = created.seq ?? null;
     lastSseAtMs = lastDbAtMs = Date.now();
-    delivery.recordStreamingVisible();
-    db.updateAgentFields(agentId, { isComposingMessage: true });
+    delivery.recordStreamingVisible?.();
+    // Emit the first visible SSE frame immediately after persisting the transcript row;
+    // isComposingMessage is only a DB/recovery state here and must not block TTFT.
     bus.publish('transcript', { type: 'appended', agentId, entry: created }, audience);
+    if (!markedComposing) {
+      markedComposing = true;
+      db.updateAgentFields(agentId, { isComposingMessage: true });
+    }
   }
 
   function remove() {
@@ -161,6 +165,7 @@ export function createReplyBuffer(
     }
     draft.text = '';
     draft.finalizedText = undefined;
+    delivery.clearStreamingVisible?.();
     if (!removedId) return;
     draft.entryId = null;
     draft.seq = null;
@@ -200,7 +205,7 @@ export function createReplyBuffer(
       if (markedComposing) setComposing(false);
       return;
     }
-    if (options.streamingRepliesEnabled || quietOnboarding || suppressLive || draft.entryId) return;
+    if (quietOnboarding || suppressLive || draft.entryId) return;
     if (
       !hasVisibleText(draft.text) ||
       isSilentSentinelText(draft.text, { afterSend, silenceAllowed: options.isSilenceAllowedTurn }) ||
@@ -220,7 +225,7 @@ export function createReplyBuffer(
     draft, noteToken, append, remove, finalize, flushPreTool, cancelTimer,
     get firstTokenMs() { return firstTokenMs; },
     clearComposing() {
-      if (markedComposing || draft.entryId) setComposing(false);
+      if (markedComposing) setComposing(false);
     },
   };
 }

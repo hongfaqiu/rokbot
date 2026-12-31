@@ -1,5 +1,6 @@
 import fs from 'node:fs';
 import path from 'node:path';
+import type Database from 'better-sqlite3';
 import type {
   AutoApproveAuditEntry,
   AutoApproveRule,
@@ -63,6 +64,96 @@ import {
   sanitizeConnectorToolName,
 } from './tool-names.js';
 
+export type EnabledToolCatalogEntry = {
+  connector: Pick<
+    ExtendedInstalledConnector,
+    'id' | 'catalogId' | 'name' | 'kind' | 'category' | 'enabled' | 'status' | 'disabledTools'
+  > & { ownerUserId?: string; description?: string };
+  tool: ConnectorToolDef;
+  sanitizedName: string;
+  qualifiedName: string;
+};
+
+interface ConnectorCatalogCache {
+  triggersActive: boolean;
+  triggersAttempted: boolean;
+  byCaller: Map<string, { value: EnabledToolCatalogEntry[]; dataVersion: number }>;
+}
+
+const MAX_CATALOG_CACHE_ENTRIES = 512;
+const connectorCatalogCaches = new WeakMap<Database.Database, ConnectorCatalogCache>();
+
+function setBoundedCatalogEntry(
+  map: Map<string, { value: EnabledToolCatalogEntry[]; dataVersion: number }>,
+  key: string,
+  value: { value: EnabledToolCatalogEntry[]; dataVersion: number },
+): void {
+  if (map.has(key)) {
+    map.delete(key);
+  } else if (map.size >= MAX_CATALOG_CACHE_ENTRIES) {
+    const oldest = map.keys().next().value;
+    if (oldest !== undefined) map.delete(oldest);
+  }
+  map.set(key, value);
+}
+
+function getDbDataVersion(db: Database.Database | undefined | null): number {
+  if (!db) return 0;
+  try {
+    if (typeof db.pragma === 'function') {
+      const v = db.pragma('data_version', { simple: true });
+      return typeof v === 'number' ? v : Number(v ?? 0);
+    }
+    const row = db.prepare('PRAGMA data_version').get() as { data_version?: number } | undefined;
+    return Number(row?.data_version ?? 0);
+  } catch {
+    return 0;
+  }
+}
+
+function getConnectorCatalogCache(db: Database.Database): ConnectorCatalogCache {
+  let cache = connectorCatalogCaches.get(db);
+  if (!cache) {
+    cache = {
+      triggersActive: false,
+      triggersAttempted: false,
+      byCaller: new Map(),
+    };
+    connectorCatalogCaches.set(db, cache);
+  }
+  if (!cache.triggersAttempted) {
+    cache.triggersAttempted = true;
+    const sqlite = db as Partial<Pick<Database.Database, 'function' | 'exec'>>;
+    if (typeof sqlite.function === 'function' && typeof sqlite.exec === 'function') {
+      try {
+        sqlite.function('__rokbot_connectors_catalog_inv', () => {
+          cache!.byCaller.clear();
+          return 0;
+        });
+        sqlite.exec(`
+          CREATE TEMP TRIGGER IF NOT EXISTS __rokbot_connectors_cat_ins AFTER INSERT ON connectors
+          BEGIN SELECT __rokbot_connectors_catalog_inv(); END;
+          CREATE TEMP TRIGGER IF NOT EXISTS __rokbot_connectors_cat_upd AFTER UPDATE ON connectors
+          BEGIN SELECT __rokbot_connectors_catalog_inv(); END;
+          CREATE TEMP TRIGGER IF NOT EXISTS __rokbot_connectors_cat_del AFTER DELETE ON connectors
+          BEGIN SELECT __rokbot_connectors_catalog_inv(); END;
+        `);
+        cache.triggersActive = true;
+      } catch {
+        cache.triggersActive = false;
+      }
+    }
+  }
+  return cache;
+}
+
+function invalidateConnectorCatalogCache(db: Database.Database): void {
+  const cache = connectorCatalogCaches.get(db);
+  if (cache) {
+    cache.byCaller.clear();
+  }
+}
+
 export class ConnectorsManager {
   private readonly defaultWorkspaceDir: string;
   private readonly fetchImpl: FetchLike;
@@ -97,16 +188,19 @@ export class ConnectorsManager {
     const emitChanged = (payload: Record<string, unknown>) => this.emitConnectorsChanged(payload);
     this.accounts = new ConnectorAccounts(db, (id) => this.getConnector(id), emitChanged);
     this.permissions = new ConnectorPermissions(db);
+    const manager = this;
     this.mcp = new McpTransport({
       db,
-      fetchImpl: (input, init) => this.fetchImpl(input, init),
+      get fetchImpl(): FetchLike {
+        return manager.fetchImpl;
+      },
       lookupFn: this.lookupFn,
       stdioPool: this.stdioPool,
       accounts: this.accounts,
       emitConnectorsChanged: emitChanged,
     });
     this.pluginRegistry = new ConnectorPluginRegistry(this.db, {
-      fetchImpl: this.fetchImpl,
+      fetchImpl: opts.fetchImpl,
       lookupFn: this.lookupFn,
       allowLocalHttp: opts.allowLocalHttpPlugins,
       onChanged: (evt) => {
@@ -251,11 +345,108 @@ export class ConnectorsManager {
     return this.accounts.listAccountsForUser(connectorId, userId, role);
   }
 
+  private batchAccountsByConnector(
+    connectorIds: readonly string[],
+    viewer?: { viewerUserId?: string; viewerRole: 'admin' | 'member' },
+  ): Map<string, ConnectorAccount[]> {
+    const byConnector = new Map<string, ConnectorAccount[]>();
+    if (connectorIds.length === 0) return byConnector;
+    const cols =
+      'id, connector_id, label, email, subject, status, scopes_json, expires_at_ms, connected_at_ms, last_refreshed_at_ms, is_default';
+    let rows: Record<string, unknown>[];
+    if (!viewer) {
+      rows = this.db.db
+        .prepare(`SELECT ${cols} FROM connector_accounts ORDER BY is_default DESC, connected_at_ms ASC`)
+        .all() as Record<string, unknown>[];
+    } else if (viewer.viewerRole === 'admin') {
+      rows = this.db.db
+        .prepare(
+          `SELECT ${cols} FROM connector_accounts WHERE (owner_user_id IS NULL OR owner_user_id = ?) ORDER BY is_default DESC, connected_at_ms ASC`,
+        )
+        .all(viewer.viewerUserId ?? '') as Record<string, unknown>[];
+    } else {
+      rows = this.db.db
+        .prepare(
+          `SELECT ${cols} FROM connector_accounts WHERE owner_user_id = ? ORDER BY is_default DESC, connected_at_ms ASC`,
+        )
+        .all(viewer.viewerUserId ?? '') as Record<string, unknown>[];
+    }
+    const allowed = new Set(connectorIds);
+    for (const r of rows) {
+      const cid = String(r.connector_id);
+      if (!allowed.has(cid)) continue;
+      const account: ConnectorAccount = {
+        id: String(r.id),
+        connectorId: cid,
+        label: viewer ? String(r.label || '') : r.label ? String(r.label) : undefined,
+        email: r.email ? String(r.email) : undefined,
+        subject: r.subject ? String(r.subject) : undefined,
+        status: String(r.status || 'active') as ConnectorAccount['status'],
+        scopes: safeJson<string[]>(r.scopes_json, []),
+        expiresAtMs: r.expires_at_ms !== null && r.expires_at_ms !== undefined ? Number(r.expires_at_ms) : null,
+        connectedAtMs: Number(r.connected_at_ms),
+        lastRefreshedAtMs:
+          r.last_refreshed_at_ms !== null && r.last_refreshed_at_ms !== undefined
+            ? Number(r.last_refreshed_at_ms)
+            : null,
+        isDefault: Boolean(r.is_default),
+      };
+      let list = byConnector.get(cid);
+      if (!list) {
+        list = [];
+        byConnector.set(cid, list);
+      }
+      list.push(account);
+    }
+    return byConnector;
+  }
+
+  private hasConnectorAuthWithoutDecrypt(authRaw: unknown, cfg: Record<string, unknown>): boolean {
+    const cfgHeaders = cfg.headers;
+    if (
+      cfgHeaders &&
+      typeof cfgHeaders === 'object' &&
+      !Array.isArray(cfgHeaders) &&
+      Object.keys(cfgHeaders).length > 0
+    ) {
+      return true;
+    }
+    const parsed = safeJson<Record<string, unknown>>(authRaw, {});
+    const sealed = parsed.__sealedVault as { cipherText?: unknown; iv?: unknown; authTag?: unknown } | undefined;
+    if (
+      sealed &&
+      typeof sealed === 'object' &&
+      typeof sealed.cipherText === 'string' &&
+      sealed.cipherText.length > 0 &&
+      typeof sealed.iv === 'string' &&
+      sealed.iv.length > 0 &&
+      typeof sealed.authTag === 'string' &&
+      sealed.authTag.length > 0
+    ) {
+      return true;
+    }
+    const authHeaders = parsed.headers;
+    const hasAuthHeaders = Boolean(
+      authHeaders &&
+        typeof authHeaders === 'object' &&
+        !Array.isArray(authHeaders) &&
+        Object.keys(authHeaders).length > 0,
+    );
+    return Boolean(parsed.apiKey || parsed.bearerToken || parsed.accessToken || parsed.token || hasAuthHeaders);
+  }
+
   listInstalled(): ExtendedInstalledConnector[] {
     const rows = this.db.db
       .prepare('SELECT * FROM connectors ORDER BY created_at_ms ASC, name ASC')
       .all() as Record<string, unknown>[];
-    return rows.map((r) => this.mapConnector(r));
+    if (rows.length === 0) return [];
+    const accountsByConnector = this.batchAccountsByConnector(rows.map((r) => String(r.id)));
+    return rows.map((r) =>
+      this.mapConnector(r, undefined, {
+        accounts: accountsByConnector.get(String(r.id)) ?? [],
+        skipDecrypt: true,
+      }),
+    );
   }
 
   listInstalledForUser(userId: string | undefined, role: 'admin' | 'member'): ExtendedInstalledConnector[] {
@@ -271,9 +462,19 @@ export class ConnectorsManager {
               'SELECT * FROM connectors WHERE owner_user_id = ? OR (owner_user_id IS NULL AND shared_with_members = 1) ORDER BY created_at_ms ASC, name ASC',
             )
             .all(userId ?? '') as Record<string, unknown>[]);
-    return rows
-      .filter((r) => role === 'admin' || !isHostOnlyConnectorRow(r))
-      .map((r) => this.mapConnector(r, { viewerUserId: userId, viewerRole: role }));
+    const visible = rows.filter((r) => role === 'admin' || !isHostOnlyConnectorRow(r));
+    if (visible.length === 0) return [];
+    const viewer = { viewerUserId: userId, viewerRole: role };
+    const accountsByConnector = this.batchAccountsByConnector(
+      visible.map((r) => String(r.id)),
+      viewer,
+    );
+    return visible.map((r) =>
+      this.mapConnector(r, viewer, {
+        accounts: accountsByConnector.get(String(r.id)) ?? [],
+        skipDecrypt: true,
+      }),
+    );
   }
 
   getConnector(id: string): ExtendedInstalledConnector | null {
@@ -301,20 +502,31 @@ export class ConnectorsManager {
   private mapConnector(
     r: Record<string, unknown>,
     viewer?: { viewerUserId?: string; viewerRole: 'admin' | 'member' },
+    preloaded?: { accounts?: ConnectorAccount[]; skipDecrypt?: boolean },
   ): ExtendedInstalledConnector {
     const id = String(r.id);
     const catalogId = r.catalog_id ? String(r.catalog_id) : undefined;
     const cfg = safeJson<Record<string, unknown>>(r.config_json, {});
-    const auth = unsealSecretObject(this.db.dataDir, r.auth_json);
-    const hasHeaders = Boolean(Object.keys(auth.headers ?? cfg.headers ?? {}).length);
+    const ownerUserId = r.owner_user_id ? String(r.owner_user_id) : null;
+    const hideHostAuth = viewer && viewer.viewerRole !== 'admin' && ownerUserId === null;
+    let hasDirectAuth = false;
+    if (!hideHostAuth) {
+      if (preloaded?.skipDecrypt) {
+        hasDirectAuth = this.hasConnectorAuthWithoutDecrypt(r.auth_json, cfg);
+      } else {
+        const auth = unsealSecretObject(this.db.dataDir, r.auth_json);
+        const hasHeaders = Boolean(Object.keys(auth.headers ?? cfg.headers ?? {}).length);
+        hasDirectAuth = Boolean(auth.apiKey || auth.bearerToken || auth.accessToken || auth.token || hasHeaders);
+      }
+    }
     if (isHttpMcp(String(r.kind)) || String(r.kind) === 'http-api' || String(r.kind) === 'app') {
       delete cfg.headers;
     }
-    const ownerUserId = r.owner_user_id ? String(r.owner_user_id) : null;
-    const accounts = viewer
-      ? this.listAccountsForUser(id, viewer.viewerUserId, viewer.viewerRole)
-      : this.listAccounts(id);
-    const hideHostAuth = viewer && viewer.viewerRole !== 'admin' && ownerUserId === null;
+    const accounts =
+      preloaded?.accounts ??
+      (viewer
+        ? this.listAccountsForUser(id, viewer.viewerUserId, viewer.viewerRole)
+        : this.listAccounts(id));
     const activeAcct = accounts.find((a) => a.isDefault) ?? accounts[0] ?? null;
     const disabledTools = Array.isArray(cfg.disabledTools) ? cfg.disabledTools.map(String) : [];
     const tools = normalizeConnectorTools(safeJson<ConnectorToolDef[]>(r.tools_json, []), id);
@@ -345,9 +557,7 @@ export class ConnectorsManager {
       error: r.last_error ? String(r.last_error) : null,
       config: hideHostAuth ? {} : cfg,
       tools: mappedTools,
-      hasAuthCredentials: hideHostAuth
-        ? accounts.length > 0
-        : Boolean(auth.apiKey || auth.bearerToken || auth.accessToken || auth.token || hasHeaders || accounts.length > 0),
+      hasAuthCredentials: hideHostAuth ? accounts.length > 0 : hasDirectAuth || accounts.length > 0,
       createdAtMs: Number(r.created_at_ms),
       updatedAtMs: Number(r.updated_at_ms),
       ...(ownerUserId ? { ownerUserId } : {}),
@@ -493,6 +703,7 @@ export class ConnectorsManager {
       this.addAccount(id, { ...input.account, ownerUserId });
     }
 
+    invalidateConnectorCatalogCache(this.db.db);
     const installed = this.getConnector(id)!;
     this.emitConnectorsChanged({ type: 'installed', connectorId: id });
     return installed;
@@ -612,12 +823,16 @@ export class ConnectorsManager {
         now,
         id,
       );
+    invalidateConnectorCatalogCache(this.db.db);
     const updated = this.getConnector(id)!;
     // URL / auth changes invalidate a previously established MCP session.
     const urlChanged = patch.url !== undefined && patch.url !== String(cur.url ?? '');
     const authChanged = patch.auth !== undefined || patch.headers !== undefined || patch.config?.headers !== undefined;
-    if (urlChanged || authChanged) {
+    if (urlChanged || authChanged || !updated.enabled || patch.kind !== undefined) {
       this.mcp.clearSessions(id);
+    }
+    if (updated.kind !== 'stdio' || !updated.enabled || patch.config !== undefined) {
+      this.stdioPool.close(id);
     }
     this.emitConnectorsChanged({ type: 'updated', connectorId: id });
     return updated;
@@ -635,7 +850,9 @@ export class ConnectorsManager {
   deleteConnector(id: string): boolean {
     const res = this.db.db.prepare('DELETE FROM connectors WHERE id = ?').run(id);
     if (res.changes > 0) {
+      invalidateConnectorCatalogCache(this.db.db);
       this.mcp.clearSessions(id);
+      this.stdioPool.close(id);
       this.emitConnectorsChanged({ type: 'deleted', connectorId: id });
     }
     return res.changes > 0;
@@ -663,55 +880,114 @@ export class ConnectorsManager {
 
   /* ---------------------------- Tool Resolution ---------------------------- */
 
-  listEnabledConnectorTools(
+  /**
+   * Lightweight tool catalog lookup used per turn and for tool ownership resolution.
+   * Skips AES-GCM credential decryption (`unsealSecretObject`) and `connector_accounts` queries.
+   * Cached per DB connection and invalidated via TEMP TRIGGER on `connectors` + `PRAGMA data_version`.
+   */
+  listEnabledToolCatalog(
     caller?: { userId?: string; role?: 'admin' | 'member' },
-  ): {
-    connector: ExtendedInstalledConnector;
-    tool: ConnectorToolDef;
-    sanitizedName: string;
-    qualifiedName: string;
-  }[] {
-    const out: {
-      connector: ExtendedInstalledConnector;
-      tool: ConnectorToolDef;
-      sanitizedName: string;
-      qualifiedName: string;
-    }[] = [];
-    const list = caller?.userId
-      ? this.listInstalledForUser(caller.userId, caller.role ?? 'member')
-      : this.listInstalled();
-    for (const conn of list) {
-      if (!conn.enabled || (isHttpMcp(conn.kind) && conn.status === 'auth-required')) continue;
+  ): EnabledToolCatalogEntry[] {
+    const role: 'admin' | 'member' = caller?.role === 'admin' ? 'admin' : 'member';
+    const cacheKey = caller?.userId ? `${role}:${caller.userId}` : '__all__';
+    const cache = getConnectorCatalogCache(this.db.db);
+    const dataVersion = cache.triggersActive ? getDbDataVersion(this.db.db) : -1;
+    if (cache.triggersActive) {
+      const cached = cache.byCaller.get(cacheKey);
+      if (cached && cached.dataVersion === dataVersion) {
+        return structuredClone(cached.value);
+      }
+    }
+
+    const out: EnabledToolCatalogEntry[] = [];
+
+    const cols = 'id, catalog_id, name, kind, category, enabled, status, config_json, tools_json, owner_user_id, shared_with_members';
+    const rows = caller?.userId
+      ? role === 'admin'
+        ? (this.db.db
+            .prepare(
+              `SELECT ${cols} FROM connectors WHERE enabled = 1 AND (owner_user_id IS NULL OR owner_user_id = ?) ORDER BY created_at_ms ASC, name ASC`,
+            )
+            .all(caller.userId) as Record<string, unknown>[])
+        : (this.db.db
+            .prepare(
+              `SELECT ${cols} FROM connectors WHERE enabled = 1 AND (owner_user_id = ? OR (owner_user_id IS NULL AND shared_with_members = 1)) ORDER BY created_at_ms ASC, name ASC`,
+            )
+            .all(caller.userId) as Record<string, unknown>[])
+      : (this.db.db
+          .prepare(`SELECT ${cols} FROM connectors WHERE enabled = 1 ORDER BY created_at_ms ASC, name ASC`)
+          .all() as Record<string, unknown>[]);
+
+    for (const r of rows) {
+      if (caller?.userId && role !== 'admin' && isHostOnlyConnectorRow(r)) continue;
+      const id = String(r.id);
+      const kind = String(r.kind || 'mcp-http');
+      const status = String(r.status || 'unknown') as InstalledConnector['status'];
+      if (!r.enabled || (isHttpMcp(kind) && status === 'auth-required')) continue;
+
+      const catalogId = r.catalog_id ? String(r.catalog_id) : undefined;
+      const ownerUserId = r.owner_user_id ? String(r.owner_user_id) : undefined;
+      const cfg = safeJson<Record<string, unknown>>(r.config_json, {});
+      const disabledTools = Array.isArray(cfg.disabledTools) ? cfg.disabledTools.map(String) : [];
+      const disabledSet = new Set(disabledTools);
+      const rawTools = normalizeConnectorTools(safeJson<ConnectorToolDef[]>(r.tools_json, []), id);
+      const sortedTools = [...rawTools].sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0));
+
+      const connSummary = {
+        id,
+        ...(catalogId ? { catalogId } : {}),
+        name: String(r.name),
+        kind,
+        category: String(r.category || 'custom') as InstalledConnector['category'],
+        enabled: true,
+        status,
+        disabledTools,
+        ...(ownerUserId ? { ownerUserId } : {}),
+        ...(typeof cfg.description === 'string' ? { description: cfg.description } : {}),
+      };
+
       const seenInConn = new Set<string>();
-      for (const tool of conn.tools) {
-        if (tool.enabled === false || conn.disabledTools.includes(tool.name)) continue;
+      for (const t of sortedTools) {
+        if (t.enabled === false || disabledSet.has(t.name)) continue;
+        const tool: ConnectorToolDef = {
+          ...t,
+          connectorId: id,
+          enabled: true,
+        };
         const baseSanitized =
           tool.exposedName && isValidToolFunctionName(tool.exposedName)
             ? tool.exposedName
             : sanitizeConnectorToolName(tool.name);
-        const sanitizedName = disambiguateToolName(baseSanitized, `${conn.id}\0${tool.name}`, seenInConn);
+        const sanitizedName = disambiguateToolName(baseSanitized, `${id}\0${tool.name}`, seenInConn);
         seenInConn.add(sanitizedName);
         out.push({
-          connector: conn,
+          connector: connSummary,
           tool,
           sanitizedName,
-          qualifiedName: buildQualifiedConnectorToolName(conn.id, tool.name),
+          qualifiedName: buildQualifiedConnectorToolName(id, tool.name),
         });
       }
     }
+    if (cache.triggersActive && !this.db.db.inTransaction) {
+      setBoundedCatalogEntry(cache.byCaller, cacheKey, {
+        value: structuredClone(out),
+        dataVersion,
+      });
+    }
     return out;
+  }
+
+  listEnabledConnectorTools(
+    caller?: { userId?: string; role?: 'admin' | 'member' },
+  ) {
+    return this.listEnabledToolCatalog(caller);
   }
 
   findToolOwner(
     toolName: string,
     caller?: { userId?: string; role?: 'admin' | 'member' },
-  ): {
-    connector: ExtendedInstalledConnector;
-    tool: ConnectorToolDef;
-    sanitizedName: string;
-    qualifiedName: string;
-  } | null {
-    const all = this.listEnabledConnectorTools(caller);
+  ) {
+    const all = this.listEnabledToolCatalog(caller);
     const byQualified = all.find((x) => x.qualifiedName === toolName);
     if (byQualified) return byQualified;
     const bySanitized = all.find((x) => x.sanitizedName === toolName);
@@ -750,11 +1026,12 @@ export class ConnectorsManager {
               : {}),
           })),
         connectorId,
-      );
+      ).sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0));
       if (mapped.length > 0) {
         this.db.db
           .prepare('UPDATE connectors SET tools_json = ?, updated_at_ms = ? WHERE id = ?')
           .run(JSON.stringify(mapped), Date.now(), connectorId);
+        invalidateConnectorCatalogCache(this.db.db);
         this.emitConnectorsChanged({ type: 'tools-list-changed', connectorId, count: mapped.length });
       }
       return mapped.length;
@@ -915,6 +1192,7 @@ export class ConnectorsManager {
   close(): void {
     this.stopWatching();
     this.stdioPool.shutdownAll();
+    this.mcp.clearAllSessions();
   }
 
   async executeTool(
@@ -948,8 +1226,12 @@ export class ConnectorsManager {
           config: conn.config,
           defaultWorkspaceDir: this.defaultWorkspaceDir,
           fetchImpl: this.fetchImpl,
+          signal,
         });
       } catch (err) {
+        if (signal?.aborted || (err instanceof Error && err.name === 'AbortError')) {
+          throw err;
+        }
         return { output: { error: err instanceof Error ? err.message : String(err) }, isError: true };
       }
     }
@@ -1010,6 +1292,7 @@ export class ConnectorsManager {
           lookupFn: this.lookupFn,
           allowLocalhost: allowLanForAdminGlobal,
           allowPrivateNetworks: allowLanForAdminGlobal,
+          signal,
         });
       } catch (err) {
         return { output: { error: err instanceof Error ? err.message : String(err) }, isError: true };
@@ -1054,6 +1337,7 @@ export class ConnectorsManager {
           userId: caller?.userId ?? 'rokbot-admin',
           connectedAccountId: typeof creds.externalAccountId === 'string' ? creds.externalAccountId : undefined,
           args,
+          signal,
         });
       } catch (err) {
         return { output: { error: err instanceof Error ? err.message : String(err) }, isError: true };
@@ -1109,6 +1393,7 @@ export class ConnectorsManager {
           token,
           fetchImpl: this.fetchImpl,
           lookupFn: this.lookupFn,
+          signal,
         });
         if (nativeRes) return nativeRes;
       } catch (err) {

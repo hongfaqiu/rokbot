@@ -1,5 +1,5 @@
 import type { AgentRecord } from '../storage/db.js';
-import type { ChatHistory } from './chat-history.js';
+import { loadActiveTranscriptWindow, type ChatHistory } from './chat-history.js';
 import { contextReminder, isContextReminder, stablePrefixMessageDigest } from './context-planner.js';
 import { formatSemanticToolStep } from './engine/index.js';
 import type { ChatMessage, Usage } from './providers/types.js';
@@ -12,6 +12,7 @@ import { runTurnSteps } from './turn-steps.js';
 
 type BotLoopDeps = Parameters<typeof runTurnSteps>[0] & Parameters<typeof finishBotTurn>[0] & {
   syncTurnAttachmentsToBox: TurnAttachments['syncTurnAttachmentsToBox'];
+  prewarmTranscriptAttachments?: TurnAttachments['prewarmTranscriptAttachments'];
   buildChatHistory: ChatHistory['buildChatHistory'];
 };
 
@@ -34,13 +35,6 @@ export async function runBotLoop(
     typeof turnOpts?.targetUserSeq === 'number' && turnOpts.targetUserSeq > 0
       ? turnOpts.targetUserSeq
       : turnOpts?.turnStartSeq;
-  const rawTailAll = deps.db.getCurrentTopicTail(convId, 20);
-  const rawTail =
-    typeof userFenceSeq === 'number' && userFenceSeq > 0
-      ? rawTailAll.filter((e) => typeof e.seq !== 'number' || e.seq <= userFenceSeq)
-      : rawTailAll;
-  const syncedAttachments = await deps.syncTurnAttachmentsToBox(convId, rawTail);
-  turn.assertLive();
   const scenario = turnOpts?.role === 'automation' ? ('automation' as const) : undefined;
   const shareParentPrefixForAutomation =
     turnOpts?.role === 'automation' &&
@@ -48,11 +42,79 @@ export async function runBotLoop(
       userId,
       isOnboarding: turnOpts?.isOnboarding,
     });
-  const proactiveTurn = Boolean(
-    turnOpts?.proactiveTurn || turnOpts?.role === 'automation' || turnOpts?.isOnboarding,
-  );
-  let externalMemorySection: string | null = null;
-  if (!turnOpts?.hiddenPrompt && turnOpts?.role !== 'automation') {
+  const effectiveScenario = shareParentPrefixForAutomation ? undefined : scenario;
+  const rawTailAll = deps.db.getCurrentTopicTail(convId, 20);
+  const rawTail =
+    typeof userFenceSeq === 'number' && userFenceSeq > 0
+      ? rawTailAll.filter((e) => typeof e.seq !== 'number' || e.seq <= userFenceSeq)
+      : rawTailAll;
+  const syncAttachmentsPromise = deps.syncTurnAttachmentsToBox(convId, rawTail);
+  const normalizedMaxUserSeq =
+    typeof userFenceSeq === 'number' && userFenceSeq > 0 ? userFenceSeq : undefined;
+  const prefixCacheKeyForPrewarm = `${convId}:${speaker.id}:${effectiveScenario ?? 'chat'}`;
+  const warmSentState = deps.getSentPrefixState(prefixCacheKeyForPrewarm);
+  let preloadedTranscriptWindow:
+    | {
+        contextWindowTokens: number | undefined;
+        maxUserSeq: number | undefined;
+        window: ReturnType<typeof loadActiveTranscriptWindow>;
+      }
+    | undefined;
+  const prewarmTranscriptPromise = deps.prewarmTranscriptAttachments
+    ? (() => {
+        const activeVisionCandidate = deps.router.resolveCandidates(speaker.id, effectiveScenario)[0];
+        const contextWindowTokens = activeVisionCandidate?.contextWindowTokens;
+        const loadedWindow = loadActiveTranscriptWindow(
+          deps.db,
+          convId,
+          contextWindowTokens,
+          { maxUserSeq: normalizedMaxUserSeq },
+        );
+        preloadedTranscriptWindow = {
+          contextWindowTokens,
+          maxUserSeq: normalizedMaxUserSeq,
+          window: loadedWindow,
+        };
+        const latestCmpSeq = loadedWindow.latestCmp?.seq ?? 0;
+        const prefixAlreadyWarm =
+          Boolean(warmSentState && warmSentState.messages.length > 0) &&
+          (warmSentState?.compactionSeq ?? 0) === latestCmpSeq &&
+          !loadedWindow.windowStepped;
+        let entriesToPrewarm = loadedWindow.entries;
+        if (prefixAlreadyWarm) {
+          let lastPriorTurnEndIdx = -1;
+          for (let i = loadedWindow.entries.length - 1; i >= 0; i--) {
+            const entry = loadedWindow.entries[i]!;
+            if (
+              entry.kind === 'send-message' ||
+              entry.kind === 'tool-call' ||
+              entry.kind === 'tool-result' ||
+              entry.kind === 'thinking' ||
+              entry.kind === 'model-text' ||
+              (entry.kind === 'message' && (entry as { role?: string }).role === 'assistant')
+            ) {
+              lastPriorTurnEndIdx = i;
+              break;
+            }
+          }
+          if (lastPriorTurnEndIdx >= 0) {
+            entriesToPrewarm = loadedWindow.entries.slice(lastPriorTurnEndIdx + 1);
+          } else {
+            const minTailSeq = rawTail.reduce<number | undefined>(
+              (min, e) => (typeof e.seq === 'number' && (min === undefined || e.seq < min) ? e.seq : min),
+              undefined,
+            );
+            entriesToPrewarm =
+              minTailSeq !== undefined
+                ? loadedWindow.entries.filter((e) => typeof e.seq !== 'number' || e.seq >= minTailSeq)
+                : rawTail;
+          }
+        }
+        return deps.prewarmTranscriptAttachments!(convId, entriesToPrewarm);
+      })()
+    : Promise.resolve();
+  const prefetchMemoryPromise = (async (): Promise<string | null> => {
+    if (turnOpts?.hiddenPrompt || turnOpts?.role === 'automation') return null;
     const latestUser = [...rawTail].reverse().find((e) => e.kind === 'message' && (e as { role?: string }).role === 'user') as
       | { content?: unknown; replyTo?: unknown }
       | undefined;
@@ -62,19 +124,29 @@ export async function runBotLoop(
         ? formatReplyToContext(deps.db, convId, latestUser.replyTo.trim())
         : '';
     const prefetchQuery = [baseQuery, replyNote].filter(Boolean).join('\n');
-    if (prefetchQuery) {
-      const userRole = deps.db.getUserById(userId)?.role ?? 'member';
-      externalMemorySection = await deps.memoryManager
-        .prefetchForTurn({
-          agentId: speaker.id,
-          userId,
-          query: prefetchQuery,
-          caller: { userId, role: userRole },
-        })
-        .catch(() => null);
+    if (!prefetchQuery) return null;
+    const userRole = deps.db.getUserById(userId)?.role ?? 'member';
+    try {
+      const result = await deps.memoryManager?.prefetchForTurn?.({
+        agentId: speaker.id,
+        userId,
+        query: prefetchQuery,
+        caller: { userId, role: userRole },
+      });
+      return result ?? null;
+    } catch {
+      return null;
     }
-  }
+  })();
+  const [syncedAttachments, externalMemorySection] = await Promise.all([
+    syncAttachmentsPromise,
+    prefetchMemoryPromise,
+    prewarmTranscriptPromise,
+  ]);
   turn.assertLive();
+  const proactiveTurn = Boolean(
+    turnOpts?.proactiveTurn || turnOpts?.role === 'automation' || turnOpts?.isOnboarding,
+  );
   const messages = deps.buildChatHistory(convId, speaker, {
     userId,
     role: turnOpts?.role,
@@ -88,8 +160,12 @@ export async function runBotLoop(
     isOnboarding: turnOpts?.isOnboarding,
     proactiveTurn,
     externalMemorySection,
-    ...(typeof userFenceSeq === 'number' && userFenceSeq > 0 ? { maxUserSeq: userFenceSeq } : {}),
+    assertLive: () => turn.assertLive(),
+    ...(shareParentPrefixForAutomation ? { preserveBaselineExternalMemory: true } : {}),
+    ...(normalizedMaxUserSeq !== undefined ? { maxUserSeq: normalizedMaxUserSeq } : {}),
+    ...(preloadedTranscriptWindow ? { preloadedTranscriptWindow } : {}),
   });
+  turn.assertLive();
   const lastMsg = messages[messages.length - 1];
   if (turnOpts?.contextNotice && turnOpts.hiddenPrompt?.trim() && lastMsg?.role === 'user') {
     contextReminder(lastMsg);
