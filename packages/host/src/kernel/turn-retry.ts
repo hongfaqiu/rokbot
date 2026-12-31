@@ -129,6 +129,7 @@ export function createTurnRetries(deps: TurnRetryDeps, params: {
       attempt: inlineCompactionRetries,
       summarizer: deps.summarizer,
       useLlm: !deps.isDemoLlmMode(),
+      ...(previousCmp?.summary?.trim() ? { priorSummary: previousCmp.summary.trim() } : {}),
       streamSummaryFn: (p) => deps.summaries.streamSummaryText({
         ...p, ...(conversation.isGroup ? { botId: speaker.id } : {}),
       }),

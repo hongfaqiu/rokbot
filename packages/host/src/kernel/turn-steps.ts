@@ -3,7 +3,7 @@ import { sleepAbortable } from '../util/fetch-retry.js';
 import { uuid } from '../util/ids.js';
 import { hasVisibleText } from '../util/silent-reply.js';
 import { registerPendingDeferredToolCommit, type ChatHistory } from './chat-history.js';
-import { autoCompactionThreshold } from './compaction.js';
+import { autoCompactionThreshold, prepareAutoCompactionPlan } from './compaction.js';
 import { isContextReminder, turnReminder, type SentPrefixState } from './context-planner.js';
 import {
   checkForAgentMessageLooping, createLoopReminderMessage, createMaxStepsFallbackNotice,
@@ -997,19 +997,18 @@ export async function runTurnSteps(deps: TurnStepsDeps, params: TurnSteps) {
       const thresholdTokens = autoCompactionThreshold(lastCandidateInfo);
       if (!deps.isDemoLlmMode() && thresholdTokens > 0) {
         if (plan.estimatedTokens >= Math.floor(thresholdTokens * 0.85)) {
-          const activeAll = deps.db.getTranscriptTail(convId, undefined, 2000).entries.filter(
-            (e) => !(e as { branched?: boolean }).branched,
-          );
-          const bgArchive = activeAll.length > 16 ? activeAll.slice(0, activeAll.length - 16) : activeAll;
-          const bgEntries = bgArchive as unknown as SummarizableEntry[];
-          deps.summarizer.maybeStartBackgroundSummarization({
-            agentId: convId,
-            entries: bgEntries,
-            estimatedTokens: plan.estimatedTokens,
-            summaryThresholdTokens: thresholdTokens,
-            warmPrefix: deps.buildWarmCompactionPrefix(convId),
-            streamSummaryFn: (p) => deps.summaries.streamSummaryText(p),
-          });
+          const bgPlan = prepareAutoCompactionPlan(deps.db, convId);
+          if (bgPlan.toArchive.length > 0) {
+            deps.summarizer.maybeStartBackgroundSummarization({
+              agentId: convId,
+              entries: bgPlan.toArchive as unknown as SummarizableEntry[],
+              ...(bgPlan.priorSummary ? { priorSummary: bgPlan.priorSummary } : {}),
+              estimatedTokens: plan.estimatedTokens,
+              summaryThresholdTokens: thresholdTokens,
+              warmPrefix: deps.buildWarmCompactionPrefix(convId),
+              streamSummaryFn: (p) => deps.summaries.streamSummaryText(p),
+            });
+          }
         }
       }
       lastStepExecutedToolCalls = toolCalls.length > 0;

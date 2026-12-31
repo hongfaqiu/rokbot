@@ -265,7 +265,12 @@ export class AgentKernel {
     this.idleCompaction = createIdleCompaction({
       db, router, turns: this.turns, toolSpills: this.toolSpills,
       observations: this.observations, memoryExtractor: this.memoryExtractor,
-      compactIfNeeded: (args) => this.compactor.compactIfNeeded(args),
+      compactIfNeededAsync: (args) => this.compactor.compactIfNeededAsync({
+        ...args,
+        useLlm: !this.isDemoLlmMode(),
+        warmPrefix: this.isDemoLlmMode() ? undefined : this.buildWarmCompactionPrefix(args.agentId),
+        streamSummaryFn: (p) => this.summaries.streamSummaryText(p),
+      }),
       invalidateSentPrefixState: (id) => this.invalidateSentPrefixState(id),
       compactIdleWorkersForAgent: (...args) => this.compactIdleWorkersForAgent(...args),
     });

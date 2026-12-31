@@ -626,13 +626,15 @@ export class ContextMaintenance {
       record();
 
       const archived = activeEntries.filter((e) => typeof e.seq === 'number' && e.seq <= splitSeq);
-      const det = buildSlimmedHistorySummary(archived, { priorSummary: latestCmp?.summary });
+      const priorSummary = latestCmp?.summary?.trim() || undefined;
+      const det = buildSlimmedHistorySummary(archived, { priorSummary });
       let summary = det.summary;
       if (!this.deps.isDemoLlmMode() && archived.length >= 8) {
         try {
           const res = await this.deps.summarizer.summarizeNow({
             agentId,
             entries: archived as unknown as SummarizableEntry[],
+            ...(priorSummary ? { priorSummary } : {}),
             tokensBefore: before.usedTokens,
             useLlm: true,
             warmPrefix: this.deps.history.buildWarmCompactionPrefix(agentId),
@@ -975,20 +977,11 @@ export class ContextMaintenance {
         (maxSeq, item) => (typeof item.seq === 'number' && item.seq > maxSeq ? item.seq : maxSeq),
         boundary,
       );
-      const priorSummary = latestCmp?.summary?.trim();
-      const entriesToSummarize: SummarizableEntry[] = priorSummary
-        ? [
-            {
-              kind: 'message',
-              role: 'assistant',
-              content: `[Previous compacted context summary]\n${priorSummary}`,
-            },
-            ...(entries as unknown as SummarizableEntry[]),
-          ]
-        : (entries as unknown as SummarizableEntry[]);
+      const priorSummary = latestCmp?.summary?.trim() || undefined;
       const { summary } = await this.deps.summarizer.summarizeNow({
         agentId,
-        entries: entriesToSummarize,
+        entries: entries as unknown as SummarizableEntry[],
+        ...(priorSummary ? { priorSummary } : {}),
         tokensBefore: before.usedTokens,
         useLlm: !this.deps.isDemoLlmMode(),
         warmPrefix: this.deps.isDemoLlmMode() ? undefined : this.deps.history.buildWarmCompactionPrefix(agentId),

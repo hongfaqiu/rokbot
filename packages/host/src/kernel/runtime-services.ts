@@ -2,7 +2,9 @@ import type { EventBus } from '../events/bus.js';
 import type { HostDatabase } from '../storage/db.js';
 import { ApprovalExpirySweeper, type ApprovalExpiryDeps } from './approval-expiry.js';
 import { BackgroundJobWakeups } from './background-completion.js';
-import { autoCompactionThreshold, type AutoCompactionController, effectiveContextMode } from './compaction.js';
+import {
+  autoCompactionThreshold, type AutoCompactionController, type CompactionCheckResult, effectiveContextMode,
+} from './compaction.js';
 import type { ContextObservations } from './context-observations.js';
 import {
   BackgroundJobManager, IdleCompactionScheduler, type MemoryExtractionController, type ToolSpillStore,
@@ -42,7 +44,13 @@ export function createIdleCompaction(deps: {
   toolSpills: ToolSpillStore;
   observations: ContextObservations;
   memoryExtractor: MemoryExtractionController;
-  compactIfNeeded: AutoCompactionController['compactIfNeeded'];
+  compactIfNeeded?: AutoCompactionController['compactIfNeeded'];
+  compactIfNeededAsync?: (params: {
+    agentId: string;
+    ownerUserId: string;
+    estimatedTokens: number;
+    summaryThresholdTokens: number;
+  }) => Promise<CompactionCheckResult>;
   invalidateSentPrefixState: (id: string) => void;
   compactIdleWorkersForAgent: (id: string, percent: number) => Promise<number>;
 }) {
@@ -104,16 +112,27 @@ export function createIdleCompaction(deps: {
         // half-window fallback stays reachable when no threshold is configured.
         const configuredThreshold = Number(candidate?.summaryThresholdTokens ?? 0);
         const threshold = configuredThreshold > 0 ? configuredThreshold : Math.floor(win * 0.5);
-        const res =
-          remainingEstimated >= threshold
-            ? deps.compactIfNeeded({
+        const runCompaction = () =>
+          deps.compactIfNeededAsync
+            ? deps.compactIfNeededAsync({
                 agentId,
                 ownerUserId: rec.ownerUserId,
                 estimatedTokens: remainingEstimated,
                 summaryThresholdTokens: threshold,
               })
-            : { compacted: false };
-        if (res.compacted) deps.invalidateSentPrefixState(agentId);
+            : deps.compactIfNeeded
+              ? deps.compactIfNeeded({
+                  agentId,
+                  ownerUserId: rec.ownerUserId,
+                  estimatedTokens: remainingEstimated,
+                  summaryThresholdTokens: threshold,
+                })
+              : { compacted: false };
+        const res = remainingEstimated >= threshold ? await runCompaction() : { compacted: false };
+        if (res.compacted) {
+          deps.observations.lastObservedContext?.delete(agentId);
+          deps.invalidateSentPrefixState(agentId);
+        }
         const compactedWorkers = await deps.compactIdleWorkersForAgent(agentId, 65).catch(() => 0);
         return micro.compacted || res.compacted || compactedWorkers > 0;
       },

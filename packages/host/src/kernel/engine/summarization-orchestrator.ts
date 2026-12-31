@@ -25,6 +25,7 @@ export const STRUCTURED_SUMMARY_SYSTEM_PROMPT = [
   '5. ## Key User Requests',
   '6. ## Work Done & Deliverables',
   '7. ## Current Work & Next Step',
+  "Sections 1–3 (Standing Rules, Agreed Decisions, Exact Facts) are cumulative: carry forward everything still valid from the previous handoff note, then add what's new. Only drop an item if the conversation explicitly superseded it.",
   'Preserve the user language, exact file paths, IDs, commands, URLs, numbers, and error messages. Never invent details.',
 ].join('\n');
 
@@ -75,9 +76,10 @@ export type StreamSummaryFn = (params: {
   warmPrefix?: WarmCompactionPrefix;
 }) => Promise<string>;
 
-export function computeEntriesPrefixHash(entries: SummarizableEntry[]): string {
+export function computeEntriesPrefixHash(entries: SummarizableEntry[], priorSummary?: string): string {
   const hash = createHash('sha256');
-  hash.update(`v1:${entries.length}:`);
+  const prior = priorSummary?.trim() ?? '';
+  hash.update(prior ? `v2:${entries.length}:${prior.length}:${prior}|` : `v1:${entries.length}:`);
   for (const e of entries) {
     hash.update(`${e.id ?? ''}:${e.kind}:${e.timestampMs ?? 0}|`);
   }
@@ -116,6 +118,7 @@ export function formatEntriesForSummary(
 export function buildExtractiveFallbackSummary(
   entries: SummarizableEntry[],
   tokensBefore?: number,
+  priorSummary?: string,
 ): string {
   const header =
     tokensBefore !== undefined
@@ -132,7 +135,9 @@ export function buildExtractiveFallbackSummary(
     }
     if (highlights.length >= 24) break;
   }
-  return highlights.length > 0 ? `${header}\n${highlights.join('\n')}` : header;
+  const base = highlights.length > 0 ? `${header}\n${highlights.join('\n')}` : header;
+  const prior = priorSummary?.trim();
+  return prior ? `${prior}\n\n${base}` : base;
 }
 
 export class SummarizationOrchestrator {
@@ -141,16 +146,32 @@ export class SummarizationOrchestrator {
 
   constructor(private readonly isGroup?: (agentId: string) => boolean) {}
 
-  private formatTranscript(agentId: string, entries: SummarizableEntry[]): string {
+  private formatTranscript(
+    agentId: string,
+    entries: SummarizableEntry[],
+    priorSummary?: string,
+    allowPriorOnly = false,
+  ): string {
     // A room checkpoint goes to every member, including members without
     // access to the original speaker's tools. Legacy rows have no owner.
-    return formatEntriesForSummary(this.isGroup?.(agentId)
-      ? entries.filter(e => e.kind !== 'tool-call' && e.kind !== 'tool-result')
-      : entries);
+    const prior = priorSummary?.trim();
+    const entriesText = formatEntriesForSummary(
+      this.isGroup?.(agentId)
+        ? entries.filter(e => e.kind !== 'tool-call' && e.kind !== 'tool-result')
+        : entries,
+    );
+    if (!entriesText) {
+      return allowPriorOnly && prior
+        ? `[Previous handoff note]\n${prior}\n\n[New conversation since then]\n(No additional messages.)`
+        : '';
+    }
+    return prior
+      ? `[Previous handoff note]\n${prior}\n\n[New conversation since then]\n${entriesText}`
+      : entriesText;
   }
 
-  computePrefixHash(entries: SummarizableEntry[]): string {
-    return computeEntriesPrefixHash(entries);
+  computePrefixHash(entries: SummarizableEntry[], priorSummary?: string): string {
+    return computeEntriesPrefixHash(entries, priorSummary);
   }
 
   /**
@@ -160,6 +181,7 @@ export class SummarizationOrchestrator {
   maybeStartBackgroundSummarization(params: {
     agentId: string;
     entries: SummarizableEntry[];
+    priorSummary?: string;
     estimatedTokens: number;
     summaryThresholdTokens: number;
     streamSummaryFn: StreamSummaryFn;
@@ -171,7 +193,7 @@ export class SummarizationOrchestrator {
     if (params.estimatedTokens < triggerAt) return false;
     if (params.entries.length === 0) return false;
 
-    const prefixHash = computeEntriesPrefixHash(params.entries);
+    const prefixHash = computeEntriesPrefixHash(params.entries, params.priorSummary);
     const cached = this.cachedByAgent.get(params.agentId);
     if (cached && cached.prefixHash === prefixHash) return false;
 
@@ -182,7 +204,7 @@ export class SummarizationOrchestrator {
       this.inFlightByAgent.delete(params.agentId);
     }
 
-    const transcriptText = this.formatTranscript(params.agentId, params.entries);
+    const transcriptText = this.formatTranscript(params.agentId, params.entries, params.priorSummary);
     if (!transcriptText) return false;
 
     const controller = new AbortController();
@@ -253,6 +275,7 @@ export class SummarizationOrchestrator {
   async summarizeNow(params: {
     agentId: string;
     entries: SummarizableEntry[];
+    priorSummary?: string;
     tokensBefore?: number;
     useLlm: boolean;
     streamSummaryFn?: StreamSummaryFn;
@@ -261,15 +284,20 @@ export class SummarizationOrchestrator {
     warmPrefix?: WarmCompactionPrefix;
     onPersisted?: (summary: string, source: 'background_cache' | 'llm' | 'fallback') => void;
   }): Promise<{ summary: string; source: 'background_cache' | 'llm' | 'fallback'; isSummary: true }> {
-    const prefixHash = computeEntriesPrefixHash(params.entries);
+    const prefixHash = computeEntriesPrefixHash(params.entries, params.priorSummary);
     const cached = this.takeValidBackgroundSummary(params.agentId, prefixHash);
     if (cached) {
       params.onPersisted?.(cached.summary, 'background_cache');
       return { summary: cached.summary, source: 'background_cache', isSummary: true };
     }
 
-    if (params.useLlm && params.streamSummaryFn && params.entries.length > 0) {
-      const transcriptText = this.formatTranscript(params.agentId, params.entries);
+    if (params.useLlm && params.streamSummaryFn && (params.entries.length > 0 || Boolean(params.priorSummary?.trim()))) {
+      const transcriptText = this.formatTranscript(
+        params.agentId,
+        params.entries,
+        params.priorSummary,
+        params.entries.length === 0,
+      );
       if (transcriptText) {
         try {
           const timeoutSignal = AbortSignal.timeout(params.timeoutMs ?? DEFAULT_SUMMARY_TIMEOUT_MS);
@@ -292,7 +320,8 @@ export class SummarizationOrchestrator {
     }
 
     const fallback =
-      params.fallbackSummary ?? buildExtractiveFallbackSummary(params.entries, params.tokensBefore);
+      params.fallbackSummary ??
+      buildExtractiveFallbackSummary(params.entries, params.tokensBefore, params.priorSummary);
     params.onPersisted?.(fallback, 'fallback');
     return { summary: fallback, source: 'fallback', isSummary: true };
   }
