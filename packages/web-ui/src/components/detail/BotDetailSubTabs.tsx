@@ -97,7 +97,6 @@ function bytesToBase64(buf: ArrayBuffer): string {
 }
 
 type RoutineTriggerKind = 'cron' | 'webhook' | 'event' | 'manual';
-type InboundAuthMode = 'default' | 'token' | 'signature';
 
 type RoutineItem = AutomationSummary & {
   triggerType?: RoutineTriggerKind | string;
@@ -232,7 +231,6 @@ export const RoutinesSubTab: React.FC<{ agentId: string }> = ({ agentId }) => {
   const [showSecret, setShowSecret] = useState(false);
   const [showHeader, setShowHeader] = useState(false);
   const [webhookTargetUrl, setWebhookTargetUrl] = useState('');
-  const [inboundAuthMode, setInboundAuthMode] = useState<InboundAuthMode>('default');
   const [inboundAuthHeader, setInboundAuthHeader] = useState('');
   const [webhookHeaderRows, setWebhookHeaderRows] = useState<Array<{ id: string; key: string; value: string }>>([]);
   const [webhookSaving, setWebhookSaving] = useState(false);
@@ -377,7 +375,6 @@ export const RoutinesSubTab: React.FC<{ agentId: string }> = ({ agentId }) => {
     setShowHeader(false);
     setWebhookCred(null);
     setWebhookTargetUrl('');
-    setInboundAuthMode('default');
     setInboundAuthHeader('');
     setWebhookHeaderRows([]);
     setWebhookTestDelivery(null);
@@ -399,7 +396,6 @@ export const RoutinesSubTab: React.FC<{ agentId: string }> = ({ agentId }) => {
         if (!cancelled) {
           setWebhookCred(cred);
           setWebhookTargetUrl(typeof cred?.targetUrl === 'string' ? cred.targetUrl : '');
-          setInboundAuthMode(cred?.inboundTokenHeader ? 'token' : cred?.inboundSignatureHeader ? 'signature' : 'default');
           setInboundAuthHeader(cred?.inboundTokenHeader || cred?.inboundSignatureHeader || '');
           const hdrs = cred?.headers && typeof cred.headers === 'object' ? Object.entries(cred.headers) : [];
           setWebhookHeaderRows(hdrs.map(([key, value], idx) => ({ id: `hdr-${idx}-${key}`, key, value: String(value ?? '') })));
@@ -1102,14 +1098,15 @@ export const RoutinesSubTab: React.FC<{ agentId: string }> = ({ agentId }) => {
     const supportsInboundHeaders = webhookCred?.inboundTokenHeader !== undefined;
     const configuredTokenHeader = webhookCred?.inboundTokenHeader;
     const configuredSignatureHeader = webhookCred?.inboundSignatureHeader;
-    const savedAuthMode = configuredTokenHeader ? 'token' : configuredSignatureHeader ? 'signature' : 'default';
     const savedAuthHeader = configuredTokenHeader || configuredSignatureHeader || '';
     const authHeaderName = inboundAuthHeader.trim();
-    const authSettingsChanged = inboundAuthMode !== savedAuthMode || authHeaderName.toLowerCase() !== savedAuthHeader.toLowerCase();
+    const authSettingsChanged = authHeaderName.toLowerCase() !== savedAuthHeader.toLowerCase();
     const tokenPrefix = configuredTokenHeader && configuredTokenHeader.toLowerCase() !== 'authorization'
       ? `${configuredTokenHeader}: `
       : 'Authorization: Bearer ';
-    const signatureExample = savedAuthMode === 'signature' ? `${savedAuthHeader}: sha256=<HMAC>` : '';
+    const signatureExample = !configuredTokenHeader && configuredSignatureHeader
+      ? `${configuredSignatureHeader}: sha256=<HMAC>`
+      : '';
     const headerVal = signatureExample || webhookCred?.header || (secretVal ? tokenPrefix + secretVal : '');
     const maskedSecret = secretVal ? '••••••••••••••••••••••••' : '••••••••';
     const maskedHeader = signatureExample || tokenPrefix + (secretVal ? '••••••••••••' : '••••••••');
@@ -1344,49 +1341,20 @@ export const RoutinesSubTab: React.FC<{ agentId: string }> = ({ agentId }) => {
 
                 <div className="pt-2 border-t border-[var(--rok-border-subtle)] space-y-2.5">
                   {supportsInboundHeaders && (
-                    <div className="space-y-2">
-                      <div className="space-y-1">
-                        <label htmlFor="routine-inbound-auth-mode" className="text-[11.5px] font-medium text-[var(--rok-text-muted)]">
-                          {bi('入站认证方式', 'Inbound Authentication Method', lang)}
-                        </label>
-                        <RokBotSelect
-                          id="routine-inbound-auth-mode"
-                          size="sm"
-                          ariaLabel={bi('入站认证方式', 'Inbound Authentication Method', lang)}
-                          value={inboundAuthMode}
-                          options={[
-                            { value: 'default', label: bi('RokBot 默认', 'RokBot Default', lang) },
-                            { value: 'token', label: bi('自定义 Token 头', 'Custom Token Header', lang) },
-                            { value: 'signature', label: bi('自定义 HMAC-SHA256 签名头', 'Custom HMAC-SHA256 Signature Header', lang) },
-                          ]}
-                          onChange={(value) => {
-                            const mode = value === 'token' || value === 'signature' ? value : 'default';
-                            setInboundAuthMode(mode);
-                            setInboundAuthHeader(mode === savedAuthMode ? savedAuthHeader : '');
-                          }}
-                          className="w-full"
+                    <div className="space-y-1">
+                      <label className="block space-y-1 text-[11.5px] font-medium text-[var(--rok-text-muted)]">
+                        <span>{bi('自定义入站请求头', 'Custom Inbound Header', lang)}</span>
+                        <input
+                          type="text"
+                          value={inboundAuthHeader}
+                          onChange={(e) => setInboundAuthHeader(e.target.value)}
+                          placeholder="X-Codeup-Token"
+                          className="w-full h-8 px-2.5 rounded-lg bg-[var(--rok-bg-surface-2)]/70 font-mono text-[var(--rok-text-primary)] outline-none"
                         />
-                      </div>
-                      {inboundAuthMode !== 'default' && (
-                        <label className="block space-y-1 text-[11.5px] font-medium text-[var(--rok-text-muted)]">
-                          <span>{bi('请求头名称', 'Header Name', lang)}</span>
-                          <input
-                            type="text"
-                            value={inboundAuthHeader}
-                            onChange={(e) => setInboundAuthHeader(e.target.value)}
-                            placeholder={inboundAuthMode === 'signature' ? 'X-Hub-Signature-256' : 'X-Codeup-Token'}
-                            className="w-full h-8 px-2.5 rounded-lg bg-[var(--rok-bg-surface-2)]/70 font-mono text-[var(--rok-text-primary)] outline-none"
-                          />
-                        </label>
-                      )}
+                      </label>
                       <p className="text-[11.5px] text-[var(--rok-text-muted)] m-0">
-                        {inboundAuthMode === 'token'
-                          ? bi('Codeup 填 X-Codeup-Token，Secret Token 使用该 Webhook 的密钥。',
-                            'For Codeup, use X-Codeup-Token and set Secret Token to this webhook’s secret.', lang)
-                          : inboundAuthMode === 'signature'
-                            ? bi('发送方用 Webhook 密钥对原始请求体计算 HMAC-SHA256。',
-                              'The sender signs the raw request body with the webhook secret using HMAC-SHA256.', lang)
-                            : 'Authorization: Bearer · X-RokBot-Signature-256'}
+                        {bi('填发送方的请求头名称，例如 X-Codeup-Token。留空使用 RokBot 默认请求头。',
+                          'Enter the header name sent by your provider, such as X-Codeup-Token. Leave blank for the RokBot defaults.', lang)}
                       </p>
                     </div>
                   )}
@@ -1465,7 +1433,7 @@ export const RoutinesSubTab: React.FC<{ agentId: string }> = ({ agentId }) => {
                     <button
                       type="button"
                       data-testid="routine-webhook-save-config"
-                      disabled={webhookSaving || (inboundAuthMode !== 'default' && !authHeaderName)}
+                      disabled={webhookSaving}
                       onClick={() => {
                         const headers: Record<string, string> = {};
                         for (const r of webhookHeaderRows) {
@@ -1478,8 +1446,8 @@ export const RoutinesSubTab: React.FC<{ agentId: string }> = ({ agentId }) => {
                             targetUrl: webhookTargetUrl.trim(),
                             headers,
                             ...(supportsInboundHeaders && authSettingsChanged ? {
-                              inboundTokenHeader: inboundAuthMode === 'token' ? authHeaderName : null,
-                              inboundSignatureHeader: inboundAuthMode === 'signature' ? authHeaderName : null,
+                              inboundTokenHeader: authHeaderName || null,
+                              inboundSignatureHeader: null,
                             } : {}),
                           })
                           .then((next) => {

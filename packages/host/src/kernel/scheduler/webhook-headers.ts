@@ -43,9 +43,7 @@ export function resolveInboundWebhookHeaders(
   const inboundSignatureHeader = input.inboundSignatureHeader === undefined
     ? current.inboundSignatureHeader
     : parseInboundHeaderName(input.inboundSignatureHeader, 'inboundSignatureHeader');
-  const tokenName = inboundTokenHeader ?? WEBHOOK_BEARER_HEADER;
-  const signatureName = inboundSignatureHeader ?? WEBHOOK_SIGNATURE_HEADER;
-  if (tokenName === signatureName || (!inboundSignatureHeader && tokenName === LEGACY_WEBHOOK_SIGNATURE_HEADER)) {
+  if (inboundSignatureHeader && (inboundTokenHeader ?? WEBHOOK_BEARER_HEADER) === inboundSignatureHeader) {
     throw badRequest('inbound token and signature headers must be different');
   }
   return { inboundTokenHeader, inboundSignatureHeader };

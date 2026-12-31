@@ -35,10 +35,11 @@ export async function handleInboundWebhook(ctx: RequestContext, webhookId: strin
     ? webhookHeader(req.headers, inboundSignatureHeader)
     : webhookHeader(req.headers, WEBHOOK_SIGNATURE_HEADER) ?? webhookHeader(req.headers, LEGACY_WEBHOOK_SIGNATURE_HEADER);
   const secret = String(row.secret);
-  const tokenValid = tokenName === WEBHOOK_BEARER_HEADER
-    ? verifyWebhookBearer(secret, token)
-    : verifyWebhookToken(secret, token);
-  if (!tokenValid && !verifyWebhookHmac(secret, rawBody, signature)) {
+  const bearerValid = tokenName === WEBHOOK_BEARER_HEADER && verifyWebhookBearer(secret, token);
+  // A configured header accepts a shared token or an HMAC of the raw body.
+  const customHeaderValid = inboundTokenHeader !== null
+    && (verifyWebhookToken(secret, token) || verifyWebhookHmac(secret, rawBody, token));
+  if (!bearerValid && !customHeaderValid && !verifyWebhookHmac(secret, rawBody, signature)) {
     const error = 'invalid webhook token or HMAC-SHA256 signature';
     services.db.db
       .prepare(

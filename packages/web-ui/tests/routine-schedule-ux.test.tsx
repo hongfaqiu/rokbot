@@ -39,7 +39,7 @@ describe('routine schedule UX', () => {
     vi.restoreAllMocks();
   });
 
-  it('uses one inbound webhook header field for either custom authentication method', async () => {
+  it('saves and clears a single custom inbound webhook header', async () => {
     setupLang('en');
     vi.spyOn(api, 'getAgentAutomations').mockResolvedValue([{
       id: 'codeup-webhook',
@@ -66,18 +66,13 @@ describe('routine schedule UX', () => {
         inboundTokenHeader: 'x-codeup-token',
         header: 'x-codeup-token: test-key',
       })
-      .mockResolvedValueOnce({
-        ...credential,
-        inboundSignatureHeader: 'x-hub-signature-256',
-      });
+      .mockResolvedValueOnce(credential);
 
     render(<RoutinesSubTab agentId="bot-codeup" />);
     await userEvent.click(await screen.findByTestId('routine-item-codeup-webhook'));
-    const select = await screen.findByRole('button', { name: 'Inbound Authentication Method' });
-    expect(screen.queryByRole('textbox', { name: 'Header Name' })).toBeNull();
-    await userEvent.click(select);
-    await userEvent.click(screen.getByRole('option', { name: 'Custom Token Header' }));
-    await userEvent.type(screen.getByRole('textbox', { name: 'Header Name' }), 'X-Codeup-Token');
+    const header = await screen.findByRole('textbox', { name: 'Custom Inbound Header' });
+    expect(header).toHaveValue('');
+    await userEvent.type(header, 'X-Codeup-Token');
     await userEvent.click(screen.getByTestId('routine-webhook-save-config'));
     expect(saved).toHaveBeenNthCalledWith(1, 'codeup-webhook', expect.objectContaining({
       inboundTokenHeader: 'X-Codeup-Token',
@@ -85,17 +80,13 @@ describe('routine schedule UX', () => {
     }));
     await waitFor(() => expect(screen.getByTestId('routine-webhook-header')).toHaveTextContent('x-codeup-token:'));
 
-    await userEvent.click(select);
-    await userEvent.click(screen.getByRole('option', { name: 'Custom HMAC-SHA256 Signature Header' }));
-    const header = screen.getByRole('textbox', { name: 'Header Name' });
-    expect(header).toHaveValue('');
-    await userEvent.type(header, 'X-Hub-Signature-256');
+    await userEvent.clear(header);
     await userEvent.click(screen.getByTestId('routine-webhook-save-config'));
     expect(saved).toHaveBeenNthCalledWith(2, 'codeup-webhook', expect.objectContaining({
       inboundTokenHeader: null,
-      inboundSignatureHeader: 'X-Hub-Signature-256',
+      inboundSignatureHeader: null,
     }));
-    await waitFor(() => expect(screen.getByTestId('routine-webhook-header')).toHaveTextContent('x-hub-signature-256: sha256=<HMAC>'));
+    await waitFor(() => expect(screen.getByTestId('routine-webhook-header')).toHaveTextContent('Authorization: Bearer'));
   });
 
   it('renders human-readable schedules, next run time, timezone hint, and fixes event/manual display', async () => {

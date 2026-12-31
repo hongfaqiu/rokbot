@@ -394,6 +394,8 @@ describe('Round 14: Free Model Presets, Webhooks, Admin UI & Performance', () =>
     expect((await trigger({ 'X-RokBot-Signature-256': signature })).status).toBe(401);
     expect((await trigger({ 'X-Hub-Signature-256': signature }, '{}')).status).toBe(401);
     expect((await trigger({ 'X-Codeup-Token': secret })).status).toBe(200);
+    expect((await trigger({ 'X-Codeup-Token': signature }, '{}')).status).toBe(401);
+    expect((await trigger({ 'X-Codeup-Token': signature })).status).toBe(200);
     expect((await trigger({ 'X-Hub-Signature-256': signature })).status).toBe(200);
 
     expect((await configure({ inboundTokenHeader: null, inboundSignatureHeader: null })).status).toBe(200);

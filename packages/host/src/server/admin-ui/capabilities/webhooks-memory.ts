@@ -66,54 +66,20 @@ export const ADMIN_UI_CAP_WEBHOOKS_MEMORY_JS = `
   }
 
   function webhookInboundAuthFields(webhook) {
-    var mode = webhook.inboundTokenHeader ? 'token' : webhook.inboundSignatureHeader ? 'signature' : 'default';
     return (
-      '<div class="field-group"><label class="field-label" for="whInboundAuthMode">' + esc(t('认证方式', 'Authentication Method')) + '</label>' +
-      '<select class="select" id="whInboundAuthMode" data-selected-mode="' + mode + '">' +
-      '<option value="default"' + (mode === 'default' ? ' selected' : '') + '>' + esc(t('RokBot 默认', 'RokBot Default')) + '</option>' +
-      '<option value="token"' + (mode === 'token' ? ' selected' : '') + '>' + esc(t('自定义 Token 头', 'Custom Token Header')) + '</option>' +
-      '<option value="signature"' + (mode === 'signature' ? ' selected' : '') + '>' + esc(t('自定义 HMAC-SHA256 签名头', 'Custom HMAC-SHA256 Signature Header')) + '</option>' +
-      '</select></div>' +
-      '<div class="field-group' + (mode === 'default' ? ' hidden' : '') + '" id="whInboundHeaderField">' +
-      '<label class="field-label" for="whInboundHeader">' + esc(t('请求头名称', 'Header Name')) + '</label>' +
-      '<input class="input mono" id="whInboundHeader" value="' + esc(webhook.inboundTokenHeader || webhook.inboundSignatureHeader || '') + '" /></div>' +
-      '<p id="whInboundAuthHint" style="font-size:12px;color:var(--text-muted)"></p>'
+      '<div class="field-group"><label class="field-label" for="whInboundHeader">' + esc(t('自定义请求头', 'Custom Request Header')) + '</label>' +
+      '<input class="input mono" id="whInboundHeader" placeholder="X-Codeup-Token" value="' + esc(webhook.inboundTokenHeader || webhook.inboundSignatureHeader || '') + '" /></div>' +
+      '<p style="font-size:12px;color:var(--text-muted)">' + esc(t(
+        '填发送方的请求头名称，例如 X-Codeup-Token。留空使用 RokBot 默认请求头。',
+        'Enter the header name sent by your provider, such as X-Codeup-Token. Leave blank for the RokBot defaults.'
+      )) + '</p>'
     );
   }
 
-  function bindWebhookInboundAuthFields() {
-    var select = document.getElementById('whInboundAuthMode');
-    var input = document.getElementById('whInboundHeader');
-    var field = document.getElementById('whInboundHeaderField');
-    var hint = document.getElementById('whInboundAuthHint');
-    var initialMode = select.getAttribute('data-selected-mode');
-    var initialHeader = input.value;
-    function sync() {
-      var mode = select.value;
-      field.classList.toggle('hidden', mode === 'default');
-      input.disabled = mode === 'default';
-      input.required = mode !== 'default';
-      input.placeholder = mode === 'signature' ? 'X-Hub-Signature-256' : 'X-Codeup-Token';
-      hint.textContent = mode === 'token'
-        ? t('Codeup 填 X-Codeup-Token，Secret Token 使用该 Webhook 的密钥。', 'For Codeup, use X-Codeup-Token and set Secret Token to this webhook’s secret.')
-        : mode === 'signature'
-          ? t('发送方用 Webhook 密钥对原始请求体计算 HMAC-SHA256。', 'The sender signs the raw request body with the webhook secret using HMAC-SHA256.')
-          : 'Authorization: Bearer · X-RokBot-Signature-256';
-    }
-    select.addEventListener('change', function () {
-      input.value = select.value === initialMode ? initialHeader : '';
-      sync();
-    });
-    sync();
-  }
-
   function readWebhookInboundAuthFields() {
-    var mode = document.getElementById('whInboundAuthMode').value;
-    var header = document.getElementById('whInboundHeader').value.trim();
-    if (mode !== 'default' && !header) throw new Error(t('请输入请求头名称', 'Enter a header name'));
     return {
-      inboundTokenHeader: mode === 'token' ? header : null,
-      inboundSignatureHeader: mode === 'signature' ? header : null
+      inboundTokenHeader: document.getElementById('whInboundHeader').value.trim() || null,
+      inboundSignatureHeader: null
     };
   }
 
@@ -127,7 +93,6 @@ export const ADMIN_UI_CAP_WEBHOOKS_MEMORY_JS = `
           '<form id="editWebhookInboundAuthForm">' + webhookInboundAuthFields(webhook) +
           '<div class="row" style="justify-content:flex-end"><button type="submit" class="btn">' + esc(t('保存', 'Save')) + '</button></div></form>',
           function (close) {
-            bindWebhookInboundAuthFields();
             document.getElementById('editWebhookInboundAuthForm').onsubmit = async function (event) {
               event.preventDefault();
               try {
@@ -176,7 +141,6 @@ export const ADMIN_UI_CAP_WEBHOOKS_MEMORY_JS = `
         '<div class="row" style="justify-content:flex-end;margin-top:14px"><button type="submit" class="btn">' + esc(t('创建 Webhook', 'Create Webhook')) + '</button></div>' +
         '</form>';
       openModal(t('新建 Webhook', 'New Webhook'), body, function (close) {
-        bindWebhookInboundAuthFields();
         document.getElementById('globalWhForm').onsubmit = async function (e) {
           e.preventDefault();
           try {
