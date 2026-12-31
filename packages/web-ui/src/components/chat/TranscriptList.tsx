@@ -19,10 +19,12 @@ import { useSessionStore } from '@/stores/session-store';
 import { useUiStore, type LightboxImageItem, type RightPanelTab } from '@/stores/ui-store';
 import { api } from '@/transport';
 import { BotActivityRow, hasVisibleStreamingMessage, inferActiveTranscriptRun } from './BotActivityRow';
+import { audioPlaybackCoordinator } from './AudioWaveformBubble';
 import {
   ApprovalStackCard,
   TranscriptEntryCard,
   extractToolScreenshotUrl,
+  extractVoiceMemoPlaylistItems,
   type RenderRowItem,
 } from './TranscriptEntryCard';
 
@@ -978,6 +980,21 @@ const TranscriptListInner: React.FC<TranscriptListProps> = ({
     }
     return extra.length === 0 ? historicalImages : [...historicalImages, ...extra];
   }, [agentId, historicalImages, tailRenderable, streamingTailEntry]);
+
+  const voiceMemoPlaylist = useMemo(
+    () => extractVoiceMemoPlaylistItems(agentId, transcriptRows),
+    [agentId, transcriptRows],
+  );
+
+  useEffect(() => {
+    audioPlaybackCoordinator.updatePlaylist(agentId, voiceMemoPlaylist);
+  }, [agentId, voiceMemoPlaylist]);
+
+  useEffect(() => {
+    return () => {
+      audioPlaybackCoordinator.clearPlaylist(agentId);
+    };
+  }, [agentId]);
 
   useEffect(() => {
     if (!isActive || !onToolStepsChange) return;

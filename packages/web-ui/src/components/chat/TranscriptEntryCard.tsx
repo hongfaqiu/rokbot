@@ -98,6 +98,7 @@ import {
 import {
   AudioWaveformBubble,
   VoiceMemoTranscriptModal,
+  type VoiceMemoPlaylistItem,
   type VoiceMemoTranscriptResult,
   type VoiceMemoTranscriptState,
 } from './AudioWaveformBubble';
@@ -1456,6 +1457,71 @@ function buildAttachmentStreamUrl(agentId: string, att: { path?: string; url?: s
     );
   }
   return '';
+}
+
+export function buildVoiceMemoPlaybackId(
+  agentId: string,
+  entryId: string | undefined,
+  sortOrder: number,
+  voiceIdx: number,
+): string {
+  return entryId ? `${agentId}:${entryId}:${voiceIdx}` : `${agentId}:${sortOrder}:${voiceIdx}`;
+}
+
+export function extractVoiceMemoPlaylistItems(
+  agentId: string,
+  rows: ReadonlyArray<RenderRowItem>,
+): VoiceMemoPlaylistItem[] {
+  const out: VoiceMemoPlaylistItem[] = [];
+  for (const row of rows) {
+    if (row.kind !== 'entry') continue;
+    const entry = row.entry;
+    const raw = entry as {
+      role?: string;
+      seq?: number;
+      voice_memo?: boolean;
+      voiceMemo?: boolean;
+      message?: { role?: string; voice_memo?: boolean; voiceMemo?: boolean };
+    };
+    const isVoiceMemo = Boolean(
+      raw.voice_memo ??
+        raw.voiceMemo ??
+        raw.message?.voice_memo ??
+        raw.message?.voiceMemo,
+    );
+    if (!isVoiceMemo) continue;
+    const isUser =
+      entry.kind === 'user-attachment' ||
+      raw.role === 'user' ||
+      raw.message?.role === 'user';
+    const sourceEntries =
+      row.mergedEntries && row.mergedEntries.length > 1 ? row.mergedEntries : [entry];
+    const attachments = sourceEntries.flatMap((se) => extractMediaEntryAttachmentsWithCaptions(se));
+    const otherAtts = attachments.filter((a) => a.kind !== 'image');
+    const nonVideoOtherAtts = otherAtts.filter((a) => a.kind !== 'video');
+    for (let idx = 0; idx < otherAtts.length; idx += 1) {
+      const att = otherAtts[idx]!;
+      if (att.kind === 'video') continue;
+      const sortOrder = (raw.seq ?? entry.timestampMs ?? 0) * 100 + idx;
+      const voiceIdx = nonVideoOtherAtts.indexOf(att);
+      out.push({
+        id: buildVoiceMemoPlaybackId(
+          agentId,
+          entry.id,
+          sortOrder,
+          voiceIdx >= 0 ? voiceIdx : idx,
+        ),
+        agentId,
+        src: buildAttachmentStreamUrl(agentId, att),
+        liveStreamUrl: att.liveStreamUrl ? api.transport.assetUrl(att.liveStreamUrl) : undefined,
+        audioStatus: att.audioStatus,
+        durationMs: att.durationMs,
+        isUser,
+        sortOrder,
+      });
+    }
+  }
+  return out;
 }
 
 const RoutineSuggestionCard: React.FC<{
@@ -3896,12 +3962,21 @@ const MessageEntryBubble: React.FC<MessageEntryBubbleProps> = ({
             (!isUser ? textContent.trim() || undefined : undefined);
           const sortOrder =
             ((entry as { seq?: number }).seq ?? entry.timestampMs ?? 0) * 100 + idx;
+          const voiceIdx = nonVideoOtherAtts.indexOf(att);
+          const playbackId = buildVoiceMemoPlaybackId(
+            agentId,
+            entry.id,
+            sortOrder,
+            voiceIdx >= 0 ? voiceIdx : idx,
+          );
           return (
             <AudioWaveformBubble
               key={idx}
               src={streamUrl}
               liveStreamUrl={att.liveStreamUrl ? api.transport.assetUrl(att.liveStreamUrl) : undefined}
               name={att.name}
+              playbackId={playbackId}
+              agentId={agentId}
               isUser={isUser}
               durationMs={att.durationMs}
               peaks={att.peaks}

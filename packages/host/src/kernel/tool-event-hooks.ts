@@ -51,8 +51,25 @@ export function createToolEventHooks(deps: {
         return { ok: true, suppressedSilent: true, endTurn: true };
       }
       const validatedReason = parseSendToUserReason(reason);
-      const resolvedReplyTo = replyTo || defaultReplyTo;
       const ag = deps.db.getAgentRecord(agentId);
+      let resolvedReplyTo = replyTo || defaultReplyTo;
+      if (resolvedReplyTo && !ag?.isGroup && deps.db.db?.open) {
+        const tail = deps.db.getTranscriptTail(agentId, undefined, 15).entries;
+        for (let i = tail.length - 1; i >= 0; i--) {
+          const e = tail[i]!;
+          if ((e as { branched?: boolean }).branched) continue;
+          const isUserMsg =
+            (e.kind === 'message' && (e as { role?: string }).role === 'user') ||
+            e.kind === 'user-attachment';
+          const isVisibleSend =
+            e.kind === 'send-message' && !(typeof e.id === 'string' && e.id.startsWith('kickoff-'));
+          if (!isUserMsg && !isVisibleSend) continue;
+          if (isVisibleSend && (e as { replyTo?: string }).replyTo === resolvedReplyTo) {
+            resolvedReplyTo = undefined;
+          }
+          break;
+        }
+      }
       const ownerId = ag?.ownerUserId ?? userId;
       const entry = deps.db.appendTranscriptEntry(agentId, {
         kind: 'send-message',

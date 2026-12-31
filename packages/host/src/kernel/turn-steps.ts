@@ -465,7 +465,11 @@ export async function runTurnSteps(deps: TurnStepsDeps, params: TurnSteps) {
   let currentTargetUserSeq = turnOpts?.targetUserSeq;
   const getDefaultReplyTo = (): string | undefined => {
     if (isGroup) return undefined;
-    return resolveCatchUpReplyTarget(deps.db, convId, currentTargetUserEntryId, currentTargetUserSeq);
+    return resolveCatchUpReplyTarget(deps.db, convId, currentTargetUserEntryId, currentTargetUserSeq, {
+      currentRequestId: requestId,
+      originRequestId: turnOpts?.originRequestId,
+      originSubagentIds: turnOpts?.originSubagentIds,
+    });
   };
 
   function appendStopNotice(content: string) {
@@ -651,6 +655,7 @@ export async function runTurnSteps(deps: TurnStepsDeps, params: TurnSteps) {
       requireParentReport: !isHiddenTurn || Boolean(turnOpts?.requireVisibleReply),
       ...(currentTargetUserEntryId ? { targetUserEntryId: currentTargetUserEntryId } : {}),
       ...(currentTargetUserSeq ? { targetUserSeq: currentTargetUserSeq } : {}),
+      originRequestId: turnOpts?.originRequestId ?? requestId,
       ...(progressPrompt ? { targetUserPrompt: progressPrompt.slice(0, 400) } : {}),
       handoff: {
         messages: messages.map(cloneMessagePreservingMarkers),
@@ -696,7 +701,10 @@ export async function runTurnSteps(deps: TurnStepsDeps, params: TurnSteps) {
               progressPrompt = s.text;
               if (s.entryId) {
                 currentTargetUserEntryId = s.entryId;
-                currentTargetUserSeq = deps.db.getTranscriptEntry(convId, s.entryId)?.seq;
+                const steeredSeq = deps.db.getTranscriptEntry(convId, s.entryId)?.seq;
+                if (typeof steeredSeq === 'number' && steeredSeq > 0) {
+                  currentTargetUserSeq = steeredSeq;
+                }
                 turn.recordSteeredEntryId(s.entryId);
                 const tsEntry = deps.db.getTranscriptEntry(convId, `ts-${turn.id}`);
                 if (tsEntry && tsEntry.kind === 'turn-started') {
@@ -998,6 +1006,8 @@ export async function runTurnSteps(deps: TurnStepsDeps, params: TurnSteps) {
                 groupSpeakerIds: turnOpts.groupSpeakerIds,
                 targetUserSeq: turnOpts.targetUserSeq,
                 targetUserEntryId: turnOpts.targetUserEntryId,
+                originRequestId: turnOpts.originRequestId,
+                originSubagentIds: turnOpts.originSubagentIds,
                 requireVisibleReply: turnOpts.requireVisibleReply,
               });
               loopBrokeEarly = true;
@@ -1067,6 +1077,8 @@ export async function runTurnSteps(deps: TurnStepsDeps, params: TurnSteps) {
               groupSpeakerIds: turnOpts.groupSpeakerIds,
               targetUserSeq: turnOpts.targetUserSeq,
               targetUserEntryId: turnOpts.targetUserEntryId,
+              originRequestId: turnOpts.originRequestId,
+              originSubagentIds: turnOpts.originSubagentIds,
               requireVisibleReply: turnOpts.requireVisibleReply,
             });
             loopBrokeEarly = true;

@@ -106,7 +106,7 @@ export function queueGroupRoutine(
 }
 
 export type HiddenTurnOptions = Pick<TurnOptions,
-  'role' | 'isOnboarding' | 'proactiveTurn' | 'resumeAttempts' | 'groupSpeakerIds' | 'contextNotice' | 'backgroundJobId' | 'automationRun' | 'approvalExpiredFallback' | 'targetUserSeq' | 'targetUserEntryId' | 'requireVisibleReply' | 'sourceActivityIds'
+  'role' | 'isOnboarding' | 'proactiveTurn' | 'resumeAttempts' | 'groupSpeakerIds' | 'contextNotice' | 'backgroundJobId' | 'automationRun' | 'approvalExpiredFallback' | 'targetUserSeq' | 'targetUserEntryId' | 'originRequestId' | 'originSubagentIds' | 'requireVisibleReply' | 'sourceActivityIds'
 > & { recoveredEntries?: PendingWorkEntry[] };
 
 export type RunHiddenTurn = (
@@ -177,6 +177,8 @@ export function queueHiddenTurn(
     approvalExpiredFallback: opts.approvalExpiredFallback,
     ...(opts.targetUserSeq ? { targetUserSeq: opts.targetUserSeq } : {}),
     ...(opts.targetUserEntryId ? { targetUserEntryId: opts.targetUserEntryId } : {}),
+    ...(opts.originRequestId ? { originRequestId: opts.originRequestId } : {}),
+    ...(opts.originSubagentIds?.length ? { originSubagentIds: opts.originSubagentIds } : {}),
     ...(opts.requireVisibleReply ? { requireVisibleReply: true } : {}),
     ...(opts.sourceActivityIds?.length ? { sourceActivityIds: opts.sourceActivityIds } : {}),
     priority: 'background',

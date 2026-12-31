@@ -1612,6 +1612,7 @@ private final class ChatScreenController {
             ui.autoJumpedUnreadId = nil
             ui.userScrolledSinceOpen = false
             vm.onDisappear()
+            VoiceMemoPlaybackCoordinator.shared.stopIfAgent(vm.agentId)
             vm = ChatViewModel(agentId: agentId, session: session)
         }
         await vm.onAppear()
@@ -1862,11 +1863,37 @@ private final class ChatScreenController {
         presentations.vncPayload = VNCLaunchPayload(agentId: agentId, interactive: interactive)
     }
 
+    func syncVoiceMemoPlaylist() {
+        let currentAgentId = vm.agentId
+        let http = session.http
+        let items: [VoiceMemoPlaybackSource] = vm.visibleEntries.compactMap { entry in
+            guard entry.voiceMemo else { return nil }
+            let audioAtt = entry.attachments.first(where: { attachmentKindResolved($0) == "audio" })
+            let memoId = VoiceMemoPlaybackSource.makeMemoId(
+                agentId: currentAgentId,
+                entryId: entry.id,
+                att: audioAtt,
+                fallback: entry.id
+            )
+            return VoiceMemoPlaybackSource(
+                memoId: memoId,
+                agentId: currentAgentId,
+                entryId: entry.id,
+                att: audioAtt,
+                isUser: entry.role == "user",
+                fallbackTranscript: entry.content,
+                http: http
+            )
+        }
+        VoiceMemoPlaybackCoordinator.shared.updatePlaylist(agentId: currentAgentId, items: items)
+    }
+
     func handleDisappear() {
         ui.headerFinishedTask?.cancel()
         ui.jumpHighlightTask?.cancel()
         ui.activityGraceTask?.cancel()
         ui.activityToolDebounceTask?.cancel()
+        VoiceMemoPlaybackCoordinator.shared.stopIfAgent(agentId)
         vm.onDisappear()
     }
 }
@@ -2028,7 +2055,20 @@ private struct ChatActivityLifecycleHostView: View {
         let ui = controller.ui
         let vm = controller.vm
         let prog = controller.resolvedActiveProgress
+        let voiceMemoSig = vm.visibleEntries
+            .filter { $0.voiceMemo }
+            .map { entry in
+                let a = entry.attachments.first(where: { attachmentKindResolved($0) == "audio" })
+                return "\(entry.id):\(a?.path ?? ""):\(a?.audioStatus ?? ""):\(a?.liveStreamUrl ?? "")"
+            }
+            .joined(separator: "|")
         Color.clear
+            .onAppear {
+                controller.syncVoiceMemoPlaylist()
+            }
+            .onChange(of: voiceMemoSig) { _, _ in
+                controller.syncVoiceMemoPlaylist()
+            }
             .onChange(of: controller.isAgentActiveRunning) { wasRunning, nowRunning in
                 controller.recomputeActivityPacing()
                 ui.headerFinishedTask?.cancel()

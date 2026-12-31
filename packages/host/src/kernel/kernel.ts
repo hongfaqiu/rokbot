@@ -753,7 +753,9 @@ export class AgentKernel {
       role?: PromptRole; isOnboarding?: boolean; proactiveTurn?: boolean; resumeAttempts?: number; groupSpeakerIds?: string[];
       recoveredEntries?: PendingWorkEntry[]; contextNotice?: boolean; backgroundJobId?: string;
       automationRun?: AutomationRunContext; approvalExpiredFallback?: boolean;
-      targetUserSeq?: number; targetUserEntryId?: string; requireVisibleReply?: boolean;
+      targetUserSeq?: number; targetUserEntryId?: string;
+      originRequestId?: string; originSubagentIds?: string[];
+      requireVisibleReply?: boolean;
       sourceActivityIds?: string[];
     } = {},
   ): Promise<void> {

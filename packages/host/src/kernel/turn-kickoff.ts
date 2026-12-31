@@ -35,26 +35,68 @@ export function resolveCatchUpReplyTarget(
   agentId: string,
   targetUserEntryId?: string,
   targetUserSeq?: number,
+  opts?: {
+    currentRequestId?: string;
+    originRequestId?: string;
+    originSubagentIds?: readonly string[];
+  },
 ): string | undefined {
   const id = typeof targetUserEntryId === 'string' ? targetUserEntryId.trim() : '';
   if (!id || typeof targetUserSeq !== 'number' || targetUserSeq <= 0 || !db.db?.open) {
     return undefined;
   }
-  const tail = db.getTranscriptTail(agentId, undefined, 40).entries;
-  const hasIntervening = tail.some((e) => {
-    if ((e as { branched?: boolean }).branched) return false;
-    if (typeof e.seq !== 'number' || e.seq <= targetUserSeq) return false;
-    if (e.id === id) return false;
+  const targetEntry = db.getTranscriptEntry(agentId, id);
+  if (!targetEntry || (targetEntry as { branched?: boolean }).branched) {
+    return undefined;
+  }
+  const ownRequestIds = new Set<string>();
+  if (opts?.originRequestId) ownRequestIds.add(opts.originRequestId);
+  if (opts?.originSubagentIds) {
+    for (const sid of opts.originSubagentIds) {
+      if (sid) ownRequestIds.add(sid);
+    }
+  }
+  const currentReq = opts?.currentRequestId || undefined;
+  const tail = db.getTranscriptTail(agentId, undefined, 60).entries;
+  let needsQuote = false;
+  for (const e of tail) {
+    if ((e as { branched?: boolean }).branched) continue;
+    if (typeof e.seq !== 'number' || e.seq <= targetUserSeq) continue;
+    if (e.id === id) continue;
     if (e.kind === 'message') {
-      return (e as { role?: string }).role === 'user';
+      if ((e as { role?: string }).role === 'user') {
+        needsQuote = true;
+      }
+      continue;
     }
-    if (e.kind === 'user-attachment') return true;
+    if (e.kind === 'user-attachment') {
+      needsQuote = true;
+      continue;
+    }
     if (e.kind === 'send-message') {
-      return !(typeof e.id === 'string' && e.id.startsWith('kickoff-'));
+      if (typeof e.id === 'string' && e.id.startsWith('kickoff-')) continue;
+      const entryReplyTo =
+        typeof (e as { replyTo?: unknown }).replyTo === 'string'
+          ? (e as { replyTo?: string }).replyTo
+          : undefined;
+      const entryReqId =
+        typeof (e as { requestId?: unknown }).requestId === 'string'
+          ? (e as { requestId?: string }).requestId
+          : undefined;
+      if (entryReplyTo === id) {
+        needsQuote = false;
+      } else if (entryReplyTo && entryReplyTo !== id) {
+        needsQuote = true;
+      } else if (currentReq && entryReqId === currentReq) {
+        needsQuote = false;
+      } else if (entryReqId && ownRequestIds.has(entryReqId)) {
+        continue;
+      } else {
+        needsQuote = true;
+      }
     }
-    return false;
-  });
-  return hasIntervening ? id : undefined;
+  }
+  return needsQuote ? id : undefined;
 }
 
 export function buildKickoffStatusText(params: {

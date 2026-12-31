@@ -2069,6 +2069,7 @@ fun ChatScreen(
             AppContextHolder.setViewingAgentId(null)
             repository.closeChat(agentId)
             AudioBubbleCoordinator.clearPlaylist(agentId)
+            VoiceMemoPlaybackEngine.stopIfAgent(agentId)
             flushDraftNowAsync()
         }
     }
@@ -3375,7 +3376,7 @@ fun ChatScreen(
 
     // Register chronological voice-memo order with AudioBubbleCoordinator so auto-advance
     // always moves forward to the next voice memo regardless of LazyColumn composition order.
-    val orderedVoiceMemos = remember(chatState.normalizedItems, agentId) {
+    val orderedVoiceMemoSources = remember(chatState.normalizedItems, agentId, isZh, repository) {
         buildList {
             chatState.normalizedItems.forEach { item ->
                 when (item) {
@@ -3394,7 +3395,20 @@ fun ChatScreen(
                                     ?: item.content.takeIf { it.isNotBlank() }
                                 val fallbackMs = ref.resolvedDurationMs?.takeIf { it > 0L }
                                     ?: estimateSpokenDurationMs(resolvedTranscript)
-                                add(buildVoiceMemoKey(agentId, ref, resolvedTranscript, fallbackMs, entryId = item.entryId) to item.entryId)
+                                val memoKey = buildVoiceMemoKey(agentId, ref, resolvedTranscript, fallbackMs, entryId = item.entryId)
+                                add(
+                                    VoiceMemoSource(
+                                        memoKey = memoKey,
+                                        agentId = agentId,
+                                        entryId = item.entryId,
+                                        ref = ref,
+                                        isUser = item.isUser,
+                                        transcript = resolvedTranscript,
+                                        estimatedFallbackMs = fallbackMs,
+                                        isZh = isZh,
+                                        repository = repository
+                                    )
+                                )
                             }
                         } else if (!item.isUser && item.content.isNotBlank()) {
                             val textOnlyRef = AttachmentRef(
@@ -3403,7 +3417,21 @@ fun ChatScreen(
                                 transcript = item.content,
                                 durationMs = estimateSpokenDurationMs(item.content)
                             )
-                            add(buildVoiceMemoKey(agentId, textOnlyRef, item.content, textOnlyRef.durationMs ?: 0L, entryId = item.entryId) to item.entryId)
+                            val fallbackMs = textOnlyRef.durationMs ?: 0L
+                            val memoKey = buildVoiceMemoKey(agentId, textOnlyRef, item.content, fallbackMs, entryId = item.entryId)
+                            add(
+                                VoiceMemoSource(
+                                    memoKey = memoKey,
+                                    agentId = agentId,
+                                    entryId = item.entryId,
+                                    ref = textOnlyRef,
+                                    isUser = false,
+                                    transcript = item.content,
+                                    estimatedFallbackMs = fallbackMs,
+                                    isZh = isZh,
+                                    repository = repository
+                                )
+                            )
                         }
                     }
                     is NormalizedChatItem.UserAttachmentTile -> {
@@ -3425,7 +3453,20 @@ fun ChatScreen(
                                 ?: item.transcript?.takeIf { it.isNotBlank() }
                             val fallbackMs = ref.resolvedDurationMs?.takeIf { it > 0L }
                                 ?: estimateSpokenDurationMs(resolvedTranscript)
-                            add(buildVoiceMemoKey(agentId, ref, resolvedTranscript, fallbackMs, entryId = item.entryId) to item.entryId)
+                            val memoKey = buildVoiceMemoKey(agentId, ref, resolvedTranscript, fallbackMs, entryId = item.entryId)
+                            add(
+                                VoiceMemoSource(
+                                    memoKey = memoKey,
+                                    agentId = agentId,
+                                    entryId = item.entryId,
+                                    ref = ref,
+                                    isUser = true,
+                                    transcript = resolvedTranscript,
+                                    estimatedFallbackMs = fallbackMs,
+                                    isZh = isZh,
+                                    repository = repository
+                                )
+                            )
                         }
                     }
                     else -> Unit
@@ -3433,7 +3474,10 @@ fun ChatScreen(
             }
         }
     }
-    LaunchedEffect(agentId, orderedVoiceMemos, isBackSwipePreview) {
+    val orderedVoiceMemos = remember(orderedVoiceMemoSources) {
+        orderedVoiceMemoSources.map { it.memoKey to (it.entryId ?: "") }
+    }
+    LaunchedEffect(agentId, orderedVoiceMemoSources, isBackSwipePreview) {
         if (!isBackSwipePreview) {
             AudioBubbleCoordinator.updatePlaylistOrder(
                 agentId = agentId,
@@ -3442,6 +3486,7 @@ fun ChatScreen(
                     scope.launch { jumpToEntry(targetEntryId, pulseHighlight = false) }
                 }
             )
+            VoiceMemoPlaybackEngine.updatePlaylistSources(context, agentId, orderedVoiceMemoSources)
         }
     }
 

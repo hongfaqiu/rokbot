@@ -16,6 +16,7 @@ export interface ReplyDraft {
   entryId: string | null;
   seq: number | null;
   timestampMs: number | null;
+  replyTo?: string;
   finalizedText?: string;
 }
 
@@ -85,7 +86,7 @@ export function createReplyBuffer(
     flushTimer = undefined;
     if (stepSignal.aborted || !draft.entryId || !draft.text.length) return;
     const now = Date.now();
-    const update = entry(draft.entryId, 'update', true, draft.timestampMs ?? now);
+    const update = entry(draft.entryId, 'update', true, draft.timestampMs ?? now, draft.replyTo);
     const persist = now - lastDbAtMs >= STREAM_DB_PERSIST_INTERVAL_MS;
     const out = persist
       ? db.updateTranscriptEntry(agentId, update, {
@@ -140,9 +141,10 @@ export function createReplyBuffer(
     draft.text = stripLeadingBlankOrInvisible(draft.text);
     draft.entryId = `reply-${uuid().slice(0, 12)}`;
     const replyTo = options.defaultReplyTo?.();
+    draft.replyTo = replyTo && replyTo !== draft.entryId ? replyTo : undefined;
     const created = db.appendTranscriptEntry(
       agentId,
-      entry(draft.entryId, 'append', true, draft.timestampMs, replyTo && replyTo !== draft.entryId ? replyTo : undefined),
+      entry(draft.entryId, 'append', true, draft.timestampMs, draft.replyTo),
     );
     draft.seq = created.seq ?? null;
     lastSseAtMs = lastDbAtMs = Date.now();
@@ -166,6 +168,7 @@ export function createReplyBuffer(
     draft.text = '';
     draft.finalizedText = undefined;
     delivery.clearStreamingVisible?.();
+    draft.replyTo = undefined;
     if (!removedId) return;
     draft.entryId = null;
     draft.seq = null;
@@ -180,15 +183,19 @@ export function createReplyBuffer(
     if (draft.entryId && draft.finalizedText === draft.text) return;
     const isInitialVisible = draft.finalizedText === undefined;
     if (draft.entryId) {
-      const done = db.updateTranscriptEntry(agentId, entry(draft.entryId, 'update', false, draft.timestampMs ?? Date.now()));
+      const done = db.updateTranscriptEntry(
+        agentId,
+        entry(draft.entryId, 'update', false, draft.timestampMs ?? Date.now(), draft.replyTo),
+      );
       bus.publish('transcript', { type: 'updated', agentId, entry: done }, audience);
       if (isInitialVisible && hasVisibleText(draft.text)) delivery.recordVisibleReply();
     } else {
       draft.entryId = `reply-${uuid().slice(0, 12)}`;
       const replyTo = options.defaultReplyTo?.();
+      draft.replyTo = replyTo && replyTo !== draft.entryId ? replyTo : undefined;
       const done = db.appendTranscriptEntry(
         agentId,
-        entry(draft.entryId, 'append', false, draft.timestampMs ?? Date.now(), replyTo && replyTo !== draft.entryId ? replyTo : undefined),
+        entry(draft.entryId, 'append', false, draft.timestampMs ?? Date.now(), draft.replyTo),
       );
       bus.publish('transcript', { type: 'appended', agentId, entry: done }, audience);
       delivery.recordVisibleReply();
