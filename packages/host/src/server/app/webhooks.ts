@@ -29,11 +29,13 @@ export async function handleInboundWebhook(ctx: RequestContext, webhookId: strin
   }
   const rawBody = await readBody(req, 256 * 1024);
   const { inboundTokenHeader, inboundSignatureHeader } = readInboundWebhookHeaders(row);
-  const tokenName = inboundTokenHeader ?? WEBHOOK_BEARER_HEADER;
-  const token = webhookHeader(req.headers, tokenName);
-  const signature = inboundSignatureHeader
-    ? webhookHeader(req.headers, inboundSignatureHeader)
-    : webhookHeader(req.headers, WEBHOOK_SIGNATURE_HEADER) ?? webhookHeader(req.headers, LEGACY_WEBHOOK_SIGNATURE_HEADER);
+  // Custom configuration enables only the specified authentication headers.
+  const useDefaults = inboundTokenHeader === null && inboundSignatureHeader === null;
+  const tokenName = useDefaults ? WEBHOOK_BEARER_HEADER : inboundTokenHeader;
+  const signatureName = useDefaults ? WEBHOOK_SIGNATURE_HEADER : inboundSignatureHeader;
+  const token = tokenName ? webhookHeader(req.headers, tokenName) : undefined;
+  const signature = (signatureName ? webhookHeader(req.headers, signatureName) : undefined)
+    ?? (useDefaults ? webhookHeader(req.headers, LEGACY_WEBHOOK_SIGNATURE_HEADER) : undefined);
   const secret = String(row.secret);
   const bearerValid = tokenName === WEBHOOK_BEARER_HEADER && verifyWebhookBearer(secret, token);
   // A configured header accepts a shared token or an HMAC of the raw body.

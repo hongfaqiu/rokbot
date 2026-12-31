@@ -120,6 +120,11 @@ export function webhookCredential(
 ): AutomationWebhookCredentialResult {
   const url = `/webhooks/trigger/${hook.id}`;
   const tokenName = meta.inboundTokenHeader ?? WEBHOOK_BEARER_HEADER;
+  const header = !meta.inboundTokenHeader && meta.inboundSignatureHeader
+    ? `${meta.inboundSignatureHeader}: sha256=<HMAC>`
+    : tokenName === WEBHOOK_BEARER_HEADER
+      ? `Authorization: Bearer ${hook.secret}`
+      : `${tokenName}: ${hook.secret}`;
   return {
     automationId,
     webhookId: hook.id,
@@ -128,7 +133,7 @@ export function webhookCredential(
     ...meta,
     secret: hook.secret,
     key: hook.secret,
-    header: tokenName === WEBHOOK_BEARER_HEADER ? `Authorization: Bearer ${hook.secret}` : `${tokenName}: ${hook.secret}`,
+    header,
     hasSecret: true,
   };
 }

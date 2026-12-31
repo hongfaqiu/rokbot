@@ -65,18 +65,24 @@ export const ADMIN_UI_CAP_WEBHOOKS_MEMORY_JS = `
     );
   }
 
+  function webhookInboundAuthField(webhook) {
+    return !webhook.inboundTokenHeader && webhook.inboundSignatureHeader ? 'inboundSignatureHeader' : 'inboundTokenHeader';
+  }
+
   function webhookInboundAuthFields(webhook) {
+    var field = webhookInboundAuthField(webhook);
+    var label = field === 'inboundSignatureHeader' ? t('自定义签名请求头', 'Custom Signature Header') : t('自定义请求头', 'Custom Request Header');
     return (
-      '<div class="field-group"><label class="field-label" for="whInboundHeader">' + esc(t('自定义请求头', 'Custom Request Header')) + '</label>' +
-      '<input class="input mono" id="whInboundHeader" placeholder="X-Rokbot-Token" value="' + esc(webhook.inboundTokenHeader || webhook.inboundSignatureHeader || '') + '" /></div>'
+      '<div class="field-group"><label class="field-label" for="whInboundHeader">' + esc(label) + '</label>' +
+      '<input class="input mono" id="whInboundHeader" placeholder="X-Rokbot-Token" value="' + esc(webhook[field] || '') + '" /></div>'
     );
   }
 
-  function readWebhookInboundAuthFields() {
-    return {
-      inboundTokenHeader: document.getElementById('whInboundHeader').value.trim() || null,
-      inboundSignatureHeader: null
-    };
+  function readWebhookInboundAuthFields(webhook) {
+    var field = webhookInboundAuthField(webhook);
+    var name = document.getElementById('whInboundHeader').value.trim();
+    if (name.toLowerCase() === (webhook[field] || '').toLowerCase()) return {};
+    return { [field]: name || null };
   }
 
   function bindWebhookInboundAuthEvents(reload) {
@@ -94,7 +100,7 @@ export const ADMIN_UI_CAP_WEBHOOKS_MEMORY_JS = `
               try {
                 await api('/webhooks/' + encodeURIComponent(webhook.id), {
                   method: 'PATCH',
-                  body: JSON.stringify(readWebhookInboundAuthFields())
+                  body: JSON.stringify(readWebhookInboundAuthFields(webhook))
                 });
                 close();
                 await reload();
@@ -146,7 +152,7 @@ export const ADMIN_UI_CAP_WEBHOOKS_MEMORY_JS = `
                 agentId: document.getElementById('gwhAgent').value || null,
                 name: document.getElementById('gwhName').value.trim(),
                 targetUrl: document.getElementById('gwhUrl').value.trim()
-              }, readWebhookInboundAuthFields()))
+              }, readWebhookInboundAuthFields({})))
             });
             close();
             openModal(

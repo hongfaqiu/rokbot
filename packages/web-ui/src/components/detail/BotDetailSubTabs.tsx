@@ -1095,10 +1095,12 @@ export const RoutinesSubTab: React.FC<{ agentId: string }> = ({ agentId }) => {
     const rawUrl = webhookCred?.url || webhookCred?.webhookUrl || (selectedRoutine.webhook?.id ? `/webhooks/trigger/${selectedRoutine.webhook.id}` : '');
     const fullUrl = rawUrl ? resolveGatewayFullUrl(rawUrl) : '';
     const secretVal = webhookCred?.secret || webhookCred?.key || '';
-    const supportsInboundHeaders = webhookCred?.inboundTokenHeader !== undefined;
     const configuredTokenHeader = webhookCred?.inboundTokenHeader;
     const configuredSignatureHeader = webhookCred?.inboundSignatureHeader;
-    const savedAuthHeader = configuredTokenHeader || configuredSignatureHeader || '';
+    const supportsInboundHeaders = configuredTokenHeader !== undefined || configuredSignatureHeader !== undefined;
+    const signatureOnly = !configuredTokenHeader && Boolean(configuredSignatureHeader);
+    const authHeaderField = signatureOnly ? 'inboundSignatureHeader' : 'inboundTokenHeader';
+    const savedAuthHeader = webhookCred?.[authHeaderField] || '';
     const authHeaderName = inboundAuthHeader.trim();
     const authSettingsChanged = authHeaderName.toLowerCase() !== savedAuthHeader.toLowerCase();
     const tokenPrefix = configuredTokenHeader && configuredTokenHeader.toLowerCase() !== 'authorization'
@@ -1343,12 +1345,15 @@ export const RoutinesSubTab: React.FC<{ agentId: string }> = ({ agentId }) => {
                   {supportsInboundHeaders && (
                     <div className="space-y-1">
                       <label className="block space-y-1 text-[11.5px] font-medium text-[var(--rok-text-muted)]">
-                        <span>{bi('自定义入站请求头', 'Custom Inbound Header', lang)}</span>
+                        <span>{signatureOnly
+                          ? bi('自定义入站签名请求头', 'Custom Inbound Signature Header', lang)
+                          : bi('自定义入站请求头', 'Custom Inbound Header', lang)}</span>
                         <input
                           type="text"
                           value={inboundAuthHeader}
                           onChange={(e) => setInboundAuthHeader(e.target.value)}
                           placeholder="X-Rokbot-Token"
+                          disabled={webhookSaving}
                           className="w-full h-8 px-2.5 rounded-lg bg-[var(--rok-bg-surface-2)]/70 font-mono text-[var(--rok-text-primary)] outline-none"
                         />
                       </label>
@@ -1442,13 +1447,13 @@ export const RoutinesSubTab: React.FC<{ agentId: string }> = ({ agentId }) => {
                             targetUrl: webhookTargetUrl.trim(),
                             headers,
                             ...(supportsInboundHeaders && authSettingsChanged ? {
-                              inboundTokenHeader: authHeaderName || null,
-                              inboundSignatureHeader: null,
+                              [authHeaderField]: authHeaderName || null,
                             } : {}),
                           })
                           .then((next) => {
                             setWebhookCred(next);
                             setWebhookTargetUrl(typeof next?.targetUrl === 'string' ? next.targetUrl : '');
+                            setInboundAuthHeader(next.inboundTokenHeader || next.inboundSignatureHeader || '');
                             pushToast(bi('Webhook 配置已保存', 'Webhook config saved', lang), 'success');
                           })
                           .catch((err) => pushToast(err instanceof Error ? err.message : String(err), 'danger'))

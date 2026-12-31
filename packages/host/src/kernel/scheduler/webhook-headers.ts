@@ -6,6 +6,34 @@ export const WEBHOOK_BEARER_HEADER = 'authorization';
 export const WEBHOOK_SIGNATURE_HEADER = 'x-rokbot-signature-256';
 export const LEGACY_WEBHOOK_SIGNATURE_HEADER = 'x-rokbot-signature';
 
+const RESERVED_INBOUND_WEBHOOK_HEADERS = new Set([
+  'accept',
+  'accept-charset',
+  'accept-encoding',
+  'accept-language',
+  'connection',
+  'content-encoding',
+  'content-length',
+  'content-type',
+  'cookie',
+  'forwarded',
+  'host',
+  'keep-alive',
+  'proxy-authenticate',
+  'proxy-authorization',
+  'proxy-connection',
+  'set-cookie',
+  'te',
+  'trailer',
+  'transfer-encoding',
+  'upgrade',
+  'user-agent',
+  'x-forwarded-for',
+  'x-forwarded-host',
+  'x-forwarded-port',
+  'x-forwarded-proto',
+]);
+
 export interface InboundWebhookHeaders {
   inboundTokenHeader: string | null;
   inboundSignatureHeader: string | null;
@@ -30,6 +58,9 @@ function parseInboundHeaderName(value: unknown, field: keyof InboundWebhookHeade
   } catch {
     throw badRequest(`${field} must be an HTTP header name or null`);
   }
+  if (RESERVED_INBOUND_WEBHOOK_HEADERS.has(name)) {
+    throw badRequest(`${field} cannot use reserved HTTP header ${name}`);
+  }
   return name;
 }
 
@@ -43,7 +74,7 @@ export function resolveInboundWebhookHeaders(
   const inboundSignatureHeader = input.inboundSignatureHeader === undefined
     ? current.inboundSignatureHeader
     : parseInboundHeaderName(input.inboundSignatureHeader, 'inboundSignatureHeader');
-  if (inboundSignatureHeader && (inboundTokenHeader ?? WEBHOOK_BEARER_HEADER) === inboundSignatureHeader) {
+  if (inboundSignatureHeader && inboundTokenHeader === inboundSignatureHeader) {
     throw badRequest('inbound token and signature headers must be different');
   }
   return { inboundTokenHeader, inboundSignatureHeader };

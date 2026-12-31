@@ -253,6 +253,15 @@ describe('Track B Host Contracts A, B, C', () => {
     });
     expect(newAuthRes.status).toBe(200);
     await server.kernel.drainAgent('main');
+
+    const signatureOnly = await client.request('PATCH', `/local/automations/${webhookRoutine.id}/webhook`, {
+      body: { inboundTokenHeader: null, inboundSignatureHeader: 'X-Hub-Signature-256' },
+    });
+    expect(signatureOnly).toMatchObject({
+      inboundTokenHeader: null,
+      inboundSignatureHeader: 'x-hub-signature-256',
+      header: 'x-hub-signature-256: sha256=<HMAC>',
+    });
   });
 
   it('Contract A: migrates legacy automations table missing trigger_type/last_status and lazily creates webhook row', async () => {
