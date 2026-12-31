@@ -63,21 +63,6 @@ export const EXTENDED_KERNEL_TOOL_SPECS: ToolSpec[] = [
     },
   },
   {
-    name: 'search_transcripts',
-    readOnlyHint: true,
-    promptReferenceGroup: 'Past chat',
-    description: 'Search bot transcripts.',
-    parameters: {
-      type: 'object',
-      properties: {
-        query: { type: 'string' },
-        agentId: { type: 'string' },
-        limit: { type: 'number' },
-      },
-      required: ['query'],
-    },
-  },
-  {
     name: 'spawn_subagent',
     readOnlyHint: false,
     description: 'Background Task. Returns taskId. Approvals bubble by default.',

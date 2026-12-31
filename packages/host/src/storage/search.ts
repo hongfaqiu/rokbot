@@ -469,6 +469,9 @@ export class SearchIndex {
             rows.push(lr);
           }
         }
+        if (params.singleAgentId) {
+          rows.sort((a, b) => b.seq - a.seq);
+        }
       }
     }
 

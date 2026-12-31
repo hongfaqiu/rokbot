@@ -973,12 +973,16 @@ export class ChatHistory {
 
     // Load latest unbranched compaction summary directly so it is never pushed out of a fixed tail window,
     // and retain active unbranched entries after `compactedThroughSeq` (never silently dropping retained turns).
+    const canSearchTranscripts = allPermittedForPrompt.some((t) => t.name === 'search_transcripts');
     const inlineSummary = Boolean(latestCmp?.summary && latestCmp.inlineSummary && !opts?.voiceCallMode);
     if (latestCmp?.summary) {
+      const searchHint = canSearchTranscripts
+        ? 'Earlier turns before this summary are searchable via `search_transcripts`.\n'
+        : '';
       const cmpHeader =
         opts?.includeUserTimestamps && typeof latestCmp.timestampMs === 'number' && latestCmp.timestampMs > 0
-          ? `Prior conversation summary (as of ${formatLocalTimestamp(latestCmp.timestampMs, userTz)} (${userTz})):\n`
-          : 'Prior conversation summary:\n';
+          ? `Prior conversation summary (as of ${formatLocalTimestamp(latestCmp.timestampMs, userTz)} (${userTz})):\n${searchHint}`
+          : `Prior conversation summary:\n${searchHint}`;
       msgs.push(inlineSummary
         ? overflowSummaryMessage(latestCmp.summary)
         : { role: 'system', content: `${cmpHeader}${latestCmp.summary}` });

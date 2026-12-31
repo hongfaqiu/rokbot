@@ -471,6 +471,22 @@ export const CORE_KERNEL_TOOL_SPECS: ToolSpec[] = [
     },
   },
   {
+    name: 'search_transcripts',
+    readOnlyHint: true,
+    promptReferenceGroup: 'Past chat',
+    description: 'Search compacted/past chat.',
+    parameters: {
+      type: 'object',
+      properties: {
+        query: { type: 'string' },
+        agentId: { type: 'string' },
+        limit: { type: 'number' },
+        beforeSeq: { type: 'number' },
+      },
+      required: ['query'],
+    },
+  },
+  {
     name: 'ManageMemory',
     readOnlyHint: false,
     description:
