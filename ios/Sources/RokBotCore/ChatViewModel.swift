@@ -225,10 +225,26 @@ public final class ChatViewModel {
     private var lastPartialTranscript: String = ""
 
     // Composer & drafts
+    public private(set) var composerExternalRevision: Int = 0
+    private var isSyncingComposerTextFromEditor: Bool = false
+
     public var composerText: String = "" {
         didSet {
+            if !isSyncingComposerTextFromEditor {
+                composerExternalRevision &+= 1
+            }
             let oldVal = oldValue
             onComposerTextChanged(previousText: oldVal)
+        }
+    }
+
+    /// Updates `composerText` from the native UITextView editor without bumping
+    /// `composerExternalRevision`, avoiding stale SwiftUI writebacks during typing or IME composition.
+    public func updateComposerTextFromEditor(_ nextText: String) {
+        isSyncingComposerTextFromEditor = true
+        defer { isSyncingComposerTextFromEditor = false }
+        if composerText != nextText {
+            composerText = nextText
         }
     }
     public var quote: DraftQuote? {

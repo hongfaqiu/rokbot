@@ -453,6 +453,7 @@ private final class ChatUIState {
     var holdOverlayEndedNonce: Int = 0
     var composerTextFieldWidth: CGFloat = 240
     var composerCaretOffset: Int = 0
+    var composerCaretRequestRevision: Int = 0
     var composerHasMarkedText: Bool = false
     var composerMeasuredHeight: CGFloat = 36
     var isComposerExpanded: Bool = false
@@ -848,6 +849,7 @@ private final class ChatScreenController {
 
     var localMatchChips: [ComposerSuggestionChip] {
         guard ui.suggestionSettings.enabled, ui.suggestionSettings.localCompletionEnabled else { return [] }
+        guard !ui.composerHasMarkedText else { return [] }
         if ui.undoSuggestionSnapshot?.filled == vm.composerText, !vm.composerText.isEmpty { return [] }
         let q = vm.composerText.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !q.isEmpty, effectiveGhostCompletion.isEmpty else { return [] }
@@ -918,6 +920,7 @@ private final class ChatScreenController {
             vm.composerText = chip.text
         }
         ui.composerCaretOffset = (chip.text as NSString).length
+        ui.composerCaretRequestRevision &+= 1
         ui.composerFocused = true
     }
 
@@ -942,6 +945,7 @@ private final class ChatScreenController {
         ui.undoSuggestionSnapshot = nil
         vm.composerText = snap.previous
         ui.composerCaretOffset = (snap.previous as NSString).length
+        ui.composerCaretRequestRevision &+= 1
         ui.composerFocused = true
     }
 
@@ -1656,6 +1660,7 @@ private final class ChatScreenController {
             updated.replaceSubrange(swiftRange, with: inserted)
             vm.composerText = updated
             ui.composerCaretOffset = match.replacementRangeUTF16.location + inserted.utf16.count
+            ui.composerCaretRequestRevision &+= 1
             ui.composerFocused = true
             return
         }
@@ -1669,6 +1674,7 @@ private final class ChatScreenController {
             vm.composerText = updated
             ui.composerCaretOffset = updated.utf16.count
         }
+        ui.composerCaretRequestRevision &+= 1
         ui.composerFocused = true
     }
 
@@ -5805,7 +5811,10 @@ private struct ChatComposerEditorView: View {
                 }
 
                 MentionAwareComposerTextView(
-                    text: Binding(get: { vm.composerText }, set: { vm.composerText = $0 }),
+                    text: vm.composerText,
+                    editorIdentity: ObjectIdentifier(vm),
+                    externalTextRevision: vm.composerExternalRevision,
+                    caretRequestRevision: ui.composerCaretRequestRevision,
                     caretUTF16Offset: Binding(get: { ui.composerCaretOffset }, set: { ui.composerCaretOffset = $0 }),
                     hasMarkedText: Binding(get: { ui.composerHasMarkedText }, set: { ui.composerHasMarkedText = $0 }),
                     isFocused: Binding(get: { ui.composerFocused }, set: { ui.composerFocused = $0 }),
@@ -5813,6 +5822,7 @@ private struct ChatComposerEditorView: View {
                     maxVisibleLines: ui.isComposerExpanded ? 10 : 4,
                     accentColor: UIColor(accent),
                     textColor: UIColor(p.textPrimary),
+                    onTextChangeFromEditor: { vm.updateComposerTextFromEditor($0) },
                     onTabAcceptGhost: {
                         guard !controller.effectiveGhostCompletion.isEmpty else { return false }
                         vm.acceptGhostCompletion()
@@ -5842,7 +5852,7 @@ private struct ChatComposerEditorView: View {
                         }
                     }
                 )
-                .gesture(
+                .simultaneousGesture(
                     DragGesture(minimumDistance: 20).onEnded { val in
                         if val.translation.width > 36, !controller.effectiveGhostCompletion.isEmpty {
                             RokBotHaptics.tick()
@@ -6546,7 +6556,10 @@ private struct DictationPillBar: View {
 }
 
 private struct MentionAwareComposerTextView: UIViewRepresentable {
-    @Binding var text: String
+    let text: String
+    let editorIdentity: ObjectIdentifier
+    let externalTextRevision: Int
+    let caretRequestRevision: Int
     @Binding var caretUTF16Offset: Int
     @Binding var hasMarkedText: Bool
     @Binding var isFocused: Bool
@@ -6554,6 +6567,7 @@ private struct MentionAwareComposerTextView: UIViewRepresentable {
     let maxVisibleLines: Int
     let accentColor: UIColor
     let textColor: UIColor
+    let onTextChangeFromEditor: (String) -> Void
     let onTabAcceptGhost: () -> Bool
 
     func makeCoordinator() -> Coordinator {
@@ -6567,20 +6581,54 @@ private struct MentionAwareComposerTextView: UIViewRepresentable {
         tv.backgroundColor = .clear
         tv.textContainerInset = UIEdgeInsets(top: 8, left: 0, bottom: 8, right: 0)
         tv.textContainer.lineFragmentPadding = 0
-        tv.font = .systemFont(ofSize: RokBotType.inputSize)
+        let baseFont = UIFont.systemFont(ofSize: RokBotType.inputSize)
+        let boldFont = UIFont.systemFont(ofSize: RokBotType.inputSize, weight: .semibold)
+        tv.font = baseFont
         tv.textColor = textColor
         tv.tintColor = accentColor
+        tv.typingAttributes = [.font: baseFont, .foregroundColor: textColor]
         tv.isScrollEnabled = false
         tv.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
         tv.setContentHuggingPriority(.defaultLow, for: .horizontal)
-        applyHighlightedText(tv, text: text)
+
+        context.coordinator.isSyncingFromSwiftUI = true
+        defer { context.coordinator.isSyncingFromSwiftUI = false }
+
+        let action = context.coordinator.syncTracker.evaluateUpdate(
+            editorIdentity: editorIdentity,
+            externalTextRevision: externalTextRevision,
+            caretRequestRevision: caretRequestRevision,
+            incomingText: text,
+            requestedCaretUTF16Offset: caretUTF16Offset
+        )
+        if !text.isEmpty {
+            tv.text = text
+            ComposerTextHighlighter.applyAttributesIfNeeded(
+                to: tv,
+                accentColor: accentColor,
+                textColor: textColor,
+                baseFont: baseFont,
+                boldFont: boldFont
+            )
+            if action.shouldUpdateCaret {
+                ComposerTextSelectionHelper.setCaretIfNeeded(tv, utf16Offset: action.targetCaretUTF16Offset)
+            }
+        }
+        context.coordinator.lastAccentColor = accentColor
+        context.coordinator.lastTextColor = textColor
+        context.coordinator.lastMaxVisibleLines = maxVisibleLines
+        context.coordinator.lastMeasuredText = text
         return tv
     }
 
     func updateUIView(_ uiView: ComposerUITextView, context: Context) {
-        context.coordinator.parent = self
+        let coordinator = context.coordinator
+        coordinator.parent = self
         uiView.onTabAcceptGhost = onTabAcceptGhost
         uiView.tintColor = accentColor
+
+        let baseFont = UIFont.systemFont(ofSize: RokBotType.inputSize)
+        let boldFont = UIFont.systemFont(ofSize: RokBotType.inputSize, weight: .semibold)
 
         if uiView.markedTextRange == nil && hasMarkedText {
             DispatchQueue.main.async {
@@ -6589,43 +6637,104 @@ private struct MentionAwareComposerTextView: UIViewRepresentable {
                 }
             }
         }
-        if uiView.markedTextRange == nil && (uiView.text != text || context.coordinator.lastMaxVisibleLines != maxVisibleLines) {
-            let desiredLoc = max(0, min(caretUTF16Offset, text.utf16.count))
-            if uiView.text != text {
-                applyHighlightedText(uiView, text: text)
-                let clamped = NSRange(location: desiredLoc, length: 0)
-                if uiView.selectedRange.location != clamped.location {
-                    uiView.selectedRange = clamped
+
+        let syncAction = coordinator.syncTracker.evaluateUpdate(
+            editorIdentity: editorIdentity,
+            externalTextRevision: externalTextRevision,
+            caretRequestRevision: caretRequestRevision,
+            incomingText: text,
+            requestedCaretUTF16Offset: caretUTF16Offset
+        )
+
+        if syncAction.shouldReplaceText || syncAction.shouldUpdateCaret {
+            coordinator.isSyncingFromSwiftUI = true
+            defer { coordinator.isSyncingFromSwiftUI = false }
+
+            if syncAction.shouldReplaceText {
+                if uiView.markedTextRange != nil {
+                    uiView.unmarkText()
+                }
+                if (uiView.text ?? "") != text {
+                    uiView.text = text
+                }
+                ComposerTextHighlighter.applyAttributesIfNeeded(
+                    to: uiView,
+                    accentColor: accentColor,
+                    textColor: textColor,
+                    baseFont: baseFont,
+                    boldFont: boldFont
+                )
+                if uiView.markedTextRange == nil && hasMarkedText {
+                    DispatchQueue.main.async {
+                        if uiView.markedTextRange == nil && hasMarkedText {
+                            hasMarkedText = false
+                        }
+                    }
                 }
             }
-            context.coordinator.lastMaxVisibleLines = maxVisibleLines
+
+            if syncAction.shouldUpdateCaret && uiView.markedTextRange == nil {
+                ComposerTextSelectionHelper.setCaretIfNeeded(uiView, utf16Offset: syncAction.targetCaretUTF16Offset)
+                let liveCaret = ComposerTextSelectionHelper.currentCaretUTF16Offset(in: uiView)
+                if caretUTF16Offset != liveCaret {
+                    DispatchQueue.main.async {
+                        if uiView.markedTextRange == nil {
+                            caretUTF16Offset = ComposerTextSelectionHelper.currentCaretUTF16Offset(in: uiView)
+                        }
+                    }
+                }
+            }
+        } else if uiView.markedTextRange == nil {
+            let colorsChanged = !ComposerTextHighlighter.colorsEqual(
+                coordinator.lastAccentColor,
+                accentColor,
+                traitCollection: uiView.traitCollection
+            ) || !ComposerTextHighlighter.colorsEqual(
+                coordinator.lastTextColor,
+                textColor,
+                traitCollection: uiView.traitCollection
+            )
+            if colorsChanged {
+                ComposerTextHighlighter.applyAttributesIfNeeded(
+                    to: uiView,
+                    accentColor: accentColor,
+                    textColor: textColor,
+                    baseFont: baseFont,
+                    boldFont: boldFont
+                )
+            }
         }
+        coordinator.lastAccentColor = accentColor
+        coordinator.lastTextColor = textColor
+
+        let maxLinesChanged = coordinator.lastMaxVisibleLines != maxVisibleLines
+        coordinator.lastMaxVisibleLines = maxVisibleLines
 
         if isFocused && !uiView.isFirstResponder {
             DispatchQueue.main.async {
+                guard self.isFocused, !uiView.isFirstResponder, uiView.window != nil else { return }
                 uiView.becomeFirstResponder()
             }
         } else if !isFocused && uiView.isFirstResponder {
             DispatchQueue.main.async {
+                guard !self.isFocused, uiView.isFirstResponder else { return }
                 uiView.resignFirstResponder()
             }
         }
 
+        let liveText = uiView.text ?? ""
         let currentWidth = uiView.bounds.width
-        let needsMeasure = context.coordinator.lastMeasuredText != text
-            || abs(context.coordinator.lastMeasuredWidth - currentWidth) > 0.5
-            || context.coordinator.lastMaxVisibleLines != maxVisibleLines
+        let needsMeasure = coordinator.lastMeasuredText != liveText
+            || abs(coordinator.lastMeasuredWidth - currentWidth) > 0.5
+            || maxLinesChanged
         if needsMeasure {
-            context.coordinator.lastMeasuredText = text
-            context.coordinator.lastMeasuredWidth = currentWidth
+            coordinator.lastMeasuredText = liveText
+            coordinator.lastMeasuredWidth = currentWidth
             DispatchQueue.main.async {
                 recomputeHeight(uiView)
             }
         }
     }
-
-    private static let mentionRegex = try? NSRegularExpression(pattern: "(?:^|(?<=[^A-Za-z0-9_]))@[\\p{L}\\p{N}._\\-]+")
-    private static let slashRegex = try? NSRegularExpression(pattern: "(?:^|(?<=\\s))/[A-Za-z0-9_\\-:]+")
 
     private func recomputeHeight(_ uiView: UITextView) {
         let width = max(120, uiView.bounds.width > 10 ? uiView.bounds.width : 240)
@@ -6638,49 +6747,6 @@ private struct MentionAwareComposerTextView: UIViewRepresentable {
         if abs(measuredHeight - target) > 0.5 {
             measuredHeight = target
         }
-    }
-
-    private func applyHighlightedText(_ uiView: UITextView, text: String) {
-        let font = UIFont.systemFont(ofSize: RokBotType.inputSize)
-        if !text.contains("@") && !text.contains("/") {
-            let prevRange = uiView.selectedRange
-            uiView.font = font
-            uiView.textColor = textColor
-            if uiView.text != text {
-                uiView.text = text
-            }
-            let len = (text as NSString).length
-            let safeLoc = min(prevRange.location, len)
-            let safeLen = min(prevRange.length, max(0, len - safeLoc))
-            uiView.selectedRange = NSRange(location: safeLoc, length: safeLen)
-            return
-        }
-        let boldFont = UIFont.systemFont(ofSize: RokBotType.inputSize, weight: .semibold)
-        let attr = NSMutableAttributedString(
-            string: text,
-            attributes: [.font: font, .foregroundColor: textColor]
-        )
-        let ns = text as NSString
-        let fullRange = NSRange(location: 0, length: ns.length)
-
-        // Highlight @mention with email-safe boundary
-        if let mentionRegex = Self.mentionRegex {
-            for match in mentionRegex.matches(in: text, range: fullRange) {
-                attr.addAttributes([.foregroundColor: accentColor, .font: boldFont], range: match.range)
-            }
-        }
-        // Highlight /skill at line start or after whitespace
-        if let slashRegex = Self.slashRegex {
-            for match in slashRegex.matches(in: text, range: fullRange) {
-                attr.addAttributes([.foregroundColor: accentColor, .font: boldFont], range: match.range)
-            }
-        }
-
-        let prevRange = uiView.selectedRange
-        uiView.attributedText = attr
-        let safeLoc = min(prevRange.location, ns.length)
-        let safeLen = min(prevRange.length, max(0, ns.length - safeLoc))
-        uiView.selectedRange = NSRange(location: safeLoc, length: safeLen)
     }
 
     final class ComposerUITextView: UITextView {
@@ -6699,9 +6765,14 @@ private struct MentionAwareComposerTextView: UIViewRepresentable {
 
     final class Coordinator: NSObject, UITextViewDelegate {
         var parent: MentionAwareComposerTextView
+        var syncTracker = ComposerExternalSyncTracker()
+        var isSyncingFromSwiftUI: Bool = false
+        var selectionSyncToken: UInt64 = 0
         var lastMaxVisibleLines: Int = 4
         var lastMeasuredText: String = "\u{0}"
         var lastMeasuredWidth: CGFloat = -1
+        var lastAccentColor: UIColor?
+        var lastTextColor: UIColor?
 
         init(_ parent: MentionAwareComposerTextView) {
             self.parent = parent
@@ -6715,6 +6786,7 @@ private struct MentionAwareComposerTextView: UIViewRepresentable {
         }
 
         func textViewDidEndEditing(_ textView: UITextView) {
+            selectionSyncToken &+= 1
             if parent.hasMarkedText {
                 parent.hasMarkedText = false
             }
@@ -6724,35 +6796,55 @@ private struct MentionAwareComposerTextView: UIViewRepresentable {
         }
 
         func textViewDidChange(_ textView: UITextView) {
+            guard !isSyncingFromSwiftUI else { return }
+            selectionSyncToken &+= 1
+
             let composing = textView.markedTextRange != nil
             if parent.hasMarkedText != composing {
                 parent.hasMarkedText = composing
             }
+
+            let liveCaret = ComposerTextSelectionHelper.currentCaretUTF16Offset(in: textView)
+            if parent.caretUTF16Offset != liveCaret {
+                parent.caretUTF16Offset = liveCaret
+            }
+
+            let current = textView.text ?? ""
+            lastMeasuredText = current
+            lastMeasuredWidth = textView.bounds.width
+
             guard !composing else {
-                parent.caretUTF16Offset = textView.selectedRange.location
                 parent.recomputeHeight(textView)
                 return
             }
-            let current = textView.text ?? ""
-            if parent.text != current {
-                parent.text = current
-            }
-            parent.caretUTF16Offset = textView.selectedRange.location
-            parent.applyHighlightedText(textView, text: current)
+
+            parent.onTextChangeFromEditor(current)
+
+            let baseFont = UIFont.systemFont(ofSize: RokBotType.inputSize)
+            let boldFont = UIFont.systemFont(ofSize: RokBotType.inputSize, weight: .semibold)
+            ComposerTextHighlighter.applyAttributesIfNeeded(
+                to: textView,
+                accentColor: parent.accentColor,
+                textColor: parent.textColor,
+                baseFont: baseFont,
+                boldFont: boldFont
+            )
             parent.recomputeHeight(textView)
         }
 
         func textViewDidChangeSelection(_ textView: UITextView) {
-            let composing = textView.markedTextRange != nil
-            if parent.hasMarkedText != composing {
-                DispatchQueue.main.async {
-                    self.parent.hasMarkedText = composing
+            guard !isSyncingFromSwiftUI else { return }
+            selectionSyncToken &+= 1
+            let token = selectionSyncToken
+            DispatchQueue.main.async { [weak self, weak textView] in
+                guard let self, let textView, self.selectionSyncToken == token else { return }
+                let liveComposing = textView.markedTextRange != nil
+                if self.parent.hasMarkedText != liveComposing {
+                    self.parent.hasMarkedText = liveComposing
                 }
-            }
-            let loc = textView.selectedRange.location
-            if parent.caretUTF16Offset != loc {
-                DispatchQueue.main.async {
-                    self.parent.caretUTF16Offset = loc
+                let liveCaret = ComposerTextSelectionHelper.currentCaretUTF16Offset(in: textView)
+                if self.parent.caretUTF16Offset != liveCaret {
+                    self.parent.caretUTF16Offset = liveCaret
                 }
             }
         }
