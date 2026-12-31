@@ -7,7 +7,7 @@ import type {
 } from '@rokbot/protocol';
 import type { HostDatabase } from '../storage/db.js';
 import { HttpError } from '../util/http.js';
-import { effectiveContextMode } from './compaction.js';
+import { defaultAutoCompactionThreshold, effectiveContextMode } from './compaction.js';
 import {
   buildCodexOAuthHeaders,
   classifyModelModality,
@@ -161,7 +161,7 @@ export function addCustomCatalogModel(
             ? ['default', ...inferredEfforts]
             : ['default', 'low', 'medium', 'high']) as EffortLevel[],
           contextWindowTokens: ctx,
-          summaryThresholdTokens: Math.round(ctx * 0.75),
+          summaryThresholdTokens: defaultAutoCompactionThreshold(ctx),
         };
         cfg.profiles.push(prof);
         profileCreated = prof;
@@ -401,7 +401,7 @@ export async function syncModelCatalog(
           ) {
             const disabled = configuredContextLimits(p).summaryThresholdTokens === 0;
             p.contextWindowTokens = live.contextWindowTokens;
-            if (!disabled) p.summaryThresholdTokens = Math.round(live.contextWindowTokens * 0.75);
+            if (!disabled) p.summaryThresholdTokens = defaultAutoCompactionThreshold(live.contextWindowTokens);
             changed = true;
           }
           if (live.efforts && live.efforts.length > 0 && p.effortsMode !== 'manual') {
@@ -463,7 +463,7 @@ export async function syncModelCatalog(
               ? ['default', ...inferredEfforts.filter((e) => e !== 'default')]
               : ['default', 'low', 'medium', 'high']) as EffortLevel[],
             contextWindowTokens: ctx,
-            summaryThresholdTokens: Math.round(ctx * 0.75),
+            summaryThresholdTokens: defaultAutoCompactionThreshold(ctx),
           });
         }
 
@@ -779,24 +779,30 @@ export function listModelCatalog(db: HostDatabase, getSyncedCatalog: () => Retur
     source: 'provider' | 'reference';
     contextWindowTokens: number;
     summaryThresholdTokens: number;
-  }[] = config.profiles.map((p) => ({
-    id: p.model,
-    efforts: resolveEffectiveProfileEfforts(p, syncedCatalogs[p.providerId]?.models),
-    source: 'provider' as const,
-    contextWindowTokens: 128_000,
-    summaryThresholdTokens: 96_000,
-    ...configuredContextLimits(p),
-  }));
+  }[] = config.profiles.map((p) => {
+    const limits = configuredContextLimits(p);
+    const contextWindowTokens = limits.contextWindowTokens ?? 128_000;
+    return {
+      id: p.model,
+      efforts: resolveEffectiveProfileEfforts(p, syncedCatalogs[p.providerId]?.models),
+      source: 'provider' as const,
+      contextWindowTokens,
+      summaryThresholdTokens: limits.summaryThresholdTokens ?? defaultAutoCompactionThreshold(contextWindowTokens),
+    };
+  });
   const syncedMap = db.getJsonScope<Record<string, string[]>>('model_catalog_synced', {});
-  for (const ids of Object.values(syncedMap)) {
+  for (const [provId, ids] of Object.entries(syncedMap)) {
+    const syncedEntries = syncedCatalogs[provId]?.models;
     for (const id of ids) {
       if (!models.some((m) => m.id === id)) {
+        const hit = Array.isArray(syncedEntries) ? syncedEntries.find((m) => m.id === id) : undefined;
+        const contextWindowTokens = hit?.contextWindowTokens ?? 128_000;
         models.push({
           id,
           efforts: ['default', 'low', 'medium', 'high'],
           source: 'provider',
-          contextWindowTokens: 128_000,
-          summaryThresholdTokens: 96_000,
+          contextWindowTokens,
+          summaryThresholdTokens: defaultAutoCompactionThreshold(contextWindowTokens),
         });
       }
     }
@@ -806,14 +812,18 @@ export function listModelCatalog(db: HostDatabase, getSyncedCatalog: () => Retur
     efforts: EffortLevel[];
     source: 'reference';
     contextWindowTokens: number;
-    summaryThresholdTokens: number;
   }[] = [
-    { id: 'rokbot-demo-1', efforts: ['default', 'low', 'medium', 'high'], source: 'reference', contextWindowTokens: 128_000, summaryThresholdTokens: 96_000 },
-    { id: 'gpt-4.1', efforts: ['default', 'low', 'medium', 'high'], source: 'reference', contextWindowTokens: 128_000, summaryThresholdTokens: 96_000 },
-    { id: 'claude-sonnet-4-20250514', efforts: ['default', 'low', 'medium', 'high'], source: 'reference', contextWindowTokens: 200_000, summaryThresholdTokens: 150_000 },
+    { id: 'rokbot-demo-1', efforts: ['default', 'low', 'medium', 'high'], source: 'reference', contextWindowTokens: 128_000 },
+    { id: 'gpt-4.1', efforts: ['default', 'low', 'medium', 'high'], source: 'reference', contextWindowTokens: 128_000 },
+    { id: 'claude-sonnet-4-20250514', efforts: ['default', 'low', 'medium', 'high'], source: 'reference', contextWindowTokens: 200_000 },
   ];
   for (const r of reference) {
-    if (!models.some((m) => m.id === r.id)) models.push(r);
+    if (!models.some((m) => m.id === r.id)) {
+      models.push({
+        ...r,
+        summaryThresholdTokens: defaultAutoCompactionThreshold(r.contextWindowTokens),
+      });
+    }
   }
   return { ok: true, models };
 }

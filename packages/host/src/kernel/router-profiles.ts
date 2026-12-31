@@ -1,5 +1,6 @@
 import type { ContextMode, EffortLevel, ModelPricingPerMillion, ModelProfile, ModelRoutingConfig, SyncedModelEntry } from '@rokbot/protocol';
 import { HttpError } from '../util/http.js';
+import { defaultAutoCompactionThreshold } from './compaction.js';
 import { resolveModelCapabilities } from './providers/model-policy.js';
 
 function isDefaultFourEffortSeed(efforts?: readonly string[]): boolean {
@@ -125,12 +126,12 @@ export function patchModelProfile(
   // Keep summary threshold strictly below context window when both are positive
   if (next.contextWindowTokens && next.contextWindowTokens > 0) {
     if (next.summaryThresholdTokens && next.summaryThresholdTokens >= next.contextWindowTokens) {
-      next.summaryThresholdTokens = Math.max(1_024, Math.floor(next.contextWindowTokens * 0.75));
+      next.summaryThresholdTokens = Math.max(1_024, defaultAutoCompactionThreshold(next.contextWindowTokens));
     } else if (
       patch.contextWindowTokens !== undefined && patch.summaryThresholdTokens === undefined &&
       configuredContextLimits(existing).summaryThresholdTokens === undefined
     ) {
-      next.summaryThresholdTokens = Math.max(1_024, Math.floor(next.contextWindowTokens * 0.75));
+      next.summaryThresholdTokens = Math.max(1_024, defaultAutoCompactionThreshold(next.contextWindowTokens));
     }
   }
   if (patch.contextMode === 'inherit' || patch.contextMode === 'auto' || patch.contextMode === 'manual') {

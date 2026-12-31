@@ -1,6 +1,6 @@
 import type { ScenarioKey, SyncedModelEntry } from '@rokbot/protocol';
 import type { HostDatabase } from '../../storage/db.js';
-import { effectiveContextMode } from '../compaction.js';
+import { defaultAutoCompactionThreshold, effectiveContextMode } from '../compaction.js';
 import { inferModelVisionCapability, type ModelVisionCapability } from '../model-catalog.js';
 import { resolveModelReference } from '../model-pricing.js';
 import { DemoLlmProvider } from '../providers/demo.js';
@@ -108,13 +108,13 @@ export function resolveCandidates(
     const globalRaw = explicitMode ? undefined : compactionDefaults?.thresholdTokens;
     const globalThreshold =
       globalRaw !== undefined && globalRaw > 0 && globalRaw >= baseCtx
-        ? Math.max(1_024, Math.floor(baseCtx * 0.75))
+        ? Math.max(1_024, defaultAutoCompactionThreshold(baseCtx))
         : globalRaw;
     // `inherit` ignores the profile's own threshold entirely: the global threshold decides, otherwise
     // the provider chain and derivation, so a stale profile-level value (0 included) never overrides
     // what the Admin UI reports as inherited.
     const modelSummary = provCfg.modelSummaryThresholds?.[profile.model];
-    const derivedSummary = provCfg.defaultSummaryThresholdTokens ?? Math.round(baseCtx * 0.75);
+    const derivedSummary = provCfg.defaultSummaryThresholdTokens ?? defaultAutoCompactionThreshold(baseCtx);
     const baseSummary = explicitMode
       ? configuredLimits.summaryThresholdTokens === 0
         ? 0

@@ -117,7 +117,7 @@ export function prepareStepRequest(deps: StepRequestDeps, params: ToolInteractio
     profileId: 'prof-demo',
     model: 'rokbot-demo-1',
     effort: activeCandidate?.effort ?? 'default',
-    contextWindowTokens: 128_000,
+    contextWindowTokens: activeCandidate?.contextWindowTokens ?? 128_000,
     summaryThresholdTokens: autoCompactionThreshold(activeCandidate, deps.router.getCompactionDefaults?.()),
   };
 

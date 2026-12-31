@@ -3,7 +3,8 @@ import os from 'node:os';
 import path from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { ContextModeSchema, ModelRoutingConfigSchema, type ModelRoutingConfig } from '@rokbot/protocol';
-import { autoCompactionThreshold, effectiveContextMode } from '../src/kernel/compaction.js';
+import { autoCompactionThreshold, defaultAutoCompactionThreshold, effectiveContextMode } from '../src/kernel/compaction.js';
+import { quickConnectPreset } from '../src/kernel/model-presets.js';
 import { ModelRouter } from '../src/kernel/router.js';
 import { parseCompactionDefaults, publicModelConfig } from '../src/kernel/router-config.js';
 import { patchModelProfile } from '../src/kernel/router-profiles.js';
@@ -469,5 +470,95 @@ describe('idle compaction scheduler shares the resolution', () => {
     const handlers = idleHandlers(router);
     expect(handlers.getContextWindowTokens('inherit')).toBe(200_000);
     expect(handlers.getSummaryThresholdTokens('inherit')).toBe(90_000);
+  });
+});
+
+describe('window-scaled default compaction threshold (#721)', () => {
+  it('scales defaultAutoCompactionThreshold as min(window * 0.75, window - 100K, 400K) and keeps 75% below 400K', () => {
+    expect(defaultAutoCompactionThreshold()).toBe(96_000);
+    expect(defaultAutoCompactionThreshold(0)).toBe(96_000);
+    expect(defaultAutoCompactionThreshold(8_000)).toBe(6_000);
+    expect(defaultAutoCompactionThreshold(128_000)).toBe(96_000);
+    expect(defaultAutoCompactionThreshold(200_000)).toBe(150_000);
+    expect(defaultAutoCompactionThreshold(256_000)).toBe(192_000);
+    expect(defaultAutoCompactionThreshold(400_000)).toBe(300_000);
+    expect(defaultAutoCompactionThreshold(512_000)).toBe(384_000);
+    expect(defaultAutoCompactionThreshold(1_000_000)).toBe(400_000);
+    expect(defaultAutoCompactionThreshold(1_048_576)).toBe(400_000);
+    expect(defaultAutoCompactionThreshold(2_000_000)).toBe(400_000);
+  });
+
+  it('autoCompactionThreshold uses contextWindowTokens when summaryThresholdTokens is unset and honors explicit overrides', () => {
+    expect(autoCompactionThreshold({ contextMode: 'auto', contextWindowTokens: 128_000 })).toBe(96_000);
+    expect(autoCompactionThreshold({ contextMode: 'auto', contextWindowTokens: 200_000 })).toBe(150_000);
+    expect(autoCompactionThreshold({ contextMode: 'auto', contextWindowTokens: 400_000 })).toBe(300_000);
+    expect(autoCompactionThreshold({ contextMode: 'auto', contextWindowTokens: 1_000_000 })).toBe(400_000);
+    expect(autoCompactionThreshold({ contextWindowTokens: 1_000_000 })).toBe(400_000);
+    expect(autoCompactionThreshold({ contextMode: 'inherit', contextWindowTokens: 1_000_000 }, {})).toBe(400_000);
+
+    // Explicit manual mode always disables automatic compaction even on large windows.
+    expect(autoCompactionThreshold({ contextMode: 'manual', contextWindowTokens: 1_000_000 })).toBe(0);
+    // Explicit profile threshold still wins over the formula.
+    expect(autoCompactionThreshold({ contextMode: 'auto', contextWindowTokens: 1_000_000, summaryThresholdTokens: 600_000 })).toBe(600_000);
+    expect(autoCompactionThreshold({ contextMode: 'auto', contextWindowTokens: 1_000_000, summaryThresholdTokens: 0 })).toBe(0);
+    // Explicit global threshold wins for inherit profiles.
+    expect(autoCompactionThreshold({ contextMode: 'inherit', contextWindowTokens: 1_000_000 }, { mode: 'auto', thresholdTokens: 500_000 })).toBe(500_000);
+  });
+
+  it('ModelRouter, listCatalog, patchModelProfile and quickConnectPreset derive 400K cap for 1M windows', () => {
+    const db = makeDb('window-tier-');
+    const router = new ModelRouter(db);
+    router.updateConfig({
+      version: 1,
+      providers: [{ id: 'p', name: 'P', apiFormat: 'openai', baseUrl: 'https://llm.example/v1', apiKey: 'sk-test' }],
+      profiles: [
+        { id: 'p-128', name: '128k', providerId: 'p', model: 'm-128', contextWindowTokens: 128_000 },
+        { id: 'p-200', name: '200k', providerId: 'p', model: 'm-200', contextWindowTokens: 200_000 },
+        { id: 'p-400', name: '400k', providerId: 'p', model: 'm-400', contextWindowTokens: 400_000 },
+        { id: 'p-1m', name: '1m', providerId: 'p', model: 'm-1m', contextWindowTokens: 1_000_000 },
+        { id: 'p-1m-explicit', name: '1m-explicit', providerId: 'p', model: 'm-1m-exp', contextMode: 'auto', contextWindowTokens: 1_000_000, summaryThresholdTokens: 650_000 },
+      ],
+      defaultRoute: { profileId: 'p-1m', effort: 'default', fallbacks: [] },
+      botRoutes: {
+        'b-128': { profileId: 'p-128', effort: 'default', fallbacks: [] },
+        'b-200': { profileId: 'p-200', effort: 'default', fallbacks: [] },
+        'b-400': { profileId: 'p-400', effort: 'default', fallbacks: [] },
+        'b-1m': { profileId: 'p-1m', effort: 'default', fallbacks: [] },
+        'b-1m-exp': { profileId: 'p-1m-explicit', effort: 'default', fallbacks: [] },
+      },
+      botVoiceRoutes: {},
+      scenarioRoutes: {},
+    });
+
+    expect(router.resolveCandidates('b-128')[0]!.summaryThresholdTokens).toBe(96_000);
+    expect(router.resolveCandidates('b-200')[0]!.summaryThresholdTokens).toBe(150_000);
+    expect(router.resolveCandidates('b-400')[0]!.summaryThresholdTokens).toBe(300_000);
+    expect(router.resolveCandidates('b-1m')[0]!.summaryThresholdTokens).toBe(400_000);
+    expect(autoCompactionThreshold(router.resolveCandidates('b-1m')[0], router.getCompactionDefaults())).toBe(400_000);
+    expect(router.resolveCandidates('b-1m-exp')[0]!.summaryThresholdTokens).toBe(650_000);
+
+    const catalog = router.listCatalog().models;
+    expect(catalog.find((m) => m.id === 'm-1m')).toMatchObject({ contextWindowTokens: 1_000_000, summaryThresholdTokens: 400_000 });
+    expect(catalog.find((m) => m.id === 'm-400')).toMatchObject({ contextWindowTokens: 400_000, summaryThresholdTokens: 300_000 });
+
+    const patched = patchModelProfile(db.getModelConfigRow().config, 'p-128', { contextWindowTokens: 1_000_000 });
+    expect(patched.next.summaryThresholdTokens).toBe(400_000);
+
+    // Preset quick-connect infers the model window and lets the formula derive 400K instead of hardcoding 96K.
+    const presetDb = makeDb('preset-1m-');
+    const connected = quickConnectPreset(presetDb, {
+      presetId: 'gemini-free',
+      apiKey: 'sk-gemini-test',
+      models: ['gemini-2.5-pro'],
+      setAsDefault: true,
+    });
+    const presetProf = presetDb.getModelConfigRow().config.profiles.find((p) => p.id === connected.profileId)!;
+    expect(presetProf.contextWindowTokens).toBe(1_048_576);
+    expect(presetProf.summaryThresholdTokens).toBeUndefined();
+    const presetRouter = new ModelRouter(presetDb);
+    const presetCand = presetRouter.resolveCandidates('bot-1')[0]!;
+    expect(presetCand.contextWindowTokens).toBe(1_048_576);
+    expect(presetCand.summaryThresholdTokens).toBe(400_000);
+    expect(autoCompactionThreshold(presetCand, presetRouter.getCompactionDefaults())).toBe(400_000);
   });
 });

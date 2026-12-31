@@ -17,20 +17,36 @@ export function effectiveContextMode(
 }
 
 /**
+ * Default automatic compaction threshold scaled by context window:
+ * `min(window * 0.75, window - 100K, 400K)` for >=400K windows and 75% below 400K
+ * (128K -> 96K, 200K -> 150K, 400K -> 300K, 1M -> 400K).
+ */
+export function defaultAutoCompactionThreshold(contextWindowTokens?: number): number {
+  const window =
+    typeof contextWindowTokens === 'number' && Number.isFinite(contextWindowTokens) && contextWindowTokens > 0
+      ? contextWindowTokens
+      : 128_000;
+  const ratio = Math.floor(window * 0.75);
+  const cap = window >= 400_000 ? Math.min(window - 100_000, 400_000) : ratio;
+  return Math.min(ratio, cap);
+}
+
+/**
  * Explicit profile modes keep their own policy: `manual` never summarizes automatically and `auto`
  * keeps the profile's own threshold even when a global default is configured. `inherit` (and the
  * legacy undefined) follows the global `compaction.defaults`.
  */
 export function autoCompactionThreshold(
-  candidate?: Pick<ResolvedCandidate, 'summaryThresholdTokens' | 'contextMode'>,
+  candidate?: Partial<Pick<ResolvedCandidate, 'summaryThresholdTokens' | 'contextMode' | 'contextWindowTokens'>>,
   defaults?: CompactionDefaults,
 ): number {
   if (candidate?.contextMode === 'manual') return 0;
-  if (candidate?.contextMode === 'auto') return candidate.summaryThresholdTokens ?? 96_000;
+  const fallback = defaultAutoCompactionThreshold(candidate?.contextWindowTokens);
+  if (candidate?.contextMode === 'auto') return candidate.summaryThresholdTokens ?? fallback;
   if (defaults?.mode === 'manual') return 0;
   return defaults?.thresholdTokens !== undefined && defaults.thresholdTokens > 0
     ? defaults.thresholdTokens
-    : candidate?.summaryThresholdTokens ?? 96_000;
+    : candidate?.summaryThresholdTokens ?? fallback;
 }
 
 /**
