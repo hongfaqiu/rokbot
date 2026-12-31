@@ -229,6 +229,15 @@ export const ApprovalActionSchema = z.object({
 });
 export type ApprovalAction = z.infer<typeof ApprovalActionSchema>;
 
+export const ApprovalSourceSchema = z.object({
+  kind: z.string().min(1),
+  subagentId: z.string().optional(),
+  subagentType: z.string().optional(),
+  workerName: z.string().optional(),
+  taskSummary: z.string().optional(),
+}).passthrough();
+export type ApprovalSource = z.infer<typeof ApprovalSourceSchema>;
+
 export const ApprovalTranscriptEntrySchema = z.object({
   ...BaseTranscriptFields,
   kind: z.literal('approval'),
@@ -245,6 +254,7 @@ export const ApprovalTranscriptEntrySchema = z.object({
   rulePreview: z.string().optional(),
   surface: z.string().optional(),
   approvalGroupId: z.string().optional(),
+  source: ApprovalSourceSchema.optional(),
   expiresAtMs: z.number().nonnegative().optional(),
   decisionAtMs: z.number().nonnegative().optional(),
   actions: z.array(ApprovalActionSchema).optional(),

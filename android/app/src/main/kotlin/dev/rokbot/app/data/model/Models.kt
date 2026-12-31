@@ -334,6 +334,15 @@ data class AttachmentRef(
 }
 
 @Serializable
+data class ApprovalSource(
+    val kind: String = "",
+    val subagentId: String? = null,
+    val subagentType: String? = null,
+    val workerName: String? = null,
+    val taskSummary: String? = null
+)
+
+@Serializable
 data class TranscriptEntry(
     val kind: String = "",
     val id: String = "",
@@ -411,6 +420,7 @@ data class TranscriptEntry(
     val target: String? = null,
     val vncUrl: String? = null,
     val subagentId: String? = null,
+    val source: ApprovalSource? = null,
     // reactions (emoji -> userIds) & thumbs feedback ('up' | 'down' | null)
     val reactions: Map<String, List<String>>? = null,
     val feedback: String? = null,

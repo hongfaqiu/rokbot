@@ -9220,6 +9220,19 @@ private struct ApprovalCard: View {
                 Text(src.label)
                     .font(.system(size: 14, weight: .medium))
                     .foregroundStyle(p.textPrimary)
+                if let workerSrc = approval.source, workerSrc.kind == "worker" {
+                    let workerLabel = (workerSrc.workerName?.isEmpty == false ? workerSrc.workerName : nil)
+                        ?? (workerSrc.subagentType?.isEmpty == false ? workerSrc.subagentType : nil)
+                        ?? "worker"
+                    Text(L10n.t("后台任务: \(workerLabel)", "Worker: \(workerLabel)"))
+                        .font(.system(size: 11, weight: .medium))
+                        .foregroundStyle(p.textSecondary)
+                        .lineLimit(1)
+                        .padding(.horizontal, 7)
+                        .padding(.vertical, 2)
+                        .background(p.bgSurface2)
+                        .clipShape(Capsule())
+                }
                 Spacer()
                 if remainingSec > 0 {
                     Text("\(remainingSec / 60):\(String(format: "%02d", remainingSec % 60))")
@@ -9619,6 +9632,26 @@ private struct ApprovalDetailSheet: View {
                         Text(sub)
                             .font(.system(size: 14.5))
                             .foregroundStyle(p.textSecondary)
+                    }
+
+                    if let workerSrc = approval.source, workerSrc.kind == "worker" {
+                        let workerLabel = (workerSrc.workerName?.isEmpty == false ? workerSrc.workerName : nil)
+                            ?? (workerSrc.subagentType?.isEmpty == false ? workerSrc.subagentType : nil)
+                            ?? "worker"
+                        VStack(alignment: .leading, spacing: 4) {
+                            Text(L10n.t("来源 Worker: \(workerLabel)", "Source Worker: \(workerLabel)"))
+                                .font(.system(size: 12.5, weight: .semibold))
+                                .foregroundStyle(p.textSecondary)
+                            if let summary = workerSrc.taskSummary, !summary.isEmpty {
+                                Text(summary)
+                                    .font(.system(size: 13.5))
+                                    .foregroundStyle(p.textPrimary)
+                            }
+                        }
+                        .padding(12)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .background(p.bgSurface2)
+                        .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
                     }
 
                     HStack(spacing: 8) {
