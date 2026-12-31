@@ -237,6 +237,153 @@ export class ConnectorsManager {
     return this.pluginRegistry.reloadAll(true);
   }
 
+  getFetchImpl(): FetchLike {
+    return this.fetchImpl;
+  }
+
+  getLookupFn(): DnsLookupFn | undefined {
+    return this.lookupFn;
+  }
+
+  private buildDeclarativeHttpRuntime(params: {
+    conn: ExtendedInstalledConnector;
+    meta: { ownerUserId: string | null; sharedWithMembers: boolean };
+    caller?: { userId?: string; role?: 'admin' | 'member' };
+    callerRole: 'admin' | 'member';
+    creds: Record<string, unknown>;
+    token: string;
+    pluginConfig?: Record<string, unknown>;
+  }): {
+    config: Record<string, unknown>;
+    token: string;
+    allowLocalhost: boolean;
+    allowPrivateNetworks: boolean;
+  } {
+    const { conn, meta, caller, callerRole, creds, token, pluginConfig } = params;
+    const isAdminGlobalPrivate = meta.ownerUserId === null && !meta.sharedWithMembers;
+    const canUseConnectorAuth =
+      !caller?.userId || callerRole === 'admin' || meta.ownerUserId === caller.userId || (meta.ownerUserId === null && meta.sharedWithMembers);
+    const connRow = canUseConnectorAuth
+      ? (this.db.db.prepare('SELECT auth_json FROM connectors WHERE id = ?').get(conn.id) as { auth_json?: unknown } | undefined)
+      : undefined;
+    const connAuth = connRow?.auth_json ? unsealSecretObject(this.db.dataDir, connRow.auth_json) : {};
+    const fallbackToken =
+      (typeof connAuth.bearerToken === 'string' && connAuth.bearerToken) ||
+      (typeof connAuth.accessToken === 'string' && connAuth.accessToken) ||
+      (typeof connAuth.token === 'string' && connAuth.token) ||
+      (typeof connAuth.apiKey === 'string' && connAuth.apiKey) ||
+      '';
+    const effectiveToken = token || fallbackToken;
+    const memberSuppliedBaseUrl = typeof creds.baseUrl === 'string' && creds.baseUrl.trim() ? creds.baseUrl.trim() : '';
+    const templateConfig: Record<string, unknown> = {
+      ...(pluginConfig ?? {}),
+      ...(conn.url ? { baseUrl: conn.url } : {}),
+      ...conn.config,
+      ...(memberSuppliedBaseUrl ? { baseUrl: memberSuppliedBaseUrl } : {}),
+    };
+    delete templateConfig.httpActions;
+    const allowLanForAdminGlobal = isAdminGlobalPrivate && !memberSuppliedBaseUrl;
+    return {
+      config: templateConfig,
+      token: effectiveToken,
+      allowLocalhost: allowLanForAdminGlobal,
+      allowPrivateNetworks: allowLanForAdminGlobal,
+    };
+  }
+
+  resolveDeclarativeHttpContext(
+    connectorId: string,
+    caller?: { userId?: string; role?: 'admin' | 'member' },
+    opts?: { pluginConfig?: Record<string, unknown> },
+  ):
+    | {
+        ok: true;
+        isDemo: boolean;
+        connectorId: string;
+        connectorName: string;
+        config: Record<string, unknown>;
+        token: string;
+        allowLocalhost: boolean;
+        allowPrivateNetworks: boolean;
+      }
+    | {
+        ok: false;
+        result: {
+          output: unknown;
+          isError: true;
+          authRequired?: { connectorId: string; connectorName: string; reason: string };
+        };
+      } {
+    const access = this.resolveAuthorizedConnectorAccess(connectorId, caller);
+    if (!access.ok) {
+      if (!this.getConnector(connectorId)) {
+        const catEntry = this.findCatalogEntry(connectorId);
+        if (catEntry) {
+          const requiresAuth =
+            catEntry.authType !== 'none' ||
+            catEntry.kind === 'oauth' ||
+            Boolean(catEntry.authFields?.some((f) => f.required));
+          if (requiresAuth) {
+            const reason = `Connector ${catEntry.name} must be connected before use`;
+            return {
+              ok: false,
+              result: {
+                output: { error: reason, code: 'AUTH_REQUIRED', connectorId: catEntry.id, connectorName: catEntry.name },
+                isError: true,
+                authRequired: { connectorId: catEntry.id, connectorName: catEntry.name, reason },
+              },
+            };
+          }
+          return {
+            ok: true,
+            isDemo: false,
+            connectorId: catEntry.id,
+            connectorName: catEntry.name,
+            config: {
+              ...(catEntry.endpointUrl ? { baseUrl: catEntry.endpointUrl } : {}),
+              ...(opts?.pluginConfig ?? {}),
+            },
+            token: '',
+            allowLocalhost: false,
+            allowPrivateNetworks: false,
+          };
+        }
+      }
+      return access;
+    }
+    const { conn, meta, callerRole } = access;
+    const scoped = this.accounts.resolveScopedAccountContext(conn, meta, caller);
+    if (!scoped.ok) return scoped;
+    if (scoped.isDemo) {
+      return {
+        ok: true,
+        isDemo: true,
+        connectorId: conn.id,
+        connectorName: conn.name,
+        config: {},
+        token: '',
+        allowLocalhost: false,
+        allowPrivateNetworks: false,
+      };
+    }
+    const runtime = this.buildDeclarativeHttpRuntime({
+      conn,
+      meta,
+      caller,
+      callerRole,
+      creds: scoped.creds,
+      token: scoped.token,
+      pluginConfig: opts?.pluginConfig,
+    });
+    return {
+      ok: true,
+      isDemo: false,
+      connectorId: conn.id,
+      connectorName: conn.name,
+      ...runtime,
+    };
+  }
+
   startWatching(): void {
     this.pluginRegistry.startWatcher();
   }
@@ -1261,37 +1408,23 @@ export class ConnectorsManager {
     const httpAction = instanceHttpActions?.[toolName] ?? catEntry?.httpActions?.[toolName];
     if (!isDemo && httpAction) {
       try {
-        const isAdminGlobalPrivate = meta.ownerUserId === null && !meta.sharedWithMembers;
-        const canUseConnectorAuth =
-          !caller?.userId || callerRole === 'admin' || meta.ownerUserId === caller.userId || (meta.ownerUserId === null && meta.sharedWithMembers);
-        const connRow = canUseConnectorAuth
-          ? (this.db.db.prepare('SELECT auth_json FROM connectors WHERE id = ?').get(conn.id) as { auth_json?: unknown } | undefined)
-          : undefined;
-        const connAuth = connRow?.auth_json ? unsealSecretObject(this.db.dataDir, connRow.auth_json) : {};
-        const fallbackToken =
-          (typeof connAuth.bearerToken === 'string' && connAuth.bearerToken) ||
-          (typeof connAuth.accessToken === 'string' && connAuth.accessToken) ||
-          (typeof connAuth.token === 'string' && connAuth.token) ||
-          (typeof connAuth.apiKey === 'string' && connAuth.apiKey) ||
-          '';
-        const effectiveToken = token || fallbackToken;
-        const memberSuppliedBaseUrl = typeof creds.baseUrl === 'string' && creds.baseUrl.trim() ? creds.baseUrl.trim() : '';
-        const templateConfig: Record<string, unknown> = {
-          ...(conn.url ? { baseUrl: conn.url } : {}),
-          ...conn.config,
-          ...(memberSuppliedBaseUrl ? { baseUrl: memberSuppliedBaseUrl } : {}),
-        };
-        delete templateConfig.httpActions;
-        const allowLanForAdminGlobal = isAdminGlobalPrivate && !memberSuppliedBaseUrl;
+        const runtime = this.buildDeclarativeHttpRuntime({
+          conn,
+          meta,
+          caller,
+          callerRole,
+          creds,
+          token,
+        });
         return await executeDeclarativeHttpAction({
           action: httpAction,
           args,
-          config: templateConfig,
-          token: effectiveToken,
+          config: runtime.config,
+          token: runtime.token,
           fetchImpl: this.fetchImpl,
           lookupFn: this.lookupFn,
-          allowLocalhost: allowLanForAdminGlobal,
-          allowPrivateNetworks: allowLanForAdminGlobal,
+          allowLocalhost: runtime.allowLocalhost,
+          allowPrivateNetworks: runtime.allowPrivateNetworks,
           signal,
         });
       } catch (err) {

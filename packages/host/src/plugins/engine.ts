@@ -1,6 +1,7 @@
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { isValidToolFunctionName, sanitizeConnectorToolName } from '../connectors/tool-names.js';
+import type { ConnectorsManager } from '../connectors/manager.js';
 import type { EventBus } from '../events/bus.js';
 import type { McpStore } from '../mcp/store.js';
 import type { ToolExecutionResult } from '../kernel/tools/result.js';
@@ -111,6 +112,7 @@ export class PluginEngine {
   private workbenchRuntime?: CodingWorkbenchRuntimeContext;
   private triggers?: PluginTriggerEngine;
   private mcpStore?: McpStore;
+  private connectorsManager?: ConnectorsManager;
   private agyTaskListener?: (ev: AgyTaskEvent) => void;
   private fetchImpl: FetchLike;
   private onConnectorsChanged?: () => void;
@@ -229,6 +231,14 @@ export class PluginEngine {
       this.installedSnapshot = snapshot;
     }
     return snapshot;
+  }
+
+  attachConnectorsManager(connectors: ConnectorsManager): void {
+    this.connectorsManager = connectors;
+  }
+
+  getConnectorsManager(): ConnectorsManager | undefined {
+    return this.connectorsManager;
   }
 
   attachConnectorsReloader(cb: () => void): void {
@@ -704,11 +714,13 @@ export class PluginEngine {
       stateStore: this.stateStore,
       triggers: this.triggers,
       agyRuntime: this.agyRuntime,
+      connectors: this.connectorsManager,
+      fetchImpl: this.fetchImpl,
       findEnabledTool: (name) => this.findEnabledTool(name),
       fireWebhook: this.fireWebhook.bind(this),
       executeAgyExtendedTool: (plugin) => this.executeAgyExtendedTool(plugin, agentId, userId, toolName, args, execCtx),
       executeCodingWorkbenchTool: (plugin) => this.executeCodingWorkbenchTool(plugin, agentId, userId, toolName, args, execCtx),
-    }, agentId, userId, toolName, args);
+    }, agentId, userId, toolName, args, execCtx?.signal);
   }
 
   private readSafeAgentLocalFile(
@@ -804,6 +816,8 @@ export class PluginEngine {
       agyRuntime: this.agyRuntime,
       workbenchRuntime: this.workbenchRuntime,
       mcpStore: this.mcpStore,
+      connectors: this.connectorsManager,
+      fetchImpl: this.fetchImpl,
       issueUiTicket: (id, userId) => this.issueUiTicket(id, userId),
       fireWebhook: this.fireWebhook.bind(this),
     }, plugin, pluginId, input);

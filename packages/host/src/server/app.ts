@@ -545,7 +545,8 @@ export class HostServer {
         conversationId: convId,
       };
     });
-    const pluginEngine = getPluginEngine(this.db, { bus: this.bus });
+    const pluginEngine = getPluginEngine(this.db, { bus: this.bus, fetchImpl: opts.fetchImpl });
+    pluginEngine.attachConnectorsManager(this.connectors);
     this.mcp = new RokBotMcpServer({
       db: this.db,
       bus: this.bus,

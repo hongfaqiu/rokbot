@@ -1,4 +1,6 @@
+import type { ConnectorsManager } from '../../connectors/manager.js';
 import { isValidToolFunctionName, sanitizeConnectorToolName } from '../../connectors/tool-names.js';
+import type { FetchLike } from '../../kernel/providers/types.js';
 import type { ToolExecutionResult } from '../../kernel/tools/result.js';
 import type { HostDatabase } from '../../storage/db.js';
 import {
@@ -8,6 +10,7 @@ import {
   toggleAgyCaffeinate,
   type AgyRuntimeContext,
 } from '../agy-remote.js';
+import { executeDeclarativeHttpHandler } from '../declarative-http.js';
 import { executeDeclarativeScheduleHandler } from '../declarative-schedule.js';
 import { executeDeclarativeStateHandler } from '../declarative-state.js';
 import type { PluginStateStore } from '../state-store.js';
@@ -119,6 +122,8 @@ interface ToolDispatchHost {
   stateStore: PluginStateStore;
   triggers?: PluginTriggerEngine;
   agyRuntime?: AgyRuntimeContext;
+  connectors?: ConnectorsManager;
+  fetchImpl: FetchLike;
   findEnabledTool(toolName: string): ReturnType<typeof findEnabledTool>;
   fireWebhook: FireWebhook;
   executeAgyExtendedTool(plugin: InstalledPluginRecord): Promise<ToolExecutionResult>;
@@ -131,6 +136,7 @@ export async function dispatchTool(
   userId: string,
   toolName: string,
   args: Record<string, unknown>,
+  signal?: AbortSignal,
 ): Promise<ToolExecutionResult> {
   if (toolName === 'plugin_platform_triggers' && host.triggers) {
     return host.triggers.executePlatformTool(agentId, userId, args);
@@ -230,6 +236,18 @@ export async function dispatchTool(
 
   if (match.tool.handler) {
     const h = match.tool.handler;
+    if (h.op === 'http.request') {
+      return await executeDeclarativeHttpHandler({
+        db: host.db,
+        connectors: host.connectors,
+        fetchImpl: host.fetchImpl,
+        plugin: match.plugin,
+        handler: h,
+        args,
+        userId,
+        signal,
+      });
+    }
     const res =
       h.op.startsWith('schedule.')
         ? executeDeclarativeScheduleHandler({

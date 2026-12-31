@@ -250,8 +250,12 @@ export class AgentKernel {
         return [];
       }
     };
+    const pluginEngine = getPluginEngine(db);
+    if (connectors) {
+      pluginEngine.attachConnectorsManager(connectors);
+    }
     this.memoryManager = new MemoryRuntimeManager({
-      db, bus, pluginEngine: getPluginEngine(db), connectorsManager: connectors, getVaultPlaintexts, fetchImpl,
+      db, bus, pluginEngine, connectorsManager: connectors, getVaultPlaintexts, fetchImpl,
     });
     this.memoryExtractor = new MemoryExtractionController({
       db, bus, memoryEngine: this.memoryEngine, memoryManager: this.memoryManager, getVaultPlaintexts, fetchImpl,

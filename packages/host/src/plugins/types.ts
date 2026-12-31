@@ -1,5 +1,9 @@
 import { badRequest } from '../util/http.js';
-import { validateDeclarativeHttpActions } from '../connectors/http-actions.js';
+import {
+  MAX_HTTP_ACTION_PARAMETERS_BYTES,
+  validateDeclarativeHttpActions,
+  validateHttpRequestFields,
+} from '../connectors/http-actions.js';
 
 export interface I18nText {
   zh: string;
@@ -173,6 +177,13 @@ export type PluginDeclarativeScheduleOp =
   | 'schedule.update'
   | 'schedule.cancel';
 
+export type PluginDeclarativeHttpOp = 'http.request';
+
+export type PluginDeclarativeOp =
+  | PluginDeclarativeStateOp
+  | PluginDeclarativeScheduleOp
+  | PluginDeclarativeHttpOp;
+
 export interface PluginDeclarativeStateHandler {
   op: PluginDeclarativeStateOp;
   key?: string;
@@ -193,9 +204,26 @@ export interface PluginDeclarativeScheduleHandler {
   autoRegisterTrigger?: boolean;
 }
 
+export interface PluginDeclarativeHttpHandler {
+  op: PluginDeclarativeHttpOp;
+  connector?: string;
+  method: 'GET' | 'POST' | 'PUT' | 'PATCH' | 'DELETE';
+  urlTemplate: string;
+  headers?: Record<string, string>;
+  queryParams?: Record<string, string>;
+  bodyTemplate?: unknown;
+  authPlacement?: 'bearer' | 'header' | 'query' | 'none';
+  authHeaderName?: string;
+  authPrefix?: string;
+  resultsPath?: string;
+  fields?: string[];
+  readOnlyHint?: boolean;
+}
+
 export type PluginDeclarativeHandler =
   | PluginDeclarativeStateHandler
-  | PluginDeclarativeScheduleHandler;
+  | PluginDeclarativeScheduleHandler
+  | PluginDeclarativeHttpHandler;
 
 export interface PluginActionDef {
   id: string;
@@ -626,11 +654,51 @@ const VALID_SCHEDULE_OPS = new Set<PluginDeclarativeScheduleOp>([
   'schedule.cancel',
 ]);
 
+const VALID_HTTP_OPS = new Set<PluginDeclarativeHttpOp>(['http.request']);
+
+const KNOWN_HTTP_HANDLER_FIELDS = new Set([
+  'op',
+  'connector',
+  'method',
+  'urlTemplate',
+  'headers',
+  'queryParams',
+  'bodyTemplate',
+  'authPlacement',
+  'authHeaderName',
+  'authPrefix',
+  'resultsPath',
+  'fields',
+  'readOnlyHint',
+]);
+
 const READ_DECLARATIVE_OPS = new Set<string>(['state.get', 'state.list', 'schedule.list']);
 
 function parseDeclarativeHandler(raw: unknown, label: string): PluginDeclarativeHandler {
   const hObj = asObject(raw, label);
   const opRaw = requireNonEmptyString(hObj.op, `${label}.op`, 40);
+  if (VALID_HTTP_OPS.has(opRaw as PluginDeclarativeHttpOp)) {
+    const unknownFields = Object.keys(hObj).filter((k) => !KNOWN_HTTP_HANDLER_FIELDS.has(k));
+    if (unknownFields.length > 0) {
+      console.warn(
+        `[${label}] Ignoring unknown http.request handler field(s): ${unknownFields.join(', ')}`,
+      );
+    }
+    let connector: string | undefined;
+    if (hObj.connector !== undefined && hObj.connector !== null) {
+      const cid = requireNonEmptyString(hObj.connector, `${label}.connector`, 64).toLowerCase();
+      if (!/^[a-z0-9][a-z0-9._-]{1,63}$/.test(cid)) {
+        throw badRequest(`${label}.connector invalid: ${cid}`);
+      }
+      connector = cid;
+    }
+    const core = validateHttpRequestFields(hObj, label);
+    return {
+      op: opRaw as PluginDeclarativeHttpOp,
+      ...(connector !== undefined ? { connector } : {}),
+      ...core,
+    };
+  }
   if (VALID_SCHEDULE_OPS.has(opRaw as PluginDeclarativeScheduleOp)) {
     const out: PluginDeclarativeScheduleHandler = { op: opRaw as PluginDeclarativeScheduleOp };
     for (const k of ['nameField', 'cronField', 'runAtField', 'dueAtField', 'timeZoneField', 'idField'] as const) {
@@ -1116,14 +1184,34 @@ export function validatePluginManifest(raw: unknown, opts: { allowBuiltinId?: bo
           : tObj.inputSchema !== undefined
             ? asObject(tObj.inputSchema, `manifest.tools[${idx}].inputSchema`)
             : { type: 'object', properties: {} };
+      let serializedParams: string | undefined;
+      try {
+        serializedParams = JSON.stringify(parameters);
+      } catch {
+        throw badRequest(`manifest.tools[${idx}].parameters must be JSON-serializable`);
+      }
+      if (!serializedParams || Buffer.byteLength(serializedParams, 'utf8') > MAX_HTTP_ACTION_PARAMETERS_BYTES) {
+        throw badRequest(
+          `manifest.tools[${idx}].parameters exceeds ${MAX_HTTP_ACTION_PARAMETERS_BYTES} byte limit`,
+        );
+      }
+      if (tObj.readOnlyHint !== undefined && typeof tObj.readOnlyHint !== 'boolean') {
+        throw badRequest(`manifest.tools[${idx}].readOnlyHint must be a boolean`);
+      }
       const handler =
         tObj.handler !== undefined
           ? parseDeclarativeHandler(tObj.handler, `manifest.tools[${idx}].handler`)
           : undefined;
       const resolvedReadOnlyHint = handler
-        ? READ_DECLARATIVE_OPS.has(handler.op)
-          ? (typeof tObj.readOnlyHint === 'boolean' ? tObj.readOnlyHint : true)
-          : false
+        ? handler.op === 'http.request'
+          ? typeof tObj.readOnlyHint === 'boolean'
+            ? tObj.readOnlyHint
+            : typeof handler.readOnlyHint === 'boolean'
+              ? handler.readOnlyHint
+              : handler.method === 'GET'
+          : READ_DECLARATIVE_OPS.has(handler.op)
+            ? (typeof tObj.readOnlyHint === 'boolean' ? tObj.readOnlyHint : true)
+            : false
         : typeof tObj.readOnlyHint === 'boolean'
           ? tObj.readOnlyHint
           : undefined;
@@ -1508,6 +1596,48 @@ export function validatePluginManifest(raw: unknown, opts: { allowBuiltinId?: bo
         ...(endpointsObj.syncTurn !== undefined ? { syncTurn: parseEndpoint(endpointsObj.syncTurn, 'syncTurn') } : {}),
       },
     };
+  }
+
+  // Backward compatibility: convert connectors[].httpActions into tools[].handler.op = 'http.request'
+  if (connectors?.some((c) => c.httpActions && Object.keys(c.httpActions).length > 0)) {
+    const existingToolNames = new Set((tools ?? []).map((t) => t.name));
+    const convertedTools: PluginToolDef[] = [];
+    for (const conn of connectors) {
+      if (!conn.httpActions) continue;
+      const entries = Object.entries(conn.httpActions);
+      if (entries.length === 0) continue;
+      console.warn(
+        `[plugin-manifest:${id}] connectors[].httpActions on "${conn.id}" is deprecated; migrate to tools[].handler.op="http.request"`,
+      );
+      for (const [actionName, act] of entries) {
+        if (existingToolNames.has(actionName)) continue;
+        existingToolNames.add(actionName);
+        convertedTools.push({
+          name: actionName,
+          description: act.description ?? actionName,
+          parameters: act.parameters ?? { type: 'object', properties: {} },
+          readOnlyHint: act.readOnlyHint ?? act.method === 'GET',
+          handler: {
+            op: 'http.request',
+            connector: conn.id,
+            method: act.method,
+            urlTemplate: act.urlTemplate,
+            ...(act.headers ? { headers: act.headers } : {}),
+            ...(act.queryParams ? { queryParams: act.queryParams } : {}),
+            ...(act.bodyTemplate !== undefined ? { bodyTemplate: act.bodyTemplate } : {}),
+            ...(act.authPlacement ? { authPlacement: act.authPlacement } : {}),
+            ...(act.authHeaderName ? { authHeaderName: act.authHeaderName } : {}),
+            ...(act.authPrefix !== undefined ? { authPrefix: act.authPrefix } : {}),
+            ...(act.resultsPath ? { resultsPath: act.resultsPath } : {}),
+            ...(act.fields ? { fields: act.fields } : {}),
+            ...(act.readOnlyHint !== undefined ? { readOnlyHint: act.readOnlyHint } : {}),
+          },
+        });
+      }
+    }
+    if (convertedTools.length > 0) {
+      tools = [...(tools ?? []), ...convertedTools];
+    }
   }
 
   return {
