@@ -1484,7 +1484,7 @@ private final class ChatScreenController {
                     let mime = resolvedType?.preferredMIMEType ?? picked.mimeType
                     let prefix = mime.hasPrefix("video/") ? "video" : "photo"
                     let name = "\(prefix)-\(UUID().uuidString.prefix(6)).\(ext)"
-                    vm.addAttachment(data: picked.data, filename: name, mimeType: mime)
+                    vm.addAttachment(fileURL: picked.fileURL, filename: name, mimeType: mime, copyToTemp: false)
                 } else if let data = try? await item.loadTransferable(type: Data.self) {
                     let resolvedType = item.supportedContentTypes.first
                     let ext = resolvedType?.preferredFilenameExtension ?? "jpg"
@@ -1559,7 +1559,8 @@ private final class ChatScreenController {
             let committedPath = try await session.http.uploadAttachmentChunked(
                 agentId: target.id,
                 filename: filename,
-                data: data
+                data: data,
+                useBinaryFastPath: true
             )
             _ = try await session.http.sendPrompt(
                 agentId: target.id,
@@ -1595,10 +1596,8 @@ private final class ChatScreenController {
         for url in urls {
             let secured = url.startAccessingSecurityScopedResource()
             defer { if secured { url.stopAccessingSecurityScopedResource() } }
-            if let data = try? Data(contentsOf: url) {
-                let mime = mimeTypeForFilename(url.lastPathComponent)
-                vm.addAttachment(data: data, filename: url.lastPathComponent, mimeType: mime)
-            }
+            let mime = mimeTypeForFilename(url.lastPathComponent)
+            vm.addAttachment(fileURL: url, filename: url.lastPathComponent, mimeType: mime, copyToTemp: true)
         }
     }
 
@@ -4129,19 +4128,10 @@ private struct ChatMessageOverlayHostView: View {
                         onSaveMedia: {
                             Task {
                                 if isVideo {
-                                    guard let spec = await resolveAttachmentStreamRequest(att: mediaAtt, agentId: controller.agentId, http: session.http, download: true) else {
+                                    guard let dest = await downloadAttachmentVideoToFile(att: mediaAtt, agentId: controller.agentId, http: session.http) else {
                                         session.showToast(L10n.t("无法下载视频", "Unable to download video"))
                                         return
                                     }
-                                    var req = URLRequest(url: spec.url)
-                                    spec.headers.forEach { req.setValue($1, forHTTPHeaderField: $0) }
-                                    guard let (data, _) = try? await URLSession.shared.data(for: req), !data.isEmpty else {
-                                        session.showToast(L10n.t("保存失败", "Failed to save"))
-                                        return
-                                    }
-                                    let safeName = mediaAtt.name.replacingOccurrences(of: "/", with: "_")
-                                    let dest = FileManager.default.temporaryDirectory.appendingPathComponent("vid_\(abs((mediaAtt.path ?? safeName).hashValue))_\(safeName)")
-                                    try? data.write(to: dest)
                                     let auth = await PHPhotoLibrary.requestAuthorization(for: .addOnly)
                                     guard auth == .authorized || auth == .limited else {
                                         session.showToast(L10n.t("请允许访问相册", "Photos permission required"))
@@ -4185,15 +4175,8 @@ private struct ChatMessageOverlayHostView: View {
                             Task {
                                 var items: [Any] = []
                                 if isVideo {
-                                    if let spec = await resolveAttachmentStreamRequest(att: mediaAtt, agentId: controller.agentId, http: session.http, download: true) {
-                                        var req = URLRequest(url: spec.url)
-                                        spec.headers.forEach { req.setValue($1, forHTTPHeaderField: $0) }
-                                        if let (data, _) = try? await URLSession.shared.data(for: req), !data.isEmpty {
-                                            let safeName = mediaAtt.name.replacingOccurrences(of: "/", with: "_")
-                                            let dest = FileManager.default.temporaryDirectory.appendingPathComponent("share_\(abs((mediaAtt.path ?? safeName).hashValue))_\(safeName)")
-                                            try? data.write(to: dest)
-                                            items.append(dest)
-                                        }
+                                    if let dest = await downloadAttachmentVideoToFile(att: mediaAtt, agentId: controller.agentId, http: session.http) {
+                                        items.append(dest)
                                     }
                                 } else if let img = await loadLightboxAttachmentImage(att: mediaAtt, agentId: controller.agentId, http: session.http)
                                     ?? ChatAttachmentImageCache.shared.bestImage(agentId: controller.agentId, attachment: mediaAtt) {
@@ -11797,28 +11780,41 @@ private struct AgentCommChip: View {
 }
 
 private struct PickedMediaTransferable: Transferable {
-    let data: Data
+    let fileURL: URL
     let filenameExtension: String
     let mimeType: String
 
+    private static func copyToTempFile(_ received: ReceivedTransferredFile, ext: String) throws -> URL {
+        let dest = FileManager.default.temporaryDirectory
+            .appendingPathComponent("picked-\(UUID().uuidString).\(ext)")
+        try FileManager.default.copyItem(at: received.file, to: dest)
+        return dest
+    }
+
     static var transferRepresentation: some TransferRepresentation {
-        DataRepresentation(importedContentType: .movie) { data in
-            PickedMediaTransferable(data: data, filenameExtension: "mp4", mimeType: "video/mp4")
+        FileRepresentation(importedContentType: .movie) { received in
+            let url = try copyToTempFile(received, ext: "mp4")
+            return PickedMediaTransferable(fileURL: url, filenameExtension: "mp4", mimeType: "video/mp4")
         }
-        DataRepresentation(importedContentType: .mpeg4Movie) { data in
-            PickedMediaTransferable(data: data, filenameExtension: "mp4", mimeType: "video/mp4")
+        FileRepresentation(importedContentType: .mpeg4Movie) { received in
+            let url = try copyToTempFile(received, ext: "mp4")
+            return PickedMediaTransferable(fileURL: url, filenameExtension: "mp4", mimeType: "video/mp4")
         }
-        DataRepresentation(importedContentType: .quickTimeMovie) { data in
-            PickedMediaTransferable(data: data, filenameExtension: "mov", mimeType: "video/quicktime")
+        FileRepresentation(importedContentType: .quickTimeMovie) { received in
+            let url = try copyToTempFile(received, ext: "mov")
+            return PickedMediaTransferable(fileURL: url, filenameExtension: "mov", mimeType: "video/quicktime")
         }
-        DataRepresentation(importedContentType: .png) { data in
-            PickedMediaTransferable(data: data, filenameExtension: "png", mimeType: "image/png")
+        FileRepresentation(importedContentType: .png) { received in
+            let url = try copyToTempFile(received, ext: "png")
+            return PickedMediaTransferable(fileURL: url, filenameExtension: "png", mimeType: "image/png")
         }
-        DataRepresentation(importedContentType: .gif) { data in
-            PickedMediaTransferable(data: data, filenameExtension: "gif", mimeType: "image/gif")
+        FileRepresentation(importedContentType: .gif) { received in
+            let url = try copyToTempFile(received, ext: "gif")
+            return PickedMediaTransferable(fileURL: url, filenameExtension: "gif", mimeType: "image/gif")
         }
-        DataRepresentation(importedContentType: .image) { data in
-            PickedMediaTransferable(data: data, filenameExtension: "jpg", mimeType: "image/jpeg")
+        FileRepresentation(importedContentType: .image) { received in
+            let url = try copyToTempFile(received, ext: "jpg")
+            return PickedMediaTransferable(fileURL: url, filenameExtension: "jpg", mimeType: "image/jpeg")
         }
     }
 }
@@ -13082,26 +13078,40 @@ private func loadLightboxAttachmentImage(
     if let cachedFull = ChatAttachmentImageCache.shared.fullImage(agentId: agentId, attachment: att) {
         return cachedFull
     }
-    if let urlStr = att.dataUrl, let img = DataURLImageDecoder.decode(urlStr) {
-        ChatAttachmentImageCache.shared.storeFull(img, agentId: agentId, attachment: att)
-        return img
+    if let diskFull = await ChatAttachmentImageCache.shared.loadFullImage(agentId: agentId, attachment: att) {
+        return diskFull
+    }
+    if let urlStr = att.dataUrl {
+        let decoded = await Task.detached(priority: .utility) {
+            DataURLImageDecoder.decode(urlStr)
+        }.value
+        if let img = decoded {
+            ChatAttachmentImageCache.shared.storeFull(img, agentId: agentId, attachment: att)
+            return img
+        }
     }
     let hostKey = await http.currentHostCacheKey()
     if let path = att.path, !path.isEmpty {
         let fullDiskKey = MediaDiskCache.stableKey(hostKey: hostKey, agentId: agentId, path: path, variant: "full")
-        if let diskData = MediaDiskCache.shared.readImageData(forKey: fullDiskKey),
-           let diskImg = UIImage(data: diskData) {
+        let diskImg = await Task.detached(priority: .utility) { () -> UIImage? in
+            guard let diskData = MediaDiskCache.shared.readImageData(forKey: fullDiskKey) else { return nil }
+            return ChatAttachmentImageCache.decodeDownsampled(data: diskData, maxPixelSize: 4096)
+        }.value
+        if let diskImg {
             ChatAttachmentImageCache.shared.storeFull(diskImg, agentId: agentId, attachment: att)
             return diskImg
         }
     }
     if let spec = await resolveAttachmentStreamRequest(att: att, agentId: agentId, http: http) {
-        if let loaded = await ProgressiveImageLoader.load(url: spec.url, headers: spec.headers, maxPixelSize: 4096) {
-            let img = UIImage(data: loaded.rawData) ?? loaded.image
+        if let loaded = await ProgressiveImageLoader.load(url: spec.url, headers: spec.headers, maxPixelSize: 4096, http: http) {
+            let img = loaded.image
             ChatAttachmentImageCache.shared.storeFull(img, agentId: agentId, attachment: att, rawData: loaded.rawData)
             if let path = att.path, !path.isEmpty {
                 let fullDiskKey = MediaDiskCache.stableKey(hostKey: hostKey, agentId: agentId, path: path, variant: "full")
-                MediaDiskCache.shared.writeImageData(loaded.rawData, forKey: fullDiskKey)
+                let rawData = loaded.rawData
+                DispatchQueue.global(qos: .utility).async {
+                    MediaDiskCache.shared.writeImageData(rawData, forKey: fullDiskKey)
+                }
             }
             return img
         }
@@ -13115,18 +13125,27 @@ private func loadLightboxAttachmentImage(
             candidates.append(fileUrl.path)
         }
         for candidate in candidates {
-            if let dataUrl = try? await http.readAttachmentImage(path: candidate, agentId: agentId),
-               let img = DataURLImageDecoder.decode(dataUrl) {
-                ChatAttachmentImageCache.shared.storeFull(img, agentId: agentId, attachment: att)
-                let fullDiskKey = MediaDiskCache.stableKey(hostKey: hostKey, agentId: agentId, path: path, variant: "full")
-                if let jpeg = img.jpegData(compressionQuality: 0.92) {
-                    MediaDiskCache.shared.writeImageData(jpeg, forKey: fullDiskKey)
+            if let dataUrl = try? await http.readAttachmentImage(path: candidate, agentId: agentId) {
+                let decoded = await Task.detached(priority: .utility) {
+                    DataURLImageDecoder.decode(dataUrl)
+                }.value
+                if let img = decoded {
+                    ChatAttachmentImageCache.shared.storeFull(img, agentId: agentId, attachment: att)
+                    let fullDiskKey = MediaDiskCache.stableKey(hostKey: hostKey, agentId: agentId, path: path, variant: "full")
+                    DispatchQueue.global(qos: .utility).async {
+                        if let jpeg = img.jpegData(compressionQuality: 0.92) {
+                            MediaDiskCache.shared.writeImageData(jpeg, forKey: fullDiskKey)
+                        }
+                    }
+                    return img
                 }
-                return img
             }
         }
     }
-    return ChatAttachmentImageCache.shared.bestImage(agentId: agentId, attachment: att)
+    if let memBest = ChatAttachmentImageCache.shared.bestImage(agentId: agentId, attachment: att) {
+        return memBest
+    }
+    return await ChatAttachmentImageCache.shared.loadBestImage(agentId: agentId, attachment: att)
 }
 
 private struct MediaCaptionBelowView: View {
@@ -13459,7 +13478,13 @@ private struct ImageFanPile: View {
                             if let cached = ChatAttachmentImageCache.shared.bestImage(agentId: agentId, attachment: att) {
                                 onOpenImage(att, cached)
                             } else {
-                                showStackGrid = true
+                                Task {
+                                    if let diskBest = await ChatAttachmentImageCache.shared.loadBestImage(agentId: agentId, attachment: att) {
+                                        onOpenImage(att, diskBest)
+                                    } else {
+                                        showStackGrid = true
+                                    }
+                                }
                             }
                         }
                     )
@@ -14223,20 +14248,10 @@ private struct FullscreenVideoPlayerView: View {
     }
 
     private func downloadVideoFile(spec: (url: URL, headers: [String: String])) async -> URL? {
-        let safeName = att.name.replacingOccurrences(of: "/", with: "_")
-        let dest = FileManager.default.temporaryDirectory.appendingPathComponent("vid_\(abs((att.path ?? safeName).hashValue))_\(safeName)")
-        if FileManager.default.fileExists(atPath: dest.path) {
-            return dest
+        if spec.url.isFileURL {
+            return spec.url
         }
-        var req = URLRequest(url: spec.url)
-        spec.headers.forEach { req.setValue($1, forHTTPHeaderField: $0) }
-        if let (data, resp) = try? await URLSession.shared.data(for: req),
-           let httpResp = resp as? HTTPURLResponse,
-           (200...299).contains(httpResp.statusCode) {
-            try? data.write(to: dest)
-            return dest
-        }
-        return nil
+        return await downloadAttachmentVideoToFile(att: att, agentId: agentId, http: http, resolvedSpec: spec)
     }
 
     nonisolated private static func performSaveVideoToPhotos(fileURL: URL) async throws {
@@ -14278,6 +14293,55 @@ private struct FullscreenVideoPlayerView: View {
             statusMessage = L10n.t("保存失败", "Failed to save")
         }
     }
+}
+
+@MainActor
+private func downloadAttachmentVideoToFile(
+    att: AttachmentRef,
+    agentId: String,
+    http: RokBotHTTPClient,
+    resolvedSpec: (url: URL, headers: [String: String])? = nil
+) async -> URL? {
+    let hostKey = await http.currentHostCacheKey()
+    let rawExt = (att.name as NSString).pathExtension.lowercased()
+    let ext = ["mp4", "m4v", "mov", "webm", "mkv", "avi"].contains(rawExt) ? rawExt : "mp4"
+    if let rawPath = att.path, !rawPath.isEmpty {
+        let videoCacheKey = MediaDiskCache.stableKey(hostKey: hostKey, agentId: agentId, path: rawPath, variant: "video")
+        if let completed = MediaDiskCache.shared.completedVideoFileURL(forKey: videoCacheKey, fileExtension: ext) {
+            return completed
+        }
+    }
+    let safeName = att.name.replacingOccurrences(of: "/", with: "_")
+    let sizePart = att.sizeBytes.map(String.init) ?? ""
+    let digest = MediaDiskCache.sha256Hex("vid|\(hostKey)|\(agentId)|\(MediaDiskCache.normalizePath(att.path ?? safeName))|\(sizePart)")
+    let dest = FileManager.default.temporaryDirectory.appendingPathComponent("vid_\(digest.prefix(20))_\(safeName)")
+    if FileManager.default.fileExists(atPath: dest.path) {
+        return dest
+    }
+    let spec: (url: URL, headers: [String: String])?
+    if let resolvedSpec {
+        spec = resolvedSpec
+    } else {
+        spec = await resolveAttachmentStreamRequest(att: att, agentId: agentId, http: http, download: true)
+    }
+    if let spec {
+        if spec.url.isFileURL {
+            return spec.url
+        }
+        if let res = try? await http.downloadURLToTempFile(url: spec.url, headers: spec.headers, destinationURL: dest, timeout: 120),
+           (200...299).contains(res.statusCode) {
+            return res.url
+        }
+    }
+    if let rawPath = att.path, !rawPath.isEmpty {
+        return try? await http.downloadAttachmentToTempFile(
+            agentId: agentId,
+            path: rawPath,
+            filenameHint: safeName,
+            sizeBytes: att.sizeBytes
+        )
+    }
+    return nil
 }
 
 private struct PlayerLayerView: UIViewRepresentable {
@@ -14536,9 +14600,10 @@ private final class ChatAttachmentImageCache: @unchecked Sendable {
         return knownDimensions[key]
     }
 
-    static func canonicalKey(agentId: String, attachment: AttachmentRef) -> String {
+    static func canonicalKey(agentId: String, attachment: AttachmentRef, hostKey: String = "default") -> String {
+        let sizePart = attachment.sizeBytes.map(String.init) ?? ""
         if let path = attachment.path, !path.isEmpty {
-            return "\(agentId)|\(path)"
+            return "\(hostKey)|\(agentId)|\(path)|\(sizePart)"
         }
         return "inline|\(attachment.name)|\(attachment.dataUrl?.count ?? 0)"
     }
@@ -14565,7 +14630,7 @@ private final class ChatAttachmentImageCache: @unchecked Sendable {
         if let mem = cache.object(forKey: key as NSString) {
             return mem
         }
-        let img = await Task.detached(priority: .userInitiated) { () -> UIImage? in
+        let img = await Task.detached(priority: .utility) { () -> UIImage? in
             guard let data = MediaDiskCache.shared.readImageData(forKey: key) else { return nil }
             return Self.decodeDownsampled(data: data, maxPixelSize: maxPixelSize)
         }.value
@@ -14581,7 +14646,7 @@ private final class ChatAttachmentImageCache: @unchecked Sendable {
         if let hit = fullCache.object(forKey: key as NSString) ?? bestCache.object(forKey: key as NSString) {
             return hit
         }
-        let img = await Task.detached(priority: .userInitiated) { () -> UIImage? in
+        let img = await Task.detached(priority: .utility) { () -> UIImage? in
             guard let data = MediaDiskCache.shared.readImageData(forKey: "best|\(key)") else { return nil }
             return Self.decodeDownsampled(data: data, maxPixelSize: maxPixelSize)
         }.value
@@ -14592,16 +14657,26 @@ private final class ChatAttachmentImageCache: @unchecked Sendable {
         return img
     }
 
+    func loadFullImage(agentId: String, attachment: AttachmentRef, maxPixelSize: CGFloat = 4096) async -> UIImage? {
+        let key = Self.canonicalKey(agentId: agentId, attachment: attachment)
+        if let hit = fullCache.object(forKey: key as NSString) {
+            return hit
+        }
+        let img = await Task.detached(priority: .utility) { () -> UIImage? in
+            guard let data = MediaDiskCache.shared.readImageData(forKey: "full|\(key)") else { return nil }
+            return Self.decodeDownsampled(data: data, maxPixelSize: maxPixelSize)
+        }.value
+        if let img {
+            let cost = Self.pixelCost(img)
+            fullCache.setObject(img, forKey: key as NSString, cost: cost)
+            bestCache.setObject(img, forKey: key as NSString, cost: cost)
+            recordDimensions(of: img, forKey: key)
+        }
+        return img
+    }
+
     func image(forKey key: String) -> UIImage? {
-        if let mem = cache.object(forKey: key as NSString) {
-            return mem
-        }
-        if let data = MediaDiskCache.shared.readImageData(forKey: key),
-           let img = UIImage(data: data) {
-            cache.setObject(img, forKey: key as NSString, cost: Self.pixelCost(img))
-            return img
-        }
-        return nil
+        cache.object(forKey: key as NSString)
     }
 
     func store(_ image: UIImage, forKey key: String, rawData: Data? = nil) {
@@ -14616,28 +14691,12 @@ private final class ChatAttachmentImageCache: @unchecked Sendable {
 
     func bestImage(agentId: String, attachment: AttachmentRef) -> UIImage? {
         let key = Self.canonicalKey(agentId: agentId, attachment: attachment)
-        if let hit = fullCache.object(forKey: key as NSString) ?? bestCache.object(forKey: key as NSString) {
-            return hit
-        }
-        if let data = MediaDiskCache.shared.readImageData(forKey: "best|\(key)"),
-           let img = UIImage(data: data) {
-            bestCache.setObject(img, forKey: key as NSString, cost: Self.pixelCost(img))
-            return img
-        }
-        return nil
+        return fullCache.object(forKey: key as NSString) ?? bestCache.object(forKey: key as NSString)
     }
 
     func fullImage(agentId: String, attachment: AttachmentRef) -> UIImage? {
         let key = Self.canonicalKey(agentId: agentId, attachment: attachment)
-        if let hit = fullCache.object(forKey: key as NSString) {
-            return hit
-        }
-        if let data = MediaDiskCache.shared.readImageData(forKey: "full|\(key)"),
-           let img = UIImage(data: data) {
-            fullCache.setObject(img, forKey: key as NSString, cost: Self.pixelCost(img))
-            return img
-        }
-        return nil
+        return fullCache.object(forKey: key as NSString)
     }
 
     func storeBest(_ image: UIImage, agentId: String, attachment: AttachmentRef, rawData: Data? = nil) {
@@ -14726,8 +14785,10 @@ private struct RemoteAttachmentImage: View {
     }
 
     private var cacheKey: String {
+        let hostKey = http.currentHostCacheKeySync()
+        let sizePart = att.sizeBytes.map(String.init) ?? ""
         if let path = att.path, !path.isEmpty {
-            return "\(agentId)|\(path)|\(Int(maxSize ?? 960))"
+            return "\(hostKey)|\(agentId)|\(path)|\(sizePart)|\(Int(maxSize ?? 960))"
         }
         return "inline|\(att.name)|\(att.dataUrl?.count ?? 0)"
     }
@@ -14830,6 +14891,7 @@ private struct RemoteAttachmentImage: View {
                     url: spec.url,
                     headers: spec.headers,
                     maxPixelSize: decodePx,
+                    http: http,
                     onProgressiveUpdate: nil
                 )
                 if let loaded {

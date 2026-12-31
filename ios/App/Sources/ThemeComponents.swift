@@ -513,7 +513,8 @@ struct AgentAvatarView: View {
             }
             await ChatScrollActivityMonitor.shared.waitUntilScrollSettles(settleNs: 90_000_000)
             guard !Task.isCancelled else { return }
-            let diskKey = "avatar:\(key)"
+            let hostKey = await http.currentHostCacheKey()
+            let diskKey = "avatar:\(hostKey):\(key)"
             let maxPx = max(64, size * 3)
             if let (diskImg, byteCount) = await Task.detached(priority: .userInitiated, operation: { () -> (UIImage, Int)? in
                 guard let diskData = MediaDiskCache.shared.readImageData(forKey: diskKey),
@@ -1356,43 +1357,12 @@ func resolveAttachmentStreamRequest(
     download: Bool = false,
     maxWidth: Int? = nil
 ) async -> (url: URL, headers: [String: String])? {
-    guard let path = att.path, !path.isEmpty else { return nil }
-    let token = await http.currentToken()
-    var headers: [String: String] = [:]
-    if let token, !token.isEmpty {
-        headers["Authorization"] = "Bearer \(token)"
-    }
-    if path.hasPrefix("http://") || path.hasPrefix("https://"), let direct = URL(string: path) {
-        return (direct, headers)
-    }
-    let kind = TranscriptNormaliser.inferAttachmentKind(mime: att.mimeType, filename: att.name)
-    if !download && kind == "audio",
-       let ticketed = try? await http.issueAudioStreamTicket(path: path, agentId: agentId) {
-        return (ticketed.url, [:])
-    }
-    let streamSupported = await http.supportsAttachmentStream(agentId: agentId, path: path)
-    if !streamSupported {
-        // For video playback, let StreamingMediaResourceLoader stream via readAttachmentChunk RPC
-        // instead of blocking on a full download.
-        if !download && kind == "video" {
-            return nil
-        }
-        if let localFile = try? await http.downloadAttachmentToTempFile(
-            agentId: agentId,
-            path: path,
-            filenameHint: att.name
-        ) {
-            return (localFile, [:])
-        }
-        return nil
-    }
-    guard let url = await http.attachmentStreamURL(
+    await http.resolveAttachmentStreamRequest(
+        att: att,
         agentId: agentId,
-        path: path,
         download: download,
         maxWidth: maxWidth
-    ) else { return nil }
-    return (url, headers)
+    )
 }
 
 func makeStreamingAVPlayer(url: URL, headers: [String: String]) -> AVPlayer {
@@ -1406,18 +1376,37 @@ enum ProgressiveImageLoader {
         url: URL,
         headers: [String: String],
         maxPixelSize: CGFloat,
+        http: RokBotHTTPClient? = nil,
         onProgressiveUpdate: (@MainActor (UIImage) -> Void)? = nil
     ) async -> (image: UIImage, rawData: Data)? {
-        var req = URLRequest(url: url, timeoutInterval: 25)
-        headers.forEach { req.setValue($1, forHTTPHeaderField: $0) }
-        guard let (data, response) = try? await URLSession.shared.data(for: req) else {
-            return nil
+        let fm = FileManager.default
+        let tempFile = fm.temporaryDirectory.appendingPathComponent("rokbot_img_\(UUID().uuidString).tmp")
+        defer { try? fm.removeItem(at: tempFile) }
+
+        if let http {
+            guard let res = try? await http.downloadURLToTempFile(
+                url: url,
+                headers: headers,
+                destinationURL: tempFile,
+                timeout: 25
+            ), (200...299).contains(res.statusCode) else {
+                return nil
+            }
+        } else {
+            var req = URLRequest(url: url, timeoutInterval: 25)
+            headers.forEach { req.setValue($1, forHTTPHeaderField: $0) }
+            guard let (data, response) = try? await URLSession.shared.data(for: req) else {
+                return nil
+            }
+            if let httpResp = response as? HTTPURLResponse, !(200...299).contains(httpResp.statusCode) {
+                return nil
+            }
+            guard !data.isEmpty else { return nil }
+            try? data.write(to: tempFile, options: .atomic)
         }
-        if let httpResp = response as? HTTPURLResponse, !(200...299).contains(httpResp.statusCode) {
-            return nil
-        }
-        guard !data.isEmpty, !Task.isCancelled else { return nil }
-        let image = await Task.detached(priority: .utility) { () -> UIImage? in
+
+        guard !Task.isCancelled else { return nil }
+        let result = await Task.detached(priority: .utility) { () -> (UIImage, Data)? in
             let sourceOpts: [CFString: Any] = [kCGImageSourceShouldCache: false]
             let thumbOpts: [CFString: Any] = [
                 kCGImageSourceCreateThumbnailFromImageAlways: true,
@@ -1425,14 +1414,22 @@ enum ProgressiveImageLoader {
                 kCGImageSourceCreateThumbnailWithTransform: true,
                 kCGImageSourceThumbnailMaxPixelSize: maxPixelSize,
             ]
-            if let source = CGImageSourceCreateWithData(data as CFData, sourceOpts as CFDictionary),
+            let image: UIImage?
+            if let source = CGImageSourceCreateWithURL(tempFile as CFURL, sourceOpts as CFDictionary),
                let cg = CGImageSourceCreateThumbnailAtIndex(source, 0, thumbOpts as CFDictionary) {
-                return UIImage(cgImage: cg)
+                image = UIImage(cgImage: cg)
+            } else {
+                image = UIImage(contentsOfFile: tempFile.path)
             }
-            return UIImage(data: data)
+            guard let image,
+                  let rawData = try? Data(contentsOf: tempFile, options: .mappedIfSafe),
+                  !rawData.isEmpty else {
+                return nil
+            }
+            return (image, rawData)
         }.value
-        guard let image, !Task.isCancelled else { return nil }
-        return (image, data)
+        guard let result, !Task.isCancelled else { return nil }
+        return result
     }
 }
 
@@ -1603,8 +1600,8 @@ final class StreamingMediaResourceLoader: NSObject, AVAssetResourceLoaderDelegat
                 var req = URLRequest(url: url, timeoutInterval: 15)
                 httpHeaders.forEach { req.setValue($1, forHTTPHeaderField: $0) }
                 req.setValue("bytes=0-65535", forHTTPHeaderField: "Range")
-                let (data, resp) = try await URLSession.shared.data(for: req)
-                if let httpResp = resp as? HTTPURLResponse {
+                let (data, resp) = try await http.fetchHTTPBytes(req)
+                if let httpResp = resp as HTTPURLResponse? {
                     if httpResp.statusCode == 404 || httpResp.statusCode == 405 || httpResp.statusCode == 501 {
                         markChunkFallback()
                     } else if (200...299).contains(httpResp.statusCode) {
@@ -1694,8 +1691,8 @@ final class StreamingMediaResourceLoader: NSObject, AVAssetResourceLoaderDelegat
             var req = URLRequest(url: url, timeoutInterval: 25)
             httpHeaders.forEach { req.setValue($1, forHTTPHeaderField: $0) }
             req.setValue("bytes=\(offset)-\(end)", forHTTPHeaderField: "Range")
-            let (data, resp) = try await URLSession.shared.data(for: req)
-            if let httpResp = resp as? HTTPURLResponse {
+            let (data, resp) = try await http.fetchHTTPBytes(req)
+            if let httpResp = resp as HTTPURLResponse? {
                 if httpResp.statusCode == 404 || httpResp.statusCode == 405 || httpResp.statusCode == 501 {
                     markChunkFallback()
                 } else if httpResp.statusCode == 200 {
@@ -2230,34 +2227,15 @@ struct VoiceMemoTranscriptSheet: View {
 
         do {
             let audioData: Data
-            if let dataUrl = att.dataUrl?.trimmingCharacters(in: .whitespacesAndNewlines),
-               !dataUrl.isEmpty,
-               let comma = dataUrl.firstIndex(of: ","),
-               let decoded = Data(base64Encoded: String(dataUrl[dataUrl.index(after: comma)...])) {
-                audioData = decoded
-            } else {
-                guard let spec = await resolveAttachmentStreamRequest(att: att, agentId: agentId, http: http) else {
-                    state = .gone
-                    return
-                }
-                var req = URLRequest(url: spec.url)
-                spec.headers.forEach { req.setValue($1, forHTTPHeaderField: $0) }
-                let (data, response) = try await URLSession.shared.data(for: req)
-                if let httpResp = response as? HTTPURLResponse {
-                    if httpResp.statusCode == 404 || httpResp.statusCode == 410 {
-                        state = .gone
-                        return
-                    }
-                    if !(200..<300).contains(httpResp.statusCode) {
-                        state = .failed(RokBotError.defaultMessage(for: httpResp.statusCode))
-                        return
-                    }
-                }
-                guard !data.isEmpty else {
-                    state = .gone
-                    return
-                }
+            switch await fetchAttachmentAudioForTranscription(att: att, agentId: agentId, http: http) {
+            case .data(let data):
                 audioData = data
+            case .gone:
+                state = .gone
+                return
+            case .failed(let msg):
+                state = .failed(msg)
+                return
             }
 
             let transcript = try await http.transcribeAudio(
@@ -2280,6 +2258,63 @@ struct VoiceMemoTranscriptSheet: View {
         } catch {
             state = .failed(error.localizedDescription)
         }
+    }
+}
+
+@MainActor
+private enum FetchedAudioForTranscription {
+    case data(Data)
+    case gone
+    case failed(String)
+}
+
+@MainActor
+private func fetchAttachmentAudioForTranscription(
+    att: AttachmentRef,
+    agentId: String,
+    http: RokBotHTTPClient
+) async -> FetchedAudioForTranscription {
+    if let dataUrl = att.dataUrl?.trimmingCharacters(in: .whitespacesAndNewlines),
+       !dataUrl.isEmpty,
+       let comma = dataUrl.firstIndex(of: ","),
+       let decoded = Data(base64Encoded: String(dataUrl[dataUrl.index(after: comma)...])),
+       !decoded.isEmpty {
+        return .data(decoded)
+    }
+    guard let spec = await resolveAttachmentStreamRequest(att: att, agentId: agentId, http: http) else {
+        return .gone
+    }
+    if spec.url.isFileURL {
+        guard let data = try? Data(contentsOf: spec.url, options: .mappedIfSafe), !data.isEmpty else {
+            return .gone
+        }
+        return .data(data)
+    }
+    let hostKey = await http.currentHostCacheKey()
+    let sizePart = att.sizeBytes.map(String.init) ?? ""
+    let digest = MediaDiskCache.sha256Hex("audio|\(hostKey)|\(agentId)|\(MediaDiskCache.normalizePath(att.path ?? att.name))|\(sizePart)")
+    let safeExt = (att.name as NSString).pathExtension
+    let ext = safeExt.isEmpty ? "m4a" : safeExt
+    let dest = FileManager.default.temporaryDirectory.appendingPathComponent("rokbot_aud_\(digest.prefix(20)).\(ext)")
+    do {
+        let res = try await http.downloadURLToTempFile(url: spec.url, headers: spec.headers, destinationURL: dest, timeout: 45)
+        if res.statusCode == 404 || res.statusCode == 410 {
+            return .gone
+        }
+        if !(200..<300).contains(res.statusCode) {
+            return .failed(RokBotError.defaultMessage(for: res.statusCode))
+        }
+        guard let data = try? Data(contentsOf: res.url, options: .mappedIfSafe), !data.isEmpty else {
+            return .gone
+        }
+        return .data(data)
+    } catch let err as RokBotError {
+        if err.statusCode == 404 || err.statusCode == 410 {
+            return .gone
+        }
+        return .failed(err.localizedDescription)
+    } catch {
+        return .failed(error.localizedDescription)
     }
 }
 
@@ -2985,34 +3020,15 @@ struct VoiceMemoPellet: View {
         transcriptState = .loading
         do {
             let audioData: Data
-            if let dataUrl = att.dataUrl?.trimmingCharacters(in: .whitespacesAndNewlines),
-               !dataUrl.isEmpty,
-               let comma = dataUrl.firstIndex(of: ","),
-               let decoded = Data(base64Encoded: String(dataUrl[dataUrl.index(after: comma)...])) {
-                audioData = decoded
-            } else {
-                guard let spec = await resolveAttachmentStreamRequest(att: att, agentId: agentId, http: http) else {
-                    transcriptState = .gone
-                    return
-                }
-                var req = URLRequest(url: spec.url)
-                spec.headers.forEach { req.setValue($1, forHTTPHeaderField: $0) }
-                let (data, response) = try await URLSession.shared.data(for: req)
-                if let httpResp = response as? HTTPURLResponse {
-                    if httpResp.statusCode == 404 || httpResp.statusCode == 410 {
-                        transcriptState = .gone
-                        return
-                    }
-                    if !(200..<300).contains(httpResp.statusCode) {
-                        transcriptState = .failed(RokBotError.defaultMessage(for: httpResp.statusCode))
-                        return
-                    }
-                }
-                guard !data.isEmpty else {
-                    transcriptState = .gone
-                    return
-                }
+            switch await fetchAttachmentAudioForTranscription(att: att, agentId: agentId, http: http) {
+            case .data(let data):
                 audioData = data
+            case .gone:
+                transcriptState = .gone
+                return
+            case .failed(let msg):
+                transcriptState = .failed(msg)
+                return
             }
 
             let rawText = try await http.transcribeAudio(
@@ -3064,9 +3080,8 @@ struct VoiceMemoPellet: View {
                 resolvedPlayer = makeStreamingAVPlayer(url: ticketURL, headers: [:])
             } else if let raw = att?.liveStreamUrl?.trimmingCharacters(in: .whitespacesAndNewlines), !raw.isEmpty,
                       let resolvedURL = await http.resolveRelativeURL(raw) {
-                let token = await http.currentToken()
                 var headers: [String: String] = [:]
-                if let token, !token.isEmpty {
+                if await http.isPairedHostURL(resolvedURL), let token = await http.currentToken(), !token.isEmpty {
                     headers["Authorization"] = "Bearer \(token)"
                 }
                 resolvedPlayer = makeStreamingAVPlayer(url: resolvedURL, headers: headers)
@@ -3574,32 +3589,48 @@ struct FileAttachmentCard: View {
 
     private func resolveLocalFileURL() async -> URL? {
         let safeName = att.name.replacingOccurrences(of: "/", with: "_")
-        let rawKey = "file:\(agentId):\(att.path ?? safeName)"
+        let hostKey = await http.currentHostCacheKey()
+        let sizePart = att.sizeBytes.map(String.init) ?? ""
+        let rawKey = "file|\(hostKey)|\(agentId)|\(MediaDiskCache.normalizePath(att.path ?? safeName))|\(sizePart)"
         let stableKey = MediaDiskCache.sha256Hex(rawKey)
-        let dest = FileManager.default.temporaryDirectory.appendingPathComponent("ql_\(stableKey.prefix(16))_\(safeName)")
+        let dest = FileManager.default.temporaryDirectory.appendingPathComponent("ql_\(stableKey.prefix(20))_\(safeName)")
         if FileManager.default.fileExists(atPath: dest.path) {
             return dest
         }
         if let spec = await resolveAttachmentStreamRequest(att: att, agentId: agentId, http: http, download: true) {
-            var req = URLRequest(url: spec.url)
-            spec.headers.forEach { req.setValue($1, forHTTPHeaderField: $0) }
-            if let (data, resp) = try? await URLSession.shared.data(for: req),
-               let httpResp = resp as? HTTPURLResponse,
-               (200...299).contains(httpResp.statusCode),
-               !data.isEmpty {
-                try? data.write(to: dest)
-                return dest
+            if spec.url.isFileURL {
+                return spec.url
+            }
+            if let res = try? await http.downloadURLToTempFile(
+                url: spec.url,
+                headers: spec.headers,
+                destinationURL: dest,
+                timeout: 90
+            ), (200...299).contains(res.statusCode) {
+                return res.url
             }
         }
         // Fallback for legacy Hosts where /local/attachments/stream returns 404 or ENOENT
         if let rawPath = att.path, !rawPath.isEmpty {
-            if let tempURL = try? await http.downloadAttachmentToTempFile(agentId: agentId, path: rawPath, filenameHint: safeName) {
+            if let tempURL = try? await http.downloadAttachmentToTempFile(
+                agentId: agentId,
+                path: rawPath,
+                filenameHint: safeName,
+                sizeBytes: att.sizeBytes
+            ) {
                 return tempURL
             }
-            if rawPath.hasPrefix("http://") || rawPath.hasPrefix("https://") || rawPath.hasPrefix("/local/") {
-                if let bytes = try? await http.fetchAuthenticatedBytes(pathOrUrl: rawPath), !bytes.isEmpty {
-                    try? bytes.write(to: dest)
-                    return dest
+            let lowerRaw = rawPath.lowercased()
+            if lowerRaw.hasPrefix("http://") || lowerRaw.hasPrefix("https://") || rawPath.hasPrefix("/local/") {
+                if let url = await http.resolveAbsoluteURL(pathOrUrl: rawPath) {
+                    var headers: [String: String] = [:]
+                    if await http.isPairedHostURL(url), let token = await http.currentToken(), !token.isEmpty {
+                        headers["Authorization"] = "Bearer \(token)"
+                    }
+                    if let res = try? await http.downloadURLToTempFile(url: url, headers: headers, destinationURL: dest, timeout: 90),
+                       (200...299).contains(res.statusCode) {
+                        return res.url
+                    }
                 }
             }
         }
@@ -4610,26 +4641,17 @@ struct LibraryFilePreviewModal: View {
         errorMessage = nil
         cleanupPlayer()
 
-        let safeName = item.name.replacingOccurrences(of: "/", with: "_")
-        let dest = FileManager.default.temporaryDirectory
-            .appendingPathComponent("rokbot_lib_\(abs(item.id.hashValue))_\(safeName)")
-
         do {
-            let data: Data
-            if FileManager.default.fileExists(atPath: dest.path),
-               let cached = try? Data(contentsOf: dest),
-               !cached.isEmpty {
-                data = cached
-            } else {
-                let fetched = try await http.fetchLibraryFileContent(agentId: item.agentId, name: item.name)
-                try fetched.data.write(to: dest)
-                data = fetched.data
-            }
+            let dest = try await http.downloadLibraryFileToTempFile(
+                agentId: item.agentId,
+                name: item.name,
+                sizeBytes: item.sizeBytes.map(Int64.init)
+            )
 
             localURL = dest
             switch item.previewKind {
             case .image:
-                if let img = UIImage(data: data) {
+                if let img = UIImage(contentsOfFile: dest.path) {
                     loadedImage = img
                 } else {
                     errorMessage = L10n.t("无法解析此图片", "Could not decode image")
