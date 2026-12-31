@@ -19,7 +19,7 @@ import { HttpError } from '../util/http.js';
 import { uuid } from '../util/ids.js';
 import { CONNECTOR_CATALOG, CUA_DRIVER_CATALOG_ITEM, findCatalogItem, type CatalogEntry, type DeclarativeHttpActionDef } from './catalog.js';
 import type { ComposioGatewayManager } from './composio.js';
-import { validateDeclarativeHttpActions } from './http-actions.js';
+import { synthesizeHttpActionTools, validateDeclarativeHttpActions } from './http-actions.js';
 import { executeLocalMcpTool, getLocalMcpTools, isLocalMcpId } from './local-mcp.js';
 import { executeDeclarativeHttpAction, executeNativeConnectorTool } from './native-executors.js';
 import type { AccountTokenRefresher } from './account-token.js';
@@ -437,23 +437,19 @@ export class ConnectorsManager {
     }
     const shouldSealHttpAuth = isHttpMcp(kind) || kind === 'http-api' || kind === 'app' || Boolean(validatedHttpActions);
     const auth = shouldSealHttpAuth ? prepareHttpMcpAuth(config, input) : { ...input.auth };
-    const synthesizedActionTools: ConnectorToolDef[] = validatedHttpActions
-      ? Object.entries(validatedHttpActions).map(([toolName, act]) => ({
-          name: toolName,
-          connectorId: id,
-          description: `Declarative ${act.method} HTTP action`,
-          readOnlyHint: act.method === 'GET',
-          enabled: true,
-          inputSchema: { type: 'object', properties: {} },
-        }))
+    const effectiveHttpActions = validatedHttpActions ?? catItem?.httpActions;
+    const synthesizedActionTools: ConnectorToolDef[] = effectiveHttpActions
+      ? synthesizeHttpActionTools(id, effectiveHttpActions)
       : [];
     const defaultTools: ConnectorToolDef[] = normalizeConnectorTools(
       input.tools ??
         (isLocalMcpId(catalogId ?? id)
           ? getLocalMcpTools(catalogId ?? id)
-          : catItem?.defaultTools && catItem.defaultTools.length > 0
+          : catItem?.defaultTools && catItem.defaultTools.length > 0 && validatedHttpActions === undefined
             ? catItem.defaultTools
-            : synthesizedActionTools),
+            : synthesizedActionTools.length > 0
+              ? synthesizedActionTools
+              : (catItem?.defaultTools ?? [])),
       id,
     );
 
@@ -548,24 +544,40 @@ export class ConnectorsManager {
     const nextAuth = shouldSealHttpAuth
       ? prepareHttpMcpAuth(nextCfg, patch, curAuth)
       : { ...curAuth, ...patch.auth };
-    const resolvedToolsJson =
-      patch.tools !== undefined
-        ? JSON.stringify(normalizeConnectorTools(patch.tools, id))
-        : validatedPatchHttpActions !== undefined && safeJson<ConnectorToolDef[]>(cur.tools_json, []).length === 0
-          ? JSON.stringify(
-              normalizeConnectorTools(
-                Object.entries(validatedPatchHttpActions).map(([toolName, act]) => ({
-                  name: toolName,
-                  connectorId: id,
-                  description: `Declarative ${act.method} HTTP action`,
-                  readOnlyHint: act.method === 'GET',
-                  enabled: true,
-                  inputSchema: { type: 'object', properties: {} },
-                })),
-                id,
-              ),
-            )
-          : String(cur.tools_json ?? '[]');
+    let resolvedToolsJson: string;
+    if (patch.tools !== undefined) {
+      resolvedToolsJson = JSON.stringify(normalizeConnectorTools(patch.tools, id));
+    } else if (validatedPatchHttpActions !== undefined) {
+      const curTools = safeJson<ConnectorToolDef[]>(cur.tools_json, []);
+      const prevActionNames = new Set(
+        curCfg.httpActions && typeof curCfg.httpActions === 'object' && !Array.isArray(curCfg.httpActions)
+          ? Object.keys(curCfg.httpActions as Record<string, unknown>)
+          : [],
+      );
+      const synthesized = synthesizeHttpActionTools(id, validatedPatchHttpActions);
+      const synthesizedByName = new Map(synthesized.map((t) => [t.name, t]));
+      const mergedTools: ConnectorToolDef[] = [];
+      const seenNames = new Set<string>();
+      for (const existingTool of curTools) {
+        const replacement = synthesizedByName.get(existingTool.name);
+        if (replacement) {
+          mergedTools.push(replacement);
+          seenNames.add(replacement.name);
+        } else if (!prevActionNames.has(existingTool.name)) {
+          mergedTools.push(existingTool);
+          seenNames.add(existingTool.name);
+        }
+      }
+      for (const tool of synthesized) {
+        if (!seenNames.has(tool.name)) {
+          mergedTools.push(tool);
+          seenNames.add(tool.name);
+        }
+      }
+      resolvedToolsJson = JSON.stringify(normalizeConnectorTools(mergedTools, id));
+    } else {
+      resolvedToolsJson = String(cur.tools_json ?? '[]');
+    }
     const nextOwner = cur.owner_user_id ? String(cur.owner_user_id) : null;
     const rawShared =
       patch.sharedWithMembers !== undefined ? Boolean(patch.sharedWithMembers) : Boolean(cur.shared_with_members);

@@ -43,7 +43,7 @@ export interface LoadedConnectorPack {
   error?: string;
 }
 
-import { validateDeclarativeHttpActions } from './http-actions.js';
+import { synthesizeHttpActionTools, validateDeclarativeHttpActions } from './http-actions.js';
 
 const VALID_ID_RE = /^[a-z0-9][a-z0-9._-]{1,63}$/;
 
@@ -65,7 +65,11 @@ function toCatalogEntry(
     : endpointUrl
       ? 'mcp-http'
       : 'app';
-  const defaultTools: ConnectorToolDef[] = (raw.defaultTools ?? []).map((t) => ({
+  let httpActions: Record<string, DeclarativeHttpActionDef> | undefined;
+  if (raw.httpActions && typeof raw.httpActions === 'object') {
+    httpActions = validateDeclarativeHttpActions(raw.httpActions, { fieldPrefix: `connector.${id}.httpActions` });
+  }
+  const explicitDefaultTools: ConnectorToolDef[] = (raw.defaultTools ?? []).map((t) => ({
     name: t.name,
     connectorId: id,
     description: t.description ?? '',
@@ -73,11 +77,11 @@ function toCatalogEntry(
     enabled: true,
     inputSchema: t.inputSchema ?? { type: 'object', properties: {} },
   }));
-
-  let httpActions: Record<string, DeclarativeHttpActionDef> | undefined;
-  if (raw.httpActions && typeof raw.httpActions === 'object') {
-    httpActions = validateDeclarativeHttpActions(raw.httpActions, { fieldPrefix: `connector.${id}.httpActions` });
-  }
+  const explicitToolNames = new Set(explicitDefaultTools.map((t) => t.name));
+  const synthesizedTools = httpActions
+    ? synthesizeHttpActionTools(id, httpActions).filter((t) => !explicitToolNames.has(t.name))
+    : [];
+  const defaultTools: ConnectorToolDef[] = [...explicitDefaultTools, ...synthesizedTools];
 
   return {
     id,

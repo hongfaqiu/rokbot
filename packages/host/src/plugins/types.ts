@@ -170,6 +170,7 @@ export type PluginDeclarativeStateOp =
 export type PluginDeclarativeScheduleOp =
   | 'schedule.create'
   | 'schedule.list'
+  | 'schedule.update'
   | 'schedule.cancel';
 
 export interface PluginDeclarativeStateHandler {
@@ -269,6 +270,9 @@ export interface PluginRuntimeDeepLink {
 export interface PluginConnectorHttpActionDef {
   method: 'GET' | 'POST' | 'PUT' | 'PATCH' | 'DELETE';
   urlTemplate: string;
+  description?: string;
+  parameters?: Record<string, unknown>;
+  readOnlyHint?: boolean;
   headers?: Record<string, string>;
   queryParams?: Record<string, string>;
   bodyTemplate?: unknown;
@@ -618,6 +622,7 @@ const VALID_STATE_OPS = new Set<PluginDeclarativeStateOp>([
 const VALID_SCHEDULE_OPS = new Set<PluginDeclarativeScheduleOp>([
   'schedule.create',
   'schedule.list',
+  'schedule.update',
   'schedule.cancel',
 ]);
 

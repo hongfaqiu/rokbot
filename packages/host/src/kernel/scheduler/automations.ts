@@ -187,6 +187,169 @@ export function listPluginSchedules(
   return rows.map(mapAutomation);
 }
 
+export function updatePluginSchedule(
+  db: HostDatabase,
+  params: {
+    pluginId: string;
+    ownerUserId: string;
+    scheduleId: string;
+    name?: string;
+    cron?: string;
+    runAtMs?: number;
+    timeZone?: string | null;
+    enabled?: boolean;
+    payload?: Record<string, unknown>;
+  },
+): {
+  id: string;
+  agentId: string;
+  name: string;
+  cron: string;
+  nextRunAtMs: number | null;
+  isOneShot: boolean;
+  enabled: boolean;
+} | null {
+  const row = db.db
+    .prepare(
+      `SELECT a.* FROM automations a
+         JOIN agents g ON g.id = a.agent_id
+        WHERE a.id = ? AND a.trigger_type = 'plugin' AND a.plugin_id = ? AND g.owner_user_id = ?`,
+    )
+    .get(params.scheduleId, params.pluginId, params.ownerUserId) as Record<string, unknown> | undefined;
+  if (!row) return null;
+
+  const now = Date.now();
+  const agentId = String(row.agent_id);
+  const existingName = String(row.name ?? `${params.pluginId} schedule`);
+  const nextName = params.name !== undefined ? params.name.trim() : existingName;
+  if (params.name !== undefined && !nextName) {
+    throw badRequest('schedule name cannot be empty');
+  }
+
+  const existingCron = String(row.cron ?? '').trim();
+  const existingTimeZone = row.time_zone ? String(row.time_zone) : null;
+  const ownerTimeZone = db.getHostSettings(params.ownerUserId).userTimeZone?.trim();
+  const nextTimeZone =
+    params.timeZone !== undefined ? ((params.timeZone ?? '').trim() || ownerTimeZone || null) : existingTimeZone;
+  const existingEnabled = Boolean(row.enabled);
+  const hasScheduleTimingChange = params.cron !== undefined || params.runAtMs !== undefined;
+  const nextEnabled =
+    params.enabled !== undefined ? Boolean(params.enabled) : hasScheduleTimingChange ? true : existingEnabled;
+
+  if (!existingEnabled && nextEnabled) {
+    const activeCount = countActivePluginSchedulesForUser(db, params.pluginId, params.ownerUserId);
+    if (activeCount >= MAX_PLUGIN_SCHEDULES_PER_USER) {
+      throw badRequest(`plugin schedule quota exceeded (max ${MAX_PLUGIN_SCHEDULES_PER_USER} active schedules per user)`);
+    }
+  }
+
+  let nextCron = existingCron;
+  let isOneShot = !nextCron;
+  let nextRunAtMs: number | null =
+    row.next_run_at_ms !== null && row.next_run_at_ms !== undefined ? Number(row.next_run_at_ms) : null;
+
+  if (params.cron !== undefined) {
+    const candidateCron = params.cron.trim();
+    if (candidateCron) {
+      if (!isValidCron(candidateCron)) {
+        throw badRequest('invalid cron expression');
+      }
+      nextCron = candidateCron;
+      isOneShot = false;
+      nextRunAtMs = nextEnabled ? computeNextCronRunMs(nextCron, now, nextTimeZone) : null;
+      if (nextEnabled && nextRunAtMs === null) {
+        throw badRequest('cron expression has no upcoming run time');
+      }
+    } else if (typeof params.runAtMs === 'number' && Number.isFinite(params.runAtMs)) {
+      if (params.runAtMs <= now - 1000) {
+        throw badRequest('runAtMs / dueAt must be in the future');
+      }
+      nextCron = '';
+      isOneShot = true;
+      nextRunAtMs = nextEnabled ? Math.floor(params.runAtMs) : null;
+    } else {
+      throw badRequest('either non-empty cron or future runAtMs / dueAt is required when clearing cron');
+    }
+  } else if (typeof params.runAtMs === 'number' && Number.isFinite(params.runAtMs)) {
+    if (params.runAtMs <= now - 1000) {
+      throw badRequest('runAtMs / dueAt must be in the future');
+    }
+    nextCron = '';
+    isOneShot = true;
+    nextRunAtMs = nextEnabled ? Math.floor(params.runAtMs) : null;
+  } else if (!nextEnabled) {
+    nextRunAtMs = null;
+  } else if (nextCron && (params.timeZone !== undefined || !existingEnabled || nextRunAtMs === null)) {
+    nextRunAtMs = computeNextCronRunMs(nextCron, now, nextTimeZone);
+    if (nextEnabled && nextRunAtMs === null) {
+      throw badRequest('cron expression has no upcoming run time');
+    }
+  }
+
+  let existingPayload: Record<string, unknown> = {};
+  try {
+    if (typeof row.plugin_payload_json === 'string' && row.plugin_payload_json) {
+      const parsed = JSON.parse(row.plugin_payload_json);
+      if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+        existingPayload = parsed as Record<string, unknown>;
+      }
+    }
+  } catch {
+    existingPayload = {};
+  }
+  const mergedPayload: Record<string, unknown> = {
+    ...existingPayload,
+    ...(params.payload ?? {}),
+  };
+  if (params.name !== undefined) {
+    mergedPayload.name = nextName;
+    if (params.payload?.message === undefined) {
+      mergedPayload.message = nextName;
+    }
+  }
+  if (params.cron !== undefined) {
+    if (nextCron) mergedPayload.cron = nextCron;
+    else delete mergedPayload.cron;
+  } else if (typeof params.runAtMs === 'number' && Number.isFinite(params.runAtMs)) {
+    delete mergedPayload.cron;
+  }
+
+  const nextPrompt =
+    params.name !== undefined
+      ? `[plugin:${params.pluginId}] ${nextName}`
+      : String(row.prompt ?? `[plugin:${params.pluginId}] ${nextName}`);
+
+  db.db
+    .prepare(
+      `UPDATE automations
+          SET name = ?, cron = ?, time_zone = ?, plugin_payload_json = ?,
+              prompt = ?, enabled = ?, next_run_at_ms = ?, updated_at_ms = ?
+        WHERE id = ? AND agent_id = ?`,
+    )
+    .run(
+      nextName,
+      nextCron,
+      nextTimeZone,
+      JSON.stringify(mergedPayload),
+      nextPrompt,
+      nextEnabled ? 1 : 0,
+      nextRunAtMs,
+      now,
+      params.scheduleId,
+      agentId,
+    );
+
+  return {
+    id: params.scheduleId,
+    agentId,
+    name: nextName,
+    cron: nextCron,
+    nextRunAtMs,
+    isOneShot,
+    enabled: nextEnabled,
+  };
+}
+
 export function cancelPluginSchedule(
   db: HostDatabase,
   params: { pluginId: string; ownerUserId: string; scheduleId: string },

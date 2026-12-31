@@ -1,3 +1,4 @@
+import type { ConnectorToolDef } from '@rokbot/protocol';
 import type { DeclarativeHttpActionDef } from './catalog/types.js';
 import { badRequest } from '../util/http.js';
 
@@ -5,6 +6,23 @@ export const VALID_HTTP_ACTION_METHODS = new Set(['GET', 'POST', 'PUT', 'PATCH',
 const VALID_AUTH_PLACEMENTS = new Set(['bearer', 'header', 'query', 'none']);
 const FORBIDDEN_PATH_SEGMENTS = new Set(['__proto__', 'constructor', 'prototype']);
 const LEADING_URL_OR_CONFIG_RE = /^(?:https?:\/\/|\{\{\s*config\.[a-zA-Z0-9_.-]+\s*\}\})/i;
+export const MAX_HTTP_ACTION_DESCRIPTION_LEN = 1000;
+export const MAX_HTTP_ACTION_PARAMETERS_BYTES = 32 * 1024;
+const KNOWN_HTTP_ACTION_FIELDS = new Set([
+  'method',
+  'urlTemplate',
+  'description',
+  'parameters',
+  'readOnlyHint',
+  'headers',
+  'queryParams',
+  'bodyTemplate',
+  'authPlacement',
+  'authHeaderName',
+  'authPrefix',
+  'resultsPath',
+  'fields',
+]);
 
 export function isSafeDotPath(raw: string): boolean {
   const trimmed = raw.trim();
@@ -41,6 +59,13 @@ export function validateDeclarativeHttpActions(
       throw badRequest(`${prefix}.${cleanName} must be an object`);
     }
     const aObj = rawAct as Record<string, unknown>;
+    const unknownFields = Object.keys(aObj).filter((k) => !KNOWN_HTTP_ACTION_FIELDS.has(k));
+    if (unknownFields.length > 0) {
+      console.warn(
+        `[${prefix}.${cleanName}] Ignoring unknown httpAction field(s): ${unknownFields.join(', ')}`,
+      );
+    }
+
     const method = String(aObj.method ?? 'GET').toUpperCase();
     if (!VALID_HTTP_ACTION_METHODS.has(method)) {
       throw badRequest(`${prefix}.${cleanName}.method invalid: ${method}`);
@@ -50,6 +75,49 @@ export function validateDeclarativeHttpActions(
       throw badRequest(
         `${prefix}.${cleanName}.urlTemplate must start with http(s):// or {{config.<key>}}`,
       );
+    }
+
+    let description: string | undefined;
+    if (aObj.description !== undefined && aObj.description !== null) {
+      if (typeof aObj.description !== 'string') {
+        throw badRequest(`${prefix}.${cleanName}.description must be a string`);
+      }
+      const trimmedDesc = aObj.description.trim();
+      if (trimmedDesc.length > MAX_HTTP_ACTION_DESCRIPTION_LEN) {
+        throw badRequest(
+          `${prefix}.${cleanName}.description must be at most ${MAX_HTTP_ACTION_DESCRIPTION_LEN} characters`,
+        );
+      }
+      if (trimmedDesc.length > 0) {
+        description = trimmedDesc;
+      }
+    }
+
+    let parameters: Record<string, unknown> | undefined;
+    if (aObj.parameters !== undefined && aObj.parameters !== null) {
+      if (typeof aObj.parameters !== 'object' || Array.isArray(aObj.parameters)) {
+        throw badRequest(`${prefix}.${cleanName}.parameters must be a JSON Schema object`);
+      }
+      let serialized: string | undefined;
+      try {
+        serialized = JSON.stringify(aObj.parameters);
+      } catch {
+        throw badRequest(`${prefix}.${cleanName}.parameters must be JSON-serializable`);
+      }
+      if (!serialized || Buffer.byteLength(serialized, 'utf8') > MAX_HTTP_ACTION_PARAMETERS_BYTES) {
+        throw badRequest(
+          `${prefix}.${cleanName}.parameters exceeds ${MAX_HTTP_ACTION_PARAMETERS_BYTES} byte limit`,
+        );
+      }
+      parameters = aObj.parameters as Record<string, unknown>;
+    }
+
+    let readOnlyHint: boolean | undefined;
+    if (aObj.readOnlyHint !== undefined) {
+      if (typeof aObj.readOnlyHint !== 'boolean') {
+        throw badRequest(`${prefix}.${cleanName}.readOnlyHint must be a boolean`);
+      }
+      readOnlyHint = aObj.readOnlyHint;
     }
 
     let resultsPath: string | undefined;
@@ -95,6 +163,9 @@ export function validateDeclarativeHttpActions(
     out[cleanName] = {
       method: method as DeclarativeHttpActionDef['method'],
       urlTemplate,
+      ...(description !== undefined ? { description } : {}),
+      ...(parameters !== undefined ? { parameters } : {}),
+      ...(readOnlyHint !== undefined ? { readOnlyHint } : {}),
       ...(headers ? { headers } : {}),
       ...(queryParams ? { queryParams } : {}),
       ...(aObj.bodyTemplate !== undefined ? { bodyTemplate: aObj.bodyTemplate } : {}),
@@ -109,6 +180,20 @@ export function validateDeclarativeHttpActions(
   }
 
   return out;
+}
+
+export function synthesizeHttpActionTools(
+  connectorId: string,
+  actions: Record<string, DeclarativeHttpActionDef>,
+): ConnectorToolDef[] {
+  return Object.entries(actions).map(([toolName, act]) => ({
+    name: toolName,
+    connectorId,
+    description: act.description ?? `Declarative ${act.method} HTTP action`,
+    readOnlyHint: act.readOnlyHint ?? act.method === 'GET',
+    enabled: true,
+    inputSchema: act.parameters ?? { type: 'object', properties: {} },
+  }));
 }
 
 export function getBySafeDotPath(obj: unknown, dotPath?: string): unknown {
