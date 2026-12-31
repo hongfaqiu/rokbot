@@ -98,6 +98,46 @@ describe(' semantic compression threshold', () => {
   });
 });
 
+// a workspace read spill already answers with its byte range and sha256, so a
+// model conclusion would only drop the facts the agent needs to verify a chunk.
+describe('workspace read spills never reach the model', () => {
+  const sha256 = '3f'.repeat(32);
+  const content = 'export const value = 1\n'.repeat(3_000);
+  const length = Buffer.byteLength(content);
+  const wholeRead = () => ({ path: '/ws/src/generated.ts', content, offset: 0, length, size: length, eof: true, sha256 });
+  const chunkRead = () => ({
+    path: '/ws/src/generated.ts', content, offset: 4096, length, size: length + 4096, eof: false, sha256, sha256Scope: 'chunk',
+  });
+  const spillId = expect.stringMatching(/^sp-[a-f0-9]{16}$/);
+
+  it('keeps offset, length, eof, sha256 scope and hint of a chunk read instead of compressing it', async () => {
+    const { compress } = spyCompressor();
+    const onSpill = vi.fn();
+    const opts = { toolName: 'box_read_file', agentId: 'bot', spillStore: new ToolSpillStore(temporaryDirectory('.tmp-sem-')) };
+    const raw = chunkRead();
+    expect(length).toBeGreaterThan(SEMANTIC_COMPRESS_MIN_BYTES);
+    const out = await capToolResultContentAsync(raw, { ...opts, compress, onSpill });
+    expect(compress).not.toHaveBeenCalled();
+    expect(onSpill).toHaveBeenCalledTimes(1);
+    expect(out).toBe(capToolResultContent(raw, opts));
+    expect(out).not.toContain('Conclusion:');
+    expect(JSON.parse(out)).toMatchObject({
+      truncated: true, read: 'ReadSpilledOutput', spillId, size: length + 4096, sha256,
+      offset: 4096, length, eof: false, sha256Scope: 'chunk', hint: expect.stringContaining('box_grep'),
+    });
+  });
+
+  it('skips a whole-file read above the threshold the same way', async () => {
+    const { compress } = spyCompressor();
+    const opts = { toolName: 'box_read_file', agentId: 'bot', spillStore: new ToolSpillStore(temporaryDirectory('.tmp-sem-')) };
+    const out = await capToolResultContentAsync(wholeRead(), { ...opts, compress });
+    expect(compress).not.toHaveBeenCalled();
+    expect(out).toBe(capToolResultContent(wholeRead(), opts));
+    expect(JSON.parse(out)).toMatchObject({ truncated: true, spillId, size: length, sha256 });
+    expect(JSON.parse(out).sha256Scope).toBeUndefined();
+  });
+});
+
 describe(' fallbacks keep the local cap', () => {
   const base = () => ({ toolName: 'web_fetch', agentId: 'bot', spillStore: new ToolSpillStore(temporaryDirectory('.tmp-sem-')) });
 

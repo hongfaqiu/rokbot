@@ -231,9 +231,10 @@ export interface ToolResultCapOptions extends SpillLookupOptions {
  */
 export async function capToolResultContentAsync(raw: unknown, opts: ToolResultCapOptions = {}): Promise<string> {
   const view = serializeToolResult(opts.toolName, raw);
-  // Command tools already answer with a deterministic digest (#4); only shapeless large output
-  // is worth a model call.
+  // Command tools already answer with a deterministic digest (#4) and a workspace read spill with
+  // its byte range and sha256; only shapeless large output is worth a model call.
   if (!opts.compress || opts.replay || opts.signal?.aborted || view.rows || isCommandToolName(opts.toolName) ||
+      workspaceReadSpill(opts.toolName, raw) ||
       !opts.spillStore || !opts.agentId || view.bytes <= SEMANTIC_COMPRESS_MIN_BYTES) {
     return capToolResultContent(raw, opts);
   }
