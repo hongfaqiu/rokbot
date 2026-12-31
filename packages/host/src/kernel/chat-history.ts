@@ -1293,7 +1293,8 @@ export class ChatHistory {
             toolCallId: tc.id,
             name: tc.name,
             // Earlier turns already consumed this output. Replay a stable pointer instead
-            // of the live preview so old payloads never re-enter the context each turn.
+            // of the live preview so old payloads never re-enter the context each turn;
+            // command digests are already small and replay byte-for-byte.
             content: formatHistoricalToolStub(res.output, {
               toolName: tc.name,
               agentId: conversationAgentId,

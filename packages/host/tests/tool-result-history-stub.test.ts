@@ -7,8 +7,9 @@ import { capToolResultContent, formatHistoricalToolStub } from '../src/kernel/to
 import { createHostServer } from '../src/server/app.js';
 
 // history replay stubs only what the live loop already spilled. Everything else —
-// including 1–16 KB output that never reached the spill store — replays byte-for-byte, so a
-// warm KV prefix cache survives the turn boundary and no payload is silently lost.
+// including 1–16 KB output that never reached the spill store and command digests that are
+// already sub-2 KB — replays byte-for-byte, so a warm KV prefix cache survives the turn boundary
+// and no payload is silently lost.
 const cleanups: Array<() => void | Promise<void>> = [];
 afterEach(async () => {
   vi.restoreAllMocks();
@@ -37,20 +38,41 @@ const kbOf = (raw: unknown) => (Buffer.byteLength(JSON.stringify(raw)) / 1024).t
 const serialized = (raw: unknown) => JSON.stringify(raw);
 
 describe(' formatHistoricalToolStub', () => {
-  it('stubs a spilled command result with exit, line count, error flag and a readable spill id', () => {
+  // Any non-command tool above the inline cap stubs; the payload keeps exit/stdout so every fact is checkable.
+  it('stubs a spilled non-command result with exit, line count, error flag and a readable spill id', () => {
     const store = new ToolSpillStore(temporaryDirectory('.tmp-stub-'));
     const raw = commandOutput(LINES);
-    const live = capToolResultContent(raw, { toolName: 'box_exec', agentId: 'bot', spillStore: store });
+    const live = capToolResultContent(raw, { toolName: 'http_fetch', agentId: 'bot', spillStore: store });
     const liveSpillId = /spillId="(sp-[a-f0-9]+)"/.exec(live)![1];
-    const stub = formatHistoricalToolStub(raw, { toolName: 'box_exec', agentId: 'bot', spillStore: store, isError: true });
+    const stub = formatHistoricalToolStub(raw, { toolName: 'http_fetch', agentId: 'bot', spillStore: store, isError: true });
     const [, name, facts, hint] = STUB_RE.exec(stub)!;
-    expect(name).toBe('box_exec');
+    expect(name).toBe('http_fetch');
     expect(facts).toBe(`exit=1, ${LINES + 6} lines, ${kbOf(raw)} KB, isError=true, spillId=${liveSpillId}`);
     expect(hint).toBe(`call ReadSpilledOutput({ spillId: "${liveSpillId}", offset, limit, grep }) to read it back`);
     expect(stub).not.toContain('build failed');
     expect(stub.length).toBeLessThan(256);
     // Guard: the spill stays readable through the existing path.
     expect(store.read('bot', liveSpillId, { grep: '^ERROR' })).toMatchObject({ ok: true, matchCount: 1, content: `${LINES + 3}: ERROR: build failed` });
+  });
+
+  // a command already answered with a sub-2 KB digest, so stubbing it saves almost
+  // nothing while rewriting the warm prefix. It replays byte-identical to the live turn.
+  it('replays a spilled command result byte-identical to the live digest instead of stubbing it', () => {
+    const store = new ToolSpillStore(temporaryDirectory('.tmp-stub-'));
+    const raw = commandOutput(LINES);
+    const live = capToolResultContent(raw, { toolName: 'box_exec', agentId: 'bot', spillStore: store });
+    expect(live).toMatch(/^\[box_exec · exit=1 · 1234ms · \d+ lines · [\d.]+ KB\]\n/);
+    expect(live).toContain('ERROR: build failed');
+    expect(live.length).toBeLessThan(2_000);
+    for (const isError of [true, false]) {
+      const replayed = formatHistoricalToolStub(raw, { toolName: 'box_exec', agentId: 'bot', spillStore: store, isError });
+      expect(replayed).toBe(live);
+      expect(replayed).not.toMatch(STUB_RE);
+    }
+    const shell = { exitCode: 0, stdout: `${'step ok\n'.repeat(LINES)}` };
+    const shellLive = capToolResultContent(shell, { toolName: 'await_shell', agentId: 'bot', spillStore: store });
+    expect(shellLive).toMatch(/^\[await_shell · exit=0 · \d+ lines · [\d.]+ KB\]/);
+    expect(formatHistoricalToolStub(shell, { toolName: 'await_shell', agentId: 'bot', spillStore: store })).toBe(shellLive);
   });
 
   it('replays 1–16 KB output verbatim because the live loop never spilled it', () => {
@@ -81,17 +103,18 @@ describe(' formatHistoricalToolStub', () => {
   it('falls back to the inline cap when the spill is gone, and never writes during replay', () => {
     const raw = commandOutput(LINES);
     const store = new ToolSpillStore(temporaryDirectory('.tmp-stub-'), { maxFilesPerAgent: 1 });
-    capToolResultContent(raw, { toolName: 'box_exec', agentId: 'bot', spillStore: store });
-    store.save('bot', 'box_exec', 'newer output'); // evicts the earlier spill
+    const opts = { toolName: 'http_fetch', agentId: 'bot', spillStore: store };
+    capToolResultContent(raw, opts);
+    store.save('bot', 'http_fetch', 'newer output'); // evicts the earlier spill
     const writes = vi.spyOn(fs, 'writeFileSync');
-    const replayed = formatHistoricalToolStub(raw, { toolName: 'box_exec', agentId: 'bot', spillStore: store });
+    const replayed = formatHistoricalToolStub(raw, opts);
     expect(replayed).not.toMatch(STUB_RE);
     expect(replayed).not.toContain('spillId=');
     expect(replayed).toContain('step 0 ok');
     expect(writes).not.toHaveBeenCalled();
 
     // Without a store the same thing happens: the inline cap, not a stub.
-    const noStore = formatHistoricalToolStub(raw, { toolName: 'box_exec' });
+    const noStore = formatHistoricalToolStub(raw, { toolName: 'http_fetch' });
     expect(noStore).toContain('...[truncated at 16 KB]...');
     expect(noStore).not.toMatch(STUB_RE);
   });
@@ -116,11 +139,49 @@ describe(' buildChatHistory replays stubs only for earlier turns', () => {
     });
     cleanups.push(() => server.stop());
     const { id } = server.auth.setupFirstRun({ username: 'admin', password: 'password123' });
+    server.connectors.setBotToolPermissions('main', { connectors: { box: 'allow' }, tools: { box_read_files: 'allow' } });
+    const speaker = server.db.getAgentRecord('main')!;
+    // A multi-file read above the 16 KB cap: the largest non-command shape the live loop spills.
+    const output = { files: [{ ok: true, path: 'build.log', content: `needle "x"\n${'compiled module\n'.repeat(1_500)}`, bytes: 24_000, truncated: false }] };
+    const live = capToolResultContent(output, { agentId: 'main', spillStore: server.kernel.toolSpills, toolName: 'box_read_files' });
+    const liveSpillId = /spillId="(sp-[a-f0-9]+)"/.exec(live)![1];
+    expect(live).toContain('Output spilled to disk');
+
+    server.db.appendTranscriptEntry('main', { kind: 'message', id: 'u1', role: 'user', content: 'read the build log', timestampMs: 1 });
+    server.db.appendTranscriptEntry('main', { kind: 'tool-call', id: 'tc', toolCallId: 'call', status: 'error',
+      name: 'box_read_files', input: { paths: ['build.log'] }, timestampMs: 2 });
+    server.db.appendTranscriptEntry('main', { kind: 'tool-result', id: 'tr', toolCallId: 'call', output, isError: true, timestampMs: 3 });
+
+    const kernel = server.kernel as unknown as {
+      buildChatHistory(agent: string, bot: typeof speaker, opts: { userId: string }): ChatMessage[];
+    };
+    const save = vi.spyOn(server.kernel.toolSpills, 'save');
+    const history = kernel.buildChatHistory('main', speaker, { userId: id });
+    const toolMessage = history.find(m => m.role === 'tool')!;
+    expect(toolMessage.isError).toBe(true);
+    expect(String(toolMessage.content)).toMatch(new RegExp(`^\\[tool box_read_files: \\d+ lines, [\\d.]+ KB, isError=true, spillId=${liveSpillId}\\] `));
+    expect(String(toolMessage.content)).not.toContain('compiled module');
+    expect(save).not.toHaveBeenCalled();
+
+    // Guard: the current turn still reads the same output in full (only history is stubbed).
+    expect(live).not.toMatch(STUB_RE);
+    expect(server.kernel.toolSpills.read('main', liveSpillId, { grep: 'needle' })).toMatchObject({ ok: true, matchCount: 1 });
+    expect(server.db.getTranscriptEntry('main', 'tr')).toMatchObject({ output, isError: true });
+  });
+
+  // a command digest is already sub-2 KB, so it replays byte-identical rather than stubbed.
+  it('replays a spilled box_exec digest byte-identical on the next turn', async () => {
+    const dir = temporaryDirectory('.tmp-stub-');
+    const server = createHostServer({
+      dataDir: dir, port: 0, forceDemoLlm: true, boxMode: 'host', hostBoxWorkspaceDir: path.join(dir, 'workspace'),
+    });
+    cleanups.push(() => server.stop());
+    const { id } = server.auth.setupFirstRun({ username: 'admin', password: 'password123' });
     server.connectors.setBotToolPermissions('main', { connectors: { box: 'allow' }, tools: { box_exec: 'allow' } });
     const speaker = server.db.getAgentRecord('main')!;
     const output = commandOutput(LINES);
     const live = capToolResultContent(output, { agentId: 'main', spillStore: server.kernel.toolSpills, toolName: 'box_exec' });
-    const liveSpillId = /spillId="(sp-[a-f0-9]+)"/.exec(live)![1];
+    expect(live).toContain('ERROR: build failed');
 
     server.db.appendTranscriptEntry('main', { kind: 'message', id: 'u1', role: 'user', content: 'run build', timestampMs: 1 });
     server.db.appendTranscriptEntry('main', { kind: 'tool-call', id: 'tc', toolCallId: 'call', status: 'error',
@@ -131,17 +192,13 @@ describe(' buildChatHistory replays stubs only for earlier turns', () => {
       buildChatHistory(agent: string, bot: typeof speaker, opts: { userId: string }): ChatMessage[];
     };
     const save = vi.spyOn(server.kernel.toolSpills, 'save');
-    const history = kernel.buildChatHistory('main', speaker, { userId: id });
-    const toolMessage = history.find(m => m.role === 'tool')!;
-    expect(toolMessage.isError).toBe(true);
-    expect(String(toolMessage.content)).toMatch(new RegExp(`^\\[tool box_exec: exit=1, ${LINES + 6} lines, [\\d.]+ KB, isError=true, spillId=${liveSpillId}\\] `));
-    expect(String(toolMessage.content)).not.toContain('build failed');
+    const first = kernel.buildChatHistory('main', speaker, { userId: id }).find(m => m.role === 'tool')!;
+    const second = kernel.buildChatHistory('main', speaker, { userId: id }).find(m => m.role === 'tool')!;
+    expect(first.isError).toBe(true);
+    // Byte-identical to the live turn and across rebuilds: the KV prefix never moves.
+    expect(String(first.content)).toBe(live);
+    expect(String(second.content)).toBe(live);
     expect(save).not.toHaveBeenCalled();
-
-    // Guard: the current turn still reads the same output in full (only history is stubbed).
-    expect(live).not.toMatch(STUB_RE);
-    expect(server.kernel.toolSpills.read('main', liveSpillId, { grep: '^ERROR' }).content).toBe(`${LINES + 3}: ERROR: build failed`);
-    expect(server.db.getTranscriptEntry('main', 'tr')).toMatchObject({ output, isError: true });
   });
 
   it('replays a never-spilled 15 KB result byte-for-byte on the next turn', async () => {

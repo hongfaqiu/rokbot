@@ -269,12 +269,13 @@ export async function capToolResultContentAsync(raw: unknown, opts: ToolResultCa
 export interface HistoricalToolStubOptions extends SpillLookupOptions { isError?: boolean }
 
 /** Replays a tool result from an earlier turn. Only output the live loop already persisted in
- * the spill store is replaced by a pointer; everything else — including 1–16 KB results that
- * never spilled — replays the live preview byte-for-byte, so a warm prefix cache is never
- * rewritten and no payload is silently lost. */
+ * the spill store is replaced by a pointer; everything else — 1–16 KB results that never spilled
+ * and command results, which already answered with a sub-2 KB digest — replays the live preview
+ * byte-for-byte, so a warm prefix cache is never rewritten and no payload is silently lost. */
 export function formatHistoricalToolStub(raw: unknown, opts: HistoricalToolStubOptions = {}): string {
   const view = serializeToolResult(opts.toolName, raw);
-  const rec = view.bytes > spillThreshold(opts.toolName, view.rows)
+  // Stubbing a digest that is already small saves little context but still rewrites the prefix.
+  const rec = !isCommandToolName(opts.toolName) && view.bytes > spillThreshold(opts.toolName, view.rows)
     ? findReplayedSpill(spillTextFor(opts.toolName, raw, view).text, opts)
     : undefined;
   // Nothing was persisted, so there is no spill to point at: replay the live preview instead of
