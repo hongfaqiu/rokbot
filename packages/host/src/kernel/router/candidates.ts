@@ -110,14 +110,18 @@ export function resolveCandidates(
       globalRaw !== undefined && globalRaw > 0 && globalRaw >= baseCtx
         ? Math.max(1_024, Math.floor(baseCtx * 0.75))
         : globalRaw;
-    const baseSummary = configuredLimits.summaryThresholdTokens === 0
-      ? 0
+    // `inherit` ignores the profile's own threshold entirely: the global threshold decides, otherwise
+    // the provider chain and derivation, so a stale profile-level value (0 included) never overrides
+    // what the Admin UI reports as inherited.
+    const modelSummary = provCfg.modelSummaryThresholds?.[profile.model];
+    const derivedSummary = provCfg.defaultSummaryThresholdTokens ?? Math.round(baseCtx * 0.75);
+    const baseSummary = explicitMode
+      ? configuredLimits.summaryThresholdTokens === 0
+        ? 0
+        : modelSummary ?? configuredLimits.summaryThresholdTokens ?? derivedSummary
       : globalThreshold !== undefined && globalThreshold > 0
         ? globalThreshold
-        : provCfg.modelSummaryThresholds?.[profile.model] ??
-          configuredLimits.summaryThresholdTokens ??
-          provCfg.defaultSummaryThresholdTokens ??
-          Math.round(baseCtx * 0.75);
+        : modelSummary ?? derivedSummary;
     const observed = ctx.getObservedContextCeiling(activeCred.apiFormat, activeCred.baseUrl, profile.model, now);
     const effectiveCtx = observed ? Math.min(baseCtx, observed.contextWindowTokens) : baseCtx;
     const effectiveSummary = observed

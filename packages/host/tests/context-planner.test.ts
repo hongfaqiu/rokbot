@@ -168,7 +168,8 @@ describe('canonical context plan', () => {
       db.saveModelConfig({
         version: 1,
         providers: [{ id: 'p', name: 'Local', apiFormat: 'openai', baseUrl: mock.url, apiKey: 'test' }],
-        profiles: [{ id: 'model', name: 'Model', providerId: 'p', model: 'local', contextWindowTokens: 8_000, summaryThresholdTokens: 0 }],
+        // Explicit auto + threshold 0 keeps automatic compaction off (an inherit profile would derive one).
+        profiles: [{ id: 'model', name: 'Model', providerId: 'p', model: 'local', contextWindowTokens: 8_000, summaryThresholdTokens: 0, contextMode: 'auto' }],
         defaultRoute: { profileId: 'model', effort: 'default', fallbacks: [] },
         botRoutes: {}, botVoiceRoutes: {}, scenarioRoutes: {},
       });

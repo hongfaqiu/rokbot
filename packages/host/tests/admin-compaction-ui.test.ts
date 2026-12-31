@@ -69,9 +69,10 @@ describe('admin API for global compaction defaults', () => {
       expect(putRes.status).toBe(200);
       expect(server.router.getCompactionDefaults()).toBeUndefined();
 
-      // OLD GUARD: without global defaults the legacy (inherit) profile keeps its own threshold.
+      // Without global defaults an inherit profile ignores its own stored threshold (50k here,
+      // not editable in the UI) and derives one from the 128k default window; explicit auto keeps its own.
       const [legacyCand, autoCand] = server.router.resolveCandidates('bot-1');
-      expect(legacyCand.summaryThresholdTokens).toBe(50_000);
+      expect(legacyCand.summaryThresholdTokens).toBe(96_000);
       expect(autoCand.summaryThresholdTokens).toBe(60_000);
 
       // Save global defaults through the new API. The threshold stays below the 128k default window

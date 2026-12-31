@@ -66,6 +66,8 @@ function baseConfig(): ModelRoutingConfig {
       { id: 'auto-derived', name: 'auto-derived', providerId: 'prov', model: 'm-derived', contextMode: 'auto' },
       { id: 'auto-pair0', name: 'auto-pair0', providerId: 'prov', model: 'm-pair0', contextMode: 'auto', contextWindowTokens: 0, summaryThresholdTokens: 0 },
       { id: 'inherit-small', name: 'inherit-small', providerId: 'prov', model: 'm-inherit', contextMode: 'inherit', contextWindowTokens: 128_000 },
+      { id: 'inherit-zero', name: 'inherit-zero', providerId: 'prov', model: 'm-inherit-zero', contextMode: 'inherit', summaryThresholdTokens: 0 },
+      { id: 'inherit-own', name: 'inherit-own', providerId: 'prov', model: 'm-inherit-own', contextMode: 'inherit', summaryThresholdTokens: 20_000 },
     ],
     defaultRoute: { profileId: 'inherit', effort: 'default', fallbacks: [] },
     botRoutes: Object.fromEntries(PROFILE_IDS.map((id) => [id, { profileId: id, effort: 'default', fallbacks: [] }])),
@@ -74,7 +76,7 @@ function baseConfig(): ModelRoutingConfig {
   };
 }
 
-const PROFILE_IDS = ['inherit', 'legacy', 'auto', 'manual', 'auto-prov', 'auto-derived', 'auto-pair0', 'inherit-small'] as const;
+const PROFILE_IDS = ['inherit', 'legacy', 'auto', 'manual', 'auto-prov', 'auto-derived', 'auto-pair0', 'inherit-small', 'inherit-zero', 'inherit-own'] as const;
 
 /** Field-by-field snapshot of what every profile resolves to when it is the primary route. */
 function resolveAll(router: ModelRouter) {
@@ -219,6 +221,36 @@ describe('candidate resolution (router/candidates)', () => {
   it('leaves a global threshold below the profile window alone', () => {
     const router = makeRouter({ ...baseConfig(), compaction: { defaults: { mode: 'auto', thresholdTokens: 100_000 } } });
     expect(router.resolveCandidates('inherit-small')[0]!.summaryThresholdTokens).toBe(100_000);
+  });
+
+  it('inherit ignores the profile own threshold: a stale 0 no longer beats the global default', () => {
+    const router = makeRouter({ ...baseConfig(), compaction: { defaults: { mode: 'auto', thresholdTokens: 96_000 } } });
+    const cand = router.resolveCandidates('inherit-zero')[0]!;
+    expect(cand.summaryThresholdTokens).toBe(96_000);
+    expect(cand.contextMode).toBe('auto');
+    expect(autoCompactionThreshold(cand, router.getCompactionDefaults())).toBe(96_000);
+  });
+
+  it('inherit without a global threshold falls back to the provider chain, not the profile value (0 or not)', () => {
+    const router = makeRouter(baseConfig());
+    const all = resolveAll(router);
+    // Provider default 64k: neither the stored 0 (previously "disabled") nor the stored 20k is used.
+    expect(all['inherit-zero']).toEqual({ contextWindowTokens: 200_000, summaryThresholdTokens: 64_000, contextMode: 'auto' });
+    expect(all['inherit-own']).toEqual(all['inherit-zero']);
+    expect(autoCompactionThreshold(router.resolveCandidates('inherit-zero')[0])).toBe(64_000);
+  });
+
+  it('OLD GUARD: an explicit auto profile still treats its own 0 as "no automatic summary"', () => {
+    const zero = makeRouter({
+      ...baseConfig(),
+      profiles: baseConfig().profiles.map((p) => (p.id === 'auto' ? { ...p, contextWindowTokens: 200_000, summaryThresholdTokens: 0 } : p)),
+    });
+    const explicitZero = zero.resolveCandidates('auto')[0]!;
+    expect(explicitZero.summaryThresholdTokens).toBe(0);
+    expect(autoCompactionThreshold(explicitZero, { mode: 'auto', thresholdTokens: 10_000 })).toBe(0);
+    const manual = zero.resolveCandidates('manual')[0]!;
+    expect(manual.summaryThresholdTokens).toBe(30_000);
+    expect(autoCompactionThreshold(manual, { mode: 'auto', thresholdTokens: 10_000 })).toBe(0);
   });
 
   it('global manual marks inherit candidates manual while keeping the numeric threshold; explicit profiles unchanged', () => {
