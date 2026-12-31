@@ -2099,7 +2099,7 @@ const BotDetailPanelInner: React.FC<{ isCompact?: boolean; isVisible?: boolean }
                         : bi('端到端平均', 'End-to-end avg', lang)}
                     {totalsObj.p95DurationMs != null ? ` · P95 ${formatLatencyMs(totalsObj.p95DurationMs)}` : ''}
                     {totalsObj.outputTokensPerSec != null && totalsObj.outputTokensPerSec > 0
-                      ? ` · ${totalsObj.outputTokensPerSec.toFixed(1)} tok/s`
+                      ? ` · ${formatSpeedTps(totalsObj.outputTokensPerSec)}`
                       : ''}
                   </div>
                 </div>
@@ -2259,6 +2259,7 @@ const BotDetailPanelInner: React.FC<{ isCompact?: boolean; isVisible?: boolean }
                       const reqOutputTps = resolveRequestOutputTps({
                         outputTokensPerSec: it.outputTokensPerSec,
                         output: reqOutput,
+                        reasoning: it.reasoning,
                         generationMs: it.generationMs,
                         durationMs: reqDurationMs,
                       });
@@ -2297,7 +2298,9 @@ const BotDetailPanelInner: React.FC<{ isCompact?: boolean; isVisible?: boolean }
                             <span>{formatLatencyMs(reqDurationMs)}</span>
                           </div>
                           <div className="flex flex-wrap items-center gap-x-2.5 gap-y-0.5 font-mono tabular-nums text-[10px] text-[var(--rok-text-muted)] pl-3.5">
-                            <span>{bi('首字', 'TTFT', lang)} {formatLatencyMs(reqTtftMs)}</span>
+                            <span title={bi('首次可见输出延迟（不含思考缓冲阶段）', 'Time to first visible output (excludes buffered reasoning)', lang)}>
+                              {bi('首字', 'TTFT', lang)} {formatLatencyMs(reqTtftMs)}
+                            </span>
                             <span>{bi('速度', 'Speed', lang)} {formatSpeedTps(reqOutputTps)}</span>
                           </div>
                         </div>

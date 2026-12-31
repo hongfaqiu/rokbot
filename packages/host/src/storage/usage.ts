@@ -255,21 +255,69 @@ function loadRows(
   return hasLedgerOnly ? rows.sort((a, b) => b.createdAtMs - a.createdAtMs) : rows;
 }
 
-function effectiveGenerationMs(r: Pick<UsageRow, 'generationMs' | 'latencyMs'>): number | null {
-  if (r.generationMs !== null && r.generationMs > 0) {
-    // Guard against non-streaming / single-tick clamped 1ms generation time distorting tok/s
-    if (r.generationMs <= 1 && r.latencyMs !== null && r.latencyMs > 50) {
-      return r.latencyMs;
+/**
+ * Resolves the effective generation duration in ms for throughput calculation.
+ * Rejects implausibly short generation durations (`< max(50, 0.05 * latencyMs)`),
+ * such as buffered-reasoning turns where visible text arrives in a single final batch,
+ * falling back to end-to-end `latencyMs` (or `null` when unavailable).
+ */
+export function effectiveGenerationMs(r: {
+  generationMs: number | null;
+  latencyMs: number | null;
+}): number | null {
+  const latency =
+    r.latencyMs !== null && Number.isFinite(r.latencyMs) && r.latencyMs > 0 ? r.latencyMs : null;
+  if (r.generationMs !== null && Number.isFinite(r.generationMs) && r.generationMs > 0) {
+    const minValidGenMs = latency !== null ? Math.max(50, 0.05 * latency) : 50;
+    if (r.generationMs < minValidGenMs) {
+      return latency;
     }
     return r.generationMs;
   }
-  if (r.latencyMs !== null && r.latencyMs > 0) {
-    return r.latencyMs;
-  }
-  return null;
+  return latency;
 }
 
-function summarizeCounts(rows: UsageRow[]) {
+/**
+ * Visible output tokens excluding reasoning tokens (which arrive prior to
+ * first-visible-text TTFT and are excluded from `generationMs`).
+ */
+export function effectiveOutputTokens(r: { output: number; reasoning: number }): number {
+  const output = Number.isFinite(r.output) ? Math.max(0, r.output) : 0;
+  const reasoning = Number.isFinite(r.reasoning) ? Math.max(0, r.reasoning) : 0;
+  return Math.max(0, output - reasoning);
+}
+
+function computeTokenSpeeds(
+  visibleOutput: number,
+  totalTokens: number,
+  genMs: number | null,
+): { outputTokensPerSec: number | null; totalTokensPerSec: number | null } {
+  const genSec = genMs !== null && genMs > 0 ? genMs / 1000 : 0;
+  return {
+    outputTokensPerSec:
+      genSec > 0 && visibleOutput > 0 ? Math.round((visibleOutput / genSec) * 10) / 10 : null,
+    totalTokensPerSec:
+      genSec > 0 && totalTokens > 0 ? Math.round((totalTokens / genSec) * 10) / 10 : null,
+  };
+}
+
+export function summarizeCounts(
+  rows: ReadonlyArray<
+    Pick<
+      UsageRow,
+      | 'input'
+      | 'output'
+      | 'cached'
+      | 'cacheWrite'
+      | 'reasoning'
+      | 'status'
+      | 'latencyMs'
+      | 'ttftMs'
+      | 'generationMs'
+      | 'costUsd'
+    >
+  >,
+) {
   let input = 0;
   let output = 0;
   let cached = 0;
@@ -284,6 +332,8 @@ function summarizeCounts(rows: UsageRow[]) {
   const durations: number[] = [];
   const ttfts: number[] = [];
   let genMsTotal = 0;
+  let timedVisibleOutput = 0;
+  let timedTotalTokens = 0;
 
   for (const r of rows) {
     input += r.input;
@@ -304,6 +354,8 @@ function summarizeCounts(rows: UsageRow[]) {
     const effGenMs = effectiveGenerationMs(r);
     if (effGenMs !== null) {
       genMsTotal += effGenMs;
+      timedVisibleOutput += effectiveOutputTokens(r);
+      timedTotalTokens += r.input + r.output;
     }
     if (r.costUsd !== null) {
       costRecorded++;
@@ -321,9 +373,11 @@ function summarizeCounts(rows: UsageRow[]) {
   const p50TtftMs = ttfts.length > 0 ? ttfts[Math.floor(ttfts.length * 0.5)]! : null;
   const total = input + output;
   const requests = rows.length;
-  const genSec = genMsTotal > 0 ? genMsTotal / 1000 : 0;
-  const outputTokensPerSec = genSec > 0 && output > 0 ? Math.round((output / genSec) * 10) / 10 : null;
-  const totalTokensPerSec = genSec > 0 && total > 0 ? Math.round((total / genSec) * 10) / 10 : null;
+  const { outputTokensPerSec, totalTokensPerSec } = computeTokenSpeeds(
+    timedVisibleOutput,
+    timedTotalTokens,
+    genMsTotal > 0 ? genMsTotal : null,
+  );
 
   return {
     requests,
@@ -712,10 +766,13 @@ export function buildUsageReport(
     const safeAgentId = redactAgentId(r);
     const total = r.input + r.output;
     const genMs = effectiveGenerationMs(r);
-    const genSec = genMs !== null && genMs > 0 ? genMs / 1000 : 0;
+    const visibleOutput = effectiveOutputTokens(r);
     const cacheHitRate = r.input > 0 ? Math.min(1, Math.max(0, r.cached / r.input)) : null;
-    const outputTokensPerSec = genSec > 0 && r.output > 0 ? Math.round((r.output / genSec) * 10) / 10 : null;
-    const totalTokensPerSec = genSec > 0 && total > 0 ? Math.round((total / genSec) * 10) / 10 : null;
+    const { outputTokensPerSec, totalTokensPerSec } = computeTokenSpeeds(
+      visibleOutput,
+      total,
+      genMs,
+    );
     return {
       id: r.id,
       at: new Date(r.createdAtMs).toISOString(),

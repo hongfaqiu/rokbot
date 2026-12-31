@@ -3475,7 +3475,12 @@ export const UsageSettingsPanel: React.FC = () => {
         </div>
 
         <div className="p-3 rounded-[14px] bg-[var(--rok-bg-card)] border border-[var(--rok-border-subtle)]">
-          <div className="text-[11px] text-[var(--rok-text-muted)]">{bi('首字延迟 (TTFT)', 'TTFT', lang)}</div>
+          <div
+            className="text-[11px] text-[var(--rok-text-muted)]"
+            title={bi('首次可见输出延迟（不含思考缓冲阶段）', 'Time to first visible output (excludes buffered reasoning)', lang)}
+          >
+            {bi('首字延迟 (TTFT)', 'TTFT', lang)}
+          </div>
           <div className="text-[16px] font-bold font-mono tabular-nums mt-0.5">{formatLatencyMs(totals.avgTtftMs)}</div>
           <div className="text-[10.5px] text-[var(--rok-text-muted)] tabular-nums mt-0.5">
             P50 {formatLatencyMs(totals.p50TtftMs)}
@@ -3747,6 +3752,7 @@ export const UsageSettingsPanel: React.FC = () => {
               const reqOutputTps = resolveRequestOutputTps({
                 outputTokensPerSec: it.outputTokensPerSec,
                 output: reqOutput,
+                reasoning: it.reasoning,
                 generationMs: it.generationMs,
                 durationMs: reqDurationMs,
               });
@@ -3820,7 +3826,10 @@ export const UsageSettingsPanel: React.FC = () => {
                       <span>
                         {bi('耗时', 'Dur', lang)} {formatLatencyMs(reqDurationMs)}
                       </span>
-                      <span data-testid="usage-request-ttft">
+                      <span
+                        data-testid="usage-request-ttft"
+                        title={bi('首次可见输出延迟（不含思考缓冲阶段）', 'Time to first visible output (excludes buffered reasoning)', lang)}
+                      >
                         {bi('首字', 'TTFT', lang)} {formatLatencyMs(reqTtftMs)}
                       </span>
                       <span data-testid="usage-request-speed">
