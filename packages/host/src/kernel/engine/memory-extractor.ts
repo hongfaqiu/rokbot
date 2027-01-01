@@ -532,6 +532,7 @@ export class MemoryExtractionController {
           const verdict = evaluateMemoryWrite({
             content: op.content,
             title: op.title,
+            ...(op.tags !== undefined ? { tags: op.tags } : {}),
             source: params.source,
             vaultPlaintexts: params.vaultSecrets,
             enforceAntiPoisoning: guardEnabled,
@@ -565,7 +566,7 @@ export class MemoryExtractionController {
             category,
             title: verdict.sanitizedTitle,
             content: verdict.sanitizedContent,
-            tags: op.tags ?? [],
+            tags: verdict.sanitizedTags ?? [],
             importance: Math.min(1.5, op.importance ?? 1.0),
             confidence: op.confidence ?? 0.85,
             // Never allow background extractors to auto-pin items

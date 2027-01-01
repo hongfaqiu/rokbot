@@ -39,7 +39,7 @@ export async function handleLocalMemoryInboxRoutes(ctx: LocalRouteContext): Prom
 
   if (pathname === '/local/memory') {
     if (method === 'GET') {
-      const mem = deps.db.getUserMemory(auth.user.id);
+      const mem = await deps.db.getUserMemoryAsync(auth.user.id);
       const items = deps.db.listMemoryItems({
         owners: [{ scope: 'user', ownerId: auth.user.id }],
         status: 'all',
@@ -48,7 +48,7 @@ export async function handleLocalMemoryInboxRoutes(ctx: LocalRouteContext): Prom
       const activeCount = items.filter((i) => i.status === 'active').length;
       const archivedCount = items.filter((i) => i.status === 'archived' || i.status === 'superseded').length;
       const pubCfg = deps.db.getMemoryConfigPublic();
-      const budget = deps.kernel.memoryEngine.getScopeBudgetStatus('user', auth.user.id);
+      const budget = deps.kernel.memoryEngine.getScopeBudgetStatus('user', auth.user.id, mem.content);
       sendJson(res, 200, {
         ok: true,
         userId: auth.user.id,
@@ -87,7 +87,7 @@ export async function handleLocalMemoryInboxRoutes(ctx: LocalRouteContext): Prom
         }
         nextContent = verdict.sanitizedContent;
       }
-      const saved = deps.db.setUserMemory(auth.user.id, nextContent);
+      const saved = await deps.db.setUserMemoryAsync(auth.user.id, nextContent);
       deps.kernel.memoryEngine.reconcileMarkdownToItems('user', auth.user.id, nextContent, 'manual');
       invalidateUserPromptBaselines(deps, auth.user.id);
       deps.bus.publish('memory-updated', { userId: auth.user.id, scope: 'user', action: 'replace' }, { ownerUserId: auth.user.id });
@@ -96,7 +96,7 @@ export async function handleLocalMemoryInboxRoutes(ctx: LocalRouteContext): Prom
         status: 'all',
         limit: 200,
       });
-      const budget = deps.kernel.memoryEngine.getScopeBudgetStatus('user', auth.user.id);
+      const budget = deps.kernel.memoryEngine.getScopeBudgetStatus('user', auth.user.id, saved.content);
       const pubCfg = deps.db.getMemoryConfigPublic();
       sendJson(res, 200, {
         ok: true,

@@ -831,6 +831,8 @@ export class AcpKernelRunner {
       userId: entry.ownerUserId,
       agentId: entry.agentId,
       hostDataDir: this.db.dataDir,
+      agentsDir: this.db.agentsDir,
+      currentAgentId: entry.agentId,
       mcpConfig,
     });
     this.attachCallbacks(conn, entry, profile, rec);

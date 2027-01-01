@@ -168,6 +168,10 @@ export class ToolRunner implements ToolRunnerAccess {
     return autoReview.isReadOnlyTool(this, agentId, toolName, args, opts);
   }
 
+  isTrustedReadOnlyTool(agentId: string, toolName: string, args?: Record<string, unknown>, opts?: { userId?: string }): boolean {
+    return autoReview.isTrustedReadOnlyTool(this, agentId, toolName, args, opts);
+  }
+
   isCuaToolName(toolName: string): boolean {
     return isAnyComputerControlToolName(toolName);
   }

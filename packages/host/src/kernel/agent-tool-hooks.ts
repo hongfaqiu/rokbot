@@ -5,6 +5,7 @@ import { isSubPathOrSame, resolveLongestExistingRealPath } from '../box/host-loc
 import type { EventBus } from '../events/bus.js';
 import { normalizeAvatarStyle, type AgentRecord, type HostDatabase } from '../storage/db.js';
 import { uuid } from '../util/ids.js';
+import { removeIsolatedWorktree } from './engine/worktree-isolation.js';
 import type { ToolRunnerHooks } from './tools.js';
 
 const KERNEL_ORGANIC_SHAPES = ['blob', 'cloud', 'hex', 'heart', 'star', 'tile'] as const;
@@ -259,8 +260,12 @@ export function createAgentToolHooks(deps: AgentToolDeps): Pick<ToolRunnerHooks,
       const existing = deps.db.canUserAccessAgent(userId, 'member', targetId);
       if (!existing) return { ok: false, error: `Agent not found or inaccessible: ${targetId}` };
       deps.interruptAgentRun(targetId, { discardSteers: true });
+      const persistedWorktrees = deps.db.listSubagentWorktreesForAgents([targetId]);
       const deletedIds = deps.db.deleteAgents([targetId]);
       if (deletedIds.length === 0) return { ok: false, error: `Failed to delete agent: ${targetId}` };
+      for (const wt of persistedWorktrees) {
+        void removeIsolatedWorktree(wt.worktreePath, wt.worktreePath, wt.worktreeBranch, true).catch(() => {});
+      }
       for (const id of deletedIds) deps.resetAgentRuntime(id, { deleted: true });
       deps.bus.publish('agent-deleted', { id: targetId }, { ownerUserId: existing.ownerUserId });
       deps.bus.publishAgentsSnapshot(existing.ownerUserId);

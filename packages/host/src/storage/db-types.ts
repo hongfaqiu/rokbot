@@ -149,6 +149,14 @@ export interface DeviceRow {
   lastSeenAtMs: number;
 }
 
+export interface AgentDirectoryEntry {
+  id: string;
+  name: string;
+  title: string;
+  isGroup: boolean;
+  createdAtMs: number;
+}
+
 export interface AgentRecord {
   id: string;
   ownerUserId: string;

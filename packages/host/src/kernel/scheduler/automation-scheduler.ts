@@ -453,6 +453,7 @@ export class AutomationScheduler {
             runId,
             automationId: id,
             automationName: name,
+            trigger: 'cron',
             startedAtMs: now,
             runTimeoutMs: this.runTimeoutMs,
             unattendedPolicy: normalizeUnattendedPolicy(row.unattended_policy),
@@ -623,7 +624,9 @@ export class AutomationScheduler {
     if (!auto) return null;
     const hook = this.ensureInboundWebhookRow(agentId, automationId, auto.name);
     const current = this.readWebhookMeta(hook.id);
-    return updateWebhookConfig(this.db, automationId, hook, current, patch);
+    const ownerId = this.db.getAgentRecord(agentId)?.ownerUserId;
+    const allowLocalhost = ownerId ? this.db.getUserById(ownerId)?.role === 'admin' : false;
+    return updateWebhookConfig(this.db, automationId, hook, current, patch, { allowLocalhost });
   }
 
   rotateWebhookSecret(agentId: string, automationId: string): AutomationWebhookCredentialResult | null {
@@ -662,10 +665,19 @@ export class AutomationScheduler {
         startedAtMs: now,
         settled: false,
       };
+      const contextTrigger: AutomationRunContext['trigger'] =
+        trig === 'webhook' || trig === 'webhook-test' || Boolean(payloadSummary)
+          ? 'webhook'
+          : trig === 'cron'
+            ? 'cron'
+            : trig === 'event'
+              ? 'event'
+              : 'manual';
       const runContext: AutomationRunContext = {
         runId,
         automationId,
         automationName: auto.name,
+        trigger: contextTrigger,
         startedAtMs: now,
         runTimeoutMs: this.runTimeoutMs,
         unattendedPolicy: normalizeUnattendedPolicy(auto.unattendedPolicy),

@@ -10,7 +10,9 @@ import { uuid } from '../../../util/ids.js';
 import { handleFederationLocalRoutes } from '../../federation.js';
 import { handleLocalExecRoutes } from '../../local-exec.js';
 import { handleShareRoutes } from '../../sharing.js';
-import { buildUserProfilePayload, mapCanvasRow, type LocalRouteContext } from './helpers.js';
+import { buildUserProfilePayload, mapCanvasRow, skillEvalLimiter, type LocalRouteContext } from './helpers.js';
+
+const inFlightSkillEvals = new Set<string>();
 
 function parseHttpUnattendedPolicy(raw: unknown, role: 'admin' | 'member'): AutomationUnattendedPolicy | undefined {
   if (raw === undefined || raw === null || raw === '') return undefined;
@@ -79,7 +81,7 @@ export async function handleLocalSkillsAutomationsConnectorsRoutes(ctx: LocalRou
               .prepare(
                 `SELECT s.* FROM skills s
                  LEFT JOIN agents a ON a.id = s.agent_id
-                 WHERE s.published = 1 OR a.owner_user_id = ?
+                 WHERE (s.agent_id IS NULL AND s.published = 1) OR a.owner_user_id = ?
                  ORDER BY s.updated_at_ms DESC`,
               )
               .all(auth.user.id) as Record<string, unknown>[]);
@@ -219,7 +221,22 @@ export async function handleLocalSkillsAutomationsConnectorsRoutes(ctx: LocalRou
         .prepare("UPDATE skills SET status = 'active', updated_at_ms = ? WHERE id = ?")
         .run(now, skillId);
       const updated = deps.db.db.prepare('SELECT * FROM skills WHERE id = ?').get(skillId) as Record<string, unknown>;
-      deps.bus.publish('skills-review', { skillId, agentId: updated.agent_id ? String(updated.agent_id) : null, published: true });
+      const agentId = updated.agent_id ? String(updated.agent_id) : '';
+      if (agentId) {
+        const ownerUserId = deps.db.getAgentRecord(agentId)?.ownerUserId ?? auth.user.id;
+        deps.bus.publish(
+          'skills-review',
+          { skillId, agentId, published: true },
+          { ownerUserId, agentId },
+        );
+      } else {
+        const scope = updated.published ? { public: true } : { adminOnly: true };
+        deps.bus.publish(
+          'skills-review',
+          { skillId, agentId: null, published: true },
+          scope,
+        );
+      }
       sendJson(res, 200, { ok: true, skill: mapSkillRow(updated) });
       return true;
     }
@@ -227,11 +244,61 @@ export async function handleLocalSkillsAutomationsConnectorsRoutes(ctx: LocalRou
       if (!deps.kernel?.evaluateDraftSkill) {
         throw badRequest('skill evaluator unavailable');
       }
-      const targetAgentId = row.agent_id ? String(row.agent_id) : 'main';
-      const evalResult = await deps.kernel.evaluateDraftSkill(skillId, targetAgentId, auth.user.id);
-      const updated = deps.db.db.prepare('SELECT * FROM skills WHERE id = ?').get(skillId) as Record<string, unknown>;
-      sendJson(res, 200, { ok: true, eval: evalResult, skill: mapSkillRow(updated) });
-      return true;
+      skillEvalLimiter.consumeOrThrow(
+        `skill-eval:${auth.user.id}`,
+        10,
+        60_000,
+        'skill eval rate limit exceeded',
+      );
+      if (inFlightSkillEvals.has(skillId)) {
+        throw conflict(`skill evaluation already in progress for ${skillId}`);
+      }
+      let targetAgentId: string;
+      if (row.agent_id) {
+        targetAgentId = String(row.agent_id);
+      } else {
+        const body = (await readJson(req, 32 * 1024)) as Record<string, unknown>;
+        const explicitAgentId = typeof body.agentId === 'string' ? body.agentId.trim() : '';
+        if (explicitAgentId) {
+          deps.auth.assertAgentAccess(auth, explicitAgentId);
+          targetAgentId = explicitAgentId;
+        } else {
+          const accessible = deps.db.listAgentRecordsForUser(auth.user.id, auth.user.role);
+          const mainAgentId = deps.db.getMainAgentId?.(auth.user.id);
+          const fallback =
+            (mainAgentId ? accessible.find((a) => a.id === mainAgentId) : undefined) ??
+            accessible.find((a) => !a.isGroup) ??
+            accessible[0];
+          if (!fallback) {
+            throw badRequest('no accessible agent available to evaluate global skill; specify agentId');
+          }
+          targetAgentId = fallback.id;
+        }
+      }
+      if (inFlightSkillEvals.has(skillId)) {
+        throw conflict(`skill evaluation already in progress for ${skillId}`);
+      }
+      inFlightSkillEvals.add(skillId);
+      const ac = new AbortController();
+      const onAborted = () => ac.abort(new Error('skill eval request aborted'));
+      const onResClose = () => {
+        if (!res.writableEnded) ac.abort(new Error('skill eval connection closed'));
+      };
+      req.once('aborted', onAborted);
+      res.once('close', onResClose);
+      try {
+        const evalResult = await deps.kernel.evaluateDraftSkill(skillId, targetAgentId, auth.user.id, {
+          signal: ac.signal,
+        });
+        if (ac.signal.aborted || res.writableEnded || res.destroyed) return true;
+        const updated = deps.db.db.prepare('SELECT * FROM skills WHERE id = ?').get(skillId) as Record<string, unknown>;
+        sendJson(res, 200, { ok: true, eval: evalResult, skill: mapSkillRow(updated) });
+        return true;
+      } finally {
+        inFlightSkillEvals.delete(skillId);
+        req.removeListener('aborted', onAborted);
+        res.removeListener('close', onResClose);
+      }
     }
     if (!sub && (method === 'PUT' || method === 'PATCH')) {
       const body = (await readJson(req, 256 * 1024)) as Record<string, unknown>;
@@ -592,7 +659,7 @@ export async function handleLocalSkillsAutomationsConnectorsRoutes(ctx: LocalRou
     const intentMethod = intentParam === 'execute' && typeof body.intent === 'string' ? body.intent : intentParam;
     if (intentMethod === 'ListRokBotAgents') {
       const recs = deps.db.listAgentRecordsForUser(auth.user.id, auth.user.role);
-      sendJson(res, 200, { agents: recs.map((r) => deps.db.toAgentSummary(r, true)) });
+      sendJson(res, 200, { agents: await deps.db.toAgentSummariesAsync(recs, true) });
       return true;
     }
     if (intentMethod === 'UpdateRokBotAgent') {
@@ -693,6 +760,7 @@ export async function handleLocalSkillsAutomationsConnectorsRoutes(ctx: LocalRou
         state: String(body.state ?? ''),
         code: String(body.code ?? ''),
         label: typeof body.label === 'string' ? body.label : undefined,
+        expectedUserId: auth.user.id,
       });
       sendJson(res, 200, result);
       return true;

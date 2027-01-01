@@ -17,7 +17,15 @@ const PROACTIVE_HISTORY_PREVIEW_MAX_CHARS = 512;
 export async function handleLocalAgentsRoutes(ctx: LocalRouteContext): Promise<boolean> {
   const { req, res, pathname, method, auth, deps } = ctx;
 
-  /* ---------------------- Agents Bulk Read & PATCH, Model, Memory, Tool Permissions, Voice Nudge & Proactive ---------------------- */
+  /* ---------------------- Agents List, Get, Bulk Read & PATCH, Model, Memory, Tool Permissions, Voice Nudge & Proactive ---------------------- */
+  if (pathname === '/local/agents' && method === 'GET') {
+    const slim = req.headers['x-sand-slim-avatars'] === '1';
+    const recs = deps.db.listAgentRecordsForUser(auth.user.id, auth.user.role);
+    const agents = await deps.db.toAgentSummariesAsync(recs, slim);
+    sendJson(res, 200, { ok: true, agents });
+    return true;
+  }
+
   if (pathname === '/local/agents/read-all' && method === 'POST') {
     const resRpc = (await deps.rpc.dispatch('markAllAgentsRead', {}, auth, req)) as { ok: true; cleared: number };
     sendJson(res, 200, resRpc);
@@ -191,7 +199,7 @@ export async function handleLocalAgentsRoutes(ctx: LocalRouteContext): Promise<b
         deps.hotReloadConfig?.('models', agentId);
         deps.bus.publish(
           'agent-upserted',
-          { activeAgentId: agentId, agent: deps.db.toAgentSummary(rec, false) },
+          { activeAgentId: agentId, agent: await deps.db.toAgentSummaryAsync(rec, false) },
           { ownerUserId: rec.ownerUserId, agentId },
         );
         sendJson(res, 200, {
@@ -376,7 +384,7 @@ export async function handleLocalAgentsRoutes(ctx: LocalRouteContext): Promise<b
 
     if (sub === '/memory') {
       if (method === 'GET') {
-        const mem = deps.db.getAgentMemory(agentId);
+        const mem = await deps.db.getAgentMemoryAsync(agentId);
         const items = deps.db.listMemoryItems({
           owners: [{ scope: 'agent', ownerId: agentId }],
           status: 'all',
@@ -385,7 +393,7 @@ export async function handleLocalAgentsRoutes(ctx: LocalRouteContext): Promise<b
         const cursor = deps.db.getMemoryExtractionCursor(agentId);
         const activeCount = items.filter((i) => i.status === 'active').length;
         const archivedCount = items.filter((i) => i.status === 'archived' || i.status === 'superseded').length;
-        const budget = deps.kernel.memoryEngine.getScopeBudgetStatus('agent', agentId);
+        const budget = deps.kernel.memoryEngine.getScopeBudgetStatus('agent', agentId, mem.content);
         const policy = deps.db.getAgentMemoryPolicy(agentId);
         const pubCfg = deps.db.getMemoryConfigPublic();
         sendJson(res, 200, {
@@ -432,7 +440,7 @@ export async function handleLocalAgentsRoutes(ctx: LocalRouteContext): Promise<b
           }
           nextContent = verdict.sanitizedContent;
         }
-        const saved = deps.db.setAgentMemory(agentId, nextContent);
+        const saved = await deps.db.setAgentMemoryAsync(agentId, nextContent);
         deps.kernel.memoryEngine.reconcileMarkdownToItems('agent', agentId, nextContent, 'manual');
         deps.db.clearPromptBaselines(agentId);
         deps.kernel?.invalidateSentPrefixState?.(agentId);
@@ -443,7 +451,7 @@ export async function handleLocalAgentsRoutes(ctx: LocalRouteContext): Promise<b
           limit: 200,
         });
         const cursor = deps.db.getMemoryExtractionCursor(agentId);
-        const budget = deps.kernel.memoryEngine.getScopeBudgetStatus('agent', agentId);
+        const budget = deps.kernel.memoryEngine.getScopeBudgetStatus('agent', agentId, saved.content);
         const policy = deps.db.getAgentMemoryPolicy(agentId);
         const pubCfg = deps.db.getMemoryConfigPublic();
         sendJson(res, 200, {
@@ -507,6 +515,13 @@ export async function handleLocalAgentsRoutes(ctx: LocalRouteContext): Promise<b
       return true;
     }
 
+    if (!sub && method === 'GET') {
+      const slim = req.headers['x-sand-slim-avatars'] === '1';
+      const agent = await deps.db.toAgentSummaryAsync(rec, slim);
+      sendJson(res, 200, { ok: true, agent });
+      return true;
+    }
+
     if (!sub && method === 'PATCH') {
       const body = (await readJson(req, 64 * 1024)) as Record<string, unknown>;
       const patch: Partial<AgentRecord> = {};
@@ -518,7 +533,7 @@ export async function handleLocalAgentsRoutes(ctx: LocalRouteContext): Promise<b
       if (typeof body.avatarColor === 'string') patch.avatarColor = body.avatarColor;
       if (typeof body.avatarStyle === 'string') patch.avatarStyle = normalizeAvatarStyle(body.avatarStyle);
       const updated = deps.db.updateAgentFields(agentId, patch)!;
-      const summary = deps.db.toAgentSummary(updated, false);
+      const summary = await deps.db.toAgentSummaryAsync(updated, false);
       deps.bus.publish('agent-upserted', { activeAgentId: agentId, agent: summary }, { ownerUserId: updated.ownerUserId, agentId });
       sendJson(res, 200, { ok: true, agent: summary });
       return true;

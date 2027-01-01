@@ -288,6 +288,7 @@ export class AgentKernel {
     this.backgroundWakeups = backgroundWakeups;
     this.compactor = new AutoCompactionController(db, bus, this.summarizer);
     this.subagents = new SubagentRuntime({
+      db,
       onSettled: (record, outcome) => this.workerCompletion.settle(record, outcome),
     });
     this.workerCompletion = new WorkerCompletion({
@@ -930,7 +931,13 @@ export class AgentKernel {
     this.summarizer.abortForAgent(agentId);
     this.idleCompaction.abortAgent(agentId);
     if (!opts.topicReset) {
-      this.subagents.abortAllForConversation(agentId, opts.deleted ? 'Agent deleted' : 'Agent runtime reset');
+      if (opts.deleted) {
+        this.subagents.purgeAgent(agentId);
+      } else {
+        this.subagents.abortAllForConversation(agentId, 'Agent runtime reset');
+      }
+      this.cancelScheduledGoalRound(agentId);
+      this.fsGuard.clearAgent(agentId);
       this.memoryExtractor.pruneAgent(agentId);
       this.workerCompletion.cancelWakeup(agentId);
       this.backgroundWakeups.cancelAgent(agentId);
@@ -1045,7 +1052,7 @@ export class AgentKernel {
     skillId: string,
     agentId: string,
     userId?: string,
-    opts?: { maxCases?: number; replayFn?: SkillEvalReplayFn },
+    opts?: { maxCases?: number; replayFn?: SkillEvalReplayFn; signal?: AbortSignal },
   ): Promise<SkillEvalResult> {
     return evaluateSkillAblation(
       {
@@ -1062,6 +1069,7 @@ export class AgentKernel {
         userId,
         maxCases: opts?.maxCases,
         replayFn: opts?.replayFn,
+        signal: opts?.signal,
       },
     );
   }

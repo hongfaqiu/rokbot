@@ -36,6 +36,7 @@ export function createSupplementalTables(db: Database.Database): void {
       static_digest TEXT NOT NULL,
       pinned_system_prompt TEXT NOT NULL,
       initial_runtime_digest TEXT NOT NULL,
+      initial_runtime_sections_json TEXT,
       last_runtime_sections_json TEXT NOT NULL,
       last_runtime_digest TEXT NOT NULL,
       updated_at_ms INTEGER NOT NULL

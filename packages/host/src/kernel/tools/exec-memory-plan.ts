@@ -505,12 +505,15 @@ export async function execMemoryPlanTool(
       const res = runner.db.claimTeamTask(convId, taskId, ownerId, expectedVersion);
       return { output: res, isError: !res.ok };
     }
-    if (action === 'complete') {
-      const res = runner.db.completeTeamTask(convId, taskId, typeof args.result === 'string' ? args.result : undefined);
-      return { output: res, isError: !res.ok };
-    }
-    if (action === 'block') {
-      const res = runner.db.blockTeamTask(convId, taskId, typeof args.result === 'string' ? args.result : undefined);
+    if (action === 'complete' || action === 'block') {
+      const taskOpts = {
+        ...(typeof args.ownerId === 'string' && args.ownerId.trim() ? { ownerId: args.ownerId.trim() } : {}),
+        ...(typeof args.expectedVersion === 'number' ? { expectedVersion: args.expectedVersion } : {}),
+      };
+      const res =
+        action === 'complete'
+          ? runner.db.completeTeamTask(convId, taskId, typeof args.result === 'string' ? args.result : undefined, taskOpts)
+          : runner.db.blockTeamTask(convId, taskId, typeof args.result === 'string' ? args.result : undefined, taskOpts);
       return { output: res, isError: !res.ok };
     }
     return { output: { error: `Unknown TeamTasks action: ${action}` }, isError: true };
@@ -594,7 +597,20 @@ export async function execMemoryPlanTool(
         blockReason: null,
         version: (existing?.version ?? 0) + 1,
         updatedAtMs: now,
+        ...(typeof args.expectedVersion === 'number'
+          ? { expectedVersion: existing ? args.expectedVersion : 0 }
+          : {}),
       });
+      if (!goal) {
+        return {
+          output: {
+            ok: false,
+            error: 'Version conflict: goal was modified concurrently',
+            goal: runner.db.getAgentGoal(convId),
+          },
+          isError: true,
+        };
+      }
       hooks.onGoalUpdated?.(convId);
       return { output: { ok: true, goal } };
     }
@@ -639,7 +655,18 @@ export async function execMemoryPlanTool(
       blockReason,
       version: existing.version + 1,
       updatedAtMs: now,
+      expectedVersion: existing.version,
     });
+    if (!goal) {
+      return {
+        output: {
+          ok: false,
+          error: 'Version conflict: goal was modified or cleared concurrently',
+          goal: runner.db.getAgentGoal(convId),
+        },
+        isError: true,
+      };
+    }
     hooks.onGoalUpdated?.(convId);
     return { output: { ok: true, goal } };
   }
@@ -660,6 +687,7 @@ export async function execMemoryPlanTool(
       ...(typeof args.acceptanceCriteria === 'string' ? { acceptanceCriteria: args.acceptanceCriteria } : {}),
       ...(typeof args.maxRounds === 'number' ? { maxRounds: args.maxRounds } : {}),
       ...(typeof args.maxTokenBudget === 'number' ? { maxTokenBudget: args.maxTokenBudget } : {}),
+      ...(opts?.signal ? { signal: opts.signal } : {}),
     });
     return { output: res, isError: res.ok === false };
   }

@@ -3,7 +3,7 @@ import type { AuthContext, AuthService } from '../auth/service.js';
 import type { EventBus } from '../events/bus.js';
 import type { CuaRelay } from '../kernel/cua-relay.js';
 import type { HostDatabase } from '../storage/db.js';
-import { badRequest, forbidden, notFound, readJson, sendJson, unauthorized } from '../util/http.js';
+import { badRequest, forbidden, isHttpsRequest, notFound, readJson, safeDecodeUriComponent, sendJson, unauthorized } from '../util/http.js';
 import { getPluginEngine, redactPluginConfig } from './engine.js';
 import {
   AGY_REMOTE_MOUNT_PREFIX,
@@ -73,6 +73,20 @@ function resolveAuthorizedPluginAgentId(
   return ownFirst?.id || undefined;
 }
 
+function buildDiskPluginHtmlCsp(pluginId: string, url: URL, req: IncomingMessage): string {
+  const encodedPluginId = encodeURIComponent(pluginId);
+  const proto = isHttpsRequest(req) ? 'https:' : url.protocol === 'https:' ? 'https:' : 'http:';
+  const host = /^[a-z0-9.\[\]:-]+$/i.test(url.host) ? url.host : '';
+  const scopedAssetOrigin = host ? `${proto}//${host}/plugin-ui/${encodedPluginId}/` : '';
+  const assetSources = scopedAssetOrigin ? `'self' ${scopedAssetOrigin}` : `'self'`;
+  return (
+    `sandbox allow-scripts allow-forms; default-src 'none'; script-src ${assetSources}; ` +
+    `style-src ${assetSources} 'unsafe-inline'; img-src ${assetSources} data: blob:; ` +
+    `font-src ${assetSources} data:; connect-src 'none'; object-src 'none'; ` +
+    `base-uri 'none'; form-action 'none'; frame-ancestors 'self'`
+  );
+}
+
 function sendSandboxedHtml(res: ServerResponse, html: string, csp: string): void {
   res.writeHead(200, {
     'Content-Type': 'text/html; charset=utf-8',
@@ -97,7 +111,7 @@ export async function handlePluginRoutes(
   /* ---------------------- /plugin-ui/:pluginId/ ---------------------- */
   const pluginUiMatch = /^\/plugin-ui\/([^/]+)\/?$/.exec(pathname);
   if (pluginUiMatch && method === 'GET') {
-    const pluginId = decodeURIComponent(pluginUiMatch[1]!);
+    const pluginId = safeDecodeUriComponent(pluginUiMatch[1]!);
     const ticket = url.searchParams.get('ticket');
     const ticketOk = engine.verifyUiTicket(pluginId, ticket);
     if (!ticketOk && !auth) {
@@ -128,7 +142,7 @@ export async function handlePluginRoutes(
         'Content-Type': diskEntry.contentType,
         'Cache-Control': 'no-store',
         'X-Content-Type-Options': 'nosniff',
-        'Content-Security-Policy': "sandbox allow-scripts allow-forms allow-popups; frame-ancestors 'self'",
+        'Content-Security-Policy': buildDiskPluginHtmlCsp(pluginId, url, req),
       });
       res.end(diskEntry.data);
       return true;
@@ -141,8 +155,8 @@ export async function handlePluginRoutes(
   /* ---------------------- /plugin-ui/:pluginId/:assetPath ---------------------- */
   const pluginAssetMatch = /^\/plugin-ui\/([^/]+)\/(.+)$/.exec(pathname);
   if (pluginAssetMatch && method === 'GET') {
-    const pluginId = decodeURIComponent(pluginAssetMatch[1]!);
-    const assetPath = decodeURIComponent(pluginAssetMatch[2]!);
+    const pluginId = safeDecodeUriComponent(pluginAssetMatch[1]!);
+    const assetPath = safeDecodeUriComponent(pluginAssetMatch[2]!);
     const ticket = url.searchParams.get('ticket');
     const ticketOk = engine.verifyUiTicket(pluginId, ticket);
     if (!ticketOk && !auth) {
@@ -171,8 +185,7 @@ export async function handlePluginRoutes(
     };
     const lowerCt = asset.contentType.toLowerCase();
     if (lowerCt.includes('html') || lowerCt.includes('xhtml')) {
-      assetHeaders['Content-Security-Policy'] =
-        "sandbox allow-scripts allow-forms allow-popups; frame-ancestors 'self'";
+      assetHeaders['Content-Security-Policy'] = buildDiskPluginHtmlCsp(pluginId, url, req);
     } else if (lowerCt.includes('svg')) {
       assetHeaders['Content-Security-Policy'] = "sandbox; default-src 'none'";
     } else if (lowerCt.includes('xml')) {
@@ -512,7 +525,7 @@ export async function handlePluginRoutes(
   const configMatch = /^\/local\/plugins\/([^/]+)\/config$/.exec(pathname);
   if (configMatch && (method === 'PATCH' || method === 'PUT')) {
     assertAdmin(auth);
-    const pluginId = decodeURIComponent(configMatch[1]!);
+    const pluginId = safeDecodeUriComponent(configMatch[1]!);
     const body = (await readJson(req, 64 * 1024)) as Record<string, unknown>;
     const patch =
       body.config && typeof body.config === 'object' && !Array.isArray(body.config)
@@ -526,7 +539,7 @@ export async function handlePluginRoutes(
   /* ---------------------- /local/plugins/:id/action ---------------------- */
   const actionMatch = /^\/local\/plugins\/([^/]+)\/action$/.exec(pathname);
   if (actionMatch && method === 'POST') {
-    const pluginId = decodeURIComponent(actionMatch[1]!);
+    const pluginId = safeDecodeUriComponent(actionMatch[1]!);
     const body = (await readJson(req, 64 * 1024)) as Record<string, unknown>;
     const reqAgentId = typeof body.agentId === 'string' && body.agentId.trim() ? body.agentId.trim() : undefined;
     if (pluginId === 'markdown-exporter' && !reqAgentId) {
@@ -550,8 +563,8 @@ export async function handlePluginRoutes(
   /* ---------------------- /local/plugins/:id/state ---------------------- */
   const stateBaseMatch = /^\/local\/plugins\/([^/]+)\/state(?:\/([^/]+))?$/.exec(pathname);
   if (stateBaseMatch && (method === 'GET' || method === 'PUT' || method === 'PATCH' || method === 'POST' || method === 'DELETE')) {
-    const pluginId = decodeURIComponent(stateBaseMatch[1]!);
-    const keyFromPath = stateBaseMatch[2] ? decodeURIComponent(stateBaseMatch[2]) : undefined;
+    const pluginId = safeDecodeUriComponent(stateBaseMatch[1]!);
+    const keyFromPath = stateBaseMatch[2] ? safeDecodeUriComponent(stateBaseMatch[2]) : undefined;
     const plugin = engine.getInstalled(pluginId);
     if (!plugin) throw notFound(`plugin not found: ${pluginId}`);
     if (!plugin.enabled) throw forbidden(`plugin "${pluginId}" is disabled`);
@@ -645,7 +658,7 @@ export async function handlePluginRoutes(
   /* ---------------------- /local/plugins/:id/events ---------------------- */
   const pluginEventsMatch = /^\/local\/plugins\/([^/]+)\/events$/.exec(pathname);
   if (pluginEventsMatch && method === 'POST') {
-    const pluginId = decodeURIComponent(pluginEventsMatch[1]!);
+    const pluginId = safeDecodeUriComponent(pluginEventsMatch[1]!);
     const plugin = engine.getInstalled(pluginId);
     if (!plugin || !plugin.enabled) throw notFound(`plugin not found or disabled: ${pluginId}`);
     const body = (await readJson(req, 64 * 1024)) as Record<string, unknown>;
@@ -692,8 +705,8 @@ export async function handlePluginRoutes(
   /* ---------------------- /local/plugins/:id/schedules ---------------------- */
   const schedulesMatch = /^\/local\/plugins\/([^/]+)\/schedules(?:\/([^/]+))?$/.exec(pathname);
   if (schedulesMatch && (method === 'GET' || method === 'POST' || method === 'DELETE')) {
-    const pluginId = decodeURIComponent(schedulesMatch[1]!);
-    const scheduleId = schedulesMatch[2] ? decodeURIComponent(schedulesMatch[2]) : undefined;
+    const pluginId = safeDecodeUriComponent(schedulesMatch[1]!);
+    const scheduleId = schedulesMatch[2] ? safeDecodeUriComponent(schedulesMatch[2]) : undefined;
     const plugin = engine.getInstalled(pluginId);
     if (!plugin || !plugin.enabled) throw notFound(`plugin not found or disabled: ${pluginId}`);
     const isRead = method === 'GET';
@@ -770,7 +783,7 @@ export async function handlePluginRoutes(
   /* ---------------------- /local/plugins/:id/ui ---------------------- */
   const localUiMatch = /^\/local\/plugins\/([^/]+)\/ui$/.exec(pathname);
   if (localUiMatch && method === 'GET') {
-    const pluginId = decodeURIComponent(localUiMatch[1]!);
+    const pluginId = safeDecodeUriComponent(localUiMatch[1]!);
     const installedPlugin = engine.getInstalled(pluginId);
     if (!installedPlugin || !installedPlugin.enabled) {
       throw notFound(`plugin not found or disabled: ${pluginId}`);
@@ -786,7 +799,7 @@ export async function handlePluginRoutes(
         'Content-Type': diskEntry.contentType,
         'Cache-Control': 'no-store',
         'X-Content-Type-Options': 'nosniff',
-        'Content-Security-Policy': "sandbox allow-scripts allow-forms allow-popups; frame-ancestors 'self'",
+        'Content-Security-Policy': buildDiskPluginHtmlCsp(pluginId, url, req),
       });
       res.end(diskEntry.data);
       return true;
@@ -799,8 +812,8 @@ export async function handlePluginRoutes(
   /* ---------------------- /local/plugins/:machineId/:pluginId/command ---------------------- */
   const pluginCmdMatch = /^\/local\/plugins\/([^/]+)\/([^/]+)\/command$/.exec(pathname);
   if (pluginCmdMatch && method === 'POST') {
-    const machineId = decodeURIComponent(pluginCmdMatch[1]!);
-    const pluginId = decodeURIComponent(pluginCmdMatch[2]!);
+    const machineId = safeDecodeUriComponent(pluginCmdMatch[1]!);
+    const pluginId = safeDecodeUriComponent(pluginCmdMatch[2]!);
     const body = (await readJson(req, 64 * 1024)) as Record<string, unknown>;
     const command = String(body.command ?? '');
     if (command.length < 1 || command.length > 160) throw badRequest('command must be 1..160 chars');

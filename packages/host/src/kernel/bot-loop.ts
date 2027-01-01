@@ -11,6 +11,8 @@ import type { TurnGeneration } from './turn-lifecycle.js';
 import type { TurnOptions } from './turn-options.js';
 import { runTurnSteps } from './turn-steps.js';
 
+const PREFETCH_MEMORY_GRACE_MS = 150;
+
 type BotLoopDeps = Parameters<typeof runTurnSteps>[0] & Parameters<typeof finishBotTurn>[0] & {
   syncTurnAttachmentsToBox: TurnAttachments['syncTurnAttachmentsToBox'];
   prewarmTranscriptAttachments?: TurnAttachments['prewarmTranscriptAttachments'];
@@ -139,15 +141,55 @@ export async function runBotLoop(
       return null;
     }
   })();
-  const [syncedAttachments, externalMemorySection] = await Promise.all([
+  let prefetchSettled = false;
+  let prefetchValue: string | null = null;
+  const trackedPrefetch = prefetchMemoryPromise.then(
+    (val) => {
+      prefetchSettled = true;
+      prefetchValue = val;
+      return val;
+    },
+    () => {
+      prefetchSettled = true;
+      prefetchValue = null;
+      return null;
+    },
+  );
+  const [syncedAttachments] = await Promise.all([
     syncAttachmentsPromise,
-    prefetchMemoryPromise,
     prewarmTranscriptPromise,
   ]);
+  let externalMemorySection: string | null;
+  if (prefetchSettled) {
+    externalMemorySection = prefetchValue;
+  } else {
+    let graceTimer: ReturnType<typeof setTimeout> | undefined;
+    let onAbort: (() => void) | undefined;
+    externalMemorySection = await Promise.race([
+      trackedPrefetch,
+      new Promise<null>((resolve) => {
+        if (signal.aborted) {
+          resolve(null);
+          return;
+        }
+        graceTimer = setTimeout(() => resolve(null), PREFETCH_MEMORY_GRACE_MS);
+        graceTimer.unref?.();
+        onAbort = () => resolve(null);
+        signal.addEventListener('abort', onAbort, { once: true });
+      }),
+    ]).finally(() => {
+      if (graceTimer) clearTimeout(graceTimer);
+      if (onAbort) signal.removeEventListener('abort', onAbort);
+    });
+  }
   turn.assertLive();
   const proactiveTurn = Boolean(
     turnOpts?.proactiveTurn || turnOpts?.role === 'automation' || turnOpts?.isOnboarding,
   );
+  const shareParentPrefixForProactiveOrOnboarding =
+    proactiveTurn &&
+    (turnOpts?.role === undefined || turnOpts?.role === 'parent');
+  const shareParentPrefix = shareParentPrefixForAutomation || shareParentPrefixForProactiveOrOnboarding;
   const messages = deps.buildChatHistory(convId, speaker, {
     userId,
     role: turnOpts?.role,
@@ -162,7 +204,9 @@ export async function runBotLoop(
     proactiveTurn,
     externalMemorySection,
     assertLive: () => turn.assertLive(),
-    ...(shareParentPrefixForAutomation ? { preserveBaselineExternalMemory: true } : {}),
+    ...(shareParentPrefixForAutomation || (shareParentPrefix && Boolean(turnOpts?.hiddenPrompt))
+      ? { preserveBaselineExternalMemory: true }
+      : {}),
     ...(normalizedMaxUserSeq !== undefined ? { maxUserSeq: normalizedMaxUserSeq } : {}),
     ...(preloadedTranscriptWindow ? { preloadedTranscriptWindow } : {}),
   });
@@ -172,7 +216,7 @@ export async function runBotLoop(
     contextReminder(lastMsg);
   }
   const ephemeralTailHash =
-    shareParentPrefixForAutomation &&
+    shareParentPrefix &&
     Boolean(turnOpts?.hiddenPrompt?.trim()) &&
     !turnOpts?.contextNotice &&
     lastMsg?.role === 'user'

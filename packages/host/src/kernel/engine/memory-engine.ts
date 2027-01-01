@@ -151,14 +151,14 @@ export class HybridMemoryEngine {
     return total;
   }
 
-  getScopeBudgetStatus(scope: 'agent' | 'user', ownerId: string): MemoryBudgetStatus {
+  getScopeBudgetStatus(scope: 'agent' | 'user', ownerId: string, manualMarkdown?: string): MemoryBudgetStatus {
     const budgetChars = this.getBudgetChars(scope);
     const activeItems = this.db.listMemoryItems({
       owners: [{ scope, ownerId }],
       status: 'active',
       limit: 300,
     });
-    const manual = this.getMarkdownContent(scope, ownerId);
+    const manual = manualMarkdown !== undefined ? manualMarkdown : this.getMarkdownContent(scope, ownerId);
     const usedChars = this.measureActiveChars(activeItems, manual);
     const usagePct = budgetChars > 0 ? Math.min(999, Math.round((usedChars / budgetChars) * 100)) : 0;
     return {

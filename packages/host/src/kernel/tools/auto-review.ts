@@ -1,16 +1,26 @@
 import { HOST_LOCAL_COMPUTER_ID } from '../../box/host-cua-driver.js';
 import { detectHostSecretScanCommand } from '../../box/os-sandbox.js';
+import { findCatalogItem } from '../../connectors/catalog.js';
+import type { EnabledToolCatalogEntry } from '../../connectors/manager.js';
 import { getPluginEngine } from '../../plugins/engine.js';
 import { resolveLocalToolPermission } from '../../storage/db.js';
 import { uuid } from '../../util/ids.js';
 import { hasSafetyConfirmationRequest, isReadOnlyComputerDriverArgs } from '../computer-tools.js';
 import { READ_ONLY_CONCURRENT_TOOLS } from '../engine/tool-framework.js';
-import { ALWAYS_ALLOW_TTL_MS, BOX_MUTATING_TOOLS, BOX_READ_ONLY_TOOLS, BOX_POLICY_EXTRA_TOOLS } from './policy.js';
+import {
+  ALWAYS_ALLOW_TTL_MS,
+  BOX_MUTATING_TOOLS,
+  BOX_POLICY_EXTRA_TOOLS,
+  BOX_READ_ONLY_EXTRA_TOOLS,
+  BOX_READ_ONLY_TOOLS,
+} from './policy.js';
 import { type ApprovalCheck, buildActionSignature, type ToolRunnerAccess } from './types.js';
 
 export { getToolsForAgent } from './tool-lookup.js';
 
-export function isReadOnlyTool(runner: ToolRunnerAccess, agentId: string, toolName: string, args?: Record<string, unknown>, opts?: { userId?: string }): boolean {
+const READ_DECLARATIVE_OPS = new Set<string>(['state.get', 'state.list', 'schedule.list']);
+
+function isKernelReadOnlyTool(toolName: string, args?: Record<string, unknown>): boolean {
   if (toolName === 'box_apply_edits') return false;
   if (READ_ONLY_CONCURRENT_TOOLS.has(toolName)) return true;
   if (toolName === 'computer_driver' && args) {
@@ -23,19 +33,65 @@ export function isReadOnlyTool(runner: ToolRunnerAccess, agentId: string, toolNa
   ) {
     return true;
   }
+  return false;
+}
+
+function isVerifiedConnectorReadOnly(owner: EnabledToolCatalogEntry): boolean {
+  if (owner.tool.readOnlyHint !== true) return false;
+  if (!owner.connector.ownerUserId) {
+    // Host/admin-vetted connector (remote MCP tools/list annotations are stripped at ingestion).
+    return true;
+  }
+  const officialCat = findCatalogItem(owner.connector.catalogId ?? owner.connector.id);
+  if (!officialCat) return false;
+  if (owner.connector.customHttpActionNames?.includes(owner.tool.name)) return false;
+  const catTool = officialCat.defaultTools.find((t) => t.name === owner.tool.name);
+  if (catTool?.readOnlyHint === true) return true;
+  const catAction = officialCat.httpActions?.[owner.tool.name];
+  return Boolean(catAction && catAction.method === 'GET' && catAction.readOnlyHint !== false);
+}
+
+function isVerifiedPluginReadOnly(
+  pluginMatch: NonNullable<ReturnType<ReturnType<typeof getPluginEngine>['findEnabledTool']>>,
+): boolean {
+  if (pluginMatch.tool.readOnlyHint !== true) return false;
+  if (!pluginMatch.plugin.thirdParty) return true;
+  const handler = pluginMatch.tool.handler;
+  if (!handler) return false;
+  if (READ_DECLARATIVE_OPS.has(handler.op)) return true;
+  return handler.op === 'http.request' && handler.method === 'GET';
+}
+
+/**
+ * Strict read-only check used for `allow-read-only` approval bypass and `toolJournal` skip:
+ * restricted to known safe kernel tools and verified official catalog / admin-vetted tools.
+ */
+export function isTrustedReadOnlyTool(
+  runner: ToolRunnerAccess,
+  agentId: string,
+  toolName: string,
+  args?: Record<string, unknown>,
+  opts?: { userId?: string },
+): boolean {
+  if (isKernelReadOnlyTool(toolName, args)) return true;
   if (runner.connectors) {
     const targetUserId = opts?.userId ?? runner.db.getAgentRecord(agentId)?.ownerUserId;
     const targetRole: 'admin' | 'member' =
       targetUserId && runner.db.getUserById(targetUserId)?.role === 'admin' ? 'admin' : 'member';
     const owner = runner.connectors.findToolOwner(toolName, { userId: targetUserId, role: targetRole });
     if (owner) {
-      return owner.tool.readOnlyHint === true;
+      return isVerifiedConnectorReadOnly(owner);
     }
   }
   const pluginMatch = getPluginEngine(runner.db).findEnabledTool(toolName);
   if (pluginMatch) {
-    return pluginMatch.tool.readOnlyHint === true;
+    return isVerifiedPluginReadOnly(pluginMatch);
   }
+  return false;
+}
+
+export function isReadOnlyTool(runner: ToolRunnerAccess, agentId: string, toolName: string, args?: Record<string, unknown>, opts?: { userId?: string }): boolean {
+  if (isTrustedReadOnlyTool(runner, agentId, toolName, args, opts)) return true;
   const targetUserId = opts?.userId ?? runner.db.getAgentRecord(agentId)?.ownerUserId;
   const targetRole: 'admin' | 'member' =
     targetUserId && runner.db.getUserById(targetUserId)?.role === 'admin' ? 'admin' : 'member';
@@ -247,7 +303,7 @@ function checkAction(runner: ToolRunnerAccess, agentId: string, userId: string, 
     isBoxGui
   ) {
     const isReadOnly =
-      BOX_READ_ONLY_TOOLS.has(toolName) || BOX_POLICY_EXTRA_TOOLS.has(toolName) || isReadOnlyBoxGui;
+      BOX_READ_ONLY_TOOLS.has(toolName) || BOX_READ_ONLY_EXTRA_TOOLS.has(toolName) || isReadOnlyBoxGui;
     const convId = conversationAgentId ?? agentId;
     const boxAgentId = convId !== agentId && Boolean(runner.db.getAgentRecord(convId)?.isGroup) ? agentId : convId;
     const resolvedBox = runner.boxManager.resolveBoxForAgent(boxAgentId, userId);
@@ -356,7 +412,7 @@ function checkAction(runner: ToolRunnerAccess, agentId: string, userId: string, 
   const pluginMatch = getPluginEngine(runner.db).findEnabledTool(toolName);
   if (pluginMatch) {
     const pluginScopeId = `plugin:${pluginMatch.plugin.id}`;
-    const isReadOnly = pluginMatch.tool.readOnlyHint === true;
+    const isReadOnly = isVerifiedPluginReadOnly(pluginMatch);
     if (runner.connectors) {
       const res = runner.connectors.resolveToolPermission({
         agentId,
@@ -425,7 +481,6 @@ function checkAction(runner: ToolRunnerAccess, agentId: string, userId: string, 
   const desktopPluginMatch = runner.cuaRelay?.findOnlinePluginTool(toolName, userId, callerRole);
   if (desktopPluginMatch) {
     const pluginScopeId = `plugin:${desktopPluginMatch.pluginId}`;
-    const isReadOnly = desktopPluginMatch.readOnlyHint === true;
     if (runner.connectors) {
       const res = runner.connectors.resolveToolPermission({
         agentId,
@@ -448,27 +503,21 @@ function checkAction(runner: ToolRunnerAccess, agentId: string, userId: string, 
       if (res.decision === 'allow') {
         return { required: false, approvalType: 'auto-review-approval', actionSignature: sig };
       }
-      if (!isReadOnly || res.ruleId !== null) {
-        return {
-          required: true,
-          approvalType: 'auto-review-approval',
-          actionSignature: sig,
-          reason:
-            res.reason ||
-            `Desktop plugin tool "${desktopPluginMatch.name}" (${desktopPluginMatch.pluginId}) requires approval`,
-        };
-      }
-      return { required: false, approvalType: 'auto-review-approval', actionSignature: sig };
-    }
-    if (!isReadOnly) {
       return {
         required: true,
         approvalType: 'auto-review-approval',
         actionSignature: sig,
-        reason: `Desktop plugin tool "${desktopPluginMatch.name}" (${desktopPluginMatch.pluginId}) requires approval`,
+        reason:
+          res.reason ||
+          `Desktop plugin tool "${desktopPluginMatch.name}" (${desktopPluginMatch.pluginId}) requires approval`,
       };
     }
-    return { required: false, approvalType: 'auto-review-approval', actionSignature: sig };
+    return {
+      required: true,
+      approvalType: 'auto-review-approval',
+      actionSignature: sig,
+      reason: `Desktop plugin tool "${desktopPluginMatch.name}" (${desktopPluginMatch.pluginId}) requires approval`,
+    };
   }
 
   const botPerms = runner.connectors?.getBotToolPermissions(agentId);
