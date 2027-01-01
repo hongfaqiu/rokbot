@@ -364,11 +364,16 @@ export async function handleAdminUsersDevicesRoutes(ctx: AdminRouteContext): Pro
       // The foreign-key cascade bypasses the normal deleteAgents RPC.
       const rmTasks: Promise<void>[] = [];
       for (const ag of ownedAgents) {
-        if (deps.kernel) deps.kernel.resetAgentRuntime(ag.id, { deleted: true });
-        else deps.boxManager.releaseHostClient(ag.id);
+        if (deps.kernel) {
+          deps.kernel.resetAgentRuntime(ag.id, { deleted: true });
+          void deps.kernel.memoryManager?.forgetOwner?.({ scope: 'agent', ownerId: ag.id, userId: targetId });
+        } else {
+          deps.boxManager.releaseHostClient(ag.id);
+        }
         const agDir = path.join(deps.db.agentsDir, ag.id);
         rmTasks.push(fs.promises.rm(agDir, { recursive: true, force: true }).catch(() => {}));
       }
+      void deps.kernel?.memoryManager?.forgetOwner?.({ scope: 'user', ownerId: targetId, userId: targetId });
       const memPath = deps.db.getUserMemoryPath(targetId);
       rmTasks.push(fs.promises.rm(memPath, { force: true }).catch(() => {}));
       await Promise.all(rmTasks);

@@ -13,6 +13,7 @@ import {
   type ExternalMemoryProviderAdapter,
   type ExternalMemoryRetainItem,
 } from './memory-providers.js';
+import { ExternalMemoryTimeoutError } from './memory-providers/recall.js';
 
 export type ExternalMemoryOp = 'recall' | 'prefetch' | 'retain' | 'forget' | 'syncTurn';
 
@@ -393,6 +394,7 @@ export class MemoryRuntimeManager {
       scope: effectiveScope,
       query: truncateUtf16Safe(query, 400),
       limit: 6,
+      timeoutMs,
     });
     try {
       const raceResult = await Promise.race([
@@ -414,6 +416,16 @@ export class MemoryRuntimeManager {
         return null;
       }
       if (raceResult.kind === 'err') {
+        if (raceResult.err instanceof ExternalMemoryTimeoutError) {
+          this.recordOutcome(cfg, 'prefetch', false, {
+            threshold: PREFETCH_TIMEOUT_THRESHOLD,
+            reason: `timeout_${timeoutMs}ms`,
+          });
+          console.warn(
+            `[rokbot-memory] prefetch timed out after ${timeoutMs}ms (provider=${cfg.provider}, agentId=${params.agentId})`,
+          );
+          return null;
+        }
         this.recordOutcome(cfg, 'prefetch', false, { reason: 'error' });
         const errTag =
           (raceResult.err as { code?: string; name?: string })?.code ??
@@ -534,6 +546,54 @@ export class MemoryRuntimeManager {
       const breakerOpen = this.isBreakerOpen(cfg, 'forget');
       console.warn(
         `[rokbot-memory] external forget error (provider=${cfg.provider}, scope=${params.scope}${params.agentId ? `, agentId=${params.agentId}` : ''}, error=${errTag}${breakerOpen ? ', breaker=open' : ''})`,
+      );
+    }
+  }
+
+  async forgetOwner(params: {
+    scope: 'agent' | 'user';
+    ownerId: string;
+    userId?: string;
+    agentId?: string;
+  }): Promise<void> {
+    const ownerId = params.ownerId.trim();
+    if (!ownerId) return;
+    const cfg = this.deps.db.getMemoryConfigPublic().externalProvider;
+    if (cfg.provider === 'none' || cfg.mode !== 'recall_and_write' || !cfg.forgetEnabled) return;
+    if (params.scope === 'agent') {
+      const policy = this.deps.db.getAgentMemoryPolicy(ownerId);
+      if (!policy.externalProviderEnabled) return;
+    }
+    const resolved = this.resolveAdapter({
+      agentId: params.scope === 'agent' ? ownerId : undefined,
+      overrideConfig: cfg,
+    });
+    if (!resolved?.adapter.forgetOwner || this.isBreakerOpen(cfg, 'forget')) return;
+    try {
+      const res = await resolved.adapter.forgetOwner({
+        scope: params.scope,
+        ownerId,
+        userId: params.userId,
+        agentId: params.agentId,
+      });
+      this.recordOutcome(
+        cfg,
+        'forget',
+        res.ok,
+        res.statusCode !== undefined ? { reason: `http_${res.statusCode}` } : undefined,
+      );
+      if (!res.ok) {
+        const breakerOpen = this.isBreakerOpen(cfg, 'forget');
+        console.warn(
+          `[rokbot-memory] external forgetOwner failed (provider=${cfg.provider}, scope=${params.scope}, ownerId=${ownerId}${res.statusCode !== undefined ? `, status=${res.statusCode}` : ''}${res.error ? `, error=${res.error}` : ''}${breakerOpen ? ', breaker=open' : ''})`,
+        );
+      }
+    } catch (err) {
+      this.recordOutcome(cfg, 'forget', false, { reason: 'error' });
+      const errTag = (err as { code?: string; name?: string })?.code ?? (err instanceof Error ? err.name : 'unknown_error');
+      const breakerOpen = this.isBreakerOpen(cfg, 'forget');
+      console.warn(
+        `[rokbot-memory] external forgetOwner error (provider=${cfg.provider}, scope=${params.scope}, ownerId=${ownerId}, error=${errTag}${breakerOpen ? ', breaker=open' : ''})`,
       );
     }
   }

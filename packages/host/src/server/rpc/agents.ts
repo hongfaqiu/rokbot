@@ -426,6 +426,7 @@ export function deleteAgents({ deps, method, args, auth }: RpcCall): unknown {
     const ownerUserId = ownerById.get(id) ?? auth.user.id;
     affectedOwners.add(ownerUserId);
     deps.kernel.resetAgentRuntime(id, { deleted: true });
+    void deps.kernel.memoryManager?.forgetOwner?.({ scope: 'agent', ownerId: id, userId: ownerUserId });
     void boxManager?.cleanupDeletedAgent?.(id, { ownerUserId, forkId: forkIdByAgent.get(id) });
     removeSharedBrowserStoreForAgent(deps.db.dataDir, ownerUserId, id);
     deps.bus.publish('agent-deleted', { id }, { ownerUserId });

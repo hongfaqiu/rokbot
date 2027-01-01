@@ -147,6 +147,58 @@ export class SupermemoryAdapter implements ExternalMemoryProviderAdapter {
     );
   }
 
+  async forgetOwner(params: Parameters<NonNullable<ExternalMemoryProviderAdapter['forgetOwner']>>[0]) {
+    if (!scopeAllowedForWrite(params.scope, this.config.scopePolicy)) return { ok: true, deleted: 0 };
+    const ownerId = params.ownerId.trim();
+    if (!ownerId) return { ok: true, deleted: 0 };
+    try {
+      const tag = this.tagFor(params.scope, ownerId);
+      const res = await safeJsonRequest({
+        url: `${this.baseUrl}/v3/search`,
+        method: 'POST',
+        headers: this.headers(),
+        body: { q: '*', limit: 100, containerTags: [tag] },
+        timeoutMs: this.config.timeoutMs,
+        allowLocalhost: this.config.allowLocalhost,
+        allowPrivateNetworks: Boolean(this.config.allowPrivateNetworks),
+        signal: params.signal,
+        fetchImpl: this.fetchImpl,
+        lookupFn: this.lookupFn,
+      });
+      if (res.status === 404) return { ok: true, deleted: 0, statusCode: 404 };
+      if (!res.ok) return { ok: false, deleted: 0, statusCode: res.status };
+      const arr = Array.isArray((res.data as { results?: unknown[] } | null)?.results)
+        ? (res.data as { results: unknown[] }).results
+        : [];
+      let deleted = 0;
+      let failedStatus: number | undefined;
+      for (const item of arr) {
+        const id = item && typeof item === 'object' ? (item as { id?: unknown }).id : undefined;
+        if (!id) continue;
+        const delRes = await safeJsonRequest({
+          url: `${this.baseUrl}/v3/documents/${encodeURIComponent(String(id))}`,
+          method: 'DELETE',
+          headers: this.headers(),
+          timeoutMs: this.config.timeoutMs,
+          allowLocalhost: this.config.allowLocalhost,
+          allowPrivateNetworks: Boolean(this.config.allowPrivateNetworks),
+          signal: params.signal,
+          fetchImpl: this.fetchImpl,
+          lookupFn: this.lookupFn,
+        });
+        if (delRes.ok) deleted += 1;
+        else if (delRes.status !== 404) failedStatus = delRes.status;
+      }
+      return {
+        ok: failedStatus === undefined,
+        deleted,
+        ...(failedStatus !== undefined ? { statusCode: failedStatus } : {}),
+      };
+    } catch (err) {
+      return { ok: false, deleted: 0, error: err instanceof Error ? err.name : 'unknown_error' };
+    }
+  }
+
   async syncTurn(params: Parameters<NonNullable<ExternalMemoryProviderAdapter['syncTurn']>>[0]) {
     const content = `User: ${params.userText}${params.assistantText ? `\nAssistant: ${params.assistantText}` : ''}`;
     const res = await this.retain({

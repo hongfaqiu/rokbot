@@ -2,7 +2,14 @@ import type { ExternalMemoryProviderConfig, ExternalMemoryProviderKind } from '@
 import type { DnsLookupFn } from '../../../util/ssrf.js';
 import { resolveBaseUrl } from './config.js';
 import { scopeAllowedForWrite } from './persistence.js';
-import { effectiveScopeForQuery, extractHitsFromArray, mergeScopedHits } from './recall.js';
+import {
+  effectiveScopeForQuery,
+  extractHitsFromArray,
+  mergeScopedHits,
+  resolveScopedOutcomes,
+  runScopedRecallBranch,
+  type ScopedRecallOutcome,
+} from './recall.js';
 import { safeJsonRequest, type FetchFn } from './transport.js';
 import type { ExternalMemoryHit, ExternalMemoryProviderAdapter } from './types.js';
 
@@ -74,8 +81,9 @@ export class HindsightAdapter implements ExternalMemoryProviderAdapter {
     const maxTokens = opts?.isPrefetch
       ? Math.min(1024, Math.max(256, limit * 160))
       : Math.min(4096, Math.max(256, limit * 256));
-    try {
-      const runRecall = async (peerScope: 'agent' | 'user', rawId: string): Promise<ExternalMemoryHit[]> => {
+    const branchTimeoutMs = opts?.isPrefetch ? params.timeoutMs : undefined;
+    const runRecall = async (peerScope: 'agent' | 'user', rawId: string): Promise<ScopedRecallOutcome> => {
+      try {
         const res = await safeJsonRequest({
           url: `${this.baseUrl}/v1/default/banks/${this.bankFor(peerScope, rawId)}/memories/recall`,
           method: 'POST',
@@ -88,7 +96,8 @@ export class HindsightAdapter implements ExternalMemoryProviderAdapter {
           fetchImpl: this.fetchImpl,
           lookupFn: this.lookupFn,
         });
-        if (!res.ok) return [];
+        if (res.status === 404) return { status: 'ok', hits: [] };
+        if (!res.ok) return { status: 'error', hits: [] };
         const arr = Array.isArray(res.data)
           ? res.data
           : Array.isArray((res.data as { results?: unknown[]; memories?: unknown[] } | null)?.results)
@@ -96,19 +105,28 @@ export class HindsightAdapter implements ExternalMemoryProviderAdapter {
             : Array.isArray((res.data as { memories?: unknown[] } | null)?.memories)
               ? (res.data as { memories: unknown[] }).memories
               : [];
-        return extractHitsFromArray(arr, this.kind, limit, { scope: peerScope }).slice(0, limit);
-      };
-      if (effScope === 'all') {
-        const [uHits, aHits] = await Promise.all([
-          runRecall('user', params.userId),
-          runRecall('agent', params.agentId),
-        ]);
-        return mergeScopedHits(aHits, uHits, limit).slice(0, limit);
+        return {
+          status: 'ok',
+          hits: extractHitsFromArray(arr, this.kind, limit, { scope: peerScope }).slice(0, limit),
+        };
+      } catch {
+        return { status: 'error', hits: [] };
       }
-      return await runRecall(effScope, effScope === 'agent' ? params.agentId : params.userId);
-    } catch {
-      return [];
+    };
+    if (effScope === 'all') {
+      const [uOutcome, aOutcome] = await Promise.all([
+        runScopedRecallBranch(() => runRecall('user', params.userId), branchTimeoutMs),
+        runScopedRecallBranch(() => runRecall('agent', params.agentId), branchTimeoutMs),
+      ]);
+      resolveScopedOutcomes([uOutcome, aOutcome], { throwOnAllFailed: Boolean(opts?.isPrefetch) });
+      return mergeScopedHits(aOutcome.hits, uOutcome.hits, limit).slice(0, limit);
     }
+    const singleOutcome = await runScopedRecallBranch(
+      () => runRecall(effScope, effScope === 'agent' ? params.agentId : params.userId),
+      branchTimeoutMs,
+    );
+    resolveScopedOutcomes([singleOutcome], { throwOnAllFailed: Boolean(opts?.isPrefetch) });
+    return singleOutcome.hits;
   }
 
   async recall(params: Parameters<ExternalMemoryProviderAdapter['recall']>[0]): Promise<ExternalMemoryHit[]> {
@@ -192,6 +210,40 @@ export class HindsightAdapter implements ExternalMemoryProviderAdapter {
       return {
         ok: res.ok,
         deleted: res.ok ? (Number.isFinite(unitsDeleted) && unitsDeleted > 0 ? unitsDeleted : 1) : 0,
+        ...(!res.ok ? { statusCode: res.status } : {}),
+      };
+    } catch (err) {
+      return {
+        ok: false,
+        deleted: 0,
+        error: err instanceof Error ? err.name : 'unknown_error',
+      };
+    }
+  }
+
+  async forgetOwner(params: Parameters<NonNullable<ExternalMemoryProviderAdapter['forgetOwner']>>[0]) {
+    if (!scopeAllowedForWrite(params.scope, this.config.scopePolicy)) return { ok: true, deleted: 0 };
+    const ownerId = params.ownerId.trim();
+    if (!ownerId) return { ok: true, deleted: 0 };
+    try {
+      const bank = this.bankFor(params.scope, ownerId);
+      const res = await safeJsonRequest({
+        url: `${this.baseUrl}/v1/default/banks/${bank}`,
+        method: 'DELETE',
+        headers: this.headers(),
+        timeoutMs: this.config.timeoutMs,
+        allowLocalhost: this.config.allowLocalhost,
+        allowPrivateNetworks: Boolean(this.config.allowPrivateNetworks),
+        signal: params.signal,
+        fetchImpl: this.fetchImpl,
+        lookupFn: this.lookupFn,
+      });
+      if (res.status === 404) {
+        return { ok: true, deleted: 0, statusCode: 404 };
+      }
+      return {
+        ok: res.ok,
+        deleted: res.ok ? 1 : 0,
         ...(!res.ok ? { statusCode: res.status } : {}),
       };
     } catch (err) {

@@ -178,6 +178,44 @@ export class CustomHttpMemoryAdapter implements ExternalMemoryProviderAdapter {
     }
   }
 
+  async forgetOwner(params: Parameters<NonNullable<ExternalMemoryProviderAdapter['forgetOwner']>>[0]) {
+    if (!this.baseUrl || !scopeAllowedForWrite(params.scope, this.config.scopePolicy)) {
+      return { ok: true, deleted: 0 };
+    }
+    const ownerId = params.ownerId.trim();
+    if (!ownerId) return { ok: true, deleted: 0 };
+    try {
+      const res = await safeJsonRequest({
+        url: this.urlFor(this.endpoints.forget),
+        method: 'POST',
+        headers: this.headers(),
+        body: {
+          scope: params.scope,
+          userId: params.scope === 'user' ? ownerId : params.userId,
+          agentId: params.scope === 'agent' ? ownerId : params.agentId,
+          namespace: this.config.namespace || undefined,
+          forgetOwner: true,
+          ownerId,
+        },
+        timeoutMs: this.config.timeoutMs,
+        allowLocalhost: this.config.allowLocalhost,
+        allowPrivateNetworks: Boolean(this.config.allowPrivateNetworks),
+        signal: params.signal,
+        fetchImpl: this.fetchImpl,
+        lookupFn: this.lookupFn,
+      });
+      if (res.status === 404) return { ok: true, deleted: 0, statusCode: 404 };
+      const deleted = Number((res.data as { deleted?: number } | null)?.deleted ?? (res.ok ? 1 : 0));
+      return {
+        ok: res.ok,
+        deleted: Number.isFinite(deleted) ? deleted : 0,
+        ...(!res.ok ? { statusCode: res.status } : {}),
+      };
+    } catch (err) {
+      return { ok: false, deleted: 0, error: err instanceof Error ? err.name : 'unknown_error' };
+    }
+  }
+
   async syncTurn(params: Parameters<NonNullable<ExternalMemoryProviderAdapter['syncTurn']>>[0]) {
     if (!this.baseUrl || !scopeAllowedForWrite(params.scope, this.config.scopePolicy)) {
       return { ok: true };

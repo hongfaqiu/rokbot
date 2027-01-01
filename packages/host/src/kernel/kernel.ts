@@ -385,6 +385,9 @@ export class AgentKernel {
           resetAgentRuntime: (...args) => this.resetAgentRuntime(...args),
           interruptAgentRun: (...args) => this.interruptAgentRun(...args),
           scheduleOnboarding: (...args) => this.scheduleOnboarding(...args),
+          forgetDeletedAgentMemory: (agentId, ownerUserId) => {
+            void this.memoryManager.forgetOwner({ scope: 'agent', ownerId: agentId, userId: ownerUserId });
+          },
         }),
         getModelSummaryLabel: (agentId) => {
           const c = this.router.resolveCandidates(agentId)[0];

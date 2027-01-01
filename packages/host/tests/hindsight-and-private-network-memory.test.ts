@@ -883,4 +883,298 @@ describe('Hindsight memory provider & allowPrivateNetworks fixes (#756, #757, #7
       expect(String(c[0])).not.toContain('Recovered retain item');
     }
   });
+
+  it('#763: forgetOwner cleans external banks/memories on agent & user deletion without blocking local delete on failure', async () => {
+    // 1. Adapter-level forgetOwner across hindsight, mem0, honcho, supermemory, http_custom
+    const adapterCalls: Array<{ url: string; method: string; body?: Record<string, unknown> }> = [];
+    const adapterFetch = vi.fn(async (input: string | URL | Request, init?: RequestInit) => {
+      const url = String(input);
+      const method = init?.method ?? 'GET';
+      const body = typeof init?.body === 'string' ? (JSON.parse(init.body) as Record<string, unknown>) : undefined;
+      adapterCalls.push({ url, method, body });
+      if (url.includes('/v3/search')) {
+        return Response.json({ results: [{ id: 'sm-doc-1' }] });
+      }
+      return Response.json({ ok: true });
+    }) as unknown as typeof fetch;
+    const lookupPublic = async () => [{ address: '93.184.216.34', family: 4 }];
+
+    const hindsight = createExternalMemoryProvider(
+      ExternalMemoryProviderConfigSchema.parse({
+        provider: 'hindsight',
+        mode: 'recall_and_write',
+        baseUrl: 'https://hindsight.example.com',
+        namespace: 'rokbot',
+        allowLocalhost: false,
+      }),
+      'hs-key',
+      { fetchImpl: adapterFetch, lookupFn: lookupPublic },
+    )!;
+    expect(await hindsight.forgetOwner!({ scope: 'agent', ownerId: 'bot-9' })).toMatchObject({ ok: true, deleted: 1 });
+    expect(adapterCalls.at(-1)).toMatchObject({
+      method: 'DELETE',
+      url: 'https://hindsight.example.com/v1/default/banks/rokbot%3Aagent%3Abot-9',
+    });
+
+    const mem0 = createExternalMemoryProvider(
+      ExternalMemoryProviderConfigSchema.parse({
+        provider: 'mem0',
+        mode: 'recall_and_write',
+        baseUrl: 'https://mem0.example.com',
+        allowLocalhost: false,
+      }),
+      null,
+      { fetchImpl: adapterFetch, lookupFn: lookupPublic },
+    )!;
+    expect(await mem0.forgetOwner!({ scope: 'user', ownerId: 'user-9' })).toMatchObject({ ok: true, deleted: 1 });
+    expect(adapterCalls.at(-1)).toMatchObject({
+      method: 'DELETE',
+      url: 'https://mem0.example.com/v1/memories/?user_id=user-9',
+    });
+
+    const honcho = createExternalMemoryProvider(
+      ExternalMemoryProviderConfigSchema.parse({
+        provider: 'honcho',
+        mode: 'recall_and_write',
+        baseUrl: 'https://honcho.example.com',
+        namespace: 'ws',
+        allowLocalhost: false,
+      }),
+      null,
+      { fetchImpl: adapterFetch, lookupFn: lookupPublic },
+    )!;
+    expect(await honcho.forgetOwner!({ scope: 'agent', ownerId: 'bot-9' })).toMatchObject({ ok: true, deleted: 1 });
+    expect(adapterCalls.at(-1)).toMatchObject({
+      method: 'DELETE',
+      url: 'https://honcho.example.com/v2/workspaces/ws/peers/agent%3Abot-9',
+    });
+
+    const supermemory = createExternalMemoryProvider(
+      ExternalMemoryProviderConfigSchema.parse({
+        provider: 'supermemory',
+        mode: 'recall_and_write',
+        baseUrl: 'https://super.example.com',
+        allowLocalhost: false,
+      }),
+      null,
+      { fetchImpl: adapterFetch, lookupFn: lookupPublic },
+    )!;
+    expect(await supermemory.forgetOwner!({ scope: 'agent', ownerId: 'bot-9' })).toMatchObject({ ok: true, deleted: 1 });
+    expect(adapterCalls.at(-1)).toMatchObject({
+      method: 'DELETE',
+      url: 'https://super.example.com/v3/documents/sm-doc-1',
+    });
+
+    const customHttp = createExternalMemoryProvider(
+      ExternalMemoryProviderConfigSchema.parse({
+        provider: 'http_custom',
+        mode: 'recall_and_write',
+        baseUrl: 'https://custom.example.com',
+        allowLocalhost: false,
+      }),
+      null,
+      { fetchImpl: adapterFetch, lookupFn: lookupPublic },
+    )!;
+    expect(await customHttp.forgetOwner!({ scope: 'user', ownerId: 'user-9' })).toMatchObject({ ok: true, deleted: 1 });
+    expect(adapterCalls.at(-1)).toMatchObject({
+      method: 'POST',
+      url: 'https://custom.example.com/forget',
+      body: expect.objectContaining({ scope: 'user', forgetOwner: true, ownerId: 'user-9' }),
+    });
+
+    // 2. End-to-end deleteAgents RPC & DELETE /admin/api/users/:id lifecycle hooks
+    const { server, adminUser, adminHeaders } = await bootTestServer();
+    const lifecycleCalls: Array<{ url: string; method: string }> = [];
+    let failBankDelete = false;
+    const mockFetch = vi.fn(async (input: string | URL | Request, init?: RequestInit) => {
+      const url = String(input);
+      const method = init?.method ?? 'GET';
+      lifecycleCalls.push({ url, method });
+      if (failBankDelete) {
+        return new Response(JSON.stringify({ detail: 'bank delete failed' }), {
+          status: 500,
+          headers: { 'content-type': 'application/json' },
+        });
+      }
+      return Response.json({ deleted: true });
+    }) as unknown as typeof fetch;
+
+    server.db.saveMemoryConfig({
+      externalProvider: {
+        provider: 'hindsight',
+        mode: 'recall_and_write',
+        baseUrl: 'https://hindsight.example.com',
+        namespace: 'rokbot',
+        allowLocalhost: false,
+        forgetEnabled: true,
+      },
+    });
+    const mmDeps = (server.kernel.memoryManager as unknown as { deps: { fetchImpl?: typeof fetch; lookupFn?: unknown } }).deps;
+    mmDeps.fetchImpl = mockFetch;
+    mmDeps.lookupFn = lookupPublic;
+
+    // Create a member user with 2 owned bots
+    const memberRes = await fetch(`${server.url}/admin/api/users`, {
+      method: 'POST',
+      headers: adminHeaders,
+      body: JSON.stringify({ username: 'alice', displayName: 'Alice', password: 'password123', role: 'member' }),
+    });
+    expect(memberRes.status).toBe(201);
+    const memberId = ((await memberRes.json()) as { user: { id: string } }).user.id;
+    const now = Date.now();
+    const makeBot = (id: string, ownerUserId: string) => ({
+      id,
+      ownerUserId,
+      name: id,
+      title: id,
+      description: '',
+      role: 'assistant',
+      avatarPath: null,
+      avatarVersion: 1,
+      avatarShape: 'circle',
+      avatarColor: '#000',
+      isActive: true,
+      isRunning: false,
+      isComposingMessage: false,
+      hasUnread: false,
+      unreadCount: 0,
+      lastViewedAtMs: 0,
+      lastActivityAtMs: 0,
+      awaitingUserResponse: null,
+      activeProgress: null,
+      notificationsEnabled: true,
+      notifyOnUpdatesEnabled: true,
+      isHiddenFromSidebar: false,
+      origin: 'user',
+      isGroup: false,
+      voice: {},
+      createdAtMs: now,
+      updatedAtMs: now,
+    });
+    server.db.insertAgent(makeBot('bot-admin-del', adminUser.id));
+    server.db.insertAgent(makeBot('bot-alice-1', memberId));
+    server.db.insertAgent(makeBot('bot-alice-2', memberId));
+
+    // 2a. deleteAgents RPC triggers forgetOwner even if external returns 500, without failing RPC
+    failBankDelete = true;
+    const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const sessionToken = server.auth.pair(
+      {
+        deviceName: 'Test Desk',
+        platform: 'desktop',
+        clientDeviceId: `desk-763-${Date.now()}`,
+        username: 'admin',
+        password: 'password123',
+      },
+      server.url,
+    ).token;
+    const rpcRes = await fetch(`${server.url}/api/deleteAgents`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', authorization: `Bearer ${sessionToken}` },
+      body: JSON.stringify({ ids: ['bot-admin-del'] }),
+    });
+    expect(rpcRes.status).toBe(200);
+    await vi.waitFor(() =>
+      expect(lifecycleCalls.some((c) => c.method === 'DELETE' && c.url.endsWith('/banks/rokbot%3Aagent%3Abot-admin-del'))).toBe(true),
+    );
+    await vi.waitFor(() =>
+      expect(warnSpy.mock.calls.some((c) => String(c[0]).includes('external forgetOwner failed') && String(c[0]).includes('status=500'))).toBe(true),
+    );
+
+    // 2b. DELETE /admin/api/users/:id cleans all owned bots AND user bank
+    failBankDelete = false;
+    lifecycleCalls.length = 0;
+    server.kernel.memoryManager.resetBreakers();
+    const delUserRes = await fetch(`${server.url}/admin/api/users/${encodeURIComponent(memberId)}`, {
+      method: 'DELETE',
+      headers: adminHeaders,
+    });
+    expect(delUserRes.status).toBe(200);
+    await vi.waitFor(() => {
+      const urls = lifecycleCalls.map((c) => `${c.method} ${c.url}`);
+      expect(urls).toContain('DELETE https://hindsight.example.com/v1/default/banks/rokbot%3Aagent%3Abot-alice-1');
+      expect(urls).toContain('DELETE https://hindsight.example.com/v1/default/banks/rokbot%3Aagent%3Abot-alice-2');
+      expect(urls).toContain(`DELETE https://hindsight.example.com/v1/default/banks/rokbot%3Auser%3A${encodeURIComponent(memberId)}`);
+    });
+  });
+
+  it('#764: Hindsight prefetch uses independent per-bank timeouts + Promise.allSettled, keeping fast bank hits when the other bank is slow or 500', async () => {
+    const { db, admin, agent } = createTempDb();
+    let userBehavior: { delayMs: number; status: number } = { delayMs: 320, status: 200 };
+    let agentBehavior: { delayMs: number; status: number } = { delayMs: 25, status: 200 };
+
+    const mockFetch = vi.fn(async (input: string | URL | Request) => {
+      const url = String(input);
+      const isUser = url.includes('%3Auser%3A') || url.includes('user%3A');
+      const cfg = isUser ? userBehavior : agentBehavior;
+      if (cfg.delayMs > 0) {
+        await new Promise((r) => setTimeout(r, cfg.delayMs));
+      }
+      if (cfg.status !== 200) {
+        return new Response(JSON.stringify({ detail: 'error' }), {
+          status: cfg.status,
+          headers: { 'content-type': 'application/json' },
+        });
+      }
+      return Response.json({
+        results: [{ id: isUser ? 'u-hit-1' : 'a-hit-1', text: isUser ? 'User memory hit' : 'Agent memory hit' }],
+      });
+    }) as unknown as typeof fetch;
+
+    db.saveMemoryConfig({
+      externalProvider: {
+        provider: 'hindsight',
+        mode: 'recall_only',
+        baseUrl: 'https://hindsight.example.com',
+        allowLocalhost: false,
+        prefetchEnabled: true,
+        prefetchTimeoutMs: 200,
+      },
+    });
+
+    const mgr = new MemoryRuntimeManager({
+      db,
+      getVaultPlaintexts: () => [],
+      fetchImpl: mockFetch,
+      lookupFn: async () => [{ address: '93.184.216.34', family: 4 }],
+    });
+
+    // 1. User bank times out (>200ms), Agent bank succeeds (25ms) -> keeps Agent hits, no breaker failure
+    const partialAgent = await mgr.prefetchForTurn({ agentId: agent.id, userId: admin.id, query: 'partial query 1' });
+    expect(partialAgent).toContain('Agent memory hit');
+    expect(partialAgent).not.toContain('User memory hit');
+    expect(mgr.getBreakerStatus().find((s) => s.op === 'prefetch')).toBeUndefined();
+
+    // 2. Agent bank times out (>200ms), User bank succeeds (25ms) -> keeps User hits, no breaker failure
+    userBehavior = { delayMs: 25, status: 200 };
+    agentBehavior = { delayMs: 320, status: 200 };
+    const partialUser = await mgr.prefetchForTurn({ agentId: agent.id, userId: admin.id, query: 'partial query 2' });
+    expect(partialUser).toContain('User memory hit');
+    expect(partialUser).not.toContain('Agent memory hit');
+    expect(mgr.getBreakerStatus().find((s) => s.op === 'prefetch')).toBeUndefined();
+
+    // 3. One bank returns 500, the other succeeds -> keeps healthy hits, no breaker failure
+    userBehavior = { delayMs: 10, status: 200 };
+    agentBehavior = { delayMs: 10, status: 500 };
+    const partialAfter500 = await mgr.prefetchForTurn({ agentId: agent.id, userId: admin.id, query: 'partial query 3' });
+    expect(partialAfter500).toContain('User memory hit');
+    expect(mgr.getBreakerStatus().find((s) => s.op === 'prefetch')).toBeUndefined();
+
+    // 4. Both banks return 404 (brand-new bot) -> returns null cleanly without recording failure
+    userBehavior = { delayMs: 10, status: 404 };
+    agentBehavior = { delayMs: 10, status: 404 };
+    const empty404 = await mgr.prefetchForTurn({ agentId: agent.id, userId: admin.id, query: 'new bot query' });
+    expect(empty404).toBeNull();
+    expect(mgr.getBreakerStatus().find((s) => s.op === 'prefetch')).toBeUndefined();
+
+    // 5. Both banks time out -> returns null and records timeout (still below threshold 10)
+    const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    userBehavior = { delayMs: 320, status: 200 };
+    agentBehavior = { delayMs: 320, status: 200 };
+    const bothSlow = await mgr.prefetchForTurn({ agentId: agent.id, userId: admin.id, query: 'both slow' });
+    expect(bothSlow).toBeNull();
+    expect(warnSpy.mock.calls.some((c) => String(c[0]).includes('prefetch timed out'))).toBe(true);
+    expect(mgr.getBreakerStatus().find((s) => s.op === 'prefetch')?.failures).toBe(1);
+    expect(mgr.getBreakerStatus().find((s) => s.op === 'prefetch')?.isOpen).toBe(false);
+  });
 });

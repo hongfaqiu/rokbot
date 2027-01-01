@@ -27,6 +27,7 @@ interface AgentToolDeps {
   resetAgentRuntime: (id: string, opts: { deleted: boolean }) => void;
   interruptAgentRun: (id: string, opts: { discardSteers: boolean }) => void;
   scheduleOnboarding: (id: string, userId: string, opts: { force: boolean }) => void;
+  forgetDeletedAgentMemory?: (agentId: string, ownerUserId: string) => void;
 }
 
 /** Management actions available to bots, including workspace confinement and group membership. */
@@ -266,7 +267,10 @@ export function createAgentToolHooks(deps: AgentToolDeps): Pick<ToolRunnerHooks,
       for (const wt of persistedWorktrees) {
         void removeIsolatedWorktree(wt.worktreePath, wt.worktreePath, wt.worktreeBranch, true).catch(() => {});
       }
-      for (const id of deletedIds) deps.resetAgentRuntime(id, { deleted: true });
+      for (const id of deletedIds) {
+        deps.resetAgentRuntime(id, { deleted: true });
+        deps.forgetDeletedAgentMemory?.(id, existing.ownerUserId);
+      }
       deps.bus.publish('agent-deleted', { id: targetId }, { ownerUserId: existing.ownerUserId });
       deps.bus.publishAgentsSnapshot(existing.ownerUserId);
       return { ok: true, deleted: true };

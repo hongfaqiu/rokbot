@@ -33,6 +33,7 @@ export interface ExternalMemoryProviderAdapter {
     scope: 'agent' | 'user' | 'all';
     query: string;
     limit: number;
+    timeoutMs?: number;
     signal?: AbortSignal;
   }): Promise<ExternalMemoryHit[]>;
   retain(params: {
@@ -48,6 +49,7 @@ export interface ExternalMemoryProviderAdapter {
     scope: 'agent' | 'user' | 'all';
     query: string;
     limit: number;
+    timeoutMs?: number;
     signal?: AbortSignal;
   }): Promise<ExternalMemoryHit[]>;
   forget?(params: {
@@ -56,6 +58,13 @@ export interface ExternalMemoryProviderAdapter {
     scope: 'agent' | 'user';
     itemId?: string;
     content?: string;
+    signal?: AbortSignal;
+  }): Promise<{ ok: boolean; deleted: number; statusCode?: number; error?: string }>;
+  forgetOwner?(params: {
+    scope: 'agent' | 'user';
+    ownerId: string;
+    userId?: string;
+    agentId?: string;
     signal?: AbortSignal;
   }): Promise<{ ok: boolean; deleted: number; statusCode?: number; error?: string }>;
   syncTurn?(params: {

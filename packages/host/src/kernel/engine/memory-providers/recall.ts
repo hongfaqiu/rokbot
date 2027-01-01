@@ -77,3 +77,64 @@ export function mergeScopedHits(
   }
   return merged;
 }
+
+export class ExternalMemoryTimeoutError extends Error {
+  constructor(message = 'External memory request timed out') {
+    super(message);
+    this.name = 'ExternalMemoryTimeoutError';
+  }
+}
+
+export class ExternalMemoryUpstreamError extends Error {
+  constructor(message = 'External memory upstream request failed') {
+    super(message);
+    this.name = 'ExternalMemoryUpstreamError';
+  }
+}
+
+export interface ScopedRecallOutcome {
+  status: 'ok' | 'timeout' | 'error';
+  hits: ExternalMemoryHit[];
+}
+
+export async function runScopedRecallBranch(
+  fn: () => Promise<ScopedRecallOutcome>,
+  timeoutMs?: number,
+): Promise<ScopedRecallOutcome> {
+  if (!timeoutMs || !Number.isFinite(timeoutMs) || timeoutMs <= 0) {
+    try {
+      return await fn();
+    } catch {
+      return { status: 'error', hits: [] };
+    }
+  }
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const branchMs = Math.max(50, timeoutMs - 25);
+  const work = fn().catch((): ScopedRecallOutcome => ({ status: 'error', hits: [] }));
+  try {
+    return await Promise.race([
+      work,
+      new Promise<ScopedRecallOutcome>((resolve) => {
+        timer = setTimeout(() => resolve({ status: 'timeout', hits: [] }), branchMs);
+        timer.unref?.();
+      }),
+    ]);
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
+}
+
+export function resolveScopedOutcomes(
+  outcomes: ScopedRecallOutcome[],
+  opts?: { throwOnAllFailed?: boolean },
+): { anyOk: boolean; allTimedOut: boolean; allFailed: boolean } {
+  const anyOk = outcomes.some((o) => o.status === 'ok');
+  const anyTimeout = outcomes.some((o) => o.status === 'timeout');
+  const allTimedOut = !anyOk && outcomes.length > 0 && outcomes.every((o) => o.status === 'timeout');
+  const allFailed = !anyOk && outcomes.length > 0;
+  if (opts?.throwOnAllFailed && allFailed) {
+    if (anyTimeout) throw new ExternalMemoryTimeoutError();
+    throw new ExternalMemoryUpstreamError();
+  }
+  return { anyOk, allTimedOut, allFailed };
+}
