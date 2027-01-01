@@ -206,6 +206,7 @@ struct BotDetailView: View {
 
     @State private var showEditSheet = false
     @State private var avatarEditorTab: AvatarEditorTab? = nil
+    @State private var pendingAvatarEditorTab: AvatarEditorTab? = nil
     @State private var showInstructionsSheet = false
     @State private var showRoutinesSheet = false
     @State private var showLibrarySheet = false
@@ -781,6 +782,9 @@ struct BotDetailView: View {
             await vm.load()
             await session.refreshPluginRuntime(agentId: agentId)
         }
+        .onDisappear {
+            vm.cancelDeferredLoad()
+        }
         .confirmationDialog(
             agent.isGroup ? L10n.t("删除群聊？", "Delete group?") : L10n.t("删除 Bot？", "Delete Bot?"),
             isPresented: $showDeleteConfirm,
@@ -811,15 +815,17 @@ struct BotDetailView: View {
         } message: {
             Text(L10n.t("将立即对此 Bot 的上下文生成摘要（原始对话记录会保留，会消耗少量模型 Token）。", "Summarizes older conversation turns immediately (original transcript is preserved; uses a small number of tokens)."))
         }
-        .fullScreenCover(isPresented: $showEditSheet) {
+        .fullScreenCover(isPresented: $showEditSheet, onDismiss: {
+            guard let tab = pendingAvatarEditorTab else { return }
+            pendingAvatarEditorTab = nil
+            avatarEditorTab = tab
+        }) {
             EditBotProfileSheet(
                 agent: currentAgent,
                 session: session,
                 onOpenAvatarEditor: { tab in
+                    pendingAvatarEditorTab = tab
                     showEditSheet = false
-                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.12) {
-                        avatarEditorTab = tab
-                    }
                 },
                 onSave: { name, title, desc, voiceId, voiceSpeed, voiceChanged in
                     try await vm.updateProfile(name: name, title: title, description: desc)
@@ -846,7 +852,7 @@ struct BotDetailView: View {
             RoutinesSheet(vm: vm, session: session)
         }
         .sheet(isPresented: $showLibrarySheet) {
-            LibraryFilesSheet(vm: vm, http: session.http)
+            LibraryFilesSheet(vm: vm, http: session.http, session: session)
         }
         .sheet(isPresented: $showContextSheet) {
             ContextInspectorSheet(agentId: agentId, session: session)
@@ -2162,23 +2168,15 @@ private struct BotAvatarEditorSheet: View {
     private func loadPickedPhoto(_ item: PhotosPickerItem) async {
         defer { photoPickerItem = nil }
         uploadErrorMessage = nil
-        guard let data = try? await item.loadTransferable(type: Data.self) else {
+        let result = await PickedMediaTransferable.loadBoundedAvatarImage(from: item)
+        if let img = result.image {
+            pendingCropImage = img
+            showAdjustPhotoSheet = true
+        } else if let msg = result.errorMessage {
             RokBotHaptics.reject()
-            uploadErrorMessage = L10n.t("无法打开此图片，请重新选择", "Couldn't open this photo. Choose another.")
-            return
+            uploadErrorMessage = msg
+            session.showToast(msg)
         }
-        if data.count > AvatarCropMath.maxSourceBytes {
-            RokBotHaptics.reject()
-            uploadErrorMessage = L10n.t("请选择小于 25 MB 的图片", "Choose a photo under 25 MB.")
-            return
-        }
-        guard let img = UIImage(data: data) else {
-            RokBotHaptics.reject()
-            uploadErrorMessage = L10n.t("无法解析此图片，请重新选择", "Couldn't open this photo. Choose another.")
-            return
-        }
-        pendingCropImage = img
-        showAdjustPhotoSheet = true
     }
 
     private func runAiGeneration() async {
@@ -2461,61 +2459,6 @@ private struct BotTaskProgressSheet: View {
         case "in_progress", "running": return p.textPrimary
         case "failed", "error": return p.danger
         default: return p.textMuted
-        }
-    }
-}
-
-private struct BotProactiveSettingsSheet: View {
-    let agentId: String
-    let session: AppSessionViewModel
-    @Environment(\.dismiss) private var dismiss
-    @State private var enabled = false
-    @State private var isSaving = false
-    @State private var errorMessage: String?
-
-    var body: some View {
-        NavigationStack {
-            Form {
-                if let errorMessage {
-                    Text(errorMessage).foregroundStyle(.red).font(.caption)
-                }
-                Toggle(L10n.t("启用主动互动", "Enable proactive interaction"), isOn: Binding(
-                    get: { enabled },
-                    set: { next in
-                        let prev = enabled
-                        enabled = next
-                        isSaving = true
-                        errorMessage = nil
-                        Task {
-                            do {
-                                _ = try await session.http.sendJSON(
-                                    "PUT",
-                                    path: "/local/proactive/settings",
-                                    body: .object(["enabled": .bool(next), "agentId": .string(agentId)])
-                                )
-                                RokBotHaptics.confirm()
-                            } catch {
-                                enabled = prev
-                                RokBotHaptics.reject()
-                                errorMessage = error.localizedDescription
-                            }
-                            isSaving = false
-                        }
-                    }
-                ))
-                .toggleStyle(RokBotMonochromeToggleStyle())
-                .disabled(isSaving)
-            }
-            .navigationTitle(L10n.t("主动互动", "Proactive Interaction"))
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .cancellationAction) { Button(L10n.t("关闭", "Close")) { dismiss() } }
-            }
-            .task {
-                if let res = try? await session.http.getJSON("/local/proactive/settings") {
-                    enabled = res["enabled"]?.bool ?? false
-                }
-            }
         }
     }
 }
@@ -4330,6 +4273,7 @@ private struct SkillEditorSheet: View {
 private struct LibraryFilesSheet: View {
     @Bindable var vm: BotDetailViewModel
     let http: RokBotHTTPClient
+    let session: AppSessionViewModel
     @Environment(\.dismiss) private var dismiss
     @Environment(\.colorScheme) private var scheme
     @State private var showImporter = false
@@ -4418,15 +4362,7 @@ private struct LibraryFilesSheet: View {
             }
             .fileImporter(isPresented: $showImporter, allowedContentTypes: [.item]) { res in
                 if case .success(let url) = res {
-                    let ok = url.startAccessingSecurityScopedResource()
-                    defer { if ok { url.stopAccessingSecurityScopedResource() } }
-                    if let data = try? Data(contentsOf: url) {
-                        Task {
-                            isUploading = true
-                            defer { isUploading = false }
-                            try? await vm.uploadFile(name: url.lastPathComponent, data: data)
-                        }
-                    }
+                    Task { await uploadImportedFile(url) }
                 }
             }
             .fullScreenCover(item: $fullscreenPreview) { item in
@@ -4461,10 +4397,25 @@ private struct LibraryFilesSheet: View {
     private func uploadPickedPhoto(_ item: PhotosPickerItem) async {
         isUploading = true
         defer { isUploading = false }
-        guard let data = try? await item.loadTransferable(type: Data.self) else { return }
-        let ext = item.supportedContentTypes.first?.preferredFilenameExtension ?? "jpg"
-        let name = "media-\(Int(Date().timeIntervalSince1970)).\(ext)"
-        try? await vm.uploadFile(name: name, data: data)
+        do {
+            let (name, data) = try await PickedMediaTransferable.loadBoundedLibraryUpload(from: item)
+            try? await vm.uploadFile(name: name, data: data)
+        } catch {
+            RokBotHaptics.reject()
+            session.showToast(error.localizedDescription)
+        }
+    }
+
+    private func uploadImportedFile(_ url: URL) async {
+        isUploading = true
+        defer { isUploading = false }
+        do {
+            let (name, data) = try await PickedMediaTransferable.loadBoundedLibraryUpload(fromSecurityScopedURL: url)
+            try? await vm.uploadFile(name: name, data: data)
+        } catch {
+            RokBotHaptics.reject()
+            session.showToast(error.localizedDescription)
+        }
     }
 }
 
