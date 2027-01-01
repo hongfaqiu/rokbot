@@ -1,4 +1,5 @@
 import { evaluateMemoryWrite } from '../../../kernel/engine/memory-guard.js';
+import { toExternalRetainItem } from '../../../kernel/engine/memory-manager.js';
 import { getDecryptedEnvForAgent } from '../../../storage/vault.js';
 import { badRequest, forbidden, notFound, readJson, sendJson } from '../../../util/http.js';
 import type { LocalRouteContext } from './helpers.js';
@@ -88,7 +89,13 @@ export async function handleLocalMemoryInboxRoutes(ctx: LocalRouteContext): Prom
         nextContent = verdict.sanitizedContent;
       }
       const saved = await deps.db.setUserMemoryAsync(auth.user.id, nextContent);
-      deps.kernel.memoryEngine.reconcileMarkdownToItems('user', auth.user.id, nextContent, 'manual');
+      const diff = deps.kernel.memoryEngine.reconcileMarkdownToItems('user', auth.user.id, nextContent, 'manual');
+      void deps.kernel.memoryManager?.syncLocalMemoryDelta({
+        userId: auth.user.id,
+        scope: 'user',
+        forgotten: diff.archivedItems.map((i) => ({ itemId: i.id, content: i.content })),
+        retained: diff.retainedItems.map(toExternalRetainItem),
+      });
       invalidateUserPromptBaselines(deps, auth.user.id);
       deps.bus.publish('memory-updated', { userId: auth.user.id, scope: 'user', action: 'replace' }, { ownerUserId: auth.user.id });
       const items = deps.db.listMemoryItems({
@@ -197,6 +204,12 @@ export async function handleLocalMemoryInboxRoutes(ctx: LocalRouteContext): Prom
       });
       if (item) {
         deps.kernel.memoryEngine.materializeItemsToMarkdown(scope, ownerId, { added: item.content });
+        void deps.kernel.memoryManager?.syncLocalMemoryDelta({
+          agentId: scope === 'agent' ? ownerId : undefined,
+          userId: auth.user.id,
+          scope,
+          retained: [toExternalRetainItem(item)],
+        });
         deps.bus.publish(
           'memory-updated',
           { agentId: scope === 'agent' ? ownerId : undefined, userId: auth.user.id, scope, action: 'add' },
@@ -255,21 +268,38 @@ export async function handleLocalMemoryInboxRoutes(ctx: LocalRouteContext): Prom
         ...(typeof body.pinned === 'boolean' ? { pinned: body.pinned } : {}),
       });
       if (updated) {
+        const targetUserId = existing.scope === 'user' ? existing.ownerId : auth.user.id;
+        const targetAgentId = existing.scope === 'agent' ? existing.ownerId : undefined;
         if (updated.status === 'archived' || updated.status === 'superseded' || updated.status === 'rejected') {
           deps.kernel.memoryEngine.materializeItemsToMarkdown(existing.scope, existing.ownerId, { removed: existing.content });
-          void deps.kernel.memoryManager.propagateForget({
-            agentId: existing.scope === 'agent' ? existing.ownerId : undefined,
-            userId: auth.user.id,
+          void deps.kernel.memoryManager?.syncLocalMemoryDelta({
+            agentId: targetAgentId,
+            userId: targetUserId,
             scope: existing.scope,
-            itemId: existing.id,
-            content: existing.content,
+            forgotten: [{ itemId: existing.id, content: existing.content }],
+          });
+        } else if (existing.status !== 'active' && updated.status === 'active') {
+          deps.kernel.memoryEngine.materializeItemsToMarkdown(existing.scope, existing.ownerId, { added: updated.content });
+          void deps.kernel.memoryManager?.syncLocalMemoryDelta({
+            agentId: targetAgentId,
+            userId: targetUserId,
+            scope: existing.scope,
+            ...(nextContent && nextContent !== existing.content
+              ? { forgotten: [{ itemId: existing.id, content: existing.content }] }
+              : {}),
+            retained: [toExternalRetainItem(updated)],
           });
         } else if (nextContent && nextContent !== existing.content) {
           deps.kernel.memoryEngine.materializeItemsToMarkdown(existing.scope, existing.ownerId, {
             replaced: { oldContent: existing.content, newContent: updated.content },
           });
-        } else if (existing.status !== 'active' && updated.status === 'active') {
-          deps.kernel.memoryEngine.materializeItemsToMarkdown(existing.scope, existing.ownerId, { added: updated.content });
+          void deps.kernel.memoryManager?.syncLocalMemoryDelta({
+            agentId: targetAgentId,
+            userId: targetUserId,
+            scope: existing.scope,
+            forgotten: [{ itemId: existing.id, content: existing.content }],
+            retained: [toExternalRetainItem(updated)],
+          });
         }
         if (existing.scope === 'user') invalidateUserPromptBaselines(deps, existing.ownerId);
         else {

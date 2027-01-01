@@ -10,6 +10,7 @@ import {
 import { DEFAULT_GOAL_MAX_ROUNDS, HARD_GOAL_MAX_ROUNDS, type GoalMode } from '../engine/goal-driver.js';
 import { HybridMemoryEngine } from '../engine/memory-engine.js';
 import { evaluateMemoryWrite } from '../engine/memory-guard.js';
+import { toExternalRetainItem } from '../engine/memory-manager.js';
 import type { PlanModeManager } from '../engine/plan-mode.js';
 import type { ToolSpillStore } from '../engine/tool-spill.js';
 import { rollbackSnapshotsForRequests } from '../engine/fs-guard.js';
@@ -87,12 +88,22 @@ export async function execMemoryPlanTool(
     let externalItems: unknown[] = [];
     if (action === 'search' && query) {
       if (hooks.memoryManager) {
-        externalItems = await hooks.memoryManager.recall({
+        const rawExternal = await hooks.memoryManager.recall({
           scope,
           agentId,
           userId,
           query,
           limit: Math.min(10, limit),
+        });
+        const normText = (s: string) => s.trim().toLowerCase().replace(/\s+/g, ' ');
+        const localIds = new Set(items.map((it) => it.id.trim()).filter(Boolean));
+        const localContents = new Set(items.map((it) => normText(it.content)).filter(Boolean));
+        externalItems = rawExternal.filter((h) => {
+          if (h.id && localIds.has(h.id.trim())) return false;
+          const docId = h.metadata && typeof h.metadata.document_id === 'string' ? h.metadata.document_id.trim() : '';
+          if (docId && localIds.has(docId)) return false;
+          if (localContents.has(normText(h.content))) return false;
+          return true;
         });
       } else if (hooks.memoryExtractor) {
         const res = await hooks.memoryExtractor.recallWithExternalProvider({
@@ -222,59 +233,34 @@ export async function execMemoryPlanTool(
     hooks.onMemoryUpdated?.({ agentId, userId, scope, action: actionRaw });
 
     if (hooks.memoryManager) {
-      if (actionRaw === 'add' && res.item) {
-        void hooks.memoryManager.retainBestEffort({
+      const isGroup = Boolean(convRec?.isGroup);
+      if ((actionRaw === 'add' || actionRaw === 'restore') && res.item) {
+        void hooks.memoryManager.syncLocalMemoryDelta({
           agentId,
           userId,
           scope,
-          items: [
-            {
-              id: res.item.id,
-              content: res.item.content,
-              category: res.item.category,
-              ...(res.item.tags.length > 0 ? { tags: res.item.tags } : {}),
-            },
-          ],
-          isGroup: Boolean(convRec?.isGroup),
+          retained: [toExternalRetainItem(res.item)],
+          isGroup,
         });
       } else if ((actionRaw === 'archive' || actionRaw === 'remove') && res.previousItem) {
-        void hooks.memoryManager.propagateForget({
+        void hooks.memoryManager.syncLocalMemoryDelta({
           agentId,
           userId,
           scope,
-          itemId: res.previousItem.id,
-          content: res.previousItem.content,
+          forgotten: [{ itemId: res.previousItem.id, content: res.previousItem.content }],
+          isGroup,
         });
       } else if (actionRaw === 'replace' && res.item) {
-        const memoryManager = hooks.memoryManager;
-        const previousItem = res.previousItem;
-        const nextItem = res.item;
-        const isGroup = Boolean(convRec?.isGroup);
-        void (async () => {
-          if (previousItem && previousItem.id !== nextItem.id) {
-            await memoryManager.propagateForget({
-              agentId,
-              userId,
-              scope,
-              itemId: previousItem.id,
-              content: previousItem.content,
-            });
-          }
-          await memoryManager.retainBestEffort({
-            agentId,
-            userId,
-            scope,
-            items: [
-              {
-                id: nextItem.id,
-                content: nextItem.content,
-                category: nextItem.category,
-                ...(nextItem.tags.length > 0 ? { tags: nextItem.tags } : {}),
-              },
-            ],
-            isGroup,
-          });
-        })();
+        void hooks.memoryManager.syncLocalMemoryDelta({
+          agentId,
+          userId,
+          scope,
+          ...(res.previousItem && res.previousItem.id !== res.item.id
+            ? { forgotten: [{ itemId: res.previousItem.id, content: res.previousItem.content }] }
+            : {}),
+          retained: [toExternalRetainItem(res.item)],
+          isGroup,
+        });
       }
     }
 
@@ -356,8 +342,17 @@ export async function execMemoryPlanTool(
 
     const saved =
       scope === 'user' ? runner.db.setUserMemory(userId, next) : runner.db.setAgentMemory(agentId, next);
+    const isGroup = Boolean(convRec?.isGroup);
     if (mode === 'replace') {
-      memEngine.reconcileMarkdownToItems(scope, ownerId, next, 'tool');
+      const diff = memEngine.reconcileMarkdownToItems(scope, ownerId, next, 'tool');
+      void hooks.memoryManager?.syncLocalMemoryDelta({
+        agentId,
+        userId,
+        scope,
+        forgotten: diff.archivedItems.map((i) => ({ itemId: i.id, content: i.content })),
+        retained: diff.retainedItems.map(toExternalRetainItem),
+        isGroup,
+      });
     } else {
       const validCats = new Set(['profile', 'preference', 'feedback', 'project', 'fact', 'reference']);
       const category = typeof args.category === 'string' && validCats.has(args.category)
@@ -365,16 +360,27 @@ export async function execMemoryPlanTool(
         : undefined;
       // Single write path (no duplicate upsert when category is supplied)
       const trimmedIn = incoming.trim();
+      let retained: ReturnType<HybridMemoryEngine['syncMarkdown']> = [];
       if (trimmedIn.includes('\n')) {
-        memEngine.syncMarkdown(scope, ownerId, trimmedIn, 'tool');
+        retained = memEngine.syncMarkdown(scope, ownerId, trimmedIn, 'tool');
       } else if (trimmedIn) {
-        memEngine.upsertItem({
+        const upserted = memEngine.upsertItem({
           scope,
           ownerId,
           category: category ?? (scope === 'user' ? 'preference' : 'fact'),
           content: trimmedIn.replace(/^[-*•]\s+/, '').trim(),
           confidence: 1.0,
           source: 'tool',
+        });
+        if (upserted) retained = [upserted];
+      }
+      if (retained.length > 0) {
+        void hooks.memoryManager?.syncLocalMemoryDelta({
+          agentId,
+          userId,
+          scope,
+          retained: retained.map(toExternalRetainItem),
+          isGroup,
         });
       }
     }

@@ -5,6 +5,7 @@ import { ConnectorsManager } from '../../../connectors/manager.js';
 import { assertCallerCanSetBotToolPermissions } from '../../../connectors/manager/permissions.js';
 import { resolveEffectiveProactiveCallEnabled } from '../../../kernel/proactive.js';
 import { evaluateMemoryWrite } from '../../../kernel/engine/memory-guard.js';
+import { toExternalRetainItem } from '../../../kernel/engine/memory-manager.js';
 import { normalizeAvatarStyle, type AgentRecord } from '../../../storage/db.js';
 import { getDecryptedEnvForAgent } from '../../../storage/vault.js';
 import { badRequest, forbidden, HttpError, notFound, readJson, sendJson } from '../../../util/http.js';
@@ -441,7 +442,14 @@ export async function handleLocalAgentsRoutes(ctx: LocalRouteContext): Promise<b
           nextContent = verdict.sanitizedContent;
         }
         const saved = await deps.db.setAgentMemoryAsync(agentId, nextContent);
-        deps.kernel.memoryEngine.reconcileMarkdownToItems('agent', agentId, nextContent, 'manual');
+        const diff = deps.kernel.memoryEngine.reconcileMarkdownToItems('agent', agentId, nextContent, 'manual');
+        void deps.kernel.memoryManager?.syncLocalMemoryDelta({
+          agentId,
+          userId: auth.user.id,
+          scope: 'agent',
+          forgotten: diff.archivedItems.map((i) => ({ itemId: i.id, content: i.content })),
+          retained: diff.retainedItems.map(toExternalRetainItem),
+        });
         deps.db.clearPromptBaselines(agentId);
         deps.kernel?.invalidateSentPrefixState?.(agentId);
         deps.bus.publish('memory-updated', { agentId, userId: auth.user.id, scope: 'agent', action: 'replace' }, { ownerUserId: auth.user.id, agentId });

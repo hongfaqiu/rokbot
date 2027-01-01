@@ -83,6 +83,22 @@ function normalizePendingMatchText(text: string): string {
   return text.trim().toLowerCase().replace(/\s+/g, ' ');
 }
 
+export function toExternalRetainItem(item: {
+  id: string;
+  content: string;
+  category: string;
+  title?: string;
+  tags?: string[];
+}): ExternalMemoryRetainItem {
+  return {
+    id: item.id,
+    content: item.content,
+    category: item.category,
+    ...(item.title ? { title: item.title } : {}),
+    ...(item.tags && item.tags.length > 0 ? { tags: item.tags } : {}),
+  };
+}
+
 const CREDENTIAL_REDACT_PATTERNS = [
   /-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?(?:-----END [A-Z ]*PRIVATE KEY-----|$)/g,
   /Bearer\s+[A-Za-z0-9._-]{24,}/gi,
@@ -953,12 +969,18 @@ export class MemoryRuntimeManager {
       this.recordOutcome(cfg, 'prefetch', true);
       const writeGuard = this.deps.db.getMemoryConfigRaw().writeGuardEnabled;
       const sanitized = sanitizeExternalMemoryHits(raceResult.hits, { enforceAntiPoisoning: writeGuard });
-      const clean = this.filterPendingForgottenHits(
+      const withoutPending = this.filterPendingForgottenHits(
         cfg,
         effectiveScope,
         params.agentId,
         params.userId,
         sanitized,
+      );
+      const clean = this.filterDurableWorkingSetDuplicates(
+        effectiveScope,
+        params.agentId,
+        params.userId,
+        withoutPending,
       );
       this.triggerBackgroundPendingForgetDrain(cfg);
       if (clean.length === 0) return null;
@@ -979,8 +1001,103 @@ export class MemoryRuntimeManager {
     }
   }
 
+  private filterDurableWorkingSetDuplicates(
+    scope: 'agent' | 'user' | 'all',
+    agentId: string,
+    userId: string,
+    hits: ExternalMemoryHit[],
+  ): ExternalMemoryHit[] {
+    if (hits.length === 0) return hits;
+    const sqlite = this.getOpenSqlite();
+    if (!sqlite) return hits;
+    let memCfg: ReturnType<HostDatabase['getMemoryConfigRaw']>;
+    try {
+      memCfg = this.deps.db.getMemoryConfigRaw();
+    } catch {
+      return hits;
+    }
+
+    const durableIds = new Set<string>();
+    const durableContents = new Set<string>();
+    const collect = (sc: 'agent' | 'user', ownerId: string, maxChars: number) => {
+      if (!ownerId || !Number.isFinite(maxChars) || maxChars <= 0) return;
+      try {
+        const rows = sqlite
+          .prepare(
+            `SELECT id, content FROM memory_items
+             WHERE scope = ? AND owner_id = ? AND status = 'active'
+             ORDER BY pinned DESC, updated_at_ms DESC
+             LIMIT 100`,
+          )
+          .all(sc, ownerId) as Array<{ id?: unknown; content?: unknown }>;
+        let used = 0;
+        for (const row of rows) {
+          const content = typeof row.content === 'string' ? row.content.trim() : '';
+          if (!content) continue;
+          const cost = content.length + 12;
+          if (used + cost > maxChars) break;
+          used += cost;
+          if (typeof row.id === 'string' && row.id.trim()) durableIds.add(row.id.trim());
+          durableContents.add(normalizePendingMatchText(content));
+        }
+      } catch {
+        // non-fatal
+      }
+    };
+
+    if (scope === 'agent' || scope === 'all') {
+      collect('agent', agentId, memCfg.agentBudgetChars);
+    }
+    if (scope === 'user' || scope === 'all') {
+      collect('user', userId, memCfg.userBudgetChars);
+    }
+
+    if (durableIds.size === 0 && durableContents.size === 0) return hits;
+    return hits.filter((h) => {
+      if (h.id && durableIds.has(h.id.trim())) return false;
+      const docId = h.metadata && typeof h.metadata.document_id === 'string' ? h.metadata.document_id.trim() : '';
+      if (docId && durableIds.has(docId)) return false;
+      if (durableContents.has(normalizePendingMatchText(h.content))) return false;
+      return true;
+    });
+  }
+
+  async syncLocalMemoryDelta(params: {
+    agentId?: string;
+    userId: string;
+    scope: 'agent' | 'user';
+    retained?: ExternalMemoryRetainItem[];
+    forgotten?: Array<{ itemId?: string; content?: string }>;
+    isGroup?: boolean;
+  }): Promise<void> {
+    const forgotten = params.forgotten ?? [];
+    if (forgotten.length > 0) {
+      await Promise.allSettled(
+        forgotten.map((f) =>
+          this.propagateForget({
+            agentId: params.agentId,
+            userId: params.userId,
+            scope: params.scope,
+            itemId: f.itemId,
+            content: f.content,
+          }),
+        ),
+      );
+    }
+    const retained = params.retained ?? [];
+    if (retained.length > 0) {
+      await this.retainBestEffort({
+        agentId: params.agentId,
+        userId: params.userId,
+        scope: params.scope,
+        items: retained,
+        isGroup: params.isGroup,
+      });
+    }
+  }
+
   async retainBestEffort(params: {
-    agentId: string;
+    agentId?: string;
     userId: string;
     scope: 'agent' | 'user';
     items: ExternalMemoryRetainItem[];
@@ -990,12 +1107,15 @@ export class MemoryRuntimeManager {
     if (params.isGroup && params.scope === 'user') return;
     const cfg = this.deps.db.getMemoryConfigPublic().externalProvider;
     if (cfg.provider === 'none' || cfg.mode !== 'recall_and_write') return;
-    const policy = this.deps.db.getAgentMemoryPolicy(params.agentId);
-    if (!policy.externalProviderEnabled) return;
-    if (params.scope === 'user' && policy.sharedMemoryAccess !== 'read_write') return;
-    const resolved = this.resolveAdapter({ agentId: params.agentId, overrideConfig: cfg });
+    const cleanAgentId = params.agentId?.trim() || '';
+    if (cleanAgentId) {
+      const policy = this.deps.db.getAgentMemoryPolicy(cleanAgentId);
+      if (!policy.externalProviderEnabled) return;
+      if (params.scope === 'user' && policy.sharedMemoryAccess !== 'read_write') return;
+    }
+    const resolved = this.resolveAdapter({ agentId: cleanAgentId || undefined, overrideConfig: cfg });
     if (!resolved || this.isBreakerOpen(cfg, 'retain')) return;
-    const secrets = this.deps.getVaultPlaintexts(params.userId, params.agentId);
+    const secrets = this.deps.getVaultPlaintexts(params.userId, cleanAgentId);
     const scrubbedItems = params.items
       .map((it) => ({
         ...it,
@@ -1012,7 +1132,7 @@ export class MemoryRuntimeManager {
     try {
       const res = await resolved.adapter.retain({
         userId: params.userId,
-        agentId: params.agentId,
+        agentId: cleanAgentId,
         scope: params.scope,
         items: scrubbedItems,
       });
@@ -1021,11 +1141,11 @@ export class MemoryRuntimeManager {
         const retainedIds = scrubbedItems
           .map((it) => it.id)
           .filter((id): id is string => typeof id === 'string' && id.trim().length > 0);
-        this.clearPendingForgetsByItemIds(cfg, params.scope, params.agentId, params.userId, retainedIds);
+        this.clearPendingForgetsByItemIds(cfg, params.scope, cleanAgentId, params.userId, retainedIds);
       } else {
         const breakerOpen = this.isBreakerOpen(cfg, 'retain');
         console.warn(
-          `[rokbot-memory] external retain failed (provider=${cfg.provider}, scope=${params.scope}, agentId=${params.agentId}, items=${scrubbedItems.length}${res.statusCode !== undefined ? `, status=${res.statusCode}` : ''}${res.error ? `, error=${res.error}` : ''}${breakerOpen ? ', breaker=open' : ''})`,
+          `[rokbot-memory] external retain failed (provider=${cfg.provider}, scope=${params.scope}${cleanAgentId ? `, agentId=${cleanAgentId}` : ''}, items=${scrubbedItems.length}${res.statusCode !== undefined ? `, status=${res.statusCode}` : ''}${res.error ? `, error=${res.error}` : ''}${breakerOpen ? ', breaker=open' : ''})`,
         );
       }
     } catch (err) {
@@ -1033,7 +1153,7 @@ export class MemoryRuntimeManager {
       const errTag = (err as { code?: string; name?: string })?.code ?? (err instanceof Error ? err.name : 'unknown_error');
       const breakerOpen = this.isBreakerOpen(cfg, 'retain');
       console.warn(
-        `[rokbot-memory] external retain error (provider=${cfg.provider}, scope=${params.scope}, agentId=${params.agentId}, items=${scrubbedItems.length}, error=${errTag}${breakerOpen ? ', breaker=open' : ''})`,
+        `[rokbot-memory] external retain error (provider=${cfg.provider}, scope=${params.scope}${cleanAgentId ? `, agentId=${cleanAgentId}` : ''}, items=${scrubbedItems.length}, error=${errTag}${breakerOpen ? ', breaker=open' : ''})`,
       );
     }
   }
