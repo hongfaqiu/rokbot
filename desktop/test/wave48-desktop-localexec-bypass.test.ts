@@ -152,9 +152,9 @@ describe('Wave 48-D: local-exec nested interpreter, newline split, exec flags, P
       ).rejects.toBeInstanceOf(SensitivePathError);
     }
 
-    // Benign exec -ca / exec -- continues to work
+    // Benign exec -ca / exec -- continues to work (use bash since Ubuntu /bin/sh is dash without exec -c/-a)
     const okExec = await executeLocalCommand(
-      { command: 'sh', args: ['-c', 'exec -ca benign-proc echo exec-ca-ok'], cwd },
+      { command: 'bash', args: ['-c', 'exec -ca benign-proc echo exec-ca-ok'], cwd },
       { permissionStore: permStore },
     );
     expect(okExec.exitCode).toBe(0);

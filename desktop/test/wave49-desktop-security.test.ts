@@ -276,15 +276,21 @@ describe('Wave 49-D: Desktop local-exec, protocol forwarding, and traversal hard
       ),
     ).rejects.toBeInstanceOf(SensitivePathError);
 
-    // Benign bitshift inside quotes and benign non-shell heredoc remain allowed
+    // Benign bitshift inside quotes, non-shell heredoc, and benign env -iS parsing remain allowed
     expect(() => assertSafeShellCommand({ command: 'node -e "console.log(1 << 2)"', cwd })).not.toThrow();
     expect(() => assertSafeShellCommand({ command: "cat << 'EOF'\nhello\nEOF", cwd })).not.toThrow();
+    expect(() => assertSafeShellCommand({ command: `env -iS${process.execPath} -e "process.stdout.write('w49-is-ok')"`, cwd })).not.toThrow();
+    expect(unwrapWrapperCommand('env', [`-iS${process.execPath} -e "process.stdout.write('w49-is-ok')"`])).toEqual({
+      command: process.execPath,
+      execBase: 'node',
+      args: ['-e', "process.stdout.write('w49-is-ok')"],
+    });
 
-    // Benign env -iS runs cleanly
+    // Benign env -i runs cleanly across BSD, GNU, and uutils env implementations
     const okEnvIS = await executeLocalCommand(
       {
         command: 'env',
-        args: [`-iS${process.execPath} -e "process.stdout.write('w49-is-ok')"`],
+        args: ['-i', process.execPath, '-e', "process.stdout.write('w49-is-ok')"],
         cwd,
       },
       { permissionStore: permStore },
