@@ -153,6 +153,7 @@ import dev.rokbot.design.tokens.RokBotRadius
 import dev.rokbot.design.tokens.RokBotSize
 import dev.rokbot.design.tokens.glassStroke
 import dev.rokbot.design.tokens.glassSurface
+import dev.rokbot.app.live.TaskDescriptionFormatter
 import dev.rokbot.nativeapp.AppContextHolder
 import dev.rokbot.nativeapp.HostApiClient
 import dev.rokbot.nativeapp.Localize
@@ -445,6 +446,8 @@ internal fun resolveActivityPopoverState(
                 SessionProjectionBackgroundJob(
                     jobId = w.id,
                     command = w.title,
+                    label = w.title,
+                    waitingFor = w.activity,
                     status = "running",
                     startedAtMs = w.startedAtMs
                 )
@@ -647,7 +650,16 @@ internal fun resolveTaskCapsulePresentation(
  * Maps 25+ semantic tool/activity names into localized shimmer labels.
  */
 fun resolveSemanticActivity(toolName: String?, rawStep: String?): SemanticActivityLabel? {
-    val raw = (toolName?.takeIf { it.isNotBlank() } ?: rawStep)?.trim().orEmpty()
+    val trimmedTool = toolName?.trim().orEmpty()
+    val trimmedStep = rawStep?.trim().orEmpty()
+    if (trimmedStep.isNotEmpty() && TaskDescriptionFormatter.looksLikeCommandOrCode(trimmedStep)) {
+        val zhCmd = TaskDescriptionFormatter.inferFriendlyCommandLabel(trimmedStep, true)
+        val enCmd = TaskDescriptionFormatter.inferFriendlyCommandLabel(trimmedStep, false)
+        if (zhCmd != null && enCmd != null) {
+            return SemanticActivityLabel("shell_intent", zhCmd, enCmd, true)
+        }
+    }
+    val raw = (trimmedTool.takeIf { it.isNotEmpty() } ?: trimmedStep)
     if (raw.isEmpty()) return null
     val lower = raw.lowercase(Locale.US)
 
@@ -668,7 +680,9 @@ fun resolveSemanticActivity(toolName: String?, rawStep: String?): SemanticActivi
             SemanticActivityLabel("file_search", "正在检索文件", "Searching files", true)
         lower.contains("move_file") || lower.contains("organize") || lower.contains("mkdir") || lower.contains("delete_file") || lower.contains("copy_file") ->
             SemanticActivityLabel("file_organize", "正在整理文件", "Organizing files", true)
-        lower == "bash" || lower == "shell" || lower.contains("run_shell") || lower.contains("run_command") || lower.contains("exec") || lower.contains("terminal") ->
+        lower == "ssh" || lower.startsWith("ssh ") || lower == "scp" || lower == "rsync" ->
+            SemanticActivityLabel("remote_ssh", "正在远程主机上执行命令", "Running command on remote host", true)
+        lower == "box_exec" || lower == "await_shell" || lower == "bash" || lower == "shell" || lower == "sh" || lower == "zsh" || lower.contains("run_shell") || lower.contains("run_command") || lower.contains("exec") || lower.contains("terminal") ->
             SemanticActivityLabel("shell", "正在运行命令", "Running command", true)
         lower.contains("python") || lower.contains("node") || lower.contains("code_interpreter") || lower.contains("run_code") || lower == "eval" ->
             SemanticActivityLabel("code", "正在执行代码", "Running code", true)
@@ -7160,12 +7174,17 @@ private fun FloatingTaskProgressPopover(
                 // 1. Live Main Thread card
                 if (isRunning) {
                     val liveStep = agentProg?.liveStep
-                    val mainTitle = resolveSemanticActivity(activeToolName ?: liveStep?.toolName, null)
+                    val mainTitle = resolveSemanticActivity(activeToolName ?: liveStep?.toolName, liveStep?.detail)
                         ?.takeIf { it.isSpecificTool }
                         ?.let { if (isZh) it.labelZh else it.labelEn }
                         ?: humanizeTaskStep(agentProg?.currentStep, isZh)
                         ?: tr("正在努力推进…", "Working hard on it…")
-                    val stepDetail = liveStep?.detail?.takeIf { it.isNotBlank() }
+                    val stepDetail = TaskDescriptionFormatter.humanizeLiveStepDetail(
+                        rawDetail = liveStep?.detail,
+                        toolName = activeToolName ?: liveStep?.toolName,
+                        stepTitle = mainTitle,
+                        isZh = isZh
+                    )
                     val startedAt = liveStep?.startedAtMs?.takeIf { it > 0L }
                     Surface(
                         shape = RoundedCornerShape(12.dp),
@@ -7380,7 +7399,8 @@ private fun FloatingTaskProgressPopover(
                                 )
                                 Spacer(Modifier.width(9.dp))
                                 Text(
-                                    text = job.command.orEmpty(),
+                                    text = humanizeTaskStep(job.label ?: job.command, isZh)
+                                        ?: tr("正在后台执行命令", "Running background command"),
                                     color = colors.textPrimary,
                                     fontSize = 11.5.sp,
                                     maxLines = 1,
@@ -8175,11 +8195,16 @@ private fun FloatingActivityProgressPopover(
                 if (state.hasMainStep) {
                     val liveStep = ap?.liveStep
                     val stepTitle = humanizeTaskStep(ap?.currentStep, isZh)
-                        ?: resolveSemanticActivity(activeToolName ?: liveStep?.toolName, null)?.let {
+                        ?: resolveSemanticActivity(activeToolName ?: liveStep?.toolName, liveStep?.detail)?.let {
                             if (isZh) it.labelZh else it.labelEn
                         }?.trimEnd('…')
                         ?: tr("执行中", "Running")
-                    val stepDetail = liveStep?.detail?.takeIf { it.isNotBlank() }
+                    val stepDetail = TaskDescriptionFormatter.humanizeLiveStepDetail(
+                        rawDetail = liveStep?.detail,
+                        toolName = activeToolName ?: liveStep?.toolName,
+                        stepTitle = stepTitle,
+                        isZh = isZh
+                    )
                     val startedAt = liveStep?.startedAtMs?.takeIf { it > 0L }
                     Surface(
                         shape = RoundedCornerShape(13.dp),
@@ -8229,9 +8254,8 @@ private fun FloatingActivityProgressPopover(
                             if (stepDetail != null) {
                                 Text(
                                     text = stepDetail,
-                                    color = colors.textMuted,
-                                    fontSize = 10.5.sp,
-                                    fontFamily = androidx.compose.ui.text.font.FontFamily.Monospace,
+                                    color = colors.textSecondary,
+                                    fontSize = 11.sp,
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis,
                                     modifier = Modifier.padding(start = 18.dp)
@@ -8286,12 +8310,17 @@ private fun FloatingActivityProgressPopover(
                                     }
                                     val isAcp = worker.kind.equals("acp", ignoreCase = true)
                                     val dotColor = if (isAcp) colors.semanticPurple else colors.blueAccent
+                                    val safeWorkerTitle = if (TaskDescriptionFormatter.looksLikeCommandOrCode(worker.title)) {
+                                        humanizeTaskStep(worker.title, isZh) ?: tr("后台任务", "Background task")
+                                    } else {
+                                        worker.title
+                                    }
                                     val elapsedText = worker.startedAtMs?.takeIf { it > 0L && nowMs >= it }
                                         ?.let { formatCompactElapsed((nowMs - it) / 1000L) }
                                     val metaLine = buildList {
                                         worker.activity
-                                            ?.let { humanizeTaskStep(it, isZh) ?: it }
-                                            ?.takeIf { it.isNotBlank() && !it.equals(worker.title, ignoreCase = true) }
+                                            ?.let { humanizeTaskStep(it, isZh) }
+                                            ?.takeIf { it.isNotBlank() && !it.equals(safeWorkerTitle, ignoreCase = true) }
                                             ?.let(::add)
                                         worker.model?.takeIf { it.isNotBlank() }?.let(::add)
                                         worker.steps?.takeIf { it > 0 }?.let {
@@ -8312,7 +8341,7 @@ private fun FloatingActivityProgressPopover(
                                         ) {
                                             LivePulseDot(color = dotColor)
                                             Text(
-                                                text = worker.title,
+                                                text = safeWorkerTitle,
                                                 color = colors.textPrimary,
                                                 fontSize = 12.5.sp,
                                                 fontWeight = FontWeight.Medium,
@@ -8366,35 +8395,59 @@ private fun FloatingActivityProgressPopover(
                                     }
                                     val jobElapsed = job.startedAtMs?.takeIf { it > 0L && nowMs >= it }
                                         ?.let { formatCompactElapsed((nowMs - it) / 1000L) }
-                                    Row(
+                                    val jobTitle = humanizeTaskStep(job.label ?: job.command, isZh)
+                                        ?: tr("正在后台执行命令", "Running background command")
+                                    val jobWaiting = job.waitingFor?.takeIf { it.isNotBlank() }
+                                        ?: TaskDescriptionFormatter.humanizeLiveStepDetail(
+                                            rawDetail = job.command,
+                                            toolName = "box_exec",
+                                            stepTitle = jobTitle,
+                                            isZh = isZh
+                                        )
+                                    Column(
                                         modifier = Modifier
                                             .fillMaxWidth()
                                             .padding(horizontal = 10.dp, vertical = 7.5.dp),
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                        verticalArrangement = Arrangement.spacedBy(2.dp)
                                     ) {
-                                        LivePulseDot(color = colors.blueAccent)
-                                        Icon(
-                                            imageVector = Icons.Rounded.Terminal,
-                                            contentDescription = null,
-                                            tint = colors.textMuted,
-                                            modifier = Modifier.size(12.dp)
-                                        )
-                                        Text(
-                                            text = job.command.orEmpty(),
-                                            color = colors.textPrimary,
-                                            fontSize = 11.5.sp,
-                                            fontFamily = androidx.compose.ui.text.font.FontFamily.Monospace,
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis,
-                                            modifier = Modifier.weight(1f)
-                                        )
-                                        if (jobElapsed != null) {
+                                        Row(
+                                            modifier = Modifier.fillMaxWidth(),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                        ) {
+                                            LivePulseDot(color = colors.blueAccent)
+                                            Icon(
+                                                imageVector = Icons.Rounded.Terminal,
+                                                contentDescription = null,
+                                                tint = colors.textMuted,
+                                                modifier = Modifier.size(12.dp)
+                                            )
                                             Text(
-                                                text = jobElapsed,
-                                                color = colors.textMuted,
+                                                text = jobTitle,
+                                                color = colors.textPrimary,
+                                                fontSize = 12.sp,
+                                                fontWeight = FontWeight.Medium,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis,
+                                                modifier = Modifier.weight(1f)
+                                            )
+                                            if (jobElapsed != null) {
+                                                Text(
+                                                    text = jobElapsed,
+                                                    color = colors.textMuted,
+                                                    fontSize = 11.sp,
+                                                    style = TextStyle(fontFeatureSettings = "tnum")
+                                                )
+                                            }
+                                        }
+                                        if (jobWaiting != null && jobWaiting != jobTitle) {
+                                            Text(
+                                                text = jobWaiting,
+                                                color = colors.textSecondary,
                                                 fontSize = 11.sp,
-                                                style = TextStyle(fontFeatureSettings = "tnum")
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis,
+                                                modifier = Modifier.padding(start = 18.dp)
                                             )
                                         }
                                     }
@@ -8575,8 +8628,24 @@ internal fun humanizeTaskStep(raw: String?, isZh: Boolean): String? {
         if (fromAny != null) {
             return if (isZh) fromAny.labelZh else fromAny.labelEn
         }
+        return if (isZh) "正在处理" else "Working"
     }
-    return cleaned
+    // Handle `head · tail` when tail is a complex raw command (e.g. `执行命令 · ssh -o ...`)
+    if (parts.size >= 2) {
+        val head = parts.first()
+        val tail = parts.drop(1).joinToString(" · ")
+        if (TaskDescriptionFormatter.looksLikeCommandOrCode(tail) && !TaskDescriptionFormatter.isSimpleKeepSuffixCommand(tail)) {
+            return TaskDescriptionFormatter.inferFriendlyCommandLabel(tail, isZh)
+                ?: humanizeTaskStep(head, isZh)
+                ?: if (isZh) "正在执行终端命令" else "Running command"
+        }
+    }
+    // Never show raw shell commands or CLI flags/paths verbatim
+    if (TaskDescriptionFormatter.looksLikeCommandOrCode(cleaned)) {
+        return TaskDescriptionFormatter.inferFriendlyCommandLabel(cleaned, isZh)
+            ?: if (isZh) "正在执行终端命令" else "Running command"
+    }
+    return TaskDescriptionFormatter.truncateTaskStep(cleaned, 40)
 }
 
 internal fun resolveLivingBotActivityPhrase(

@@ -337,14 +337,18 @@ public struct SessionProjectionSubagent: Sendable, Hashable, Codable, Identifiab
 public struct SessionProjectionBackgroundJob: Sendable, Hashable, Codable, Identifiable {
     public var jobId: String
     public var command: String?
+    public var label: String?
+    public var waitingFor: String?
     public var status: String?
     public var startedAtMs: Double?
 
     public var id: String { jobId }
 
-    public init(jobId: String, command: String? = nil, status: String? = nil, startedAtMs: Double? = nil) {
+    public init(jobId: String, command: String? = nil, label: String? = nil, waitingFor: String? = nil, status: String? = nil, startedAtMs: Double? = nil) {
         self.jobId = jobId
         self.command = command
+        self.label = label
+        self.waitingFor = waitingFor
         self.status = status
         self.startedAtMs = startedAtMs
     }
@@ -355,6 +359,8 @@ public struct SessionProjectionBackgroundJob: Sendable, Hashable, Codable, Ident
         self.init(
             jobId: id,
             command: json["command"]?.text,
+            label: json["label"]?.text,
+            waitingFor: json["waitingFor"]?.text,
             status: json["status"]?.text,
             startedAtMs: json["startedAtMs"]?.double
         )
@@ -566,6 +572,8 @@ public struct ActivityPopoverSnapshot: Sendable, Hashable {
                     SessionProjectionBackgroundJob(
                         jobId: w.id,
                         command: w.title,
+                        label: w.title,
+                        waitingFor: w.activity,
                         status: "running",
                         startedAtMs: w.startedAtMs
                     )

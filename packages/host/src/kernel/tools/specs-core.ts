@@ -29,6 +29,7 @@ export const CORE_KERNEL_TOOL_SPECS: ToolSpec[] = [
         sessionId: { type: 'string', description: 'Persist cwd/exports. resetSession resets first.' },
         resetSession: { type: 'boolean' },
         background: { type: 'boolean', description: 'Host/local job. See ReadBackgroundJob.' },
+        intent: { type: 'string', maxLength: 120, description: 'Short user-facing description of why this command is running (e.g. "运行单元测试", "检查 MBP 构建状态").' },
       },
       required: ['command'],
     },
