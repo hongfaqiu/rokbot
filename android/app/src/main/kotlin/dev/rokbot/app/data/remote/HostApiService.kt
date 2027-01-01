@@ -54,6 +54,9 @@ import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicLong
 import java.util.concurrent.atomic.AtomicReference
 
+internal const val ATTACHMENT_UPLOAD_READ_TIMEOUT_SECONDS = 30L
+internal const val ATTACHMENT_UPLOAD_WRITE_PROGRESS_CAP = 0.90f
+
 data class StreamRequestSpec(
     val url: String,
     val headers: Map<String, String> = emptyMap(),
@@ -1477,12 +1480,33 @@ class HostApiService(
         return activeBase to null
     }
 
-    private fun oneShotBody(bytes: ByteArray, mediaType: MediaType): RequestBody = object : RequestBody() {
+    private fun oneShotBody(
+        bytes: ByteArray,
+        mediaType: MediaType,
+        onWriteFraction: ((Float) -> Unit)? = null
+    ): RequestBody = object : RequestBody() {
         override fun contentType(): MediaType = mediaType
         override fun contentLength(): Long = bytes.size.toLong()
         override fun isOneShot(): Boolean = true
         override fun writeTo(sink: BufferedSink) {
-            sink.write(bytes)
+            if (onWriteFraction == null || bytes.isEmpty()) {
+                sink.write(bytes)
+                return
+            }
+            val step = 32 * 1024
+            var written = 0
+            var lastReported = 0f
+            while (written < bytes.size) {
+                val count = minOf(step, bytes.size - written)
+                sink.write(bytes, written, count)
+                sink.flush()
+                written += count
+                val fraction = written.toFloat() / bytes.size.toFloat()
+                if (fraction - lastReported >= 0.1f || written == bytes.size) {
+                    lastReported = fraction
+                    onWriteFraction(fraction)
+                }
+            }
         }
     }
 
@@ -1497,7 +1521,8 @@ class HostApiService(
         slice: ByteArray,
         client: OkHttpClient,
         sentByCall: ConcurrentHashMap<Call, AtomicBoolean>,
-        sentFlag: AtomicBoolean
+        sentFlag: AtomicBoolean,
+        onWriteFraction: ((Float) -> Unit)? = null
     ): UploadChunkResponse {
         val cleanBase = base.trimEnd('/')
         val cacheKey = normalizeUploadBaseKey(cleanBase)
@@ -1513,7 +1538,7 @@ class HostApiService(
                 .url("$cleanBase/local/attachments/upload?$q")
                 .header("Authorization", "Bearer $token")
                 .header("x-rokbot-client", "rokbot-android-native/${BuildConfig.VERSION_NAME}")
-                .post(oneShotBody(slice, octetStreamMediaType))
+                .post(oneShotBody(slice, octetStreamMediaType, onWriteFraction))
                 .build()
             sentFlag.set(false)
             val call = client.newCall(req)
@@ -1554,7 +1579,7 @@ class HostApiService(
             .url("$cleanBase/api/uploadAttachmentChunk")
             .header("Authorization", "Bearer $token")
             .header("x-rokbot-client", "rokbot-android-native/${BuildConfig.VERSION_NAME}")
-            .post(oneShotBody(jsonBody.toByteArray(StandardCharsets.UTF_8), jsonMediaType))
+            .post(oneShotBody(jsonBody.toByteArray(StandardCharsets.UTF_8), jsonMediaType, onWriteFraction))
             .build()
         sentFlag.set(false)
         val call = client.newCall(req)
@@ -1613,7 +1638,7 @@ class HostApiService(
         val sentByCall = ConcurrentHashMap<Call, AtomicBoolean>()
         val uploadClient = okHttpClient.newBuilder()
             .connectTimeout(if (fallbackBase != null) 4 else 15, TimeUnit.SECONDS)
-            .readTimeout(90, TimeUnit.SECONDS)
+            .readTimeout(ATTACHMENT_UPLOAD_READ_TIMEOUT_SECONDS, TimeUnit.SECONDS)
             .writeTimeout(90, TimeUnit.SECONDS)
             .eventListenerFactory {
                 object : EventListener() {
@@ -1625,17 +1650,42 @@ class HostApiService(
             .build()
 
         val chunkSize = 2 * 1024 * 1024
+        val isSingleChunk = totalSize in 1L..chunkSize.toLong()
         val committedRef = AtomicReference<String?>(null)
-        val progressMutex = Mutex()
+        val progressLock = Any()
         var uploadedBytes = 0L
+        var maxReportedProgress = 0f
 
-        suspend fun reportProgress(addedBytes: Int) {
-            progressMutex.withLock {
-                uploadedBytes += addedBytes.toLong()
-                if (totalSize > 0L) {
-                    onProgress((uploadedBytes.toFloat() / totalSize.toFloat()).coerceIn(0f, 1f))
+        fun emitWriteProgress(writeFraction: Float) {
+            val scaled = (writeFraction.coerceIn(0f, 1f) * ATTACHMENT_UPLOAD_WRITE_PROGRESS_CAP)
+                .coerceIn(0f, ATTACHMENT_UPLOAD_WRITE_PROGRESS_CAP)
+            val shouldEmit = synchronized(progressLock) {
+                if (scaled > maxReportedProgress) {
+                    maxReportedProgress = scaled
+                    true
+                } else {
+                    false
                 }
             }
+            if (shouldEmit) onProgress(scaled)
+        }
+
+        fun reportProgress(addedBytes: Int) {
+            val emitValue: Float? = synchronized(progressLock) {
+                uploadedBytes += addedBytes.toLong()
+                if (totalSize > 0L) {
+                    val frac = (uploadedBytes.toFloat() / totalSize.toFloat()).coerceIn(0f, 1f)
+                    if (frac > maxReportedProgress) {
+                        maxReportedProgress = frac
+                        frac
+                    } else {
+                        null
+                    }
+                } else {
+                    null
+                }
+            }
+            if (emitValue != null) onProgress(emitValue)
         }
 
         // Probe first chunk (or upload entire <=2MiB file) on activeBase so unreachable direct fallback
@@ -1676,7 +1726,8 @@ class HostApiService(
         suspend fun sendChunkWithRecovery(
             chunkOffset: Long,
             slice: ByteArray,
-            isParallel: Boolean
+            isParallel: Boolean,
+            onWriteFraction: ((Float) -> Unit)? = null
         ): UploadChunkResponse {
             val isCommittingSequentialChunk = chunkOffset + slice.size >= totalSize
             for (attempt in 0..1) {
@@ -1688,7 +1739,8 @@ class HostApiService(
                 try {
                     return uploadChunkWithFallback(
                         useBase, token, agentId, uploadId, sanitizedName,
-                        chunkOffset, totalSize, slice, uploadClient, sentByCall, sentFlag
+                        chunkOffset, totalSize, slice, uploadClient, sentByCall, sentFlag,
+                        onWriteFraction = onWriteFraction
                     )
                 } catch (e: IOException) {
                     val isRetryableHttp = e is HostHttpException && isRetryableProxyUploadStatus(e.statusCode)
@@ -1736,7 +1788,12 @@ class HostApiService(
 
                     if (firstChunk) {
                         firstChunk = false
-                        val resp = sendChunkWithRecovery(chunkOffset, slice, isParallel = false)
+                        val resp = sendChunkWithRecovery(
+                            chunkOffset,
+                            slice,
+                            isParallel = false,
+                            onWriteFraction = if (isSingleChunk) ::emitWriteProgress else null
+                        )
                         reportProgress(readTotal)
                         if (!resp.committedPath.isNullOrBlank()) {
                             committedRef.set(resp.committedPath)

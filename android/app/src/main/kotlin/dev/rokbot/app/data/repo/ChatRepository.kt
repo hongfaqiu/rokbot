@@ -4388,7 +4388,11 @@ class ChatRepository(
                             if (sessionEpoch.get() != sendEpoch) return@launch
                             val p = iter.next()
                             val uri = Uri.parse(p.localUri)
-                            val (committed, displayName, _) = uploadUriAttachment(agentId, uri) {}
+                            val (committed, displayName, _) = uploadUriAttachment(
+                                agentId,
+                                uri,
+                                uploadId = p.uploadId.takeIf { it.isNotBlank() }
+                            ) {}
                             uploadedPaths.add(committed)
                             if (displayName.isNotBlank() && displayName !in names) {
                                 names.add(displayName)
@@ -4693,7 +4697,11 @@ class ChatRepository(
                         iter.remove()
                         continue
                     }
-                    val (committed, displayName, _) = uploadUriAttachment(current.agentId, Uri.parse(p.localUri)) {}
+                    val (committed, displayName, _) = uploadUriAttachment(
+                        current.agentId,
+                        Uri.parse(p.localUri),
+                        uploadId = p.uploadId.takeIf { it.isNotBlank() }
+                    ) {}
                     paths.add(committed)
                     if (displayName.isNotBlank() && displayName !in names) {
                         names.add(displayName)
@@ -5732,6 +5740,7 @@ class ChatRepository(
         agentId: String,
         uri: Uri,
         stagedFile: File? = null,
+        uploadId: String? = null,
         onProgress: (Float) -> Unit
     ): Triple<String, String, Long> = withContext(Dispatchers.IO) {
         validateExternalAttachmentUri(context, uri)
@@ -5777,6 +5786,7 @@ class ChatRepository(
             }
             validateUploadSize(size)
             val uploadFile = reusableStaged ?: stagedTempFile
+            val effectiveUploadId = uploadId?.trim()?.takeIf { it.isNotEmpty() } ?: UUID.randomUUID().toString()
             val committed = api.uploadAttachmentChunked(
                 agentId = agentId,
                 filename = displayName,
@@ -5788,6 +5798,7 @@ class ChatRepository(
                         cr.openInputStream(uri) ?: InputStream.nullInputStream()
                     }
                 },
+                uploadId = effectiveUploadId,
                 onProgress = onProgress
             )
             Triple(committed, displayName, size)

@@ -200,6 +200,27 @@ private const val MESSAGE_ACTIONS_LONG_PRESS_MS = 460L
 private const val MESSAGE_PRESS_HIGHLIGHT_DELAY_MS = 180L
 private const val LIVING_ACTIVITY_OPTIMISTIC_GRACE_MS = 220L
 
+internal fun findOrphanedUncommittedAttachments(
+    attachments: List<ComposerAttachmentItem>,
+    activeUploadIds: Set<String>
+): List<ComposerAttachmentItem> =
+    attachments.filter { it.committedPath.isNullOrBlank() && it.error == null && it.id !in activeUploadIds }
+
+internal fun applyAttachmentUploadProgress(
+    attachments: MutableList<ComposerAttachmentItem>,
+    itemId: String,
+    progress: Float
+): Boolean {
+    val idx = attachments.indexOfFirst { it.id == itemId }
+    if (idx < 0) return false
+    val cur = attachments[idx]
+    if (!cur.committedPath.isNullOrBlank() || cur.error != null) return false
+    val clamped = progress.coerceIn(0f, 1f)
+    if (clamped <= cur.progress) return false
+    attachments[idx] = cur.copy(progress = clamped)
+    return true
+}
+
 enum class ChatScrollMode {
     PINNED_BOTTOM,
     FREE
@@ -2206,6 +2227,7 @@ fun ChatScreen(
     var editingState by remember(agentId) { mutableStateOf<EditingMessageState?>(null) }
     val composerAttachments = remember(agentId) { mutableStateListOf<ComposerAttachmentItem>() }
     val uploadJobs = remember(agentId) { mutableMapOf<String, Job>() }
+    var pendingUploadScanTick by remember(agentId) { mutableIntStateOf(0) }
 
     // Inline completion state + 64-entry LRU cache + prefix-slicing state
     var inlineCompletion by remember(agentId) { mutableStateOf("") }
@@ -2525,21 +2547,37 @@ fun ChatScreen(
                     ?: trZh(isZh, "引用消息", "Quoted message")
                 quoteState = QuoteState(draft.quoteEntryId, resolvedExcerpt)
             }
+            var hasPendingUpload = false
             decodedAttachments.forEach { da ->
+                val restoredCommitted = da.committedPath?.takeIf { it.isNotBlank() }
+                val restoredId = da.uploadId.ifBlank { UUID.randomUUID().toString() }
+                if (composerAttachments.any { it.id == restoredId }) return@forEach
+                val restoredError = if (restoredCommitted == null && da.localUri.isBlank()) {
+                    trZh(isZh, "附件已失效，请重新选择", "Attachment unavailable — please re-pick")
+                } else {
+                    null
+                }
+                if (restoredCommitted == null && restoredError == null) {
+                    hasPendingUpload = true
+                }
                 composerAttachments.add(
                     ComposerAttachmentItem(
-                        id = da.uploadId.ifBlank { UUID.randomUUID().toString() },
+                        id = restoredId,
                         localUri = da.localUri,
                         name = da.name,
                         size = da.size,
                         mimeType = da.mimeType,
-                        progress = if (da.committedPath != null) 1f else 0f,
-                        committedPath = da.committedPath,
+                        progress = if (restoredCommitted != null) 1f else 0f,
+                        committedPath = restoredCommitted,
+                        error = restoredError,
                         durationMs = da.durationMs,
                         width = da.width,
                         height = da.height
                     )
                 )
+            }
+            if (hasPendingUpload) {
+                pendingUploadScanTick += 1
             }
         }
     }
@@ -2567,6 +2605,7 @@ fun ChatScreen(
                     AppContextHolder.setViewingAgentId(agentId)
                     if (wasBackgrounded) {
                         wasBackgrounded = false
+                        pendingUploadScanTick += 1
                         scope.launch { repository.refreshActiveChat(agentId) }
                     }
                 }
@@ -3340,10 +3379,9 @@ fun ChatScreen(
                     return@launch
                 }
 
-                val (committed, name, size) = repository.uploadUriAttachment(agentId, uri) { prog ->
-                    val idx = composerAttachments.indexOfFirst { it.id == itemId }
-                    if (idx >= 0) {
-                        composerAttachments[idx] = composerAttachments[idx].copy(progress = prog)
+                val (committed, name, size) = repository.uploadUriAttachment(agentId, uri, uploadId = itemId) { prog ->
+                    scope.launch(Dispatchers.Main.immediate) {
+                        applyAttachmentUploadProgress(composerAttachments, itemId, prog)
                     }
                 }
                 val idx = composerAttachments.indexOfFirst { it.id == itemId }
@@ -3373,6 +3411,26 @@ fun ChatScreen(
                 RokBotHaptics.reject(hostView)
             } finally {
                 uploadJobs.remove(itemId)
+            }
+        }
+    }
+
+    LaunchedEffect(agentId, isBackSwipePreview, pendingUploadScanTick) {
+        if (isBackSwipePreview || pendingUploadScanTick <= 0) return@LaunchedEffect
+        val orphaned = findOrphanedUncommittedAttachments(
+            attachments = composerAttachments,
+            activeUploadIds = uploadJobs.filterValues { it.isActive }.keys
+        )
+        for (att in orphaned) {
+            if (att.localUri.isBlank()) {
+                val idx = composerAttachments.indexOfFirst { it.id == att.id }
+                if (idx >= 0) {
+                    composerAttachments[idx] = composerAttachments[idx].copy(
+                        error = trZh(isZh, "附件已失效，请重新选择", "Attachment unavailable — please re-pick")
+                    )
+                }
+            } else {
+                startAttachmentUpload(att.id, Uri.parse(att.localUri))
             }
         }
     }
