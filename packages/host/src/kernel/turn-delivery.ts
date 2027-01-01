@@ -308,6 +308,8 @@ export interface ToolReceipts {
   toolOutcomeRawById: ReadonlyMap<string, Record<string, unknown>>;
 }
 
+export const SUBSTANTIVE_REPLY_MIN_CHARS = 160;
+
 /** Delivery evidence belongs to one speaker's turn, including retries and mid-turn steers. */
 export class TurnDelivery {
   private turnStartMs = Date.now();
@@ -324,6 +326,7 @@ export class TurnDelivery {
   private onVisibleCb?: () => void;
   private sendReason?: SendToUserReason;
   private latestVisibleReplyText = '';
+  private maxNonProgressReplyChars = 0;
   toolDeliveries = 0;
   explicitDeliveries = 0;
   workAfterDelivery = false;
@@ -348,6 +351,10 @@ export class TurnDelivery {
   get visibleReplyText(): string { return this.latestVisibleReplyText || this.sentTexts.at(-1) || ''; }
   get reportReason(): SendToUserReason | undefined { return this.sendReason; }
 
+  hasSubstantiveNonProgressReply(minChars = SUBSTANTIVE_REPLY_MIN_CHARS): boolean {
+    return this.maxNonProgressReplyChars >= minChars && this.sendReason !== 'progress';
+  }
+
   setOnVisible(cb: () => void): void { this.onVisibleCb = cb; }
   resetJobReports(): void { this.jobReports = undefined; }
   reportDelivered(step: number): void { this.jobReports?.delivered(step); }
@@ -365,6 +372,7 @@ export class TurnDelivery {
     this.sentTexts.length = 0;
     this.voiceTranscripts.length = 0;
     this.latestVisibleReplyText = '';
+    this.maxNonProgressReplyChars = 0;
     this.invisibleAckNudges = 0;
     this.lastInvisibleNudgeAtMs = 0;
     this.stepsSinceVisible = 0;
@@ -388,7 +396,9 @@ export class TurnDelivery {
   recordVisibleReply(text?: string): void {
     this.visible = true;
     if (typeof text === 'string' && text.trim()) {
-      this.latestVisibleReplyText = text.trim();
+      const trimmed = text.trim();
+      this.latestVisibleReplyText = trimmed;
+      this.maxNonProgressReplyChars = Math.max(this.maxNonProgressReplyChars, trimmed.length);
     }
     this.lastVisibleAtMs = Date.now();
     this.stepsSinceVisible = 0;
@@ -432,7 +442,13 @@ export class TurnDelivery {
       this.visible = true;
       if (tc.name === 'SendToUser') {
         const body = stripThinkTagBlocks(String(tc.arguments.content ?? tc.arguments.message ?? '')).trim();
-        if (body) this.latestVisibleReplyText = body;
+        const sendReason = parseSendToUserReason(outRec?.reason ?? tc.arguments.reason);
+        if (body) {
+          this.latestVisibleReplyText = body;
+          if (sendReason !== 'progress') {
+            this.maxNonProgressReplyChars = Math.max(this.maxNonProgressReplyChars, body.length);
+          }
+        }
       }
       this.lastVisibleAtMs = Date.now();
       this.stepsSinceVisible = 0;
@@ -457,6 +473,14 @@ export class TurnDelivery {
           if (spoken) this.voiceTranscripts.push(spoken);
         }
       }
+      if (ok && (tc.name === 'send_file' || tc.name === 'box_send_file')) {
+        const caption = normalizeDeliveredTextForDedupe(
+          stripThinkTagBlocks(String(tc.arguments.caption ?? '')),
+        );
+        if (caption) {
+          this.sentTexts.push(caption);
+        }
+      }
       if (ok && EXPLICIT_MESSAGE_DELIVERY_TOOLS.has(tc.name)) {
         const outRec = tc.name === 'SendToUser' ? toolOutcomeRawById.get(tc.id) : undefined;
         if (tc.name === 'SendToUser' && outRec?.suppressedSilent === true) {
@@ -473,15 +497,18 @@ export class TurnDelivery {
           const norm = normalizeDeliveredTextForDedupe(
             stripThinkTagBlocks(String(tc.arguments.content ?? tc.arguments.message ?? '')),
           );
+          const validatedReason = parseSendToUserReason(outRec?.reason ?? tc.arguments.reason);
           if (norm) {
             this.sentTexts.push(norm);
+            if (validatedReason !== 'progress') {
+              this.maxNonProgressReplyChars = Math.max(this.maxNonProgressReplyChars, norm.length);
+            }
             this.jobReports?.delivered(step);
           }
-          const validatedReason = parseSendToUserReason(outRec?.reason ?? tc.arguments.reason);
           if (validatedReason) {
             this.sendReason = validatedReason;
           }
-          if (tc.arguments.end_turn === true) {
+          if (tc.arguments.end_turn === true || tc.arguments.endTurn === true || outRec?.endTurn === true) {
             this.endAfterBatch = true;
           }
         }

@@ -1,5 +1,7 @@
+import type { TolerantTranscriptEntry } from '@rokbot/protocol';
 import type { EventBus } from '../events/bus.js';
 import type { HostDatabase } from '../storage/db.js';
+import { extractVisibleBotReplyText, isOffChatChannel } from '../storage/db-helpers.js';
 import type { ContextObservations } from './context-observations.js';
 import {
   formatCompactWorkerWakeupDetail,
@@ -12,10 +14,12 @@ import {
   type WorkerResourceLock,
 } from './engine/index.js';
 import { stripThinkTagBlocks } from './providers/think-tag-filter.js';
+import { SUBSTANTIVE_REPLY_MIN_CHARS } from './turn-delivery.js';
 import type { PendingWorkLedger } from './turn-continuity.js';
 import type { TurnLifecycle } from './turn-lifecycle.js';
 import type { VoiceActivity, WorkerActivity } from './worker-activity.js';
 import {
+  parseSendToUserReason,
   parseWorkerStatusMarker,
   resolveWorkerOutcomeStatusHint,
   resolveWorkerWakeupDeferral,
@@ -235,6 +239,46 @@ export class WorkerCompletion {
     });
   }
 
+  private hasParallelSubstantiveParentReply(record: SubagentRecord): boolean {
+    let entries: TolerantTranscriptEntry[];
+    try {
+      const res = this.deps.db.getTranscriptTail?.(record.conversationAgentId, undefined, 80);
+      if (!res || !Array.isArray(res.entries)) return false;
+      entries = res.entries;
+    } catch {
+      return false;
+    }
+    const targetSeq = typeof record.targetUserSeq === 'number' && record.targetUserSeq > 0 ? record.targetUserSeq : 0;
+    const startedAtMs = typeof record.startedAtMs === 'number' && record.startedAtMs > 0 ? record.startedAtMs : 0;
+    const originReqSet = new Set(record.originRequestIds ?? []);
+    let sawSubstantiveReply = false;
+    for (let i = entries.length - 1; i >= 0; i -= 1) {
+      const entry = entries[i] as Record<string, unknown>;
+      if (!entry || entry.branched === true) continue;
+      const seq = typeof entry.seq === 'number' && Number.isFinite(entry.seq) ? entry.seq : 0;
+      const ts = typeof entry.timestampMs === 'number' && Number.isFinite(entry.timestampMs) ? entry.timestampMs : 0;
+      if (targetSeq > 0 && seq > 0 && seq <= targetSeq) break;
+      if (targetSeq === 0 && startedAtMs > 0 && ts > 0 && ts < startedAtMs) break;
+      if (
+        entry.kind === 'message' &&
+        entry.role === 'user' &&
+        !isOffChatChannel(entry.channel)
+      ) {
+        return false;
+      }
+      if (startedAtMs > 0 && ts > 0 && ts < startedAtMs) continue;
+      if (entry.streaming === true) continue;
+      if (parseSendToUserReason(entry.reason) === 'progress') continue;
+      const reqId = typeof entry.requestId === 'string' ? entry.requestId : '';
+      if (reqId && originReqSet.has(reqId)) continue;
+      const text = extractVisibleBotReplyText(entry as TolerantTranscriptEntry);
+      if (text && text.length >= SUBSTANTIVE_REPLY_MIN_CHARS) {
+        sawSubstantiveReply = true;
+      }
+    }
+    return sawSubstantiveReply;
+  }
+
   settle(record: SubagentRecord, outcome: SubagentOutcome): void {
     this.deps.workerResourceLock.release(record.id);
     const changedFiles = this.deps.workerActivity.workerChangedFiles.get(record.id);
@@ -392,6 +436,16 @@ export class WorkerCompletion {
     // Plan B (#790): when a background worker settles silently (`<<STATUS: done>>` or wake-skipped)
     // without waking its parent Bot, feed its sanitized summary directly to the memory extractor
     // instead of writing `kind: 'subagent'` into `transcript_entries`.
+    const suppressRedundantParentReport =
+      record.background &&
+      outcome.status === 'done' &&
+      !record.peerDelegation &&
+      !record.notifyOnComplete &&
+      Boolean(record.requireParentReport) &&
+      !skipWake &&
+      this.hasParallelSubstantiveParentReply(record);
+    const effectiveRequireParentReport = suppressRedundantParentReport ? false : record.requireParentReport;
+
     const willWakeParent =
       record.background &&
       !skipWake &&
@@ -399,7 +453,7 @@ export class WorkerCompletion {
       outcome.status !== 'aborted' &&
       shouldWakeParentForWorker({
         statusHint: resolvedStatusHint,
-        requireParentReport: record.requireParentReport,
+        requireParentReport: effectiveRequireParentReport,
         notifyOnComplete: record.notifyOnComplete,
         peerDelegation: record.peerDelegation,
       });
@@ -439,7 +493,7 @@ export class WorkerCompletion {
 
       if (!shouldWakeParentForWorker({
         statusHint: resolvedStatusHint,
-        requireParentReport: record.requireParentReport,
+        requireParentReport: effectiveRequireParentReport,
         notifyOnComplete: record.notifyOnComplete,
         peerDelegation: record.peerDelegation,
       })) {
@@ -472,7 +526,7 @@ export class WorkerCompletion {
           : {}),
         ...(resolvedStatusHint ? { statusHint: resolvedStatusHint } : {}),
         ...(createdActivityId ? { activityItemId: createdActivityId } : {}),
-        ...(record.requireParentReport ? { requireParentReport: true } : {}),
+        ...(effectiveRequireParentReport ? { requireParentReport: true } : {}),
         ...(record.targetUserEntryId ? { targetUserEntryId: record.targetUserEntryId } : {}),
         ...(record.targetUserSeq ? { targetUserSeq: record.targetUserSeq } : {}),
         ...(record.targetUserPrompt ? { targetUserPrompt: record.targetUserPrompt } : {}),

@@ -14,7 +14,7 @@ import { ThinkTagSplitter } from './providers/think-tag-filter.js';
 import type { ChatMessage, ToolCall, Usage } from './providers/types.js';
 import { createContinuationOverlapFilter } from './turn-stream.js';
 import { prepareWorkerContext } from './worker/context.js';
-import { createWorkerToolStep } from './worker/execution.js';
+import { createWorkerToolStep, WORKER_BOOKKEEPING_TOOLS } from './worker/execution.js';
 import { admitWorker, WorkerSession } from './worker/lifecycle.js';
 import type { WorkerHandle, WorkerLoopDeps, WorkerParams } from './worker/types.js';
 
@@ -509,8 +509,10 @@ export class WorkerLoop {
         session.stepsCompleted += 1;
         if (textAccum.trim()) {
           finalText = textAccum.trim();
-          // New text after an earlier non-terminal SendToUser means the parent still owes a final report.
-          if (session.deliveredToUser && !session.endAfterSendToUser) {
+          // Only invalidate deliveredToUser when this step actually continues into substantive follow-up tools;
+          // terminal closing summaries (toolCalls.length === 0) or bookkeeping-only steps never erase a delivered SendToUser reply.
+          const hasSubstantiveFollowUpTools = toolCalls.some((tc) => !WORKER_BOOKKEEPING_TOOLS.has(tc.name));
+          if (session.deliveredToUser && !session.endAfterSendToUser && hasSubstantiveFollowUpTools) {
             session.deliveredToUser = false;
           }
         }

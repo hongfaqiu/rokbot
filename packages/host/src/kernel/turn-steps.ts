@@ -666,7 +666,7 @@ export async function runTurnSteps(deps: TurnStepsDeps, params: TurnSteps) {
       conversationAgentId: convId,
       userId,
       prompt: turnTaskIntent || progressPrompt.slice(0, 300),
-      requireParentReport: !isHiddenTurn || Boolean(turnOpts?.requireVisibleReply),
+      requireParentReport: (!isHiddenTurn || Boolean(turnOpts?.requireVisibleReply)) && !delivery.hasSubstantiveNonProgressReply(),
       ...(currentTargetUserEntryId ? { targetUserEntryId: currentTargetUserEntryId } : {}),
       ...(currentTargetUserSeq ? { targetUserSeq: currentTargetUserSeq } : {}),
       originRequestIds: [...new Set([...(turnOpts?.originRequestIds ?? []), requestId])].slice(-16),

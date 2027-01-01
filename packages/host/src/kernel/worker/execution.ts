@@ -10,9 +10,31 @@ import type { ToolExecutionResult } from '../tools.js';
 import { isToolDeniedByRolePolicy } from '../tools/role-policy.js';
 import type { VisionFrame } from '../turn-attachments.js';
 import { resolveCatchUpReplyTarget } from '../turn-kickoff.js';
+import { parseSendToUserReason } from '../worker-wakeup-policy.js';
 import { authorizeWorkerTool, speculativeArgs } from './authorization.js';
 import type { WorkerContext } from './context.js';
 import type { WorkerSession } from './lifecycle.js';
+
+export const WORKER_BOOKKEEPING_TOOLS: ReadonlySet<string> = new Set([
+  'SendToUser',
+  'SendVoiceNote',
+  'send_voice_note',
+  'ReactToMessage',
+  'react_to_message',
+  'add_reaction',
+  'UpdateTrackedTasks',
+  'CreateTrackedTasks',
+  'ListTrackedTasks',
+  'ManageMemory',
+  'UpdateMemory',
+  'RecallMemory',
+  'send_file',
+  'box_send_file',
+  'TodoWrite',
+  'todo_write',
+  'SetStatus',
+  'update_state',
+]);
 
 /** Bind speculative reads, ordered execution and journaled writes to the same step and schema snapshot. */
 export function createWorkerToolStep(
@@ -149,19 +171,14 @@ export function createWorkerToolStep(
         execRes.output && typeof execRes.output === 'object' && !Array.isArray(execRes.output)
           ? (execRes.output as Record<string, unknown>)
           : undefined;
-      if (outRec?.suppressedSilent !== true) {
+      const sendReason = parseSendToUserReason(outRec?.reason ?? tc.arguments?.reason);
+      if (outRec?.suppressedSilent !== true && sendReason !== 'progress') {
         session.deliveredToUser = true;
       }
-      if (tc.arguments?.end_turn === true || outRec?.endTurn === true) {
+      if (tc.arguments?.end_turn === true || tc.arguments?.endTurn === true || outRec?.endTurn === true) {
         session.endAfterSendToUser = true;
       }
-    } else if (
-      tc.name !== 'SendToUser' &&
-      tc.name !== 'ReactToMessage' &&
-      tc.name !== 'UpdateTrackedTasks' &&
-      tc.name !== 'CreateTrackedTasks' &&
-      tc.name !== 'ListTrackedTasks'
-    ) {
+    } else if (!WORKER_BOOKKEEPING_TOOLS.has(tc.name)) {
       session.deliveredToUser = false;
       session.endAfterSendToUser = false;
     }
