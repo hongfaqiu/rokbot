@@ -11,6 +11,7 @@ export interface ExternalMemoryHit {
 }
 
 export interface ExternalMemoryRetainItem {
+  id?: string;
   content: string;
   category: string;
   title?: string;
@@ -56,7 +57,7 @@ export interface ExternalMemoryProviderAdapter {
     itemId?: string;
     content?: string;
     signal?: AbortSignal;
-  }): Promise<{ ok: boolean; deleted: number }>;
+  }): Promise<{ ok: boolean; deleted: number; statusCode?: number; error?: string }>;
   syncTurn?(params: {
     userId: string;
     agentId: string;

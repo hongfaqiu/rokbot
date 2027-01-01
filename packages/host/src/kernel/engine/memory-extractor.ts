@@ -594,6 +594,7 @@ export class MemoryExtractionController {
           if (scope === 'user') touchedUserScope = true;
           else touchedAgentScope = true;
           const retainItem: ExternalMemoryRetainItem = {
+            id: saved.id,
             content: saved.content,
             category: saved.category,
             ...(saved.title ? { title: saved.title } : {}),

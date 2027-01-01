@@ -222,16 +222,21 @@ describe('Hindsight memory provider & allowPrivateNetworks fixes (#756, #757, #7
         items: [{ content: 'secret-memory-text-do-not-log', category: 'fact', tags: ['private-tag'] }],
       });
     }
-    expect(warnSpy).toHaveBeenCalledTimes(3);
     const warnings = warnSpy.mock.calls.map((c) => String(c[0]));
+    const retainWarnings = warnings.filter((w) => w.includes('[rokbot-memory] external retain failed'));
+    const breakerWarnings = warnings.filter((w) => w.includes('[rokbot-memory] circuit breaker opened'));
+    expect(retainWarnings).toHaveLength(3);
+    expect(breakerWarnings).toHaveLength(1);
     for (const w of warnings) {
-      expect(w).toContain('[rokbot-memory] external retain failed');
-      expect(w).toContain('provider=hindsight');
-      expect(w).toContain('status=422');
       expect(w).not.toContain('secret-memory-text');
       expect(w).not.toContain('private-tag');
     }
-    expect(warnings[2]).toContain('breaker=open');
+    for (const w of retainWarnings) {
+      expect(w).toContain('provider=hindsight');
+      expect(w).toContain('status=422');
+    }
+    expect(retainWarnings[2]).toContain('breaker=open');
+    expect(breakerWarnings[0]).toContain('#retain');
   });
 
   it('#758: Hindsight recall/prefetch/testConnection never send `limit`, map budget/max_tokens, and slice hits client-side', async () => {
@@ -645,8 +650,10 @@ describe('Hindsight memory provider & allowPrivateNetworks fixes (#756, #757, #7
       tags: ['RokBot', '退票', '手续费'],
     });
     expect(addRes.isError).toBeFalsy();
+    const addedId = (addRes.output as { item: { id: string } }).item.id;
     await vi.waitFor(() => expect(calls.length).toBe(1));
     const retainItem = (calls[0]!.body.items as Array<Record<string, unknown>>)[0]!;
+    expect(retainItem.document_id).toBe(addedId);
     expect(retainItem.tags).toEqual(['RokBot', '退票', '手续费']);
     expect(retainItem.metadata).toEqual({ source: 'rokbot', scope: 'agent' });
 
@@ -662,5 +669,218 @@ describe('Hindsight memory provider & allowPrivateNetworks fixes (#756, #757, #7
     expect(calls[0]!.body.budget).toBe('mid');
     const extItems = (recallRes.output as { externalItems?: unknown[] }).externalItems ?? [];
     expect(extItems).toHaveLength(10);
+
+    // #761: ManageMemory replace sequentializes forget(previousId) -> retain(newId), and remove calls DELETE /documents/{id}
+    calls.length = 0;
+    const replaceRes = await server.kernel.tools.execute('main', adminUser.id, 'ManageMemory', {
+      action: 'replace',
+      scope: 'agent',
+      itemId: addedId,
+      content: 'RokBot 退票手续费每张 25 元',
+      tags: ['RokBot', '退票'],
+    });
+    expect(replaceRes.isError).toBeFalsy();
+    const replacedId = (replaceRes.output as { item: { id: string } }).item.id;
+    await vi.waitFor(() => expect(calls.length).toBe(2));
+    expect(calls[0]!.method).toBe('DELETE');
+    expect(calls[0]!.url).toContain(`/documents/${encodeURIComponent(addedId)}`);
+    expect(calls[1]!.method).toBe('POST');
+    expect((calls[1]!.body.items as Array<Record<string, unknown>>)[0]!.document_id).toBe(replacedId);
+
+    calls.length = 0;
+    const removeRes = await server.kernel.tools.execute('main', adminUser.id, 'ManageMemory', {
+      action: 'remove',
+      scope: 'agent',
+      itemId: replacedId,
+    });
+    expect(removeRes.isError).toBeFalsy();
+    await vi.waitFor(() => expect(calls.length).toBe(1));
+    expect(calls[0]!.method).toBe('DELETE');
+    expect(calls[0]!.url).toContain(`/documents/${encodeURIComponent(replacedId)}`);
+  });
+
+  it('#761: HindsightAdapter retain sends document_id and forget deletes /documents/{id} (handling 200 units=0, 404, 405)', async () => {
+    const requests: Array<{ url: string; method: string; body: Record<string, unknown> }> = [];
+    let deleteStatus = 200;
+    let deletePayload: Record<string, unknown> = { document_id: 'mem-abc-123', memory_units_deleted: 0 };
+
+    const mockFetch = vi.fn(async (input: string | URL | Request, init?: RequestInit) => {
+      const url = String(input);
+      const method = init?.method ?? 'GET';
+      const body = typeof init?.body === 'string' ? (JSON.parse(init.body) as Record<string, unknown>) : {};
+      requests.push({ url, method, body });
+      if (method === 'DELETE') {
+        return new Response(JSON.stringify(deletePayload), {
+          status: deleteStatus,
+          headers: { 'content-type': 'application/json' },
+        });
+      }
+      return Response.json({ success: true });
+    }) as unknown as typeof fetch;
+
+    const cfg = ExternalMemoryProviderConfigSchema.parse({
+      provider: 'hindsight',
+      mode: 'recall_and_write',
+      baseUrl: 'https://hindsight.example.com',
+      allowLocalhost: false,
+      allowPrivateNetworks: false,
+    });
+    const adapter = createExternalMemoryProvider(cfg, 'hs-key', {
+      fetchImpl: mockFetch,
+      lookupFn: async () => [{ address: '93.184.216.34', family: 4 }],
+    })!;
+
+    // retain with id sends document_id
+    await adapter.retain({
+      userId: 'u1',
+      agentId: 'a1',
+      scope: 'agent',
+      items: [{ id: 'mem-abc-123', content: 'Remember document id', category: 'fact' }],
+    });
+    expect((requests[0]!.body.items as Array<Record<string, unknown>>)[0]!.document_id).toBe('mem-abc-123');
+
+    // forget with mem- prefix is NOT skipped and calls DELETE /documents/{id}
+    requests.length = 0;
+    const del200 = await adapter.forget!({
+      userId: 'u1',
+      agentId: 'a1',
+      scope: 'agent',
+      itemId: 'mem-abc-123',
+      content: 'Remember document id',
+    });
+    expect(del200).toMatchObject({ ok: true, deleted: 1 });
+    expect(requests[0]!.method).toBe('DELETE');
+    expect(requests[0]!.url).toBe('https://hindsight.example.com/v1/default/banks/agent%3Aa1/documents/mem-abc-123');
+
+    // 404 is treated idempotently without tripping breaker
+    deleteStatus = 404;
+    deletePayload = { detail: 'Not found' };
+    const del404 = await adapter.forget!({
+      userId: 'u1',
+      agentId: 'a1',
+      scope: 'agent',
+      itemId: 'mem-legacy-missing',
+    });
+    expect(del404).toMatchObject({ ok: true, deleted: 0, statusCode: 404 });
+
+    // 405 / 500 surfaces ok: false with statusCode
+    deleteStatus = 405;
+    deletePayload = { detail: 'Method Not Allowed' };
+    const del405 = await adapter.forget!({
+      userId: 'u1',
+      agentId: 'a1',
+      scope: 'agent',
+      itemId: 'mem-abc-123',
+    });
+    expect(del405).toMatchObject({ ok: false, deleted: 0, statusCode: 405 });
+  });
+
+  it('#760: circuit breakers are isolated per operation, prefetch uses soft timeout (threshold 10), and open/recover logs are emitted', async () => {
+    const { db, admin, agent } = createTempDb();
+    let retainStatus = 422;
+    let recallCalls = 0;
+    let prefetchDelayMs = 0;
+    let prefetchAborted = false;
+
+    const mockFetch = vi.fn(async (input: string | URL | Request, init?: RequestInit) => {
+      const url = String(input);
+      const method = init?.method ?? 'GET';
+      if (url.endsWith('/memories') && method === 'POST') {
+        return new Response(JSON.stringify({ detail: 'bad payload secret-do-not-log' }), {
+          status: retainStatus,
+          headers: { 'content-type': 'application/json' },
+        });
+      }
+      if (url.endsWith('/memories/recall')) {
+        recallCalls += 1;
+        if (prefetchDelayMs > 0) {
+          init?.signal?.addEventListener('abort', () => {
+            prefetchAborted = true;
+          });
+          await new Promise((r) => setTimeout(r, prefetchDelayMs));
+        }
+        return Response.json({ results: [{ id: 'hs-1', text: 'Healthy recall hit' }] });
+      }
+      return Response.json({ document_id: 'mem-1', memory_units_deleted: 1 });
+    }) as unknown as typeof fetch;
+
+    db.saveMemoryConfig({
+      externalProvider: {
+        provider: 'hindsight',
+        mode: 'recall_and_write',
+        baseUrl: 'https://hindsight.example.com',
+        allowLocalhost: false,
+        prefetchEnabled: true,
+        prefetchTimeoutMs: 200,
+      },
+    });
+
+    const mgr = new MemoryRuntimeManager({
+      db,
+      getVaultPlaintexts: () => [],
+      fetchImpl: mockFetch,
+      lookupFn: async () => [{ address: '93.184.216.34', family: 4 }],
+    });
+
+    const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {});
+
+    // 1. 3 retain failures open ONLY #retain breaker and log breaker opened
+    for (let i = 0; i < 3; i++) {
+      await mgr.retainBestEffort({
+        agentId: agent.id,
+        userId: admin.id,
+        scope: 'agent',
+        items: [{ content: `sensitive-fact-${i}`, category: 'fact' }],
+      });
+    }
+    const statusAfterRetain = mgr.getBreakerStatus();
+    expect(statusAfterRetain.find((s) => s.op === 'retain')?.isOpen).toBe(true);
+    expect(warnSpy.mock.calls.some((c) => String(c[0]).includes('circuit breaker opened') && String(c[0]).includes('#retain'))).toBe(true);
+
+    // #retain open does NOT block recall, prefetch, or forget
+    const hits = await mgr.recall({ scope: 'agent', agentId: agent.id, userId: admin.id, query: 'healthy' });
+    expect(hits).toHaveLength(1);
+    const pref = await mgr.prefetchForTurn({ agentId: agent.id, userId: admin.id, query: 'healthy query' });
+    expect(pref).toContain('Healthy recall hit');
+    await mgr.propagateForget({ agentId: agent.id, userId: admin.id, scope: 'agent', itemId: 'mem-1' });
+
+    // 2. 3 slow prefetches (> 200ms) use soft timeout (no abort), log timeout, and do NOT trip #prefetch
+    warnSpy.mockClear();
+    prefetchDelayMs = 280;
+    const callsBeforeSlow = recallCalls;
+    for (let i = 0; i < 3; i++) {
+      const slowRes = await mgr.prefetchForTurn({ agentId: agent.id, userId: admin.id, query: `slow query ${i}` });
+      expect(slowRes).toBeNull();
+    }
+    expect(prefetchAborted).toBe(false);
+    expect(warnSpy.mock.calls.filter((c) => String(c[0]).includes('prefetch timed out')).length).toBe(3);
+    expect(mgr.getBreakerStatus().find((s) => s.op === 'prefetch')?.isOpen).toBe(false);
+
+    // Fast prefetch still runs on the 4th turn (not blocked after 3 slow calls)
+    prefetchDelayMs = 0;
+    const fastAfterSlow = await mgr.prefetchForTurn({ agentId: agent.id, userId: admin.id, query: 'fast again' });
+    expect(fastAfterSlow).toContain('Healthy recall hit');
+    expect(recallCalls).toBeGreaterThan(callsBeforeSlow + 6);
+
+    // 3. Recovery log when #retain breaker cooldown expires and succeeds
+    warnSpy.mockClear();
+    retainStatus = 200;
+    const breakersMap = (mgr as unknown as { breakers: Map<string, { op: string; failures: number; openUntilMs: number }> }).breakers;
+    for (const [k, v] of breakersMap.entries()) {
+      if (v.op === 'retain') v.openUntilMs = Date.now() - 1;
+      breakersMap.set(k, v);
+    }
+    await mgr.retainBestEffort({
+      agentId: agent.id,
+      userId: admin.id,
+      scope: 'agent',
+      items: [{ content: 'Recovered retain item', category: 'fact' }],
+    });
+    expect(warnSpy.mock.calls.some((c) => String(c[0]).includes('circuit breaker closed/recovered') && String(c[0]).includes('#retain'))).toBe(true);
+    expect(mgr.getBreakerStatus().find((s) => s.op === 'retain')).toBeUndefined();
+    for (const c of warnSpy.mock.calls) {
+      expect(String(c[0])).not.toContain('sensitive-fact');
+      expect(String(c[0])).not.toContain('Recovered retain item');
+    }
   });
 });

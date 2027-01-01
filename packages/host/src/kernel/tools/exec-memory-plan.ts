@@ -229,6 +229,7 @@ export async function execMemoryPlanTool(
           scope,
           items: [
             {
+              id: res.item.id,
               content: res.item.content,
               category: res.item.category,
               ...(res.item.tags.length > 0 ? { tags: res.item.tags } : {}),
@@ -245,28 +246,35 @@ export async function execMemoryPlanTool(
           content: res.previousItem.content,
         });
       } else if (actionRaw === 'replace' && res.item) {
-        if (res.previousItem) {
-          void hooks.memoryManager.propagateForget({
+        const memoryManager = hooks.memoryManager;
+        const previousItem = res.previousItem;
+        const nextItem = res.item;
+        const isGroup = Boolean(convRec?.isGroup);
+        void (async () => {
+          if (previousItem && previousItem.id !== nextItem.id) {
+            await memoryManager.propagateForget({
+              agentId,
+              userId,
+              scope,
+              itemId: previousItem.id,
+              content: previousItem.content,
+            });
+          }
+          await memoryManager.retainBestEffort({
             agentId,
             userId,
             scope,
-            itemId: res.previousItem.id,
-            content: res.previousItem.content,
+            items: [
+              {
+                id: nextItem.id,
+                content: nextItem.content,
+                category: nextItem.category,
+                ...(nextItem.tags.length > 0 ? { tags: nextItem.tags } : {}),
+              },
+            ],
+            isGroup,
           });
-        }
-        void hooks.memoryManager.retainBestEffort({
-          agentId,
-          userId,
-          scope,
-          items: [
-            {
-              content: res.item.content,
-              category: res.item.category,
-              ...(res.item.tags.length > 0 ? { tags: res.item.tags } : {}),
-            },
-          ],
-          isGroup: Boolean(convRec?.isGroup),
-        });
+        })();
       }
     }
 

@@ -14,13 +14,18 @@ import {
   type ExternalMemoryRetainItem,
 } from './memory-providers.js';
 
+export type ExternalMemoryOp = 'recall' | 'prefetch' | 'retain' | 'forget' | 'syncTurn';
+
 interface BreakerState {
+  op: ExternalMemoryOp;
   failures: number;
   openUntilMs: number;
+  openedAtMs?: number;
 }
 
 const MAX_PREFETCH_SECTION_CHARS = 1_600;
 const BREAKER_FAILURE_THRESHOLD = 3;
+const PREFETCH_TIMEOUT_THRESHOLD = 10;
 
 const CREDENTIAL_REDACT_PATTERNS = [
   /-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?(?:-----END [A-Z ]*PRIVATE KEY-----|$)/g,
@@ -100,33 +105,65 @@ export class MemoryRuntimeManager {
     }
   }
 
-  private breakerKey(cfg: ExternalMemoryProviderConfig): string {
-    return `${cfg.provider}:${cfg.pluginId || cfg.mcpConnectorId || cfg.baseUrl || 'default'}`;
+  private breakerKey(cfg: ExternalMemoryProviderConfig, op: ExternalMemoryOp): string {
+    return `${cfg.provider}:${cfg.pluginId || cfg.mcpConnectorId || cfg.baseUrl || 'default'}#${op}`;
   }
 
-  private isBreakerOpen(cfg: ExternalMemoryProviderConfig): boolean {
+  private isBreakerOpen(cfg: ExternalMemoryProviderConfig, op: ExternalMemoryOp): boolean {
     this.syncConfigRevision(cfg);
-    const state = this.breakers.get(this.breakerKey(cfg));
-    if (!state) return false;
+    const state = this.breakers.get(this.breakerKey(cfg, op));
+    if (!state || state.openUntilMs <= 0) return false;
     return Date.now() < state.openUntilMs;
   }
 
-  private recordOutcome(cfg: ExternalMemoryProviderConfig, ok: boolean): void {
+  private recordOutcome(
+    cfg: ExternalMemoryProviderConfig,
+    op: ExternalMemoryOp,
+    ok: boolean,
+    opts?: { threshold?: number; reason?: string },
+  ): void {
     this.syncConfigRevision(cfg);
-    const key = this.breakerKey(cfg);
+    const key = this.breakerKey(cfg, op);
+    const prevState = this.breakers.get(key);
     if (ok) {
+      if (prevState && prevState.openUntilMs > 0) {
+        console.warn(
+          `[rokbot-memory] circuit breaker closed/recovered (key=${key}, prevFailures=${prevState.failures})`,
+        );
+      }
       this.breakers.delete(key);
       return;
     }
-    const prev = this.breakers.get(key)?.failures ?? 0;
-    const failures = prev + 1;
-    if (failures >= BREAKER_FAILURE_THRESHOLD) {
-      const exponent = Math.min(4, failures - BREAKER_FAILURE_THRESHOLD);
+    const threshold = opts?.threshold ?? BREAKER_FAILURE_THRESHOLD;
+    const failures = (prevState?.failures ?? 0) + 1;
+    if (failures >= threshold) {
+      const exponent = Math.min(4, failures - threshold);
       const backoffMs = Math.min(15 * 60_000, 60_000 * Math.pow(2, exponent));
-      this.breakers.set(key, { failures, openUntilMs: Date.now() + backoffMs });
+      const wasOpen = Boolean(prevState && prevState.openUntilMs > 0);
+      this.breakers.set(key, {
+        op,
+        failures,
+        openUntilMs: Date.now() + backoffMs,
+        openedAtMs: prevState?.openedAtMs ?? Date.now(),
+      });
+      console.warn(
+        `[rokbot-memory] circuit breaker ${wasOpen ? 'extended' : 'opened'} (key=${key}, failures=${failures}, backoffMs=${backoffMs}${opts?.reason ? `, reason=${opts.reason}` : ''})`,
+      );
     } else {
-      this.breakers.set(key, { failures, openUntilMs: 0 });
+      this.breakers.set(key, { op, failures, openUntilMs: 0 });
     }
+  }
+
+  getBreakerStatus(): Array<{ key: string; op: ExternalMemoryOp; failures: number; openUntilMs: number; isOpen: boolean }> {
+    this.syncConfigRevision();
+    const now = Date.now();
+    return [...this.breakers.entries()].map(([key, st]) => ({
+      key,
+      op: st.op,
+      failures: st.failures,
+      openUntilMs: st.openUntilMs,
+      isOpen: st.openUntilMs > now,
+    }));
   }
 
   getActiveProviderLabel(cfg?: ExternalMemoryProviderConfig): string {
@@ -302,7 +339,7 @@ export class MemoryRuntimeManager {
       effectiveScope = 'agent';
     }
     const resolved = this.resolveAdapter({ agentId: params.agentId, caller: params.caller });
-    if (!resolved || this.isBreakerOpen(resolved.config)) return [];
+    if (!resolved || this.isBreakerOpen(resolved.config, 'recall')) return [];
     try {
       const rawHits = await resolved.adapter.recall({
         userId: params.userId,
@@ -311,11 +348,15 @@ export class MemoryRuntimeManager {
         query,
         limit: Math.min(10, params.limit ?? 8),
       });
-      this.recordOutcome(resolved.config, true);
+      this.recordOutcome(resolved.config, 'recall', true);
       const writeGuard = this.deps.db.getMemoryConfigRaw().writeGuardEnabled;
       return sanitizeExternalMemoryHits(rawHits, { enforceAntiPoisoning: writeGuard });
-    } catch {
-      this.recordOutcome(resolved.config, false);
+    } catch (err) {
+      this.recordOutcome(resolved.config, 'recall', false, { reason: 'error' });
+      const errTag = (err as { code?: string; name?: string })?.code ?? (err instanceof Error ? err.name : 'unknown_error');
+      console.warn(
+        `[rokbot-memory] external recall error (provider=${resolved.config.provider}, agentId=${params.agentId}, error=${errTag})`,
+      );
       return [];
     }
   }
@@ -333,38 +374,58 @@ export class MemoryRuntimeManager {
     const policy = this.deps.db.getAgentMemoryPolicy(params.agentId);
     if (!policy.externalProviderEnabled) return null;
     const resolved = this.resolveAdapter({ agentId: params.agentId, caller: params.caller, overrideConfig: cfg });
-    if (!resolved || this.isBreakerOpen(cfg)) return null;
+    if (!resolved || this.isBreakerOpen(cfg, 'prefetch')) return null;
 
     const effectiveScope: 'agent' | 'user' | 'all' =
       policy.sharedMemoryAccess === 'disabled' ? 'agent' : 'all';
     const timeoutMs = Math.max(200, Math.min(5000, cfg.prefetchTimeoutMs || 1200));
-    const ac = new AbortController();
-    const timer = setTimeout(() => ac.abort(new Error('memory prefetch timeout')), timeoutMs);
-    timer.unref?.();
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const timeoutPromise = new Promise<'__timeout__'>((resolve) => {
+      timer = setTimeout(() => resolve('__timeout__'), timeoutMs);
+      timer.unref?.();
+    });
+    const fn = resolved.adapter.prefetch
+      ? resolved.adapter.prefetch.bind(resolved.adapter)
+      : resolved.adapter.recall.bind(resolved.adapter);
+    const work = fn({
+      userId: params.userId,
+      agentId: params.agentId,
+      scope: effectiveScope,
+      query: truncateUtf16Safe(query, 400),
+      limit: 6,
+    });
     try {
-      const fn = resolved.adapter.prefetch
-        ? resolved.adapter.prefetch.bind(resolved.adapter)
-        : resolved.adapter.recall.bind(resolved.adapter);
-      const rawHits = await Promise.race([
-        fn({
-          userId: params.userId,
-          agentId: params.agentId,
-          scope: effectiveScope,
-          query: truncateUtf16Safe(query, 400),
-          limit: 6,
-          signal: ac.signal,
-        }),
-        new Promise<ExternalMemoryHit[]>((resolve) => {
-          ac.signal.addEventListener('abort', () => resolve([]), { once: true });
-        }),
+      const raceResult = await Promise.race([
+        work.then(
+          (hits) => ({ kind: 'ok' as const, hits }),
+          (err) => ({ kind: 'err' as const, err }),
+        ),
+        timeoutPromise.then(() => ({ kind: 'timeout' as const })),
       ]);
-      if (ac.signal.aborted) {
-        this.recordOutcome(cfg, false);
+      if (raceResult.kind === 'timeout') {
+        this.recordOutcome(cfg, 'prefetch', false, {
+          threshold: PREFETCH_TIMEOUT_THRESHOLD,
+          reason: `timeout_${timeoutMs}ms`,
+        });
+        console.warn(
+          `[rokbot-memory] prefetch timed out after ${timeoutMs}ms (provider=${cfg.provider}, agentId=${params.agentId})`,
+        );
+        void work.catch(() => {});
         return null;
       }
-      this.recordOutcome(cfg, true);
+      if (raceResult.kind === 'err') {
+        this.recordOutcome(cfg, 'prefetch', false, { reason: 'error' });
+        const errTag =
+          (raceResult.err as { code?: string; name?: string })?.code ??
+          (raceResult.err instanceof Error ? raceResult.err.name : 'unknown_error');
+        console.warn(
+          `[rokbot-memory] prefetch error (provider=${cfg.provider}, agentId=${params.agentId}, error=${errTag})`,
+        );
+        return null;
+      }
+      this.recordOutcome(cfg, 'prefetch', true);
       const writeGuard = this.deps.db.getMemoryConfigRaw().writeGuardEnabled;
-      const clean = sanitizeExternalMemoryHits(rawHits, { enforceAntiPoisoning: writeGuard });
+      const clean = sanitizeExternalMemoryHits(raceResult.hits, { enforceAntiPoisoning: writeGuard });
       if (clean.length === 0) return null;
       const lines: string[] = [];
       let used = 0;
@@ -378,11 +439,8 @@ export class MemoryRuntimeManager {
       if (lines.length === 0) return null;
       const label = this.getActiveProviderLabel(cfg) || cfg.provider;
       return `<external-memory-data provider="${label}">\n${EXTERNAL_MEMORY_GUARD_NOTE}\n\n${lines.join('\n')}\n</external-memory-data>`;
-    } catch {
-      this.recordOutcome(cfg, false);
-      return null;
     } finally {
-      clearTimeout(timer);
+      if (timer) clearTimeout(timer);
     }
   }
 
@@ -401,7 +459,7 @@ export class MemoryRuntimeManager {
     if (!policy.externalProviderEnabled) return;
     if (params.scope === 'user' && policy.sharedMemoryAccess !== 'read_write') return;
     const resolved = this.resolveAdapter({ agentId: params.agentId, overrideConfig: cfg });
-    if (!resolved || this.isBreakerOpen(cfg)) return;
+    if (!resolved || this.isBreakerOpen(cfg, 'retain')) return;
     const secrets = this.deps.getVaultPlaintexts(params.userId, params.agentId);
     const scrubbedItems = params.items
       .map((it) => ({
@@ -423,17 +481,17 @@ export class MemoryRuntimeManager {
         scope: params.scope,
         items: scrubbedItems,
       });
-      this.recordOutcome(cfg, res.ok);
+      this.recordOutcome(cfg, 'retain', res.ok, res.statusCode !== undefined ? { reason: `http_${res.statusCode}` } : undefined);
       if (!res.ok) {
-        const breakerOpen = this.isBreakerOpen(cfg);
+        const breakerOpen = this.isBreakerOpen(cfg, 'retain');
         console.warn(
           `[rokbot-memory] external retain failed (provider=${cfg.provider}, scope=${params.scope}, agentId=${params.agentId}, items=${scrubbedItems.length}${res.statusCode !== undefined ? `, status=${res.statusCode}` : ''}${res.error ? `, error=${res.error}` : ''}${breakerOpen ? ', breaker=open' : ''})`,
         );
       }
     } catch (err) {
-      this.recordOutcome(cfg, false);
+      this.recordOutcome(cfg, 'retain', false, { reason: 'error' });
       const errTag = (err as { code?: string; name?: string })?.code ?? (err instanceof Error ? err.name : 'unknown_error');
-      const breakerOpen = this.isBreakerOpen(cfg);
+      const breakerOpen = this.isBreakerOpen(cfg, 'retain');
       console.warn(
         `[rokbot-memory] external retain error (provider=${cfg.provider}, scope=${params.scope}, agentId=${params.agentId}, items=${scrubbedItems.length}, error=${errTag}${breakerOpen ? ', breaker=open' : ''})`,
       );
@@ -454,7 +512,7 @@ export class MemoryRuntimeManager {
       if (!policy.externalProviderEnabled) return;
     }
     const resolved = this.resolveAdapter({ agentId: params.agentId, overrideConfig: cfg });
-    if (!resolved?.adapter.forget || this.isBreakerOpen(cfg)) return;
+    if (!resolved?.adapter.forget || this.isBreakerOpen(cfg, 'forget')) return;
     try {
       const res = await resolved.adapter.forget({
         userId: params.userId,
@@ -463,9 +521,20 @@ export class MemoryRuntimeManager {
         itemId: params.itemId,
         content: params.content,
       });
-      this.recordOutcome(cfg, res.ok);
-    } catch {
-      this.recordOutcome(cfg, false);
+      this.recordOutcome(cfg, 'forget', res.ok, res.statusCode !== undefined ? { reason: `http_${res.statusCode}` } : undefined);
+      if (!res.ok) {
+        const breakerOpen = this.isBreakerOpen(cfg, 'forget');
+        console.warn(
+          `[rokbot-memory] external forget failed (provider=${cfg.provider}, scope=${params.scope}${params.agentId ? `, agentId=${params.agentId}` : ''}${res.statusCode !== undefined ? `, status=${res.statusCode}` : ''}${res.error ? `, error=${res.error}` : ''}${breakerOpen ? ', breaker=open' : ''})`,
+        );
+      }
+    } catch (err) {
+      this.recordOutcome(cfg, 'forget', false, { reason: 'error' });
+      const errTag = (err as { code?: string; name?: string })?.code ?? (err instanceof Error ? err.name : 'unknown_error');
+      const breakerOpen = this.isBreakerOpen(cfg, 'forget');
+      console.warn(
+        `[rokbot-memory] external forget error (provider=${cfg.provider}, scope=${params.scope}${params.agentId ? `, agentId=${params.agentId}` : ''}, error=${errTag}${breakerOpen ? ', breaker=open' : ''})`,
+      );
     }
   }
 
@@ -481,7 +550,7 @@ export class MemoryRuntimeManager {
     const policy = this.deps.db.getAgentMemoryPolicy(params.agentId);
     if (!policy.externalProviderEnabled) return;
     const resolved = this.resolveAdapter({ agentId: params.agentId, overrideConfig: cfg });
-    if (!resolved?.adapter.syncTurn || this.isBreakerOpen(cfg)) return;
+    if (!resolved?.adapter.syncTurn || this.isBreakerOpen(cfg, 'syncTurn')) return;
     const secrets = this.deps.getVaultPlaintexts(params.userId, params.agentId);
     const cleanUser = redactSensitiveCredentials(scrubMemoryText(params.userText, secrets)).trim();
     const cleanAssistant = redactSensitiveCredentials(scrubMemoryText(params.assistantText, secrets)).trim();
@@ -500,9 +569,9 @@ export class MemoryRuntimeManager {
         userText: truncateUtf16Safe(cleanUser, 2000),
         assistantText: truncateUtf16Safe(cleanAssistant, 2000),
       });
-      this.recordOutcome(cfg, res.ok);
+      this.recordOutcome(cfg, 'syncTurn', res.ok);
     } catch {
-      this.recordOutcome(cfg, false);
+      this.recordOutcome(cfg, 'syncTurn', false, { reason: 'error' });
     }
   }
 }

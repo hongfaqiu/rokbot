@@ -137,6 +137,7 @@ export class HindsightAdapter implements ExternalMemoryProviderAdapter {
             return {
               content: it.content,
               context: it.category,
+              ...(it.id ? { document_id: it.id } : {}),
               ...(tags.length > 0 ? { tags } : {}),
               metadata: {
                 source: 'rokbot',
@@ -169,11 +170,12 @@ export class HindsightAdapter implements ExternalMemoryProviderAdapter {
 
   async forget(params: Parameters<NonNullable<ExternalMemoryProviderAdapter['forget']>>[0]) {
     if (!scopeAllowedForWrite(params.scope, this.config.scopePolicy)) return { ok: true, deleted: 0 };
+    const documentId = params.itemId?.trim();
+    if (!documentId) return { ok: true, deleted: 0 };
     try {
-      if (!params.itemId || params.itemId.startsWith('mem-')) return { ok: true, deleted: 0 };
       const bank = this.bankFor(params.scope, params.scope === 'agent' ? params.agentId : params.userId);
       const res = await safeJsonRequest({
-        url: `${this.baseUrl}/v1/default/banks/${bank}/memories/${encodeURIComponent(params.itemId)}`,
+        url: `${this.baseUrl}/v1/default/banks/${bank}/documents/${encodeURIComponent(documentId)}`,
         method: 'DELETE',
         headers: this.headers(),
         timeoutMs: this.config.timeoutMs,
@@ -183,9 +185,21 @@ export class HindsightAdapter implements ExternalMemoryProviderAdapter {
         fetchImpl: this.fetchImpl,
         lookupFn: this.lookupFn,
       });
-      return { ok: res.ok, deleted: res.ok ? 1 : 0 };
-    } catch {
-      return { ok: false, deleted: 0 };
+      if (res.status === 404) {
+        return { ok: true, deleted: 0, statusCode: 404 };
+      }
+      const unitsDeleted = Number((res.data as { memory_units_deleted?: unknown } | null)?.memory_units_deleted);
+      return {
+        ok: res.ok,
+        deleted: res.ok ? (Number.isFinite(unitsDeleted) && unitsDeleted > 0 ? unitsDeleted : 1) : 0,
+        ...(!res.ok ? { statusCode: res.status } : {}),
+      };
+    } catch (err) {
+      return {
+        ok: false,
+        deleted: 0,
+        error: err instanceof Error ? err.name : 'unknown_error',
+      };
     }
   }
 
