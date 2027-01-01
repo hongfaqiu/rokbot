@@ -34,7 +34,8 @@ struct Wave60iOSHardeningTests {
     @MainActor
     private func makeSession(
         transport: Wave60MockTransport,
-        secrets: InMemorySecretStore = InMemorySecretStore()
+        secrets: InMemorySecretStore = InMemorySecretStore(),
+        widgetDeckSuiteName: String? = WidgetDeckSharedStore.appGroupId
     ) async throws -> (AppSessionViewModel, InMemorySecretStore, PersistenceStore) {
         let http = RokBotHTTPClient(
             baseURL: URL(string: "https://host-a.rokbot-unit-test.invalid"),
@@ -45,7 +46,8 @@ struct Wave60iOSHardeningTests {
         let session = AppSessionViewModel(
             http: http,
             secrets: secrets,
-            store: store
+            store: store,
+            widgetDeckSuiteName: widgetDeckSuiteName
         )
         let clock = ContinuousClock()
         let deadline = clock.now + .seconds(5)
@@ -161,13 +163,9 @@ struct Wave60iOSHardeningTests {
     @Test("P1-2: switchAccount and signOut clear media caches and switchAccount writes unpaired WidgetDeck snapshot before refreshAll completes")
     func switchAccountAndSignOutResetMediaCachesAndWidgetSnapshot() async throws {
         let widgetSnapshotDuringRefresh = OSAllocatedUnfairLock<WidgetDeckSnapshot?>(initialState: nil)
-        let prevWidgetSnap = WidgetDeckSharedStore.load()
+        let widgetSuite = "w60-widget-\(UUID().uuidString)"
         defer {
-            if let prevWidgetSnap {
-                WidgetDeckSharedStore.save(prevWidgetSnap)
-            } else {
-                WidgetDeckSharedStore.clear()
-            }
+            UserDefaults(suiteName: widgetSuite)?.removePersistentDomain(forName: widgetSuite)
             MediaDiskCache.shared.clearAll()
         }
 
@@ -187,7 +185,7 @@ struct Wave60iOSHardeningTests {
                 )
             }
             if path == "/api/listAgents" && host.contains("host-b") {
-                widgetSnapshotDuringRefresh.withLock { $0 = WidgetDeckSharedStore.load() }
+                widgetSnapshotDuringRefresh.withLock { $0 = WidgetDeckSharedStore.load(suiteName: widgetSuite) }
                 return (200, Data(#"{"agents":[]}"#.utf8))
             }
             if path == "/api/listAgents" {
@@ -196,7 +194,7 @@ struct Wave60iOSHardeningTests {
             return (200, Data(#"{"ok":true}"#.utf8))
         }
 
-        let (session, _, _) = try await makeSession(transport: transport)
+        let (session, _, _) = try await makeSession(transport: transport, widgetDeckSuiteName: widgetSuite)
         var mediaCleanupCount = 0
         var widgetUpdateCount = 0
         session.mediaCacheCleanupHandler = {
@@ -246,8 +244,8 @@ struct Wave60iOSHardeningTests {
                 )
             ]
         )
-        WidgetDeckSharedStore.save(pairedDeck)
-        #expect(WidgetDeckSharedStore.load()?.isPaired == true)
+        WidgetDeckSharedStore.save(pairedDeck, suiteName: widgetSuite)
+        #expect(WidgetDeckSharedStore.load(suiteName: widgetSuite)?.isPaired == true)
 
         let cleanupBeforeSwitch = mediaCleanupCount
         let widgetUpdatesBeforeSwitch = widgetUpdateCount
@@ -269,7 +267,7 @@ struct Wave60iOSHardeningTests {
         await session.signOut(revokeOnHost: false)
         #expect(mediaCleanupCount == cleanupBeforeSignOut + 1)
         #expect(MediaDiskCache.shared.readImageData(forKey: seededKey) == nil)
-        #expect(WidgetDeckSharedStore.load()?.isPaired == false)
+        #expect(WidgetDeckSharedStore.load(suiteName: widgetSuite)?.isPaired == false)
     }
 
     // MARK: - P1 #4: Update & Chat External Open URL Validation
@@ -424,28 +422,30 @@ struct Wave60iOSHardeningTests {
     @MainActor
     @Test("P2-1: ChatViewModel.onDisappear cancels active dictation and preserves idle composerText")
     func chatViewModelOnDisappearCancelsDictation() async throws {
-        let transport = Wave60MockTransport { _ in (200, Data("{}".utf8)) }
-        let http = RokBotHTTPClient(baseURL: URL(string: "https://host-a.rokbot-unit-test.invalid"), token: "tok", transport: transport)
-        let store = try PersistenceStore(databaseURL: nil)
-        let session = AppSessionViewModel(http: http, secrets: InMemorySecretStore(), store: store)
-        let clock = ContinuousClock()
-        let deadline = clock.now + .seconds(5)
-        while session.isBootstrapping && clock.now < deadline {
-            try await Task.sleep(for: .milliseconds(10))
+        try await withExclusiveAudioSessionQueue {
+            let transport = Wave60MockTransport { _ in (200, Data("{}".utf8)) }
+            let http = RokBotHTTPClient(baseURL: URL(string: "https://host-a.rokbot-unit-test.invalid"), token: "tok", transport: transport)
+            let store = try PersistenceStore(databaseURL: nil)
+            let session = AppSessionViewModel(http: http, secrets: InMemorySecretStore(), store: store)
+            let clock = ContinuousClock()
+            let deadline = clock.now + .seconds(5)
+            while session.isBootstrapping && clock.now < deadline {
+                try await Task.sleep(for: .milliseconds(10))
+            }
+
+            let vm = ChatViewModel(agentId: "bot-1", session: session)
+            vm.composerText = "Draft before dictation"
+            vm.startDictationStreaming()
+            vm.composerText = "Draft before dictation partial spoken text"
+
+            vm.onDisappear()
+            #expect(vm.composerText == "Draft before dictation")
+            #expect(vm.audioHelper.isRecording == false)
+
+            // Calling onDisappear again when NOT dictating must preserve subsequent user edits.
+            vm.composerText = "New typed message"
+            vm.onDisappear()
+            #expect(vm.composerText == "New typed message")
         }
-
-        let vm = ChatViewModel(agentId: "bot-1", session: session)
-        vm.composerText = "Draft before dictation"
-        vm.startDictationStreaming()
-        vm.composerText = "Draft before dictation partial spoken text"
-
-        vm.onDisappear()
-        #expect(vm.composerText == "Draft before dictation")
-        #expect(vm.audioHelper.isRecording == false)
-
-        // Calling onDisappear again when NOT dictating must preserve subsequent user edits.
-        vm.composerText = "New typed message"
-        vm.onDisappear()
-        #expect(vm.composerText == "New typed message")
     }
 }

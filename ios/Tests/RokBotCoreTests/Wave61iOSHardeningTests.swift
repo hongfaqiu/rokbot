@@ -422,134 +422,138 @@ struct Wave61iOSHardeningTests {
     @MainActor
     @Test("P2-6: AudioHelper snapshotDictationWavData/Base64 and stopDictationRecordingAsync/WavBase64 run file I/O and base64 off MainActor")
     func dictationSnapshotAndStopRunOffMainActor() async throws {
-        let events = OSAllocatedUnfairLock<[(String, Bool)]>(initialState: [])
-        AudioHelper.onDictationIOEventForTesting = { name, isMain in
-            events.withLock { $0.append((name, isMain)) }
+        try await withExclusiveAudioSessionQueue {
+            let events = OSAllocatedUnfairLock<[(String, Bool)]>(initialState: [])
+            AudioHelper.onDictationIOEventForTesting = { name, isMain in
+                events.withLock { $0.append((name, isMain)) }
+            }
+            defer { AudioHelper.onDictationIOEventForTesting = nil }
+
+            let (rawFile, expectedPCM) = makeSyntheticWAVWithFLLR(pcmByteCount: 16_000)
+            let tempURL = FileManager.default.temporaryDirectory
+                .appendingPathComponent("rokbot-w61-dict-\(UUID().uuidString).wav")
+            try rawFile.write(to: tempURL)
+            defer { try? FileManager.default.removeItem(at: tempURL) }
+
+            let helper = AudioHelper()
+            helper.setDictationTempFileForTesting(tempURL, isRecording: true)
+
+            // 1. snapshotDictationWavData() reads and builds 44-byte RIFF/WAVE header off MainActor.
+            let wav = try #require(await helper.snapshotDictationWavData())
+            #expect(wav.count == 44 + expectedPCM.count)
+            #expect(wav.subdata(in: 0..<4) == Data("RIFF".utf8))
+            #expect(wav.subdata(in: 8..<12) == Data("WAVE".utf8))
+            #expect(wav.subdata(in: 36..<40) == Data("data".utf8))
+            #expect(wav.subdata(in: 44..<wav.count) == expectedPCM)
+
+            // 2. snapshotDictationWavBase64 respects minByteCount and encodes base64 off MainActor.
+            let skipped = await helper.snapshotDictationWavBase64(minByteCount: wav.count + 1)
+            #expect(skipped == nil)
+
+            let snap = try #require(await helper.snapshotDictationWavBase64(minByteCount: wav.count))
+            #expect(snap.byteCount == wav.count)
+            #expect(Data(base64Encoded: snap.base64) == wav)
+
+            let snapshotEvents = events.withLock { $0 }
+            #expect(snapshotEvents.contains(where: { $0.0 == "dictation.snapshot.read" && $0.1 == false }))
+            #expect(snapshotEvents.contains(where: { $0.0 == "dictation.snapshot.wavHeader" && $0.1 == false }))
+            #expect(snapshotEvents.contains(where: { $0.0 == "dictation.snapshot.base64" && $0.1 == false }))
+            #expect(snapshotEvents.allSatisfy { !$0.1 })
+
+            // 3. stopDictationWavBase64 skips base64 when cached byteCount matches, and otherwise encodes off MainActor + removes file.
+            events.withLock { $0.removeAll() }
+            let matched = try #require(await helper.stopDictationWavBase64(skipBase64IfByteCountEquals: rawFile.count))
+            #expect(matched.byteCount == rawFile.count)
+            #expect(matched.base64 == nil)
+            #expect(helper.isRecording == false)
+            #expect(FileManager.default.fileExists(atPath: tempURL.path) == false)
+            let stopSkipEvents = events.withLock { $0 }
+            #expect(stopSkipEvents.contains(where: { $0.0 == "dictation.stop.read" && $0.1 == false }))
+            #expect(!stopSkipEvents.contains(where: { $0.0 == "dictation.stop.base64" }))
+
+            // Re-seed for full stopDictationWavBase64 + stopDictationRecordingAsync verification.
+            let tempURL2 = FileManager.default.temporaryDirectory
+                .appendingPathComponent("rokbot-w61-dict2-\(UUID().uuidString).wav")
+            try rawFile.write(to: tempURL2)
+            defer { try? FileManager.default.removeItem(at: tempURL2) }
+            events.withLock { $0.removeAll() }
+
+            helper.setDictationTempFileForTesting(tempURL2, isRecording: true)
+            let fullStop = try #require(await helper.stopDictationWavBase64(skipBase64IfByteCountEquals: nil))
+            #expect(fullStop.byteCount == rawFile.count)
+            let b64 = try #require(fullStop.base64)
+            #expect(Data(base64Encoded: b64) == rawFile)
+            #expect(FileManager.default.fileExists(atPath: tempURL2.path) == false)
+            let fullStopEvents = events.withLock { $0 }
+            #expect(fullStopEvents.contains(where: { $0.0 == "dictation.stop.read" && $0.1 == false }))
+            #expect(fullStopEvents.contains(where: { $0.0 == "dictation.stop.base64" && $0.1 == false }))
+            #expect(fullStopEvents.allSatisfy { !$0.1 })
+
+            let tempURL3 = FileManager.default.temporaryDirectory
+                .appendingPathComponent("rokbot-w61-dict3-\(UUID().uuidString).wav")
+            try rawFile.write(to: tempURL3)
+            defer { try? FileManager.default.removeItem(at: tempURL3) }
+            helper.setDictationTempFileForTesting(tempURL3, isRecording: true)
+            let asyncStopData = try #require(await helper.stopDictationRecordingAsync())
+            #expect(asyncStopData == rawFile)
+            #expect(FileManager.default.fileExists(atPath: tempURL3.path) == false)
         }
-        defer { AudioHelper.onDictationIOEventForTesting = nil }
-
-        let (rawFile, expectedPCM) = makeSyntheticWAVWithFLLR(pcmByteCount: 16_000)
-        let tempURL = FileManager.default.temporaryDirectory
-            .appendingPathComponent("rokbot-w61-dict-\(UUID().uuidString).wav")
-        try rawFile.write(to: tempURL)
-        defer { try? FileManager.default.removeItem(at: tempURL) }
-
-        let helper = AudioHelper()
-        helper.setDictationTempFileForTesting(tempURL, isRecording: true)
-
-        // 1. snapshotDictationWavData() reads and builds 44-byte RIFF/WAVE header off MainActor.
-        let wav = try #require(await helper.snapshotDictationWavData())
-        #expect(wav.count == 44 + expectedPCM.count)
-        #expect(wav.subdata(in: 0..<4) == Data("RIFF".utf8))
-        #expect(wav.subdata(in: 8..<12) == Data("WAVE".utf8))
-        #expect(wav.subdata(in: 36..<40) == Data("data".utf8))
-        #expect(wav.subdata(in: 44..<wav.count) == expectedPCM)
-
-        // 2. snapshotDictationWavBase64 respects minByteCount and encodes base64 off MainActor.
-        let skipped = await helper.snapshotDictationWavBase64(minByteCount: wav.count + 1)
-        #expect(skipped == nil)
-
-        let snap = try #require(await helper.snapshotDictationWavBase64(minByteCount: wav.count))
-        #expect(snap.byteCount == wav.count)
-        #expect(Data(base64Encoded: snap.base64) == wav)
-
-        let snapshotEvents = events.withLock { $0 }
-        #expect(snapshotEvents.contains(where: { $0.0 == "dictation.snapshot.read" && $0.1 == false }))
-        #expect(snapshotEvents.contains(where: { $0.0 == "dictation.snapshot.wavHeader" && $0.1 == false }))
-        #expect(snapshotEvents.contains(where: { $0.0 == "dictation.snapshot.base64" && $0.1 == false }))
-        #expect(snapshotEvents.allSatisfy { !$0.1 })
-
-        // 3. stopDictationWavBase64 skips base64 when cached byteCount matches, and otherwise encodes off MainActor + removes file.
-        events.withLock { $0.removeAll() }
-        let matched = try #require(await helper.stopDictationWavBase64(skipBase64IfByteCountEquals: rawFile.count))
-        #expect(matched.byteCount == rawFile.count)
-        #expect(matched.base64 == nil)
-        #expect(helper.isRecording == false)
-        #expect(FileManager.default.fileExists(atPath: tempURL.path) == false)
-        let stopSkipEvents = events.withLock { $0 }
-        #expect(stopSkipEvents.contains(where: { $0.0 == "dictation.stop.read" && $0.1 == false }))
-        #expect(!stopSkipEvents.contains(where: { $0.0 == "dictation.stop.base64" }))
-
-        // Re-seed for full stopDictationWavBase64 + stopDictationRecordingAsync verification.
-        let tempURL2 = FileManager.default.temporaryDirectory
-            .appendingPathComponent("rokbot-w61-dict2-\(UUID().uuidString).wav")
-        try rawFile.write(to: tempURL2)
-        defer { try? FileManager.default.removeItem(at: tempURL2) }
-        events.withLock { $0.removeAll() }
-
-        helper.setDictationTempFileForTesting(tempURL2, isRecording: true)
-        let fullStop = try #require(await helper.stopDictationWavBase64(skipBase64IfByteCountEquals: nil))
-        #expect(fullStop.byteCount == rawFile.count)
-        let b64 = try #require(fullStop.base64)
-        #expect(Data(base64Encoded: b64) == rawFile)
-        #expect(FileManager.default.fileExists(atPath: tempURL2.path) == false)
-        let fullStopEvents = events.withLock { $0 }
-        #expect(fullStopEvents.contains(where: { $0.0 == "dictation.stop.read" && $0.1 == false }))
-        #expect(fullStopEvents.contains(where: { $0.0 == "dictation.stop.base64" && $0.1 == false }))
-        #expect(fullStopEvents.allSatisfy { !$0.1 })
-
-        let tempURL3 = FileManager.default.temporaryDirectory
-            .appendingPathComponent("rokbot-w61-dict3-\(UUID().uuidString).wav")
-        try rawFile.write(to: tempURL3)
-        defer { try? FileManager.default.removeItem(at: tempURL3) }
-        helper.setDictationTempFileForTesting(tempURL3, isRecording: true)
-        let asyncStopData = try #require(await helper.stopDictationRecordingAsync())
-        #expect(asyncStopData == rawFile)
-        #expect(FileManager.default.fileExists(atPath: tempURL3.path) == false)
     }
 
     @MainActor
     @Test("P2-6: ChatViewModel.stopDictationAndTranscribe uses off-main base64 encoding and merges transcript")
     func chatViewModelStopDictationAndTranscribeOffMain() async throws {
-        let events = OSAllocatedUnfairLock<[(String, Bool)]>(initialState: [])
-        AudioHelper.onDictationIOEventForTesting = { name, isMain in
-            events.withLock { $0.append((name, isMain)) }
-        }
-        defer { AudioHelper.onDictationIOEventForTesting = nil }
-
-        let transport = Wave61MockTransport { req in
-            let path = req.url?.path ?? ""
-            if path.contains("connect/login") {
-                return (
-                    200,
-                    Data(#"{"deviceId":"dev-dict","token":"tok-dict","gatewayUrl":"https://host-a.rokbot-unit-test.invalid","user":{"username":"alice","displayName":"Alice","role":"admin"}}"#.utf8)
-                )
+        try await withExclusiveAudioSessionQueue {
+            let events = OSAllocatedUnfairLock<[(String, Bool)]>(initialState: [])
+            AudioHelper.onDictationIOEventForTesting = { name, isMain in
+                events.withLock { $0.append((name, isMain)) }
             }
-            if path == "/local/audio/transcriptions" {
-                return (200, Data(#"{"text":"hello off main"}"#.utf8))
+            defer { AudioHelper.onDictationIOEventForTesting = nil }
+
+            let transport = Wave61MockTransport { req in
+                let path = req.url?.path ?? ""
+                if path.contains("connect/login") {
+                    return (
+                        200,
+                        Data(#"{"deviceId":"dev-dict","token":"tok-dict","gatewayUrl":"https://host-a.rokbot-unit-test.invalid","user":{"username":"alice","displayName":"Alice","role":"admin"}}"#.utf8)
+                    )
+                }
+                if path == "/local/audio/transcriptions" {
+                    return (200, Data(#"{"text":"hello off main"}"#.utf8))
+                }
+                return (200, Data("{}".utf8))
             }
-            return (200, Data("{}".utf8))
+            let (session, _, _) = try await makeSession(transport: transport)
+            try await session.login(
+                hostURLString: "https://host-a.rokbot-unit-test.invalid",
+                username: "alice",
+                password: "pw",
+                preferTailcat: false
+            )
+
+            let vm = ChatViewModel(agentId: "bot-1", session: session)
+            vm.composerText = "Draft:"
+            vm.startDictationStreaming()
+
+            let (rawFile, _) = makeSyntheticWAVWithFLLR(pcmByteCount: 16_000)
+            let tempURL = FileManager.default.temporaryDirectory
+                .appendingPathComponent("rokbot-w61-vm-dict-\(UUID().uuidString).wav")
+            try rawFile.write(to: tempURL)
+            defer { try? FileManager.default.removeItem(at: tempURL) }
+            vm.audioHelper.setDictationTempFileForTesting(tempURL, isRecording: true)
+
+            let result = await vm.stopDictationAndTranscribe(autoSend: false)
+            #expect(result == "hello off main")
+            #expect(vm.composerText == "Draft: hello off main")
+            #expect(vm.audioHelper.isRecording == false)
+            #expect(FileManager.default.fileExists(atPath: tempURL.path) == false)
+
+            let recordedEvents = events.withLock { $0 }
+            #expect(recordedEvents.contains(where: { $0.0 == "dictation.stop.read" && $0.1 == false }))
+            #expect(recordedEvents.contains(where: { $0.0 == "dictation.stop.base64" && $0.1 == false }))
+            #expect(transport.requests.contains(where: { $0.url?.path == "/local/audio/transcriptions" }))
+
+            await session.signOut(revokeOnHost: false)
         }
-        let (session, _, _) = try await makeSession(transport: transport)
-        try await session.login(
-            hostURLString: "https://host-a.rokbot-unit-test.invalid",
-            username: "alice",
-            password: "pw",
-            preferTailcat: false
-        )
-
-        let vm = ChatViewModel(agentId: "bot-1", session: session)
-        vm.composerText = "Draft:"
-        vm.startDictationStreaming()
-
-        let (rawFile, _) = makeSyntheticWAVWithFLLR(pcmByteCount: 16_000)
-        let tempURL = FileManager.default.temporaryDirectory
-            .appendingPathComponent("rokbot-w61-vm-dict-\(UUID().uuidString).wav")
-        try rawFile.write(to: tempURL)
-        defer { try? FileManager.default.removeItem(at: tempURL) }
-        vm.audioHelper.setDictationTempFileForTesting(tempURL, isRecording: true)
-
-        let result = await vm.stopDictationAndTranscribe(autoSend: false)
-        #expect(result == "hello off main")
-        #expect(vm.composerText == "Draft: hello off main")
-        #expect(vm.audioHelper.isRecording == false)
-        #expect(FileManager.default.fileExists(atPath: tempURL.path) == false)
-
-        let recordedEvents = events.withLock { $0 }
-        #expect(recordedEvents.contains(where: { $0.0 == "dictation.stop.read" && $0.1 == false }))
-        #expect(recordedEvents.contains(where: { $0.0 == "dictation.stop.base64" && $0.1 == false }))
-        #expect(transport.requests.contains(where: { $0.url?.path == "/local/audio/transcriptions" }))
-
-        await session.signOut(revokeOnHost: false)
     }
 }

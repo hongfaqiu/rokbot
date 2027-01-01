@@ -182,16 +182,28 @@ struct Wave50MobileHardeningAndPerfTests {
             )
         }
 
-        var publicRedirect = URLRequest(url: URL(string: "https://cdn.example.org/article")!)
-        publicRedirect.setValue("Bearer secret-token", forHTTPHeaderField: "Authorization")
-        publicRedirect.setValue("session=xyz", forHTTPHeaderField: "Cookie")
-        let sanitized = ChatViewModel.LinkPreviewSessionDelegate.sanitizedRedirectRequest(
+        var domainRedirect = URLRequest(url: URL(string: "https://cdn.example.org/article")!)
+        domainRedirect.setValue("Bearer secret-token", forHTTPHeaderField: "Authorization")
+        domainRedirect.setValue("session=xyz", forHTTPHeaderField: "Cookie")
+        let sanitizedDomain = ChatViewModel.LinkPreviewSessionDelegate.sanitizedRedirectRequest(
             for: baseResp,
-            newRequest: publicRedirect
+            newRequest: domainRedirect,
+            checkDNS: false
         )
-        #expect(sanitized != nil)
-        #expect(sanitized?.value(forHTTPHeaderField: "Authorization") == nil)
-        #expect(sanitized?.value(forHTTPHeaderField: "Cookie") == nil)
+        #expect(sanitizedDomain != nil)
+        #expect(sanitizedDomain?.value(forHTTPHeaderField: "Authorization") == nil)
+        #expect(sanitizedDomain?.value(forHTTPHeaderField: "Cookie") == nil)
+
+        var publicIPRedirect = URLRequest(url: URL(string: "https://1.1.1.1/article")!)
+        publicIPRedirect.setValue("Bearer secret-token", forHTTPHeaderField: "Authorization")
+        publicIPRedirect.setValue("session=xyz", forHTTPHeaderField: "Cookie")
+        let sanitizedIP = ChatViewModel.LinkPreviewSessionDelegate.sanitizedRedirectRequest(
+            for: baseResp,
+            newRequest: publicIPRedirect
+        )
+        #expect(sanitizedIP != nil)
+        #expect(sanitizedIP?.value(forHTTPHeaderField: "Authorization") == nil)
+        #expect(sanitizedIP?.value(forHTTPHeaderField: "Cookie") == nil)
     }
 
     @Test("fetchLinkPreviewDirect blocks 302 SSRF redirects, caps >512 KiB streams while parsing HTML prefix, and parses valid <=512 KiB HTML")

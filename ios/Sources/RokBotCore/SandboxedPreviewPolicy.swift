@@ -10,17 +10,52 @@ public enum DoubleSandboxedPreviewPolicy {
             && url.password == nil
     }
 
+    private static func isAllowedInternalFrameURL(_ url: URL?) -> Bool {
+        guard let url else { return true }
+        let urlStr = url.absoluteString
+        if urlStr.isEmpty
+            || urlStr == "about:srcdoc"
+            || urlStr.hasPrefix("about:srcdoc#")
+            || urlStr == "about:blank"
+            || urlStr.hasPrefix("about:blank#")
+        {
+            return true
+        }
+        guard url.scheme?.lowercased() == "about",
+              url.host == nil,
+              url.port == nil,
+              url.user == nil,
+              url.password == nil,
+              url.query == nil else {
+            return false
+        }
+        let path = url.path.lowercased()
+        if path == "srcdoc" || path == "blank" {
+            return true
+        }
+        let spec = ((url as NSURL).resourceSpecifier ?? "").lowercased()
+        if spec == "srcdoc"
+            || spec.hasPrefix("srcdoc#")
+            || spec == "blank"
+            || spec.hasPrefix("blank#")
+        {
+            return true
+        }
+        let lowerStr = urlStr.lowercased()
+        if !lowerStr.contains("?"),
+           (lowerStr.hasPrefix("about:srcdoc%23") || lowerStr.hasPrefix("about:blank%23"))
+        {
+            return true
+        }
+        return false
+    }
+
     public static func shouldAllowNavigation(
         url: URL?,
         isMainFrame: Bool?,
         allowInitialLoad: Bool
     ) -> Bool {
-        let urlStr = url?.absoluteString ?? ""
-        let isInternalFrameURL = urlStr == "about:srcdoc"
-            || urlStr.hasPrefix("about:srcdoc#")
-            || urlStr == "about:blank"
-            || urlStr.hasPrefix("about:blank#")
-            || urlStr.isEmpty
+        let isInternalFrameURL = isAllowedInternalFrameURL(url)
         if isMainFrame == false {
             return isInternalFrameURL
         }

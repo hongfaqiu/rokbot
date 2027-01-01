@@ -450,7 +450,8 @@ public final class AppSessionViewModel {
         L10n.effectiveLocaleCode(for: language)
     }
     public var globalAvatarStyle: BotAvatarStyle = .orb
-    public var widgetStyle: WidgetStyleConfig = WidgetDeckSharedStore.loadStyle()
+    public let widgetDeckSuiteName: String?
+    public var widgetStyle: WidgetStyleConfig
     public var lastUserTaskHints: [String: String] = [:]
 
     public func recordUserTaskHint(agentId: String, rawUserText: String) {
@@ -678,7 +679,8 @@ public final class AppSessionViewModel {
         http: RokBotHTTPClient? = nil,
         secrets: (any SecretStore)? = nil,
         store: PersistenceStore? = nil,
-        tailcatRuntime: (any TailcatNativeRuntime)? = nil
+        tailcatRuntime: (any TailcatNativeRuntime)? = nil,
+        widgetDeckSuiteName: String? = WidgetDeckSharedStore.appGroupId
     ) {
         let resolvedHTTP = http ?? RokBotHTTPClient()
         let resolvedSecrets = secrets ?? KeychainStore()
@@ -686,6 +688,8 @@ public final class AppSessionViewModel {
         self.http = resolvedHTTP
         self.secrets = resolvedSecrets
         self.store = resolvedStore
+        self.widgetDeckSuiteName = widgetDeckSuiteName
+        self.widgetStyle = WidgetDeckSharedStore.loadStyle(suiteName: widgetDeckSuiteName)
         self.tailcat = TailcatTunnelManager(runtime: tailcatRuntime, secrets: resolvedSecrets)
         self.home = HomeViewModel(http: resolvedHTTP, store: resolvedStore)
         self.voiceCall = VoiceCallEngine(http: resolvedHTTP, store: resolvedStore)
@@ -830,7 +834,7 @@ public final class AppSessionViewModel {
 
     public func setWidgetStyle(_ config: WidgetStyleConfig) {
         widgetStyle = config
-        WidgetDeckSharedStore.saveStyle(config)
+        WidgetDeckSharedStore.saveStyle(config, suiteName: widgetDeckSuiteName)
         onWidgetDeckUpdated?()
     }
 
@@ -1247,7 +1251,7 @@ public final class AppSessionViewModel {
         }
 
         let switchEpoch = invalidateSessionLifecycle(bumpEpoch: true)
-        WidgetDeckSharedStore.save(.unpaired())
+        WidgetDeckSharedStore.save(.unpaired(), suiteName: widgetDeckSuiteName)
         onWidgetDeckUpdated?()
         http.resetConnectionsSync()
         await stopStreams()
@@ -1478,7 +1482,7 @@ public final class AppSessionViewModel {
         resetSessionVolatileCaches()
         home.reset()
         notifications = []
-        WidgetDeckSharedStore.save(.unpaired())
+        WidgetDeckSharedStore.save(.unpaired(), suiteName: widgetDeckSuiteName)
         onWidgetDeckUpdated?()
         unreadNotificationIds = []
         hasUnreadNotification = false
@@ -3757,7 +3761,7 @@ public final class AppSessionViewModel {
     public func syncWidgetDeckSnapshot(contextOverride: String? = nil) async {
         guard isPaired else {
             lastObservedWidgetContext = nil
-            WidgetDeckSharedStore.save(.unpaired())
+            WidgetDeckSharedStore.save(.unpaired(), suiteName: widgetDeckSuiteName)
             onWidgetDeckUpdated?()
             return
         }
@@ -3771,7 +3775,7 @@ public final class AppSessionViewModel {
             context: ctx,
             userTaskHints: lastUserTaskHints
         )
-        WidgetDeckSharedStore.save(localDeck)
+        WidgetDeckSharedStore.save(localDeck, suiteName: widgetDeckSuiteName)
         onWidgetDeckUpdated?()
 
         // 2. Upgrade with Host-computed smart context deck (time habits, voice affinity, routines, audio/focus).
@@ -3779,7 +3783,7 @@ public final class AppSessionViewModel {
             timeZone: TimeZone.current.identifier,
             context: ctx
         ) {
-            WidgetDeckSharedStore.save(remoteDeck)
+            WidgetDeckSharedStore.save(remoteDeck, suiteName: widgetDeckSuiteName)
             onWidgetDeckUpdated?()
         }
     }
@@ -3954,7 +3958,7 @@ public final class AppSessionViewModel {
         guard sessionEpoch == entryEpoch, let remoteDeck else {
             return false
         }
-        WidgetDeckSharedStore.save(remoteDeck)
+        WidgetDeckSharedStore.save(remoteDeck, suiteName: widgetDeckSuiteName)
         onWidgetDeckUpdated?()
         return true
     }
