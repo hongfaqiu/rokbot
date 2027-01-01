@@ -4388,7 +4388,11 @@ class ChatRepository(
                             if (sessionEpoch.get() != sendEpoch) return@launch
                             val p = iter.next()
                             val uri = Uri.parse(p.localUri)
-                            val (committed, displayName, _) = uploadUriAttachment(agentId, uri) {}
+                            val (committed, displayName, _) = uploadUriAttachment(
+                                agentId = agentId,
+                                uri = uri,
+                                uploadId = p.uploadId.ifBlank { UUID.randomUUID().toString() }
+                            ) {}
                             uploadedPaths.add(committed)
                             if (displayName.isNotBlank() && displayName !in names) {
                                 names.add(displayName)
@@ -4693,7 +4697,11 @@ class ChatRepository(
                         iter.remove()
                         continue
                     }
-                    val (committed, displayName, _) = uploadUriAttachment(current.agentId, Uri.parse(p.localUri)) {}
+                    val (committed, displayName, _) = uploadUriAttachment(
+                        agentId = current.agentId,
+                        uri = Uri.parse(p.localUri),
+                        uploadId = p.uploadId.ifBlank { UUID.randomUUID().toString() }
+                    ) {}
                     paths.add(committed)
                     if (displayName.isNotBlank() && displayName !in names) {
                         names.add(displayName)
@@ -5732,6 +5740,7 @@ class ChatRepository(
         agentId: String,
         uri: Uri,
         stagedFile: File? = null,
+        uploadId: String = UUID.randomUUID().toString(),
         onProgress: (Float) -> Unit
     ): Triple<String, String, Long> = withContext(Dispatchers.IO) {
         validateExternalAttachmentUri(context, uri)
@@ -5788,6 +5797,7 @@ class ChatRepository(
                         cr.openInputStream(uri) ?: InputStream.nullInputStream()
                     }
                 },
+                uploadId = uploadId,
                 onProgress = onProgress
             )
             Triple(committed, displayName, size)

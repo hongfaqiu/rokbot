@@ -2337,6 +2337,176 @@ fun ChatScreen(
         focusComposerIme()
     }
 
+    // Attachment upload with 0 B / 25 MB / 200 MB validation, media dimension/duration extraction, mimeType capture, & retry
+    fun startAttachmentUpload(itemId: String, uri: Uri) {
+        uploadJobs[itemId]?.cancel()
+        uploadJobs[itemId] = scope.launch {
+            val uploadJobScope = this
+            try {
+                data class ExtractedAttachmentMeta(
+                    val name: String,
+                    val size: Long,
+                    val mime: String?,
+                    val durationMs: Long?,
+                    val width: Int?,
+                    val height: Int?
+                )
+                val meta = withContext(Dispatchers.IO) {
+                    val cr = context.contentResolver
+                    var name = resolveAttachmentDisplayName(context, uri)
+                    var size = 0L
+                    cr.query(uri, null, null, null, null)?.use { c ->
+                        if (c.moveToFirst()) {
+                            val nIdx = c.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+                            val sIdx = c.getColumnIndex(OpenableColumns.SIZE)
+                            if (nIdx >= 0) {
+                                val queried = c.getString(nIdx)?.trim()
+                                if (!queried.isNullOrEmpty()) name = queried
+                            }
+                            if (sIdx >= 0) size = c.getLong(sIdx)
+                        }
+                    }
+                    if (size <= 0L) {
+                        cr.openAssetFileDescriptor(uri, "r")?.use { afd ->
+                            if (afd.length > 0L) size = afd.length
+                        }
+                    }
+                    val mime = cr.getType(uri)
+                    val lower = name.lowercase(Locale.US)
+                    val isImg = mime?.startsWith("image/", ignoreCase = true) == true ||
+                        lower.endsWith(".png") || lower.endsWith(".jpg") || lower.endsWith(".jpeg") ||
+                        lower.endsWith(".webp") || lower.endsWith(".gif")
+                    val isAudOrVid = mime?.startsWith("audio/", ignoreCase = true) == true ||
+                        mime?.startsWith("video/", ignoreCase = true) == true ||
+                        listOf(".mp3", ".m4a", ".wav", ".ogg", ".aac", ".flac", ".opus", ".mp4", ".mov", ".webm", ".mkv", ".avi", ".m4v")
+                            .any { lower.endsWith(it) }
+
+                    var width: Int? = null
+                    var height: Int? = null
+                    if (isImg) {
+                        runCatching {
+                            val opts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+                            cr.openInputStream(uri)?.use { BitmapFactory.decodeStream(it, null, opts) }
+                            var w = opts.outWidth
+                            var h = opts.outHeight
+                            val orient = cr.openInputStream(uri)?.use { inp ->
+                                ExifInterface(inp).getAttributeInt(
+                                    ExifInterface.TAG_ORIENTATION,
+                                    ExifInterface.ORIENTATION_NORMAL
+                                )
+                            } ?: ExifInterface.ORIENTATION_NORMAL
+                            if (orient == ExifInterface.ORIENTATION_ROTATE_90 ||
+                                orient == ExifInterface.ORIENTATION_ROTATE_270 ||
+                                orient == ExifInterface.ORIENTATION_TRANSPOSE ||
+                                orient == ExifInterface.ORIENTATION_TRANSVERSE
+                            ) {
+                                val tmp = w
+                                w = h
+                                h = tmp
+                            }
+                            if (w > 0 && h > 0) {
+                                width = w
+                                height = h
+                            }
+                        }
+                    }
+
+                    var durationMs: Long? = null
+                    if (isAudOrVid) {
+                        val retriever = MediaMetadataRetriever()
+                        try {
+                            retriever.setDataSource(context, uri)
+                            durationMs = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)
+                                ?.toLongOrNull()
+                                ?.takeIf { it > 0L }
+                            if (width == null || height == null) {
+                                val vw = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_WIDTH)?.toIntOrNull()
+                                val vh = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_HEIGHT)?.toIntOrNull()
+                                val rot = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_ROTATION)?.toIntOrNull() ?: 0
+                                if (vw != null && vh != null && vw > 0 && vh > 0) {
+                                    if (rot == 90 || rot == 270) {
+                                        width = vh
+                                        height = vw
+                                    } else {
+                                        width = vw
+                                        height = vh
+                                    }
+                                }
+                            }
+                        } catch (_: Throwable) {
+                        } finally {
+                            runCatching { retriever.release() }
+                        }
+                    }
+
+                    ExtractedAttachmentMeta(name, size, mime, durationMs, width, height)
+                }
+
+                val metaName = meta.name
+                val metaSize = meta.size
+                val metaMime = meta.mime
+
+                // Update metadata immediately so chips render name/size/mime/duration before upload finishes
+                val metaIdx = composerAttachments.indexOfFirst { it.id == itemId }
+                if (metaIdx >= 0) {
+                    composerAttachments[metaIdx] = composerAttachments[metaIdx].copy(
+                        name = metaName,
+                        size = metaSize,
+                        mimeType = metaMime,
+                        durationMs = meta.durationMs,
+                        width = meta.width,
+                        height = meta.height
+                    )
+                }
+
+                if (metaSize == 0L) {
+                    composerAttachments.removeAll { it.id == itemId }
+                    triggerDraftSave()
+                    RokBotHaptics.reject(hostView)
+                    Toast.makeText(context, trZh(isZh, "无法发送空文件（0 B）", "Cannot attach an empty file (0 B)"), Toast.LENGTH_SHORT).show()
+                    return@launch
+                }
+
+                val (committed, name, size) = repository.uploadUriAttachment(
+                    agentId = agentId,
+                    uri = uri,
+                    uploadId = itemId
+                ) { prog ->
+                    uploadJobScope.launch(Dispatchers.Main.immediate) {
+                        updateAttachmentUploadProgress(composerAttachments, itemId, prog)
+                    }
+                }
+                val idx = composerAttachments.indexOfFirst { it.id == itemId }
+                if (idx >= 0) {
+                    composerAttachments[idx] = composerAttachments[idx].copy(
+                        name = name,
+                        size = size,
+                        mimeType = metaMime,
+                        progress = 1f,
+                        committedPath = committed,
+                        durationMs = meta.durationMs,
+                        width = meta.width,
+                        height = meta.height,
+                        error = null
+                    )
+                    triggerDraftSave()
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (err: Throwable) {
+                val idx = composerAttachments.indexOfFirst { it.id == itemId }
+                if (idx >= 0) {
+                    composerAttachments[idx] = composerAttachments[idx].copy(
+                        error = err.message ?: trZh(isZh, "上传失败", "Upload failed")
+                    )
+                }
+                RokBotHaptics.reject(hostView)
+            } finally {
+                uploadJobs.remove(itemId)
+            }
+        }
+    }
+
     LaunchedEffect(taskCapsuleEnabled) {
         if (!taskCapsuleEnabled) {
             showTaskProgressPopover = false
@@ -2525,21 +2695,13 @@ fun ChatScreen(
                     ?: trZh(isZh, "引用消息", "Quoted message")
                 quoteState = QuoteState(draft.quoteEntryId, resolvedExcerpt)
             }
-            decodedAttachments.forEach { da ->
-                composerAttachments.add(
-                    ComposerAttachmentItem(
-                        id = da.uploadId.ifBlank { UUID.randomUUID().toString() },
-                        localUri = da.localUri,
-                        name = da.name,
-                        size = da.size,
-                        mimeType = da.mimeType,
-                        progress = if (da.committedPath != null) 1f else 0f,
-                        committedPath = da.committedPath,
-                        durationMs = da.durationMs,
-                        width = da.width,
-                        height = da.height
-                    )
-                )
+            val restored = restoreDraftAttachments(
+                decodedAttachments = decodedAttachments,
+                composerAttachments = composerAttachments,
+                unavailableErrorText = trZh(isZh, "附件不可用，请移除后重试", "Attachment unavailable")
+            )
+            restored.itemsToRestart.forEach { (itemId, localUri) ->
+                startAttachmentUpload(itemId, Uri.parse(localUri))
             }
         }
     }
@@ -2568,6 +2730,13 @@ fun ChatScreen(
                     if (wasBackgrounded) {
                         wasBackgrounded = false
                         scope.launch { repository.refreshActiveChat(agentId) }
+                        findStalledAttachmentUploads(
+                            composerAttachments = composerAttachments,
+                            activeJobIds = uploadJobs.keys,
+                            unavailableErrorText = trZh(isZh, "附件不可用，请移除后重试", "Attachment unavailable")
+                        ).forEach { (itemId, localUri) ->
+                            startAttachmentUpload(itemId, Uri.parse(localUri))
+                        }
                     }
                 }
                 else -> Unit
@@ -3209,171 +3378,6 @@ fun ChatScreen(
                         activeCompletionFull = next.text + safe
                     }
                 }
-        }
-    }
-
-    // Attachment upload with 0 B / 25 MB / 200 MB validation, media dimension/duration extraction, mimeType capture, & retry
-    fun startAttachmentUpload(itemId: String, uri: Uri) {
-        uploadJobs[itemId]?.cancel()
-        uploadJobs[itemId] = scope.launch {
-            try {
-                data class ExtractedAttachmentMeta(
-                    val name: String,
-                    val size: Long,
-                    val mime: String?,
-                    val durationMs: Long?,
-                    val width: Int?,
-                    val height: Int?
-                )
-                val meta = withContext(Dispatchers.IO) {
-                    val cr = context.contentResolver
-                    var name = resolveAttachmentDisplayName(context, uri)
-                    var size = 0L
-                    cr.query(uri, null, null, null, null)?.use { c ->
-                        if (c.moveToFirst()) {
-                            val nIdx = c.getColumnIndex(OpenableColumns.DISPLAY_NAME)
-                            val sIdx = c.getColumnIndex(OpenableColumns.SIZE)
-                            if (nIdx >= 0) {
-                                val queried = c.getString(nIdx)?.trim()
-                                if (!queried.isNullOrEmpty()) name = queried
-                            }
-                            if (sIdx >= 0) size = c.getLong(sIdx)
-                        }
-                    }
-                    if (size <= 0L) {
-                        cr.openAssetFileDescriptor(uri, "r")?.use { afd ->
-                            if (afd.length > 0L) size = afd.length
-                        }
-                    }
-                    val mime = cr.getType(uri)
-                    val lower = name.lowercase(Locale.US)
-                    val isImg = mime?.startsWith("image/", ignoreCase = true) == true ||
-                        lower.endsWith(".png") || lower.endsWith(".jpg") || lower.endsWith(".jpeg") ||
-                        lower.endsWith(".webp") || lower.endsWith(".gif")
-                    val isAudOrVid = mime?.startsWith("audio/", ignoreCase = true) == true ||
-                        mime?.startsWith("video/", ignoreCase = true) == true ||
-                        listOf(".mp3", ".m4a", ".wav", ".ogg", ".aac", ".flac", ".opus", ".mp4", ".mov", ".webm", ".mkv", ".avi", ".m4v")
-                            .any { lower.endsWith(it) }
-
-                    var width: Int? = null
-                    var height: Int? = null
-                    if (isImg) {
-                        runCatching {
-                            val opts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-                            cr.openInputStream(uri)?.use { BitmapFactory.decodeStream(it, null, opts) }
-                            var w = opts.outWidth
-                            var h = opts.outHeight
-                            val orient = cr.openInputStream(uri)?.use { inp ->
-                                ExifInterface(inp).getAttributeInt(
-                                    ExifInterface.TAG_ORIENTATION,
-                                    ExifInterface.ORIENTATION_NORMAL
-                                )
-                            } ?: ExifInterface.ORIENTATION_NORMAL
-                            if (orient == ExifInterface.ORIENTATION_ROTATE_90 ||
-                                orient == ExifInterface.ORIENTATION_ROTATE_270 ||
-                                orient == ExifInterface.ORIENTATION_TRANSPOSE ||
-                                orient == ExifInterface.ORIENTATION_TRANSVERSE
-                            ) {
-                                val tmp = w
-                                w = h
-                                h = tmp
-                            }
-                            if (w > 0 && h > 0) {
-                                width = w
-                                height = h
-                            }
-                        }
-                    }
-
-                    var durationMs: Long? = null
-                    if (isAudOrVid) {
-                        val retriever = MediaMetadataRetriever()
-                        try {
-                            retriever.setDataSource(context, uri)
-                            durationMs = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)
-                                ?.toLongOrNull()
-                                ?.takeIf { it > 0L }
-                            if (width == null || height == null) {
-                                val vw = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_WIDTH)?.toIntOrNull()
-                                val vh = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_HEIGHT)?.toIntOrNull()
-                                val rot = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_ROTATION)?.toIntOrNull() ?: 0
-                                if (vw != null && vh != null && vw > 0 && vh > 0) {
-                                    if (rot == 90 || rot == 270) {
-                                        width = vh
-                                        height = vw
-                                    } else {
-                                        width = vw
-                                        height = vh
-                                    }
-                                }
-                            }
-                        } catch (_: Throwable) {
-                        } finally {
-                            runCatching { retriever.release() }
-                        }
-                    }
-
-                    ExtractedAttachmentMeta(name, size, mime, durationMs, width, height)
-                }
-
-                val metaName = meta.name
-                val metaSize = meta.size
-                val metaMime = meta.mime
-
-                // Update metadata immediately so chips render name/size/mime/duration before upload finishes
-                val metaIdx = composerAttachments.indexOfFirst { it.id == itemId }
-                if (metaIdx >= 0) {
-                    composerAttachments[metaIdx] = composerAttachments[metaIdx].copy(
-                        name = metaName,
-                        size = metaSize,
-                        mimeType = metaMime,
-                        durationMs = meta.durationMs,
-                        width = meta.width,
-                        height = meta.height
-                    )
-                }
-
-                if (metaSize == 0L) {
-                    composerAttachments.removeAll { it.id == itemId }
-                    RokBotHaptics.reject(hostView)
-                    Toast.makeText(context, trZh(isZh, "无法发送空文件（0 B）", "Cannot attach an empty file (0 B)"), Toast.LENGTH_SHORT).show()
-                    return@launch
-                }
-
-                val (committed, name, size) = repository.uploadUriAttachment(agentId, uri) { prog ->
-                    val idx = composerAttachments.indexOfFirst { it.id == itemId }
-                    if (idx >= 0) {
-                        composerAttachments[idx] = composerAttachments[idx].copy(progress = prog)
-                    }
-                }
-                val idx = composerAttachments.indexOfFirst { it.id == itemId }
-                if (idx >= 0) {
-                    composerAttachments[idx] = composerAttachments[idx].copy(
-                        name = name,
-                        size = size,
-                        mimeType = metaMime,
-                        progress = 1f,
-                        committedPath = committed,
-                        durationMs = meta.durationMs,
-                        width = meta.width,
-                        height = meta.height,
-                        error = null
-                    )
-                    triggerDraftSave()
-                }
-            } catch (e: CancellationException) {
-                throw e
-            } catch (err: Throwable) {
-                val idx = composerAttachments.indexOfFirst { it.id == itemId }
-                if (idx >= 0) {
-                    composerAttachments[idx] = composerAttachments[idx].copy(
-                        error = err.message ?: trZh(isZh, "上传失败", "Upload failed")
-                    )
-                }
-                RokBotHaptics.reject(hostView)
-            } finally {
-                uploadJobs.remove(itemId)
-            }
         }
     }
 
@@ -4639,8 +4643,14 @@ fun ChatScreen(
                                                 val idx = composerAttachments.indexOfFirst { it.id == id }
                                                 if (idx >= 0) {
                                                     val att = composerAttachments[idx]
-                                                    composerAttachments[idx] = att.copy(error = null, progress = 0f, committedPath = null)
-                                                    startAttachmentUpload(id, Uri.parse(att.localUri))
+                                                    if (att.localUri.isBlank()) {
+                                                        composerAttachments[idx] = att.copy(
+                                                            error = trZh(isZh, "附件不可用，请移除后重试", "Attachment unavailable")
+                                                        )
+                                                    } else {
+                                                        composerAttachments[idx] = att.copy(error = null, progress = 0f, committedPath = null)
+                                                        startAttachmentUpload(id, Uri.parse(att.localUri))
+                                                    }
                                                 }
                                             },
                                             onPreviewImage = { src -> openGalleryAtSource(src) },
@@ -6465,14 +6475,16 @@ fun ChatScreen(
                     val idx = composerAttachments.indexOfFirst { it.id == targetAtt.id }
                     if (idx >= 0) {
                         uploadJobs.remove(targetAtt.id)?.cancel()
+                        val newId = UUID.randomUUID().toString()
                         composerAttachments[idx] = targetAtt.copy(
+                            id = newId,
                             localUri = editedUri.toString(),
                             mimeType = "image/png",
                             committedPath = null,
                             progress = 0f,
                             error = null
                         )
-                        startAttachmentUpload(targetAtt.id, editedUri)
+                        startAttachmentUpload(newId, editedUri)
                         triggerDraftSave()
                     }
                     markupTargetItem = null
@@ -10640,6 +10652,81 @@ private fun resolveReplyExcerpt(item: NormalizedChatItem, isZh: Boolean): String
 }
 
 private fun trZh(isZh: Boolean, zh: String, en: String): String = if (isZh) zh else en
+
+internal data class RestoredDraftAttachmentsResult(
+    val itemsToRestart: List<Pair<String, String>>
+)
+
+internal fun restoreDraftAttachments(
+    decodedAttachments: List<DraftAttachment>,
+    composerAttachments: MutableList<ComposerAttachmentItem>,
+    unavailableErrorText: String,
+    idGenerator: () -> String = { UUID.randomUUID().toString() }
+): RestoredDraftAttachmentsResult {
+    val itemsToRestart = mutableListOf<Pair<String, String>>()
+    decodedAttachments.forEach { da ->
+        val itemId = da.uploadId.ifBlank { idGenerator() }
+        if (composerAttachments.any { it.id == itemId }) return@forEach
+        val committed = da.committedPath?.takeIf { it.isNotBlank() }
+        val localUri = da.localUri.trim()
+        val unavailableError = if (committed == null && localUri.isBlank()) unavailableErrorText else null
+        composerAttachments.add(
+            ComposerAttachmentItem(
+                id = itemId,
+                localUri = localUri,
+                name = da.name,
+                size = da.size,
+                mimeType = da.mimeType,
+                progress = if (committed != null) 1f else 0f,
+                committedPath = committed,
+                error = unavailableError,
+                durationMs = da.durationMs,
+                width = da.width,
+                height = da.height
+            )
+        )
+        if (committed == null && localUri.isNotBlank()) {
+            itemsToRestart.add(itemId to localUri)
+        }
+    }
+    return RestoredDraftAttachmentsResult(itemsToRestart)
+}
+
+internal fun findStalledAttachmentUploads(
+    composerAttachments: MutableList<ComposerAttachmentItem>,
+    activeJobIds: Set<String>,
+    unavailableErrorText: String
+): List<Pair<String, String>> {
+    val toRestart = mutableListOf<Pair<String, String>>()
+    for (i in composerAttachments.indices) {
+        val att = composerAttachments[i]
+        if (att.committedPath == null && att.error.isNullOrBlank() && att.id !in activeJobIds) {
+            if (att.localUri.isBlank()) {
+                composerAttachments[i] = att.copy(error = unavailableErrorText)
+            } else {
+                toRestart.add(att.id to att.localUri)
+            }
+        }
+    }
+    return toRestart
+}
+
+internal fun updateAttachmentUploadProgress(
+    attachments: MutableList<ComposerAttachmentItem>,
+    itemId: String,
+    progress: Float
+) {
+    val idx = attachments.indexOfFirst { it.id == itemId }
+    if (idx >= 0) {
+        val cur = attachments[idx]
+        if (cur.committedPath == null && cur.error.isNullOrBlank()) {
+            val clamped = progress.coerceIn(0f, 1f)
+            if (clamped > cur.progress) {
+                attachments[idx] = cur.copy(progress = clamped)
+            }
+        }
+    }
+}
 
 @Immutable
 private data class AgentAppearanceSnapshot(
