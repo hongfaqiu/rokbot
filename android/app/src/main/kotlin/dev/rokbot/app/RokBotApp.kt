@@ -646,6 +646,7 @@ class RokBotApp : Application(), SingletonImageLoader.Factory {
             } else {
                 repository.onAppBackground()
             }
+            dev.rokbot.nativeapp.VoiceCallService.onAppForegroundChanged(this, foreground)
         }
         AppContextHolder.setAgentCompletionPushListener { agentId ->
             repository.onCompletionPushReceived(agentId)

@@ -60,6 +60,7 @@ public class NotificationService extends Service {
     public static final String CHANNEL_ATTENTION = "attention";
     public static final String CHANNEL_CONNECTION = "connection";
     public static final String CHANNEL_VOICE_CALL = "voice_call_v2";
+    public static final String CHANNEL_VOICE_CALL_FOREGROUND = "voice_call_fg_v1";
     public static final String CHANNEL_INCOMING_CALL = "incoming_call_v1";
     public static final int ID_INCOMING_CALL = 9004;
     public static final String ACTION_DECLINE_INCOMING_CALL = "dev.rokbot.nativeapp.DECLINE_INCOMING_CALL";
@@ -399,6 +400,7 @@ public class NotificationService extends Service {
                         && nm.getNotificationChannel(attChannelId) != null
                         && nm.getNotificationChannel(CHANNEL_CONNECTION) != null
                         && nm.getNotificationChannel(CHANNEL_VOICE_CALL) != null
+                        && nm.getNotificationChannel(CHANNEL_VOICE_CALL_FOREGROUND) != null
                         && nm.getNotificationChannel(CHANNEL_INCOMING_CALL) != null) {
                     return;
                 }
@@ -454,6 +456,16 @@ public class NotificationService extends Service {
             voiceCallChannel.setShowBadge(false);
             voiceCallChannel.setLockscreenVisibility(Notification.VISIBILITY_PUBLIC);
 
+            NotificationChannel voiceCallFgChannel = new NotificationChannel(
+                CHANNEL_VOICE_CALL_FOREGROUND,
+                Localize.t(context, "RokBot 语音通话（前台静音）", "RokBot Voice Call (In-App)"),
+                NotificationManager.IMPORTANCE_LOW);
+            voiceCallFgChannel.setDescription(Localize.t(context, "在 App 内通话界面可见时保持麦克风服务运行且不弹出横幅", "Keeps microphone service alive without banner while in-app call UI is visible"));
+            voiceCallFgChannel.setSound(null, null);
+            voiceCallFgChannel.enableVibration(false);
+            voiceCallFgChannel.setShowBadge(false);
+            voiceCallFgChannel.setLockscreenVisibility(Notification.VISIBILITY_PRIVATE);
+
             NotificationChannel incomingCallChannel = new NotificationChannel(
                 CHANNEL_INCOMING_CALL,
                 Localize.t(context, "RokBot 语音来电", "RokBot Incoming Calls"),
@@ -476,6 +488,7 @@ public class NotificationService extends Service {
             nm.createNotificationChannel(attentionChannel);
             nm.createNotificationChannel(svcChannel);
             nm.createNotificationChannel(voiceCallChannel);
+            nm.createNotificationChannel(voiceCallFgChannel);
             nm.createNotificationChannel(incomingCallChannel);
             sLastChannelConfigSignature = configSig;
             }
